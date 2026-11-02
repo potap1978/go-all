@@ -3,7 +3,7 @@
 **Дата:** 2026-11-02
 **Статус:** ✅ ЗАВЕРШЕНО. Все три фикса запушены, установка AWG без ключа работает.
 **Репозиторий:** https://github.com/potap1978/go-all
-**Ветка:** main (HEAD = cba4f60)
+**Ветка:** main (HEAD = 6e1fc25)
 
 ---
 
@@ -39,8 +39,10 @@ github_pat_***REDACTED***
 | `63bc285` | Панель: `ghkey.py` (REPO/REFS/core_path) + `awg.py` (needs_key→False, fetch_core anonymous) | `998e4d398dca` |
 | `e3b926d` | `awg.requirements()`: убрано `needs_key=True` при отсутствии токена | `28ebe7ca29c9` |
 | `cba4f60` | main (2.x): то же для main — install.sh, ghkey.py, awg.py, i18n LF | `2497f86fd9e3` |
+| `59128de` | products dev: gotelegram/goamnezia dev без ключа | — |
+| `6e1fc25` | godns/dev: устаревшие тексты про закрытый репо | — |
 
-HEAD origin/main = **cba4f60**.
+HEAD origin/main = **6e1fc25**.
 
 ---
 
@@ -118,6 +120,21 @@ bash -n install.sh
 ~~~
 
 ---
+
+## 4.5. Аудит всех продуктов на GitHub-ключи (2026-11-02)
+
+Проверены все 6 продуктов в `_go-all-check/`: govless, gotelegram, godns, gokaskad, gowarp, goamnezia (main + dev где есть).
+
+| Продукт | main | dev | Что исправлено |
+|---|---|---|---|
+| govless | ✅ | — | чисто |
+| gotelegram | ✅ | ⚠️→✅ `59128de` | убрано жёсткое `GOTELEGRAM_PAT`; `auth_header` с пустым PAT не шлёт заголовок |
+| godns | ✅ | ⚠️→✅ `6e1fc25` | только текст ошибки и шапка (не критично, но исправлено) |
+| gokaskad | ✅ `cba4f60` | ✅ `e3b926d` | полный набор (needs_key/requirements/fetch_core/ghkey) |
+| gowarp | ✅ | — | чисто |
+| goamnezia | ✅ | ⚠️→✅ `59128de` | `self_update` без PAT, `_site_ensure_catalog` анонимно, `github_curl` guard |
+
+**Итог:** все продукты (main + dev) работают без GitHub-ключа. PAT/токен принимается только как опция для закрытого форка или обхода rate limit.
 
 ## 5. Установка на сервере (проверено, работает)
 
