@@ -3,7 +3,7 @@
 **Дата:** 2026-11-02
 **Статус:** ✅ ЗАВЕРШЕНО. Все три фикса запушены, установка AWG без ключа работает.
 **Репозиторий:** https://github.com/potap1978/go-all
-**Ветка:** main (HEAD = e3b926d)
+**Ветка:** main (HEAD = cba4f60)
 
 ---
 
@@ -38,8 +38,9 @@ github_pat_***REDACTED***
 | `c1583c6` | CLI-фикс `install.sh`: `egress_awg_fetch` dev→main + анонимный fallback | — |
 | `63bc285` | Панель: `ghkey.py` (REPO/REFS/core_path) + `awg.py` (needs_key→False, fetch_core anonymous) | `998e4d398dca` |
 | `e3b926d` | `awg.requirements()`: убрано `needs_key=True` при отсутствии токена | `28ebe7ca29c9` |
+| `cba4f60` | main (2.x): то же для main — install.sh, ghkey.py, awg.py, i18n LF | `2497f86fd9e3` |
 
-HEAD origin/main = **e3b926d**.
+HEAD origin/main = **cba4f60**.
 
 ---
 
@@ -72,6 +73,10 @@ HEAD origin/main = **e3b926d**.
 
 Это была **последняя причина**, почему панель всё равно показывала диалог ключа после первых двух фиксов.
 
+### Слой 4 — main (2.x), коммит `cba4f60`
+
+То же самое применено к main: `install.sh` (egress_awg_fetch, k3_awg_bin_url), `ghkey.py` (REPO/REFS/core_path), `awg.py` (needs_key/fetch_core/requirements). Плюс 64 файла `lib/kaskad/i18n/sh/*.sh` переведены в LF — иначе `build_payload.py` на Windows не мог их распарсить (`не строка M_ru_<КЛЮЧ>=...`).
+
 ---
 
 ## 4. Как теперь устроено
@@ -102,7 +107,7 @@ potap1978/go-all@main
 
 ### Ключевая особенность gokaskad
 
-Python-код панели **встроен в `install.sh` как base64-payload**. При обновлении gokaskad новый `install.sh` распаковывает payload в `/opt/kaskad/lib/<sha12>/` и переключает `current`.
+Python-код панели **встроен в `install.sh` как base64-payload** (в обеих ветках: dev и main). При обновлении gokaskad новый `install.sh` распаковывает payload в `/opt/kaskad/lib/<sha12>/` и переключает `current`.
 
 **Если меняете `lib/kaskad/**` — обязательно:**
 ~~~
@@ -125,7 +130,7 @@ readlink /opt/kaskad/lib/current    # должно быть 28ebe7ca29c9
 systemctl restart kaskad-panel
 ~~~
 
-**Итог:** кнопка «Установить» в панели для AmneziaWG 1.5 / 2.0 / 3.0 / 3.1 работает **без ключа**.
+**Итог:** кнопка «Установить» в панели для AmneziaWG 1.5 / 2.0 / 3.0 / 3.1 работает **без ключа** — и для dev (3.x, payload `28ebe7ca29c9`), и для main (2.x, payload `2497f86fd9e3`).
 
 ---
 
