@@ -1,11 +1,11 @@
 #!/bin/bash
 # goDNS — Copyright (c) 2026 anten-ka. All rights reserved.
 #
-# Установщик-загрузчик. Репозиторий ЗАКРЫТЫЙ: без GH_TOKEN публичный
-# raw.githubusercontent.com отдаёт 404, поэтому исходники тянутся через
-# api.github.com/…/tarball, а токен берётся из окружения.
+# Установщик-загрузчик. Продукт лежит в публичном монорепозитории
+# potap1978/go-all (подкаталог godns/dev), поэтому исходники тянутся через
+# api.github.com/…/tarball анонимно; GH_TOKEN нужен только для форка.
 #
-#   GH_TOKEN=<ключ на чтение> bash install.sh      # из репозитория
+#   bash install.sh                                 # из репозитория
 #   GODNS_LOCAL_SRC=/путь bash install.sh          # из принесённого дерева
 #
 # Ветка — GODNS_REF (по умолчанию main).
@@ -134,8 +134,8 @@ if [ ${#need_pkgs[@]} -gt 0 ]; then
 fi
 
 # ── скачивание ──────────────────────────────────────────────────────────
-# GH_TOKEN читается из окружения (приватный репозиторий). В аргументы curl
-# его не кладём: /proc/<pid>/cmdline читает любой локальный пользователь.
+# GH_TOKEN (если задан) читается из окружения для закрытого форка.
+# В аргументы curl его не кладём: /proc/<pid>/cmdline читает любой локальный пользователь.
 TARBALL="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${TARBALL_REF}"
 TMP="$(mktemp -d /tmp/godns-dl.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
@@ -196,7 +196,7 @@ else
 say "$(bi "Скачиваю goDNS Pro (${REPO_REF})…" "Downloading goDNS Pro (${REPO_REF})…")"
 if ! curl --config "$CURL_CFG" -o "${TMP}/src.tar.gz" "$TARBALL"; then
     rm -f "$CURL_CFG"
-    die "$(bi "Не скачалось. Проверьте сеть; для приватного репозитория задайте GH_TOKEN." "Download failed. Check the network; for a private repository set GH_TOKEN.")"
+    die "$(bi "Не скачалось. Проверьте сеть и повторите попытку." "Download failed. Check the network and try again.")"
 fi
 rm -f "$CURL_CFG"
 
