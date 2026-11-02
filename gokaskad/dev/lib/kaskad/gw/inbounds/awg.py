@@ -463,12 +463,9 @@ class AwgFamily(WgFamily):
         if arch is None:
             why = tr("gw_in_awg.why.arch")
         elif find_core(runner) is None and find_source(runner, arch) is None:
-            # install() downloads it (fetch_core); the SSH menu fetches it before the plan (egress_ensure_awg)
+            # install() downloads it (fetch_core) from the public potap1978/go-all — no key needed.
             needs_core = True
-            if gh_token():
-                warning = tr("gw_in_awg.warn.will_fetch")
-            else:
-                why, no_key = tr("gw_in_awg.why.no_core"), True
+            warning = tr("gw_in_awg.warn.will_fetch")
         return {"kind": self.kind, "engine": self.engine, "packages": [], "modules": ["tun"],
                 "ports": [{"proto": "udp", "port": self.default_port()}], "supported": not why, "why": why,
                 "warning": warning, "needs_core": needs_core, "needs_key": no_key}
