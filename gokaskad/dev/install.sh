@@ -9860,15 +9860,25 @@ egress_awg_stage_disk() {
     done < <(egress_awg_roots)
     return 1
 }
-# Сеть: bin/ репозитория $AWG_REPO (ветки main → test) в каталог $4. $2 — ключ GitHub ("" = анонимно), $3 = 3 — нужно ядро 3.1.
+# Сеть: bin/ репозитория $AWG_REPO (ветки dev → main) в каталог $4. $2 — ключ GitHub ("" = анонимно), $3 = 3 — нужно ядро 3.1.
 egress_awg_fetch() {
-    local arch="$1" tok="$2" need="${3:-}" d="$4" ref base
-    for ref in main test; do
-        base=$(k3_awg_bin_url "$ref")
-        rm -f "$d/amneziawg-go" "$d/awg" 2>/dev/null
-        kaskad_gh_curl "$tok" "$base/amneziawg-go-linux-$arch" "$d/amneziawg-go" 90 || continue
-        kaskad_gh_curl "$tok" "$base/awg-linux-$arch" "$d/awg" 60 || continue
-        egress_awg_try_stage "$d" "$need" && return 0
+    local arch="$1" tok="$2" need="${3:-}" d="$4" ref base try_tok
+    # Репозиторий potap1978/go-all публичный: токен не обязателен.
+    # Сначала пробуем с ключом (если он есть и валиден) — это ускоряет и
+    # снимает лимиты GitHub; если не вышло (401/403/просрочен), повторяем
+    # анонимно. Без этого старый невалидный PAT в /etc/kaskad/config
+    # блокировал скачивание ядер, и продукт требовал ключ заново.
+    local -a toks=()
+    [ -n "$tok" ] && toks+=("$tok")
+    toks+=("")
+    for try_tok in "${toks[@]}"; do
+        for ref in dev main; do
+            base=$(k3_awg_bin_url "$ref")
+            rm -f "$d/amneziawg-go" "$d/awg" 2>/dev/null
+            kaskad_gh_curl "$try_tok" "$base/amneziawg-go-linux-$arch" "$d/amneziawg-go" 90 || continue
+            kaskad_gh_curl "$try_tok" "$base/awg-linux-$arch" "$d/awg" 60 || continue
+            egress_awg_try_stage "$d" "$need" && return 0
+        done
     done
     rm -f "$d/amneziawg-go" "$d/awg" 2>/dev/null
     return 1
