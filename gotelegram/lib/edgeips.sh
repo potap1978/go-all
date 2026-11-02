@@ -637,10 +637,35 @@ _edgeips_json_escape() {
     printf '%s' "${1:-}" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'
 }
 
+# Список адресов (по строке или через пробел) → JSON-массив строк.
+_edgeips_json_list() {
+    local a out="" f=1
+    for a in ${1:-}; do
+        [ "$f" = 1 ] || out="${out},"
+        f=0; out="${out}\"$(_edgeips_json_escape "$a")\""
+    done
+    printf '[%s]' "$out"
+}
+
 edgeips_status_json() {
     local w probe ip m15 h1 d1 conn peak avg st first=1 n=0
     w="$(edgeips_windows 2>/dev/null)"
     probe="$(edgeips_probe 2>/dev/null)"
+    # DNS: какие адреса сервера не указаны в A-записях домена и имени WEB.
+    # Не сумели проверить (нет dig, DNS молчит, нет домена) — checked=false, и
+    # по адресам ставим true: тревожить без данных нельзя.
+    local dom web dmiss="" wmiss="" drc=9 wrc=9 dok=0 wok=0 checked=false dd dw
+    dom="$(config_get domain 2>/dev/null || echo "")"; [ "$dom" = "null" ] && dom=""
+    web="$(config_get web_host 2>/dev/null || echo "")"; [ "$web" = "null" ] && web=""
+    if [ -n "$dom" ]; then
+        dmiss="$(edgeips_dns_missing "$dom")"; drc=$?
+        case "$drc" in 0|2) dok=1 ;; *) dmiss="" ;; esac
+    fi
+    if [ -n "$web" ]; then
+        wmiss="$(edgeips_dns_missing "$web")"; wrc=$?
+        case "$wrc" in 0|2) wok=1 ;; *) wmiss="" ;; esac
+    fi
+    [ "$dok" = 1 ] && { [ -z "$web" ] || [ "$wok" = 1 ]; } && checked=true
     printf '{"status":"ok","ips":['
     if [ -n "$w" ] && [ "$w" != "no-data" ]; then
         while IFS=$'\t' read -r ip m15 h1 d1 conn peak avg; do
@@ -648,14 +673,24 @@ edgeips_status_json() {
             st="$(printf '%s\n' "$probe" | awk -F'\t' -v a="$ip" '$1==a{print $2}')"
             [ "$first" = "1" ] || printf ','
             first=0; n=$((n+1))
-            printf '{"ip":"%s","b15m":%s,"b1h":%s,"b1d":%s,"conns":%s,"peak":%s,"reach":"%s"}' \
+            dd=true
+            case $'\n'"$dmiss"$'\n' in *$'\n'"$ip"$'\n'*) dd=false ;; esac
+            dw=null
+            if [ -n "$web" ]; then
+                dw=true
+                case $'\n'"$wmiss"$'\n' in *$'\n'"$ip"$'\n'*) dw=false ;; esac
+            fi
+            printf '{"ip":"%s","b15m":%s,"b1h":%s,"b1d":%s,"conns":%s,"peak":%s,"reach":"%s","dns_domain":%s,"dns_web":%s}' \
                    "$(_edgeips_json_escape "$ip")" "${m15:-0}" "${h1:-0}" "${d1:-0}" \
-                   "${conn:-0}" "${peak:-0}" "${st:-unknown}"
+                   "${conn:-0}" "${peak:-0}" "${st:-unknown}" "$dd" "$dw"
         done <<< "$w"
     fi
     # Домен приходит из конфига, который человек мог править руками: кавычка в
     # нём рвала весь ответ, а его разбирают и бот, и панель.
     printf '],"count":%s,"domain":"%s"' "$n" "$(_edgeips_json_escape "$(config_get domain 2>/dev/null || echo "")")"
+    printf ',"web_host":"%s","dns":{"checked":%s,"domain_missing":%s,"web_missing":%s}' \
+           "$(_edgeips_json_escape "$web")" "$checked" \
+           "$(_edgeips_json_list "$dmiss")" "$(_edgeips_json_list "$wmiss")"
 
     # Состояние запасного входа. Аудит считаем ОДИН раз и из него же берём
     # текст: раньше warning приезжал из кэша, а список адресов рядом — из
@@ -675,9 +710,82 @@ edgeips_status_json() {
     printf ']}}\n'
 }
 
+# ── DNS: указывает ли имя на ВСЕ адреса сервера ──────────────────────────────
+# Адрес, которого нет в A-записях домена, клиенты по ссылке на домен не увидят
+# никогда: резолвер их туда не отправит. Иногда так и задумано (адрес оставлен
+# запасным для SSH), но чаще это забытая запись после покупки второго IP.
+# Проверяем только там, где человек смотрит: шапка SSH, меню WEB, бот и панель,
+# смена имени WEB. В сборщик (каждый тик) DNS не ходит.
+
+# Адреса сервера для сверки с DNS: глобальные IPv4 интерфейсов. За NAT (на
+# интерфейсе приватный адрес) — публичный; его можно передать первым
+# аргументом, чтобы не спрашивать внешний сервис второй раз.
+edgeips_server_ips() {
+    local l; l="$(edgeips_list 2>/dev/null)"
+    if [ -z "$l" ]; then
+        l="${1:-}"
+        if [ -z "$l" ] && type get_server_ip >/dev/null 2>&1; then l="$(get_server_ip 2>/dev/null)"; fi
+        # get_server_ip при отказе печатает 0.0.0.0, а шапка меню подставляет
+        # «N/A» — в список идут только настоящие адреса
+        l="$(printf '%s\n' "$l" | grep -E '^[0-9]+(\.[0-9]+){3}$' | grep -vx '0\.0\.0\.0' || true)"
+    fi
+    if [ -n "$l" ]; then printf '%s\n' "$l"; fi
+    return 0
+}
+
+# Адреса сервера, которых нет в A-записях имени, по одному в строке.
+# Коды: 0 — проверено (пусто — покрыты все); 2 — A-записей нет (печатает все
+# адреса сервера: ни один не указан); 3 — нет dig; 4 — DNS не ответил.
+# Второй аргумент — уже известный публичный IP (см. edgeips_server_ips).
+edgeips_dns_missing() {
+    local name="$1" recs drc ip
+    command -v dig >/dev/null 2>&1 || return 3
+    [ -n "$name" ] || return 2
+    recs="$(dig +short +time=2 +tries=1 A "$name" 2>/dev/null)"; drc=$?
+    [ "$drc" = 0 ] || return 4
+    # +short печатает и звенья CNAME — оставляем только адреса. Без конвейера
+    # с grep -q: под pipefail он даёт ложный отказ (SIGPIPE у printf).
+    recs="$(printf '%s\n' "$recs" | grep -E '^[0-9]+(\.[0-9]+){3}$' || true)"
+    for ip in $(edgeips_server_ips "${2:-}"); do
+        case $'\n'"$recs"$'\n' in
+            *$'\n'"$ip"$'\n'*) ;;
+            *) printf '%s\n' "$ip" ;;
+        esac
+    done
+    [ -n "$recs" ] || return 2
+    return 0
+}
+
+# Строка предупреждения для SSH по списку недостающих адресов (через пробел или
+# перевод строки). Пустой список — пусто.
+edgeips_dns_warn_text() {
+    local name="$1" miss list n
+    miss="$(printf '%s\n' "${2:-}" | tr ' ' '\n' | grep -E '^[0-9.]+$' || true)"
+    [ -n "$miss" ] || return 0
+    n="$(printf '%s\n' "$miss" | grep -c . || true)"
+    list="$(printf '%s\n' "$miss" | paste -sd ',' - | sed 's/,/, /g')"
+    # через $(…): так вызов видит статическая сверка словарей
+    if [ "${n:-0}" -gt 1 ]; then
+        echo "$(tf dns_ips_missing_many "$list" "$name" "$name")"
+    else
+        echo "$(tf dns_ip_missing_one "$list" "$name" "$name")"
+    fi
+}
+
+# Проверить имя и напечатать предупреждение (или ничего). Не сумели проверить
+# (нет dig, DNS молчит) — молчим: ложная тревога хуже её отсутствия.
+edgeips_dns_warn() {
+    local name="$1" miss rc
+    [ -n "$name" ] || return 0
+    miss="$(edgeips_dns_missing "$name" "${2:-}")"; rc=$?
+    case "$rc" in 0|2) edgeips_dns_warn_text "$name" "$miss" ;; esac
+    return 0
+}
+
+export -f edgeips_server_ips edgeips_dns_missing edgeips_dns_warn_text edgeips_dns_warn
 export -f edgeips_list edgeips_ensure_rules edgeips_counters edgeips_sample
 export -f edgeips_report edgeips_status edgeips_status_json _edgeips_pad _edgeips_hum
-export -f _edgeips_json_escape
+export -f _edgeips_json_escape _edgeips_json_list
 export -f edgeips_conns edgeips_windows edgeips_probe edgeips_brief
 export -f edgeips_ssh_bind edgeips_ssh_configured edgeips_ssh_audit edgeips_ssh_ports
 export -f edgeips_ssh_warn _edgeips_ssh_warn_text edgeips_ssh_guard edgeips_ssh_notify

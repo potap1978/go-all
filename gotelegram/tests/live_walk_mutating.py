@@ -107,7 +107,8 @@ async def main():
     # адрес ещё и утекает в репозиторий.
     dom = json.load(open(CFG)).get("domain") or ""
     if dom:
-        site = sh(f"curl -sk -o /dev/null -w '%{{http_code}}' --max-time 8 https://{dom}/")
+        # Через 127.0.0.1:443 с SNI домена, без DNS: резолвер хостера может терять запросы.
+        site = sh(f"curl -sk -o /dev/null -w '%{{http_code}}' --max-time 8 --noproxy '*' --resolve {dom}:443:127.0.0.1 https://{dom}/")
         rec("сайт-прикрытие отвечает", site == "200", f"HTTP {site}")
     else:
         rec("сайт-прикрытие", True, "домена нет (lite-режим) — проверять нечего")

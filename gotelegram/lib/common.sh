@@ -3,7 +3,7 @@
 # Colors, logging, spinner, system helpers, v1 compat, i18n-aware
 
 # ── Version ───────────────────────────────────────────────────────────────────
-GOTELEGRAM_VERSION="2.10.50"
+GOTELEGRAM_VERSION="2.10.60"
 GOTELEGRAM_NAME="goTelegram Pro"
 
 # ── Пути ──────────────────────────────────────────────────────────────────────
@@ -16,6 +16,8 @@ TELEMT_SERVICE="telemt"
 NGINX_SITE_CONF="/etc/nginx/sites-available/gotelegram"
 NGINX_SITE_LINK="/etc/nginx/sites-enabled/gotelegram"
 WEBSITE_ROOT="/var/www/gotelegram-site"
+# webroot certbot (ACME http-01): nginx отдаёт /.well-known/acme-challenge/ отсюда
+ACME_WEBROOT="/var/www/certbot"
 BACKUP_DIR="$GOTELEGRAM_DIR/backups"
 LOG_FILE="/var/log/gotelegram.log"
 BOT_DIR="/opt/gotelegram-bot"
@@ -172,18 +174,214 @@ _valid_ip() {
     return 0
 }
 
-get_server_ip() {
-    local ip raw
-    for url in "https://api.ipify.org" "https://icanhazip.com" "https://ifconfig.me"; do
-        raw=$(curl -s -4 --max-time 5 "$url" 2>/dev/null)
-        ip=$(echo "$raw" | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -1)
-        if [ -n "$ip" ] && _valid_ip "$ip"; then
-            echo "$ip"
-            return 0
-        fi
+# Публичный IPv4: годится в ссылки tg:// и в сверку с DNS. Не публичные:
+# 0/8, 10/8, 100.64/10 (CGNAT), 127/8, 169.254/16, 172.16/12, 192.0.0/24
+# (src на IPv6-only VPS с CLAT/464XLAT), 192.168/16, 198.18/15 (fake-ip в
+# TUN-режиме mihomo/sing-box) и 224/3 (мультикаст и резерв). Запись только
+# каноническая — четыре числа 0–255 без ведущих нулей и лишних символов: адрес
+# из кэша и ответы внешних сервисов дальше идут в echo -e, ссылки и jq как есть.
+_ip_is_public4() {
+    local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' re a b c
+    re="^${o}\\.${o}\\.${o}\\.${o}\$"
+    [[ "${1:-}" =~ $re ]] || return 1
+    a="${BASH_REMATCH[1]}"; b="${BASH_REMATCH[2]}"; c="${BASH_REMATCH[3]}"
+    case "$a" in 0|10|127) return 1 ;; esac
+    [ "$a" -ge 224 ] && return 1
+    [ "$a" = 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ] && return 1
+    [ "$a" = 169 ] && [ "$b" = 254 ] && return 1
+    [ "$a" = 172 ] && [ "$b" -ge 16 ] && [ "$b" -le 31 ] && return 1
+    [ "$a" = 192 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && return 1
+    [ "$a" = 192 ] && [ "$b" = 168 ] && return 1
+    [ "$a" = 198 ] && { [ "$b" = 18 ] || [ "$b" = 19 ]; } && return 1
+    return 0
+}
+
+# Адрес, с которого сервер ходит наружу: src маршрута к 1.1.1.1, без сети
+# (так же telemt_web_public_addr). WARP-egress (lib/warp_egress.sh) уводит в
+# свою таблицу только подсети Telegram — маршрут к 1.1.1.1 он не меняет.
+_server_route_src4() {
+    local out
+    command -v ip >/dev/null 2>&1 || return 1
+    out=$(ip -4 route get 1.1.1.1 2>/dev/null) || return 1
+    [[ "$out" =~ [[:space:]]src[[:space:]]+([0-9.]+) ]] || return 1
+    printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+# Кэш адреса за NAT — SERVER_IP_CACHE (/run/gotelegram/server_ip, tmpfs: после
+# перезагрузки пуст). Одна строка «epoch ip»: время внутри файла — переносимо,
+# без stat. Печатает адрес; rc 0 — свежий (моложе SERVER_IP_TTL, 1 ч),
+# 2 — устаревший или из будущего, 1 — файла нет или в нём не то.
+_server_ip_cache_get() {
+    local f="${SERVER_IP_CACHE:-/run/gotelegram/server_ip}" ttl="${SERVER_IP_TTL:-3600}"
+    local ts="" ip="" rest="" now
+    local IFS=$' \t\n'   # поля строки — не по IFS вызывающего
+    [ -f "$f" ] || return 1
+    { read -r ts ip rest; } 2>/dev/null < "$f" || true
+    [[ "$ts" =~ ^[1-9][0-9]{0,11}$ ]] && [ -z "$rest" ] && _ip_is_public4 "$ip" || return 1
+    printf '%s\n' "$ip"
+    [[ "$ttl" =~ ^[0-9]{1,9}$ ]] || ttl=3600
+    printf -v now '%(%s)T' -1
+    [ "$ts" -le "$now" ] && [ $((now - ts)) -lt "$ttl" ] && return 0
+    return 2
+}
+
+# Запись атомарная: временный файл в том же каталоге и mv поверх (mv заменяет
+# и ссылку, а не пишет через неё). Права — 600 от mktemp. $1 — файл, $2 — строка.
+_server_ip_file_put() {
+    local f="$1" d tmp
+    case "$f" in */*) d="${f%/*}" ;; *) d=. ;; esac
+    d="${d:-/}"
+    [ -d "$f" ] && return 1
+    mkdir -p "$d" 2>/dev/null || return 1
+    tmp=$(mktemp "$f.XXXXXX" 2>/dev/null) || return 1
+    if printf '%s\n' "$2" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null
+    return 1
+}
+
+_server_ip_cache_put() {
+    local now
+    _ip_is_public4 "${1:-}" || return 1
+    printf -v now '%(%s)T' -1
+    _server_ip_file_put "${SERVER_IP_CACHE:-/run/gotelegram/server_ip}" "$now $1"
+}
+
+# Отметка отказа внешних сервисов — «<кэш>.fail», одна строка «epoch».
+# get_server_ip пишет её после каждого неудачного опроса и снимает при успехе.
+# Читает — только по просьбе вызывающего (SERVER_IP_FAIL_BACKOFF): rc 0 —
+# отметка моложе $1 секунд; из будущего, кривая или нет файла — rc 1.
+_server_ip_fail_fresh() {
+    local f="${SERVER_IP_CACHE:-/run/gotelegram/server_ip}.fail" win="${1:-}" ts="" rest="" now
+    local IFS=$' \t\n'
+    [[ "$win" =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+    [ -f "$f" ] || return 1
+    { read -r ts rest; } 2>/dev/null < "$f" || true
+    [[ "$ts" =~ ^[1-9][0-9]{0,11}$ ]] && [ -z "$rest" ] || return 1
+    printf -v now '%(%s)T' -1
+    [ "$ts" -le "$now" ] && [ $((now - ts)) -lt "$win" ]
+}
+
+# Ловушка и уборка _server_ip_external: гасит недождавшиеся curl (с «wait» —
+# и дожидается), удаляет каталог. Переменные — локальные _server_ip_external
+# (динамическая область видимости bash); второй вызов ничего не делает.
+_server_ip_ext_cleanup() {
+    local k
+    for k in ${files[@]+"${!files[@]}"}; do
+        [ -n "${files[$k]}" ] && kill "${pids[$k]}" 2>/dev/null
     done
+    [ "${1:-}" = wait ] && wait ${pids[@]+"${pids[@]}"} 2>/dev/null
+    files=(); pids=()
+    [ -n "${dir:-}" ] && rm -rf "$dir"
+    dir=""
+}
+
+# Внешние сервисы — параллельно, общий бюджет SERVER_IP_BUDGET (3 с): каждому
+# curl --max-time на весь бюджет. Первый годный публичный IPv4 побеждает,
+# остальные запросы гасим и дожидаемся, временный каталог удаляем. curl — сам
+# фоновый процесс (без подоболочки вокруг), поэтому kill гасит именно его.
+# Ответ берём только целиком: -w дописывает строку «gt-http:код» после конца
+# передачи; пока её нет, файл ещё пишется. Готовность — опросом раз в 0,1 с,
+# не дольше бюджета + 1 с (curl, зависший мимо --max-time, не держит).
+# Опрос, а не wait -n: wait -n — с bash 4.3, и на пробе с настоящим curl один
+# прогон из нескольких ждал таймер (3 с вместо 2); опрос от таблицы заданий не зависит.
+# Тело — подоболочка с ловушками: Ctrl+C или обрыв SSH посреди опроса не
+# оставляют ни каталога, ни curl (фоновые curl SIGINT игнорируют). После
+# уборки сигнал повторяется себе — вызывающие видят прерывание, как раньше.
+_server_ip_external() (
+    local budget="${SERVER_IP_BUDGET:-3}" dir="" url n=0 i alive body got="" tick=0 start=$SECONDS
+    local -a pids=() files=()
+    trap '_server_ip_ext_cleanup' EXIT
+    trap '_server_ip_ext_cleanup; trap - INT; kill -INT $BASHPID' INT
+    trap '_server_ip_ext_cleanup; trap - TERM; kill -TERM $BASHPID' TERM
+    trap '_server_ip_ext_cleanup; trap - HUP; kill -HUP $BASHPID' HUP
+    command -v curl >/dev/null 2>&1 || return 1
+    [[ "$budget" =~ ^[1-9][0-9]?$ ]] || budget=3
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/gt-ip.XXXXXX" 2>/dev/null) || return 1
+    for url in "https://api.ipify.org" "https://icanhazip.com" "https://ifconfig.me"; do
+        n=$((n + 1))
+        curl -s -4 --max-time "$budget" -w '\ngt-http:%{http_code}\n' "$url" > "$dir/$n" 2>/dev/null &
+        pids+=("$!"); files+=("$dir/$n")
+    done
+    while :; do
+        n=0
+        for i in "${!files[@]}"; do
+            [ -n "${files[$i]}" ] || continue
+            # сначала жив ли, потом файл: умер до чтения — файл уже окончательный
+            alive=0; kill -0 "${pids[$i]}" 2>/dev/null && alive=1
+            body=""; IFS= read -r -d '' body 2>/dev/null < "${files[$i]}" || true
+            body="${body%$'\n'}"
+            case "$body" in
+                *gt-http:[0-9][0-9][0-9]) ;;
+                *) [ "$alive" = 1 ] && { n=$((n + 1)); continue; } ;;
+            esac
+            files[$i]=""
+            [ "${body##*gt-http:}" = 200 ] || continue
+            body="${body%gt-http:*}"; body="${body//[[:space:]]/}"
+            _ip_is_public4 "$body" && { got="$body"; break; }
+        done
+        { [ -n "$got" ] || [ "$n" = 0 ]; } && break
+        tick=$((tick + 1))
+        [ "$tick" -le $((budget * 10 + 10)) ] && [ $((SECONDS - start)) -le $((budget + 1)) ] || break
+        sleep 0.1 2>/dev/null || sleep 1   # sleep без дробей — раз в секунду
+    done
+    _server_ip_ext_cleanup wait   # недождавшиеся гасим и дожидаемся, каталог удаляем
+    [ -n "$got" ] || return 1
+    printf '%s\n' "$got"
+)
+
+# Публичный IPv4 сервера — шапка меню, ссылки tg:// в Lite, сверка DNS.
+# Порядок (2.10.55):
+#   1) src маршрута наружу, если он публичный, — сразу, без сети и кэша;
+#   2) за NAT (src приватный, нет ip или маршрута) — свежий кэш (1 ч);
+#   3) внешние сервисы параллельно, ≈3 с на всё; успех — в кэш, отметку
+#      отказа снять; отказ — отметка «<кэш>.fail» с временем. Шапка меню
+#      зовёт с SERVER_IP_FAIL_BACKOFF=300: после отказа 5 мин не спрашивает
+#      и не ждёт 3 с при каждой перерисовке. Остальные (ссылки tg://,
+#      установка, сверка DNS) без неё спрашивают каждый раз — краткий сбой
+#      сети не должен давать им «0.0.0.0»;
+#   4) устаревший кэш любого возраста — лучше, чем ничего;
+#   5) иначе «0.0.0.0» и rc 1 — на этот контракт опираются
+#      telemt_web_public_addr и edgeips_server_ips.
+# Раньше три сервиса шли по очереди, по 5 с и без кэша: при сбойном DNS
+# хостера шапка меню (перерисовка раз в 30 с) ждала до 15 с и показывала 0.0.0.0.
+get_server_ip() {
+    local ip stale now fail="${SERVER_IP_CACHE:-/run/gotelegram/server_ip}.fail"
+    if ip=$(_server_route_src4) && _ip_is_public4 "$ip"; then
+        printf '%s\n' "$ip"; return 0
+    fi
+    if ip=$(_server_ip_cache_get); then
+        printf '%s\n' "$ip"; return 0
+    fi
+    stale="$ip"   # устаревший адрес из кэша или пусто
+    if _server_ip_fail_fresh "${SERVER_IP_FAIL_BACKOFF:-}"; then
+        :   # недавний отказ, вызывающий просил паузу — сервисы не спрашиваем
+    elif ip=$(_server_ip_external); then
+        _server_ip_cache_put "$ip" || true
+        rm -f "$fail" 2>/dev/null
+        printf '%s\n' "$ip"; return 0
+    else
+        printf -v now '%(%s)T' -1
+        _server_ip_file_put "$fail" "$now" || true
+    fi
+    if [ -n "$stale" ]; then
+        printf '%s\n' "$stale"; return 0
+    fi
     echo "0.0.0.0"
     return 1
+}
+
+# AAAA-записи домена, по одной в строке; пусто — записей нет или DNS молчит.
+# Прокси слушает только IPv4 (generate_telemt_toml), поэтому AAAA у домена
+# отправляет клиентов с IPv6 туда, где их никто не ждёт: подключение висит до
+# таймаута или обрывается, пока клиент не догадается попробовать IPv4.
+domain_aaaa_records() {
+    local domain="$1"
+    [ -n "$domain" ] || return 0
+    command -v dig >/dev/null 2>&1 || return 0
+    # +short печатает и звенья CNAME — оставляем только сами адреса
+    dig +short +time=2 +tries=1 AAAA "$domain" 2>/dev/null | grep -E '^[0-9A-Fa-f:]+$' | grep ':' || true
 }
 
 _t_or() {
@@ -629,13 +827,10 @@ get_v1_config() {
         return 1
     fi
 
-    # Секрет читаем и у остановленного контейнера: `docker inspect` видит его,
-    # а `docker ps` без -a — нет. На остановленном контейнере установка раньше
-    # обрывалась на «Failed to extract secret» при каждой попытке.
-    local present
-    present=$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep "^${V1_CONTAINER_NAME}$")
+    local running
+    running=$(docker ps --format '{{.Names}}' 2>/dev/null | grep "^${V1_CONTAINER_NAME}$")
 
-    if [ -z "$present" ]; then
+    if [ -z "$running" ]; then
         # Пробуем из сохранённого конфига
         if [ -f "$V1_CONFIG_FILE" ]; then
             cat "$V1_CONFIG_FILE"
@@ -669,26 +864,23 @@ migrate_v1_to_v2() {
     old_port=$(echo "$v1_config" | jq -r '.port // 443')
     old_secret=$(echo "$v1_config" | jq -r '.secret // empty')
 
-    # Секрет mtg в telemt не переносится, он нужен только чтобы показать, что
-    # именно останавливаем. Не прочитался — это не повод бросать установку:
-    # раньше человек с таким контейнером не мог поставить pro вовсе.
     if [ -z "$old_secret" ]; then
-        log_warning "$(_t_or v1_no_secret 'Could not read the v1 secret; it is not carried over to v2 anyway.')"
+        log_warning "Failed to extract secret from v1. A new one will be generated."
+        return 1
     fi
 
     echo ""
     echo -e "  ${WHITE}$(_t_or v1_found_title 'Found v1 (mtg) installation:')${NC}"
     if type tf &>/dev/null; then
         echo -e "  $(tf v1_port "$old_port")"
-        [ -n "$old_secret" ] && echo -e "  $(tf v1_secret "${old_secret:0:16}")"
+        echo -e "  $(tf v1_secret "${old_secret:0:16}")"
     else
         echo -e "  Port: ${CYAN}${old_port}${NC}"
-        [ -n "$old_secret" ] && echo -e "  Secret: ${CYAN}${old_secret:0:16}...${NC}"
+        echo -e "  Secret: ${CYAN}${old_secret:0:16}...${NC}"
     fi
     echo ""
     echo -e "  ${YELLOW}$(_t_or warning 'Warning'):${NC} $(_t_or v1_incompatible 'mtg secret is NOT directly compatible with telemt.')"
     echo -e "  $(_t_or v1_new_link 'Clients will need a new link.')"
-    echo -e "  $(_t_or v1_stops_now 'The old proxy stops right away, before the mode choice: if you then cancel the install, no proxy is left on the server.')"
     echo ""
     echo -ne "  $(_t_or v1_stop_migrate 'Stop v1 container and migrate to v2? [Y/n]:') "
     read -r ans

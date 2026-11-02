@@ -1,6 +1,6 @@
 #!/bin/bash
 # ══════════════════════════════════════════════════════════════════════════════
-# goTelegram Pro v2.10.50 — MTProxy powered by telemt (Rust + Tokio)
+# goTelegram Pro v2.10.60 — MTProxy powered by telemt (Rust + Tokio)
 # Anti-DPI • Fake TLS • TCP Splice • JA3/JA4 Resistance • i18n (EN/RU)
 #
 # Install:
@@ -72,7 +72,11 @@ show_main_menu() {
     domain=$(config_get domain 2>/dev/null || echo "")
     secret=$(get_config_value secret 2>/dev/null || echo "")
     port=$(get_config_value port 2>/dev/null || echo "443")
-    ip=$(get_server_ip 2>/dev/null || echo "N/A")
+    # get_server_ip при отказе печатает 0.0.0.0: «|| echo» внутри $(…) давал
+    # две строки, «0.0.0.0» и «N/A». Подставляем N/A вместо, а не вслед.
+    # Пауза после отказа (300 с) — только здесь: за NAT без ответа сервисов
+    # иначе каждая перерисовка ждала бы 3 с (см. get_server_ip).
+    ip=$(SERVER_IP_FAIL_BACKOFF=300 get_server_ip 2>/dev/null) || ip="N/A"
 
     local W=54
     local line; line=$(printf '━%.0s' $(seq 1 $W))
@@ -109,7 +113,7 @@ show_main_menu() {
     # Site (pro)
     if [ "$mode" = "pro" ] && [ -n "$domain" ]; then
         local site_icon site_color
-        if curl -sk --max-time 3 "https://${domain}/" -o /dev/null 2>/dev/null; then
+        if site_local_ok "$domain"; then
             site_icon="●"; site_color="${GREEN}"
         else
             site_icon="✗"; site_color="${RED}"
@@ -132,6 +136,20 @@ show_main_menu() {
     echo -e "  ${WHITE}$(t net_ip)${NC}    ${CYAN}${ip}${NC}    ${WHITE}$(t net_port)${NC} ${CYAN}${port}${NC}    ${WHITE}$(t net_mode)${NC} ${CYAN}${mode}${NC}"
     if [ -n "$domain" ]; then
         echo -e "  ${WHITE}$(t net_domain)${NC} ${CYAN}${domain}${NC}"
+        # Прокси слушает только IPv4: AAAA у домена уводит IPv6-клиентов в пустоту
+        local _aaaa; _aaaa=$(domain_aaaa_records "$domain" | head -3 | paste -sd ' ' -)
+        [ -n "$_aaaa" ] && echo -e "  ${YELLOW}⚠${NC} ${YELLOW}$(tf dns_aaaa_warn "$domain" "$_aaaa")${NC}"
+        # Домен и имя WEB должны указывать на КАЖДЫЙ адрес сервера: адрес без
+        # A-записи клиенты по ссылке не увидят (если он не запасной для SSH)
+        if [ "$mode" = "pro" ] && type edgeips_dns_warn >/dev/null 2>&1; then
+            local _dnsw _dn _whost
+            _whost=$(telemt_web_host 2>/dev/null || true)
+            for _dn in "$domain" "$_whost"; do
+                [ -n "$_dn" ] || continue
+                _dnsw=$(edgeips_dns_warn "$_dn" "$ip")
+                [ -n "$_dnsw" ] && echo -e "  ${YELLOW}⚠${NC} ${YELLOW}${_dnsw}${NC}"
+            done
+        fi
     fi
 
     # Несколько внешних адресов — показываем распределение прямо в шапке: это
@@ -219,6 +237,7 @@ submenu_proxy() {
         echo -e "  ${CYAN}7${NC}) $(t proxy_logs)"
         echo -e "  ${CYAN}8${NC}) $(t proxy_change_mode)"
         echo -e "  ${CYAN}9${NC}) $(t usr_title)"
+        echo -e "  ${CYAN}10${NC}) $(tf proxy_tls_item "$(tls_protocols_label)")"
         echo -e "  ${CYAN}0${NC}) $(t back)"
         echo -e "  ${DIM}$(printf '─%.0s' {1..54})${NC}"
         echo -ne "  ${WHITE}$(t choose):${NC} "
@@ -236,6 +255,7 @@ submenu_proxy() {
             7) menu_logs ;;
             8) menu_change_mode ;;
             9) menu_users ;;
+            10) tls_protocols_menu ;;
             0) break ;;
             *) log_error "$(t invalid_choice)" ;;
         esac
@@ -733,10 +753,18 @@ write_normalized_gotelegram_config() {
     mekofix_off=$(read_config_or_default mekofix_builtin_off "")
     # miniapp_path и настройки WEB в этом списке отсутствовали и терялись при
     # каждом обновлении: панель на домене выключалась сама собой.
-    local miniapp_path web_enabled web_carrier
+    local miniapp_path web_enabled web_carrier web_host
     miniapp_path=$(read_config_or_default miniapp_path "")
     web_enabled=$(read_config_or_default web_enabled "")
     web_carrier=$(read_config_or_default web_carrier "")
+    # Отдельное имя WEB: без него следующая перегенерация молча вернула бы WEB
+    # на основной домен, где он душит обычные ссылки за тем же NAT
+    web_host=$(read_config_or_default web_host "")
+    # Версии TLS сайта: без ключа обновление вернуло бы TLSv1.3 тому, кто его
+    # снял (провайдер резал 443). Значение не проверяем — это делает
+    # nginx_tls_protocols при генерации, и в nginx сырое не попадает.
+    local tls_protocols
+    tls_protocols=$(read_config_or_default tls_protocols "")
     warp_egress=$(read_config_or_default warp_egress "")
     warp_key=$(read_config_or_default warp_key "")
     warp_tier=$(read_config_or_default warp_tier "")
@@ -765,6 +793,8 @@ write_normalized_gotelegram_config() {
         --arg miniapp_path "$miniapp_path" \
         --arg web_enabled "$web_enabled" \
         --arg web_carrier "$web_carrier" \
+        --arg web_host "$web_host" \
+        --arg tls_protocols "$tls_protocols" \
         --arg warp_egress "$warp_egress" \
         --arg warp_key "$warp_key" \
         --arg warp_tier "$warp_tier" \
@@ -793,6 +823,8 @@ write_normalized_gotelegram_config() {
         + (if $miniapp_path != "" then {miniapp_path: $miniapp_path} else {} end)
         + (if $web_enabled != "" then {web_enabled: $web_enabled} else {} end)
         + (if $web_carrier != "" then {web_carrier: $web_carrier} else {} end)
+        + (if $web_host != "" then {web_host: $web_host} else {} end)
+        + (if $tls_protocols != "" then {tls_protocols: $tls_protocols} else {} end)
         + (if $warp_egress != "" then {warp_egress: $warp_egress} else {} end)
         + (if $warp_key != "" then {warp_key: $warp_key} else {} end)
         + (if $warp_tier != "" then {warp_tier: $warp_tier} else {} end)
@@ -829,6 +861,446 @@ net.ipv4.tcp_congestion_control=cubic"
     sysctl --system >/dev/null 2>&1 || true
     sysctl -w net.ipv4.tcp_congestion_control=cubic >/dev/null 2>&1 || true
     log_info "Сетевые sysctl: cubic + fq_codel (bbr отключён — ломает узкий MSS)"
+    return 0
+}
+
+# ── DNS сервера: порядок nameserver и options в /etc/resolv.conf ─────────────
+# 29.10.2026, сервер владельца: файл хостера (SolusVM) с 8.8.8.8 первым, а 8.8.8.8
+# терял ~2 запроса из 5. glibc ждёт ответа 5 с, прежде чем спросить следующий
+# сервер, — загрузки, certbot и всё, что ходит по именам, тормозило и падало.
+# Ручная правка (1.1.1.1 первым, options timeout:1 attempts:2) дала 20/20.
+# Здесь то же самое автоматически: сбоящие серверы — ниже, timeout:1, attempts
+# не меньше 2. Ни один сервер не удаляется; комментарии и прочие строки остаются
+# дословно на своих местах. Ссылку, файл менеджера DNS и локальный кэш не трогаем.
+# Хостер может переписать файл — следующее обновление продукта применит настройку
+# снова. Выключатель — файл /etc/resolv.conf.gotelegram.off (рядом с самим файлом:
+# переживает обновление, переустановку и удаление). Подробно — DOCS_AI.md, раздел
+# «DNS сервера». Функция не роняет установку: всё — в подоболочке, выход 0.
+DNS_RESOLV_CONF="${DNS_RESOLV_CONF:-/etc/resolv.conf}"
+DNS_TUNE_FALLBACKS="1.1.1.1 8.8.8.8 9.9.9.9"
+# Маркер — одна строка в конце файла (ASCII: файл читают не только glibc).
+DNS_TUNE_MARK_PREFIX="# goTelegram Pro dns_tune:"
+DNS_TUNE_MARK="${DNS_TUNE_MARK_PREFIX} slow nameservers moved down, options timeout:1 attempts>=2; original: resolv.conf.gotelegram.orig; off: touch resolv.conf.gotelegram.off"
+# Метка запасного — отдельная строка-комментарий прямо перед его nameserver.
+# Не хвостом строки: парсер BIND (dig, host, nslookup) на «extra junk» после
+# адреса отказывается читать resolv.conf. Запасной не замеряется, не
+# переставляется и всегда стоит после исходных серверов.
+DNS_TUNE_FB_MARK_PREFIX="# goTelegram Pro dns_tune fallback:"
+DNS_TUNE_FB_MARK="${DNS_TUNE_FB_MARK_PREFIX} the next nameserver was added because the only one was losing queries"
+
+# Адрес годится для dig: каноничный IPv4 или IPv6 (у IPv6 можно %интерфейс).
+# Всё прочее в dig не уходит — и не удаляется из файла.
+_dns_ns_valid() {
+    local a="${1:-}" h s c o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+    local re4="^${o}[.]${o}[.]${o}[.]${o}\$"
+    local re64="^[0-9A-Fa-f:]+:${o}[.]${o}[.]${o}[.]${o}\$"
+    [[ "$a" =~ $re4 ]] && return 0
+    h="${a%%\%*}"
+    if [[ "$a" == *%* ]]; then
+        s="${a#*%}"
+        [[ "$s" =~ ^[A-Za-z0-9_.-]{1,32}$ ]] || return 1
+    fi
+    [ "${#h}" -le 45 ] || return 1
+    [[ "$h" == *:*:* && "$h" != *:::* ]] || return 1
+    c="${h/::/}"; [[ "$c" != *::* ]] || return 1          # «::» не больше одного
+    c="${h//[^:]/}"; [ "${#c}" -le 8 ] || return 1         # не больше 8 групп
+    [[ "$h" =~ [0-9A-Fa-f]{5} ]] && return 1                # группа — до 4 знаков
+    [[ "$h" =~ ^[0-9A-Fa-f:]+$ ]] && return 0
+    [[ "$h" =~ $re64 ]] && return 0                         # ::ffff:1.2.3.4
+    return 1
+}
+
+# Локальный адрес: свой кэш DNS (systemd-resolved 127.0.0.53, dnsmasq, unbound…).
+# timeout:1 к нему вреден, а порядок за ним ведёт сам кэш — такой файл не трогаем.
+_dns_ns_is_local() {
+    local a="${1:-}" z
+    a="${a%%\%*}"; a="${a,,}"
+    case "$a" in 127.*|0.0.0.0|::ffff:127.*|::ffff:7f*|::ffff:0.0.0.0) return 0 ;; esac
+    if [[ "$a" == *:* ]]; then
+        z="${a//[0:]/}"                                     # ::1 и :: в любой записи
+        { [ -z "$z" ] || { [ "$z" = 1 ] && [[ "$a" == *1 ]]; }; } && return 0
+    fi
+    return 1
+}
+
+# Числовой IPv4 в нестандартной записи (127.1, 0x7f.1, 0177.0.0.1, 2130706433):
+# glibc понимает его через inet_aton, мы — нет; такой файл не трогаем.
+_dns_ns_odd_v4() {
+    [[ "${1:-}" =~ ^(0[xX][0-9A-Fa-f]*|[0-9]+)([.](0[xX][0-9A-Fa-f]*|[0-9]+)){0,3}$ ]]
+}
+
+# Внутренний адрес хостера (10/8, 172.16/12, 192.168/16, 100.64/10 — например,
+# Alibaba 100.100.2.136, 169.254/16, fc00::/7, fe80::/10). На внутренние имена
+# публичный сервер отвечает NXDOMAIN, и glibc к следующему уже не идёт, — поэтому
+# при таком адресе в файле порядок не трогаем. Только для годных адресов.
+_dns_ns_is_private() {
+    local a="${1:-}" g
+    a="${a%%\%*}"; a="${a,,}"
+    # IPv4-mapped: ::ffff:a.b.c.d, 0:0:0:0:0:ffff:a.b.c.d и hex ::ffff:XXXX:YYYY
+    if [[ "$a" =~ ^[0:]*:ffff:(.+)$ ]]; then
+        a="${BASH_REMATCH[1]}"
+        if [[ "$a" =~ ^([0-9a-f]{1,4}):([0-9a-f]{1,4})$ ]]; then
+            g=$((16#${BASH_REMATCH[1]}))
+            a="$((g >> 8)).$((g & 255)).0.0"
+        fi
+    fi
+    if [[ "$a" =~ ^([0-9]{1,3})[.]([0-9]{1,3})[.][0-9]{1,3}[.][0-9]{1,3}$ ]]; then
+        local o1="${BASH_REMATCH[1]}" o2="${BASH_REMATCH[2]}"
+        case "$o1" in
+            10)  return 0 ;;
+            172) [ "$o2" -ge 16 ] && [ "$o2" -le 31 ] && return 0 ;;
+            192) [ "$o2" = 168 ] && return 0 ;;
+            100) [ "$o2" -ge 64 ] && [ "$o2" -le 127 ] && return 0 ;;
+            169) [ "$o2" = 254 ] && return 0 ;;
+        esac
+        return 1
+    fi
+    [[ "$a" == *:* ]] || return 1
+    g="${a%%:*}"; [ -n "$g" ] || return 1                # «::…» — нули впереди
+    while [ "${#g}" -lt 4 ]; do g="0$g"; done
+    case "$g" in fc*|fd*|fe[89ab]*) return 0 ;; esac
+    return 1
+}
+
+# Строка из файла — для экрана и журнала: log_* выводят через echo -e, поэтому
+# убираем обратную косую черту и управляющие символы. В сам файл идёт дословно.
+_dns_safe() {
+    local s="${1-}"
+    s="${s//\\/}"; s="${s//[[:cntrl:]]/}"
+    printf '%s' "$s"
+}
+
+# Комментарий от менеджера DNS, который сам переписывает файл. Печатает имя.
+_dns_manager_of() {
+    case "${1,,}" in
+        *networkmanager*)   echo NetworkManager ;;
+        *systemd-resolved*) echo systemd-resolved ;;
+        *resolvconf*)       echo resolvconf ;;
+        *dhcpcd*)           echo dhcpcd ;;
+        *connman*|*"connection manager"*) echo connman ;;
+        *netconfig*)        echo netconfig ;;
+        *) return 1 ;;
+    esac
+}
+
+_dns_have_dig() { command -v dig >/dev/null 2>&1; }
+
+# Сколько из 8 запросов к серверу $1 остались без ответа: печатает 0..8.
+# Ответ засчитан только при коде 0 и «status: NOERROR». HOME — несуществующий:
+# ~/.digrc (например, +short) спрятал бы строку статуса; ключ -r есть не у всех dig.
+# Отдельная функция — чтобы самопроверка могла её подменить.
+_dns_ns_losses() {
+    local ns="${1:-}" i lost=0 out
+    _dns_ns_valid "$ns" || return 1
+    for i in 1 2 3 4 5 6 7 8; do
+        if out=$(HOME=/nonexistent dig +time=1 +tries=1 "@${ns}" . NS 2>/dev/null) \
+           && [[ "$out" == *"status: NOERROR"* ]]; then
+            :
+        else
+            lost=$((lost + 1))
+        fi
+    done
+    echo "$lost"
+}
+
+# attempts уже не меньше 2? (число любой длины, ведущие нули — как у atoi)
+_dns_attempts_ok() {
+    local v="${1:-}"
+    [[ "$v" =~ ^[0-9]+$ ]] || return 1
+    v="${v#"${v%%[!0]*}"}"
+    [ "${#v}" -ge 2 ] || [ "${v:-0}" -ge 2 ]
+}
+
+# Запись на месте: тот же inode, права, владелец и контекст SELinux; работает и
+# для файла, примонтированного в контейнер (rename там даёт EBUSY).
+_dns_write_in_place() { cat "$1" > "$2"; }
+
+dns_resolver_tune() {
+    (
+        _DT_WORK="" _DT_TMP=""
+        trap '[ -n "${_DT_WORK:-}" ] && rm -rf "$_DT_WORK"; [ -n "${_DT_TMP:-}" ] && rm -f "$_DT_TMP"' EXIT
+        _dns_resolver_tune_run
+    )
+    return 0
+}
+
+_dns_resolver_tune_run() {
+    local conf="${DNS_RESOLV_CONF:-/etc/resolv.conf}"
+    local orig="${conf}.gotelegram.orig" off="${conf}.gotelegram.off"
+    if [ -e "$off" ] || [ -L "$off" ]; then
+        log_info "$(tf dns_tune_off "$off" "$conf")"; log_to_file "dns_tune: $off exists, $conf untouched"
+        return 0
+    fi
+    if [ -L "$conf" ] || [ ! -f "$conf" ]; then
+        log_info "$(tf dns_tune_skip_link "$conf")"; log_to_file "dns_tune: $conf is a symlink or not a regular file, untouched"
+        return 0
+    fi
+    _DT_WORK=$(mktemp -d "${TMPDIR:-/tmp}/gt-dns.XXXXXX" 2>/dev/null) || _DT_WORK=""
+    if [ -z "$_DT_WORK" ] || ! cat "$conf" > "$_DT_WORK/cur" 2>/dev/null; then
+        log_warning "$(tf dns_tune_unreadable "$conf")"; return 0
+    fi
+
+    # ── Разбор как у glibc: ключевое слово с начала строки, за ним пробел или таб;
+    # адрес nameserver — до первого пробела или таба (glibc 2.26+: strpbrk " \t\n",
+    # затем inet_aton_exact; «1.1.1.1#x» для неё негоден). Строки храним дословно.
+    local -a L=() kind=() addr=()
+    local line rest a i mgr=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        L+=("$line")
+        case "$line" in
+            "$DNS_TUNE_MARK_PREFIX"*) kind+=(mark); addr+=("") ;;
+            "$DNS_TUNE_FB_MARK_PREFIX"*) kind+=(fbmark); addr+=("") ;;
+            '#'*|';'*)
+                kind+=(text); addr+=("")
+                [ -n "$mgr" ] || mgr=$(_dns_manager_of "$line") || mgr="" ;;
+            nameserver[[:blank:]]*)
+                rest="${line#nameserver}"; rest="${rest#"${rest%%[![:blank:]]*}"}"
+                a="${rest%%[[:blank:]]*}"
+                if _dns_ns_valid "$a"; then kind+=(ns); else kind+=(nsbad); fi
+                addr+=("$a") ;;
+            options[[:blank:]]*) kind+=(opt); addr+=("") ;;
+            *) kind+=(text); addr+=("") ;;
+        esac
+    done < "$_DT_WORK/cur"
+    # Запасной — годный nameserver сразу за своей меткой. Метка без него — лишняя:
+    # при записи убирается.
+    for i in "${!L[@]}"; do
+        [ "${kind[$i]}" = fbmark ] || continue
+        if [ "${kind[$((i + 1))]-}" = ns ]; then kind[$((i + 1))]=fbns; else kind[$i]=orphan; fi
+    done
+
+    if [ -n "$mgr" ]; then
+        log_info "$(tf dns_tune_skip_manager "$conf" "$mgr")"; log_to_file "dns_tune: $conf is managed by $mgr, untouched"
+        return 0
+    fi
+    local -a vi=() fbi=()               # исходные серверы с годным адресом; запасные
+    local sa
+    for i in "${!L[@]}"; do
+        case "${kind[$i]}" in ns|nsbad|fbns) ;; *) continue ;; esac
+        a="${addr[$i]}"; sa=""
+        { _dns_ns_is_local "$a" || { [ "${kind[$i]}" = nsbad ] && _dns_ns_odd_v4 "$a"; }; } && sa=$(_dns_safe "$a")
+        if _dns_ns_is_local "$a"; then
+            log_info "$(tf dns_tune_skip_local "$conf" "$sa")"; log_to_file "dns_tune: $conf has local nameserver $sa, untouched"
+            return 0
+        fi
+        if [ "${kind[$i]}" = nsbad ] && _dns_ns_odd_v4 "$a"; then
+            log_info "$(tf dns_tune_skip_odd "$conf" "$sa")"; log_to_file "dns_tune: $conf has nameserver in non-canonical form ($sa), untouched"
+            return 0
+        fi
+        case "${kind[$i]}" in ns) vi+=("$i") ;; fbns) fbi+=("$i") ;; esac
+    done
+    if [ "${#vi[@]}" -eq 0 ] && [ "${#fbi[@]}" -gt 0 ]; then
+        # Строку хостера убрали, остался только наш запасной — теперь он обычный сервер.
+        for i in "${fbi[@]}"; do kind[$i]=ns; kind[$((i - 1))]=orphan; vi+=("$i"); done
+        fbi=()
+    fi
+    if [ "${#vi[@]}" -eq 0 ]; then
+        log_info "$(tf dns_tune_skip_nons "$conf")"; log_to_file "dns_tune: no usable nameserver in $conf, untouched"
+        return 0
+    fi
+    local single=0 priv=""
+    [ "${#vi[@]}" -eq 1 ] && single=1
+    for i in "${vi[@]}"; do
+        _dns_ns_is_private "${addr[$i]}" && { priv="${addr[$i]}"; break; }
+    done
+
+    # ── options: все строки — в одну на месте первой; у ключ:значение действует
+    # последнее значение; timeout:1 всегда, attempts не меньше 2 ──
+    local -a okeys=() toks=()
+    local -A oval=() ohas=()
+    local tok key opts_before=""
+    for i in "${!L[@]}"; do
+        [ "${kind[$i]}" = opt ] || continue
+        opts_before+="${opts_before:+ | }${L[$i]}"
+        IFS=$' \t\n' read -r -a toks <<< "${L[$i]#options}"
+        for tok in "${toks[@]}"; do
+            if [[ "$tok" == *:* ]]; then key="k:${tok%%:*}"; oval[$key]="${tok#*:}"; else key="f:$tok"; fi
+            [ -n "${ohas[$key]+x}" ] || { ohas[$key]=1; okeys+=("$key"); }
+        done
+    done
+    [ -n "${ohas[k:timeout]+x}" ] || { ohas[k:timeout]=1; okeys+=("k:timeout"); }
+    oval[k:timeout]=1
+    if ! _dns_attempts_ok "${oval[k:attempts]-}"; then
+        [ -n "${ohas[k:attempts]+x}" ] || { ohas[k:attempts]=1; okeys+=("k:attempts"); }
+        oval[k:attempts]=2
+    fi
+    local opt_line="options"
+    for key in "${okeys[@]}"; do
+        case "$key" in k:*) opt_line+=" ${key#k:}:${oval[$key]}" ;; *) opt_line+=" ${key#f:}" ;; esac
+    done
+
+    # ── Замер: разные серверы параллельно; при одном сервере без запасного —
+    # сразу и кандидаты в запасные. Один сервер с запасным замерять незачем:
+    # порядок у одного не меняется, второй запасной не добавляется. ──
+    local -a cand=() mq=() pids=()
+    local -A loss=() seen=()
+    local c
+    if [ "$single" = 1 ] && [ "${#fbi[@]}" -gt 0 ]; then
+        :
+    elif _dns_have_dig; then
+        for i in "${vi[@]}"; do
+            a="${addr[$i]}"; [ -n "${seen[$a]+x}" ] && continue
+            seen[$a]=1; mq+=("$a")
+        done
+        if [ "$single" = 1 ] && [ -z "${ohas[f:rotate]+x}" ]; then
+            local -a fbs=()
+            IFS=$' \t\n' read -r -a fbs <<< "$DNS_TUNE_FALLBACKS"
+            for c in "${fbs[@]}"; do
+                [ -n "${seen[$c]+x}" ] && continue
+                for i in "${!addr[@]}"; do [ "${addr[$i]}" = "$c" ] && continue 2; done
+                seen[$c]=1; cand+=("$c"); mq+=("$c")
+            done
+        fi
+        log_info "$(tf dns_tune_measuring "$conf")"
+        for i in "${!mq[@]}"; do
+            _dns_ns_losses "${mq[$i]}" > "$_DT_WORK/m$i" 2>/dev/null &
+            pids+=("$!")
+        done
+        # wait по номерам: голый wait ждал бы и чужие фоновые задачи (спиннер)
+        for i in "${!mq[@]}"; do
+            wait "${pids[$i]}" 2>/dev/null
+            a=$(cat "$_DT_WORK/m$i" 2>/dev/null)
+            [[ "$a" =~ ^[0-8]$ ]] && loss[${mq[$i]}]="$a"
+        done
+        local measured=""
+        for c in "${mq[@]}"; do measured+=" ${c}=${loss[$c]-?}/8"; done
+        log_to_file "dns_tune: lost of 8:${measured}"
+    else
+        log_info "$(t dns_tune_nodig)"; log_to_file "dns_tune: no dig, nameserver order left as is"
+    fi
+
+    # ── Порядок: сбоящие (от 2 потерь из 8) — ниже здоровых, в прежнем взаимном
+    # порядке. Не трогаем, если сервер один, если в файле есть внутренний адрес
+    # хостера или если сбоят все. Сообщения о перестановке и запасном — в pend:
+    # они выводятся только после успешной записи. ──
+    local fb="" l e
+    local -a good=() bad=() order=() pend=()
+    for i in "${vi[@]}"; do
+        l="${loss[${addr[$i]}]-}"
+        if [ -n "$l" ] && [ "$l" -ge 2 ]; then bad+=("$i"); else good+=("$i"); fi
+    done
+    order=("${vi[@]}")
+    if [ "$single" = 1 ]; then
+        if [ "${#bad[@]}" -gt 0 ] && [ "${#fbi[@]}" -eq 0 ]; then
+            a="${addr[${vi[0]}]}"; l="${loss[$a]}"
+            for c in "${cand[@]}"; do [ "${loss[$c]-}" = 0 ] && { fb="$c"; break; }; done
+            if [ -n "${ohas[f:rotate]+x}" ]; then
+                # rotate: glibc начинает запросы по очереди с каждого сервера, запасной
+                # стал бы равноправным первым — и внутренние имена хостера получали бы
+                # NXDOMAIN от публичного. Только предупреждаем.
+                log_warning "$(tf dns_tune_no_fallback_rotate "$a" "$l")"
+                log_to_file "dns_tune: $a lost $l of 8, no fallback added: options rotate"
+            elif [ -n "$fb" ]; then
+                pend+=("$(tf dns_tune_fallback "$a" "$l" "$fb")")
+            else
+                local cl=""; for c in "${cand[@]}"; do cl+="${cl:+, }$c"; done
+                log_warning "$(tf dns_tune_no_fallback "$a" "$l" "$cl")"
+            fi
+        fi
+    elif [ "${#bad[@]}" -gt 0 ] && [ -n "$priv" ]; then
+        local -a would=("${good[@]}" "${bad[@]}")
+        for e in "${bad[@]}"; do
+            l="${loss[${addr[$e]}]}"
+            if [ "${would[*]}" = "${vi[*]}" ]; then         # сбоящие и так ниже здоровых
+                log_info "$(tf dns_tune_slow_kept "${addr[$e]}" "$l")"
+            else
+                log_warning "$(tf dns_tune_slow_private "${addr[$e]}" "$l" "$priv")"
+            fi
+            log_to_file "dns_tune: ${addr[$e]} lost $l of 8, order kept: private address $priv in the file"
+        done
+    elif [ "${#bad[@]}" -gt 0 ] && [ "${#good[@]}" -eq 0 ]; then
+        local lst=""
+        for e in "${bad[@]}"; do lst+="${lst:+, }${addr[$e]} ${loss[${addr[$e]}]}/8"; done
+        log_warning "$(tf dns_tune_all_bad "$lst")"
+    elif [ "${#bad[@]}" -gt 0 ]; then
+        order=("${good[@]}" "${bad[@]}")
+        local moved=0; [ "${order[*]}" = "${vi[*]}" ] || moved=1
+        for e in "${bad[@]}"; do
+            l="${loss[${addr[$e]}]}"
+            if [ "$moved" = 1 ]; then
+                pend+=("$(tf dns_tune_slow "${addr[$e]}" "$l")")
+            else
+                log_info "$(tf dns_tune_slow_kept "${addr[$e]}" "$l")"
+            fi
+        done
+    fi
+
+    # ── Сборка: исходные nameserver — в прежние гнёзда в новом порядке; сразу за
+    # последним гнездом — запасные с метками (прежние, затем новый); прочее —
+    # дословно на своих местах ──
+    local -a out=() curb=()
+    local k=0 marks=0 orphans=0 opt_done=0 j
+    for i in "${!L[@]}"; do
+        case "${kind[$i]}" in
+            mark) marks=$((marks + 1)); continue ;;
+            orphan) orphans=$((orphans + 1)); continue ;;
+            fbmark|fbns) ;;
+            ns)
+                out+=("${L[${order[$k]}]}"); k=$((k + 1))
+                if [ "$k" -eq "${#order[@]}" ]; then
+                    for j in "${fbi[@]}"; do out+=("${L[$((j - 1))]}" "${L[$j]}"); done
+                    [ -z "$fb" ] || out+=("$DNS_TUNE_FB_MARK" "nameserver $fb")
+                fi ;;
+            opt) [ "$opt_done" = 1 ] || { out+=("$opt_line"); opt_done=1; } ;;
+            *) out+=("${L[$i]}") ;;
+        esac
+        curb+=("${L[$i]}")
+    done
+    [ "$opt_done" = 1 ] || out+=("$opt_line")
+
+    local ns_before="" ns_after=""
+    for i in "${vi[@]}"; do ns_before+="${ns_before:+, }${addr[$i]}"; done
+    for e in "${order[@]}"; do ns_after+="${ns_after:+, }${addr[$e]}"; done
+    for j in "${fbi[@]}"; do ns_after+=", ${addr[$j]}"; done
+    [ -z "$fb" ] || ns_after+=", $fb"
+
+    printf '%s\n' "${curb[@]}" > "$_DT_WORK/cur_body"
+    printf '%s\n' "${out[@]}"  > "$_DT_WORK/new_body"
+    if cmp -s "$_DT_WORK/cur_body" "$_DT_WORK/new_body" && [ "$marks" -le 1 ] && [ "$orphans" = 0 ]; then
+        log_info "$(tf dns_tune_ok "$conf")"; log_to_file "dns_tune: $conf already tuned, unchanged"
+        return 0
+    fi
+    { cat "$_DT_WORK/new_body"; printf '%s\n' "$DNS_TUNE_MARK"; } > "$_DT_WORK/new" || {
+        log_warning "$(tf dns_tune_nowrite "$conf")"; return 0; }
+    cmp -s "$_DT_WORK/new" "$_DT_WORK/cur" && return 0
+
+    # ── Запись: копия исходника один раз, tmp рядом, замена на месте, сверка ──
+    if [ ! -w "$conf" ]; then
+        log_warning "$(tf dns_tune_nowrite "$conf")"; log_to_file "dns_tune: $conf not writable, untouched"
+        return 0
+    fi
+    if ! cmp -s "$_DT_WORK/cur" "$conf"; then
+        log_warning "$(tf dns_tune_raced "$conf")"; log_to_file "dns_tune: $conf changed during the check, untouched"
+        return 0
+    fi
+    if [ ! -e "$orig" ] && [ ! -L "$orig" ]; then
+        if ! { cp -p "$conf" "$orig" 2>/dev/null && cmp -s "$conf" "$orig"; }; then
+            rm -f "$orig" 2>/dev/null
+            log_warning "$(tf dns_tune_nobackup "$orig")"; log_to_file "dns_tune: cannot save $orig, $conf untouched"
+            return 0
+        fi
+    fi
+    local dir
+    case "$conf" in */*) dir="${conf%/*}" ;; *) dir=. ;; esac
+    [ -n "$dir" ] || dir=/
+    _DT_TMP=$(mktemp "$dir/.gotelegram-resolv.XXXXXX" 2>/dev/null) || _DT_TMP=""
+    if [ -z "$_DT_TMP" ] || ! cat "$_DT_WORK/new" > "$_DT_TMP" 2>/dev/null || ! cmp -s "$_DT_WORK/new" "$_DT_TMP"; then
+        log_warning "$(tf dns_tune_nowrite "$conf")"; log_to_file "dns_tune: cannot write temp file in $dir, $conf untouched"
+        return 0
+    fi
+    if _dns_write_in_place "$_DT_TMP" "$conf" 2>/dev/null && cmp -s "$_DT_TMP" "$conf"; then
+        local msg sopt sopt_before
+        for msg in "${pend[@]}"; do log_warning "$msg"; done
+        sopt=$(_dns_safe "$opt_line"); sopt_before=$(_dns_safe "${opts_before:-none}")
+        log_info "$(tf dns_tune_done "$conf" "$ns_after" "$sopt" "$orig")"
+        log_to_file "dns_tune: $conf updated; nameserver: $ns_before -> $ns_after; options: '$sopt_before' -> '$sopt'${fb:+; fallback added below: $fb}; original: $orig"
+        return 0
+    fi
+    if _dns_write_in_place "$_DT_WORK/cur" "$conf" 2>/dev/null && cmp -s "$_DT_WORK/cur" "$conf"; then
+        log_warning "$(tf dns_tune_restored "$conf")"; log_to_file "dns_tune: write to $conf failed, previous content restored"
+    else
+        log_warning "$(tf dns_tune_restore_fail "$conf" "$orig")"; log_to_file "dns_tune: write to $conf failed and restore failed; original: $orig"
+    fi
     return 0
 }
 
@@ -1322,8 +1794,15 @@ _auto_migrate_legacy_state_locked() {
     fi
 
     apply_network_sysctl
+    dns_resolver_tune
     apply_log_hygiene
     metrics_install_timer
+    # Каталог ACME, созданный при umask 077/027 (700/750), давал nginx 403 —
+    # продление сертификата и имя WEB падали. Чиним на каждом обновлении Pro.
+    # Не тронули (например, владелец www-data), но nginx проходит — молчим.
+    if [ "$mode" = "pro" ] && type acme_webroot_prepare >/dev/null 2>&1; then
+        acme_webroot_prepare || acme_webroot_web_ok || log_warning "$(tf acme_webroot_left "$ACME_WEBROOT")"
+    fi
     # Записываем версию в config.json. Раньше её туда не писал НИКТО: миграция
     # поле только читала, чтобы понять, откуда обновляемся, и ставила файл-маркер.
     # А бот и панель берут версию именно из config.json (там «единый источник
@@ -1358,6 +1837,8 @@ show_upgrade_changelog() {
     echo -e "  $(t upd_l6)"
     echo -e "  $(t upd_l7)"
     echo -e "  $(t upd_l8)"
+    echo -e "  $(t upd_l9)"
+    echo -e "  $(t upd_l10)"
     echo ""
     echo -ne "  ${DIM}$(t press_enter_to_return)${NC}"
     read -r _ || true
@@ -1587,6 +2068,8 @@ install_lite_mode() {
 
     # Install
     ensure_deps
+    # DNS сервера — до загрузок: ядро, шаблоны и certbot пойдут уже с настройкой
+    dns_resolver_tune
     type deps_check >/dev/null 2>&1 && { deps_check core proxy || log_warning "$(t deps_some_missing)"; }
     choose_telemt_version
     install_telemt_full || return
@@ -1701,6 +2184,10 @@ install_pro_mode() {
             if ! confirm "$(t install_continue_anyway)"; then return; fi
         fi
     fi
+    # Прокси слушает только IPv4 — AAAA у домена надо убрать до выдачи ссылок
+    local resolved_aaaa
+    resolved_aaaa=$(domain_aaaa_records "$user_domain" | head -3 | paste -sd ' ' -)
+    [ -n "$resolved_aaaa" ] && log_warning "$(tf dns_aaaa_warn "$user_domain" "$resolved_aaaa")"
 
     # Email для Let's Encrypt (ленивый: пропускаем — LE без почты)
     local ssl_email=""
@@ -1752,6 +2239,8 @@ install_pro_mode() {
 
     # Установка
     ensure_deps
+    # DNS сервера — до загрузок: ядро, шаблоны и certbot пойдут уже с настройкой
+    dns_resolver_tune
     choose_telemt_version
     install_telemt_full || return
     # Чистая установка: дефолтный анти-DPI пресет (MEKO style) + SYN-фикс V3.
@@ -2043,7 +2532,252 @@ web_blocker() {
     # Без публичного IPv4 (IPv6-only VPS) генератор молча писал конфиг без [web],
     # а включение отчитывалось успехом.
     telemt_web_public_addr >/dev/null 2>&1 || { echo "need_addr"; return 0; }
+    # WEB живёт только на отдельном имени: на основном домене он душил обычные
+    # ссылки за тем же NAT (см. «Отдельное имя для WEB» в telemt_config.sh).
+    # Установки, где WEB включили до 2.10.50, работают по-старому, пока имя не
+    # задано, — блокер показывает им, чего не хватает.
+    [ -n "$(telemt_web_host)" ] || { echo "need_web_host"; return 0; }
+    [ -f "${SHARED443_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-shared443.conf}" ] && { echo "need_no_shared443"; return 0; }
     echo ""
+}
+
+# Имя WEB смотрит на этот сервер: A-запись совпадает с публичным адресом или
+# с одним из адресов интерфейсов (несколько IP у сервера). 2 — записи нет.
+_web_host_points_here() {
+    local host="$1" ips pub local_ips ip
+    command -v dig >/dev/null 2>&1 || return 3
+    ips=$(dig +short +time=3 +tries=1 A "$host" 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$')
+    [ -n "$ips" ] || return 2
+    pub=$(get_server_ip 2>/dev/null || echo "")
+    local_ips=$(ip -4 -o addr show scope global 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }')
+    for ip in $ips; do
+        [ "$ip" = "$pub" ] && return 0
+        printf '%s\n' "$local_ips" | grep -qx "$ip" && return 0
+    done
+    return 1
+}
+
+# Сертификат домена покрывает имя WEB (SAN), точное совпадение.
+_web_cert_covers() {
+    openssl x509 -noout -ext subjectAltName -in "/etc/letsencrypt/live/$1/fullchain.pem" 2>/dev/null \
+        | tr ',' '\n' | sed 's/^[[:space:]]*//' | grep -qx "DNS:$2"
+}
+
+# certbot --expand для имени WEB. Вывод — во временный файл (mktemp, 600,
+# удаляется): по нему причина отказа (certbot_fail_text) — в WEB_CERT_ERR.
+# Второй заход без почты — только если до проверки имени дело не дошло (нет
+# аккаунта и т.п.): иначе он лишь тратит лимит неудачных проверок Let's Encrypt.
+_web_certbot_expand() {
+    local domain="$1" host="$2" log rc traps
+    traps=$(trap -p INT TERM HUP)
+    log=$(mktemp "${TMPDIR:-/tmp}/gt-certbot.XXXXXX" 2>/dev/null) || log=""
+    if [ -n "$log" ]; then
+        chmod 600 "$log" 2>/dev/null
+        _gt_tmp_trap "rm -f -- $(printf '%q' "$log")" "$traps"
+    else log=/dev/null; fi
+    # timeout: бот и панель ждут ответа ограниченное время, а certbot без
+    # предела мог висеть на сети — действие убивали посреди перестройки
+    timeout 100 certbot certonly --webroot -w "$ACME_WEBROOT" --cert-name "$domain" -d "$domain" -d "$host" \
+        --expand --non-interactive --agree-tos > "$log" 2>&1; rc=$?
+    if [ "$rc" != 0 ] && [ "$(certbot_fail_kind "$log")" = other ]; then
+        timeout 100 certbot certonly --webroot -w "$ACME_WEBROOT" --cert-name "$domain" -d "$domain" -d "$host" \
+            --expand --non-interactive --agree-tos --register-unsafely-without-email > "$log" 2>&1; rc=$?
+    fi
+    [ "$rc" = 0 ] || WEB_CERT_ERR=$(certbot_fail_text "$log" "$rc" "$host")
+    [ "$log" = /dev/null ] || { rm -f "$log"; _gt_tmp_untrap "$traps"; }
+    [ "$rc" = 0 ]
+}
+
+# Расширить сертификат домена именем WEB тем же webroot. Один выпуск на одну
+# смену имени — лимиты Let's Encrypt это не задевает. Отказ — rc 1, текст
+# причины в WEB_CERT_ERR, файлы nginx — как были до вызова (снимок).
+web_cert_expand() {
+    local domain="$1" host="$2" snap reloaded=0 traps prc
+    local files=("$NGINX_SITE_CONF" "$NGINX_SITE_LINK" "$WEB_FRONT_STREAM_CONF")
+    WEB_CERT_ERR=""
+    _web_cert_covers "$domain" "$host" && return 0
+    acme_webroot_prepare || true
+    traps=$(trap -p INT TERM HUP)
+    snap=$(mktemp -d "${TMPDIR:-/tmp}/gt-webcert.XXXXXX" 2>/dev/null) || snap=""
+    if [ -z "$snap" ] || ! _nginx_tls_snap save "$snap" "${files[@]}"; then
+        [ -n "$snap" ] && rm -rf "$snap"
+        WEB_CERT_ERR=$(tf web_cert_snap "${TMPDIR:-/tmp}"); return 1
+    fi
+    # Прервали посреди шага — файлы nginx вернуть из снимка, снимок убрать (не
+    # вернулись — снимок остаётся). nginx не перечитываем: в памяти лишнее имя
+    # на :80, это безвредно до следующего reload. restore сначала удаляет файл,
+    # поэтому ловушка снимается до удаления снимка и без снимка ничего не делает.
+    _gt_tmp_trap "[ -d $(printf '%q' "$snap") ] && _nginx_tls_snap restore $(printf '%q ' "$snap" "${files[@]}")&& rm -rf -- $(printf '%q' "$snap")" "$traps"
+    # ACME по http: порт 80 отвечает и на имя WEB — оно ещё не в config.json,
+    # генератору его передаём через WEB_HOST_PENDING. Не собралось или nginx
+    # не перечитал — certbot не зовём: проверка шла бы вслепую.
+    if ! WEB_HOST_PENDING="$host" generate_nginx_config "$domain" 8443 >/dev/null 2>&1 \
+       || ! nginx -t >/dev/null 2>&1; then
+        WEB_CERT_ERR=$(tf web_cert_nginx "$host")
+    elif ! systemctl reload nginx >/dev/null 2>&1; then
+        WEB_CERT_ERR=$(tf web_cert_reload "$host")
+    else
+        reloaded=1
+        # Отдаёт ли nginx файл из acme-challenge на это имя — до certbot: каждая
+        # неудачная проверка у Let's Encrypt идёт в лимит (5 в час на имя)
+        acme_local_probe "$host"; prc=$?
+        # reload не ждёт старых воркеров nginx: первый ответ мог дать прежний конфиг
+        if [ "$prc" = 4 ] || [ "$prc" = 5 ]; then
+            sleep "${ACME_PROBE_RETRY_DELAY:-2}"; acme_local_probe "$host"; prc=$?
+        fi
+        case $prc in
+            3) WEB_CERT_ERR=$(tf web_cert_probe_403 "$host" "$ACME_WEBROOT") ;;
+            4) WEB_CERT_ERR=$(tf web_cert_probe_other "$host") ;;
+            5) WEB_CERT_ERR=$(t web_cert_probe_none) ;;
+        esac
+        if [ -z "$WEB_CERT_ERR" ] && _web_certbot_expand "$domain" "$host"; then
+            systemctl reload nginx >/dev/null 2>&1
+            if _web_cert_covers "$domain" "$host"; then _gt_tmp_untrap "$traps"; rm -rf "$snap"; return 0; fi
+            WEB_CERT_ERR=$(tf web_host_cert "$host")
+        fi
+    fi
+    [ -n "$WEB_CERT_ERR" ] || WEB_CERT_ERR=$(tf web_host_cert "$host")
+    if _nginx_tls_snap restore "$snap" "${files[@]}"; then
+        # перечитывали с новым именем — вернуть nginx на прежний конфиг
+        [ "$reloaded" = 1 ] && nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1
+        _gt_tmp_untrap "$traps"; rm -rf "$snap"
+    else
+        _gt_tmp_untrap "$traps"
+        type log_to_file >/dev/null 2>&1 \
+            && log_to_file "web_cert_expand: ${host} failed, ROLLBACK FAILED; nginx snapshot kept in ${snap}"
+        WEB_CERT_ERR="${WEB_CERT_ERR} $(tf web_cert_rollback "$snap")"
+    fi
+    return 1
+}
+
+# Имя WEB — поддомен основного домена: для домена второго уровня это третий
+# уровень (www.<домен>). Сертификат WEB расширяет сертификат домена, а DNS
+# заводится в той же зоне — владельцу проще и понятнее держать имя рядом.
+web_host_is_sub() {
+    local host="$1" domain="$2"
+    [ -n "$host" ] && [ -n "$domain" ] || return 1
+    case "$host" in *."$domain") ;; *) return 1 ;; esac
+    [ "$host" != ".${domain}" ]
+}
+
+# WEB включён по-старому, на основном домене (web-status legacy): работает, но
+# душит обычные ссылки за тем же NAT.
+web_legacy_active() {
+    telemt_web_active 2>/dev/null && web_configured_in_core 2>/dev/null && ! web_front_in_core 2>/dev/null
+}
+
+# Вопрос после обновления: WEB включён по-старому, на основном домене. Ключи
+# делятся по именам: обычные остаются на домене, WEB-ссылки переезжают на
+# отдельное имя, и их надо раздать заново — поэтому спрашиваем, а не делаем
+# молча. Только в интерактиве: обновление из бота или панели идёт без tty.
+# Вызывается из main() ПОСЛЕ миграции: web_set_host сам берёт замок config.
+web_upgrade_offer_host() {
+    { : < /dev/tty; } 2>/dev/null || return 0
+    web_legacy_active || return 0
+    [ -z "$(telemt_web_host 2>/dev/null)" ] || return 0
+    local domain def ans host miss rc total covered ips
+    domain=$(config_get domain 2>/dev/null || echo "")
+    [ -n "$domain" ] && [ "$domain" != "null" ] || return 0
+    def="www.${domain}"
+    echo ""
+    echo -e "  ${BOLD}${WHITE}$(t web_upg_title)${NC}"
+    echo -e "  $(tf web_upg_l1 "$domain")"
+    echo -e "  $(t web_upg_l2)"
+    echo -e "  ${DIM}$(t web_upg_l3)${NC}"
+    if ! confirm "$(t web_upg_ask)"; then
+        log_info "$(t web_upg_later)"
+        return 0
+    fi
+    echo -ne "  $(tf web_upg_name_prompt "$def" "$domain") "
+    IFS= read -r ans < /dev/tty || ans=""
+    host=$(printf '%s' "$ans" | tr 'A-Z' 'a-z' | tr -d '[:space:]')
+    [ -n "$host" ] || host="$def"
+    # Не имя или не поддомен домена — web_set_host откажет сразу, без побочных
+    # действий, и сам объяснит почему; DNS такого имени проверять незачем
+    if ! validate_domain "$host" || ! web_host_is_sub "$host" "$domain"; then
+        web_set_host "$host" || true
+        log_info "$(t web_upg_later)"
+        return 0
+    fi
+    # На сколько адресов сервера имя указывает уже сейчас
+    if type edgeips_dns_missing >/dev/null 2>&1; then
+        ips=$(edgeips_server_ips)
+        total=$(printf '%s\n' "$ips" | grep -c . || true)
+        miss=$(edgeips_dns_missing "$host"); rc=$?
+        if [ "$rc" = 0 ] || [ "$rc" = 2 ]; then
+            covered=$(( ${total:-0} - $(printf '%s\n' "$miss" | grep -c . || true) ))
+            [ "$covered" -lt 0 ] && covered=0
+            echo -e "  $(tf web_upg_dns_count "$host" "$covered" "${total:-0}")"
+            if [ "$covered" -eq 0 ]; then
+                # DNS не готов: web_set_host всё равно откажет — объясняем, что
+                # завести, и оставляем WEB как есть
+                echo -e "  ${YELLOW}$(tf web_upg_dns_todo "$host" "$(printf '%s\n' "$ips" | paste -sd ' ' - | sed 's/ /, /g')")${NC}"
+                log_info "$(t web_upg_later)"
+                return 0
+            fi
+        fi
+    fi
+    if ! web_set_host "$host"; then
+        log_info "$(t web_upg_later)"
+        return 0
+    fi
+    # Новая WEB-ссылка основного ключа — её и раздавать
+    local link
+    link=$(web_link_for_secret "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null || echo "")
+    [ -n "$link" ] && echo -e "  ${GREEN}${link}${NC}"
+    return 0
+}
+
+# Задать отдельное имя WEB: DNS → сертификат → (если WEB включён) разводка 443.
+# Любой отказ возвращает прежнее имя.
+web_set_host() {
+    local host domain prev rc
+    host=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z' | tr -d '[:space:]')
+    domain=$(config_get domain 2>/dev/null || echo "")
+    if [ "$(config_get mode 2>/dev/null || echo lite)" != "pro" ] || [ -z "$domain" ]; then
+        log_error "$(t web_need_pro)"; return 1
+    fi
+    if [ -z "$host" ] || ! validate_domain "$host"; then log_error "$(tf web_host_bad "${host:-<empty>}")"; return 1; fi
+    [ "$host" != "$domain" ] || { log_error "$(t web_host_same)"; return 1; }
+    web_host_is_sub "$host" "$domain" || { log_error "$(tf web_host_not_sub "$host" "$domain" "$domain")"; return 1; }
+    [ -f "/etc/letsencrypt/live/${domain}/fullchain.pem" ] || { log_error "$(t web_need_cert)"; return 1; }
+    # До выпуска сертификата: на ядре без WEB или без публичного IPv4 имя всё
+    # равно не включится, а выпуск тратит лимит Let's Encrypt
+    if ! type telemt_web_supported >/dev/null 2>&1 || ! telemt_web_supported; then
+        log_error "$(tf web_need_core "$WEB_MIN_TELEMT")"; return 1
+    fi
+    telemt_web_public_addr >/dev/null 2>&1 || { log_error "$(t web_need_addr)"; return 1; }
+    _web_host_points_here "$host"; rc=$?
+    [ "$rc" = 3 ] && { log_error "$(t web_host_nodig)"; return 1; }
+    if [ "$rc" != 0 ]; then log_error "$(tf web_host_dns "$host" "$(get_server_ip 2>/dev/null)")"; return 1; fi
+    # Имя указывает сюда, но, возможно, не на все адреса: не блокируем (адрес
+    # мог быть оставлен запасным для SSH), но говорим
+    if type edgeips_dns_warn >/dev/null 2>&1; then
+        local _hw; _hw=$(edgeips_dns_warn "$host")
+        [ -n "$_hw" ] && log_warning "$_hw"
+    fi
+    prev=$(telemt_web_host)
+    # Имя пишем в config.json только после сертификата: если действие оборвут
+    # посреди выпуска, следующая перегенерация не включит разводку на имя,
+    # которого нет в сертификате
+    # Отказ: web_cert_expand уже вернул файлы nginx как были; причина — одной
+    # строкой (её последней строкой берёт --action=web-host для бота и панели)
+    if ! web_cert_expand "$domain" "$host"; then
+        log_error "${WEB_CERT_ERR:-$(tf web_host_cert "$host")}"; return 1
+    fi
+    bot_update_config_field web_host "$host" >/dev/null 2>&1
+    if telemt_web_enabled 2>/dev/null; then
+        if ! gt_with_config_lock _web_apply_locked; then
+            bot_update_config_field web_host "$prev" >/dev/null 2>&1
+            # --expand заменил набор имён: прежнее имя WEB из сертификата ушло,
+            # без возврата откат оставил бы WEB на имени без сертификата
+            [ -n "$prev" ] && web_cert_expand "$domain" "$prev" >/dev/null 2>&1
+            gt_with_config_lock _web_apply_locked >/dev/null 2>&1 || true
+            log_error "$(t web_apply_failed)"; return 1
+        fi
+    fi
+    log_success "$(tf web_host_set "$host")"
+    return 0
 }
 
 # После смены ядра согласовать WEB с тем, что новое ядро умеет. Даунгрейд на
@@ -2079,7 +2813,12 @@ _web_apply_locked() {
     # начинает его слать. Рестарт ядра закрывает listener 443 примерно на
     # десять секунд для всех клиентов — это цена включения/выключения (состав
     # listeners ядро меняет только рестартом); смена carrier сюда не ходит.
-    systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1
+    # Переход на разводку по имени: nginx может занять 443 только после того,
+    # как его отпустит ядро, — это сделает restart_telemt. Перезагрузка здесь
+    # упала бы на занятом порту, а запасной restart уронил бы nginx целиком.
+    if ! { web_front_in_core 2>/dev/null && ! _web_front_nginx_on_443; }; then
+        systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1
+    fi
     rm -f /run/gotelegram/web.bridge 2>/dev/null
     restart_telemt >&2 || return 3
     return 0
@@ -2103,7 +2842,7 @@ web_enable() {
         return 1
     fi
     log_success "$(t web_enabled)"
-    link=$(generate_web_link "$(config_get domain 2>/dev/null)" "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null || echo "")
+    link=$(web_link_for_secret "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null || echo "")
     [ -n "$link" ] && echo -e "  ${GREEN}${link}${NC}"
     log_info "$(t web_hint)"
     return 0
@@ -2147,6 +2886,8 @@ web_set_carrier() {
         gt_with_config_lock _web_set_carrier_locked "$1" || { log_error "$(t web_apply_failed)"; return 1; }
     fi
     log_success "$(tf web_carrier_set "$1")"
+    # Telegram для iPhone умеет только https — с другим carrier WEB там молчит
+    [ "$1" = "https" ] || log_warning "$(t web_carrier_ios)"
 }
 
 # Самопроверка через приватный listener: считаем capability так же, как
@@ -2165,7 +2906,9 @@ web_bridge_check() {
         ttl=300; [ "$cached" != "ok" ] && ttl=20
         if [ "$age" -ge 0 ] && [ "$age" -lt "$ttl" ]; then printf '%s' "$cached"; echo; return 0; fi
     fi
-    domain=$(config_get domain 2>/dev/null || echo "")
+    # capability считается от имени WEB-vhost (при отдельном имени — не домен)
+    domain=$(web_vhost_host 2>/dev/null)
+    [ -n "$domain" ] || domain=$(config_get domain 2>/dev/null || echo "")
     secret=$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null || echo "")
     [ -n "$domain" ] && [ -n "$secret" ] && command -v python3 >/dev/null 2>&1 || { echo "skipped"; return 0; }
     cap=$(python3 - "$domain" "dd$secret" <<'PYCAP' 2>/dev/null
@@ -2206,13 +2949,28 @@ web_status_json() {
     ss -ltnH "( sport = :${WEB_LISTEN_PORT} )" 2>/dev/null | grep -q . && listener=true
     profiles=$(grep -c '^\[\[web\.vhosts\.profiles\]\]' "$TELEMT_CONFIG" 2>/dev/null); profiles=${profiles:-0}
     if [ "$enabled" = "true" ]; then
-        link=$(generate_web_link "$domain" "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null || echo "")
+        link=$(web_link_for_secret "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null || echo "")
         [ "$listener" = "true" ] && bridge=$(web_bridge_check)
     fi
-    local configured=false
+    local configured=false front=false legacy=false web_host
     [ "$(config_get web_enabled 2>/dev/null || echo "")" = "true" ] && configured=true
-    printf '{"status":"ok","supported":%s,"enabled":%s,"configured":%s,"blocker":"%s","carrier":"%s","domain":"%s","listener":%s,"profiles":%s,"bridge":"%s","link":"%s","min_core":"%s","hint":"%s"}\n' \
-        "$supported" "$enabled" "$configured" "$b" "$carrier" "$domain" "$listener" "${profiles:-0}" "$bridge" "$link" "$WEB_MIN_TELEMT" "$(t web_hint | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    web_host=$(telemt_web_host 2>/dev/null)
+    web_front_in_core 2>/dev/null && front=true
+    # WEB включён по-старому, на основном домене: работает, но душит обычные
+    # ссылки за тем же NAT — экраны показывают, что нужно задать отдельное имя
+    [ "$enabled" = "true" ] && [ "$front" = "false" ] && legacy=true
+    # Сколько адресов у сервера и какие из них имя WEB не покрывает (пусто —
+    # все покрыты, имя не задано или DNS проверить не удалось)
+    local server_ips=0 wmiss="" wjson="" _a
+    if type edgeips_server_ips >/dev/null 2>&1; then
+        server_ips=$(edgeips_server_ips | grep -c . || true)
+        if [ -n "$web_host" ]; then
+            wmiss=$(edgeips_dns_missing "$web_host"); case "$?" in 0|2) ;; *) wmiss="" ;; esac
+        fi
+    fi
+    for _a in $wmiss; do wjson="${wjson:+${wjson},}\"${_a}\""; done
+    printf '{"status":"ok","supported":%s,"enabled":%s,"configured":%s,"blocker":"%s","carrier":"%s","domain":"%s","web_host":"%s","front":%s,"legacy":%s,"listener":%s,"profiles":%s,"bridge":"%s","link":"%s","min_core":"%s","server_ips":%s,"dns_web_missing":[%s],"hint":"%s"}\n' \
+        "$supported" "$enabled" "$configured" "$b" "$carrier" "$domain" "$web_host" "$front" "$legacy" "$listener" "${profiles:-0}" "$bridge" "$link" "$WEB_MIN_TELEMT" "${server_ips:-0}" "$wjson" "$(t web_hint | sed 's/\\/\\\\/g; s/"/\\"/g')"
 }
 
 web_status_text() {
@@ -2221,7 +2979,8 @@ web_status_text() {
     echo "  $(t web_title): ${st}"
     if telemt_web_active 2>/dev/null; then
         echo "  carrier: $(telemt_web_carrier)"
-        echo "  $(generate_web_link "$(config_get domain 2>/dev/null)" "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null)"
+        web_front_in_core 2>/dev/null || echo "  $(t web_legacy_warn)"
+        echo "  $(web_link_for_secret "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null)"
         echo "  bridge: $(web_bridge_check)"
     fi
 }
@@ -2237,7 +2996,8 @@ web_menu() {
         echo -e "  ${DIM}$(t web_desc)${NC}"
         if telemt_web_active 2>/dev/null; then
             echo -e "  $(t web_state): ${GREEN}$(t web_on)${NC}  ${DIM}carrier: $(telemt_web_carrier)${NC}"
-            link=$(generate_web_link "$(config_get domain 2>/dev/null)" "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null || echo "")
+            web_front_in_core 2>/dev/null || echo -e "  ${YELLOW}⚠ $(t web_legacy_warn)${NC}"
+            link=$(web_link_for_secret "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null || echo "")
             [ -n "$link" ] && echo -e "  ${CYAN}${link}${NC}"
             if ss -ltnH "( sport = :${WEB_LISTEN_PORT} )" 2>/dev/null | grep -q .; then
                 case "$(web_bridge_check)" in
@@ -2251,20 +3011,42 @@ web_menu() {
             echo -e "  $(t web_state): ${DIM}$(t web_off)${NC}"
             case "$b" in
                 need_core)          echo -e "  ${YELLOW}$(tf web_need_core "$WEB_MIN_TELEMT")${NC}" ;;
-                need_pro|need_cert) echo -e "  ${YELLOW}$(t "web_$b")${NC}" ;;
+                need_pro|need_cert|need_web_host|need_no_shared443) echo -e "  ${YELLOW}$(t "web_$b")${NC}" ;;
             esac
+        fi
+        echo -e "  $(t web_host_label): ${CYAN}$(telemt_web_host 2>/dev/null || true)${NC}"
+        # Имя WEB (или домен, пока WEB живёт на нём по-старому) должно
+        # указывать на каждый адрес сервера
+        local _wdn _wdw
+        _wdn=$(telemt_web_host 2>/dev/null || true)
+        [ -z "$_wdn" ] && telemt_web_active 2>/dev/null && _wdn=$(config_get domain 2>/dev/null || echo "")
+        if [ -n "$_wdn" ] && type edgeips_dns_warn >/dev/null 2>&1; then
+            _wdw=$(edgeips_dns_warn "$_wdn")
+            [ -n "$_wdw" ] && echo -e "  ${YELLOW}⚠ ${_wdw}${NC}"
         fi
         echo -e "  ${DIM}$(t web_hint)${NC}"
         echo -e "  ${DIM}$(printf '─%.0s' {1..54})${NC}"
         echo -e "  ${CYAN}1${NC}) $(t web_opt_on)"
         echo -e "  ${CYAN}2${NC}) $(t web_opt_off)"
         echo -e "  ${CYAN}3${NC}) $(tf web_opt_carrier "$(telemt_web_carrier)")"
+        echo -e "  ${CYAN}4${NC}) $(t web_opt_host)"
         echo -e "  ${CYAN}0${NC}) $(t back)"
         echo -ne "  ${WHITE}$(t choose):${NC} "
         read -r ch < "$src" || ch=0
         case "$ch" in
-            1) web_enable ;;
+            1) if [ -z "$(telemt_web_host 2>/dev/null)" ]; then
+                   echo -e "  ${DIM}$(tf web_host_prompt "$(config_get domain 2>/dev/null)")${NC}"
+                   echo -ne "  ${WHITE}> ${NC}"
+                   read -r ch < "$src" || ch=""
+                   [ -n "$ch" ] && web_set_host "$ch" && web_enable
+               else
+                   web_enable
+               fi ;;
             2) web_disable ;;
+            4) echo -e "  ${DIM}$(tf web_host_prompt "$(config_get domain 2>/dev/null)")${NC}"
+               echo -ne "  ${WHITE}> ${NC}"
+               read -r ch < "$src" || ch=""
+               [ -n "$ch" ] && web_set_host "$ch" ;;
             3) echo -e "  ${DIM}$(t web_carrier_prompt)${NC}"
                echo -ne "  ${WHITE}$(t choose):${NC} "
                read -r ch < "$src" || ch=""
@@ -2279,6 +3061,79 @@ web_menu() {
             *) log_error "$(t invalid_choice)" ;;
         esac
     done
+}
+
+# ── Версии TLS сайта и WEB (lib/website.sh: nginx_tls_*) ────────────────────
+# Подпись текущего значения: «TLS 1.2 + 1.3» / «только TLS 1.2»; без TLS-сайта —
+# «не используется».
+tls_protocols_label() {
+    if [ -n "$(nginx_tls_blocker 2>/dev/null)" ]; then printf '%s\n' "$(t tls_val_unused)"
+    elif [ "$(nginx_tls_current 2>/dev/null)" = "TLSv1.2" ]; then printf '%s\n' "$(t tls_val_12)"
+    else printf '%s\n' "$(t tls_val_both)"; fi
+}
+
+# Итог nginx_tls_set → «код<TAB>текст»: код — для JSON бота и панели, текст —
+# для людей. $1 — rc, $2 — литерал, который ставили.
+tls_protocols_outcome() {
+    local lbl
+    if [ "${2-}" = "TLSv1.2" ]; then lbl=$(t tls_val_12); else lbl=$(t tls_val_both); fi
+    case "$1" in
+        0) printf 'ok\t%s' "$(tf tls_set_ok "$lbl")" ;;
+        9) printf 'unchanged\t%s' "$(tf tls_set_same "$lbl")" ;;
+        2) if [ "$(nginx_tls_blocker 2>/dev/null)" = "mode" ]; then printf 'not_used\t%s' "$(t tls_unused_mode)"
+           else printf 'no_site\t%s' "$(t tls_unused_no_site)"; fi ;;
+        4) printf 'bad_value\t%s' "$(t tls_bad_value)" ;;
+        5) printf 'config_write\t%s' "$(t tls_cfg_failed)" ;;
+        6) printf 'nginx_test\t%s' "$(t tls_nginx_bad)" ;;
+        8) printf 'rollback_failed\t%s' "$(t tls_rollback_failed)" ;;
+        *) printf 'nginx_reload\t%s' "$(t tls_reload_failed)" ;;
+    esac
+}
+
+# Экран «TLS сайта и WEB» (Прокси → 10). Выбор применяется сразу; EOF → назад.
+tls_protocols_menu() {
+    local src ch want rc out
+    src="/dev/stdin"; { : < /dev/tty; } 2>/dev/null && [ ! -t 0 ] && src=/dev/tty
+    echo ""
+    echo -e "  ${BOLD}${WHITE}$(t tls_title)${NC}"
+    echo -e "  ${DIM}$(printf '─%.0s' {1..54})${NC}"
+    case "$(nginx_tls_blocker 2>/dev/null)" in
+        mode)    echo -e "  ${YELLOW}$(t tls_unused_mode)${NC}"; return 0 ;;
+        no_site) echo -e "  ${YELLOW}$(t tls_unused_no_site)${NC}"; return 0 ;;
+    esac
+    echo -e "  $(t tls_now): ${BOLD}$(tls_protocols_label)${NC}"
+    echo ""
+    echo -e "  ${DIM}$(t tls_desc1)${NC}"
+    echo -e "  ${DIM}$(t tls_desc2)${NC}"
+    echo -e "  ${DIM}$(t tls_desc3)${NC}"
+    echo ""
+    echo -e "  ${CYAN}1${NC}) $(t tls_opt_both)"
+    echo -e "  ${CYAN}2${NC}) $(t tls_opt_12)"
+    echo -e "  ${CYAN}0${NC}) $(t back)"
+    echo -ne "  ${WHITE}$(t choose):${NC} "
+    read -r ch < "$src" || ch=0
+    [ "$ch" = "0" ] && return 0
+    want=$(nginx_tls_menu_value "$ch") || { log_error "$(t invalid_choice)"; return 0; }
+    nginx_tls_set "$want"; rc=$?
+    out=$(tls_protocols_outcome "$rc" "$want")
+    case "$rc" in
+        0) log_success "${out#*$'\t'}" ;;
+        9) log_info "${out#*$'\t'}" ;;
+        *) log_error "${out#*$'\t'}" ;;
+    esac
+    return 0
+}
+
+# tls-protocols без --value= только читает: ни замка, ни миграции (как *-status).
+_gt_tls_action_reads() {
+    local a act="" val=0
+    for a in "$@"; do
+        case "$a" in
+            --action=*) [ -n "$act" ] || act="${a#--action=}" ;;
+            --value=*)  val=1 ;;
+        esac
+    done
+    [ "$act" = "tls-protocols" ] && [ "$val" = 0 ]
 }
 
 miniapp_enable() {
@@ -2615,7 +3470,9 @@ auto_update_telemt_if_possible() {
     else
         log_warning "Автоматическое обновление telemt не удалось; запустите menu 13 → Update telemt вручную"
     fi
-    systemctl start "$TELEMT_SERVICE" 2>/dev/null || true
+    # Через start_telemt: при WEB на отдельном имени он сначала приводит nginx к
+    # конфигу ядра — голый systemctl start поднял бы ядро без владельца 443
+    start_telemt >&2 || true
 }
 
 auto_update_bot_if_possible() {
@@ -3451,6 +4308,8 @@ bot_action_dispatch() {
             _bot_action_dispatch_locked "$@"
             return $? ;;
     esac
+    # tls-protocols без --value — тоже только чтение
+    if _gt_tls_action_reads "$@"; then _bot_action_dispatch_locked "$@"; return $?; fi
 
     # Тот же файл, что берут бот и веб-панель (bot.py USER_LOCK_FILE), иначе
     # --action и прямые записи из панели сериализуются независимо и гонятся.
@@ -3515,7 +4374,7 @@ _gt_drop_external_fix() {
 }
 
 _bot_action_dispatch_locked() {
-    local action="" tpl_id="" domain="" key="" version="" preset="" limited="" carrier="" json_out=0 arg
+    local action="" tpl_id="" domain="" key="" version="" preset="" limited="" carrier="" host="" value="" has_value=0 json_out=0 arg
     for arg in "$@"; do
         case "$arg" in
             --action=*)   action="${arg#--action=}" ;;
@@ -3526,6 +4385,8 @@ _bot_action_dispatch_locked() {
             --limited=*)  limited="${arg#--limited=}" ;;
             --preset=*)   preset="${arg#--preset=}" ;;
             --carrier=*)  carrier="${arg#--carrier=}" ;;
+            --host=*)     host="${arg#--host=}" ;;
+            --value=*)    value="${arg#--value=}"; has_value=1 ;;
             --json)       json_out=1 ;;
         esac
     done
@@ -3688,7 +4549,7 @@ _bot_action_dispatch_locked() {
             return 0 ;;
         web-on)
             if web_enable >/dev/null 2>&1; then
-                local _wl; _wl=$(generate_web_link "$(config_get domain 2>/dev/null)" "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null || echo "")
+                local _wl; _wl=$(web_link_for_secret "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null || echo "")
                 [ "$json_out" = "1" ] && bot_emit_json "ok" "$(t web_enabled)" "link=$_wl" || log_success "$(t web_enabled)"
                 return 0
             fi
@@ -3704,10 +4565,87 @@ _bot_action_dispatch_locked() {
                    return 1 ;;
             esac
             if web_set_carrier "$carrier" >/dev/null 2>&1; then
-                [ "$json_out" = "1" ] && bot_emit_json "ok" "$(tf web_carrier_set "$carrier")" "carrier=$carrier" || log_success "$(tf web_carrier_set "$carrier")"
+                local _wcm; _wcm="$(tf web_carrier_set "$carrier")"
+                [ "$carrier" = "https" ] || _wcm="${_wcm}. $(t web_carrier_ios)"
+                [ "$json_out" = "1" ] && bot_emit_json "ok" "$_wcm" "carrier=$carrier" || log_success "$_wcm"
                 return 0
             fi
             [ "$json_out" = "1" ] && bot_emit_json "error" "$(t web_apply_failed)" "code=apply_failed" || log_error "$(t web_apply_failed)"
+            return 1 ;;
+        web-host)
+            # Отдельное имя WEB: DNS → сертификат → разводка 443 (если WEB включён).
+            # Причину отказа web_set_host пишет в журнал; наружу — её текст.
+            local _whout _whrc _whn _whd _whcode=web_host _whmiss="" _whwarn=""
+            _whn=$(printf '%s' "$host" | tr 'A-Z' 'a-z' | tr -d '[:space:]')
+            _whd=$(config_get domain 2>/dev/null || echo "")
+            _whout=$(web_set_host "$host" 2>&1); _whrc=$?
+            if [ "$_whrc" = 0 ]; then
+                # Какие адреса сервера имя не покрывает (пусто — все): не отказ,
+                # адрес мог быть оставлен запасным для SSH
+                if type edgeips_dns_missing >/dev/null 2>&1; then
+                    _whmiss=$(edgeips_dns_missing "$_whn" | paste -sd ' ' -)
+                    _whwarn=$(edgeips_dns_warn_text "$_whn" "$_whmiss")
+                fi
+                if [ "$json_out" = "1" ]; then
+                    bot_emit_json "ok" "$(tf web_host_set "$_whn")" "web_host=$_whn" "dns_missing=$_whmiss"
+                else
+                    log_success "$(tf web_host_set "$_whn")"
+                    [ -n "$_whwarn" ] && log_warning "$_whwarn"
+                fi
+                return 0
+            fi
+            # Отказ «не поддомен» — отдельным кодом: экраны подсказывают www.<домен>
+            if [ -n "$_whn" ] && [ -n "$_whd" ] && [ "$_whn" != "$_whd" ] && validate_domain "$_whn" \
+               && ! web_host_is_sub "$_whn" "$_whd"; then
+                _whcode=web_host_not_sub
+            fi
+            # Значок log_* снимаем как есть: класс [^A-Za-zА-Яа-яЁё] при локали C
+            # (у служб бота и панели LANG может не быть) резал «✗» по байтам, и в
+            # тексте оставался мусор
+            _whout=$(printf '%s' "$_whout" | sed -E 's/\x1b\[[0-9;]*m//g; s/^[[:space:]]*(✗|⚠|ℹ|✓)?[[:space:]]*//' | grep -v '^$' | tail -1)
+            [ "$json_out" = "1" ] && bot_emit_json "error" "${_whout:-$(t web_apply_failed)}" "code=$_whcode" || log_error "${_whout:-$(t web_apply_failed)}"
+            return 1 ;;
+        tls-protocols)
+            # Версии TLS сайта и WEB. Без --value — текущее (читает, без замка и
+            # миграции); --value=1.2|1.2+1.3 — применить. Иное — отказ до любых
+            # действий: значение приходит от бота и панели.
+            local _tw _trc _tout _tcode _tmsg _tcur _tblk
+            if [ "$has_value" = 0 ]; then
+                _tcur=$(nginx_tls_current 2>/dev/null)
+                _tblk=$(nginx_tls_blocker 2>/dev/null)
+                case "$_tblk" in
+                    mode)    _tmsg=$(t tls_unused_mode) ;;
+                    no_site) _tmsg=$(t tls_unused_no_site) ;;
+                    *)       _tmsg="$(t tls_title): $(tls_protocols_label)" ;;
+                esac
+                if [ "$json_out" = "1" ]; then
+                    bot_emit_json "ok" "$_tmsg" "value=$(nginx_tls_cli_name "$_tcur")" \
+                        "tls_protocols=$_tcur" "applicable=$([ -z "$_tblk" ] && echo true || echo false)" \
+                        "blocker=$_tblk"
+                else
+                    echo "$_tmsg"
+                    [ -z "$_tblk" ] && echo "--value=$(nginx_tls_cli_name "$_tcur") (ssl_protocols $_tcur)"
+                fi
+                return 0
+            fi
+            if ! _tw=$(nginx_tls_cli_value "$value"); then
+                [ "$json_out" = "1" ] && bot_emit_json "error" "$(t tls_bad_value)" "code=bad_value" || log_error "$(t tls_bad_value)"
+                return 1
+            fi
+            nginx_tls_set "$_tw"; _trc=$?
+            _tout=$(tls_protocols_outcome "$_trc" "$_tw")
+            _tcode=${_tout%%$'\t'*}; _tmsg=${_tout#*$'\t'}
+            case "$_trc" in
+                0|9)
+                    if [ "$json_out" = "1" ]; then
+                        bot_emit_json "ok" "$_tmsg" "value=$value" "tls_protocols=$_tw" \
+                            "changed=$([ "$_trc" = 0 ] && echo true || echo false)"
+                    else
+                        log_success "$_tmsg"
+                    fi
+                    return 0 ;;
+            esac
+            [ "$json_out" = "1" ] && bot_emit_json "error" "$_tmsg" "code=$_tcode" || log_error "$_tmsg"
             return 1 ;;
         web-off)
             if web_disable >/dev/null 2>&1; then
@@ -3837,7 +4775,7 @@ main() {
             # их на каждом обновлении экрана, а миграция пишет снапшот и может
             # перезапустить telemt. quality опрашивается чаще всех.
             *-status|*-probe|quality|warp-coverage) : ;;
-            *) auto_migrate_legacy_state >&2 || true ;;
+            *) _gt_tls_action_reads "$@" || auto_migrate_legacy_state >&2 || true ;;
         esac
         bot_action_dispatch "$@"
         exit $?
@@ -3887,6 +4825,8 @@ main() {
     # Ченджлог при обновлении версии (миграция выставила MIGRATED_FROM)
     if [ -n "${MIGRATED_FROM:-}" ] && type show_upgrade_changelog >/dev/null 2>&1; then
         show_upgrade_changelog "$MIGRATED_FROM"
+        # WEB включён по-старому — предложить отдельное имя (вне замка миграции)
+        web_upgrade_offer_host || true
     fi
 
     # Первый запуск (прокси ещё не установлен) → сразу установка (дисклеймер-gate внутри)

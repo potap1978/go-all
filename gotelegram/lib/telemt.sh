@@ -341,6 +341,19 @@ wait_telemt_ready() {
             exit
         }
     ' "$TELEMT_CONFIG" 2>/dev/null)
+    # Порт главного listener'а важнее [server] port: при WEB на отдельном имени
+    # ядро слушает loopback за nginx stream, а 443 принадлежит nginx — ожидание
+    # «telemt на 443» висело бы все 90 секунд и докладывало бы отказ.
+    local lport
+    lport=$(awk '
+        function done_blk() { if (blk && !web && p != "") { print p; found=1; exit } }
+        /^\[\[server\.listeners\]\]/ { done_blk(); blk=1; web=0; p=""; next }
+        /^\[/ { done_blk(); blk=0; next }
+        blk && /^port[[:space:]]*=/ { v=$0; sub(/^[^=]*=[[:space:]]*/, "", v); gsub(/[[:space:]]/, "", v); p=v }
+        blk && /^transport[[:space:]]*=[[:space:]]*"web"/ { web=1 }
+        END { if (!found && blk && !web && p != "") print p }
+    ' "$TELEMT_CONFIG" 2>/dev/null)
+    [[ "$lport" =~ ^[0-9]+$ ]] && port="$lport"
     [[ "$port" =~ ^[0-9]+$ ]] || port=443
 
     while [ "$elapsed" -lt "$timeout" ]; do
@@ -357,6 +370,14 @@ wait_telemt_ready() {
 }
 
 start_telemt() {
+    # Разводка 443 по имени (WEB на отдельном имени): кто держит 443 — ядро или
+    # nginx stream — решает конфиг ядра; порядок соблюдает website.sh
+    # Сбой разводки — ошибка: ядро на loopback без nginx на 443 — это лежащий
+    # прокси, а вызывающий (включение WEB, смена имени) откатывает режим.
+    if type web_front_sync_before_restart >/dev/null 2>&1 && ! web_front_sync_before_restart; then
+        log_error "Разводка 443 по имени не применена — telemt не запущен"
+        return 1
+    fi
     if systemctl is-active --quiet "$TELEMT_SERVICE" 2>/dev/null; then
         systemctl restart "$TELEMT_SERVICE" 2>/dev/null
     else
@@ -382,6 +403,10 @@ stop_telemt() {
 }
 
 restart_telemt() {
+    if type web_front_sync_before_restart >/dev/null 2>&1 && ! web_front_sync_before_restart; then
+        log_error "Разводка 443 по имени не применена — telemt не перезапущен"
+        return 1
+    fi
     systemctl restart "$TELEMT_SERVICE" 2>/dev/null
     if wait_telemt_ready 90; then
         log_success "telemt перезапущен"

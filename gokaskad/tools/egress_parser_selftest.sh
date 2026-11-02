@@ -20,11 +20,15 @@ EG="$TMP/egress"
 ensure() { EG="$EG" bash -c 'source "$1" --lib >/dev/null 2>&1 || exit 97; EGRESS_DIR="$EG"; EGRESS_PARSE_PY="$EG/egress_parse.py"; egress_ensure_parser; echo "RC=$?"' _ "$S"; }
 o=$(ensure); P="$EG/egress_parse.py"
 has "RC=0" "$o" && [ -s "$P" ] && ok "парсер записан" || no "парсер не записан" "$o"
-grep -q '^# PARSER_VER=9 ' "$P" && ok "PARSER_VER=9" || no "нет строки PARSER_VER=9"
+# номер — один и тот же в метке для людей и в PARSER_VERSION для ядра (gw/exits.py PARSER_MIN = 18)
+VER=$(sed -n 's/^PARSER_VERSION = \([0-9][0-9]*\).*/\1/p' "$P" | head -n 1)
+[ -n "$VER" ] && [ "$VER" -ge 9 ] && grep -q "^# PARSER_VER=$VER " "$P" && ok "PARSER_VER=$VER (и PARSER_VERSION для ядра, не ниже 9)" \
+    || no "метка PARSER_VER и PARSER_VERSION расходятся или ниже 9" "$(grep -E '^(# PARSER_VER=|PARSER_VERSION = )' "$P")"
+cp "$P" "$TMP/p.cur"
 python3 -m py_compile "$P" 2>/dev/null && ok "python компилирует парсер" || no "парсер не компилируется"
 left(){ ls "$EG"/.parse.* >/dev/null 2>&1; }
 ! left && ok "временного файла не осталось" || no "остался временный файл $(ls "$EG"/.parse.* 2>/dev/null)"
-cp "$V6" "$P"; ensure >/dev/null; grep -q '^# PARSER_VER=9 ' "$P" && ok "парсер v6 на диске переписан (сервер после self_update)" || no "v6 не переписан"
+cp "$V6" "$P"; ensure >/dev/null; cmp -s "$P" "$TMP/p.cur" && ok "парсер v6 на диске переписан (сервер после self_update)" || no "v6 не переписан"
 cp "$P" "$TMP/p.ok"; printf '# правка без нового номера\n' >> "$P"; ensure >/dev/null
 cmp -s "$P" "$TMP/p.ok" && ok "та же метка PARSER_VER, другое содержимое — всё равно переписан (сравнение по содержимому)" || no "парсер с той же меткой, но другим содержимым не переписан"
 ! left && ok "после подмены временных файлов нет" || no "после подмены остался временный файл"
@@ -191,6 +195,20 @@ o=$(printf '%s\n%s\n%s\n' "$bad1" "$bad2" "$good" | PY awginfo); rc=$?
 [ "$rc" = "0" ] && [ "$o" = "3	3.1	ok" ] && ok "битые строки пула не мешают awginfo: ключ 3.1 на месте" || no "битые строки ломают awginfo" "rc=$rc [$o]"
 o=$(printf '%s\n%s\n%s\n' "$bad1" "$bad2" "$good" | PY awglist); [ "$(printf '%s\n' "$o" | cut -f1,2)" = "3	kawg3" ] && ok "битые строки пула не мешают awglist" || no "awglist" "$o"
 
+echo "── 4b. правило против #226 (ключи 3.1 с RandomTrailers): предупреждение, ключ принят ──"
+w226=$(sed -e 's/^S1 = 12$/S1 = 47/' -e 's/^S2 = 12$/S2 = 77/' -e 's/^S3 = 12$/S3 = 29/' -e 's/^S4 = 12$/S4 = 18/' \
+           -e 's/^H1 = 1$/H1 = 100000000-199999999/' -e 's/^H2 = 2$/H2 = 200000000-299999999/' \
+           -e 's/^H3 = 3$/H3 = 300000000-399999999/' -e 's/^H4 = 4$/H4 = 400000000-499999999/' "$F/c31.conf")
+a=$(printf '%s\n' "$w226" | PY extract | PY awginfo)
+[ "$a" = "1	3.1	loss226" ] && ok "разные S и диапазоны H при RandomTrailers → loss226" || no "loss226 не замечен" "$a"
+a=$(printf '%s\n' "$w226" | sed 's/^RandomTrailers = on$/RandomTrailers = off/' | PY extract | PY awginfo)
+[ "$a" = "1	3.1	ok" ] && ok "без RandomTrailers — ok" || no "loss226 без хвостов" "$a"
+b=$(printf '%s\n' "$w226" | sed -e 's/^H\([1-4]\) = \([0-9]*\)-.*$/H\1 = \2/' | PY extract | PY awginfo)
+[ "$b" = "1	3.1	ok" ] && ok "одиночные H при разных S — ok" || no "одиночные H" "$b"
+c=$(printf '%s\n' "$w226" | sed -e 's/^S2 = 77$/S2 = 47/' -e 's/^S3 = 29$/S3 = 47/' -e 's/^S4 = 18$/S4 = 47/' | PY extract | PY awginfo)
+[ "$c" = "1	3.1	ok" ] && ok "равные S1–S4 при диапазонах H — ok" || no "равные S" "$c"
+[ -n "$(printf '%s\n' "$w226" | PY extract | PY awgconf 1)" ] && ok "ключ в зоне #226 всё равно даёт конфиг ноги (принят)" || no "ключ #226 отвергнут"
+
 echo "── 5. бесшовность: пул, записанный парсером v6 (Kaskad 2.8–2.12) ──"
 for f in c10.conf c15.conf c20.conf c20.vpn; do V6PY extract < "$F/$f"; done > "$TMP/pool_v6.txt"
 cat "$F/vless.txt" >> "$TMP/pool_v6.txt"
@@ -200,9 +218,31 @@ same=1; for i in 1 2 3 4 6; do
     [ "$(V6PY awgconf "$i" < "$TMP/pool_v6.txt")" = "$(PY awgconf "$i" < "$TMP/pool_v6.txt")" ] || { same=0; no "awgconf #$i отличается от v6" "$(diff <(V6PY awgconf "$i" < "$TMP/pool_v6.txt") <(PY awgconf "$i" < "$TMP/pool_v6.txt") | tr '\n' '|')"; }
 done; [ "$same" = 1 ] && ok "awgconf для всех строк v6 — байт в байт как у v6"
 [ "$(V6PY awglist < "$TMP/pool_v6.txt")" = "$(PY awglist < "$TMP/pool_v6.txt")" ] && ok "awglist — как у v6" || no "awglist отличается"
-[ "$(V6PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null)" = "$(PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null)" ] && ok "конфиг xray — как у v6" || no "конфиг xray отличается от v6"
+# T-M6 №9: новый парсер выключает access-лог xray (строка на каждое соединение в журнале) — в остальном как у v6
+norm() { python3 -c 'import json,sys; c=json.load(sys.stdin); c["log"]["access"]="none"; print(json.dumps(c, sort_keys=True))'; }
+[ "$(V6PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | norm)" = "$(PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | norm)" ] && ok "конфиг xray — как у v6 (кроме access-лога)" || no "конфиг xray отличается от v6"
+[ "$(PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["log"])')" = "{'loglevel': 'warning', 'access': 'none'}" ] \
+  && ok "конфиг xray: loglevel warning, access-лог выключен (api-in раз в 10 с не пишется в журнал)" || no "log конфига xray"
 [ "$(V6PY list < "$TMP/pool_v6.txt" | cut -f1,2,4)" = "$(PY list < "$TMP/pool_v6.txt" | cut -f1,2,4)" ] && ok "list: имя, узел, сеть — как у v6 (меняется только подпись линии)" || no "list отличается не только подписью"
 a=$(PY awginfo < "$TMP/pool_v6.txt" | tr '\n' ' '); [ "$a" = "1	1.0	ok 2	1.5	ok 3	2.0	ok 4	2.0	ok 6	1.0	ok " ] && ok "awginfo старого пула: 1.0/1.5/2.0, без lost3x, VLESS пропущен" || no "awginfo старого пула" "$a"
+
+echo "── 5b. подписка goAmnezia Pro: all.txt (amneziawg://), all.vpn (vpn://), base64 ──"
+ga=$(python3 - "$F/c31.conf" "$F/c20.conf" <<'PYGA'
+import base64, sys, urllib.parse
+for p, name in zip(sys.argv[1:], ("Аня · AmneziaWG 3.1", "Аня · AmneziaWG 2.0")):
+    conf = open(p).read()
+    print("amneziawg://%s#%s" % (base64.urlsafe_b64encode(conf.encode()).decode().rstrip("="), urllib.parse.quote(name)))
+PYGA
+)
+o=$(printf '%s\n' "$ga" | PY extract); l=$(printf '%s\n' "$o" | PY list)
+[ "$(printf '%s\n' "$o" | grep -c '^awg://')" = 2 ] && has "Аня · AmneziaWG 3.1" "$l" && has "amnezia-3.1	udp" "$l" && has "amnezia-2.0	udp" "$l" \
+  && ok "all.txt (incy): amneziawg:// → две строки awg://, имя из #фрагмента, линии 3.1 и 2.0" || no "amneziawg://" "$l"
+[ "$(printf '%s\n' "$o" | PY awgconf 1)" = "$(PY extract < "$F/c31.conf" | PY awgconf 1)" ] \
+  && ok "amneziawg:// даёт тот же конфиг ноги, что и сам .conf" || no "amneziawg:// и .conf расходятся"
+o=$(printf '%s\n' "$ga" | base64 | PY extract); [ "$(printf '%s\n' "$o" | grep -c '^awg://')" = 2 ] \
+  && ok "all.txt в base64 — тоже две строки" || no "base64 amneziawg://" "$o"
+o=$(cat "$F/c31.vpn" "$F/c20.vpn" "$F/vless.txt" | base64 | PY extract); [ "$(printf '%s\n' "$o" | grep -c .)" = 3 ] \
+  && ok "подписка base64 со смесью vpn:// и vless:// — три ключа" || no "base64 vpn+vless" "$o"
 
 echo "── 6. ключ 3.1, сохранённый парсером v6 (поля 3.x потеряны) ──"
 V6PY extract < "$F/c31.conf" > "$TMP/pool_lost.txt"; V6PY extract < "$F/c31.vpn" >> "$TMP/pool_lost.txt"

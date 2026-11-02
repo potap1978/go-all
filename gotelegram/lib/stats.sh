@@ -59,7 +59,11 @@ _stats_purge_own_runtime() {
 # Initialize stats infrastructure
 # Порт, на котором сейчас живёт сайт: 8444 при собранном WEB, иначе 8443.
 _stats_site_port() {
-    if grep -q '^transport = "web"' "${TELEMT_CONFIG:-/etc/telemt/config.toml}" 2>/dev/null; then
+    local c="${TELEMT_CONFIG:-/etc/telemt/config.toml}"
+    # WEB на основном домене: сайт — это decoy на 8444. WEB на отдельном имени
+    # (главный listener ждёт PROXY-заголовок от nginx stream): сайт основного
+    # домена снова на 8443, а WEB-туннель — на своём порту и сайтом не считается.
+    if grep -q '^transport = "web"' "$c" 2>/dev/null && ! grep -q '^proxy_protocol = true' "$c" 2>/dev/null; then
         echo 8444
     else
         echo 8443

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # free_rules_adopt_test.sh — pro берёт себе правила бесплатного Kaskad.
 #
-# Бесплатный Kaskad (github.com/potap1978/kaskad) ставит каскад без меток
+# Бесплатный Kaskad (github.com/anten-ka/kaskad) ставит каскад без меток
 # «kaskad:», и pro, поставленный поверх, их не видел: «Нет активных правил»,
 # а правило pro на том же порту вставало после старого DNAT и не работало.
 # adopt_free_kaskad_rules забирает такие наборы (DNAT + FORWARD к той же цели)
@@ -11,7 +11,11 @@
 # Usage: bash tools/free_rules_adopt_test.sh
 set -u
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
+# Временный каталог обязан быть: иначе W пустой, и подделки легли бы в /bin (на сервере — /usr/bin).
+W="$(mktemp -d 2>/dev/null)"
+case "$W" in /|/bin|/usr|/usr/bin|"") echo "mktemp -d не сработал — тест не запускаю" >&2; exit 2 ;; esac
+[ -d "$W" ] && [ -z "$(ls -A "$W")" ] || { echo "mktemp -d не сработал — тест не запускаю" >&2; exit 2; }
+trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/bin" "$W/ipt"
 FAILED=0
 ok(){  printf '  PASS %s\n' "$1"; }
@@ -35,7 +39,18 @@ case "$op" in
 esac
 MOCK
 chmod +x "$W/bin/iptables"
-export IPT_DIR="$W/ipt" PATH="$W/bin:$PATH"
+# Остальное, что трогает перенос в 2.13-режиме (ufw allow, netfilter-persistent save, systemctl), —
+# тоже подделки; /sbin и /usr/sbin с настоящими программами в PATH не попадают: тест безопасно
+# запускать и на стенде от root. Пути Kaskad (state.json, /opt/kaskad, журнал) — во временном
+# каталоге: на сервере с движком nft перенос иначе ушёл бы в настоящий kaskadctl.
+for p in ufw netfilter-persistent systemctl ip nft apt-get dpkg-query; do
+    printf '#!/usr/bin/env bash\n[ "$1" = status ] && echo "Status: inactive"\nexit 0\n' > "$W/bin/$p"
+done
+chmod +x "$W/bin/"*
+for b in bash python3 jq; do p=$(command -v "$b") && ln -sf "$p" "$W/bin/$b"; done
+unset K3_OPT KASKAD_DIR K3_CMD K3_UNIT_DIR K3_BACKUPS
+export IPT_DIR="$W/ipt" KASKAD_ROOT="$W/root" PATH="$W/bin:/usr/bin:/bin"
+mkdir -p "$KASKAD_ROOT/etc/kaskad" "$KASKAD_ROOT/var/log"
 
 seed() {
     rm -f "$W/ipt/"*
@@ -97,6 +112,45 @@ before="$(nat; fwd; inp)"; run
 # Правило, вокруг которого нет пары FORWARD, — не наше.
 seed; : > "$W/ipt/filter.FORWARD"; run
 [ "$(nat | grep -c kaskad:)" = "1" ] && ok "без FORWARD ничего не берётся" || bad "взято без FORWARD: $(nat)"
+
+# Два правила на один порт: бесплатный скрипт ставит второе в конец, DNAT срабатывает по
+# первому совпадению — работало первое. Переносится оно, второе снимается (2.12–2.13 оставляли
+# последнее, и после переноса трафик уходил на другую цель).
+seed
+cat > "$W/ipt/nat.PREROUTING" <<'R'
+-p tcp -m tcp --dport 18080 -j DNAT --to-destination 1.1.1.1:80
+-p udp -m udp --dport 51820 -j DNAT --to-destination 5.5.5.5:51820
+-p tcp -m tcp --dport 18080 -j DNAT --to-destination 3.3.3.3:8080
+R
+cat >> "$W/ipt/filter.FORWARD" <<'R'
+-d 3.3.3.3/32 -p tcp -m tcp --dport 8080 -m state --state NEW,RELATED,ESTABLISHED -j ACCEPT
+-s 3.3.3.3/32 -p tcp -m tcp --sport 8080 -m state --state RELATED,ESTABLISHED -j ACCEPT
+R
+run
+[ "$(nat | grep -c -- '--dport 18080')" = "1" ] \
+    && nat | grep -q -- '--dport 18080 -m comment --comment kaskad:18080:tcp -j DNAT --to-destination 1.1.1.1:80' \
+    && ok "два правила на tcp 18080: осталось первое (→ 1.1.1.1:80)" || bad "на 18080: $(nat | grep -- '--dport 18080')"
+! nat | grep -q '3\.3\.3\.3' && ! fwd | grep -q '3\.3\.3\.3' && ok "второе (→ 3.3.3.3:8080) снято вместе с его FORWARD" || bad "второе осталось: $(nat; fwd)"
+nat | grep -q 'kaskad:51820:udp -j DNAT --to-destination 5.5.5.5:51820' && ok "правило на другом порту перенесено как обычно" || bad "udp 51820 не перенесён"
+grep -q 'ADOPT free kaskad rules: 2 of 3' "$W/kaskad.log" && ok "журнал: перенесено 2 из 3" || bad "журнал: $(tail -1 "$W/kaskad.log")"
+# Правило pro на порту стоит раньше бесплатного: работало оно — его не трогаем, бесплатное снимаем.
+seed
+cat > "$W/ipt/nat.PREROUTING" <<'R'
+-p tcp -m tcp --dport 443 -m comment --comment kaskad:443:tcp -j DNAT --to-destination 2.2.2.2:443
+-p tcp -m tcp --dport 443 -j DNAT --to-destination 1.1.1.1:80
+R
+run
+[ "$(nat | grep -c -- '--dport 443')" = "1" ] && nat | grep -q 'kaskad:443:tcp -j DNAT --to-destination 2.2.2.2:443' \
+    && ok "правило pro раньше бесплатного на том же порту — осталось оно" || bad "443: $(nat)"
+# Бесплатное раньше правила pro — работало бесплатное: оно и переносится (на место pro).
+seed
+cat > "$W/ipt/nat.PREROUTING" <<'R'
+-p tcp -m tcp --dport 443 -j DNAT --to-destination 1.1.1.1:80
+-p tcp -m tcp --dport 443 -m comment --comment kaskad:443:tcp -j DNAT --to-destination 2.2.2.2:443
+R
+run
+[ "$(nat | grep -c -- '--dport 443')" = "1" ] && nat | grep -q 'kaskad:443:tcp -j DNAT --to-destination 1.1.1.1:80' \
+    && ok "бесплатное раньше правила pro — переносится бесплатное" || bad "443: $(nat)"
 
 echo ""
 if [ "$FAILED" = "0" ]; then echo "  ВСЁ ЗЕЛЕНО"; exit 0; fi

@@ -78,6 +78,48 @@ telemt_web_carrier() {
     case "$c" in https|https-lanes|websocket|websocket-lanes) echo "$c" ;; *) echo "https" ;; esac
 }
 
+# ── Отдельное имя для WEB (2.10.50) ──────────────────────────────────────────
+# WEB на основном домене идёт через главный FakeTLS-listener ядра: каждое
+# WEB-соединение ядро считает неудачной авторизацией адреса, и с 4-го сбоя
+# подряд закрывает этот адрес на окно до 1 с — в окне даже верная ee-ссылка
+# уходит в mask (auth_probe, tls_handshake.rs). Дома за одним NAT Desktop на WEB
+# так душил телефон на обычной ссылке. Пороги зашиты в ядро, конфигом не
+# отключаются. Поэтому WEB живёт на отдельном имени: nginx stream на 443
+# разводит соединения по SNI — имя WEB уходит в nginx мимо ядра, всё остальное
+# в ядро с PROXY-заголовком (ядро видит настоящий адрес клиента).
+WEB_FRONT_TELEMT_PORT="${WEB_FRONT_TELEMT_PORT:-7443}"   # главный listener ядра за nginx stream
+WEB_FRONT_TLS_PORT="${WEB_FRONT_TLS_PORT:-8445}"         # nginx: TLS отдельного имени WEB
+
+# Отдельное имя WEB из config.json; пусто — не задано.
+telemt_web_host() {
+    local h; h=$(config_get web_host 2>/dev/null || echo "")
+    [ "$h" = "null" ] && h=""
+    printf '%s' "$h"
+}
+
+# Генератор собирает разводку по имени: WEB активен и имя задано (и не домен).
+telemt_web_front_wanted() {
+    telemt_web_active 2>/dev/null || return 1
+    local h d
+    h=$(telemt_web_host); d=$(config_get domain 2>/dev/null || echo "")
+    [ -n "$h" ] && [ "$h" != "$d" ]
+}
+
+# По факту конфига ядра: WEB собран и главный listener ждёт PROXY-заголовок
+# от nginx stream. Так решают nginx, статистика и ожидание старта ядра.
+web_front_in_core() {
+    local c="${1:-${TELEMT_CONFIG:-/etc/telemt/config.toml}}"
+    grep -q '^transport = "web"' "$c" 2>/dev/null && grep -q '^proxy_protocol = true' "$c" 2>/dev/null
+}
+
+# Имя WEB-vhost из конфига ядра — источник правды для ссылок: capability
+# считается от него, и ссылка с другим именем мертва.
+web_vhost_host() {
+    awk '/^\[\[web\.vhosts\]\]/ { v=1; next } /^\[/ { v=0 }
+         v && /^host[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*"/, ""); sub(/".*/, ""); print; exit }' \
+        "${1:-${TELEMT_CONFIG:-/etc/telemt/config.toml}}" 2>/dev/null
+}
+
 # Публичный адрес vhost: ядро использует его как ключ внутреннего tuple relay и
 # требует конкретный IP с портом 443. Берём адрес, с которого машина ходит
 # наружу, — без обращения к внешним сервисам.
@@ -155,11 +197,12 @@ web_configured_in_core() {
 }
 
 web_link_for_secret() {
-    local secret="$1" domain
+    local secret="$1" host
     telemt_web_enabled 2>/dev/null || return 1
     web_configured_in_core || return 1
-    domain=$(config_get domain 2>/dev/null || echo "")
-    generate_web_link "$domain" "$secret"
+    host=$(web_vhost_host)
+    [ -n "$host" ] || host=$(config_get domain 2>/dev/null || echo "")
+    generate_web_link "$host" "$secret"
 }
 
 # Печать WEB-ссылки под обычной: заголовок, ссылка, QR (если есть) и подсказка
@@ -291,35 +334,61 @@ generate_telemt_toml() {
     if [ "${bucket_floor:-0}" -le 0 ] 2>/dev/null; then mask_hardening="false"; bucket_floor=512; bucket_cap=4096; fi
     if [ "${timing_ceiling:-0}" -le 0 ] 2>/dev/null; then timing_enabled="false"; timing_floor=0; timing_ceiling=0; fi
 
-    # ── WEB-режим ─────────────────────────────────────────────────────────
-    # Ловушка ядра: listen_addr_ipv4 превращается в listener только при ПУСТОМ
-    # [[server.listeners]]. Стоит добавить web-listener — основной 0.0.0.0:443
-    # молча исчезает. Поэтому при включённом WEB оба listener'а пишем явно.
-    local web_on=0 web_pub="" web_block="" web_censorship_line="" listeners_block=""
-    local server_listen_line='listen_addr_ipv4 = "0.0.0.0"'
+    # ── Listener'ы: прокси работает только по IPv4 ─────────────────────────
+    # Главный listener пишем явно ВСЕГДА. При пустом [[server.listeners]] ядро
+    # само добавляет к listen_addr_ipv4 ещё и [::] (listen_addr_ipv6 по
+    # умолчанию "::"): 3.4.x его действительно слушает, 3.5.x пропускает лишь
+    # потому, что network.ipv6 по умолчанию false. Поэтому раскладка порта
+    # зависела от версии ядра и от WEB: явным listener был только при WEB.
+    # IPv6 закрыт на обоих уровнях — явный listener 0.0.0.0 здесь и
+    # `ipv6 = false` в [network]. AAAA у домена при этом вредна —
+    # см. domain_aaaa_records.
+    #
+    # WEB: front=1 — WEB на отдельном имени (см. «Отдельное имя для WEB»
+    # выше): главный listener уходит за nginx stream на loopback и принимает
+    # PROXY-заголовок, WEB-vhost получает своё имя.
+    local web_on=0 front=0 web_pub="" web_block="" web_censorship_line="" vhost_host="$mask_domain"
+    local server_pp_line="" listeners_block
     if [ "$mask_mode" = "pro" ] && telemt_web_active; then
         web_pub=$(telemt_web_public_addr 2>/dev/null) && web_on=1
     fi
+    if [ "$web_on" = "1" ] && telemt_web_front_wanted; then
+        front=1
+        vhost_host=$(telemt_web_host)
+    fi
+
+    if [ "$front" = "1" ]; then
+        # За nginx stream клиента ядро видит только из PROXY-заголовка — без
+        # него весь сервер был бы одним адресом 127.0.0.1, и счётчик неудачных
+        # рукопожатий наказывал бы всех клиентов разом.
+        # SYN-лимит и MSS ядра на loopback-listener'е бессмысленны и вредны:
+        # лимит пришёлся бы на одно соединение nginx, MSS резал бы трафик между
+        # nginx и ядром. Внешний SYN-фикс (MEKO) работает на порту 443 и так.
+        [ -n "$reanim_synlimit_block" ] && log_warning "WEB на отдельном имени: встроенный SYN-лимит ядра за nginx не работает — для защиты от ТСПУ включите SYN-фикс MEKO V3"
+        [ -n "$client_mss" ] && log_warning "WEB на отдельном имени: MSS ядра (${client_mss}) за nginx не действует — для фрагментации рукопожатия включите SYN-фикс MEKO"
+        reanim_synlimit_block=""
+        client_mss_toml='""'
+        server_pp_line='proxy_protocol_trusted_cidrs = ["127.0.0.1/32"]'
+        listeners_block=$(printf '\n# Главный listener — за nginx stream (разводка 443 по имени), наружу не смотрит\n[[server.listeners]]\nip = "127.0.0.1"\nport = %s\nproxy_protocol = true\n' "$WEB_FRONT_TELEMT_PORT")
+    elif [ -n "$reanim_synlimit_block" ]; then
+        # SYN-лимит реаниматора уже описывает главный listener — не дублируем
+        listeners_block="$reanim_synlimit_block"
+    else
+        listeners_block=$(printf '\n[[server.listeners]]\nip = "0.0.0.0"\nport = %s\n' "$port")
+    fi
+
     if [ "$web_on" = "1" ]; then
-        server_listen_line=""
-        if [ -n "$reanim_synlimit_block" ]; then
-            # SYN-лимит реаниматора уже описывает главный listener — не дублируем
-            listeners_block="$reanim_synlimit_block"
-            reanim_synlimit_block=""
-        else
-            listeners_block=$(printf '\n[[server.listeners]]\nip = "0.0.0.0"\nport = %s\ntransport = "mtproxy"\n' "$port")
-        fi
         listeners_block="${listeners_block}$(printf '\n# WEB-listener: только с nginx на этой же машине, наружу не смотрит\n[[server.listeners]]\nip = "127.0.0.1"\nport = %s\ntransport = "web"\nproxy_protocol = false\nreuse_allow = false\nweb_client_ip_source = "x_forwarded_for"\nweb_trusted_proxy_cidrs = ["127.0.0.1/32"]\n' "$WEB_LISTEN_PORT")"
         # nginx за mask-пробросом видел бы 127.0.0.1 вместо клиента, и все
         # WEB-сессии для per-client лимитов слились бы в одну.
-        # WEB-трафик идёт по mask-пробросу ядра, а у него лимиты для чужих
-        # соединений: 5 с простоя, минута жизни, 5 МиБ. Long poll на 25 с
-        # рвался на пятой секунде — доказано реальной сессией по протоколу.
-        # Поднимаем: простой с запасом над long poll и пингами WebSocket,
-        # жизнь — сутки, объём — максимум ядра (64 МиБ на соединение; на
-        # больших объёмах WebView переоткрывает соединение, bridge повторяет
-        # запрос байт в байт).
-        web_censorship_line=$(printf 'mask_proxy_protocol = 2\nmask_relay_idle_timeout_ms = 70000\nmask_relay_timeout_ms = 86400000\nmask_relay_max_bytes = 67108864')
+        # Mask-проброс ядра режет чужие соединения: 5 с простоя, минута жизни,
+        # 5 МиБ. Для WEB на основном домене (старые ссылки) long poll на 25 с
+        # рвался на пятой секунде — простой поднят с запасом, жизнь — сутки.
+        # Объём — без лимита (0): лимит считается на направление, и по его
+        # исчерпании ядро соединение НЕ закрывает, а замолкает — клиент висел
+        # до своего таймаута (masking/copy.rs). Сайт-маскировка по объёму
+        # ничем не отличается от любого другого сайта.
+        web_censorship_line=$(printf 'mask_proxy_protocol = 2\nmask_relay_idle_timeout_ms = 70000\nmask_relay_timeout_ms = 86400000\nmask_relay_max_bytes = 0')
         # Carrier один, без auto-negotiation: со списком кандидатов ядро пробовало
         # бы websocket первым, а выбранный владельцем carrier был бы лишь последним
         # запасным — переключатель в меню ничего бы не значил.
@@ -329,7 +398,7 @@ generate_telemt_toml() {
         # откатывалось, а добавление ключа из бота роняло прокси. Ядро принимает
         # до 65536; ставим запас, которого хватит любой установке.
         web_block=$(printf '\n# ── WEB-прокси (Telegram Desktop 7.1+): MTProxy внутри обычного HTTPS ──\n[web]\nenabled = true\ncarrier = "%s"\n\n[web.limits]\nmax_profiles = %s\n\n[[web.vhosts]]\nhost = "%s"\npublic_addr = "%s"\n\n[web.vhosts.decoy]\nmode = "http_upstream"\nupstream = "http://127.0.0.1:%s"\n' \
-            "$(telemt_web_carrier)" "$WEB_MAX_PROFILES" "$mask_domain" "$web_pub" "$WEB_DECOY_PORT")
+            "$(telemt_web_carrier)" "$WEB_MAX_PROFILES" "$vhost_host" "$web_pub" "$WEB_DECOY_PORT")
     fi
 
     # Пишем во временный файл рядом и подменяем через mv (атомарно в пределах ФС).
@@ -375,7 +444,7 @@ public_port = ${port}
 
 [server]
 port = ${port}
-${server_listen_line}
+${server_pp_line}
 max_connections = 5000
 metrics_listen = "127.0.0.1:9090"
 metrics_whitelist = ["127.0.0.1/32", "::1/128"]
@@ -407,7 +476,7 @@ ${web_censorship_line}
 
 [censorship.tls_fetch]
 profiles = ${tls_profiles}
-${listeners_block}${reanim_synlimit_block}${reanim_timeouts_block}
+${listeners_block}${reanim_timeouts_block}
 [access]
 user_max_unique_ips_global_each = 13
 
@@ -415,6 +484,10 @@ user_max_unique_ips_global_each = 13
 main = "${secret}"
 
 [network]
+# Только IPv4: и приём клиентов, и соединения с Telegram (см. «Listener'ы»)
+ipv4 = true
+ipv6 = false
+prefer = 4
 ${dns_line}
 ${web_block}
 EOTOML
