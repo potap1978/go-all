@@ -19,7 +19,11 @@ PAT="${GOAMNEZIA_PAT:-}"
 # Заголовок идёт через stdin: во время долгой загрузки приватного репозитория
 # токен не должен появляться в argv curl, доступном другим пользователям VPS.
 github_curl() {
-    printf 'Authorization: token %s\n' "$PAT" | curl -H @- "$@"
+    if [ -n "$PAT" ]; then
+        printf 'Authorization: token %s\n' "$PAT" | curl -H @- "$@"
+    else
+        curl "$@"
+    fi
 }
 # Каталог установки. GOAMNEZIA_DIR — та же переменная, которой стенды и тесты
 # уводят продукт из /opt (CONTRACT §1); на боевой машине она не задана.

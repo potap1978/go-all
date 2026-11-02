@@ -32,11 +32,8 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-if [ -z "$PAT" ]; then
-    echo -e "  ${RED}✗${NC} Не задан GitHub token."
-    echo -e "  ${YELLOW}Запустите так:${NC} ${CYAN}GOTELEGRAM_PAT=YOUR_PAT sudo -E bash bootstrap.sh${NC}"
-    exit 1
-fi
+# No token required: the repository is public. GOTELEGRAM_PAT stays supported
+# for a private fork, but an empty token is fine.
 
 # Check dependencies
 for cmd in curl jq; do
@@ -54,7 +51,7 @@ done
 # Не `-H @-`: при `curl … | bash` stdin — это сам скрипт, curl съел бы его остаток.
 # В каждом вызове curl первым идёт `-q`: не читать ~/.curlrc. Там у root бывает
 # verbose или trace — и заголовок с токеном ушёл бы на экран и в журнал.
-auth_header() { printf 'Authorization: token %s\n' "$PAT"; }
+auth_header() { [ -z "$PAT" ] || printf 'Authorization: token %s\n' "$PAT"; }
 
 # Качаем через raw.githubusercontent (CDN) — быстро. Но у raw свой кэш на пять минут
 # (cache-control: max-age=300) на URL ВЕТКИ: обновление, запущенное сразу после пуша,

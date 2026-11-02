@@ -6122,13 +6122,9 @@ _selfupdate_screen() {
         *)  log_error "$(t invalid_choice)"; return 1 ;;
     esac
 
+    # Репозиторий публичный: ключ не нужен. GOAMNEZIA_PAT принимается только
+    # для закрытого форка — заголовок уходит в curl лишь когда ключ задан.
     pat="${GOAMNEZIA_PAT:-}"
-    [ -n "$pat" ] || _su_ask_pat pat
-    if [ -z "$pat" ]; then
-        log_error "$(t mt_selfupdate_no_pat)"
-        log_dim "$(t mt_selfupdate_hint)"
-        return 1
-    fi
 
     # Коммит головы ветки — у API: raw по имени ветки кэшируется на пять минут, и сразу после выпуска приехал бы
     # прежний загрузчик. Не ответил API (сеть, лимит) — берём по имени ветки, но не падаем (goinstaller-ready §3).
@@ -8205,16 +8201,21 @@ _site_ensure_catalog() {
     log_info "$(t ms_catalog_missing)"
     confirm "$(t ms_catalog_ask)" || { log_info "$(t cancelled)"; return 1; }
     pat="${GOAMNEZIA_PAT:-}"
-    [ -n "$pat" ] || _su_ask_pat pat
-    [ -n "$pat" ] || { log_error "$(t mt_selfupdate_no_pat)"; return 1; }
     url="https://raw.githubusercontent.com/${repo}/${ref}/templates_catalog.json"
     tmp="${f}.part"
     # curl -# рисует полосу загрузки: 14 МБ без признаков движения выглядят
     # зависанием (то же замечание, что про Docker и образ).
     log_info "$(t ms_catalog_downloading)"
     # Ключ — в stdin curl, а не в аргументах: см. загрузку bootstrap.sh выше.
-    if ! printf 'header = "Authorization: token %s"\n' "$pat" \
-         | curl -fL --progress-bar -K - -o "$tmp" "$url"; then
+    # Публичный репозиторий качается без заголовка; ключ нужен только форку.
+    _cat_rc=0
+    if [ -n "$pat" ]; then
+        printf 'header = "Authorization: token %s"\n' "$pat" \
+            | curl -fL --progress-bar -K - -o "$tmp" "$url" || _cat_rc=$?
+    else
+        curl -fL --progress-bar -o "$tmp" "$url" || _cat_rc=$?
+    fi
+    if [ "$_cat_rc" -ne 0 ]; then
         rm -f "$tmp"
         log_error "$(t ms_catalog_failed)"
         return 1
