@@ -3,7 +3,7 @@
 **Дата:** 2026-11-02
 **Статус:** ✅ ЗАВЕРШЕНО. Все три фикса запушены, установка AWG без ключа работает.
 **Репозиторий:** https://github.com/potap1978/go-all
-**Ветка:** main (HEAD = 6e1fc25)
+**Ветка:** main (HEAD = e153225)
 
 ---
 
@@ -41,8 +41,9 @@ github_pat_***REDACTED***
 | `cba4f60` | main (2.x): то же для main — install.sh, ghkey.py, awg.py, i18n LF | `2497f86fd9e3` |
 | `59128de` | products dev: gotelegram/goamnezia dev без ключа | — |
 | `6e1fc25` | godns/dev: устаревшие тексты про закрытый репо | — |
+| `e153225` | update: goInstaller 1.2.6, gotelegram 2.10.61, gokaskad dev 3.3.7.16 | `a553feaa75a0` (dev) |
 
-HEAD origin/main = **6e1fc25**.
+HEAD origin/main = **e153225**.
 
 ---
 
@@ -135,6 +136,29 @@ bash -n install.sh
 | goamnezia | ✅ | ⚠️→✅ `59128de` | `self_update` без PAT, `_site_ensure_catalog` анонимно, `github_curl` guard |
 
 **Итог:** все продукты (main + dev) работают без GitHub-ключа. PAT/токен принимается только как опция для закрытого форка или обхода rate limit.
+
+## 4.6. Обновление версий из оригинала (2026-11-04)
+
+Подтянуты новые версии из `anten-ka`:
+
+| Продукт | Было | Стало |
+|---|---|---|
+| goInstaller | 1.0.12 | **1.2.6** |
+| gotelegram main | 2.10.50 | **2.10.61** |
+| gotelegram dev | 2.10.50 | **2.10.61** |
+| gokaskad dev | 3.3.7.15 | **3.3.7.16** |
+| gokaskad main | 2.13.2 | 2.13.2 (без изменений) |
+
+**Наши фиксы перенесены на новые версии:**
+- goInstaller 1.2.6: `prod_entry`/`prod_dir` ref-aware, `prod_refs` статический, `--key` без аргумента → «Ключ не нужен», `prod_repo` → potap1978/go-all
+- gokaskad dev 3.3.7.16: полный набор AWG-фиксов (`k3_awg_bin_url`, `egress_awg_fetch` dev→main + аноним, `needs_key=False`, `requirements` без no_key, `ghkey` potap1978/go-all + `(dev,main)` + `core_path`)
+- gotelegram 2.10.61: PAT без ключа (main+dev)
+
+**Payload gokaskad/dev:** sha256 `a553feaa75a0`, 719 файлов.
+
+**Осталось `anten-ka` в goInstaller (19):** все — не наш репозиторий:
+- `GOVLESS_LITE_REPO="anten-ka/govless-lite-version"` — отдельный репо бесплатной Lite-версии
+- Boosty-ссылки, тексты про «anten-ka club», благодарность автору, копирайт
 
 ## 5. Установка на сервере (проверено, работает)
 
