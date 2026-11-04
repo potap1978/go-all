@@ -5,8 +5,9 @@ atomically (temp file + rename), 0600; readers take it through ``read()`` (the s
     {"v": 1, "ts": 1791190000.5, "seq": 412,
      "gateway": {"enabled": true, "problems": ["…"], "issues": [{"kind": "gw_inbound", "detail": "…"}],
                  "services": {"dns": true, "xray": null}},
-     "inbounds": {"wg": {"enabled": true, "running": true, "sessions": 2, "ports": "51820/udp",
-                         "rx": 1234, "tx": 5678, "warnings": [], "why": null}},
+     "inbounds": {"wg": {"enabled": true, "running": true, "idle": false, "sessions": 2, "ports": "51820/udp",
+                         "rx": 1234, "tx": 5678, "warnings": [], "why": null}},    (idle: not running as designed —
+                         TrustTunnel waits for its first device; no problem, no event)
      "exits": {"e-41a19b9cbe": {"alive": true, "kind": "xray", "label": "Вена", "state": "ok|dead|unknown",
                                "since": 1791189000, "enabled": true, "detail": "сервер выхода отвечает",
                                "handshake_at": null, "silent_since": null, "fails": 0, "dies_after": 2}},
@@ -277,12 +278,15 @@ TOLD_KINDS = SAID_KINDS + (DIRECT_STEP,)
 # UI-2 круг 3 (REV-ui2-2 С2): все виды событий ленты (``events``) — у каждого тон в панели (EV_LOOK в app.js: тревога и сбой —
 # danger, предупреждение — warning, восстановление — success); новый вид — сюда и в EV_LOOK (tests/test_ui2_layout.py
 # сверяет и этот список с теми, кто пишет события: _event здесь, collect.py, health.py, model.NOTIFY_PUSH)
+# 3.3.7.17 Ш9 (SPEC-IP2 §4.2): the guard «замолчал» (gw/edge.py ``round``) — the words from the codes, ``edge.said``
+ADDR_KINDS = ("addr_dark", "addr_back", "addr_dark_host")
 FEED_KINDS = EXIT_STATE_KINDS + ("exit_failover", "exit_rule_push", "exit_quota", "exit_country_changed", "speedtest_budget",
                                  "group_last_step", "group_restored", "inbound_down", "inbound_up", "gw_part_restored",
                                  "xray_rejected", "xray_ru_open", "xray_ru_closed", "ru_guard", "node_offline",
                                  "node_online", "node_ru_offline", "node_ru_online") + hostmon.HOST_KINDS + BENCH_KINDS + \
     ("bench_skipped_day",) + ("group_regrouped",) + \
-    ("settings_reverted", "settings_revert_failed")   # F14 (the feed only, the bot is silent); F7 (pending.EVENT_KINDS)
+    ("settings_reverted", "settings_revert_failed") + \
+    ADDR_KINDS   # F14 (the feed only, the bot is silent); F7 (pending.EVENT_KINDS); Ш9 the guard «замолчал»
 # T15 Q5 (SPEC-groups §10): the outage of the Russian addresses — its start and its summary; the start closed by the
 # summary is no line of its own in the feed (as node_offline, ``feed_events``)
 OUTAGE_PAIRS = {"node_offline": "node_online", "node_ru_offline": "node_ru_online"}
@@ -430,6 +434,9 @@ def held_text(ev, lang=None):
 
 def _said_s1(kind, a, lang):
     """The words of an event of stage 1 from its kind and args, or None (said by its key, as in 3.3.5)."""
+    if kind in ADDR_KINDS:                       # Ш9: the guard «замолчал» — its words (gw_edge.event.*)
+        from . import edge
+        return edge.said(kind, a, lang)
     name = _txt(a.get("name"), lang)
     flaps = _count(a.get("flaps"))
     if unstable_summary({"kind": kind, "args": a}):
@@ -1149,7 +1156,8 @@ class Live(object):
                 if ts >= (self.said.get(e["exit"]) or (0, None))[0]:
                     self.said[e["exit"]] = (ts, e["kind"])
         for kind, rec in (doc.get("inbounds") or {}).items():
-            if isinstance(rec, dict) and isinstance(rec.get("running"), bool) and rec.get("enabled"):
+            if isinstance(rec, dict) and isinstance(rec.get("running"), bool) and rec.get("enabled") \
+                    and not rec.get("idle"):
                 self.running[kind] = rec["running"]
         ts = doc.get("ts")
         now = _now() if now is None else now
@@ -1722,12 +1730,14 @@ class Live(object):
             ad = registry.get(kind)
             title = (getattr(ad, "title", "") if ad is not None else "") or kind
             enabled = gw_on and kind in on_kinds
+            idle = False                                   # waits as designed (TrustTunnel without an account)
             if not enabled:
                 running, count = False, 0
             elif kind not in stats or stats.get(kind) is None:
                 running, count = None, None
             else:
                 running = bool(stats[kind].get("running"))
+                idle = not running and bool(stats[kind].get("idle"))
                 count = len([s for s in sess if s.get("kind") == kind])
             try:
                 from . import ops as gops                  # late: ops imports live
@@ -1741,17 +1751,19 @@ class Live(object):
             if enabled and running is not None:
                 s = stats.get(kind) or {}
                 warns = [util.redact(w)[:WHY_MAX] for w in s.get("warnings") or [] if isinstance(w, str)][:5]
-                if running is False:
+                if running is False and not idle:
                     wm = down_reason_msg(runner, _units_of(ad, s))
                     why = _why_text(wm) if wm else None
                     if why:
                         whys[kind] = wm
-            inbounds[kind] = {"enabled": enabled, "running": running, "sessions": count, "ports": ports,
+            inbounds[kind] = {"enabled": enabled, "running": running, "idle": idle, "sessions": count, "ports": ports,
                               "title": title, "rx": rx, "tx": tx, "warnings": warns, "why": why}
-            if enabled and running is False:
+            if enabled and running is False and not idle:
                 problem("gw_inbound", "gw_live.inbound_down", title=title)
             was = self.running.get(kind)
-            if enabled and running is not None:
+            if idle:                                       # no «упал» when the last device goes, no «поднялся» later
+                self.running.pop(kind, None)
+            elif enabled and running is not None:
                 if was is True and running is False:
                     self._event("inbound_down", "gw_live.inbound_down", {"title": title}, now, inbound=kind)
                 elif was is False and running is True:
@@ -1776,7 +1788,7 @@ class Live(object):
                 if not services["dns"]:
                     problem("gw_service", "gw_live.dns_down", unit=DNS_UNIT)
             from . import xray
-            need_xray = bool(xray._usable(st, pool or [])) or any(k in model.XRAY_KINDS for k in on_kinds)
+            need_xray = bool(xray._usable(st, pool or [])) or any(k in model.XRAY_KINDS + model.XRAY_BRIDGED for k in on_kinds)
             if need_xray:
                 services["xray"] = _unit_active(runner, XRAY_UNIT)
                 if not services["xray"]:
@@ -1950,7 +1962,9 @@ def _rank_v(v, by):
 
 def ranks_view(ranks):
     """The rows of «strength» of a group's tiers (``assign.rows``) for live.json (PLAN-order Ш2): {tid: {"by",
-    "queue", "order", "klass", "nodata", "rows": [[{"id", "v", "share"}…]…], "out": [{"id", "why"}]}} — numbers
+    "queue", "order", "klass", "nodata", "rows": [[{"id", "v", "share", "wait"?}…]…], "out": [{"id", "why"}]}} — the
+    rows in their order (row 1 first: the panel and the CLI show them so, 03.11), ``wait`` — a capacity exit without a
+    speed test (its share — of the mean of the measured); numbers
     rounded (ms and Mbit/s to 0.1, × norm to 0.01, shares to 0.001), at most RANK_TIERS tiers and RANK_EXITS exits a
     tier; anything not of that shape — left out. Display only: the choice is made by the same rows in the collector."""
     out = {}
@@ -1964,8 +1978,11 @@ def ranks_view(ranks):
                 if left <= 0 or not isinstance(x, dict) or not isinstance(x.get("id"), str):
                     continue
                 share = x.get("share")
-                items.append({"id": x["id"], "v": _rank_v(x.get("v"), by),
-                              "share": round(float(share), 3) if _fin(share) else 0.0})
+                item = {"id": x["id"], "v": _rank_v(x.get("v"), by),
+                        "share": round(float(share), 3) if _fin(share) else 0.0}
+                if x.get("wait") is True:
+                    item["wait"] = True                 # «ждёт теста скорости»: the share of the mean (assign._ranked)
+                items.append(item)
                 left -= 1
             if items:
                 rows.append(items)

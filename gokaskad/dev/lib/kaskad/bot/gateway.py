@@ -10,7 +10,8 @@ Reading — state.json and live.json through kaskad.snapshot (no forks, no kaska
     gwi:<dev>[/gwis]       issuing — the chat's job: files (.conf, .ovpn, .mobileconfig, .ps1, certificates) as
                            documents, QR codes as PNG (``qrencode -t PNG -o -``, the text on stdin, never argv),
                            vpn:// and links as <code> text, fields as «name: value»
-    gwr:<d|u>:<id>         route: inherit / pool / exit / direct / block, then the fail policy for pool and exits
+    gwr:<d|u>:<id>         route: inherit / pool / exit / direct / block, then the fail policy for pool and exits;
+                           «как выше» past the exits — the devices and «Подтвердить» (gwrk:, 3.3.7.16 direct_ok)
     gwk / gwdl             new keys and passwords / delete — both with a confirmation
     gwx                    exits alive / dead / not checked yet
     gwt:<d-…|u-…|->        «Куда пойдёт трафик?»: then every text is a domain or an IP — the path step by step
@@ -151,6 +152,8 @@ def status_text(st, live, now):
             n = info.get("sessions")
             word = tr("bot.gw.ib_running") + (tr("bot.gw.ib_sessions", n=n)
                                               if isinstance(n, int) and not isinstance(n, bool) else "")
+        elif info.get("idle"):                 # TrustTunnel without a device: waits as designed, no breakage
+            word = tr("bot.gw.ib_idle")
         else:
             word = tr("bot.gw.ib_down")
         ports = (info or {}).get("ports") or ("%s" % rec.get("port") if rec.get("port") else "")
@@ -752,19 +755,65 @@ def cb_route_fail(ctx, d):
     _set_route(ctx, kind, obj, _via(parts[3]), "direct" if parts[4] == "d" else "block")
 
 
-def _set_route(ctx, kind, obj, via, fail):
+def _set_route(ctx, kind, obj, via, fail, direct_ok=False):
     ops = _ops()
-    if kind == "d":
-        res = ops.device_route(ctx.runner, obj["id"], via, fail)
-        new = res["device"].get("route")
-    else:
-        res = ops.user_route(ctx.runner, obj["id"], via, fail)
-        new = res["user"].get("route")
+    try:
+        if kind == "d":
+            res = ops.device_route(ctx.runner, obj["id"], via, fail, direct_ok=direct_ok)
+            new = res["device"].get("route")
+        else:
+            res = ops.user_route(ctx.runner, obj["id"], via, fail, direct_ok=direct_ok)
+            new = res["user"].get("route")
+    except KaskadError as e:
+        data = getattr(e, "data", None)
+        if direct_ok or not isinstance(data, dict) or data.get("need") != "direct_ok":
+            raise
+        return _ask_direct_ok(ctx, kind, obj, via, fail, str(e), data.get("direct"))
     snapshot.bump()
     st = _st()
     text = _route_text(new, st) or _inherit_label(st, kind, dict(obj, route=None))
     ctx.reply(tr("bot.gw.route_set", name=h(obj["name"]), route=h(text)) + _warnings(res),
               inline([[_back_of(kind, obj["id"])], _back_gw()]))
+
+
+DIRECT_SHOWN = 10
+
+
+def _ask_direct_ok(ctx, kind, obj, via, fail, what, direct):
+    """3.3.7.16 (CONTRACT §3 п. 2, §10 п. 6): the route («как выше» or «напрямую» over a path through the exits or a
+    block — стенд T-3316) sends devices past the exits more than before — the core refused (409 ``direct_ok``,
+    nothing written). The devices of the refusal (names — data, ``h``) and «Подтвердить»
+    (``gwrk:``: the same route again with ``direct_ok``); «Назад» — nothing changes."""
+    st = _st()
+    rows = [x for x in direct or () if isinstance(x, dict)]
+    lines = []
+    for x in rows[:DIRECT_SHOWN]:
+        d = x.get("device") if isinstance(x.get("device"), dict) else {}
+        u = x.get("user") if isinstance(x.get("user"), dict) else {}
+        r = {"via": x.get("via"), "fail": x.get("fail")} if x.get("via") else None
+        lines.append(tr("bot.gw.direct_row", device=h(d.get("name") or d.get("id") or "?"),
+                        user=h(u.get("name") or u.get("id") or "?"), route=h(_route_text(r, st) or "?")))
+    if len(rows) > DIRECT_SHOWN:
+        lines.append(tr("bot.gw.direct_more", n=len(rows) - DIRECT_SHOWN))
+    code = via[len("exit:"):] if via.startswith("exit:") else via
+    data = "gwrk:%s:%s:%s" % (kind, obj["id"], code) + ({"direct": ":d", "block": ":b"}.get(fail) or "")
+    ctx.reply(tr("bot.gw.direct_ask", name=h(obj["name"]), what=h(what)) + ("\n" + "\n".join(lines) if lines else ""),
+              inline([[(tr("bot.gw.btn_direct_ok"), data)], [_back_of(kind, obj["id"])]]))
+
+
+@callback("gwrk:", prefix=True)
+def cb_route_direct_ok(ctx, d):
+    """«Подтвердить — мимо выходов»: the route of ``gwrs:``/``gwrf:`` again with ``direct_ok`` — as the window of the
+    panel repeats with ``direct_ok: true`` (the core counts the devices anew under its lock)."""
+    parts = d.split(":")
+    if len(parts) not in (4, 5) or _via(parts[3]) is None or (len(parts) == 5 and parts[4] not in ("b", "d")):
+        return ctx.reply(menus.old_button(), menus.back())
+    kind, oid = parts[1], parts[2]
+    obj = _target(ctx, kind, oid)
+    if obj is None:
+        return
+    fail = ("direct" if parts[4] == "d" else "block") if len(parts) == 5 else None
+    _set_route(ctx, kind, obj, _via(parts[3]), fail, direct_ok=True)
 
 
 # ── adding a device ────────────────────────────────────────────────────────
@@ -1010,7 +1059,8 @@ def _looks_like_commands(body):
 
 
 def send_item(ctx, it, kind):
-    """One record of an issue (§4 of the gateway spec) to the chat, by its format."""
+    """One record of an issue (§4 of the gateway spec) to the chat, by its format. True — the record reached the chat;
+    False — only a note that it could not be drawn (a QR without qrencode): no key went (REV-3316-b1 З-1)."""
     api, chat = ctx.api, ctx.chat_id
     fmt = str(it.get("format") or "")
     title = "<b>%s</b>" % h(it.get("title") or "")
@@ -1024,17 +1074,17 @@ def send_item(ctx, it, kind):
                 png = qr_png(payload)
             except QrMissing:
                 api.send_message(chat, title + "\n" + qr_missing())
-                return
+                return False
             except KaskadError as e:
                 api.send_message(chat, "%s\n❌ %s" % (title, h(str(e))))
-                return
+                return False
             cap = title + (tr("bot.gw.qr_part", i=i + 1, n=len(payloads)) if len(payloads) > 1 else "")
             api.send_photo(chat, png, cap + (_notes(it) if i == 0 else ""), filename="kaskad-%s-qr%d.png" % (kind, i + 1))
-        return
+        return bool(payloads)
     if fname or fmt in FILE_FORMATS:
         name = fname or "kaskad-%s.%s" % (kind, fmt)
         api.send_document(chat, name, str(body or "").encode("utf-8"), title + _notes(it))
-        return
+        return True
     if fmt == "fields":
         rows = []
         for pair in body if isinstance(body, list) else []:
@@ -1043,7 +1093,7 @@ def send_item(ctx, it, kind):
             else:
                 rows.append(h(pair))
         api.send_message(chat, title + "\n" + "\n".join(rows) + _notes(it), preview=False)
-        return
+        return True
     text = str(body if not isinstance(body, list) else "\n".join(str(x) for x in body))
     if fmt in ("vpn", "link"):
         msg = "%s\n<code>%s</code>%s" % (title, h(text), _notes(it))
@@ -1051,15 +1101,36 @@ def send_item(ctx, it, kind):
             api.send_document(chat, "kaskad-%s-%s.txt" % (kind, fmt), (text + "\n").encode("utf-8"), title + _notes(it))
         else:
             api.send_message(chat, msg, preview=False)
-        return
+        return True
     if _looks_like_commands(text):
         api.send_message(chat, "%s\n<pre>%s</pre>%s" % (title, h(text), _notes(it)), preview=False)
     else:
         api.send_message(chat, "%s\n%s%s" % (title, h(text), _notes(it)), preview=False)
+    return True
 
 
 # inbounds the bot never issues (D-063, the coordinator 15.10): their keys only in the panel and on the page /p/
-NOT_IN_BOT = ("hy2",)
+NOT_IN_BOT = ("hy2", "tt")
+# where those are given instead (D-063; TrustTunnel — SPEC-TT §4.7, Р-13): the panel or the person's page /p/
+ELSEWHERE = {"hy2": "bot.gw.hy2_elsewhere", "tt": "bot.gw.tt_elsewhere"}
+
+
+def _given_inputs():
+    """(the state, the cache of the addresses) read once for ``ops.issue`` and ``_given_el``."""
+    from .. import state
+    from ..gw import addresses
+    return state.load(), addresses.load_cache()
+
+
+def _given_el(st, m, did, kind):
+    """The element of the giving the records of ``did`` × ``kind`` were made for — ``give.endpoint`` on the same ``st``
+    and ``m`` as the issue (``ops.issue`` without ``host`` takes exactly it); None — not counted: ``mark_given`` counts
+    the address of now (as before REV-3317-Sh2 №5). Never fails the issue."""
+    try:
+        from ..gw import give
+        return give.endpoint(st, m, _model().get_device(st, did), kind)
+    except Exception:                                   # noqa: BLE001 — «выдали» goes on with the address of now
+        return None
 
 
 def _issue(ctx, did, inbound=None):
@@ -1070,15 +1141,20 @@ def _issue(ctx, did, inbound=None):
 
     def run():
         # where="bot": the steps and the guides speak Telegram — a link is a message (a tap copies it), a file is a
-        # document (stand T-G1b, N4); «Как подключить» goes with the header, before the records it talks about
-        res = _ops().issue(app.runner, dev["id"], inbound=inbound, where="bot")
+        # document (stand T-G1b, N4); «Как подключить» goes with the header, before the records it talks about.
+        # ``mark=False``: «выдали» only once the records are really shown below (REV-3315-p8 З-3: Hysteria2 and
+        # «платформа не умеет» show none — the mark «ждут новых настроек» and the note of F7 of the device stay)
+        # 3.3.7.17 (REV-3317-Sh2 №5): one state and one cache for the records and for «выдали» — issued.json gets the
+        # address the records carry, not the one of the moment the last record went (the pool may change meanwhile)
+        st, m = _given_inputs()
+        res = _ops().issue(app.runner, dev["id"], inbound=inbound, where="bot", mark=False, st=st, m=m)
         if res.get("kind") in NOT_IN_BOT:
-            # D-063: Hysteria2 is issued in the panel or on the person's page /p/ — no link, no QR here; the other
-            # inbounds of the device as buttons (none — «Назад» alone)
+            # D-063: Hysteria2 (and TrustTunnel, SPEC-TT Р-13) is issued in the panel or on the person's page /p/ — no
+            # link, no QR here; the other inbounds of the device as buttons (none — «Назад» alone)
             kb = [[(menus.button(tr("bot.gw.btn_other_inbound", inbound=menus.inbound_title(k))),
                     "gwis:%s:%s" % (dev["id"], k))] for k in res.get("available") or [] if k not in NOT_IN_BOT]
             kb.append([(tr("bot.gw.btn_back_device"), "gwd:" + dev["id"])])
-            ctx.send(tr("bot.gw.hy2_elsewhere"), inline(kb))
+            ctx.send(tr(ELSEWHERE.get(res["kind"], "bot.gw.hy2_elsewhere")), inline(kb))
             return
         steps = [s for s in res.get("howto") or [] if isinstance(s, str) and s]
         howto = ("\n\n" + tr("bot.gw.howto_head") + "\n" +
@@ -1089,21 +1165,29 @@ def _issue(ctx, did, inbound=None):
         hints = [x for x in sup.get("hints") or [] if isinstance(x, str) and x]
         hint = ("\n\n" + "\n".join("⚠️ " + h(x) if i == 0 else h(x) for i, x in enumerate(hints))) if hints else ""
         none = sup.get("level") == "none"
-        ctx.send(tr("bot.gw.issue_head", name=h(res["name"]), inbound=h(menus.inbound_title(res["kind"])),
-                    os=h(menus.platform_title(res["os"])), howto="" if none else howto) + hint)
-        for it in [] if none else res["items"]:
-            try:
-                send_item(ctx, it, res["kind"])
-            except ApiError as e:                       # one refused record must not hide the others
-                app.note_error(tr("bot.log.issue", why=e))
-                app.safe(ctx.send, tr("bot.gw.not_sent", title=h(it.get("title") or ""), why=h(e.description)))
+        sent = 0
+        try:
+            ctx.send(tr("bot.gw.issue_head", name=h(res["name"]), inbound=h(menus.inbound_title(res["kind"])),
+                        os=h(menus.platform_title(res["os"])), howto="" if none else howto) + hint)
+            for it in [] if none else res["items"]:
+                try:
+                    if send_item(ctx, it, res["kind"]):
+                        sent += 1
+                except ApiError as e:                   # one refused record must not hide the others
+                    app.note_error(tr("bot.log.issue", why=e))
+                    app.safe(ctx.send, tr("bot.gw.not_sent", title=h(it.get("title") or ""), why=h(e.description)))
+        finally:
+            # «выдали» only once a record really reached the chat (REV-3316-b1 З-1): Telegram refusing every record or
+            # the header, or the connection falling (NetworkError — the job stops) before any record, keeps the mark
+            if sent:
+                _ops().mark_given(res["kind"], dev["id"], el=_given_el(st, m, dev["id"], res["kind"]))
         others = [k for k in res.get("available") or [] if k != res["kind"] and k not in NOT_IN_BOT]
         ready = [a.get("proto") for a in res.get("alternatives") or [] if isinstance(a, dict) and a.get("state") == "ready"]
         others = [k for k in ready if k in others] + [k for k in others if k not in ready]
         kb = [[(menus.button(tr("bot.gw.btn_other_inbound", inbound=menus.inbound_title(k))),
                 "gwis:%s:%s" % (dev["id"], k))] for k in others]
         kb.append([(tr("bot.gw.btn_back_device"), "gwd:" + dev["id"])])
-        ctx.send(trn("bot.gw.issue_done", 0 if none else len(res["items"])), inline(kb))
+        ctx.send(trn("bot.gw.issue_done", sent), inline(kb))
 
     ctx.job(tr("bot.gw.job_issue"), run)
 

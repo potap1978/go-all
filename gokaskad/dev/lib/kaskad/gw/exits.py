@@ -116,6 +116,7 @@ XRAY_GRACE = 30                     # s after an xray (re)start: "dead" from its
 LEG_GRACE = 30                      # s after a leg's unit came up (the boot, a heal): «no answer» is not believed yet —
                                     # its first handshake (T-M6-qs330b №8: exits flapped at boot)
 UNKNOWN_MAX = 60                    # s of unknown answers after which they count as failed probes
+                                    # (a foreign xray exit: ``stale_s`` — scaled by the interval of the observatory)
 PROBE_URL = "http://cp.cloudflare.com/generate_204"   # plain HTTP, as the egress observatory (TLS curve bug)
 PROBE_TIMEOUT = 4                   # s: one wait for the connections of every leg (SYN is resent at 1 s and 3 s)
 PROBE_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443), ("9.9.9.9", 443))   # Cloudflare, Google, Quad9: any one
@@ -126,7 +127,7 @@ METRICS_ADDR = "127.0.0.1:10852"    # metrics listener of kaskad-gw-xray (observ
 HEAL_RETRY = 60                     # ``--egress-awg-heal`` that did not help: again in a minute (one that did — at once)
 BACKSTOP_METRIC = 1000              # ``unreachable default metric 1000`` in table 256+N (egress_awg_route_leg)
 REQUIRED = ("vless_outbound", "awg_outbound", "pool_label", "awg_version", "xray_outbound", "link_proto", "peer_key")
-PARSER_MIN = 28                     # egress_parse.py (PARSER_VERSION) this code needs: 9 — amneziawg://, 15 — pcs (the
+PARSER_MIN = 29                     # egress_parse.py (PARSER_VERSION) this code needs: 9 — amneziawg://, 15 — pcs (the
 #                                     pinned certificate) and no allowInsecure, 16 — pins taken on the update, 17 — "wait"
 #                                     of a key whose server is tried again, 18 — verified by the name of the certificate,
 #                                     19 — peers of AmneziaWG by the client (3.3.5), 20 — hy2/ss/trojan/vmess (stage 1, B9),
@@ -137,7 +138,9 @@ PARSER_MIN = 28                     # egress_parse.py (PARSER_VERSION) this code
 #                                     self_ep for the server of every xray scheme; 28 — the same with 26–27 of 3.3.6: the
 #                                     host of a key without one dot at the end, no «..», names of the node and of the
 #                                     hoster without DNS, TOFU never probes the node (27 is the number of 3.3.6 alone,
-#                                     without the xray keys of stage 1 — too old here: REV-336-dot З-1)
+#                                     without the xray keys of stage 1 — too old here: REV-336-dot З-1); 29 — TrustTunnel
+#                                     (tt://, the TOML of a paste, tt_fields, tt_peer, extract_report(paste, tt): the
+#                                     joint С-6 of SPEC-TT)
 
 _now = time.time                    # tests patch this
 _mono = time.monotonic              # the clock of systemd's *TimestampMonotonic (CLOCK_MONOTONIC)
@@ -183,9 +186,15 @@ def _loss226(rec):
 # version has only ``detail`` (Russian):
 # ``parse_detail`` finds its code by the templates of the catalog.
 
+def _word_key(code):
+    """The key of the catalog of a code: «problem.tt.<c>» — gw_exit_tt.code.<c> (TrustTunnel), else gw_exits.<code>."""
+    code = str(code or "")
+    return "gw_exit_tt.code." + code[len(TT_WORDS):] if code.startswith(TT_WORDS) else "gw_exits." + code
+
+
 def word(code, **args):
     """The text of a code of a detail or a problem («detail.no_iface», iface="kawg2") in the language of the moment."""
-    return tr("gw_exits." + code, **args) if args else tr("gw_exits." + code)
+    return tr(_word_key(code), **args) if args else tr(_word_key(code))
 
 
 def quoted(name):
@@ -286,7 +295,7 @@ def _strip_fail(text):
 def _code_of(rec):
     """(code, args) of a record or a row: its own code, else the code of its words (a record of an earlier version)."""
     code = rec.get("detail_code")
-    if isinstance(code, str) and has("gw_exits." + code):
+    if isinstance(code, str) and has(_word_key(code)):
         args = rec.get("detail_args")
         return code, dict(args) if isinstance(args, dict) else {}
     got = parse_detail(rec.get("detail")) if "detail_code" not in rec else None
@@ -331,9 +340,15 @@ _TAG_PREFIX = {"abroad": "gx-", "ru": "gr-"}    # the xray outbound of an exit; 
 ABROAD_PREFIX = _TAG_PREFIX["abroad"]           # the selector of gw-all and the observatory: foreign exits only
 RU_PREFIX = _TAG_PREFIX["ru"]                   # a Russian exit: for D-136 its lists rules are «Россия напрямую» (SEC-s1-q2 С-1)
 PROTO_TITLES = {"vless": "VLESS", "hysteria2": "Hysteria2", "shadowsocks": "Shadowsocks", "trojan": "Trojan",
-                "vmess": "VMess"}
+                "vmess": "VMess", "trusttunnel": "TrustTunnel"}
 _SCHEMES = {"vless": "vless", "hysteria2": "hysteria2", "hy2": "hysteria2", "ss": "shadowsocks", "trojan": "trojan",
-            "vmess": "vmess"}
+            "vmess": "vmess", "tt": "trusttunnel"}
+# TrustTunnel (SPEC-TT §3, the joint С-6): an xray exit whose outbound is socks to a sidecar of its own (gw/exit_tt.py),
+# never an outbound of the parser (its xray_outbound gives None for tt://). Its own words of the parser codes — gw_exit_tt
+# «code.<code>» (problem codes «problem.tt.<code>», ``word``); the codes = gw/exit_tt.py CODES (a test)
+TT_PROTO = "trusttunnel"
+TT_CODES = ("tt_version", "tt_sub_only", "tt_auth_key", "tt_insecure", "toml_unsupported", "bad_addr", "self_ep")
+TT_WORDS = "problem.tt."
 
 
 def is_xray(e):
@@ -599,7 +614,11 @@ def peer_key(line, parser=None):
         k = vless_peer(line)
         if k:
             return k
-    if link_proto(line) not in ("", "vless"):
+    if link_proto(line) == TT_PROTO:
+        k = tt_peer(line, parser)
+        if k:
+            return k
+    elif link_proto(line) not in ("", "vless"):
         k = new_peer(line)
         if k:
             return k
@@ -645,6 +664,9 @@ def key_address(line, parser=None):
     if line.startswith("vless://"):
         k = vless_peer(line)
         return k.rsplit("|", 1)[-1] if k else ""
+    if link_proto(line) == TT_PROTO:
+        k = tt_peer(line, parser)
+        return k.split("|")[2] if k else ""
     if link_proto(line):
         k = new_peer(line)
         return k.rsplit("|", 1)[-1] if k else ""
@@ -841,6 +863,33 @@ def _new_parts(line):
     return None
 
 
+def tt_peer(line, parser=None):
+    """«tt|<hostname>|<first address>|<username>» — who a tt:// key is (the same account on the same server, whatever
+    the other addresses, the password and the name): the parser's ``tt_peer`` (≥ 29); without it the same of
+    gw/ttlink.py ``decode`` (an ASCII host; the parser alone takes IDN into punycode). "" — it does not parse."""
+    fn = getattr(parser, "tt_peer", None)
+    if callable(fn):
+        try:
+            return str(fn(line) or "")
+        except Exception:                               # noqa: BLE001 — a foreign file
+            return ""
+    from . import ttlink
+    try:
+        f = ttlink.decode(line)
+        a = str((f.get("addresses") or [""])[0])
+        if a.startswith("["):
+            h, _, p = a[1:].partition("]")
+            p = p[1:] if p.startswith(":") else ""
+        else:
+            h, _, p = a.rpartition(":")
+        host = _host(f.get("hostname"))
+        if not host or not _host(h) or not p.isdigit() or not 0 < int(p) < 65536 or not f.get("username"):
+            return ""
+        return "tt|%s|%s|%s" % (host, _hp(_host(h), int(p)), f["username"])
+    except Exception:                                   # noqa: BLE001 — not a link of TrustTunnel
+        return ""
+
+
 def new_peer(line):
     """«hy2|<auth>|<host:port>», «ss|<method>:<password>|<host:port>», «trojan|<password>|<host:port>»,
     «vmess|<id>|<host:port>» — who a Hysteria2, Shadowsocks, Trojan or VMess key is (§3.8): the host in lower case, IPv6
@@ -1026,6 +1075,7 @@ def pool(runner=None, parser=None, roles=("abroad",)):
     out = []
     seen = set()
     ids = kept_ids()
+    tt = _tt_pool(files)                                # SPEC-TT §3.3: the slots of the sidecars, the ban of tt-down
     for role, idx, line in ((r, index_base(r) + n, ln) for r, lines in files for n, ln in enumerate(lines, 1)):
         eid = pool_id(line, ids)
         e = {"id": eid, "index": idx, "tag": tag(eid, role), "kind": "bad", "proto": "", "role": role, "mark": None,
@@ -1042,7 +1092,7 @@ def pool(runner=None, parser=None, roles=("abroad",)):
             try:
                 lab = parser.pool_label(line) or {}
                 e["name"] = term_text(lab.get("name"))
-                e["host"] = term_text(lab.get("host"))
+                e["host"] = host_port(term_text(lab.get("host")))
             except Exception:                       # noqa: BLE001
                 pass
             try:
@@ -1064,6 +1114,8 @@ def pool(runner=None, parser=None, roles=("abroad",)):
                         e.update(kind="awg", mark=AWG_MARK_BASE + idx, iface="kawg%d" % idx,
                                  table=AWG_MARK_BASE + idx, outbound=quiet_keepalive(parser.awg_outbound(rec, e["tag"], idx)),
                                  s4=_s4(rec), loss226=_loss226(rec))
+                elif link_proto(line) == TT_PROTO:      # tt://: socks to its sidecar (gw/exit_tt.py), the joint С-6
+                    _tt_exit(e, parser, line, role, idx, tt)
                 elif link_proto(line):                  # an xray key: vless://, hy2://, ss://, trojan://, vmess://
                     proto = link_proto(line)
                     ob = parser.xray_outbound(line, e["tag"], OUTBOUND_MSS)
@@ -1099,6 +1151,84 @@ def pool(runner=None, parser=None, roles=("abroad",)):
     if "ru" in roles:
         ru_ports(out)
     return [e for e in out if e["role"] in roles]
+
+
+def _tt_pool(files):
+    """{"room": {indexes with a sidecar}, "banned": bool} for the TrustTunnel keys of the files read by ``pool`` (the
+    slots count both files, as gw/exit_tt.py ``slots`` and the nft of gw/ttnet.py do). No line of TrustTunnel — no
+    reading of the state: the pool of a node without TT costs what it did."""
+    from . import exit_tt
+    pool_files = dict(files)
+    for r in ROLES:
+        if r not in pool_files:
+            pool_files[r] = pool_lines(r)
+    room = set(exit_tt.slots(pool_files))
+    if not any(exit_tt.is_tt_line(ln) for lines in pool_files.values() for ln in lines or []):
+        return {"room": room, "banned": False}
+    return {"room": room, "banned": exit_tt.banned()}
+
+
+def _tt_exit(e, parser, line, role, idx, tt):
+    """A tt:// line of the pool (SPEC-TT §3.3–3.5): its fields checked by the parser (``tt_fields``, ≥ 29) — the exit
+    is an xray outbound socks to its sidecar (``exit_tt.outbound``, mark TT_MARK) with the route mark of an xray exit;
+    ``tt_eps`` — [(host, port)] of its server for the SNAT of «IP выхода» (gw/mip.py, the joint С-2; never sendThrough:
+    the socket to the server is the sidecar's). A key beyond MAX_TT_EXITS of TrustTunnel, or every key while
+    ``kaskadctl gw tt-down`` holds (gw/inbounds/tt.py ``down_banned``), is no exit: its devices ``exit:<id>`` → block."""
+    from . import exit_tt
+    if role == "ru" and idx > RU_INDEX_BASE + RU_MAX:
+        _problem(e, "ru_too_far", max=RU_MAX)
+        return
+    if idx > _max_index(role, MAX_VLESS_INDEX):
+        _problem(e, "too_far", max=_max_index(role, MAX_VLESS_INDEX))
+        return
+    fn = getattr(parser, "tt_fields", None)
+    fields = fn(line) if callable(fn) else None
+    if not fields:
+        _key_problem(e, parser, line, "unparsed")
+        return
+    if idx not in tt["room"]:
+        _problem(e, "tt.tt_slots", max=exit_tt.MAX_TT_EXITS)
+        return
+    if tt["banned"]:
+        _problem(e, "tt.tt_down")
+        return
+    e.update(kind=XRAY, proto=TT_PROTO, mark=VLESS_MARK_BASE + idx)
+    e["outbound"] = exit_tt.outbound(e)
+    eps = []
+    for a in fields.get("addresses") or []:
+        a = str(a)
+        h, _, p = (a[1:].partition("]")[0], None, a.rpartition(":")[2]) if a.startswith("[") else a.rpartition(":")
+        if p.isdigit() and 0 < int(p) < 65536 and h and (h, int(p)) not in eps:
+            eps.append((h, int(p)))
+    e["tt_eps"] = eps
+
+
+def report_kw(parser, paste=False):
+    """The arguments of ``extract_report`` / ``extract`` of the core (the joint С-6, R-3317-TT-X2 «Договор для С-6»):
+    ``tt`` — the core keeps tt:// in its pool; ``paste`` — a paste of a person (a TOML config of TrustTunnel is read
+    too; never a subscription). {} — a parser older than 29 knows neither (a TypeError would hide its answer)."""
+    if getattr(parser, "PARSER_VERSION", 0) < 29:
+        return {}
+    return {"paste": True, "tt": True} if paste else {"tt": True}
+
+
+def _tt_row(row, parser, line, left):
+    """A row of ``preview`` of TrustTunnel: a tt:// key (its problem — the code extract_report left it out with, else
+    ``link_problem``, else no ``tt_fields``) or a TOML config of a paste that gave no line («tt-toml:<code>»: only the
+    refusal, never its text — no exit is built of it)."""
+    row.update(kind=XRAY, proto=TT_PROTO, title=key_title(XRAY, proto=TT_PROTO))
+    if left.get("toml"):
+        row.update(kind="bad", title=str(left.get("name") or "TrustTunnel (TOML)"))
+        code = str(left.get("code") or "")
+    else:
+        code = str(left.get("code") or "") or _link_problem(parser, line)
+        fn = getattr(parser, "tt_fields", None)
+        if not code and not (fn(line) if callable(fn) else None):
+            code = "unsupported"
+    if code:
+        ok = code in LINK_PROBLEMS or code in TT_CODES
+        key, args = _problem_code(TT_PROTO, code if ok else "unparsed", wait=False)
+        row["problem"] = word(key, **args)
 
 
 def heal(runner, xray):
@@ -1264,7 +1394,7 @@ def _link_problem(parser, line):
         code = fn(line) if callable(fn) else ""
     except Exception:                                   # noqa: BLE001 — a foreign file
         code = ""
-    return code if code in LINK_PROBLEMS else ""
+    return code if code in LINK_PROBLEMS or (code in TT_CODES and link_proto(line) == TT_PROTO) else ""
 
 
 def _problem_code(proto, code, wait=True):
@@ -1273,6 +1403,10 @@ def _problem_code(proto, code, wait=True):
     added: only a key of the pool is tried again)."""
     if code == "tofu_wait" and not wait:
         code = "insecure"
+    if proto == TT_PROTO and code in TT_CODES:          # SPEC-TT §3.2: the words of TrustTunnel (gw_exit_tt.json)
+        from . import exit_tt
+        key, args = exit_tt.problem_code(code)
+        return TT_WORDS + key.rsplit(".", 1)[-1], args
     if proto in ("", OLD_XRAY) and code in VLESS_PROBLEMS + ("unparsed", "unsupported"):
         return "problem.vless_" + code, {}
     if proto == "hysteria2" and code == "insecure":     # QUIC: no TOFU — «add it again to pin» is no advice (REV З6)
@@ -1298,7 +1432,8 @@ def _key_problem(e, parser, line, default):
         code = fn(line) if callable(fn) else ""
     except Exception:                                   # noqa: BLE001
         code = ""
-    key, args = _problem_code(proto, code if code in LINK_PROBLEMS else default)
+    ok = code in LINK_PROBLEMS or (proto == TT_PROTO and code in TT_CODES)
+    key, args = _problem_code(proto, code if ok else default)
     _problem(e, key[len("problem."):], **args)
 
 
@@ -1383,7 +1518,7 @@ def preview(parser, text, pool_ids=(), pool_peers=None, tofu_by=None):
     said = {}                               # 3.3.6 round 3: line -> why extract_report left it out (it resolved names)
     with _quiet():
         if callable(report):                # 3.3.4: the keys left out one by one are shown with their reason
-            lines, skipped = report(text)
+            lines, skipped = report(text, **report_kw(parser, paste=True))
             said = {x["line"]: x for x in skipped or [] if isinstance(x, dict) and x.get("line")}
             lines = list(lines or []) + [x["line"] for x in skipped or []]
         else:
@@ -1402,7 +1537,7 @@ def preview(parser, text, pool_ids=(), pool_peers=None, tofu_by=None):
                 lab = parser.pool_label(line) or {}
             except Exception:                               # noqa: BLE001
                 lab = {}
-            host = term_text(lab.get("host"))
+            host = host_port(term_text(lab.get("host")))
             try:
                 if line.startswith("awg://"):
                     rec = _awg_record(parser, line[6:])
@@ -1417,6 +1552,8 @@ def preview(parser, text, pool_ids=(), pool_peers=None, tofu_by=None):
                         row["problem"] = word("problem." + AWG_PROBLEMS.get(why, "unparsed"), **args)
                         if why == "gw_net":
                             row["gw_net"] = True        # F6 Е3: ops.exit_preview adds the free network to move to
+                elif link_proto(line) == TT_PROTO or (said.get(line) or {}).get("toml"):
+                    _tt_row(row, parser, line, said.get(line) or {})
                 elif link_proto(line):
                     proto = link_proto(line)
                     row.update(kind=XRAY, proto=proto, title=key_title(XRAY, proto=proto))
@@ -1513,12 +1650,53 @@ def kind_title(e):
     return ""
 
 
+_PORT = re.compile(r"[0-9]{1,5}")
+
+
+def host_port(host):
+    """«[2001:db8::2]:8443» of «2001:db8::2:8443»: the «host:port» of a key whose server is an IPv6 literal — the parser
+    gives a vless:// one without the brackets (``urllib`` drops them) and an AmneziaWG «Endpoint» as it was written; the
+    last group is the port there (``_awg_addr``, ``_vless_addr`` read it so). In the name of an exit (``where``), the
+    preview and the address under the name — always in brackets (SPEC-R4 §2, Ш5: «IPv6 в имени выхода — без
+    скобок»). An IPv4, a name, an IPv6 already in brackets, anything else — as it is."""
+    h = str(host or "").strip()
+    if h.startswith("[") or h.count(":") < 2:
+        return h
+    head, _, port = h.rpartition(":")
+    if not _PORT.fullmatch(port):
+        return h
+    try:
+        ipaddress.IPv6Address(head)
+    except ValueError:
+        return h
+    return "[%s]:%s" % (head, port)
+
+
 def host_only(host):
     """«203.0.113.141» of «203.0.113.141:51820» (an IPv6 address without its brackets)."""
     h = str(host or "").strip()
     if h.startswith("["):
         return h[1:h.index("]")] if "]" in h else h
     return h.split(":", 1)[0] if h.count(":") == 1 else h
+
+
+def addr_of(e):
+    """«[2001:db8::2]:2430», «192.0.2.10:443», «exit.example.com:443» — the server of the key as the column «Адрес»
+    shows it (``host_port``: an IPv6 literal in brackets); "" — none known («?» of the parser)."""
+    h = host_port(term_text(e.get("host")))
+    return "" if h in ("", "?") else h
+
+
+def addr_family(addr):
+    """The column «IP» of «Все выходы»: ``v4`` | ``v6`` — the literal the exit connects to; ``name`` — a name (which
+    family it goes by is not known from the key); None — no address."""
+    h = host_only(addr)
+    if not h:
+        return None
+    try:
+        return "v6" if ipaddress.ip_address(h).version == 6 else "v4"
+    except ValueError:
+        return "name"
 
 
 def set_where(exits):
@@ -1565,8 +1743,8 @@ def own_name(e):
     """The name the key itself carries (#fragment of vless://, the description of vpn://); "" when the parser only
     put a placeholder there («amneziawg», «host:port» of a vless:// without a fragment)."""
     n = term_text(e.get("name"))                    # from someone else's link: no ESC, BEL, «\»… (SSH menu)
-    h = term_text(e.get("host"))
-    if not n or n.lower() in GENERIC_NAMES or n in (h, host_only(h)):
+    h = host_port(term_text(e.get("host")))
+    if not n or n.lower() in GENERIC_NAMES or host_port(n) in (h, host_only(h)):
         return ""
     return n
 
@@ -1612,6 +1790,10 @@ def public(e, st=None, snap=None):
     out["where"] = e.get("where") or ""
     out["name"] = label(st, e)
     out["named"] = bool(out["where"]) and out["name"] != out["where"]
+    # 03.11 «Все выходы»: the address in a column of its own and its family; an automatic name without the address
+    out["addr"] = addr_of(e)
+    out["ip"] = addr_family(out["addr"])
+    out["name_short"] = (kind_title(e) or out["name"]) if out["where"] and out["name"] == out["where"] else out["name"]
     out["enabled"] = pref["enabled"]
     if e.get("problem"):
         out["problem"] = e["problem"]
@@ -2286,6 +2468,8 @@ def probe(runner, exits, active=True, only=None, doc=None, targets=None, measure
             if not asked:
                 asked = True
                 obs = observatory_detail(runner, doc)
+                # the pause after a (re)start (``silence_max``) only while xray answers its metrics: a silent xray
+                # that restarts in a loop looks «just started» every round (REV-3316-final С1) — the minute stands
                 age = xray_age(runner) if obs is not None else None
             o = (obs or {}).get(e["tag"])
             if obs is None:
@@ -2300,6 +2484,8 @@ def probe(runner, exits, active=True, only=None, doc=None, targets=None, measure
                 out[e["id"]] = (False, ("detail.server_silent", {}))
                 # 3.3.5: why xray says so — the journal line of «не работает» (collect), never a key
                 extra[e["id"]] = dict(("obs_" + k, o[k]) for k in ("delay", "error") if o.get(k) not in (None, ""))
+            if out[e["id"]][0] is None and age is not None:
+                extra.setdefault(e["id"], {})["xray_up"] = int(age)    # unknown: how long xray runs (3.3.7.16)
             if o is not None and o.get("try_at") and out[e["id"]][0] is not None:
                 extra.setdefault(e["id"], {})["try_at"] = o["try_at"]   # one probe of xray: one check (3.3.5)
             if measure and o is not None and o.get("try_at"):
@@ -2396,21 +2582,76 @@ def _window(o, now):
     return out
 
 
+def _no_good_s(o, now):
+    """Seconds since the last good check of an exit alive (``o``): its window, else the moment it came back (the window
+    starts anew then); None — none known."""
+    good = [t for t, ok in _window(o, now) if ok]
+    if (o or {}).get("alive") and _num(o.get("since")) is not None:
+        good.append(o["since"])
+    return max(0, now - max(good)) if good else None
+
+
 def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def _step(eid, o, p, now, mono=None):
+def stale_s(obs_s=None):
+    """Seconds the same probe of the observatory (``last_try_time``) of a foreign xray exit may be read before it is
+    «xray давно не проверял выход» (3.3.7.16): the observatory probes every ``obs_s`` s (``policy.observatory_s``) and a
+    round of its concurrent probes waits for the slowest one — two of its rounds and a period of the collector, never
+    less than UNKNOWN_MAX. 60 s at «Часто» as before, 70 s at «Обычно» (30 s); with «Редко», «Лениво» (120 s) or an
+    own interval of a minute and more every probe was «frozen» after 60 s — the VLESS exits went down and up every two
+    minutes (likely the owner's cascade, 03.11: back at 12:32:06 and 12:36:13, down again 10 s later)."""
+    o = _num(obs_s)
+    return max(UNKNOWN_MAX, 2 * int(o if o is not None and o > 0 else CHECK_PERIOD) + CHECK_PERIOD)
+
+
+def seen_age(o, now, mono=None):
+    """Seconds since the record ``o`` first saw its last probe of xray (``try_seen``; by ``try_mono`` — the monotonic
+    clock — when both are there: a step of the wall clock does not make it old, REV-335-3 №5), or None."""
+    seen = _num((o or {}).get("try_seen"))
+    seen_m = _num((o or {}).get("try_mono"))
+    if seen_m is not None and mono is not None and mono >= seen_m:
+        return mono - seen_m
+    return now - seen if seen is not None else None
+
+
+def silence_max(p, stale=UNKNOWN_MAX):
+    """Seconds of unknown answers after which an exit is down (``_step``, ``collect._obs``): UNKNOWN_MAX; a foreign xray
+    exit whose xray (re)started less than ``stale`` s ago (``xray_up`` of its answer) — ``stale``: the pause until the
+    first round of the new observatory (3.3.7.16). ``xray_up`` comes only while the metrics of xray answer (``probe``):
+    a silent xray — one that dies seconds after every restart — gets no pause, its exits are down in UNKNOWN_MAX s at
+    any interval of the observatory (REV-3316-final С1); the own probe that says «dead» is no unknown answer at all
+    (``collect._rechecks``). Counted from the start of the silence all the same."""
+    up = _num((p or {}).get("xray_up"))
+    return max(UNKNOWN_MAX, stale) if up is not None and up < stale else UNKNOWN_MAX
+
+
+def repeated(snap, eid, p):
+    """The answer ``p`` is the probe of xray the snapshot has seen already (``last_try``): nothing new of the exit."""
+    t = _int((p or {}).get("try_at"))
+    rec = ((snap or {}).get("exits") or {}).get(eid)
+    return bool(t) and isinstance(rec, dict) and rec.get("last_try") == t
+
+
+def _step(eid, o, p, now, mono=None, stale=UNKNOWN_MAX, own=False):
     """One exit of ``merge``: (new record, change (id, was, alive) or None). ``fail_since`` — the first failed check
     of the run that goes on (kept while the exit stays dead). The rule «упал» (owner 15.10, 3.3.5): at least DEAD_SHARE
     of the checks of the last WINDOW s failed, MIN_TRIES checks at the least, told on a failed one; back after RISE good
     checks in a row; the window (``tries``) starts anew on a change, not between ok/degraded/standby (Н12). ``fails`` — failed checks of the window while
     the last one failed (0 after a good one), counted on while dead; ``checks`` — the checks of the window then.
     VLESS: ``try_at`` (last_try_time of xray) the record has seen already — the same probe read again: no check; read
-    again for UNKNOWN_MAX s since it was first seen (``try_seen``; counted by ``try_mono`` — the monotonic clock, ``mono``:
-    a step of the wall clock does not make every probe «old», REV-335-3 №5) — xray stopped probing the exit: the silence
-    below (REV-335 №3: a frozen probe must not keep an exit «работает» for good).
-    UNKNOWN for UNKNOWN_MAX s — dead at once, since the start of the silence (``fail_since`` = ``unknown_since``).
+    again for ``stale`` s (``stale_s`` of the interval of the observatory; UNKNOWN_MAX at the least) since it was first
+    seen (``try_seen``; counted by ``try_mono`` — the monotonic clock, ``mono``: a step of the wall clock does not make
+    every probe «old», REV-335-3 №5) — xray stopped probing the exit: the silence below (REV-335 №3: a frozen probe must
+    not keep an exit «работает» for good). The collector checks such an exit by its own probe-<id> first (3.3.7.16):
+    its answer comes without ``try_at`` — a check of its own, the frozen probe is not judged. ``own`` — such an answer
+    (REV-3316-final С1, З1, the coordinator 03.11): failed while no check was good for UNKNOWN_MAX s (``_no_good_s``:
+    the window, the moment it came back) — the exit is down at once, as the silence (``fail_since`` = the last good
+    check; ``collect._obs``: the silence for health too — no fall of the exit), not after the rule «упал» on a window
+    full of good checks; failed earlier — a check of the rule like any other. A real failure while the observatory is
+    silent is told within about a minute of the last good check at any interval of the observatory.
+    UNKNOWN for ``silence_max`` s — dead at once, since the start of the silence (``fail_since`` = ``unknown_since``).
 
     A NEW exit (``new``: never alive since it was added) is «проверяется», not dead, until the rule tells «упал»: the
     first probes run before its leg or xray is up — no «не работает — нет интерфейса kawg5» for a key that works a
@@ -2423,9 +2664,8 @@ def _step(eid, o, p, now, mono=None):
     if a is not None and t and o is not None and o.get("last_try") == t:
         seen = _num(o.get("try_seen"))
         seen_m = _num(o.get("try_mono"))
-        age = mono - seen_m if seen_m is not None and mono is not None and mono >= seen_m else \
-            (now - seen if seen is not None else None)
-        if age is not None and age >= UNKNOWN_MAX:         # xray has not probed it for a minute: the silence
+        age = seen_age(o, now, mono)
+        if age is not None and age >= stale:               # xray has not probed it for two rounds: the silence
             rec, change = _silent(eid, o, was, seen if seen is not None else now - age, now,
                                   _detail_of({"detail_code": "detail.xray_stale"}, wait=int(age)))
             rec.update(last_try=t, try_seen=seen)              # the same probe stays «seen»: no check out of it
@@ -2438,6 +2678,9 @@ def _step(eid, o, p, now, mono=None):
     base = {"last_try": t, "try_seen": now} if t else {}
     if t and mono is not None:
         base["try_mono"] = mono
+    if not t and o is not None and o.get("last_try"):   # an answer of its own probe (3.3.7.16): what the record saw of
+        base = dict((k, o[k]) for k in ("last_try", "try_seen", "try_mono") if k in o)   # xray stays — a frozen probe
+        #                                                   is not «new» at the next round, it is checked again
     if a is None:
         if o is None:                      # a new exit nobody has checked yet: not usable, nothing to tell
             return dict({"alive": False, "since": now, "fails": 0, "unknown_since": now, "new": True}, **dd), None
@@ -2446,9 +2689,16 @@ def _step(eid, o, p, now, mono=None):
             rec = dict(o)
             rec["unknown_since"] = now
             return rec, None
-        if now - us < UNKNOWN_MAX:
+        if now - us < silence_max(p, stale):
             return dict(o), None
         return _silent(eid, o, was, us, now, _detail_of(p, wait=int(now - us)))
+    if own and a is False and was:
+        q = _no_good_s(o, now)
+        if q is None or q >= UNKNOWN_MAX:      # no good check for a minute and the own probe fails: down at once
+            q = int(q) if q is not None else UNKNOWN_MAX
+            rec, change = _silent(eid, o, was, now - q, now, _detail_of(p, wait=q))
+            rec.update(base)
+            return rec, change
     tries = _window(o, now)
     gap = now - tries[-1][0] if tries else None
     if gap is not None and (gap < CHECK_PERIOD - CHECK_SLACK or (a and not tries[-1][1] and gap < CHECK_PERIOD)):
@@ -2535,7 +2785,7 @@ def _detail_of(p, wait=None, fail=None):
     return out
 
 
-def merge(snap, probed, pool_ids, now=None, mono=None, off=(), ru=0):
+def merge(snap, probed, pool_ids, now=None, mono=None, off=(), ru=0, obs_s=None, rechecked=()):
     """New snapshot from the probe. Returns (snapshot, changes [(id, was_alive|None, alive)], dirty).
 
     Stage 1 (§4.2): ``alive`` here is what the probes say (the reading of the answers: unknown, the silence of xray,
@@ -2555,7 +2805,12 @@ def merge(snap, probed, pool_ids, now=None, mono=None, off=(), ru=0):
     проверял» before xray has had time to probe it.
 
     ``ru`` — how many of the last ``pool_ids`` are lines of upstream-ru.txt (``ru_count``; T15): kept as ``pool_ru``,
-    so ``renumbered`` counts each file by itself."""
+    so ``renumbered`` counts each file by itself. ``obs_s`` — the interval of the observatory (``policy.observatory_s``;
+    None — «Часто», 10 s): how long the same probe of xray may stay before it is the silence (``stale_s``, 3.3.7.16).
+    ``rechecked`` — the foreign xray exits whose answer this round is their own probe-<id>: the observatory has said
+    nothing new of them for long (``collect._rechecks``; ``_step``: a failed one after UNKNOWN_MAX s with no good
+    check — down at once)."""
+    stale = stale_s(obs_s)
     if now is None:
         now, mono = _now(), (_mono() if mono is None else mono)
     old = snap.get("exits") or {}
@@ -2572,7 +2827,7 @@ def merge(snap, probed, pool_ids, now=None, mono=None, off=(), ru=0):
             if o is not None:
                 exits[eid] = o
             continue
-        rec, change = _step(eid, o, p, now, mono)
+        rec, change = _step(eid, o, p, now, mono, stale, own=eid in rechecked)
         for k in HEALTH_KEYS:                  # the state of health stays (§3.4): merge writes only its own fields
             if o is not None and k in o and k not in rec:
                 rec[k] = o[k]
@@ -3133,7 +3388,7 @@ def direct_needed(st, policy=None):
     of E) has ``fail = direct``. Static — by the settings, not by the state of the exits: dnsmasq is not touched when an
     exit falls. ``policy`` — the effective one (None: ``policy.load(st)``)."""
     from . import policy as P
-    kinds = [k for k in model.enabled_kinds(st) if k not in model.XRAY_KINDS]
+    kinds = [k for k in model.enabled_kinds(st) if k not in model.XRAY_KINDS + model.XRAY_BRIDGED]
     pol = None
     for d in model.devices(st):
         if not model.device_active(st, d) or not any(k in kinds for k in d.get("access") or []):
@@ -3185,6 +3440,30 @@ def pool_fallback(roles=("abroad",)):
     if "ru" in roles:
         ru_ports(out)
     return set_where(out)
+
+
+def _ensure_tt(runner, pool_exits, force, st):
+    """exit_tt.ensure for the pool — never the reason the AmneziaWG legs are not healed (a failure is a line of the
+    journal, once per text). None — nothing of TrustTunnel here (no command ran)."""
+    from . import exit_tt
+    try:
+        if st is None and exit_tt.slot_lines():
+            from .. import state
+            st = state.load()
+        res = exit_tt.ensure(runner, pool_exits, st=st, force=force)
+    except Exception as e:                              # noqa: BLE001 — a step of its own
+        res = {"ok": False, "errors": [str(e)]}
+    if not res.get("ok"):
+        text = "; ".join(str(x) for x in res.get("errors") or [])[:300]
+        if text != _TT_TOLD.get("last"):
+            _TT_TOLD["last"] = text
+            util.log_tr("gw_exit_tt.log.ensure_failed", error=util.redact(text))
+    else:
+        _TT_TOLD.pop("last", None)
+    return res if any(res.get(k) for k in ("want", "started", "restarted", "removed", "errors")) else None
+
+
+_TT_TOLD = {}
 
 
 def current(st, runner=None):
@@ -3444,7 +3723,7 @@ def _untold(path):
     return "boot" in (util.read_text(path) or "").split()
 
 
-def ensure_legs(runner, exits, force=False):
+def ensure_legs(runner, exits, force=False, st=None):
     """Keep the AWG legs of the pool whole WITHOUT touching the working ones (the collector every 10 s; gw apply
     with ``force`` — no retry wait). A leg without its interface (amneziawg-go died) and a leg whose rule or
     routes are gone (a restart of systemd-networkd) -> ``gokaskad --egress-awg-heal``: it brings up just the
@@ -3459,8 +3738,13 @@ def ensure_legs(runner, exits, force=False):
     leg is a child of the collector, of ``gw apply`` or of the watchdog oneshot, and the xray of the bot
     (kaskad-egress.service) no longer brings the legs up or down, so a starting or crash-looping egress is no
     reason to wait. Returns {"missing", "broken", "healed", "ok"}: ``healed`` — the heal ran, ``ok`` — the legs
-    are whole afterwards (as far as ``ip`` tells)."""
+    are whole afterwards (as far as ``ip`` tells). The sidecars of TrustTunnel first (gw/exit_tt.py ``ensure``, the
+    joint С-6: ``force`` — gw apply downloads the binary and makes the user; ``st`` — the switched-off exits and the
+    ban of ``tt-down``; None — read here); their result — ``out["tt"]`` when it did anything."""
     out = {"missing": [], "broken": [], "healed": False, "ok": True}
+    tt = _ensure_tt(runner, exits, force, st)
+    if tt:
+        out["tt"] = tt
     held = set((ru_hold() or {}).get("legs") or ())         # REV-s1-q4-2 С-1: closed on purpose until the apply
     awg = [e for e in exits if e["kind"] == "awg" and e["iface"] not in held]
     if not awg:

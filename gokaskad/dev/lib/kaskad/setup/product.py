@@ -95,6 +95,7 @@ PROTOCOLS = {
     "socks5": {"why": "setup.product.whySocks5", "tags": [], "mb": 3, "on": False},
     "vless": {"why": "setup.product.whyVless", "tags": [], "mb": 0, "on": False},   # xray шлюза уже в BASE_MB
     "hy2": {"why": "setup.product.whyHy2", "tags": [], "mb": 0, "on": False},       # тоже xray шлюза; выключен (SPEC §2)
+    "tt": {"why": "setup.product.whyTt", "tags": [], "mb": 10, "on": False},        # свой сервер AdGuard ≈ 10 МБ; выключен (SPEC-TT §6.5)
     "pptp": {"why": "setup.product.whyPptp", "tags": [TAG_WEAK], "mb": 8, "on": False},
 }
 GENERIC = {"why": "", "tags": [], "mb": 0, "on": False}
@@ -161,7 +162,10 @@ def protocol_card(kind):
 
 
 def protocol_cards():
-    return dict((k, protocol_card(k)) for k in PROTOCOLS)
+    """The cards of the kinds this version runs (TrustTunnel — after the joint С-3 brings it into the model): the
+    placeholder of the list (setup.js protoSkel) counts them, an extra card would make the page jump."""
+    from ..gw import model as gmodel
+    return dict((k, protocol_card(k)) for k in PROTOCOLS if k in gmodel.INBOUND_KINDS)
 
 
 def extras():

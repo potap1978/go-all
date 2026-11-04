@@ -73,7 +73,8 @@ def status_lines(doc):
             lines.append(tr("rules.cli.text", source=tx.get("source"), license=tx.get("license") or ""))
         if gs:
             lines.append(tr("rules.cli.geosite", tag=gs.get("tag") or tr("rules.cli.no_tag"), source=gs.get("source")))
-        lines.append(tr("rules.cli.nets", cidrs=_num(k.get("cidrs")), ranges=_num(k.get("ranges")), v6=_num(k.get("v6"))))
+        lines.append(tr("rules.cli.nets", cidrs=_num(k.get("cidrs")), ranges=_num(k.get("ranges")), v6=_num(k.get("v6")),
+                        dropped=_num(k.get("v6_dropped"))))
         lines.append(tr("rules.cli.table", state=ops.table_text(doc.get("table") or {})))
         g = doc.get("groups")
         if g:

@@ -47,6 +47,7 @@
  "gw_in.rec.link": "{title} — ссылка",
  "gw_in.log.installed": "установлен",
  "gw_in.log.removed_keys": "удалён (пакеты и ключи остаются)",
+ "gw_in.log.addr6_failed": "адрес IPv6 {addr} на живой интерфейс не встал ({error}) — IPv6 устройств этого входа закрыт, IPv4 работает",
  "gw_in.made.server_cert": "сертификат сервера",
  "gw_in.why.no_tun": "в ядре нет tun",
  "gw_in.made.addr": "адрес {device}",

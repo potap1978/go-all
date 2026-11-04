@@ -89,8 +89,9 @@ def _geoip_part(got):
             "sha256": got["sha256"], "size": len(data), "codes": sorted(g), "checked": util.now_iso(),
             "direct_v4": len(direct.get("v4") or []), "direct_v6": len(direct.get("v6") or []),
             "bad": direct.get("bad", 0)}
+    from ..gw import v6net                       # П-4 (SPEC-V6T §6): «IPv6: N, отброшено: M» — сколько отбросит Р-5
     kernel = {"from": "geoip", "ranges": len(ranges), "cidrs": meta["direct_v4"], "v6": meta["direct_v6"],
-              "wide": wide}
+              "wide": wide, "v6_dropped": lists.check6(direct.get("v6") or [], private=v6net.PRIVATE6)["dropped"]}
     return meta, kernel, _ranges_bytes(ranges)
 
 

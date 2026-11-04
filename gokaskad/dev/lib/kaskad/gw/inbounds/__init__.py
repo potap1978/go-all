@@ -8,6 +8,7 @@ that module — while a broken import INSIDE an existing module surfaces (the sa
     ocserv.py    OpenConnect                            work package 5
     socks5.py    SOCKS5 (an inbound of kaskad-gw-xray)  work package 5
     vless.py     VLESS Reality (an inbound of kaskad-gw-xray, docs/k3/SPEC-vless-inbound.md)
+    tt.py        TrustTunnel (trusttunnel_endpoint -> the SOCKS bridge of kaskad-gw-xray, handoff/SPEC-TT §4)
     accel.py     accel-ppp build and service            work package 6
     l2tp.py, pptp.py, sstp.py, ikev2.py                 work package 6
 
@@ -19,7 +20,7 @@ import importlib
 
 from .. import registry
 
-MODULES = ("wg", "awg", "openvpn", "ocserv", "socks5", "vless", "hy2", "accel", "l2tp", "pptp", "sstp", "ikev2")
+MODULES = ("wg", "awg", "openvpn", "ocserv", "socks5", "vless", "hy2", "tt", "accel", "l2tp", "pptp", "sstp", "ikev2")
 
 
 def load_all():

@@ -6,12 +6,20 @@
     gw policy [--group G] [--json]                  the policy of the exits, only shown (a raw JSON is never taken)
     gw policy-reset [--group G] [--preset P] [--dry] [--yes] [--rev N]   the fields of a preset into a group
                                                     (default «main» and «compat»)
-    gw exit-move <id> --group G [--tier T] [--confirm-role] [--dry] [--yes] [--rev N]
+    gw exit-move <id> --group G [--tier T] [--confirm-role] [--direct-ok] [--dry] [--yes] [--rev N]
     gw group-del <gid> [--exits-to G | --with-keys] [--reassign direct|G] [--tg-proxy-to G] [--new-exits-to G]
-                       [--subs-to G] [--dry] [--yes] [--rev N]   ``--with-keys`` — a Russian group with its keys (8а)
+                       [--subs-to G] [--direct-ok] [--dry] [--yes] [--rev N]   ``--with-keys`` — a Russian group with
+                                                    its keys (8а); ``--direct-ok`` — devices sent past the exits
+                                                    (``--reassign direct``, a group «напрямую» when its exits fail)
     gw group-flap-standby <gid> on|off [--dry] [--rev N]    «Нестабильный выход — в запас на 15 мин»
     gw exit-history <id> [--days N] [--limit N] [--before TS]   the transitions with their reasons
     gw exit-speedtest <id> [--force]                the speed test now, the answer waited ≤ 60 s
+    gw speedtest-all <gid> [--tier T] [--force] [--dry]   «Измерить скорость всех» (03.11): the exits of the group or
+                                                    of a tier one by one on the server (``probe.queue``); ``--dry`` —
+                                                    what it would measure and its traffic; past the day's budget —
+                                                    refused without ``--force``
+    gw speedtest-status                             the queue: measured N of M, the test now, why one failed
+    gw speedtest-stop                               «Остановить»
 
 Every write goes through ``gw.policy_ops`` (T7) — the same functions as the panel's buttons, with the same ``rev``
 (``--rev``: compared under the lock of the write; another — code 3 «политику изменили»), the same dry run (``--dry``:
@@ -20,9 +28,12 @@ the bot's proxy and of the new keys are set only in the panel (plans F and G: on
 a raw JSON); the commands here are the operational ones of stage 1 (D-050). A destructive one (``policy-reset``,
 ``group-del``, ``exit-move`` — KT3-9: any move changes the path of traffic) asks with numbers on a terminal and refuses without ``--yes`` elsewhere;
 «1» writes what the question showed (``ask_write``: the ``rev`` and the moves of its dry run — changed meanwhile, it is
-counted and asked again).
+counted and asked again). Past the exits more than before (``exit-move`` / ``group-del`` into a group that goes
+«напрямую» when its exits fail, ``--reassign direct``; REV-direct-consent-all С2) — only with ``--direct-ok``: without
+it the dry run names who and the write is refused before the question.
 """
 
+import argparse
 import math
 import shlex
 import sys
@@ -104,6 +115,8 @@ def ask_write(args, call, ask, hint):
     n = 0
     while True:
         first = call(args.rev, True, None)
+        if not getattr(args, "direct_ok", False):
+            pops._need_of(first, False)     # «мимо выходов» without --direct-ok: refused before the question (С2)
         if not args.json and _tty():
             if n:
                 sys.stderr.write(tr("gw_cli.pol.changed_meanwhile") + "\n")
@@ -213,13 +226,34 @@ def _done(args, res, text, groups=None, more=()):
     stderr. ``groups`` — as in ``moves_lines``."""
     if res.get("dry"):
         lines = ([tr("gw_cli.pol.dry_head")] + list(more) + moves_lines(res.get("moves"), groups=groups)
-                 + [tr("gw_cli.pol.dry_tail")])
+                 + _direct_said(res, args) + [tr("gw_cli.pol.dry_tail")])
     else:
         for w in res.get("warnings") or []:
             _warn(w)
         lines = [text] + (moves_lines(res.get("moves"), groups=groups) if (res.get("moves") or {}).get("total") else [])
     emit(args, res, lines)
     return errors.OK
+
+
+def _direct_said(res, args):
+    """«Мимо выходов» of a dry run (``need: direct_ok``, REV-direct-consent-all С2): the words of the core, the devices,
+    the users and — without ``--direct-ok`` — «Повторите с --direct-ok»; [] — nobody goes past the exits."""
+    if res.get("need") != "direct_ok":
+        return []
+    from .cli_cfg import direct_lines, users_lines
+    try:
+        pops._need_of(res, False)
+        text = []
+    except errors.KaskadError as e:
+        text = [str(e)]
+    return text + direct_lines(res.get("direct")) + users_lines(res.get("direct_users")) + \
+        ([] if getattr(args, "direct_ok", False) else [tr("gw_cfgcli.direct_retry")])
+
+
+def _direct_arg(p):
+    """``--direct-ok`` of ``exit-move`` / ``group-del`` (REV-direct-consent-all С2)."""
+    p.add_argument("--direct-ok", dest="direct_ok", action="store_true", help=tr("gw_cfgcli.help.direct_ok"))
+    return p
 
 
 def _rev_arg(p):
@@ -683,6 +717,7 @@ def _role_changes(eid, gid):
 
 
 def cmd_exit_move(args):
+    from .cli_cfg import direct_gated               # past the exits — only with --direct-ok (С2), said with the list
     role = bool(args.confirm_role)
     done = lambda res: _done(args, res, tr("gw_cli.move.done", name=_exit_name(args.id),        # noqa: E731
                                            group=_group_label(args.group)))
@@ -694,27 +729,31 @@ def cmd_exit_move(args):
         def plain(rev, dry, moves):
             try:
                 return pops.exit_move(_r(), args.id, args.group, tier=args.tier, confirm_role=role, want_rev=rev,
-                                      dry=dry, want_moves=moves)
+                                      dry=dry, want_moves=moves, direct_ok=args.direct_ok)
             except pops.Refused as e:
                 if e.key != "confirm_role":
                     raise
                 raise errors.KaskadError("%s %s" % (e, tr("gw_cli.move.role_hint", cmd=_cmd(
                     "gw", "exit-move", args.id, "--group", args.group,
                     **{"--tier": args.tier, "--confirm-role": True}))), code=e.code, data=e.data)
-        res = ask_write(args, plain, lambda _f: (tr("gw_cli.move.q", name=_exit_name(args.id),
-                                                    group=_group_label(args.group)), tr("gw_cli.move.role_yes")),
-                        _cmd("gw", "exit-move", args.id, "--group", args.group, **{"--tier": args.tier, "--yes": True}))
+        def ask_plain(_first):
+            return tr("gw_cli.move.q", name=_exit_name(args.id), group=_group_label(args.group)), \
+                tr("gw_cli.move.role_yes")
+        res = direct_gated(ask_write, args, plain, ask_plain,
+                           _cmd("gw", "exit-move", args.id, "--group", args.group,
+                                **{"--tier": args.tier, "--direct-ok": args.direct_ok, "--yes": True}))
         return _cancelled(args) if res is None else done(res)
 
     def call(rev, dry, moves):
         return pops.exit_move(_r(), args.id, args.group, tier=args.tier, confirm_role=True, want_rev=rev, dry=dry,
-                              want_moves=moves)
+                              want_moves=moves, direct_ok=args.direct_ok)
 
     def ask(_first):
         warn = tr("gw_cli.move.role_to_ru" if to.get("role") == "ru" else "gw_cli.move.role_to_abroad")
         return warn + " " + tr("gw_cli.move.role_q", group=P.label(to) or args.group), tr("gw_cli.move.role_yes")
-    res = ask_write(args, call, ask, _cmd("gw", "exit-move", args.id, "--group", args.group,
-                                          **{"--tier": args.tier, "--confirm-role": True, "--yes": True}))
+    res = direct_gated(ask_write, args, call, ask, _cmd("gw", "exit-move", args.id, "--group", args.group,
+                                                        **{"--tier": args.tier, "--confirm-role": True,
+                                                           "--direct-ok": args.direct_ok, "--yes": True}))
     return _cancelled(args) if res is None else done(res)
 
 
@@ -722,6 +761,7 @@ def cmd_group_del(args):
     """``--with-keys`` (В1, как в панели: решение владельца 8а) — a Russian group goes together with its keys
     (``group_delete(exits="drop")``: the dry run names them, the question too); without it — as before, the last Russian
     group with keys is 409 ``ru_last``, its text now tells ``--with-keys``."""
+    from .cli_cfg import direct_gated               # past the exits — only with --direct-ok (С2), said with the list
     keys = bool(getattr(args, "with_keys", False))
     if keys and args.exits_to:
         raise errors.KaskadError(tr("gw_cli.gdel.keys_or_move"), code=errors.USAGE)
@@ -739,7 +779,8 @@ def cmd_group_del(args):
 
     def call(rev, dry, moves):
         try:
-            return pops.group_delete(_r(), args.group, want_rev=rev, dry=dry, want_moves=moves, **kw)
+            return pops.group_delete(_r(), args.group, want_rev=rev, dry=dry, want_moves=moves,
+                                     direct_ok=args.direct_ok, **kw)
         except pops.Refused as e:
             more = None
             if e.key == "ru_last" and not keys:
@@ -758,8 +799,9 @@ def cmd_group_del(args):
         return tr("gw_cli.gdel.q", group=label), tr("gw_cli.gdel.yes")
     hint = _cmd("gw", "group-del", args.group, **{"--exits-to": args.exits_to, "--reassign": args.reassign,
                                                  "--tg-proxy-to": args.tg_proxy_to, "--new-exits-to": args.new_exits_to,
-                                                 "--subs-to": args.subs_to, "--with-keys": keys, "--yes": True})
-    res = ask_write(args, call, ask, hint)
+                                                 "--subs-to": args.subs_to, "--with-keys": keys,
+                                                 "--direct-ok": args.direct_ok, "--yes": True})
+    res = direct_gated(ask_write, args, call, ask, hint)
     if res is None:
         return _cancelled(args)
     if res.get("dry"):
@@ -866,8 +908,10 @@ def cmd_exit_speedtest(args):
         _pts, speed = pops._last_metrics([args.id], _now())
         got = speed.get(args.id)
         if got and _num(got.get("ts")) and got["ts"] >= int(start):
+            up = got.get("up")
             emit(args, {"ok": True, "id": args.id, "speed": got},
-                 tr("gw_cli.speed.done", name=_exit_name(args.id), mbps=got.get("mbps")))
+                 tr("gw_cli.speed.done_up", name=_exit_name(args.id), mbps=got.get("mbps"), up=up) if up is not None
+                 else tr("gw_cli.speed.done", name=_exit_name(args.id), mbps=got.get("mbps")))
             return errors.OK
         bad = _speed_failed(args.id, start)
         if bad:
@@ -882,6 +926,79 @@ def cmd_exit_speedtest(args):
             raise errors.KaskadError(tr("gw_cli.speed.later", s=SPEED_WAIT), code=errors.ERROR,
                                      data={"id": args.id, "running": True})
         _sleep(SPEED_POLL)
+
+
+# ── «Измерить скорость всех» (03.11, probe.queue) ───────────────────────────
+
+def _mb(b):
+    return int(round((b or 0) / 1e6))
+
+
+def _queue_lines(q):
+    """The words of a queue (``probe.queue.view``): «Измерено 2 из 6 · не удалось 1», then a line an exit."""
+    from .probe import fetch
+    if not q:
+        return [tr("gw_cli.speedq.none")]
+    c = q.get("counts") or {}
+    lines = [tr("gw_cli.speedq.head", group=_group_label(q.get("group")), done=c.get("done", 0),
+                total=c.get("total", 0), failed=c.get("failed", 0), state=tr("gw_cli.speedq.st." + str(q.get("state"))))]
+    for it in q.get("items") or []:
+        name, st_ = _exit_name(it.get("id")), it.get("state")
+        if st_ == "done":
+            up = it.get("up")
+            text = tr("gw_cli.speedq.done_up", d=it.get("down"), u=up) if up is not None else \
+                tr("gw_cli.speedq.done", d=it.get("down"))
+        elif st_ == "run":
+            text = tr("gw_cli.speedq.run_" + ("up" if it.get("phase") == "up" else "down"), n=it.get("mbps") or 0)
+        elif st_ in ("failed", "skipped"):
+            text = tr("gw_cli.speedq." + st_, why=_why_words(it.get("why")) if not it.get("why_args") else
+                      fetch.why_text(it.get("why"), it.get("why_args")))
+        else:
+            text = tr("gw_cli.speedq.st_item." + str(st_))
+        lines.append("  %s — %s" % (name, text))
+    return lines
+
+
+def cmd_speedtest_all(args):
+    from .probe import queue
+    st = state.load()
+    if args.dry:
+        p = queue.plan(st, args.group, args.tier, bool(args.force))
+        lines = [tr("gw_cli.speedq.plan", n=p["n"], mb=_mb(p["need_b"]), left=_mb(p["left_b"]), day=_mb(p["day_b"]))]
+        if p["over"]:
+            lines.append(tr("gw_cli.speedq.plan_over", exits=trn("gw_cli.n.exits", len(p["over"]))))
+        for it in p["items"]:
+            if it["state"] == "skipped":
+                lines.append("  %s — %s" % (_exit_name(it["id"]), tr("gw_cli.speedq.skipped", why=_why_words(it["why"]))))
+        emit(args, dict(p, ok=True, dry=True), lines)
+        return errors.OK
+    try:
+        q = queue.start(_r(), args.group, args.tier, bool(args.force), by=getattr(args, "by", None) or "cli", st=st)
+    except pops.Refused as e:
+        if e.key != "over_budget" or args.force:
+            raise
+        # REV З3, REV-groups-exits-all П1: the words of the panel («Измерить всё равно») are not a way in the terminal,
+        # the menu or MCP — the text of its own, how to agree («с --force»: MCP turns it into speedtest_all_force)
+        over = (e.data or {}).get("over")
+        raise pops.Refused(tr("gw_cli.speedq.over_budget", exits=trn("gw_cli.n.exits", len(over) if isinstance(over, list)
+                                                                      else 0)), e.key, e.status, e.code, e.data)
+    emit(args, {"ok": True, "queue": q}, [tr("gw_cli.speedq.started", exits=trn("gw_cli.n.exits", (q.get("counts") or {}).get("total", 0)))]
+         + _queue_lines(q)[1:])
+    return errors.OK
+
+
+def cmd_speedtest_status(args):
+    from .probe import queue
+    q = queue.view()["queue"]
+    emit(args, {"ok": True, "queue": q}, _queue_lines(q))
+    return errors.OK
+
+
+def cmd_speedtest_stop(args):
+    from .probe import queue
+    q = queue.stop(_r())
+    emit(args, {"ok": True, "queue": q}, [tr("gw_cli.speedq.stopped")] if q else [tr("gw_cli.speedq.none")])
+    return errors.OK
 
 
 # ── parser ─────────────────────────────────────────────────────────────────
@@ -903,6 +1020,7 @@ def register(sub):
     p1.add_argument("--group", required=True, help=tr("gw_cli.help.group_to"))
     p1.add_argument("--tier", default=None, help=tr("gw_cli.help.tier"))
     p1.add_argument("--confirm-role", action="store_true", help=tr("gw_cli.help.confirm_role"))
+    _direct_arg(p1)
     p1.add_argument("--yes", action="store_true", help=tr("gw_cli.help.yes"))
     _rev_arg(_dry_arg(p1)).set_defaults(func=cmd_exit_move)
     p1 = add_json_flag(sub.add_parser("group-del", help=tr("gw_cli.help.group_del")))
@@ -911,6 +1029,7 @@ def register(sub):
                       ("--new-exits-to", "new_exits_to"), ("--subs-to", "subs_to")):
         p1.add_argument(flag, default=None, help=tr("gw_cli.help.gdel_" + key))
     p1.add_argument("--with-keys", action="store_true", help=tr("gw_cli.help.gdel_with_keys"))
+    _direct_arg(p1)
     p1.add_argument("--yes", action="store_true", help=tr("gw_cli.help.yes"))
     _rev_arg(_dry_arg(p1)).set_defaults(func=cmd_group_del)
     p1 = add_json_flag(sub.add_parser("group-flap-standby", help=tr("gw_cli.help.group_flap")))
@@ -927,3 +1046,14 @@ def register(sub):
     p1.add_argument("id")
     p1.add_argument("--force", action="store_true", help=tr("gw_cli.help.speed_force"))
     p1.set_defaults(func=cmd_exit_speedtest)
+    p1 = add_json_flag(sub.add_parser("speedtest-all", help=tr("gw_cli.help.speedtest_all")))
+    p1.add_argument("group")
+    p1.add_argument("--tier", default=None, help=tr("gw_cli.help.tier"))
+    p1.add_argument("--force", action="store_true", help=tr("gw_cli.help.speedq_force"))
+    # who started it, for the document of the queue (``by``): MCP passes «mcp» (REV п. 8), the panel — its API
+    p1.add_argument("--by", default="cli", choices=("cli", "mcp"), help=argparse.SUPPRESS)
+    _dry_arg(p1).set_defaults(func=cmd_speedtest_all)
+    add_json_flag(sub.add_parser("speedtest-status", help=tr("gw_cli.help.speedtest_status"))).set_defaults(
+        func=cmd_speedtest_status)
+    add_json_flag(sub.add_parser("speedtest-stop", help=tr("gw_cli.help.speedtest_stop"))).set_defaults(
+        func=cmd_speedtest_stop)

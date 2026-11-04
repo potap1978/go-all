@@ -16,6 +16,9 @@
     gw addresses give6 IPv6|off [--yes]        3.3.7.15 F13: the IPv6 the subscription gives as an extra line (the
                                                same kind of command: tests and the stand, hidden from MCP)
     gw addresses exit ID|--group G IP|main     the address an exit is reached from (Ш4: sendThrough, SNAT of a leg)
+    gw addresses direct IPv4|main | out IPv4 on|off [--yes] | spread [--dry] [--yes] | reset [--yes]
+                                               3.3.7.17 Ш5 (gw/cli_addr.py): «Напрямую», «Для выхода», «Разнести
+                                               выходы», «Сбросить выбор» — the functions of the panel
     gw apply                                   everything from state
     gw check [--repair] [--quiet]              the gateway part of the watchdog (``net check`` calls it too)
     gw collect [--once] [--interval 10]        the collector (kaskad-gw-collect.service): endless; --once — one pass
@@ -36,16 +39,22 @@
                                                secret), the daily timer kaskad-exit-sub, only the keys of the
                                                subscription change; <sub> — s-xxxxxx, its number or its domain
     gw scheme                                  people → devices → inbounds → rules → routes → exits, compact (read-only)
-    gw route <via> | --via V [--fail block|direct]   the default route (pool, group:<group id>, exit:<exit id>,
-                                               direct, block); «block» of a route through the exits — as its group
+    gw route <via> | --via V [--fail block|direct] [--direct-ok]   the default route (pool, group:<group id>,
+                                               exit:<exit id>, direct, block); «block» of a route through the exits —
+                                               as its group; past the exits more than before — only with --direct-ok
     gw hook <kind> up|down <identity> <ip>     for daemons (strongSwan updown, ocserv connect)
     gw inbound list | install <kind> [--port N] [--force] [--new-only] | uninstall <kind> | enable <kind>
                | disable <kind> | port <kind> <N> [--proto udp|tcp] [--force]
                | plan [kind ...]           ports the install wizard proposes and what holds them (read-only)
                | option <kind> <key> on|off   l2tp plain (L2TP without IPsec), socks5 udp
-    gw user add <name> [--route V] | del <user> [--force] | list | route <user> <via> | enable | disable
-    gw device add <user> <name> --kind K --platform P [--access a,b] [--route V] | del | list [--user U]
-               | grant <dev> <kind> | revoke <dev> <kind> | route <dev> <via> | enable | disable
+    gw user add <name> [--route V] [--direct-ok] | del <user> [--force] | list | route <user> <via> [--direct-ok]
+               | enable | disable              --direct-ok: any route past the exits more than before confirmed —
+                                               direct, --fail direct, inherit; a user without devices too (CONTRACT §3)
+    gw ugroup list | show <ug-…|name>          3.3.7.16 Ф14: groups of users, read only (gw/cli_cfg.py); made in the panel
+    gw template list | show | issue | unlink   3.3.7.16 Ф14: templates of the settings — read, «Выдать», «Отвязать»
+                                               (gw/cli_cfg.py); made and changed in the panel
+    gw device add <user> <name> --kind K --platform P [--access a,b] [--route V] [--direct-ok] | del | list [--user U]
+               | grant <dev> <kind> | revoke <dev> <kind> | route <dev> <via> [--direct-ok] | enable | disable
                | reset <dev> [--inbound K]     new keys, passwords, certificates; the device's sessions are cut
     gw issue <dev> [--inbound K] [--os O] [--png] [--where W]   settings for the device — the ONLY command printing
                                                secrets; --png: QR codes as PNG in base64 (records qr and link: png_b64);
@@ -55,6 +64,9 @@
                                                VLESS Reality (docs/k3/SPEC-vless-inbound.md): what the clients get (no
                                                secrets), the cover sites (checked from the node: TLS 1.3), the cover
                                                site of the inbound, a new key and shortId of the node
+    gw tt show | cert-sync | watch, gw tt-ok, gw tt-down   TrustTunnel (gw/cli_tt.py, SPEC-TT §6.3): the card, the
+                                               deploy hook, the minute timer, the condition of its units, off before
+                                               a rollback of the version
     gw offers --platform P                     what to give a device of the platform first (spec §4)
     gw trace <device|person|-> <domain|IP> [--inbound K]   «Куда пойдёт трафик?»: the path through ONE inbound of
                                                the device (default: the first enabled), step by step (gw/trace.py)
@@ -199,10 +211,13 @@ def _active_text(active):
 
 
 def _run_text(r):
-    """«выключен» / «работает» / «НЕ работает» of an installed inbound."""
+    """«выключен» / «работает» / «ждёт первого устройства» / «НЕ работает» of an installed inbound (``idle`` — it does
+    not run as designed: TrustTunnel without an account, tt.has_accounts)."""
     if not r["enabled"]:
         return tr("gw_cli.word.off")
-    return tr("gw_cli.state.running") if r["running"] else tr("gw_cli.state.down")
+    if r["running"]:
+        return tr("gw_cli.state.running")
+    return tr("gw_cli.state.idle") if r.get("idle") else tr("gw_cli.state.down")
 
 
 # ── on/off, status ─────────────────────────────────────────────────────────
@@ -287,7 +302,13 @@ def cmd_addresses(args):
     out["mip"] = dict(md, lines=mip.lines(md, names), in_lines=mip.in_lines(md), src_lines=mip.src_lines(md, names),
                       pool=[{"id": e["id"], "name": names[e["id"]], "kind": e.get("kind"),
                              "src": mip.exit_src(st, e["id"])} for e in pool if e.get("kind") in ("awg", "xray")])
-    emit(args, out, addresses.lines(doc) + mip.lines(md, names))
+    from . import cli_addr
+    give, warn = cli_addr.give_doc(st, doc)             # 3.3.7.17 Ш5 (SPEC-R4 §5.4): ``give``, ``nums`` — as the panel
+    out.update(give)
+    if warn:                                            # REV-3317-Sh5 З-3: the block failed — the rest still shown
+        out["warnings"] = list(out.get("warnings") or []) + [warn]
+    emit(args, out, addresses.lines(doc) + mip.lines(md, names) + cli_addr.give_lines(out.get("give"))
+         + ([warn] if warn else []))
     return errors.OK
 
 
@@ -984,7 +1005,8 @@ def route_via(args):
 
 
 def cmd_route(args):
-    res = ops.default_route(_r(), route_via(args), args.fail)
+    from .cli_cfg import direct_gated                   # past the exits — only with --direct-ok (03.11, as user route)
+    res = direct_gated(ops.default_route, _r(), route_via(args), args.fail, direct_ok=args.direct_ok)
     _warnings(res)
     emit(args, res, tr("gw_cli.route.default", route=_route_text(res["route"])))
     return errors.OK
@@ -1509,7 +1531,8 @@ def cmd_purge(args):
 # ── users ──────────────────────────────────────────────────────────────────
 
 def cmd_user_add(args):
-    u = ops.user_add(_r(), args.name, args.route, args.fail)
+    from .cli_cfg import direct_gated                   # its own route past the exits — only with --direct-ok (З2)
+    u = direct_gated(ops.user_add, _r(), args.name, args.route, args.fail, direct_ok=args.direct_ok)
     emit(args, {"ok": True, "user": u}, tr("gw_cli.user.added", name=u["name"], id=u["id"]))
     return errors.OK
 
@@ -1559,7 +1582,8 @@ def cmd_user_list(args):
 
 
 def cmd_user_route(args):
-    res = ops.user_route(_r(), args.user, route_via(args), args.fail)
+    from .cli_cfg import direct_gated                   # past the exits — only with --direct-ok (В3; any route — T-3316)
+    res = direct_gated(ops.user_route, _r(), args.user, route_via(args), args.fail, direct_ok=args.direct_ok)
     _warnings(res)
     emit(args, res, tr("gw_cli.route.of", name=res["user"]["name"], route=_route_text(res["user"].get("route"),
                                                                                         USER_INHERIT)))
@@ -1581,8 +1605,9 @@ def _access(text):
 
 
 def cmd_device_add(args):
-    res = ops.device_add(_r(), args.user, args.name, kind=args.kind, platform=args.platform,
-                         access=_access(args.access), via=args.route, fail=args.fail)
+    from .cli_cfg import direct_gated
+    res = direct_gated(ops.device_add, _r(), args.user, args.name, kind=args.kind, platform=args.platform,
+                       access=_access(args.access), via=args.route, fail=args.fail, direct_ok=args.direct_ok)
     _warnings(res)
     d = res["device"]
     emit(args, res, tr("gw_cli.device.added", name=d["name"], id=d["id"], login=d["login"],
@@ -1633,7 +1658,8 @@ def cmd_device_grant(args):
 
 
 def cmd_device_route(args):
-    res = ops.device_route(_r(), args.device, route_via(args), args.fail)
+    from .cli_cfg import direct_gated
+    res = direct_gated(ops.device_route, _r(), args.device, route_via(args), args.fail, direct_ok=args.direct_ok)
     _warnings(res)
     emit(args, res, tr("gw_cli.route.of", name=res["device"]["name"], route=_route_text(res["device"].get("route"))))
     return errors.OK
@@ -1904,6 +1930,14 @@ def _via_args(p):
     _route_args(p)
 
 
+def _direct_ok_arg(p):
+    """3.3.7.16 (CONTRACT §3 п. 2, §10 п. 6): a route that sends devices past the exits more than before — «inherit»
+    or an explicit «direct» / ``--fail direct`` over a path through the exits or a block (стенд T-3316); ``user add``
+    / ``device add`` with such a ``--route`` too (REV-3316-final З2) — only with ``--direct-ok`` (else the refusal
+    with the list)."""
+    p.add_argument("--direct-ok", dest="direct_ok", action="store_true", help=tr("gw_cli.help.direct_ok"))   # no --yes here
+
+
 def register(subparsers):
     p = subparsers.add_parser("gw", help=tr("gw_cli.help.gw"))
     sub = p.add_subparsers(dest="gw_cmd", metavar=tr("cli.metavar_command"))
@@ -1951,6 +1985,8 @@ def register(subparsers):
     p1.add_argument("ip", help=tr("gw_cli.help.addresses_exit_ip"))
     p1.add_argument("--group", default=None, help=tr("gw_cli.help.addresses_exit_group"))
     p1.set_defaults(func=cmd_addresses_exit)
+    from . import cli_addr
+    cli_addr.register(asub_a)                           # 3.3.7.17 Ш5 (SPEC-R4 §5.3): direct, out, spread, reset, …
     add_json_flag(sub.add_parser("disable", help=tr("gw_cli.help.disable"))).set_defaults(func=cmd_disable)
     add_json_flag(sub.add_parser("apply", help=tr("gw_cli.help.apply"))).set_defaults(func=cmd_apply)
     pc = add_json_flag(sub.add_parser("check", help=tr("gw_cli.help.check")))
@@ -1973,7 +2009,7 @@ def register(subparsers):
     g.add_argument("--enable", action="store_true")
     g.add_argument("--disable", action="store_true")
     rename_args(px, required=False)
-    from . import cli_policy
+    from . import cli_cfg, cli_policy
     cli_policy.exit_args(px, g)
     px.set_defaults(func=cmd_exit)
     px = add_json_flag(sub.add_parser("exit-add", help=tr("gw_cli.help.exit_add")))
@@ -2032,8 +2068,14 @@ def register(subparsers):
         .set_defaults(func=cmd_scheme)
     pr = add_json_flag(sub.add_parser("route", help=tr("gw_cli.help.route")))
     _via_args(pr)
+    _direct_ok_arg(pr)
     pr.set_defaults(func=cmd_route)
     cli_policy.register(sub)                            # stage 1 (T10): groups, policy, buttons over one object
+    cli_cfg.register(sub)                               # 3.3.7.16 Ф14: groups of users, templates, path (read)
+    from . import cli_tt
+    cli_tt.register(sub)                                # 3.3.7.17 TT В4: gw tt show|cert-sync|watch, tt-ok, tt-down
+    from . import cli_v6
+    cli_v6.register(sub)                                # V6T (SPEC-V6T §9, стык С-V1): gw v6 show | off
     ph = add_json_flag(sub.add_parser("hook", help=tr("gw_cli.help.hook")))
     ph.add_argument("kind")
     ph.add_argument("action", choices=("up", "down"))
@@ -2110,6 +2152,7 @@ def register(subparsers):
     p1.add_argument("name")
     p1.add_argument("--route", default=None)
     _route_args(p1)
+    _direct_ok_arg(p1)
     p1.set_defaults(func=cmd_user_add)
     p1 = add_json_flag(usub.add_parser("del", help=tr("gw_cli.help.user_del")))
     p1.add_argument("user")
@@ -2123,6 +2166,7 @@ def register(subparsers):
     p1 = add_json_flag(usub.add_parser("route", help=tr("gw_cli.help.user_route")))
     p1.add_argument("user")
     _via_args(p1)
+    _direct_ok_arg(p1)
     p1.set_defaults(func=cmd_user_route)
     for verb in ("enable", "disable"):
         p1 = add_json_flag(usub.add_parser(verb))
@@ -2140,6 +2184,7 @@ def register(subparsers):
     p1.add_argument("--access", default="", help=tr("gw_cli.help.access"))
     p1.add_argument("--route", default=None)
     _route_args(p1)
+    _direct_ok_arg(p1)
     p1.set_defaults(func=cmd_device_add)
     p1 = add_json_flag(dsub.add_parser("del", help=tr("gw_cli.help.device_del")))
     p1.add_argument("device")
@@ -2160,6 +2205,7 @@ def register(subparsers):
     p1 = add_json_flag(dsub.add_parser("route", help=tr("gw_cli.help.device_route")))
     p1.add_argument("device")
     _via_args(p1)
+    _direct_ok_arg(p1)
     p1.set_defaults(func=cmd_device_route)
     p1 = add_json_flag(dsub.add_parser("reset", help=tr("gw_cli.help.reset")))
     p1.add_argument("device")

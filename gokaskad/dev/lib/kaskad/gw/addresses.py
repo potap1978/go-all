@@ -624,9 +624,19 @@ def compose(m, st):
 
 
 def collect(runner, st=None, refresh=False, net=True):
-    """The document now (``machine`` + the state; ``st`` None — state.json)."""
+    """The document now (``machine`` + the state; ``st`` None — state.json). 3.3.7.17 Ш8 (SPEC-IP2 §4.1): ``edge`` —
+    {ip: {"day": bytes, "hours": [24], "ru": bool}} of the accounting by address (``edgenet.day_view``: the panel's
+    page, ``gw addresses --json`` and MCP ``gateway_addresses`` read it here; no day counted — no key)."""
     st = state.load() if st is None else st
-    return compose(machine(runner, refresh=refresh, net=net), st)
+    doc = compose(machine(runner, refresh=refresh, net=net), st)
+    try:
+        from . import edgenet
+        edge = edgenet.day_view()
+    except Exception:                                   # noqa: BLE001 — the numbers of a day never break the page
+        edge = None
+    if edge:
+        doc["edge"] = edge
+    return doc
 
 
 def cached(st):
@@ -811,9 +821,14 @@ def _hours_left(lft, at, now):
 
 def page(st, doc, locks=None, now=None):
     """The model of the page «Адреса сервера» (pure): {"v4": [row], "v6": [row], "codes": STATE_CODES}; a row —
-    {"ip", "iface", "codes": [code], "hours"?: n} (codes, never words — the panel says them). ``doc`` — ``compose``;
-    ``locks`` — ``mip.locks(st)`` (None: asked here). An IPv6 of ``in6`` the machine has not — a row with «gone»."""
-    from . import mip
+    {"ip", "iface", "codes": [code], "n", "hours"?: n} (codes, never words — the panel says them). ``doc`` —
+    ``compose``; ``locks`` — ``mip.locks(st)`` (None: asked here). An IPv6 of ``in6`` the machine has not — a row with
+    «gone». 3.3.7.17 (SPEC-R4 §3.1, CONTRACT-3317-give §9): the first code of IPv4 too is the role — ``accept_give``
+    (the address for devices always; an IPv4 of ``give.items``), ``reserve``, ``off``; ``n`` — the number «адрес N»
+    (None — none yet); ``accept`` is no longer given to a row (kept in STATE_CODES for the old mocks). Ш8 (SPEC-IP2
+    §4.1): a row of an address the accounting counted in the last day — ``edge: {"day": bytes, "hours": [24 numbers,
+    the last — the current hour], "ru": bool}`` from ``doc["edge"]`` (``collect``); none — no key."""
+    from . import give, mip
     locks = mip.locks(st) if locks is None else locks
     now = int(_now()) if now is None else now
     at = None
@@ -823,7 +838,9 @@ def page(st, doc, locks=None, now=None):
         except (TypeError, ValueError, OverflowError):
             at = None
     want4, want6 = mip.in_list(st), in6_list(st)
-    give6 = give6_of(st)
+    reg = give.nums(st)
+    given = set(it["ip"] for it in give.items_raw(st))
+    given6 = set(x for x in given if ":" in x)
     outs, direct = mip.out_list(st), mip.direct_of(st)
     # F12а: «напрямую» of the choice acts (as mip.direct_plan, by the rows of the document) — else the sites see the
     # address of the route
@@ -831,7 +848,9 @@ def page(st, doc, locks=None, now=None):
                (outs is None or direct in outs) for it in (doc or {}).get("addresses") or [])
     v4 = []
     for it in (doc or {}).get("addresses") or []:
-        codes = ["accept" if want4 is None or it["ip"] in want4 else "off"]
+        acc = want4 is None or it["ip"] in want4
+        codes = ["off" if not acc else "accept_give" if it["ip"] in given or give.is_host(st, it["ip"]) or
+                 it.get("client") else "reserve"]
         if it.get("origin") == "host" or it.get("found") is False:
             codes.append("gone")
         if it["ip"] in locks.get("panel4", ()):
@@ -843,16 +862,18 @@ def page(st, doc, locks=None, now=None):
         if it["ip"] == direct:
             codes.append("direct")
         v4.append({"ip": it["ip"], "iface": it.get("iface") or "", "codes": codes,
-                   "out": outs is None or it["ip"] in outs})       # F12а: «Для выхода: да / нет»
+                   "out": outs is None or it["ip"] in outs,        # F12а: «Для выхода: да / нет»
+                   "n": give.num_of(st, it["ip"], reg)})
+        _edge_of(v4[-1], doc)
     v6, here6 = [], set()
     for a in (doc or {}).get("addresses6") or []:
         here6.add(a["ip"])
         # IPv6 (SPEC F11, PLAN-multi-ip-roles §9.2): «только принимать» (``reserve``) — the default; «принимать и
         # выдавать» (``accept_give``) — F13, the IPv6 of ``give``; «не принимать» — ``off``. ``accept`` is of IPv4 only
         # (решение 7)
-        codes = ["off" if want6 is not None and a["ip"] not in want6 else "accept_give" if a["ip"] == give6 else
+        codes = ["off" if want6 is not None and a["ip"] not in want6 else "accept_give" if a["ip"] in given6 else
                  "reserve"]
-        row = {"ip": a["ip"], "iface": a.get("iface") or "", "codes": codes}
+        row = {"ip": a["ip"], "iface": a.get("iface") or "", "codes": codes, "n": give.num_of(st, a["ip"], reg)}
         if a.get("deprecated"):
             codes.append("deprecated")
         if a.get("dynamic") and a.get("valid_lft") is not None:
@@ -870,14 +891,25 @@ def page(st, doc, locks=None, now=None):
             codes.append("lock_panel")
         if a["ip"] in locks.get("aaaa", ()):
             codes.append("lock_aaaa")
+        _edge_of(row, doc)
         v6.append(row)
     for ip in want6 or []:
         if ip not in here6:
             here6.add(ip)
-            v6.append({"ip": ip, "iface": "", "codes": ["accept_give" if ip == give6 else "reserve", "gone"]})
-    if give6 and give6 not in here6 and want6 is None:
-        v6.append({"ip": give6, "iface": "", "codes": ["accept_give", "gone"]})     # F13: given, gone from the machine
+            v6.append({"ip": ip, "iface": "", "codes": ["accept_give" if ip in given6 else "reserve", "gone"],
+                       "n": give.num_of(st, ip, reg)})
+    for ip in sorted(given6, key=lambda x: give.num_of(st, x, reg) or 0):
+        if ip not in here6 and want6 is None:           # F13: given, gone from the machine
+            here6.add(ip)
+            v6.append({"ip": ip, "iface": "", "codes": ["accept_give", "gone"], "n": give.num_of(st, ip, reg)})
     return {"v4": v4, "v6": v6, "codes": list(STATE_CODES)}
+
+
+def _edge_of(row, doc):
+    """Ш8: the day of the accounting of the row's address (``doc["edge"]``), if it was counted."""
+    e = ((doc or {}).get("edge") or {}).get(row["ip"]) if isinstance((doc or {}).get("edge"), dict) else None
+    if isinstance(e, dict):
+        row["edge"] = {"day": e.get("day"), "hours": list(e.get("hours") or []), "ru": e.get("ru") is True}
 
 
 # ── the manual list ────────────────────────────────────────────────────────

@@ -38,6 +38,18 @@ socket (``kill <id>``) — the others stay; server config or certificates change
 (clients reconnect by themselves); a new CRL — nothing (re-read at the next handshake).
 
 Issuance: one .ovpn with inline ca/cert/key/tls-crypt; with TCP on — a second ``remote`` over TCP.
+
+IPv6 of the devices (V6T, k3/handoff/SPEC-V6T-2026-11-02.md §7.2, Р-14, И-9): while gw/v6net.py gives it to OpenVPN
+(``kinds_on``) the server has ``server-ipv6 P:900::/64`` (TCP ``P:a00::/64``) and the ccd file ``ifconfig-ipv6-push
+P:900::H/64 P:900::1`` (the address of v6net.addr6 — the one gw_route6 knows); the first time it is written
+``gateway.v6.sticky`` gets ``openvpn`` (``prepare``), and from then on ``server-ipv6`` stays — off, excluded, a broken
+record — while the server has IPv6 at all (``v6cap.on``: else OpenVPN could not start): a .ovpn issued without
+``block-ipv6`` lives on the device, and its IPv6 must keep going into the tunnel (to die at the node), never past it.
+A .ovpn has no ``block-ipv6`` only while IPv6 is given now — ``kinds_on``, ``sticky`` already written, an address in
+every instance; else ``block-ipv6`` as before. Only the push line of a ccd file changing cuts nobody (the session
+keeps its IPv6 or none until it reconnects; gw_tun6 drops what is not the device's now); a device whose ccd file got
+IPv6 gets the soft mark ``v6`` (gw/reissue.py: its .ovpn still has ``block-ipv6``). Off and never on — the files of
+before V6T, byte for byte (И-5).
 """
 
 import ipaddress
@@ -153,6 +165,19 @@ def parse_status(text):
     return out
 
 
+def _ccd6(text):
+    """The IPv6 lines of a ccd file (V6T)."""
+    return [ln for ln in (text or "").splitlines() if ln.startswith("ifconfig-ipv6-push")]
+
+
+def _only6(old, new):
+    """Only the IPv6 line of a ccd file differs (V6T): no cut — the address of IPv4 is the same."""
+    if old is None:
+        return False
+    rest = [ln for ln in old.splitlines() if not ln.startswith("ifconfig-ipv6-push")]
+    return _ccd6(old) != _ccd6(new) and rest == [ln for ln in new.splitlines() if not ln.startswith("ifconfig-ipv6-push")]
+
+
 class OpenVpnInbound(Inbound):
     kind = "openvpn"
     engine = "openvpn"
@@ -226,6 +251,87 @@ class OpenVpnInbound(Inbound):
         """The device's certificate and key live under ``dev.<id>.ovpn.`` (not ``.openvpn.``)."""
         return ["dev.%s.ovpn." % device_id]
 
+    # ── IPv6 of the devices (V6T §7.2, Р-14) ──
+    def v6_given(self, st):
+        """The prefix of V6T while OpenVPN gives IPv6 to its devices now (gw/v6net.py ``kinds_on``), else None."""
+        from kaskad.gw import v6net
+        return v6net.prefix(st) if self.kind in v6net.kinds_on(st) else None
+
+    def v6_server(self, st):
+        """The prefix of ``server-ipv6``: IPv6 given now, or given once (``sticky``, Р-14 — off, excluded, a broken
+        record) while the server has IPv6 at all (``v6cap.on``: without it OpenVPN could not set the address of its tun
+        and would not start, IPv4 included). None — no line (after IPv6 was given — the cut, ``v6_cut``)."""
+        from kaskad.gw import v6cap, v6net
+        c = v6net.conf(st)
+        if self.kind in v6net.kinds_on(st) or (self.kind in c["sticky"] and v6cap.on()):
+            return c["prefix"]
+        return None
+
+    def v6_cut(self, st):
+        """The prefix of the cut of OpenVPN itself (Р-14, REV-3317-V6T-V3 №2): IPv6 was given once (``sticky``) and the
+        server has no IPv6 now, so there is no ``server-ipv6`` (``v6_server`` None) — a .ovpn issued without
+        ``block-ipv6`` would send the device's IPv6 past the tunnel (С-1). None — no cut."""
+        from kaskad.gw import v6net
+        c = v6net.conf(st)
+        return c["prefix"] if self.kind in c["sticky"] and self.v6_server(st) is None else None
+
+    def server6_lines(self, st, inst):
+        """``server-ipv6`` (``v6_server``); without it after IPv6 was given (``v6_cut``) — the cut: the server pushes
+        an IPv6 of the tunnel (``P:NN00::2``, the node ``::1``; with ``redirect-gateway ipv6`` the device's IPv6 goes
+        into the tunnel) and answers every IPv6 packet of a client «no route» itself (``block-ipv6`` of the server:
+        no IPv6 of the kernel needed, the instance starts). [] — never given."""
+        from kaskad.gw import v6net
+        pool = _INST[inst][2]
+        pfx = self.v6_server(st)
+        if pfx:
+            return ["server-ipv6 %s" % v6net.sub6(pool, pfx=pfx)]
+        cut = self.v6_cut(st)
+        if not cut:
+            return []
+        node = v6net.node6(pool, pfx=cut).split("/")[0]
+        dev = ipaddress.IPv6Address(int(v6net.sub6(pool, pfx=cut).network_address) | 2)
+        return ["ignore-unknown-option block-ipv6", "block-ipv6", 'push "ifconfig-ipv6 %s/64 %s"' % (dev, node)]
+
+    @staticmethod
+    def addr6(st, ip, pfx):
+        if not pfx:
+            return None
+        from kaskad.gw import v6net
+        return v6net.addr6(st, ip, pfx)
+
+    def ccd6(self, st, inst, ip, pfx):
+        """The IPv6 line of a ccd file ("" — none): the device's /64 address and the node of the instance."""
+        a = self.addr6(st, ip, pfx)
+        if not a:
+            return ""
+        from kaskad.gw import v6net
+        return "ifconfig-ipv6-push %s/64 %s\n" % (a, v6net.node6(_INST[inst][2], pfx=pfx).split("/")[0])
+
+    def v6_issued(self, st, dev):
+        """IPv6 is given to this device now (И-9): OpenVPN carries it, ``sticky`` is written (the server keeps
+        server-ipv6 from now on) and the device has its address in every instance. Only then its .ovpn goes without
+        ``block-ipv6``."""
+        from kaskad.gw import v6net
+        pfx = self.v6_given(st)
+        if not pfx or self.kind not in v6net.conf(st)["sticky"]:
+            return False
+        ips = [tunnel.device_ip(dev, _INST[inst][2]) for inst in self.instances(st)]
+        return bool(ips) and all(ip and self.addr6(st, ip, pfx) for ip in ips)
+
+    def file6(self, st, dev):
+        """The prefix whose IPv6 a .ovpn of ``dev`` issued now lets in (no ``block-ipv6``: ``v6_issued``), None — the
+        file blocks IPv6 (gw/issued.py ``v6``: the mark ``v6`` goes only to such files)."""
+        return self.v6_given(st) if self.v6_issued(st, dev) else None
+
+    def keep_sticky(self, st):
+        """The first time IPv6 is given: ``gateway.v6.sticky`` += openvpn (the caller saves the state)."""
+        if not self.v6_given(st):
+            return
+        rec = st["gateway"]["v6"]                       # given -> the record is a valid dict (v6net.conf)
+        have = rec.get("sticky") if isinstance(rec.get("sticky"), list) else []
+        if self.kind not in have:
+            rec["sticky"] = sorted(set(have) | set([self.kind]))
+
     def devices(self, st):
         """Devices of the inbound whose id can be a certificate CN and a ccd file name as it is."""
         out, bad = [], []
@@ -244,6 +350,7 @@ class OpenVpnInbound(Inbound):
             cfg["udp_port"] = self.default_port()
         if "tcp_port" not in cfg:
             cfg["tcp_port"] = 0
+        self.keep_sticky(st)                            # V6T (Р-14): server-ipv6 stays once IPv6 was given
         devices = self.devices(st)
         for d in devices:
             for ak in self.addr_kinds(st):
@@ -376,6 +483,7 @@ class OpenVpnInbound(Inbound):
             "dev-type tun",
             "topology subnet",
             "server %s %s" % (net.network_address, net.netmask),
+        ] + self.server6_lines(st, inst) + [                     # V6T (Р-14): server-ipv6 or the cut
             "client-config-dir %s" % self.ccd_dir(inst),
             "ccd-exclusive",
             "ca %s" % self.path("ca.crt"),
@@ -418,6 +526,7 @@ class OpenVpnInbound(Inbound):
             self.crl_path(): (tunnel.sget(sec, CRL), 0o644),            # public: read by the server as nobody
         }
         devices = [d for d in self.devices(st) if tunnel.sget(sec, "dev.%s.ovpn.crt" % d["id"])]
+        pfx6 = self.v6_given(st)
         for inst in self.instances(st):
             files[self.conf_path(inst)] = (self.server_conf(st, inst), 0o600)
             ak = _INST[inst][2]
@@ -425,7 +534,8 @@ class OpenVpnInbound(Inbound):
             for d in devices:
                 ip = tunnel.device_ip(d, ak)
                 if ip:
-                    files[os.path.join(self.ccd_dir(inst), d["id"])] = ("ifconfig-push %s %s\n" % (ip, mask), 0o644)
+                    files[os.path.join(self.ccd_dir(inst), d["id"])] = (
+                        "ifconfig-push %s %s\n" % (ip, mask) + self.ccd6(st, inst, ip, pfx6), 0o644)   # V6T: + IPv6
         return files
 
     def unit_texts(self, runner):
@@ -518,6 +628,8 @@ class OpenVpnInbound(Inbound):
         for inst in self.instances(st):
             self.public_dir(self.ccd_dir(inst))         # openvpn refuses to start without it, even empty
         files = self.render(st, sec)
+        ccds = [self.ccd_dir(i[0]) for i in INSTANCES]
+        old_ccd = dict((p, util.read_text(p)) for p in files if os.path.dirname(p) in ccds)     # V6T: what changed in them
         changed = tunnel.write_files(files)
         units_changed = set(tunnel.refresh_units(runner, self.unit_texts(runner)))
         core = [self.path(n) for n in ("ca.crt", "server.crt", "server.key", "tc.key")]
@@ -543,11 +655,27 @@ class OpenVpnInbound(Inbound):
                 tunnel.systemctl(runner, "restart", unit)
                 actions[inst] = "restarted"
             else:
+                # V6T: only the push of IPv6 changed — nobody is cut (the session keeps what it has until it reconnects)
                 moved = [os.path.basename(p) for p in changed
-                         if os.path.dirname(p) == ccd and os.path.basename(p) in before[inst]]
+                         if os.path.dirname(p) == ccd and os.path.basename(p) in before[inst]
+                         and not _only6(old_ccd.get(p), files[p][0])]
                 cut = sorted(set(removed) | set(moved) | set(rekeyed))
                 self.kick(inst, cut)
                 actions[inst] = ("cut %s" % ",".join(cut)) if cut else "unchanged"
+        got6 = sorted(set(os.path.basename(p) for p in changed if p in old_ccd and old_ccd[p] is not None
+                          and not _ccd6(old_ccd[p]) and _ccd6(files[p][0])))
+        lost6 = sorted(set(os.path.basename(p) for p in changed if p in old_ccd and old_ccd[p] is not None
+                           and _ccd6(old_ccd[p]) and not _ccd6(files[p][0])))
+        if got6 or lost6:                               # V6T: the soft mark — only a .ovpn still with block-ipv6
+            from kaskad.gw import issued, reissue      # (REV-3317-V6T-V3 №3); the push gone — the mark too
+            try:
+                got6 = issued.without6(self.kind, got6)
+                if got6:
+                    reissue.mark(self.kind, got6, ["v6"], False, st=st)
+                if lost6:
+                    reissue.drop_what(self.kind, "v6", ids=lost6, st=st)
+            except (OSError, ValueError) as e:
+                util.log_tr("gw_ops.log.reissue_mark", err=e)
         want = []
         if on:
             for inst in self.instances(st):
@@ -611,10 +739,13 @@ class OpenVpnInbound(Inbound):
             lines.append("server-poll-timeout 10")
         lines += ["remote-cert-tls server", "verify-x509-name %s name" % SERVER_CN,
                   "ignore-unknown-option data-ciphers", "data-ciphers %s" % CIPHERS,
-                  "tls-version-min 1.2",
-                  # IPv6 the server pushes into the tunnel (redirect-gateway ipv6) is answered here with «no
-                  # route»: no leak past the tunnel. OpenVPN 2.6 refuses it pushed — so it is the client's own
-                  "ignore-unknown-option block-ipv6", "block-ipv6", "verb 3"]
+                  "tls-version-min 1.2"]
+        if not self.v6_issued(st, dev):
+            # IPv6 the server pushes into the tunnel (redirect-gateway ipv6) is answered here with «no
+            # route»: no leak past the tunnel. OpenVPN 2.6 refuses it pushed — so it is the client's own.
+            # V6T (Р-14, И-9): left out only while IPv6 is given to this device — server-ipv6 stays from then on
+            lines += ["ignore-unknown-option block-ipv6", "block-ipv6"]
+        lines.append("verb 3")
         if p == "windows":
             lines.append("block-outside-dns")
         for tag in ("ca", "cert", "key", "tls-crypt"):

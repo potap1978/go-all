@@ -18,6 +18,14 @@ through ``kaskad.panel.MODULES``; every route is the admin's, changes need ``X-K
                                      8 at once, ≤ 40 s): alive | gone | no_preview | unknown; unknown ids — unknown
     POST   /api/site/template   {"id": id|"random"}; GET /api/site/panel-url; POST /api/site/panel-path/rotate
     POST   /api/site/check
+    GET    /api/site/shared443                    -> sni443.status (nginx asked while off: no_stream, the packages)
+    PUT    /api/site/shared443  {"on": bool, "yes"?: true, "ver"}  -> {ok, changed, …, status} (SPEC-TT §6.2, step С3):
+                                     on without ``yes`` — 409 ``need: "confirm"`` with the price (off too while
+                                     TrustTunnel is «на 443»: ``data.off``); a layout that cannot
+                                     share 443 — 409 ``site_on_443`` | ``busy_443`` | ``bad_name`` | ``no_stream`` |
+                                     ``no_client_ip`` | ``nothing``; another transition running — 409 ``busy``;
+                                     ``ver`` not the one of the state now — 409 ``stale``; a failure after the snapshot
+                                     — 500 with ``data.restored``
 
 The answers are the JSON of ``kaskadctl site … --json`` (kaskad.site.ops). A refusal of the issue or the renewal is
 HTTP 409 with ``{"ok": false, "reason", "text", "retry_after"?, "error", "code"}``; other errors —
@@ -254,3 +262,57 @@ def _here_url(listener):
 @route("POST", r"/api/site/check")
 def post_check(req):
     return _call(ops.check, _runner())
+
+
+# ── the shared 443 (gw/sni443.py; SPEC-TT §5.3, §6.2, step С3) ─────────────────
+
+SHARED443_KEYS = ("on", "yes", "ver")
+
+
+@route("GET", r"/api/site/shared443", runs=True)     # nginx -V (while off), systemctl is-active, ss
+def get_shared443(req):
+    from ..gw import sni443
+    try:
+        return json_response(dict(sni443.status(_runner(), stream=True), ok=True))
+    except errors.KaskadError as e:
+        raise _http_error(e)
+
+
+@route("PUT", r"/api/site/shared443")
+def put_shared443(req):
+    """Switch the shared 443 on (an action of a person, with its price first) or off (with its price first too while
+    TrustTunnel answers «на 443» through it — its links change). The switching on never comes from the CLI, the bot
+    or MCP (Р-13): only here."""
+    from .. import state as _state
+    from ..gw import sni443
+    body = req.json()
+    if not isinstance(body, dict) or not isinstance(body.get("on"), bool) or set(body) - set(SHARED443_KEYS):
+        raise HttpError(400, tr("gw_sni443.err.body"), code=errors.USAGE)
+    yes = _bool(body, "yes")
+    want = body.get("ver")
+    if not isinstance(want, str) or not 0 < len(want) <= 64:
+        raise HttpError(400, tr("gw_sni443.err.ver"), code=errors.USAGE)
+    runner = _runner()
+    try:
+        cur = sni443.ver()
+        if want != cur:
+            raise HttpError(409, tr("gw_sni443.err.stale"), code=errors.CONFLICT,
+                            data={"need": "stale", "kind": "sni443", "ver": cur})
+        if body["on"]:
+            res = sni443.on(runner, yes=yes, via="panel")
+        else:
+            price = "" if yes else sni443.off_price(_state.load())
+            if price:                                   # TrustTunnel «на 443»: its links change — the price first (З-2)
+                raise errors.ConflictError(price, data={"need": "confirm", "kind": "sni443", "off": True})
+            res = sni443.leave(runner, via="panel")
+            if not res.get("ok"):
+                raise errors.KaskadError(res.get("text") or tr("gw_sni443.err.off", errors="?"),
+                                         data={"need": "failed", "kind": "sni443", "errors": res.get("errors") or []})
+    except errors.ConflictError as e:                  # the price or a refusal: nothing changed
+        raise _http_error(e)
+    except errors.KaskadError as e:
+        snapshot.bump()                                 # a failed switching on went back by its snapshot: re-read too
+        raise _http_error(e)
+    snapshot.bump()
+    return json_response(dict(res, ok=True, status=sni443.status(runner)))
+

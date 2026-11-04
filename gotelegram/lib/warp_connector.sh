@@ -1,7 +1,7 @@
 #!/bin/bash
 # ══════════════════════════════════════════════════════════════════
 #  warp_connector.sh — portable Cloudflare WARP connector library
-#  Extracted from goWARP PRO v2.3 (potap1978/go-all, branch alpha)
+#  Extracted from goWARP PRO v2.3 (anten-ka/go_warp_pro, branch alpha)
 #  Every function is battle-tested on live VPS (Ubuntu 22-26.04) with
 #  real WARP+ keys. See SKILL.md next to this file for full docs.
 #

@@ -48,8 +48,9 @@ from the page. ``GET /p/<subtoken>/sub`` -> 200 ``text/plain``, base64 (standard
 ``hysteria2://`` links of the user's active devices, one per line (``SUB_KINDS``: only links the apps understand; SOCKS5
 gives ``socks5://``, not the ``socks://`` of v2rayN — left out), then the .conf of their AmneziaWG and WireGuard as
 ``amneziawg://<base64url .conf>#<name>`` (``SUB_CONF_KINDS``: the line of incy, as goAmnezia Pro all.txt; the apps that
-do not know it skip the line); 3.3.7.15 F13: then the same lines on the IPv6 of «принимать и выдавать» (``_lines6``,
-name + « · IPv6»); ``profile-title`` and ``profile-update-interval`` for the apps. The deliberate exception to «no keys by GET»: the token is a secret of its own and opens nothing else. A
+do not know it skip the line); 3.3.7.15 F13: then the same lines on the IPv6 of «принимать и выдавать» (the twins of
+``_sub_plan``, name + « · IPv6»); 3.3.7.17: every line on the address the giving gives the user (``gw/give``,
+handoff/SPEC-R4-mip-2026-11-02.md §4.2–4.5), the addresses of a fetch in ``gw/subseen``; ``profile-title`` and ``profile-update-interval`` for the apps. The deliberate exception to «no keys by GET»: the token is a secret of its own and opens nothing else. A
 paused user or no device with these protocols — 200 with an empty body (the app says «empty»; not a miss); an unknown,
 replaced or revoked token, a robot of link previews — the 404 and the miss of the page (one ban).
 
@@ -78,7 +79,7 @@ from . import lang as weblang
 from . import portoff
 from ..errors import KaskadError, LockedError
 from ..i18n import tr
-from ..gw import install_apps, issue_os, model, ops, registry
+from ..gw import install_apps, issue_os, model, ops, registry, subrecipe
 from .routes import HttpError, Response, json_response, route
 
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
@@ -1261,129 +1262,592 @@ def issued_file(req):
 
 
 def build_sub(user, runner=None):
-    """The links of the subscription of ``user``: ``(fresh user, [link, ...])`` — the ``vless://`` and
+    """The links of the subscription of ``user``: ``(fresh user, [link, ...])`` — ``build_sub_doc`` without the title.
+    None when the user is gone."""
+    doc = build_sub_doc(user, runner)
+    return None if doc is None else (doc["user"], doc["links"])
+
+
+def build_sub_doc(user, runner=None):
+    """The subscription of ``user``: ``{"user": fresh user, "links": [link, ...], "title": the name of the
+    subscription | None}``; None when the user is gone. A paused user — no links.
+
+    No recipe acting for any of his devices (3.3.7.16 Ф9) — the body of 3.3.7.15 byte for byte: the ``vless://`` and
     ``hysteria2://`` links (``SUB_KINDS``) of his active devices in their order, then the ``amneziawg://`` lines of
-    their AmneziaWG and WireGuard (``SUB_CONF_KINDS``, ``_conf_lines``); no duplicates; None when the user is gone. A
-    paused user — no links. Under the state lock, like ``build_keys``; LockedError when a change holds it."""
+    their AmneziaWG and WireGuard (``SUB_CONF_KINDS``), then the IPv6 lines of F13; no duplicates. With a recipe —
+    by devices in their order the rows of the recipe of each, then the IPv6 lines of the rows of the recipes (both —
+    ``_sub_plan``, every row on the addresses of the giving, 3.3.7.17). ``seen`` — the addresses of the body for
+    ``gw/subseen`` ({"n", "host", "users": the ids of the users there are}; a paused user — none). Under the state
+    lock, like ``build_keys``; LockedError when a change holds it."""
     runner = runner or sysrun.default_runner()
-    links = []
     with state.locked(timeout=LOCK_WAIT):
         st = state.load()
         fresh = model.find_user(st, user["id"])
         if fresh is None:
             return None
         if fresh.get("enabled", True) is False:
-            return fresh, links
-        devices = _sub_devices(st, fresh["id"])
+            return {"user": fresh, "links": [], "title": None, "seen": None}
+        plan = _sub_plan(runner, st, fresh, _sub_devices(st, fresh["id"]), say=True)
+        seen = dict(plan["seen"], users=[u.get("id") for u in model.users(st)])
+    return {"user": fresh, "links": [e["line"] for e in plan["lines"]], "title": plan["title"], "seen": seen}
+
+
+# ── 3.3.7.16 Ф9: the recipe of the subscription (handoff/SPEC-R2-3316-2026-10-30.md §4 Ф9, §2 п. 8, 9) ──
+
+RECIPE_EMPTY_EVERY = 86400                                     # s: «no row left» in the journal once a day per device
+_EMPTY_SAID = {}
+_EMPTY_LOCK = threading.Lock()
+
+
+def _usable(st, device, kind):
+    """None — ``kind`` goes into the subscription of ``device``; else why not: ``off`` (not installed, disabled: a grant
+    would not help) or ``no_access`` (not granted) — the conditions of ``_sub_kinds_of`` / ``_sub_conf_kinds_of``."""
+    if kind not in model.enabled_kinds(st) or registry.get(kind) is None:
+        return "off"
+    if kind not in (device.get("access") or []):
+        return "no_access"
+    return None
+
+
+def _default_kinds(st, device):
+    return _sub_kinds_of(st, device) + _sub_conf_kinds_of(st, device)
+
+
+def _why_text(why, n=None, same=None):
+    """The words of a reason of a row or a line (``gw_sub.why.<why>``); ``n`` — the address it names, ``same`` — the
+    row a line repeats (SPEC-R4 §3.9)."""
+    if why == subrecipe.WHY_LIMIT:
+        return tr("gw_sub.why.limit", max=subrecipe.MAX_ROWS)
+    if why == "lines_max":
+        return tr("gw_sub.why.lines_max", max=LINES_MAX)
+    if why == "same_line":
+        return tr("gw_sub.why.same_line", n=same if same is not None else "—")
+    if why == "dark":                                          # Ш9: the guard «замолчал» took the address out
+        return tr("gw_edge.why.dark", n=n if n is not None else "—")
+    if why in _N_WHY:
+        return tr("gw_sub.why." + why, n=n if n is not None else "—")
+    return tr("gw_sub.why." + why)
+
+
+def _say_empty(device, whys):
+    """``gw_sub.log.recipe_empty`` at most once a day per device (the memory of the panel process: an app fetches the
+    subscription by itself every few hours, REV-SPEC-R2 П-3)."""
+    now = time.time()
+    with _EMPTY_LOCK:
+        if now - _EMPTY_SAID.get(device["id"], -RECIPE_EMPTY_EVERY) < RECIPE_EMPTY_EVERY:
+            return
+        _EMPTY_SAID[device["id"]] = now
+        for k in [k for k, t in _EMPTY_SAID.items() if now - t >= RECIPE_EMPTY_EVERY]:
+            _EMPTY_SAID.pop(k, None)
+    util.log_tr("gw_sub.log.recipe_empty", dev=device["id"], name=device.get("name") or "",
+                why=", ".join(whys) or "-")
+
+
+# ── 3.3.7.17 (handoff/SPEC-R4-mip-2026-11-02.md §4.2–4.5): the lines by the addresses of the giving ─────────────
+
+LINES_MAX = 48                         # lines of one device (SPEC-R4 Р-12); the rest — «lines_max»
+ADDR_FALLBACK_EVERY = 86400            # s: «the row went on the given address» in the journal once a day per pair
+_FALLBACK_SAID = {}
+_PROTO_WHY = ("tls_name", "hy2_domain", "route_only", "cert_host", "v6_kind")     # the protocol does not take it
+_N_WHY = ("addr_off", "addr_gone", "addr_none", "tls_name", "pin_off")             # the words name an address N
+_HOW = {"main": "main", "host": "host", "all": "all", "v6": "v6"}                  # else «n:<N>» — "n"
+
+
+class _Build:
+    """One build of a subscription (or of its addresses): the state the caller read under its lock, the cache of the
+    addresses and ``give.pool`` of them read once (the pool of the subscription, ``sub=True``: the epoch of the
+    rotation, Ш10 — the body, ``sub_plan`` and «Забрали новое» by one rule), the secrets once on the first issue, the settings of a device ×
+    protocol × address issued once (REV З-11). The cache unreadable — the pool of the address for devices alone (the
+    lines of 3.3.7.16 without IPv6), said in the journal."""
+
+    def __init__(self, runner, st, m=False):
+        from ..gw import addresses, give
+        self.runner, self.st, self._sec = runner, st, None
+        if m is False:
+            try:
+                m = addresses.load_cache()
+            except Exception as e:                             # noqa: BLE001 — the IPv4 lines never fail for it
+                util.log_tr("journal.sub.issue_failed", dev="-", kind="addresses", err=type(e).__name__)
+                m = None
+        try:
+            pool = give.pool(st, m, sub=True)                  # Ш10 (Р-24): the epoch of the rotation — here only
+        except Exception as e:                                 # noqa: BLE001 — as above
+            util.log_tr("journal.sub.issue_failed", dev="-", kind="addresses", err=type(e).__name__)
+            m, pool = None, give.pool(st, None, sub=True)
+        self.m, self.pool = m, pool
+        self._ep, self._lines, self._twin, self._items = {}, {}, {}, {}
+
+    def endpoint(self, d, kind):
+        key = (d["id"], kind)
+        if key not in self._ep:
+            from ..gw import give
+            self._ep[key] = give.endpoint(self.st, self.m, d, kind, pool=self.pool)
+        return self._ep[key]
+
+    def lines(self, d, kind, tok):
+        """``give.lines`` of a row -> [(el, why)]."""
+        key = (d["id"], kind, tok)
+        if key not in self._lines:
+            from ..gw import give
+            self._lines[key] = give.lines(self.st, self.m, d, tok, kind, pool=self.pool)
+        return self._lines[key]
+
+    def twin(self, d, kind):
+        """``give.twin`` -> (el | None, why)."""
+        key = (d["id"], kind)
+        if key not in self._twin:
+            from ..gw import give
+            self._twin[key] = give.twin(self.st, self.m, d, kind, pool=self.pool)
+        return self._twin[key]
+
+    def items(self, d, kind, el):
+        """The items of the settings of ``d`` × ``kind`` on ``el`` (``ops.issue``, ``mark=False``: a fetch is not
+        «выдали»), [] — not ready (no key yet) or failing (said in the journal): one device must not fail all. The
+        address «как выдача» — without ``host`` (the address for devices: no copy of the state, byte for byte);
+        another one — ``host`` = its IP or the name of the address for devices (CONTRACT-3317-give, journal of Ш2)."""
+        key = (d["id"], kind, el["id"])
+        if key in self._items:
+            return self._items[key]
+        host = None if el["id"] == self.endpoint(d, kind)["id"] else (el["ip"] or el["name"])
+        if host is None and el["id"] != self.endpoint(d, kind)["id"]:
+            # REV-3317-Sh4 П-3: the address for devices is not written (no IP, no name) — ``ops.issue`` would give the
+            # line of the giving under its name; none — the row says why (``not_ready``)
+            self._items[key] = []
+            return []
+        if self._sec is None:
+            try:
+                self._sec = ksecrets.load()
+            except Exception:                                  # noqa: BLE001 — ops.issue reads them and says it
+                self._sec = False
+        try:
+            got = ops.issue(self.runner, d["id"], inbound=kind, where="page", mark=False, host=host, st=self.st,
+                            sec=None if self._sec is False else self._sec, m=self.m, pool=self.pool)
+            out = [it for it in got.get("items") or [] if isinstance(it, dict)]
+        except KaskadError:
+            out = []                                           # not ready (no key yet): the others still go
+        except Exception as e:                                 # noqa: BLE001 — one device must not fail all
+            util.log_tr("journal.sub.issue_failed", dev=d["id"], kind=kind, err=type(e).__name__)
+            out = []
+        self._items[key] = out
+        return out
+
+
+def _how(tok):
+    return _HOW.get(tok or "main", "n")
+
+
+def _hostport(el):
+    return ("[%s]" % el["ip"]) if el["fam"] == 6 else el["ip"]
+
+
+def _drafts(b, d, kind, el):
+    """The lines of ``d`` × ``kind`` on ``el`` with no name yet: [{"key", "line" | "conf"}]. ``key`` — what tells two
+    lines apart (REV З-1): a link up to «#», an ``amneziawg://`` by its .conf without the comment lines. On an address
+    other than the one for devices a line goes only when it holds that address (``@<IP>:``, ``@[IPv6]:``,
+    ``Endpoint = <IP>:``) — never a name or another address by mistake (as the IPv6 lines of 3.3.7.15)."""
+    out = []
+    items = b.items(d, kind, el)
+    if kind in SUB_KINDS:
+        for it in items:
+            body = it.get("body")
+            if it.get("format") != "link" or not isinstance(body, str) or not body.startswith(SUB_KINDS[kind]) \
+                    or "\n" in body:
+                continue
+            head, mark, _frag = body.rpartition("#")
+            head = head if mark else body
+            if el["host"] or ("@%s:" % _hostport(el)) in head:
+                out.append({"key": head, "line": body, "conf": None})
+        return out
+    conf = next((it.get("body") for it in items if it.get("format") == "conf" and isinstance(it.get("body"), str)
+                 and it["body"].startswith("[Interface]")), None)        # not the script of RouterOS (WireGuard)
+    if conf and (el["host"] or re.search(r"(?m)^Endpoint = %s:\d+$" % re.escape(_hostport(el)), conf)):
+        key = "\n".join(x for x in conf.rstrip("\n").split("\n") if not x.lstrip().startswith("#"))
+        out.append({"key": "conf\n" + key, "line": None, "conf": conf})
+    return out
+
+
+def _v6_el(b, d):
+    """The IPv6 of the device — its own pinned IPv6, else the user's (as ``give.twin``): the number in the words."""
+    from ..gw import give
+    tok = give.own(d).get("pin") or ""
+    if tok.startswith("n:"):
+        el = next((e for e in b.pool["v6"] if e["n"] == int(tok[2:])), None)
+        if el is not None:
+            return el
+    return give.user6(b.pool, d.get("user"))
+
+
+def _pin_off_n(b, d):
+    """The number of the nearest pin that does not act (device → user → group): the words of ``pin_off``."""
+    from ..gw import give, ugroups
+    u = model.find_user(b.st, d.get("user"))
+    g = ugroups.group_of_user(b.st, u.get("id")) if u else None
+    for level, o in (("device", d), ("user", u), ("ugroup", g)):
+        tok = give.own(o).get("pin") if o else None
+        if tok and give.pin_el(b.st, b.m, level, tok, pool=b.pool) is None:
+            return subrecipe.addr_n(tok)
+    return None
+
+
+def _reason(b, d, kind, tok, why):
+    """(why, n) of a line of the row ``tok`` (``give.lines``): the row «как выдача» on the address for devices because
+    the protocol takes only it (§3.8) — a reason only when the giving would give the device another address now (else
+    nothing changed: no word); ``n`` — the address the words name."""
+    if why is None:
+        return None, None
+    how = _how(tok)
+    if why in ("addr_off", "addr_gone", "addr_none"):
+        return why, subrecipe.addr_n(tok)
+    if why == "pin_off":
+        return why, _pin_off_n(b, d)
+    if why == "dark":                                          # Ш9: a row «адрес N» or a pin on a dark address
+        return why, subrecipe.addr_n(tok) if how == "n" else _pin_off_n(b, d)
+    if why in _PROTO_WHY:
+        if how in ("main", "host"):
+            from ..gw import give
+            want = give.endpoint(b.st, b.m, d, None, pool=b.pool)
+            return (None, None) if want["host"] else (why, want["n"])
+        if how == "n":
+            return why, subrecipe.addr_n(tok)
+        if how == "v6":
+            return why, (_v6_el(b, d) or {}).get("n")
+        if how == "all":
+            from ..gw import give
+            el = next((e for e in b.pool["v4"] + b.pool["v6"]
+                       if not e["host"] and give.takes(b.st, b.m, kind, e, pool=b.pool) == why), None)
+            return why, (el or {}).get("n")
+    return why, None
+
+
+def _twinned(tok, els):
+    """A row gets an IPv6 twin (§4.3) when its addresses are IPv4 only: «как выдача», ``host``, ``n:<IPv4>``; never
+    ``all`` and ``v6`` (they name their IPv6 themselves). The address for devices counts as IPv4 (3.3.7.15)."""
+    return _how(tok) not in ("all", "v6") and all(el["host"] or el["fam"] == 4 for el in els)
+
+
+def _rows(st, d, e):
+    """[(row number, kind, addr)] of ``d``: its recipe (``subrecipe.read`` pairs) when it acts, else its protocols in
+    the order of 3.3.7.15, each «как выдача»."""
+    r = (e or {}).get("read") or {}
+    if r.get("ordered"):
+        return [(p["n"], p["kind"], p.get("addr") or subrecipe.ADDR_MAIN) for p in r.get("pairs") or []]
+    return [(i, k, subrecipe.ADDR_MAIN) for i, k in enumerate(_default_kinds(st, d), 1)]
+
+
+def _plan_set(b, devices, eff):
+    """The addresses the subscription of these devices carries now -> {"n": [numbers], "host": bool} — by the rows and
+    their twins as the giving unfolds them, whatever the keys (``sub_seen.json``, SPEC-R4 §4.7): one rule for the
+    record of a fetch and for «Забрали новое» (``addr_sets``). A device whose recipe has no row it can take (§2 п. 9:
+    not granted, off) — its protocols «как выдача» with the twin, as ``_sub_plan`` gives it (REV-3317-Sh4 С-1); rows
+    it can take that give nothing at the issue (``not_ready``) are not seen here — the record of a fetch adds the
+    addresses of the body itself (``_sub_plan`` ``seen``)."""
+    ns, host = set(), False
+    for d in devices:
+        e = eff.get(d["id"])
+        rows = [(n, kind, tok) for n, kind, tok in _rows(b.st, d, e) if _usable(b.st, d, kind) is None]
+        if not rows and ((e or {}).get("read") or {}).get("ordered"):
+            rows = [(n, kind, subrecipe.ADDR_MAIN) for n, kind in enumerate(_default_kinds(b.st, d), 1)]
+        for _n, kind, tok in rows:
+            els = [el for el, _w in b.lines(d, kind, tok)]
+            if _twinned(tok, els):
+                el6, _w = b.twin(d, kind)
+                if el6 is not None:
+                    els.append(el6)
+            for el in els:
+                host = host or bool(el["host"])
+                if el["n"]:
+                    ns.add(el["n"])
+    return {"n": sorted(ns), "host": host}
+
+
+def _effective(st, devices):
+    """{device id: subrecipe.effective}, the title — a recipe never breaks a subscription (REV-3316-b2 П-3)."""
+    try:
+        return dict((d["id"], subrecipe.effective(st, d)) for d in devices), True
+    except Exception as e:                                     # noqa: BLE001
+        util.log_tr("gw_sub.log.recipe_failed", err=type(e).__name__)
+        return dict((d["id"], {"value": None, "read": None, "src": "default", "tpl": None,
+                               "from": [{"level": "server", "id": None, "name": None}], "skipped": []})
+                    for d in devices), False                   # «как по умолчанию», as subrecipe.effective / the card
+
+
+def addr_sets(st, m=None):
+    """{user id: {"n": [numbers], "host": bool}} — the addresses the subscription of every user on carries now
+    (``_plan_set``; no issue, no secret): «Забрали новое» of ``gw/subseen.stats`` compares the last fetch with it.
+    ``m`` — the cache of the addresses (None — read)."""
+    b = _Build(None, st, m if m is not None else False)
+    out = {}
+    for u in model.users(st):
+        if u.get("enabled", True) is False:
+            continue
+        devices = _sub_devices(st, u["id"])
+        if devices:
+            eff, _ok = _effective(st, devices)
+            out[u["id"]] = _plan_set(b, devices, eff)
+    return out
+
+
+def _say_fallback(d, row, why, n):
+    """``gw_sub.log.addr_fallback`` (the device, the row, the reason) at most once a day per pair «device × reason»
+    (the memory of the panel process, as ``_say_empty``; SPEC-R4 §4.4)."""
+    now = time.time()
+    key = (d["id"], why)
+    with _EMPTY_LOCK:
+        if now - _FALLBACK_SAID.get(key, -ADDR_FALLBACK_EVERY) < ADDR_FALLBACK_EVERY:
+            return
+        _FALLBACK_SAID[key] = now
+        for k in [k for k, t in _FALLBACK_SAID.items() if now - t >= ADDR_FALLBACK_EVERY]:
+            _FALLBACK_SAID.pop(k, None)
+    with util.journal_lang():
+        util.log_action(tr("gw_sub.log.addr_fallback", dev=d["id"], name=d.get("name") or "", row=row["n"],
+                           what="%s · %s" % (subrecipe.kind_title(row["kind"]), subrecipe.addr_label(row["addr"])),
+                           why=_why_text(why, n=n)))
+
+
+def _addr_word(el, lang):
+    """« · адрес N» of a line in the language of the server; no number — the address for devices by its words, an
+    IPv6 by its mark alone (SPEC-R4 §3.3: an address without a number until the next write)."""
+    if el["n"]:
+        return " · " + tr("gw_sub.addr.n", lang, n=el["n"])
+    if el["host"]:
+        return " · " + tr("gw_sub.addr.host", lang)
+    return ""
+
+
+def _v6_named(dr):
+    """The line is named as an IPv6 one (« · IPv6»): a twin, a row ``v6``, the pinned IPv6 of a row «как выдача»."""
+    el = dr["el"]
+    return dr["twin"] or (not el["host"] and el["fam"] == 6 and (dr["named"] == "v6" or
+                                                                 (dr["named"] == "main" and el.get("by") == "pin")))
+
+
+def _suffix(dr, many6, lang):
+    """What the name of a line gets after the name of 3.3.7.16 (SPEC-R4 §4.2): «как выдача» and ``host`` — nothing
+    (a move of the mix never renames a line); ``n:<N>`` and the unfolding of «все» — « · адрес N», the address for
+    devices in it — nothing (one → all keeps the line the app has chosen, придирка 7); an IPv6 line — « · IPv6»,
+    with several IPv6 in the body — « · адрес N · IPv6». A row «адрес N» / «IPv6» gone on the given address is named
+    as «как выдача» (``named``)."""
+    el, how = dr["el"], dr["named"]
+    if _v6_named(dr):
+        return (_addr_word(el, lang) if many6 and el["n"] else "") + SUB6_MARK
+    if el["host"] and how != "n":
+        return ""
+    if how in ("n", "all") or (how == "main" and el.get("by") == "all"):
+        return _addr_word(el, lang)
+    return ""
+
+
+def _named(st, dr, suffix):
+    """The line of ``dr`` with its name + ``suffix``; no suffix — the line as the adapter gave it (byte for byte)."""
+    if dr["conf"] is not None:
+        return amneziawg_link(dr["conf"], issue_os.app_label(_conf_title(st, dr["kind"]), dr["d"].get("name")) + suffix)
+    if not suffix:
+        return dr["line"]
+    head, mark, frag = dr["line"].rpartition("#")
+    if not mark:                                               # REV-3315-b2 П-1: a link without a name — the mark alone
+        head, frag = dr["line"], ""
+    name = urllib.parse.unquote(frag) + suffix if frag else suffix.lstrip()
+    return "%s#%s" % (head, urllib.parse.quote(name, safe=""))
+
+
+def _base_name(st, dr):
+    if dr["conf"] is not None:
+        return issue_os.app_label(_conf_title(st, dr["kind"]), dr["d"].get("name"))
+    head, mark, frag = dr["line"].rpartition("#")
+    return urllib.parse.unquote(frag) if mark else ""
+
+
+def _sub_plan(runner, st, user, devices, say=False):
+    """The subscription of ``user`` line by line: ``{"title", "recipe": bool, "lines": [{"device", "kind", "line",
+    "v6", "addr"}], "devices": [{"device", "eff", "rows": [{"n", "kind", "addr", "why", "same", "notes"}],
+    "fallback"}], "seen": {"n", "host"}}`` (``why`` None — the row gave a line; ``notes`` — [(why, n)] of its lines and
+    its twin; ``seen`` — ``_plan_set`` and the addresses of the lines of the body, REV-3317-Sh4 С-1). ``say`` — the
+    journal (a real fetch, not a preview).
+
+    Every row unfolds into the addresses of the giving (``give.lines``; SPEC-R4 §4.2): ``recipe`` False (no device has
+    a recipe with rows) — the order of 3.3.7.15: the links of every device, then the ``amneziawg://`` lines of every
+    device, each «как выдача»; ``recipe`` True — by devices in their order, the rows of the recipe of each, a device
+    without a recipe — its protocols as without one, a device the recipe left without any line — its protocols as
+    without a recipe and the journal (3.3.7.16 §2 п. 9). Then the IPv6 twins (§4.3) of the rows in the same order
+    (``give.twin``). Collected without names, the repeats dropped (by the link up to «#», by the .conf: REV З-1), at
+    most ``LINES_MAX`` lines a device, then named. No new field — the body of 3.3.7.16 byte for byte."""
+    eff, ok = _effective(st, devices)
+    try:
+        title = subrecipe.title(st, user) if ok else None
+    except Exception as e:                                     # noqa: BLE001
+        util.log_tr("gw_sub.log.recipe_failed", err=type(e).__name__)
+        title = None
+    ordered = any((e["read"] or {}).get("ordered") for e in eff.values())
+    b = _Build(runner, st)
+    drafts, twins, info = [], [], []
+
+    def unfold(d, row):
+        """The drafts of one row; its twin is queued. -> the number of drafts."""
+        pairs = b.lines(d, row["kind"], row["addr"])
+        got, how = 0, _how(row["addr"])
+        # a row «адрес N» / «IPv6» whose address is not taken went on the given address (§4.4): named as «как выдача»
+        named = "main" if how in ("n", "v6") and any(w is not None for _el, w in pairs) else how
+        for el, why in pairs:
+            why, n = _reason(b, d, row["kind"], row["addr"], why)
+            if why is not None:
+                row["notes"].append((why, n))
+                # Ш9 (REV З-4): an address the guard took out — not here, its push ``addr_dark`` tells it once
+                if say and why != "dark" and (_how(row["addr"]) in ("n", "all", "v6") or why == "pin_off"):
+                    _say_fallback(d, row, why, n)
+            for dr in _drafts(b, d, row["kind"], el):
+                drafts.append(dict(dr, d=d, kind=row["kind"], el=el, how=how, named=named, why=why, row=row,
+                                   twin=False))
+                got += 1
+        if _twinned(row["addr"], [el for el, _w in pairs]):
+            twins.append((d, row))
+        return got
+
+    def rows_of(d):
+        return [{"n": n, "kind": k, "addr": tok, "why": None, "same": None, "notes": []}
+                for n, k, tok in _rows(st, d, eff[d["id"]])]
+
+    if not ordered:
+        per = [(d, rows_of(d)) for d in devices]
+        for want in (SUB_KINDS, SUB_CONF_KINDS):
+            for d, rows in per:
+                for row in rows:
+                    if row["kind"] in want:
+                        unfold(d, row)
+        for d, rows in per:
+            info.append({"device": d, "eff": eff[d["id"]], "fallback": False, "rows": rows})
+    else:
         for d in devices:
-            for kind in _sub_kinds_of(st, d):
-                try:
-                    got = ops.issue(runner, d["id"], inbound=kind, where="page", mark=False)   # a fetch is not «выдали»
-                except KaskadError:
-                    continue                                   # not ready (no key yet): the others still go
-                except Exception as e:                         # noqa: BLE001 — one device must not fail all
-                    util.log_tr("journal.sub.issue_failed", dev=d["id"], kind=kind, err=type(e).__name__)
-                    continue
-                for it in got.get("items") or []:
-                    body = it.get("body") if isinstance(it, dict) else None
-                    if it.get("format") == "link" and isinstance(body, str) and body.startswith(SUB_KINDS[kind]) \
-                            and "\n" not in body and body not in links:
-                        links.append(body)
-        # VLESS and Hysteria2 first and as before (the links old apps already hold keep their places); AmneziaWG and
-        # WireGuard after them — the apps that do not know amneziawg:// skip the line (v2rayN, Hiddify: owner 24.10)
-        for d in devices:
-            for line in _conf_lines(runner, st, d):
-                if line not in links:
-                    links.append(line)
-        # 3.3.7.15 F13: «принимать и выдавать» of an IPv6 — its lines after every IPv4 one (the apps without IPv6 skip
-        # them by the delay, the mark «IPv6» helps a choice by hand); the effective give at every build (§6.2)
-        for line in _lines6(runner, st, devices):
-            if line not in links:
-                links.append(line)
-    return fresh, links
+            r = eff[d["id"]]["read"] or {}
+            rows, got, tried = rows_of(d), 0, []
+            for row in rows:
+                row["why"] = _usable(st, d, row["kind"])
+                if row["why"] is None:
+                    got += unfold(d, row)
+                    tried.append(row["kind"])
+            fallback = bool(r.get("ordered")) and not got
+            if fallback:                                       # §2 п. 9: never a device without lines by mistake
+                del twins[len(twins) - sum(1 for t in twins if t[0] is d):]
+                for n, kind in enumerate(_default_kinds(st, d), 1):
+                    extra = {"n": n, "kind": kind, "addr": subrecipe.ADDR_MAIN, "why": None, "same": None,
+                             "notes": [], "extra": True}
+                    if kind in tried:                          # a protocol tried above gave nothing: its twin only
+                        if _twinned(extra["addr"], [el for el, _w in b.lines(d, kind, extra["addr"])]):
+                            twins.append((d, extra))
+                    else:
+                        unfold(d, extra)
+                if say:
+                    _say_empty(d, ["%s — %s" % (subrecipe.kind_title(x["kind"]), _why_text(x["why"] or "not_ready"))
+                                   for x in rows] + [_why_text(x["why"]) for x in r.get("skipped") or []])
+            info.append({"device": d, "eff": eff[d["id"]], "rows": rows, "fallback": fallback})
+    for d, row in twins:
+        el, why = b.twin(d, row["kind"])
+        if el is None:
+            if why is not None:
+                row["notes"].append((why, (_v6_el(b, d) or {}).get("n")))
+            continue
+        for dr in _drafts(b, d, row["kind"], el):
+            drafts.append(dict(dr, d=d, kind=row["kind"], el=el, how="twin", named="twin", why=None, row=row,
+                               twin=True))
+    kept, first, per_dev = [], {}, {}
+    for dr in drafts:                                          # REV З-1: the repeats out before any name
+        if dr["key"] in first:
+            dr["dup"] = first[dr["key"]]
+            continue
+        if per_dev.get(dr["d"]["id"], 0) >= LINES_MAX:         # Р-12
+            dr["cut"] = True
+            continue
+        per_dev[dr["d"]["id"]] = per_dev.get(dr["d"]["id"], 0) + 1
+        first[dr["key"]] = dr
+        kept.append(dr)
+    for dr in drafts:
+        row = dr["row"]
+        if dr.get("cut") and ("lines_max", None) not in row["notes"]:
+            row["notes"].append(("lines_max", None))
+    for x in info:
+        for row in x["rows"]:
+            mine = [dr for dr in drafts if dr["row"] is row and not dr["twin"]]
+            if row["why"] is not None or not mine:
+                if row["why"] is None:
+                    row["why"] = "not_ready"
+                continue
+            if any(not dr.get("dup") and not dr.get("cut") for dr in mine):
+                continue
+            dup = next((dr["dup"] for dr in mine if dr.get("dup")), None)
+            if dup is not None and not dup["row"].get("extra") and dup["d"] is x["device"]:
+                row["why"], row["same"] = "same_line", dup["row"]["n"]
+            else:
+                row["why"] = "lines_max" if any(dr.get("cut") for dr in mine) else "same_line"
+    from .. import i18n
+    lang = i18n.server_lang()
+    six = set(dr["el"]["id"] for dr in kept if _v6_named(dr))
+    lines, names = [], {}
+    for dr in kept:
+        suffix = _suffix(dr, len(six) > 1, lang)
+        name = _base_name(st, dr) + suffix
+        seen_as = names.setdefault(dr["d"]["id"], {})
+        if name in seen_as and seen_as[name] != dr["el"]["id"]:
+            more = _addr_word(dr["el"], lang)                  # §4.2: the later of two equal names
+            if more and more not in suffix:
+                suffix += more
+                name += more
+        seen_as.setdefault(name, dr["el"]["id"])
+        el = dr["el"]
+        lines.append({"device": dr["d"]["id"], "kind": dr["kind"], "line": _named(st, dr, suffix),
+                      "v6": el["fam"] == 6,
+                      "addr": {"how": dr["how"], "n": el["n"], "fam": el["fam"], "ip": el["ip"], "host": el["name"],
+                               "by": el.get("by"), "why": dr["why"], "same": None}})
+    seen = _plan_set(b, devices, eff)                          # REV-3317-Sh4 С-1: the record ⊇ the body
+    body = [dr["el"] for dr in kept]
+    seen = {"n": sorted(set(seen["n"]) | set(el["n"] for el in body if el["n"])),
+            "host": seen["host"] or any(el["host"] for el in body)}
+    return {"title": title, "recipe": ordered, "lines": lines, "devices": info, "seen": seen}
+
+
+def sub_plan(ref, runner=None):
+    """«Как увидит приложение» (Ф9): the subscription of the user ``ref`` without a secret — ``{"user": {"id", "name",
+    "enabled"}, "title", "recipe", "lines": [{"device", "kind", "inbound", "name", "ipv6", "addr"}], "devices": [{"id",
+    "name", "src", "tpl", "from", "rows": [{"n", "kind", "inbound", "addr", "ok", "why", "text", "same", "notes"}],
+    "skipped": [...], "fallback"}]}`` — the lines in the order of the body, each by the name the app shows (the part
+    after «#»), never the link, a uuid or a key. ``addr`` of a line (SPEC-R4 §4.5): {"how": main|host|n|all|v6|twin,
+    "n", "fam", "ip", "host" (the name of the address for devices), "by", "why", "same"}; ``addr`` of a row — its
+    token, ``notes`` — [{"why", "text"}] of its lines and twin (a row on the given address, a twin left out), ``same``
+    — the row a row repeats (``why`` «same_line»). The same for the panel (``GET /api/gw/users/<id>/sub/plan``), CLI
+    and MCP. Under the state lock, as a fetch; no journal of a fetch, no mark of an issue, no ``sub_seen.json``."""
+    runner = runner or sysrun.default_runner()
+    with state.locked(timeout=LOCK_WAIT):
+        st = state.load()
+        u = model.get_user(st, ref)
+        on = u.get("enabled", True) is not False
+        devices = _sub_devices(st, u["id"]) if on else []
+        plan = _sub_plan(runner, st, u, devices)
+        names = dict((d["id"], d.get("name") or "") for d in model.devices(st, user=u["id"]))
+    lines = [{"device": e["device"], "kind": e["kind"], "inbound": registry.title(e["kind"]),
+              "name": urllib.parse.unquote(e["line"].rpartition("#")[2]) if "#" in e["line"] else "", "ipv6": e["v6"],
+              "addr": dict(e["addr"])}
+             for e in plan["lines"]]
+    devs = []
+    for x in plan["devices"]:
+        eff, d = x["eff"], x["device"]
+        skipped = [dict(s, text=_why_text(s["why"]))
+                   for s in ((eff["read"] or {}).get("skipped") or []) + (eff.get("skipped") or [])]
+        rows = []
+        for r in x["rows"]:
+            notes, said = [], set()
+            for why, n in r["notes"]:
+                if (why, n) not in said:
+                    said.add((why, n))
+                    notes.append({"why": why, "n": n, "text": _why_text(why, n=n)})
+            rows.append({"n": r["n"], "kind": r["kind"], "inbound": registry.title(r["kind"]), "addr": r["addr"],
+                         "ok": r["why"] is None, "why": r["why"],
+                         "text": _why_text(r["why"], same=r["same"]) if r["why"] else "", "same": r["same"],
+                         "notes": notes})
+        devs.append({"id": d["id"], "name": names.get(d["id"], ""), "src": eff["src"], "tpl": eff["tpl"],
+                     "from": eff["from"], "fallback": x["fallback"], "skipped": skipped, "rows": rows})
+    return {"user": {"id": u["id"], "name": u.get("name") or "", "enabled": on}, "title": plan["title"],
+            "recipe": plan["recipe"], "lines": lines, "devices": devs}
 
 
 SUB6_MARK = " · IPv6"                                          # the name of an IPv6 line: the name before + the mark
-
-
-def _lines6(runner, st, devices):
-    """F13 (SPEC-R1 §3 F13): the extra lines of the IPv6 ``addresses.give6_effective`` gives now (written ∩ taken ∩ on
-    the machine − deprecated − no way out − seen outside as another) — none: nothing. The settings are issued for that
-    address (``ops.issue(host=…)``, ``mark=False``), in the order of the IPv4 lines: VLESS Reality (VLESS TLS gives its
-    domain — the device reaches IPv6 by AAAA), Hysteria2 while its link names an address, not the domain; then the
-    ``amneziawg://`` lines of WireGuard/AmneziaWG. Hysteria2 with the mask and AmneziaWG «программа» answer from the
-    source of the IPv6 route only (T-mip-lab Н2, Н3): only when the IPv6 is that one. A line goes only when it holds
-    ``[IPv6]`` (a link) or ``Endpoint = [IPv6]:`` (a .conf) — never a name by mistake; its name is the IPv4 one +
-    « · IPv6». A failing device or protocol is left out, the others go."""
-    from ..gw import addresses, mip
-    try:
-        m = addresses.load_cache()
-        six = addresses.give6_effective(st, m)
-        if not six:
-            return []
-        ip = six[0]
-        route_only = set(k for k, _ in mip.reply_kinds(st)) if ip != addresses.route6_src(m) else set()
-        tls = registry.get("vless") is not None and registry.get("vless").security(st) == "tls"
-    except Exception as e:                                     # noqa: BLE001 — the IPv4 lines never fail for it
-        util.log_tr("journal.sub.issue_failed", dev="-", kind="ipv6", err=type(e).__name__)
-        return []
-    out = []
-    for d in devices:
-        for kind in _sub_kinds_of(st, d):
-            if kind in route_only or (kind == "vless" and tls):
-                continue
-            for body in _issue6(runner, d, kind, ip):
-                if body.get("format") == "link" and isinstance(body.get("body"), str):
-                    line = body["body"]
-                    if line.startswith(SUB_KINDS[kind]) and "\n" not in line and ("@[%s]:" % ip) in line:
-                        head, mark, frag = line.rpartition("#")
-                        if not mark:                   # REV-3315-b2 П-1: a link without a name — the mark alone
-                            head, frag = line, ""
-                        name = urllib.parse.unquote(frag) + SUB6_MARK if frag else SUB6_MARK.strip()
-                        out.append("%s#%s" % (head, urllib.parse.quote(name, safe="")))
-    for d in devices:
-        for kind in _sub_conf_kinds_of(st, d):
-            if kind in route_only:
-                continue
-            conf = next((it.get("body") for it in _issue6(runner, d, kind, ip) if it.get("format") == "conf"
-                         and isinstance(it.get("body"), str) and it["body"].startswith("[Interface]")), None)
-            if conf and re.search(r"(?m)^Endpoint = \[%s\]:\d+$" % re.escape(ip), conf):
-                out.append(amneziawg_link(conf, issue_os.app_label(_conf_title(st, kind), d.get("name")) + SUB6_MARK))
-    return out
-
-
-def _issue6(runner, device, kind, ip):
-    """The items of the settings of ``device`` for ``kind`` on ``ip`` (``ops.issue(host=ip, mark=False)``), [] — not
-    ready or failing (said in the journal, as the IPv4 lines)."""
-    try:
-        got = ops.issue(runner, device["id"], inbound=kind, where="page", mark=False, host=ip)
-    except KaskadError:
-        return []
-    except Exception as e:                                     # noqa: BLE001 — one device must not fail all
-        util.log_tr("journal.sub.issue_failed", dev=device["id"], kind=kind, err=type(e).__name__)
-        return []
-    return [it for it in got.get("items") or [] if isinstance(it, dict)]
-
-
-def _conf_lines(runner, st, device):
-    """The ``amneziawg://`` lines of a device: its .conf of every inbound of ``SUB_CONF_KINDS`` it may use. A key not
-    ready yet or a failing inbound — that line is left out, the others go. No marks of an issue (``mark=False``): an
-    app fetched the .conf, the device may still hold its static key."""
-    out = []
-    for kind in _sub_conf_kinds_of(st, device):
-        try:
-            got = ops.issue(runner, device["id"], inbound=kind, where="page", mark=False)
-        except KaskadError:
-            continue
-        except Exception as e:                                 # noqa: BLE001 — one device must not fail all
-            util.log_tr("journal.sub.issue_failed", dev=device["id"], kind=kind, err=type(e).__name__)
-            continue
-        conf = next((it.get("body") for it in got.get("items") or [] if isinstance(it, dict)
-                     and it.get("format") == "conf" and isinstance(it.get("body"), str)
-                     and it["body"].startswith("[Interface]")), None)     # not the script of RouterOS (WireGuard)
-        if conf:
-            out.append(amneziawg_link(conf, issue_os.app_label(_conf_title(st, kind), device.get("name"))))
-    return out
 
 
 def _conf_title(st, kind):
@@ -1422,7 +1886,7 @@ def subscription(req):
         got = _BUILD.acquire(timeout=BUILD_WAIT)
         if not got:
             return _fail(503, "busy", tr("panel.userpage.busy"), retry_after=RETRY_AFTER)
-        data = build_sub(user)
+        data = build_sub_doc(user)
     except LockedError:
         return _fail(503, "busy", tr("panel.userpage.locked"),
                      retry_after=RETRY_AFTER)
@@ -1431,14 +1895,30 @@ def subscription(req):
             _BUILD.release()
     if data is None:
         return not_found()                                  # the person vanished while we were working
-    fresh, links = data
+    fresh, links = data["user"], data["links"]
     util.log_tr("journal.sub.served", name=fresh.get("name"), id=fresh.get("id"), n=len(links))
+    _seen(fresh, data.get("seen"))
     body = _b64("\n".join(links)).encode("ascii")
+    # 3.3.7.16 Ф9: the name of the subscription in the app — the title of the recipe (the user's, else his group's);
+    # none — «goKaskad PRO · <name>» as before
+    title = data.get("title") or "%s · %s" % (issue_os.BRAND, fresh.get("name") or "")
     return Response(200, body, {
         "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store",
-        "profile-title": "base64:" + _b64("%s · %s" % (issue_os.BRAND, fresh.get("name") or "")),
+        "profile-title": "base64:" + _b64(title),
         "profile-update-interval": str(SUB_INTERVAL),
         "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer"})
+
+
+def _seen(user, seen):
+    """«Кто забрал новое» (SPEC-R4 §4.7): the addresses of the body a fetch gave go to ``sub_seen.json``
+    (``gw/subseen.record``: at most once in 10 min while they stay the same). Never fails the fetch."""
+    if not seen:
+        return
+    try:
+        from ..gw import subseen
+        subseen.record(user["id"], seen["n"], seen["host"], keep=seen["users"])
+    except Exception as e:                                     # noqa: BLE001 — the body went: said in the journal
+        util.log_tr("gw_sub.log.seen_failed", err=type(e).__name__)
 
 
 def _anything_else(req):

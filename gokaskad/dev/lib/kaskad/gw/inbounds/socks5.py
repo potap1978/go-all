@@ -50,11 +50,16 @@ def password_key(device_id):
     return "dev.%s.socks5.password" % device_id
 
 
-def _chain_tag(login, chain):
-    """``sk-<login>-<hash of the chain>-<n>`` — the hash as VLESS (``vless._chain_tag``): a changed chain is a new set of
-    tags, swapped whole (§2.4)."""
+def chain_tags(prefix, login, chain):
+    """``<prefix><login>-<hash of the chain>-<n>`` — the hash as VLESS (``vless._chain_tag``): a changed chain is a new
+    set of tags, swapped whole (§2.4)."""
     h = hashlib.sha256(json.dumps(chain, sort_keys=True).encode("utf-8")).hexdigest()[:10]
-    return ["%s%s-%s-%d" % (RULE_PREFIX, login, h, i) for i in range(len(chain))]
+    return ["%s%s-%s-%d" % (prefix, login, h, i) for i in range(len(chain))]
+
+
+def _chain_tag(login, chain):
+    """``sk-<login>-<hash of the chain>-<n>``."""
+    return chain_tags(RULE_PREFIX, login, chain)
 
 
 UDP_LOGIN = "_udp"                  # the ruleTag of the UDP rule: «sk-_udp-…» — no login has «_» (model._LOGIN)
@@ -77,6 +82,49 @@ def route_target(route, device=None):
     if via.startswith("exit:") and len(via) > 5:
         return {"outboundTag": "exit-" + via[5:]}
     return {"outboundTag": "block"}
+
+
+def user_rules(st, tag, prefix, users, target, udp=None):
+    """The routing of a SOCKS inbound of the gateway xray whose accounts are device logins — SOCKS5 here, the bridge
+    ``gw-tt`` of TrustTunnel (gw/inbounds/tt.py, SPEC-TT §4.6): ``users`` [(device, login)] in their order, one chain
+    each — its wave-3 rules (``rules.apply.user_chain``; [] with the shared lists of stage 1), then ``inboundTag [tag],
+    user [login] -> target(route, device)``; every rule tagged ``<prefix><login>-<hash of the chain>-<n>``. Then the UDP
+    rule of the inbound when ``udp()`` (called after the chains — the order of ``target`` calls is that of 3.3.7.16)
+    gives a target: ``<prefix>_udp-…``. No closing ``tag -> block``: the core puts the chains last and xray's first
+    outbound of a hot inbound is ``block``."""
+    from kaskad.rules import apply as rules_apply
+    man, ok = rules_apply.manifest(), rules_apply.ready()
+    rules = []
+    for d, lg in users:
+        chain = rules_apply.user_chain(st, target, [tag], lg, d, man=man, is_ready=ok)
+        last = {"type": "field", "inboundTag": [tag], "user": [lg]}
+        last.update(target(tunnel.route_of(st, d), d))
+        chain.append(last)
+        for rule, rt in zip(chain, chain_tags(prefix, lg, chain)):
+            rule["ruleTag"] = rt
+            rules.append(rule)
+    t = udp() if udp is not None else None
+    if t is not None:                               # T-mip-lab Н1: the UDP of a SOCKS inbound has no user
+        rule = {"type": "field", "inboundTag": [tag], "network": "udp"}
+        rule.update(t)
+        rule["ruleTag"] = chain_tags(prefix, UDP_LOGIN, [rule])[0]
+        rules.append(rule)
+    return rules
+
+
+def shared_target(st, devices, target):
+    """Where the UDP of a SOCKS inbound goes (T-mip-lab Н1; ``devices`` — those of its accounts, sorted by login): the
+    target every device shares by itself (one pin), else by the route alone (the same route: its group's balancer);
+    different routes — None (no rule: UDP closed, never the route of somebody else). No device — None."""
+    if not devices:
+        return None
+    by_dev = [target(tunnel.route_of(st, d), d) for d in devices]
+    if all(t == by_dev[0] for t in by_dev):
+        return by_dev[0]
+    routes = [_route_key(tunnel.route_of(st, d)) for d in devices]
+    if all(r == routes[0] for r in routes):
+        return target(tunnel.route_of(st, devices[0]), None)
+    return None
 
 
 class Socks5Inbound(Inbound):
@@ -163,24 +211,8 @@ class Socks5Inbound(Inbound):
         if not tunnel.wanted(st, self.kind):
             return []
         target = target or route_target
-        from kaskad.rules import apply as rules_apply
-        man, ok = rules_apply.manifest(), rules_apply.ready()
-        rules = []
-        for d, lg, _ in sorted(self.accounts(st, sec), key=lambda a: a[1]):
-            chain = rules_apply.user_chain(st, target, [TAG], lg, d, man=man, is_ready=ok)
-            last = {"type": "field", "inboundTag": [TAG], "user": [lg]}
-            last.update(target(tunnel.route_of(st, d), d))
-            chain.append(last)
-            for rule, tag in zip(chain, _chain_tag(lg, chain)):
-                rule["ruleTag"] = tag
-                rules.append(rule)
-        t = self.udp_target(st, sec, target)
-        if t is not None:                               # T-mip-lab Н1: the UDP of SOCKS5 has no user (below)
-            rule = {"type": "field", "inboundTag": [TAG], "network": "udp"}
-            rule.update(t)
-            rule["ruleTag"] = _chain_tag(UDP_LOGIN, [rule])[0]
-            rules.append(rule)
-        return rules
+        users = [(d, lg) for d, lg, _ in sorted(self.accounts(st, sec), key=lambda a: a[1])]
+        return user_rules(st, TAG, RULE_PREFIX, users, target, lambda: self.udp_target(st, sec, target))
 
     def udp_target(self, st, sec, target=None):
         """Where the UDP of SOCKS5 goes (T-mip-lab Н1). xray hands a UDP packet of SOCKS5 to the routing without the
@@ -193,16 +225,7 @@ class Socks5Inbound(Inbound):
         if not tunnel.wanted(st, self.kind) or not self.udp(st):
             return None
         acc = sorted(self.accounts(st, sec), key=lambda a: a[1])
-        if not acc:
-            return None
-        target = target or route_target
-        by_dev = [target(tunnel.route_of(st, d), d) for d, _, _ in acc]
-        if all(t == by_dev[0] for t in by_dev):
-            return by_dev[0]
-        routes = [_route_key(tunnel.route_of(st, d)) for d, _, _ in acc]
-        if all(r == routes[0] for r in routes):
-            return target(tunnel.route_of(st, acc[0][0]), None)
-        return None
+        return shared_target(st, [d for d, _, _ in acc], target or route_target)
 
     # ── interface of §3 ──
     def render(self, st, sec):

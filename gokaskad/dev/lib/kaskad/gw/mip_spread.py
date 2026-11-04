@@ -235,6 +235,11 @@ def spread_exits(runner, dry=False, yes=False, want_ver=None):
         warns.append(tr("gw_mip.warn.src_gw_off"))
     if any(m["kind"] == "xray" for m in p["moves"]):
         warns.append(tr("gw_mip.src.tg"))               # REV-mip-s34 З-4: the bot's proxy is not the gateway's xray
+    by = dict((e["id"], e) for e in pool)
+    for m in p["moves"]:                                # REV-3317-TT-join З-3, as ``mip.set_src``: TrustTunnel with IPv6
+        six = mip.tt_v6(by.get(m["id"]) or {})
+        if six:
+            warns.append(tr("gw_mip.warn.src_tt_v6", name=names.get(m["id"], m["id"]), host=six[0], ip=m["src"]))
     return {"ok": True, "dry": bool(dry),
             "moves": [{"id": m["id"], "src": m["src"], "kind": m["kind"]} for m in p["moves"]],
             "skipped": [dict(s) for s in p["skipped"]],

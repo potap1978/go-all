@@ -176,6 +176,8 @@
  "panel.scheme.disruptVless": "VLESS will reconnect for everyone for a couple of seconds: the gateway’s xray restarts so the device is cut off right away (SOCKS5 and VLESS exits reconnect too)",
  "panel.scheme.disruptXray": "The gateway’s xray will restart (a SOCKS5 account added, removed or set to “block”): all connections through SOCKS5, the VLESS protocol and VLESS exits will reconnect",
  "panel.scheme.disruptXrayN": "The gateway’s xray will restart (a SOCKS5 account added, removed or set to “block”): all connections through SOCKS5, the VLESS protocol and VLESS exits will reconnect — devices online this way now: {n}",
+ "panel.scheme.disruptXrayTt": "TrustTunnel and the gateway’s xray will restart (a TrustTunnel account added, removed or set to “block”): the connections through TrustTunnel, SOCKS5, VLESS, Hysteria2 and the VLESS exits will drop for a few seconds",
+ "panel.scheme.disruptXrayTtN": "TrustTunnel and the gateway’s xray will restart (a TrustTunnel account added, removed or set to “block”): the connections through TrustTunnel, SOCKS5, VLESS, Hysteria2 and the VLESS exits will drop for a few seconds — devices connected this way now: {n}",
  "panel.scheme.effText": "{src}: {route}",
  "panel.scheme.exitGone": "this exit is no longer in the pool — traffic follows the failure policy",
  "panel.scheme.exitNamed": "exit “{name}”",
@@ -188,6 +190,7 @@
  "panel.scheme.groupNamed": "group “{name}”",
  "panel.scheme.inboundNotInstalled": "Protocol {title} isn’t installed on the server — install it in “Protocols” first.",
  "panel.scheme.inheritDefault": "server default: “{title}”",
+ "panel.scheme.inheritSrc": "{src}: “{title}”",
  "panel.scheme.inheritUser": "same as user: “{title}”",
  "panel.scheme.intentNotObject": "Each change must be a JSON object.",
  "panel.scheme.intentWord": "change",
@@ -226,6 +229,8 @@
  "panel.scheme.rulesText": "{label}: routing rules → {what}",
  "panel.scheme.srcDefault": "server default",
  "panel.scheme.srcOwn": "own",
+ "panel.scheme.srcTpl": "from template “{name}”",
+ "panel.scheme.srcUgroup": "same as group “{name}”",
  "panel.scheme.srcUser": "same as user",
  "panel.scheme.srcUserNamed": "same as user “{name}”",
  "panel.scheme.stale": "Settings changed while you were editing the diagram (another tab, the bot or the menu) — review your changes again.",
@@ -368,5 +373,6 @@
  "panel.scheme.ruNotActing": "{label}: the choice is kept, but a domestic group works only with the “Russian sites direct” profile",
  "panel.scheme.ruPath": "Russian sites — {what}",
  "panel.scheme.ruText": "{label}: Russian sites → {what}",
- "panel.api.badIps": "«ips» — a list of addresses of the server (64 at most)."
+ "panel.api.badIps": "«ips» — a list of addresses of the server (64 at most).",
+ "panel.scheme.directOkBool": "direct_ok must be true or false (the consent «past the exits»)"
 }

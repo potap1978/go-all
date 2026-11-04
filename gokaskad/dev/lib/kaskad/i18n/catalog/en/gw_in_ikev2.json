@@ -1,5 +1,6 @@
 {
  "gw_in_ikev2.legacy_note": "The Kaskad CA certificate is of the old kind: a device that trusts it accepts its signature for any site. Replace it (kaskadctl gw pki rotate ikev2 or “Gateway → Protocols → IKEv2”) and reissue the IKEv2 settings.",
+ "gw_in_ikev2.legacy_note_page": "The server certificate is outdated: ask whoever sent you the link to renew it, then take the IKEv2 settings on this page again.",
  "gw_in_ikev2.ca_where.windows": "the Kaskad CA certificate is inside the kaskad-ikev2.ps1 script, no separate file needed",
  "gw_in_ikev2.ca_where.apple": "the Kaskad CA certificate is inside the kaskad-ikev2.mobileconfig profile",
  "gw_in_ikev2.ca_where.file": "the Kaskad CA certificate, file kaskad-ikev2-ca.crt",

@@ -25,7 +25,8 @@ from ..i18n import tr
 from . import model, registry
 
 CLOSED_AFTER = 600           # s after an issue without a session -> «closed»
-NO_SESSIONS = ("socks5",)    # the adapter never reports sessions (xray SOCKS5): «nobody connected» would always be true
+NO_SESSIONS = ("socks5", "tt")   # the adapter never reports sessions (xray SOCKS5; TrustTunnel — its bridge gw-tt of xray,
+#                                 SPEC-TT §6.1): «nobody connected» would always be true
 CERT_KINDS = ("hy2",)        # xray runs with a bad pair of these and only warns: the card looks at the files itself
 LINES = 30
 LINE_MAX = 400

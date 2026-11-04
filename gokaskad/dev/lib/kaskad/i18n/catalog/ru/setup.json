@@ -355,5 +355,6 @@
  "setup.web.stubTitle": "Быстрая настройка Kaskad",
  "setup.web.tooManyTabs": "Мастер открыт в слишком многих вкладках — эта обновляется опросом.",
  "setup.web.wrongPassword": "Неверный пароль.",
- "setup.product.whyHy2": "Телефоны и компьютеры по UDP (v2RayTun, Hiddify, Karing); блокировки UDP в мобильных сетях РФ не проверены"
+ "setup.product.whyHy2": "Телефоны и компьютеры по UDP (v2RayTun, Hiddify, Karing); блокировки UDP в мобильных сетях РФ не проверены",
+ "setup.product.whyTt": "Телефоны и компьютеры: приложение TrustTunnel, консольная программа AdGuard или FreeTunnel; в российском App Store приложения нет"
 }

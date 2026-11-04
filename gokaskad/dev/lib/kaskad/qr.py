@@ -50,7 +50,7 @@ def qr_part(text):
 
 
 def qr_for(text):
-    """"vpnpart" | "vpn" | "vless" | "hy2" | "awgconf" | "wgconf" | "url" | "text"."""
+    """"vpnpart" | "vpn" | "vless" | "hy2" | "tt" | "awgconf" | "wgconf" | "url" | "text"."""
     s = str(text or "").strip()
     low = s.lower()
     if low.startswith("vpn://"):
@@ -59,6 +59,8 @@ def qr_for(text):
         return "vless"
     if low.startswith("hysteria2://") or low.startswith("hy2://"):
         return "hy2"
+    if low.startswith("tt://"):                         # TrustTunnel (SPEC-TT §4.7): the app TrustTunnel or FreeTunnel
+        return "tt"
     if re.search(r"^\[Interface\]", s, re.M):
         return "awgconf" if _AWG_FIELD.search(s) else "wgconf"
     if low.startswith("http://") or low.startswith("https://"):

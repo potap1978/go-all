@@ -48,6 +48,8 @@ from ..rules import rfgate
 from ..rules import store as rules_store
 from ..rules import timer as rules_timer
 from . import addr, awgengine, collect, dns, exits, exitsubs, gate, hooks, live, model, net, policy, registry, rev, xray
+from . import cfg, ugroups
+from . import templates as tpls
 from ..vendor import awgkeys
 from . import mtu as gwmtu
 from . import sys as gsys
@@ -207,7 +209,7 @@ def _apply(st, sec, runner, probe=True, pre=None):
         pool_exits, pool_error = [], str(e)
         _warn(res, tr("gw_ops.warn.pool_unread", err=e))
     if probe and pool_error is None:
-        legs = exits.ensure_legs(runner, pool_exits, force=True)     # nothing runs if every leg is whole
+        legs = exits.ensure_legs(runner, pool_exits, force=True, st=st)     # nothing runs if every leg is whole
         if legs["healed"] and not legs["ok"]:
             # человеку: какие выходы и что делать (внутренние «ноги kawgN» — в журнал, не на экран; стенд T-G2, B2.3)
             util.log_tr("gw_ops.log.legs_broken", legs=", ".join(legs["missing"] + legs["broken"]))
@@ -220,7 +222,14 @@ def _apply(st, sec, runner, probe=True, pre=None):
         # observatory): here it would be UNKNOWN every time and two applies >= UNKNOWN_MAX apart would call it «упал».
         # Left out of the answer — merge keeps its record as the collector last wrote it.
         mine = [e["id"] for e in pool_exits if not (exits.is_xray(e) and collect.own_check(e))]
-        new, _, dirty = exits.merge(snap, exits.probe(runner, pool_exits, only=mine), ids, ru=ru)
+        # 3.3.7.16: the probe of the observatory the collector saw already says nothing new — left out too: the silence
+        # of xray is judged by the collector alone, after the own probe of the exit (collect._rechecks); here a frozen
+        # probe would take every VLESS exit down at a «gw apply» while their probe-<id> answer
+        probed = exits.probe(runner, pool_exits, only=mine)
+        probed = dict((k, v) for k, v in probed.items() if not exits.repeated(snap, k, v))
+        obs_s = policy.observatory_s(collect._policy(st, pool_exits), pool_exits) \
+            if any(exits.is_xray(e) for e in pool_exits) else None
+        new, _, dirty = exits.merge(snap, probed, ids, ru=ru, obs_s=obs_s)
         exits.save_snapshot(new, state=dirty)
     hold = exits.ru_hold() if pool_error is None else None
     if hold:                                                            # REV-s1-q4-2 С-1: the lines whose legs wait —
@@ -278,7 +287,7 @@ def _apply(st, sec, runner, probe=True, pre=None):
                 and exits.ru_hold_release(pool_exits, "gw apply"):
             res["ru_released"] = hold["legs"]
             if probe:
-                exits.ensure_legs(runner, pool_exits, force=True)
+                exits.ensure_legs(runner, pool_exits, force=True, st=st)
         try:
             res["dns"] = dns.apply(st, runner, via_pool=xray.dns_via_pool(st, pool_exits),
                                    direct=exits.direct_needed(st, (dec or {}).get("policy")))
@@ -305,20 +314,43 @@ def _apply(st, sec, runner, probe=True, pre=None):
     return res
 
 
-def _change(runner, mutate, rf=None):
-    """Load -> mutate(copy, sec) -> the check ⚠РФ -> apply the copy if the gateway is on -> save state, then the
-    secrets (with deletions). Returns (mutate result, apply result or None).
+def _model_steps(new, notes, pool=None):
+    """What every write does to the model after its mutation, before the checks (SPEC-R2-3316 Ф2 «ops._change»): a
+    user in at most one group (``ugroups.normalize``; 3.3.7.16 Ф1), then the levels of the path compiled into the old
+    fields (``cfg.compile``, Ф2) — the checks (⚠РФ, «мимо выходов») see the path as it will be saved. ``notes`` — the
+    journal lines (catalog key, kw), said after the save; ``pool`` — the roles of the exits or None (read once, only
+    when a source needs them)."""
+    ugroups.normalize(new, notes)
+    cfg.compile(new, notes, pool)
+
+
+def _say(notes):
+    for key, kw in notes:
+        util.log_tr(key, **kw)
+
+
+def _change(runner, mutate, rf=None, check=None):
+    """Load -> mutate(copy, sec) -> the model steps -> ``check`` -> the check ⚠РФ -> apply the copy if the gateway is
+    on -> save state, then the secrets (with deletions). Returns (mutate result, apply result or None).
 
     ``rules.rfgate.check`` (SPEC-stage1-rf-mark-builtin §3.5) runs right after ``mutate``, before anything is applied
     or saved, whatever the state of the gateway: a new «Россия напрямую» without the consent is refused here with the
     model, the daemons and secrets.json untouched; ``rf`` — the tick of the caller ({"confirm", "via", "who", "lang",
-    "orgs"}), written into the same copy, so the rules applied below already have it."""
+    "orgs"}), written into the same copy, so the rules applied below already have it.
+
+    3.3.7.16: ``_model_steps`` (one group per user; the compile of the levels of the path) run on the copy after
+    ``mutate`` and before every check, so the checks see the state as it will be saved; ``check(st, new)`` — the caller's check of it
+    (``cfg.need_direct_ok`` «мимо выходов»): it raises to refuse, nothing written."""
     with state.locked(), gsys.hold():                   # F2: SIGHUP/SIGINT/SIGTERM do not cut the change
         st = state.load()
         new = copy.deepcopy(st)
         sec = secrets.load()
         with addr.using(new):
             out = mutate(new, sec)
+        notes = []
+        _model_steps(new, notes)
+        if check is not None:
+            check(st, new)
         model.pin_default(new)                          # SEC-s1-r2 П3: a new node keeps «всё через выход» in the file
         said = []
         rfgate.check(st, new, rf, log=said)
@@ -330,8 +362,21 @@ def _change(runner, mutate, rf=None):
             sec.save(keep_deleted=True)
         state.save(new)
         rfgate.said(said)                               # ⚠РФ lines only of a write that is made
+        _say(notes)
         sec.save()
     return out, res
+
+
+def _dry_change(mutate):
+    """A dry run of a write of ``_change`` (``?dry=1``, ``--dry``): under the lock, on a copy — ``mutate(copy, None)``
+    and the same model steps; nothing written, nothing applied. -> (mutate's result, the state now, the copy)."""
+    with state.locked():
+        st = state.load()
+        new = copy.deepcopy(st)
+        with addr.using(new):
+            out = mutate(new, None)
+        _model_steps(new, [])
+    return out, st, new
 
 
 AFTER_LOCK_S = 30.0         # s the restart after the answer of the panel waits for the state lock (AmneziaWG ≈ 25 s)
@@ -710,6 +755,8 @@ def port_conflicts(st, runner, kind, proto, port):
     fn = getattr(ad, "port_shared", None)
     if callable(fn):
         found = [c for c in found if not fn(st, proto, port, c)]
+    from . import sni443                                # the joint С-4 (SPEC-TT §5.3): 443 shared only while it is on
+    found = [c for c in found if not sni443.shares(st, kind, proto, port, c)]
     return found
 
 
@@ -727,7 +774,7 @@ def _port_conflicts(st, runner, kind, proto, port):
             # a protocol switched off keeps its port: switched on again, it takes it back (круг 1 №14)
             key = "gw_ops.port.by_inbound" if other in on else "gw_ops.port.by_inbound_off"
             out.append({"kind": "gateway", "detail": tr(key, title=ad.title or other)})
-    svc = _service_word(kind, port)
+    svc = _service_word(kind, port) or _tt_word(st, kind, port)
     if svc:
         out.append({"kind": "service", "detail": tr("gw_ops.port.by_service", what=svc)})
     # a Kaskad service holding the port shows in ``ss`` too (the panel, python3): said once, by its name
@@ -756,6 +803,22 @@ def _service_word(kind, port, panel=None):
         return tr("gw_ops.port.svc.exits")
     if kind != "panel" and port in (_panel_ports() if panel is None else panel):
         return tr("gw_ops.port.svc.panel")
+    return ""
+
+
+def _tt_word(st, kind, port, reserve=False):
+    """REV-3317-TT-V2 З-1 (the joint С-4): the ports of TrustTunnel on 127.0.0.1 an inbound on every address cannot
+    bind — the SOCKS bridge of xray (13090, while the inbound of TrustTunnel is installed) and the SOCKS listeners of
+    the sidecars of the exits (13100+N, of the keys of the pool that have one). ``reserve`` — a suggestion of a port
+    leaves the whole range alone (a later TT may need it); a port chosen or kept is refused only for what TT uses now,
+    so a working node without TrustTunnel answers as before. "" — none of them. TrustTunnel itself never takes its
+    bridge (REV-3317-TT-join З-5: the bridge is the socket of xray, installed with it — not a listener of TrustTunnel)."""
+    from . import exit_tt
+    if port == exit_tt.BRIDGE_PORT and (kind == "tt" or reserve or "tt" in model.installed_kinds(st)):
+        return tr("gw_ops.port.svc.tt_bridge")
+    top = exit_tt.port_of(exits.RU_INDEX_BASE + exits.RU_MAX)
+    if (reserve and exit_tt.port_of(1) <= port <= top) or (exit_tt.port_of(1) <= port <= top and port in exit_tt.ports()):
+        return tr("gw_ops.port.svc.tt_exits")
     return ""
 
 
@@ -946,7 +1009,7 @@ def _busy_many(st, runner, kind, protos, ports):
             ours.update(_ports_of(ad, st))
     ours.update((f.get("proto"), f.get("port")) for f in st.get("forwards") or [])
     panel = _panel_ports()
-    busy = set(p for p in ports if _service_word(kind, p, panel))
+    busy = set(p for p in ports if _service_word(kind, p, panel) or _tt_word(st, kind, p, reserve=True))
     for pr in protos:
         busy.update(p for p in ports if (pr, p) in ours)
         busy.update(p for p, found in conflicts.check_many(pr, ports, runner, st=st).items()
@@ -1117,7 +1180,8 @@ def inbound_list(runner, st=None, with_status=True):
         kept = model.kept_inbound(st, kind) if rec is None and ad is not None else None
         row = {"kind": kind, "title": ad.title if ad else kind, "engine": ad.engine if ad else "",
                "available": ad is not None, "installed": rec is not None,
-               "enabled": bool(rec and rec.get("enabled", True)), "ports": [], "running": False, "sessions": 0,
+               "enabled": bool(rec and rec.get("enabled", True)), "ports": [], "running": False, "idle": False,
+               "sessions": 0,
                "devices": len(model.devices_for(st, kind)), "warnings": [],
                "kept": None if kept is None else {"ports": _kept_ports(ad, kept)}}
         from . import rename                                        # T13: the label — only shown, never issued
@@ -1131,6 +1195,7 @@ def inbound_list(runner, st=None, with_status=True):
                 except KaskadError:
                     s = {}
                 row["running"] = bool(s.get("running"))
+                row["idle"] = not row["running"] and bool(s.get("idle"))     # waits as designed (TrustTunnel: no account)
                 row["sessions"] = len(s.get("sessions") or [])
                 row["warnings"] = [util.redact(w) for w in s.get("warnings") or [] if isinstance(w, str)]
                 if s.get("core") in ("kernel", "userspace"):         # AmneziaWG: module of the kernel or amneziawg-go
@@ -1150,8 +1215,9 @@ def inbound_list(runner, st=None, with_status=True):
 
 
 def _needs_xray(st, runner, pool_exits=None):
-    """An installed inbound runs inside the gateway xray (SOCKS5, VLESS) or the pool has VLESS exits."""
-    if any(k in model.XRAY_KINDS for k in model.installed_kinds(st)):
+    """An installed inbound runs inside the gateway xray (SOCKS5, VLESS, Hysteria2; TrustTunnel — its bridge gw-tt) or
+    the pool has VLESS exits."""
+    if any(k in model.XRAY_KINDS + model.XRAY_BRIDGED for k in model.installed_kinds(st)):
         return True
     try:
         pool_exits = exits.pool(runner, roles=exits.ROLES) if pool_exits is None else pool_exits
@@ -1221,7 +1287,7 @@ def inbound_install(runner, kind, port=None, force=False, awg_engine=None, progr
         return rec
 
     rec, res = _change(runner, mutate)
-    if kind in model.XRAY_KINDS and (res or {}).get("xray_error"):
+    if kind in model.XRAY_KINDS + model.XRAY_BRIDGED and (res or {}).get("xray_error"):   # TT: xray without its bridge
         _xray_install_failed(runner, ad, kind, st0, kept, res["xray_error"])
     if kind == VLESS:                                   # the mode by the site of this node (a copy from another one)
         notes = list(notes) + _vless_follow(runner, new=model.inbound(st0, kind) is None and not kept)
@@ -1374,6 +1440,7 @@ SETTINGS_RESTART = {
     "openvpn": {"port": "ovpn"}, "ocserv": {"port": "ocserv", "tls": "ocserv"}, "sstp": {"port": "sstp", "tls": "sstp"},
     "l2tp": {}, "pptp": {}, "ikev2": {},
     "vless": {"port": "xray", "tls": "xray"}, "socks5": {"port": "xray"}, "hy2": {"port": "xray"},
+    "tt": {"port": "tt", "h3": "tt", "tls": "tt", "on443": "tt"},     # SPEC-TT §6.2 (the joint С-4): its own server
 }
 OVPN_INST = {"udp_port": "udp", "tcp_port": "tcp"}
 ACCEL_RESTART = ("sstp",)   # the words of SETTINGS_RESTART that restart accel-ppp (it carries L2TP and PPTP as well)
@@ -1509,13 +1576,14 @@ def _tls_warnings(st, kind, v):
     return []
 
 
-def _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls=None):
+def _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls=None, flags=None):
     """The checks of the fields before any lock (§3 «Общее»): the port as ``inbound_port`` checked it (VLESS TLS — 443
     only, 443 next to the site — ``site.front``, the hops of Hysteria2, ``port_conflicts`` unless ``force``), the MTU —
     ``gwmtu.manual_check`` (F2), the TLS versions — ``_tls_check`` (F4). A field equal to the current value is no
     change. -> {"field", "protos", "port", "mtu", "tls", "front"} (None — not changed)."""
     rec = model.inbound(st0, kind) or {}
     out = {"field": None, "protos": [], "port": None, "mtu": None, "tls": None, "front": False}
+    out.update(_flag_request(st0, kind, ad, flags or {}))
     if tls is not None and _tls_check(st0, kind, tls) != _tls_of(st0, kind):
         out["tls"] = tls
     if port is None and proto is not None:
@@ -1535,6 +1603,33 @@ def _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls=None):
         if isinstance(mtu, bool) or mtu != gwmtu.client_mtu(st0, kind):
             gwmtu.manual_check(st0, kind, mtu)
             out["mtu"] = int(mtu)
+    return out
+
+
+# the switches of «Настройки протокола» beyond the port, MTU and TLS (SPEC-TT §6.2, the joint С-4): TrustTunnel —
+# HTTP/3 (the second link, UDP of the same port) and «на 443» (the shared 443 of gw/sni443.py)
+SETTINGS_FLAGS = {"tt": ("h3", "on443")}
+
+
+def _flag_request(st0, kind, ad, flags):
+    """{"h3"?, "on443"?} that change (None — not asked, or equal to now). A switch of another protocol — USAGE; «на
+    443» on only while the shared 443 is on (R-3317-TT-C3 §4 п. 2: 409 with the way there)."""
+    out = {}
+    for f, v in sorted(flags.items()):
+        if v is None:
+            continue
+        if f not in SETTINGS_FLAGS.get(kind, ()):
+            raise KaskadError(tr("gw_ops.settings.flag_kind", field=f, title=registry.title(kind)), code=USAGE)
+        if not isinstance(v, bool):
+            raise KaskadError(tr("gw_ops.settings.flag_bool", field=f), code=USAGE)
+        now = ad.h3(st0) if f == "h3" else ad.on443_wanted(st0)
+        if v == now:
+            continue
+        if f == "on443" and v:
+            from . import sni443
+            if not sni443.enabled():
+                raise ConflictError(tr("gw_in_tt.err.on443_needs_shared"), data={"need": "shared443"})
+        out[f] = v
     return out
 
 
@@ -1581,7 +1676,16 @@ def _settings_mutate(new, kind, req):
     if req.get("tls") is not None and _tls_of(new, kind) != req["tls"]:
         old["tls"] = _tls_of(new, kind)
         _set_tls(new, kind, req["tls"])
+    for f in SETTINGS_FLAGS.get(kind, ()):
+        if req.get(f) is not None and _flag_now(rec, f) != req[f]:
+            old[f] = _flag_now(rec, f)
+            rec[f] = req[f]
     return old
+
+
+def _flag_now(rec, f):
+    """A switch of SETTINGS_FLAGS in the record as its adapter reads it: HTTP/3 on unless False, «на 443» only True."""
+    return rec.get(f) is not False if f == "h3" else rec.get(f) is True
 
 
 def settings_mutate(st, kind, changes):
@@ -1618,6 +1722,11 @@ def _settings_marks(st, kind, req):
                 hard = False                            # the other remote of the file still connects
     if req.get("mtu") is not None:
         what.append("mtu")
+    if req.get("on443") is not None or req.get("h3") is False:
+        what.append("link")                             # SPEC-TT §4.8: another host and port, or the HTTP/3 link gone
+        hard = True
+    elif req.get("h3") is True:
+        what.append("link")                             # a second link comes: the first one keeps working
     devs = _reissue_devices(st, kind) if what else []
     return {"ids": [d["id"] for d in devs], "rows": devs, "what": what, "hard": hard, "inst": inst}
 
@@ -1671,6 +1780,9 @@ def _settings_plan(st0, kind, req, who=None, keep=None, safe=False):
     if req.get("tls") is not None:
         changed["tls"] = {"old": _tls_of(st0, kind), "new": req["tls"]}
         tls_warn = _tls_warnings(st0, kind, req["tls"])
+    for f in SETTINGS_FLAGS.get(kind, ()):
+        if req.get(f) is not None:
+            changed[f] = {"old": not req[f], "new": req[f]}
     marks = _settings_marks(st0, kind, req)
     hard = marks["rows"] if marks["hard"] else []
     soft = [] if marks["hard"] else marks["rows"]
@@ -1721,9 +1833,11 @@ def _accel_cut(runner, plan):
 
 def settings_changed_text(changed):
     parts = []
-    for f in ("port", "mtu", "tls"):
+    for f in ("port", "mtu", "tls", "h3", "on443"):
         c = changed.get(f)
-        if c:
+        if c and f in ("h3", "on443"):
+            parts.append(tr("gw_ops.settings.change.%s_%s" % (f, "on" if c.get("new") else "off")))
+        elif c:
             old, new = (tls_text(c.get("old")), tls_text(c.get("new"))) if f == "tls" else (c.get("old"), c.get("new"))
             parts.append(tr("gw_ops.settings.change." + f, old=old, new=new))
     return ", ".join(parts)
@@ -1743,7 +1857,7 @@ def plan_lines(plan):
 
 
 def inbound_settings(runner, kind, port=None, proto=None, mtu=None, tls=None, net=None, dry=False, yes=False,
-                     force=False, safe=False, who=None, ver=None):
+                     force=False, safe=False, who=None, ver=None, h3=None, on443=None):
     """«Настройки протокола» одним действием (3.3.7.15 F3): порт, MTU (F2, WireGuard/AmneziaWG), TLS (F4) — проверки
     до блокировки, план «Что изменится» (``dry`` — только он, ничего не пишется), подтверждение (``need_yes`` без
     ``yes`` — ConflictError с планом), одна запись ``_change`` (один ``_apply``, не больше одного перезапуска службы),
@@ -1754,10 +1868,11 @@ def inbound_settings(runner, kind, port=None, proto=None, mtu=None, tls=None, ne
         from ..site import front
         with front.vless_guard(runner):
             return _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver)
-    return _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver)
+    return _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver,
+                             {"h3": h3, "on443": on443})
 
 
-def _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver):
+def _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver, flags=None):
     from . import pending
     ad = adapter(kind)
     st0 = state.load()
@@ -1765,7 +1880,7 @@ def _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force,
         raise KaskadError(tr("gw_ops.err.not_installed", kind=registry.title(kind)))
     if net is not None:
         raise KaskadError(tr("gw_ops.settings.no_net"), code=USAGE)          # F5 — not in 3.3.7.15 (§0а)
-    req = _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls)
+    req = _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls, flags)
     keep = {}
     plan = _settings_plan(st0, kind, req, who, keep, safe)
     _accel_cut(runner, plan)
@@ -1792,6 +1907,8 @@ def _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force,
     if req["front"]:
         if safe:
             raise ConflictError(tr("gw_ops.settings.front_no_safe", title=plan["title"]), data={"why": "front"})
+    elif not any(req.get(f) is not None for f in ("port", "mtu", "tls")):
+        pass                                            # the switches of SETTINGS_FLAGS alone: no «Вернуть прежние»
     elif _last_can_write():
         pid, last = aid, _last_rec(aid, st0, kind, req, field)
     else:
@@ -1821,6 +1938,14 @@ def _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force,
         out["note"] = tr("gw_ops.settings.pending_note")
         out["text"] = " ".join(t for t in (out.get("text"), out["note"]) if t)
     return out
+
+
+def _sni443_refresh(runner):
+    from . import sni443
+    try:
+        sni443.refresh(runner)
+    except (KaskadError, OSError) as e:                 # the settings are applied: the map waits for its watchdog
+        util.log_tr("gw_ops.log.sni443_refresh", err=util.redact(str(e))[:300])
 
 
 def _last_rec(aid, st0, kind, req, field):
@@ -1887,7 +2012,9 @@ def _settings_apply(runner, kind, req, plan, rec0, ver, base, aid, lastw=(None, 
 
     with gsys.hold():                   # REV-3315-g3 Г3-2: Ctrl+C after the write never cuts the steps after it
         old, res = _change(runner, mutate)
-        new_vals = dict((f, req[f]) for f in ("port", "mtu", "tls") if f in old)
+        new_vals = dict((f, req[f]) for f in ("port", "mtu", "tls") + SETTINGS_FLAGS.get(kind, ()) if f in old)
+        if "on443" in old:                              # R-3317-TT-C3 §4 п. 3: the map of the shared 443 follows
+            _sni443_refresh(runner)
         changed = dict((f, {"old": old[f], "new": new_vals[f]}) for f in old)
         util.log_action("GW inbound settings: %s %s (%s)" % (kind, ", ".join("%s %s -> %s" % (f, old[f], new_vals[f])
                                                                               for f in sorted(old)), aid))
@@ -2163,12 +2290,35 @@ def inbound_settings_view(runner, kind):
 
 # ── users and devices ──────────────────────────────────────────────────────
 
-def user_add(runner, name, via=None, fail=None):
+def user_add(runner, name, via=None, fail=None, direct_ok=False):
+    """``via``/``fail`` — his own route at once; past the exits only with ``direct_ok`` (``cfg.created_direct``,
+    REV-3316-final З2: «напрямую» of ``gw user add --route direct`` passed, and every device added to him took it)."""
+    box = {}
+
     def mutate(new, sec):
-        return model.add_user(new, name, model.parse_route(via, fail or model.kept_fail(new, "default")) if via else None)
-    u, _ = _change(runner, mutate)
+        u = model.add_user(new, name, model.parse_route(via, fail or model.kept_fail(new, "default")) if via else None)
+        box["id"] = u["id"]
+        return u
+    u, _ = _change(runner, mutate, check=_created_check("user", box, direct_ok) if via else None)
+    _created_said(box, via, u)
     util.log_action("GW user add: %s (%s)" % (u["name"], u["id"]))
     return u
+
+
+def _created_check(what, box, direct_ok):
+    """``check`` of ``_change`` for a user or a device created with its own route (``cfg.created_direct``)."""
+    find = model.find_user if what == "user" else model.find_device
+
+    def check(old, new):
+        box["direct"] = cfg.created_direct(old, new, what, find(new, box["id"]) if box.get("id") else None, direct_ok)
+    return check
+
+
+def _created_said(box, via, obj):
+    """The journal of the consent «мимо выходов» of a creation (as ``_route_write``)."""
+    if box.get("direct") is not None:
+        util.log_tr(cfg.direct_ok_log_key(via), n=len(box["direct"]), name=str(obj.get("name") or ""),
+                    id=str(obj.get("id") or ""))
 
 
 class _Gone(Exception):
@@ -2215,12 +2365,40 @@ def user_del(runner, ref, force=False, missing_ok=False):
     return {"ok": True, "user": u, "devices": [d["id"] for d in devs], "apply": res}
 
 
-def user_route(runner, ref, via, fail=None):
+def _route_write(runner, what, ref, via, fail, direct_ok):
+    """The own route of a user or a device (CLI ``gw user|device route``, MCP ``user_route``/``device_route``, the
+    bot). «inherit» of a member of a group of users (or of a level linked with a template) is «как выше» — the compile
+    gives him the path of the source. A write that sends devices past the exits more than before — «как выше» or an
+    explicit «напрямую» / «при отказе — напрямую» over a path through the exits or a block (стенд T-3316) — needs
+    ``direct_ok``: 409 ``direct_ok`` with the list, nothing written (``cfg.route_direct``: the rule of the window of
+    the panel, ``policy_ops.set_route``; REV-3316-a2 С-1, А4); with it — a line in the journal. A user with no device
+    to list (none, or each on its own route) whose next device would go so — the same 409 with ``data.direct`` = []
+    (``cfg.users_direct``). -> (obj, apply, the devices past the exits confirmed)."""
+    box = {}
+    get, find = (model.get_user, model.find_user) if what == "user" else (model.get_device, model.find_device)
+
     def mutate(new, sec):
-        u = model.get_user(new, ref)
-        model.set_route(u, via, fail or model.kept_fail(new, "user", u), st=new)
-        return u
-    u, res = _change(runner, mutate)
+        obj = get(new, ref)
+        model.set_route(obj, via, fail or model.kept_fail(new, what, obj), st=new)
+        box["id"] = obj.get("id")
+        return obj
+
+    def check(old, new):
+        obj = find(new, box["id"]) if box.get("id") else None
+        box["direct"] = cfg.route_direct(old, new, obj)
+        cfg.need_direct_ok({"direct": box["direct"]}, direct_ok)
+        box["users"] = cfg.users_direct(old, new, obj) if what == "user" and obj is not None else []
+        cfg.need_direct_ok_users(box["direct"], box["users"], direct_ok)    # his next devices too (п. 2, 03.11)
+    obj, res = _change(runner, mutate, check=check)
+    if box.get("direct") or box.get("users"):
+        util.log_tr(cfg.direct_ok_log_key(via), n=len(box["direct"]), name=str(obj.get("name") or ""),
+                    id=str(obj.get("id") or ""))
+    return obj, res, box.get("direct") or []
+
+
+def user_route(runner, ref, via, fail=None, direct_ok=False):
+    """``direct_ok`` — «мимо выходов» confirmed (CLI ``--direct-ok``, MCP ``direct_ok``; ``_route_write``)."""
+    u, res, _direct = _route_write(runner, "user", ref, via, fail, direct_ok)
     util.log_action("GW user route: %s -> %s" % (u["name"], (u.get("route") or {}).get("via", "inherit")))
     return {"ok": True, "user": u, "apply": res}
 
@@ -2247,22 +2425,410 @@ def user_enable(runner, ref, on=True):
     return {"ok": True, "user": u, "apply": res}
 
 
-def default_route(runner, via, fail=None):
+def default_route(runner, via, fail=None, direct_ok=False):
+    """The node's default route (CLI ``gw route``, MCP ``default_route_set``, the wizard). Past the exits more than
+    before (``direct``, ``--fail direct`` over the exits or a block) — only with ``direct_ok``: 409 ``direct_ok`` with
+    the devices that take it (``cfg.default_direct``; none — ``data.direct`` = [], ``data.default``), nothing written;
+    with it — a line in the journal (решение координатора 03.11: until then only the scheme warned, nothing asked)."""
+    box = {}
+
     def mutate(new, sec):
         return model.set_default_route(new, via, fail or model.kept_fail(new, "default"))
-    r, res = _change(runner, mutate)
+
+    def check(old, new):
+        box["direct"] = cfg.default_direct(old, new)
+        cfg.need_direct_ok_default(box["direct"], direct_ok)
+    r, res = _change(runner, mutate, check=check)
+    if box.get("direct") is not None:
+        util.log_tr("gw_cfg.log.direct_ok_default", n=len(box["direct"]))
     util.log_action("GW route default -> %s%s" % (r["via"], (" (%s)" % r["fail"]) if r["via"] not in ("block", "direct") else ""))
     return {"ok": True, "route": r, "apply": res}
 
 
-def device_add(runner, user_ref, name, kind="other", platform="other", access=(), via=None, fail=None):
+# ── groups of users (3.3.7.16 Ф1; handoff/briefs/CONTRACT-3316-cfg.md) ─────
+
+def _path_write(runner, mutate, dry, rf, direct_ok):
+    """A write that may change the path of somebody (a group of users, ``PUT cfg``) through ``_change`` (one lock; the
+    model steps with the compile; «мимо выходов»; ⚠РФ; the apply) or its dry run. ``mutate(new, dry)`` -> dict of the
+    answer. -> (the answer with ``changes``, the state after, apply).
+
+    The writers see one group per user (REV-3316-a1 П-1): ``ugroups.normalize`` runs BEFORE ``mutate`` too — a state
+    of a ``.kbk`` or of a hand edit with a user in two groups would else let «убрать из группы A» leave him in B (his
+    path then — of B). Its journal lines — after the save, as those of the model steps.
+
+    «Мимо выходов» (CONTRACT §3 п. 2): the devices of ``cfg.diff`` ``direct`` and the members whose next device would
+    go so with none of theirs listed (``cfg.users_direct``: a member with no device, or with each on its own route;
+    ``cfg.unlisted``) — ``changes.direct_users`` (only when there are such; §4); either without ``direct_ok`` — 409
+    ``direct_ok`` (no device listed — ``data.direct`` = []). The dry run says both (REV-merge-16-into-17 З2: it said
+    «ничего не изменится», and the write asked)."""
+    box = {}
+    pre = []
+
+    def direct_users(old, new, changes):
+        users = cfg.unlisted(changes["direct"], cfg.users_direct(old, new))     # the members with no device listed
+        if users:
+            changes["direct_users"] = users
+        return changes
+
+    def check(old, new):
+        box["changes"] = direct_users(old, new, cfg.diff(old, new))
+        box["after"] = new
+        cfg.need_direct_ok(box["changes"], direct_ok)
+        box["changes"]["sub"] = cfg.sub_diff(old, new)        # А4: «у M изменится подписка»
+
+    def first(new, is_dry):
+        ugroups.normalize(new, pre)
+        return mutate(new, is_dry)
+    if dry:
+        out, st, new = _dry_change(lambda new, sec: first(new, True))
+        out["changes"] = direct_users(st, new, cfg.diff(st, new))
+        out["changes"]["sub"] = cfg.sub_diff(st, new)
+        return out, new, None
+    out, res = _change(runner, lambda new, sec: first(new, False), rf=rf, check=check)
+    _say(pre)
+    out["changes"] = box["changes"]
+    return out, box["after"], res
+
+
+_ugroup_write = _path_write
+
+
+def ugroup_add(runner, name, users=(), dry=False, rf=None, direct_ok=False):
+    """«+ Группа» (Ф1): a group ``name`` with the members ``users`` (a user of another group moves). -> {ok, ugroup,
+    moved, changes, apply}; ``dry`` — {ok, dry, moved, changes}, nothing written."""
+    def mutate(new, is_dry):
+        item, moved = ugroups.add(new, name, users)
+        return {"id": item["id"], "moved": moved}
+    out, after, res = _ugroup_write(runner, mutate, dry, rf, direct_ok)
+    if dry:
+        return {"ok": True, "dry": True, "moved": out["moved"], "changes": out["changes"]}
+    g = ugroups.find(after, out["id"])
+    util.log_tr("gw_cfg.log.ugroup_add", name=g["name"], id=g["id"], n=len(g["users"]), moved=len(out["moved"]))
+    return {"ok": True, "ugroup": g, "moved": out["moved"], "changes": out["changes"], "apply": res}
+
+
+def ugroup_update(runner, gid, name=None, users=None, want_ver=None, dry=False, rf=None, direct_ok=False):
+    """The name and/or the members of the group ``gid`` (Ф1) with its ``ver`` (compared under the lock; the dry run
+    answers the ``ver`` now). -> {ok, ugroup, ver, added, removed, moved, changes, apply}; a group that is not there —
+    404 ``gone`` (before the check of ``ver``)."""
+    from . import policy_ops as pops
+
+    def mutate(new, is_dry):
+        g = ugroups.find(new, gid)
+        if g is None:
+            raise pops.gone("ugroup", gid)
+        cur = ugroups.ver(g)
+        if not is_dry:
+            pops.check_ver(cur, want_ver)
+        out = {"ver": cur, "old_name": g["name"], "added": [], "removed": [], "moved": []}
+        if name is not None:
+            ugroups.rename(new, gid, name)
+        if users is not None:
+            out.update(ugroups.set_members(new, gid, users))
+        return out
+    out, after, res = _ugroup_write(runner, mutate, dry, rf, direct_ok)
+    if dry:
+        return dict(out, ok=True, dry=True)
+    g = ugroups.find(after, gid)
+    if name is not None and g["name"] != out["old_name"]:
+        util.log_tr("gw_cfg.log.ugroup_rename", old=out["old_name"], name=g["name"], id=gid)
+    if users is not None and (out["added"] or out["removed"] or out["moved"]):
+        util.log_tr("gw_cfg.log.ugroup_members", name=g["name"], id=gid, n=len(g["users"]), added=len(out["added"]),
+                    removed=len(out["removed"]), moved=len(out["moved"]))
+    return {"ok": True, "ugroup": g, "ver": ugroups.ver(g), "added": out["added"], "removed": out["removed"],
+            "moved": out["moved"], "changes": out["changes"], "apply": res}
+
+
+def ugroup_delete(runner, gid, want_ver=None, dry=False, rf=None, direct_ok=False):
+    """«Удалить группу» (Ф1): the users stay, without a group. -> {ok, ugroup: {id, name}, users, changes, apply};
+    ``dry`` — {ok, dry, ver, users, changes}."""
+    from . import policy_ops as pops
+
+    def mutate(new, is_dry):
+        g = ugroups.find(new, gid)
+        if g is None:
+            raise pops.gone("ugroup", gid)
+        cur = ugroups.ver(g)
+        if not is_dry:
+            pops.check_ver(cur, want_ver)
+        ugroups.delete(new, gid)
+        return {"ver": cur, "ugroup": {"id": gid, "name": g["name"]}, "users": list(g["users"])}
+    out, _after, res = _ugroup_write(runner, mutate, dry, rf, direct_ok)
+    if dry:
+        return dict(out, ok=True, dry=True)
+    util.log_tr("gw_cfg.log.ugroup_del", name=out["ugroup"]["name"], id=gid, n=len(out["users"]))
+    return {"ok": True, "ugroup": out["ugroup"], "users": out["users"], "changes": out["changes"], "apply": res}
+
+
+# ── the path by levels (3.3.7.16 Ф2; CONTRACT-3316-cfg §6.3) ────────────────
+
+def cfg_set(runner, level, ref, section, value=None, tpl=None, inherit=False, want_ver=None, dry=False, rf=None,
+            direct_ok=False, yes=False):
+    """``PUT /api/gw/cfg/<level>/<id>`` (``gw cfg set``, MCP ``cfg_set``): one section (``path`` | ``sub`` | ``addr``) of
+    a user, a device or a group of users — ``value`` | ``tpl`` | ``inherit`` (``cfg.put``) with the ``ver`` of the level
+    (compared under the lock; the dry run answers the ``ver`` now). The compile follows in ``_change``; ⚠РФ, «мимо
+    выходов» — the contract of the writes (§3). -> {ok, level, id, <section>, ver, changes, apply}; ``dry`` — {ok, dry,
+    ver, changes}. No such object — 404 ``gone`` before the check of ``ver``.
+
+    ``addr`` (3.3.7.17, SPEC-R4 §3.5 п. 5, §3.7; CONTRACT-3317-give §5, §8): ``changes`` gets ``addr`` and ``reissue``
+    (``cfg.addr_diff`` of the states before and after the write); the consequences — an IPv6 pinned to a device
+    (``give.check_pin``), devices with files left on another address than the new giving — 409 ``need: "confirm"``
+    without ``yes``; the dry run answers them in ``confirm``. One read of the cache of the addresses per write."""
+    from . import policy_ops as pops
+    if level not in cfg.LEVELS:
+        raise pops.bad_field("level")
+    if section not in cfg.SECTIONS:
+        raise pops.bad_field("section")
+    e = cfg.later(level, section, value=value)          # before the lock: at once (стенд T-3316)
+    if e is not None:
+        raise e
+    m = None
+    if section == cfg.ADDR:
+        from . import addresses
+        m = addresses.load_cache()
+    box = {}
+
+    def mutate(new, is_dry):
+        obj = cfg.find_level(new, level, ref)
+        if obj is None:
+            raise pops.gone(level, ref)
+        cur = cfg.level_ver(level, obj, section)
+        if not is_dry:
+            pops.check_ver(cur, want_ver)
+        old = copy.deepcopy(new) if section == cfg.ADDR else None
+        cfg.put(new, level, obj.get("id"), section, value=value, tpl=tpl, inherit=inherit, m=m)
+        if old is not None:
+            _cfg_addr_confirm(old, new, level, value, m, yes or is_dry, box)
+        return {"ver": cur, "id": obj.get("id")}
+    out, after, res = _path_write(runner, mutate, dry, rf, direct_ok)
+    if "addr" in box:
+        out["changes"] = dict(out["changes"], addr=box["addr"]["addr"], reissue=box["addr"]["reissue"])
+    if dry:
+        got = {"ok": True, "dry": True, "ver": out["ver"], "changes": out["changes"]}
+        if section == cfg.ADDR:
+            got["confirm"] = list(box.get("confirm") or [])
+        return got
+    obj = cfg.find_level(after, level, out["id"])
+    shown = cfg.show(after, level, obj, m=m)
+    with util.journal_lang():                           # the words of «how» — in the language of the journal (П-6)
+        how = tr("gw_cfg.how.value") if value is not None else (
+            tr("gw_cfg.how.tpl", tpl=cfg._tpl_name(cfg.template(after, tpl), tpl)) if tpl is not None
+            else tr("gw_cfg.how.inherit"))
+    util.log_tr("gw_cfg.log.cfg_set_" + section, level=level, id=out["id"], name=str(obj.get("name") or ""), how=how)
+    return {"ok": True, "level": level, "id": out["id"], section: shown[section], "ver": shown[section]["ver"],
+            "changes": out["changes"], "apply": res}
+
+
+def _cfg_addr_confirm(old, new, level, value, m, yes, box):
+    """The consequences of a write of the section ``addr`` (``cfg_set``) — the texts of ``give.check_pin`` (an IPv6 pinned
+    to a device, Р-8) and «Выдача сменится: …» when devices with files are left on another address (§3.5 п. 5); without
+    ``yes`` — 409 ``need: "confirm"`` (``mip._confirm``: nothing written). ``box`` gets ``addr`` (``cfg.addr_diff``) and
+    ``confirm``."""
+    from . import give, mip
+    ch = cfg.addr_diff(old, new, m)
+    pin = value.get("pin") if isinstance(value, dict) else None
+    conf = list(give.check_pin(old, m, level, pin)) if pin is not None else []
+    if ch["reissue"]:
+        conf.append(mip._reissue_text("gw_give.confirm.mode", ch))
+    box["addr"], box["confirm"] = ch, conf
+    mip._confirm(conf, yes, tr("gw_mip.confirm.panel"))
+
+
+# ── templates: the store and «Выдать» / «Отвязать» (3.3.7.16 Ф10; CONTRACT-3316-cfg §7, §6.3) ──────────────────────
+# The store is ``templates`` (lane Б): validate, add, put, remove, copy_builtin; here — the lock, the ``ver``, the
+# compile of the levels linked with a template and «Что изменится» (``_path_write``: ⚠РФ, «мимо выходов», ``changes``).
+
+def template_add(runner, doc):
+    """«+ Шаблон» (``{name, sections}``) or «Сделать свой из встроенного» (``{from_builtin: "b-…"}``; CONTRACT §7.1): a
+    saved template nobody is linked with — no path changes, nothing applied (a write of the state under its lock).
+    -> {ok, template}."""
+    from . import policy_ops as pops
+    if not isinstance(doc, dict):
+        raise pops.bad_field("body")
+    for k in doc:
+        if k in tpls.REQUEST_KEYS:                       # words of the other requests: a new template takes none
+            raise pops.bad_field(k)
+    with state.transaction() as st:
+        if "from_builtin" in doc:
+            extra = sorted(k for k in doc if k != "from_builtin")
+            if extra:
+                raise pops.bad_field(extra[0])
+            item = tpls.copy_builtin(st, doc["from_builtin"])
+        else:
+            item = tpls.add(st, doc)
+        t = tpls.find(st, item["id"])
+    util.log_tr("gw_cfg.log.tpl_add", name=t["name"], id=t["id"], src=t.get("from_builtin") or "-")
+    return {"ok": True, "template": t}
+
+
+def template_put(runner, tid, doc, want_ver=None, dry=False, rf=None, direct_ok=False):
+    """«Сохранить» шаблона (CONTRACT §7.1): ``name`` and/or ``sections`` (``path``, ``sub``; the other stored sections
+    stay byte for byte — ``templates.put``) with its ``ver`` (compared under the lock). A template linked with
+    somebody: the compile of the same write gives them the new path — ⚠РФ, «мимо выходов» and ``changes`` (path,
+    direct, block, sub) as every write of the path (§3). -> {ok, template, ver, changes, apply}; ``dry`` — {ok, dry,
+    ver, changes}. No such template — 404 ``gone`` before the check of ``ver``."""
+    from . import policy_ops as pops
+    if not isinstance(doc, dict):
+        raise pops.bad_field("body")
+    body = dict((k, v) for k, v in doc.items() if k not in tpls.REQUEST_KEYS)
+
+    def mutate(new, is_dry):
+        t = tpls.find(new, tid)
+        if t is None:
+            raise pops.gone("template", tid)
+        cur = tpls.ver(t)
+        if not is_dry:
+            pops.check_ver(cur, want_ver)
+        tpls.put(new, tid, body)
+        return {"ver": cur, "old_name": t["name"]}
+    out, after, res = _path_write(runner, mutate, dry, rf, direct_ok)
+    if dry:
+        return {"ok": True, "dry": True, "ver": out["ver"], "changes": out["changes"]}
+    t = tpls.find(after, tid)
+    util.log_tr("gw_cfg.log.tpl_put", name=t["name"], id=tid, n=len(cfg.issued(after).get(tid, [])))
+    return {"ok": True, "template": t, "ver": tpls.ver(t), "changes": out["changes"], "apply": res}
+
+
+TPL_OUTCOMES = ("unlink", "inherit")
+
+
+def template_delete(runner, tid, want_ver=None, outcome=None, dry=False, rf=None, direct_ok=False):
+    """«Удалить шаблон» (CONTRACT §7.1). Linked with somebody and no ``outcome`` — 409 ``need`` (``data.need =
+    "outcome"``, ``data.issued``), the dry run too; ``unlink`` — the linked keep the values (a copy in place), ``inherit``
+    — «как выше» (``cfg.drop_links``; the subscription of a group or a device has no copy — «как выше» either way,
+    ``sub_inherit``). -> {ok, template: {id, name}, issued, sub_inherit, changes, apply}; ``dry`` — {ok, dry, ver,
+    issued, sub_inherit, changes}."""
+    from . import policy_ops as pops
+    if outcome is not None and outcome not in TPL_OUTCOMES:
+        raise pops.bad_field("outcome")
+
+    def mutate(new, is_dry):
+        t = tpls.find(new, tid)
+        if t is None:
+            raise pops.gone("template", tid)
+        cur = tpls.ver(t)
+        if not is_dry:
+            pops.check_ver(cur, want_ver)
+        rows = cfg.issued(new).get(tid, [])
+        if rows and outcome is None:
+            raise pops.Refused(trn("gw_cfg.tpl_outcome", len(rows), name=t["name"]), "need", 409, CONFLICT,
+                               {"need": "outcome", "issued": rows, "ver": cur})
+        went = cfg.drop_links(new, tid, outcome) if rows else []
+        tpls.remove(new, tid)
+        return {"ver": cur, "template": {"id": tid, "name": t["name"]}, "issued": rows, "sub_inherit": went}
+    out, _after, res = _path_write(runner, mutate, dry, rf, direct_ok)
+    if dry:
+        return {"ok": True, "dry": True, "ver": out["ver"], "issued": out["issued"], "sub_inherit": out["sub_inherit"],
+                "changes": out["changes"]}
+    with util.journal_lang():
+        how = tr("gw_cfg.how." + outcome) if outcome else "-"
+    util.log_tr("gw_cfg.log.tpl_del", name=out["template"]["name"], id=tid, n=len(out["issued"]), how=how)
+    ans = {"ok": True, "template": out["template"], "issued": out["issued"], "sub_inherit": out["sub_inherit"],
+           "changes": out["changes"], "apply": res}
+    if out["sub_inherit"]:
+        _warn(ans, trn("gw_cfg.tpl_sub_inherit", len(out["sub_inherit"])))
+    return ans
+
+
+def _grant_kinds(grant):
+    """``grant`` of «Выдать» — protocols (``model.INBOUND_KINDS``) without repeats; anything else — 400 ``field``."""
+    from . import policy_ops as pops
+    if grant is None:
+        return []
+    if not isinstance(grant, (list, tuple)) or len(grant) > len(model.INBOUND_KINDS):
+        raise pops.bad_field("grant")
+    out = []
+    for k in grant:
+        if not isinstance(k, str) or k not in model.INBOUND_KINDS:
+            raise pops.bad_field("grant", tr("gw_cfg.grant_kind", kind=str(k)[:40], kinds=", ".join(model.INBOUND_KINDS)))
+        if k not in out:
+            out.append(k)
+    return out
+
+
+def template_issue(runner, tid, targets, grant=(), want_ver=None, dry=False, rf=None, direct_ok=False, ids_only=False):
+    """«Выдать шаблон» (Ф10; CONTRACT §7.1): every target (``cfg.parse_targets``: "user:…", "device:…", "ugroup:…";
+    ``ids_only`` — ids only, the API) is linked with every section of the template — always a link. A built-in ``b-…``:
+    first a saved copy «<имя> (копия)» with ``from_builtin``, the link — with the copy (``copy``: True). ``grant`` —
+    the access to those protocols once, only added, to the devices of the targets there are now. ``ver`` —
+    ``cfg.issue_ver`` from the dry run of the same issue (the template and every target). ⚠РФ, «мимо выходов» — the
+    contract of the writes (§3). -> {ok, template: {id, name}, copy, ver (of the template), changes (+ ``grant``),
+    apply}; ``dry`` — {ok, dry, ver (of the issue), copy, template: {id (None for a copy to be), name}, changes}."""
+    from . import policy_ops as pops
+    tg = cfg.parse_targets(targets, ids_only=ids_only)
+    kinds = _grant_kinds(grant)
+    builtin = isinstance(tid, str) and tid.startswith("b-")
+
+    def mutate(new, is_dry):
+        if (tpls.builtin(tid) is None) if builtin else (tpls.find(new, tid) is None):
+            raise pops.gone("template", tid)
+        cur = cfg.issue_ver(new, tid, tg)
+        if not is_dry:
+            pops.check_ver(cur, want_ver)
+        use = tpls.copy_builtin(new, tid)["id"] if builtin else tid
+        got = cfg.issue(new, use, tg, kinds)
+        return {"ver": cur, "tid": use, "name": tpls.find(new, use)["name"], "grant": got["grant"],
+                "n": len(got["targets"])}
+    out, after, res = _path_write(runner, mutate, dry, rf, direct_ok)
+    out["changes"]["grant"] = out["grant"]
+    if dry:                                         # a copy to be: its name as it will be — «(копия 2)» … (П-4)
+        return {"ok": True, "dry": True, "ver": out["ver"], "copy": builtin, "changes": out["changes"],
+                "template": {"id": None if builtin else out["tid"], "name": out["name"]}}
+    t = tpls.find(after, out["tid"])
+    util.log_tr("gw_cfg.log.tpl_issue", name=t["name"], id=t["id"], n=out["n"],
+                devs=sum(1 for _x in out["grant"]), kinds=", ".join(kinds) or "-")
+    return {"ok": True, "template": {"id": t["id"], "name": t["name"]}, "copy": builtin, "ver": tpls.ver(t),
+            "changes": out["changes"], "apply": res}
+
+
+def template_unlink(runner, level, ref, section, want_ver=None, dry=False):
+    """«Отвязать» (CONTRACT §6.3): the values stay, the link and the marks go — «своё» (``cfg.unlink``); no value
+    changes, so no ⚠РФ and no «мимо выходов» to ask. ``ver`` — of the level (``cfg.level_ver``). -> {ok, level, id,
+    <section>, ver, changes, apply}; ``dry`` — {ok, dry, ver, changes}. No such object — 404 ``gone`` before the check
+    of ``ver``; «в следующих выпусках» (``cfg.later``: the subscription of a group or a device) — before the lock."""
+    from . import policy_ops as pops
+    if level not in cfg.LEVELS:
+        raise pops.bad_field("level")
+    if section not in cfg.SECTIONS:
+        raise pops.bad_field("section")
+    e = cfg.later(level, section, unlink=True)          # стенд T-3316: 10 с behind the lock — now at once
+    if e is not None:
+        raise e
+
+    def mutate(new, is_dry):
+        obj = cfg.find_level(new, level, ref)
+        if obj is None:
+            raise pops.gone(level, ref)
+        cur = cfg.level_ver(level, obj, section)
+        if not is_dry:
+            pops.check_ver(cur, want_ver)
+        cfg.unlink(new, level, obj.get("id"), section)
+        return {"ver": cur, "id": obj.get("id")}
+    out, after, res = _path_write(runner, mutate, dry, None, False)
+    if dry:
+        return {"ok": True, "dry": True, "ver": out["ver"], "changes": out["changes"]}
+    obj = cfg.find_level(after, level, out["id"])
+    shown = cfg.show(after, level, obj)
+    util.log_tr("gw_cfg.log.unlink_" + section, level=level, id=out["id"], name=str(obj.get("name") or ""))
+    return {"ok": True, "level": level, "id": out["id"], section: shown[section], "ver": shown[section]["ver"],
+            "changes": out["changes"], "apply": res}
+
+
+def device_add(runner, user_ref, name, kind="other", platform="other", access=(), via=None, fail=None,
+               direct_ok=False):
+    """``via``/``fail`` — its own route at once; past the exits only with ``direct_ok`` (``cfg.created_direct``,
+    REV-3316-final З2). Without ``via`` (the bot, the wizard) the device takes the path of its user as it is."""
+    box = {}
+
     def mutate(new, sec):
         owner = model.get_user(new, user_ref)
         d = model.add_device(new, user_ref, name, kind=kind, platform=platform, access=access,
                              route=model.parse_route(via, fail or model.kept_fail(new, "user", owner)) if via else None)
         sec.set("dev.%s.password" % d["id"], secrets.new_password(14))
+        box["id"] = d["id"]
         return d
-    d, res = _change(runner, mutate)
+    d, res = _change(runner, mutate, check=_created_check("device", box, direct_ok) if via else None)
+    _created_said(box, via, d)
     util.log_tr("gw_ops.log.device_add", name=d["name"], id=d["id"], login=d["login"],
                 kinds=", ".join(d["access"]) or "—")
     return {"ok": True, "device": model.find_device(state.load(), d["id"]) or d, "apply": res}
@@ -2309,12 +2875,9 @@ def device_grant(runner, ref, kind, on=True):
     return {"ok": True, "device": d, "kind": kind, "ips": ips, "apply": res}
 
 
-def device_route(runner, ref, via, fail=None):
-    def mutate(new, sec):
-        d = model.get_device(new, ref)
-        model.set_route(d, via, fail or model.kept_fail(new, "device", d), st=new)
-        return d
-    d, res = _change(runner, mutate)
+def device_route(runner, ref, via, fail=None, direct_ok=False):
+    """``direct_ok`` — as ``user_route`` (a device linked with a template: «inherit» gives the path of the template)."""
+    d, res, _direct = _route_write(runner, "device", ref, via, fail, direct_ok)
     util.log_action("GW device route: %s (%s) -> %s" % (d["name"], d["id"], (d.get("route") or {}).get("via", "inherit")))
     return {"ok": True, "device": d, "apply": res}
 
@@ -3045,21 +3608,35 @@ def _first_offer(platform, usable):
     return next((k for k in order if k in usable), usable[0])
 
 
-def issue(runner, ref, inbound=None, os_name=None, where="menu", mark=True, host=None):
+def issue(runner, ref, inbound=None, os_name=None, where="menu", mark=True, host=None, st=None, sec=None, m=None,
+          pool=None):
     """Settings for a device (spec §4) — the ONLY output with secrets. Read-only. ``where`` — who reads the steps
     (``issue_os.WHERE``: the SSH menu, the panel, the person's page, the bot): «Как подключить» (``howto``) and the
     guides of the adapters speak the actions of that screen — «Сохранить в файлы» of the menu, «Скачать» and
     «Скопировать» of the panel (stand T-G1b, N4). ``mark=False`` — the subscription of /p/ (panel/userpage.py): an app
     refreshes it by itself every 12 h with every protocol of every device of the user — that is not «выдали»: the
     mark «ждут новых настроек» (SPEC-awg-engine §6.1) stays (the device may still hold its static key) and «выдали —
-    подключился ли кто-нибудь» (inlog.closed: «порт закрыт?» 10 min later) does not start. ``host`` — 3.3.7.15 F13:
+    подключился ли кто-нибудь» (inlog.closed: «порт закрыт?» 10 min later) does not start; the bot asks with
+    ``mark=False`` too and calls ``mark_given`` once it shows the records (REV-3315-p8 З-3). ``host`` — 3.3.7.15 F13:
     the settings for this address instead of ``gateway.host`` (the extra IPv6 line of the subscription): the adapters
     get a copy of the state with ``gateway.host`` replaced (the future ``model.endpoint_of``, PLAN-multi-ip-roles
-    §6.1), none of them is touched; only with ``mark=False`` — no file or QR is ever given on another address."""
-    from . import issue_os
-    st = state.load()
-    if host is not None:
-        st = _issue_host(st, host, mark)
+    §6.1), none of them is touched; only with ``mark=False`` — no file or QR is ever given on another address.
+
+    3.3.7.17 (SPEC-R4 §4.6): the address is that of the giving — ``give.endpoint`` of the device × the protocol (the pin
+    of its levels, the mode of the server, the table of the protocols) for every issue, ``mark`` or not: the window of
+    the panel, ``/p/``, the bot and the line «как выдача» of the subscription give one address. The address for devices
+    — the state as it is (no copy: byte for byte); another one — ``_issue_host``, a copy with ``gateway.host`` replaced,
+    never written. ``host`` — still only with ``mark=False`` (the subscription) and only an address or the name of
+    ``give.pool`` (else ``issue_host``). ``st``, ``sec``, ``m`` (the cache of the addresses), ``pool`` (``give.pool`` of
+    them) — already read by the caller (the build of the subscription: one read of each, REV З-11); none — read here.
+    The answer has ``addr``: {"n", "fam", "by"} of the address of the settings (the window «Адрес в настройках»)."""
+    from . import give, issue_os
+    if st is None:
+        st = state.load()
+    if m is None:
+        from . import addresses
+        m = addresses.load_cache()
+    p = give.pool(st, m) if pool is None else pool
     d = model.get_device(st, ref)
     os_name = os_name or d.get("platform") or "other"
     if os_name not in model.PLATFORMS:
@@ -3075,9 +3652,11 @@ def issue(runner, ref, inbound=None, os_name=None, where="menu", mark=True, host
         if not usable:
             raise KaskadError(tr("gw_ops.err.no_usable"))
         kind = _first_offer(os_name, usable)
-    sec = secrets.load()
-    with addr.using(st), issue_os.issued_for(where):
-        got = adapter(kind).issue(st, sec, d, os_name)
+    el = _issue_el(st, m, d, kind, host, mark, p)
+    view = st if el["host"] or kind in OWN_ADDR_KINDS else _issue_host(st, el["ip"])
+    sec = secrets.load() if sec is None else sec
+    with addr.using(view), issue_os.issued_for(where):
+        got = adapter(kind).issue(view, sec, d, os_name)
     if isinstance(got, dict) and isinstance(got.get("items"), list):
         items = list(got["items"])
     elif isinstance(got, dict):
@@ -3091,14 +3670,7 @@ def issue(runner, ref, inbound=None, os_name=None, where="menu", mark=True, host
                 it[k] = [] if k == "notes" else ""
     util.log_tr("gw_ops.log.issue", name=d["name"], id=d["id"], kind=kind, os=os_name)
     if mark:
-        _preview_forget(kind, d["id"])                 # П8 (OBS-1822): the settings of now replace those of F7
-    try:
-        if mark:
-            gwmtu.issued(kind, d["id"])                # §6.1: «ждут новых настроек» — выдали
-            from . import inlog
-            inlog.mark_issued(kind)                    # 3.3.3: «выдали — подключился ли кто-нибудь» (порт закрыт?)
-    except (OSError, ValueError) as e:
-        util.log_tr("gw_ops.log.issue_mark", err=e)
+        mark_given(kind, d["id"], el, st=st)
     howto = issue_os.howto(os_name, kind, [it.get("filename") for it in items if it.get("filename")], where=where)
     # «Установите приложение»: приложения этой пары протокол + система со ссылками на магазины (каталоги, не код);
     # нет приложения — честная строка, протокол не подменяется (владелец, 3.3.2)
@@ -3106,24 +3678,64 @@ def issue(runner, ref, inbound=None, os_name=None, where="menu", mark=True, host
     # таблица поддержки «платформа × протокол» (SPEC-issue-fallbacks.md): уровень пары, условие, инструкция, пометка и
     # другие протоколы этой платформы с состоянием по факту сервера и устройства (ready / device_off / server_off)
     server = [k for k in model.enabled_kinds(st) if registry.get(k) is not None]
-    alts = install_apps.alternatives(kind, os_name, server=server, device=d.get("access") or [],
-                                     known=[k for k in model.INBOUND_KINDS if registry.get(k) is not None], where=where)
+    have = model.installed_kinds(st)
+    known = [k for k in model.INBOUND_KINDS if registry.get(k) is not None
+             and (k not in model.OFFER_INSTALLED_ONLY or k in have)]       # С-1: no TrustTunnel where it is not
+    alts = install_apps.alternatives(kind, os_name, server=server, device=d.get("access") or [], known=known,
+                                     where=where)
     return {"ok": True, "device": d["id"], "name": d["name"], "kind": kind, "os": os_name, "items": items,
             "available": usable, "howto": howto, "install": install_apps.block(kind, os_name),
-            "support": install_apps.support(kind, os_name, alts, where=where), "alternatives": alts}
+            "support": install_apps.support(kind, os_name, alts, where=where), "alternatives": alts,
+            "addr": {"n": el["n"], "fam": el["fam"], "by": el.get("by")}}
 
 
-def _issue_host(st, host, mark):
-    """F13: a copy of ``st`` whose ``gateway.host`` is ``host`` (an IP in its one written form). Refused with ``mark``
-    (a file, a QR, the window of the panel or of the menu: 3.3.7.15 gives another address only in the subscription)
-    and for anything but an IP."""
-    import ipaddress
+def mark_given(kind, dev_id, el=None, st=None):
+    """«Выдали»: the settings of ``kind`` were given to ``dev_id`` — ``issue`` with ``mark``, or the bot once it really
+    showed the records (REV-3315-p8 З-3: Hysteria2 and «платформа не умеет» show none). Never fails: a failure is said
+    in the journal. 3.3.7.17: the address of the file goes to ``issued.json`` (``el`` — the element ``issue`` gave;
+    None — the bot: ``give.endpoint`` of now, on ``st`` or the state read)."""
+    _preview_forget(kind, dev_id)                      # П8 (OBS-1822): the settings of now replace those of F7
     try:
-        ip = str(ipaddress.ip_address(str(host).strip()))
-    except ValueError:
-        ip = None
-    if mark or ip is None or ip != str(host).strip():
-        raise KaskadError(tr("gw_ops.err.issue_host"), code=USAGE)
+        gwmtu.issued(kind, dev_id)                     # §6.1: «ждут новых настроек» — выдали
+        from . import inlog
+        inlog.mark_issued(kind)                        # 3.3.3: «выдали — подключился ли кто-нибудь» (порт закрыт?)
+    except (OSError, ValueError) as e:
+        util.log_tr("gw_ops.log.issue_mark", err=e)
+    try:
+        from . import issued
+        issued.record(st, dev_id, kind, el)            # SPEC-R4 §4.6: the address of the file (the marks «host»)
+    except Exception as e:                             # noqa: BLE001 — the settings went: never fails the issue
+        util.log_tr("gw_give.log.issued_failed", id=dev_id, kind=kind, err=type(e).__name__)
+
+
+def _issue_el(st, m, d, kind, host, mark, p):
+    """The element of the giving the settings of ``d`` × ``kind`` are for: ``host`` None — ``give.endpoint`` (with
+    ``by``); else the element of ``give.pool`` whose IP (in its one written form) or name is ``host`` (``by`` "host" for
+    the address for devices, None for another: the address is the line's, not the giving's). Refused (``issue_host``)
+    with ``mark`` (a file, a QR, a window never takes an address from the caller) and for an address not given now."""
+    from . import give
+    if host is None:
+        return give.endpoint(st, m, d, kind, p)
+    want = str(host).strip()
+    ip = give.canon(want)
+    if not mark and want and (ip is None or ip == want):
+        for el in [p["host"]] + list(p["v4"]) + list(p["v6"]):
+            if (ip is not None and el["ip"] == ip) or (ip is None and el["host"] and el["name"] == want):
+                out = dict(el)
+                out["by"], out["why"] = ("host" if el["host"] else None), None
+                return out
+    raise KaskadError(tr("gw_ops.err.issue_host"), code=USAGE)
+
+
+# inbounds whose ``issue`` picks its addresses by gw/give.py itself (R-3317-TT-V3, the joint): TrustTunnel — the link
+# over HTTP/2 and the second over HTTP/3 by their own rows of ``give`` (``_issue_host`` would put the pinned address of
+# ``el`` into both); ``issued.record`` stays by ``el``
+OWN_ADDR_KINDS = ("tt",)
+
+
+def _issue_host(st, ip):
+    """F13, 3.3.7.17: a copy of ``st`` whose ``gateway.host`` is ``ip`` (an address of ``give.pool`` in its one written
+    form — IPv6 without brackets: each adapter writes its own, MikroTik none). Never written: the state is not touched."""
     out = dict(st)
     out["gateway"] = dict(model.gw(st), host=ip)
     return out
@@ -3198,6 +3810,9 @@ def exit_set(runner, eid, on=None, name=None, allow_duplicate=False, via="cli"):
         name = rename.checked_exit_name(eid, name, allow_duplicate)
 
     def mutate(new, sec):
+        if on and _is_tt_exit(eid):                     # the joint С-6: switching a TT exit on ends «tt-down»
+            from .inbounds import tt
+            tt.lift_down_ban(new)
         return model.set_exit(new, eid, enabled=on, name=name)
     p, res = _change(runner, mutate)
     with util.journal_lang():
@@ -3205,6 +3820,41 @@ def exit_set(runner, eid, on=None, name=None, allow_duplicate=False, via="cli"):
             None if on is None else tr("gw_ops.exit.on" if on else "gw_ops.exit.off"),
             None if name is None else tr("gw_ops.exit.named", name=name)) if x)))
     return {"ok": True, "id": eid, "pref": p, "apply": res}
+
+
+def _is_tt_exit(eid):
+    from . import exit_tt
+    return any(exits.pool_id(line) == eid and exit_tt.is_tt_line(line) for r in exits.ROLES for line in exits.pool_lines(r))
+
+
+def _tt_lift(found, ids=None):
+    """A key of TrustTunnel being added (the preview took it: no problem, not in the pool; ``ids`` — only those going
+    to the script) ends «tt-down» before the script applies (the joint С-6, SPEC-TT §3.6): its sidecar comes up in
+    that apply. -> what ``_tt_unlift`` needs to put the ban back when no such key entered the pool (REV-3317-TT-join
+    З-2: a failed add never ends an explicit «tt-down»), None — no ban was lifted."""
+    tt_ids = [x["id"] for x in found or [] if x.get("proto") == exits.TT_PROTO and not x.get("problem")
+              and not x.get("in_pool") and x.get("id") and (ids is None or x["id"] in ids)]
+    if not tt_ids:
+        return None
+    from .inbounds import tt
+    with state.transaction() as st:
+        was = (st.get("gateway") or {}).get(tt.DOWN_KEY) if tt.down_banned(st) else None
+        tt.lift_down_ban(st)
+    return (was.get("at"), tt_ids) if was is not None else None
+
+
+def _tt_unlift(lift, added=()):
+    """The other half of ``_tt_lift``: none of its keys of TrustTunnel is among ``added`` (the script refused, failed,
+    or left them out) — the ban of «tt-down» back with its time (the next round of the collector takes away what the
+    apply of the script may have raised)."""
+    got = set(added or ())
+    if not lift or any(i in got for i in lift[1]):
+        return
+    from .inbounds import tt
+    at = lift[0] if isinstance(lift[0], int) and not isinstance(lift[0], bool) else None
+    with state.transaction() as st:
+        if not tt.down_banned(st):
+            tt.set_down_ban(st, now=at)
 
 
 # ── keys of the exits: added and removed the way the SSH menu does it ──────
@@ -3256,6 +3906,17 @@ _SAID_BY_SCRIPT = ("xray_invalid", "rolled_back", "skipped", "handover_broken")
 # 3.3.6: self_ep (the server is this node — any scheme), gw_net (the Address in the network of the gateway of this node)
 SKIP_CODES = ("insecure", "bad_pin", "no_tls", "weak_cipher", "bad_link", "unsupported_scheme", "dup_endpoint",
               "xray_refused", "xray_unchecked", "bad_addr", "self_ep", "gw_net")   # bad_addr: 3.3.5.1
+# TrustTunnel (SPEC-TT §3.2, the joint С-6): the codes of the parser only its keys have — said in the words of
+# gw_exit_tt.json (bad_addr and self_ep stay in SKIP_CODES: the mark carries no scheme)
+TT_SKIP_CODES = tuple(c for c in exits.TT_CODES if c not in SKIP_CODES)
+
+
+def _tt_why(code):
+    from . import exit_tt
+    key, args = exit_tt.problem_code(code)
+    return tr(key, **args)
+
+
 # a key of the pool left out; tofu_wait — its server is tried again; xray_legacy — built without the parameters xray
 # refused (the form of 3.3.5: egress_parse xray_heal)
 VLESS_KEY_CODES = SKIP_CODES + ("tofu_wait", "xray_legacy", "xray_ext")
@@ -3326,6 +3987,8 @@ def _warn_text(lines, i, args):
         text = _known("gw_ops.script_warn.vless_key." + args[2], n=args[1], **_net_args(*args[3:5]))
     elif what == "skipped" and len(args) >= 3 and args[1] in SKIP_CODES and args[2].isdigit():
         text = _known("gw_ops.script_warn.skipped." + args[1], n=int(args[2]), **_net_args(None, *args[3:4]))
+    elif what == "skipped" and len(args) >= 3 and args[1] in TT_SKIP_CODES and args[2].isdigit():
+        text = tr("gw_ops.script_warn.skipped_tt", n=int(args[2]), why=_tt_why(args[1]))
     else:
         text = _known("gw_ops.script_warn." + what) if what in SCRIPT_WARN else None
     return text or _said_before(lines, i)
@@ -3357,6 +4020,8 @@ def _coded_fail(what, args):
         return tr("gw_ops.script_fail.xray_removed", feature=args[2])
     if what == "skipped" and args[1:2] and args[1] in SKIP_CODES:
         return tr("gw_ops.script_fail.skipped." + args[1], **_net_args(None, *args[2:3]))
+    if what == "skipped" and args[1:2] and args[1] in TT_SKIP_CODES:
+        return tr("gw_ops.script_fail.skipped_tt", why=_tt_why(args[1]))
     if what == "xray_invalid" and args[1:2] == ["field"] and len(args) >= 3 and re.match(r"^\w+$", args[2]):
         label = XRAY_FIELD_LABELS.get(args[2].lower(), args[2])
         key = "gw_ops.script_fail.xray_field_reality" if args[3:4] == ["reality"] else "gw_ops.script_fail.xray_field"
@@ -3618,7 +4283,8 @@ def _other_role_refuse(parser, text, role):
     try:
         with exits._quiet():
             report = getattr(parser, "extract_report", None)
-            lines = list(report(exits.squeeze(text))[0] or []) if callable(report) else list(parser.extract(text) or [])
+            lines = list(report(exits.squeeze(text), **exits.report_kw(parser, paste=True))[0] or []) \
+                if callable(report) else list(parser.extract(text) or [])
     except Exception:                                   # noqa: BLE001 — the preview said why already
         return
     for line in lines:
@@ -3746,15 +4412,18 @@ def exit_add(runner, text, group=None, pin_tofu=None, by="panel"):
     before = set(i for i, _ in exits.line_ids())
     coming = [x["id"] for x in found or [] if x.get("id") and x["id"] not in before]
     _hints(coming, gid)
+    lift = _tt_lift(found)
     try:
         res = runner.run([exits._script(runner), "--egress-add"], input=text if text.endswith("\n") else text + "\n",
                          timeout=EXIT_ADD_TIMEOUT, env=script_env())
     except Exception:
         _hints(coming, gid, keep=set(i for i, _ in exits.line_ids()))
+        _tt_unlift(lift, set(i for i, _ in exits.line_ids()) - before)
         raise
     text = None
     if res.rc != 0:
         _hints(coming, gid, keep=set(i for i, _ in exits.line_ids()))
+        _tt_unlift(lift, set(i for i, _ in exits.line_ids()) - before)
     lines = _script_lines(res)
     full = _pool_full(lines)
     in_ru = sum(int(a[0]) for _i, c, a in _marks(lines) if c == "egress_in_ru" and a and a[0].isdigit())
@@ -3790,6 +4459,7 @@ def exit_add(runner, text, group=None, pin_tofu=None, by="panel"):
         raise KaskadError(why, data=data)
     after = set(i for i, _ in exits.line_ids())
     new = [i for i, _ in exits.line_ids() if i not in before]
+    _tt_unlift(lift, new)                               # З-2: the script took other keys, not the one of TrustTunnel
     names = {}
     try:
         st = state.load()
@@ -3833,7 +4503,8 @@ def _exit_add_ru(runner, text, gid, pin_tofu=None, by="panel"):
     found = exits.preview(parser, text, before, _pool_peers(parser, "ru"))
     with exits._quiet():
         report = getattr(parser, "extract_report", None)
-        lines = list(report(text)[0] or []) if callable(report) else list(parser.extract(text) or [])
+        lines = list(report(text, **exits.report_kw(parser, paste=True))[0] or []) if callable(report) \
+            else list(parser.extract(text) or [])
     ok_ids = set(x["id"] for x in found if not x.get("problem") and not x.get("in_pool"))
     new, seen, broken = [], set(), 0
     for line in lines:
@@ -3852,6 +4523,7 @@ def _exit_add_ru(runner, text, gid, pin_tofu=None, by="panel"):
         raise ConflictError(tr("gw_ops.exit.ru_full", max=exits.RU_MAX))
     coming = [i for i, _ in new]
     _hints(coming, gid)
+    lift = _tt_lift(found, coming)                      # З-2: lifted only for the lines that go to the script
     rc = exitsubs.RC_POOL_CHANGED
     try:
         for _ in range(exitsubs.REPLACE_TRIES):
@@ -3864,12 +4536,15 @@ def _exit_add_ru(runner, text, gid, pin_tofu=None, by="panel"):
                 break
     except Exception:
         _hints(coming, gid, keep=set(i for i, _ in exits.line_ids(role="ru")))
+        _tt_unlift(lift, set(i for i, _ in exits.line_ids(role="ru")) - before)
         raise
     if rc != 0:
         _hints(coming, gid, keep=set(i for i, _ in exits.line_ids(role="ru")))
+        _tt_unlift(lift, set(i for i, _ in exits.line_ids(role="ru")) - before)
         raise LockedError(tr("gw_exitsubs.pool_churn"))
     after_ids = [i for i, _ in exits.line_ids(role="ru")]
     added_ids = [i for i in after_ids if i not in before]
+    _tt_unlift(lift, added_ids)
     _hints([i for i in coming if i not in added_ids], gid, keep=set(added_ids))
     names = {}
     try:
@@ -3909,9 +4584,46 @@ def _exit_del_ru(runner, eid, moves):
                 pass
         line = None
         util.log_action("GW exit del (ru): %s" % eid)
-        return {"ok": True, "id": eid, "left": len(exits.pool_lines("ru")), "warnings": warns, "notes": notes,
-                "moves": moves, "rev": _after_pool("exit del"), "role": "ru"}
+        out = {"ok": True, "id": eid, "left": len(exits.pool_lines("ru")), "warnings": warns, "notes": notes,
+               "moves": moves, "rev": _after_pool("exit del"), "role": "ru"}
+        _sources_after_exit_gone(runner, eid, out)
+        return out
     raise ConflictError(tr("gw_ops.exit.pool_changed"))
+
+
+def _sources_after_exit_gone(runner, eid, out):
+    """3.3.7.16 Ф2 (SPEC-R2 Ф2 «Писатели пути», ``exit_del``): after the line left the pool (and the policy, step 3), a
+    source of the levels of the path still pointing at ``exit:<eid>`` (no copy took its routes) — a ``_change`` with
+    the compile: such paths go to «блок» (row 5), ``cfg_warn``, a journal line; the answer gets ``block``. The key is
+    gone already: a failure here is a warning, never a failure of the deletion."""
+    try:
+        if not state.exists() or not cfg.exit_refs(state.load(), eid):
+            return
+        box = {}
+
+        def check(old, new):
+            box["changes"] = cfg.diff(old, new)
+        _change(runner, lambda new, sec: None, check=check)
+        block = (box.get("changes") or {}).get("block") or []
+        if block:
+            out["block"] = block
+    except KaskadError as e:
+        _warn(out, str(e))
+
+
+def _exit_del_block(st, eid):
+    """The dry run of ``exit_del``: who goes to «блок» because a source of the levels points at ``exit:<eid>`` and no
+    copy of the key takes its routes (``cfg.blocked_by_exit``)."""
+    if not cfg.exit_refs(st, eid):
+        return []
+    try:
+        lines = exits.pool_lines()
+        hit = [idx for i, idx in exits.line_ids(lines) if i == eid]
+        if hit and exits.twin_of(lines, hit[0])[1]:
+            return []                                   # its copy takes the routes (``hand_over``)
+    except KaskadError:
+        pass
+    return cfg.blocked_by_exit(st, eid, "no_exit")
 
 
 def exit_del(runner, eid, want_rev=None, dry=False):
@@ -3928,7 +4640,7 @@ def exit_del(runner, eid, want_rev=None, dry=False):
     from . import policy_ops
     if not re.match(r"^e-[0-9a-f]{10}(-[0-9]{1,4})?$", str(eid)):
         raise policy_ops.gone("exit", eid)
-    cur, moves = None, None
+    cur, moves, block = None, None, []
     if state.exists():                                  # no state.json (a pool of the bot only): no rev, no moves
         with state.transaction() as st0:
             cur = policy_ops.find_exit(st0, eid, want_rev)
@@ -3936,8 +4648,12 @@ def exit_del(runner, eid, want_rev=None, dry=False):
             if eid.count("-") != 2:                     # a repeat of a key carries nobody: no moves
                 model.set_exit(gone_st, eid, enabled=False)
             moves = policy_ops.impact(st0, gone_st) if dry else policy_ops.safe_impact(st0, gone_st)
+            block = _exit_del_block(st0, eid) if dry and eid.count("-") == 1 else []
     if dry:
-        return {"ok": True, "dry": True, "id": eid, "rev": cur, "moves": moves, "warnings": []}
+        ans = {"ok": True, "dry": True, "id": eid, "rev": cur, "moves": moves, "warnings": []}
+        if block:                                       # 3.3.7.16 Ф2: the key only when somebody goes to «блок»
+            ans["block"] = block
+        return ans
     if role_of_exit(eid) == "ru":                       # T15 Q4: a key of upstream-ru.txt — its own file, no bot
         return _exit_del_ru(runner, eid, moves)
     pool_now = exits.pool_lines()
@@ -3982,6 +4698,7 @@ def exit_del(runner, eid, want_rev=None, dry=False):
         out["moved"] = moved[-1] if moved else 0
         if out["moved"]:
             out["text"] = tr("gw_ops.exit.twin_done", name=_exit_name(twin))
+    _sources_after_exit_gone(runner, eid, out)
     return out
 
 
@@ -4188,8 +4905,13 @@ def role_reset_files(eid):
 # (REV-335-3). A subscription that drops one copy — exitsubs._apply, after the new pool is in place.
 
 def _routes_to(st, eid):
-    """The objects whose own route goes to exit ``eid``: ("default"|"user"|"device", the object)."""
+    """The objects whose own route goes to exit ``eid``: ("default"|"user"|"device", the object); 3.3.7.16 Ф2 — first
+    the routes of the sources of the levels of the path ("source", the route dict: ``cfg.source_routes``) — moved
+    together with the fields of the people, the compile of the same write keeps their marks (row 7)."""
     via = "exit:" + eid
+    for _kind, _id, r in cfg.source_routes(st):
+        if r.get("via") == via:
+            yield "source", r
     g = model.peek(st)
     if (g["routes"].get("default") or {}).get("via") == via:
         yield "default", g["routes"]["default"]
@@ -4253,7 +4975,7 @@ def hand_over(moves, runner=None, unfit=None):
                     unfit.append(b)
                 continue
             for kind, obj in objs:
-                r = obj if kind == "default" else obj["route"]
+                r = obj if kind in ("default", "source") else obj["route"]
                 r["via"] = "exit:" + b
                 n += 1
         return n
@@ -4728,9 +5450,12 @@ def check(st, runner, repair=False, log=None):
         if ad is None:
             continue
         try:
-            running = bool((ad.status(runner) or {}).get("running"))
+            s = ad.status(runner) or {}
         except KaskadError:
-            running = False
+            s = {}
+        running = bool(s.get("running"))
+        if not running and s.get("idle"):                   # waits as designed (TrustTunnel without an account)
+            continue
         if not running and not part:
             probs.append({"kind": "gw_inbound", "detail": tr("gw_ops.check.inbound_down_no_part", title=ad.title or kind),
                           "repaired": False})
@@ -5206,6 +5931,17 @@ def _step(res, what, fn):
         return False, None
 
 
+def _tt_purge(runner, res):
+    """SPEC-TT §3.6 (the joint С-4): ``tt.down(runner, purge=True)`` — the shared 443 back, the server, the sidecars of
+    the exits, the timer, the hook, the users kaskad-tt, kaskad-ttc, kaskad-sni, the binaries and the directories of
+    TrustTunnel (also what an exit of TT or the shared 443 left without the inbound). Its failed steps — warnings."""
+    from .inbounds import tt
+    got = tt.down(runner, purge=True)
+    for w in got.get("warnings") or []:
+        _warn(res, w)
+    return got.get("done")
+
+
 def _mark_off():
     with state.locked():
         st = state.load()
@@ -5261,6 +5997,7 @@ def purge(runner, users=False):
         ok, _ = _step(res, ad.title or kind, lambda a=ad: a.uninstall(runner))
         if ok:
             res["uninstalled"].append(kind)
+    _step(res, "TrustTunnel", lambda: _tt_purge(runner, res))           # the joint С-4 (SPEC-TT §3.6)
     _, got = _step(res, tr("gw_ops.purge.masks"), lambda: _unmask_packages(runner))   # packages.json is in gw_dir
     res["unmasked"] = got or []
     _, probe_gone = _step(res, tr("gw_probe.purge.units"), lambda: probe_unit.remove(runner))   # T6 (§5.7)
@@ -5394,13 +6131,49 @@ def _preview_write(doc):
     util.atomic_write(preview_path(), json.dumps(doc, sort_keys=True) + "\n", 0o600)
 
 
+PREVIEW_LOCK_WAIT = 5.0              # s: the flock of issue-preview.json (``_preview_lock``)
+
+
+def _preview_lock():
+    """flock of one read-modify-write of issue-preview.json (REV-3315-p8 З-2): «Выдать» of the bot, CLI and the wizard
+    runs without the state lock, F7 and the applications under it — a document read before a «Выдать» and written
+    after it brought the taken note back. -> the descriptor for ``_preview_unlock``; OSError — not taken in
+    PREVIEW_LOCK_WAIT s (the callers keep their safe side and say it in the journal)."""
+    import errno
+    import fcntl
+    util.ensure_dir(paths.gw_run_dir(), 0o700)
+    fd = os.open(os.path.join(paths.gw_run_dir(), "issue-preview.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    deadline = time.time() + PREVIEW_LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError as e:
+            if e.errno not in (errno.EAGAIN, errno.EACCES) or time.time() >= deadline:
+                os.close(fd)
+                raise
+            time.sleep(0.05)
+
+
+def _preview_unlock(fd):
+    import fcntl
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def _preview_note(kind, dev_id, st_after):
     """«Скачать мои новые настройки» gave ``dev_id`` the settings of ``kind`` as ``st_after`` has them: the last one of
     each kind kept (0600, no secret). A failed write only leaves the mark on (the safe side)."""
     try:
-        doc = _preview_read()
-        doc[kind] = {"device": dev_id, "at": int(time.time()), "view": _client_view(st_after, kind, dev_id)}
-        _preview_write(doc)
+        fd = _preview_lock()
+        try:
+            doc = _preview_read()
+            doc[kind] = {"device": dev_id, "at": int(time.time()), "view": _client_view(st_after, kind, dev_id)}
+            _preview_write(doc)
+        finally:
+            _preview_unlock(fd)
     except Exception as e:                              # noqa: BLE001 — the preview itself never fails for it
         util.log_tr("gw_ops.log.preview_note", err=e)       # its own words: no mark was touched (П7, П-2)
 
@@ -5410,11 +6183,15 @@ def _preview_given(kind, st):
     ``_client_view`` the same, not older than ``PREVIEW_TTL``) — its id, else None. Any application of ``kind`` takes
     the note away: it counts once (П5 З-2)."""
     try:
-        doc = _preview_read()
-        rec = doc.pop(kind, None)
-        if rec is None:
-            return None
-        _preview_write(doc)
+        fd = _preview_lock()
+        try:
+            doc = _preview_read()
+            rec = doc.pop(kind, None)
+            if rec is None:
+                return None
+            _preview_write(doc)
+        finally:
+            _preview_unlock(fd)
         if not 0 <= int(time.time()) - rec["at"] <= PREVIEW_TTL:
             return None
         import json
@@ -5431,14 +6208,18 @@ def _preview_forget(kind, dev_id):
     previewed change within ``PREVIEW_TTL`` took the mark off a device holding the old settings). A note of another
     device stays. Never fails the issue: a failure is said in the journal."""
     try:
-        doc = _preview_read()
-        rec = doc.get(kind)
-        if rec is None or rec.get("device") != dev_id:
-            return
-        doc.pop(kind)
-        _preview_write(doc)
+        fd = _preview_lock()
+        try:
+            doc = _preview_read()
+            rec = doc.get(kind)
+            if rec is None or rec.get("device") != dev_id:
+                return
+            doc.pop(kind)
+            _preview_write(doc)
+        finally:
+            _preview_unlock(fd)
     except Exception as e:                              # noqa: BLE001 — the issue itself never fails for it
-        util.log_tr("gw_ops.log.preview_note", err=e)
+        util.log_tr("gw_ops.log.preview_forget", err=e, min=PREVIEW_TTL // 60)     # the note stays (REV-3315-p8 З-1)
 
 
 def issue_preview(runner, ref, kind, changes, who=None, os_name=None, mutate=None):
@@ -5489,8 +6270,13 @@ def issue_preview(runner, ref, kind, changes, who=None, os_name=None, mutate=Non
     os_name = os_name or d.get("platform") or "other"
     if os_name not in model.PLATFORMS:
         raise KaskadError(tr("gw_ops.err.platform", platforms=", ".join(model.PLATFORMS)), code=USAGE)
-    with addr.using(st), issue_os.issued_for("panel"):
-        got = adapter(kind).issue(st, secrets.load(), d, os_name)
+    from . import addresses, give
+    m = addresses.load_cache()
+    el = give.endpoint(st, m, d, kind, give.pool(st, m))   # 3.3.7.17 (REV-3317-Sh2 №4): the address of ``issue``
+    view = st if el["host"] or kind in OWN_ADDR_KINDS else _issue_host(st, el["ip"])  # a copy, never written; no
+    #                                                     ``issued.json``: not given yet
+    with addr.using(view), issue_os.issued_for("panel"):
+        got = adapter(kind).issue(view, secrets.load(), d, os_name)
     util.log_tr("gw_pending.log.preview", name=d["name"], id=d["id"], kind=kind, os=os_name)   # secrets left: a line
     _preview_note(kind, d["id"], st)
     if isinstance(got, dict) and isinstance(got.get("items"), list):

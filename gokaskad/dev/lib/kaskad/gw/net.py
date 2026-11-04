@@ -87,7 +87,15 @@ as they are; the others close leaks and isolate clients (``rules()``, the notes 
             meta skuid 990 ip6 daddr ::1 ct direction original meta l4proto { tcp, udp } th dport != 53 drop }
         chain gw_pre6 { type filter hook prerouting priority -150; policy accept;      only with addresses.in6 (F11)
             iifname != "lo" iifname != "kgw-*" ct direction original fib daddr type local
-                meta l4proto . th dport { … } ip6 daddr != { chosen IPv6 } drop } }
+                meta l4proto . th dport { … } ip6 daddr != { chosen IPv6 } drop }
+        chain gw_cap6 { type filter hook input priority -4; policy accept;    only while OpenConnect/IKEv2 capture IPv6
+            iifname "lo" return                                               (V0, gw/v6cap.py; cap6_rules)
+            iifname != "kgw-oc*" ip6 saddr != fdXX:XXXX:XXXX::/48 return      not the capture: as before
+            icmpv6 type { echo-request, echo-reply, packet-too-big, nd-… } return     ping, PMTU, NDP
+            drop }                                         the rest of the node: not by IPv6 of the capture (V1: no DNS
+                                                           either — the gateway's DNS is IPv4 only, Р-9) }
+        V6T (gw/v6net.py, only while IPv6 of the devices is on): the sets of IPv6, gw_tun6, gw_post6, the head of
+        gw_fwd6, one rule of gw_out6 and of gw_cap6 }
 
 Why:
   * ``gw_live`` + ``ip saddr != @gw_live drop``: an address that is not allowed out NOW (unknown, its
@@ -201,7 +209,7 @@ from ..errors import KaskadError
 from ..i18n import tr, trn
 from ..rules import apply as rules_apply
 from . import mtu as gwmtu
-from . import addr, exits, model, ruguard
+from . import addr, exits, model, ruguard, v6net
 from . import sys as gsys
 
 CHAINS = ("gw_pre", "gw_fwd", "gw_out", "gw_post", "gw_dns")          # F2: gw_dns — dns_dnat_rules
@@ -255,6 +263,8 @@ CHAIN6_OUT = "gw_out6"
 HOOK6_OUT = "type filter hook output priority -4; policy accept;"
 CHAIN6_PRE = "gw_pre6"              # 3.3.7.15 F11: «Приём» by IPv6 (gw/mip.py pre6_rules) — only while in6 is chosen
 HOOK6_PRE = "type filter hook prerouting priority -150; policy accept;"
+CHAIN6_CAP = "gw_cap6"              # V0 (SPEC-V6T §7.1): IPv6 of the capture to the node itself — cap6_rules
+HOOK6_CAP = "type filter hook input priority -4; policy accept;"
 TPROXY_ADDR = "127.0.0.1"
 TPROXY_PORT = 12345
 ROUTE_TABLE = 200
@@ -785,6 +795,7 @@ def dns_dnat_rules(st):
     ip = addr.dns_ip(st)
     out = ["ip saddr @gw_nets ip daddr %s meta l4proto { tcp, udp } th dport %d meta mark set ip saddr map @%s"
            % (ip, DNS_PORT, MAP)]
+    out += v6net.dns_rules(st)                         # V6T (Р-6): gw_aaaa to the dnsmasq with AAAA, ahead of the rest
     out += ["ip saddr @gw_nets ip daddr %s meta mark %s %s dport %d meta mark set 0x0 dnat to %s:%d"
             % (ip, _hex(exits.MARK_DIRECT), proto, DNS_PORT, ip, dns.PORT_DIRECT) for proto in ("udp", "tcp")]
     out += ["ip saddr @gw_nets ip daddr %s %s dport %d meta mark set 0x0 dnat to %s:%d"
@@ -848,7 +859,8 @@ def rules(st, p=None, spoof=None):
             # SEC-3372 З-1: the own ports of the two dnsmasq are not asked past port 53 — a device «всё через выход»
             # would ask kaskad-gw-dnsdirect itself (the direct upstream). Before DNAT (gw_dns is nat -102, this is
             # -150): a query gw_dns sends there is still seen here with port 53, so it never meets this rule
-            "ip daddr %s meta l4proto { tcp, udp } th dport { %d, %d } drop" % (dns, dnsd.PORT, dnsd.PORT_DIRECT),
+            "ip daddr %s meta l4proto { tcp, udp } th dport { %s } drop"
+            % (dns, ", ".join(str(x) for x in [dnsd.PORT, dnsd.PORT_DIRECT] + v6net.dns_ports(st))),   # V6T: 5374, 5384
             "ip saddr != @%s drop" % LIVE,
             "ip saddr @%s fib daddr type local drop" % RUONLY,       # Б1: only Russia — no services of the node
             "fib daddr type local meta mark set %s ct mark set ct mark %s %s return" % (N, nft.OR, N),
@@ -887,10 +899,13 @@ def rules(st, p=None, spoof=None):
     fwd += gwmtu.mss_rules(st, tunnels)
     out = ['meta mark %s 0xffffff00 == %s oifname != "%s" drop' % (nft.AND, A, LEG_IFACES)]
     uid = _uid(p)
+    from . import ttnet                                # SPEC-TT §3.4: every rule of TrustTunnel (none without it)
+    out += ttnet.before_loopback(st, p)                # the exceptions of TT_MARK: xray -> the sidecars on 127.0.0.1
     if uid is not None:
         out.append("meta skuid %d ip daddr %s ct direction original meta l4proto { tcp, udp } th dport != %d drop"
                    % (uid, LOOPBACK, DNS_PORT))
     out += root_only_rules(p)
+    out += ttnet.out_rules(st, p)                      # the ports of the sidecars, the fences of the uids of TT
     # Ш4: the legs with their own address (SNAT by Endpoint), Н4 — the clients from the source of the route; then as before
     post = mip.post_rules(p.get("mip")) + ['ip saddr @gw_nets oifname != "lo" ip daddr != @gw_nets masquerade']
     return [("gw_pre", pre), ("gw_fwd", fwd), ("gw_out", out), ("gw_post", post),
@@ -943,12 +958,56 @@ def rules6(st, names=None):
     return out
 
 
-def rules6_out(uid):
-    """gw_out6: xray's sockets open nothing on ::1 but DNS (as gw_out for 127.0.0.0/8)."""
-    if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0:
+CAP6_KINDS = ("ocserv",) + IPSEC_KINDS       # inbounds that capture the device's own IPv6 (gw/v6cap.py)
+CAP6_ICMP = ("echo-request", "echo-reply", "packet-too-big", "nd-router-solicit", "nd-neighbor-solicit",
+             "nd-neighbor-advert")
+# V1 (BACKLOG «V0 — придирки»): no DNS — the gateway's DNS is IPv4 only (10.77.0.1, Р-9); port 53 by IPv6 of the node
+# reached only a foreign resolver there
+CAP6_ALLOW = ("icmpv6 type { %s } return" % ", ".join(CAP6_ICMP),)
+
+
+def cap6_from(st):
+    """Whose IPv6 is «of the capture»: ([iifname patterns], [source networks]); ([], []) — nobody, no chain. V0: the
+    interfaces of OpenConnect (its adapter's ``ifaces()``) and the prefix of ``v6cap`` (OpenConnect and IKEv2 — out of
+    IPsec a packet has no kgw-* interface, and the policy of its SA lets in only the address of the pool), while one
+    of CAP6_KINDS is enabled and the capture is on (``v6cap.on()``: the same answer as the render of the adapters).
+
+    THE POINT V1 (V6T) EXTENDS: its prefix and the interfaces of the protocols that get IPv6 (WG, AWG, OpenVPN) go
+    into these two lists, the rules of ``cap6_rules`` stay; what the devices may reach of the node — CAP6_ALLOW
+    (ICMPv6 only: the DNS of the gateway is IPv4, V1) and ``v6net.cap6_allow`` (the transparent sockets of TPROXY6)."""
+    from . import v6cap
+    kinds = [k for k in model.enabled_kinds(st) if k in CAP6_KINDS]
+    more, nets6 = v6net.cap6_more(st)                  # V1: the protocols with IPv6 of V6T and its prefix
+    if not (kinds or nets6) or not v6cap.on():
+        return [], []
+    names = [n for kind, n in _adapter_ifaces(st) if kind in kinds and n is not None and _IFACE.match(str(n))]
+    return sorted(set(names + more)), sorted(set(([v6cap.prefix()] if kinds else []) + nets6))
+
+
+def cap6_rules(st):
+    """V0 (SPEC-V6T §7.1, decision of the coordinator 03.11): the rules of gw_cap6 — the IPv6 of the capture reaches of
+    the node itself only ping, PMTU and NDP (V1: no DNS — the gateway's DNS is IPv4); not wider for anybody:
+    in V0 such IPv6 has no other way. [] (no chain: kaskad6 byte for byte as before V0) — nobody captures (cap6_from).
+    One function for the boot file, an apply, the repair of the watchdog and its check (as pre6_rules, С-1)."""
+    names, nets = cap6_from(st)
+    if not names and not nets:
         return []
-    return ["meta skuid %d ip6 daddr %s ct direction original meta l4proto { tcp, udp } th dport != %d drop"
-            % (uid, LOOPBACK6, DNS_PORT)]
+    who = " ".join(['iifname != "%s"' % n for n in names] + ["ip6 saddr != %s" % n for n in nets])
+    return ['iifname "lo" return', who + " return"] + list(CAP6_ALLOW) + v6net.cap6_allow(st) + ["drop"]
+
+
+def rules6_out(uid, st=None):
+    """gw_out6: xray's sockets open nothing on ::1 but DNS (as gw_out for 127.0.0.0/8); with ``st`` — then the rules of
+    TrustTunnel (gw/ttnet.py ``out6_rules``: the fences of its uids; none without TrustTunnel). Every place that draws
+    or checks gw_out6 passes ``st`` — the boot file, an apply, the repair and the check count the same rules."""
+    out = []
+    if isinstance(uid, int) and not isinstance(uid, bool) and uid > 0:
+        out.append("meta skuid %d ip6 daddr %s ct direction original meta l4proto { tcp, udp } th dport != %d drop"
+                   % (uid, LOOPBACK6, DNS_PORT))
+    if st is not None:
+        from . import ttnet
+        out += ttnet.out6_rules(st, {"uid": uid})
+    return out
 
 
 def _is_mark_match(e, left, value):
@@ -1239,6 +1298,7 @@ def _table_lines(st, p, prefix="\t", spoof=None, check=True):
     out += _set_block(prefix, RU_VER, "")             # load_ru says here which lists gw_ru holds
     out += _set_block(prefix, RUONLY, ", ".join(ruonly_addresses(st, p)))
     out += _set_block(prefix, XPORTS, ", ".join(str(x) for x in xports_of(p)))
+    out += v6net.ip_sets(st, p, prefix)               # V6T: gw_aaaa (Р-6), only while IPv6 of the devices is on
     out += [prefix + "map %s {" % MAP, prefix + "\ttype ipv4_addr : mark"]
     et = elements_text(st, elems)
     if et:
@@ -1268,11 +1328,16 @@ def ipv6_off():
     return (util.read_text(paths.P(IPV6_DISABLE)) or "").strip() == "1"
 
 
-def _table6_text(name, rs, rs_out=(), pre6=()):
+def _table6_text(name, rs, rs_out=(), pre6=(), cap6=(), v6=None):
     """The whole ``ip6 kaskad6`` (re-created): gw_fwd6, gw_out6 and — only with rules of «Приём» by IPv6 (``pre6``,
-    F11) — gw_pre6; without them the text is the one of 3.3.7.14 byte for byte."""
+    F11) — gw_pre6, only with the capture of V0 (``cap6``) — gw_cap6, only with IPv6 of the devices (``v6`` —
+    ``v6net.table6``) — its sets, the head of gw_fwd6, a rule of gw_out6, gw_tun6 and gw_post6; without them the text
+    is the one of 3.3.7.14 byte for byte."""
+    v6 = v6 or {}
+    rs, rs_out = list(v6.get("fwd") or []) + list(rs), list(rs_out) + list(v6.get("out") or [])
     t = "%s %s" % (TABLE6_FAMILY, name)
-    out = ["table " + t, "delete table " + t, "table %s {" % t, "\tchain %s {" % CHAIN6, "\t\t" + HOOK6]
+    out = ["table " + t, "delete table " + t, "table %s {" % t] + ["\t" + x for x in v6.get("sets") or []]
+    out += ["\tchain %s {" % CHAIN6, "\t\t" + HOOK6]
     out.extend("\t\t" + r for r in rs)
     out += ["\t}", "\tchain %s {" % CHAIN6_OUT, "\t\t" + HOOK6_OUT]
     out.extend("\t\t" + r for r in rs_out)
@@ -1281,6 +1346,12 @@ def _table6_text(name, rs, rs_out=(), pre6=()):
         out += ["\tchain %s {" % CHAIN6_PRE, "\t\t" + HOOK6_PRE]
         out.extend("\t\t" + r for r in pre6)
         out.append("\t}")
+    if cap6:
+        out += ["\tchain %s {" % CHAIN6_CAP, "\t\t" + HOOK6_CAP]
+        out.extend("\t\t" + r for r in cap6)
+        out.append("\t}")
+    for chain, hook, crs in v6.get("chains") or []:
+        out += ["\tchain %s {" % chain, "\t\t" + hook] + ["\t\t" + r for r in crs] + ["\t}"]
     out.append("}")
     return "\n".join(out) + "\n"
 
@@ -1299,13 +1370,24 @@ def pre6_rules(st):
 def _pre6_live(ctx):
     """The chain gw_pre6 is in the live ``ip6 kaskad6`` — asked once per apply through the runner ``nft.apply`` puts
     into ``ctx`` (no runner — a script only shown: not asked, nothing deleted)."""
+    return _live6_has(ctx, "pre6_live", "pre_hook")
+
+
+def _cap6_live(ctx):
+    """The chain gw_cap6 (V0) is in the live ``ip6 kaskad6`` — as _pre6_live, the same one reading of the table."""
+    return _live6_has(ctx, "cap6_live", "cap_hook")
+
+
+def _live6_has(ctx, key, hook):
     if not isinstance(ctx, dict):
         return False
-    if "pre6_live" not in ctx:
-        r = ctx.get("runner")
-        info = read_ip6(r) if r is not None else None
-        ctx["pre6_live"] = bool(info and info.get("pre_hook") is not None)
-    return ctx["pre6_live"]
+    if key not in ctx:
+        if "ip6_live" not in ctx:
+            r = ctx.get("runner")
+            ctx["ip6_live"] = read_ip6(r) if r is not None else None
+        info = ctx["ip6_live"]
+        ctx[key] = bool(info and info.get(hook) is not None)
+    return ctx[key]
 
 
 def _refill(st, elems, ruonly=None):
@@ -1328,7 +1410,7 @@ def _refill(st, elems, ruonly=None):
     return out
 
 
-def update_lines(st, live, p=None, pre6_live=False):
+def update_lines(st, live, p=None, pre6_live=False, cap6_live=False, v6_live=None):
     """Script lines that bring the live gateway part to ``st`` in the same transaction as the forwards:
     objects created if missing, chains flushed and refilled, gw_nets, gw_priv, gw_live, gw_route and gw_rd
     refilled (atomic for packets), the ip6 table refilled in place. The networks of Russia (gw_ru, gw_ru_ver) are
@@ -1367,6 +1449,7 @@ def update_lines(st, live, p=None, pre6_live=False):
         out.extend(_rx_refill(T, st, p))
     out.extend(_ruonly_refill(T, ruonly_addresses(st, p)))
     out.extend(_xports_add(T, xports_of(p)))           # only added to: xray.apply drops what it closed (П2)
+    out.extend(v6net.ip_lines(st, p, info))            # V6T: gw_aaaa (the chains are flushed above)
     for chain, rs in rules(st, p):
         out.extend("add rule %s %s %s" % (T, chain, r) for r in rs)
     if ipv6_off():                                     # F1: no IPv6 in the kernel, no ip6 table
@@ -1374,28 +1457,40 @@ def update_lines(st, live, p=None, pre6_live=False):
     out += ["add table " + TABLE6, "add chain %s %s { %s }" % (TABLE6, CHAIN6, HOOK6),
             "add chain %s %s { %s }" % (TABLE6, CHAIN6_OUT, HOOK6_OUT),
             "flush chain %s %s" % (TABLE6, CHAIN6), "flush chain %s %s" % (TABLE6, CHAIN6_OUT)]
-    out.extend("add rule %s %s %s" % (TABLE6, CHAIN6, r) for r in rules6(st))
-    out.extend("add rule %s %s %s" % (TABLE6, CHAIN6_OUT, r) for r in rules6_out(_uid(p)))
+    out.extend(v6net.ip6_head(st, p))                  # V6T: its sets before the rules that use them
+    out.extend("add rule %s %s %s" % (TABLE6, CHAIN6, r) for r in v6net.fwd_head(st, p) + rules6(st))
+    out.extend("add rule %s %s %s" % (TABLE6, CHAIN6_OUT, r)
+               for r in rules6_out(_uid(p), st) + v6net.out_tail(st, p))
     pre = pre6_rules(st)
     if pre:                                            # F11: «Приём» by IPv6 — the chain made and refilled in place
         out += ["add chain %s %s { %s }" % (TABLE6, CHAIN6_PRE, HOOK6_PRE), "flush chain %s %s" % (TABLE6, CHAIN6_PRE)]
         out.extend("add rule %s %s %s" % (TABLE6, CHAIN6_PRE, r) for r in pre)
     elif pre6_live:                                    # nothing chosen any more: the chain goes (flushed first)
         out += ["flush chain %s %s" % (TABLE6, CHAIN6_PRE), "delete chain %s %s" % (TABLE6, CHAIN6_PRE)]
+    cap = cap6_rules(st)
+    if cap:                                            # V0: the capture — the chain made and refilled in place
+        out += ["add chain %s %s { %s }" % (TABLE6, CHAIN6_CAP, HOOK6_CAP), "flush chain %s %s" % (TABLE6, CHAIN6_CAP)]
+        out.extend("add rule %s %s %s" % (TABLE6, CHAIN6_CAP, r) for r in cap)
+    elif cap6_live:                                    # nobody captures any more: the chain goes
+        out += ["flush chain %s %s" % (TABLE6, CHAIN6_CAP), "delete chain %s %s" % (TABLE6, CHAIN6_CAP)]
+    out.extend(v6net.ip6_tail(st, p, v6_live))         # V6T: gw_tun6, gw_post6; off — what is left of them goes
     return out
 
 
 def teardown_script(live):
     """Remove the gateway part from the live table (``gw disable``): only objects that exist; chains are
-    flushed before they are deleted, sets after the chains that use them; the ip6 table goes whole."""
+    flushed before they are deleted, sets after the chains that use them; the ip6 table goes whole (gw_edge6 of Ш8 with
+    it). 3.3.7.17 (SPEC-IP2 §4.1, REV З-6): the chain gw_edge and the sets gw_edge, gw_edge_ru of the accounting by
+    address (``gw/edgenet.py`` — its own transaction, the main script never draws them) and the map gw_dsnat of
+    «напрямую» by user (Ш11) — only when the live table has them; gw_edge before the sets (its rule looks up gw_ru)."""
     T = nft.TABLE
     out = []
     have = set((live or {}).get("chains") or [])
-    chains = [c for c in CHAINS if c in have]
+    chains = [c for c in CHAINS + ("gw_edge",) if c in have]
     out += ["flush chain %s %s" % (T, c) for c in chains]
     out += ["delete chain %s %s" % (T, c) for c in chains]
     info = (live or {}).get("set_info") or {}
-    for name in (MAP, RX) + SETS:
+    for name in (MAP, RX) + SETS + (v6net.AAAA, "gw_edge", "gw_edge_ru", "gw_dsnat"):
         if name in info:
             out.append("delete %s %s %s" % ("map" if info[name].get("kind") == "map" else "set", T, name))
     if not ipv6_off():
@@ -1501,7 +1596,8 @@ def verify(st, live, elems=None, ctx=None):
         p = dict(p, elems=elems)
     probs = []
     info = live.get("chain_info") or {}
-    for chain, rs in rules(st, p):
+    drawn = rules(st, p)
+    for chain, rs in drawn:
         ci = info.get(chain)
         if ci is None:
             probs.append(tr("gw_net.verify.no_chain", chain=chain))
@@ -1558,6 +1654,8 @@ def verify(st, live, elems=None, ctx=None):
             probs.append(tr("gw_net.verify.xports", got=", ".join(sorted(got, key=_port_key)) or tr("gw_net.empty"),
                             want=", ".join(sorted(want, key=_port_key))))
     probs.extend(_verify_rules(st, live, p))
+    from . import ttnet                                # REV-Х2 З-2: the TCP ports of TrustTunnel by content, not count
+    probs.extend(ttnet.verify(st, live, drawn, p))
     return probs
 
 
@@ -1574,6 +1672,7 @@ def _verify_rules(st, live, p):
         got = set_elems(live, RD)
         if got != want:
             probs.append(tr("gw_net.verify.rd", diffs=trn("gw_net.diffs", len(got ^ want))))
+    probs.extend(v6net.verify_ip(st, live, p))         # V6T: gw_aaaa
     return probs
 
 
@@ -1616,11 +1715,14 @@ class _Section(object):
     def full_extra(self, st, ctx=None):
         if ipv6_off():                     # ranges of gw_ru are loaded apart (rules.apply), not in this file
             return ""
-        return _table6_text(TABLE6_NAME, rules6(st), rules6_out(_uid(plan(st, ctx=ctx))), pre6_rules(st))
+        return _table6_text(TABLE6_NAME, rules6(st), rules6_out(_uid(plan(st, ctx=ctx)), st), pre6_rules(st),
+                            cap6_rules(st), v6net.table6(st, plan(st, ctx=ctx)))
 
     def update_lines(self, st, live, ctx=None):
         return update_lines(st, live, plan(st, ctx=ctx), pre6_live=False if ipv6_off() or pre6_rules(st)
-                            else _pre6_live(ctx))
+                            else _pre6_live(ctx),
+                            cap6_live=False if ipv6_off() or cap6_rules(st) else _cap6_live(ctx),
+                            v6_live=None if ipv6_off() else v6net.live_left(st, live, ctx))
 
     def verify(self, st, live, ctx=None):
         return verify(st, live, ctx=ctx)
@@ -1687,6 +1789,10 @@ def update_map(runner, st, live=None, elems=None, decision=None, ports=False):
     # КТ2 К2-4: the numgen rule follows the good exits (an exit dying or back brings no full apply) — with a device
     # «по соединениям» in the plan or still in the table (its last tick there: the rule goes with it), or a refusal of
     # nft to retry
+    # V6T: the dynamic sets of IPv6 and gw_aaaa in the same transaction as gw_route (И-3); the explicit ``elems`` —
+    # by the full plan with them
+    six = v6net.map_lines(st, p if plain else (dict(plan(st, runner, decision=decision, ports=False), elems=elems)
+                                               if v6net.on(st) else None))
     sp = why = None
     if plain and ("spread" in p or MARK_SPREAD in map_elems(live).values() or SPREAD_FAIL["err"] is not None):
         sp, why = spread_plan(runner, p, memo)
@@ -1702,7 +1808,7 @@ def update_map(runner, st, live=None, elems=None, decision=None, ports=False):
         elif why == SPREAD_UNRECOGNIZED:               # rewritten once, then only when the good exits change (З-1 (б))
             _spread_tell(why, "gw_net.log.spread_unrecognized")
         sp = sp or None
-    if same and rd is None and xp is None and sp is None:
+    if same and rd is None and xp is None and sp is None and not six["changed"]:
         return False
     if not same:
         script = map_script(st, elems, rd, ruonly, rx)
@@ -1712,14 +1818,14 @@ def update_map(runner, st, live=None, elems=None, decision=None, ports=False):
         script += "\n".join(_xports_add(nft.TABLE, xp)) + "\n"
     err = None
     if sp is not None:
-        res = runner.run([nft.NFT, "-f", nft.STDIN], input=script + "\n".join(sp) + "\n")
+        res = v6net.run_map(runner, script + "\n".join(sp) + "\n", six)
         if res.ok:
             SPREAD_FAIL["err"] = None
             if why == SPREAD_UNRECOGNIZED:
                 _spread_seen(runner, p)
             else:
                 SPREAD_FAIL["told"] = SPREAD_FAIL["seen"] = None
-            if not same:
+            if not same or six["changed"]:
                 flush_direct_dns(runner, st, dict(checked))
             flush_revoked(runner, revoked)
             return True
@@ -1728,12 +1834,12 @@ def update_map(runner, st, live=None, elems=None, decision=None, ports=False):
         if not script.strip():
             _spread_failed(err)
             return False
-    res = runner.run([nft.NFT, "-f", nft.STDIN], input=script)
+    res = v6net.run_map(runner, script, six)
     if not res.ok:                                     # the map refused too: its error, not the rule's (П-1)
         raise KaskadError(tr("gw_net.err.map_update", error=(res.err or res.out).strip()[:300]))
     if err is not None:
         _spread_failed(err)
-    if not same:
+    if not same or six["changed"]:
         flush_direct_dns(runner, st, dict(checked))
     flush_revoked(runner, revoked)                     # SEC-s1-q2 Б-2: Russia taken away — its open connections too
     return True
@@ -1917,8 +2023,10 @@ def read_ip6(runner):
         doc = json.loads(res.out)
     except ValueError:
         return None
-    out = {"rules": [], "hook": None, "out_rules": 0, "out_hook": None, "pre_hook": None, "pre_rules": []}
+    out = {"rules": [], "hook": None, "out_rules": 0, "out_hook": None, "pre_hook": None, "pre_rules": [],
+           "cap_hook": None, "cap_rules": 0, "cap_drop": False, "chains6": {}, "sets6": {}, "set_info6": {}}
     for it in doc.get("nftables") or []:
+        v6net.read6(out, it)                           # V6T: gw_tun6, gw_post6 and the sets of the table
         ch = it.get("chain") if isinstance(it, dict) else None
         if isinstance(ch, dict) and ch.get("name") == CHAIN6:
             out["hook"] = (ch.get("type"), ch.get("hook"), ch.get("prio"))
@@ -1926,6 +2034,8 @@ def read_ip6(runner):
             out["out_hook"] = (ch.get("type"), ch.get("hook"), ch.get("prio"))
         if isinstance(ch, dict) and ch.get("name") == CHAIN6_PRE:
             out["pre_hook"] = (ch.get("type"), ch.get("hook"), ch.get("prio"))
+        if isinstance(ch, dict) and ch.get("name") == CHAIN6_CAP:
+            out["cap_hook"] = (ch.get("type"), ch.get("hook"), ch.get("prio"))
         r = it.get("rule") if isinstance(it, dict) else None
         if isinstance(r, dict) and r.get("chain") == CHAIN6:
             out["rules"].append(IPSEC6_NAME if _is_ipsec6_drop(r) else _iifname_of(r))
@@ -1933,7 +2043,16 @@ def read_ip6(runner):
             out["out_rules"] += 1
         if isinstance(r, dict) and r.get("chain") == CHAIN6_PRE:
             out["pre_rules"].append(_daddr6_of(r))
+        if isinstance(r, dict) and r.get("chain") == CHAIN6_CAP:
+            out["cap_rules"] += 1
+            out["cap_drop"] = _is_drop(r)                  # the last rule read is the last of the chain
     return out
+
+
+def _is_drop(r):
+    """The rule is a bare ``drop`` (the end of gw_cap6)."""
+    ex = r.get("expr") or []
+    return len(ex) == 1 and isinstance(ex[0], dict) and "drop" in ex[0]
 
 
 def _daddr6_of(rule):
@@ -1965,17 +2084,38 @@ def ip6_problems(st, runner):
     probs = []
     if live["hook"] != _hook_of(HOOK6):
         probs.append(tr("gw_net.ip6.chain_hook", chain=CHAIN6))
+    p = plan(st, runner, ports=False) if v6net.on(st) else None      # V6T: the head of gw_fwd6 is its own (problems6)
+    head = v6net.fwd_head_len(st, p)
+    tail = live["rules"][head:]
     want = ifaces(st) + ([IPSEC6_NAME] if ipsec_on(st) else [])
-    if sorted(n for n in live["rules"] if n) != sorted(want) or len(live["rules"]) != len(want):
-        probs.append(tr("gw_net.ip6.rules_for", chain=CHAIN6, got=", ".join(str(n) for n in live["rules"]) or "—",
+    if sorted(n for n in tail if n) != sorted(want) or len(live["rules"]) != head + len(want):
+        probs.append(tr("gw_net.ip6.rules_for", chain=CHAIN6, got=", ".join(str(n) for n in tail) or "—",
                         want=", ".join(want) or "—"))
-    want_out = len(rules6_out(xray_uid()))
+    want_out = len(rules6_out(xray_uid(), st)) + len(v6net.out_tail(st, p))
     if live["out_hook"] != _hook_of(HOOK6_OUT) or live["out_rules"] != want_out:
         probs.append(tr("gw_net.ip6.out_rules", chain=CHAIN6_OUT, n=live["out_rules"], want=want_out))
     p6 = _pre6_problem(st, live)
     if p6:
         probs.append(p6)
+    c6 = _cap6_problem(st, live)
+    if c6:
+        probs.append(c6)
+    probs.extend(v6net.problems6(st, live, p))
     return probs
+
+
+def _cap6_problem(st, live):
+    """V0: gw_cap6 of the live table against ``cap6_rules`` — no chain while a device captures (a reboot with an old
+    boot file, a table re-created by hand), a chain while nobody does (a rollback left it — harmless, said), another
+    hook, another number of rules or no ``drop`` at the end; None — as it should be (the repair: apply_ip6)."""
+    want = cap6_rules(st)
+    has = live.get("cap_hook") is not None
+    if not want and not has:
+        return None
+    if want and live.get("cap_hook") == _hook_of(HOOK6_CAP) and live.get("cap_rules") == len(want) and \
+            live.get("cap_drop"):
+        return None
+    return tr("gw_in_v6cap.ip6_cap", chain=CHAIN6_CAP, n=live.get("cap_rules") or 0, want=len(want))
 
 
 def _pre6_problem(st, live):
@@ -2002,8 +2142,10 @@ def _pre6_problem(st, live):
 def apply_ip6(runner, st):
     if ipv6_off():
         return
-    res = runner.run([nft.NFT, "-f", nft.STDIN], input=_table6_text(TABLE6_NAME, rules6(st), rules6_out(xray_uid()),
-                                                                    pre6_rules(st)))
+    p = plan(st, runner, ports=False) if v6net.on(st) else None
+    res = runner.run([nft.NFT, "-f", nft.STDIN], input=_table6_text(TABLE6_NAME, rules6(st), rules6_out(xray_uid(), st),
+                                                                    pre6_rules(st), cap6_rules(st),
+                                                                    v6net.table6(st, p, runner)))
     if not res.ok:
         raise KaskadError(tr("gw_net.err.ip6_apply", error=(res.err or res.out).strip()[:300]))
 
@@ -2032,7 +2174,9 @@ def probe(runner, st=None):
     text = "\n".join(["table " + t, "delete table " + t, "table %s {" % t] + _table_lines(st, sample, spoof=spoof, check=False)
                      + ["}"] + ru_load_lines(t, ru) + ["add element %s %s { 203.0.113.1 }" % (t, FORCE)])
     if not ipv6_off():
-        text += "\n" + _table6_text(PROBE_TABLE6, ['iifname "kgw-probe" drop', IPSEC6_DROP], rules6_out(1))
+        text += "\n" + _table6_text(PROBE_TABLE6, ['iifname "kgw-probe" drop', IPSEC6_DROP], rules6_out(1),
+                                     cap6=['iifname "lo" return', 'iifname != "kgw-prob*" ip6 saddr != fd00::/48 return']
+                                     + list(CAP6_ALLOW) + ["drop"])            # V0: the constructs of gw_cap6
     return nft.check(text, runner)
 
 
@@ -2639,6 +2783,8 @@ def ensure_routing(runner, st):
     hij = hijacks(runner, st, view)
     if hij:
         done.extend(place_rules(runner, st, view, hij))
+    from . import v6route                              # V6T (V2): ip -6 rule, tables, forwarding — off: no command
+    done.extend(v6route.ensure(runner, st))
     return done
 
 
@@ -2647,6 +2793,8 @@ def remove_routing(runner):
     but not the rules of the legs (install.sh owns them: «Прокси для API Telegram» lives without the gateway),
     our routes in tables 200 and 199, kgw0, the patterns of rp_filter (RPF_FILE). Never fails if absent; other routes
     of table 200 stay."""
+    from . import v6route                              # V6T (V2, С-5): forwarding back, then the rules of IPv6
+    v6route.remove(runner)                             # (no v6-sys.json — no command)
     n = 0
     for r in rule_view(runner, None)["ours"]:
         if not r["id"].startswith("leg:") and \
@@ -2690,6 +2838,8 @@ def policy_routing_left(runner):
 def release_networkd(runner):
     """systemd-networkd's drop-in goes when nothing of ours needs it any more (gw disable, net teardown): no
     gateway rule, no egress leg. True if removed."""
+    from . import v6sys                                # V6T (V2, С-5): sysctl back, its files, its drop-ins of networkd
+    v6sys.restore(runner)
     if not os.path.lexists(paths.networkd_dropin()) or policy_routing_left(runner):
         return False
     return gsys.networkd_drop()
@@ -2810,7 +2960,7 @@ def flush_marks(runner, marks):
         res = runner.run(["conntrack", "-D", "--mark", "0x%x/0xff00ffff" % (CT_KASKAD | m)], timeout=30)
         got = re.search(r"(\d+) flow entr", (res.err or "") + (res.out or ""))
         n += int(got.group(1)) if got else 0
-    return n
+    return n + v6net.ct_marks(runner, marks)          # V6T (С-2): the twin ``-f ipv6`` while IPv6 is on
 
 
 def flush_devices(runner, addrs, mark):
@@ -2831,7 +2981,7 @@ def flush_devices(runner, addrs, mark):
         res = runner.run(["conntrack", "-D", "-s", a, "--mark", "0x%x/0xff00ffff" % (CT_KASKAD | mark)], timeout=30)
         got = re.search(r"(\d+) flow entr", (res.err or "") + (res.out or ""))
         n += int(got.group(1)) if got else 0
-    return n
+    return n + v6net.ct_devices(runner, addrs, mark)   # V6T (С-2): their /128, ``-f ipv6``
 
 
 _CT_SRC = re.compile(r"\bsrc=(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b")
@@ -2845,12 +2995,13 @@ def flush_direct_dns(runner, st, elems):
     it is now) is not 0x201 are deleted; its next query takes the dnsmasq of its mark. -> deleted, None without
     conntrack(8)."""
     from . import dns as dnsd
+    n6 = v6net.flush_dns6(runner, st, elems)           # V6T (С-2): kaskad-gw-dnsdirect6 (5384) and gw_aaaa in or out
     if not os.path.exists(gsys.unit_path(dnsd.UNIT_DIRECT)):   # no direct dnsmasq: nothing to ask it, no conntrack run
-        return 0
+        return n6
     if not runner.which("conntrack"):
         return None
     b = addr.base(st)
-    n = 0
+    n = n6
     for proto in ("udp", "tcp"):
         res = runner.run(["conntrack", "-L", "-p", proto, "--reply-port-src", str(dnsd.PORT_DIRECT)], timeout=10)
         stale = set()
@@ -2971,4 +3122,4 @@ def flush_conntrack(runner, st):
         return None
     res = runner.run(["conntrack", "-D", "-s", str(addr.base(st))], timeout=30)
     m = re.search(r"(\d+) flow entr", (res.err or "") + (res.out or ""))
-    return int(m.group(1)) if m else 0
+    return (int(m.group(1)) if m else 0) + v6net.ct_base(runner, st)     # V6T (С-2): ``-f ipv6 -s P::/48``

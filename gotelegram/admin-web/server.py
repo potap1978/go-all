@@ -60,7 +60,7 @@ ADMIN_TOKEN_FILE = Path(os.getenv("GOTELEGRAM_ADMIN_TOKEN_FILE", str(ADMIN_DIR /
 
 HOST = os.getenv("GOTELEGRAM_ADMIN_HOST", "127.0.0.1")
 PORT = int(os.getenv("GOTELEGRAM_ADMIN_PORT", "1984"))
-VERSION = "2.10.50"  # запасное значение: живое берётся из config.json / lib/common.sh
+VERSION = "2.10.61"  # запасное значение: живое берётся из config.json / lib/common.sh
 ADMIN_TOKEN_HEADER = "X-GoTelegram-Token"
 ADMIN_TOKEN_PARAM = "token"
 ADMIN_TOKEN_ENV = "GOTELEGRAM_ADMIN_TOKEN"
@@ -100,6 +100,8 @@ _LAST_TELEMT_RESTART = 0.0
 # в окно, оставался мёртвым, а удалённый продолжал пускать до следующего рестарта.
 _TELEMT_RESTART_LOCK = threading.Lock()
 _TELEMT_RESTART_TIMER: threading.Timer | None = None
+# True — в конфиг попало то, что ядро читает только при старте ([web.limits])
+_TELEMT_RESTART_REQUIRED = False
 TRAFFIC_WINDOWS = {
     "15m": 15 * 60,
     "1h": 60 * 60,
@@ -192,6 +194,7 @@ _MISS = object()
 PUBLIC_IP_TTL = 300.0
 PUBLIC_IP_RETRY_TTL = 30.0
 SITE_STATUS_TTL = 60.0
+SITE_PROBE_TIMEOUT = 5  # curl --max-time для проверки сайта (локально, без DNS)
 CSV_TAIL_MIN_BYTES = 96 * 1024
 CSV_TAIL_MAX_BYTES = 4 * 1024 * 1024
 
@@ -1152,15 +1155,34 @@ def _strip_web_profiles(lines: list[str]) -> list[str]:
     return out
 
 
+# (mtime_ns, size, inode) → (WEB-listener есть, host vhost). web_link зовётся на
+# каждый ключ в /api/users и /api/overview, а файл с сотнями профилей WEB
+# тяжёлый: перечитываем, только когда он сменился.
+_WEB_CORE_CACHE: dict[str, Any] = {"sig": None, "info": (False, "")}
+
+
+def _web_core_info() -> tuple[bool, str]:
+    """(WEB собран в конфиге ядра, host первого [[web.vhosts]]); не прочитать — (False, "")."""
+    try:
+        st = TELEMT_CONFIG.stat()
+        sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+        cached = dict(_WEB_CORE_CACHE)
+        if cached["sig"] == sig:
+            return cached["info"]
+        core = TELEMT_CONFIG.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False, ""
+    info = ('\ntransport = "web"' in ("\n" + core), _web_vhost_host_in(core))
+    _WEB_CORE_CACHE.update({"sig": sig, "info": info})
+    return info
+
+
 def web_configured_in_core() -> bool:
     """WEB реально собран в конфиге ядра (есть WEB-listener), а не только включён флагом.
 
     Флаг мог остаться от ядра, которое WEB не умеет, — ссылка была бы мёртвой.
     """
-    try:
-        return '\ntransport = "web"' in ("\n" + TELEMT_CONFIG.read_text(encoding="utf-8", errors="ignore"))
-    except OSError:
-        return False
+    return _web_core_info()[0]
 
 
 def web_link(secret: str, config: dict[str, Any] | None = None) -> str:
@@ -1173,10 +1195,37 @@ def web_link(secret: str, config: dict[str, Any] | None = None) -> str:
     domain = str(config.get("domain", "") or "")
     if str(config.get("mode", "lite")) != "pro" or not domain:
         return ""
-    return f"tg://webproxy?server={domain}&secret=dd{secret}"
+    # Имя — из WEB-vhost ядра: при отдельном имени WEB capability считается от
+    # него, и ссылка с основным доменом была бы мёртвой.
+    host = web_vhost_host() or domain
+    return f"tg://webproxy?server={host}&secret=dd{secret}"
+
+
+def web_vhost_host() -> str:
+    """host первого [[web.vhosts]] из конфига ядра; пусто — нет."""
+    return _web_core_info()[1]
+
+
+def _web_vhost_host_in(core: str) -> str:
+    """host первого [[web.vhosts]] из текста конфига ядра; пусто — нет."""
+    in_vhost = False
+    for raw in core.splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            in_vhost = line == "[[web.vhosts]]"
+            continue
+        key, eq, value = line.partition("=")
+        # ровно ключ host (не hosts/hostname), значение без хвостового комментария
+        if in_vhost and eq and key.strip() == "host":
+            value = value.strip()
+            if value.startswith('"'):
+                return value[1:].split('"', 1)[0]
+            return value.split("#", 1)[0].strip()
+    return ""
 
 
 def write_telemt_users(users: dict[str, str]) -> None:
+    global _TELEMT_RESTART_REQUIRED
     TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
     lines = TELEMT_CONFIG.read_text(encoding="utf-8", errors="ignore").splitlines() if TELEMT_CONFIG.exists() else []
     # Неизвестные панели имена сохраняем как есть, а не выкидываем при перезаписи.
@@ -1208,7 +1257,11 @@ def write_telemt_users(users: dict[str, str]) -> None:
     out = _strip_web_profiles(out)
     if any(line.strip() == "[[web.vhosts]]" for line in out):
         out.extend(_web_profile_lines(rendered))
+    had_web_limits = any(line.strip() == "[web.limits]" for line in out)
     out = _ensure_web_limits(out)
+    if not had_web_limits and any(line.strip() == "[web.limits]" for line in out):
+        # [web.limits] ядро читает только при старте — применит его лишь рестарт
+        _TELEMT_RESTART_REQUIRED = True
 
     tmp = TELEMT_CONFIG.with_name(TELEMT_CONFIG.name + ".tmp")
     # flush+fsync до rename: обрыв питания иначе мог оставить пустой config.toml — без единого ключа.
@@ -1334,6 +1387,219 @@ def request_service_restart(name: str) -> bool:
             return code == 0
     code, _, _ = run(["systemctl", "--no-block", "restart", name], timeout=5)
     return code == 0
+
+
+# ── Правки ключей без рестарта ────────────────────────────────────────────────
+# Рестарт telemt рвёт ВСЕХ клиентов: 443 закрыт ~10 с, ME-пул поднимается заново.
+# Ядро же само перечитывает config.toml (inotify-watcher и SIGHUP) и на лету
+# применяет [access.users], [access.user_max_unique_ips] и (3.5.x) профили WEB.
+# Поэтому: SIGHUP главному процессу и подтверждение через API ядра; не подтвердилось
+# за TELEMT_RELOAD_TIMEOUT — прежний рестарт. Та же логика — у бота и в lib/users.sh.
+#
+# Отзыв ключа (удаление, выключение) горячо — только с 3.5.14: там ядро рвёт живые
+# сессии отозванного секрета. В 3.4.18 и 3.5.5 перезагрузка конфига закрывает лишь
+# новые подключения, а уже открытые жили бы до разрыва — поэтому там рестарт.
+TELEMT_HOT_REVOKE_MIN_VERSION = (3, 5, 14)
+TELEMT_RELOAD_TIMEOUT = float(os.getenv("GOTELEGRAM_TELEMT_RELOAD_TIMEOUT", "8"))
+# watcher ядра: дебаунс 50 мс, разбор и проверка конфига — с запасом
+TELEMT_RELOAD_SETTLE = 0.6
+TELEMT_RELOAD_POLL = 0.25
+_TELEMT_APPLY_LOCK = threading.Lock()
+_TELEMT_APPLY_PENDING: dict[str, Any] | None = None
+_TELEMT_APPLY_RUNNING = False
+
+
+def _telemt_version_tuple(raw: Any) -> tuple[int, ...]:
+    m = re.match(r"\s*v?(\d+)\.(\d+)(?:\.(\d+))?", str(raw or ""))
+    return tuple(int(x or 0) for x in m.groups()) if m else ()
+
+
+def _telemt_api_data(payload: Any) -> dict[str, Any] | None:
+    if not isinstance(payload, dict) or payload.get("ok") is False:
+        return None
+    data = payload.get("data")
+    return data if isinstance(data, dict) else None
+
+
+def _telemt_int(data: dict[str, Any] | None, key: str) -> int:
+    try:
+        return int((data or {}).get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _telemt_config_applied(before: dict[str, Any] | None, now: dict[str, Any] | None,
+                           written: float, settled: bool, strict: bool = False) -> bool:
+    """Видит ли работающее ядро config.toml, записанный в момент written (mtime).
+
+    Признаки из GET /v1/system/info (одинаковы в 3.4.18 и 3.5.x):
+    - процесс стартовал в следующую секунду после записи или позже — читал уже новый файл;
+    - у того же процесса вырос config_reload_count — ядро опубликовало новый снимок конфига
+      (счётчик растёт только на опубликованном снимке, не на каждом SIGHUP);
+    - last_config_reload_epoch_secs не раньше записи — снимок успел опубликовать
+      inotify-watcher, и SIGHUP уже ничего не меняет. Этот признак берём лишь после паузы
+      на разбор (settled): в ту же секунду мог лечь снимок от предыдущей записи.
+
+    strict — before снят ДО записи файла: тогда достаточно роста счётчика, а
+    секундный признак по времени не нужен (он путает соседние записи в одну секунду).
+    """
+    if not now:
+        return False
+    written_secs = int(written)
+    started = _telemt_int(now, "process_started_at_epoch_secs")
+    if started > written_secs:
+        return True
+    if (before and started == _telemt_int(before, "process_started_at_epoch_secs")
+            and _telemt_int(now, "config_reload_count") > _telemt_int(before, "config_reload_count")):
+        return True
+    if strict:
+        return False
+    return settled and _telemt_int(now, "last_config_reload_epoch_secs") >= written_secs
+
+
+def _telemt_not_found(payload: Any) -> bool:
+    """Ответ API ядра «такого ключа нет» (404, error.code = not_found)."""
+    if not isinstance(payload, dict) or payload.get("ok") is not False:
+        return False
+    err = payload.get("error")
+    code = err.get("code") if isinstance(err, dict) else err
+    return str(code or "") == "not_found"
+
+
+def _telemt_users_in_runtime(names: list[str]) -> bool:
+    """Новые ключи видны работающему ядру (поле in_runtime в GET /v1/users/{имя})."""
+    for name in names:
+        payload = telemt_api(f"/v1/users/{urllib.parse.quote(name, safe='')}", http_errors=True)
+        # Ключа уже нет в config.toml (успели удалить) — проверять нечего. Прочие
+        # ok:false (401, 5xx, ядро не разобрало файл) — не подтверждение.
+        if _telemt_not_found(payload):
+            continue
+        data = _telemt_api_data(payload)
+        if not data or data.get("in_runtime") is not True:
+            return False
+    return True
+
+
+def telemt_reload_mark() -> dict[str, Any] | None:
+    """Снимок /v1/system/info ДО записи config.toml — точка отсчёта для подтверждения.
+
+    Рост config_reload_count от этого снимка однозначно значит «ядро опубликовало
+    конфиг, записанный после него». None — API молчит, подтверждение по-старому.
+    """
+    return _telemt_api_data(telemt_api("/v1/system/info"))
+
+
+def telemt_hot_reload(revoke: bool = False, names: list[str] | None = None,
+                      before: dict[str, Any] | None = None) -> bool:
+    """Применить записанный config.toml без рестарта. False — нужен прежний рестарт.
+
+    before — снимок telemt_reload_mark() до записи файла (или None).
+    """
+    names = list(names or [])
+    strict = bool(before)
+    if _TELEMT_RESTART_REQUIRED:
+        return False
+    code, out, _ = run(["systemctl", "is-active", "telemt"], timeout=5)
+    if code != 0 or out.strip() != "active":
+        return False
+    try:
+        written = TELEMT_CONFIG.stat().st_mtime
+    except OSError:
+        return False
+    info = _telemt_api_data(telemt_api("/v1/system/info"))
+    if not info:
+        return False  # API ядра молчит — подтвердить нечем
+    if revoke and _telemt_version_tuple(info.get("version")) < TELEMT_HOT_REVOKE_MIN_VERSION:
+        return False
+    deadline = time.monotonic() + TELEMT_RELOAD_TIMEOUT
+    # SIGHUP до того, как ядро повесило обработчик, по умолчанию убивает процесс:
+    # шлём только ядру, которое уже не меньше секунды в статусе ready
+    while True:
+        if _telemt_config_applied(before, info, written, False, strict) and _telemt_users_in_runtime(names):
+            return True
+        init = _telemt_api_data(telemt_api("/v1/runtime/initialization")) or {}
+        ready_at = _telemt_int(init, "ready_at_epoch_secs")
+        if init.get("status") == "ready" and ready_at and time.time() - ready_at >= 2:  # ready_at округлён вниз до секунды
+            break
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(TELEMT_RELOAD_POLL * 2)
+        info = _telemt_api_data(telemt_api("/v1/system/info"))
+        if not info:
+            return False
+    code, out, _ = run(["systemctl", "show", "-p", "MainPID", "--value", "telemt"], timeout=5)
+    pid = int(out.strip()) if code == 0 and out.strip().isdigit() else 0
+    if pid <= 1:
+        return False
+    # Пока читали MainPID, ядро могли перезапустить (install.sh, бот): новый
+    # процесс до регистрации обработчика SIGHUP от него умрёт. Тот же старт
+    # процесса до и после чтения PID — значит PID принадлежит готовому ядру.
+    again = _telemt_api_data(telemt_api("/v1/system/info"))
+    if (not again or _telemt_int(again, "process_started_at_epoch_secs")
+            != _telemt_int(info, "process_started_at_epoch_secs")):
+        # без HUP: новый процесс, стартовавший после записи, уже читал свежий файл
+        return bool(_telemt_config_applied(before, again, written, False, strict)
+                    and _telemt_users_in_runtime(names))
+    try:
+        os.kill(pid, signal.SIGHUP)
+    except OSError:
+        return False
+    sent = time.monotonic()
+    while time.monotonic() < deadline:
+        time.sleep(TELEMT_RELOAD_POLL)
+        now = _telemt_api_data(telemt_api("/v1/system/info"))
+        settled = time.monotonic() - sent >= TELEMT_RELOAD_SETTLE
+        if (_telemt_config_applied(before or info, now, written, settled, strict)
+                and _telemt_users_in_runtime(names)):
+            return True
+    return False
+
+
+def _telemt_apply_worker() -> None:
+    """Один исполнитель на все правки: пока применяет одну, следующие копятся в одну."""
+    global _TELEMT_APPLY_PENDING, _TELEMT_APPLY_RUNNING, _TELEMT_RESTART_REQUIRED
+    while True:
+        with _TELEMT_APPLY_LOCK:
+            job, _TELEMT_APPLY_PENDING = _TELEMT_APPLY_PENDING, None
+            if job is None:
+                _TELEMT_APPLY_RUNNING = False
+                return
+        try:
+            applied = telemt_hot_reload(job["revoke"], sorted(job["names"]), job.get("before"))
+        except Exception as exc:
+            print(f"telemt hot reload failed: {exc}", file=sys.stderr)
+            applied = False
+        if not applied:
+            _TELEMT_RESTART_REQUIRED = False
+            request_service_restart("telemt")
+
+
+def request_telemt_apply(change: str = "add", names: list[str] | None = None,
+                        before: dict[str, Any] | None = None) -> bool:
+    """Применить правку ключей в config.toml: перезагрузка конфига, рестарт — запасной путь.
+
+    change: "add" (новый или включённый ключ — его имя в names), "limit" (лимит IP),
+    "revoke" (удалённый или выключенный ключ). Применение идёт фоном — ответ API не ждёт
+    ядро, как и прежний рестарт с --no-block.
+    before — telemt_reload_mark(), снятый до записи файла. В объединённом задании
+    берём снимок последней записи: рост счётчика от него покрывает и прежние.
+    """
+    global _TELEMT_APPLY_PENDING, _TELEMT_APPLY_RUNNING
+    with _TELEMT_APPLY_LOCK:
+        job = _TELEMT_APPLY_PENDING or {"revoke": False, "names": set()}
+        job["revoke"] = job["revoke"] or change == "revoke"
+        job["names"].update(n for n in (names or []) if n)
+        job["before"] = before
+        _TELEMT_APPLY_PENDING = job
+        if _TELEMT_APPLY_RUNNING:
+            return True
+        _TELEMT_APPLY_RUNNING = True
+    try:
+        threading.Thread(target=_telemt_apply_worker, name="telemt-apply", daemon=True).start()
+    except RuntimeError:
+        # поток не создался — применяем здесь же, лишь бы не потерять правку
+        _telemt_apply_worker()
+    return True
 
 
 def service_status(name: str) -> str:
@@ -1724,11 +1990,29 @@ def read_tls_domain() -> str:
     return ""
 
 
-def telemt_api(path: str) -> Any:
+def telemt_api(path: str, http_errors: bool = False) -> Any:
+    """GET к API ядра. http_errors — отдать тело ответа 4xx/5xx вместо None.
+
+    urllib на 404 бросает HTTPError, и «ключа нет» ({"ok":false, not_found})
+    терялось вместе с сетевыми ошибками: подтверждение применения ждало до
+    таймаута и рестартовало ядро зря.
+    """
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:9091{path}", timeout=1.8) as resp:
             payload = resp.read(256 * 1024)
         return json.loads(payload.decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            if not http_errors:
+                return None
+            parsed = json.loads(exc.read(64 * 1024).decode("utf-8"))
+        except Exception:
+            parsed = None
+        finally:
+            exc.close()
+        if isinstance(parsed, dict):
+            return parsed
+        return {"ok": False, "error": {"code": "not_found"}} if exc.code == 404 else None
     except Exception:
         return None
 
@@ -1736,9 +2020,16 @@ def telemt_api(path: str) -> Any:
 def site_status(config: dict[str, Any] | None = None, force: bool = False) -> dict[str, Any]:
     """Masquerade-site reachability, cached for SITE_STATUS_TTL seconds.
 
-    The curl below may block for 8 seconds and used to run inside every
-    /api/overview, i.e. every 5 seconds. In lite mode there is no site to
-    check at all.
+    curl goes to 127.0.0.1:443 with the domain as SNI (--resolve), not
+    through DNS: a lossy first resolver in the hoster's /etc/resolv.conf made
+    the check time out on a live site. 443 listens on 0.0.0.0 in every Pro
+    variant, so this is the same chain inside the server (443 -> core/nginx
+    -> site). DNS, the hoster's network and an outer firewall are not seen
+    here; DNS has its own banners. --noproxy: with https_proxy in the
+    environment curl would go to the proxy and ignore --resolve.
+    The curl may block for SITE_PROBE_TIMEOUT (5) seconds and used to run
+    inside every /api/overview, i.e. every 5 seconds. In lite mode there is
+    no site to check at all.
     """
     config = config if config is not None else (load_json(GOTELEGRAM_CONFIG, {}) or {})
     if not isinstance(config, dict):
@@ -1759,7 +2050,12 @@ def site_status(config: dict[str, Any] | None = None, force: bool = False) -> di
         if entry and not force and entry[0][0] == host and now < entry[0][1]:
             return dict(entry[1])
 
-    code, stdout, stderr = run(["curl", "-k", "-L", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "8", url], timeout=10)
+    code, stdout, stderr = run(
+        ["curl", "-k", "-L", "-sS", "-o", "/dev/null", "-w", "%{http_code}",
+         "--max-time", str(SITE_PROBE_TIMEOUT), "--noproxy", "*",
+         "--resolve", f"{host}:443:127.0.0.1", url],
+        timeout=SITE_PROBE_TIMEOUT + 2,
+    )
     raw_code = stdout.strip()
     try:
         http_code = int(raw_code)
@@ -2473,13 +2769,38 @@ def host_name_only(raw: str) -> str:
 
 
 WEB_CARRIERS = {"https", "https-lanes", "websocket", "websocket-lanes"}
+# Отдельное имя WEB (www.домен): полную проверку (DNS, сертификат) делает
+# install.sh --action=web-host, здесь отсекаем только очевидный мусор.
+# Последняя метка — не одни цифры: «1.2.3.45» certbot'у не нужен.
+WEB_HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+(?![0-9]+$)[a-z0-9-]{2,63}$")
+# Худший путь web-host: два certbot по ≤100 с, перестройка WEB с ожиданием
+# старта ядра до 90 с и откат на прежнее имя. Убить install.sh посреди отката
+# хуже, чем подождать.
+WEB_HOST_TIMEOUT = 420
+# Одно изменяющее WEB-действие за раз: вторая вкладка или повторный клик не
+# запустят certbot параллельно первому.
+_WEB_ACTION_LOCK = threading.Lock()
 
 
-def web_cli(action: str, carrier: str = "", timeout: int = 30) -> tuple[dict[str, Any], str]:
+def web_host_is_sub(host: str, domain: str) -> bool:
+    """Имя WEB — поддомен основного домена (www.домен). Домен не известен — не судим."""
+    domain = str(domain or "").strip().lower().rstrip(".")
+    return not domain or host.endswith("." + domain)
+
+
+def web_host_normalize(value: str) -> str:
+    """Имя WEB из запроса: нижний регистр; пусто — не похоже на имя домена."""
+    host = str(value or "").strip().lower().rstrip(".")
+    return host if WEB_HOST_RE.match(host) else ""
+
+
+def web_cli(action: str, carrier: str = "", timeout: int = 30, host: str = "") -> tuple[dict[str, Any], str]:
     """Run one install.sh --action=web-* and return (data, error) — как warp_cli."""
     cmd = ["bash", str(INSTALL_DIR / "install.sh"), f"--action={action}", "--json"]
     if carrier:
         cmd.append(f"--carrier={carrier}")
+    if host:
+        cmd.append(f"--host={host}")
     code, out, err = run(cmd, timeout=timeout)
     data: dict[str, Any] = {}
     for line in reversed((out or "").splitlines()):
@@ -3104,17 +3425,40 @@ class AdminHandler(BaseHTTPRequestHandler):
         if path == "/api/web":
             act = str(body.get("action") or "")
             carrier = str(body.get("carrier") or "").strip()
-            amap = {"on": "web-on", "off": "web-off", "carrier": "web-carrier"}
+            amap = {"on": "web-on", "off": "web-off", "carrier": "web-carrier", "host": "web-host"}
             if act not in amap:
-                self.send_error_json(400, "action must be on|off|carrier")
+                self.send_error_json(400, "action must be on|off|carrier|host")
                 return
             if act == "carrier" and carrier not in WEB_CARRIERS:
                 self.send_error_json(400, "carrier must be one of " + ", ".join(sorted(WEB_CARRIERS)))
                 return
-            # включение перезапускает telemt и ждёт его готовности до 90 с
-            data, error = web_cli(amap[act], carrier if act == "carrier" else "", timeout=300)
+            host = ""
+            if act == "host":
+                host = web_host_normalize(str(body.get("host") or ""))
+                if not host:
+                    self.send_json({"ok": False, "data": {"code": "bad_host"}, "error": "host must be a domain name"}, 400)
+                    return
+                # не поддомен основного домена — install.sh всё равно откажет
+                domain = str((load_json(GOTELEGRAM_CONFIG, {}) or {}).get("domain") or "")
+                if not web_host_is_sub(host, domain):
+                    self.send_json({"ok": False, "data": {"code": "web_host_not_sub"},
+                                    "error": "host must be a subdomain of the main domain"}, 400)
+                    return
+            if not _WEB_ACTION_LOCK.acquire(blocking=False):
+                self.send_json({"ok": False, "data": {"code": "busy"}, "error": "another WEB action is running"}, 409)
+                return
+            try:
+                # включение перезапускает telemt и ждёт его готовности до 90 с;
+                # имя WEB — проверка DNS и certbot --expand, см. WEB_HOST_TIMEOUT
+                data, error = web_cli(amap[act], carrier if act == "carrier" else "",
+                                      timeout=WEB_HOST_TIMEOUT if act == "host" else 300, host=host)
+            finally:
+                _WEB_ACTION_LOCK.release()
             if not data:
-                self.send_json({"ok": False, "data": {}, "error": error or "WEB action returned no result"}, 502)
+                # таймаут или ответ без JSON: install.sh мог не закончить — код
+                # transport панель показывает как «итог не известен, проверьте позже»
+                self.send_json({"ok": False, "data": {"code": "transport"},
+                                "error": error or "WEB action returned no result"}, 502)
                 return
             ok = str(data.get("status") or "") != "error"
             self.send_json({"ok": ok, "data": data, "error": "" if ok else str(data.get("message") or "")}, 200 if ok else 502)
@@ -3153,6 +3497,8 @@ class AdminHandler(BaseHTTPRequestHandler):
                 return
             try:
                 with FileLock(USER_LOCK_FILE):
+                    # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
+                    mark = telemt_reload_mark()
                     records = read_user_records()
                     if name in records:
                         self.send_error_json(409, "user already exists")
@@ -3165,7 +3511,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.send_error_json(500, f"failed to save config: {exc}")
                 return
-            restart_requested = request_service_restart("telemt")
+            restart_requested = request_telemt_apply("add", [name], before=mark)
             self.send_json({"ok": True, "data": user_payload(name, secret, True, 0), "restart": {"mode": "async", "requested": restart_requested}})
         elif path.startswith("/api/users/") and path.endswith("/max-ips"):
             name = urllib.parse.unquote(path[len("/api/users/"):-len("/max-ips")])
@@ -3176,21 +3522,26 @@ class AdminHandler(BaseHTTPRequestHandler):
                 return
             try:
                 with FileLock(USER_LOCK_FILE):
+                    # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
+                    mark = telemt_reload_mark()
                     records = read_user_records()
                     if name not in records:
                         self.send_error_json(404, "user not found")
                         return
                     limits = read_user_max_unique_ips()
+                    # тот же лимит — конфиг не трогаем: ядру нечего применять
+                    limit_changed = limits.get(name, 0) != limit
                     if limit > 0:
                         limits[name] = limit
                     else:
                         limits.pop(name, None)
-                    write_user_max_unique_ips(limits)
+                    if limit_changed:
+                        write_user_max_unique_ips(limits)
                     record = read_user_records()[name]
             except Exception as exc:
                 self.send_error_json(500, f"failed to save config: {exc}")
                 return
-            restart_requested = request_service_restart("telemt")
+            restart_requested = request_telemt_apply("limit", before=mark) if limit_changed else True
             self.send_json({"ok": True, "data": user_payload(
                 name,
                 record["secret"],
@@ -3206,12 +3557,16 @@ class AdminHandler(BaseHTTPRequestHandler):
             enabled = bool(body.get("enabled"))
             try:
                 with FileLock(USER_LOCK_FILE):
+                    # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
+                    mark = telemt_reload_mark()
                     active = read_telemt_users()
                     disabled = read_disabled_users()
                     records = read_user_records()
                     if name not in records:
                         self.send_error_json(404, "user not found")
                         return
+                    # ключ уже в нужном состоянии — в [access.users] ничего не меняется
+                    state_changed = (name in active) != enabled
                     if enabled:
                         secret = disabled.pop(name, records[name]["secret"])
                         active[name] = secret
@@ -3227,7 +3582,11 @@ class AdminHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.send_error_json(500, f"failed to save config: {exc}")
                 return
-            restart_requested = request_service_restart("telemt")
+            restart_requested = True
+            if state_changed:
+                # выключение — отзыв ключа; включение — новый ключ, его ядро обязано увидеть
+                restart_requested = (request_telemt_apply("add", [name], before=mark) if enabled
+                                     else request_telemt_apply("revoke", before=mark))
             self.send_json({"ok": True, "data": user_payload(
                 name,
                 secret,
@@ -3298,23 +3657,31 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
         try:
             with FileLock(USER_LOCK_FILE):
+                # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
+                mark = telemt_reload_mark()
                 active = read_telemt_users()
                 disabled = read_disabled_users()
                 records = read_user_records()
                 if name not in records:
                     self.send_error_json(404, "user not found")
                     return
-                active.pop(name, None)
+                was_active = active.pop(name, None) is not None
                 disabled.pop(name, None)
                 limits = read_user_max_unique_ips()
-                limits.pop(name, None)
+                had_limit = limits.pop(name, None) is not None
                 write_telemt_users(active)
                 write_disabled_users(disabled)
                 write_user_max_unique_ips(limits)
         except Exception as exc:
             self.send_error_json(500, f"failed to save config: {exc}")
             return
-        restart_requested = request_service_restart("telemt")
+        # ключ из disabled_users.json ядру не известен — отзывать в нём нечего,
+        # а без него и без лимита конфиг ядра не изменился вовсе
+        restart_requested = True
+        if was_active:
+            restart_requested = request_telemt_apply("revoke", before=mark)
+        elif had_limit:
+            restart_requested = request_telemt_apply("limit", before=mark)
         self.send_json({"ok": True, "restart": {"mode": "async", "requested": restart_requested}})
 
     def send_static(self, parsed: urllib.parse.ParseResult) -> None:

@@ -28,6 +28,21 @@ organisations), written only after Telegram took the message; a calm mode (full,
 entry is news again. Organisations once named stay named while the consent is in force (``full``): the lists drop one
 and bring it back, or the full mode calms down between — no repeat, only a really new one is said (REV-s1-r67 П-4). Always sent (no switch), only on a node with the gateway set up.
 
+The path of traffic by levels (3.3.7.16 Ф14, SPEC-R2 «Бот», REV З-6): once a minute, with ⚠РФ, the bot reads
+``gateway.cfg_warn`` (the compile of the levels: a source of the path with a broken link — a deleted group of exits,
+template… — and the field its people take the safe value of: «Куда» — block) and says ONE message «⛔ Путь трафика
+сломан» naming the lines that are new — the source (a group of users, a template), the field, what is gone — with the
+button of the panel sign-in. What was said — ``cfg_sent`` in monitor.json (the keys src|field|why|ref), written only
+after Telegram took the message: the same lines — no repeat; fewer — silence; fixed — nothing; broken again — news
+again. The switch ``notify.push.cfg_broken`` (on by default) silences the bot only: the lines are remembered as said.
+
+The address of the giving (3.3.7.17, SPEC-R4 §5.5): once a minute, with ⚠РФ, the bot reads the pins of the levels
+(``cfg.addr.pin``) and says ONE message «закреплённый адрес 2 не выдаётся: 3 устройства на общем правиле» when a pinned
+address stops being given (off, gone from the machine, its number gone — ``give.pin_of`` ``pin_off``). What was said —
+``addr_sent`` in monitor.json (the sorted pairs «device:N»), written only after Telegram took the message: the same or
+fewer — silence; fixed — nothing; a new pair — news. The switch of «Путь трафика сломан» ``notify.push.cfg_broken``
+(the same, no switch of its own — the decision of the coordinator, 3.3.7.17) silences the bot only. No buttons.
+
 The health of the node (SPEC-node-score §3.5, §2.1; A6): an event ``host_*`` carries ``args.push`` — the decision of
 ``hostmon`` (the switch, the alarm of the rule, ``host_level``); the bot sends exactly by it (``sends``), the icon by
 ``args.level``. Without the gateway the bot itself is the owner of the light health (``host_tick``, bot/hostwatch.py).
@@ -50,6 +65,8 @@ TICK = 1.0
 GW_EVERY = 10.0
 GW_MAX_AGE = 3600
 RF_EVERY = 60.0             # s: the mode ⚠РФ changes with a write of the state or with the lists — a minute is enough
+CFG_KIND = "cfg_broken"     # 3.3.7.16 Ф14: the switch of the push «Путь трафика сломан» (``gateway.notify.push``)
+CFG_LINES_MAX = 10          # lines of one message; the rest — «и ещё N»
 GW_ICONS = {"exit_dead": "🔴", "exit_alive": "🟢", "inbound_down": "🔴", "inbound_up": "🟢",
             "gw_part_restored": "🛠",
             # stage 1 (SE §3.6)
@@ -67,7 +84,10 @@ GW_ICONS = {"exit_dead": "🔴", "exit_alive": "🟢", "inbound_down": "🔴", "
             "bench_skipped_day": "⏭",                         # the schedule of the checks (SS §2.5 п. 7, B11)
             # 3.3.7.15 F9: the safe application of F7 (the words — gw_pending.event.*, lane Г) and the prefix of F10;
             # no switch of their own: always sent (a revert nobody confirmed is news for the owner)
-            "settings_reverted": "↩️", "settings_revert_failed": "❗", "ip6_prefix_changed": "🌐"}
+            "settings_reverted": "↩️", "settings_revert_failed": "❗", "ip6_prefix_changed": "🌐",
+            # 3.3.7.17 Ш9: the guard «замолчал» (gw/edge.py); sent always until the switch ``addr_dark`` comes with
+            # its place on the page (Ш13), then it rules the three (PUSH_OF)
+            "addr_dark": "🔕", "addr_back": "🔔", "addr_dark_host": "🔕"}
 HOST_ICONS = {"warn": "🟡", "crit": "🔴", "ok": "🟢", "na": "⚪"}
 GW_UNSTABLE_ICON = "🟠"     # the summary «нестабилен» (an exit state event with ``flaps``, SE §8.2)
 GW_KINDS = ("exit_dead", "exit_alive", "inbound_down", "inbound_up", "gw_part_restored",   # texts: bot.mon.gw_<kind>
@@ -77,7 +97,8 @@ GW_KINDS = ("exit_dead", "exit_alive", "inbound_down", "inbound_up", "gw_part_re
             "speedtest_budget", "xray_rejected", "xray_ru_open", "xray_ru_closed", "ru_guard",
             "host_cpu", "host_steal", "host_io", "host_mem", "host_disk", "host_net", "host_conntrack", "host_clock",
             "host_cert", "host_loss", "bench_done", "bench_skipped_day",
-            "settings_reverted", "settings_revert_failed", "ip6_prefix_changed")
+            "settings_reverted", "settings_revert_failed", "ip6_prefix_changed",
+            "addr_dark", "addr_back", "addr_dark_host")
 HOST_KINDS = tuple(k for k in GW_KINDS if k.startswith("host_"))      # = gw.hostmon.HOST_KINDS (a test compares them)
 NODE_KINDS = HOST_KINDS + ("bench_done",)      # the lines of the node itself: without the title «🛡 Шлюз» (HostLine)
 HOST_EVERY = hostwatch.HOST_EVERY
@@ -93,7 +114,8 @@ def _push_default():
 
 
 PUSH_OF = {"node_online": "node_offline",       # the kind whose switch rules this one (the summary of an outage)
-           "node_ru_online": "node_ru_offline"}
+           "node_ru_online": "node_ru_offline",
+           "addr_back": "addr_dark", "addr_dark_host": "addr_dark"}     # Ш9: the guard — one switch (Ш13)
 NO_PUSH = ("xray_rejected",                     # the feed of the panel and the journal only (SE §3.6)
            "group_regrouped")                   # F14: «Разложить заново» — the owner pressed it in the panel
 NODE_HOLD = GW_MAX_AGE      # s: an outage with no ``node_online`` this long — the bot says what it holds (a lost event)
@@ -133,6 +155,10 @@ class Monitor(object):
         self._gw_offline_at = 0         # when live.policy last said the node is offline (memory only)
         rf = doc.get("rf_sent")
         self._rf_sent = rf if isinstance(rf, str) else None
+        cs = doc.get("cfg_sent")      # 3.3.7.16 Ф14: the keys of the broken sources of the path already said
+        self._cfg_sent = sorted(set(x for x in cs if isinstance(x, str))) if isinstance(cs, list) else []
+        ad = doc.get("addr_sent")     # 3.3.7.17: the pairs «device:N» of the pins not given, already said
+        self._addr_sent = sorted(set(x for x in ad if isinstance(x, str))) if isinstance(ad, list) else []
         ru = doc.get("ru_told")         # T15 Q5: the ``ts`` of the node_ru_offline said by ``ru_hold_tick``
         self._ru_told = ru if isinstance(ru, (int, float)) and not isinstance(ru, bool) else None
         self._rf_at = 0.0
@@ -167,7 +193,7 @@ class Monitor(object):
     def _persist(self):
         with self._lock:
             doc = {"v": 1, "alerted": dict(self._alerted), "gw_ts": self._gw_seen, "rf_sent": self._rf_sent,
-                   "ru_told": self._ru_told}
+                   "ru_told": self._ru_told, "cfg_sent": list(self._cfg_sent), "addr_sent": list(self._addr_sent)}
         try:
             store.write_json(_store_path(), doc)
         except OSError as e:
@@ -240,6 +266,8 @@ class Monitor(object):
         if time.monotonic() - self._rf_at >= RF_EVERY or self.sync:
             self._rf_at = time.monotonic()
             self.rf_tick()
+            self.cfg_tick()
+            self.addr_tick()
         if time.monotonic() - self._host_at >= HOST_EVERY:
             self._host_at = time.monotonic()
             self.host_tick(now)
@@ -327,6 +355,32 @@ class Monitor(object):
                 return                           # not taken — the next round says it again
             util.log_action("BOT rf: %s" % sig)
         self._rf_sent = sig
+        self._persist()
+
+    # ── the path of traffic by levels (3.3.7.16 Ф14) ──
+    def cfg_tick(self):
+        """One message on a new broken source of the path (module docstring); nothing to read — nothing."""
+        keys, text = cfg_news(self._cfg_sent)
+        if keys is None or keys == self._cfg_sent:
+            return
+        if text is not None:
+            if not self._send(text, inline([[(tr("bot.gw.btn_panel"), "gwl")]])):
+                return                           # not taken — the next round says it again
+            util.log_action("BOT cfg: %d broken source line(s) said" % len(set(keys) - set(self._cfg_sent)))
+        self._cfg_sent = keys
+        self._persist()
+
+    # ── the address of the giving (3.3.7.17) ──
+    def addr_tick(self):
+        """One message on a new pair «device × the number of its pin not given» (module docstring)."""
+        sig, text = addr_news(self._addr_sent)
+        if sig is None or sig == self._addr_sent:
+            return
+        if text is not None:
+            if not self._send(text):
+                return                           # not taken — the next round says it again
+            util.log_action("BOT addr: %d pin(s) not given said" % len(set(sig) - set(self._addr_sent)))
+        self._addr_sent = sig
         self._persist()
 
     # ── gateway ──
@@ -583,6 +637,132 @@ def rf_news(said=None):
         names = ", ".join(o["name"] for o in orgs if o.get("id") in new) or ", ".join(new)
         return sig, tr("bot.mon.rf_uncovered", names=h(names))
     return str(m), None
+
+
+def _cfg_key(w):
+    return "|".join(str(w.get(k) or "") for k in ("src", "field", "why", "ref"))
+
+
+def cfg_news(said=()):
+    """(the keys of ``gateway.cfg_warn`` now — sorted, the text or None) — the text names the lines not in ``said``
+    when the switch ``notify.push.cfg_broken`` is on; (None, None) — the state is not read or has no gateway."""
+    st = data.state_doc()
+    g = st.get("gateway") if isinstance(st, dict) else None
+    if not isinstance(g, dict):
+        return None, None
+    warn = g.get("cfg_warn")
+    rows = [w for w in (warn if isinstance(warn, list) else ()) if isinstance(w, dict)]
+    keys = sorted(set(_cfg_key(w) for w in rows))
+    known = set(said or ())
+    new = [w for w in rows if _cfg_key(w) not in known]
+    if not new or not push_on(CFG_KIND, push_switches()):
+        return keys, None
+    return keys, cfg_text(st, new)
+
+
+def addr_fallbacks(st, m):
+    """[(device, N, on)] — the devices whose nearest pin (device → user → group of users) leads to an address not given
+    now (``give.pin_of`` says ``pin_off``); ``on`` — where the giving went: the level whose pin acts now (``user``,
+    ``ugroup``), None — the general rule (REV-3317-Sh2 №7). In the order of the devices. A pin on an address the guard
+    «замолчал» took out (``why`` "dark", Ш9) is not here: its own push ``addr_dark`` tells it once (REV З-4)."""
+    from ..gw import give, model, ugroups
+    p = give.pool(st, m)
+    out = []
+    for d in model.devices(st):
+        now = give.pin_of(st, m, d, p)
+        if now["why"] != "pin_off":
+            continue
+        u = model.find_user(st, d.get("user"))
+        g = ugroups.group_of_user(st, d.get("user")) if u else None
+        for level, o in (("device", d), ("user", u), ("ugroup", g)):
+            tok = give.own(o).get("pin") if isinstance(o, dict) else None
+            if tok and give.pin_el(st, m, level, tok, p) is None:
+                out.append((d, int(tok[2:]), now["level"]))
+                break
+    return out
+
+
+def addr_news(said=()):
+    """(the pairs «device:N» now — sorted, the text or None) — the text names every pair now when one is not in ``said``
+    and the switch ``notify.push.cfg_broken`` is on (the push goes by it, no switch of its own); (None, None) — the
+    state is not read or has no gateway."""
+    from ..gw import addresses
+    st = data.state_doc()
+    if not isinstance(st.get("gateway") if isinstance(st, dict) else None, dict):
+        return None, None
+    try:
+        rows = addr_fallbacks(st, addresses.load_cache())
+    except Exception as e:                           # noqa: BLE001 — never stops the monitor: the next round reads again
+        util.log_action("BOT addr: %s" % type(e).__name__)
+        return None, None
+    sig = sorted(set("%s:%d" % (d.get("id"), n) for d, n, _ in rows))
+    if not set(sig) - set(said or ()) or not push_on(CFG_KIND, push_switches()):
+        return sig, None
+    return sig, addr_text(st, rows)
+
+
+def addr_text(st, rows):
+    """«📍 Закреплённый адрес не выдаётся» and a line per number × where the giving went: «адрес 2 не выдаётся:
+    3 устройства на общем правиле — Телефон (Мама), …» («на закреплении пользователя / группы» when a pin above acts,
+    REV-3317-Sh2 №7; at most CFG_LINES_MAX names a line); the names escaped (``h``)."""
+    from ..gw import model
+    order = {None: 0, "user": 1, "ugroup": 2}
+    by = {}
+    for d, n, on in rows:
+        u = model.find_user(st, d.get("user")) or {}
+        name = d.get("name") or d.get("id")
+        on = on if on in order else None
+        by.setdefault((n, order[on], on), []).append("%s (%s)" % (name, u["name"]) if u.get("name") else str(name))
+    lines = []
+    for key in sorted(by, key=lambda k: k[:2]):
+        n, _, on = key
+        names = by[key][:CFG_LINES_MAX]
+        more = len(by[key]) - len(names)
+        lines.append(tr("bot.mon.addr_fallback_line", n=n, who=trn("bot.mon.addr_fallback_dev", len(by[key])),
+                        on=tr("bot.mon.addr_fallback_on_" + (on or "rule")),
+                        names=h(", ".join(names)) + (" " + tr("bot.mon.addr_fallback_more", n=more) if more else "")))
+    return tr("bot.mon.addr_fallback", lines="\n".join(lines))
+
+
+def _cfg_src(st, src):
+    """«Группа «Семья»», «Шаблон «Дом»», «Шаблон «Дом» у группы «Семья»» of a source ``ug:<g>``, ``tpl:<t>``,
+    ``tpl:<t>@ug:<g>`` — the names as they are now (a name gone — its id)."""
+    from ..gw import cfg, ugroups
+    tid = gid = None
+    for part in str(src or "").split("@"):
+        if part.startswith("tpl:"):
+            tid = part[4:]
+        elif part.startswith("ug:"):
+            gid = part[3:]
+    grp = ugroups.find(st, gid) if gid else None
+    gname = grp["name"] if grp else (gid or "—")
+    if tid:
+        t = cfg.template(st, tid)
+        tname = t.get("name") if isinstance(t, dict) and isinstance(t.get("name"), str) and t.get("name") else tid
+        return tr("bot.mon.cfg_src_tpl_ug", tpl=tname, group=gname) if gid else tr("bot.mon.cfg_src_tpl", tpl=tname)
+    return tr("bot.mon.cfg_src_ug", group=gname)
+
+
+def _cfg_why(w):
+    from ..i18n import has
+    key = "gw_cfg.why." + str(w.get("why") or "")
+    return tr(key, ref=str(w.get("ref") or "—")) if has(key) else str(w.get("why") or "")
+
+
+def cfg_text(st, rows):
+    """«⛔ Путь трафика сломан» and a line per broken source (both fields of one source — one line: «Куда» in block
+    says it all), at most CFG_LINES_MAX; names and ids escaped (``h``)."""
+    merged = {}
+    for w in rows:
+        k = (str(w.get("src") or ""), str(w.get("why") or ""), str(w.get("ref") or ""))
+        merged.setdefault(k, [w, set()])[1].add(w.get("field"))
+    lines = []
+    for w, fields in list(merged.values())[:CFG_LINES_MAX]:
+        kind = "both" if fields >= {"route", "ru"} else ("route" if "route" in fields else "ru")
+        lines.append(tr("bot.mon.cfg_line_" + kind, src=h(_cfg_src(st, w.get("src"))), why=h(_cfg_why(w))))
+    if len(merged) > CFG_LINES_MAX:
+        lines.append(tr("bot.mon.cfg_more", n=len(merged) - CFG_LINES_MAX))
+    return tr("bot.mon.cfg_broken", lines="\n".join(lines))
 
 
 def open_ru(events):

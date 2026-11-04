@@ -18,6 +18,10 @@
     site vhost [--refresh] [--quiet] [--json]          our vhost by this version's template (no flag: only whether
                                                        it is current); nginx -t, the previous file back on a refusal
     site remove [--json]                               the domain away and /etc/kaskad/site but its pkgs (removal)
+    site shared443 status [--json]                     the shared 443 (gw/sni443.py): on or off, the map, «Перед
+                                                       откатом версии: kaskadctl site shared443 off» while on
+    site shared443 off [--json]                        switch it off (works with the panel broken); it is switched
+                                                       on only in the panel (SPEC-TT §6.3, Р-13)
 
 The templates of the cover site (``site templates``, ``site template …``) come from kaskad.site.templates when it is
 there. Every command takes --json (exactly one JSON document). A refusal of ``cert issue``/``cert renew`` prints the
@@ -422,6 +426,25 @@ def cmd_check(args):
     return errors.OK if res.get("ok") else errors.ERROR
 
 
+def cmd_shared443_status(args):
+    from ..gw import sni443
+    doc = sni443.status(_r(), stream=True)
+    emit(args, doc, sni443.status_lines(doc))
+    return errors.OK
+
+
+def cmd_shared443_off(args):
+    """The way back of the shared 443 — also «before rolling back the version». A failure is an error (rc 1) with the
+    words of what did not come back."""
+    from ..gw import sni443
+    res = sni443.leave(_r(), via="cli")
+    if not res.get("ok"):
+        raise errors.KaskadError(res.get("text") or "?", data=res)
+    text = res.get("text") if res.get("changed") else ""
+    emit(args, res, text or tr("gw_sni443.cli.left_none"))
+    return errors.OK
+
+
 def register(subparsers):
     p = subparsers.add_parser("site", help=tr("site_cli.help.site"))
     sub = p.add_subparsers(dest="site_cmd", metavar=tr("site_cli.help.metavar"))
@@ -478,6 +501,11 @@ def register(subparsers):
     add_json_flag(pps.add_parser("rotate", help=tr("site_cli.help.panel_path_rotate"))).set_defaults(
         func=cmd_panel_path)
     add_json_flag(sub.add_parser("check", help=tr("site_cli.help.check"))).set_defaults(func=cmd_check)
+    ps = sub.add_parser("shared443", help=tr("gw_sni443.cli.help.shared443"))
+    pss = ps.add_subparsers(dest="shared443_cmd", metavar=tr("site_cli.help.metavar"))
+    pss.required = True
+    add_json_flag(pss.add_parser("status", help=tr("gw_sni443.cli.help.status"))).set_defaults(func=cmd_shared443_status)
+    add_json_flag(pss.add_parser("off", help=tr("gw_sni443.cli.help.off"))).set_defaults(func=cmd_shared443_off)
     p1 = add_json_flag(sub.add_parser("vhost", help=tr("site_cli.help.vhost")))
     p1.add_argument("--refresh", action="store_true", help=tr("site_cli.help.vhost_refresh"))
     p1.add_argument("--quiet", action="store_true", help=tr("site_cli.help.vhost_quiet"))

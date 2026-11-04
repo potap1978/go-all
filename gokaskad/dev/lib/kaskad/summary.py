@@ -141,7 +141,7 @@ def _live():
 
 def _inbounds(st, lv):
     """The inbounds as the header draws them: run (the collector saw it running), down, off (switched off, or the
-    gateway is), unknown (no fresh collector)."""
+    gateway is, or it waits as designed — ``idle``), unknown (no fresh collector)."""
     from .gw import model, registry
     on = model.enabled(st)
     lin = (lv or {}).get("inbounds") or {}
@@ -158,8 +158,10 @@ def _inbounds(st, lv):
         elif lv is None:
             st_ = "unknown"
         else:
-            r = (lin.get(kind) or {}).get("running") if isinstance(lin.get(kind), dict) else None
-            st_ = "run" if r is True else ("down" if r is False else "unknown")
+            li = lin.get(kind) if isinstance(lin.get(kind), dict) else {}
+            r = li.get("running")
+            # idle — waits as designed (TrustTunnel without an account): «off» like the gateway off, not «down»
+            st_ = "run" if r is True else ("off" if li.get("idle") else "down" if r is False else "unknown")
         out.append({"kind": kind, "title": title, "short": SHORT.get(kind, title), "state": st_})
     return out
 

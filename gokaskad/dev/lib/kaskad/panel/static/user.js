@@ -131,7 +131,7 @@
   var DEV_ICON = {ios: 'smartphone', android: 'smartphone', androidtv: 'tv', windows: 'laptop', macos: 'laptop', linux: 'laptop', other: 'display'};
   function icon(name, size) {
     var I = window.KaskadIcons, s = null;
-    try { s = I && I.svg ? I.svg(name, size || 18) : null; } catch (e) { s = null; }
+    try { s = I && I.svg ? I.svg(name, size || 16) : null; } catch (e) { s = null; }      // шкала 14/16/20/24 (было 18; доска TT r2, решение r2 п. 4)
     if (s) { s.setAttribute('aria-hidden', 'true'); }
     return s;
   }
@@ -255,7 +255,7 @@
       card.appendChild(el('hr', {class: 'gs-sep up-sep'}));
       card.appendChild(holder);
     }
-    card.appendChild(el('p', {class: 'up-foot'}, [icon('lock', 18), el('span', {text: t('personal')})]));
+    card.appendChild(el('p', {class: 'up-foot'}, [icon('lock', 14), el('span', {text: t('personal')})]));
     elOut.appendChild(card);
     elGate.hidden = true;
     elOut.hidden = false;
@@ -378,12 +378,16 @@
   // For this visit only: the page leaves nothing in the browser (no storage, no cookies — the rule of the page).
 
   var theme = 'dark';
+  // the sun turns the light theme on, the moon — back to the dark one: icons.js 20 (the scale 14/16/20/24, the board TT r2;
+  // the own SVG of 18 before). No icons.js — the own drawing, as before
   function themeIcon(th) {
+    var s = icon(th === 'light' ? 'sun' : 'moon', 20);
+    if (s) { s.setAttribute('class', 'up-theme__ic'); return s; }       // user.css: заливкой (своё SVG — обводкой)
     var svg = svgEl('svg', {viewBox: '0 0 24 24', 'aria-hidden': 'true', focusable: 'false'});
-    if (th === 'light') {                                   // the sun: the button turns the light theme on
+    if (th === 'light') {
       svg.appendChild(svgEl('circle', {cx: 12, cy: 12, r: 4}));
       svg.appendChild(svgEl('path', {d: 'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4'}));
-    } else {                                                // the moon: back to the dark one
+    } else {
       svg.appendChild(svgEl('path', {d: 'M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z'}));
     }
     return svg;

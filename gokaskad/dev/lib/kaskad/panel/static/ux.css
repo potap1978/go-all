@@ -368,7 +368,7 @@ a.ux-link, .ux-fold a:not(.ux-btn), .ux-ei a { color: var(--accent-text); }
 .kb2-node__ic { width: 40px; height: 40px; border-radius: var(--r-field); display: grid; place-items: center; background: var(--surface-3); color: var(--text-2); }
 .kb2-node--mid .kb2-node__ic { background: var(--accent); color: var(--accent-foreground); }
 .kb2-node > b { font: 600 var(--fs)/1.125rem var(--font); }
-.kb2-node > small { max-width: 100%; font-size: .75rem; line-height: .9375rem; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb2-node > small { max-width: 100%; font-size: .75rem; line-height: .9375rem; color: var(--text-3); text-wrap: balance; overflow-wrap: anywhere; }   /* перенос, а не многоточие (доска TT r2, «Правки основы») */
 .kb2-lane { display: grid; gap: 8px; min-width: 0; }
 .kb2-arr { position: relative; height: 2px; background: var(--text-3); border-radius: 1px; margin-right: 6px; }
 .kb2-arr::after { content: ""; position: absolute; right: -6px; top: -4px; border: 5px solid transparent; border-left: 7px solid var(--text-3); border-right: 0; }

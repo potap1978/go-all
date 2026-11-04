@@ -62,6 +62,10 @@
        link=expired|limit  как после редиректа сервера с одноразовой ссылки (GET /login): с login=1 — объяснение на экране
                     входа, без него — тост
        inst=sstp,ocserv  ещё и эти входы установлены (по умолчанию SSTP и OpenConnect не установлены)
+       tt=1|self    TrustTunnel установлен (TT В4б, доска «Kaskad TrustTunnel и IPv6 r2»): порт 47213 tcp+udp, HTTP/3,
+                    устройства «Телефон Мамы», «Ноутбук Папы», «Телевизор» на связи через него; GET /api/gw/tt — форма
+                    tt.show; выдача — как tt.issue (ссылка tt://, QR, файл .toml на компьютерах, вторая ссылка UDP).
+                    1 — домен example.com (Let’s Encrypt), UDP общим путём; self — без домена: самоподписанный, UDP закрыт
        public=1     вкладка открыта из интернета (GET session: scheme https, открытый режим включён): выключение доступа
                     из интернета предупреждает, что связь пропадёт
        listener=proxy|public|local  каким путём открыта вкладка (GET session: listener); без него — по public=1
@@ -165,6 +169,16 @@
   var RU_HOME = "g-d0d0d0", RU_OFFICE = "g-0ff1ce", RU_X = ["e-a0a0a0a001", "e-a0a0a0a002", "e-a0a0a0a003"];
   var ORD = ["1", "manual", "conn"].indexOf(Q.get("ord")) >= 0 ? Q.get("ord") : "";
   var ORD_X = ["e-0d0d0d0d01", "e-0d0d0d0d02", "e-0d0d0d0d03", "e-0d0d0d0d04"];
+  // ?ge=1 — сцена доски kaskad-groups-exits r1 (выпуск «3.3.7 · 16»): 14 выходов — «Основная»: уровень «IPv6» (Лучший отклик:
+  // Хельсинки, Стокгольм, Франкфурт «обычно 150 мс», Токио снят сторожем) и «IPv4 · резерв» (Поровну); «Стриминг»: «По
+  // скорости» (↓ · ↑, AmneziaWG 2.0 ждёт теста, Варшава снята правилом потерь, «Новый ключ» ждёт первой проверки).
+  // ge=old — замеры 9 дн. назад («Измерить скорость всех»); ge=budget — отказ бюджета («Измерить всё равно»); ge=run —
+  // замер уже идёт (2 из 6); ge=fail — замер закончился, Мадрид «не удалось»; ge=flip — Франкфурт раз в 10 с то 184, то
+  // 41 мс, Стокгольм — 44 и 120 (строки переезжают: Франкфурт в Р1, Стокгольм в Р2). Адреса — только документационные (RFC 5737 / 3849, example.com)
+  var GE = ["1", "old", "budget", "run", "fail", "flip"].indexOf(Q.get("ge")) >= 0 ? Q.get("ge") : "";
+  var GE_T0 = Date.now();
+  var GE_IDS = { hel: "e-be00000001", sto: "e-be00000002", fra: "e-be00000003", tok: "e-be00000004", hel4: "e-be00000005", sto4: "e-be00000006",
+    ams: "e-be00000007", par: "e-be00000008", awg: "e-be00000009", riga: "e-be0000000a", vil: "e-be0000000b", mad: "e-be0000000c", war: "e-be0000000d", nw: "e-be0000000e" };
   var STALE_TEXT = "Нет свежих данных сборщика (kaskad-gw-collect): состояние протоколов и выходов, сессии и счётчики неизвестны.";
   // как exits.NO_DATA: сборщик молчит на включённом шлюзе — состояние выходов тоже неизвестно (T-G1b, N2)
   var NO_DATA_TEXT = "нет данных: сборщик (kaskad-gw-collect) не присылает сводок, проверок выходов нет";
@@ -178,6 +192,12 @@
   // каким путём открыта вкладка (GET session: listener): listener=proxy — домен через nginx, иначе по public=1
   var LISTENER = /^(local|public|proxy)$/.test(Q.get("listener") || "") ? Q.get("listener") : (FROM_NET ? "public" : "local");
   var VLESS_MODE = Q.get("vless") || "";
+  // TrustTunnel (tt=1|self): без параметра его нет нигде — ни в «Протоколах», ни в «Можно установить» (до стыка С-3
+  // сервер его не показывает); с ним — установлен и включён
+  var TT = /^(1|self)$/.test(Q.get("tt") || "") ? Q.get("tt") : "";
+  var TT_DEVS = ["d-7ae67ae0", "d-f5a6b7c8", "d-0a1b2c3d"];       // Телефон Мамы, Ноутбук Папы, Телевизор
+  var TT_SHARED = Q.get("shared443") === "1";                     // «Общий порт 443» включён (sni443): «На 443» можно включить
+  var TT_QR = Q.get("ttqr") || "";                                 // cut — в QR сокращённая ссылка (qr_cut), long — QR не выдаётся (qr_long)
   // VLESS: тексты макета на языке страницы, причины Reality и «исправить» (vlInit, vlView — у маршрутов VLESS ниже)
   var VL_EN = Q.get("lang") === "en";
   var ML = function (ru, en) { return VL_EN ? en : ru; };
@@ -215,6 +235,7 @@
     ["vless", "VLESS", "xray", ["4443/tcp"], true],
     ["hy2", "Hysteria2", "xray", ["443/udp", "20000–20099/udp"], true]
   ];
+  if (TT) INBOUND_DEFS.push(["tt", "TrustTunnel", "trusttunnel", ["47213/tcp", "47213/udp"], true]);   // после Hysteria2 (PROTO_CANON)
   // входы xray шлюза (model.XRAY_KINDS): без адресов, путь решает xray — пул: любой живой выход («any»)
   var XRAY_KINDS = ["socks5", "vless", "hy2"];
   // сайты маскировки VLESS Reality (inbounds/vless.py MASKS) — два списка по стране сервера (mask_list "int" | "ru");
@@ -260,6 +281,7 @@
     var inst = NO_KEY ? { wg: 1, l2tp: 1, pptp: 1, ikev2: 1, socks5: 1, vless: 1, hy2: 1 } : { wg: 1, awg1: 1, awg2: 1, awg3: 1, l2tp: 1, pptp: 1, ikev2: 1, socks5: 1, vless: 1, hy2: 1 };
     // inst=sstp,ocserv — ещё и эти входы установлены (снимки карточек протоколов с переключателем сертификата)
     (Q.get("inst") || "").split(",").forEach(function (k) { if (k) inst[k] = 1; });
+    if (TT) inst.tt = 1;
     INBOUND_DEFS.forEach(function (x) {
       var on = !EMPTY && inst[x[0]];
       // warnings — что адаптер сказал в круге сборщика, why — почему включённый вход не работает (оба приходят из live.json)
@@ -297,6 +319,7 @@
         Object.assign(exit("e-9aa1b2c3d4", 3, "awg", "3.1", "tokyo.example.net", "Токио", "dead", "нет ответа", nowS() - 600), { _hs: 640, _silent: 625, fails: 3 }),
         exit("e-0f0f0f0f0f", 4, "vless", "", "new.example.net", "Новый ключ", "unknown", "ещё не проверялся", null)
       ];
+      if (GE) d.exits = geExits();
       if (ORD) d.exits.push(exit(ORD_X[0], 5, "awg", "1.0", "k1.example.net", "Ключ 1", "alive", "отвечает", nowS() - 86400),
         exit(ORD_X[1], 6, "awg", "2.0", "k2.example.net", "Ключ 2", "alive", "отвечает", nowS() - 86400),
         exit(ORD_X[2], 7, "awg", "2.0", "k3.example.net", "Ключ 3", "alive", "отвечает", nowS() - 86400),
@@ -341,6 +364,7 @@
         dev("d-3c3c0004", "u-3c3c3c3c", "vless-g3", "phone", "android", ["vless"], null, {}, "vless-g3-44dd")
       ];
       if (RUG && RUG !== "empty" && RUG !== "free" && RUG !== "one" && RUG !== "tier") d.devices[2].ru_via = RU_OFFICE;   // ноутбук Папы — своё «Офис»
+      if (TT) ttScene(d);
       d.forwards = [
         { proto: "tcp", port: 443, to: "203.0.113.50", to_port: 443, name: "Сайт", origin: "k3", added: "2026-09-10T10:00:00Z" },
         { proto: "udp", port: 51821, to: "198.51.100.7", to_port: 51820, name: "AWG на Вену", origin: "k3", added: "2026-09-11T10:00:00Z" },
@@ -487,12 +511,12 @@
   // что дать первым по платформе — issue_os.MATRIX целиком, примечания — каталог gw_issue (ru); английские — в
   // dev-mock-en.js. Сверку держит tests/test_setup_layout_332.py (MockOffers)
   var OFFERS = {
-    ios: [["awg3", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg2", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg1", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["vless", "Streisand или Hiddify: ссылка vless:// или QR"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["ikev2", "профиль .mobileconfig — встроенный клиент, без приложений"], ["wg", "приложение WireGuard: QR"], ["ocserv", "Cisco Secure Client: адрес, логин и пароль"]],
-    macos: [["awg3", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["awg2", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["awg1", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["vless", "Hiddify, Streisand или v2rayN: ссылка vless://"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["ikev2", "профиль .mobileconfig — встроенный клиент"], ["wg", "приложение WireGuard: файл .conf"], ["ocserv", "OpenConnect GUI или Cisco Secure Client"]],
-    android: [["awg3", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg2", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg1", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["vless", "v2RayTun, Hiddify, v2rayNG или NekoBox: ссылка vless:// или QR"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["wg", "приложение WireGuard: QR"], ["ikev2", "встроенный клиент IKEv2 — Android 12 и новее"], ["openvpn", "OpenVPN Connect: файл .ovpn"]],
-    androidtv: [["awg3", "AmneziaVPN: ссылку vpn:// удобно вставить из буфера; AmneziaWG — файл .conf"], ["awg2", "AmneziaVPN: ссылку vpn:// удобно вставить из буфера; AmneziaWG — файл .conf"], ["awg1", "AmneziaVPN: ссылку vpn:// удобно вставить из буфера; AmneziaWG — файл .conf"], ["vless", "v2RayTun или Hiddify: ссылку vless:// вставьте из буфера"]],
-    windows: [["awg3", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["awg2", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["awg1", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["vless", "Hiddify или v2rayN: ссылка vless://"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["ikev2", "встроенный клиент: скрипт PowerShell Add-VpnConnection"], ["sstp", "встроенный клиент: скрипт PowerShell Add-VpnConnection"], ["l2tp", "встроенный клиент: скрипт PowerShell Add-VpnConnection"], ["openvpn", "OpenVPN Connect или OpenVPN GUI: файл .ovpn"], ["ocserv", "OpenConnect GUI или Cisco Secure Client"]],
-    linux: [["wg", "wg-quick up ./gKP-….conf"], ["awg3", "amneziawg-tools 3.1: awg-quick up ./gKP-….conf"], ["awg2", "amneziawg-tools: awg-quick up ./gKP-….conf"], ["awg1", "amneziawg-tools: awg-quick up ./gKP-….conf"], ["vless", "Hiddify или v2rayN: ссылка vless://"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["openvpn", "openvpn --config kaskad-openvpn.ovpn"], ["ocserv", "команда openconnect с отпечатком сертификата"], ["socks5", "прокси SOCKS5 для отдельных программ"]],
+    ios: [["awg3", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg2", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg1", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["vless", "Streisand или Hiddify: ссылка vless:// или QR"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["tt", "ссылка tt:// или QR — приложение TrustTunnel (в российском App Store его нет)"], ["ikev2", "профиль .mobileconfig — встроенный клиент, без приложений"], ["wg", "приложение WireGuard: QR"], ["ocserv", "Cisco Secure Client: адрес, логин и пароль"]],
+    macos: [["awg3", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["awg2", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["awg1", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["vless", "Hiddify, Streisand или v2rayN: ссылка vless://"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["tt", "ссылка tt:// — приложение TrustTunnel (в российском App Store его нет), консольная программа AdGuard или FreeTunnel"], ["ikev2", "профиль .mobileconfig — встроенный клиент"], ["wg", "приложение WireGuard: файл .conf"], ["ocserv", "OpenConnect GUI или Cisco Secure Client"]],
+    android: [["awg3", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg2", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg1", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["vless", "v2RayTun, Hiddify, v2rayNG или NekoBox: ссылка vless:// или QR"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["tt", "ссылка tt:// или QR — приложение TrustTunnel или FreeTunnel"], ["wg", "приложение WireGuard: QR"], ["ikev2", "встроенный клиент IKEv2 — Android 12 и новее"], ["openvpn", "OpenVPN Connect: файл .ovpn"]],
+    androidtv: [["awg3", "AmneziaVPN: ссылку vpn:// удобно вставить из буфера; AmneziaWG — файл .conf"], ["awg2", "AmneziaVPN: ссылку vpn:// удобно вставить из буфера; AmneziaWG — файл .conf"], ["awg1", "AmneziaVPN: ссылку vpn:// удобно вставить из буфера; AmneziaWG — файл .conf"], ["vless", "v2RayTun или Hiddify: ссылку vless:// вставьте из буфера"], ["tt", "FreeTunnel: ссылку tt:// вставьте из буфера"]],
+    windows: [["awg3", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["awg2", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["awg1", "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf"], ["vless", "Hiddify или v2rayN: ссылка vless://"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["tt", "ссылка tt:// или файл .toml — консольная программа AdGuard или FreeTunnel (сторонняя)"], ["ikev2", "встроенный клиент: скрипт PowerShell Add-VpnConnection"], ["sstp", "встроенный клиент: скрипт PowerShell Add-VpnConnection"], ["l2tp", "встроенный клиент: скрипт PowerShell Add-VpnConnection"], ["openvpn", "OpenVPN Connect или OpenVPN GUI: файл .ovpn"], ["ocserv", "OpenConnect GUI или Cisco Secure Client"]],
+    linux: [["wg", "wg-quick up ./gKP-….conf"], ["awg3", "amneziawg-tools 3.1: awg-quick up ./gKP-….conf"], ["awg2", "amneziawg-tools: awg-quick up ./gKP-….conf"], ["awg1", "amneziawg-tools: awg-quick up ./gKP-….conf"], ["vless", "Hiddify или v2rayN: ссылка vless://"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["tt", "ссылка tt:// или файл .toml — консольная программа AdGuard или FreeTunnel (сторонняя)"], ["openvpn", "openvpn --config kaskad-openvpn.ovpn"], ["ocserv", "команда openconnect с отпечатком сертификата"], ["socks5", "прокси SOCKS5 для отдельных программ"]],
     keenetic: [["awg2", "KeeneticOS 5.1.1 и новее: импорт из файла"], ["awg1", "линия 1.5 — KeeneticOS 5.1.1+, линия 1.0 — с 4.2"], ["wg", "файл .conf: импорт из файла"], ["l2tp", "«Другие подключения» → VPN-подключения"]],
     mikrotik: [["wg", "RouterOS 7: скрипт настройки WireGuard"], ["l2tp", "скрипт RouterOS 7: /interface l2tp-client"], ["sstp", "скрипт RouterOS 7: /interface sstp-client"], ["openvpn", "RouterOS 7: /interface ovpn-client, сертификаты из .ovpn"]],
     openwrt: [["awg2", "пакеты awg-openwrt: LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["awg3", "3.1 — только OpenWrt 24.10/25.12 со сборками AWG 3.1"], ["awg1", "пакеты awg-openwrt: LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["wg", "LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["openvpn", "пакет openvpn-openssl, файл .ovpn"]],
@@ -500,7 +524,7 @@
     huawei: [["l2tp", "у старых моделей только L2TP без IPsec"], ["pptp", "только если протокол включён"]],
     xiaomi: [["l2tp", "у старых моделей только L2TP без IPsec"], ["pptp", "только если протокол включён"]],
     asus: [["l2tp", "у старых моделей только L2TP без IPsec"], ["openvpn", "VPN-клиент роутера: импорт файла .ovpn"], ["pptp", "только если протокол включён"]],
-    other: [["wg", "файл .conf для любого клиента WireGuard"], ["awg3", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg2", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg1", "файл .conf AmneziaWG"], ["vless", "любой клиент VLESS (Hiddify, v2RayTun, v2rayN): ссылка vless://"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["openvpn", "файл .ovpn"], ["socks5", "прокси SOCKS5"]]
+    other: [["wg", "файл .conf для любого клиента WireGuard"], ["awg3", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg2", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg1", "файл .conf AmneziaWG"], ["vless", "любой клиент VLESS (Hiddify, v2RayTun, v2rayN): ссылка vless://"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["tt", "ссылка tt:// — приложение с TrustTunnel"], ["openvpn", "файл .ovpn"], ["socks5", "прокси SOCKS5"]]
   };
   var OFFER_NOTES = { ios: ["В российском App Store AmneziaVPN скрыт — подойдут AmneziaWG или DefaultVPN."], androidtv: ["На ТВ нет камеры: ссылку vpn:// вставьте из буфера или загрузите файл .conf."], keenetic: ["AmneziaWG 3.1 — только с KeeneticOS 5.2 Alpha 11 (тестовый канал); на прошивках до 5.1.1 — линия 1.0 или WireGuard."], mikrotik: ["AmneziaWG в RouterOS нет — только в контейнере; проще WireGuard."], openwrt: ["Официальных пакетов AmneziaWG у OpenWrt нет — только сборки сообщества."], tplink: ["Посмотрите в меню роутера раздел «VPN-клиент»; если его нет — роутер не подойдёт. Обычно у TP-Link только L2TP и PPTP."], huawei: ["У этих роутеров обычно только L2TP и PPTP."], xiaomi: ["У этих роутеров обычно только L2TP и PPTP."] };
   function offersDoc(p) {
@@ -596,8 +620,80 @@
     if (!(db.stale && db.gw.enabled) || r.problem) return r;
     return Object.assign(r, { state: "nodata", alive: null, usable: null, text: NO_DATA_TEXT, since: null, fails: 0, silent_since: null, silent: null });
   }
+  // выходы сцены ?ge (доска r1, ge/data.js): вид, адрес, имя; у «AmneziaWG 2.0» имени нет (автоимя — вид и адрес)
+  function geExits() {
+    var I = GE_IDS, d = nowS() - 86400;
+    var x = function (id, i, kind, ver, host, name, state, detail, since, more) { return Object.assign(exit(id, i, kind, ver, host, name || "", state, detail, since), more || {}); };
+    var auto = function (e) { e.name = e.where; e.named = false; return e; };
+    return [
+      x(I.hel, 1, "awg", "2.0", "2001:db8::2", "Хельсинки", "alive", "отвечает", d, { _port: 2430, _hs: 30 }),
+      x(I.sto, 2, "vless", "", "2001:db8:5::7", "Стокгольм", "alive", "xray: выход работает", d),
+      x(I.fra, 3, "awg", "3.1", "2001:db8:9::3", "Франкфурт", "alive", "отвечает", d, { _hs: 40 }),
+      x(I.tok, 4, "awg", "3.1", "2001:db8:7::1", "Токио", "dead", "нет ответа", nowS() - 3 * 600, { _port: 443, _hs: 1900, _silent: 3 * 600, fails: 3 }),
+      x(I.hel4, 5, "awg", "2.0", "192.0.2.10", "Хельсинки · IPv4", "alive", "отвечает", d, { _port: 443, _hs: 30 }),
+      x(I.sto4, 6, "vless", "", "192.0.2.20", "Стокгольм · IPv4", "alive", "xray: выход работает", d),
+      x(I.ams, 7, "awg", "3.1", "198.51.100.7", "Амстердам", "alive", "отвечает", d, { _hs: 20 }),
+      x(I.par, 8, "hysteria2", "", "198.51.100.12", "Париж", "alive", "xray: выход работает", d, { _port: 8443 }),
+      auto(x(I.awg, 9, "awg", "2.0", "192.0.2.30", "", "alive", "отвечает", d, { _hs: 25 })),
+      x(I.riga, 10, "vless", "", "exit.example.com", "Рига", "alive", "xray: выход работает", d),
+      x(I.vil, 11, "vless", "", "203.0.113.9", "Вильнюс", "alive", "xray: выход работает", d),
+      x(I.mad, 12, "awg", "3.1", "203.0.113.21", "Мадрид", "alive", "отвечает", d, { _hs: 35 }),
+      x(I.war, 13, "hysteria2", "", "192.0.2.50", "Варшава", "alive", "xray: выход работает", nowS() - 2400, { _port: 8443 }),
+      x(I.nw, 14, "vless", "", "new.example.com", "Новый ключ", "unknown", "ещё не проверялся", null)
+    ];
+  }
+  // замеры сцены: отклик, норма (rtt_norm строки выхода — как у сервера, policy_ops._rtt_norm), скорость ↓ · ↑ и
+  // правило, что держит Варшаву снятой
+  function geMock() {
+    var I = GE_IDS, ago = GE === "old" ? 9 * 86400 : 2 * 3600, sp = function (d, u, h) { return { mbps: d, up: u, ts: nowS() - (h === undefined ? ago : h) }; };
+    var o = {};
+    o[I.hel] = { rtt: 38, rtt_norm: 35, loss: 0, jit: 3, country: "FI", speed: sp(212, 74) };
+    o[I.sto] = { rtt: 44, rtt_norm: 42, loss: 0, jit: 4, country: "SE", speed: sp(190, 66) };
+    o[I.fra] = { rtt: 184, rtt_norm: 150, loss: 1, jit: 12, country: "DE", speed: sp(96, 30) };
+    o[I.tok] = { rtt: null, loss: 100, jit: null, reasons: [{ code: "dead", args: {} }], country: "JP" };
+    o[I.hel4] = { rtt: 52, rtt_norm: 50, loss: 0, jit: 4, country: "FI" };
+    o[I.sto4] = { rtt: 57, rtt_norm: 55, loss: 0, jit: 5, country: "SE" };
+    o[I.ams] = { rtt: 31, rtt_norm: 30, loss: 0, jit: 2, country: "NL", speed: sp(184, 61) };
+    o[I.par] = { rtt: 46, rtt_norm: 44, loss: 0, jit: 4, country: "FR", speed: sp(162, 55) };
+    o[I.awg] = { rtt: 49, rtt_norm: 47, loss: 0, jit: 4, country: "DE" };
+    // Рига — плановый тест: отдача ¼ объёма короче разгона — «≈ ↑» (speed.up_short, REV-groups-exits-all З2)
+    o[I.riga] = { rtt: 63, rtt_norm: 60, loss: 0, jit: 6, country: "LV", speed: Object.assign(sp(96, 31), { up_short: true }) };
+    o[I.vil] = { rtt: 40, rtt_norm: 41, loss: 0, jit: 3, country: "LT", speed: sp(88, 29) };
+    o[I.mad] = { rtt: 88, rtt_norm: 80, loss: 0, jit: 7, country: "ES", speed: sp(70, 24) };
+    o[I.war] = { rtt: 210, rtt_norm: 60, loss: 12.5, jit: 30, country: "PL", pstate: "degraded", speed: sp(64, 20),
+      reasons: [{ code: "rule", args: { rule: "r-loss" } }],
+      rules_on: [{ id: "r-loss", then: "degraded", since: nowS() - 2400, metric: "loss", value: 12.5, threshold: 10, unit: "pct" }] };
+    o[I.nw] = { rtt: null, loss: null, jit: null };
+    return o;
+  }
+  // группы сцены: «Основная» — «IPv6» (Лучший отклик) и «IPv4 · резерв» (Поровну); «Стриминг» — «По скорости», тест
+  // скорости включён, правило «потери > 10 % 5 мин подряд»; бюджет теста — 2 ГБ в сутки, тест — до 100 МБ в каждую сторону
+  function geGroups() {
+    var I = GE_IDS;
+    var main = mockGroup("main", "", "standard", [Object.assign(mockTier("t1", "IPv6", [I.hel, I.sto, I.fra, I.tok]), { method: "best_rtt" }),
+      mockTier("t2", "IPv4 · резерв", [I.hel4, I.sto4])]);
+    var str = mockGroup("g-5f1a2b", "Стриминг", "standard", [Object.assign(mockTier("t1", "", [I.ams, I.par, I.riga, I.vil, I.mad, I.awg, I.war, I.nw]), { method: "capacity" })]);
+    str.rules = str.rules.concat([mockRule("r-loss", "loss", ">", 10, "pct", "degraded", 5)]);
+    str.checks.speed = { enabled: true, every_h: 6, url: "default" };
+    return [main, str];
+  }
+  // адрес строки выхода (договор R-groups-exits-api: addr, ip, name_short): IPv6 — в скобках, порт — по виду
+  function geAddr(e) {
+    var h = String(e.host || ""), port = e._port || (e.kind === "awg" ? 51820 : 443);
+    if (!h) return { addr: "", ip: null };
+    var v6 = h.indexOf(":") >= 0, v4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(h);
+    return { addr: (v6 ? "[" + h + "]" : h) + ":" + port, ip: v6 ? "v6" : v4 ? "v4" : "name" };
+  }
   function exitRow(e) {
     var r = clone(e);
+    var ad = geAddr(e), x = EXIT_MOCK[e.id] || {};
+    r.addr = ad.addr; r.ip = ad.ip;
+    r.name_short = e.named === false || e.name === e.where ? String(e.where || "").split(" · ")[0] : e.name;
+    r.state_since = e.since || null;
+    r.rules_on = x.rules_on || [];
+    if (typeof x.rtt_norm === "number") r.rtt_norm = x.rtt_norm;
+    r.silent_since = e._silent ? nowS() - e._silent : null;
+    r.dies_after = e.kind === "awg" ? 3 : 2;
     r.source = subOwner(e.id);
     r.alive = e.state === "alive";
     r.usable = (e.kind === "awg" || isXray(e)) && e.enabled && r.alive;
@@ -1313,7 +1409,8 @@
         + (vtls ? "&security=tls&sni=" + vr.domain + "&fp=chrome" : "&security=reality&sni=" + vr.sni + "&fp=chrome&pbk=" + vr.pub + "&sid=" + vr.short_id) + "&type=tcp&headerType=none#Kaskad%20%C2%B7%20" + encodeURIComponent(d.name);
       items = [rec("qr", "VLESS — QR-код", [link], null, ["v2RayTun или Hiddify: «+» → «Сканировать QR»."]), rec("link", "VLESS — ссылка vless://", link, null, ["v2RayTun: «+» → «Импорт из буфера»."]),
         rec("fields", "VLESS — поля для ручной настройки", [["Адрес", db.gw.host], ["Порт", String(vr.port)], ["UUID", "3f1c2a9e-7b4d-4e2a-9c1f-mock" + d.id.slice(2)], ["flow", "xtls-rprx-vision"], ["SNI", vr.sni], ["fingerprint", "chrome"], ["pbk", vr.pub], ["sid", vr.short_id]], null, [])];
-    } else if (kind === "socks5") items = [rec("link", "SOCKS5 — адрес", "socks5://" + d.login + ":MockPass1234@" + db.gw.host + ":1080", null, ["Пароль учётки SOCKS5 уходит открытым текстом — своя учётка, не общий пароль."])];
+    } else if (kind === "tt") items = ttItems(d, os);
+    else if (kind === "socks5") items = [rec("link", "SOCKS5 — адрес", "socks5://" + d.login + ":MockPass1234@" + db.gw.host + ":1080", null, ["Пароль учётки SOCKS5 уходит открытым текстом — своя учётка, не общий пароль."])];
     else items = [rec("fields", d.platform === "windows" ? "Windows — поля для ручного ввода" : "Поля для ручного ввода", [["Сервер", db.gw.host], ["Логин", d.login], ["Пароль", "MockPass1234"], ["Общий ключ IPsec (PSK)", "mock-psk-not-real"]], null, ["Параметры «Другие подключения» → VPN."]), rec("guide", "Инструкция", "1. Откройте «Параметры» → «VPN».\n2. Нажмите «Добавить VPN».\n3. Введите сервер, логин и пароль из полей выше.", null, [])];
     var onSrv = Object.keys(db.inbounds).filter(function (k) { var r = db.inbounds[k]; return r && r.installed && r.enabled; });
     var sup = window.KaskadMockSupport ? window.KaskadMockSupport(kind, os, document.documentElement.lang, onSrv, d.access) : null;
@@ -1326,6 +1423,13 @@
   // howto выдачи — до четырёх шагов для новичка (issue_os.howto); у встроенных клиентов и Linux — пусто
   // словами панели: ops.issue(where="panel") — «Скопировать», «Скачать» (T-G1b, N4); тексты — issue_os.howto(os, kind, where="panel")
   var HOWTO = {
+    // TrustTunnel (tt=1): issue_os.howto(…, "tt", where="panel") — у консоли (Windows, Linux) шаги программы AdGuard
+    "tt:ios": ["Поставьте приложение TrustTunnel из App Store (в российском App Store его нет — нужен Apple ID другой страны).", "В TrustTunnel добавьте сервер и отсканируйте QR-код.", "Наведите камеру телефона на QR-код ниже.", "Включите подключение."],
+    "tt:android": ["Поставьте приложение TrustTunnel из Google Play.", "В TrustTunnel добавьте сервер и отсканируйте QR-код.", "Наведите камеру телефона на QR-код ниже.", "Включите подключение."],
+    "tt:androidtv": ["Поставьте приложение FreeTunnel на телевизор: файл APK с github.com/dimmmmmmmer/freetunnel/releases (выпуск «android-…»; сторонняя программа).", "Скопируйте ссылку tt:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "Отправьте её себе на телевизор — например, в «Избранное» Telegram — и там скопируйте.", "В FreeTunnel добавьте сервер из буфера обмена (ссылка tt://), затем подключитесь."],
+    "tt:macos": ["Поставьте приложение TrustTunnel из App Store (в российском App Store его нет — нужен Apple ID другой страны).", "Скопируйте ссылку tt:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "В TrustTunnel добавьте сервер из буфера обмена (ссылка tt://), затем подключитесь."],
+    "tt:windows": ["Скачайте архив TrustTunnel CLI для Windows с github.com/TrustTunnel/TrustTunnelClient/releases и распакуйте его; рядом с trusttunnel_client.exe положите wintun.dll с wintun.net (из папки вашей архитектуры, например amd64).", "Скопируйте ссылку tt:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "В папке архива выполните: .\\setup_wizard.exe --mode non-interactive --deeplink \"<ссылка>\" --settings trusttunnel_client.toml (или сохраните файл .toml ниже под именем trusttunnel_client.toml — тогда этот шаг не нужен).", "Запустите от имени администратора (командная строка или PowerShell): .\\trusttunnel_client.exe --config trusttunnel_client.toml"],
+    "tt:linux": ["Скачайте архив TrustTunnel CLI для своей системы с github.com/TrustTunnel/TrustTunnelClient/releases и распакуйте его.", "Скопируйте ссылку tt:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "В папке архива выполните: ./setup_wizard --mode non-interactive --deeplink \"<ссылка>\" --settings trusttunnel_client.toml (или сохраните файл .toml ниже под именем trusttunnel_client.toml — тогда этот шаг не нужен).", "Запустите с правами администратора: sudo ./trusttunnel_client --config trusttunnel_client.toml"],
     "awg3:ios": ["Поставьте приложение DefaultVPN 2.0.1 или новее из App Store (это официальная версия AmneziaVPN для российского App Store; с Apple ID другой страны подойдёт и сам AmneziaVPN).", "Скопируйте ссылку vpn:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "Отправьте её себе на телефон — например, в «Избранное» Telegram — и там скопируйте.", "В DefaultVPN: нажмите «+», вставьте ключ из буфера и подключитесь."],
     "awg2:ios": ["Поставьте приложение DefaultVPN из App Store (это официальная версия AmneziaVPN для российского App Store; с Apple ID другой страны подойдёт и сам AmneziaVPN).", "Скопируйте ссылку vpn:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "Отправьте её себе на телефон — например, в «Избранное» Telegram — и там скопируйте.", "В DefaultVPN: нажмите «+», вставьте ключ из буфера и подключитесь."],
     "awg1:ios": ["Поставьте приложение DefaultVPN из App Store (это официальная версия AmneziaVPN для российского App Store; с Apple ID другой страны подойдёт и сам AmneziaVPN).", "Скопируйте ссылку vpn:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "Отправьте её себе на телефон — например, в «Избранное» Telegram — и там скопируйте.", "В DefaultVPN: нажмите «+», вставьте ключ из буфера и подключитесь."],
@@ -1773,7 +1877,8 @@
         nginx: { installed: !!s.nginx, active: on, version: s.nginx ? "1.24.0" : null, ours: on, owned: !!s.nginx, acme: false, default_page: CHECK_WARN && on },
         port443: MASK_FAIL === "port443" && !on ? { free: false, who: "проброс tcp/443 → 10.77.1.20:443 («Игровой сервер»)" } : { free: true, who: null },
         check: s.check ? clone(s.check) : null },
-      use: { panel: act && (db.panel.public || on), pages: act && (db.panel.public || on), sstp: act && s.use.sstp, ocserv: act && s.use.ocserv },
+      use: Object.assign({ panel: act && (db.panel.public || on), pages: act && (db.panel.public || on), sstp: act && s.use.sstp, ocserv: act && s.use.ocserv },
+        ttRec() ? { tt: ttRec().cert_mode === "domain" } : {}),   // стык: строка TrustTunnel в «Кто пользуется» (кадр t5)
       use_impact: { sstp: siteAffected("sstp").length, ocserv: siteAffected("ocserv").length },
       use_impact_total: (function () { var ids = {}; ["sstp", "ocserv"].forEach(function (k) {
         if (s.use[k]) siteAffected(k).forEach(function (x) { ids[x.device] = true; });
@@ -1794,7 +1899,69 @@
     return e;
   }
   function siteNeed(s) { if (!s.domain) throw httpErr(400, "Домен не задан: kaskadctl site domain <имя> (меню 19 → домен).", 2); }
+  // ── Общий порт 443 (шаг С3 TrustTunnel: GET/PUT /api/site/shared443, sni443.status) ─────────────────────────────────────
+  /* Параметры адреса (к mock=1): sni=on — включён; na — сайт сам на 443 (схема c, site_on_443); nostream — nginx без
+     ssl_preread (no_stream); noip — no_client_ip; nothing — 443 свободен, TrustTunnel нет (схема d); d — 443 свободен,
+     TrustTunnel есть, «на 443» не включён; tt — TrustTunnel «на 443» (метка в карте); install — модуль stream не
+     поставлен (цена со «Сначала поставим»); fail — включение не удалось (500, назад по снимку); noudp — UDP 443 никто.
+     Схема по сайту макета: сайт-маскировка включена — (a) «VLESS · TLS, сайт за ним», иначе (b) Reality. */
+  var SNI_MODE = Q.get("sni") || "";
+  var SNI_WHY = { na: ["site_on_443", "Общий 443 работает, когда 443 держит VLESS, а сейчас на 443 сайт. Можно включить VLESS с TLS своим доменом — тогда сайт уйдёт за него."],
+    nostream: ["no_stream", "В nginx этого сервера нет модуля stream с ssl_preread — общий 443 здесь не включить."],
+    noip: ["no_client_ip", "Через общий 443 сайт за VLESS не видит настоящий адрес посетителя — с VLESS с TLS своим доменом общий 443 в этой версии недоступен."],
+    nothing: ["nothing", "На 443 нечего делить: здесь нет ни VLESS на 443, ни TrustTunnel. Общий 443 нужен, когда на одном порту работают несколько протоколов."] };
+  var SNI_LABEL = "k7m2x9qa";
+  var sniDb = { on: SNI_MODE === "on" || SNI_MODE === "tt", at: 1, failed: null };
+  function sniStatus() {
+    var s = siteDb(), site = s.mode === "site" && !!s.domain;
+    var sc = SNI_MODE === "na" ? "c" : (SNI_MODE === "nothing" || SNI_MODE === "d") ? "d" : (site || SNI_MODE === "noip") ? "a" : "b";
+    var why = SNI_WHY[SNI_MODE] || null;
+    var ttOn = SNI_MODE === "tt", ttHas = ttOn || SNI_MODE === "d" || SNI_MODE === "on";
+    var dom = s.domain || "example.com", ttHost = ttHas ? SNI_LABEL + "." + dom : "";
+    var routes = [];
+    if (!why && sc === "a") routes.push([dom, "tls"]);
+    if (!why && ttOn) routes.push([ttHost, "tt"]);
+    var install = SNI_MODE === "install" ? ["libnginx-mod-stream"] : [];
+    var price = { a: "443 будет принимать разборщик: домен — VLESS с TLS своим доменом и сайт за ним, как сейчас; ссылки VLESS не меняются.",
+      b: "443 будет принимать разборщик: всё прочее — VLESS Reality, как сейчас; ссылки VLESS не меняются.",
+      d: "443 будет принимать разборщик: только TrustTunnel «на 443», остальные соединения закрываются." }[sc] || "";
+    if (install.length) price += " Сначала поставим: " + install.join(", ") + ".";
+    price += " Не получится — вернём как было. Перед откатом версии Kaskad выключите общий 443.";
+    var plan = { ok: !why, why: why ? why[0] : "", text: why ? why[1] : "", scheme: sc, routes: routes, default: { a: "tls", b: "reality" }[sc] || "close",
+      six: true, install: install, tt: ttOn };
+    var on = sniDb.on;
+    return { ok: true, on: on, plan: plan, unit: on ? true : null, holds: on ? true : null, map_ok: on ? true : null,
+      snapshot: sniDb.failed ? { failed: sniDb.failed } : (on ? { scheme: sc, via: "panel", at: "2026-11-03T10:00:00Z" } : {}),
+      before_rollback: on ? "Перед откатом версии: kaskadctl site shared443 off" : "", ver: "sni" + sniDb.at, price: on || why ? "" : price,
+      domain: s.domain || "", site: site, udp: SNI_MODE === "noudp" ? [] : ["Hysteria2"], tt: ttHas ? { host: ttHost, on443: ttOn } : null, busy: false };
+  }
+  function sniRoute(method, body) {
+    if (method === "GET") return sniStatus();
+    if (method !== "PUT") throw httpErr(405, "метод", 2);
+    if (!body || typeof body.on !== "boolean" || typeof body.ver !== "string" || !body.ver) throw httpErr(400, "Тело запроса: {\"on\": true|false, \"yes\"?: true, \"ver\": \"…\"}.", 2);
+    var cur = sniStatus();
+    if (body.ver !== cur.ver) throw httpErr(409, "Общий 443 изменился, пока страница была открыта, — обновите её и повторите.", 3, { need: "stale", kind: "sni443", ver: cur.ver });
+    if (body.on) {
+      if (cur.on) return { ok: true, changed: false, status: cur };
+      if (!cur.plan.ok) throw httpErr(409, cur.plan.text, 3, { need: cur.plan.why, kind: "sni443", plan: cur.plan });
+      if (body.yes !== true) throw httpErr(409, cur.price, 3, { need: "confirm", kind: "sni443", plan: cur.plan });
+      return later(2500, function () {
+        sniDb.at += 1;
+        if (SNI_MODE === "fail") {
+          sniDb.failed = { at: "2026-11-03T10:00:00Z", why: "Разборщик запущен, но 443 не слушает — смотрите journalctl -u kaskad-gw-sni." };
+          bump();
+          throw httpErr(500, "Общий 443 не включён: " + sniDb.failed.why + " Всё возвращено как было: 443 работает как раньше.", 1, { need: "failed", kind: "sni443", restored: true });
+        }
+        sniDb.on = true; sniDb.failed = null; bump();
+        return { ok: true, changed: true, status: sniStatus() };
+      });
+    }
+    if (!cur.on) return { ok: true, changed: false, errors: [], text: "", status: cur };
+    if (cur.tt && cur.tt.on443 && body.yes !== true) throw httpErr(409, "TrustTunnel «на 443» работает через общий порт 443: после выключения его ссылки на 443 перестанут работать — устройствам TrustTunnel понадобятся новые настройки.", 3, { need: "confirm", kind: "sni443", off: true });
+    return later(1500, function () { sniDb.on = false; sniDb.at += 1; bump(); return { ok: true, changed: true, errors: [], text: "Всё возвращено как было: 443 работает как раньше.", status: sniStatus() }; });
+  }
   function siteRoute(method, path, body, query) {
+    if (path === "/api/site/shared443") return sniRoute(method, body);
     var s = siteDb();
     if (method === "GET" && path === "/api/site") return siteStatus();
     if (method === "PUT" && path === "/api/site/domain") {
@@ -2297,6 +2464,71 @@
       return { id: d.id, name: d.name, platform: d.platform, user: d.user, user_name: u ? u.name : "" };
     });
   }
+  // ── TrustTunnel (tt=1|self; TT В4б): запись входа, GET /api/gw/tt (форма tt.show), выдача (tt.issue) ──
+  // Тексты — каталога сервера (gw_in_tt.*, gw_issue.*, issue_os.howto(…, where="panel")) по-русски; английские — в
+  // dev-mock-en.js (как у остальных ответов макета). Секретов нет: ссылка — заглушка нужной длины, пароль в .toml — MOCK
+  var TT_T = {
+    priv: "Ссылка — ключ этого устройства, в ней пароль: не пересылайте её другим.",
+    noSub: "TrustTunnel не входит в подписку — ссылка выдаётся отдельно.",
+    udpOn: "UDP (звонки, QUIC) через TrustTunnel: да — общим путём устройств TrustTunnel, без правил «Россия напрямую» и списков пользователя.",
+    udpMixed: "UDP (звонки, QUIC) через TrustTunnel закрыт: у устройств TrustTunnel разные пути. UDP работает, когда у всех устройств TrustTunnel один путь.",
+    ping: "ping через TrustTunnel не работает — это нормально; проверяйте подключение открытием сайта.",
+    self: "Без домена — самоподписанный сертификат: он в самой ссылке, и приложение проверяет именно его. Надёжнее — домен.",
+    qr: "Отсканируйте QR в приложении TrustTunnel (на Android — и в FreeTunnel).",
+    toml: "Тот же сервер, что в ссылке, — для консольной программы AdGuard: trusttunnel_client --config <этот файл>, с правами администратора. В файле пароль: храните его как ключ.",
+    h3: "Вторая ссылка — по UDP (HTTP/3, QUIC): быстрее там, где UDP не режут. В мобильных сетях России зарубежный QUIC часто режут — тогда берите основную ссылку.",
+    qrLong: "QR не выдаётся: ссылка слишком длинная для одного кода — скопируйте её текстом.",
+    qrCut: "В QR — сокращённая ссылка: меньше адресов и короткое имя. Полная — в текстовой ссылке."
+  };
+  var TT_APPS = { ios: "TrustTunnel", android: "TrustTunnel, FreeTunnel", androidtv: "FreeTunnel", macos: "TrustTunnel, TrustTunnel CLI, FreeTunnel", windows: "TrustTunnel CLI, FreeTunnel", linux: "TrustTunnel CLI, FreeTunnel" };
+  var TT_CONSOLE = { windows: 1, macos: 1, linux: 1 };
+  function ttScene(d) {
+    d.inbounds.tt._record = { enabled: true, port: 47213, h3: true, on443: false, cert: "auto", cert_mode: TT === "self" ? "self" : "domain" };
+    d.devices.forEach(function (x, i) {
+      if (TT_DEVS.indexOf(x.id) < 0) return;
+      x.access = x.access.concat("tt");
+      x._live = { online: true, inbound: "tt", addr: null, since: nowS() - 1800 - i * 600, rx: 40000 * (i + 1), tx: 90000 * (i + 1) };
+    });
+  }
+  function ttRec() { var r = db.inbounds.tt; return r && r._record ? r._record : null; }
+  function ttPorts() { var rec = ttRec(); db.inbounds.tt.ports = [rec.port + "/tcp"].concat(rec.h3 !== false ? [rec.port + "/udp"] : []); }
+  function ttShow() {
+    var r = db.inbounds.tt, rec = ttRec();
+    var out = { ok: true, kind: "tt", title: "TrustTunnel", known: true, installed: !!(r && r.installed && rec), unit: "kaskad-gw-tt.service", down: null,
+      shared443: TT_SHARED, watch: !!rec, hook: !!rec && rec.cert_mode !== "self", warnings: [], notes: [] };
+    // warnings — как tt.show: только «снят перед откатом» и «не подошёл новый сертификат» (в моке их нет); общий 443 —
+    // булевым shared443, не предупреждением (REV-3317-TT-V4b №1)
+    if (!out.installed) return out;
+    var self = rec.cert_mode === "self", devs = db.devices.filter(function (x) { return x.access.indexOf("tt") >= 0; }).length;
+    var udp = !devs ? "none" : self ? "closed" : "shared", h3 = rec.h3 !== false;
+    if (self) out.notes.push(TT_T.self);
+    if (udp !== "none") out.notes.push(udp === "shared" ? TT_T.udpOn : TT_T.udpMixed);
+    out.notes.push(TT_T.ping);
+    return Object.assign(out, { enabled: r.enabled, wanted: r.enabled && db.gw.enabled, running: !!(r.enabled && db.gw.enabled), ver: "1.0.36", port: rec.port, h3: h3,
+      on443: rec.on443 === true, ports_view: [{ proto: "tcp", port: String(rec.port) }].concat(h3 ? [{ proto: "udp", port: String(rec.port) }] : []),
+      cert: self ? { mode: "self", pref: "auto", domain: "", fp: "9c41d0a7e3b25f68c1d4e7a0b3f6c9d2e5a8b1c4d7f0a3b6c9e2d5f8a1b4c7e0", until: "2036-11-01T08:12:00Z", days_left: 3650, kept: "" }
+        : { mode: "domain", pref: "auto", domain: "example.com", fp: "", until: "2027-01-16T10:00:00Z", days_left: 74, kept: "" },
+      devices: devs, udp: udp, host443: self ? "" : "k7m2x9qa.example.com" });
+  }
+  // выдача — как tt.issue: телефон — QR первым, компьютер — ссылка первой, у консоли — .toml; HTTP/3 — вторая пара
+  function ttItems(d, os) {
+    var tr = ttRec(), self = tr.cert_mode === "self", phone = os === "ios" || os === "android";
+    var notes = (TT_APPS[os] ? ["Приложения: " + TT_APPS[os]] : []).concat([TT_T.priv, TT_T.noSub, self ? TT_T.udpMixed : TT_T.udpOn, TT_T.ping], self ? [TT_T.self] : []);
+    // как tt.issue pair(): QR не берёт ссылку (?ttqr=long) — одна ссылка с qr_long; берёт сокращённую (?ttqr=cut) —
+    // текст QR короче ссылки и qr_cut второй строкой
+    var pair = function (url, linkT, qrT, n1, n2) {
+      var long = TT_QR === "long", cut = TT_QR === "cut";
+      var link = rec("link", linkT, url, null, long ? n1.concat(TT_T.qrLong) : n1);
+      if (long) return [link];
+      var qr = rec("qr", qrT, [cut ? url.slice(0, 160) : url], null, cut ? n2.slice(0, 1).concat(TT_T.qrCut, n2.slice(1)) : n2);
+      return phone ? [qr, link] : [link, qr];
+    };
+    var url = "tt://?" + fakeB64(self ? 880 : 196);       // ≈ 200 знаков с доменом, ≈ 900 с самоподписанным (SPEC-TT §4.7)
+    var out = pair(url, "TrustTunnel — ссылка", "TrustTunnel — QR-код", notes, [TT_T.qr].concat(self ? [TT_T.self] : []));
+    if (TT_CONSOLE[os]) out.push(rec("conf", "TrustTunnel — файл для консольной программы", "[endpoint]\nhostname = \"" + (self ? "t9c41d0a7e3.invalid" : "example.com") + "\"\naddresses = [\"" + db.gw.host + ":" + tr.port + "\"]\nusername = \"" + d.login + "\"\npassword = \"MockPass-not-real\"\nupstream_protocol = \"http2\"\n\n[listener.tun]\nincluded_routes = [\"0.0.0.0/0\", \"::/0\"]\n", "trusttunnel-" + mockTranslit(d.name).toLowerCase() + ".toml", [TT_T.toml]));
+    if (tr.h3 !== false) out = out.concat(pair("tt://?" + fakeB64(self ? 884 : 200), "TrustTunnel — ссылка UDP (HTTP/3)", "TrustTunnel — QR-код UDP (HTTP/3)", [TT_T.h3], [TT_T.h3]));
+    return out;
+  }
   // Hysteria2: смена портов и сертификат (PUT /api/gw/hy2 → ops.hy2_set)
   function hy2Route(method, path, body) {
     if (method === "POST" && path === "/api/gw/hy2/apply") {          // REV-3373 З-3: копия пары заново — карточка снова «работает»
@@ -2556,6 +2788,7 @@
     }
     var groups = [main];
     if (st.length || ids.length) groups.push(mockGroup("g-5f1a2b", "Стриминг", "standard", [mockTier("t1", "", st)]));
+    if (GE) groups = geGroups();
     if (RUG) {
       var ru = db.exits.filter(function (e) { return e.role === "ru"; }).map(function (e) { return e.id; });
       groups.push(ruGroup(RU_HOME, "Дом", ru.filter(function (id) { return id !== RU_X[2]; })));
@@ -2563,7 +2796,8 @@
       if (ru.indexOf(RU_X[2]) >= 0) groups.push(ruGroup(RU_OFFICE, "Офис", [RU_X[2]]));
     }
     db.policy = { version: 1, hint_seen: POLICY_STD, probes: { off_backoff: { base_s: 30, max_s: 600, reset_after_s: 3600 }, window: 10,
-      speed: { max_mb: 10, max_s: 8, only_quiet: true, budget_day_mb: 200, budget_month_gb: 3 } }, new_exits_group: "main", tg_proxy_group: "main", groups: groups };
+      speed: GE ? { max_mb: 100, max_s: 20, only_quiet: true, budget_day_mb: 2048, budget_month_gb: 30 } : { max_mb: 10, max_s: 8, only_quiet: true, budget_day_mb: 200, budget_month_gb: 3 } },
+      new_exits_group: "main", tg_proxy_group: "main", groups: groups };
     db.policyRev = db.policyRev || 14;
     // виды — как model.NOTIFY_PUSH сервера (SE §8.1): других ключей сервер не знает и отвечает 400
     db.notify = db.notify || { push: { exit_dead: true, exit_alive: true, exit_degraded: true, exit_recovered: true, exit_standby: true, exit_removed: true,
@@ -2571,7 +2805,8 @@
       group_restored: true, speedtest_budget: false, node_ru_offline: true,
       // здоровье узла (SPEC-node-score §3.5, A6): виды hostmon.HOST_KINDS — в NOTIFY_PUSH сервера, по умолчанию включены
       host_cpu: true, host_steal: true, host_io: true, host_mem: true, host_disk: true, host_net: true, host_conntrack: true,
-      host_clock: true, host_cert: true, host_loss: true, bench_done: true, bench_skipped_day: true, coalesce: true }, flap_summary: true };
+      host_clock: true, host_cert: true, host_loss: true, bench_done: true, bench_skipped_day: true, coalesce: true,
+      cfg_broken: true }, flap_summary: true };          // Ф14: «Путь трафика сломан»
     return db.policy;
   }
   function polGroup(gid) { return pol().groups.filter(function (g) { return g.id === gid; })[0] || null; }
@@ -2675,6 +2910,7 @@
   }
   function mockRanks(g) {
     var out = {};
+    if (GE === "flip") { var fl = Math.floor((Date.now() - GE_T0) / 10000) % 2; EXIT_MOCK[GE_IDS.fra].rtt = fl ? 41 : 184; EXIT_MOCK[GE_IDS.sto].rtt = fl ? 120 : 44; }
     g.tiers.forEach(function (t) {
       var ex = t.exits.slice(), cls = ["ok", "degraded", "standby"].filter(function (k) { return ex.some(function (id) { return mockHealth(id) === k; }); })[0] || null;
       var cands = cls ? ex.filter(function (id) { return mockHealth(id) === cls; }) : [];
@@ -2707,6 +2943,28 @@
         Object.keys(w).map(function (id) { return w[id]; }).filter(function (x, i, a) { return a.indexOf(x) === i; }).sort(function (a, b) { return b - a; }).forEach(function (wv) {
           r.rows.push(cands.filter(function (id) { return w[id] === wv; }).map(function (id) { return { id: id, v: wv, share: Math.round(1000 * wv / sum) / 1000 }; }));
         });
+        return;
+      }
+      if (t.method === "capacity") {
+        // как сервер (assign._ranked, collect._metrics_of): то, что «Измерить скорость всех» ещё не измерила («в
+        // очереди», «меряю…»), — без замера; без замера — на месте среднего, в ряду измеренных рядом с ним
+        sqScene();
+        var sq = db._sq ? sqNow() : null;
+        sq = sq && (sq.state === "queued" || sq.state === "running") ? sq : null;
+        var pend = sq ? sq.items.filter(function (it) { return it.state === "queued" || it.state === "wait" || it.state === "run"; }).map(function (it) { return it.id; }) : [];
+        var cw = {}; cands.forEach(function (id) { var sx = (EXIT_MOCK[id] || {}).speed; if (sx && sx.mbps > 0 && pend.indexOf(id) < 0) cw[id] = sx.mbps; });
+        var got = Object.keys(cw), pct = (t.tolerance_pct === undefined ? 20 : t.tolerance_pct) / 100;
+        r.by = "capacity";
+        if (!got.length) { r.nodata = true; r.rows = [cands.map(even)]; return; }
+        var mean = got.reduce(function (a, id) { return a + cw[id]; }, 0) / got.length, wOf = function (id) { return cw[id] !== undefined ? cw[id] : mean; };
+        var tot = cands.reduce(function (a, id) { return a + wOf(id); }, 0), sh = function (id) { return Math.round(1000 * wOf(id) / tot) / 1000; };
+        var left = cands.slice().sort(function (a, b) { return wOf(b) - wOf(a) || cands.indexOf(a) - cands.indexOf(b); });
+        while (left.length) {
+          var lead = wOf(left[0]), crow = left.filter(function (id, i) { return !i || wOf(id) >= lead * (1 - pct); });
+          left = left.filter(function (id) { return crow.indexOf(id) < 0; });
+          crow.sort(function (a, b) { return cands.indexOf(a) - cands.indexOf(b); });
+          r.rows.push(crow.map(function (id) { return cw[id] !== undefined ? { id: id, v: cw[id], share: sh(id) } : { id: id, v: null, share: sh(id), wait: true }; }));
+        }
         return;
       }
       r.rows = [cands.map(even)];
@@ -2832,6 +3090,7 @@
     "e-0d0d0d0d01": { rtt: 11, loss: 0, jit: 1, country: "NL" }, "e-0d0d0d0d02": { rtt: 95, loss: 0, jit: 6, country: "NL" },
     "e-0d0d0d0d03": { rtt: 12, loss: 0, jit: 1, country: "NL" }, "e-0d0d0d0d04": { rtt: 12, loss: 0, jit: 2, country: "NL" }
   };
+  if (GE) Object.assign(EXIT_MOCK, geMock());
   function policyRow(r, e) {
     var x = EXIT_MOCK[e.id] || {}, p = placeOf(e.id), alive = e.state === "alive";
     var ps = e._manual ? (e._manual === "maintenance" ? "off" : "standby") : !e.enabled ? "off" : e.state === "dead" ? "off" : x.pstate || (alive ? "ok" : "unknown");
@@ -3419,7 +3678,8 @@
   var psOn = function (k) { return PSQ.indexOf(k) >= 0; };
   var PS_TLS_TEXT = { "1.2-1.3": ["1.2 и 1.3", "1.2 and 1.3"], "1.3": ["только 1.3", "1.3 only"], "1.2": ["только 1.2", "1.2 only"] };
   var PS_RESTART = { wg: { port: "syncconf", mtu: "live" }, awg1: { port: "awg", mtu: "live" }, awg2: { port: "awg", mtu: "live" }, awg3: { port: "awg", mtu: "live" },
-    openvpn: { port: "ovpn" }, ocserv: { port: "ocserv", tls: "ocserv" }, sstp: { port: "sstp", tls: "sstp" }, vless: { port: "xray", tls: "xray" }, socks5: { port: "xray" }, hy2: { port: "xray" } };
+    openvpn: { port: "ovpn" }, ocserv: { port: "ocserv", tls: "ocserv" }, sstp: { port: "sstp", tls: "sstp" }, vless: { port: "xray", tls: "xray" }, socks5: { port: "xray" }, hy2: { port: "xray" },
+    tt: { port: "tt", h3: "tt", on443: "tt" } };          // SPEC-TT §6.2: SETTINGS_RESTART["tt"] (стык С-4) — мок раньше сервера
   // слова — как у ядра (gw_ops.settings.restart.*): строка начинается с поля, «Порт и TLS» — одна перезагрузка (Д1, Н1)
   var PS_RESTART_T = {
     syncconf: ["{w}: без перезапуска — новый порт подхватывается на ходу.", "{w}: no restart — the new port is taken on the fly."],
@@ -3430,7 +3690,8 @@
     sstp: ["{w}: перезапуск accel-ppp — на несколько секунд прервутся и подключения L2TP и PPTP.", "{w}: accel-ppp restarts — L2TP and PPTP connections drop for a few seconds too."],
     xray: ["{w}: перезапуск xray шлюза на несколько секунд — на это время прервутся и выходы через xray, и DNS шлюза.", "{w}: the gateway xray restarts for a few seconds — exits through xray and the gateway DNS drop for that time too."]
   };
-  var PS_FIELD_T = { port: ["Порт", "Port"], mtu: ["MTU", "MTU"], tls: ["TLS", "TLS"] };
+  PS_RESTART_T.tt = ["{w}: TrustTunnel перезапустится — сессии оборвутся на секунды.", "{w}: TrustTunnel restarts — sessions drop for a few seconds."];
+  var PS_FIELD_T = { port: ["Порт", "Port"], mtu: ["MTU", "MTU"], tls: ["TLS", "TLS"], h3: ["HTTP/3", "HTTP/3"], on443: ["На 443", "On 443"] };
   var PS_S4 = { wg: 0, awg1: 0, awg2: 30, awg3: 0 };
   function psDb() {
     if (db.ps) return db.ps;
@@ -3458,7 +3719,7 @@
     if (!p && k === "openvpn") p = 1194;
     return p || null;
   }
-  function psProto(k) { var r = db.inbounds[k], m = r && r.ports && r.ports[0] ? /\/(udp|tcp)/.exec(r.ports[0]) : null; return m ? m[1] : (/^(sstp|vless|socks5)$/.test(k) ? "tcp" : k === "ocserv" ? "tcp+udp" : "udp"); }
+  function psProto(k) { if (k === "tt") return ttRec() && ttRec().h3 === false ? "tcp" : "tcp+udp"; var r = db.inbounds[k], m = r && r.ports && r.ports[0] ? /\/(udp|tcp)/.exec(r.ports[0]) : null; return m ? m[1] : (/^(sstp|vless|socks5)$/.test(k) ? "tcp" : k === "ocserv" ? "tcp+udp" : "udp"); }
   function psTlsOn(k) { return k === "sstp" || k === "ocserv" || (k === "vless" && VLESS_MODE === "tls"); }
   function psDevs(k) { return db.devices.filter(function (d) { return d.access.indexOf(k) >= 0; }); }
   function psRow(d) { var u = find(db.users, d.user); return { id: d.id, name: d.name, platform: d.platform, user: d.user, user_name: u ? u.name : "" }; }
@@ -3517,6 +3778,8 @@
     if (c.port) out.push(ML("порт ", "port ") + c.port.old + " → " + c.port.new);
     if (c.mtu) out.push("MTU " + c.mtu.old + " → " + c.mtu.new);
     if (c.tls) out.push("TLS " + ML(PS_TLS_TEXT[c.tls.old][0], PS_TLS_TEXT[c.tls.old][1]) + " → " + ML(PS_TLS_TEXT[c.tls.new][0], PS_TLS_TEXT[c.tls.new][1]));
+    if (c.h3) out.push("HTTP/3 " + (c.h3.new ? ML("включён", "on") : ML("выключен", "off")));
+    if (c.on443) out.push(ML("на 443 ", "on 443 ") + (c.on443.new ? ML("включён", "on") : ML("выключен", "off")));
     return out.join(", ");
   }
   function psView(k) {
@@ -3530,13 +3793,15 @@
       mtu: mtu ? psMtuView(k) : null, tls: tls ? psTlsView(k) : null, restart: psRestart(k, fields), devices: psDevs(k).map(function (d) { return { id: d.id, name: d.name }; }),
       reissue: psMarksView(k), last: lastView, closed: k === "wg" && psOn("closed"), pending: psPendView(), ver: psVer(k) };
   }
-  var PS_FORM = ["port", "proto", "mtu", "tls", "dry", "yes", "force", "safe", "ver"];
+  var PS_FORM = ["port", "proto", "mtu", "tls", "h3", "on443", "dry", "yes", "force", "safe", "ver"];
   function psPlan(k, req) {
     var r = db.inbounds[k], changed = {}, warnings = [];
     if (req.port !== undefined) changed.port = { old: psPortOf(k), new: req.port, field: req.proto === "tcp" ? "tcp_port" : "port", protos: [req.proto || psProto(k)] };
     if (req.mtu !== undefined) changed.mtu = { old: psDb().mtu[k], new: req.mtu, server: req.mtu + (PS_S4[k] || 0) };
     if (req.tls !== undefined) changed.tls = { old: psDb().tls[k] || "1.2-1.3", new: req.tls };
-    var devs = psDevs(k).map(psRow), hard = changed.port ? devs : [], soft = !changed.port && changed.mtu ? devs : [];
+    if (req.h3 !== undefined) changed.h3 = { old: !req.h3, new: req.h3 };
+    if (req.on443 !== undefined) changed.on443 = { old: !req.on443, new: req.on443 };
+    var devs = psDevs(k).map(psRow), hard = changed.port || changed.on443 ? devs : [], soft = !changed.port && changed.mtu ? devs : [];
     var xray = /^(vless|socks5|hy2)$/.test(k) && !!(changed.port || changed.tls);
     if (xray) warnings.push(ML("Если вы открыли панель через VLESS, SOCKS5 или Hysteria2 этого сервера, связь может оборваться.", "If you opened the panel through VLESS, SOCKS5 or Hysteria2 of this server, the link may drop."));
     var tlsWarn = changed.tls && req.tls === "1.3" && k === "sstp";
@@ -3583,6 +3848,14 @@
       if (psTlsView(k).choices.map(function (c) { return c.value; }).indexOf(body.tls) < 0) throw httpErr(400, ML(psT(k) + ": версии TLS — одна из перечисленных.", psT(k) + ": TLS versions — one of the listed."), 2);
       if (body.tls !== psDb().tls[k]) req.tls = body.tls;
     }
+    ["h3", "on443"].forEach(function (f) {                 // TrustTunnel: HTTP/3 и «На 443» (SPEC-TT §6.2, стык С-4)
+      if (body[f] === undefined || body[f] === null) return;
+      if (k !== "tt") throw httpErr(400, ML("Поле «" + f + "» здесь не принимается.", "The field “" + f + "” is not accepted here."), 2);
+      if (typeof body[f] !== "boolean") throw httpErr(400, ML("«" + f + "» — true или false.", "“" + f + "” is true or false."), 2);
+      var curV = f === "h3" ? ttRec().h3 !== false : ttRec().on443 === true;
+      if (f === "on443" && body[f] && !TT_SHARED) throw httpErr(409, ML("TrustTunnel на 443: сначала включите «Общий порт 443» в «Домен и сайт».", "TrustTunnel on 443: turn on “Shared port 443” in “Domain and site” first."), 3);
+      if (body[f] !== curV) req[f] = body[f];
+    });
     return req;
   }
   function psBusy(scope) {
@@ -3631,6 +3904,7 @@
       if (req.port) { var pr = (req.proto || psProto(k).split("+")[0]); if (k === "openvpn") r.ports = (r.ports.length ? r.ports : ["1194/udp"]).map(function (x) { return /\/(\w+)$/.exec(x)[1] === pr ? req.port + "/" + pr : x; }); else r.ports = [req.port + "/" + psProto(k)].concat((r.ports || []).slice(1)); }
       if (req.mtu) p.mtu[k] = req.mtu;
       if (req.tls) p.tls[k] = req.tls;
+      if (k === "tt") { if (req.port) ttRec().port = req.port; if (req.h3 !== undefined) ttRec().h3 = req.h3; if (req.on443 !== undefined) ttRec().on443 = req.on443; ttPorts(); }
       var rows = plan.reissue.hard.concat(plan.reissue.soft);
       if (rows.length) p.marks[k] = rows.map(function (x) { return { id: x.id, what: Object.keys(plan.changed).filter(function (f) { return f !== "tls"; }), hard: plan.reissue.hard.length > 0 }; });
       var old = {}, nw = {};
@@ -3660,6 +3934,7 @@
       if (l.old.port) r2.ports = [l.old.port + "/" + psProto(k2)].concat((r2.ports || []).slice(1));
       if (l.old.mtu) p2.mtu[k2] = l.old.mtu;
       if (l.old.tls) p2.tls[k2] = l.old.tls;
+      if (k2 === "tt") { if (l.old.port) ttRec().port = l.old.port; if (l.old.h3 !== undefined) ttRec().h3 = l.old.h3; if (l.old.on443 !== undefined) ttRec().on443 = l.old.on443; ttPorts(); }
       delete p2.last[k2]; delete p2.marks[k2];
       if (p2.pending && p2.pending.scope === k2) p2.pending = null;
       p2.ver[k2] = (p2.ver[k2] || 1) + 1;
@@ -3729,6 +4004,109 @@
     }
     return undefined;
   }
+  // ── «Измерить скорость всех» (договор stand/logs/R-groups-exits-api.md, queue.py сервера): очередь по выходам уровня
+  // в порядке уровня, по одному; приём 3 с, отдача 2 с (в макете — быстро); Мадрид сцены ?ge не отвечает за 20 с. Итог
+  // замера пишется в строку выхода (speed {mbps, up, ts}) — доли «По скорости» пересчитываются. Без ?ge очередь та же
+  var SQ_STEP = 5000, SQ_DOWN = 3000;
+  function sqSkipWhy(id) {
+    var e = find(db.exits, id);
+    if (!e) return "no_exit";
+    if (!e.enabled) return "disabled";
+    if (e._speedSkip) return "speed_skip";
+    var h = mockHealth(id);
+    return h === "off" || h === "unknown" ? h : null;
+  }
+  function sqPlan(gid, tid) {
+    var g = find(pol().groups, gid);
+    if (!g) throw httpErr(404, "Нет группы " + gid + ".", "gone", { why: "gone" });
+    var tiers = tid ? g.tiers.filter(function (t) { return t.id === tid; }) : g.tiers;
+    if (!tiers.length) throw httpErr(404, "Нет уровня " + tid + ".", "gone", { why: "gone" });
+    var ids = [];
+    tiers.forEach(function (t) { t.exits.forEach(function (id) { if (ids.indexOf(id) < 0) ids.push(id); }); });
+    var sp = pol().probes.speed || {}, mb = Number(sp.max_mb) || 10, per = mb * 2 * 1048576;
+    var items = ids.map(function (id) { var w = sqSkipWhy(id); return { id: id, state: w ? "skipped" : "queued", why: w }; });
+    var n = items.filter(function (x) { return x.state === "queued"; }).length;
+    // ge=budget: на сегодня осталось 0,4 ГБ из 2 ГБ (остальное ушло на плановые тесты)
+    var day = (Number(sp.budget_day_mb) || 200) * 1048576, left = GE === "budget" && !db._sqSpent ? Math.round(0.4 * 1073741824) : day;
+    return { group: gid, tier: tid || null, items: items, n: n, need_b: n * per, left_b: left, day_b: day, over: n * per > left ? items.filter(function (x) { return x.state === "queued"; }).map(function (x) { return { id: x.id, need_b: per, left_b: Math.round(left / Math.max(1, n)) }; }) : [],
+      force: false, mb: mb, max_s: Number(sp.max_s) || 8 };
+  }
+  function sqNew(plan, force, t0) {
+    var q = { id: rid("", 10), state: "queued", group: plan.group, tier: plan.tier, force: !!force, by: "panel",
+      created: Math.floor(t0 / 1000), started: Math.floor(t0 / 1000), ended: null, hb: Math.floor(t0 / 1000), stop: null, why: null, need_b: plan.need_b,
+      items: plan.items.map(function (x) { return { id: x.id, state: x.state, why: x.why, why_text: x.why ? sqWhyText(x.why) : null }; }), _t0: t0 };
+    db._sq = q;
+    return sqNow();
+  }
+  function sqWhyText(why) {
+    return { timeout: "выход не ответил за 20 с", off: "выход не работает", unknown: "выход ещё не проверялся", disabled: "выход выключен", speed_skip: "тест скорости выключен у выхода", stopped: "остановлено" }[why] || why;
+  }
+  // состояние очереди сейчас — по времени от старта (как файл /run/kaskad/speed-queue.json, что пишет воркер)
+  function sqNow() {
+    var q = db._sq;
+    if (!q) return null;
+    var now = Date.now(), k = 0, cnt = { total: 0, done: 0, failed: 0, stopped: 0, left: 0, skipped: 0 }, live = false;
+    q.items.forEach(function (it) {
+      if (it.state === "skipped") { cnt.skipped++; return; }
+      cnt.total++;
+      var st = q._t0 + k * SQ_STEP, x = EXIT_MOCK[it.id] || (EXIT_MOCK[it.id] = {}), fail = GE && it.id === GE_IDS.mad;
+      var fin = x._sqDown || (x.speed && x.speed.mbps) || 120, fup = x._sqUp || (x.speed && x.speed.up) || Math.round(fin / 3);
+      k++;
+      if (it.state === "done" || it.state === "failed" || it.state === "stopped") { cnt[it.state]++; return; }
+      if (q.stop && now >= q.stop * 1000) { it.state = "stopped"; it.why = "stopped"; it.why_text = sqWhyText("stopped"); cnt.stopped++; return; }
+      if (now < st) { it.state = "queued"; cnt.left++; live = true; return; }
+      if (now < st + SQ_STEP) {
+        var f = (now - st) / SQ_DOWN, up = now - st >= SQ_DOWN;
+        it.state = "run"; it.phase = up ? "up" : "down";
+        if (fail) { it.mbps = 0; it.bytes = 0; } else { it.mbps = up ? Math.round(fup * Math.min(1, (now - st - SQ_DOWN) / (SQ_STEP - SQ_DOWN) * 1.2)) : Math.round(fin * Math.min(1, 0.6 + 0.4 * f)); it.bytes = Math.round(it.mbps * 131072 * Math.min(1, f)); }
+        cnt.left++; live = true; return;
+      }
+      delete it.phase; delete it.mbps; delete it.bytes;
+      it.ts = Math.floor((st + SQ_STEP) / 1000);
+      if (fail) { it.state = "failed"; it.why = "timeout"; it.why_text = sqWhyText("timeout"); cnt.failed++; return; }
+      it.state = "done"; it.down = fin; it.up = fup; cnt.done++;
+      x._sqDown = fin; x._sqUp = fup;
+      x.speed = { mbps: fin, up: fup, ts: it.ts };                        // строка выхода — итог замера
+    });
+    q.counts = cnt;
+    q.hb = Math.floor(now / 1000);
+    if (live && !(q.stop && now >= q.stop * 1000)) q.state = "running";
+    else if (q.state === "queued" || q.state === "running") {
+      q.state = q.stop ? "stopped" : "done"; q.why = q.stop ? "stopped" : null;
+      q.ended = q.stop ? q.stop : Math.floor((q._t0 + k * SQ_STEP) / 1000);
+    }
+    var out = clone(q); delete out._t0;
+    return out;
+  }
+  // сцены ge=run / ge=fail: очередь уже идёт (2 из 6 готовы, Рига меряется) или закончилась минуту назад
+  function sqScene() {
+    if (db._sqScene || (GE !== "run" && GE !== "fail")) return;
+    db._sqScene = true;
+    var plan = sqPlan("g-5f1a2b", "t1"), n = plan.n;
+    sqNew(plan, false, GE === "run" ? Date.now() - 2 * SQ_STEP - 1200 : Date.now() - n * SQ_STEP - 60000);
+  }
+  function sqStartMock(gid, b) {
+    b = b || {};
+    Object.keys(b).forEach(function (k) { if (["tier", "force", "dry"].indexOf(k) < 0) throw httpErr(400, "Неизвестное поле " + k + ".", "bad_field", { field: k, why: "bad_field" }); });
+    if (!db.gw.enabled) throw httpErr(409, "Шлюз выключен.", "gw_off", { why: "gw_off" });
+    var plan = sqPlan(gid, b.tier ? String(b.tier) : null);
+    plan.force = !!b.force;
+    if (b.dry) return Object.assign({ ok: true }, plan);
+    var cur = sqNow();
+    if (cur && (cur.state === "queued" || cur.state === "running")) throw httpErr(409, "Уже идёт замер.", "busy", { why: "busy", queue: cur });
+    if (!plan.n) throw httpErr(409, "Измерять нечего.", "nothing", { why: "nothing", items: plan.items.map(function (x) { return Object.assign({}, x, { why_text: x.why ? sqWhyText(x.why) : null }); }) });
+    if (plan.need_b > plan.left_b && !b.force) throw httpErr(409, "Замер всех выйдет за дневной бюджет тестов.", "over_budget", { why: "over_budget", need_b: plan.need_b, left_b: plan.left_b, day_b: plan.day_b, over: plan.over, n: plan.n });
+    if (b.force) db._sqSpent = true;
+    return { ok: true, queue: sqNew(plan, !!b.force, Date.now()) };
+  }
+  // отпечаток «Выходов» (GET gw/exits/fp): части меняются вместе с тем, что показывают — строки выходов, политика, ряды,
+  // очередь замера; ETag — сам отпечаток (в макете 304 нет: панель сравнивает части)
+  function mockHash(v) { var str = JSON.stringify(v), h = 7; for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0; return ("0000000" + h.toString(16)).slice(-8); }
+  function fpDoc() {
+    var q = sqNow(), rows = db.exits.map(function (e) { var x = EXIT_MOCK[e.id] || {}; return [e.id, e.state, e.enabled, e.name, e._manual || null, x.speed || null, x.pstate || null]; });
+    var parts = { exits: mockHash(rows), policy: mockHash([db.policyRev]), ranks: mockHash(liveGroups()), speedq: mockHash(q ? [q.id, q.state, q.counts] : null) };
+    return { ok: true, fp: mockHash(parts), parts: parts };
+  }
   function route(method, path, body, query) {
     var m;
     var psr = psRoute(method, path, body, query);                 // №13 r2: настройки протокола, ожидание, сеть шлюза
@@ -3742,6 +4120,15 @@
     if (method === "GET" && path === "/api/host/score") return scoreMockDoc();                           // «Сейчас» и полоса 30 дней
     if (method === "GET" && path === "/api/host/bench/schedule") return benchSchedDoc();                 // «Настройки › Проверка сервера»
     if (method === "GET" && path === "/api/host/bench") return { ok: true, runs: [], more: false };
+    if (method === "GET" && path === "/api/gw/exits/fp") { sqScene(); return fpDoc(); }
+    if (method === "GET" && path === "/api/gw/speedtest") { sqScene(); return { ok: true, queue: sqNow() }; }
+    if (method === "POST" && path === "/api/gw/speedtest/stop") {
+      var sq0 = sqNow();
+      if (!sq0 || (sq0.state !== "queued" && sq0.state !== "running")) return { ok: true, queue: null };
+      db._sq.stop = nowS();
+      return { ok: true, queue: sqNow() };
+    }
+    if (method === "POST" && (m = /^\/api\/gw\/groups\/([A-Za-z0-9_-]{1,40})\/speedtest$/.exec(path))) return sqStartMock(m[1], body);
     if (method === "GET" && path === "/api/gw/exits/hour") return exitHourDoc();                         // круг 1 Т1: «Выходы · час»
     if (method === "GET" && path === "/api/gw/activity") return activityDoc();                           // UI-B: «кардиограмма» (SPEC-activity §5.1)
     if (method === "DELETE" && path === "/api/gw/activity") return actWipe(!!query && query.get("dry") === "1");   // №41
@@ -3943,6 +4330,7 @@
     if (method === "GET" && path === "/api/gw/vless/ask") return vlAskDoc(query);
     if (path.indexOf("/api/gw/vless/") === 0) return vlessRoute(method, path, body || {});
     if (path === "/api/gw/hy2" || path === "/api/gw/hy2/apply") return hy2Route(method, path, body || {});
+    if (method === "GET" && path === "/api/gw/tt") return ttShow();
     if (method === "GET" && path === "/api/gw/exits") return exitsDoc();
     if (method === "POST" && path === "/api/gw/exit-subs") return subAdd(body || {});
     if (method === "POST" && path === "/api/gw/exit-subs/refresh") return subsRefresh(null);

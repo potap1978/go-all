@@ -14,8 +14,9 @@ Two layouts:
 
 The truth of the layout is what xray of the gateway RUNS (``xray_fronts``: /etc/kaskad/gw/xray.json has VLESS + TLS on
 443), not what state.json wishes: nginx must never listen on 443 while xray holds it, and must never stay behind a
-socket nobody connects to. ``before_xray`` (nginx goes behind before xray takes 443) and ``after_xray`` (nginx comes
-back to 443 after xray let it go — or stopped) keep the two in step around every ``xray.apply``/``stop``/``remove``.
+socket nobody connects to. ``before_xray`` (nginx goes behind before xray takes 443 — and xray waits till nginx has
+really let 443 go: a reload of nginx is asynchronous) and ``after_xray`` (nginx comes back to 443 after xray let it go
+— or stopped) keep the two in step around every ``xray.apply``/``stop``/``remove``.
 
 ``sync(runner)`` decides the mode of VLESS from the node (the owner's rule: a domain with a site — TLS; only an IP —
 Reality) and switches it: called after ``site mode site|domain``, ``site domain clear``, ``gw inbound install vless``
@@ -34,6 +35,7 @@ import json
 import os
 import re
 import threading
+import time
 
 from .. import paths, state, util
 from ..errors import ConflictError, KaskadError
@@ -46,6 +48,11 @@ TMPFILES = "/etc/tmpfiles.d/kaskad-vless.conf"
 VLESS = "vless"
 TLS_PORT = 443
 REALITY_PORTS = (8443,)          # VLESS Reality while nginx holds 443 (the site is on)
+WAIT_443_S = 10.0                # s at most: nginx lets 443 go after its reload (``wait_443_free``)
+WAIT_443_STEP_S = 0.2            # s between two looks at who holds 443
+HELD_PIDS_SHOWN = 3              # pids of one holder of 443 in the text for people (all of them — in the journal)
+_sleep = time.sleep              # tests: a clock of their own
+_clock = time.monotonic
 
 # The choice of the mode (k3/handoff/SPEC-vless-tls-default.md §3.1). ``want`` of the record: what the person chose (or
 # the install by default); no ``want`` — a record made before this version («legacy»: the mode follows the site, §3.4).
@@ -242,9 +249,97 @@ def _rewrite(runner, behind):
     return True
 
 
+def _holders(runner, xray_too=False):
+    """Who listens on TCP/443 now, but xray of the gateway itself (its MainPID; ``xray_too`` — it counts as well: the
+    shared 443 switching on needs 443 free of everyone, SPEC-TT §5.3) and, while the shared 443 is on, the router
+    (kaskad-gw-sni.service by its cgroup — nginx by name, not nginx of the site): [(procs, pids)]; [] — the port is
+    free; None — not known (no ``ss``, or it failed). Any address counts: a listener on one address of the node or on
+    the loopback takes the port from xray's 0.0.0.0:443 / [::]:443 as well."""
+    if not runner.which("ss"):
+        return None
+    res = runner.run(["ss", "-Hltnp"])
+    if not res.ok:
+        return None
+    from .. import conflicts
+    from ..gw import sni443
+    router = sni443.enabled()
+    own = None
+    out = []
+    for row in conflicts.parse_ss(res.out, proto="tcp"):
+        if row["proto"] != "tcp" or row["port"] != TLS_PORT:
+            continue
+        if router and row["pids"] and all(sni443.in_router(x) for x in row["pids"]):
+            continue                                    # the router carries 443 for xray (and nginx behind it)
+        if "xray" in row["procs"] and not xray_too:
+            if own is None:
+                from ..gw import xray
+                own = xray._own_pid(runner)
+            if own and own in row["pids"]:
+                continue
+        got = (tuple(row["procs"]), tuple(row["pids"]))
+        if got not in out:
+            out.append(got)
+    return out
+
+
+def _whos(rows, most=None):
+    """``_holders`` in words: "nginx (pid 812, 813); …"; ``most`` — at most that many pids of one holder (the text for
+    people: nginx of 16 cores is 17 pids), the rest as «…»."""
+    out = []
+    for procs, pids in rows or ():
+        if procs and pids:
+            shown = list(pids) if most is None else list(pids[:most])
+            who = "%s (pid %s%s)" % (", ".join(procs), ", ".join(str(p) for p in shown),
+                                     ", …" if len(shown) < len(pids) else "")
+        else:
+            who = ", ".join(procs) or tr("site.front.held_unknown")
+        if who not in out:
+            out.append(who)
+    return "; ".join(out)
+
+
+def wait_443_free(runner, limit=None, xray_too=False):
+    """xray is about to take 443 right after nginx was reloaded off it: ``systemctl reload nginx`` only sends SIGHUP —
+    the master opens the new listeners and the old workers close 443 a moment later (T-3315 R.2: xray started in that
+    moment, «bind: address already in use», TLS refused). Waits by the fact (``_holders``, a poll every
+    WAIT_443_STEP_S), not by a fixed pause. Not known (no ``ss``) — no wait, as before; ``ss`` failing once a holder was
+    seen is no «free» — the wait goes on (REV-3316-tls П-4). -> seconds waited. Still held after ``limit``
+    (WAIT_443_S) — KaskadError naming who holds it (at most HELD_PIDS_SHOWN pids each; all of them in the journal):
+    the caller undoes as for nginx refusing. ``xray_too`` — xray of the gateway is a holder too (``_holders``)."""
+    limit = WAIT_443_S if limit is None else limit
+    start = _clock()
+    first = last = None                                 # the holders at the first and at the last look that saw any
+    while True:
+        rows = _holders(runner, xray_too=True) if xray_too else _holders(runner)
+        waited = _clock() - start
+        if rows is None and last is None:
+            return waited
+        if rows == []:
+            if last is not None:                        # a line only when xray really had to wait
+                util.log_tr("site.front.log_443_waited", ms=int(waited * 1000), who=_whos(first))
+            return waited
+        if rows:
+            first, last = first or rows, rows
+        if waited >= limit:
+            util.log_tr("site.front.log_443_held", sec=int(limit), who=_whos(last))
+            raise KaskadError(tr("site.front.held_443", sec=int(limit), who=_whos(last, most=HELD_PIDS_SHOWN)))
+        _sleep(WAIT_443_STEP_S)
+
+
 def before_xray(runner, cfg):
-    """xray is about to take 443 (``cfg`` fronts) while nginx is in front: nginx goes behind first (its 443 free).
-    KaskadError (nginx refused) — xray must not take 443: the caller keeps its old config."""
+    """xray is about to take 443 (``cfg`` fronts) while nginx is in front: nginx goes behind first, and xray starts
+    only once nginx has really let 443 go (``site.ops._write_site`` waits: ``wait_443_free``). nginx not ours or none —
+    nothing rewritten, no wait. KaskadError (nginx refused, or 443 still held) — xray must not take 443: the caller
+    keeps its old config and ``after_xray`` brings nginx back to 443.
+
+    The shared 443 on (SPEC-TT §5.3, the third layout «the router in front»): ``cfg`` behind the router takes no 443 —
+    as before for nginx (it goes behind xray TLS in (a)); a ``cfg`` that listens on 443 itself (the layout cannot be
+    shared any more: another inbound on 443, a domain that is no name) — the router lets 443 go first
+    (``sni443.give_way``; its unit not stopping is a KaskadError: xray keeps its old config behind it)."""
+    from ..gw import sni443
+    if sni443.enabled() and sni443.takes_443(cfg):
+        p = sni443.plan(state.load())
+        sni443.give_way(runner, sni443.why_text(p) or tr("gw_sni443.why.xray_443"))
     if config_fronts(cfg) and not nginx_behind():
         return _rewrite(runner, True)
     return False
@@ -252,12 +347,34 @@ def before_xray(runner, cfg):
 
 def after_xray(runner, stopped=False):
     """nginx follows what xray runs now: behind while xray fronts, else back on 443 — unless xray holds 443 with
-    Reality (nginx could not bind it; ``sync`` moves VLESS away). Never raises: "" or a warning text."""
+    Reality (nginx could not bind it; ``sync`` moves VLESS away). Never raises: "" or a warning text.
+
+    The shared 443 on (SPEC-TT §5.3): the router holds 443 — nginx never comes back to it while the router stays; the
+    map follows the node (``sni443.refresh``: TLS ↔ Reality, the site); a layout the router cannot share (the site
+    on 443 with Reality next to it, VLESS off with the site on) — the router lets 443 go first (``give_way``), then
+    nginx as before. Stopped (``gw disable``): the router stops with xray (PartOf) — nginx as before."""
+    gave = ""
     try:
+        from ..gw import sni443
+        if not stopped and sni443.enabled():
+            p = sni443.plan(state.load())
+            if p["ok"]:
+                sni443.refresh(runner)
+            else:
+                gave = sni443.give_way(runner, sni443.why_text(p))
+                from . import nginx
+                if model.peek(state.load())["mode"] == "site" and nginx.vhost_on_443():
+                    nginx.reload(runner, start=False)   # the site that tried 443 while the router held it: now
+    except Exception as e:                              # noqa: BLE001 — never break gw apply / disable; nginx below
+        util.log_tr("site.front.log_not_rewritten", error=e)
+        gave = tr("site.front.not_rewritten", error=e)
+    try:
+        from ..gw import sni443
+        router = not stopped and sni443.enabled()
         fronts = not stopped and xray_fronts(runner)
         if fronts and not nginx_behind():
             _rewrite(runner, True)
-        elif not fronts and nginx_behind():
+        elif not fronts and nginx_behind() and not router:
             if not stopped and xray_holds_443(runner):
                 why = tr("site.front.behind_no_tls")
                 util.log_tr("site.front.log_behind_no_tls")
@@ -265,8 +382,8 @@ def after_xray(runner, stopped=False):
             _rewrite(runner, False)
     except Exception as e:                              # noqa: BLE001 — never break gw apply / disable
         util.log_tr("site.front.log_not_rewritten", error=e)
-        return tr("site.front.not_rewritten", error=e)
-    return ""
+        return "; ".join(x for x in (gave, tr("site.front.not_rewritten", error=e)) if x)
+    return gave
 
 
 # ── the mode of VLESS ──────────────────────────────────────────────────────
@@ -340,19 +457,54 @@ def steps_aside(st, force=False):
         and (rec.get("security") or "reality") != "tls" and tunnel.wanted(st, VLESS)
 
 
+def _router_gives_way(runner):
+    """The site is about to take 443 itself (``step_aside``, ``make_room``): the shared 443 cannot carry it in v1
+    (SPEC-TT §5.1 (c)) — the router lets 443 go BEFORE nginx binds it (``sni443.give_way``; a unit that would not stop —
+    KaskadError: the site is refused, nothing moved). Off — nothing. -> the words of ``give_way`` for the answer ("" —
+    nothing gave way)."""
+    from ..gw import sni443
+    if sni443.enabled():
+        return sni443.give_way(runner, sni443.why_text({"why": "site_on_443"})) or ""
+    return ""
+
+
+def _change_after_router(runner, gave, mutate):
+    """``gops._change`` right after the router gave 443 way (REV-C2 З-2): nothing in between that can fail. The change
+    failing — xray still listens on the socket behind a router that is gone: drawn again (VLESS back on 443 itself, as
+    before the shared 443; best effort), then the failure as it was."""
+    from ..gw import ops as gops
+    try:
+        gops._change(runner, mutate)
+    except Exception:
+        if gave:
+            try:
+                gops.apply_all(runner)
+            except Exception as e:                      # noqa: BLE001 — the refusal of the site is what people see
+                util.log_tr("site.front.log_not_rewritten", error=e)
+        raise
+
+
+ASIDE_FIELDS = ("port",)            # what ``step_aside`` moves of the record and ``step_back`` puts back
+
+
 def step_aside(runner):
-    """VLESS (Reality, a choice) leaves 443 for the site: the port only. -> the record's fields before (for ``undo``)."""
+    """VLESS (Reality, a choice) leaves 443 for the site: the port only. -> the record's fields before (for ``undo``)
+    and, when the shared 443 had to let 443 go, its words under "gave" (``site.ops`` adds them to the warnings of the
+    answer, REV-C2 З-2)."""
     from ..gw import model as gm
     from ..gw import ops as gops
     st = state.load()
     rec = _rec(st) or {}
-    before = dict((k, rec.get(k)) for k in ("port",))
+    before = dict((k, rec.get(k)) for k in ASIDE_FIELDS)
     port = gops.free_port_for(st, runner, VLESS, REALITY_PORTS)
 
     def mutate(new, sec):
         gm.inbound(new, VLESS).update(port=port)
-    gops._change(runner, mutate)
+    gave = _router_gives_way(runner)                    # the last step before the change (REV-C2 З-2)
+    _change_after_router(runner, gave, mutate)
     util.log_tr("site.front.log_aside", port=port)
+    if gave:
+        before["gave"] = gave
     return before
 
 
@@ -364,7 +516,7 @@ def step_back(runner, before):
         def mutate(new, sec):
             r = gm.inbound(new, VLESS)
             if r is not None:
-                r.update(before)
+                r.update((k, v) for k, v in (before or {}).items() if k in ASIDE_FIELDS)
         gops._change(runner, mutate)
     except Exception as e:                              # noqa: BLE001 — the refusal of the site is what people see
         util.log_tr("site.front.log_not_rewritten", error=e)
@@ -666,7 +818,8 @@ def kept_mask(rec):
 def make_room(runner, why):
     """``site mode site`` where VLESS cannot go in front (nginx refused the socket): VLESS on 443 steps aside — Reality on
     a free port of REALITY_PORTS (else random) — so the site can take 443 itself. -> the answer of ``sync`` with
-    ``error`` = why, or None when VLESS is not on 443."""
+    ``error`` = why (and "gave" — the words of the shared 443 that let 443 go, REV-C2 З-2), or None when VLESS is not
+    on 443."""
     from ..gw import model as gm
     from ..gw import ops as gops
     from ..gw.inbounds import vless as vin
@@ -687,15 +840,19 @@ def make_room(runner, why):
         r = gm.inbound(new, VLESS)
         r.update(fields)
         gone[:] = [fit_consent(r)]
-    gops._change(runner, mutate)
+    gave = _router_gives_way(runner)                    # the last step before the change (REV-C2 З-2)
+    _change_after_router(runner, gave, mutate)
     log_consent_gone(any(gone))
     st1 = state.load()
     now = gm.inbound(st1, VLESS) or {}
     rows, text = gops._reissue(st1, VLESS, tr("site.front.moved", port=now.get("port"), sni=now.get("sni") or "—"))
     error = tr("site.front.room_error", why=why, port=now.get("port"))
     util.log_tr("site.front.log_room_error", why=why, port=now.get("port"))
-    return {"ok": False, "changed": True, "security": "reality", "old": rec.get("security") or "reality",
-            "port": now.get("port"), "why": why, "reissue": rows, "text": text, "error": error}
+    out = {"ok": False, "changed": True, "security": "reality", "old": rec.get("security") or "reality",
+           "port": now.get("port"), "why": why, "reissue": rows, "text": text, "error": error}
+    if gave:
+        out["gave"] = gave
+    return out
 
 
 def _changed(rec, fields):

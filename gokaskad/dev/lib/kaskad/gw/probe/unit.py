@@ -92,9 +92,11 @@ def ensure(runner):
 
 
 def remove(runner):
-    """Stop and remove the timer, the service, the template and every running instance of it. Never fails.
-    -> [names removed]."""
+    """Stop and remove the timer, the service, the template and every running instance of it, and the transient worker
+    of «Измерить скорость всех» (``queue.UNIT``). Never fails. -> [names removed]."""
     runner.run(["systemctl", "stop", "kaskad-gw-probe@*.service"])
+    from . import queue
+    queue.remove(runner)                                # «Измерить скорость всех»: its transient worker
     gone = []
     for name in UNITS:
         try:

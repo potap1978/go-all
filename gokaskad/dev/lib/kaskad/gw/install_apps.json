@@ -1,7 +1,7 @@
 {
  "schema": 1,
  "checked": "2026-10-20",
- "_comment": "Каталог блока «Установите приложение» Kaskad PRO: какие приложения ставить для протокола (kind) на платформе и откуда. protocols[kind][platform] — список id из apps (первым — то, что называют шаги gw/issue_os.py howto/MATRIX) или \"builtin\" (встроенное средство ОС/прошивки, подпись — builtin_note); нет платформы — нет приложения или способа. AmneziaWG (awg1 = линия 1.5, awg2 = 2.0, awg3 = 3.1): приложения из vendor/clients.json по полю support (как issue_os.apps(), без static:false); у них в apps только name и from_vendor — ссылки и пометки брать из vendor (свои links и note у такого приложения — только для платформ, которых в vendor нет: incy на Windows и Linux, UI-1 F09) (платформа vendor: androidtv → android_tv, keenetic/openwrt/mikrotik → router; у other своей платформы в vendor нет — там отдельное amneziavpn-site со своими ссылками). Ссылки проверены 2026-10-11: curl -sIL (код 200 и название на странице), App Store — ещё и через itunes.apple.com/lookup (us и ru), GitHub — через API releases/latest. v2RayTun из App Store убран (id6476628951 — 404, lookup пуст во всех витринах), поэтому на iOS/macOS его нет. Таблица поддержки support[platform] — список {proto, level: native|package|app|workaround|none, min, guide {ru,en}, note {ru,en}, links [{label,url}], unverified} в порядке рекомендации (решение владельца 2026-10-11, k3/handoff/SPEC-issue-fallbacks.md; источники — k3/research/ios-apps-ru-2026-10.md и platforms-2026-10.md). У приложения: icon — файл в panel/static (иконки лежат в продукте, браузер никуда не ходит); fakes — платформы, где в магазине есть подделки с тем же названием; unverified (+ unverified_kinds) или пары {платформа: [kind, …] | \"*\"} — не проверено на устройстве (оранжевый «!»): новые пары без проверки на устройстве — всегда с ним (UI-1 круг 2). name — строка или {ru,en}.",
+ "_comment": "Каталог блока «Установите приложение» Kaskad PRO: какие приложения ставить для протокола (kind) на платформе и откуда. protocols[kind][platform] — список id из apps (первым — то, что называют шаги gw/issue_os.py howto/MATRIX) или \"builtin\" (встроенное средство ОС/прошивки, подпись — builtin_note); нет платформы — нет приложения или способа. AmneziaWG (awg1 = линия 1.5, awg2 = 2.0, awg3 = 3.1): приложения из vendor/clients.json по полю support (как issue_os.apps(), без static:false); у них в apps только name и from_vendor — ссылки и пометки брать из vendor (свои links и note у такого приложения — только для платформ, которых в vendor нет: incy на Windows и Linux, UI-1 F09) (платформа vendor: androidtv → android_tv, keenetic/openwrt/mikrotik → router; у other своей платформы в vendor нет — там отдельное amneziavpn-site со своими ссылками). Ссылки проверены 2026-10-11: curl -sIL (код 200 и название на странице), App Store — ещё и через itunes.apple.com/lookup (us и ru), GitHub — через API releases/latest. v2RayTun из App Store убран (id6476628951 — 404, lookup пуст во всех витринах), поэтому на iOS/macOS его нет. Таблица поддержки support[platform] — список {proto, level: native|package|app|workaround|none, min, guide {ru,en}, note {ru,en}, links [{label,url}], unverified} в порядке рекомендации (решение владельца 2026-10-11, k3/handoff/SPEC-issue-fallbacks.md; источники — k3/research/ios-apps-ru-2026-10.md и platforms-2026-10.md). У приложения: icon — файл в panel/static (иконки лежат в продукте, браузер никуда не ходит); fakes — платформы, где в магазине есть подделки с тем же названием; unverified (+ unverified_kinds) или пары {платформа: [kind, …] | \"*\"} — не проверено на устройстве (оранжевый «!»): новые пары без проверки на устройстве — всегда с ним (UI-1 круг 2). name — строка или {ru,en}. TrustTunnel (tt, 3.3.7.17 В3, handoff/SPEC-TT-2026-11-02.md §4.9): trusttunnel (AdGuard), trusttunnel-cli (консоль AdGuard), freetunnel (сторонняя программа) — ссылки проверены 2026-11-03 (curl -sIL, lookup us и ru: в ru 0, GitHub API releases/latest: TrustTunnelClient v1.1.11, freetunnel v1.2.4); у FreeTunnel APK лежит в отдельном выпуске android-<версия>, а releases/latest — выпуск для компьютеров, поэтому на android и androidtv — ссылка на список выпусков; Surge и Shadowrocket — только после проверки на устройстве (решение координатора), Trusty — репозиторий в архиве, не показываем; пары tt все «не проверено» до стенда и устройств; на other приложения нет.",
  "apps": {
   "amneziavpn": {
    "name": "AmneziaVPN",
@@ -325,6 +325,38 @@
    "links": {"asus": [{"kind": "github", "url": "https://github.com/william-aqn/asuswrt-merlin-amneziawg"}]},
    "note": {"asus": {"ru": "Только Asuswrt-Merlin + Entware (USB-флешка), AmneziaWG до 3.1", "en": "Asuswrt-Merlin + Entware only (a USB stick), AmneziaWG up to 3.1"}},
    "icon": "apps/merlin-amneziawg.png"
+  },
+  "trusttunnel": {
+   "name": "TrustTunnel (AdGuard)",
+   "links": {
+    "android": [{"kind": "googleplay", "url": "https://play.google.com/store/apps/details?id=com.adguard.trusttunnel"}],
+    "ios": [{"kind": "appstore", "url": "https://apps.apple.com/app/id6755807890"}],
+    "macos": [{"kind": "appstore", "url": "https://apps.apple.com/app/id6755807890"}]
+   },
+   "note": {"ios": {"ru": "Нет в App Store России — нужен Apple ID другой страны", "en": "Not in the Russian App Store — an Apple ID of another country is needed"}, "macos": {"ru": "Нет в App Store России — нужен Apple ID другой страны", "en": "Not in the Russian App Store — an Apple ID of another country is needed"}},
+   "unverified": {"android": ["tt"], "ios": ["tt"], "macos": ["tt"]}
+  },
+  "trusttunnel-cli": {
+   "name": "TrustTunnel CLI (AdGuard)",
+   "links": {
+    "windows": [{"kind": "github", "url": "https://github.com/TrustTunnel/TrustTunnelClient/releases/latest"}],
+    "linux": [{"kind": "github", "url": "https://github.com/TrustTunnel/TrustTunnelClient/releases/latest"}],
+    "macos": [{"kind": "github", "url": "https://github.com/TrustTunnel/TrustTunnelClient/releases/latest"}]
+   },
+   "note": {"windows": {"ru": "Консольная программа: запуск от администратора; ссылку берёт setup_wizard --deeplink", "en": "Command-line program: run as administrator; setup_wizard --deeplink takes the link"}, "linux": {"ru": "Консольная программа: запуск от администратора; ссылку берёт setup_wizard --deeplink", "en": "Command-line program: run as administrator; setup_wizard --deeplink takes the link"}, "macos": {"ru": "Консольная программа: запуск от администратора; ссылку берёт setup_wizard --deeplink", "en": "Command-line program: run as administrator; setup_wizard --deeplink takes the link"}},
+   "unverified": {"windows": "*", "linux": "*", "macos": "*"}
+  },
+  "freetunnel": {
+   "name": "FreeTunnel",
+   "links": {
+    "windows": [{"kind": "github", "url": "https://github.com/dimmmmmmmer/freetunnel/releases/latest"}],
+    "macos": [{"kind": "github", "url": "https://github.com/dimmmmmmmer/freetunnel/releases/latest"}],
+    "linux": [{"kind": "github", "url": "https://github.com/dimmmmmmmer/freetunnel/releases/latest"}],
+    "android": [{"kind": "github", "url": "https://github.com/dimmmmmmmer/freetunnel/releases"}],
+    "androidtv": [{"kind": "github", "url": "https://github.com/dimmmmmmmer/freetunnel/releases"}]
+   },
+   "note": {"windows": {"ru": "Сторонняя программа (не AdGuard), открытый код Apache-2.0; сборка без подписи — система предупредит при установке", "en": "Third-party app (not by AdGuard), open source, Apache-2.0; unsigned build — the system will warn you when installing"}, "macos": {"ru": "Сторонняя программа (не AdGuard), открытый код Apache-2.0; сборка без подписи — система предупредит при установке", "en": "Third-party app (not by AdGuard), open source, Apache-2.0; unsigned build — the system will warn you when installing"}, "linux": {"ru": "Сторонняя программа (не AdGuard), открытый код Apache-2.0; сборка без подписи — система предупредит при установке", "en": "Third-party app (not by AdGuard), open source, Apache-2.0; unsigned build — the system will warn you when installing"}, "android": {"ru": "Сторонняя программа (не AdGuard), открытый код Apache-2.0; файл APK — в выпуске «android-…» на GitHub", "en": "Third-party app (not by AdGuard), open source, Apache-2.0; the APK file is in the release “android-…” on GitHub"}, "androidtv": {"ru": "Сторонняя программа (не AdGuard), открытый код Apache-2.0; файл APK — в выпуске «android-…» на GitHub", "en": "Third-party app (not by AdGuard), open source, Apache-2.0; the APK file is in the release “android-…” on GitHub"}},
+   "unverified": {"windows": "*", "macos": "*", "linux": "*", "android": "*", "androidtv": "*"}
   }
  },
  "protocols": {
@@ -469,6 +501,14 @@
    "macos": ["karing", "hiddify", "v2rayn", "incy"],
    "linux": ["v2rayn", "hiddify", "karing", "incy"],
    "other": ["hiddify", "v2rayn"]
+  },
+  "tt": {
+   "android": ["trusttunnel", "freetunnel"],
+   "androidtv": ["freetunnel"],
+   "ios": ["trusttunnel"],
+   "macos": ["trusttunnel", "trusttunnel-cli", "freetunnel"],
+   "windows": ["trusttunnel-cli", "freetunnel"],
+   "linux": ["trusttunnel-cli", "freetunnel"]
   }
  },
  "_subscription_comment": "subscription[платформа] — приложения, которые берут подписку Kaskad (/p/<токен>/sub): protocols.vless той же платформы в том же порядке (первое — рекомендуемое, как в шагах gw/issue_os.py), без DefaultVPN («vless:// без XHTTP и без подписки» — его заметка выше и k3/research/ios-apps-ru-2026-10.md) и без роутеров (keenetic, openwrt, asus); новых приложений нет. Решение координатора 28.10 (владелец отдал ему), вкладка «Подписка» окна «Выдать настройки».",
@@ -629,7 +669,13 @@
     "note": {"ru": "В iOS нет SSTP, а сторонних клиентов в российском App Store не нашли", "en": "iOS has no SSTP, and no third-party client was found in the Russian App Store"}
    },
    {"proto": "pptp", "level": "none", "note": {"ru": "Apple убрала PPTP (iOS 10, macOS 10.12)", "en": "Apple removed PPTP (iOS 10, macOS 10.12)"}},
-   {"proto": "hy2", "level": "app", "unverified": true}
+   {"proto": "hy2", "level": "app", "unverified": true},
+   {
+    "proto": "tt",
+    "level": "app",
+    "unverified": true,
+    "note": {"ru": "Нет в App Store России — нужен Apple ID другой страны", "en": "Not in the Russian App Store — an Apple ID of another country is needed"}
+   }
   ],
   "macos": [
    {
@@ -660,7 +706,13 @@
    },
    {"proto": "sstp", "level": "none"},
    {"proto": "pptp", "level": "none", "note": {"ru": "Apple убрала PPTP (iOS 10, macOS 10.12)", "en": "Apple removed PPTP (iOS 10, macOS 10.12)"}},
-   {"proto": "hy2", "level": "app", "unverified": true}
+   {"proto": "hy2", "level": "app", "unverified": true},
+   {
+    "proto": "tt",
+    "level": "app",
+    "unverified": true,
+    "note": {"ru": "Нет в App Store России — нужен Apple ID другой страны", "en": "Not in the Russian App Store — an Apple ID of another country is needed"}
+   }
   ],
   "android": [
    {
@@ -707,7 +759,8 @@
      "en": "Android 12 and newer have no built-in L2TP or PPTP; Android 11 and older have the built-in client"
     }
    },
-   {"proto": "hy2", "level": "app", "unverified": true}
+   {"proto": "hy2", "level": "app", "unverified": true},
+   {"proto": "tt", "level": "app", "unverified": true}
   ],
   "androidtv": [
    {
@@ -742,7 +795,8 @@
    {"proto": "l2tp", "level": "none"},
    {"proto": "sstp", "level": "none"},
    {"proto": "pptp", "level": "none"},
-   {"proto": "hy2", "level": "none"}
+   {"proto": "hy2", "level": "none"},
+   {"proto": "tt", "level": "app", "unverified": true}
   ],
   "windows": [
    {
@@ -766,7 +820,8 @@
     "note": {"ru": "Для Telegram: ссылка tg:// открывается в самом Telegram", "en": "For Telegram: the tg:// link opens in Telegram itself"}
    },
    {"proto": "pptp", "level": "native"},
-   {"proto": "hy2", "level": "app", "unverified": true}
+   {"proto": "hy2", "level": "app", "unverified": true},
+   {"proto": "tt", "level": "app", "unverified": true}
   ],
   "linux": [
    {
@@ -793,7 +848,8 @@
     "note": {"ru": "Для Telegram: ссылка tg:// открывается в самом Telegram", "en": "For Telegram: the tg:// link opens in Telegram itself"}
    },
    {"proto": "pptp", "level": "package"},
-   {"proto": "hy2", "level": "app", "unverified": true}
+   {"proto": "hy2", "level": "app", "unverified": true},
+   {"proto": "tt", "level": "app", "unverified": true}
   ],
   "keenetic": [
    {
@@ -873,7 +929,8 @@
     "unverified": true
    },
    {"proto": "pptp", "level": "native"},
-   {"proto": "hy2", "level": "none", "note": {"ru": "Выдача Hysteria2 роутерам — после стенда: кандидат — XKeen через Entware (не проверено). Сейчас — AmneziaWG или WireGuard", "en": "Hysteria2 for routers comes after the stand: the candidate is XKeen through Entware (not checked). For now — AmneziaWG or WireGuard"}}
+   {"proto": "hy2", "level": "none", "note": {"ru": "Выдача Hysteria2 роутерам — после стенда: кандидат — XKeen через Entware (не проверено). Сейчас — AmneziaWG или WireGuard", "en": "Hysteria2 for routers comes after the stand: the candidate is XKeen through Entware (not checked). For now — AmneziaWG or WireGuard"}},
+   {"proto": "tt", "level": "none"}
   ],
   "mikrotik": [
    {
@@ -971,7 +1028,8 @@
    {"proto": "pptp", "level": "native"},
    {"proto": "ocserv", "level": "none", "note": {"ru": "В RouterOS нет клиента OpenConnect", "en": "RouterOS has no OpenConnect client"}},
    {"proto": "socks5", "level": "none", "note": {"ru": "В RouterOS только SOCKS-сервер, клиента нет", "en": "RouterOS has only a SOCKS server, no client"}},
-   {"proto": "hy2", "level": "none", "note": {"ru": "Выдача Hysteria2 роутерам — после стенда: только контейнер RouterOS (не проверено). Сейчас — WireGuard", "en": "Hysteria2 for routers comes after the stand: a RouterOS container only (not checked). For now — WireGuard"}}
+   {"proto": "hy2", "level": "none", "note": {"ru": "Выдача Hysteria2 роутерам — после стенда: только контейнер RouterOS (не проверено). Сейчас — WireGuard", "en": "Hysteria2 for routers comes after the stand: a RouterOS container only (not checked). For now — WireGuard"}},
+   {"proto": "tt", "level": "none"}
   ],
   "openwrt": [
    {
@@ -1058,7 +1116,8 @@
    },
    {"proto": "ikev2", "level": "none", "note": {"ru": "Пакет strongSwan есть, но клиента в LuCI нет", "en": "The strongSwan package exists, but LuCI has no client"}},
    {"proto": "sstp", "level": "none", "note": {"ru": "Пакет sstp-client есть, но клиента в LuCI нет", "en": "The sstp-client package exists, but LuCI has no client"}},
-   {"proto": "hy2", "level": "none", "note": {"ru": "Выдача Hysteria2 роутерам — после стенда: кандидаты podkop, HomeProxy, Passwall2 (не проверено). Сейчас — VLESS или AmneziaWG", "en": "Hysteria2 for routers comes after the stand: candidates podkop, HomeProxy, Passwall2 (not checked). For now — VLESS or AmneziaWG"}}
+   {"proto": "hy2", "level": "none", "note": {"ru": "Выдача Hysteria2 роутерам — после стенда: кандидаты podkop, HomeProxy, Passwall2 (не проверено). Сейчас — VLESS или AmneziaWG", "en": "Hysteria2 for routers comes after the stand: candidates podkop, HomeProxy, Passwall2 (not checked). For now — VLESS or AmneziaWG"}},
+   {"proto": "tt", "level": "none"}
   ],
   "tplink": [
    {
@@ -1113,7 +1172,8 @@
    {"proto": "ikev2", "level": "none"},
    {"proto": "sstp", "level": "none"},
    {"proto": "socks5", "level": "none"},
-   {"proto": "hy2", "level": "none"}
+   {"proto": "hy2", "level": "none"},
+   {"proto": "tt", "level": "none"}
   ],
   "huawei": [
    {
@@ -1215,7 +1275,8 @@
      "en": "A Huawei router has only L2TP without encryption and PPTP — the traffic is not protected on the way. Safer: the AmneziaWG or VLESS app on the devices"
     }
    },
-   {"proto": "hy2", "level": "none"}
+   {"proto": "hy2", "level": "none"},
+   {"proto": "tt", "level": "none"}
   ],
   "xiaomi": [
    {
@@ -1296,7 +1357,8 @@
    {"proto": "sstp", "level": "none", "note": {"ru": "Стоковая прошивка Xiaomi умеет только PPTP и L2TP", "en": "The stock Xiaomi firmware has only PPTP and L2TP"}},
    {"proto": "ocserv", "level": "none", "note": {"ru": "Стоковая прошивка Xiaomi умеет только PPTP и L2TP", "en": "The stock Xiaomi firmware has only PPTP and L2TP"}},
    {"proto": "socks5", "level": "none", "note": {"ru": "Стоковая прошивка Xiaomi умеет только PPTP и L2TP", "en": "The stock Xiaomi firmware has only PPTP and L2TP"}},
-   {"proto": "hy2", "level": "none"}
+   {"proto": "hy2", "level": "none"},
+   {"proto": "tt", "level": "none"}
   ],
   "asus": [
    {
@@ -1363,7 +1425,8 @@
    },
    {"proto": "sstp", "level": "none"},
    {"proto": "socks5", "level": "none"},
-   {"proto": "hy2", "level": "none"}
+   {"proto": "hy2", "level": "none"},
+   {"proto": "tt", "level": "none"}
   ],
   "other": [
    {"proto": "awg3", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
@@ -1382,7 +1445,8 @@
    {"proto": "ocserv", "level": "none"},
    {"proto": "sstp", "level": "none"},
    {"proto": "pptp", "level": "none"},
-   {"proto": "hy2", "level": "app", "unverified": true}
+   {"proto": "hy2", "level": "app", "unverified": true},
+   {"proto": "tt", "level": "none"}
   ]
  }
 }

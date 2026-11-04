@@ -73,6 +73,19 @@ window.KASKAD_GIVE_I18N_EN = {
   theApp: 'the app',
   keyQr: 'QR code of the key',
   s2plain: 'Settings',
+  // 3.3.7.17 TrustTunnel (доска TT r2 t3): кнопка ссылки и вторая ссылка; tt* без пометки — копии каталога сервера
+  // gw_in_tt.* (тот же текст, tests/panel/test_panel_tt.py): страница /p/ — на языке посетителя
+  copyLink: 'Copy the link',
+  ttH3: 'Second link — UDP (HTTP/3)',
+  ttQrBtn: 'QR code',
+  ttNoSub: 'TrustTunnel is not in the subscription — its link is given separately.',
+  ttPrivate: 'The link is the key of this device and holds its password: do not send it to others.',
+  ttH3Note: 'The second link goes over UDP (HTTP/3, QUIC): faster where UDP is not cut. Mobile networks in Russia often cut foreign QUIC — then take the main link.',
+  ttH3Qr: 'TrustTunnel — UDP (HTTP/3) QR code',
+  ttQrCut: 'The QR holds a shortened link: fewer addresses and a short name. The full one is the text link.',
+  ttQrLong: 'No QR: the link is too long for one code — copy it as text.',
+  ttTvPaste: 'FreeTunnel: paste the tt:// link from the clipboard',
+  ttFromTv: 'on the TV: the APK file from github.com/dimmmmmmmer/freetunnel/releases (the release “android-…”; a third-party app)',
 
   s3: 'Turn on the VPN',
   inApp: 'in {app}:',

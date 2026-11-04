@@ -140,6 +140,11 @@ def _capacity_w(cands, metrics):
     return out
 
 
+def _mean(w):
+    """The mean of the weights of the measured exits (``_capacity_w``) — the weight of one without a test; none — 1."""
+    return sum(w.values()) / float(len(w)) if w else 1
+
+
 def manual(tier):
     """«По порядку (вручную)» (PLAN-order §3): the tier's ``order`` is «manual» — new devices go to the first exit of
     the list among those of the best class; ``method`` (and its weights, tolerance) stays for the way back."""
@@ -163,7 +168,11 @@ def _ranked(cands, tier, metrics, per_conn=False):
     best_rtt — row 1: the least response and all within ``_tol`` of it (``equal`` of 3.3.7.13), row 2: the same among
     the rest from their least, … (the queue if row 1 drops out); weights — by the weight (``hrw``: not above 0 — 1),
     equal weights one row; capacity — by speed × (1 − load), within tolerance_pct of the leader of the row one row;
-    the exits without a speed test (weight 1, as ``hrw`` takes them) — the last row, ``v`` None."""
+    the exits without a speed test — ``v`` None, ``wait`` True («ждёт теста скорости»), the weight and the share of the
+    MEAN of the measured ones (owner 03.11: weight 1 against Mbit/s gave a new exit ≈ 1 % — every new device went to
+    the measured ones until its first test) and their place in the rows — that of the mean too: the row of the measured
+    near it, not a tail of rows below them (BRIEF-fix-groups-exits п. 5; «в очереди» / «меряю…» of «Измерить скорость
+    всех» are such exits — ``collect._metrics_of``)."""
     ids = []
     for e in cands:
         if e not in ids:
@@ -213,21 +222,18 @@ def _ranked(cands, tier, metrics, per_conn=False):
         cw = _capacity_w(ids, metrics)
         if not cw:
             return dict(res, by="capacity", nodata=True, rows=[_row(ids, share=even)])
-        w = dict((e, cw.get(e, 1)) for e in ids)
+        w = dict((e, cw.get(e, _mean(cw))) for e in ids)
         tot = float(sum(w.values()))
         share = dict((e, w[e] / tot) for e in ids)
         pct = float(tier.get("tolerance_pct", 20) or 0) / 100.0
-        rest = sorted(cw, key=lambda e: (-cw[e], pos[e]))
+        rest = sorted(ids, key=lambda e: (-w[e], pos[e]))     # an exit without a test stands at the mean
         rows = []
         while rest:
-            lead = cw[rest[0]]
-            row = rest[:1] + [e for e in rest[1:] if cw[e] >= lead * (1 - pct)]
+            lead = w[rest[0]]
+            row = rest[:1] + [e for e in rest[1:] if w[e] >= lead * (1 - pct)]
             rest = [e for e in rest if e not in row]
             row.sort(key=lambda e: pos[e])
-            rows.append(_row(row, cw, share))
-        bare = [e for e in ids if e not in cw]
-        if bare:
-            rows.append(_row(bare, None, share))
+            rows.append([x if x["id"] in cw else dict(x, wait=True) for x in _row(row, cw, share)])
         return dict(res, by="capacity", rows=rows)
     return dict(res, rows=[_row(ids, share=even)])
 
@@ -246,7 +252,9 @@ def _pick(key, r, tier):
     if r["by"] == "weights":
         return hrw(key, ids, tier.get("weights") or {})
     if r["by"] == "capacity" and not r["nodata"]:
-        return hrw(key, ids, dict((x["id"], x["v"] if x["v"] is not None else 1) for row in rows for x in row))
+        got = dict((x["id"], x["v"]) for row in rows for x in row if x["v"] is not None)
+        mean = _mean(got)                               # «ждёт теста скорости»: as the mean of the measured (_ranked)
+        return hrw(key, ids, dict((x["id"], x["v"] if x["v"] is not None else mean) for row in rows for x in row))
     return hrw(key, ids)
 
 

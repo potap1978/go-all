@@ -9,7 +9,7 @@
   it — ``meta.dev_wiped``, read in the transaction of ``write_dev``).
 * No module sqlite3 or the base does not open -> charts off (``"charts": false``), everything else works.
 * ``m1`` once in 60 s in one transaction; thinning m1 → m10 → h1 and the cleaning — once an hour (``maintain``).
-  Kept: m1 48 h, m10 14 days, h1 90 days, speed/svc/geo 90 days, traffic 400 days, events 90 days. Above
+  Kept: m1 48 h, m10 14 days, h1 90 days, speed/speed_up/svc/geo 90 days, traffic 400 days, events 90 days. Above
   ``metrics_max_mb`` (64 by default) h1 and events are cut from the oldest end, the bigger first, never shorter than
   7 days (h1) and 30 days (events) — still above it: a warning in the journal; then VACUUM once a day, a line in the
   journal.
@@ -39,6 +39,12 @@
   off) and ``forget_dev`` (the devices of the state only) delete; ``dev_summary`` / ``dev_history`` / ``dev_info`` read.
   Way up from 3 — only CREATE TABLE IF NOT EXISTS; the code of SCHEMA 3 opens a base of 4 and never touches dev_*.
 
+* SCHEMA 5 — the upload of the speed test (03.11, «↑ рядом с ↓»): ``speed_up`` (exit, ts — the same as the row of
+  ``speed`` of that test, mbps, bytes, ok, why — of a good row only «short»: «≈ ↑»), kept 90 days like ``speed``; ``add_speed_up`` (the collector, from
+  the result of the unit of probes), read by ``policy_ops._last_metrics`` (the ``up`` of an exit). Way up from 4 —
+  only CREATE TABLE IF NOT EXISTS; the code of SCHEMA 4 opens a base of 5 and never reads or touches it (its rows
+  wait for the way up again — then the age drops what is older than kept).
+
 The way up (any old number → SCHEMA) is ONE transaction (``open_writer``: BEGIN IMMEDIATE, every CREATE, the number,
 COMMIT): sqlite3 of Python runs a DDL outside a transaction of its own, so without it a failure or a kill in the middle
 left a part of the new tables with the old number. Now it is all or nothing; the next start does it again.
@@ -60,9 +66,10 @@ from .. import paths, tz, util
 from ..bench import spool
 from .policy import repeat_id
 
-SCHEMA = 4
+SCHEMA = 5
 DAY = 86400
-KEEP = {"m1": 2 * DAY, "m10": 14 * DAY, "h1": 90 * DAY, "speed": 90 * DAY, "svc": 90 * DAY, "geo": 90 * DAY,
+KEEP = {"m1": 2 * DAY, "m10": 14 * DAY, "h1": 90 * DAY, "speed": 90 * DAY, "speed_up": 90 * DAY, "svc": 90 * DAY,
+        "geo": 90 * DAY,
         "traffic": 400 * DAY, "events": 90 * DAY,
         "host_m1": 2 * DAY, "host_m10": 14 * DAY, "host_h1": 90 * DAY,
         "host_ping_m1": 2 * DAY, "host_ping_m10": 14 * DAY, "host_ping_h1": 90 * DAY,
@@ -160,6 +167,9 @@ _DDL = ["CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)"] + [
     % t for t in ("m1", "m10", "h1")] + [
     "CREATE TABLE IF NOT EXISTS speed (exit TEXT, ts INTEGER, mbps REAL, ttfb_ms REAL, tls_ms REAL, bytes INTEGER, "
     "host TEXT, ok INTEGER, why TEXT, PRIMARY KEY (exit, ts)) WITHOUT ROWID",
+    # SCHEMA 5 (03.11): the upload of a speed test — the row of ``speed`` of the same (exit, ts)
+    "CREATE TABLE IF NOT EXISTS speed_up (exit TEXT, ts INTEGER, mbps REAL, bytes INTEGER, ok INTEGER, why TEXT, "
+    "PRIMARY KEY (exit, ts)) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS svc (exit TEXT, svc TEXT, ts INTEGER, ok INTEGER, code INTEGER, ms REAL, "
     "PRIMARY KEY (exit, svc, ts)) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS geo (exit TEXT, ts INTEGER, ip TEXT, loc TEXT, PRIMARY KEY (exit, ts)) WITHOUT ROWID",
@@ -359,6 +369,12 @@ class Writer(object):
         return self._tx("speed", lambda c: c.execute(
             "INSERT OR REPLACE INTO speed VALUES (?,?,?,?,?,?,?,?,?)",
             (eid, int(ts), _num(mbps), _num(ttfb_ms), _num(tls_ms), _num(nbytes, int), host, 1 if ok else 0, why)))
+
+    def add_speed_up(self, eid, ts, mbps=None, nbytes=None, ok=True, why=None):
+        """The upload of the speed test ``(eid, ts)`` (SCHEMA 5)."""
+        return self._tx("speed_up", lambda c: c.execute(
+            "INSERT OR REPLACE INTO speed_up VALUES (?,?,?,?,?,?)",
+            (eid, int(ts), _num(mbps), _num(nbytes, int), 1 if ok else 0, why)))
 
     def add_svc(self, eid, svc, ts, ok, code=None, ms=None):
         return self._tx("svc", lambda c: c.execute(
@@ -572,7 +588,7 @@ class Writer(object):
             return go
 
         ok = True
-        for pre, thin, kept in (("", self._thin, ("m1", "m10", "h1", "speed", "svc", "geo", "events")),
+        for pre, thin, kept in (("", self._thin, ("m1", "m10", "h1", "speed", "speed_up", "svc", "geo", "events")),
                                 ("host_", self._thin_host, HOST_TABLES), ("host_ping_", self._thin_ping, PING_TABLES)):
             ok = self._tx(("maintain " + pre.rstrip("_")).strip(), family(pre, thin, kept)) and ok
 

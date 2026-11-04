@@ -289,7 +289,7 @@
     d.focusBar = h('div', { cls: 'kg-focus', hidden: true, role: 'status', 'aria-live': 'polite' });
     d.pinBar = h('div', { cls: 'kg-pin', hidden: true, role: 'status' });
     d.top = h('div', { cls: 'kg-top' }, [
-      h('div', { cls: 'kg-title' }, [h('span', { cls: 'kg-logo' }, icon('split', 18)), h('div', null, [h('h3', { text: t('graph.title') }), h('div', { cls: 'kg-sub', text: t('graph.subtitle') })])]),
+      h('div', { cls: 'kg-title' }, [h('span', { cls: 'kg-logo' }, icon('split', 20)), h('div', null, [h('h3', { text: t('graph.title') }), h('div', { cls: 'kg-sub', text: t('graph.subtitle') })])]),
       h('div', { cls: 'kg-kpis', 'aria-live': 'polite' }, [d.kOn, d.kRate, d.kExit]),
       h('div', { cls: 'kg-actions' }, [d.viewSeg, d.apply])
     ]);
@@ -880,10 +880,10 @@ Object.keys(S.trace.alts || {}).forEach(function (id) { if (!viewPut(S.view, id)
     return h('div', { cls: 'kg-nd__head' }, [icoEl, h('div', { cls: 'kg-nd__txt' }, [h('div', { cls: 'kg-nd__eb', text: eyebrow }),
       h('div', { cls: 'kg-nd__name', text: name }), sub != null ? h('div', { cls: 'kg-nd__sub', text: sub, title: String(sub) }) : null])].concat(extra || []));
   }
-  function ico(name, cls) { return h('span', { cls: 'kg-nd__ico' + (cls ? ' ' + cls : '') }, icon(name, 17)); }
+  function ico(name, cls) { return h('span', { cls: 'kg-nd__ico' + (cls ? ' ' + cls : '') }, icon(name, 20)); }
   /* значок внутренней группы — роутер (порядок в группах, макет kaskad-order В1/В2): метки «РФ» после имени больше нет;
      подсказка — что идёт через группу, роль словами уже рядом (надстрочник «Внутренняя группа» или заголовок списка) */
-  function ruIco(size) { return h('span', { cls: 'kg-nd__ico', title: t('graph.ru.tagHint') }, icon('router', size || 17)); }
+  function ruIco(size) { return h('span', { cls: 'kg-nd__ico', title: t('graph.ru.tagHint') }, icon('router', size || 20)); }
   /* «по умолчанию» — по черновику: смену маршрута по умолчанию видно до «Применить». */
   function defaultBadge(n) {
     if (!S.draft || S.draft.def.via !== n.id) return null;
@@ -1075,16 +1075,16 @@ el.appendChild(h('div', { cls: 'kg-nd__foot' }, [L.state, L.cand, isXrayKind(e.k
     L.dot = h('span', { cls: 'kg-dv__dot' });
     L.val = h('span', { cls: 'kg-dv__v', text: '' });
     L.row = h('div', { cls: 'kg-dv' + (d.active ? '' : ' is-off'), 'data-dev': d.id, tabindex: '0', role: 'button', 'aria-label': devAria(d) }, [
-      h('span', { cls: 'kg-dv__ico' }, icon(DEV_ICON[d.kind] || 'gadget', 15)),
+      h('span', { cls: 'kg-dv__ico' }, icon(DEV_ICON[d.kind] || 'gadget', 16)),
       h('span', { cls: 'kg-dv__main' }, [h('span', { cls: 'kg-dv__top' }, [L.dot, h('b', { cls: 'kg-dv__n', text: d.name }), L.val]), chips]),
       pt('out', 'dv:' + d.id, 'dev')
     ]);
     return L.row;
   }
-  function shortKind(k) { var m = { awg1: 'AWG 1.5', awg2: 'AWG 2.0', awg3: 'AWG 3.1', wg: 'WG', l2tp: 'L2TP', pptp: 'PPTP', sstp: 'SSTP', ikev2: 'IKEv2', openvpn: 'OpenVPN', ocserv: 'OpenConnect', socks5: 'SOCKS5', vless: 'VLESS', hy2: 'Hysteria2' }; return m[k] || k; }
-  /* Вход xray шлюза (model.XRAY_KINDS): SOCKS5, VLESS Reality и Hysteria2 — без адресов, путь решает xray (пул: любой живой выход).
-     Не путать с ВЫХОДАМИ VLESS пула (exit kind 'vless', балансировщик 'vless'). */
-  function xrayIn(k) { return k === 'socks5' || k === 'vless' || k === 'hy2'; }
+  function shortKind(k) { var m = { awg1: 'AWG 1.5', awg2: 'AWG 2.0', awg3: 'AWG 3.1', wg: 'WG', l2tp: 'L2TP', pptp: 'PPTP', sstp: 'SSTP', ikev2: 'IKEv2', openvpn: 'OpenVPN', ocserv: 'OpenConnect', socks5: 'SOCKS5', vless: 'VLESS', hy2: 'Hysteria2', tt: 'TrustTunnel' }; return m[k] || k; }
+  /* Вход xray шлюза (model.XRAY_KINDS + XRAY_BRIDGED): SOCKS5, VLESS Reality, Hysteria2 и TrustTunnel (мост gw-tt) — без адресов,
+     путь решает xray (пул: любой живой выход). Не путать с ВЫХОДАМИ VLESS пула (exit kind 'vless', балансировщик 'vless'). */
+  function xrayIn(k) { return k === 'socks5' || k === 'vless' || k === 'hy2' || k === 'tt'; }
   function devAria(d) { return t('graph.dev.aria', { name: d.name, kind: t('graph.kind.' + (d.kind || 'other')), user: nodeTitle(d.user) }); }
 
   function renderNodes() {
@@ -1409,6 +1409,15 @@ if (!edgeLive(e)) c += ' is-idle';
     return known ? sum : null;
   }
   function devOnline(did) { var v = S.live.devices[did]; return v ? !!v.online : null; }
+  /* Метка протокола по live.json: выключен / работает (сессий N) / ждёт первого устройства (idle: TrustTunnel без
+     устройств — не поломка, как в «Протоколах» и SSH-меню) / не работает / нет данных. */
+  function inboundChip(enabled, li) {
+    var running = li ? li.running : null;
+    if (!enabled) return ['', t('graph.inbound.disabled')];
+    if (running === true) return ['ok', typeof li.sessions === 'number' ? tn('graph.sessions', li.sessions) : t('graph.inbound.running')];
+    if (running === false) return li.idle === true ? ['', t('graph.inbound.waitDevice')] : ['bad', t('graph.inbound.down')];
+    return ['', t('graph.nodata')];
+  }
 
   /* Обновить цифры на месте: тексты, классы, толщину линий — без перестройки узлов и SVG. */
   function updateLive() {
@@ -1439,9 +1448,7 @@ if (!edgeLive(e)) c += ' is-idle';
         var here = ds.filter(function (d) { var v = S.live.devices[d.id]; return v && v.online && v.inbound === k; });
         setText(L.cnt, !ds.length ? t('graph.inbound.nobody') : fresh ? t('graph.inbound.online', { n: here.length, m: ds.length }) : tn('graph.devices', ds.length));
         setText(L.rate, fresh && here.length ? fmtRate(sumRates(here.map(function (d) { return d.id; }))) : '');
-        var running = li ? li.running : null;
-        setChip(L.state, !n.data.enabled ? ['', t('graph.inbound.disabled')] : running === true ? ['ok', li && typeof li.sessions === 'number' ? tn('graph.sessions', li.sessions) : t('graph.inbound.running')]
-          : running === false ? ['bad', t('graph.inbound.down')] : ['', t('graph.nodata')]);
+        setChip(L.state, inboundChip(n.data.enabled, li));
       } else if (n.type === 'exit') {
         var e = n.data, st = e.missing ? 'missing' : !e.enabled ? 'off' : exitSt(e.id, e.state);
         // VLESS в балансировщике: те же числа, что у его строки в пуле (подпись «в балансировщике»), а не «—» (Н-8)
@@ -2000,8 +2007,8 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
     clear(el);
     if (!S.pin) { el.hidden = true; sizeStage(); return; }
     var who = S.idx.dev[S.pin.who] ? devTitle(S.pin.who) : S.idx.user[S.pin.who] ? t('graph.sim.newOfUser', { name: nodeTitle(S.pin.who) }) : t('graph.sim.newDefault');
-    append(el, [h('span', { cls: 'kg-chip kg-chip--accent kg-pin__chip' }, [icon('magnifier', 13), h('span', { text: t('graph.pin.path', { who: who, target: S.pin.target }) }),
-      h('button', { type: 'button', cls: 'kg-pin__x', 'data-act': 'pin-off', 'aria-label': t('graph.pin.off'), title: t('graph.pin.off') }, icon('xmark', 13))]),
+    append(el, [h('span', { cls: 'kg-chip kg-chip--accent kg-pin__chip' }, [icon('magnifier', 14), h('span', { text: t('graph.pin.path', { who: who, target: S.pin.target }) }),
+      h('button', { type: 'button', cls: 'kg-pin__x', 'data-act': 'pin-off', 'aria-label': t('graph.pin.off'), title: t('graph.pin.off') }, icon('xmark', 14))]),
       btn('kg-btn--ghost kg-btn--sm', 'pin-open', t('graph.pin.open'), null)]);
     el.hidden = false;
     sizeStage();
@@ -2437,7 +2444,7 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
   function devInsp(box, body, did) {
     var d = S.idx.dev[did], D = S.draft.devices[did]; if (!d) return;
     var ld = S.live.devices[did];
-    box.appendChild(inspHead(icon(DEV_ICON[d.kind] || 'gadget', 18), t('graph.kind.' + d.kind) + ' · ' + nodeTitle(d.user), d.name,
+    box.appendChild(inspHead(icon(DEV_ICON[d.kind] || 'gadget', 20), t('graph.kind.' + d.kind) + ' · ' + nodeTitle(d.user), d.name,
       h('span', { cls: 'kg-chip' + (ld && ld.online ? ' kg-chip--ok' : ''), 'data-live': 'dev-state', text: ld ? (ld.online ? t('graph.dev.online') : t('graph.dev.offline')) : t('graph.nodata') })));
     body.appendChild(h('div', { cls: 'kg-kvs' }, [kv(t('graph.insp.platform'), t('graph.platform.' + d.platform)), kv(t('graph.insp.login'), d.login || '—'),
       kv(t('graph.now'), '', null)]));
@@ -2509,11 +2516,11 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
     var dt = n.data;
     if (n.type === 'user') {
       var U = S.draft.users[id];
-      box.appendChild(inspHead(icon('persons', 18), t('graph.user'), dt.name));
+      box.appendChild(inspHead(icon('persons', 20), t('graph.user'), dt.name));
       var ml = h('div', { cls: 'kg-mlist' });
       (S.order[id] || []).forEach(function (did) {
         var d = S.idx.dev[did]; if (!d) return;
-        ml.appendChild(h('button', { type: 'button', cls: 'kg-mlist__i', 'data-act': 'go-dev', 'data-id': did }, [h('span', { cls: 'kg-dv__ico' }, icon(DEV_ICON[d.kind] || 'gadget', 15)),
+        ml.appendChild(h('button', { type: 'button', cls: 'kg-mlist__i', 'data-act': 'go-dev', 'data-id': did }, [h('span', { cls: 'kg-dv__ico' }, icon(DEV_ICON[d.kind] || 'gadget', 16)),
           h('span', { cls: 'kg-mlist__t' }, [h('b', { text: d.name }), h('span', { cls: 'kg-muted', text: S.draft.devices[did].access.map(shortKind).join(', ') || t('graph.dev.noAccess') })])]));
       });
       if (!(dt.devices || []).length) ml.appendChild(h('p', { cls: 'kg-muted', text: t('graph.user.noDevicesHelp') }));
@@ -2529,19 +2536,19 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
       body.appendChild(h('p', { cls: 'kg-muted', text: t('graph.insp.userHelp') }));
       if (!dt.enabled) body.appendChild(h('div', { cls: 'kg-alert', text: t('graph.user.disabled') }));
     } else if (n.type === 'inbound') {
-      box.appendChild(inspHead(icon('plug', 18), t('graph.inbound'), dt.title));
+      box.appendChild(inspHead(icon('plug', 20), t('graph.inbound'), dt.title));
       body.appendChild(h('div', { cls: 'kg-kvs' }, [kv(t('graph.insp.ports'), (dt.ports || []).join(', ') || '—'), kv(t('graph.insp.subnet'), dt.subnet || '—'),
         kv(t('graph.insp.state'), dt.enabled ? t('graph.inbound.enabled') : t('graph.inbound.disabled'))]));
       var ml2 = h('div', { cls: 'kg-mlist' });
       S.idx.devList.filter(function (d) { return S.draft.devices[d.id].access.indexOf(dt.kind) >= 0; }).forEach(function (d) {
         var ld = S.live.devices[d.id], here = ld && ld.online && ld.inbound === dt.kind;
-        ml2.appendChild(h('button', { type: 'button', cls: 'kg-mlist__i', 'data-act': 'go-dev', 'data-id': d.id }, [h('span', { cls: 'kg-dv__ico' }, icon(DEV_ICON[d.kind] || 'gadget', 15)),
+        ml2.appendChild(h('button', { type: 'button', cls: 'kg-mlist__i', 'data-act': 'go-dev', 'data-id': d.id }, [h('span', { cls: 'kg-dv__ico' }, icon(DEV_ICON[d.kind] || 'gadget', 16)),
           h('span', { cls: 'kg-mlist__t' }, [h('b', { text: d.name }), h('span', { cls: 'kg-muted', text: ipOf(d.id, dt.kind) || nodeTitle(d.user) })]),
           h('span', { cls: 'kg-chip' + (here ? ' kg-chip--ok' : ''), text: here ? t('graph.inbound.here') : t('graph.inbound.waits') })]));
       });
       body.appendChild(ml2.childNodes.length ? ml2 : h('p', { cls: 'kg-muted', text: t('graph.inbound.help') }));
     } else if (n.type === 'rules') {
-      box.appendChild(inspHead(icon('split', 18), t('graph.rules'), dt.title));
+      box.appendChild(inspHead(icon('split', 20), t('graph.rules'), dt.title));
       var rl = h('div', { cls: 'kg-mlist' });
       (dt.categories || []).forEach(function (c, i) {
         rl.appendChild(h('div', { cls: 'kg-mlist__i' }, [h('span', { cls: 'kg-nd__idx', text: String(i + 1) }), h('span', { cls: 'kg-mlist__t' }, [h('b', { text: c.title })]),
@@ -2553,7 +2560,7 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
       else if (dt.profile === 'ru_direct' && ruNoteText(dt)) body.appendChild(h('div', { cls: 'kg-alert', text: ruNoteText(dt) }));
       body.appendChild(h('p', { cls: 'kg-muted', text: t('graph.rules.where') }));
     } else if (n.type === 'ru_group') {
-      box.appendChild(inspHead(icon('router', 18), t('graph.ru.eyebrow'), dt.name));
+      box.appendChild(inspHead(icon('router', 20), t('graph.ru.eyebrow'), dt.name));
       body.appendChild(h('div', { cls: ruNowCls(n), 'data-live': 'ru-now', text: ruNowText(n) }));
       var sl = h('div', { cls: 'kg-mlist' });
       (dt.exits || []).forEach(function (r) {
@@ -2566,7 +2573,7 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
       S.idx.devList.forEach(function (d) { var o = ruOf(d.id); if (!o || o.via !== dt.group) return; if (o.acts && d.active) here.push(d); else idle += 1; });
       var dl = h('div', { cls: 'kg-mlist' });
       here.forEach(function (d) {
-        dl.appendChild(h('button', { type: 'button', cls: 'kg-mlist__i', 'data-act': 'go-dev', 'data-id': d.id }, [h('span', { cls: 'kg-dv__ico' }, icon(DEV_ICON[d.kind] || 'gadget', 15)),
+        dl.appendChild(h('button', { type: 'button', cls: 'kg-mlist__i', 'data-act': 'go-dev', 'data-id': d.id }, [h('span', { cls: 'kg-dv__ico' }, icon(DEV_ICON[d.kind] || 'gadget', 16)),
           h('span', { cls: 'kg-mlist__t' }, [h('b', { text: d.name }), h('span', { cls: 'kg-muted', text: nodeTitle(d.user) })])]));
       });
       body.appendChild(field(t('graph.ru.devicesHere', { n: here.length }), here.length ? dl : h('p', { cls: 'kg-muted', text: t('graph.ru.nobody') })));
@@ -2574,7 +2581,7 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
       body.appendChild(h('p', { cls: 'kg-muted', text: t('graph.ru.help') }));
       body.appendChild(h('div', { cls: 'kg-btns' }, h('a', { cls: 'kg-btn kg-btn--tertiary kg-btn--sm', href: '#exits', text: t('graph.ru.toExits') })));
     } else if (n.type === 'filter') {
-      box.appendChild(inspHead(icon('ban', 18), t('graph.filter.eyebrow'), t('graph.filter')));
+      box.appendChild(inspHead(icon('ban', 20), t('graph.filter.eyebrow'), t('graph.filter')));
       var fl = h('div', { cls: 'kg-mlist' });
       (dt.rows || []).forEach(function (r) {
         fl.appendChild(h('div', { cls: 'kg-mlist__i' }, [h('span', { cls: 'kg-mlist__t' }, [h('b', { text: r.title })]),
@@ -2585,7 +2592,7 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
       body.appendChild(h('div', { cls: 'kg-btns' }, h('a', { cls: 'kg-btn kg-btn--tertiary kg-btn--sm', href: '#rules', text: t('graph.filter.toRulesPage') })));
     } else {
       var title = nodeTitle(id), isDef = S.draft.def.via === id;
-      box.appendChild(inspHead(icon(n.type === 'exit' ? 'globe' : n.type === 'pool' ? 'pool' : n.type === 'direct' ? 'house' : 'ban', 18),
+      box.appendChild(inspHead(icon(n.type === 'exit' ? 'globe' : n.type === 'pool' ? 'pool' : n.type === 'direct' ? 'house' : 'ban', 20),
         n.type === 'exit' ? (dupExit(id) ? t('graph.exit.kind.dup') : t('graph.exit.kind.' + (dt.kind || 'bad'))) : n.type === 'pool' ? t('graph.pool.eyebrow') : t('graph.target'), title));
       if (n.type === 'exit') {
         body.appendChild(h('div', { cls: 'kg-kvs' }, [kv(t('graph.insp.host'), dt.host || '—'), kv(t('graph.insp.state'), dt.problem || dt.detail || '—'),
@@ -2621,13 +2628,13 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
   function edgeInsp(box, body, k) {
     var e = S.view.byKey[k]; if (!e) return;
     var title = e.type === 'conn' ? devTitle(e.dev) + ' → ' + kindTitle(e.kind) : nodeTitle(e.s) + ' → ' + nodeTitle(e.t);
-    box.appendChild(inspHead(icon('link', 18), t('graph.edge.' + e.type), title));
+    box.appendChild(inspHead(icon('link', 20), t('graph.edge.' + e.type), title));
     if (e.type === 'fail') body.appendChild(h('div', { cls: 'kg-alert' + (e.fall === 'direct' ? ' kg-alert--bad' : ''), text: t('graph.edge.failNow.' + e.fall, { via: viaTitle(e.via) }) }));
     if (e.devs && e.devs.length) {
       var ml = h('div', { cls: 'kg-mlist' });
       e.devs.forEach(function (did) {
         var d = S.idx.dev[did]; if (!d) return;
-        ml.appendChild(h('button', { type: 'button', cls: 'kg-mlist__i', 'data-act': 'go-dev', 'data-id': did }, [h('span', { cls: 'kg-dv__ico' }, icon(DEV_ICON[d.kind] || 'gadget', 15)),
+        ml.appendChild(h('button', { type: 'button', cls: 'kg-mlist__i', 'data-act': 'go-dev', 'data-id': did }, [h('span', { cls: 'kg-dv__ico' }, icon(DEV_ICON[d.kind] || 'gadget', 16)),
           h('span', { cls: 'kg-mlist__t' }, [h('b', { text: d.name }), h('span', { cls: 'kg-muted', text: nodeTitle(d.user) })])]));
       });
       body.appendChild(field(t('graph.insp.devices'), ml));
@@ -2648,7 +2655,7 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
     box.classList.add('kg-insp--sim');
     // телефон: нижний лист — ручка сворачивает и разворачивает (Н-4)
     box.appendChild(h('button', { type: 'button', cls: 'kg-sheet__handle', 'data-act': 'sheet', 'aria-label': t('graph.sheet.toggle'), title: t('graph.sheet.toggle') }));
-    box.appendChild(inspHead(icon('magnifier', 18), t('graph.sim.eyebrow'), t('graph.sim.title')));
+    box.appendChild(inspHead(icon('magnifier', 20), t('graph.sim.eyebrow'), t('graph.sim.title')));
     var body = h('div', { cls: 'kg-insp__body' });
     var sel = h('select', { cls: 'kg-field', 'data-act': 'sim-who' });
     if (I.devList.length) {
@@ -2703,7 +2710,7 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
       return;
     }
     var v = res.verdict || 'exit';
-    out.appendChild(h('div', { cls: 'kg-verdict kg-verdict--' + v }, [h('span', { cls: 'kg-verdict__ico', 'aria-hidden': 'true' }, icon(SIM_ICON[v] || 'info', 18)),
+    out.appendChild(h('div', { cls: 'kg-verdict kg-verdict--' + v }, [h('span', { cls: 'kg-verdict__ico', 'aria-hidden': 'true' }, icon(SIM_ICON[v] || 'info', 20)),
       h('div', { cls: 'kg-verdict__t' }, [h('span', { cls: 'kg-verdict__eb', text: t('graph.sim.for', { q: (res.query && res.query.value) || '' }) }), h('b', { text: res.summary || '' }),
       // с какого адреса сайт увидит этот трафик — сразу в итоге («непонятно новичку», T-scheme-3.2.16)
       res.origin ? h('span', { cls: 'kg-verdict__eb', text: res.origin }) : null])]));
@@ -2828,13 +2835,13 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
     if (!I.users.length) lst.appendChild(h('p', { cls: 'kg-muted', text: t('graph.empty') }));
     lst.appendChild(h('div', { cls: 'kg-lst__u kg-lst__u--x' }, h('b', { text: t('graph.list.exits') })));
     I.exits.forEach(function (n) {
-      lst.appendChild(h('div', { cls: 'kg-lr kg-lr--x' }, [h('span', { cls: 'kg-nd__ico' }, icon('globe', 15)),
+      lst.appendChild(h('div', { cls: 'kg-lr kg-lr--x' }, [h('span', { cls: 'kg-nd__ico' }, icon('globe', 16)),
         h('span', { cls: 'kg-lr__t' }, [h('b', { text: n.data.name || n.data.id }), h('span', { cls: 'kg-muted', text: n.data.host || '' })]),
         h('span', { cls: 'kg-chip', 'data-live': 'lexit-' + n.data.id, text: '' })]));
     });
     if (I.ruGroups.length) lst.appendChild(h('div', { cls: 'kg-lst__u kg-lst__u--x' }, h('b', { text: t('graph.list.ruGroups') })));
     I.ruGroups.forEach(function (n) {
-      lst.appendChild(h('div', { cls: 'kg-lr kg-lr--x' }, [ruIco(15),
+      lst.appendChild(h('div', { cls: 'kg-lr kg-lr--x' }, [ruIco(16),
         h('span', { cls: 'kg-lr__t' }, [h('b', { text: n.data.name }), h('span', { cls: 'kg-muted', 'data-live': 'lru-' + n.data.group, text: ruNowText(n) })])]));
     });
     box.appendChild(lst);
@@ -2928,15 +2935,31 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
     var need = null;
     (doc.results || []).forEach(function (r) { if (r.ok && r.need && !need) need = r.need; });
     if (need) { rfReset(); items.push(h('div', { cls: 'kg-nd__eb', text: t('graph.rf.need') }), rfBox(need)); }
+    // «мимо выходов» (03.11): как окно «Пускать напрямую?» у пользователей — кто пойдёт (устройства, пользователи с новыми
+    // устройствами, маршрут узла), «Применить» — «Пускать напрямую и применить», запись — с direct_ok
+    var dn = doc.direct_need && typeof doc.direct_need === 'object' ? doc.direct_need : null;
+    if (dn) items.push(directBox(dn));
     if (S.base.gateway && !S.base.gateway.enabled) items.push(h('p', { cls: 'kg-muted', text: t('graph.apply.gwOff') }));
     items.push(h('div', { cls: 'kg-busy', hidden: true, 'data-busy': '1' }, [h('span', { cls: 'kg-spin', 'aria-hidden': 'true' }), h('span', { text: t('graph.apply.busy') })]));
     var foot = h('div', { cls: 'kg-dlg__f' }, [btn('kg-btn--tertiary kg-btn--sm', 'dlg-close', t('graph.cancel'))]);
     if (bad.length) foot.appendChild(btn('kg-btn--ghost kg-btn--sm', 'drop-bad', t('graph.apply.dropBad'), null));
     var ok = doc.valid && !doc.noop;
-    foot.appendChild(btn('kg-btn--primary kg-btn--sm', 'do-apply', t('graph.apply.confirm'), 'check', { disabled: !ok || !!need || null }));
+    foot.appendChild(btn((dn ? 'kg-btn--danger' : 'kg-btn--primary') + ' kg-btn--sm', 'do-apply', t(dn ? 'graph.direct.ok' : 'graph.apply.confirm'), 'check', { disabled: !ok || !!need || null }));
     items.push(foot);
-    S.applyCtx = { version: doc.version, list: list, bad: bad.map(function (r) { return r.i; }), rf: !!need, ok: ok };
+    S.applyCtx = { version: doc.version, list: list, bad: bad.map(function (r) { return r.i; }), rf: !!need, ok: ok, direct: !!dn };
     openDialog(items, 'kg-dlg--wide');
+  }
+  // строки окна «мимо выходов» (имена — textContent): устройство · пользователь, пользователь — новые устройства, узел
+  function directBox(dn) {
+    var ul = h('ul', { cls: 'kg-todo kg-todo--warn' });
+    (dn.direct || []).forEach(function (x) {
+      var d = x && x.device ? String(x.device.name || x.device.id || '') : '', u = x && x.user && x.user.name ? String(x.user.name) : '';
+      ul.appendChild(h('li', { text: u ? d + ' · ' + u : d }));
+    });
+    (dn.direct_users || []).forEach(function (u) { ul.appendChild(h('li', { text: t('graph.direct.user', { name: String((u && (u.name || u.id)) || '') }) })); });
+    if (dn.default === true) ul.appendChild(h('li', { text: t('graph.direct.default') }));
+    return h('div', { cls: 'kg-direct', 'data-direct': 'box' }, [h('div', { cls: 'kg-nd__eb', text: t('graph.direct.title') }),
+      h('div', { cls: 'kg-alert', role: 'alert', text: String(dn.text || '') }), h('p', { cls: 'kg-muted', text: t('graph.direct.text') }), ul]);
   }
   function doApply() {
     var A = S.applyCtx; if (!A) return;
@@ -2944,7 +2967,9 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
     if (busy) busy.hidden = false;
     Array.prototype.forEach.call(S.dom.dlg.querySelectorAll('button'), function (b) { b.disabled = true; });
     S.busy = true; updateToolbar();
-    call('POST', '/scheme/apply', { intents: withRf(A.list), version: A.version }).then(function (r) {
+    var body = { intents: withRf(A.list), version: A.version };
+    if (A.direct) body.direct_ok = true;                  // окно сказало, кто пойдёт мимо выходов (direct_need)
+    call('POST', '/scheme/apply', body).then(function (r) {
       if (!S) return;
       S.busy = false;
       var d = r.data || {};
@@ -2963,6 +2988,8 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
       if (d.data && d.data.reason === 'stale') { closeDialog(); load({ keep: true }); openApply(t('graph.apply.stale')); return; }
       // ⚠РФ: сервер просит галочку (старая вкладка, блок изменился, пока читали) — снова окно с его блоком
       if (d.data && d.data.need === 'rf_consent') { rfReset(); closeDialog(); openApply(t('graph.rf.tickFirst')); return; }
+      // «мимо выходов»: сервер насчитал другое, чем окно (настройки изменились) — снова окно с его списком
+      if (d.code === 'direct_ok') { closeDialog(); openApply(t('graph.direct.again')); return; }
       if (d.code === 'timeout') load({ keep: true });       // узел не ответил вовремя: изменение могло примениться — перечитать
       showApplyError(r, A.list);
     });

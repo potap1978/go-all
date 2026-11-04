@@ -36,16 +36,8 @@ KEY_RE = re.compile(r"(?:ghp_|github_pat_)[A-Za-z0-9_]{20,240}")           # who
 REPO = os.environ.get("AWG_REPO") or "potap1978/go-all"   # the repository of the core (awg.CORE_REPO)
 REFS = ("dev", "main")                                     # its branches, in the order fetch_core tries them
 
-# B+ monorepo potap1978/go-all: logical ref -> (git branch, subdir prefix).
-#   dev  -> main branch, subdir gokaskad/dev/   (product 3.x cores)
-#   main -> main branch, subdir gokaskad/       (product 2.x cores)
-#   test -> main branch, subdir gokaskad/test/  (reserved; may not exist)
 def core_path(ref):
-    return {
-        "dev":  ("main", "gokaskad/dev/"),
-        "main": ("main", "gokaskad/"),
-        "test": ("main", "gokaskad/test/"),
-    }.get(ref, ("main", "gokaskad/"))
+    return {"dev": ("main", "gokaskad/dev/"), "main": ("main", "gokaskad/"), "test": ("main", "gokaskad/test/")}.get(ref, ("main", "gokaskad/"))
 OURS = ("bot", "config")                 # the sources save() and delete() write
 CHECK_TIMEOUT = 10                       # s per request; main, then test — at most two
 CHECK_FILE = "bin/awg-linux-amd64"       # the smallest file of the core: what fetch_core downloads

@@ -351,7 +351,7 @@
     if (!list.length) {
       const prop = proposeNode(doc);
       const empty = el("div", { class: "gx-card gx-sched__empty" },
-        el("span", { class: "gx-sched__emptyic" }, K.icon("clock", 22)), el("div", { class: "gx-sched__emptyt", text: t("dg.emptyT") }),
+        el("span", { class: "gx-sched__emptyic" }, K.icon("clock", 24)), el("div", { class: "gx-sched__emptyt", text: t("dg.emptyT") }),
         prop || U.btn(t("dg.add"), "tertiary", () => openSheet(-1), { md: true, icon: "plus" }));
       out.push(empty);
     } else {

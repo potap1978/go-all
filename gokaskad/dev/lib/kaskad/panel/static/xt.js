@@ -67,8 +67,8 @@
     applyDensity: function (node, v) {
       if (!node) { return; }
       DN.forEach(function (d) { node.classList.toggle("kk-dn--" + d, d === v); });
-      // у плотности своя сетка: свёрнутые столбцы — заново по ней
-      Array.prototype.forEach.call(node.querySelectorAll ? node.querySelectorAll(".gx-xt") : [], function (t) { if (t.__xtCc) { XT.ccFit(t); } });
+      // у плотности своя сетка: свёрнутые столбцы — заново по ней (сначала своя раскладка списка по ширине, o.fit)
+      Array.prototype.forEach.call(node.querySelectorAll ? node.querySelectorAll(".gx-xt") : [], function (t) { XT.fitOwn(t); if (t.__xtCc) { XT.ccFit(t); } });
     },
     // Переключатель «Крупно · Средне · Строка»: role=radiogroup, стрелки влево/вправо, выбранный — в порядке Tab.
     // o: {key — ключ хранилища, labels: {lg, md, row}, tips, aria, cls — ещё класс, icons — значок перед словом (на узком
@@ -133,6 +133,9 @@
         });
         hw.appendChild(h);
       });
+      // o.fit(t) — своя раскладка списка по ширине таблицы (классы и атрибуты сетки; «Все выходы», 3.3.7.16): до свёрнутых
+      // столбцов, при каждом пересчёте ширины (fitSlots) и смене плотности
+      t.__xtFit = typeof o.fit === "function" ? o.fit : null;
       var l = list && list.nodeType ? list : mk("div", "gx-xt__list");
       if (Array.isArray(list)) { list.forEach(function (n) { if (n) { l.appendChild(n); } }); }
       t.appendChild(hw);
@@ -221,7 +224,9 @@
         else if (x.__xtTitle === null) { x.removeAttribute("title"); }
         else { x.setAttribute("title", x.__xtTitle); }
       });
-      Array.prototype.forEach.call(t.querySelectorAll("[data-ccx]"), function (n) { n.hidden = !on(n.getAttribute("data-ccx")); });
+      // столбец спрятан своей раскладкой по ширине (o.fit: t.__xtHid) — его строка раскрытия тоже видна
+      var hid = t.__xtHid || {};
+      Array.prototype.forEach.call(t.querySelectorAll("[data-ccx]"), function (n) { var k = n.getAttribute("data-ccx"); n.hidden = !on(k) && !hid[k]; });
       return true;
     },
     // дорожки сетки верхнего уровня: «32px minmax(0, 1fr) calc(…)» → ["32px", "minmax(0, 1fr)", "calc(…)"]
@@ -447,8 +452,12 @@
       }
       return 0;
     },
+    fitOwn: function (t) {
+      if (t && t.__xtFit && t.isConnected) { try { t.__xtFit(t); } catch (e) { if (g.console) { g.console.error(e); } } }
+    },
     fitSlots: function (t) {
       if (!t || !t.isConnected) { return -1; }
+      XT.fitOwn(t);
       if (t.__xtCc) { XT.ccFit(t); }                              // ширина окна сменила сетку — свёрнутые по новой
       XT.fitName(t);
       XT.fitCol(t);

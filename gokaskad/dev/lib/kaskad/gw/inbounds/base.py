@@ -48,6 +48,7 @@ PORT_FIELDS = {
     "sstp": (("port", "tcp"),), "openvpn": (("udp_port", "udp"), ("tcp_port", "tcp")),
     "ocserv": (("port", "tcp"), ("port", "udp")), "socks5": (("port", "tcp"), ("port", "udp")),
     "vless": (("port", "tcp"),), "hy2": (("port", "udp"),),
+    "tt": (("port", "tcp"), ("port", "udp")),      # TrustTunnel: one number for HTTP/2 and HTTP/3 (SPEC-TT §4.2)
 }
 FIXED_PORTS = {"l2tp": (("udp", 1701), ("udp", 500), ("udp", 4500)), "pptp": (("tcp", 1723),),
                "ikev2": (("udp", 500), ("udp", 4500))}

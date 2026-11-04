@@ -378,6 +378,21 @@ def mss_rules(st, names):
     return out
 
 
+def mss6_rules(st, names):
+    """V6T (SPEC-V6T §4): зажим MSS для IPv6 — MTU − 60 (IPv6 40 + TCP 20) — по входам WireGuard/AmneziaWG, которым
+    выдан IPv6 (``names`` {kind: [имена]}, уже проверенные net.py), в обе стороны. Ног нет: через ключи AmneziaWG IPv6
+    закрыт (И2)."""
+    out = []
+    for kind in KINDS:
+        if not names.get(kind):
+            continue
+        mss = server_for(st, kind) - 60
+        for name in names[kind]:
+            for d in ("iifname", "oifname"):
+                out.append(_clamp('%s "%s"' % (d, name), mss))
+    return out
+
+
 # ── «ждут новых настроек» ──────────────────────────────────────────────────
 
 def reissue_path():

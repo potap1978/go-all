@@ -355,5 +355,6 @@
  "setup.web.stubTitle": "Kaskad Quick Start",
  "setup.web.tooManyTabs": "The wizard is open in too many tabs — this one updates by polling.",
  "setup.web.wrongPassword": "Wrong password.",
- "setup.product.whyHy2": "Phones and computers over UDP (v2RayTun, Hiddify, Karing); blocking of UDP in Russian mobile networks has not been checked"
+ "setup.product.whyHy2": "Phones and computers over UDP (v2RayTun, Hiddify, Karing); blocking of UDP in Russian mobile networks has not been checked",
+ "setup.product.whyTt": "Phones and computers: the TrustTunnel app, the AdGuard command-line client or FreeTunnel; the app is not in the Russian App Store"
 }

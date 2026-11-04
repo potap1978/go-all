@@ -1,0 +1,503 @@
+/* Kaskad 3.3.7.16 · levels.css — группы пользователей, шаблоны настроек, путь трафика по уровням с «откуда», подписка
+   по рецепту. Перенос части 1 «Компоненты» выгрузки Claude Design «Kaskad Уровни и шаблоны» r2
+   (~/Documents/Claude/Claude Design/kaskad-levels/export-2026-11-02-r2/files/css/levels.css, строки 9–323) без правок
+   правил; часть 2 «Стенд» (lv-board, lv-frame, повтор окна «Как подключить…») — только доска, сюда не идёт.
+   Подключается последним — после stream.css (index.html). Только токены tokens.css; доли полос и ширины сегментов
+   панель ставит через CSSOM (el.style.setProperty / width), как pset.css. Всё остальное — готовые блоки основы: gx-xt
+   (строки), gx-subnav, gx-dlg / gx-sheet / gx-bsheet, gx-kv, gx-al, gx-chg, gx-impact, gx-vdevs, kk-rg__bars (полоски
+   «сейчас / после»), kk-ulist (список с галочками), gx-grip (порядок), gx-radio, gx-check, gx-chip, gx-dot, gx-spark,
+   ga-btn. Кто зовёт: pages/ugroups.js, pages/templates.js, «откуда» и «Что изменится» в app.js (полоса В); блок «Путь
+   трафика» и подписка (полоса А/Б) — lv-v, lv-fw, lv-rcp, lv-app, lv-gsub. */
+
+/* ═══ 1. Компоненты ══════════════════════════════════════════════════════════════════════════════════════════════ */
+
+/* ── Метка группы пользователей: квадрат с буквами (пользователь — круг kk-av; группа выходов — значок layers). Цвета
+   нет: нейтраль, чтобы не спутать с состоянием и с акцентом ── */
+.lv-ugm { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: 6px; background: var(--surface-3); color: var(--text-2); font: 600 .59375rem/1 var(--font-head); letter-spacing: .02em; text-transform: uppercase; }
+.lv-ugm--lg { width: 36px; height: 36px; border-radius: var(--r-tag); font-size: .78125rem; }
+.lv-ugm--sm { width: 16px; height: 16px; border-radius: 4px; font-size: .5rem; }
+.gx-subnav__i > .lv-ugm { width: 16px; height: 16px; border-radius: 4px; font-size: .5rem; }
+/* r3 п.1: подменю 164 (1024–1439) — «пользователей» целиком: зазоры 8 → 6, правое поле 8 → 6 (+6 px подписи; было 94 при слове 94,6) */
+.kk-sub .gx-subnav__i { gap: 6px; padding-right: 6px; }
+.gx-subnav__i[aria-current="page"] > .lv-ugm { background: var(--accent-soft); color: var(--accent-text); }
+/* метка группы у имени пользователя — после числа устройств; в таблице — своей колонкой (раздел натяжки ниже) */
+/* r3 п.12: метка не сжимается (было flex 0 100 — до 10 px, одна буква) */
+.lv-ugt { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 20px; padding: 0 7px 0 3px; border-radius: var(--r-tag); background: var(--surface-2); color: var(--text-2); font: 500 .75rem/1 var(--font); white-space: nowrap; }
+.lv-ugt > .lv-ugm { width: 14px; height: 14px; border-radius: 4px; font-size: .46875rem; background: var(--surface-3); }
+/* r3 п.12 (на решение владельца): узкая таблица (< 720, окно 1024) — только квадрат с буквами, имя группы — в title; шире —
+   квадрат и имя целиком. Вариант Б — на узком метки нет совсем */
+@container xt (max-width: 719.98px) { .lv-ugt { padding: 0 3px; } .lv-ugt > span:last-child { display: none; } }
+
+/* ── «Откуда»: одна фраза со значком источника (pencil — своё, file-text — шаблон, persons — группа, server — по
+   умолчанию); битая ссылка — красным, с причиной ── */
+.lv-src { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); }
+.lv-src > .gi { color: var(--text-3); }
+/* r3 п.10: без многоточия — перенос по словам; значок — у первой строки */
+.lv-src { align-items: flex-start; }
+.lv-src > .gi { margin-top: 2px; }
+.lv-src__t { min-width: 0; text-wrap: pretty; }
+.lv-src--wrap { align-items: flex-start; }
+.lv-src--wrap > .gi { margin-top: 1px; }
+.lv-src--wrap .lv-src__t { white-space: normal; text-wrap: pretty; }
+.lv-src--sm { font-size: .75rem; line-height: 1rem; gap: 6px; }
+.lv-src--sm > .gi { margin-top: 1px; }
+.lv-src--bad, .lv-src--bad > .gi { color: var(--danger-text); }
+.lv-src--off { color: var(--text-3); }
+
+/* ── Значение пути: плитка-значок и слово. Через выходы — акцент, напрямую — нейтраль с рамкой (r3 п.4), блок — нейтраль,
+   внутренняя группа — контуром ── */
+.lv-v { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; font: 500 var(--fs)/1.25rem var(--font); color: var(--foreground); }
+.lv-v__i { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border-radius: var(--r-tag); background: var(--accent-soft); color: var(--accent-text); }
+.lv-v__t { min-width: 0; text-wrap: pretty; }
+/* r3 п.4: «напрямую» — как метка «Напрямую» в строках «Пользователей» (gx-xt__t, нейтраль), не красным */
+.lv-v--direct { color: var(--foreground); }
+.lv-v--direct .lv-v__i { background: var(--surface-2); color: var(--text-2); box-shadow: inset 0 0 0 1px var(--border); }
+.lv-v--block .lv-v__i { background: var(--surface-3); color: var(--text-2); }
+.lv-v--dom .lv-v__i { background: transparent; color: var(--text-2); box-shadow: inset 0 0 0 1.5px var(--border); }
+/* r3 п.7: одна плашка значения 24 × 24 со значком 14 везде (поля, карта, лист); --sm — только мельче слово */
+.lv-v--sm { font-size: var(--fs-sm); line-height: 1.125rem; }
+.lv-vrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-width: 0; }
+.lv-pick__l { color: var(--text-2); font-size: var(--fs-sm); white-space: nowrap; }
+.lv-id { white-space: nowrap; }
+.lv-was { color: var(--text-3); font-weight: 400; text-decoration: line-through; text-decoration-color: var(--text-3); white-space: nowrap; }
+.lv-arr { color: var(--text-3); flex: none; }
+
+/* ── Поля уровня: «Куда · Если выходы недоступны · Российские сайты» и «Подписка». Подпись — значение с «откуда» —
+   действия. Уже 560 (лист, телефон) — подпись над значением ── */
+.lv-fw { container: lvf / inline-size; min-width: 0; }
+/* r3 п.17 (на решение владельца): поля уровня не шире 880, как формы части (kk-part__form основы) — на 2560 действия там же,
+   где на 1440; карта пути и списки растут до правого края */
+.lv-flds { display: grid; grid-template-columns: minmax(8.5rem, 12.5rem) minmax(0, 1fr) auto; min-width: 0; max-width: 880px; }
+.lv-fld { display: contents; }
+.lv-fld > * { min-width: 0; padding: 10px 0; border-top: 1px solid var(--separator); }
+.lv-fld:first-child > * { border-top: 0; }
+.lv-fld__k { padding-top: 12px; color: var(--text-2); font-size: var(--fs); line-height: 1.25rem; }
+.lv-fld__v { display: grid; gap: 3px; align-content: center; padding-left: 16px; }
+.lv-fld__a { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; padding-left: 12px; }
+.lv-fld.is-dirty > * { background: var(--accent-soft); }
+.lv-fld.is-dirty > .lv-fld__k { box-shadow: inset 3px 0 0 transparent; padding-left: 10px; border-radius: var(--r-field) 0 0 var(--r-field); }
+.lv-fld.is-dirty > .lv-fld__a { padding-right: 8px; border-radius: 0 var(--r-field) var(--r-field) 0; }
+.lv-fld.is-bad > .lv-fld__v .lv-v { color: var(--foreground); }
+/* r3 п.5: поле в две строки сетки («Куда» + «Если выходы недоступны»): подписи — в колонке подписей, сегменты —
+   с левого края значений; одно поле, одни действия на обе строки */
+.lv-fld--2 { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+.lv-fld--2 > .lv-fld__a { grid-row: span 2; }
+.lv-fld--2 > .lv-fld__k2, .lv-fld--2 > .lv-fld__v2 { border-top: 0; padding-top: 0; }
+.lv-fld--2 > .lv-fld__k2 { padding-top: 10px; }
+/* подпись — по центру контрола 40 */
+.lv-fld:has(> .lv-fld__v > .lv-pick__row:first-child) > .lv-fld__k:first-child { padding-top: 20px; }
+.lv-fld--2.is-dirty > .lv-fld__k:first-child { border-radius: var(--r-field) 0 0 0; }
+.lv-fld--2.is-dirty > .lv-fld__k2 { border-radius: 0 0 0 var(--r-field); }
+@container lvf (max-width: 559.98px) {
+  .lv-flds { grid-template-columns: minmax(0, 1fr) auto; }
+  .lv-fld__k { grid-column: 1 / -1; padding-bottom: 0; }
+  .lv-fld__v, .lv-fld__a { border-top: 0 !important; padding-top: 4px; }
+  .lv-fld__v { padding-left: 0; }
+  .lv-fld--2 > .lv-fld__a { grid-row: auto; }
+  .lv-fld:has(> .lv-fld__v > .lv-pick__row:first-child) > .lv-fld__k:first-child { padding-top: 12px; }
+  .lv-fld.is-dirty > .lv-fld__k { padding-left: 10px; border-radius: var(--r-field) var(--r-field) 0 0; }
+  .lv-fld.is-dirty > .lv-fld__v { padding-left: 10px; border-radius: 0 0 0 var(--r-field); }
+}
+/* r3 п.9: в листе «Настроить» поля уровня — та же сетка, что gx-kv листа (подпись --kv-label · значение с отступом
+   --sp-4 · действия у правого края), без перехода «подпись сверху» по ширине */
+.gx-sheet .lv-fw { container-type: normal; }
+.gx-sheet .lv-flds { grid-template-columns: var(--kv-label) minmax(0, 1fr) max-content; }
+.gx-sheet .lv-fld > * { padding-block: var(--sp-3); }
+.gx-sheet .lv-fld__v { padding-left: var(--sp-4); }
+.gx-sheet .lv-fld__a { align-items: flex-start; }
+
+/* ── Шапка части: заголовок, одна строка пояснения, справа — счётчик и одна акцентная кнопка ── */
+.lv-phead { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; min-width: 0; }
+.lv-phead__b { flex: 1 1 360px; min-width: 0; display: grid; gap: 2px; }
+.lv-phead__t { margin: 0; font: 600 var(--fs-h3)/1.375rem var(--font-head); }
+.lv-phead__s { margin: 0; max-width: var(--form-max); color: var(--text-2); font-size: var(--fs-sm); line-height: 1.25rem; text-wrap: pretty; }
+.lv-phead__a { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-left: auto; }
+.lv-cnt { font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* строка над списком пользователей при выбранной группе: метка, путь и подписка группы — коротко, две кнопки */
+.lv-gbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; padding: 8px 8px 8px 12px; border-radius: var(--r-tile); background: var(--card-bg); border: 1px solid var(--card-bd); box-shadow: var(--card-sh); }
+.lv-gbar__n { display: inline-flex; align-items: center; gap: 8px; font: 600 var(--fs)/1.25rem var(--font); }
+.lv-gbar__m { flex: 1 1 260px; min-width: 0; display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.lv-gbar__b { display: flex; gap: 6px; }
+
+/* ── Строка группы пользователей (gx-xt): линия активности за сутки и «в сети» — первыми, затем имя с составом, путь,
+   подписка, «⋯». Узкая таблица — путь и подпись строкой под именем ── */
+.lv-ugx { --xt-row: 52px; --xt-gap: 14px; }
+.lv-ugx > * { --cols: minmax(120px, .9fr) 5.75rem minmax(13rem, 15rem) minmax(9rem, 1fr) minmax(9rem, 1fr) 32px; }
+.lv-ugx .gx-xt__r { padding-left: 14px; }
+.lv-ugx .gx-xt__h { padding-left: 14px; }
+.lv-ugx .kk-act1 > .kk-sp1 { --spark-h: 24px; }
+.lv-ugn { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.lv-ugn__b { display: grid; min-width: 0; }
+.lv-ugn__n { font: 500 1rem/1.25rem var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-ugn__m { font-size: .78125rem; line-height: 1rem; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.lv-ugn__x { display: none; }
+.lv-ugx .gx-xt__c > .gx-chip { flex: none; }
+/* стенд T-3316 (1440): «из шаблона «Подписка: VLESS, затем AmneziaWG (копия)»» в колонке ≈ 156 px шло в 4 строки и вылезало
+   из строки высотой 52 px вверх и вниз (у ячейки высота по тексту, строка своей не растёт) — не больше двух строк, дальше
+   многоточие; полный текст — в title (cfgFrom) */
+.lv-ugx .gx-xt__c > .lv-src > .lv-src__t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.lv-ugfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 44px; padding: 8px 12px 8px 14px; border-top: 1px solid var(--separator); font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); }
+.lv-ugfoot > b { font-weight: 500; color: var(--foreground); }
+.lv-ugfoot > span { white-space: nowrap; }
+@container xt (max-width: 819.98px) {
+  .lv-ugx > * { --cols: 96px 5.75rem minmax(0, 1fr) 32px; }
+  .lv-ugx .lv-c-path, .lv-ugx .lv-c-sub { display: none; }
+  /* стенд T-3316 (детектор lvrow): на самом контейнере xt запрос не действует — высота строки детям, как --cols; иначе
+     строка оставалась 52 px, а имя, состав и строка пути под ними (≈ 56 px) вылезали из неё на 768–1280 */
+  .lv-ugx > * { --xt-row: 64px; }
+  .lv-ugn__x { display: flex; flex-wrap: wrap; gap: 0 12px; min-width: 0; }
+  /* натяжка В (детектор 768–1280): строка высотой 64 px — путь и подписка под именем одной линией, длинное — многоточием
+     с title, иначе перенос вылезал из строки на соседнюю и на «Показать» */
+  .lv-ugn__x { flex-wrap: nowrap; overflow: hidden; }
+  .lv-ugn__x > * { flex: 0 1 auto; min-width: 0; }
+  /* r3 п.10 сняло многоточие с lv-src__t и lv-v__t по всей панели; здесь строка одна — многоточие своё (полный текст в title) */
+  .lv-ugn__x .lv-src__t, .lv-ugn__x .lv-v__t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+/* ── Строка шаблона (gx-xt): полоса «кому выдан» первой (группы · пользователи · устройства), затем имя, разделы,
+   «выдан: …», действия. Встроенный — метка «встроенный», «Выдать» и «Сделать свой» ── */
+.lv-tpx { --xt-row: 52px; --xt-gap: 14px; }
+/* r3 п.8: одна сетка колонок у своих и встроенных: кому выдан · имя · разделы · выдан · действия. У встроенного первая колонка
+   пустая (связью не выдаётся), «Сделать свой» — в колонке «выдан» у правого края, «Выдать» — в колонке действий, как у своих */
+/* стенд T-3316 (1440): имя копии «Подписка: VLESS, затем AmneziaWG (копия)» в колонке 176 px шло в 3 строки, а у «Выдан»
+   (17rem) справа ≈ 240 px пусто — имя шире за счёт «Выдан» (12rem: «Сделать свой» встроенного входит), длинное «Выдан»
+   (группам · пользователям · устройствам) — в две строки */
+.lv-tpx > * { --cols: minmax(5rem, 8rem) minmax(13rem, 1.4fr) minmax(11rem, .8fr) minmax(12rem, .8fr) 7.25rem; }
+.lv-tpx .gx-xt__acts, .lv-tpx .gx-xt__h > .gx-xt__end { grid-column: -2; justify-content: flex-start; }
+.lv-tpx .gx-xt__acts > .ga-btn--xs { width: 32px; height: 32px; }
+.lv-tpx .lv-c-mk { justify-self: end; }
+.lv-c-span2 { grid-column: span 2; }
+.lv-tpx .lv-c-iss .gx-xt__t { font-size: .8125rem; line-height: 1rem; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.lv-secs > .gx-chip { height: 22px; padding: 0 8px; font-size: .75rem; }
+.lv-tpx .gx-xt__r, .lv-tpx .gx-xt__h { padding-left: 14px; }
+.lv-tpx .gx-xt__r { cursor: pointer; }
+.lv-isc { display: grid; grid-template-columns: minmax(0, 1fr) 1.5rem; align-items: center; gap: 8px; min-width: 0; }
+.lv-isc > b { font: 600 .8125rem/1 var(--font); text-align: right; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.lv-isc.is-zero > b { color: var(--text-3); font-weight: 500; }
+.lv-isb { display: flex; gap: 2px; height: 8px; min-width: 0; border-radius: var(--r-pill); background: var(--surface-3); overflow: hidden; }
+.lv-isb > i { display: block; height: 100%; min-width: 6px; }
+.lv-isb__g { background: var(--accent); }
+.lv-isb__u { background: color-mix(in oklab, var(--accent) 58%, var(--surface-3)); }
+.lv-isb__d { background: color-mix(in oklab, var(--accent) 30%, var(--surface-3)); }
+.lv-isl { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: .75rem; line-height: 1rem; color: var(--text-2); }
+.lv-isl > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.lv-isl > span::before { content: ""; width: 10px; height: 6px; border-radius: 3px; background: var(--accent); }
+.lv-isl > .is-u::before { background: color-mix(in oklab, var(--accent) 58%, var(--surface-3)); }
+.lv-isl > .is-d::before { background: color-mix(in oklab, var(--accent) 30%, var(--surface-3)); }
+.lv-tpn { display: grid; min-width: 0; }
+.lv-tpn__n { display: flex; align-items: center; gap: 8px; min-width: 0; font: 500 1rem/1.25rem var(--font); }
+.lv-tpn__n > span:first-child { min-width: 0; text-wrap: pretty; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.lv-tpn__m { font-size: .78125rem; line-height: 1rem; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-secs { display: flex; flex-wrap: nowrap; gap: 4px; min-width: 0; overflow: hidden; }
+.lv-secs > .gx-chip { flex: none; }
+.lv-tpx .gx-xt__acts { gap: 6px; }
+.lv-tpx .gx-xt__r--bi { cursor: default; }
+@container xt (max-width: 819.98px) {
+  .lv-tpx > * { --xt-row: 64px; }                 /* детям, как --cols: на самом контейнере xt запрос не действует */
+  .lv-tpx > * { --cols: 72px minmax(0, 1fr) auto 7.25rem; }
+  .lv-tpx .lv-c-mk { grid-column: -3; }
+  .lv-tpx .lv-c-sec, .lv-tpx .lv-c-iss { display: none; }
+}
+/* встроенные — карточками (Т2: своих шаблонов нет) */
+.lv-bcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 12px; min-width: 0; }
+.lv-bcard { justify-content: space-between; }
+.lv-bcard__h { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.lv-bcard__b { display: grid; gap: 4px; min-width: 0; }
+.lv-bcard__t { font: 600 var(--fs-lg)/1.25rem var(--font-head); }
+.lv-bcard__d { margin: 0; font-size: var(--fs-sm); line-height: 1.1875rem; color: var(--text-2); text-wrap: pretty; }
+.lv-bcard__a { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ── Карта пути: строки — устройства, столбцы — «Куда · Российские сайты · Если недоступны»; в клетке — значок, слово
+   и «откуда». Изменённая клетка (черновик) — подложкой акцента, «было → станет». Уже 640 — три значка без слов ── */
+.lv-pmw { container: lvpm / inline-size; min-width: 0; }
+.lv-pmap { display: grid; grid-template-columns: minmax(11rem, 1.1fr) repeat(3, minmax(0, 1fr)); min-width: 0; border-radius: var(--r-tile); background: var(--card-bg); border: 1px solid var(--card-bd); box-shadow: var(--card-sh); overflow: hidden; }
+.lv-pmap__h, .lv-pmap__r { display: contents; }
+.lv-pmap__h > span { padding: 8px 12px; border-bottom: 1px solid var(--separator); color: var(--text-2); font: 500 .8125rem/1rem var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-pmap__h > span:first-child { padding-left: 14px; }
+.lv-pc { display: grid; gap: 3px; align-content: center; min-width: 0; min-height: 52px; padding: 8px 12px; border-top: 1px solid var(--separator); }
+.lv-pmap__r:first-of-type > .lv-pc { border-top: 0; }
+.lv-pc--dev { grid-template-columns: 22px minmax(0, 1fr); column-gap: 10px; padding-left: 14px; }
+.lv-pc--dev > .gi, .lv-pc--dev > k-i { grid-column: 1; grid-row: 1 / span 2; align-self: center; color: var(--text-2); }
+.lv-pc--dev > .lv-pc__n, .lv-pc--dev > .lv-pc__u { grid-column: 2; }
+.lv-pc__n { font: 500 var(--fs)/1.25rem var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-pc__u { font-size: .75rem; line-height: 1rem; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-pc.is-chg { background: var(--accent-soft); }
+.lv-pc.is-chg .lv-v { font-weight: 600; }
+.lv-pmap__lg { display: none; }
+.lv-pmap__lgs { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); }
+.lv-pmap__lgs > .gi { color: var(--text-3); }
+@container lvpm (max-width: 639.98px) {
+  .lv-pmap { grid-template-columns: minmax(0, 1fr) repeat(3, 36px); column-gap: 0; }
+  .lv-pmap__h { display: none; }
+  .lv-pc { min-height: 56px; padding: 8px 4px; justify-items: center; }
+  .lv-pc--dev { justify-items: start; padding-left: 12px; }
+  .lv-pc:not(.lv-pc--dev) .lv-v__t, .lv-pc:not(.lv-pc--dev) .lv-src__t, .lv-pc .lv-was, .lv-pc .lv-arr { display: none; }
+  .lv-pc:not(.lv-pc--dev) .lv-src { justify-content: center; }
+  .lv-pc:last-child { padding-right: 10px; }
+  .lv-pmap__lg { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 0 4px; font-size: .75rem; line-height: 1rem; color: var(--text-2); }
+}
+
+/* ── Рецепт подписки: строки «протокол» по порядку. Ручка и ↑ ↓ (как порядок выходов в группе), огонёк, протокол,
+   адрес «основной» текстом, корзина. Телефон — без ручки, ↑ ↓ по 44 справа ── */
+.lv-rcp { display: grid; gap: 4px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.lv-rcp__r { display: grid; grid-template-columns: 24px 28px 28px 10px minmax(0, 1fr) 32px; align-items: center; gap: 0 8px; min-height: 44px; padding: 0 6px 0 4px; border-radius: var(--r-field); background: var(--tile-bg); }
+.lv-rcp__r > .ga-btn--xs { width: 28px; height: 32px; }
+/* r3 п.15: имя протокола — своей колонкой 10rem, «адрес: основной» и причины — второй, с одного x у всех строк */
+.lv-rcp__b { display: grid; grid-template-columns: minmax(0, 10rem) minmax(0, 1fr); align-items: baseline; gap: 2px 12px; min-width: 0; }
+.lv-rcp__b > :not(.lv-rcp__n) { grid-column: 2; }
+.lv-rcp__n { font: 500 var(--fs)/1.25rem var(--font); text-wrap: pretty; }
+.lv-rcp__a { font-size: var(--fs-sm); color: var(--text-3); white-space: nowrap; }
+.lv-rcp__w { grid-column: 5 / -1; margin-top: -8px; padding-bottom: 8px; font-size: .75rem; line-height: 1rem; color: var(--text-2); }
+.lv-rcp__r.is-lifted { background: var(--surface-raised); box-shadow: var(--popover-shadow), 0 0 0 1px var(--border); }
+.lv-rcp__r.is-bad { box-shadow: inset 0 0 0 1.5px var(--danger); }
+.lv-rcp__add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-top: 4px; }
+.lv-dot--warn { background: var(--warning); box-shadow: none; }
+.lv-dot--bad { background: var(--danger); box-shadow: none; }
+.lv-dot--mute { background: var(--text-3); box-shadow: none; }
+[data-device="phone"] .lv-rcp__r { grid-template-columns: 10px minmax(0, 1fr) 44px 44px 44px; padding: 0 0 0 12px; gap: 0 6px; min-height: 56px; }
+[data-device="phone"] .lv-rcp__r > .gx-grip { display: none; }
+[data-device="phone"] .lv-rcp__r > .gx-dot { grid-column: 1; grid-row: 1; }
+[data-device="phone"] .lv-rcp__r > .lv-rcp__b { grid-column: 2; grid-row: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+[data-device="phone"] .lv-rcp__b > * { grid-column: 1; }
+[data-device="phone"] .lv-rcp__r > .lv-up { grid-column: 3; grid-row: 1; }
+[data-device="phone"] .lv-rcp__r > .lv-dn { grid-column: 4; grid-row: 1; }
+[data-device="phone"] .lv-rcp__r > .lv-rcp__x { grid-column: 5; grid-row: 1; }
+[data-device="phone"] .lv-rcp__r > .ga-btn--xs { width: 44px; height: 44px; }
+
+/* ── «Как увидит приложение»: название и итоговые строки по порядку (прежние имена, « · IPv6» — в конце); строка
+   рецепта, которую сервер пропустил, — пунктиром с причиной коротко. Справа от рецепта на ≥ 760, иначе — сверху,
+   свёрнуто ── */
+.lv-subw { container: lvsub / inline-size; min-width: 0; }
+.lv-sub { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 16px 28px; align-items: start; min-width: 0; }
+.lv-sub__main { display: grid; gap: 14px; min-width: 0; }
+@container lvsub (max-width: 759.98px) {
+  .lv-sub { grid-template-columns: minmax(0, 1fr); }
+  .lv-sub > .lv-app { order: -1; }
+}
+.lv-app { display: grid; gap: 10px; min-width: 0; padding: 14px; border-radius: var(--r-tile); background: var(--tile-bg); }
+.lv-app__h { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: none; color: var(--foreground); font: 600 var(--fs-lg)/1.25rem var(--font-head); text-align: left; cursor: pointer; }
+.lv-app__h > span { flex: 1; min-width: 0; }
+/* r3 п.16: число строк — отдельной меткой справа (только у свёрнутого), не хвостом заголовка */
+.lv-app__h > .lv-app__sum { flex: none; white-space: nowrap; }
+.lv-app__h > .gi { color: var(--text-3); transition: transform var(--dur) var(--ease); }
+.lv-app.is-closed > :not(.lv-app__h) { display: none; }
+.lv-app.is-closed > .lv-app__h > .gi:last-child { transform: rotate(-90deg); }
+.lv-app__sum { font: 400 var(--fs-sm)/1.125rem var(--font); color: var(--text-2); }
+.lv-app__ttl { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 10px; border-radius: var(--r-field); background: var(--surface); }
+.lv-app__ttl > b { min-width: 0; font: 600 var(--fs)/1.25rem var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lv-app__ttl > span { margin-left: auto; font-size: .75rem; color: var(--text-3); white-space: nowrap; }
+.lv-app__ls { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; counter-reset: lvapp; min-width: 0; }
+.lv-app__l { display: grid; grid-template-columns: 18px 8px minmax(0, 1fr); align-items: center; gap: 2px 8px; min-height: 32px; padding: 5px 10px 5px 6px; border-radius: var(--r-tag); background: var(--surface); font-size: var(--fs-sm); line-height: 1.125rem; }
+.lv-app__l::before { counter-increment: lvapp; content: counter(lvapp); font: 500 .71875rem/1 var(--mono); color: var(--text-3); text-align: right; }
+.lv-app__l > .gx-dot { width: 7px; height: 7px; }
+.lv-app__n { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; }
+.lv-app__l--v6 .lv-app__n { color: var(--text-2); }
+.lv-app__l.is-skip { background: transparent; box-shadow: inset 0 0 0 1px var(--border); color: var(--text-2); }
+.lv-app__l.is-skip::before { counter-increment: none; content: "–"; }
+.lv-app__l.is-skip .lv-app__n { text-decoration: line-through; text-decoration-color: var(--text-3); }
+.lv-app__why { grid-column: 3; font-size: .75rem; line-height: 1rem; color: var(--text-2); text-wrap: pretty; }
+.lv-app__dev { display: flex; align-items: center; gap: 6px; padding: 6px 2px 0; font: 600 .75rem/1rem var(--font); color: var(--text-2); }
+.lv-app__dev > .gi { color: var(--text-3); }
+.lv-app__note { margin: 0; font-size: .75rem; line-height: 1rem; color: var(--text-2); text-wrap: pretty; }
+
+/* ── Разделы шаблона строками (Т3): «в шаблоне / нет» переключателем, раскрытие по нажатию ── */
+.lv-sec { display: grid; min-width: 0; border-radius: var(--r-card); background: var(--card-bg); border: 1px solid var(--card-bd); box-shadow: var(--card-sh); }
+.lv-sec__h { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 12px 16px; min-width: 0; }
+.lv-sec__ic { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: var(--r-field); background: var(--accent-soft); color: var(--accent-text); }
+.lv-sec.is-off .lv-sec__ic { background: var(--surface-2); color: var(--text-3); }
+.lv-sec__b { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
+.lv-sec__t { font: 600 var(--fs-md)/1.375rem var(--font-head); }
+/* r3 п.11: подзаголовок раздела Т3 — переносом, целиком */
+.lv-sec__s { font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); text-wrap: pretty; }
+.lv-sec__sw { display: inline-flex; align-items: center; gap: 8px; flex: none; font-size: var(--fs-sm); color: var(--text-2); white-space: nowrap; }
+.lv-sec__body { display: grid; gap: 16px; padding: 16px 20px 20px; border-top: 1px solid var(--separator); min-width: 0; }
+.lv-pick { display: grid; gap: 8px; min-width: 0; }
+.lv-pick__row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+.lv-pick__row > select.gx-input { width: auto; min-width: min(100%, 260px); max-width: 100%; }
+/* r3 п.6: одна высота списка на всех новых строках — --h-md (40; телефон 44), как сегмент 4 + 32 + 4 и кнопка md */
+.lv-fw select.gx-input, .lv-app select.gx-input, .lv-gsub__sel.gx-input, .lv-msub select.gx-input { height: var(--h-md); }
+.lv-fld__v > select.gx-input { justify-self: start; width: auto; max-width: 100%; }
+
+/* ── Полоса изменений (одна на экран): «Изменений: N · Что изменится · Отменить · Сохранить» ── */
+.lv-dbar { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; padding: 8px 8px 8px 16px; border-radius: var(--r-tile); background: var(--surface-raised); box-shadow: var(--popover-shadow), 0 0 0 1px var(--border); }
+.lv-dbar > .gx-dirty { font-weight: 500; white-space: nowrap; }
+.lv-dbar__sp { flex: 1 1 0; }
+[data-device="phone"] .lv-dbar { padding: 8px; }
+[data-device="phone"] .lv-dbar > .ga-btn { flex: 1 1 0; }
+[data-device="phone"] .lv-dbar__sp { flex-basis: 100%; height: 0; }
+
+/* ── «Что изменится» (gx-chg, pset.css): полоски «сейчас / после» по способу пути — kk-rg__bars (regroup.css), затем
+   gx-impact, затем gx-vdevs. Здесь — только цвет полосы «мимо выходов» и «блок» ── */
+.lv-chg .kk-rg__bars { grid-template-columns: minmax(0, max-content) minmax(72px, 1fr) max-content; }
+.lv-chg .kk-rg__n { max-width: 15rem; white-space: normal; overflow: visible; text-overflow: clip; text-wrap: pretty; line-height: 1.125rem; }
+.kk-rg__bar.lv-bar--direct > i { background: var(--warning); }
+.kk-rg__bar.lv-bar--block > i { background: var(--text-2); }
+.lv-chg .gx-vdevs + .gx-vdevs { margin-top: -4px; }
+.lv-chg__issued { margin: 0; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); text-wrap: pretty; }
+.lv-chg__issued > b { font-weight: 600; color: var(--foreground); }
+
+/* ── Окна групп и выдачи: два столбца «выбор — что изменится» на ≥ 760 ── */
+.lv-dlg2 { container: lvd / inline-size; min-width: 0; }
+.lv-dlg2__g { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px 24px; align-items: start; min-width: 0; }
+.lv-dlg2__l { display: grid; gap: 14px; min-width: 0; }
+@container lvd (max-width: 759.98px) { .lv-dlg2__g { grid-template-columns: minmax(0, 1fr); } }
+.kk-ulist__cap { padding: 8px 14px 6px; border-top: 1px solid var(--separator); font: 500 .75rem/1rem var(--font); color: var(--text-3); }
+.kk-ulist__cap:first-child { border-top: 0; }
+.kk-ulist > .kk-ulist__cap + .gx-check__i { border-top: 0; }
+.kk-ulist__e { display: flex; align-items: center; gap: 8px; font-size: .78125rem; color: var(--text-2); white-space: nowrap; }
+.lv-mv { color: var(--warning-text); }
+/* доступ к протоколам при выдаче: одна галочка, протоколы рецепта плашками, неустановленный — пунктиром и ссылкой */
+.lv-grant { display: grid; gap: 8px; min-width: 0; padding: 12px 14px; border-radius: var(--r-field); background: var(--tile-bg); }
+.lv-grant > .gx-check__i { padding: 0; }
+.lv-grant__k { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding-left: 34px; }
+.lv-grant__k > .ga-btn.gx-link { font-size: .78125rem; }
+/* ⚠РФ — то же сообщение, что в «Правилах»: организации из ответа, галочка; без неё главная кнопка неактивна */
+.lv-rf .gx-check__i { padding: 4px 0 0; }
+.lv-rf__orgs { margin: 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.125rem; }
+/* шаги на телефоне (лист «Выдать шаблон») */
+.lv-steps { display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: var(--fs-sm); color: var(--text-2); }
+.lv-steps > i { width: 24px; height: 4px; flex: none; border-radius: 2px; background: var(--surface-3); }
+.lv-steps > i.is-on { background: var(--accent); }
+.lv-steps > span { margin-left: 6px; }
+/* поле с числом знаков справа (название подписки) */
+.lv-len { font: 400 .75rem/1rem var(--font); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.lv-len.is-bad { color: var(--danger-text); font-weight: 500; }
+.lv-err { display: flex; align-items: flex-start; gap: 6px; }
+.lv-err > .gi { margin-top: 1px; }
+/* выбор шаблона подписки у устройства (С4) */
+.lv-dsub { display: grid; grid-template-columns: 22px minmax(0, 1fr) minmax(12rem, 16rem); align-items: center; gap: 4px 10px; min-width: 0; padding: 8px 0; border-top: 1px solid var(--separator); }
+.lv-dsub:first-child { border-top: 0; }
+.lv-dsub > .gi { color: var(--text-2); }
+.lv-dsub__n { display: grid; min-width: 0; font: 500 var(--fs)/1.25rem var(--font); }
+.lv-dsub__n > span { font: 400 .75rem/1rem var(--font); color: var(--text-3); }
+.lv-dsub > select.gx-input { height: var(--h-md); }
+@container lvf (max-width: 559.98px) { .lv-dsub { grid-template-columns: 22px minmax(0, 1fr); } .lv-dsub > select.gx-input { grid-column: 2; } }
+.lv-link { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.lv-link > .kk-subu { flex: 1 1 auto; justify-self: auto; }
+
+/* ── Окно «Как подключить…», вкладка «Подписка» (С4): строка «Подписка» вместо «Протокол» и «Это устройство» ── */
+.lv-gsub { align-items: start; }
+.lv-gsub > .gs-sel__l { padding-top: 6px; }
+.lv-gsub__v { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-width: 0; }
+.lv-gsub__m { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
+.lv-gsub__a { display: flex; gap: 6px; }
+.lv-gsub__sel.gx-input { width: auto; min-width: 220px; }
+.lv-msub select.gx-input { margin: 6px 0 2px; }
+.lv-mshow { color: var(--text-2); font-weight: 400; }
+
+/* r3 п.2: подпись «Список групп» входит в подменю 152–164 px вместе с числом — прятать число у «Группы пользователей» на
+   1100–1439 (натяжка В, test_subnav) больше не нужно */
+
+/* натяжка В (test_users_rows_01b): в «Строке» (колонка имени ≈ 170 px) и в тесной таблице метка группы у имени не
+   помещается вместе с меткой «идёт напрямую» и выталкивала её за край — прячем, как значок протоколов (people.css
+   .kk-ucp); группа видна в фильтре «По группам» и в карточке. Сжатая метка не вылезает содержимым на соседнюю */
+.kk-dn--row .gx-xt--k1 .gx-xt__nl > .lv-ugt, .gx-xt--k1.is-cc-tight .gx-xt__nl > .lv-ugt { display: none; }
+/* телефон (строка kk-prow, детектор people&ps=pend 390): рядом с меткой маршрута («напрямую», «нет выхода») метки группы
+   нет — иначе слово маршрута срезано; без метки маршрута — как на доске Г6 (имя · число · группа) */
+.kk-prow__t:has(> .gx-chip) > .lv-ugt { display: none; }
+/* телефон и планшет (REV-3316-pull-r3 Н1): в строке kk-prow колонок нет — метка группы сжимается первой, с многоточием, до
+   квадрата с буквами (имя группы — до 40 знаков, pages/ugroups.js MAX_NAME; полное — в title метки), имени пользователя
+   оставлено место под квадрат (24 + зазор 8), число устройств — 18 + 8; в таблице метка не сжимается (r3 п. 12) */
+.kk-prow__t > .lv-ugt { flex: 0 100 auto; min-width: 24px; overflow: hidden; }
+.kk-prow__t > .lv-ugt > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.kk-prow__t:has(> .lv-ugt):not(:has(> .gx-chip)) > .kk-prow__n { max-width: calc(100% - 32px); }
+.kk-prow__t:has(> .lv-ugt):has(> .kk-ucp):not(:has(> .gx-chip)) > .kk-prow__n { max-width: calc(100% - 58px); }
+/* Замер координатора п. 2 (D-3316-levels-r3-coord-audit) и r3 п. 12: в таблице «Пользователей» у имени — постоянные колонки
+   во всех строках пользователей: имя шириной самого длинного (--pp-nw), число устройств (--pp-cw), метка группы — с одного x
+   и не сжимается: имя не уже самого длинного, пока строка шире его, — метка с одного x. Кто уступает место (app.js
+   ugTagFit): метки не входят хоть в одной строке — метка группы квадратом во всех (is-ug-sq); и так не входит строка с
+   меткой группы — меток групп нет во всех строках (is-ug-none; REV-3316-pull-r3 Н2: одинаково у всех, столбец с одного
+   x); строка не входит и без метки группы — метка состояния целиком, имя сжимается, но не уже 2,5em (xt.css) (is-ug-x; З-6: «пауза» у длинного
+   имени; Н3: имя не срезается, пока метка группы видна). «Ждёт настроек» сжимается первой — до значка ключа (is-icon, П1
+   r2). «Строка» и тесная таблица метки группы не показывают */
+.gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl { display: grid; justify-content: start; column-gap: 0;
+  grid-template-columns: minmax(min(var(--pp-nw, 0px), 100%), var(--pp-nw, max-content)) calc(var(--pp-cw, 18px) + 8px) max-content max-content minmax(0, max-content); }
+.gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl.is-ug-x { grid-template-columns: minmax(auto, var(--pp-nw, max-content)) calc(var(--pp-cw, 18px) + 8px) max-content max-content minmax(0, max-content); }
+.gx-xt--k1.kk-pp-ug .gx-xt__nl.is-ug-x > .lv-ugt, .gx-xt--k1.kk-pp-ug.is-ug-none .gx-xt__nl > .lv-ugt { display: none; }
+.kk-dn--row .gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl { display: flex; column-gap: 8px; }
+.gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > * { grid-row: 1; }
+.gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > .gx-xt__n { grid-column: 1; }
+/* зазоры — полями меток, не column-gap: пустая колонка (нет метки, нет числа) не даёт лишнего зазора; только в сетке —
+   в тесной таблице и в строке устройства поля дали бы лишние 8 px к зазору flex (имя «Гости» уже первого слова) */
+.gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > .kk-ucp { grid-column: 2; justify-self: start; margin-left: 8px; }
+.gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > .lv-ugt { grid-column: 3; margin-left: 8px; }
+.gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > .gx-chip:not(.gx-wait) { grid-column: 4; max-width: calc(100% - 8px); margin-left: 8px; }
+.gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > .gx-wait { grid-column: 5; max-width: calc(100% - 8px); margin-left: 8px; }
+/* «Строка» — flex, как было: без полей сетки и с прежним пределом метки (people.css: calc(100% − 4em)); метка и «ждёт
+   настроек» — отдельными селекторами: правила сетки выше специфичнее «> *» */
+.kk-dn--row .gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > *, .kk-dn--row .gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > .gx-chip:not(.gx-wait), .kk-dn--row .gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > .gx-wait { margin-left: 0; }
+.kk-dn--row .gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > .gx-chip:not(.gx-wait), .kk-dn--row .gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > .gx-wait { max-width: calc(100% - 4em); }
+/* ширина колонки имени — как в кадре 01b (people.css kk-pp-mk): не шире ради меток — иначе правило с большей
+   специфичностью перебивало «Строку» (--pnw 10.6875rem) и ломало её колонки (test_users_rows_01b) */
+/* там же: «+N» протоколов — у правого края колонки, с одного x, а не после плашек разной длины (точки «в сети» и так
+   с одного x — с начала колонки; «N из M» после них не выравниваем: в колонке 4,5rem места под три точки и текст нет) */
+.gx-xt--k1 .gx-xt__slots > .gx-xt__more { margin-left: auto; }
+.gx-xt--k1.is-ug-sq .gx-xt__nl > .lv-ugt { padding: 0 3px; }
+.gx-xt--k1.is-ug-sq .gx-xt__nl > .lv-ugt > span:last-child { display: none; }
+
+/* ── натяжка АБ (3.3.7.16): правки панели к части 1 — отдельным разделом; при слиянии с dev-16c файл — версия В плюс
+   этот раздел ── */
+/* «Как увидит приложение» (С4, С1): в панели значки — тоже span (.gi), а «.lv-app__h > span { flex: 1 }» доски
+   растягивал их и сжимал подпись в три строки (на доске значки — k-i) */
+.lv-app__h > .gi { flex: none; }
+
+/* ── 3.3.7.17 Ш7б «Несколько IP» (доска kaskad-mip r2, css/mip-r2.css: kk-mip-rr, kk-mip-rch, kk-mip-al, kk-mip-arow,
+   kk-mip-gaddr, kk-mip-re2 — здесь под именами панели) ── */
+/* Р1: у строки рецепта столбец «Адрес» (выбор из пяти); на телефоне — второй строкой во всю ширину */
+.lv-rcp__r { grid-template-columns: 24px 28px 28px 10px minmax(0, 1fr) minmax(0, 13.5rem) 32px; }
+.lv-rcp__r > select.lv-rcp__as { width: 100%; min-width: 0; height: 32px; padding-left: 12px; font-size: var(--fs-sm); }
+.lv-rcp__r > .lv-rcp__w { grid-column: 5 / -1; margin-top: 0; color: var(--danger-text); }
+.lv-rcp__r.is-bad { padding-bottom: 8px; row-gap: 6px; }
+.lv-rcp__h { display: grid; grid-template-columns: 24px 28px 28px 10px minmax(0, 1fr) minmax(0, 13.5rem) 32px; gap: 0 8px; padding: 0 6px 4px 4px; font: 500 .75rem/1rem var(--font); color: var(--text-3); }
+.lv-rcp__h > span:nth-child(1) { grid-column: 5; }
+.lv-rcp__h > span:nth-child(2) { grid-column: 6; }
+.lv-rcp__h[hidden], [data-device="phone"] .lv-rcp__h { display: none; }
+[data-device="phone"] .lv-rcp__r { grid-template-columns: 10px minmax(0, 1fr) 44px 44px 44px; padding-bottom: 8px; row-gap: 4px; }
+[data-device="phone"] .lv-rcp__r > select.lv-rcp__as { grid-column: 2 / -1; grid-row: 2; height: 44px; margin-right: 8px; width: calc(100% - 8px); }
+[data-device="phone"] .lv-rcp__r > .lv-rcp__w { grid-column: 2 / -1; grid-row: 3; }
+/* Р2: адрес строки справа моноширинным; в узкой колонке — второй строкой под именем */
+.lv-app { container: lvapp / inline-size; }
+.lv-app__l:has(> .lv-app__a) { grid-template-columns: 18px 8px minmax(0, 1fr) max-content; column-gap: 8px; }
+.lv-app__a { justify-self: end; font: 500 .75rem/1rem var(--mono); color: var(--foreground); white-space: nowrap; }
+.lv-app__l > .lv-app__why { grid-column: 3 / -1; }
+@container lvapp (max-width: 339.98px) {
+  .lv-app__l:has(> .lv-app__a) { grid-template-columns: 18px 8px minmax(0, 1fr); }
+  .lv-app__a { grid-column: 3; justify-self: start; }
+}
+/* К1: раздел «Адрес» свёрнут строкой (Р2): подпись · значение · «сейчас…» · стрелка — поле уровня (lv-fld), стрелка в
+   колонке действий; pin_off — второй строкой значения (lv-src--bad, значок 14). На узком листе подпись остаётся в
+   строке (подпись над значением — только у раскрытых полей). Скрытое поле (display: contents) — через [hidden] */
+.lv-fld[hidden], .lv-fld > [hidden] { display: none; }
+.lv-arow > .lv-fld__k { padding-top: 10px; }
+.lv-arow__t { display: flex; flex-wrap: wrap; gap: 0 6px; font-size: var(--fs); line-height: 1.25rem; color: var(--foreground); }
+.lv-arow__in { display: none; color: var(--text-2); }
+.lv-arow__now { color: var(--text-2); }
+.lv-arow > .lv-fld__a { align-items: flex-start; padding-top: 8px; }
+.lv-atog[aria-expanded="true"] > .gi { transform: rotate(180deg); }
+@container lvf (max-width: 559.98px) {
+  .lv-arow > .lv-fld__k { display: none; }
+  .lv-arow > .lv-fld__v, .lv-arow > .lv-fld__a { padding-top: 10px; }
+  .lv-arow__in { display: inline; margin-right: 6px; }
+}
+/* «⋯» полей уровня — с одного x во всех разделах листа (З2, решение координатора 3): колонка действий не уже кнопки «⋯»
+   (24 + 12) и там, где действий нет; на телефоне — 44 + 12 */
+.lv-fld__a { box-sizing: border-box; min-width: 36px; }
+[data-device="phone"] .lv-fld__a { min-width: 56px; }
+/* К2: строка «Адрес» под выбором протокола окна «Как подключить…»; пометка «выдать заново» у ключа */
+.lv-gaddr__v { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; font-size: .875rem; line-height: 1.25rem; }
+.lv-gaddr__ip { font: 500 .8125rem/1.25rem var(--mono); color: var(--text-2); }
+.lv-re2 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 0 0 40px; font-size: .8125rem; line-height: 1.125rem; color: var(--warning-text); }
+[data-device="phone"] .lv-re2 { margin-left: 0; }
+/* r3 п.16 в панели: число строк — у свёрнутого блока (раскрытый — заголовок без числа; класс is-closed меняет кнопка без
+   перерисовки). Блок под тремя столбцами окна «Как подключить…» (доска) не перенесён — см. app.js giveApp */
+.lv-app:not(.is-closed) > .lv-app__h > .lv-app__sum { display: none; }
+/* r3 п.5 в панели: редактор «Куда» (K.cfgRouteEditor) кладёт строки выбора в свою обёртку lv-pick — подпись по центру
+   контрола 40, как у строки выбора прямо в значении (на доске) */
+.lv-fld:has(> .lv-fld__v > .lv-pick:first-child > .lv-pick__row:first-child) > .lv-fld__k:first-child { padding-top: 20px; }
+@container lvf (max-width: 559.98px) { .lv-fld:has(> .lv-fld__v > .lv-pick:first-child > .lv-pick__row:first-child) > .lv-fld__k:first-child { padding-top: 12px; } }
+/* панель: «откуда» строк окна «Как подключить…» не помещается рядом с первым элементом хоть в одной строке — во всех
+   строках с новой строки, чтобы начинаться с одного x (gsubAlign в app.js, замер координатора r3 п. 3) */
+.lv-gsub__m.is-stack > :nth-child(2) { flex-basis: 100%; }
+/* r3 ч. 2 (детектор ctl): «⋯» шаблона и группы (кнопка xs, 24) в шапке открытой карточки — высотой соседних «Выдать» и
+   «Изменить состав» (32), как в строках таблицы шаблонов (.lv-tpx) */
+.lv-phead__a > .ga-btn--xs { width: 32px; height: 32px; }

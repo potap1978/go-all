@@ -1,12 +1,10 @@
 #!/bin/bash
-# GoTelegram Pro - Bootstrap installer (public monorepo potap1978/go-all)
+# GoTelegram Pro — Bootstrap installer for private repo
 # Downloads all files and launches install.sh
 
 set -euo pipefail
 
-REPO="potap1978/go-all"
-# Product subdirectory inside the monorepo.
-SUBDIR="${GOTELEGRAM_REPO_DIR:-gotelegram}"
+REPO="anten-ka/gotelegram_pro"
 BRANCH="${GOTELEGRAM_BRANCH:-main}"
 REPO_SLUG="${REPO}"
 PAT="${GOTELEGRAM_PAT:-}"
@@ -34,8 +32,7 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-# No token required: the repository is public. GOTELEGRAM_PAT stays supported
-# for a private fork, but an empty token is fine.
+# No token required: the repository is public.
 
 # Check dependencies
 for cmd in curl jq; do
@@ -53,7 +50,7 @@ done
 # Не `-H @-`: при `curl … | bash` stdin — это сам скрипт, curl съел бы его остаток.
 # В каждом вызове curl первым идёт `-q`: не читать ~/.curlrc. Там у root бывает
 # verbose или trace — и заголовок с токеном ушёл бы на экран и в журнал.
-auth_header() { [ -z "$PAT" ] || printf 'Authorization: token %s\n' "$PAT"; }
+auth_header() { printf 'Authorization: token %s\n' "$PAT"; }
 
 # Качаем через raw.githubusercontent (CDN) — быстро. Но у raw свой кэш на пять минут
 # (cache-control: max-age=300) на URL ВЕТКИ: обновление, запущенное сразу после пуша,
@@ -81,7 +78,7 @@ _api_json="$(curl -q -fsSL --connect-timeout 10 --max-time 30 -H @<(auth_header)
 _sha="$(printf '%s' "${_api_json}" | grep -oE '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' \
         | head -1 | grep -oE '[0-9a-f]{40}' || true)"
 if [ -n "${_sha}" ]; then RESOLVED_REF="${_sha}"; fi
-RAW="https://raw.githubusercontent.com/${REPO}/${RESOLVED_REF}/${SUBDIR}"
+RAW="https://raw.githubusercontent.com/${REPO}/${RESOLVED_REF}"
 
 # Как качаем. Живой случай 29.10.2026: каталог шаблонов (13,6 МБ) шёл из приватного
 # репозитория со скоростью ~80 КБ/с — три минуты без единой строки на экране, и
@@ -271,15 +268,8 @@ sed -i 's/\r$//' "${INSTALL_DIR}/install.sh" "${INSTALL_DIR}/install_gotelegram_
 sed -i 's/\r$//' "${INSTALL_DIR}"/gotelegram-bot/*.py "${INSTALL_DIR}"/gotelegram-bot/lang/*.json 2>/dev/null || true
 sed -i 's/\r$//' "${INSTALL_DIR}"/admin-web/*.py "${INSTALL_DIR}"/admin-web/static/* 2>/dev/null || true
 
-# The gotelegram command is a wrapper, not a symlink. The free MTProxy guide
-# (potap1978/gotelegram_mtproxy) runs `cp "$0" /usr/local/bin/gotelegram` on
-# every start: through a symlink cp writes straight into
-# ${INSTALL_DIR}/install.sh, the free script overwrites the pro installer, and
-# the bot and the panel that call `install.sh --action=…` hang in its menu.
-# rm first: removing the symlink so that cp creates a new file is not enough.
-rm -f /usr/local/bin/gotelegram
-printf '#!/bin/bash\nexec bash %q "$@"\n' "${INSTALL_DIR}/install.sh" > /usr/local/bin/gotelegram
-chmod 755 /usr/local/bin/gotelegram
+# Create symlink
+ln -sf "${INSTALL_DIR}/install.sh" /usr/local/bin/gotelegram
 echo -e "  ${GREEN}✓${NC} Команда ${CYAN}gotelegram${NC} доступна"
 
 echo ""
@@ -288,7 +278,7 @@ echo ""
 
 # Запоминаем источник установки, чтобы пункт меню «Обновить goTelegram» знал,
 # из какой ветки тянуть обновление.
-printf 'branch=%s\nrepo=%s\ndir=%s\n' "$BRANCH" "$REPO" "$SUBDIR" > "${INSTALL_DIR}/.install-source" 2>/dev/null || true
+printf 'branch=%s\nrepo=%s\n' "$BRANCH" "$REPO" > "${INSTALL_DIR}/.install-source" 2>/dev/null || true
 
 # Launch
 # curl|bash кладёт ЭТОТ скрипт в stdin; перецепляем stdin дочернего install.sh на

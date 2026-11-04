@@ -339,6 +339,14 @@ _SECRET_PATTERNS = [            # (regex, replacement template: {hidden} — the
     (re.compile(r"(?i)(?<![a-z0-9+./-])(ss://)(?![^\s#\"'<>]*@)[^\s#\"'<>]+"), r"\1<{hidden}>"),
     (re.compile(r"(?i)\b(vmess://)[^\s#\"'<>]+"), r"\1<{hidden}>"),
     (re.compile(r"(?i)\b(obfs-password=)[^&#\s\"'<>]+"), r"\1<{hidden}>"),
+    # 3.3.7.17 (SPEC-TT §3.5): a link of TrustTunnel whole (its base64url holds the password; «+/=%» too — a broken
+    # one is no less secret), and the secrets of a TOML config of TrustTunnel — password, client_random_auth_key,
+    # subscription_url (the credentials in it) — in every form: "…", '…', """…""" and '''…''' (over lines), unclosed,
+    # bare, without blanks, a quoted or dotted key, in an inline table. The same rules — egress_redact of install.sh
+    (re.compile(r"(?i)\b(tt://)\??[A-Za-z0-9_\-+/=%]+"), r"\1<{hidden}>"),
+    (re.compile(r"(?im)((?:^|[\s{,.])[\"']?(?:password|client_random_auth_key|subscription_url)[\"']?[ \t]*=[ \t]*)"
+                r"(?:\"\"\"[\s\S]*?(?:\"\"\"|\Z)|'''[\s\S]*?(?:'''|\Z)|\"(?:\\.|[^\"\\\n])*\"?|'[^'\n]*'?|[^\s,}#]+)"),
+     r"\1<{hidden}>"),
     (re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "<{gh}>"),
     # a bot token also inside a URL of the Bot API (…/bot<token>/getUpdates): no word boundary before it there
     (re.compile(r"(?<![0-9])\d{6,12}:[A-Za-z0-9_\-]{30,}(?![A-Za-z0-9_\-])"), "<{bot}>"),

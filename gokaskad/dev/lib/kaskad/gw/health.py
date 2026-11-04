@@ -14,7 +14,8 @@ no command, no file, no clock — the time comes as a parameter. The collector c
 Obs of an exit (every field optional)::
 
     {"kind": "awg"|"xray", "probes": [{"ok": bool, "rtt": ms|None, "id": last_try_time|None, "at": mono s}],
-     "silent": bool (xray of the node silent / the leg does not come up — «упал» at once, no window),
+     "silent": bool (xray of the node silent / the leg does not come up — «упал» at once, no window; of an xray
+               exit — not a fall of its own: no «нестабилен», 3.3.7.16),
      "enabled": bool, "manual": None|"standby"|"maintenance", "manual_why": None|"sub_confirm",
      "restore": bool (the one-shot «Вернуть» of the owner), "quota": exit_pref.quota|None,
      "traffic": {"used_gb", "day_gb", "month_gb", "period": quota_period(), "warned": [80, 100], "reset": "date"},
@@ -254,13 +255,17 @@ class _Ctx(object):
         return e
 
 
-def _fall(h, reasons, ctx):
-    """«упал»: reason dead, a fall counted, the pause «снят» from the falls of the last hour (30 s, 1, 2 … 10 min)."""
+def _fall(h, reasons, ctx, count=True):
+    """«упал»: reason dead, a fall counted, the pause «снят» from the falls of the last hour (30 s, 1, 2 … 10 min).
+    ``count`` False — the silence of the gateway's xray took an xray exit down (its observatory or its probe-<id> told
+    nothing, 3.3.7.16): no fall of the exit — never «нестабилен: падал N раз» (``flap_standby``), no longer pause; the
+    pause of this fall as the next one would be."""
     bo = _backoff(ctx.doc)
     reasons.add("dead")
     reasons.discard("unknown")
-    h["falls"] = [t for t in h.get("falls") or [] if ctx.now - t < max(bo["reset_after_s"], UNSTABLE_S)] + [ctx.now]
-    k = len([t for t in h["falls"] if ctx.now - t < bo["reset_after_s"]])
+    h["falls"] = [t for t in h.get("falls") or [] if ctx.now - t < max(bo["reset_after_s"], UNSTABLE_S)] + \
+        ([ctx.now] if count else [])
+    k = len([t for t in h["falls"] if ctx.now - t < bo["reset_after_s"]]) + (0 if count else 1)
     h["off_until"] = ctx.now + min(bo["base_s"] * 2 ** (k - 1), bo["max_s"])
     h["oks"] = 0
     h["tries"] = []
@@ -298,7 +303,7 @@ def _probe(h, reasons, pr, p, lazy, ctx):
         return True
     if ok:
         reasons.discard("unknown")
-    _count(h["tries"], ok, at, p)
+    _count(h["tries"], ok, at, _num(pr.get("p")) or p)     # «p»: an own probe of the collector (collect._obs, З1)
     if not ok and is_dead(h["tries"], at, lazy):
         _fall(h, reasons, ctx)
     return True
@@ -673,22 +678,35 @@ def evaluate(prev, obs, policy, node, now):
             reasons.add("maintenance")
         elif o.get("manual") == "standby":
             reasons.add("manual_standby")
-        if o.get("restore"):                   # «Вернуть»: unstable, a rule of manual return, the quota of this period
+        asked = bool(o.get("restore"))
+        if asked:                              # «Вернуть»: unstable, a rule of manual return, the quota of this period
+            taken = "dead" in reasons or "unstable" in (h.get("reasons") or []) or any(
+                isinstance(rh, dict) and rh.get("active") and rh.get("then") in ("degraded", "standby", "remove")
+                for rh in (h.get("rules") or {}).values())
             h["unstable_until"] = None
             for rid, rh in (h.get("rules") or {}).items():
                 rh.update(active=False, leave={}, back={})
             if "quota" in reasons:
                 per = (o.get("traffic") or {}).get("period")
                 h.setdefault("quota", {})["restored"] = per
-        kind = "xray" if exits.is_xray(o) or o.get("kind") == "xray" else (o.get("kind") or "awg")
+            if taken:                          # BRIEF-fix-groups-exits п. 4: out by the watchdog — «проверяется»: no
+                reasons.discard("dead")        # new devices until its next good check, «упал» and the rules (their
+                reasons.add("unknown")         # windows empty) decide anew; the pause «снят» goes with it
+                h["tries"] = []
+                h["oks"] = 0
+                h["off_until"] = None
+                h["falls"] = []                # REV С1: «Вернуть» is no fall — the falls of the hour go with the pause: a
+                                               # fall again pauses from the base (30 s), «нестабилен» counts anew
+        kind ="xray" if exits.is_xray(o) or o.get("kind") == "xray" else (o.get("kind") or "awg")
         paused = _quota(h, reasons, o, eid, grp, ctx)
         p = _period_of(ctx, grp, kind)
         lazy = P.is_lazy(grp)
         points = []
         judged = not paused and o.get("enabled", True)    # К2-7: off for the gateway — no probes of it, no «упал»
         if judged:
-            if o.get("silent") and "dead" not in reasons:
-                _fall(h, reasons, ctx)
+            if o.get("silent") and "dead" not in reasons and not asked:     # REV С1: the silence seen before
+                # «Вернуть» is no new fall in its tick — the next round tells; xray silent: not the exit's fall (3.3.7.16)
+                _fall(h, reasons, ctx, count=kind != "xray")
             for pr in o.get("probes") or []:
                 if isinstance(pr, dict) and _probe(h, reasons, pr, p, lazy, ctx):
                     at = _num(pr.get("at"))

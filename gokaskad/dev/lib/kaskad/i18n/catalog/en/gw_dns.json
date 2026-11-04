@@ -13,5 +13,6 @@
  "gw_dns.probe_busy": "port {port} (gateway DNS) is in use: {holders} — gateway DNS won’t start until it is free",
  "gw_dns.process_unknown": "unknown process",
  "gw_dns.stale": "Gateway DNS is in its old form ({what}): client queries go to port {port}, but dnsmasq may listen on 53",
- "gw_dns.version_unknown": "of an unknown version"
+ "gw_dns.version_unknown": "of an unknown version",
+ "gw_dns.gone6": "no service of the DNS with IPv6 ({units}) — until it is back the devices ask the DNS without AAAA"
 }

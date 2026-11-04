@@ -176,6 +176,8 @@
  "panel.scheme.disruptVless": "VLESS переподключится у всех на пару секунд: xray шлюза перезапустится, чтобы устройство отключилось сразу (вместе с ним переподключатся SOCKS5 и выходы VLESS)",
  "panel.scheme.disruptXray": "Перезапустится xray шлюза (учётка SOCKS5 добавлена, снята или ушла в «блок»): переподключатся все соединения через SOCKS5, протокол VLESS и выходы VLESS",
  "panel.scheme.disruptXrayN": "Перезапустится xray шлюза (учётка SOCKS5 добавлена, снята или ушла в «блок»): переподключатся все соединения через SOCKS5, протокол VLESS и выходы VLESS — сейчас так на связи устройств: {n}",
+ "panel.scheme.disruptXrayTt": "Перезапустятся TrustTunnel и xray шлюза (учётка TrustTunnel добавлена, снята или ушла в «блок»): на несколько секунд прервутся соединения TrustTunnel, SOCKS5, VLESS, Hysteria2 и выходов VLESS",
+ "panel.scheme.disruptXrayTtN": "Перезапустятся TrustTunnel и xray шлюза (учётка TrustTunnel добавлена, снята или ушла в «блок»): на несколько секунд прервутся соединения TrustTunnel, SOCKS5, VLESS, Hysteria2 и выходов VLESS — сейчас так на связи устройств: {n}",
  "panel.scheme.effText": "{src}: {route}",
  "panel.scheme.exitGone": "этого выхода больше нет в пуле — трафик идёт по политике отказа",
  "panel.scheme.exitNamed": "выход «{name}»",
@@ -188,6 +190,7 @@
  "panel.scheme.groupNamed": "группа «{name}»",
  "panel.scheme.inboundNotInstalled": "Протокол {title} не установлен на узле — сначала установите его в «Протоколах».",
  "panel.scheme.inheritDefault": "по умолчанию узла: «{title}»",
+ "panel.scheme.inheritSrc": "{src}: «{title}»",
  "panel.scheme.inheritUser": "как у пользователя: «{title}»",
  "panel.scheme.intentNotObject": "Каждое изменение — объект JSON.",
  "panel.scheme.intentWord": "изменение",
@@ -226,6 +229,8 @@
  "panel.scheme.rulesText": "{label}: правила → {what}",
  "panel.scheme.srcDefault": "по умолчанию узла",
  "panel.scheme.srcOwn": "свой",
+ "panel.scheme.srcTpl": "из шаблона «{name}»",
+ "panel.scheme.srcUgroup": "как у группы «{name}»",
  "panel.scheme.srcUser": "как у пользователя",
  "panel.scheme.srcUserNamed": "как у пользователя «{name}»",
  "panel.scheme.stale": "Пока вы правили схему, настройки изменились (другая вкладка, бот или меню) — проверьте изменения ещё раз.",
@@ -368,5 +373,6 @@
  "panel.scheme.ruNotActing": "{label}: выбор сохранится, но внутренняя группа работает только при профиле «Россия напрямую»",
  "panel.scheme.ruPath": "российские сайты — {what}",
  "panel.scheme.ruText": "{label}: российские сайты → {what}",
- "panel.api.badIps": "«ips» — список адресов сервера (не больше 64)."
+ "panel.api.badIps": "«ips» — список адресов сервера (не больше 64).",
+ "panel.scheme.directOkBool": "direct_ok — true или false (согласие «мимо выходов»)"
 }

@@ -95,7 +95,8 @@ def not_bound(chat, lang=None):
 
 INBOUND_TITLES = {"wg": "WireGuard", "awg1": "AmneziaWG 1.5", "awg2": "AmneziaWG 2.0", "awg3": "AmneziaWG 3.1",
                   "l2tp": "L2TP/IPsec", "pptp": "PPTP", "sstp": "SSTP", "ikev2": "IKEv2", "openvpn": "OpenVPN",
-                  "ocserv": "OpenConnect", "socks5": "SOCKS5", "vless": "VLESS", "hy2": "Hysteria2"}
+                  "ocserv": "OpenConnect", "socks5": "SOCKS5", "vless": "VLESS", "hy2": "Hysteria2",
+                  "tt": "TrustTunnel"}   # 3.3.7.17: в боте не выдаётся (gateway.NOT_IN_BOT) — только название
 PLATFORMS = ("ios", "android", "androidtv", "windows", "macos", "linux", "keenetic", "mikrotik", "openwrt", "tplink",
              "huawei", "xiaomi", "asus", "other")
 KIND_OF_PLATFORM = {"ios": "phone", "android": "phone", "androidtv": "tv", "windows": "pc", "macos": "pc",

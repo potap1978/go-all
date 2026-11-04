@@ -28,6 +28,7 @@ inbound). Profiles decide only «Russia directly».
 """
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -50,7 +51,9 @@ MAX_CACHE_TTL = 600                  # s: dnsmasq adds to the sets only on answe
 GEOIP_ASSET = "roscomvpn-geoip.dat"
 GEOSITE_ASSET = "roscomvpn-geosite.dat"
 MANIFEST = "roscomvpn.json"
-SOCKS_KINDS = model.XRAY_KINDS       # inbounds without addresses (SOCKS5, VLESS, Hysteria2): their clients never reach the kernel's sets
+# inbounds without addresses (SOCKS5, VLESS, Hysteria2; TrustTunnel — its bridge gw-tt of xray, SPEC-TT §6.1,
+# model.XRAY_BRIDGED): their clients never reach the kernel's sets
+SOCKS_KINDS = model.XRAY_KINDS + model.XRAY_BRIDGED
 # their inbounds in the gateway xray: the users are the device logins (Hysteria2: ``<login>.h2`` — ``xray_user``)
 XRAY_PROTOCOLS = ("socks", "vless", "hysteria")
 _USER = re.compile(r"^[A-Za-z0-9._@+-]{1,64}$")
@@ -243,6 +246,16 @@ def table_recreated(wanted):
 
 
 def ensure_kernel(runner, st, force=False, log=None):
+    """``_ensure_kernel4`` (gw_ru) and then, only while IPv6 of the devices is on (V6T), ``ensure_ru6`` (gw_ru6) —
+    under "v6" of the answer; off — the answer and the commands are those of the IPv4 part alone (И-5)."""
+    out = _ensure_kernel4(runner, st, force, log)
+    six = ensure_ru6(runner, st, log)
+    if six is not None:
+        out["v6"] = six
+    return out
+
+
+def _ensure_kernel4(runner, st, force=False, log=None):
     """The networks of Russia in the table (gw_ru + gw_ru_ver) = the lists of the store. Called under the state
     lock by ``kaskadctl rules load`` (kaskad-gw-rules-load.timer: at boot after kaskad-net, then every 5 min) and
     after an update of the lists — never by an apply, a change of people or the watchdog. It reads gw_ru_ver alone
@@ -311,6 +324,189 @@ def kernel_problem(st, live):
         text += tr("rules.kernel.next", error=state.get("error") or tr("rules.kernel.error"),
                    at=time.strftime("%H:%M", time.localtime(float(state.get("next") or 0))))
     return text
+
+
+# ── the networks of Russia by IPv6 (V6T, SPEC-V6T Р-5, §6: gw_ru6 of ip6 kaskad6) ───────────────────────────────
+#
+# Only while IPv6 of the devices is on AND some device with it applies «Россия напрямую» (gw_rd or its Russian group,
+# ``ru6_needed``); else gw_ru6 is emptied. The networks — the IPv6 part of geoip ``direct`` the store keeps
+# (geoip.dat; a text source keeps no IPv6 — nothing then), each through ``lists.check6`` against the prefix of V6T and
+# gw_priv6. Which lists gw_ru6 holds is told by one element of its own in ::ffff:0:0/96 (gw_tun6 drops that range
+# before any mark, a list never has it): it goes with the set — a re-created table or a switch-off and on loses it
+# with the networks, and the next round loads them again. Off — nothing read, nothing run.
+
+SET_RU6 = "gw_ru6"
+RU6_CHUNK = 500
+RU6_LOAD_TIMEOUT = 30
+_MAPPED = ipaddress.IPv6Network("::ffff:0:0/96")
+
+
+def ru6_needed(st, is_ready=None):
+    """gw_ru6 is wanted: IPv6 of the devices is on and an active device on a protocol carrying it applies «Россия
+    напрямую» (directly or through its Russian group — both start at ``device_rd``)."""
+    from ..gw import v6net
+    if not v6net.on(st):
+        return False
+    ks = set(v6net.kinds_on(st))
+    if not ks or _why(st, is_ready):
+        return False
+    return any(any(k in ks for k in d.get("access") or []) and device_rd(st, d, is_ready=True)
+               for d in model.devices(st))
+
+
+def _geoip6(data):
+    from . import dat
+    return (dat.geoip(data, [lists.GEOIP_DIRECT]).get(lists.GEOIP_DIRECT.upper()) or {}).get("v6") or []
+
+
+def ru6_version(sha, pfx):
+    """The version gw_ru6 holds for the geoip ``sha`` and the prefix ``pfx`` of V6T: never 0 (0 — nothing loaded)."""
+    return int(hashlib.sha256(("v6:%s:%s" % (sha, pfx)).encode("ascii")).hexdigest()[:8], 16) or 1
+
+
+def ru6_wanted(st, v=None):
+    """The version gw_ru6 should hold now — from the meta of the lists, nothing parsed; 0 — empty."""
+    from ..gw import v6net
+    v = store.active() if v is None else v
+    if v is None or not ru6_needed(st, ready(v)):
+        return 0
+    sha = v.sha256(store.GEOIP) if v.file(store.GEOIP) else None
+    return ru6_version(sha, v6net.prefix(st)) if sha else 0
+
+
+def ru6_plan(st, v=None):
+    """{"ver", "nets": [IPv6 networks], "kept", "dropped"} of gw_ru6 for ``st`` (``lists.check6``; the geoip parsed
+    once per file by its signature)."""
+    from ..gw import v6net
+    v = store.active() if v is None else v
+    ver = ru6_wanted(st, v)
+    if not ver:
+        return {"ver": 0, "nets": [], "kept": 0, "dropped": 0}
+    try:
+        raw = _cached(v.file(store.GEOIP), _geoip6) or []
+    except (OSError, ValueError):
+        return {"ver": 0, "nets": [], "kept": 0, "dropped": 0}
+    got = lists.check6(raw, own=[v6net.prefix(st)], private=v6net.PRIVATE6)
+    return dict(got, ver=ver)
+
+
+def _addr6_of(x):
+    """The first IPv6 address in an element of ``nft -j`` (a string, a prefix, a range, a concatenation)."""
+    if isinstance(x, str):
+        try:
+            return ipaddress.IPv6Address(x)
+        except ValueError:
+            return None
+    if isinstance(x, list):
+        for y in x:
+            a = _addr6_of(y)
+            if a is not None:
+                return a
+        return None
+    if isinstance(x, dict):
+        for k in ("concat", "prefix", "range", "val", "elem", "addr"):
+            if k in x:
+                a = _addr6_of(x[k])
+                if a is not None:
+                    return a
+    return None
+
+
+def read_ru6(runner):
+    """(version, the number of networks) gw_ru6 holds: (0, n) without its own element, (None, n) with more than one;
+    None — no such set (the table or V6T is not there). KaskadError when nft fails otherwise."""
+    from ..errors import KaskadError
+    from ..gw import net
+    res = runner.run([nft.NFT, "-j", "list", "set", net.TABLE6_FAMILY, net.TABLE6_NAME, SET_RU6])
+    if not res.ok:
+        if res.rc != 127 and "No such file or directory" in (res.err or "") + (res.out or ""):
+            return None
+        raise KaskadError(tr("rules.kernel.read6", set=SET_RU6, error=(res.err or res.out or "").strip()[:200]))
+    try:
+        doc = json.loads(res.out)
+    except ValueError:
+        raise KaskadError(tr("rules.kernel.json6"))
+    for it in doc.get("nftables") or [] if isinstance(doc, dict) else []:
+        s = it.get("set") if isinstance(it, dict) else None
+        if isinstance(s, dict) and s.get("name") == SET_RU6:
+            vers, n = set(), 0
+            for e in s.get("elem") or []:
+                a = _addr6_of(e)
+                if a is not None and a in _MAPPED:
+                    vers.add(int(a) & 0xffffffff)
+                else:
+                    n += 1
+            return (vers.pop() if len(vers) == 1 else 0 if not vers else None), n
+    return None
+
+
+def ru6_lines(plan):
+    """gw_ru6 emptied, filled (chunks of RU6_CHUNK, every protocol) and its own element of the version — one
+    transaction."""
+    from ..gw import net
+    T = net.TABLE6
+    out = ["flush set %s %s" % (T, SET_RU6)]
+    els = ["%s . 0-255" % n for n in plan.get("nets") or []]
+    out += ["add element %s %s { %s }" % (T, SET_RU6, ", ".join(els[i:i + RU6_CHUNK]))
+            for i in range(0, len(els), RU6_CHUNK)]
+    if plan.get("ver"):
+        out.append("add element %s %s { %s . 0 }" % (T, SET_RU6, ipaddress.IPv6Address(int(_MAPPED.network_address)
+                                                                                         | plan["ver"])))
+    return out
+
+
+def load6_state_path():
+    return os.path.join(paths.gw_run_dir(), "rules-load6.json")
+
+
+def load6_state():
+    """What the last load of gw_ru6 did: {"ver", "ok", "at", "nets", "kept", "dropped", "error"?} ({} before it)."""
+    doc = snapshot.read_json(load6_state_path(), {}, copy=True)
+    return doc if isinstance(doc, dict) else {}
+
+
+def ensure_ru6(runner, st, log=None):
+    """gw_ru6 = what ``ru6_plan`` says (``ensure_kernel``, kaskad-gw-rules-load.timer: every 5 min, after an update of
+    the lists). None — IPv6 of the devices is off (nothing read or run: its switch-off drops gw_ru6 with the rest of
+    V6T). A load reads geoip only when the version gw_ru6 holds is not the one wanted; a failed one leaves gw_ru6 as
+    it was (one transaction) and is logged once per error. -> {"action": "ok" | "loaded" | "failed" | "no_table",
+    "wanted", ...}."""
+    from ..errors import KaskadError
+    from ..gw import v6net
+    if not v6net.on(st):
+        return None
+    log = log or util.log_action
+    wanted = ru6_wanted(st)
+    try:
+        have = read_ru6(runner)
+    except KaskadError as e:
+        return {"action": "failed", "wanted": wanted, "error": str(e)}
+    if have is None:
+        return {"action": "no_table", "wanted": wanted}
+    ver, n = have
+    if ver == wanted and (wanted or not n):
+        return {"action": "ok", "wanted": wanted, "nets": n}
+    plan = ru6_plan(st) if wanted else {"ver": 0, "nets": [], "kept": 0, "dropped": 0}
+    t0 = time.monotonic()
+    res = runner.run([nft.NFT, "-f", nft.STDIN], input="\n".join(ru6_lines(plan)) + "\n", timeout=RU6_LOAD_TIMEOUT)
+    doc = {"ver": plan["ver"], "ok": res.ok, "at": util.now_iso(), "nets": len(plan["nets"]), "kept": plan["kept"],
+           "dropped": plan["dropped"], "seconds": round(time.monotonic() - t0, 2)}
+    was = load6_state()
+    if not res.ok:
+        doc["error"] = ((res.err or res.out or "").strip().splitlines() or [""])[0][:300]
+        if (was.get("ver"), was.get("error")) != (doc["ver"], doc["error"]):
+            log(tr("rules.log.load6_failed", error=doc["error"]))
+    elif plan["ver"] and (was.get("ver"), was.get("ok")) != (plan["ver"], True):
+        log(tr("rules.log.loaded6", n=len(plan["nets"]), dropped=plan["dropped"]))
+    _save_json(load6_state_path(), doc)
+    return dict(doc, action="loaded" if res.ok else "failed", wanted=wanted)
+
+
+def _save_json(path, doc):
+    try:
+        util.atomic_write(path, json.dumps(doc, sort_keys=True) + "\n", 0o600)
+    except OSError:
+        pass
 
 
 def device_rd(st, device, is_ready=None):
@@ -384,8 +580,16 @@ def nftset_target(name):
     return "4#%s#%s#%s" % (nft.TABLE_FAMILY, nft.TABLE_NAME, name)
 
 
-def dnsmasq_lines(st, nftset=True, v=None):
-    """Lines for dnsmasq.conf (docs/k3/research/rules.md «dnsmasq nftset»): [] without lists."""
+def nftset_target6(name):
+    """V6T: the set of ``ip6 kaskad6`` the same answer fills with its AAAA (gw_force6, gw_ru_dns6)."""
+    from ..gw import net
+    return "6#%s#%s#%s" % (net.TABLE6_FAMILY, net.TABLE6_NAME, name)
+
+
+def dnsmasq_lines(st, nftset=True, v=None, aaaa=False):
+    """Lines for dnsmasq.conf (docs/k3/research/rules.md «dnsmasq nftset»): [] without lists. ``aaaa`` — the config of
+    a dnsmasq without filter-AAAA (V6T, SPEC-V6T §6): its nftset lines fill the sets of IPv6 too (gw_force6,
+    gw_ru_dns6); the two old dnsmasq never get them."""
     v = store.active() if v is None else v
     g = groups(st, v)
     if not g:
@@ -395,9 +599,14 @@ def dnsmasq_lines(st, nftset=True, v=None):
     out.extend("address=/%s/" % d for d in g["block"])
     if kernel_clients(st, ready(v)):
         if nftset:
+            force, direct = nftset_target(SET_FORCE), nftset_target(SET_RU_DNS)
+            if aaaa:
+                from ..gw import v6net
+                force += "," + nftset_target6(v6net.FORCE6)
+                direct += "," + nftset_target6(v6net.RU_DNS6)
             out.append("max-cache-ttl=%d" % MAX_CACHE_TTL)
-            out.extend("nftset=/%s/%s" % (d, nftset_target(SET_FORCE)) for d in g["force"])
-            out.extend("nftset=/%s/%s" % (d, nftset_target(SET_RU_DNS)) for d in g["direct"])
+            out.extend("nftset=/%s/%s" % (d, force) for d in g["force"])
+            out.extend("nftset=/%s/%s" % (d, direct) for d in g["direct"])
         else:
             out.append("# dnsmasq без nftset: домены «напрямую» и «всегда через выход» не учитываются, "  # i18n: skip — dnsmasq.conf
                        "напрямую идут только сети России")

@@ -96,16 +96,17 @@
     "ocserv",
     "socks5",
     "vless",
-    "hy2"
+    "hy2",
+    "tt"
    ],
    "description": {
-    "ru": "Вход; awg1/2/3 — AmneziaWG 1.5/2.0/3.1, hy2 — Hysteria2",
-    "en": "Inbound; awg1/2/3 — AmneziaWG 1.5/2.0/3.1, hy2 — Hysteria2"
+    "ru": "Вход; awg1/2/3 — AmneziaWG 1.5/2.0/3.1, hy2 — Hysteria2, tt — TrustTunnel",
+    "en": "Inbound; awg1/2/3 — AmneziaWG 1.5/2.0/3.1, hy2 — Hysteria2, tt — TrustTunnel"
    }
   },
   "inbounds": {
    "type": "string",
-   "pattern": "^(wg|awg1|awg2|awg3|l2tp|pptp|sstp|ikev2|openvpn|ocserv|socks5|vless|hy2)(,(wg|awg1|awg2|awg3|l2tp|pptp|sstp|ikev2|openvpn|ocserv|socks5|vless|hy2))*$",
+   "pattern": "^(wg|awg1|awg2|awg3|l2tp|pptp|sstp|ikev2|openvpn|ocserv|socks5|vless|hy2|tt)(,(wg|awg1|awg2|awg3|l2tp|pptp|sstp|ikev2|openvpn|ocserv|socks5|vless|hy2|tt))*$",
    "description": {
     "ru": "Протоколы через запятую: wg,awg2",
     "en": "Comma-separated protocols: wg,awg2"
@@ -418,6 +419,71 @@
     "en": "Template id from site_templates"
    }
   },
+  "cfg_template": {
+   "type": "string",
+   "pattern": "^(t-[0-9a-f]{6}|b-[a-z0-9-]{1,32})$",
+   "description": {
+    "ru": "Шаблон настроек: t-… (свой) или b-… (встроенный) — из templates_list",
+    "en": "Settings template: t-… (your own) or b-… (built-in) — from templates_list"
+   }
+  },
+  "cfg_target": {
+   "type": "string",
+   "pattern": "^((user|device|ugroup):(?!-)[^\\x00-\\x1f\\x7f]{1,64}|u-[0-9a-f]{8}|d-[0-9a-f]{8}|ug-[0-9a-f]{6})$",
+   "description": {
+    "ru": "user:u-…, device:d-… или ugroup:ug-… (или имя; у устройства — логин)",
+    "en": "user:u-…, device:d-… or ugroup:ug-… (or a name; a login for a device)"
+   }
+  },
+  "cfg_targets": {
+   "type": "string",
+   "pattern": "^(user|device|ugroup):[^\\x00-\\x1f\\x7f]{1,30000}$",
+   "description": {
+    "ru": "user:u-…, device:d-…, ugroup:ug-… через запятую",
+    "en": "user:u-…, device:d-…, ugroup:ug-…, comma-separated"
+   }
+  },
+  "cfg_ver": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{12}$",
+   "description": {
+    "ru": "ver ответа dry=true; изменилось — conflict",
+    "en": "ver from dry=true; changed — conflict"
+   }
+  },
+  "cfg_level_ver": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{12}$",
+   "description": {
+    "ru": "path.ver или sub.ver из cfg_show; изменилось — conflict",
+    "en": "path.ver or sub.ver from cfg_show; changed — conflict"
+   }
+  },
+  "cfg_dry": {
+   "type": "boolean",
+   "description": {
+    "ru": "Только changes и ver, без изменений",
+    "en": "Only changes and ver, no change"
+   }
+  },
+  "cfg_section": {
+   "type": "string",
+   "enum": [
+    "path",
+    "sub"
+   ],
+   "description": {
+    "ru": "path — путь трафика, sub — подписка пользователя",
+    "en": "path — the traffic path, sub — a user's subscription"
+   }
+  },
+  "direct_ok": {
+   "type": "boolean",
+   "description": {
+    "ru": "Согласие человека: мимо выходов",
+    "en": "Human consent: past the exits"
+   }
+  },
   "category": {
    "type": "string",
    "pattern": "^[A-Za-z0-9_.-]{1,64}$",
@@ -634,8 +700,8 @@
    "type": "string",
    "maxLength": 200,
    "description": {
-    "ru": "Подтверждение ⚠РФ для «Россия напрямую»: фраза, которую человек подтвердил сам, увидев блок ⚠РФ (блок и фраза — в отказе: data.block, data.consent). Нужна, пока нет действующего согласия (rules_status → rf.required); true или пересказ — отказ",
-    "en": "The ⚠RU confirmation for “Russia direct”: the phrase the human confirmed themselves after seeing the ⚠RU block (the block and the phrase are in the refusal: data.block, data.consent). Needed while there is no consent in force (rules_status → rf.required); true or a paraphrase is rejected"
+    "ru": "Фраза ⚠РФ, которую человек подтвердил сам, увидев блок (data.block, data.consent; нужна, пока rules_status → rf.required); true или пересказ — отказ",
+    "en": "The ⚠RU phrase the human confirmed themselves after seeing the block (data.block, data.consent; needed while rules_status → rf.required); true or a paraphrase is rejected"
    }
   },
   "rf_orgs": {
@@ -643,8 +709,8 @@
    "maxLength": 400,
    "pattern": "^[a-z0-9][a-z0-9_-]{0,31}(,[a-z0-9][a-z0-9_-]{0,31}){0,31}$",
    "description": {
-    "ru": "Вместе с confirm_not_rf: коды организаций из блока, который видел человек, через запятую — data.orgs отказа (или rules_status → rf.orgs[].id). Согласие — только на них; без orgs — отказ с блоком",
-    "en": "With confirm_not_rf: the codes of the organizations of the block the human saw, comma-separated — data.orgs of the refusal (or rules_status → rf.orgs[].id). The consent covers only them; without orgs it is refused with the block"
+    "ru": "С confirm_not_rf: data.orgs отказа — коды организаций блока, который видел человек, через запятую. Согласие — только на них",
+    "en": "With confirm_not_rf: data.orgs of the refusal — the codes of the organizations of the block the human saw, comma-separated. The consent covers only them"
    }
   },
   "host_on": {
@@ -1120,6 +1186,123 @@
     "ru": "Адрес сервера (из gateway_addresses) или main",
     "en": "A server address (of gateway_addresses) or main"
    }
+  },
+  "addr_ip4": {
+   "type": "string",
+   "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$",
+   "description": {
+    "ru": "IPv4 из gateway_addresses",
+    "en": "An IPv4 of gateway_addresses"
+   }
+  },
+  "addr_yes": {
+   "type": "boolean",
+   "description": {
+    "ru": "После согласия человека с data.consequences",
+    "en": "After the human agreed to data.consequences"
+   }
+  },
+  "addr_ip": {
+   "type": "string",
+   "pattern": "^[0-9a-fA-F][0-9a-fA-F:.]{1,44}$",
+   "description": {
+    "ru": "IP из gateway_addresses",
+    "en": "An IP of gateway_addresses"
+   }
+  },
+  "addr_role": {
+   "type": "string",
+   "enum": [
+    "give",
+    "reserve",
+    "off"
+   ],
+   "description": {
+    "ru": "give — выдавать, reserve — только принимать, off — не принимать",
+    "en": "give — accept and hand out, reserve — accept only, off — don’t accept"
+   }
+  },
+  "addr_mode": {
+   "type": "string",
+   "enum": [
+    "one",
+    "mix",
+    "all"
+   ],
+   "description": {
+    "ru": "one — один адрес, mix — по пользователям, all — все",
+    "en": "one address, mix by users, all"
+   }
+  },
+  "addr_v6_server": {
+   "type": "string",
+   "enum": [
+    "on",
+    "off",
+    "auto"
+   ],
+   "description": {
+    "ru": "Строки IPv6: on, off, auto",
+    "en": "IPv6 lines: on, off, auto"
+   }
+  },
+  "addr_rotate": {
+   "type": "string",
+   "description": {
+    "ru": "Дней: 1–90 или off",
+    "en": "Days: 1–90 or off"
+   }
+  },
+  "addr_pin": {
+   "type": "string",
+   "pattern": "^(n:[1-9][0-9]{0,3}|host|inherit)$",
+   "description": {
+    "ru": "n:<номер> (give.items), host или inherit",
+    "en": "n:<number> (give.items), host or inherit"
+   }
+  },
+  "addr_v6_level": {
+   "type": "string",
+   "enum": [
+    "on",
+    "off",
+    "inherit"
+   ],
+   "description": {
+    "ru": "on, off, inherit — как выше",
+    "en": "on, off, inherit — as above"
+   }
+  },
+  "sub_target": {
+   "type": "string",
+   "pattern": "^((user|template):(?!-)[^\\x00-\\x1f\\x7f]{1,64}|u-[0-9a-f]{8}|t-[0-9a-f]{6})$",
+   "description": {
+    "ru": "user:u-… (или имя) или template:t-…",
+    "en": "user:u-… (or name) or template:t-…"
+   }
+  },
+  "sub_rows": {
+   "type": "string",
+   "pattern": "^[a-z0-9]{1,16}(@[a-z0-9:]{1,16})?(,[a-z0-9]{1,16}(@[a-z0-9:]{1,16})?){0,47}$",
+   "description": {
+    "ru": "vless@n:2,awg3 — протокол@адрес",
+    "en": "vless@n:2,awg3 — protocol@address"
+   }
+  },
+  "sub_title": {
+   "type": "string",
+   "pattern": "^[^\\x00-\\x1f\\x7f]{1,64}$",
+   "description": {
+    "ru": "Название подписки",
+    "en": "Subscription title"
+   }
+  },
+  "sub_inherit": {
+   "type": "boolean",
+   "description": {
+    "ru": "Как выше; у шаблона — без рецепта",
+    "en": "As above; a template — no recipe"
+   }
   }
  },
  "actions": {
@@ -1199,6 +1382,144 @@
     "en": "Server addresses the protocols and the site take connections on: ips — only these (devices on others are cut off), all=true — all again; SSH, forwards, port 80 — always all. Refusals: client_out, panel_out, via_out, address_not_here"
    }
   },
+  "gateway_addresses_role": {
+   "cmd": [
+    "gw",
+    "addresses",
+    "role"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "confirm": "@tool",
+   "params": {
+    "ip": {
+     "ref": "addr_ip",
+     "pos": true,
+     "required": true
+    },
+    "role": {
+     "ref": "addr_role",
+     "pos": true,
+     "required": true
+    },
+    "dry": {
+     "ref": "cfg_dry",
+     "flag": "--dry"
+    },
+    "yes": {
+     "ref": "addr_yes",
+     "flag": "--yes"
+    }
+   },
+   "description": {
+    "ru": "«Приём» адреса. Сначала dry (changes, confirm); без yes — отказ со списком устройств. Отказы: host_role, no_route, via_out. Назад — прежняя role этого ip; приём на всех адресах — gateway_addresses_in all=true",
+    "en": "“Intake” of an address. dry first (changes, confirm); without yes — a refusal with the devices. Refusals: host_role, no_route, via_out. Back — the former role of this ip; intake on every address — gateway_addresses_in all=true"
+   }
+  },
+  "gateway_addresses_give": {
+   "cmd": [
+    "gw",
+    "addresses",
+    "give"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "confirm": "@tool",
+   "params": {
+    "mode": {
+     "ref": "addr_mode",
+     "flag": "--mode"
+    },
+    "v6": {
+     "ref": "addr_v6_server",
+     "flag": "--v6"
+    },
+    "rotate": {
+     "ref": "addr_rotate",
+     "flag": "--rotate"
+    },
+    "drop_dark": {
+     "ref": "on_off",
+     "flag": "--drop-dark"
+    },
+    "dry": {
+     "ref": "cfg_dry",
+     "flag": "--dry"
+    },
+    "yes": {
+     "ref": "addr_yes",
+     "flag": "--yes"
+    }
+   },
+   "description": {
+    "ru": "Выдача (mode), строки IPv6 (v6), смена адреса раз в rotate дней; drop_dark — отдельно. dry: changes; без yes — отказ, если ждут файлы. Назад — mode=mix, v6=auto, rotate=off, drop_dark=on",
+    "en": "Hand-out (mode), IPv6 lines (v6), address change every rotate days; drop_dark alone. dry: changes; no yes — refused if files wait. Back — mode=mix, v6=auto, rotate=off, drop_dark=on"
+   }
+  },
+  "gateway_addresses_pin": {
+   "cmd": [
+    "gw",
+    "addresses",
+    "pin"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "confirm": "@tool",
+   "params": {
+    "target": {
+     "ref": "cfg_target",
+     "pos": true,
+     "required": true
+    },
+    "value": {
+     "ref": "addr_pin",
+     "pos": true,
+     "required": true
+    },
+    "dry": {
+     "ref": "cfg_dry",
+     "flag": "--dry"
+    },
+    "yes": {
+     "ref": "addr_yes",
+     "flag": "--yes"
+    }
+   },
+   "description": {
+    "ru": "Закрепить адрес у устройства, пользователя или группы. IPv6 — только у устройства и с yes. Отказы: pin_none, pin6_level. Назад — value=inherit",
+    "en": "Pin an address to a device, a user or a group. IPv6 — a device only, with yes. Refusals: pin_none, pin6_level. Back — value=inherit"
+   }
+  },
+  "gateway_addresses_v6": {
+   "cmd": [
+    "gw",
+    "addresses",
+    "v6"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "confirm": "@tool",
+   "params": {
+    "target": {
+     "ref": "cfg_target",
+     "pos": true,
+     "required": true
+    },
+    "value": {
+     "ref": "addr_v6_level",
+     "pos": true,
+     "required": true
+    },
+    "dry": {
+     "ref": "cfg_dry",
+     "flag": "--dry"
+    }
+   },
+   "description": {
+    "ru": "Строки IPv6 в подписке устройства, пользователя или группы. Назад — value=inherit (как выше)",
+    "en": "IPv6 lines in the subscription of a device, a user or a group. Back — value=inherit (as above)"
+   }
+  },
   "gateway_exit_src": {
    "cmd": [
     "gw",
@@ -1231,6 +1552,129 @@
    "description": {
     "ru": "С какого адреса сервера выход (exit) или выходы группы (group) подключаются наружу; ip=main — по маршруту системы. AmneziaWG — SNAT ноги (отказы route_other, same_endpoint), остальные — sendThrough. Адрес пропал — временно с основного. «Прокси для API Telegram» — всегда с основного",
     "en": "Server address an exit (exit) or a group's exits (group) connect from; ip=main — by the system route. AmneziaWG — leg SNAT (refusals route_other, same_endpoint), others — sendThrough. Address gone — main for now; Telegram API proxy — always main"
+   }
+  },
+  "gateway_direct": {
+   "cmd": [
+    "gw",
+    "addresses",
+    "direct"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "confirm": "@tool",
+   "params": {
+    "ip": {
+     "ref": "exit_src_ip",
+     "pos": true,
+     "required": true
+    }
+   },
+   "description": {
+    "ru": "«Напрямую» — с этого IPv4 сервера (сайты видят его); ip=main — с адреса маршрута. Отказы: not_out, route_other, direct_needed. Назад — ip=main",
+    "en": "“Direct” leaves from this IPv4 of the server (sites see it); ip=main — from the route address. Refusals: not_out, route_other, direct_needed. Back — ip=main"
+   }
+  },
+  "gateway_out": {
+   "cmd": [
+    "gw",
+    "addresses",
+    "out"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "confirm": "@tool",
+   "params": {
+    "ip": {
+     "ref": "addr_ip4",
+     "pos": true,
+     "required": true
+    },
+    "on": {
+     "ref": "on_off",
+     "pos": true,
+     "required": true
+    },
+    "yes": {
+     "ref": "addr_yes",
+     "flag": "--yes"
+    }
+   },
+   "description": {
+    "ru": "«Для выхода» IPv4: off — выходы и «напрямую» с него переедут на другой; без yes — отказ с планом (data.consequences). Назад — on",
+    "en": "“For exits” of an IPv4: off — exits and “direct” move from it to another; without yes — a refusal with the plan (data.consequences). Back — on"
+   }
+  },
+  "gateway_spread": {
+   "cmd": [
+    "gw",
+    "addresses",
+    "spread"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "confirm": "@tool",
+   "params": {
+    "dry": {
+     "ref": "dry",
+     "flag": "--dry"
+    },
+    "yes": {
+     "ref": "addr_yes",
+     "flag": "--yes"
+    }
+   },
+   "description": {
+    "ru": "Разнести выходы без своего адреса по адресам «для выхода»: dry — план; без yes — отказ с планом. Назад — gateway_exit_src ip=main",
+    "en": "Spread the exits without an address of their own over the addresses “for exits”: dry — the plan; without yes — a refusal with it. Back — gateway_exit_src ip=main"
+   }
+  },
+  "gateway_addresses_back": {
+   "cmd": [
+    "gw",
+    "addresses",
+    "back"
+   ],
+   "readonly": false,
+   "destructive": false,
+   "params": {
+    "ip": {
+     "ref": "addr_ip",
+     "pos": true,
+     "required": true
+    },
+    "dry": {
+     "ref": "cfg_dry",
+     "flag": "--dry"
+    },
+    "yes": {
+     "ref": "addr_yes",
+     "flag": "--yes"
+    }
+   },
+   "description": {
+    "ru": "Вернуть в выдачу адрес, убранный сторожем «замолчал» (give.dark). Сначала dry: changes — кому вернётся; без yes — отказ, если ждут файлы (старые настройки работают). Назад — сторож уберёт снова, если адрес замолчит",
+    "en": "Give again an address the “went silent” guard took out (give.dark). dry first: changes — whom it returns to; without yes — a refusal if files wait (old settings still work). Back — the guard takes it out again if it goes silent"
+   }
+  },
+  "gateway_addresses_reset": {
+   "cmd": [
+    "gw",
+    "addresses",
+    "reset"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "confirm": "@tool",
+   "params": {
+    "yes": {
+     "ref": "addr_yes",
+     "flag": "--yes"
+    }
+   },
+   "description": {
+    "ru": "Сбросить «напрямую», «для выхода», выдачу и закрепления адресов; «Приём» и номера остаются — приём возвращает gateway_addresses_in all=true",
+    "en": "Reset “direct”, “for exits”, the hand-out and the pins of addresses; “Intake” and the numbers stay — intake comes back with gateway_addresses_in all=true"
    }
   },
   "gateway_probe": {
@@ -1350,6 +1794,169 @@
    "description": {
     "ru": "Устройства (всех или одного пользователя): id, имя, логин, тип, платформа, протоколы, адреса, действующий маршрут. Без ключей",
     "en": "Devices (all or one user's): id, name, login, kind, platform, protocols, addresses, effective route. No keys"
+   }
+  },
+  "ugroups_list": {
+   "cmd": [
+    "gw",
+    "ugroup",
+    "list"
+   ],
+   "readonly": true,
+   "destructive": false,
+   "params": {},
+   "description": {
+    "ru": "Группы пользователей: id, name, users (u-…), ver, path (src, tpl, broken) и sub (src, tpl) — откуда путь и подписка группы",
+    "en": "Groups of users: id, name, users (u-…), ver, path (src, tpl, broken) and sub (src, tpl) — where the group's path and subscription come from"
+   }
+  },
+  "templates_list": {
+   "cmd": [
+    "gw",
+    "template",
+    "list"
+   ],
+   "readonly": true,
+   "destructive": false,
+   "params": {},
+   "description": {
+    "ru": "Шаблоны настроек: свои (items: id, name, from_builtin, sections, ver, issued) и встроенные (builtin)",
+    "en": "Settings templates: your own (items: id, name, from_builtin, sections, ver, issued) and built-in (builtin)"
+   }
+  },
+  "template_show": {
+   "cmd": [
+    "gw",
+    "template",
+    "show"
+   ],
+   "readonly": true,
+   "destructive": false,
+   "params": {
+    "template": {
+     "ref": "cfg_template",
+     "pos": true,
+     "required": true
+    }
+   },
+   "description": {
+    "ru": "Один шаблон: path (route, rules, ru_via), sub (rows, title), ver, issued",
+    "en": "One template: path (route, rules, ru_via), sub (rows, title), ver, issued"
+   }
+  },
+  "template_issue": {
+   "cmd": [
+    "gw",
+    "template",
+    "issue"
+   ],
+   "args": [
+    "--yes",
+    "--via=mcp"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "params": {
+    "template": {
+     "ref": "cfg_template",
+     "pos": true,
+     "required": true
+    },
+    "to": {
+     "ref": "cfg_targets",
+     "flag": "--to",
+     "required": true
+    },
+    "dry": {
+     "ref": "cfg_dry",
+     "flag": "--dry"
+    },
+    "ver": {
+     "ref": "cfg_ver",
+     "flag": "--ver"
+    },
+    "confirm_not_rf": {
+     "ref": "rf_phrase",
+     "flag": "--confirm-not-rf",
+     "phrase": "rules.rf.consent"
+    },
+    "orgs": {
+     "ref": "rf_orgs",
+     "flag": "--orgs"
+    },
+    "direct_ok": {
+     "ref": "direct_ok",
+     "flag": "--direct-ok"
+    }
+   },
+   "one_of": [
+    [
+     "dry",
+     "ver"
+    ]
+   ],
+   "description": {
+    "ru": "Выдать шаблон; changes ответа dry=true — человеку. direct_ok, ⚠РФ — с его согласия",
+    "en": "Give a template; show changes of dry=true to the human. direct_ok, ⚠RU — only with consent"
+   },
+   "error_words": {
+    "Повторите с --confirm-not-rf (подтверждение: скрипт не используется на территории РФ).": "Покажите человеку этот блок и передайте в confirm_not_rf фразу, которую он подтвердил, а в orgs — data.orgs.",
+    "Repeat with --confirm-not-rf (confirmation: the script is not used in the Russian Federation).": "Show the human this block and pass in confirm_not_rf the phrase they confirmed, and in orgs — data.orgs.",
+    "Повторите с --direct-ok, если это и нужно.": "Покажите человеку список data.direct и пользователей data.direct_users (или тех, кого называет сообщение); только с его согласия повторите с direct_ok=true.",
+    "Repeat with --direct-ok if that is what you want.": "Show the human the list data.direct and the users data.direct_users (or those the message names); only with their consent repeat with direct_ok=true."
+   }
+  },
+  "template_unlink": {
+   "cmd": [
+    "gw",
+    "template",
+    "unlink"
+   ],
+   "args": [
+    "--yes"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "params": {
+    "target": {
+     "ref": "cfg_target",
+     "pos": true,
+     "required": true
+    },
+    "section": {
+     "ref": "cfg_section",
+     "flag": "--section",
+     "required": true
+    },
+    "ver": {
+     "ref": "cfg_level_ver",
+     "flag": "--ver",
+     "required": true
+    }
+   },
+   "description": {
+    "ru": "«Отвязать» раздел от шаблона: значения остаются своими",
+    "en": "“Unlink” a section from its template; the values stay"
+   }
+  },
+  "cfg_show": {
+   "cmd": [
+    "gw",
+    "cfg",
+    "show"
+   ],
+   "readonly": true,
+   "destructive": false,
+   "params": {
+    "target": {
+     "ref": "cfg_target",
+     "pos": true,
+     "required": true
+    }
+   },
+   "description": {
+    "ru": "Путь трафика и подписка пользователя, устройства или группы: path.route, path.ru, sub — value, src (own, tpl, ugroup, default), from, tpl; broken — путь в блоке",
+    "en": "The traffic path and subscription of a user, a device or a group: path.route, path.ru, sub — value, src (own, tpl, ugroup, default), from, tpl; broken — the path is blocked"
    }
   },
   "device_offers": {
@@ -1780,6 +2387,35 @@
     "en": "How many devices moving SSTP or OpenConnect to the domain certificate would affect (changes nothing)"
    }
   },
+  "site_shared443_status": {
+   "cmd": [
+    "site",
+    "shared443",
+    "status"
+   ],
+   "readonly": true,
+   "destructive": false,
+   "params": {},
+   "description": {
+    "ru": "Общий порт 443 (VLESS, TrustTunnel и сайт на одном 443/TCP): включён ли, схема, кто на нём по имени; пока включён — «Перед откатом версии: kaskadctl site shared443 off». Включается только в панели",
+    "en": "Shared port 443 (VLESS, TrustTunnel and the site on one 443/TCP): on or off, the layout, who is on it by name; while on — «Before rolling the version back: kaskadctl site shared443 off». Switched on in the panel only"
+   }
+  },
+  "site_shared443_off": {
+   "cmd": [
+    "site",
+    "shared443",
+    "off"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "timeout": 600,
+   "params": {},
+   "description": {
+    "ru": "Выключить общий порт 443: вернуть прежнюю схему 443 (VLESS или сайт снова сами на 443). У TrustTunnel «на 443» ссылки меняются — его устройства ждут новых настроек; нужно и перед откатом версии",
+    "en": "Switch the shared port 443 off: the former layout of 443 comes back (VLESS or the site on 443 by itself). TrustTunnel «on 443» gets other links — its devices wait for new settings; also needed before rolling the version back"
+   }
+  },
   "panel_status": {
    "cmd": [
     "panel",
@@ -1818,6 +2454,68 @@
    "description": {
     "ru": "У кого включена подписка для приложений и сколько в ней устройств (без ссылок)",
     "en": "Who has a subscription for apps and how many devices it carries (no links)"
+   }
+  },
+  "sub_plan": {
+   "cmd": [
+    "page",
+    "sub-plan"
+   ],
+   "readonly": true,
+   "destructive": false,
+   "params": {
+    "user": {
+     "ref": "person",
+     "pos": true,
+     "required": true
+    }
+   },
+   "description": {
+    "ru": "Подписка, как её увидит приложение: строки по порядку (name, inbound, ipv6), по устройствам — откуда рецепт и почему строки нет. Без ссылок и ключей",
+    "en": "The subscription as the app will see it: the lines in order (name, inbound, ipv6), by device — where the recipe comes from and why a line is missing. No links or keys"
+   }
+  },
+  "sub_recipe_set": {
+   "cmd": [
+    "gw",
+    "cfg",
+    "sub"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "confirm": "@tool",
+   "params": {
+    "target": {
+     "ref": "sub_target",
+     "pos": true,
+     "required": true
+    },
+    "rows": {
+     "ref": "sub_rows",
+     "flag": "--rows"
+    },
+    "title": {
+     "ref": "sub_title",
+     "flag": "--title"
+    },
+    "inherit": {
+     "ref": "sub_inherit",
+     "flag": "--inherit"
+    },
+    "dry": {
+     "ref": "cfg_dry",
+     "flag": "--dry"
+    }
+   },
+   "one_of": [
+    [
+     "rows",
+     "inherit"
+    ]
+   ],
+   "description": {
+    "ru": "Рецепт подписки пользователя или шаблона целиком (строки и название; без title — без названия). Сначала dry. Назад — inherit=true",
+    "en": "The whole subscription recipe of a user or a template (rows and title; no title — none). dry first. Back — inherit=true"
    }
   },
   "page_url": {
@@ -2484,11 +3182,20 @@
     "fail": {
      "ref": "fail",
      "flag": "--fail"
+    },
+    "direct_ok": {
+     "ref": "direct_ok",
+     "flag": "--direct-ok"
     }
    },
    "description": {
     "ru": "Маршрут по умолчанию узла: pool, group:<id группы>, exit:<id>, direct, block; fail — если выходы недоступны: block — как у группы, direct — напрямую",
     "en": "The node's default route: pool, group:<group id>, exit:<id>, direct, block; fail — if the exits are down: block — as its group, direct — directly"
+   },
+   "ask_human": true,
+   "error_words": {
+    "Повторите с --direct-ok, если это и нужно.": "Покажите человеку список data.direct (data.default — маршрут узла: так пойдут и новые устройства без своего маршрута); только с его согласия повторите с direct_ok=true.",
+    "Repeat with --direct-ok if that is what you want.": "Show the human the list data.direct (data.default — the server’s route: new devices without their own route go so too); only with their consent repeat with direct_ok=true."
    }
   },
   "user_add": {
@@ -2512,11 +3219,15 @@
     "fail": {
      "ref": "fail",
      "flag": "--fail"
+    },
+    "direct_ok": {
+     "ref": "direct_ok",
+     "flag": "--direct-ok"
     }
    },
    "description": {
-    "ru": "Добавить пользователя (без устройств). route/fail — свой маршрут, иначе как по умолчанию узла",
-    "en": "Add a user (no devices). route/fail — own route, else the node default"
+    "ru": "Новый пользователь без устройств; route/fail — свой маршрут",
+    "en": "New user, no devices; route/fail — own route"
    }
   },
   "user_route": {
@@ -2541,11 +3252,20 @@
     "fail": {
      "ref": "fail",
      "flag": "--fail"
+    },
+    "direct_ok": {
+     "ref": "direct_ok",
+     "flag": "--direct-ok"
     }
    },
    "description": {
-    "ru": "Маршрут пользователя: inherit (как у узла), pool, group:<id группы>, exit:<id>, direct, block",
-    "en": "A user's route: inherit (as the node), pool, group:<group id>, exit:<id>, direct, block"
+    "ru": "Свой маршрут пользователя; мимо выходов — с direct_ok",
+    "en": "User's own route; past the exits — with direct_ok"
+   },
+   "ask_human": true,
+   "error_words": {
+    "Повторите с --direct-ok, если это и нужно.": "Покажите человеку список data.direct и пользователей data.direct_users (или тех, кого называет сообщение); только с его согласия повторите с direct_ok=true.",
+    "Repeat with --direct-ok if that is what you want.": "Show the human the list data.direct and the users data.direct_users (or those the message names); only with their consent repeat with direct_ok=true."
    }
   },
   "user_enable": {
@@ -2626,11 +3346,15 @@
     "fail": {
      "ref": "fail",
      "flag": "--fail"
+    },
+    "direct_ok": {
+     "ref": "direct_ok",
+     "flag": "--direct-ok"
     }
    },
    "description": {
-    "ru": "Добавить устройство пользователю: тип, платформа, протоколы (access; без него входы не выданы), маршрут. Ключи — сразу; настройки выдаёт device_issue",
-    "en": "Add a device to a user: kind, platform, protocols (access; without it no inbound is granted), route. Keys at once; device_issue gives the settings"
+    "ru": "Устройство пользователю: тип, платформа, протоколы (access; без него входов нет), маршрут; ключи сразу, настройки — device_issue",
+    "en": "A user's device: kind, platform, protocols (access; none — no inbounds), route; keys at once, settings — device_issue"
    }
   },
   "device_grant": {
@@ -2680,11 +3404,20 @@
     "fail": {
      "ref": "fail",
      "flag": "--fail"
+    },
+    "direct_ok": {
+     "ref": "direct_ok",
+     "flag": "--direct-ok"
     }
    },
    "description": {
-    "ru": "Маршрут устройства: inherit (как у пользователя), pool, group:<id группы>, exit:<id>, direct, block",
-    "en": "A device's route: inherit (as its user), pool, group:<group id>, exit:<id>, direct, block"
+    "ru": "Свой маршрут устройства; мимо выходов — с direct_ok",
+    "en": "Device's own route; past the exits — with direct_ok"
+   },
+   "ask_human": true,
+   "error_words": {
+    "Повторите с --direct-ok, если это и нужно.": "Покажите человеку список data.direct и пользователей data.direct_users (или тех, кого называет сообщение); только с его согласия повторите с direct_ok=true.",
+    "Repeat with --direct-ok if that is what you want.": "Show the human the list data.direct and the users data.direct_users (or those the message names); only with their consent repeat with direct_ok=true."
    }
   },
   "device_enable": {
@@ -4165,6 +4898,39 @@
     "en": "Remove the gateway completely: protocols, services, settings; with_users — users and devices too"
    }
   },
+  "gateway_v6_show": {
+   "cmd": [
+    "gw",
+    "v6",
+    "show"
+   ],
+   "readonly": true,
+   "destructive": false,
+   "params": {},
+   "description": {
+    "ru": "IPv6 для устройств: включён ли, сеть fd…/48, у каких выходов и протоколов есть IPv6, сколько устройств с IPv6 и почему у остальных его нет (закрыт — утечки нет), файлы .ovpn с IPv6. Включают в панели",
+    "en": "IPv6 for the devices: on or off, the fd…/48 network, which exits and protocols carry IPv6, how many devices have it and why the others have not (closed — nothing leaks), the .ovpn files with IPv6. Turned on in the panel"
+   }
+  },
+  "gateway_v6_off": {
+   "cmd": [
+    "gw",
+    "v6",
+    "off"
+   ],
+   "args": [
+    "--yes"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "confirm": "@tool",
+   "timeout": 600,
+   "params": {},
+   "description": {
+    "ru": "Выключить IPv6 для устройств целиком (перед откатом версии): DNS с AAAA, двойники xray, адреса IPv6 протоколов, правила, пересылку и sysctl — как были. IPv4 не меняется. Включить снова — в панели",
+    "en": "Switch IPv6 for the devices off entirely (before a rollback of the version): the DNS with AAAA, the twins of xray, the IPv6 of the protocols, the rules, forwarding and sysctl — as they were. IPv4 is not changed. On again — in the panel"
+   }
+  },
   "pki_rotate": {
    "cmd": [
     "gw",
@@ -4453,6 +5219,20 @@
     "en": "Hysteria2: port and hopping, Salamander mask, certificate (domain’s or self-signed with fingerprint), devices, warnings (no secrets)"
    }
   },
+  "gateway_tt_show": {
+   "cmd": [
+    "gw",
+    "tt",
+    "show"
+   ],
+   "readonly": true,
+   "destructive": false,
+   "params": {},
+   "description": {
+    "ru": "TrustTunnel: установлен ли, включён и работает, версия сервера, порт (TCP и UDP для HTTP/3), сертификат (домена и до какого числа или самоподписанный и его отпечаток), сколько устройств, UDP внутри туннеля (общий путь или закрыт), «снят» командой tt-down, общий 443, предупреждения (без секретов)",
+    "en": "TrustTunnel: installed, on and running, the server version, the port (TCP, and UDP for HTTP/3), the certificate (the domain’s and until when, or self-signed with its fingerprint), how many devices, UDP inside the tunnel (shared path or closed), taken down with tt-down, the shared 443, warnings (no secrets)"
+   }
+  },
   "hy2_option": {
    "cmd": [
     "gw",
@@ -4722,6 +5502,10 @@
      "ref": "tier_id",
      "flag": "--tier"
     },
+    "direct_ok": {
+     "ref": "direct_ok",
+     "flag": "--direct-ok"
+    },
     "dry": {
      "ref": "dry",
      "flag": "--dry"
@@ -4734,6 +5518,10 @@
    "description": {
     "ru": "Перенести выход в группу той же роли; другая роль — exit_move_role",
     "en": "Move an exit to a group of the same role; another role — exit_move_role"
+   },
+   "error_words": {
+    "Повторите с --direct-ok, если это и нужно.": "Покажите человеку список data.direct, пользователей data.direct_users и data.default (маршрут узла); только с его согласия повторите с direct_ok=true.",
+    "Repeat with --direct-ok if that is what you want.": "Show the human the list data.direct, the users data.direct_users and data.default (the server’s route); only with their consent repeat with direct_ok=true."
    }
   },
   "exit_move_role": {
@@ -4762,6 +5550,10 @@
      "ref": "tier_id",
      "flag": "--tier"
     },
+    "direct_ok": {
+     "ref": "direct_ok",
+     "flag": "--direct-ok"
+    },
     "dry": {
      "ref": "dry",
      "flag": "--dry"
@@ -4773,7 +5565,11 @@
    },
    "description": {
     "ru": "Перенести выход в группу другой роли (зарубежная ↔ внутренняя): трафик пойдёт через другой IP. Только с согласия человека",
-    "en": "Move an exit to a group of another role (abroad ↔ domestic): the traffic goes through another IP. Only with the human's consent"
+    "en": "Move an exit to a group of another role (abroad ↔ domestic): traffic leaves via another IP. Only with the human's consent"
+   },
+   "error_words": {
+    "Повторите с --direct-ok, если это и нужно.": "Покажите человеку список data.direct, пользователей data.direct_users и data.default (маршрут узла); только с его согласия повторите с direct_ok=true.",
+    "Repeat with --direct-ok if that is what you want.": "Show the human the list data.direct, the users data.direct_users and data.default (the server’s route); only with their consent repeat with direct_ok=true."
    }
   },
   "rules_ru_via": {
@@ -4850,6 +5646,10 @@
      "ref": "group_id",
      "flag": "--subs-to"
     },
+    "direct_ok": {
+     "ref": "direct_ok",
+     "flag": "--direct-ok"
+    },
     "dry": {
      "ref": "dry",
      "flag": "--dry"
@@ -4861,7 +5661,7 @@
    },
    "description": {
     "ru": "Удалить группу (не main): exits_to — выходы, reassign — маршруты пользователей, tg_proxy_to, new_exits_to, subs_to — замены; with_keys — внутренняя группа вместе с её ключами (вместо exits_to); не хватает — conflict",
-    "en": "Delete a group (not main): exits_to — the exits, reassign — the routes of users, tg_proxy_to, new_exits_to, subs_to — replacements; with_keys — a domestic group together with its keys (instead of exits_to); missing — conflict"
+    "en": "Delete a group (not main): exits_to — its exits, reassign — users' routes, tg_proxy_to, new_exits_to, subs_to — replacements; with_keys — a domestic group with its keys (not with exits_to); missing — conflict"
    },
    "at_most_one": [
     [
@@ -4874,6 +5674,8 @@
     ]
    ],
    "error_words": {
+    "Повторите с --direct-ok, если это и нужно.": "Покажите человеку список data.direct, пользователей data.direct_users и data.default (маршрут узла); только с его согласия повторите с direct_ok=true.",
+    "Repeat with --direct-ok if that is what you want.": "Show the human the list data.direct, the users data.direct_users and data.default (the server’s route); only with their consent repeat with direct_ok=true.",
     "повторите с --with-keys": "повторите с with_keys=true и confirm_with_keys=\"with_keys\"",
     "repeat with --with-keys": "repeat with with_keys=true and confirm_with_keys=\"with_keys\"",
     "--reassign direct": "reassign=\"direct\"",
@@ -5069,6 +5871,118 @@
    },
    "timeout": 90
   },
+  "speedtest_all_plan": {
+   "cmd": [
+    "gw",
+    "speedtest-all"
+   ],
+   "args": [
+    "--dry"
+   ],
+   "readonly": true,
+   "destructive": false,
+   "params": {
+    "group": {
+     "ref": "group_id",
+     "pos": true,
+     "required": true
+    },
+    "tier": {
+     "ref": "tier_id",
+     "flag": "--tier"
+    }
+   },
+   "description": {
+    "ru": "Что измерит «Измерить скорость всех» у группы (или уровня): выходы, пропуски с причиной, трафик и остаток дневного бюджета; ничего не запускает",
+    "en": "What “Measure all speeds” of a group (or a tier) would measure: the exits, the skipped ones with the reason, the traffic and what is left of the daily budget; starts nothing"
+   }
+  },
+  "speedtest_all": {
+   "cmd": [
+    "gw",
+    "speedtest-all"
+   ],
+   "args": [
+    "--by=mcp"
+   ],
+   "readonly": false,
+   "destructive": false,
+   "params": {
+    "group": {
+     "ref": "group_id",
+     "pos": true,
+     "required": true
+    },
+    "tier": {
+     "ref": "tier_id",
+     "flag": "--tier"
+    }
+   },
+   "description": {
+    "ru": "Измерить скорость всех выходов группы (или уровня) по очереди на сервере; сверх дневного бюджета — отказ over_budget (data); как идёт — speedtest_status",
+    "en": "Measure the speed of every exit of a group (or a tier) one by one on the server; past the daily budget — refused over_budget (data); progress — speedtest_status"
+   },
+   "timeout": 90,
+   "error_words": {
+    "с --force": "через speedtest_all_force (только по просьбе человека)",
+    "with --force": "with speedtest_all_force (only at the human’s request)"
+   }
+  },
+  "speedtest_all_force": {
+   "cmd": [
+    "gw",
+    "speedtest-all"
+   ],
+   "args": [
+    "--force",
+    "--by=mcp"
+   ],
+   "readonly": false,
+   "destructive": true,
+   "confirm": "group",
+   "params": {
+    "group": {
+     "ref": "group_id",
+     "pos": true,
+     "required": true
+    },
+    "tier": {
+     "ref": "tier_id",
+     "flag": "--tier"
+    }
+   },
+   "description": {
+    "ru": "То же сверх дневного бюджета тестов (месячный остаётся). Только по просьбе человека",
+    "en": "The same past the daily budget of the tests (the monthly one stays). Only at the human’s request"
+   },
+   "timeout": 90
+  },
+  "speedtest_status": {
+   "cmd": [
+    "gw",
+    "speedtest-status"
+   ],
+   "readonly": true,
+   "destructive": false,
+   "params": {},
+   "description": {
+    "ru": "Как идёт «Измерить скорость всех»: измерено N из M, тест сейчас (живые Мбит/с), причины неудач",
+    "en": "How “Measure all speeds” goes: measured N of M, the test now (live Mbit/s), why some failed"
+   }
+  },
+  "speedtest_stop": {
+   "cmd": [
+    "gw",
+    "speedtest-stop"
+   ],
+   "readonly": false,
+   "destructive": false,
+   "params": {},
+   "description": {
+    "ru": "Остановить «Измерить скорость всех»: текущий тест обрывается, остальные не идут",
+    "en": "Stop “Measure all speeds”: the test now is cut, the rest do not run"
+   }
+  },
   "tz_get": {
    "cmd": [
     "tz",
@@ -5230,6 +6144,22 @@
   "gw accel check": {
    "ru": "Проверка файла конфига (служебное)",
    "en": "Config file check (internal)"
+  },
+  "gw tt cert-sync": {
+   "ru": "Служебное: хук certbot — новый сертификат домена серверу TrustTunnel",
+   "en": "Internal: the certbot hook — the new domain certificate to the TrustTunnel server"
+  },
+  "gw tt watch": {
+   "ru": "Служебное: минутный таймер TrustTunnel (сертификат, общий 443)",
+   "en": "Internal: the minute timer of TrustTunnel (the certificate, the shared 443)"
+  },
+  "gw tt-ok": {
+   "ru": "Служебное: условие запуска служб TrustTunnel",
+   "en": "Internal: the start condition of the TrustTunnel services"
+  },
+  "gw tt-down": {
+   "ru": "Снять TrustTunnel перед откатом версии — только человек по SSH, по инструкции выпуска; выключить вход — inbound_disable",
+   "en": "Taking TrustTunnel down before a version rollback — humans only over SSH, by the release notes; to switch the inbound off — inbound_disable"
   },
   "gw awg first": {
    "ru": "Служебное: первый вход AmneziaWG",
@@ -5424,8 +6354,8 @@
    "en": "Adding a server address by hand — the administrator only for now: SSH menu or kaskadctl"
   },
   "gw addresses give6": {
-   "ru": "IPv6 строкой подписки — операционная команда тестов и стенда (3.3.7.15, решение 13): новое настраивается в панели",
-   "en": "IPv6 as a subscription line — an operational command of the tests and the stand (3.3.7.15, decision 13): new settings are made in the panel"
+   "ru": "IPv6 строкой подписки — совместимость 3.3.7.15 (тесты и стенд); в MCP — gateway_addresses_role",
+   "en": "IPv6 as a subscription line — compatibility of 3.3.7.15 (tests and the stand); in MCP — gateway_addresses_role"
   },
   "gw addresses in6": {
    "ru": "Приём по IPv6 — операционная команда тестов и стенда (3.3.7.15, решение 13): новое настраивается в панели",
@@ -5454,6 +6384,10 @@
   "gw pending expire": {
    "ru": "Откат безопасного применения по таймеру — его зовёт systemd, не человек и не агент",
    "en": "The revert of a safe apply by its timer — systemd calls it, neither a person nor an agent"
+  },
+  "gw ugroup show": {
+   "ru": "Одна группа из ugroups_list (с именами пользователей — users_list)",
+   "en": "One group of ugroups_list (the names of the users — users_list)"
   }
  },
  "resources": [

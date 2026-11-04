@@ -64,6 +64,11 @@ reset``) are cut one by one (``accel-cmd terminate if <iface> soft``) — the ot
 Secrets: ``dev.<id>.password`` (shared by L2TP, SSTP, IKEv2, OpenConnect), ``dev.<id>.pptp.password``; SSTP's
 certificate is kaskad.gw.tls. The kinds installed on this node are remembered in kinds.json (install/uninstall
 run without the state): the unit and the configs go away with the last of them.
+
+IPv6 (V0, gw/v6cap.py, Р-15): ``ipv6=deny`` stays — the capture through IPV6CP is not checked with the clients of
+L2TP and SSTP. So the device's own IPv6 goes past the server, and the inbound says it: a warning of its status (the
+card of the panel: ``status``) and the last note of the fields of the issuance (``v6_note``; a note, not a row:
+a row is a value with «Копировать», hidden in the stream mode — REV-3316-V0 З-1).
 """
 
 import hashlib
@@ -73,7 +78,7 @@ import os
 import shutil
 
 from kaskad import paths, util, vendor
-from kaskad.gw import issue_os, tls
+from kaskad.gw import issue_os, tls, v6cap
 from kaskad.gw.inbounds import native, tunnel
 from kaskad.gw.inbounds.base import Inbound, InboundError
 from kaskad.i18n import retr, tr, trs
@@ -1136,10 +1141,16 @@ def status(runner, kind):
             if s["type"] == kind:
                 out.append(dict((k, s[k]) for k in ("device", "login", "ip", "since", "rx", "tx", "ifname")))
     return {"kind": kind, "installed": installed, "running": running, "port": port, "sessions": out,
-            "units": [UNIT]}
+            "units": [UNIT], "warnings": [v6cap.ppp_text()]}          # V0, Р-15: ipv6=deny, IPv6 goes past
 
 
 # ── what the three PPP adapters share ──────────────────────────────────────
+
+def v6_note():
+    """The last note of the fields of every PPP issuance (V0, Р-15): the device's own IPv6 goes past the server.
+    A note and not a row of the fields (REV-3316-V0 З-1): a row is a value — «Копировать», hidden in the stream mode."""
+    return v6cap.ppp_text()
+
 
 def client(st, sec, device, kind):
     """(login, password) of a device on a PPP inbound; InboundError if it cannot log in there."""
@@ -1240,7 +1251,7 @@ class PppInbound(Inbound):
     def status(self, runner):
         out = status(runner, self.kind)
         if self.warning():
-            out["warnings"] = [self.warning()]
+            out["warnings"] = [self.warning()] + out["warnings"]
         return out
 
     # ── issuance helpers ──

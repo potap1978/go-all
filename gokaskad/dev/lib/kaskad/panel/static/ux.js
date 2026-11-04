@@ -830,7 +830,7 @@
   }
 
   var PROTO_ICON = { wg: 'shield-check', awg1: 'shield', awg2: 'shield', awg3: 'shield', l2tp: 'lock', pptp: 'lock-open', sstp: 'lock', ikev2: 'key',
-    openvpn: 'plug-connection', ocserv: 'globe', socks5: 'terminal', vless: 'link', hy2: 'arrow-up-arrow-down' };
+    openvpn: 'plug-connection', ocserv: 'globe', socks5: 'terminal', vless: 'link', hy2: 'arrow-up-arrow-down', tt: 'route' };   // TrustTunnel — route (доска TT r2, решение 3)
 
   // Подтверждение на месте живёт, пока человек с ним — уговор с панелью (app.js confirmLife, REV-335-5 №2): открылось
   // второе (событие kaskad:confirm-open на document) — первое закрывается; щелчок или фокус вне него — закрывается; 30 с без
@@ -895,6 +895,8 @@
         r.engine ? h('div', { class: 'ux-pc__eng ux-mono', text: r.engine, title: r.engine }) : null),
       chip(m.chip.tone, m.chip.text));
     var row2 = h('div', { class: 'ux-pc__desc' });
+    // o.lead — графика раскрытой первой, до описания (3.3.7.17 TrustTunnel: устройства на связи плашками, доска TT r2 t1)
+    (o.lead || []).filter(Boolean).forEach(function (n) { row2.appendChild(n); });
     if (m.reason) {
       var rb = h('div', { class: 'ux-reason ux-reason--' + m.reason.tone }, h('div', { class: 'ux-reason__l1', text: m.reason.l1 }), m.reason.l2 ? h('div', { class: 'ux-reason__l2' + (m.reason.log ? ' ux-reason__l2--log' : ''), text: m.reason.l2, title: m.reason.log ? m.reason.full : null }) : null,
         m.reason.l3 ? h('div', { class: 'ux-reason__l3', text: m.reason.l3 }) : null);
@@ -1194,9 +1196,10 @@
     var port = h('span', { class: 'kb2-port', title: m.ports.tip ? m.ports.text + ': ' + m.ports.tip.replace(/\n/g, ', ') : null },
       h('span', { class: 'ux-mono', text: m.ports.text }), r.engine ? h('small', { text: r.engine, title: r.engine }) : null);
     var head = h('button', { type: 'button', class: 'kb2-pl__r ux-pc__tog', 'aria-expanded': open ? 'true' : 'false', 'aria-controls': id },
-      h('span', { class: 'kb2-pl__ic ux-pc__ic' + (m.state === 'run' ? ' is-on' : '') }, ic(PROTO_ICON[r.kind] || 'plug-connection', 20)),
+      // значки строки — 14 (шкала: строки и метки; доска TT r2, решение координатора r1 п. 2): протокол, роли, стрелка
+      h('span', { class: 'kb2-pl__ic ux-pc__ic' + (m.state === 'run' ? ' is-on' : '') }, ic(PROTO_ICON[r.kind] || 'plug-connection', 14)),
       name, c.dev || h('span', { class: 'kb2-dv' }), port, c.roles || h('span', { class: 'kb2-rl' }),
-      h('span', { class: 'kb2-pl__chev ux-pc__chev' }, ic('chevron-down', 16)));
+      h('span', { class: 'kb2-pl__chev ux-pc__chev' }, ic('chevron-down', 14)));
     var reds = [].concat(m.reason && m.reason.tone === 'err' ? [m.reason.l1] : [])
       .concat(p.loud.map(function (n) { return (n.textContent || '').trim(); })).concat(o.alertLine || [])
       .filter(function (x, i, a) { return x && a.indexOf(x) === i; });

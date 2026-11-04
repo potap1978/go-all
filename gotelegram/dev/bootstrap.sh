@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-REPO="potap1978/go-all"
+REPO="anten-ka/gotelegram_pro"
 BRANCH="${GOTELEGRAM_BRANCH:-main}"
 REPO_SLUG="${REPO}"
 PAT="${GOTELEGRAM_PAT:-}"
@@ -32,8 +32,7 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-# No token required: the repository is public. GOTELEGRAM_PAT stays supported
-# for a private fork, but an empty token is fine.
+# No token required: the repository is public.
 
 # Check dependencies
 for cmd in curl jq; do
@@ -51,7 +50,7 @@ done
 # Не `-H @-`: при `curl … | bash` stdin — это сам скрипт, curl съел бы его остаток.
 # В каждом вызове curl первым идёт `-q`: не читать ~/.curlrc. Там у root бывает
 # verbose или trace — и заголовок с токеном ушёл бы на экран и в журнал.
-auth_header() { [ -z "$PAT" ] || printf 'Authorization: token %s\n' "$PAT"; }
+auth_header() { printf 'Authorization: token %s\n' "$PAT"; }
 
 # Качаем через raw.githubusercontent (CDN) — быстро. Но у raw свой кэш на пять минут
 # (cache-control: max-age=300) на URL ВЕТКИ: обновление, запущенное сразу после пуша,
@@ -73,22 +72,13 @@ auth_header() { [ -z "$PAT" ] || printf 'Authorization: token %s\n' "$PAT"; }
 # По той же причине на каждом шаге стоит `|| true`.
 # Таймауты обязательны: без них заглохший запрос к API вешал установку молча.
 # Запрос идёт после проверок root и токена: без них сеть трогать незачем.
-# B+ монорепо: код dev-ветки всегда лежит в main подкаталогом <product>/dev,
-# поэтому fallback — main, а не dev (dev-git-ветки в монорепо нет).
-RESOLVED_REF="main"
+RESOLVED_REF="${BRANCH}"
 _api_json="$(curl -q -fsSL --connect-timeout 10 --max-time 30 -H @<(auth_header) \
-             "https://api.github.com/repos/${REPO}/commits/main" 2>/dev/null || true)"
+             "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null || true)"
 _sha="$(printf '%s' "${_api_json}" | grep -oE '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' \
         | head -1 | grep -oE '[0-9a-f]{40}' || true)"
 if [ -n "${_sha}" ]; then RESOLVED_REF="${_sha}"; fi
-# B+ монорепо: файлы продукта лежат в подкаталоге <product>/<branch>.
-# Ветка `main` — корень продукта, `dev` — <product>/dev.
-case "$BRANCH" in
-    main|master) SUBDIR="gotelegram" ;;
-    dev)         SUBDIR="gotelegram/dev" ;;
-    *)           SUBDIR="gotelegram/$BRANCH" ;;
-esac
-RAW="https://raw.githubusercontent.com/${REPO}/${RESOLVED_REF}/${SUBDIR}"
+RAW="https://raw.githubusercontent.com/${REPO}/${RESOLVED_REF}"
 
 # Как качаем. Живой случай 29.10.2026: каталог шаблонов (13,6 МБ) шёл из приватного
 # репозитория со скоростью ~80 КБ/с — три минуты без единой строки на экране, и

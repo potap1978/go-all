@@ -21,6 +21,11 @@ TPROXY hands to xray (path 0x200) and the clients' DNS to 10.77.0.1 end in INPUT
 is DROP too; gw_pre gives them the same ct mark. ``ensure_in``/``present_in``/``remove_in`` — only the
 gateway calls them (enable, watchdog, disable).
 
+IPv6 of the devices (V6T, SPEC-V6T §4 «UFW и Docker»): the same two rules in ip6tables, the same comments —
+``ensure6``/``present6``/``remove6`` (FORWARD: «напрямую» through a FORWARD policy DROP) and ``ensure_in6``/
+``present_in6``/``remove_in6`` (INPUT: TPROXY6 to xray through UFW's INPUT DROP). Only while IPv6 of the devices is
+on (``gw/v6route.py``); no ``ip6tables`` binary — nothing to do, as above.
+
 CONTRACT — keep the signatures.
 """
 
@@ -31,6 +36,7 @@ from .i18n import tr
 COMMENT = "kaskad:compat"
 COMMENT_IN = "kaskad:compat-in"
 IPTABLES = "iptables"
+IP6TABLES = "ip6tables"
 WAIT = ["-w", "5"]
 
 
@@ -54,29 +60,34 @@ def available(runner):
     return bool(runner.which(IPTABLES))
 
 
-def _present(runner, args):
-    if not available(runner):
-        return False
-    return runner.run([IPTABLES] + WAIT + ["-C"] + args).ok
+def available6(runner):
+    """True if there is an ip6tables binary (otherwise the twins of IPv6 are not needed)."""
+    return bool(runner.which(IP6TABLES))
 
 
-def _ensure(runner, args, comment):
-    if not available(runner) or _present(runner, args):
+def _present(runner, args, binary=IPTABLES):
+    if not runner.which(binary):
         return False
-    res = runner.run([IPTABLES] + WAIT + ["-I", args[0], "1"] + args[1:])
+    return runner.run([binary] + WAIT + ["-C"] + args).ok
+
+
+def _ensure(runner, args, comment, binary=IPTABLES):
+    if not runner.which(binary) or _present(runner, args, binary):
+        return False
+    res = runner.run([binary] + WAIT + ["-I", args[0], "1"] + args[1:])
     if not res.ok:
         detail = (res.err or res.out or "").strip().splitlines()
-        raise KaskadError(tr("compat.refused", comment=comment,
+        raise KaskadError(tr("compat.refused" if binary == IPTABLES else "compat.refused6", comment=comment,
                              detail=detail[0] if detail else tr("compat.rc", rc=res.rc)))
     return True
 
 
-def _remove(runner, args):
-    if not available(runner):
+def _remove(runner, args, binary=IPTABLES):
+    if not runner.which(binary):
         return 0
     n = 0
     for _ in range(100):
-        if not runner.run([IPTABLES] + WAIT + ["-D"] + args).ok:
+        if not runner.run([binary] + WAIT + ["-D"] + args).ok:
             break
         n += 1
     return n
@@ -112,3 +123,33 @@ def ensure_in(runner):
 def remove_in(runner):
     """Delete every copy of ``kaskad:compat-in``. Returns how many were removed."""
     return _remove(runner, rule_args_in())
+
+
+def present6(runner):
+    """True if ``kaskad:compat`` is in FORWARD of ip6tables. False without ip6tables."""
+    return _present(runner, rule_args(), IP6TABLES)
+
+
+def ensure6(runner):
+    """The FORWARD twin in ip6tables (same return/raise as ensure)."""
+    return _ensure(runner, rule_args(), COMMENT, IP6TABLES)
+
+
+def remove6(runner):
+    """Delete every copy of the FORWARD twin in ip6tables. Returns how many were removed."""
+    return _remove(runner, rule_args(), IP6TABLES)
+
+
+def present_in6(runner):
+    """True if ``kaskad:compat-in`` is in INPUT of ip6tables. False without ip6tables."""
+    return _present(runner, rule_args_in(), IP6TABLES)
+
+
+def ensure_in6(runner):
+    """The INPUT twin in ip6tables (same return/raise as ensure)."""
+    return _ensure(runner, rule_args_in(), COMMENT_IN, IP6TABLES)
+
+
+def remove_in6(runner):
+    """Delete every copy of the INPUT twin in ip6tables. Returns how many were removed."""
+    return _remove(runner, rule_args_in(), IP6TABLES)

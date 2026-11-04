@@ -11,6 +11,8 @@
  "gw_collect.log.live_not_written": "GW collect: live.json not written — {kind}: {error}",
  "gw_collect.log.moved": "GW after reboot: devices moved to other exits — {moves}",
  "gw_collect.log.nested_lock": "GW collect: ERROR — the state lock nested ({where}): {error}; the round was not done",
+ "gw_collect.log.obs_back": "GW xray: the observatory of the gateway checks the VLESS exits again",
+ "gw_collect.log.obs_frozen": "GW xray: the observatory of the gateway has not updated its checks of the VLESS exits for {s} s while xray runs — the exits are checked by their own probes (probe-<id>): while the probes answer, they are not taken down for the silence; the collector does not restart xray (a restart would cut every connection through xray)",
  "gw_collect.log.pool_busy": "GW collect: the pool of exits is busy (egress_pool_locked) — the deleted exits leave the groups at a later round",
  "gw_collect.log.renumbered": "GW exits: pool lines {lines} changed their exit — client connections through them were reset ({n})",
  "gw_collect.log.renumbered_no_conntrack": "GW exits: pool lines {lines} changed their exit — conntrack is not installed, old client connections were not reset (they reconnect on their own)",

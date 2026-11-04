@@ -41,7 +41,11 @@ SITE_UFW_COMMENT = "kaskad-site"
 
 _VERSION = re.compile(r"nginx/(\d+)\.(\d+)\.(\d+)")
 _NEIGHBOURS = (("goamnezia", "goAmnezia"), ("gotelegram", "goTelegram"),
-               ("govless", "goVLESS"), ("3x-ui", "3x-ui"), ("x-ui", "3x-ui"))
+               ("govless", "goVLESS"), ("3x-ui", "3x-ui"), ("x-ui", "3x-ui"), ("tx-ui", "3x-ui"))
+# A name counts only where a word starts («/usr/local/x-ui», «3x-ui.conf»), not inside another one («nginx-ui» is a
+# panel of its own, not 3x-ui; «tx-ui», a fork of 3x-ui, has its own entry — REV-3316-v3-xui Х-2).  The text is
+# lowered first.
+_NEIGHBOUR_RES = tuple((re.compile(r"(?<![a-z0-9])" + re.escape(n)), t) for n, t in _NEIGHBOURS)
 
 
 def vhost_path():
@@ -525,6 +529,12 @@ def write(runner, domain, panel_path, reject_handshake=False, reject80=False, dr
 
 
 _BEHIND_RE = re.compile(r"(?m)^\s*listen unix:(\S+) proxy_protocol;")
+_LISTEN_443_RE = re.compile(r"(?m)^\s*listen\s+(?:\S*:)?443(?:[\s;]|$)")
+
+
+def vhost_on_443():
+    """Our site vhost listens on TCP/443 (nginx in front, not behind xray on the socket)."""
+    return bool(_LISTEN_443_RE.search(util.read_text(vhost_path()) or ""))
 
 
 def refresh(runner, domain, panel_path, dry=False):
@@ -648,25 +658,46 @@ class NginxTestError(KaskadError):
         self.ours = bool(ours)
 
 
+def _our_files():
+    """Our vhosts and their links: the names ``nginx -T`` gives them, and the same under the tests' root."""
+    return set((VHOST, ENABLED, ACME_VHOST, ACME_ENABLED, vhost_path(), enabled_path(), acme_vhost_path(),
+                acme_enabled_path()))
+
+
+def _add_neighbours(text, found):
+    low = text.lower()
+    for pat, title in _NEIGHBOUR_RES:
+        if title not in found and pat.search(low):
+            found.append(title)
+
+
 def neighbours(runner=None):
-    """Known projects whose vhost owns 443.  We never change their files."""
+    """Known projects whose vhost owns 443.  We never change their files.
+
+    Only foreign configurations are searched, by their name and text.  Ours (``kaskad``, ``kaskad-acme``: by the
+    name, the path in ``nginx -T``) never are: they hold the random panel prefix («app-» + base64url, «-» and both
+    cases included) and the owner's domain, and either may spell «x-ui» or «govless» by chance — a false «nginx
+    соседа» refused TLS on 443 and the site (REV-3316-v2 З-2).  Ours are known by the name only, as in
+    ``foreign_sites`` and ``_foreign_listen``: our marker at the head of another file (our vhost taken as a sample)
+    does not hide a real panel there (REV-3316-v3-xui Х-1)."""
     found = []
-    d = paths.P("/etc/nginx/sites-enabled")
+    d = paths.P(SITES_ENABLED)
     try:
         names = os.listdir(d)
     except OSError:
         names = []
     for name in names:
-        low = name.lower() + "\n" + (util.read_text(os.path.join(d, name)) or "").lower()
-        for needle, title in _NEIGHBOURS:
-            if needle in low and title not in found:
-                found.append(title)
+        if name in OUR_NAMES:
+            continue
+        text = util.read_text(os.path.join(d, name)) or ""
+        _add_neighbours(name + "\n" + text, found)
     if runner is not None and runner.which("nginx"):
         res = runner.run(["nginx", "-T"], timeout=60)
-        low = (res.out or "").lower()
-        for needle, title in _NEIGHBOURS:
-            if needle in low and title not in found:
-                found.append(title)
+        ours = _our_files()
+        for name, lines in _sections(res.out).items():
+            text = "\n".join(lines)
+            if name not in ours:
+                _add_neighbours((name or "") + "\n" + text, found)
     return found
 
 
@@ -694,8 +725,7 @@ def _foreign_listen(runner, port, skip_default=False):
     res = runner.run(["nginx", "-T"], timeout=60)
     if not res.ok:
         return True
-    skip = set((VHOST, ENABLED, ACME_VHOST, ACME_ENABLED, vhost_path(), enabled_path(), acme_vhost_path(),
-                acme_enabled_path()))
+    skip = _our_files()
     if skip_default:
         skip.update((DEFAULT_ENABLED, default_enabled_path()))
     pat = re.compile(r"^\s*listen\s+(?:\S*:)?%d(?:[\s;]|$)" % port)

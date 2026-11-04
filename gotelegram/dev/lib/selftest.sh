@@ -530,12 +530,13 @@ _st_tls_tests() {
       # shellcheck disable=SC2034
       WEB_FRONT_STREAM_CONF="$base/stream"
       _v() { printf '%s' "$1" > "$GOTELEGRAM_CONFIG"; nginx_tls_protocols 2>/dev/null; }
-      _st_eq "tls_protocols: нет ключа / TLSv1.2 / инъекция" \
-          "$(_v '{}')|$(_v '{"tls_protocols":"TLSv1.2"}')|$(_v '{"tls_protocols":"TLSv1.2; include /etc/passwd"}')" \
-          "TLSv1.2 TLSv1.3|TLSv1.2|TLSv1.2 TLSv1.3"
-      _st_eq "tls_protocols: пробелы по краям / перевод строки внутри / массив" \
-          "$(_v '{"tls_protocols":" TLSv1.2 "}')|$(_v '{"tls_protocols":"TLSv1.2\nTLSv1.3"}')|$(_v '{"tls_protocols":["TLSv1.2"]}')" \
-          "TLSv1.2|TLSv1.2 TLSv1.3|TLSv1.2 TLSv1.3"
+      # 2.10.61: умолчание — TLSv1.2 (нет ключа, мусор); 1.3 — только явным значением
+      _st_eq "tls_protocols: нет ключа / TLSv1.2 / TLSv1.2 TLSv1.3 / инъекция" \
+          "$(_v '{}')|$(_v '{"tls_protocols":"TLSv1.2"}')|$(_v '{"tls_protocols":"TLSv1.2 TLSv1.3"}')|$(_v '{"tls_protocols":"TLSv1.2; include /etc/passwd"}')" \
+          "TLSv1.2|TLSv1.2|TLSv1.2 TLSv1.3|TLSv1.2"
+      _st_eq "tls_protocols: пробелы по краям / перевод строки внутри / массив / пусто" \
+          "$(_v '{"tls_protocols":" TLSv1.2 TLSv1.3 "}')|$(_v '{"tls_protocols":"TLSv1.2\nTLSv1.3"}')|$(_v '{"tls_protocols":["TLSv1.2 TLSv1.3"]}')|$(_v '{"tls_protocols":""}')" \
+          "TLSv1.2 TLSv1.3|TLSv1.2|TLSv1.2|TLSv1.2"
       printf '{}' > "$GOTELEGRAM_CONFIG"; ln -sf "$NGINX_SITE_CONF" "$NGINX_SITE_LINK"
       printf '    ssl_protocols TLSv1.2;\n    ssl_protocols TLSv1.2 TLSv1.3;\n' > "$NGINX_SITE_CONF"
       local r1 r2 k1 k2
@@ -552,8 +553,19 @@ _st_tls_tests() {
           "111|000"
       # Текущее значение зовут на каждой отрисовке меню — без предупреждений и журнала
       printf '{"tls_protocols":"TLSv1.3"}' > "$GOTELEGRAM_CONFIG"; : > "$LOG_FILE"
-      _st_eq "текущее при мусоре в ключе: умолчание, ни stderr, ни журнала" \
-          "$(nginx_tls_current 2>&1)|$(wc -c < "$LOG_FILE" | tr -d ' ')" "TLSv1.2 TLSv1.3|0"
+      _st_eq "текущее при мусоре в ключе: умолчание 1.2, ни stderr, ни журнала" \
+          "$(nginx_tls_current 2>&1)|$(wc -c < "$LOG_FILE" | tr -d ' ')" "TLSv1.2|0"
+      # Без ключа: нет конфига nginx — умолчание 1.2; nginx везде 1.2+1.3 (настроен
+      # до 2.10.61) — так и показываем; смесь или ручной 1.2 — 1.2
+      printf '{}' > "$GOTELEGRAM_CONFIG"; rm -f "$NGINX_SITE_CONF"
+      local cur0 cur1 cur2 cur3
+      cur0=$(nginx_tls_current 2>&1)
+      printf '    ssl_protocols TLSv1.2 TLSv1.3;\n    ssl_protocols TLSv1.2 TLSv1.3;\n' > "$NGINX_SITE_CONF"; cur1=$(nginx_tls_current 2>&1)
+      printf '    ssl_protocols TLSv1.2;\n    ssl_protocols TLSv1.2 TLSv1.3;\n' > "$NGINX_SITE_CONF"; cur2=$(nginx_tls_current 2>&1)
+      printf '    ssl_protocols TLSv1.2;\n' > "$NGINX_SITE_CONF"; cur3=$(nginx_tls_current 2>&1)
+      local cur4; printf '    ssl_protocols TLSv1.2;\n    #ssl_protocols TLSv1.2 TLSv1.3;\n' > "$NGINX_SITE_CONF"; cur4=$(nginx_tls_current 2>&1)
+      _st_eq "текущее без ключа: нет nginx / везде 1.2+1.3 / смесь (1.3 где-то есть) / ручной 1.2 / 1.3 в комментарии" \
+          "$cur0|$cur1|$cur2|$cur3|$cur4" "TLSv1.2|TLSv1.2 TLSv1.3|TLSv1.2 TLSv1.3|TLSv1.2|TLSv1.2"
       # Переключатель: меню и CLI → литерал ключа; остальное — отказ
       _st_eq "меню 1/2, CLI 1.2+1.3/1.2 → ключ" \
           "$(nginx_tls_menu_value 1)|$(nginx_tls_menu_value 2)|$(nginx_tls_cli_value 1.2+1.3)|$(nginx_tls_cli_value 1.2)" \
@@ -634,7 +646,106 @@ _st_tls_tests() {
       printf '{"mode":"lite"}' > "$GOTELEGRAM_CONFIG"
       nginx_tls_set "TLSv1.2" 2>/dev/null; s1=$?
       _st_eq "переключатель в Lite: 2 (не используется), config.json не тронут" \
-          "$s1 $(cat "$GOTELEGRAM_CONFIG")" '2 {"mode":"lite"}' )
+          "$s1 $(cat "$GOTELEGRAM_CONFIG")" '2 {"mode":"lite"}'
+      # ── 2.10.61: разовый перевод на 1.2 при обновлении (пометка tls12_forced) ──
+      # _f <config.json> <nginx (printf-формат)> — прогон tls12_force_on_upgrade в
+      # этой оболочке (её переменные читают проверки); f0 — config.json и nginx до
+      # прогона, n0 — nginx до прогона, fs — NGINX_TLS_FORCE_STATE
+      local f0 n0 fs P S12 S13
+      _f() {
+          printf '%s' "$1" | jq . > "$GOTELEGRAM_CONFIG"; chmod 644 "$GOTELEGRAM_CONFIG"
+          # shellcheck disable=SC2059
+          printf "$2" > "$NGINX_SITE_CONF"
+          : > "$base/sys"; : > "$LOG_FILE"; GT_UPGRADE_NOTICE=""; GT_UPGRADE_NOTICE_CODE=""
+          f0=$(cat "$GOTELEGRAM_CONFIG" "$NGINX_SITE_CONF"); n0=$(cat "$NGINX_SITE_CONF")
+          tls12_force_on_upgrade >/dev/null 2>&1
+          fs="${NGINX_TLS_FORCE_STATE:-}"
+      }
+      _fk() { jq -r '[(.tls_protocols // "-"), (.tls12_forced // "-")] | join("/")' "$GOTELEGRAM_CONFIG" 2>/dev/null; }
+      _same() { [ "$(cat "$GOTELEGRAM_CONFIG" "$NGINX_SITE_CONF")" = "$f0" ] && echo same || echo changed; }
+      _nsame() { [ "$(cat "$NGINX_SITE_CONF")" = "$n0" ] && echo same || echo changed; }
+      _sys() { wc -c < "$base/sys" | tr -d ' '; }
+      P='{"mode":"pro","domain":"d.example","users":[1]'
+      S12='    ssl_certificate x;\n    ssl_protocols TLSv1.2;\n    ssl_protocols TLSv1.2;\n'
+      S13='    ssl_certificate x;\n    ssl_protocols TLSv1.2 TLSv1.3;\n    ssl_protocols TLSv1.2 TLSv1.3;\n'
+      unset NGINX_TLS_FORCE_WAS12
+      # архив перед обновлением (snapshot_preupgrade_state): путь — в журнал при переводе
+      local BACKUP_DIR="$base/backups"; mkdir -p "$BACKUP_DIR"; : > "$BACKUP_DIR/preupgrade_2.10.61_x.tar.gz"
+      _f "$P"',"tls_protocols":"TLSv1.2 TLSv1.3"}' "$S13"
+      _st_eq "перевод: 1.2+1.3 без пометки → 1.2 в ключе и nginx, пометка, сообщение, журнал с архивом, права 600" \
+          "$fs|$(_fk)|$(grep -c 'ssl_protocols TLSv1.2;' "$NGINX_SITE_CONF")|$GT_UPGRADE_NOTICE_CODE|$([ "$GT_UPGRADE_NOTICE" = "$(t tls_forced_l1) $(t tls_forced_l2)" ] && echo text)|$(grep -c 'one-time switch TLSv1.2 TLSv1.3 -> TLSv1.2 done' "$LOG_FILE")$(grep -cF "upgrade: $GT_UPGRADE_NOTICE" "$LOG_FILE")$(grep -cF "upgrade: nginx site config rebuilt from the template; previous one (with config.json) is in $BACKUP_DIR/preupgrade_2.10.61_x.tar.gz" "$LOG_FILE")|$(find "$GOTELEGRAM_CONFIG" -perm 600 | wc -l | tr -d ' ')|$(jq -c .users "$GOTELEGRAM_CONFIG")" \
+          "switched|TLSv1.2/2.10.61|2|tls12_forced|text|111|1|[1]"
+      o=$(bot_emit_json ok "done" "value=1.2")
+      _st_eq "перевод: JSON --action этого запуска — notice и notice_code, одна строка, status не тронут" \
+          "$(printf '%s\n' "$o" | wc -l | tr -d ' ')|$(printf '%s' "$o" | jq -r --arg n "$GT_UPGRADE_NOTICE" '[.status, .value, .notice_code, (.notice == $n | tostring)] | join(" ")' 2>/dev/null)" \
+          "1|ok 1.2 tls12_forced true"
+      o=$(show_upgrade_changelog 2.10.60 </dev/null 2>&1)
+      _st_eq "перевод: «Что нового» — обе строки сообщения" \
+          "$(printf '%s' "$o" | grep -cF "$(t tls_forced_l1)")$(printf '%s' "$o" | grep -cF "$(t tls_forced_l2)")" "11"
+      _f "$P"',"tls_protocols":"TLSv1.2 TLSv1.3","tls12_forced":"2.10.61"}' "$S13"
+      _st_eq "перевод: пометка есть, 1.2+1.3 — не трогаем: файлы побайтно, systemctl не звали, тихо, без notice в JSON" \
+          "$fs|$(_same)|$(_sys)|${GT_UPGRADE_NOTICE:-none}|$(bot_emit_json ok x | jq -r 'has("notice")' 2>/dev/null)" \
+          "done|same|0|none|false"
+      _f "$P"',"tls_protocols":"TLSv1.2"}' "$S12"
+      _st_eq "перевод: уже 1.2 — тихо, только пометка, nginx и systemctl не трогали" \
+          "$fs|$(_fk)|$(_nsame)|$(_sys)|${GT_UPGRADE_NOTICE:-none}|$(grep -c 'already TLSv1.2' "$LOG_FILE")" \
+          "quiet|TLSv1.2/2.10.61|same|0|none|1"
+      _f "$P}" "$S12"
+      _st_eq "перевод: без ключа, nginx уже 1.2 — тихо, ключ и пометка" "$fs|$(_fk)|$(_nsame)|$(_sys)" "quiet|TLSv1.2/2.10.61|same|0"
+      _f "$P}" "$S13"
+      _st_eq "перевод: без ключа, nginx 1.2+1.3 (до 2.10.58) — переведён, сообщение" \
+          "$fs|$(_fk)|$(grep -c 'ssl_protocols TLSv1.2;' "$NGINX_SITE_CONF")|$GT_UPGRADE_NOTICE_CODE" "switched|TLSv1.2/2.10.61|2|tls12_forced"
+      # Миграция перегенерировала nginx раньше перевода (WEB): снимок до неё решает
+      local pw0 pw1
+      printf '%s' "$P}" > "$GOTELEGRAM_CONFIG"
+      # shellcheck disable=SC2059
+      printf "$S13" > "$NGINX_SITE_CONF"; nginx_tls_force12_probe; pw0="$NGINX_TLS_FORCE_WAS12"
+      # shellcheck disable=SC2059
+      printf "$S12" > "$NGINX_SITE_CONF"; nginx_tls_force12_probe; pw1="$NGINX_TLS_FORCE_WAS12"
+      NGINX_TLS_FORCE_WAS12=0; _f "$P}" "$S12"
+      _st_eq "перевод: снимок до миграции (без ключа, 1.2+1.3 → 0; 1.2 → 1), WEB уже перегенерирован — nginx -t и один reload, сообщение" \
+          "$pw0$pw1|$fs|$(_fk)|$GT_UPGRADE_NOTICE_CODE|$(grep -cx reload "$base/sys")|$(grep -cxE 'restart|start' "$base/sys")" \
+          "01|switched|TLSv1.2/2.10.61|tls12_forced|1|0"
+      # то же, но nginx -t падает (сбой WEB-ветки миграции глушится): живой nginx
+      # на прежнем конфиге — не «переведён»: failed/6, ключ как был, пометки нет
+      _NGT=1; NGINX_TLS_FORCE_WAS12=0; _f "$P}" "$S12"; _NGT=0
+      _st_eq "перевод: WEB уже перегенерирован, nginx -t упал — failed/6, ключ как был, пометки нет, reload не звали, tls12_failed" \
+          "$fs/${NGINX_TLS_FORCE_RC:-}|$(_fk)|$(_sys)|$GT_UPGRADE_NOTICE_CODE|$(printf '%s' "$GT_UPGRADE_NOTICE" | grep -cF "$(t tls_nginx_bad)")" \
+          "failed/6|-/-|0|tls12_failed|1"
+      # reload не прошёл, nginx жив — failed/7
+      _SRL=1; NGINX_TLS_FORCE_WAS12=0; _f "$P}" "$S12"; _SRL=0
+      _st_eq "перевод: WEB уже перегенерирован, reload упал (nginx жив) — failed/7, пометки нет, restart и start не звали" \
+          "$fs/${NGINX_TLS_FORCE_RC:-}|$(_fk)|$(grep -cxE 'restart|start' "$base/sys")" "failed/7|-/-|0"
+      unset NGINX_TLS_FORCE_WAS12
+      _f '{"mode":"lite","tls_protocols":"TLSv1.2 TLSv1.3"}' "$S13"
+      _st_eq "перевод в Lite: только пометка, ключ и nginx не тронуты, тихо" \
+          "$fs|$(_fk)|$(_nsame)|$(_sys)|${GT_UPGRADE_NOTICE:-none}" "quiet|TLSv1.2 TLSv1.3/2.10.61|same|0|none"
+      _f '{"mode":"pro","users":[1],"tls_protocols":"TLSv1.2 TLSv1.3"}' "$S13"
+      _st_eq "перевод: Pro без домена — ключ и пометка, nginx не трогали, сообщение" \
+          "$fs|$(_fk)|$(_nsame)|$(_sys)|$GT_UPGRADE_NOTICE_CODE" "switched|TLSv1.2/2.10.61|same|0|tls12_forced"
+      _NGT=1; _f "$P"',"tls_protocols":"TLSv1.2 TLSv1.3"}' "$S13"; _NGT=0
+      o=$(bot_emit_json ok x)
+      _st_eq "перевод: nginx -t упал — failed/6, пометки нет, файлы побайтно, сообщение, журнал, JSON tls12_failed" \
+          "$fs/${NGINX_TLS_FORCE_RC:-}|$(_fk)|$(_same)|$GT_UPGRADE_NOTICE_CODE|$(printf '%s' "$GT_UPGRADE_NOTICE" | grep -cF "$(t tls_nginx_bad)")|$(grep -c 'tls12_forced not set' "$LOG_FILE")|$(printf '%s' "$o" | jq -r .notice_code 2>/dev/null)" \
+          "failed/6|TLSv1.2 TLSv1.3/-|same|tls12_failed|1|1|tls12_failed"
+      o=$(show_upgrade_changelog 2.10.60 </dev/null 2>&1)
+      _st_eq "перевод не удался: «Что нового» — строка об ошибке" \
+          "$(printf '%s' "$o" | grep -cF "$GT_UPGRADE_NOTICE")" "1"
+      _f "$P"',"tls_protocols":"TLSv1.2 TLSv1.3"}' "$S13"
+      _st_eq "перевод: обновление до следующей версии после сбоя — переведён" "$fs|$(_fk)" "switched|TLSv1.2/2.10.61"
+      _f "$P"',"tls_protocols":"TLSv1.2 TLSv1.3","tls12_forced":""}' "$S13"
+      _st_eq "перевод: пустая пометка — как нет пометки" "$fs|$(_fk)" "switched|TLSv1.2/2.10.61"
+      _f '[1]' "$S13"
+      _st_eq "перевод: config.json не объект — ничего не делаем" "${fs:-none}|$(_same)|${GT_UPGRADE_NOTICE:-none}" "none|same|none"
+      GT_UPGRADE_NOTICE=""; GT_UPGRADE_NOTICE_CODE=""
+      # Новая установка: ключ 1.2 и пометка сразу; переустановка поверх — не трогаем
+      get_language() { echo ru; }
+      printf '{}' > "$GOTELEGRAM_CONFIG"
+      save_gotelegram_config telemt pro 443 "" d.example d.example "" 2>/dev/null; k=$(_fk)
+      jq '.tls_protocols = "TLSv1.2 TLSv1.3" | del(.tls12_forced)' "$GOTELEGRAM_CONFIG" > "$GOTELEGRAM_CONFIG.t" && mv "$GOTELEGRAM_CONFIG.t" "$GOTELEGRAM_CONFIG"
+      save_gotelegram_config telemt pro 443 "" d.example d.example "" 2>/dev/null
+      _st_eq "новая установка: TLSv1.2 и пометка; переустановка: ключ и отсутствие пометки сохранены" \
+          "$k|$(_fk)" "TLSv1.2/2.10.61|TLSv1.2 TLSv1.3/-" )
     local _gf _g _la _lc
     _gf=$(declare -f generate_nginx_config 2>/dev/null)
     _g=$(printf '%s\n' "$_gf" | grep -E 'ssl_protocols[[:space:]]' | grep -v 'TLS_PROTOCOLS_PLACEHOLDER' | head -2)
@@ -651,6 +762,22 @@ _st_tls_tests() {
     [ -n "$_la" ] && [ -n "$_lc" ] && [ "$_la" -lt "$_lc" ] \
         && _st_ok "generate_nginx_config: nginx_tls_adopt_manual до перезаписи конфига" \
         || _st_bad "generate_nginx_config: adopt до cat >" "строка adopt < строки cat" "${_la:-нет} / ${_lc:-нет}"
+    # Миграция зовёт разовый перевод (2.10.61): снимок — раньше первой перегенерации
+    # nginx; перевод — после нормализации config.json (она переносит ключ и
+    # пометку) и до записи версии (с ней следующий запуск выходит сразу)
+    local _mf _mp _mg _mn _mt _mv
+    _mf=$(declare -f _auto_migrate_legacy_state_locked 2>/dev/null | sed 's/^[[:space:]]*//; s/;$//')
+    _mp=$(printf '%s\n' "$_mf" | grep -nE '(^|&& )nginx_tls_force12_probe$' | head -1 | cut -d: -f1)
+    _mg=$(printf '%s\n' "$_mf" | grep -n 'generate_nginx_config' | head -1 | cut -d: -f1)
+    _mn=$(printf '%s\n' "$_mf" | grep -n '^write_normalized_gotelegram_config ' | head -1 | cut -d: -f1)
+    _mt=$(printf '%s\n' "$_mf" | grep -nx 'tls12_force_on_upgrade' | head -1 | cut -d: -f1)
+    _mv=$(printf '%s\n' "$_mf" | grep -n '^bot_update_config_field version ' | head -1 | cut -d: -f1)
+    [ -n "$_mp" ] && [ -n "$_mg" ] && [ "$_mp" -lt "$_mg" ] \
+        && _st_ok "миграция: снимок TLS (nginx_tls_force12_probe) раньше первой перегенерации nginx" \
+        || _st_bad "миграция: nginx_tls_force12_probe до generate_nginx_config" "строка снимка < строки генерации" "${_mp:-нет} / ${_mg:-нет}"
+    [ -n "$_mn" ] && [ -n "$_mt" ] && [ -n "$_mv" ] && [ "$_mn" -lt "$_mt" ] && [ "$_mt" -lt "$_mv" ] \
+        && _st_ok "миграция: tls12_force_on_upgrade после нормализации config.json и до записи версии" \
+        || _st_bad "миграция: write_normalized < tls12_force_on_upgrade < bot_update_config_field version" "по порядку" "${_mn:-нет} / ${_mt:-нет} / ${_mv:-нет}"
 }
 
 # Раздел 15: каталог ACME и имя WEB. Всё во временном каталоге (ACME_WEBROOT,
@@ -1034,7 +1161,7 @@ selftest_run() {
     if type write_normalized_gotelegram_config >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
         ( GOTELEGRAM_CONFIG="$tmp/config.json"
           cat > "$GOTELEGRAM_CONFIG" <<'JEOF'
-{"version":"2.7.24","mode":"lite","port":443,"secret":"AABBCCDDEEFF00112233445566778899","mask_host":"google.com","language":"ru","installed_at":"2026-01-01T00:00:00+00:00","telemt_version":"3.4.18","warp_egress":"on","warp_key":"1111-2222-3333-4444","mekofix":"v3","preset_id":"4","tls_protocols":"TLSv1.2"}
+{"version":"2.7.24","mode":"lite","port":443,"secret":"AABBCCDDEEFF00112233445566778899","mask_host":"google.com","language":"ru","installed_at":"2026-01-01T00:00:00+00:00","telemt_version":"3.4.18","warp_egress":"on","warp_key":"1111-2222-3333-4444","mekofix":"v3","preset_id":"4","tls_protocols":"TLSv1.2","tls12_forced":"2.10.61"}
 JEOF
           get_language() { echo ru; }
           write_normalized_gotelegram_config lite 443 "AABBCCDDEEFF00112233445566778899" google.com "" "" "" 2>/dev/null
@@ -1045,7 +1172,8 @@ JEOF
           _st_eq "mekofix сохранён"       "$(jq -r .mekofix "$GOTELEGRAM_CONFIG")"       "v3"
           _st_eq "preset_id сохранён"     "$(jq -r .preset_id "$GOTELEGRAM_CONFIG")"     "4"
           _st_eq "tls_protocols сохранён" "$(jq -r .tls_protocols "$GOTELEGRAM_CONFIG")" "TLSv1.2"
-          _st_eq "версия обновлена"       "$(jq -r .version "$GOTELEGRAM_CONFIG")"       "${GOTELEGRAM_VERSION}" )
+          _st_eq "tls12_forced сохранён"  "$(jq -r .tls12_forced "$GOTELEGRAM_CONFIG")"  "2.10.61"
+          _st_eq "версия обновлена"      "$(jq -r .version "$GOTELEGRAM_CONFIG")"       "${GOTELEGRAM_VERSION}" )
     else _st_skip "миграция конфига" "нет write_normalized/jq"; fi
 
     # ── 9. Пресеты анти-DPI ───────────────────────────────────────────────

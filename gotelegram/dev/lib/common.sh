@@ -3,7 +3,7 @@
 # Colors, logging, spinner, system helpers, v1 compat, i18n-aware
 
 # ── Version ───────────────────────────────────────────────────────────────────
-GOTELEGRAM_VERSION="2.10.60"
+GOTELEGRAM_VERSION="2.10.61"
 GOTELEGRAM_NAME="goTelegram Pro"
 
 # ── Пути ──────────────────────────────────────────────────────────────────────
@@ -750,8 +750,14 @@ save_gotelegram_config() {
     # читатели (бот/панель) не увидят обрезанный config.json
     local tmp
     tmp=$(mktemp "${GOTELEGRAM_CONFIG}.XXXXXX") || return 1
+    # Новая установка (в старом конфиге нет installed_at): TLS сайта и WEB — 1.2
+    # явным ключом, и пометка разового перевода (lib/website.sh:
+    # nginx_tls_force12_once) уже стоит — первое обновление ничего не объявляет.
+    # Переустановка поверх старого конфига ключ и пометку не трогает: без пометки
+    # перевод сделает следующее обновление.
     jq -n \
         --argjson old "$old_json" \
+        --arg tlsmark "${NGINX_TLS_FORCE_MARK:-}" \
         --arg version "$GOTELEGRAM_VERSION" \
         --arg engine "${1:-telemt}" \
         --arg mode "${2:-lite}" \
@@ -774,7 +780,10 @@ save_gotelegram_config() {
             language: $language,
             installed_at: ($old.installed_at // $now),
             updated_at: $now
-        }' > "$tmp" || { rm -f "$tmp"; return 1; }
+        }
+        + (if ($old.installed_at // "") == "" and $tlsmark != ""
+           then {tls_protocols: ($old.tls_protocols // "TLSv1.2"), tls12_forced: ($old.tls12_forced // $tlsmark)}
+           else {} end)' > "$tmp" || { rm -f "$tmp"; return 1; }
     chmod 600 "$tmp" 2>/dev/null || true
     mv "$tmp" "$GOTELEGRAM_CONFIG"
 }

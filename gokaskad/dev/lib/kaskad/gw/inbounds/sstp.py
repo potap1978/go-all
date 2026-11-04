@@ -80,6 +80,7 @@ class SstpInbound(accel.PppInbound):
             notes.append(tr("gw_in_sstp.self_signed"))
             cert = tunnel.record("conf", tr("gw_in_sstp.rec.cert"), crt, "kaskad-sstp.crt",
                                  [tr("gw_in_sstp.cert_trust")])
+        notes.append(accel.v6_note())                   # V0, Р-15: IPv6 of the device goes past the server
         fields = tunnel.record("fields", tr("gw_in.rec.fields", title="SSTP"), rows, None, notes)
         with_cert = [cert] if cert else []
         if p == "windows":

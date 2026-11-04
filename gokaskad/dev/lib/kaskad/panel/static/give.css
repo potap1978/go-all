@@ -22,7 +22,7 @@
 .gs-chip.is-on { background: var(--accent-soft); color: var(--foreground); box-shadow: inset 0 0 0 1.5px var(--accent); }
 .gs-chip.is-dim { color: var(--text-3); }
 .gs-chip.is-on.is-dim { color: var(--foreground); }           /* выбранный — обычным текстом, как в макете */
-.gs-chip .gs-tri__svg { width: 15px; height: 15px; }
+.gs-chip .gs-tri__svg { width: 14px; height: 14px; }
 .gs-chip svg:not(.gs-tri__svg) { color: var(--text-3); }
 .gs-chipw, .gs-rtw, .gs-qrbw, .gs-tipw { position: relative; display: inline-flex; }
 .gs-chiptip { position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%); z-index: 6; white-space: nowrap; pointer-events: none;
@@ -183,6 +183,33 @@
 .gs-rstep { padding-top: 24px; }
 .gs-rstep + .gs-rstep { padding-top: 20px; }
 .gs-rstep > .gs-file, .gs-rstep > .gs-code, .gs-rstep > .gs-fields, .gs-rstep > .gs-guide { margin: 14px 0 0 40px; }
+/* 3.3.7.17 TrustTunnel (доска TT r2 t3, t3-win, t3-tv, марки; классы kk-ttv-* доски → gs-*): «не входит в подписку»
+   под выбором, «не пересылайте» под ключом, вторая ссылка HTTP/3 блоком, шаги консольной программы с командами, QR
+   сокращённой и слишком длинной ссылки. Значки 14 / 16 / 24 */
+.gs-nosub, .gs-qnote { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: .8125rem; line-height: 1.125rem; color: var(--text-2); }
+.gs-nosub > svg, .gs-qnote > svg { flex: none; margin-top: 2px; color: var(--text-3); }
+.gs-qnote { width: 100%; }
+.gs-keyp { margin: 0; width: 100%; font-size: .8125rem; line-height: 1.125rem; color: var(--text-2); text-wrap: pretty; }
+.gs-key--noqr { justify-items: start; }
+.gs-noqr { box-sizing: border-box; width: 200px; min-height: 200px; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 16px; border-radius: 16px;
+  background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-3); text-align: center; }
+.gs-noqr > p { margin: 0; font-size: .8125rem; line-height: 1.125rem; color: var(--text-2); text-wrap: pretty; }
+.gs-h3 { display: grid; gap: 10px; margin-top: 12px; padding: 16px 20px; border-radius: 20px; background: var(--surface-2); justify-items: start; }
+.gs-h3 > .gs-qrwrap { justify-self: center; }
+.gs-h3__h { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.gs-h3__h > b { font-weight: 600; }
+.gs-h3__ic { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); }
+.gs-h3__d { margin: 0; font-size: .8125rem; line-height: 1.1875rem; color: var(--text-2); text-wrap: pretty; }
+.gs-steps { margin: 16px 0 0; padding: 0; list-style: none; display: grid; gap: 14px; }
+.gs-steps > li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; align-items: start; }
+.gs-steps__n { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; background: var(--surface-3); font-size: .75rem; font-weight: 600; line-height: 1; color: var(--text-2); }
+.gs-steps__b { display: grid; gap: 6px; min-width: 0; font-size: .8125rem; line-height: 1.1875rem; overflow-wrap: anywhere; }
+.gs-steps__b > p { margin: 0; text-wrap: pretty; }
+.gs-steps__t { color: var(--text-2); }
+.gs-cmd { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 4px 4px 12px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
+.gs-cmd > code { flex: 1 1 auto; min-width: 0; font: 500 .78125rem/1.125rem var(--mono); overflow-wrap: anywhere; }
+.gs-cmd > .gs-btn { flex: none; }
+.gs-steps + .gs-file { margin-top: 16px; }
 .gs-file { max-width: 560px; display: flex; align-items: center; gap: 12px; padding: 12px 12px 12px 14px; border-radius: 16px; background: var(--surface-2); flex-wrap: wrap; }
 .gs-file__ic { width: 40px; height: 40px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-text); display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .gs-file__tx { flex: 1 1 200px; min-width: 0; display: grid; }
@@ -192,6 +219,9 @@
 .gs-code__h { height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--border); color: var(--text-2); font-size: .8125rem; }
 .gs-code__pre { margin: 0; padding: 14px 16px; max-height: 260px; overflow: auto; font: .78125rem/1.7 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .gs-fields { margin: 0; max-width: 600px; display: grid; gap: 6px; }
+/* заметки полей устройства (itemNode) — от края полей, абзацы раздельно (REV-3316-V0-give З-c); роутер — .gs-step__as */
+.gs-fields__note { margin: 8px 0 0; max-width: 600px; color: var(--text-3); font-size: .8125rem; }
+.gs-fields__note + .gs-fields__note { margin-top: 6px; }
 .gs-field { min-height: 48px; display: grid; grid-template-columns: minmax(90px, 150px) minmax(0, 1fr); align-items: center; gap: 12px; padding: 6px 8px 6px 14px; border-radius: 14px; background: var(--surface-2); }
 .gs-field dt { color: var(--text-2); font-size: .84375rem; }
 .gs-field dd { margin: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }

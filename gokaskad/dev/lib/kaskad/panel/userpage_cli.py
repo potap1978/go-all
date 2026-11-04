@@ -9,6 +9,9 @@
 
     page sub on|url|rotate|off <user>   the subscription for apps (its own secret link .../p/<token>/sub)
     page sub list                       users with a subscription (no links)
+    page sub-plan <user>                «Как увидит приложение» (3.3.7.16 Ф9/Ф14): the lines of the subscription in the
+                                        order of the body, by the names the app shows, and why a row gave no line —
+                                        never a link, a uuid or a key (``userpage.sub_plan``; MCP ``sub_plan``)
 
 ``<user>`` is a name or an id (``gw user list``). Every command takes --json (exactly one JSON document). The link
 carries the secret: it is printed by on, rotate, url and ``list --urls`` — nowhere else. The page opens from the
@@ -18,7 +21,7 @@ internet only while the panel is in the public mode (the note of the command say
 from .. import errors, util
 from ..cli import add_json_flag, emit
 from ..errors import KaskadError
-from ..i18n import tr
+from ..i18n import tr, trn
 
 
 def _up():
@@ -140,6 +143,50 @@ def cmd_sub_list(args):
     return errors.OK
 
 
+def _src_text(d):
+    """Where the recipe of a device comes from (CONTRACT §6.1 «откуда»): «свой рецепт пользователя», «из шаблона «…»»
+    and « · через группу «…»», «как по умолчанию»; a link without a recipe (``skipped`` of its level: no template, no
+    section ``sub``, no recipe) — «как без рецепта — шаблона «…» нет», not «из шаблона «…»» (REV-3316-b3-v1 П-1). One
+    text with ``gw cfg show`` (``gw.cli_cfg.sub_src_text``)."""
+    from ..gw import cli_cfg
+    return cli_cfg.sub_src_text(d)
+
+
+def plan_lines(doc):
+    """The text of ``page sub-plan``: the head, the name in the app, the order, the lines, then every device — where its
+    recipe comes from and what each row gave."""
+    u = doc["user"]
+    out = [tr("gw_cfgcli.plan.head", name=u["name"])]
+    if not u.get("enabled", True):
+        return out + [tr("gw_cfgcli.plan.paused")]
+    out.append(tr("gw_cfgcli.plan.title", title=doc["title"]) if doc.get("title") else
+               tr("gw_cfgcli.plan.title_default"))
+    out.append(tr("gw_cfgcli.plan.order_recipe" if doc.get("recipe") else "gw_cfgcli.plan.order_default"))
+    names = dict((d["id"], d.get("name") or d["id"]) for d in doc.get("devices") or ())
+    lines = doc.get("lines") or []
+    out.append(tr("gw_cfgcli.plan.lines", count=trn("gw_cfgcli.plan.lines_n", len(lines))) if lines else
+               tr("gw_cfgcli.plan.no_lines"))
+    for i, ln in enumerate(lines, 1):
+        out.append(tr("gw_cfgcli.plan.line", i="%d" % i, name=ln.get("name") or "—", inbound=ln.get("inbound") or "",
+                      device=names.get(ln.get("device"), ln.get("device") or "")))
+    for d in doc.get("devices") or ():
+        out.append(tr("gw_cfgcli.plan.device", name=d.get("name") or d["id"], src=_src_text(d)))
+        for r in d.get("rows") or ():
+            out.append(tr("gw_cfgcli.plan.row_ok", inbound=r["inbound"]) if r.get("ok") else
+                       tr("gw_cfgcli.plan.row_no", inbound=r["inbound"], why=r.get("text") or r.get("why") or ""))
+        for s in d.get("skipped") or ():
+            out.append(tr("gw_cfgcli.plan.skipped", why=s.get("text") or s.get("why") or ""))
+        if d.get("fallback"):
+            out.append(tr("gw_cfgcli.plan.fallback"))
+    return out
+
+
+def cmd_sub_plan(args):
+    doc = _up().sub_plan(args.user)
+    emit(args, dict(doc, ok=True), plan_lines(doc))
+    return errors.OK
+
+
 def register(sub):
     pp = sub.add_parser("page", help=tr("panel.userpageCli.helpPage"))
     psub = pp.add_subparsers(dest="page_cmd", metavar=tr("panel.userpageCli.metavarCommand"))
@@ -165,3 +212,6 @@ def register(sub):
         p.add_argument("user", help=tr("panel.userpageCli.helpUser"))
         p.set_defaults(func=fn)
     add_json_flag(ssub.add_parser("list", help=tr("panel.userpageCli.helpSubList"))).set_defaults(func=cmd_sub_list)
+    p = add_json_flag(psub.add_parser("sub-plan", help=tr("gw_cfgcli.help.sub_plan")))
+    p.add_argument("user", help=tr("panel.userpageCli.helpUser"))
+    p.set_defaults(func=cmd_sub_plan)

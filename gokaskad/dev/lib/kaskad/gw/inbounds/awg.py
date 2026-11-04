@@ -155,8 +155,7 @@ def core_on_disk():
 
 
 def needs_key():
-    """potap1978/go-all is public: the core downloads anonymously. Always False — the install button works,
-    and fetch_core tries anonymous first."""
+    """potap1978/go-all is public: the core downloads anonymously. Always False."""
     return False
 
 
@@ -165,24 +164,21 @@ def _wanted(arch):
 
 
 def fetch_core(runner, arch):
-    """Download ``bin/{amneziawg-go,awg}-linux-<arch>`` from the public repo potap1978/go-all into the egress
-    core directory /etc/kaskad/egress/awg. Anonymous first (public repo), then with the GitHub key (rate limits).
-    Logical refs: dev -> main branch gokaskad/dev/, main -> main branch gokaskad/."""
+    """Download AWG cores from public potap1978/go-all. Anonymous first, then with key."""
     tok = gh_token()
     dst = os.path.join(paths.egress_dir(), "awg")
     os.makedirs(dst, 0o700, exist_ok=True)
     stage = os.path.join(dst, ".stage.%s" % _random.token_hex(4))
     os.mkdir(stage, 0o700)
     last, refused = tr("gw_in_awg.fetch.error"), False
-    attempts = [None, tok] if tok else [None]                    # anonymous first, then with key
+    attempts = [None, tok] if tok else [None]
     try:
         for auth_tok in attempts:
             for ref in CORE_REFS:
                 branch, subdir = ghkey.core_path(ref)
                 got = {}
                 for name in CORE:
-                    url = "https://raw.githubusercontent.com/%s/%s/%sbin/%s-linux-%s" % (
-                        CORE_REPO, branch, subdir, name, arch)
+                    url = "https://raw.githubusercontent.com/%s/%s/%sbin/%s-linux-%s" % (CORE_REPO, branch, subdir, name, arch)
                     headers = {"User-Agent": "kaskad"}
                     if auth_tok:
                         headers["Authorization"] = "token " + auth_tok
@@ -215,8 +211,7 @@ def fetch_core(runner, arch):
                 return dst
     finally:
         shutil.rmtree(stage, ignore_errors=True)
-    raise InboundError(tr("gw_in_awg.err.fetch", why=last),
-                       data={"needs_key": False, "key": "none"} if refused else None)
+    raise InboundError(tr("gw_in_awg.err.fetch", why=last), data={"needs_key": False, "key": "none"} if refused else None)
 
 
 def install_core(runner):
@@ -353,7 +348,7 @@ class AwgFamily(WgFamily):
         text = awgkeys.render_server_conf(self.line(st), {
             "params": self.params(st),
             "server": {"privkey": priv, "subnet": str(self.network(st)), "port": self.port(st)},
-            "peers": [{"pubkey": p["pub"], "ip": p["ip"], "psk": p["psk"]} for p in peers],
+            "peers": [{"pubkey": p["pub"], "ip": p["allowed"], "psk": p["psk"]} for p in peers],   # V6T: + /128
         })
         body = []
         ids = [p["id"] for p in peers]
@@ -393,6 +388,7 @@ class AwgFamily(WgFamily):
             "ExecStartPost=%s setconf %s %s" % (awg, self.iface, conf),
             "ExecStartPost=%s address replace ${ADDR} dev %s" % (ip, self.iface),
             "ExecStartPost=%s link set dev %s mtu ${MTU} up" % (ip, self.iface),
+        ] + self.addr6_line("ExecStartPost", ip) + [                 # V6T: while the env has ADDR6
             "ExecReload=%s syncconf %s %s" % (awg, self.iface, conf),
             "ExecStopPost=-%s link delete dev %s" % (ip, self.iface),
             "Restart=on-failure",
@@ -422,6 +418,7 @@ class AwgFamily(WgFamily):
             "ExecStart=%s setconf %s %s" % (awg, self.iface, conf),
             "ExecStart=%s address replace ${ADDR} dev %s" % (ip, self.iface),
             "ExecStart=%s link set dev %s mtu ${MTU} up" % (ip, self.iface),
+        ] + self.addr6_line("ExecStart", ip) + [                     # V6T: while the env has ADDR6
             "ExecReload=%s syncconf %s %s" % (awg, self.iface, self.sync_path()),
             "ExecStopPost=-%s link delete dev %s" % (ip, self.iface),
             "",
@@ -463,7 +460,6 @@ class AwgFamily(WgFamily):
         if arch is None:
             why = tr("gw_in_awg.why.arch")
         elif find_core(runner) is None and find_source(runner, arch) is None:
-            # install() downloads it (fetch_core) from the public potap1978/go-all — no key needed.
             needs_core = True
             warning = tr("gw_in_awg.warn.will_fetch")
         return {"kind": self.kind, "engine": self.engine, "packages": [], "modules": ["tun"],
@@ -492,7 +488,7 @@ class AwgFamily(WgFamily):
         line, params = self.line(st), self.params(st)
         conf = awgkeys.render_conf(line, {
             "params": params,
-            "client": {"ip": data["ip"], "privkey": data["priv"], "psk": data["psk"]},
+            "client": {"ip": data["address"], "privkey": data["priv"], "psk": data["psk"]},    # V6T: + /128
             "server": {"pubkey": data["server_pub"], "endpoint_host": data["host"], "port": data["port"]},
             "dns": [data["dns"]], "mtu": str(data["mtu"]),
         })

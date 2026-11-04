@@ -21,7 +21,18 @@
      after    запись ответила с xray_after: true (ядро П3: перезапуск xray — после ответа): чтения 1,5 с обрываются,
               дальше чтения несут warnings «xray не перезапустился…» (как ядро: пока xray не догонит; здесь — до конца)
    Без adr= — обычный ход (Д1); 203.0.113.11 — второй адрес eth0 (secondary). ex6=1 — ещё выход «Стокгольм · VLESS» по
-   IPv6 (адрес узла 2001:db8:50::7): узел «маршрут IPv6», пунктир и строка «подключается по IPv6» в «Выходе». */
+   IPv6 (адрес узла 2001:db8:50::7): узел «маршрут IPv6», пунктир и строка «подключается по IPv6» в «Выходе».
+   v3.3.7.17 «Несколько IP» (Ш7а, CONTRACT-3317-give §6, §8, §9): page.v4/v6[].n и codes[0] у IPv4 — accept_give | reserve |
+   off; GET give (режим, «Строки IPv6», элементы с users/pinned/files, seen) и nums; PUT …/role {ip, role, yes?} и PUT
+   …/give {mode? | v6?} с ?dry=1 ({dry, ver, changes, confirm}), отказы host_role / no_route / address_not_here, 409
+   need: "confirm" со списком устройств. Кто какой адрес берёт — HRW по пользователю, как exits.hrw (добавили адрес —
+   переезжает ≈ 1/N). Сцены доски kaskad-mip r1 (адреса 192.0.2.x, 23 пользователя):
+     give     А1/А2: 192.0.2.10 (адрес для клиентов, 1) · .20 (2) · .30 (3) выдаются, .40 (5) резерв без пути наружу, .50 нет
+              на сервере; 2001:db8:10::5 (4) выдаётся, ::6 резерв; «Забрали новое» 7 из 9
+     give1    А2·один: выдаётся только адрес для клиентов
+     givedom  А2·домен: адрес для клиентов — example.com, A → 192.0.2.10
+     givedns  А2·DNS: адрес для клиентов — example.com, A-записи неизвестны (warn dns_unknown)
+     givenull блок выдачи не собран: give: null и строка warnings (REV-3317-Sh5 З-3) */
 (function (g) {
   'use strict';
   var M = g.KASKAD_MOCK;
@@ -63,6 +74,39 @@
   }
   if (scene === 'c7') { st.v6[0].echo6 = '2001:db8:77::1'; st.give6 = null; }
 
+  // ── v3.3.7.17: выдача по адресам (give, nums, пользователи, файлы, «Забрали новое») ───────────────────────────────────
+  var MIP = /^give/.test(scene), DOMH = scene === 'givedom' || scene === 'givedns' ? DOM : '', AREC = scene === 'givedom' ? ['192.0.2.10'] : [];
+  if (MIP) {
+    SRV = '192.0.2.10'; IP2 = '192.0.2.20';
+    st.v4 = [{ ip: SRV, iface: 'eth0', origin: 'iface', found: true, primary: true, client: !DOMH, route_ok: true, route: 'default', in_dns: true },
+      { ip: IP2, iface: 'eth0', origin: 'iface', found: true, primary: false, client: false, route_ok: true, route: 'default', in_dns: false },
+      { ip: '192.0.2.30', iface: 'eth0', origin: 'iface', found: true, primary: false, client: false, route_ok: true, route: 'default', in_dns: false },
+      { ip: '192.0.2.40', iface: 'eth1', origin: 'iface', found: true, primary: false, client: false, route_ok: false, route: 'eth1', in_dns: false },
+      { ip: '192.0.2.50', iface: '', origin: 'manual', found: false, primary: false, client: false, route_ok: false, route: null, in_dns: false }];
+    st.in4 = [SRV, IP2, '192.0.2.30', '192.0.2.40']; st.out = [SRV, IP2]; st.panel4 = [SRV];
+  }
+  var NAMES = ['Мама|Mom', 'Папа|Dad', 'Ольга|Olga', 'Пётр|Peter', 'Анна|Anna', 'Борис|Boris', 'Вера|Vera', 'Глеб|Gleb', 'Дина|Dina', 'Егор|Egor', 'Зоя|Zoya',
+    'Илья|Ilya', 'Кира|Kira', 'Лев|Lev', 'Мила|Mila', 'Нина|Nina', 'Олег|Oleg', 'Рита|Rita', 'Семён|Semyon', 'Тая|Taya', 'Фёдор|Fyodor', 'Юля|Yulia', 'Яна|Yana'];
+  var UN = MIP ? 23 : 4;
+  var uname = function (i) { var p = NAMES[i % NAMES.length].split('|'); return L(p[0], p[1]); };
+  var USERS = []; for (var ui = 0; ui < UN; ui++) USERS.push('u-mip' + ui);
+  st.give4 = MIP && scene !== 'give1' ? [SRV, IP2, '192.0.2.30'] : [];
+  if (scene === 'givedom') st.give4 = [IP2, '192.0.2.30'];
+  if (scene === 'give1') st.give6 = null;
+  st.mode = null; st.v6s = null;                     // «Строки IPv6» сервера (st.v6 — адреса IPv6)
+  st.nums = MIP ? { next: 6, items: [{ ip: SRV, n: 1 }, { ip: IP2, n: 2 }, { ip: '192.0.2.30', n: 3 }, { ip: R5, n: 4 }, { ip: '192.0.2.40', n: 5 }] }
+    : st.give6 ? { next: 2, items: [{ ip: st.give6, n: 1 }] } : { next: 1, items: [] };
+  st.pins = MIP ? { '192.0.2.10': 1, '192.0.2.20': 3, '192.0.2.40': 1 } : {};
+  // устройства с файлами: [устройство, пользователь (номер), виды, адрес файла]
+  st.files = [];
+  if (MIP) {
+    st.files.push({ device: { id: 'd-mom', name: L('Телефон Мамы', 'Mom’s phone') }, user: 0, kinds: ['wg', 'awg3'], ip: IP2 },
+      { device: { id: 'd-dacha', name: L('Роутер на даче', 'Dacha router') }, user: 0, kinds: ['awg2'], ip: IP2 },
+      { device: { id: 'd-olga', name: L('iPad Ольги', 'Olga’s iPad') }, user: 2, kinds: ['wg'], ip: IP2 });
+    for (var fi = 0; fi < 12; fi++) st.files.push({ device: { id: 'd-f' + fi, name: L('Ноутбук ', 'Laptop ') + uname(fi + 4) }, user: fi + 4, kinds: ['openvpn'], ip: SRV });
+  }
+  st.seen = MIP ? { since: iso(now() - 86400), fresh: 7, total: 9, stale: [{ id: USERS[2], name: uname(2), days: 3 }, { id: USERS[3], name: uname(3), days: 9 }] } : null;
+
   // ── как gw/addresses.page и mip.status ─────────────────────────────────────────────────────────────────────────────
   function found4(ip) { return st.v4.some(function (a) { return a.ip === ip && a.found; }); }
   function a4(ip) { return st.v4.filter(function (a) { return a.ip === ip; })[0] || null; }
@@ -85,17 +129,17 @@
   function page() {
     var acts = !!st.direct && directWhy() === null, v4 = [], v6 = [], here6 = {};
     st.v4.forEach(function (a) {
-      var c = [st.in4 === null || st.in4.indexOf(a.ip) >= 0 ? 'accept' : 'off'];
+      var c = [!acc4(a.ip) ? 'off' : st.give4.indexOf(a.ip) >= 0 || isHost(a.ip) ? 'accept_give' : 'reserve'];
       if (a.origin === 'host' || a.found === false) c.push('gone');
       if (st.panel4.indexOf(a.ip) >= 0) c.push('lock_panel');
       if (a.client) c.push('lock_host');
       if (a.primary && !acts) c.push('route_src');
       if (a.ip === st.direct) c.push('direct');
-      v4.push({ ip: a.ip, iface: a.iface || '', codes: c, out: st.out === null || st.out.indexOf(a.ip) >= 0 });
+      v4.push({ ip: a.ip, iface: a.iface || '', codes: c, out: st.out === null || st.out.indexOf(a.ip) >= 0, n: numOf(a.ip) });
     });
     st.v6.forEach(function (a) {
       here6[a.ip] = 1;
-      var c = [st.in6 !== null && st.in6.indexOf(a.ip) < 0 ? 'off' : a.ip === st.give6 ? 'accept_give' : 'reserve'], row = { ip: a.ip, iface: a.iface || '', codes: c };
+      var c = [st.in6 !== null && st.in6.indexOf(a.ip) < 0 ? 'off' : a.ip === st.give6 ? 'accept_give' : 'reserve'], row = { ip: a.ip, iface: a.iface || '', codes: c, n: numOf(a.ip) };
       if (a.deprecated) c.push('deprecated');
       if (a.dynamic && a.valid_lft !== null) c.push('dynamic');
       if ((a.deprecated || a.dynamic) && typeof a.valid_lft === 'number') row.hours = Math.max(0, Math.ceil((a.valid_lft - Math.max(0, now() - st.at)) / 3600));
@@ -105,14 +149,71 @@
       if (st.aaaa.indexOf(a.ip) >= 0) c.push('lock_aaaa');
       v6.push(row);
     });
-    (st.in6 || []).forEach(function (ip) { if (!here6[ip]) { here6[ip] = 1; v6.push({ ip: ip, iface: '', codes: [ip === st.give6 ? 'accept_give' : 'reserve', 'gone'] }); } });
-    if (st.give6 && !here6[st.give6] && st.in6 === null) v6.push({ ip: st.give6, iface: '', codes: ['accept_give', 'gone'] });
+    (st.in6 || []).forEach(function (ip) { if (!here6[ip]) { here6[ip] = 1; v6.push({ ip: ip, iface: '', codes: [ip === st.give6 ? 'accept_give' : 'reserve', 'gone'], n: numOf(ip) }); } });
+    if (st.give6 && !here6[st.give6] && st.in6 === null) v6.push({ ip: st.give6, iface: '', codes: ['accept_give', 'gone'], n: numOf(st.give6) });
     return { v4: v4, v6: v6, codes: ['accept', 'accept_give', 'reserve', 'off', 'deprecated', 'dynamic', 'no_route6', 'echo_other', 'gone', 'lock_panel', 'lock_host', 'lock_aaaa', 'route_src', 'direct'] };
   }
   function ver() {
-    var s = JSON.stringify([st.in4, st.in6, st.give6, st.out, st.direct, st.src]), h = 5381;
+    var s = JSON.stringify([st.in4, st.in6, st.give6, st.out, st.direct, st.src, st.give4, st.mode, st.v6s, st.nums]), h = 5381;
     for (var i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) >>> 0;
     return ('00000000' + h.toString(16)).slice(-8);
+  }
+  // ── выдача v3.3.7.17: как give.block / give.changes (CONTRACT-3317-give §8, §9) ──────────────────────────────────────
+  function acc4(ip) { return st.in4 === null || st.in4.indexOf(ip) >= 0; }
+  function isHost(ip) { return DOMH ? AREC.indexOf(ip) >= 0 : ip === SRV; }
+  function numOf(ip) { var x = st.nums.items.filter(function (y) { return y.ip === ip; })[0]; return x ? x.n : null; }
+  function ipOfN(n) { var x = st.nums.items.filter(function (y) { return y.n === n; })[0]; return x ? x.ip : null; }
+  function giveNum(ip) { if (numOf(ip) === null) { st.nums.items.push({ ip: ip, n: st.nums.next }); st.nums.next += 1; } }
+  function why4(ip) { var a = a4(ip); return !acc4(ip) ? 'off' : !a || !a.found ? 'gone' : a.route_ok !== true ? 'no_route' : null; }
+  // FNV-1a и перемешивание murmur3 (у djb2 исход решал последний знак адреса — все пользователи на одном адресе)
+  function hash(x) { var h = 2166136261; for (var i = 0; i < x.length; i++) { h ^= x.charCodeAt(i); h = Math.imul(h, 16777619); }
+    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16; return h >>> 0; }
+  function hrw(uid, ids) { var best = null, bh = -1; ids.forEach(function (id) { var h = hash(uid + '|' + id); if (h > bh) { bh = h; best = id; } }); return best; }
+  // элементы выдачи на state s: адрес для клиентов (id h) + записанные IPv4, которые действуют, по номерам
+  function pool4(s) {
+    var host = DOMH ? 'h' : SRV, out = [host];
+    s.give4.forEach(function (ip) { if (ip !== host && !isHost(ip) && why4(ip) === null && out.indexOf(ip) < 0) out.push(ip); });
+    return out;
+  }
+  // адрес файла, QR и «как выдача» пользователя i: one / all — адрес для клиентов, mix — HRW по пользователю
+  function endpoint(s, i) { var p = pool4(s); return (s.mode || 'mix') !== 'mix' || p.length < 2 ? p[0] : hrw(USERS[i], p); }
+  function el4(id) { return id === 'h' ? { n: null, fam: 4 } : { n: numOf(id), fam: 4 }; }
+  function snap() { return { give4: st.give4.slice(), mode: st.mode, in4: st.in4 ? st.in4.slice() : null }; }
+  function changesOf(before, after) {
+    var addr = [], re = [];
+    var hold = { give4: st.give4, mode: st.mode, in4: st.in4 };
+    var at = function (s, i) { st.give4 = s.give4; st.mode = s.mode; st.in4 = s.in4; return endpoint(s, i); };
+    for (var i = 0; i < USERS.length; i++) {
+      var b = at(before, i), a = at(after, i);
+      if (a !== b) addr.push({ device: { id: 'd-u' + i, name: L('Телефон · ', 'Phone · ') + uname(i) }, user: { id: USERS[i], name: uname(i) }, before: el4(b), after: el4(a) });
+    }
+    st.files.forEach(function (f) {
+      var a = at(after, f.user), b = at(before, f.user), fileAt = DOMH && isHost(f.ip) ? 'h' : f.ip;
+      st.give4 = after.give4; st.mode = after.mode; st.in4 = after.in4;
+      var hard = !acc4(f.ip);
+      if (a !== fileAt && (b === fileAt || hard)) re.push({ device: f.device, user: { id: USERS[f.user], name: uname(f.user) }, kinds: f.kinds, hard: hard });
+    });
+    st.give4 = hold.give4; st.mode = hold.mode; st.in4 = hold.in4;
+    return { addr: addr, reissue: re };
+  }
+  function giveDoc() {
+    if (scene === 'givenull') return null;
+    var p = pool4(st), md = st.mode || 'mix', users = {};
+    USERS.forEach(function (u, i) { var id = endpoint(st, i); users[id] = (users[id] || 0) + 1; });
+    var g6 = give6State(), files = function (ip) { return st.files.filter(function (f) { return f.ip === ip; }).length; };
+    var host = DOMH ? { n: null, fam: 4, ip: null, host: DOMH } : { n: numOf(SRV), fam: 4, ip: SRV, host: null };
+    var items = [{ n: host.n, fam: 4, ip: host.ip, acts: true, why: null, users: users[DOMH ? 'h' : SRV] || 0, pinned: st.pins[SRV] && !DOMH ? st.pins[SRV] : 0,
+      files: files(DOMH ? AREC[0] : SRV), client: true }];
+    if (DOMH) items[0].host = DOMH;
+    st.give4.forEach(function (ip) {
+      if (!DOMH && ip === SRV) return;
+      var w = isHost(ip) ? 'host_dns' : why4(ip);
+      items.push({ n: numOf(ip), fam: 4, ip: ip, acts: w === null, why: w, users: w === null ? users[ip] || 0 : 0, pinned: st.pins[ip] || 0, files: files(ip) });
+    });
+    if (st.give6) items.push({ n: numOf(st.give6), fam: 6, ip: st.give6, acts: g6.on, why: g6.why === 'off' ? 'off' : g6.why, users: g6.on ? USERS.length : 0, pinned: 0, files: 0 });
+    items.sort(function (x, y) { return x.client ? -1 : y.client ? 1 : x.fam - y.fam || (x.n || 99) - (y.n || 99); });
+    return { mode: md, mode_src: st.mode ? 'own' : 'default', v6: st.v6s || (st.give6 ? 'on' : 'off'), v6_src: st.v6s ? 'own' : 'auto', host: host,
+      warn: scene === 'givedns' && p.length > 1 ? ['dns_unknown'] : [], items: items, seen: st.seen };
   }
   function mipDoc() {
     var gone = (st.in4 || []).filter(function (ip) { return !found4(ip); }), dw = directWhy();
@@ -128,10 +229,11 @@
     if (refresh) st.at = now();
     var v4 = st.v4.map(function (a) { return { ip: a.ip, local: a.local || a.ip, iface: a.iface, origin: a.origin, found: a.found, primary: a.primary, client: a.client, route_ok: a.route_ok, route: a.route, in_dns: a.in_dns,
       secondary: a.origin === 'manual' ? null : a.ip === IP2 }; });
-    return { ok: true, addresses: v4, primary: SRV, client: SRV, show: v4.map(function (a) { return a.ip; }), more: [], 'private': ['10.0.0.5'], v6: st.v6.length > 0,
+    return { ok: true, addresses: v4, primary: SRV, client: DOMH || SRV, show: v4.map(function (a) { return a.ip; }), more: [], 'private': ['10.0.0.5'], v6: st.v6.length > 0,
       nat_wanted: false, nat_at: iso(st.at), checked_at: iso(st.at), ipv6_off: scene === 'c3',
       addresses6: st.v6.map(function (a) { return { ip: a.ip, iface: a.iface, prefix: a.prefix, deprecated: a.deprecated, dynamic: a.dynamic, valid_lft: a.valid_lft, route_ok6: a.route_ok6, echo6: a.echo6, in_dns: a.in_dns }; }),
-      mip: mipDoc(), page: page(), ver: ver() };
+      mip: mipDoc(), page: page(), give: giveDoc(), nums: scene === 'givenull' ? null : JSON.parse(JSON.stringify(st.nums)), ver: ver(),
+      warnings: scene === 'givenull' ? [L('Выдачу по адресам прочитать не удалось: state.gateway.addresses.give — не объект.', 'The giving by addresses could not be read: state.gateway.addresses.give is not an object.')] : [] };
   }
 
   // ── ответы ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -153,9 +255,10 @@
     });
   }
   var names = function (ex, ids) { return ids.map(function (id) { var x = ex.filter(function (e) { return e.id === id; })[0]; return x ? x.name : id; }); };
-  function write(path, method, body) {
+  function write(path, method, body, dryQ) {
     var yes = !!body.yes;
     if (path === '/api/gw/addresses/spread' && body.dry) body.ver = body.ver || ver();   // прогон — без ver (как api)
+    if (dryQ) body.ver = ver();                                                          // ?dry=1 — ver не нужен (как api)
     if (!body.ver) return json(400, { ok: false, error: L('Нужна версия адресов (ver): перечитайте страницу.', 'The version of the addresses (ver) is required: reload the page.'), code: 'ver_required' });
     if (body.ver !== ver()) return no(L('Адреса изменили в другом месте — перечитайте страницу.', 'The addresses were changed elsewhere — reload the page.'), 'object_changed');
     var c, ip = body.ip, list;
@@ -184,6 +287,9 @@
       st.in6 = list;
       return json(200, { ok: true, in6: mipDoc().in6, text: list === null ? L('IPv6: подключения принимаются на всех адресах.', 'IPv6: connections are taken on every address.') : !list.length ? L('IPv6: подключения не принимаются.', 'IPv6: no connections are taken.') : L('IPv6: подключения принимаются только на: ' + list.join(', ') + '.', 'IPv6: connections are taken only on: ' + list.join(', ') + '.'), warnings: [], ver: ver() });
     }
+    // v3.3.7.17: роль адреса (mip.set_role) и выдача сервера (mip.set_give); ?dry=1 — {dry, ver, changes, confirm}
+    if (path === '/api/gw/addresses/role') return role(body, yes, dryQ);
+    if (path === '/api/gw/addresses/give' && !('ip6' in body)) return giveSet(body, yes, dryQ);
     if (path === '/api/gw/addresses/give') {
       ip = body.ip6;
       if (ip && ip.indexOf(':') < 0) return no(L('Выдача по адресам IPv4 — в следующем выпуске.', 'Giving out IPv4 addresses comes in the next release.'));
@@ -255,10 +361,72 @@
     if (path === '/api/gw/addresses/reset') {
       c = confirm(st.give6 ? [L('VLESS Reality перестанет слушать IPv6: xray перезапустится — открытые подключения VLESS и Hysteria2 переподключатся', 'VLESS Reality stops listening on IPv6: xray restarts — open VLESS and Hysteria2 connections reconnect')] : [], yes);
       if (c) return c;
-      st.out = null; st.direct = null; st.give6 = null;
+      st.out = null; st.direct = null; st.give6 = null; st.give4 = []; st.mode = null; st.v6s = null;
       return json(200, { ok: true, text: L('Готово: «для выхода», «напрямую» и строка IPv6 сброшены; приём не менялся.', 'Done: “for exits”, “direct” and the IPv6 line are reset; accepting is as it was.'), warnings: [], ver: ver() });
     }
     return json(404, { ok: false, error: 'not found' });
+  }
+
+  function refuse(text, reason) { return no(text, 3, { reason: reason, back: 'kaskadctl gw addresses reset' }); }
+  function filesOn(ip) {
+    var fs = st.files.filter(function (f) { return f.ip === ip || (DOMH && isHost(ip) && isHost(f.ip)); });
+    return fs.map(function (f) { return { device: f.device, user: { id: USERS[f.user], name: uname(f.user) }, kinds: f.kinds, via: 'file' }; });
+  }
+  function done(res, d, conf, yes, dryQ, data) {
+    if (dryQ) return json(200, { ok: true, dry: true, ver: ver(), changes: d, confirm: conf });
+    if (conf.length && !yes) return no(L('Нужно подтверждение: ', 'Needs a confirmation: ') + conf.join('; '), 3, Object.assign({ reason: 'confirm', need: 'confirm', consequences: conf }, data || {}));
+    res();
+    return null;
+  }
+  function role(body, yes, dryQ) {
+    var ip = String(body.ip || ''), r = body.role, v6 = ip.indexOf(':') >= 0;
+    if (['give', 'reserve', 'off'].indexOf(r) < 0) return json(400, { ok: false, error: L('Неверное поле «role».', 'Invalid field “role”.'), code: 2, data: { reason: 'field', field: 'role' } });
+    var a = v6 ? a6(ip) : a4(ip), here = v6 ? !!a : !!a && a.found;
+    if (r !== 'give' && isHost(ip)) return refuse(L('Это адрес для клиентов — сначала выберите другой в «Шлюзе».', 'This is the client address — pick another one in “Gateway” first.'), 'host_role');
+    var accepted = v6 ? st.in6 === null || st.in6.indexOf(ip) >= 0 : acc4(ip);
+    if ((r === 'give' || (r === 'reserve' && !accepted)) && !here) return refuse(L('Адреса ' + ip + ' нет на сервере. Есть: ', ip + ' is not on this server. There are: ') + st.v4.filter(function (x) { return x.found; }).map(function (x) { return x.ip; }).join(', ') + '.', 'address_not_here');
+    if (r === 'give' && !v6 && a.route_ok !== true && !isHost(ip)) return refuse(L('Ответы с ' + ip + ' уходят другим путём — выдавать его нельзя.', 'Replies from ' + ip + ' leave another way — it can’t be given.'), 'no_route');
+    if (r === 'give' && v6 && (a.deprecated || !a.route_ok6 || (a.echo6 && a.echo6 !== ip))) return refuse(L('Этот IPv6 выдавать нельзя: ' + ip + '.', 'This IPv6 can’t be given: ' + ip + '.'), a.deprecated ? 'deprecated' : !a.route_ok6 ? 'no_route6' : 'echo_other');
+    var before = snap(), after = snap(), conf = [], data = null;
+    if (!v6) {
+      if (r === 'give') { if (after.give4.indexOf(ip) < 0) after.give4.push(ip); if (after.in4 && after.in4.indexOf(ip) < 0) after.in4.push(ip); }
+      else { after.give4 = after.give4.filter(function (x) { return x !== ip; }); if (r === 'off') after.in4 = (after.in4 || st.v4.filter(function (x) { return x.found; }).map(function (x) { return x.ip; })).filter(function (x) { return x !== ip; });
+        else if (after.in4 && after.in4.indexOf(ip) < 0) after.in4.push(ip); }
+    }
+    if (r !== 'give') {
+      var on = (v6 ? st.give6 === ip : st.give4.indexOf(ip) >= 0) || (r === 'off' && accepted) ? filesOn(ip) : [];
+      if (on.length) { conf.push(L('На адресе ' + (numOf(ip) || ip) + ' ещё ' + on.length + ' устр. с файлами. Им нужно выдать заново', 'Address ' + (numOf(ip) || ip) + ' still has ' + on.length + ' device(s) with files. They need new settings')); data = { devices: on.slice(0, 20), more: Math.max(0, on.length - 20) }; }
+      if (r === 'off' && a && a.in_dns && !v6) conf.push(L('у домена панели ' + DOM + ' A-запись на ' + ip + ': на этом адресе панель и сайт перестанут открываться', 'the panel domain ' + DOM + ' has an A record on ' + ip + ': the panel and the site stop opening on this address'));
+    }
+    if (v6 && ((r === 'give') !== !!st.give6) && (r === 'give' || st.give6 === ip)) conf.unshift(L('VLESS Reality ' + (r === 'give' ? 'начнёт' : 'перестанет') + ' слушать IPv6: xray перезапустится', 'VLESS Reality ' + (r === 'give' ? 'starts' : 'stops') + ' listening on IPv6: xray restarts'));
+    var d = v6 ? { addr: [], reissue: r === 'off' ? filesOn(ip).map(function (x) { return Object.assign({}, x, { hard: true }); }) : [] } : changesOf(before, after);
+    var refused = done(function () {
+      if (v6) {
+        if (r === 'give') { st.give6 = ip; giveNum(ip); if (st.in6 && st.in6.indexOf(ip) < 0) st.in6.push(ip); }
+        else { if (st.give6 === ip) st.give6 = null; if (r === 'off') st.in6 = (st.in6 || st.v6.map(function (x) { return x.ip; })).filter(function (x) { return x !== ip; }); }
+      } else {
+        st.give4 = after.give4; st.in4 = after.in4;
+        if (r === 'give') { if (!DOMH && st.give4.indexOf(SRV) < 0) st.give4.unshift(SRV); if (!DOMH) giveNum(SRV); giveNum(ip); }
+      }
+    }, d, conf, yes, dryQ, data);
+    if (refused) return refused;
+    var word = { give: L('«принимать и выдавать»', '“accept and give”'), reserve: L('«только принимать» (резерв)', '“accept only” (reserve)'), off: L('«не принимать»', '“do not accept”') }[r];
+    return json(200, { ok: true, ip: ip, role: r, n: numOf(ip), warnings: [], text: L('Готово: ' + ip + ' — ' + word + '.', 'Done: ' + ip + ' — ' + word + '.'), changes: d, ver: ver(), xray_after: false });
+  }
+  function giveSet(body, yes, dryQ) {
+    var m = body.mode, v = body.v6, MODES = ['one', 'mix', 'all'];
+    if (m === undefined && v === undefined) return json(400, { ok: false, error: L('Укажите режим или «Строки IPv6».', 'Give a mode or “IPv6 rows”.'), code: 2, data: { reason: 'field', field: 'mode' } });
+    if (m !== undefined && MODES.indexOf(m) < 0) return json(400, { ok: false, error: L('Неверное поле «mode».', 'Invalid field “mode”.'), code: 2, data: { reason: 'field', field: 'mode' } });
+    var before = snap(), after = snap();
+    if (m !== undefined) after.mode = m;
+    var d = changesOf(before, after), conf = [];
+    if (d.reissue.length) conf.push(L('Выдача сменится: ', 'The give changes: ') + L('подписки ' + d.addr.length + ' пользователей переедут на другой адрес при обновлении (до 12 ч); ', 'subscriptions of ' + d.addr.length + ' users move to another address on refresh (up to 12 h); ') + L(d.reissue.length + ' устр. с файлами ждут новых настроек', d.reissue.length + ' device(s) with files wait for new settings'));
+    var refused = done(function () { if (m !== undefined) st.mode = m; if (v === 'auto') st.v6s = null; else if (v !== undefined) st.v6s = v; }, d, conf, yes, dryQ, null);
+    if (refused) return refused;
+    // словами, как ядро (gw_give.mode.*), а не кодами: мок идёт в снимки (REV-3317-Sh7a П-6)
+    var mw = { one: L('один адрес', 'one address'), mix: L('микс по пользователям', 'mix by users'), all: L('все списком', 'all listed') }[st.mode || 'mix'];
+    var vw = (st.v6s || (st.give6 ? 'on' : 'off')) === 'on' ? L('у всех', 'for everyone') : L('только где включено', 'only where enabled');
+    return json(200, { ok: true, mode: st.mode || 'mix', v6: st.v6s || (st.give6 ? 'on' : 'off'), warnings: [], text: L('Готово: выдача — ' + mw + ' · строки IPv6 — ' + vw + '.', 'Done: the give is ' + mw + ' · IPv6 rows — ' + vw + '.'), changes: d, ver: ver(), xray_after: false });
   }
 
   // обрыв: fetch отклоняется, как у браузера при разорванном соединении (app.js: ApiError «нет связи», code "net")
@@ -304,6 +472,7 @@
     }
     var body = {};
     try { body = init && init.body ? JSON.parse(init.body) : {}; } catch (e) { body = {}; }
-    return ready().then(function () { return write(path, method, body); }).then(function (r) { return afterWrite(r, body); });
+    var dryQ = u.searchParams.get('dry') === '1';
+    return ready().then(function () { return write(path, method, body, dryQ); }).then(function (r) { return afterWrite(r, dryQ ? { dry: true } : body); });
   };
 })(window);

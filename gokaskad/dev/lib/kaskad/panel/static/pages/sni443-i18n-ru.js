@@ -1,0 +1,35 @@
+/* Kaskad 3.3.7.17 — тексты части «Домен и сайт › Общий порт 443» (pages/sni443.js, шаг С3), русский. Английские —
+   sni443-i18n-en.js, те же ключи. sni.title … sni.confT — доска Claude Design «TrustTunnel и IPv6 r2» (HANDOFF-ttv.md,
+   кадры t5); sni.free, sni.closed, sni.install, sni.dClose, sni.busy*, sni.*Done, sni.failed, sni.unitDown, sni.notAlone,
+   sni.mapOld — состояния, которых на доске нет. Причины «нельзя включить» и цена приходят от сервера как есть. */
+window.KASKAD_I18N_ADD = window.KASKAD_I18N_ADD || {};
+window.KASKAD_I18N_ADD.sni443 = {
+  "sni.title": "Общий порт 443",
+  "sni.lead": "Несколько протоколов на одном порту — разбор по имени сервера",
+  "sni.cost": "Весь трафик на 443 пойдёт через разборщик: чуть больше нагрузки на процессор. Выданные ссылки не меняются",
+  "sni.rollback": "Перед откатом версии:",
+  "sni.node": "разбор по имени",
+  "sni.rest": "всё прочее",
+  "sni.now": "как сейчас",
+  "sni.site": "сайт за ним",
+  "sni.nginx": "сайт (nginx)",
+  "sni.ttOn": "TrustTunnel на 443 — включается в настройках TrustTunnel",
+  "sni.ttLink": "Настройки TrustTunnel",
+  "sni.ttOff": "не включён",
+  "sni.confT": "Включить общий порт 443?",
+  "sni.offT": "Выключить общий порт 443?",
+  "sni.on": "включён",
+  "sni.off": "выключен",
+  "sni.free": "не занят",
+  "sni.closed": "закрываются",
+  "sni.install": "Сначала поставим: {packages}",
+  "sni.dClose": "Кроме TrustTunnel «на 443», соединения на 443 закрываются: другого хозяина у 443 здесь нет",
+  "sni.busyOn": "Включаем общий порт 443…",
+  "sni.busyOff": "Выключаем общий порт 443…",
+  "sni.onDone": "Общий порт 443 включён",
+  "sni.offDone": "Общий порт 443 выключен",
+  "sni.failed": "Последнее включение не удалось: {why}",
+  "sni.unitDown": "Разборщик не работает — сторож перезапустит его в течение минуты.",
+  "sni.notAlone": "443 держит не только разборщик — смотрите ss -ltnp 'sport = :443'.",
+  "sni.mapOld": "Карта разборщика отстала от настроек сервера — сторож перечитает её в течение минуты."
+};

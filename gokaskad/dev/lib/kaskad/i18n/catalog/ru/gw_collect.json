@@ -11,6 +11,8 @@
  "gw_collect.log.live_not_written": "GW collect: live.json не записан — {kind}: {error}",
  "gw_collect.log.moved": "GW после перезагрузки: устройства переведены на другие выходы — {moves}",
  "gw_collect.log.nested_lock": "GW collect: ОШИБКА — вложенная блокировка состояния ({where}): {error}; такт не выполнен",
+ "gw_collect.log.obs_back": "GW xray: observatory шлюза снова проверяет выходы VLESS",
+ "gw_collect.log.obs_frozen": "GW xray: observatory шлюза не обновлял проверки выходов VLESS {s} с, а xray работает — выходы проверяются своими пробами (probe-<id>): пока пробы отвечают, по молчанию не снимаются; xray сборщик не перезапускает (перезапуск оборвал бы все соединения через xray)",
  "gw_collect.log.pool_busy": "GW collect: пул выходов занят скриптом (egress_pool_locked) — удалённые выходы уберу из групп на следующем такте",
  "gw_collect.log.renumbered": "GW exits: строки пула {lines} сменили выход — соединения клиентов через них сброшены ({n})",
  "gw_collect.log.renumbered_no_conntrack": "GW exits: строки пула {lines} сменили выход — conntrack не установлен, старые соединения клиентов не сброшены (они переподключатся сами)",

@@ -23,6 +23,10 @@ order above, and xray (rules in this order, first match wins) agrees with it.
 IPv4 ranges for the kernel: CIDRs merged into maximal ranges (``a.b.c.d/n`` when a range is exactly a prefix,
 else ``a.b.c.d-e.f.g.h``), IPv6 dropped (the gateway carries IPv4 only) and counted, prefixes shorter than
 /8 dropped (no country is a /7: such an entry is a broken list, not «everything directly»).
+
+IPv6 networks for the kernel (V6T, k3/handoff/SPEC-V6T-2026-11-02.md Р-5: gw_ru6 of ``ip6 kaskad6``) — only through
+``check6``: a prefix shorter than /19, anything outside 2000::/3, a network that meets the prefix of V6T or gw_priv6
+— dropped and counted (a downloaded ``::/0`` or ``2000::/3`` would send all IPv6 directly past the exit).
 """
 
 import ipaddress
@@ -99,6 +103,35 @@ def parse_range(text):
         return start, end
     n = ipaddress.IPv4Network(s, strict=False)
     return int(n.network_address), int(n.broadcast_address)
+
+
+MIN_PREFIX6 = 19                     # RIPE gives an LIR a /29 at the most, a country never fits a /18 (Р-5)
+GLOBAL6 = ipaddress.IPv6Network("2000::/3")
+
+
+def check6(nets, own=(), private=()):
+    """Р-5: [(network int, prefix)] of IPv6 of the lists -> {"nets": [collapsed networks as text], "kept": n,
+    "dropped": n}. Dropped: a prefix shorter than MIN_PREFIX6, a network not inside 2000::/3, one that meets a network
+    of ``own`` (the prefix of V6T) or of ``private`` (gw_priv6), anything that is not a network of IPv6 at all."""
+    bad = []
+    for x in list(own or ()) + list(private or ()):
+        try:
+            bad.append(ipaddress.IPv6Network(str(x), strict=False))
+        except ValueError:
+            continue
+    keep, dropped = [], 0
+    for item in nets or ():
+        try:
+            n, p = item
+            net = ipaddress.IPv6Network((int(n), int(p)), strict=False)
+        except (TypeError, ValueError):
+            dropped += 1
+            continue
+        if net.prefixlen < MIN_PREFIX6 or not net.subnet_of(GLOBAL6) or any(net.overlaps(b) for b in bad):
+            dropped += 1
+            continue
+        keep.append(net)
+    return {"nets": [str(x) for x in ipaddress.collapse_addresses(keep)], "kept": len(keep), "dropped": dropped}
 
 
 def text_cidrs(text):

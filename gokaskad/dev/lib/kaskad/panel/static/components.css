@@ -777,6 +777,8 @@ html[lang="en"] noscript .kk-ns-sep, html[lang="ru"] noscript .kk-ns-sep { displ
 .kk-rnh > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .kk-rnb { flex: none; opacity: .7; }
 .kk-rnb:hover, .kk-rnb:focus-visible { opacity: 1; }
+/* r3 ч. 2 (детектор ctl): «Переименовать» в шапке листа — высотой «Закрыть» рядом (gx-close 36), не 32 */
+.gx-sheet__head .kk-rnb { width: 36px; height: 36px; }
 .kk-idh { font-size: var(--fs-xs); color: var(--text-3); padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; cursor: help; }
 .kk-idh:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 /* Телефон (М-2 стенда 3.3.7.13; макет «Порядок в группах» Т1–Т4, gx-msbar): «Изменений: N · Что изменится» — строкой,

@@ -1,0 +1,11 @@
+{
+ "gw_v6sys.write": "could not write {file}: {error}",
+ "gw_v6sys.refused": "sysctl {key}={value}: {error}",
+ "gw_v6sys.ifname": "the server’s IPv6 comes from RA on interfaces with an unusual name ({ifaces}) — IPv6 forwarding stays off, otherwise the address would expire",
+ "gw_v6sys.forwarding": "IPv6 forwarding is off (net.ipv6.conf.all.forwarding = {got})",
+ "gw_v6sys.accept_ra": "accept_ra = 1 on {iface}: with IPv6 forwarding the kernel ignores RA, and the server’s IPv6 address will expire",
+ "gw_v6sys.file": "the file {file} is not the way Kaskad writes it",
+ "gw_v6sys.removed": "{file} removed",
+ "gw_v6sys.restore_failed": "GW IPv6 of the devices: the system settings were not fully undone — {errors}",
+ "gw_v6sys.unread": "could not read {key} — IPv6 forwarding stays off: without the value before, it could not be given back on the switch-off"
+}

@@ -113,7 +113,7 @@ import time
 
 from .. import __version__, backup, errors, forwards, ghkey, paths, snapshot, state, sysrun, util
 from ..errors import KaskadError
-from ..gw import addr, awgengine, exits, exitsubs, inlog, live, model, ops, registry
+from ..gw import addr, awgengine, cfg, exits, exitsubs, inlog, live, model, ops, registry, ugroups
 from ..gw import policy_ops as pops
 from ..gw import rev as grev
 from ..i18n import tr
@@ -341,13 +341,15 @@ def _inbound_rows(st, lv):
         rec = model.inbound(st, r["kind"])
         l = lin.get(r["kind"]) if lv is not None else None
         r["why"] = None
+        r["idle"] = False
         if r["installed"] and r["enabled"] and g["enabled"]:
             r["running"] = l.get("running") if l else None
+            r["idle"] = r["running"] is False and bool(l and l.get("idle"))    # waits as designed (TT: no account)
             r["sessions"] = l.get("sessions") if l else None
             # what the adapter said in the collector's last round (live.json): its warnings and, for an inbound
             # that does not run, why — nothing runs for a request (inbound_list above is without status)
             r["warnings"] = [w for w in (l or {}).get("warnings") or [] if isinstance(w, str)]
-            r["why"] = (l or {}).get("why") if r["running"] is False else None
+            r["why"] = (l or {}).get("why") if r["running"] is False and not r["idle"] else None
         elif not r["installed"]:
             r["running"], r["sessions"] = False, 0
         else:
@@ -386,7 +388,7 @@ def _hy2_view(st):
 def _inbound_fail(st, r, gw_on):
     """3.3.3: why an installed inbound does not work (kaskad.gw.inlog.fail_info): the journal only for one that does
     not run, «closed» — the file of issues only. Never a broken view."""
-    if not (r["installed"] and r["enabled"] and gw_on) or r.get("running") is None:
+    if not (r["installed"] and r["enabled"] and gw_on) or r.get("running") is None or r.get("idle"):
         return None
     try:
         return inlog.fail_info(runner(), r["kind"], r, st)
@@ -828,9 +830,20 @@ def gw_addresses(req):
     except KaskadError as e:
         raise routes.core_error(e)
     out = dict(doc, ok=True, mip=md, page=addresses.page(st, doc), ver=mip.addresses_ver(st))
+    give, give_warn = _give_doc(st, doc)
+    out.update(give)
     failed = xray.after_failed()                        # REV-3315-p3 З-1: a write said «готово», xray did not follow
     out["warnings"] = [tr("gw_addresses.warn.xray_after_failed", err=failed["err"])] if failed else []
+    if give_warn:                                       # REV-3317-Sh5 З-3: ``give: null`` — the page still opens
+        out["warnings"].append(give_warn)
     return json_response(out)
+
+
+def _give_doc(st, doc):
+    """3.3.7.17 (SPEC-R4 §5.2, CONTRACT-3317-give §9): ``give`` and ``nums`` of the page — one shape with ``kaskadctl gw
+    addresses --json`` (``gw/cli_addr.give_doc``); -> ``(part, warning | None)``."""
+    from ..gw import cli_addr
+    return cli_addr.give_doc(st, doc)
 
 
 def _xray_after(req, fn, *args, **kw):
@@ -914,22 +927,173 @@ def gw_addresses_in6(req):
                  "ver": mip.addresses_ver(state.load()), "xray_after": res["xray_after"]})
 
 
+ROLES = ("give", "reserve", "off")
+GIVE_MODES = ("one", "mix", "all")
+GIVE_V6 = ("on", "off", "auto")
+GIVE_LATER = ("weight", "show", "fallback")      # SPEC-R4 §3.2: the keys of 3.3.7.18 (drop_dark — Ш9, rotate — Ш10)
+
+
+def _addr_dry(req, res):
+    """The answer of a dry run of a write of the addresses (CONTRACT-3317-give §6): ``ver`` now, ``changes``, what
+    the write without ``yes`` would ask (``confirm``) — nothing written. ``warnings`` — what the write would say besides
+    (``mip.set_give``: «через N дней переедут ≈ X», REV-3317-IP2-Sh10 Н1), only where the core says it."""
+    extra = {"warnings": _warnings(res)} if isinstance(res, dict) and "warnings" in res else {}
+    return ok(dry=True, ver=res.get("ver"), changes=res.get("changes") or {}, confirm=res.get("confirm") or [], **extra)
+
+
+def _addr_written(req, res, **keys):
+    return ok(**dict(keys, text=res.get("text"), warnings=_warnings(res), changes=res.get("changes") or {},
+                     ver=_mip().addresses_ver(state.load()), xray_after=bool(res.get("xray_after"))))
+
+
+def _mip():
+    from ..gw import mip
+    return mip
+
+
+@route("PUT", r"/api/gw/addresses/role")
+def gw_addresses_role(req):
+    """3.3.7.17 Ш5 (SPEC-R4 §3.1, §5.2; CONTRACT-3317-give §6, §10): ``{ip, role: "give"|"reserve"|"off", yes?, ver}``
+    — «Приём» of one address: «принимать и выдавать», «только принимать» (резерв), «не принимать». ``mip.set_role``
+    with the same ``local``, ``env`` and ``back`` as ``PUT …/in`` (REV С-1: without ``local`` the lock «панель открыта
+    по этому адресу» says nothing). ``?dry=1`` — «Что изменится» (``changes``, ``confirm``) and the ``ver`` now,
+    nothing written, ``ver`` not needed. Devices on the address, a restart of xray — 409 ``need: "confirm"``, the same
+    body with ``"yes": true`` writes; ``ver`` required (400 ``ver_required``, another — 409 ``object_changed``)."""
+    mip = _mip()
+    b = req.json()
+    _addr_body(b, ("ip", "role", "yes"))
+    ip = b.get("ip")
+    if not isinstance(ip, str) or not 0 < len(ip) <= 64:
+        _refused(pops.bad_field("ip"))
+    if b.get("role") not in ROLES:
+        _refused(pops.bad_field("role"))
+    yes = bool(_bool(b, "yes", False))
+    dry = _dry(req)
+    want = _need_ver(req, b, dry=dry)
+    kw = dict(local=req.local_ip if req.listener in ("public", "proxy") else None, env={},
+              back=tr("gw_mip.back_panel"), yes=yes, want_ver=want, panel=True)
+    if dry:
+        return _addr_dry(req, _pcall(mip.set_role, runner(), ip, b["role"], dry=True, **kw))
+    res = _xray_after(req, mip.set_role, runner(), ip, b["role"], **kw)
+    return _addr_written(req, res, ip=res.get("ip", ip), role=res.get("role", b["role"]), n=res.get("n"))
+
+
 @route("PUT", r"/api/gw/addresses/give")
 def gw_addresses_give(req):
-    """3.3.7.15 F13: ``{"ip6": IPv6 | null, "yes"?, "ver"}`` — «принимать и выдавать» of an IPv6: the subscription gives
-    it as an extra line after the IPv4 ones (null — no IPv6 line). A restart of xray (VLESS Reality listens on IPv6 by
-    this choice) — 409 ``need: "confirm"`` with ``consequences``, the same body with ``"yes": true`` writes; an IPv4 —
-    refused (the next release); ``ver`` of ``GET /api/gw/addresses`` required."""
-    from ..gw import mip
+    """3.3.7.17 Ш5 (SPEC-R4 §3.6, §5.2; CONTRACT-3317-give §6, §10): ``{mode?: "one"|"mix"|"all", v6?: "on"|"off"|"auto",
+    yes?, ver}`` — the giving of the server (``mip.set_give``; ``auto`` — «Строки IPv6» by Р-6 again); ``?dry=1`` —
+    «Что изменится» and the ``ver`` now. Devices with files that would wait for new settings — 409 ``need:
+    "confirm"``, the same body with ``"yes": true`` writes. The keys of 3.3.7.18 (weights, rotation…) — 400 «пока не
+    поддерживается». 3.3.7.15 F13 (compatibility, ``set_give6``): ``{"ip6": IPv6 | null, "yes"?, "ver"}`` — this
+    IPv6 given, the others reserve (null — every IPv6 reserve); ``ip6`` with ``mode``/``v6`` — 400 ``field``, no dry
+    run. ``ver`` of ``GET /api/gw/addresses`` required for a write. 3.3.7.17 Ш9: ``{drop_dark: bool, yes?, ver}`` —
+    «Убирать замолчавшие» (``edge.set_drop``; ``?dry=1`` too), alone: with ``mode``/``v6``/``ip6``/``rotate`` — 400
+    ``field``. Ш10: ``rotate`` — «Менять адрес раз в N дней» of the subscription: a whole 1..90 or null (off: 409
+    ``confirm`` while subscriptions move now), alone or with ``mode``/``v6`` (``mip.set_give``); the answer has
+    ``rotate`` (``give.rotate_of`` | null)."""
+    mip = _mip()
     b = req.json()
-    _addr_body(b, ("ip6", "yes"))
-    if "ip6" not in b or not (b["ip6"] is None or isinstance(b["ip6"], str) and 0 < len(b["ip6"]) <= 64):
-        raise HttpError(400, tr("gw_mip.err.give6_body"))
-    want = _need_ver(req, b)
-    res = _xray_after(req, mip.set_give6, runner(), ip=b["ip6"], yes=bool(_bool(b, "yes", False)), want_ver=want,
-                      panel=True)
-    return ok(give6=res["give6"], text=res["text"], warnings=_warnings(res), ver=mip.addresses_ver(state.load()),
-              xray_after=res["xray_after"])
+    for k in GIVE_LATER:
+        if k in b:
+            from ..gw import give
+            _refused(give.later(k))                         # CONTRACT §1: ``give.later(field)`` — the ready refusal
+    _addr_body(b, ("mode", "v6", "ip6", "yes", "drop_dark", "rotate"))
+    yes = bool(_bool(b, "yes", False))
+    dry = _dry(req)
+    if "drop_dark" in b:
+        from ..gw import edge
+        if "mode" in b or "v6" in b or "ip6" in b or "rotate" in b or not isinstance(b["drop_dark"], bool):
+            _refused(pops.bad_field("drop_dark"))
+        want = _need_ver(req, b, dry=dry)
+        kw = dict(yes=yes, want_ver=want, panel=True)
+        if dry:
+            return _addr_dry(req, _pcall(edge.set_drop, runner(), b["drop_dark"], dry=True, **kw))
+        res = _xray_after(req, edge.set_drop, runner(), b["drop_dark"], **kw)
+        return _addr_written(req, res, drop_dark=res.get("drop_dark"))
+    if "ip6" in b:
+        if "mode" in b or "v6" in b or "rotate" in b:
+            _refused(pops.bad_field("ip6"))
+        if dry:
+            _refused(pops.bad_field("dry"))
+        if not (b["ip6"] is None or isinstance(b["ip6"], str) and 0 < len(b["ip6"]) <= 64):
+            raise HttpError(400, tr("gw_mip.err.give6_body"))
+        want = _need_ver(req, b)
+        res = _xray_after(req, mip.set_give6, runner(), ip=b["ip6"], yes=yes, want_ver=want, panel=True)
+        return ok(give6=res["give6"], text=res["text"], warnings=_warnings(res), ver=mip.addresses_ver(state.load()),
+                  xray_after=res["xray_after"])
+    if "mode" not in b and "v6" not in b and "rotate" not in b:
+        _refused(pops.bad_field("mode"))
+    if "mode" in b and b["mode"] not in GIVE_MODES:
+        _refused(pops.bad_field("mode"))
+    if "v6" in b and b["v6"] not in GIVE_V6:
+        _refused(pops.bad_field("v6"))
+    rot = b.get("rotate")
+    if "rotate" in b and rot is not None:
+        try:
+            mip.rotate_arg(rot)                             # 400 ``field`` with the words of the core: a whole 1..90
+        except KaskadError as e:
+            _refused(e)
+        if not isinstance(rot, int):
+            _refused(pops.bad_field("rotate"))              # "off" is the CLI's word: the body says null
+    want = _need_ver(req, b, dry=dry)
+    kw = dict(mode=b.get("mode"), v6=b.get("v6"), yes=yes, want_ver=want, panel=True)
+    if "rotate" in b:
+        kw["rotate"] = "off" if rot is None else rot
+    if dry:
+        return _addr_dry(req, _pcall(mip.set_give, runner(), dry=True, **kw))
+    res = _xray_after(req, mip.set_give, runner(), **kw)
+    extra = {"rotate": res.get("rotate")} if "rotate" in b else {}
+    return _addr_written(req, res, mode=res.get("mode"), v6=res.get("v6"), **extra)
+
+
+@route("PUT", r"/api/gw/addresses/back")
+def gw_addresses_back(req):
+    """3.3.7.17 Ш9 (SPEC-IP2 §4.2, В3): ``{ip, yes?, ver}`` — «Вернуть» the address the guard «замолчал» took out of
+    the giving (``edge.back``: the state is not written, Р-21); ``?dry=1`` — to whom it comes back (``changes``),
+    ``ver`` not needed. Not taken out — 409 ``not_dark``; devices with files that would wait — 409 ``need:
+    "confirm"``, the same body with ``"yes": true`` returns it; ``ver`` required (another — 409 ``object_changed``)."""
+    from ..gw import edge
+    b = req.json()
+    _addr_body(b, ("ip", "yes"))
+    ip = b.get("ip")
+    if not isinstance(ip, str) or not 0 < len(ip) <= 64:
+        _refused(pops.bad_field("ip"))
+    yes = bool(_bool(b, "yes", False))
+    dry = _dry(req)
+    want = _need_ver(req, b, dry=dry)
+    if dry:
+        return _addr_dry(req, _pcall(edge.back, runner(), ip, want_ver=want, yes=yes, dry=True, panel=True))
+    res = _pcall(edge.back, runner(), ip, want_ver=want, yes=yes, panel=True)
+    return _addr_written(req, res, ip=res.get("ip", ip), n=res.get("n"))
+
+
+def has_names():
+    from ..gw import cli_addr
+    return cli_addr.has_names()
+
+
+def names_route():
+    """``PUT /api/gw/addresses/name`` ``{ip, name | null, ver}`` (Ш6, a long request — as the certificate of the site):
+    the name of an address for VLESS TLS (``addrnames.set_name``); 409 ``dns``, ``cert``, ``object_changed``. The name
+    is answered under ``host`` (masked by the stream mode, REV З-6). Registered only by ``has_names()``."""
+    @route("PUT", r"/api/gw/addresses/name")
+    def gw_addresses_name(req):
+        from ..gw import addrnames
+        b = req.json()
+        _addr_body(b, ("ip", "name"))
+        ip, name = b.get("ip"), b.get("name")
+        if not isinstance(ip, str) or not 0 < len(ip) <= 64:
+            _refused(pops.bad_field("ip"))
+        if "name" not in b or not (name is None or isinstance(name, str) and 0 < len(name) <= 253):
+            _refused(pops.bad_field("name"))
+        want = _need_ver(req, b)
+        res = _xray_after(req, addrnames.set_name, runner(), ip, name, want_ver=want)
+        return _addr_written(req, res, ip=ip, host=res.get("host", res.get("name")))
+    return gw_addresses_name
+
+
+if has_names():
+    names_route()
 
 
 @route("PUT", r"/api/gw/addresses/direct")
@@ -1040,15 +1204,17 @@ def gw_host(req):
 
 @route("PUT", r"/api/gw/route")
 def gw_route(req):
-    """The default route of the node (§7.9, проверка 19, З-4): ``{via, fail, ver}``, ``?dry=1``; without ``ver`` — 400
-    ``ver_required``, another — 409 ``object_changed``."""
+    """The default route of the node (§7.9, проверка 19, З-4): ``{via, fail, ver, direct_ok?}``, ``?dry=1``; without
+    ``ver`` — 400 ``ver_required``, another — 409 ``object_changed``; past the exits more than before without
+    ``direct_ok`` — 409 ``direct_ok`` (``cfg.default_direct``, 03.11)."""
     b = req.json()
     via, fail = _route_args(b)
     if not via:
         raise HttpError(400, tr("panel.api.routeMissing"))
     dry = _dry(req)
     want = _need_ver(req, b, dry)
-    res = _pcall(pops.set_route, runner(), "default", None, via, fail, want_ver=want, dry=dry)
+    res = _pcall(pops.set_route, runner(), "default", None, via, fail, want_ver=want, dry=dry,
+                 direct_ok=_bool(b, "direct_ok", False) is True)
     if dry:
         return ok(**dict((k, v) for k, v in res.items() if k != "ok"))
     return ok(route=res["route"], ver=res["ver"], moves=res.get("moves"), warnings=_warnings(res))
@@ -1117,7 +1283,7 @@ def gw_inbound_port(req):
               text=res.get("text") or "", warnings=_warnings(res))
 
 
-SETTINGS_FORM = ("port", "proto", "mtu", "tls", "dry", "yes", "force", "safe", "ver")
+SETTINGS_FORM = ("port", "proto", "mtu", "tls", "dry", "yes", "force", "safe", "ver", "h3", "on443")   # h3, on443 — TrustTunnel
 
 
 def _settings_mtu(b):
@@ -1159,7 +1325,8 @@ def gw_inbound_settings(req):
     res = _call(ops.inbound_settings, runner(), req.match.group("kind"), port=_port(b.get("port"), "port"), proto=proto,
                 mtu=_settings_mtu(b), tls=tls, net=b.get("net"), dry=dry, yes=bool(_bool(b, "yes", False)),
                 force=bool(_bool(b, "force", False)), safe=bool(_bool(b, "safe", False)),
-                who={"via": "panel", "ip": req.client_ip}, ver=want)
+                who={"via": "panel", "ip": req.client_ip}, ver=want, h3=_bool(b, "h3", None),
+                on443=_bool(b, "on443", None))
     out = dict((k, v) for k, v in res.items() if k not in ("ok", "apply"))
     out["warnings"] = _warnings(res)
     return ok(**out)
@@ -1344,15 +1511,20 @@ def _people_view(fresh):
             obj[key] = exits.route_view(st, obj[key], pol)
         return obj
 
+    # «Как по умолчанию» / «Как у пользователя» of the old route window — what it gives NOW (3.3.7.16 Ф2, REV-3316-a2
+    # С-1): a member of a group of users takes the path of his group (or of a template), not of the node
+    inh = cfg.Inherit(st)
     users = [rv(dict(u, devices=len([d for d in g["devices"] if d.get("user") == u.get("id")]),
                      page=bool(pages.get(u.get("id"))), sub=bool(subs.get(u.get("id"))),
-                     route_ver=pops.route_ver(u)), "route") for u in g["users"]]
+                     route_ver=pops.route_ver(u),
+                     route_inherit=exits.route_view(st, inh.route("user", u), pol)), "route") for u in g["users"]]
     nets = _nets(st, doc if fresh else None)
     ru_nets = _ru_nets(st, doc if fresh else None)
     devs = []
     for d in g["devices"]:
         r = rv(dict(d, route_ver=pops.route_ver(d)), "route")
         r["route_effective"] = exits.route_view(st, model.route_of(st, d), pol)
+        r["route_inherit"] = exits.route_view(st, inh.route("device", d), pol)
         r["user_name"] = names.get(d.get("user"), "")
         r["live"] = ldev.get(d.get("id")) if ldev is not None else None
         r["net"] = nets.get(d.get("id"))
@@ -1478,9 +1650,12 @@ _DID = r"(?P<id>d-[0-9a-f]{8})"
 
 @route("POST", r"/api/gw/users")
 def gw_user_add(req):
+    """``{name, via?, fail?, direct_ok?}`` — his own route past the exits only with ``direct_ok`` (409 ``direct_ok``,
+    REV-3316-final З2; the window «Пускать напрямую?» of the panel asks first)."""
     b = req.json()
     via, fail = _route_args(b)
-    u = _call(ops.user_add, runner(), _str(b, "name", True, 64), via, fail)
+    u = _call(ops.user_add, runner(), _str(b, "name", True, 64), via, fail,
+              direct_ok=_bool(b, "direct_ok", False) is True)
     return ok(user=u)
 
 
@@ -1495,13 +1670,14 @@ def gw_user_del(req):
 
 @route("PUT", r"/api/gw/users/%s/route" % _UID)
 def gw_user_route(req):
-    """The route of a person with its ``ver`` (§7.9 «Версия объекта»), ``?dry=1``."""
+    """The route of a person with its ``ver`` (§7.9 «Версия объекта»), ``?dry=1``; ``direct_ok`` — «как выше» by his
+    group of users goes past the exits (3.3.7.16, REV-3316-a2 С-1: else 409 ``direct_ok`` with the list)."""
     b = req.json()
     via, fail = _route_args(b)
     dry = _dry(req)
     want = _need_ver(req, b, dry)
     res = _pcall(pops.set_route, runner(), "user", req.match.group("id"), via or "inherit", fail, want_ver=want,
-                 dry=dry)
+                 dry=dry, direct_ok=_bool(b, "direct_ok", False) is True)
     if dry:
         return ok(**dict((k, v) for k, v in res.items() if k != "ok"))
     return ok(user=res["user"], ver=res["ver"], moves=res.get("moves"), warnings=_warnings(res))
@@ -1516,11 +1692,12 @@ def gw_user_enabled(req):
 
 @route("POST", r"/api/gw/devices")
 def gw_device_add(req):
+    """``{user, name, kind?, platform?, access?, via?, fail?, direct_ok?}`` — as ``POST /api/gw/users``."""
     b = req.json()
     via, fail = _route_args(b)
     res = _call(ops.device_add, runner(), _str(b, "user", True, 64), _str(b, "name", True, 64),
                 kind=_str(b, "kind", max_len=16) or "other", platform=_str(b, "platform", max_len=16) or "other",
-                access=_kinds(b.get("access")), via=via, fail=fail)
+                access=_kinds(b.get("access")), via=via, fail=fail, direct_ok=_bool(b, "direct_ok", False) is True)
     return ok(device=res["device"], warnings=_warnings(res))
 
 
@@ -1561,13 +1738,13 @@ def gw_device_access(req):
 
 @route("PUT", r"/api/gw/devices/%s/route" % _DID)
 def gw_device_route(req):
-    """The route of a device with its ``ver`` (§7.9 «Версия объекта»), ``?dry=1``."""
+    """The route of a device with its ``ver`` (§7.9 «Версия объекта»), ``?dry=1``; ``direct_ok`` — as for a person."""
     b = req.json()
     via, fail = _route_args(b)
     dry = _dry(req)
     want = _need_ver(req, b, dry)
     res = _pcall(pops.set_route, runner(), "device", req.match.group("id"), via or "inherit", fail, want_ver=want,
-                 dry=dry)
+                 dry=dry, direct_ok=_bool(b, "direct_ok", False) is True)
     if dry:
         return ok(**dict((k, v) for k, v in res.items() if k != "ok"))
     return ok(device=res["device"], ver=res["ver"], moves=res.get("moves"), warnings=_warnings(res))
@@ -1670,6 +1847,12 @@ def gw_offers(req):
 
 # ── exits ──────────────────────────────────────────────────────────────────
 
+def _exits_files():
+    """The files ``GET /api/gw/exits`` is made of (its cache in the process and ``GET /api/gw/exits/fp``)."""
+    return [paths.state(), exits.snapshot_path(), paths.egress_up(), paths.egress_parser(), exitsubs.path(),
+            grev.ru_pool_path(), paths.pins_json(), paths.traffic_json(), paths.metrics_db()]
+
+
 @route("GET", r"/api/gw/exits")
 def gw_exits(req):
     def view():
@@ -1686,8 +1869,7 @@ def gw_exits(req):
         if err:
             out["error"] = err
         return out
-    files = [paths.state(), exits.snapshot_path(), paths.egress_up(), paths.egress_parser(), exitsubs.path(),
-             grev.ru_pool_path(), paths.pins_json(), paths.traffic_json(), paths.metrics_db()]
+    files = _exits_files()
     _, _, fresh = _live_now()
     out = dict(snapshot.derived(("exits", weblang.current()), files, view))
     out["subs"] = exitsubs.listing()                  # «обновлена 3 ч назад» moves with the clock: never cached
@@ -1883,6 +2065,338 @@ def gw_exit_sub_del(req):
     return ok(id=res["id"], removed=res["removed"], text=res["text"], rev=res.get("rev"))
 
 
+# ── groups of users (3.3.7.16 Ф1; handoff/briefs/CONTRACT-3316-cfg.md «Группы пользователей») ──────────────────────
+# A write that may change the path of somebody (the members, the deletion) takes ``confirm_not_rf`` + ``orgs`` (⚠РФ, as
+# ``/api/rules``) and ``direct_ok`` (409 ``direct_ok`` with the list «пойдут мимо выходов» without it); ``?dry=1`` —
+# «Что изменится» without a write; ``PUT``/``DELETE`` — the ``ver`` of the group (400 ``ver_required``, 409
+# ``object_changed``); a group that is not there — 404 ``gone``. An unknown field of a body — 400 ``field``.
+
+_UGID = r"(?P<gid>ug-[0-9a-f]{6})"
+_UG_MEMBERS_MAX = 10000
+
+
+def _ugroup_json(g, st=None):
+    """A group in the answers (CONTRACT §5): {"id", "name", "users", "ver"} and, with ``st``, «Путь трафика» and
+    «Подписка» of the group — {"src", "tpl", "broken"} / {"src", "tpl", "broken"} (``cfg.ugroup_row``)."""
+    out = {"id": g["id"], "name": g["name"], "users": list(g["users"]), "ver": ugroups.ver(g)}
+    if st is not None:
+        out.update(cfg.ugroup_row(st, g))
+    return out
+
+
+def _only(body, allowed):
+    extra = sorted(k for k in body if k not in allowed)
+    if extra:
+        _refused(pops.bad_field(extra[0]))
+
+
+def _path_args(body):
+    """(``rf``, ``direct_ok``) of a write that may change the path (CONTRACT «Договор записи»)."""
+    from ..rules.panel import rf_of
+    return rf_of(body), _bool(body, "direct_ok", False) is True
+
+
+def _members_arg(body):
+    v = body.get("users")
+    if v is None:
+        return None
+    if not isinstance(v, list) or len(v) > _UG_MEMBERS_MAX:
+        _refused(pops.bad_field("users"))
+    return v
+
+
+def _ugroup_answer(res):
+    out = dict((k, v) for k, v in res.items() if k not in ("ok", "apply", "ugroup"))
+    if isinstance(res.get("ugroup"), dict) and "users" in res["ugroup"]:
+        out["ugroup"] = _ugroup_json(res["ugroup"], _st())
+    elif "ugroup" in res:
+        out["ugroup"] = res["ugroup"]
+    if not res.get("dry"):
+        out["warnings"] = _warnings(res)
+    return ok(**out)
+
+
+@route("GET", r"/api/gw/ugroups")
+def gw_ugroups(req):
+    st = _st()
+    return json_response({"items": [_ugroup_json(g, st) for g in ugroups.load(st)], "max": ugroups.MAX})
+
+
+@route("GET", r"/api/gw/ugroups/%s" % _UGID)
+def gw_ugroup_get(req):
+    st = _st()
+    g = ugroups.find(st, req.match.group("gid"))
+    if g is None:
+        _refused(pops.gone("ugroup", req.match.group("gid")))
+    return json_response(_ugroup_json(g, st))
+
+
+@route("GET", r"/api/gw/ugroups/%s/paths" % _UGID)
+def gw_ugroup_paths(req):
+    """The map of the path of a group (CONTRACT §6.2): every device of its members — «Куда» and «Российские сайты»
+    with their origin; no secrets."""
+    doc = cfg.paths(_st(), req.match.group("gid"))
+    if doc is None:
+        _refused(pops.gone("ugroup", req.match.group("gid")))
+    return json_response(doc)
+
+
+@route("POST", r"/api/gw/ugroups")
+def gw_ugroup_add(req):
+    b = req.json()
+    _only(b, ("name", "users", "confirm_not_rf", "orgs", "direct_ok"))
+    name = b.get("name")
+    if not isinstance(name, str):
+        raise HttpError(400, tr("panel.api.nameString"))
+    rf, direct_ok = _path_args(b)
+    dry = _dry(req)
+    res = _pcall(ops.ugroup_add, runner(), name, _members_arg(b) or [], dry=dry, rf=rf, direct_ok=direct_ok)
+    return _ugroup_answer(res)
+
+
+@route("PUT", r"/api/gw/ugroups/%s" % _UGID)
+def gw_ugroup_set(req):
+    """The name and/or the members ``{ver, name?, users?, confirm_not_rf?, orgs?, direct_ok?}`` (``users`` — the whole
+    new list)."""
+    b = req.json()
+    _only(b, ("name", "users", "ver", "confirm_not_rf", "orgs", "direct_ok"))
+    if "name" not in b and "users" not in b:
+        raise HttpError(400, tr("panel.api.fieldMissing", field="users"))
+    name = b.get("name")
+    if "name" in b and not isinstance(name, str):
+        raise HttpError(400, tr("panel.api.nameString"))
+    rf, direct_ok = _path_args(b)
+    dry = _dry(req)
+    want = _need_ver(req, b, dry)
+    res = _pcall(ops.ugroup_update, runner(), req.match.group("gid"), name=name if "name" in b else None,
+                 users=_members_arg(b), want_ver=want, dry=dry, rf=rf, direct_ok=direct_ok)
+    return _ugroup_answer(res)
+
+
+@route("DELETE", r"/api/gw/ugroups/%s" % _UGID)
+def gw_ugroup_delete(req):
+    """«Удалить группу»: ``?dry=1``; ``ver`` in the body or ``?ver=``; the body — ``{ver?, confirm_not_rf?, orgs?,
+    direct_ok?}``. The users stay, without a group."""
+    b = req.json()
+    _only(b, ("ver", "confirm_not_rf", "orgs", "direct_ok"))
+    rf, direct_ok = _path_args(b)
+    dry = _dry(req)
+    want = _need_ver(req, b, dry)
+    res = _pcall(ops.ugroup_delete, runner(), req.match.group("gid"), want_ver=want, dry=dry, rf=rf,
+                 direct_ok=direct_ok)
+    return _ugroup_answer(res)
+
+
+# ── the path by levels (3.3.7.16 Ф2; CONTRACT-3316-cfg §6.2–§6.3) ───────────────────────────────────────────────────
+# ``GET`` — the two fields of the path with their origin and the recipe of the subscription, each section with its
+# ``ver``; ``PUT`` — one section: ``value`` | ``tpl`` | ``inherit`` with the ``ver`` of the level, ⚠РФ and «мимо
+# выходов» as every write that may change the path (§3).
+
+_CFG = r"/api/gw/cfg/(?P<level>user|device|ugroup)/(?P<ref>u-[0-9a-f]{8}|d-[0-9a-f]{8}|ug-[0-9a-f]{6})"
+_CFG_PREFIX = {"user": "u-", "device": "d-", "ugroup": "ug-"}
+
+
+def _cfg_target(req):
+    level, ref = req.match.group("level"), req.match.group("ref")
+    if not ref.startswith(_CFG_PREFIX[level]):
+        _refused(pops.gone(level, ref))
+    return level, ref
+
+
+@route("GET", _CFG)
+def gw_cfg_get(req):
+    level, ref = _cfg_target(req)
+    st = _st()
+    obj = cfg.find_level(st, level, ref)
+    if obj is None:
+        _refused(pops.gone(level, ref))
+    return json_response(cfg.show(st, level, obj))
+
+
+@route("PUT", _CFG)
+def gw_cfg_set(req):
+    """``{section: "path"|"sub"|"addr", value? | tpl? | inherit?: true, ver, confirm_not_rf?, orgs?, direct_ok?,
+    yes?}`` — exactly one of ``value``/``tpl``/``inherit``; ``?dry=1`` — «Что изменится» and the ``ver`` now.
+    3.3.7.17 (SPEC-R4 §3.7, §5.2): ``yes`` — the consequences of the section ``addr`` confirmed (an IPv6 pinned to a
+    device: 409 ``need: "confirm"`` without it; ``ops.cfg_set``, Ш2); passed only when true — the call without it is
+    that of 3.3.7.16."""
+    level, ref = _cfg_target(req)
+    b = req.json()
+    _only(b, ("section", "value", "tpl", "inherit", "ver", "confirm_not_rf", "orgs", "direct_ok", "yes"))
+    section = b.get("section")
+    if section not in cfg.SECTIONS:
+        _refused(pops.bad_field("section"))
+    if "inherit" in b and b["inherit"] is not True:
+        _refused(pops.bad_field("inherit"))
+    if "tpl" in b and not isinstance(b["tpl"], str):
+        _refused(pops.bad_field("tpl"))
+    rf, direct_ok = _path_args(b)
+    yes = {"yes": True} if _bool(b, "yes", False) is True else {}
+    dry = _dry(req)
+    want = _need_ver(req, b, dry)
+    res = _pcall(ops.cfg_set, runner(), level, ref, section, value=b.get("value"), tpl=b.get("tpl"),
+                 inherit=b.get("inherit") is True, want_ver=want, dry=dry, rf=rf, direct_ok=direct_ok, **yes)
+    out = dict((k, v) for k, v in res.items() if k not in ("ok", "apply"))
+    if not res.get("dry"):
+        out["warnings"] = _warnings(res)
+    return ok(**out)
+
+
+@route("POST", _CFG + r"/unlink")
+def gw_cfg_unlink(req):
+    """«Отвязать» (CONTRACT §6.3, А4): ``{section, ver}`` — the values stay, the link with the template and the marks
+    go («своё»); ``?dry=1`` — «Что изменится» (nothing by the path) and the ``ver`` now."""
+    level, ref = _cfg_target(req)
+    b = req.json()
+    _only(b, ("section", "ver"))
+    section = b.get("section")
+    if section not in cfg.SECTIONS:
+        _refused(pops.bad_field("section"))
+    dry = _dry(req)
+    want = _need_ver(req, b, dry)
+    res = _pcall(ops.template_unlink, runner(), level, ref, section, want_ver=want, dry=dry)
+    out = dict((k, v) for k, v in res.items() if k not in ("ok", "apply"))
+    if not res.get("dry"):
+        out["warnings"] = _warnings(res)
+    return ok(**out)
+
+
+# ── templates (3.3.7.16 Ф10; CONTRACT-3316-cfg §7.1) ────────────────────────────────────────────────────────────────
+# The store — ``gw/templates.py`` (lane Б); the writes go through ``ops`` (the lock, ``ver``, the compile of the levels
+# linked with a template, ⚠РФ, «мимо выходов», ``changes``). A built-in template ``b-…`` is read and issued (a copy
+# first), never written.
+
+_TID = r"(?P<tid>t-[0-9a-f]{6})"
+_TID_ANY = r"(?P<tid>t-[0-9a-f]{6}|b-[a-z0-9-]{1,32})"
+
+
+def _tpl_json(t, issued=None):
+    """A template in the answers (CONTRACT §7.1): {"id", "name", "from_builtin", "sections": {"path"?, "sub"?}, "ver",
+    "issued": [{"level", "id", "name", "sections"}]} — the sections of a later version are not shown; a built-in one
+    — its ``ver`` of the record in the code (as ``gw template show``), ``issued`` [] (a level is linked only with a
+    copy)."""
+    from ..gw import templates as tpls
+    out = tpls.public(t)
+    builtin = str(t.get("id", "")).startswith("b-")
+    out["ver"] = cfg.any_tpl_ver(None, t["id"]) if builtin else tpls.ver(t)
+    out["issued"] = [] if builtin else list(issued or [])
+    return out
+
+
+def _tpl_find(st, tid):
+    from ..gw import templates as tpls
+    return tpls.builtin(tid) if tid.startswith("b-") else tpls.find(st, tid)
+
+
+@route("GET", r"/api/gw/templates")
+def gw_templates(req):
+    from ..gw import templates as tpls
+    st = _st()
+    given = cfg.issued(st)
+    return json_response({"items": [_tpl_json(t, given.get(t["id"])) for t in tpls.load(st)],
+                          "builtin": [_tpl_json(tpls.builtin(b["id"])) for b in tpls.BUILTIN], "max": tpls.MAX})
+
+
+@route("GET", r"/api/gw/templates/%s" % _TID_ANY)
+def gw_template_get(req):
+    st = _st()
+    tid = req.match.group("tid")
+    t = _tpl_find(st, tid)
+    if t is None:
+        _refused(pops.gone("template", tid))
+    return json_response(_tpl_json(t, cfg.issued(st).get(tid)))
+
+
+@route("POST", r"/api/gw/templates")
+def gw_template_add(req):
+    """``{name, sections: {path?, sub?}}`` or ``{from_builtin: "b-…"}`` («Сделать свой из встроенного») -> {template}.
+    A section or a field of a later version — 400 ``field`` «в следующих выпусках» (``templates.validate_write``)."""
+    b = req.json()
+    if not isinstance(b, dict):
+        _refused(pops.bad_field("body"))
+    res = _pcall(ops.template_add, runner(), b)
+    return ok(template=_tpl_json(res["template"], []))
+
+
+@route("PUT", r"/api/gw/templates/%s" % _TID)
+def gw_template_set(req):
+    """«Сохранить» шаблона: ``{ver, name?, sections?: {path?, sub?}, confirm_not_rf?, orgs?, direct_ok?}`` (``sections``
+    given — ``path`` and ``sub`` become what it says, the other stored sections stay); ``?dry=1`` — «Что изменится» for
+    everybody linked with it and the ``ver`` now."""
+    b = req.json()
+    if not isinstance(b, dict):
+        _refused(pops.bad_field("body"))
+    if "outcome" in b:
+        _refused(pops.bad_field("outcome"))
+    if "name" not in b and "sections" not in b:
+        raise HttpError(400, tr("panel.api.fieldMissing", field="sections"))
+    rf, direct_ok = _path_args(b)
+    dry = _dry(req)
+    want = _need_ver(req, b, dry)
+    res = _pcall(ops.template_put, runner(), req.match.group("tid"), b, want_ver=want, dry=dry, rf=rf,
+                 direct_ok=direct_ok)
+    if res.get("dry"):
+        return ok(dry=True, ver=res["ver"], changes=res["changes"])
+    st = _st()
+    return ok(template=_tpl_json(res["template"], cfg.issued(st).get(res["template"]["id"])), ver=res["ver"],
+              changes=res["changes"], warnings=_warnings(res))
+
+
+@route("DELETE", r"/api/gw/templates/%s" % _TID)
+def gw_template_delete(req):
+    """«Удалить шаблон»: ``{ver?, outcome?: "unlink"|"inherit", confirm_not_rf?, orgs?, direct_ok?}`` (``ver`` — in the
+    body or ``?ver=``); linked with somebody and no ``outcome`` — 409 ``need`` (``data.need = "outcome"``,
+    ``data.issued``); ``?dry=1`` — «Что изменится» of the outcome."""
+    b = req.json()
+    _only(b, ("ver", "outcome", "confirm_not_rf", "orgs", "direct_ok"))
+    outcome = b.get("outcome")
+    if outcome is not None and outcome not in ops.TPL_OUTCOMES:
+        _refused(pops.bad_field("outcome"))
+    rf, direct_ok = _path_args(b)
+    dry = _dry(req)
+    want = _need_ver(req, b, dry)
+    res = _pcall(ops.template_delete, runner(), req.match.group("tid"), want_ver=want, outcome=outcome, dry=dry,
+                 rf=rf, direct_ok=direct_ok)
+    out = dict((k, v) for k, v in res.items() if k not in ("ok", "apply"))
+    if not res.get("dry"):
+        out["warnings"] = _warnings(res)
+    return ok(**out)
+
+
+@route("POST", r"/api/gw/templates/%s/issue" % _TID_ANY)
+def gw_template_issue(req):
+    """«Выдать шаблон»: ``{targets: ["user:u-…", "device:d-…", "ugroup:ug-…"], grant?: [kind], ver, confirm_not_rf?,
+    orgs?, direct_ok?}`` — always a link (no ``mode``); a built-in one — a copy «<имя> (копия)» first; ``grant`` — the
+    access to the protocols once, only added; ``?dry=1`` — {dry, ver (of the issue — the ``ver`` of the write), copy,
+    changes (path, direct, block, sub, grant)}."""
+    b = req.json()
+    _only(b, ("targets", "grant", "ver", "confirm_not_rf", "orgs", "direct_ok"))
+    rf, direct_ok = _path_args(b)
+    dry = _dry(req)
+    want = _need_ver(req, b, dry)
+    res = _pcall(ops.template_issue, runner(), req.match.group("tid"), b.get("targets"), grant=b.get("grant"),
+                 want_ver=want, dry=dry, rf=rf, direct_ok=direct_ok, ids_only=True)
+    out = dict((k, v) for k, v in res.items() if k not in ("ok", "apply"))
+    if not res.get("dry"):
+        out["warnings"] = _warnings(res)
+    return ok(**out)
+
+
+@route("GET", r"/api/gw/users/%s/sub/plan" % _UID)
+def gw_user_sub_plan(req):
+    """«Как увидит приложение» (Ф9; the function — ``userpage.sub_plan`` of lane Б): the lines of the subscription of
+    the user by the names the app shows, by devices with the rows of the recipe and why a row gives nothing — never a
+    link, a uuid or a key."""
+    from . import userpage
+    uid = req.match.group("id")
+    try:
+        return json_response(userpage.sub_plan(uid, runner()))
+    except model.NotFound:
+        _refused(pops.gone("user", uid))
+    except KaskadError as e:
+        raise routes.core_error(e)
+
+
 # ── the exit policy: groups, tiers, buttons over one exit (stage 1, T7; SPEC-stage1-exits §7.9) ──────────────────────
 # The writes of the list of «Версия политики» need ``rev`` (400 ``rev_required``), compare it under the lock of their
 # own write (409 ``policy_changed``) and answer the new one; ``?dry=1`` — the same ``moves`` without a write. One exit,
@@ -1912,11 +2426,15 @@ def gw_policy_get(req):
 
 @route("PUT", r"/api/gw/policy")
 def gw_policy_set(req):
+    """``{policy, rev, direct_ok?}``: «напрямую» when the exits of a group fail sends its people past the exits — 409
+    ``direct_ok`` without ``direct_ok: true`` (REV-direct-consent-all С2); the dry run says it (``need``)."""
     b = req.json()
     dry = _dry(req)
     want = _need_rev(req, b, dry)
-    doc = b.get("policy") if isinstance(b.get("policy"), dict) else dict((k, v) for k, v in b.items() if k != "rev")
-    return _answer(_pcall(pops.set_policy, runner(), doc, want_rev=want, dry=dry))
+    dk = _bool(b, "direct_ok", False) is True
+    doc = b.get("policy") if isinstance(b.get("policy"), dict) else \
+        dict((k, v) for k, v in b.items() if k not in ("rev", "direct_ok"))
+    return _answer(_pcall(pops.set_policy, runner(), doc, want_rev=want, dry=dry, direct_ok=dk))
 
 
 @route("POST", r"/api/gw/policy/reset")
@@ -1994,18 +2512,24 @@ def gw_group_delete(req):
     it runs the script of the pool (long — the panel waits as for «Удалить ключ»). Warnings of the script redacted.
     ``ask=1`` (a dry run only; пачка А, «лишняя 409 в консоли»): what the delete needs is the answer, not a refusal —
     the 409 ``need`` / ``ru_last`` of the core comes back as 200 ``{ask: {code, data}}`` (the window of the panel asks
-    it first, and the browser logs every 4xx); other refusals stay as they are; without ``dry`` — 400 ``field``."""
+    it first, and the browser logs every 4xx); other refusals stay as they are; without ``dry`` — 400 ``field``.
+    ``direct_ok=1`` — the consent «мимо выходов» (REV-direct-consent-all С2): people moved past the exits (``reassign=
+    direct``, or into a group that goes «напрямую» when its exits fail) — without it 409 ``direct_ok``; another value —
+    400 ``field``."""
     q = req.query
     dry = _dry(req)
     ask = q.get("ask")
     if ask is not None and (ask != "1" or not dry):
         _refused(pops.bad_field("ask"))
+    dk = q.get("direct_ok")
+    if dk is not None and dk not in ("0", "1"):
+        _refused(pops.bad_field("direct_ok"))
     want = _need_rev(req, None, dry)
     try:
         res = _pcall(pops.group_delete, runner(), req.match.group("gid"), exits_to=q.get("exits_to") or None,
                      reassign=q.get("reassign") or None, tg_proxy_to=q.get("tg_proxy_to") or None,
                      new_exits_to=q.get("new_exits_to") or None, subs_to=q.get("subs_to") or None,
-                     want_rev=want, dry=dry, exits=q.get("exits") or None)
+                     want_rev=want, dry=dry, exits=q.get("exits") or None, direct_ok=dk == "1")
     except routes.HttpError as e:
         if ask and e.status == 409 and getattr(e, "code", None) in ("need", "ru_last"):
             return ok(ask={"code": e.code, "data": getattr(e, "data", None) or {}})
@@ -2181,12 +2705,15 @@ def gw_exit_enabled(req):
 
 @route("POST", r"/api/gw/exits/%s/move" % _EXIT_ID)
 def gw_exit_move(req):
+    """``{group, tier?, confirm_role?, rev, direct_ok?}``: into a group that goes «напрямую» when its exits fail — the
+    devices on this exit past the exits, 409 ``direct_ok`` without ``direct_ok: true`` (REV-direct-consent-all С2)."""
     b = req.json()
     eid = _no_dup(req)
     dry = _dry(req)
     want = _need_rev(req, b, dry)
     return _answer(_pcall(pops.exit_move, runner(), eid, _str(b, "group", True, 16), tier=_str(b, "tier", max_len=16),
-                          confirm_role=bool(_bool(b, "confirm_role", False)), want_rev=want, dry=dry))
+                          confirm_role=bool(_bool(b, "confirm_role", False)), want_rev=want, dry=dry,
+                          direct_ok=_bool(b, "direct_ok", False) is True))
 
 
 @route("POST", r"/api/gw/exits/%s/speedtest" % _EXIT_ID)
@@ -2202,6 +2729,123 @@ def gw_exit_speedtest(req):
     except KaskadError as e:
         raise routes.core_error(e)
     return json_response({"ok": True, "job": "%s%s" % (eid, ":force" if force else "")}, status=202)
+
+
+# ── «Измерить скорость всех» (03.11, gw/probe/queue.py) ─────────────────────
+
+def _speedq_words(q):
+    """The queue with the words of every reason in the language of the panel (``why_text``, ``up_why_text``; the
+    arguments — ``why_args`` / ``up_why_args``, REV З2). An item that waits for the lock (``wait``/``busy``) — its own
+    words: it starts by itself, nothing to do (REV п. 9: not «попробуйте через минуту»)."""
+    from ..gw.probe import fetch
+    if not isinstance(q, dict):
+        return q
+    lang = weblang.current()
+    out = dict(q, items=[])
+    for it in q.get("items") or []:
+        it = dict(it)
+        for k in ("why", "up_why"):
+            code = it.get(k)
+            if code:
+                try:
+                    if k == "why" and code == "busy" and it.get("state") == "wait":
+                        it[k + "_text"] = tr("gw_speedq.wait_busy", lang)
+                        continue
+                    args = it.get(k + "_args")
+                    it[k + "_text"] = fetch.why_text(code, args if isinstance(args, dict) else None, lang)
+                except Exception:                       # noqa: BLE001 — a code of a newer version: no words
+                    it[k + "_text"] = ""
+        out["items"].append(it)
+    return out
+
+
+def _no_query(req):
+    for k in (req.query or {}):
+        _refused(pops.bad_field(k if isinstance(k, str) and len(k) <= 32 else "query"))
+
+
+@route("GET", r"/api/gw/speedtest")
+def gw_speedq_get(req):
+    """The queue of «Измерить скорость всех» (``queue.view``: {queue: null | {id, state: queued | running | done |
+    stopped | failed | lost, group, tier, counts, items: [{id, state, phase, bytes, mbps, down, up, why…}]…}}). Files
+    only: the page asks every 2 s while it runs (and every 10 s with the fingerprint, ``/api/gw/exits/fp``)."""
+    from ..gw.probe import queue
+    _no_query(req)
+    return ok(queue=_speedq_words(queue.view()["queue"]))
+
+
+@route("POST", r"/api/gw/groups/%s/speedtest" % _GROUP_ID)
+def gw_group_speedtest(req):
+    """«Измерить скорость всех» of the group (``tier`` — of one tier): ``{tier?, force?, dry?}`` (or ``?dry=1``).
+    The dry run — the plan (200: items, n, need_b, left_b, day_b, over); the start — 202 ``{queue}``. Refused: 404
+    ``gone`` (group / tier), 409 ``busy`` (data.queue), ``over_budget`` (data: need_b, left_b, day_b, over, n — the
+    person agrees, the same with ``force: true``), ``nothing`` (data.items), ``gw_off``."""
+    from ..gw.probe import queue
+    b = req.json()
+    extra = sorted(k for k in b if k not in ("tier", "force", "dry"))
+    if extra:
+        _refused(pops.bad_field(extra[0]))
+    gid = req.match.group("gid")
+    tier = _str(b, "tier", max_len=16)
+    force = bool(_bool(b, "force", False))
+    try:
+        if bool(_bool(b, "dry", False)) or _dry(req):
+            return ok(**queue.plan(_st(), gid, tier, force))
+        q = queue.start(runner(), gid, tier, force, by="panel")
+    except KaskadError as e:
+        raise routes.core_error(e)
+    return json_response({"ok": True, "queue": _speedq_words(q)}, status=202)
+
+
+@route("POST", r"/api/gw/speedtest/stop")
+def gw_speedq_stop(req):
+    """«Остановить»: ``{}`` -> ``{queue}`` (null — none). A repeat is harmless."""
+    from ..gw.probe import queue
+    b = req.json()
+    if b:
+        _refused(pops.bad_field(sorted(b)[0]))
+    try:
+        q = queue.stop(runner())
+    except KaskadError as e:
+        raise routes.core_error(e)
+    return ok(queue=_speedq_words(q))
+
+
+# ── the fingerprint of «Группы» and «Все выходы» (03.11): a poll every 10 s without the heavy answers ───────
+
+def _fp(*parts):
+    return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+
+@route("GET", r"/api/gw/exits/fp")
+def gw_exits_fp(req):
+    """``{fp, parts: {exits, policy, ranks, speedq}}`` — hashes of what each answer is made of: ``exits`` — of
+    ``GET /api/gw/exits`` (its files, the generation of the process, live.json fresh or not, the language), ``policy``
+    — of ``GET /api/gw/policy``, ``ranks`` — of the rows of «strength» of live.json (``groups``), ``speedq`` — of the
+    queue of «Измерить скорость всех». A part equal to the last one — that answer is not asked again. ``ETag`` = fp
+    (``If-None-Match`` equal -> 304). Files only: stat() and the parsed live.json of the shared cache."""
+    from ..gw.probe import queue
+    _no_query(req)
+    lv = snapshot.read_json(paths.live_json())
+    ts = lv.get("ts") if isinstance(lv, dict) else None
+    fresh = isinstance(ts, (int, float)) and not isinstance(ts, bool) and live.fresh(max(0.0, time.time() - ts))
+    parts = {
+        # the files the cache of ``GET /api/gw/exits`` is keyed on — not metrics.db-wal (written every minute: the
+        # answer stays the cached one, the panel asked again for nothing, REV п. 11)
+        "exits": _fp(snapshot.stamp(_exits_files()), fresh, weblang.current()),
+        "policy": _fp(snapshot.stamp([paths.state(), paths.egress_up(), paths.egress_parser(), exitsubs.path(),
+                                      grev.ru_pool_path()]), weblang.current()),
+        "ranks": _fp((lv.get("groups") if fresh else None) if isinstance(lv, dict) else None),
+        "speedq": _fp(snapshot.signature(queue.path())),
+    }
+    fp = _fp(parts)
+    etag = '"fp-%s"' % fp
+    inm = req.headers.get("if-none-match") or ""
+    if etag in [x.strip() for x in inm.split(",")]:
+        return routes.Response(304, b"", {"ETag": etag, "Cache-Control": "no-store"})
+    resp = ok(fp=fp, parts=parts)
+    resp.headers["ETag"] = etag
+    return resp
 
 
 def _int_q(req, key, default, lo, hi):

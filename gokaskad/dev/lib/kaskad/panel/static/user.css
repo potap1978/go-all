@@ -311,7 +311,7 @@ html[lang="en"] noscript .kk-ns-sep, html[lang="ru"] noscript .kk-ns-sep { displ
 .up-lang { align-self: center; }
 .up-lang__b { min-width: 40px; height: 30px; }
 .up-theme { width: 36px; height: 36px; }
-.up-theme svg { width: 18px; height: 18px; }
+.up-theme svg { width: 16px; height: 16px; }
 .up-card { padding: 24px 28px; border-radius: 24px; }
 .up-pcard { padding: 24px 28px 0; }
 .up-phead { display: flex; align-items: center; gap: 14px; width: 100%; }
@@ -339,6 +339,8 @@ html[lang="en"] noscript .kk-ns-sep, html[lang="ru"] noscript .kk-ns-sep { displ
 .up-empty { margin-top: 16px; color: var(--text-2); }
 .up-foot { display: flex; align-items: center; gap: 12px; margin: 0 -28px; padding: 16px 28px; border-top: 1px solid var(--separator); color: var(--text-2); font-size: 13.5px; }
 .up-foot svg { flex: none; }
+/* солнце и луна темы — значки icons.js (user.js themeIcon): заливкой, 20 и на телефоне (шкала 14/16/20/24, доска TT r2) */
+.up-theme > svg.up-theme__ic { width: 20px; height: 20px; fill: currentColor; stroke: none; }
 .up-out { outline: none; }
 .up-qr-svg { display: block; width: 100%; height: 100%; }
 @media (max-width: 767px) {

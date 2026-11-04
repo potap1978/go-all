@@ -24,8 +24,13 @@ The client is stdlib: ``ssl.create_default_context()`` (the certificate is alway
 Failures are ``FetchError(code, **args)`` — and only them: an error of the socket, of TLS or of a broken
 ``Location`` becomes one too (``read``, ``timeout``, ``url``). The codes have texts ``gw_probe.why.<code>`` (RU and EN).
 ``rx`` of a result (and of a FetchError) — every byte received through the exit for it: DoH, headers, bodies.
+
+``safe_post`` (03.11) — the upload of the speed test by the same rules: noise of ``max_bytes`` in one POST with
+``Content-Length``, cut at ``max_s``; the speed — of the body the server took (its answer came), or of what the far end
+acknowledged when the time cut it (SIOCOUTQ); ``tx`` — every byte sent for it.
 """
 
+import copy
 import errno
 import fcntl
 import hashlib
@@ -51,6 +56,9 @@ HEADERS_MAX = 16 * 1024
 REDIRECTS = 3
 BUF = 256 * 1024                     # recv_into(bytearray(256 KB)) (§5.3)
 WARMUP_S = 1.0                       # the speed counts the bytes after one second of the download (§5.3)
+PROGRESS_S = 0.5                     # the live numbers of a download/upload: at most so often (``progress``)
+UP_CHUNK = 16 * 1024                 # one write of the upload (a TLS record): the count stays within it
+SIOCOUTQ = 0x5411                    # Linux: bytes of a TCP socket not yet acknowledged (TIOCOUTQ)
 USER_AGENT = "Kaskad-speedtest"
 DOH_IP = "1.1.1.1"
 DOH_PATH = "/dns-query"
@@ -129,9 +137,11 @@ def _count(lim, n):
 
 class Guard(object):
     """What a fetch may not reach: ports (25, 53 and the node's own), addresses (not global, the ranges of §5.4,
-    the node's addresses, ``gw_nets``)."""
+    the node's addresses, ``gw_nets``). ``allow6`` — the kind ``v6`` only (the probe of IPv6 of an exit, SPEC-V6T §8):
+    a literal IPv6 in the URL is taken (never a name to resolve), global and outside gw_priv6; every other kind
+    refuses IPv6 as before."""
 
-    def __init__(self, node_addrs=(), gw_nets=(), ports=()):
+    def __init__(self, node_addrs=(), gw_nets=(), ports=(), allow6=False):
         self.nets = list(BLOCKED)
         for n in list(node_addrs) + list(gw_nets):
             try:
@@ -139,6 +149,15 @@ class Guard(object):
             except ValueError:
                 pass
         self.ports = set(BAD_PORTS) | set(int(p) for p in ports if isinstance(p, int))
+        self.allow6 = allow6 is True
+
+    def with6(self):
+        """The same guard for the kind ``v6`` (a copy: the guard of the run stays IPv4 only)."""
+        g = copy.copy(self)
+        g.nets = list(self.nets)
+        g.ports = set(self.ports)
+        g.allow6 = True
+        return g
 
     def url(self, url):
         """-> (host, port, path with query). FetchError: scheme, userinfo, host, port."""
@@ -157,8 +176,10 @@ class Guard(object):
         if not host:
             raise FetchError("host")
         if ":" in host:
-            raise FetchError("ipv6")                    # the paths through the exits are IPv4 (marks, SOCKS ATYP=1)
-        if not _is_ipv4(host) and (not _HOST.match(host) or "." not in host):
+            if not self.allow6:
+                raise FetchError("ipv6")                # the paths through the exits are IPv4 (marks, SOCKS ATYP=1)
+            host = self.addr6(host)                     # V6T §8: a literal, checked here (SNI — none, IP SAN)
+        elif not _is_ipv4(host) and (not _HOST.match(host) or "." not in host):
             raise FetchError("host")
         port = 443 if port is None else port
         if not 0 < port < 65536 or port in self.ports:
@@ -175,6 +196,25 @@ class Guard(object):
         except ValueError:
             raise FetchError("addr", addr=str(a)[:64])
         if ip.version != 4 or not ip.is_global or any(ip in n for n in self.nets):
+            raise FetchError("addr", addr=str(ip))
+        return str(ip)
+
+    def addr6(self, a):
+        """FetchError ``ipv6`` without ``allow6``, ``addr`` unless ``a`` is a global IPv6 outside gw_priv6 (NAT64,
+        IPv4-mapped, 6to4, ULA, link-local, the loopback…), the node's addresses and the gateway's nets."""
+        if not self.allow6:
+            raise FetchError("ipv6")
+        from .. import v6net
+        s = str(a).strip("[]")
+        if "%" in s:                                    # a zone: never a global address
+            raise FetchError("addr", addr=s[:64])
+        try:
+            ip = ipaddress.IPv6Address(s)
+        except ValueError:
+            raise FetchError("addr", addr=s[:64])
+        if not ip.is_global or ip.ipv4_mapped is not None or \
+                any(ip in ipaddress.IPv6Network(n) for n in v6net.PRIVATE6) or \
+                any(n.version == 6 and ip in n for n in self.nets):
             raise FetchError("addr", addr=str(ip))
         return str(ip)
 
@@ -234,6 +274,8 @@ class Via(object):
         handshake never past ``deadline``)."""
         if self.kind == "xray":
             return _socks(self.port, ip, port, timeout, deadline)
+        if ":" in str(ip):
+            raise FetchError("ipv6")                    # V6T §8: a leg of AmneziaWG and the node's path — IPv4 only
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             if self.kind == "awg":
@@ -281,7 +323,13 @@ def _recv_exact(s, n, deadline=None):
 
 
 def _socks(port, ip, dport, timeout, deadline=None):
-    """SOCKS5 without a password to 127.0.0.1:``port``, CONNECT ATYP=IPv4 ``ip:dport`` (§5.4 п. 3)."""
+    """SOCKS5 without a password to 127.0.0.1:``port``, CONNECT ATYP=IPv4 ``ip:dport`` (§5.4 п. 3); an IPv6 ``ip``
+    (the kind ``v6`` only — its guard checked it) — ATYP=IPv6 (4, SPEC-V6T §8)."""
+    try:
+        dst = b"\x04" + socket.inet_pton(socket.AF_INET6, str(ip)) if ":" in str(ip) else \
+            b"\x01" + socket.inet_aton(ip)
+    except (OSError, ValueError, TypeError):
+        raise FetchError("addr", addr=str(ip)[:64])
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         s.settimeout(timeout)
@@ -292,7 +340,7 @@ def _socks(port, ip, dport, timeout, deadline=None):
         s.sendall(b"\x05\x01\x00")
         if _recv_exact(s, 2, deadline) != b"\x05\x00":
             raise FetchError("socks", rep="auth")
-        s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(ip) + struct.pack("!H", dport))
+        s.sendall(b"\x05\x01\x00" + dst + struct.pack("!H", dport))
         head = _recv_exact(s, 4, deadline)
         if head[0] != 5 or head[1] != 0:
             raise FetchError("socks", rep=head[1])
@@ -364,6 +412,7 @@ def open_tls(via, ip, port, host, lim):
 # ── HTTP by hand ───────────────────────────────────────────────────────────
 
 def _request(s, host, port, path, accept="*/*"):
+    host = "[%s]" % host if ":" in host else host          # an IPv6 literal in Host (RFC 7230 §5.4, SPEC-V6T §8)
     h = host if port == 443 else "%s:%d" % (host, port)
     s.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: %s\r\nAccept-Encoding: identity\r\n"
                "Connection: close\r\n\r\n" % (path, h, USER_AGENT, accept)).encode("ascii"))
@@ -437,8 +486,10 @@ def _dechunk(data):
         i = j + 2 + n + 2
 
 
-def _body(s, lim, rest, hdr, keep):
-    """Read the body within the limits. -> {bytes, kept, stopped (None | "max_bytes" | "max_s"), t_first, samples}."""
+def _body(s, lim, rest, hdr, keep, progress=None):
+    """Read the body within the limits. -> {bytes, kept, stopped (None | "max_bytes" | "max_s"), t_first, samples}.
+    ``progress(phase, bytes, seconds)`` — at most every PROGRESS_S (the live numbers of «Измерить скорость всех»);
+    a FetchError it raises (``stopped``) ends the download."""
     buf = bytearray(BUF)
     total = len(rest)
     kept = rest[:keep] if keep else b""
@@ -453,6 +504,7 @@ def _body(s, lim, rest, hdr, keep):
         deadline = min(deadline, lim["deadline"])
     warm = None                                         # (time, bytes) one second into the download
     stopped = None
+    told = t_first
     while True:
         if warm is None and _mono() - t_first >= WARMUP_S:
             warm = (_mono(), total)
@@ -479,6 +531,9 @@ def _body(s, lim, rest, hdr, keep):
         total += n
         if keep and len(kept) < keep:
             kept += bytes(buf[:min(n, keep - len(kept))])
+        if progress is not None and _mono() - told >= PROGRESS_S:
+            told = _mono()
+            progress("down", total, told - t_first)
     end = _mono()
     if hdr.get("transfer-encoding", "").lower() == "chunked" and kept:
         kept = _dechunk(kept)
@@ -497,7 +552,10 @@ def _mbps(b):
 
 def resolve(host, via, guard, lim=None):
     """[IPv4] of ``host`` by DoH (``https://1.1.1.1/dns-query``, the JSON form) through ``via``; every address is
-    checked by the guard (one bad — FetchError ``addr``). An IP literal is checked as it is."""
+    checked by the guard (one bad — FetchError ``addr``). An IP literal is checked as it is (IPv6 — only by a guard
+    with ``allow6``: never resolved, the name of IPv6 is not asked)."""
+    if ":" in host:
+        return [guard.addr6(host)]
     if _is_ipv4(host):
         return [guard.addr(host)]
     lim = lim or limits()
@@ -526,14 +584,15 @@ def resolve(host, via, guard, lim=None):
 
 # ── safe_get ───────────────────────────────────────────────────────────────
 
-def safe_get(url, via, lim=None, guard=None, keep=0, deadline=None):
+def safe_get(url, via, lim=None, guard=None, keep=0, deadline=None, progress=None):
     """GET ``url`` through ``via`` (§5.4). -> {"status", "shown", "ip", "bytes", "rx", "ttfb_ms", "tls_ms", "mbps",
     "short", "ms", "ms_all", "stopped", "redirects", "body" (the first ``keep`` bytes)}.
 
     ``bytes`` — of the body; ``rx`` — everything received through the exit (DoH, headers, bodies of every hop);
     ``ms`` — the time of the hops to the target (the connection, TLS, the request, the body; redirects too) without
     the resolver; ``ms_all`` — with it. One deadline for all of it (``total_s``; never past ``deadline``, a monotonic
-    time of the caller). FetchError when refused or failed — never another exception (``e.rx`` — what came)."""
+    time of the caller). FetchError when refused or failed — never another exception (``e.rx`` — what came).
+    ``progress`` — of the body of the target (``_body``), never of the resolver."""
     lim = dict(lim or limits())
     guard = guard or Guard()
     started_all = _mono()
@@ -542,7 +601,7 @@ def safe_get(url, via, lim=None, guard=None, keep=0, deadline=None):
         lim["deadline"] = min(lim["deadline"], deadline)
     meter = lim["meter"] = {"rx": 0}
     try:
-        return _safe_get(url, via, lim, guard, keep, started_all)
+        return _safe_get(url, via, lim, guard, keep, started_all, progress)
     except FetchError as e:
         e.rx = meter["rx"]
         raise
@@ -556,7 +615,7 @@ def safe_get(url, via, lim=None, guard=None, keep=0, deadline=None):
     raise err
 
 
-def _safe_get(url, via, lim, guard, keep, started_all):
+def _safe_get(url, via, lim, guard, keep, started_all, progress=None):
     redirects = 0
     net = 0.0
     while True:
@@ -578,7 +637,7 @@ def _safe_get(url, via, lim, guard, keep, started_all):
                     raise FetchError("downgrade")
                 net += _mono() - hop
                 continue
-            b = _body(s, lim, rest, hdr, keep)
+            b = _body(s, lim, rest, hdr, keep, progress)
         finally:
             drop(s)
         net += b["end"] - hop
@@ -587,6 +646,130 @@ def _safe_get(url, via, lim, guard, keep, started_all):
                 "ttfb_ms": round(ttfb, 1), "tls_ms": round(tls_ms, 1), "mbps": None if mbps is None else round(mbps, 2),
                 "short": short, "ms": round(net * 1000.0, 1), "ms_all": round((b["end"] - started_all) * 1000.0, 1),
                 "stopped": b["stopped"], "redirects": redirects, "body": b["kept"]}
+
+
+# ── safe_post: the upload of the speed test (03.11, «↑ рядом с ↓») ─────────
+
+_NOISE = os.urandom(UP_CHUNK)        # the body of an upload: one random block repeated (never anything of the node)
+_NOISE_V = memoryview(_NOISE)
+
+
+def _tx(lim, n):
+    m = lim.get("meter") if lim else None
+    if m is not None:
+        m["tx"] = m.get("tx", 0) + n
+
+
+def _outq(s):
+    """Bytes the kernel still holds unacknowledged for ``s`` (SIOCOUTQ); 0 — not known (not Linux, not TCP)."""
+    try:
+        return max(0, struct.unpack("i", fcntl.ioctl(s.fileno(), SIOCOUTQ, struct.pack("i", 0)))[0])
+    except (OSError, AttributeError, TypeError, ValueError, struct.error):
+        return 0
+
+
+def _send(s, lim, host, port, path, progress=None):
+    """POST ``max_bytes`` of noise with ``Content-Length``; stops at ``max_s`` from its first byte (or the deadline of
+    the request). -> {"size", "sent", "acked", "t_first", "end", "warm": (time, acked) | None, "stopped"}."""
+    size = lim["max_bytes"]
+    h = "[%s]" % host if ":" in host else host
+    h = h if port == 443 else "%s:%d" % (h, port)
+    head = ("POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nContent-Type: application/octet-stream\r\n"
+            "Content-Length: %d\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+            % (path, h, USER_AGENT, size)).encode("ascii")
+    s.settimeout(_left(lim, lim["ttfb_s"]))
+    s.sendall(head)
+    _tx(lim, len(head))
+    t_first = _mono()
+    deadline = t_first + lim["max_s"]
+    if lim.get("deadline") is not None:
+        deadline = min(deadline, lim["deadline"])
+    sent, warm, stopped, told = 0, None, None, t_first
+    while sent < size:
+        now = _mono()
+        if warm is None and now - t_first >= WARMUP_S:
+            warm = (now, sent - _outq(s))
+        left = deadline - now
+        if left <= 0:
+            stopped = "max_s"
+            break
+        n = min(UP_CHUNK, size - sent)
+        s.settimeout(min(left, lim["ttfb_s"]))
+        try:
+            s.sendall(_NOISE_V[:n])
+        except socket.timeout:
+            stopped = "max_s" if _mono() >= deadline else "stall"
+            break
+        sent += n
+        _tx(lim, n)
+        if progress is not None and _mono() - told >= PROGRESS_S:
+            told = _mono()
+            progress("up", sent, told - t_first)
+    end = _mono()
+    return {"size": size, "sent": sent, "acked": sent - _outq(s), "t_first": t_first, "end": end, "warm": warm,
+            "stopped": stopped}
+
+
+def _up_mbps(b, done_at):
+    """Mbit/s of an upload after the warm-up: the whole body taken (``done_at`` — the first byte of the answer, the
+    server has every byte) — the body over its time; cut by the time — what the far end acknowledged (``acked``)."""
+    end, moved = (done_at, b["size"]) if done_at is not None else (b["end"], b["acked"])
+    if b["warm"] and end - b["warm"][0] >= 0.5:
+        return max(0, moved - b["warm"][1]) * 8.0 / (end - b["warm"][0]) / 1e6, False
+    dt = end - b["t_first"]
+    return (moved * 8.0 / dt / 1e6 if dt > 0 and moved > 0 else None), True
+
+
+def safe_post(url, via, lim=None, guard=None, deadline=None, progress=None):
+    """POST ``lim.max_bytes`` of noise to ``url`` through ``via`` — the upload of the speed test. The guard of §5.4
+    as ``safe_get`` (the URL, the name resolved through the exit, the checked IP, one deadline ``total_s``), no
+    redirect (a 3xx — its status). -> {"status" (None — the body was cut by the time: no answer waited), "shown", "ip",
+    "sent", "tx", "rx", "tls_ms", "mbps", "short", "stopped"}. ``tx`` — every byte sent for it (the request and the
+    body), ``rx`` — every byte received (DoH, the answer). FetchError when refused or failed (``e.rx``, ``e.tx``)."""
+    lim = dict(lim or limits())
+    guard = guard or Guard()
+    started_all = _mono()
+    lim["deadline"] = started_all + total_s(lim)
+    if deadline is not None:
+        lim["deadline"] = min(lim["deadline"], deadline)
+    meter = lim["meter"] = {"rx": 0, "tx": 0}
+    try:
+        return _safe_post(url, via, lim, guard, progress)
+    except FetchError as e:
+        e.rx, e.tx = meter["rx"], meter["tx"]
+        raise
+    except socket.timeout:
+        err = FetchError("timeout")
+    except (ssl.SSLError, OSError) as e:
+        err = FetchError("read", what=type(e).__name__)
+    except (ValueError, UnicodeError):
+        err = FetchError("url")
+    err.rx, err.tx = meter["rx"], meter["tx"]
+    raise err
+
+
+def _safe_post(url, via, lim, guard, progress):
+    host, port, path = guard.url(url)
+    ip = resolve(host, via, guard, lim)[0]
+    s, tls_ms = open_tls(via, ip, port, host, lim)
+    status, done_at = None, None
+    try:
+        b = _send(s, lim, host, port, path, progress)
+        if b["sent"] >= b["size"]:
+            started = _mono()
+            try:
+                status, _hdr, _rest, ttfb = _head(s, lim, started)
+                done_at = started + ttfb / 1000.0
+            except FetchError as e:
+                if e.code not in ("ttfb", "timeout"):
+                    raise
+                b.update(end=_mono(), acked=b["sent"] - _outq(s), stopped="max_s")   # no answer in time: as cut
+    finally:
+        drop(s)
+    mbps, short = _up_mbps(b, done_at)
+    return {"status": status, "shown": shown(url), "ip": ip, "sent": b["sent"], "tx": lim["meter"]["tx"],
+            "rx": lim["meter"]["rx"], "tls_ms": round(tls_ms, 1), "mbps": None if mbps is None else round(mbps, 2),
+            "short": short, "stopped": b["stopped"]}
 
 
 # ── «Проверить ссылку»: how often ───────────────────────────────────────────

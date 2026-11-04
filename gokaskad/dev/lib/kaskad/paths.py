@@ -113,6 +113,7 @@ def site_tpl_health(): return P("/var/lib/kaskad/site/tpl-health.json")   # «ж
 
 # 3.3.7.15, полоса Г (SPEC-R1 F14, F7): «Разложить заново» и безопасное применение с откатом.
 def gw_regroup_dir(): return P("/run/kaskad/gw/regroup")       # F14: a request per group <gid> (0600), the collector takes it
+def gw_restore_dir(): return P("/run/kaskad/gw/restore")       # 3.3.7.16: «Вернуть» — a request per exit <eid> (0600), the same
 def gw_pending_apply(): return P("/var/lib/kaskad/gw/pending-apply.json")   # F7: the live wait for a confirmation (0600)
 def gw_pending_lock(): return P("/run/kaskad/gw/pending.lock")  # F7: one flock of guard/confirm/disarm/expire (С-2)
 def gw_pending_events(): return P("/var/lib/kaskad/gw/pending-events")    # F7: events of other processes for the feed

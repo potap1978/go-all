@@ -45,7 +45,7 @@ ALIASES = {"android_tv": "androidtv", "iphone": "ios", "ipad": "ios", "ipados": 
 AWG_LINES = {"awg1": "1.5", "awg2": "2.0", "awg3": "3.1"}
 TITLES = {"wg": "WireGuard", "awg1": "AmneziaWG 1.5", "awg2": "AmneziaWG 2.0", "awg3": "AmneziaWG 3.1",
           "l2tp": "L2TP/IPsec", "pptp": "PPTP", "sstp": "SSTP", "ikev2": "IKEv2", "openvpn": "OpenVPN",
-          "ocserv": "OpenConnect", "socks5": "SOCKS5", "vless": "VLESS", "hy2": "Hysteria2"}
+          "ocserv": "OpenConnect", "socks5": "SOCKS5", "vless": "VLESS", "hy2": "Hysteria2", "tt": "TrustTunnel"}
 
 # The name of issued settings in the apps (owner, 3.3.2: AmneziaVPN showed a Kaskad key as «Server 1», goAmnezia's keys —
 # by their name): brand + protocol, the same in every language — the description of vpn://, the «#…» of a VLESS link,
@@ -64,6 +64,7 @@ CONF_SHORT = "gKP"
 CONF_LONG_MAX, CONF_SHORT_MAX = 32, 15
 SHORT_NAME_PLATFORMS = ("android", "androidtv", "linux", "other")      # «other»: unknown — the safe length
 CONF_KINDS = ("wg", "awg1", "awg2", "awg3")                             # the protocols issued as a .conf
+TT_FILE_MAX = 64                                                        # userpage.FILE_NAME_RE: 1 + 63 characters
 _CONF_CODE = {"1.0": "awg10", "1.5": "awg15", "2.0": "awg20", "3.1": "awg31"}
 _CONF_BAD = re.compile(r"[^A-Za-z0-9_.-]+")
 _TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґў",   # i18n: skip — transliteration of names, not words
@@ -140,6 +141,16 @@ def conf_filename(kind, line=None, device=None, platform_name=None):
     return "%s.conf" % ("%s-%s" % (prefix, name))[:limit].rstrip("-._")
 
 
+def tt_filename(device=None):
+    """The file of the console program of TrustTunnel (SPEC-TT §4.7): «trusttunnel-telefon-mamy.toml» — the device's
+    name in Latin letters ([A-Za-z0-9_.-], the page /p/ lets such names download), the whole name ≤ 64 characters (a
+    cut one ends with two characters of the device's id); no name — «trusttunnel.toml»."""
+    name = translit(device_title((device or {}).get("name")))
+    if not name:
+        return "trusttunnel.toml"
+    return "trusttunnel-%s.toml" % _fit(name, TT_FILE_MAX - len("trusttunnel-.toml"), (device or {}).get("id"))
+
+
 # the platforms' words in a name (the wizard calls a device «Мама · Android»): on Android and Linux 15 characters are
 # too few to spend on them
 _PLATFORM_WORD = re.compile(r"(?i)(?:^|[-._])(?:android[-._]?tv|android|linux)(?=[-._]|$)")
@@ -191,6 +202,7 @@ MATRIX = {
         ("awg1", "vpn", _K + "offer.awg_vpn_qr"),
         ("vless", "link", _K + "offer.vless_ios"),
         ("hy2", "link", _K + "offer.hy2"),
+        ("tt", "link", "gw_in_tt.offer.ios"),
         ("ikev2", "mobileconfig", _K + "offer.ikev2_profile_noapp"),
         ("wg", "qr", _K + "offer.wg_qr"),
         ("ocserv", "fields", _K + "offer.ocserv_cisco"),
@@ -201,6 +213,7 @@ MATRIX = {
         ("awg1", "vpn", _K + "offer.awg_vpn_conf"),
         ("vless", "link", _K + "offer.vless_macos"),
         ("hy2", "link", _K + "offer.hy2"),
+        ("tt", "link", "gw_in_tt.offer.macos"),
         ("ikev2", "mobileconfig", _K + "offer.ikev2_profile"),
         ("wg", "conf", _K + "offer.wg_conf_app"),
         ("ocserv", "fields", _K + "offer.ocserv_gui"),
@@ -211,6 +224,7 @@ MATRIX = {
         ("awg1", "vpn", _K + "offer.awg_vpn"),
         ("vless", "link", _K + "offer.vless_android"),
         ("hy2", "link", _K + "offer.hy2"),
+        ("tt", "link", "gw_in_tt.offer.android"),
         ("wg", "qr", _K + "offer.wg_qr"),
         ("ikev2", "fields", _K + "offer.ikev2_android"),
         ("openvpn", "ovpn", _K + "offer.openvpn_connect"),
@@ -220,6 +234,7 @@ MATRIX = {
         ("awg2", "vpn", _K + "offer.awg_tv"),
         ("awg1", "vpn", _K + "offer.awg_tv"),
         ("vless", "link", _K + "offer.vless_tv"),
+        ("tt", "link", "gw_in_tt.offer.tv"),
     ],
     "windows": [
         ("awg3", "vpn", _K + "offer.awg_windows"),
@@ -227,6 +242,7 @@ MATRIX = {
         ("awg1", "vpn", _K + "offer.awg_windows"),
         ("vless", "link", _K + "offer.vless_desktop"),
         ("hy2", "link", _K + "offer.hy2"),
+        ("tt", "link", "gw_in_tt.offer.console"),
         ("ikev2", "ps1", _K + "offer.builtin_ps"),
         ("sstp", "ps1", _K + "offer.builtin_ps"),
         ("l2tp", "ps1", _K + "offer.builtin_ps"),
@@ -240,6 +256,7 @@ MATRIX = {
         ("awg1", "conf", _K + "offer.awg1_linux"),
         ("vless", "link", _K + "offer.vless_desktop"),
         ("hy2", "link", _K + "offer.hy2"),
+        ("tt", "link", "gw_in_tt.offer.console"),
         ("openvpn", "ovpn", _K + "offer.openvpn_linux"),
         ("ocserv", "guide", _K + "offer.ocserv_linux"),
         ("socks5", "link", _K + "offer.socks5_apps"),
@@ -287,6 +304,7 @@ MATRIX = {
         ("awg1", "conf", _K + "offer.awg_conf"),
         ("vless", "link", _K + "offer.vless_any"),
         ("hy2", "link", _K + "offer.hy2"),
+        ("tt", "link", "gw_in_tt.offer.other"),
         ("openvpn", "ovpn", _K + "offer.openvpn_file"),
         ("socks5", "link", _K + "offer.socks5"),
     ],
@@ -327,11 +345,14 @@ def platform_of(device, os=None):
 
 
 def offers(platform_name, available=None):
-    """Matrix rows for a platform, best first; only kinds in ``available`` when it is given."""
+    """Matrix rows for a platform, best first; only kinds in ``available`` when it is given; never a kind the gateway
+    does not know yet (``model.INBOUND_KINDS``: «tt» before the joint С-3 of SPEC-TT — the menu of a new device, the
+    panel and the scheme offer nothing that cannot be installed; like ``known`` of ``install_apps.alternatives``)."""
+    from kaskad.gw import model
     rows = MATRIX[platform(platform_name)]
     out = []
     for kind, fmt, note in rows:
-        if available is not None and kind not in available:
+        if kind not in model.INBOUND_KINDS or (available is not None and kind not in available):
             continue
         out.append({"inbound": kind, "format": fmt, "note": tr(note)})
     return out
@@ -574,6 +595,8 @@ def howto(platform_name, kind, files=None, where=None):
         return _vless_steps(p, w)
     if kind == "hy2":
         return _hy2_steps(p, w)
+    if kind == "tt":
+        return _tt_steps(p, w)
     if kind == "openvpn" and p in ("android", "ios", "windows", "macos"):
         where_app = {"android": _K + "from.google_play", "ios": _K + "from.app_store"}.get(p, _K + "from.openvpn_site")
         return [_install("OpenVPN Connect", where_app), _get(w),
@@ -667,6 +690,54 @@ def _hy2_steps(p, w):
     if p in ("ios", "android"):
         return [get, tr(_COPY_AT[w], scheme="hysteria2://"), tr(_SEND_AT[w], target=_target(p)), paste]
     return [get, tr(_COPY_AT[w], scheme="hysteria2://"), paste]
+
+
+# ── TrustTunnel (handoff/SPEC-TT-2026-11-02.md §4.7, §4.9) ─────────────────
+
+# The apps of a «tt://» link by platform: (app of the steps, key of where to get it, the others). The first one is the
+# first of protocols.tt in gw/install_apps.json (a test); «unverified» there until the stand and the devices. No app
+# of subscriptions takes «tt://» (the link goes apart from the subscription); routers — none.
+_TT_CLI = "TrustTunnel CLI"
+_TT_APP = {
+    "android": ("TrustTunnel", _K + "from.google_play", ("FreeTunnel",)),
+    "ios": ("TrustTunnel", "gw_in_tt.from.app_store", ()),
+    "macos": ("TrustTunnel", "gw_in_tt.from.app_store", (_TT_CLI, "FreeTunnel")),
+    "androidtv": ("FreeTunnel", "gw_in_tt.from.freetunnel_tv", ()),
+    "windows": (_TT_CLI, None, ("FreeTunnel",)),
+    "linux": (_TT_CLI, None, ("FreeTunnel",)),
+}
+
+
+def tt_apps(platform_name):
+    """[app names] for a «tt://» link on the platform, the one of the steps first ([] — routers, unknown)."""
+    p = platform(platform_name)
+    if p not in _TT_APP:
+        return []
+    app, _, others = _TT_APP[p]
+    return [app] + list(others)
+
+
+def tt_apps_note(platform_name):
+    names = tt_apps(platform_name)
+    return tr(_K + "apps", apps=", ".join(names)) if names else ""
+
+
+def _tt_steps(p, w):
+    if p not in _TT_APP:
+        return []
+    app, where_app, _ = _TT_APP[p]
+    copy = tr(_COPY_AT[w], scheme="tt://")
+    if app == _TT_CLI:                                  # the console program: the link into setup_wizard, then run
+        return [tr("gw_in_tt.howto.cli_get_windows" if p == "windows" else "gw_in_tt.howto.cli_get"), copy,
+                tr("gw_in_tt.howto.cli_wizard_windows" if p == "windows" else "gw_in_tt.howto.cli_wizard"),
+                tr("gw_in_tt.howto.cli_run_windows" if p == "windows" else "gw_in_tt.howto.cli_run")]
+    get = _install(app, where_app)
+    if p in ("ios", "android") and w in ("menu", "panel", "agent"):
+        return [get, tr("gw_in_tt.howto.scan", app=app), tr(_QR_AT[w]), tr(_K + "howto.turn_on")]
+    paste = tr("gw_in_tt.howto.paste", app=app)
+    if p in ("ios", "android", "androidtv"):
+        return [get, copy, tr(_SEND_AT[w], target=_target(p)), paste]
+    return [get, copy, paste]
 
 
 # ── built-in clients and routers (work package 6) ──────────────────────────

@@ -33,14 +33,16 @@ is ``code``); ``panel.routes.core_error`` tells them as they are.
 import copy
 import hashlib
 import json
+import math
 import os
 import random
+import re
 import time
 
 from .. import paths, state, util
 from ..errors import CONFLICT, ERROR, USAGE, KaskadError
 from ..i18n import tr, trn
-from . import exits, model, policy as P, rev as R
+from . import cfg, exits, model, policy as P, rev as R
 
 DEVICES_SHOWN = 50
 PROBE_KB = {"xray": 12.2, "awg": 6.6}   # KB of one probe on the wire (T0 14.10: VLESS ≈ 105, AWG ≈ 57 MB/day at 10 s)
@@ -425,24 +427,46 @@ def _tg_indexes(st):
         return None
 
 
-def run(runner, mutate, want_rev=None, dry=False, check=True, what="", want_moves=None):
+def run(runner, mutate, want_rev=None, dry=False, check=True, what="", want_moves=None, after=None, direct_ok=None):
     """A write of the list of §7.9: ``mutate(st)`` -> dict of the answer (it raises a Refused/KaskadError to refuse).
     ``dry`` — in a ``state.transaction`` on a copy: ``{ok, dry, rev, moves, warnings}``, nothing written but the count;
     else through ``ops._change`` (the gateway on — applied): ``{ok, rev, moves, warnings, …mutate's}``. ``check`` —
     compare ``want_rev`` (False: the writes outside the list — names, objects with ``ver``). ``want_moves`` — the
     ``moves_sig`` of the dry run a person agreed to (the question of the CLI, T10): the write moves other devices —
-    ``moves_changed``, nothing written (routes are outside ``rev``: the panel may have set one meanwhile)."""
+    ``moves_changed``, nothing written (routes are outside ``rev``: the panel may have set one meanwhile).
+
+    3.3.7.16 Ф2: the dry run takes the steps of the model too (``ops._model_steps``: the compile of the levels of the
+    path — a group deleted with its routes moved, the sources moved with them); ``after(old, new)`` — called by
+    ``ops._change`` on the state as it will be saved (after the compile; its ``check``).
+
+    ``direct_ok`` — a write of the policy of the exits that may send somebody past the exits (the «если все выходы
+    недоступны» of a group, an exit moved into another group, a group deleted — REV-direct-consent-all С2): None — not
+    asked (the writes that move nobody's path); False/True — the rule of every writer of the path (CONTRACT §3 п. 2):
+    more past the exits than before (``cfg.path_direct``) without ``direct_ok`` True — 409 ``direct_ok``, nothing
+    written; with it — written and said in the journal. The dry run says it at once (``_dry_need``: ``need``,
+    ``direct``, ``direct_users``, ``default``)."""
     from . import ops
     if dry:
         with state.transaction() as st:
             cur = check_rev(st, want_rev) if check else R.note(st)
             new = copy.deepcopy(st)
             out = mutate(new) or {}
+            ops._model_steps(new, [])
             moves = impact(st, new)
+            need = _dry_need(st, new) if direct_ok is not None else {}
         res = {"ok": True, "dry": True, "rev": cur, "moves": moves, "warnings": list(out.pop("warnings", []))}
         res.update(dict((k, v) for k, v in out.items() if k not in res))
+        res.update(need)
         return res
     box = {}
+    seen = {}
+
+    def chk(old, new):
+        if after is not None:
+            after(old, new)
+        if direct_ok is not None:                       # «мимо выходов» on the state as it will be saved
+            seen["direct"] = cfg.path_direct(old, new)
+            cfg.need_direct_ok(seen["direct"], direct_ok)
 
     def m(new, sec):
         cur = check_rev(new, want_rev) if check else R.note(new)
@@ -455,16 +479,41 @@ def run(runner, mutate, want_rev=None, dry=False, check=True, what="", want_move
         box["was"] = cur
         box["tg"] = (_tg_indexes(before), _tg_indexes(new))
         return out
-    out, res = ops._change(runner, m)
+    out, res = ops._change(runner, m, check=chk) if after is not None or direct_ok is not None else \
+        ops._change(runner, m)
     tg = box.get("tg") or (None, None)
     if tg[0] != tg[1] and tg[1] is not None:
         tg_rebuild(runner)
     if what:
         util.log_action("GW policy: %s (rev %s -> %s)" % (what, box.get("was"), box.get("rev")))
+    ch = seen.get("direct") or {}
+    if ch.get("direct") or ch.get("direct_users") or ch.get("default"):     # confirmed («мимо выходов», С2)
+        util.log_tr("gw_cfg.log.direct_ok_policy", n=len(ch.get("direct") or ()), u=len(ch.get("direct_users") or ()))
     warnings = list(out.pop("warnings", [])) + _warn_list(res)
     ans = {"ok": True, "rev": box["rev"], "moves": box["moves"], "warnings": warnings}
     ans.update(dict((k, v) for k, v in out.items() if k not in ans))
     return ans
+
+
+def _dry_need(old, new):
+    """«Мимо выходов» of the dry run of a write of the policy (``run`` with ``direct_ok``; REV-direct-consent-all С2):
+    ``need: "direct_ok"`` — the write without ``direct_ok`` is refused — with ``direct`` (the devices), ``direct_users``
+    (the users with none of theirs listed whose next devices go so) and ``default`` (the node's own path) of
+    ``cfg.path_direct``; nothing to ask — {}."""
+    ch = cfg.path_direct(old, new)
+    if not (ch["direct"] or ch.get("direct_users") or ch.get("default")):
+        return {}
+    out = {"need": "direct_ok", "direct": ch["direct"]}
+    out.update((k, ch[k]) for k in ("direct_users", "default") if ch.get(k))
+    return out
+
+
+def _need_of(dry, direct_ok):
+    """The refusal «мимо выходов» of a dry run (``_dry_need``) said before a step that cannot be taken back (the line of
+    a key moved between the files, the keys of a group dropped) — 409 ``direct_ok`` without ``direct_ok`` True."""
+    if dry.get("need") == "direct_ok":
+        cfg.need_direct_ok({"direct": dry.get("direct") or [], "direct_users": dry.get("direct_users") or [],
+                            "default": dry.get("default") is True}, direct_ok)
 
 
 def tg_rebuild(runner, now=None):
@@ -582,7 +631,10 @@ def probe_mb_day(doc, grp, kind, pool=None):
 
 
 def forecast(doc, pool):
-    """{probe_mb_day: {gid: MB}, speed_gb_month} of the policy (§7.1: «≈ N МБ проб в сутки»)."""
+    """{probe_mb_day: {gid: MB}, speed_gb_month} of the policy (§7.1: «≈ N МБ проб в сутки»). A planned test is its
+    download and its upload (``speed.PLAN_UP`` of the download, REV-groups-exits С1); a group with its own link of the
+    download — no upload (``speed.up_target``)."""
+    from .probe import speed as probe_speed
     by = {}
     speed = 0.0
     kinds = P.pool_kinds(pool)
@@ -599,7 +651,8 @@ def forecast(doc, pool):
         chk = (g.get("checks") or {}).get("speed") or {}
         if chk.get("enabled") and ids:
             every = chk.get("every_h") or 6
-            speed += len(ids) * (30 * 24.0 / every) * float(sp.get("max_mb") or 10) / 1000.0
+            up = probe_speed.PLAN_UP if probe_speed.up_target(chk.get("url")) else 0.0
+            speed += len(ids) * (30 * 24.0 / every) * float(sp.get("max_mb") or 10) * (1 + up) / 1000.0
     cap = sp.get("budget_month_gb")
     if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap > 0:
         speed = min(speed, float(cap))
@@ -719,11 +772,12 @@ def _save(st, doc, prev, pool):
     return new, [w.get("text") or w.get("code") for w in warnings or []]
 
 
-def set_policy(runner, body, want_rev=None, dry=False):
+def set_policy(runner, body, want_rev=None, dry=False, direct_ok=False):
     """The form of a group card (§7.1): the policy of §3.1 without its names of groups and without ``probes.speed``
     (skipped: renames — ``PUT /api/gw/groups/<gid>``, the speed test — its own form). The list of groups and their
     exits never change here: a group of the saved policy missing — 409 ``group_missing``; an exit in another group —
-    400 ``use_move``; a new group — 400 ``field`` (``POST /api/gw/groups``)."""
+    400 ``use_move``; a new group — 400 ``field`` (``POST /api/gw/groups``). «Если все выходы недоступны — напрямую»
+    of a group (or its role) sends its people past the exits — only with ``direct_ok`` (``run``; С2)."""
     if not isinstance(body, dict):
         raise bad_field("policy")
     body = _strip_view(body)
@@ -756,7 +810,7 @@ def set_policy(runner, body, want_rev=None, dry=False):
                 raise _refuse("use_move", 400, USAGE, {"exit": eid})
         _new, warnings = _save(st, doc, P.stored(st), pool)
         return {"warnings": warnings}
-    return run(runner, mutate, want_rev, dry, what="set")
+    return run(runner, mutate, want_rev, dry, what="set", direct_ok=direct_ok)
 
 
 def reset(runner, preset=None, group=None, want_rev=None, dry=False, want_moves=None):
@@ -1023,7 +1077,9 @@ def tg_proxy_set(runner, gid, want_rev=None, dry=False):
 
 
 def _refs(st, gid):
-    """Who points at the group: {"users": [ids], "devices": [ids]} (their own routes ``group:<gid>``)."""
+    """Who points at the group: {"users": [ids], "devices": [ids]} (their own routes ``group:<gid>``); 3.3.7.16 Ф2 — and
+    the sources of the levels of the path ({"templates": [ids], "ugroups": [ids]}, only when there are such:
+    ``cfg.group_refs``) — a group only a template points at needs ``reassign`` too (SPEC-R2 §2 п. 13)."""
     out = {"users": [], "devices": []}
     g = model.peek(st)
     for kind, objs in (("users", g["users"]), ("devices", g["devices"])):
@@ -1036,7 +1092,13 @@ def _refs(st, gid):
         out["default"] = True
     for kind, ids in model.ru_via_refs(st, gid).items():         # T15 Q1: «Российские сайты» of a Russian group
         out[kind] += [i for i in ids if i not in out[kind]]
+    out.update(cfg.group_refs(st, gid))
     return out
+
+
+def _has_refs(refs):
+    return bool(refs["users"] or refs["devices"] or refs.get("default") or refs.get("templates")
+                or refs.get("ugroups"))
 
 
 def _subs_of(gid, subs=None):
@@ -1046,30 +1108,34 @@ def _subs_of(gid, subs=None):
 
 
 def group_delete(runner, gid, exits_to=None, reassign=None, tg_proxy_to=None, new_exits_to=None, subs_to=None,
-                 want_rev=None, dry=False, want_moves=None, exits=None):
+                 want_rev=None, dry=False, want_moves=None, exits=None, direct_ok=False):
     """«Удалить группу» (SPEC-groups §8.5): its exits go to ``exits_to`` (the same role; onto its ``new_exits_tier``),
     the routes that point at it — to ``reassign`` (``direct`` or a group), the group of the bot's proxy, of the new keys,
     of subscriptions — to ``tg_proxy_to``/``new_exits_to``/``subs_to``. A parameter missing where it is needed — 409
     with ``data.exits``/``data.refs``/``data.uses``. «main» — 400; gone — 404 ``gone`` before the check of ``rev``.
     ``exits="drop"`` (решение владельца 8а; a Russian group only) — its keys leave the pool with it instead of moving:
     ``_group_drop``; another value of ``exits``, or ``exits`` with ``exits_to`` — 400 ``field`` «exits».
+    ``reassign=direct``, or exits and routes moved into a group that goes «напрямую» when its exits fail, send people
+    past the exits — only with ``direct_ok`` (``run``; REV-direct-consent-all С2).
     -> {ok, rev, moves, refs, uses, warnings}."""
     if gid == P.MAIN:
         raise _refuse("main", 400, USAGE)
     if exits is not None and (exits != "drop" or exits_to):
         raise bad_field("exits")
     if exits == "drop":
-        return _group_drop(runner, gid, reassign, want_rev, dry, want_moves)
+        return _group_drop(runner, gid, reassign, want_rev, dry, want_moves, direct_ok=direct_ok)
     box = {}
     mutate = _group_out(gid, box, exits_to, reassign, tg_proxy_to, new_exits_to, subs_to, want_rev)
     if dry or not subs_to:
-        return run(runner, mutate, None, dry, check=False, what="group del %s" % gid, want_moves=want_moves)
+        return run(runner, mutate, None, dry, check=False, what="group del %s" % gid, want_moves=want_moves,
+                   direct_ok=direct_ok)
     # ``subs_to``: the lock of the subscriptions taken FIRST (its order — subscriptions, then state — as their refresh
     # takes them) and held over the write: busy — «занято» with nothing written; the group gone — its subscriptions
     # moved in the same lock, never left on a group that is no more (проверка T7, З-1).
     from . import exitsubs
     with exitsubs._locked():
-        out = run(runner, mutate, None, dry, check=False, what="group del %s" % gid, want_moves=want_moves)
+        out = run(runner, mutate, None, dry, check=False, what="group del %s" % gid, want_moves=want_moves,
+                  direct_ok=direct_ok)
         if box.get("subs"):
             _subs_group(box["subs"][0], box["subs"][1])
     return out
@@ -1116,7 +1182,7 @@ def _group_out(gid, box, exits_to=None, reassign=None, tg_proxy_to=None, new_exi
         need = {}
         if members and not exits_to and drop is None:
             need["exits"] = members
-        if (refs["users"] or refs["devices"] or refs.get("default")) and not reassign:
+        if _has_refs(refs) and not reassign:
             need["refs"] = refs
         missing = [u for u, v in (("tg_proxy", tg_proxy_to), ("new_exits", new_exits_to), ("subs", subs_to))
                    if u in uses and (not v or (u == "subs" and drop is not None))]
@@ -1141,14 +1207,15 @@ def _group_out(gid, box, exits_to=None, reassign=None, tg_proxy_to=None, new_exi
                 P.new_tier(t).setdefault("exits", []).append(eid)
         for eid in live if drop == "plan" else ():
             model.set_exit(st, eid, enabled=False)  # the count of the plan: the key gone, as exit_del counts it
-        if reassign and (refs["users"] or refs["devices"] or refs.get("default")) and role == "ru":
+        if reassign and _has_refs(refs) and role == "ru":
             if reassign != "direct":
                 target(reassign, "reassign", "ru")
             model.reassign_ru_via(st, gid, reassign)    # T15 Q1: to «direct» or another Russian group, explicitly
-        elif reassign and (refs["users"] or refs["devices"] or refs.get("default")):
+        elif reassign and _has_refs(refs):
             if reassign != "direct":
                 target(reassign, "reassign", "abroad")
             via = "direct" if reassign == "direct" else ("pool" if reassign == P.MAIN else model.GROUP_VIA + reassign)
+            cfg.retarget_route(st, model.GROUP_VIA + gid, via)  # 3.3.7.16 Ф2: the sources first, then the people
             gw = model.gw(st)
             for kind, objs in (("users", gw["users"]), ("devices", gw["devices"])):
                 for o in objs:
@@ -1176,7 +1243,7 @@ def _group_out(gid, box, exits_to=None, reassign=None, tg_proxy_to=None, new_exi
     return mutate
 
 
-def _group_drop(runner, gid, reassign=None, want_rev=None, dry=False, want_moves=None):
+def _group_drop(runner, gid, reassign=None, want_rev=None, dry=False, want_moves=None, direct_ok=False):
     """«Удалить группу» with its keys (решение владельца 8а): the panel sends it for the last Russian group — its keys
     have nowhere to go — with ``reassign=direct`` (the Russian sites of the people who chose it go from the server
     directly). Three steps, as «Удалить ключ» (``ops.exit_del``; §3.1 «Записи через скрипт пула»):
@@ -1198,7 +1265,11 @@ def _group_drop(runner, gid, reassign=None, want_rev=None, dry=False, want_moves
     ``data.rev`` (the version now), and the same DELETE with that ``rev`` finishes it (nothing left to drop); done —
     404 ``gone``. A key the group got between the steps (a subscription of a deleted Russian group: its keys go to the
     first Russian group) — 409 ``drop_more`` at step 3, the repeat drops it too.
+
+    «Мимо выходов» (``run`` with ``direct_ok``, REV-direct-consent-all С2) — counted at step 1 too (the dry run says
+    it, a refusal comes before the keys go) and again at step 3 under the lock.
     -> {ok, rev, moves, dropped: [ids], refs, uses, warnings}."""
+    from . import ops
     box = {}
     plan = _group_out(gid, box, reassign=reassign, want_rev=want_rev, drop="plan")
     with state.transaction() as st0:
@@ -1206,20 +1277,25 @@ def _group_drop(runner, gid, reassign=None, want_rev=None, dry=False, want_moves
         new = copy.deepcopy(st0)
         out = plan(new) or {}
         moves = impact(st0, new) if dry else safe_impact(st0, new)
+        stepped = copy.deepcopy(new)
+        ops._model_steps(stepped, [])                   # «мимо выходов» on the state as the write saves it
+        need = _dry_need(st0, stepped)
     drop = list(box.get("drop") or [])
     if dry:
         res = {"ok": True, "dry": True, "rev": cur, "moves": moves, "drop": drop,
                "warnings": list(out.pop("warnings", []))}
         res.update(dict((k, v) for k, v in out.items() if k not in res))
+        res.update(need)
         return res
     if want_moves is not None and moves_sig(moves) != want_moves:
         raise moves_changed()
+    _need_of(need, direct_ok)                           # before the keys go: they never come back
     dropped, warnings = _drop_ru_keys(runner, drop)
     if dropped:
         after_pool("group drop")
     try:
         ans = run(runner, _group_out(gid, {}, reassign=reassign, drop="final"), None, False, check=False,
-                  what="group del %s with %d keys" % (gid, len(dropped)))
+                  what="group del %s with %d keys" % (gid, len(dropped)), direct_ok=direct_ok)
     except KaskadError as e:
         if dropped:
             e.data = dict(getattr(e, "data", None) or {}, dropped=dropped, rev=current_rev())
@@ -1313,24 +1389,42 @@ def find_exit(st, eid, want_rev):
     return check_rev(st, want_rev)
 
 
-def _exit_run(runner, eid, change, want_rev, dry, what, want_moves=None):
-    """A button over one exit: gone first, then ``rev``, then ``change(st)``."""
+def _exit_run(runner, eid, change, want_rev, dry, what, want_moves=None, direct_ok=None):
+    """A button over one exit: gone first, then ``rev``, then ``change(st)``; ``direct_ok`` — as ``run``."""
     def mutate(st):
         find_exit(st, eid, want_rev)
         return change(st) or {}
-    return run(runner, mutate, None, dry, check=False, what=what, want_moves=want_moves)
+    return run(runner, mutate, None, dry, check=False, what=what, want_moves=want_moves, direct_ok=direct_ok)
 
 
 def exit_manual(runner, eid, how, want_rev=None, dry=False):
     """«В запас» / «Вернуть» / «Обслуживание» (§7.9 ``/manual``): ``exit_pref.manual``; «Вернуть» clears
-    ``manual_why`` too. -> {ok, state, rev, moves, warnings}."""
+    ``manual_why`` too and (not dry) asks the collector for the one-shot ``restore`` of the exit (``_restore_request``:
+    what the watchdog holds — a rule, «упал», «нестабилен», the quota of the period — goes, the exit is «проверяется»
+    until its next check; BRIEF-fix-groups-exits п. 4). -> {ok, state, rev, moves, warnings}."""
     if how not in MANUAL_STATES:
         raise bad_field("state")
 
     def change(st):
         model.set_exit(st, eid, manual=MANUAL_STATES[how])
         return {"state": how}
-    return _exit_run(runner, eid, change, want_rev, dry, "exit %s %s" % (eid, how))
+    out = _exit_run(runner, eid, change, want_rev, dry, "exit %s %s" % (eid, how))
+    if how == "restore" and not dry:
+        _restore_request(eid)
+    return out
+
+
+_RESTORE_ID = re.compile(r"^e-[0-9a-f]{10}(-[0-9]{1,4})?$")
+
+
+def _restore_request(eid, now=None):
+    """The file ``<eid>`` in ``paths.gw_restore_dir()`` (0600, atomic; a repeat — the same file), taken by the next
+    round of the collector (``collect.restore_take``). The name — an id the write above found in the pool (``find_exit``:
+    ``e-`` and hex, a repeat ``-N``), so never a path of its own."""
+    if not isinstance(eid, str) or not _RESTORE_ID.match(eid):
+        return
+    now = time.time() if now is None else now
+    util.atomic_write(os.path.join(paths.gw_restore_dir(), eid), json.dumps({"at": int(now)}) + "\n", 0o600)
 
 
 def exit_country(runner, eid, want_rev=None, dry=False):
@@ -1364,15 +1458,18 @@ def _role_target(eid, group, confirm_role, want_rev):
     with state.transaction() as st0:
         find_exit(st0, eid, want_rev)
         t = P.group(_base(st0), group)
+        block = cfg.blocked_by_exit(st0, eid, "ru_exit") if t is not None and t.get("role") == "ru" else []
     have = ops.role_of_exit(eid)
     if t is None or have is None or t.get("role", "abroad") == have:
         return None
     if not confirm_role:
-        raise _refuse("confirm_role", 409, CONFLICT, {"exit": eid, "from": have, "to": group})
+        raise _refuse("confirm_role", 409, CONFLICT, dict({"exit": eid, "from": have, "to": group},
+                                                          **({"block": block} if block else {})))
     return t.get("role", "abroad")
 
 
-def exit_move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, dry=False, want_moves=None):
+def exit_move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, dry=False, want_moves=None,
+              direct_ok=False):
     """«Перенести в группу» / «Добавить выход» (§7.9 ``/move``): out of its tier into ``tier`` of ``group`` (none —
     the ``new_exits_tier`` of the group). Another role — 409 without ``confirm_role`` (T15). -> {ok, rev, moves,
     warnings}. A change of role (T15 Q4, SPEC-groups §2.2): the line moves between upstream.txt and upstream-ru.txt as
@@ -1380,13 +1477,18 @@ def exit_move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, 
     expected country and old pins are reset (``ops.role_reset``); ``dry`` moves nothing. Atomic (REV-s1-q4 С2,
     SEC-s1-q4 З-1): the group, the tier and the check of the policy (``_save``) run dry BEFORE the line moves; the
     write of the policy failed after the move — the line goes back (the error of the write is told; the key is where
-    it was), the way back failed too — an honest error."""
+    it was), the way back failed too — an honest error. Into a group that goes «напрямую» when its exits fail: the
+    devices on this exit go past the exits — only with ``direct_ok`` (``run``; REV-direct-consent-all С2; another role
+    — asked by the dry run before the line moves too)."""
     from . import ops
     to_role = _role_target(eid, group, confirm_role, want_rev)
     what = "exit %s move %s" % (eid, group)
     moved = None
 
     def change(st):
+        # 3.3.7.16 Ф2: who goes to «блок» if ``exit:<eid>`` of the sources of the levels breaks — counted on the state
+        # as it acts now, before the policy of this write is built (a source broken already is not listed)
+        pre_block = cfg.blocked_by_exit(st, eid, "ru_exit")
         pool = pool_rows()
         if to_role is not None:                         # dry: the exit as it will be (its file, so its role)
             pool = [dict(e, role=to_role) if e.get("id") == eid else e for e in pool]
@@ -1395,8 +1497,12 @@ def exit_move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, 
         if t is None:
             raise bad_field("group", tr("gw_policy_ops.group_target", field="group", value=group))
         src = P.group_of(doc, eid)
+        # into a Russian group — their people go to «блок» (the compile of this write); the dry run, the answer and
+        # the 409 list them (``block``, when any)
+        block = pre_block if t.get("role") == "ru" else []
         if src is not None and src.get("role", "abroad") != t.get("role", "abroad") and not confirm_role:
-            raise _refuse("confirm_role", 409, CONFLICT, {"exit": eid, "from": src.get("id"), "to": group})
+            raise _refuse("confirm_role", 409, CONFLICT, dict({"exit": eid, "from": src.get("id"), "to": group},
+                                                              **({"block": block} if block else {})))
         for g in doc.get("groups") or []:
             for x in (g.get("tiers") or []) if isinstance(g, dict) else []:
                 if isinstance(x, dict) and eid in (x.get("exits") or []):
@@ -1414,20 +1520,24 @@ def exit_move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, 
         dst.setdefault("exits", []).append(eid)
         _new, warnings = _save(st, doc, P.stored(st), pool)
         out = {"group": group, "tier": dst.get("id"), "warnings": warnings}
+        if block:                                       # the key only when somebody goes to «блок» (CONTRACT §4)
+            out["block"] = block
         if moved:                                       # the files of the reset — after the save (REV-s1-q4-2 З-1)
             out["role"] = {"from": moved["from"], "to": moved["to"], "id": eid,
                            "reset": ops.role_reset_state(st, eid)}
         return out
     if to_role is None or dry:
-        return _exit_run(runner, eid, change, want_rev, dry, what, want_moves)
-    pre = _exit_run(runner, eid, change, want_rev, True, what)   # С2: every refusal before the line moves
+        return _exit_run(runner, eid, change, want_rev, dry, what, want_moves, direct_ok=direct_ok)
+    # С2 (REV-s1-q4): every refusal before the line moves
+    pre = _exit_run(runner, eid, change, want_rev, True, what, direct_ok=direct_ok)
     if want_moves is not None and moves_sig(pre.get("moves") or []) != want_moves:
         raise moves_changed()                           # KT3-9 (``--yes``): the moves a person agreed to — before the line
+    _need_of(pre, direct_ok)                            # «мимо выходов» — before the line moves too
     moved = ops.exit_role_move(runner, eid, to_role)
     if moved is None:                                   # moved meanwhile: the policy as usual
-        return _exit_run(runner, eid, change, None, False, what, want_moves)
+        return _exit_run(runner, eid, change, None, False, what, want_moves, direct_ok=direct_ok)
     try:
-        ans = _exit_run(runner, eid, change, None, False, what, want_moves)    # rev checked above; the line raised it
+        ans = _exit_run(runner, eid, change, None, False, what, want_moves, direct_ok=direct_ok)    # rev checked above
     except Exception as e:
         if _group_of_exit(eid) == group:                # the policy is written (a later step failed): the move stands
             _reset_files(eid, None)
@@ -1440,6 +1550,8 @@ def exit_move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, 
         util.log_action("GW policy: %s refused, the key back in the file of %s" % (what, moved["from"]))
         raise
     _reset_files(eid, ans)
+    if pre.get("block") and "block" not in ans:        # 3.3.7.16 Ф2: counted before the line moved (then the source
+        ans["block"] = pre["block"]                     # of the levels is broken already and lists nobody)
     return ans
 
 
@@ -1550,19 +1662,44 @@ def _exit_name(st, eid, name, allow):
 # ── objects with their own ``ver`` ─────────────────────────────────────────
 
 def route_ver(obj):
-    """``ver`` of the route of a person or a device (its own ``route``; with T15 — and ``ru_via``)."""
-    return ver_of({"route": (obj or {}).get("route")})
+    """``ver`` of the route of a person or a device (its own ``route``; with T15 — and ``ru_via``). 3.3.7.16 Ф2: and
+    the mark of the compile on it (``cfg_src.route``, only when there is one — the ``ver`` of everybody else stays
+    the same): the same route moved to another source (a group of users, a template) is another thing an open window
+    showed («как у группы «…»») — 409 ``object_changed`` (REV-3316-a2 С-1)."""
+    obj = obj or {}
+    doc = {"route": obj.get("route")}
+    src = obj.get("cfg_src")
+    if isinstance(src, dict) and src.get("route") is not None:
+        doc["cfg_src"] = src.get("route")
+    return ver_of(doc)
 
 
 def default_route_ver(st):
     return ver_of((model.peek(st)["routes"] or {}).get("default"))
 
 
-def set_route(runner, what, ref, via, fail=None, want_ver=None, dry=False):
+def set_route(runner, what, ref, via, fail=None, want_ver=None, dry=False, direct_ok=False):
     """The route of a person (``what`` = "user"), a device ("device") or the node ("default", ``ref`` None) with its
     ``ver`` (§7.9): compared under the lock of the write; ``dry`` — the moves by the policy now and the ``ver`` now.
-    -> {ok, ver, moves, warnings, user|device|route}."""
+    -> {ok, ver, moves, warnings, user|device|route}.
+
+    3.3.7.16 Ф2 (REV-3316-a2 С-1): «inherit» of a user or a device with a source of the levels (his group of users,
+    a template) is «как выше» — the compile of the write gives him the path of the source, not of the node. When the
+    write sends devices past the exits more than before (``cfg.diff`` ``direct``) — by «как выше» or by an explicit
+    route (стенд T-3316: «напрямую» over a group «блок»), the write needs ``direct_ok`` — 409 ``direct_ok`` with the
+    list, nothing written (the contract of the writes of the path, §3 п. 2); with it — a line in the journal. The
+    window of the panel asks before and sends ``direct_ok`` itself (``routeSummary(...).leaks``); the dry run answers
+    that list as ``direct``. A user with no device to list whose next device would go so — the same 409 with
+    ``data.direct`` = [] (``cfg.users_direct``; the window repeats it by ``directAgain``). The node's route
+    («default») — the same rule (``cfg.default_direct``, 03.11): its own path past the exits more than before needs
+    ``direct_ok`` even with no device to list. The dry run says it at once (``_dry_direct``: ``need``)."""
     box = {}
+    from . import cfg
+
+    def leak(old, new, obj):
+        """The devices the write of the route of ``obj`` sends past the exits more than before ([] — none): one rule
+        with ``ops.user_route``/``device_route`` (CLI, MCP, the bot) — ``cfg.route_direct``."""
+        return cfg.route_direct(old, new, obj)
 
     def mutate(st):
         if what == "default":
@@ -1573,8 +1710,23 @@ def set_route(runner, what, ref, via, fail=None, want_ver=None, dry=False):
         obj = model.get_user(st, ref) if what == "user" else model.get_device(st, ref)
         check_ver(route_ver(obj), want_ver)
         model.set_route(obj, via or "inherit", fail or model.kept_fail(st, what, obj), st=st)
-        box["ver"] = route_ver(obj)
-        return {what: copy.deepcopy(obj)}
+        box["id"] = obj.get("id")
+        return {}
+
+    def saved(old, new):
+        """3.3.7.16 Ф2: the object and its ``ver`` as saved — after the compile («inherit» of a member of a group of
+        users gives him the path of his group at once); «мимо выходов» by that path — only with ``direct_ok``."""
+        if what == "default":                    # the node's route: the same rule (решение координатора 03.11)
+            box["node"] = cfg.default_direct(old, new)
+            cfg.need_direct_ok_default(box["node"], direct_ok)
+        else:
+            obj = (model.find_user if what == "user" else model.find_device)(new, box["id"])
+            box["direct"] = leak(old, new, obj)
+            cfg.need_direct_ok({"direct": box["direct"]}, direct_ok)
+            box["users"] = cfg.users_direct(old, new, obj) if what == "user" and obj is not None else []
+            cfg.need_direct_ok_users(box["direct"], box["users"], direct_ok)  # his next devices too (п. 2, 03.11)
+            box["obj"] = copy.deepcopy(obj)
+            box["ver"] = route_ver(obj)
     if dry:
         with state.transaction() as st:
             cur = R.note(st)
@@ -1584,13 +1736,50 @@ def set_route(runner, what, ref, via, fail=None, want_ver=None, dry=False):
             else:
                 v0 = route_ver(model.get_user(st, ref) if what == "user" else model.get_device(st, ref))
             mutate(new)
+            from . import ops
+            ops._model_steps(new, [])
             moves = impact(st, new)
-        return {"ok": True, "dry": True, "rev": cur, "ver": v0, "moves": moves, "warnings": []}
-    out = run(runner, mutate, None, check=False)
+            res = {"ok": True, "dry": True, "rev": cur, "ver": v0, "moves": moves, "warnings": []}
+            res.update(_dry_direct(st, new, what, None if what == "default" else
+                                   (model.find_user if what == "user" else model.find_device)(new, box["id"])))
+        return res
+    out = run(runner, mutate, None, check=False, after=saved)
     out["ver"] = box.get("ver")
+    if what != "default":
+        out[what] = box.get("obj")
     obj = out.get(what) or {}
     util.log_action("GW %s route: %s -> %s" % (what, obj.get("id") or "default",
                                                 ((obj.get("route") or out.get("route") or {}).get("via") or "inherit")))
+    if box.get("direct") or box.get("users"):          # confirmed («мимо выходов», С-1; своим маршрутом — T-3316)
+        util.log_tr(cfg.direct_ok_log_key(via), n=len(box.get("direct") or ()), name=str(obj.get("name") or ""),
+                    id=str(obj.get("id") or ""))
+    if box.get("node") is not None:                     # the node's route past the exits, confirmed
+        util.log_tr("gw_cfg.log.direct_ok_default", n=len(box["node"]))
+    return out
+
+
+def _dry_direct(old, new, what, obj):
+    """«Что изменится» of the dry run of ``set_route`` about «мимо выходов» (REV-merge-16-into-17 З2: the dry run named
+    only the devices, the write then asked): ``direct`` — the devices, ``direct_users`` — the users with none of
+    theirs listed whose next devices go so (``cfg.unlisted``), ``default`` — the node's route itself; ``need:
+    "direct_ok"`` — the write without ``direct_ok`` is refused. Nothing to ask — {}."""
+    from . import cfg
+    out = {}
+    if what == "default":
+        direct = cfg.default_direct(old, new)
+        if direct is None:
+            return out
+        out["default"] = True
+        users = []
+    else:
+        direct = cfg.route_direct(old, new, obj)
+        users = cfg.unlisted(direct, cfg.users_direct(old, new, obj)) if what == "user" and obj is not None else []
+    if direct:
+        out["direct"] = direct
+    if users:
+        out["direct_users"] = users
+    if direct or users or out.get("default"):
+        out["need"] = "direct_ok"
     return out
 
 
@@ -1863,7 +2052,7 @@ def rtt_keep_s(grp):
 
 def _last_metrics(ids, now, keep=None):
     """{eid: {"rtt_ms", "loss_pct", "jitter_ms", "ts"}} of the last minute point of metrics.db (≤ LAST_POINT_S old) and
-    {eid: {"mbps", "ts"}} of the last good speed test; no base — empty. ``rtt_ms`` — of the last minute with a measured
+    {eid: {"mbps", "ts", "up"[, "up_short"]}} of the last good speed test (``up`` — its upload, ``_up_of``); no base — empty. ``rtt_ms`` — of the last minute with a measured
     response within ``keep[eid]`` s (default LAST_POINT_S) while the last minute has good probes (``ok`` > 0; a dead
     exit keeps «—»): the probe of an idle exit is not in every minute (stand it1 Н-2), «Все выходы › Отклик» said «—»
     for a working exit while «Выходы · час» showed its last value."""
@@ -1888,7 +2077,8 @@ def _last_metrics(ids, now, keep=None):
             s = conn.execute("SELECT ts, mbps FROM speed WHERE exit = ? AND ok = 1 ORDER BY ts DESC LIMIT 1",
                              (eid,)).fetchone()
             if s:
-                speed[eid] = {"mbps": metrics._round(s[1]), "ts": s[0]}
+                up, short = _up_of(conn, eid, s[0])
+                speed[eid] = dict({"mbps": metrics._round(s[1]), "ts": s[0], "up": up}, **({"up_short": True} if short else {}))
     except Exception:                                   # noqa: BLE001 — a broken base: no history, the rest works
         pass
     finally:
@@ -1897,6 +2087,19 @@ def _last_metrics(ids, now, keep=None):
         except Exception:                               # noqa: BLE001
             pass
     return pts, speed
+
+
+def _up_of(conn, eid, ts):
+    """(Mbit/s, short) of the upload of the speed test ``(eid, ts)`` (metrics.db SCHEMA 5, ``speed_up``); (None, False)
+    — not measured, or a base the collector has not taken up to 5 yet (no table: the download still shows). ``short``
+    — a good row with ``why`` «short»: the body went faster than the warm-up, the number has the TCP/TLS start in it
+    (``fetch._up_mbps``; the ¼ of the planned test — REV-groups-exits-all З2): the panel shows «≈ ↑»."""
+    from . import metrics
+    try:
+        r = conn.execute("SELECT mbps, why FROM speed_up WHERE exit = ? AND ts = ? AND ok = 1", (eid, ts)).fetchone()
+    except Exception:                                   # noqa: BLE001
+        return None, False
+    return (metrics._round(r[0]), r[1] == "short") if r else (None, False)
 
 
 def _quota_view(st, eid, q, now):
@@ -1924,8 +2127,11 @@ def exit_fields(st, rows, snap=None, now=None):
     """The rows of ``exits.public`` with the fields of stage 1 (§7.9 ``GET /api/gw/exits``, in place): ``health``
     (ok/degraded/standby/off/unknown — the ``state`` of §7.9; ``state`` keeps the words of 3.3.5: alive/dead/unknown),
     ``reasons`` [{code, args}], ``group``, ``tier``, ``devices``, ``rtt_ms``, ``loss_pct``, ``jitter_ms``,
-    ``country``, ``speed`` {mbps, ts}, ``quota`` (whole) | None, ``speed_skip``, ``probe_mb_day``, ``last_check_ts``,
-    ``recovering``, ``off_until``, ``unstable``, ``unstable_until``, ``manual``, ``manual_why``. -> rows."""
+    ``country``, ``speed`` {mbps, ts, up[, up_short]} (``up`` — Mbit/s of the upload of that test, None — not measured;
+    ``up_short`` true — measured shorter than the warm-up, «≈ ↑»),
+    ``quota`` (whole) | None, ``speed_skip``, ``probe_mb_day``, ``last_check_ts``, ``recovering``, ``off_until``,
+    ``unstable``, ``unstable_until``, ``manual``, ``manual_why``, ``state_since``, ``rules_on`` (``_rules_on``),
+    ``rtt_norm`` (ms | None, ``_rtt_norm``). -> rows."""
     from . import pins as PN
     now = time.time() if now is None else now
     snap = exits.load_snapshot() if snap is None else snap
@@ -1965,5 +2171,42 @@ def exit_fields(st, rows, snap=None, now=None):
             "last_check_ts": m.get("ts") or (snap.get("at") if rec else None),
             "recovering": bool(rec.get("recovering")), "off_until": rec.get("off_until"),
             "unstable": bool(rec.get("unstable")), "unstable_until": rec.get("unstable_until"),
-            "manual": pref.get("manual"), "manual_why": pref.get("manual_why")})
+            "manual": pref.get("manual"), "manual_why": pref.get("manual_why"),
+            # 03.11 «Сняты сторожем»: since when in this state and the rules that took it out (what they saw)
+            "state_since": _ts(rec.get("state_since")), "rules_on": _rules_on(rec),
+            # the norm of the response (the median of its hourly medians, as the rules «к норме» take it): «обычно
+            # N мс» of «Лучший отклик» too (BRIEF-fix-groups-exits п. 3)
+            "rtt_norm": _rtt_norm(rec)})
     return rows
+
+
+def _rtt_norm(rec):
+    """ms — the median of ``norm_rtt`` of a record of the snapshot (``health``: 24 hourly medians, the same norm the
+    rules «к норме» compare with); None — less than an hour of data."""
+    import statistics
+    vals = [v for v in rec.get("norm_rtt") or [] if isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v) and v > 0]
+    return round(statistics.median(vals), 1) if vals else None
+
+
+def _ts(v):
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 else None
+
+
+def _rules_on(rec):
+    """[{"id", "then", "since", "metric", "value", "threshold", "unit"}] — the active rules of a record of the snapshot
+    (``health.snapshot``: ``rules.<id>`` {active, then, info, since}); the hold — of the rule in the policy."""
+    out = []
+    rules = rec.get("rules") if isinstance(rec.get("rules"), dict) else {}
+    for rid, rh in sorted(rules.items(), key=lambda kv: str(kv[0])):
+        if not isinstance(rid, str) or not isinstance(rh, dict) or rh.get("active") is not True:
+            continue
+        info = rh.get("info") if isinstance(rh.get("info"), dict) else {}
+        val = info.get("value")
+        out.append({"id": rid[:64], "then": rh.get("then") if isinstance(rh.get("then"), str) else None,
+                    "since": _ts(rh.get("since")), "metric": info.get("metric") if isinstance(info.get("metric"), str)
+                    else None, "value": val if isinstance(val, (int, float, str, bool)) else None,
+                    "threshold": info.get("threshold") if isinstance(info.get("threshold"), (int, float, str))
+                    and not isinstance(info.get("threshold"), bool) else None,
+                    "unit": info.get("unit") if isinstance(info.get("unit"), str) else None})
+    return out[:16]

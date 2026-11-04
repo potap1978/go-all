@@ -104,7 +104,7 @@ class L2tpInbound(accel.PppInbound):
             out["installed"] = out["installed"] and s["installed"]
             out["running"] = out["running"] and s["running"]
         if out["plain"]:
-            out["warnings"] = [tr("gw_in_l2tp.plain_warning")]
+            out["warnings"] = [tr("gw_in_l2tp.plain_warning")] + out["warnings"]    # + IPv6 of V0 (accel.status)
         return out
 
     # ── issuance ──
@@ -134,6 +134,7 @@ class L2tpInbound(accel.PppInbound):
                      [tr("gw_in_l2tp.label.psk"), psk]]
         else:
             extra = [[tr("gw_in.label.type"), tr("gw_in_l2tp.type_plain")]]
+        notes.append(accel.v6_note())                        # V0, Р-15: IPv6 of the device goes past the server
         fields = tunnel.record("fields", tr("gw_in.rec.fields", title="L2TP"), self.fields(host, lg, pw, extra), None,
                                notes)
         recs = []

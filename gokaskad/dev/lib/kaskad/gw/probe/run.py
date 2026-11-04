@@ -65,6 +65,10 @@ SPEED_EVERY_H = (1, 3, 6, 12, 24)
 EVERY_MIN = (5, 1440)
 GEO_EVERY_H = (1, 168)
 REQUEST_KINDS = ("geo_pass", "geo_confirm")
+V6_EVERY_S = 1800               # the probe of IPv6 of an xray exit (SPEC-V6T §8): an answer is believed for 2 h
+V6_RETRY_S = 300                # REV-3317-V6T-V4 З-2: one timeout / tls after «IPv6 есть» — asked again this soon
+V6_SOFT = ("timeout", "tls")    # a failure that may be the moment (no_route, bad_body — the answer itself: closed)
+V6_MIN_S = 1.0                  # З-3: a probe that would start with less of the run left — not started, not written
 PASS_DEDUP_S = 600              # a request for a pass of an exit the unit passed this long ago — done already
 
 _now = time.time                # tests replace these
@@ -611,6 +615,113 @@ def do_geo(run, reqs):
             _after_geo(run, x, _geo_one(x, "plan", run), "plan")
 
 
+# IPv6 of the xray exits (SPEC-V6T §8) -------------------------------------------
+
+def _v6_fp(x):
+    """What the probe of IPv6 knows an exit by: its outbound and its line — another key is probed at once."""
+    import hashlib
+    row = x.row or {}
+    raw = util.json_text({"o": row.get("outbound"), "i": row.get("index"), "k": row.get("kind")})
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _v6_one(x, run, cap):
+    """One probe with its own deadline from its own start (REV-3317-V6T-V4 З-3: a probe that waited in the queue
+    behind eight that hung keeps its WORST_S), never past ``cap`` (the run); None — no time left to start it (nothing
+    written, still due)."""
+    from . import v6 as v6probe
+    start = _mono()
+    end = min(start + v6probe.WORST_S, cap, run.deadline)
+    if end - start < V6_MIN_S:
+        return None
+    try:
+        return v6probe.check(x.via, run.guard, deadline=end)
+    except Exception:                                   # noqa: BLE001 — check never raises; a bug never breaks the run
+        return {"v6": False, "err": "bad_body", "bytes": 0}
+
+
+def _v6_soft(r, old):
+    """The answer ``r`` is a first timeout / tls after a fresh «IPv6 есть» (REV-3317-V6T-V4 З-2): the record stays
+    (``miss`` 1, its ``at`` — it still closes 2 h after the last good answer), asked again in V6_RETRY_S. The second
+    one in a row, no_route, bad_body — written as it is (closed)."""
+    from .. import v6net
+    return r.get("v6") is not True and r.get("err") in V6_SOFT and v6net.exit_open(old) and not old.get("miss")
+
+
+def _v6_write(run, got):
+    """v6-exits.json (0600, atomically): the answers of this run over the file, the exits that left the pool out; a
+    soft miss (``_v6_soft``) keeps the good record with ``miss`` 1."""
+    from .. import v6net
+    ids = set(x.id for x in run.all)
+    old = v6net.load_exits6()
+    doc = dict((k, v) for k, v in old.items() if k in ids)
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(_now()))
+    for eid, r in got.items():
+        if _v6_soft(r, old.get(eid)):
+            doc[eid] = dict(old[eid], miss=1)
+            continue
+        rec = {"v6": r.get("v6") is True, "at": at}
+        for k in ("addr6", "loc", "err"):
+            if r.get(k):
+                rec[k] = r[k]
+        doc[eid] = rec
+    if doc != old:
+        pins._ensure_dir(paths.gw_var_dir())
+        util.atomic_write(v6net.exits_path(), util.json_text(doc), 0o600)
+
+
+def do_v6(run, st):
+    """The probe of IPv6 of every xray exit the run may probe (``v6.check``): every ``V6_EVERY_S`` ± 20 %, and at once
+    for an exit without an answer yet (IPv6 of the devices just switched on, a new exit), with another key or line
+    (``_v6_fp``), back from «dead»; a dead exit — not asked (REV-3317-V6T-V4 З-3). All due at once, each probe with its
+    own timeout from its start within the run (``_v6_one``); one that would not start in time — the next run. A first
+    timeout / tls after «IPv6 есть» keeps the record and asks again in V6_RETRY_S (З-2, ``_v6_soft``). Its bytes count
+    in the budget of the exit. Nothing at all while IPv6 of the devices is off. The legs of AmneziaWG — never (closed
+    in 3.3.7.17)."""
+    from .. import v6net
+    from . import v6 as v6probe
+    if not v6net.on(st):
+        return
+    recs = v6net.load_exits6()
+    due = []
+    for x in run.exits:
+        if x.removed or x.via is None or x.via.kind != "xray":
+            continue
+        rec = run.rec(x.id)
+        fp = _v6_fp(x)
+        back = rec.get("v6_dead") is True and x.dead is False
+        when = rec.get("v6_due")
+        if not x.dead and (x.id not in recs or rec.get("v6_fp") != fp or back or when is None or when <= run.now):
+            due.append((x, fp))                         # З-3: a dead exit is not asked — ``back`` asks it at once
+        if bool(rec.get("v6_dead")) != bool(x.dead):
+            run.set(x.id, v6_dead=bool(x.dead) or None)
+    if not due or not run.fits(v6probe.WORST_S):
+        if any(k not in set(x.id for x in run.all) for k in recs):
+            _v6_write(run, {})
+        return
+    cap = _mono() + max(V6_MIN_S, run.time_left())
+    jobs = {}
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=PASS_WORKERS)
+    try:
+        for x, fp in due:
+            jobs[pool.submit(_v6_one, x, run, cap)] = (x, fp)
+    finally:
+        pool.shutdown(wait=True)
+    got = {}
+    for f, (x, fp) in jobs.items():
+        r = f.result()
+        if r is None:                                   # З-3: not started — due as it was, the next run asks it
+            continue
+        got[x.id] = r
+        soon = _v6_soft(r, recs.get(x.id))
+        run.set(x.id, v6_due=run.now + (V6_RETRY_S if soon else jitter(V6_EVERY_S)), v6_fp=fp)
+        nbytes = int(r.get("bytes") or 0)
+        if nbytes:
+            run.ops.append(lambda s, eid=x.id, n=nbytes: _spend(s, eid, n, run.now))
+            _spend(run.st, x.id, nbytes, run.now)
+    _v6_write(run, got)
+
+
 # services ---------------------------------------------------------------------
 
 def do_services(run):
@@ -699,36 +810,87 @@ def _reserve(run, eid, size, force=False, plan=None):
     return got["over"]
 
 
-def _speed_test(run, x, mb, max_s, manual=False, force=False, plan=None):
+def _speed_test(run, x, mb, max_s, manual=False, force=False, plan=None, up_mb=None):
     """One test under the node's lock (LOCK_NB), the budget reserved first and the result written at once.
     -> (the result | None, None | ``busy`` | ``day`` | ``month``)."""
-    size = int(mb * fetch.MB)
     with flocked(speed_lock_path(), block=False) as held:
         if not held:
             return None, "busy"
-        over = _reserve(run, x.id, size, force, plan)
-        if over:
-            return None, over
-        try:
-            r = speed.run(x.via, (x.checks.get("speed") or {}).get("url"), mb, max_s, run.guard,
-                          deadline=run.deadline)
-        except Exception as e:                          # noqa: BLE001 — the reserved budget stays spent
-            r = speed.failed({"mbps": None, "ttfb_ms": None, "tls_ms": None, "bytes": 0, "rx": 0,
-                              "host": "?", "ok": False}, e)
-        _touch(speed_lock_path())                       # «the test just ended» (still held: no gap for the light
-                                                        # probes between the unlock and the mtime); they skip 5 s more
+        return speed_locked(run, x, mb, max_s, manual=manual, force=force, plan=plan, up_mb=up_mb)
+
+
+def _fix(run, eid, b):
+    """Correct the reserved budget of ``eid`` by ``b`` bytes (what really went through the exit − the reservation)."""
+    run.ops.append(lambda st, eid=eid, b=b, now=run.now: _spend(st, eid, b, now))
+    _spend(run.st, eid, b, run.now)
+
+
+def speed_locked(run, x, mb, max_s, manual=False, force=False, plan=None, progress=None, extra=None, up_mb=None):
+    """One test while the CALLER holds the node's lock (``_speed_test``; «Измерить скорость всех» — queue.py): the
+    download, then the upload (03.11, «↑ рядом с ↓» — the same lock and budget): each phase reserves its volume
+    before it starts and is corrected by the bytes that went through the exit after it (a run killed in between
+    keeps what it reserved). The upload does not run after a failed download, past the run's time, over the budget
+    (``force`` passes the day's only) or with the group's own link — the result says why (``up_why``).
+    ``progress(phase, bytes, seconds)`` — the live numbers; ``extra`` — fields of the result (``queue``); ``up_mb`` —
+    MB of the upload (None — as the download: the manual test and the queue; the planned one — ``speed.PLAN_UP`` of it).
+    -> (the result | None, None | ``day`` | ``month`` — the download did not start)."""
+    size = int(mb * fetch.MB)
+    over = _reserve(run, x.id, size, force, plan)
+    if over:
+        return None, over
+    url = (x.checks.get("speed") or {}).get("url")
+    kw = {"progress": progress} if progress is not None else {}
+    try:
+        r = speed.run(x.via, url, mb, max_s, run.guard, deadline=run.deadline, **kw)
+    except Exception as e:                              # noqa: BLE001 — the reserved budget stays spent
+        r = speed.failed({"mbps": None, "ttfb_ms": None, "tls_ms": None, "bytes": 0, "rx": 0,
+                          "host": "?", "ok": False}, e)
     nbytes = int(r.get("rx") or r.get("bytes") or 0)    # what came through the exit, DoH too
-    fix = nbytes - size
-    run.ops.append(lambda st, eid=x.id, b=fix, now=run.now: _spend(st, eid, b, now))
-    _spend(run.st, x.id, fix, run.now)
-    out = run.add(x.id, "speed", **dict(r, manual=True) if manual else r)
+    _fix(run, x.id, nbytes - size)
+    r = dict(r, **_upload(run, x, url, mb if up_mb is None else up_mb, max_s, force, r, kw))
+    _touch(speed_lock_path())                           # «the test just ended» (still held: no gap for the light
+                                                        # probes between the unlock and the mtime); they skip 5 s more
+    row = dict(r, manual=True) if manual else dict(r)
+    row.update(extra or {})
+    out = run.add(x.id, "speed", **row)
     _log_speed(x.id, r, nbytes)
     return out, None
 
 
+def _upload(run, x, url, mb, max_s, force, down, kw):
+    """The upload phase of ``speed_locked`` -> the ``up_*`` fields of the result."""
+    if not down.get("ok"):
+        return speed.up_none("stopped" if down.get("why") == "stopped" else "down_failed")
+    if speed.up_target(url) is None:
+        return speed.up_none("own_url")
+    if kw.get("progress") is not None:                  # REV п. 6: «Остановить» / SIGTERM between ↓ and ↑ — no ↑
+        try:
+            kw["progress"]("up", 0, 0.0)
+        except fetch.FetchError as e:
+            if e.code == "stopped":
+                return speed.up_none("stopped")
+            raise
+    if not run.fits(_speed_worst(mb, max_s)):
+        return speed.up_none("time")
+    size = int(mb * fetch.MB)
+    over = _reserve(run, x.id, size, force)
+    if over:
+        return speed.up_none("budget_" + over)
+    try:
+        u = speed.run_up(x.via, url, mb, max_s, run.guard, deadline=run.deadline, **kw)
+    except Exception as e:                              # noqa: BLE001 — the reserved budget stays spent
+        u = speed.up_failed(speed.up_none(None), e)
+    _fix(run, x.id, int(u.get("up_tx") or 0) + int(u.get("up_rx") or 0) - size)
+    return u
+
+
 def _log_speed(eid, r, nbytes):
-    mb = round(nbytes / float(fetch.MB), 1)
+    mb = round((nbytes + int(r.get("up_tx") or 0) + int(r.get("up_rx") or 0)) / float(fetch.MB), 1)
     if r.get("ok"):
+        if r.get("up_mbps") is not None:
+            util.log_tr("gw_probe.log.speed_up", exit=eid, mbps=r.get("mbps"), up=r.get("up_mbps"), mb=mb,
+                        host=r.get("host"))
+            return
         util.log_tr("gw_probe.log.speed", exit=eid, mbps=r.get("mbps"), mb=mb, host=r.get("host"))
         return
     with util.journal_lang():
@@ -773,7 +935,7 @@ def do_speed(run):
         def plan(st, eid=x.id, nxt=nxt, now=run.now):
             st["exits"].setdefault(eid, {})["speed_due"] = nxt
             st["last_speed"] = now
-        r, why = _speed_test(run, x, mb, max_s, plan=plan)
+        r, why = _speed_test(run, x, mb, max_s, plan=plan, up_mb=mb * speed.PLAN_UP)   # REV С1: ↑ ≤ ¼ of ↓
         if why == "busy":
             return None                                 # another test on the node: next run
         if why:
@@ -819,7 +981,8 @@ def tick(runner, now=None):
     """One planned run. -> {"ok", "results": n} (None of the gateway off: nothing done)."""
     now = _now() if now is None else now
     deadline = _mono() + RUN_BUDGET_S                   # from the start: context() may run the parser once (60 s)
-    ctx = context(runner, now=now)
+    st = state.load()
+    ctx = context(runner, st=st, now=now)
     if ctx is None:
         return None
     run = Run(ctx, now, deadline)
@@ -828,8 +991,8 @@ def tick(runner, now=None):
     ok = True
     try:
         _housekeep(run)
-        for name, stage in (("geo", lambda: do_geo(run, reqs)), ("speed", lambda: do_speed(run)),
-                            ("services", lambda: do_services(run))):
+        for name, stage in (("geo", lambda: do_geo(run, reqs)), ("v6", lambda: do_v6(run, st)),
+                            ("speed", lambda: do_speed(run)), ("services", lambda: do_services(run))):
             try:
                 stage()
                 if name == "geo":
@@ -843,12 +1006,22 @@ def tick(runner, now=None):
 
 
 def main(argv=None):
-    """``python3 -m kaskad.gw.probe [--exit <id>[:force]]`` — the ExecStart of the units (unit.py)."""
+    """``python3 -m kaskad.gw.probe [--exit <id>[:force] | --queue <id>]`` — the ExecStart of the units (unit.py) and
+    of the worker of «Измерить скорость всех» (queue.py: its own SIGTERM — a stop, never in the middle of a write)."""
     import argparse
     ap = argparse.ArgumentParser(prog="kaskad-gw-probe")
     ap.add_argument("--exit", dest="exit_id")
+    ap.add_argument("--queue", dest="queue_id")
     a = ap.parse_args(argv)
     runner = sysrun.default_runner()
+    if a.queue_id:
+        from . import queue
+        try:
+            queue.worker(runner, a.queue_id)
+        except Exception as e:                          # noqa: BLE001 — the journal, not a traceback
+            util.log_tr("gw_probe.log.error", err=("speedq: %s: %s" % (type(e).__name__, e))[:300])
+            return 1
+        return 0
     signal.signal(signal.SIGTERM, _on_term)
     try:
         if a.exit_id:
@@ -873,4 +1046,5 @@ def _on_term(signum, frame):
     raise Terminated()
 
 
-__all__ = ["tick", "manual_speed", "request", "read_results", "commit", "quota_removed", "speed_wanted", "jitter"]
+__all__ = ["tick", "manual_speed", "request", "read_results", "commit", "quota_removed", "speed_wanted", "jitter",
+           "speed_locked"]

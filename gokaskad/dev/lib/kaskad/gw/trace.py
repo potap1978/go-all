@@ -64,7 +64,7 @@ RESOLVE_MAX = 8                      # addresses of a domain looked at
 _now = time.time                     # tests patch it
 
 SOCKS = "socks5"
-XRAY_IN = model.XRAY_KINDS           # inbounds xray decides for (SOCKS5, VLESS)
+XRAY_IN = model.XRAY_KINDS + model.XRAY_BRIDGED  # xray decides (SOCKS5, VLESS; TT — bridge)
 # ping через VLESS-выход (T-M6-qs330c №3): xray выхода передаёт TCP и UDP, ICMP — нет. Это не поломка: сайты и
 # приложения открываются, а 100 % потерь ping человек принимал за «всё сломано». ``icmp: False`` в ответе — то же для
 # страниц; проверки здоровья выходов ping не используют (xray — запросом через выход, AmneziaWG — рукопожатием).

@@ -319,7 +319,8 @@ def adapter_inbounds(st, sec):
     out = []
     for _, ad in _adapters(st):
         out.extend(copy.deepcopy(ad.xray_inbounds(st, sec) or []))
-    return out
+    from . import sni443                               # SPEC-TT §5.2 (С1): VLESS of 443 behind the router; off — as is
+    return sni443.patch_xray(st, out)
 
 
 def stats_wanted(st, sec):
@@ -418,7 +419,8 @@ def render(st, sec, pool_exits, node_addrs=(), decision=None):
     the config of stage 1, never the one of 3.3.5 (REV-s1-t5 С1)."""
     if decision is None:
         decision = exits.decision(st, pool_exits=pool_exits)
-    return _render_s1(st, sec, pool_exits, node_addrs, decision)
+    from . import v6x                            # V6T (SPEC-V6T §5): the twins tproxy6-<id>; off — the same dict
+    return v6x.patch(_render_s1(st, sec, pool_exits, node_addrs, decision), st)
 
 
 def _render_335(st, sec, pool_exits, node_addrs=()):
@@ -1377,7 +1379,10 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
             restart = True                             # a new xray (the pinned version came): run it, not the old file
             out["binary"] = True
         if not out.pop("before", False):
-            _front().before_xray(runner, cfg)          # the same config, xray (re)starting: 443 free for it first
+            try:                                       # the same config, xray (re)starting: 443 free for it first
+                _front().before_xray(runner, cfg)
+            except KaskadError as e:                   # the same words as for a new config (REV-3316-tls П-2)
+                raise KaskadError(tr("gw_xray.site_failed", err=e))
         r = gsys.ensure_unit(runner, UNIT, unit_text(xray, gate=gate_line(runner)), restart=restart)
         ran["cfg"] = cfg
         if r["started"] or r["restarted"]:
@@ -2004,7 +2009,7 @@ def _pool_out(ob):
 
 def _pool_in(ib):
     t = str((ib or {}).get("tag") or "")
-    return (t.startswith("tproxy-") and t != "tproxy-in") or t.startswith("probe-")
+    return (t.startswith("tproxy-") and t != "tproxy-in") or t.startswith(("probe-", "tproxy6-"))   # V6T: v6x.TWIN
 
 
 def _base(cfg, tags):
@@ -2608,11 +2613,15 @@ def port_conflicts(runner, st=None, pool_exits=None, decision=None):
     if not res.ok:
         return []
     want = dict(((pr, port), what) for pr, port, what in internal_ports(st, pool_exits, runner, decision))
+    from . import v6x
+    six = v6x.ports(st, pool_exits)                     # V6T (REV-3317-V6T-V4 З-1): the twins tproxy6-<id> on [::1]
     own = _own_pid(runner)
     out = []
     for line in res.out.splitlines():
         got = conflicts.parse_ss(line)
-        if not got or (got[0]["proto"], got[0]["port"]) not in want or got[0]["addr"] not in CLASH_ADDRS:
+        key = (got[0]["proto"], got[0]["port"]) if got else None
+        if not got or key not in want or not (got[0]["addr"] in CLASH_ADDRS or
+                                              (got[0]["addr"] == v6x.LISTEN6 and key in six)):
             continue
         procs = [(name, int(pid)) for name, pid in _SS_PID.findall(line)]
         if own and any(pid == own for _, pid in procs):

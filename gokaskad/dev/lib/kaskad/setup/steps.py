@@ -214,8 +214,20 @@ def core_fail(e, action=None):
             errors.USAGE: "bad_input", errors.ROLLED_BACK: "rolled_back"}.get(getattr(e, "code", None), "error")
     if data.get("reason"):
         code = str(data["reason"])
+    if data.get("need") == "direct_ok":             # «мимо выходов» without the consent (REV-direct-consent-all З2)
+        code = "direct_ok"
     return fail(_said_err(e), code=code, action=action, field=data.get("field"),
                 data=dict((k, v) for k, v in data.items() if k not in ("field",)))
+
+
+def _wizard_open():
+    """The wizard is open (``status`` «active»): its screen is the consent «мимо выходов» of the node's route (D1).
+    After it is finished or switched off (``kaskadctl setup step route|exits-choice`` by hand) — no such consent: the
+    core asks as for every writer (409 ``direct_ok``, REV-direct-consent-all З2)."""
+    try:
+        return model.load().get("status") == "active"
+    except (OSError, ValueError):
+        return False
 
 
 def online(force=False):
@@ -723,8 +735,12 @@ def s_exits_choice(c):
         return fail(tr("setup.steps.exitsChoiceBad"), code="bad_input", field="choice")
     text = ""
     pending = False
+    # the wizard's own screen is the consent «мимо выходов» of the node's route (D1: «Напрямую» / «Позже» say the route
+    # is direct, the step «route» says «при отказе — напрямую»): it never asks again (``ops.default_route``, 03.11) —
+    # while it is open; the step run by hand after it asks as every writer (З2)
+    dk = _wizard_open()
     if choice == "direct":
-        gops.default_route(c.runner, "direct")
+        gops.default_route(c.runner, "direct", direct_ok=dk)
         text = tr("setup.steps.exitsDirect")
     elif choice == "exits":
         # «Через выходы» after «Напрямую» (T-M6-qs330 №5): the route goes back to the pool. No key yet — the pool with
@@ -732,7 +748,7 @@ def s_exits_choice(c):
         via = _route_via()
         if via in ("direct", "block"):
             if gops.exits_view(c.runner):
-                gops.default_route(c.runner, "pool")
+                gops.default_route(c.runner, "pool", direct_ok=dk)
             else:
                 pending = True
     model.update(lambda d: d["answers"].update({"exits": choice, "route_pool_on_add": pending}))
@@ -746,7 +762,7 @@ def s_exits_choice(c):
             text = tr("setup.steps.exitsLaterKept")
         else:
             if _route_via() != "direct":
-                gops.default_route(c.runner, "direct")
+                gops.default_route(c.runner, "direct", direct_ok=dk)
             text = tr("setup.steps.exitsLaterDirect")
         model.update(lambda d: model.set_stage(d, "exits", "skip"))
     return res("ok", text, data={"choice": choice, "route": _route_doc()})
@@ -772,7 +788,8 @@ def _route_after_add(c):
         return
     model.update(lambda d: d["answers"].update({"route_pool_on_add": False}))
     if _route_via() in ("direct", "block"):
-        gops.default_route(c.runner, "pool")
+        # the wizard's choice «Через выходы» (s_exits_choice) — its consent while it is open (З2)
+        gops.default_route(c.runner, "pool", direct_ok=_wizard_open())
         c.say("route", "ok", tr("setup.steps.routeViaExits"), tr("setup.steps.rowRoute"))
 
 
@@ -972,7 +989,8 @@ def s_route(c):
     fail_ = c.str("fail") or "block"                  # Kaskad is fail-closed: «блокировать», unless chosen otherwise
     if fail_ not in ("block", "direct"):
         return fail(tr("setup.steps.routeFailBad"), code="bad_input", field="fail")
-    r = gops.default_route(c.runner, via, fail_)
+    # chosen on the wizard's screen (s_exits_choice) — while it is open (З2: by hand after it — the core asks)
+    r = gops.default_route(c.runner, via, fail_, direct_ok=_wizard_open())
     model.update(lambda d: d["answers"].update({"route_pool_on_add": False}))     # chosen by hand: not changed later
     text = ""
     if fail_ == "direct":

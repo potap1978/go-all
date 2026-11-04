@@ -33,6 +33,9 @@
   const METHODS = ["even", "best_rtt", "weights", "capacity"];
   const FREQ = [["lazy", null], ["often", 10], ["normal", 30], ["rare", 120], ["custom", null]];
   const SPEED_H = [1, 3, 6, 12, 24];
+  const PLAN_UP = 0.25;                                   // плановый тест: отдача — до 1/4 приёма (решение координатора 03.11)
+  // отдача идёт только со ссылкой по умолчанию: своя ссылка группы (https://…) — без ↑ (speed.up_target сервера)
+  const upOn = (sp) => !(sp && typeof sp.url === "string" && sp.url.indexOf("https://") === 0);
   const MAX_TIERS = 10;                                   // policy.MAX_TIERS (T7 круг 2)
   const RULE_TPL = {                                      // шаблоны условий (SE §7.2)
     rtt: () => rule("rtt", ">", 300, "ms", "degraded", [cond("rtt", "<", 200, "ms")], 2, 5),
@@ -102,7 +105,11 @@
   const groupLabel = (gid) => { const f = forms[gid]; const g = f ? f.draft : groupOf(gid); return g ? g.label || (g.id === "main" ? t("ep.main") : g.name || g.id) : gid; };
   const tierLabel = (tr, i) => tr.name || t("ep.tierN", { n: i + 1 });
   const readRev = () => { const p = pol(); return p ? p.rev : null; };
-  const kindText = (r) => (r.kind === "awg" ? "AmneziaWG" + (r.version ? " " + r.version : "") : r.wg ? "WireGuard" : String(r.proto || r.kind || "").toUpperCase());
+  // имя протокола выхода через xray — как exits.PROTO_TITLES сервера и EXIT_PROTO ядра: «Hysteria2», не заглавными (бриф
+  // fix п. 6); вид 3.3.5 «vless» и xray без протокола — VLESS; неизвестное — как есть, без заглавных
+  const PROTO_TITLE = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", trusttunnel: "TrustTunnel" };
+  const protoText = (r) => { const p = String(r.proto || (r.kind === "xray" ? "vless" : r.kind) || ""); return PROTO_TITLE[p] || p; };
+  const kindText = (r) => (r.kind === "awg" ? "AmneziaWG" + (r.version ? " " + r.version : "") : r.wg ? "WireGuard" : protoText(r));
 
   // ── формы групп (base_rev, base, draft) ──────────────────────────────────────────────────────────────────────
   const forms = Object.create(null);                     // gid -> {base, draft, rev, sb, list: [правки «Применить снова»], what, open}
@@ -161,6 +168,12 @@
     return { policy: doc, rev: f.rev };
   }
   function stripLabels(g) { delete g.label; (g.tiers || []).forEach((tr) => delete tr.label); return g; }
+  // «мимо выходов» (REV-direct-consent-all С2): «напрямую» при отказе группы, перенос выхода в такую группу, удаление
+  // группы с переводом в неё (или «напрямую») сервер пишет только с direct_ok — 409 direct_ok → окно «Пускать
+  // напрямую?» со списком сервера (K.directAsk) и повтор с согласием (yes — его значение: у DELETE оно в адресе, «1»);
+  // «Отмена» — отказ сервера остаётся ошибкой записи, полоса говорит его
+  const withConsent = (send, b, yes = true) => send(b).catch((e) => (e && e.status === 409 && e.code === "direct_ok" && !b.direct_ok
+    ? K.directAsk(e).then((ok) => { if (!ok) throw e; return send(Object.assign({}, b, { direct_ok: yes })); }) : Promise.reject(e)));
   const impact = (extra) => (res) => Kit.impactLines(res, { group: groupLabel, warn: (c) => (has("ep.warn." + c) ? t("ep.warn." + c) : ""), extra });
 
   // ── кусочки интерфейса ─────────────────────────────────────────────────────────────────────────────────────────
@@ -174,7 +187,7 @@
   // [[название, текст]]
   function infoPop(trig, title, text, list, cls) {
     const pop = el("div", { class: "gx-pop" + (cls ? " " + cls : ""), role: "tooltip", id: "gx-pop-" + (++popSeq) },
-      title ? el("span", { class: "gx-pop__t", text: title }) : null, text ? el("span", { text }) : null,
+      title ? el("span", { class: "gx-pop__t", text: title }) : null, ...[].concat(text || []).map((x) => el("span", { text: x })),
       list ? el("ul", { class: "gx-pop__l" }, ...list.map((x) => el("li", null, el("b", { text: x[0] }), el("span", { text: x[1] })))) : null);
     if (trig.tagName !== "BUTTON") { trig.setAttribute("tabindex", "0"); trig.setAttribute("role", "button"); }
     trig.setAttribute("aria-describedby", pop.id);
@@ -189,9 +202,11 @@
   let popSeq = 0;
   // ⓘ у «Способ выбора»: общая строка и по строке на способ (тексты сверены с ядром, R-it1-logic «Тексты для Claude Design»);
   // «По порядку (вручную)» — флаг уровня поверх способа (PLAN-order §3)
-  function methodInfo() {
+  // 3.3.7.16 (доска r1): у зарубежной группы подсказка «Уровней» — одна строка (ep.tiersLine), прежние две (что такое
+  // уровни и группа) — здесь, первыми абзацами
+  function methodInfo(more) {
     const b = el("button", { type: "button", class: "gx-ib", "aria-label": t("ep.methodInfoL") }, K.icon("circle-info", 14));
-    return infoPop(b, "", t("ep.methodInfo"), METHODS.concat(["manual"]).map((m) => [t("ep.method." + m), t("ep.methodInfo." + m)]));
+    return infoPop(b, "", (more ? [t("ep.tiersText"), t("ep.groupVsTier")] : []).concat([t("ep.methodInfo")]), METHODS.concat(["manual"]).map((m) => [t("ep.method." + m), t("ep.methodInfo." + m)]));
   }
   // ряды «силы» групп из живых данных — в ключе перерисовки «Групп» (PLAN-order Ш5)
   const ranksSig = () => { const lg = K.liveMark ? K.liveMark("groups") : null; return lg ? JSON.stringify(Object.keys(lg).map((k) => [k, (lg[k] && lg[k].ranks) || null])) : ""; };
@@ -462,7 +477,7 @@
     const tog = el("button", { type: "button", class: "kk-eg-tog", "aria-expanded": String(!!o.open), "aria-controls": o.controls, title: o.title, text: o.title });
     tog.addEventListener("click", o.onToggle);
     return el("div", { class: "kk-eg-head", "data-hold-row": o.key },
-      o.lead || el("span", { class: "kk-eg-head__ic" }, K.icon(o.icon, 18)),
+      o.lead || el("span", { class: "kk-eg-head__ic" }, K.icon(o.icon, 20)),
       el("div", { class: "kk-eg-head__b" }, el("div", { class: "kk-eg-head__t" }, el("h2", { class: "kk-eg-head__n" }, tog), ...(o.after || [])),
         o.meta ? el("div", { class: "kk-eg-head__m", text: o.meta }) : null),
       el("div", { class: "kk-eg-head__s" }, ...(o.state || []).filter(Boolean), o.menu || null, el("span", { class: "kk-eg-chev", "aria-hidden": "true" }, K.icon("chevron-down", 16))));
@@ -524,7 +539,7 @@
       onDry: () => K.API.policy.put(policyBody(gid), true).then((res) => { if (res && res.rev !== undefined && res.rev !== null && res.rev !== f.rev) K.loadAll(["policy", "exits"]).then(() => { syncForms(); renderCard(gid); }); return res; }),
       // строки, известные заранее, — по черновику на момент прогона (не на момент сборки полосы)
       impact: (res) => impact([freqChanged(f) ? t("ep.xrayRestart") : "", f.draft.fail === "direct" && f.base.fail !== "direct" ? t("ep.warn.fail_direct") : ""].concat(ordImpact(f)).filter(Boolean))(res),
-      onSave: () => K.API.policy.put(policyBody(gid)),
+      onSave: () => withConsent((b) => K.API.policy.put(b), policyBody(gid)),
       onCancel: () => { f.draft = copy(f.base); f.list = []; renderCard(gid); },
       onSaved: (res, how) => { if (how === "ok") { f.base = copy(f.draft); f.list = []; refreshButtons(); K.toast(t("ep.saved", { g: groupLabel(gid) }), "", "success"); } reread().then(() => { syncForms(); renderAll(); }); },
       onConflict: () => K.loadAll(["policy", "exits"]).then(() => { const r = rebase(gid, groupOf(gid), readRev()); renderCard(gid); return { mode: r.mode, listText: f.listText }; }),
@@ -637,7 +652,8 @@
   const perConn = (gid, g) => gid === "main" && !!g.per_connection;
   const tierMode = (gid, g, tr) => (perConn(gid, g) ? "locked" : tr.order === "manual" ? "free" : "ranked");
   const sameSet = (a, b) => (a || []).length === (b || []).length && (a || []).every((x) => (b || []).indexOf(x) >= 0);
-  const ORD_SHOWN = Object.create(null);                 // «gid:tid» -> порядок автоуровня, показанный последним
+  const ORD_SHOWN = Object.create(null);                 // «gid:tid» -> {ids, r}: порядок автоуровня и ряды, показанные последними
+  const ORD_FREE = Object.create(null);                  // «gid:tid» -> true: «показать» — следующий показ по свежим рядам
   // способ уровня -> чем ядро меряет ряды (assign._ranked, поле by); «Лучший отклик» — мс или отклик к своей норме
   const BY_OF = { best_rtt: ["rtt", "x_norm"], weights: ["weights"], capacity: ["capacity"], even: ["even"] };
   // ряды сервера посчитаны для такого уровня: тот же флаг порядка и способ. После «Сохранить» база уже новая, а ряды —
@@ -648,8 +664,13 @@
     if (!r.rows.length) return true;
     return (pc ? ["per_connection"] : man ? ["manual"] : BY_OF[tr.method] || ["even"]).indexOf(r.by) >= 0;
   }
-  // ряды уровня: ok — свежие и уровень не правили; changed — правили, пока не сохранено (второго расчёта в браузере нет),
-  // или ряды ещё от прежнего способа; none — сборщик молчит или рядов нет
+  // ряды уровня: ok — свежие и уровень не правили; changed — правили, пока не сохранено, или ряды ещё от прежнего
+  // способа; none — сборщик молчит или рядов нет.
+  // 3.3.7.16 (решение владельца 03.11 «до «Сохранить» — сразу вид нового способа»): правили автоуровень — ряды по данным
+  // строк (previewRanks, pv: true; «пересчитаются после сохранения» остаётся строкой). Список держит фокус или поднятую
+  // строку (ordHeld), а у сервера ряды уже другие — ряды и порядок того показа (held, upd: «Порядок обновился ·
+  // показать»): метки Р1 → Р2 → Р3 всегда идут по порядку строк (владелец 03.11: Р1 оказался внизу — порядок держался,
+  // а метки брались из свежих рядов)
   function rankOf(gid, tr) {
     const f = forms[gid], lg = K.liveMark ? K.liveMark("groups") : null, lv = lg && lg[gid];
     const r = lv && lv.ranks && lv.ranks[tr.id];
@@ -657,7 +678,99 @@
     const bt = ((f && f.base.tiers) || []).find((x) => x.id === tr.id);
     const keep = (x) => [x.method, x.order || "auto", x.tolerance_ms, x.tolerance_pct, JSON.stringify(x.weights || {})];
     const same = !!bt && sameSet(bt.exits, tr.exits) && JSON.stringify(keep(bt)) === JSON.stringify(keep(tr)) && !!f.base.per_connection === !!f.draft.per_connection;
-    return { st: same && ranksFit(gid, f.draft, tr, r) ? "ok" : "changed", r };
+    if (same && ranksFit(gid, f.draft, tr, r)) return heldRank(gid, tr, r);
+    if (tierMode(gid, f.draft, tr) === "ranked") return { st: "ok", r: previewRanks(tr), pv: true };
+    return { st: "changed", r };
+  }
+  function heldRank(gid, tr, r) {
+    const key = gid + ":" + tr.id, was = ORD_SHOWN[key];
+    if (was && !ORD_FREE[key] && ordHeld(gid) && sameSet(was.ids, tr.exits) && was.ids.join("\n") !== rankIds(r, tr).join("\n")) return { st: "ok", r: was.r, held: true, upd: true };
+    ORD_FREE[key] = false;
+    ORD_SHOWN[key] = { ids: rankIds(r, tr), r };
+    return { st: "ok", r };
+  }
+  // «показать» у «Порядок обновился»: ряды — свежие, строки переезжают (как фоновое обновление)
+  function ordShowNew(gid, tr) {
+    ORD_FREE[gid + ":" + tr.id] = true;
+    const f = forms[gid], play = f && f.card ? flipPrep(f.card) : null;
+    renderCard(gid);
+    if (play) play();
+    focusIn(f && f.card, '[data-ord-sec="' + CSS.escape(tr.id) + '"] [data-ord-row]');
+  }
+  // кто «не участвует» (out сервера): снят сторожем (не отвечает, условие, квота — сам), ждёт первой проверки (ещё не
+  // проверен или нет замера), снят вручную или выключен — по строке выхода; так и идут: снятые, ждущие, остальные
+  function outKind(x) {
+    if (x.why === "unknown" || x.why === "nometric") return "first";
+    const r = rowOf(x.id);
+    if (!r || r.enabled === false || r.manual || r.manualWhy) return "own";
+    return "taken";
+  }
+  const OUT_ORDER = ["taken", "first", "own"];
+  const outSorted = (r) => { const o = (r && r.out) || []; return [].concat(...OUT_ORDER.map((k) => o.filter((x) => outKind(x) === k))); };
+  // строки автоуровня по рядам: ряды по порядку (Р1 → Р2 → …), затем «не участвуют»; чего в рядах нет — в конце
+  function rankIds(r, tr) {
+    const ids = [].concat(...r.rows.map((row) => row.map((x) => x.id)), outSorted(r).map((x) => x.id))
+      .filter((id, i, a) => tr.exits.indexOf(id) >= 0 && a.indexOf(id) === i);
+    tr.exits.forEach((id) => { if (ids.indexOf(id) < 0) ids.push(id); });
+    return ids;
+  }
+  // ряды автоуровня по данным строк — вид способа до «Сохранить» (решение владельца 03.11), по правилам assign._ranked
+  // ядра: класс — лучший из «работает / ухудшен / в запасе», остальные не участвуют; «Лучший отклик» — по мс строк (норма
+  // выходов обоих видов здесь неизвестна), «По скорости» — приём последнего теста, без замера — среднее (wait), замеров
+  // нет — поровну (nodata). Сервер посчитает свои ряды после «Сохранить»
+  function previewRanks(tr) {
+    const ids = tr.exits.slice(), pos = (id) => ids.indexOf(id);
+    const st = (id) => { const r = rowOf(id); return !r || r.enabled === false ? "off" : r.pstate || "unknown"; };
+    const cls = ["ok", "degraded", "standby"].find((k) => ids.some((id) => st(id) === k)) || null;
+    const cands = cls ? ids.filter((id) => st(id) === cls) : [];
+    const res = { by: "even", queue: false, order: "auto", klass: cls, nodata: false, rows: [], out: ids.filter((id) => cands.indexOf(id) < 0).map((id) => ({ id, why: st(id) })) };
+    if (!cands.length) return res;
+    const even = (list) => list.map((id) => ({ id, v: null, share: 1 / list.length }));
+    const pct = (tr.tolerance_pct === undefined ? 20 : Number(tr.tolerance_pct) || 0) / 100;
+    const rowsBy = (v, desc, tol) => {
+      let rest = cands.filter((id) => v[id] !== undefined).sort((a, b) => (desc ? v[b] - v[a] : v[a] - v[b]) || pos(a) - pos(b));
+      const out = [];
+      while (rest.length) {
+        const lead = v[rest[0]], row = rest.filter((id, i) => !i || (desc ? v[id] >= lead * (1 - pct) : v[id] <= lead + tol(lead)));
+        rest = rest.filter((id) => row.indexOf(id) < 0);
+        out.push(row.sort((a, b) => pos(a) - pos(b)));
+      }
+      return out;
+    };
+    if (tr.method === "best_rtt") {
+      const v = {};
+      cands.forEach((id) => { const r = rowOf(id); if (r && typeof r.rttMs === "number" && r.rttMs > 0) v[id] = r.rttMs; });
+      Object.assign(res, { by: "rtt", queue: true });
+      if (!Object.keys(v).length) return Object.assign(res, { nodata: true, rows: [even(cands)] });
+      res.out = res.out.concat(cands.filter((id) => v[id] === undefined).map((id) => ({ id, why: "nometric" })));
+      const tolMs0 = Number(tr.tolerance_ms === undefined ? 30 : tr.tolerance_ms) || 0;
+      res.rows = rowsBy(v, false, (best) => Math.max(tolMs0, best * pct)).map((row, i) => row.map((id) => ({ id, v: v[id], share: i ? 0 : 1 / row.length })));
+      return res;
+    }
+    if (tr.method === "weights") {
+      const w = {};
+      cands.forEach((id) => { const x = Number((tr.weights || {})[id]); w[id] = x > 0 ? x : 1; });
+      const tot = cands.reduce((a, id) => a + w[id], 0);
+      res.by = "weights";
+      res.rows = cands.map((id) => w[id]).filter((x, i, a) => a.indexOf(x) === i).sort((a, b) => b - a)
+        .map((wv) => cands.filter((id) => w[id] === wv).map((id) => ({ id, v: wv, share: wv / tot })));
+      return res;
+    }
+    if (tr.method === "capacity") {
+      const cw = {};
+      cands.forEach((id) => { const r = rowOf(id); if (r && r.speed && typeof r.speed.mbps === "number" && r.speed.mbps > 0) cw[id] = r.speed.mbps; });
+      const got = Object.keys(cw);
+      res.by = "capacity";
+      if (!got.length) return Object.assign(res, { nodata: true, rows: [even(cands)] });
+      const mean = got.reduce((a, id) => a + cw[id], 0) / got.length, wOf = (id) => (cw[id] !== undefined ? cw[id] : mean);
+      const tot = cands.reduce((a, id) => a + wOf(id), 0), w = {};
+      cands.forEach((id) => { w[id] = wOf(id); });
+      // без замера — на месте среднего: в ряду измеренных рядом с ним, а не хвостом (как assign._ranked сервера)
+      res.rows = rowsBy(w, true).map((row) => row.map((id) => (cw[id] !== undefined ? { id, v: cw[id], share: w[id] / tot } : { id, v: null, share: w[id] / tot, wait: true })));
+      return res;
+    }
+    res.rows = [even(cands)];
+    return res;
   }
   // список уровня держит фокус или поднятую строку: строки не переставляются по свежим рядам (PLAN-order §2.2)
   const ordHeld = (gid) => {
@@ -670,13 +783,7 @@
   function shownOrder(gid, g, tr) {
     const rk = rankOf(gid, tr);
     if (tierMode(gid, g, tr) !== "ranked" || rk.st !== "ok") return tr.exits.slice();
-    const key = gid + ":" + tr.id, was = ORD_SHOWN[key];
-    if (was && ordHeld(gid) && sameSet(was, tr.exits)) return was.slice();
-    const ids = [].concat(...rk.r.rows.map((row) => row.map((x) => x.id)), (rk.r.out || []).map((x) => x.id))
-      .filter((id, i, a) => tr.exits.indexOf(id) >= 0 && a.indexOf(id) === i);
-    tr.exits.forEach((id) => { if (ids.indexOf(id) < 0) ids.push(id); });
-    ORD_SHOWN[key] = ids.slice();
-    return ids;
+    return rankIds(rk.r, tr);
   }
   function ordModel(gid) {
     const g = forms[gid].draft;
@@ -734,7 +841,7 @@
   // и уровень из выходов обоих видов (сравнение к своей норме — словами)
   function ordNote(gid, g, tr, mode, rk) {
     if (mode === "free" || tr.exits.length < 1) return "";
-    if (rk.st === "changed") return t("ep.ord.note.changed");
+    if (rk.st === "changed" || rk.pv) return t("ep.ord.note.changed");
     if (rk.st !== "ok") return t(mode === "locked" ? "ep.ord.note.per_connection" : "ep.ord.note.none");
     const r = rk.r;
     return r.by === "x_norm" && !r.nodata ? t("ep.ord.note.x_norm", { pct: K.fmtInt(tr.tolerance_pct === undefined ? 20 : tr.tolerance_pct) }) : "";
@@ -789,7 +896,9 @@
     const res = { tag: t("ep.ord.R", { n: at.ri + 1 }), tip: t("ep.ord.Rt", { n: at.ri + 1 }) };
     if (r.by === "weights" || r.by === "capacity") res.share = t("ep.ord.share", { p: K.fmtInt(Math.round((at.x.share || 0) * 100)) });
     if (r.by === "rtt" && typeof at.x.v === "number") res.ms = { text: t("ep.ms", { n: K.fmtInt(at.x.v) }), tip: t("ep.ord.msT") };
-    if (r.by === "x_norm" && typeof at.x.v === "number") res.ms = { text: "× " + K.fmtNum1(at.x.v), tip: t("ep.ord.xnT") };   // знак и число — без языка
+    // к своей норме (выходы обоих видов) — тоже мс строки: «× 1,1» на экране не показываем (решение владельца 03.11)
+    const row = rowOf(id);
+    if (r.by === "x_norm" && row && typeof row.rttMs === "number") res.ms = { text: t("ep.ms", { n: K.fmtInt(Math.round(row.rttMs)) }), tip: t("ep.ord.xnT") };
     return res;
   }
   // подпись линии вставки: бросили в другой автоуровень — место не важно, «встанет по силе» (zone: линии нет, рамка у
@@ -812,19 +921,103 @@
     const vs = (r.rows[0] || []).map((x) => x.v).filter((v) => typeof v === "number");
     return Math.max(Number(ms) || 0, vs.length ? Math.round((Math.min(...vs) * (Number(pct) || 0)) / 100) : 0);
   }
-  // причина ряда ri (строка с меткой над рядом); "" — метка у первой строки ряда (по весам Р2, к норме Р1)
-  function rowWhy(tr, r, ri) {
+  // причина ряда ri (строка с меткой над рядом); "" — метка у первой строки ряда (по весам Р2).
+  // 3.3.7.16 (доска r1): к норме — «равны: каждый не дальше 20 % от своей нормы» / «очередь: хуже своей нормы…»; «По
+  // скорости» — «доли по скорости приёма · последний тест 2 ч назад» (замеры старые — «по старым замерам»; идёт «Измерить
+  // скорость всех» — «доли пересчитываются по мере замеров»); замеров нет — «скорость ещё не измерялась — до теста поровну»
+  function rowWhy(tr, r, ri, gid) {
     if (!r) return "";
     if (r.by === "per_connection") return ri ? "" : t("ep.ord.rw.conn");
-    if (r.nodata) return ri ? "" : t(r.by === "capacity" ? "ep.ord.note.nodata_cap" : "ep.ord.note.nodata_rtt");
+    if (r.nodata) return ri ? "" : t(r.by === "capacity" ? "ep.ord.spdNone" : "ep.ord.note.nodata_rtt");
     if (r.by === "rtt") return ri ? t("ep.ord.rw.queue", { n: ri }) : t("ep.ord.rw.rtt", { ms: K.fmtInt(tolMs(tr, r)) });
-    if (r.by === "x_norm") return ri ? t("ep.ord.rw.queue", { n: ri }) : "";
+    const pct = K.fmtInt(tr.tolerance_pct === undefined ? 20 : tr.tolerance_pct);
+    if (r.by === "x_norm") return t(ri ? "ep.ord.rw.x2" : "ep.ord.rw.x1", { pct });
+    if (r.by === "capacity" && !ri && gid) {
+      if (sqLive(sqFor(gid, tr))) return t("ep.ord.rw.capRun");
+      const age = capAge(gid, tr);
+      if (age) return t(age.old ? "ep.ord.rw.capOld" : "ep.ord.rw.cap", { t: agoText(age.ago) });
+    }
     if (r.by === "weights" || r.by === "capacity") return ri ? "" : t("ep.ord.rw.shares");
     return ri ? "" : t("ep.method.even");
   }
-  // колонка чисел и полоска строки: «Лучший отклик» — мс (полоска — лучший / свой), к норме — «× 1,2»; доли — «· 60 %»
-  // после веса, «420 Мбит/с · 55 %», «≈ 25 %» (полоска — доля новых); Р2 и ниже — полоска приглушена. Ручной уровень —
-  // мс и полоска по отклику строк, справочно (решение координатора 1); рядов нет — мс и пустая дорожка (bar: null)
+  // возраст замеров скорости уровня: ago — с последнего теста, old — самый старый старше суток и двух промежутков
+  // теста группы (такие доли — «по старым замерам», числа серым, в шапке — «Измерить скорость всех»); замеров нет — null
+  function capAge(gid, tr) {
+    const ts = tr.exits.map((id) => { const r = rowOf(id); return r && r.speed && r.speed.ts > 0 ? r.speed.ts : null; }).filter((x) => x !== null);
+    if (!ts.length) return null;
+    const g = forms[gid] ? forms[gid].base : groupOf(gid), eh = (g && g.checks && g.checks.speed && Number(g.checks.speed.every_h)) || 6, now = Date.now() / 1000;
+    return { ago: Math.max(0, now - Math.max(...ts)), old: now - Math.min(...ts) > Math.max(86400, 2 * eh * 3600) };
+  }
+  // «2 ч», «9 д», «5 мин» — крупной единицей
+  const agoText = (sec) => K.fmtDur(sec >= 86400 ? Math.floor(sec / 86400) * 86400 : sec >= 3600 ? Math.floor(sec / 3600) * 3600 : Math.max(60, Math.floor(sec / 60) * 60));
+  // причина «не участвует» словами (доска r1, ge-st): снят сторожем — по правилу, что держит его снятым («потери > 10 %
+  // 5 мин подряд · с 18:05»), не отвечает («не отвечает с 14:20 · 3 проверки подряд»), иначе причина снимка и время;
+  // ждёт первой проверки; снят вручную или выключен — причина снимка. back — «Вернуть» (снят сторожем или вручную)
+  function outReason(kind, id, r, gid) {
+    if (kind === "first") return { text: t("ep.ord.first"), icon: "clock" };
+    const since = (x) => (x ? t("ep.ord.tk.since", { t: K.fmtTs(x) }) : "");
+    const join = (a, b) => [a, b].filter(Boolean).join(" · ");
+    if (!r) return { text: t("ep.ord.why.off"), icon: "circle-exclamation", tone: "bad" };
+    const bad = r.pstate === "off", tone = bad ? "bad" : "warn", icon = bad ? "circle-exclamation" : "triangle-exclamation";
+    if (kind === "own") return { text: join(reasonText(r) || tk("ep.ord.why.", r.pstate), since(r.stateSince)), icon, tone: "", back: !!(r.manual || r.manualWhy) };
+    const ro = (r.rulesOn || [])[0], g = groupOf(r.group || gid), rl = ro && g ? (g.rules || []).find((x) => x.id === ro.id) : null;
+    if (ro && rl && rl.when) return { text: join(t("ep.ord.tk.rule", { what: ((rl.when.conds || []).map(condText).join(rl.when.match === "any" ? t("ep.or") : t("ep.and"))), hold: holdText(rl.when.hold) }), since(ro.since || r.stateSince)), icon, tone, back: true };
+    if ((r.reasons || []).some((x) => x && x.code === "dead") || (bad && r.state === "dead"))
+      return { text: join(t("ep.ord.tk.silent", { t: K.fmtTs(r.silentSince || r.stateSince) || "—" }), r.fails > 0 ? K.tn("ep.ord.tk.fails", r.fails) : ""), icon, tone, back: true };
+    return { text: join(reasonText(r) || tk("ep.ord.why.", r.pstate), since(r.stateSince)), icon, tone, back: true };
+  }
+  // «Вернуть» в строке снятого: подтверждение на месте под строкой (li.ge-ca, data-hold-row — фоновая перерисовка его
+  // не закрывает), сухой прогон ?dry=1 и что изменится: встанет в уровень по силе, сторож снимет снова, если проверки не
+  // пройдут. Сервер: POST gw/exits/<id>/manual {state: restore, rev} (договор R-groups-exits-api, п. 4)
+  // держит ли снятого сторож (упал, нестабилен, правило, квота «снять»): после «Вернуть» сервер ставит его «проверяется»
+  // (health unknown) до первой годной проверки; квота «в запас» и ручной запрет снимаются сразу
+  const backHeld = (r) => !!r && ((r.rulesOn || []).length > 0 || (r.reasons || []).some((x) => x && (["dead", "unstable", "rule"].indexOf(x.code) >= 0
+    || (x.code === "quota" && !(r.quota && r.quota.action === "standby")))));
+  // «Что изменится» у «Вернуть» — по причине снятия (REV-groups-exits-all З1): квота — снята до конца периода; правило —
+  // сработает снова по своему условию и выдержке (и что сделает); иначе — сторож снимет снова, если N проверок подряд не пройдут
+  function backLines(gid, tr, ti, name, r, n) {
+    const out = [t(backHeld(r) ? "ep.ord.bk.check" : "ep.ord.bk.join", { name, tier: tierLabel(tr, ti) })];
+    const ro = r && (r.rulesOn || [])[0], g = r && groupOf(r.group || gid), rl = ro && g ? (g.rules || []).find((x) => x.id === ro.id) : null;
+    if (r && (r.reasons || []).some((x) => x && x.code === "quota")) out.push(r.quota && r.quota.reset ? t("ep.ord.bk.quota", { d: r.quota.reset }) : t("ep.ord.bk.quota0"));
+    else if (rl && rl.when) out.push(t("ep.ord.bk.rule", { what: (rl.when.conds || []).map(condText).join(rl.when.match === "any" ? t("ep.or") : t("ep.and")), hold: holdText(rl.when.hold), then: tk("ep.then.", rl.then || ro.then) }));
+    else out.push(K.tn("ep.ord.bk.guard", n));
+    return out;
+  }
+  function backAction(gid, tr, ti, id, r) {
+    const host = el("li", { class: "ge-ca", "data-hold-row": "egca:" + id });
+    const name = exitName(id), n = (r && r.diesAfter) || 3;
+    // строки собираются заново на каждой перерисовке — в actionsLive не кладём (причину неактивности берёт сборка)
+    const ca = Kit.confirmAction({ label: t("ep.restore"), anywayLabel: t("ep.restoreLow"), kind: "tertiary", hostOf: () => host,
+      dis: () => unsavedWhy(gid), readRev, reread,
+      question: t("ep.restoreQ", { name }),
+      dry: () => K.API.exits.manual(id, { state: "restore" }, true), run: (x) => K.API.exits.manual(id, { state: "restore", rev: x }),
+      impact: impact(backLines(gid, tr, ti, name, r, n)),
+      // снятый сторожем после «Вернуть» — «проверяется» до своей проверки (сервер: health unknown): «снова в работе» —
+      // только у снятого вручную (REV-groups-exits-all С1)
+      onDone: (res, how) => { if (how === "ok") K.toast(t(backHeld(r) ? "ep.restoredCheck" : "ep.restored", { name }), "", backHeld(r) ? "info" : "success"); reread(); } });
+    if (ca.el && ca.el.classList) ca.el.classList.add("ge-backw");
+    return { el: ca.el, host };
+  }
+  // «обычно N мс» под числом — отклик хуже своей нормы больше чем на 20 % (решение владельца 03.11). Норма — поле
+  // rtt_norm строки выхода (rttNorm), иначе — из отношения к норме уровня обоих видов (x_norm = отклик / норма)
+  const USUAL_PCT = 20;
+  function usualOf(r, x, by) {
+    // число строки — то, что показано: у «Лучшего отклика» — медиана ряда (x.v), к норме — мс строки
+    const ms = by === "rtt" && x && typeof x.v === "number" && x.v > 0 ? x.v : r && typeof r.rttMs === "number" && r.rttMs > 0 ? r.rttMs : null;
+    if (ms === null) return "";
+    const norm = r && r.rttNorm > 0 ? r.rttNorm : by === "x_norm" && x && typeof x.v === "number" && x.v > 0 ? ms / x.v : null;
+    return norm && ms > norm * (1 + USUAL_PCT / 100) ? t("ep.ord.usual", { n: K.fmtInt(Math.round(norm)) }) : "";
+  }
+  // «↓ 184 · ↑ 61 Мбит/с»: приём — число рядов (по нему делятся доли), отдача — того же теста (speed.up строки); отдача
+  // короче разгона (¼ объёма планового теста — сервер: speed.up_short) — «≈ ↑ 61» (REV-groups-exits-all З2)
+  function spdText(d, r) {
+    const up = r && r.speed && typeof r.speed.up === "number" ? r.speed.up : null;
+    return up === null ? t("ep.ord.spdD", { d: K.fmtInt(Math.round(d)) }) : t(r.speed.upShort ? "ep.ord.spdA" : "ep.ord.spd", { d: K.fmtInt(Math.round(d)), u: K.fmtInt(Math.round(up)) });
+  }
+  // колонка чисел и полоска строки: «Лучший отклик» и к норме — мс (полоска — лучший / свой) и мелко «обычно N мс»; доли
+  // — «· 60 %» после веса, «↓ 184 · ↑ 61 Мбит/с · 27 %», без замера — «ждёт теста скорости · ≈ 17 %» (доля — по среднему),
+  // «≈ 25 %» (полоска — доля новых); Р2 и ниже — полоска приглушена. Ручной уровень — мс и полоска по отклику строк,
+  // справочно (решение координатора 1); рядов нет — мс и пустая дорожка (bar: null). txt — число словами (не моно)
   function ordVal(rk, mode, id, c, r, bestMs) {
     const r0 = rk.st === "ok" && mode !== "free" ? rk.r : null, ms = r && typeof r.rttMs === "number" ? t("ep.ms", { n: K.fmtInt(r.rttMs) }) : "—";
     let x = null, ri = -1;
@@ -833,10 +1026,13 @@
     const pct = (v) => K.fmtInt(Math.round((v || 0) * 100)) + "%", by = r0.nodata ? "even" : r0.by;
     if (by === "rtt" || by === "x_norm") {
       const vs = r0.rows[0].map((y) => y.v).filter((v) => typeof v === "number" && v > 0), best = vs.length ? Math.min(...vs) : 0;
-      return { bar: typeof x.v === "number" && x.v > 0 && best ? best / x.v : null, mute: ri > 0, num: c.ms ? c.ms.text : ms, tip: c.ms ? c.ms.tip : null };
+      return { bar: typeof x.v === "number" && x.v > 0 && best ? best / x.v : null, mute: ri > 0, num: c.ms ? c.ms.text : ms, tip: c.ms ? c.ms.tip : null, usual: usualOf(r, x, by) };
     }
     if (by === "weights") return { bar: x.share, mute: ri > 0, num: pct(x.share) };
-    if (by === "capacity") return { bar: x.share, mute: ri > 0, num: (typeof x.v === "number" ? t("ep.mbps", { n: K.fmtInt(x.v) }) + " · " : "") + pct(x.share) };
+    if (by === "capacity") {
+      if (x.wait || typeof x.v !== "number") return { bar: x.share, mute: ri > 0, num: t("ep.ord.spdWait") + " · ≈ " + pct(x.share), txt: true };
+      return { bar: x.share, mute: ri > 0, num: spdText(x.v, r) + " · " + pct(x.share), txt: true };
+    }
     return { bar: x.share, mute: false, num: (r0.rows[0].length > 1 ? "≈ " : "") + pct(x.share) };   // поровну, по соединениям, нет замеров
   }
   function ordBar(v) {
@@ -864,23 +1060,187 @@
   function ordInfo(by) {
     return infoPop(el("button", { type: "button", class: "gx-ib", "aria-label": t("ep.ord.msL") }, K.icon("circle-info", 14)), "", t(by === "rtt" ? "ep.ord.msT" : "ep.ord.xnT"), null, "gx-pop--l");
   }
-  // шапка колонок уровня (на узкой части не видна): графика «Сила» перед числом; у внутренней группы — «Состояние»,
-  // силы нет (выход выбирается по шагам)
+  // шапка колонок уровня (на узкой части не видна): у зарубежной — одна подпись над полоской и числом (доска r1,
+  // вопрос 5); у внутренней группы — «Состояние», силы нет (выход выбирается по шагам)
   function colHead(ru, rk, mode, tr) {
     // у внутренней группы число — отклик; рядов нет, а способ «По весам» — в колонке поле веса
-    const by = ru || mode === "free" ? "" : rk.st !== "ok" ? (tr && tr.method === "weights" ? "weights" : "") : rk.r.nodata ? "even" : rk.r.by;
+    const by = ru || mode === "free" ? "" : rk.st !== "ok" ? (tr && tr.method === "weights" ? "weights" : "") : rk.r.nodata && rk.r.by !== "capacity" ? "even" : rk.r.by;   // «По скорости» без замеров — «Скорость · доля» (доска r1)
     const num = by === "weights" ? "ep.ord.col.w" : by === "capacity" ? "ep.ord.col.cap" : by === "even" || by === "per_connection" ? "ep.ord.col.share" : "ep.rtt";
     const info = by === "rtt" || by === "x_norm" ? ordInfo(by) : null;
-    return el("li", { class: "ko-ch" }, el("span", { class: "ko-ch__o" }), el("span", { text: t(ru ? "ep.ru.key" : "ep.ord.col.exit") }),
-      el("span", { text: ru ? t("ep.chStates") : t("ep.ord.col.str") }), el("span", { class: "ko-ch__num" }, el("span", { text: t(num) }), info),
+    // доска r1 (вопрос 5): у зарубежной — одна подпись над полоской и числом («Отклик», «Доля», «Скорость · доля»): полоска
+    // показывает то же число, своего столбца «Сила» нет
+    if (!ru) return el("li", { class: "ko-ch" }, el("span", { class: "ko-ch__o" }), el("span", { text: t("ep.ord.col.exit") }),
+      el("span", { class: "ko-ch__num ge-ch1" }, el("span", { text: t(num) }), info), el("span", { text: t("ep.ord.col.dev") }), el("span", { text: t("ep.ord.col.tier") }));
+    return el("li", { class: "ko-ch" }, el("span", { class: "ko-ch__o" }), el("span", { text: t("ep.ru.key") }),
+      el("span", { text: t("ep.chStates") }), el("span", { class: "ko-ch__num" }, el("span", { text: t(num) }), info),
       el("span", { text: t("ep.ord.col.dev") }), el("span", { text: t("ep.ord.col.tier") }));
+  }
+  // ── «Измерить скорость всех» (решение владельца 03.11; договор stand/logs/R-groups-exits-api.md) ─────────────────
+  // Очередь идёт на сервере (юнит kaskad-gw-speedq), панель показывает. Опрос GET /api/gw/speedtest — раз в 2 с, пока
+  // очередь queued/running и часть на экране; иначе — при входе и по отпечатку (K.fpSub: часть speedq). Строки замера —
+  // «в очереди · N», «меряю… ↓ 84 Мбит/с» (число и полоска меняются на месте, без перерисовки), итог, «не удалось —
+  // причина»; в шапке уровня — «Измерено 2 из 6 · Остановить». Отказ бюджета (409 over_budget) — подтверждение под шапкой
+  // с «Измерить всё равно» (force); «уже идёт» — показать идущую; «нечего» — причина первого пропуска
+  const SQ_MS = 2000, SQ_DONE_S = 900;                      // опрос во время очереди; итог «Измерено …» виден 15 мин
+  const SQ = { q: null, timer: null, seq: 0, sig: "", ask: null, busy: null, off: null };
+  const sqLive = (q) => !!q && (q.state === "queued" || q.state === "running");
+  const sqRecent = (q) => !!q && !sqLive(q) && Date.now() / 1000 - (Number(q.ended) || Number(q.hb) || 0) < SQ_DONE_S;
+  const sqFor = (gid, tr) => { const q = SQ.q; return q && q.group === gid && (!q.tier || q.tier === tr.id) ? q : null; };
+  const sqItem = (q, id) => (q && Array.isArray(q.items) ? q.items.find((x) => x && x.id === id) || null : null);
+  // место в очереди: «в очереди · 1, 2, 3» — по порядку ждущих
+  function sqQueuedPos(q) {
+    const out = {};
+    let n = 0;
+    ((q && q.items) || []).forEach((x) => { if (x && (x.state === "queued" || x.state === "wait")) out[x.id] = ++n; });
+    return out;
+  }
+  // подпись для перерисовки блоками ядра: состояния строк, без живых байтов и Мбит/с (их меняет sqPaintLive на месте)
+  const sqSig = () => { const q = SQ.q; return JSON.stringify([q ? [q.id, q.state, q.stop || null, q.ended || null, q.group, q.tier || null,
+    (q.items || []).map((x) => [x.id, x.state, x.phase || "", x.down === undefined ? null : x.down, x.up === undefined ? null : x.up, x.why || ""])] : null, SQ.busy, SQ.ask ? SQ.ask.key : null]); };
+  const sqMounted = () => !!cardsBox && cardsBox.isConnected && typeof document !== "undefined" && !document.hidden;
+  function sqLoad() {
+    const seq = ++SQ.seq;
+    clearTimeout(SQ.timer);
+    SQ.timer = null;
+    return K.API.exits.speedQueue().then((res) => { if (seq === SQ.seq) sqSet(res && res.queue); }, () => { /* сервер прошлой версии или нет связи — как было */ })
+      .then(() => { if (seq === SQ.seq && sqLive(SQ.q) && sqMounted()) SQ.timer = setTimeout(sqLoad, SQ_MS); });
+  }
+  function sqSet(q) {
+    const was = SQ.q;
+    SQ.q = q && typeof q === "object" && q.id ? q : null;
+    const done = (x) => (x && x.counts ? (Number(x.counts.done) || 0) + (Number(x.counts.failed) || 0) : 0);
+    // замер выхода закончился — его скорость уже в строке выхода и в рядах сервера: перечитать выходы
+    if (was && SQ.q && was.id === SQ.q.id && done(was) !== done(SQ.q)) K.loadAll(["exits"]);
+    const sig = sqSig();
+    if (sig !== SQ.sig) { SQ.sig = sig; K.refresh(); } else sqPaintLive();
+  }
+  // живая цифра «меряю… ↓ 84 Мбит/с» и полоска — на месте (раскрытые строки, фокус и выпадашки не трогаются)
+  function sqPaintLive() {
+    const q = SQ.q;
+    if (!q || !cardsBox || !cardsBox.querySelectorAll) return;
+    cardsBox.querySelectorAll("[data-sq-live]").forEach((n) => {
+      const x = sqItem(q, n.getAttribute("data-sq-live"));
+      if (!x || x.state !== "run") return;
+      const d = Number(x.mbps) || 0, text = t(x.phase === "up" ? "ep.ord.runNowUp" : "ep.ord.runNow", { d: K.fmtInt(Math.round(d)) });
+      if (n.textContent !== text) n.textContent = text;
+      const li = n.closest("[data-ord-row]"), fill = li ? li.querySelector(".ko-bar > i") : null, sec = li ? li.closest("[data-ord-sec]") : null;
+      const max = sec ? Number(sec.getAttribute("data-sq-max")) || 100 : 100;
+      if (fill && fill.style) fill.style.width = Math.round(Math.min(1, d / max) * 100) + "%";
+    });
+  }
+  function sqStart(gid, tid, force) {
+    const key = gid + ":" + tid;
+    if (SQ.busy) return;
+    SQ.busy = key;
+    SQ.ask = null;
+    K.refresh();
+    K.API.exits.speedAll(gid, { tier: tid, force: !!force }).then((res) => { SQ.busy = null; sqSet(res && res.queue); sqLoad(); }, (e) => {
+      SQ.busy = null;
+      const code = e && e.code, d = (e && e.data) || {};
+      if (code === "over_budget") SQ.ask = { key, gid, tid, d };
+      else if (code === "busy") { if (d.queue) sqSet(d.queue); K.toast(t("ep.ord.runBusy"), "", "info"); sqLoad(); }
+      else if (code === "nothing") { const x = (Array.isArray(d.items) ? d.items : []).find((y) => y && (y.why_text || y.why)); K.toast(t("ep.ord.runNothing"), x ? String(x.why_text || x.why) : "", "warning"); }
+      else K.toast(t("kit.failed"), (e && e.message) || "", "danger");
+      SQ.sig = "";
+      K.refresh();
+    });
+  }
+  function sqStop() {
+    K.API.exits.speedStop().then((res) => sqSet(res && res.queue), (e) => K.toast(t("kit.failed"), (e && e.message) || "", "danger"));
+  }
+  // строка в шапке уровня (доска r1 g-run-0 / g-run / g-run-done): «Измерить скорость всех» и цена — у «По скорости», когда
+  // замеров нет, кто-то ждёт теста или замеры старые (тест группы включён); идёт замер — полоска, «Измерено 2 из 6 ·
+  // Остановить», «можно уйти со страницы»; закончился (15 мин) — «Измерено 5 из 6 · 1 не удалось · 14:32»
+  function sqHead(gid, tr, rk, mode) {
+    const q = sqFor(gid, tr);
+    if (q && (sqLive(q) || sqRecent(q))) {
+      const c = q.counts || {}, total = Number(c.total) || 0, done = Number(c.done) || 0, failed = Number(c.failed) || 0, live = sqLive(q);
+      const at = K.fmtTs(q.ended || q.hb), a = K.fmtInt(done), b = K.fmtInt(total);
+      const text = live ? t("ep.ord.runN", { a, b }) : q.state === "stopped" ? t("ep.ord.runStopped", { a, b, t: at })
+        : q.state === "done" ? (failed ? t("ep.ord.runDone", { a, b, f: K.fmtInt(failed), t: at }) : t("ep.ord.runDone0", { a, b, t: at })) : t("ep.ord.runLost", { a, b, t: at });
+      const bar = ordBar({ bar: total ? (done + failed) / total : 0 });
+      bar.classList.add("ge-run__bar");
+      return el("div", { class: "ge-hx ge-run", role: "status" }, bar, el("b", { class: "ge-run__n", text }),
+        live && !q.stop ? U.btn(t("ep.ord.runStop"), "link", sqStop) : null, live ? el("span", { class: "ge-hx__t", text: t("ep.ord.runSrv") }) : null);
+    }
+    if (mode !== "ranked" || rk.st !== "ok" || rk.pv || !rk.r || rk.r.by !== "capacity") return null;
+    const sp = (forms[gid].base.checks && forms[gid].base.checks.speed) || {};
+    const age = capAge(gid, tr), want = rk.r.nodata || rk.r.rows.some((row) => row.some((x) => x.wait)) || !age || age.old;
+    if (!sp.enabled || !want) return null;
+    // сколько измерит сервер — как queue._skip_why: без выключенных, «без теста скорости», снятых («off») и не проверенных
+    const n = tr.exits.filter((id) => { const r = rowOf(id); return !!r && r.enabled !== false && !r.speedSkip && r.pstate !== "off" && r.pstate !== "unknown"; }).length;
+    if (!n) return null;
+    // цена — приём и отдача в полную меру теста (max_mb каждое), как считает сервер в плане (need_b); своя ссылка — без ↑
+    const pr = (pol() && pol().policy.probes && pol().policy.probes.speed) || {}, mb = (Number(pr.max_mb) || 10) * (upOn(sp) ? 2 : 1);
+    const busy = SQ.busy === gid + ":" + tr.id;
+    const b = U.btn(t("ep.ord.runAll"), "tertiary", () => sqStart(gid, tr.id, false), { icon: "gauge" });
+    b.disabled = busy || !!SQ.busy;
+    if (busy) b.setAttribute("aria-busy", "true");
+    return el("div", { class: "ge-hx" }, b, el("span", { class: "ge-hx__t", text: t("ep.ord.runCost", { v: K.fmtBytes(n * mb * 1048576), n: K.tn("ep.exitsN", n) }) }));
+  }
+  // отказ бюджета (409 over_budget): подтверждение под шапкой уровня — сколько осталось на сегодня, сколько нужно, по
+  // очереди, сверх бюджета; «Измерить всё равно» — тот же запрос с force (месячный бюджет держит сервер)
+  function sqAsk(gid, tr) {
+    const a = SQ.ask;
+    if (!a || a.key !== gid + ":" + tr.id) return null;
+    const d = a.d || {}, need = Number(d.need_b) || 0, left = Math.max(0, Number(d.left_b) || 0), all = Number(d.day_b) || 0, n = Number(d.n) || 0;
+    const go = U.btn(t("ep.ord.budgetGo"), "primary", () => sqStart(gid, tr.id, true));
+    const no = U.btn(t("c.cancel"), "tertiary", () => { SQ.ask = null; SQ.sig = ""; K.refresh(); });
+    return el("div", { class: "kk-ca", role: "group", "aria-label": t("ep.ord.budgetQ") }, el("div", { class: "kk-ca__q", text: t("ep.ord.budgetQ") }),
+      el("div", { class: "kk-ca__t kk-ca__t--warning", text: t("ep.ord.budget", { left: K.fmtBytes(left), all: K.fmtBytes(all), need: K.fmtBytes(need) }) }),
+      el("span", { class: "kk-ca__t", text: t("kit.what") }),
+      el("ul", { class: "kk-ca__lines" }, n ? el("li", { text: K.tn("ep.ord.bd.order", n) }) : null, need > left ? el("li", { text: t("ep.ord.bd.over", { v: K.fmtBytes(need - left) }) }) : null),
+      el("div", { class: "kk-ca__acts" }, no, go));
+  }
+  // ── плавная перестановка (решение владельца 03.11; доска r1 «Анимация перестановки»): FLIP через Web Animations API —
+  // место строки до перерисовки − место после → translateY(Δ) → 0, 240 мс, только transform. Переезжают строки, у
+  // которых сменилось место в своём уровне (сдвиг всего списка — нет); поднимается — поверх (ge-moving), опускается — под
+  // (ge-moving-dn); высота списка на время переезда — не меньше прежней. prefers-reduced-motion и «Анимации: выкл.»
+  // (data-motion="off") — сразу. flipPrep(root) — до перерисовки, play() — после
+  const FLIP_MS = 240, FLIP_EASE = "cubic-bezier(.2, .7, .2, 1)";
+  function motionOff() {
+    try { return document.documentElement.dataset.motion === "off" || matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) { return true; }
+  }
+  function flipPrep(root) {
+    if (!root || typeof root.querySelectorAll !== "function" || motionOff()) return null;
+    const was = new Map();
+    root.querySelectorAll("[data-ord-sec]").forEach((sec) => {
+      const sid = sec.getAttribute("data-ord-sec"), top = sec.getBoundingClientRect().top, ul = sec.querySelector(".kk-eg-exits");
+      sec.querySelectorAll("[data-ord-row]").forEach((n, i) => { was.set(sid + "/" + n.getAttribute("data-ord-row"), { y: n.getBoundingClientRect().top - top, i }); });
+      if (ul) was.set("h:" + sid, { h: ul.getBoundingClientRect().height });
+    });
+    return () => {
+      if (!root.isConnected) return;
+      root.querySelectorAll("[data-ord-sec]").forEach((sec) => {
+        const sid = sec.getAttribute("data-ord-sec"), top = sec.getBoundingClientRect().top;
+        let moved = false;
+        sec.querySelectorAll("[data-ord-row]").forEach((n, i) => {
+          const b = was.get(sid + "/" + n.getAttribute("data-ord-row"));
+          if (!b || b.i === i || typeof n.animate !== "function") return;
+          const dy = b.y - (n.getBoundingClientRect().top - top);
+          if (Math.abs(dy) < 1) return;
+          moved = true;
+          const cls = dy > 0 ? "ge-moving" : "ge-moving-dn";
+          n.classList.add(cls);
+          const an = n.animate([{ transform: "translateY(" + Math.round(dy) + "px)" }, { transform: "none" }], { duration: FLIP_MS, easing: FLIP_EASE });
+          an.onfinish = an.oncancel = () => n.classList.remove(cls);
+        });
+        const ul = sec.querySelector(".kk-eg-exits"), h = was.get("h:" + sid);
+        if (moved && ul && h && ul.style && ul.getBoundingClientRect().height < h.h) {
+          ul.style.minHeight = Math.round(h.h) + "px";
+          setTimeout(() => { ul.style.minHeight = ""; }, FLIP_MS);
+        }
+      });
+    };
   }
   function tiersBlock(gid) {
     const f = forms[gid], g = f.draft;
     const ru = (g.role || "abroad") === "ru";
     // строка «Уровни» с «Разложить заново» справа и подтверждением под ней (F14, rgHead)
-    const box = el("div", { class: "kk-eg-blk" }, rgHead(gid, sub(t("ep.tiers"), t("ep.tiersText"))),
-      el("p", { class: "kk-g2__gl" }, K.icon("circle-info", 14), el("span", { text: t("ep.groupVsTier") })),
+    // 3.3.7.16 (доска r1): у зарубежной группы подсказка «Уровней» — одна строка; что такое группа и уровни — в ⓘ «Способа
+    // выбора». У российской (шаги) — как была
+    const box = el("div", { class: "kk-eg-blk" }, rgHead(gid, sub(t("ep.tiers"), t(ru ? "ep.tiersText" : "ep.tiersLine"))),
+      ru ? el("p", { class: "kk-g2__gl" }, K.icon("circle-info", 14), el("span", { text: t("ep.groupVsTier") })) : null,
       ru && !countExits(g) ? el("p", { class: "gx-hint", text: t("ep.ru.emptyGroup") }) : null);
     const model = ordModel(gid), opts = ordOpts(gid), lifted = Kit.orderLifted ? Kit.orderLifted("eg:" + gid) : null;
     const can = (key, dir) => { const at = Kit.orderAt(model, key), to = at ? Kit.orderStep(model, at, dir) : null; return !!to && Kit.orderMove(model, at, to, opts).ok; };
@@ -906,9 +1266,12 @@
       const head = el("div", { class: "kk-eg-tier__h" + (mWas ? " is-dirty" : ""), "data-ord-head": tr.id },
         el("span", { class: "kk-eg-tier__tt" }, tgrip, el("b", { text: tr.name ? t("ep.tierHead", { n: ti + 1, name: tr.name }) : t("ep.tierN", { n: ti + 1 }) }),
           el("span", { class: "gx-desc", text: K.tn(ru ? "ep.ru.keysN" : "ep.exitsN", tr.exits.length) })),
-        el("span", { class: "kk-eg-l kk-eg-tier__m" }, mWas ? el("span", { class: "ko-was", text: mWas }) : null, el("span", { text: t("ep.method") }), methodInfo()),
-        el("span", { class: "kk-eg-tier__pw" }, meth), tmenu);
+        el("span", { class: "kk-eg-l kk-eg-tier__m" }, mWas ? el("span", { class: "ko-was", text: mWas }) : null, el("span", { text: t("ep.method") }), methodInfo(!ru)),
+        el("span", { class: "kk-eg-tier__pw" }, meth), tmenu, ru ? null : sqHead(gid, tr, rk, mode));
       const note = ordNote(gid, g, tr, mode, rk);
+      // порядок держит фокус или поднятая строка, а ряды у сервера уже другие — строки стоят, «показать» переставит
+      const upd = rk.upd ? el("p", { class: "ko-note kk-eg-rkn ge-upd", role: "status" }, K.icon("arrow-rotate-right", 14), el("span", { text: t("ep.ord.newOrder") }),
+        U.btn(t("ep.ord.show"), "link", () => ordShowNew(gid, tr))) : null;
       // ручной порядок — строкой внутри уровня, без окна (макет: gx-al --plain на поверхности, ko-al)
       const man = mode === "free" && tr.exits.length ? U.al("info", t("ep.ord.manualT"), t("ep.ord.manual", { m: tk("ep.method.", tr.method) }),
         { row: true, btns: [U.btn(t("ep.ord.back"), "tertiary", () => autoBack(gid, tr), { icon: "arrow-rotate-left" })] }) : null;
@@ -920,28 +1283,49 @@
       // строка ряда — для метки и линии от неё; во внутренней группе с одним ключом на шаг меток нет
       const r0 = rk.st === "ok" && mode !== "free" ? rk.r : null, cells = sec.items.map((id, ei) => ordCell(rk, mode, id, ei));
       const ris = sec.items.map((id, ei) => { let ri = -1; if (r0 && !cells[ei].out) r0.rows.forEach((row, i) => { if (row.some((y) => y.id === id)) ri = i; }); return ri; });
-      const labs = !(ru && tr.exits.length < 2), nOut = cells.filter((c) => c.out).length;
+      const labs = !(ru && tr.exits.length < 2);
       const rtts = sec.items.map((id) => { const r = rowOf(id); return r && typeof r.rttMs === "number" && r.rttMs > 0 ? r.rttMs : Infinity; });
       const bestMs = Math.min(...rtts.concat([Infinity]));
-      let outHead = false, anyLab = false;
+      // «не участвуют» автоуровня — тремя списками (доска r1): «Сняты сторожем · N» (причина, время, «Вернуть»), «Ждут
+      // первой проверки · N», «Не участвуют · N» (сняты вручную, выключены); у ручного уровня — как было, одной строкой
+      const okind = sec.items.map((id, ei) => (cells[ei].out && mode !== "free" ? (ru ? "out" : outKind(((rk.r && rk.r.out) || []).find((x) => x.id === id) || { id, why: "" })) : ""));
+      const OUT_T = { taken: "ep.ord.taken", first: "ep.ord.firstT", own: "ep.ord.out", out: "ep.ord.out" };
+      // «Измерить скорость всех» этого уровня: строки замера — «в очереди · N», «меряю…», итог или «не удалось»
+      const q = ru ? null : sqFor(gid, tr), qLive = sqLive(q), qN = sqQueuedPos(q);
+      const maxD = Math.max(1, ...sec.items.map((id) => { const r = rowOf(id); return r && r.speed && r.speed.mbps > 0 ? r.speed.mbps : 0; }));
+      // замеры уровня старые — числа серым (один раз на уровень)
+      const capOld = !!r0 && r0.by === "capacity" && !r0.nodata && !qLive && !!(capAge(gid, tr) || {}).old;
+      let anyLab = false;
       sec.items.forEach((id, ei) => {
-        const r = rowOf(id), c = cells[ei], ri = ris[ei];
-        if (c.out && !outHead && mode !== "free") { outHead = true; list.append(el("li", { class: "kk-eg-outh", text: t("ep.ord.out", { n: K.fmtInt(nOut) }) })); }
+        const r = rowOf(id), c = cells[ei], ri = ris[ei], ok = okind[ei];
+        if (ok && ok !== okind[ei - 1]) list.append(el("li", { class: "kk-eg-outh", text: t(OUT_T[ok], { n: K.fmtInt(okind.filter((x) => x === ok).length) }) }));
         const first = ri >= 0 && ris[ei - 1] !== ri, last = ri >= 0 && ris[ei + 1] !== ri, many = ri >= 0 && !(first && last);
-        const why = first && labs ? rowWhy(tr, r0, ri) : "";
-        // «По скорости» без замеров — рядом переход к тесту скорости группы (макет П6 · 5, REV-order П-5)
-        const toSp = why && !ri && r0 && r0.nodata && r0.by === "capacity" ? U.btn(t("ep.ord.speedL"), "link", () => toSpeed(gid)) : null;
+        const why = first && labs ? rowWhy(tr, r0, ri, gid) : "";
+        // «По скорости» без замеров — рядом «Включить тест скорости», если тест группы выключен (макет П6 · 5, доска r1)
+        const sp = (f.base.checks && f.base.checks.speed) || {};
+        const toSp = why && !ri && r0 && r0.nodata && r0.by === "capacity" && !sp.enabled ? U.btn(t("ep.ord.spdOn"), "link", () => toSpeed(gid)) : null;
         if (why) list.append(el("li", { class: "ko-why" + (many ? " ko-in0" : "") }, el("span", { class: "ko-rk" + (ri ? " ko-rk--2" : ""), text: t("ep.ord.R", { n: ri + 1 }) }),
           el("span", { class: "ko-why__t", text: why }, toSp ? " " : null, toSp)));
         // метка у строки: место в ручном; ряд без строки причины — у первой его строки; иначе скрыта (читается экранным диктором)
         const labOn = labs && !!c.tag && c.tag !== "—" && (mode === "free" || (first && !why));
         anyLab = anyLab || labOn;
         const line = !many ? "" : (first && !why ? " ko-in0" : " ko-in") + (last ? " ko-end" : "");
-        const was = wasOf(gid, ti, id, c.tag, mode, rk, ei), v = ru ? null : ordVal(rk, mode, id, c, r, bestMs);
-        // фишка вместо полоски и числа: причина «не участвует»; рядов нет, а выход не работает — его состояние
-        // (ухудшен — коротко, полная причина — подсказкой); во внутренней группе — колонка «Состояние», как была
+        const was = wasOf(gid, ti, id, c.tag, mode, rk, ei);
+        let v = ru ? null : ordVal(rk, mode, id, c, r, bestMs);
+        // причина словами на месте полоски и числа (доска r1, ge-st): «не участвует» автоуровня и строки очереди
+        let st = null;
+        const qi = q ? sqItem(q, id) : null;
+        if (ok && !ru) st = outReason(ok, id, r, gid);
+        else if (qi && qLive && (qi.state === "queued" || qi.state === "wait")) st = { text: t("ep.ord.runQ", { n: K.fmtInt(qN[id] || 1) }), icon: "hourglass" };
+        else if (qi && v && qLive && qi.state === "run") {
+          const d = Number(qi.mbps) || 0;
+          v = { bar: Math.min(1, d / maxD), mute: false, num: t(qi.phase === "up" ? "ep.ord.runNowUp" : "ep.ord.runNow", { d: K.fmtInt(Math.round(d)) }), txt: true, live: id };
+        } else if (qi && v && qi.state === "done" && qLive && typeof qi.down === "number") v = Object.assign({}, v, { num: spdText(qi.down, { speed: { up: typeof qi.up === "number" ? qi.up : null, upShort: qi.up_short === true } }), txt: true, usual: "" });
+        else if (qi && v && qi.state === "failed" && (qLive || sqRecent(q))) v = Object.assign({}, v, { num: t("ep.ord.runFail", { why: qi.why_text || tk("ep.ord.why.", qi.why) }) + (typeof v.bar === "number" ? " · ≈ " + K.fmtInt(Math.round(v.bar * 100)) + "%" : ""), txt: true, warn: true, usual: "" });
+        // фишка вместо полоски и числа: рядов нет, а выход не работает — его состояние (ухудшен — коротко); у ручного
+        // уровня — причина «не участвует»; во внутренней группе — колонка «Состояние», как была
         const oc = c.out ? (rk.r.out.find((x) => x.id === id) || {}).why : "";
-        const chip = ru ? (r ? stateChip(r) : U.chip(t("ep.st.unknown"), "default"))
+        const chip = st ? null : ru ? (r ? stateChip(r) : U.chip(t("ep.st.unknown"), "default"))
           : c.out ? U.chip(oc === "degraded" ? t("ep.st.degraded") : c.out, OUT_TONE[oc] || "default")
           : r && r.pstate && r.pstate !== "ok" && rk.st !== "ok" ? stateChip(r) : null;
         if (c.out && chip && chip.setAttribute) chip.setAttribute("title", c.out);
@@ -956,31 +1340,41 @@
           { label: t("ep.removeFrom"), on: () => removeDialog(id, gid) }], { label: exitName(id) });
         const desc = [was ? t("ep.ord.was", { x: was }) : "", r ? kindText(r) : ""].filter(Boolean).join(" · ");
         const ms = c.ms ? c.ms.text : r && r.rttMs !== null && r.rttMs !== undefined ? t("ep.ms", { n: K.fmtInt(r.rttMs) }) : "—";
-        const cls = "kk-eg-exit" + (c.out ? " is-out" : "") + (rk.st === "none" && mode === "ranked" && tr.exits.length > 1 ? " is-stale" : "") + (lifted === id ? " is-lifted" : "")
-          + (was ? " is-dirty" : "") + (labOn ? " ko-lab" + (ri > 0 ? " ko-r2" : "") : "") + line + (chip ? " ko-chip" : "");
+        const stale = (rk.st === "none" && mode === "ranked" && tr.exits.length > 1) || capOld;
+        const cls = "kk-eg-exit" + (c.out ? " is-out" : "") + (stale ? " is-stale" : "") + (lifted === id ? " is-lifted" : "")
+          + (was ? " is-dirty" : "") + (labOn ? " ko-lab" + (ri > 0 ? " ko-r2" : "") : "") + line + (chip || st ? " ko-chip" : "");
+        // «Вернуть» снятого сторожем или вручную — подтверждение на месте, строкой под выходом (li.ge-ca; Kit.confirmAction)
+        const back = st && st.back ? backAction(gid, tr, ti, id, r) : null;
+        const num = el("span", { class: "kk-eg-rtt" + (v && v.txt ? " ge-txt" : " gx-mono") + (v && v.warn ? " ge-warn" : ""), "data-sq-live": v && v.live ? v.live : null,
+          title: (v ? v.tip : c.ms && c.ms.tip) || null, text: v ? v.num : ms });
         list.append(el("li", { class: cls, "data-hold-row": "eg:" + id, "data-ord-row": id },
           // метка ряда или места — первой (колонка меток макета), за ней ручка и ↑↓
           el("span", { class: "kk-eg-ord" }, el("span", { class: "kk-eg-rk" + (labOn ? "" : " gx-vh"), title: c.tip || null, text: c.tag || "" }), grip, up, dn),
-          el("button", { type: "button", class: "kk-eg-exit__n", onclick: () => openExit(id) }, el("b", { text: exitName(id), title: exitName(id) }), el("span", { class: "gx-desc", text: desc })),
-          v && !chip ? ordBar(v) : null,
+          el("button", { type: "button", class: "kk-eg-exit__n", onclick: () => openExit(id) }, el("b", { text: (r && r.nameShort) || exitName(id), title: exitName(id) }), el("span", { class: "gx-desc", text: desc })),
+          v && !chip && !st ? ordBar(v) : null,
           // отклик и устройства на выходе (РФ-группы Ш1: по «Устройств» видно, как разложены устройства) — две колонки
           // на компьютере, одной строкой под именем в узкой части (kk-eg-nums: display contents / flex; не kk-eg-num —
           // это класс полей чисел форм условия и квоты: display contents прятал их, владелец 29.10). В автоуровне с
           // «Лучшим откликом» — число, по которому выбирает сервер (медиана последних 10 замеров, PLAN-order вопрос 6)
           // Ш6: число — колонкой «Отклик» / «Вес · доля» / «Доля» после полоски; вес — полем в той же колонке перед долей;
-          // у строки с фишкой числа нет (фишка — на месте полоски и числа)
-          // фишка (состояние, причина) — в той же обёртке: на компьютере своей колонкой, в узкой части — строкой под именем
-          el("span", { class: "kk-eg-nums" }, chip ? el("span", { class: "kk-eg-st" }, chip) : null, chip && !ru ? null : el("span", { class: "ko-num" },
+          // у строки с фишкой или причиной числа нет (они — на месте полоски и числа); «обычно N мс» — мелко под числом
+          el("span", { class: "kk-eg-nums" },
+            st ? el("span", { class: "kk-eg-st" }, el("span", { class: "ge-st" + (st.tone ? " ge-st--" + st.tone : ""), title: st.text }, st.icon ? K.icon(st.icon, 14) : null, el("span", { text: st.text }))) : null,
+            chip ? el("span", { class: "kk-eg-st" }, chip) : null, (chip || st) && !ru ? null : el("span", { class: "ko-num" + (v && v.usual ? " ge-num2" : "") },
             wt ? el("label", { class: "kk-eg-w" }, el("span", { text: t("ep.weight") }), wt) : null,
             // вес есть, а доли нет (рядов нет или правка до «Сохранить») — только поле: мс после веса читалось бы как доля
-            wt && v && v.bar === null ? null : el("span", { class: "kk-eg-rtt gx-mono", title: (v ? v.tip : c.ms && c.ms.tip) || null, text: v ? v.num : ms })),
-            el("span", { class: "kk-eg-dev" + (rgUpdOf(gid, id) ? " kk-rg-upd" : ""), title: t("ep.devOnExit"), text: r && typeof r.devices === "number" ? K.tn("ep.devicesN", r.devices) : "—" })),
+            wt && v && v.bar === null ? null : num, v && v.usual ? el("span", { class: "ge-usual", text: v.usual }) : null),
+            back ? el("span", { class: "kk-eg-dev ge-back" }, back.el)
+              : el("span", { class: "kk-eg-dev" + (rgUpdOf(gid, id) ? " kk-rg-upd" : ""), title: t("ep.devOnExit"), text: r && typeof r.devices === "number" ? K.tn("ep.devicesN", r.devices) : "—" })),
           el("span", { class: "kk-eg-tier__pw" }, tierSel), more));
+        if (back) list.append(back.host);
       });
-      box.append(el("div", { class: "kk-eg-tier" + (ru ? " is-ru" : "") + (mode === "free" ? " ko-man" : "") + (anyLab ? " ko-hasrk" : "") + (labs ? "" : " ko-nolab") + (lifted === "@" + tr.id ? " is-lifted" : ""), "data-ord-sec": tr.id }, head,
+      const capCls = !ru && r0 && r0.by === "capacity" ? " ge-cap" : "";
+      box.append(el("div", { class: "kk-eg-tier" + capCls + (ru ? " is-ru" : "") + (mode === "free" ? " ko-man" : "") + (anyLab ? " ko-hasrk" : "") + (labs ? "" : " ko-nolab") + (lifted === "@" + tr.id ? " is-lifted" : ""),
+        "data-ord-sec": tr.id, "data-sq-max": qLive ? String(Math.round(maxD)) : null }, head,
         // нет рядов (сервер молчит, правка до «Сохранить», к норме) — строкой под шапкой (ko-note), со значком
         note ? el("p", { class: "ko-note kk-eg-rkn", role: "status" }, K.icon(rk.st === "none" && mode === "ranked" ? "triangle-exclamation" : "circle-info", 14), el("span", { text: note })) : null,
-        man, laterHint(gid, tr), list));
+        upd, ru ? null : sqAsk(gid, tr), man, laterHint(gid, tr), list));
     });
     const addWhy = unsavedWhy(gid);
     // у российской — «Добавить ключ в «<группа>»» (окно ключа с этой группой, REV-plan С-3); «Добавить выход…» (перенос
@@ -1150,12 +1544,14 @@
     hints();
     const sp = c.speed;
     // прогноз теста скорости группы «≈ N ГБ/мес»: формула forecast сервера, но по выходам группы без «не проверять
-    // скорость»; бюджет в месяц (общий на сервер) — потолок, как у forecast: больше него тесты не потратят (REV-s1-t8m П-1)
+    // скорость»; бюджет в месяц (общий на сервер) — потолок, как у forecast: больше него тесты не потратят (REV-s1-t8m П-1).
+    // 3.3.7.16: тест мерит и отдачу — плановый отдаёт до 1/4 приёма (решение координатора 03.11; ручной и «Измерить
+    // скорость всех» — полностью, в плановый прогноз они не входят); своя ссылка группы — без отдачи (как forecast)
     const spMonth = el("span", { class: "gx-hint" });
     const spHint = () => {
       const pr = (pol() && pol().policy.probes && pol().policy.probes.speed) || {};
       const n = ids.filter((id) => { const r = rowOf(id); return !(r && r.speedSkip); }).length;
-      const gb = n * (30 * 24 / (sp.every_h || 6)) * (Number(pr.max_mb) || 10) / 1000, cap = Number(pr.budget_month_gb);
+      const gb = n * (30 * 24 / (sp.every_h || 6)) * (Number(pr.max_mb) || 10) * (1 + (upOn(sp) ? PLAN_UP : 0)) / 1000, cap = Number(pr.budget_month_gb);
       spMonth.textContent = !n ? "" : cap > 0 && gb > cap ? t("ep.speedMonthCap", { cap: K.fmtNum1(cap), n: K.fmtNum1(gb) }) : t("ep.speedMonth", { n: K.fmtNum1(gb) });
     };
     spHint();
@@ -1594,7 +1990,7 @@
         lead.textContent = t("ep.delRuDropLead", { g: groupLabel(gid) });
         kids.push(U.al("warning", t("ep.delRuLastT", { g: groupLabel(gid) }), t("ep.delRuDropX")));
         kids.push(el("div", { class: "kk-dlg3__sec" }, el("span", { class: "kk-dlg3__h", text: K.tn("ep.delRuKeysN", st.drop.length) }),
-          ...st.drop.map((id) => el("div", { class: "kk-dlg3__k" }, K.icon("router", 15), el("span", { class: "kk-dlg3__kn", text: t("ep.delRuKey", { name: exitName(id) }) }),
+          ...st.drop.map((id) => el("div", { class: "kk-dlg3__k" }, K.icon("router", 14), el("span", { class: "kk-dlg3__kn", text: t("ep.delRuKey", { name: exitName(id) }) }),
             U.btn(t("ep.delRuOpen"), "tertiary", () => { d.close(); openExit(id); }, { aria: t("ep.delRuOpenName", { name: exitName(id) }) })))));
         if (n && (n.uses || []).indexOf("subs") >= 0) kids.push(U.al("danger", t("ep.delRuSubs"), ""));
         else if (!n && st.err) kids.push(U.al("danger", st.err, "", { btns: [U.btn(t("kit.retry"), "tertiary", () => { st.err = ""; drawFields(); learn(); })] }));
@@ -1610,7 +2006,9 @@
         if (n.refs) {
           const r = n.refs;
           kids.push(U.field(t("ep.delPeopleTo"), U.select(refsTo, st.reassign, (v) => { st.reassign = v; }, { aria: t("ep.delPeopleTo") }),
-            { hint: [t("ep.delRefs", { u: (r.users || []).length, d: (r.devices || []).length }), r["default"] ? t("ep.delRefsDefault") : ""].filter(Boolean).join(" ") }));
+            { hint: [t("ep.delRefs", { u: (r.users || []).length, d: (r.devices || []).length }), r["default"] ? t("ep.delRefsDefault") : "",
+              // 3.3.7.16 Ф2 (REV-3316-a2 П-4): путь на группу в шаблонах и группах пользователей перейдёт туда же
+              ((r.templates || []).length || (r.ugroups || []).length) ? t("ep.delRefsLvl", { t: (r.templates || []).length, g: (r.ugroups || []).length }) : ""].filter(Boolean).join(" ") }));
         }
       }
       fields.replaceChildren(...kids);
@@ -1633,7 +2031,7 @@
       return null;
     }, learnFrom);
     // вызов с параметрами: сервер просит ещё (ссылка появилась, пока окно открыто) — выбор дорисовывается
-    const call = (extra) => K.API.groups.del(gid, Object.assign(delParams(st.need, st), extra)).catch((e) => {
+    const call = (extra) => withConsent((q) => K.API.groups.del(gid, q), Object.assign(delParams(st.need, st), extra), 1).catch((e) => {
       if (!isNeed(e)) throw e;
       st.need = mergeNeed(st.need, e.data); drawFields();
       const x = new Error(t("ep.delNeedMore")); x.status = 409; x.code = "object_changed"; x.data = {};
@@ -1669,7 +2067,7 @@
     const st = { id: null };
     const ca = track(Kit.confirmAction({ label: t("ep.addHere", { g: groupLabel(gid) }), anywayLabel: t("ep.addHereLow"), md: true, kind: "tertiary",
       dis: () => (!st.id ? t("ep.pickExit") : unsavedWhy(gid, rowOf(st.id) && rowOf(st.id).group)), readRev, reread,
-      dry: () => K.API.exits.move(st.id, { group: gid }, true), run: (rev) => K.API.exits.move(st.id, { group: gid, rev }),
+      dry: () => K.API.exits.move(st.id, { group: gid }, true), run: (rev) => withConsent((b) => K.API.exits.move(st.id, b), { group: gid, rev }),
       impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok") { d.close(); K.toast(t("ep.moved", { name: exitName(st.id), g: groupLabel(gid) }), "", "success"); } } }));
     const list = cand.length ? radioLive(cand.map((r) => {
       const why = unsavedWhy(r.group);
@@ -1698,7 +2096,7 @@
     };
     const ca = track(Kit.confirmAction({ label: t("ep.moveBtn"), anywayLabel: t("ep.moveBtnLow"), md: true, kind: "tertiary",
       dis: () => (!st.to ? t("ep.pickGroup") : unsavedWhy(r.group, st.to) || exUnsaved(id)), readRev, reread,
-      dry: () => K.API.exits.move(id, body(), true), run: (rev) => K.API.exits.move(id, Object.assign(body(), { rev })),
+      dry: () => K.API.exits.move(id, body(), true), run: (rev) => withConsent((b) => K.API.exits.move(id, b), Object.assign(body(), { rev })),
       impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok") { d.close(); K.toast(t("ep.moved", { name: r.name, g: groupLabel(st.to) }), "", "success"); } } }));
     const here = (g) => { const i = g.tiers.findIndex((x) => x.id === r.tier); return t("ep.moveHere", { s: i < 0 ? "" : g.role === "ru" ? t("ep.ru.stepN", { n: i + 1 }) : tierLabel(g.tiers[i], i) }).replace(/,\s*$/, ""); };
     const btns = [];
@@ -1745,7 +2143,7 @@
     }
     const ca = track(Kit.confirmAction({ label: t("ep.removeBtn"), anywayLabel: t("ep.removeBtnLow"), md: true, kind: "tertiary",
       dis: () => unsavedWhy(gid, "main") || exUnsaved(id), readRev, reread,
-      dry: () => K.API.exits.move(id, { group: "main" }, true), run: (rev) => K.API.exits.move(id, { group: "main", rev }),
+      dry: () => K.API.exits.move(id, { group: "main" }, true), run: (rev) => withConsent((b) => K.API.exits.move(id, b), { group: "main", rev }),
       impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok") { d.close(); K.toast(t("ep.moved", { name, g: groupLabel("main") }), "", "success"); } } }));
     const d = K.openDialog({ icon: "split", title: t("ep.removeTitle", { name }), blocks: [U.p(t("ep.removeText", { g: groupLabel(gid), main: groupLabel("main") })), ca.el],
       onClose: () => actionsLive.delete(ca) });
@@ -1842,8 +2240,27 @@
   function renderAll() {
     const p = pol();
     if (!p) return;
+    // фоновое обновление переставило строки — они переезжают плавно (flipPrep); после перерисовки блока ядра (микрозадача)
+    const play = cardsBox && cardsBox.isConnected ? flipPrep(cardsBox) : null, back = cardsBox ? focusKeep(cardsBox) : null;
     if (cardsBox) cardsBox.replaceChildren(...cardsOf(p, false).concat([ruLinkRow()]).filter(Boolean));
+    if (back) back();
+    if (play) Promise.resolve().then(play);
     renderRuCards();
+  }
+  // фокус в карточках (↑↓ строки уровня, «⋯», «Вернуть»): cardsBox живёт между перерисовками, и build() блока ядра
+  // заменяет его детей раньше, чем ядро запомнит фокус (blkUpdate → rowFocus), — фокус падал в body (решение владельца
+  // 03.11: фоновое обновление фокус не сбрасывает). Возвращается на кнопку с той же подписью в ряду с тем же ключом
+  function focusKeep(box) {
+    const ae = typeof document !== "undefined" ? document.activeElement : null;
+    if (!ae || ae === box || !box.contains(ae)) return null;
+    const row = ae.closest("[data-hold-row]"), key = row ? row.getAttribute("data-hold-row") : "";
+    const tag = ae.tagName, label = ae.getAttribute("aria-label") || ae.textContent;
+    return () => {
+      if (!key || (document.activeElement === ae && ae.isConnected)) return;
+      const nr = box.querySelector('[data-hold-row="' + CSS.escape(key) + '"]');
+      const twin = nr ? Array.from(nr.querySelectorAll(tag)).find((x) => (x.getAttribute("aria-label") || x.textContent) === label) : null;
+      if (twin && (!document.activeElement || document.activeElement === document.body)) twin.focus({ preventScroll: true });
+    };
   }
   // «Российские группы» — строкой-ссылкой внизу «Групп» (макет it1 Д3 Г1–Г3): число и наборы, переход в свою часть
   function ruLinkRow() {
@@ -1861,7 +2278,7 @@
     cardsBox = el("div", { class: "kk-eg-cards" });
     const top = K.blk(() => ({ st: K.R.policy.loaded ? (K.R.policy.missing ? "missing" : "ready") : K.R.policy.error ? "error" : "loading",
       rev: pol() ? pol().rev : null, sig: pol() ? JSON.stringify(pol().policy) : "", ex: rows().map((r) => [r.id, r.name, r.pstate, r.group, r.tier, r.rttMs, r.enabled]),
-      rk: ranksSig() }), (v) => {
+      rk: ranksSig(), sq: sqSig(), sp: rows().map((r) => [r.id, r.speed, r.rulesOn, r.stateSince, r.devices, r.rttNorm]) }), (v) => {
       if (v.st === "loading") return K.Tpl.state("loading", { rows: 3, card: true });
       if (v.st === "error") return K.Tpl.state("error", { text: K.R.policy.error ? K.R.policy.error.message : "", onRetry: () => K.loadAll(["policy"]) });
       if (v.st === "missing") return K.Tpl.state("empty", { icon: "pool", title: t("ep.missingT"), text: t("ep.missing") });
@@ -1888,6 +2305,10 @@
       return out;
     });
     root.append(top);
+    // «Измерить скорость всех»: идёт ли очередь (её видно и после ухода со страницы); дальше — по отпечатку раз в 10 с
+    sqLoad();
+    if (SQ.off) SQ.off();
+    SQ.off = K.fpSub ? K.fpSub((parts) => { if (parts.indexOf("speedq") >= 0 && !SQ.timer) sqLoad(); }) : null;
     const n = K.navState();
     if (n.focus && /^e-[0-9a-f]{10}$/.test(n.focus) && n.open === "exit") setTimeout(() => openExit(n.focus), 0);
     if (n.focus && /^(main|g-[0-9a-f]{6})$/.test(n.focus)) K.loadAll(["policy"]).then(() => focusGroup(n.focus));
@@ -2382,7 +2803,7 @@
     const word = r.enabled === false ? t("ep.ru.stOff") : tk("ep.st.", k);
     const why = r.enabled === false ? "" : reasonText(r);
     return el("span", { class: "kk-xst kk-xst--" + x[0], title: [word, why, r.since && k !== "ok" ? t("ep.ru.since", { t: K.fmtTs(r.since) }) : ""].filter(Boolean).join(" · ") },
-      el("span", { class: "kk-xst__ic", "aria-hidden": "true" }, K.icon(x[1], 13)), el("span", { class: "kk-xst__w", text: word }));
+      el("span", { class: "kk-xst__ic", "aria-hidden": "true" }, K.icon(x[1], 14)), el("span", { class: "kk-xst__w", text: word }));
   }
   function ruStepOf(r) {
     const g = groupOf(r.group), i = g ? g.tiers.findIndex((tr) => tr.id === r.tier) : -1;
@@ -2398,7 +2819,7 @@
       el("span", { class: "kk-rux__c4", text: t("ep.ru.cDev") }));   // 5-я колонка (меню строки) без подписи — пустой span дал бы лишний зазор
     const rowsN = list.map((r) => {
       const where = [kindText(r), r.unnamed ? "" : r.host].filter(Boolean).join(" · ");
-      const open = el("button", { type: "button", class: "kk-rux__n", "aria-label": t("ep.ru.openExit", { x: r.name }) }, el("span", { class: "kk-rux__ic" }, K.icon("router", 15)),
+      const open = el("button", { type: "button", class: "kk-rux__n", "aria-label": t("ep.ru.openExit", { x: r.name }) }, el("span", { class: "kk-rux__ic" }, K.icon("router", 14)),
         el("span", { class: "kk-rux__nb" }, el("span", { class: "kk-rux__nt", text: r.name, title: r.name }), el("span", { class: "kk-rux__ns", text: where, title: where })));
       open.addEventListener("click", () => openExit(r.id));
       const menu = U.menu([{ label: t("ep.ru.details"), icon: "sliders", on: () => openExit(r.id) }, { label: t("ep.moveTo"), icon: "split", on: () => moveDialog(r.id) },
@@ -2413,7 +2834,7 @@
   }
   function ruEmpty() {
     return el("section", { class: "gx-card kk-empty", "data-find": "exits.rugEmpty" },
-      el("div", { class: "gx-card__ic gx-card__ic--muted" }, K.icon("layers", 18)),
+      el("div", { class: "gx-card__ic gx-card__ic--muted" }, K.icon("layers", 20)),
       el("h2", { class: "kk-empty__t", text: t("ep.ru.emptyT") }),
       el("p", { class: "kk-empty__p", text: t("ep.ru.emptyText") }),
       el("div", { class: "kk-empty__b" }, U.btn(t("ep.ru.addRuKey"), "primary", () => addKey("+ru"), { md: true, icon: "plus" }),
@@ -2501,7 +2922,7 @@
     },
     // «Не сохранять»: правки форм вкладки пропадают
     discard() { Object.keys(forms).forEach((gid) => { delete forms[gid]; }); exForm = null; },
-    leave() { cardsBox = null; ruBox = null; ruCardsBox = null; },
+    leave() { cardsBox = null; ruBox = null; ruCardsBox = null; clearTimeout(SQ.timer); SQ.timer = null; SQ.seq += 1; if (SQ.off) { SQ.off(); SQ.off = null; } },
     // «Тест скорости — общее на сервер» для «Настройки › Проверка сервера» (круг 1 Т1): карточка, её правки и «Сохранить»
     speedCard: (o) => speedCard(o),
     speedDirty: () => speedDirty(),

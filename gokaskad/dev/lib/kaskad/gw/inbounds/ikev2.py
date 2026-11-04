@@ -40,6 +40,13 @@ def _ca_where(p):
     return tr("gw_in_ikev2.ca_where.file")
 
 
+def _legacy_note():
+    """The note of a CA of the old kind in the words of its reader (``issue_os.audience``, like ``plain_off_note``):
+    the person on his page (/p/) cannot rotate it — he asks whoever sent him the link; the panel, the SSH menu, the bot
+    and the agent get the command (REV-3316-V0-give З-a)."""
+    return tr("gw_in_ikev2.legacy_note_page" if issue_os.audience() == "page" else "gw_in_ikev2.legacy_note")
+
+
 class Ikev2Inbound(Inbound):
     kind = "ikev2"
     engine = "strongSwan"
@@ -130,7 +137,8 @@ class Ikev2Inbound(Inbound):
                                [[tr("gw_in.label.server"), host], [tr("gw_in_ikev2.label.remote_id"), host],
                                 [tr("gw_in_ikev2.label.login_eap"), lg], [tr("gw_in.label.password"), pw],
                                 [tr("gw_in_ikev2.label.server_check"), _ca_where(p)]],
-                               None, ([gone] if gone else []) + ([tr("gw_in_ikev2.legacy_note")] if legacy else []))
+                               None, ([gone] if gone else []) + ([_legacy_note()] if legacy else []) +
+                               ipsec.v6_notes())
         ca_rec = tunnel.record("conf", tr("gw_in_ikev2.rec.ca"), ca, "kaskad-ikev2-ca.crt",
                                [tr("gw_in_ikev2.ca_purpose")] + scope)
         if p in ("ios", "macos"):

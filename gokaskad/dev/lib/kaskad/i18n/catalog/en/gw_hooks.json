@@ -6,5 +6,6 @@
  "gw_hooks.log.unknown_client": "GW hook: {kind} connected an unknown client {identity} ({ip}) — the address isn’t let through",
  "gw_hooks.outside_base": "address {ip} is outside the gateway network {base}",
  "gw_hooks.outside_subnet": "address {ip} isn’t in the subnet of the {kind} inbound ({subnet})",
+ "gw_hooks.outside6": "address {ip} isn’t in the IPv6 pool of the {kind} inbound ({pool})",
  "gw_hooks.log.ru_failed": "GW hook: the Russian sets of {ip} were not written — the address stays closed until the next round of the gateway"
 }

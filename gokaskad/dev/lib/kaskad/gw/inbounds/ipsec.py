@@ -20,11 +20,21 @@ Files:
     /etc/swanctl/conf.d/kaskad.conf   (0600) connections kaskad-l2tp (IKEv1, PSK, transport mode, UDP 1701
                                       only) and kaskad-ikev2 (the node's certificate + EAP-MSCHAPv2 with the
                                       device's login and password, pool 10.77.8.10-254, the gateway DNS);
-                                      secrets: the PSK and the EAP passwords (hex)
+                                      secrets: the PSK and the EAP passwords (hex). The IPv6 capture of V0
+                                      (gw/v6cap.py): ``local_ts = 0.0.0.0/0, ::/0`` and the second pool
+                                      kaskad-ikev2-v6 ``<P>:800::1:0/112`` — a device that asks for an IPv6
+                                      address sends its own IPv6 into IPsec, and the node forwards none of it
+                                      (gw_fwd6 ``meta ipsec exists drop``); not where the server has no IPv6
     /etc/swanctl/x509ca/kaskad-ca.pem, x509/kaskad-ikev2.pem, private/kaskad-ikev2.pem   the IKEv2 CA and the
                                       server certificate (RSA 2048; EKU serverAuth + ikeIntermediate; SAN and
                                       identity = gateway.host) with its key (0600)
-    /etc/kaskad/gw/ipsec/updown.sh    IKEv2 updown → ``kaskadctl gw hook ikev2 up|down <EAP identity> <vip>``
+    /etc/kaskad/gw/ipsec/updown.sh    IKEv2 updown → ``kaskadctl gw hook ikev2 up|down <EAP identity> <vip>``;
+                                      the verbs of the IPv6 pair (``up-client-v6`` …) do nothing in V0; V6T
+                                      (SPEC-V6T §7.2, while gw/v6net.py gives IPv6 to IKEv2): the pool is
+                                      ``P:800::1:0/112`` of its prefix (by default the one of the capture) and
+                                      the IPv6 pair calls ``gw hook ikev2 up|down <identity>
+                                      $PLUTO_PEER_SOURCEIP6_1`` — the lease of /run/kaskad/gw/leases6.json
+                                      (gw/hooks.py); not given — the leases of IPv6 are forgotten (``apply``)
     /etc/kaskad/gw/ipsec/             ipsec.json (kinds served), users.json (login → device), kinds.json
                                       (installed kinds), ufw.json
 
@@ -50,6 +60,7 @@ import os
 import secrets as _random
 
 from kaskad import paths, secrets, util
+from kaskad.gw import v6cap
 from kaskad.gw.inbounds import accel, pki, tunnel
 from kaskad.gw.inbounds.base import InboundError
 from kaskad.gw.inbounds.texts import lazy_texts
@@ -70,6 +81,7 @@ KEY_FILE = SWANCTL + "/private/kaskad-ikev2.pem"
 CONN_L2TP = "kaskad-l2tp"
 CONN_IKEV2 = "kaskad-ikev2"
 POOL = "kaskad-ikev2"
+POOL6 = "kaskad-ikev2-v6"           # V0: the IPv6 capture (gw/v6cap.py)
 CA_CN = "Kaskad IKEv2 CA"           # the CN of a CA of an earlier build; new ones: «Kaskad IKEv2 CA <host> <random>»
 PSK = "l2tp.psk"
 UFW_KIND = "ipsec"
@@ -344,14 +356,16 @@ def l2tp_conn():
     ]
 
 
-def ikev2_conn(st):
+def ikev2_conn(st, cap=None):
+    """``cap`` — the IPv6 capture of V0 (``v6cap.on()`` when None)."""
+    cap = v6cap.on() if cap is None else cap
     return [
         "    %s {" % CONN_IKEV2,
         "        version = 2",
         "        proposals = %s" % _list(IKEV2_PROPOSALS),
         "        rekey_time = 0s",
         "        dpd_delay = 30s",
-        "        pools = %s" % POOL,
+        "        pools = %s" % (POOL + ", " + POOL6 if cap else POOL),
         "        send_cert = always",
         "        send_certreq = no",
         "        fragmentation = yes",
@@ -367,7 +381,7 @@ def ikev2_conn(st):
         "        }",
         "        children {",
         "            %s {" % CONN_IKEV2,
-        "                local_ts = 0.0.0.0/0",
+        "                local_ts = %s" % ("0.0.0.0/0, ::/0" if cap else "0.0.0.0/0"),
         "                esp_proposals = %s" % _list(IKEV2_ESP),
         "                rekey_time = 0s",
         "                dpd_action = clear",
@@ -378,20 +392,31 @@ def ikev2_conn(st):
     ]
 
 
+def v6_notes():
+    """The note of the IKEv2 issuance (ikev2.py): where the server has no IPv6 there is no capture, and the
+    device's own IPv6 may bypass the server."""
+    return v6cap.notes()
+
+
 def conf_text(st, sec):
     l2, ik = l2tp_on(st), ikev2_on(st)
+    cap = ik and v6cap.on()                     # read once: the connection and the pools say the same
     lines = ["# Kaskad 3 gateway: strongSwan of L2TP/IPsec and IKEv2 (swanctl). Written by kaskadctl, edits are lost.",
              "connections {"]
     if l2:
         lines += l2tp_conn()
     if ik:
-        lines += ikev2_conn(st)
+        lines += ikev2_conn(st, cap)
     lines += ["}", "", "pools {"]
     if ik:
         lines += ["    %s {" % POOL,
                   "        addrs = %s" % pool_range(st),
                   "        dns = %s" % tunnel.dns(st),
                   "    }"]
+        if cap:
+            lines += ["    %s {" % POOL6,
+                      "        addrs = %s" % pool6(st),
+                      "    }"]
     lines += ["}", "", "secrets {"]
     if l2:
         lines += ["    ike-%s {" % CONN_L2TP,
@@ -408,7 +433,39 @@ def conf_text(st, sec):
     return "\n".join(lines)
 
 
-def updown_text():
+def v6_given(st):
+    """V6T: IKEv2 gives IPv6 of the devices now (gw/v6net.py ``kinds_on``)."""
+    if st is None:
+        return False
+    from kaskad.gw import v6net
+    return "ikev2" in v6net.kinds_on(st)
+
+
+def pool6(st):
+    """The IPv6 pool of IKEv2: the one of V6T while it is given (``v6net.ikev2_pool6`` — the one ``hooks.leases6_for``
+    checks), else the capture of V0."""
+    if v6_given(st):
+        from kaskad.gw import v6net
+        return v6net.ikev2_pool6(st)
+    return v6cap.ikev2_pool()
+
+
+def _v6_branches(st):
+    """The verbs of the IPv6 pair — first (Зм-12). V0 and V6T not given: nothing. V6T: the lease of the device's IPv6
+    (``$PLUTO_PEER_SOURCEIP6_1``, from our pool) — up waits as for IPv4 (its gw_route6 entry before its traffic), down in
+    the background."""
+    if not v6_given(st):
+        return ["    up-client-v6|up-host-v6) exit 0 ;;", "    down-client-v6|down-host-v6) exit 0 ;;"]
+    k = paths.kaskadctl()
+    return ['    up-client-v6|up-host-v6) [ -n "$ip6" ] && timeout 10 %s gw hook ikev2 up "$id" "$ip6" '
+            '</dev/null >/dev/null 2>&1 ;;' % k,
+            '    down-client-v6|down-host-v6) [ -n "$ip6" ] && %s gw hook ikev2 down "$id" "$ip6" '
+            '</dev/null >/dev/null 2>&1 & ;;' % k]
+
+
+def updown_text(st=None):
+    """``st`` — V6T: the IPv6 pair leases the device's IPv6 while IKEv2 gives it (None — the text of V0)."""
+    six = v6_given(st)
     return "\n".join([
         "#!/bin/sh",
         "# Kaskad 3 gateway: strongSwan updown of the IKEv2 inbound -> kaskadctl gw hook ikev2 up|down <identity> <ip>.",
@@ -419,8 +476,10 @@ def updown_text():
         '[ "$PLUTO_CONNECTION" = "%s" ] || exit 0' % CONN_IKEV2,
         'id="${PLUTO_XAUTH_ID:-$PLUTO_PEER_ID}"',
         'ip="${PLUTO_PEER_SOURCEIP4_1:-$PLUTO_PEER_SOURCEIP}"',
+    ] + (['ip6="$PLUTO_PEER_SOURCEIP6_1"'] if six else []) + [
         '[ -n "$ip" ] || exit 0',
         'case "$PLUTO_VERB" in',
+    ] + _v6_branches(st) + [
         '    up-*) timeout 10 %s gw hook ikev2 up "$id" "$ip" </dev/null >/dev/null 2>&1 ;;' % paths.kaskadctl(),
         '    down-*) %s gw hook ikev2 down "$id" "$ip" </dev/null >/dev/null 2>&1 & ;;' % paths.kaskadctl(),
         "esac",
@@ -435,7 +494,7 @@ def render(st, sec):
     files = {
         conf_file(): (conf_text(st, sec), 0o600),
         plugins_dropin(): (plugins_text(), 0o644),
-        opath("updown.sh"): (updown_text(), 0o755),
+        opath("updown.sh"): (updown_text(st), 0o755),
         opath("ipsec.json"): (json.dumps({"kinds": kinds_wanted(st)}, sort_keys=True) + "\n", 0o600),
         opath("users.json"): (json.dumps(dict((lg, d["id"]) for d, lg, _ in eap_users(st, sec)) if ikev2_on(st)
                                          else {}, indent=2, sort_keys=True) + "\n", 0o600),
@@ -656,6 +715,9 @@ def apply(st, sec, runner):
             changed.append(p)
     kinds = kinds_wanted(st)
     cut = []
+    if not v6_given(st):                        # V6T: the IPv6 pair calls nothing now — its leases mean nothing either
+        from kaskad.gw import hooks
+        hooks.forget6("ikev2")
     # a unit written by an older version is rewritten; the running daemon is not restarted (that would
     # drop every SA) — the new text applies at its next start
     changed += [tunnel.unit_file(u) for u in tunnel.refresh_units(runner, unit_texts(runner))]
@@ -713,7 +775,8 @@ def ikev2_sessions(runner):
         if sa.get("name") != CONN_IKEV2 or sa.get("state") != "ESTABLISHED":
             continue
         ident = sa.get("remote-eap-id") or sa.get("remote-id")
-        vips = sa.get("remote-vips") or []
+        # the IPv4 address: with the capture of V0 a device may hold an IPv6 one too, in any order
+        vips = [v for v in sa.get("remote-vips") or [] if isinstance(v, str) and ":" not in v]
         est = _num(sa.get("established"))
         out.append({"device": owners.get(ident), "login": ident, "ip": vips[0] if vips else None,
                     "since": (now - est) if est else None,

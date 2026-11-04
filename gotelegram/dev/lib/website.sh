@@ -139,25 +139,26 @@ web_front_sync_before_restart() {
 # пока nginx предлагал TLSv1.3; с ручным «ssl_protocols TLSv1.2;» окон не было
 # 5 ч 46 мин, а обновление 2.10.54 перегенерировало nginx и вернуло 1.3. Выбор
 # живёт в config.json (tls_protocols) и переживает обновление, смену имени WEB и
-# перевыпуск сертификата. Нет ключа — как было: «TLSv1.2 TLSv1.3» (но см.
-# nginx_tls_adopt_manual: сгенерированный «только 1.2» без ключа читается как
-# ручная фиксация, поэтому меню и --action пишут явное «TLSv1.2 TLSv1.3»).
+# перевыпуск сертификата. С 2.10.61 умолчание — «TLSv1.2» (решение владельца:
+# всем 1.2): нет ключа или он мусорный — 1.2; 1.3 возвращает только явное
+# «TLSv1.2 TLSv1.3» из меню или --action. Разовый перевод уже настроенных
+# серверов при обновлении — nginx_tls_force12_once (пометка tls12_forced).
 # В nginx попадает только одна из двух строк-литералов, сырое значение — никогда.
 nginx_tls_protocols() {
     local v shown
     v=$(config_get tls_protocols 2>/dev/null) || v=""
-    # пробелы по краям — не ошибка: «TLSv1.2 » молча давал 1.3
+    # пробелы по краям — не ошибка: «TLSv1.2 TLSv1.3 » — это 1.2+1.3, не мусор
     v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
     case "$v" in
-        "TLSv1.2")             echo "TLSv1.2" ;;
-        ""|"TLSv1.2 TLSv1.3")  echo "TLSv1.2 TLSv1.3" ;;
+        ""|"TLSv1.2")          echo "TLSv1.2" ;;
+        "TLSv1.2 TLSv1.3")     echo "TLSv1.2 TLSv1.3" ;;
         *)
             # значение в сообщение — без переводов строк и управляющих символов
             shown=$(printf '%s' "$v" | tr -c '[:alnum:]. ;/_-' '?' | cut -c1-40)
-            log_warning "config.json: tls_protocols «${shown}» недопустимо (можно «TLSv1.2» или «TLSv1.2 TLSv1.3») — беру TLSv1.2 TLSv1.3"
+            log_warning "config.json: tls_protocols «${shown}» недопустимо (можно «TLSv1.2» или «TLSv1.2 TLSv1.3») — беру TLSv1.2"
             type log_to_file >/dev/null 2>&1 \
-                && log_to_file "nginx_tls: invalid tls_protocols in config.json, using default TLSv1.2 TLSv1.3"
-            echo "TLSv1.2 TLSv1.3" ;;
+                && log_to_file "nginx_tls: invalid tls_protocols in config.json, using default TLSv1.2"
+            echo "TLSv1.2" ;;
     esac
 }
 
@@ -212,9 +213,9 @@ _nginx_tls_live_all() {
 # симлинк на sites-available; `sed -i` по пути из sites-enabled заменяет симлинк
 # обычным файлом — тогда действует он). rc 0 — фиксация найдена: брать TLSv1.2,
 # даже если записать в config.json не вышло.
-# Своё «только 1.2» генератор не помечает: config.json без ключа (старый бекап,
-# правка руками) с пометкой вернул бы 1.3 тому, кому провайдер режет 443. Цена —
-# удаление ключа 1.3 не возвращает; для этого меню и --action пишут явное значение.
+# С умолчанием 1.2 (2.10.61) итог тот же, что без ключа; явный ключ сохраняет 1.2
+# и при откате на версию с умолчанием 1.2+1.3 (2.10.57–2.10.60). Удаление ключа
+# 1.3 не возвращает — для этого меню и --action пишут явное «TLSv1.2 TLSv1.3».
 nginx_tls_adopt_manual() {
     config_get tls_protocols >/dev/null 2>&1 && return 1
     local live; live=$(_nginx_tls_live_conf)
@@ -243,7 +244,9 @@ nginx_tls_cli_value() {
 }
 # Обратно: литерал → значение для --value (его же показывают бот и панель).
 nginx_tls_cli_name() { if [ "${1-}" = "TLSv1.2" ]; then echo "1.2"; else echo "1.2+1.3"; fi; }
-# Пункт экрана SSH-меню → литерал ключа: 1 — 1.2+1.3 (по умолчанию), 2 — только 1.2.
+# Пункт экрана SSH-меню → литерал ключа: 1 — 1.2+1.3, 2 — только 1.2 (по умолчанию
+# с 2.10.61). Номера и значения --value не менять: --value — API для будущих
+# кнопок бота и панели (сейчас они tls-protocols не вызывают).
 nginx_tls_menu_value() {
     case "${1-}" in
         1) echo "TLSv1.2 TLSv1.3" ;;
@@ -252,15 +255,19 @@ nginx_tls_menu_value() {
     esac
 }
 
-# Что действует сейчас: ключ config.json, без ключа — ручная фиксация TLSv1.2 в
-# действующем конфиге (её подхватит следующая перегенерация), иначе умолчание.
+# Что действует сейчас: ключ config.json; без ключа — что отдаёт nginx: хоть одна
+# незакомментированная ssl_protocols с TLSv1.3 (настроено до 2.10.61, а перевод
+# не прошёл, или смесь после ручной правки) — 1.2+1.3, пока его не сменит
+# перегенерация; иначе (везде 1.2, нет директив или файла) — умолчание TLSv1.2.
 # Ничего не пишет и не предупреждает (зовётся на каждой отрисовке меню).
 nginx_tls_current() {
     if config_get tls_protocols >/dev/null 2>&1; then
         # о мусоре в ключе предупреждает генератор; здесь — ни stderr, ни журнала
         ( log_to_file() { :; }; nginx_tls_protocols ) 2>/dev/null
-    elif _nginx_tls_live_all "TLSv1.2"; then echo "TLSv1.2"
-    else echo "TLSv1.2 TLSv1.3"; fi
+    elif sed 's/#.*//' "$(_nginx_tls_live_conf)" 2>/dev/null \
+            | grep -qE '(^|[;{[:space:]])ssl_protocols[[:space:]][^;]*TLSv1[.]3'; then
+        echo "TLSv1.2 TLSv1.3"
+    else echo "TLSv1.2"; fi
 }
 
 # Почему переключать нечего: «mode» — не Pro (Lite: своего сайта и nginx нет),
@@ -382,6 +389,129 @@ _nginx_tls_set_locked() {
     fi
     rm -rf "$snap"
     return $rc
+}
+
+# ── Разовый перевод на TLS 1.2 при обновлении (2.10.61) ─────────────────────
+# Решение владельца: всем — только TLS 1.2 (у части провайдеров, например МТС,
+# при TLS 1.3 порт 443 периодически пропадал целиком на 4–8 минут). Один раз на
+# установку; пометка — ключ tls12_forced в config.json. Без пометки ставим
+# tls_protocols=TLSv1.2 — и поверх явного выбора 1.2+1.3 — и применяем к nginx
+# (сайт и WEB) тем же nginx_tls_set, что меню: nginx -t, reload, при сбое —
+# прежние файлы nginx и ключ. С пометкой ничего не трогаем: кто вернул 1.2+1.3
+# через меню, остаётся на нём. Сбой — пометки нет; повтор — при обновлении до
+# следующей версии (миграция идёт раз на версию: версия в config.json пишется и
+# при сбое). Новая установка пишет ключ и пометку сразу (save_gotelegram_config).
+# Итог — в NGINX_TLS_FORCE_STATE:
+#   done     — пометка уже была, ничего не делали;
+#   quiet    — пометка поставлена молча: Lite (своего nginx нет) или уже было 1.2;
+#   switched — было 1.2+1.3 (в ключе или в nginx — сейчас или до миграции), стало 1.2 — сообщить;
+#   failed   — не применилось, пометки нет; NGINX_TLS_FORCE_RC — код nginx_tls_set
+#              или своей проверки nginx при rc 9 (5 — не записался config.json,
+#              6 — nginx -t, 7 — reload, 8 — не удался откат);
+#   пусто    — config.json нет или это не объект JSON: делать нечего.
+NGINX_TLS_FORCE_MARK="2.10.61"
+# shellcheck disable=SC2034  # NGINX_TLS_FORCE_STATE/RC читает tls12_force_on_upgrade (install.sh)
+nginx_tls_force12_once() {
+    NGINX_TLS_FORCE_STATE=""; NGINX_TLS_FORCE_RC=0
+    if type gt_with_config_lock >/dev/null 2>&1; then gt_with_config_lock _nginx_tls_force12_locked
+    else _nginx_tls_force12_locked; fi
+    return 0
+}
+
+# Было ли уже 1.2: ключ (или его отсутствие — тогда то, что отдаёт nginx) даёт
+# 1.2, и, если сайт есть, все ssl_protocols nginx — ровно TLSv1.2.
+_nginx_tls_force12_was12() {
+    [ "$(nginx_tls_current)" = "TLSv1.2" ] || return 1
+    [ -n "$(nginx_tls_blocker)" ] && return 0
+    _nginx_tls_live_all "TLSv1.2"
+}
+
+# Снимок «было 1.2» в начале миграции, до любых её правок. Миграция может
+# перегенерировать nginx раньше перевода (WEB: схема nginx вслед за config.toml),
+# и без ключа (установки до 2.10.58) новое умолчание молча дало бы 1.2 — перевод
+# решил бы «уже было 1.2» и промолчал. NGINX_TLS_FORCE_WAS12: 1 — было, 0 — нет.
+nginx_tls_force12_probe() {
+    NGINX_TLS_FORCE_WAS12=0
+    _nginx_tls_force12_was12 && NGINX_TLS_FORCE_WAS12=1
+    return 0
+}
+
+# Пометка, а с $1 = key — заодно tls_protocols=TLSv1.2, одной записью: temp рядом
+# с целью + mv, права 600 (как _nginx_tls_cfg_set). Не объект JSON — отказ.
+_nginx_tls_force_mark() {
+    local cfg="${GOTELEGRAM_CONFIG:-/opt/gotelegram/config.json}" tmp now f
+    # shellcheck disable=SC2016  # $m и $t — переменные jq
+    f='.tls12_forced = $m | .updated_at = $t'
+    # shellcheck disable=SC2016
+    [ "${1-}" = key ] && f='.tls_protocols = "TLSv1.2" | .tls12_forced = $m | .updated_at = $t'
+    [ -f "$cfg" ] && command -v jq >/dev/null 2>&1 || return 1
+    tmp=$(mktemp "${cfg}.XXXXXX" 2>/dev/null) || return 1
+    now=$(date -Iseconds 2>/dev/null || date +%s)
+    if jq --arg m "$NGINX_TLS_FORCE_MARK" --arg t "$now" "if type == \"object\" then $f else error end" \
+          "$cfg" > "$tmp" 2>/dev/null; then
+        chmod 600 "$tmp" 2>/dev/null
+        mv -f "$tmp" "$cfg" 2>/dev/null && return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# shellcheck disable=SC2034  # NGINX_TLS_FORCE_STATE/RC читает tls12_force_on_upgrade (install.sh)
+_nginx_tls_force12_locked() {
+    local cfg="${GOTELEGRAM_CONFIG:-/opt/gotelegram/config.json}" blk was12=0 rc=0 lg=":" old
+    type log_to_file >/dev/null 2>&1 && lg=log_to_file
+    jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || return 0
+    if config_get tls12_forced >/dev/null 2>&1; then NGINX_TLS_FORCE_STATE="done"; return 0; fi
+    blk=$(nginx_tls_blocker)
+    if [ "$blk" = "mode" ]; then
+        # Lite: своего сайта и nginx нет — только пометка, без сообщений
+        _nginx_tls_force_mark || $lg "nginx_tls: one-time TLSv1.2 (lite): could not write tls12_forced, retry on the next version upgrade"
+        NGINX_TLS_FORCE_STATE=quiet; return 0
+    fi
+    # «Было 1.2» — и сейчас, и по снимку до миграции (nginx_tls_force12_probe):
+    # она могла уже перегенерировать nginx с новым умолчанием
+    _nginx_tls_force12_was12 && was12=1
+    [ "${NGINX_TLS_FORCE_WAS12:-}" = 0 ] && was12=0
+    if [ -n "$blk" ]; then
+        # Pro без TLS-сайта (нет домена или конфига с сертификатом): применять к
+        # nginx нечего — ключ и пометка, сайт возьмёт 1.2 при настройке
+        if ! _nginx_tls_force_mark key; then
+            $lg "nginx_tls: one-time TLSv1.2 ($blk): could not write config.json, retry on the next version upgrade"
+            if [ "$was12" = 1 ]; then NGINX_TLS_FORCE_STATE=quiet
+            else NGINX_TLS_FORCE_STATE=failed; NGINX_TLS_FORCE_RC=5; fi
+            return 0
+        fi
+    else
+        old=$(jq -c 'with_entries(select(.key == "tls_protocols" or .key == "updated_at"))' "$cfg" 2>/dev/null)
+        nginx_tls_set "TLSv1.2"; rc=$?
+        # rc 9 — файл nginx уже 1.2, nginx_tls_set его не проверял и не перечитывал.
+        # До миграции было не 1.2 — значит, файл переписала она сама (WEB: схема
+        # nginx раньше перевода, а её сбой nginx -t/reload глушится), и живой nginx
+        # мог остаться на прежнем конфиге с 1.3. Проверяем и перечитываем здесь, как
+        # nginx_tls_set: restart никогда, nginx стоял — start. Сбой — ключ как был.
+        if [ "$rc" = 9 ] && [ "${NGINX_TLS_FORCE_WAS12:-}" = 0 ]; then
+            if ! nginx -t >/dev/null 2>&1; then rc=6
+            elif ! systemctl reload nginx >/dev/null 2>&1; then
+                if systemctl is-active --quiet nginx 2>/dev/null || ! systemctl start nginx >/dev/null 2>&1; then rc=7; fi
+            fi
+            [ "$rc" = 9 ] || _nginx_tls_cfg_restore "$old" || rc=8
+        fi
+        case "$rc" in
+            0|9) ;;
+            *)  $lg "nginx_tls: one-time switch to TLSv1.2 failed (rc=$rc), tls12_forced not set, retry on the next version upgrade"
+                NGINX_TLS_FORCE_STATE=failed; NGINX_TLS_FORCE_RC=$rc; return 0 ;;
+        esac
+        # 1.2 уже стоит; не записалась пометка — обновление до следующей версии поставит её молча
+        _nginx_tls_force_mark || $lg "nginx_tls: TLSv1.2 applied, could not write tls12_forced"
+    fi
+    if [ "$was12" = 1 ]; then
+        NGINX_TLS_FORCE_STATE=quiet
+        $lg "nginx_tls: one-time TLSv1.2: already TLSv1.2, marked tls12_forced=$NGINX_TLS_FORCE_MARK"
+    else
+        NGINX_TLS_FORCE_STATE=switched
+        $lg "nginx_tls: one-time switch TLSv1.2 TLSv1.3 -> TLSv1.2 done (tls12_forced=$NGINX_TLS_FORCE_MARK); revert: --action=tls-protocols --value=1.2+1.3"
+    fi
+    return 0
 }
 
 generate_nginx_config() {

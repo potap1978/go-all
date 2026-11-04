@@ -107,7 +107,7 @@ def parse_domain(value):
             raise KaskadError(tr("site.model.idna", label=lab, hint=_hint()), code=USAGE)
         if len(a) > 63:
             raise KaskadError(tr("site.model.label_long", label=lab), code=USAGE)
-        if not _LABEL.match(a):
+        if not _LABEL.fullmatch(a):                    # «$» of match also takes a label ending in «\n» (SPEC-R4 REV С-4)
             raise KaskadError(tr("site.model.bad_chars", label=lab, hint=_hint()), code=USAGE)
         out.append(a)
     if out[-1].isdigit():

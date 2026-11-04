@@ -7,11 +7,17 @@ with ``ocserv -c /etc/kaskad/gw/ocserv/ocserv.conf``.
 
 Files in /etc/kaskad/gw/ocserv/ (0600, hook.sh 0755):
     ocserv.conf             auth = "plain[passwd=…/ocpasswd]", route = default, dns = gateway DNS,
-                            config-per-user, connect/disconnect script
+                            config-per-user, connect/disconnect script; the IPv6 capture of V0 (gw/v6cap.py):
+                            ``ipv6-network = <P>:b00::/64`` + ``ipv6-subnet-prefix = 128`` — ``route = default``
+                            then gives ``::/0`` too, the device's own IPv6 goes into the tunnel and dies at the node
+                            (gw_fwd6); not where the server has no IPv6 (the issuance says so)
     ocpasswd                ``login:*:$6$…`` — SHA-512 crypt by ``openssl passwd -6`` (Python 3.13 has no
                             crypt); the salt is an HMAC of the device and its password with a node secret,
                             so the file only changes when a password does
-    config-per-user/<login> ``explicit-ipv4 = <ip>`` — a fixed address per device
+    config-per-user/<login> ``explicit-ipv4 = <ip>`` — a fixed address per device; V6T (SPEC-V6T §7.2, while
+                            gw/v6net.py gives IPv6 to OpenConnect): ``explicit-ipv6 = P:b00::H`` too, and
+                            ``ipv6-network`` is the /64 of the prefix of V6T instead of the capture (by default the
+                            same prefix — the line does not change); only that line changing cuts no session
     server-cert.pem, server-key.pem   self-signed EC P-256, the node address in the SAN
     hook.sh                 ocserv connect/disconnect → ``kaskadctl gw hook ocserv up|down <login> <ip>``
                             in the background, always exit 0: accounting never refuses a connection
@@ -37,7 +43,7 @@ import os
 import secrets as _random
 
 from kaskad import paths, util
-from kaskad.gw import issue_os, registry
+from kaskad.gw import issue_os, registry, v6cap
 from kaskad.gw.inbounds import pki, tunnel
 from kaskad.gw.inbounds.base import Inbound, InboundError
 from kaskad.i18n import retr, tr, trs
@@ -51,6 +57,19 @@ _CRYPT64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 TLS_PRIORITIES = "NORMAL:%SERVER_PRECEDENCE:%COMPAT:-VERS-SSL3.0:-VERS-TLS1.0:-VERS-TLS1.1"
 TLS_CUT = {"1.2-1.3": "", "1.3": ":-VERS-TLS1.2", "1.2": ":-VERS-TLS1.3"}     # 3.3.7.15 F4
+
+
+def _only6(old, new):
+    """Only the line ``explicit-ipv6`` of a per-user file differs (V6T): the address of IPv4 is the same."""
+    if old is None:
+        return False
+
+    def split(text):
+        lines = text.splitlines()
+        six = [ln for ln in lines if ln.startswith("explicit-ipv6")]
+        return six, [ln for ln in lines if not ln.startswith("explicit-ipv6")]
+    (o6, o4), (n6, n4) = split(old), split(new)
+    return o6 != n6 and o4 == n4
 
 
 def tls_priorities(versions):
@@ -199,6 +218,37 @@ class OcservInbound(Inbound):
         from kaskad.site import model as smodel
         return smodel.tls_pair(st, self.kind) or (self.path("server-cert.pem"), self.path("server-key.pem"))
 
+    @staticmethod
+    def v6_prefix(st):
+        """V6T (gw/v6net.py ``kinds_on``): the prefix while OpenConnect gives IPv6 of the devices, else None."""
+        if st is None:
+            return None
+        from kaskad.gw import v6net
+        return v6net.prefix(st) if ADDR_KIND in v6net.kinds_on(st) else None
+
+    @classmethod
+    def v6_lines(cls, st=None):
+        """V0 (gw/v6cap.py): one /128 of the capture network per session; [] where the server has no IPv6. V6T
+        (§7.2): the network of its prefix instead — the per-user ``explicit-ipv6`` lie in it (by default the prefix is
+        the one of the capture: the line stays the same)."""
+        if not v6cap.on():
+            return []
+        pfx = cls.v6_prefix(st)
+        if pfx:
+            from kaskad.gw import v6net
+            return ["ipv6-network = %s" % v6net.sub6(ADDR_KIND, pfx=pfx), "ipv6-subnet-prefix = 128"]
+        return ["ipv6-network = %s" % v6cap.oc_network(), "ipv6-subnet-prefix = 128"]
+
+    @staticmethod
+    def user6(st, ip, pfx):
+        """V6T: the line of a per-user file — ``explicit-ipv6 = P:b00::H`` (the address of v6net.addr6, the one
+        gw_route6 knows; a bare address as ``explicit-ipv4``: ocserv reads it with inet_pton) or ""."""
+        if not pfx:
+            return ""
+        from kaskad.gw import v6net
+        a = v6net.addr6(st, ip, pfx)
+        return "explicit-ipv6 = %s\n" % a if a else ""
+
     def conf_text(self, st):
         net = self.network()
         port = self.port(st)
@@ -238,6 +288,7 @@ class OcservInbound(Inbound):
             "predictable-ips = true",
             "ipv4-network = %s" % net.network_address,
             "ipv4-netmask = %s" % net.netmask,
+        ] + self.v6_lines(st) + [
             "tunnel-all-dns = true",
             "dns = %s" % tunnel.dns(st),
             "ping-leases = false",
@@ -274,13 +325,15 @@ class OcservInbound(Inbound):
             self.path("hook.sh"): (self.hook_text(), 0o755),
         }
         passwd = []
+        pfx = self.v6_prefix(st)
         for d, lg in sorted(self.users(st), key=lambda x: x[1]):
             h = tunnel.sget(sec, "dev.%s.ocserv.hash" % d["id"])
             ip = tunnel.device_ip(d, ADDR_KIND)
             if not h or not ip:
                 continue
             passwd.append("%s:*:%s" % (lg, h))
-            files[os.path.join(self.users_dir(), lg)] = ("# device %s\nexplicit-ipv4 = %s\n" % (d["id"], ip), 0o600)
+            files[os.path.join(self.users_dir(), lg)] = ("# device %s\nexplicit-ipv4 = %s\n%s" % (
+                d["id"], ip, self.user6(st, ip, pfx)), 0o600)
         files[self.path("ocpasswd")] = ("".join(line + "\n" for line in passwd), 0o600)
         return files
 
@@ -370,12 +423,15 @@ class OcservInbound(Inbound):
         old_passwd = util.read_text(self.path("ocpasswd"))
         old_users = self._logins(old_passwd)
         files = self.render(st, sec)
+        old_user = dict((p, util.read_text(p)) for p in files if os.path.dirname(p) == self.users_dir())
         changed = tunnel.write_files(files)
         unit_changed = bool(tunnel.refresh_units(runner, self.unit_texts(runner)))
         removed = tunnel.prune(self.users_dir(), [p for p in files if os.path.dirname(p) == self.users_dir()])
         new_users = self._logins(files[self.path("ocpasswd")][0])
+        # V6T: only explicit-ipv6 changed — nobody is cut (the session keeps its IPv6 until it reconnects; gw_tun6 drops
+        # an address that is not the device's now)
         moved = [os.path.basename(p) for p in changed if os.path.dirname(p) == self.users_dir()
-                 and os.path.basename(p) in old_users]
+                 and os.path.basename(p) in old_users and not _only6(old_user.get(p), files[p][0])]
         old_h, new_h = self._hashes(old_passwd), self._hashes(files[self.path("ocpasswd")][0])
         rekeyed = [lg for lg in old_h if lg in new_h and new_h[lg] != old_h[lg]]
         cut = sorted((old_users - new_users) | set(removed) | set(moved) | set(rekeyed))
@@ -450,7 +506,7 @@ class OcservInbound(Inbound):
             fields = tunnel.record("fields", tr("gw_in.rec.fields", title="OpenConnect"),
                                    [[tr("gw_in.label.server"), server], [tr("gw_in.label.login"), lg],
                                     [tr("gw_in.label.password"), pw]], None,
-                                   [tr("gw_in_ocserv.le_note", domain=domain)])
+                                   [tr("gw_in_ocserv.le_note", domain=domain)] + v6cap.notes())
             guide = tunnel.record("guide", tr("gw_in_ocserv.rec.guide"), "\n".join([
                 tr("gw_in_ocserv.gui_le", server=server),
                 tr("gw_in_ocserv.cisco_le", server=server),
@@ -462,10 +518,12 @@ class OcservInbound(Inbound):
             recs = [command, fields, guide] if p == "linux" else [fields, guide]
             return tunnel.result(self.kind, recs)
         pin = pki.spki_pin(crt)
+        # no note «сверьте отпечаток» under the fields: the guide below says it once, with the pin (gui_self,
+        # --servercert) — the window shows both in one step (REV-3316-V0-give З-b)
         fields = tunnel.record("fields", tr("gw_in.rec.fields", title="OpenConnect"),
                                [[tr("gw_in.label.server"), server], [tr("gw_in.label.login"), lg],
                                 [tr("gw_in.label.password"), pw], [tr("gw_in_ocserv.label.fingerprint"), pin]],
-                               None, [tr("gw_in_ocserv.self_signed")])
+                               None, v6cap.notes())
         guide = tunnel.record("guide", tr("gw_in_ocserv.rec.guide"), "\n".join([
             tr("gw_in_ocserv.gui_self", server=server, pin=pin),
             tr("gw_in_ocserv.cisco_self", server=server),

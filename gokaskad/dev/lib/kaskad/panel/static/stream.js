@@ -110,6 +110,7 @@
     var s = String(v).trim();
     if (s.length < 4 || s.indexOf(MASK) >= 0 || safeSet[s.toLowerCase()]) return;
     if (/^\d+$/.test(s) && s.length < 6) return;
+    if (kind === "addr" && /^n:\d{1,4}$/.test(s)) return;                          // «адрес N» строки рецепта (3.3.7.17)
     if (!/[\p{L}\p{N}]/u.test(s)) return;
     if (isPrivateIp(s) || PROBES[s]) return;
     var h = hostOf(s);
@@ -122,6 +123,9 @@
     add(known, s, kind || "x");
   }
   function safe(v) { var s = String(v || "").trim(); if (s) { safeSet[s.toLowerCase()] = 1; delete known[s.toLowerCase()]; reDirty = true; } }
+  // 3.3.7.17 (SPEC-R4 §5.6): адрес строки рецепта (rows[].addr) — выбор, а не адрес: «main», «host», «all», «v6» лежат
+  // под ключом addr (HKEYS), но в реестр не идут — иначе в EN-панели прятались бы слова «Main» и «host» в любом тексте
+  ["main", "host", "all", "v6"].forEach(safe);
   function alias(name, label) { var s = String(name || "").trim(); if (s.length >= 2 && label) add(aliases, s, String(label)); }
   // face(name): от чего строить производные имени — инициалы и цвет аватара (Н-4 стенда 3.3.7.13). Сетка меняет текст
   // имени целиком, а две буквы в кружке и оттенок от настоящего имени узнаются: с «И имена» — подпись-замена

@@ -345,6 +345,7 @@ def _run(st, runner, repair):
             if repair and gw_missing and gw.net.part_present(live):
                 gw.restored(st, runner, log=lambda kind, text: stamps.log(kind, text, now))
             problems.extend(gw.check(st, runner, repair=repair, log=note))
+            problems.extend(importlib.import_module("kaskad.gw.v6route").check(st, runner, repair=repair, log=note))
         except KaskadError as e:
             problems.append(_problem("gw", tr("netcheck.gw", error=e)))
 

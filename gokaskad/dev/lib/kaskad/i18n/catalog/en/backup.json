@@ -50,6 +50,8 @@
  "backup.log.cert_back": "the certificate of the domain {domain} handed out again (until {until}) — the one on disk",
  "backup.log.use_back": "{title} is on the certificate of the domain {domain} again — as before the import",
  "backup.log.tariff_dropped": "the plan from the copy was not restored: the copy is from another server, the plan has no server mark, or this server has no machine-id",
+ "backup.log.recipe_addr": "recipe “{name}”: row {row} “{was}” → “{now}” — the address numbers of another server",
+ "backup.log.recipe_addr_dup": "recipe “{name}”: row {row} “{was}” removed — it would repeat “{now}” of the same protocol; the address numbers of another server",
  "backup.note.tariff_dropped": "The plan from the copy was not restored: it could not be confirmed that the copy was made on this server. Enter this server’s plan again.",
  "backup.preview.vless_consent": "VLESS: the consent to Reality in the copy was given for another domain ({domain}) — it won’t be taken; after the move VLESS chooses TLS with its own domain when it can (with devices — a recommendation with the price)",
  "backup.preview.tariff_dropped": "The plan from the copy will not be restored: it could not be confirmed that the copy was made on this server. After the import, enter this server’s plan again.",

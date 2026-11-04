@@ -53,8 +53,9 @@ import threading
 from .. import paths, snapshot, state, sysrun, util
 from ..i18n import get_lang, tr
 from ..errors import CONFLICT, ERROR, LOCKED, UNSUPPORTED, USAGE, KaskadError
-from ..gw import exits, model, ops, registry, rename
+from ..gw import cfg, exits, model, ops, registry, rename
 from ..gw import live as gw_live
+from . import routes
 from .routes import HttpError, json_response, route
 
 LAYOUT_NAME = "layout.json"
@@ -532,7 +533,7 @@ def _now(st, device, pool, alive, enabled=None, inbound=None, decision=None):
     out = {"target": n["target"], "exit": n["exit"], "balancer": n["balancer"], "exits": list(n["exits"]),
            "inbound": inbound}
     if n["balancer"] == "any":
-        out["why"] = tr("panel.scheme.whyAny", via={"vless": "VLESS", "hy2": "Hysteria2"}.get(inbound, "SOCKS5"))
+        out["why"] = tr("panel.scheme.whyAny", via={"vless": "VLESS", "hy2": "Hysteria2", "tt": "TrustTunnel"}.get(inbound, "SOCKS5"))
     elif n["balancer"] in (exits.XRAY, exits.OLD_XRAY):
         out["why"] = tr("panel.scheme.whyVless")
     elif n["exit"] and n["dead"]:            # stage 1 (§2.2): «exit:E», E unfit or gone — another exit of its group
@@ -1017,17 +1018,35 @@ def _eff_text(st, r, pool):
         else _route_text(st, r, pool, acts=True)
 
 
+def _lvl_src(st, obj):
+    """«как у группы «…»» / «из шаблона «…»» — the route of ``obj`` written by the compile of the levels of the path
+    (its acting mark, 3.3.7.16 Ф2), or None (its own, or none)."""
+    src = cfg.src_name(st, obj, "route")
+    if src is None:
+        return None
+    return tr("panel.scheme.srcUgroup" if src[0] == "ugroup" else "panel.scheme.srcTpl", name=src[1])
+
+
+def _own_route(st, obj):
+    """The route of a person or a device that is its OWN choice — not a value its group of users or a template gave
+    it (3.3.7.16 Ф2: that one is «как выше»), {"via", "fail"} or None."""
+    return None if _lvl_src(st, obj) else _route_or_none(obj.get("route"))
+
+
 def _eff_of(st, what, obj):
     """The route a device or a person follows now and where it comes from, for people: ({"via", "fail"}, «свой» |
-    «как у пользователя «…»» | «по умолчанию узла»)."""
+    «как у пользователя «…»» | «как у группы «…»» / «из шаблона «…»» (3.3.7.16) | «по умолчанию узла»)."""
     if what == "device":
         r = model.route_of(st, obj)
         if r["from"] == "user":
             u = model.find_user(st, obj.get("user")) or {}
             return r, tr("panel.scheme.srcUserNamed", name=u.get("name") or u.get("id") or "")
-        return r, tr("panel.scheme.srcOwn") if r["from"] == "device" else tr("panel.scheme.srcDefault")
+        if r["from"] == "device":
+            return r, _lvl_src(st, obj) or tr("panel.scheme.srcOwn")
+        return r, tr("panel.scheme.srcDefault")
     own = _route_or_none(obj.get("route"))
-    return (own, tr("panel.scheme.srcOwn")) if own else (default_route(st), tr("panel.scheme.srcDefault"))
+    return (own, _lvl_src(st, obj) or tr("panel.scheme.srcOwn")) if own else \
+        (default_route(st), tr("panel.scheme.srcDefault"))
 
 
 def _route_change(st_old, obj_old, st_new, obj_new, what, label, pool):
@@ -1036,7 +1055,7 @@ def _route_change(st_old, obj_old, st_new, obj_new, what, label, pool):
     removed one — «→ по умолчанию узла: …». -> (text, the path is the same)."""
     rb, sb = _eff_of(st_old, what, obj_old)
     ra, sa = _eff_of(st_new, what, obj_new)
-    own = _route_or_none(obj_new.get("route"))
+    own = _own_route(st_new, obj_new)
     same = (rb["via"], rb.get("fail")) == (ra["via"], ra.get("fail")) or \
         (rb["via"] == ra["via"] and rb["via"] in ("direct", "block"))
     if own and same:
@@ -1113,7 +1132,7 @@ def _xray_carried(st, d, ctx):
     lv = (ctx.live.get("devices") or {}).get(d.get("id")) if ctx.live else None
     if not isinstance(lv, dict) or not lv.get("online") or not model.device_active(st, d):
         return False
-    if lv.get("inbound") in model.XRAY_KINDS:
+    if lv.get("inbound") in model.XRAY_KINDS + _BRIDGED:     # TrustTunnel: its devices ride the bridge gw-tt of xray
         return True
     mark = exits.target(st, d, ctx.pool, ctx.alive)["mark"]
     return mark == exits.MARK_XRAY or exits.VLESS_MARK_BASE < mark <= exits.VLESS_MARK_BASE + exits.MAX_VLESS_INDEX
@@ -1121,6 +1140,9 @@ def _xray_carried(st, d, ctx):
 
 # xray inbounds whose new users come live (VLESS — ``adu``, Hysteria2 — gRPC AlterInbound): only a user leaving restarts
 _HOT_USER_KINDS = ("vless", "hy2")
+# inbounds with a daemon of their own whose devices xray carries through a SOCKS bridge (SPEC-TT §6.1: TrustTunnel, the
+# bridge gw-tt; model.XRAY_BRIDGED, joint С-3)
+_BRIDGED = model.XRAY_BRIDGED
 
 
 def disruptions(old, new, ctx, ready=None):
@@ -1140,7 +1162,9 @@ def disruptions(old, new, ctx, ready=None):
         # VLESS: its users and their routes go live through xray's API (docs/k3/SPEC-vless-inbound.md §2.1) — no restart.
         # SOCKS5, stage 1 (§2.4, REV-s1-t45 З2): its routes and profiles go live too (``xray.hot_plan``); a restart only
         # when an account comes or goes (SOCKS5 is no UserManager) or one goes to «block» by choice (its connections)
-        kinds = [k for k in model.XRAY_KINDS if k not in _HOT_USER_KINDS and k in model.enabled_kinds(st)]
+        # TrustTunnel (§4.6 Р-8): its accounts are those of the bridge gw-tt — a new or a removed one restarts xray and the
+        # server of TT (it reads its accounts only at the start), as SOCKS5
+        kinds = [k for k in model.XRAY_KINDS + _BRIDGED if k not in _HOT_USER_KINDS and k in model.enabled_kinds(st)]
         accounts, blocked = set(), set()
         for d in model.devices(st):
             for k in kinds:
@@ -1152,8 +1176,12 @@ def disruptions(old, new, ctx, ready=None):
     (ao, bo), (an, bn) = socks(old), socks(new)
     if ao != an or (bn - bo) & ao:
         n = sum(1 for d in model.devices(old) if _xray_carried(old, d, ctx))
-        out.append({"what": "xray", "devices": n,
-                    "text": tr("panel.scheme.disruptXrayN", n=n) if n else tr("panel.scheme.disruptXray")})
+        tt = any(k in _BRIDGED for k, _ in (ao ^ an) | ((bn - bo) & ao))
+        if tt:                         # the keys as literals: tests/test_i18n_web.py finds them in the code
+            text = tr("panel.scheme.disruptXrayTtN", n=n) if n else tr("panel.scheme.disruptXrayTt")
+        else:
+            text = tr("panel.scheme.disruptXrayN", n=n) if n else tr("panel.scheme.disruptXray")
+        out.append({"what": "xray", "devices": n, "text": text})
     def vless(st):                     # VLESS / Hysteria2 devices on the gateway xray and whether their route is «block»
         on = [k for k in _HOT_USER_KINDS if k in model.enabled_kinds(st)]
         return dict(((k, d.get("id")), model.route_of(st, d)["via"] == "block") for d in model.devices(st)
@@ -1248,10 +1276,13 @@ def _run_intent(st, it, ctx):
             label, what = obj.get("name") or obj["id"], "user"
         else:
             raise KaskadError(tr("panel.scheme.routeNeedTarget"), code=USAGE)
-        before = _route_or_none(obj.get("route"))
+        before = _own_route(st, obj)
         st_old, obj_old = copy.deepcopy(st), copy.deepcopy(obj)
         if via == "inherit":
             model.set_route(obj, None)
+            # 3.3.7.16 Ф2 (REV-3316-a2 С-1): «как выше» of a member of a group of users (or of a level with a template)
+            # is the path of that source — compiled here at once, so the words below and the next intent see it
+            cfg.compile_route(st, what, obj, pool)
             after = None
         else:
             if fail is None:                     # a new target keeps the policy the object had or inherited (Н1)
@@ -1260,12 +1291,16 @@ def _run_intent(st, it, ctx):
             _check_exit(r["via"], ctx)
             after = model.set_route(obj, r["via"], r["fail"], st=st, pool=pool)
         text, same = _route_change(st_old, obj_old, st, obj, what, label, pool)
-        # «мимо выхода» — только если путь правда становится таким (свой = унаследованному ничего не ухудшает, Н-7)
+        lvl = _lvl_src(st, obj)                 # «как выше» took the path of a group of users / a template (Ф2)
+        shown = _route_or_none(obj.get("route")) if lvl else after
+        # «мимо выхода» — только если путь правда становится таким (свой = унаследованному ничего не ухудшает, Н-7);
+        # путь группы пользователей «напрямую» при «как выше» — тоже (REV-3316-a2 С-1: не молча)
         out = {"type": t, what: obj["id"], "changed": before != after, "route": after, "text": text, "same_path": same,
-               "warnings": _leak_warnings(label, after) if (after and before != after and not same) else []}
+               "warnings": _leak_warnings(label, shown) if (shown and (before != after or lvl) and not same) else []}
         if not before and not after:
             out["text"] = tr("panel.scheme.noOwnRoute", label=label,
-                             eff=_eff_text(st, model.route_of(st, obj), pool) if what == "device" else
+                             eff=tr("panel.scheme.effText", src=lvl, route=_route_text(st, shown, pool, acts=True))
+                             if lvl else _eff_text(st, model.route_of(st, obj), pool) if what == "device" else
                              tr("panel.scheme.effText", src=tr("panel.scheme.srcDefault"),
                                 route=_route_text(st, default_route(st), pool, acts=True)))
         if what == "device":
@@ -1274,7 +1309,7 @@ def _run_intent(st, it, ctx):
             if ctx.client_device == obj["id"] and eff["via"] == "block":
                 out["warnings"].append(tr("panel.scheme.warnPanelBlock"))
         else:
-            r = after or default_route(st)
+            r = shown or default_route(st)
             out["warnings"] += [] if same else _exit_warnings(st, ctx, r["via"], r["fail"])
         return out
     if t == "rules":
@@ -1292,7 +1327,12 @@ def _run_intent(st, it, ctx):
         else:
             raise KaskadError(tr("panel.scheme.rulesNeedTarget"), code=USAGE)
         before = _own_profile(obj)
-        _set_profile(obj, prof)
+        if prof != "inherit" or cfg.src_name(st, obj, "ru") is None:
+            _set_profile(obj, prof)
+            if prof == "inherit":                   # 3.3.7.16 Ф2: «как выше» of a member — the pair of his group
+                cfg.compile_field(st, what, obj, "ru")
+        # else the pair is «как выше» already (his group of users or a template gives it): nothing to write — a
+        # write would make it «своё» and drop the group's choice (А4)
         after = _own_profile(obj)
         return {"type": t, what: obj["id"], "changed": before != after, "profile": prof, "warnings": [],
                 "text": tr("panel.scheme.rulesText", label=label,
@@ -1356,8 +1396,14 @@ def _run_ru_via(st, it):
 
 
 def _inherited_rules_text(st, obj, what):
-    """«как у пользователя: «Россия напрямую»» / «по умолчанию узла: «…»» — what a removed own profile becomes."""
+    """«как у пользователя: «Россия напрямую»» / «как у группы «…»: «…»» / «из шаблона «…»: «…»» (3.3.7.16: the pair
+    a group of users or a template gives — the compile wrote it already) / «по умолчанию узла: «…»» — what a removed
+    own profile becomes."""
     off = tr("panel.scheme.rfOff") if _rf_off(st, obj, what) else ""
+    src = cfg.src_name(st, obj, "ru")
+    if src is not None:
+        return tr("panel.scheme.inheritSrc", title=profile_title(obj.get("rules")),
+                  src=tr("panel.scheme.srcUgroup" if src[0] == "ugroup" else "panel.scheme.srcTpl", name=src[1])) + off
     if what == "device":
         p, src = profile_of(st, obj)
         if src == "user":
@@ -1585,6 +1631,68 @@ def _rf_need(old, new, rf, results):
     return data
 
 
+def _direct_parts(old, new, results):
+    """«Мимо выходов» of the route intents of a batch (решение координатора 03.11, CONTRACT §3 п. 2, §10 п. 6): the
+    rule of every writer of the route — ``cfg.route_direct`` for a user or a device (and ``cfg.users_direct`` of a
+    user: his next devices), ``cfg.default_direct`` for the node's route. Until 3.3.7.17 the scheme only warned
+    (``_leak_warnings``) and wrote. -> [(result, obj | None, rows, users, node)] of the intents that send somebody
+    past the exits more than before (``old`` — before the batch, ``new`` — after it, with the steps of the model)."""
+    out = []
+    rows = pols = None
+    for r in results:
+        if not r.get("ok") or r.get("type") != "route":
+            continue
+        if rows is None:
+            pols = cfg._pols(old, new)                 # the policies once per batch too (``cfg.leak``: a group's fail)
+            rows = cfg.diff(old, new, pols)["direct"]  # once per batch: route_direct is this list by object
+        if r.get("default"):
+            node = cfg.default_direct(old, new, pols)
+            if node is not None:
+                out.append((r, None, node, [], True))
+            continue
+        dev = "device" in r
+        obj = (model.find_device if dev else model.find_user)(new, r.get("device") if dev else r.get("user"))
+        if obj is None:
+            continue
+        mine = [x for x in rows if (x["device"]["id"] if dev else x["user"]["id"]) == obj.get("id")]
+        users = [] if dev else cfg.users_direct(old, new, obj, pols=pols)
+        if mine or users:
+            out.append((r, obj, mine, users, False))
+    return out
+
+
+def _direct_need(parts):
+    """``data`` of the refusal «мимо выходов» of a batch (``cfg.need_direct_ok``: ``direct``, ``direct_users``,
+    ``default``) and ``text`` — its words; None — nothing to ask."""
+    if not parts:
+        return None
+    direct, seen, users = [], set(), []
+    for _r, _obj, rows, us, _node in parts:
+        for x in rows:
+            if x["device"]["id"] not in seen:
+                seen.add(x["device"]["id"])
+                direct.append(x)
+        users += us
+    ch = {"direct": direct, "direct_users": cfg.unlisted(direct, users), "default": any(p[4] for p in parts)}
+    try:
+        cfg.need_direct_ok(ch, False)
+    except KaskadError as e:
+        data = dict(getattr(e, "data", None) or {})
+        data["text"] = str(e)
+        return data
+    return None
+
+
+def _direct_said(parts):
+    """The journal of a batch written past the exits with consent (as ``ops.default_route`` / ``_route_write``)."""
+    for r, obj, rows, _users, node in parts:
+        if node:
+            util.log_tr("gw_cfg.log.direct_ok_default", n=len(rows))
+        else:
+            util.log_tr(cfg.direct_ok_log_key((r.get("route") or {}).get("via")), n=len(rows),
+                        name=str(obj.get("name") or ""), id=str(obj.get("id") or ""))
+
+
 def dry_run(intents, client_ip=None, rf=None):
     """Every intent on a deep copy of the state in memory: per-intent results, the changes, the affected devices.
     Never writes anything (state.json, secrets, layout stay byte for byte). ``rf`` — the tick ⚠РФ of the batch
@@ -1594,6 +1702,9 @@ def dry_run(intents, client_ip=None, rf=None):
     pool = pool_exits()
     ctx = _Ctx(pool, exits_snapshot(), sec=None, client_device=_client_device(st, client_ip), live=live_part())
     results = _pass(new, intents, ctx)
+    # 3.3.7.16 Ф2 (REV-3316-a2 С-1): the steps of the model of ``ops._change`` — the levels of the path compiled — so
+    # ⚠РФ (``ru_direct`` of a group of users), the changes and «мимо выходов» are those the apply will make
+    ops._model_steps(new, [], pool)
     need = _rf_need(st, new, rf, results) if profiles_supported() else None
     changes, affected = diff(st, new, pool, ctx.live)
     if not profiles_supported() and any(_type(i) == "rules" for i in intents):
@@ -1605,9 +1716,11 @@ def dry_run(intents, client_ip=None, rf=None):
                    name=a["name"], after=a["after"])
             if w not in warnings:
                 warnings.append(w)
+    # «мимо выходов» (03.11): the window «Применить» asks with this list, the apply needs ``direct_ok``
     return {"ok": True, "dry_run": True, "valid": all(r["ok"] for r in results), "version": graph_version(st),
             "noop": graph_version(new) == graph_version(st), "results": results, "changes": changes,
-            "affected": affected, "disruptions": disruptions(st, new, ctx), "warnings": warnings, "need": need}
+            "affected": affected, "disruptions": disruptions(st, new, ctx), "warnings": warnings, "need": need,
+            "direct_need": _direct_need(_direct_parts(st, new, results))}
 
 
 def _log(results, st):
@@ -1644,6 +1757,9 @@ def apply(body, client_ip=None, runner=None):
     one copy, ONE apply of the gateway, save (``ops._change``); then the new graph."""
     intents = _intents(body)
     rf = rf_of(intents)
+    direct_ok = body.get("direct_ok", False)
+    if not isinstance(direct_ok, bool):
+        raise HttpError(400, tr("panel.scheme.directOkBool"), USAGE)
     if body.get("dry_run"):
         return dry_run(intents, client_ip, rf)
     version = body.get("version")
@@ -1659,6 +1775,10 @@ def apply(body, client_ip=None, runner=None):
     if pre["noop"]:                          # nothing in the state would change: no apply of the gateway for it
         return {"ok": True, "applied": False, "results": pre["results"], "changes": [], "affected": [],
                 "warnings": pre["warnings"], "graph": scheme_doc()}
+    need = pre.get("direct_need")
+    if need and direct_ok is not True:       # «мимо выходов» without the consent — before the lock, nothing applied
+        raise HttpError(409, util.redact(need["text"]), "direct_ok",
+                        data=dict((k, v) for k, v in need.items() if k != "text"))
     pool = pool_exits()
     snap = exits_snapshot()
     live = live_part()
@@ -1674,9 +1794,16 @@ def apply(body, client_ip=None, runner=None):
         box["new"] = new
         return box["results"]
 
+    def check(old, new):
+        """«Мимо выходов» under the lock, on the state the apply writes (``ops._change``: after the model steps)."""
+        box["direct"] = _direct_parts(old, new, box["results"])
+        got = _direct_need(box["direct"])
+        if got:
+            cfg.need_direct_ok(got, direct_ok)
+
     runner = runner or sysrun.default_runner()
     try:
-        results, res = ops._change(runner, mutate, rf=rf)        # the check ⚠РФ: right after mutate, before _apply
+        results, res = ops._change(runner, mutate, rf=rf, check=check)   # ⚠РФ: right after mutate, before _apply
     except _Stale:
         raise HttpError(409, tr("panel.scheme.stale"), CONFLICT, data={"reason": "stale"})
     except _IntentsFailed as e:
@@ -1684,11 +1811,14 @@ def apply(body, client_ip=None, runner=None):
         raise HttpError(e.status, e.text or tr("panel.scheme.nothingApplied", error=bad.get("error", "")), e.code,
                         data={"results": e.results})
     except KaskadError as e:
+        if isinstance(getattr(e, "key", None), str) and isinstance(getattr(e, "status", None), int):
+            raise routes.core_error(e)       # a refusal with its word: «мимо выходов» — 409 ``direct_ok`` (03.11)
         status = 400 if e.code == USAGE else 409 if e.code in (CONFLICT, LOCKED, UNSUPPORTED) else 500
         # ``data`` of the core reaches the answer: the refusal ⚠РФ carries the block (data.need = rf_consent, R4)
         raise HttpError(status, util.redact(str(e)), e.code, data=getattr(e, "data", None) or None)
     snapshot.bump()
     _log(results, box["new"])
+    _direct_said(box.get("direct") or [])
     changes, affected = diff(box["old"], box["new"], pool, live)
     warnings = [w for r in results for w in r.get("warnings") or []] + [util.redact(w) for w in
                                                                          ((res or {}).get("warnings") or [])]

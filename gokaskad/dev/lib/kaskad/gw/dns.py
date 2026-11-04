@@ -58,6 +58,13 @@ exit) or ``.../gw_ru_dns`` (directly) line per domain. nftset needs dnsmasq buil
 pass ``--test``), the networks of Russia still go directly (gw_ru), ``status`` says so. What ``--version``
 said is kept in /run/kaskad/gw/dnsmasq.json for readers that must not fork (the panel). dnsmasq fills the sets
 when it answers a client — whatever port the query reached it on.
+
+V6T (k3/handoff/SPEC-V6T-2026-11-02.md §6, Р-6): while IPv6 of the devices is on (``v6net.on``), two more —
+kaskad-gw-dns6 (/etc/kaskad/gw/dnsmasq6.conf, port PORT6, the pool only, as kaskad-dns) and kaskad-gw-dnsdirect6
+(dnsmasq-direct6.conf, PORT_DIRECT6, as kaskad-gw-dnsdirect) — the same configs WITHOUT filter-AAAA, their nftset lines
+filling the sets of IPv6 too (``6#ip6#kaskad6#gw_ru_dns6``, ``…#gw_force6``). They run all the time IPv6 is on; the DNAT
+of gw_aaaa to them is written only once both run (``active6``; ``v6net.dns_rules`` by ``gateway.v6.dns6``, V5); off —
+both go (``apply``, ``remove``). The queries still come by IPv4 to the gateway's address (Р-9).
 """
 
 import ipaddress
@@ -91,6 +98,15 @@ PORT_DIRECT = 5364
 PID_FILE_DIRECT = "/run/kaskad-gw-dnsdirect.pid"
 CLIENT_PORT = 53                    # what the clients ask
 PID_FILE = "/run/kaskad-dns.pid"
+# V6T (SPEC-V6T §6, Р-6): two more dnsmasq WITHOUT filter-AAAA, all the time while IPv6 of the devices is on — the
+# devices of gw_aaaa (an open path of IPv6) ask them (``v6net.dns_rules``: 5384 for 0x201, else 5374), everyone else
+# keeps the two above. The names and ports are those of v6net (DNS6_UNITS, DNS6_PORT*; a test keeps them equal)
+UNIT6 = "kaskad-gw-dns6.service"
+PORT6 = 5374
+PID_FILE6 = "/run/kaskad-gw-dns6.pid"
+UNIT_DIRECT6 = "kaskad-gw-dnsdirect6.service"
+PORT_DIRECT6 = 5384
+PID_FILE_DIRECT6 = "/run/kaskad-gw-dnsdirect6.pid"
 JOURNAL_LINES = 30
 _DNSMASQ_ERROR = re.compile(r"(?:^|\s)dnsmasq(?:\[\d+\])?: .*(?:fail|error|cannot|unable|bad|unknown|denied|in use)",
                             re.I)
@@ -98,6 +114,20 @@ _DNSMASQ_ERROR = re.compile(r"(?:^|\s)dnsmasq(?:\[\d+\])?: .*(?:fail|error|canno
 
 def conf_path():
     return os.path.join(paths.gw_dir(), "dnsmasq.conf")
+
+
+def conf_path6(direct=False):
+    """The config of kaskad-gw-dns6 (``direct``: kaskad-gw-dnsdirect6)."""
+    return os.path.join(paths.gw_dir(), "dnsmasq-direct6.conf" if direct else "dnsmasq6.conf")
+
+
+def _inst(direct=False, aaaa=False):
+    """(unit, port, pid file, config) of one of the four dnsmasq."""
+    if aaaa:
+        return (UNIT_DIRECT6, PORT_DIRECT6, PID_FILE_DIRECT6, conf_path6(True)) if direct else \
+            (UNIT6, PORT6, PID_FILE6, conf_path6(False))
+    return (UNIT_DIRECT, PORT_DIRECT, PID_FILE_DIRECT, conf_path_direct()) if direct else \
+        (UNIT, PORT, PID_FILE, conf_path())
 
 
 def conf_path_direct():
@@ -221,6 +251,13 @@ def direct_servers(st=None):
 HEADER_DIRECT = ("# Kaskad 3: DNS шлюза для устройств «напрямую» (kaskad-gw-dnsdirect.service). Файл пишет kaskadctl, правки руками затрутся.\n"  # i18n: skip — config file on disk, compared byte for byte
                  "# nftables (цепочка gw_dns) переводит сюда, на порт %d, запросы устройств, которые сейчас идут напрямую."  # i18n: skip — config file on disk
                  % PORT_DIRECT)
+HEADER6 = ("# Kaskad 3: DNS шлюза с ответами IPv6 (kaskad-gw-dns6.service). Файл пишет kaskadctl, правки руками затрутся.\n"  # i18n: skip — config file on disk, compared byte for byte
+           "# nftables (цепочка gw_dns) переводит сюда, на порт %d, запросы устройств с открытым путём IPv6 (набор gw_aaaa)."  # i18n: skip — config file on disk
+           % PORT6)
+HEADER_DIRECT6 = ("# Kaskad 3: DNS шлюза с ответами IPv6 для устройств «напрямую» (kaskad-gw-dnsdirect6.service). Файл пишет kaskadctl, правки руками затрутся.\n"  # i18n: skip — config file on disk, compared byte for byte
+                  "# nftables (цепочка gw_dns) переводит сюда, на порт %d, запросы устройств с открытым путём IPv6, которые сейчас идут напрямую."  # i18n: skip — config file on disk
+                  % PORT_DIRECT6)
+_HEADERS = {PORT_DIRECT: HEADER_DIRECT, PORT6: HEADER6, PORT_DIRECT6: HEADER_DIRECT6}
 
 
 def conf_text(st, via_pool, direct=None, filter_aaaa=True, rules=None, port=PORT, pid=PID_FILE):
@@ -229,7 +266,7 @@ def conf_text(st, via_pool, direct=None, filter_aaaa=True, rules=None, port=PORT
     without a pool); ``rules`` — the lines of the rules «Россия напрямую» (``kaskad.rules.apply.dnsmasq_lines``)."""
     if direct is None:
         direct = not via_pool
-    lines = (HEADER_DIRECT if port == PORT_DIRECT else HEADER).split("\n") + [
+    lines = _HEADERS.get(port, HEADER).split("\n") + [
         "port=%d" % port,
         "bind-interfaces",
         "listen-address=%s" % addr.dns_ip(st),
@@ -253,10 +290,17 @@ def conf_text(st, via_pool, direct=None, filter_aaaa=True, rules=None, port=PORT
     return "\n".join(lines) + "\n"
 
 
-def unit_text(dnsmasq, direct=False):
-    """The unit of kaskad-dns, or (``direct``) of kaskad-gw-dnsdirect — the dnsmasq with the direct upstream."""
-    desc = ("Kaskad 3: gateway DNS for the devices going out directly (dnsmasq on the gateway address, port %d)"
-            % PORT_DIRECT) if direct else "Kaskad 3: gateway DNS (dnsmasq on the gateway address, port %d)" % PORT
+def unit_text(dnsmasq, direct=False, aaaa=False):
+    """The unit of kaskad-dns, or (``direct``) of kaskad-gw-dnsdirect — the dnsmasq with the direct upstream; ``aaaa``
+    — of their twins without filter-AAAA (V6T): kaskad-gw-dns6, kaskad-gw-dnsdirect6."""
+    _, port, pid, conf = _inst(direct, aaaa)
+    if aaaa:
+        desc = ("Kaskad 3: gateway DNS with IPv6 answers for the devices going out directly (dnsmasq on the gateway "
+                "address, port %d)" % port) if direct else \
+            "Kaskad 3: gateway DNS with IPv6 answers (dnsmasq on the gateway address, port %d)" % port
+    else:
+        desc = ("Kaskad 3: gateway DNS for the devices going out directly (dnsmasq on the gateway address, port %d)"
+                % PORT_DIRECT) if direct else "Kaskad 3: gateway DNS (dnsmasq on the gateway address, port %d)" % PORT
     return "\n".join([
         "[Unit]",
         "Description=%s" % desc,
@@ -264,8 +308,8 @@ def unit_text(dnsmasq, direct=False):
         "",
         "[Service]",
         "Type=forking",
-        "PIDFile=%s" % (PID_FILE_DIRECT if direct else PID_FILE),
-        "ExecStart=%s --conf-file=%s" % (dnsmasq, conf_path_direct() if direct else conf_path()),
+        "PIDFile=%s" % pid,
+        "ExecStart=%s --conf-file=%s" % (dnsmasq, conf),
         "ExecReload=/bin/kill -HUP $MAINPID",
         "Restart=on-failure",
         "RestartSec=5",
@@ -298,13 +342,13 @@ def _write_conf(runner, dnsmasq, text, path=None):
     os.rename(tmp, path)
 
 
-def _start(runner, dnsmasq, restart, direct=False):
+def _start(runner, dnsmasq, restart, direct=False, aaaa=False):
     """ensure_unit; a unit that does not start -> KaskadError saying why (``why_down``)."""
-    unit = UNIT_DIRECT if direct else UNIT
+    unit = _inst(direct, aaaa)[0]
     try:
-        return gsys.ensure_unit(runner, unit, unit_text(dnsmasq, direct), restart=restart)
+        return gsys.ensure_unit(runner, unit, unit_text(dnsmasq, direct, aaaa), restart=restart)
     except KaskadError as e:
-        why = why_down(runner, direct=direct)
+        why = why_down(runner, direct=direct, aaaa=aaaa)
         raise KaskadError(tr("gw_dns.not_started", unit=unit, why=why or str(e)))
 
 
@@ -323,6 +367,98 @@ def direct_text_of(st, via_pool, filter_aaaa=True, nftset=True):
     gw_dns sends there (mark 0x201: out directly now)."""
     rl = rules_apply.dnsmasq_lines(st, nftset=nftset)
     return conf_text(st, via_pool, True, filter_aaaa, rl, port=PORT_DIRECT, pid=PID_FILE_DIRECT)
+
+
+def text_of6(st, via_pool, direct=False, nftset=True):
+    """V6T: the config of kaskad-gw-dns6 (the pool only, as kaskad-dns) or — ``direct`` — of kaskad-gw-dnsdirect6 (as
+    kaskad-gw-dnsdirect): no filter-AAAA, the nftset lines fill the sets of IPv6 too (``dnsmasq_lines(aaaa=True)``)."""
+    rl = rules_apply.dnsmasq_lines(st, nftset=nftset, aaaa=True)
+    _, port, pid, _ = _inst(direct, True)
+    return conf_text(st, via_pool, bool(direct), False, rl, port=port, pid=pid)
+
+
+def _on6(st):
+    from . import v6net
+    return v6net.on(st)
+
+
+def _apply6(st, runner, dnsmasq, via_pool, nftset):
+    """Both dnsmasq without filter-AAAA, all the time while IPv6 of the devices is on (Р-6: the DNAT of gw_aaaa leads
+    to them only after both run — V5 sets ``dns6`` after ``active6``). A failure is said in "error" and the IPv4 DNS
+    stays as it is. -> {"changed", "ports", "error"?}."""
+    out = {"changed": False, "ports": [PORT6, PORT_DIRECT6]}
+    for direct in (False, True):
+        text = text_of6(st, via_pool, direct, nftset)
+        path = _inst(direct, True)[3]
+        changed = util.read_text(path) != text
+        try:
+            if changed:
+                _write_conf(runner, dnsmasq, text, path)
+            _start(runner, dnsmasq, changed, direct=direct, aaaa=True)
+        except KaskadError as e:
+            out["error"] = str(e)
+            util.log_action("GW DNS: %s" % str(e)[:300])
+            return out
+        out["changed"] = out["changed"] or changed
+    return out
+
+
+def _remove6(runner):
+    """IPv6 of the devices off: both dnsmasq without filter-AAAA away (units and configs). True if there was one."""
+    had = False
+    for direct in (False, True):
+        unit, _, _, path = _inst(direct, True)
+        if os.path.exists(gsys.unit_path(unit)):
+            gsys.remove_unit(runner, unit)
+            had = True
+        try:
+            os.unlink(path)
+            had = True
+        except OSError:
+            pass
+    return had
+
+
+def live6():
+    """Both dnsmasq without filter-AAAA run NOW — by their pid files and /proc, no command: ``v6net.plan6`` asks it on
+    every round of the collector and leaves gw_aaaa empty while one of them does not run, so the DNAT of gw_dns never
+    sends a query to a port nobody listens on (REV-3317-V6T-V4 З-4: stopped, failed, removed after a short «off» or a
+    refused ``_apply6`` — the devices ask kaskad-dns / kaskad-gw-dnsdirect as before, with filter-AAAA; their IPv4 DNS
+    is never lost). systemd removes a PIDFile= of a unit that stopped; a pid of a process that is gone or of another
+    program (its command line has not our config) — not running."""
+    for direct in (False, True):
+        _, _, pid, conf = _inst(direct, True)
+        try:
+            with open(paths.P(pid), "r", encoding="ascii", errors="replace") as f:
+                n = int(f.read(32).strip())
+            if n <= 1:
+                return False
+            with open(paths.P("/proc/%d/cmdline" % n), "rb") as f:
+                args = f.read(65536).split(b"\0")
+        except (OSError, ValueError):
+            return False
+        if ("--conf-file=%s" % conf).encode("utf-8") not in args:
+            return False
+    return True
+
+
+def _restore6(st, runner):
+    """The two dnsmasq of AAAA written and started again from the state (the watchdog: IPv6 of the devices on and a
+    unit of them gone — a short «off» of ``avail`` took them away, REV-3317-V6T-V4 З-4) with the upstream kaskad-dns
+    has now (the pool or none). -> the result of ``_apply6`` ({"error"} — not restored)."""
+    dnsmasq = binary(runner)
+    if not dnsmasq:
+        return {"error": tr("gw_dns.no_dnsmasq_short", package=PACKAGE)}
+    nftset = saved_features().get("nftset")
+    if nftset is None:
+        nftset = features(runner, dnsmasq)["nftset"]
+    via = ("server=%s" % POOL_SERVER) in (util.read_text(conf_path()) or "").splitlines()
+    return _apply6(st, runner, dnsmasq, via, bool(nftset))
+
+
+def active6(runner):
+    """Both dnsmasq without filter-AAAA run (V5: only then ``dns6`` — the DNAT of gw_aaaa, Зм-8)."""
+    return all(gsys.unit_active(runner, _inst(d, True)[0]) for d in (False, True))
 
 
 def apply(st, runner, via_pool, direct=None):
@@ -359,6 +495,11 @@ def apply(st, runner, via_pool, direct=None):
                          "port": PORT_DIRECT}
     elif _remove_direct(runner):
         out["changed"] = True
+    if _on6(st):                                         # V6T: after the IPv4 DNS, never in its way
+        out["aaaa"] = _apply6(st, runner, dnsmasq, via_pool, bool(feats["nftset"]))
+        out["changed"] = out["changed"] or out["aaaa"]["changed"]
+    elif _remove6(runner):
+        out["changed"] = True
     return out
 
 
@@ -379,8 +520,9 @@ def _remove_direct(runner):
 
 
 def stop(runner):
-    if os.path.exists(gsys.unit_path(UNIT_DIRECT)):
-        runner.run(["systemctl", "disable", "--now", UNIT_DIRECT])
+    for unit in (UNIT_DIRECT6, UNIT6, UNIT_DIRECT):
+        if os.path.exists(gsys.unit_path(unit)):
+            runner.run(["systemctl", "disable", "--now", unit])
     if not os.path.exists(gsys.unit_path(UNIT)):
         return False
     was = gsys.unit_active(runner, UNIT)
@@ -389,6 +531,7 @@ def stop(runner):
 
 
 def remove(runner):
+    _remove6(runner)
     _remove_direct(runner)
     gone = gsys.remove_unit(runner, UNIT)
     try:
@@ -453,14 +596,15 @@ def _journal_error(runner, unit=UNIT):
     return util.redact(found[-1][:200]) if found else ""
 
 
-def why_down(runner, st=None, direct=False):
-    """Why kaskad-dns (``direct``: kaskad-gw-dnsdirect) does not run, for people: who holds its port on the gateway's
-    address (it is not running, so nobody there is ours), else the last error line of dnsmasq; "" when unknown."""
-    port = PORT_DIRECT if direct else PORT
+def why_down(runner, st=None, direct=False, aaaa=False):
+    """Why kaskad-dns (``direct``: kaskad-gw-dnsdirect; ``aaaa``: their twins of V6T) does not run, for people: who
+    holds its port on the gateway's address (it is not running, so nobody there is ours), else the last error line of
+    dnsmasq; "" when unknown."""
+    unit, port, _, _ = _inst(direct, aaaa)
     found = holders(runner, port, st)
     if found:
         return tr("gw_dns.port_busy", port=port, ip=addr.dns_ip(st), holders=_holders_text(found))
-    return _journal_error(runner, UNIT_DIRECT if direct else UNIT)
+    return _journal_error(runner, unit)
 
 
 def probe(runner, st=None):
@@ -552,6 +696,37 @@ def check(st, runner, repair=False, log=None):
         if why:
             probs.append({"kind": "gw_dns", "repaired": False,
                           "detail": tr("gw_dns.down", unit=UNIT_DIRECT, why=why)})
+    six = _on6(st)
+    if not six and repair:                               # V6T off: what is left of its two goes (never restarted)
+        _remove6(runner)
+    gone = [_inst(d, True)[0] for d in (False, True) if not os.path.exists(gsys.unit_path(_inst(d, True)[0]))] \
+        if six else []
+    if gone:                                             # V6T on, a unit gone (З-4): written again, gw_aaaa waits
+        p = {"kind": "gw_dns", "repaired": False, "detail": tr("gw_dns.gone6", units=", ".join(gone))}
+        if repair:
+            r = _restore6(st, runner)
+            if r.get("error"):
+                p["error"] = r["error"]
+            else:
+                p["repaired"] = True
+                with util.journal_lang():
+                    log("gw_dns", tr("gw_ops.log.repaired", detail=p["detail"]))
+        probs.append(p)
+        return probs
+    for direct in (False, True):                         # V6T on: the two without filter-AAAA — no services' check
+        unit = _inst(direct, True)[0]                    # knows them: told and restarted here
+        if six and os.path.exists(gsys.unit_path(unit)) and not gsys.unit_active(runner, unit):
+            why = why_down(runner, st, direct=direct, aaaa=True)
+            p = {"kind": "gw_dns", "repaired": False,
+                 "detail": tr("gw_dns.down", unit=unit, why=why) if why else
+                 tr("gw_ops.check.unit_down", what=tr("gw_ops.unit.dns"), unit=unit)}
+            if repair:
+                try:
+                    gsys.systemd(runner, "restart", unit, no_block=True)
+                    p["repaired"] = True
+                except KaskadError as e:
+                    p["error"] = str(e)
+            probs.append(p)
     return probs
 
 

@@ -13,7 +13,6 @@
  "gw_in_ocserv.cisco_le": "Cisco Secure Client (iOS, Android, Windows, macOS): add the connection {server} and connect — the certificate is trusted, leave “Block connections to untrusted servers” as is.",
  "gw_in_ocserv.linux_note": "openconnect asks for the password itself (package openconnect).",
  "gw_in_ocserv.label.fingerprint": "Certificate fingerprint",
- "gw_in_ocserv.self_signed": "The server’s certificate is self-signed: compare the fingerprint on the first connection.",
  "gw_in_ocserv.gui_self": "OpenConnect GUI (Windows, macOS): “New profile” → server {server} → “Connect”; when asked about the certificate, compare the fingerprint {pin} and accept it.",
  "gw_in_ocserv.cisco_self": "Cisco Secure Client (iOS, Android, Windows, macOS): in the settings turn off “Block connections to untrusted servers”, add the connection {server}, and when asked about the certificate choose “Connect Anyway”."
 }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # ══════════════════════════════════════════════════════════════════════════════
-# goTelegram Pro v2.10.60 — MTProxy powered by telemt (Rust + Tokio)
+# goTelegram Pro v2.10.61 — MTProxy powered by telemt (Rust + Tokio)
 # Anti-DPI • Fake TLS • TCP Splice • JA3/JA4 Resistance • i18n (EN/RU)
 #
 # Install:
@@ -23,6 +23,9 @@ export PATH
 unset _d
 
 MIGRATED_FROM="${MIGRATED_FROM:-}"   # init для set -u (выставляется в миграции)
+# Сообщение обновления для «Что нового» и JSON --action (tls12_force_on_upgrade).
+# Из окружения не берём: оно попадает в JSON для бота и панели.
+GT_UPGRADE_NOTICE=""; GT_UPGRADE_NOTICE_CODE=""
 REANIM_PRESET_CHANGED=0   # оффер при апгрейде сменил пресет -> форсить регенерацию конфига
 TELEMT_VERSION_PREF="${TELEMT_VERSION_PREF:-}"   # выбор версии ядра на время установки
 
@@ -760,11 +763,14 @@ write_normalized_gotelegram_config() {
     # Отдельное имя WEB: без него следующая перегенерация молча вернула бы WEB
     # на основной домен, где он душит обычные ссылки за тем же NAT
     web_host=$(read_config_or_default web_host "")
-    # Версии TLS сайта: без ключа обновление вернуло бы TLSv1.3 тому, кто его
-    # снял (провайдер резал 443). Значение не проверяем — это делает
-    # nginx_tls_protocols при генерации, и в nginx сырое не попадает.
-    local tls_protocols
+    # Версии TLS сайта: без ключа обновление сбросило бы выбор на умолчание
+    # (с 2.10.61 — TLSv1.2): кто вернул 1.2+1.3 меню, снова получил бы 1.2.
+    # Значение не проверяем — это делает nginx_tls_protocols при генерации, и в
+    # nginx сырое не попадает. Пометка разового перевода на 1.2 (tls12_forced):
+    # без неё каждое обновление снова переводило бы на 1.2 поверх выбора.
+    local tls_protocols tls12_forced
     tls_protocols=$(read_config_or_default tls_protocols "")
+    tls12_forced=$(read_config_or_default tls12_forced "")
     warp_egress=$(read_config_or_default warp_egress "")
     warp_key=$(read_config_or_default warp_key "")
     warp_tier=$(read_config_or_default warp_tier "")
@@ -795,6 +801,7 @@ write_normalized_gotelegram_config() {
         --arg web_carrier "$web_carrier" \
         --arg web_host "$web_host" \
         --arg tls_protocols "$tls_protocols" \
+        --arg tls12_forced "$tls12_forced" \
         --arg warp_egress "$warp_egress" \
         --arg warp_key "$warp_key" \
         --arg warp_tier "$warp_tier" \
@@ -825,6 +832,7 @@ write_normalized_gotelegram_config() {
         + (if $web_carrier != "" then {web_carrier: $web_carrier} else {} end)
         + (if $web_host != "" then {web_host: $web_host} else {} end)
         + (if $tls_protocols != "" then {tls_protocols: $tls_protocols} else {} end)
+        + (if $tls12_forced != "" then {tls12_forced: $tls12_forced} else {} end)
         + (if $warp_egress != "" then {warp_egress: $warp_egress} else {} end)
         + (if $warp_key != "" then {warp_key: $warp_key} else {} end)
         + (if $warp_tier != "" then {warp_tier: $warp_tier} else {} end)
@@ -1603,6 +1611,8 @@ _auto_migrate_legacy_state_locked() {
     # оборванная установка: «миграция» здесь лишь маскировала обрыв (telemt лежит),
     # а ключи из toml и так подхватит install_*_mode через gt_preserve_existing.
     [ -f "$GOTELEGRAM_CONFIG" ] || return 0
+    # 2.10.61: TLS сайта до любых правок миграции — для tls12_force_on_upgrade ниже
+    type nginx_tls_force12_probe >/dev/null 2>&1 && nginx_tls_force12_probe
 
     log_step "Миграция состояния goTelegram Pro"
     # Мягкая миграция: показываем пользователю, ЧТО будет сделано, и спрашиваем (только в интерактиве).
@@ -1776,6 +1786,9 @@ _auto_migrate_legacy_state_locked() {
 
     write_normalized_gotelegram_config "$mode" "$port" "$secret" "$mask_host" "$domain" "$tpl_id" "$tpl_source" || \
         log_warning "Не удалось нормализовать config.json"
+    # 2.10.61: разовый перевод TLS сайта и WEB на 1.2 (пометка tls12_forced) —
+    # после нормализации: она переносит пометку и выбор, но ничего не применяет
+    tls12_force_on_upgrade
 
     # WARP-egress: со старой dev-схемы (2.8.0/2.8.1 — iface warp/table 51820) systemd-юниты
     # несовместимы с новой (gtwarp/table 7788). Снимаем стейл-юниты (имена уникальны для goTelegram),
@@ -1829,6 +1842,7 @@ show_upgrade_changelog() {
     echo ""
     echo -e "  ${BOLD}${GREEN}$(tf upd_title "$from" "$GOTELEGRAM_VERSION")${NC}"
     echo -e "  ${DIM}$(printf '─%.0s' {1..58})${NC}"
+    echo -e "  $(t upd_l0)"
     echo -e "  $(t upd_l1)"
     echo -e "  $(t upd_l2)"
     echo -e "  $(t upd_l3)"
@@ -1840,6 +1854,16 @@ show_upgrade_changelog() {
     echo -e "  $(t upd_l9)"
     echo -e "  $(t upd_l10)"
     echo ""
+    # Итог разового перевода TLS на 1.2 (tls12_force_on_upgrade): строки миграции
+    # к этому экрану уже уехали вверх — повторяем здесь, рядом с Enter
+    case "${GT_UPGRADE_NOTICE_CODE:-}" in
+        tls12_forced)
+            echo -e "  ${YELLOW}⚠ $(t tls_forced_l1)${NC}"
+            echo -e "  $(t tls_forced_l2)"
+            echo "" ;;
+        tls12_failed)
+            printf '  %b✗ %s%b\n\n' "$RED" "$GT_UPGRADE_NOTICE" "$NC" ;;
+    esac
     echo -ne "  ${DIM}$(t press_enter_to_return)${NC}"
     read -r _ || true
 }
@@ -3090,6 +3114,39 @@ tls_protocols_outcome() {
     esac
 }
 
+# Разовый перевод TLS сайта и WEB на 1.2 при обновлении (2.10.61; сам перевод —
+# nginx_tls_force12_once в lib/website.sh). Зовётся из миграции. Сообщает только
+# «перевёл с 1.2+1.3» и «не вышло»: stderr миграции (SSH; при --action — в stderr,
+# stdout остаётся под JSON), журнал установщика, экран «Что нового»
+# (show_upgrade_changelog) и JSON любого --action этого запуска — поля notice и
+# notice_code (tls12_forced | tls12_failed) в bot_emit_json.
+tls12_force_on_upgrade() {
+    type nginx_tls_force12_once >/dev/null 2>&1 || return 0
+    nginx_tls_force12_once
+    local out snap
+    case "${NGINX_TLS_FORCE_STATE:-}" in
+        switched)
+            GT_UPGRADE_NOTICE="$(t tls_forced_l1) $(t tls_forced_l2)"
+            GT_UPGRADE_NOTICE_CODE="tls12_forced"
+            log_warning "$(t tls_forced_l1)"
+            log_info "$(t tls_forced_l2)"
+            # Конфиг сайта собран из шаблона заново: ручные правки, кроме TLS, не
+            # сохранились — прежний лежит в архиве перед обновлением (snapshot_preupgrade_state)
+            # shellcheck disable=SC2012  # имена архивов — наши, без пробелов
+            snap=$(ls -1t "$BACKUP_DIR"/preupgrade_*.tar.gz 2>/dev/null | head -1)
+            [ -n "$snap" ] && type log_to_file >/dev/null 2>&1 \
+                && log_to_file "upgrade: nginx site config rebuilt from the template; previous one (with config.json) is in $snap" ;;
+        failed)
+            out=$(tls_protocols_outcome "${NGINX_TLS_FORCE_RC:-6}" "TLSv1.2")
+            GT_UPGRADE_NOTICE=$(tf tls_forced_fail "${out#*$'\t'}")
+            GT_UPGRADE_NOTICE_CODE="tls12_failed"
+            log_error "$GT_UPGRADE_NOTICE" ;;
+        *) return 0 ;;
+    esac
+    type log_to_file >/dev/null 2>&1 && log_to_file "upgrade: $GT_UPGRADE_NOTICE"
+    return 0
+}
+
 # Экран «TLS сайта и WEB» (Прокси → 10). Выбор применяется сразу; EOF → назад.
 tls_protocols_menu() {
     local src ch want rc out
@@ -4087,6 +4144,10 @@ bot_emit_json() {
     local status="$1"; shift
     local message="$1"; shift
     local extra="" kv k v
+    # Сообщение обновления (миграция в этом же процессе — tls12_force_on_upgrade):
+    # отдельными полями notice/notice_code, status и message действия не меняются
+    [ -n "${GT_UPGRADE_NOTICE:-}" ] \
+        && set -- "$@" "notice=$GT_UPGRADE_NOTICE" "notice_code=${GT_UPGRADE_NOTICE_CODE:-}"
     for kv in "$@"; do
         k="${kv%%=*}"
         v="${kv#*=}"

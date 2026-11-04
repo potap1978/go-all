@@ -47,6 +47,7 @@
  "gw_in.rec.link": "{title} — link",
  "gw_in.log.installed": "installed",
  "gw_in.log.removed_keys": "removed (packages and keys stay)",
+ "gw_in.log.addr6_failed": "the IPv6 address {addr} didn’t go onto the live interface ({error}) — IPv6 of the devices of this inbound is closed, IPv4 works",
  "gw_in.made.server_cert": "server certificate",
  "gw_in.why.no_tun": "the kernel has no tun",
  "gw_in.made.addr": "address of {device}",

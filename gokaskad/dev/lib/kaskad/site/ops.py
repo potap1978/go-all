@@ -181,20 +181,27 @@ def port443(st, runner, for_vless=False):
     goes in front of the site (site.front: xray on 443, nginx behind it): VLESS itself and xray of the gateway holding
     443 for it are no conflict then."""
     from ..gw import ops as gops
+    from ..gw import sni443
     found = [c for c in gops.port_conflicts(st, runner, "site", "tcp", 443) if c["kind"] != "site"]
-    if nginx.ours() or nginx.owned():
-        found = [c for c in found if not (c["kind"] == "listener" and "nginx" in c["detail"].lower())]
+    if nginx.ours() or nginx.owned():                   # the router of the shared 443 is nginx too: never «ours» (С-9)
+        found = [c for c in found if not (c["kind"] == "listener" and "nginx" in c["detail"].lower()
+                                          and not sni443.router_listener(c))]
     if for_vless:
+        found = [c for c in found if not sni443.router_listener(c)]    # the router carries VLESS in front of the site
         from ..gw.inbounds import vless as vin
         title = vin.VlessInbound.title
         ours_443 = (front.vless_port(st) == 443)
         found = [c for c in found if not (c["kind"] == "gateway" and title in c["detail"])
                  and not (ours_443 and c["kind"] == "listener" and "xray" in c["detail"].lower())]
-    return {"free": not found, "who": "; ".join(c["detail"] for c in found) or None, "conflicts": found}
+    # the router of the shared 443 still holding 443 for a site that would hold 443 itself (З-3 REV-C3): «move that
+    # service» is no advice for it — the words of the refusal ``shared443`` (sni443.site_refusal) instead
+    shared = sni443.site_refusal(False) if any(sni443.router_listener(c) for c in found) else ""
+    return {"free": not found, "who": "; ".join(c["detail"] for c in found) or None, "conflicts": found,
+            "shared443": shared}
 
 
 def port443_text(p):
-    return tr("site.ops.port443", who=p["who"])
+    return p.get("shared443") or tr("site.ops.port443", who=p["who"])
 
 
 def _neighbour_text(names):
@@ -361,7 +368,7 @@ def status(runner, st=None):
             "port80": {"free": p80["free"], "who": p80["who"]},
             "site": {"template": _template_doc(s), "root": paths.site_root(), "panel_url_masked": panel_mask,
                      "nginx": nginx.status(runner),
-                     "port443": {"free": p443["free"], "who": p443["who"], "xray": x443,
+                     "port443": {"free": p443["free"], "who": p443["who"], "xray": x443, "shared443": p443["shared443"],
                                  "behind": x443 and front.nginx_behind() and front.xray_fronts(runner),
                                  # T-3378 Н-3: the site waits behind xray, xray holds no TCP 443 — nobody listens
                                  "orphan": not x443 and s["mode"] == "site" and front.nginx_behind()
@@ -369,13 +376,23 @@ def status(runner, st=None):
                      "check": _check_view(s["check"])},
             "use": {"panel": act and (pub or s["mode"] == "site"),
                     "pages": act and (pub or s["mode"] == "site"), "sstp": act and s["use"]["sstp"],
-                    "ocserv": act and s["use"]["ocserv"], **_hy2_use(st)},
+                    "ocserv": act and s["use"]["ocserv"], **_hy2_use(st), **_tt_use(st)},
             "use_impact": dict((k, len(impact[k])) for k in model.USE_KINDS),
             "use_impact_total": len(active_ids),
             "host_is_domain": bool(d) and host == d,
             # 3.3.7.5 круг 3: what «Сменить домен» and «Убрать домен» do to the links of people and the way in
             "people_links": pl, "people_warn": {"clear": people_warn(pl, "clear"), "change": people_warn(pl, "change")},
             "renew": {"by": rb or None}, "deps": {"certbot": acme.have_certbot(runner)}, "email": s["acme_email"]}
+
+
+def _tt_use(st):
+    """TrustTunnel in «Кто пользуется сертификатом домена» (R-3317-TT-C3 §4 п. 7, кадр t5): {} — no TrustTunnel (the
+    answer as before); {"tt": bool} — its config speaks of the domain's certificate (it takes it by itself)."""
+    from ..gw import model as gm, registry
+    ad = registry.get("tt")
+    if gm.inbound(st, "tt") is None or ad is None or not hasattr(ad, "cert_mode"):
+        return {}
+    return {"tt": ad.cert_mode(st) == "domain"}
 
 
 def _hy2_use(st):
@@ -1265,6 +1282,10 @@ def _mode(runner, value, template_id, fresh, vless_want, vless, tx, yes, vless_s
         vwant = None if fell else (vless_want or front.site_want(st))
         behind = False if fell else front.will_front(st, runner, want=vwant)
         aside = not behind and front.steps_aside(st, force=bool(fell))
+        from ..gw import sni443
+        shared = sni443.site_refusal(behind)            # the site would hold 443 itself (С-9): words, not a give-way
+        if shared:
+            raise Refusal("shared443", shared, code=CONFLICT)
         site_checks(st, runner, for_vless=behind or aside)
         # The template first: its failure leaves everything as it was (no nginx installed, renewal untouched).
         deployed = (None if template_id is not None or fresh else _kept_template()) or \
@@ -1286,6 +1307,8 @@ def _mode(runner, value, template_id, fresh, vless_want, vless, tx, yes, vless_s
                 if moved:
                     out["vless"] = moved
                     out.setdefault("warnings", []).append(moved["error"])
+                    if moved.get("gave"):                   # the shared 443 let 443 go for the site (REV-C2 З-2)
+                        out["warnings"].append(moved["gave"])
                     _reissue_warning(out, moved)
                     return out
         except Exception:
@@ -1296,6 +1319,8 @@ def _mode(runner, value, template_id, fresh, vless_want, vless, tx, yes, vless_s
             raise
         if fell:
             out.setdefault("warnings", []).append(tr("site.ops.vless_tls_fell", why=front.tls_why(fell.get("why")) or "—"))
+        if moved_aside and moved_aside.get("gave"):         # the shared 443 let 443 go for the site (REV-C2 З-2)
+            out.setdefault("warnings", []).append(moved_aside["gave"])
         return _with_vless(runner, out, want=vwant, since=since if moved_aside is not None else None)
 
     # Leaving site must leave a working configuration even if another person's
@@ -1468,16 +1493,29 @@ def _write_site(runner, d, panel_path, behind=None):
     the TLS handshake rejection only when no foreign vhost listens there.  ``behind`` (None — as xray of the gateway
     runs now, site.front.xray_fronts): the site listens on the socket behind xray instead of 443.  Every way the site
     is (re)written while it is on — ``site mode site``, the wizard, a new panel path, nginx moved behind xray or back —
-    ends with nginx running AND enabled: domain mode had disabled it (3.3.0 T-M6 №2).
+    ends with nginx running AND enabled: domain mode had disabled it (3.3.0 T-M6 №2). The vhost moved from 443 to the
+    socket — xray of the gateway takes 443 next: back only once nginx has really let it go (``front.wait_443_free``,
+    every way: ``front.before_xray`` and ``site mode site`` with ``behind``, REV-3316-tls П-1); still held — the vhost
+    back on 443 and the KaskadError of the wait, as for nginx refusing.
     -> True when nginx is Kaskad's own."""
     own = nginx.owned()
     if behind is None:
         behind = front.xray_fronts(runner)
     with _vhost_lock():     # not between a ``vhost --refresh`` read and its write (it would put the old path back)
+        off443 = bool(behind) and nginx.vhost_on_443()
         nginx.write(runner, d, panel_path, reject_handshake=not behind and nginx.can_reject_handshake(runner),
                     reject80=nginx.can_reject80(runner, skip_default=own), drop_default=own,
                     behind=front.sock_path() if behind else None)
     nginx.enable(runner)
+    if off443:
+        try:
+            front.wait_443_free(runner)     # the reload only sent SIGHUP: the old workers keep 443 a moment longer
+        except KaskadError:
+            try:                            # xray does not take 443: the vhost back on it, as nginx refusing leaves it
+                _write_site(runner, d, panel_path, behind=False)
+            except KaskadError as e:
+                util.log_tr("site.front.log_not_rewritten", error=e)
+            raise
     return own
 
 

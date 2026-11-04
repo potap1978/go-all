@@ -129,6 +129,7 @@ TCP_INPUTS = (
     ("sstp", "kaskad-gw-accel.service", "port", 4433),
     ("ocserv", "kaskad-gw-ocserv.service", "port", 4443),
     ("openvpn", "kaskad-gw-ovpn-tcp.service", "tcp_port", 0),      # 0: no TCP instance — «udp»
+    ("tt", "kaskad-gw-tt.service", "port", 0),                     # TrustTunnel: HTTP/2 over TCP (SPEC-TT §4.2)
 )
 # the data of these goes outside TCP: UDP (AmneziaWG, WireGuard, IKEv2, L2TP/IPsec), GRE (PPTP: TCP 1723 is control only)
 NOT_TCP = ("wg", "awg1", "awg2", "awg3", "ikev2", "l2tp", "pptp")
@@ -169,6 +170,8 @@ def plan(st, fronts=False):
                 out[kind] = UDP
             elif kind == "vless" and port == SHARED_PORT and fronts:
                 out[kind] = SHARED
+            elif kind == "tt" and (recs.get(kind) or {}).get("on443") is True:
+                out[kind] = SHARED                    # «на 443» (step С3): nginx of the shared 443 talks to it, not people
             else:
                 out[kind] = (unit, port)
             if kind == "openvpn" and port:            # TCP measured; its UDP part (on unless udp_port 0) is not

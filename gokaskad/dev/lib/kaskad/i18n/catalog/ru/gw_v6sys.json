@@ -1,0 +1,11 @@
+{
+ "gw_v6sys.write": "не удалось записать {file}: {error}",
+ "gw_v6sys.refused": "sysctl {key}={value}: {error}",
+ "gw_v6sys.ifname": "IPv6 сервера получен из RA на интерфейсах с необычным именем ({ifaces}) — пересылку IPv6 не включаю, иначе адрес истечёт",
+ "gw_v6sys.forwarding": "пересылка IPv6 выключена (net.ipv6.conf.all.forwarding = {got})",
+ "gw_v6sys.accept_ra": "на {iface} accept_ra = 1: при пересылке IPv6 ядро не примет RA, и адрес IPv6 сервера истечёт",
+ "gw_v6sys.file": "файл {file} не такой, как его пишет Kaskad",
+ "gw_v6sys.removed": "{file} удалён",
+ "gw_v6sys.restore_failed": "GW IPv6 устройств: настройки системы сняты не полностью — {errors}",
+ "gw_v6sys.unread": "не удалось прочитать {key} — пересылку IPv6 не включаю: без прежнего значения его не вернуть при выключении"
+}

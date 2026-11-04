@@ -10,9 +10,9 @@
 @container kkpart (min-width: 1360px) { .kk-adr { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); } }
 .kk-adr-cap { margin: 0; font: 500 .75rem/1rem var(--font); color: var(--text-3); }
 
-/* ── Полоса ролей: колонка на адрес, в ней четыре дорожки — приём · выдача IPv6 · выход · панель ── */
+/* ── Полоса ролей: колонка на адрес — номер «адрес N» (3.3.7.17), четыре дорожки — приём · выдача · выход · панель ── */
 .kk-adr-map { display: flex; align-items: stretch; min-width: 0; }
-.kk-adr-map__lg, .kk-adr-map__c { display: grid; grid-template-rows: 22px repeat(4, 18px) 22px auto; row-gap: 4px; }
+.kk-adr-map__lg, .kk-adr-map__c { display: grid; grid-template-rows: 22px 20px repeat(4, 18px) 22px auto; row-gap: 4px; }
 .kk-adr-map__lg { flex: none; padding-right: 12px; font-size: .75rem; line-height: 1.125rem; color: var(--text-2); }
 .kk-adr-map__lg > span { white-space: nowrap; align-self: center; }
 .kk-adr-map__c { position: relative; flex: 1 1 0; min-width: 0; padding: 0 4px 6px; border: 0; border-radius: var(--r-tag); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background var(--dur) var(--ease); }
@@ -127,6 +127,9 @@
 .kk-adr-why { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); text-wrap: pretty; overflow-wrap: anywhere; }
 .kk-adr-why > .gi { margin-top: 2px; color: var(--text-3); }
 .kk-adr-det .gx-kv { --kv-label: 152px; align-content: start; }
+/* часть 760–859 (окно 1280): с «Номером» и «Пользователей» (3.3.7.17 Ш7а) цифры уходили на 61 px ниже «Для выхода»
+   (> 56, «Д1, пустота»); подписи цифр здесь уже — значения меньше переносятся, колонки те же 1,15 : 1 (R-3317-merge-3316) */
+@container kkpart (min-width: 760px) and (max-width: 859.98px) { .kk-adr-det .gx-kv { --kv-label: 128px; } }
 /* значение со ссылкой («Адрес для клиентов: да · изменить — в «Шлюзе»»): значение — своей шириной, ссылка не входит —
    строкой ниже (у gx-kv__text основа 0 — узкая колонка цифр на части 1460 рвала «да» по буквам) */
 .kk-adr-det .gx-kv__text:has(+ .gx-link) { flex: 0 1 auto; }
@@ -227,7 +230,7 @@
    — «На этом же интерфейсе» — адреса переносом целиком, длинный IPv6 — по символам (кадр Д1: «2001:db…» обрезалось);
    — «Выход» — свой контейнер: «Подпись — выбор» в два столбца, только пока выбор входит целиком (уже — подпись над
      выбором, как gx-kv--stack); середина схемы — не уже 56 px (линии не сливаются) */
-.kk-adr-map.is-no6 > .kk-adr-map__lg, .kk-adr-map.is-no6 > .kk-adr-map__c { grid-template-rows: 22px repeat(3, 18px) 22px; }
+.kk-adr-map.is-no6 > .kk-adr-map__lg, .kk-adr-map.is-no6 > .kk-adr-map__c { grid-template-rows: 22px 20px repeat(4, 18px) 22px; }
 .kk-adr-map__c.is-short .kk-adr-map__ip { display: none; }
 .kk-adr-map__c.is-short .kk-adr-map__ips { display: block; }
 .kk-adr-ips { font-family: var(--mono); font-size: .84375rem; }
@@ -240,3 +243,100 @@
   .kk-adr-out .gx-kv__v { padding-left: 0; }
   .kk-adr-out .gx-kv__end { justify-content: flex-end; }
 }
+
+/* ── 3.3.7.17 «Несколько IP» (Ш7а; Claude Design kaskad-mip r1, css/mip.css — классы страницы «Адреса»; решения
+   координатора D-3317-mip-r1: доля пользователей — одной графикой, полосой в «Выдаче», в полосе ролей её нет).
+   Доли полос и ширины — CSSOM из pages/addresses.js (style-src 'self'), в макете — атрибутом style ── */
+/* номер адреса значком: «2» в полосе, строке, «Что изменится»; без номера — «—» */
+.kk-mip-n { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box; border-radius: var(--r-tag); background: var(--surface-2); color: var(--text-2); font: 500 .71875rem/1 var(--mono); font-variant-numeric: tabular-nums; flex: none; }
+.kk-mip-n.is-none { background: none; color: var(--text-3); }
+.kk-adr-map__c.is-cur .kk-mip-n, .gx-card .kk-adr-map__c .kk-mip-n { background: var(--surface-3); }
+.kk-mip-mapn { display: flex; align-items: center; min-width: 0; }
+
+/* список: огонёк · № · адрес · метки · приём · пользователи · для выхода · › — колонки с одного x (subgrid) */
+.kk-adr-list.kk-mip-list { grid-template-columns: 8px 24px max-content fit-content(300px) max-content max-content max-content 20px minmax(0, 1fr); }
+.kk-mip-list .kk-adr-list__h > span:nth-child(1) { grid-column: 2; }
+.kk-mip-list .kk-adr-list__h > span:nth-child(2) { grid-column: 3; }
+.kk-mip-list .kk-adr-list__h > span:nth-child(3) { grid-column: 4; }
+.kk-mip-list .kk-adr-list__h > span:nth-child(4) { grid-column: 5; }
+.kk-mip-list .kk-adr-list__h > span:nth-child(5) { grid-column: 6; }
+.kk-mip-list .kk-adr-list__h > span:nth-child(6) { grid-column: 7; }
+.kk-mip-list .kk-mip-rn { grid-column: 2; display: flex; }
+.kk-mip-list .kk-adr-r__ip { grid-column: 3; }
+.kk-mip-list .kk-adr-r__tg { grid-column: 4; }
+.kk-mip-list .kk-adr-r__in { grid-column: 5; }
+.kk-mip-ru { grid-column: 6; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--foreground); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kk-mip-list .kk-adr-r__out { grid-column: 7; }
+.kk-mip-list .kk-adr-r__ch { grid-column: 8; }
+.kk-adr-r.is-gone .kk-mip-ru { color: var(--text-3); }
+@container kkpart (max-width: 639.98px) {
+  .kk-mip-list .kk-adr-r__b { grid-template-columns: 8px 24px minmax(0, 1fr) max-content 20px; }
+  .kk-mip-list .kk-mip-rn { grid-column: 2; grid-row: 1; }
+  .kk-mip-list .kk-adr-r__ip { grid-column: 3; }
+  .kk-mip-list .kk-adr-r__in { grid-column: 4; }
+  .kk-mip-list .kk-adr-r__ch { grid-column: 5; }
+  .kk-mip-list .kk-adr-r__tg { grid-column: 3; grid-row: 2; }
+  .kk-mip-list .kk-adr-r__out { grid-column: 4; grid-row: 2; }
+  .kk-mip-ru { display: none; }
+}
+/* «Приём» из трёх в раскрытой строке: равные доли колонки, подпись переносится (с замками не заходит на «цифры») */
+.kk-mip-list .kk-adr-f > .gx-seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; max-width: 520px; }
+.kk-mip-list .kk-adr-f > .gx-seg > button { min-width: 0; height: auto; min-height: 32px; padding-block: 4px; white-space: normal; line-height: 1.15; text-align: center; }
+
+/* «Выдача»: пользователи по адресам (одна полоса долями, легенда без чисел), как раздавать, кто какой адрес берёт,
+   забрали новое */
+.kk-adr-give.kk-mip-give { gap: 18px; }
+.kk-mip-ub { display: grid; gap: 8px; min-width: 0; }
+.kk-mip-ub__bar { display: flex; gap: 2px; height: 12px; min-width: 0; border-radius: var(--r-pill); background: var(--surface-3); overflow: hidden; }
+.kk-mip-ub__s { display: block; height: 100%; min-width: 0; background: var(--accent); }
+.kk-mip-ub__s--2 { background: color-mix(in oklab, var(--accent) 64%, var(--surface-3)); }
+.kk-mip-ub__s--3 { background: color-mix(in oklab, var(--accent) 38%, var(--surface-3)); }
+.kk-mip-ub__s--4 { background: color-mix(in oklab, var(--accent) 22%, var(--surface-3)); }
+.kk-mip-ub__lg { display: flex; flex-wrap: wrap; gap: 6px 20px; min-width: 0; font-size: var(--fs-sm); line-height: 1.25rem; color: var(--text-2); }
+.kk-mip-ub__li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.kk-mip-ub__li > .kk-mip-ub__s { flex: none; width: 10px; height: 10px; border-radius: 3px; }
+.kk-mip-ub__ip { font: 400 .8125rem/1.25rem var(--mono); color: var(--foreground); overflow-wrap: anywhere; }
+.kk-mip-ub__dom { font-size: var(--fs-sm); color: var(--text-2); }
+.kk-mip-modes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@container kkpart (max-width: 819.98px) { .kk-mip-modes { grid-template-columns: minmax(0, 1fr); } }
+.kk-adr-f > .kk-mip-modes { justify-self: stretch; }
+.kk-adr-pl.kk-mip-pl { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); row-gap: 14px; }
+.kk-mip-pl__x { display: grid; gap: 4px; }
+.kk-mip-seen { display: grid; gap: 8px; min-width: 0; padding-top: 14px; border-top: 1px solid var(--separator); }
+.kk-mip-seen__h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.kk-mip-seen__n { font-size: var(--fs-sm); color: var(--text-2); }
+.kk-mip-seen__n > b { font: 600 var(--fs)/1.25rem var(--font); color: var(--foreground); font-variant-numeric: tabular-nums; }
+.kk-mip-seen > .kk-mip-ub__bar { height: 8px; max-width: 320px; }
+.kk-mip-seen__l { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 2px 0 0; padding: 0; list-style: none; font-size: var(--fs-sm); line-height: 1.125rem; }
+.kk-mip-seen__l > li { display: contents; }
+.kk-mip-seen__w { font-weight: 500; overflow-wrap: anywhere; }
+.kk-mip-seen__d { color: var(--text-2); }
+.kk-mip-one { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+.kk-mip-one__t { font: 500 var(--fs)/1.25rem var(--font); }
+.kk-mip-one__ip { font: 500 .9375rem/1.25rem var(--mono); overflow-wrap: anywhere; }
+
+/* «Что изменится» (А4): полоски «сейчас / после» по адресам, «Выдать заново» колонками, «Как вернуть» */
+.kk-mip-desc { margin: 0; }
+.gx-chg.kk-mip-chg { position: static; margin-top: 0; }
+.kk-mip-chg__n { display: inline-flex; align-items: center; gap: 6px; }
+.kk-mip-chg__n > span:last-child { font: 400 .8125rem/1.125rem var(--mono); }
+.kk-mip-re { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, .7fr) minmax(0, 1.2fr) max-content; column-gap: 12px; min-width: 0; padding: 2px 12px; border-radius: var(--r-field); background: var(--tile-bg); }
+.kk-mip-re__r { display: contents; }
+.kk-mip-re__r > * { min-width: 0; padding: 8px 0; border-top: 1px solid var(--separator); align-self: stretch; display: flex; align-items: center; }
+.kk-mip-re__r:first-child > * { border-top: 0; }
+.kk-mip-re__d { gap: 8px; font: 500 var(--fs-sm)/1.125rem var(--font); overflow-wrap: anywhere; }
+.kk-mip-re__d > .gi { flex: none; color: var(--text-2); }
+.kk-mip-re__u, .kk-mip-re__k { font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); overflow-wrap: anywhere; }
+.kk-mip-re__r > .gx-chip { justify-self: start; align-self: center; padding-top: 0; padding-bottom: 0; border-top: 0; }
+.kk-mip-re__r:not(:first-child) > .gx-chip { margin-top: 8px; }
+[data-device="phone"] .kk-mip-re { grid-template-columns: minmax(0, 1fr); }
+[data-device="phone"] .kk-mip-re__r { display: grid; grid-template-columns: minmax(0, 1fr) max-content; grid-template-areas: "d c" "u k"; column-gap: 10px; padding: 8px 0; border-top: 1px solid var(--separator); }
+[data-device="phone"] .kk-mip-re__r:first-child { border-top: 0; }
+[data-device="phone"] .kk-mip-re__r > * { padding: 0; border-top: 0; margin-top: 0; }
+[data-device="phone"] .kk-mip-re__d { grid-area: d; }
+[data-device="phone"] .kk-mip-re__u { grid-area: u; }
+[data-device="phone"] .kk-mip-re__k { grid-area: k; justify-content: flex-end; text-align: right; }
+[data-device="phone"] .kk-mip-re__r > .gx-chip { grid-area: c; margin-top: 0; }
+.kk-mip-subs { margin: 0; }
+.kk-mip-back { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+.kk-mip-back__c { padding: 2px 8px; border-radius: var(--r-tag); background: var(--surface-2); font: 400 .8125rem/1.25rem var(--mono); overflow-wrap: anywhere; }

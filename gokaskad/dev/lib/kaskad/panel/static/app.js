@@ -63,7 +63,7 @@
   const POLL_MAX_MS = 60000;
   const SSE_RETRY_MS = 30000;
   const HIDDEN_CLOSE_MS = 20000;
-  const KINDS = ["wg", "awg1", "awg2", "awg3", "l2tp", "pptp", "sstp", "ikev2", "openvpn", "ocserv", "socks5", "vless", "hy2"];
+  const KINDS = ["wg", "awg1", "awg2", "awg3", "l2tp", "pptp", "sstp", "ikev2", "openvpn", "ocserv", "socks5", "vless", "hy2", "tt"];
 
   // ── 1. Тексты ────────────────────────────────────────────────────────────
   const missing = new Set();
@@ -156,6 +156,7 @@
   // «⚠РФ» у ресурсов, запрещённых в РФ, — другое (rf.*), его значок не трогает.
   function domMark(size, cls, o = {}) {
     const say = o.deco ? { "aria-hidden": "true" } : { role: "img", "aria-label": t("ex.domMark"), title: o.tip || t("ex.domMark") };
+    // значок 12 (шкала r3: 14 строки, 16 кнопки, 20 шапки, 24 крупные) — осознанно: метка домена у имени и в фишке, мельче текста
     return el("span", Object.assign({ class: "kk-dom" + (cls ? " " + cls : "") }, say), icon("router", size || 12));
   }
   const txt = (s) => document.createTextNode(String(s));
@@ -278,7 +279,7 @@
     [/^(POST \/api\/gw\/exit-subs(\/refresh|\/[^/]+\/(refresh|restore))?|DELETE \/api\/gw\/exit-subs\/[^/]+)$/, LONG_TIMEOUT_MS],
     [/^(POST|PUT|DELETE) \/api\/(gw|rules)\//, APPLY_TIMEOUT_MS],
     [/^POST \/api\/scheme\/apply$/, APPLY_TIMEOUT_MS],
-    [/^(PUT \/api\/site\/mode|POST \/api\/site\/template)$/, SITE_DEPLOY_TIMEOUT_MS],
+    [/^(PUT \/api\/site\/mode|POST \/api\/site\/template|PUT \/api\/site\/shared443)$/, SITE_DEPLOY_TIMEOUT_MS],   // общий 443: apt ставит nginx и модуль stream
     [/^POST \/api\/site\/(check|templates\/check|panel-path\/rotate)$/, SITE_CHECK_TIMEOUT_MS],      // проверка шаблонов страницы — до 40 с у сервера
     [/^POST \/api\/site\/cert(\/renew)?$/, CERT_TIMEOUT_MS],
     [/^POST \/api\/site\/dns$/, DNS_TIMEOUT_MS],
@@ -360,7 +361,8 @@
 
   const ACT_TAG = { etag: null, data: undefined };   // последний ответ сводки активности и его ETag (request, opts.tag)
   const EXA_TAG = { etag: null, data: undefined };
-  const EXH_TAG = { etag: null, data: undefined };   // то же — «Выходы · час» Сводки (GET gw/exits/hour, круг 1 Т1)   // то же — линии «Выходов» (GET gw/exits/activity, 3.3.7.10)
+  const EXH_TAG = { etag: null, data: undefined };
+  const EXFP_TAG = { etag: null, data: undefined };  // отпечаток «Выходов» (GET gw/exits/fp, 3.3.7.16): тот же — 304 без тела   // то же — «Выходы · час» Сводки (GET gw/exits/hour, круг 1 Т1)   // то же — линии «Выходов» (GET gw/exits/activity, 3.3.7.10)
   // Все вызовы — здесь: если форма запроса у сервера окажется другой, правится одно место.
   //  • тела — JSON-объекты; id — из ответов сервера (u-…, d-…, e-…); kind — из KINDS.
   const API = {
@@ -389,6 +391,10 @@
       net: () => request("GET", "/api/gw/net"),
       netBase: (b) => request("PUT", "/api/gw/net/base", b, { timeout: APPLY_TIMEOUT_MS }),
       netUndo: () => request("POST", "/api/gw/net/undo", {}, { timeout: APPLY_TIMEOUT_MS }),
+      // 3.3.7.17 V6T V6: «IPv6 для устройств» (pages/v6.js) — GET v6net.view; PUT {on?, prefix?, off?, ver, yes?}, ?dry=1 —
+      // «Что изменится» {changes, confirm}; включение — шаги sys → nft → протоколы → xray → DNS (до минут)
+      v6: () => request("GET", "/api/gw/v6"),
+      v6Put: (b, dry) => request("PUT", "/api/gw/v6" + (dry ? "?dry=1" : ""), b, dry ? undefined : { timeout: APPLY_TIMEOUT_MS }),
     },
     inbounds: {
       list: () => request("GET", "/api/gw/inbounds"),
@@ -497,6 +503,9 @@
       set: (b) => request("PUT", "/api/gw/hy2", b),                                                    // {hop?: "20000-20099"|"", cert?: domain|self, force?} → {hop, cert_mode, reissue, text}
       apply: () => request("POST", "/api/gw/hy2/apply", {}, { timeout: APPLY_TIMEOUT_MS }),           // REV-3373 З-3 → {restarted, reissue, text}
     },
+    tt: {                                                                                               // 3.3.7.17 TrustTunnel (В4б): карточка входа
+      show: () => request("GET", "/api/gw/tt"),                                                         // форма tt.show: порт, h3, on443, сертификат, UDP — без секретов
+    },
     vless: {                                                                                            // VLESS Reality: сайт маскировки и ключи узла
       masks: () => request("GET", "/api/gw/vless/masks"),                                               // {current, masks: [{sni, title, mask, current, check: null}]}
       check: () => request("POST", "/api/gw/vless/masks/check", {}),                                   // то же, check — с узла сейчас (до 5 с на сайт)
@@ -524,6 +533,13 @@
       // «Выходы · час» Сводки (круг 1 Т1): 60 минут всех выходов одним ответом -> {charts, step, t0, n, exits{id: {rtt, loss, mbps, st}}}
       hour: () => request("GET", "/api/gw/exits/hour", undefined, { tag: EXH_TAG }),
       transitions: (id, o) => request("GET", "/api/gw/exits/" + enc(id) + "/transitions" + qs(o)),                    // {days, limit, before}
+      // 3.3.7.16 «Группы» и «Все выходы» (договор stand/logs/R-groups-exits-api.md): отпечаток для фона раз в 10 с (ETag →
+      // 304), «Измерить скорость всех» — очередь на сервере: план {dry}, старт (202 / 409 over_budget|busy|nothing|gw_off),
+      // состояние (опрос раз в 2 с, пока идёт) и «Остановить»
+      fp: () => request("GET", "/api/gw/exits/fp", undefined, { tag: EXFP_TAG }),                        // {fp, parts: {exits, policy, ranks, speedq}}
+      speedAll: (gid, b) => request("POST", "/api/gw/groups/" + enc(gid) + "/speedtest", b),             // {tier?, force?, dry?} → 202 {queue}
+      speedQueue: () => request("GET", "/api/gw/speedtest"),                                              // {queue: null | {state, counts, items…}}
+      speedStop: () => request("POST", "/api/gw/speedtest/stop", {}),                                     // {queue}
     },
     // группы выходов и политика (этап 1, SE §7.9): записи политики несут rev (409 policy_changed — данные устарели)
     policy: {
@@ -549,7 +565,10 @@
       get: (q) => request("GET", "/api/gw/addresses" + qs(q)),                                                  // {refresh?: 1}
       in: (b) => request("PUT", "/api/gw/addresses/in", b),                                                     // {ips | all, yes?, ver}
       in6: (b) => request("PUT", "/api/gw/addresses/in6", b),                                                   // {ips | all | none, yes?, ver}
-      give: (b) => request("PUT", "/api/gw/addresses/give", b),                                                 // {ip6: IPv6 | null, yes?, ver}
+      // 3.3.7.17 (SPEC-R4 §5.2, CONTRACT-3317-give §6, §10): «Приём» одного адреса из трёх и выдача сервера; dry — «Что
+      // изменится» ({dry, ver, changes, confirm}), ничего не пишет, ver не нужен
+      role: (b, dry) => request("PUT", "/api/gw/addresses/role" + (dry ? "?dry=1" : ""), b),                   // {ip, role: give|reserve|off, yes?, ver}
+      give: (b, dry) => request("PUT", "/api/gw/addresses/give" + (dry ? "?dry=1" : ""), b),                   // {mode?, v6?, yes?, ver} | {ip6: IPv6 | null, yes?, ver}
       direct: (b) => request("PUT", "/api/gw/addresses/direct", b),                                             // {ip: IPv4 | null, ver}
       out: (b) => request("PUT", "/api/gw/addresses/out", b),                                                   // {ip, on, yes?, ver}
       exit: (b) => request("PUT", "/api/gw/addresses/exit", b),                                                 // {id | group, ip | "main", ver}
@@ -557,6 +576,32 @@
       // F12б «Разнести выходы по адресам»: выходам без своего адреса — адреса «для выхода» поровну; без yes — 409
       // need: "confirm" (consequences — какие выходы с какого адреса), разносить нечего — 200 с текстом
       spread: (b) => request("POST", "/api/gw/addresses/spread", b),                                            // {dry? | yes?, ver}
+    },
+    // 3.3.7.16 (SPEC-R2 Ф1, Ф2, Ф10; k3/handoff/briefs/CONTRACT-3316-cfg.md §2–§7): группы пользователей, путь трафика по
+    // уровням, шаблоны. Запись несёт ver из чтения или из dry (?dry=1 — «Что изменится», ничего не пишет); ⚠РФ —
+    // confirm_not_rf + orgs, «мимо выходов» — direct_ok (409 need). Зовут части «Пользователей» pages/ugroups.js и
+    // pages/templates.js, «откуда» и запись пути — общие функции блока 13c;
+    // пути шагов А2 (cfg, paths) и А4 (шаблоны, выдача, unlink) до их слияния отвечают 404 — список AHEAD_R16 теста
+    ugroups: {
+      list: () => request("GET", "/api/gw/ugroups"),                                                              // {items: [{id, name, users, ver}], max}
+      get: (id) => request("GET", "/api/gw/ugroups/" + enc(id)),
+      paths: (id) => request("GET", "/api/gw/ugroups/" + enc(id) + "/paths"),                                    // карта пути (А2)
+      add: (b, dry) => request("POST", "/api/gw/ugroups" + (dry ? "?dry=1" : ""), b),                            // {name, users?, confirm_not_rf?, orgs?, direct_ok?}
+      put: (id, b, dry) => request("PUT", "/api/gw/ugroups/" + enc(id) + (dry ? "?dry=1" : ""), b),              // {ver, name?, users?, …}
+      del: (id, b, dry) => request("DELETE", "/api/gw/ugroups/" + enc(id) + (dry ? "?dry=1" : ""), b),           // {ver, …}
+    },
+    cfg: {
+      get: (level, id) => request("GET", "/api/gw/cfg/" + enc(level) + "/" + enc(id)),                           // А2: {path: {route, ru, ver}, sub}
+      put: (level, id, b, dry) => request("PUT", "/api/gw/cfg/" + enc(level) + "/" + enc(id) + (dry ? "?dry=1" : ""), b),   // {section, value | tpl | inherit, ver, …}
+      unlink: (level, id, b, dry) => request("POST", "/api/gw/cfg/" + enc(level) + "/" + enc(id) + "/unlink" + (dry ? "?dry=1" : ""), b),   // А4: {section, ver}
+    },
+    templates: {
+      list: () => request("GET", "/api/gw/templates"),                                                            // А4: {items, builtin, max}
+      get: (id) => request("GET", "/api/gw/templates/" + enc(id)),
+      add: (b) => request("POST", "/api/gw/templates", b),                                                        // {name, sections} | {from_builtin}
+      put: (id, b, dry) => request("PUT", "/api/gw/templates/" + enc(id) + (dry ? "?dry=1" : ""), b),            // {ver, name?, sections?, …}
+      del: (id, b, dry) => request("DELETE", "/api/gw/templates/" + enc(id) + (dry ? "?dry=1" : ""), b),         // {ver, outcome?, …}
+      issue: (id, b, dry) => request("POST", "/api/gw/templates/" + enc(id) + "/issue" + (dry ? "?dry=1" : ""), b),   // {targets, grant?, ver, …}
     },
     probesSpeed: {
       get: () => request("GET", "/api/gw/probes/speed"),
@@ -612,6 +657,7 @@
     sub: {
       get: (id) => request("GET", "/api/gw/users/" + enc(id) + "/sub"),                                 // {enabled, url, path, public, note, devices, empty_note, interval, apps}
       act: (id, action) => request("POST", "/api/gw/users/" + enc(id) + "/sub", { action }),          // enable | rotate | disable
+      plan: (id) => request("GET", "/api/gw/users/" + enc(id) + "/sub/plan"),                         // «Как увидит приложение» (Ф9): {title, lines, devices} без тайн
     },
     panelSet: {
       password: (b) => request("PUT", "/api/panel/password", b),                                       // {password, current?, login?}
@@ -644,6 +690,9 @@
       panelUrl: () => request("GET", "/api/site/panel-url"),                                          // полный адрес — только по кнопке
       rotatePanelPath: () => request("POST", "/api/site/panel-path/rotate", {}),
       check: () => request("POST", "/api/site/check", {}),                                           // вердикт не ok — 200 {ok: false, verdict, http?, days_left?}
+      // 3.3.7.17 «Общий порт 443» (С3, часть pages/sni443.js): состояние (sni443.status) и {on, yes?, ver} — 409 confirm с ценой
+      shared443: () => request("GET", "/api/site/shared443"),
+      shared443Set: (b) => request("PUT", "/api/site/shared443", b),
     },
     // копия настроек (kaskad.backup): файл и его пароль — только в теле POST; ответ экспорта — no-store
     backup: {
@@ -745,7 +794,7 @@
       label: typeof r.label === "string" ? r.label : "", shown: String(r.shown || r.title || tr("ibt." + r.kind, r.kind)),
       core: r.core === "kernel" || r.core === "userspace" ? r.core : "",
       available: r.available !== false, installed: !!r.installed, enabled: r.enabled !== false && !!r.installed,
-      ports: arr(r.ports).map(String), running: known(r.running) ? !!r.running : null, sessions: num(r.sessions), devices: num(r.devices),
+      ports: arr(r.ports).map(String), running: known(r.running) ? !!r.running : null, idle: r.idle === true, sessions: num(r.sessions), devices: num(r.devices),
       warnings: arr(r.warnings).map(String), why: r.why ? String(r.why) : "", kept: isObj(r.kept) ? arr(r.kept.ports).map(String) : null, needsKey: r.needs_key === true,
       record: isObj(r.record) ? r.record : null, fail: isObj(r.fail) && r.fail.why ? r.fail : null,
       // 3.3.3: что ещё рвёт перезапуск (общая служба) — карточка спрашивает перед «Перезапустить»
@@ -757,13 +806,21 @@
   function normRoute(r) {
     if (!isObj(r) || !r.via) return null;
     // failEff — как действует отказ сейчас (свой fail или группы выходов, REV-s1-b4 З-1); groupName — имя группы, не id
+    // srcName — имя группы пользователей или шаблона, откуда путь «как выше» (route_inherit, 3.3.7.16 Ф2)
     return { via: String(r.via), fail: r.fail === "direct" ? "direct" : "block", from: r.from ? String(r.from) : null,
-      failEff: r.fail_eff === "direct" || r.fail_eff === "block" ? r.fail_eff : null, groupName: r.group_name ? String(r.group_name) : "" };
+      failEff: r.fail_eff === "direct" || r.fail_eff === "block" ? r.fail_eff : null, groupName: r.group_name ? String(r.group_name) : "",
+      srcName: r.src_name ? String(r.src_name) : "" };
   }
+  // метка компиляции пути «Куда» (cfg_src.route.src, CONTRACT §6.4): «ug:<g>» и «tpl:<t>@ug:<g>» — путь пришёл от группы
+  // пользователей («как у группы»), «tpl:<t>» — от шаблона, выданного самому уровню (значок шаблона); иначе ""
+  const cfgSrcOf = (cs) => {
+    const v = isObj(cs) && isObj(cs.route) && typeof cs.route.src === "string" ? cs.route.src : "";
+    return /(^|@)ug:/.test(v) ? "ugroup" : /^tpl:/.test(v) ? "tpl" : "";
+  };
   function normDevice(d) {
     return {
       id: String(d.id), user: String(d.user || ""), name: String(d.name || d.id), kind: String(d.kind || "other"), platform: String(d.platform || "other"),
-      route: normRoute(d.route), routeEff: normRoute(d.route_effective), enabled: d.enabled !== false, login: String(d.login || ""),
+      route: normRoute(d.route), routeSrc: cfgSrcOf(d.cfg_src), routeEff: normRoute(d.route_effective), routeInh: normRoute(d.route_inherit), enabled: d.enabled !== false, login: String(d.login || ""),
       ips: isObj(d.ips) ? d.ips : {}, access: arr(d.access).map(String), added: d.added || null, rules: known(d.rules) ? String(d.rules) : null,
       live: isObj(d.live) ? d.live : null,
       // ver маршрута (SE §7.9 «Версия объекта»): форма шлёт его, чужая правка между чтением и записью — 409 object_changed
@@ -793,7 +850,7 @@
     const users = arr(j.users).filter((u) => isObj(u) && u.id).map((u) => {
       let own = devs.filter((d) => d.user === u.id);
       if (!own.length && Array.isArray(u.devices)) own = u.devices.filter((d) => isObj(d) && d.id).map(normDevice);
-      return { id: String(u.id), name: String(u.name || u.id), route: normRoute(u.route), routeVer: u.route_ver ? String(u.route_ver) : null, enabled: u.enabled !== false, added: u.added || null, rules: known(u.rules) ? String(u.rules) : null, page: u.page === true, sub: u.sub === true, devices: own.sort(byName) };
+      return { id: String(u.id), name: String(u.name || u.id), route: normRoute(u.route), routeSrc: cfgSrcOf(u.cfg_src), routeInh: normRoute(u.route_inherit), routeVer: u.route_ver ? String(u.route_ver) : null, enabled: u.enabled !== false, added: u.added || null, rules: known(u.rules) ? String(u.rules) : null, page: u.page === true, sub: u.sub === true, devices: own.sort(byName) };
     }).sort(byName);
     streamAliases(users, devs);
     return { users, devices: devs, defaultRoute: normRoute(firstOf(j.default_route, isObj(j.routes) ? j.routes.default : null)),
@@ -866,12 +923,20 @@
       rttMs: num(e.rtt_ms), lossPct: num(e.loss_pct), jitterMs: num(e.jitter_ms),
       // страна выхода сейчас (country) и принятая (country_expected): разные — «было X, стало Y» до «Принять новую страну»
       country: typeof e.country === "string" && e.country ? { code: e.country, was: typeof e.country_expected === "string" && e.country_expected && e.country_expected !== e.country ? e.country_expected : "" } : null,
-      speed: isObj(e.speed) && known(e.speed.mbps) ? { mbps: num(e.speed.mbps), up: num(e.speed.up), ts: num(e.speed.ts) } : null,
+      speed: isObj(e.speed) && known(e.speed.mbps) ? { mbps: num(e.speed.mbps), up: num(e.speed.up), upShort: e.speed.up_short === true, ts: num(e.speed.ts) } : null,
       quota: q ? { period: q.period === "day" ? "day" : "month", limitGb: num(q.limit_gb), resetDay: num(q.reset_day), warnPct: num(q.warn_pct),
         action: ["remove", "standby", "push"].indexOf(q.action) >= 0 ? q.action : "push", usedGb: num(q.used_gb), pct: num(q.pct), reset: q.reset || null, pausedUntil: q.paused_until || null } : null,
       speedSkip: e.speed_skip === true, probeMbDay: num(e.probe_mb_day), lastCheck: num(e.last_check_ts),
       recovering: e.recovering === true, offUntil: num(e.off_until), unstable: e.unstable === true, unstableUntil: num(e.unstable_until),
       manual: e.manual === "standby" || e.manual === "maintenance" ? e.manual : null, manualWhy: e.manual_why === "sub_confirm" ? "sub_confirm" : null,
+      // 3.3.7.16 (договор R-groups-exits-api): адрес подключения «203.0.113.141:51820» / «[2001:db8::2]:2430», семейство
+      // v4 | v6 | name (домен), имя без адреса у автоимени; с какого времени в этом состоянии и правила, что держат его снятым;
+      // rttNorm — норма отклика (rtt_norm, мс; null — меньше часа данных): «обычно N мс»
+      addr: typeof e.addr === "string" ? e.addr : "", ip: ["v4", "v6", "name"].indexOf(e.ip) >= 0 ? e.ip : null,
+      nameShort: typeof e.name_short === "string" && e.name_short ? e.name_short : "", stateSince: num(e.state_since),
+      rulesOn: arr(e.rules_on).filter((x) => isObj(x) && x.id).slice(0, 16).map((x) => ({ id: String(x.id), then: x.then ? String(x.then) : null, since: num(x.since),
+        metric: x.metric ? String(x.metric) : null, value: x.value === undefined ? null : x.value, threshold: x.threshold === undefined ? null : x.threshold, unit: x.unit ? String(x.unit) : null })),
+      rttNorm: num(e.rtt_norm),
     };
   }
   function normGw(j) {
@@ -967,6 +1032,27 @@
     });
     return { kinds, devs };
   }
+  // 3.3.7.16 Ф1/Ф10 (CONTRACT-3316-cfg §5, §7.1): группы пользователей и шаблоны — подменю «Пользователей» (числа, «По
+  // группам»), фильтр списка, метка группы у имени. Группа — {id: ug-<6 hex>, name, users: [uid], ver, path, sub}, шаблон
+  // — {id: t-<6 hex>, name, from_builtin, sections, ver, issued}; чужое (id не по образцу, повтор id) — мимо
+  const UG_ID = /^ug-[0-9a-f]{6}$/, TPL_ID = /^t-[0-9a-f]{6}$/;
+  function normUgroups(j) {
+    const seen = {};
+    const items = arr(isObj(j) ? j.items : null).filter((g) => isObj(g) && typeof g.id === "string" && UG_ID.test(g.id) && !seen[g.id] && (seen[g.id] = true))
+      .map((g) => ({ id: g.id, name: String(g.name || g.id), users: arr(g.users).filter((u) => typeof u === "string"), ver: g.ver ? String(g.ver) : null,
+        path: isObj(g.path) ? g.path : null, sub: isObj(g.sub) ? g.sub : null }));
+    return { items, max: Number(isObj(j) && j.max) || 50 };
+  }
+  function normTemplates(j) {
+    const seen = {};
+    const items = arr(isObj(j) ? j.items : null).filter((x) => isObj(x) && typeof x.id === "string" && TPL_ID.test(x.id) && !seen[x.id] && (seen[x.id] = true))
+      .map((x) => Object.assign({}, x, { name: String(x.name || x.id), sections: isObj(x.sections) ? x.sections : {}, issued: arr(x.issued).filter(isObj) }));
+    const builtin = arr(isObj(j) ? j.builtin : null).filter((x) => isObj(x) && typeof x.id === "string" && /^b-[a-z0-9-]{1,32}$/.test(x.id))
+      .map((x) => Object.assign({}, x, { name: String(x.name || x.id), sections: isObj(x.sections) ? x.sections : {} }));
+    return { items, builtin, max: Number(isObj(j) && j.max) || 50 };
+  }
+  // 3.3.7.17 TrustTunnel (договор В4а, tt.show): объект как есть — его читает часть pages/tt.js; чужое — null
+  const normTt = (j) => (isObj(j) && j.kind === "tt" ? j : null);
   // F7 (GET /api/gw/pending): {scope, left, deadline, token, at} | null. Остаток — по left сервера и часам браузера (at —
   // когда пришёл ответ): часы узла и браузера могут расходиться, срок deadline — только для сверки
   function normPending(j) {
@@ -999,6 +1085,12 @@
   // старше 3.3.7.15 (404) — пометок и полосы ожидания нет, панель работает как прежде
   defRes("reissue", API.gw.reissue, normReissue, { optional: true });
   defRes("pending", API.gw.pending, normPending, { optional: true, after: () => pendArm() });
+  // 3.3.7.16: группы пользователей и шаблоны — по желанию: сервер старше (404) — подменю без них, список как прежде
+  defRes("ugroups", API.ugroups.list, normUgroups, { optional: true });
+  defRes("templates", API.templates.list, normTemplates, { optional: true });
+  // 3.3.7.17 TrustTunnel (В4б): карточка входа GET /api/gw/tt — по желанию: сервер до 3.3.7.17 (404) — строки TrustTunnel
+  // нет и так (её нет в gw/inbounds)
+  defRes("tt", API.tt.show, normTt, { optional: true });
 
   function load(key, o) {
     const opts = o || {};
@@ -1429,7 +1521,7 @@
   // кнопка «Ввести ключ GitHub» на «Протоколах»)
   // policy (группы выходов) живёт в state.json; сборщик пишет размещение и состояние выходов (exits, pool) — вкладка
   // «Группы», метки групп на плитках и выбор групп маршрута видят правки из CLI, бота и другой вкладки (REV-s1-t8-a С-3)
-  const PART_RES = { state: ["overview", "forwards", "gw", "inbounds", "people", "exits", "policy", "rules", "site", "awg", "reissue", "pending"], exits: ["exits", "policy", "overview", "gw", "people"], pool: ["exits", "policy", "overview", "gw", "people", "awg"], panel: ["panel", "github", "inbounds", "site"] };
+  const PART_RES = { state: ["overview", "forwards", "gw", "inbounds", "tt", "people", "exits", "policy", "rules", "site", "awg", "reissue", "pending", "ugroups", "templates"], exits: ["exits", "policy", "overview", "gw", "people"], pool: ["exits", "policy", "overview", "gw", "people", "awg"], panel: ["panel", "github", "inbounds", "site"] };
   let stateTimer = null;
   let stateParts = new Set();
   let stateAll = false;
@@ -1561,7 +1653,43 @@
       openSSE();
       if (!T.es) startPoll();
     }
+    fpArm();
   });
+
+  // ── 7б. «Выходы»: фоновое обновление раз в 10 с по отпечатку (3.3.7.16, решение владельца 03.11) ──────────────
+  // GET /api/gw/exits/fp — {fp, parts: {exits, policy, ranks, speedq}} и ETag (тот же — 304 без тела): сервер только
+  // смотрит stat() файлов. Изменилась часть — перечитать её ответ (exits, policy; ряды — снимок overview, когда потока
+  // SSE нет: с ним ряды приходят сами), подписчикам частей (K.fpSub: очередь «Измерить скорость всех») — список частей.
+  // Опрос — только пока на экране «Выходы» и вкладка видна; цепочкой setTimeout после ответа (правило нагрузки); сервер
+  // прошлой версии (404) — до перезагрузки страницы не спрашиваем.
+  const EXFP_MS = 10000;
+  const EXFP = { timer: null, parts: null, off: false, subs: new Set() };
+  function fpArm() {
+    clearTimeout(EXFP.timer);
+    EXFP.timer = null;
+    if (EXFP.off || S.page !== "exits" || document.hidden || authGate) return;
+    EXFP.timer = setTimeout(fpTick, EXFP_MS);
+  }
+  async function fpTick() {
+    EXFP.timer = null;
+    if (EXFP.off || S.page !== "exits" || document.hidden || authGate || QUIET.on) { fpArm(); return; }
+    try {
+      const j = await API.exits.fp();
+      const parts = isObj(j) && isObj(j.parts) ? j.parts : null;
+      const was = EXFP.parts;
+      if (parts) EXFP.parts = parts;
+      const ch = parts && was ? Object.keys(parts).filter((k) => parts[k] !== was[k]) : [];
+      if (ch.indexOf("exits") >= 0) loadQuiet("exits");
+      if (ch.indexOf("policy") >= 0) loadQuiet("policy");
+      if (ch.indexOf("ranks") >= 0 && !S.sse) loadQuiet("overview");
+      if (ch.length) EXFP.subs.forEach((fn) => { try { fn(ch); } catch (e) { console.error(e); } });
+    } catch (e) {
+      if (e && e.status === 404) EXFP.off = true;           // сервер без отпечатка: обновление — как раньше (поток, опрос)
+    }
+    fpArm();
+  }
+  // часть подписывается на смену частей отпечатка; возвращает отписку
+  const fpSub = (fn) => { EXFP.subs.add(fn); fpArm(); return () => EXFP.subs.delete(fn); };
 
   // ── 7a. Тишина на замер «от вашего устройства до сервера» (BC5; SPEC-browser-channel §6.2 п. 0) ──
   // Пока идёт замер, панель сама на сервер не ходит: поток событий и опрос стоят (stopTransport), плитка здоровья,
@@ -1621,7 +1749,7 @@
     // kind (роль дизайн-системы, docs/k3/DESIGN-SYSTEM.md): primary — основная, одна на карточку | tertiary —
     // второстепенная | ghost — текстовая | dsoft — опасная мягкая (опасная зона, всегда со словом действия) |
     // danger — опасная, только подтверждение в окне | inverse — внутри цветного сообщения |
-    // copy | link; o.md — обычный размер. Обработчик вернул обещание — кнопка показывает «идёт действие» (aria-busy)
+    // copy | link; o.md — обычный размер; o.isz — размер значка (без него 16 у любой кнопки, кроме copy и link — у них 14). Обработчик вернул обещание — кнопка показывает «идёт действие» (aria-busy)
     // o.find (у btn, sw, field, code, sec) — якорь записи описи для поиска: data-find="<id записи SECTIONS>" (3.3.6)
     btn(label, kind, onClick, o = {}) {
       const KC = { primary: "ga-btn--primary", tertiary: "ga-btn--tertiary", ghost: "ga-btn--ghost", danger: "ga-btn--danger", dsoft: "ga-btn--danger-soft", inverse: "ga-btn--inverse", copy: "gx-copy", link: "gx-link" };
@@ -1636,7 +1764,7 @@
       if (o.ml) cls.push("ga-btn--ml");
       if (o.cls) cls.push(o.cls);
       const b = el("button", { type: "button", class: cls.join(" "), "aria-label": o.aria || (label ? null : (o.tip || null)), title: o.tip || null, disabled: o.dis ? true : null, "data-find": o.find || null });
-      if (o.icon) b.append(icon(o.icon, sm || special ? 14 : 16, o.spin ? "gi-spin" : ""));
+      if (o.icon) b.append(icon(o.icon, special ? 14 : o.isz || 16, o.spin ? "gi-spin" : ""));
       if (label) b.append(txt(label));
       if (onClick && !o.dis) b.addEventListener("click", (ev) => { ev.stopPropagation(); U.busyWhile(b, onClick(ev, b)); });
       return b;
@@ -1703,6 +1831,7 @@
       const ico = o.icon && !status ? o.icon : null;
       const tag = !status && !ico && (o.nodot || o.mono);
       const c = el("span", { class: "gx-chip" + (tn ? " gx-chip--" + tn : "") + (tag ? " gx-chip--tag" : "") + (ico ? " gx-chip--icon" : "") + (o.mono ? " gx-chip--mono" : ""), title: o.tip || null });
+      // 12 — осознанно: значок внутри фишки высотой 20 (метка), значок 14 не оставляет полей
       if (ico) c.append(icon(ico, 12));
       c.append(txt(label));
       return c;
@@ -1720,7 +1849,7 @@
     al(tone, title, text, o = {}) {
       const tn = tone === "success" || tone === "warning" || tone === "danger" ? tone : "plain";
       const n = el("div", { class: "gx-al gx-al--" + tn + (o.card ? " gx-al--card" : "") + (o.row ? " gx-al--row" : "") + (o.anim ? " gx-al--anim" : ""), role: o.role || (tn === "danger" ? "alert" : "status") });
-      n.append(el("span", { class: "gx-al__icon" }, tn === "plain" ? icon(o.icon || "circle-info", 18) : icon(AL_GLYPH[tn], 13)));
+      n.append(el("span", { class: "gx-al__icon" }, tn === "plain" ? icon(o.icon || "circle-info", 14) : icon(AL_GLYPH[tn], 14)));
       const body = el("div", { class: "gx-al__body" });
       const tx = el("span", { class: "gx-al__text" });
       if (title) tx.append(el("b", { text: title }), txt(" "));
@@ -1829,7 +1958,7 @@
       const s = el("div", { class: "gx-seg" + (o.full ? " gx-seg--full" : "") + (o.eq ? " gx-seg--eq" : ""), role: o.tabs ? "tablist" : "group", "aria-label": o.aria || o.label || null });
       items.filter(Boolean).forEach((it) => {
         const b = el("button", { type: "button", role: o.tabs ? "tab" : null, "aria-pressed": o.tabs ? null : String(!!it.on), "aria-selected": o.tabs ? String(!!it.on) : null, disabled: it.dis ? true : null, title: it.tip || null });
-        if (it.icon) b.append(icon(it.icon, 15));
+        if (it.icon) b.append(icon(it.icon, 16));
         b.append(txt(it.label));
         if (known(it.n) && it.n !== "") b.append(el("span", { class: "gx-seg__n", text: String(it.n) }));
         if (it.pick && !it.dis) b.addEventListener("click", () => it.pick());
@@ -1852,7 +1981,7 @@
       s.append(el("span", { class: "gx-slide__thumb" }));
       items.forEach((it) => {
         const b = el("button", { type: "button", role: o.tabs ? "tab" : null, "aria-selected": o.tabs ? String(!!it.on) : null, "aria-pressed": o.tabs ? null : String(!!it.on), title: it.tip || it.label || null });
-        if (it.icon) b.append(icon(it.icon, 15));
+        if (it.icon) b.append(icon(it.icon, 16));
         b.append(txt(it.label));
         b.addEventListener("click", () => it.pick && it.pick());
         s.append(b);
@@ -1937,7 +2066,7 @@
       items.filter(Boolean).forEach((c) => {
         const card = el("div", { class: "gx-tc" + (c.cur ? " is-cur" : "") + (c.danger ? " is-danger" : "") + (c.dim ? " is-dim" : "") + (c.cls ? " " + c.cls : ""), "data-hold-row": c.key || null });
         const head = el("div", { class: "gx-tc__head" });
-        if (c.icon) head.append(el("span", { class: "gx-tc__ic" + (c.iconTone ? " gx-tc__ic--" + c.iconTone : "") }, icon(c.icon, 17)));
+        if (c.icon) head.append(el("span", { class: "gx-tc__ic" + (c.iconTone ? " gx-tc__ic--" + c.iconTone : "") }, icon(c.icon, 20)));
         const sub = c.subNode ? el("span", { class: "gx-tc__sub", title: c.subTip || null }, c.subNode) : (c.sub ? el("span", { class: "gx-tc__sub" + (c.mono ? " gx-tc__sub--mono" : ""), text: c.sub, title: c.sub }) : null);
         head.append(el("span", { class: "gx-tc__tt" }, el("span", { class: "gx-tc__title", text: c.title, title: c.title }), sub), ...(c.chipsR || []));
         card.append(head);
@@ -1976,7 +2105,7 @@
       const n = el("div", { class: "gx-list" });
       items.filter(Boolean).forEach((it) => {
         const row = el("div", { class: "gx-list__i" + (it.fresh ? " is-new" : "") + (it.dim ? " is-dim" : "") });
-        if (it.icon) row.append(el("span", { class: "gx-list__ic" + (it.tone ? " gx-list__ic--" + it.tone : "") }, icon(it.icon, 17)));
+        if (it.icon) row.append(el("span", { class: "gx-list__ic" + (it.tone ? " gx-list__ic--" + it.tone : "") }, icon(it.icon, 20)));
         row.append(el("div", { class: "gx-list__b" },
           el("div", { class: "gx-list__t" }, el("span", { class: "gx-list__title" + (it.mono ? " gx-list__title--mono" : ""), text: it.title }), ...(it.tags || [])),
           el("div", { class: "gx-list__meta" }, it.meta || "", it.metaNode || null)));
@@ -2134,7 +2263,7 @@
         const tt = el("div", { class: "gx-card__tt" }, el("div", { class: "gx-card__titlerow" }, el("h2", { class: "gx-h2", text: title }), ...(o.chips || [])));
         if (desc) tt.append(el("div", { class: "gx-desc", text: desc }));
         const lead = el("div", { class: "gx-card__lead" });
-        if (o.icon) lead.append(el("span", { class: "gx-card__ic" + (o.iconTone ? " gx-card__ic--" + o.iconTone : "") }, icon(o.icon, 18)));
+        if (o.icon) lead.append(el("span", { class: "gx-card__ic" + (o.iconTone ? " gx-card__ic--" + o.iconTone : "") }, icon(o.icon, 20)));
         lead.append(tt);
         const head = el("div", { class: "gx-card__head" }, lead);
         const acts = (o.acts || []).filter(Boolean);
@@ -2243,7 +2372,7 @@
       const head = el("div", { class: "gx-sheet__head gx-sheet__head--top" });
       // o.lead — свой узел слева в шапке (аватар человека в «Графике»), иначе значок o.icon
       if (o.lead) head.append(o.lead);
-      else if (o.icon) head.append(el("span", { class: "gx-sheet__ic" + (tone !== "accent" ? " gx-sheet__ic--" + tone : "") }, icon(o.icon, 19)));
+      else if (o.icon) head.append(el("span", { class: "gx-sheet__ic" + (tone !== "accent" ? " gx-sheet__ic--" + tone : "") }, icon(o.icon, 20)));
       const tt = el("div", { class: "gx-sheet__tt" }, el("div", { class: "gx-card__titlerow" }, el("h2", { class: "gx-sheet__title", text: o.title || "" }), ...(o.chips || [])));
       if (o.sub) tt.append(el("div", { class: "gx-sheet__sub", text: o.sub }));
       head.append(tt);
@@ -2453,12 +2582,12 @@
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && closeTopLayer()) ev.preventDefault(); });
 
   // Вопрос кнопкой: true — согласился
-  function confirmDialog({ title, text, okLabel, danger = false, icon: ico, tone, warn = "", list }) {
+  function confirmDialog({ title, text, okLabel, danger = false, icon: ico, tone, warn = "", list, lead }) {
     return new Promise((resolve) => {
       let done = false;
       const fin = (v) => { if (done) return; done = true; resolve(v); };
       const d = openDialog({ stack: true, alert: true, icon: ico || (danger ? "triangle-exclamation" : "circle-info"), tone: tone || (danger ? "danger" : "accent"), title, onClose: () => fin(false),
-        blocks: [U.p(text, { lg: true }), list && list.length ? el("ul", { class: "kk-ul kk-ul--plain" }, list.map((x) => el("li", { text: x }))) : null, warn ? U.al("warning", null, warn) : null] });
+        blocks: [U.p(text, { lg: true, lead: lead || null }), list && list.length ? el("ul", { class: "kk-ul kk-ul--plain" }, list.map((x) => el("li", { text: x }))) : null, warn ? U.al("warning", null, warn) : null] });
       d.setFoot([U.btn(t("c.cancel"), "tertiary", () => { fin(false); d.close(); }, { md: true }), U.btn(okLabel || t("c.confirm"), danger ? "danger" : "primary", () => { fin(true); d.close(); }, { md: true })]);
     });
   }
@@ -2538,7 +2667,7 @@
       el("span", { class: "gx-toast__ic" + (kind !== "success" ? " gx-toast__ic--" + (kind === "info" ? "accent" : kind) : "") }, icon(icoName, 14)),
       el("div", { class: "gx-toast__b" }, el("b", { text: String(title || "") }), desc ? el("span", { text: String(desc) }) : null,
         o && o.act ? el("span", { class: "gx-toast__act" }, U.btn(o.act.label, "tertiary", () => { host.replaceChildren(); o.act.on(); })) : null),
-      el("button", { type: "button", class: "gx-toast__x", "aria-label": t("c.close"), onclick: () => host.replaceChildren() }, icon("xmark", 13)));
+      el("button", { type: "button", class: "gx-toast__x", "aria-label": t("c.close"), onclick: () => host.replaceChildren() }, icon("xmark", 16)));
     host.replaceChildren(node);
     // 3.3.3 (T-333 №9): идёт знакомство — тост над карточкой тура, а не на её «Назад / Далее»
     const tb = document.querySelector(".kk-tour");
@@ -2836,7 +2965,7 @@
       card.lastChild.style.borderRadius = x.btn === "pill" ? "999px" : x.radius * 0.8 + "px";
       pic.append(col, card);
       const name = el("span", { class: "gx-preset__name" }, el("span", { text: t(x.name) }));
-      if (wide && on) name.append(icon("circle-check-fill", 15));
+      if (wide && on) name.append(icon("circle-check-fill", 14));
       grid.append(el("button", { type: "button", class: "gx-preset", "aria-pressed": String(on), onclick: () => setLook({ accent: x.accent, tint: x.tint, radius: x.radius, btn: x.btn, cards: x.cards }) }, pic, name));
     });
     return grid;
@@ -2858,6 +2987,7 @@
       const b = el("button", { type: "button", class: "gx-swatch" + (k === "auto" ? " gx-swatch--auto" : ""), role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1", "aria-label": nm, title: nm, "data-accent": k, onclick: () => setLook({ accent: k }) });
       if (k === "auto") { b.style.setProperty("--sw-a", two[0]); b.style.setProperty("--sw-b", two[1]); } else b.style.background = c;
       b.style.color = fg;
+      // галочка 12 у «Авто» — осознанно: кружок «Авто» поделён на два цвета, крупная галочка закрывает оба
       if (on) { b.style.boxShadow = "0 0 0 2px var(--surface), 0 0 0 4px " + c; b.append(icon("check", k === "auto" ? 12 : 16)); }
       box.append(b);
     });
@@ -2999,9 +3129,9 @@
   // Предпросмотр «Вида» в «Настройках»: мини-панель на настоящих компонентах дизайн-системы — меню, карточка с
   // таблицей, статусом, сообщением и кнопками. Атрибуты <html> общие, поэтому выбранный вид виден сразу.
   function lookPreview() {
-    const item = (ico, label, cur) => el("span", { class: "kk-pv__nav" + (cur ? " is-cur" : "") }, icon(ico, 15), el("span", { text: label }));
+    const item = (ico, label, cur) => el("span", { class: "kk-pv__nav" + (cur ? " is-cur" : "") }, icon(ico, 16), el("span", { text: label }));
     const card = el("div", { class: "gx-card kk-pv__card" },
-      el("div", { class: "gx-card__head" }, el("div", { class: "gx-card__lead" }, el("span", { class: "gx-card__ic" }, icon("globe", 18)),
+      el("div", { class: "gx-card__head" }, el("div", { class: "gx-card__lead" }, el("span", { class: "gx-card__ic" }, icon("globe", 20)),
         el("div", { class: "gx-card__tt" }, el("h3", { class: "gx-h2", text: t("site.maskT") }), el("div", { class: "gx-desc", text: t("lk.pvDesc") })))),
       // «Подробность» меняет число строк: минимализм — главное, баланс — без мелочей, детально — всё
       U.kv([{ k: t("site.maskState"), v: t("ov.on"), main: true, chip: U.chip(t("site.ngOn"), "success") },
@@ -3250,8 +3380,9 @@
     { id: "settings", icon: "gear", label: "nav.settings" },
   ];
   // nav2 r1: «Диагностики» в меню нет — её части в «Обзоре» группой «Проверка сервера» (решение владельца 23.10), старые
-  // адреса #diag… ведут туда (navState). Будущий раздел — серым в первом уровне, только «Сценарии · этап 3» (после «Схемы»)
-  const NAV_SOON = [{ id: "scenarios", icon: "flow", label: "n2.scenarios", soon: "n2.stage3", after: "scheme" }];
+  // адреса #diag… ведут туда (navState). Будущий раздел — серым в первом уровне ({id, icon, label, soon, after}); сейчас
+  // таких нет: «Сценарии · этап 3» убраны (r3 п. 3, правило владельца — серых заглушек того, чего нет в выпуске, не показываем)
+  const NAV_SOON = [];
   // Телефон (3.3.6, решение координатора 15.10 №4): вкладки «Обзор · Люди · Выходы · Ещё»; третья — «Протоколы», если
   // выходов на узле нет. Пока выходы не загружены — как в прошлый раз (память браузера), впервые — «Выходы»
   const PHONE_TABS = ["overview", "people"];
@@ -3371,6 +3502,7 @@
     S.auth = "unknown";
     hostHealthForget();
   }
+  // логотип 18 у маленького — осознанно: знак, а не значок шкалы, размер задаёт место логотипа в шапке
   function logoNode(small) { return el("div", { class: "gx-logo" + (small ? " gx-logo--sm" : ""), "aria-hidden": "true" }, icon("logo", small ? 18 : 20)); }
   function navButton(n, kind) {
     const cur = n.id === S.page;
@@ -3383,7 +3515,7 @@
     }
     if (kind === "top") return el("button", { type: "button", "data-goto": n.id, "aria-current": cur ? "page" : null }, icon(n.icon, 16), txt(t(n.label)));
     // пункт меню — короткое имя («Пользователи» одной строкой, круг 1 Д2), полное — подсказкой; заголовок экрана — полное
-    const b = el("button", { type: "button", class: "gx-nav__item", "data-goto": n.id, "aria-current": cur ? "page" : null, title: n.short ? t(n.label) : null }, icon(n.icon, 18), el("span", { class: "gx-nav__label", text: t(n.short || n.label) }));
+    const b = el("button", { type: "button", class: "gx-nav__item", "data-goto": n.id, "aria-current": cur ? "page" : null, title: n.short ? t(n.label) : null }, icon(n.icon, 16), el("span", { class: "gx-nav__label", text: t(n.short || n.label) }));
     const bd = badgeNode(n.id);
     b.append(bd);
     return b;
@@ -3408,7 +3540,7 @@
         el("div", { class: "gx-sess" }, el("div", { class: "gx-sess__top" }, icon("server", 16), el("span", { class: "gx-sess__title", id: "verText", text: versionText() }),
           showLogout() ? el("button", { type: "button", class: "gx-sess__out", title: t("c.logout"), onclick: logout }, icon("logout", 14), txt(t("c.logout"))) : null)),
         // nav2 r1 (эталон 23.10): «Внешний вид» — внизу меню, под версией; ведёт туда же, что «Вид» в шапке, — «Настройки › Вид»
-        el("button", { type: "button", class: "gx-nav__item gx-side__look", "data-look": "side", onclick: () => goNav("settings", { tab: "look" }) }, icon("palette", 18), el("span", { class: "gx-nav__label", text: t("sh.look") }))));
+        el("button", { type: "button", class: "gx-nav__item gx-side__look", "data-look": "side", onclick: () => goNav("settings", { tab: "look" }) }, icon("palette", 16), el("span", { class: "gx-nav__label", text: t("sh.look") }))));
   }
   // пункты меню первого уровня с будущими разделами (серым, не нажимаются; полное «когда» — в подсказке)
   function navWithSoon(kind) {
@@ -3418,7 +3550,7 @@
       NAV_SOON.filter((x) => x.after === n.id).forEach((x) => {
         const when = n2Soon(x.soon), tip = t("n2.soonTip", { what: t(x.label), when });
         out.push(kind === "icons" ? el("span", { class: "gx-nav__item gx-nav__item--soon", "aria-disabled": "true", "data-soon": x.id, title: tip, "aria-label": tip }, icon(x.icon, 20))
-          : el("span", { class: "gx-nav__item gx-nav__item--soon", "aria-disabled": "true", "data-soon": x.id, title: tip }, icon(x.icon, 18), el("span", { class: "gx-nav__label", text: t(x.label) }), el("span", { class: "gx-soon", text: when })));
+          : el("span", { class: "gx-nav__item gx-nav__item--soon", "aria-disabled": "true", "data-soon": x.id, title: tip }, icon(x.icon, 16), el("span", { class: "gx-nav__label", text: t(x.label) }), el("span", { class: "gx-soon", text: when })));
       });
     });
     return out;
@@ -3429,12 +3561,12 @@
     if (!KS) return null;
     const on = SM(), tip = t(on ? "stm.hbOn" : "stm.hbOff");
     const b = el("button", { type: "button", class: "gx-iconbtn ks-hbtn", id: "streamToggle", "aria-pressed": String(on), "aria-label": tip,
-      onclick: () => (SM() ? streamOff(true) : KS.set(true)) }, icon(on ? "eye-slash" : "eye", 18));
+      onclick: () => (SM() ? streamOff(true) : KS.set(true)) }, icon(on ? "eye-slash" : "eye", 16));
     return el("span", { class: "ks-hw" }, b, el("span", { class: "ks-tip", "aria-hidden": "true", text: tip }));
   }
   function streamPhoneMenu(dark) {
     if (!KS) return null;
-    const b = el("button", { type: "button", class: "ga-btn ga-btn--tertiary kk-mhead__fs", id: "streamMenu", "aria-label": t("c.more"), title: t("c.more"), "aria-haspopup": "menu", "aria-expanded": "false" }, icon("ellipsis", 18));
+    const b = el("button", { type: "button", class: "ga-btn ga-btn--tertiary kk-mhead__fs", id: "streamMenu", "aria-label": t("c.more"), title: t("c.more"), "aria-haspopup": "menu", "aria-expanded": "false" }, icon("ellipsis", 16));
     b.addEventListener("click", (ev) => {
       ev.stopPropagation();
       openMenu(b, [{ label: t("stm.title"), icon: "eye-slash", checked: SM(), on: () => (SM() ? streamOff(true) : KS.set(true)) },
@@ -3500,7 +3632,7 @@
     if (!KS) return null;
     const on = SM();
     const sw = el("button", { type: "button", class: "gx-sw ks-swh", role: "switch", "aria-checked": String(on) },
-      el("span", { class: "gx-card__ic" }, icon("eye-slash", 18)),
+      el("span", { class: "gx-card__ic" }, icon("eye-slash", 20)),
       el("span", { class: "gx-sw__t" }, el("span", { text: t("stm.title") }), el("span", { text: t("stm.desc") }), el("span", { class: "ks-local", text: t("stm.local") })),
       el("span", { class: "gx-track" }));
     sw.addEventListener("click", () => KS.set(!KS.on));
@@ -3525,7 +3657,7 @@
     head.replaceChildren();
     const dark = S.theme === "dark";
     const title = pageTitle(S.page);
-    const refreshBtn = el("button", { type: "button", class: "gx-iconbtn", id: "refreshBtn", "aria-label": t("c.refresh"), title: t("c.refresh"), onclick: (ev) => manualRefresh(ev.currentTarget) }, icon("arrow-rotate-right", 18));
+    const refreshBtn = el("button", { type: "button", class: "gx-iconbtn", id: "refreshBtn", "aria-label": t("c.refresh"), title: t("c.refresh"), onclick: (ev) => manualRefresh(ev.currentTarget) }, icon("arrow-rotate-right", 16));
     // Телефон (3.3.6, макет «Kaskad Mobile»): название раздела и одна главная кнопка раздела, ниже — точка состояния
     // и адрес сервера одной строкой («обновлено 12:14» / «нет связи с сервером»). «Обновить» и «Вид» — в «Ещё».
     // Раздел из «Ещё» — со строкой «‹ Ещё»; деталь во весь экран (человек, протокол, выход) рисует свою строку
@@ -3561,20 +3693,20 @@
       // UI-3 (владелец 20.10): шапка в одну линию. Имя узла — слева в полном меню, крошки «узел › раздел» нет; в меню
       // «Значки» имени узла нигде нет — коротко перед заголовком в той же строке. Детали на компьютере открываются
       // шторкой со своей шапкой (T3) — второго уровня в шапке страницы нет
-      if (mode === "icons" && look.density !== "min") tt.append(el("div", { class: "gx-crumb" }, el("span", { id: "crumbHost", text: hostName(), title: hostTip() || null }), icon("chevron-right", 12)));
+      if (mode === "icons" && look.density !== "min") tt.append(el("div", { class: "gx-crumb" }, el("span", { id: "crumbHost", text: hostName(), title: hostTip() || null }), icon("chevron-right", 14)));
       // UI-5 (r2 §1, T13): вложенная страница — крошки «Настройки › Группа ›» в той же строке, заголовок — часть
       let ph = null;
       try { ph = PAGES[S.page] && PAGES[S.page].head ? PAGES[S.page].head() : null; } catch (e) { console.error(e); ph = null; }
-      if (ph && ph.crumb && ph.crumb.length) tt.append(el("div", { class: "gx-crumb gx-crumb--path" }, ph.crumb.map((c) => [el("span", { text: c, title: c }), icon("chevron-right", 12)]).flat()));
+      if (ph && ph.crumb && ph.crumb.length) tt.append(el("div", { class: "gx-crumb gx-crumb--path" }, ph.crumb.map((c) => [el("span", { text: c, title: c }), icon("chevron-right", 14)]).flat()));
       const h1 = ph && ph.title ? ph.title : title;
       tt.append(el("h1", { class: "gx-h1", text: h1, title: h1 }));
       head.append(tt);
     }
     head.append(el("div", { class: "gx-head__sp" }), findButton(mode === "top" ? "icon" : "field"), connChip(), refreshBtn, fontSwitch(false),
       streamBtn(),
-      el("button", { type: "button", class: "gx-iconbtn", id: "themeToggle", "aria-label": dark ? t("sh.themeLight") : t("sh.themeDark"), title: dark ? t("sh.themeLight") : t("sh.themeDark"), onclick: () => setLook({ theme: dark ? "light" : "dark" }) }, icon(dark ? "sun" : "moon", 18)),
+      el("button", { type: "button", class: "gx-iconbtn", id: "themeToggle", "aria-label": dark ? t("sh.themeLight") : t("sh.themeDark"), title: dark ? t("sh.themeLight") : t("sh.themeDark"), onclick: () => setLook({ theme: dark ? "light" : "dark" }) }, icon(dark ? "sun" : "moon", 16)),
       el("button", { type: "button", class: "gx-viewbtn", title: t("sh.view"), onclick: () => goNav("settings", { tab: "look" }) }, icon("sliders", 16), el("span", { class: "gx-viewbtn__t", text: t("sh.view") })));
-    if (mode === "top" && showLogout()) head.append(el("button", { type: "button", class: "gx-iconbtn", "aria-label": t("c.logout"), title: t("c.logout"), onclick: logout }, icon("logout", 18)));
+    if (mode === "top" && showLogout()) head.append(el("button", { type: "button", class: "gx-iconbtn", "aria-label": t("c.logout"), title: t("c.logout"), onclick: logout }, icon("logout", 16)));
   }
   // Нижние вкладки телефона: значок тревоги — только у раздела с поломкой (выходы, протоколы) и у «Ещё» (сумма тревог
   // разделов внутри); раздел из «Ещё» подсвечивает «Ещё»
@@ -3682,7 +3814,7 @@
     const nameIn = U.input({ ac: "username", lg: true, aria: t("login.login"), name: "username", ph: t("login.loginPh"), onEnter: () => input.focus() });
     // ошибка входа — сообщением «ошибка» дизайн-системы, поле пароля подсвечено (aria-invalid)
     const errText = el("span", { class: "gx-al__text" });
-    const err = el("div", { class: "gx-al gx-al--danger kk-login__err", role: "alert" }, el("span", { class: "gx-al__icon" }, icon("xmark", 13)), el("div", { class: "gx-al__body" }, errText));
+    const err = el("div", { class: "gx-al gx-al--danger kk-login__err", role: "alert" }, el("span", { class: "gx-al__icon" }, icon("xmark", 14)), el("div", { class: "gx-al__body" }, errText));
     const setErr = (m) => { errText.textContent = m || ""; err.hidden = !m; if (m) input.setAttribute("aria-invalid", "true"); else input.removeAttribute("aria-invalid"); };
     setErr(message || "");
     input.addEventListener("input", () => { if (input.getAttribute("aria-invalid")) input.removeAttribute("aria-invalid"); });
@@ -3843,7 +3975,7 @@
   function findButton(kind) {
     const tip = t("find.aria") + (kind === "phone" || kind === "phoneIcon" ? "" : " · " + findKeys());
     if (kind === "icon" || kind === "phoneIcon") {
-      return el("button", { type: "button", class: "gx-iconbtn kk-findbtn" + (kind === "phoneIcon" ? " kk-findbtn--m" : ""), id: "findBtn", "aria-label": t("find.aria"), "aria-haspopup": "dialog", title: tip, onclick: () => openFind() }, icon("magnifier", 18));
+      return el("button", { type: "button", class: "gx-iconbtn kk-findbtn" + (kind === "phoneIcon" ? " kk-findbtn--m" : ""), id: "findBtn", "aria-label": t("find.aria"), "aria-haspopup": "dialog", title: tip, onclick: () => openFind() }, icon("magnifier", 16));
     }
     const b = el("button", { type: "button", class: "gx-search-in kk-hfind" + (kind === "phone" ? " kk-hfind--m" : ""), id: "findBtn", "aria-label": t("find.aria"), "aria-haspopup": "dialog", title: tip, onclick: () => openFind() },
       icon("magnifier", 16), el("span", { class: "kk-hfind__t", text: kind === "phone" ? t("find.btn") : t("find.ph") }));
@@ -3868,7 +4000,7 @@
     // Часть» второй строкой · справа ↵ у выбранной; будущие — серыми с выпуском. Подсказки клавиш — «Enter — перейти»
     // в подписи первой группы; «Отмена» на компьютере — клавишей Esc (имя кнопки — «Отмена» для чтения с экрана)
     const box = el("div", { class: "gx-find", role: "dialog", "aria-modal": "true", "aria-label": t("find.aria") },
-      el("div", { class: "gx-find__in" }, icon("magnifier", phone ? 18 : 16), input,
+      el("div", { class: "gx-find__in" }, icon("magnifier", 16), input,
         phone ? el("button", { type: "button", class: "ga-btn ga-btn--ghost ga-btn--sm gx-find__x", onclick: () => close() }, txt(t("c.cancel")))
           : el("button", { type: "button", class: "gx-find__esc", "aria-label": t("c.cancel"), title: t("c.cancel"), onclick: () => close() }, el("kbd", { class: "ga-kbd", text: "Esc", "aria-hidden": "true" }))),
       el("div", { class: "gx-cmdk" }, live, res, msg));
@@ -4070,6 +4202,9 @@
   // Фильтр «Людей» в адресе (nav2 r1: #people?show=all|on|off|disabled|noexit) ↔ фильтр списка P.people.filter
   const PP_SHOW = { all: "all", on: "online", off: "offline", disabled: "off", noexit: "noexit", wait: "wait" };
   const PP_ADDR = { all: "all", online: "on", offline: "off", off: "disabled", noexit: "noexit", wait: "wait" };
+  // 3.3.7.16 Г4: фильтр по группе пользователей — #people?show=ug-<6 hex> | nogroup («Без группы»); в P.people.filter
+  // то же значение (фильтры выше — словами, группы — своим id)
+  const PP_GROUP = /^(?:ug-[0-9a-f]{6}|nogroup)$/;
   // Опись разделов (UX-FOUNDATION §3.2–§3.3, F0) — одна схема адресов на все разделы:
   // #<раздел>?tab=<вкладка>&focus=<объект>&open=<окно>&from=…&view=…&trace=…&pin=1. По описи navState принимает адрес
   // (и раздела, который ещё не загружен), а buildPage создаёт <section data-page>, если её нет в index.html.
@@ -4118,7 +4253,10 @@
       items: [
         { id: "inbounds.awg", kind: "card", label: "awg.title", hint: "awg.desc", syn: "find.awgSyn", need: "awg", at: { focus: "inbounds.awg" } },
       ] },
-    { id: "people", label: "nav.people", lazy: null, i18n: false, syn: "find.peopleSyn", focus: FOCUS_ID, open: ["route", "settings", "add", "device"], tabs: [],
+    // 3.3.7.16: части «Группы пользователей» (pgroups, focus — группа ug-…) и «Шаблоны» (templates, focus — шаблон t-…) —
+    // pages/ugroups.js и pages/templates.js; без tab — список (фильтр — ?show=)
+    { id: "people", label: "nav.people", lazy: null, i18n: false, syn: "find.peopleSyn", focus: /^(?:[ud]-[0-9a-f]{8}|ug-[0-9a-f]{6}|t-[0-9a-f]{6})$/, open: ["route", "settings", "add", "device"],
+      tabs: [{ id: "pgroups", label: "n2.ppGroups" }, { id: "templates", label: "n2.ppTpl" }],
       items: [
         { id: "people.add", kind: "action", label: "pp.addUser", syn: "find.addUserSyn", at: { open: "add" } },
         { id: "people.device", kind: "action", icon: "smartphone", label: "pp.addDevice", syn: "find.addDevSyn", mark: false, at: { open: "device" } },
@@ -4173,6 +4311,8 @@
         { id: "settings.gwOn", kind: "field", group: "st.gw", label: "ov.gwEnable", syn: "find.gwOnSyn", need: "gwOff", at: { tab: "gateway", focus: "settings.gwOn" } },
         // 3.3.7.15 F6 (№13 r2, Ш1): «Сменить» у «Сети шлюза» — окно «Сменить сеть шлюза»
         { id: "settings.gwNet", kind: "action", group: "st.gw", label: "gw.title", hint: "st.gwNetD", syn: "find.gwNetSyn", need: "gw", at: { tab: "gateway", focus: "settings.gwNet" } },
+        // 3.3.7.17 V6T V6 (П-1 REV-3317-V6T-V6): «IPv6 для устройств» — «Настроить…» строки «Шлюза» (pages/v6.js)
+        { id: "settings.gwV6", kind: "action", group: "st.gw", label: "find.gwV6", syn: "find.gwV6Syn", need: "gw", at: { tab: "gateway", focus: "settings.gwV6" } },
         { id: "settings.bot", kind: "card", group: "st.botAgent", label: "find.bot", hintUx: "tb.sub", syn: "find.botSyn", at: { tab: "bot", focus: "settings.bot", open: "bot" } },
         { id: "settings.mcp", kind: "card", group: "st.botAgent", label: "find.mcp", hintUx: "ak.sub", syn: "find.mcpSyn", at: { tab: "bot", focus: "settings.mcp", open: "mcp" } },
         // этап 1 (T8): «Уведомления» — что бот присылает (у сервера без политики карточки нет)
@@ -4242,7 +4382,8 @@
       // nav2 r1 (поиск ⌘K): части раздела — записью «Раздел › Часть» с адресом части; будущие — тоже находятся, но серым
       // с выпуском, и Enter их не открывает (kind: soon). Фильтры «Людей» — тоже части, адрес — #people?show=<фильтр>
       if (N2[s.id]) N2[s.id].forEach(([, gl, items]) => items.forEach(([id, l, ic, soon]) => {
-        const label = t(l), path = [t(s.label)].concat(gl !== s.label && t(gl) !== label ? [t(gl)] : []), arg = N2_ARG[s.id] || "tab";
+        // часть с вкладкой в описи (у «Пользователей» — «Группы пользователей», «Шаблоны», 3.3.7.16) — адрес ?tab=, не фильтр
+        const label = t(l), path = [t(s.label)].concat(gl !== s.label && t(gl) !== label ? [t(gl)] : []), arg = s.tabs.some((x) => x.id === id) ? "tab" : N2_ARG[s.id] || "tab";
         if (soon) out.push({ id: s.id + ".soon." + id, kind: "soon", sec: s.id, path, label, words: words(l), icon: ic, soon: n2Soon(soon), mark: false, href: "" });
         else out.push({ id: s.id + ".part." + id, kind: "part", sec: s.id, path, label, words: words(l), icon: ic, tab: arg === "tab" ? id : "", mark: false, href: "#" + s.id + qs({ [arg]: id }) });
       }));
@@ -4277,7 +4418,7 @@
     const show = q.get("show") || "";
     return { page: sec.id, tab: sec.tabs.some((x) => x.id === tab) ? tab : "", focus: navOk(sec.focus, focus) || isItem(sec, focus) ? focus : null,
       open: navOk(sec.open, open) ? open : "", from: q.get("from") || "", view: q.get("view") === "list" ? "list" : "", trace: TRACE_REF.test(trace) ? trace : null,
-      pin: TRACE_REF.test(trace) && q.get("pin") === "1", show: sec.id === "people" && Object.prototype.hasOwnProperty.call(PP_SHOW, show) ? show : "" };
+      pin: TRACE_REF.test(trace) && q.get("pin") === "1", show: sec.id === "people" && (Object.prototype.hasOwnProperty.call(PP_SHOW, show) || PP_GROUP.test(show)) ? show : "" };
   }
   function pageFromHash() { return navState().page; }
   // #settings/gateway?focus=… → #settings?tab=gateway&focus=… (без новой записи истории): дальше всё читает один вид адреса
@@ -4545,7 +4686,7 @@
   // Один порядок протоколов везде (владелец 20.10, BRIEF-UI-4-r2-owner): как в разделе «Протоколы» — установленные на
   // узле в порядке сервера; пока он не известен (или протокол не установлен) — канонический. От порядка выдачи доступа
   // не зависит. Плашки в «Людях» — короткими подписями (ibx.*), полное имя — в подсказке и для диктора.
-  const PROTO_CANON = ["wg", "awg2", "awg3", "vless", "hy2", "socks5", "l2tp", "ikev2", "awg1", "pptp", "sstp", "openvpn", "ocserv"];
+  const PROTO_CANON = ["wg", "awg2", "awg3", "vless", "hy2", "tt", "socks5", "l2tp", "ikev2", "awg1", "pptp", "sstp", "openvpn", "ocserv"];
   const protoInstalled = () => (R.inbounds.loaded && Array.isArray(R.inbounds.data) ? R.inbounds.data.filter((r) => r.installed).map((r) => r.kind) : []);
   function protoSort(kinds) {
     const inst = protoInstalled();
@@ -4597,7 +4738,7 @@
     if (Array.isArray(a)) return a.map((x) => (isObj(x) ? String(x.detail || x.text || "") : String(x))).filter(Boolean);
     return R.gw.data ? R.gw.data.problems : [];
   };
-  // Состояние входа для людей: выключен / ждёт шлюза / работает / не работает / неизвестно.
+  // Состояние входа для людей: выключен / ждёт шлюза / ждёт первого устройства / работает / не работает / неизвестно.
   // Шлюз выключен — службы протоколов стоят так и задумано (сервер отдаёт running:false): это ожидание, не поломка.
   // Сборщик молчит (liveOff) — неизвестно: ни поток, ни ответ GET, полученный раньше, не знают, работает ли вход сейчас.
   function ibState(r) {
@@ -4607,6 +4748,8 @@
     if (gwEnabled() === false) return { key: "wait", tone: "off", text: t("ib.waitGw") };
     const l = lvInb(r.kind);
     const run = liveOff() ? null : (l && known(l.running) ? !!l.running : r.running);
+    // не запущен так и задумано (TrustTunnel без учётных записей не стартует) — ожидание, не поломка (R-tt-empty)
+    if (run === false && (l && known(l.idle) ? l.idle === true : r.idle)) return { key: "wait", tone: "off", text: t("ib.waitDevice") };
     // служба идёт, а сертификат Hysteria2 негоден — клиенты не подключатся: «не работает», как на карточке (ux.js
     // protoModel) и в счёте «Обзора» (REV-3373 З-2)
     if (run === true && isObj(r.fail) && r.fail.why === "cert") return { key: "down", tone: "danger", text: t("ib.down") };
@@ -4648,7 +4791,7 @@
   // Вид выхода для людей: «AWG 2.0», «VLESS»; служебные виды пула (bad — ключ не разобран) словом не пишутся — о них
   // говорят чип и текст проблемы
   // Выход через xray (этап 1, T1): вид «xray», протокол — в proto; «vless» — вид такого выхода в 3.3.5 и раньше
-  const EXIT_PROTO = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess" };
+  const EXIT_PROTO = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", trusttunnel: "TrustTunnel" };   // trusttunnel — стык С-8 (SPEC-TT)
   const isXrayExit = (r) => !!r && (r.kind === "xray" || r.kind === "vless");
   const EXIT_KIND = { awg: "AWG" };
   const exitKindText = (r) => (r.wg ? "WireGuard" : isXrayExit(r) ? EXIT_PROTO[r.proto || "vless"] || ""
@@ -4671,6 +4814,8 @@
     group_regrouped: ["arrow-right-arrow-left", "success"],        // F14: «Разложить заново» выполнено
     settings_reverted: ["triangle-exclamation", "warning"],        // F7: подтверждения не было — настройки возвращены
     settings_revert_failed: ["circle-xmark", "danger"],            // F7: вернуть не удалось (порт занят, изменили)
+    addr_dark: ["ban", "danger"], addr_dark_host: ["triangle-exclamation", "danger"],   // Ш9: адрес замолчал (сторож)
+    addr_back: ["circle-check", "success"],                       // Ш9: снова принимает / «Вернуть»
   }, EV_ICON);
   // здоровье сервера (host_*, hostmon): тон — по ключу события: хуже (crit — danger), легче, не проверяется — warning; норма — success
   const HOST_LOOK = { raise: ["server", "warning"], lower: ["server", "warning"], na: ["circle-question", "warning"], probes_hint: ["server", "warning"], clear: ["circle-check", "success"] };
@@ -4830,19 +4975,26 @@
   // таким; «блок» — устройство без интернета. before — действующий {via, fail, from}, rt — выбор routePicker,
   // inh — что достанется при «как у …» ({via, fail, from}), whom — «за устройством» / «за человеком».
   function routeSummary(before, rt, inh, whom) {
-    const fromText = (f) => t("route.from." + (f === "device" ? "device" : f === "user" ? "user" : "default"));
+    // откуда путь; 3.3.7.16 Ф2: «как выше» участника группы пользователей — путь группы или шаблона (r.srcName)
+    const fromText = (r) => { const f = r && r.from;
+      if (f === "ugroup") return t("route.from.ugroup", { name: r.srcName });
+      if (f === "tpl") return t("route.from.tpl", { name: r.srcName });
+      return t("route.from." + (f === "device" ? "device" : f === "user" ? "user" : "default")); };
     const own = rt.via !== "inherit";
     const after = own ? { via: rt.via, fail: rt.fail || (before ? before.fail : "block"), from: whom } : inh;
     const through = routeThrough;
     const leak = (r) => (!r ? "" : r.via === "direct" ? "always" : effFail(r) === "direct" ? "fail" : "");
     const same = !!before && !!after && before.via === after.via && (!through(after) || before.fail === after.fail);
-    const list = [t("route.sumBefore", { r: routeText(before, true), from: fromText(before && before.from) }),
-      t("route.sumAfter", { r: routeText(after, true), from: own ? t(whom === "device" ? "route.sumOwnDev" : whom === "user" ? "route.sumOwnUser" : "route.from.default") : fromText(after && after.from) })];
+    const list = [t("route.sumBefore", { r: routeText(before, true), from: fromText(before) }),
+      t("route.sumAfter", { r: routeText(after, true), from: own ? t(whom === "device" ? "route.sumOwnDev" : whom === "user" ? "route.sumOwnUser" : "route.from.default") : fromText(after) })];
     let warn = "";
     if (same) list.push(t(own ? "route.sumSame" : "route.sumSameInh"));
     else if (after && after.via === "block") warn = t(whom === "device" ? "route.sumBlock" : whom === "user" ? "route.sumBlockUser" : "route.sumBlockDefault");
     else if (leak(after) && leak(after) !== leak(before)) warn = t(leak(after) === "always" ? "route.hintDirect" : "route.sumLeakFail");
-    return { list, warn, same, danger: !same && !!after && (after.via === "block" || after.via === "direct"), after };
+    // leaks — окно сказало «мимо выходов» (отдельное «Пускать напрямую?» или предупреждение об отказе): запись идёт с
+    // direct_ok (3.3.7.16, REV-3316-a2 С-1 — «как выше» по группе пользователей без него сервер не запишет)
+    const leaks = !same && !!after && (after.via === "direct" || (!!leak(after) && leak(after) !== leak(before)));
+    return { list, warn, same, danger: !same && !!after && (after.via === "block" || after.via === "direct"), after, leaks };
   }
   async function confirmRoute(name, before, rt, inh, whom) {
     const s = routeSummary(before, rt, inh, whom);
@@ -4863,14 +5015,314 @@
   // «Как у …» с именем и тем, что действует сейчас (владелец, 3.3.2: «Как у человека» было непонятно): устройство —
   // «Как у человека «Мама» — сейчас: Пул выходов» (у человека своего нет — «… — сейчас: по умолчанию сервера: …»),
   // человек — «Как по умолчанию — сейчас: …»
-  const inheritOwnerLabel = (u) => {
+  const inheritOwnerLabel = (u, d) => {
+    const tpl = d && inhFrom(d.routeInh) === "tpl" ? d.routeInh : null;        // своё устройство по шаблону — путь шаблона
+    if (tpl) return t("route.inheritTplNow", { name: tpl.srcName, r: routeText(tpl, true) });
     if (!u) return t("route.inheritOwner");
     const now = userRouteNow(u);
     return t(u.route ? "route.inheritOwnerNow" : "route.inheritOwnerDef", { name: u.name, r: routeText(now, true) });
   };
-  const inheritDefaultLabel = () => { const now = defaultRouteNow(); return now ? t("route.inheritDefaultNow", { r: routeText(now, true) }) : t("route.inheritDefault"); };
+  // «Как по умолчанию» пользователя и «Как у пользователя» устройства — что даст выбор сейчас (сервер: route_inherit,
+  // cfg.Inherit). 3.3.7.16 Ф2: участник группы пользователей получает путь группы (или своего шаблона), а не узла;
+  // устройство со своим шаблоном — путь шаблона (REV-3316-a2 С-1: окно говорило «пул», а запись уводила «напрямую»)
+  const userInhNow = (u) => (u && u.routeInh ? u.routeInh : defaultRouteNow());
+  const devInhNow = (d) => (d && d.routeInh ? d.routeInh : userRouteNow(findUser(d && d.user)));
+  const inhFrom = (r) => (r && (r.from === "ugroup" || r.from === "tpl") ? r.from : "");
+  const inheritDefaultLabel = (u) => {
+    const now = userInhNow(u);
+    if (inhFrom(now)) return t(now.from === "tpl" ? "route.inheritTplNow" : "route.inheritGroupNow", { name: now.srcName, r: routeText(now, true) });
+    return now ? t("route.inheritDefaultNow", { r: routeText(now, true) }) : t("route.inheritDefault");
+  };
+  const inheritHintOf = (r, dflt) => (inhFrom(r) === "ugroup" ? "route.hintInheritGroup" : inhFrom(r) === "tpl" ? "route.hintInheritTpl" : dflt);
+  // 409 direct_ok: «как выше» ведёт мимо выходов, а сводка окна этого не знала (данные устарели) — «Пускать
+  // напрямую?» со списком сервера (имена — textContent) и повтор с direct_ok
+  // окно «Пускать напрямую?» по отказу сервера → Promise<bool>; строки: устройства data.direct, пользователи
+  // data.direct_users (у них новые устройства — участник группы без устройств тоже назван, REV-merge-16-into-17 П7),
+  // маршрут узла data.default (03.11)
+  async function directAsk(e) {
+    // строка списка (Claude Design «Уровни» МВ): устройство · пользователь · куда · при отказе; первая фраза — текст сервера
+    // («N устройств пойдут мимо выходов — подтвердите.»)
+    const d = isObj(e && e.data) ? e.data : {};
+    const list = arr(d.direct).filter(isObj).map((x) => [String((isObj(x.device) && x.device.name) || ""),
+      isObj(x.user) && x.user.name ? String(x.user.name) : "", x.via ? cfgValText({ via: String(x.via) }, "via") : "",
+      x.via && routeThrough({ via: String(x.via) }) ? t(x.fail === "direct" ? "lv.v.failDirectDash" : "lv.v.failBlockDash") : ""].filter(Boolean).join(" · ")).filter(Boolean)
+      .concat(arr(d.direct_users).filter(isObj).map((u) => t("route.directUser", { name: String(u.name || u.id || "") })))
+      .concat(d.default === true ? [t("route.directDefault")] : []);
+    loadAll(["people"]);
+    return confirmDialog({ title: t("route.directTitle"), lead: e && e.message ? String(e.message) : null, text: t("route.directText"), list, okLabel: t("route.directOk"), danger: true });
+  }
+  async function directAgain(e, again) {
+    if (!(e && e.status === 409 && e.code === "direct_ok")) return false;
+    if (await directAsk(e)) again();
+    return true;
+  }
   // Маршрут «напрямую» пускает трафик со своего адреса узла: спрашиваем один раз
   const confirmDirect = (via) => (via === "direct" ? confirmDialog({ title: t("route.directTitle"), text: t("route.directText"), okLabel: t("route.directOk"), danger: true }) : Promise.resolve(true));
+
+  // ── 13c. Уровни 3.3.7.16 (полоса В; Claude Design «Уровни и шаблоны» r2, CONTRACT-3316-cfg §4, §6.1) ──────────
+  // Общие кусочки групп пользователей, шаблонов и блока «Путь трафика» в карточках (его строит полоса А и зовёт отсюда
+  // K.cfgFrom / K.cfgVal / K.cfgChanges): «откуда» одной фразой со значком источника, значение пути плиткой, «Что
+  // изменится» по changes записи. Имена — данные: только textContent (el / txt).
+  const LV_WHY = ["no_group", "ru_group", "no_exit", "ru_exit", "no_tpl", "bad_section", "bad_ru", "pool_unreadable"];
+  const LV_SUB_STOP = ["no_tpl", "no_section", "bad_row", "tpl"];
+  const lvName = (x) => (isObj(x) ? String(x.name || x.id || "") : "");
+  const LV_SRC_ICON = { own: "pencil", tpl: "file-text", ugroup: "persons", default: "server" };
+  // причина битой ссылки (cfg_warn.why, CONTRACT §6.1): «шаблона t-0dead0 больше нет»
+  const lvWhy = (b) => (LV_WHY.indexOf(b.why) >= 0 ? t("lv.why." + b.why, { ref: String(b.ref || "—") }) : String(b.why || ""));
+  // подписка по ссылке не сработала (шаблона нет, в нём нет подписки, свой рецепт не читается) — причина из skipped того
+  // же уровня (А4), до него — по value: у ссылки на шаблон и у своего рецепта он не объект только тогда; иначе "".
+  // Строка списка (cfgRowField: value и skipped в ней нет) — только по sub.broken сервера (REV-3316-pull Н1, Н4)
+  function lvSubStop(f) {
+    if (!isObj(f) || (f.src !== "tpl" && f.src !== "own")) return "";
+    if (f.row) return isObj(f.broken) ? (f.src === "tpl" ? "tpl" : "bad_row") : "";
+    const from = arr(f.from).filter(isObj), at = from.length ? from[0].level : null;
+    const stop = arr(f.skipped).find((x) => isObj(x) && x.level === at && x.why !== "tpl" && LV_SUB_STOP.indexOf(x.why) >= 0);
+    return stop ? stop.why : !isObj(f.value) ? (f.src === "tpl" ? "tpl" : "bad_row") : "";
+  }
+  // «откуда» поля пути или подписки (CONTRACT §6.1): o.level — уровень карточки, где показана фраза (device | user |
+  // ugroup | template): «через группу» и «через пользователя» говорят только об уровне выше карточки; o.sub — поле
+  // подписки (sub из GET /api/gw/cfg/…): ссылка рецепта не сработала — «как без рецепта — …» (REV-3316-b3-v1 П-1);
+  // o.full — у битой ссылки причина целиком («заблокировано: шаблона … больше нет — выберите путь»), иначе коротко
+  function cfgFromText(f, o) {
+    if (!isObj(f)) return "";
+    const opt = o || {};
+    const from = arr(f.from).filter(isObj);
+    const grp = from.find((x) => x.level === "ugroup");
+    const via = grp && opt.level !== "ugroup" ? t("lv.src.viaGroup", { name: lvName(grp) })
+      : from.length && from[0].level === "user" && opt.level === "device" ? t("lv.src.viaUser", { name: lvName(from[0]) }) : "";
+    if (opt.sub) {
+      const why = lvSubStop(f);
+      if (why) return opt.short ? t("lv.subDefault") : t("lv.subStop." + why, { name: lvName(f.tpl) }) + via;   // строка списка (Г1): коротко, причина — в title
+      if (f.src === "default") return t("lv.subDefault");
+      // свой рецепт — только у пользователя (Сн7): «своя у «Мама»» и в его вкладке, и у устройства (доска С4, REV-3316-pull Н8)
+      if (f.src === "own" && from.length && lvName(from[0])) return t("lv.src.ownSub", { name: lvName(from[0]) });
+    }
+    let s;
+    if (f.src === "own") s = from.length && from[0].level === "user" && opt.level === "device" ? t("lv.src.ownUser", { name: lvName(from[0]) }) : t("lv.src.own");
+    else if (f.src === "tpl") s = t("lv.src.tpl", { name: lvName(f.tpl) }) + via;
+    else if (f.src === "ugroup") s = t("lv.src.ugroup", { name: grp ? lvName(grp) : "" });
+    else s = t("lv.src.default");
+    if (isObj(f.broken)) s += opt.full ? " · " + t("lv.broken", { why: lvWhy(f.broken) }) : " · " + t("lv.blocked");
+    return s;
+  }
+  // битая ссылка поля сообщением: «Заблокировано: шаблона t-0dead0 больше нет — выберите путь.»
+  const cfgBrokenText = (f) => (isObj(f) && isObj(f.broken) ? t("lv.brokenT", { why: lvWhy(f.broken) }) : "");
+  // путь или подписка строки списка групп (CONTRACT §5: {src, tpl, broken: bool}) — полем для cfgFrom / cfgFromText; row —
+  // значения и skipped в строке нет, поломку говорит только broken (у подписки — sub.broken). Одно место для «Групп
+  // пользователей» (pages/ugroups.js) и строки группы над «Пользователями» (ugBar)
+  const cfgRowField = (x) => (isObj(x) ? { src: x.src, tpl: x.tpl, from: [], row: true, broken: x.broken ? { why: "" } : null } : null);
+  // узел «откуда» (lv-src, levels.css): значок источника и фраза; битая — красным; полный текст — в title (в узкой колонке
+  // фраза с многоточием). o: как у cfgFromText + sm, wrap, short
+  function cfgFrom(f, o) {
+    const opt = o || {};
+    const s = cfgFromText(f, opt);
+    if (!s) return null;
+    const full = opt.short || !opt.full ? cfgFromText(f, Object.assign({}, opt, { short: false, full: true })) : s;
+    const bad = isObj(f.broken) || (!!opt.sub && !!lvSubStop(f));
+    return el("span", { class: "lv-src" + (opt.sm ? " lv-src--sm" : "") + (opt.wrap ? " lv-src--wrap" : "") + (bad ? " lv-src--bad" : ""), "data-src": String(f.src || "") },
+      icon(LV_SRC_ICON[f.src] || "server", 14), el("span", { class: "lv-src__t", text: s, title: full }));
+  }
+  // значение пути плиткой (lv-v): part — via (куда), fail (при отказе), ru (российские сайты). «Напрямую» у «Куда» и
+  // «при отказе» — красным (мимо выходов), блок — нейтраль, российские сайты и внутренняя группа — контуром
+  // (выбранное: без ⚠РФ узел ведёт их через выходы — не тревога; решение владельца по этому виду ждёт — класс в одном
+  // месте, LV_RU_CLS). Одно место на панель: группы, шаблоны и лист устройства (блок АБ) — REV-3316-pull Н5
+  const LV_RU_CLS = "lv-v--dom";
+  // имя российской группы — из политики (R.policy, как выбор в cfgRuEditor); нет — id как есть
+  const lvRuName = (gid) => {
+    const p = R.policy && R.policy.loaded && !R.policy.missing && R.policy.data ? R.policy.data.policy.groups : [];
+    const g = arr(p).find((x) => isObj(x) && x.id === gid);
+    return g ? rsName(g) : String(gid || "");
+  };
+  function cfgValText(v, part, o) {
+    if (!isObj(v)) return DASH;
+    const opt = o || {};
+    if (part === "ru") {
+      if (v.rules !== "ru_direct") return t("lv.v.ruAll");
+      return !v.ru_via || v.ru_via === "direct" ? t("lv.v.direct") : t("rs.viaG", { g: lvRuName(v.ru_via) });
+    }
+    if (part === "fail") return opt.bare ? t(v.fail === "direct" ? "lv.v.direct" : "lv.v.block") : t(v.fail === "direct" ? "lv.v.failDirect" : "lv.v.failBlock");   // bare: колонка «Если недоступны» (П1)
+    if (v.via === "direct") return t("lv.v.direct");
+    if (v.via === "block") return t("lv.v.block");
+    const r = routeText({ via: String(v.via || "") }, false);
+    return opt.long && routeThrough(v) ? t("lv.v.through", { r: r.charAt(0).toLowerCase() + r.slice(1) }) : r.charAt(0).toLowerCase() + r.slice(1);
+  }
+  function cfgVal(v, part, o) {
+    const opt = o || {};
+    const p = part || "via";
+    let cls = "", ic = "layers";
+    if (p === "ru") { const own = isObj(v) && v.rules === "ru_direct"; cls = own ? LV_RU_CLS : ""; ic = own ? (v.ru_via && v.ru_via !== "direct" ? "router" : "split") : "layers"; }
+    else if (p === "fail") { const d = isObj(v) && v.fail === "direct"; cls = d ? "lv-v--direct" : "lv-v--block"; ic = d ? "arrow-right-from-square" : "ban"; }
+    else if (isObj(v) && v.via === "direct") { cls = "lv-v--direct"; ic = "arrow-right-from-square"; }
+    else if (isObj(v) && v.via === "block") { cls = "lv-v--block"; ic = "ban"; }
+    else if (isObj(v) && String(v.via || "").indexOf("exit:") === 0) ic = "globe";
+    // значок — 14 у обеих плиток, как на доске r2 (kit.js tile: одна плитка на всё; REV-3317-Sh7b З-3)
+    return el("span", { class: "lv-v" + (opt.sm ? " lv-v--sm" : "") + (cls ? " " + cls : "") },
+      el("span", { class: "lv-v__i" }, icon(ic, 14)), el("span", { class: "lv-v__t", text: cfgValText(v, p, opt), title: cfgValText(v, p, opt) }));
+  }
+  // «Куда» с «при отказе» — одно поле (route = {via, fail}, доска r2 круг 2 п. 1): две плитки в одной строке — и у блока
+  // по битой ссылке («блок» · «при отказе: блок», П1·битая и О1·битая); «при отказе» — малой плиткой. o.long: false —
+  // «Куда» коротко («группа «Основная»», лист устройства О1)
+  const cfgRouteVals = (v, o) => el("span", { class: "lv-vrow" }, cfgVal(v, "via", Object.assign({ long: true }, o)),
+    cfgVal(v, "fail", Object.assign({}, o, { sm: true })));
+
+  // «Что изменится» (gx-chg + kk-rg__bars + gx-impact + gx-vdevs) по changes записи (CONTRACT §4). Полоски «сейчас /
+  // после» — по способу пути; шкала «из N» — по o.base (устройства до записи: карта пути группы — тогда видно и тех, у
+  // кого не меняется), без него — по устройствам из changes.path. o: {base, moved: [{user, from}], names: {uid: имя},
+  // wait — ответа dry ещё нет («Считаем…»), err — dry не прошёл (текст), lead — строка над списком (выдан: …)}
+  const LV_MODES = [["fail", "lv.m.fail", "direct"], ["ru", "lv.m.ruSites", ""], ["direct", "lv.m.direct", "direct"], ["block", "lv.m.block", "block"], ["exit", "lv.m.exit", ""]];
+  const lvMode = (m, p) => {
+    if (!isObj(p)) return false;
+    if (m === "direct") return p.via === "direct";
+    if (m === "block") return p.via === "block";
+    if (m === "fail") return routeThrough(p) && p.fail === "direct";
+    if (m === "ru") return p.rules === "ru_direct" && (!p.ru_via || p.ru_via === "direct");
+    return routeThrough(p);
+  };
+  const lvPathOf = (x) => (isObj(x) ? Object.assign({}, isObj(x.route) && isObj(x.route.value) ? x.route.value : {}, isObj(x.ru) && isObj(x.ru.value) ? x.ru.value : {}) : {});
+  const lvDevId = (x) => (isObj(x) && isObj(x.device) ? String(x.device.id || "") : "");
+  function cfgChanges(c, o) {
+    const opt = o || {};
+    const ch = isObj(c) ? c : {};
+    const L = (k) => arr(ch[k]).filter(isObj);
+    const path = L("path"), sub = L("sub"), grant = L("grant"), block = L("block"), direct = L("direct"), dusers = L("direct_users"), moved = arr(opt.moved).filter(isObj);
+    const head = el("div", { class: "gx-chg__h" }, icon("list-check", 16), el("span", { text: t("ps.chg") }));
+    const box = el("aside", { class: "gx-chg lv-chg", "aria-live": "polite", "aria-label": t("ps.chg") }, head);
+    if (opt.wait) { box.append(el("p", { class: "gx-chg__empty", text: t("lv.counting") })); return box; }
+    if (opt.err) { box.append(el("p", { class: "gx-chg__empty", text: String(opt.err) })); return box; }
+    if (opt.lead) box.append(el("p", { class: "lv-chg__issued", text: String(opt.lead) }));
+    // полоски: до — base (или before из path), после — after из path, остальные как были
+    const byDev = {};
+    path.forEach((x) => { byDev[lvDevId(x)] = x; });
+    const rows = arr(opt.base).filter(isObj).length ? arr(opt.base).filter(isObj).map((x) => { const p = byDev[lvDevId(x)]; const was = lvPathOf(x); return { b: p && isObj(p.before) ? p.before : was, a: p && isObj(p.after) ? p.after : was }; })
+      : path.map((x) => ({ b: isObj(x.before) ? x.before : {}, a: isObj(x.after) ? x.after : {} }));
+    const N = rows.length;
+    const bars = N ? LV_MODES.map(([m, label, tone]) => ({ label, tone, b: rows.filter((r) => lvMode(m, r.b)).length, a: rows.filter((r) => lvMode(m, r.a)).length })).filter((x) => x.b !== x.a) : [];
+    if (bars.length) {
+      const bar = (n, now, tone) => {
+        const fill = el("i");
+        if (fill.style) { fill.style.width = Math.round((n / N) * 100) + "%"; if (!n) fill.style.minWidth = "0"; }
+        return el("span", { class: "kk-rg__bar" + (now ? " kk-rg__bar--now" : tone ? " lv-bar--" + tone : "") }, fill);
+      };
+      box.append(el("div", { class: "kk-rg__bars" }, bars.map((x) => el("span", { class: "kk-rg__row" }, el("span", { class: "kk-rg__n", text: t(x.label) }),
+        el("span", { class: "kk-rg__pair", "aria-hidden": "true" }, bar(x.b, true, ""), bar(x.a, false, x.tone)),
+        el("span", { class: "kk-rg__num", "aria-label": t("lv.barAria", { b: x.b, a: x.a, n: N }) }, el("b", { text: String(x.a) }), txt(t("lv.ofN", { n: N }))))),
+      el("span", { class: "kk-rg__lg", "aria-hidden": "true" }, el("span", { class: "is-now", text: t("lv.now") }), el("span", { text: t("lv.after") }))));
+    }
+    const names = isObj(opt.names) ? opt.names : {};
+    const items = [];
+    if (path.length) items.push(["hard", "route", tn("lv.chg.path", path.length)]);
+    if (direct.length) items.push(["hard", "arrow-right-from-square", tn("lv.chg.direct", direct.length)]);
+    // пользователи без своих устройств в списке: их новые устройства пойдут мимо выходов — запись спросит согласие (З2)
+    if (dusers.length) items.push(["hard", "arrow-right-from-square", tn("lv.chg.directUsers", dusers.length) + ": " + dusers.slice(0, 3).map((u) => String(u.name || u.id || "")).join(", ") + (dusers.length > 3 ? " " + t("lv.more", { n: dusers.length - 3 }) : "")]);
+    if (block.length) items.push(["hard", "ban", tn("lv.chg.block", block.length)]);
+    if (sub.length) items.push(["", "qr-code", tn("lv.chg.sub", sub.length)]);
+    if (grant.length) items.push(["", "key", tn("lv.chg.grant", grant.length)]);
+    moved.forEach((m) => items.push(["soft", "persons", t("lv.chg.moved", { name: String(names[m.user] || m.user || ""), from: lvName(m.from) })]));
+    if (items.length) box.append(el("ul", { class: "gx-impact" }, items.map((x) => el("li", { class: "gx-impact__i" + (x[0] ? " gx-impact__i--" + x[0] : "") },
+      el("span", { class: "gx-impact__m" }, icon(x[1], 14)), el("span", { text: x[2] })))));
+    // кто именно (кадры Р1, В1·РФ): устройства с одинаковой сменой — одной строкой «имена — было → станет» (только
+    // изменённые части); все одного пользователя — «пользователь · N устройств»; не больше шести строк
+    const SHOW = 6, lines = [], byText = {};
+    path.forEach((x) => {
+      const b = isObj(x.before) ? x.before : {}, a = isObj(x.after) ? x.after : {};
+      const parts = [];
+      const failTxt = (r) => t(r.fail === "direct" ? "lv.v.direct" : "lv.v.block");
+      if (b.via !== a.via) parts.push(t("lv.vd.route", { b: lvRouteShort(b), a: lvRouteShort(a) }));
+      else if (routeThrough(a) && b.fail !== a.fail) parts.push(t("lv.vd.fail", { b: failTxt(b), a: failTxt(a) }));   // Р1: «при отказе: напрямую → блок»
+      if (b.rules !== a.rules || b.ru_via !== a.ru_via) parts.push(t("lv.vd.ru", { b: cfgValText(b, "ru"), a: cfgValText(a, "ru") }));
+      const k = parts.join("; ");
+      if (!byText[k]) { byText[k] = { k, devs: [] }; lines.push(byText[k]); }
+      byText[k].devs.push(x);
+    });
+    lines.slice(0, SHOW).forEach((g) => {
+      const uids = g.devs.map((x) => (isObj(x.user) ? String(x.user.id || x.user.name || "") : "")).filter((v, i, all) => all.indexOf(v) === i);
+      const one = g.devs.length > 1 && uids.length === 1 && uids[0] && isObj(g.devs[0].user) && g.devs[0].user.name;
+      const who = one ? String(g.devs[0].user.name) : g.devs.length === 1 ? lvName(g.devs[0].device) : g.devs.slice(0, 3).map((x) => lvName(x.device)).join(", ") + (g.devs.length > 3 ? " " + t("lv.more", { n: g.devs.length - 3 }) : "");
+      const tail = (one ? " · " + tn("ps.devN", g.devs.length) : g.devs.length === 1 && isObj(g.devs[0].user) && g.devs[0].user.name ? " · " + String(g.devs[0].user.name) : "") + (g.k ? " — " + g.k : "");
+      box.append(el("p", { class: "gx-vdevs" }, el("b", { text: who }), txt(tail)));
+    });
+    if (lines.length > SHOW) box.append(el("p", { class: "gx-vdevs", text: t("lv.more", { n: lines.slice(SHOW).reduce((n, g) => n + g.devs.length, 0) }) }));
+    if (!bars.length && !items.length) box.append(el("p", { class: "gx-chg__empty", text: opt.nothing ? String(opt.nothing) : t("lv.nothing") }));
+    return box;
+  }
+  const lvRouteShort = (p) => (isObj(p) ? cfgValText(p, "via") + (routeThrough(p) && p.fail === "direct" ? t("route.failDirectShort") : "") : DASH);
+  // редакторы поля пути в черновике (Т3, П2): «Куда» — способ (через выходы · напрямую · блок), через выходы — группа
+  // выходов или выход списком и «Если выходы недоступны» (блок · напрямую); «Российские сайты» — как всё остальное ·
+  // напрямую · через внутреннюю группу [▾]. В шаблоне и у группы «как выше» внутри поля нет (это «Как выше» поля).
+  // onChange(значение поля) — {via, fail} | {rules, ru_via}. o.split (r3 п. 5, Т3) — «Если выходы недоступны» второй
+  // строкой поля (lv-fld--2): выбор «при отказе» и подсказка — в box.lvFail, подпись строки ставит поле; box.lvTwo — есть ли
+  // вторая строка (только «Через выходы»); o.was = {main, fail} — «было → станет» в конце своей строки
+  function cfgRouteEditor(cur, onChange, o = {}) {
+    const groups = routeGroups();
+    const lc = (s) => s.charAt(0).toLowerCase() + s.slice(1);          // Т3, Г4: «группа «Основная»» — со строчной, как в значении
+    const opts = groups ? groups.map((g) => ({ v: g.id === "main" ? "pool" : "group:" + g.id, l: lc(t("route.group", { name: routeGroupLabel(g) })) })) : [{ v: "pool", l: lc(t("route.pool")) }];
+    exAbRows().filter((e) => exitOwn(e.id)).forEach((e) => opts.push({ v: "exit:" + e.id, l: lc(t("route.exit", { name: e.name })) }));
+    const st = { via: isObj(cur) && cur.via ? String(cur.via) : "pool", fail: isObj(cur) && cur.fail === "direct" ? "direct" : "block" };
+    if (routeThrough(st) && !opts.some((o) => o.v === st.via)) opts.push({ v: st.via, l: routeText({ via: st.via }, false) });
+    let through = routeThrough(st) ? st.via : opts[0].v;
+    const box = el("span", { class: "lv-pick" }), fail = o.split ? el("span", { class: "lv-pick" }) : null, was = o.was || {};
+    if (fail) box.lvFail = fail;
+    const emit = () => { if (onChange) onChange({ via: st.via, fail: st.fail }); };
+    const set = (v) => { st.via = v; if (routeThrough(st)) through = v; draw(); emit(); };
+    const setFail = (f) => { st.fail = f; draw(); emit(); };
+    function draw() {
+      const m = st.via === "direct" ? "direct" : st.via === "block" ? "block" : "exit";
+      const seg = U.seg([{ label: t("lv.re.exit"), on: m === "exit", pick: () => set(through) }, { label: t("lv.re.direct"), on: m === "direct", pick: () => set("direct") },
+        { label: t("lv.re.block"), on: m === "block", pick: () => set("block") }], { aria: t("pm.route") });
+      // replaceChildren пишет null текстом «null» — только узлы (test_s1_kt2b)
+      const main = el("span", { class: "lv-pick__row" }, ...[seg, m === "exit" ? U.select(opts, st.via, (v) => set(v), { aria: t("route.via") }) : null, fail ? was.main : null].filter(Boolean));
+      const failSeg = m === "exit" ? U.seg([{ label: t("lv.re.block"), on: st.fail === "block", pick: () => setFail("block") }, { label: t("lv.re.direct"), on: st.fail === "direct", pick: () => setFail("direct") }], { aria: t("lv.re.fail") }) : null;
+      const hint = m === "exit" ? el("span", { class: "gx-hint", text: t("lv.re.hint") }) : m === "direct" ? el("span", { class: "gx-hint", text: t("route.hintDirect") }) : null;
+      box.lvTwo = !!(fail && failSeg);
+      if (box.lvTwo) {                                   // Т3: подпись «Если выходы недоступны» — в колонке подписей поля
+        box.replaceChildren(main);
+        fail.replaceChildren(...[el("span", { class: "lv-pick__row" }, ...[failSeg, was.fail].filter(Boolean)), hint].filter(Boolean));
+        return;
+      }
+      if (fail) fail.replaceChildren();
+      box.replaceChildren(...[main, failSeg ? el("span", { class: "lv-pick__row" }, el("span", { class: "lv-pick__l", text: t("lv.re.fail") }), failSeg) : null, hint].filter(Boolean));
+    }
+    draw();
+    return box;
+  }
+  function cfgRuEditor(cur, onChange) {
+    const p = R.policy && R.policy.loaded && !R.policy.missing && R.policy.data ? R.policy.data.policy.groups : [];
+    const gs = arr(p).filter((g) => isObj(g) && g.role === "ru");
+    const st = { rules: isObj(cur) && cur.rules === "ru_direct" ? "ru_direct" : "all_exit", via: isObj(cur) && cur.ru_via ? String(cur.ru_via) : "direct" };
+    const box = el("span", { class: "lv-pick__row" });
+    const emit = () => { if (onChange) onChange({ rules: st.rules, ru_via: st.rules === "ru_direct" ? st.via : "direct" }); };
+    function draw() {
+      const m = st.rules !== "ru_direct" ? "all" : st.via === "direct" ? "direct" : "via";
+      const set = (x) => { if (x === "all") { st.rules = "all_exit"; st.via = "direct"; } else if (x === "direct") { st.rules = "ru_direct"; st.via = "direct"; } else { st.rules = "ru_direct"; st.via = gs[0].id; } draw(); emit(); };
+      // телефон и узкое окно: три длинных подписи в ряд не входят (390, 768) — тот же выбор списком; внутренних групп нет —
+      // пункта нет
+      const mode = isPhone() || mq("(max-width: 819.98px)") ? U.select([{ v: "all", l: t("lv.re.ruAll") }, { v: "direct", l: t("lv.re.ruDirect") }].concat(gs.length ? [{ v: "via", l: t("lv.re.ruVia") }] : []), m, (v) => set(v), { aria: t("pm.ru") })
+        : U.seg([{ label: t("lv.re.ruAll"), on: m === "all", pick: () => set("all") }, { label: t("lv.re.ruDirect"), on: m === "direct", pick: () => set("direct") },
+          { label: t("lv.re.ruVia"), on: m === "via", dis: !gs.length, tip: gs.length ? null : t("lv.re.ruNone"), pick: () => set("via") }], { aria: t("pm.ru") });
+      box.replaceChildren(...[mode, m === "via" ? U.select(gs.map((g) => ({ v: g.id, l: rsName(g) })), st.via, (v) => { st.via = v; emit(); }, { aria: t("lv.re.ruVia") }) : null].filter(Boolean));
+    }
+    draw();
+    return box;
+  }
+  // «было → станет» под редактором: прежнее зачёркнутым, стрелка, новое (levels.css lv-was, lv-arr)
+  const cfgWas = (was, now) => el("span", { class: "lv-v lv-v--sm" }, el("span", { class: "lv-was", text: was }), icon("chevron-right", 14, "lv-arr"), txt(now));
+  // линия за сутки и «в сети» группы пользователей (Г1, Г6; круг 2 п. 8) — сумма её пользователей тем же gx-spark, что у
+  // строки пользователя: {act — ячейка «Активность» (gx-xt), online — «в сети» точками, line — строка телефона (линия ·
+  // точки · «N из M»), on, total}
+  function ugActivity(uids) {
+    const A = actNow();
+    const users = arr(uids).map((id) => findUser(id)).filter(Boolean);
+    const devs = [].concat(...users.map((u) => u.devices.map((d) => Object.assign({}, devLive(d), { id: d.id, name: d.name, enabled: d.enabled, ownerOn: u.enabled }))));
+    const ons = devs.map((d) => d.ownerOn !== false && d.enabled !== false && d.online === true);
+    const on = ons.filter(Boolean).length, total = devs.length;
+    const a = total ? actUser(devs, A) : null, ao = { live: on > 0, since: null, off: false, open: users.length === 1 ? () => openActGraph({ user: users[0].id }) : null };
+    const onTxt = total ? t("pp.k1.nOf", { n: on, total }) : "";
+    const act = total ? actCell(a, ao) : el("span", { class: "gx-xt__c kk-act kk-act1" }, el("span", { class: "kk-act__off", text: t("pp.act.noDevs") }));
+    const dots = (ons.length > ON_DOTS ? [ons.some(Boolean)] : ons).map((x) => el("i", { class: "gx-dot" + (x ? " gx-dot--on" : "") }));
+    const line = total ? el("span", { class: "kk-prow__sp" }, a && !actOff() ? actSpark(a, ao, "kk-sp1", true) : el("span", { class: "kk-act__off", text: actOff() ? t("pp.act.offShort") : DASH }),
+      el("span", { class: "kk-on2__d", "aria-hidden": "true" }, ...dots), el("span", { class: "kk-prow__n2", text: onTxt })) : null;
+    return { act, online: total ? xtOnline(ons, onTxt, null) : el("span", { class: "gx-xt__c kk-on2" }, el("span", { class: "gx-xt__t gx-xt__mut", text: DASH })), line, on, total };
+  }
 
   // ── 13a. Каркас: ленивые разделы и объект K (UX-FOUNDATION §3.3, F0) ──────
   // K.page(id, def) — раздел из pages/<id>.js регистрирует себя (только id из описи SECTIONS с lazy, один раз;
@@ -4914,7 +5366,14 @@
   // белого списка (маршрут сервера /pages/<имя>.js отдаёт любой плоский файл папки). Графики (charts.js) — с частью.
   // ovb — «Обзор» по варианту Б (круг 1 Т1): Сводка, окно «Балл сервера», «Здоровье сервера», балл на «Сейчас»
   // addresses — «Настройки › Сервер › Адреса» (3.3.7.15, Claude Design «Адреса сервера» r1)
-  const PART_NAMES = ["exits-groups", "speed", "ovb", "addresses"];
+  // ugroups, templates — «Пользователи › Группы пользователей» и «Пользователи › Шаблоны» (3.3.7.16, Claude Design
+  // «Уровни и шаблоны» r2; полоса В): pages/ugroups.js, pages/templates.js
+  // sub-recipe — редактор рецепта подписки и «Как увидит приложение» (3.3.7.16 С1–С4; его зовут вкладка «Подписка» окна
+  // «Как подключить…» и редактор шаблона pages/templates.js)
+  // tt — TrustTunnel в «Протоколах» (3.3.7.17 В4б): раскрытая строка и блоки окна «Настройки» (хуки ttInfo, psDraw)
+  // sni443 — «Домен и сайт › Общий порт 443» (3.3.7.17 С3, хук стыка С-8: siteSniCard)
+  // v6 — «IPv6 для устройств» (3.3.7.17 V6T V6): строка карточки «Шлюз», окно, блок «Сеть» окна настроек протокола
+  const PART_NAMES = ["exits-groups", "speed", "ovb", "addresses", "ugroups", "templates", "sub-recipe", "tt", "sni443", "v6"];
   // speed — карточка «От вашего устройства до сервера» на «Проверка сервера › Сейчас» (BC5); расчёт — speed-calc.js
   const PART_DEPS = { "exits-groups": ["charts.js"], speed: ["speed-calc.js"] };
   const PARTS = Object.create(null);
@@ -4997,11 +5456,27 @@
     // «Российские группы» (T15 Q6): окно «Добавить ключ» с назначением в группу ({group: gid | "+ru"}) и выбор
     // пользователей группы (окно «Выбрать пользователей…» правил)
     addKey: (o) => addExitDialog(o || {}), ruPick: (gid) => ruPickDialog(gid),
+    // 3.3.7.16 «Уровни» (§13c): «откуда» (K.cfgFrom — узел, K.cfgFromText — строка), битая ссылка сообщением, значение
+    // пути плиткой (K.cfgVal(v, "via"|"fail"|"ru"), «Куда» с «при отказе» — K.cfgRouteVals), «Что изменится» по changes,
+    // 409 direct_ok — окно «Пускать напрямую?» и повтор (K.directAgain(e, again) → true, если это был direct_ok;
+    // K.directAsk(e) → Promise<bool> — только окно, для записей-обещаний «Выходов»), ⚠РФ — K.rfNeedOf(data) / K.rfBox /
+    // K.rfTick (как в «Правилах»)
+    cfgFrom, cfgFromText, cfgBrokenText, cfgRowField, cfgVal, cfgValText, cfgRouteVals, cfgChanges, directAgain, directAsk, rfBox, ugActivity,
+    // редакторы поля пути в черновике (Т3, П2) и «было → станет»; имя протокола для плашек рецепта
+    cfgRouteEditor, cfgRuEditor, cfgWas, inboundTitle: (k) => inboundTitle(k),
+    // 3.3.7.17 Ш7б: поля «Закрепить адрес» и «Строки IPv6» уровня (группа — pages/ugroups.js); L — {cfg, reload, bump}
+    lvAddrPick: (level, obj, L) => lvAddrPick(level, obj, L),
+    rfNeedOf: (x) => rfNeedOf(x), rfTick: (n) => rfTick(n),             // const ниже по файлу — через функцию, без TDZ
+    // как открыта вкладка: "proxy" — на домене через сайт (перезапуск xray на 443 обрывает её запрос), "public", "local"
+    // (3.3.7.17 С3, REV-C3 С-1: «Общий порт 443» ждёт итог по состоянию вместо «Нет связи»)
+    tabVia: () => tabVia(),
     // замер из браузера (BC5): тишина панели на его время, путь панели и версия файлов для воркера, демо-режим
     quiet: Object.freeze({ start: (until) => quietOn(true, until), end: () => quietOff(true), on: () => QUIET.on }),
     base: BASE, ver: SELF_V, mock: () => !!MOCK,
     // часть пришла с данными (свой запрос) — перерисовать блоки (как ответ ресурса ядра)
-    refresh: () => scheduleRefresh() });
+    refresh: () => scheduleRefresh(),
+    // 3.3.7.16: отпечаток «Выходов» (раз в 10 с, пока раздел на экране) — подписка части на смену его частей
+    fpSub: (fn) => fpSub(fn) });
 
   // ── 13b. Телефон: «Ещё» (3.3.6, макет М5) ──────────────────────────────────
   // Разделы, которых нет во вкладках, группами: значок и подпись слева, коротко о состоянии и стрелка справа; «Вид» —
@@ -5075,7 +5550,8 @@
     const a = { class: "gx-subnav__i", "data-part": it.id, "aria-current": it.id === cur ? "page" : "false" };
     const n = it.href ? el("a", Object.assign(a, { href: it.href })) : el("button", Object.assign(a, { type: "button" }));
     if (it.onPick) n.addEventListener("click", it.onPick);
-    n.append(icon(it.icon, 16), tx);
+    // метка группы пользователей квадратом с буквами (3.3.7.16, levels.css lv-ugm) вместо значка
+    n.append(it.mark ? el("span", { class: "lv-ugm", "aria-hidden": "true", text: it.mark }) : icon(it.icon, 16), tx);
     if (known(it.n)) n.append(el("span", { class: "gx-subnav__n" + (it.nTone ? " gx-subnav__n--" + it.nTone : ""), text: fmtInt(it.n) }));
     if (it.paint) it.paint(n);
     return n;
@@ -5138,10 +5614,9 @@
     rules: [["rules", "nav.rules", [["profile", "n2.ruProfile", "route"], ["block", "n2.ruBlock", "ban"], ["lists", "n2.ruLists", "file-text"], ["trace", "n2.ruTrace", "magnifier"]]],
       ["soon", "n2.gSoon", [["own", "n2.ruOwn", "file-text", "n2.stage2"], ["who", "n2.ruWho", "filter", "n2.stage2"], ["dns", "n2.ruDns", "ban", "n2.stage2"]]]],
     // «Люди»: фильтры списка, не части — пункт-кнопка меняет список, адрес #people?show=<фильтр> (N2_ARG); сам список —
-    // одна страница (Н1). Группы людей и лимиты — будущие
+    // одна страница (Н1). «Доступ › Лимиты · этап 3» убран (r3 п. 3: серых заглушек будущего не показываем)
     people: [["show", "n2.gShow", [["all", "pp.fAll", "persons"], ["on", "pp.fOnline", "dot"], ["off", "pp.k1.fOffline", "dot-o"], ["disabled", "m.fOff", "power"],
-      ["noexit", "pp.fNoExit", "triangle-exclamation"], ["wait", "ps.filterWait", "key"]]], ["groups", "n2.gGroups", [["pgroups", "n2.ppGroups", "layers", "n2.stage2"]]],
-      ["access", "n2.gAccess", [["limits", "n2.ppLimits", "clock", "n2.stage3"]]]],
+      ["noexit", "pp.fNoExit", "triangle-exclamation"], ["wait", "ps.filterWait", "key"]]], ["groups", "n2.gGroups", [["pgroups", "n2.ppGroups", "layers"], ["templates", "n2.ppTpl", "file-text"]]]],
   };
   const N2_ARG = { people: "show" };                      // параметр адреса пункта, если не tab
   const n2Soon = (v) => (/^n2\./.test(v) ? t(v) : v);
@@ -5162,7 +5637,7 @@
     const x = o || {};
     return { key: sec, cur, aria: t("n2.partsOf", { s: t(navOf(sec).label) }), groups: N2[sec].map(([g, label, items]) => ({ id: g, label: t(label),
       items: items.filter((it) => !(x.skip && x.skip.indexOf(it[0]) >= 0)).map(([id, l, ic, soon]) => (soon ? { id, label: t(l), icon: ic, soon: n2Soon(soon) }
-        : Object.assign({ id, label: t(l), icon: ic, n: x.n ? x.n(id) : null, nTone: x.tone ? x.tone(id) : "" }, x.pick ? { onPick: () => x.pick(id) }
+        : Object.assign({ id, label: t(l), icon: ic, n: x.n ? x.n(id) : null, nTone: x.tone ? x.tone(id) : "" }, x.pick && !(x.parts && x.parts.indexOf(id) >= 0) ? { onPick: () => x.pick(id) }
           : { href: "#" + sec + "?tab=" + id, paint: (a) => a.addEventListener("click", () => { n2Go = sec + ":" + id; }) }))) })) };
   }
   // подменю уже на экране — без пересборки (фокус на пункте остаётся): текущий пункт, числа и их тон по свежему описанию
@@ -5681,7 +6156,7 @@
   };
 
   // ── 16. Протоколы (входы шлюза) ──────────────────────────────────────────
-  const IB_ICON = { wg: "shield-check", awg1: "shield", awg2: "shield", awg3: "shield", l2tp: "lock", pptp: "lock-open", sstp: "lock", ikev2: "key", openvpn: "plug-connection", ocserv: "globe", socks5: "terminal", vless: "link", hy2: "arrow-up-arrow-down" };
+  const IB_ICON = { wg: "shield-check", awg1: "shield", awg2: "shield", awg3: "shield", l2tp: "lock", pptp: "lock-open", sstp: "lock", ikev2: "key", openvpn: "plug-connection", ocserv: "globe", socks5: "terminal", vless: "link", hy2: "arrow-up-arrow-down", tt: "route" };
   const FIXED_PORT_KINDS = ["l2tp", "pptp", "ikev2"];
   const IB_OPTIONS = { l2tp: [{ key: "plain", title: "ib.optPlain", desc: "ib.optPlainD", warn: "ib.optPlainWarn" }], socks5: [{ key: "udp", title: "ib.optUdp", desc: "ib.optUdpD" }],
     hy2: [{ key: "obfs", title: "ib.optObfs", desc: "ib.optObfsD" }] };
@@ -6119,6 +6594,8 @@
       if (c.state === "ok") { body.mtu = c.n; n += 1; }
     }
     if (st.tls && st.tlsSel && st.tlsSel !== st.tls.cur) { body.tls = st.tlsSel; n += 1; }
+    // TrustTunnel (В4б): HTTP/3 и «На 443» — выбор блоков части pages/tt.js ({h3: {cur, sel}, on443: {cur, sel}})
+    if (isObj(st.tt)) ["h3", "on443"].forEach((f) => { const x = st.tt[f]; if (isObj(x) && typeof x.sel === "boolean" && x.sel !== x.cur) { body[f] = x.sel; n += 1; } });
     return { body, n, bad, empty };
   }
 
@@ -6129,7 +6606,9 @@
     d.box.classList.add("gx-dlg--pset");
     const my = ++psSeq;
     const alive = () => d.el.isConnected && my === psSeq;
-    const load = () => API.inbounds.settings(r.kind).then((v) => { if (alive()) psDraw(r, title, d, v, load); },
+    // TrustTunnel: блоки HTTP/3, сертификата и «На 443» — часть pages/tt.js и карточка GET /api/gw/tt (до окна)
+    const pre = () => (r.kind === "tt" ? Promise.all([loadPart("tt"), loadQuiet("tt")]) : Promise.resolve());
+    const load = () => pre().then(() => API.inbounds.settings(r.kind)).then((v) => { if (alive()) psDraw(r, title, d, v, load); },
       (e) => { if (!alive()) return; d.body.replaceChildren(U.al("danger", t("ps.loadFail"), e.message || t("err.unknown"), { btns: [U.btn(t("c.retry"), "tertiary", load, { icon: "arrow-rotate-right" })] })); d.setFoot([U.btn(t("c.close"), "tertiary", () => d.close(), { md: true })]); });
     load();
     if (o.then) o.then(d);
@@ -6246,7 +6725,7 @@
         rows.rnd.c.hidden = !g.rnd; rows.own.c.hidden = true;
         // предупреждение (Е11 r2: «занят сайтом — VLESS встанет перед ним») — треугольником и тоном «внимание», как такая же
         // строка в «Что изменится»
-        const say = (k, text, bad, ok, warn) => { const w = !bad && !ok && !!warn; rows[k].s.replaceChildren(...(w ? [icon("triangle-exclamation", 12)] : []), txt(text));
+        const say = (k, text, bad, ok, warn) => { const w = !bad && !ok && !!warn; rows[k].s.replaceChildren(...(w ? [icon("triangle-exclamation", 14)] : []), txt(text));
           rows[k].s.className = "kb2-pp__s" + (bad ? " is-bad" : ok ? " is-ok" : w ? " is-warn" : ""); };
         say("cur", t("ps.fixed"));
         say("rnd", g.rnd ? t("ib.ppRndHint") : g.rndFail ? t("ib.ppRndFail") : t("ib.ppRndHint"));
@@ -6264,7 +6743,7 @@
     });
     const ovpnNote = el("p", { class: "gx-hint", hidden: true, text: t("ps.ovpnOne") });
     const portBlk = st.groups.length ? sec(half ? "gx-pblk--half" : "", st.groups.length > 1 ? t("ps.ports") : t("ib.port"), st.groups.map((g) => g.cur + g.sfx).join(" · "),
-      [el("div", { class: "gx-pblk__grps" }, portParts), ovpnNote, el("p", { class: "gx-pblk__d", text: t("ib.portText") })]) : null;
+      [el("div", { class: "gx-pblk__grps" }, portParts), ovpnNote, el("p", { class: "gx-pblk__d", text: (kind === "tt" && PARTS.tt ? PARTS.tt.portNote() + " " : "") + t("ib.portText") })]) : null;
     function choose(g, key) {
       g.sel = key;
       // OpenVPN: за одно применение — один порт (ops: proto выбирает поле); выбор в одной группе — другая к прежнему
@@ -6422,7 +6901,10 @@
       afterApply(r, res);
     }
     const lastNode = psLastNode(r, PS_LAST[kind], () => { d.body.replaceChildren(U.skel(3)); reload(); });
-    d.body.replaceChildren(...[lastNode, el("div", { class: "gx-pset" }, el("div", { class: "gx-pset__main" }, portBlk, mtuBlk, tlsBlk), chg)].filter(Boolean));
+    // TrustTunnel (В4б): HTTP/3 · Сертификат половинами и «На 443» — после порта; выбор — в st.tt (psBody)
+    const ttBlks = kind === "tt" && PARTS.tt && isObj(R.tt.data) ? PARTS.tt.psBlocks(R.tt.data, st, changed) : [];
+    const v6Blk = v6Host((pt, h) => pt.ps(h, kind), "section");                // V6T V6: блок «Сеть» (pages/v6.js)
+    d.body.replaceChildren(...[lastNode, el("div", { class: "gx-pset" }, el("div", { class: "gx-pset__main" }, portBlk, mtuBlk, tlsBlk, ...ttBlks, v6Blk), chg)].filter(Boolean));
     const sb = d.box.querySelector(".gx-sheet__sub");
     if (sb) sb.textContent = [st.groups.length ? st.groups.map((g) => g.cur + g.sfx).join(", ") : [ibPorts(r), t("ps.fixed")].filter(Boolean).join(" · "), mv ? "MTU " + mv.cur : "", tv ? "TLS " + psTlsText(tv, tv.cur) : "",
       tn("ps.devN", arr(view.devices).length)].filter(Boolean).join(" · ");
@@ -6482,7 +6964,7 @@
       mine = psMine([r.kind], body, isObj(view) ? arr(view.devices) : [], () => { st.dl = true; sync(); });
       check = el("button", { type: "button", class: "gx-check__i", role: "checkbox", "aria-checked": "false", onclick: () => { st.skip = !st.skip; sync(); } },
         el("span", { class: "gx-box" }, icon("check", 14)), el("span", { text: t("ps.noDl") }));
-      d.body.append(el("div", { class: "gx-al gx-al--warning", role: "status" }, el("span", { class: "gx-al__icon" }, icon("triangle-exclamation", 13)),
+      d.body.append(el("div", { class: "gx-al gx-al--warning", role: "status" }, el("span", { class: "gx-al__icon" }, icon("triangle-exclamation", 14)),
         el("div", { class: "gx-al__body" }, el("span", { class: "gx-al__text", text: hit }), mine, check)));
     }
     hint = el("span", { class: "gx-hint gx-pset__need" });             // над кнопками и на телефоне (Н10: читается до действия)
@@ -6562,7 +7044,7 @@
         drawLinkQr: (l) => giveQr(l.url, l.quiet), save: saveFile, iconBase: "static/" });
       view.replaceChildren(g.el);
       g.set(doc, true);
-      d.setFoot([el("p", { class: "gs-foot" }, icon("lock", 18), el("span", { text: G.t(LANG, "footAdmin") })), U.btn(G.t(LANG, "close") || t("c.close"), "tertiary", () => d.close(), { md: true })]);
+      d.setFoot([el("p", { class: "gs-foot" }, icon("lock", 14), el("span", { text: G.t(LANG, "footAdmin") })), U.btn(G.t(LANG, "close") || t("c.close"), "tertiary", () => d.close(), { md: true })]);
     }, (e) => { if (d.el.isConnected) view.replaceChildren(U.al("danger", t("issue.failed"), (e && e.message) || "")); });
   }
 
@@ -6721,7 +7203,7 @@
       const mine = psMine(psNetKinds(), psIssueBody(Object.assign({}, st.plan, { kind: "" })), [], () => { st.dl = true; paintFoot(); paintPlaque(); });
       const check = el("button", { type: "button", class: "gx-check__i", role: "checkbox", "aria-checked": String(st.skip), onclick: () => { st.skip = !st.skip; paintFoot(); paintPlaque(); } },
         el("span", { class: "gx-box" }, icon("check", 14)), el("span", { text: t("ps.noDl") }));
-      plaque.replaceChildren(el("section", { class: "gx-pblk" }, el("div", { class: "gx-al gx-al--warning", role: "status" }, el("span", { class: "gx-al__icon" }, icon("triangle-exclamation", 13)),
+      plaque.replaceChildren(el("section", { class: "gx-pblk" }, el("div", { class: "gx-al gx-al--warning", role: "status" }, el("span", { class: "gx-al__icon" }, icon("triangle-exclamation", 14)),
         el("div", { class: "gx-al__body" }, el("span", { class: "gx-al__text", text: hit }), mine, check))));
       paintPlaque();
     };
@@ -6819,15 +7301,17 @@
   // ── Пометки «ждут новых настроек» (F1, GET /api/gw/reissue) в «Протоколах», «Пользователях» и «Обзоре» ─────────────
   // Жёсткая — «не подключится — выдайте заново» (сменился порт: заливка), мягкая — «желательно выдать заново» (MTU:
   // пунктир). Причина словами — по what строки: порт · MTU (сеть шлюза, S4 — своими словами: в r2 не нарисованы)
+  // 3.3.7.17 (SPEC-R4 §4.6): what «host» — адрес в настройках устройства уже не тот, что даёт выдача (пометку считает
+  // сервер при чтении, reissue.waiting) — «адрес в настройках сменился», вместе с прочими причинами через запятую
+  // V6T (REV-3317-V6T-V3 №3): what «v6» — в выданном файле нет IPv6 устройств, который сервер теперь даёт, — «для IPv6»
   function psWhy(whats) {
     const w = [].concat(...(whats || []).map(arr));
     const has = (x) => w.indexOf(x) >= 0;
-    if (has("port") && has("mtu")) return t("ps.whyBoth");
-    if (has("port")) return t("ps.whyPort");
-    if (has("mtu")) return t("ps.whyMtu");
-    if (has("net")) return t("ps.whyNet");
-    if (has("s4")) return t("ps.whyS4");
-    return "";
+    const host = has("host") ? t("pth.addr.whyHost") : "";
+    const v6 = has("v6") ? t("ps.whyV6") : "";
+    const rest = has("port") && has("mtu") ? t("ps.whyBoth") : has("port") ? t("ps.whyPort") : has("mtu") ? t("ps.whyMtu") : has("net") ? t("ps.whyNet") : has("s4") ? t("ps.whyS4") : "";
+    const link = has("link") ? t("ps.whyLink") : "";        // стык С-5: TrustTunnel — имя сервера или сертификат
+    return [rest, link, v6, host].filter(Boolean).join(", ");
   }
   // строка протокола: {tone, text, tip} | null
   function psWaitOf(kind) {
@@ -6889,9 +7373,11 @@
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
     requestAnimationFrame(fit);
   }
+  // ключ 12 в метке «ждёт настроек» и в её сжатом виде — осознанно: фишка gx-chip--tiny высотой 20 (метка)
   const psWaitChip = (w) => el("span", { class: "gx-chip gx-chip--tiny gx-wait gx-wait--" + w.tone, title: w.tip }, icon("key", 12), el("span", { class: "gx-wait__t", text: t("ps.waitChip"), title: w.tip }));
+  // ключ 12 и в сжатом виде метки — осознанно, как у фишки выше
   const psWaitIcon = (w) => el("span", { class: "gx-waiti gx-waiti--" + w.tone, role: "img", "aria-label": t("ps.waitChip") + ": " + w.tip, title: w.tip }, icon("key", 12));
-  const psWaitLine = (w) => el("span", { class: "gx-waitl gx-waitl--" + w.tone, title: w.text }, icon("key", 12), el("span", { text: w.text }));
+  const psWaitLine = (w) => el("span", { class: "gx-waitl gx-waitl--" + w.tone, title: w.text }, icon("key", 14), el("span", { text: w.text }));
   const psWaitN = () => (R.people.loaded && R.reissue.loaded ? R.people.data.users.filter((u) => u.devices.some((d) => psDevWait(d.id))).length : 0);
   // раскрытая строка протокола: «Порт 51821/udp · MTU 1300 · TLS 1.2 и 1.3» (MTU и TLS — из окна, когда оно уже знает)
   function psCfgNode(r) {
@@ -6957,6 +7443,7 @@
       if (st.key === "down") status.append(el("div", { class: "gx-pnote gx-pnote--danger" }, icon("circle-exclamation", 16), el("span", { text: why ? t("ib.downWhy", { why }) : t("ib.downText") })));
       if (r.kind === "vless") status.append(...vlessInfo(r));
       if (r.kind === "hy2") status.append(...hy2Info(r));
+      if (r.kind === "tt") status.append(...ttInfo(r));
     } else if (r.kept) {             // удаляли: порт и ключи сервера ждут новой установки (тестер T-G1, F-2)
       status.append(el("div", { class: "gx-pnote gx-pnote--success" }, icon("key", 16), el("span", { text: t("ib.keptFixed") })));
       if (r.available && r.needsKey) status.append(keyNote());
@@ -6997,9 +7484,9 @@
     const end = !r.available ? U.chip(st.text, st.tone)
       : r.needsKey ? U.btn(phone ? "" : t("gh.enter"), "tertiary", () => openGithubKey({ then: () => openInstall(r) }), { md: true, icon: "key", tip: t("gh.needCard"), aria: phone ? t("gh.enter") + ": " + r.title : null })
         : U.btn(phone ? "" : t("ib.install"), "tertiary", () => openInstall(r), { md: true, icon: "arrow-down-to-line", tip: phone ? t("ib.installTitle", { title: r.title }) : null });
-    const role = r.available && IB_EXIT_OF[r.kind] ? el("span", { class: "kb2-role kb2-role--x", title: t("ib.forExTip") }, icon("globe", 13), txt(t("ib.forExAlso"))) : null;
+    const role = r.available && IB_EXIT_OF[r.kind] ? el("span", { class: "kb2-role kb2-role--x", title: t("ib.forExTip") }, icon("globe", 14), txt(t("ib.forExAlso"))) : null;
     const row = el("article", { class: "kk-irow" + (r.available ? "" : " is-na"), "data-kind": r.kind, "data-hold-row": "ib:" + r.kind },
-      el("span", { class: "kk-irow__ic" }, icon(IB_ICON[r.kind] || "plug-connection", 18)),
+      el("span", { class: "kk-irow__ic" }, icon(IB_ICON[r.kind] || "plug-connection", 20)),
       el("div", { class: "kk-irow__tt" }, el("h3", { class: "kk-irow__t" }, el("span", { class: "kk-irow__tn", text: r.title, title: r.title }), role),
         el("div", { class: "kk-irow__s", text: sub, title: r.available ? ibDesc(r) : sub })),
       end);
@@ -7088,7 +7575,7 @@
     // UI-1 F01: подробности входа (режим, маска, ключи, сертификат) — в свёрнутом «Подробнее»; на виду — только плашки
     // «что-то не так» (danger): иначе одна карточка растягивает строку описания всего ряда
     // не fold (плоская карточка) — у VLESS только тревога и «Подробнее»; строка списка (row) и свёрнутая — всё
-    const info = r.kind === "vless" ? vlessInfo(r, !fold) : r.kind === "hy2" ? hy2Info(r) : [];
+    const info = r.kind === "vless" ? vlessInfo(r, !fold) : r.kind === "hy2" ? hy2Info(r) : r.kind === "tt" ? ttInfo(r) : [];
     const loud = (n) => n && n.classList && n.classList.contains("gx-pnote--danger");
     extra.push(...info.filter(loud));
     const extraMore = info.filter((n) => !loud(n));
@@ -7104,13 +7591,14 @@
     if (r.kind === "vless") menu.push(...vlMenu(r, !!row));
     if (r.kind === "hy2") menu.push(...hy2Menu(r));
     if (row) menu.push(ren);
-    const card = window.KaskadUX.protocolCard(pr, { lang: LANG, extraBody: extra, extraMore, extraMenu: menu, warnLine: warns.filter(Boolean),
+    if (r.kind === "tt") warns.push(...ttFlags());                   // TrustTunnel: предупреждения сервера (сертификат не принят…) — меткой у имени
+    const card = window.KaskadUX.protocolCard(pr, { lang: LANG, extraBody: extra, extraMore, extraMenu: menu, warnLine: warns.filter(Boolean), lead: r.kind === "tt" ? ttLead(r) : null,
       row: !!row, cells: row ? { dev: ibDevNode(r), roles: ibRoles(r.kind), meta: ibMeta(r) } : null,
       delText: row && Number(r.devices) > 0 ? t("ib.uninstallWarn", { n: fmtInt(r.devices) }) : "",
       hint: r.kind === "vless" ? vlHint(r) : null,
       moreOpen: ibMoreOpen.has(r.kind), onMore: (open) => { if (open) ibMoreOpen.add(r.kind); else ibMoreOpen.delete(r.kind); },
       collapsible: !!fold && !row, open: ibOpen.has(r.kind), onOpen: (open) => { ibSetOpen(r.kind, open); if (open && psCan(r)) psPeek(r.kind); },
-      rowExtra: row ? [psCfgNode(r), psLastNode(r, PS_LAST[r.kind], () => psPeek(r.kind))] : null,
+      rowExtra: row ? [r.kind === "tt" ? null : psCfgNode(r), psLastNode(r, PS_LAST[r.kind], () => psPeek(r.kind))] : null,      // TrustTunnel: порт — в полях строки
       alertLine: isAwgKind(r.kind) && R.awg.loaded ? awgWarnOf(R.awg.data) : [],
       sessionsLive: (fmt) => liveText(() => { const x = ibSessions(r); return fmt(known(x) ? x : null); }), sheetMenu: (anchor, items, o) => (isPhone() && window.Kit && window.Kit.ready() ? openMenuSheet(anchor, items, o) : null),
       sessionsNode: el("b", {}, liveText(() => { const x = ibSessions(r); return known(x) ? fmtInt(x) : DASH; })),
@@ -7291,6 +7779,35 @@
     }
     return el("details", { class: "gx-details kk-vmore" }, el("summary", { class: "gx-details__t" }, el("span", { text: t("vl.details") }), icon("chevron-down", 14, "gi")), U.kv(rows, { stack: true }));
   }
+  // ── TrustTunnel (3.3.7.17 В4б, хуки стыка С-8): раскрытая строка и окно «Настройки» — часть pages/tt.js ──
+  // Данные — ресурс R.tt (GET /api/gw/tt, форма tt.show). Часть не загружена — пусто, загрузка и перерисовка сетки
+  // (ttSig меняется, когда часть пришла)
+  function ttPart() {
+    if (PARTS.tt) return PARTS.tt;
+    loadPart("tt").then(() => scheduleRefresh(), (e) => { try { console.error(e); } catch (x) { /* консоли нет */ } });
+    return null;
+  }
+  const ttShow = () => (R.tt.loaded && isObj(R.tt.data) ? R.tt.data : null);
+  const ttSig = () => (R.inbounds.loaded && R.inbounds.data.some((x) => x.kind === "tt" && x.installed) ? [PARTS.tt ? 1 : 0, ttShow()] : 0);
+  // устройства протокола и кто сейчас на связи через него (живая запись устройства: online и inbound — как ibOnline).
+  // Имена — из R.people: «Протоколы» его не грузят, поэтому — тихо один раз, только когда TrustTunnel установлен
+  let ttPeopleAsked = false;
+  function ttDevs(r) {
+    if (!R.people.loaded || !R.people.data) {
+      // сорвалось — флаг снят, повтор при следующем обновлении страницы (не сразу: без круга запросов при отказе сервера)
+      if (!ttPeopleAsked && !R.people.run) { ttPeopleAsked = true; loadQuiet("people").then(() => { if (R.people.loaded) scheduleRefresh(); else ttPeopleAsked = false; }); }
+      return [];
+    }
+    const lv = liveOff() ? null : LV().devices;
+    return arr(R.people.data.devices).filter((d) => arr(d.access).indexOf(r.kind) >= 0).map((d) => {
+      const x = isObj(lv) && isObj(lv[d.id]) ? lv[d.id] : d.live;
+      return { name: String(d.name || d.id), on: isObj(x) && x.online === true && x.inbound === r.kind };
+    });
+  }
+  function ttInfo(r) { const P = ttPart(); return P ? P.info(r, ttShow()) : []; }
+  // живой блок: плашки пересобираются, когда меняется состав или кто на связи (круг сборщика), без пересборки строки
+  function ttLead(r) { const P = ttPart(); return P ? [blk(() => ttDevs(r), (v) => P.lead(v), { cls: "kk-tt-lead" })] : []; }
+  function ttFlags() { const P = ttPart(); return P ? P.flags(ttShow()) : []; }
   // ── Hysteria2 (SPEC-stage1-hy2-inbound §5): сертификат и отпечаток, смена портов, «UDP не проверен» ──
   function hy2Info(r) {
     const rec = isObj(r.record) ? r.record : {};
@@ -7674,7 +8191,7 @@
   // №15 действия кнопками). Ключи, которые принимают выходы, — lib/kaskad/gw/exits.py: KINDS awg (AmneziaWG и простой
   // WireGuard: plain_wg) и xray (PROTO_TITLES: VLESS, Hysteria2, Shadowsocks, Trojan, VMess); сверка —
   // tests/test_it1_t3_proto.py. Входы для устройств — PROTO_CANON (то, что отдаёт сервер в gw/inbounds)
-  const EXIT_KEYS = ["AmneziaWG", "WireGuard", "VLESS", "Hysteria2", "Shadowsocks", "Trojan", "VMess"];
+  const EXIT_KEYS = ["AmneziaWG", "WireGuard", "VLESS", "Hysteria2", "Shadowsocks", "Trojan", "VMess", "TrustTunnel"];   // TrustTunnel — стык С-6/С-8 (SPEC-TT): выход tt://
   // вход, который бывает и ключом выхода: его семейство среди EXIT_KEYS
   const IB_EXIT_OF = { wg: "WireGuard", awg1: "AmneziaWG", awg2: "AmneziaWG", awg3: "AmneziaWG", vless: "VLESS", hy2: "Hysteria2" };
   const IB_BOTH = Object.keys(IB_EXIT_OF).map((k) => IB_EXIT_OF[k]);
@@ -7708,12 +8225,13 @@
     }, { tag: "span", cls: "kb2-dv" });
   }
   // «Для чего»: для устройств — все входы; «выходы» — протокол бывает и ключом выхода
-  const ibRoles = (kind) => el("span", { class: "kb2-rl" }, el("span", { class: "kb2-role" }, icon("display", 13), txt(t("ib.forDev"))),
-    IB_EXIT_OF[kind] ? el("span", { class: "kb2-role kb2-role--x", title: t("ib.forExTip") }, icon("globe", 13), txt(t("ib.forEx"))) : null);
+  const ibRoles = (kind) => el("span", { class: "kb2-rl" }, el("span", { class: "kb2-role" }, icon("display", 14), txt(t("ib.forDev"))),
+    IB_EXIT_OF[kind] ? el("span", { class: "kb2-role kb2-role--x", title: t("ib.forExTip") }, icon("globe", 14), txt(t("ib.forEx"))) : null);
   // порт и «для чего» в раскрытой строке — где их колонок нет (узкий список, телефон); несколько портов — всегда (в строке
   // только «3 порта»)
-  const ibMeta = (r) => el("div", { class: "kb2-pl__meta" + (ibPortList(r).length > 1 ? " is-multi" : "") },
-    el("span", { class: "kb2-pl__mk" }, txt(t("ib.port") + ": "), portsNode(ibPorts(r) || DASH)), ibRoles(r.kind));
+  // TrustTunnel: порты — полем «Порт» раскрытой строки (часть tt), второй строкой «Порт: …» не повторяются (и на телефоне)
+  const ibMeta = (r) => el("div", { class: "kb2-pl__meta" + (ibPortList(r).length > 1 && r.kind !== "tt" ? " is-multi" : "") },
+    r.kind === "tt" ? null : el("span", { class: "kb2-pl__mk" }, txt(t("ib.port") + ": "), portsNode(ibPorts(r) || DASH)), ibRoles(r.kind));
   // Схема «Устройства → Сервер → Выходы» (№11): к серверу подключаются устройства — по установленным протоколам; от
   // сервера трафик идёт через выходы — их ключи семи видов. Акцентом — протокол, который бывает и входом, и выходом;
   // тонким пунктиром — только для выходов (ключ добавляется в «Выходах»). tools — кнопки движка AmneziaWG без его карточки
@@ -7799,7 +8317,7 @@
       aria: t("awg.title"), onClick: openAwgEngine })]);
   }
   PAGES.inbounds = {
-    res: ["inbounds", "gw", "awg", "site", "reissue"],
+    res: ["inbounds", "gw", "awg", "site", "reissue", "tt"],
     findObj: (kind) => $('section[data-page="inbounds"] [data-kind="' + kind + '"]'),       // протокол из поиска («Протоколы» Б r3 — и на телефоне: строка)
     build(root, n) {
       if (n && n.focus === "inbounds.awg") ibWantAwg = true;
@@ -7807,7 +8325,7 @@
       const grid = blk(() => ({ st: resState("inbounds"), err: resError("inbounds"), off: gwEnabled() === false,
         dom: R.site.loaded && !R.site.missing && (rd("site") || {}).domain ? 1 : 0,     // 3.3.7.5 Т-3375 Н-7: «/api/site» после отрисовки — переключатель SSTP/OC
         rows: R.inbounds.loaded ? R.inbounds.data.map((r) => ({ kind: r.kind, title: r.title, engine: r.engine, core: r.core, available: r.available, installed: r.installed, enabled: r.enabled, ports: ibPorts(r), devices: r.devices, warnings: ibWarnings(r), why: ibWhy(r), options: r.options, kept: r.kept, st: ibState(r).key, needsKey: r.needsKey, record: r.record, fail: r.fail })) : [],
-        awg: R.awg.loaded ? awgWarnOf(R.awg.data) : [], awgEng: R.awg.loaded && R.awg.data ? R.awg.data.active : "", ph: isPhone() ? 1 : 0, host: hostName(), ps: psRowSig() }), ibGridView);
+        awg: R.awg.loaded ? awgWarnOf(R.awg.data) : [], awgEng: R.awg.loaded && R.awg.data ? R.awg.data.active : "", ph: isPhone() ? 1 : 0, host: hostName(), ps: psRowSig(), tt: ttSig() }), ibGridView);
       root.append(note, ovMtu(), grid);          // предупреждение MTU — и здесь, не только на «Обзоре»; движок AmneziaWG — в карточке AWG
       // «Включить на сервере» из окна выдачи: #inbounds?open=<протокол> — к его карточке и сразу к установке
       const want = navState().open;
@@ -7984,8 +8502,8 @@
     const q = P.people.q.trim().toLowerCase();
     const people = rd("people");
     let users = people.users.map((u) => ({
-      id: u.id, name: u.name, enabled: u.enabled, route: u.route, page: u.page, sub: u.sub,
-      devices: u.devices.map((d) => Object.assign({}, devLive(d), { id: d.id, name: d.name, kind: d.kind, platform: d.platform, enabled: d.enabled, login: d.login, access: d.access, route: d.route, net: d.net, ownerOn: u.enabled })),
+      id: u.id, name: u.name, enabled: u.enabled, route: u.route, routeSrc: u.routeSrc, page: u.page, sub: u.sub,
+      devices: u.devices.map((d) => Object.assign({}, devLive(d), { id: d.id, name: d.name, kind: d.kind, platform: d.platform, enabled: d.enabled, login: d.login, access: d.access, route: d.route, routeSrc: d.routeSrc, net: d.net, ownerOn: u.enabled })),
     }));
     const noExit = users.some((u) => u.devices.some((d) => netMarks(d, u.enabled).some((m) => m.key === "block")));
     // «Без выхода» (ссылка со счётчика «Обзора»): устройства на последнем шаге «блок» своей группы
@@ -7994,6 +8512,8 @@
     if (f === "wait") users = users.map((u) => Object.assign({}, u, { devices: u.devices.filter((d) => psDevWait(d.id)) })).filter((u) => u.devices.length);
     // Фильтры — разбиение людей (UX-аудит 20.10): «В сети» — включён и хоть одно устройство в сети (показаны устройства
     // в сети); «Не в сети» — включён и ни одного в сети; «Выключены» — человек выключен. В сети + Не в сети + Выключены = Все
+    // 3.3.7.16 Г4: группа пользователей (состав — из GET /api/gw/ugroups) и «Без группы»
+    if (PP_GROUP.test(f)) { const inG = ppGroupUsers(f); users = users.filter((u) => inG(u.id)); }
     if (f === "online") users = users.filter(ppOnline).map((u) => Object.assign({}, u, { devices: u.devices.filter((d) => d.online === true) }));
     else if (f === "offline") users = users.filter((u) => u.enabled && !ppOnline(u));
     else if (f === "off") users = users.filter((u) => !u.enabled);
@@ -8006,7 +8526,7 @@
     // wait — пометки «ждут новых настроек» (F1): строки собираются заново, когда они меняются
     const wait = R.reissue.loaded && R.reissue.data ? Object.keys(R.reissue.data.devs).map((id) => [id, R.reissue.data.devs[id].map((x) => x.kind + (x.hard ? "!" : ""))]) : [];
     return { state: "ready", users, filter: f, q, noExit, wait, groups: routeGroups() ? routeGroups().map((g) => g.id + "=" + g.label) : null, nUsers: people.users.length, nDevs: people.devices.length, names: namesSig(), theme: S.theme, phone: isPhone(), hasLive: !!(S.live && isObj(S.live.devices)),
-      act: R.activity.loaded + ":" + R.activity.applied + ":" + actLiveSig() };
+      act: R.activity.loaded + ":" + R.activity.applied + ":" + actLiveSig(), ug: ugSig() };
   }
   // Плашка протокола устройства — кнопка «Выдать настройки» сразу с этим протоколом (система — устройства; владелец,
   // 3.3.2). Протокол выключен на сервере — не кнопка, подсказка почему.
@@ -8220,13 +8740,18 @@
   // «Маршрут» (круг 1 №18, Д2 вариант Б r3): узкая колонка — имя группы или выхода (значок снят в r3: ширина — линии);
   // «при отказе — напрямую» — значком в конце (полностью — в подсказке и для диктора). inh — маршрута у устройства нет:
   // показан маршрут пользователя тише (kk-rt--inh), подсказка «Как у пользователя: …». Колонка сворачивается (data-ck «route»)
-  function xtRoute(r, dflt, inh) {
+  // src (3.3.7.16 Г4, cfgSrcOf) — путь скомпилирован: от группы пользователей — «как у группы» тише, от своего шаблона —
+  // значок шаблона перед именем группы выходов
+  function xtRoute(r, dflt, inh, src) {
     // выбранный выход удалён — словом, а не его служебным id (полный маршрут — в подсказке)
     const gone = !!r && String(r.via).indexOf("exit:") === 0 && R.exits.loaded && !R.exits.data.rows.some((x) => "exit:" + x.id === r.via);
-    const s = gone ? t("pp.k1.goneS") : r ? routeText(r, false) : dflt, full = r ? routeText(r, true) : dflt, fd = !!r && effFail(r) === "direct";
-    const tip = inh ? t("pp.route.inheritOf", { g: full }) : full;
+    const grp = !inh && !!r && src === "ugroup";
+    const s = grp ? t("pp.k1.routeGroup") : gone ? t("pp.k1.goneS") : r ? routeText(r, false) : dflt, full = r ? routeText(r, true) : dflt, fd = !!r && effFail(r) === "direct";
+    const tip = inh ? t("pp.route.inheritOf", { g: full }) : grp ? t("pp.k1.routeGroupTip", { g: full }) : full;
     return el("span", { class: "gx-xt__c kk-nrow kk-rt", title: tip, "data-ck": "route" },
-      el("span", { class: "gx-xt__t" + (inh ? " kk-rt--inh" : r ? "" : " gx-xt__mut"), text: s }),
+      !inh && !!r && src === "tpl" ? icon("file-text", 14) : null,
+      el("span", { class: "gx-xt__t" + (inh || grp ? " kk-rt--inh" : r ? "" : " gx-xt__mut"), text: s }),
+      // 12 — осознанно: метка «при отказе — напрямую» после текста пути, мельче значка значения 14
       fd ? el("span", { class: "gx-xt__fd", role: "img", "aria-label": t("pp.k1.failDirect") }, icon("arrow-right-from-square", 12)) : null);
   }
   // «В сети» (Д2 вариант Б, повестка «в сети точкой»): точка на устройство (зелёная — на связи) и «N из M»; у устройства —
@@ -8317,7 +8842,7 @@
     const panel = el("div", { class: "kk-iss__tb", role: subOk ? "tabpanel" : null });
     const tabBtn = (key, ic, name, sub) => {
       const b = el("button", { type: "button", role: "tab", "data-qr-pick": key, "aria-selected": "false", tabindex: "-1", onclick: () => show(key) },
-        el("span", { class: "kk-ktab__ic" }, icon(ic, 18)),
+        el("span", { class: "kk-ktab__ic" }, icon(ic, 16)),   // шкала r3: кнопки и пункты — 16 (решение координатора 03.11, R-3317-merge-3316)
         el("span", { class: "kk-ktab__b" }, el("b", {}, txt(name), key === "sub" ? (() => { const c = U.chip(t("qp.rec"), "accent"); c.classList.add("gx-chip--tiny"); return c; })() : null), el("span", { text: sub })));
       return b;
     };
@@ -8344,7 +8869,7 @@
       cur = tab === "sub" ? subView(u, devs, d, st) : issueView(st.dev, st.kind, d);
       panel.replaceChildren(...[pick, cur.el].filter(Boolean));
       // подвал подписки — как у ключа: слева пометка с замком, «Закрыть» справа
-      if (tab === "sub") d.setFoot([el("p", { class: "gs-foot" }, icon("lock", 18), el("span", { text: t("qp.footSub") })),
+      if (tab === "sub") d.setFoot([el("p", { class: "gs-foot" }, icon("lock", 14), el("span", { text: t("qp.footSub") })),
         U.btn(t("c.close"), "tertiary", () => d.close(), { md: true })]);
     }
     d.box.classList.toggle("kb2-is", true);
@@ -8435,13 +8960,18 @@
     // qr.js — заранее: «QR-код» рисует сразу
     Promise.all([loadScript("qr.js")]).catch(() => {});
     API.sub.get(u.id).then((x) => { if (dead) return; if (!p) { p = x; draw(); } setApps(x); }).catch(() => { if (!dead) setApps(null); });
-    const view = el("div", { class: "kk-iss__sub" }, platRow,
-      el("div", { class: "kk-iss__pick" }, el("span", { text: t("qp.proto") }), el("p", { class: "kk-iss__all", text: t("qp.allIn", { name: u.name, list: kinds.join(", ") }) })),
+    // С4: строки «Протокол» (подписка по рецепту) и «Устройство» (шаблон подписки устройства окна), «Как увидит
+    // приложение» — под ссылкой (3.3.7.16 АБ). r3 п. 16 (доска: под тремя столбцами во всю ширину) не перенесён: окно на
+    // 1440×900 с iPhone (6 приложений) прокручивалось на 46 px — против T-it1b п. 4–5 (на доске кадр С4 вырос на 100);
+    // решение — за владельцем
+    const gapp = giveApp(u, st.dev);
+    const grows = giveSubRows(u, st.dev, kinds, () => gapp.reload());
+    const view = el("div", { class: "kk-iss__sub" }, platRow, ...grows.rows,
       el("div", { class: "kk-iss__body kk-iss__body--sub" },
         el("div", {}, sh(1, t("qp.app"), t("qp.appS")), appsBox),
-        el("div", {}, sh(2, t("sb.link"), t("qp.linkS")), box),
+        el("div", {}, sh(2, t("sb.link"), t("qp.linkS")), box, gapp.el),
         el("div", { class: "kk-iss__steps" }, sh(3, t("qp.on"), ""), ol)));
-    return { el: view, destroy: () => { dead = true; A.destroy(); } };
+    return { el: view, destroy: () => { dead = true; A.destroy(); gapp.destroy(); } };
   }
   // Приложения подписки (О5 / t4): ряд «Платформа» (по умолчанию — ОС устройства st.dev, выбранная вручную — st.subOs) и
   // список give.js (only: 'apps' — тот же, что «Установите приложение» ключа: иконки, «рекомендуем», серые пометки,
@@ -8574,7 +9104,7 @@
     full.devices.forEach((d) => { const p = platText(d.platform); if (p && plats.indexOf(p) < 0) plats.push(p); });
     const x = el("button", { type: "button", class: "gx-xt__x" }, u.devices.length ? el("i", { class: "gx-xt__tr gx-xt__tr--u", "aria-hidden": "true" }) : null,
       icon("chevron-down", 14, "gx-xt__chev"), av,
-      el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n kk-pname", title: full.name }, ...hitText(full.name, q)), ucp, chip, uw ? psWaitChip(uw) : null),
+      el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n kk-pname", title: full.name }, ...hitText(full.name, q)), ucp, ugTag(u.id), chip, uw ? psWaitChip(uw) : null),
         plats.length ? el("span", { class: "gx-xt__os kk-lg", text: plats.join(" · "), title: plats.join(" · ") }) : null));
     // подпись строки для диктора — имя, состояние и объём за сутки (З-7)
     // число устройств — только когда «в сети N из M» нет (там M — оно же)
@@ -8586,7 +9116,7 @@
       actCell(a, ao),
       xtOnline(full.devices.map((d) => full.enabled && d.enabled && d.online === true), onTxt || (nDev ? "" : DASH), onTip || null),
       xtSlots(ppProtos(full), ppProtoChip, "proto"),
-      xtRoute(full.route, t("pp.k1.routeDef")),
+      xtRoute(full.route, t("pp.k1.routeDef"), false, full.routeSrc),
       el("span", { class: "gx-xt__acts" }, ...ppGiveBtns(full), add, U.menu(ppMenu(full), { label: t("c.moreOf", { title: full.name }), aria: t("c.moreOf", { title: full.name }), cls: "ga-btn--xs" })));
   }
   // last — последнее устройство группы: узел дерева скруглён (01b)
@@ -8601,7 +9131,7 @@
     // 01b (владелец 24.10): значок устройства — под началом имени пользователя (отступ --xt-ind), узел дерева к нему; имя
     // мельче и тише имени пользователя, платформа — строкой под именем во всех плотностях
     const x = el("span", { class: "gx-xt__x gx-xt__x--sub" }, el("i", { class: "gx-xt__tr gx-xt__tr--d" + (last ? " gx-xt__tr--end" : ""), "aria-hidden": "true" }),
-      el("span", { class: "gx-xt__dev" }, icon(KIND_ICON[d.kind] || "server", 15)),
+      el("span", { class: "gx-xt__dev" }, icon(KIND_ICON[d.kind] || "server", 14)),
       el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n", title: [d.name, platText(d.platform), d.addr].filter(Boolean).join(" · ") }, ...hitText(d.name, q)), chip),
         el("span", { class: "gx-xt__os", text: platText(d.platform), title: platText(d.platform) }), dw ? psWaitLine(dw) : null));
     const st = !owner.enabled || !d.enabled ? t("pp.disabled") : d.online === true ? t("pp.online") + (d.since ? " " + sinceShort(d.since) : "") : d.online === false ? t("pp.offline") : DASH;
@@ -8614,7 +9144,7 @@
       actCell(a, ao),
       xtOnline([live], "", st),
       xtSlots(protoSort(d.access), (k) => protoChip(d, k), "proto"),
-      xtRoute(d.route || owner.route, t("pp.k1.routeDef"), !d.route),
+      xtRoute(d.route || owner.route, t("pp.k1.routeDef"), !d.route, d.route ? d.routeSrc : owner.routeSrc),
       // «Выдать настройки» значком, место под «Добавить устройство» (столбец кнопок одной X) и «⋯»
       el("span", { class: "gx-xt__acts" }, give, el("span", { class: "gx-xt__slot kk-nrow", "aria-hidden": "true" }), U.menu(devMenu(d), { label: t("c.moreOf", { title: d.name }), aria: t("c.moreOf", { title: d.name }), cls: "ga-btn--xs" })));
   }
@@ -8646,6 +9176,8 @@
     if (list.querySelector(".gx-xt__nl > .gx-chip")) tb.classList.add("kk-pp-mk");
     // и пометка «ждёт настроек» у имени (№13 r2 П1) — колонка имени шире ещё (pset.css): имя целиком, слова пометки видны
     if (list.querySelector(".gx-xt__nl > .gx-wait")) { tb.classList.add("kk-pp-wait"); psWaitFit(tb); }
+    // метки групп у имён (3.3.7.16): постоянные колонки строки имени — levels.css kk-pp-ug, ширины — ugTagFit
+    if (list.querySelector(".gx-xt__nl > .lv-ugt")) { tb.classList.add("kk-pp-ug"); ugTagFit(tb); }
     SPK().watch(tb);                                                       // линии — по размеру ячеек, заново при смене размера
     return tb;
   }
@@ -8766,7 +9298,7 @@
       $(Q.s, box).textContent = dev ? [u ? u.name : "", platText(dev.platform), t("pp.act.subT")].filter(Boolean).join(" · ")
         : u ? (phone ? t("pp.act.graphT") : tn("pp.devCount", u.devices.length) + " · " + t("pp.act.subT")) : "";   // телефон — как Т4
       box.setAttribute("aria-label", t("pp.act.graphT") + ": " + title);
-      lead.replaceChildren(...(dev ? [el("span", { class: "gx-sheet__ic" }, icon(KIND_ICON[dev.kind] || "server", 19))] : u ? [personAv(u, 40)] : []));
+      lead.replaceChildren(...(dev ? [el("span", { class: "gx-sheet__ic" }, icon(KIND_ICON[dev.kind] || "server", 20))] : u ? [personAv(u, 40)] : []));
       back.replaceChildren(...(st.from && u ? [U.btn(u.name, "tertiary", () => { st.device = null; st.user = st.from; st.from = null; draw(); }, { icon: "persons", aria: t("pp.act.backTo", { name: u.name }) })] : []));
     }
     // Автообновление (3.3.7.10, владелец 24.10): открытое окно сборщика прибавляется каждый круг из живых данных (без
@@ -8871,39 +9403,144 @@
     return a;
   }
   // сколько людей в каждом фильтре (как peopleCompute, без поиска)
+  // ── 3.3.7.16 Г4: группы пользователей в «Пользователях» (полоса В) ─────────────────────────────────────────────
+  // Состав группы хранит группа (GET /api/gw/ugroups, CONTRACT §5): метка у имени, фильтр «По группам», строка группы
+  // над списком. Групп нет (или сервер старше) — ничего из этого не видно
+  const ugList = () => (R.ugroups && R.ugroups.loaded && !R.ugroups.missing && R.ugroups.data ? R.ugroups.data.items : []);
+  const ugOfUser = (uid) => ugList().find((g) => g.users.indexOf(uid) >= 0) || null;
+  const ugSig = () => ugList().map((g) => [g.id, g.name, g.users.join(","), JSON.stringify(g.path), JSON.stringify(g.sub)].join(":")).join("|");
+  // две буквы имени — метка квадратом (levels.css lv-ugm): «Семья» → «СЕ»
+  const ugLetters = (name) => Array.from(String(name || "").replace(/\s+/g, "")).slice(0, 2).join("").toUpperCase();
+  const ugMark = (g, cls) => el("span", { class: "lv-ugm" + (cls ? " " + cls : ""), "aria-hidden": "true", text: ugLetters(g.name) });
+  function ugTag(uid) {
+    const g = ugOfUser(uid);
+    return g ? el("span", { class: "lv-ugt", title: t("ug.tagTip", { name: g.name }) }, ugMark(g), el("span", { text: g.name })) : null;
+  }
+  // Строка имени в таблице «Пользователей» (3.3.7.16, замер координатора D-3316-levels-r3-coord-audit п. 2; r3 п. 12):
+  // постоянные колонки во всех строках пользователей — имя шириной самого длинного имени таблицы (--pp-nw), число
+  // устройств (--pp-cw), метка группы с одного x и не сжимается, затем метка состояния (сжимается с многоточием, полный
+  // текст — в title). Целиком метки группы и состояния не входят хоть в одной строке — метки групп квадратом с буквами во
+  // всех строках (is-ug-sq, имя группы — в title метки), как на узкой таблице: имя пользователя не срезается раньше метки
+  // (REV-3316-pull Н3), и строки не расходятся видом. Не входит строка и с квадратом — меток групп нет во всей таблице
+  // (is-ug-none, REV-3316-pull-r3 Н2: у всех строк одинаково, столбец с одного x). Пересчёт — при смене ширины ячейки
+  // имени и после шрифтов
+  let ugTagRo = null;
+  function ugTagFit(tb) {
+    const fit = () => {
+      if (!tb.isConnected) return;
+      tb.classList.remove("is-ug-sq", "is-ug-none");
+      const xs = [...tb.querySelectorAll(".gx-xt__x:not(.gx-xt__x--sub)")].filter((x) => x.getClientRects().length);
+      let nw = 0, cw = 0;
+      xs.forEach((x) => {
+        const n = x.querySelector(".gx-xt__nl > .gx-xt__n"), c = x.querySelector(".gx-xt__nl > .kk-ucp");
+        if (n) { const r = document.createRange(); r.selectNodeContents(n); nw = Math.max(nw, r.getBoundingClientRect().width); }   // текст, а не ширина колонки
+        if (c && c.getClientRects().length) cw = Math.max(cw, c.getBoundingClientRect().width);
+      });
+      tb.style.setProperty("--pp-nw", Math.ceil(nw + 1) + "px");
+      tb.style.setProperty("--pp-cw", Math.ceil(cw) + "px");
+      const cut = (e) => !!e && e.getClientRects().length > 0 && e.scrollWidth > e.clientWidth + 1;
+      const ls = xs.map((x) => x.querySelector(".gx-xt__nl")).filter(Boolean);
+      ls.forEach((l) => l.classList.remove("is-ug-x"));
+      const tag = (l) => { const g = l.querySelector(":scope > .lv-ugt"); return !!g && g.getClientRects().length > 0; };
+      // не входит: строка или имя прокручиваются, метка состояния срезана — или вылезла за край строки хоть на полпикселя
+      // (scrollWidth целый: «идёт напрямую» на 2560 «Крупно» выходила на 1 px, test_users_rows_01b stOut). «Ждёт настроек»
+      // не считается: она сжимается сама — до значка ключа (psWaitFit, is-icon)
+      const over = (l) => { const r = l.getBoundingClientRect().right;
+        return cut(l) || cut(l.querySelector(":scope > .gx-xt__n")) || [...l.querySelectorAll(":scope > .gx-chip:not(.gx-wait)")].some(cut)
+          || [...l.children].some((c) => !c.classList.contains("gx-wait") && c.getClientRects().length > 0 && c.getBoundingClientRect().right > r + 0.5); };
+      tb.classList.toggle("is-ug-sq", ls.some((l) => tag(l) && over(l)));
+      // и с квадратом не входит строка с меткой группы — меток групп нет ни в одной строке (как в «Строке» и тесной
+      // таблице; группа — в фильтре групп подменю и в карточке): имя не срезается, пока метка группы видна (Н3)
+      if (tb.classList.contains("is-ug-sq") && ls.some((l) => tag(l) && over(l))) tb.classList.add("is-ug-none");
+      // не входит и без метки группы (длинное имя, длинная метка состояния) — в этой строке имя уступает меткам
+      // состояния (levels.css is-ug-x): они целиком (З-6)
+      ls.filter(over).forEach((l) => l.classList.add("is-ug-x"));
+    };
+    const x = tb.querySelector(".gx-xt__x:not(.gx-xt__x--sub)");
+    if (!x) return;
+    x.__ugTagFit = fit;
+    if (typeof ResizeObserver === "function") {
+      if (!ugTagRo) ugTagRo = new ResizeObserver((es) => es.forEach((e) => { const f = e.target.__ugTagFit; if (!f || !e.target.isConnected) ugTagRo.unobserve(e.target); else f(); }));
+      ugTagRo.observe(x);
+    }
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
+    requestAnimationFrame(fit);
+  }
+  // фильтр «По группам»: ug-… — участники группы, nogroup — те, кто ни в одной
+  function ppGroupUsers(f) {
+    if (f === "nogroup") { const any = {}; ugList().forEach((g) => g.users.forEach((u) => { any[u] = true; })); return (uid) => !any[uid]; }
+    const g = ugList().find((x) => x.id === f);
+    return (uid) => !!g && g.users.indexOf(uid) >= 0;
+  }
+  // «откуда» пути и подписки группы строкой списка (CONTRACT §5) — cfgRowField блока 13c, тем же cfgFrom
+  const ugField = cfgRowField;
+  // строка группы над списком (Г4): метка и имя, путь и подписка коротко, «Путь и подписка группы…» и «Изменить состав»
+  function ugBar(f) {
+    const g = PP_GROUP.test(f) && f !== "nogroup" ? ugList().find((x) => x.id === f) : null;
+    if (!g) return null;
+    const line = (ic, key, x, sub) => {
+      const s = cfgFromText(ugField(x), { level: "ugroup", sub, short: true }), full = cfgFromText(ugField(x), { level: "ugroup", sub, full: true });
+      return s ? el("span", { class: "lv-src" + (x && x.broken ? " lv-src--bad" : "") }, icon(ic, 14), el("span", { class: "lv-src__t", text: t(key, { s }), title: t(key, { s: full }) })) : null;
+    };
+    return el("div", { class: "lv-gbar", "data-ugbar": g.id }, el("span", { class: "lv-gbar__n" }, ugMark(g), txt(g.name)),
+      el("span", { class: "lv-gbar__m" }, line("route", "ug.barPath", g.path, false), line("qr-code", "ug.barSub", g.sub, true)),
+      el("span", { class: "lv-gbar__b" }, U.btn(t("ug.barOpen"), "tertiary", () => goNav("people", { tab: "pgroups", focus: g.id })),
+        U.btn(t("ug.members"), "ghost", () => loadPart("ugroups").then((pt) => pt.edit(g.id), (e) => toast(t("err.pageLoadT"), (e && e.message) || "", "danger")))));
+  }
   function peopleCounts() {
     if (!R.people.loaded) return { all: null, online: null, off: null, offline: null, noexit: null, wait: null };
     const us = R.people.data.users;
     // те же определения, что в peopleCompute: в сети + не в сети + выключены = все
     const on = (u) => u.enabled !== false && u.devices.some((d) => devLive(d).online === true);
+    const noGroup = ppGroupUsers("nogroup");                   // предикат по uid, как фильтр списка (REV-3316-pull Н2)
     return { all: us.length, online: us.filter(on).length,
       off: us.filter((u) => u.enabled === false).length,
       offline: us.filter((u) => u.enabled !== false && !on(u)).length,
-      noexit: us.filter((u) => u.devices.some((d) => netMarks(d, u.enabled).some((m) => m.key === "block"))).length, wait: psWaitN() };
+      noexit: us.filter((u) => u.devices.some((d) => netMarks(d, u.enabled).some((m) => m.key === "block"))).length, wait: psWaitN(),
+      groups: ugList().map((g) => ({ id: g.id, name: g.name, n: g.users.filter((uid) => us.some((u) => u.id === uid)).length })),
+      nogroup: us.filter((u) => noGroup(u.id)).length };
   }
   // Фильтр «Людей» (nav2 r1): адрес #people?show=<фильтр> — без новой записи истории («Все» — без show); при входе
   // раздел читает его (ppFilterOf). Пришли к человеку (?focus=…) без фильтра в адресе — «Все»: фильтр не прячет того,
   // к кому вернулись. Шапка компьютера — «Люди и устройства › фильтр» (на «Все» — просто раздел)
-  const ppFilterOf = (n) => (n.show ? PP_SHOW[n.show] : "all");
+  const ppFilterOf = (n) => (n.show ? PP_SHOW[n.show] || (PP_GROUP.test(n.show) ? n.show : "all") : "all");
+  const ppAddrOf = (f) => PP_ADDR[f] || (PP_GROUP.test(f) ? f : "all");
+  const ppGroupLabel = (f) => { if (f === "nogroup") return t("pp.noGroup"); const g = ugList().find((x) => x.id === f); return g ? g.name : t("n2.ppGroups"); };
   function ppShow(f) {
-    if (!Object.prototype.hasOwnProperty.call(PP_ADDR, f)) return;
+    if (!Object.prototype.hasOwnProperty.call(PP_ADDR, f) && !PP_GROUP.test(f)) return;
     P.people.filter = f;
     const n = navState();
+    // из части («Группы пользователей», «Шаблоны») — к списку: новая запись истории, раздел собирается заново
+    if (n.page === "people" && n.tab) { location.hash = "#people" + qs({ show: f === "all" ? null : ppAddrOf(f) }); return; }
     if (n.page === "people") {
       // focus/open — одноразовая метка перехода к человеку: смена фильтра её снимает, иначе F5 или «Назад» снова ищут
       // человека под новым фильтром (REV-3377-ui №1)
-      try { history.replaceState(null, "", "#people" + qs({ show: f === "all" ? null : PP_ADDR[f] })); } catch (e) { /* старый браузер */ }
+      try { history.replaceState(null, "", "#people" + qs({ show: f === "all" ? null : ppAddrOf(f) })); } catch (e) { /* старый браузер */ }
       hashShown = location.hash;
       if (S.page === "people") renderHead(navMode());
     }
     scheduleRefresh();
   }
   // описание подменю (компьютер) и листа (телефон): фильтры с числами, у «Без выхода» — тон «внимание», если не ноль
-  function ppSpec(f, c) {
-    const cnt = { all: c.all, on: c.online, off: c.offline, disabled: c.off, noexit: c.noexit, wait: c.wait };
+  // part — открыта часть («pgroups» | «templates»): она и текущий пункт; числа «Группы пользователей» и «Шаблоны» — из их
+  // ресурсов. r3 п. 2 (на решение владельца): один раздел «Группы» — фильтры групп (Семья · Гости · Без группы), затем
+  // «Список групп» (страница «Группы пользователей», подпись короче — заголовок и крошки прежние) и «Шаблоны»; групп нет —
+  // в разделе только «Список групп · 0» и «Шаблоны»
+  function ppSpec(f, c, part) {
+    const ug = R.ugroups && R.ugroups.loaded && !R.ugroups.missing, tp = R.templates && R.templates.loaded && !R.templates.missing;
+    const cnt = { all: c.all, on: c.online, off: c.offline, disabled: c.off, noexit: c.noexit, wait: c.wait,
+      pgroups: ug ? ugList().length : null, templates: tp && R.templates.data ? R.templates.data.items.length : null };
     // «Ждут настроек · N» — только когда N > 0 (или он выбран)
-    return n2Spec("people", PP_ADDR[f] || "all", { n: (id) => cnt[id], tone: (id) => ((id === "noexit" && cnt.noexit) || (id === "wait" && cnt.wait) ? "warn" : ""), pick: (id) => ppShow(PP_SHOW[id]),
-      skip: cnt.wait || f === "wait" ? [] : ["wait"] });
+    const spec = n2Spec("people", part || ppAddrOf(f), { n: (id) => cnt[id], tone: (id) => ((id === "noexit" && cnt.noexit) || (id === "wait" && cnt.wait) ? "warn" : ""), pick: (id) => ppShow(PP_SHOW[id]),
+      parts: ["pgroups", "templates"], skip: cnt.wait || f === "wait" ? [] : ["wait"] });
+    const grp = spec.groups.find((g) => g.id === "groups"), gs = arr(c.groups);
+    if (grp) {
+      grp.items.forEach((it) => { if (it && it.id === "pgroups") it.label = t("n2.ppGroupList"); });
+      const pick = (id) => () => ppShow(id);
+      if (gs.length) grp.items.unshift(...gs.map((g) => ({ id: g.id, label: g.name, icon: "persons", mark: ugLetters(g.name), n: g.n, nTone: "", onPick: pick(g.id) })),
+        { id: "nogroup", label: t("pp.noGroup"), icon: "person", n: c.nogroup, nTone: "", onPick: pick("nogroup") });
+    }
+    return spec;
   }
   // phone — кнопка «Показать · Все · 40 ▾» и лист фильтров (nav2 r1, Т1); планшет — ряд фильтров, как раньше
   function peopleTools(phone) {
@@ -8959,7 +9596,7 @@
         el("span", { class: "kk-on2__d", "aria-hidden": "true" }, ...dots), el("span", { class: "kk-prow__n2", text: onTxt }));
     const aria = [u.name, onTxt !== DASH ? t("pp.k1.inNet", { s: onTxt }) : nDev ? tn("pp.devCount", nDev) : t("pp.act.noDevs"), pr ? pr.chip : "", a && a.has ? t("pp.act.day", { v: fmtBytes(actVol(a)) }) : ""].filter(Boolean).join(", ");
     const main = el("button", { type: "button", class: "kk-prow__main", "aria-label": aria, onclick: () => personSheet(u.id) },
-      personAv(all, 40), el("span", { class: "kk-prow__b" }, el("span", { class: "kk-prow__t" }, el("span", { class: "kk-prow__n", text: u.name, title: u.name }), ucp, chip, uw ? psWaitIcon(uw) : null), line));
+      personAv(all, 40), el("span", { class: "kk-prow__b" }, el("span", { class: "kk-prow__t" }, el("span", { class: "kk-prow__n", text: u.name, title: u.name }), ucp, ugTag(u.id), chip, uw ? psWaitIcon(uw) : null), line));
     const qr = ppGiveBtns(all)[0];
     qr.classList.add("kk-prow__qr");
     // Т3: в Т1 (Д2 Б) «⋯» у строки нет, но переименовать, пауза, удалить и «Поделиться» на телефоне есть только в нём
@@ -9183,12 +9820,43 @@
     // фильтр (show) остаётся в адресе: шапка и подменю читают его (REV-3377-ui №1, как personNavOnce на телефоне)
     if (nav.open) { try { history.replaceState(null, "", "#people" + qs({ focus: nav.focus, show: P.people.filter === "all" ? null : PP_ADDR[P.people.filter] })); } catch (e) { /* старый браузер */ } }
   }
+  // 3.3.7.16: часть «Группы пользователей» / «Шаблоны» (pages/ugroups.js, pages/templates.js; K.part): заглушка загрузки,
+  // сборка, ошибка с «Повторить». how — build (компьютер, планшет) | phone
+  const PP_PARTS = { pgroups: "ugroups", templates: "templates" };
+  function ppPartMount(tab, n, how) {
+    const name = PP_PARTS[tab];
+    const box = el("div", { class: "kk-stack", "data-pp-part": tab }, window.KaskadT && window.KaskadT.ready() ? window.KaskadT.state("loading", { rows: 3, card: true }) : U.skel(3));
+    const mount = () => loadPart(name).then((pt) => { if (box.isConnected || !box.parentNode) { box.replaceChildren(); (pt[how] || pt.build)(box, n); renderHead(navMode()); } }, (e) => {
+      try { console.error(e); } catch (x) { /* консоли нет */ }
+      const o = { title: t("err.pageLoadT"), text: t("err.pageLoad"), onRetry: mount };
+      box.replaceChildren(window.KaskadT && window.KaskadT.ready() ? window.KaskadT.state("error", o) : U.state("error", o.text, o.onRetry, o.title));
+    });
+    mount();
+    return box;
+  }
+  const ppPart = (n) => (n && PP_PARTS[n.tab] ? n.tab : "");
+  // шапка части: своя у части (имя группы или шаблона), иначе «Пользователи › <часть>»
+  function ppPartHead(n) {
+    const pt = PARTS[PP_PARTS[n.tab]];
+    let h = null;
+    try { h = pt && pt.head ? pt.head(n) : null; } catch (e) { h = null; }
+    return h || { crumb: [t("nav.people")], title: n2Label("people", n.tab) };
+  }
   PAGES.people = {
-    res: ["people", "inbounds", "exits", "gw", "rules", "policy", "activity", "reissue"],
+    res: ["people", "inbounds", "exits", "gw", "rules", "policy", "activity", "reissue", "ugroups", "templates"],
     opens: { add: () => openAddUser(), device: () => openAddDevice() },     // из поиска (?open=, опись SECTIONS)
-    head: () => { const f = ppFilterOf(navState()); return f === "all" ? null : { crumb: [t("nav.people")], title: n2Label("people", PP_ADDR[f]) }; },
+    head: () => { const n = navState(); if (ppPart(n)) return ppPartHead(n); const f = ppFilterOf(n); return f === "all" || PP_GROUP.test(f) ? null : { crumb: [t("nav.people")], title: n2Label("people", PP_ADDR[f]) }; },   // Г4: по группе — заголовок раздела, группу называет строка над списком
+    leave() { Object.keys(PP_PARTS).forEach((k) => { const pt = PARTS[PP_PARTS[k]]; if (pt && pt.leave) pt.leave(); }); },
+    dirty() { return Object.keys(PP_PARTS).some((k) => { const pt = PARTS[PP_PARTS[k]]; return !!(pt && pt.dirty && pt.dirty()); }); },
+    discard() { Object.keys(PP_PARTS).forEach((k) => { const pt = PARTS[PP_PARTS[k]]; if (pt && pt.discard) pt.discard(); }); },
     build(root) {
       const nav = navState();
+      const part = ppPart(nav);
+      if (part) {
+        const sync = blk(() => ({ c: peopleCounts(), u: R.ugroups.applied, tp: R.templates.applied }), (v) => { subnavSync($('nav[data-subnav="people"]', root), ppSpec("all", v.c, part)); return null; });
+        partFrame(root, ppSpec("all", peopleCounts(), part), n2Label("people", part), [ppPartMount(part, nav, "build"), sync]);
+        return;
+      }
       P.people.nav = nav.focus ? { focus: nav.focus, open: nav.open } : null;
       P.people.filter = ppFilterOf(nav);
       if (nav.focus) P.people.q = "";                                       // поиск не должен прятать того, к кому вернулись
@@ -9217,18 +9885,30 @@
         return peopleTable(v);
       });
       body.append(list);
-      const f = PP_ADDR[P.people.filter] || "all";
-      partFrame(root, ppSpec(P.people.filter, peopleCounts()), f === "all" ? t("nav.people") : n2Label("people", f), [note, bar, body, sync]);
+      const f = ppAddrOf(P.people.filter);
+      // строка выбранной группы пользователей (Г4) — между полосой поиска и списком
+      const gbar = blk(() => ({ f: P.people.filter, ug: ugSig() }), (v) => ugBar(v.f));
+      partFrame(root, ppSpec(P.people.filter, peopleCounts()), f === "all" ? t("nav.people") : PP_GROUP.test(f) ? ppGroupLabel(f) : n2Label("people", f), [note, bar, gbar, body, sync]);
     },
   };
-  PAGES.people.phoneHead = () => ({ act: { label: t("m.addPerson"), icon: "plus", on: openAddUser, tip: t("pp.addUser") } });
+  PAGES.people.phoneHead = (n) => {
+    if (ppPart(n)) {
+      const pt = PARTS[PP_PARTS[n.tab]];
+      let h = null;
+      try { h = pt && pt.phoneHead ? pt.phoneHead(n) : null; } catch (e) { h = null; }
+      return h || { back: { label: t("nav.people"), go: () => goNav("people", {}) }, title: n2Label("people", n.tab) };
+    }
+    return { act: { label: t("m.addPerson"), icon: "plus", on: openAddUser, tip: t("pp.addUser") } };
+  };
   PAGES.people.phone = function (root, n) {
+    if (ppPart(n)) { root.append(ppPartMount(n.tab, n, "phone")); return; }
     P.people.filter = ppFilterOf(n);
-    root.append(...peopleTools(true), peopleRows());
+    root.append(...peopleTools(true), peopleRows());       // Г6·фильтр (HANDOFF-levels §11): на телефоне строки группы нет — метка у имени
     personNavOnce(n);
   };
   // планшет 768: тот же список касанием (без переключателя плотности), человек — листом снизу; фильтр — ряд кнопок
   PAGES.people.tablet = function (root, n) {
+    if (ppPart(n)) { root.append(blk(() => ({ c: peopleCounts(), u: R.ugroups.applied, tp: R.templates.applied }), (v) => partPick(ppSpec("all", v.c, n.tab), t("n2.gShow"))), ppPartMount(n.tab, n, "build")); return; }
     P.people.filter = ppFilterOf(n);
     const bar = el("div", { class: "gx-toolbar" }, el("span", { class: "gx-toolbar__sp" }), U.btn(t("pp.addUser"), "primary", openAddUser, { icon: "plus", md: true, ml: true, find: "people.add" }));
     root.append(bar, el("div", { class: "kk-ptab" }, ...peopleTools(), peopleRows()));
@@ -9246,8 +9926,13 @@
       if (!(await confirmDirect(rt.via))) return;
       const body = { name };
       if (rt.via !== "inherit") { body.via = rt.via; body.fail = rt.fail; }
+      if (rt.via === "direct") body.direct_ok = true;                 // спросили выше (confirmDirect)
       d.close();
-      await act(() => API.users.add(body), { ok: t("pp.userAdded"), reload: ["people", "overview"] });
+      // свой маршрут мимо выходов (и «при отказе — напрямую») сервер пишет только с direct_ok (REV-3316-final З2):
+      // 409 direct_ok — то же окно «Пускать напрямую?» и повтор
+      const send = (b) => act(() => API.users.add(b), { ok: t("pp.userAdded"), reload: ["people", "overview"],
+        onError: (e) => (!b.direct_ok && e && e.code === "direct_ok" ? directAgain(e, () => send(Object.assign({}, b, { direct_ok: true }))) : false) });
+      await send(body);
     };
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), U.btn(t("c.add"), "primary", go, { md: true })]);
   }
@@ -9275,24 +9960,32 @@
   function openUserRoute(id, again, pick) {
     const u = findUser(id);
     if (!u) return;
-    const route = routePicker(u.route, { inherit: true, pick: pick || null, inheritLabel: inheritDefaultLabel(), inheritHint: "route.hintInheritDefault", inheritFail: defaultFail() });
+    const inh = userInhNow(u);
+    const route = routePicker(u.route, { inherit: true, pick: pick || null, inheritLabel: inheritDefaultLabel(u), inheritHint: inheritHintOf(inh, "route.hintInheritDefault"), inheritFail: inh ? inh.fail : null });
     const toMap = U.btns([U.btn(t("pp.onMapRoute"), "tertiary", () => { d.close(); showOnMap(u.id, "route"); }, { icon: "scheme" })]);
-    const warn = again ? U.al("warning", t("pp.routeChangedT", { name: u.name }), t("pp.routeMine", { r: again.rt.via === "inherit" ? inheritDefaultLabel() : routeText({ via: again.rt.via, fail: again.rt.fail || "block" }, true) }),
+    const warn = again ? U.al("warning", t("pp.routeChangedT", { name: u.name }), t("pp.routeMine", { r: again.rt.via === "inherit" ? inheritDefaultLabel(u) : routeText({ via: again.rt.via, fail: again.rt.fail || "block" }, true) }),
       { btns: [U.btn(t("kit.applyAgain"), "tertiary", () => { d.close(); openUserRoute(id, null, again.pick); })] }) : null;
-    const d = openDialog({ title: t("pp.routeTitle", { name: u.name }), icon: "split", sub: t("pp.routeSub"), blocks: [warn, route.node, toMap].filter(Boolean) });
+    // 3.3.7.17 (доска kaskad-mip r2, К1 пользователь): «Адрес» пользователя — свёрнут строкой, применяется сразу
+    const adrBox = el("div");
+    const LA = lvCard("user", u.id, null, () => { if (adrBox.isConnected) adrBox.replaceChildren(...[lvAddrSec("user", u, LA, { now2: true })].filter(Boolean)); }, { tpls: false });
+    LA.want("route");
+    const d = openDialog({ title: t("pp.routeTitle", { name: u.name }), icon: "split", sub: t("pp.routeSub"), blocks: [warn, route.node, adrBox, toMap].filter(Boolean) });
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), U.btn(t("c.apply"), "primary", async () => {
       const rt = route.get();
       const before = u.route ? { via: u.route.via, fail: u.route.fail, from: "user" } : defaultRouteNow();
-      if (!(await confirmRoute(u.name, before, rt, defaultRouteNow(), "user"))) return;
+      if (!(await confirmRoute(u.name, before, rt, inh, "user"))) return;
+      const dok = routeSummary(before, rt, inh, "user").leaks;
       const mine = route.state();
       d.close();
-      await act(() => API.users.route(u.id, { via: rt.via, fail: rt.fail, ver: u.routeVer }), { busy: t("ib.applying"), ok: t("pp.routeSaved"), reload: ["people", "overview"],
+      const send = (dk) => act(() => API.users.route(u.id, Object.assign({ via: rt.via, fail: rt.fail, ver: u.routeVer }, dk ? { direct_ok: true } : {})), { busy: t("ib.applying"), ok: t("pp.routeSaved"), reload: ["people", "overview"],
         onError: (e) => {
+          if (!dk && e && e.code === "direct_ok") return directAgain(e, () => send(true));
           if (!(e && e.status === 409 && e.code === "object_changed")) return false;
           toast(t("pp.routeChanged", { name: u.name }), "", "warning");
           loadAll(["people", "exits"]).then(() => openUserRoute(id, { pick: mine, rt }));
           return true;
         } });
+      await send(dok);
     }, { md: true })]);
   }
 
@@ -9348,9 +10041,13 @@
       if (!(await confirmDirect(rt.via))) return;
       const body = { user: st.user, name, kind: st.kind, platform: st.platform, access: st.access };
       if (rt.via !== "inherit") { body.via = rt.via; body.fail = rt.fail; }
+      if (rt.via === "direct") body.direct_ok = true;                 // спросили выше (confirmDirect)
       d.close();
-      const r = await act(() => API.devices.add(body), { busy: t("ib.applying"), ok: t("pp.devAdded"), reload: ALL_GW });
-      if (r && isObj(r.device) && st.access.length) openIssue(normDevice(r.device));
+      const issue = (r) => { if (r && isObj(r.device) && st.access.length) openIssue(normDevice(r.device)); };
+      // 409 direct_ok (свой маршрут мимо выходов, REV-3316-final З2) — окно «Пускать напрямую?» и повтор
+      const send = (b) => act(() => API.devices.add(b), { busy: t("ib.applying"), ok: t("pp.devAdded"), reload: ALL_GW,
+        onError: (e) => (!b.direct_ok && e && e.code === "direct_ok" ? directAgain(e, () => send(Object.assign({}, b, { direct_ok: true })).then(issue)) : false) });
+      issue(await send(body));
     };
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), U.btn(t("c.add"), "primary", go, { md: true })]);
   }
@@ -9373,6 +10070,471 @@
       if (r) openIssue(dev);
     }, { md: true })]);
   }
+  // ── «Откуда» поля уровня (CONTRACT-3316-cfg.md §6.1) — функция полосы В ─────────────────────────────────────────
+  // K.cfgFrom(field, opt) → узел span.lv-src, K.cfgFromText(field, opt) → фраза (блок 13c app.js полосы В,
+  // stand/logs/R-3316-pull-v.md); opt: {level, sub, wrap, sm, short, full}. Своей копии у АБ нет: до слияния с dev-16c
+  // функции нет — строки «откуда» нет (null), после — функция В
+  const lvFrom = (f, o) => { const P = window.KaskadPanel; return P && typeof P.cfgFrom === "function" ? P.cfgFrom(f, o) : null; };
+
+  // ── 3.3.7.16 АБ: путь трафика и подписка уровня (Claude Design «Уровни и шаблоны» r2: О1, О1·битая, С4, Р1, Р2) ───
+  // Данные — k3/handoff/briefs/CONTRACT-3316-cfg.md: §6 (GET/PUT /api/gw/cfg/<level>/<id>, unlink), §7 (шаблоны), §4
+  // («Что изменится»), §3 (⚠РФ, «мимо выходов», ver). Вид — levels.css (часть 1 выгрузки). Имена с сервера — textContent.
+  // Значение пути — плитки блока 13c (cfgRouteVals, cfgVal: одно правило вида на группы, шаблоны и лист, REV-3316-pull
+  // Н5); lvTile — плитка подписки («Как подключить…», С4)
+  function lvTile(ico, text, cls, big) {
+    return el("span", { class: "lv-v" + (big ? "" : " lv-v--sm") + (cls ? " " + cls : "") },
+      el("span", { class: "lv-v__i" }, icon(ico, 14)), el("span", { class: "lv-v__t", text, title: text }));   // 3.3.7.17 Р5: 14 у обеих (шкала 14/16/20/24)
+  }
+  // поле уровня: подпись · значение с «откуда» · действия (lv-fw — на узком листе подпись над значением)
+  function lvFld(label, val, src, acts, o = {}) {
+    return el("div", { class: "lv-fld" + (o.bad ? " is-bad" : ""), "data-lv-fld": o.key || null },
+      el("span", { class: "lv-fld__k", text: label }), el("span", { class: "lv-fld__v" }, val, src),
+      el("span", { class: "lv-fld__a" }, ...(acts || []).filter(Boolean)));
+  }
+  const lvFields = (rows) => el("div", { class: "lv-fw" }, el("div", { class: "lv-flds" }, ...rows.filter(Boolean)));
+  // где задано значение поля: первый уровень from (ближний); связь с шаблоном на этом уровне — src tpl и from[0] = level
+  const lvAt = (f) => { const x = isObj(f) ? arr(f.from).filter(isObj)[0] : null; return x ? String(x.level || "") : ""; };
+  const lvLinkedHere = (f, level) => isObj(f) && f.src === "tpl" && lvAt(f) === level;
+  const lvOwnHere = (f, level) => isObj(f) && f.src === "own" && lvAt(f) === level;
+
+  // Данные блока листа: cfg уровня, cfg уровня выше (подпись «Как выше»), шаблоны (выбор подписки). key — что о пути и
+  // подписке этого объекта говорят «Пользователи» (запись здесь, в другом окне, SSE): сменился — перечитать. Пути нет на
+  // узле (сервер старше, 404 без кода) — блока нет; ошибка — сообщение с «Повторить». onLoad — перерисовать лист
+  function lvCard(level, id, upOf, onLoad, o = {}) {
+    const st = { key: null, seq: 0, v: 0, cfg: null, up: null, tpls: null, err: null, none: false };
+    const load = () => {
+      const mine = ++st.seq, up = upOf ? upOf() : null;
+      Promise.all([API.cfg.get(level, id), up ? API.cfg.get(up.level, up.id).catch(() => null) : null, o.tpls === false ? null : API.templates.list().catch(() => null)])
+        .then(([c, u, tl]) => { if (mine !== st.seq) return; st.cfg = isObj(c) ? c : null; st.up = isObj(u) ? u : null; st.tpls = isObj(tl) ? tl : null; st.err = null; st.none = false; },
+          (e) => { if (mine !== st.seq) return; st.none = !!e && e.status === 404 && e.code !== "gone"; st.err = st.none || (e && e.code === "gone") ? null : String((e && e.message) || t("err.unknown")); })
+        .then(() => { if (mine === st.seq) { st.v++; onLoad(); } });
+    };
+    st.want = (key) => { if (key !== st.key) { st.key = key; load(); } };
+    st.reload = () => { st.key = null; load(); };
+    st.bump = () => { st.v++; onLoad(); };              // перерисовать без чтения (3.3.7.17: пришли номера адресов)
+    return st;
+  }
+
+  // «Путь трафика» уровня (О1): «Куда» с «при отказе» — одно поле, «Российские сайты» — второе. «⋯» поля: «Изменить
+  // здесь» — к выбору «Маршрут» / «Правила» этого листа (o.edit(key), если o.canEdit(key)); «Как выше» — своё значение
+  // снять тем же писателем, что выбор листа (o.upFn(key) → действие или null), а связь с шаблоном на этом уровне — весь
+  // путь «как выше» (PUT cfg inherit: связь одна на оба поля), справа — что даст уровень выше; «Отвязать» — только при
+  // связи с шаблоном здесь (оставит копию; путь через группу не отвязывается — 400, §10 п. 5). Битая ссылка — одно
+  // сообщение сверху, у поля — красным
+  function lvPathSec(level, obj, L, o) {
+    const c = L.cfg;
+    if (L.err) return el("div", { class: "gx-look__sec" }, el("span", { class: "gx-look__lbl", text: t("pth.title") }),
+      U.al("danger", t("err.loadFailed"), L.err, { btns: [U.btn(t("c.retry"), "tertiary", () => L.reload(), { icon: "arrow-rotate-right" })] }));
+    if (!c || !isObj(c.path)) return L.none ? null : el("div", { class: "gx-look__sec" }, el("span", { class: "gx-look__lbl", text: t("pth.title") }), U.skel(2));
+    const route = c.path.route, ru = c.path.ru;
+    const bad = [route, ru].find((f) => isObj(f) && isObj(f.broken));
+    const fld = (key, label, f, val) => lvFld(label, val, lvFrom(f, { level, wrap: true, sm: true }), [lvPathMenu(level, obj, key, label, f, L, o)], { bad: isObj(f) && !!f.broken, key });
+    return el("div", { class: "gx-look__sec", "data-lv": "path" }, el("span", { class: "gx-look__lbl", text: t("pth.title") }),
+      bad ? U.al("danger", cfgBrokenText(bad), "") : null,
+      lvFields([fld("route", t("pth.route"), route, cfgRouteVals(route && route.value, { sm: true, long: false })), fld("ru", t("pth.ru"), ru, cfgVal(ru && ru.value, "ru", { sm: true }))]));
+  }
+  function lvPathMenu(level, obj, key, label, f, L, o) {
+    const items = [o.edit && o.canEdit(key) ? { label: t("pth.here"), icon: "pencil", on: () => o.edit(key) } : null];
+    const up = lvUpText(L.up, key);
+    if (lvLinkedHere(f, level)) {
+      items.push({ label: t("pth.asAbove"), icon: "arrow-up-from-line", k: up, on: () => lvCfgWrite(level, obj.id, { section: "path", inherit: true, ver: c0(L).path.ver }, { title: t("pth.upTitle", { name: obj.name }), ok: t("c.saved"), after: L.reload }) });
+      items.push({ label: t("pth.unlink"), icon: "link", k: t("pth.unlinkKeeps"), on: () => lvUnlink(level, obj.id, "path", c0(L).path.ver, L.reload) });
+    } else if (lvOwnHere(f, level)) {
+      const fn = o.upFn ? o.upFn(key) : null;
+      if (fn) items.push({ label: t("pth.asAbove"), icon: "arrow-up-from-line", k: up, on: fn });
+    }
+    const list = items.filter(Boolean);
+    if (!list.length) return null;
+    return U.btn("", "ghost", (ev, b) => { openMenu(b, list, { label: t("pth.menu", { name: label }) }); }, { icon: "ellipsis", isz: 16, cls: "ga-btn--xs", aria: t("pth.menu", { name: label }) });   // значок 16 — доска r2
+  }
+  const c0 = (L) => L.cfg || {};
+  // «Как выше» — что даст уровень выше: «Дом» у «Папа» · своё у «Папа» · у группы «Семья» · по умолчанию узла
+  function lvUpText(up, key) {
+    const f = up && isObj(up.path) ? up.path[key] : null;
+    if (!isObj(f)) return "";
+    if (f.src === "default") return t("pth.upDefault");
+    const from = arr(f.from).filter(isObj), last = from[from.length - 1] || {}, nm = (x) => String((x && (x.name || x.id)) || "");
+    const at = last.level === "ugroup" ? t("pth.atGroup", { name: nm(last) }) : t("pth.atUser", { name: nm(last) });
+    return f.src === "tpl" ? t("fmt.tplAt", { tpl: nm(f.tpl), at }) : f.src === "ugroup" ? at : t("pth.upOwn", { at });
+  }
+  // «Изменить здесь» — к выбору этого листа: прокрутить к разделу и поставить фокус на его первое поле
+  function lvGoEdit(root, key) {
+    const sec = root.querySelector('[data-lv-edit="' + key + '"]');
+    if (!sec) return;
+    try { sec.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); } catch (e) { sec.scrollIntoView(); }
+    const f = sec.querySelector("select, input, button:not([disabled])");
+    if (f) setTimeout(() => f.focus({ preventScroll: true }), 250);
+  }
+
+  // Запись уровня по договору §3: сухой прогон; есть «Что изменится» — окно со списком, нет — сразу; запись с ver
+  // карточки (body.ver — из чтения, как у шаблонов В: устаревшая карточка — 409 object_changed и перечитать, а не запись
+  // поверх чужой правки, REV-3316-pull Н7; ver прогона — только если вызвавший его не дал); 409 direct_ok — «Пускать напрямую?» (directAgain) и повтор с direct_ok; ⚠РФ — окно с блоком (rfAct);
+  // 409 object_changed — сообщение и перечитать. o: {title, ok — тост, okLabel, after() — перечитать карточку}
+  const lvChgN = (ch) => (isObj(ch) ? ["path", "direct", "block", "sub", "grant"].reduce((n, k) => n + arr(ch[k]).length, 0) : 0);
+  const lvStale = (e, after) => {
+    if (!(e && e.status === 409 && e.code === "object_changed")) return false;
+    toast(t("pth.stale"), "", "warning");
+    loadAll(["people"]);
+    if (after) after();
+    return true;
+  };
+  // запись с «мимо выходов» и ⚠РФ: req(extra) — запрос (extra — {direct_ok?} и галочка ⚠РФ от rfAct); 409 direct_ok —
+  // окно «Пускать напрямую?» (directAgain — то же окно, что у маршрута) и повтор с direct_ok; o.stale(e) → true — 409
+  // object_changed обработан; o — ещё опции act (busy, ok, reload). -> Promise<ответ | null> — ждёт и повтора
+  function lvSend(req, o, extra) {
+    return new Promise((resolve) => {
+      let wait = false;
+      rfAct((tk) => req(Object.assign({}, extra || {}, tk || {})), { busy: o.busy, ok: o.ok, reload: o.reload, onError: (e) => {
+        if (!(extra && extra.direct_ok) && e && e.status === 409 && e.code === "direct_ok") {
+          wait = true;
+          let yes = false;
+          return directAgain(e, () => { yes = true; lvSend(req, o, Object.assign({}, extra || {}, { direct_ok: true })).then(resolve); }).then((h) => { if (!yes) resolve(null); return h; });
+        }
+        return o.stale ? o.stale(e) : false;
+      } }, null).then((r) => { if (!wait) resolve(r); });
+    });
+  }
+  async function lvCfgWrite(level, id, body, o = {}) {
+    let dry;
+    try { dry = await API.cfg.put(level, id, body, true); } catch (e) { showError(e); if (o.after) o.after(); return null; }
+    const ch = isObj(dry && dry.changes) ? dry.changes : {};
+    if (o.confirm !== false && lvChgN(ch) && !(await lvChgConfirm({ title: o.title, changes: ch, okLabel: o.okLabel }))) return null;
+    const ver = body.ver !== undefined && body.ver !== null ? body.ver : dry.ver;
+    const r = await lvSend((x) => API.cfg.put(level, id, Object.assign({}, body, { ver }, x)), { busy: t("ib.applying"), ok: o.ok, reload: ["people", "overview"], stale: (e) => lvStale(e, null) });
+    if (o.after) o.after();
+    return r;
+  }
+  // «Отвязать» (§6.3): значения остаются «своими», связь и метки снимаются — «Что изменится» по пути пустой
+  function lvUnlink(level, id, section, ver, after) {
+    return act(() => API.cfg.unlink(level, id, { section, ver }), { busy: t("ib.applying"), ok: t("pth.unlinked"), reload: ["people"], onError: (e) => lvStale(e, after) })
+      .then((r) => { if (after) after(); return r; });
+  }
+
+  // «Подписка» уровня (О1 — лист устройства, С4 — строка «Устройство»): выбор «как выше / из шаблона «…»» и «сейчас:
+  // …». У устройства и группы своего рецепта в этом выпуске нет (Сн7) — только шаблон; в списке — свои шаблоны с
+  // разделом «Подписка» (встроенный выдаётся копией — «Шаблоны»). Ссылка на пропавший шаблон — пунктом с его именем
+  function lvSubPick(level, obj, L, o = {}) {
+    const s = c0(L).sub;
+    if (!isObj(s)) return null;
+    const here = lvLinkedHere(s, level) ? String((s.tpl && s.tpl.id) || "") : "";
+    const tpls = arr(L.tpls && L.tpls.items).filter((x) => isObj(x) && x.id && isObj(x.sections) && isObj(x.sections.sub));
+    const opts = [{ v: "", l: t("pth.asAboveLow") }].concat(tpls.map((x) => ({ v: String(x.id), l: t("pth.fromTpl", { name: String(x.name || x.id) }) })));
+    if (here && !opts.some((x) => x.v === here)) opts.push({ v: here, l: t("pth.fromTpl", { name: String((s.tpl && s.tpl.name) || here) }) });
+    const sel = U.select(opts, here, (v) => {
+      sel.disabled = true;
+      lvCfgWrite(level, obj.id, Object.assign(v ? { section: "sub", tpl: v } : { section: "sub", inherit: true }, { ver: s.ver }), { confirm: false, ok: t("c.saved"), after: L.reload });
+    }, { aria: o.aria || t("pth.subRows") });
+    if (o.cls) sel.classList.add(o.cls);
+    const now = lvFrom(s, { sub: true, level, wrap: true, sm: true });
+    const tx = now ? now.querySelector(".lv-src__t") : null;   // нет фразы (или функции В до слияния) — null
+    if (tx) { tx.textContent = t("pth.now", { what: tx.textContent }); if (tx.title) tx.title = t("pth.now", { what: tx.title }); }
+    return { sel, now };
+  }
+  function lvSubSec(level, obj, L) {
+    const p = lvSubPick(level, obj, L);
+    if (!p) return null;
+    return el("div", { class: "gx-look__sec", "data-lv": "sub" }, el("span", { class: "gx-look__lbl", text: t("pth.sub") }),
+      lvFields([lvFld(t("pth.subRows"), el("span", { class: "lv-pick__row" }, p.sel), p.now, [])]));
+  }
+
+  // ── 3.3.7.17 Ш7б: «Адрес» уровня (доска kaskad-mip r2, кадры К1, Р2–Р3; SPEC-R4 §3.7; CONTRACT-3317-give §5) ──────────
+  // Раздел addr ответа GET /api/gw/cfg/<level>/<id>: {pin: поле, v6: поле, now? — у устройства {n, fam, by}, ver}; поле —
+  // {value, src, from, tpl, broken: null | {why: "pin_off", level, id, n}} (закреплённый адрес не выдаётся — действует
+  // уровень выше). Выдаваемые адреса по номерам — GET /api/gw/addresses (give.items: n, fam, ip, acts; адрес строки
+  // окна выдачи — тот же список). Запись — PUT cfg {section: "addr", value: {pin | v6: токен | null}, ver}: прогон ?dry=1
+  // → confirm (IPv6 у устройства, файлы на другом адресе) и changes.reissue → окно → запись с yes; сразу, без
+  // «Применить». Имена — данные: только textContent
+  // выдаваемые [{n, fam, ip}] (null — не прочитаны); n4 — сколько IPv4 выдаётся, с адресом для клиентов без номера (домен)
+  const LVA = { list: null, n4: 0, at: 0, wait: null };
+  function lvaLoad(after) {
+    if (LVA.list && Date.now() - LVA.at < 30000) return;
+    if (!LVA.wait) {
+      LVA.wait = API.addresses.get().then((d) => {
+        LVA.list = (isObj(d) && isObj(d.give) ? arr(d.give.items) : []).filter((x) => isObj(x) && x.n && x.acts !== false)
+          .map((x) => ({ n: Number(x.n), fam: x.fam === 6 ? 6 : 4, ip: String(x.ip || "") }));
+        LVA.n4 = (isObj(d) && isObj(d.give) ? arr(d.give.items) : []).filter((x) => isObj(x) && x.acts !== false && x.fam !== 6).length;
+        LVA.at = Date.now();
+        return true;
+      }, () => false).then((ok) => { LVA.wait = null; return ok; });
+    }
+    LVA.wait.then((ok) => { if (ok && after) after(); });
+  }
+  const lvaFam = (n) => { const x = arr(LVA.list).find((y) => y.n === n); return x ? x.fam : 4; };
+  const lvaN = (tok) => (/^n:[1-9][0-9]{0,3}$/.test(String(tok || "")) ? Number(String(tok).slice(2)) : 0);
+  // «адрес 2», «адрес 4 · IPv6», «адрес для клиентов»
+  const lvaWord = (n, fam) => (n ? t(fam === 6 ? "pth.addr.n6" : "pth.addr.n", { n: fmtInt(n) }) : t("pth.addr.host"));
+  const lvaTok = (tok) => (tok === "host" ? t("pth.addr.host") : lvaN(tok) ? lvaWord(lvaN(tok), lvaFam(lvaN(tok))) : String(tok || ""));
+  // что даёт выдача сейчас: «адрес 1 · по миксу» (устройство — now сервера); у пользователя и группы now нет — закрепление,
+  // которое действует, иначе «как выдача сервера»
+  function lvaNowWhat(a) {
+    const now = isObj(a.now) ? a.now : null;
+    if (now) return now.by === "host" || !now.n ? t("pth.addr.host") : lvaWord(now.n, now.fam) + (now.by ? " · " + t("pth.addr.by." + now.by) : "");
+    const v = a.pin.value;
+    return v ? lvaTok(v) + " · " + t("pth.addr.by.pin") : t("pth.addr.server");
+  }
+  // своё значение уровня (свёрнутая строка): действующее своё, иначе своё, которое не действует (broken этого уровня)
+  function lvaOwn(level, obj, f) {
+    if (isObj(f) && f.src === "own" && lvAt(f) === level) return String(f.value || "");
+    const b = isObj(f) ? f.broken : null;
+    return isObj(b) && b.level === level && b.id === obj.id && b.n ? "n:" + b.n : "";
+  }
+  // строка «закреплённый адрес N не выдаётся — по общему правилу» и где закреплён (уровень выше — «у «Папа»»)
+  function lvaOffText(level, b) {
+    const at = b.level === level ? "" : b.level === "user" ? t("pth.atUser", { name: String((findUser(b.id) || {}).name || b.id || "") })
+      : b.level === "ugroup" ? t("pth.atGroup", { name: String(((R.ugroups && R.ugroups.loaded ? arr(R.ugroups.data.items) : []).find((g) => isObj(g) && g.id === b.id) || {}).name || b.id || "") }) : "";
+    return (at ? at + " · " : "") + t("pth.addr.pinOff", { n: fmtInt(b.n) });
+  }
+  const lvaSrc = (ico, text, bad) => el("span", { class: "lv-src lv-src--sm lv-src--wrap" + (bad ? " lv-src--bad" : "") }, icon(ico, 14), el("span", { class: "lv-src__t", text, title: text }));
+  // окно перед записью: тексты сервера (confirm) и кому выдать заново (changes.reissue). -> Promise<bool>
+  function lvaAsk(obj, value, conf, re) {
+    return new Promise((resolve) => {
+      let done = false;
+      const fin = (v) => { if (done) return; done = true; resolve(v); };
+      const v6 = lvaN(value.pin) && lvaFam(lvaN(value.pin)) === 6;
+      const names = re.map((x) => String((isObj(x) && isObj(x.device) && x.device.name) || "")).filter(Boolean);
+      const d = openDialog({ title: t(v6 ? "pth.addr.pin6T" : "pth.addr.askT", { name: obj.name }), icon: "triangle-exclamation", size: "440px", onClose: () => fin(false),
+        blocks: [el("p", { class: "gx-p gx-p--lg", text: conf.map((x) => String(x).replace(/[.\s]+$/, "")).join(". ") + (conf.length ? "." : "") }),
+          names.length ? el("p", { class: "gx-vdevs" }, el("b", { text: t("pth.addr.re") }), txt(" " + names.join(", "))) : null].filter(Boolean) });
+      d.setFoot([U.btn(t("c.cancel"), "tertiary", () => { fin(false); d.close(); }, { md: true }),
+        U.btn(t(value.pin ? "pth.addr.pinBtn" : "c.save"), "primary", () => { fin(true); d.close(); }, { md: true })]);
+    });
+  }
+  async function lvaWrite(level, obj, L, value) {
+    const a = c0(L).addr, ver = isObj(a) ? a.ver : undefined;
+    let dry;
+    try { dry = await API.cfg.put(level, obj.id, { section: "addr", value, ver }, true); } catch (e) { showError(e); L.reload(); return null; }
+    const conf = arr(dry && dry.confirm), re = arr(dry && isObj(dry.changes) ? dry.changes.reissue : []);
+    const yes = !!(conf.length || re.length);
+    if (yes && !(await lvaAsk(obj, value, conf, re))) { L.reload(); return null; }
+    const send = (y) => act(() => API.cfg.put(level, obj.id, Object.assign({ section: "addr", value, ver }, y ? { yes: true } : {})), { busy: t("ib.applying"), ok: t("c.saved"), reload: ["people", "reissue"],
+      onError: (e) => {
+        // прогон не просил подтверждения, а запись просит (за это время сменилась выдача) — то же окно и запись с yes
+        if (!y && e && e.status === 409 && isObj(e.data) && e.data.need === "confirm") {
+          lvaAsk(obj, value, arr(e.data.consequences), []).then((ok) => (ok ? send(true) : L.reload()));
+          return true;
+        }
+        return lvStale(e, L.reload);
+      } });
+    const r = await send(yes);
+    L.reload();
+    return r;
+  }
+  // поля раздела: «Закрепить адрес» (выбор) и «Строки IPv6» (Как выше · Да · Нет), у каждого — «откуда · сейчас…»
+  function lvAddrPick(level, obj, L) {
+    const a = c0(L).addr;
+    if (!isObj(a) || !isObj(a.pin) || !isObj(a.v6)) return [];
+    lvaLoad(() => { if (L.bump) L.bump(); });
+    const own = lvaOwn(level, obj, a.pin), list = arr(LVA.list).filter((x) => x.fam === 4 || level === "device");
+    const opts = [{ v: "", l: t("pth.asAboveLow") }, { v: "host", l: t("pth.addr.host") }].concat(list.map((x) => ({ v: "n:" + x.n, l: lvaWord(x.n, x.fam) })));
+    if (own && !opts.some((x) => x.v === own)) opts.push({ v: own, l: lvaN(own) ? t("pth.addr.nOff", { n: fmtInt(lvaN(own)) }) : lvaTok(own) });
+    const sel = U.select(opts, own, (v) => { sel.disabled = true; lvaWrite(level, obj, L, { pin: v || null }); }, { aria: t("pth.addr.pin") });
+    const pinSrc = [lvaSrc(a.pin.src === "default" ? "server" : LV_SRC_ICON[a.pin.src] || "server", (a.pin.src === "default" ? "" : cfgFromText(a.pin, { level }) + " · ") + t("pth.now", { what: lvaNowWhat(a) }))];
+    if (isObj(a.pin.broken)) pinSrc.push(lvaSrc("triangle-exclamation", lvaOffText(level, a.pin.broken), true));
+    const v6own = isObj(a.v6) && a.v6.src === "own" && lvAt(a.v6) === level ? String(a.v6.value || "") : "";
+    const seg = U.seg([["", "pth.addr.up"], ["on", "pth.addr.yes"], ["off", "pth.addr.no"]].map(([v, k]) => ({ label: t(k), on: v6own === v, pick: () => { if (v !== v6own) lvaWrite(level, obj, L, { v6: v || null }); } })), { aria: t("pth.addr.v6") });
+    const v6now = t("pth.now", { what: t(a.v6.value === "on" ? "pth.addr.v6on" : "pth.addr.v6off") + (a.v6.src === "default" && a.v6.value === "on" ? " · " + t("pth.addr.v6all") : "") });
+    return [lvFld(t("pth.addr.pin"), el("span", { class: "lv-pick__row" }, sel), pinSrc, [], { bad: isObj(a.pin.broken), key: "pin" }),
+      lvFld(t("pth.addr.v6"), seg, lvaSrc(LV_SRC_ICON[a.v6.src] || "server", cfgFromText(a.v6, { level }) + " · " + v6now), [], { key: "v6" })];
+  }
+  // раздел «Адрес» листа устройства и окна «Маршрут: …» пользователя (Р2): свёрнут строкой «Адрес · как выше · сейчас:
+  // адрес 1 · по миксу» со стрелкой в колонке действий, pin_off — второй строкой (значок 14); раскрыт — поля
+  // lvAddrPick. Раскрыт или нет — L.addrOpen (перерисовка листа не сворачивает). o.now2 — «Применяется сразу» (окно
+  // «Маршрут»: путь — по «Применить», адрес — сразу)
+  function lvAddrSec(level, obj, L, o = {}) {
+    const a = c0(L).addr;
+    if (!isObj(a) || !isObj(a.pin) || !isObj(a.v6)) return null;    // сервер старше (3.3.7.16) — раздела нет
+    const rows = lvAddrPick(level, obj, L), own = lvaOwn(level, obj, a.pin), b = isObj(a.pin.broken) ? a.pin.broken : null;
+    const off = b ? el("span", { class: "lv-src lv-src--sm lv-src--wrap lv-src--bad" }, icon("triangle-exclamation", 14), el("span", { class: "lv-src__t", text: t("pth.addr.pinOffS", { n: fmtInt(b.n) }) })) : null;
+    const tog = U.btn("", "ghost", () => set(!L.addrOpen), { icon: "chevron-down", isz: 16, cls: "ga-btn--xs lv-atog" });   // значок 16 — доска r2
+    const head = el("div", { class: "lv-fld lv-arow", "data-lv-fld": "addr" }, el("span", { class: "lv-fld__k", text: t("pth.addr") }),
+      el("span", { class: "lv-fld__v" }, el("span", { class: "lv-arow__t" }, el("span", { class: "lv-arow__in", text: t("pth.addr") }),
+        el("span", { text: own ? lvaTok(own) : t("pth.asAboveLow") }), el("span", { class: "lv-arow__now", text: "· " + t("pth.now", { what: lvaNowWhat(a) }) })), off),
+      el("span", { class: "lv-fld__a" }, tog));
+    const v6h = level !== "device" ? el("span", { class: "gx-hint", text: t("pth.addr.v6dev") }) : null;
+    function set(open) {
+      L.addrOpen = open;
+      tog.setAttribute("aria-expanded", String(open));
+      tog.setAttribute("aria-label", t(open ? "pth.addr.close" : "pth.addr.open"));
+      rows.forEach((r) => { r.hidden = !open; });
+      if (off) off.hidden = open;
+      if (v6h) v6h.hidden = !open;
+    }
+    set(!!L.addrOpen);
+    return el("div", { class: "gx-look__sec lv-asec", "data-lv": "addr" }, lvFields([head].concat(rows)), v6h,
+      o.now2 ? el("span", { class: "gx-hint", text: t("pth.addr.now2") }) : null);
+  }
+
+  // «Что изменится» («Как выше» своего пути — lvChgConfirm; доска r2): полоски «сейчас / после» по способу пути
+  // (kk-rg__bars: только то, что меняется, доля — от числа затронутых), затем строки gx-impact, затем устройства с
+  // одинаковой правкой (gx-vdevs). ch — changes ответа (§4; нет ключа — пустой список). Р1, Р2 шаблона — окна
+  // pages/templates.js (K.cfgChanges)
+  function lvChanges(ch) {
+    const P = arr(ch && ch.path).filter((x) => isObj(x) && isObj(x.before) && isObj(x.after)), N = P.length;
+    const out = [];
+    if (N) {
+      const ruIds = [];
+      P.forEach((x) => [x.before, x.after].forEach((p) => { if (p.rules === "ru_direct" && p.ru_via && p.ru_via !== "direct" && ruIds.indexOf(p.ru_via) < 0) ruIds.push(p.ru_via); }));
+      const cats = [["chg.cThru", (p) => routeThrough(p), ""], ["chg.cDirect", (p) => p.via === "direct", "lv-bar--direct"], ["chg.cBlock", (p) => p.via === "block", "lv-bar--block"],
+        ["chg.cFailDirect", (p) => routeThrough(p) && p.fail === "direct", "lv-bar--direct"], ["chg.cRuDirect", (p) => p.rules === "ru_direct" && (!p.ru_via || p.ru_via === "direct"), ""],
+        ["chg.cRuAll", (p) => p.rules !== "ru_direct", ""]].map((c) => ({ label: t(c[0]), is: c[1], cls: c[2] }))
+        .concat(ruIds.map((g) => ({ label: t("chg.cRuVia", { name: lvRuName(g) }), is: (p) => p.rules === "ru_direct" && p.ru_via === g, cls: "" })));
+      const bar = (n, now, cls) => { const i = el("i"); i.style.width = Math.round((n / N) * 100) + "%"; if (!n) i.style.minWidth = "0"; return el("span", { class: "kk-rg__bar" + (now ? " kk-rg__bar--now" : cls ? " " + cls : "") }, i); };
+      const rows = cats.map((c) => ({ c, b: P.filter((x) => c.is(x.before)).length, a: P.filter((x) => c.is(x.after)).length })).filter((r) => r.a !== r.b);
+      if (rows.length) out.push(el("div", { class: "kk-rg__bars" }, rows.map((r) => el("span", { class: "kk-rg__row" }, el("span", { class: "kk-rg__n", text: r.c.label }),
+        el("span", { class: "kk-rg__pair", "aria-hidden": "true" }, bar(r.b, true, ""), bar(r.a, false, r.c.cls)),
+        el("span", { class: "kk-rg__num" }, el("b", { text: fmtInt(r.a) }), txt(" " + t("chg.ofN", { n: fmtInt(N) }))))),
+        el("span", { class: "kk-rg__lg", "aria-hidden": "true" }, el("span", { class: "is-now", text: t("chg.now") }), el("span", { text: t("chg.after") }))));
+    }
+    const li = (tone, ic, text) => el("li", { class: "gx-impact__i gx-impact__i--" + tone }, el("span", { class: "gx-impact__m" }, icon(ic, 14)), el("span", { text }));
+    const items = [N ? li("hard", "route", tn("chg.path", N)) : li("soft", "route", t("chg.pathNone"))];
+    const n = (k) => arr(ch && ch[k]).length;
+    if (n("direct")) items.push(li("hard", "arrow-right-from-square", tn("chg.direct", n("direct"))));
+    if (n("block")) items.push(li("hard", "ban", tn("chg.block", n("block"))));
+    if (n("sub")) items.push(li("hard", "qr-code", tn("chg.sub", n("sub"))));
+    if (n("grant")) items.push(li("soft", "key", tn("chg.grant", n("grant"))));
+    out.push(el("ul", { class: "gx-impact" }, items));
+    // одинаковая правка — одной строкой: «Телефон Мамы, Ноутбук Папы — при отказе: напрямую → блок; …»
+    const by = new Map();
+    P.forEach((x) => { const w = lvDiffText(x.before, x.after); if (!w) return; if (!by.has(w)) by.set(w, []); by.get(w).push(String((x.device && x.device.name) || "")); });
+    by.forEach((names, w) => out.push(el("p", { class: "gx-vdevs" }, el("b", { text: names.filter(Boolean).join(", ") }), txt(" — " + w))));
+    return el("div", { class: "gx-chg lv-chg", "aria-live": "polite" }, ...out);
+  }
+  function lvDiffText(b, a) {
+    // слова значений — cfgValText блока 13c (одно место с плитками): «группа «Основная»» — строчная только первая буква
+    const via = (p) => cfgValText(p, "via"), fail = (p) => cfgValText(p, "fail", { bare: true }), ru = (p) => cfgValText(p, "ru");
+    const out = [];
+    if (via(b) !== via(a)) out.push(t("chg.dVia", { b: via(b), a: via(a) }));
+    if (fail(b) !== fail(a)) out.push(t("chg.dFail", { b: fail(b), a: fail(a) }));
+    if (ru(b) !== ru(a)) out.push(t("chg.dRu", { b: ru(b), a: ru(a) }));
+    return out.join("; ");
+  }
+  function lvChgConfirm(o) {
+    return new Promise((resolve) => {
+      let done = false;
+      const fin = (v) => { if (done) return; done = true; resolve(v); };
+      const d = openDialog({ title: o.title, icon: "route", size: "560px", onClose: () => fin(false), blocks: [lvChanges(o.changes)] });
+      d.setFoot([U.btn(t("c.cancel"), "tertiary", () => { fin(false); d.close(); }, { md: true }), U.btn(o.okLabel || t("c.apply"), "primary", () => { fin(true); d.close(); }, { md: true })]);
+    });
+  }
+
+  // «Как выше» у своего «Куда» устройства — тот же писатель и те же вопросы, что «Применить» выбора «Маршрут» листа
+  async function lvRouteUp(d) {
+    const rt = { via: "inherit" }, inh = devInhNow(d);
+    if (!(await confirmRoute(d.name, d.routeEff, rt, inh, "device"))) return null;
+    const dok = routeSummary(d.routeEff, rt, inh, "device").leaks;
+    return lvSend((x) => API.devices.route(d.id, Object.assign({ via: "inherit", ver: d.routeVer }, x)),
+      { busy: t("ib.applying"), ok: t("pp.routeSaved"), reload: ["people", "overview"], stale: routeChanged(d.name) }, dok ? { direct_ok: true } : null);
+  }
+  // Лист «Настроить» устройства (О1): «Путь трафика», «Подписка» и «Адрес» (3.3.7.17) — между «Может подключаться» и
+  // «Протоколами»
+  function lvDevBlocks(d, L, root, rulesOk) {
+    const o = {
+      edit: (key) => lvGoEdit(root(), key === "route" ? "route" : "rules"),
+      canEdit: (key) => key === "route" || rulesOk,
+      upFn: (key) => (key === "route" ? () => lvRouteUp(d) : d.rules ? () => devRulesPick(d, d.rules, "inherit") : null),
+    };
+    return [lvPathSec("device", d, L, o), lvSubSec("device", d, L), lvAddrSec("device", d, L)].filter(Boolean);
+  }
+
+  // С4 (доска r2, предложение CD): во вкладке «Подписка» окна «Как подключить…» строка «Протокол» (подпись как в панели —
+  // решение владельца ждёт) — подписка пользователя по рецепту: название и протоколы по порядку, «откуда», «Изменить
+  // здесь» (редактор С1, pages/sub-recipe.js), «Как выше» (своё или связь здесь), «Отвязать» (только связь с шаблоном
+  // здесь); строка «Устройство» — шаблон подписки устройства окна. Пути трафика здесь нет — он в окне «Маршрут: …».
+  // Сервер без путей уровней (404) — прежняя строка «все протоколы … в одной ссылке». -> {rows: [узел, узел], reload()}
+  function giveSubRows(u, dev, kinds, onChange) {
+    const row1 = el("div", { class: "kk-iss__pick lv-gsub" }), row2 = el("div", { class: "kk-iss__pick lv-gsub", hidden: true });
+    const all = () => el("p", { class: "kk-iss__all", text: t("qp.allIn", { name: u.name, list: kinds.join(", ") }) });
+    const label = (k) => el("span", { class: "gs-sel__l", text: t(k) });
+    const after = () => { U1.reload(); D1.reload(); if (onChange) onChange(); };
+    const draw = () => {
+      const s = U1.cfg && U1.cfg.sub;
+      if (!isObj(s)) { row1.replaceChildren(label("qp.proto"), all()); }
+      else {
+        const rec = isObj(s.value) ? s.value : null, rows = rec ? arr(rec.rows).filter(isObj).map((r) => String(r.kind || "")) : [];
+        const title = isObj(s.title) && s.title.value ? String(s.title.value) : "";
+        const list = (rows.length ? rows.map(inboundTitle) : kinds).join(", ");
+        const val = rows.length ? lvTile("qr-code", title ? t("fmt.subVal", { title, list }) : list, "", true) : all();
+        const here = lvLinkedHere(s, "user"), own = lvOwnHere(s, "user");
+        row1.replaceChildren(label("qp.proto"), el("div", { class: "lv-gsub__v" },
+          el("span", { class: "lv-gsub__m" }, val, lvFrom(s, { sub: true, level: "user", wrap: true, sm: true })),
+          el("span", { class: "lv-gsub__a" }, U.btn(t("pth.here"), "tertiary", () => openRecipe(u.id, after)),
+            // свой рецепт «как выше» удаляется — «Что изменится» перед записью (у кого сменится подписка), как у пути
+            here || own ? U.btn(t("pth.asAbove"), "ghost", () => lvCfgWrite("user", u.id, { section: "sub", inherit: true, ver: s.ver }, { title: t("pth.subUpTitle", { name: u.name }), ok: t("c.saved"), after })) : null,
+            here ? U.btn(t("pth.unlink"), "ghost", () => lvUnlink("user", u.id, "sub", s.ver, after)) : null)));
+      }
+      // строка «Устройство» — когда у устройства своя ссылка на шаблон подписки (видно, почему его строки другие, и
+      // можно вернуть «как выше»); связать устройство с шаблоном — в его листе («Подписка», О1). Без ссылки строки нет:
+      // окно на 1440×900 не прокручивается (T-it1b п. 4–5), а при выдаче пользователю выше уже есть выбор устройства
+      const p = D1.cfg && lvLinkedHere(c0(D1).sub, "device") ? lvSubPick("device", dev, D1, { cls: "lv-gsub__sel", aria: t("qp.dev") }) : null;
+      row2.hidden = !p;
+      if (p) row2.replaceChildren(label("qp.dev"), el("div", { class: "lv-gsub__v" }, el("span", { class: "lv-gsub__m" }, p.sel, p.now)));
+      later();
+    };
+    // «откуда» обеих строк — с одного x: выравниваем после отрисовки, при смене ширины окна и после загрузки шрифтов
+    let raf = 0;
+    const later = () => { if (!raf && typeof requestAnimationFrame === "function") raf = requestAnimationFrame(() => { raf = 0; gsubAlign([row1, row2]); }); };
+    // окно закрыто — строка снята со страницы, наблюдатель снимаем (как ugTagFit и psWaitFit; REV-3316-pull-r3 П2)
+    if (typeof ResizeObserver === "function") { const ro = new ResizeObserver(() => { if (!row1.isConnected) ro.disconnect(); else later(); }); ro.observe(row1); }
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(later, () => {});
+    const U1 = lvCard("user", u.id, null, draw, { tpls: false }), D1 = lvCard("device", dev.id, null, draw);
+    draw();
+    U1.want("1");
+    D1.want("1");
+    return { rows: [row1, row2], reload: after };
+  }
+  // строки «Протокол» и «Устройство» окна «Как подключить…»: «откуда» (lv-src) — с одного x (замер координатора r3
+  // п. 3: было 574 и 624). Первый элемент обеих строк (плитка рецепта, выбор шаблона) — шириной большего из них; если
+  // так «откуда» хоть в одной строке уходит вниз — во всех строках с новой строки (is-stack). Только вид: значения,
+  // обработчики и порядок узлов не трогает
+  function gsubAlign(rows) {
+    const ms = rows.filter((r) => r && !r.hidden && r.isConnected).map((r) => r.querySelector(".lv-gsub__m"))
+      .filter((m) => m && m.children.length > 1);
+    for (const m of ms) { m.classList.remove("is-stack"); m.firstElementChild.style.minWidth = ""; }
+    if (ms.length < 2) return;
+    // ширина — по раскладке (offsetWidth), а не по getBoundingClientRect: окно открывается с анимацией масштаба, и
+    // «экранная» ширина в этот момент меньше настоящей; x «откуда» — от начала своей строки, по той же причине
+    const w = Math.max(...ms.map((m) => m.firstElementChild.offsetWidth));
+    for (const m of ms) m.firstElementChild.style.minWidth = w + "px";
+    const xs = ms.map((m) => m.children[1].getBoundingClientRect().left - m.getBoundingClientRect().left);
+    if (Math.max(...xs) - Math.min(...xs) <= 1) return;
+    for (const m of ms) { m.firstElementChild.style.minWidth = ""; m.classList.add("is-stack"); }
+  }
+  // С1 — редактор своего рецепта пользователя (pages/sub-recipe.js, часть «sub-recipe»); сохранили — onSaved()
+  function openRecipe(uid, onSaved) {
+    return loadPart("sub-recipe").then((SR) => SR.openUser(uid, { onSaved }), (e) => showError(e));
+  }
+  // «Как увидит приложение» во вкладке «Подписка» (С4): строки подписки устройства окна (GET …/sub/plan), под ссылкой;
+  // на телефоне — свёрнуто. Часть не загрузилась или сервер старше — блока нет
+  function giveApp(u, dev) {
+    const host = el("div", { hidden: true });
+    let view = null, ro = null, raf = 0;
+    // раскрыто, как на доске (С4), пока окно помещается; не помещается — свёрнуто: окно на 1440×900 не прокручивается
+    // (T-it1b п. 4–5), строки раскрывает человек. Колонки приложений и шагов дорисовываются позже и меняются с
+    // платформой — проверка при каждой смене размера (в следующем кадре, как U.flow), сам блок обратно не раскрывается
+    const fit = () => {
+      raf = 0;
+      if (!host.isConnected) { if (ro) ro.disconnect(); ro = null; return; }
+      const body = host.closest(".gx-dlg__body");
+      if (view && body && body.scrollHeight > body.clientHeight + 1) view.fold(true);
+    };
+    const watch = () => {
+      fit();
+      const body = host.closest(".gx-dlg__body");
+      if (ro || !body || typeof ResizeObserver !== "function") return;
+      ro = new ResizeObserver(() => { if (!raf) raf = requestAnimationFrame(fit); });
+      ro.observe(body);
+      [...body.children].forEach((c) => ro.observe(c));
+    };
+    const load = () => Promise.all([loadPart("sub-recipe"), API.sub.plan(u.id)]).then(([SR, plan]) => {
+      if (!host.isConnected && view) return;
+      if (!view) { view = SR.app({ plan, dev: dev.id, closed: isPhone() }); host.replaceChildren(view.el); } else view.set(plan);
+      host.hidden = false;
+      watch();
+    }, () => { host.hidden = true; });
+    load();
+    return { el: host, reload: load, destroy: () => { if (ro) ro.disconnect(); ro = null; } };
+  }
+
   // Лист настройки устройства: всё применяется сразу, как только выбрано
   function openDevice(id) {
     const sh = openSheet({ wide: true, title: t("pp.deviceTitle") });
@@ -9381,16 +10543,19 @@
     // устройстве, SSE) его не сбрасывает; ver — с начала правки, чужая запись того же маршрута — 409 при «Применить»,
     // затем свежий маршрут на экране, сообщение и «Применить снова» (ваш выбор поверх свежего ver), молча — ничего
     const rsel = { pick: null, ver: null, again: null, v: 0 };
+    // 3.3.7.16 АБ (О1): «Путь трафика» и «Подписка» — GET /api/gw/cfg/device/<id>, «Как выше» — cfg пользователя
+    const lvc = lvCard("device", id, () => { const x = findDevice(id); return x ? { level: "user", id: x.user } : null; }, () => { const b = BLK_OF.get(content); if (b) blkUpdate(b, true); });
     const content = blk(() => {
       const d = findDevice(id);
       if (!d) return { gone: true, ready: R.people.loaded };
       const u = findUser(d.user);
       return { gone: false, d, rsel: rsel.v, owner: u ? u.name : "", ownerOn: u ? u.enabled : true, ib: R.inbounds.loaded ? R.inbounds.data.filter((r) => r.installed).map((r) => ({ kind: r.kind, title: r.shown || r.title, enabled: r.enabled })) : [], rulesOk: R.rules.loaded && !R.rules.missing, names: namesSig(), eff: d.routeEff,
-        net: d.net, groups: routeGroups() ? routeGroups().map((g) => g.id + "=" + g.label + "=" + g.fail) : null };
+        net: d.net, groups: routeGroups() ? routeGroups().map((g) => g.id + "=" + g.label + "=" + g.fail) : null,
+        lv: lvc.v, lvKey: JSON.stringify([d.route, d.routeEff, d.routeInh, d.rules, d.access, u ? u.route : null, u ? u.routeInh : null]) };
     }, (v) => {
       if (v.gone) { if (v.ready) setTimeout(gone, 0); return U.skel(3); }
       const d = v.d;
-      sh.setHead([el("span", { class: "gx-sheet__ic" }, icon(KIND_ICON[d.kind] || "server", 19)), el("div", { class: "gx-sheet__tt" }, el("div", { class: "kk-rnh" }, el("h2", { class: "gx-sheet__title gx-sheet__title--18", text: d.name }), renameBtn(d.name, () => renameDevice(d))), el("div", { class: "gx-sheet__sub", text: v.owner + " · " + platText(d.platform) })), sh.closeBtn()]);
+      sh.setHead([el("span", { class: "gx-sheet__ic" }, icon(KIND_ICON[d.kind] || "server", 20)), el("div", { class: "gx-sheet__tt" }, el("div", { class: "kk-rnh" }, el("h2", { class: "gx-sheet__title gx-sheet__title--18", text: d.name }), renameBtn(d.name, () => renameDevice(d))), el("div", { class: "gx-sheet__sub", text: v.owner + " · " + platText(d.platform) })), sh.closeBtn()]);
       sh.setFoot([U.btn(t("pp.issue"), "primary", () => openIssue(d), { md: true, icon: "key", grow: true }),
         U.btn(t("pp.onMap"), "tertiary", () => { sh.close(); showOnMap(d.id, "settings"); }, { md: true, icon: "scheme", tip: t("pp.onMapTip") })]);
       const out = [];
@@ -9400,6 +10565,9 @@
         { k: t("pp.effRoute"), v: v.eff ? routeText(v.eff, true) + (v.eff.from ? " · " + t("route.from." + v.eff.from) : "") : DASH }]));
       // пауза: ключи и настройки остаются; у приостановленного человека не подключится и включённое устройство
       out.push(U.sw(t("pp.devOn"), !d.enabled ? t("pp.devOffD") : (v.ownerOn ? t("pp.devOnD") : t("pp.devOwnerOff")), d.enabled, (on) => toggleDevice(d, on), { last: true }));
+      // путь трафика и подписка по уровням (О1) — после «Может подключаться», до «Протоколов»
+      lvc.want(v.lvKey);
+      out.push(...lvDevBlocks(d, lvc, () => sh.body, v.rulesOk));
       // доступ
       out.push(el("div", { class: "gx-look__sec" }, el("span", { class: "gx-look__lbl", text: t("pp.access") }),
         v.ib.length ? U.check(v.ib.map((r) => ({ title: r.title, desc: r.enabled ? "" : t("pp.inboundOff"), on: d.access.indexOf(r.kind) >= 0, pick: (on) => setAccess(d, r, on) }))) : U.p(t("pp.noInboundsText")),
@@ -9408,29 +10576,31 @@
       // маршрут — только по кнопке «Применить» со сводкой (раньше выбор применялся сам через пару секунд, Н-6)
       const applyBtn = U.btn(t("c.apply"), "primary", async () => {
         const rt = route.get();
-        const owner = findUser(d.user);
-        if (!(await confirmRoute(d.name, d.routeEff, rt, userRouteNow(owner), "device"))) return;
+        const inh = devInhNow(d);
+        if (!(await confirmRoute(d.name, d.routeEff, rt, inh, "device"))) return;
+        const dok = routeSummary(d.routeEff, rt, inh, "device").leaks;
         const pick = route.state(), ver = rsel.pick ? rsel.ver : d.routeVer;
-        act(() => API.devices.route(d.id, { via: rt.via, fail: rt.fail, ver }), { busy: t("ib.applying"), ok: t("pp.routeSaved"), reload: ["people", "overview"],
-          onError: (e) => { if (!routeChanged(d.name)(e)) return false; rsel.again = { pick, rt }; rsel.pick = null; rsel.ver = null; rsel.v++; return true; } })
+        const send = (dk) => act(() => API.devices.route(d.id, Object.assign({ via: rt.via, fail: rt.fail, ver }, dk ? { direct_ok: true } : {})), { busy: t("ib.applying"), ok: t("pp.routeSaved"), reload: ["people", "overview"],
+          onError: (e) => { if (!dk && e && e.code === "direct_ok") return directAgain(e, () => send(true)); if (!routeChanged(d.name)(e)) return false; rsel.again = { pick, rt }; rsel.pick = null; rsel.ver = null; rsel.v++; return true; } })
           .then((r) => { if (r) { rsel.pick = null; rsel.ver = null; rsel.again = null; rsel.v++; } });
+        send(dok);
       }, { md: true });
       const unchanged = (rt) => rt.via === (d.route ? d.route.via : "inherit") && (rt.fail === undefined || !d.route || rt.fail === d.route.fail);
-      const route = routePicker(d.route, { inherit: true, pick: rsel.pick, inheritLabel: inheritOwnerLabel(findUser(d.user)), inheritFail: d.routeEff ? d.routeEff.fail : null, onChange: (rt) => {
+      const route = routePicker(d.route, { inherit: true, pick: rsel.pick, inheritLabel: inheritOwnerLabel(findUser(d.user), d), inheritHint: inheritHintOf(d.routeInh, undefined), inheritFail: d.routeEff ? d.routeEff.fail : null, onChange: (rt) => {
         applyBtn.disabled = unchanged(rt);
         if (applyBtn.disabled) { rsel.pick = null; rsel.ver = null; return; }
         if (!rsel.pick) rsel.ver = d.routeVer;             // ver той версии, с которой человек начал править
         rsel.pick = route.state();
       } });
       applyBtn.disabled = !rsel.pick || unchanged(route.get());   // до выбора нечего применять (o.dis снял бы и обработчик)
-      const again = rsel.again ? U.al("warning", t("pp.routeChangedT", { name: d.name }), t("pp.routeMine", { r: rsel.again.rt.via === "inherit" ? inheritOwnerLabel(findUser(d.user)) : routeText({ via: rsel.again.rt.via, fail: rsel.again.rt.fail || "block" }, true) }),
+      const again = rsel.again ? U.al("warning", t("pp.routeChangedT", { name: d.name }), t("pp.routeMine", { r: rsel.again.rt.via === "inherit" ? inheritOwnerLabel(findUser(d.user), d) : routeText({ via: rsel.again.rt.via, fail: rsel.again.rt.fail || "block" }, true) }),
         { btns: [U.btn(t("kit.applyAgain"), "tertiary", () => { rsel.pick = rsel.again.pick; rsel.ver = d.routeVer; rsel.again = null; rsel.v++; blkUpdate(BLK_OF.get(content), true); })] }) : null;
-      out.push(el("div", { class: "gx-look__sec" }, el("span", { class: "gx-look__lbl", text: t("pp.route") }), again, route.node,
+      out.push(el("div", { class: "gx-look__sec", "data-lv-edit": "route" }, el("span", { class: "gx-look__lbl", text: t("pp.route") }), again, route.node,
         el("div", { class: "gx-btns" }, applyBtn)));
       // профиль правил
       if (v.rulesOk) {
         const cur = d.rules || "inherit";
-        out.push(el("div", { class: "gx-look__sec" }, el("span", { class: "gx-look__lbl", text: t("pp.rules") }),
+        out.push(el("div", { class: "gx-look__sec", "data-lv-edit": "rules" }, el("span", { class: "gx-look__lbl", text: t("pp.rules") }),
           U.slide([["inherit", t("pp.rulesInherit")], ["all_exit", t("pp.rulesAll")], ["ru_direct", t("pp.rulesRu")]].map(([k, l]) => ({ label: l, on: cur === k, pick: () => devRulesPick(d, cur, k) })), { aria: t("pp.rules") }),
           el("span", { class: "gx-hint", text: rulesNowText(d.id) + t("pp.rulesHint") })));
       }
@@ -9661,6 +10831,7 @@
         if (seq !== st.seq || !alive()) return;
         st.inbound = r.kind || st.inbound;
         st.os = r.os || st.os;
+        st.r = r;
         if (!g) {
           const G = window.KaskadGive;
           g = G.mount({ viewer: "admin", lang: LANG, selectors: true, device: { name: dev.name },
@@ -9669,13 +10840,14 @@
             onGrant: async (k) => { const ok = await act(() => API.devices.access(dev.id, { kind: k, on: true }), { busy: t("ib.applying"), reload: ["people", "inbounds", "overview"] }); if (ok && alive()) { st.inbound = k; run(); } },
             onEnable: (k) => { d.close(); goNav("inbounds", { open: k }); },
             drawQr: (item, i, q) => giveQr(arr(item.body)[i], q),   // q — поле кода ключа (KaskadQRSlides.FIT.quiet)
+            onRender: () => issueAddr(g, st.r, dev),            // 3.3.7.17 К2: строка «Адрес» и «выдать заново»
             drawLinkQr: (l) => giveQr(l.url, l.quiet),
             save: saveFile, iconBase: "static/" });            // иконки приложений: /static/apps/<id>.png (server.py)
           view.replaceChildren(g.el);
           // 3.3.3 №38: код ключа плотнее, чем берёт камера, — окно предлагает открыть страницу человека на телефоне
           // (QR короткой ссылки); адрес есть, только когда страница включена и видна из интернета
           if (u && u.page) API.page.get(u.id).then((p) => { if (g && p && p.enabled && p.url && alive()) g.page(String(p.url)); }).catch(() => {});
-          d.setFoot([el("p", { class: "gs-foot" }, icon("lock", 18), el("span", { text: G.t(LANG, "footAdmin") })),
+          d.setFoot([el("p", { class: "gs-foot" }, icon("lock", 14), el("span", { text: G.t(LANG, "footAdmin") })),
             U.btn(G.t(LANG, "close") || t("c.close"), "tertiary", () => d.close(), { md: true })]);
         }
         g.set(r, true);
@@ -9688,7 +10860,36 @@
       }
     };
     run();
+    lvaLoad(() => { if (g && st.r && alive()) issueAddr(g, st.r, dev); });   // IP адреса строки — из выдачи сервера
     return { el: view, destroy: () => { dead = true; if (g) g.destroy(); g = null; } };
+  }
+  // 3.3.7.17 К2 (доска kaskad-mip r2; SPEC-R4 §4.6): под выбором протокола — «Адрес · в настройках: адрес 2 · по миксу ·
+  // 192.0.2.20» (ответ выдачи addr: {n, fam, by}; IP — из выдачи сервера, под маской стрима), у адреса для клиентов —
+  // «в настройках: адрес для клиентов» (IKEv2, SSTP — «… выдаётся на адрес для клиентов»); у ключа — «выдать заново»,
+  // если адрес в его настройках уже не тот (пометка host в «ждут новых настроек»). Узлы give.js перерисовывает сам —
+  // строки ставятся после каждой отрисовки (onRender). Сервер выдаёт один IPv4 (адрес для клиентов) — строки нет:
+  // выбирать не из чего, а лишняя строка сдвигает код под окном 1366×657 (tests/test_333q_layout); закреплённый IPv6 —
+  // строка есть. Номер адреса не признак: у домена адрес для клиентов без номера (give.py _host, REV-3317-Sh7b С-2).
+  // Адреса ещё не прочитаны — строки нет, после чтения lvaLoad перерисует
+  const ISS_CERT = { ikev2: "IKEv2", sstp: "SSTP" };
+  function issueAddr(g, r, dev) {
+    const root = g && g.el, a = isObj(r) && isObj(r.addr) ? r.addr : null;
+    if (!root || !root.querySelector) return;
+    root.querySelectorAll("[data-iss-addr]").forEach((n) => n.remove());
+    const sel = root.querySelector(".gs-sel");
+    if (a && sel && LVA.list && (LVA.n4 > 1 || (a.n && a.fam === 6))) {
+      const ip = a.n ? (arr(LVA.list).find((x) => x.n === Number(a.n)) || {}).ip || "" : "";
+      const host = a.by === "host" || !a.n;
+      const words = host ? t("pth.addr.inHost") + (ISS_CERT[r.kind] ? " — " + t("pth.addr.cert", { kind: ISS_CERT[r.kind] }) : "")
+        : t("pth.addr.inSet", { what: lvaWord(Number(a.n), a.fam) + (a.by ? " · " + t("pth.addr.by." + a.by) : "") });
+      sel.append(el("div", { class: "gs-sel__row lv-gaddr", "data-iss-addr": "row" }, el("span", { class: "gs-sel__l", text: t("pth.addr") }),
+        el("span", { class: "lv-gaddr__v" }, el("span", { text: words }), ip && !host ? el("code", { class: "lv-gaddr__ip", text: a.fam === 6 ? "[" + ip + "]" : ip }) : null)));
+    }
+    const w = R.reissue.loaded && R.reissue.data ? arr(R.reissue.data.devs[dev.id]).find((x) => x.kind === r.kind && arr(x.what).indexOf("host") >= 0) : null;
+    const key = w ? root.querySelector(".gs-key") : null;
+    if (key && key.parentNode) key.parentNode.insertBefore(el("p", { class: "lv-re2", "data-iss-addr": "re" },
+      el("span", { class: "gx-chip gx-wait gx-chip--tiny gx-wait--" + (w.hard ? "hard" : "soft") }, icon("arrow-rotate-right", 14), el("span", { class: "gx-wait__t", text: t("pth.addr.reChip") })),
+      el("span", { text: t("pth.addr.reAddr") })), key);
   }
 
   // ── 19. Выходы ───────────────────────────────────────────────────────────
@@ -10180,7 +11381,8 @@
     if (!f.sb) f.sb = window.Kit.saveBar({ count: () => (f.base && !sameJ(f.base, f.draft) ? 1 : 0), onDry: () => API.gw.route({ via: f.draft.via, fail: f.draft.fail, ver: f.ver }, true),
       impact: (res) => { const sm = routeSummary(f.base ? Object.assign({ from: "default" }, f.base) : null, f.draft, null, "default");
         return window.Kit.impactLines(res, { group: groupName, extra: [sm.warn].filter(Boolean) }); },
-      onSave: () => API.gw.route({ via: f.draft.via, fail: f.draft.fail, ver: f.ver }),
+      // мимо выходов — только с direct_ok (03.11): sendDefaultRoute; «Отмена» — отказ сервера в полосе
+      onSave: () => sendDefaultRoute({ via: f.draft.via, fail: f.draft.fail, ver: f.ver }),
       onCancel: () => { f.draft = Object.assign({}, f.base); f.list = []; f.v++; redraw(); },
       onSaved: (res, how) => { if (how === "ok") { f.base = Object.assign({}, f.draft); f.list = []; toast(t("ex.routeSaved"), "", "success"); } loadAll(["exits", "gw", "people", "overview"]).then(() => { f.v++; redraw(); }); },
       onConflict: () => loadAll(["exits"]).then(() => { defSync(true); redraw(); return f.list.length ? { mode: "list", listText: t("ex.routeChangedList") } : { mode: "silent" }; }),
@@ -10200,6 +11402,14 @@
       return U.sec(t("ex.routeTitle"), t("ex.routeText"), kids, { icon: "split", cls: "kk-formcap kk-part__form", find: "exits.route" });
     }, { tag: "div" });
     return box;
+  }
+  // Запись маршрута узла (PUT /api/gw/route; карточка и окно на телефоне): мимо выходов — только с direct_ok (03.11):
+  // «напрямую» спросили при выборе (confirmDirect / confirmRoute), остальное (при отказе — напрямую, группа «напрямую»
+  // при отказе) — 409 direct_ok → то же окно «Пускать напрямую?» со списком сервера и повтор; «Отмена» — отказ сервера
+  function sendDefaultRoute(b) {
+    if (b.via === "direct") b.direct_ok = true;
+    return API.gw.route(b).catch((e) => (!b.direct_ok && e && e.status === 409 && e.code === "direct_ok"
+      ? directAsk(e).then((yes) => { if (!yes) throw e; return API.gw.route(Object.assign({}, b, { direct_ok: true })); }) : Promise.reject(e)));
   }
   // Выход не отвечает: почему и сколько (live: silent_since — первая неудачная проверка подряд), что с клиентами
   function exitDeadText(r) {
@@ -10431,13 +11641,16 @@
       const rt = route.get();
       if (!(await confirmRoute("", cur ? { via: cur.via, fail: cur.fail, from: "default" } : null, rt, null, "default"))) return;
       d.close();
-      await act(() => API.gw.route({ via: rt.via, fail: rt.fail }), { busy: t("ib.applying"), ok: t("ex.routeSaved"), reload: ["exits", "gw", "people", "overview"] });
+      // как карточка: версия маршрута (без неё — 400 ver_required) и согласие «мимо выходов» (REV-direct-consent-all З3)
+      const ver = R.exits.data ? R.exits.data.defaultRouteVer : null;
+      await act(() => sendDefaultRoute({ via: rt.via, fail: rt.fail, ver }), { busy: t("ib.applying"), ok: t("ex.routeSaved"), reload: ["exits", "gw", "people", "overview"] });
     }, { md: true })]);
   }
   // part — часть (nav2 на телефоне): «Все выходы» — выходы строками; «Ключи и подписки» — добавить ключ или подписку и
   // подписки строками; «Маршрут по умолчанию» — строка маршрута (выбор — окном)
   function exitsMlist(part) {
     return blk(() => ({ part, st: resState("exits"), err: resError("exits"), poolErr: R.exits.data ? R.exits.data.error : "", rows: exAbroad(), ru: exRuN(), subs: R.exits.loaded && R.exits.data ? R.exits.data.subs : [],
+      f: P.exits.f, ip: P.exits.ip || [], sm: SM(),
       code: exitsAddCode(R.exits.data), names: namesSig(), cur: (R.exits.data && R.exits.data.defaultRoute) || (R.gw.data && R.gw.data.route) || null,
       offline: R.exits.data && R.exits.data.offline ? (R.exits.data.offlineText || t("ex.offline")) : "" }), (v) => {
       const K = window.Kit;
@@ -10461,11 +11674,20 @@
         out.push(U.empty("globe", t("ex.emptyTitle"), t("ex.emptyText"), { code: v.code, btns: [U.btn(t("ex.add"), "primary", () => addExitDialog(), { icon: "plus", md: true })] }), ruRow);
         return out;
       }
-      if (part === "list") out.push(K.msec(t("m.exitsN", { n: v.rows.length }), K.mlist(v.rows.map((r) => {
-        const w = exitWord(r);
-        return K.mrow({ lead: { icon: "globe", tone: r.enabled ? w.tone : "" }, title: r.name, sub: exitSub(r), end: K.mst(w.text, w.tone), key: "exit:" + r.id, aria: r.name,
-          onClick: () => { P.exits.fromList = true; goNav("exits", { focus: r.id }); } });
-      })), { tour: "exits" }), ruRow);
+      // 3.3.7.16 (доска r1 x-p, решения координатора 3–4): два фильтра двумя рядами; вторая строка — «AWG 2.0 · адрес»
+      // (адрес моноширинным, с многоточием), метка IPv4 / IPv6 — справа; подписка — в окне выхода
+      if (part === "list") {
+        exFilterLoad();
+        const rows = exFiltered(v.rows);
+        out.push(el("div", { class: "kk-ex-msegs" }, ...exSegs(v.rows, true)));
+        out.push(K.msec(t("m.exitsN", { n: rows.length }), K.mlist(rows.map((r) => {
+          const w = exitWord(r), kind = exitKindText(r);
+          const sub = el("span", { class: "kk-exm2" }, kind ? el("span", { class: "kk-exm2__k", text: kind }) : null, exAddrNode(r, "kk-exm2__a"), exIpChip(r));
+          return K.mrow({ cls: "kk-exm", lead: { icon: "globe", tone: r.enabled ? w.tone : "" }, title: exNameOf(r), subNode: sub, end: K.mst(w.text, w.tone), key: "exit:" + r.id,
+            aria: [exNameOf(r), kind, SM() ? "" : r.addr || r.host || "", exIpWord(r)].filter(Boolean).join(", "),
+            onClick: () => { P.exits.fromList = true; goNav("exits", { focus: r.id }); } });
+        })), { tour: "exits" }), rows.length ? null : U.empty("magnifier", t("ex.xt.nothing"), t("ex.xt.nothingText")), ruRow);
+      }
       if (part === "keys" && v.subs.length) out.push(K.msec(t("m.subsN", { n: v.subs.length }), K.mlist(v.subs.map((x) => {
         const tone = x.stale ? (x.error ? "danger" : "warning") : "";
         return K.mrow({ lead: { icon: "arrow-rotate-right", tone }, title: x.name, sub: x.stale && x.text ? x.text : tn("xs.keys", x.keys) + " · " + (x.auto ? t("m.subAuto") : t("m.subHand")),
@@ -10614,24 +11836,47 @@
     return { type, rtt: r.state === "alive" && r.enabled && known(r.rttMs) ? t("ex.xt.ms", { n: fmtInt(Math.round(r.rttMs)) }) : DASH,
       grp: r.hasPolicy && r.group ? groupName(r.group) : "", act: exitOwn(r.id) && a && vol > 0 ? fmtBytes(vol) : DASH };
   }
+  // 3.3.7.16 (доска «Группы и выходы» r1, решения координатора 1–4): столбцы «Адрес» (моноширинным, без адреса в имени:
+  // автоимя «AmneziaWG 2.0 · адрес» — «AmneziaWG 2.0», name_short сервера) и «IP» (метка IPv4 / IPv6 / «имя» — домен);
+  // в режиме стрима адрес — маской с глазом (как в раскрытии). Узкая таблица — адрес и метка второй строкой под именем
+  // (kk-exa2, exFit)
+  const exNameOf = (r) => r.nameShort || r.name;
+  const exIpWord = (r) => (r.ip === "v6" ? "IPv6" : r.ip === "v4" ? "IPv4" : r.ip === "name" ? t("ex.xt.ipName") : "");
+  function exIpChip(r) {
+    const w = exIpWord(r);
+    if (!w) return null;
+    const c = U.chip(w, "", { nodot: true, tip: r.ip === "name" ? t("ex.xt.ipNameT") : w });
+    c.classList.add("kk-exip");
+    return c;
+  }
+  function exAddrNode(r, cls) {
+    const a = r.addr || r.host || "";                       // сервер прошлой версии — без addr: адрес ключа (host)
+    if (!a) return el("span", { class: cls + " gx-xt__mut", text: DASH });
+    const sec = SM() ? KS.secret(a, { what: t("stm.w.addr") }) : null;
+    return sec ? el("span", { class: cls }, sec.el, sec.eye) : el("span", { class: cls, text: a, title: a });
+  }
   function exitXRow(r, a, ops) {
     const st = exRowSt(r), own = exitOwn(r.id), type = exitKindText(r) + (r.source && exitKindText(r) ? " · " + t("ex.xt.sub") : "");
-    const grp = r.hasPolicy && r.group ? groupName(r.group) : "", vol = a ? a.rx + a.tx : 0, host = r.unnamed ? "" : r.host;
+    const grp = r.hasPolicy && r.group ? groupName(r.group) : "", vol = a ? a.rx + a.tx : 0, name = exNameOf(r);
     const rtt = r.state === "alive" && r.enabled && known(r.rttMs) ? t("ex.xt.ms", { n: fmtInt(Math.round(r.rttMs)) }) : DASH;
-    const second = [own ? (a ? (vol > 0 ? fmtBytes(vol) : t("ex.act.zero")) : DASH) : "", host].filter(Boolean).join(" · ");
+    // «Крупно»: под именем — только трафик за сутки (адрес — своим столбцом)
+    const second = own ? (a ? (vol > 0 ? fmtBytes(vol) : t("ex.act.zero")) : DASH) : "";
     const lg = el("span", { class: "kk-actl kk-lg" }, own ? exSpark(r, a, "gx-spark--lg", true) : null, el("span", { class: "kk-actl__t", text: second || DASH, title: second || null }));
-    const x = el("button", { type: "button", class: "gx-xt__x" }, icon("chevron-down", 14, "gx-xt__chev"), el("span", { class: "gx-xt__dev" }, icon("globe", 15)),
-      el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n", title: [r.name, type, host].filter(Boolean).join(" · ") }, txt(r.name))), lg),
+    const sub2 = el("span", { class: "kk-exa2" }, exAddrNode(r, "kk-exa__t"), exIpChip(r));
+    const x = el("button", { type: "button", class: "gx-xt__x" }, icon("chevron-down", 14, "gx-xt__chev"), el("span", { class: "gx-xt__dev" }, icon("globe", 14)),
+      el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n", title: [r.name, type].filter(Boolean).join(" · ") }, txt(name))), lg, sub2),
       own ? exSpark(r, a, "gx-spark--row kk-nlg kk-nmd", true) : null);
-    const aria = [r.name, st.w, type, own && a ? t("pp.act.day", { v: fmtBytes(vol) }) : ""].filter(Boolean).join(", ");
+    const aria = [name, st.w, type, r.addr && !SM() ? r.addr : "", exIpWord(r), own && a ? t("pp.act.day", { v: fmtBytes(vol) }) : ""].filter(Boolean).join(", ");
     const cell = (cls, text, tip, ck) => el("span", { class: "gx-xt__c " + cls, title: tip || null, "data-ck": ck || null }, el("span", { class: "gx-xt__t" + (text === DASH ? " gx-xt__mut" : ""), text }));
     return el("div", { class: "gx-xt__r" + (r.enabled && own ? "" : " is-off"), "data-eid": r.id, tabindex: "-1", role: "group", "aria-label": aria },
-      own ? xtSw(r.enabled, t("ex.xt.sw", { name: r.name }), () => { ops.tog(); }) : el("span"),
+      own ? xtSw(r.enabled, t("ex.xt.sw", { name }), () => { ops.tog(); }) : el("span"),
       x,
+      el("span", { class: "gx-xt__c kk-exa" }, exAddrNode(r, "kk-exa__t")),
+      el("span", { class: "gx-xt__c kk-exipc" }, exIpChip(r)),
       el("span", { class: "gx-xt__c kk-exst" + (st.dot ? " kk-exst--" + st.dot : ""), title: st.w }, el("span", { class: "gx-dot", "aria-hidden": "true" }), el("span", { class: "gx-xt__t", text: st.w })),
-      cell("kk-nrow", type || DASH, type, "type"),
-      cell("kk-nlg kk-nrow kk-xwr", rtt, null, "rtt"),
+      cell("kk-nrow kk-xwt", type || DASH, type, "type"),
       cell("kk-nrow kk-xwg", grp || DASH, grp, "grp"),
+      cell("kk-nlg kk-nrow kk-xwr", rtt, null, "rtt"),
       own ? el("span", { class: "gx-xt__c kk-act kk-nlg kk-nrow kk-xwa", "data-ck": "act" }, exSpark(r, a, ""), el("span", { class: "kk-act__v", text: a && vol > 0 ? fmtBytes(vol) : DASH })) : cell("kk-nlg kk-nrow kk-xwa", DASH, null, "act"),
       el("span", { class: "gx-xt__acts" }, U.menu(exMenu(r, ops), { label: t("c.moreOf", { title: r.name }), aria: t("c.moreOf", { title: r.name }), cls: "ga-btn--xs" })));
   }
@@ -10650,7 +11895,8 @@
       const sec = x.sec && x.v && SM() ? KS.secret(String(x.v), { what: t(x.sec) }) : null;
       return sec ? el("span", { class: "kk-exd__v" + (x.mono ? " gx-mono" : "") }, sec.el, sec.eye) : el("span", { class: "kk-exd__v" + (x.mono ? " gx-mono" : ""), text: x.v, title: x.v || null });
     };
-    const kv = (it.rows || []).filter((x) => x && x.k !== t("ex.forGw")).concat(r.host && !r.unnamed ? [{ k: t("ex.xt.addr"), v: r.host, mono: true, sec: "stm.w.addr" }] : []).concat(ccx)
+    // адрес — своим столбцом (3.3.7.16); в раскрытии его строки нет
+    const kv = (it.rows || []).filter((x) => x && x.k !== t("ex.forGw")).concat(ccx)
       .map((x) => el("div", { class: "kk-exd__r", "data-ccx": x.ccx || null, hidden: x.ccx ? true : null }, el("span", { class: "kk-exd__k", text: x.k }), kvVal(x)));
     const ak = it.alert && ["success", "warning", "danger"].indexOf(it.alert.k) >= 0 ? it.alert.k : "plain";
     const al = it.alert ? el("div", { class: "gx-tc__al gx-tc__al--" + ak }, icon(TONE_ICON[ak] || "circle-info", 16), el("span", { text: it.alert.text || "" })) : null;
@@ -10663,9 +11909,11 @@
     return { node, tog, del };
   }
   function exitsTable(rows, starting) {
-    // сворачиваются «Тип», «Отклик», «Группа», «Активность» (решение 12); «Выход», «Состояние», переключатель и «⋯» — нет
-    const head = [{ t: "" }, { t: t("ex.xt.cExit"), cls: "gx-xt__hf" }, { t: t("ex.xt.cState"), cls: "gx-xt__hf" }, { t: t("ex.xt.cType"), cls: "kk-nrow", k: "type", cc: true },
-      { t: t("ex.xt.cRtt"), cls: "kk-nlg kk-nrow kk-xwr", k: "rtt", cc: true }, { t: t("ex.xt.cGroup"), cls: "kk-nrow kk-xwg", k: "grp", cc: true },
+    // сворачиваются «Тип», «Группа», «Отклик», «Активность» (решение 12); «Выход», «Адрес», «IP», «Состояние»,
+    // переключатель и «⋯» — нет. Порядок столбцов — решение владельца 03.11: Выход · Адрес · IP · Состояние · Тип · Группа
+    const head = [{ t: "" }, { t: t("ex.xt.cExit"), cls: "gx-xt__hf" }, { t: t("ex.xt.addr"), cls: "gx-xt__hf kk-exa" }, { t: t("ex.xt.cIp"), cls: "gx-xt__hf kk-exipc" },
+      { t: t("ex.xt.cState"), cls: "gx-xt__hf" }, { t: t("ex.xt.cType"), cls: "kk-nrow kk-xwt", k: "type", cc: true },
+      { t: t("ex.xt.cGroup"), cls: "kk-nrow kk-xwg", k: "grp", cc: true }, { t: t("ex.xt.cRtt"), cls: "kk-nlg kk-nrow kk-xwr", k: "rtt", cc: true },
       { t: t("ex.xt.cAct"), cls: "kk-nlg kk-nrow kk-xwa", k: "act", cc: true }, { t: "", cls: "gx-xt__end" }];
     const list = el("div", { class: "gx-xt__list" });
     const groups = rows.map((r) => {
@@ -10679,11 +11927,64 @@
       return g;
     });
     list.append(XT().cols(groups));                                         // «Строка» — две колонки сверху вниз (XT.cols)
-    const tb = XT().table({ cls: "gx-xt--exa", head, twin: true, cc: { key: EX_CC, text: XT_CC_TEXT() } }, list);
+    const tb = XT().table({ cls: "gx-xt--exa", head, twin: true, cc: { key: EX_CC, text: XT_CC_TEXT() }, fit: exFit }, list);
+    // ширина столбца «Адрес» — по самому длинному адресу списка (моно .75rem ≈ 7,3 px на знак), не уже подписи и не
+    // шире 26 знаков (длиннее — с многоточием, целиком в подсказке); сетка и пороги свёртки считают от неё (exFit)
+    const longest = rows.reduce((m, r) => Math.max(m, String(r.addr || r.host || "").length), 0);
+    tb.style.setProperty("--exa-a", Math.max(56, Math.ceil(Math.min(26, longest) * 7.3) + 2) + "px");
     tb.setAttribute("data-tour", "exits");                                 // обучение, шаг «Выходы»
     tb.querySelectorAll(".gx-xt__h > .kk-xwa > .gx-xt__hl").forEach((h) => { h.title = t("ex.xt.cActTip"); });
     SPK().watch(tb);
     return tb;
+  }
+  // «Все выходы» по ширине таблицы (доска r1 «Ширина → сетка», решения координатора 1 и 3): столбцы прячутся по одному —
+  // Активность → Отклик → Группа → Тип (значения — в раскрытии строки, [data-ccx]); «Адрес» не прячется и не режется:
+  // не помещается «Выход ≥ 172 · Адрес · IP · Состояние» — адрес и метка IP второй строкой под именем (data-exl="s");
+  // «Строка» — две колонки, только когда в половину помещается основа строки (иначе kk-ex-one). base — ширина основы без
+  // адреса (столбцы, промежутки 8, поля 20), add — что прибавляет столбец; числа — те же, что в сетке styles.css
+  const EXF = { md: { base: 436, add: [["type", 104], ["grp", 76], ["rtt", 56], ["act", 80]], always: [] },
+    lg: { base: 544, add: [["type", 104], ["grp", 92]], always: ["rtt", "act"] }, row: { base: 436, add: [], always: ["type", "grp", "rtt", "act"] } };
+  function exFit(tb) {
+    const dn = tb.closest(".kk-dn--lg") ? "lg" : tb.closest(".kk-dn--row") ? "row" : "md", f = EXF[dn];
+    const W = tb.clientWidth, base = f.base + (parseFloat(tb.style.getPropertyValue("--exa-a")) || 153);
+    if (!W) return;
+    let room = W - base, n = 0;
+    while (n < f.add.length && room >= f.add[n][1]) { room -= f.add[n][1]; n += 1; }
+    const hid = f.always.concat(f.add.slice(n).map((x) => x[0])), stack = W < base;
+    if (stack) hid.push("addr");
+    tb.setAttribute("data-exl", stack ? "s" : String(f.add.length - n));
+    tb.setAttribute("data-exh", hid.join(" "));
+    tb.classList.toggle("kk-ex-one", dn === "row" && W < 2 * base + 1);
+    const map = {};
+    hid.forEach((k) => { map[k] = true; });
+    tb.__xtHid = map;                                                       // xt.js ccMark: строки раскрытия спрятанных
+    tb.querySelectorAll("[data-ccx]").forEach((x) => { const k = x.getAttribute("data-ccx"); x.hidden = !(map[k] || XT().ccOn(tb, k)); });
+  }
+  // фильтры «Все выходы» помнятся (решение владельца 03.11; localStorage — в try, приватное окно): состояние (Все ·
+  // Работают · С проблемой) и семейство адреса — переключатели «IPv4 · IPv6» без «Все» (решение координатора 4: ничего не
+  // выбрано — все; «имя» — домен — видно только без выбора)
+  const EX_FK = "kaskad-exits-filter";
+  function exFilterLoad() {
+    if (P.exits.fRead) return;
+    P.exits.fRead = true;
+    let v = null;
+    try { v = JSON.parse(lsGet(EX_FK) || "null"); } catch (e) { v = null; }
+    if (isObj(v) && EX_F.indexOf(v.f) >= 0) P.exits.f = v.f;
+    P.exits.ip = isObj(v) ? arr(v.ip).filter((x, i, a) => (x === "v4" || x === "v6") && a.indexOf(x) === i) : [];
+    if (EX_F.indexOf(P.exits.f) < 0) P.exits.f = "all";
+  }
+  const exFilterSave = () => lsSet(EX_FK, JSON.stringify({ f: P.exits.f, ip: P.exits.ip || [] }));
+  const exIpOk = (r) => { const ip = P.exits.ip || []; return !ip.length || ip.indexOf(r.ip) >= 0; };
+  const exFiltered = (rows) => rows.filter((r) => (EX_F.indexOf(P.exits.f) <= 0 || exRowSt(r).k === P.exits.f) && exIpOk(r));
+  // два сегмента фильтра: состояние (числа — по всем) и IPv4 / IPv6 (числа — по всем, нажатие включает и снимает)
+  function exSegs(rows, phone) {
+    const c = exCounts(rows), ip = P.exits.ip || [];
+    const pick = (f) => () => { P.exits.f = f; exFilterSave(); scheduleRefresh(); };
+    const tog = (k) => () => { P.exits.ip = ip.indexOf(k) >= 0 ? ip.filter((x) => x !== k) : ip.concat([k]); exFilterSave(); scheduleRefresh(); };
+    const s1 = U.seg(EX_F.map((f) => ({ label: t(f === "all" ? "ex.xt.fAll" : f === "ok" ? "ex.xt.fOk" : "ex.xt.fBad"), n: fmtInt(c[f]), on: P.exits.f === f, pick: pick(f) })), { aria: t("ex.xt.who"), full: !!phone });
+    const s2 = U.seg([["v4", "ex.xt.fV4"], ["v6", "ex.xt.fV6"]].map((x) => ({ label: t(x[1]), n: fmtInt(rows.filter((r) => r.ip === x[0]).length), on: ip.indexOf(x[0]) >= 0,
+      tip: t("ex.xt.ipTip"), pick: tog(x[0]) })), { aria: t("ex.xt.ipWho"), full: !!phone });
+    return [s1, s2];
   }
   // «Все выходы» — только зарубежные; российские (роль ru, T15 Q6) — в своей части, здесь одна строка-ссылка внизу
   // (макет «RU Groups Q6 r1», кадр 1.6: «Российские выходы: 3 — в «Российских группах»»)
@@ -10693,16 +11994,18 @@
     if (!n) return null;
     const a = el("a", { class: "kk-lnk", href: "#exits?tab=ru", text: t("ex.ruLinkA") });
     a.addEventListener("click", () => { n2Go = "exits:ru"; });
-    return el("div", { class: "kk-rux__link" }, icon("router", 15), el("span", { text: t("ex.ruLinkPre", { n: fmtInt(n) }) }), a);
+    return el("div", { class: "kk-rux__link" }, icon("router", 14), el("span", { text: t("ex.ruLinkPre", { n: fmtInt(n) }) }), a);
   }
   // часть «Все выходы»: фильтр · ⓘ «как проверяются» · плотность · «Добавить ключ»; поле ключа — в соседней части,
   // поэтому кнопка открывает окно (focusExitInput); пустой пул — своя заглушка с той же кнопкой
   function exitsList() {
+    exFilterLoad();
     if (EX_F.indexOf(P.exits.f) < 0) P.exits.f = "all";
     if (!P.exits.open) P.exits.open = new Set();
     const body = el("div", { class: "kk-ex__body" });
     const dn = XT().densitySeg({ key: EX_DN, cls: "kk-pp__dn", aria: t("pp.k1.dn"), labels: { lg: t("pp.k1.dnLg"), md: t("pp.k1.dnMd"), row: t("pp.k1.dnRow") },
-      tips: { lg: t("ex.xt.dnLgTip"), md: t("ex.xt.dnMdTip"), row: t("ex.xt.dnRowTip") }, icons: true, target: () => body, onChange: () => SPK().fit(body) });
+      tips: { lg: t("ex.xt.dnLgTip"), md: t("ex.xt.dnMdTip"), row: t("ex.xt.dnRowTip") }, icons: true, target: () => body,
+      onChange: () => { body.querySelectorAll(".gx-xt--exa").forEach((tb) => XT().fitSlots(tb)); SPK().fit(body); } });
     XT().applyDensity(body, XT().density(EX_DN));
     // «Добавить ключ» — на окне до 1280 значком с подсказкой (r4: «+ Добавить» значком), подпись — для диктора
     const add = U.btn(t("ex.add"), "primary", focusExitInput, { icon: "plus", md: true, tip: t("ex.add"), aria: t("ex.add"), cls: "kk-ex__add" });
@@ -10711,16 +12014,17 @@
     const infoP = el("p", { class: "gx-p kk-ex__info", id: "ex-info", hidden: true, text: t("ex.listText") });
     const info = el("button", { type: "button", class: "gx-nrow__i kk-ninfo", title: t("ex.listText"), "aria-label": t("ex.xt.info"), "aria-expanded": "false", "aria-controls": "ex-info" }, icon("circle-info", 14));
     info.addEventListener("click", () => { infoP.hidden = !infoP.hidden; info.setAttribute("aria-expanded", String(!infoP.hidden)); });
-    const seg = blk(() => { const rows = exAbroad(); return { f: P.exits.f, c: exCounts(rows), n: rows.length }; }, (v) => (v.n ? U.seg(EX_F.map((f) => ({
-      label: t(f === "all" ? "ex.xt.fAll" : f === "ok" ? "ex.xt.fOk" : "ex.xt.fBad"), n: fmtInt(v.c[f]), on: v.f === f, pick: () => { P.exits.f = f; scheduleRefresh(); } })), { aria: t("ex.xt.who") }) : null), { cls: "gx-segwrap-host" });
-    // 3.3.7.14 (Claude Design r1 «вправо»): плотность и «Добавить ключ» — правой группой, а не за пустой распоркой
-    const bar = el("div", { class: "gx-toolbar kk-ex__bar" }, seg, info, el("div", { class: "kk-ex__end" }, dn, add));
+    const seg = blk(() => { const rows = exAbroad(); return { f: P.exits.f, ip: P.exits.ip || [], c: exCounts(rows), v: rows.map((r) => r.ip), n: rows.length }; },
+      (v) => (v.n ? exSegs(exAbroad(), false) : null), { cls: "gx-segwrap-host kk-ex__segs" });
+    // 3.3.7.14 (Claude Design r1 «вправо»): плотность и «Добавить ключ» — правой группой, а не за пустой распоркой;
+    // 3.3.7.16: два фильтра — плотность значками до окна 1600 (решение координатора 2: подпись — в title и aria)
+    const bar = el("div", { class: "gx-toolbar kk-ex__bar kk-ex__bar2" }, seg, info, el("div", { class: "kk-ex__end" }, dn, add));
     const list = blk(() => {
       const rows = exAbroad();
       if (rows.some((r) => exitOwn(r.id))) exaWant();
       return { st: resState("exits"), err: resError("exits"), poolErr: R.exits.data ? R.exits.data.error : "", rows, ru: exRuN(), starting: collectorStarting(),
         code: exitsAddCode(R.exits.data), grp: R.policy.data && !R.policy.missing ? R.policy.data.policy.groups.map((g) => [g.id, g.label, g.name]) : null,
-        rev: exitsRev(), f: P.exits.f, act: EXA.v, open: exaLiveSig(), min: Math.floor(Date.now() / 60000) };
+        rev: exitsRev(), f: P.exits.f, ip: P.exits.ip || [], sm: SM(), act: EXA.v, open: exaLiveSig(), min: Math.floor(Date.now() / 60000) };
     }, (v) => {
       bar.hidden = v.st === "ready" && !v.rows.length;                   // пустой пул: фильтр и плотность не нужны
       if (v.st === "loading") return U.skel(3);
@@ -10732,7 +12036,7 @@
         out.push(el("div", { class: "gx-xt", "data-tour": "exits" }, el("div", { class: "gx-xt__empty" }, U.empty("globe", t("ex.emptyTitle"), t("ex.emptyText"), { code: v.code, btns: [b] })), exRuLink(v.ru)));
         return out;
       }
-      const rows = v.f === "all" ? v.rows : v.rows.filter((r) => exRowSt(r).k === v.f);
+      const rows = exFiltered(v.rows);
       const tb = rows.length ? exitsTable(rows, v.starting) : el("div", { class: "gx-xt" }, el("div", { class: "gx-xt__empty" }, U.empty("magnifier", t("ex.xt.nothing"), t("ex.xt.nothingText"))));
       const lk = exRuLink(v.ru);
       if (lk) tb.append(lk);
@@ -10767,6 +12071,7 @@
       const nn = n || navState(), cur = exCur(nn);
       exPartOff(cur);
       n2Canon("exits", nn, cur);
+      fpArm();                                                // фон раз в 10 с по отпечатку (7б)
       // число российских групп у пункта подменю и его жёлтый тон — по живым данным, без пересборки подменю
       const sync = blk(() => ({ cur, c: exRuSum() }), (v) => { subnavSync($('nav[data-subnav="exits"]', root), n2Spec("exits", v.cur, exN2(v.c))); return null; });
       partFrame(root, n2Spec("exits", cur, exN2(exRuSum())), n2Label("exits", cur), exPart(cur).concat(sync));
@@ -10807,6 +12112,7 @@
   PAGES.exits.phoneHead = (n) => (phoneExitFocus(n) ? { hide: true } : { act: { label: t("m.key"), icon: "plus", on: () => addExitDialog(), tip: t("ex.add") } });
   // кнопка части «Часть · Все выходы ▾» над содержимым (лист — без «Группы»)
   PAGES.exits.phone = function (root, n) {
+    fpArm();
     const f = phoneExitFocus(n);
     if (f) { root.append(exitDetail(f)); return; }
     const cur = exPhoneCur(n);
@@ -11632,6 +12938,7 @@
           el("span", {}, el("span", { class: "kk-gw2__nv", text: String(v.net.base) }), v.net.dns ? el("span", { class: "kk-gw2__nv", text: "DNS " + v.net.dns }) : null,
             U.btn(t("gw.change"), "tertiary", () => gwNetOpen(), { find: "settings.gwNet" })),       // 3.3.7.15 F6 (№13 r2, Ш1)
           el("span", { class: "gx-hint", text: t("st.gwNetD") })));
+        out.push(v6Host((pt, h) => pt.row(h), "div"));                     // V6T V6: «IPv6 для устройств» (pages/v6.js)
       }
       if (v.gw === true) out.push(U.danger(t("site.danger"), t("st.gwOffWhy"), [U.btn(t("st.gwDisable"), "dsoft", () => confirmDialog({ title: t("st.gwDisableTitle"), text: t("st.gwDisableText"), okLabel: t("st.gwDisable"), danger: true }).then((ok) => { if (ok) return act(() => API.gw.disable(), { busy: t("st.disabling"), ok: t("st.disabled"), reload: ALL_GW }); return null; }), { md: true, find: "settings.gwOff" })]));
       else if (v.gw === false) out.push(U.actions([U.btn(t("ov.gwEnable"), "primary", enableGateway, { md: true, icon: "play", find: "settings.gwOn" })]));
@@ -11694,7 +13001,8 @@
         nginx: { installed: ng.installed === true, active: ng.active === true, version: ng.version ? String(ng.version) : "", ours: ng.ours === true,
           owned: ng.owned === true, defaultPage: ng.default_page === true },
         port443: { free: p443.free !== false, who: p443.who ? String(p443.who) : "" }, check: isObj(sm.check) ? sm.check : null },
-      use: { panel: u.panel === true, pages: u.pages === true, sstp: u.sstp === true, ocserv: u.ocserv === true },
+      // tt — только когда TrustTunnel есть (стык, R-3317-TT-C3 §4 п. 7): null — строки нет (сервер до 3.3.7.17 тоже)
+      use: { panel: u.panel === true, pages: u.pages === true, sstp: u.sstp === true, ocserv: u.ocserv === true, tt: typeof u.tt === "boolean" ? u.tt : null },
       impact: { sstp: num(imp.sstp) || 0, ocserv: num(imp.ocserv) || 0 },
       // 3.3.7.5 круг 3: что смена и снятие домена сделают со ссылками людей и входом по порту — строки сервера
       peopleWarn: { clear: arr(isObj(j.people_warn) ? j.people_warn.clear : []).map(String), change: arr(isObj(j.people_warn) ? j.people_warn.change : []).map(String) },
@@ -11711,7 +13019,7 @@
   // neighbour, apt (nginx или git не поставились), nginx_test, template (шаблон не развёрнут: template_reason).
   const SITE_WHY = { port80: "site.whyPort80", dns: "site.whyDns", limit: "site.whyLimit", net: "site.whyNet", apt: "site.whyApt",
     no_domain: "site.whyNoDomain", no_cert: "site.whyNoCert", port443: "site.whyPort443", neighbour: "site.whyNeighbour", nginx_test: "site.whyNginx",
-    template: "site.whyTemplate", switch: "site.whySwitch" };
+    template: "site.whyTemplate", switch: "site.whySwitch", shared443: "site.whyShared443" };   // shared443 — 3.3.7.17 С3 (С-9)
   const SITE_FIX = { apt: "site.aptDo", no_domain: "site.fixNoDomain", no_cert: "site.fixNoCert", port443: "site.fixPort443",
     neighbour: "site.fixNeighbour", nginx_test: "site.fixNginx" };
   // у сайта apt — это nginx или git, а не certbot; порт 80 сайту нужен и для перехода на https: свой заголовок и совет
@@ -11817,6 +13125,7 @@
     const done = [!!s.domain, !!(s.dns && s.dns.ready), siteLive(s) && !s.cert.staging, s.use.panel || s.use.sstp || s.use.ocserv, s.mode === "site"];
     const cur = done.indexOf(false);
     return el("div", { class: "gx-steps", role: "list" }, ["site.stepDomain", "site.stepDns", "site.stepCert", "site.stepUse", "site.stepSite"].map((k, i) =>
+      // галочка 12 — осознанно: стоит вместо цифры шага в кружке 20
       el("span", { class: "gx-step" + (done[i] ? " is-done" : (i === cur ? " is-on" : "")), role: "listitem" }, el("span", { class: "gx-step__n" }, done[i] ? icon("check", 12) : String(i + 1)), txt(t(k)))));
   }
 
@@ -12283,7 +13592,8 @@
         return out;
       }
       out.push(U.p(t("site.maskOffLead")));
-      if (!v.p443.free) out.push(U.al("warning", t("site.p443T"), t("site.p443X", { who: v.p443.who || DASH })));
+      // 443 держит разборщик «Общего порта 443» (REV-C3 З-3) — его слова отказа, а не «перенесите эту службу»
+      if (!v.p443.free) out.push(U.al("warning", t("site.p443T"), v.p443.shared443 ? String(v.p443.shared443) : t("site.p443X", { who: v.p443.who || DASH })));
       const picked = v.choice.id !== "random";
       out.push(U.radio([{ title: t("site.tplRandom"), desc: t("site.tplRandomD"), on: !picked, pick: () => { siteTemplateChoice = SITE_RANDOM; scheduleRefresh(); } },
         { title: picked ? t("site.tplPicked", { name: v.choice.name }) : t("site.tplPick"), desc: picked ? t("site.tplPickedD") : t("site.tplPickD"), on: picked, pick: siteOpenTemplates }], { aria: t("site.tplAria") }));
@@ -12422,7 +13732,8 @@
       // OpenConnect одной колонкой у правого края (kk-use__r: 1fr · 240)
       const self = (on) => (on ? U.chip(t("site.useOnSelf"), "success") : el("span", { class: "kk-use__st", text: v.live ? (v.pub ? t("site.useSoon") : t("site.useOffPub")) : t("site.useAfter") }));
       const out = [el("div", { class: "kk-use" }, siteUseRow(t("site.usePanel"), "", self(v.use.panel)),
-        siteUseRow(t("site.usePages"), v.use.pages ? t("site.pagesOn") : "", self(v.use.pages)), siteUseRowSw("sstp", v), siteUseRowSw("ocserv", v))];
+        siteUseRow(t("site.usePages"), v.use.pages ? t("site.pagesOn") : "", self(v.use.pages)), siteUseRowSw("sstp", v), siteUseRowSw("ocserv", v),
+        v.use.tt === null || v.use.tt === undefined ? null : siteUseRow("TrustTunnel", "", self(v.use.tt)))];   // кадр t5: берёт сертификат сам
       if (!v.live) out.push(U.p(t("site.useWait")));
       out.push(siteBusy(v.busy));
       return out;
@@ -12480,7 +13791,7 @@
   function siteHostRow() {
     return blk(() => { const s = rd("site") || {}; return { on: !!s.hostIsDomain, name: s.name || "", host: R.gw.data ? R.gw.data.host : "" }; }, (v) =>
       el("a", { class: "gx-card kk-lrow", href: "#settings" + qs({ tab: "gateway", focus: "settings.host" }) },   // ссылка, не настройка: поиск ведёт на сам адрес (settings.host)
-        el("span", { class: "gx-card__ic gx-card__ic--muted" }, icon("smartphone", 18)),
+        el("span", { class: "gx-card__ic gx-card__ic--muted" }, icon("smartphone", 20)),
         el("span", { class: "kk-lrow__b" }, el("span", { class: "kk-lrow__t", text: v.on ? t("site.lrowDom", { domain: v.name }) : t("site.lrowHost", { host: v.host || DASH }) }),
           el("span", { class: "kk-lrow__s", text: t("site.lrowS") })),
         icon("chevron-right", 16)));
@@ -12539,7 +13850,16 @@
     })], { icon: "paper-plane", find: "settings.email" });
   }
 
-  // Раздел целиком: заголовок с шагами, потом карточки (без домена — только первая)
+  // 3.3.7.17 «Общий порт 443» (С3, хук стыка С-8): карточка — часть pages/sni443.js со своими данными (GET /api/site/shared443);
+  // общий 443 бывает и без домена (Reality, TrustTunnel) — карточка есть и до домена. Часть не загрузилась — ошибка с «Повторить»
+  function siteSniCard() {
+    const box = el("div", { class: "kk-snihost" });
+    const go = () => loadPart("sni443").then((p) => p.build(box), (e) => box.replaceChildren(U.state("error", (e && e.message) || "", go)));
+    go();
+    return box;
+  }
+
+  // Раздел целиком: заголовок с шагами, потом карточки (без домена — только первая и «Общий порт 443»)
   function siteArea() {
     // карточки пересобираются, только когда домен появился или пропал: набранное в полях не теряется от обновлений
     return blk(() => { const s = rd("site"); return { st: resState("site"), err: resError("site"), missing: R.site.missing, has: !!(s && s.domain) }; }, (v) => {
@@ -12549,14 +13869,14 @@
       const head = U.sec(t("site.title"), t("site.lead"), [steps], { plain: true, icon: "globe", find: "settings.site" });
       if (v.st === "loading" && !s) return [head, el("div", { class: "gx-card" }, U.skel(2))];
       if (v.st === "error" && !s) return [head, U.state("error", v.err, () => loadAll(["site"]))];
-      if (!v.has) return [head, siteDomainCard()];
+      if (!v.has) return [head, siteDomainCard(), siteSniCard()];
       // ниже DNS — по шагу: сайт-маскировка появляется с боевым сертификатом, адрес панели и проверка — с сайтом
       const rest = blk(() => { const x = rd("site"); return { avail: siteMaskAvail(x), on: siteMaskOn(x) }; }, (w) => {
         const top = U.cols([siteCertCard()], [siteUseCard()]);
         // последней — строка-ссылка «Адрес для клиентов» в «Шлюз» (П4, кадр Н4)
-        if (!w.avail) return [top, siteEmailCard(), siteHostRow()];
-        if (!w.on) return [top, U.cols([siteMaskCard()], [siteEmailCard()]), siteHostRow()];
-        return [top, U.cols([siteMaskCard(), siteCheckCard()], [siteEmailCard()]), siteHostRow()];
+        if (!w.avail) return [top, siteEmailCard(), siteSniCard(), siteHostRow()];
+        if (!w.on) return [top, U.cols([siteMaskCard()], [siteEmailCard()]), siteSniCard(), siteHostRow()];
+        return [top, U.cols([siteMaskCard(), siteCheckCard()], [siteEmailCard()]), siteSniCard(), siteHostRow()];
       });
       return [head, U.cols([siteDomainCard()], [siteDnsCard()]), rest];
     });
@@ -12883,7 +14203,9 @@
     // проверка сервера (SPEC-node-score B7): событие bench_done — итог проверки, свой переключатель
     bench_done: "nt.k.bench_done",
     // проверка сервера по расписанию (SS §2.5 п. 7, B11): пропуски за сутки
-    bench_skipped_day: "nt.k.bench_skipped_day" };
+    bench_skipped_day: "nt.k.bench_skipped_day",
+    // 3.3.7.16 Ф14: «Путь трафика сломан» — битая ссылка в источнике пути (gateway.cfg_warn), трафик в блоке
+    cfg_broken: "nt.k.cfg_broken" };
   const NOTIFY_KINDS = Object.keys(NOTIFY_KEY);
   const nf = { base: null, draft: null, ver: null, err: "", missing: false, sb: null, load: null, draw: null, kinds: [], list: [], listText: "" };
   // виды формы: известные панели и сервера; «склеивать повторы» — отдельный переключатель, если сервер его знает
@@ -12932,7 +14254,7 @@
   // теряется); «Как присылать» (склеивать, сводка «нестабилен») — своей группой, в «Все» и счёт событий не входит.
   // Будущие группы — серым с выпуском, переключатели недоступны. Логика формы (nfBody, перекладка, 409, saveBar) — та же.
   const NT_GROUPS = [["exits", "nt.g.exits", "globe", ["exit_dead", "exit_alive", "exit_degraded", "exit_recovered", "exit_standby", "exit_removed", "exit_failover", "exit_quota", "exit_country_changed"]],
-    ["groups", "nt.g.groups", "layers", ["group_last_step", "group_restored", "exit_rule_push"]],
+    ["groups", "nt.g.groups", "layers", ["group_last_step", "group_restored", "exit_rule_push", "cfg_broken"]],   // cfg_broken — 3.3.7.16 Ф14
     ["server", "nt.g.server", "server", ["node_offline", "node_ru_offline", "speedtest_budget"]],
     ["host", "nt.g.host", "stethoscope", ["host_cpu", "host_steal", "host_io", "host_mem", "host_disk", "host_net", "host_conntrack", "host_clock", "host_cert", "host_loss"]],
     ["bench", "nt.g.bench", "gauge", ["bench_done", "bench_skipped_day"]]];          // проверка сервера (B7, B11) — своей карточкой
@@ -13051,7 +14373,7 @@
       onChange();
     });
     sync();
-    const bar = el("div", { class: "gx-nhead" }, el("span", { class: "gx-card__ic" }, icon("paper-plane", 18)),
+    const bar = el("div", { class: "gx-nhead" }, el("span", { class: "gx-card__ic" }, icon("paper-plane", 20)),
       el("span", { class: "gx-nhead__b" }, el("span", { class: "gx-nhead__t" }, txt(t("nt.toBot")), b && b.username ? el("span", { class: "gx-mono", text: "@" + b.username }) : null, info), sum),
       chip ? U.chip(t(chip[0]), chip[1]) : null, all);
     bar.nfSync = sync;
@@ -13444,6 +14766,13 @@
     return host;
   }
   const adrPt = () => PARTS.addresses || null;
+  // 3.3.7.17 V6T V6: узел части «IPv6 для устройств» (pages/v6.js) — скрыт, пока часть не нарисует в нём своё; не
+  // загрузилась — так и остаётся скрытым (строка и блок — дополнение, карточка и окно работают без них)
+  function v6Host(draw, tag) {
+    const host = el(tag, { hidden: true });
+    loadPart("v6").then((pt) => { if (host.isConnected || !host.parentNode) draw(pt, host); }, () => null);
+    return host;
+  }
   const adrLeave = () => { const p = adrPt(); if (p && p.leave) p.leave(); };
   const adrPhoneDetail = () => { const p = adrPt(); return !!(p && p.phoneDetail && p.phoneDetail()); };
   function adrRowS() {
@@ -13689,6 +15018,8 @@
       if (MOCK) { try { await loadScript("dev-mock-speed.js"); } catch (e) { /* без замера от устройства до сервера */ } }
       if (MOCK) { try { await loadScript("dev-mock-regroup.js"); } catch (e) { /* без «Разложить заново» (F14) */ } }
       if (MOCK) { try { await loadScript("dev-mock-adr.js"); } catch (e) { /* без «Адресов сервера» (F10–F13) */ } }
+      if (MOCK) { try { await loadScript("dev-mock-cfg.js"); } catch (e) { /* без групп пользователей и шаблонов (3.3.7.16 Ф1) */ } }
+      if (MOCK) { try { await loadScript("dev-mock-v6.js"); } catch (e) { /* без «IPv6 для устройств» (3.3.7.17 V6T) */ } }
       const scene = QS.get("scene") || "";                         // сцена «как на узле»: записанные ответы живого узла
       if (MOCK && /^[a-z0-9]{1,32}$/.test(scene)) { try { await loadScript("dev-mock-scene-" + scene + ".js"); await loadScript("dev-mock-scene.js"); } catch (e) { /* нет сцены — обычная заглушка */ } }
     }

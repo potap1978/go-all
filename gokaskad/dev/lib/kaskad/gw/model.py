@@ -19,6 +19,7 @@ and save; nothing here runs a command or touches secrets (passwords are made by 
       "removed_inbounds": {kind: {"port": int, ...}}   the record of a removed inbound (without "enabled"): a
                  reinstall takes its port, parameters and options back — with the server keys, which stay in
                  secrets.json, the settings given to the devices work again; ``gw purge`` forgets it
+      "ugroups": {"items": [...]}   the groups of users (3.3.7.16 Ф1): kaskad.gw.ugroups; NOT filled by gw()/peek()
     }
 
 Route of a device: ``device.route`` -> ``user.route`` -> ``routes.default``. ``via``: ``pool``,
@@ -47,10 +48,18 @@ from ..i18n import tr
 from . import addr
 
 INBOUND_KINDS = ("wg", "awg1", "awg2", "awg3", "l2tp", "pptp", "sstp", "ikev2", "openvpn", "ocserv", "socks5",
-                 "vless", "hy2")
+                 "vless", "hy2", "tt")
 # Inbounds of the gateway xray (no address, no interface): xray routes their users by the device route and the rules
 # (docs/k3/SPEC-vless-inbound.md §5); every other inbound goes through the kernel (gw_pre, gw_route, dnsmasq).
 XRAY_KINDS = ("socks5", "vless", "hy2")
+# Inbounds with their own daemon whose connections xray takes over a bridge (SPEC-TT §6.1, joint С-3): TrustTunnel —
+# its server hands every CONNECT to the SOCKS inbound «gw-tt» of xray, so the route of its users is decided by xray
+# as for XRAY_KINDS, but the port, the unit and the log are its own (not in XRAY_KINDS: ops.py port «own», inlog).
+XRAY_BRIDGED = ("tt",)
+# Inbounds the issuance window names among «другие протоколы этой платформы» only once installed (REV-3317-TT-join С-1,
+# decision №1 of the coordinator): TrustTunnel, off by default, is never offered as «не включён на сервере» on a node
+# without it — the window, /p/, the bot and SSH there say what they said before it (gw/ops.py ``issue``).
+OFFER_INSTALLED_ONLY = ("tt",)
 # Inbounds whose links apps take by the subscription of /p/ -> the schemes of those links (panel/userpage.py; the hint
 # «Имя обновится … при следующем обновлении подписки» of gw/rename.py — REV-3371 З-2). SOCKS5 gives no link apps take.
 SUB_KINDS = {"vless": ("vless://",), "hy2": ("hysteria2://",)}
@@ -198,11 +207,12 @@ def _foreign_group(st, gid):
     return False
 
 
-def route_of(st, device):
+def route_of(st, device, user=None):
     """The effective route of a device: {"via", "fail", "from": "device"|"user"|"default"}. A route to a group that
-    is not in the policy (or not foreign) is broken, as a broken route of 3.3.3: the next level (SPEC §3.1)."""
+    is not in the policy (or not foreign) is broken, as a broken route of 3.3.3: the next level (SPEC §3.1). ``user`` —
+    the owner already found (a pass over every device: ``find_user`` is a scan); None — looked up here."""
     g = peek(st)
-    user = find_user(st, device.get("user")) or {}
+    user = (find_user(st, device.get("user")) or {}) if user is None else user
     for src, obj in (("device", device.get("route")), ("user", user.get("route")),
                      ("default", g["routes"].get("default"))):
         try:
@@ -341,9 +351,22 @@ def set_rules_conf(st, default=None, block_ads=None, block_torrent=None):
     return dict(cur)
 
 
+def unmark(obj, field):
+    """An explicit write of the field ``field`` ("route" or "ru" — the pair ``rules`` + ``ru_via``, one mark) of a user
+    or a device is «своё»: the mark of the compile of the levels (``cfg_src``, 3.3.7.16 Ф2, SPEC-R2 §2 п. 4) goes, the
+    compile no longer writes into it (``cfg.compile``, the table of transitions, row 1). No mark — nothing changes."""
+    src = obj.get("cfg_src") if isinstance(obj, dict) else None
+    if isinstance(src, dict) and field in src:
+        src.pop(field)
+        if not src:
+            obj.pop("cfg_src")
+
+
 def set_profile(obj, value):
-    """The profile of a user or a device (``inherit`` — from the next level)."""
+    """The profile of a user or a device (``inherit`` — from the next level). An explicit write: the mark of the pair
+    «Российские сайты» goes (``unmark``)."""
     obj["rules"] = parse_profile(value)
+    unmark(obj, "ru")
     return obj["rules"]
 
 
@@ -351,10 +374,11 @@ def _profile_value(v):
     return v if v in DEFAULT_PROFILES else None
 
 
-def profile_of(st, device):
+def profile_of(st, device, user=None):
     """The profile a device asks for: {"profile": "all_exit"|"ru_direct", "from": "device"|"user"|"default"}
-    (``device.rules`` -> ``user.rules`` -> ``gateway.rules.default``; a broken value falls through)."""
-    user = find_user(st, device.get("user")) or {}
+    (``device.rules`` -> ``user.rules`` -> ``gateway.rules.default``; a broken value falls through). ``user`` — as in
+    ``route_of``."""
+    user = (find_user(st, device.get("user")) or {}) if user is None else user
     for src, v in (("device", device.get("rules")), ("user", user.get("rules"))):
         p = _profile_value(v)
         if p:
@@ -411,16 +435,18 @@ def set_ru_via(st, obj, value):
         obj.pop("ru_via", None)
     else:
         obj["ru_via"] = v
+    unmark(obj, "ru")
     return v
 
 
-def ru_via_of(st, device):
+def ru_via_of(st, device, user=None):
     """The Russian group a device asks for: {"via": "direct"|"<gid>", "from": "device"|"user"|"default"}
     (``device.ru_via`` -> ``user.ru_via`` -> ``direct``). A stored value that is neither ``inherit`` nor ``direct`` nor
     a Russian group of the policy (deleted at an import, a hand edit, a foreign group) is ``direct`` from its level with
     ``"broken": <the value>`` — the panel warns; the next level is NOT asked (a broken choice never sends Russia
-    through somebody's router). Whether it acts — ``rules.apply.device_rd`` (the caller's)."""
-    user = find_user(st, device.get("user")) or {}
+    through somebody's router). Whether it acts — ``rules.apply.device_rd`` (the caller's). ``user`` — as in
+    ``route_of``."""
+    user = (find_user(st, device.get("user")) or {}) if user is None else user
     for src, v in (("device", device.get("ru_via")), ("user", user.get("ru_via"))):
         if v is None or v in ("", RU_VIA_INHERIT):          # "" stored by hand — inherit, as parse_ru_via reads it
             continue
@@ -449,11 +475,15 @@ def ru_via_refs(st, gid):
 def reassign_ru_via(st, gid, to):
     """«Удалить группу» (§8.5): every own ``ru_via`` = ``gid`` becomes ``to`` — ``direct`` or another Russian group
     (``parse_ru_via``; ``inherit`` and ``gid`` itself are refused: the choice is explicit). Call it BEFORE the group
-    leaves the policy. -> {"users": [ids], "devices": [ids]} changed."""
+    leaves the policy. -> {"users": [ids], "devices": [ids]} changed. 3.3.7.16 Ф2: the sources of the levels of the
+    path (``ru_via`` of templates and groups of users) first (``cfg.retarget_ru_via``) — the compile of the same write
+    then renews the marks of the people (row 7), nobody becomes «своё»."""
+    from . import cfg
     refs = ru_via_refs(st, gid)
     v = parse_ru_via(st, to)
     if v in (RU_VIA_INHERIT, gid):
         raise _err(tr("gw_model.err.ru_via_bad", value=repr(to)))
+    cfg.retarget_ru_via(st, gid, v)
     g = gw(st)
     for kind in ("users", "devices"):
         for o in g[kind]:
@@ -513,7 +543,9 @@ def add_user(st, name, route=None):
 
 
 def del_user(st, ref, cascade=False):
-    """Remove a user; with ``cascade`` also the devices. Returns (user, [removed devices])."""
+    """Remove a user; with ``cascade`` also the devices. Returns (user, [removed devices]). The user leaves his group
+    of users too (3.3.7.16 Ф1: ``ugroups.drop_user``; no groups — nothing added)."""
+    from . import ugroups
     g = gw(st)
     u = get_user(st, ref)
     devs = [d for d in g["devices"] if d.get("user") == u["id"]]
@@ -521,19 +553,23 @@ def del_user(st, ref, cascade=False):
         raise KaskadError(tr("gw_model.err.user_has_devices", name=u["name"], count=len(devs)), code=USAGE)
     g["devices"] = [d for d in g["devices"] if d.get("user") != u["id"]]
     g["users"] = [x for x in g["users"] if x is not u]
+    ugroups.drop_user(st, u["id"])
     return u, devs
 
 
 def set_route(obj, via, fail=None, st=None, pool=None):
     """Route of a user or device; ``via`` None/"inherit" clears it (inherit from the next level). ``st`` — the state
     the route is checked with (``check_route``: a group that is not there, a Russian group or exit — refused); every
-    writer of the product passes it (``tests/gw/test_model_s1.py`` holds them to it); None — the form only."""
+    writer of the product passes it (``tests/gw/test_model_s1.py`` holds them to it); None — the form only. An explicit
+    write: the mark of the compile of the levels goes (``unmark``) — «inherit» of a member of a group is «как выше»,
+    the next compile gives him the path of his group again."""
     if via in (None, "", "inherit"):
         obj["route"] = None
     elif st is not None:
         obj["route"] = check_route(st, {"via": via, "fail": fail}, pool)
     else:
         obj["route"] = parse_route(via, fail)
+    unmark(obj, "route")
     return obj["route"]
 
 
@@ -848,6 +884,7 @@ NOTIFY_PUSH.update((k, True) for k in ("host_cpu", "host_steal", "host_io", "hos
                                        "host_conntrack", "host_clock", "host_cert", "host_loss"))
 NOTIFY_PUSH["bench_done"] = True        # B7: a check of the server ended (its total) — a switch of its own, on
 NOTIFY_PUSH["bench_skipped_day"] = True     # the check of the server: skips of a day (SS §2.5 п. 7, B11)
+NOTIFY_PUSH["cfg_broken"] = True        # 3.3.7.16 Ф14: «Путь трафика сломан» — gateway.cfg_warn (bot/monitor.cfg_tick)
 
 
 def notify_defaults(st):

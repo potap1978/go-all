@@ -33,8 +33,8 @@
   var DEVICES = ['ios', 'android', 'androidtv', 'windows', 'macos', 'linux'];
   var ROUTERS = ['keenetic', 'mikrotik', 'openwrt', 'tplink', 'huawei', 'xiaomi', 'asus'];
   var PLATFORMS = DEVICES.concat(ROUTERS, ['other']);
-  var KINDS = ['awg3', 'awg2', 'awg1', 'wg', 'vless', 'hy2', 'openvpn', 'ocserv', 'ikev2', 'l2tp', 'sstp', 'pptp', 'socks5'];
-  var TITLES = { awg3: 'AmneziaWG 3.1', awg2: 'AmneziaWG 2.0', awg1: 'AmneziaWG 1.5', wg: 'WireGuard', vless: 'VLESS', hy2: 'Hysteria2',
+  var KINDS = ['awg3', 'awg2', 'awg1', 'wg', 'vless', 'hy2', 'tt', 'openvpn', 'ocserv', 'ikev2', 'l2tp', 'sstp', 'pptp', 'socks5'];
+  var TITLES = { awg3: 'AmneziaWG 3.1', awg2: 'AmneziaWG 2.0', awg1: 'AmneziaWG 1.5', wg: 'WireGuard', vless: 'VLESS', hy2: 'Hysteria2', tt: 'TrustTunnel',
     openvpn: 'OpenVPN', ocserv: 'OpenConnect', ikev2: 'IKEv2', l2tp: 'L2TP/IPsec', sstp: 'SSTP', pptp: 'PPTP', socks5: 'SOCKS5' };
   var BRAND = 'goKaskad PRO';                                  // issue_os.app_label: имя ключа в приложении
   var AMNEZIA_LINK = { amneziavpn: 1, defaultvpn: 1, 'amneziavpn-site': 1 };   // эти берут ссылку vpn://
@@ -120,6 +120,7 @@
     if (kind === 'sub') { return 'sub'; }                     // подписка: любое приложение списка берёт ссылку подписки
     if (kind === 'vless') { return 'vless'; }
     if (kind === 'hy2') { return 'hy2'; }
+    if (kind === 'tt') { return 'tt'; }                       // TrustTunnel: ссылка tt:// (SPEC-TT §4.7)
     if (kind === 'wg') { return 'wg'; }
     if (kind.indexOf('awg') === 0) { return AMNEZIA_LINK[appId] ? 'amnezia' : 'awg'; }
     return '';
@@ -132,6 +133,7 @@
     if (bundleApp === 'amnezia') { return { word: 'fmtLink', ext: 'vpn://' }; }
     if (bundleApp === 'vless') { return { word: 'fmtLink', ext: 'vless://' }; }
     if (bundleApp === 'hy2') { return { word: 'fmtLink', ext: 'hysteria2://' }; }
+    if (bundleApp === 'tt') { return { word: 'fmtLink', ext: 'tt://' }; }
     if (bundleApp === 'url') { return { word: 'fmtLink', ext: 'https://' }; }
     if (bundleApp) { return { word: 'fmtFile', ext: '.conf' }; }
     var f = fileItem(items || []), n = f ? str(f.filename) : '', dot = n.lastIndexOf('.');
@@ -163,6 +165,33 @@
       if (isObj(l) && okUrl(l.url) && l.url !== s.guide) { links.push({ label: str(l.label), url: l.url }); }
     });
     return lines.length ? { lines: lines, links: links } : null;
+  }
+
+  // TrustTunnel (SPEC-TT §4.7, tt.issue): пара «ссылка + QR» — на телефоне [QR, ссылка], у прочих [ссылка, QR]; между
+  // парами — файл .toml консольной программы; вторая пара — HTTP/3. QR пары — соседняя запись с нужной стороны: общий
+  // bundles() берёт первый QR связки, а без QR первой ссылки (слишком длинная) это был бы QR второй. Нет QR — ссылка
+  // слишком длинная для одного кода (qr_long); текст QR не равен ссылке — в QR сокращённая (qr_cut, qr_text сервера)
+  var TT_PHONE = { ios: 1, android: 1 };
+  // QR TrustTunnel — только там, где его берёт камера самого устройства (телефон; «Другое» — как есть): у компьютера и
+  // телевизора ключ — «Скопировать ссылку» (доска TT r2 t3-win, t3-tv: QR нет)
+  var TT_NOQR = { androidtv: 1, windows: 1, macos: 1, linux: 1 };
+  var TT_CLI = 'trusttunnel-cli', TT_CLI_OS = { windows: 1, linux: 1 };      // где консольная программа — первая (issue_os._TT_APP)
+  function ttPairs(items, os) {
+    var out = [], ph = !!TT_PHONE[os];
+    items.forEach(function (it, i) {
+      if (it.format !== 'link' || appOf(it) !== 'tt') { return; }
+      var q = items[ph ? i - 1 : i + 1], link = bodies(it)[0];
+      q = q && q.format === 'qr' && appOf(q) === 'tt' ? q : null;
+      out.push({ link: link, qr: q, cut: !!q && bodies(q)[0] !== link });
+    });
+    return out;
+  }
+  // шаг сервера «…выполните: <команда> (или …)» → проза, команда (моноширинным, с «Скопировать») и хвост; без «: » — текстом
+  function ttCmd(s) {
+    var i = s.indexOf(': ');
+    if (i < 0) { return { text: s, cmd: '', tail: '' }; }
+    var rest = s.slice(i + 2), j = rest.indexOf(' (');
+    return { text: s.slice(0, i + 1), cmd: j > 0 ? rest.slice(0, j) : rest, tail: j > 0 ? rest.slice(j + 1) : '' };
   }
 
   // ── модель окна ──────────────────────────────────────────────────────────
@@ -250,9 +279,12 @@
         if (!link && (it.format === 'vpn' || it.format === 'link')) { link = it; }
         if (!conf && FILE_FMT[it.format]) { conf = it; }
       });
+      // TrustTunnel: QR основной ссылки — её пары; компьютеру и телевизору QR не показываем (TT_NOQR)
+      var ttp = kind === 'tt' ? ttPairs(items, os) : null;
+      if (ttp && ttp.length) { qr = TT_NOQR[os] ? null : ttp[0].qr; }
       var copy = link ? bodies(link)[0] : conf ? str(conf.body) : qr && Array.isArray(qr.body) && qr.body.length === 1 ? str(qr.body[0]) : '';
       var parts = qr ? (Array.isArray(qr.qr) ? qr.qr.length : bodies(qr).filter(Boolean).length) : 0;
-      var fileIt = (bun.app === 'vless' || bun.app === 'hy2') ? null : (conf && conf.filename ? conf : fileItem(items));
+      var fileIt = (bun.app === 'vless' || bun.app === 'hy2' || bun.app === 'tt') ? null : (conf && conf.filename ? conf : fileItem(items));   // .toml TrustTunnel — карточкой под шагами
       var f2 = fmtOf(bun.app, items);
       vm.key = { bundle: bun.app, qr: qr && parts ? qr : null, parts: parts, copy: copy, text: copy,
         file: fileOf(fileIt), fmtWord: t(lang, f2.word), ext: f2.ext };
@@ -265,7 +297,7 @@
       // «Появится как …»: ссылку vpn:// / vless:// приложение называет по описанию в ней (goKaskad PRO · …), файл .conf —
       // по имени файла без расширения; у прочего (https://, нет файла) имя не знаем — подсказки нет (T-67-332 №2)
       var keyFile = vm.key.file && vm.key.file.name ? vm.key.file.name.replace(/\.conf$/i, '') : '';
-      vm.keyName = (bun.app === 'amnezia' || bun.app === 'vless' || bun.app === 'hy2') ? keyName : (bun.app !== 'url' && keyFile && keyFile !== vm.key.file.name ? keyFile : '');
+      vm.keyName = (bun.app === 'amnezia' || bun.app === 'vless' || bun.app === 'hy2' || bun.app === 'tt') ? keyName : (bun.app !== 'url' && keyFile && keyFile !== vm.key.file.name ? keyFile : '');
       vm.others = [];
     } else {
       vm.key = null;
@@ -277,7 +309,24 @@
     var pathKey = app ? ((vm.key && vm.key.bundle !== 'amnezia' && vm.key.bundle !== 'vless' && vm.key.bundle !== 'hy2' && (!vm.key.qr || (vm.key.dense && !o.shown)) && has(lang, 'pathFile.' + app.id)) ? 'pathFile.' + app.id : 'path.' + app.id) : '';
     vm.path = pathKey && has(lang, pathKey) ? t(lang, pathKey).split(' › ') : null;
     vm.pathText = vm.path ? '' : (app && vm.apps[0] && app.id !== vm.apps[0].id ? t(lang, 's3plain') : (how[how.length - 1] || t(lang, 's3plain')));
+    if (kind === 'tt' && vm.key) { vm.tt = ttModel(vm, items, how); }
     return vm;
+  }
+  // окно выдачи TrustTunnel (доска TT r2 t3, t3-win, t3-tv, марки): шага 3 нет — ключ добавляется в шаге 2 (QR или
+  // «Скопировать ссылку»; у консольной программы — её шаги); вторая ссылка HTTP/3 — блоком под ключом; .toml —
+  // карточкой под шагами консольной программы. Строки окна — копии каталога сервера в give-i18n (язык окна)
+  function ttModel(vm, items, how) {
+    var pairs = ttPairs(items, vm.os), main = pairs[0] || null, h3 = pairs[1] || null, tv = vm.os === 'androidtv', noqr = !!TT_NOQR[vm.os];
+    var cli = !vm.app || vm.app.id === TT_CLI, fi = fileItem(items);
+    vm.path = null;
+    vm.pathText = '';
+    return { tv: tv, cut: !!(main && !noqr && main.cut), long: !!(main && !main.qr && !noqr),
+      h3: h3 ? { link: h3.link, qr: noqr ? null : h3.qr, cut: !!(h3.qr && h3.cut), long: !h3.qr && !noqr } : null,
+      // шаги консольной программы — строки сервера issue_os._tt_steps: [скачать, скопировать, setup_wizard, запуск];
+      // «скопировать» — кнопка «Скопировать ссылку» над шагами, строкой не повторяется
+      steps: vm.app && vm.app.id === TT_CLI && TT_CLI_OS[vm.os] && how.length === 4 ? [how[0], how[2], how[3]].map(ttCmd) : null,
+      // подпись карточки — заметка записи сервера (toml_note: «Тот же сервер, что в ссылке…»; язык выдачи — и на /p/)
+      file: cli && fi ? fileOf(fi) : null, fileNote: fi ? str(arr(fi.notes)[0]) : '' };
   }
 
   function routerModel(lang, os, kind, level, items, b) {
@@ -383,21 +432,28 @@
     // пересоздавался при каждой отрисовке и не объявлялся)
     var body = h('div', { cls: 'gs-body' }), live = h('span', { cls: 'gs-live', role: 'status', 'aria-live': 'polite' });
     root.appendChild(body); root.appendChild(live);
-    var st = { r: null, app: '', card: '', tip: '', pin: false, text: false, qrPh: false, dense: false, copied: '', menu: false, routerRow: false, reveal: false, sqr: false };
+    var st = { r: null, app: '', card: '', tip: '', pin: false, text: false, qrPh: false, h3qr: false, dense: false, copied: '', menu: false, routerRow: false, reveal: false, sqr: false, sqrH3: false };
     var qrCache = {}, badIcon = {}, tipTimer = 0, copyTimer = 0, mq = null, phone = false, alive = true;
     // «Режим стрима» панели (stream.js; /p/ и мастер его не грузят): QR не рисуется вовсе до «Показать QR» (st.sqr),
     // текст ключа, поля и блоки — маской с глазом, «Скопировать» — не показывая, ссылка файла — без href
     var SK = function () { return g.KaskadStream && g.KaskadStream.on ? g.KaskadStream : null; };
     var secMemo = {};
-    var qrLive = { hide: function () { st.sqr = false; if (alive) { render(); } } };
-    function streamQr(draw) {
-      var S = SK();
-      if (!S || st.sqr) { return draw(); }
-      return S.qrCover(function () { st.sqr = true; st.reveal = true; S.track(qrLive); render(); focusKey('sqrhide'); });
+    // у каждого QR свой флаг (REV-3317-TT-V4b №2): k — 'sqr' (QR ключа и страницы) или 'sqrH3' (вторая ссылка TrustTunnel);
+    // «Показать» одного не раскрывает другой, у каждого своё «Скрыть QR»
+    var qrLive = { hide: function () { st.sqr = false; st.sqrH3 = false; if (alive) { render(); } } };
+    var qrGk = function (k, what) { return k === 'sqrH3' ? 'h3qr' + what : 'sqr' + what; };
+    function streamQr(draw, k) {
+      var S = SK(); k = k || 'sqr';
+      if (!S || st[k]) { return draw(); }
+      var c = S.qrCover(function () { st[k] = true; st.reveal = true; S.track(qrLive); render(); focusKey(qrGk(k, 'hide')); });
+      var b = k !== 'sqr' && c && c.querySelector ? c.querySelector('[data-gk="sqrshow"]') : null;
+      if (b) { b.setAttribute('data-gk', qrGk(k, 'show')); }
+      return c;
     }
     // «Скрыть QR» — под показанным кодом ключа и под QR страницы в плотном виде: шторка снова, код из DOM уходит
-    function sqrHideBtn() {
-      return btn(SK().t('stm.qrHide'), 'eye-slash', function () { st.sqr = false; SK().untrack(qrLive); render(); focusKey('sqrshow'); }, 'gs-btn--sm ks-qrhide', { 'data-gk': 'sqrhide' });
+    function sqrHideBtn(k) {
+      k = k || 'sqr';
+      return btn(SK().t('stm.qrHide'), 'eye-slash', function () { st[k] = false; if (!st.sqr && !st.sqrH3) { SK().untrack(qrLive); } render(); focusKey(qrGk(k, 'show')); }, 'gs-btn--sm ks-qrhide', { 'data-gk': qrGk(k, 'hide') });
     }
     // одно и то же значение — один узел на окно: перерисовка (копирование, смена вкладки) не сбрасывает показ
     function secNode(value, what, pre, id) {
@@ -845,7 +901,7 @@
       return T(key.copy ? 'denseWarnPhone' : 'denseWarn');
     }
     function keyBlock(vm) {
-      var key = vm.key, kids = [], covered = !!st.card && !phone;
+      var key = vm.key, kids = [], covered = !!st.card && !phone, tt = vm.tt || null;
       if (!key) { return null; }
       if (key.qr && key.dense && !st.dense) {
         kids.push(denseBox(vm, covered));
@@ -868,19 +924,68 @@
           kids.push(qrBox);
           if (SK() && st.sqr) { kids.push(sqrHideBtn()); }
           if (key.dense) { kids.push(h('p', { cls: 'gs-dense__warn', text: denseWarn(key) })); }
+          if (tt && tt.cut) { kids.push(ttNote('gs-qnote', 'circle-info', T('ttQrCut'))); }
         }
+      } else if (tt && tt.long && !phone) {
+        kids.push(h('div', { cls: 'gs-noqr' }, [ic('qr-code', 24), h('p', { text: T('ttQrLong') })]));
       }
       var row = [];
       if (SK() && (key.copy || key.text)) { kids.push(secNode(key.copy || key.text, 'stm.w.key', !key.copy)); }
-      if (!phone && key.copy) { row.push(copyBtn(key.copy, T('copyKey'), 'gs-btn--key', 'copykey')); }
+      if (!phone && key.copy) { row.push(copyBtn(key.copy, T(tt ? 'copyLink' : 'copyKey'), 'gs-btn--key', 'copykey')); }
       if (key.file) { row.push(dlBtn(key.file, 'gs-btn--key')); }
       if (row.length) { kids.push(h('div', { cls: 'gs-keybtns' }, row)); }
-      if (key.text && !SK()) {
+      // TrustTunnel: ссылка — с паролем: текстом не раскрывается (доска t3), под кнопками — «не пересылайте»; на
+      // телевизоре — «вставьте из буфера» (FreeTunnel)
+      if (tt) {
+        if (tt.tv) { kids.push(h('p', { cls: 'gs-keyp', text: T('ttTvPaste') })); }
+        kids.push(h('p', { cls: 'gs-keyp', text: T('ttPrivate') }));
+      } else if (key.text && !SK()) {
         kids.push(h('button', { type: 'button', cls: 'gs-textbtn', 'aria-expanded': st.text ? 'true' : 'false', 'data-gk': 'showtext', on: { click: function () { st.text = !st.text; render(); focusKey('showtext'); } } },
           [h('span', { text: st.text ? T('hideText') : T('showText') }), ic('chevron-down', 14)]));
         if (st.text) { kids.push(h('pre', { cls: 'gs-keytext', tabindex: '0', text: key.text })); }
       }
-      return h('div', { cls: 'gs-key' }, kids);
+      return h('div', { cls: 'gs-key' + (tt && !key.qr && !tt.long ? ' gs-key--noqr' : '') }, kids);
+    }
+    function ttNote(cls, iconName, text) { return h('p', { cls: cls }, [ic(iconName, 14), h('span', { text: text })]); }
+    // вторая ссылка TrustTunnel — UDP (HTTP/3): заголовок, текст сервера, «Скопировать» и «QR-код» (код — по нажатию,
+    // в стриме — под обложкой, как QR ключа); QR не выдан (слишком длинная) — кнопки QR нет, строка qr_long
+    function ttH3(vm) {
+      var x = vm.tt.h3, kids = [h('div', { cls: 'gs-h3__h' }, [h('span', { cls: 'gs-h3__ic', 'aria-hidden': 'true' }, ic('arrow-up-arrow-down', 16)), h('b', { text: T('ttH3') })]),
+        h('p', { cls: 'gs-h3__d', text: T('ttH3Note') })];
+      if (SK()) { kids.push(secNode(x.link, 'stm.w.key', false, 'h3')); }
+      var row = [copyBtn(x.link, T('copy'), 'gs-btn--key', 'copyh3')];
+      if (x.qr) {
+        row.push(btn(T('ttQrBtn'), 'qr-code', function () { st.h3qr = !st.h3qr; if (!st.h3qr) { st.sqrH3 = false; } render(); focusKey('h3qr'); }, 'gs-btn--key' + (st.h3qr ? ' is-open' : ''),
+          { 'data-gk': 'h3qr', 'aria-expanded': st.h3qr ? 'true' : 'false' }));
+      }
+      kids.push(h('div', { cls: 'gs-keybtns' }, row));
+      if (x.qr && st.h3qr) {
+        kids.push(h('div', { cls: 'gs-qrwrap' }, streamQr(function () { return h3Qr(vm); }, 'sqrH3')));
+        if (SK() && st.sqrH3) { kids.push(sqrHideBtn('sqrH3')); }
+        if (x.cut) { kids.push(ttNote('gs-qnote', 'circle-info', T('ttQrCut'))); }
+      } else if (x.long) { kids.push(ttNote('gs-qnote', 'circle-info', T('ttQrLong'))); }
+      return h('div', { cls: 'gs-h3', role: 'group', 'aria-label': T('ttH3') }, kids);
+    }
+    function h3Qr(vm) {
+      var x = vm.tt.h3, k = K(), id = 'tt-h3|' + vm.os + '|' + x.link.length;
+      if (!qrCache[id]) {
+        var art = null; try { art = o.drawQr ? o.drawQr(x.qr, 0, k && k.FIT ? k.FIT.quiet : 2) : null; } catch (e) { art = null; }
+        if (art && art.setAttribute) { art.setAttribute('aria-hidden', 'true'); }
+        qrCache[id] = { el: h('div', { cls: 'gs-qr', role: 'group', 'aria-label': T('ttH3Qr') }, h('div', { cls: 'gs-qr__frame' }, art || h('p', { cls: 'gs-qrfail', text: T('qrFail') }))) };
+      }
+      return qrCache[id].el;
+    }
+    // шаги консольной программы (TrustTunnel CLI): строки сервера, команда — моноширинным с «Скопировать» (тот же текст)
+    // команда на экране — с заглушкой «"<ссылка>"» (ссылка с паролем не светится), «Скопировать» кладёт её с настоящей
+    // ссылкой ключа — вставленная команда сразу работает (REV-3317-TT-V4b, придирка t3-win)
+    var TT_LINK_PH = /"<[^"<>]{1,24}>"/;
+    function ttSteps(steps, link) {
+      return h('ol', { cls: 'gs-steps' }, steps.map(function (x, i) {
+        var put = link && TT_LINK_PH.test(x.cmd) ? x.cmd.replace(TT_LINK_PH, function () { return '"' + link + '"'; }) : x.cmd;
+        var cmd = x.cmd ? h('div', { cls: 'gs-cmd' }, [h('code', { text: x.cmd }), (function () { var b = copyBtn(put, '', 'gs-btn--icon', 'cmd' + i); b.setAttribute('aria-label', T('copy') + ': ' + x.cmd); return b; })()]) : null;
+        return h('li', null, [h('span', { cls: 'gs-steps__n', 'aria-hidden': 'true', text: String(i + 1) }),
+          h('div', { cls: 'gs-steps__b' }, [h('p', { text: x.text }), cmd, x.tail ? h('p', { cls: 'gs-steps__t', text: x.tail }) : null])]);
+      }));
     }
 
     function appRow(vm, a) {
@@ -943,7 +1048,7 @@
     // «Открыть в App Store» выбранного приложения — сверху на телефоне (в строках там кнопок магазина нет)
     function openLink(a) {
       return h('a', { cls: 'gs-open', href: a.store.url, target: '_blank', rel: 'noopener noreferrer', 'data-gk': 'open' },
-        [appIcon(a, 36), h('span', { cls: 'gs-open__tx' }, [h('b', { text: storeLabel(a.store) }), h('span', { text: a.name })]), ic('arrow-right-from-square', 18)]);
+        [appIcon(a, 36), h('span', { cls: 'gs-open__tx' }, [h('b', { text: storeLabel(a.store) }), h('span', { text: a.name })]), ic('arrow-right-from-square', 20)]);   // шкала 14/16/20/24 (доска TT r2: 18 → 20)
     }
     // список приложений шага 1: радиокнопки строк, стрелки ходят по ним
     function appList(vm) {
@@ -968,6 +1073,10 @@
     // первой); без пометки — только ссылка на инструкцию пары, если она есть (раньше она жила лишь в подсказке)
     function pairNote(vm) {
       var n = vm.note, lines = n ? n.lines : [], links = n ? n.links : vm.guide ? [{ guide: true, url: vm.guide }] : [];
+      // строку, которую уже говорит карточка выбранного приложения («Нет в App Store России…», «Не проверено…»), здесь не
+      // повторяем — она остаётся в карточке (REV-3317-TT-V4b №3, правило «без дублей предупреждений»)
+      var said = vm.app && vm.app.tip ? vm.app.tip.lines : [];
+      lines = lines.filter(function (l) { return !!l.min || said.indexOf(l.text) < 0; });
       if (!lines.length && !links.length) { return null; }
       var kids = lines.map(function (l) { return h('p', { cls: 'gs-pair__p', text: l.min ? T('needs', { min: l.min }) : (l.text || l) }); });
       if (links.length) {
@@ -989,7 +1098,7 @@
       if (phone && vm.app && (vm.app.store || (vm.key && vm.key.copy))) {
         var top = [];
         if (vm.app.store) { top.push(openLink(vm.app)); }
-        if (vm.key && vm.key.copy) { top.push(copyBtn(vm.key.copy, T('copyKey'), 'gs-btn--big', 'copytop')); }
+        if (vm.key && vm.key.copy) { top.push(copyBtn(vm.key.copy, T(vm.tt ? 'copyLink' : 'copyKey'), 'gs-btn--big', 'copytop')); }
         out.push(h('div', { cls: 'gs-top' }, top));
       }
       var s1 = [];
@@ -1000,6 +1109,7 @@
         s1.push(pair);
         s1.push(fakesLine(vm));
         s1.push(appList(vm));
+        if (vm.tt && vm.tt.tv) { s1.push(h('p', { cls: 'gs-step__as', text: T('ttFromTv') })); }    // откуда APK FreeTunnel на телевизор
       } else if (vm.builtin) {
         s1.push(stepHead(1, T('s1builtin')), h('p', { cls: 'gs-step__sub', text: vm.builtin }), pair);
       } else if (vm.note) {
@@ -1014,6 +1124,9 @@
           if (vm.keyName) { s2.push(h('p', { cls: 'gs-step__as', text: T('shows', { name: vm.keyName }) })); }
         }
         s2.push(keyBlock(vm));
+        if (vm.tt && vm.tt.steps) { s2.push(ttSteps(vm.tt.steps, vm.key && vm.key.copy)); }
+        if (vm.tt && vm.tt.file) { s2.push(fileCard(vm.tt.file, vm.tt.fileNote)); }
+        if (vm.tt && vm.tt.h3) { s2.push(ttH3(vm)); }
       } else if (vm.others && vm.others.length) {
         s2.push(stepHead(num2, T('s2plain')));
         vm.others.forEach(function (it) { s2.push(itemNode(it)); });
@@ -1022,7 +1135,7 @@
       if (s2.length) { cols.push(h('section', { cls: 'gs-step gs-col gs-col--r' }, s2)); }
       out.push(h('div', { cls: 'gs-cols' }, cols));
       var n3 = (s1.length ? 1 : 0) + (s2.length ? 1 : 0) + 1;
-      if (vm.app || vm.pathText) {
+      if (!vm.tt && (vm.app || vm.pathText)) {               // у TrustTunnel шага 3 нет (ttModel)
         var path = vm.path ? h('span', { cls: 'gs-path' }, vm.path.map(function (p, i) { return [i ? h('span', { cls: 'gs-path__sep', 'aria-hidden': 'true' }, ic('chevron-right', 14)) : null, h('span', { cls: 'gs-pill', text: p })]; })) : h('span', { cls: 'gs-step__sub', text: vm.pathText });
         out.push(h('section', { cls: 'gs-step3' }, [h('div', { cls: 'gs-step__h' }, [h('span', { cls: 'gs-num', 'aria-hidden': 'true', text: String(n3) }), h('h3', { cls: 'gs-step__t', text: T('s3') })]),
           vm.path && vm.app ? h('span', { cls: 'gs-step3__in', text: T('inApp', { app: vm.app.name }) }) : null, path]));
@@ -1031,7 +1144,12 @@
     }
     function itemNode(it) {
       var fmt = it.format;
-      if (fmt === 'fields') { return fieldsNode(arr(it.fields || it.body)); }
+      // поля, под ними их заметки абзацем — без «Копировать» и маски стрима, как в шаге 2 роутера (REV-3316-V0 З-1:
+      // «IPv6 мимо сервера» у L2TP, PPTP, SSTP — заметка, не реквизит; адреса в тексте прячет сетка stream.js); свой класс:
+      // от левого края полей, абзацы раздельно (REV-3316-V0-give З-c; .gs-step__as — подпись шага с отступом 40px)
+      if (fmt === 'fields') {
+        return [fieldsNode(arr(it.fields || it.body))].concat(arr(it.notes).map(str).filter(Boolean).map(function (n) { return h('p', { cls: 'gs-fields__note', text: n }); }));
+      }
       if (fmt === 'qr') { return null; }
       if (FILE_FMT[fmt] && it.filename) { return fileCard(fileOf(it), str(it.title)); }
       if (fmt === 'guide') { return h('div', { cls: 'gs-guide' }, bodies(it).join('\n').split('\n').filter(function (x) { return x.trim(); }).map(function (x) { return h('p', { text: x }); })); }
@@ -1047,7 +1165,7 @@
     }
     function fileCard(f, sub) {
       if (!f) { return null; }
-      return h('div', { cls: 'gs-file' }, [h('span', { cls: 'gs-file__ic', 'aria-hidden': 'true' }, ic('file-text', 20)),
+      return h('div', { cls: 'gs-file' }, [h('span', { cls: 'gs-file__ic', 'aria-hidden': 'true' }, ic('file-text', 16)),      // 16 — как у «Скачать» рядом (доска TT r2)
         h('span', { cls: 'gs-file__tx' }, [h('b', { text: f.name }), sub ? h('span', { text: sub }) : null]), dlBtn(f, 'gs-btn--file')]);
     }
     function codeBlock(label, text, gk) {
@@ -1106,8 +1224,11 @@
       lastMax = vm.key && vm.key.fit ? vm.key.fit.max : -1;
       root.setAttribute('data-phone', phone ? '1' : '0');
       var kids = [];
-      if (o.selectors) { kids.push(selectors(vm)); }
-      else if (o.protoRow) { kids.push(h('div', { cls: 'gs-sel' }, protoRow(vm, true))); }
+      // TrustTunnel не входит в подписку — строкой под выбором (панель), на /p/ — первой (доска TT r2 t3, p-page)
+      var nosub = vm.kind === 'tt' && !vm.router && o.only !== 'apps' ? ttNote('gs-nosub', 'circle-info', T('ttNoSub')) : null;
+      if (o.selectors) { var sel = selectors(vm); if (nosub) { sel.appendChild(nosub); } kids.push(sel); }
+      else if (o.protoRow) { kids.push(h('div', { cls: 'gs-sel' }, [protoRow(vm, true), nosub])); }
+      else if (nosub) { kids.push(nosub); }
       if (o.selectors) { kids.push(h('hr', { cls: 'gs-sep' })); }
       if (vm.state === 'work') {
         var w = [h('b', { text: vm.workText }), ' ', T('workHow'), ' '];
@@ -1158,7 +1279,7 @@
       set: function (r, keep) {
         var prev = st.r;
         st.r = r;
-        if (!keep || !prev || prev.kind !== r.kind || prev.os !== r.os) { st.card = ''; st.tip = ''; st.pin = false; st.text = false; st.qrPh = false; st.dense = false; st.menu = false; }
+        if (!keep || !prev || prev.kind !== r.kind || prev.os !== r.os) { st.card = ''; st.tip = ''; st.pin = false; st.text = false; st.qrPh = false; st.h3qr = false; st.sqrH3 = false; st.dense = false; st.menu = false; }
         if (prev && prev.os !== r.os) { st.app = ''; }
         render();
       },

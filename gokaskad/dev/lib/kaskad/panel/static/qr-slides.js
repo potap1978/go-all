@@ -50,6 +50,7 @@
     if (/^vpn:\/\//i.test(s)) { return 'vpn'; }
     if (/^vless:\/\//i.test(s)) { return 'vless'; }
     if (/^(hysteria2|hy2):\/\//i.test(s)) { return 'hy2'; }
+    if (/^tt:\/\//i.test(s)) { return 'tt'; }                // TrustTunnel (SPEC-TT §4.7), qr.qr_for of the server too
     if (/^\[Interface\]/m.test(s)) {
       return /^\s*(Jc|Jmin|Jmax|S[1-4]|H[1-4]|I[1-5])\s*=/m.test(s) ? 'awgconf' : 'wgconf';
     }
@@ -128,7 +129,7 @@
   // Записи выдачи (vpn, qr, conf, link…) раскладываются по приложениям: у каждого — свой код и то, что к нему
   // (ссылка vpn:// с «Скопировать», файл .conf со «Скачать»). Первым — приложение первого кода выдачи: сервер ставит
   // первым рекомендованное для платформы (issue_os: iPhone → AmneziaVPN/DefaultVPN).
-  var APP = { vpnpart: 'amnezia', vpn: 'amnezia', awgconf: 'awg', wgconf: 'wg', vless: 'vless', hy2: 'hy2', url: 'url' };
+  var APP = { vpnpart: 'amnezia', vpn: 'amnezia', awgconf: 'awg', wgconf: 'wg', vless: 'vless', hy2: 'hy2', tt: 'tt', url: 'url' };
   var OTHER = { fields: 1, guide: 1, ovpn: 1, mobileconfig: 1, ps1: 1 };
   function appOf(it) {
     if (!it || !it.format || OTHER[it.format]) { return ''; }

@@ -23,7 +23,17 @@
    предупреждение mip.route_out — в «Выходе» (REV-3315-b3 З-2).
    Доводка Д2 (stand/logs/D-3315-view-adr.md): «eth0 · второй адрес» (addresses[].secondary), «IPv6 выключен в ядре»
    (ipv6_off) отдельно от «IPv6 нет», без IPv6 — в полосе нет дорожек «Выдача IPv6» и «Срок IPv6»; подпись колонки
-   полосы — полный адрес, пока входит в колонку (fitMap); «На этом же интерфейсе» — переносом. */
+   полосы — полный адрес, пока входит в колонку (fitMap); «На этом же интерфейсе» — переносом.
+   3.3.7.17 «Несколько IP» (SPEC-R4 §3, §10, Ш7а; Claude Design kaskad-mip r1 — HANDOFF-mip.md, css/mip.css → addresses.css;
+   решения координатора D-3317-mip-r1.md): номер «адрес N» (page.v4/v6[].n) — значком в полосе и списке; «Приём» у
+   IPv4 тоже из трёх (accept_give · reserve · off, PUT …/role) с замками host_role, no_route, gone; дорожка «Выдача» — у
+   всех адресов; колонка «Пользователи» — число из give.items[].users (доля — одной графикой, полосой в «Выдаче»; в
+   полосе ролей её нет, легенда без чисел). «Выдача» (give GET): «Пользователи по адресам», «Как раздавать» (one · mix ·
+   all), «Строки IPv6» (on · off), «Кто какой адрес берёт», «Забрали новое» (give.seen); один выдаваемый — строкой.
+   Смена роли и режима — сначала прогон ?dry=1, затем окно «Что изменится» (А4: полоски «сейчас / после» по адресам,
+   последствия, «Выдать заново» списком, «Как вернуть»; у «Не принимать» основная кнопка — «Оставить в резерве»), запись
+   с yes — только если прогон её просил; ничего не меняется — запись сразу. give: null (сервер не собрал блок) — без
+   «Выдачи», строка warnings — полосой. */
 "use strict";
 
 (() => {
@@ -35,7 +45,15 @@
   const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
   const TAG = "gx-chip gx-chip--tag gx-chip--tiny", TW = "gx-chip gx-chip--warning gx-chip--tiny", TD = "gx-chip gx-chip--danger gx-chip--tiny";
   const X = (k) => "kk-adr-map__x" + (k ? " is-" + k : "");
-  const PROTOS = [["VLESS Reality", 1], ["Hysteria2", 1], ["WireGuard", 1], ["AmneziaWG", 1], ["VLESS TLS", 0]];   // F13: строка IPv6 — у этих
+  // «Кто какой адрес берёт» (ТЗ §3.8): [имя, IPv4 по выдаче, строка IPv6]; остальные — на адресе для клиентов
+  const PL = [["VLESS Reality", 1, 1], ["Hysteria2", 1, 1], ["WireGuard", 1, 1], ["AmneziaWG", 1, 1], ["OpenVPN", 1, 0], ["VLESS TLS", 0, 0], ["IKEv2", 0, 0]];
+  const MODES = [["one", "adr.mode.one", "adr.mode.oneD", "adr.dlg.mode.one", "adr.btn.mode.one"], ["mix", "adr.mode.mix", "adr.mode.mixD", "adr.dlg.mode.mix", "adr.btn.mode.mix"],
+    ["all", "adr.mode.all", "adr.mode.allD", "adr.dlg.mode.all", "adr.btn.mode.all"]];
+  const ROLE = { accept_give: "give", reserve: "reserve", off: "off" };            // код «Приёма» строки → роль PUT …/role
+  // почему записанный адрес не выдаётся (give.items[].why, CONTRACT-3317-give §3)
+  const WHY = { off: "adr.give.why.off", gone: "adr.give.why.gone", no_route: "adr.give.why.no_route", deprecated: "adr.give.why.deprecated",
+    no_route6: "adr.give.why.no_route6", echo_other: "adr.give.why.echo_other", host_dns: "adr.give.why.host_dns" };
+  const KIND_T = ["wg", "awg1", "awg2", "awg3", "l2tp", "pptp", "sstp", "ikev2", "openvpn", "ocserv", "socks5", "vless", "hy2"];
   const SCH_ROW = 44, SCH_MAX = 6;                         // схема «Выхода»: строка справа 44 px, строк не больше 6
 
   // ── состояние части ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -70,12 +88,16 @@
   const rows4 = () => arr(page().v4).filter((r) => isObj(r) && r.ip);
   const rows6 = () => arr(page().v6).filter((r) => isObj(r) && r.ip);
   const has = (r, c) => arr(r && r.codes).indexOf(c) >= 0;
-  const inCode = (r) => arr(r && r.codes)[0] || "off";
+  // «Приём» строки: accept_give | reserve | off; "accept" (до 3.3.7.17 у IPv4 — «принимать», без выдачи) — «только принимать»
+  const inCode = (r) => { const c = arr(r && r.codes)[0] || "off"; return c === "accept" ? "reserve" : c; };
   const a4 = (ip) => arr(S.doc && S.doc.addresses).find((x) => isObj(x) && x.ip === ip) || {};
   const a6 = (ip) => arr(S.doc && S.doc.addresses6).find((x) => isObj(x) && x.ip === ip) || {};
   const gone = (r) => has(r, "gone");
   const exRows = () => (K.R.exits && K.R.exits.loaded && K.R.exits.data ? arr(K.R.exits.data.rows) : []);
-  const kindText = (r) => (r.kind === "awg" ? "AmneziaWG" : r.wg ? "WireGuard" : String(r.proto || r.kind || "").toUpperCase());
+  // имя протокола — как exits.PROTO_TITLES сервера: «Hysteria2», не заглавными (бриф fix-groups-exits п. 6)
+  const PROTO_TITLE = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", trusttunnel: "TrustTunnel" };
+  const protoText = (r) => { const p = String(r.proto || (r.kind === "xray" ? "vless" : r.kind) || ""); return PROTO_TITLE[p] || p; };
+  const kindText = (r) => (r.kind === "awg" ? "AmneziaWG" : r.wg ? "WireGuard" : protoText(r));
   const exTitle = (r) => r.name + (kindText(r) ? " · " + kindText(r) : "");
   const srcOf = (id) => { const x = arr(mip().exits).find((e) => isObj(e) && e.id === id); return x && x.src ? String(x.src) : "main"; };
   const primary = () => String(mip().primary || (rows4().find((r) => a4(r.ip).primary) || {}).ip || "");
@@ -88,6 +110,37 @@
     return s && s.domain ? s.name || s.domain : c && c.domain ? c.name || c.domain : ""; };
   const give6 = () => (isObj(mip().give6) ? mip().give6 : { ip: null, on: false, why: null });
   const shortList = (xs) => (xs.length <= 1 ? xs.join("") : t("adr.and", { a: xs.slice(0, -1).join(", "), b: xs[xs.length - 1] }));
+
+  // ── выдача 3.3.7.17 (GET give, CONTRACT-3317-give §9): режим, «Строки IPv6», элементы с номерами; null — не собран ─────
+  const G = () => (S.doc && isObj(S.doc.give) ? S.doc.give : null);
+  const gItems = () => arr(G() && G().items).filter((x) => isObj(x) && (x.fam === 4 || x.fam === 6));
+  const gHost = () => (G() && isObj(G().host) ? G().host : {});
+  const domHost = () => !!G() && !gHost().ip && !!gHost().host;          // адрес для клиентов — домен
+  const byIp = (ip) => gItems().find((x) => x.ip === ip) || null;
+  const acts = (x) => !!x && (x.acts === true || x.client === true);
+  const noRoute4 = (r) => !isV6(r.ip) && !gone(r) && a4(r.ip).route_ok === false;
+  // адрес для клиентов (сервер: give.is_host — сам адрес или IPv4 из A-записи его домена): «Приём» только «принимать и
+  // выдавать», резерв и «не принимать» — отказ host_role. Строка IPv4 «принимать и выдавать» без своего элемента выдачи —
+  // это он (addresses.page: в выдаче или is_host)
+  function hostRow(r) {
+    if (isV6(r.ip)) return !!G() && gHost().ip === r.ip;
+    if (has(r, "lock_host")) return true;
+    const it = byIp(r.ip);
+    if (it) return it.client === true || it.why === "host_dns";
+    return !!G() && inCode(r) === "accept_give";
+  }
+  const dnsRow = (r) => domHost() && !isV6(r.ip) && !has(r, "lock_host") && hostRow(r);   // «в A-записи домена»
+  // элемент выдачи строки; адрес для клиентов — домен: его элемент у единственной строки из A-записи (две — ни у одной)
+  function gi(r) {
+    if (dnsRow(r)) return rows4().filter(dnsRow).length === 1 ? gItems().find((x) => x.client === true) || null : null;
+    return byIp(r.ip);
+  }
+  const total = () => gItems().filter((x) => x.fam === 4).reduce((s, x) => s + (Number(x.users) || 0), 0);
+  const ipOfN = (n) => { const x = arr(S.doc && S.doc.nums && S.doc.nums.items).find((y) => isObj(y) && y.n === n); return x ? String(x.ip) : ""; };
+  const kindName = (k) => (KIND_T.indexOf(k) >= 0 ? t("ibt." + k) : String(k || ""));
+  const nameOf = (o) => String((isObj(o) && (o.name || o.id)) || "—");
+  // номер «адрес N» значком; без номера — «—» (CONTRACT §2: адрес без номера до следующей записи)
+  const numB = (n) => el("span", { class: "kk-mip-n" + (n ? "" : " is-none"), "aria-label": n ? t("adr.num", { n }) : t("adr.nNone") }, n ? String(n) : "—");
 
   // что идёт с адреса IPv4: «напрямую» (своё или адрес маршрута, пока «напрямую» не действует) и выходы (свой адрес
   // или «по маршруту» — с адреса маршрута)
@@ -107,25 +160,34 @@
   }
 
   // ── строка адреса: дорожки, огонёк, метки, коротко ───────────────────────────────────────────────────────────────
+  // «Выдача» (3.3.7.17 — у IPv4 и IPv6): адрес для клиентов выдаётся всегда; записан, но не действует (give.items[].acts,
+  // без give — коды строки) — предупреждением, причина — в раскрытой строке
+  function giveLane(r) {
+    const ic = inCode(r), it = gi(r);
+    if (ic === "accept_give") {
+      if (hostRow(r)) return ["on", t("adr.lv.giveHost")];
+      const idle = it ? !acts(it) : gone(r) || has(r, "deprecated") || has(r, "no_route6");
+      return idle ? ["warn", t("adr.lv.giveIdle")] : ["on", t("adr.lv.give")];
+    }
+    if (has(r, "echo_other")) return ["", t("adr.lv.giveEcho")];
+    return ["", t(ic === "reserve" ? "adr.lv.reserve" : "adr.lv.no")];
+  }
   function lanes(r) {
     const v6 = isV6(r.ip), g = gone(r), ic = inCode(r);
     const inL = g ? ["bad", t("adr.lv.gone")] : ic === "off" ? ["", t("adr.lv.off")] : ["on", t("adr.lv.accepts")];
-    let giveL = ["na", t("adr.lv.v6only")];
-    if (v6) {
-      if (has(r, "echo_other")) giveL = ["", t("adr.lv.giveEcho")];
-      else if (ic === "accept_give") giveL = [has(r, "deprecated") || has(r, "no_route6") || g ? "warn" : "on", t("adr.lv.giveOn")];
-      else giveL = ["", t("adr.lv.no")];
-    }
+    const giveL = giveLane(r);
     const used = v6 ? [] : usedBy(r.ip);
     const outL = v6 ? ["na", t("adr.lv.v4only")] : used.length ? ["on", t("adr.lv.outList", { list: shortList(used) })] : ["", t("adr.lv.no")];
     const panL = has(r, "lock_panel") ? ["on", t("adr.lv.panel")] : ["", t("adr.lv.no")];
     return [["in", inL], ["give", giveL], ["out", outL], ["panel", panL]];
   }
-  const dotCls = (r) => "kk-adr-r__d" + (gone(r) ? " kk-adr-r__d--bad" : has(r, "no_route6") || has(r, "deprecated") || has(r, "echo_other") ? " kk-adr-r__d--warn" : inCode(r) === "off" ? " kk-adr-r__d--off" : "");
+  const dotCls = (r) => "kk-adr-r__d" + (gone(r) ? " kk-adr-r__d--bad" : has(r, "no_route6") || has(r, "deprecated") || has(r, "echo_other") || noRoute4(r) ? " kk-adr-r__d--warn" : inCode(r) === "off" ? " kk-adr-r__d--off" : "");
   function tags(r) {
     const out = [];
     const add = (cls, short, full, lock) => out.push({ cls, t: short, full: full || short, lock: !!lock });
     if (has(r, "lock_host")) add(TAG, t("adr.tag.lock_host"), t("adr.full.lock_host"));
+    if (dnsRow(r)) add(TAG, t("adr.tag.host_dns", { dom: gHost().host }), t("adr.full.host_dns"));
+    if (noRoute4(r)) add(TW, t("adr.tag.no_route"));
     if (has(r, "route_src")) add(TAG, t("adr.tag.route_src"), t("adr.full.route_src"));
     if (has(r, "direct")) add(TAG, t("adr.tag.direct"), t("adr.full.direct"));
     if (has(r, "lock_panel")) add(TAG, t("adr.tag.lock_panel"), t("adr.full.lock_panel"), true);
@@ -137,6 +199,12 @@
     return out;
   }
   const inShort = (r) => t("adr.inS." + inCode(r));
+  // «Пользователи»: сколько пользователей микс даёт адресу (give.items[].users); IPv6 — «у N из всех»; не выдаётся — «—»
+  function usersShort(r) {
+    const it = gi(r);
+    if (inCode(r) !== "accept_give" || !acts(it)) return "—";
+    return isV6(r.ip) ? t("adr.ub.v6n", { n: Number(it.users) || 0, all: total() }) : String(Number(it.users) || 0);
+  }
   const outShort = (r) => (isV6(r.ip) ? "—" : t(outOk(r) || (r.out !== false && !gone(r)) ? "adr.out.yes" : "adr.out.no"));
   function life(r) {
     const a = a6(r.ip);
@@ -148,20 +216,22 @@
   const kvEl = (rows) => el("div", { class: "gx-kv" }, rows.map((r) => el("div", { class: "gx-kv__row" }, el("span", { class: "gx-kv__k", text: r.k }),
     el("span", { class: "gx-kv__v" + (r.mono ? " gx-kv__v--mono" : " gx-kv__v--wrap") }, r.sel || r.node || el("span", { class: "gx-kv__text", title: r.mono ? String(r.v) : null }, String(r.v), r.s ? el("small", { text: r.s }) : null),
       r.sel && r.s ? el("span", { class: "gx-hint", text: r.s }) : null, r.mk || null, r.link || null), el("span", { class: "gx-kv__end" }))));
-  const chip = (g) => el("span", { class: g.cls, title: g.full }, g.t, g.lock ? K.icon("lock", 12) : null);
+  const chip = (g) => el("span", { class: g.cls, title: g.full }, g.t, g.lock ? K.icon("lock", 14) : null);   // шкала 14 / 16 / 20 / 24 (D-3317-mip-r1, решение 5)
   const why = (ic, text, id) => el("p", { class: "kk-adr-why", id: id || null }, K.icon(ic, 14), el("span", { text }));
 
   // ── полоса ролей ─────────────────────────────────────────────────────────────────────────────────────────────────
   // без IPv6 на сервере дорожек «Выдача IPv6» и «Срок IPv6» нет (у IPv4 они пустые), знака «не бывает» — тоже (С2, С3)
   function mapBlock() {
     const v4 = rows4(), v6 = rows6(), sh = shortIps(v4.concat(v6).map((r) => r.ip)), no6 = !v6.length;
-    const lg = el("div", { class: "kk-adr-map__lg", "aria-hidden": "true" }, ["", t("adr.lane.in"), no6 ? null : t("adr.lane.give"), t("adr.lane.out"), t("adr.lane.panel"), t("adr.lane.addr"), no6 ? null : t("adr.lane.life")]
+    // 3.3.7.17: вторая строка колонки — номер «адрес N»; дорожка «Выдача» — у всех адресов (без IPv6 нет только «Срока
+    // IPv6»); доли пользователей здесь нет — она одной графикой в «Выдаче» (D-3317-mip-r1, решение 1)
+    const lg = el("div", { class: "kk-adr-map__lg", "aria-hidden": "true" }, ["", "", t("adr.lane.in"), t("adr.lane.give"), t("adr.lane.out"), t("adr.lane.panel"), t("adr.lane.addr"), no6 ? null : t("adr.lane.life")]
       .filter((x) => x !== null).map((x) => el("span", { text: x })));
     const col = (r, gh, g) => {
-      const L = lanes(r).filter((p) => !(no6 && p[0] === "give")), lf = isV6(r.ip) ? life(r) : null;
-      const label = r.ip + ": " + L.map((p) => t("adr.lane." + p[0]) + " — " + p[1][1]).join("; ") + (lf ? "; " + t("adr.lane.life") + " — " + lf.t : "");
+      const L = lanes(r), lf = isV6(r.ip) ? life(r) : null;
+      const label = r.ip + (r.n ? " · " + t("adr.num", { n: r.n }) : "") + ": " + L.map((p) => t("adr.lane." + p[0]) + " — " + p[1][1]).join("; ") + (lf ? "; " + t("adr.lane.life") + " — " + lf.t : "");
       const b = el("button", { type: "button", class: "kk-adr-map__c" + (g ? " is-g" : "") + (S.open === r.ip ? " is-cur" : "") + (gone(r) ? " is-gone" : ""), "aria-label": label, "data-adr-col": r.ip },
-        el("span", { class: "kk-adr-map__gh", text: gh }), L.map((p) => el("i", { class: X(p[1][0]) })),
+        el("span", { class: "kk-adr-map__gh", text: gh }), el("span", { class: "kk-mip-mapn" }, numB(r.n)), L.map((p) => el("i", { class: X(p[1][0]) })),
         el("span", { class: "kk-adr-map__ip", text: r.ip, title: r.ip }), el("span", { class: "kk-adr-map__ips", text: sh[r.ip] || r.ip, title: r.ip }));
       if (lf) {
         const bar = el("i");
@@ -184,30 +254,40 @@
   const ifaceText = (r) => { const v6 = isV6(r.ip), A = v6 ? a6(r.ip) : a4(r.ip);
     return (A.iface || r.iface || "—") + (!v6 && A.secondary === true ? " · " + t("adr.kv.second") : ""); };
   let whySeq = 0;
+  // «Приём» строки (3.3.7.17 — из трёх и у IPv4, ТЗ §3.1, §3.5): значения, замки и причины строкой под выбором. Замки —
+  // те же отказы сервера, заранее: адрес для клиентов — только «принимать и выдавать» (host_role); IPv4 без пути наружу
+  // не выдаётся (no_route); адреса нет на сервере — принимать на нём нельзя, из выдачи уйти можно (резерв); IPv6 —
+  // правила выдачи IPv6 (echo_other, deprecated, no_route6). Записан, но не действует (give.items[].acts) — причина.
+  // -> {opts, lock: {значение: true}, whys: [{o: [значения под замком], ic, k, v}]}
+  function inModel(r) {
+    const v6 = isV6(r.ip), g = gone(r), ic = inCode(r), host = hostRow(r), it = gi(r);
+    const lock = {}, whys = [];
+    const add = (o, ic2, k, v) => { whys.push({ o, ic: ic2, k, v: v || {} }); o.forEach((x) => { lock[x] = true; }); };
+    if (host) add(["reserve", "off"], "lock", "adr.lock.hostRole");
+    if (!v6 && ic !== "off" && has(r, "lock_panel")) add(["off"], "lock", "adr.lock.panel", { ip: r.ip });
+    if (g) add(["accept_give", "reserve"].filter((o) => o !== ic && !(o === "reserve" && ic === "accept_give")), "lock", "adr.lock.gone", { ip: r.ip });
+    else if (ic !== "accept_give") {
+      if (v6 && has(r, "echo_other")) add(["accept_give"], "lock", "adr.lock.echo", { ip: r.ip, seen: r.seen_as || "?" });
+      else if (v6 && has(r, "deprecated")) add(["accept_give"], "lock", "adr.lock.dep", { ip: r.ip });
+      else if (v6 && has(r, "no_route6")) add(["accept_give"], "lock", "adr.lock.noRoute", { ip: r.ip });
+      else if (noRoute4(r) && !host) add(["accept_give"], "lock", "adr.lock.noRouteGive", { ip: r.ip });
+    }
+    if (ic === "accept_give" && !host && !g && it && !acts(it) && WHY[it.why]) add([], "triangle-exclamation", "adr.give.idle", { why: t(WHY[it.why]) });
+    return { opts: ["accept_give", "reserve", "off"], lock, whys };
+  }
   function detBlock(r) {
-    const v6 = isV6(r.ip), g = gone(r), ic = inCode(r), A = v6 ? a6(r.ip) : a4(r.ip);
+    const v6 = isV6(r.ip), g = gone(r), ic = inCode(r), A = v6 ? a6(r.ip) : a4(r.ip), it = gi(r);
     const lanesEl = el("div", { class: "kk-adr-lanes" }, lanes(r).map((p) => el("div", { class: "kk-adr-lane" + (p[1][0] === "on" ? "" : " is-off") },
       el("i", { class: X(p[1][0]) }), el("span", { class: "kk-adr-lane__k", text: t("adr.lane." + p[0]) }), el("span", { class: "kk-adr-lane__v", text: p[1][1] }))));
-    // «Приём»: значения, замки с причиной (кнопка в фокусе, aria-disabled), причина строкой под выбором
-    const opts = v6 ? ["accept_give", "reserve", "off"] : ["accept", "off"];
-    const lock = {}, whys = [];
-    const addWhy = (k, ic2, text) => { const id = "adrw" + (++whySeq); whys.push(why(ic2, text, id)); if (k) lock[k] = (lock[k] ? lock[k] + " " : "") + id; };
-    if (!v6 && ic !== "off" && has(r, "lock_host")) addWhy("off", "lock", t("adr.lock.host", { ip: r.ip }));
-    if (!v6 && ic !== "off" && has(r, "lock_panel")) addWhy("off", "lock", t("adr.lock.panel", { ip: r.ip }));
-    if (g) opts.filter((o) => o !== "off" && o !== ic).forEach((o) => { lock[o] = lock[o] || "gone"; });
-    if (g) addWhy("", "lock", t("adr.lock.gone", { ip: r.ip }));
-    if (v6 && !g && ic !== "accept_give") {
-      if (has(r, "echo_other")) addWhy("accept_give", "lock", t("adr.lock.echo", { ip: r.ip, seen: r.seen_as || "?" }));
-      else if (has(r, "deprecated")) addWhy("accept_give", "lock", t("adr.lock.dep", { ip: r.ip }));
-      else if (has(r, "no_route6")) addWhy("accept_give", "lock", t("adr.lock.noRoute", { ip: r.ip }));
-    }
-    if (v6 && ic === "accept_give") addWhy("", "circle-info", t("adr.giveHint"));
-    const seg = el("div", { class: "gx-seg", role: "group", "aria-label": t("adr.fIn") }, opts.map((o) => {
-      const dis = !!lock[o], ids = lock[o] && lock[o] !== "gone" ? lock[o] : null;
+    // «Приём»: значения, замки с причиной (кнопка в фокусе, aria-disabled, aria-describedby — на причину), причины строками
+    const im = inModel(r), ids = {};
+    const whys = im.whys.map((w) => { const id = "adrw" + (++whySeq); w.o.forEach((o) => { ids[o] = (ids[o] ? ids[o] + " " : "") + id; }); return why(w.ic, t(w.k, w.v), id); });
+    const seg = el("div", { class: "gx-seg", role: "group", "aria-label": t("adr.fIn") }, im.opts.map((o) => {
+      const dis = !!im.lock[o];
       // «в AAAA-записи»: «Не принимать» спросит подтверждение — подсказка у кнопки
       const tip = o === "off" && ic !== "off" && has(r, "lock_aaaa") ? t("adr.lock.aaaa", { ip: r.ip }) : null;
-      const b = el("button", { type: "button", "aria-pressed": String(o === ic), "aria-disabled": dis ? "true" : "false", "aria-describedby": ids, "data-adr-in": o, title: tip },
-        dis && lock[o] !== "gone" ? K.icon("lock", 14) : null, t("adr.seg." + o));
+      const b = el("button", { type: "button", "aria-pressed": String(o === ic), "aria-disabled": dis ? "true" : "false", "aria-describedby": dis ? ids[o] || null : null, "data-adr-in": o, title: tip },
+        dis ? K.icon("lock", 14) : null, t("adr.seg." + o));
       // кадр Д5 (D-3315-view-adr-r3): щелчок выбор не переключает — пока открыто подтверждение, нажатым остаётся прежнее
       // значение в обычном виде gx-seg (затемнение приглушает его вместе со страницей); «Отмена» — ничего не меняется,
       // согласие — нажатым станет новое, когда ответит сервер (reload перерисует строку)
@@ -230,10 +310,15 @@
     const mk = (ok, text) => el("span", { class: "kk-adr-mk kk-adr-mk--" + (ok ? "ok" : "no") }, K.icon(ok ? "check" : "xmark", 14), text || "");
     const kv = [];
     const row = (k, v, o) => kv.push(Object.assign({ k, v }, o || {}));
+    row(t("adr.kv.num"), r.n ? t("adr.num", { n: r.n }) : t("adr.nNone"), r.n ? { s: t("adr.kv.numH") } : {});
     row(t("adr.kv.iface"), ifaceText(r));
     if (v6) row(t("adr.kv.from"), t(A.dynamic || has(r, "dynamic") ? "adr.from.slaac" : "adr.from.static"));
     else row(t("adr.kv.from"), A.origin === "nat" ? t("adr.from.nat", { ip: A.local || "?" }) : A.origin === "manual" ? t("adr.from.manual") : A.origin === "host" ? t("adr.from.host") : t("adr.from.iface"));
     if (!v6 && has(r, "lock_host")) row(t("adr.kv.host"), t("adr.kv.yes"), { link: U.btn(t("adr.hostLink"), "link", () => K.goNav("settings", { tab: "gateway" })) });
+    // выдача: сколько пользователей даёт этому адресу микс, у скольких уровней он закреплён, у скольких устройств файлы
+    if (ic === "accept_give" && acts(it)) row(t("adr.kv.users"), v6 ? t("adr.ub.v6n", { n: Number(it.users) || 0, all: total() }) : t("adr.usersOf", { n: Number(it.users) || 0, all: total() }));
+    if (it && it.pinned > 0) row(t("adr.kv.pinned"), String(it.pinned));
+    if (it && it.files > 0) row(t("adr.kv.files"), String(it.files), { s: t("adr.kv.filesH") });
     if (v6 && typeof A.prefix === "number") row(t("adr.kv.pfx"), pfxOf(r.ip, A.prefix), { mono: true });
     if (A.in_dns === true && domainName()) row(t("adr.kv.dom"), domainName(), { mk: mk(true, v6 ? "AAAA" : "A") });
     if (v6 && has(r, "echo_other")) row(t("adr.kv.seen"), r.seen_as || "?", { mono: true, mk: mk(false, t("adr.kv.notIt")) });
@@ -253,8 +338,9 @@
     const n = el("div", { class: "kk-adr-r" + (gone(r) ? " is-gone" : "") + (solo ? " kk-adr-r--solo" : ""), role: "listitem" });
     if (!solo) {
       const b = el("button", { type: "button", class: "kk-adr-r__b", "aria-expanded": String(open), "data-adr-row": r.ip },
-        el("span", { class: dotCls(r) }), el("span", { class: "kk-adr-r__ip", text: r.ip, title: r.ip }),
+        el("span", { class: dotCls(r) }), el("span", { class: "kk-mip-rn" }, numB(r.n)), el("span", { class: "kk-adr-r__ip", text: r.ip, title: r.ip }),
         el("span", { class: "kk-adr-r__tg" }, tags(r).map(chip)), el("span", { class: "kk-adr-r__in", text: inShort(r) }),
+        el("span", { class: "kk-mip-ru", text: usersShort(r) }),
         el("span", { class: "kk-adr-r__out" }, el("span", { class: "kk-adr-r__ol", text: t("adr.outL") + " " }), outShort(r)),
         el("span", { class: "kk-adr-r__ch" }, K.icon("chevron-down", 16)));
       b.addEventListener("click", () => openRow(open ? "" : r.ip, false));
@@ -268,9 +354,9 @@
   function v6warn() { const v6 = rows6().filter((r) => !gone(r)); return v6.length && v6.every((r) => has(r, "no_route6")) ? t("adr.warn.noRoute6") : ""; }
   function listBlock() {
     const v4 = rows4(), v6 = rows6(), w = v6warn();
-    const head = el("div", { class: "kk-adr-list__h", "aria-hidden": "true" }, ["adr.col.addr", "adr.col.tags", "adr.col.in", "adr.col.out"].map((k) => el("span", { text: t(k) })));
+    const head = el("div", { class: "kk-adr-list__h", "aria-hidden": "true" }, ["adr.col.n", "adr.col.addr", "adr.col.tags", "adr.col.in", "adr.col.users", "adr.col.out"].map((k) => el("span", { text: t(k) })));
     const g = (h, warn) => el("div", { class: "kk-adr-list__g" }, el("span", { text: h }), warn ? el("span", { class: "kk-adr-warn", text: warn }) : null);
-    return el("div", { class: "kk-adr-list", role: "list" }, head,
+    return el("div", { class: "kk-adr-list kk-mip-list", role: "list" }, head,
       g(t("adr.gV4", { n: v4.length })), v4.map((r) => rowEl(r)),
       g(v6.length ? t("adr.gV6", { n: v6.length }) : t("adr.gV6none"), w),
       v6.length ? v6.map((r) => rowEl(r)) : noV6());
@@ -281,7 +367,7 @@
     const sec = (h, rows, warn, empty) => el("div", { class: "gx-msec" }, el("div", { class: "gx-msec__h" }, el("h3", { class: "gx-msec__t", text: h })),
       warn ? why("triangle-exclamation", warn) : null,
       rows.length ? Kit.mlist(rows.map((r) => Kit.mrow({ lead: el("span", { class: dotCls(r) }), title: r.ip, mono: true, aria: r.ip,
-        sub: tags(r).map((x) => x.t).concat([t("adr.outL") + " " + outShort(r)]).join(" · "), end: inShort(r), find: null,
+        sub: [r.n ? t("adr.num", { n: r.n }) : t("adr.nNone")].concat(tags(r).map((x) => x.t), [t("adr.outL") + " " + outShort(r)]).join(" · "), end: inShort(r), find: null,
         onClick: () => showDet(r.ip) }))) : empty);
     return [sec(t("adr.gV4", { n: rows4().length }), rows4(), "", null), sec(rows6().length ? t("adr.gV6", { n: rows6().length }) : t("adr.gV6none"), rows6(), w, noV6())];
   }
@@ -313,30 +399,80 @@
       el("span", { class: "kk-adr-foot__sp" }), el("span", { class: "kk-adr-foot__r" }, rs, el("span", { class: "gx-hint", text: t("adr.resetH") })));
   }
 
-  // ── «Выдача» ─────────────────────────────────────────────────────────────────────────────────────────────────────
-  // кандидат выдачи (переключатель без выбранного IPv6): «принимать и выдавать» строки, иначе IPv6, который принимает,
-  // не устаревает, с путём наружу и виден снаружи собой; раньше — из AAAA-записи и статический (HANDOFF, вопрос 4)
-  function giveCand() {
-    const g = give6();
-    if (g.ip) return String(g.ip);
-    const ok = rows6().filter((r) => inCode(r) !== "off" && !gone(r) && !has(r, "deprecated") && !has(r, "no_route6") && !has(r, "echo_other"));
-    ok.sort((x, y) => (a6(y.ip).in_dns === true) - (a6(x.ip).in_dns === true) || (has(x, "dynamic") - has(y, "dynamic")));
-    return ok.length ? ok[0].ip : "";
+  // ── «Выдача» (3.3.7.17, кадры А2) ───────────────────────────────────────────────────────────────────────────────────
+  // «Пользователи по адресам» — одна полоса долями (CSSOM flex), легенда — значок, номер, адрес, без чисел (числа — в
+  // списке «Адресов», D-3317-mip-r1, решение 1); адрес для клиентов — домен: имя и «A → адрес» (одна строка из A-записи)
+  const SEGN = (i) => "kk-mip-ub__s kk-mip-ub__s--" + ((i % 4) + 1);
+  function gLabel(x) {
+    if (x.ip) return [el("span", { class: "kk-mip-ub__ip", text: x.ip })];
+    const one = rows4().filter(dnsRow);
+    return [el("span", { class: "kk-mip-ub__ip", text: gHost().host || "—" }), one.length === 1 ? el("span", { class: "kk-mip-ub__dom", text: t("adr.dom", { ip: one[0].ip }) }) : null];
   }
+  function ubar(list, cap, hint) {
+    const bar = el("div", { class: "kk-mip-ub__bar", role: "img", "aria-label": cap + ": " + list.map((x) => (x.n ? t("adr.num", { n: x.n }) : t("adr.nNone")) + " — " + (Number(x.users) || 0)).join(", ") },
+      list.map((x, i) => { const s = el("i", { class: SEGN(i) }); s.style.flex = (Number(x.users) || 0) + " 1 0"; return s; }));
+    const lg = el("div", { class: "kk-mip-ub__lg" }, list.map((x, i) => el("span", { class: "kk-mip-ub__li" }, el("i", { class: SEGN(i) }), numB(x.n), gLabel(x))));
+    return el("div", { class: "kk-mip-ub" }, el("p", { class: "kk-adr-cap", text: cap }), bar, lg, hint ? el("span", { class: "gx-hint", text: hint }) : null);
+  }
+  // «Как раздавать»: gx-radio в три колонки (часть < 820 — столбиком); «· по умолчанию» у микса, пока режим не выбран
+  function modesEl(g) {
+    return el("div", { class: "kk-adr-f" }, el("span", { class: "kk-adr-f__l", text: t("adr.how") }),
+      el("div", { class: "gx-radio kk-mip-modes", role: "radiogroup", "aria-label": t("adr.how") }, MODES.map((m) => {
+        const b = el("button", { type: "button", class: "gx-radio__i", role: "radio", "aria-checked": String(m[0] === g.mode), "data-adr-mode": m[0] },
+          el("span", { class: "gx-radio__o" }), el("span", { class: "gx-radio__b" }, el("span", { class: "gx-radio__t" }, t(m[1]),
+            m[0] === "mix" && g.mode_src !== "own" ? el("span", { class: "gx-opt", text: " · " + t("adr.def") }) : null), el("span", { class: "gx-radio__d", text: t(m[2]) })));
+        b.addEventListener("click", () => { if (m[0] === g.mode || S.busy) return; setMode(m); });
+        return b;
+      })));
+  }
+  // «Строки IPv6» сервера: у всех · только где включено (уровни — «как выше / да / нет»); «сейчас — по умолчанию» (Р-6)
+  function v6El(g) {
+    const seg = el("div", { class: "gx-seg", role: "group", "aria-label": t("adr.v6rows") }, [["on", "adr.v6.on"], ["off", "adr.v6.off"]].map((o) => {
+      const b = el("button", { type: "button", "aria-pressed": String(o[0] === g.v6), "data-adr-v6": o[0] }, t(o[1]));
+      b.addEventListener("click", () => { if (o[0] === g.v6 || S.busy) return; setV6(o[0], t(o[1])); });
+      return b;
+    }));
+    return el("div", { class: "kk-adr-f" }, el("span", { class: "kk-adr-f__l", text: t("adr.v6rows") }), seg,
+      el("span", { class: "gx-hint", text: (g.v6_src === "auto" ? t("adr.v6.now") + " · " : "") + t("adr.v6D") }));
+  }
+  // «Кто какой адрес берёт» (ТЗ §3.8): у протокола две дорожки — IPv4 по выдаче · строка IPv6 (не выдаётся IPv6 — серая)
+  function plBlock(six) {
+    return [el("p", { class: "kk-adr-cap", text: t("adr.pl.cap") }), el("div", { class: "kk-adr-pl kk-mip-pl" }, PL.map((p) => el("div", { class: "kk-adr-pl__i" + (p[1] ? "" : " is-na") },
+      el("span", { class: "kk-mip-pl__x" }, el("i", { class: X(p[1] ? "on" : "") }), el("i", { class: X(p[2] ? (six ? "on" : "") : "na") })),
+      el("span", { class: "kk-adr-pl__n", text: p[0] }), el("span", { class: "kk-adr-pl__s", text: t(p[1] ? "adr.pl.v4" : "adr.pl.host") + " · " + t(p[2] ? "adr.pl.v6" : "adr.pl.no6") })))),
+    why("circle-info", t("adr.pl.cert")), why("circle-info", t("adr.pl.ovpn"))];
+  }
+  // «Забрали новое» (give.seen — Б, Ш4; нет — блока нет): fresh из total полосой, до 5 «не обновлялись N дней»
+  function seenBlock(s) {
+    const tot = isObj(s) ? Number(s.total) || 0 : 0;
+    if (!tot) return null;
+    const fresh = Math.max(0, Math.min(tot, Number(s.fresh) || 0)), bar = el("i", { class: SEGN(0) });
+    bar.style.width = Math.round(fresh / tot * 100) + "%";
+    const stale = arr(s.stale).filter(isObj).slice(0, 5);
+    return el("div", { class: "kk-mip-seen" }, el("div", { class: "kk-mip-seen__h" }, el("span", { class: "kk-adr-f__l", text: t("adr.seen") }),
+      el("span", { class: "kk-mip-seen__n" }, el("b", { text: String(fresh) }), " " + t("adr.of", { n: tot }))),
+      el("div", { class: "kk-mip-ub__bar", role: "img", "aria-label": t("adr.seen") + ": " + fresh + " " + t("adr.of", { n: tot }) }, bar), el("span", { class: "gx-hint", text: t("adr.seenH") }),
+      stale.length ? el("ul", { class: "kk-mip-seen__l" }, stale.map((x) => el("li", {}, el("span", { class: "kk-mip-seen__w", text: nameOf(x) }),
+        el("span", { class: "kk-mip-seen__d", text: t("adr.stale", { d: K.tn("adr.days", Number(x.days) || 0) }) })))) : null);
+  }
+  // общие предупреждения выдачи (give.warn) — одной полосой сверху блока, в строках не повторяются
+  const giveWarns = (g) => arr(g.warn).map((c) => (c === "dns_unknown" ? t("adr.warn.dns_unknown", { dom: gHost().host || "—" }) : c === "same64" ? t("adr.warn.same64") : "")).filter(Boolean);
   function giveBlock() {
-    const g = give6(), ip = giveCand(), on = !!g.ip && !!g.on;
-    const pl = el("div", { class: "kk-adr-pl" }, PROTOS.map((p) => el("div", { class: "kk-adr-pl__i" + (p[1] ? "" : " is-na") }, el("i", { class: X(p[1] ? (on ? "on" : "") : "na") }),
-      el("span", { class: "kk-adr-pl__n", text: p[0] }), el("span", { class: "kk-adr-pl__s", text: p[1] ? t("adr.gLine") : t("adr.gNo") }))));
-    const wid = ip ? null : "adrgw";
-    const sw = el("button", { type: "button", class: "gx-sw", role: "switch", "aria-checked": String(!!g.ip), "aria-disabled": ip ? "false" : "true", "aria-describedby": wid, "data-adr-give": "" },
-      el("span", { class: "gx-sw__t" }, el("span", {}, t("adr.gSw"), el("b", { text: ip || "—" })), el("span", { text: t("adr.gSwD") })), el("span", { class: "gx-track" }));
-    sw.addEventListener("click", () => { if (!ip || S.busy) return; setGive(g.ip ? null : ip, g.ip || ip); });
-    const ws = [];
-    if (!ip) ws.push(why("lock", t("adr.gNone"), wid));
-    if (g.ip && !g.on) ws.push(why("triangle-exclamation", t("adr.give.idle", { why: t("adr.give.why." + (g.why || "off")) })));
-    ws.push(why("circle-info", t("adr.gName")), why("arrow-rotate-right", t("adr.gXray")), why("clock", t("adr.gLater")));
-    return el("section", { class: "gx-card", id: "stAdrGive", "aria-label": t("adr.bGive") }, cardHead(t("adr.bGive")),
-      el("div", { class: "kk-adr-give" }, el("p", { class: "kk-adr-cap", text: t("adr.gCap") }), pl, sw, ws));
+    const g = G();
+    if (!g) return null;
+    const v4 = gItems().filter((x) => x.fam === 4 && acts(x)), v6 = gItems().filter((x) => x.fam === 6 && acts(x)), six = rows6().length > 0;
+    const card = (body) => el("section", { class: "gx-card", id: "stAdrGive", "aria-label": t("adr.bGive") }, cardHead(t("adr.bGive")), body);
+    // один выдаваемый адрес (А2·один): строкой — кому и какой, как раздавать несколько
+    if (v4.length <= 1 && !v6.length) {
+      const h = v4[0] || {};
+      return card(el("div", { class: "kk-adr-give" }, el("div", { class: "kk-mip-one" }, el("span", { class: "kk-mip-one__t", text: t("adr.one2") }),
+        el("b", { class: "kk-mip-one__ip", text: h.ip || gHost().host || gHost().ip || "—" })), why("circle-info", t("adr.one2H"))));
+    }
+    const ws = giveWarns(g);
+    return card(el("div", { class: "kk-adr-give kk-mip-give" }, ws.length ? U.al("warning", "", ws.join(" ")) : null,
+      ubar(v4, t("adr.ub.cap"), g.mode === "all" ? t("adr.ub.all", { n: v4.length }) : ""), v6.length ? ubar(v6, t("adr.ub.v6"), "") : null,
+      modesEl(g), six ? v6El(g) : null, plBlock(v6.length > 0), seenBlock(g.seen),
+      six ? why("circle-info", t("adr.gName")) : null, six ? why("arrow-rotate-right", t("adr.gXray")) : null));
   }
 
   // ── «Выход» ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -465,8 +601,8 @@
     }
     const adr = phone ? el("section", { class: "kk-adr-ph", id: "stAdr", "aria-label": t("adr.bAdr") }, mapBlock(), phoneList(), footBlock())
       : el("section", { class: "gx-card", id: "stAdr", "aria-label": t("adr.bAdr") }, cardHead(t("adr.bAdr")), mapBlock(), listBlock(), footBlock());
-    const side = [];
-    if (rows6().length) side.push(giveBlock());
+    const side = [], gb = giveBlock();
+    if (gb) side.push(gb);
     if (rows4().filter((r) => !gone(r)).length >= 2) side.push(outBlock());
     return top.concat([el("div", { class: "kk-adr" }, adr, side.length ? el("div", { class: "kk-adr__side" }, side) : null)]);
   }
@@ -492,7 +628,7 @@
   function focusKey() {
     const a = document.activeElement;
     if (!a || !S.host || !S.host.contains(a)) return null;
-    for (const k of ["adrRow", "adrCol", "adrIn", "adrOut", "adrGive", "adrSel", "adrCheck", "adrReset", "adrSpread"]) if (a.dataset && a.dataset[k] !== undefined) return [k, a.dataset[k]];
+    for (const k of ["adrRow", "adrCol", "adrIn", "adrOut", "adrMode", "adrV6", "adrSel", "adrCheck", "adrReset", "adrSpread"]) if (a.dataset && a.dataset[k] !== undefined) return [k, a.dataset[k]];
     return null;
   }
   function paint() {
@@ -601,7 +737,7 @@
       S.busy = false;
       if (o.undo) o.undo();
       if (e && e.status === 409 && e.code === "object_changed") { K.toast(t("adr.changed"), "", "warning"); return reload(false).then(() => false); }
-      if (e && e.status === 409 && e.data && e.data.need === "confirm") return ask(o, arr(e.data.consequences)).then((yes) => {
+      if (e && e.status === 409 && e.data && e.data.need === "confirm") return ask(o, arr(e.data.consequences), e.data).then((yes) => {
         if (!yes) return false;
         S.busy = true;
         return send(true).then(done, (e2) => { if (dropped(e2)) return lost(); S.busy = false; return refusal(o, e2); });
@@ -621,44 +757,183 @@
     K.toast((e && e.message) || t("adr.errT"), "", "danger");
     return Promise.resolve(false);
   }
-  // окно «нужно подтверждение»: было → станет, «Что изменится» (строки панели, затем сервера — по одному), вопрос
-  function ask(o, cons) {
+  // окно «нужно подтверждение»: было → станет, «Что изменится» (строки панели, затем сервера — по одному), устройства на
+  // адресе (409 смены роли: data.devices — с файлами колонками, подписки — строкой именами, «и ещё N»), вопрос
+  function ask(o, cons, data) {
     return new Promise((resolve) => {
       const blocks = [];
       if (o.mv) {
         const n = (ip, x, s) => el("span", { class: "kk-adr-mv__n" }, el("b", { text: ip }), el("i", { class: X(x) }), el("span", { text: s }));
-        blocks.push(el("div", { class: "kk-adr-mv" }, n(o.mv.a, o.mv.ax, o.mv.as), el("span", { class: "kk-adr-mv__a" }, K.icon("chevron-right", 18)), n(o.mv.b, o.mv.bx, o.mv.bs)));
+        blocks.push(el("div", { class: "kk-adr-mv" }, n(o.mv.a, o.mv.ax, o.mv.as), el("span", { class: "kk-adr-mv__a" }, K.icon("chevron-right", 16)), n(o.mv.b, o.mv.bx, o.mv.bs)));
       }
       const items = arr(o.items).map((x) => [x, 0]).concat(cons.map((x) => [String(x), 1]));
       if (items.length) blocks.push(el("p", { class: "kk-adr-dh", text: t("adr.impact") }), el("ul", { class: "gx-impact" }, items.map((i) =>
         el("li", { class: "gx-impact__i" + (i[1] ? " gx-impact__i--warn" : "") }, el("span", { class: "gx-impact__m" }, K.icon(i[1] ? "triangle-exclamation" : "dot", 14)), el("span", { text: i[0] })))));
+      blocks.push(...devsBlock(data));
       if (o.q !== false) blocks.push(el("p", { class: "kk-adr-q", text: t("adr.q") }));
       let res = false;
       // ширина — как у gx-dlg--risk (600 px, кадры Д5–Д7): openDialog ставит --dlg-w на само окно, класс его не перебивает
       const d = K.openDialog({ stack: true, size: "600px", tone: o.tone || "warning", icon: o.icon || "triangle-exclamation", title: o.title, blocks, onClose: () => resolve(res) });
       d.box.classList.add("gx-dlg--risk");
-      d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(false), { md: true }), U.btn(o.btn || t("adr.btn.go"), "primary", () => { res = true; d.close(true); }, { md: true })]);
+      d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(false), { md: true }), U.btn(o.btn || t("adr.btn.go"), o.danger ? "danger" : "primary", () => { res = true; d.close(true); }, { md: true })]);
     });
   }
-  // «Приём»: список адресов того же вида после выбора (все, что есть на сервере, — {all: true})
+  // ── «Что изменится» смены роли и режима (А4, ТЗ §3.5 п. 4–5; CONTRACT-3317-give §6, §8) ────────────────────────────
+  // «Пользователи по адресам» сейчас / после: сейчас — give.items[].users адресов IPv4, после — минус ушедшие, плюс
+  // пришедшие по changes.addr (уникальные user.id: у пользователя без устройств переезжать нечему). -> null — никто не
+  // переезжает; {N, rows: [{n, ip, b, a}]}. all — смена режима на «все списком» (REV-3317-Sh7a З-1, доска a4-mode): в
+  // подписке у каждого строки всех выдаваемых IPv4 — «после» у каждого адреса все пользователи («N из N»), а не
+  // changes.addr (там только переезд строки пользователя на адрес для клиентов)
+  function barsOf(addr, all) {
+    const at = {}, keys = [], mv = {}, seen = {};
+    const key = (x) => (x.n ? "n" + x.n : "h");
+    gItems().filter((x) => x.fam === 4 && acts(x) && (x.n || x.client)).forEach((x) => { const k = key(x); if (at[k]) return; at[k] = { n: x.n || null, ip: x.ip || "", b: Number(x.users) || 0 }; keys.push(k); });
+    if (all) {
+      const T = keys.reduce((sum, k) => sum + at[k].b, 0);
+      return keys.every((k) => at[k].b === T) ? null : { N: Math.max(1, T), rows: keys.map((k) => Object.assign({}, at[k], { a: T })) };
+    }
+    arr(addr).forEach((c) => {
+      if (!isObj(c) || !isObj(c.user) || seen[c.user.id]) return;
+      const b = isObj(c.before) ? c.before : {}, a = isObj(c.after) ? c.after : {};
+      const kb = b.fam === 4 ? key(b) : null, ka = a.fam === 4 ? key(a) : null;
+      if (kb === ka) return;
+      seen[c.user.id] = 1;
+      if (kb && at[kb]) mv[kb] = (mv[kb] || 0) - 1;
+      if (ka) { if (!at[ka]) { at[ka] = { n: a.n || null, ip: a.n ? ipOfN(a.n) : "", b: 0 }; keys.push(ka); } mv[ka] = (mv[ka] || 0) + 1; }
+    });
+    if (!Object.keys(mv).length) return null;
+    const N = Math.max(1, keys.reduce((sum, k) => sum + at[k].b, 0));
+    return { N, rows: keys.map((k) => Object.assign({}, at[k], { a: Math.max(0, at[k].b + (mv[k] || 0)) })) };
+  }
+  function barsEl(B) {
+    const bar = (n, now) => { const i = el("i"); i.style.width = Math.min(100, Math.round(n / B.N * 100)) + "%"; return el("span", { class: "kk-rg__bar" + (now ? " kk-rg__bar--now" : "") + (n ? "" : " is-empty") }, i); };
+    // подпись — над рамкой, с одного x с «Что изменится» и «Выдать заново» (D-3317-mip-r1, замечание 1 к r1)
+    return [el("p", { class: "kk-adr-dh", text: t("adr.ub.cap") }), el("div", { class: "gx-chg lv-chg kk-mip-chg" },
+      el("div", { class: "kk-rg__bars" }, B.rows.map((x) => el("span", { class: "kk-rg__row" },
+        el("span", { class: "kk-rg__n kk-mip-chg__n" }, numB(x.n), el("span", { text: x.ip || gHost().host || "—" })),
+        el("span", { class: "kk-rg__pair", "aria-hidden": "true" }, bar(x.b, true), bar(x.a, false)),
+        el("span", { class: "kk-rg__num" }, el("b", { text: String(x.a) }), " " + t("adr.of", { n: B.N })))),
+        el("span", { class: "kk-rg__lg", "aria-hidden": "true" }, el("span", { class: "is-now", text: t("adr.now") }), el("span", { text: t("adr.after") }))))];
+  }
+  // «Выдать заново»: устройство · пользователь · протоколы · метка (жёсткая — «не подключится», мягкая — «выдать заново»).
+  // Имена — данные (textContent)
+  function reList(list) {
+    return el("div", { class: "kk-mip-re", role: "list" }, list.map((x) => el("div", { class: "kk-mip-re__r", role: "listitem" },
+      el("span", { class: "kk-mip-re__d" }, K.icon("file-text", 14), el("span", { text: nameOf(x.device) })), el("span", { class: "kk-mip-re__u", text: nameOf(x.user) }),
+      el("span", { class: "kk-mip-re__k", text: arr(x.kinds).map(kindName).join(", ") || "—" }),
+      x.hard ? el("span", { class: TD, text: t("adr.reHard") }) : el("span", { class: "gx-chip gx-wait gx-wait--soft gx-chip--tiny" }, K.icon("arrow-rotate-right", 14), el("span", { class: "gx-wait__t", text: t("adr.reSoft") })))));
+  }
+  // 409 confirm смены роли: устройства с файлами — списком, подписки, не забравшие новое, — строкой именами
+  function devsBlock(data) {
+    const ds = arr(data && data.devices).filter(isObj), files = ds.filter((x) => x.via !== "sub" && isObj(x.device)), subs = ds.filter((x) => x.via === "sub");
+    const more = data && Number(data.more) > 0 ? Number(data.more) : 0, out = [];
+    if (files.length) out.push(el("p", { class: "kk-adr-dh", text: t("adr.re") + ": " + K.tn("adr.reN", files.length) }), reList(files));
+    if (subs.length || more) out.push(el("p", { class: "gx-p kk-mip-subs" }, subs.length ? el("b", { text: t("adr.reSubs") + ": " }) : null,
+      subs.map((x) => nameOf(x.user)).join(", ") + (more ? (subs.length ? " · " : "") + t("adr.more", { n: more }) : "")));
+    return out;
+  }
+  const backEl = (b) => el("div", { class: "kk-mip-back" }, el("span", { class: "kk-adr-f__l", text: t("adr.back2") }), el("code", { class: "kk-mip-back__c", text: b.cmd }), el("span", { class: "gx-hint", text: b.hint }));
+  // «Как вернуть» (REV-3317-Sh7a З-3): команда ядра с прежним значением — role <ip> <роль>, give --mode | --v6 (без
+  // --yes: ядро само покажет прогон и спросит); у «Не принимать» — аварийный путь сервера in --all (gw/mip.py BACK)
+  const BACK_IN = () => ({ cmd: "kaskadctl gw addresses in --all", hint: t("adr.backIn") });
+  const backWas = (cmd, x) => ({ cmd: "kaskadctl gw addresses " + cmd, hint: t("adr.backWas", { x }) });
+  // окно А4: текст сервера (что спросит запись) → полоски «сейчас / после» → «Что изменится» (строки панели) → «Выдать
+  // заново» → «Как вернуть». o.alt (у «Не принимать» адреса из выдачи) — основной кнопкой «Оставить в резерве» (ТЗ §3.5
+  // п. 4: окно предлагает резерв первым). -> Promise<"go" | "alt" | false>
+  function chgDialog(o, d, da) {
+    return new Promise((resolve) => {
+      const ch = isObj(d.changes) ? d.changes : {}, conf = arr(d.confirm).filter((x) => typeof x === "string" && x);
+      const blocks = [];
+      if (conf.length) blocks.push(el("p", { class: "gx-desc kk-mip-desc", text: conf.join(" ") }));
+      const B = barsOf(ch.addr, o.all === true);
+      if (B) blocks.push(...barsEl(B));
+      const items = o.items ? o.items(ch, conf) : [];
+      if (items.length) blocks.push(el("p", { class: "kk-adr-dh", text: t("adr.impact") }), el("ul", { class: "gx-impact" }, items.map((i) =>
+        el("li", { class: "gx-impact__i" + (i[2] ? " gx-impact__i--warn" : "") }, el("span", { class: "gx-impact__m" }, K.icon(i[0], 14)), el("span", { text: i[1] })))));
+      const re = arr(ch.reissue).filter(isObj);
+      if (re.length) blocks.push(el("p", { class: "kk-adr-dh", text: t("adr.re") + ": " + K.tn("adr.reN", re.length) }), reList(re));
+      if (o.back) blocks.push(backEl(o.back));
+      let res = false;
+      const dlg = K.openDialog({ stack: true, size: "600px", tone: o.tone || "warning", icon: o.icon || "triangle-exclamation", title: o.title, blocks, onClose: () => resolve(res) });
+      dlg.box.classList.add("gx-dlg--risk");
+      const go = (v) => () => { res = v; dlg.close(true); };
+      const foot = [U.btn(t("c.cancel"), "tertiary", () => dlg.close(false), { md: true })];
+      if (o.alt && da) foot.push(U.btn(o.btn, "danger", go("go"), { md: true }), U.btn(o.alt.btn, "primary", go("alt"), { md: true }));
+      else foot.push(U.btn(o.btn, o.danger ? "danger" : "primary", go("go"), { md: true }));
+      dlg.setFoot(foot);
+    });
+  }
+  // запись с прогоном: ?dry=1 — что изменится и что спросит запись (ничего не пишет). Никто не переезжает, выдавать заново
+  // некому и спрашивать нечего — запись сразу (тост со словами сервера); иначе — окно А4, согласие — запись, yes — только
+  // если прогон его просил (иначе новое требование сервера после прогона — снова его окно, write → ask). Отказ прогона
+  // (host_role, no_route, address_not_here…) — окно отказа со словами сервера, как у записи. Прогоном считается только
+  // ответ с dry: true (REV-3317-Sh7a П-1): пустой или чужой — ошибка, без записи; прогон по другой версии документа
+  // (П-7) — перечитать, без записи. «Оставить в резерве» — без yes (З-2): окно показало последствия «Не принимать», а
+  // свои спросит сервер — его окно (write → ask)
+  function change(o) {
+    if (S.busy || !S.doc) return Promise.resolve(false);
+    S.busy = true;
+    const dry = (x) => x.call(x.body, true).then((d) => (isObj(d) && d.dry === true ? d : null));
+    return Promise.all([dry(o), o.alt ? dry(o.alt).catch(() => null) : null]).then((res) => {
+      S.busy = false;
+      const d = res[0], da = res[1];
+      if (!S.host || !S.doc) return false;                                 // ушли из части, пока шёл прогон
+      if (!d) { K.toast(t("adr.errT"), "", "danger"); return false; }
+      if (typeof d.ver === "string" && d.ver && d.ver !== S.doc.ver) { K.toast(t("adr.changed"), "", "warning"); return reload(false).then(() => false); }
+      const ch = isObj(d.changes) ? d.changes : {};
+      if (!arr(d.confirm).length && !arr(ch.addr).length && !arr(ch.reissue).length) return write(o);
+      return chgDialog(o, d, da).then((pick) => {
+        if (!pick) return false;
+        if (pick === "alt") return write(o.alt);
+        return write(Object.assign({}, o, { body: Object.assign({}, o.body, arr(d.confirm).length ? { yes: true } : {}) }));
+      });
+    }, (e) => {
+      S.busy = false;
+      if (dropped(e)) { K.toast(t("adr.errT"), (e && e.message) || "", "danger"); return false; }
+      return refusal(o, e);
+    });
+  }
+  // строки «Что изменится» панели: подписки переедут (уникальные пользователи changes.addr), закреплён у уровней
+  // (give.items[].pinned), порты закроются («не принимать»)
+  const subsMove = (ch) => { const u = {}; arr(ch.addr).forEach((c) => { if (isObj(c) && isObj(c.user)) u[c.user.id] = 1; }); return Object.keys(u).length; };
+  // «Приём» (3.3.7.17): роль адреса — PUT …/role {ip, role}; «Не принимать» адреса из выдачи — окно с «Оставить в резерве»
   function setIn(r, code) {
-    const v6 = isV6(r.ip), rows = v6 ? rows6() : rows4();
-    const now = rows.filter((x) => inCode(x) !== "off").map((x) => x.ip);
-    const want = code === "off" ? now.filter((ip) => ip !== r.ip) : now.indexOf(r.ip) < 0 ? now.concat([r.ip]) : now;
-    const here = rows.filter((x) => !gone(x)).map((x) => x.ip);
-    const all = here.length && here.every((ip) => want.indexOf(ip) >= 0) && want.every((ip) => here.indexOf(ip) >= 0);
-    const body = all ? { all: true } : v6 && !want.length ? { none: true } : { ips: want };
-    const offMv = { a: r.ip, ax: "on", as: t("adr.mv.nowIn"), b: r.ip, bx: "", bs: t("adr.mv.thenOff") };
-    const inW = (then) => (inCode(r) === code ? Promise.resolve(true) : write({ call: v6 ? K.API.addresses.in6 : K.API.addresses.in, body,
-      title: t(code === "off" ? "adr.dlg.off" : "adr.dlg.on", { ip: r.ip }), mv: code === "off" ? offMv : null,
-      items: code === "off" ? [t("adr.dlg.ports", { ip: r.ip }), t("adr.dlg.files")] : [], btn: t(code === "off" ? "adr.btn.off" : "adr.btn.go"),
-      noTitle: t(code === "off" ? "adr.dlg.no" : "adr.dlg.noAny", { ip: r.ip }) }).then((ok) => (ok && then ? then() : ok)));
-    if (!v6) return inW();
-    const g = give6().ip;
-    // IPv6: «принимать и выдавать» — приём и выдача; «только принимать» с выдачи — снять выдачу
-    if (code === "accept_give") return inCode(r) === "off" ? inW(() => setGive(r.ip, r.ip)) : setGive(r.ip, r.ip);
-    if (code === "reserve" && g === r.ip) return setGive(null, r.ip);
-    return inW();
+    const it = gi(r), ip = r.ip, n = r.n, was = inCode(r), wasRole = Object.prototype.hasOwnProperty.call(ROLE, was) ? ROLE[was] : "";
+    const o = { call: K.API.addresses.role, body: { ip, role: ROLE[code] }, title: t(code === "off" ? "adr.dlg.off" : code === "reserve" ? "adr.dlg.reserve" : "adr.dlg.give2", { ip }),
+      btn: code === "off" ? t("adr.btn.off") : t("adr.seg." + code), danger: code === "off", tone: code === "off" ? "warning" : "accent", icon: code === "off" ? "triangle-exclamation" : "arrow-rotate-right",
+      noTitle: t(code === "off" ? "adr.dlg.no" : "adr.dlg.noAny", { ip }), back: code === "off" ? BACK_IN() : wasRole ? backWas("role " + ip + " " + wasRole, t("adr.seg." + was)) : null,
+      items: (ch) => {
+        const out = [], k = subsMove(ch);
+        if (k) out.push(["qr-code", K.tn("adr.chg.subs", k)]);
+        if (code !== "accept_give" && it && it.pinned > 0) out.push(["triangle-exclamation", t("adr.chg.pinned", { n: n || "—", k: it.pinned }), 1]);
+        if (code === "off") out.push(["lock", t("adr.dlg.ports", { ip })]);
+        return out;
+      } };
+    if (code === "off" && inCode(r) === "accept_give" && !hostRow(r))
+      o.alt = Object.assign({}, o, { body: { ip, role: "reserve" }, btn: t("adr.btn.reserve"), title: t("adr.dlg.reserve", { ip }), noTitle: t("adr.dlg.noAny"),
+        danger: false, tone: "accent", icon: "arrow-rotate-right", back: backWas("role " + ip + " give", t("adr.seg.accept_give")) });
+    return change(o);
+  }
+  // «Как раздавать» и «Строки IPv6» сервера — PUT …/give {mode} | {v6}
+  function setMode(m) {
+    const g = G() || {}, was = MODES.find((x) => x[0] === g.mode);
+    return change({ call: K.API.addresses.give, body: { mode: m[0] }, title: t(m[3]), btn: t(m[4]), tone: "accent", icon: "arrow-rotate-right", all: m[0] === "all",
+      back: was ? backWas("give --mode " + was[0], t(was[1])) : null,
+      items: (ch, conf) => {
+        const out = [], k = subsMove(ch);
+        if (k && !conf.length) out.push(["qr-code", K.tn("adr.chg.subs", k)]);    // запись спросит — текст сервера уже говорит
+        // из «микса» строка пользователя переезжает на адрес для клиентов (changes.addr), из «один адрес» — нет (З-1)
+        if (m[0] === "all") out.push(["list-check", t(g.mode === "mix" ? "adr.chg.rowsMix" : "adr.chg.rows")]);
+        if (g.mode === "all") out.push(["list-check", t("adr.chg.rowsOff")]);
+        return out;
+      } });
+  }
+  function setV6(v, label) {
+    const g = G() || {}, was = g.v6_src === "auto" ? "auto" : g.v6;              // «по умолчанию» возвращает --v6 auto
+    const wl = was === "auto" ? "adr.def" : was === "on" ? "adr.v6.on" : was === "off" ? "adr.v6.off" : "";
+    return change({ call: K.API.addresses.give, body: { v6: v }, title: t("adr.dlg.v6", { x: label }), btn: t("adr.btn.go"), tone: "accent", icon: "arrow-rotate-right",
+      back: wl ? backWas("give --v6 " + was, t(wl)) : null,
+      items: (ch, conf) => { const k = subsMove(ch); return k && !conf.length ? [["qr-code", K.tn("adr.chg.subs", k)]] : []; } });
   }
   function setGive(ip6, shown) {
     const on = !!ip6;
@@ -720,6 +995,8 @@
     // у строки адреса)
     counts: () => (S.doc ? { v4: rows4().length, v6: rows6().length } : null),
     prefetch: () => { if (S.doc || S.asked) return; S.asked = true; reload(false); },
-    pure: { net64, pfxOf, shortIps, v6groups, v6str, schPick },
+    pure: { net64, pfxOf, shortIps, v6groups, v6str, schPick,
+      // 3.3.7.17: решения «Приёма» и «Выдачи» над данным ответом GET — для проверок в node (S.doc на время вызова)
+      withDoc: (d, f) => { const was = S.doc; S.doc = d; try { return f({ inModel, giveLane, lanes, barsOf, usersShort, giveBlock, mapBlock, detBlock, barsEl }); } finally { S.doc = was; } } },
   });
 })();

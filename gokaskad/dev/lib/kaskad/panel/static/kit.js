@@ -65,8 +65,8 @@
     const lead = o.lead;
     if (lead && lead.nodeType) n.append(lead);
     else if (lead && lead.tag) n.append(h.el("span", { class: "gx-mrow__tag", text: lead.tag }));
-    else if (lead && lead.glyph) n.append(h.el("span", { class: "gx-mrow__gl" }, h.icon(lead.glyph, 18)));
-    else if (lead && lead.icon) n.append(h.el("span", { class: "gx-mrow__ic" + (lead.tone ? " gx-mrow__ic--" + (icTone(lead.tone) || lead.tone) : "") }, h.icon(lead.icon, 18)));
+    else if (lead && lead.glyph) n.append(h.el("span", { class: "gx-mrow__gl" }, h.icon(lead.glyph, 20)));
+    else if (lead && lead.icon) n.append(h.el("span", { class: "gx-mrow__ic" + (lead.tone ? " gx-mrow__ic--" + (icTone(lead.tone) || lead.tone) : "") }, h.icon(lead.icon, 20)));
     const b = h.el("span", { class: "gx-mrow__b" }, h.el("span", { class: "gx-mrow__t" + (o.mono ? " gx-mrow__t--mono" : ""), text: o.title || "", title: o.title || null }));
     if (o.sub || o.subNode) {
       const sk = mstTone(o.subTone);
@@ -212,6 +212,14 @@
       else if (block + direct === 0) add(h.t("kit.noMoves"));
       if (block > 0) add(h.tn("kit.noNet", block));
       if (direct > 0) add(h.tn("kit.direct", direct));
+    }
+    // «мимо выходов» сухого прогона (need = "direct_ok": маршрут узла, политика групп; REV-direct-consent-all П2) — до
+    // «Сохранить», а не только окном после него: устройства, пользователи без устройств в списке, маршрут узла
+    if (res && res.need === "direct_ok") {
+      const dn = Array.isArray(res.direct) ? res.direct.length : 0, un = Array.isArray(res.direct_users) ? res.direct_users.length : 0;
+      if (dn > 0) add(h.tn("kit.pastExits", dn));
+      if (un > 0) add(h.tn("kit.pastExitsUsers", un));
+      if (res.default === true) add(h.t("kit.pastExitsDefault"));
     }
     ((res && res.warnings) || []).forEach((w) => {
       if (typeof w === "string") { add(w); return; }

@@ -520,8 +520,8 @@ def keys_of(text, parser, skipped=None, held=None):
     report = getattr(parser, "extract_report", None)
     left = []
     with exits._quiet():
-        if callable(report):
-            lines, left = report(exits.squeeze(text))
+        if callable(report):                # the joint С-6: tt:// of a subscription too, never a TOML (no ``paste``)
+            lines, left = report(exits.squeeze(text), **exits.report_kw(parser))
         else:
             lines = parser.extract(exits.squeeze(text))
     # stage 1 (§9.5): every xray scheme (vless, hy2, ss, trojan, vmess) and AmneziaWG; a key of another scheme comes back
@@ -581,6 +581,11 @@ def _skip_code(x):
     """The code of a key left out (extract_report): «unsupported_scheme:<the name of its scheme>» for a scheme the pool
     does not take (the name only — never the key), else the code."""
     code = str(x.get("code") or "")
+    # SPEC-TT §3.2: the words of TrustTunnel (gw_exit_tt.json), said by skip_why — its own codes, and bad_addr / self_ep
+    # of a key tt:// (the words of every protocol say AmneziaWG for bad_addr)
+    if code in exits.TT_CODES and (code not in SKIP_CODES or exits.link_proto(str(x.get("line") or "").strip())
+                                   == exits.TT_PROTO):
+        return "tt:" + code
     if code == "insecure" and exits.link_proto(str(x.get("line") or "").strip()) == "hysteria2":
         return "insecure_quic"          # Н4 (T-KT1): QUIC — its fingerprint can't be pinned by hand, no such advice
     if code == "unsupported_scheme":
@@ -606,6 +611,10 @@ def skip_why(codes):
             w = tr("gw_exitsubs.skip.gw_net", net=exits.gw_base_text())
         elif c == "insecure_quic":       # the words of the pool for the same key (exits._problem_code)
             w = tr("gw_exits.problem.key_insecure_quic", proto=exits.proto_title("hysteria2"))
+        elif c.startswith("tt:") and c[3:] in exits.TT_CODES:
+            from . import exit_tt
+            key, args = exit_tt.problem_code(c[3:])
+            w = tr(key, **args)
         else:
             w = tr("gw_exitsubs.skip." + c) if c in SKIP_CODES else tr("gw_exitsubs.skip.other")
         if w not in out:

@@ -24,6 +24,15 @@ a unit whose start lines changed → restart, with the reason in /etc/kaskad/gw/
 Secrets: ``wg.server.private``, ``dev.<id>.wg.private``, ``dev.<id>.wg.psk``. State: ``inbounds.wg.pub``.
 Client: Address <ip>/32, DNS = gateway DNS (10.77.0.1), AllowedIPs ``0.0.0.0/0, ::/0`` (IPv6 goes into the
 tunnel and dies there — no leak past the node), Endpoint = gateway host:port, PersistentKeepalive 25.
+
+IPv6 of the devices (V6T, k3/handoff/SPEC-V6T-2026-11-02.md §7.2, Р-8; only while gw/v6net.py gives it to this
+protocol — ``kinds_on``: switched on, not excluded, the server MTU ≥ 1280): ``ADDR6=P:NN00::1/64`` in env, the peer
+``AllowedIPs = <ip>/32, P:NN00::H/128``, the client ``Address = <ip>/32, P:NN00::H/128`` (the address of v6net.addr6 —
+the one gw_route6 knows). The unit gets ``ip -6 address replace ${ADDR6}`` (after the MTU, with ``-``: IPv6 never takes
+the inbound down) only while the env ON DISK has ADDR6 — every caller of ``unit_texts`` (the apply, ``gw accel``) sees the
+same text. ADDR6 coming, going or moving is no restart: the address goes onto the live interface. Off — the files
+and the unit of before V6T, byte for byte (И-5); an old client file — its IPv6 dies in WireGuard as before (the source
+is not allowed), the devices get the soft mark ``v6`` of gw/reissue.py.
 """
 
 import ipaddress
@@ -69,6 +78,23 @@ def env_mtu_only(old, new):
         return None
     now, was = env_mtu(new), env_mtu(old)
     return now if now is not None and was is not None and now != was else None
+
+
+def env_addr6(text):
+    """ADDR6= of an env file of the unit (V6T: the node on the inbound, ``P:NN00::1/64``) or None."""
+    for ln in (text or "").splitlines():
+        k, sep, v = ln.partition("=")
+        if sep and k.strip() == "ADDR6" and v.strip():
+            return v.strip()
+    return None
+
+
+def without_addr6(text):
+    """The text of an env file or a unit without its lines of ADDR6 (None stays None): their coming and going is no
+    reason to restart the inbound (Р-8)."""
+    if text is None:
+        return None
+    return "\n".join(ln for ln in text.split("\n") if not ln.startswith("ADDR6=") and "${ADDR6}" not in ln)
 
 
 class WgFamily(Inbound):
@@ -148,6 +174,77 @@ class WgFamily(Inbound):
     def tool(self, runner):
         return tunnel.which(runner, "wg", "/usr/bin/wg")
 
+    # ── IPv6 of the devices (V6T §7.2) ──
+    def v6_prefix(self, st):
+        """The prefix of V6T while this inbound carries IPv6 of the devices (gw/v6net.py ``kinds_on``), else None —
+        then nothing of IPv6 is written (И-5)."""
+        from kaskad.gw import v6net
+        return v6net.prefix(st) if self.kind in v6net.kinds_on(st) else None
+
+    def addr6(self, st, ip, pfx):
+        """The IPv6 of a device address (``v6net.addr6``: the same one gw_route6 holds, И-3) or None."""
+        if not pfx:
+            return None
+        from kaskad.gw import v6net
+        return v6net.addr6(st, ip, pfx)
+
+    @staticmethod
+    def allowed(ip, ip6):
+        return "%s/32, %s/128" % (ip, ip6) if ip6 else "%s/32" % ip
+
+    def env6_on_disk(self):
+        """ADDR6 of the env file as it is on disk now (the unit follows it, not the state: ``gw accel`` renders the
+        unit without a state)."""
+        return env_addr6(util.read_text(self.env_path()))
+
+    def addr6_line(self, prefix, ip):
+        """[the Exec line that puts ADDR6 onto the interface] while the env on disk has ADDR6, else []. ``-``: a failed
+        IPv6 address never fails the unit — the IPv4 of the inbound goes on, IPv6 of its devices finds no route on the
+        node and is dropped (gw_tun6 ``fib saddr . iif oif missing``)."""
+        if self.env6_on_disk() is None:
+            return []
+        return ["%s=-%s -6 address replace ${ADDR6} dev %s" % (prefix, ip, self.iface)]
+
+    def set_addr6(self, runner, was, now):
+        """ADDR6 onto the live interface without a restart (Р-8): the new one replaced, the old one removed. -> None,
+        or the error text (no restart then: IPv6 never takes IPv4 down)."""
+        ip = tunnel.which(runner, "ip", "/usr/sbin/ip")
+        err = None
+        if now:
+            res = runner.run([ip, "-6", "address", "replace", now, "dev", self.iface])
+            err = None if res.ok else tunnel.cmd_error(res)
+        if was and was != now:
+            runner.run([ip, "-6", "address", "del", was, "dev", self.iface])
+        return err
+
+    def file6(self, st, dev):
+        """The prefix whose IPv6 a file of ``dev`` issued now carries (``Address = …/32, <ip6>/128`` — ``client_data``),
+        None — none (gw/issued.py ``v6``: the mark ``v6`` goes only to the files without it)."""
+        pfx = self.v6_prefix(st)
+        ip = tunnel.device_ip(dev, self.kind)
+        return pfx if pfx and ip and self.addr6(st, str(ip).split("/")[0], pfx) else None
+
+    def mark_v6(self, st, ids):
+        """The soft mark «для IPv6 желательно выдать заново» (gw/reissue.py, ``v6``): the devices of this inbound got
+        an IPv6 their issued files do not have — only those whose file has no IPv6 of the prefix of now
+        (``issued.without6``: issued before, while IPv6 was off, with another prefix; REV-3317-V6T-V3 №3)."""
+        from kaskad.gw import issued, reissue
+        try:
+            ids = issued.without6(self.kind, sorted(ids or []), pfx=self.v6_prefix(st))
+            if ids:
+                reissue.mark(self.kind, ids, ["v6"], False, st=st)
+        except (OSError, ValueError) as e:
+            util.log_tr("gw_ops.log.reissue_mark", err=e)
+
+    def unmark_v6(self, st):
+        """IPv6 of the devices is gone from this inbound: «для IPv6 выдать заново» is for nothing — ``v6`` off the marks
+        (the others stay; REV-3317-V6T-V3 №3)."""
+        from kaskad.gw import reissue
+        try:
+            reissue.drop_what(self.kind, "v6", st=st)
+        except (OSError, ValueError) as e:
+            util.log_tr("gw_ops.log.reissue_mark", err=e)
+
     # ── keys, addresses, parameters ──
     def prepare(self, st, sec, runner=None):
         """Create what is missing: port and subnet in the state, the server key (+ ``pub``), addresses and
@@ -184,15 +281,19 @@ class WgFamily(Inbound):
         return []
 
     def peers(self, st, sec):
-        """Devices ready for the server config: [{"id", "ip", "pub", "psk"}]. Not prepared yet — skipped."""
+        """Devices ready for the server config: [{"id", "ip", "pub", "psk", "allowed"}] (``allowed`` — AllowedIPs of
+        the peer: ``<ip>/32``, with IPv6 of V6T ``, <ip6>/128``). Not prepared yet — skipped."""
         out = []
+        pfx = self.v6_prefix(st)
         for d in tunnel.devices(st, self.kind):
             ip = tunnel.device_ip(d, self.kind)
             priv = tunnel.sget(sec, self.device_key(d["id"], "private"))
             if not ip or not priv:
                 continue
-            out.append({"id": d["id"], "ip": str(ip).split("/")[0], "pub": pubkey(priv),
-                        "psk": tunnel.sget(sec, self.device_key(d["id"], "psk")) or ""})
+            ip = str(ip).split("/")[0]
+            out.append({"id": d["id"], "ip": ip, "pub": pubkey(priv),
+                        "psk": tunnel.sget(sec, self.device_key(d["id"], "psk")) or "",
+                        "allowed": self.allowed(ip, self.addr6(st, ip, pfx))})
         return out
 
     # ── render ──
@@ -207,12 +308,17 @@ class WgFamily(Inbound):
             lines += ["", "# device %s" % p["id"], "[Peer]", "PublicKey = %s" % p["pub"]]
             if p["psk"]:
                 lines.append("PresharedKey = %s" % p["psk"])
-            lines.append("AllowedIPs = %s/32" % p["ip"])
+            lines.append("AllowedIPs = %s" % p["allowed"])
         return "\n".join(lines) + "\n"
 
     def env_text(self, st):
-        return "# Kaskad 3 gateway: settings of %s (written by kaskadctl)\nADDR=%s\nMTU=%d\n" % (
+        text = "# Kaskad 3 gateway: settings of %s (written by kaskadctl)\nADDR=%s\nMTU=%d\n" % (
             self.unit, self.server_addr(st), self.server_mtu(st))
+        pfx = self.v6_prefix(st)
+        if pfx:
+            from kaskad.gw import v6net
+            text += "ADDR6=%s\n" % v6net.node6(self.kind, pfx=pfx)
+        return text
 
     def render(self, st, sec):
         peers = self.peers(st, sec)
@@ -245,6 +351,7 @@ class WgFamily(Inbound):
             "ExecStart=%s setconf %s %s" % (wg, self.iface, conf),
             "ExecStart=%s address replace ${ADDR} dev %s" % (ip, self.iface),
             "ExecStart=%s link set dev %s mtu ${MTU} up" % (ip, self.iface),
+        ] + self.addr6_line("ExecStart", ip) + [
             "ExecReload=%s syncconf %s %s" % (wg, self.iface, conf),
             "ExecStopPost=-%s link delete dev %s" % (ip, self.iface),
             "",
@@ -309,10 +416,14 @@ class WgFamily(Inbound):
         unit_changed = bool(tunnel.refresh_units(runner, texts))
         # Почему вход надо перезапустить (None — не надо): каждый перезапуск AmneziaWG стоит клиентам 15–25 с.
         why, mtu_now = None, None
-        if unit_changed and tunnel.unit_needs_restart(old_unit, texts.get(self.unit)):
+        new_env = files[self.env_path()][0]
+        # V6T (Р-8): the lines of ADDR6 coming or going are no restart — the address goes onto the live interface below
+        if unit_changed and tunnel.unit_needs_restart(without_addr6(old_unit), without_addr6(texts.get(self.unit))):
             why = "unit"
-        if why is None and self.env_path() in changed:
-            mtu_now = env_mtu_only(old_env, files[self.env_path()][0])
+        a6_was, a6_now = env_addr6(old_env), env_addr6(new_env)
+        only6 = old_env is not None and a6_was != a6_now and without_addr6(old_env) == without_addr6(new_env)
+        if why is None and self.env_path() in changed and not only6:
+            mtu_now = env_mtu_only(without_addr6(old_env), without_addr6(new_env))
             if mtu_now is None:
                 why = "addr"
         if why is None and self.conf_path() in changed and self.needs_restart(old_conf, files[self.conf_path()][0]):
@@ -337,6 +448,12 @@ class WgFamily(Inbound):
                         tunnel.log_tr(self.kind, "gw_in_wg.log.mtu_failed", mtu=mtu_now, error=err)
                         self._restart(runner, "mtu", env_mtu(old_env), mtu_now)
                         action = "restarted"
+                if action != "restarted" and a6_was != a6_now:    # V6T: after the MTU (≥ 1280), before the peers
+                    err = self.set_addr6(runner, a6_was, a6_now)
+                    if err is not None:
+                        tunnel.log_tr(self.kind, "gw_in.log.addr6_failed", addr=a6_now, error=err)
+                    elif action == "unchanged":
+                        action = "addr6"
                 if action != "restarted" and self.conf_path() in changed:
                     err = self.syncconf(runner)
                     if err is None:
@@ -346,6 +463,10 @@ class WgFamily(Inbound):
                         self._restart(runner, "syncconf", None, None)
                         action = "restarted"
             tunnel.sync_ufw(runner, self.dir(), self.kind, [(self.port(st), "udp")])
+        if old_env is not None and a6_now and a6_now != a6_was:     # V6T: the issued files have no (this) IPv6
+            self.mark_v6(st, [p["id"] for p in self.peers(st, sec)])
+        elif old_env is not None and a6_was and not a6_now:          # V6T: IPv6 gone — nothing to issue again for
+            self.unmark_v6(st)
         names = [os.path.basename(p) for p in changed]
         if action != "unchanged" or names or prepared:
             with util.journal_lang():
@@ -412,13 +533,15 @@ class WgFamily(Inbound):
         spriv = tunnel.sget(sec, self.server_key())
         if not ip or not priv or not spriv:
             raise InboundError(tr("gw_in_wg.err.no_device_keys", device=tunnel.device_name(device), title=self.title))
-        return {"ip": str(ip).split("/")[0], "priv": priv,
+        ip = str(ip).split("/")[0]
+        return {"ip": ip, "priv": priv,
                 "psk": tunnel.sget(sec, self.device_key(device["id"], "psk")) or "",
                 "server_pub": cfg.get("pub") or pubkey(spriv), "host": tunnel.host(st),
-                "port": self.port(st), "dns": tunnel.dns(st), "mtu": self.mtu(st)}
+                "port": self.port(st), "dns": tunnel.dns(st), "mtu": self.mtu(st),
+                "address": self.allowed(ip, self.addr6(st, ip, self.v6_prefix(st)))}   # V6T: «, <ip6>/128»
 
     def client_conf(self, data):
-        lines = ["[Interface]", "Address = %s/32" % data["ip"], "DNS = %s" % data["dns"],
+        lines = ["[Interface]", "Address = %s" % data["address"], "DNS = %s" % data["dns"],
                  "PrivateKey = %s" % data["priv"], "MTU = %d" % data["mtu"], "",
                  "[Peer]", "PublicKey = %s" % data["server_pub"]]
         if data["psk"]:

@@ -36,7 +36,7 @@
 /* строка замечания: значок · что и почему · кнопка; узко (окно 1024, текст «крупнее») — кнопка переносится под текст
    (flex-wrap вместо сетки: текст не налезает на кнопку, Т3 №17) */
 .kb-iss__r { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 44px; padding: 6px 8px 6px 10px; border-radius: var(--r-field); background: var(--warning-soft); }
-.kb-iss__r > svg { flex: none; width: 22px; }
+.kb-iss__r > svg { flex: none; width: 20px; }
 .kb-iss__r > .kb-iss__b { flex: 1 1 9rem; }
 .kb-iss__r > .ga-btn { flex: none; margin-left: auto; }
 .kb-iss__r > svg { color: var(--warning-text); }
@@ -74,7 +74,9 @@
 
 /* ── Выходы сейчас: имя → линия часа → цифра ── */
 .kb-xn { display: grid; }
-.kb-xn__r { display: grid; grid-template-columns: minmax(0, 1fr) 96px 74px; align-items: center; gap: 10px; min-height: 44px; margin: 0 -8px; padding: 4px 8px; border: 0; border-radius: var(--r-field); background: none; color: var(--foreground); font: inherit; text-align: left; cursor: pointer; box-shadow: inset 0 1px 0 var(--separator); }
+/* r3 ч. 2 (детектор word): на узкой карточке (1280, три колонки «Обзора») полоска задержки уступает имени — «Хельсинки»
+   больше не рвётся по буквам; на широкой — 96, как было */
+.kb-xn__r { display: grid; grid-template-columns: minmax(0, 1fr) min(96px, 25%) 74px; align-items: center; gap: 10px; min-height: 44px; margin: 0 -8px; padding: 4px 8px; border: 0; border-radius: var(--r-field); background: none; color: var(--foreground); font: inherit; text-align: left; cursor: pointer; box-shadow: inset 0 1px 0 var(--separator); }
 .kb-xn__r:first-child { box-shadow: none; }
 .kb-xn__r:hover { background: var(--surface-hover); }
 .kb-xn__b { display: grid; min-width: 0; }

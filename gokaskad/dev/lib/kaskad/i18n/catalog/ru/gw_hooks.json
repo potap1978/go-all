@@ -6,5 +6,6 @@
  "gw_hooks.log.unknown_client": "GW hook: {kind} подключил неизвестного клиента {identity} ({ip}) — адрес не пропущен",
  "gw_hooks.outside_base": "адрес {ip} вне сети шлюза {base}",
  "gw_hooks.outside_subnet": "адрес {ip} не из подсети входа {kind} ({subnet})",
+ "gw_hooks.outside6": "адрес {ip} не из пула IPv6 входа {kind} ({pool})",
  "gw_hooks.log.ru_failed": "GW hook: российские наборы адреса {ip} не записаны — адрес закрыт до следующего хода шлюза"
 }

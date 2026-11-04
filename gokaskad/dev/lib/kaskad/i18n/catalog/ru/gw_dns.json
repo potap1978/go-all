@@ -13,5 +13,6 @@
  "gw_dns.probe_busy": "порт {port} (DNS шлюза) занят: {holders} — DNS шлюза не запустится, пока его не освободить",
  "gw_dns.process_unknown": "неизвестный процесс",
  "gw_dns.stale": "DNS шлюза в прежнем виде ({what}): запросы клиентов идут на порт {port}, а dnsmasq может слушать 53",
- "gw_dns.version_unknown": "неизвестной версии"
+ "gw_dns.version_unknown": "неизвестной версии",
+ "gw_dns.gone6": "нет службы DNS с IPv6 ({units}) — пока её нет, устройства спрашивают DNS без AAAA"
 }

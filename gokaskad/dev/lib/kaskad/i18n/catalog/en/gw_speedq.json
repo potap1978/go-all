@@ -1,0 +1,12 @@
+{
+ "gw_speedq.busy": "The speed of all exits is being measured already — wait for the end or stop it.",
+ "gw_speedq.gw_off": "The gateway is off — no speed tests run.",
+ "gw_speedq.log.ended": "GW: speed of all {id} ended ({state}): measured {done} of {total}, failed {failed}",
+ "gw_speedq.log.lost": "GW: speed of all {id}: another queue took its place (or the file is gone) — this worker ended",
+ "gw_speedq.log.started": "GW: speed of all {id}: group {group}, tier {tier}, exits {n}, ≈ {mb} MB ({force})",
+ "gw_speedq.log.stop": "GW: speed of all {id} — stop",
+ "gw_speedq.nothing": "Nothing to measure: no exit can be tested now (the reason is by each).",
+ "gw_speedq.over_budget": "The test goes past the daily budget of the tests: {exits} — confirm “Measure anyway”.",
+ "gw_speedq.start_failed": "The measuring did not start: {why}",
+ "gw_speedq.wait_busy": "Waiting: another speed test is running — this one starts by itself."
+}

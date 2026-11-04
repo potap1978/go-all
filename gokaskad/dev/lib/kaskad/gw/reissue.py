@@ -1,9 +1,9 @@
 """«Ждут новых настроек» для всех протоколов (3.3.7.15 F1, PLAN-n13 Ш1) — единственный владелец reissue.json.
 
 Устройство помечается, когда сервер сменил то, что записано в выданных ему настройках: порт (``port``), MTU
-(``mtu``), параметры S3/S4 линии AmneziaWG 2.0 (``s4``), сеть протокола (``net``, при возврате F5). Жёсткая пометка —
-«не подключится — выдайте заново» (порт, S4, сеть), мягкая — «желательно выдать заново» (только MTU: со старым MTU
-устройство подключается). Карточка Обзора и строка бота — только по жёстким.
+(``mtu``), параметры S3/S4 линии AmneziaWG 2.0 (``s4``), сеть протокола (``net``, при возврате F5), IPv6 устройств
+(``v6``, V6T: в выданных настройках его нет). Жёсткая пометка — «не подключится — выдайте заново» (порт, S4, сеть),
+мягкая — «желательно выдать заново» (MTU и IPv6: со старыми настройками устройство подключается). Карточка Обзора и строка бота — только по жёстким.
 
 Файл ``/etc/kaskad/gw/reissue.json`` (0600) — прежний, формат расширен::
 
@@ -29,6 +29,8 @@
 новый порт роумингом (сервер шлёт с нового порта, клиент принимает — П4), рукопожатие позже смены есть, а в
 сохранённых настройках устройства — прежний порт; у SOCKS5 сессий по устройствам нет. ``mtu``, ``s4``, ``net`` сессия
 не снимает: со старым MTU устройство подключается, рукопожатие не доказывает новый Address.
+``v6`` (V6T) ставится только тем, у кого в выданном файле IPv6 нет (``issued.without6``), и снимается, когда IPv6
+устройствам протокола больше не выдаётся (``drop_what``: WireGuard/AmneziaWG — ушёл ADDR6, OpenVPN — ушёл push IPv6).
 
 Удалённые устройства и устройства без доступа к виду отбрасываются при показе и при каждой записи.
 """
@@ -43,10 +45,13 @@ import time
 
 from .. import paths, util
 
-WHATS = ("port", "mtu", "s4", "net")
-HARD_WHAT = ("port", "s4", "net")            # без новых настроек не подключится
+# ``link`` (3.3.7.17, стык С-5 SPEC-TT): в ссылке устройства сменилось то, что сервер не пишет портом и адресом, —
+# главный хост или сертификат TrustTunnel (gw/inbounds/tt.py ``mark_link``, «на 443», HTTP/3); снимает только выдача
+# ``v6`` — V6T (SPEC-V6T §7.2, стык С-V3): мягкая, «для IPv6 выдать заново»
+WHATS = ("port", "mtu", "s4", "net", "link", "v6")
+HARD_WHAT = ("port", "s4", "net", "link")    # без новых настроек не подключится
 HANDSHAKE_KINDS = ("wg", "awg1", "awg2", "awg3")
-NO_SESSION_KINDS = ("socks5",)               # сессий по устройствам нет: снимает только выдача
+NO_SESSION_KINDS = ("socks5", "tt")          # сессий по устройствам нет: снимает только выдача
 PORT_BY_ISSUE_KINDS = ("wg",) + NO_SESSION_KINDS  # «сменился порт» снимает только выдача (WG — роуминг, П4/П5 З-1)
 GROWTH_KINDS = ("vless", "hy2")              # сессия xray — по росту счётчиков: доказывает только рост (``last``)
 PORT_GRACE = 30                              # с: сессия круга позже смены порта + столько — уже на новом порту
@@ -176,7 +181,9 @@ def _save(marks, st=None):
     doc = {}
     why = {}
     for kind, recs in sorted(marks.items()):
-        hard = sorted(i for i, m in recs.items() if m["hard"])
+        # пометка только ``link`` — не в списке: версия до 3.3.7.17 читает списки без своего ``why`` как жёсткие «MTU»
+        # (откат, SPEC-TT §7: «незнакомое отбрасывается»); эта версия берёт её из ``why``
+        hard = sorted(i for i, m in recs.items() if m["hard"] and any(w != "link" for w in m["what"]))
         if hard:
             doc[kind] = hard
         why[kind] = dict((i, m) for i, m in sorted(recs.items()))
@@ -212,7 +219,11 @@ def _merge(old, what, hard, by, now, inst):
 
 def mark(kind, ids, what, hard, by=None, now=None, inst=None, st=None):
     """Устройствам ``ids`` нужны новые настройки ``kind``: ``what`` — что сменилось, ``hard`` — без них не
-    подключится, ``by`` — id применения F3, ``inst`` — экземпляры OpenVPN, чей порт сменили. -> отмеченные id."""
+    подключится, ``by`` — id применения F3, ``inst`` — экземпляры OpenVPN, чей порт сменили. -> отмеченные id.
+    ``host`` («адрес в настройках сменился», 3.3.7.17) не хранится — его считает ``issued.host_marks`` при чтении
+    (Р-20, REV С-2): ValueError."""
+    if "host" in (what or []):
+        raise ValueError("reissue: the mark «host» is counted at every read (issued.host_marks), never stored")
     what = [w for w in WHATS if w in (what or [])]
     ids = [i for i in ids or [] if isinstance(i, str) and i]
     if not what or not ids:
@@ -256,6 +267,43 @@ def drop_by(kind, by, st=None):
         if got:
             _save(marks, st)
     return got
+
+
+def _without(m, what):
+    """Пометка без причины ``what`` (и её ``at``, и в ``was``) или None — других причин нет. ``hard`` не меняется: снимают
+    только мягкую ``v6``, жёсткость дают другие причины."""
+    rest = [w for w in m["what"] if w != what]
+    if not rest:
+        return None
+    out = dict(m, what=rest, at=dict((w, t) for w, t in (m.get("at") or {}).items() if w != what))
+    if m.get("was") is not None:
+        was = _without(m["was"], what)
+        if was is None:
+            out.pop("was")
+        else:
+            out["was"] = was
+    return out
+
+
+def drop_what(kind, what, ids=None, st=None):
+    """Снять причину ``what`` с пометок ``kind`` (``ids`` None — у всех): то, ради чего выдавать заново, ушло само (V6T:
+    IPv6 устройствам протокола больше не выдаётся — «для IPv6» не к чему, REV-3317-V6T-V3 №3). Другие причины
+    остаются; без них пометка снята. Нечего снимать — файл не пишется. -> id, у которых сняли."""
+    with _locked():
+        marks = load()
+        got = []
+        for i, m in list(marks.get(kind, {}).items()):
+            if (ids is not None and i not in ids) or what not in m["what"]:
+                continue
+            got.append(i)
+            rest = _without(m, what)
+            if rest is None:
+                marks[kind].pop(i)
+            else:
+                marks[kind][i] = rest
+        if got:
+            _save(marks, st)
+    return sorted(got)
 
 
 def marked_by(kind, by):
@@ -362,21 +410,41 @@ def _names(st):
     return out
 
 
+def _host_marks(st):
+    """``issued.host_marks`` of now (3.3.7.17, ТЗ §4.6): one read of the cache of the addresses per call. A failure never
+    takes the stored marks away from their readers: a line in the journal, no ``host``."""
+    try:
+        from . import addresses, issued
+        return issued.host_marks(st, addresses.load_cache())
+    except Exception as e:                     # noqa: BLE001 — the panel, the bot and the MTU card read on
+        util.log_tr("gw_give.log.marks_failed", err=type(e).__name__)
+        return {}
+
+
 def waiting(st, kinds=None):
-    """{kind: [{"id", "name", "what", "hard"}]} — в порядке устройств; удалённые и без доступа к виду — нет."""
+    """{kind: [{"id", "name", "what", "hard"}]} — в порядке устройств; удалённые и без доступа к виду — нет. К
+    хранимым пометкам дописывается вычисляемая ``host`` (``issued.host_marks``, 3.3.7.17): ``what`` — хранимые, затем
+    ``host``; ``hard`` — хранимая или вычисленная; без хранимой — ``{"what": ["host"], "hard": …}``."""
     from . import model
     marks = load()
+    host = _host_marks(st)
     names = _names(st)
     out = {}
     for d in model.devices(st):
-        for kind in sorted(marks):
+        for kind in sorted(set(marks) | set(host)):
             if kinds is not None and kind not in kinds:
                 continue
-            m = marks[kind].get(d.get("id"))
-            if m is None or kind not in (d.get("access") or []):
+            m = marks.get(kind, {}).get(d.get("id"))
+            hm = host.get(kind, {}).get(d.get("id"))
+            if (m is None and hm is None) or kind not in (d.get("access") or []):
                 continue
-            out.setdefault(kind, []).append({"id": d.get("id"), "name": names.get(d.get("id")), "what": m["what"],
-                                             "hard": m["hard"]})
+            what = list(m["what"]) if m is not None else []
+            hard = m is not None and m["hard"]
+            if hm is not None:
+                what.append("host")
+                hard = hard or hm["hard"] is True
+            out.setdefault(kind, []).append({"id": d.get("id"), "name": names.get(d.get("id")), "what": what,
+                                             "hard": hard})
     return out
 
 

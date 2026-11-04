@@ -98,6 +98,9 @@ span.gx-side__ic:hover { background: transparent; }
 .kb2-fz > button:hover { color: var(--foreground); }
 .kb2-fz > button[aria-checked="true"] { background: var(--segment); box-shadow: var(--segment-shadow); color: var(--foreground); }
 .kb2-fz > button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+/* 3.3.7.17 Р5 (доска kaskad-mip r2, правка основы принята): ниже 900 «A A A» в шапке нет — размер текста остаётся в «Виде»,
+   заголовок части целиком */
+@media (max-width: 899.98px) { .gx-head .kb2-fz { display: none; } }
 html[data-fs="l"] .kk-hfind__k { display: none; }
 /* от 1100 (меню с подписями рядом с подменю; эталон nav2 r4, H6): заголовок раздела — целиком; место уступают
    поле поиска (сжимается первым) и «Вид» (значком до 1280, подпись — подсказкой). Т3 №17: с «A A A» и на 1440 —
@@ -512,10 +515,63 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
    колонки. Таблица уже 860 (окно 1100–1439 с подменю, r4) — без «Отклика», «Группы» и колонки «Активность» (линия — в
    «Крупно» и «Строке», HANDOFF «Вопрос 1»); уже 560 (планшет) — имя, состояние, «⋯»; от 1400 (окно ≥ 2000, таблица
    ≈ 1460) — «Группа» 220, линия 140 и объём за сутки. Раскрытие — kk-exd. ── */
-.gx-xt--exa > * { --cols: 32px minmax(0, 1fr) 104px 120px 60px 124px 96px 52px; }
-.kk-dn--lg .gx-xt--exa > * { --cols: 40px minmax(0, 1fr) 112px 128px 120px 52px; }
+/* 3.3.7.16 (доска «Группы и выходы» r1 «Ширина → сетка», решения координатора 1–3): Выход · Адрес · IP · Состояние ·
+   Тип · Группа · Отклик · Активность. Сетку по ширине таблицы выбирает app.js exFit (data-exl — сколько столбцов
+   спрятано справа: Активность → Отклик → Группа → Тип; «s» — адрес и метка IP второй строкой под именем); ширина
+   «Адреса» — --exa-a по самому длинному адресу списка. Числа — те же, что в EXF (exFit) */
+.gx-xt--exa { --exa-a: 153px; }
+.kk-dn--md .gx-xt--exa > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px 108px 96px 68px 48px 72px 28px; }
+.kk-dn--md .gx-xt--exa[data-exl="1"] > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px 108px 96px 68px 48px 28px; }
+.kk-dn--md .gx-xt--exa[data-exl="2"] > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px 108px 96px 68px 28px; }
+.kk-dn--md .gx-xt--exa[data-exl="3"] > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px 108px 96px 28px; }
+.kk-dn--md .gx-xt--exa[data-exl="4"] > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px 108px 28px; }
+.kk-dn--md .gx-xt--exa[data-exl="s"] > *, .kk-dn--row .gx-xt--exa[data-exl="s"] > * { --cols: 32px minmax(0, 1fr) 108px 28px; }
+.kk-dn--lg .gx-xt--exa > * { --cols: 40px minmax(0, 1fr) var(--exa-a) 36px 108px 96px 84px 52px; }
+.kk-dn--lg .gx-xt--exa[data-exl="1"] > * { --cols: 40px minmax(0, 1fr) var(--exa-a) 36px 108px 96px 52px; }
+.kk-dn--lg .gx-xt--exa[data-exl="2"] > * { --cols: 40px minmax(0, 1fr) var(--exa-a) 36px 108px 52px; }
+.kk-dn--lg .gx-xt--exa[data-exl="s"] > * { --cols: 40px minmax(0, 1fr) 108px 52px; }
 .kk-dn--row .gx-xt--exa { --xt-gap: 8px; }
-.kk-dn--row .gx-xt--exa > * { --cols: 32px minmax(0, 1fr) 104px 52px; }
+.kk-dn--row .gx-xt--exa > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px 108px 28px; }
+.gx-xt--exa[data-exh~="type"] .kk-xwt, .gx-xt--exa[data-exh~="grp"] .kk-xwg, .gx-xt--exa[data-exh~="rtt"] .kk-xwr, .gx-xt--exa[data-exh~="act"] .kk-xwa,
+.gx-xt--exa[data-exh~="addr"] .kk-exa, .gx-xt--exa[data-exh~="addr"] .kk-exipc { display: none; }
+/* «Адрес» — моноширинным .75rem, без многоточия до 26 знаков (длиннее — с многоточием, целиком в подсказке); «IP» — метка
+   без точки; в режиме стрима — маска с глазом */
+.gx-xt__c.kk-exa { gap: 4px; }
+.kk-exa__t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 .75rem/1.125rem var(--mono); color: var(--foreground); }
+.kk-exa__t.gx-xt__mut { font-family: var(--font); color: var(--text-3); }
+.gx-xt--exa .ks-eye { width: 24px; height: 24px; }
+.gx-chip.kk-exip { height: 18px; padding: 0 6px; font: 500 .6875rem/1 var(--font); }
+.gx-chip.kk-exip::before { display: none; }
+/* адрес и метка второй строкой под именем — только когда столбцам не хватает места (data-exl="s") */
+.gx-xt__nb > .kk-exa2 { display: none; }
+.gx-xt--exa[data-exl="s"] .gx-xt__nb > .kk-exa2 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.gx-xt--exa[data-exl="s"] .gx-xt__r { height: auto; min-height: 44px; padding-top: 4px; padding-bottom: 4px; }
+.gx-xt--exa[data-exl="s"] .gx-xt__nb { display: grid; gap: 2px; }
+/* «Строка» одной колонкой, пока в половину таблицы не помещается основа строки (exFit: kk-ex-one) */
+.kk-dn--row .gx-xt--exa.kk-ex-one .gx-xt__cols { grid-template-columns: minmax(0, 1fr); }
+.kk-dn--row .gx-xt--exa.kk-ex-one .gx-xt__cols::before { display: none; }
+.kk-dn--row .gx-xt--exa.kk-ex-one .gx-xt__hw { grid-template-columns: minmax(0, 1fr); }
+.kk-dn--row .gx-xt--exa.kk-ex-one .gx-xt__hw > .gx-xt__h + .gx-xt__h { display: none; }
+.kk-dn--row .gx-xt--exa.kk-ex-one .gx-xt__col + .gx-xt__col > .gx-xt__g:first-child > .gx-xt__r:first-child { box-shadow: inset 0 1px 0 var(--separator); }
+/* полоса над таблицей: два фильтра — плотность значками до окна 1600 (решение координатора 2; подпись — title и aria) */
+.kk-ex__segs { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 1599.98px) { .kk-ex__bar2 .kk-pp__dn .gx-dn__t { display: none; } }
+/* телефон: два фильтра двумя рядами; вторая строка выхода — «AWG 2.0 · адрес» (моно, многоточие) и метка IP справа */
+.kk-ex-msegs { display: grid; gap: 8px; min-width: 0; }
+[data-device="phone"] .kk-ex-msegs .gx-seg > button { padding: 0 8px; white-space: nowrap; }
+/* строка выхода на телефоне (доска r1, x-p): вторая строка — под именем и под состоянием, на всю ширину строки */
+.gx-mrow.kk-exm { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; grid-template-areas: "ic t e" "ic s s"; column-gap: 12px; row-gap: 2px; }
+.kk-exm > .gx-mrow__ic { grid-area: ic; }
+.kk-exm > .gx-mrow__b { display: contents; }
+.kk-exm .gx-mrow__t { grid-area: t; align-self: end; }
+.kk-exm .gx-mrow__s { grid-area: s; display: flex; min-width: 0; }
+.kk-exm .gx-mrow__s > .kk-exm2 { flex: 1 1 auto; }                  /* метка IPv4 / IPv6 — у правого края (решение координатора 3) */
+.kk-exm > .gx-mrow__end { grid-area: e; align-self: end; max-width: none; }
+.kk-exm2 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.kk-exm2__k { flex: none; }
+.kk-exm2__k + .kk-exm2__a::before { content: "· "; font-family: var(--font); color: var(--text-3); }
+.kk-exm2__a { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 .8125rem/1.125rem var(--mono); }
+.kk-exm2 > .kk-exip { margin-left: auto; }
 .kk-dn--row .gx-xt--exa .gx-xt__x { width: 100%; gap: 6px; padding-right: 2px; }
 .kk-dn--lg .gx-xt--exa .gx-xt__r { height: auto; min-height: var(--xt-row); padding-top: 6px; padding-bottom: 6px; }
 .kk-dn--lg .gx-xt--exa .gx-xt__x { width: 100%; }
@@ -528,28 +584,15 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-exst--on > .gx-dot { background: var(--success); box-shadow: none; }
 .kk-exst--warn > .gx-dot { background: var(--warning); box-shadow: none; }
 .kk-exst--bad > .gx-dot { background: var(--danger); box-shadow: none; }
+/* от таблицы 1400 — все столбцы широкие: Тип 150 · Группа 160 · Отклик 72 · Активность (линия 140 и объём за сутки);
+   до 1400 линия «Активности» 48 × 12 без объёма (объём — в раскрытии) */
 @container xt (min-width: 1400px) {
-  .gx-xt--exa > * { --cols: 32px minmax(0, 1fr) 120px 150px 72px 220px calc(140px + 8px + var(--act-vw)) 52px; }
-  .kk-dn--lg .gx-xt--exa > * { --cols: 40px minmax(0, 1fr) 120px 150px 220px 52px; }
+  .kk-dn--md .gx-xt--exa[data-exl="0"] > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px 108px 150px 160px 72px calc(140px + 8px + var(--act-vw)) 28px; }
+  .kk-dn--lg .gx-xt--exa[data-exl="0"] > * { --cols: 40px minmax(0, 1fr) var(--exa-a) 36px 120px 150px 220px 52px; }
   .gx-xt--exa .kk-act > .gx-spark { --spark-w: 140px; }
   .gx-xt--exa .kk-act__v { display: block; }
 }
-@container xt (max-width: 859.98px) {
-  .gx-xt--exa > * { --cols: 32px minmax(0, 1fr) 104px 120px 52px; }
-  .kk-dn--lg .gx-xt--exa > * { --cols: 40px minmax(0, 1fr) 112px 128px 52px; }
-  .gx-xt--exa .kk-xwr, .gx-xt--exa .kk-xwg, .gx-xt--exa .kk-xwa { display: none; }
-}
-@container xt (max-width: 559.98px) {
-  .gx-xt--exa > * { --cols: 32px minmax(0, 1fr) 104px 52px; }
-  .kk-dn--lg .gx-xt--exa > * { --cols: 40px minmax(0, 1fr) 104px 52px; }
-  .gx-xt--exa .gx-xt__r > .kk-nrow, .gx-xt--exa .gx-xt__h > .kk-nrow { display: none; }
-  /* «Строка» на узкой таблице — одной колонкой */
-  .kk-dn--row .gx-xt--exa .gx-xt__cols { grid-template-columns: minmax(0, 1fr); }
-  .kk-dn--row .gx-xt--exa .gx-xt__cols::before { display: none; }
-  .kk-dn--row .gx-xt--exa .gx-xt__hw { grid-template-columns: minmax(0, 1fr); }
-  .kk-dn--row .gx-xt--exa .gx-xt__hw > .gx-xt__h + .gx-xt__h { display: none; }
-  .kk-dn--row .gx-xt--exa .gx-xt__col + .gx-xt__col > .gx-xt__g:first-child > .gx-xt__r:first-child { box-shadow: inset 0 1px 0 var(--separator); }
-}
+@container xt (max-width: 1399.98px) { .gx-xt--exa .kk-act > .gx-spark { --spark-w: 48px; --spark-h: 12px; } }
 /* раскрытие строки: подробности плитки без рамки, по левому краю имени; действия — строкой, корзина справа */
 .gx-xt .gx-tc.kk-exd { gap: 10px; margin: 0 12px 12px 52px; padding: 2px 0 0; background: none; border: 0; box-shadow: none; border-radius: 0; }
 .kk-dn--lg .gx-xt .gx-tc.kk-exd { margin-left: 100px; }
@@ -968,7 +1011,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 /* состояние выхода словом и значком */
 .kk-xst { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
 .kk-xst__ic { width: 22px; height: 22px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--neutral-soft); color: var(--text-2); }
-.kk-xst__ic .gx-ico { width: 13px; height: 13px; stroke-width: 1.8; }
+.kk-xst__ic .gx-ico { width: 14px; height: 14px; stroke-width: 1.8; }
 .kk-xst__w { font: 500 var(--fs-sm)/1.125rem var(--font); white-space: nowrap; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; }
 .kk-xst--ok .kk-xst__ic { background: var(--success-soft); color: var(--success-text); }
 .kk-xst--ok .kk-xst__w { color: var(--success-text); }
@@ -1205,6 +1248,39 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 /* «Не участвуют · N» — приглушённо, разделитель сильнее */
 .kk-eg-outh { padding: 8px 0 8px var(--ko-lab); border-top: 1px solid var(--border); font-size: var(--fs-xs); font-weight: 500; color: var(--text-3); }
 .kk-eg-outh + .kk-eg-exit::after { display: none; }
+/* 3.3.7.16 (доска kaskad-groups-exits r1, ge.css): одна подпись над полоской и числом; «По скорости» — число шире
+   («↓ 184 · ↑ 61 Мбит/с · 27 %», Onest с табличными цифрами), полоска короче; «обычно N мс» мелко под числом */
+.ko-ch > .ge-ch1 { grid-column: span 2; display: inline-flex; align-items: center; gap: 2px; justify-self: start; }
+.kk-eg-tier.ge-cap { --ko-num: 184px; --ko-lvl: 148px; }
+.ge-cap .ko-num > .kk-eg-rtt { font-family: var(--font); font-variant-numeric: tabular-nums; }
+.ko-num.ge-num2 { flex-direction: column; align-items: flex-end; gap: 0; }
+.ge-usual { font-size: var(--fs-xs); line-height: 1rem; color: var(--text-2); white-space: nowrap; }
+.ko-num > .kk-eg-rtt.ge-txt { font-family: var(--font); font-size: var(--fs-sm); white-space: normal; text-align: right; text-wrap: pretty; }
+.ko-num > .kk-eg-rtt.ge-warn { color: var(--warning-text); }
+.kk-eg-exit.is-stale .ko-bar > i { opacity: .45; }
+/* «Сняты сторожем», «Ждут первой проверки», строки очереди замера: причина словами на месте полоски и числа */
+.kk-eg-exit .kk-eg-st > .ge-st { display: inline-flex; align-items: flex-start; gap: 6px; min-width: 0; font-size: var(--fs-xs); line-height: 1.0625rem; color: var(--text-2); text-wrap: pretty; }
+.ge-st > .gi { flex: none; margin-top: 1.5px; color: var(--text-3); }
+.ge-st--bad, .ge-st--bad > .gi { color: var(--danger-text); }
+.ge-st--warn, .ge-st--warn > .gi { color: var(--warning-text); }
+.kk-eg-dev.ge-back { display: flex; }
+.kk-eg-dev.ge-back .kk-ca__wrap { display: flex; }
+/* «Вернуть»: подтверждение строкой под выходом; закрыто — строки нет */
+.ge-ca { padding: 0 0 10px var(--ko-lab); list-style: none; }
+.ge-ca:empty, .ge-ca:has(> .kk-ca[hidden]) { display: none; }
+.ge-ca > .kk-ca { flex-basis: auto; }
+/* шапка уровня: «Измерить скорость всех» или прогресс замера — строкой на всю ширину шапки */
+.kk-eg-tier__h > .ge-hx { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 2px 0 4px var(--ko-lab); }
+.ge-hx__t { font-size: var(--fs-xs); line-height: 1.0625rem; color: var(--text-2); }
+.ge-run > .ko-bar.ge-run__bar { width: 160px; flex: none; }
+.ge-run__n { font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; }
+.kk-eg-tier > .kk-ca { flex: none; margin: 2px 0 6px var(--ko-lab); }
+.ko-note.ge-upd { gap: 6px; }
+.ko-note.ge-upd > span { flex: none; }
+/* переезд строк (FLIP): поднимается — поверх, опускается — под ней. Кольцо — outline, не второй тенью: в тёмной теме
+   --surface-shadow: none, а список «none, 0 0 0 1px …» недопустим — правило отбрасывалось бы целиком (REV-336 С-1) */
+.kk-eg-exit.ge-moving { z-index: 3; border-radius: var(--r-field); background: var(--surface-raised); box-shadow: var(--surface-shadow); outline: 1px solid var(--border); }
+.kk-eg-exit.ge-moving-dn { z-index: 1; border-radius: var(--r-field); background: var(--surface); opacity: .85; }
 /* шапка уровня: способ поменяли до «Сохранить» — подложка и «было: …» */
 .kk-eg-tier__h.is-dirty { border-radius: var(--r-field); background: var(--accent-soft); box-shadow: 0 0 0 6px var(--accent-soft); }
 .ko-was { margin-right: 8px; font-size: var(--fs-xs); color: var(--text-2); }
@@ -1296,6 +1372,10 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
   .kk-eg-tier { --ko-lab: 0px; --ko-g: 32px; --ko-rk: 0px; --ko-bar: 40px; --ko-n: 72px; }
   .kk-eg-tier.ko-hasrk { --ko-rk: 24px; }
   .kk-eg-tier.is-ru { --ko-bar: 0px; --ko-n: 0px; }
+  .kk-eg-tier.ge-cap { --ko-n: 168px; }
+  .kk-eg-tier__h > .ge-hx { padding-left: 0; }
+  .kk-eg-tier > .kk-ca, .ge-ca { margin-left: 0; padding-left: 0; }
+  .ko-ch > .ge-ch1 { grid-column: auto; }
   .kk-eg-tier__h { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 10px; row-gap: 6px; padding: 6px 0; border-bottom: 0; }
   .kk-eg-exit { grid-template-columns: var(--ko-g) var(--ko-rk) minmax(0, 1fr) var(--ko-bar) var(--ko-n) var(--ko-g) var(--ko-g); column-gap: 6px; row-gap: 4px; padding: 6px 0; border-bottom: 0; }
   .ko-ch { display: none; }
@@ -1334,6 +1414,10 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 [data-device="phone"] .kk-eg-tier { --ko-lab: 0px; --ko-g: 32px; --ko-rk: 0px; --ko-bar: 40px; --ko-n: 72px; }
 [data-device="phone"] .kk-eg-tier.ko-hasrk { --ko-rk: 24px; }
 [data-device="phone"] .kk-eg-tier.is-ru { --ko-bar: 0px; --ko-n: 0px; }
+/* «По скорости» на телефоне: число «↓ · ↑ · доля» — в две строки, колонка шире, полоски нет (она — в числе) */
+[data-device="phone"] .kk-eg-tier.ge-cap { --ko-bar: 0px; --ko-n: 112px; }
+[data-device="phone"] .kk-eg-tier__h > .ge-hx { padding-left: 0; }
+[data-device="phone"] .kk-eg-tier > .kk-ca, [data-device="phone"] .ge-ca { margin-left: 0; padding-left: 0; }
 [data-device="phone"] .kk-eg-tier__h { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 10px; row-gap: 6px; padding: 6px 0; border-bottom: 0; }
 [data-device="phone"] .kk-eg-exit { grid-template-columns: var(--ko-g) var(--ko-rk) minmax(0, 1fr) var(--ko-bar) var(--ko-n) var(--ko-g) var(--ko-g); column-gap: 6px; row-gap: 4px; padding: 6px 0; border-bottom: 0; }
 [data-device="phone"] .ko-ch { display: none; }

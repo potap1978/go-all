@@ -28,7 +28,9 @@
    ``hostmon.evaluate`` (the automaton of the rules, its events go to the feed) → ``live.json host.health``, the alarms
    into the problems; /var/lib/kaskad/hostmon.json on a change of the levels and once an hour; the light probes of the
    network (``hostping``) and the control work go in the pause between rounds, ``health.cost`` — the CPU of all that
-   (``time.process_time``) over the hour.
+   (``time.process_time``) over the hour. Then, every 120 s, the accounting by address (3.3.7.17 Ш8, ``_edge_round``:
+   ``gw/edgenet.py`` — counters of its own in a transaction of their own, only with ≥ 2 addresses of a family) and the
+   guard «замолчал» (Ш9, ``gw/edge.py``) on its sums.
 4. the live snapshot for the web panel and the bot -> /run/kaskad/live.json (``kaskad.gw.live``, wave 3): every
    round, and while a panel watches (the beacon /run/kaskad/live.want younger than 30 s) also every 2 s in the
    pause between rounds — those live rounds only read peer counters (one ``transfer`` per WireGuard-style
@@ -75,6 +77,7 @@ LIVE = live.Live()          # the live snapshot of this collector process (event
 _live_errors = {}           # kind of error -> when it was last logged (live.json never fails a round)
 EGRESS_API_PORT = 10851     # the API of the xray of «Прокси для API Telegram» (install.sh EGRESS_API_PORT; §2.9)
 TOFU_EVERY = 3600           # s: how often the round looks for the pins put off on the update (egress_parse «tofu»)
+EDGE_EVERY = 120            # s: the accounting by address (3.3.7.17 Ш8, gw/edgenet.py) and the guard (Ш9) — = edge.TICK
 _tofu_at = [0.0]
 
 
@@ -152,6 +155,9 @@ XRAY_LOCK_WAIT = 5          # s the collector waits for the xray lock, else the 
 HOLD_RETRY_S = 30           # s between two full applies for legs held by install.sh (REV-s1-q4-2 С-1)
 XPORTS_RETRY_S = 60         # s between two full applies for gw_xports that failed, the pool unchanged (REV-s1-b1 П1)
 OBS_QUIET_S = 60            # s: the metrics of xray did not answer — a pool of AmneziaWG alone asks again this late (П5)
+# s: the own probe of a silent foreign xray exit starts this early before merge judges the silence (the probes and
+# the lock of a round take up to ~10 s, REV-3316-final П1)
+RECHECK_LEAD = 2 * exits.CHECK_PERIOD
 HOST_DISK_S = 3600          # s: hostmon.json at least this often (and at every change of the levels said, §3.7)
 HOST_HOUR_S = 3600          # s: the hour set of hostprobe (the certificates)
 HOST_COST_S = 3600          # s: the window of health.cost and its line in the journal (REV З-4)
@@ -196,6 +202,9 @@ class Mem(object):
         self.http_at = {}           # eid -> mono of its last response probe (§5.1)
         self.vouch_at = {}          # eid -> last_try_time of the probe of the observatory that stood for its own (Н3)
         self.obs_quiet_until = 0    # mono: before it a pool without xray exits does not ask the metrics of xray (П5)
+        self.obs_frozen_told = None  # mono of the journal line «observatory молчит» (3.3.7.16; None — not told / back)
+        self.rechecking = set()     # ids of the foreign xray exits checked by their probe-<id> until a fresh probe of
+                                    # the observatory (``_rechecks``, 3.3.7.16)
         self.bytes = {}             # eid -> rx + tx (cumulative) read last tick
         self.busy_at = {}           # eid -> mono of the last tick with traffic through it
         self.counters = {}          # eid -> (rx, tx) of this tick (None: not read)
@@ -229,6 +238,8 @@ class Mem(object):
         self.mip_next = None        # mip.leg_map of this round, kept by _mip_applied after an apply
         self.addr6 = None           # 3.3.7.15 F10: addresses6 of the cache seen last (None — not yet in this process)
         self.addr6_mtime = None     # mtime of the cache file then (the cache is read again only when it changed)
+        self.edge_at = None         # 3.3.7.17 Ш8: mono of the last round of the accounting by address (EDGE_EVERY)
+        self.edge = None            # … edgenet.Mem of the process: the counters read last, per family
         self.host_reset()
 
     def host_reset(self):
@@ -457,7 +468,7 @@ def node_check(pool_exits, probed, pol, plan):
     sides = {"abroad": [], "ru": []}
     by_ru = {}                                      # T15 Q3: the Russian side by group — «все её выходы» (§4.6)
     skip = set(plan.get("off") or ()) | (set(plan.get("idle") or ()) - set(plan.get("only") or ()))
-    own = plan.get("socks") or {}
+    own = set(plan.get("socks") or ()) | set(plan.get("rechecked") or ())     # 3.3.7.16: a foreign one rechecked too
     for e in pool_exits:
         p = probed.get(e["id"])
         if p is None or e["id"] in skip or not exits.parsed(e):
@@ -515,6 +526,113 @@ def _own_probes(items):
         th.join(exits.PROBE_TIMEOUT + 2)
         return dict((k, box.get(k, (None, None))) for k in items)
     return got
+
+
+# ── 3.3.7.16: a silent observatory is no failure of an exit (the owner's cascade, 03.11) ──
+
+def _rechecks(st, pol, pool_exits, plan, doc, mono, stale, out=None):
+    """The foreign xray exits of this round the observatory says nothing new of for UNKNOWN_MAX − RECHECK_LEAD s — its
+    same probe (``last_try_time``) or no answer of it (the metrics silent, the exit not listed), whatever the interval
+    of the observatory (REV-3316-final С1, З1, the coordinator 03.11): checked now by their own ``probe-<id>`` (SOCKS5 →
+    gx-<id>, the DNS targets of their group — as a Russian xray exit, ``exits.socks_probe``) BEFORE ``merge`` would
+    take them down by the silence (RECHECK_LEAD early: the probes and the lock of a round take up to ~10 s, П1), and
+    every round after that until the observatory has a fresh probe of the exit (``MEM.rechecking``). The own probe
+    decides then: it answers — a good check, the exit stays; it does not — failed checks of the collector's period
+    (``_obs``: CHECK_PERIOD, not the observatory's), the rule «упал» takes the exit down in about a minute at any
+    interval, not after ``stale`` s; it is refused (xray does not serve probe-<id>) — no evidence, the silence as
+    before. After a restart of kaskad-gw-xray the observatory stayed silent and every VLESS exit went «не работает —
+    xray давно не проверял выход» while its own probe answered 204. Off (К2-7) or repeated exits and those without a
+    record — never. -> {eid: (port, targets, name)}.
+
+    ``out`` (the round): ``obs_frozen`` — s the observatory has not changed the probe of ANY listed exit for ``stale``
+    − CHECK_PERIOD s (two of its rounds: frozen for real, not a slow interval) while its metrics answer (xray runs;
+    None — it probes, or nothing to tell), for the journal (``_obs_frozen_note``)."""
+    from . import policy as P
+    cands = [e for e in pool_exits if exits.is_xray(e) and not own_check(e) and e["id"] in plan["only"]
+             and exits.parsed(e) and not e.get("dup_of")]
+    MEM.rechecking &= set(e["id"] for e in cands)
+    plan["obs_dead"] = set()
+    if not cands:
+        return {}
+    recs = exits.load_snapshot().get("exits") or {}
+    obs = exits.observatory_detail(None, doc) if doc is not None else None
+    now = exits._now()
+    rechk = {}
+    frozen = []
+    listed = 0
+    for e in cands:
+        eid = e["id"]
+        rec = recs.get(eid)
+        if not isinstance(rec, dict) or not model.exit_pref(st, eid)["enabled"]:
+            MEM.rechecking.discard(eid)
+            continue
+        o = (obs or {}).get(e.get("tag"))
+        t = (o or {}).get("try_at")
+        listed += 1 if t else 0
+        if t and rec.get("last_try") == t:
+            age = exits.seen_age(rec, now, mono)
+            due = eid in MEM.rechecking or (age is not None and age >= exits.UNKNOWN_MAX - RECHECK_LEAD)
+            if age is not None and age >= stale - exits.CHECK_PERIOD:
+                frozen.append(int(age))
+            if due and not o.get("alive"):
+                plan["obs_dead"].add(eid)   # its last probe failed: «answers» of the own one does not overrule it
+        elif obs is None or o is None:
+            us = rec.get("unknown_since")
+            due = eid in MEM.rechecking or (isinstance(us, (int, float)) and not isinstance(us, bool) and
+                                            now - us >= exits.UNKNOWN_MAX - RECHECK_LEAD)
+        else:
+            due = False                     # a fresh probe of the observatory: it speaks for the exit again
+        if not due:
+            MEM.rechecking.discard(eid)
+            continue
+        MEM.rechecking.add(eid)
+        grp, _ = P.tier_of(pol, eid)
+        tg = exits.probe_targets(((grp or {}).get("checks") or {}).get("targets") or _role(pol, e))
+        rechk[eid] = (_socks_port(e), tg["dns"], tg["dns_name"])
+    if out is not None and listed:          # the metrics answer and list the exits: the observatory itself is told
+        out["obs_frozen"] = min(frozen) if len(frozen) == listed else None
+    return rechk
+
+
+def _answered(own, rechk, plan):
+    """The answers of the own probes (``_own_probes``: a callable) with those of the rechecks (``_rechecks``) that told
+    something: a refused one (no probe-<id>: xray not up, the exit not drawn) is no evidence — the observatory's answer
+    is judged as before (the silence); so is «answers» of an exit whose last probe of the observatory failed
+    (``plan["obs_dead"]``: a DNS query through the exit does not overrule a failed probe of its outbound — at «Редко»
+    the own probe would hold a dead exit between two probes of the observatory); the delay of a DNS query through the
+    exit is not the observatory's (no ``rtt``). The ids that answered go to ``plan["rechecked"]`` (``node_check``: fresh
+    this round; ``merge``, ``_obs``). -> a callable for ``exits.probe``."""
+    plan["rechecked"] = set()
+    dead = plan.get("obs_dead") or set()
+
+    def got():
+        res = own() if callable(own) else dict(own or {})
+        out = {}
+        for k, v in res.items():
+            if k in rechk:
+                if v[0] is None or (v[0] and k in dead):
+                    continue
+                plan["rechecked"].add(k)
+                v = (v[0], None)
+            out[k] = v
+        return out
+    return got
+
+
+def _obs_frozen_note(pr, log, mono):
+    """The journal of a silent observatory (3.3.7.16, item 4 of the brief): the probes of every listed foreign exit stay
+    the same while the metrics of xray answer — told once (again at most once an hour while it goes on), its end once.
+    The exits are not taken down by it (their own probes decide, ``_rechecks``) and xray is NOT restarted by the
+    collector: a restart cuts every connection through xray (the VLESS inbounds of people, every VLESS exit) — a price
+    the owner did not choose; a restart by hand or the next change of the settings brings the observatory back."""
+    q = pr.get("obs_frozen")
+    if q is not None:
+        if MEM.obs_frozen_told is None or mono - MEM.obs_frozen_told >= ERROR_LOG_EVERY:
+            MEM.obs_frozen_told = mono
+            log(_jtr("gw_collect.log.obs_frozen", s=int(q)))
+    elif MEM.obs_frozen_told is not None and pr.get("obs_s") is not None and "obs_frozen" in pr:
+        MEM.obs_frozen_told = None
+        log(_jtr("gw_collect.log.obs_back"))
 
 
 # ── T15 Q3: the Russian groups (SPEC-groups §6.1, §6.4, §6.5; SE §4.6) — functions of their own ──
@@ -699,8 +817,10 @@ def _reresolve_save(tries):
 def probe_round(runner, legs=True, st=None):
     """The slow half of a round, WITHOUT the state lock: the pool (both roles), legs up if missing, the probes of this
     round (``probe_plan``: the period of the group, «Лениво», the quota — dead legs cost one wait of up to 4 s, all of
-    them together), the response probes of AmneziaWG, the counters, the network of the node (§4.6). Returns {"pool",
-    "probed", "legs", "plan", "node", "counters", "error"?}."""
+    them together), the response probes of AmneziaWG, the counters, the network of the node (§4.6); a foreign xray exit
+    the observatory says nothing new of for long — by its own probe-<id> too (``_rechecks``, 3.3.7.16). Returns {"pool",
+    "probed", "legs", "plan", "node", "counters", "obs_s"? (the interval of the observatory), "obs_frozen"?,
+    "error"?}."""
     out = {"pool": [], "probed": {}, "legs": None, "plan": {"only": set(), "targets": {}, "http": [], "socks": {},
                                                             "idle": set(), "off": set()}, "node": {}, "counters": {}}
     try:
@@ -708,7 +828,7 @@ def probe_round(runner, legs=True, st=None):
     except KaskadError as e:
         out["error"] = str(e)
     if legs:
-        out["legs"] = exits.ensure_legs(runner, out["pool"])
+        out["legs"] = exits.ensure_legs(runner, out["pool"], st=st)
     pool_exits = out["pool"]
     if not pool_exits:
         return out
@@ -726,7 +846,14 @@ def probe_round(runner, legs=True, st=None):
     if ask:
         MEM.obs_quiet_until = 0 if doc is not None else mono + OBS_QUIET_S
     vouched = vouched_awg(runner, pool_exits, plan, doc)
-    own = _own_probes(plan["socks"])
+    from . import policy as P
+    out["obs_s"] = P.observatory_s(pol, pool_exits) if xr else None
+    rechk = _rechecks(st, pol, pool_exits, plan, doc, mono, exits.stale_s(out["obs_s"]), out) if xr else {}
+    items = dict(plan["socks"])
+    items.update(rechk)
+    own = _own_probes(items)
+    if rechk:
+        own = _answered(own, rechk, plan)
     probed = exits.probe(runner, pool_exits, only=plan["only"], doc=doc, targets=plan["targets"], measure=True,
                          vouched=vouched, own=own)
     for e in pool_exits:
@@ -885,10 +1012,14 @@ def _sub_owners():
         return {}
 
 
-def _obs(st, pool_exits, snap, probed, mono, now):
+def _obs(st, pool_exits, snap, probed, mono, now, stale=exits.UNKNOWN_MAX, rechecked=()):
     """{eid: Obs} of every exit of the pool for ``health.evaluate`` (§4.1): its probe of this round (none — nothing new),
-    the silence of xray / of a leg that does not come up (``merge``: unknown for UNKNOWN_MAX s, a frozen probe),
-    ``exit_pref``, the traffic of a quota, the results of the unit of probes."""
+    the silence of xray / of a leg that does not come up (``merge``: unknown for ``exits.silence_max`` s, a frozen
+    probe — while that silence goes on: a fresh probe after it ends the silence even before the exit is back, 3.3.7.16),
+    ``exit_pref``, the traffic of a quota, the results of the unit of probes. ``rechecked`` — the foreign xray exits
+    their own probe-<id> answered this round (``_answered``): its check has the period of the collector (``p``:
+    CHECK_PERIOD), not the observatory's — failed own probes take a dead exit down in about a minute at «Редко» too
+    (REV-3316-final З1: 365 s at «Редко», 1805 s at 600 s)."""
     out = {}
     recs = snap.get("exits") or {}
     owners = None
@@ -907,10 +1038,12 @@ def _obs(st, pool_exits, snap, probed, mono, now):
             at = mono - (p.get("try_age") or 0) if exits.is_xray(e) else mono
             o["probes"].append({"ok": bool(p["alive"]), "rtt": p.get("rtt"), "at": at,
                                 "id": p.get("try_at") if exits.is_xray(e) else None})
+            if eid in rechecked:
+                o["probes"][-1]["p"] = exits.CHECK_PERIOD
         rec = recs.get(eid) or {}
         us = rec.get("unknown_since")
-        if o["enabled"] and not rec.get("alive") and (rec.get("detail_code") == "detail.xray_stale" or (
-                isinstance(us, (int, float)) and not isinstance(us, bool) and now - us >= exits.UNKNOWN_MAX)):
+        if o["enabled"] and not rec.get("alive") and isinstance(us, (int, float)) and not isinstance(us, bool) and (
+                rec.get("detail_code") == "detail.xray_stale" or now - us >= exits.silence_max(p, stale)):
             o["silent"] = True
         t = _quota_obs(st, eid, pref, now)
         if t is not None:
@@ -920,10 +1053,27 @@ def _obs(st, pool_exits, snap, probed, mono, now):
     return out
 
 
+def _speed_pending():
+    """The exits «Измерить скорость всех» is about to measure or measures now (``queued``, ``wait``, ``run`` of a queue
+    that runs — not ``lost``): their last test is the one being replaced — «По скорости» takes them as not measured
+    (the mean, ``assign._ranked``), as the panel shows them (BRIEF-fix-groups-exits п. 5). A file of /run; never fails."""
+    try:
+        from .probe import queue
+        q = queue.view()["queue"]
+    except Exception:                                   # noqa: BLE001 — no queue then
+        return set()
+    if not isinstance(q, dict) or q.get("state") not in queue.ACTIVE:
+        return set()
+    return set(it.get("id") for it in q.get("items") or []
+               if isinstance(it, dict) and it.get("state") in ("queued", "wait", "run"))
+
+
 def _metrics_of(st, health_now, pool_exits):
-    """{eid: {"kind", "rtt", "x_norm", "speed_mbps", "quota"}} of ``assign`` (the methods other than «even», §4.4)."""
+    """{eid: {"kind", "rtt", "x_norm", "speed_mbps", "quota"}} of ``assign`` (the methods other than «even», §4.4);
+    ``speed_mbps`` None of an exit «Измерить скорость всех» has not measured yet (``_speed_pending``)."""
     import statistics
     out = {}
+    pending = _speed_pending()
     for e in pool_exits:
         h = health_now.get(e["id"]) or {}
         rtts = [s[2] for s in (h.get("samples") or [])[-10:] if isinstance(s, list) and len(s) > 2 and s[2] is not None]
@@ -932,7 +1082,8 @@ def _metrics_of(st, health_now, pool_exits):
         out[e["id"]] = {"kind": "xray" if exits.is_xray(e) else "awg", "rtt": rtt,
                         "x_norm": (rtt / statistics.median(norm)) if rtt is not None and norm and
                         statistics.median(norm) > 0 else None,
-                        "speed_mbps": h.get("speed"), "quota": bool(model.exit_pref(st, e["id"]).get("quota"))}
+                        "speed_mbps": None if e["id"] in pending else h.get("speed"),
+                        "quota": bool(model.exit_pref(st, e["id"]).get("quota"))}
     return out
 
 
@@ -1000,21 +1151,34 @@ def regroup_take(pol, now=None, late=None):
     with «.» (the temp files of ``util.atomic_write``) are never touched. The age — against the wall clock of the
     kernel that stamped the mtime (``time.time()``), not the clock of the round. ``late`` (a list) gets the groups whose
     request was removed for its age (П-4: the feed says so, no silent wait). -> ({gid}, [paths of the taken .work])."""
+    gids = set(g.get("id") for g in (pol or {}).get("groups") or [] if isinstance(g, dict) and g.get("id"))
+    return _take(paths.gw_regroup_dir(), gids, now, late)
+
+
+def restore_take(ids, now=None):
+    """«Вернуть» of the owner (``policy_ops.exit_manual`` ``restore``; BRIEF-fix-groups-exits п. 4): one file per exit
+    ``<eid>`` in ``paths.gw_restore_dir()``, taken as the requests of F14 (``regroup_take``) — the one-shot ``restore``
+    of its Obs: ``health`` lets the rules, «нестабилен» and the quota of the period go and an exit the watchdog took out
+    is «проверяется» until its next check — the watchdog decides anew. An exit no longer in the pool — removed.
+    -> ({eid}, [paths of the taken .work])."""
+    return _take(paths.gw_restore_dir(), set(ids or ()), now)
+
+
+def _take(d, known, now=None, late=None):
+    """The requests of the directory ``d`` — one file a name of ``known`` (see ``regroup_take``)."""
     now = time.time() if now is None else now
-    d = paths.gw_regroup_dir()
     try:
         names = sorted(os.listdir(d))
     except OSError:
         return set(), []
-    gids = set(g.get("id") for g in (pol or {}).get("groups") or [] if isinstance(g, dict) and g.get("id"))
     got, taken = set(), []
     for n in names:
         if n.startswith("."):
             continue
-        gid = n[:-len(WORK)] if n.endswith(WORK) else n
-        p, work = os.path.join(d, n), os.path.join(d, gid + WORK)
+        key = n[:-len(WORK)] if n.endswith(WORK) else n
+        p, work = os.path.join(d, n), os.path.join(d, key + WORK)
         try:
-            if gid not in gids:
+            if key not in known:
                 os.unlink(p)
                 continue
             if p != work:
@@ -1024,17 +1188,18 @@ def regroup_take(pol, now=None, late=None):
             continue
         if not -REGROUP_MAX_AGE <= age <= REGROUP_MAX_AGE:
             _unlink(work)
-            if late is not None and gid not in late:
-                late.append(gid)
+            if late is not None and key not in late:
+                late.append(key)
             continue
-        if gid not in got:
-            got.add(gid)
+        if key not in got:
+            got.add(key)
             taken.append(work)
     return got, taken
 
 
 def regroup_done(taken):
-    """F14: the ``.work`` of the requests this round took — removed after the decision was written."""
+    """F14: the ``.work`` of the requests this round took — removed after the decision was written (the requests of
+    «Вернуть» too: ``restore_take``)."""
     for p in taken or ():
         _unlink(p)
 
@@ -1109,7 +1274,7 @@ def fingerprint(st, d, pool_exits):
     from . import policy as P
     pol = d.get("policy") or P.load(st, pool_exits)
     xr, ru = {}, {}
-    kinds = set(model.enabled_kinds(st)) & set(model.XRAY_KINDS)
+    kinds = set(model.enabled_kinds(st)) & (set(model.XRAY_KINDS) | set(model.XRAY_BRIDGED))
     for dev in model.devices(st):
         if not kinds or not model.device_active(st, dev) or not (kinds & set(dev.get("access") or [])):
             continue
@@ -1276,7 +1441,9 @@ def exits_tick(st, runner, log=None, legs=True, probed=None):
         # К2-7 (T-KT2): an exit off for the gateway is out of the observatory of xray — not judged by its last probe
         off = set(e["id"] for e in pool_exits if not model.exit_pref(st, e["id"])["enabled"])
         ru = exits.ru_count(pool_exits)
-        new, changes, dirty = exits.merge(snap, probed, ids, off=off, ru=ru)
+        new, changes, dirty = exits.merge(snap, probed, ids, off=off, ru=ru, obs_s=pr.get("obs_s"),
+                                          rechecked=(pr.get("plan") or {}).get("rechecked") or ())
+        _obs_frozen_note(pr, log, mono)
         # the recheck in RECHECK s — every exit of its own probe (AmneziaWG and a Russian xray exit, REV-q-r3 П-1)
         out["failing"] = any(own_check(e) and (new["exits"].get(e["id"]) or {}).get("alive")
                              and int((new["exits"].get(e["id"]) or {}).get("fails") or 0) > 0 for e in pool_exits)
@@ -1330,7 +1497,14 @@ def exits_tick(st, runner, log=None, legs=True, probed=None):
         out["probe_rows"] = rows
         if gpass is not None:
             hnode["geo_pass"] = gpass
-        obs = _obs(st, pool_exits, new, probed, mono, now)
+        obs = _obs(st, pool_exits, new, probed, mono, now, exits.stale_s(pr.get("obs_s")),
+                   (pr.get("plan") or {}).get("rechecked") or ())
+        rtaken = []
+        if not (MEM.node["offline"] or MEM.node["ru_offline"]):    # a frozen exit would lose it: the next round
+            back, rtaken = restore_take(ids)
+            for eid in back:
+                if eid in obs:
+                    obs[eid]["restore"] = True          # «Вернуть» (BRIEF-fix-groups-exits п. 4)
         hnew, hev = health.evaluate(prev, obs, pol, hnode, now)
         MEM.health = hnew
         hev = _own_events(hev, pool_exits)
@@ -1378,6 +1552,7 @@ def exits_tick(st, runner, log=None, legs=True, probed=None):
         MEM.pins.save(_pins_doc(d), now)               # pins.json at once, before the lock goes (§3.4)
         exits.save_snapshot(new, state=dirty)          # and the states beside it
         regroup_done(taken)                            # F14: the requests of this round are done (pins.json has them)
+        regroup_done(rtaken)                           # «Вернуть»: the snapshot has the states it gave
         MEM.decision = d
         out["decision"] = d
         out["events"] += hev + list(d.get("events") or [])
@@ -1946,12 +2121,22 @@ def _probe_row(w, r):
     if k == "speed":
         w.add_speed(eid, ts, mbps=r.get("mbps"), ttfb_ms=r.get("ttfb_ms"), tls_ms=r.get("tls_ms"),
                     nbytes=r.get("bytes"), host=r.get("host"), ok=bool(r.get("ok")), why=r.get("why"))
+        if "up_mbps" in r or "up_why" in r:             # 03.11: the upload of the same test (SCHEMA 5)
+            up = r.get("up_mbps")
+            ok = up is not None and not r.get("up_why")
+            w.add_speed_up(eid, ts, mbps=up, nbytes=r.get("up_bytes"), ok=ok,     # a good short one: why «short» (З2)
+                           why=r.get("up_why") or ("short" if ok and r.get("up_short") else None))
     elif k == "svc":
         w.add_svc(eid, r.get("svc"), ts, bool(r.get("ok")), code=r.get("code"), ms=r.get("ms"))
     elif k == "geo" and r.get("loc"):
         w.add_geo(eid, ts, r.get("ip"), r.get("loc"))
-    if r.get("bytes"):
-        w.add_traffic(eid, tz.day(ts), probe=int(r.get("bytes") or 0))
+    probe = _int0(r.get("bytes")) + (_int0(r.get("up_bytes")) if k == "speed" else 0)   # ↑ of the test too
+    if probe:
+        w.add_traffic(eid, tz.day(ts), probe=probe)
+
+
+def _int0(v):
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1e15 else 0
 
 
 def _samples(pool_exits, probed):
@@ -2010,7 +2195,7 @@ def _after(runner, st, res, pr, log):
                 pool = res["xray"].get("pool")
                 if xray.applied_ok(res.get("xray_result")) and exits.ru_hold_release(pool, "collector"):
                     MEM.hold_try = None
-                    exits.ensure_legs(runner, pool, force=True)
+                    exits.ensure_legs(runner, pool, force=True, st=st)
             except Exception as e:                   # noqa: BLE001
                 _note_error("ru_hold", e)
     else:
@@ -2135,7 +2320,8 @@ def _host_ctx(st, cfg):
         svc = (prev.get("gateway") or {}).get("services")
         ctx["services"] = dict(svc) if isinstance(svc, dict) else None
         ctx["inbounds_why"] = dict((k, True) for k, v in (prev.get("inbounds") or {}).items()
-                                   if isinstance(v, dict) and v.get("enabled") and v.get("running") is False)
+                                   if isinstance(v, dict) and v.get("enabled") and v.get("running") is False
+                                   and not v.get("idle"))
     return ctx
 
 
@@ -2581,6 +2767,39 @@ def _ip6_round(out):
         _note_error("ip6", e)
 
 
+def _edge_round(st, runner, res):
+    """3.3.7.17 Ш8 (SPEC-IP2 §4.1, Р-36): every EDGE_EVERY s, without the lock of the state, after the light health and
+    before live.json — the accounting by address (``edgenet.tick``: its own objects of nft in a transaction of their
+    own, ``edge_ips.csv``, ``edge_day.json``), then the guard «замолчал» of Ш9 (``edge.round`` on the same sums and
+    time) — its events into the feed (``res["events"]``, as ``ip6_prefix_changed``). No guard in the tree
+    (ImportError) — the files only. A failure is a line in the journal once an hour; the round goes on."""
+    mono = _mono()
+    if MEM.edge_at is not None and mono - MEM.edge_at < EDGE_EVERY:
+        return
+    MEM.edge_at = mono
+    try:
+        from . import edgenet
+        if MEM.edge is None:
+            MEM.edge = edgenet.Mem()
+        got = edgenet.tick(runner, st, int(_now()), mono, MEM.edge)
+    except Exception as e:                           # noqa: BLE001 — the accounting never stops the watchdog
+        _note_error("edge", e)
+        return
+    if not got["sums"]:
+        return
+    try:
+        from . import edge
+    except ImportError:
+        return
+    try:
+        ev = edge.round(st, got["m"], got["sums"], got["now"])
+    except Exception as e:                           # noqa: BLE001 — edge.round never raises; the round goes on anyway
+        _note_error("edge", e)
+        return
+    if ev:
+        res["events"] = list(res.get("events") or []) + list(ev)
+
+
 def _mip_applied(runner, fp):
     """After an apply of the whole table (``nft.apply`` went through): the fingerprint the table has now, and the legs
     whose address changed, came or went since the last apply forgotten by conntrack (REV-mip-s34 С-3, PLAN §3 Ш4: the
@@ -2656,6 +2875,7 @@ def tick(runner, log=None):
     except Exception as e:                           # noqa: BLE001 — the marks never fail the round
         _note_error("reissue", e)
     _host_round(st, res, pr)
+    _edge_round(st, runner, res)
     pev, pfiles = _pending_events()                    # F7: «настройки возвращены» of the timer's process (spool)
     if pev:
         res["events"] = list(res.get("events") or []) + pev

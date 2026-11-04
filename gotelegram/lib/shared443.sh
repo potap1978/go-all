@@ -85,6 +85,7 @@ shared443_rewrite_telemt_bind() {
     }
 
     python3 - "$TELEMT_CONFIG" "$listen_port" "$public_port" "$listen_addr" <<'PY'
+import re
 import sys
 from pathlib import Path
 
@@ -100,13 +101,38 @@ server_port_seen = False
 server_addr_seen = False
 links_seen = False
 public_seen = False
+# generate_telemt_toml пишет главный listener явным [[server.listeners]]: при нём
+# ядро legacy listen_addr_ipv4 не читает, и правка одной этой строки оставляла
+# telemt на внешнем 443 — там, где должен стоять nginx stream. Переносим сам
+# listener. WEB-listener (transport = "web") живёт на loopback своим портом —
+# его не трогаем.
+has_listeners = any(l.strip() == "[[server.listeners]]" for l in lines)
+listener_buf = []
+
+def flush_listener():
+    is_web = any(re.match(r'transport\s*=\s*"web"', l.strip()) for l in listener_buf)
+    has_port = any(re.match(r'port\s*=', l.strip()) for l in listener_buf)
+    for l in listener_buf:
+        st = l.strip()
+        if not is_web and re.match(r'ip\s*=', st):
+            out.append(f'ip = "{listen_addr}"')
+            if not has_port:
+                out.append(f"port = {listen_port}")
+            continue
+        if not is_web and re.match(r'port\s*=', st):
+            out.append(f"port = {listen_port}")
+            continue
+        out.append(l)
+    listener_buf.clear()
 
 def flush_section(next_line=None):
     global section, server_port_seen, server_addr_seen, public_seen
+    if section == "server.listeners":
+        flush_listener()
     if section == "server":
         if not server_port_seen:
             out.append(f"port = {listen_port}")
-        if not server_addr_seen:
+        if not server_addr_seen and not has_listeners:
             out.append(f'listen_addr_ipv4 = "{listen_addr}"')
     if section == "general.links" and not public_seen:
         out.append(f"public_port = {public_port}")
@@ -127,6 +153,9 @@ for raw in lines:
             public_seen = False
         continue
 
+    if section == "server.listeners":
+        listener_buf.append(raw)
+        continue
     if section == "server" and stripped.startswith("port") and "=" in stripped:
         out.append(f"port = {listen_port}")
         server_port_seen = True
@@ -223,6 +252,13 @@ shared443_enable() {
         log_error "Не указан домен goTelegram Pro для shared-443"
         return 1
     }
+
+    # WEB на отдельном имени уже держит свой stream-сервер на 443, а главный
+    # listener ядра ждёт PROXY-заголовок — второй диспетчер сломал бы оба
+    if type web_front_in_core >/dev/null 2>&1 && web_front_in_core; then
+        log_error "shared-443 несовместим с WEB на отдельном имени — сначала выключите WEB"
+        return 1
+    fi
 
     install_nginx || return 1
     shared443_install_stream_module || {

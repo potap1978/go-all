@@ -906,7 +906,8 @@ def _exit_label(line, names, parser):
     if parser is not None:
         try:
             lab = parser.pool_label(line) or {}
-            e = {"name": exits.term_text(lab.get("name")), "host": exits.term_text(lab.get("host"))}
+            e = {"name": exits.term_text(lab.get("name")),        # an IPv6 host:port — in brackets, as the pool
+                 "host": exits.host_port(exits.term_text(lab.get("host")))}             # (3.3.7.17 Ш5)
         except Exception:                           # noqa: BLE001 — a foreign parser: the kind alone names it
             pass
     kind = ("AmneziaWG" if line.startswith("awg://") else exits.proto_title(exits.link_proto(line))
@@ -1396,6 +1397,7 @@ def _apply_gateway(ctx):
         _geo_of_this_machine(g_file, st)
         _engine_of_this_machine(g_file, st)
         _addresses_of_this_machine(g_file, st, ctx.same_node or bool(ctx.addr.get("same")))
+        _numbers_of_another_machine(ctx, g_file, ctx.same_node or bool(ctx.addr.get("same")))
         new = copy.deepcopy(st)
         new["gateway"] = g_file
         for kind, rec in inbounds.items():
@@ -1556,6 +1558,62 @@ def _addresses_of_this_machine(g_file, st_now, same):
             r["src"] = mine["src"]
         if not r:
             g_file["exits"].pop(eid)
+
+
+def _numbers_of_another_machine(ctx, g_file, same):
+    """3.3.7.17 (SPEC-R4 §6.3, REV З-3): the numbers «адрес N» are of the machine — ``give`` and ``nums`` of a copy of
+    another server never come (``_addresses_of_this_machine``), so what names them goes with them: a pin ``n:<N>`` of
+    ``cfg.addr.pin`` of every level (users, devices, groups of users), and a row ``n:<N>`` of a recipe (of a user, of
+    a template) becomes «как выдача» (``main``), a line in the journal of the copy each (``backup.log.recipe_addr``);
+    a row that would then repeat a row ``main`` of the same protocol goes (``backup.log.recipe_addr_dup``). The pin
+    ``host``, ``cfg.addr.v6`` and the rows ``host``, ``all``, ``v6`` stay (no numbers; the decision of the coordinator,
+    REV-3317-Sh2 №3). A copy of this very server — all of it stays."""
+    if same:
+        return
+    from .gw import subrecipe
+    lists = [g_file.get("users"), g_file.get("devices")]
+    ug = g_file.get("ugroups")
+    lists.append(ug.get("items") if isinstance(ug, dict) else None)
+    for o in [o for lst in lists if isinstance(lst, list) for o in lst if isinstance(o, dict)]:
+        c = o.get("cfg")
+        a = c.get("addr") if isinstance(c, dict) else None
+        if isinstance(a, dict) and isinstance(a.get("pin"), str) and a["pin"].startswith("n:"):
+            a.pop("pin")
+            if not a:
+                c.pop("addr")
+            if not c:
+                o.pop("cfg")
+    recipes = []
+    for u in g_file.get("users") or []:
+        c = u.get("cfg") if isinstance(u, dict) else None
+        sub = c.get("sub") if isinstance(c, dict) else None
+        if isinstance(sub, dict) and isinstance(sub.get("own"), dict):
+            recipes.append((u.get("name") or u.get("id"), sub["own"]))
+    tp = g_file.get("templates")
+    for t in (tp.get("items") if isinstance(tp, dict) else None) or []:
+        secs = t.get("sections") if isinstance(t, dict) else None
+        if isinstance(secs, dict) and isinstance(secs.get("sub"), dict):
+            recipes.append((t.get("name") or t.get("id"), secs["sub"]))
+    for name, recipe in recipes:
+        rows = recipe.get("rows")
+        if not isinstance(rows, list):
+            continue
+        mains = set(r.get("kind") for r in rows if isinstance(r, dict) and r.get("addr", subrecipe.ADDR_MAIN) ==
+                    subrecipe.ADDR_MAIN)
+        keep = []
+        for n, row in enumerate(rows, 1):
+            tok = row.get("addr") if isinstance(row, dict) else None
+            if subrecipe.addr_n(tok) is None:
+                keep.append(row)
+                continue
+            dup = row.get("kind") in mains
+            ctx.log(tr("backup.log.recipe_addr_dup" if dup else "backup.log.recipe_addr", name=str(name), row=n,
+                       was=subrecipe.addr_label(tok), now=subrecipe.addr_label(subrecipe.ADDR_MAIN)))
+            if dup:
+                continue
+            mains.add(row.get("kind"))
+            keep.append(dict(row, addr=subrecipe.ADDR_MAIN))
+        recipe["rows"] = keep
 
 
 def _bench_timer(ctx):

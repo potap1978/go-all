@@ -6,13 +6,17 @@ The data (``state.gateway``):
     addresses.in      None — every address, as before; {"*": [ip, …]} — the inbounds and the site take connections only
                       on these (public IPv4 of «Адреса сервера»; the key "*" leaves room for a list per inbound later)
     exits[id].src     None — the exit is reached from the address of the system's route; an IP of «Адреса сервера» —
-                      from that one (xray exits: ``sendThrough``; AmneziaWG legs: SNAT of the leg in gw_post)
+                      from that one (xray exits: ``sendThrough``; AmneziaWG legs: SNAT of the leg in gw_post;
+                      TrustTunnel exits — SNAT of the connections of the sidecar to the addresses of the key, «tt»)
     addresses.in6     3.3.7.15 F11: None — every IPv6 takes connections, as before; {"*": [IPv6, …]} — only these
                       (global IPv6 of this machine, canonical); {"*": []} — none (IPv4 stays). A key of its own, not
                       inside ``in``: 3.3.7.13/14 write ``in`` whole and would wipe IPv6 (PLAN-multi-ip-roles §9.7)
     addresses.give    3.3.7.15 F13: None — no IPv6 line in the subscription, as before; {"items": [{"ip": IPv6, "n"}]}
                       — that IPv6 goes as an extra line (``set_give6``; read by ``addresses.give6_of``/``give6_state``;
-                      VLESS Reality listens on IPv6 by it, С-5)
+                      VLESS Reality listens on IPv6 by it, С-5); 3.3.7.17 (SPEC-R4 §3, gw/give.py): IPv4 and IPv6
+                      elements «принимать и выдавать» with their numbers, ``mode`` (one | mix | all), ``v6`` («Строки
+                      IPv6»); ``set_role``, ``set_give``
+    addresses.nums    3.3.7.17: the registry of the numbers «адрес N» — they only grow, never reused (``give.nums``)
     addresses.out     3.3.7.15 F12а: None — every IPv4 is «для выхода», no choice; {"*": [IPv4, …]} — only these may be
                       the address of «напрямую» and of the exits (``set_out``; ``set_src``/``set_direct`` take only them)
     addresses.direct  3.3.7.15 F12а: None — «напрямую» from the address of the route (as 3.3.7.14); an IPv4 — the traffic
@@ -36,10 +40,12 @@ foreign ports; SNAT only for ``ip saddr @gw_nets`` (Н4) and for the legs by the
 """
 
 import hashlib
+import copy
 import ipaddress
 import json
 import os
 import re
+import time
 
 from .. import paths, state, util
 from ..errors import ConflictError, KaskadError, USAGE
@@ -463,11 +469,13 @@ def direct_plan(st, v):
 
 
 def plan(st, pool_exits=None, m=None, env=None):
-    """{"in", "snat", "legs": [(E, P, local, id)], "xsrc": {id: local}, "gone_src": {id: ip}[, "gone_direct": ip]}
-    — what the nft part and xray draw of the addresses now (``gone_direct`` — only while the choice ``direct`` does
-    not act: without a choice the plan is that of 3.3.7.14 key for key). ``m`` — the cache (None: read it); the pool — of the caller
-    (None: no exit)."""
-    v = view(addresses.load_cache() if m is None else m)
+    """{"in", "snat", "legs": [(E, P, local, id)], "xsrc": {id: local}, "gone_src": {id: ip}[, "gone_direct": ip]
+    [, "gone_give": [ip]]} — what the nft part and xray draw of the addresses now (``gone_direct`` — only while the
+    choice ``direct`` does not act; ``gone_give`` — 3.3.7.17, only while an address written to be given is not on the
+    machine: without a choice the plan is that of 3.3.7.14 key for key). ``m`` — the cache (None: read it); the pool —
+    of the caller (None: no exit)."""
+    m = addresses.load_cache() if m is None else m
+    v = view(m)
     # REV-mip-s34 Б-1: «snat» (Н4) only of the administrator's choice ``direct`` (F12а) — else the clients go out as in
     # 3.3.7.12; the choice not acting now (gone, not «для выхода», another way) — no SNAT, no sendThrough, said (tell)
     dp = direct_plan(st, v)
@@ -482,6 +490,9 @@ def plan(st, pool_exits=None, m=None, env=None):
         if not loc:
             out["gone_src"][e["id"]] = ip
             continue
+        if e.get("proto") == TT_PROTO:                 # SPEC-TT §3.5 (the joint С-2): the socket to the server is the
+            out.setdefault("tt", []).extend((ip, p, loc, e["id"]) for h, p in e.get("tt_eps") or [] for ip in _tt_ips(h))
+            continue                                    # sidecar's — no sendThrough, SNAT by the address of the key
         if e["kind"] == "xray":
             out["xsrc"][e["id"]] = loc
             continue
@@ -493,7 +504,69 @@ def plan(st, pool_exits=None, m=None, env=None):
     for ep_ip, ep_port, loc, eid in sorted(out["legs"]):
         seen.setdefault((ep_ip, ep_port), set()).add(loc)
     out["legs"] = sorted(x for x in out["legs"] if len(seen[(x[0], x[1])]) == 1)    # one E:P, two addresses: neither
+    if "tt" in out:
+        both = {}
+        for ip, p, loc, _ in out["tt"]:
+            both.setdefault((ip, p), set()).add(loc)
+        out["tt"] = sorted(set(x for x in out["tt"] if len(both[(x[0], x[1])]) == 1))   # the same rule as the legs
+        if not out["tt"]:
+            del out["tt"]
+    gone = _gone_give(st, m, v)
+    if gone:
+        out["gone_give"] = gone
     return out
+
+
+def _gone_give(st, m, v):
+    """3.3.7.17: the addresses written to be given (``give.items``, not the one for devices) that take connections but
+    are not on the machine now — their users are on other addresses (``give.pool``) until they are back. Nothing known
+    of the machine — none."""
+    if v is None:
+        return []
+    from . import give
+    host = give.canon(model.public_host(st))
+    six = set(addresses.canon6(a.get("ip")) for a in (m or {}).get("addresses6") or [] if isinstance(a, dict))
+    out = []
+    for it in give.items_raw(st):
+        ip = it["ip"]
+        if ip == host:
+            continue
+        if give.fam(ip) == 4:
+            if (in_list(st) is None or ip in in_list(st)) and local_of(st, v, ip) is None:
+                out.append(ip)
+        elif (addresses.in6_list(st) is None or ip in addresses.in6_list(st)) and ip not in six:
+            out.append(ip)
+    return out
+
+
+TT_PROTO = "trusttunnel"            # = exits.TT_PROTO (a test)
+TT_DNS_TTL = 300                    # a name of a key of TrustTunnel: its IPv4 addresses kept that long (the round redraws)
+_TT_DNS = {}
+
+
+def _tt_ips(host):
+    """The IPv4 addresses the SNAT of a TrustTunnel exit names (SPEC-TT §3.5): an IPv4 address — itself; a name —
+    resolved now and kept TT_DNS_TTL seconds (the sidecar resolves it itself when it connects: the collector draws the
+    rule again when the answer changes — the fingerprint of ``plan``); IPv6 — none (gw_post is IPv4)."""
+    ip = _ip4(host)
+    if ip:
+        return [ip]
+    if _ip6(host) or not re.match(r"^[A-Za-z0-9.-]{1,253}\Z", str(host or "")):
+        return []
+    now = time.monotonic()
+    hit = _TT_DNS.get(host)
+    if hit and now - hit[0] < TT_DNS_TTL:
+        return hit[1]
+    import socket
+    try:
+        got = sorted(set(a[4][0] for a in socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)))
+    except (OSError, UnicodeError):
+        got = []
+    got = [x for x in got if _ip4(x)]
+    if len(_TT_DNS) > 256:
+        _TT_DNS.clear()
+    _TT_DNS[host] = (now, got)
+    return got
 
 
 def leg_map(mp, pool_exits=None):
@@ -522,6 +595,8 @@ def post_rules(mp):
     """gw_post before masquerade: the legs with their own address (by Endpoint), then Н4."""
     out = ["ip daddr %s udp dport %d snat to %s" % (e, p, loc) for e, p, loc, _ in sorted(set(
         (a, b, c, d) for a, b, c, d in (mp or {}).get("legs") or []))]
+    out += ["ip daddr %s meta l4proto { tcp, udp } th dport %d snat to %s" % (e, p, loc)
+            for e, p, loc, _ in sorted(set((mp or {}).get("tt") or []))]     # TrustTunnel exits (SPEC-TT §3.5)
     s = (mp or {}).get("snat")
     if s:
         out.append('ip saddr @gw_nets oifname "%s" ip daddr != @gw_nets snat to %s' % (s["dev"], s["src"]))
@@ -533,6 +608,8 @@ def fingerprint(mp):
     mp = mp or {}
     doc = {"in": (mp.get("in") or {}).get("addrs") if (mp.get("in") or {}).get("addrs") else None,
            "snat": mp.get("snat"), "legs": [list(x) for x in mp.get("legs") or []], "xsrc": mp.get("xsrc") or {}}
+    if mp.get("tt"):                                    # only when drawn: the fingerprint of a node without it as before
+        doc["tt"] = [list(x) for x in mp["tt"]]
     if not any(doc.values()):
         return ""
     return hashlib.sha1(json.dumps(doc, sort_keys=True).encode("utf-8")).hexdigest()
@@ -543,7 +620,7 @@ def xray_outbound(e, mp):
     with the mark goes into the leg, the address of the leg's packets is SNAT's business)."""
     ob = dict(e["outbound"])
     loc = (mp or {}).get("xsrc", {}).get(e.get("id"))
-    if loc and e.get("kind") == "xray":
+    if loc and e.get("kind") == "xray" and e.get("proto") != TT_PROTO:     # TT: socks to 127.0.0.1 (its sidecar)
         ob["sendThrough"] = loc
     return ob
 
@@ -668,16 +745,17 @@ def locks(st):
     return out
 
 
-def _confirm(items, yes, hint):
+def _confirm(items, yes, hint, extra=None):
     """The locks (§2.3): consequences without ``yes`` — a refusal 409 with ``need: "confirm"`` and the list (the panel
     asks and sends ``yes``; the CLI repeats with ``--yes``; MCP, without ``yes``, gets the words of the CLI); with
-    ``yes`` — they are the warnings of the write."""
+    ``yes`` — they are the warnings of the write. ``extra`` — more of ``data`` (3.3.7.17: ``devices``, ``more``)."""
     if not items:
         return []
     if yes:
         return list(items)
-    raise ConflictError(tr("gw_mip.err.confirm", what="; ".join(items), how=hint),
-                        data={"reason": "confirm", "need": "confirm", "consequences": list(items)})
+    data = {"reason": "confirm", "need": "confirm", "consequences": list(items)}
+    data.update(extra or {})
+    raise ConflictError(tr("gw_mip.err.confirm", what="; ".join(items), how=hint), data=data)
 
 
 def _hint(cmd, panel=False):
@@ -1060,24 +1138,66 @@ def _reality_on(st):
         return False
 
 
+def _st_of(a):
+    return {"gateway": {"addresses": a if isinstance(a, dict) else {}}}
+
+
+def _give_rec(a, want, here=()):
+    """3.3.7.17 (SPEC-R4 §3.3, CONTRACT-3317-give §1–§2): the record of ``give`` of ``a`` (``gateway.addresses``) with
+    the elements ``want`` (canonical IPs, any order) and the registry ``nums``: an address of the registry keeps its
+    number, a new one (or one whose number another address holds) takes ``next``; the numbers only grow and are never
+    given again; the other keys of ``give`` and of an element (a later version's) stay as they are. More than
+    ``give.NUMS_MAX`` pairs — the oldest pairs of addresses neither in ``want`` nor in ``here`` (on the machine) go.
+    -> (the record of ``give`` | None — nothing left, the record of ``nums``)."""
+    from . import give
+    st = _st_of(a)
+    reg = give.nums(st)
+    pairs, nxt = [dict(x) for x in reg["items"]], reg["next"]
+    raw = (a.get("give") if isinstance(a.get("give"), dict) else {}) if isinstance(a, dict) else {}
+    old = {}
+    for it in raw.get("items") if isinstance(raw.get("items"), list) else []:
+        ip = give.canon(it.get("ip")) if isinstance(it, dict) else None
+        if ip and ip not in old:
+            old[ip] = it
+    items = []
+    for ip in want:
+        n = give.num_of(st, ip, {"items": pairs, "next": nxt})
+        if n is None:
+            n, nxt = nxt, nxt + 1
+            pairs.append({"ip": ip, "n": n})
+        items.append(dict(old.get(ip) or {}, ip=ip, n=n))
+    items.sort(key=lambda it: it["n"])
+    if len(pairs) > give.NUMS_MAX:
+        keep = set(want) | set(here or ())
+        drop = [x["ip"] for x in sorted(pairs, key=lambda x: x["n"]) if x["ip"] not in keep]
+        drop = set(drop[:len(pairs) - give.NUMS_MAX])
+        pairs = [x for x in pairs if x["ip"] not in drop]
+    rest = dict((k, v) for k, v in raw.items() if k != "items")
+    rec = dict(rest, items=items) if items or rest else None
+    return rec, {"next": nxt, "items": sorted(pairs, key=lambda x: x["n"])}
+
+
 def _give_items(a, want):
-    """``give`` of ``a`` (``gateway.addresses``) with the IPv6 element ``want`` (None — no IPv6 element): an element of
-    the same IPv6 keeps its ``n``, a new one takes the smallest number free (the first one — 1); the IPv4 elements and
-    the other keys a later version wrote stay as they are (never wiped by a write of this one, §9.7). -> the record,
-    None — nothing left."""
-    give = a.get("give") if isinstance(a.get("give"), dict) else {}
-    old = [it for it in give.get("items") or [] if isinstance(it, dict)] if isinstance(give.get("items"), list) else []
-    keep = [dict(it) for it in old if _ip4(it.get("ip"))]
-    if want:
-        n = next((it.get("n") for it in old if isinstance(it.get("ip"), str) and _ip6(it["ip"]) == want), None)
-        if not isinstance(n, int) or isinstance(n, bool) or n < 1:
-            used = set(it.get("n") for it in keep)
-            n = 1
-            while n in used:
-                n += 1
-        keep.append({"ip": want, "n": n})
-    rest = dict((k, v) for k, v in give.items() if k != "items")
-    return dict(rest, items=keep) if keep or rest else None
+    """``give`` of ``a`` (``gateway.addresses``) with the IPv6 element ``want`` (None — no IPv6 element; 3.3.7.15
+    ``give6``): the IPv4 elements and the other keys stay; the number — of the registry (``_give_rec``: an element of
+    the same IPv6 keeps its ``n``, a new one takes ``next``; the first one — 1). -> the record, None — nothing left."""
+    from . import give
+    keep = [it["ip"] for it in give.items_raw(_st_of(a)) if give.fam(it["ip"]) == 4]
+    return _give_rec(a, keep + ([want] if want else []))[0]
+
+
+def _put_give(a, want, here=()):
+    """Write ``give`` and ``nums`` of ``want`` into ``a`` (``gateway.addresses``). A registry with no pair is not kept
+    (REV-3317-Sh1 З-1: a node that never gave an address stays as 3.3.7.16); once a number is given it stays (Р-3)."""
+    rec, reg = _give_rec(a, want, here)
+    if rec is None:
+        a.pop("give", None)
+    else:
+        a["give"] = rec
+    if reg["items"]:
+        a["nums"] = reg
+    else:
+        a.pop("nums", None)
 
 
 def set_give6(runner, ip=None, yes=False, want_ver=None, panel=False):
@@ -1085,7 +1205,7 @@ def set_give6(runner, ip=None, yes=False, want_ver=None, panel=False):
     the subscription gives it as an extra line after the IPv4 ones (VLESS Reality, Hysteria2, WireGuard/AmneziaWG).
     The IPv6: one of this machine, global, not deprecated, with a way out (``route_ok6``), seen outside as itself
     (``echo6``; no answer of the echo — a warning «не проверен снаружи»); a temporary one (SLAAC) may — the subscription
-    only. An IPv4 is refused («выдача по адресам IPv4 — в следующем выпуске»). It must take connections: with a list
+    only. An IPv4 is refused («IPv4 выдаётся ролью адреса», ``set_role``). It must take connections: with a list
     ``in6`` without it the same write adds it there. VLESS Reality listens on IPv6 by this record (С-5): a change of it
     restarts xray — a consequence to confirm (``yes``; the panel — 409 ``need: "confirm"``). ``want_ver`` — the
     ``ver`` of the page. -> {"ok", "give6", "warnings", "text", "back"}."""
@@ -1137,11 +1257,9 @@ def set_give6(runner, ip=None, yes=False, want_ver=None, panel=False):
         if want and acc is not None and want not in acc:
             a["in6"] = {addresses.IN6_KEY: sorted(acc + [want], key=_ip6key)}   # «принимать и выдавать» takes them
             warns.append(tr("gw_mip.warn.give6_in6", ip=want))
-        rec = _give_items(a, want)
-        if rec is None:
-            a.pop("give", None)
-        else:
-            a["give"] = rec
+        from . import give
+        keep = [it["ip"] for it in give.items_raw(new) if give.fam(it["ip"]) == 4]
+        _put_give(a, keep + ([want] if want else []), here=[r.get("ip") for r in rows] if want else ())
         if a:
             g["addresses"] = a
         else:
@@ -1153,9 +1271,342 @@ def set_give6(runner, ip=None, yes=False, want_ver=None, panel=False):
     return {"ok": True, "give6": want, "warnings": warns, "text": text, "back": BACK_GIVE}
 
 
+# ── 3.3.7.17: роли адресов и выдача сервера (SPEC-R4 §3.1, §3.5, §3.6; CONTRACT-3317-give §6) ──
+
+BACK_ROLE = "kaskadctl gw addresses reset"
+
+
+def _role_target(ip):
+    """A public IPv4 or IPv6 (canonical) -> (ip, family); anything else — a usage error."""
+    raw = str(ip if ip is not None else "").strip().strip("[]")
+    v4 = _ip4(raw)
+    if v4 and addresses.is_public4(v4):
+        return v4, 4
+    v6 = _ip6(raw) if not v4 else None
+    if v6 and addresses.is_public6(v6):
+        return v6, 6
+    raise KaskadError(tr("gw_addresses.err.not_public", value=str(ip)[:64]), code=USAGE)
+
+
+def _who_on(st, ip, n, accepted_before):
+    """Who is on ``ip`` (§3.5 п. 4): the devices with files (``issued.json``) and the users whose subscription took it
+    last (``subseen``, lane Б — no module yet: the files only). -> (consequence text | None, data of the 409)."""
+    from ..i18n import trn
+    from . import issued
+    devs = issued.devices_on(st, ip) if accepted_before else []
+    subs = []
+    try:
+        from . import subseen
+        subs = [u for u in subseen.users_on(st, n) if n is not None] if accepted_before else []
+    except ImportError:
+        subs = []
+    if not devs and not subs:
+        return None, None
+    parts = ([trn("gw_give.n.files", len(devs))] if devs else []) + ([trn("gw_give.n.subs", len(subs))] if subs else [])
+    rows = [dict(d, via="file") for d in devs]
+    for uid in subs:
+        u = model.find_user(st, uid) or {}
+        rows.append({"device": None, "user": {"id": uid, "name": u.get("name")}, "kinds": [], "via": "sub"})
+    text = tr("gw_give.confirm.devices", n=n if n is not None else ip, who=", ".join(parts))
+    return text, {"devices": rows[:20], "more": max(0, len(rows) - 20)}
+
+
+def _pinned(st, m, n):
+    """How many devices the address ``n`` is pinned to now (``give.pin_of``: the pin of the device, its user or the
+    group of its user acts on it) or named by a row of their recipe (``subrecipe.devices_naming``, lane Б, Ш4;
+    CONTRACT-3317-give §11) — they go by the general rule after it leaves the give. A device counts once."""
+    from . import give, subrecipe
+    if n is None:
+        return 0
+    p = give.pool(st, m)
+    on = set(d.get("id") for d in model.devices(st) if (give.pin_of(st, m, d, p)["el"] or {}).get("n") == n)
+    return len(on | set(subrecipe.devices_naming(st, n)))
+
+
+def _reissue_text(key, ch):
+    """«Что изменится» of a change of the give in words: the users moving, the devices with files waiting (§3.5 п. 5)."""
+    from ..i18n import trn
+    users = set(r["user"]["id"] for r in ch.get("addr") or [])
+    parts = ([trn("gw_give.n.subs_move", len(users))] if users and key == "gw_give.confirm.mode" else []) + \
+        [trn("gw_give.n.files_wait", len(ch.get("reissue") or []))]
+    return tr(key, what="; ".join(parts))
+
+
+def set_role(runner, ip, role, local=None, env=None, back=None, yes=False, want_ver=None, panel=False, dry=False):
+    """3.3.7.17 (SPEC-R4 §3.1, §5.1): the role of an address — ``give`` «принимать и выдавать», ``reserve`` «только
+    принимать», ``off`` «не принимать». One function for the panel, the CLI and MCP; under the lock of the state with
+    ``ver`` (``want_ver``; ``dry`` — none checked, nothing written). ``give``: an address of this machine, public;
+    IPv4 — ``route_ok``; IPv6 — the rules of ``set_give6``; not taken yet — added to ``in``/``in6``; a number of the
+    registry. ``reserve``/``off`` of the address for devices — 409 ``host_role``; ``off`` — the checks of ``set_in`` /
+    ``set_in6`` (``access_check`` / ``access6_check``) with the same ``local``, ``env``, ``back``; devices on the
+    address — 409 ``confirm`` with the list. -> {"ok", "ip", "role", "n", "warnings", "text", "back", "changes"};
+    ``dry`` — {"ok", "dry", "ver", "changes", "confirm"}."""
+    from . import give, ops, policy_ops as pops
+    if role not in give.ROLES:
+        raise pops.bad_field("role")
+    ip, f = _role_target(ip)
+    addresses.collect(runner, net=(f == 6 and role == "give"))       # the machine now; the echo of IPv6 for «give»
+    m = addresses.load_cache() or {}
+    v = view(m)
+    rows6 = [a for a in m.get("addresses6") or [] if isinstance(a, dict)]
+    here6 = [a for a in rows6 if a.get("ip")]
+    back_ = back or BACK
+    cmd = "kaskadctl gw addresses role %s %s --yes" % (ip, role)
+    said, box = [], {}
+
+    def mutate(new, sec):
+        if not dry:
+            check_ver(new, want_ver)
+        old = copy.deepcopy(new)
+        if role != "give" and give.is_host(new, ip):
+            raise _refuse("gw_give.err.host_role", "host_role", back=back_, ip=ip)
+        g = model.gw(new)
+        a = g.get("addresses") if isinstance(g.get("addresses"), dict) else {}
+        given = [it["ip"] for it in give.items_raw(new)]
+        accepted = give.role(new, m, ip) != "off"
+        n_before = give.num_of(new, ip)
+        conf, extra = [], None
+        if role == "give" or (role == "reserve" and not accepted):    # a gone address may still leave the give
+            if f == 4:
+                loc = local_of(new, v, ip)
+                if loc is None:
+                    raise _refuse("gw_give.err.not_here", "address_not_here", back=back_, ip=ip,
+                                  known=", ".join(_ours4(new, v)) or tr("gw_addresses.none"))
+                if role == "give" and route_ok(v, loc) is not True and not give.is_host(new, ip):
+                    raise _refuse("gw_give.err.no_route", "no_route", back=back_, ip=ip)
+                acc = in_list(new)
+                if acc is not None and ip not in acc:
+                    if len(acc) >= addresses.MANUAL_MAX:
+                        raise KaskadError(tr("gw_addresses.err.too_many", n=addresses.MANUAL_MAX), code=USAGE)
+                    a["in"] = {IN_KEY: acc + [ip]}
+            else:
+                row = next((r for r in rows6 if _ip6(r.get("ip")) == ip), None)
+                if row is None:
+                    raise _refuse("gw_give.err.not_here", "address_not_here", back=back_, ip=ip,
+                                  known=", ".join(r.get("ip") for r in rows6 if r.get("ip")) or tr("gw_addresses.none"))
+                if role == "give":
+                    if row.get("deprecated") is True:
+                        raise _refuse("gw_mip.err.give6_deprecated", "deprecated", back=back_, ip=ip)
+                    if row.get("route_ok6") is not True:
+                        raise _refuse("gw_mip.err.give6_no_route", "no_route6", back=back_, ip=ip)
+                    seen = _ip6(row.get("echo6") or "")
+                    if seen and seen != ip:
+                        raise _refuse("gw_mip.err.give6_echo_other", "echo_other", back=back_, ip=ip, seen=seen)
+                    if not seen:
+                        said.append(tr("gw_mip.warn.give6_unchecked", ip=ip))
+                    if row.get("dynamic") is True and row.get("valid_lft") is not None:
+                        said.append(tr("gw_mip.warn.give6_dynamic", ip=ip))
+                    src6 = addresses.route6_src(m)
+                    lim = [t for _, t in reply_kinds(new)]
+                    if lim and ip != src6:
+                        said.append(tr("gw_mip.warn.give6_limits", what=", ".join(lim), src=src6 or "?"))
+                acc = addresses.in6_list(new)
+                if acc is not None and ip not in acc:
+                    a["in6"] = {addresses.IN6_KEY: sorted(acc + [ip], key=_ip6key)}
+        if role == "give":
+            want = given + ([ip] if ip not in given else [])
+            host = give.canon(model.public_host(new))
+            if f == 4 and host and give.fam(host) == 4 and host not in want:
+                want.insert(0, host)                    # Р-4: the address for devices — an element with a number
+            if sum(1 for x in want if give.fam(x) == 4) > give.V4_MAX or \
+                    sum(1 for x in want if give.fam(x) == 6) > give.V6_MAX:
+                raise pops.bad_field("ip", tr("gw_give.err.max", v4=give.V4_MAX, v6=give.V6_MAX))
+            if f == 4:
+                lim = reply_limits(new)
+                prim = public_of(new, v, (v or {}).get("src")) if (v or {}).get("src") else ""
+                if lim and ip != prim:
+                    said.append(tr("gw_mip.warn.limits", what=", ".join(lim), primary=prim or "?"))
+        else:
+            want = [x for x in given if x != ip]
+            if role == "off":
+                if f == 4:
+                    cur = in_list(new) or _ours4(new, v)
+                    w4 = [x for x in cur if x != ip]
+                    if not w4:
+                        raise KaskadError(tr("gw_mip.err.in_empty", back=back_), code=USAGE)
+                    lk = []
+                    said.extend(access_check(new, w4, v, local, env, back, locks_out=lk))
+                    conf.extend(lk)
+                    a["in"] = {IN_KEY: w4}
+                else:
+                    cur6 = addresses.in6_list(new)
+                    cur6 = [r["ip"] for r in here6] if cur6 is None else cur6
+                    w6 = [x for x in cur6 if x != ip]
+                    lk, warns = access6_check(new, w6, here6, local, env, back)
+                    conf.extend(lk)
+                    said.extend(warns)
+                    a["in6"] = {addresses.IN6_KEY: sorted(w6, key=_ip6key)}
+            text, extra = _who_on(new, ip, n_before, ip in given if role == "reserve" else accepted)
+            if text:
+                conf.append(text)
+            k = _pinned(old, m, n_before) if ip in given else 0
+            if k:
+                from ..i18n import trn
+                said.append(tr("gw_give.warn.pinned", n=n_before, who=trn("gw_give.n.devices_gen", k)))
+        from kaskad.site import nginx
+        six_b = any(give.fam(x) == 6 for x in given)
+        six_a = any(give.fam(x) == 6 for x in want)
+        if six_b != six_a and _reality_on(new) and nginx.has_ipv6():
+            conf.insert(0, tr("gw_mip.lock.give6_listen_on" if six_a else "gw_mip.lock.give6_listen_off"))
+        _put_give(a, want, here=[r["ip"] for r in here6] + list((v or {}).get("pub", {})))
+        if a:
+            g["addresses"] = a
+        else:
+            g.pop("addresses", None)
+        box["confirm"] = list(conf)
+        said[:0] = _confirm(conf, yes or dry, _hint(cmd, panel), extra=extra)
+        box["changes"] = give.changes(old, new, m)
+        box["n"] = give.num_of(new, ip)
+        if role == "give":
+            said.extend(w for w in give.notes(new, m) if w not in said)
+    if dry:
+        _r, now, _copy = ops._dry_change(mutate)
+        return {"ok": True, "dry": True, "ver": addresses_ver(now), "changes": box.get("changes") or {},
+                "confirm": box.get("confirm") or []}
+    _, res = ops._change(runner, mutate)
+    util.log_tr("gw_give.log.role", ip=ip, role=tr("gw_give.log.role." + role))
+    warns = said + list((res or {}).get("warnings") or [])
+    text = tr("gw_give.role." + role, ip=ip, n=box.get("n") or "—", back=back_)
+    return {"ok": True, "ip": ip, "role": role, "n": box.get("n"), "warnings": warns, "text": text, "back": back_,
+            "changes": box.get("changes") or {}}
+
+
+def rotate_arg(rotate):
+    """``rotate`` of a write (Ш10): None — untouched; "off"; a whole number of days 1..90 (В2: not more often than a
+    day) — else 400 ``field`` ``rotate``."""
+    from . import give, policy_ops as pops
+    if rotate is None or rotate == "off":
+        return rotate
+    if isinstance(rotate, bool) or not isinstance(rotate, int) or not give.ROTATE_MIN <= rotate <= give.ROTATE_MAX:
+        raise pops.bad_field("rotate", tr("gw_give.err.rotate", lo=give.ROTATE_MIN, hi=give.ROTATE_MAX))
+    return rotate
+
+
+def _put_rotate(rec, old, rotate, now):
+    """``give.rotate`` of the write (SPEC-IP2 §4.3, REV З-1): on — ``since`` = now, ``base`` 0 (nobody moves before
+    the first boundary); another ``every_d`` — ``base`` = the epoch now, ``since`` = now (the shares stay till the new
+    boundary); the same ``every_d`` — untouched; "off" — the key goes (the epoch is 0 again: a move now)."""
+    from . import give
+    if rotate == "off":
+        rec.pop("rotate", None)
+        return
+    cur = give.rotate_of(old, now)
+    if cur is not None and cur["every_d"] == rotate:
+        return
+    rec["rotate"] = {"every_d": rotate, "since": now, "base": cur["epoch"] if cur is not None else 0}
+
+
+def _rotate_said(new, m, rotate, now):
+    """The words of a write of the rotation: «через N дней переедут ≈ X» (``give.preview``), «реже 7 дней» of the
+    guard, why it moves nobody («Все списком», one address)."""
+    from . import give
+    from ..i18n import trn
+    if rotate in (None, "off"):
+        return []
+    out = []
+    why = give.rotate_why(new, m)
+    if why is not None:
+        out.append(tr("gw_give.rotate.why." + why))
+    else:
+        pv = give.preview(new, m, now)
+        left = max(1, -(-(pv["next_at"] - now) // give.DAY_S))          # whole days to the next boundary
+        out.append(tr("gw_give.rotate.later", days=trn("gw_give.n.days", left),
+                      who=trn("gw_give.n.users_move", pv["move"])))
+    if rotate < 7:
+        out.append(tr("gw_give.rotate.guard"))
+    return out
+
+
+def set_give(runner, mode=None, v6=None, yes=False, want_ver=None, panel=False, dry=False, rotate=None):
+    """3.3.7.17 (SPEC-R4 §3.6, §5.1): the give of the server — ``mode`` one | mix | all, ``v6`` («Строки IPv6») on |
+    off | auto (auto — the key goes: Р-6). A change that leaves devices with files on another address than their file —
+    409 ``confirm`` (``yes``). ``dry`` — «Что изменится», nothing written. -> {"ok", "mode", "v6", "warnings", "text",
+    "changes"}; ``dry`` — {"ok", "dry", "ver", "changes", "confirm"}. Ш10 (SPEC-IP2 §4.3): ``rotate`` — «Менять адрес
+    раз в N дней» of the subscription (``_put_rotate``; None — untouched): "off" moves the subscriptions now — 409
+    ``confirm`` «переедут сейчас ≈ X» (``yes``); the answer has ``rotate`` (``give.rotate_of`` | None)."""
+    from . import give, ops, policy_ops as pops
+    if mode is None and v6 is None and rotate is None:
+        raise KaskadError(tr("gw_give.err.how"), code=USAGE, data={"field": "mode"})
+    if mode is not None and mode not in give.MODES:
+        raise pops.bad_field("mode")
+    if v6 is not None and v6 not in ("on", "off", "auto"):
+        raise pops.bad_field("v6")
+    rotate = rotate_arg(rotate)
+    m = addresses.load_cache()
+    cmd = "kaskadctl gw addresses give %s --yes" % " ".join(
+        x for x in (("--mode " + mode) if mode else "", ("--v6 " + v6) if v6 else "",
+                    ("--rotate %s" % rotate) if rotate is not None else "") if x)
+    said, box = [], {}
+
+    def mutate(new, sec):
+        if not dry:
+            check_ver(new, want_ver)
+        now = int(time.time())
+        old = copy.deepcopy(new)
+        g = model.gw(new)
+        a = g.get("addresses") if isinstance(g.get("addresses"), dict) else {}
+        rec = dict(a.get("give")) if isinstance(a.get("give"), dict) else {}
+        if mode is not None:
+            rec["mode"] = mode
+        if v6 == "auto":
+            rec.pop("v6", None)
+        elif v6 is not None:
+            rec["v6"] = v6
+        if rotate is not None:
+            _put_rotate(rec, old, rotate, now)
+        if rec:
+            a["give"] = rec
+        else:
+            a.pop("give", None)
+        if a:
+            g["addresses"] = a
+        else:
+            g.pop("addresses", None)
+        ch = give.changes(old, new, m, now=now)
+        conf = [_reissue_text("gw_give.confirm.mode", ch)] if ch["reissue"] else []
+        if rotate == "off" and give.rotate_raw(old) is not None:
+            from ..i18n import trn
+            mid = copy.deepcopy(new)            # REV-3317-IP2-Sh10 П4: the moves of the rotation alone, not of ``mode``
+            model.gw(mid).setdefault("addresses", {}).setdefault("give", {})["rotate"] = give.rotate_raw(old)
+            moved = len(set(r["user"]["id"] for r in give.changes(mid, new, m, now=now)["addr"]))
+            if moved:                                   # the epoch is 0 again: they move now (SPEC-IP2 §4.3)
+                conf.append(tr("gw_give.confirm.rotate_off", who=trn("gw_give.n.users_move", moved)))
+        box["confirm"], box["changes"] = conf, ch
+        said[:0] = _confirm(conf, yes or dry, _hint(cmd, panel))
+        words = list(give.notes(new, m)) if mode is not None else []
+        words += _rotate_said(new, m, rotate, now)
+        said.extend(words)
+        box["words"] = words                    # REV-3317-IP2-Sh10 Н1: what the write says — in its dry run too
+    if dry:
+        _r, now, _copy = ops._dry_change(mutate)
+        return {"ok": True, "dry": True, "ver": addresses_ver(now), "changes": box.get("changes") or {},
+                "confirm": box.get("confirm") or [], "warnings": box.get("words") or []}
+    _, res = ops._change(runner, mutate)
+    st = state.load()
+    if mode is not None:
+        util.log_tr("gw_give.log.mode", mode=tr("gw_give.mode." + give.mode(st)))
+    if v6 is not None:
+        util.log_tr("gw_give.log.v6", v6=tr("gw_give.v6." + give.v6_server(st)[0]))
+    rot = give.rotate_of(st)
+    text = tr("gw_give.give.set", mode=tr("gw_give.mode." + give.mode(st)), v6=tr("gw_give.v6." + give.v6_server(st)[0]))
+    if rotate is not None:
+        from ..i18n import trn
+        how = trn("gw_give.n.days", rot["every_d"]) if rot else None
+        util.log_tr("gw_give.log.rotate", how=how or tr("gw_give.rotate.off"))
+        text += " " + (tr("gw_give.rotate.set", days=how) if rot else tr("gw_give.rotate.set_off"))
+    return {"ok": True, "mode": give.mode(st), "v6": give.v6_server(st)[0], "rotate": rot,
+            "warnings": said + list((res or {}).get("warnings") or []), "text": text,
+            "changes": box.get("changes") or {}}
+
+
 def exit_v6(e):
     """The address an exit's key leads to is an IPv6 literal (``vless://…@[2001:db8::1]:443``, an AmneziaWG
-    ``Endpoint = [..]:port``) -> that IPv6, else None (an IPv4, a name — not known here)."""
+    ``Endpoint = [..]:port``) -> that IPv6, else None (an IPv4, a name — not known here). A key of TrustTunnel — by
+    the addresses of its server (``tt_eps``; its outbound is the sidecar's bridge on 127.0.0.1): IPv6 when every one
+    of them is (REV-3317-TT-join З-3; some IPv4 among them — ``tt_v6`` says the IPv6 ones)."""
+    if e.get("proto") == TT_PROTO:
+        six = tt_v6(e)
+        return six[0] if six and len(six) == len(e.get("tt_eps") or []) else None
     cands = []
     try:
         from . import exits
@@ -1178,6 +1629,14 @@ def exit_v6(e):
         if m and _ip6(m.group(1)):
             return _ip6(m.group(1))
     return None
+
+
+def tt_v6(e):
+    """The IPv6 literals among the addresses of the server of a TrustTunnel exit (``tt_eps``): the SNAT of «IP
+    выхода» is IPv4 only (``_tt_ips``), the sidecar may connect to them. [] — none, or not a TrustTunnel exit."""
+    if e.get("proto") != TT_PROTO:
+        return []
+    return [x for x in (_ip6(str(h or "")) for h, _p in e.get("tt_eps") or []) if x]
 
 
 def _pool(runner):
@@ -1279,6 +1738,9 @@ def set_src(runner, ids, ip=None, group=None, want_ver=None):
         warns.append(tr("gw_mip.warn.src_gw_off"))
     if want and any(by[x].get("kind") == "xray" for x in ids):
         warns.append(tr("gw_mip.src.tg"))               # REV-mip-s34 З-4: the bot's proxy is not the gateway's xray
+    for eid in ids if want else ():                     # З-3: a key of TrustTunnel with IPv6 too (all IPv6 — refused)
+        if tt_v6(by[eid]):
+            warns.append(tr("gw_mip.warn.src_tt_v6", name=exits.label(st, by[eid]), host=tt_v6(by[eid])[0], ip=want))
     text = tr("gw_mip.src.set", ip=want, n=len(ids)) if want else tr("gw_mip.src.unset", n=len(ids))
     return {"ok": True, "ids": ids, "src": want, "flushed": flushed, "warnings": warns, "text": text}
 
@@ -1437,21 +1899,28 @@ def set_out(runner, ip, on, yes=False, want_ver=None):
             "warnings": warns, "text": text}
 
 
-def reset_roles(runner, yes=False, want_ver=None):
+def reset_roles(runner, yes=False, want_ver=None, dry=False):
     """F12а: «Сбросить выбор» (the way back of every refusal of the roles, PLAN-multi-ip-roles §6.4, §6.5 п. 7):
     ``out``, ``direct`` and ``give`` — None (as 3.3.7.14: the exits and «напрямую» from the address of the route, no
     IPv6 line); «Приём» (``in``/``in6``) and the addresses of the exits stay — they have ways back of their own. Never
     refused (but for ``ver``); an IPv6 given while Reality listens on it (F13 С-5: ``listen`` back to ``0.0.0.0`` —
-    xray restarts) — asked as ``set_give6`` asks (``yes``; else 409 ``need: "confirm"``). -> {"ok", "warnings",
-    "text"}."""
-    from . import ops
+    xray restarts) — asked as ``set_give6`` asks (``yes``; else 409 ``need: "confirm"``). 3.3.7.17 (SPEC-R4 §5.1):
+    ``nums`` stays (the numbers are never given again), ``cfg.addr`` of every user, device and group of users goes;
+    devices with files on another address than the one for devices — asked too, with the list. ``dry`` — «Что
+    изменится», nothing written. -> {"ok", "warnings", "text", "changes"}; ``dry`` — {"ok", "dry", "ver", "changes",
+    "confirm"}."""
+    from . import give, ops
     from kaskad.site import nginx
-    said = []
+    said, box = [], {}
+    m = addresses.load_cache()
 
     def mutate(new, sec):
-        check_ver(new, want_ver)
+        if not dry:
+            check_ver(new, want_ver)
+        old = copy.deepcopy(new)
+        conf = []
         if addresses.give6_of(new) and _reality_on(new) and nginx.has_ipv6():
-            said[:] = _confirm([tr("gw_mip.lock.give6_listen_off")], yes, tr("gw_mip.confirm.panel"))
+            conf.append(tr("gw_mip.lock.give6_listen_off"))
         g = model.gw(new)
         a = g.get("addresses") if isinstance(g.get("addresses"), dict) else {}
         for k in ("out", "direct", "give"):
@@ -1460,9 +1929,30 @@ def reset_roles(runner, yes=False, want_ver=None):
             g["addresses"] = a
         else:
             g.pop("addresses", None)
+        objs = list(g.get("users") or []) + list(g.get("devices") or []) + \
+            list((g.get("ugroups") or {}).get("items") or [] if isinstance(g.get("ugroups"), dict) else [])
+        for o in objs:
+            cfg = o.get("cfg") if isinstance(o, dict) else None
+            if isinstance(cfg, dict) and "addr" in cfg:
+                cfg.pop("addr")
+                if not cfg:
+                    o.pop("cfg")
+        ch = give.changes(old, new, m)
+        extra = None
+        if ch["reissue"]:
+            conf.append(_reissue_text("gw_give.confirm.reset", ch))
+            rows = [dict(r, via="file") for r in ch["reissue"]]
+            extra = {"devices": rows[:20], "more": max(0, len(rows) - 20)}
+        box["confirm"], box["changes"] = conf, ch
+        said[:] = _confirm(conf, yes or dry, tr("gw_mip.confirm.panel"), extra=extra)
+    if dry:
+        _r, now, _copy = ops._dry_change(mutate)
+        return {"ok": True, "dry": True, "ver": addresses_ver(now), "changes": box.get("changes") or {},
+                "confirm": box.get("confirm") or []}
     _, res = ops._change(runner, mutate)
     util.log_tr("gw_mip.log.reset")
-    return {"ok": True, "warnings": said + list((res or {}).get("warnings") or []), "text": tr("gw_mip.reset.done")}
+    return {"ok": True, "warnings": said + list((res or {}).get("warnings") or []), "text": tr("gw_mip.reset.done"),
+            "changes": box.get("changes") or {}}
 
 
 def forget(runner, endpoints):
@@ -1488,7 +1978,9 @@ def watch(runner, st, now, last):
     """The light look of the collector: ``ip -o addr show`` + the default route (two commands); a difference from the
     cache — the cache anew (``addresses.machine`` without the network: the NAT pairs of the cache stay). -> True when
     the cache was written, False — the same, None — not looked at this round."""
-    if not (in_list(st) or src_map(st) or direct_of(st)) and last is not None and 0 <= now - last < WATCH_EVERY:
+    from . import give
+    if not (in_list(st) or src_map(st) or direct_of(st) or give.items_raw(st)) and last is not None and \
+            0 <= now - last < WATCH_EVERY:
         return None
     res = runner.run(["ip", "-o", "addr", "show"])
     if not res.ok:
@@ -1515,7 +2007,7 @@ def gone_state(mp):
     p = (mp or {}).get("in") or {}
     return (tuple(p.get("gone") or ()), bool(p) and not p.get("addrs"), tuple(sorted((mp or {}).get("gone_src", {})
                                                                                     .items())),
-            (mp or {}).get("gone_direct") or "")
+            (mp or {}).get("gone_direct") or "", tuple((mp or {}).get("gone_give") or ()))
 
 
 def tell(prev, now_, names=None, log=None, st=None):
@@ -1547,6 +2039,19 @@ def tell(prev, now_, names=None, log=None, st=None):
         out.append(("gw_mip.log.direct_gone", {"ip": ndir}))
     elif pdir and not ndir and (st is None or direct_of(st) == pdir):
         out.append(("gw_mip.log.direct_back", {"ip": pdir}))     # back — not when a person changed the choice
+    pgv, ngv = set(prev[4] if len(prev) > 4 else ()), set(now_[4] if len(now_) > 4 else ())
+    if ngv - pgv:                                       # 3.3.7.17: an address of the give gone (SPEC-R4 §3.4)
+        out.append(("gw_give.log.addr_gone", {"ips": ", ".join(sorted(ngv - pgv))}))
+    if pgv - ngv:
+        if st is not None:
+            from . import give
+            acc4, acc6 = in_list(st), addresses.in6_list(st)
+            written = set(it["ip"] for it in give.items_raw(st)
+                          if (acc6 if ":" in it["ip"] else acc4) is None or
+                          it["ip"] in (acc6 if ":" in it["ip"] else acc4))     # REV-3317-Sh1 З-3: still taken
+        back_ = sorted(ip for ip in pgv - ngv if st is None or ip in written)
+        if back_:                                       # back — not when a person took it off the give
+            out.append(("gw_give.log.addr_back", {"ips": ", ".join(back_)}))
     for key, kw in out:
         log(key, **kw)
     return out
