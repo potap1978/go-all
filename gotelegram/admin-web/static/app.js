@@ -149,23 +149,6 @@ const i18n = {
     webBlock_need_core: "Requires telemt {v} or newer — update the core.",
     webBlock_need_cert: "No Let's Encrypt certificate for the domain.",
     webBlock_need_addr: "Could not determine the server's public IPv4.",
-    webBlock_need_web_host: "WEB needs a separate name (e.g. www.your-domain): on the main domain WEB disrupts regular links behind the same Wi-Fi. Set it below.",
-    webBlock_need_no_shared443: "WEB on a separate name is incompatible with shared 443 (shared-443 with 3x-ui) — remove it in the SSH menu first.",
-    webHostLabel: "WEB name",
-    webHostPlaceholder: "www.{d}",
-    webHostSet: "Set name",
-    webHostHint: "A subdomain of your domain (one level below it), e.g. www.{d}, with an A record to this server. The DNS check and certificate issuance take a few minutes.",
-    webHostNotSub: "The WEB name must be a subdomain of your domain {d} — e.g. www.{d}.",
-    webDomainExample: "your-domain",
-    dnsMissingOne: "Address {ips} is not in the DNS of {name} — clients using a link to {name} will not reach it; add an A record. If the address is kept as an SSH backup, that is intended.",
-    dnsMissingMany: "Addresses {ips} are not in the DNS of {name} — clients using a link to {name} will not reach them; add A records. If the addresses are kept as SSH backups, that is intended.",
-    edgeDnsLegend: "DNS — the address is in the domain's A records, WEB — in the WEB name's A records.",
-    webHostBad: "This does not look like a domain name: no spaces, only Latin letters, digits, dots and hyphens, up to 253 characters.",
-    webHostApplying: "Checking DNS and expanding the certificate — up to two minutes…",
-    webLegacyWarn: "WEB runs on the main domain and disrupts regular links behind the same Wi-Fi — set a separate name below and hand out new WEB links.",
-    webHostLegacyHint: "After the name change the old WEB links stop working and the proxy reconnects for a few seconds — hand out the new WEB links to everyone.",
-    webResultUnknown: "No answer from the installer — the operation may still be running. Check the WEB state in a minute.",
-    webBusy: "Another WEB action is still running — wait for it to finish.",
     showWebQr: "WEB QR",
     qrWebTitle: "Scan WEB proxy (Desktop 7.1+)",
     webLinkHint: "WEB proxy for Telegram Desktop 7.1+: MTProxy inside plain HTTPS. The client warns that it runs the provider's page in the background — that is Telegram's standard notice.",
@@ -443,23 +426,6 @@ const i18n = {
     webBlock_need_core: "Нужно ядро telemt {v} или новее — обновите ядро.",
     webBlock_need_cert: "Для домена нет сертификата Let's Encrypt.",
     webBlock_need_addr: "Не удалось определить публичный IPv4 сервера.",
-    webBlock_need_web_host: "Для WEB нужно отдельное имя (например, www.ваш-домен): на основном домене WEB мешает обычным ссылкам за тем же Wi-Fi. Задайте его ниже.",
-    webBlock_need_no_shared443: "WEB на отдельном имени несовместим с общим 443 (shared-443 с 3x-ui) — сначала снимите его в SSH-меню.",
-    webHostLabel: "Имя WEB",
-    webHostPlaceholder: "www.{d}",
-    webHostSet: "Задать имя",
-    webHostHint: "Поддомен вашего домена (на уровень ниже него), например www.{d}, с A-записью на этот сервер. Проверка DNS и выпуск сертификата займут несколько минут.",
-    webHostNotSub: "Имя WEB должно быть поддоменом вашего домена {d} — например www.{d}.",
-    webDomainExample: "ваш-домен",
-    dnsMissingOne: "Адрес {ips} не указан в DNS {name} — клиенты по ссылке на {name} на него не попадут; добавьте A-запись. Если адрес оставлен запасным для SSH — так и задумано.",
-    dnsMissingMany: "Адреса {ips} не указаны в DNS {name} — клиенты по ссылке на {name} на них не попадут; добавьте A-записи. Если адреса оставлены запасными для SSH — так и задумано.",
-    edgeDnsLegend: "DNS — адрес есть в A-записях домена, WEB — в A-записях имени WEB.",
-    webHostBad: "Это не похоже на имя домена: без пробелов, только латиница, цифры, точки и дефисы, не длиннее 253 символов.",
-    webHostApplying: "Проверяю DNS и расширяю сертификат — до двух минут…",
-    webLegacyWarn: "WEB работает на основном домене и мешает обычным ссылкам за тем же Wi-Fi — задайте отдельное имя ниже и раздайте новые WEB-ссылки.",
-    webHostLegacyHint: "После смены имени старые WEB-ссылки перестанут работать, а прокси переподключится на несколько секунд — раздайте всем новые WEB-ссылки.",
-    webResultUnknown: "Ответа от установщика не дождались — операция ещё может идти. Проверьте состояние WEB через минуту.",
-    webBusy: "Ещё идёт другое действие с WEB — дождитесь его окончания.",
     showWebQr: "QR WEB",
     qrWebTitle: "Сканирование WEB-прокси (Desktop 7.1+)",
     webLinkHint: "WEB-прокси для Telegram Desktop 7.1+: MTProxy внутри обычного HTTPS. Клиент предупредит, что запускает страницу провайдера в фоне — это штатное сообщение Telegram.",
@@ -1110,9 +1076,7 @@ async function api(path, options = {}) {
     res = await fetch(apiUrl(path), { ...rest, headers, credentials: "same-origin", signal: guard.signal });
   } catch (err) {
     if (err && (err.name === "TimeoutError" || err.name === "AbortError")) {
-      const timeoutErr = new Error(`${t("requestTimeout")} (${Math.round(budget / 1000)}s)`);
-      timeoutErr.code = "timeout";
-      throw timeoutErr;
+      throw new Error(`${t("requestTimeout")} (${Math.round(budget / 1000)}s)`);
     }
     throw err;
   } finally {
@@ -1127,13 +1091,7 @@ async function api(path, options = {}) {
     throw new Error(info.error || t("authRequired"));
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.ok === false) {
-    // код отказа install.sh (need_web_host…) едет вместе с ошибкой: экран
-    // переводит его сам, а не показывает текст на языке сервера
-    const err = new Error(data.error || `HTTP ${res.status}`);
-    if (data.data && data.data.code) err.code = String(data.data.code);
-    throw err;
-  }
+  if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
   // Запрос прошёл — значит сессия уже есть, и держать токен дальше незачем.
   // Пока он лежит в sessionStorage и уходит с каждым запросом, срок сессии
   // ничего не решает: вкладка входила бы заново сама, вечно.
@@ -1199,14 +1157,6 @@ let _webBusy = false;
 // приедет из overview, и без этого до следующего цикла висела английская.
 let _webData = null;
 const WEB_CARRIERS = ["https", "websocket", "https-lanes", "websocket-lanes"];
-// Отдельное имя WEB: полную проверку делает install.sh, здесь — только мусор
-// последняя метка — не одни цифры: «1.2.3.45» certbot'у не нужен
-const WEB_HOST_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+(?![0-9]+$)[a-z0-9-]{2,63}$/;
-// Имя бесполезно без Pro-домена и сертификата, без ядра с WEB и без публичного
-// IPv4: install.sh откажет или выпустит сертификат впустую
-const WEB_HOST_BLOCKERS = ["need_pro", "need_cert", "need_core", "need_addr"];
-// web-host на сервере ждёт до 420 с (два certbot, перестройка, откат) — браузер дольше
-const WEB_HOST_CLIENT_TIMEOUT_MS = 450000;
 
 async function renderWeb() {
   if (_webInFlight || _webBusy) return;
@@ -1234,18 +1184,6 @@ async function _renderWebInner(fromCache = false) {
     let html = `<div style="margin-bottom:6px">${escapeHtml(t("webState"))}: <b>${escapeHtml(on ? t("webOn") : t("webOff"))}</b>`;
     if (on) html += ` · carrier: <code>${escapeHtml(String(d.carrier || ""))}</code> · bridge: <b>${bridge}</b>`;
     html += `</div>`;
-    if (d.web_host) {
-      html += `<div style="margin-bottom:6px">${escapeHtml(t("webHostLabel"))}: <code>${escapeHtml(String(d.web_host))}</code></div>`;
-    }
-    // WEB включён по-старому, на основном домене: работает, но мешает обычным ссылкам
-    if (on && d.legacy === true) {
-      html += `<div style="margin-bottom:6px;font-size:13px">⚠️ ${escapeHtml(t("webLegacyWarn"))}</div>`;
-    }
-    // имя WEB смотрит не на все адреса сервера (нет поля — старый install.sh)
-    const webMissing = dnsIpList(d.dns_web_missing);
-    if (d.web_host && webMissing.length) {
-      html += `<div style="margin-bottom:6px;font-size:13px">⚠️ ${escapeHtml(dnsMissingText(String(d.web_host), webMissing))}</div>`;
-    }
     if (!on && d.blocker) {
       html += `<div style="margin-bottom:6px;font-size:13px;opacity:.8">${escapeHtml(t("webBlock_" + d.blocker).replace("{v}", String(d.min_core || "")))}</div>`;
     }
@@ -1266,29 +1204,7 @@ async function _renderWebInner(fromCache = false) {
       html += `<button data-web="on" ${d.blocker ? "disabled" : ""}>${escapeHtml(t("webEnable"))}</button>`;
     }
     html += `<button class="ghost" data-web="refresh">${escapeHtml(t("webRefresh"))}</button></div>`;
-    if (!WEB_HOST_BLOCKERS.includes(String(d.blocker || ""))) {
-      // WEB уже работает на основном домене: смена имени перестроит ядро
-      const legacyHint = (on && d.legacy === true) ? " " + t("webHostLegacyHint") : "";
-      const exampleDomain = String(d.domain || "") || t("webDomainExample");
-      html += `<div style="margin-top:10px;font-size:12px;opacity:.7">${escapeHtml(t("webHostHint").split("{d}").join(exampleDomain) + legacyHint)}</div>` +
-        '<div class="panel-actions" style="margin-top:6px">' +
-        `<input data-web-host type="text" maxlength="253" style="flex:1;min-width:180px" autocomplete="off" spellcheck="false" ` +
-        `placeholder="${escapeAttr(t("webHostPlaceholder").split("{d}").join(exampleDomain))}" value="${escapeAttr(String(d.web_host || ""))}" aria-label="${escapeAttr(t("webHostLabel"))}">` +
-        `<button class="ghost" data-web="host">${escapeHtml(t("webHostSet"))}</button></div>`;
-    }
-    // Фоновая перерисовка (раз в 25 с, смена языка) не должна стирать
-    // набираемое имя и выбивать курсор из поля.
-    const prevHost = el.querySelector("[data-web-host]");
-    const typedHost = (prevHost && prevHost.dataset.dirty === "1") ? prevHost.value : null;
-    const hostFocused = !!prevHost && document.activeElement === prevHost;
     el.innerHTML = html;
-    const hostInp = el.querySelector("[data-web-host]");
-    if (hostInp) {
-      if (typedHost !== null) { hostInp.value = typedHost; hostInp.dataset.dirty = "1"; }
-      hostInp.oninput = () => { hostInp.dataset.dirty = "1"; };
-      hostInp.onkeydown = (ev) => { if (ev.key === "Enter") webAction("host"); };
-      if (hostFocused) hostInp.focus();
-    }
     el.querySelectorAll("[data-web]").forEach((b) => { b.onclick = () => webAction(b.getAttribute("data-web")); });
   } catch (e) {
     el.textContent = t("webError") + ": " + (e && e.message ? e.message : "");
@@ -1298,86 +1214,27 @@ async function _renderWebInner(fromCache = false) {
 async function webAction(act) {
   const el = document.getElementById("webBody");
   if (act === "refresh") { _webLastFetch = 0; renderWeb(); return; }
-  if (_webBusy) return;  // Enter в поле имени, пока идёт прошлое действие
   const body = { action: act };
   if (act === "carrier") {
     const sel = el ? el.querySelector("[data-web-carrier]") : null;
     body.carrier = sel ? sel.value : "";
   }
-  if (act === "host") {
-    const inp = el ? el.querySelector("[data-web-host]") : null;
-    body.host = webHostNormalize(inp ? inp.value : "");
-    if (!body.host) { toast("WEB: " + t("webHostBad")); if (inp) inp.focus(); return; }
-    // имя WEB — поддомен основного домена; иначе install.sh откажет, не зовём его
-    if (!webHostIsSub(body.host)) { toast("WEB: " + webHostNotSubText()); if (inp) inp.focus(); return; }
-    toast("WEB: " + t("webHostApplying"));
-  }
-  let needHost = false;
   _webBusy = true;
-  if (el) el.querySelectorAll("button, select, input").forEach((b) => { b.disabled = true; });
+  if (el) el.querySelectorAll("button, select").forEach((b) => { b.disabled = true; });
   try {
     // включение перезапускает telemt и ждёт его готовности — до полутора минут
-    const data = await api("/api/web", { method: "POST", body: JSON.stringify(body),
-      timeout: act === "host" ? WEB_HOST_CLIENT_TIMEOUT_MS : 300000 });
+    const data = await api("/api/web", { method: "POST", body: JSON.stringify(body), timeout: 300000 });
     const message = (data && data.message) ? String(data.message) : t("webDone");
     toast(`WEB: ${message}`);
     addEvent("WEB", message);
-    // имя принято, но смотрит не на все адреса сервера — сказать сразу
-    const missing = act === "host" ? dnsIpList(data && data.dns_missing) : [];
-    if (missing.length) {
-      const warn = dnsMissingText(body.host, missing);
-      toast(`WEB: ⚠️ ${warn}`);
-      addEvent("WEB", warn);
-    }
-    // имя принято — поле дальше показывает то, что пришло с сервера
-    if (act === "host" && el) {
-      const inp = el.querySelector("[data-web-host]");
-      if (inp) delete inp.dataset.dirty;
-    }
   } catch (e) {
-    // коды отказа — своими словами на языке панели, а не текстом сервера
-    const code = (e && e.code) ? String(e.code) : "";
-    const codeText = {
-      need_web_host: "webBlock_need_web_host",
-      need_no_shared443: "webBlock_need_no_shared443",
-      transport: "webResultUnknown",
-      bad_host: "webHostBad",
-      busy: "webBusy",
-    }[code];
-    // ответа не дождались (таймаут браузера, 502/504 прокси) — install.sh мог
-    // ещё работать: «итог не известен», а не «ошибка»
-    const unknown = code === "timeout" || /^HTTP 50[234]\b/.test(String((e && e.message) || ""));
-    const message = code === "web_host_not_sub" ? webHostNotSubText()
-      : codeText ? t(codeText)
-      : (unknown ? t("webResultUnknown") : ((e && e.message) ? e.message : t("webError")));
-    needHost = code === "need_web_host";
+    const message = (e && e.message) ? e.message : t("webError");
     toast("WEB: " + message);
     addEvent("WEB", message);
   }
   _webBusy = false;
   _webLastFetch = 0;
-  await renderWeb();
-  // включение отказало без имени — сразу ставим курсор в поле имени
-  if (needHost) {
-    const inp = document.querySelector("#webBody [data-web-host]");
-    if (inp) inp.focus();
-  }
-}
-
-// Основной домен — из последнего web-status; не известен — не судим.
-function webHostIsSub(host) {
-  const domain = String((_webData && _webData.domain) || "").toLowerCase().replace(/\.$/, "");
-  return !domain || host.endsWith("." + domain);
-}
-
-function webHostNotSubText() {
-  const domain = String((_webData && _webData.domain) || "") || t("webDomainExample");
-  return t("webHostNotSub").split("{d}").join(domain);
-}
-
-function webHostNormalize(value) {
-  const host = String(value || "").trim().toLowerCase().replace(/\.$/, "");
-  return WEB_HOST_RE.test(host) ? host : "";
+  renderWeb();
 }
 
 async function warpProbe() {
@@ -1635,20 +1492,6 @@ function roleLabel(role) {
   return label === key ? t("roleOther") : label;
 }
 
-// Адреса из ответа install.sh: массив или строка через пробел.
-function dnsIpList(raw) {
-  const list = typeof raw === "string" ? raw.split(/\s+/) : (Array.isArray(raw) ? raw : []);
-  return list.map((ip) => String(ip || "").trim()).filter(Boolean);
-}
-
-// «Адрес X не указан в DNS имени»: не ошибка сама по себе (адрес мог остаться
-// запасным для SSH) — текст объясняет последствие.
-function dnsMissingText(name, ips) {
-  return t(ips.length === 1 ? "dnsMissingOne" : "dnsMissingMany")
-    .split("{ips}").join(ips.join(", "))
-    .split("{name}").join(name);
-}
-
 // Карточка появляется только при нескольких внешних адресах. На обычной машине
 // строка была бы одна и повторяла бы то, что уже написано в «адресе привязки».
 function renderEdgeIps(payload = {}) {
@@ -1661,28 +1504,19 @@ function renderEdgeIps(payload = {}) {
   const dom = $("#edgeIpsDomain");
   if (dom) dom.textContent = payload.domain || "";
 
-  // DNS сверяли (dig ответил) — только тогда утверждаем «есть/нет в DNS».
-  // Старый install.sh поля dns не отдаёт: тогда отметок и плашек нет.
-  const dns = (payload.dns && typeof payload.dns === "object") ? payload.dns : {};
-  const dnsChecked = dns.checked === true;
-
   // Плашка только при поломке: пока запасной вход цел, писать о нём нечего.
   const warnBox = $("#edgeIpsWarn");
   if (warnBox) {
-    const parts = [];
     const ssh = payload.ssh || {};
     const text = String(ssh.warning || "").trim();
     if (ssh.ok === false && text) {
-      parts.push(`<div><strong>${escapeHtml(t("edgeSshBad"))}</strong> ${escapeHtml(text)}</div>`);
+      warnBox.hidden = false;
+      warnBox.innerHTML =
+        `<strong>${escapeHtml(t("edgeSshBad"))}</strong> ${escapeHtml(text)}`;
+    } else {
+      warnBox.hidden = true;
+      warnBox.textContent = "";
     }
-    if (dnsChecked) {
-      [[payload.domain, dns.domain_missing], [payload.web_host, dns.web_missing]].forEach(([name, raw]) => {
-        const missing = dnsIpList(raw);
-        if (name && missing.length) parts.push(`<div>⚠️ ${escapeHtml(dnsMissingText(String(name), missing))}</div>`);
-      });
-    }
-    warnBox.hidden = parts.length === 0;
-    warnBox.innerHTML = parts.join("");
   }
 
   const body = $("#edgeIpsBody");
@@ -1702,14 +1536,8 @@ function renderEdgeIps(payload = {}) {
     const reach = String(e.reach || "");
     const mark = reach === "ok" ? "✓" : (reach === "down" ? "✗" : "⚠");
     const cls = reach === "ok" ? "ok" : (reach === "down" ? "err" : "warn");
-    // отметка DNS: домен всегда, имя WEB — если задано (dns_web = null — нет)
-    const tags = [];
-    if (dnsChecked && typeof e.dns_domain === "boolean") tags.push("DNS " + (e.dns_domain ? "✓" : "✗"));
-    if (dnsChecked && typeof e.dns_web === "boolean") tags.push("WEB " + (e.dns_web ? "✓" : "✗"));
-    const dnsTag = tags.length
-      ? ` <small class="muted" title="${escapeAttr(t("edgeDnsLegend"))}">${escapeHtml(tags.join(" · "))}</small>` : "";
     row.innerHTML =
-      `<span class="edge-ip">${escapeHtml(String(e.ip || ""))}${dnsTag}</span>` +
+      `<span class="edge-ip">${escapeHtml(String(e.ip || ""))}</span>` +
       `<span data-label="${escapeAttr(t("edgeW15"))}">${fmtBytes(e.b15m)}</span>` +
       `<span data-label="${escapeAttr(t("edgeW1h"))}">${fmtBytes(e.b1h)}</span>` +
       `<span data-label="${escapeAttr(t("edgeW1d"))}">${fmtBytes(e.b1d)}</span>` +

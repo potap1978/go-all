@@ -385,8 +385,6 @@ TELEMT_RESTART_DEBOUNCE_SECONDS = float(os.getenv("GOTELEGRAM_TELEMT_RESTART_DEB
 _LAST_TELEMT_RESTART = 0.0
 # True, пока висит отложенный (коалесцирующий) рестарт telemt — второй не нужен
 _TELEMT_RESTART_PENDING = False
-# True — в конфиг попало то, что ядро читает только при старте ([web.limits])
-_TELEMT_RESTART_REQUIRED = False
 
 
 class FileLockTimeout(Exception):
@@ -921,42 +919,6 @@ def _hum_bytes(n, user_id: Optional[int] = None) -> str:
 # Сколько адресов показывать на экране. Сорок строк — это около 2.6 КБ текста,
 # втрое ниже потолка Telegram даже с предупреждением о запасном входе.
 EDGE_MAX_ROWS = 40
-# С отметками DNS строка длиннее на ~15 знаков, и снизу встают плашки о
-# пропущенных адресах: строк меньше, адресов в плашке — не больше DNS_LIST_MAX.
-EDGE_MAX_ROWS_DNS = 30
-DNS_LIST_MAX = 8
-
-
-def _dns_ip_list(raw: Any) -> List[str]:
-    """Список адресов из ответа install.sh: массив или строка через пробел."""
-    if isinstance(raw, str):
-        raw = raw.split()
-    if not isinstance(raw, list):
-        return []
-    return [str(ip).strip() for ip in raw if str(ip).strip()]
-
-
-def _dns_missing_text(user_id: Optional[int], name: str, ips: List[str]) -> str:
-    """Плашка «адрес X не указан в DNS имени»: клиенты по ссылке туда не попадут.
-
-    Не ошибка сама по себе — адрес мог быть оставлен запасным для SSH, — поэтому
-    текст объясняет последствие, а не требует чинить.
-    """
-    key = "dns_missing_one" if len(ips) == 1 else "dns_missing_many"
-    listed = ", ".join(ips[:DNS_LIST_MAX]) + (f" (+{len(ips) - DNS_LIST_MAX})" if len(ips) > DNS_LIST_MAX else "")
-    return (_t(user_id, key)
-            .replace("{ips}", html.escape(listed))
-            .replace("{name}", html.escape(name)))
-
-
-def _edge_dns_tag(entry: Dict[str, Any]) -> str:
-    """Отметка адреса в DNS: «DNS ✓», при заданном имени WEB ещё «WEB ✓/✗»."""
-    parts = []
-    if isinstance(entry.get("dns_domain"), bool):
-        parts.append("DNS " + ("✓" if entry["dns_domain"] else "✗"))
-    if isinstance(entry.get("dns_web"), bool):      # null — имя WEB не задано
-        parts.append("WEB " + ("✓" if entry["dns_web"] else "✗"))
-    return " ".join(parts)
 
 
 async def cb_edgeips(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -973,10 +935,6 @@ async def cb_edgeips(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     user_id = _uid(update)
     r = await run_bot_action("edgeips-status", timeout=60)
     ips = r.get("ips") or []
-    # DNS сверяли (dig ответил) — только тогда утверждаем «есть/нет в DNS».
-    # Старый install.sh поля dns не отдаёт: тогда отметок нет вовсе.
-    dns = r.get("dns") if isinstance(r.get("dns"), dict) else {}
-    dns_checked = dns.get("checked") is True
 
     lines = [f"<b>{_t(user_id, 'edge_title')}</b>", ""]
     if not ips:
@@ -988,7 +946,7 @@ async def cb_edgeips(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         # Потолок строк: сообщение Telegram обрывается на 4096 символах, и на
         # машине с несколькими десятками адресов экран падал целиком с
         # «message is too long» — ошибкой, которую safe_edit_message не ловит.
-        shown = ips[:EDGE_MAX_ROWS_DNS if dns_checked else EDGE_MAX_ROWS]
+        shown = ips[:EDGE_MAX_ROWS]
         for e in shown:
             reach = str(e.get("reach") or "")
             mark = "✓" if reach == "ok" else ("✗" if reach == "down" else "⚠")
@@ -997,26 +955,16 @@ async def cb_edgeips(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             # верим про источник.
             addr = html.escape(str(e.get("ip", ""))[:16])
             conns = html.escape(str(e.get("conns", 0)))
-            dns_tag = _edge_dns_tag(e) if dns_checked else ""
             lines.append(
                 f"<code>{addr:<16}"
                 f"{_hum_bytes(e.get('b15m'), user_id):>9}"
                 f"{_hum_bytes(e.get('b1h'), user_id):>9}"
                 f"{_hum_bytes(e.get('b1d'), user_id):>9}</code>  {mark} "
                 f"<i>{_t(user_id, 'edge_conns')}: {conns}</i>"
-                + (f" · <code>{dns_tag}</code>" if dns_tag else "")
             )
         if len(ips) > len(shown):
             lines.append(f"<i>{_t(user_id, 'edge_more').format(n=len(ips) - len(shown))}</i>")
         lines += ["", _t(user_id, "edge_hint")]
-        if dns_checked:
-            lines.append(_t(user_id, "edge_dns_legend"))
-            domain = str(r.get("domain") or (load_json(GOTELEGRAM_CONFIG) or {}).get("domain") or "")
-            web_host = str(r.get("web_host") or "")
-            for name, missing in ((domain, _dns_ip_list(dns.get("domain_missing"))),
-                                  (web_host, _dns_ip_list(dns.get("web_missing")))):
-                if name and missing:
-                    lines += ["", "⚠️ " + _dns_missing_text(user_id, name, missing)]
 
     # Запасной вход по SSH. Показываем только когда он сломан: несколько адресов
     # защищают клиентов, но администратора — лишь до тех пор, пока по запасному
@@ -2020,7 +1968,7 @@ def _clear_text_waiters(context, user_id: int) -> None:
     """Любое нажатие кнопки отменяет ожидание ввода текста, чтобы следующий
     текст не улетел не в тот обработчик (напр. ключ WARP+ вместо имени юзера)."""
     for _k in ("awaiting_warp_key", "awaiting_user_name", "awaiting_user_ip_limit",
-               "awaiting_web_host", "_waiter_since"):
+               "_waiter_since"):
         context.user_data.pop(_k, None)
     _CUSTOM_GIT_WAITERS.pop(user_id, None)
 _CUSTOM_GIT_URL_RE = re.compile(r'^https://[A-Za-z0-9._~:/\-?#\[\]@!$&\'()*+,;=%]+(@[A-Za-z0-9._\-/]+)?$')
@@ -2308,64 +2256,6 @@ async def _render_warp_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 
 # ── WEB-прокси (Telegram Desktop 7.1+) ─────────────────────────────────────
 WEB_CARRIERS = ["https", "websocket", "https-lanes", "websocket-lanes"]
-# Отдельное имя WEB (www.домен): полную проверку (DNS, сертификат) делает
-# install.sh --action=web-host, здесь отсекаем только очевидный мусор, чтобы
-# не гонять certbot ради опечатки с пробелом.
-# Последняя метка — не одни цифры: «1.2.3.45» certbot'у не нужен.
-_WEB_HOST_RE = re.compile(r'^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+(?![0-9]+$)[a-z0-9-]{2,63}$')
-# Худший путь web-host: два certbot по ≤100 с, перестройка WEB с ожиданием
-# старта ядра до 90 с и откат на прежнее имя. Убить install.sh посреди отката
-# хуже, чем подождать.
-_WEB_HOST_TIMEOUT = 420
-# Имя бесполезно без Pro-домена и его сертификата, без ядра с WEB и без
-# публичного IPv4: web_set_host откажет или выпустит сертификат впустую.
-_WEB_HOST_BLOCKERS = ("need_pro", "need_cert", "need_core", "need_addr")
-
-
-def _web_host_is_sub(host: str, domain: str) -> bool:
-    """Имя WEB — поддомен основного домена (www.домен). Домен не известен — не судим."""
-    domain = (domain or "").strip().lower().rstrip(".")
-    return not domain or host.endswith("." + domain)
-
-
-def _web_host_normalize(text: str) -> str:
-    """Имя WEB из ввода: нижний регистр; пусто — ввод не похож на имя домена."""
-    host = (text or "").strip().lower().rstrip(".")
-    return host if _WEB_HOST_RE.match(host) else ""
-
-
-def _web_error_text(user_id: Optional[int], r: Dict) -> str:
-    """Текст отказа install.sh: у блокеров отдельного имени — свои строки бота.
-
-    Сообщение install.sh про need_web_host отсылает к пункту SSH-меню, а в боте
-    имя задаётся кнопкой — поэтому код переводим сами, остальное как есть.
-    """
-    code = str(r.get("code") or "")
-    if code == "need_web_host":
-        return _t(user_id, "web_block_need_web_host")
-    if code == "need_no_shared443":
-        return _t(user_id, "web_block_need_no_shared443")
-    if code == "web_host_not_sub":
-        domain = str((load_json(GOTELEGRAM_CONFIG) or {}).get("domain") or "")
-        return _t(user_id, "web_host_not_sub").replace(
-            "{d}", html.escape(domain or _t(user_id, "web_host_example_domain")))
-    if code == "transport":
-        # таймаут или ответ без JSON: install.sh мог не закончить — итог не известен
-        return _t(user_id, "web_result_unknown")
-    return html.escape(str(r.get("message") or _t(user_id, "web_failed")))
-
-
-def _web_block_text(user_id: Optional[int], blocker: str, min_core: str) -> str:
-    """Почему WEB нельзя включить — по коду блокера из web-status."""
-    texts = {
-        "need_pro": _t(user_id, "web_block_need_pro"),
-        "need_core": _t(user_id, "web_block_need_core").replace("{v}", html.escape(min_core)),
-        "need_cert": _t(user_id, "web_block_need_cert"),
-        "need_addr": _t(user_id, "web_block_need_addr"),
-        "need_web_host": _t(user_id, "web_block_need_web_host"),
-        "need_no_shared443": _t(user_id, "web_block_need_no_shared443"),
-    }
-    return texts.get(blocker) or html.escape(blocker)
 
 
 async def _render_web_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, note: str = "") -> None:
@@ -2385,29 +2275,15 @@ async def _render_web_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, n
         return
     on = bool(r.get("enabled"))
     blocker = str(r.get("blocker") or "")
-    web_host = str(r.get("web_host") or "")
-    # экран ввода имени предупредит, что старые WEB-ссылки перестанут работать
-    context.user_data["web_legacy"] = on and r.get("legacy") is True
     lines.append(f"{_t(user_id, 'web_state')}: <b>{_t(user_id, 'web_on') if on else _t(user_id, 'web_off')}</b>")
-    if web_host:
-        lines.append(f"{_t(user_id, 'web_host_label')}: <code>{html.escape(web_host)}</code>")
     if on:
         bridge = str(r.get("bridge") or "")
         mark = "✅" if bridge == "ok" else ("❌" if bridge == "fail" else "—")
         lines.append(f"carrier: <code>{html.escape(str(r.get('carrier') or ''))}</code> · bridge: {mark}")
-        # WEB включён до 2.10.50 на основном домене: работает, но душит обычные
-        # ee-ссылки за тем же Wi-Fi — владелец должен задать имя и раздать ссылки
-        if r.get("legacy") is True:
-            lines += ["", "⚠️ " + _t(user_id, "web_legacy_warn")]
         if r.get("link"):
             lines += ["", f"<code>{html.escape(str(r.get('link')))}</code>"]
     elif blocker:
-        lines.append(_web_block_text(user_id, blocker, str(r.get("min_core") or "")))
-    # Имя WEB смотрит не на все адреса сервера: клиенты по WEB-ссылке на
-    # пропущенные адреса не попадут. Нет поля (старый install.sh) — молчим.
-    web_missing = _dns_ip_list(r.get("dns_web_missing"))
-    if web_host and web_missing:
-        lines += ["", "⚠️ " + _dns_missing_text(user_id, web_host, web_missing)]
+        lines.append(_t(user_id, f"web_block_{blocker}").replace("{v}", html.escape(str(r.get("min_core") or ""))))
     lines += ["", f"<i>{_t(user_id, 'web_link_hint')}</i>"]
     if note:
         lines += ["", note]
@@ -2424,8 +2300,6 @@ async def _render_web_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, n
         rows.append([InlineKeyboardButton(_t(user_id, "web_btn_off"), callback_data="web_off")])
     elif not blocker:
         rows.append([InlineKeyboardButton(_t(user_id, "web_btn_on"), callback_data="web_on")])
-    if blocker not in _WEB_HOST_BLOCKERS:
-        rows.append([InlineKeyboardButton(_t(user_id, "web_btn_host"), callback_data="web_host")])
     rows.append([InlineKeyboardButton(_t(user_id, "btn_refresh"), callback_data="menu_web")])
     rows.append(_back_row(user_id, "sec_settings"))
     await safe_edit_message(query, "\n".join(lines), reply_markup=InlineKeyboardMarkup(rows), parse_mode="HTML")
@@ -2434,32 +2308,6 @@ async def _render_web_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, n
 async def cb_menu_web(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.callback_query.answer()
     await _render_web_menu(update, context)
-
-
-async def _ask_web_host(update: Update, context: ContextTypes.DEFAULT_TYPE, note: str = "") -> None:
-    """Экран ввода отдельного имени WEB; ответ ловит handle_text_message."""
-    query = update.callback_query
-    user_id = _uid(update)
-    context.user_data["awaiting_web_host"] = True
-    _arm_text_waiter(context)
-    domain = str((load_json(GOTELEGRAM_CONFIG) or {}).get("domain") or "")
-    text = _t(user_id, "web_host_ask").replace("{d}", html.escape(domain or _t(user_id, "web_host_example_domain")))
-    if context.user_data.get("web_legacy"):
-        # WEB уже работает на основном домене: смена имени перестроит ядро
-        text += "\n\n⚠️ " + _t(user_id, "web_host_legacy_warn")
-    if note:
-        text = note + "\n\n" + text
-    await safe_edit_message(
-        query,
-        text,
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_web")]]),
-        parse_mode="HTML",
-    )
-
-
-async def cb_web_host(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.callback_query.answer()
-    await _ask_web_host(update, context)
 
 
 async def _web_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE, action: str, **params) -> None:
@@ -2474,54 +2322,8 @@ async def _web_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE, action
         r = await run_bot_action(action, timeout=300, **params)
     note = ""
     if r.get("status") != "ok":
-        if action == "web-on" and r.get("code") == "need_web_host":
-            # без имени WEB не включить — сразу предлагаем его ввести
-            await _ask_web_host(update, context, note="❌ " + _web_error_text(user_id, r))
-            return
-        note = "❌ " + _web_error_text(user_id, r)
-    elif action == "web-carrier" and params.get("carrier") != "https":
-        # iPhone-клиент умеет только https — предупреждаем сразу при смене
-        note = "⚠️ " + _t(user_id, "web_carrier_ios")
+        note = "❌ " + html.escape(str(r.get("message") or _t(user_id, "web_failed")))
     await _render_web_menu(update, context, note=note)
-
-
-async def set_web_host_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
-    """Ответ на «Отдельное имя WEB»: install.sh --action=web-host и итог."""
-    user_id = update.effective_user.id
-    host = _web_host_normalize(text)
-    if not host:
-        # ожидание НЕ снимаем — человек поправит имя и пришлёт снова
-        await update.message.reply_text(_t(user_id, "web_host_badfmt"))
-        return
-    domain = str((load_json(GOTELEGRAM_CONFIG) or {}).get("domain") or "")
-    if not _web_host_is_sub(host, domain):
-        # не поддомен основного домена — install.sh всё равно откажет; ждём новое имя
-        await update.message.reply_text(_web_error_text(user_id, {"code": "web_host_not_sub"}), parse_mode="HTML")
-        return
-    if _BOT_ACTION_LOCK.locked():
-        await update.message.reply_text(_t(user_id, "warp_busy"))
-        return
-    context.user_data.pop("awaiting_web_host", None)
-    # Между проверкой замка и входом в него нет await: второе сообщение с именем
-    # не встанет в очередь за первым и не запустит certbot ещё раз.
-    async with _BOT_ACTION_LOCK:
-        await update.message.reply_text(_t(user_id, "web_host_applying"))
-        # DNS + certbot --expand + (при включённом WEB) разводка 443
-        r = await run_bot_action("web-host", timeout=_WEB_HOST_TIMEOUT, host=host)
-    ok = r.get("status") == "ok"
-    rows = [[InlineKeyboardButton(_t(user_id, "web_btn_menu"), callback_data="menu_web")]]
-    if not ok:
-        # DNS мог ещё не разойтись — повторить ввод одной кнопкой
-        rows.insert(0, [InlineKeyboardButton(_t(user_id, "web_btn_host"), callback_data="web_host")])
-    if ok:
-        msg = "\u2705 " + html.escape(str(r.get("message") or host))
-        # имя принято, но смотрит не на все адреса сервера — сказать сразу
-        missing = _dns_ip_list(r.get("dns_missing"))
-        if missing:
-            msg += "\n\n\u26a0\ufe0f " + _dns_missing_text(user_id, host, missing)
-    else:
-        msg = "\u26a0\ufe0f " + _web_error_text(user_id, r)
-    await update.message.reply_text(msg, reply_markup=InlineKeyboardMarkup(rows), parse_mode="HTML")
 
 
 async def cb_web_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3004,7 +2806,6 @@ def _strip_web_profiles(lines: List[str]) -> List[str]:
 
 def save_telemt_users(users: Dict[str, str]) -> bool:
     """Persist [access.users] while keeping the rest of the TOML structure."""
-    global _TELEMT_RESTART_REQUIRED
     try:
         os.makedirs(os.path.dirname(TELEMT_CONFIG), exist_ok=True)
         if os.path.exists(TELEMT_CONFIG):
@@ -3037,11 +2838,7 @@ def save_telemt_users(users: Dict[str, str]) -> bool:
         out = _strip_web_profiles(out)
         if any(line.strip() == "[[web.vhosts]]" for line in out):
             out.extend(_web_profile_lines(rendered))
-        had_web_limits = any(line.strip() == "[web.limits]" for line in out)
         out = _ensure_web_limits(out)
-        if not had_web_limits and any(line.strip() == "[web.limits]" for line in out):
-            # [web.limits] ядро читает только при старте — применит его лишь рестарт
-            _TELEMT_RESTART_REQUIRED = True
         tmp = f"{TELEMT_CONFIG}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write("\n".join(out).rstrip() + "\n")
@@ -3066,8 +2863,8 @@ async def _telemt_deferred_restart(delay: float) -> None:
     await sh("systemctl", "--no-block", "restart", TELEMT_SERVICE, timeout=5)
 
 
-async def _telemt_request_restart() -> bool:
-    """Полный рестарт telemt с коалесценцией частых кликов (запасной путь)."""
+async def refresh_telemt_after_user_change() -> bool:
+    """Restart telemt after config user changes, coalescing rapid UI clicks."""
     global _LAST_TELEMT_RESTART, _TELEMT_RESTART_PENDING
     now = time.monotonic()
     if _LAST_TELEMT_RESTART > 0 and now - _LAST_TELEMT_RESTART < TELEMT_RESTART_DEBOUNCE_SECONDS:
@@ -3082,219 +2879,6 @@ async def _telemt_request_restart() -> bool:
     _LAST_TELEMT_RESTART = now
     code, _, _ = await sh("systemctl", "--no-block", "restart", TELEMT_SERVICE, timeout=5)
     return code == 0
-
-
-# ── Правки ключей без рестарта ────────────────────────────────────────────────
-# Рестарт telemt рвёт ВСЕХ клиентов: 443 закрыт ~10 с, ME-пул поднимается заново.
-# Ядро же само перечитывает config.toml (inotify-watcher и SIGHUP) и на лету
-# применяет [access.users], [access.user_max_unique_ips] и (3.5.x) профили WEB.
-# Поэтому: SIGHUP главному процессу и подтверждение через API ядра; не подтвердилось
-# за TELEMT_RELOAD_TIMEOUT — прежний рестарт. Та же логика — у панели и в lib/users.sh.
-#
-# Отзыв ключа (удаление, выключение) горячо — только с 3.5.14: там ядро рвёт живые
-# сессии отозванного секрета. В 3.4.18 и 3.5.5 перезагрузка конфига закрывает лишь
-# новые подключения, а уже открытые жили бы до разрыва — поэтому там рестарт.
-TELEMT_HOT_REVOKE_MIN_VERSION = (3, 5, 14)
-TELEMT_RELOAD_TIMEOUT = float(os.getenv("GOTELEGRAM_TELEMT_RELOAD_TIMEOUT", "8"))
-# watcher ядра: дебаунс 50 мс, разбор и проверка конфига — с запасом
-TELEMT_RELOAD_SETTLE = 0.6
-TELEMT_RELOAD_POLL = 0.25
-_TELEMT_APPLY_PENDING: Optional[Dict[str, Any]] = None
-_TELEMT_APPLY_RUNNING = False
-
-
-def _telemt_version_tuple(raw: Any) -> Tuple[int, ...]:
-    m = re.match(r"\s*v?(\d+)\.(\d+)(?:\.(\d+))?", str(raw or ""))
-    return tuple(int(x or 0) for x in m.groups()) if m else ()
-
-
-def _telemt_api_data(payload: Any) -> Optional[Dict[str, Any]]:
-    if not isinstance(payload, dict) or payload.get("ok") is False:
-        return None
-    data = payload.get("data")
-    return data if isinstance(data, dict) else None
-
-
-def _telemt_int(data: Optional[Dict[str, Any]], key: str) -> int:
-    try:
-        return int((data or {}).get(key) or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _telemt_config_applied(before: Optional[Dict[str, Any]], now: Optional[Dict[str, Any]],
-                           written: float, settled: bool, strict: bool = False) -> bool:
-    """Видит ли работающее ядро config.toml, записанный в момент written (mtime).
-
-    Признаки из GET /v1/system/info (одинаковы в 3.4.18 и 3.5.x):
-    - процесс стартовал в следующую секунду после записи или позже — читал уже новый файл;
-    - у того же процесса вырос config_reload_count — ядро опубликовало новый снимок конфига
-      (счётчик растёт только на опубликованном снимке, не на каждом SIGHUP);
-    - last_config_reload_epoch_secs не раньше записи — снимок успел опубликовать
-      inotify-watcher, и SIGHUP уже ничего не меняет. Этот признак берём лишь после паузы
-      на разбор (settled): в ту же секунду мог лечь снимок от предыдущей записи.
-
-    strict — before снят ДО записи файла: тогда достаточно роста счётчика, а
-    секундный признак по времени не нужен (он путает соседние записи в одну секунду).
-    """
-    if not now:
-        return False
-    written_secs = int(written)
-    started = _telemt_int(now, "process_started_at_epoch_secs")
-    if started > written_secs:
-        return True
-    if (before and started == _telemt_int(before, "process_started_at_epoch_secs")
-            and _telemt_int(now, "config_reload_count") > _telemt_int(before, "config_reload_count")):
-        return True
-    if strict:
-        return False
-    return settled and _telemt_int(now, "last_config_reload_epoch_secs") >= written_secs
-
-
-async def _telemt_api(path: str) -> Optional[Dict[str, Any]]:
-    return _telemt_api_data(await telemt_api_get(path))
-
-
-def _telemt_not_found(payload: Any) -> bool:
-    """Ответ API ядра «такого ключа нет» (404, error.code = not_found)."""
-    if not isinstance(payload, dict) or payload.get("ok") is not False:
-        return False
-    err = payload.get("error")
-    code = err.get("code") if isinstance(err, dict) else err
-    return str(code or "") == "not_found"
-
-
-async def _telemt_users_in_runtime(names: List[str]) -> bool:
-    """Новые ключи видны работающему ядру (поле in_runtime в GET /v1/users/{имя})."""
-    for name in names:
-        payload = await telemt_api_get(f"/v1/users/{quote(name, safe='')}")
-        # Ключа уже нет в config.toml (успели удалить) — проверять нечего. Прочие
-        # ok:false (401, 5xx, ядро не разобрало файл) — не подтверждение.
-        if _telemt_not_found(payload):
-            continue
-        data = _telemt_api_data(payload)
-        if not data or data.get("in_runtime") is not True:
-            return False
-    return True
-
-
-async def telemt_reload_mark() -> Optional[Dict[str, Any]]:
-    """Снимок /v1/system/info ДО записи config.toml — точка отсчёта для подтверждения.
-
-    Рост config_reload_count от этого снимка однозначно значит «ядро опубликовало
-    конфиг, записанный после него». None — API молчит, подтверждение по-старому.
-    """
-    return await _telemt_api("/v1/system/info")
-
-
-async def telemt_hot_reload(revoke: bool = False, names: Optional[List[str]] = None,
-                            before: Optional[Dict[str, Any]] = None) -> bool:
-    """Применить записанный config.toml без рестарта. False — нужен прежний рестарт.
-
-    before — снимок telemt_reload_mark() до записи файла (или None).
-    """
-    names = list(names or [])
-    strict = bool(before)
-    if _TELEMT_RESTART_REQUIRED:
-        return False
-    code, out, _ = await sh("systemctl", "is-active", TELEMT_SERVICE, timeout=5)
-    if code != 0 or out.strip() != "active":
-        return False
-    try:
-        written = os.stat(TELEMT_CONFIG).st_mtime
-    except OSError:
-        return False
-    info = await _telemt_api("/v1/system/info")
-    if not info:
-        return False  # API ядра молчит — подтвердить нечем
-    if revoke and _telemt_version_tuple(info.get("version")) < TELEMT_HOT_REVOKE_MIN_VERSION:
-        return False
-    deadline = time.monotonic() + TELEMT_RELOAD_TIMEOUT
-    # SIGHUP до того, как ядро повесило обработчик, по умолчанию убивает процесс:
-    # шлём только ядру, которое уже не меньше секунды в статусе ready
-    while True:
-        if _telemt_config_applied(before, info, written, False, strict):
-            if await _telemt_users_in_runtime(names):
-                return True
-        init = await _telemt_api("/v1/runtime/initialization") or {}
-        ready_at = _telemt_int(init, "ready_at_epoch_secs")
-        if init.get("status") == "ready" and ready_at and time.time() - ready_at >= 2:  # ready_at округлён вниз до секунды
-            break
-        if time.monotonic() >= deadline:
-            return False
-        await asyncio.sleep(TELEMT_RELOAD_POLL * 2)
-        info = await _telemt_api("/v1/system/info")
-        if not info:
-            return False
-    code, out, _ = await sh("systemctl", "show", "-p", "MainPID", "--value", TELEMT_SERVICE, timeout=5)
-    pid = int(out.strip()) if code == 0 and out.strip().isdigit() else 0
-    if pid <= 1:
-        return False
-    # Пока читали MainPID, ядро могли перезапустить (install.sh, панель): новый
-    # процесс до регистрации обработчика SIGHUP от него умрёт. Тот же старт
-    # процесса до и после чтения PID — значит PID принадлежит готовому ядру.
-    again = await _telemt_api("/v1/system/info")
-    if (not again or _telemt_int(again, "process_started_at_epoch_secs")
-            != _telemt_int(info, "process_started_at_epoch_secs")):
-        # без HUP: новый процесс, стартовавший после записи, уже читал свежий файл
-        return bool(_telemt_config_applied(before, again, written, False, strict)
-                    and await _telemt_users_in_runtime(names))
-    try:
-        os.kill(pid, signal.SIGHUP)
-    except OSError:
-        return False
-    sent = time.monotonic()
-    while time.monotonic() < deadline:
-        await asyncio.sleep(TELEMT_RELOAD_POLL)
-        now = await _telemt_api("/v1/system/info")
-        settled = time.monotonic() - sent >= TELEMT_RELOAD_SETTLE
-        if (_telemt_config_applied(before or info, now, written, settled, strict)
-                and await _telemt_users_in_runtime(names)):
-            return True
-    return False
-
-
-async def _telemt_apply_worker() -> None:
-    """Один исполнитель на все правки: пока применяет одну, следующие копятся в одну."""
-    global _TELEMT_APPLY_PENDING, _TELEMT_APPLY_RUNNING, _TELEMT_RESTART_REQUIRED
-    try:
-        while _TELEMT_APPLY_PENDING is not None:
-            job, _TELEMT_APPLY_PENDING = _TELEMT_APPLY_PENDING, None
-            try:
-                applied = await telemt_hot_reload(job["revoke"], sorted(job["names"]), job.get("before"))
-            except Exception as e:
-                logger.warning(f"telemt hot reload failed: {e}")
-                applied = False
-            if applied:
-                logger.info("telemt: config applied without restart")
-                continue
-            logger.info("telemt: hot reload not confirmed, restarting")
-            _TELEMT_RESTART_REQUIRED = False
-            await _telemt_request_restart()
-    finally:
-        _TELEMT_APPLY_RUNNING = False
-
-
-async def refresh_telemt_after_user_change(change: str = "add", names: Optional[List[str]] = None,
-                                           before: Optional[Dict[str, Any]] = None) -> bool:
-    """Применить правку ключей в config.toml: перезагрузка конфига, рестарт — запасной путь.
-
-    change: "add" (новый или включённый ключ — его имя в names), "limit" (лимит IP),
-    "revoke" (удалённый или выключенный ключ). Применение идёт фоном, как и прежний
-    рестарт с --no-block: ответ в Telegram не ждёт ядро.
-    before — telemt_reload_mark(), снятый до записи файла. В объединённом задании
-    берём снимок последней записи: рост счётчика от него покрывает и прежние.
-    """
-    global _TELEMT_APPLY_PENDING, _TELEMT_APPLY_RUNNING
-    job = _TELEMT_APPLY_PENDING or {"revoke": False, "names": set()}
-    job["revoke"] = job["revoke"] or change == "revoke"
-    job["names"].update(n for n in (names or []) if n)
-    job["before"] = before
-    _TELEMT_APPLY_PENDING = job
-    if not _TELEMT_APPLY_RUNNING:
-        _TELEMT_APPLY_RUNNING = True
-        spawn_task(_telemt_apply_worker())
-    return True
 
 
 async def telemt_api_get(path: str) -> Optional[Dict[str, Any]]:
@@ -3437,53 +3021,13 @@ def get_web_link_for_secret(secret: str) -> Optional[str]:
         return None
     # Только когда WEB реально собран в конфиге ядра: флаг мог остаться от
     # ядра без WEB, и ссылка была бы мёртвой.
-    core = _web_core_info()
-    if core is None or not core[0]:
-        return None
-    # Имя — из WEB-vhost ядра: при отдельном имени WEB capability считается от
-    # него, и ссылка с основным доменом была бы мёртвой.
-    host = core[1] or domain
-    return f"tg://webproxy?server={host}&secret=dd{secret}"
-
-
-# (mtime_ns, size, inode) → (WEB-listener есть, host vhost). Карточка ключа и
-# ряд QR спрашивают ссылку по нескольку раз, а файл с сотнями профилей WEB
-# тяжёлый: перечитываем, только когда он сменился.
-_WEB_CORE_CACHE: Dict[str, Any] = {"sig": None, "info": None}
-
-
-def _web_core_info() -> Optional[Tuple[bool, str]]:
-    """(WEB собран в конфиге ядра, host первого [[web.vhosts]]); None — не прочитать."""
     try:
-        st = os.stat(TELEMT_CONFIG)
-        sig = (st.st_mtime_ns, st.st_size, st.st_ino)
-        if _WEB_CORE_CACHE["sig"] == sig:
-            return _WEB_CORE_CACHE["info"]
         with open(TELEMT_CONFIG, "r", encoding="utf-8", errors="ignore") as f:
-            core = f.read()
+            if '\ntransport = "web"' not in "\n" + f.read():
+                return None
     except OSError:
         return None
-    info = ('\ntransport = "web"' in "\n" + core, _web_vhost_host(core))
-    _WEB_CORE_CACHE.update(sig=sig, info=info)
-    return info
-
-
-def _web_vhost_host(core: str) -> str:
-    """host первого [[web.vhosts]] из текста конфига ядра; пусто — нет."""
-    in_vhost = False
-    for raw in core.splitlines():
-        line = raw.strip()
-        if line.startswith("["):
-            in_vhost = line == "[[web.vhosts]]"
-            continue
-        key, eq, value = line.partition("=")
-        # ровно ключ host (не hosts/hostname), значение без хвостового комментария
-        if in_vhost and eq and key.strip() == "host":
-            value = value.strip()
-            if value.startswith('"'):
-                return value[1:].split('"', 1)[0]
-            return value.split("#", 1)[0].strip()
-    return ""
+    return f"tg://webproxy?server={domain}&secret=dd{secret}"
 
 
 def _main_secret() -> str:
@@ -4121,20 +3665,16 @@ async def set_user_ip_limit_from_text(update: Update, context: ContextTypes.DEFA
     # Никаких await к Telegram под межпроцессным локом — только работа с файлами.
     try:
         async with FileLock(USER_LOCK_FILE):
-            # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
-            mark = await telemt_reload_mark()
             records = load_user_records()
             if name not in records:
                 saved = None
             else:
                 limits = load_user_max_unique_ips()
-                # тот же лимит — конфиг не трогаем: ядру нечего применять
-                limit_changed = limits.get(name, 0) != limit
                 if limit > 0:
                     limits[name] = limit
                 else:
                     limits.pop(name, None)
-                saved = save_user_max_unique_ips(limits) if limit_changed else True
+                saved = save_user_max_unique_ips(limits)
     except FileLockTimeout:
         await update.message.reply_text(_t(user_id, "user_config_busy"))
         return False          # конфиг занят — пусть повторит ввод
@@ -4144,8 +3684,7 @@ async def set_user_ip_limit_from_text(update: Update, context: ContextTypes.DEFA
     if not saved:
         await update.message.reply_text(_t(user_id, "user_save_failed"))
         return True
-    if limit_changed:
-        await refresh_telemt_after_user_change("limit", before=mark)
+    await refresh_telemt_after_user_change()
     # Единицу сохранить нельзя — normalize_max_unique_ips отвергает её раньше.
     tail = ""
     await update.message.reply_text(
@@ -4195,13 +3734,10 @@ async def cb_user_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await query.answer()
     try:
         async with FileLock(USER_LOCK_FILE):
-            # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
-            mark = await telemt_reload_mark()
             active = load_telemt_users()
             disabled = load_disabled_users()
             records = load_user_records()
             record = records.get(name)
-            changed = False
             if not record:
                 saved = None
                 enabled = False
@@ -4213,7 +3749,6 @@ async def cb_user_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     saved = True
                     secret = ""
                 else:
-                    changed = True
                     secret = str(record.get("secret", ""))
                     if enabled:
                         disabled.pop(name, None)
@@ -4234,9 +3769,7 @@ async def cb_user_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not saved:
         await safe_edit_message(query, _t(user_id, "user_state_save_failed"), reply_markup=back)
         return
-    if changed:
-        # выключение — отзыв ключа; включение — новый ключ, его ядро обязано увидеть
-        await refresh_telemt_after_user_change("add" if enabled else "revoke", [name] if enabled else [], before=mark)
+    await refresh_telemt_after_user_change()
     message = _tf(user_id, "user_enabled_msg" if enabled else "user_disabled_msg", html.escape(name))
     await safe_edit_message(
         query,
@@ -4283,20 +3816,16 @@ async def cb_user_delete_confirm(update: Update, context: ContextTypes.DEFAULT_T
     await query.answer()
     try:
         async with FileLock(USER_LOCK_FILE):
-            # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
-            mark = await telemt_reload_mark()
             active = load_telemt_users()
             disabled = load_disabled_users()
             records = load_user_records()
-            was_active = name in active
-            had_limit = False
             if name == "main" or name not in records:
                 saved = None
             else:
                 active.pop(name, None)
                 disabled.pop(name, None)
                 limits = load_user_max_unique_ips()
-                had_limit = limits.pop(name, None) is not None
+                limits.pop(name, None)
                 saved = save_telemt_users(active) and save_disabled_users(disabled) and save_user_max_unique_ips(limits)
     except FileLockTimeout:
         await safe_edit_message(query, _t(user_id, "user_config_busy"),
@@ -4308,12 +3837,7 @@ async def cb_user_delete_confirm(update: Update, context: ContextTypes.DEFAULT_T
     if not saved:
         await safe_edit_message(query, _t(user_id, "user_save_failed"))
         return
-    # ключ из disabled_users.json ядру не известен — отзывать в нём нечего,
-    # а без него и без лимита конфиг ядра не изменился вовсе
-    if was_active:
-        await refresh_telemt_after_user_change("revoke", before=mark)
-    elif had_limit:
-        await refresh_telemt_after_user_change("limit", before=mark)
+    await refresh_telemt_after_user_change()
     await safe_edit_message(
         query,
         _tf(user_id, "user_deleted", html.escape(name)),
@@ -4330,8 +3854,6 @@ async def create_user_from_text(update: Update, context: ContextTypes.DEFAULT_TY
         return False
     try:
         async with FileLock(USER_LOCK_FILE):
-            # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
-            mark = await telemt_reload_mark()
             records = load_user_records()
             if name in records:
                 saved = None
@@ -4350,7 +3872,7 @@ async def create_user_from_text(update: Update, context: ContextTypes.DEFAULT_TY
     if not saved:
         await update.message.reply_text(_t(user_id, "user_save_failed"))
         return False
-    await refresh_telemt_after_user_change("add", [name], before=mark)
+    await refresh_telemt_after_user_change()
     link = await get_proxy_link_for_secret(secret)
     await update.message.reply_text(
         f"<b>{_t(user_id, 'user_created')}</b>\n\n"
@@ -5733,7 +5255,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         "web_on": cb_web_on,
         "web_off": cb_web_off,
         "web_carrier": cb_web_carrier,
-        "web_host": cb_web_host,
         "warp_probe": cb_warp_probe,
         "warp_on_free": cb_warp_on_free,
         "warp_off": cb_warp_off,
@@ -5910,9 +5431,6 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
             r = await run_bot_action("warp-key", timeout=360, key=key)
         ok = r.get("status") == "ok"
         await update.message.reply_text(("\u2705 " if ok else "\u26a0\ufe0f ") + str(r.get("message", r)))
-        return
-    if context.user_data.get("awaiting_web_host", False):
-        await set_web_host_from_text(update, context, update.message.text)
         return
     # ВАЖНО: ожидание снимаем ТОЛЬКО после успешной обработки. Раньше здесь стоял
     # .pop(), и он срабатывал ДО валидации: пользователь вводил имя с недопустимым

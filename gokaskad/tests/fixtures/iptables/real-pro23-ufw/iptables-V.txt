@@ -1,1 +1,0 @@
-iptables v1.8.10 (nf_tables)

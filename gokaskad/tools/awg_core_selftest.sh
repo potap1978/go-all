@@ -6,9 +6,6 @@
 # Запуск: bash tools/awg_core_selftest.sh          (exit 0 = всё зелёное)
 # На машине с /usr/local/bin/{amneziawg-go,awg} секции 2–3 неприменимы (awg_*_bin найдёт их первыми).
 set -u
-# macOS: Homebrew bash без LANG/LC_ALL после «LC_ALL=C команда» внутри функции заново берёт язык у CoreFoundation,
-# а в подшелле (fork без exec) это иногда SIGSEGV — фоновая egress_ensure_awg падала, не дойдя до сети.
-[ "$(uname -s)" = Darwin ] && [ -z "${LANG:-}${LC_ALL:-}" ] && export LANG=en_US.UTF-8
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Другой продукт: AWG_SELFTEST_SCRIPT=<скрипт с режимом --lib>, AWG_SELFTEST_BIN=<каталог bin/>.
 S="${AWG_SELFTEST_SCRIPT:-$ROOT_DIR/install.sh}"
@@ -31,7 +28,7 @@ lib() {
         KASKAD_DIR="$KAS_TMP/kaskad"; KASKAD_CONF="$KASKAD_DIR/config"; BOT_STATE_DIR="$KASKAD_DIR/bot_state"
         EGRESS_DIR="$KASKAD_DIR/egress"; AWG_DIR="$EGRESS_DIR/awg"; AWG_GO="$AWG_DIR/amneziawg-go"; AWG_TOOL="$AWG_DIR/awg"
         mkdir -p "$KASKAD_DIR" "$BOT_STATE_DIR"
-        AWG_REPO="anten-ka/no-such-repo-$$"; KASKAD_ARCH="amd64"
+        AWG_REPO="potap1978/no-such-repo-$$"; KASKAD_ARCH="amd64"
         export KASKAD_AWG_ROOTS="$KAS_ROOTS" GOINST_TOKEN_FILE="$KAS_TMP/goinst-token"
         unset GH_TOKEN GITHUB_TOKEN GITHUB_PAT
         kaskad_gh_curl(){ return 1; }   # сети нет; проверке нужна «сеть» — она подменяет функцию сама
@@ -58,8 +55,7 @@ grep -q 'update_token=$(kaskad_gh_token)' "$S" && ok "self_update ищет кл�
 grep -q 'ip route replace unreachable default table "$table" metric 1000' "$S" && ok "нога AWG fail-closed: unreachable-маршрут в таблице fwmark" || no "нет unreachable-маршрута в таблице fwmark (мёртвая нога утечёт напрямую)"
 a=$(lineof 'ip route replace unreachable default table "$table" metric 1000'); b=$(lineof '[ -n "$go" ] && [ -n "$tool" ] || continue')
 [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok "unreachable ставится ДО проверки ядра (без ядра нога закрыта, а не течёт)" || no "unreachable после проверки ядра: нога без ядра утечёт напрямую" "unreachable=$a core-check=$b"
-grep -qF "link set dev %i mtu \\\$\\\${MTU:-1280} up" "$S" && ! grep -q 'link set dev %i mtu 1200' "$S" \
-    && ok "MTU kawg — из env ноги (по карте сервера, 1232…1280; §6.1 2026-10-07), не 1200" || no "MTU kawg вписан числом"
+grep -q 'ip link set "$iface" up mtu 1200' "$S" && ok "MTU kawg = 1200 (решение владельца 2026-10-04)" || no "MTU kawg не 1200"
 grep -qF "{ grep -qE '\"protocol\": *\"vless\"' \"\$EGRESS_CFG\" 2>/dev/null && ! grep -q 'tcpKeepAliveInterval'" "$S" && ok "самолечение меню ищет tcpKeepAliveInterval только при VLESS-outbound в конфиге (пул из AWG не перезапускается)" || no "самолечение меню перезапускает пул без VLESS при каждом входе"
 grep -qF '{ [ "${EGRESS_MSS:-0}" -gt 0 ] 2>/dev/null && ! grep -q '"'"'tcpMaxSeg'"'"'' "$S" && ok "самолечение меню ищет tcpMaxSeg только при включённом EGRESS_MSS" || no "самолечение меню при EGRESS_MSS=0 перезапускает egress каждый раз"
 for f in amneziawg-go-linux-amd64 amneziawg-go-linux-arm64 awg-linux-amd64 awg-linux-arm64; do
@@ -89,7 +85,7 @@ out=$(KAS_ROOTS="$TMP/empty" lib 'egress_ensure_awg; echo "RC=$?"'); rc=$(rc_of 
 printf '%s' "$txt" | grep -qF 'bin/amneziawg-go-linux-amd64' && printf '%s' "$txt" | grep -qF 'bin/awg-linux-amd64' && ok "сообщение называет оба файла" || no "сообщение не называет файлы"
 printf '%s' "$txt" | grep -q 'приватный' && printf '%s' "$txt" | grep -qF 'меню 8 → 6' && ok "сообщение объясняет причину (приватный) и где ключ (меню 8 → 6)" || no "нет причины/подсказки про ключ"
 printf '%s' "$txt" | grep -qF "$AWGD/amneziawg-go" && ok "сообщение называет путь для ручной раскладки ($AWGD)" || no "нет пути для ручной раскладки"
-printf '%s' "$txt" | grep -q 'Введите \(ключ GitHub\|GitHub PAT\)' && no "приглашение ввести PAT показано без терминала" || ok "без терминала ключ не спрашивается"
+printf '%s' "$txt" | grep -q 'Введите GitHub PAT' && no "приглашение ввести PAT показано без терминала" || ok "без терминала ключ не спрашивается"
 [ ! -e "$AWGD/amneziawg-go" ] && [ ! -e "$AWGD/awg" ] && ok "обрывков в $AWGD не осталось" || no "остались файлы в $AWGD"
 
 echo "── 4. kaskad_gh_token: порядок источников ──"
@@ -152,14 +148,11 @@ put_old
 out=$(KAS_ROOTS="$TMP/empty" lib 'egress_ensure_awg 3; echo "RC=$?"'); rc=$(rc_of "$out"); txt=$(printf '%s' "$out" | strip)
 [ "$rc" = "0" ] && is_old && no_left && ok "ядра 3.1 нигде нет → прежнее не тронуто, rc=0 (ключи 1.x/2.0 работают)" || no "прежнее ядро тронуто" "rc=$rc"
 printf '%s' "$txt" | grep -qF 'нужно ядро 3.1' && printf '%s' "$txt" | grep -qF 'меню 8 → 6' && printf '%s' "$txt" | grep -qF 'git -C /opt/kaskad-pro pull' && ok "честное предупреждение: ключ 3.x не подключится; ключ GitHub или свежий клон" || no "нет предупреждения про ядро 3.1" "$(printf '%s' "$txt" | tail -4 | tr '\n' '|')"
-printf '%s' "$txt" | grep -q 'Введите \(ключ GitHub\|GitHub PAT\)' && no "без терминала спросили PAT" || ok "без терминала PAT не спрашивается"
+printf '%s' "$txt" | grep -q 'Введите GitHub PAT' && no "без терминала спросили PAT" || ok "без терминала PAT не спрашивается"
 
 put_old; rm -f "$TMP/net.calls"
-# Обрываем, когда загрузка уже идёт: ждём первого вызова kaskad_gh_curl (до 15 с), а не фиксированные 2 с —
-# на занятой машине подшелл не успевал дойти до сети и проверка падала зря.
-out=$(KAS_ROOTS="$TMP/empty" lib "$NETSTUB"' kaskad_gh_curl(){ echo "$2" >> "$KAS_TMP/net.calls"; sleep 20; return 1; }; ( egress_ensure_awg 3 >/dev/null 2>&1 ) & p=$!; i=0; while [ ! -s "$KAS_TMP/net.calls" ] && kill -0 $p 2>/dev/null && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done; kill $p 2>/dev/null; wait $p 2>/dev/null; echo "RC=$?"')
-if [ ! -s "$TMP/net.calls" ]; then no "загрузка ядра не началась — обрывать было нечего" "rc=$(rc_of "$out"): 143 — за 15 с не дошла до сети, 139 — bash упал (SIGSEGV), иначе egress_ensure_awg вышел сам"
-else is_old && ok "оборванная загрузка (Ctrl-C, обрыв SSH) — рабочее ядро на месте" || no "после обрыва загрузки ядра нет на месте" "$(ls -la "$AWGD" 2>&1 | tr '\n' '|')"; fi
+out=$(KAS_ROOTS="$TMP/empty" lib "$NETSTUB"' kaskad_gh_curl(){ echo "$2" >> "$KAS_TMP/net.calls"; sleep 20; return 1; }; ( egress_ensure_awg 3 >/dev/null 2>&1 ) & p=$!; sleep 2; kill $p 2>/dev/null; wait $p 2>/dev/null; echo KILLED')
+[ -s "$TMP/net.calls" ] && is_old && ok "оборванная загрузка (Ctrl-C, обрыв SSH) — рабочее ядро на месте" || no "после обрыва загрузки ядра нет на месте" "$(ls -la "$AWGD" 2>&1 | tr '\n' '|')"
 out=$(KAS_ROOTS="$TMP/empty" lib 'egress_ensure_awg 3; echo "RC=$?"'); [ "$(rc_of "$out")" = "0" ] && is_old && ok "следующий запуск после обрыва: прежнее ядро цело" || no "после обрыва следующий запуск потерял ядро" "rc=$(rc_of "$out")"
 mkdir -p "$AWGD/.stage.fresh1" "$AWGD/.stage.stale1" "$AWGD/.stage.stale1.fb"; touch -t 202001010000 "$AWGD/.stage.stale1" "$AWGD/.stage.stale1.fb"
 out=$(KAS_ROOTS="$TMP/empty" lib 'egress_ensure_awg 3; echo "RC=$?"')

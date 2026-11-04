@@ -21,21 +21,3 @@ awg-quick                 sha256 f4bb0f5d63665ade87f0cb9f2185c43515cff09868637eb
   совпадает с awg-quick релиза v3.1.20260812 (продукт его не вызывает).
 
 Проверка: bash tools/awg_core_selftest.sh (раздел 7 — бинарники понимают 3.x).
-
-xray (Kaskad PRO 3.3.4) — «Прокси для API Telegram» и шлюз: /etc/kaskad/egress/xray, копия шлюза /opt/kaskad/gw/xray.
-В репозитории не лежит: качается с github.com/XTLS/Xray-core/releases/download/v26.3.27/<архив> и сверяется по SHA-256
-(install.sh egress_xray_pin; gw/xray.py XRAY_VERSION, XRAY_SHA256 — те же; tests/test_334_xray.py держит их равными).
-Суммы архивов — из официальных <архив>.dgst выпуска (SHA2-256), сверены со скачанными архивами 2026-10-14.
-Чужой xray сервера (/usr/local/bin, x-ui, PATH) не берётся. Смена версии — правкой всех трёх мест и живой проверкой:
-после 26.3.27 REALITY по умолчанию требует minClientVer 26.3.27 (клиенты mihomo — FlClash, Clash Verge — шлют 1.8.2
-и отсекаются: задать minClientVer явно), allowInsecure — ошибка без даты, VLESS/Trojan без TLS запрещены.
-
-Xray-linux-64.zip         sha256 23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae
-  xray в нём              sha256 8255dd939c34cf966cc91517b6324dd3c8d0bcf49ffac8beca049a38c46845ed
-Xray-linux-arm64-v8a.zip  sha256 4d30283ae614e3057f730f67cd088a42be6fdf91f8639d82cb69e48cde80413c
-  xray в нём              sha256 c2d20a7045250497083afea0d79db0672f6c89a25aaaf37c92de034d6b764b04
-Xray-linux-arm32-v7a.zip  sha256 c7265ae13c63ca0241a037df4ef960ad37938c8a67d984cc08834b2cfdf5654b
-  xray в нём              sha256 b7ea2a82185f0f7a59510b01b24a93cc3c45529dabbf3c97970ad66c49c6b882
-  «xray version» → «Xray 26.3.27 (Xray, Penetrates Everything.) d2758a0».
-
-Проверка: bash tools/egress_xray_selftest.sh; python3 -m unittest tests.test_334_xray.

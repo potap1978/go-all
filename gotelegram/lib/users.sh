@@ -91,139 +91,12 @@ users_link() {
     generate_proxy_link "$host" "$port" "$secret" "$mask_host"
 }
 
-# ── Правки ключей без рестарта ────────────────────────────────────────────────
-# Рестарт telemt рвёт ВСЕХ клиентов: 443 закрыт ~10 с, ME-пул поднимается заново.
-# Ядро же само перечитывает config.toml (inotify-watcher и SIGHUP) и на лету
-# применяет [access.users], [access.user_max_unique_ips] и (3.5.x) профили WEB.
-# Поэтому: SIGHUP главному процессу и подтверждение через API ядра; не подтвердилось
-# за GOTELEGRAM_TELEMT_RELOAD_TIMEOUT секунд — прежний restart_telemt. Та же логика —
-# у бота и панели.
-# Отзыв ключа горячо — только с 3.5.14: там ядро рвёт живые сессии отозванного
-# секрета. В 3.4.18 и 3.5.5 перезагрузка закрывает лишь новые подключения, а уже
-# открытые жили бы до разрыва — поэтому там рестарт.
-USERS_HOT_REVOKE_MIN="3.5.14"
-USERS_TELEMT_API="${USERS_TELEMT_API:-http://127.0.0.1:9091}"
-
-_users_api() { curl -s --max-time 2 "${USERS_TELEMT_API}$1" 2>/dev/null; }
-
-# «старт_процесса число_перезагрузок последняя_перезагрузка версия»; пусто — API молчит
-_users_sysinfo() {
-    _users_api /v1/system/info | jq -r 'select(.ok == true) | .data
-        | "\(.process_started_at_epoch_secs // 0) \(.config_reload_count // 0) \(.last_config_reload_epoch_secs // 0) \(.version // "")"' 2>/dev/null
-}
-
-# «статус момент_готовности» из /v1/runtime/initialization
-_users_init_state() {
-    _users_api /v1/runtime/initialization | jq -r 'select(.ok == true) | .data
-        | "\(.status // "") \(.ready_at_epoch_secs // 0)"' 2>/dev/null
-}
-
-# $1 >= $2 по номеру версии
-_users_ver_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
-
-# Видит ли ядро конфиг, записанный в момент $1 (mtime). Признаки /v1/system/info
-# (одинаковы в 3.4.18 и 3.5.x): процесс стартовал позже записи; у того же процесса
-# вырос config_reload_count (растёт только на опубликованном снимке); снимок не
-# раньше записи — его успел опубликовать inotify-watcher, это берём лишь после паузы
-# на разбор ($2=1): в ту же секунду мог лечь снимок от предыдущей записи.
-# $3 $4 — старт и счётчик до SIGHUP, $5 $6 $7 — старт, счётчик, последний снимок сейчас.
-_users_config_applied() {
-    local written="$1" settled="$2" b_started="$3" b_count="$4" started="$5" count="$6" last="$7" v
-    for v in "$written" "$started" "$count" "$last"; do [[ "$v" =~ ^[0-9]+$ ]] || return 1; done
-    [ "$started" -gt "$written" ] && return 0
-    if [[ "$b_started" =~ ^[0-9]+$ && "$b_count" =~ ^[0-9]+$ ]] \
-        && [ "$started" = "$b_started" ] && [ "$count" -gt "$b_count" ]; then
-        return 0
-    fi
-    [ "$settled" = 1 ] && [ "$last" -ge "$written" ]
-}
-
-# Новые ключи видны работающему ядру (in_runtime в GET /v1/users/{имя}).
-# Имени уже нет в config.toml (ok=false) — проверять нечего.
-_users_in_runtime() {
-    local name state
-    for name in "$@"; do
-        state=$(_users_api "/v1/users/${name}" | jq -r '
-            if .ok == false then "gone" elif .data.in_runtime == true then "yes" else "no" end' 2>/dev/null)
-        case "$state" in gone|yes) ;; *) return 1 ;; esac
-    done
-    return 0
-}
-
-# telemt_hot_reload add|limit|revoke [имена новых ключей]
-# 0 — ядро подтвердило новый конфиг без рестарта; 1 — нужен рестарт.
-telemt_hot_reload() {
-    local change="${1:-add}"; shift
-    local timeout="${GOTELEGRAM_TELEMT_RELOAD_TIMEOUT:-8}" written started count last version
-    local st ready_at b_started b_count pid i=0 j=0 max settled
-    [[ "$timeout" =~ ^[0-9]+$ ]] || timeout=8
-    max=$(( timeout * 4 ))
-    command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 1
-    systemctl is-active --quiet "$TELEMT_SERVICE" 2>/dev/null || return 1
-    written=$(stat -c %Y "$TELEMT_CONFIG" 2>/dev/null || stat -f %m "$TELEMT_CONFIG" 2>/dev/null)
-    [[ "$written" =~ ^[0-9]+$ ]] || return 1
-    read -r started count last version <<< "$(_users_sysinfo)"
-    [ -n "$version" ] || return 1   # API ядра молчит — подтвердить нечем
-    if [ "$change" = "revoke" ] && ! _users_ver_ge "$version" "$USERS_HOT_REVOKE_MIN"; then
-        return 1
-    fi
-    # SIGHUP до того, как ядро повесило обработчик, по умолчанию убивает процесс:
-    # шлём только ядру, которое уже не меньше секунды в статусе ready
-    while :; do
-        if _users_config_applied "$written" 0 "" "" "$started" "$count" "$last" && _users_in_runtime "$@"; then
-            return 0
-        fi
-        read -r st ready_at <<< "$(_users_init_state)"
-        if [ "$st" = "ready" ] && [[ "$ready_at" =~ ^[1-9][0-9]*$ ]] \
-            && [ $(( $(date +%s) - ready_at )) -ge 2 ]; then
-            break
-        fi
-        i=$(( i + 2 )); [ "$i" -ge "$max" ] && return 1
-        sleep 0.5
-        read -r started count last version <<< "$(_users_sysinfo)"
-        [ -n "$version" ] || return 1
-    done
-    b_started="$started"; b_count="$count"
-    pid=$(systemctl show -p MainPID --value "$TELEMT_SERVICE" 2>/dev/null)
-    [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || return 1
-    kill -HUP "$pid" 2>/dev/null || return 1
-    while [ "$i" -lt "$max" ]; do
-        sleep 0.25
-        i=$(( i + 1 )); j=$(( j + 1 ))
-        settled=0; [ "$j" -ge 3 ] && settled=1
-        read -r started count last version <<< "$(_users_sysinfo)"
-        if _users_config_applied "$written" "$settled" "$b_started" "$b_count" "$started" "$count" "$last" \
-            && _users_in_runtime "$@"; then
-            return 0
-        fi
-    done
-    return 1
-}
-
-# telemt_apply_user_change add|limit|revoke [имена] — перезагрузка конфига, рестарт — запасной путь
-telemt_apply_user_change() {
-    telemt_hot_reload "$@" && return 0
-    restart_telemt
-}
-
-# _users_commit блок add|revoke [имена новых ключей]
 _users_commit() {
-    local block="$1" change="${2:-add}" web_limits_added=0
-    shift 2 2>/dev/null || shift $#
+    local block="$1"
     [ -n "$block" ] || { log_error "$(t usr_empty_block)"; return 1; }
-    # Конфиг до 2.10.46: синхронизация профилей WEB допишет [web.limits], а его
-    # ядро читает только при старте — такую правку применит лишь рестарт.
-    if grep -q '^\[\[web\.vhosts\]\]' "$TELEMT_CONFIG" 2>/dev/null \
-        && ! grep -q '^\[web\.limits\]' "$TELEMT_CONFIG" 2>/dev/null; then
-        web_limits_added=1
-    fi
     replace_telemt_users_block "$block" "$TELEMT_CONFIG" || { log_error "$(t usr_write_failed)"; return 1; }
     validate_telemt_config >/dev/null 2>&1 || { log_error "$(t usr_config_invalid)"; return 1; }
-    if [ "$web_limits_added" = 1 ]; then
-        restart_telemt >/dev/null 2>&1 || log_warning "$(t usr_restart_failed)"
-    else
-        telemt_apply_user_change "$change" "$@" >/dev/null 2>&1 || log_warning "$(t usr_restart_failed)"
-    fi
+    restart_telemt >/dev/null 2>&1 || log_warning "$(t usr_restart_failed)"
     return 0
 }
 
@@ -237,7 +110,7 @@ _users_add_locked() {
     block=$(get_telemt_users_block "$TELEMT_CONFIG" 2>/dev/null)
     block="${block}
 \"${name}\" = \"${secret}\""
-    _users_commit "$block" add "$name" || return 1
+    _users_commit "$block" || return 1
     log_success "$(tf usr_created "$name")"
     # Секрет, ссылку и QR печатает НЕ эта функция, а menu_users — после того, как
     # перерисует список. Раньше блок выводился здесь, следом цикл рисовал таблицу
@@ -256,7 +129,7 @@ _users_delete_locked() {
         { key=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", key); gsub(/^"|"$/, "", key)
           if (key != n) print }')
     [ -z "$block" ] && { log_error "$(t usr_last_key)"; return 1; }
-    _users_commit "$block" revoke || return 1
+    _users_commit "$block" || return 1
     # осиротевший лимит убираем — иначе он висит на несуществующем имени
     lim=$(get_telemt_ip_limits_block "$TELEMT_CONFIG" 2>/dev/null | awk -v n="$name" -F= '
         { key=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", key); gsub(/^"|"$/, "", key)
@@ -279,14 +152,6 @@ _users_set_ip_limit_locked() {
     # ПОСЛЕ записи — человек узнавал о проблеме из жалоб. Ноль по-прежнему означает
     # «нет персонального лимита», минимальное осмысленное значение — 2.
     if [ "$limit" = "1" ]; then log_error "$(t usr_limit_min_err)"; return 1; fi
-    # тот же лимит — конфиг не трогаем: ядру нечего применять, а без перемен в
-    # конфиге подтвердить перезагрузку нечем и пришлось бы рестартовать
-    local cur; cur=$(users_ip_limit "$name")
-    if [ "${cur:-0}" = "$limit" ]; then
-        if [ "$limit" -gt 0 ]; then log_success "$(tf usr_limit_set "$name" "$limit")"
-        else log_success "$(tf usr_limit_cleared "$name")"; fi
-        return 0
-    fi
     block=$(get_telemt_ip_limits_block "$TELEMT_CONFIG" 2>/dev/null | awk -v n="$name" -F= '
         { key=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", key); gsub(/^"|"$/, "", key)
           if (key != n) print }')
@@ -294,7 +159,7 @@ _users_set_ip_limit_locked() {
 \"${name}\" = ${limit}"
     [ -z "$block" ] && block="# нет персональных лимитов"
     replace_telemt_ip_limits_block "$block" "$TELEMT_CONFIG" || { log_error "$(t usr_write_failed)"; return 1; }
-    telemt_apply_user_change limit >/dev/null 2>&1 || log_warning "$(t usr_restart_failed)"
+    restart_telemt >/dev/null 2>&1 || log_warning "$(t usr_restart_failed)"
     if [ "$limit" -gt 0 ]; then log_success "$(tf usr_limit_set "$name" "$limit")"
     else log_success "$(tf usr_limit_cleared "$name")"; fi
     return 0

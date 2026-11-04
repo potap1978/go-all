@@ -1,6 +1,0 @@
-#!/bin/bash
-set -o pipefail
-
-# KASKAD PRO v2.11 (test stub)
-KASKAD_VERSION="2.11"
-KASKAD_DIR="/etc/kaskad"
