@@ -50,7 +50,7 @@ done
 # Не `-H @-`: при `curl … | bash` stdin — это сам скрипт, curl съел бы его остаток.
 # В каждом вызове curl первым идёт `-q`: не читать ~/.curlrc. Там у root бывает
 # verbose или trace — и заголовок с токеном ушёл бы на экран и в журнал.
-auth_header() { printf 'Authorization: token %s\n' "$PAT"; }
+auth_header() { [ -z "$PAT" ] || printf 'Authorization: token %s\n' "$PAT"; }
 
 # Качаем через raw.githubusercontent (CDN) — быстро. Но у raw свой кэш на пять минут
 # (cache-control: max-age=300) на URL ВЕТКИ: обновление, запущенное сразу после пуша,
