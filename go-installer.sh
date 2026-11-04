@@ -1576,6 +1576,11 @@ token_load() {
     TOKEN=""; TOKEN_FROM=""; return 1
 }
 
+# token_required — требуется ли ключ доступа. Репозиторий potap1978/go-all
+# публичный: ключ не нужен ни для скачивания, ни для опроса версий.
+# 0 = true = ключ требуется; 1 = false = не требуется.
+token_required() { return 1; }
+
 # Сохраняем так, чтобы ключ не оказался доступен никому, кроме root:
 # каталог 0700, файл 0600, режим выставляется ДО записи через umask.
 token_save() {
@@ -1760,6 +1765,8 @@ token_prompt() {
 
 # Вызывается перед всем, чему ключ нужен.
 ensure_token() {
+    # Публичный репозиторий: ключ не требуется.
+    token_required || return 0
     [ -n "$TOKEN" ] && return 0
     token_load && return 0
     token_prompt
@@ -1769,6 +1776,8 @@ ensure_token() {
 # портов и карта портов работают и без него, а требовать ключ ради того,
 # чтобы посмотреть занятые порты, было бы враньём про необходимость.
 token_startup() {
+    # Публичный репозиторий: ключ не требуется.
+    token_required || { [ -n "$TOKEN" ] || token_load; return 0; }
     [ -n "${GOINST_NO_TOKEN_CHECK:-}" ] && { [ -n "$TOKEN" ] || token_load; return 0; }
     if [ -z "$TOKEN" ] && ! token_load; then
         say "$(bi "Ключа доступа нет — без него не скачать ни один продукт." "No access key — no product can be downloaded without it.")"
@@ -14661,7 +14670,7 @@ ui_act() {  # ui_act <действие пункта>
 # Первый экран: нет ключа — ввод ключа; сведения свежие — меню; иначе
 # заставка с опросом GitHub.
 ui_first_screen() {
-    if [ -z "${TOKEN:-}" ]; then ui_root nokey
+    if token_required && [ -z "${TOKEN:-}" ]; then ui_root nokey
     elif [ -n "${GOINST_NO_NET:-}" ]; then ui_root menu
     elif ver_cache_read "${PRODUCTS[0]}" main >/dev/null 2>&1; then ui_root menu
     elif ui_poll_start; then ui_root splash
@@ -14712,7 +14721,7 @@ ui_main() {
             ui_model_load
             if [ "$UI_SCR" = splash ]; then if [ -n "$UI_POLLERR" ]; then ui_root err; else ui_root menu; fi; fi
         fi
-        if [ "$UI_SCR" = menu ] && [ "$refresh" -gt 0 ] && [ -n "${TOKEN:-}" ] && [ -z "${UI_POLLDIR:-}" ] && [ $(( SECONDS - last_poll )) -ge "$refresh" ] && ! gh_limited >/dev/null; then
+        if [ "$UI_SCR" = menu ] && [ "$refresh" -gt 0 ] && [ -z "${UI_POLLDIR:-}" ] && [ $(( SECONDS - last_poll )) -ge "$refresh" ] && ! gh_limited >/dev/null; then
             ui_poll_start; last_poll=$SECONDS
         fi
         # ←→ на графике статистики и у карточки «Защиты» листают.
