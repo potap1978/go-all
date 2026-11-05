@@ -1898,18 +1898,19 @@ fetch_raw() {
     fi
     rm -f "$cfg" "${GH_DOWN_FILE:-}"
     if [ "$rc" -ne 0 ] || [ ! -s "$dest" ]; then
+        say "$(bi "URL: ${url} — код curl ${rc}" "URL: ${url} — curl code ${rc}")" >&2
         # Ни до какого ответа GitHub дело не дошло: имя, соединение, TLS,
         # обрыв. Ключ тут не проверялся, винить его нельзя.
         if _gh_net_rc "$rc"; then
             err "$(bi "Не скачалось: ${repo}@${ref}/${path}. GitHub не ответил ни на одну из ${GH_TRIES} попыток. Причина: $(gh_net_reason "$rc") (код curl ${rc}). Ключ тут ни при чём." "Download failed: ${repo}@${ref}/${path}. GitHub answered none of ${GH_TRIES} attempts. Cause: $(gh_net_reason "$rc") (curl code ${rc}). The key is not at fault.")"
             return 1
         fi
-        err "$(bi "Не скачалось: ${repo}@${ref}/${path}. Проверьте ключ (нужен доступ на чтение к ${repo}), ветку и сеть." "Download failed: ${repo}@${ref}/${path}. Check the key (read access to ${repo} is required), the branch and the network.")"
+        err "$(bi "Не скачалось: ${repo}@${ref}/${path} (curl ${rc}). Проверьте сеть сервера: curl -I https://raw.githubusercontent.com" "Download failed: ${repo}@${ref}/${path} (curl ${rc}). Check the server network: curl -I https://raw.githubusercontent.com")"
         return 1
     fi
     # Страховка от страницы ошибки вместо скрипта.
     if ! looks_like_script "$dest"; then
-        err "$(bi "Скачанный файл не похож на скрипт (нет shebang) — вероятно, 404 или неверный ключ." "The downloaded file does not look like a script (no shebang) — probably a 404 or a wrong key.")"
+        err "$(bi "Скачанный файл не похож на скрипт (нет shebang) — вероятно, 404 или страница ошибки." "The downloaded file does not look like a script (no shebang) — probably a 404 or an error page.")"
         return 1
     fi
     return 0
