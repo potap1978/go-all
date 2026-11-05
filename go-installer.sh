@@ -1884,6 +1884,16 @@ fetch_raw() {
     fi
     GH_WHAT="${path}"
     gh_curl --config "$cfg" -o "$dest" "$url" >/dev/null; rc=$?
+    # Публичный репозиторий: невалидный токен в /opt/go-installer/token не должен
+    # блокировать скачивание. При ошибке с токеном — повтор анонимно.
+    if [ "$rc" -ne 0 ] && [ -n "$TOKEN" ]; then
+        {
+            echo 'silent'; echo 'location'; echo 'fail'
+            gh_cfg_net; echo 'max-time = 180'
+        } > "$cfg"
+        url="https://raw.githubusercontent.com/${repo}/${ref}/${path}"
+        gh_curl --config "$cfg" -o "$dest" "$url" >/dev/null; rc=$?
+    fi
     rm -f "$cfg" "${GH_DOWN_FILE:-}"
     if [ "$rc" -ne 0 ] || [ ! -s "$dest" ]; then
         # Ни до какого ответа GitHub дело не дошло: имя, соединение, TLS,
