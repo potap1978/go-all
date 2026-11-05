@@ -1884,15 +1884,17 @@ fetch_raw() {
     fi
     GH_WHAT="${path}"
     gh_curl --config "$cfg" -o "$dest" "$url" >/dev/null; rc=$?
-    # Публичный репозиторий: невалидный токен в /opt/go-installer/token не должен
-    # блокировать скачивание. При ошибке с токеном — повтор анонимно.
-    if [ "$rc" -ne 0 ] && [ -n "$TOKEN" ]; then
-        {
-            echo 'silent'; echo 'location'; echo 'fail'
-            gh_cfg_net; echo 'max-time = 180'
-        } > "$cfg"
-        url="https://raw.githubusercontent.com/${repo}/${ref}/${path}"
-        gh_curl --config "$cfg" -o "$dest" "$url" >/dev/null; rc=$?
+    # Репозиторий публичный: при любой ошибке (невалидный токен, DNS-пины,
+    # HTTP 4xx) — пробуем напрямую через системный DNS, без токена и без пинов.
+    if [ "$rc" -ne 0 ] || [ ! -s "$dest" ]; then
+        local t
+        for t in "$sha" "$ref"; do
+            [ -n "$t" ] || continue
+            url="https://raw.githubusercontent.com/${repo}/${t}/${path}"
+            curl -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" >/dev/null 2>&1
+            rc=$?
+            [ "$rc" -eq 0 ] && [ -s "$dest" ] && break
+        done
     fi
     rm -f "$cfg" "${GH_DOWN_FILE:-}"
     if [ "$rc" -ne 0 ] || [ ! -s "$dest" ]; then
