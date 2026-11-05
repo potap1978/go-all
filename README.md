@@ -3,7 +3,7 @@
 Установка:
 
 ```bash
-bash <(curl -fsSL https://github.com/potap1978/go-all/releases/download/v1.2.6/go-installer.sh)
+bash <(curl -fsSL https://github.com/potap1978/go-all/releases/latest/download/go-installer.sh)
 ```
 
 Локальная установка:
