@@ -203,7 +203,7 @@ class ViewMarkupTest(unittest.TestCase):
         acts = jsparts.function(js, "ibActs")
         self.assertIn('if (psCan(r)) more.push({ label: t("ps.settings"), icon: "sliders", on: () => psOpen(r) });', acts)
         card = jsparts.function(js, "ibUxCard")
-        for need in ('portLabel: t("ps.settings")', "wait: psWaitOf(r.kind)", "onPort: () => psOpen(r)", "rowExtra: row ? [psCfgNode(r), psLastNode("):
+        for need in ('portLabel: t("ps.settings")', "wait: psWaitOf(r.kind)", "onPort: () => psOpen(r)", "rowExtra: row ? [r.kind === \"tt\" ? null : psCfgNode(r), psLastNode("):
             self.assertIn(need, card)
         ux = read("ux.js")
         self.assertIn("r.portLabel || t(lang, 'pc.changePort')", ux)

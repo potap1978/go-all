@@ -19,7 +19,8 @@ import { join } from "node:path";
 
 const BASE = process.argv[2], CHROME = process.argv[3];
 const prof = mkdtempSync(join(tmpdir(), "k3rows-"));
-const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
+const chrome = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--password-store=basic",
+  "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
   "--hide-scrollbars", "--window-size=1440,900", "about:blank"], { stdio: "ignore", detached: true });
 const stop = () => { try { process.kill(-chrome.pid, "SIGKILL"); } catch (e) { try { chrome.kill("SIGKILL"); } catch (x) { /* нет */ } } try { rmSync(prof, { recursive: true, force: true }); } catch (e) { /* нет */ } };
 process.on("exit", stop);

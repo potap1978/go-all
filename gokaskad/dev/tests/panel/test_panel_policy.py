@@ -229,7 +229,12 @@ class RevTest(PolicyCase):
         g0["fail"] = "direct"
         pol["probes"]["speed"]["max_mb"] = 1
         sp = self.ok("GET", "/api/gw/probes/speed")
-        res = self.ok("PUT", "/api/gw/policy", {"policy": pol, "rev": doc["rev"]})
+        # «напрямую» of «main» sends its people past the exits — only with the consent (REV-direct-consent-all С2)
+        before = self.state_bytes()
+        self.assertEqual(self.err(409, "PUT", "/api/gw/policy", {"policy": pol, "rev": doc["rev"]})["code"],
+                         "direct_ok")
+        self.assertEqual(self.state_bytes(), before)
+        res = self.ok("PUT", "/api/gw/policy", {"policy": pol, "rev": doc["rev"], "direct_ok": True})
         self.assertEqual(res["rev"], doc["rev"] + 1)
         now = self.policy()["policy"]
         self.assertEqual([g["name"] for g in now["groups"] if g["id"] == gid], ["Стриминг"])
@@ -403,16 +408,104 @@ class GroupsTest(PolicyCase):
         doc = self.err(400, "DELETE", "/api/gw/groups/%s?rev=%d&exits_to=%s&reassign=direct&tg_proxy_to=main"
                        % (gid, self.rev(), ru))
         self.assertEqual(doc["code"], "field")
-        # with everything: the exits to main, the person direct, the bot's proxy to main — rebuilt
+        # with everything: the exits to main, the person direct, the bot's proxy to main — rebuilt; «direct» sends his
+        # device past the exits — only with the consent (REV-direct-consent-all С2)
         self.write("/etc/systemd/system/kaskad-egress.service", "[Unit]\n")
-        doc = self.ok("DELETE", "/api/gw/groups/%s?rev=%d&exits_to=main&reassign=direct&tg_proxy_to=main"
-                      % (gid, self.rev()))
+        q = "/api/gw/groups/%s?rev=%d&exits_to=main&reassign=direct&tg_proxy_to=main" % (gid, self.rev())
+        self.assertEqual(self.err(409, "DELETE", q)["code"], "direct_ok")
+        self.assertEqual(self.err(400, "DELETE", q + "&direct_ok=yes")["code"], "field")
+        doc = self.ok("DELETE", q + "&direct_ok=1")
         self.assertEqual((doc["uses"], doc["refs"]["users"]), (["tg_proxy"], [self.uid]))
         st = state.load()
         self.assertEqual(model.get_user(st, self.uid)["route"]["via"], "direct")
         pol = P.load(st)
         self.assertEqual((pol["tg_proxy_group"], P.group_of(pol, self.aid)["id"]), ("main", "main"))
         self.assertTrue([c for c in self.w.runner.calls if c[0][:1] == ["systemd-run"] and "--egress-tg-rebuild" in c[0]])
+
+
+class DirectGroupTest(PolicyCase):
+    """«Мимо выходов» through the «если все выходы недоступны» of a GROUP (REV-direct-consent-all С2): ``cfg.leak`` read
+    only the route's own «при отказе», so the policy of a group, a route into such a group, a group deleted with its
+    routes «напрямую» and an exit moved into such a group sent devices past the exits unasked. Now each is the rule of
+    every writer of the path (CONTRACT §3 п. 2): the dry run says ``need``, without ``direct_ok`` — 409 ``direct_ok``
+    with the list, nothing written; with it — written and said in the journal. On the code before the fix all red."""
+
+    LOG = "Путь трафика: правка групп выходов ведёт мимо выходов, подтверждено"
+
+    def asked(self, method, path, body, consent):
+        """The dry run names «Телефон», the write without the consent is 409 ``direct_ok`` with him and writes nothing,
+        with ``consent`` (a body or a query) — written. -> the answer of the write."""
+        dry = self.ok(method, path + ("&" if "?" in path else "?") + "dry=1", body)
+        self.assertEqual((dry.get("need"), [x["device"]["name"] for x in dry.get("direct") or ()]),
+                         ("direct_ok", ["Телефон"]))
+        before = self.state_bytes()
+        e = self.err(409, method, path, body)
+        self.assertEqual((e["code"], e["data"]["need"], [x["device"]["id"] for x in e["data"]["direct"]]),
+                         ("direct_ok", "direct_ok", [self.did]))
+        self.assertEqual(e["error"], "1 устройство пойдёт мимо выходов — подтвердите.")
+        self.assertEqual(self.state_bytes(), before)
+        self.assertNotIn(self.LOG, self.log())
+        if isinstance(consent, dict):
+            res = self.ok(method, path, dict(body, **consent))
+        else:
+            res = self.ok(method, path + consent, body)
+        self.assertNotEqual(self.state_bytes(), before)
+        return res
+
+    def fail_eff(self):
+        st = state.load()
+        dev = model.find_device(st, self.did)
+        return exits.fail_of(st, model.route_of(st, dev, model.find_user(st, dev.get("user"))))
+
+    def test_the_fail_of_a_group(self):
+        doc = self.policy()
+        pol = doc["policy"]
+        [g for g in pol["groups"] if g["id"] == "main"][0]["fail"] = "direct"
+        dry = self.ok("PUT", "/api/gw/policy?dry=1", {"policy": pol, "rev": doc["rev"]})
+        self.assertIs(dry.get("default"), True)                      # the node's own path too
+        self.asked("PUT", "/api/gw/policy", {"policy": pol, "rev": doc["rev"]}, {"direct_ok": True})
+        self.assertEqual(self.fail_eff(), "direct")
+        self.assertIn(self.LOG + " (устройств: 1, пользователей: 0)", self.log())
+        # back to «блок» asks nothing
+        pol = self.policy()["policy"]
+        [g for g in pol["groups"] if g["id"] == "main"][0]["fail"] = "block"
+        self.ok("PUT", "/api/gw/policy", {"policy": pol, "rev": self.rev()})
+
+    def test_a_route_into_a_group_that_goes_direct(self):
+        gid = self.add_group("Прямая", fail="direct")
+        ops.default_route(self.w.runner, "block")
+        ops.device_route(self.w.runner, self.did, "block")
+        p = self.ok("GET", "/api/gw/people")
+        dver = [d for d in p["devices"] if d["id"] == self.did][0]["route_ver"]
+        url = "/api/gw/devices/%s/route" % self.did
+        before = self.state_bytes()
+        e = self.err(409, "PUT", url, {"via": "group:" + gid, "ver": dver})
+        self.assertEqual((e["code"], [x["device"]["id"] for x in e["data"]["direct"]]), ("direct_ok", [self.did]))
+        self.assertEqual(self.state_bytes(), before)
+        self.ok("PUT", url, {"via": "group:" + gid, "ver": dver, "direct_ok": True})
+        self.assertEqual(self.fail_eff(), "direct")
+        # the node's route into it — asked too, even with nobody on it (CONTRACT §10 п. 6)
+        ver = self.ok("GET", "/api/gw/exits")["default_route_ver"]
+        before = self.state_bytes()
+        e = self.err(409, "PUT", "/api/gw/route", {"via": "group:" + gid, "ver": ver})
+        self.assertEqual((e["code"], e["data"]["default"]), ("direct_ok", True))
+        self.assertEqual(self.state_bytes(), before)
+
+    def test_a_group_deleted_into_direct(self):
+        gid = self.add_group("Стриминг")
+        ops.device_route(self.w.runner, self.did, "group:" + gid)
+        self.assertEqual(self.fail_eff(), "block")
+        self.asked("DELETE", "/api/gw/groups/%s?rev=%d&reassign=direct" % (gid, self.rev()), None, "&direct_ok=1")
+        self.assertEqual(model.find_device(state.load(), self.did)["route"]["via"], "direct")
+        self.assertIn(self.LOG, self.log())
+
+    def test_an_exit_moved_into_a_group_that_goes_direct(self):
+        gid = self.add_group("Прямая", fail="direct")
+        ops.device_route(self.w.runner, self.did, "exit:" + self.vid)
+        self.assertEqual(self.fail_eff(), "block")
+        self.asked("POST", "/api/gw/exits/%s/move" % self.vid, {"group": gid, "rev": self.rev()}, {"direct_ok": True})
+        self.assertEqual(self.fail_eff(), "direct")
+        self.assertIn(self.LOG, self.log())
 
 
 class VerTest(PolicyCase):
@@ -426,8 +519,15 @@ class VerTest(PolicyCase):
         self.assertEqual(self.state_bytes(), before)
         dry = self.ok("PUT", "/api/gw/route?dry=1", {"via": "direct"})
         self.assertEqual((dry["dry"], dry["ver"], dry["moves"]["total"]), (True, ver, 1))
+        # 03.11: the node's route past the exits — the dry run says the consent at once, the write needs it
+        self.assertEqual((dry["need"], dry["default"], [x["device"]["name"] for x in dry["direct"]]),
+                         ("direct_ok", True, ["Телефон"]))
         self.assertEqual(self.state_bytes(), before)
-        res = self.ok("PUT", "/api/gw/route", {"via": "direct", "ver": ver})
+        e = self.err(409, "PUT", "/api/gw/route", {"via": "direct", "ver": ver})
+        self.assertEqual((e["code"], e["data"]["default"], e["data"]["direct"]), ("direct_ok", True, dry["direct"]))
+        self.assertEqual(e["error"], "1 устройство пойдёт мимо выходов — подтвердите.")
+        self.assertEqual(self.state_bytes(), before)
+        res = self.ok("PUT", "/api/gw/route", {"via": "direct", "ver": ver, "direct_ok": True})
         self.assertEqual(res["moves"], dry["moves"])
         self.assertNotEqual(res["ver"], ver)
         self.assertEqual(self.ok("GET", "/api/gw/exits")["default_route_ver"], res["ver"])
@@ -444,7 +544,9 @@ class VerTest(PolicyCase):
         res = self.ok("PUT", url, {"via": "block", "ver": dver})
         self.assertEqual(res["device"]["route"]["via"], "block")
         self.assertEqual(self.err(409, "PUT", url, {"via": "pool", "ver": dver})["code"], "object_changed")
-        ops.user_route(self.w.runner, self.uid, "direct")                 # CLI/bot without ver
+        # CLI/bot without ver; «напрямую» — with the consent: her only device is on its own route now, her next one
+        # would take it (the merge of 3.3.7.16 into 3.3.7.17, п. 2: tests/test_3316_direct_nodev.py)
+        ops.user_route(self.w.runner, self.uid, "direct", direct_ok=True)
         self.assertEqual(model.get_user(state.load(), self.uid)["route"]["via"], "direct")
 
     def test_speed_test_settings(self):

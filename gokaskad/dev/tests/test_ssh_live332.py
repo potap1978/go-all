@@ -303,7 +303,10 @@ class FailDirectConfirmTest(unittest.TestCase):
     def test_code(self):
         body = function("k3_gw_exits_menu")
         i_q = body.index('k3_choose_yes "$(t GWX_FAIL_DIRECT_Q)" 2 "$(t GWX_FAIL_DIRECT_YES)" "$(t GWX_FAIL_DIRECT_NO)"')
-        self.assertLess(i_q, body.index('k3_gw route "$via" --fail "$nf"'))
+        # запись с согласием (--direct-ok) — только после этого вопроса (04.11: без вопроса — k3_gw_direct_ok)
+        self.assertLess(i_q, body.index('k3_gw route "$via" --fail direct --direct-ok'))
+        code = [ln for ln in body.splitlines() if "--direct-ok" in ln and not ln.lstrip().startswith("#")]
+        self.assertEqual(len(code), 1, code)                 # --direct-ok в 17 → 3 — только после «1) Да»
         self.assertIn("GWX_FAIL_SAVED", body)
         self.assertNotIn("GWX_SAVED)", body)
 

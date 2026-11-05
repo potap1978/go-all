@@ -63,7 +63,7 @@ def nav_scope(mock=True):
     parts = ["let MOCK = %s;" % ("true" if mock else "false")]
     # nav2 r1: фильтр «Людей» в адресе (PP_SHOW) и части разделов в поиске (N2, N2_ARG, n2Soon); констант RELnn с
     # номером будущего выпуска в 3.3.7.10 нет (серые пункты с номером ушли) — появится снова, добавить сюда
-    parts += [jsparts.const(APP, n) for n in ("qs", "FOCUS_ID", "TRACE_REF", "PP_SHOW", "SECTIONS", "SECTION_BY", "secOf", "isItem", "navOk",
+    parts += [jsparts.const(APP, n) for n in ("qs", "FOCUS_ID", "TRACE_REF", "PP_SHOW", "PP_GROUP", "SECTIONS", "SECTION_BY", "secOf", "isItem", "navOk",
                                               "N2", "N2_ARG", "n2Soon")]
     parts += [jsparts.function(APP, n) for n in ("navState", "sectionCatalog")]
     return "\n".join(parts)
@@ -242,7 +242,8 @@ console.log(JSON.stringify({ cat, back }));
             soon = [r for r in out["cat"] if r["kind"] == "soon"]
             self.assertTrue(soon)
             self.assertEqual([r["href"] for r in soon], [""] * len(soon))
-            self.assertIn("people.soon.limits", cat)
+            self.assertIn("rules.soon.own", cat)                       # r3 п. 3: «Лимиты · этап 3» убран
+            self.assertNotIn("people.soon.limits", cat)
             self.assertEqual(cat["people.part.on"]["href"], "#people?show=on")
 
     def test_keys_of_the_inventory_are_in_both_core_dictionaries(self):

@@ -47,7 +47,7 @@ class SubscriptionServerTest(ProxyCase):
         self.proxy_on()
         buf = io.StringIO()
         with mock.patch("sys.stderr", buf), \
-                mock.patch.object(userpage, "build_sub", mock.Mock(side_effect=RuntimeError("сломалось"))):
+                mock.patch.object(userpage, "build_sub_doc", mock.Mock(side_effect=RuntimeError("сломалось"))):
             r = self.pcall("GET", "/p/%s/sub" % self.tok)
             self.call("GET", "/p/%s/sub" % self.tok, tunnel=False)
         self.assertEqual(r.status, 500)

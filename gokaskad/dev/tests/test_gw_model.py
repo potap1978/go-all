@@ -199,7 +199,11 @@ class RegistryTest(RootCase):
     def test_register_get_kinds_reset(self):
         registry.reset()
         builtin = registry.kinds()              # what the adapter modules registered (WP5, WP6)
-        self.assertEqual(builtin, [k for k in model.INBOUND_KINDS if k in builtin])  # order of the spec
+        known = [k for k in builtin if k in model.INBOUND_KINDS]
+        self.assertEqual(known, [k for k in model.INBOUND_KINDS if k in builtin])    # order of the spec
+        # TrustTunnel registers before the model knows it (INBOUND_KINDS + "tt" — the joint С-3 of SPEC-TT §9.2): after
+        # the known ones until then; nothing else may be builtin and unknown
+        self.assertEqual(builtin[len(known):], [k for k in ("tt",) if k not in model.INBOUND_KINDS])
         real_wg = registry.get("wg")
         registry.register(DummyInbound("ikev2"))
         registry.register(DummyInbound("wg"))

@@ -32,8 +32,9 @@ def rule(css, selector):
 class ExitsBarTest(unittest.TestCase):
     def test_the_view_switch_and_add_are_a_right_group_not_behind_a_spacer(self):
         js = read(STATIC, "app.js")
-        self.assertIn('const bar = el("div", { class: "gx-toolbar kk-ex__bar" }, seg, info, el("div", { class: "kk-ex__end" }, dn, add));', js)
-        line = next(x for x in js.splitlines() if 'class: "gx-toolbar kk-ex__bar"' in x)
+        # 3.3.7.16 (решение координатора 2): kk-ex__bar2 — плотность значками до окна 1600
+        self.assertIn('const bar = el("div", { class: "gx-toolbar kk-ex__bar kk-ex__bar2" }, seg, info, el("div", { class: "kk-ex__end" }, dn, add));', js)
+        line = next(x for x in js.splitlines() if 'class: "gx-toolbar kk-ex__bar ' in x)
         self.assertNotIn("gx-toolbar__sp", line)
         # the spacer stays for the other rows («Users», «Forwards» — the owner's decision: only «Exits»)
         self.assertEqual(js.count('el("span", { class: "gx-toolbar__sp" })'), 3)

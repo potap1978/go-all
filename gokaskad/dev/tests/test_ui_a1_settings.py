@@ -195,7 +195,7 @@ console.log(JSON.stringify({ ids: g.map((x) => x.id), flat, bench: g.find((x) =>
         self.assertEqual(out["other"], ["brand_new_kind"])
         self.assertEqual((out["how"], out["noCo"]), (["coalesce", "flap"], ["flap"]))
         self.assertEqual(out["few"], ["exits", "how"])                 # пустых групп нет
-        self.assertEqual(out["on"], 14)                                # «Включено N из M» — без coalesce
+        self.assertEqual(out["on"], 15)                                # «Включено N из M» — без coalesce (+cfg_broken, 3.3.7.16)
         self.assertEqual(out["soon"], [["rules", "n2.stage2"], ["people", "n2.stage3"]])
         self.assertEqual(out["chip"], [None, ["nt.botNone", "default"], ["nt.botNoChat", "warning"], ["nt.botOff", "warning"], ["nt.botOk", "success"]])
 

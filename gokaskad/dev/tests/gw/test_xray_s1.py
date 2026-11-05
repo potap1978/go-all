@@ -128,7 +128,7 @@ class RenderTest(S1Case):
             xray_hot = True
             xray_hot_prefix = "h2-"
         registry.register(Hy(kind="hy2"))
-        self.assertEqual(xray.hot_prefixes(), ("h2-", "sk-", "vl-"))
+        self.assertEqual(xray.hot_prefixes(), ("h2-", "sk-", "tt-", "vl-"))        # tt-: the bridge of TrustTunnel
 
     def test_internal_ports_of_stage_1(self):
         self.node(socks=False)

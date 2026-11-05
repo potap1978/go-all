@@ -8,7 +8,8 @@ copies this file into the tree of a commit of 3.3.7.8 / 3.3.7.9 and runs it ther
   the window (inbound-seen.json);
 * ``read`` — the rollback: that version on the state.json, secrets.json, marks and live.json written by the new one (live.json
   with the open window of activity and the minute of metrics.db, 3.3.7.10): the tokens and the addresses, its own body
-  of the subscription, the overview and the users of the panel — no error; what it says, for the new side to judge.
+  of the subscription, the overview and the users of the panel, its collector on metrics.db of the new one (open, a
+  round of upkeep, close) — no error; what it says, for the new side to judge.
 
 The world (``SubWorld``) is shared with the new side. Only what all three versions have is used. Not a test of this
 tree: no ``test_`` in the name, every case is skipped without ``S3310_MODE``."""
@@ -28,6 +29,7 @@ MODE = os.environ.get("S3310_MODE")
 IO = os.environ.get("S3310_IO", "")
 FILES = (("state.json", paths.state), ("secrets.json", paths.secrets_file),
          ("inbound-seen.json", inlog.seen_path))          # the marks of the window: «выдали», «порт закрыт?»
+BASE = ("metrics.db", paths.metrics_db)                    # the rollback only: the base of the new collector
 
 
 def put(name, obj):
@@ -88,10 +90,14 @@ class SubWorld(Hy2Case):
         return uid, phone["id"]
 
     def put_files(self, io, names=("state.json", "secrets.json", "inbound-seen.json")):
-        """The data of the other side in place of this world's own (its fake node stays)."""
-        for name, path in FILES + (("live.json", paths.live_json),):
-            if name in names:
+        """The data of the other side in place of this world's own (its fake node stays); metrics.db — when the
+        other side gave one, without the -wal/-shm of this world's own base."""
+        for name, path in FILES + (("live.json", paths.live_json), BASE):
+            if name in names and (name != BASE[0] or os.path.exists(os.path.join(io, name))):
                 os.makedirs(os.path.dirname(path()), exist_ok=True)
+                for tail in ("-wal", "-shm") if name == BASE[0] else ():
+                    if os.path.exists(path() + tail):
+                        os.remove(path() + tail)
                 shutil.copyfile(os.path.join(io, name), path())
         snapshot.forget()
 
@@ -146,10 +152,19 @@ class Read(SubWorld):
 
     def test_read(self):
         self.world()                                                # the fake node; the data are the new side's
-        self.put_files(IO, ("state.json", "secrets.json", "inbound-seen.json", "live.json"))
+        self.put_files(IO, ("state.json", "secrets.json", "inbound-seen.json", "live.json", "metrics.db"))
         uid = get("new.json")["uid"]
         out = self.facts(uid)
         doc, age = api._live_now()[:2]
         out["live_keys"] = sorted(doc)
         out["overview"] = sorted(api._with_live(api._overview_core(True), doc, age, True))
+        out["base_schema"] = None
+        if os.path.exists(os.path.join(IO, BASE[0])):      # its collector on the base of the new one: open, a round
+            w = metrics.open_writer()                       # of upkeep, close — the number it leaves
+            self.assertIsNotNone(w)
+            try:
+                self.assertTrue(w.maintain())
+                out["base_schema"] = w.meta("schema")
+            finally:
+                w.close()
         put("read.json", out)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tools/egress_parser_selftest.sh — парсер ключей «Прокси для API Telegram» (VLESS + AmneziaWG 1.0–3.1).
+# tools/egress_parser_selftest.sh — парсер ключей выходов (VLESS, AmneziaWG 1.0–3.1, с 3.3.7.17 — TrustTunnel tt:// и TOML).
 # Без root и без сети: парсер берётся из install.sh (egress_ensure_parser во временный каталог),
 # ключи синтетические. Проверяет и бесшовность: строки пула, записанные парсером v6 (Kaskad 2.8–2.12,
 # копия в tools/fixtures/egress_parse_v6.py), новый парсер обязан читать так же, как старый.
@@ -249,6 +249,53 @@ V6PY extract < "$F/c31.conf" > "$TMP/pool_lost.txt"; V6PY extract < "$F/c31.vpn"
 a=$(PY awginfo < "$TMP/pool_lost.txt" | tr '\n' ' '); [ "$a" = "1	2.0	lost3x 2	2.0	lost3x " ] && ok "awginfo помечает оба как lost3x" || no "lost3x" "$a"
 o=$(PY awgconf 1 < "$TMP/pool_lost.txt"); [ "$(val PersistentKeepalive "$o")" = "25" ] && ! has "HeaderProtectionKey" "$o" && ok "awgconf такого ключа: без 3.x, keepalive 25" || no "awgconf lost3x" "$o"
 o=$(PY extract < "$F/c31.conf" | PY awginfo); [ "$o" = "1	3.1	ok" ] && ok "тот же ключ, добавленный заново, — 3.1/ok" || no "повторное добавление" "$o"
+
+echo "── 7. TrustTunnel: tt:// и конфиг TOML из вставки (SPEC-TT §3.2; фикстуры tools/fixtures/tt) ──"
+TT="$ROOT_DIR/tools/fixtures/tt"
+n=0; bad=""
+while IFS=$'\t' read -r name want link; do
+    case "$name" in ''|'#'*) continue ;; esac
+    n=$((n+1))
+    out=$(printf '%s\n' "$link" | PY extract --tt 2> "$TMP/tt.err"); err=$(cat "$TMP/tt.err")
+    if [ "$want" = ok ]; then
+        low="tt${link#[tT][tT]}"
+        [ "$out" = "$low" ] && [ -z "$err" ] || bad+=" $name(ok→${err:-?})"
+    else
+        [ -z "$out" ] && [ "$(cut -f1,2 <<< "$err")" = "K3SKIP	$want" ] || bad+=" $name($want→${err:-$out})"
+    fi
+    case "$err$out" in *assword*|*secret*|*Traceback*) bad+=" $name(утечка или падение)" ;; esac
+done < "$TT/links.tsv"
+[ "$n" -ge 80 ] && [ -z "$bad" ] && ok "$n ссылок tt://: каждая — свой код отказа дословно (или принята), без секрета в stderr" \
+    || no "ссылки tt:// ($n)" "$bad"
+l=$(awk -F'\t' '$1=="up_name_dns"{print $3}' "$TT/links.tsv"); vl=$(grep -m 1 '^vless://' "$F/vless.txt")
+o=$(printf '%s\n' "$l" | PY list); [ "$o" = "My Server	203.0.113.10:443	tt	h2" ] && ok "list: имя из тега 0x0C, первый адрес, tt/h2" || no "list tt://" "$o"
+o=$(printf '%s\n' "$l" | PY endpoint); [ "$o" = "203.0.113.10	443	trusttunnel" ] && ok "endpoint: первый адрес, вид trusttunnel" || no "endpoint tt://" "$o"
+o=$(printf '%s\n%s\n' "$l" "$vl" | PY config 2>/dev/null | grep -c '"protocol": "vless"')
+[ "$o" = 1 ] && ok "config: у tt:// нет outbound xray (сайдкар — у Kaskad), VLESS рядом — свой" || no "config tt://" "$o"
+n=0; bad=""; has_toml=$(python3 -c 'import importlib.util as u; print(1 if u.find_spec("tomllib") or u.find_spec("tomli") else 0)')
+while IFS=$'\t' read -r name want; do
+    case "$name" in ''|'#'*) continue ;; esac
+    n=$((n+1))
+    out=$(PY extract --tt --paste < "$TT/$name" 2> "$TMP/tt.err"); err=$(cat "$TMP/tt.err")
+    [ -z "$(PY extract --tt < "$TT/$name" 2>&1)" ] || bad+=" $name(без --paste что-то взято)"
+    [ "$has_toml" = 1 ] || { [ -z "$out" ] && [ "$err" = "K3SKIP	toml_unsupported	TrustTunnel (TOML)" ] || bad+=" $name(нет tomllib→$err)"; continue; }
+    case "$want" in
+        tt://*) [ "$out" = "$want" ] && [ -z "$err" ] || bad+=" $name(ссылка)" ;;
+        *) [ -z "$out" ] && [ "$(cut -f1,2 <<< "$err")" = "K3SKIP	$want" ] || bad+=" $name($want→$err)" ;;
+    esac
+    case "$err" in *assword*|*literal*|*s3cret*) bad+=" $name(секрет в stderr)" ;; esac
+done < "$TT/toml.tsv"
+[ "$n" -ge 10 ] && [ -z "$bad" ] && ok "$n конфигов TOML: --paste → ссылка tt:// (как ttlink.encode) или код; без --paste (подписка) — ничего" \
+    || no "TOML ($n)" "$bad"
+NOTOML='import sys, runpy; sys.modules["tomllib"] = None; sys.modules["tomli"] = None; sys.argv = [sys.argv[1]] + sys.argv[2:]; runpy.run_path(sys.argv[0], run_name="__main__")'
+out=$( { cat "$TT/client.toml"; printf '\n%s\n%s\n' "$l" "$vl"; } | python3 -c "$NOTOML" "$P" extract --tt --paste 2> "$TMP/tt.err")
+[ "$(printf '%s\n' "$out" | grep -c '^tt://\|^vless://')" = 2 ] && [ "$(cat "$TMP/tt.err")" = "K3SKIP	toml_unsupported	TrustTunnel (TOML)" ] \
+    && ok "без tomllib: vless:// и tt:// разобраны, TOML — toml_unsupported" || no "без tomllib" "$out / $(cat "$TMP/tt.err")"
+
+# без --tt (bash меню: egress_replace_now берёт только схемы xray и AWG) — tt:// не в пул, «схема не поддерживается»
+out=$(printf '%s\n%s\n' "$l" "$vl" | PY extract 2> "$TMP/tt.err")
+[ "$out" = "$vl" ] && [ "$(cat "$TMP/tt.err")" = "K3SKIP	unsupported_scheme	TrustTunnel" ] \
+    && ok "без --tt (меню bash): tt:// — unsupported_scheme «TrustTunnel», VLESS рядом взят" || no "без --tt" "$out / $(cat "$TMP/tt.err")"
 
 echo "────────────────────────────"
 echo "  PASS=$pass  FAIL=$fail"

@@ -333,4 +333,5 @@ class ExitsHourNameTest(unittest.TestCase):
         self.assertNotIn("ellipsis", name)                      # без правки: white-space: nowrap; text-overflow: ellipsis
         self.assertNotIn("nowrap", name)
         self.assertIn("overflow-wrap: anywhere", name)
-        self.assertIn("grid-template-columns: minmax(0, 1fr) 96px 74px", self.rule(".kb-xn__r"))   # раскладка макета
+        # раскладка макета; линия — до 96, на узкой карточке уступает имени (r3 ч. 2, word: «Хельсинк|и» на 1280)
+        self.assertIn("grid-template-columns: minmax(0, 1fr) min(96px, 25%) 74px", self.rule(".kb-xn__r"))

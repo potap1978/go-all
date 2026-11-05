@@ -78,7 +78,8 @@ const BASE = process.argv[2], CHROME = process.argv[3];
 // REV-336 П-1: порт отладки выбирает сам Chrome (0 → свободный) и пишет его в DevToolsActivePort профиля, как в
 // k3_layout_check.mjs. Случайный порт из 190 при параллельных прогонах совпадал, и сценарий водил страницу чужого Chrome.
 const prof = mkdtempSync(join(tmpdir(), "k3hold-"));
-const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
+const chrome = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--password-store=basic",
+  "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
   "--hide-scrollbars", "--window-size=1440,1000", "about:blank"], { stdio: "ignore", detached: true });
 const stop = () => { try { process.kill(-chrome.pid, "SIGKILL"); } catch (e) { try { chrome.kill("SIGKILL"); } catch (x) {} } try { rmSync(prof, { recursive: true, force: true }); } catch (e) {} };
 process.on("exit", stop);

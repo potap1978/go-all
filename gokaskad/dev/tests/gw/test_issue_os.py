@@ -30,13 +30,13 @@ class MatrixTest(unittest.TestCase):
 
     def test_more_rows_follow_the_spec(self):
         kinds = lambda p: [o["inbound"] for o in self.m.offers(p)]           # noqa: E731
-        self.assertEqual(kinds("ios")[3:], ["vless", "hy2", "ikev2", "wg", "ocserv"])
-        self.assertEqual(kinds("android")[3:], ["vless", "hy2", "wg", "ikev2", "openvpn"])
-        self.assertEqual(kinds("windows")[3:], ["vless", "hy2", "ikev2", "sstp", "l2tp", "openvpn", "ocserv"])
+        self.assertEqual(kinds("ios")[3:], ["vless", "hy2", "tt", "ikev2", "wg", "ocserv"])   # tt — стык С-3 (SPEC-TT)
+        self.assertEqual(kinds("android")[3:], ["vless", "hy2", "tt", "wg", "ikev2", "openvpn"])
+        self.assertEqual(kinds("windows")[3:], ["vless", "hy2", "tt", "ikev2", "sstp", "l2tp", "openvpn", "ocserv"])
         self.assertEqual(kinds("keenetic"), ["awg2", "awg1", "wg", "l2tp"])
         self.assertEqual(kinds("mikrotik"), ["wg", "l2tp", "sstp", "openvpn"])
         self.assertEqual(kinds("asus"), ["l2tp", "openvpn", "pptp"])
-        self.assertEqual(kinds("linux"), ["wg", "awg3", "awg2", "awg1", "vless", "hy2", "openvpn", "ocserv", "socks5"])
+        self.assertEqual(kinds("linux"), ["wg", "awg3", "awg2", "awg1", "vless", "hy2", "tt", "openvpn", "ocserv", "socks5"])
         for p in ("keenetic", "mikrotik", "openwrt", "tplink", "huawei", "xiaomi", "asus"):   # routers: no client
             self.assertNotIn("vless", kinds(p), p)
         self.assertIn("5.1.1", self.m.offers("keenetic")[0]["note"])
@@ -56,7 +56,7 @@ class MatrixTest(unittest.TestCase):
         plan = self.m.plan(st, st["gateway"]["devices"][0])
         self.assertEqual(plan["platform"], "android")
         self.assertEqual([o["inbound"] for o in plan["offers"]], ["awg2", "wg"])  # awg3 off, socks5 not installed
-        self.assertEqual([o["inbound"] for o in plan["missing"]], ["awg3", "awg1", "vless", "hy2", "ikev2", "openvpn"])
+        self.assertEqual([o["inbound"] for o in plan["missing"]], ["awg3", "awg1", "vless", "hy2", "tt", "ikev2", "openvpn"])
         plan = self.m.plan(st, st["gateway"]["devices"][0], os="linux")
         self.assertEqual([o["inbound"] for o in plan["offers"]], ["wg", "awg2"])
         self.assertEqual(self.m.plan(st, device("d-2", "ТВ", "androidtv", []))["notes"],

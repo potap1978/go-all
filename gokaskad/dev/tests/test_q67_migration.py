@@ -32,7 +32,7 @@ from tests.q67_old_side import dec, live_doc, pins, write
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OLD = (("3.3.7.9", "52506ae6"), ("3.3.7.8", "abe39661"))
 RUNS = {"make": 2, "read": 1}
-NEW_KEYS = ("ru_via", "ru", "ru_net")
+NEW_KEYS = ("ru_via", "ru", "ru_net", "route_inherit")    # route_inherit — 3.3.7.16 (REV-3316-a2 С-1): «как выше» now
 _TMP = {}
 
 

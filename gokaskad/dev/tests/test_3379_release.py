@@ -38,7 +38,11 @@ class Release3379Test(unittest.TestCase):
         self.assertIn("To view it from the command line: `kaskadctl gw activity <person|device>`", self.en)
         self.assertNotIn("То же из командной строки", self.ru)
         self.assertNotIn("The same from the command line", self.en)
-        self.assertEqual(metrics.SCHEMA, 4)                                     # dev_* tables (SPEC-activity)
+        # the history of activity — the dev_* tables of SCHEMA 4 (SPEC-activity); the number only grows (5 — the upload
+        # of the speed test, 3.3.7.16), the tables stay
+        self.assertGreaterEqual(metrics.SCHEMA, 4)
+        for t in metrics.DEV_TABLES + ("dev_node",):
+            self.assertTrue(any(d.startswith("CREATE TABLE IF NOT EXISTS %s (" % t) for d in metrics._DDL), t)
 
     def test_russian_and_english(self):
         self.assertIsNone(re.search(r"[А-Яа-яЁё]", self.en))

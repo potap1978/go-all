@@ -31,7 +31,8 @@ const srv = createServer(async (req, res) => {
 });
 await new Promise((ok) => srv.listen(0, "127.0.0.1", ok));
 const prof = await mkdtemp(join(tmpdir(), "k3-gif-size-"));
-const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run", "--hide-scrollbars", "about:blank"], { stdio: "ignore", detached: true });
+const chrome = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--password-store=basic",
+  "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run", "--hide-scrollbars", "about:blank"], { stdio: "ignore", detached: true });
 let done = false;
 const stop = () => { if (done) return; done = true; try { process.kill(-chrome.pid, "SIGKILL"); } catch (e) { /* уже нет */ } srv.close(); try { rmSync(prof, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (e) { /* останется в $TMPDIR */ } };  // REV-speed-2b С3: и профиль Chrome
 process.on("exit", stop);
@@ -55,7 +56,9 @@ try {
   await cdp("Page.enable"); await cdp("Runtime.enable");
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await cdp("Page.navigate", { url: `http://127.0.0.1:${srv.address().port}/index.html?mock=1#overview/now` });
-  for (let i = 0; i < 100; i++) { await sleep(200); if (await js("!!(window.KaskadPanel && window.KaskadPanel.API)").catch(() => false)) break; }
+  for (let i = 0; i < 100; i++) { await sleep(200); if (await js("!!(window.KaskadPanel && window.KaskadPanel.API && window.KASKAD_DEBUG)").catch(() => false)) break; }
+  // KASKAD_DEBUG — app.js ставит после ВСЕХ файлов заглушки (/api/host/share — в dev-mock-diag.js): раньше под нагрузкой
+  // запрос уходил мимо заглушки на файловый сервер — «404» (прогон 03.11, TT В4б)
   const out = await js(`(async () => {
     const K = window.KaskadPanel, A = ${JSON.stringify({ FMTS, THEMES, LANGS, DOCS })};
     await K.loadScript("pages/diag-share.js");

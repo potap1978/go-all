@@ -60,9 +60,9 @@ class UsersTableTest(unittest.TestCase):
         # «в сети» точками; метка — у имени
         self.assertIn("const ON_DOTS = 3;", self.app)
         # (3.3.7.15 V1: после метки состояния — «ждёт настроек», №13 r2 П1)
-        self.assertIn('el("span", { class: "gx-xt__n kk-pname", title: full.name }, ...hitText(full.name, q)), ucp, chip, uw ? psWaitChip(uw) : null)', self.app)
+        self.assertIn('el("span", { class: "gx-xt__n kk-pname", title: full.name }, ...hitText(full.name, q)), ucp, ugTag(u.id), chip, uw ? psWaitChip(uw) : null)', self.app)   # 3.3.7.16: метка группы у имени
         # №18: «Маршрут» без значка, у устройства без своего — маршрут пользователя тише
-        self.assertIn('xtRoute(d.route || owner.route, t("pp.k1.routeDef"), !d.route)', self.app)
+        self.assertIn('xtRoute(d.route || owner.route, t("pp.k1.routeDef"), !d.route, d.route ? d.routeSrc : owner.routeSrc)', self.app)   # 3.3.7.16: «как у группы»
         self.assertIn(".gx-xt__t.kk-rt--inh { color: var(--text-3); }", self.css)
 
     def test_fonts_plus_one(self):

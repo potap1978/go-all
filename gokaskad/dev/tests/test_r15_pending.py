@@ -430,7 +430,8 @@ class PreviewApiTest(PendCase):
         self.assertTrue(res["preview"])
         self.assertEqual(seen, [51777])                               # the settings are made of the new port
         self.assertEqual(self.read("/etc/kaskad/state.json"), st_before)
-        self.assertEqual(sorted(os.listdir(run)) if os.path.isdir(run) else [], before)    # no inlog / marks
+        after = sorted(f for f in os.listdir(run) if f != "issue-preview.lock") if os.path.isdir(run) else []
+        self.assertEqual(after, before)                 # no inlog / marks (the flock of the note: REV-3315-p8 З-2)
         mine = ops.issue_preview(self.w.runner, None, "wg", {"port": 51777}, who=self.admin())
         self.assertEqual(mine["device"], self.did)
         with self.assertRaises(Exception):

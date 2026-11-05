@@ -93,7 +93,7 @@ class WireGuardTest(RealAdapterCase):
         self.assert_no_secret(self.log())
         self.assert_no_secret(json.dumps(state.load()))
 
-        self.ok("gw", "device", "route", d["id"], "direct")
+        self.ok("gw", "device", "route", d["id"], "direct", "--direct-ok")          # T-3316: past the exits — consent
         self.assertEqual(self.w.nft.elements("gw_route"), {"10.77.1.10": 0x201})
         self.ok("gw", "device", "del", d["id"])
         self.assertFalse([k for k in secrets.load() if k.startswith("dev.%s." % d["id"])])
@@ -170,7 +170,7 @@ class Socks5Test(RealAdapterCase):
         # X itself (3.3.5 drew gx-X whatever its state); the same answer as gw_route (exits.target)
         self.assertEqual(r0["outboundTag"], "gx-" + self.aid)
         self.assertEqual({"outboundTag": r0["outboundTag"]}, self.target_of(d["id"]))
-        self.ok("gw", "device", "route", d["id"], "exit:" + self.vid, "--fail", "direct")
+        self.ok("gw", "device", "route", d["id"], "exit:" + self.vid, "--fail", "direct", "--direct-ok")
         cfg = json.loads(self.read("/etc/kaskad/gw/xray.json"))
         r0 = [r for r in cfg["routing"]["rules"] if r.get("user") == [d["login"]]][0]
         # stage 1 (§1.3 отличие 4, §2.2): «exit:X, fail direct» — X while it works, the other exits of its group when it
@@ -199,7 +199,7 @@ class Socks5Test(RealAdapterCase):
         self.ok("gw", "inbound", "install", "socks5")
         self.assertNotIn(xray.UNIT, self.w.sysd.units)                    # no accounts yet: no xray
         self.ok("gw", "user", "add", "Мама")
-        self.ok("gw", "device", "add", "Мама", "ПК", "--access", "socks5", "--route", "direct")
+        self.ok("gw", "device", "add", "Мама", "ПК", "--access", "socks5", "--route", "direct", "--direct-ok")
         self.assertTrue(self.w.sysd.units[xray.UNIT]["active"])
         cfg = json.loads(self.read("/etc/kaskad/gw/xray.json"))
         r0 = [r for r in cfg["routing"]["rules"] if r.get("inboundTag") == ["gw-socks5"]][0]
@@ -232,7 +232,7 @@ class XrayForSocks5Test(RealAdapterCase):
         self.assertIn("порт откроется с первым", row["warnings"][0])
         self.assertEqual(doc["problems"], [])
         self.ok("gw", "user", "add", "Мама")
-        self.ok("gw", "device", "add", "Мама", "ПК", "--access", "socks5", "--route", "direct")
+        self.ok("gw", "device", "add", "Мама", "ПК", "--access", "socks5", "--route", "direct", "--direct-ok")
         self.assertTrue(self.w.sysd.units[xray.UNIT]["active"])           # unit written and started
         self.assertTrue(os.path.exists(self.path("/opt/kaskad/gw/xray")))
 
@@ -279,8 +279,10 @@ class DeviceResetTest(RealAdapterCase):
         self.ok("gw", "inbound", "install", "wg")
         self.ok("gw", "inbound", "install", "socks5")
         self.ok("gw", "user", "add", "Мама")
-        rc, doc, _ = self.run_json("gw", "device", "add", "Мама", "Ноутбук", "--access", "wg,socks5", "--route", "direct")
-        rc, other, _ = self.run_json("gw", "device", "add", "Мама", "Планшет", "--access", "wg", "--route", "direct")
+        rc, doc, _ = self.run_json("gw", "device", "add", "Мама", "Ноутбук", "--access", "wg,socks5", "--route",
+                                   "direct", "--direct-ok")
+        rc, other, _ = self.run_json("gw", "device", "add", "Мама", "Планшет", "--access", "wg", "--route", "direct",
+                                     "--direct-ok")
         return doc["device"]["id"], other["device"]["id"]
 
     def keys(self, did):

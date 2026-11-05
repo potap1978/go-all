@@ -4,7 +4,7 @@
 
 from kaskad import state
 from kaskad.errors import ConflictError, KaskadError, LockedError
-from kaskad.gw import exits, exitsubs, ops, policy, policy_ops
+from kaskad.gw import cfg, exits, exitsubs, ops, policy, policy_ops
 from tests.fakes_gw import VLESS_A, VLESS_B, write_pool, write_ru_pool
 from tests.gw.test_s1_ru_pool_ops import HOME, ROUTER, RuCase
 from tests.test_335_rename import key
@@ -125,7 +125,7 @@ class RoleMoveAtomicTest(RuCase):
         eid = exits.exit_id(VLESS_A)
         real = ops._change
 
-        def busy(runner, mutate, rf=None):
+        def busy(runner, mutate, rf=None, check=None):  # the signature of ops._change (check — 3.3.7.16)
             raise LockedError("Состояние занято.")
         ops._change = busy
         try:
@@ -139,6 +139,35 @@ class RoleMoveAtomicTest(RuCase):
         self.move(eid, HOME)                            # and again: it moves
         self.assertEqual(self.state_of(VLESS_A), (False, True))
         self.assertEqual(self.group_of(eid), HOME)
+
+    def test_the_consent_refused_by_the_write_the_line_goes_back(self):
+        """3.3.7.17 (``direct_ok`` of «move», REV-direct-consent-all С2): the check «мимо выходов» of the write of the
+        policy itself (``check`` of ``ops._change``) refuses AFTER the line moved — the state changed since the dry run:
+        nothing is written, the line goes back to its file, the exit stays in its group."""
+        write_pool([VLESS_A])
+        eid = exits.exit_id(VLESS_A)
+        real = ops._change
+        late = []
+
+        def change(runner, mutate, rf=None, check=None):
+            if check is None or self.state_of(VLESS_A) != (False, True):
+                return real(runner, mutate, rf, check=check)
+            late.append(eid)                            # the write of the policy, the line already in upstream-ru.txt
+
+            def refuse(old, new):
+                cfg.need_direct_ok({"direct": [{"id": "d-00000001", "name": "Телефон"}]}, False)
+            return real(runner, mutate, rf, check=refuse)
+        ops._change = change
+        try:
+            with self.assertRaises(policy_ops.Refused) as cm:
+                self.move(eid, HOME)
+        finally:
+            ops._change = real
+        self.assertEqual(late, [eid])                   # refused by the write, not before the move
+        self.assertEqual((cm.exception.key, cm.exception.status), ("direct_ok", 409))
+        self.assertEqual(self.state_of(VLESS_A), (True, False))
+        self.assertEqual(self.ids(), [eid])
+        self.assertNotEqual(self.group_of(eid), HOME)
 
     def test_quota_decision_survives(self):
         """REV П1: the owner's «Вернуть» of an exhausted quota (``quota.restored``) stays in the record of the

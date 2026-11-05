@@ -31,7 +31,7 @@ if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const prof = mkdtempSync(join(tmpdir(), "k3lay-"));
 // R-333 П3: под root (VPS) Chrome без --no-sandbox не стартует — ждали бы CDP до таймаута вместо проверки
 const ROOTARGS = process.getuid && process.getuid() === 0 ? ["--no-sandbox"] : [];
-const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
+const chrome = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--password-store=basic", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
   "--hide-scrollbars", "--window-size=1440,900", ...ROOTARGS, "about:blank"], { stdio: "ignore", detached: true });
 const stop = () => { try { process.kill(-chrome.pid, "SIGKILL"); } catch (e) { try { chrome.kill("SIGKILL"); } catch (x) { /* уже */ } } try { rmSync(prof, { recursive: true, force: true }); } catch (e) { /* пусть */ } };
 process.on("exit", stop);

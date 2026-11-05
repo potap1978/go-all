@@ -292,7 +292,7 @@ class StepsTest(RootCase):
         model.update(lambda d: d.update(current="exits"))
         got = []
         with mock.patch("kaskad.gw.ops.exits_view", lambda r: []), \
-                mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None: got.append(via) or {}):
+                mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None, direct_ok=False: got.append(via) or {}):
             out = steps.run("exits-choice", {"choice": "later"}, self.runner)
         self.assertEqual(got, ["direct"])
         self.assertIn("напрямую", out["text"])
@@ -302,7 +302,7 @@ class StepsTest(RootCase):
         got[:] = []
         model.update(lambda d: d.update(current="exits"))
         with mock.patch("kaskad.gw.ops.exits_view", lambda r: [{"id": "e-1", "usable": True}]), \
-                mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None: got.append(via) or {}):
+                mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None, direct_ok=False: got.append(via) or {}):
             out = steps.run("exits-choice", {"choice": "later"}, self.runner)
         self.assertEqual(got, [])                                 # exits are there: the route is not touched
         self.assertIn("не меняли", out["text"])
@@ -310,7 +310,7 @@ class StepsTest(RootCase):
     def test_route_is_fail_closed_by_default(self):
         self.password()
         got = []
-        with mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None: got.append((via, fail)) or
+        with mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None, direct_ok=False: got.append((via, fail)) or
                         {"route": {"via": via, "fail": fail}}):
             out = steps.run("route", {"via": "pool"}, self.runner)
         self.assertEqual(got, [("pool", "block")])

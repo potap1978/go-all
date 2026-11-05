@@ -22,7 +22,9 @@ PAIRS = (("i18n-ru.js", "i18n-en.js"), ("graph-i18n-ru.js", "graph-i18n-en.js"),
          ("give-i18n-ru.js", "give-i18n-en.js"), ("kit-i18n-ru.js", "kit-i18n-en.js"),
          ("pages/dev-kit-i18n-ru.js", "pages/dev-kit-i18n-en.js"),
          ("pages/exits-groups-i18n-ru.js", "pages/exits-groups-i18n-en.js"), ("pages/speed-i18n-ru.js", "pages/speed-i18n-en.js"),
-         ("pages/ovb-i18n-ru.js", "pages/ovb-i18n-en.js"))
+         ("pages/ovb-i18n-ru.js", "pages/ovb-i18n-en.js"),
+         ("pages/ugroups-i18n-ru.js", "pages/ugroups-i18n-en.js"),      # 3.3.7.16: «Пользователи › Группы пользователей»
+         ("pages/templates-i18n-ru.js", "pages/templates-i18n-en.js"))  # 3.3.7.16: «Пользователи › Шаблоны»
 # names of the languages are written in their own language in both dictionaries
 OWN_NAME = {"lk.langRu", "c.langRu", "lang_ru"}
 
@@ -170,7 +172,7 @@ def literals(src):
 
 
 CODE = ("app.js", "graph.js", "user.js", "boot.js", "qr.js", "icons.js", "setup/setup.js", "kit.js", "templates.js",
-        "pages/dev-kit.js")
+        "pages/dev-kit.js", "pages/ugroups.js", "pages/templates.js")
 # allowed: the strength of a password counts Cyrillic letters too
 ALLOWED = {("setup/setup.js", "/[a-zа-яё]/"), ("setup/setup.js", "/[A-ZА-ЯЁ]/"),
            ("setup/setup.js", "/[^A-Za-zА-Яа-яЁё0-9]/")}

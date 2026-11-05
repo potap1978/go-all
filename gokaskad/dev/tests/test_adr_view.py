@@ -200,21 +200,23 @@ class V6OffTest(unittest.TestCase):
 
 
 class MapNo6Test(unittest.TestCase):
-    """С2, С3: без IPv6 в полосе нет дорожек «Выдача IPv6», «Срок IPv6» и знака «не бывает»; сетка — на две строки
-    меньше."""
+    """С2, С3: без IPv6 в полосе нет дорожки «Срок IPv6» и знака «не бывает»; сетка — на строку меньше (3.3.7.17:
+    «Выдача» — у всех адресов)."""
 
+    # 3.3.7.17 (SPEC-R4 §8.1, кадр А1): «Выдача» — дорожка у всех адресов (IPv4 тоже выдаются), без IPv6 нет только
+    # «Срока IPv6» и знака «не бывает»; вторая строка колонки — номер «адрес N»
     def test_lanes(self):
         m = fn(ADR, "mapBlock")
         self.assertIn("no6 = !v6.length", m)
-        self.assertIn('no6 ? null : t("adr.lane.give")', m)
+        self.assertIn('t("adr.lane.in"), t("adr.lane.give"), t("adr.lane.out")', m)
         self.assertIn('no6 ? null : t("adr.lane.life")', m)
-        self.assertIn('!(no6 && p[0] === "give")', m)
+        self.assertNotIn('no6 && p[0] === "give"', m)
         self.assertIn('!(no6 && k[0] === "na")', m)
         self.assertIn('(no6 ? " is-no6" : "")', m)
 
     def test_rows(self):
         self.assertRegex(CSS, r"\.kk-adr-map\.is-no6 > \.kk-adr-map__lg, \.kk-adr-map\.is-no6 > \.kk-adr-map__c \{ "
-                              r"grid-template-rows: 22px repeat\(3, 18px\) 22px; \}")
+                              r"grid-template-rows: 22px 20px repeat\(4, 18px\) 22px; \}")
 
 
 class ShortLabelTest(unittest.TestCase):
@@ -364,12 +366,14 @@ class PressedUnderDialogTest(unittest.TestCase):
         self.assertEqual(line.strip(), 'b.addEventListener("click", () => { if (dis || o === ic || S.busy) return; setIn(r, o); });')
 
     def test_dialog_leaves_the_page_alone(self):
-        m = re.search(r"function ask\(o, cons\) \{.*?\n  \}", ADR, re.S)
-        self.assertTrue(m, "нет ask()")
-        self.assertIn("onClose: () => resolve(res) });", m.group(0))
-        body = m.group(0).replace('d.box.classList.add("gx-dlg--risk")', "")       # класс самого окна — не страницы
-        for bad in ("classList", "aria-pressed", "S.hold"):
-            self.assertNotIn(bad, body)
+        # 3.3.7.17: и окно «Что изменится» (chgDialog, кадр А4) — та же договорённость
+        for name, box in (("ask", "d"), ("chgDialog", "dlg")):
+            m = re.search(r"function %s\(o, [^)]*\) \{.*?\n  \}" % name, ADR, re.S)
+            self.assertTrue(m, "нет %s()" % name)
+            self.assertIn("onClose: () => resolve(res) });", m.group(0))
+            body = m.group(0).replace('%s.box.classList.add("gx-dlg--risk")' % box, "")   # класс самого окна — не страницы
+            for bad in ("classList", "aria-pressed", "S.hold"):
+                self.assertNotIn(bad, body, name)
         self.assertNotIn("is-held", ADR)
 
     def test_pressed_look_is_the_system_one(self):
@@ -443,6 +447,13 @@ class DetGridTest(unittest.TestCase):
         self.assertIn("if (gap > 56)", lc)
         self.assertIn("pw >= 760 && F && lv", lc)
         self.assertIn("дорожки раскрытой строки не 2 × 2", lc)
+
+    def test_narrow_band_label(self):
+        """Часть 760–859 (окно 1280, в быстром наборе детектора с 3.3.7.16 r3): с «Номером» и «Пользователей» (3.3.7.17
+        Ш7а) пустота под «Для выхода» была 61 px > 56 — подписи цифр уже, колонки те же (R-3317-merge-3316)."""
+        i = CSS.index(".kk-adr-det .gx-kv { --kv-label: 152px;")
+        j = CSS.index("@container kkpart (min-width: 760px) and (max-width: 859.98px) { .kk-adr-det .gx-kv { --kv-label: 128px; } }")
+        self.assertGreater(j, i)                                             # позже — перекрывает 152 в этой полосе
 
     def test_value_with_link(self):
         """Часть 1460 (окно 2000): «Адрес для клиентов: да» рвалось по буквам рядом со ссылкой «изменить — в «Шлюзе»»."""

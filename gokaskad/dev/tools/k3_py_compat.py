@@ -18,6 +18,7 @@ DENY = [
     (re.compile(r"functools\.cache\b|@cache\b"), "functools.cache (3.9)"),
     (re.compile(r"\bmath\.lcm\("), "math.lcm (3.9)"),
     (re.compile(r"\.is_relative_to\("), "Path.is_relative_to (3.9)"),
+    (re.compile(r"\.scope_id\b"), "IPv6Address.scope_id (3.9): getattr(a, 'scope_id', None) or refuse «%» in the text"),
     (re.compile(r"\bstrict=True\)"), "zip(strict=) (3.10)"),
     (re.compile(r"\bTypeAlias\b|\bParamSpec\b"), "typing 3.10+"),
     (re.compile(r"\btomllib\b"), "tomllib (3.11)"),

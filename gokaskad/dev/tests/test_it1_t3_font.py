@@ -9,7 +9,7 @@ from tests.test_332f_give import read
 
 # стили страницы панели (index.html) и окна «График связей» (graph.css грузится по требованию)
 PANEL_CSS = ("tokens.css", "components.css", "styles.css", "give.css", "ux.css", "charts.css", "mobile.css", "find.css",
-             "xt.css", "people.css", "check.css", "speed.css", "ovb.css", "grid.css", "graph.css", "pset.css", "regroup.css", "addresses.css", "stream.css")
+             "xt.css", "people.css", "check.css", "speed.css", "ovb.css", "grid.css", "graph.css", "pset.css", "regroup.css", "addresses.css", "sni443.css", "stream.css", "levels.css", "tt.css")
 DECL = re.compile(r'(?<![\w-])(font|font-size|line-height|--fs(?:-[a-z0-9]+)?)\s*:([^;{}]*)')
 # нижний порог в px при размере в rem — max(<rem>, <px>): текст идёт за шагом, px держит только низ. Так сделаны поля
 # телефона (max(1rem, 16px), iOS) и подписи осей графиков (charts.css max(.6875rem, 11px) — не мельче 11 px на «мельче»,

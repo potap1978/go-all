@@ -4,8 +4,10 @@ terminated one by one, the shared UFW ports, status from list-sas, the updown ho
 
 import json
 import os
+import shutil
+import unittest
 
-from kaskad import paths
+from kaskad import i18n, paths
 from tests.gw.ppp_case import INBOUNDS, PppCase, device, gw_state, ike_sa
 from tests.gw.tunnel_fakes import FAKE_KEY, fixture
 
@@ -196,6 +198,48 @@ class CaScopeTest(IpsecCase):
         notes = " ".join(n for it in res["items"] for n in it["notes"])
         self.assertIn("старого образца", notes)
         self.assertNotIn("Remove-Item -Path", res["body"])                               # nothing replaced yet
+
+    def test_old_ca_note_in_the_words_of_its_reader(self):
+        """REV-3316-V0-give З-a: the window shows the notes of the fields to everybody now — the person on his page
+        (/p/, where «page») gets «ask whoever sent you the link», not the command of the admin (like
+        issue_os.plain_off_note); the panel, the SSH menu, the bot and the agent — the command. RU and EN, every
+        platform."""
+        self.legacy()
+        io = self.gw.issue_os
+        for lang in ("ru", "en"):
+            with i18n.use_lang(lang):
+                page, admin = i18n.tr("gw_in_ikev2.legacy_note_page"), i18n.tr("gw_in_ikev2.legacy_note")
+                self.assertIn("kaskadctl gw pki rotate ikev2", admin)
+                for p in ("windows", "macos", "ios", "android", "linux"):
+                    for where in io.WHERE:
+                        with io.issued_for(where):
+                            res = self.ikev2.issue(self.st, self.sec, self.dev(self.st, "d-win"), p)
+                        notes, at = [n for it in res["items"] for n in it["notes"]], (lang, p, where)
+                        self.assertEqual((page in notes, admin in notes), (where == "page", where != "page"), at)
+                        if where == "page":
+                            for bad in ("kaskadctl", "Шлюз →", "Gateway →"):
+                                self.assertNotIn(bad, "\n".join(notes), (at, bad))
+
+    @unittest.skipUnless(shutil.which("node"), "нет node")
+    def test_window_of_the_person_has_no_admin_command(self):
+        """The same in the window of /p/ (give.js, viewer «person», the issuance of «page»), RU and EN."""
+        from tests import test_332f_give as give
+        self.legacy()
+        for lang in ("ru", "en"):
+            with i18n.use_lang(lang), self.gw.issue_os.issued_for("page"):
+                r = give.issuance("ikev2", "windows", lang=lang, server=("ikev2",), device=("ikev2",), where="page")
+                r["items"] = self.ikev2.issue(self.st, self.sec, self.dev(self.st, "d-win"), "windows")["items"]
+                want = i18n.tr("gw_in_ikev2.legacy_note_page")
+            js = give.prelude(lang) + r"""
+const g = G.mount({ viewer: "person", lang: %s, device: { name: "Ноутбук" }, onProto: () => {} });
+document.body.appendChild(g.el); g.set(%s);
+console.log(JSON.stringify({ notes: g.el.querySelectorAll(".gs-fields__note").map((n) => n.textContent),
+  text: g.el.textContent }));
+""" % (json.dumps(lang), json.dumps(r))
+            got = give.run_node(js)
+            self.assertIn(want, got["notes"], lang)
+            for bad in ("kaskadctl", "Шлюз →", "Gateway →"):
+                self.assertNotIn(bad, got["text"], (lang, bad))
 
     def test_rotation_replaces_the_ca_and_windows_drops_the_old_root(self):
         self.legacy()

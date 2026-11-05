@@ -40,15 +40,19 @@ class VlessStaticTest(unittest.TestCase):
 
     def test_kinds_are_the_cores(self):
         m = re.search(r"const KINDS = \[([^\]]*)\]", self.js)
-        self.assertEqual(tuple(re.findall(r'"([^"]+)"', m.group(1))), model.INBOUND_KINDS)
+        # 3.3.7.17 TT В4б: панель знает TrustTunnel раньше модели (порядок строк и значок; стык С-3 вносит tt в INBOUND_KINDS)
+        tt = () if "tt" in model.INBOUND_KINDS else ("tt",)
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', m.group(1))), model.INBOUND_KINDS + tt)
         icons = re.search(r"const IB_ICON = \{(.*?)\};", self.js, flags=re.S).group(1)
-        self.assertEqual(sorted(re.findall(r"(\w+): \"", icons)), sorted(model.INBOUND_KINDS))
+        self.assertEqual(sorted(re.findall(r"(\w+): \"", icons)), sorted(model.INBOUND_KINDS + tt))
         short = re.search(r"function shortKind\(k\) \{ var m = \{(.*?)\};", self.graph).group(1)
-        self.assertEqual(sorted(re.findall(r"(\w+): '", short)), sorted(model.INBOUND_KINDS))
+        # 3.3.7.17 TT В4а (REV-3317-TT-V4a З-5): граф знает TrustTunnel раньше модели (стык С-3 вносит tt в INBOUND_KINDS)
+        self.assertEqual(sorted(re.findall(r"(\w+): '", short)), sorted(set(model.INBOUND_KINDS) | {"tt"}))
 
     def test_xray_inbounds_of_the_scheme(self):
         body = jsparts.function(self.graph, "xrayIn")
-        self.assertEqual(sorted(re.findall(r"k === '(\w+)'", body)), sorted(model.XRAY_KINDS))
+        bridged = set(getattr(model, "XRAY_BRIDGED", ("tt",)))         # TrustTunnel: мост gw-tt (до С-3 — по умолчанию)
+        self.assertEqual(sorted(re.findall(r"k === '(\w+)'", body)), sorted(set(model.XRAY_KINDS) | bridged))
         # the inbound of the PATH, not the VLESS exits of the pool: no other place tests the inbound by name
         self.assertNotIn("P.inbound === 'socks5'", self.graph)
         self.assertNotIn("indexOf('socks5')", self.graph)

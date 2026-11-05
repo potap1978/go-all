@@ -31,7 +31,7 @@ VLESS_B = ("vless://66666666-7777-8888-9999-000000000000@198.51.100.21:8443?type
 
 
 # the lines egress_replace_now of install.sh takes as keys (stage 1, §9.1: every xray scheme and AmneziaWG)
-POOL_SCHEMES = ("vless://", "hy2://", "hysteria2://", "ss://", "trojan://", "vmess://", "awg://")
+POOL_SCHEMES = ("vless://", "hy2://", "hysteria2://", "ss://", "trojan://", "vmess://", "awg://", "tt://")
 
 
 def parser_source():
@@ -798,6 +798,7 @@ class FakeConntrack(object):
         self.flows = 3
         self.marked = {}
         self.dns_flows = {}        # SEC-3372 П-1: {(src, proto): flows} DNATed to the direct dnsmasq (reply sport 5364)
+        self.port_flows = {}       # V6T (С-2): {(src, proto, reply sport): flows} — the dnsmasq of that port only
         self.legs = set()          # Ш4: {(Endpoint ip, port as text)} — the flows of the legs
 
     def __call__(self, argv, input):
@@ -807,11 +808,17 @@ class FakeConntrack(object):
             rows = ["%s      %d 25 src=%s dst=10.77.0.1 sport=40000 dport=53 src=10.77.0.1 dst=%s sport=%s dport=40000 "
                     "mark=1258291200 use=1" % (proto, 17 if proto == "udp" else 6, src, src, a[4])
                     for (src, proto), n in sorted(self.dns_flows.items()) if proto == a[2] for _ in range(n)]
+            rows += ["%s      %d 25 src=%s dst=10.77.0.1 sport=40000 dport=53 src=10.77.0.1 dst=%s sport=%s dport=40000 "
+                     "mark=1258291200 use=1" % (proto, 17 if proto == "udp" else 6, src, src, port)
+                     for (src, proto, port), n in sorted(self.port_flows.items()) if proto == a[2] and port == a[4]
+                     for _ in range(n)]
             return 0, "".join(r + "\n" for r in rows), ("conntrack v1.4.7 (conntrack-tools): %d flow entries have been "
                                                       "shown.\n" % len(rows))
         if a[:2] == ["-D", "-s"] and a[3:5] in (["-p", "udp"], ["-p", "tcp"]) and a[5:6] == ["--reply-port-src"]:
-            n = self.dns_flows.pop((a[2], a[4]), 0)
+            n = self.dns_flows.pop((a[2], a[4]), 0) + self.port_flows.pop((a[2], a[4], a[6]), 0)
             return (0 if n else 1), "", "conntrack v1.4.7 (conntrack-tools): %d flow entries have been deleted.\n" % n
+        if a[:3] == ["-D", "-f", "ipv6"]:            # V6T: the twins of IPv6 — one flow each
+            return 0, "", "conntrack v1.4.7 (conntrack-tools): 1 flow entries have been deleted.\n"
         if argv[1:3] == ["-D", "-s"]:
             n, self.flows = self.flows, 0
             return 0, "", "conntrack v1.4.7 (conntrack-tools): %d flow entries have been deleted.\n" % n

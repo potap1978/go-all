@@ -70,7 +70,7 @@ h2_exits() { clear() { :; }; K3_TEST_TTY=1; k3_gw_exits_menu; }
 : > "$CALLS/kaskadctl.log"
 o=$(printf '1\n1\n1\n\n2\n1\n\n4\n1\n\n9\n0\n' | en h2_exits 2>&1 | strip)
 en_clean "меню 17 → 3 (выходы)" "$o" "$H2_FOREIGN"
-gw_calls | grep -qx 'gw route pool --fail block --json' && gw_calls | grep -qx 'gw route pool --fail direct --json' \
+gw_calls | grep -qx 'gw route pool --fail block --json' && gw_calls | grep -qx 'gw route pool --fail direct --direct-ok --json' \
   && gw_calls | grep -qx 'gw exit e-1111111111 --disable --json' \
   && printf '%s' "$o" | grep -q 'Gateway: exits and default route' && printf '%s' "$o" | grep -q '! Subscription sub.example.org: not refreshed for 30 h: HTTP 404' \
   && printf '%s' "$o" | grep -q '^Default route: .*; if the exits are down — as its group (block)\.$' \

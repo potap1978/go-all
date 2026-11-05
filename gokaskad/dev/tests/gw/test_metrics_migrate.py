@@ -136,7 +136,7 @@ class UpCase(RootCase):
         w = metrics.open_writer()
         self.assertIsNotNone(w)
         try:
-            self.assertEqual(w.meta("schema"), "4")
+            self.assertEqual(w.meta("schema"), str(metrics.SCHEMA))
             after = dump(w.conn, names)
             for t in names:
                 self.assertEqual(after[t], rows[t], t)
@@ -267,7 +267,7 @@ class BackTest(UpCase):
         w = old.open_writer()                                 # back to 3.3.7.8
         self.assertIsNotNone(w)
         try:
-            self.assertEqual(w.meta("schema"), "4")            # the number only grows
+            self.assertEqual(w.meta("schema"), str(metrics.SCHEMA))            # the number only grows
             self.assertEqual(reads(old, NOW - H), mine)        # its charts read the same
             self.assertTrue(checks(NOW - H)["read"]["ok"])
         finally:
@@ -277,7 +277,7 @@ class BackTest(UpCase):
         try:
             self.assertTrue(w.maintain(NOW, max_mb=0.01))      # far too small: its cap — not dev_*
             self.assertEqual(dump(w.conn, DEV), dev)
-            self.assertEqual(w.meta("schema"), "4")
+            self.assertEqual(w.meta("schema"), str(metrics.SCHEMA))
             self.assertEqual(w.meta("dev_flush"), str(B - H - 300))
         finally:
             w.close()
@@ -286,7 +286,7 @@ class BackTest(UpCase):
 
         w = metrics.open_writer()                             # up again
         try:
-            self.assertEqual(w.meta("schema"), "4")
+            self.assertEqual(w.meta("schema"), str(metrics.SCHEMA))
             self.assertEqual(dump(w.conn, DEV), dev)
             self.assertTrue(w.write_dev(win(B, {DEVS[0]: [300, 0, 1, 1]}), UTC))
             self.assertTrue(w.maintain(NOW))
@@ -309,7 +309,7 @@ class BackTest(UpCase):
         live(old, NOW - H, NOW)
         w = old.open_writer()
         try:
-            self.assertEqual(w.meta("schema"), "4")
+            self.assertEqual(w.meta("schema"), str(metrics.SCHEMA))
             self.assertTrue(w.maintain(NOW, max_mb=0.01))
             self.assertEqual(dump(w.conn, TABLES_3 + DEV), keep)
         finally:
@@ -392,7 +392,7 @@ class NewInstallTest(UpCase):
         self.assertFalse(os.path.exists(self.base()))
         w = metrics.open_writer()
         try:
-            self.assertEqual(w.meta("schema"), "4")
+            self.assertEqual(w.meta("schema"), str(metrics.SCHEMA))
             self.assertTrue(set(OLD_TABLES + DEV + ("meta",)) <= tables(w.conn))
             for t in OLD_TABLES + DEV:
                 self.assertEqual(count(w.conn, t), 0, t)
@@ -405,6 +405,6 @@ class NewInstallTest(UpCase):
         self.assertEqual(checks(NOW)["runs"]["runs"], [])
         w = stage_3().open_writer()                           # and 3.3.7.8 opens it too
         try:
-            self.assertEqual(w.meta("schema"), "4")
+            self.assertEqual(w.meta("schema"), str(metrics.SCHEMA))
         finally:
             w.close()

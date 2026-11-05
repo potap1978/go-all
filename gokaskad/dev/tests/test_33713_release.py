@@ -258,8 +258,11 @@ class Release33713Test(unittest.TestCase):
         for lang, part, q, mark in (("ru", self.ru, "«%s»", "«РФ»"), ("en", self.en, '"%s"', '"RU"')):
             core, eg, kit = _js(lang), _js(lang, "pages/exits-groups-i18n-%s.js"), _js(lang, "kit-i18n-%s.js")
             ovb = _js(lang, "pages/ovb-i18n-%s.js")
+            # «Сила» (ep.ord.col.str) — слово панели 3.3.7.13; столбца с 3.3.7.16 нет (доска r1 «Группы», вопрос 5:
+            # одна подпись над полоской и числом) — в записи 3.3.7.13 оно остаётся как было
+            strength = {"ru": "Сила", "en": "Strength"}[lang]
             for w in (core["nav.exits"] + " › " + core["n2.gGroups"], core["nav.exits"] + " › " + core["n2.exRu"],
-                      eg["ep.method.manual"], eg["ep.ord.back"], eg["ep.ord.col.str"], eg["ep.ord.out"].split(" · ")[0],
+                      eg["ep.method.manual"], eg["ep.ord.back"], strength, eg["ep.ord.out"].split(" · ")[0],
                       kit["kit.ord.no"], kit["kit.what"], eg["ep.ord.was"].replace("{x}", "…"),
                       eg["ep.ord.oneStep"].replace("{name}", "…"), ovb["ovb.xnT"], core["c.save"], core["ex.domMark"]):
                 self.assertTrue(q % w in part, (lang, w))

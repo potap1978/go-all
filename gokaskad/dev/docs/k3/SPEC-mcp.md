@@ -106,7 +106,8 @@ goamnezia-mcp — один файл на stdlib Python (4101 строка: ~1800
   (`awg_engine_status`, `awg_engine_check`, `awg_engine_preview`, `accel_status`), VLESS Reality (`vless_show`,
   `vless_masks`), MTU (`mtu_show`,
   `mtu_s4_preview`), версия и обновление (`version`, `update_check`), панель, бот, страницы (`panel_status`,
-  `bot_status`, `pages_list`, `page_url`, `page_sub_list`, `page_sub_url`), что войдёт в копию настроек (`backup_summary`), здоровье сервера (`host_health`), оценка, история и расписание проверок, цена проверки (`host_score`: `action` `score`, `history`, `show`, `schedule`, `price`, `share`), тариф сервера (`host_tariff`: `action` `show`, `preview`);
+  `bot_status`, `pages_list`, `page_url`, `page_sub_list`, `page_sub_url`, подписка глазами приложения `sub_plan`),
+  группы пользователей, шаблоны настроек и путь по уровням (`ugroups_list`, `templates_list`, `template_show`, `cfg_show` — 3.3.7.16), что войдёт в копию настроек (`backup_summary`), здоровье сервера (`host_health`), оценка, история и расписание проверок, цена проверки (`host_score`: `action` `score`, `history`, `show`, `schedule`, `price`, `share`), тариф сервера (`host_tariff`: `action` `show`, `preview`);
 - **изменения**: люди и устройства (`user_add`, `device_add`, `device_grant`, `device_issue` с QR, включить и
   выключить, маршруты), выходы (`exit_add` через stdin, `exit_enable` / `exit_disable` / `exit_rename`,
   `default_route_set`), подписки выходов (`exit_sub_add` — адрес через stdin, `exit_sub_refresh`, `exit_sub_restore`, `exit_sub_auto`),
@@ -121,7 +122,10 @@ goamnezia-mcp — один файл на stdlib Python (4101 строка: ~1800
   `exit_delete`, `exit_sub_delete`, `forward_delete`, `inbound_uninstall`, `site_remove`, `site_domain_clear`, `gateway_purge`),
   переустановка (`inbound_reinstall`), то, после чего старые настройки не работают (`device_revoke`,
   `device_reset`, `pki_rotate`, `vless_mask`, `vless_rekey`, `vless_sync`, `hy2_option`, `hy2_rekey`, `mtu_s4`, `page_rotate`, `page_sub_rotate`, `inbound_port`,
-  `gateway_set_host`, `gateway_detect_host`, `gateway_addresses_in`,
+  `gateway_set_host`, `gateway_detect_host`, `gateway_addresses_in`, роли адресов (`gateway_addresses_role`, `gateway_addresses_give`,
+  `gateway_addresses_pin`, `gateway_addresses_v6`, `gateway_direct`, `gateway_out`, `gateway_spread`,
+  `gateway_addresses_reset`) и рецепт подписки (`sub_recipe_set`; 3.3.7.17),
+  выдача и «Отвязать» шаблона (`template_issue` — ровно один из `dry`, `ver`; `confirm_not_rf`, `orgs`, `direct_ok`; `template_unlink` — `section`, `ver` из `cfg_show`; 3.3.7.16),
   `site_use`), выключение шлюза (`gateway_disable`), обновление (`update_run`, решение владельца). Флаги с потерей
   данных (`user_delete.with_devices`, `gateway_purge.with_users`) — ещё и свой `confirm_<флаг>`. У сводного
   инструмента `confirm` — только у разрушительного действия (`host_bench_schedule` `action=rm`, `confirm` = `entry`).
@@ -183,8 +187,9 @@ goamnezia-mcp — один файл на stdlib Python (4101 строка: ~1800
 - **Устойчивость.** Строка, которую нельзя разобрать (глубина, `NaN`), — `-32700`; ответ, который нельзя
   сериализовать, — `-32603`; сервер не падает. `structuredContent` — с заглушками вместо PNG (base64 один раз — в
   `image`). Описания — на одном языке (`KASKAD_MCP_LANG`, по умолчанию ru): `tools/list` ~50 тыс. знаков вместо ~66.
-- **Размер каталога (единое правило, 3.3.7.4).** `tools/list` на каждом языке (ru и en) — не больше 600 × N знаков
-  (N — число инструментов, компактный JSON), один инструмент — не больше 2 400; проверяет `test_mcp.test_list_is_compact`.
+- **Размер каталога (единое правило, 3.3.7.4).** `tools/list` на каждом языке (ru и en) — не больше 615 × N знаков
+  (N — число инструментов, компактный JSON; 615 — с 3.3.7.17 по решению координатора, было 600; ужатие общих строк
+  `mcp/server.py` — 3.3.7.18, бэклог), один инструмент — не больше 2 400; проверяет `test_mcp.test_list_is_compact`.
   Частный предел линии оценки 76 200 отменён. Аннотации — только значимое и отличное от умолчаний MCP: `readOnlyHint:
   true` у чтения; у изменяющих — `destructiveHint` всегда (умолчание MCP — `true`, наше `false` — «клиент не
   спрашивает»); `openWorldHint` всегда; `idempotentHint` не отдаём. Новое — в предел, иначе ужимать описания.
@@ -336,6 +341,22 @@ goAmnezia, с уровнями доступа и выдачей из SSH-мен�
   (`highlight.balancer`), в `now` схемы панели и в `exits.now_of`; читатели принимают оба значения. EN: the scheme
   resource gives `proto` and `role` of an exit too; the balancer of the xray exits is `"xray"` (was `"vless"`) in
   `traffic_trace` `highlight.balancer` and the scheme's `now`.
+- **Роли адресов (3.3.7.17 Ш5, `k3/handoff/SPEC-R4-mip-2026-11-02.md` §5.4).** Девять новых разрушительных инструментов
+  (`confirm` = имя инструмента, `yes` — параметр): `gateway_addresses_role`, `gateway_addresses_give`,
+  `gateway_addresses_pin`, `gateway_addresses_v6`, `gateway_direct`, `gateway_out`, `gateway_spread`,
+  `gateway_addresses_reset`, `sub_recipe_set`; в описании каждого — путь назад. `gateway_addresses` отдаёт `give` и
+  `nums` (`give: null` и строка в `warnings`, если блок не собрать). Предел каталога — 615 × N (решение координатора
+  02.11: у девяти новых схема и общая строка `confirm` — в среднем ≈ 840 знаков); ужатие общих строк `mcp/server.py`
+  (`destructive_note_tool`, `confirm_desc_toolname`) — 3.3.7.18, бэклог. EN: nine new destructive tools of the address
+  roles, each with its way back; `gateway_addresses` gives `give` and `nums`; the catalogue limit is 615 × N since
+  3.3.7.17 (coordinator's decision), trimming the shared strings of `mcp/server.py` — 3.3.7.18.
+- **«Измерить скорость всех» (03.11, `k3/handoff/briefs/BRIEF-code-groups-exits-api-2026-11-03.md` п. 2).**
+  `speedtest_all_plan` (чтение: `gw speedtest-all --dry` — что будет измерено, пропуски с причиной, трафик и остаток
+  дневного бюджета), `speedtest_all` (изменение: очередь выходов группы или уровня, строго по одному — тот же замок,
+  промежуток 60 с и бюджет; сверх дневного — отказ с `over_budget`), `speedtest_all_force` (разрушительное, `confirm` =
+  `group`: то же сверх дневного бюджета, месячный остаётся — как `exit_speedtest_force`), `speedtest_status` (чтение:
+  как идёт очередь), `speedtest_stop` (изменение: остановить). EN: the queue of «Measure all speeds» of a group or a
+  tier — one exit at a time with the same lock, gap and budget; `_force` past the daily budget needs `confirm`.
 
 ## Приложение. Инструменты и ресурсы (`kaskad-mcp --tools-md`)
 
@@ -371,6 +392,8 @@ goAmnezia, с уровнями доступа и выдачей из SSH-мен�
 | `site_status` | чтение | — | `site status` | Домен и сайт: домен, DNS, сертификат Let's Encrypt (срок), режим (site/domain), шаблон, порт 80 |
 | `site_check` | чтение | — | `site check` | Проверить сайт, панель на секретном пути, редирект и сертификат с самого сервера; вердикт и что сделать |
 | `site_dns` | чтение | `wait` | `site dns` | Проверить DNS домена: A-записи против адресов сервера; wait — подождать готовности. Запоминает итог проверки (его показывают меню и панель) |
+| `site_shared443_status` | чтение | — | `site shared443 status` | Общий порт 443: включён ли, схема, кто на нём по имени, «Перед откатом версии: kaskadctl site shared443 off» (3.3.7.17, SPEC-TT §6.4). Включение — только панель |
+| `site_shared443_off` | разрушительное | `confirm` | `site shared443 off` | Выключить общий порт 443: прежняя схема 443; у TrustTunnel «на 443» — пометка «ждут новых настроек» всем его устройствам (3.3.7.17, SPEC-TT §6.4) |
 | `site_templates` | чтение | `category`, `query`, `page` | `site templates` | Каталог шаблонов сайта-маскировки: категории, поиск, страницы по 25. Скачивает каталог в кэш узла при первом обращении |
 | `site_template_status` | чтение | — | `site template status` | Какой шаблон сайта стоит |
 | `site_use_preview` | чтение | `kind`*, `value`* | `site use --dry-run` | Сколько устройств затронет перевод SSTP или OpenConnect на сертификат домена (ничего не меняет) |
@@ -399,23 +422,34 @@ goAmnezia, с уровнями доступа и выдачей из SSH-мен�
 | `host_tariff_set` | изменение | `port`, `traffic`, `clear`, `code`* | `host tariff set --by-mcp` | Сохранить тариф после согласия человека на lines из host_tariff action=preview: те же значения и code (сервер сверяет, иначе code_mismatch). Новая скорость порта — новая база проверок |
 | `backup_summary` | чтение | `parts` | `backup summary` | Что вошло бы в копию настроек: числа и имена по частям, без секретов |
 | `hy2_show` | чтение | — | `gw hy2 show` | Hysteria2: порт и смена портов, Salamander, сертификат (домена или самоподписанный и его отпечаток), предупреждения (без секретов; T12) |
+| `gateway_tt_show` | чтение | — | `gw tt show` | TrustTunnel: состояние, версия, порт TCP/UDP, сертификат (домена и срок или самоподписанный и отпечаток), устройства, UDP внутри туннеля, «снят» (`tt-down`), общий 443, предупреждения (без секретов; 3.3.7.17, SPEC-TT §6.4). Служебные `gw tt cert-sync`, `gw tt watch`, `gw tt-ok` и `gw tt-down` — в `hidden` |
 | `gateway_enable` | изменение | `base`, `host`, `force` | `gw enable` | Включить шлюз (нужен движок nft): сеть, DNS, адрес для клиентов |
 | `gateway_addresses` | чтение | `refresh` | `gw addresses` | Адреса сервера: найденные на интерфейсах, внешние адреса облака с NAT, добавленные вручную; основной, адрес для клиентов, A-запись домена, `route_ok`; `client_found=false` — адреса для клиентов на сервере нет; `client_primary=false` — он есть, но маршрут по умолчанию идёт с другого адреса (`primary`) (PLAN-multi-ip Ш1, Н6). Ничего не меняет; `refresh` — заново, с запросами к api.ipify.org |
 | `gateway_set_host` | **разрушительное** | `host`*, `force`, `confirm`* | `gw host` | Задать адрес для клиентов (внешний IP или имя в настройках устройств). IPv4 — только один из адресов сервера (`gateway_addresses`), иначе отказ `address_not_here`; `force` — без проверки, только по прямой просьбе человека (Ш2). Сменился — ВСЕ выданные настройки смотрят на старый адрес: каждому устройству выдать заново |
 | `gateway_addresses_in` | разрушительное (`confirm` = имя инструмента) | `ips` (через запятую) или `all` | `gw addresses in` | На каких адресах сервера протоколы и свой сайт принимают подключения (PLAN-multi-ip Ш3): одно правило в `gw_pre`, панель в открытом режиме — только на них. SSH, пробросы и порт 80 — всегда на всех. Отказы «Защиты доступа»: `client_out`, `panel_out`, `via_out` (панель открыта через другой адрес), `address_not_here`; в тексте — возврат `kaskadctl gw addresses in --all` |
+| `gateway_addresses_role` | разрушительное (`confirm` = имя инструмента) | `ip`*, `role`* (`give`/`reserve`/`off`), `dry`, `yes` | `gw addresses role` | «Приём» адреса (3.3.7.17 Ш5, SPEC-R4 §3.1, §5.3): `mip.set_role`; `dry` — `changes`, `confirm`, `ver`; устройства на адресе — `need: "confirm"` со списком (`data.devices`); отказы `host_role`, `no_route`, `address_not_here`, `client_out`, `panel_out`, `via_out`; путь назад — прежняя `role`, приём на всех — `gateway_addresses_in` `all=true` (reset «Приём» не трогает) |
+| `gateway_addresses_give` | разрушительное (`confirm` = имя инструмента) | `mode` (`one`/`mix`/`all`), `v6` (`on`/`off`/`auto`), `rotate` (`1`–`90`/`off`), `drop_dark` (`on`/`off`, отдельно), `dry`, `yes` | `gw addresses give` | Выдача сервера и строки IPv6 (`mip.set_give`, SPEC-R4 §3.6); смена адреса подписки раз в N дней (`mip.set_give(rotate=)`, 3.3.7.17 Ш10); «Убирать замолчавшие» (`edge.set_drop`, 3.3.7.17 Ш9) |
+| `gateway_addresses_back` | изменение | `ip`*, `dry`, `yes` | `gw addresses back` | «Вернуть» адрес, убранный сторожем «замолчал» (`edge.back`, 3.3.7.17 Ш9, SPEC-IP2 §4.2): старые настройки работают, `yes` — если ждут файлы, выданные пока адрес был убран; отказ `not_dark` |
+| `gateway_addresses_pin` | разрушительное (`confirm` = имя инструмента) | `target`*, `value`* (`n:<N>`/`host`/`inherit`), `dry`, `yes` | `gw addresses pin` | Закрепление адреса у уровня (`cfg.addr.pin`, SPEC-R4 §3.7); IPv6 — только у устройства, `need: "confirm"`; отказы `pin_none`, `pin6_level` |
+| `gateway_addresses_v6` | разрушительное (`confirm` = имя инструмента) | `target`*, `value`* (`on`/`off`/`inherit`), `dry` | `gw addresses v6` | Строки IPv6 уровня (`cfg.addr.v6`) |
 | `gateway_exit_src` | изменение | `exit` или `group`, `ip`* (IPv4 или `main`) | `gw addresses exit` | С какого адреса сервера выход подключается к своему серверу (Ш4): xray-выходы — `sendThrough`, AmneziaWG — SNAT ноги в `gw_post` и `conntrack -D` её потока. Отказы: `address_not_here`, `route_other`, `same_endpoint`. Адрес пропал — выход временно с основного (журнал), вернулся — снова с него. «Прокси для API Telegram» к выходам VLESS, Hysteria2, Shadowsocks, Trojan и VMess — всегда с основного адреса |
+| `gateway_direct` | разрушительное (`confirm` = имя инструмента) | `ip`* (IPv4 или `main`) | `gw addresses direct` | «Напрямую — с адреса» (3.3.7.15 F12а, в CLI и MCP — 3.3.7.17 Ш5, SPEC-R4 Р-16): SNAT устройств в `gw_post` и `sendThrough` «direct»; `main` — адрес маршрута. Отказы: `address_not_here`, `not_out`, `route_other`, `direct_needed`; путь назад — `main` или `gateway_addresses_reset` |
+| `gateway_out` | разрушительное (`confirm` = имя инструмента) | `ip`*, `on`* (`on`/`off`), `yes` | `gw addresses out` | «Для выхода: да / нет» (F12а): «нет» на адресе «напрямую» или выходов — без `yes` отказ код 3 `need: "confirm"` с планом переезда (`consequences`), с `yes` — переезд той же записью. Отказы: `out_last`, `out_no_other`, `address_not_here` |
+| `gateway_spread` | разрушительное (`confirm` = имя инструмента) | `dry`, `yes` | `gw addresses spread` | «Разнести выходы по адресам» (F12б): `dry` — план (`moves`, `skipped`, `consequences`) без записи; запись без `yes` — `need: "confirm"`. Отказ `spread_one` (меньше двух адресов «для выхода»); путь назад — `gateway_exit_src` `ip=main` |
+| `gateway_addresses_reset` | разрушительное (`confirm` = имя инструмента) | `yes` | `gw addresses reset` | «Сбросить выбор» (F12а): `out`, `direct`, `give` и закрепления уровней (`cfg.addr`) — как без выбора, «Приём» и номера остаются; IPv6 под Reality — `need: "confirm"` (xray перезапустится) |
+| `sub_recipe_set` | разрушительное (`confirm` = имя инструмента) | `target`* (`user:…`/`template:t-…`), `rows` или `inherit`, `title`, `dry` | `gw cfg sub` | Рецепт подписки целиком (3.3.7.17 Ш5, SPEC-R4 §4.1, §5.3): строки `протокол@адрес`, проверка — `subrecipe.validate`; шаблон — его путь не трогается |
 | `gateway_detect_host` | **разрушительное** | `confirm`* (= `gateway_detect_host`) | `gw host --detect` | Определить адрес для клиентов заново (внешний IP сервера). Сменился — все выданные настройки выдать заново |
 | `gateway_apply` | изменение | — | `gw apply` | Применить всё из настроек заново (таблица, маршруты, xray, DNS). Безопасно повторять |
 | `gateway_repair` | изменение | — | `gw check --repair` | Проверить шлюз и исправить найденное (как сторож) |
 | `net_repair` | изменение | — | `net check --repair` | Проверить движок пробросов и исправить найденное |
-| `default_route_set` | изменение | `via`*, `fail` | `gw route` | Маршрут по умолчанию узла: pool, group:<id группы>, exit:<id>, direct, block; fail — если выходы недоступны: block — как у группы, direct — напрямую |
-| `user_add` | изменение | `name`*, `route`, `fail` | `gw user add` | Добавить человека (без устройств). route/fail — свой маршрут, иначе как по умолчанию узла |
-| `user_route` | изменение | `user`*, `via`*, `fail` | `gw user route` | Маршрут человека: inherit (как у узла), pool, group:<id группы>, exit:<id>, direct, block |
+| `default_route_set` | изменение (клиент спрашивает человека) | `via`*, `fail`, `direct_ok` | `gw route` | Маршрут по умолчанию узла: pool, group:<id группы>, exit:<id>, direct, block; fail — если выходы недоступны: block — как у группы, direct — напрямую; мимо выходов больше прежнего — отказ `direct_ok` (`data.direct` — устройства на маршруте узла, `data.default`; устройств нет — список пуст), повтор с `direct_ok` — только с согласия человека (03.11) |
+| `user_add` | изменение | `name`*, `route`, `fail`, `direct_ok` | `gw user add` | Добавить человека (без устройств). route/fail — свой маршрут, иначе как по умолчанию узла; свой маршрут мимо выходов — только с `direct_ok` (3.3.7.16) |
+| `user_route` | изменение (клиент спрашивает человека) | `user`*, `via`*, `fail`, `direct_ok` | `gw user route` | Маршрут пользователя: inherit (как уровнем выше), pool, group:<id группы>, exit:<id>, direct, block; мимо выходов больше прежнего (direct, fail direct, inherit) — отказ `direct_ok` со списком устройств (нет устройств в списке — `direct` пуст: его будущие устройства; участники групп без своих устройств в списке — `data.direct_users`), повтор с `direct_ok` — только с согласия человека (3.3.7.16) |
 | `user_enable` | изменение | `user`* | `gw user enable` | Включить человека (все его устройства снова подключаются) |
 | `user_disable` | изменение | `user`* | `gw user disable` | Выключить человека: его устройства перестают подключаться, записи и ключи сохраняются |
-| `device_add` | изменение | `user`*, `name`*, `kind`, `platform`, `access`, `route`, `fail` | `gw device add` | Добавить устройство человеку: тип, платформа, протоколы (access: wg,awg2 — без него входы не выданы), маршрут. Ключи создаются сразу; настройки выдаёт device_issue |
+| `device_add` | изменение | `user`*, `name`*, `kind`, `platform`, `access`, `route`, `fail`, `direct_ok` | `gw device add` | Добавить устройство человеку: тип, платформа, протоколы (access: wg,awg2 — без него входы не выданы), маршрут. Ключи создаются сразу; настройки выдаёт device_issue |
 | `device_grant` | изменение | `device`*, `kind`* | `gw device grant` | Выдать устройству ещё один протокол (новые ключи этого протокола) |
-| `device_route` | изменение | `device`*, `via`*, `fail` | `gw device route` | Маршрут устройства: inherit (как у человека), pool, group:<id группы>, exit:<id>, direct, block |
+| `device_route` | изменение (клиент спрашивает человека) | `device`*, `via`*, `fail`, `direct_ok` | `gw device route` | Маршрут устройства: inherit (как у человека), pool, group:<id группы>, exit:<id>, direct, block; `direct_ok` — как у `user_route` |
 | `device_enable` | изменение | `device`* | `gw device enable` | Включить устройство |
 | `device_disable` | изменение | `device`* | `gw device disable` | Выключить устройство: перестаёт подключаться, ключи сохраняются |
 | `exit_add` | изменение | `key`*, `group` | `gw exit-add --public-only` | Добавить выход: ключ VPN (vless, hy2, ss, trojan, vmess, vpn://) или текст .conf (можно несколько) — в пул, как меню и панель. Первый ключ AmneziaWG может собирать модуль ядра 1–3 мин. Ключ — через stdin, в ответе и журналах его нет. Ссылку подписки (https://…) сервер скачивает сам от root: ссылки на внутренние адреса (сам узел, локальная сеть, метаданные облака) отклоняются. group — зарубежная группа ключей |
@@ -469,6 +503,8 @@ goAmnezia, с уровнями доступа и выдачей из SSH-мен�
 | `forward_delete` | **разрушительное** | `proto`*, `port`*, `confirm`* | `fwd del` | Удалить проброс порта |
 | `gateway_disable` | **разрушительное** | `confirm`* (= `gateway_disable`) | `gw disable` | Выключить шлюз: все протоколы и выходы для клиентов останавливаются (люди, устройства и настройки сохраняются) |
 | `gateway_purge` | **разрушительное** | `with_users`, `confirm`* (= `gateway_purge`) | `gw purge --yes` | Удалить шлюз целиком: протоколы, службы, настройки; with_users — ещё людей и устройства |
+| `gateway_v6_show` | чтение | — | `gw v6 show` | IPv6 для устройств (3.3.7.17, SPEC-V6T §9): включён ли, сеть fd…/48, выходы и протоколы с IPv6, устройства с IPv6 и причины у остальных. Ничего не меняет; включают в панели |
+| `gateway_v6_off` | **разрушительное** | `confirm`* (= `gateway_v6_off`) | `gw v6 off --yes` | Выключить IPv6 для устройств целиком (§10.2, перед откатом версии): DNS с AAAA, двойники xray, IPv6 протоколов, правила, пересылка и sysctl — как были; IPv4 не меняется |
 | `pki_rotate` | **разрушительное** | `kind`*, `confirm`* | `gw pki rotate --yes` | Новый центр сертификации IKEv2: всем устройствам IKEv2 — настройки заново, старые не подключатся |
 | `hy2_option` | **разрушительное** | `hop`, `cert`, `confirm`* | `gw hy2 set` | Смена портов Hysteria2 (`hop 20000-20099` / `off`) или его сертификат (`cert domain` / `self`); занятый диапазон — отказ со списком; ссылки Hysteria2 — заново (T12) |
 | `hy2_rekey` | **разрушительное** | `confirm`* (= `hy2_rekey`) | `gw hy2 rekey --yes` | Новый самоподписанный сертификат Hysteria2: ссылки с прежним отпечатком — заново (T12) |
@@ -490,16 +526,21 @@ goAmnezia, с уровнями доступа и выдачей из SSH-мен�
 | `exit_restore` | изменение | `id`*, `dry`, `rev` | `gw exit --restore` | Вернуть выход в работу |
 | `exit_maintenance` | изменение | `id`*, `dry`, `rev` | `gw exit --maintenance` | Выход на обслуживание: новые устройства на него не идут |
 | `exit_accept_country` | изменение | `id`*, `dry`, `rev` | `gw exit --accept-country` | Принять новую страну выхода |
-| `exit_move` | изменение | `id`*, `group`*, `tier`, `dry`, `rev` | `gw exit-move --yes` | Перенести выход в группу той же роли; другая роль — exit_move_role |
-| `exit_move_role` | **разрушительное** | `id`*, `group`*, `tier`, `dry`, `rev`, `confirm`* | `gw exit-move --confirm-role --yes` | Перенести выход в группу другой роли (зарубежная ↔ российская): трафик пойдёт через другой IP. Только с согласия человека |
+| `exit_move` | изменение | `id`*, `group`*, `tier`, `direct_ok`, `dry`, `rev` | `gw exit-move --yes` | Перенести выход в группу той же роли; другая роль — exit_move_role; в группу «напрямую» при отказе — устройства на выходе пойдут мимо выходов: отказ `direct_ok` (`data.direct`, `data.direct_users`, `data.default`), повтор с `direct_ok` — только с согласия человека (REV-direct-consent-all С2) |
+| `exit_move_role` | **разрушительное** | `id`*, `group`*, `tier`, `direct_ok`, `dry`, `rev`, `confirm`* | `gw exit-move --confirm-role --yes` | Перенести выход в группу другой роли (зарубежная ↔ российская): трафик пойдёт через другой IP. Только с согласия человека; мимо выходов — как `exit_move` |
 | `rules_ru_via` | **разрушительное** | `target`*, `id`*, `via`*, `confirm`* | `rules ru-via --yes` | «Российские сайты» пользователя или устройства: через российскую группу (её ключи — домашний роутер или сервер в России) или напрямую с сервера. Через группу российский трафик идёт с IP роутера — его провайдер увидит эти соединения: только с согласия человека. Действует при профиле «Россия напрямую» |
-| `group_delete` | **разрушительное** | `group`*, `exits_to`, `with_keys` (+ `confirm_with_keys`; не вместе с `exits_to` и `subs_to`), `reassign`, `tg_proxy_to`, `new_exits_to`, `subs_to`, `dry`, `rev`, `confirm`* | `gw group-del --yes` (`--with-keys`) | Удалить группу (не main): exits_to — выходы, reassign — маршруты пользователей, tg_proxy_to, new_exits_to, subs_to — замены; with_keys — российская группа вместе с её ключами (В1, как `exits=drop` панели); не хватает — conflict |
+| `group_delete` | **разрушительное** | `group`*, `exits_to`, `with_keys` (+ `confirm_with_keys`; не вместе с `exits_to` и `subs_to`), `reassign`, `tg_proxy_to`, `new_exits_to`, `subs_to`, `direct_ok`, `dry`, `rev`, `confirm`* | `gw group-del --yes` (`--with-keys`) | Удалить группу (не main): exits_to — выходы, reassign — маршруты пользователей, tg_proxy_to, new_exits_to, subs_to — замены; with_keys — российская группа вместе с её ключами (В1, как `exits=drop` панели); мимо выходов (`reassign=direct`, выходы или маршруты в группу «напрямую» при отказе) — отказ `direct_ok`, как `exit_move`; не хватает — conflict |
 | `group_flap_standby_set` | изменение | `group`*, `on`*, `dry`, `rev` | `gw group-flap-standby` | Нестабильный выход (3 падения за 15 мин) — в запас на 15 мин: on/off у группы |
 | `exit_quota_set` | изменение | `id`*, `gb`*, `period`, `reset_day`, `warn_pct`, `action`, `dry`, `rev` | `gw exit` | Квота трафика выхода; не заданное остаётся |
 | `exit_quota_clear` | изменение | `id`*, `dry`, `rev` | `gw exit --no-quota` | Снять квоту трафика выхода |
 | `exit_transitions` | чтение | `id`*, `days`, `limit`, `before` | `gw exit-history` | Смены состояния выхода с причинами; db=false — истории нет |
 | `exit_speedtest` | изменение | `id`* | `gw exit-speedtest` | Тест скорости выхода сейчас, ждёт до 60 с; отказ (занято, лимит, выход выключен) — сразу, `data.why`; не успел — `data.running=true` |
 | `exit_speedtest_force` | **разрушительное** | `id`*, `confirm`* | `gw exit-speedtest --force` | То же сверх суточного лимита тестов (месячный остаётся, один тест за раз). Только по просьбе человека |
+| `speedtest_all_plan` | чтение | `group`*, `tier` | `gw speedtest-all --dry` | Что измерит «Измерить скорость всех»: выходы, пропуски с причиной, трафик, остаток дневного бюджета; ничего не запускает |
+| `speedtest_all` | изменение | `group`*, `tier` | `gw speedtest-all` | Очередь замеров группы или уровня, строго по одному (замок, промежуток, бюджет); сверх дневного бюджета — отказ `over_budget` |
+| `speedtest_all_force` | **разрушительное** | `group`*, `tier`, `confirm`* (= `group`) | `gw speedtest-all --force` | То же сверх дневного бюджета (месячный остаётся). Только по просьбе человека |
+| `speedtest_status` | чтение | — | `gw speedtest-status` | Как идёт очередь: измерено N из M, тест сейчас (живые Мбит/с), причины |
+| `speedtest_stop` | изменение | — | `gw speedtest-stop` | Остановить очередь: текущий тест обрывается, остальные не идут |
 | `exit_tofu_check` | изменение | `key`* | `gw exit-preview --tofu` | Отпечаток сертификата ключа без своей проверки (allowInsecure) — показать человеку до `exit_add_tofu`; идёт к серверу ключа, цепочка доверия сошлась — проверка включается без вопроса |
 | `exit_add_tofu` | **разрушительное** | `key`*, `pin_tofu`*, `group`, `confirm`* (= `pin_tofu`) | `gw exit-add --public-only --pin-tofu` | Добавить ключ, закрепив отпечаток из `exit_tofu_check` (TOFU, SE §7.7–7.8, §9.1); сертификат сменился — отказ. Только с согласия человека |
 | `tz_get` | чтение | — | `tz get` | Часовой пояс Kaskad и системы |

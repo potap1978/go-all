@@ -89,7 +89,7 @@ class StaticTest(unittest.TestCase):
         self.assertIn('xtSlots(protoSort(d.access), (k) => protoChip(d, k), "proto")', app)   # плашка устройства — выдача с ним
         self.assertIn('role: "img", text: inboundShort(k),', app)        # подписи полные короткие: WireGuard, AWG 2.0 …
         # один порядок протоколов: установленные на узле, иначе канонический
-        self.assertIn('const PROTO_CANON = ["wg", "awg2", "awg3", "vless", "hy2", "socks5", "l2tp", "ikev2"', app)
+        self.assertIn('const PROTO_CANON = ["wg", "awg2", "awg3", "vless", "hy2", "tt", "socks5", "l2tp", "ikev2"', app)
         self.assertIn("return protoSort(s); };", app)                      # ppProtos
         # обучение, шаг «Люди»: таблица или «Добавить первого человека» (З-5); прежнего .kk-user нет
         self.assertIn('tb.setAttribute("data-tour", "people");', app)
@@ -283,7 +283,8 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual((e["rowH"] <= 56, e["scroll"], e["appsIn"]), (True, 0, True), e)
         self.assertEqual(e["fakes"], "The stores have fakes with similar names — install the apps only via the links here", e)
         self.assertEqual(e["foot"], "This is a subscription link — show it only to the user.", e)
-        self.assertEqual(e["proto"], "all protocols of “Mom” in one link: VLESS, AmneziaWG 3.1, AmneziaWG 2.0, WireGuard", e)
+        # 3.3.7.16 АБ (С4): у «Mom» свой рецепт «Family» — строка «Протокол» показывает его по порядку
+        self.assertEqual(e["proto"], "“Family”: VLESS, AmneziaWG 3.1", e)
         self.assertIsNone(re.search("[А-Яа-яЁё]", json.dumps(e, ensure_ascii=False)), e)
         self.assertTrue(g["offDis"])
         self.assertIn("выключен", g["offTip"])

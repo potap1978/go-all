@@ -191,7 +191,7 @@ class LinesTest(Sub6Case):
             real = ops.issue
             with mock.patch.object(ops, "issue", lambda *a, **kw: seen.append((kw.get("inbound"), kw.get("host")))
                                    or real(*a, **kw)):
-                userpage._lines6(self.w.runner, state.load(), [model.get_device(state.load(), self.dev)])
+                self.sub()                                     # 3.3.7.17: the twins of the build (give.twin)
             self.assertNotIn(("vless", X6), seen)                              # VLESS TLS: the domain, by AAAA
         with mock.patch.object(type(hy2), "cert_mode", lambda self_, st: "domain"), \
                 mock.patch("kaskad.site.model.domain_of", lambda st: "example.com"):
@@ -256,7 +256,8 @@ class WriteTest(Sub6Case):
         self.assertEqual((rc, doc["data"]["reason"]), (errors.CONFLICT, "confirm"))
         self.assertIn("перестанет слушать IPv6", doc["error"])
         self.assertEqual(self.give6("off", "--yes")[0], 0)
-        self.assertNotIn("addresses", state.load()["gateway"])
+        # 3.3.7.17 (SPEC-R4 Р-3): the registry of the numbers stays — a number is never given again; ``give`` is gone
+        self.assertEqual(sorted(state.load()["gateway"]["addresses"]), ["nums"])
         self.assertEqual(self.reality()["listen"], "0.0.0.0")
         os.unlink(self.path(IF_INET6))                                         # no IPv6 in the kernel: no restart
         rc, doc, err = self.give6(X6)
@@ -272,7 +273,7 @@ class WriteTest(Sub6Case):
                 self.assertEqual(rc, code, doc)
                 if reason:
                     self.assertEqual(doc["data"]["reason"], reason)
-        self.assertIn("в следующем выпуске", self.give6("85.143.0.20")[1]["error"])
+        self.assertIn("kaskadctl gw addresses role <IP> give", self.give6("85.143.0.20")[1]["error"])   # REV З-2
         self.echo[X6] = S6
         self.stale_echo()
         rc, doc, _ = self.give6(X6, "--yes")
@@ -289,14 +290,23 @@ class WriteTest(Sub6Case):
         self.assertEqual((rc, doc["data"]["reason"]), (errors.CONFLICT, "no_route6"))
 
     def test_a_file_is_never_on_another_address(self):
-        for host, mark in ((X6, True), ("example.com", False), ("2001:DB8:10::5", False)):
+        # 3.3.7.17 (SPEC-R4 §4.6): ``host=`` — only with ``mark=False`` and only an address of ``give.pool`` (X6 is
+        # not given yet: refused too)
+        for host, mark in ((X6, True), ("example.com", False), ("2001:DB8:10::5", False), (X6, False)):
             with self.subTest(host):
+                with self.assertRaises(KaskadError):
+                    ops.issue(self.w.runner, self.dev, inbound="wg", host=host, mark=mark)
+        was = state.load()["gateway"]["host"]
+        rc, _, err = self.give6(X6, "--yes")
+        self.assertEqual(rc, 0, err)
+        for host, mark in ((X6, True), ("2001:DB8:10::5", False), ("[%s]" % X6, False)):
+            with self.subTest(given=host):
                 with self.assertRaises(KaskadError):
                     ops.issue(self.w.runner, self.dev, inbound="wg", host=host, mark=mark)
         got = ops.issue(self.w.runner, self.dev, inbound="wg", host=X6, mark=False)
         self.assertIn("Endpoint = [%s]:51820" % X6, [i for i in got["items"] if i["format"] == "conf"][0]["body"])
-        self.assertNotIn(X6, json.dumps(ops.issue(self.w.runner, self.dev, inbound="wg")))
-        self.assertNotIn(X6, json.dumps(state.load()))                         # the copy, never the state
+        self.assertNotIn(X6, json.dumps(ops.issue(self.w.runner, self.dev, inbound="wg")))     # the mode «one»
+        self.assertEqual(state.load()["gateway"]["host"], was)                 # the copy, never the state
 
     def test_an_ipv4_element_is_skipped_and_kept(self):
         give = {"mode": "all", "items": [{"ip": "85.143.0.10", "n": 1}, {"ip": X6, "n": 2}]}     # a later version
@@ -305,8 +315,9 @@ class WriteTest(Sub6Case):
         self.assertEqual(A.give6_of(state.load()), X6)
         self.assertEqual(len(self.sub()), 8)
         self.assertEqual(self.give6(S6, "--yes")[0], 0)
+        # 3.3.7.17 (SPEC-R4 Р-3): S6 takes the next number of the registry — 2 was X6's and is never given again
         self.assertEqual(state.load()["gateway"]["addresses"]["give"],
-                         {"mode": "all", "items": [{"ip": "85.143.0.10", "n": 1}, {"ip": S6, "n": 2}]})
+                         {"mode": "all", "items": [{"ip": "85.143.0.10", "n": 1}, {"ip": S6, "n": 3}]})
         self.assertEqual(self.give6("off", "--yes")[0], 0)
         self.assertEqual(state.load()["gateway"]["addresses"]["give"],
                          {"mode": "all", "items": [{"ip": "85.143.0.10", "n": 1}]})
@@ -356,7 +367,7 @@ class PageTest(unittest.TestCase):
             rows = A.page(st, doc, locks={})["v6"]
             self.assertEqual([r["codes"][0] for r in rows], ["accept_give", "reserve"])
             self.assertEqual(A.page(st, {"addresses6": []}, locks={})["v6"],
-                             [{"ip": X6, "iface": "", "codes": ["accept_give", "gone"]}])
+                             [{"ip": X6, "iface": "", "codes": ["accept_give", "gone"], "n": 1}])     # 3.3.7.17: n
             st["gateway"]["addresses"]["in6"] = {"*": [S6]}
             self.assertEqual([r["codes"][0] for r in A.page(st, doc, locks={})["v6"]], ["off", "reserve"])
             self.assertIsNone(A.give6_of({"gateway": {"addresses": {"give": {"items": [{"ip": "85.143.0.10"}]}}}}))
@@ -408,7 +419,8 @@ class PanelGiveTest(PanelCase):
         self.assertEqual(page["mip"]["give6"], {"ip": X6, "on": True, "why": None})
         got = self.ok("PUT", "/api/gw/addresses/give", {"ip6": None, "ver": got["ver"]})
         self.assertIsNone(got["give6"])
-        self.assertNotIn("addresses", state.load()["gateway"])
+        # 3.3.7.17 (SPEC-R4 Р-3): only the registry of the numbers stays
+        self.assertEqual(state.load()["gateway"]["addresses"], {"nums": {"next": 2, "items": [{"ip": X6, "n": 1}]}})
 
 
 class ReviewB2Sub6Test(Sub6Case):
@@ -417,9 +429,14 @@ class ReviewB2Sub6Test(Sub6Case):
     def test_a_link_without_a_name_stays_whole(self):
         self.give6(X6, "--yes")
         link = "vless://u@[%s]:443?security=reality" % X6
-        fake = lambda runner, d, kind, ip: [{"format": "link", "body": link}] if kind == "vless" else []    # noqa: E731
-        with mock.patch.object(userpage, "_issue6", fake):
-            got = userpage._lines6(self.w.runner, state.load(), [model.get_device(state.load(), self.dev)])
+        real = ops.issue
+
+        def fake(*a, **kw):                                    # 3.3.7.17: the twin is an issue on X6 of the build
+            if kw.get("inbound") == "vless" and kw.get("host") == X6:
+                return {"items": [{"format": "link", "body": link}]}
+            return real(*a, **kw)
+        with mock.patch.object(ops, "issue", fake):
+            got = [l for l in self.sub() if l.startswith("vless://u@")]
         self.assertEqual(got, [link + "#" + urllib.parse.quote("· IPv6", safe="")])
 
     def test_no_question_of_a_restart_while_the_gateway_is_off(self):

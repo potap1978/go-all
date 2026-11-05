@@ -370,9 +370,12 @@ class InheritRouteLabelTest(unittest.TestCase):
     def test_panel(self):
         with open(os.path.join(STATIC, "app.js"), encoding="utf-8") as f:
             app = f.read()
-        self.assertIn('inheritLabel: inheritOwnerLabel(findUser(d.user))', app)
+        # 3.3.7.16 (REV-3316-a2 С-1): the card of a device passes itself (its own template), the window of a user —
+        # the user (the path of his group of users); «New user» / «New device» — as before
+        self.assertIn('inheritLabel: inheritOwnerLabel(findUser(d.user), d)', app)
         self.assertIn('inheritLabel: inheritOwnerLabel(findUser(st.user))', app)
-        self.assertEqual(app.count('inheritLabel: inheritDefaultLabel()'), 2)
+        self.assertEqual(app.count('inheritLabel: inheritDefaultLabel()'), 1)
+        self.assertEqual(app.count('inheritLabel: inheritDefaultLabel(u)'), 1)
         self.assertIn("route.setInherit(inheritOwnerLabel(findUser(v)))", app)        # another owner in «New device»
         for lang, want in (("en", "Same as user “{name}” — now: {r}"), ("ru", "Как у пользователя «{name}» — сейчас: {r}")):
             with open(os.path.join(STATIC, "i18n-%s.js" % lang), encoding="utf-8") as f:

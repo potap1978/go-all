@@ -33,7 +33,7 @@
 //   av       — (Н-4 стенда 3.3.7.13) в names у каждого места и в окнах avWin («График активности» на 1440, лист
 //              человека и «Схема целиком» на 390; search — поиск в «Пользователях» по началу имени): кружки людей (.kk-av, .kg-nd__ava) — не инициалы и не оттенок настоящего имени мока
 //              (свой расчёт по базе мока, не продукта), текст кружка — вид замены «П1» или «?»;
-//   exitAddr — «Адрес» в раскрытии строки выхода: глаз, показ с отсчётом;
+//   exitAddr — «Адрес» строки выхода (3.3.7.16 — свой столбец, в раскрытии его нет): глаз, показ с отсчётом;
 //   botToken — поле токена бота после перерисовки остаётся точками.
 // Слияние в 3.3.7.13 (заход 2б):
 //   mipRefusal — «Адреса сервера»: отказ «адреса у сервера нет» в «Шлюзе» (мок mip=1) — адреса сервера под маской,
@@ -51,7 +51,8 @@ if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const SRV = "203.0.113.77";
 const MOCKQ = `mock=1&host=${SRV}&site=le&vless=tls&exits=5&bot=ok&mcp=ok&public=1`;
 const prof = mkdtempSync(join(tmpdir(), "k3stream-"));
-const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
+const chrome = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--password-store=basic",
+  "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
   "--hide-scrollbars", "--window-size=1440,1000", "about:blank"], { stdio: "ignore", detached: true });
 const stop = () => { try { process.kill(-chrome.pid, "SIGKILL"); } catch (e) { try { chrome.kill("SIGKILL"); } catch (x) { /* уже нет */ } } try { rmSync(prof, { recursive: true, force: true }); } catch (e) { /* нет */ } };
 process.on("exit", stop);
@@ -111,7 +112,10 @@ function fromBodies(bodies, here) {
     const s = String(v).trim();
     if (s.length < 4 || PRIV.test(s) || /^\d{1,5}$/.test(s)) return;
     if (["login", "username", "chat_id", "email", "fingerprint", "pin"].includes(k)) out.add(s);
-    else if (k === "addr" && !/^https?:/.test(s)) out.add(s.replace(/:\d+$/, ""));
+    // addr — адрес устройства (IP, имя с точкой, [IPv6]:порт); слово без точки и двоеточия — id адреса сервера в
+    // строке рецепта подписки ({"kind", "addr": "main"}, SPEC-R2 3.3.7.16), не адрес: иначе «Main» в тексте EN — «утечка»
+    // 3.3.7.17: «n:<N>» (адрес N строки рецепта) — тоже выбор, не адрес
+    else if (k === "addr" && !/^https?:/.test(s) && !/^n:\d{1,4}$/.test(s) && /[.:]/.test(s)) out.add(s.replace(/:\d+$/, ""));
     else if (["url", "full", "page_url", "sub_url"].includes(k) && /^https?:\/\//.test(s)) {
       const m = /^https?:\/\/([^/:]+)(?::\d+)?(\/[^?#]*)?/.exec(s);
       // голые example.com/net/org (RFC 2606) — образцы мока для ссылок хостингов и шаблонов, а не адрес узла
@@ -464,15 +468,16 @@ const hitsOf = async (list) => (list.length ? (await js(`(${SCAN})(${JSON.string
   emit({ kind: "alias", scheme: onScheme, people: onPeople, errors: errors() });
 }
 {
-  // З-1: «Выходы › Все выходы», раскрытие строки — «Адрес» маской с глазом; глаз показывает адрес с отсчётом
+  // З-1: «Выходы › Все выходы» — «Адрес» маской с глазом; глаз показывает адрес с отсчётом. С 3.3.7.16 (решение
+  // владельца 03.11: Выход · Адрес · IP · …) адрес — свой столбец строки (.kk-exa), в раскрытии его строки нет
   CUR = "вкл адрес выхода";
   await open(1440, true, "ru", "exits?tab=list");
-  await js(`(() => { document.querySelectorAll('section[data-page="exits"] .gx-xt__g').forEach((g) => { if (!g.classList.contains('is-open')) { const x = g.querySelector('.gx-xt__x'); if (x) x.click(); } }); return true; })()`);
   await settle();
-  const eyes = await js(`document.querySelectorAll('.kk-exd__r .ks-eye').length`);
-  const clicked = await clickSel(".kk-exd__r .ks-eye");
-  await until(`!!document.querySelector('.kk-exd__r [data-sec-shown] .ks-sv__v')`, 3000);
-  const shown = await js(`(() => { const v = document.querySelector('.kk-exd__r [data-sec-shown] .ks-sv__v'), l = document.querySelector('.kk-exd__r [data-sec-shown] .ks-sv__left'); return { v: !!v && v.textContent.length >= 4 && !v.textContent.includes("•"), left: !!l && /\\d/.test(l.textContent) }; })()`);
+  const XA = 'section[data-page="exits"] .gx-xt__r .kk-exa';
+  const eyes = await js(`document.querySelectorAll('${XA} .ks-eye').length`);
+  const clicked = await clickSel(`${XA} .ks-eye`);
+  await until(`!!document.querySelector('${XA} [data-sec-shown] .ks-sv__v')`, 3000);
+  const shown = await js(`(() => { const v = document.querySelector('${XA} [data-sec-shown] .ks-sv__v'), l = document.querySelector('${XA} [data-sec-shown] .ks-sv__left'); return { v: !!v && v.textContent.length >= 4 && !v.textContent.includes("•"), left: !!l && /\\d/.test(l.textContent) }; })()`);
   await js("window.KaskadStream.hideRevealed(), true");
   emit({ kind: "exitAddr", eyes, clicked, shown, errors: errors() });
 }

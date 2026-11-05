@@ -89,7 +89,8 @@ const BASE = `http://127.0.0.1:${srv.address().port}/index.html`;
 // браузеру на занятом порту набор не подключится. Под root на Linux Chrome без --no-sandbox не стартует.
 const prof = await mkdtemp(join(tmpdir(), "k3-writes-"));
 const root = typeof process.getuid === "function" && process.getuid() === 0;
-const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
+const chrome = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--password-store=basic",
+  "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
   "--hide-scrollbars", "--window-size=1440,900", ...(root ? ["--no-sandbox"] : []), "about:blank"], { stdio: ["ignore", "ignore", "pipe"], detached: true });
 let chromeErr = "", chromeGone = null;
 chrome.stderr.on("data", (b) => { chromeErr = (chromeErr + b).slice(-2000); });

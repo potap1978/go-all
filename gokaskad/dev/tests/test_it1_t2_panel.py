@@ -81,7 +81,10 @@ class ChromeTest(unittest.TestCase):
         cls.r = json.loads(r.stdout.decode("utf-8").strip().splitlines()[-1])
 
     def test_cc_which_columns(self):
-        self.assertEqual(self.r["cc"]["heads"], ["", "Выход", "Состояние", "B:type", "B:rtt", "B:grp", "B:act", ""])
+        # порядок — решение владельца 03.11 (GOAL-2026-11-02 «Все выходы»): Выход · Адрес · IP · Состояние · Тип · Группа,
+        # затем Отклик и Активность (D-groups-exits-r1: не удалять существующее); сворачиваются только B:*
+        self.assertEqual(self.r["cc"]["heads"],
+                         ["", "Выход", "Адрес", "IP", "Состояние", "B:type", "B:grp", "B:rtt", "B:act", ""])
 
     def test_cc_collapse_and_back(self):
         c = self.r["cc"]

@@ -208,7 +208,7 @@ console.log(JSON.stringify({ n: cat.length, hints: cat.filter((r) => /\\{\\w+\\}
     def test_russian(self):
         out = self.search("ru", ["пароль", "тема", "тёмная", "впн", "бот", "реклама", "бэкап", "домен", "сертификат", "проброс", "добавить проброс", "порт",
                                  "маршрут", "выключить шлюз", "знакомство", "ии агент", "адрес для клиентов", "язык", "language",
-                                 "в сети", "без выхода", "лимиты", "куда пойдёт", "ключи и подписки", "все выходы"])
+                                 "в сети", "без выхода", "свои списки", "куда пойдёт", "ключи и подписки", "все выходы"])
         self.assertEqual(out["hints"], [])                                    # подсказки без {подстановок} и без пропусков
         self.assertGreater(out["n"], 50)
         res = dict((q, r) for q, r in out["res"])
@@ -233,7 +233,8 @@ console.log(JSON.stringify({ n: cat.length, hints: cat.filter((r) => /\\{\\w+\\}
         # nav2 r1: части разделов и фильтры «Людей» — записью «Раздел › Группа», адрес части; будущие — без адреса
         self.assertEqual(res["в сети"], ["people.part.on", "#people?show=on", ["Пользователи и устройства", "Показать"]])
         self.assertEqual(res["без выхода"][:2], ["people.part.noexit", "#people?show=noexit"])
-        self.assertEqual(res["лимиты"][:2], ["people.soon.limits", ""])
+        # будущие пункты — без адреса (r3 п. 3: «Доступ › Лимиты · этап 3» убран — пример из «Правил»)
+        self.assertEqual(res["свои списки"][:2], ["rules.soon.own", ""])
         self.assertEqual(res["куда пойдёт"][:2], ["rules.part.trace", "#rules?tab=trace"])
         self.assertEqual(res["ключи и подписки"][:2], ["exits.part.keys", "#exits?tab=keys"])
         self.assertEqual(res["все выходы"][:2], ["exits.part.list", "#exits?tab=list"])

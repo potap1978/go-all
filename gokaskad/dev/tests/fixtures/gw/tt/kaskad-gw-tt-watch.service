@@ -1,0 +1,7 @@
+[Unit]
+Description=Kaskad 3 gateway: TrustTunnel watchdog (certificate, shared 443)
+
+[Service]
+Type=oneshot
+ExecCondition=+/opt/kaskad/bin/kaskadctl gw tt-ok
+ExecStart=/opt/kaskad/bin/kaskadctl gw tt watch --quiet

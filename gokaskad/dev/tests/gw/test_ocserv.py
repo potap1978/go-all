@@ -5,7 +5,7 @@ import json
 import os
 import stat
 
-from kaskad import paths
+from kaskad import i18n, paths
 from tests.gw.tunnel_case import GwCase, device, gw_state, slurp
 from tests.gw.tunnel_fakes import fixture
 
@@ -183,6 +183,26 @@ class IssueTest(OcCase):
         res = self.oc.issue(self.st, self.sec, self.dev("d-lin"), None)
         self.assertEqual(res["body"], "sudo openconnect --protocol=anyconnect --user=dev-lin --servercert %s "
                                       "https://203.0.113.10:4443" % PIN)
+
+    def test_the_fingerprint_is_asked_once(self):
+        """REV-3316-V0-give З-b: the window shows the notes of the fields under them, the guide next to them — «сверьте
+        отпечаток» is said once, in the guide with the pin itself (gui_self), not again in a note; RU and EN, every
+        platform (the guide is the same); the row of the fingerprint stays in the fields."""
+        self.oc.prepare(self.st, self.sec, self.runner)
+        for lang, said in (("ru", "сверьте отпечаток"), ("en", "compare the fingerprint")):
+            with i18n.use_lang(lang):
+                for p in ("windows", "macos", "linux", "android", "ios"):
+                    res = self.oc.issue(self.st, self.sec, self.dev("d-mac"), p)
+                    text = []
+                    for it in res["items"]:
+                        body = it["body"]
+                        text += list(it["notes"])
+                        text += [body] if isinstance(body, str) else [v for row in body for v in row]
+                    text = "\n".join(text).lower()
+                    self.assertEqual(text.count(said), 1, (lang, p))
+                    self.assertIn(said + " " + PIN.lower(), text, (lang, p))          # the one with the pin
+                    fields = [it for it in res["items"] if it["format"] == "fields"][0]
+                    self.assertEqual(fields["body"][-1][1], PIN, (lang, p))
 
     def test_refusals(self):
         self.oc.prepare(self.st, self.sec, self.runner)

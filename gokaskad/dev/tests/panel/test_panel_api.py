@@ -251,7 +251,10 @@ class ChangesTest(PanelCase):
         self.err(400, "PUT", "/api/gw/host", {"host": "10.0.0.1"})
         self.err(400, "PUT", "/api/gw/host", {})
         ver = self.ok("GET", "/api/gw/exits")["default_route_ver"]                # T7: the route of the node has its ver
-        self.assertEqual(self.ok("PUT", "/api/gw/route", {"via": "direct", "ver": ver})["route"],
+        e = self.err(409, "PUT", "/api/gw/route", {"via": "direct", "ver": ver})          # 03.11: only with consent
+        self.assertEqual((e["code"], e["data"]), ("direct_ok", {"need": "direct_ok", "direct": [], "default": True}), e)
+        self.assertEqual(e["error"], "Маршрут узла по умолчанию пойдёт мимо выходов — подтвердите.")
+        self.assertEqual(self.ok("PUT", "/api/gw/route", {"via": "direct", "ver": ver, "direct_ok": True})["route"],
                          {"via": "direct", "fail": "block"})
         self.assertEqual(self.err(400, "PUT", "/api/gw/route", {"via": "nowhere",
                                                                 "ver": self.dver()})["code"], errors.USAGE)
@@ -284,7 +287,11 @@ class ChangesTest(PanelCase):
         self.assertEqual(doc["previous"]["changed"], ["порт 41023 → 41077"])
 
     def test_people_and_devices(self):
-        u = self.ok("POST", "/api/gw/users", {"name": "Дача", "via": "direct"})["user"]
+        e = self.err(409, "POST", "/api/gw/users", {"name": "Дача", "via": "direct"})      # REV-3316-final З2
+        self.assertEqual((e["code"], [u["name"] for u in e["data"].pop("direct_users")], e["data"]),
+                         ("direct_ok", ["Дача"], {"need": "direct_ok", "direct": []}), e)
+        self.assertIn("Устройства пользователя «Дача» пойдут мимо выходов — подтвердите.", e["error"])
+        u = self.ok("POST", "/api/gw/users", {"name": "Дача", "via": "direct", "direct_ok": True})["user"]
         self.assertEqual(u["route"], {"via": "direct", "fail": "block"})
         self.assertEqual(self.err(400, "POST", "/api/gw/users", {"name": "Дача"})["code"], errors.USAGE)
         self.err(400, "POST", "/api/gw/users", {})
@@ -543,11 +550,12 @@ class ExitKeysTest(PanelCase):
         self.assertTrue(doc["offline"])
         self.assertEqual(doc["offline_text"], exits.NO_EXITS_OFFLINE)
         self.assertIn(exits.NO_EXITS_OFFLINE, self.ok("GET", "/api/overview")["warnings"])
-        self.ok("PUT", "/api/gw/route", {"via": "pool", "fail": "direct", "ver": doc["default_route_ver"]})
+        self.ok("PUT", "/api/gw/route", {"via": "pool", "fail": "direct", "ver": doc["default_route_ver"],
+                                         "direct_ok": True})                         # 03.11: the node's route — consent
         doc = self.ok("GET", "/api/gw/exits")
         self.assertEqual((doc["offline"], doc["add"]["item"]), (False, 3))
         self.assertNotIn(exits.NO_EXITS_OFFLINE, self.ok("GET", "/api/overview")["warnings"])
-        self.ok("PUT", "/api/gw/route", {"via": "direct", "ver": doc["default_route_ver"]})
+        self.ok("PUT", "/api/gw/route", {"via": "direct", "ver": doc["default_route_ver"], "direct_ok": True})
         doc = self.ok("GET", "/api/gw/exits")
         self.assertEqual((doc["offline"], doc["add"]["menu"]), (False, "gokaskad → 17 → 3 → 2"))
         self.ok("PUT", "/api/gw/route", {"via": "block", "ver": doc["default_route_ver"]})

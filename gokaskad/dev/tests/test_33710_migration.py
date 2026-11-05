@@ -12,7 +12,8 @@ in a subprocess — and read by this one, and back:
 2. the rollback: 3.3.7.9 reads the data of this one — state.json and secrets.json after a fetch and a window, live.json
    of this collector (the open window of activity and the minute of metrics.db, new in 3.3.7.10) — without an error:
    the same tokens and addresses, its body of the subscription is the vless:// and hysteria2:// part of this one, the
-   keys of the page, the users and devices, the overview of the panel.
+   keys of the page, the users and devices, the overview of the panel; metrics.db of this collector (SCHEMA 5 since
+   3.3.7.16) — its collector opens it, a round of upkeep, the number stays.
 
 The rows of «Пользователи» (01b), the window «Подписка / Статический ключ» and the automatic refresh keep nothing new
 on the disk (the panel's own state: the open groups — sessionStorage, as in 3.3.7.9). No git or no commit (a
@@ -42,6 +43,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -50,7 +52,7 @@ import urllib.parse
 from unittest import mock
 
 from kaskad import paths, state
-from kaskad.gw import collect, live, model, xray
+from kaskad.gw import collect, live, metrics, model, xray
 from kaskad.panel import userpage
 from tests.s3310_old_side import FILES, SubWorld, get
 
@@ -125,6 +127,25 @@ def _names(links):
     return [urllib.parse.unquote(l.rpartition("#")[2]) for l in links]
 
 
+def _copy_base(src, dst):
+    """A whole copy of a sqlite base (the backup API: what is still in its -wal goes too)."""
+    a, b = sqlite3.connect(src), sqlite3.connect(dst)
+    try:
+        a.backup(b)
+    finally:
+        a.close()
+        b.close()
+
+
+def _meta(path, k):
+    c = sqlite3.connect(path)
+    try:
+        row = c.execute("SELECT v FROM meta WHERE k = ?", (k,)).fetchone()
+        return row[0] if row else None
+    finally:
+        c.close()
+
+
 def _blob(path):
     if not os.path.exists(path):
         return None
@@ -161,9 +182,11 @@ class ForwardTest(SubWorld):
                 self.assertEqual(_names(links[len(was["links"]):]),
                                  ["goKaskad PRO · AmneziaWG 2.0 · Телефон", "goKaskad PRO · WireGuard · Ноутбук"])
                 self.assertTrue(all(l.startswith(AWG) for l in links[len(was["links"]):]))
-                self.assertEqual(now["schema"], 4)                  # metrics.db: no new schema in 3.3.7.10
+                # metrics.db: the number only grows — 3.3.7.10 added none (4, as 3.3.7.9), 3.3.7.16 — 5 (``speed_up``;
+                # a base of 4 up to 5 and back: gw.test_ge_speed_up.SchemaUpTest; older ones: gw.test_metrics_migrate)
+                self.assertGreaterEqual(now["schema"], was["schema"])
                 if ver == "3.3.7.9":
-                    self.assertEqual(now["schema"], was["schema"])
+                    self.assertEqual(was["schema"], 4)
 
 
 class RollbackTest(SubWorld):
@@ -212,6 +235,10 @@ class RollbackTest(SubWorld):
             json.dump(new, f, ensure_ascii=False)
         for name, path in FILES + (("live.json", paths.live_json),):
             shutil.copyfile(path(), os.path.join(io, name))
+        base = os.path.join(io, "metrics.db")                       # the base of this collector, whole (its WAL too)
+        self.assertTrue(os.path.exists(paths.metrics_db()))
+        _copy_base(paths.metrics_db(), base)
+        self.assertEqual(_meta(base, "schema"), str(metrics.SCHEMA))
         old(PREV, "read", io)                                       # no error in the old page, subscription and panel
         got = get("read.json", io)
         for key in ("page", "sub", "url", "sub_url", "status", "sub_status", "keys", "users", "devices"):
@@ -220,7 +247,11 @@ class RollbackTest(SubWorld):
         self.assertEqual(got["links"], [l for l in new["links"] if not l.startswith(AWG)])   # its own part, as it was
         self.assertIn("activity", got["live_keys"])                 # the old version really read the new live.json
         self.assertIn("devices", got["overview"])
-        self.assertEqual(got["schema"], new["schema"])
+        # its collector (the code of SCHEMA 4) opened the base of this version (5 since 3.3.7.16) and kept it: the
+        # number stays, the round of upkeep went (s3310_old_side: assertTrue(maintain()))
+        self.assertEqual(got["schema"], 4)
+        self.assertLess(got["schema"], new["schema"])
+        self.assertEqual(got["base_schema"], str(new["schema"]))
 
 
 # ── 3: the checks of the server — the history (with the point of test 8) and the schedule ─────────────────────────

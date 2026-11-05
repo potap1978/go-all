@@ -74,12 +74,12 @@ class Release33715Test(unittest.TestCase):
         return (_js(lang), _js(lang, "pages/addresses-i18n-%s.js"), _js(lang, "pages/exits-groups-i18n-%s.js"))
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.3.7.15")
+        # 3.3.7.16 is above it now (tests/test_33716_release.py): the version is its, the heading names 3.3.7.15 too
+        self.assertTrue(kaskad.__version__.startswith("3.3.7."), kaskad.__version__)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.13, 3\.3\.7\.14 и 3\.3\.7\.15\)")
-        first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){2,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.3.7.15")
+        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.13, 3\.3\.7\.14, 3\.3\.7\.15[ ,]")
+        self.assertLess(self.readme.index("**3.3.7.16 — "), self.readme.index("**3.3.7.15 — "))
         self.assertLess(self.readme.index("**3.3.7.15 — "), self.readme.index("**3.3.7.14 — "))
 
     def test_the_update_sees_it_newer(self):
@@ -223,7 +223,10 @@ class Release33715Test(unittest.TestCase):
             self.assertIn(adr["adr.gXray"], part, lang)
             for w in ("VLESS Reality", "Hysteria2", "`amneziawg://`", "QR"):
                 self.assertIn(w, part, lang)
-        self.assertIn("for line in _lines6(runner, st, devices):", text("lib/kaskad/panel/userpage.py"))
+        # 3.3.7.16 Ф9: the IPv6 lines go by the pairs (device, protocol) of the order of the recipe or of 3.3.7.15;
+        # 3.3.7.17 Ш4: the twins of the rows in the order of the body (``give.twin``)
+        self.assertIn("    for d, row in twins:\n        el, why = b.twin(d, row[\"kind\"])",
+                      text("lib/kaskad/panel/userpage.py"))
 
     def test_regroup(self):
         for lang, q in LANGS:
@@ -268,8 +271,10 @@ class Release33715Test(unittest.TestCase):
         for name in ("inbound_port", "gateway_addresses", "gateway_addresses_in"):
             self.assertIn(name, mcp["actions"])
         for name in mcp["actions"]:
-            self.assertIsNone(re.search(r"pending|regroup|inbound_settings|gateway_reissue|gateway_net_|addresses_(in6|give|"
-                                        r"direct|out|spread|reset)", name), name)
+            # 3.3.7.17 Ш5 (SPEC-R4 Р-16): «напрямую / для выхода / разнести / сбросить» and the roles of the addresses
+            # come into MCP — the exception of decision 13; in6 and give6 stay hidden
+            self.assertIsNone(re.search(r"pending|regroup|inbound_settings|gateway_reissue|gateway_net_|addresses_in6|"
+                                        r"addresses_give6", name), name)
         for cmd in ("gw pending confirm", "gw addresses in6", "gw inbound set"):
             self.assertIn(cmd, mcp["hidden"])
 

@@ -1,0 +1,31 @@
+[Unit]
+Description=Kaskad 3 gateway: the shared TCP 443 (nginx, SNI router)
+After=network-online.target kaskad-gw-xray.service
+Wants=network-online.target
+PartOf=kaskad-gw-xray.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Group=kaskad-sni
+ExecCondition=+/opt/kaskad/bin/kaskadctl gw tt-ok
+ExecStart=/usr/sbin/nginx -c /etc/kaskad/gw/sni/nginx.conf -e stderr -g 'daemon off;'
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+RuntimeDirectory=kaskad-gw-sni
+RuntimeDirectoryMode=0750
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_KILL
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=kaskad-gw-xray.service

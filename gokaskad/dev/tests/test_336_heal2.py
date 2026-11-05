@@ -298,7 +298,7 @@ class SelectorsTest(Quiet):
         self.assertEqual(src.count('"%s"' % rule), 3)
         self.assertEqual(exits._TAGS.pattern, rule.encode().decode("unicode_escape"))
         self.assertEqual(server._TAGS.pattern, exits._TAGS.pattern)
-        self.assertEqual(parser().PARSER_VERSION, 28)
+        self.assertEqual(parser().PARSER_VERSION, 29)
 
 
 

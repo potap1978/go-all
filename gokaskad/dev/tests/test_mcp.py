@@ -43,7 +43,7 @@ SECRET = sorted(n for n, a in TOOLS.items() if a.get("secret"))
 # (ru и en, REV-ns-b14 З-3) — не больше PER_TOOL × N знаков (N — число инструментов), один инструмент — не больше
 # TOOL_MAX. Сводный инструмент (действие параметром) длиннее обычного, но короче суммы тех, что он заменил — его держит
 # TOOL_MAX. Прежний частный предел линии оценки 76 200 (600 × 127, d4712924) отменён. Новое — в предел, иначе ужимать.
-PER_TOOL = 600
+PER_TOOL = 615         # 3.3.7.17 (решение координатора 02.11, SPEC-mcp §5; было 600): +9 опасных SPEC-R4 §5.4
 TOOL_MAX = 2400
 
 
@@ -818,7 +818,14 @@ class CatalogTest(unittest.TestCase):
         # меняют то, что уже выдано людям: старые настройки перестают подключаться, или обновляют саму программу
         breaks_issued = (["gw", "inbound", "port"], ["gw", "host"], ["site", "use"], ["gw", "disable"], ["update", "run"],
                          ["gw", "vless", "mask"], ["gw", "vless", "sync"], ["gw", "hy2", "set"],
-                         ["gw", "addresses", "in"])     # REV-mip-s34 З-2: devices on the other addresses lose the way
+                         ["gw", "addresses", "in"],     # REV-mip-s34 З-2: devices on the other addresses lose the way
+                         # 3.3.7.17 Ш5 (SPEC-R4 §5.4): the roles of the addresses — sites see another address, the exits
+                         # and the legs move, the subscription gives other addresses
+                         ["gw", "addresses", "direct"], ["gw", "addresses", "out"], ["gw", "addresses", "spread"],
+                         ["gw", "addresses", "role"], ["gw", "addresses", "give"], ["gw", "addresses", "pin"],
+                         ["gw", "addresses", "v6"], ["gw", "cfg", "sub"],
+                         # 3.3.7.17 стык С-7 (SPEC-TT §6.4): 443 back to the former layout — TrustTunnel «на 443» links change
+                         ["site", "shared443", "off"])
         for name, a in LEAVES:
             last = a["cmd"][-1]
             args = a.get("args") or []
@@ -835,7 +842,7 @@ class CatalogTest(unittest.TestCase):
             # согласие человека, хоть и не необратимо: закрепить отпечаток сертификата (TOFU, SE §7.8) и тест скорости
             # сверх суточного лимита (T10, REV-s1-t10-sec №2) — клиент MCP спросит человека, confirm обязателен
             if a["cmd"] == ["gw", "exit-add"] and "--pin-by=mcp" in args or \
-                    a["cmd"] == ["gw", "exit-speedtest"] and "--force" in args:
+                    a["cmd"] in (["gw", "exit-speedtest"], ["gw", "speedtest-all"]) and "--force" in args:
                 must = True
             self.assertEqual(bool(a["destructive"]), must, name)
             if a["destructive"]:

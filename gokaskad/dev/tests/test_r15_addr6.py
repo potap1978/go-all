@@ -401,8 +401,10 @@ class PageTest(unittest.TestCase):
                             for a in A.parse_addrs6(IP6)]}
         st = {"gateway": {"host": "85.143.0.20"}}
         p = A.page(st, A.compose(m, st), now=1790000000 + 3600)
-        self.assertEqual(p["v4"], [{"ip": "85.143.0.20", "iface": "eth0", "codes": ["accept", "lock_host", "route_src"],
-                                    "out": True}])                     # F12а: the route's — sites see it
+        # F12а: the route's — sites see it; 3.3.7.17 (SPEC-R4 §3.1): the role of IPv4 — the address for devices is
+        # «принимать и выдавать», no number before the first write of the give
+        self.assertEqual(p["v4"], [{"ip": "85.143.0.20", "iface": "eth0", "out": True, "n": None,
+                                    "codes": ["accept_give", "lock_host", "route_src"]}])
         self.assertEqual([(r["ip"], r["codes"], r.get("hours")) for r in p["v6"]], [
             ("2001:db8:10::5", ["reserve", "dynamic"], 23),                  # 86313 s at the look, an hour later
             ("2001:db8:20::5", ["reserve", "deprecated", "dynamic"], 1),

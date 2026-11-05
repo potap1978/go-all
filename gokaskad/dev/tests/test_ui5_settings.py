@@ -141,14 +141,14 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual(a["cut"], [], "подпись группы обрезана без полного текста в title")
         self.assertEqual(a["cols"], 3, "на 1440 группы — в 3 колонки")
         # 3374 (B7, B11): + «итог проверки» и «пропуски проверок» — 26 видов; 3379 (Q5): + node_ru_offline — 27
-        self.assertEqual(a["sw"], 29, "все виды сервера (27) + «склеивать» + «нестабилен» — ни один не потерян")
+        self.assertEqual(a["sw"], 30, "все виды сервера (28, с cfg_broken) + «склеивать» + «нестабилен» — ни один не потерян")
         # строка 32; длинная подпись («Устройства переехали на другой выход») — в две строки, как в кадре Н8
         self.assertTrue(set(a["rowH"]) <= {32, 50} and 32 in a["rowH"], a["rowH"])
         self.assertTrue(a["swRight"], "переключатель строки — не справа")
         self.assertEqual(a["all"][0], "mixed")             # в заглушке «Устройства переехали» выключено
         h = a["nhead"]
         self.assertEqual(h["t"].strip(), "В бот@kaskad_k3_bot")
-        self.assertRegex(h["s"], r"^Включено 25 из 27 · ")
+        self.assertRegex(h["s"], r"^Включено 26 из 28 · ")                    # 3.3.7.16 Ф14: + cfg_broken
         self.assertEqual((h["chip"], h["all"], h["info"]), ("бот подключён", "mixed", True))
         self.assertFalse(a["bar"])
         self.assertEqual((n["on"]["all"], set(n["on"]["sw"]), n["on"]["n"]), ("true", {"true"}, "9 из 9"))

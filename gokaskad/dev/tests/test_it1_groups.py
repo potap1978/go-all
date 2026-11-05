@@ -83,7 +83,9 @@ def run(parts, script):
 class GroupsTest(unittest.TestCase):
     def scope(self):
         js = read("pages/exits-groups.js")
-        return [jsparts.const(js, "isRuLast"), jsparts.function(js, "mergeNeed"), jsparts.function(js, "delParams"),
+        # withConsent — the real «Пускать напрямую?» of the writes (REV-direct-consent-all С2): no 409 here, it passes
+        return [jsparts.const(js, "withConsent"), jsparts.const(js, "isRuLast"), jsparts.function(js, "mergeNeed"),
+                jsparts.function(js, "delParams"),
                 jsparts.function(js, "groupMenu"), jsparts.function(js, "delGroupDialog"), jsparts.function(js, "removeDialog")]
 
     def test_remove_from_a_foreign_group_moves_to_main(self):

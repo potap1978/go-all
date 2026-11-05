@@ -107,14 +107,19 @@ class HeadFootPlatformTest(unittest.TestCase):
         self.assertIn('"pp.devCount": "{n} device|{n} devices",', self.en)
 
     def test_sub_footer(self):
-        self.assertIn('if (tab === "sub") d.setFoot([el("p", { class: "gs-foot" }, icon("lock", 18), el("span", { text: t("qp.footSub") })),', self.body)
+        self.assertIn('if (tab === "sub") d.setFoot([el("p", { class: "gs-foot" }, icon("lock", 14), el("span", { text: t("qp.footSub") })),', self.body)
         self.assertIn('"qp.footSub": "Ссылка подписки — показывайте только самому пользователю.",', self.ru)
         self.assertIn('"qp.footSub": "This is a subscription link — show it only to the user.",', self.en)
 
     def test_platform_row_protocol_line_and_list(self):
         self.assertIn('el("div", { class: "kk-iss__plats", role: "radiogroup", "aria-label": t("pp.platform") })', self.sub)
         self.assertIn("subPlatOf(st.dev && st.dev.platform, have)", self.sub)   # по умолчанию — ОС устройства
-        self.assertIn('el("span", { text: t("qp.proto") }), el("p", { class: "kk-iss__all", text: t("qp.allIn"', self.sub)
+        # 3.3.7.16 АБ (С4): строка «Протокол» — рецепт подписки (giveSubRows); «все протоколы в одной ссылке» — когда
+        # рецепта нет ни у кого (как без рецепта) и запасом, пока карточка уровня не пришла
+        self.assertIn("const grows = giveSubRows(u, st.dev, kinds, () => gapp.reload());", self.sub)
+        rows = self.app[self.app.index("  function giveSubRows(u, dev, kinds, onChange) {"):self.app.index("  function openRecipe(uid, onSaved) {")]
+        self.assertIn('el("p", { class: "kk-iss__all", text: t("qp.allIn", { name: u.name, list: kinds.join(", ") }) })', rows)
+        self.assertIn('label("qp.proto")', rows)
         # список приложений — тот же блок give.js, что «Установите приложение» ключа; данные — ответ сервера
         self.assertIn('G.mount({ viewer: "admin", lang: LANG, only: "apps", iconBase: "static/"', self.sub)
         self.assertIn('g.set({ kind: "sub", os, install: apps[os] });', self.sub)

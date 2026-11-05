@@ -175,9 +175,11 @@ kaskadctl gw group-flap-standby <gid> on|off [--dry]  # «Нестабильны
 kaskadctl gw exit <id> --standby | --restore | --maintenance | --accept-country [--dry]   # --dry — «что изменится»
 kaskadctl gw exit <id> --enable | --disable [--dry]     # есть; правка 8: POST …/enabled, --dry
 kaskadctl gw exit-del <id> [--dry]                      # есть; правка 8: --dry
-kaskadctl gw exit-move <id> --group <gid> [--tier <tid>] [--confirm-role] [--dry] [--yes]  # /move (правка 7)
+kaskadctl gw exit-move <id> --group <gid> [--tier <tid>] [--confirm-role] [--direct-ok] [--dry] [--yes]  # /move (правка 7)
 kaskadctl gw group-del <gid> [--exits-to <gid>] [--reassign direct|<gid>] [--tg-proxy-to <gid>] [--new-exits-to <gid>]
-                       [--subs-to <gid>] [--dry] [--yes]   # DELETE /api/gw/groups (правки 7–8)
+                       [--subs-to <gid>] [--direct-ok] [--dry] [--yes]   # DELETE /api/gw/groups (правки 7–8)
+# --direct-ok (3.3.7.17, REV-direct-consent-all С2): устройства пойдут мимо выходов (--reassign direct, выход или
+# маршруты в группу «напрямую» при отказе) — без него сухой прогон называет их, запись отказывает с кодом 3
 kaskadctl gw exit <id> --quota-gb N --quota-period month|day --quota-reset-day D --quota-action remove|standby|push
 kaskadctl gw exit <id> --no-quota
 kaskadctl gw exit-speedtest <id> [--force] [--json] # через юнит проб, ждёт ≤ 60 с

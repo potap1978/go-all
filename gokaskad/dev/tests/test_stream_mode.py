@@ -249,7 +249,7 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual(w["errors"], [])
 
     def test_exit_address_has_an_eye(self):
-        """З-1: «Адрес» в раскрытии строки выхода — маска с глазом, показ с отсчётом."""
+        """З-1: «Адрес» строки выхода (с 3.3.7.16 — свой столбец, решение 03.11) — маска с глазом, показ с отсчётом."""
         r = self.kind("exitAddr")[0]
         self.assertGreaterEqual(r["eyes"], 1, r)
         self.assertTrue(r["clicked"], r)

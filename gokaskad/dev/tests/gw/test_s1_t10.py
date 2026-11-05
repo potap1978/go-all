@@ -180,7 +180,7 @@ class RouteTest(T10Case):
         rc, doc, err = self.run_json("gw", "route", "--via", "group:%s" % gid)
         self.assertEqual(rc, 0, err)
         self.assertEqual(state.load()["gateway"]["routes"]["default"]["via"], "group:%s" % gid)
-        rc, out, err = self.run_cli("gw", "route", "group:%s" % gid, "--fail", "direct")
+        rc, out, err = self.run_cli("gw", "route", "group:%s" % gid, "--fail", "direct", "--direct-ok")   # 03.11
         self.assertEqual(rc, 0, err)
         self.assertIn("Стриминг", out)
         self.assertNotIn(gid, out)                                           # the label, not the id (§3.1)
@@ -384,7 +384,8 @@ class MoveDeleteTest(T10Case):
         self.assertEqual(self.state_bytes(), before)
         calls = []
 
-        def move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, dry=False, want_moves=None):
+        def move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, dry=False, want_moves=None,
+                 direct_ok=False):
             calls.append((eid, group, confirm_role, dry))
             return {"ok": True, "dry": dry, "rev": 1, "moves": {"total": 0}, "warnings": []}
         with mock.patch.object(pops, "exit_move", move):
@@ -495,7 +496,7 @@ class AskWriteTest(T10Case):
                 ops.user_route(self.w.runner, u2, "group:" + g, None)     # the panel, while the question is up
             return True
         with mock.patch.object(cli_policy, "confirm", confirm), mock.patch.object(cli_policy, "_tty", lambda: True):
-            rc, out, err = self.run_cli("gw", "group-del", g, "--reassign", "direct")
+            rc, out, err = self.run_cli("gw", "group-del", g, "--reassign", "direct", "--direct-ok")   # С2: consent
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(len(asked), 2)                         # the first «1» wrote nothing: the moves were others
         first, again = err.split("Пока шёл вопрос", 1)
@@ -520,13 +521,13 @@ class AskWriteTest(T10Case):
         def confirm(args, question, *a, **k):
             asked.append(question)
             if len(asked) == 1:                                   # the panel, while the question is up: A out, B in
-                ops.user_route(self.w.runner, self.uid, "direct", None)
+                ops.user_route(self.w.runner, self.uid, "direct", None, direct_ok=True)   # the panel asked (T-3316)
                 ops.user_route(self.w.runner, u2, "group:" + g, None)
             else:
                 between.append(via(u2))                           # before the second «1»: B still in the group
             return True
         with mock.patch.object(cli_policy, "confirm", confirm), mock.patch.object(cli_policy, "_tty", lambda: True):
-            rc, out, err = self.run_cli("gw", "group-del", g, "--reassign", "direct")
+            rc, out, err = self.run_cli("gw", "group-del", g, "--reassign", "direct", "--direct-ok")   # С2: consent
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(len(asked), 2, err)                      # the same count, other devices — asked again
         self.assertEqual(between, ["group:" + g])
@@ -577,13 +578,14 @@ class AskWriteTest(T10Case):
                 ops.user_route(self.w.runner, u2, "group:" + g, None)
             return answers.pop(0)
         with mock.patch.object(cli_policy, "confirm", confirm), mock.patch.object(cli_policy, "_tty", lambda: True):
-            rc, out, _err = self.run_cli("gw", "group-del", g, "--reassign", "direct")
+            rc, out, _err = self.run_cli("gw", "group-del", g, "--reassign", "direct", "--direct-ok")   # С2: consent
         self.assertEqual(rc, 0)
         self.assertIn("Отменено", out)
         self.assertIsNotNone(P.group(self.pol(), g))
         calls = []
 
-        def move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, dry=False, want_moves=None):
+        def move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, dry=False, want_moves=None,
+                 direct_ok=False):
             calls.append((dry, want_rev))
             if dry:
                 return {"ok": True, "dry": True, "rev": 10 + len(calls), "moves": {"total": 0}, "warnings": []}
@@ -814,7 +816,7 @@ class Round2WordsTest(T10Case):
         self.assertIn("«%s»" % name, out)
         g = self.group()
         ops.user_route(self.w.runner, self.uid, "group:" + g, None)
-        out, _err = self.ok("gw", "group-del", g, "--reassign", "direct", "--yes")
+        out, _err = self.ok("gw", "group-del", g, "--reassign", "direct", "--yes", "--direct-ok")   # С2: consent
         self.assertIn("Группа «Стриминг» удалена.", out)
         self.assertIn("Телефон: Стриминг", out)                  # «что изменилось» — the name of the deleted group
         self.assertNotIn(g, out)
@@ -919,7 +921,8 @@ class PeopleRouteViewTest(T10Case):
             pol = pops._base(st)
             P.group(pol, g)["fail"] = "direct"
             st["gateway"]["exit_policy"] = pol
-        ops.user_route(self.w.runner, self.uid, "group:" + g, None)
+        # the group goes «напрямую» when its exits fail: the route into it — with consent (REV-direct-consent-all С2)
+        ops.user_route(self.w.runner, self.uid, "group:" + g, None, direct_ok=True)
         rc, doc, err = self.run_json("gw", "user", "list")
         self.assertEqual(rc, 0, err)
         r = doc["users"][0]["route"]

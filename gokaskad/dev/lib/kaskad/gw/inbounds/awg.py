@@ -211,7 +211,8 @@ def fetch_core(runner, arch):
                 return dst
     finally:
         shutil.rmtree(stage, ignore_errors=True)
-    raise InboundError(tr("gw_in_awg.err.fetch", why=last), data={"needs_key": False, "key": "none"} if refused else None)
+    raise InboundError(tr("gw_in_awg.err.fetch", why=last),
+                       data={"needs_key": False, "key": "none"} if refused else None)
 
 
 def install_core(runner):

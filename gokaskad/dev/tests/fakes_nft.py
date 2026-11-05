@@ -125,9 +125,9 @@ _GW_RULES = [
      lambda g: ([_m(_DADDR, g[0]), _m({"payload": {"protocol": "icmp", "field": "type"}}, "echo-request"),
                  {"mangle": {"key": _CTMARK, "value": {"|": [_CTMARK, _hx(g[1])]}}}, _RET], [])),
     # SEC-3372 З-1: the own ports of the gateway's dnsmasq closed to the clients past port 53
-    (r"^ip daddr %s meta l4proto \{ tcp, udp \} th dport \{ (\d+), (\d+) \} drop$" % _IP,
+    (r"^ip daddr %s meta l4proto \{ tcp, udp \} th dport \{ ((?:\d+(?:, )?)+) \} drop$" % _IP,
      lambda g: ([_m(_DADDR, g[0]), _m(_L4, {"set": ["tcp", "udp"]}),
-                 _m({"payload": {"protocol": "th", "field": "dport"}}, {"set": [int(g[1]), int(g[2])]}),
+                 _m({"payload": {"protocol": "th", "field": "dport"}}, {"set": [int(x) for x in g[1].split(", ")]}),
                  {"drop": None}], [])),
     (r"^ip daddr @(\w+) return$",
      lambda g: ([_m(_DADDR, "@" + g[0]), _RET], [g[0]])),
@@ -253,6 +253,20 @@ _GW_RULES = [
     # F8 (3.3.7.15): gw_fwd6 — IPv6 out of IPsec (IKEv2) is not forwarded
     (r"^meta ipsec exists drop$",
      lambda g: ([_m({"meta": {"key": "ipsec"}}, True), {"drop": None}], [])),
+    # V0 (SPEC-V6T §7.1, net.cap6_rules): gw_cap6 — the IPv6 of the capture reaches only ping, PMTU, NDP and DNS of
+    # the node; «not of the capture» — the interfaces of OpenConnect and the prefix (any number of them)
+    (r'^((?:iifname != "[\w*.-]+" )*)((?:ip6 saddr != [0-9a-f:]+/\d+ ?)+) return$',
+     lambda g: ([_m(_IIF, n, "!=") for n in re.findall(r'iifname != "([\w*.-]+)"', g[0])]
+                + [_m({"payload": {"protocol": "ip6", "field": "saddr"}},
+                      {"prefix": {"addr": a, "len": int(n)}}, "!=")
+                   for a, n in re.findall(r"ip6 saddr != ([0-9a-f:]+)/(\d+)", g[1])] + [_RET], [])),
+    (r"^icmpv6 type \{ ((?:[a-z-]+(?:, )?)+) \} return$",
+     lambda g: ([_m({"payload": {"protocol": "icmpv6", "field": "type"}}, {"set": g[0].split(", ")}), _RET], [])),
+    (r"^meta l4proto \{ tcp, udp \} th dport (\d+) return$",
+     lambda g: ([_m(_L4, {"set": ["tcp", "udp"]}), _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[0])),
+                 _RET], [])),
+    (r"^drop$",
+     lambda g: ([{"drop": None}], [])),
     (r"^ip saddr != @(\w+) drop$",
      lambda g: ([_m(_SADDR, "@" + g[0], "!="), {"drop": None}], [g[0]])),
     (r"^meta mark set %s$" % _HEX,
@@ -325,6 +339,150 @@ _GW_RULES = [
      lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m({"payload": {"protocol": "ip6", "field": "daddr"}}, "::1"),
                  _m({"ct": {"key": "direction"}}, "original"), _m(_L4, {"set": ["tcp", "udp"]}),
                  _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[1]), "!="), {"drop": None}], [])),
+    # SPEC-TT §3.4 (gw/exit_tt.py nft_rules, drawn by gw/ttnet.py): the exceptions of TT_MARK before the loopback guard
+    (r"^meta skuid (\d+) meta mark %s ip daddr %s tcp dport \{ ((?:\d+(?:, )?)+) \} accept$" % (_HEX, _IP),
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m(_MMARK, _hx(g[1])), _m(_DADDR, g[2]),
+                 _m({"payload": {"protocol": "tcp", "field": "dport"}}, {"set": [_port(x) for x in g[3].split(", ")]}),
+                 {"accept": None}], [])),
+    (r"^meta skuid (\d+) meta mark %s ip daddr %s udp dport (\d+)-(\d+) (?:udp dport != \{ ([\d, -]+) \} )?accept$"
+     % (_HEX, _IP),
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m(_MMARK, _hx(g[1])), _m(_DADDR, g[2]),
+                 _m({"payload": {"protocol": "udp", "field": "dport"}}, {"range": [_port(g[3]), _port(g[4])]})]
+                + ([_m({"payload": {"protocol": "udp", "field": "dport"}}, {"set": [
+                    {"range": [_port(a), _port(b)]} if b else _port(a)
+                    for a, b in re.findall(r"(\d+)(?:-(\d+))?", g[5])]}, "!=")] if g[5] else [])
+                + [{"accept": None}], [])),
+    (r"^ip daddr %s tcp dport \{ ((?:\d+(?:, )?)+) \} meta skuid != \{ 0, (\d+) \} reject$" % _IP,
+     lambda g: ([_m(_DADDR, g[0]),
+                 _m({"payload": {"protocol": "tcp", "field": "dport"}}, {"set": [_port(x) for x in g[1].split(", ")]}),
+                 _m({"meta": {"key": "skuid"}}, {"set": [0, int(g[2])]}, "!="), {"reject": None}], [])),
+    # SPEC-TT §5.2 (gw/sni443.py nft_rules): the port of TrustTunnel on 127.0.0.1 for root and the SNI router alone
+    (r"^ip daddr %s tcp dport (\d+) meta skuid != (?:\{ 0, (\d+) \}|0) reject$" % _IP,
+     lambda g: ([_m(_DADDR, g[0]), _m({"payload": {"protocol": "tcp", "field": "dport"}}, _port(g[1])),
+                 _m({"meta": {"key": "skuid"}}, {"set": [0, int(g[2])]} if g[2] else 0, "!="), {"reject": None}],
+                [])),
+    # the joint (R-3317-TT-C3 §4 п. 1): the same fence on every address of the node (ip and ip6 tables)
+    (r"^fib daddr type local tcp dport (\d+) meta skuid != (?:\{ 0, (\d+) \}|0) reject$",
+     lambda g: ([_m({"fib": {"result": "type", "flags": ["daddr"]}}, "local"),
+                 _m({"payload": {"protocol": "tcp", "field": "dport"}}, _port(g[0])),
+                 _m({"meta": {"key": "skuid"}}, {"set": [0, int(g[1])]} if g[1] else 0, "!="), {"reject": None}],
+                [])),
+    # the inbound TrustTunnel (gw/inbounds/tt.py nft_rules, SPEC-TT §4.6): the bridge port for root and the server, the
+    # server only to the bridge (ip), nothing by IPv6
+    (r"^ip daddr %s meta l4proto \{ tcp, udp \} th dport (\d+) meta skuid != (?:\{ 0, (\d+) \}|0) reject$" % _IP,
+     lambda g: ([_m(_DADDR, g[0]), _m(_L4, {"set": ["tcp", "udp"]}),
+                 _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[1])),
+                 _m({"meta": {"key": "skuid"}}, {"set": [0, int(g[2])]} if g[2] else 0, "!="), {"reject": None}],
+                [])),
+    (r"^meta skuid (\d+) ct direction original ip daddr != %s drop$" % _IP,
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m({"ct": {"key": "direction"}}, "original"),
+                 _m(_DADDR, g[1], "!="), {"drop": None}], [])),
+    (r"^meta skuid (\d+) ct direction original ip daddr %s meta l4proto \{ tcp, udp \} th dport != (\d+) drop$" % _IP,
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m({"ct": {"key": "direction"}}, "original"),
+                 _m(_DADDR, g[1]), _m(_L4, {"set": ["tcp", "udp"]}),
+                 _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[2]), "!="), {"drop": None}], [])),
+    (r"^meta skuid (\d+) ct direction original drop$",
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m({"ct": {"key": "direction"}}, "original"),
+                 {"drop": None}], [])),
+    # «IP выхода» of an exit of TrustTunnel (gw/mip.py post_rules, the joint С-2): the connections of the sidecar
+    (r"^ip daddr %s meta l4proto \{ tcp, udp \} th dport (\d+) snat to %s$" % (_IP, _IP),
+     lambda g: ([_m(_DADDR, g[0]), _m(_L4, {"set": ["tcp", "udp"]}),
+                 _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[1])), {"snat": {"addr": g[2]}}], [])),
+    # … and on ::1 (С3, П-2 REV-C1: with HTTP/3 TrustTunnel listens on [::]:P)
+    (r"^ip6 daddr ::1 tcp dport (\d+) meta skuid != (?:\{ 0, (\d+) \}|0) reject$",
+     lambda g: ([_m({"payload": {"protocol": "ip6", "field": "daddr"}}, "::1"),
+                 _m({"payload": {"protocol": "tcp", "field": "dport"}}, _port(g[0])),
+                 _m({"meta": {"key": "skuid"}}, {"set": [0, int(g[1])]} if g[1] else 0, "!="), {"reject": None}],
+                [])),
+    # the fence of the sidecar (uid kaskad-ttc): TCP and UDP only, to private / local addresses only DNS (ip and ip6)
+    (r"^meta skuid (\d+) ct direction original meta l4proto != \{ tcp, udp \} drop$",
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m({"ct": {"key": "direction"}}, "original"),
+                 _m(_L4, {"set": ["tcp", "udp"]}, "!="), {"drop": None}], [])),
+    (r"^meta skuid (\d+) ct direction original (ip|ip6) daddr \{ ([0-9a-f.:/, ]+) \} th dport != (\d+) drop$",
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m({"ct": {"key": "direction"}}, "original"),
+                 _m({"payload": {"protocol": g[1], "field": "daddr"}}, {"set": [
+                     {"prefix": {"addr": x.split("/")[0], "len": int(x.split("/")[1])}} for x in g[2].split(", ")]}),
+                 _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[3]), "!="), {"drop": None}], [])),
+    (r"^meta skuid (\d+) ct direction original fib daddr type local th dport != (\d+) drop$",
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m({"ct": {"key": "direction"}}, "original"),
+                 _m({"fib": {"result": "type", "flags": ["daddr"]}}, "local"),
+                 _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[1]), "!="), {"drop": None}], [])),
+]
+_S6 = {"payload": {"protocol": "ip6", "field": "saddr"}}
+_D6 = {"payload": {"protocol": "ip6", "field": "daddr"}}
+_A6 = r"([0-9a-f:]+)"
+_GW_RULES += [
+    # V6T (SPEC-V6T §4, kaskad/gw/v6net.py): gw_tun6, the head of gw_fwd6, gw_out6, gw_post6 and the rule of gw_cap6
+    (r'^iifname "([\w*.-]+)" ip6 saddr != @(\w+) drop$',
+     lambda g: ([_m(_IIF, g[0]), _m(_S6, "@" + g[1], "!="), {"drop": None}], [g[1]])),
+    (r'^ip6 saddr %s/(\d+)((?: iifname != "[\w*.-]+")*)( meta ipsec missing)? drop$' % _A6,
+     lambda g: ([_m(_S6, {"prefix": {"addr": g[0], "len": int(g[1])}})]
+                + [_m(_IIF, n, "!=") for n in re.findall(r'"([\w*.-]+)"', g[2] or "")]
+                + ([_m({"meta": {"key": "ipsec"}}, False)] if g[3] else []) + [{"drop": None}], [])),
+    (r'^ip6 daddr @(\w+) iifname != "([\w*.-]+)" meta ipsec missing drop$',
+     lambda g: ([_m(_D6, "@" + g[0]), _m(_IIF, g[1], "!="), _m({"meta": {"key": "ipsec"}}, False), {"drop": None}],
+                [g[0]])),
+    # REV-V2 З-2: the prefix of the capture of V0 (gw_tun6) and the answers to the devices (the head of gw_fwd6)
+    (r'^ip6 daddr %s/(\d+) iifname != "([\w*.-]+)" meta ipsec missing drop$' % _A6,
+     lambda g: ([_m(_D6, {"prefix": {"addr": g[0], "len": int(g[1])}}), _m(_IIF, g[2], "!="),
+                 _m({"meta": {"key": "ipsec"}}, False), {"drop": None}], [])),
+    (r"^ip6 daddr @(\w+) ct state established,related ct mark %s %s == %s accept$" % (_AND, _HEX, _HEX),
+     lambda g: ([_m(_D6, "@" + g[0]), _EST, _m({"&": [_CTMARK, _hx(g[1])]}, _hx(g[2])), {"accept": None}], [g[0]])),
+    (r"^ip6 saddr != @(\w+) (return|drop)$",
+     lambda g: ([_m(_S6, "@" + g[0], "!="), {g[1]: None}], [g[0]])),
+    (r"^fib daddr type local drop$",
+     lambda g: ([_m({"fib": {"result": "type", "flags": ["daddr"]}}, "local"), {"drop": None}], [])),
+    (r"^ip6 daddr @(\w+) drop$",
+     lambda g: ([_m(_D6, "@" + g[0]), {"drop": None}], [g[0]])),
+    (r"^ct state established,related ct mark %s %s == %s meta l4proto udp meta mark set %s tproxy to \[%s\]:(\d+) "
+     r"accept$" % (_AND, _HEX, _HEX, _HEX, _A6),
+     lambda g: ([_EST, _m({"&": [_CTMARK, _hx(g[0])]}, _hx(g[1])), _m(_L4, "udp"),
+                 {"mangle": {"key": _MMARK, "value": _hx(g[2])}},
+                 {"tproxy": {"family": "ip6", "addr": g[3], "port": _port(g[4])}}, {"accept": None}], [])),
+    (r"^meta mark set ip6 saddr map @(\w+)$",
+     lambda g: ([{"mangle": {"key": _MMARK, "value": {"map": {"key": _S6, "data": "@" + g[0]}}}}], [g[0]])),
+    (r"^ip6 saddr @(\w+) ip6 daddr \. meta l4proto @(\w+) ip6 daddr != @(\w+) meta mark set %s$" % _HEX,
+     lambda g: ([_m(_S6, "@" + g[0]), _m({"concat": [_D6, _L4]}, "@" + g[1]), _m(_D6, "@" + g[2], "!="),
+                 {"mangle": {"key": _MMARK, "value": _hx(g[3])}}], [g[0], g[1], g[2]])),
+    (r"^ip6 saddr @(\w+) ip6 daddr @(\w+) ip6 daddr != @(\w+) meta mark set %s$" % _HEX,
+     lambda g: ([_m(_S6, "@" + g[0]), _m(_D6, "@" + g[1]), _m(_D6, "@" + g[2], "!="),
+                 {"mangle": {"key": _MMARK, "value": _hx(g[3])}}], [g[0], g[1], g[2]])),
+    (r"^ip6 daddr \. meta l4proto @(\w+) ip6 daddr != @(\w+) meta mark set ip6 saddr map @(\w+)$",
+     lambda g: ([_m({"concat": [_D6, _L4]}, "@" + g[0]), _m(_D6, "@" + g[1], "!="),
+                 {"mangle": {"key": _MMARK, "value": {"map": {"key": _S6, "data": "@" + g[2]}}}}], [g[0], g[1], g[2]])),
+    (r"^ip6 daddr @(\w+) ip6 daddr != @(\w+) meta mark set ip6 saddr map @(\w+)$",
+     lambda g: ([_m(_D6, "@" + g[0]), _m(_D6, "@" + g[1], "!="),
+                 {"mangle": {"key": _MMARK, "value": {"map": {"key": _S6, "data": "@" + g[2]}}}}], [g[0], g[1], g[2]])),
+    (r"^meta mark != @(\w+) meta mark != %s meta mark set %s$" % (_HEX, _HEX),
+     lambda g: ([_m(_MMARK, "@" + g[0], "!="), _m(_MMARK, _hx(g[1]), "!="),
+                 {"mangle": {"key": _MMARK, "value": _hx(g[2])}}], [g[0]])),
+    (r"^meta mark %s meta l4proto \{ tcp, udp \} tproxy to \[%s\]:(\d+) accept$" % (_HEX, _A6),
+     lambda g: ([_m(_MMARK, _hx(g[0])), _m(_L4, {"set": ["tcp", "udp"]}),
+                 {"tproxy": {"family": "ip6", "addr": g[1], "port": _port(g[2])}}, {"accept": None}], [])),
+    (r"^meta mark %s %s == %s drop$" % (_AND, _HEX, _HEX),
+     lambda g: ([_m({"&": [_MMARK, _hx(g[0])]}, _hx(g[1])), {"drop": None}], [])),
+    (r"^meta mark %s %s == %s socket transparent 1 return$" % (_AND, _HEX, _HEX),
+     lambda g: ([_m({"&": [_MMARK, _hx(g[0])]}, _hx(g[1])), _m({"socket": {"key": "transparent"}}, 1), _RET], [])),
+    (r"^ip6 saddr @(\w+) meta mark %s reject with icmpv6 type admin-prohibited$" % _HEX,
+     lambda g: ([_m(_S6, "@" + g[0]), _m(_MMARK, _hx(g[1])),
+                 {"reject": {"type": "icmpv6", "expr": "admin-prohibited"}}], [g[0]])),
+    (r"^ip6 saddr @(\w+) meta mark %s drop$" % _HEX,
+     lambda g: ([_m(_S6, "@" + g[0]), _m(_MMARK, _hx(g[1])), {"drop": None}], [g[0]])),
+    (r"^ip6 saddr @(\w+) ct mark %s %s (==|!=) %s (drop|accept)$" % (_AND, _HEX, _HEX),
+     lambda g: ([_m(_S6, "@" + g[0]), _m({"&": [_CTMARK, _hx(g[1])]}, _hx(g[3]), g[2]), {g[4]: None}], [g[0]])),
+    (r"^ip6 saddr @(\w+) ip6 daddr @(\w+) drop$",
+     lambda g: ([_m(_S6, "@" + g[0]), _m(_D6, "@" + g[1]), {"drop": None}], [g[0], g[1]])),
+    (r"^ip6 saddr @(\w+) tcp flags syn tcp option maxseg size set rt mtu$",
+     lambda g: ([_m(_S6, "@" + g[0]), _m({"payload": {"protocol": "tcp", "field": "flags"}}, "syn", "in"),
+                 {"mangle": {"key": {"tcp option": {"name": "maxseg", "field": "size"}},
+                             "value": {"rt": {"key": "mtu"}}}}], [g[0]])),
+    (r"^ip6 daddr ::1 tcp dport \{ ((?:\d+(?:, )?)+) \} meta skuid != 0 reject$",
+     lambda g: ([_m(_D6, "::1"),
+                 _m({"payload": {"protocol": "tcp", "field": "dport"}}, {"set": [int(x) for x in g[0].split(", ")]}),
+                 _m({"meta": {"key": "skuid"}}, 0, "!="), {"reject": None}], [])),
+    (r"^ip6 saddr @(\w+) ip6 daddr != @(\w+) ct mark %s %s == %s snat to %s$" % (_AND, _HEX, _HEX, _A6),
+     lambda g: ([_m(_S6, "@" + g[0]), _m(_D6, "@" + g[1], "!="), _m({"&": [_CTMARK, _hx(g[2])]}, _hx(g[3])),
+                 {"snat": {"addr": g[4]}}], [g[0], g[1]])),
 ]
 _GW_RULES = [(re.compile(rx), fn) for rx, fn in _GW_RULES]
 
@@ -403,11 +561,27 @@ def _block(lines, i):
     raise NftError("syntax error, unexpected end of file")
 
 
+def _is6(part):
+    try:
+        return ipaddress.ip_network(part.split(" . ")[0].strip(), strict=False).version == 6
+    except ValueError:
+        return False
+
+
 def _elements(text):
     """``a, b`` or ``a : 0x1, b : 0x2`` (inside braces) -> [(key, value or None)]."""
     out = []
     for part in [p.strip() for p in text.split(",") if p.strip()]:
-        if ":" in part:
+        if " : " in part:
+            k, v = [x.strip() for x in part.split(" : ", 1)]
+            try:
+                val = int(v, 16) if v.lower().startswith("0x") else int(v)
+            except ValueError:
+                raise NftError("syntax error, unexpected %r" % v)
+            out.append((k, val))
+        elif ":" in part and _is6(part):              # V6T: a key of IPv6 (an address, a prefix, «a . 0-255»)
+            out.append((part, None))
+        elif ":" in part:
             k, v = [x.strip() for x in part.split(":", 1)]
             try:
                 val = int(v, 16) if v.lower().startswith("0x") else int(v)
@@ -561,7 +735,7 @@ class FakeNft(object):
         items = [x.strip() for x in re.split(r"[;\n]", text) if x.strip()]
         spec = {"type": None, "map": None, "flags": [], "timeout": None, "auto_merge": False}
         for it in items:
-            m = re.match(r"^type (ipv4_addr \. inet_proto|\w+)(?: : (\w+))?$", it)
+            m = re.match(r"^type (ipv[46]_addr \. inet_proto|\w+)(?: : (\w+))?$", it)
             if m:
                 spec["type"], spec["map"] = m.group(1), m.group(2)
                 continue
@@ -579,8 +753,9 @@ class FakeNft(object):
             if it.startswith("elements = "):
                 continue
             raise NftError("syntax error, unexpected %r" % it)
-        concat = spec["type"] == "ipv4_addr . inet_proto"
-        if spec["type"] not in ("ipv4_addr", "mark", "ipv4_addr . inet_proto", "inet_service") or \
+        concat = spec["type"] in ("ipv4_addr . inet_proto", "ipv6_addr . inet_proto")
+        if spec["type"] not in ("ipv4_addr", "mark", "ipv4_addr . inet_proto", "inet_service", "ipv6_addr",
+                                "ipv6_addr . inet_proto") or \
                 (kind == "map") != (spec["map"] is not None) or (spec["map"] not in (None, "mark")) or \
                 spec["flags"] not in ([], ["interval"], ["timeout"]) or (concat and spec["flags"] != ["interval"]) or \
                 (spec["timeout"] is not None and spec["flags"] != ["timeout"]) or \
@@ -591,16 +766,18 @@ class FakeNft(object):
     @staticmethod
     def _addr_part(s, key):
         """An address, a prefix (strict) or a range ``a-b`` of an ipv4_addr key -> canonical text."""
+        A, N = ((ipaddress.IPv6Address, ipaddress.IPv6Network) if s["type"].startswith("ipv6")
+                else (ipaddress.IPv4Address, ipaddress.IPv4Network))
         if "/" in key or "-" in key:
             if "interval" not in s["flags"]:
                 raise NftError("Set member cannot be prefix, missing interval flag")
             if "-" in key:
-                a, b = [ipaddress.IPv4Address(x.strip()) for x in key.split("-", 1)]
+                a, b = [A(x.strip()) for x in key.split("-", 1)]
                 if int(b) < int(a):
                     raise NftError("Range has zero or negative size")
                 return "%s-%s" % (a, b)
-            return str(ipaddress.IPv4Network(key))           # strict by default
-        return str(ipaddress.IPv4Address(key))
+            return str(N(key))                               # strict by default
+        return str(A(key))
 
     def _key(self, s, key):
         try:
@@ -610,7 +787,7 @@ class FakeNft(object):
                 if not re.match(r"^\d+$", key) or not 0 <= int(key) <= 65535:
                     raise NftError("syntax error, unexpected %r" % key)
                 return str(int(key))
-            if s["type"] == "ipv4_addr . inet_proto":
+            if s["type"] in ("ipv4_addr . inet_proto", "ipv6_addr . inet_proto"):
                 left, sep, right = key.partition(" . ")
                 m = re.match(r"^(\d+)(?:-(\d+))?$", right.strip())
                 if not sep or not m:
@@ -628,12 +805,12 @@ class FakeNft(object):
         """(first, last) addresses of an ipv4 key part (address, prefix or range)."""
         if "-" in key:
             a, b = key.split("-", 1)
-            return int(ipaddress.IPv4Address(a)), int(ipaddress.IPv4Address(b))
-        n = ipaddress.IPv4Network(key)
+            return int(ipaddress.ip_address(a)), int(ipaddress.ip_address(b))
+        n = ipaddress.ip_network(key)
         return int(n.network_address), int(n.broadcast_address)
 
     def _overlap(self, s, k1, k2):
-        if s["type"] == "ipv4_addr . inet_proto":
+        if s["type"] in ("ipv4_addr . inet_proto", "ipv6_addr . inet_proto"):
             a1, p1 = k1.split(" . ")
             a2, p2 = k2.split(" . ")
             r1 = [int(x) for x in p1.split("-")] * (1 if "-" in p1 else 2)
@@ -794,31 +971,31 @@ class FakeNft(object):
                 raise NftError(EBUSY)
             del t["chains"][m.group(3)]
             return
-        m = re.match(r"^add (set|map) ip (\w+) (\w+) \{ (.*) \}$", line)
+        m = re.match(r"^add (set|map) %s (\w+) (\w+) \{ (.*) \}$" % F, line)
         if m:
-            t = self._table(work, "ip", m.group(2))
-            self._set(t, m.group(3), m.group(1), self._set_spec(m.group(1), m.group(4)))
+            t = self._table(work, m.group(2), m.group(3))
+            self._set(t, m.group(4), m.group(1), self._set_spec(m.group(1), m.group(5)))
             return
-        m = re.match(r"^(flush|delete) (set|map) ip (\w+) (\w+)$", line)
+        m = re.match(r"^(flush|delete) (set|map) %s (\w+) (\w+)$" % F, line)
         if m:
-            t = self._table(work, "ip", m.group(3))
-            s = t["sets"].get(m.group(4))
+            t = self._table(work, m.group(3), m.group(4))
+            s = t["sets"].get(m.group(5))
             if s is None or s["kind"] != m.group(2):
                 raise NftError(ENOENT)
             if m.group(1) == "flush":
                 s["elems"] = collections.OrderedDict()
             else:
-                if self._set_refs(t, m.group(4)):
+                if self._set_refs(t, m.group(5)):
                     raise NftError(EBUSY)
-                del t["sets"][m.group(4)]
+                del t["sets"][m.group(5)]
             return
-        m = re.match(r"^(add|delete) element ip (\w+) (\w+) \{ (.*) \}$", line)
+        m = re.match(r"^(add|delete) element %s (\w+) (\w+) \{ (.*) \}$" % F, line)
         if m:
-            t = self._table(work, "ip", m.group(2))
-            s = t["sets"].get(m.group(3))
+            t = self._table(work, m.group(2), m.group(3))
+            s = t["sets"].get(m.group(4))
             if s is None:
                 raise NftError(ENOENT)
-            elems = _elements(m.group(4))
+            elems = _elements(m.group(5))
             if m.group(1) == "add":
                 self._add_elems(s, elems)
             else:
@@ -893,7 +1070,7 @@ class FakeNft(object):
         if "-" in k:
             return {"range": k.split("-", 1)}
         if "/" in k:
-            net = ipaddress.IPv4Network(k)
+            net = ipaddress.ip_network(k)
             return {"prefix": {"addr": str(net.network_address), "len": net.prefixlen}}
         return k
 
@@ -907,7 +1084,7 @@ class FakeNft(object):
                 out.append(int(k, 16))
             elif s["type"] == "inet_service":
                 out.append(int(k))
-            elif s["type"] == "ipv4_addr . inet_proto":
+            elif s["type"] in ("ipv4_addr . inet_proto", "ipv6_addr . inet_proto"):
                 a, p = k.split(" . ")
                 proto = {"range": [int(x) for x in p.split("-")]} if "-" in p else int(p)
                 out.append({"concat": [cls._json_addr(a), proto]})

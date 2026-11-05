@@ -140,9 +140,10 @@ class IndexHtmlTest(unittest.TestCase):
         self.assertIn("diag", labels)
         for i, label in nav:
             self.assertEqual(labels.get(i), label, i)
-        # будущий раздел первого уровня — серым («Сценарии · этап 3»): в меню есть, раздела (описи) нет
+        # будущих разделов первого уровня серым нет: «Сценарии · этап 3» убраны (3.3.7.16 r3 п. 3 — серых заглушек того,
+        # чего нет в выпуске, не показываем); раздела (описи) у них нет
         soon = re.findall(r'\{ id: "(\w+)", icon: "[a-z0-9-]+", label: "([A-Za-z0-9_.]+)", soon: "([a-z0-9.]+)"', app[app.index("  const NAV_SOON"):app.index("  const PHONE_TABS")])
-        self.assertEqual(soon, [("scenarios", "n2.scenarios", "n2.stage3")])
+        self.assertEqual(soon, [])
         self.assertNotIn("scenarios", labels)
 
     def test_no_absolute_urls(self):
@@ -200,6 +201,9 @@ class I18nTest(unittest.TestCase):
         out.update("adr.lane." + k for k in ("in", "give", "out", "panel"))
         out.update("adr.give.why." + k for k in ("off", "gone", "deprecated", "no_route6", "echo_other"))
         out.update("adr.oWhy." + k for k in ("gone", "not_out", "route"))
+        # 3.3.7.17 Ш7б: как выдаётся адрес (now.by / addr.by ответа выдачи) и слова токенов строки рецепта (sub-recipe.js)
+        out.update("pth.addr.by." + k for k in ("mix", "pin", "one", "all", "host"))
+        out.update("sr.a." + k for k in ("main", "host", "all", "v6"))
         # BC5: карточка замера (pages/speed.js) — пометки из своего списка NOTES, подписи фаз и плиток по фазе, слово
         # шкалы и причина «нет строки под нагрузкой» — коды SpeedCalc.loadScale / SpeedCalc.loaded, пределы — коды 429
         sp = read("pages/speed.js")
@@ -247,6 +251,11 @@ class I18nTest(unittest.TestCase):
         for name in ("stream.js", "give.js", "ux.js", "graph.js"):
             out.update(re.findall(r'["\'](stm\.[A-Za-z0-9.]+)["\']', read(name)))
         out.update("stm.nc%d" % i for i in range(1, 7))
+        # 3.3.7.16 «Уровни» (app.js §13c): причины битой ссылки LV_WHY и подписки LV_SUB_STOP — ключи по значению
+        for const, prefix in (("LV_WHY", "lv.why."), ("LV_SUB_STOP", "lv.subStop.")):
+            m = re.search(r"const %s = \[([^\]]*)\]" % const, self.js)
+            self.assertIsNotNone(m, const)
+            out.update(prefix + k for k in re.findall(r'"([^"]+)"', m.group(1)))
         return out
 
     def test_no_duplicate_keys(self):
@@ -306,7 +315,14 @@ class I18nTest(unittest.TestCase):
                                "dg.sh.pt.", "dg.sh.dns.",               # имена точек и DNS (Cloudflare, OVH, Google)
                                "ep.rg.move", "ep.rg.path",
                                "adr.rowS", "adr.life.dynS", "adr.gV4", "adr.gV6", "adr.gV6none", "adr.from.nat",
-                               "adr.from.slaac", "adr.det.sub", "ep.rg.moveOne")):                            # «4 IPv4 · 2 IPv6» — числа и имена протоколов            # F14: «{who} — {device}:», «{from} → {to}» — шаблоны имён
+                               "adr.from.slaac", "adr.det.sub", "ep.rg.moveOne",
+                               "adr.col.n", "adr.dom",              # 3.3.7.17: столбец «№», «A → {ip}» (А-запись домена)
+                               "sr.a.v6",                           # 3.3.7.17 Ш7б: адрес строки рецепта «IPv6» (доска r2)
+                               "v6.ownPh",                          # 3.3.7.17 V6T V6: подсказка поля «Своя…» — fd00:…/48
+                               "ex.xt.cIp", "ex.xt.fV4", "ex.xt.fV6",   # 3.3.7.16: «IP», фильтр IPv4/IPv6 «Выходов»
+                               "ep.ord.tk.rule",                    # 3.3.7.16: «{what} {hold}» — условие сторожа и срок
+                               "tp.subSum", "ug.subSum",
+                               "tt.h3", "tt.udp")):     # 3.3.7.17 TT В4б: «HTTP/3», «UDP» — имена протоколов          # 3.3.7.16 Т3, Г3: «{name}»: {rows} — имя шаблона и протоколы                            # «4 IPv4 · 2 IPv6» — числа и имена протоколов            # F14: «{who} — {device}:», «{from} → {to}» — шаблоны имён
                 continue
             self.assertTrue(re.search("[А-Яа-яЁё]", val), "нет русского текста у %s" % key)
 
@@ -382,6 +398,8 @@ class ApiPathsTest(unittest.TestCase):
         r"/api/gw/vless/(masks|masks/check|mask|rekey|sync)",
         # выбор режима VLESS человеком: TLS | Reality с согласием (k3/handoff/SPEC-vless-tls-default.md §3.5, §4.2)
         r"/api/gw/vless/mode",
+        # TrustTunnel вход: карточка tt.show (3.3.7.17 В4б, SPEC-TT §6.2; запись — общий /api/gw/inbounds/tt/settings)
+        r"/api/gw/tt",
         # что спросит действие VLESS (согласие или цену) — чтением заранее, без 409 (§4.2, T-3378 Н-2)
         r"/api/gw/vless/ask",
         r"/api/gw/hy2", r"/api/gw/hy2/apply",
@@ -413,9 +431,19 @@ class ApiPathsTest(unittest.TestCase):
         # 3.3.7.15 (вид №13 r2): «ждут новых настроек» (F1), ожидание безопасного применения (F7), «Сеть шлюза» (F6);
         # окно «Настройки протокола» — /api/gw/inbounds/<kind>/settings (префикс /api/gw/inbounds/ выше)
         r"/api/gw/reissue", r"/api/gw/pending", r"/api/gw/pending/confirm", r"/api/gw/net", r"/api/gw/net/(base|undo)",
+        r"/api/gw/v6",                                   # 3.3.7.17 V6T V6: «IPv6 для устройств» (pages/v6.js)
         # 3.3.7.15 «Настройки › Сервер › Адреса» (SPEC-R1 §3 F10–F13, F12а): документ страницы и записи ролей адресов;
-        # «Разложить заново» (F14) — /api/gw/groups/<gid>/regroup (под /api/gw/groups/)
-        r"/api/gw/addresses", r"/api/gw/addresses/(in|in6|give|direct|out|exit|reset|spread)", r"/regroup",
+        # «Разложить заново» (F14) — /api/gw/groups/<gid>/regroup (под /api/gw/groups/); 3.3.7.17 — role («Приём» из
+        # трёх, SPEC-R4 §5.2)
+        r"/api/gw/addresses", r"/api/gw/addresses/(in|in6|give|role|direct|out|exit|reset|spread)", r"/regroup",
+        # 3.3.7.16 (CONTRACT-3316-cfg §5–§7): группы пользователей (и карта пути /paths), путь уровня /api/gw/cfg/<level>/<id>
+        # (и /unlink), шаблоны (и /issue) — зовут pages/ugroups.js и pages/templates.js (натяжка 3.3.7.16)
+        r"/api/gw/ugroups", r"/api/gw/ugroups/", r"/api/gw/cfg/", r"/api/gw/templates", r"/api/gw/templates/",
+        # 3.3.7.17 С3 (SPEC-TT §6.2): «Домен и сайт › Общий порт 443» — состояние и {on, yes?, ver} (часть pages/sni443.js)
+        r"/api/site/shared443",
+        # 3.3.7.16 «Группы» и «Все выходы» (договор stand/logs/R-groups-exits-api.md): очередь «Измерить скорость
+        # всех» — состояние и «Остановить» (старт — /api/gw/groups/<gid>/speedtest под /api/gw/groups/), отпечаток
+        r"/api/gw/speedtest", r"/api/gw/speedtest/stop", r"/api/gw/exits/fp",
     ]
 
     def test_paths(self):
@@ -428,7 +456,7 @@ class ApiPathsTest(unittest.TestCase):
             self.assertTrue(any(p.startswith(need) for p in found), need)
 
 
-PANEL_CSS = ("tokens.css", "components.css", "styles.css", "give.css", "ux.css", "charts.css", "mobile.css", "find.css", "xt.css", "people.css", "check.css", "speed.css", "ovb.css", "grid.css", "pset.css", "regroup.css", "addresses.css", "stream.css")  # regroup.css, addresses.css — «Разложить заново» и «Адреса сервера» (3.3.7.15 V2); pset.css — «Настройки протокола» и «Сеть шлюза» (№13 r2, 3.3.7.15); grid.css — сетка графиков (Claude Design «Сетка на графиках r1», после charts.css и ovb.css); stream.css — «Режим стрима» (последним, PLAN-stream-mode); ovb.css — «Обзор» по варианту Б (круг 1, Т1); speed.css — карточка замера из браузера (BC5, после check.css); charts.css — графики этапа 1 (T8), mobile.css — телефон и планшет (3.3.6, после графиков: его правила для узкого экрана — последними), find.css — поиск по панели (3.3.6); порядок подключения в index.html (give.css — окно «Выдать настройки», 3.3.2; ux.css — общие компоненты UX-333, 3.3.3)
+PANEL_CSS = ("tokens.css", "components.css", "styles.css", "give.css", "ux.css", "charts.css", "mobile.css", "find.css", "xt.css", "people.css", "check.css", "speed.css", "ovb.css", "grid.css", "pset.css", "regroup.css", "addresses.css", "sni443.css", "stream.css", "levels.css", "tt.css", "v6.css")  # tt.css — TrustTunnel в «Протоколах» (часть pages/tt.js, 3.3.7.17 В4б); regroup.css, addresses.css — «Разложить заново» и «Адреса сервера» (3.3.7.15 V2); pset.css — «Настройки протокола» и «Сеть шлюза» (№13 r2, 3.3.7.15); grid.css — сетка графиков (Claude Design «Сетка на графиках r1», после charts.css и ovb.css); stream.css — «Режим стрима» (последним, PLAN-stream-mode); ovb.css — «Обзор» по варианту Б (круг 1, Т1); speed.css — карточка замера из браузера (BC5, после check.css); charts.css — графики этапа 1 (T8), mobile.css — телефон и планшет (3.3.6, после графиков: его правила для узкого экрана — последними), find.css — поиск по панели (3.3.6); порядок подключения в index.html (give.css — окно «Выдать настройки», 3.3.2; ux.css — общие компоненты UX-333, 3.3.3)
 
 
 def panel_css():
@@ -723,6 +751,8 @@ require(process.argv[5]);                    // B15: расписание и и�
 require(process.argv[6]);                    // BC5: пределы замера из браузера — dev-mock-speed.js поверх
 require(process.argv[7]);                    // 3.3.7.15 F14: «Разложить заново» — dev-mock-regroup.js поверх
 require(process.argv[8]);                    // 3.3.7.15 F10–F13: «Адреса сервера» — dev-mock-adr.js поверх
+require(process.argv[9]);                    // 3.3.7.16 Ф1: группы пользователей — dev-mock-cfg.js поверх
+require(process.argv[10]);                   // 3.3.7.17 V6T V6: «IPv6 для устройств» — dev-mock-v6.js поверх
 const calls = JSON.parse(process.argv[3]);
 (async () => {
   const out = [];
@@ -753,7 +783,8 @@ const calls = JSON.parse(process.argv[3]);
                 f.write(self.SCRIPT)
             r = subprocess.run(["node", script, os.path.join(STATIC, "dev-mock.js"), json.dumps(calls), os.path.join(STATIC, "dev-mock-ux.js"),
                                 os.path.join(STATIC, "dev-mock-diag.js"), os.path.join(STATIC, "dev-mock-speed.js"),
-                                os.path.join(STATIC, "dev-mock-regroup.js"), os.path.join(STATIC, "dev-mock-adr.js")],
+                                os.path.join(STATIC, "dev-mock-regroup.js"), os.path.join(STATIC, "dev-mock-adr.js"),
+                                os.path.join(STATIC, "dev-mock-cfg.js"), os.path.join(STATIC, "dev-mock-v6.js")],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace")[:500])
         answers = json.loads(r.stdout.decode("utf-8"))

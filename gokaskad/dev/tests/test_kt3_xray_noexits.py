@@ -34,7 +34,7 @@ class NoExitsHotTest(VlessCase):
         for via in ("direct", "pool", "direct", "pool"):
             restarts, self.w.xray.api[:] = self.restarts(), []
             log0 = len(self.log())
-            self.ok("gw", "device", "route", d["id"], via)
+            self.ok("gw", "device", "route", d["id"], via, "--direct-ok")     # T-3316: «direct» — with consent
             verbs = [v for v, _, _ in self.w.xray.api]
             self.assertEqual(self.restarts(), restarts, (via, verbs))          # live: nobody is cut
             self.assertNotIn("bo", verbs)                                       # no gw-all — no override to put

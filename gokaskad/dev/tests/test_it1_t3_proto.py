@@ -286,8 +286,9 @@ const txt = (s) => document.createTextNode(s), icon = () => el("i"), hostName = 
 let PH = false; const isPhone = () => PH;
 """)
         self.assertEqual(out["chips"], ["WireGuard+", "AmneziaWG 2.0+", "SOCKS5", "VLESS+",
-                                        "AmneziaWG+", "WireGuard+", "VLESS+", "Hysteria2+", "Shadowsocks~", "Trojan~", "VMess~"])
-        self.assertEqual(out["lanes"], ['ib.flowIn{"n":"4"}', "ib.flowEx#7"])
+                                        "AmneziaWG+", "WireGuard+", "VLESS+", "Hysteria2+", "Shadowsocks~", "Trojan~", "VMess~",
+                                        "TrustTunnel~"])                      # стык С-6: ключ tt:// — выход
+        self.assertEqual(out["lanes"], ['ib.flowIn{"n":"4"}', "ib.flowEx#8"])
         self.assertEqual(out["nodes"], ["ib.flowDevsib.flowDevsS", "ib.flowSrvvpn.example.com", "ib.flowExitsib.flowExitsS"])
         self.assertEqual(out["tools"], 1)                                     # кнопки движка AmneziaWG без его строки
         self.assertEqual(out["lg"], [["", "ib.lgBoth"], ["is-only", "ib.lgOnly"]])

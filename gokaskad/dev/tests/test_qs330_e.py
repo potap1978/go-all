@@ -62,7 +62,8 @@ class WizardCase(RootCase):
         self.routed = []
         self.exits = []
 
-        def default_route(runner, via, fail=None):
+        def default_route(runner, via, fail=None, direct_ok=False):
+            self.assertIs(direct_ok, True)          # the wizard's screen is the consent (ops.default_route, 03.11)
             self.routed.append(via)
             self.route = {"via": via, "fail": fail or self.route["fail"]}
             return {"ok": True, "route": dict(self.route)}

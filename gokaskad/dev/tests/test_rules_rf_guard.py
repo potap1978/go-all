@@ -54,6 +54,9 @@ COMPARE_OK = {
                                       "«Россия напрямую» is on the scheme (whose choice acts — the lines ru_via, "
                                       "exits.ru_target over rules.apply)"),
     ("panel/scheme.py", "_applied_profile"): (1, "the chosen profile -> all_exit unless rules.apply.ru_ok"),
+    # 3.3.7.16 Ф14 (lane В): the text of a template for the CLI and MCP — the line ru_via stands under the CHOSEN
+    # profile «Россия напрямую» (it says «профиль», not «пойдут напрямую»); nothing is routed by it
+    ("gw/cli_cfg.py", "profile_text"): (1, "the text of the chosen profile: ru_via is shown only under ru_direct"),
 }
 
 # (file, function) -> (how many reads, why it may read the profile a device ASKS for)
@@ -69,6 +72,14 @@ ASKED_OK = {
     # B7 (REV-s1-b6-sec Н-3): the default of the node read past rules.apply.profile
     ("backup.py", "collect"): (1, "the copy keeps the default as it acts (no decision; restored through the state)"),
     ("gw/model.py", "profile_of"): (1, "the definer: a device without its own -> the default of the node"),
+    # 3.3.7.16 Ф2 (CONTRACT-3316-cfg §4): «Что изменится» of a write compares the chosen profile before and after
+    ("gw/cfg.py", "_path"): (1, "«Что изменится» (cfg.diff): the chosen profile of a device before and after a write "
+                                "— shown, nothing is routed by it"),
+    ("gw/cfg.py", "_path_of_person"): (1, "«откуда» of the path (cfg.effective): the chosen profile of a level with "
+                                          "its origin — shown, nothing is routed by it"),
+    ("gw/cfg.py", "_path_of_group"): (1, "«откуда» of a group of users without a path: the chosen default of the "
+                                         "node — shown"),
+    ("gw/cfg.py", "_blocked"): (1, "«Что изменится» ``block``: the level the chosen pair comes from — shown"),
     ("gw/model.py", "set_rules_conf"): (1, "the write of the default (рубеж 1 checks it in rules.ops)"),
     ("panel/scheme.py", "default_profile"): (1, "the scheme shows the chosen default (applied — _applied_profile)"),
     ("rules/ops.py", "rules_ver"): (1, "the version of the lists follows the default (no routing by it)"),
@@ -83,9 +94,16 @@ USE_OK = {
     ("gw/model.py", "<module>"): (5, "the profiles known (RULE_PROFILES, DEFAULT_PROFILES: two names each) and the "
                                      "default of 3.3.x (RULES_DEFAULTS) — read through rules_conf / rules.apply.profile"),
     ("rules/rfgate.py", "<module>"): (1, "RU — the constant of the check of a write (рубеж 1)"),
+    # 3.3.7.16 Ф2: the compile of the levels writes only a profile of the source into the old field ``rules``; what
+    # applies is still rules.apply.profile (lists + consent; a new ru_direct — rfgate.check in ops._change)
+    ("gw/cfg.py", "<module>"): (1, "SAFE_RULES — the first of DEFAULT_PROFILES, the value of a broken pair"),
+    ("gw/cfg.py", "_Ctx._ru"): (1, "a broken pair of a source takes SAFE_RULES (the compile, not the action)"),
     ("panel/scheme.py", "<module>"): (4, "PROFILE_RU, PROFILE_ALL and PROFILE_TITLES of them — the cards and the texts "
                                          "of the scheme"),
     ("gw/trace.py", "<module>"): (2, "_PROFILES — the names of the profiles for the text"),
+    # 3.3.7.16 Ф14 (lane В): the CLI reads the built-in templates (data) for `gw template list|show`
+    ("gw/cli_cfg.py", "builtin_ver"): (1, "ver of a built-in template — of its record in templates.BUILTIN"),
+    ("gw/cli_cfg.py", "cmd_template_list"): (1, "the ids of templates.BUILTIN for the list (texts only)"),
     ("rules/cli.py", "<module>"): (2, "PROFILES — the names of the profiles for the text"),
     ("rules/cli.py", "status_lines"): (1, "the count «ru_direct» of status() (by «applied»)"),
     ("rules/ops.py", "status"): (1, "the field «ru_direct» of the answer — the count by «applied»"),
@@ -109,6 +127,16 @@ USE_OK = {
     ("panel/scheme.py", "profile_title"): (1, "PROFILE_TITLES — the title of a card"),
     ("rules/apply.py", "profile"): (1, "the one place: all_exit when ru_direct is not allowed (the lists, ⚠РФ)"),
     ("rules/cli.py", "register"): (2, "choices of argparse: DEFAULT_PROFILES / RULE_PROFILES (the check of a value)"),
+    # 3.3.7.16 Ф2/Ф10 (CONTRACT-3316-cfg §7.2): the store of the templates — data, nothing is routed by it; the profile a
+    # template gives lands in the fields of a user by the compile of cfg (А2) and acts through rules.apply.profile
+    ("gw/templates.py", "<module>"): (2, "BUILTIN: the paths of «Всё через выходы» (all_exit) and «Россия напрямую» "
+                                         "(ru_direct) — the sections of the built-in templates"),
+    ("gw/templates.py", "_path"): (1, "the check of the path of a template written: DEFAULT_PROFILES allowed (as "
+                                      "model.parse_profile; ⚠РФ — рубеж 1 of the write, CONTRACT §3)"),
+    ("gw/templates.py", "builtin"): (1, "a deep copy of BUILTIN for the caller"),
+    # 3.3.7.16 Ф10 (А4): the records of the built-in templates read as data — nothing is routed by them
+    ("gw/cfg.py", "any_tpl_ver"): (1, "the ver of a built-in template — of its record in templates.BUILTIN"),
+    ("panel/api.py", "gw_templates"): (1, "the list of the built-in templates in the answer of the API"),
 }
 
 

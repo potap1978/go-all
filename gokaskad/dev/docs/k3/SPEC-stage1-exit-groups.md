@@ -830,7 +830,8 @@ meta mark 0x3c9 meta l4proto { tcp, udp } tproxy to 127.0.0.1:12601     # TPROXY
   `gone` до сверки `rev`, панель считает его успехом (SE §7.9, «Повтор `DELETE`»; проверка 16, З-5). Запись окна
   независима от других записей вкладки; после неё открытые формы с правками перекладываются (SE §7, «Версия
   политики»; проверка 18).
-  CLI — `kaskadctl gw group-del` (`--exits-to`, `--reassign`, `--tg-proxy-to`, `--new-exits-to`, `--subs-to`), MCP —
+  CLI — `kaskadctl gw group-del` (`--exits-to`, `--reassign`, `--tg-proxy-to`, `--new-exits-to`, `--subs-to`,
+  `--direct-ok` — люди пойдут мимо выходов: `--reassign direct` или группа «напрямую» при отказе; 3.3.7.17), MCP —
   `group_delete` (SE §7.7–7.8). Российская группа вместе с её ключами (решение 8а, `exits=drop` панели; В1, 3.3.7.12):
   CLI `--with-keys` (не вместе с `--exits-to` и `--subs-to`: подписки группы при этом не переносятся — сначала
   удалить их; сухой прогон и вопрос называют ключи), MCP `with_keys` +

@@ -232,7 +232,8 @@ console.log(JSON.stringify(out));
         reasons |= set(re.findall(r'return "(\w+)"', src[src.index("def cause("):src.index("def retry_after(")]))
         self.assertEqual(reasons, {"port80", "dns", "limit", "net", "apt",
                                    "no_domain", "no_cert", "port443", "neighbour", "nginx_test", "template",
-                                   "switch"})          # a failed change of a working domain (T-M6-qs330d №1)
+                                   "switch",           # a failed change of a working domain (T-M6-qs330d №1)
+                                   "shared443"})       # 3.3.7.17 С3 (С-9): the site would hold 443 while shared 443 is on
         self.assertEqual(set(doc["why"]), reasons)
         # the kinds of the rows «выдать заново» of the site: site.ops.TITLES (T12: Hysteria2 switches by itself)
         self.assertEqual(doc["kind"], {"sstp": "SSTP", "ocserv": "OpenConnect", "hy2": "Hysteria2"})

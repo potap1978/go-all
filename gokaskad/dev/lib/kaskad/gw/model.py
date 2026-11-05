@@ -148,8 +148,32 @@ def activity_keep(st):
 def public_host(st):
     """The address clients connect to — ``st["gateway"]["host"]``, a public IPv4 or a DNS name, detected
     at ``gw enable`` or set with ``gw host`` (``host_auto`` false). Adapters put it into issued configs
-    (Endpoint, server, the SAN of certificates). "" if unknown."""
-    return str(peek(st).get("host") or "")
+    (Endpoint, server, the SAN of certificates). "" if unknown. Hotfix 3.3.7.17: a host found by itself
+    (``host_auto``) that is an IPv4 of the A records of the site's domain with a valid certificate — the domain
+    (the links and keys carry the name the certificate is for, not the bare IP)."""
+    g = peek(st)
+    host = str(g.get("host") or "")
+    if host and g.get("host_auto", True) is not False:
+        d = _site_domain_of(st, host)
+        if d:
+            return d
+    return host
+
+
+def _site_domain_of(st, ip):
+    """The site's domain when ``ip`` is one of its A records (the last check of DNS, kept in the state — no lookup
+    here) and its certificate is valid; else None. Never raises."""
+    if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip):
+        return None
+    try:
+        from ..site import model as smodel
+        s = smodel.peek(st)
+        dns = s.get("dns") or {}
+        if not s["domain"] or ip not in (dns.get("a") or []) or smodel.active(st) is None:
+            return None
+        return s["domain"]
+    except Exception:                                   # noqa: BLE001 — the address of 3.3.7.16 then
+        return None
 
 
 def clean_name(value, what="name"):

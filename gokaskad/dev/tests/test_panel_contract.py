@@ -20,7 +20,9 @@ SAMPLES = ((r"/api/forwards/$", "tcp"), (r"/api/forwards/tcp/$", "17000"), (r"/a
            (r"/api/gw/exits/$", "e-41a19b9cbe"), (r"/api/gw/exit-subs/$", "s-1a2b3c"), (r"/api/gw/groups/$", "g-5f1a2b"),
            (r"/api/mcp/keys/$", "SHA256%3Aq3v9Yx0bZp2kLm7Nf4Rt8Hc1Wd6Ej5Ga0Ks2Uo9Ty3Iu"),     # 3.3.3: ключ ИИ-агента
            (r"/api/host/bench/$", "0123456789"),                                  # B15: деталь проверки
-           (r"/api/host/day/$", "2026-10-19"))                                    # 6C: день полосы
+           (r"/api/host/day/$", "2026-10-19"),                                    # 6C: день полосы
+           (r"/api/gw/ugroups/$", "ug-1a2b3c"), (r"/api/gw/templates/$", "t-1a2b3c"),   # 3.3.7.16: группы, шаблоны
+           (r"/api/gw/cfg/$", "device"), (r"/api/gw/cfg/device/$", "d-1a2b3c4d"))   # 3.3.7.16: путь уровня (А2)
 # GET, что ждут дольше обычного чтения: путь -> (метод, путь), как долго ждёт тот (REV-3377-stand-fix 2: цена «Проверить
 # сервер» — как прежний POST без ключа)
 LONG_GETS = {"/api/host/bench/price": ("POST", "/api/host/bench")}
@@ -81,6 +83,28 @@ UNTIL_R15G = ()
 # PUT …/inbounds/<kind>/port — псевдоним «Настроек протокола» без ver только для старого клиента (SPEC-R1 F3): панель
 # 3.3.7.15 зовёт PUT …/settings; маршрут остаётся (CLI, MCP inbound_port и вкладка старой версии после обновления)
 OLD_CLIENT = ("gw_inbound_port",)
+# 3.3.7.16, полоса А (SPEC-R2 Ф1; handoff/briefs/CONTRACT-3316-cfg.md §5): маршруты, которые ждут экранов полос Б/В,
+# — здесь без вызова (убирать по одному вместе с вызовом в app.js). Группы, путь по уровням, шаблоны, «Выдать» и
+# «Отвязать» зовут части «Пользователей» pages/ugroups.js и pages/templates.js (API.ugroups, API.cfg, API.templates).
+# А4: «Как увидит приложение» (gw_user_sub_plan) ждал вкладку Б — с 3.3.7.16 АБ её зовут вкладка «Подписка» и окно
+# «Подписка: <пользователь>» (API.sub.plan), список пуст
+UNTIL_R16 = ()
+# 3.3.7.17 V6T V5 (SPEC-V6T §9): «IPv6 для устройств» ждал здесь вида — с шагом V6 панель зовёт GET/PUT /api/gw/v6
+# (API.gw.v6 / v6Put, pages/v6.js), строк больше нет
+UNTIL_V6 = ()
+# 3.3.7.17, полоса В (SPEC-R4 §5.2, §8.1): маршрут «Приёма» из трёх (PUT /api/gw/addresses/role) ждал здесь вида Ш7а —
+# с ним панель зовёт его (API.addresses.role, pages/addresses.js), списка UNTIL_R17 больше нет
+# 3.3.7.16, полоса В (CONTRACT-3316-cfg §0): вызовы панели РАНЬШЕ маршрутов. Слияние шага, который
+# добавил маршрут, убирает его строки отсюда: test_ahead_calls_wait_for_their_route требует, чтобы маршрута ещё не было,
+# а вызов — был. Строки А2 убраны слиянием В1 после А2, строки А4 (шаблоны, выдача, «отвязать») — В2 после А4
+AHEAD_R16 = ()
+# 3.3.7.17 IP-2 (SPEC-IP2 §4.2): «Вернуть» адрес, убранный сторожем (Ш9, только API), — кнопку на странице «Адреса»
+# даёт Ш13 (вид); убрать отсюда вместе с вызовом в pages/addresses.js
+UNTIL_IP2 = ("gw_addresses_back",)
+# 3.3.7.16, «Группы» и «Все выходы» — серверная часть (BRIEF-code-groups-exits-api-2026-11-03; договор для панели —
+# stand/logs/R-groups-exits-api.md): «Измерить скорость всех» и отпечаток для опроса раз в 10 с ждут шага панели —
+# с ним панель зовёт их, строки уходят отсюда
+UNTIL_GE = ()                     # 3.3.7.16: панель зовёт все четыре (exits-groups.js, app.js)
 # T15 Q6: PUT /api/rules/ru-via ждал своих экранов (UNTIL_Q6) — с «Правила › Российские сайты» и окном «Выбрать
 # пользователей…» (API.rules.ruVia) у него есть вызов, списка больше нет.
 # the browser test (SPEC-browser-channel BC1/BC5): the worker speed-worker.js calls these itself (not through request() of
@@ -94,13 +118,15 @@ ACTIVITY_CALLS = (("GET", "/api/gw/activity"), ("GET", "/api/gw/devices/d-1a2b3c
                   ("GET", "/api/gw/users/u-1a2b3c4d/activity"))
 
 
+
 class PanelContractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         for name in panel.MODULES:
             importlib.import_module(name)
 
-    def calls(self):
+    def calls(self, ahead=False):
+        """(method, path) of every call of the panel; ``ahead`` — with the calls of AHEAD_R16 (no route yet)."""
         block = api_block(read("app.js"))
         found = [(m.group(1), build_path(m.group(2))) for m in CALL.finditer(block)]
         self.assertEqual(len(found), block.count("request("), "вызов API, который этот тест не разобрал")
@@ -112,7 +138,7 @@ class PanelContractTest(unittest.TestCase):
         for rx, method, path in WORKER_CALLS:
             self.assertRegex(worker, rx, path)
             found.append((method, path))
-        return found
+        return found if ahead else [c for c in found if c not in AHEAD_R16]
 
     def test_every_call_has_a_route(self):
         calls = self.calls()
@@ -128,7 +154,8 @@ class PanelContractTest(unittest.TestCase):
         self.assertIn('new ES(apiUrl("/api/events"))', read("app.js"))          # under the panel's prefix
         missing = ["%s %s" % (r.method, r.pattern) for r in routes.ROUTES
                    if r.auth == "admin" and (r.method, r.pattern) != ("GET", r"/api/events")
-                   and r.handler.__name__ not in UNTIL_T8 + UNTIL_C8 + UNTIL_MIP5 + UNTIL_R15 + UNTIL_R15G + OLD_CLIENT
+                   and r.handler.__name__ not in UNTIL_T8 + UNTIL_C8 + UNTIL_MIP5 + UNTIL_R15 + UNTIL_R15G + OLD_CLIENT + UNTIL_R16 +
+                   UNTIL_IP2 + UNTIL_V6 + UNTIL_GE
                    and not any(m == r.method and r.rx.match(p) for m, p in calls)]
         self.assertEqual(missing, [], "маршруты без кнопки в панели")
 
@@ -137,12 +164,31 @@ class PanelContractTest(unittest.TestCase):
         name would let some other route go without a button unnoticed."""
         calls = self.calls()
         by_name = {r.handler.__name__: r for r in routes.ROUTES}
-        for name in UNTIL_C8 + UNTIL_MIP5 + UNTIL_R15 + UNTIL_R15G + OLD_CLIENT:
+        for name in UNTIL_C8 + UNTIL_MIP5 + UNTIL_R15 + UNTIL_R15G + OLD_CLIENT + UNTIL_R16 + UNTIL_IP2 + UNTIL_V6 + UNTIL_GE:
             r = by_name.get(name)
             self.assertIsNotNone(r, "%s: такого маршрута нет — уберите из UNTIL_C8" % name)
             self.assertEqual(r.auth, "admin", name)
             self.assertFalse(any(m == r.method and r.rx.match(p) for m, p in calls),
                              "%s: у маршрута уже есть вызов в панели — уберите из UNTIL_C8" % name)
+
+    def test_tt_route_has_its_caller(self):
+        """3.3.7.17 В4б: GET /api/gw/tt (форма tt.show) — вызов app.js API.tt.show, ресурс R.tt «Протоколов»; маршрут
+        только для администратора (до В4б он ждал в UNTIL_TT4B)."""
+        calls = self.calls()
+        r = {x.handler.__name__: x for x in routes.ROUTES}.get("gw_tt")
+        self.assertIsNotNone(r)
+        self.assertEqual((r.method, r.auth), ("GET", "admin"))
+        self.assertTrue(any(m == "GET" and r.rx.match(p) for m, p in calls), "нет вызова GET /api/gw/tt в app.js")
+
+    def test_ahead_calls_wait_for_their_route(self):
+        """A line of AHEAD_R16 is a call of app.js whose route a step not merged yet adds (А2, А4): the call is there and
+        the route is not. A route that came — drop the line (the call is then checked as any other); a call that went
+        or changed its path — drop or fix the line: a stale line would let a call without a route go unnoticed."""
+        calls = self.calls(ahead=True)
+        for method, path in AHEAD_R16:
+            self.assertIn((method, path), calls, "%s %s: такого вызова в app.js нет — уберите из AHEAD_R16" % (method, path))
+            r, _ = routes.find(method, path)
+            self.assertNotIsInstance(r, routes.Route, "%s %s: маршрут появился — уберите из AHEAD_R16" % (method, path))
 
     def test_no_curves_any_more(self):
         """NS-D34: the scale 0–1000 is gone — no route GET /api/host/curves on the server and no call of it in app.js;

@@ -314,7 +314,7 @@ for _ver, _rev in OLD:
 
 
 class FreshInstallTest(unittest.TestCase):
-    """5: a clean install — as 3.3.7.8, plus only the switch ``node_ru_offline``."""
+    """5: a clean install — as 3.3.7.8, plus only the switches ``node_ru_offline`` and ``cfg_broken`` (3.3.7.16)."""
 
     def test_presets_switches_and_the_first_policy(self):
         io = made(PREV)
@@ -327,7 +327,7 @@ class FreshInstallTest(unittest.TestCase):
         self.assertEqual(json.loads(json.dumps(P.default_group(HOME, "ru", None, name="Дом"))), fresh["ru"])
         sw = get(io, "notify.json")
         self.assertEqual(dict((k, v) for k, v in model.NOTIFY_PUSH.items() if k in sw), sw)
-        self.assertEqual(set(model.NOTIFY_PUSH) - set(sw), {"node_ru_offline"})
+        self.assertEqual(set(model.NOTIFY_PUSH) - set(sw), {"node_ru_offline", "cfg_broken"})   # cfg_broken — 3.3.7.16 Ф14
         self.assertIs(model.NOTIFY_PUSH["node_ru_offline"], True)
         for ver, rev in OLD[:-1]:                                # the older ones: the common switches the same
             with self.subTest(ver):

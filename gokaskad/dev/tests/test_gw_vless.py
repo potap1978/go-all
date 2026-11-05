@@ -135,7 +135,7 @@ class LifeTest(VlessCase):
         self.assertEqual(got["outboundTag"], self.target_of(d["id"])["outboundTag"])     # gw_route says the same
         self.assertEqual(exits.decision(state.load())["states"], {self.vid: "unknown", self.aid: "ok"})
         self.assertEqual(got["outboundTag"], "gx-" + self.aid)   # X not checked yet: §1.3 отличие 4 — another of its group
-        self.ok("gw", "device", "route", d["id"], "exit:" + self.vid, "--fail", "direct")
+        self.ok("gw", "device", "route", d["id"], "exit:" + self.vid, "--fail", "direct", "--direct-ok")
         # stage 1 (§1.3 отличие 4, §2.2): «fail direct» is the last step of the decision, not the balancer
         # b-<id>-direct of 3.3.5: the same target while an exit works
         got = rule_for(self.cfg(), user=[d["login"]])
@@ -180,7 +180,8 @@ class LifeTest(VlessCase):
         self.w.xray.api[:] = []
         self.ok("gw", "device", "route", d["id"], "block")     # «block»: its open connections must go — a restart
         self.assertEqual(self.restarts(), restarts + 1)
-        self.ok("gw", "device", "route", d["id"], "pool")
+        # «блок» -> «пул» with the kept «при отказе — напрямую»: further past the exits — consent (T-3316)
+        self.ok("gw", "device", "route", d["id"], "pool", "--direct-ok")
         restarts, self.w.xray.api[:] = self.restarts(), []
         self.ok("gw", "device", "disable", d["id"])                            # off: out of xray, the UUID kept —
         ib = [i for i in self.cfg()["inbounds"] if i["tag"] == "gw-vless"][0]  # a restart cuts what it has open

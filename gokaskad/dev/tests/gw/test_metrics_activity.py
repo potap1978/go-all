@@ -81,7 +81,7 @@ class WayUpTest(RootCase):
             w.close()
         w = metrics.open_writer()
         try:
-            self.assertEqual(w.meta("schema"), "4")
+            self.assertEqual(w.meta("schema"), str(metrics.SCHEMA))
             after = dump(w.conn, OLD_TABLES + ("meta",))
             for t in OLD_TABLES:
                 self.assertEqual(after[t], before[t], t)
@@ -121,12 +121,12 @@ class WayBackTest(RootCase):
         w = old.open_writer()
         self.assertIsNotNone(w)
         try:
-            self.assertEqual(w.meta("schema"), "4")
+            self.assertEqual(w.meta("schema"), str(metrics.SCHEMA))
             self.assertTrue(w.write_host_minute(NOW, {"n": 6}))
             self.assertTrue(w.maintain(NOW))
             w.maintain(NOW, max_mb=0.01)                         # far too small: the cap of 3.3.7.8 — not dev_*
             self.assertEqual(dump(w.conn, DEV), rows)
-            self.assertEqual(w.meta("schema"), "4")
+            self.assertEqual(w.meta("schema"), str(metrics.SCHEMA))
             self.assertEqual(w.meta("dev_flush"), str(B - 600))
         finally:
             w.close()

@@ -26,10 +26,19 @@ SAMPLES = {
     # 3.3.7.9 (SPEC-activity §5.2): reads of metrics.db only — never a command
     r"/api/gw/devices/(?P<id>d-[0-9a-f]{8})/activity": "/api/gw/devices/d-00000001/activity?range=7d",
     r"/api/gw/users/(?P<id>u-[0-9a-f]{8})/activity": "/api/gw/users/u-00000001/activity?range=30d",
+    # 3.3.7.16 Ф1: группа пользователей — только state.json
+    r"/api/gw/ugroups/(?P<gid>ug-[0-9a-f]{6})": "/api/gw/ugroups/ug-000001",
+    r"/api/gw/ugroups/(?P<gid>ug-[0-9a-f]{6})/paths": "/api/gw/ugroups/ug-000001/paths",
+    r"/api/gw/cfg/(?P<level>user|device|ugroup)/(?P<ref>u-[0-9a-f]{8}|d-[0-9a-f]{8}|ug-[0-9a-f]{6})":
+        "/api/gw/cfg/user/u-00000001",
+    # 3.3.7.16 Ф10 (А4): шаблон — state.json и записи в коде; «Как увидит приложение» — как выдача подписки (/sub)
+    r"/api/gw/templates/(?P<tid>t-[0-9a-f]{6}|b-[a-z0-9-]{1,32})": "/api/gw/templates/b-exits",
+    r"/api/gw/users/(?P<id>u-[0-9a-f]{8})/sub/plan": "/api/gw/users/u-00000001/sub/plan",
 }
 # marked, but run commands only on a node with the protocol (the fake node here has no VLESS): T-3378 Н-2;
 # «Настройки протокола» (F3) — у установленного протокола (здесь его нет)
-WITH_PROTOCOL = {r"/api/gw/vless/ask", r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/settings"}
+WITH_PROTOCOL = {r"/api/gw/vless/ask", r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/settings",
+                 r"/api/gw/tt"}     # 3.3.7.17 TT В4а: systemctl is-active — только когда TrustTunnel стоит
 STREAMS = {"/api/events"}          # a stream (SSE): reads files of the node, no commands
 # the GETs of the browser test (SPEC-browser-channel §4.2): without a lease of this session — 403 «lease», with the
 # header of a foreign page or without it; they run nothing (the lease comes from POST start, refused to a foreign page)
@@ -79,11 +88,13 @@ class GetRunsTest(PanelCase):
         self.assertEqual(set(ran) - marked, set(), "GET запускает команды без runs=True: %r" % (ran,))
         self.assertEqual(marked - set(ran) - WITH_PROTOCOL, set(), "runs=True, а команд нет — снять пометку")
         self.assertEqual(marked, {r"/api/site", r"/api/bot", r"/api/host/bench/price",
+                                  r"/api/site/shared443",                    # 3.3.7.17 С3: nginx -V, systemctl, ss
                                   r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/log", r"/api/gw/vless/ask",
                                   r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/port",
                                   r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/settings",
                                   r"/api/gw/addresses",                      # 3.3.7.15 F10: ip, the echo (curl)
-                                  r"/api/gw/net"})                           # 3.3.7.15 F6: busy networks of the node
+                                  r"/api/gw/net",                            # 3.3.7.15 F6: busy networks of the node
+                                  r"/api/gw/tt"})                            # 3.3.7.17 TT В4а: is-active сервера
 
     def test_a_foreign_page_gets_403_from_the_marked_ones_only(self):
         for r in admin_gets():

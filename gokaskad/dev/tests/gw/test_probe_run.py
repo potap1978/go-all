@@ -55,6 +55,7 @@ class RunCase(RootCase):
             mock.patch.object(fetch, "guard_for", lambda *a, **k: fetch.Guard()),
             mock.patch.object(geo, "trace", self.fake_trace),
             mock.patch.object(speed, "run", self.fake_speed),
+            mock.patch.object(speed, "run_up", self.fake_up),       # 03.11: the upload phase — never the network
             mock.patch.object(services, "check", self.fake_svc),
         ]
         for p in self.patches:
@@ -80,6 +81,14 @@ class RunCase(RootCase):
         self.calls.append(("speed", self.eid(via), (url, max_mb, max_s)))
         return {"mbps": 50.0, "ttfb_ms": 30.0, "tls_ms": 20.0, "bytes": int(max_mb * 1000 * 1000),
                 "host": fetch.shown(speed.target(url, max_mb * 1e6)), "ok": True, "why": None}
+
+    def fake_up(self, via, url, max_mb, max_s, guard=None, deadline=None, progress=None):
+        """The upload: by default no bytes (the budgets of these tests are of the download); ``self.up_tx`` — some."""
+        self.calls.append(("up", self.eid(via), (url, max_mb, max_s)))
+        if speed.up_target(url) is None:
+            return speed.up_none("own_url")
+        tx = getattr(self, "up_tx", 0)
+        return {"up_mbps": 20.0, "up_bytes": tx, "up_tx": tx, "up_rx": 0, "up_why": None}
 
     def fake_svc(self, via, svc, guard=None, deadline=None):
         self.calls.append(("svc", self.eid(via), svc["id"]))
@@ -576,7 +585,7 @@ class TimeTest(RunCase):
             self.tick()
         self.assertEqual(self.calls, [])
         self.tick(61)
-        self.assertEqual(sorted(c[0] for c in self.calls), ["geo", "speed", "svc"])
+        self.assertEqual(sorted(c[0] for c in self.calls), ["geo", "speed", "svc", "up"])   # 03.11: ↑ after ↓
 
     def test_the_pass_waits_for_its_threads(self):
         import threading

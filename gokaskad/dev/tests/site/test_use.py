@@ -71,7 +71,7 @@ class SstpConfigTest(PppCase):
         self.assertNotIn("Import-Certificate", body)
         self.assertNotIn("NoCertRevocationCheck", body)
         fields = [i for i in res["items"] if i["format"] == "fields"][0]
-        self.assertEqual([r[0] for r in fields["body"]], ["Сервер", "Логин", "Пароль"])
+        self.assertEqual([r[0] for r in fields["body"]], ["Сервер", "Логин", "Пароль"])   # no fingerprint
         self.assertEqual(fields["body"][0][1], "vpn.example.com:4433")
         self.assertIn("Let's Encrypt", " ".join(fields["notes"]))
         lin = self.issue("d-lin")

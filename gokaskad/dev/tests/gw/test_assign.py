@@ -481,8 +481,8 @@ class RowsTest(unittest.TestCase):
         cap = {"exits": [E1, E2, E3, E4], "method": "capacity", "tolerance_pct": 20}
         m = {E1: {"speed_mbps": 100}, E2: {"speed_mbps": 90}, E3: {"speed_mbps": 40}}
         r = A.rows(cap, dict.fromkeys(cap["exits"], "ok"), m)
-        self.assertEqual([[x["id"] for x in row] for row in r["rows"]], [[E1, E2], [E3], [E4]])
-        self.assertIsNone(r["rows"][2][0]["v"])                              # no speed test: the last row, weight 1
+        self.assertEqual([[x["id"] for x in row] for row in r["rows"]], [[E1, E2], [E4], [E3]])
+        self.assertIsNone(r["rows"][1][0]["v"])     # no speed test: at the mean (76,7 — between 90 and 40), its weight
         self.assertAlmostEqual(sum(x["share"] for row in r["rows"] for x in row), 1.0)
         r = A.rows(cap, dict.fromkeys(cap["exits"], "ok"), {})
         self.assertEqual((r["nodata"], len(r["rows"]), len(r["rows"][0])), (True, 1, 4))
@@ -508,6 +508,17 @@ class RowsTest(unittest.TestCase):
         self.assertEqual(len(r["rows"]), 2)
 
 
+def _all_or_none(m):
+    """3.3.7.16 (владелец 03.11): выход без теста скорости в «По скорости» считается средним по измеренным, а не весом
+    1 (tests/gw/test_ge_api.py CapacityMeanTest) — сравнение со старым кодом только там, где правило не менялось:
+    замер есть у всех выходов или ни у одного. В place."""
+    sp = [x.get("speed_mbps") for x in m.values()]
+    if any(isinstance(v, (int, float)) and v > 0 for v in sp):
+        for i, x in enumerate(m.values()):
+            if not (isinstance(x.get("speed_mbps"), (int, float)) and x["speed_mbps"] > 0):
+                x["speed_mbps"] = 17 + i
+
+
 def _no_ranks(dec):
     """A decision without the rows of «strength» (Ш2: shown in live.json, no part of the choice of 3.3.7.13)."""
     dec = copy.deepcopy(dec)
@@ -529,6 +540,8 @@ class OldChoiceTest(unittest.TestCase):
         rnd = random.Random(3313)
         for case in range(300):
             ids, st, m, tier = _rand_case(rnd)
+            if tier["method"] == "capacity":
+                _all_or_none(m)
             d = _doc_of(ids, tier, rnd, night_rebalance={"enabled": True, "at": "04:00"})
             ds = devs(12, "d-%03d-" % case)
             for x in ds:

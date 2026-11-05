@@ -4,6 +4,7 @@
 
 import copy
 import os
+import re
 import unittest
 
 from kaskad import paths, state
@@ -49,8 +50,11 @@ class RouteTest(unittest.TestCase):
                 text = tr(key, lang, value="'x'")
                 for form in forms:
                     self.assertIn(form, text, (key, lang, form))
+        # the entry of «gw route» with its continuation lines (since [--direct-ok], cfe79cb2, it takes three) — up to
+        # the next command of the help
+        entry = re.split(r"\n    gw ", cli.__doc__.split("gw route <via>", 1)[1], maxsplit=1)[0]
         for form in forms:
-            self.assertIn(form, cli.__doc__.split("gw route <via>", 1)[1].split("\n", 1)[0], form)
+            self.assertIn(form, entry, form)
 
     def test_cli_help_of_the_route_says_every_form_as_the_refusal(self):
         """REV-s1-fix1 З1, П1: the «help» of «via» of the real parser of «gw route» lists every form the model takes

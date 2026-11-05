@@ -96,7 +96,10 @@ class SpeedCardFilesTest(unittest.TestCase):
 
     def test_registered_and_loaded(self):
         app = self.read("app.js")
-        self.assertIn('const PART_NAMES = ["exits-groups", "speed", "ovb", "addresses"];', app)          # ovb — «Обзор» варианта Б (круг 1 Т1)
+        names = re.search(r"const PART_NAMES = \[([^\]]*)\];", app)                                 # ovb — «Обзор» варианта Б (круг 1 Т1)
+        self.assertIsNotNone(names)
+        for n in ("exits-groups", "speed", "ovb", "addresses", "sub-recipe"):                             # 3.3.7.16 — ещё части «Пользователей»
+            self.assertIn('"%s"' % n, names.group(1))
         self.assertIn('speed: ["speed-calc.js"]', app)
         self.assertIn('if (MOCK) { try { await loadScript("dev-mock-speed.js"); }', app)
         self.assertIn("K.part(ID, { build: (box) => box.replaceChildren(build()), card: build, pure: PURE });", self.read("pages/speed.js"))

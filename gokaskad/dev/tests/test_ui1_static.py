@@ -106,8 +106,10 @@ class LayoutRulesTest(unittest.TestCase):
         css = read("styles.css")
         m = re.search(r"@container kkpart \(max-width: 719\.98px\) \{\n  \.kk-eg-exit \{ grid-template-columns: auto minmax\(0, 1fr\) auto;", css)
         self.assertTrue(m)
+        # 3.3.7.16 (bde8ab2b, договор R-groups-exits-api п. 5): в строке — короткое имя сервера (автоимя AmneziaWG без
+        # адреса), подсказка — полное имя
         with open(os.path.join(STATIC, "pages", "exits-groups.js"), encoding="utf-8") as f:
-            self.assertIn('el("b", { text: exitName(id), title: exitName(id) })', f.read())
+            self.assertIn('el("b", { text: (r && r.nameShort) || exitName(id), title: exitName(id) })', f.read())
 
     def test_head_title_whole_at_1100(self):
         """nav2 r1 (UI-A1 2a, сверка с эталоном H6 на 1100): рядом с подменю заголовок раздела в шапке — целиком

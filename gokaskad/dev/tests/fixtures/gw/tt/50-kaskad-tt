@@ -1,0 +1,6 @@
+#!/bin/sh
+# Kaskad 3 gateway: TrustTunnel takes the renewed certificate of the node's domain. Written by kaskadctl.
+# certbot runs the hooks of this directory before the deploy hook of the site: the CLI reads the pair of
+# RENEWED_LINEAGE itself and only for the lineage of the node's domain.
+[ -x /opt/kaskad/bin/kaskadctl ] || exit 0
+exec /opt/kaskad/bin/kaskadctl gw tt cert-sync --quiet

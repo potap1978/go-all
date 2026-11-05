@@ -1,0 +1,248 @@
+{
+ "a": {
+  "after": "",
+  "behind": true,
+  "commands": [
+   [
+    "nginx",
+    "-T"
+   ],
+   [
+    "nginx",
+    "-T"
+   ],
+   [
+    "ss",
+    "-Hltnup"
+   ],
+   [
+    "systemctl",
+    "is-active",
+    "kaskad-gw-xray.service"
+   ],
+   [
+    "systemctl",
+    "is-active",
+    "kaskad-gw-xray.service"
+   ],
+   [
+    "systemctl",
+    "is-active",
+    "kaskad-gw-xray.service"
+   ]
+  ],
+  "fronts": true,
+  "holders": [
+   [
+    [
+     "xray"
+    ],
+    [
+     4242
+    ]
+   ]
+  ],
+  "holds": true,
+  "plan": {
+   "auto": false,
+   "explicit": false,
+   "fields": {
+    "port": 443,
+    "security": "tls"
+   },
+   "port": 443,
+   "reason": "",
+   "security": "tls",
+   "want": "tls"
+  },
+  "reason": {
+   "forced": false,
+   "reason": "",
+   "sub": "",
+   "why": ""
+  },
+  "sync": {
+   "changed": false,
+   "error": null,
+   "ok": true,
+   "old": null,
+   "port": 443,
+   "reason": "",
+   "security": "tls"
+  },
+  "vhost": [
+   "listen 80;",
+   "listen unix:/run/kaskad-vless/site.sock proxy_protocol;",
+   "listen 80 default_server;"
+  ],
+  "vless": {
+   "listen": "0.0.0.0",
+   "port": 443,
+   "security": "tls",
+   "sockopt": null
+  }
+ },
+ "b": {
+  "after": "",
+  "behind": false,
+  "commands": [
+   [
+    "nginx",
+    "-T"
+   ],
+   [
+    "nginx",
+    "-T"
+   ],
+   [
+    "ss",
+    "-Hltnup"
+   ]
+  ],
+  "fronts": false,
+  "holders": [
+   [
+    [
+     "xray"
+    ],
+    [
+     4242
+    ]
+   ]
+  ],
+  "holds": true,
+  "plan": {
+   "auto": false,
+   "explicit": false,
+   "fields": {},
+   "port": 443,
+   "reason": "ready",
+   "security": "reality",
+   "want": "tls"
+  },
+  "reason": {
+   "forced": false,
+   "reason": "ready",
+   "sub": "",
+   "why": "TLS со своим доменом уже можно включить — ссылки VLESS придётся выдать заново"
+  },
+  "sync": {
+   "changed": false,
+   "error": null,
+   "ok": true,
+   "old": null,
+   "port": 443,
+   "reason": "ready",
+   "security": "reality"
+  },
+  "vhost": [],
+  "vless": {
+   "listen": "0.0.0.0",
+   "port": 443,
+   "security": "reality",
+   "sockopt": null
+  }
+ },
+ "c": {
+  "after": "",
+  "behind": false,
+  "commands": [
+   [
+    "nginx",
+    "-T"
+   ],
+   [
+    "nginx",
+    "-T"
+   ],
+   [
+    "ss",
+    "-Hltnup"
+   ]
+  ],
+  "fronts": false,
+  "holders": [],
+  "holds": false,
+  "plan": {
+   "auto": false,
+   "explicit": false,
+   "fields": {},
+   "port": 8443,
+   "reason": "ready",
+   "security": "reality",
+   "want": "tls"
+  },
+  "reason": {
+   "forced": false,
+   "reason": "ready",
+   "sub": "",
+   "why": "TLS со своим доменом уже можно включить — ссылки VLESS придётся выдать заново"
+  },
+  "sync": {
+   "changed": false,
+   "error": null,
+   "ok": true,
+   "old": null,
+   "port": 8443,
+   "reason": "ready",
+   "security": "reality"
+  },
+  "vhost": [
+   "listen 80;",
+   "listen 443 ssl http2;",
+   "listen 443 ssl default_server;",
+   "listen 80 default_server;"
+  ],
+  "vless": {
+   "listen": "0.0.0.0",
+   "port": 8443,
+   "security": "reality",
+   "sockopt": null
+  }
+ },
+ "d": {
+  "after": "",
+  "behind": false,
+  "commands": [],
+  "fronts": false,
+  "holders": [],
+  "holds": false,
+  "plan": {
+   "auto": false,
+   "explicit": false,
+   "fields": {
+    "dest": "www.example.org:443",
+    "mask": "list",
+    "mask_check": null,
+    "security": "reality",
+    "sni": "www.example.org"
+   },
+   "port": null,
+   "reason": "vless_off",
+   "security": "reality",
+   "want": null
+  },
+  "reason": {
+   "forced": false,
+   "reason": "",
+   "sub": "",
+   "why": ""
+  },
+  "sync": {
+   "changed": false,
+   "error": null,
+   "ok": true,
+   "old": null,
+   "port": null,
+   "reason": null,
+   "security": null
+  },
+  "vhost": [],
+  "vless": {
+   "listen": "0.0.0.0",
+   "port": 443,
+   "security": "reality",
+   "sockopt": null
+  }
+ }
+}

@@ -7,7 +7,8 @@ The code travels inside the single-file program as a deterministic tar.gz:
       static files of the web panel under ``lib/kaskad/panel/static`` (html, js, css, svg, txt, woff2, png)
       and the patches under ``lib/kaskad/vendor`` (``*.patch``: the build fix of the AmneziaWG kernel
       module, gw/awgkmod.py) and the agent guide ``lib/kaskad/mcp/*.md`` (the resource kaskad://guide of
-      kaskad-mcp) and the texts of the SSH menu ``lib/kaskad/i18n/sh/*.sh`` (no ``__pycache__``, no dot files),
+      kaskad-mcp) and the texts of the SSH menu ``lib/kaskad/i18n/sh/*.sh`` and the signing keys of the programs
+      Kaskad downloads ``lib/kaskad/**/keys/*.gpg`` (gw/ttbin.py: gpgv of TrustTunnel) (no ``__pycache__``, no dot files),
       names sorted; the translation catalogs ``lib/kaskad/i18n/catalog/<lang>/*.json`` ride as data (*.json) and
       must be complete (i18n_problems),
       stored as ``kaskad/...``;
@@ -99,6 +100,7 @@ def collect(lib_dir):
         vendor = os.path.basename(dirpath) == "vendor"                  # patches of vendored sources
         mcp = os.path.basename(dirpath) == "mcp"                        # the agent guide of the MCP server
         shcat = dirpath.endswith(os.sep + os.path.join("i18n", "sh"))   # texts of the SSH menu (K3_I18N)
+        keys = os.path.basename(dirpath) == "keys"                       # keyrings of gpgv (gw/ttbin.py)
         for fn in filenames:
             if static and fn.startswith("__"):
                 scratch.append(os.path.relpath(os.path.join(dirpath, fn), lib_dir).replace(os.sep, "/"))
@@ -107,7 +109,8 @@ def collect(lib_dir):
                                           or (static and fn.endswith(STATIC_EXT))
                                           or (vendor and fn.endswith(".patch"))
                                           or (mcp and fn.endswith(".md"))
-                                          or (shcat and fn.endswith(".sh"))):
+                                          or (shcat and fn.endswith(".sh"))
+                                          or (keys and fn.endswith(".gpg"))):
                 continue
             full = os.path.join(dirpath, fn)
             name = os.path.relpath(full, lib_dir).replace(os.sep, "/")

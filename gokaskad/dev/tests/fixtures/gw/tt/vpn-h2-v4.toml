@@ -1,0 +1,15 @@
+# Kaskad 3 gateway: TrustTunnel inbound (trusttunnel_endpoint). Written by kaskadctl, edits are lost.
+listen_address = "0.0.0.0:24443"
+credentials_file = "/run/credentials/kaskad-gw-tt.service/credentials.toml"
+ipv6_available = true
+allow_private_network_connections = false
+tcp_connections_timeout_secs = 3600
+auth_failure_status_code = 407
+non_connect_auth_failure_status_code = 404
+default_max_http2_conns_per_client = 16
+
+[listen_protocols.http2]
+
+[forward_protocol.socks5]
+address = "127.0.0.1:13090"
+extended_auth = false

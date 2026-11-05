@@ -74,7 +74,7 @@ class RenameApiTest(PanelCase):
         without 409: the ``ver`` of a route holds only the route."""
         view = self.ok("PUT", "/api/gw/devices/%s/route?dry=1" % self.did, {"via": "direct"})
         self.ok("PUT", "/api/gw/devices/%s/name" % self.did, {"name": "Телефон Оли"})
-        self.ok("PUT", "/api/gw/devices/%s/route" % self.did, {"via": "direct", "ver": view["ver"]})
+        self.ok("PUT", "/api/gw/devices/%s/route" % self.did, {"via": "direct", "ver": view["ver"], "direct_ok": True})
         d = model.get_device(state.load(), self.did)
         self.assertEqual((d["name"], d["route"]["via"]), ("Телефон Оли", "direct"))
 

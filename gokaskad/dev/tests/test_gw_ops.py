@@ -320,7 +320,7 @@ class PeopleTest(CliGwCase):
         collect.tick(self.w.runner)
         m = self.w.nft.elements("gw_route")
         self.assertIn(m["10.77.1.10"], (0x102, 0x301))          # stage 1: a VLESS exit by the device (§2.3)
-        self.ok("gw", "device", "route", d["id"], "direct")
+        self.ok("gw", "device", "route", d["id"], "direct", "--direct-ok")          # T-3316: past the exits — consent
         self.assertEqual(self.w.nft.elements("gw_route")["10.77.1.10"], 0x201)
         cfg_before = self.read("/etc/kaskad/gw/xray.json")
         restarts = self.w.sysd.restarts.get(xray.UNIT, 0)
@@ -375,7 +375,8 @@ class PeopleTest(CliGwCase):
         self.enabled_world(pool=False)
         self.ok("gw", "inbound", "install", "wg")
         self.ok("gw", "user", "add", "Дача")
-        rc, doc, _ = self.run_json("gw", "device", "add", "Дача", "Роутер", "--access", "wg", "--route", "direct")
+        rc, doc, _ = self.run_json("gw", "device", "add", "Дача", "Роутер", "--access", "wg", "--route", "direct",
+                                   "--direct-ok")
         did = doc["device"]["id"]
         self.assertEqual(self.w.nft.elements("gw_route"), {"10.77.1.10": 0x201})
         self.ok("gw", "device", "disable", did)
@@ -571,7 +572,8 @@ class HooksTest(CliGwCase):
                                     "fixed_ports": (("udp", 500), ("udp", 4500))}))
         self.ok("gw", "inbound", "install", "ikev2")
         self.ok("gw", "user", "add", "Мама")
-        rc, doc, _ = self.run_json("gw", "device", "add", "Мама", "iPhone", "--access", "ikev2", "--route", "direct")
+        rc, doc, _ = self.run_json("gw", "device", "add", "Мама", "iPhone", "--access", "ikev2", "--route", "direct",
+                                   "--direct-ok")
         d = doc["device"]
         self.assertEqual(d["ips"], {})
         rc, doc, err = self.run_json("gw", "hook", "ikev2", "up", d["login"], "10.77.8.10")
@@ -630,7 +632,8 @@ class HooksTest(CliGwCase):
         register_dummies(("ikev2", {"proto": "", "default_port": 0, "dynamic": True, "ifaces": []}))
         self.ok("gw", "inbound", "install", "ikev2")
         self.ok("gw", "user", "add", "Мама")
-        rc, doc, _ = self.run_json("gw", "device", "add", "Мама", "iPhone", "--access", "ikev2", "--route", "direct")
+        rc, doc, _ = self.run_json("gw", "device", "add", "Мама", "iPhone", "--access", "ikev2", "--route", "direct",
+                                   "--direct-ok")
         login = doc["device"]["login"]
         self.ok("gw", "hook", "ikev2", "up", login, "10.77.8.10")
         self.ok("gw", "hook", "ikev2", "up", login, "10.77.8.10")          # strongSwan: new SA before old down
@@ -1077,12 +1080,12 @@ class FailShownTest(CliGwCase):
         st["gateway"]["routes"]["default"] = {"via": "pool", "fail": "direct"}
         state.save(st)
         for via in ("block", "direct"):
-            out, _ = self.ok("gw", "device", "route", "d-00000001", via)
+            out, _ = self.ok("gw", "device", "route", "d-00000001", via, "--direct-ok")   # T-3316: past the exits — consent
             self.assertNotIn("при отказе", out, via)
             self.assertEqual(model.get_device(state.load(), "d-00000001")["route"], {"via": via, "fail": "direct"})  # kept
             out, _ = self.ok("gw", "device", "list")
             self.assertNotIn("при отказе", [l for l in out.splitlines() if "Телефон" in l][0])
-            out, _ = self.ok("gw", "route", via)
+            out, _ = self.ok("gw", "route", via, "--direct-ok")                       # 03.11: the node — consent
             self.assertNotIn("при отказе", out)
             r = {"via": via, "fail": "direct"}
             self.assertEqual(gw_cli._route_text(r), via)

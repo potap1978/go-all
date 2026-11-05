@@ -505,7 +505,10 @@ class FailPolicyTest(SchemeCase):
         ops.user_route(self.w.runner, "u-00000002", "exit:" + self.aid)
         self.assertEqual(model.get_user(state.load(), "u-00000002")["route"]["fail"], "block")        # its own
         ops.default_route(self.w.runner, "block")
-        ops.default_route(self.w.runner, "pool")
+        with self.assertRaises(errors.KaskadError) as cm:      # «блок» → «пул, при отказе — напрямую» (03.11)
+            ops.default_route(self.w.runner, "pool")
+        self.assertEqual((cm.exception.key, cm.exception.data["default"]), ("direct_ok", True))
+        ops.default_route(self.w.runner, "pool", direct_ok=True)
         self.assertEqual(state.load()["gateway"]["routes"]["default"]["fail"], "direct")
         ops.default_route(self.w.runner, "pool", "block")
         self.assertEqual(state.load()["gateway"]["routes"]["default"]["fail"], "block")
@@ -718,8 +721,8 @@ class ApplyTest(SchemeCase):
         secrets.set("dev.d-00000002.wg.private", "KEY")
         secrets.set("dev.d-00000002.awg2.private", "KEY2")
         version = scheme.graph_version(state.load())
-        with mock.patch.object(ops, "_change", wraps=ops._change) as change:
-            res = scheme.apply({"intents": self.INTENTS, "version": version}, runner=self.w.runner)
+        with mock.patch.object(ops, "_change", wraps=ops._change) as change:     # «напрямую» Телефона — с согласием
+            res = scheme.apply({"intents": self.INTENTS, "version": version, "direct_ok": True}, runner=self.w.runner)
         self.assertEqual(change.call_count, 1)
         self.assertTrue(res["applied"])
         self.assertEqual([r["ok"] for r in res["results"]], [True] * 5)
@@ -769,15 +772,15 @@ class ApplyTest(SchemeCase):
         self.assertEqual(self.files(), before)
 
         # the state changes between the dry pass and the lock: every intent runs again under it and fails there
-        def sneaky(runner, mutate, rf=None):
+        def sneaky(runner, mutate, rf=None, check=None):
             s = state.load()
             model.del_device(s, "d-00000001")
             state.save(s)
-            return real(runner, mutate, rf=rf)
+            return real(runner, mutate, rf=rf, check=check)
         real = ops._change
         with mock.patch.object(ops, "_change", sneaky):
             with self.assertRaises(HttpError) as cm:
-                scheme.apply({"intents": self.INTENTS[:1]}, runner=self.w.runner)
+                scheme.apply({"intents": self.INTENTS[:1], "direct_ok": True}, runner=self.w.runner)
         self.assertEqual(cm.exception.status, 409)
         self.assertTrue(cm.exception.data["results"][0]["error"])
 
@@ -809,7 +812,7 @@ class ApplyTest(SchemeCase):
         self.assertNotEqual(self.w.nft.elements("gw_route").get("10.77.1.10"), 0x201)
         writes = len(self.w.nft_writes())
         res = scheme.apply({"intents": [{"type": "route", "device": "d-00000001", "via": "direct"},
-                                        {"type": "route", "device": "d-00000003", "via": "block"}]},
+                                        {"type": "route", "device": "d-00000003", "via": "block"}], "direct_ok": True},
                            runner=self.w.runner)
         self.assertTrue(res["gateway_applied"])
         m = self.w.nft.elements("gw_route")

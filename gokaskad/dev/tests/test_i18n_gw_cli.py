@@ -118,7 +118,10 @@ class CliEnTest(CliGwCase):
         self.assertIn(", inbounds: wg. Settings: kaskadctl gw issue d-", out)
         rc, out, _ = self.mine("gw", "device", "list")
         self.assertIn(" inbounds: wg               addresses: 10.77.1.10  route: pool\n", out)
-        self.assertEqual(self.mine("gw", "user", "route", "Mom", "direct")[1], "Route of “Mom”: direct.\n")
+        rc, _, err = self.mine("gw", "user", "route", "Mom", "direct")                # T-3316: past the exits — consent
+        self.assertIn("1 device will go past the exits — confirm.", err)
+        self.assertIn("Repeat with --direct-ok if that is what you want.", err)
+        self.assertEqual(self.mine("gw", "user", "route", "Mom", "direct", "--direct-ok")[1], "Route of “Mom”: direct.\n")
         rc, out, _ = self.mine("gw", "scheme")
         # a new node (gen 2): the default of the rules is all_exit (rf §3.6, D-019)
         self.assertIn("gateway: on; default: pool; server routing rules: all_exit\n", out)
@@ -143,7 +146,7 @@ class CliEnTest(CliGwCase):
         self.assertIn(", port 51820/udp, sessions 0, devices 0\n", out)
         self.assertEqual(self.mine("gw", "check")[1], "The gateway is fine.\n")
         self.assertEqual(self.mine("gw", "probe")[1], "The gateway can be turned on here.\n")
-        self.assertEqual(self.mine("gw", "route", "direct")[1], "Default route: direct.\n")
+        self.assertEqual(self.mine("gw", "route", "direct", "--direct-ok")[1], "Default route: direct.\n")
         self.assertEqual(self.mine("gw", "inbound", "disable", "wg")[1], "Inbound wg turned off.\n")
         self.assertEqual(self.mine("gw", "exit-sub", "list")[1],
                          "No subscriptions: kaskadctl gw exit-sub add (the address goes to stdin).\n")

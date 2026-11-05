@@ -31,7 +31,7 @@ class NoPoolDirectTest(CliGwCase):
         self.ok("gw", "device", "add", "Мама", "A", "--access", "wg")
         if fail:
             did = state.load()["gateway"]["devices"][0]["id"]
-            self.ok("gw", "device", "route", did, "pool", "--fail", fail)
+            self.ok("gw", "device", "route", did, "pool", "--fail", fail, "--direct-ok")   # T-3316: consent
         self.w.sysd.units[xray.UNIT]["active"] = True
         compat.ensure(self.w.runner)
         self.w.kill_leg(2)

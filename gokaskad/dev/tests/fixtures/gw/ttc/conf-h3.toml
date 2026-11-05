@@ -1,0 +1,22 @@
+loglevel = "info"
+vpn_mode = "general"
+killswitch_enabled = false
+exclusions = []
+
+[endpoint]
+hostname = "t0a1b2c3d.invalid"
+addresses = ["203.0.113.6:8443", "[2001:db8::6]:8443"]
+custom_sni = "tt0a1b.example.com"
+has_ipv6 = false
+username = "dev-7"
+password = "p@ss\"#=\\[listener]'"
+skip_verification = false
+certificate = "-----BEGIN CERTIFICATE-----\u000aMIIABWFiY2Rl\u000a-----END CERTIFICATE-----\u000a-----BEGIN CERTIFICATE-----\u000aMIIBAAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSor\u000aLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpb\u000aXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4SFhoeIiYqL\u000ajI2Oj5CRkpOUlZaXmJmam5ydnp+goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7\u000avL2+v8DBwsPExcbHyMnKy8zNzs/Q0dLT1NXW19jZ2tvc3d7f4OHi4+Tl5ufo6err\u000a7O3u7/Dx8vP09fb3+Pn6+/z9/v8=\u000a-----END CERTIFICATE-----\u000a"
+upstream_protocol = "http3"
+anti_dpi = true
+client_random = "aabb/ff00"
+
+[listener.socks]
+address = "127.0.0.1:13103"
+username = "39d28c9bf2e264b358e356bf"
+password = "d1497c903b37b934c3dd677c"

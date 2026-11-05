@@ -49,7 +49,7 @@ def app_scope(pathname="/"):
                                             "SITE_CHECK_TIMEOUT_MS", "DASH", "known",
                                             "isObj", "firstOf", "arr", "num", "toMap", "toDate", "TIMEOUT_BY_ROUTE",
                                             "EXIT_PROTO", "isXrayExit", "EXIT_KIND", "exitKindText", "exitOwn", "exitsUnknown", "qs", "enc",
-                                            "FOCUS_ID", "TRACE_REF", "PP_SHOW", "SECTIONS", "SECTION_BY", "secOf", "isItem", "navOk", "goNav",
+                                            "FOCUS_ID", "TRACE_REF", "PP_SHOW", "PP_GROUP", "SECTIONS", "SECTION_BY", "secOf", "isItem", "navOk", "goNav",
                                             "KEY_FILE_MAX", "keyLine", "PSTATES", "KS", "SM")]   # KS, SM — «Режим стрима» (stream.js в node нет)
     parts += [jsparts.klass(js, "ApiError"), jsparts.dates(read("boot.js"))]      # DATES: boot.js KaskadLang (3.3.2)
     parts += [jsparts.function(js, n) for n in ("timeoutOf", "request", "graphError", "normLive", "normRoute",
@@ -353,9 +353,11 @@ console.log(JSON.stringify(out));
         snapshot.forget()
         data = {"block": self.ok("GET", "/api/gw/exits"), "scheme_block": self.ok("GET", "/api/scheme")}
         # T7 (§7.9): the route of the node with its ver (the one of the read)
-        self.ok("PUT", "/api/gw/route", {"via": "pool", "fail": "direct", "ver": data["block"]["default_route_ver"]})
+        self.ok("PUT", "/api/gw/route", {"via": "pool", "fail": "direct", "ver": data["block"]["default_route_ver"],
+                                         "direct_ok": True})            # 03.11: the node past the exits — consent
         data["fail_direct"] = self.ok("GET", "/api/gw/exits")
-        self.ok("PUT", "/api/gw/route", {"via": "direct", "ver": data["fail_direct"]["default_route_ver"]})
+        self.ok("PUT", "/api/gw/route", {"via": "direct", "ver": data["fail_direct"]["default_route_ver"],
+                                         "direct_ok": True})
         data.update(direct=self.ok("GET", "/api/gw/exits"), scheme_direct=self.ok("GET", "/api/scheme"))
         out = node("""
 const out = {};
@@ -484,7 +486,7 @@ console.log(JSON.stringify({ readable: graph.READABLE,
         papa = ops.user_add(self.w.runner, "Папа", via="exit:" + self.aid)["id"]
         laptop = ops.device_add(self.w.runner, papa, "Ноутбук", kind="laptop", platform="windows",
                                 access=["l2tp"])["device"]["id"]
-        guest = ops.user_add(self.w.runner, "Гость", via="direct")["id"]
+        guest = ops.user_add(self.w.runner, "Гость", via="direct", direct_ok=True)["id"]
         snapshot.bump()
         scheme = self.ok("GET", "/api/scheme")
         out = node("""

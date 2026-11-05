@@ -37,7 +37,7 @@
 //               в две линии (адрес · приём, ниже метки · для выхода), шире — в одну; раскрытая строка [open] на части
 //               ≥ 760 — «Приём / Для выхода» слева, цифры справа, уже — цифры под выбором.
 //   adrfit    — «Настройки › Адреса сервера» (3.3.7.15 Д2, D-3315-view-adr): подпись колонки полосы — полный адрес обрезан,
-//               а короткий есть, или короткий, хотя полный входит; без IPv6 — дорожки «Выдача IPv6» / «Срок IPv6»; ?adr=c3 —
+//               а короткий есть, или короткий, хотя полный входит; без IPv6 — дорожка «Срок IPv6» (3.3.7.17); ?adr=c3 —
 //               не «IPv6 выключен в ядре»; «Выход» — середина схемы уже 56 px, узел слева без линии (?ex6=1 — выход по
 //               IPv6 за «ещё N»), выбор в строке с подписью обрезан; [open] — значение цифр раскрытой строки обрезано,
 //               дорожки не 2 × 2 или «Приём» не под ними, на части ≥ 760 — цифры не на линии дорожек, пустота под «Для
@@ -56,6 +56,23 @@
 //               заголовка обрезало и короткие «Сводка», «Вид»).
 //   headbox   — компьютер: часть кнопки или поля шапки вылезла за свою кнопку по горизонтали или легла на соседнюю
 //               (Н-5 стенда 3.3.7.13: «⌘K» из сжатого поля поиска на «Онлайн» у «Пользователей» на 1100–1199).
+//   pname     — «Пользователи», компьютер: имя срезано (и на доли пикселя — ширина текста по Range), а метка группы
+//               рядом видна: метка уступает место первой (3.3.7.16, REV-3316-pull Н3, «Ма…» на 1440 «Средне»).
+//   lvrow     — «Список групп» и «Шаблоны» (таблицы .lv-ugx, .lv-tpx): видимый текст ячейки вылез за строку по вертикали
+//               (у строки своя высота, ячейка растёт по тексту — детекторы обрезки этого не видят), имя шаблона — больше двух
+//               строк (стенд T-3316, 1440: «из шаблона «…»» в 4 строки поверх шапки, имя копии в 3 строки; вид &tpl=long).
+//   (3.3.7.16 r3, ч. 2 — замеры lv-audit.js доски r3; ч. 3 — замеры координатора, D-3316-levels-r3-coord-audit):
+//   word      — слово разорвано переносом не по дефису или знаку («Груп|пы»); адреса, ключи, ссылки — не слова. Везде;
+//   icon      — в одном ряду блока значки одной роли разного размера (кнопка 16, плитка 20, значение 14, метка 12);
+//   ctl       — в одном ряду блока контролы разной высоты (> 2 px); фишки, переключатели, кнопка строки целиком,
+//               заголовок-кнопка блока — не контролы ряда (HANDOFF-levels §8 «Остаток и причина»);
+//   stub      — «этап N», «stage N», «скоро», «soon» (серых заглушек того, чего нет в выпуске, не показываем);
+//   pcols     — «Пользователи»: метка группы, «+N», кнопки действий — с одного x во всех строках, кнопки от правого
+//               края, в строке не больше двух высот контролов; метка группы видна у всех строк с группой или ни у одной;
+//   prow      — строка списка «Пользователей» (телефон, планшет): метки не вылезают за заголовок строки (на QR и «⋯»);
+//   gsrc      — окно «Как подключить…»: «откуда» строк «Протокол» и «Устройство» с одного x (вид [give2]).
+//   icon, ctl, stub, pcols, prow, gsrc падают на экранах уровней — виды people… (и их m:, [sub], [give], [give2], &ps=pend),
+//   кроме шапки и меню (оболочка); остальное — строки NOTE с K3_LAYOUT_NOTES=1 (бэклог, итог не меняют); word — везде.
 //   cardedge  — «Обзор › Проверка сервера › Сейчас»: содержимое карточки (.gx-now .gx-card) вылезло за её край
 //               (стенд T-it1b Н-5: правая колонка балла с «Почему итог не выше» и «Новая база…» — на 8–85 px за рамкой).
 //   grfit     — «График» активности (окно и лист): график шире себя, его окно прокручивается вбок или подписи оси налезают (А5).
@@ -94,8 +111,8 @@
 // Поиск 3.3.6: виды find, find=па, find=zzqqxx — окно поиска на 390 и 1440 (K3_PAGES=find — только они).
 // «График» активности (А5): виды graph=1d|7d|30d — окно человека на ширинах от 700: таблица от 1100, список планшета на 768–1024 (на телефоне — m:people-graph*).
 // Телефон 3.3.6: виды m:<имя> — «Ещё», детали, листы снизу, форма, части «Настроек», вход (MVIEWS ниже); планшет 768 — в наборе ширин.
-// Наборы: node tools/k3_layout_check.mjs quick — 390, 768, 820, 1024, 1100, 1440 × светлая × RU и EN (~5,5 мин; по
-// умолчанию в tools/k3_test.sh); без аргументов или full — 390…1440 × светлая и тёмная × RU и EN (~13 мин).
+// Наборы: node tools/k3_layout_check.mjs quick — 390, 768, 820, 1024, 1100, 1280, 1440 × светлая × RU и EN (по
+// умолчанию в tools/k3_test.sh); без аргументов или full — 390…1440, 1280 и 2560 × светлая и тёмная × RU и EN (r3 ч. 2).
 // Нужны Node ≥ 22 (WebSocket) и Google Chrome / Chromium. Запуск: node tools/k3_layout_check.mjs [ширины] [темы] [языки]
 //   CHROME=/путь/к/chrome — свой браузер.
 import { spawn } from "node:child_process";
@@ -108,7 +125,7 @@ import { fileURLToPath } from "node:url";
 
 // K3_LAYOUT_STATIC=<папка> — статика панели оттуда (копия с внесённой поломкой — tests/test_layout_par.py)
 const ROOT = normalize(process.env.K3_LAYOUT_STATIC || join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "kaskad", "panel", "static"));
-const PRESET = { quick: ["390,768,820,1024,1100,1440", "light", "ru,en"], full: ["390,600,720,768,820,900,1000,1100,1200,1366,1440", "light,dark", "ru,en"] };
+const PRESET = { quick: ["390,768,820,1024,1100,1280,1440", "light", "ru,en"], full: ["390,600,720,768,820,900,1000,1100,1200,1280,1366,1440,2560", "light,dark", "ru,en"] };
 const ARGS = PRESET[process.argv[2]] ? [...PRESET[process.argv[2]], ...process.argv.slice(3)] : process.argv.slice(2);
 const WIDTHS = (ARGS[0] || PRESET.full[0]).split(",").map(Number);
 const THEMES = (ARGS[1] || PRESET.full[1]).split(",");
@@ -118,8 +135,48 @@ const LANGS = (ARGS[2] || PRESET.full[2]).split(",");
 // «Диагностика», её адреса #diag… ведут сюда), «Выходы» (Ключи и подписки, Маршрут по умолчанию, Все выходы, Группы),
 // «Правила» (Профиль, Блокировка, Списки, Куда пойдёт трафик), фильтр «Людей» в адресе
 const FONT = ["s", "l"].includes(process.env.K3_FONT) ? process.env.K3_FONT : "";
-const FONT_LS = FONT ? `localStorage.setItem("kaskad-font", "${FONT}"); ` : `localStorage.removeItem("kaskad-font"); `;
-const PAGES = (process.env.K3_PAGES || "overview,overview?tab=health,overview?tab=events,overview?tab=now,overview?tab=history,overview?tab=schedule,forwards,inbounds,people,people?show=on,people?focus=d-3c3c0003&open=settings,exits,exits?tab=keys,exits?tab=default,exits?tab=groups,exits?tab=groups&open=rule,exits?tab=ru,exits?focus=e-41a19b9cbe&open=exit,rules,rules?tab=block,rules?tab=lists,rules?tab=trace,scheme,settings,settings?tab=health,settings?tab=gateway,settings?tab=addresses,settings?tab=bot,settings?tab=site,settings?tab=notify").split(",");   // K3_PAGES — только эти разделы
+// начало каждого вида (FONT_LS — во всех настройках вида перед Page.reload): шрифт и память раскрытых строк
+// «Пользователей» (sessionStorage) — вид не наследует раскрытые группы от прошлых видов вкладки (REV-3316-pull: «Мама»,
+// раскрытая видом [give] или focus=…, давала чужие находки m:people-* 360 EN и people&ps=pend — в зависимости от того,
+// какие виды шли раньше в той же части)
+const FONT_LS = (FONT ? `localStorage.setItem("kaskad-font", "${FONT}"); ` : `localStorage.removeItem("kaskad-font"); `) + `sessionStorage.removeItem("kaskad-people-open"); `;
+const PAGES = (process.env.K3_PAGES || "overview,overview?tab=health,overview?tab=events,overview?tab=now,overview?tab=history,overview?tab=schedule,forwards,inbounds,people,people?show=on,people?focus=d-3c3c0003&open=settings,people?focus=d-f5a6b7c8&open=settings,people?tab=pgroups,people?tab=pgroups&focus=ug-5a6b7c,people?tab=templates,people?tab=templates&focus=t-4d5e6f,exits,exits?tab=keys,exits?tab=default,exits?tab=groups,exits?tab=groups&open=rule,exits?tab=ru,exits?focus=e-41a19b9cbe&open=exit,rules,rules?tab=block,rules?tab=lists,rules?tab=trace,scheme,settings,settings?tab=health,settings?tab=gateway,settings?tab=addresses,settings?tab=bot,settings?tab=site,settings?tab=notify").split(",");   // K3_PAGES — только эти разделы
+// 3.3.7.16 АБ (натяжка r2): «people?focus=d-f5a6b7c8&open=settings» — лист устройства с путём из шаблона «Дом» (О1);
+// варианты «Пользователей»: [sub] — окно «Подписка: Мама» (С1: рецепт и «Как увидит приложение»), [give] — вкладка
+// «Подписка» окна «Как подключить…» (С4). Открываются через KaskadPanel (как их зовут часть и окно), на каждой ширине —
+// после перезагрузки страницы (телефон открывает листы снизу, режим окна выбирается при открытии). Виды «Сохранить» и
+// «Удалить» выданного шаблона через K.* убраны при слиянии с В 02.11: Р1, Р2 — окна pages/templates.js полосы В
+// [give2] (r3 ч. 3 п. 3) — то же окно, когда у устройства своя ссылка на шаблон подписки (строка «Устройство» видна):
+// ссылка — через API мока перед открытием, перезагрузка следующего вида её сбрасывает
+const AB_VIEWS = ["sub", "give", "give2"];
+const AB_OPEN = (os) => `(async () => {
+  // [give] раскрывает группу «Мама»: память раскрытых групп (sessionStorage) — как была, иначе следующие виды этой
+  // вкладки Chrome видят «Маму» раскрытой (на 360 EN — многоточие имени роутера мока, бэклог П4); память в странице
+  // сбрасывает перезагрузка: следующая ширина [give] — заново, следующий раздел — Page.navigate и Page.reload
+  const KEEP = sessionStorage.getItem("kaskad-people-open");
+  try { return await (async () => {
+  const K = window.KaskadPanel, W = async (f, n = 60) => { for (let i = 0; i < n; i++) { const r = f(); if (r) return r; await new Promise((ok) => setTimeout(ok, 100)); } return null; };
+  if ("${os}" === "give2") { const tl = await K.API.templates.list(), tp = (tl.items || []).find((x) => x && x.sections && x.sections.sub); if (!tp) return 'нет шаблона с подпиской в моке';
+    const c = await K.API.cfg.get("device", "d-7ae67ae0"); await K.API.cfg.put("device", "d-7ae67ae0", { section: "sub", tpl: tp.id, ver: c.sub && c.sub.ver }, false); }
+  if ("${os}" === "sub") { const SR = await K.loadPart("sub-recipe"); SR.openUser("u-1a2b3c4d", {}); return (await W(() => document.querySelector('.gx-dlg .lv-rcp') && document.querySelector('.gx-dlg .lv-app__ls'))) ? '' : 'окно «Подписка» не открылось'; }
+  // [give]: на столе — строка устройства таблицы, на телефоне и планшете — лист пользователя, лист устройства, «Выдать
+  // настройки», выбор «Подписка»
+  const row = [...document.querySelectorAll('.gx-xt__r[data-did]')].find((x) => /Телефон Мамы|Mom/.test(x.textContent));
+  if (row || document.querySelector('.gx-xt__g')) {
+    const g = [...document.querySelectorAll('.gx-xt__g')].find((x) => /Мама|Mom/.test(x.textContent)); if (g && !g.classList.contains('is-open')) g.querySelector('.gx-xt__x').click();
+    const b = await W(() => [...document.querySelectorAll('button')].find((x) => /^(Выдать настройки — Телефон Мамы|.*— Mom.s phone)$/.test(x.getAttribute('aria-label') || '')));
+    if (!b) return 'нет «Выдать настройки» у «Телефон Мамы»'; b.click();
+  } else {
+    const p = await W(() => [...document.querySelectorAll('.kk-plist .kk-prow')].find((x) => /^(Мама|Mom)$/.test((x.querySelector('.kk-prow__n') || {}).textContent || ''))); if (!p) return 'нет строки «Мама»';
+    p.querySelector('.kk-prow__main').click();
+    const d = await W(() => [...document.querySelectorAll(".gx-bsheet--act .gx-mrow[data-hold-row^='dev:']")].find((x) => /Телефон Мамы|Mom/.test(x.textContent))); if (!d) return 'нет «Телефон Мамы» в листе'; d.click();
+    const n = await W(() => document.querySelector('.gx-bsheet--act .gx-mrow--nav')); if (!n) return 'нет «Выдать настройки» в листе устройства'; n.click();
+    const q = await W(() => document.querySelector('[data-qr-pick="sub"]')); if (q) q.click();
+  }
+  if ("${os}" === "give2" && !(await W(() => document.querySelector('.gx-dlg .lv-gsub:not([hidden]) + .lv-gsub:not([hidden])'), 80))) return 'нет строки «Устройство» при своей ссылке устройства';
+  return (await W(() => document.querySelector('.gx-dlg .lv-gsub') && document.querySelector('.gx-dlg .lv-app__ls'), 80)) ? '' : 'вкладка «Подписка» без строк рецепта или «Как увидит приложение»';
+  })(); } finally { if (KEEP === null) sessionStorage.removeItem("kaskad-people-open"); else sessionStorage.setItem("kaskad-people-open", KEEP); }
+})()`;
 // режимы мока: длинный адрес узла — шапка (T-333 №3); длинные названия пробросов (R-333 повтор №1); UX-333 (3.3.3): протоколы
 // «не работает» трёх видов, бот без выхода, ключ агента ждёт подключения (dev-mock-ux.js) — «Протоколы», «Люди», «Выходы»,
 // «Настройки» с раскрытыми карточками бота и агента
@@ -154,13 +211,16 @@ const X5 = "exits=5";
 // стенд T-it1b Н-5: правая колонка балла на «Сейчас» с длинными строками — две «Новая база с …» и «Расписание выключено —
 // Настройки › Проверка сервера» (dev-mock-diag ?now=long); вместе с cardedge
 const NOWL = "now=long";
-const QS = ["", "site=long", "fw=long", UX, "rf=need", "rf=uncovered", "rf=full", ...HEALTH, DIAG_EMPTY, SCENE, RUG, RUG_E, ND, YOUNG, ...REL, X5, NOWL];
+// 3.3.7.17 С3: «Домен и сайт › Общий порт 443» включён, с сайтом и TrustTunnel «на 443» (dev-mock ?sni=tt) — самая длинная
+// карточка: схема с разбором по имени, «Перед откатом версии» с командой, строка TrustTunnel
+const SNI = "site=on&sni=tt";
+const QS = ["", "site=long", "fw=long", UX, "rf=need", "rf=uncovered", "rf=full", ...HEALTH, DIAG_EMPTY, SCENE, RUG, RUG_E, ND, YOUNG, ...REL, X5, NOWL, SNI];
 const QS_PAGES = { "site=long": ["overview", "settings"], "fw=long": ["forwards"], [UX]: ["inbounds", "people", "exits", "exits?tab=keys", "settings?tab=bot"],
   "rf=need": ["overview", "rules", "rules?tab=lists", "people"], "rf=uncovered": ["rules"], "rf=full": ["overview", "rules"],
   ...Object.fromEntries(HEALTH.map((q) => [q, ["overview", "overview?tab=health"]])), [DIAG_EMPTY]: ["overview?tab=schedule"], [SCENE]: ["overview", "inbounds"],
   [RUG]: ["exits?tab=ru", "exits", "rules"], [RUG_E]: ["exits?tab=ru"],
   [ND]: ["overview", "overview?tab=sum", "overview?tab=now"], [YOUNG]: ["overview", "overview?tab=now"], ...Object.fromEntries(REL.map((q) => [q, ["overview?tab=now"]])),
-  [X5]: ["overview?tab=sum", "exits"], [NOWL]: ["overview?tab=now"] };
+  [X5]: ["overview?tab=sum", "exits"], [NOWL]: ["overview?tab=now"], [SNI]: ["settings?tab=site"] };
 const NARROW = 360;                                       // UX-333 (повтор З2′): шапка блока команды на 360 обрезала подпись
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const CHROMES = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome",
@@ -181,6 +241,14 @@ QS.push(ADR6); QS_PAGES[ADR6] = ["settings?tab=addresses"];
 // в схеме «Выхода» (ex6=1: шестой выход — «Стокгольм» по IPv6)
 const ADR3 = "adr=c3", ADRX6 = "ex6=1";
 QS.push(ADR3, ADRX6); QS_PAGES[ADR3] = ["settings?tab=addresses"]; QS_PAGES[ADRX6] = ["settings?tab=addresses"];
+// REV-3316-pull-r3 Н1, Н2: у «Семьи» имя на 40 знаков (предел pages/ugroups.js MAX_NAME, dev-mock-cfg ?ug=long) — метка
+// группы не залезает на кнопки строки телефона и планшета, в таблице видна у всех строк группы одинаково
+const UGL = "ug=long";
+QS.push(UGL); QS_PAGES[UGL] = ["people"];
+// стенд T-3316: свой шаблон с именем копии «Подписка: VLESS, затем AmneziaWG (копия)», «Семья» связана с ним (dev-mock-cfg
+// ?tpl=long) — «откуда» в колонках «Списка групп» и имя в «Шаблонах» не вылезают из строки (lvrow)
+const TPLL = "tpl=long";
+QS.push(TPLL); QS_PAGES[TPLL] = ["people", "people?tab=pgroups", "people?tab=templates"];
 if (!CHROME || typeof WebSocket === "undefined") { console.log("SKIP: нет Chrome или Node без WebSocket — вёрстка панели не проверена"); process.exit(77); }
 
 // R-speed-2: части рядом. K3_SHARD=i/N — эта часть берёт каждую N-ю «загрузку» (единица — раздел или окно с его
@@ -265,7 +333,8 @@ const BASE = `http://127.0.0.1:${srv.address().port}/index.html`;
 // браузеру на занятом порту набор не подключится. Под root на Linux Chrome без --no-sandbox не стартует.
 const prof = await mkdtemp(join(tmpdir(), "k3-layout-"));
 const root = typeof process.getuid === "function" && process.getuid() === 0;
-const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
+const chrome = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--password-store=basic",
+  "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
   "--hide-scrollbars", "--window-size=1440,900", ...(root ? ["--no-sandbox"] : []), "about:blank"], { stdio: ["ignore", "ignore", "pipe"], detached: true });
 let chromeErr = "", chromeGone = null;
 chrome.stderr.on("data", (b) => { chromeErr = (chromeErr + b).slice(-2000); });
@@ -316,6 +385,157 @@ async function fit(w) {
 }
 
 // Проверка в странице: только явные поломки (см. шапку), без вкусовых замечаний.
+// имя срезано и на доли пикселя (многоточие уже есть, а scrollWidth и clientWidth округлены до целых — «Ма…» при
+// 43,22 px текста в блоке 42,91, REV-3316-pull Н3): ширина текста (Range) против ширины блока без полей
+const CUT_PX = `const cutPx = (e) => { const r = document.createRange(); r.selectNodeContents(e); const cs = getComputedStyle(e);
+    const box = e.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - parseFloat(cs.borderLeftWidth) - parseFloat(cs.borderRightWidth);
+    return r.getBoundingClientRect().width > box + 0.05; };`;
+// pname (3.3.7.16, REV-3316-pull Н3): у имени в строке «Пользователей» метка группы уступает место первой — имя не
+// срезано, пока метка видна; во всех видах «Пользователей» (people…) и в их видах с пометками (&ps=pend)
+const NAME_CHECK = `(() => { const out = []; ${CUT_PX}
+  for (const g of document.querySelectorAll('.gx-xt__nl > .lv-ugt')) { if (!g.getClientRects().length || g.getBoundingClientRect().width < 0.5) continue;
+    const n = g.parentElement.querySelector(':scope > .gx-xt__n'); if (n && cutPx(n)) out.push(['pname', '.gx-xt__n', 'имя «' + n.textContent + '» срезано, а метка группы видна (' + Math.round(g.getBoundingClientRect().width) + ' px)']); }
+  return out; })()`;
+// lvrow (стенд T-3316): строки «Списка групп» и «Шаблонов» — видимый текст (с обрезкой предков, кроме самой строки) не
+// выходит за строку по вертикали; имя шаблона — не больше двух строк (видимых: строки под line-clamp не считаются)
+const LV_ROW_CHECK = `(() => { const out = [];
+  const clip = (el, stop) => { let t = -1e9, b = 1e9; for (let x = el; x && x !== stop; x = x.parentElement) { const cs = getComputedStyle(x);
+      if (cs.overflowY !== 'visible' || cs.overflow !== 'visible') { const r = x.getBoundingClientRect(); t = Math.max(t, r.top); b = Math.min(b, r.bottom); } } return [t, b]; };
+  const shown = (t, stop) => { const r = document.createRange(); r.selectNodeContents(t); const [ct, cb] = clip(t.parentElement, stop);
+      return [...r.getClientRects()].filter((q) => q.width > 0.5 && q.height > 0.5).map((q) => [Math.max(q.top, ct), Math.min(q.bottom, cb)]).filter((q) => q[1] - q[0] > 1); };
+  for (const row of document.querySelectorAll('.lv-ugx .gx-xt__r, .lv-tpx .gx-xt__r')) { if (!row.getClientRects().length) continue;
+    const rr = row.getBoundingClientRect(), w = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode(); t; t = w.nextNode()) { const el = t.parentElement; if (!t.textContent.trim() || !el || !el.getClientRects().length) continue;
+      const bad = shown(t, row).find((q) => q[0] < rr.top - 1 || q[1] > rr.bottom + 1);
+      if (bad) { out.push(['lvrow', el.className ? '.' + String(el.className).trim().split(/\\s+/)[0] : el.tagName.toLowerCase(), 'текст «' + t.textContent.trim().slice(0, 30) + '» вылез за строку (' + Math.round(rr.top) + '–' + Math.round(rr.bottom) + ', текст ' + Math.round(bad[0]) + '–' + Math.round(bad[1]) + ')']); break; } } }
+  for (const n of document.querySelectorAll('.lv-tpx .lv-tpn__n > span:first-child')) { if (!n.firstChild) continue; const ys = new Set(shown(n.firstChild, null).map((q) => Math.round(q[0])));
+    if (ys.size > 2) out.push(['lvrow', '.lv-tpn__n', 'имя шаблона «' + n.textContent.slice(0, 30) + '» в ' + ys.size + ' строки']); }
+  return out; })()`;
+// r3 ч. 2–3 (3.3.7.16): word, icon, ctl, stub (lv-audit.js доски r3), pcols, gsrc (замеры координатора) — находка
+// [вид, где, что, 1 — в оболочке: шапка, меню, нижние вкладки]; что падает, а что NOTE — measure() ниже
+const MEASURE = `(() => {
+  const out = [], R = (e) => e.getBoundingClientRect(), px = (x) => Math.round(x);
+  const skip = (e) => !!e.closest('.kg-stage, .sr-only, .gx-vh, .kk-vh, .up-vh, [hidden]');
+  const vis = (e) => { try { return e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }); } catch (x) { return e.offsetParent !== null; } };
+  const nm = (e) => { const p = []; for (let x = e, n = 0; x && x.tagName && n < 3; x = x.parentElement, n++) p.unshift(x.tagName.toLowerCase() + ((x.getAttribute('class') || '').trim() ? '.' + x.getAttribute('class').trim().split(/\\s+/).slice(0, 2).join('.') : '')); return p.join(' > '); };
+  const SHELL = 'header.gx-head, .gx-side, .gx-tabs, .kk-mhead, .gx-mnav';
+  const sh = (e) => (e && e.closest && e.closest(SHELL) ? 1 : 0);
+  const say = (e) => ((e.textContent || '') + '').trim().replace(/\\s+/g, ' ').slice(0, 30);
+  // word — слово разорвано переносом не по дефису, слэшу или знаку (lv-audit.js доски r3). Не слова: адреса, ключи,
+  // ссылки, имена с цифрами и знаками (их переносят нарочно — overflow-wrap: anywhere, иначе строка шире окна), код
+  const TECH = /[\\d\\/:.@_=?&#%+\\\\]|^[A-Za-z]{20,}$/;
+  const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n; (n = tw.nextNode());) {
+    const p = n.parentElement, s = n.textContent; if (!p || !s.trim() || /^(SCRIPT|STYLE|OPTION|TEXTAREA)$/.test(p.tagName) || p.closest('svg, code, pre, kbd, samp, .mono, [class*="mono"], [class*="code"]') || skip(p) || !vis(p)) continue;
+    const all = document.createRange(); all.selectNodeContents(n);
+    if (new Set([...all.getClientRects()].filter((q) => q.width > 0.5).map((q) => px(q.top))).size < 2) continue;
+    for (const m of s.matchAll(/[^\\s­]{3,}/g)) {
+      if (TECH.test(m[0])) continue;
+      const rg = document.createRange(); rg.setStart(n, m.index); rg.setEnd(n, m.index + m[0].length);
+      if (new Set([...rg.getClientRects()].filter((q) => q.width > 0.5).map((q) => px(q.top))).size < 2) continue;
+      let cut = -1, prev = null;
+      for (let i = 0; i < m[0].length; i++) { const r1 = document.createRange(); r1.setStart(n, m.index + i); r1.setEnd(n, m.index + i + 1); const q = [...r1.getClientRects()].find((x) => x.width > 0.1); if (!q) continue; const t = px(q.top); if (prev != null && t > prev + 2) { cut = i; break; } prev = t; }
+      if (cut > 0 && /[-‐–—\\/·,.:;)»”]/.test(m[0][cut - 1])) continue;
+      out.push(['word', nm(p), cut > 0 ? m[0].slice(0, cut) + '|' + m[0].slice(cut) : m[0], sh(p)]);
+    }
+  }
+  // icon — в одном ряду блока значки одной роли разного размера (> 1 px). Роль: кнопка (16: ga-btn, кнопки шапки,
+  // пункты меню), плитка (20: значок в квадрате __ic / __gl / шапка листа), метка (12: в фишке, домен, «при отказе»,
+  // легенда, шаг), значение (14: всё остальное — строки и подписи). Шкала — ч. 3 п. 1 (координатор r3)
+  // кнопка во всю строку (строка таблицы, строка списка телефона, заголовок колонки) — её значки — содержимое строки
+  const ROWBTN = '.gx-xt__x, .gx-xt__hc, .gx-mrow, .kk-prow__main, .kk-prow__exp, .kk-mdev, .lv-app__h';
+  const BTN = 'button, [role=button], [role=menuitem], [role=tab], a[href]';
+  const TILE = /(^|\\s)[\\w-]+__(ic|icon|gl)(\\s|$|--)/;
+  const MARK = '.gx-chip, .kk-dom, .gx-xt__fd, .gx-wait, .gx-waiti, .lv-pmap__lgs, .gx-step__n, .gx-swatch, .gx-logo';
+  const role = (g) => { if (g.closest(MARK)) return 'mark'; const b = g.closest(BTN); if (b && !b.matches(ROWBTN)) return 'btn'; return TILE.test(g.parentElement.getAttribute('class') || '') ? 'tile' : 'val'; };
+  // блок ряда; столбцы окон «Подписка» (lv-sub) и «Как подключить…» (kk-iss__body) — разные блоки: поле 44 слева и
+  // выбор 40 в «Как увидит приложение» справа на одной высоте — соседние столбцы, не один ряд (HANDOFF §8, ctl С1, С3)
+  const BLK = 'section, aside, main, header, nav, table, [role=row], .gx-xt__r, .gx-mrow, .gx-card, .gx-dlg, .gx-sheet, .gx-bsheet, .gx-menu, [class*="card"], [class*="blk"], [class*="sec"], .lv-sub > *, .kk-iss__body > *';
+  const icons = [...document.querySelectorAll('span.gi > svg')].filter((s) => !skip(s.parentElement) && vis(s.parentElement) && !s.closest('.kg-stage, .gx-spark')).map((s) => ({ s, g: s.parentElement, r: R(s) })).filter((x) => x.r.width > 0.5);
+  const byBlk = new Map();
+  for (const x of icons) { const k = (x.g.closest(BLK) || document.body); x.role = role(x.g); const key = k; if (!byBlk.has(key)) byBlk.set(key, []); byBlk.get(key).push(x); }
+  for (const [b, arr] of byBlk) {
+    const used = new Set();
+    for (const a of arr) {
+      if (used.has(a)) continue;
+      const cy = (a.r.top + a.r.bottom) / 2;
+      const row = arr.filter((o) => !used.has(o) && o.role === a.role && Math.abs((o.r.top + o.r.bottom) / 2 - cy) <= 4);
+      row.forEach((o) => used.add(o));
+      const ws = row.map((o) => o.r.width);
+      if (row.length > 1 && Math.max(...ws) - Math.min(...ws) > 0.5) out.push(['icon', nm(b), a.role + ': ' + row.map((o) => px(o.r.width) + ' «' + say(o.g.parentElement) + '»').join(', '), sh(b)]);
+    }
+  }
+  // ctl — в одном ряду блока контролы разной высоты (> 2 px). Не контролы ряда (HANDOFF §8 «Остаток и причина»):
+  // фишки 20 — метки; заголовок-кнопка блока (lv-app__h); кнопка строки таблицы целиком (gx-xt__x, gx-mrow) и
+  // переключатели, галочки, ползунки — свой размер; ссылки в тексте
+  const CTL = 'button, .ga-btn, select, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=hidden]), [role=combobox], .gx-search';
+  const NOTCTL = ROWBTN + ', .gx-chip, .gx-xt__sw, [role=switch], [role=tab], [role=menuitem], .gx-link, .gx-copy, .gx-nav__item, .gx-subnav__i, .gx-seg button, .gx-swatch, .gx-tabs button';
+  const ctls = [...document.querySelectorAll(CTL)].filter((e) => !e.matches(NOTCTL) && !skip(e) && vis(e) && !e.closest('.kg-stage')).map((e) => ({ e, r: R(e) })).filter((x) => x.r.height >= 20 && x.r.width > 0.5);
+  const cb = new Map();
+  for (const x of ctls) { const b = x.e.closest(BLK + ', [class*="bar"], [class*="foot"]') || document.body; if (!cb.has(b)) cb.set(b, []); cb.get(b).push(x); }
+  for (const [b, arr] of cb) {
+    const used = new Set();
+    for (const a of arr) {
+      if (used.has(a)) continue;
+      const row = arr.filter((o) => !used.has(o) && !(o.r.bottom <= a.r.top + 2 || o.r.top >= a.r.bottom - 2) && (o === a || (!o.e.contains(a.e) && !a.e.contains(o.e))));
+      row.forEach((o) => used.add(o));
+      const hs = row.map((o) => o.r.height);
+      if (row.length > 1 && Math.max(...hs) - Math.min(...hs) > 2) out.push(['ctl', nm(b), row.map((o) => px(o.r.height) + ' «' + (say(o.e) || o.e.getAttribute('aria-label') || '').slice(0, 16) + '»').join(' | '), sh(b)]);
+    }
+  }
+  // stub — заглушка того, чего нет в выпуске: «этап N», «stage N», «скоро», «soon» (правило владельца, r3 п. 3)
+  for (const e of document.body.querySelectorAll('*')) {
+    if (!/\\S/.test([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('')) || skip(e) || !vis(e)) continue;
+    const t = [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ');
+    if (/этап\\s*\\d|stage\\s*\\d|(^|[^а-яё])скоро([^а-яё]|$)|\\bsoon\\b/i.test(t)) out.push(['stub', nm(e), t.trim().slice(0, 40), sh(e)]);
+  }
+  // pcols — строки «Пользователей» постоянными столбцами (ч. 3 п. 2): метка группы — один x, «+N» — один правый край,
+  // кнопки действий — от правого края, последняя кнопка — один правый край во всех строках; в строке не больше двух
+  // высот контролов. Метка — только в таблице, где для неё есть свой столбец (kk-pp-ug, не тесная, не «Строка»)
+  const spread = (a) => (a.length > 1 ? Math.max(...a) - Math.min(...a) : 0);
+  for (const tb of document.querySelectorAll('.gx-xt--k1')) {
+    if (skip(tb) || !vis(tb)) continue;
+    const rows = [...tb.querySelectorAll('.gx-xt__r')].filter((r) => vis(r) && R(r).height > 0);
+    const urows = rows.filter((r) => r.hasAttribute('data-uid'));
+    if (tb.matches('.kk-pp-ug:not(.is-cc-tight)') && !tb.closest('.kk-dn--row')) {
+      const xs = urows.map((r) => r.querySelector('.gx-xt__nl > .lv-ugt')).filter((g) => g && vis(g) && R(g).width > 0.5).map((g) => R(g).left);
+      if (spread(xs) > 1) out.push(['pcols', '.lv-ugt', 'метка группы: x ' + [...new Set(xs.map(px))].join(' / ')]);
+      // и видна у всех строк с группой или ни у одной (REV-3316-pull-r3 Н2: у «Мамы» из «Семьи» метки не было, у «Папы» — квадрат)
+      const gs = urows.map((r) => r.querySelector('.gx-xt__nl > .lv-ugt')).filter(Boolean), on = gs.filter((g) => vis(g) && R(g).width >= 14);
+      if (on.length && on.length < gs.length) out.push(['pcols', '.lv-ugt', 'метка группы видна не во всех строках с группой: ' + on.length + ' из ' + gs.length]);
+    }
+    const mr = rows.map((r) => r.querySelector('.gx-xt__more:not([hidden])')).filter((e) => e && vis(e)).map((e) => R(e).right);
+    if (spread(mr) > 1) out.push(['pcols', '.gx-xt__more', '«+N»: правый край ' + [...new Set(mr.map(px))].join(' / ')]);
+    const ar = [], gap = [];
+    for (const r of rows) { const a = r.querySelector('.gx-xt__acts'); if (!a || !vis(a)) continue; const bs = [...a.children].filter((b) => vis(b) && R(b).width > 0.5); if (!bs.length) continue; ar.push(R(bs[bs.length - 1]).right); gap.push(R(a).right - R(bs[bs.length - 1]).right); }
+    if (spread(ar) > 1) out.push(['pcols', '.gx-xt__acts', 'кнопки действий: правый край ' + [...new Set(ar.map(px))].join(' / ')]);
+    if (gap.some((g) => g > 4)) out.push(['pcols', '.gx-xt__acts', 'кнопки действий не от правого края: зазор ' + [...new Set(gap.map(px))].join(' / ')]);
+    for (const r of urows) { const hs = [...new Set([...r.querySelectorAll(CTL)].filter((e) => !e.matches(NOTCTL) && vis(e) && R(e).height >= 20).map((e) => px(R(e).height)))]; if (hs.length > 2) out.push(['pcols', '.gx-xt__r', 'высоты контролов в строке «' + say(r.querySelector('.gx-xt__n') || r) + '»: ' + hs.join(' / ')]); }
+  }
+  // prow — строка списка «Пользователей» (телефон, планшет): метки не вылезают за заголовок строки — на QR и «⋯»
+  // (REV-3316-pull-r3 Н1: длинное имя группы под многоточием, но без сжатия метки, шло поверх QR — textcut его не видит)
+  for (const t of document.querySelectorAll('.kk-prow__t')) {
+    if (skip(t) || !vis(t)) continue;
+    const tr = R(t).right;
+    for (const c of t.children) if (vis(c) && R(c).width > 0.5 && R(c).right > tr + 0.5) out.push(['prow', nm(c), 'вылезает за заголовок строки на ' + px(R(c).right - tr) + ' px: «' + say(c) + '»', sh(c)]);
+  }
+  // gsrc — окно «Как подключить…»: «откуда» строк «Протокол» и «Устройство» с одного x (ч. 3 п. 3, gsubAlign)
+  for (const d of document.querySelectorAll('.gx-dlg')) {
+    const xs = [...d.querySelectorAll('.lv-gsub:not([hidden]) .lv-gsub__m')].filter((m) => m.children.length > 1 && vis(m.children[1])).map((m) => R(m.children[1]).left);
+    if (spread(xs) > 1) out.push(['gsrc', '.lv-gsub__m', '«откуда»: x ' + xs.map(px).join(' / ')]);
+  }
+  return out;
+})()`;
+// K3_LAYOUT_NOTES=1 — находки MEASURE вне экранов уровней (и в оболочке) строками NOTE: бэклог, итог не меняют
+const NOTES = process.env.K3_LAYOUT_NOTES === "1";
+const measure = async (levels, tag) => {
+  const fail = [];
+  for (const [kind, where, what, shell] of await js(MEASURE)) {
+    if (kind === "word" || (levels && !shell)) fail.push([kind, where, what]);
+    else if (NOTES) console.log(`NOTE ${tag}: ${kind} | ${where} | ${what}`);
+  }
+  return fail;
+};
 const CHECK = `(() => {
   const out = [], vw = innerWidth, de = document.documentElement;
   const skip = (e) => !!e.closest('.kg-stage, [aria-hidden="true"], .sr-only, .gx-vh, .kk-vh, .up-vh, [hidden]');
@@ -694,7 +914,7 @@ for (const lang of LANGS) for (const theme of THEMES) for (const qs of QS) for (
   // UI-3 ч.2: «Протоколы» — свёрнутые (как по умолчанию) и все раскрытые
   // UI-A2: «Выходы › Группы» — свёрнутые (по умолчанию) и всё раскрытое: группы, «Тест скорости», «Поведение и проверки»,
   // полный текст строки про адреса сайтов
-  for (const os of qs === UX && page === "settings?tab=bot" ? ["", "win"] : page === "inbounds" && (qs === UX || qs === SCENE) ? ["", "open"] : page === "inbounds" && !qs ? ["", "del", "inst"] : page === "exits?tab=groups" && !qs ? ["", "open", "rg"] : page === "exits?tab=groups" && (qs === ORD || qs === ORD_M) ? ["", "open"] : page === "settings?tab=addresses" && !qs ? ["", "open"] : page === "exits?tab=ru" && (qs === RUG || qs === RUG_T) ? ["", "open"] : [""]) {
+  for (const os of qs === UX && page === "settings?tab=bot" ? ["", "win"] : page === "inbounds" && (qs === UX || qs === SCENE) ? ["", "open"] : page === "inbounds" && !qs ? ["", "del", "inst"] : page === "exits?tab=groups" && !qs ? ["", "open", "rg"] : page === "exits?tab=groups" && (qs === ORD || qs === ORD_M) ? ["", "open"] : page === "settings?tab=addresses" && !qs ? ["", "open"] : page === "exits?tab=ru" && (qs === RUG || qs === RUG_T) ? ["", "open"] : page === "people" && !qs ? ["", ...AB_VIEWS] : [""]) {
   if (os === "open" && page === "exits?tab=groups") {
     await until(`!!document.querySelector('.kk-eg-tog')`, 6000);
     for (const sel of ['.kk-eg-tog[aria-expanded="false"]', '.kk-eg-more__tog[aria-expanded="false"]', '.kk-eg-rare__tog[aria-expanded="false"]', '.kk-eg-dns button[aria-expanded="false"]']) {
@@ -760,6 +980,14 @@ for (const lang of LANGS) for (const theme of THEMES) for (const qs of QS) for (
       if (miss) { bad++; console.log(`FAIL ${page} [inst] ${w} ${theme} ${lang}: view | ${miss}`); }
       await sleep(400);
     }
+    // 3.3.7.16 АБ: окна подписки и шаблона (на каждой ширине — заново: телефон открывает лист снизу)
+    if (page === "people" && !qs && AB_VIEWS.includes(os)) {
+      await cdp("Page.reload"); await sleep(600);
+      await until(`(() => { const p = document.querySelector('.gx-page:not([hidden])'); return !!p && p.children.length > 0 && !document.querySelector('#progress:not([hidden])') && !document.querySelector('.gx-skel'); })()`, 8000);
+      const miss = await js(AB_OPEN(os));
+      if (miss) { bad++; console.log(`FAIL ${page} [${os}] ${w} ${theme} ${lang}: view | ${miss}`); }
+      await sleep(300);
+    }
     // UI-A2 (HANDOFF r3: часть — в один экран 1440×900, содержимое ≤ 900 − 12 − 64 − 20 − 24 = 780): список групп мока
     if (page === "exits?tab=groups" && !qs && !os && w === 1440) {
       const h = await js(`(() => { const p = document.querySelector('.kk-part'); return p ? Math.round(p.getBoundingClientRect().height) : -1; })()`);
@@ -791,7 +1019,7 @@ for (const lang of LANGS) for (const theme of THEMES) for (const qs of QS) for (
           if (vis(ip) && ip.scrollWidth > ip.clientWidth + 1 && sh.textContent !== ip.textContent) err.push(ip.textContent + ': полный адрес обрезан, а короткий есть');
           if (vis(sh) && !vis(ip) && tw(sh, ip.textContent) <= sh.clientWidth - 1) err.push(ip.textContent + ': короткая подпись, хотя полный адрес входит'); });
         const lg = document.querySelector('.kk-adr-map__lg');
-        if (lg && cols.length && !cols.some((c) => (c.getAttribute('data-adr-col') || '').indexOf(':') >= 0) && lg.children.length > 5) err.push('нет IPv6, а дорожки «Выдача IPv6» и «Срок IPv6» есть');
+        if (lg && cols.length && !cols.some((c) => (c.getAttribute('data-adr-col') || '').indexOf(':') >= 0) && lg.children.length > 7) err.push('нет IPv6, а дорожка «Срок IPv6» есть');   // 3.3.7.17: две пустые (группа, номер) + 5 дорожек, «Выдача» — у всех
         const e6 = document.querySelector('[data-adr-e]');
         if (${JSON.stringify(qs)} === 'adr=c3' && (!e6 || e6.getAttribute('data-adr-e') !== 'off')) err.push('ipv6_off: не «IPv6 выключен в ядре»');
         const svg = document.querySelector('.kk-adr-sch__svg');
@@ -830,7 +1058,7 @@ for (const lang of LANGS) for (const theme of THEMES) for (const qs of QS) for (
         return err.join('; '); })()`);
       if (r) { bad++; console.log(`FAIL ${page} [rg] ${w} ${theme} ${lang}: rggrid | .kk-rg | ${r}`); }
     }
-    const found = await js(CHECK); runs++;
+    const found = [...(await js(CHECK)), ...(page.startsWith("people") ? [...(await js(NAME_CHECK)), ...(await js(LV_ROW_CHECK))] : []), ...(await measure(page.startsWith("people"), `${page}${qs ? "&" + qs : ""}${os ? " [" + os + "]" : ""} ${w} ${theme} ${lang}`))]; runs++;
     await note(page);
     for (const [kind, where, what] of found) { bad++; console.log(`FAIL ${page}${qs ? "&" + qs : ""}${os ? " [" + os + "]" : ""} ${w} ${theme} ${lang}: ${kind} | ${where} | ${what}`); }
     jsFail(`${page}${qs ? "&" + qs : ""}${os ? " [" + os + "]" : ""} ${w} ${theme} ${lang}`);
@@ -891,7 +1119,8 @@ for (const lang of LANGS) for (const theme of THEMES) for (const [page, name, ac
   await sleep(act ? 900 : 300);
   if (!act) await fit(w);
   await sleep(200);
-  const found = await js(CHECK); runs++;
+  // лист «График» (А5, graph.js) — не экран уровней: его находки ч. 2 — NOTE (бэклог)
+  const found = [...(await js(CHECK)), ...(await measure(page === "people" && !name.startsWith("people-graph"), `m:${name} ${w} ${theme} ${lang}`))]; runs++;
   await note(page);
   for (const [kind, where, what] of found) { bad++; console.log(`FAIL m:${name} ${w} ${theme} ${lang}: ${kind} | ${where} | ${what}`); }
   jsFail(`m:${name} ${w} ${theme} ${lang}`);
@@ -918,7 +1147,7 @@ if (!process.env.K3_PAGES || PAGES.includes("people")) for (const lang of LANGS)
   await until(`!!document.querySelector('.gx-xt__g, .kk-plist .kk-pg') && !document.querySelector('.gx-skel')`, 8000);
   const miss = await js(GOPEN(i));
   if (miss) { bad++; console.log(`FAIL graph=${rng} ${w} ${theme} ${lang}: view | ${miss}`); continue; }
-  const found = await js(CHECK); runs++;
+  const found = [...(await js(CHECK)), ...(await measure(false, `graph=${rng} ${w} ${theme} ${lang}`))]; runs++;
   await note("people");
   for (const [kind, where, what] of found) { bad++; console.log(`FAIL graph=${rng} ${w} ${theme} ${lang}: ${kind} | ${where} | ${what}`); }
   jsFail(`graph=${rng} ${w} ${theme} ${lang}`);
@@ -967,11 +1196,11 @@ const PEND_CHECK = `(() => { const bar = document.querySelector('#pendHost > .gx
   return Math.abs(a.left - k.left) > 1 || Math.abs(a.right - k.right) > 1 ? [['pend', '.gx-pend', 'края ' + Math.round(a.left) + '…' + Math.round(a.right) + ', у содержимого раздела ' + Math.round(k.left) + '…' + Math.round(k.right)]] : []; })()`;
 // 3.3.7.15 Д1 (П1): метка «ждёт настроек» у имени — слова целиком или значок ключа (is-icon), не «жд…»; имя не срезано, пока
 // метка не сжата до значка (было «Ма…» рядом с метками на 1440 «Средне»)
-const WAIT_CHECK = `(() => { const out = [];
+const WAIT_CHECK = `(() => { const out = []; ${CUT_PX}
   for (const c of document.querySelectorAll('.gx-xt__nl > .gx-wait')) { if (!c.getClientRects().length) continue;
     const icon = c.classList.contains('is-icon') || c.getBoundingClientRect().width <= 26.5, cut = c.scrollWidth > c.clientWidth + 1;
     if (cut && !c.classList.contains('is-icon')) out.push(['pswait', '.gx-wait', 'слова метки срезаны: ' + Math.round(c.clientWidth) + ' из ' + c.scrollWidth + ' px']);
-    const n = c.parentElement.querySelector(':scope > .gx-xt__n'); if (n && !icon && n.scrollWidth > n.clientWidth + 1) out.push(['pswait', '.gx-xt__n', 'имя «' + n.textContent + '» срезано рядом с меткой']); }
+    const n = c.parentElement.querySelector(':scope > .gx-xt__n'); if (n && !icon && cutPx(n)) out.push(['pswait', '.gx-xt__n', 'имя «' + n.textContent + '» срезано рядом с меткой']); }
   // П2 r2 (телефон): у пользователя с ключом слово маршрута не срезано, ключ — в круге
   for (const k of document.querySelectorAll('.kk-prow__t > .gx-waiti')) { if (!k.getClientRects().length) continue;
     const r = k.getBoundingClientRect(); if (getComputedStyle(k).borderRadius !== '50%' || Math.abs(r.width - r.height) > 0.5) out.push(['pswait', '.gx-waiti', 'ключ у пользователя не в круге']);
@@ -1006,13 +1235,41 @@ const PSVIEWS = [["awg2", "inbounds", PSOPEN("awg2", true)], ["vless", "inbounds
 // 3.3.7.15 Д1 (Н10): подтверждение, когда администратор подключён через WireGuard (мок ?ps=hit) — «Сначала скачайте…» над
 // кнопками подвала (на телефоне подвал column-reverse ставил её под ними)
 PSVIEWS.push(["wg+hit", "inbounds", PSVIEWS[2][2], "ps=hit"]);
+// 3.3.7.17 V6T V6: «IPv6 для устройств» (pages/v6.js) — окно из строки «Шлюза» с включённым выключателем («Что изменится» по
+// прогону, протоколы доски r2: мок v6k=board), окно «недоступно» (v6=kernel) и блок «Сеть» окна WireGuard (v6=on) — на 8
+// ширинах UI-A2 (390…2560) при любом наборе, как детектор доски (stand/logs/R-3317-V6T-V6.md)
+const W8 = [390, 768, 1024, 1100, 1280, 1440, 2000, 2560];
+const V6OPEN = (flip) => `(async () => { const w = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  let row = null; for (let k = 0; k < 60 && !(row = document.querySelector('.kk-v6-row:not([hidden]) button')); k++) await w(100);
+  if (!row) return 'нет строки «IPv6 для устройств» в «Шлюзе»'; row.click();
+  for (let k = 0; k < 60 && !document.querySelector('[data-v6-dlg] .gx-pset'); k++) await w(100);
+  if (!document.querySelector('[data-v6-dlg] .gx-pset')) return 'окно «IPv6 для устройств» не открылось';
+  ${flip ? `document.querySelector('[data-v6-dlg] .gx-sw').click();
+  for (let k = 0; k < 60 && !document.querySelector('[data-v6-dlg] .gx-chg .gx-impact__i'); k++) await w(100);
+  if (!document.querySelector('[data-v6-dlg] .gx-chg .gx-impact__i')) return 'нет «Что изменится» после выключателя';` : ""}
+  return ''; })()`;
+PSVIEWS.push(["v6", "settings?tab=gateway", V6OPEN(true), "v6k=board"], ["v6-na", "settings?tab=gateway", V6OPEN(false), "v6=kernel"],
+  ["v6wg", "inbounds", `(async () => { const m = await ${PSOPEN("wg", false)}; if (m) return m;
+    return (await ${PSWAIT(".gx-dlg--pset .kk-v6-ps:not([hidden]) .gx-sw")}) ? '' : 'нет блока «Сеть» с IPv6 в окне WireGuard'; })()`, "v6=on"]);
+// решение координатора 03.11 п. 5: запись включена, ядро без IPv6 (v6=kernelon) — выключатель доступен, щелчок выключает
+// запись, «Что изменится» — «выключится только запись» (серый выключатель не дал бы прогона — вид падает)
+PSVIEWS.push(["v6-kon", "settings?tab=gateway", V6OPEN(true), "v6=kernelon"]);
+// REV-3317-V6T-V6 З-1: запись включена, IPv6 не работает — «Включено · не работает: причина» в блоке «Сеть» окна WireGuard
+// (v6wg-kon) и «Включено · не работает» / «Не работает» в строке «Шлюза» (v6row-kon, v6row-rest; окна нет — без PSGRID)
+const V6ROW = `(async () => { const w = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  let s = null; for (let k = 0; k < 60 && !(s = document.querySelector('.kk-v6-row:not([hidden]) .kk-v6-st.is-bad')); k++) await w(100);
+  if (!s) return 'нет строки «IPv6 для устройств» с «не работает»'; s.scrollIntoView({ block: "center" }); return ''; })()`;
+PSVIEWS.push(["v6wg-kon", "inbounds", `(async () => { const m = await ${PSOPEN("wg", false)}; if (m) return m;
+    return (await ${PSWAIT(".gx-dlg--pset .kk-v6-ps:not([hidden]) .kk-v6-off.is-bad")}) ? '' : 'нет «Включено · не работает» в блоке «Сеть» окна WireGuard'; })()`, "v6=kernelon"],
+  ["v6row-kon", "settings?tab=gateway", V6ROW, "v6=kernelon"], ["v6row-rest", "settings?tab=gateway", V6ROW, "v6=restored"]);
+const PSW = { v6: W8, "v6-na": W8, "v6-kon": W8, v6wg: W8, "v6wg-kon": W8, "v6row-kon": W8, "v6row-rest": W8 };
 const NEED_CHECK = `(() => { const d = document.querySelector('.gx-dlg--stack[role="alertdialog"]'); if (!d) return [['psneed', '.gx-dlg--stack', 'нет подтверждения']];
   const h = d.querySelector('.gx-dlg__foot > .gx-pset__need'); if (!h || h.hidden || !h.getClientRects().length) return [['psneed', '.gx-pset__need', 'нет подсказки «Сначала скачайте…»']];
   // над кнопками или слева в их ряду (кадр Н7: «слева в ряду», 560 — строкой выше); не ниже верхней кнопки
   const bs = [...d.querySelectorAll('.gx-dlg__foot > .ga-btn')].filter((b) => b.getClientRects().length), low = Math.min(...bs.map((b) => b.getBoundingClientRect().bottom));
   return h.getBoundingClientRect().top >= low - 1 ? [['psneed', '.gx-pset__need', 'подсказка под кнопками (верх ' + Math.round(h.getBoundingClientRect().top) + ', низ верхней кнопки ' + Math.round(low) + ')']] : []; })()`;
 if (!process.env.K3_PAGES || PS_ONLY || PAGES.includes("pset") || PAGES.includes("inbounds")) for (const lang of LANGS) for (const theme of THEMES) {
-  for (const [name, page, act, q] of PSVIEWS) for (const w of WIDTHS) {
+  for (const [name, page, act, q] of PSVIEWS) for (const w of PSW[name] || WIDTHS) {
     if (!mine()) continue;
     await view(w, 1000);
     await cdp("Page.navigate", { url: `${BASE}?mock=1&lang=${lang}${q ? "&" + q : ""}#${page}` }); await sleep(300);
@@ -1022,7 +1279,7 @@ if (!process.env.K3_PAGES || PS_ONLY || PAGES.includes("pset") || PAGES.includes
     const miss = await js(act);
     if (miss) { bad++; console.log(`FAIL pset:${name} ${w} ${theme} ${lang}: view | ${miss}`); continue; }
     await sleep(500);
-    const found = [...(await js(CHECK)), ...(name.startsWith("wg+") ? [] : await js(PSGRID)), ...(name === "wg+hit" ? await js(NEED_CHECK) : [])]; runs++;
+    const found = [...(await js(CHECK)), ...(name.startsWith("wg+") || name.startsWith("v6row") ? [] : await js(PSGRID)), ...(name === "wg+hit" ? await js(NEED_CHECK) : []), ...(await measure(false, `pset:${name} ${w} ${theme} ${lang}`))]; runs++;
     await note("pset");
     for (const [kind, where, what] of found) { bad++; console.log(`FAIL pset:${name} ${w} ${theme} ${lang}: ${kind} | ${where} | ${what}`); }
     jsFail(`pset:${name} ${w} ${theme} ${lang}`);
@@ -1038,7 +1295,7 @@ if (!process.env.K3_PAGES || PS_ONLY || PAGES.includes("pset") || PAGES.includes
     // «Пользователи» с подменю (компьютер): пункт «Ждут настроек · N» появляется, когда пришли пометки (subnavSync, 3.3.7.15
     // V1); планшет — переключатель фильтров, где «Ждут настроек» (как «Без выхода») — только выбранным, с «Обзора»
     const ppw = page === "people" && (await js(`(() => { const n = document.querySelector('nav[data-subnav="people"]'); return !!n && !n.querySelector('[data-part="wait"]'); })()`)) ? [["pend", 'nav[data-subnav="people"]', "нет пункта «Ждут настроек»"]] : [];
-    const found = [...(await js(CHECK)), ...(await js(PEND_CHECK)), ...ppw, ...(page === "people" ? await js(WAIT_CHECK) : [])]; runs++;
+    const found = [...(await js(CHECK)), ...(await js(PEND_CHECK)), ...ppw, ...(page === "people" ? [...(await js(WAIT_CHECK)), ...(await js(NAME_CHECK))] : []), ...(await measure(page.startsWith("people"), `${page}&ps=pend ${w} ${theme} ${lang}`))]; runs++;
     await note("pset");
     for (const [kind, where, what] of found) { bad++; console.log(`FAIL ${page}&ps=pend ${w} ${theme} ${lang}: ${kind} | ${where} | ${what}`); }
     jsFail(`${page}&ps=pend ${w} ${theme} ${lang}`);
@@ -1236,6 +1493,35 @@ BEH.push(["adrdrop", "adr=drop", "settings?tab=addresses", ADR_LOST], ["adrempty
       if (!document.querySelector('.kk-adr')) return 'перечитать не вышло — пропали прежние адреса';
       return cur() && cur().value === was ? '' : 'выбор «Напрямую» не вернулся к прежнему: ' + (cur() ? cur().value : 'нет выбора');
     } finally { mo.disconnect(); }`]);
+// REV-3317-V6T-V6 З-4: запись «IPv6 для устройств» идёт (мок v6=stepfail: 3 с, затем 409 v6_step) — выключатель, варианты
+// сети, поле и «Отмена» заперты; Esc и крестик спрашивают («Отмена» вопроса — окно остаётся), «Закрыть» — окно закрыто,
+// отказ приходит тостом (v6busy). Ответ записи оборвался (v6=lost: запись прошла) — ошибка в окне и строка «Шлюза»
+// перечитана: «Включено» (v6lost)
+const V6W = `${BEH_W} const D = '[data-v6-dlg] ', Q = '.gx-dlg--stack[role="alertdialog"]';
+  const r = await W(() => document.querySelector('.kk-v6-row:not([hidden]) button')); if (!r) return 'нет строки «IPv6 для устройств»'; r.click();
+  if (!(await W(() => document.querySelector(D + '.gx-pset')))) return 'окно «IPv6 для устройств» не открылось';
+  document.querySelector(D + '.gx-sw').click();
+  if (!(await W(() => document.querySelector(D + '.gx-chg .gx-impact__i')))) return 'нет «Что изменится» после выключателя';
+  const th = document.querySelector('#toastHost'); if (th) th.replaceChildren();
+  ${BEH_APPLY} await w(300);`;
+BEH.push(["v6busy", "v6=stepfail", "settings?tab=gateway", `${V6W}
+    const live = [D + '.gx-sw', D + 'input[type=radio]', D + '.kb2-pp__in', D + '.gx-pset__cancel'].filter((q) => [...document.querySelectorAll(q)].some((n) => !n.disabled));
+    if (live.length) return 'во время записи не заперто: ' + live.join(', ');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    if (!(await W(() => document.querySelector(Q), 20))) return 'Esc во время записи — без вопроса';
+    if (!document.querySelector(D + '.gx-pset')) return 'Esc во время записи закрыл окно';
+    document.querySelector(Q + ' .gx-dlg__foot > .ga-btn:not(.ga-btn--primary)').click();
+    await W(() => !document.querySelector(Q), 20);
+    if (!document.querySelector(D + '.gx-pset')) return '«Отмена» вопроса закрыла окно';
+    document.querySelector(D + '.gx-close').click();
+    if (!(await W(() => document.querySelector(Q), 20))) return 'крестик во время записи — без вопроса';
+    document.querySelector(Q + ' .gx-dlg__foot > .ga-btn--primary').click();
+    if (!(await W(() => !document.querySelector(D + '.gx-pset'), 20))) return '«Закрыть» вопроса не закрыл окно';
+    const toast = () => [...document.querySelectorAll('#toastHost .gx-toast')].find((x) => x.querySelector('.gx-toast__ic--danger') && /nft/.test(x.textContent));
+    return (await W(toast, 60)) ? '' : 'отказ записи после закрытия окна — без тоста';`],
+  ["v6lost", "v6=lost", "settings?tab=gateway", `${V6W}
+    if (!(await W(() => { const e = document.querySelector(D + '.gx-pset__err'); return e && !e.hidden; }, 40))) return 'обрыв ответа записи — нет ошибки в окне';
+    return (await W(() => document.querySelector('.kk-v6-row .kk-v6-st.is-on'), 40)) ? '' : 'после обрыва ответа строка «Шлюза» не перечитана (нет «Включено»)';`]);
 if (!process.env.K3_PAGES || PS_ONLY || BEH_ONLY || PAGES.includes("behave") || PAGES.includes("inbounds") || PAGES.includes("exits")) for (const lang of LANGS) for (const [name, q, page, act] of BEH) {
   if (!mine()) continue;
   await BEH_LOAD(lang, q, page);
@@ -1256,7 +1542,7 @@ if (!process.env.K3_PAGES || PAGES.includes("find")) for (const lang of LANGS) f
   const miss = await js(`(async () => { const b = document.querySelector('#findBtn'); if (!b) return 'нет #findBtn'; b.click(); await new Promise((r) => setTimeout(r, 300)); const i = document.querySelector('#findQ'); if (!i) return 'нет поля поиска'; i.value = ${JSON.stringify(q)}; i.dispatchEvent(new Event('input')); return ''; })()`);
   if (miss) { bad++; console.log(`FAIL ${name} ${w} ${theme} ${lang}: view | ${miss}`); continue; }
   await sleep(500);
-  const found = await js(CHECK); runs++;
+  const found = [...(await js(CHECK)), ...(await measure(false, `${name} ${w} ${theme} ${lang}`))]; runs++;
   await note("find");
   for (const [kind, where, what] of found) { bad++; console.log(`FAIL ${name} ${w} ${theme} ${lang}: ${kind} | ${where} | ${what}`); }
   jsFail(`${name} ${w} ${theme} ${lang}`);

@@ -53,20 +53,27 @@ form(home()); LIVE = { main: { active_tier: "t1", ranks: RANKS } };
 const box = tiersBlock("main");
 const ms = find(box, (x) => x.a && x.a.class === "kk-eg-rtt gx-mono").map((x) => x.a.text);
 const outh = find(box, (x) => x.a && x.a.class === "kk-eg-outh").length;
-const chip5 = find(rowEl(box, "k5"), (x) => x.chip !== undefined)[0];
+const st5 = find(rowEl(box, "k5"), (x) => cls(x, "ge-st")).map((x) => [x.a.class, x.a.title])[0];
+const outhT = find(box, (x) => cls(x, "kk-eg-outh")).map((x) => x.a.text);
 const bars = find(box, (x) => cls(x, "ko-bar")).map((x) => x.a.class);
 LIVE = null; const box2 = tiersBlock("main");
-// в уровне выходы обоих видов — сила по отклику к своей норме: «× 1,2» и подсказка, по какому числу выбирает сервер
-LIVE = { main: { active_tier: "t1", ranks: { t1: Object.assign({}, RANKS.t1, { by: "x_norm", rows: [[{ id: "k1", v: 1.2, share: 0.5 }]] }) } } };
-const xn = find(tiersBlock("main"), (x) => x.a && x.a.class === "kk-eg-rtt gx-mono")[0].a;
-console.log(JSON.stringify({ rows: rowsOf(box), tags: tags(box), ms, outh, chip5, bars, whys: whys(box), notes: notes(box), stale: rowsOf(box2), notes2: notes(box2),
-  lists: ORDER_LISTS.length, key: ORDER_LISTS[0].key, xn: [xn.text, xn.title] }));
+// в уровне выходы обоих видов — ряды по отклику к своей норме, а число — мс (доска r1: «× 1,1» → мс); хуже своей
+// нормы больше чем на 20 % — «обычно N мс» мелко под числом (норма — rtt_norm строки, иначе из × нормы)
+LIVE = { main: { active_tier: "t1", ranks: { t1: Object.assign({}, RANKS.t1, { by: "x_norm", rows: [[{ id: "k1", v: 1.2, share: 0.5 }, { id: "k3", v: 1.3, share: 0.5 }]] }) } } };
+const bx = tiersBlock("main");
+const xn = find(bx, (x) => cls(x, "kk-eg-rtt")).map((x) => x.a.text).slice(0, 2);
+const us = find(bx, (x) => cls(x, "ge-usual")).map((x) => x.a.text);
+console.log(JSON.stringify({ rows: rowsOf(box), tags: tags(box), ms, outh, st5, outhT, bars, whys: whys(box), notes: notes(box), stale: rowsOf(box2), notes2: notes(box2),
+  lists: ORDER_LISTS.length, key: ORDER_LISTS[0].key, xn, us, back: CONFIRMS.map((o) => [o.label, o.question]) }));
 """)
         self.assertEqual(out["rows"][:5], ["k1", "k3", "k4", "k2", "k5"])           # 95 мс — последним из участников
         self.assertEqual(out["tags"][:5], ['ep.ord.R{"n":1}'] * 3 + ['ep.ord.R{"n":2}', "—"])
         self.assertEqual(out["ms"][:4], ['ep.ms{"n":"11"}', 'ep.ms{"n":"12"}', 'ep.ms{"n":"12"}', 'ep.ms{"n":"95"}'])   # медиана, не минута
         self.assertEqual(out["outh"], 1)
-        self.assertEqual(out["chip5"], {"chip": "ep.ord.why.off", "tone": "default"})   # Ш6: причина — фишкой вместо полоски
+        # 3.3.7.16 (доска r1): «Сняты сторожем · 1» — причина словами на месте полоски и числа, «Вернуть» — в строке
+        self.assertEqual(out["st5"], ["ge-st ge-st--bad", "ep.ord.why.off"])
+        self.assertEqual(out["outhT"], ['ep.ord.taken{"n":"1"}'])
+        self.assertEqual(out["back"][0], ["ep.restore", 'ep.restoreQ{"name":"Ключ 5"}'])
         # у «не участвует» (k5) полоски нет; Р2 — приглушённо; уровень 2 без рядов сервера — пустая дорожка
         self.assertEqual(out["bars"], ["ko-bar"] * 3 + ["ko-bar ko-bar--mute", "ko-bar ko-bar--none"])
         self.assertEqual(out["whys"], ['ep.ord.rw.rtt{"ms":"30"}', 'ep.ord.rw.queue{"n":1}'])
@@ -74,7 +81,8 @@ console.log(JSON.stringify({ rows: rowsOf(box), tags: tags(box), ms, outh, chip5
         self.assertEqual(out["stale"][:5], ["k1", "k2", "k3", "k4", "k5"])          # сборщик молчит — сохранённый порядок
         self.assertEqual(out["notes2"][0], "ep.ord.note.none")
         self.assertEqual((out["lists"], out["key"]), (3, "eg:main"))           # список на каждую отрисовку блока
-        self.assertEqual(out["xn"], ["× 1.2", "ep.ord.xnT"])
+        self.assertEqual(out["xn"], ['ep.ms{"n":"10"}', 'ep.ms{"n":"13"}'])
+        self.assertEqual(out["us"], ['ep.ord.usual{"n":"10"}'])                  # 13 мс при × 1,3: норма 10 — хуже на 30 %
 
     def test_move_in_auto_tier_turns_manual_with_the_order_as_seen_and_back(self):
         out = run(self.scope(), r"""
@@ -238,11 +246,14 @@ const tr = tier("t1", ["k1", "k2", "k3", "k4"], "best_rtt");
 const ok = (r) => ({ st: "ok", r }), V = (rk, mode, id, ei) => { const v = ordVal(rk, mode, id, ordCell(rk, mode, id, ei), ROWS[id], 10); return [v.bar === null ? null : Math.round(v.bar * 100), !!v.mute, v.num]; };
 const W = ok({ by: "weights", rows: [[{ id: "k1", v: 3, share: 0.6 }], [{ id: "k2", v: 1, share: 0.2 }, { id: "k3", v: 1, share: 0.2 }]], out: [] });
 const C = ok({ by: "capacity", rows: [[{ id: "k1", v: 420, share: 0.55 }]], out: [] });
+// 3.3.7.16 (доска r1): «↓ приём · ↑ отдача Мбит/с · доля»; без замера — «ждёт теста скорости · ≈ доля» (по среднему)
+const C2 = ok({ by: "capacity", rows: [[{ id: "k3", v: 420, share: 0.55 }], [{ id: "k2", v: null, share: 0.3, wait: true }]], out: [] });
+ROWS.k3.speed = { mbps: 420, up: 140, ts: 1 };
 const E = ok({ by: "even", rows: [[{ id: "k1", v: null, share: 0.25 }, { id: "k2", v: null, share: 0.25 }]], out: [] });
 const N = ok({ by: "rtt", nodata: true, rows: [[{ id: "k1", v: null, share: 0.5 }, { id: "k2", v: null, share: 0.5 }]], out: [] });
 console.log(JSON.stringify({
   rtt1: V(ok(RANKS.t1), "ranked", "k1", 0), rtt2: V(ok(RANKS.t1), "ranked", "k2", 3),
-  w1: V(W, "ranked", "k1", 0), w2: V(W, "ranked", "k2", 1), cap: V(C, "ranked", "k1", 0), even: V(E, "ranked", "k2", 1), nod: V(N, "ranked", "k1", 0),
+  w1: V(W, "ranked", "k1", 0), w2: V(W, "ranked", "k2", 1), cap: V(C, "ranked", "k1", 0), capUp: V(C2, "ranked", "k3", 0), capWait: V(C2, "ranked", "k2", 1), even: V(E, "ranked", "k2", 1), nod: V(N, "ranked", "k1", 0),
   free: V(ok(RANKS.t1), "free", "k2", 0), none: V({ st: "none", r: null }, "ranked", "k2", 0), changed: V({ st: "changed", r: RANKS.t1 }, "ranked", "k1", 0),
   why: [rowWhy(tr, RANKS.t1, 0), rowWhy(tr, RANKS.t1, 1), rowWhy(tr, W.r, 0), rowWhy(tr, W.r, 1), rowWhy(tr, E.r, 0), rowWhy(tr, N.r, 0),
     rowWhy(tr, { by: "per_connection", rows: [[]] }, 0), rowWhy(tr, Object.assign({}, RANKS.t1, { by: "x_norm" }), 0)],
@@ -252,26 +263,29 @@ console.log(JSON.stringify({
         self.assertEqual(out["rtt2"], [12, True, 'ep.ms{"n":"95"}'])                    # 11 / 95; Р2 — приглушённо
         self.assertEqual(out["w1"], [60, False, "60%"])                                # доля новых, вес — полем рядом
         self.assertEqual(out["w2"], [20, True, "20%"])
-        self.assertEqual(out["cap"], [55, False, 'ep.mbps{"n":"420"} · 55%'])
+        self.assertEqual(out["cap"], [55, False, 'ep.ord.spdD{"d":"420"} · 55%'])      # отдача не мерилась — только ↓
+        self.assertEqual(out["capUp"], [55, False, 'ep.ord.spd{"d":"420","u":"140"} · 55%'])
+        self.assertEqual(out["capWait"][2], "ep.ord.spdWait · ≈ 30%")
         self.assertEqual(out["even"], [25, False, "≈ 25%"])
         self.assertEqual(out["nod"], [50, False, "≈ 50%"])
         self.assertEqual(out["free"], [10, False, 'ep.ms{"n":"97"}'])                  # ручной: справочно по отклику (10 / 97)
         self.assertEqual(out["none"], [None, False, 'ep.ms{"n":"97"}'])                # рядов нет — пустая дорожка
         self.assertEqual(out["changed"], [None, False, 'ep.ms{"n":"10"}'])             # правка до «Сохранить» — тоже
         self.assertEqual(out["why"], ['ep.ord.rw.rtt{"ms":"30"}', 'ep.ord.rw.queue{"n":1}', "ep.ord.rw.shares", "",
-                                      "ep.method.even", "ep.ord.note.nodata_rtt", "ep.ord.rw.conn", ""])
+                                      "ep.method.even", "ep.ord.note.nodata_rtt", "ep.ord.rw.conn", 'ep.ord.rw.x1{"pct":"20"}'])   # к норме — доска r1
         self.assertEqual(out["tol"], 80)                                                # 20 % от 400 мс больше 30 мс — как ядро
 
     def test_column_head_by_method_and_role(self):
         out = run(self.scope(), r"""
 const txt = (li) => li.kids.map((k) => (k.a && k.a.text) || (k.kids && k.kids[0] && k.kids[0].a && k.kids[0].a.text) || "");
 const ok = (r) => ({ st: "ok", r });
-console.log(JSON.stringify({ rtt: txt(colHead(false, ok(RANKS.t1), "ranked")), w: txt(colHead(false, ok({ by: "weights", rows: [] }), "ranked"))[3],
-  even: txt(colHead(false, ok({ by: "even", rows: [] }), "ranked"))[3], free: txt(colHead(false, ok(RANKS.t1), "free"))[3],
-  wChanged: txt(colHead(false, { st: "changed", r: null }, "ranked", tier("t2", [], "weights")))[3],
+console.log(JSON.stringify({ rtt: txt(colHead(false, ok(RANKS.t1), "ranked")), w: txt(colHead(false, ok({ by: "weights", rows: [] }), "ranked"))[2],
+  even: txt(colHead(false, ok({ by: "even", rows: [] }), "ranked"))[2], free: txt(colHead(false, ok(RANKS.t1), "free"))[2],
+  wChanged: txt(colHead(false, { st: "changed", r: null }, "ranked", tier("t2", [], "weights")))[2],
   ru: txt(colHead(true, ok({ by: "even", rows: [] }), "ranked")) }));
 """)
-        self.assertEqual(out["rtt"], ["", "ep.ord.col.exit", "ep.ord.col.str", "ep.rtt", "ep.ord.col.dev", "ep.ord.col.tier"])
+        # 3.3.7.16 (доска r1, вопрос 5): у зарубежной — одна подпись над полоской и числом, столбца «Сила» нет
+        self.assertEqual(out["rtt"], ["", "ep.ord.col.exit", "ep.rtt", "ep.ord.col.dev", "ep.ord.col.tier"])
         self.assertEqual((out["w"], out["even"], out["free"], out["wChanged"]), ("ep.ord.col.w", "ep.ord.col.share", "ep.rtt", "ep.ord.col.w"))
         self.assertEqual(out["ru"], ["", "ep.ru.key", "ep.chStates", "ep.rtt", "ep.ord.col.dev", "ep.ord.col.tier"])   # силы у шагов нет
 
@@ -406,7 +420,7 @@ console.log(JSON.stringify({ onKey, onHead, tiers, imp, zone }));
         """З-1: после «Сохранить» база новая, а ряды сервера — до круга сборщика старые: не тот флаг порядка или способ —
         «пересчитаются после сохранения», а не чужие ряды с метками."""
         out = run(self.scope(), r"""
-const st = (r, mut) => { const g = home(); if (mut) mut(g); form(g); LIVE = { main: { active_tier: "t1", ranks: { t1: r } } }; return rankOf("main", forms.main.draft.tiers[0]).st; };
+const st = (r, mut) => { const g = home(); if (mut) mut(g); form(g); LIVE = { main: { active_tier: "t1", ranks: { t1: r } } }; const k = rankOf("main", forms.main.draft.tiers[0]); return k.st + (k.pv ? ":pv" : ""); };
 const R = RANKS.t1, w = (o) => Object.assign({}, R, o);
 const res = { ok: st(R), manualRows: st(w({ by: "manual", order: "manual" })), wantManual: st(R, (g) => { g.tiers[0].order = "manual"; }),
   weights: st(R, (g) => { g.tiers[0].method = "weights"; }), xnorm: st(w({ by: "x_norm" })),
@@ -416,18 +430,22 @@ const res = { ok: st(R), manualRows: st(w({ by: "manual", order: "manual" })), w
   manOk: st(w({ by: "manual", order: "manual" }), (g) => { g.tiers[0].order = "manual"; }) };
 form(home()); LIVE = { main: { active_tier: "t1", ranks: { t1: w({ by: "manual", order: "manual" }) } } };
 const box = tiersBlock("main");
-res.notes = notes(box); res.tags = tags(box).slice(0, 4);
+res.notes = notes(box); res.tags = tags(box).slice(0, 4); res.rows = rowsOf(box).slice(0, 5);
 console.log(JSON.stringify(res));
 """)
+        # 3.3.7.16 (решение владельца 03.11 «вид нового способа сразу, до «Сохранить»»): чужие ряды сервера не
+        # показываются, автоуровень — ряды по данным строк (pv); ручной порядок — «пересчитаются после сохранения»
         self.assertEqual(out["ok"], "ok")
-        self.assertEqual(out["manualRows"], "changed")                              # до правки — «ok» с рядами «вручную»
+        self.assertEqual(out["manualRows"], "ok:pv")                                # до правки — «ok» с рядами «вручную»
         self.assertEqual(out["wantManual"], "changed")
-        self.assertEqual(out["weights"], "changed")
+        self.assertEqual(out["weights"], "ok:pv")
         self.assertEqual(out["xnorm"], "ok")                                        # «Лучший отклик» к своей норме — свой
         self.assertEqual(out["empty"], "ok")                                        # участников нет — ядро пишет even
         self.assertEqual((out["conn"], out["connFlag"], out["manOk"]), ("ok", "ok", "ok"))
         self.assertEqual(out["notes"][0], "ep.ord.note.changed")
-        self.assertEqual(out["tags"], ["", "", "", ""])                             # без «Р1…Р4» от чужих рядов
+        # ряды — свои, по отклику строк (10 / 13 / 12 / 97 мс), а не «Р1…Р4» чужих рядов «вручную»
+        self.assertEqual(out["rows"], ["k1", "k3", "k4", "k2", "k5"])
+        self.assertEqual(out["tags"], ['ep.ord.R{"n":1}'] * 3 + ['ep.ord.R{"n":2}'])
 
     def test_arrow_focus_stays_in_its_own_row_with_twin_names(self):
         """П-1: два выхода «Ключ 1» в разных уровнях — после ↓ фокус на стрелке той строки, которую двигали."""
@@ -473,12 +491,12 @@ console.log(JSON.stringify({ rows, tiersP }));
 const g = home(); g.tiers[0].method = "capacity"; form(g);
 LIVE = { main: { active_tier: "t1", ranks: { t1: { by: "capacity", queue: false, order: "auto", klass: "ok", nodata: true,
   rows: [["k1", "k2", "k3", "k4"].map((id) => ({ id, v: null, share: 0.25 }))], out: [{ id: "k5", why: "off" }] } } } };
-const links = find(tiersBlock("main"), (x) => x.btn === "ep.ord.speedL");
+const links = find(tiersBlock("main"), (x) => x.btn === "ep.ord.spdOn");
 const FOC = [];
 forms.main.card = { querySelector: (sel) => (sel === "[data-eg-speed]" ? { scrollIntoView() { FOC.push("scroll"); }, focus() { FOC.push("focus"); } } : null) };
 links[0].fn();
 LIVE = { main: { active_tier: "t1", ranks: RANKS } }; form(home());
-const none = find(tiersBlock("main"), (x) => x.btn === "ep.ord.speedL").length;
+const none = find(tiersBlock("main"), (x) => x.btn === "ep.ord.spdOn").length;
 console.log(JSON.stringify({ n: links.length, kind: links[0].kind, more: MORE_OPEN.main === true, edits: EDITS.filter((e) => e[0] === "render"), FOC, none }));
 """)
         self.assertEqual((out["n"], out["kind"]), (1, "link"))                      # до правки ссылки нет

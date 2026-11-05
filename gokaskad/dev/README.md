@@ -94,11 +94,272 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## Kaskad 3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14 и 3.3.7.15)
+## Kaskad 3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16 и 3.3.7.17)
 
 Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.3.7.17 — исправление: в ключах и подписке — домен сервера, а не IP**
+
+- Если адрес для клиентов определился сам и это IP, на который указывает домен сайта с действующим сертификатом, ключи, QR и подписка теперь отдают домен. Адрес, заданный вручную (`kaskadctl gw host`), не меняется.
+
+*In English.* **3.3.7.17 — fix: the keys and the subscription carry the server's domain, not the IP**
+
+- When the address for clients was found by itself and it is an IP the site's domain with a valid certificate points to, the keys, QR codes and the subscription now give the domain. An address set by hand (`kaskadctl gw host`) stays.
+
+**3.3.7.16 — IPv6 для устройств, TrustTunnel (вход и выход) и общий порт 443, группы пользователей и шаблоны, выдача по нескольким IP, «Группы» и «Все выходы» в мс и Мбит/с, «мимо выходов» только с согласием**
+
+- IPv6 для устройств: «Настройки › Шлюз» → «IPv6 для устройств» → «Настроить…» (по умолчанию выключено). Устройства
+  WireGuard, AmneziaWG, OpenVPN, OpenConnect и IKEv2 получают адрес IPv6 внутри туннеля — открываются и сайты только с
+  IPv6. IPv6 идёт тем же путём, что IPv4: напрямую — с IPv6 сервера, через выход — только когда проба IPv6 через этот
+  выход прошла. Где у пути IPv6 нет (выход без IPv6, ключи AmneziaWG, группа «по соединениям»), он закрыт: устройство
+  сразу берёт IPv4, утечки нет. До «Применить» — «Что изменится»; OpenVPN перезапустится один раз, при первом
+  включении. Устройствам WireGuard, AmneziaWG и OpenVPN желательно выдать настройки заново (метка «ждёт настроек»
+  пунктиром, «для IPv6»): прежние работают по IPv4. L2TP, PPTP и SSTP IPv6 не получают. Командная строка —
+  `kaskadctl gw v6 show` и `gw v6 off --yes`, MCP — `gateway_v6_show` и `gateway_v6_off`; включают в панели.
+- Утечка IPv6 у OpenConnect и IKEv2 закрыта всегда, и при выключенном «IPv6 для устройств»: оба протокола дают
+  устройству адрес IPv6 и забирают весь его IPv6 в туннель, а сервер этот IPv6 никуда не пересылает — собственный IPv6
+  устройства (от его провайдера) больше не идёт мимо сервера. Устройствам достаточно переподключиться. У L2TP, PPTP и
+  SSTP в карточке протокола и при выдаче — «Собственный IPv6 устройства идёт мимо сервера — отключите IPv6 на
+  устройстве или выберите WireGuard». На сервере с выключенным IPv6 защиты нет — выдача OpenConnect и IKEv2 так и пишет.
+- Новый протокол TrustTunnel (от AdGuard): «Протоколы» → TrustTunnel → «Установить». TLS поверх TCP на своём порту, с
+  «HTTP/3» (включён по умолчанию) — вторая ссылка по UDP на том же номере. Устройству — ссылка `tt://` и QR,
+  компьютеру — ещё файл `.toml` для консольной программы; в подписку TrustTunnel не входит: ссылку дают «Выдать
+  настройки» в панели и страница пользователя `/p/`. В окне «Как подключить…» — TrustTunnel (Android, iPhone, Mac; у
+  iPhone и Mac — «Нет в App Store России — нужен Apple ID другой страны»), TrustTunnel CLI (Windows, Linux, Mac) и
+  FreeTunnel («Сторонняя программа (не AdGuard)…»). Сертификат — копия сертификата домена, без домена —
+  самоподписанный, он в самой ссылке. Маршруты устройств, правила и выходы — как у SOCKS5. Программу сервера Kaskad
+  скачивает при установке и проверяет её подпись; серверы x86_64 и aarch64. Командная строка —
+  `kaskadctl gw inbound install tt` и `gw tt show`, MCP — `gateway_tt_show`.
+- Вход TrustTunnel без устройств не запускается и поломкой не считается. Пока у него нет ни одного устройства,
+  служба стоит, а в «Протоколах» панели, на «Схеме», в меню SSH, в `kaskadctl gw inbound list`, `gw status` и
+  `gw tt show` — «ждёт первого устройства», в боте — «⏳ ждёт первого устройства»; «Обзор» и `kaskadctl gw check`
+  проблемы не показывают. Первое устройство запускает службу, отзыв последнего снова её останавливает, и после
+  перезагрузки она не стартует. Вход с устройствами не поднялся — «НЕ работает», как у других протоколов; служба,
+  которая падает при каждом запуске, перезапускается не больше 10 раз в минуту.
+- Выход TrustTunnel: ключ `tt://` или конфиг TOML клиента TrustTunnel — вставкой в «Выходы» → «Добавить ключ», в
+  `kaskadctl gw exit-add` или в MCP `exit_add` (TOML превращается в `tt://`; из подписки выходов берутся только ключи
+  `tt://`). На каждый ключ на сервере работает своя программа-клиент, а в группах, балансировке и проверках такой
+  выход — как VLESS. До 8 выходов TrustTunnel на сервер.
+- Общий порт 443: «Настройки › Домен и сайт» → «Общий порт 443» — несколько протоколов на одном TCP 443, разбор по
+  имени сервера: имя домена — к VLESS TLS и сайту за ним, как сейчас, имя TrustTunnel — к TrustTunnel, остальное — к
+  прежнему хозяину 443 (VLESS TLS или Reality). UDP 443 остаётся у Hysteria2. Включается только в панели, после окна
+  «Включить общий порт 443?»; выданные ссылки не меняются. Потом в настройках TrustTunnel — «TrustTunnel на 443»
+  (устройства TrustTunnel получат метку «ждёт настроек» — выдайте им настройки заново). Если 443 держит сам сайт —
+  отказ словами; упавший разборщик сторож перезапускает в течение минуты. Перед откатом версии —
+  `kaskadctl site shared443 off`, затем `kaskadctl gw tt-down`; состояние — `kaskadctl site shared443 status`, MCP —
+  `site_shared443_status` и `site_shared443_off`.
+- Группы пользователей: «Пользователи и устройства» → «Группы» → «Список групп». У группы — свой путь трафика («Куда»:
+  «Через выходы», «Напрямую» или «Блок», «Если выходы недоступны», «Российские сайты») и подписка из шаблона; у
+  пользователя в маршруте — «как у группы», у имени — метка группы. Пользователь — не больше чем в одной группе, своё у
+  пользователя и устройства сильнее; до 50 групп. «Путь и подписка» группы — карта пути по устройствам участников.
+  Пропал шаблон или группа из пути — «Куда» становится блоком, бот присылает «⛔ Путь трафика сломан» (выключается в
+  «Уведомлениях»). Просмотр из командной строки — `kaskadctl gw ugroup list` и `gw ugroup show`, MCP — `ugroups_list`.
+- Шаблоны: «Пользователи и устройства» → «Группы» → «Шаблоны». Шаблон хранит разделы «Путь трафика» и (или) «Подписка»
+  и выдаётся группе, пользователю или устройству связью: правка шаблона доходит до всех, кому он выдан, «Отвязать»
+  оставляет значения своими. Встроенные — «Всё через выходы», «Россия напрямую», «Подписка: VLESS, затем AmneziaWG» —
+  выдаются копией. В окне «Выдать шаблон «…»» — «Кому выдать», «Что изменится» по устройствам и «Выдать доступ к
+  протоколам (один раз)». Подписка шаблона — «Название подписки» и «Строки по порядку» (до 12); у пользователя её
+  правят в окне «Как подключить…». Везде видно, откуда значение: «своё», «из шаблона «…»», «через группу «…»», «как по
+  умолчанию». Командная строка — `kaskadctl gw template list | show | issue | unlink` и `gw cfg show`, MCP —
+  `templates_list`, `template_show`, `template_issue`, `template_unlink`, `cfg_show`.
+- Выдача по нескольким IP («Настройки › Сервер › Адреса»): у IPv4, как у IPv6, — «Принимать и выдавать», «Только
+  принимать» и «Не принимать», у адресов — постоянные номера, строка «Выдача». «Как раздавать»: «Один адрес», «Микс по
+  пользователям» (по умолчанию: каждому пользователю — свой адрес из выдаваемых, его файлы и подписка — на нём) или
+  «Все списком». После обновления остальные IPv4 — «Только принимать»: никто не переезжает. Адрес закрепляется у
+  устройства, пользователя и группы («Адрес» → «Закрепить адрес», там же «Строки IPv6»); строка подписки — протокол и
+  адрес: «Как выдача пользователя», «Адрес для клиентов», «Адрес N», «Все адреса», «IPv6», протокол можно повторить с
+  другим адресом. Строки IPv6 — у любого протокола подписки. Файлы и QR — на адресе пользователя; разошлись — «адрес
+  в настройках сменился — выдайте заново». VLESS TLS, SSTP, IKEv2, а Hysteria2 и OpenConnect с доменом — всегда на
+  адресе для клиентов. Бот — «📍 Закреплённый адрес не выдаётся». Командная строка — `kaskadctl gw addresses role`,
+  `give`, `pin`, `v6` и команды блока «Выход» — `direct`, `out`, `spread`, `reset`; MCP — `gateway_addresses_role`,
+  `gateway_addresses_give`, `gateway_addresses_pin`, `gateway_addresses_v6`, `gateway_direct`, `gateway_out`,
+  `gateway_spread`, `gateway_addresses_reset`, `sub_recipe_set`.
+- Сторож «замолчал»: когда подключения принимают хотя бы два адреса одного семейства, Kaskad считает соединения по
+  адресам. Адрес, на котором трафик пропал в то время суток, когда он обычно занят (20 мин тишины, на адресе не меньше
+  2 устройств, учёт не меньше 7 дней), убирается из выдачи (подписки возьмут другой адрес при обновлении) — в ленте
+  событий и в боте «Замолчал …». Адрес для клиентов и последний выдаваемый IPv6 сторож не убирает. Включён по
+  умолчанию; вернуть адрес — `kaskadctl gw addresses back <IP>` (MCP `gateway_addresses_back`); чтобы сторож не
+  убирал адреса из выдачи, а только сообщал, — `kaskadctl gw addresses give --drop-dark off`. И смена адреса подписки
+  раз в N дней (от 1 до 90): `kaskadctl gw addresses give --rotate N` (`off` — выключить), в MCP — поле `rotate`:
+  подписки сами берут новый адрес, файлы и QR не меняются.
+- «Выходы › Группы» — в единицах: отклик в мс, мелко «обычно … мс», если сейчас хуже обычного больше чем на 20%; у
+  способа «По скорости» — приём и отдача, «↓ … · ↑ … Мбит/с». Тест скорости меряет теперь и отдачу, в том же бюджете
+  трафика (плановый — не больше четверти загрузки). Выход без замера до первого теста считается средним по измеренным
+  («ждёт теста скорости»); без замеров совсем — «скорость ещё не измерялась — до теста поровну», а при выключенном
+  тесте — ещё «Включить тест скорости». Строки уровня — всегда по рядам Р1 → Р2 → Р3; экран сам обновляется раз в
+  10 с, строки плавно переезжают, раскрытое и фокус остаются, во время правки — «Порядок обновился · показать». Снятые
+  сторожем — «Сняты сторожем · N» с причиной и временем и кнопкой «Вернуть».
+- «Измерить скорость всех» — у уровня со способом «По скорости», когда замеров нет или они устарели: сервер меряет
+  выходы по очереди, по одному. В строках — «в очереди · N», «меряю… ↓ … Мбит/с» живой цифрой, итог или «не удалось —
+  …», сверху — «Измерено N из M» и «Остановить». Можно уйти со страницы — замеры идут на сервере; во время замера строки
+  обновляются раз в 2 с. Сверх дневного бюджета тестов — предупреждение и «Измерить всё равно». Командная строка —
+  `kaskadctl gw speedtest-all <группа>`, `gw speedtest-status` и `gw speedtest-stop`, MCP — `speedtest_all`,
+  `speedtest_status`, `speedtest_stop`.
+- «Выходы › Все выходы»: столбцы «Выход · Адрес · IP · Состояние · Тип · Группа · Отклик · Активность». Адрес —
+  своим столбцом, из имени он убран (автоимя AmneziaWG — без адреса, имя, заданное вами, — как есть); «IP» — IPv4 или
+  IPv6 по адресу выхода, у имени-домена — по тому, куда оно указывает, иначе «имя». Над таблицей рядом с «Все ·
+  Работают · С проблемой» — «IPv4» и «IPv6» с числами (ничего не выбрано — видны все); выбор помнится в этом
+  браузере. На телефоне адрес и IP — второй строкой под именем.
+- Командная строка: маршрут мимо выходов — только с согласием. `kaskadctl gw user route … direct`,
+  `gw device route … direct`, `--fail direct` и `inherit`, который ведёт мимо выходов, теперь без `--direct-ok`
+  отказывают с кодом 3: команда показывает, какие устройства пойдут мимо выходов, и ничего не записывает. То же при
+  создании: `gw user add … --route direct` и `gw device add … --route direct` (или `--fail direct`) — только с
+  `--direct-ok`. В MCP — параметр `direct_ok=true` у `user_route`, `device_route`, `user_add`, `device_add`; в панели
+  спрашивает окно «Пускать напрямую?». Скрипты, которые так пишут маршрут, — добавьте `--direct-ok`.
+- Согласие нужно и для пользователя без устройств. `gw user route … direct` (и `--fail direct`, и `inherit`) для
+  пользователя, у которого нет устройств или у каждого свой маршрут, тоже без `--direct-ok` отказывает с кодом 3 —
+  его новые устройства без своего маршрута пошли бы мимо выходов. То же для группы пользователей: путь «напрямую» или
+  участники без устройств в группе с таким путём — только с согласием. И для шаблона: сохранение или выдача шаблона с
+  таким путём пользователю без устройств — тоже только с согласием; «Что изменится» и `gw template issue` без `--yes`
+  сразу называют таких пользователей.
+- Маршрут узла по умолчанию мимо выходов — тоже только с согласием: `gw route direct` и `--fail direct` — с
+  `--direct-ok`, в MCP `default_route_set` — `direct_ok=true`, в панели и на «Схеме» спрашивает окно «Пускать
+  напрямую?» (раньше «Схема» только предупреждала). Мастер установки не спрашивает: выбор «Напрямую» на его экране —
+  и есть согласие (только пока мастер открыт: `kaskadctl setup step route` после его конца отказывает).
+- Группа выходов с «Если все выходы недоступны» → «С сервера напрямую» — тоже только с согласием. Маршрут в такую
+  группу, перенос выхода в неё (`gw exit-move`) и удаление группы с переводом пользователей «напрямую» или в такую
+  группу (`gw group-del`) без `--direct-ok` отказывают с кодом 3 и называют, кто пойдёт мимо выходов; в MCP —
+  `direct_ok=true` у `exit_move`, `exit_move_role`, `group_delete`. В панели сохранение такой группы, перенос и
+  удаление спрашивают окно «Пускать напрямую?», а полоса «Что изменится» называет их ещё до «Сохранить».
+- Меню SSH спрашивает согласие цифрами. Маршрут пользователя или устройства «напрямую»: меню показывает, кто пойдёт
+  мимо выходов, и спрашивает «1) Да, пускать напрямую 2) Нет»; «Нет» — не ошибка: «Маршрут «…» не изменён». Маршрут
+  узла по умолчанию — так же: «1) Да, мимо выходов 2) Нет, не менять».
+- VLESS-выходы больше не снимаются, когда observatory шлюза замолкает (после перезапуска xray, при частоте «Редко»,
+  «Лениво» или «Свой интервал»): после 40 с без новых проверок выход проверяет своя проба через тот же выход.
+  Отвечает — выход работает и не помечается «нестабилен»; не отвечает минуту — снимается сразу (не позже чем через
+  70 с при любой частоте). xray, который падает после каждого запуска, снимает свои выходы примерно за минуту.
+
+*In English.* **3.3.7.16 — IPv6 for devices, TrustTunnel (inbound and exit) and the shared port 443, user groups and templates, hand-out over several IPs, "Groups" and "All exits" in ms and Mbps, "past the exits" only with consent**
+
+- IPv6 for devices: "Settings › Gateway" → "IPv6 for devices" → "Set up…" (off by default). Devices of WireGuard,
+  AmneziaWG, OpenVPN, OpenConnect and IKEv2 get an IPv6 address inside the tunnel — sites with IPv6 only open too.
+  IPv6 takes the same path as IPv4: direct — from the server’s IPv6, through an exit — only once an IPv6 probe through
+  that exit has passed. Where a path has no IPv6 (an exit without IPv6, AmneziaWG keys, a group "per connection"), it
+  is closed: the device takes IPv4 at once, nothing leaks. Before "Apply" — "What will change"; OpenVPN restarts once,
+  at the first switch-on. WireGuard, AmneziaWG and OpenVPN devices had better get their settings again (the dashed
+  mark "waits for settings", "for IPv6"): the old ones work over IPv4. L2TP, PPTP and SSTP get no IPv6. Command line —
+  `kaskadctl gw v6 show` and `gw v6 off --yes`, MCP — `gateway_v6_show` and `gateway_v6_off`; it is turned on in the
+  panel.
+- The IPv6 leak of OpenConnect and IKEv2 is closed always, with "IPv6 for devices" off as well: both protocols give
+  the device an IPv6 address and take all its IPv6 into the tunnel, and the server forwards none of it — the device’s
+  own IPv6 (of its provider) no longer goes past the server. Reconnecting the devices is enough. L2TP, PPTP and SSTP
+  say in the protocol card and on issue: "The device’s own IPv6 bypasses the server — turn IPv6 off on the device or
+  use WireGuard". On a server with IPv6 disabled there is no protection — the issue of OpenConnect and IKEv2 says so.
+- A new protocol, TrustTunnel (by AdGuard): "Protocols" → TrustTunnel → "Install". TLS over TCP on its own port; with
+  "HTTP/3" (on by default) — a second link over UDP on the same number. A device gets a `tt://` link and a QR, a
+  computer also a `.toml` file for the command-line program; TrustTunnel is not in the subscription: the link comes
+  from "Issue settings" in the panel and from the user’s page `/p/`. The window "How to connect…" offers TrustTunnel
+  (Android, iPhone, Mac; for iPhone and Mac — "Not in the Russian App Store — an Apple ID of another country is
+  needed"), TrustTunnel CLI (Windows, Linux, Mac) and FreeTunnel ("Third-party app (not by AdGuard)…"). The
+  certificate is a copy of the domain’s one, without a domain — self-signed, inside the link itself. Device routes,
+  rules and exits — as with SOCKS5. Kaskad downloads the server program on install and checks its signature; x86_64
+  and aarch64 servers. Command line — `kaskadctl gw inbound install tt` and `gw tt show`, MCP — `gateway_tt_show`.
+- The TrustTunnel inbound without devices is not started and is not counted as a breakage. While it has no device,
+  the service stays stopped, and "Protocols" of the panel, the "Diagram", the SSH menu, `kaskadctl gw inbound list`,
+  `gw status` and `gw tt show` say "waiting for the first device", the bot — "⏳ waiting for the first device";
+  "Overview" and `kaskadctl gw check` show no problem. The first device starts the service, revoking the last one
+  stops it again, and it does not start after a reboot. An inbound with devices that did not come up is "NOT
+  running", as with other protocols; a service that crashes on every start restarts at most 10 times a minute.
+- A TrustTunnel exit: a `tt://` key or a TOML config of the TrustTunnel client — pasted into "Exits" → "Add key", into
+  `kaskadctl gw exit-add` or MCP `exit_add` (TOML turns into `tt://`; an exits subscription gives `tt://` keys only).
+  Each key runs its own client program on the server, and in groups, balancing and checks such an exit is like VLESS.
+  Up to 8 TrustTunnel exits per server.
+- The shared port 443: "Settings › Domain and site" → "Shared port 443" — several protocols on one TCP 443, sorted by
+  the server name: the domain name — to VLESS TLS and the site behind it, as now, the TrustTunnel name — to
+  TrustTunnel, the rest — to the previous owner of 443 (VLESS TLS or Reality). UDP 443 stays with Hysteria2. It is
+  turned on in the panel only, after the window "Turn on shared port 443?"; links already given stay the same. Then the
+  settings of TrustTunnel have "TrustTunnel on 443" (TrustTunnel devices get the mark "waits for settings" — issue
+  their settings again). If the site itself holds 443 — a refusal in words; a router that went down is restarted by the
+  watchdog within a minute. Before rolling back the version — `kaskadctl site shared443 off`, then
+  `kaskadctl gw tt-down`; the state — `kaskadctl site shared443 status`, MCP — `site_shared443_status` and
+  `site_shared443_off`.
+- User groups: "Users & devices" → "Groups" → "Group list". A group has its own traffic path ("Where": "Through
+  exits", "Direct" or "Block", "If exits are down", "Russian sites") and a subscription from a template; a user’s route
+  says "same as group", the name has the mark of the group. A user is in one group at most, a user’s or a device’s own
+  setting is stronger; up to 50 groups. "Path and subscription" of a group — the map of the path over the members’
+  devices. A template or a group of the path is gone — "Where" becomes a block, the bot sends "⛔ The traffic path is
+  broken" (turned off in "Notifications"). Viewing from the command line — `kaskadctl gw ugroup list` and
+  `gw ugroup show`, MCP — `ugroups_list`.
+- Templates: "Users & devices" → "Groups" → "Templates". A template keeps the sections "Traffic path" and/or
+  "Subscription" and is given to a group, a user or a device as a link: an edit of the template reaches everyone it is
+  given to, "Unlink" keeps the values as their own. The built-in ones — "All through exits", "Russia direct", "VLESS,
+  then AmneziaWG" — are given as a copy. The window "Give the template “…”" has "Give to", "What will change" by
+  device and "Give access to protocols (once)". The subscription of a template — "Subscription name" and "Lines in
+  order" (up to 12); for a user it is edited in the window "How to connect…". Everywhere you see where a value comes
+  from: "own", "from the template “…”", "through the group “…”", "as by default". Command line —
+  `kaskadctl gw template list | show | issue | unlink` and `gw cfg show`, MCP — `templates_list`, `template_show`,
+  `template_issue`, `template_unlink`, `cfg_show`.
+- Hand-out over several IPs ("Settings › Server › Addresses"): IPv4, like IPv6, has "Accept and hand out", "Accept
+  only" and "Don’t accept", the addresses have permanent numbers, the row "Hand-out". "How to hand out": "One
+  address", "Mix by users" (the default: each user gets an own address of the handed-out ones, the user’s files and
+  subscription are on it) or "All listed". After the update the other IPv4 are "Accept only": nobody moves. An address
+  is pinned to a device, a user and a group ("Address" → "Pin an address", there also "IPv6 rows"); a line of the
+  subscription is a protocol and an address: "As the user’s hand-out", "Client address", "Address N", "All
+  addresses", "IPv6", a protocol can repeat with another address. IPv6 lines — for any protocol of the subscription.
+  Files and QR — on the user’s address; if they differ — "the address in the settings changed — issue again". VLESS
+  TLS, SSTP, IKEv2, and Hysteria2 and OpenConnect with a domain are always on the client address. The bot — "📍 A
+  pinned address isn’t handed out". Command line — `kaskadctl gw addresses role`, `give`, `pin`, `v6` and the
+  commands of the block "Exit" — `direct`, `out`, `spread`, `reset`; MCP — `gateway_addresses_role`,
+  `gateway_addresses_give`, `gateway_addresses_pin`, `gateway_addresses_v6`, `gateway_direct`, `gateway_out`,
+  `gateway_spread`, `gateway_addresses_reset`, `sub_recipe_set`.
+- The watchdog "went silent": when at least two addresses of one family take connections, Kaskad counts the
+  connections by address. An address whose traffic is gone at a time of day when it is usually busy (20 min of quiet,
+  at least 2 devices on it, at least 7 days of counting) is taken out of the hand-out (subscriptions take another
+  address on refresh) — the event feed and the bot say "Went silent: …". The client address and the last handed-out
+  IPv6 are never taken out. On by default; to give an address again — `kaskadctl gw addresses back <IP>` (MCP
+  `gateway_addresses_back`); for the watchdog only to report and not to take addresses out of the hand-out —
+  `kaskadctl gw addresses give --drop-dark off`. And a change of the subscription address every N days (1 to 90):
+  `kaskadctl gw addresses give --rotate N` (`off` turns it off), MCP — the field `rotate`: subscriptions take the new
+  address themselves, files and QR stay.
+- "Exits › Groups" in units: latency in ms, small "usually … ms" when it is now worse than usual by more than 20%;
+  the method "By speed" — download and upload, "↓ … · ↑ … Mbps". The speed test now measures upload too, in the same
+  traffic budget (a planned one uploads at most a quarter of its download). An exit without a measurement counts as
+  the mean of the measured ones until its first test ("awaiting a speed test"); with no measurements at all — "speed
+  not measured yet — equal shares until the test", and with the test off also "Turn on the speed test". The rows of a
+  level are always in the order R1 → R2 → R3; the screen refreshes by itself every 10 s, rows move smoothly, what is
+  open and the focus stay, during an edit — "Order updated · show". Taken out by the watchdog — "Taken out by checks ·
+  N" with the reason and time and the button "Return".
+- "Measure all speeds" — at a level with the method "By speed" when there are no measurements or they are old: the
+  server measures the exits one by one. The rows show "queued · N", "measuring… ↓ … Mbps" live, the result or
+  "failed — …", the top — "Measured N of M" and "Stop". You can leave the page — measuring runs on the server; while it
+  runs the rows refresh every 2 s. Over the daily test budget — a warning and "Measure anyway". Command line —
+  `kaskadctl gw speedtest-all <group>`, `gw speedtest-status` and `gw speedtest-stop`, MCP — `speedtest_all`,
+  `speedtest_status`, `speedtest_stop`.
+- "Exits › All exits": the columns "Exit · Address · IP · State · Type · Group · Latency · Activity". The address
+  has its own column and is out of the name (an automatic AmneziaWG name — without the address, a name you gave — as
+  is); "IP" — IPv4 or IPv6 by the exit’s address, for a name (domain) — by where it points, otherwise "name". Above
+  the table next to "All · Working · With problems" — "IPv4" and "IPv6" with counts (nothing chosen — all are shown);
+  the choice is remembered in this browser. On a phone the address and IP are a second line under the name.
+- Command line: a route past the exits only with consent. `kaskadctl gw user route … direct`,
+  `gw device route … direct`, `--fail direct` and an `inherit` that goes past the exits now refuse with code 3 without
+  `--direct-ok`: the command lists the devices that would go past the exits and writes nothing. The same on creation:
+  `gw user add … --route direct` and `gw device add … --route direct` (or `--fail direct`) need `--direct-ok`. MCP —
+  `direct_ok=true` of `user_route`, `device_route`, `user_add`, `device_add`; the panel asks in the window "Go direct?".
+  Scripts that write such routes — add `--direct-ok`.
+- The consent is needed for a user without devices too. `gw user route … direct` (and `--fail direct`, and `inherit`)
+  of a user with no devices, or with each on its own route, refuses with code 3 without `--direct-ok` too — the
+  user's new devices without an own route would go past the exits. The same for a group of users: a path "direct", or
+  members without devices in a group with such a path — only with consent. And for a template: saving or issuing a
+  template with such a path to a user without devices — only with consent too; "What will change" and
+  `gw template issue` without `--yes` name such users at once.
+- The node's default route past the exits — only with consent as well: `gw route direct` and `--fail direct` need
+  `--direct-ok`, MCP `default_route_set` — `direct_ok=true`, the panel and the "Diagram" ask in the window "Go
+  direct?" (the "Diagram" only warned before). The setup wizard does not ask: choosing "Direct" on its screen is the
+  consent (only while the wizard is open: `kaskadctl setup step route` after it refuses).
+- An exit group with "If all exits are down" → "Directly from the server" — only with consent as well. A route into
+  such a group, moving an exit into it (`gw exit-move`) and deleting a group with its users moved "direct" or into
+  such a group (`gw group-del`) refuse with code 3 without `--direct-ok` and name who would go past the exits; MCP —
+  `direct_ok=true` of `exit_move`, `exit_move_role`, `group_delete`. In the panel saving such a group, a move and a
+  deletion ask in the window "Go direct?", and the strip "What will change" names them before "Save".
+- The SSH menu asks for the consent with numbers. A user's or a device's route "direct": the menu shows who goes past
+  the exits and asks "1) Yes, send it directly 2) No"; "No" is not an error: "The route of “…” is not changed". The
+  node's default route — the same way: "1) Yes, past the exits 2) No, keep it".
+- VLESS exits are no longer taken down when the gateway's observatory goes silent (after an xray restart, at "Rare",
+  "Lazy" or "Custom interval"): after 40 s with no new checks the exit is checked by its own probe through the same
+  exit. It answers — the exit works and is not marked "unstable"; no answer for a minute — taken down at once (within
+  70 s at any frequency). An xray that crashes after every start takes its exits down in about a minute.
 
 **3.3.7.15 — настройки протокола одним окном (порт, MTU, TLS), безопасное применение с откатом через 2 мин, «ждут новых настроек» у всех протоколов, сеть шлюза, «Адреса сервера» с IPv6, «Разложить заново»**
 
@@ -1747,6 +2008,183 @@ When the choice arrives:
   Репозиторий закрытый: нужен ключ GitHub из клуба (тот же, что для «Варианта B» ниже, или goInstaller с выбором
   ветки `test`). При первом запуске Kaskad покажет, что перенесёт на nftables, и спросит согласие.
 - **Вернуться на 2.13:** меню 16 → 4 «Вернуться на Kaskad 2.13».
+
+### Как откатить
+
+Откат с 3.3.7.16 на 3.3.7.15 или более раннюю — по порядку: `kaskadctl gw v6 off --yes` (если включали IPv6 для
+устройств), `kaskadctl site shared443 off` и `kaskadctl gw tt-down` (если включали общий порт 443 или TrustTunnel),
+откат версии, затем — снять учёт по адресам (если у сервера два адреса одного семейства и больше). Выдача по
+нескольким IP, группы пользователей и шаблоны шагов до отката не требуют — что после него меняется, тоже ниже.
+
+**IPv6 для устройств (IPv6 в туннеле)** — перед откатом на версию 3.3.7.15 или более раннюю, где его нет:
+
+1. Сначала выключите IPv6 устройств: `kaskadctl gw v6 off --yes`. Команда снимает всё и возвращает прежние
+   значения `sysctl` из `/etc/kaskad/gw/v6-sys.json`. Потом — шаги ниже про TrustTunnel и общий порт 443 (если
+   включали), затем откат версии.
+2. Список устройств с файлами `.ovpn`, где уже есть IPv6, — в `kaskadctl gw v6 show` («Файлы .ovpn с IPv6»). Посмотрите
+   его до отката: после отката выдайте этим устройствам `.ovpn` заново. Старая версия убирает IPv6 из OpenVPN, и у
+   таких файлов IPv6 может пойти мимо туннеля.
+3. Если выключить забыли, утечки нет, но на сервере остаются правила, службы и значения `sysctl`. Снимите их руками:
+   - службы DNS с IPv6: `systemctl disable --now kaskad-gw-dns6 kaskad-gw-dnsdirect6`, затем удалите их файлы
+     `kaskad-gw-dns6.service` и `kaskad-gw-dnsdirect6.service` из `/etc/systemd/system`;
+   - `sysctl` — значения из `/etc/kaskad/gw/v6-sys.json`, как были до включения: `forwarding` →
+     `sysctl -w net.ipv6.conf.all.forwarding=<значение>`, каждое из `accept_ra` →
+     `sysctl -w net.ipv6.conf.<интерфейс>.accept_ra=<значение>`. Не ставьте вслепую `forwarding=0`: это может
+     сломать Docker или соседний VPN;
+   - файлы: `rm /etc/sysctl.d/90-kaskad-v6.conf /etc/systemd/network/*.network.d/90-kaskad-v6.conf`. Drop-in
+     подействует при следующем подъёме сети, сеть сейчас не перезапускайте;
+   - правила `ip -6 rule` Kaskad: `to <префикс> lookup main`, `fwmark 0x300/0xff00 lookup 200` и
+     `from <префикс> fwmark 0/0xffff lookup 199` (обычно номера 4001, 4003, 4004, но могут быть другими; префикс — из
+     `prefixes` в `v6-sys.json`). Снимите каждое: `ip -6 rule del pref <номер>`. Маршруты:
+     `ip -6 route del local ::/0 dev lo table 200` и `ip -6 route del unreachable default table 199`;
+   - ip6tables: `ip6tables -D FORWARD -m connmark --mark 0x4b000000/0xff000000 -m comment --comment kaskad:compat -j ACCEPT`
+     и то же для `INPUT` с `kaskad:compat-in`;
+   - в конце — `rm /etc/kaskad/gw/v6-sys.json`.
+4. Удаление Kaskad (меню 15) при включённом IPv6 устройств снимает всё это само и возвращает прежние `sysctl` — и
+   тогда, когда `kaskadctl` не отвечает.
+
+**TrustTunnel и общий порт 443** — перед откатом на 3.3.7.15 или более раннюю, где их нет (если включали вход или
+выходы TrustTunnel или «Общий порт 443»):
+
+1. `kaskadctl site shared443 off` — TCP 443 возвращается прежнему хозяину (VLESS TLS или Reality и сайт за ним),
+   выданные ссылки не меняются. Если общий 443 не снять до отката, xray старой версии может уйти на запасной порт, и
+   VLESS по `домен:443` не откроется до следующего применения настроек. Проверить — `kaskadctl site shared443 status`.
+2. `kaskadctl gw tt-down` — снимает с машины сервер TrustTunnel, программы-клиенты выходов TrustTunnel, сторожевой
+   таймер TrustTunnel, его правила UFW и хук продления сертификата; записи TrustTunnel в настройках остаются.
+   Откатывайте версию, только когда команда ответила «Теперь можно вернуть прежнюю версию»; «Снято не всё» —
+   исправьте причину из ответа и повторите команду.
+3. Выходы TrustTunnel старая версия не знает: в группах работают остальные выходы, а устройствам с маршрутом прямо на
+   выход TrustTunnel до отката задайте другой выход. Устройства TrustTunnel после отката не подключаются.
+4. Остаются, но старой версией не читаются и не запускаются: пользователи `kaskad-tt`, `kaskad-ttc`, `kaskad-sni` и
+   каталоги `/usr/lib/kaskad/tt`, `/opt/kaskad/gw/tt`, `/etc/kaskad/gw/tt`, `/etc/kaskad/gw/ttc`, `/etc/kaskad/gw/sni`.
+   Вернулись на 3.3.7.16 — включите в панели протокол TrustTunnel («Протоколы») или выход TrustTunnel, общий порт
+   443 — снова в «Настройки › Домен и сайт».
+5. Среди оставшегося — секреты, их читает только root (копию ключа — ещё группа `kaskad-tt`): пароли устройств
+   TrustTunnel — `/etc/kaskad/gw/tt/credentials.toml`, ключи выходов TrustTunnel — `/etc/kaskad/gw/ttc/*.toml`, копия
+   закрытого ключа сертификата — `/opt/kaskad/gw/tt/tls/key.pem`. TrustTunnel больше не нужен — удалите их вместе с
+   каталогами: `rm -r /etc/kaskad/gw/tt /etc/kaskad/gw/ttc /opt/kaskad/gw/tt`.
+
+**Учёт по адресам (сторож «замолчал»)** — у сервера с двумя адресами одного семейства и больше 3.3.7.16 ставит свои
+цепочки и наборы nft: `gw_edge` и `gw_edge_ru` в таблице `ip kaskad`, `gw_edge6` в `ip6 kaskad6`. До отката снимать их
+бесполезно — сборщик ставит их снова раз в 2 мин. После отката на 3.3.7.15 они остаются в ядре до перезагрузки
+сервера. Они только считают пакеты (`policy accept`, ничего не режут), но при списках «Россия напрямую» правило
+`gw_edge` ссылается на набор `gw_ru`: пока правило стоит, выключение шлюза в старой версии не может снять этот набор
+отдельно и пересоздаёт всю таблицу `ip kaskad`. Снимите их сразу после отката — сначала цепочку, потом наборы (ответ
+«No such file or directory» — такого объекта нет):
+
+```bash
+nft list chains | grep gw_edge; nft list sets | grep gw_edge
+nft flush chain ip kaskad gw_edge; nft delete chain ip kaskad gw_edge
+nft delete set ip kaskad gw_edge; nft delete set ip kaskad gw_edge_ru
+nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft delete set ip6 kaskad6 gw_edge6
+```
+
+Файлы учёта и сторожа — `/var/lib/kaskad/gw/edge_ips.csv`, `edge_day.json` и `edge.json` — старая версия не читает;
+адреса, которые сторож убрал из выдачи, она выдаёт снова.
+
+**Выдача по нескольким IP, группы пользователей и шаблоны** — до отката шагов нет; после отката на 3.3.7.15:
+
+1. Подписки при обновлении в приложении: IPv4 — у всех адрес для клиентов (пользователи, которым выдавался другой
+   адрес, переедут на него; если «Принимать и выдавать» был только адрес для клиентов, ничего не меняется), IPv6 —
+   у всех строки одного из выдаваемых IPv6: «Строки IPv6» уровней и сервера не действуют. Порядок строк — прежний
+   (VLESS и Hysteria2 первыми), рецепты подписки и «Название подписки» не действуют: приложение может выбрать другой
+   сервер.
+2. Роли адресов остаются: «Не принимать» по-прежнему не принимает, файлы и QR на других адресах работают, пока адрес
+   принимает подключения. «Закрепить адрес», «Как раздавать», смена адреса раз в N дней (`--rotate`) и сторож не
+   действуют.
+3. Путь трафика пользователей и устройств — тот же, что в 3.3.7.16: группы и шаблоны уже вписаны в их поля. Сами
+   группы, шаблоны и рецепты остаются в настройках и не действуют.
+4. Вернулись на 3.3.7.16 — всё снова действует, подписки возьмут адреса выдачи при обновлении. Путь, который вы
+   поменяли в старой версии, — «своё»: метка шаблона или группы снимается, в журнале — запись. Выдачи старой
+   версии не записаны: какие файлы на каком адресе — по последней записи 3.3.7.16, возможна лишняя пометка «выдайте
+   заново».
+
+*In English.* Rolling back from 3.3.7.16 to 3.3.7.15 or earlier, in this order: `kaskadctl gw v6 off --yes` (if IPv6
+for devices was turned on), `kaskadctl site shared443 off` and `kaskadctl gw tt-down` (if the shared port 443 or
+TrustTunnel was turned on), the rollback of the version, then the accounting by address goes (if the server has two
+addresses of one family or more). The hand-out over several IPs, user groups and templates need no steps before the
+rollback — what changes after it, also below.
+
+**IPv6 for devices (IPv6 in the tunnel)** — before rolling back to 3.3.7.15 or earlier, where it is not:
+
+1. First turn IPv6 for devices off: `kaskadctl gw v6 off --yes`. The command takes everything away and brings back the
+   former `sysctl` values from `/etc/kaskad/gw/v6-sys.json`. Then — the steps below on TrustTunnel and the shared port
+   443 (if they were turned on), then the rollback of the version.
+2. The devices whose `.ovpn` files already have IPv6 are listed in `kaskadctl gw v6 show` (".ovpn files with IPv6").
+   Look at the list before the rollback: after it issue `.ovpn` to these devices again. The old version takes IPv6 out
+   of OpenVPN, and with such files IPv6 may go past the tunnel.
+3. If you forgot to turn it off, nothing leaks, but rules, services and `sysctl` values stay on the server. Take them
+   away by hand:
+   - the DNS services with IPv6: `systemctl disable --now kaskad-gw-dns6 kaskad-gw-dnsdirect6`, then delete their files
+     `kaskad-gw-dns6.service` and `kaskad-gw-dnsdirect6.service` from `/etc/systemd/system`;
+   - `sysctl` — the values from `/etc/kaskad/gw/v6-sys.json`, as they were before the switch-on: `forwarding` →
+     `sysctl -w net.ipv6.conf.all.forwarding=<value>`, each of `accept_ra` →
+     `sysctl -w net.ipv6.conf.<interface>.accept_ra=<value>`. Do not set `forwarding=0` blindly: it may break Docker or
+     a VPN next to Kaskad;
+   - the files: `rm /etc/sysctl.d/90-kaskad-v6.conf /etc/systemd/network/*.network.d/90-kaskad-v6.conf`. The drop-in
+     acts at the next bring-up of the network; do not restart the network now;
+   - the `ip -6 rule` rules of Kaskad: `to <prefix> lookup main`, `fwmark 0x300/0xff00 lookup 200` and
+     `from <prefix> fwmark 0/0xffff lookup 199` (usually the numbers 4001, 4003, 4004, but they may differ; the prefix —
+     from `prefixes` in `v6-sys.json`). Take each away: `ip -6 rule del pref <number>`. The routes:
+     `ip -6 route del local ::/0 dev lo table 200` and `ip -6 route del unreachable default table 199`;
+   - ip6tables: `ip6tables -D FORWARD -m connmark --mark 0x4b000000/0xff000000 -m comment --comment kaskad:compat -j ACCEPT`
+     and the same for `INPUT` with `kaskad:compat-in`;
+   - at the end — `rm /etc/kaskad/gw/v6-sys.json`.
+4. Removing Kaskad (menu 15) with IPv6 for devices on takes all this away by itself and brings back the former
+   `sysctl` — also when `kaskadctl` does not answer.
+
+**TrustTunnel and the shared port 443** — before rolling back to 3.3.7.15 or earlier, where they are not (if the
+TrustTunnel inbound or exits or "Shared port 443" were turned on):
+
+1. `kaskadctl site shared443 off` — TCP 443 goes back to its previous owner (VLESS TLS or Reality and the site behind
+   it); links already given stay the same. If the shared 443 is not taken away before the rollback, xray of the old
+   version may move to a spare port, and VLESS at `domain:443` does not open until the settings are applied again.
+   Check — `kaskadctl site shared443 status`.
+2. `kaskadctl gw tt-down` — takes off the machine the TrustTunnel server, the client programs of the TrustTunnel exits,
+   the TrustTunnel watchdog timer, its UFW rules and the certificate renewal hook; the TrustTunnel records in the
+   settings stay. Roll the version back only when the command says "The previous version can be brought back now";
+   "Not everything is down" — fix the cause it names and run the command again.
+3. The old version does not know TrustTunnel exits: in groups the other exits work, and give devices whose route goes
+   straight to a TrustTunnel exit another exit before the rollback. TrustTunnel devices do not connect after the
+   rollback.
+4. Left behind, but neither read nor started by the old version: the users `kaskad-tt`, `kaskad-ttc`, `kaskad-sni` and
+   the directories `/usr/lib/kaskad/tt`, `/opt/kaskad/gw/tt`, `/etc/kaskad/gw/tt`, `/etc/kaskad/gw/ttc`,
+   `/etc/kaskad/gw/sni`. Back on 3.3.7.16 — turn on the TrustTunnel protocol ("Protocols") or a TrustTunnel exit
+   in the panel, the shared port 443 — again in "Settings › Domain and site".
+5. Among what is left are secrets, readable by root only (the copy of the key — also by the group `kaskad-tt`): the
+   passwords of TrustTunnel devices — `/etc/kaskad/gw/tt/credentials.toml`, the keys of TrustTunnel exits —
+   `/etc/kaskad/gw/ttc/*.toml`, the copy of the certificate's private key — `/opt/kaskad/gw/tt/tls/key.pem`.
+   TrustTunnel is no longer needed — delete them with their directories:
+   `rm -r /etc/kaskad/gw/tt /etc/kaskad/gw/ttc /opt/kaskad/gw/tt`.
+
+**The accounting by address (the "went silent" watchdog)** — on a server with two addresses of one family or more
+3.3.7.16 puts its own nft chains and sets: `gw_edge` and `gw_edge_ru` in the table `ip kaskad`, `gw_edge6` in
+`ip6 kaskad6`. Taking them away before the rollback is no use — the collector puts them back every 2 min. After the
+rollback to 3.3.7.15 they stay in the kernel until the server reboots. They only count packets (`policy accept`,
+nothing is cut), but with the lists "Russia direct" the rule of `gw_edge` refers to the set `gw_ru`: while the rule
+stands, turning the gateway off in the old version cannot take that set away alone and creates the whole table
+`ip kaskad` anew. Take them away right after the rollback — the chain first, then the sets (the answer "No such file
+or directory" — there is no such object): the commands above, after "Учёт по адресам". The files of the accounting and
+the watchdog — `/var/lib/kaskad/gw/edge_ips.csv`, `edge_day.json` and `edge.json` — are not read by the old version;
+addresses the watchdog took out of the hand-out are handed out again.
+
+**The hand-out over several IPs, user groups and templates** — no steps before the rollback; after the rollback to
+3.3.7.15:
+
+1. Subscriptions, when the app refreshes them: IPv4 — the client address for everyone (users who were handed another
+   address move to it; if the client address was the only one to "Accept and hand out", nothing changes), IPv6 — the
+   lines of one of the handed-out IPv6 for everyone: the "IPv6 rows" of the levels and of the server do not act. The
+   order of the lines is the old one (VLESS and Hysteria2 first), the subscription recipes and the "Subscription name" do not
+   act: an app may pick another server.
+2. The roles of the addresses stay: "Don’t accept" still does not accept, files and QR on other addresses work while
+   that address takes connections. "Pin an address", "How to hand out", the change of the address every N days
+   (`--rotate`) and the watchdog do not act.
+3. The traffic path of users and devices is the same as on 3.3.7.16: groups and templates are already written into
+   their fields. The groups, templates and recipes themselves stay in the settings and do not act.
+4. Back on 3.3.7.16 — everything acts again, subscriptions take the addresses of the hand-out on refresh. A path you
+   changed in the old version is "own": the mark of the template or the group is taken off, the journal gets a line.
+   The issues of the old version are not recorded: which files are on which address — by the last record of 3.3.7.16,
+   an extra mark "issue again" may show.
 
 ### Документы
 

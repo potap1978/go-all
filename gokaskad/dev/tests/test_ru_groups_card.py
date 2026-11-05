@@ -105,9 +105,15 @@ def run(parts, script):
 
 # PLAN-order Ш4–Ш5: «Уровни» зовут порядок (Kit.orderMove … настоящие из kit.js; ручка и поведение списка — заглушки:
 # ORDER_LISTS — что передали Kit.orderList, LIFTED — какой ключ «поднят»)
-ORDER_CONSTS = ("perConn", "tierMode", "sameSet", "ORD_SHOWN", "ordHeld", "ordOpts", "OUT_TONE", "BY_OF")
+ORDER_CONSTS = ("perConn", "tierMode", "sameSet", "ORD_SHOWN", "ordHeld", "ordOpts", "OUT_TONE", "BY_OF",
+                # 3.3.7.16 (доска kaskad-groups-exits r1): показанные ряды, «не участвуют» тремя списками, «обычно N мс»,
+                # «Измерить скорость всех»
+                "ORD_FREE", "OUT_ORDER", "outSorted", "agoText", "USUAL_PCT", "SQ_MS", "SQ", "sqLive", "sqRecent", "sqFor", "sqItem", "sqSig", "upOn",
+                "backHeld")
 ORDER_FUNCS = ("ranksFit", "rankOf", "shownOrder", "ordModel", "ordApply", "ordMove", "ordArrow", "setMethod", "autoBack", "ordNote", "ordImpact",
-               "ordCell", "ordTip", "tolMs", "rowWhy", "ordVal", "ordBar", "wasOf", "colHead")
+               "ordCell", "ordTip", "tolMs", "rowWhy", "ordVal", "ordBar", "wasOf", "colHead",
+               "heldRank", "ordShowNew", "outKind", "rankIds", "previewRanks", "capAge", "outReason", "backLines", "backAction", "usualOf", "spdText",
+               "sqQueuedPos", "sqHead", "sqAsk", "sqStart", "sqStop")
 
 
 def order_scope():
@@ -121,7 +127,17 @@ def order_scope():
              "const ordInfo = (by) => ({ info: by });"
              # 3.3.7.15 F14 «Разложить заново»: строка «Уровни» с кнопкой (rgHead) и подсветка «Устройств» после
              # раскладки (rgUpdOf) — заглушки: строка — как раньше, подзаголовок; подсветки нет
-             "const rgHead = (gid, subEl) => subEl, rgUpdOf = () => false;"]
+             "const rgHead = (gid, subEl) => subEl, rgUpdOf = () => false;"
+             # 3.3.7.16: «Вернуть» — Kit.confirmAction заглушкой (что передали — в CONFIRMS); причины снятия словами —
+             # заглушки слов условий; очередь замера — SQ.q (sqSet/sqLoad — запись без опроса); FLIP — без анимации
+             "const CONFIRMS = []; Kit.confirmAction = (o) => { CONFIRMS.push(o); return { el: { ca: o.label, classList: { add() {} } }, open() {}, close() {} }; };"
+             "const reasonText = (r) => (r.reasons || []).map((x) => x.code).join(',');"
+             "const condText = (c) => c.metric + c.op + c.value, holdText = (h) => 'hold' + ((h && h.minutes) || 0);"
+             "const groupOf = (gid) => (forms[gid] ? forms[gid].base : null), readRev = () => 1, reread = () => {}, impact = (lines) => ({ impact: lines });"
+             "const POL = { policy: { probes: { speed: { max_mb: 10 } } } }, pol = () => POL;"
+             "const sqSet = (q) => { SQ.q = q; }, sqLoad = () => {}, flipPrep = () => null;"
+             "K.fmtTs = (x) => 'ts' + x; K.fmtDur = (x) => 'dur' + x; K.fmtBytes = (x) => 'B' + x; K.toast = (...a) => LOG.push(['toast'].concat(a)); K.refresh = () => {};"
+             "K.API = { exits: { manual: () => Promise.resolve({}), speedAll: (gid, b) => (K.SPEED ? K.SPEED(gid, b) : Promise.resolve({ queue: null })), speedStop: () => Promise.resolve({ queue: null }) } };"]
             + [jsparts.const(js, n) for n in ORDER_CONSTS] + [jsparts.function(js, n) for n in ORDER_FUNCS])
 
 

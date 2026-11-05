@@ -28,7 +28,7 @@ class TableTest(unittest.TestCase):
 
     def test_full_14_by_12(self):
         self.assertEqual(len(model.PLATFORMS), 14)
-        self.assertEqual(len(issue_os.TITLES), 13)                       # T12: + Hysteria2 (hy2)
+        self.assertEqual(len(issue_os.TITLES), 14)                       # T12: + Hysteria2 (hy2); В3: + tt
         sup = self.doc["support"]
         self.assertEqual(sorted(sup), sorted(model.PLATFORMS))
         for p in model.PLATFORMS:
@@ -71,6 +71,10 @@ class TableTest(unittest.TestCase):
         self.assertEqual(install_apps.order("huawei")[:2], ["l2tp", "pptp"])
         self.assertEqual(install_apps.order("keenetic")[0], "awg2")       # the main channel 5.1 takes 2.0
 
+    # TrustTunnel (step В3 of SPEC-TT): the icons are not in the product yet — the stores' pictures are taken only with
+    # the owner's leave (stand/logs/R-3317-TT-V3.md); until then the page shows the name without a picture.
+    ICONS_PENDING = {"trusttunnel", "trusttunnel-cli", "freetunnel"}
+
     def test_apps_links_icons_fakes(self):
         apps = self.doc["apps"]
         self.assertNotIn("nekobox", apps)                                   # stands still since 02.2026
@@ -79,7 +83,14 @@ class TableTest(unittest.TestCase):
                 for l in links:
                     self.assertRegex(l["url"], HTTPS, (i, plat))
                     self.assertNotIn("search", l["url"], (i, plat))        # a direct link by id, never a search
+            for f in ("fakes", "unverified"):
+                for plat in a.get(f) or []:
+                    self.assertIn(plat, model.PLATFORMS, (i, f))
             icon = a.get("icon")
+            if i in self.ICONS_PENDING:                                    # the name without a picture, nothing fetched
+                self.assertIsNone(icon, i)
+                self.assertFalse(os.path.exists(os.path.join(STATIC, "apps/%s.png" % i)), i)   # came: drop it here
+                continue
             self.assertEqual(icon, "apps/%s.png" % i)
             with open(os.path.join(STATIC, icon), "rb") as f:
                 head = f.read(24)
@@ -89,9 +100,7 @@ class TableTest(unittest.TestCase):
             self.assertTrue(64 <= w <= 96 and w == h, (i, w, h))
             self.assertLess(size, 20000, i)
             self.assertEqual(install_apps.icon_of(icon), icon)
-            for f in ("fakes", "unverified"):
-                for plat in a.get(f) or []:
-                    self.assertIn(plat, model.PLATFORMS, (i, f))
+        self.assertLessEqual(self.ICONS_PENDING, set(apps))                  # no stale name in the set
         self.assertEqual(install_apps.icon_of("../app.js"), "")
         with use_lang("ru"):
             ios = install_apps.block("vless", "ios")["apps"]

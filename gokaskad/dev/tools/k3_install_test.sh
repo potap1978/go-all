@@ -902,12 +902,17 @@ grep -qx "ExecStart=/bin/bash $KASKAD_DIR/egress/probe.sh" "$U/kaskad-egress-pro
   && ok "egress: служба xray бота ноги больше не поднимает и не снимает (--egress-awg-up → --egress-awg-routes, down убран), строка xray цела" || bad "egress" "$(cat "$U/kaskad-egress.service")"
 cmp -s "$U/my-helper.service" "$W/my-helper.orig" && ok "чужой юнит не тронут" || bad "чужой юнит изменён"
 [ "$(stat -c %a "$U/kaskad-bot.service" 2>/dev/null || stat -f %Lp "$U/kaskad-bot.service")" = "644" ] && ok "права юнита 0644" || bad "права юнита"
-grep -qx 'daemon-reload' "$CALLS/systemctl.log" && ! grep -qE '^(restart|start|stop)' "$CALLS/systemctl.log" && ok "daemon-reload, без перезапуска" || bad "systemctl" "$(cat "$CALLS/systemctl.log")"
+# 3.3.7.16 (REV-groups-exits п. 10): новый код — воркер «Измерить скорость всех» (временный юнит kaskad-gw-speedq: старый
+# код в памяти, модули — из нового каталога) останавливается, как «Остановить»; других остановок и перезапусков нет
+grep -qx 'daemon-reload' "$CALLS/systemctl.log" && ! grep -qE '^(restart|start)' "$CALLS/systemctl.log" \
+  && [ "$(grep -E '^stop' "$CALLS/systemctl.log")" = 'stop --no-block kaskad-gw-speedq.service' ] \
+  && ok "daemon-reload, без перезапуска; код сменился — остановлен только воркер очереди замеров (kaskad-gw-speedq)" || bad "systemctl" "$(cat "$CALLS/systemctl.log")"
 cmp -s "$S" "$O" && [ -f "$K3_OPT/lib/$SHA12/.ok" ] && ok "заодно: копия программы и код в /opt" || bad "post-update не подготовил /opt"
 [ ! -s "$CALLS/kaskadctl.log" ] && ok "движок legacy — службы движка nftables не трогаются" || bad "post-update на legacy позвал kaskadctl" "$(cat "$CALLS/kaskadctl.log")"
 : > "$CALLS/systemctl.log"; cp "$U/kaskad-bot.service" "$W/bot.1"
 bash "$S" --k3-post-update </dev/null >/dev/null 2>&1
-cmp -s "$U/kaskad-bot.service" "$W/bot.1" && ! grep -q 'daemon-reload' "$CALLS/systemctl.log" && ok "повторный запуск: ничего не меняет, без daemon-reload" || bad "повтор post-update" "$(cat "$CALLS/systemctl.log")"
+cmp -s "$U/kaskad-bot.service" "$W/bot.1" && ! grep -q 'daemon-reload' "$CALLS/systemctl.log" && ! grep -q 'kaskad-gw-speedq' "$CALLS/systemctl.log" \
+  && ok "повторный запуск: ничего не меняет, без daemon-reload и без остановки очереди замеров (код тот же)" || bad "повтор post-update" "$(cat "$CALLS/systemctl.log")"
 # 4.0-C: обновление не оставляет у установленной панели старый Type=simple. Ядро переписывает только её
 # существующий юнит и перечитывает systemd, без enable/start/restart; при смене кода это до try-restart панели.
 printf '[Service]\nType=simple\nExecStart=/old/panel\n' > "$U/kaskad-panel.service"; ln -sfn "oldlib000000" "$K3_OPT/lib/current"
@@ -2922,7 +2927,8 @@ GW_ISSUE='{"ok": true, "device": "d-00000001", "name": "Телефон", "kind":
  {"format": "fields", "title": "Данные для подключения", "body": [["Логин", "telefon-1a2b"], ["Пароль", "SECRETPASS"]], "filename": "", "notes": []}]}'
 gwf issue.json "$GW_ISSUE"
 o=$(printf '\n\n\n2\n\n\nМама\n2\n\n\n1\n\n0\n' | lib t_wiz 2>&1 | strip)
-exp="gw probe --json;gw inbound plan wg awg1 awg2 awg3 l2tp --json;gw exits --json;gw route direct --json;gw host --detect --json;gw inbound install wg --port 38211 --json;gw inbound install awg1 --port 31001 --awg-engine kernel --json;gw inbound install awg2 --port 41002 --json;gw inbound install awg3 --port 51003 --json;gw inbound install l2tp --json;gw enable --json;gw inbound list --json;gw user add Мама --json;gw offers --platform android --json;gw inbound list --json;gw device add u-00000001 Телефон --kind phone --platform android --access awg3 --json;gw issue d-00000001 --json;"
+# «2 — без VPN» на шаге «выходы» мастера и есть согласие «мимо выходов» (D1, 03.11): gw route direct --direct-ok
+exp="gw probe --json;gw inbound plan wg awg1 awg2 awg3 l2tp --json;gw exits --json;gw route direct --direct-ok --json;gw host --detect --json;gw inbound install wg --port 38211 --json;gw inbound install awg1 --port 31001 --awg-engine kernel --json;gw inbound install awg2 --port 41002 --json;gw inbound install awg3 --port 51003 --json;gw inbound install l2tp --json;gw enable --json;gw inbound list --json;gw user add Мама --json;gw offers --platform android --json;gw inbound list --json;gw device add u-00000001 Телефон --kind phone --platform android --access awg3 --json;gw issue d-00000001 --json;"
 [ "$(gw_seq)" = "$exp" ] && printf '%s' "$o" | grep -q 'WIZ=0' \
   && printf '%s' "$o" | grep -q '1) Да, ускорить модулем ядра (рекомендуется)' \
   && ok "по умолчанию — WireGuard, три линии AmneziaWG и L2TP/IPsec; порты из плана ядра (--port), вопрос о модуле ядра (Enter — да: --awg-engine kernel у первого входа AmneziaWG), маршрут «напрямую», включение, пользователь, устройство (Android: AmneziaWG 3.1 отмечен), выдача" \
@@ -3459,7 +3465,7 @@ printf '%s' "$o" | grep -q '^ *1) Вена (VLESS, 198.51.100.31) — работ
   && printf '%s' "$o" | grep -q '^ *2) Амстердам (AmneziaWG 2.0, 198.51.100.32) — не работает (рукопожатия нет)$' && ! printf '%s' "$o" | grep -q 'e-1111111111' \
   && printf '%s' "$o" | grep -q 'Маршрут по умолчанию: пул выходов; если выходы недоступны — как у группы (блок)' \
   && ok "таблица выходов: имя, вид и адрес без служебного id (работает / не работает с причиной), маршрут по умолчанию" || bad "экран выходов" "$o"
-gw_calls | grep -qx 'gw route exit:e-1111111111 --fail direct --json' && gw_calls | grep -qx 'gw route pool --fail direct --json' \
+gw_calls | grep -qx 'gw route exit:e-1111111111 --fail direct --json' && gw_calls | grep -qx 'gw route pool --fail direct --direct-ok --json' \
   && gw_calls | grep -qx 'gw exit e-1111111111 --disable --json' && printf '%s' "$o" | grep -q 'ADD-KEY:vless://NEWKEY' \
   && printf '%s' "$o" | grep -q 'Выход — ваш зарубежный VPN. Его ключ (vless, hy2, ss, trojan, vmess, vpn://):' \
   && printf '%s' "$o" | grep -q '✓ Выход работает: через него открывается интернет' && ! printf '%s' "$o" | grep -q 'Telegram доступен' \
@@ -3625,7 +3631,7 @@ o=$(printf '2\n1\n\n0\n' | lib t_groups 2>&1 | strip)
 printf '%s' "$o" | grep -q 'Маршрут по умолчанию: выход «Рига»; если выходы недоступны — как у группы (блок)\.' \
   && printf '%s' "$o" | grep -q 'Выход недоступен — сначала другие выходы группы «Основная»\.' \
   && printf '%s' "$o" | grep -q '2) Нет, оставить «как у группы»' && printf '%s' "$o" | grep -q 'Выбор \[2\]' \
-  && gw_calls | grep -qx 'gw route exit:e-2222222222 --fail direct --json' \
+  && gw_calls | grep -qx 'gw route exit:e-2222222222 --fail direct --direct-ok --json' \
   && printf '%s' "$o" | grep -q '\[OK\] Сохранено: при отказе — напрямую\.' \
   && ok "маршрут через выход: «сначала — другие выходы группы «Основная»», переключение на «напрямую» — цифрами (Выбор [2])" \
   || bad "маршрут через выход: подписи fail" "$(gw_seq) | $o"
@@ -3669,14 +3675,36 @@ o=$(lib t_acts 2>&1)
 gw_route_st group:g-1a2b3c block
 : > "$CALLS/kaskadctl.log"
 o=$(printf '2\n\n0\n' | lib t_groups 2>&1 | strip)
-gw_calls | grep -qx 'gw route group:g-1a2b3c --fail direct --json' && ! printf '%s' "$o" | grep -q 'с адреса этого сервера' \
+# вопроса не было — и --direct-ok нет (04.11): согласие дают только «1) Да»
+[ "$(gw_calls | grep '^gw route')" = 'gw route group:g-1a2b3c --fail direct --json' ] && ! printf '%s' "$o" | grep -q 'с адреса этого сервера' \
   && ! printf '%s' "$o" | grep -q 'Переключить «если выходы недоступны»' && printf '%s' "$o" | grep -q '\[OK\] Сохранено: при отказе — напрямую\.' \
-  && ok "группа и так «с сервера напрямую»: «→ напрямую» — без тревоги и вопроса" || bad "fail без тревоги" "$(gw_seq) | $o"
+  && ok "группа и так «с сервера напрямую»: «→ напрямую» — без тревоги и вопроса, и без --direct-ok" || bad "fail без тревоги" "$(gw_seq) | $o"
+# меню прочло «группа — с сервера напрямую», а ядро считает иначе (группу сменили в панели): отказ ядра — его список и
+# вопрос цифрами; «2) Нет» — одна запись без --direct-ok и «Не изменено»; «1) Да» — повтор с --direct-ok
+gwf route.once.json '{"ok": false, "code": 3, "error": "1 устройство пойдёт мимо выходов — подтвердите.\nПойдут мимо выходов (1 устройство):\n  «Планшет» (Петя) — напрямую\nПовторите с --direct-ok, если это и нужно.", "data": {"need": "direct_ok", "direct": [{"device": {"id": "d-1", "name": "Планшет"}, "user": {"id": "u-1", "name": "Петя"}}]}}'
+gwf route.once.rc 3
+: > "$CALLS/kaskadctl.log"
+o=$(printf '2\n2\n\n0\n' | lib t_groups 2>&1 | strip)
+[ "$(gw_calls | grep '^gw route')" = 'gw route group:g-1a2b3c --fail direct --json' ] \
+  && printf '%s' "$o" | grep -q '«Планшет» (Петя) — напрямую' && ! printf '%s' "$o" | grep -q 'Повторите с --direct-ok' \
+  && printf '%s' "$o" | grep -qx 'Переключить «если выходы недоступны» на «напрямую»?' && printf '%s' "$o" | grep -qx ' 2) Нет, оставить «как у группы»' \
+  && printf '%s' "$o" | grep -q 'Не изменено: при отказе — как у группы (с сервера напрямую)\.' && ! printf '%s' "$o" | grep -q '\[ERROR\]\|\[OK\] Сохранено' \
+  && ok "без вопроса меню, а ядро просит согласия: его список и «1) Да 2) Нет»; «2» — --direct-ok не передаётся, «Не изменено»" \
+  || bad "fail без тревоги: отказ ядра, «2»" "$(gw_seq) | $o"
+gwf route.once.json '{"ok": false, "code": 3, "error": "1 устройство пойдёт мимо выходов — подтвердите.\nПовторите с --direct-ok, если это и нужно.", "data": {"need": "direct_ok", "direct": []}}'
+gwf route.once.rc 3
+: > "$CALLS/kaskadctl.log"
+o=$(printf '2\n1\n\n0\n' | lib t_groups 2>&1 | strip)
+[ "$(gw_calls | grep '^gw route' | tr '\n' ';')" = 'gw route group:g-1a2b3c --fail direct --json;gw route group:g-1a2b3c --fail direct --direct-ok --json;' ] \
+  && printf '%s' "$o" | grep -q '\[OK\] Сохранено: при отказе — напрямую\.' \
+  && ok "без вопроса меню, ядро просит согласия: «1» — та же запись с --direct-ok" || bad "fail без тревоги: отказ ядра, «1»" "$(gw_seq) | $o"
+rm -f "$FAKE_DIR/gw/route.once.json" "$FAKE_DIR/gw/route.once.rc"
 gw_route_st exit:e-2222222222 block
 : > "$CALLS/kaskadctl.log"
 o=$(printf '2\n2\n\n0\n' | lib t_groups 2>&1 | strip)
 printf '%s' "$o" | grep -q 'Переключить «если выходы недоступны» на «напрямую»?' && ! gw_calls | grep -q -- '--fail direct' \
-  && ok "группа «Основная» — блок: «→ напрямую» по-прежнему с вопросом, «2» — ничего" || bad "fail с вопросом" "$(gw_seq) | $o"
+  && ! gw_calls | grep -q -- '--direct-ok' \
+  && ok "группа «Основная» — блок: «→ напрямую» по-прежнему с вопросом, «2) Нет» — ничего (ни записи, ни --direct-ok)" || bad "fail с вопросом" "$(gw_seq) | $o"
 # «Состояние» (17 → 5): шаг группы маршрута — из gw status (default_route, groups), как в 17 → 3 (REV-s1-t10 №3)
 gwf status.json '{"ok": true, "enabled": true, "host": "203.0.113.10", "inbounds": [], "dns": {"active": true}, "problems": [],
  "exits": [{"id": "e-1111111111", "name": "Вена", "kind": "vless", "host": "198.51.100.31", "usable": true, "enabled": true, "state": "alive"}],
@@ -6953,7 +6981,7 @@ o=$(CYR_OK='\[тТ\]|\[зЗ\]' code_cyr make_ping_bar ping_live ping_menu add_mo
     k3_read_threshold monitoring_menu k3_backups_rm_ok k3_backups_count full_uninstall k3_uninstall_iptables \
     k3_logrotate_install k3_host_files_remove k3_ufw_sweep k3_leg_routes_remove k3_units_ours k3_units_stop_all \
     k3_units_off k3_units_sweep k3_our_path k3_kill_ours k3_panel_present k3_panel_uninstall k3_site_uninstall_fallback \
-    k3_accel_hooks k3_accel_present k3_accel_uninstall k3_gw_pkgs_ours k3_build_pkgs_ours k3_gw_fallback_extra show_instructions)
+    k3_accel_hooks k3_accel_present k3_accel_uninstall k3_gw_pkgs_ours k3_build_pkgs_ours k3_gw_fallback_extra k3_gw_fallback_v6 show_instructions)
 [ -z "$o" ] && ok "6, 7, 13, 15: в коде функций нет русского текста (кроме журнала и N/P русской раскладки)" || bad "6, 7, 13, 15: русский в коде" "$o"
 # (б) 6 «Ping (live)»: одна проба (ответ и тишина), выход из цикла — первым sleep
 t_ping50() { k3_lang_set "$1"; get_target_ips() { printf '%s\n' 203.0.113.5 198.51.100.7; }; get_port_for_ip() { echo 443; }
@@ -8216,6 +8244,184 @@ jq '.forwards |= map(if .port == 443 then . + {"name": "Офис\u009b2J\u009d52
   && mv "$W/st57r" "$KASKAD_DIR/state.json"
 printf 'tcp|443|2.2.2.2:443|0|0\n' > "$FAKE_DIR/fwd_list_traffic"
 t57r "имя проброса (меню 5)" "$(printf '0\n' | lib t_fwdlist 2>&1)" '· Офис 2J 52;c;SGk= X\n'
+
+echo "── 58. TrustTunnel (3.3.7.17, SPEC-TT §6.5, §3.6): строка в «Протоколы», удаление без ядра ──"
+use_root tt-line; fake_ctl
+gw_st true '{"wg": {"enabled": true, "port": 51820}, "tt": {"enabled": true, "port": 24443}}' 1 0
+gwf inbound_list.json "$(gw_list "wg" | jq -c '.inbounds += [{"kind": "tt", "title": "TrustTunnel", "engine": "trusttunnel_endpoint", "available": true, "installed": true, "enabled": true, "running": true, "ports": ["24443/tcp", "24443/udp"], "devices": 2, "sessions": 0}]')"
+gwf tt.show.json '{"ok": true, "kind": "tt", "installed": true, "enabled": true, "running": true, "ports_view": [{"proto": "tcp", "port": "24443"}, {"proto": "udp", "port": "24443"}], "devices": 2, "cert": {"mode": "self", "fp": "ab12"}, "shared443": true, "down": null, "warnings": []}'
+t_ttproto() { K3_TEST_TTY=1; k3_gw_protocols; }
+t_ttcard() { K3_TEST_TTY=1; k3_gw_tt_card; }
+n_tt=$(jq '.inbounds | length' "$FAKE_DIR/gw/inbound_list.json")
+o=$(printf '%s\n7\n0\n0\n' "$n_tt" | K3_TERM_COLS=80 lib t_ttproto 2>&1 | strip)
+printf '%s' "$o" | flat | grep -q 'TrustTunnel — вкл., порт 24443/tcp, 24443/udp, устройств: 2, сертификат: самоподписанный (он в самой ссылке; надёжнее — домен)' \
+  && printf '%s' "$o" | flat | grep -q 'Общий 443: вкл. — перед откатом версии: kaskadctl site shared443 off' \
+  && printf '%s' "$o" | flat | grep -q 'Настройка — в панели («Протоколы» → TrustTunnel) или kaskadctl gw tt show' \
+  && printf '%s' "$o" | grep -q 'Здесь только 0 — назад\.' \
+  && printf '%s' "$o" | grep -q '━━━ 🌐 TrustTunnel ━━━' \
+  && ! printf '%s' "$o" | awk '/━━━ 🌐 TrustTunnel ━━━/ {f=1; next} /━━━ / {f=0} f' | grep -q '^ *[1-9][0-9]*) ' \
+  && gw_calls | grep -qx 'gw tt show --json' && ! gw_calls | grep -q 'gw inbound \(install\|uninstall\|enable\|disable\|port\|option\) tt' \
+  && ! printf '%s' "$o" | grep -q 'tt://' \
+  && ok "«Протоколы» → TrustTunnel: строка состояния (порт TCP и UDP, устройства, самоподписанный), «общий 443 — перед откатом», пунктов настройки и ссылок нет" \
+  || bad "строка TrustTunnel" "$(gw_seq) | $o"
+o=$(printf '0\n' | KASKAD_LANG=en K3_TERM_COLS=80 lib t_ttcard 2>&1 | strip)
+printf '%s' "$o" | flat | grep -q 'TrustTunnel — on, port 24443/tcp, 24443/udp, devices: 2, certificate: self-signed' \
+  && printf '%s' "$o" | flat | grep -q 'Shared 443: on — before rolling the version back: kaskadctl site shared443 off' \
+  && ok "TrustTunnel по-английски (KASKAD_LANG=en)" || bad "TrustTunnel: en" "$o"
+gwf tt.show.json '{"ok": true, "kind": "tt", "installed": false, "shared443": false, "down": {"at": 1762000000}, "warnings": []}'
+o=$(printf '0\n' | K3_TERM_COLS=80 lib t_ttcard 2>&1 | strip)
+printf '%s' "$o" | flat | grep -q 'TrustTunnel снят командой kaskadctl gw tt-down: выходы TrustTunnel не поднимутся, пока в панели не включат протокол («Протоколы») или выход TrustTunnel' \
+  && printf '%s' "$o" | flat | grep -q 'TrustTunnel не установлен' && ! printf '%s' "$o" | grep -q 'Общий 443' \
+  && ok "TrustTunnel снят (tt-down): строка «снят … включить снова», без «общего 443»" || bad "TrustTunnel: снят" "$o"
+
+# REV-3317-TT-V1 З-5: удаление без ядра снимает и TrustTunnel — экземпляры сайдкаров (ссылки *.wants), сторож, хук
+# certbot, пользователей, программы и копии ключа домена в /opt/kaskad/gw (tt, tls-hy2, tls); чужой хук остаётся
+use_root tt-fallback
+u=$(U3)
+mkdir -p "$u/multi-user.target.wants" "$u/timers.target.wants" "$KASKAD_DIR/gw/tt" "$K3_OPT/gw/tt/tls" "$K3_OPT/gw/tls-hy2/domain" \
+         "$K3_OPT/gw/tls" "$KASKAD_ROOT/usr/lib/kaskad/tt/1.1.0" "$KASKAD_ROOT/etc/letsencrypt/renewal-hooks/deploy" \
+         "$u/kaskad-gw-xray.service.wants" "$KASKAD_ROOT/run/kaskad-sni" "$KASKAD_ROOT/etc/tmpfiles.d"
+# REV-3317-TT-V4a С-2: разборщик 443 — каталог /run/kaskad-sni и его строка tmpfiles уходят ДО userdel kaskad-sni;
+# ссылка *.wants его юнита (WantedBy=kaskad-gw-xray.service) — тоже, даже висячая
+printf 'd /run/kaskad-sni 0750 kaskad-sni kaskad-sni -\n' > "$KASKAD_ROOT/etc/tmpfiles.d/kaskad-sni.conf"
+printf 'x\n' > "$KASKAD_ROOT/etc/tmpfiles.d/mine.conf"
+ln -sf ../kaskad-gw-sni.service "$u/kaskad-gw-xray.service.wants/kaskad-gw-sni.service"
+for x in kaskad-gw-tt.service kaskad-gw-ttc@.service kaskad-gw-tt-watch.service kaskad-gw-tt-watch.timer; do printf '[Unit]\n' > "$u/$x"; done
+ln -sf ../kaskad-gw-ttc@.service "$u/multi-user.target.wants/kaskad-gw-ttc@e-1a2b3c4d5e.service"
+ln -sf ../kaskad-gw-tt-watch.timer "$u/timers.target.wants/kaskad-gw-tt-watch.timer"
+ln -sf ../kaskad-gw-tt-restart.timer "$u/timers.target.wants/kaskad-gw-tt-restart.timer"   # висячая: файла уже нет
+for x in "$K3_OPT/gw/tt/tls/key.pem" "$K3_OPT/gw/tls-hy2/domain/key.pem" "$K3_OPT/gw/tls/key.pem" "$KASKAD_DIR/gw/tt/credentials.toml"; do
+    printf 'secret\n' > "$x"
+done
+printf 'x\n' > "$KASKAD_ROOT/usr/lib/kaskad/tt/1.1.0/trusttunnel_endpoint"
+printf '#!/bin/sh\n' > "$KASKAD_ROOT/etc/letsencrypt/renewal-hooks/deploy/50-kaskad-tt"
+printf '#!/bin/sh\n' > "$KASKAD_ROOT/etc/letsencrypt/renewal-hooks/deploy/90-mine"
+printf '%s\n' kaskad-tt kaskad-ttc kaskad-sni > "$FAKE_DIR/users"
+cat > "$W/bin/getent" <<'MOCK'
+#!/usr/bin/env bash
+[ "$1" = passwd ] && grep -qx -- "$2" "$FAKE_DIR/users" 2>/dev/null
+MOCK
+cat > "$W/bin/userdel" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS/userdel.log"
+for x in "$KASKAD_ROOT/run/kaskad-sni" "$KASKAD_ROOT/etc/tmpfiles.d/kaskad-sni.conf" "$KASKAD_ROOT/usr/lib/kaskad/tt"; do
+    { [ -e "$x" ] || [ -L "$x" ]; } && printf '%s: %s\n' "$*" "${x#"$KASKAD_ROOT"}" >> "$CALLS/userdel_early.log"
+done
+exit 0
+MOCK
+chmod +x "$W/bin/getent" "$W/bin/userdel"
+lib k3_gw_teardown_fallback >/dev/null 2>&1
+left=""
+for x in "$u/kaskad-gw-tt.service" "$u/kaskad-gw-ttc@.service" "$u/multi-user.target.wants/kaskad-gw-ttc@e-1a2b3c4d5e.service" \
+         "$u/kaskad-gw-tt-watch.service" "$u/kaskad-gw-tt-watch.timer" "$u/timers.target.wants/kaskad-gw-tt-watch.timer" \
+         "$u/timers.target.wants/kaskad-gw-tt-restart.timer" "$u/kaskad-gw-xray.service.wants/kaskad-gw-sni.service" \
+         "$KASKAD_ROOT/run/kaskad-sni" "$KASKAD_ROOT/etc/tmpfiles.d/kaskad-sni.conf" \
+         "$KASKAD_DIR/gw" "$K3_OPT/gw/tt" "$K3_OPT/gw/tls-hy2" "$K3_OPT/gw/tls" "$KASKAD_ROOT/usr/lib/kaskad/tt" \
+         "$KASKAD_ROOT/etc/letsencrypt/renewal-hooks/deploy/50-kaskad-tt"; do
+    { [ -e "$x" ] || [ -L "$x" ]; } && left+="${x#"$KASKAD_ROOT"} "
+done
+st_ttc=$(grep -nF 'stop kaskad-gw-ttc@*.service kaskad-gw-tt-watch.timer kaskad-gw-tt-restart.timer' "$CALLS/systemctl.log" | head -1 | cut -d: -f1)
+rm_tpl=$(grep -nF 'disable kaskad-gw-ttc@.service' "$CALLS/systemctl.log" | head -1 | cut -d: -f1)
+[ -z "$left" ] && [ -e "$KASKAD_ROOT/etc/letsencrypt/renewal-hooks/deploy/90-mine" ] && [ -e "$KASKAD_ROOT/etc/tmpfiles.d/mine.conf" ] \
+  && [ ! -s "$CALLS/userdel_early.log" ] \
+  && [ "$(sort "$CALLS/userdel.log" 2>/dev/null | tr '\n' ' ')" = "kaskad-sni kaskad-tt kaskad-ttc " ] \
+  && [ -n "$st_ttc" ] && { [ -z "$rm_tpl" ] || [ "$st_ttc" -lt "$rm_tpl" ]; } \
+  && ok "без ядра: TrustTunnel снят целиком — сайдкары по маске раньше шаблона, сторож, хук certbot (чужой цел), программы, копии ключей в /opt/kaskad/gw, каталог и строка tmpfiles разборщика 443 (чужая цела), потом пользователи" \
+  || bad "без ядра: хвосты TrustTunnel" "left: $left | userdel: $(cat "$CALLS/userdel.log" 2>/dev/null) | до файлов: $(cat "$CALLS/userdel_early.log" 2>/dev/null) | $(cat "$CALLS/systemctl.log")"
+rm -f "$W/bin/getent" "$W/bin/userdel"
+
+echo "── 59. IPv6 устройств (V6T, REV-3317-V6T-V5 С-V6): удаление без ядра возвращает систему как до включения ──"
+# sysctl: -n — значение из $FAKE_DIR/sysctl/<ключ> («/» ключа — «%»), -w — запись туда же; ip -6 rule show — из файла; ip6tables -D — по
+# строкам $FAKE_DIR/ip6t.<цепочка>. Общий журнал order.log — порядок: forwarding назад раньше, чем уходит выключатель.
+cat > "$W/bin/sysctl" <<'MOCK'
+#!/usr/bin/env bash
+printf 'sysctl %s\n' "$*" >> "$CALLS/order.log"
+case "$1" in
+  -n) k="$2"; cat "$FAKE_DIR/sysctl/${k//\//%}" 2>/dev/null || exit 1 ;;
+  -w) printf '%s\n' "$2" >> "$CALLS/sysctl_w.log"; k="${2%%=*}"; printf '%s\n' "${2#*=}" > "$FAKE_DIR/sysctl/${k//\//%}" ;;
+esac
+exit 0
+MOCK
+cat > "$W/bin/ip" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS/ip.log"; printf 'ip %s\n' "$*" >> "$CALLS/order.log"
+[ "$*" = "-6 rule show" ] && cat "$FAKE_DIR/ip6_rules" 2>/dev/null
+exit 0
+MOCK
+cat > "$W/bin/ip6tables" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS/ip6tables.log"
+[ "$1" = "-w" ] && shift 2
+[ "$1" = "-D" ] || exit 0
+f="$FAKE_DIR/ip6t.$2"; shift 2; spec="$*"
+n=$(grep -nxF -- "$spec" "$f" 2>/dev/null | head -1 | cut -d: -f1); [ -n "$n" ] || exit 1
+awk -v n="$n" 'NR!=n' "$f" > "$f.t" && mv "$f.t" "$f"
+MOCK
+chmod +x "$W/bin/sysctl" "$W/bin/ip" "$W/bin/ip6tables"
+v6fb_root() {
+    use_root "$1"
+    mkdir -p "$KASKAD_DIR/gw" "$FAKE_DIR/sysctl" "$KASKAD_ROOT/etc/sysctl.d" \
+             "$KASKAD_ROOT/etc/systemd/network/10-netplan-eth0.network.d" "$KASKAD_ROOT/etc/systemd/network/20-mine.network.d"
+    printf '1\n' > "$FAKE_DIR/sysctl/net.ipv6.conf.all.forwarding"
+    printf '2\n' > "$FAKE_DIR/sysctl/net.ipv6.conf.eth0.accept_ra"
+    printf '2\n' > "$FAKE_DIR/sysctl/net.ipv6.conf.eth0%100.accept_ra"     # точка имени — «/» в ключе sysctl
+    printf '2\n' > "$FAKE_DIR/sysctl/net.ipv6.conf.eth1.accept_ra"         # было 2 и до нас: не трогаем
+    printf '0\n' > "$FAKE_DIR/sysctl/net.ipv6.conf.eth2.accept_ra"         # сменили после нас: остаётся
+    printf 'net.ipv6.conf.all.forwarding = 1\n' > "$KASKAD_ROOT/etc/sysctl.d/90-kaskad-v6.conf"
+    printf 'x\n' > "$KASKAD_ROOT/etc/sysctl.d/99-mine.conf"
+    printf '[Network]\nIPv6AcceptRA=yes\n' > "$KASKAD_ROOT/etc/systemd/network/10-netplan-eth0.network.d/90-kaskad-v6.conf"
+    printf 'x\n' > "$KASKAD_ROOT/etc/systemd/network/20-mine.network.d/50-mine.conf"
+    printf '%s\n' '0:	from all lookup local' '4001:	from all to fd12:3456:789a::/48 lookup main' \
+        '4002:	from fd99::/48 fwmark 0/0xffff lookup 199' '4003:	from all fwmark 0x300/0xff00 lookup 200' \
+        '4104:	from fd12:3456:789a::/48 fwmark 0/0xffff lookup 199 proto static' \
+        '4005:	from all to fd55::/48 lookup main' '4006:	from 2001:db8::/32 lookup 777' \
+        '4007:	from all to fd12:3456:789a::/48 lookup 300' '32766:	from all lookup main' > "$FAKE_DIR/ip6_rules"
+    local c='-m connmark --mark 0x4b000000/0xff000000 -m comment --comment'
+    printf '%s\n' "$c kaskad:compat -j ACCEPT" '-m comment --comment mine -j ACCEPT' "$c kaskad:compat -j ACCEPT" > "$FAKE_DIR/ip6t.FORWARD"
+    printf '%s\n' "$c kaskad:compat-in -j ACCEPT" > "$FAKE_DIR/ip6t.INPUT"
+    : > "$CALLS/ip.log"; : > "$CALLS/order.log"
+}
+v6fb_root v6-fallback
+printf '%s\n' '{"forwarding": "0", "accept_ra": {"eth2": "1", "eth0": "1", "eth0.100": "0", "eth1": "2", "bad;rm": "1"},' \
+    ' "networkd": ["10-netplan-eth0.network"], "made": ["/etc/systemd/network/10-netplan-eth0.network.d", "/etc/x"],' \
+    ' "prefixes": ["fd12:3456:789a::/48", "fd99::/48"]}' > "$KASKAD_DIR/gw/v6-sys.json"
+mkdir -p "$KASKAD_ROOT/etc/x"                                   # «made» не нашего вида: rmdir не зовётся
+lib k3_gw_teardown_fallback >/dev/null 2>&1
+miss=""
+for c in '-6 rule del pref 4001 to fd12:3456:789a::/48 lookup main' '-6 rule del pref 4002 from fd99::/48 fwmark 0x0/0xffff lookup 199' \
+         '-6 rule del pref 4003 fwmark 0x300/0xff00 lookup 200' \
+         '-6 rule del pref 4104 from fd12:3456:789a::/48 fwmark 0x0/0xffff lookup 199' \
+         '-6 route del local ::/0 dev lo table 200' '-6 route del unreachable default table 199'; do
+    grep -qxF -- "$c" "$CALLS/ip.log" || miss+="$c; "
+done
+fw=$(grep -nxF 'sysctl -w net.ipv6.conf.all.forwarding=0' "$CALLS/order.log" | head -1 | cut -d: -f1)
+kill=$(grep -nF 'lookup 199' "$CALLS/order.log" | head -1 | cut -d: -f1)
+[ "$(cat "$CALLS/sysctl_w.log" 2>/dev/null | tr '\n' ' ')" = "net.ipv6.conf.all.forwarding=0 net.ipv6.conf.eth0.accept_ra=1 net.ipv6.conf.eth0/100.accept_ra=0 " ] \
+  && [ -n "$fw" ] && [ -n "$kill" ] && [ "$fw" -lt "$kill" ] \
+  && ok "без ядра, IPv6 устройств: forwarding и accept_ra — прежние значения из v6-sys.json (не слепой 0), только где ещё наши; раньше выключателя" \
+  || bad "без ядра: sysctl IPv6 не возвращён" "$(cat "$CALLS/sysctl_w.log" 2>/dev/null) | $(cat "$CALLS/order.log")"
+[ -z "$miss" ] && ok "без ядра, IPv6 устройств: ip -6 rule шлюза (любой pref, с proto), local ::/0 в 200 и unreachable в 199 — убраны" \
+  || bad "без ядра: правила IPv6 остались" "$miss"
+! grep -qE 'fd55|2001:db8|lookup 777|lookup 300|^-6 route (del|flush) .*table (199|200)$' <(grep -v -e '^-6 route del local ::/0 dev lo table 200$' \
+    -e '^-6 route del unreachable default table 199$' "$CALLS/ip.log") \
+  && ok "без ядра, IPv6 устройств: чужие правила (префикс не из записи, другая таблица) и чужие маршруты таблиц не тронуты" \
+  || bad "без ядра: задеты чужие правила IPv6" "$(cat "$CALLS/ip.log")"
+[ "$(cat "$FAKE_DIR/ip6t.FORWARD")" = "-m comment --comment mine -j ACCEPT" ] && [ ! -s "$FAKE_DIR/ip6t.INPUT" ] \
+  && ok "без ядра, IPv6 устройств: двойники ip6tables kaskad:compat (обе копии) и kaskad:compat-in сняты, чужое правило цело" \
+  || bad "без ядра: ip6tables" "$(cat "$FAKE_DIR/ip6t.FORWARD" "$FAKE_DIR/ip6t.INPUT") | $(cat "$CALLS/ip6tables.log")"
+[ ! -e "$KASKAD_ROOT/etc/sysctl.d/90-kaskad-v6.conf" ] && [ ! -e "$KASKAD_ROOT/etc/systemd/network/10-netplan-eth0.network.d" ] \
+  && [ -e "$KASKAD_ROOT/etc/sysctl.d/99-mine.conf" ] && [ -e "$KASKAD_ROOT/etc/systemd/network/20-mine.network.d/50-mine.conf" ] \
+  && [ ! -e "$KASKAD_DIR/gw" ] && [ -d "$KASKAD_ROOT/etc/x" ] \
+  && ok "без ядра, IPv6 устройств: 90-kaskad-v6.conf в sysctl.d и drop-in networkd (с нашим пустым каталогом) — убраны, чужие файлы целы" \
+  || bad "без ядра: файлы IPv6" "$(find "$KASKAD_ROOT/etc/sysctl.d" "$KASKAD_ROOT/etc/systemd/network" 2>/dev/null | tr '\n' ' ')"
+# записи нет (IPv6 устройств не включали) — ни одной команды IPv6 (И-5), файлы с тем же именем не наши
+v6fb_root v6-fallback-none
+lib k3_gw_teardown_fallback >/dev/null 2>&1
+! grep -q '^-6 ' "$CALLS/ip.log" && [ ! -s "$CALLS/sysctl_w.log" ] && ! grep -q '^sysctl' "$CALLS/order.log" && [ ! -s "$CALLS/ip6tables.log" ] \
+  && [ -e "$KASKAD_ROOT/etc/sysctl.d/90-kaskad-v6.conf" ] \
+  && ok "без ядра, IPv6 устройств не включали (нет v6-sys.json): ни sysctl, ни ip -6, ни ip6tables" \
+  || bad "без ядра без записи: лишние команды IPv6" "$(cat "$CALLS/ip.log") | $(cat "$CALLS/order.log")"
+rm -f "$W/bin/sysctl" "$W/bin/ip6tables"; cp "$W/ip-noop" "$W/bin/ip"
 
 echo ""
 if [ "$FAILED" = "0" ]; then echo "  ВСЁ ЗЕЛЕНО ($PASSED)"; exit 0; fi

@@ -1,0 +1,26 @@
+[Unit]
+Description=Kaskad 3 gateway: TrustTunnel exit %i (trusttunnel_client 1.1.11)
+After=network-online.target kaskad-net.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=kaskad-ttc
+Group=kaskad-ttc
+ExecCondition=+/opt/kaskad/bin/kaskadctl gw tt-ok
+LoadCredential=ttc.toml:/etc/kaskad/gw/ttc/%i.toml
+ExecStart=/usr/lib/kaskad/tt/1.1.11/trusttunnel_client --config %d/ttc.toml
+Restart=always
+RestartSec=2
+MemoryMax=128M
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

@@ -217,6 +217,6 @@ class LineWidthTest(unittest.TestCase):
         self.assertNotIn("--spark-w: 140px", css)
         self.assertNotIn(".gx-xt--k1 .kk-act__v", css)
         self.assertRegex(css, r"\.kk-act__v \{ display: none; flex: none; width: var\(--act-vw\);[^}]*text-align: right")
-        self.assertIn("calc(140px + 8px + var(--act-vw)) 52px; }", sty)
+        self.assertIn("calc(140px + 8px + var(--act-vw)) 28px; }", sty)          # 3.3.7.16 (доска groups-exits r1): «⋯» — 28 у «Средне»
         self.assertIn(".gx-xt--exa .kk-act__v { display: block; }", sty)
         self.assertNotRegex(sty, r"minmax\((96|200)px, 1fr\)")          # у «Выходов» колонка линии свободную ширину не берёт

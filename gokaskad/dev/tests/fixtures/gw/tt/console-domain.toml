@@ -1,0 +1,18 @@
+loglevel = "info"
+vpn_mode = "general"
+killswitch_enabled = true
+exclusions = []
+
+[endpoint]
+hostname = "vpn.example.com"
+addresses = ["192.0.2.10:443", "[2001:db8:10::5]:443"]
+custom_sni = "k7m2q9xa.vpn.example.com"
+has_ipv6 = true
+username = "dev-0001"
+password = "Tt-pw-0001-abcdefghijk"
+skip_verification = false
+upstream_protocol = "http2"
+dns_upstreams = ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]
+
+[listener.tun]
+included_routes = ["0.0.0.0/0", "2000::/3"]

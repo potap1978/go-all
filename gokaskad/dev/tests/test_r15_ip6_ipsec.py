@@ -54,7 +54,10 @@ class Ip6IpsecTest(GwCase):
         st = self.ikev2()
         nft.apply(st, self.w.runner)
         st["gateway"]["inbounds"]["ikev2"]["enabled"] = False             # the live table still has the rule
-        self.assertEqual(len(net.ip6_problems(st, self.w.runner)), 1)
+        probs = net.ip6_problems(st, self.w.runner)
+        self.assertEqual(len(probs), 2)                                   # + gw_cap6 of the capture (V0) is left
+        self.assertIn("IPsec", probs[0])
+        self.assertIn(net.CHAIN6_CAP, probs[1])
 
     def test_probe_checks_the_construct(self):
         ok, err = net.probe(self.w.runner)

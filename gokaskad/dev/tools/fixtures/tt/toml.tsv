@@ -1,0 +1,21 @@
+# Конфиги TOML TrustTunnel из вставки (SPEC-TT §3.2, §8 Х1): файл<TAB>ожидание — ссылка tt:// (собрана вручную,
+# порядок тегов сервера 1.1.0 deeplink/src/encode.rs) или код отказа. client.toml — вид конфига клиента ([endpoint]),
+# export.toml — вид «trusttunnel_endpoint … --format toml» сервера 1.1.0 (lib/src/client_config.rs, TEMPLATE).
+client.toml	tt://?AAEBAQ92cG4uZXhhbXBsZS5jb20FBm15dXNlcgYPbXkibGl0ZXJhbFxwYXNzAhAyMDMuMC4xMTMuMzA6NDQzAhJbMjAwMTpkYjg6OjMwXTo0NDMLBmFhYmJjYwoBAQkBAgwLRXhhbXBsZSBWUE4NDg10bHM6Ly8xLjEuMS4x
+export.toml	tt://?AAEBARF0MGExYjJjM2QuaW52YWxpZAUHcHJlbWl1bQYLczNjcmV0LVBhc3MCETIwMy4wLjExMy4zMTo4NDQzBAEACEEsMIIBKF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp-goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5ufo6err7O3u7_Dx8vP09fb3-Pn6-_z9_v8AAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoOE
+two_endpoints.toml	bad_link
+bad_types.toml	bad_link
+bad_address_type.toml	bad_link
+both_forms.toml	bad_link
+not_toml.toml	bad_link
+insecure.toml	tt_insecure
+subscription.toml	tt_sub_only
+auth_key.toml	tt_auth_key
+no_password.toml	bad_link
+bad_certificate.toml	bad_link
+too_big.toml	bad_link
+# REV-3317-TT-X1 П-2: BOM, слова человека до конфига, ключи через точку и встроенная таблица — та же ссылка, что client.toml
+bom.toml	tt://?AAEBAQ92cG4uZXhhbXBsZS5jb20FBm15dXNlcgYPbXkibGl0ZXJhbFxwYXNzAhAyMDMuMC4xMTMuMzA6NDQzAhJbMjAwMTpkYjg6OjMwXTo0NDMLBmFhYmJjYwoBAQkBAgwLRXhhbXBsZSBWUE4NDg10bHM6Ly8xLjEuMS4x
+prose.toml	tt://?AAEBAQ92cG4uZXhhbXBsZS5jb20FBm15dXNlcgYPbXkibGl0ZXJhbFxwYXNzAhAyMDMuMC4xMTMuMzA6NDQzAhJbMjAwMTpkYjg6OjMwXTo0NDMLBmFhYmJjYwoBAQkBAgwLRXhhbXBsZSBWUE4NDg10bHM6Ly8xLjEuMS4x
+dotted.toml	tt://?AAEBAQ92cG4uZXhhbXBsZS5jb20FBm15dXNlcgYPbXkibGl0ZXJhbFxwYXNzAhAyMDMuMC4xMTMuMzA6NDQzAhJbMjAwMTpkYjg6OjMwXTo0NDMLBmFhYmJjYwoBAQkBAgwLRXhhbXBsZSBWUE4NDg10bHM6Ly8xLjEuMS4x
+inline.toml	tt://?AAEBAQ92cG4uZXhhbXBsZS5jb20FBm15dXNlcgYPbXkibGl0ZXJhbFxwYXNzAhAyMDMuMC4xMTMuMzA6NDQzAhJbMjAwMTpkYjg6OjMwXTo0NDMLBmFhYmJjYwoBAQkBAgwLRXhhbXBsZSBWUE4NDg10bHM6Ly8xLjEuMS4x

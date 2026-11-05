@@ -211,6 +211,11 @@ class ChangeTest(GwBotCase):
         self.assertIn("Если выходы этого маршрута недоступны:", self.last_text())
         self.assertIsNone(self.route())                                  # only asked so far
         self.press("gwrf:d:%s:%s:d" % (self.did, self.vid))
+        # T-3316: «при отказе — напрямую» over «через выходы» — the core asks the consent, the bot shows it
+        self.assertIsNone(self.route())
+        self.assertIn("⚠️ Маршрут «Телефон»: 1 устройство пойдёт мимо выходов — подтвердите.", self.last_text())
+        self.assertEqual(self.buttons()[0][1], "gwrk:d:%s:%s:d" % (self.did, self.vid))
+        self.press("gwrk:d:%s:%s:d" % (self.did, self.vid))
         self.assertEqual(self.route(), {"via": "exit:" + self.vid, "fail": "direct"})
         self.assertIn("✅ Маршрут «Телефон»: выход «%s», при отказе — напрямую." % self.vid, self.last_text())
         self.press("gwrs:d:%s:block" % self.did)
@@ -222,6 +227,8 @@ class ChangeTest(GwBotCase):
         self.assertEqual(self.buttons()[0], ("Как по умолчанию — сейчас: группа «Основная»", "gwrs:u:%s:inherit" % self.uid))
         self.assertIn("«Как по умолчанию»: сменится маршрут по умолчанию", self.last_text())
         self.press("gwrs:u:%s:direct" % self.uid)
+        self.assertIsNone(model.find_user(state.load(), self.uid).get("route"))   # T-3316: asked first
+        self.press("gwrk:u:%s:direct" % self.uid)
         self.assertEqual(model.find_user(state.load(), self.uid)["route"], {"via": "direct", "fail": "block"})
         self.press("gwrs:d:%s:e-zz" % self.did)
         self.assertEqual(self.last_text(), menus.old_button())
@@ -261,7 +268,7 @@ class ChangeTest(GwBotCase):
         self.assertIn("«Выходы» → «Добавить ключ»", text)
         self.assertIn("gokaskad → 17 → 3 → 3 («Добавить ключ выхода»)", text)
         self.assertIn("Устройства шлюза сейчас без интернета", text)
-        ops.default_route(self.w.runner, "direct")
+        ops.default_route(self.w.runner, "direct", direct_ok=True)
         self.press("gwx")
         self.assertIn("gokaskad → 17 → 3 → 2 («Добавить ключ выхода»)", self.last_text())
         self.assertNotIn("без интернета", self.last_text())
@@ -687,6 +694,8 @@ class EnglishTest(GwBotCase):
         self.assertEqual(self.buttons()[0], ("Same as user “Мама” — now: server default: group “Main”", "gwrs:d:%s:inherit" % self.did))
         self.screen()
         self.press("gwrs:d:%s:direct" % self.did)
+        self.assertIn("⚠️ Route “Телефон”: 1 device will go past the exits — confirm.", self.last_text())   # T-3316
+        self.press("gwrk:d:%s:direct" % self.did)
         self.assertIn("✅ Route of “Телефон”: direct.", self.last_text())
         self.press("gwd:d-ffffffff")
         self.assertEqual(self.last_text(), "This device no longer exists.")

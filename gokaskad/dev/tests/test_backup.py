@@ -622,7 +622,7 @@ class SetupWizardTest(BackupCase):
         subs["subs"].append(dict(subs["subs"][0], id="s-123456", n=2, url="https://203.0.113.77/sub/SECRET2", keys=[],
                                  seen=[]))
         exitsubs.save(subs)
-        self.ok("gw", "route", "direct")
+        self.ok("gw", "route", "direct", "--direct-ok")                  # 03.11: the node past the exits — consent
         return text
 
     def test_export_then_import_on_a_fresh_node(self):

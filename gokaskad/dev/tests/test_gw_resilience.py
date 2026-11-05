@@ -92,7 +92,8 @@ class BrokenAdapterTest(CliGwCase):
         self.assertIn("сломался", err)
         self.assertIsNotNone(model.inbound(state.load(), "awg2"))
         self.ok("gw", "user", "add", "Мама")
-        rc, out, err = self.run_cli("gw", "device", "add", "Мама", "A", "--access", "wg,awg2", "--route", "direct")
+        rc, out, err = self.run_cli("gw", "device", "add", "Мама", "A", "--access", "wg,awg2", "--route", "direct",
+                                    "--direct-ok")
         self.assertEqual(rc, 0, err)
         self.assertIn("сломался", err)
         self.assertTrue(self.ads["wg"].running)
@@ -152,7 +153,8 @@ class RenumberedPoolTest(CliGwCase):
         for name, eid in (("A", hid), ("B", mid)):
             rc, doc, _ = self.run_json("gw", "device", "add", "Мама", name, "--access", "wg", "--route", "exit:" + eid)
             out[name] = doc["device"]["ips"]["wg"]
-        rc, doc, _ = self.run_json("gw", "device", "add", "Мама", "C", "--access", "wg", "--route", "direct")
+        rc, doc, _ = self.run_json("gw", "device", "add", "Мама", "C", "--access", "wg", "--route", "direct",
+                                   "--direct-ok")
         out["C"] = doc["device"]["ips"]["wg"]
         return out
 

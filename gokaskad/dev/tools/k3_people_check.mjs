@@ -36,7 +36,8 @@ import { join } from "node:path";
 
 const BASE = process.argv[2], CHROME = process.argv[3];
 const prof = mkdtempSync(join(tmpdir(), "k3ppl-"));
-const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
+const chrome = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--password-store=basic",
+  "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
   "--hide-scrollbars", "--window-size=1440,900", "about:blank"], { stdio: "ignore", detached: true });
 const stop = () => { try { process.kill(-chrome.pid, "SIGKILL"); } catch (e) { try { chrome.kill("SIGKILL"); } catch (x) { /* нет */ } } try { rmSync(prof, { recursive: true, force: true }); } catch (e) { /* нет */ } };
 process.on("exit", stop);
@@ -591,7 +592,9 @@ const BODY = (w) => [224, 208, 188, 184].map((o) => w + o).find((x) => SUBOFF(x)
   // О5 по-английски: шапка, платформы, приложения, подвал
   await js(`(() => { (${G("Mom")}).querySelector('.gx-xt__acts .ga-btn--xs.is-main').click(); return true; })()`);
   await until(`!!document.querySelector('.kk-iss .kk-iss__plats > [role=radio]')`, 6000).catch(() => false); await sleep(400);
-  out.giveEn = await js(`(() => { const d = document.querySelector('.kk-iss'); return { ...${GHEAD}, proto: d.querySelector('.kk-iss__pick > .kk-iss__all').textContent }; })()`);
+  // 3.3.7.16 АБ (С4): строка «Протокол» — рецепт подписки, приходит с карточкой уровня (GET /api/gw/cfg/user/…)
+  await until(`!!document.querySelector('.kk-iss .kk-iss__pick .lv-v__t')`, 4000).catch(() => false);
+  out.giveEn = await js(`(() => { const d = document.querySelector('.kk-iss'); return { ...${GHEAD}, proto: (d.querySelector('.kk-iss__pick .lv-v__t') || d.querySelector('.kk-iss__pick > .kk-iss__all')).textContent }; })()`);
   await key("Escape", "Escape"); await sleep(300);
   // сцена узла без проблем: колонки «Состояние» нет (ширина 0)
   await open("&lang=ru&scene=node3373");

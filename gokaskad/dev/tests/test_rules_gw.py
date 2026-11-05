@@ -110,7 +110,7 @@ class KernelTest(RulesGwCase):
         st["gateway"]["devices"][1]["rules"] = "ru_direct"
         state.save(st)
         nft.apply(state.load(), self.w.runner)
-        self.ok("gw", "device", "route", "d-00000001", "direct")
+        self.ok("gw", "device", "route", "d-00000001", "direct", "--direct-ok")
         self.ok("gw", "apply")
         self.ok("fwd", "add", "--proto", "udp", "--port", "51821", "--to", "198.51.100.7", "--to-port", "51820")
         from kaskad import netcheck
@@ -163,7 +163,7 @@ class KernelTest(RulesGwCase):
             self.assertEqual(len(self.ranges_sent(self.w.nft.applied[tries:])), 0)
             self.assertNotIn("Россия", err)
             # the gateway works meanwhile: a change of people applies at once
-            self.ok("gw", "device", "route", "d-00000001", "direct")
+            self.ok("gw", "device", "route", "d-00000001", "direct", "--direct-ok")
             self.assertEqual(self.w.nft.elements("gw_route")["10.77.1.10"], 0x201)
             # --force tries now; the cause gone — loaded, the state says so
             self.w.nft.fail_apply = None

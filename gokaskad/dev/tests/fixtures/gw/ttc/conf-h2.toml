@@ -1,0 +1,21 @@
+loglevel = "info"
+vpn_mode = "general"
+killswitch_enabled = false
+exclusions = []
+
+[endpoint]
+hostname = "tt.example.com"
+addresses = ["203.0.113.20:443"]
+has_ipv6 = true
+username = "alice"
+password = "secret123"
+skip_verification = false
+certificate = ""
+upstream_protocol = "http2"
+anti_dpi = false
+client_random = ""
+
+[listener.socks]
+address = "127.0.0.1:13301"
+username = "eec1d2d571ee7d095c5f9152"
+password = "2b7db079c6d129521254aa51"

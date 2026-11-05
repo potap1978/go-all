@@ -239,7 +239,7 @@ class ViewR2Test(unittest.TestCase):
         cls.app, cls.css, cls.ux = read("app.js"), read("pset.css"), read("ux.js")
 
     def test_e11_warning_has_a_triangle(self):
-        self.assertIn('rows[k].s.replaceChildren(...(w ? [icon("triangle-exclamation", 12)] : []), txt(text));', self.app)
+        self.assertIn('rows[k].s.replaceChildren(...(w ? [icon("triangle-exclamation", 14)] : []), txt(text));', self.app)
         self.assertIn(".kb2-pp__s.is-warn > .gi {", self.css)
 
     def test_e5_limit_uses_the_minus_sign(self):

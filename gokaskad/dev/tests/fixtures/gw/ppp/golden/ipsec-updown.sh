@@ -9,6 +9,8 @@ id="${PLUTO_XAUTH_ID:-$PLUTO_PEER_ID}"
 ip="${PLUTO_PEER_SOURCEIP4_1:-$PLUTO_PEER_SOURCEIP}"
 [ -n "$ip" ] || exit 0
 case "$PLUTO_VERB" in
+    up-client-v6|up-host-v6) exit 0 ;;
+    down-client-v6|down-host-v6) exit 0 ;;
     up-*) timeout 10 /opt/kaskad/bin/kaskadctl gw hook ikev2 up "$id" "$ip" </dev/null >/dev/null 2>&1 ;;
     down-*) /opt/kaskad/bin/kaskadctl gw hook ikev2 down "$id" "$ip" </dev/null >/dev/null 2>&1 & ;;
 esac
