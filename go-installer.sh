@@ -1873,7 +1873,8 @@ fetch_raw() {
     {
         echo 'silent'; echo 'location'; echo 'fail'
         gh_cfg_net; echo 'max-time = 180'
-        [ -n "$TOKEN" ] && printf 'header = "Authorization: token %s"\n' "$TOKEN"
+        [ -n "$TOKEN" ] && printf 'header = "Authorization: token %s"
+' "$TOKEN"
     } > "$cfg"
     # Качаем по хешу коммита, а не по имени ветки: см. ref_sha.
     GH_WHAT="$(bi "Хеш ветки" "Branch hash") ${ref}"
@@ -1883,31 +1884,42 @@ fetch_raw() {
         url="https://raw.githubusercontent.com/${repo}/${ref}/${path}"
     fi
     GH_WHAT="${path}"
-    gh_curl --config "$cfg" -o "$dest" "$url" >/dev/null; rc=$?
-    # Репозиторий публичный: при любой ошибке (невалидный токен, DNS-пины,
-    # HTTP 4xx) — пробуем напрямую через системный DNS, без токена и без пинов.
-    if [ "$rc" -ne 0 ] || [ ! -s "$dest" ]; then
+    # Репозиторий публичный, а запись в $dest может быть недоступна (место, права,
+    # FS). Качаем во временный файл в TMPDIR, потом копируем в $dest.
+    local ftmp
+    ftmp=$(mktemp "${TMPDIR:-/tmp}/goinst-fetch.XXXXXX") || { rm -f "$cfg"; err "$(bi "Не создать временный файл для скачивания" "Cannot create a temporary file for the download")"; return 1; }
+    gh_curl --config "$cfg" -o "$ftmp" "$url" >/dev/null; rc=$?
+    if [ "$rc" -ne 0 ] || [ ! -s "$ftmp" ]; then
         local t
         for t in "$sha" "$ref"; do
             [ -n "$t" ] || continue
             url="https://raw.githubusercontent.com/${repo}/${t}/${path}"
-            curl -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" >/dev/null 2>&1
+            curl -fsSL --connect-timeout 15 --max-time 60 -o "$ftmp" "$url" >/dev/null 2>&1
             rc=$?
-            [ "$rc" -eq 0 ] && [ -s "$dest" ] && break
+            [ "$rc" -eq 0 ] && [ -s "$ftmp" ] && break
         done
     fi
     rm -f "$cfg" "${GH_DOWN_FILE:-}"
-    if [ "$rc" -ne 0 ] || [ ! -s "$dest" ]; then
-        say "$(bi "URL: ${url} — код curl ${rc}" "URL: ${url} — curl code ${rc}")" >&2
-        # Ни до какого ответа GitHub дело не дошло: имя, соединение, TLS,
-        # обрыв. Ключ тут не проверялся, винить его нельзя.
-        if _gh_net_rc "$rc"; then
-            err "$(bi "Не скачалось: ${repo}@${ref}/${path}. GitHub не ответил ни на одну из ${GH_TRIES} попыток. Причина: $(gh_net_reason "$rc") (код curl ${rc}). Доступ к GitHub тут ни при чём." "Download failed: ${repo}@${ref}/${path}. GitHub answered none of ${GH_TRIES} attempts. Cause: $(gh_net_reason "$rc") (curl code ${rc}). GitHub access is not at fault.")"
-            return 1
-        fi
-        err "$(bi "Не скачалось: ${repo}@${ref}/${path} (curl ${rc}). Проверьте сеть сервера: curl -I https://raw.githubusercontent.com" "Download failed: ${repo}@${ref}/${path} (curl ${rc}). Check the server network: curl -I https://raw.githubusercontent.com")"
+    if [ "$rc" -ne 0 ] || [ ! -s "$ftmp" ]; then
+        rm -f "$ftmp"
+        err "$(bi "Не скачалось: ${repo}@${ref}/${path} (curl ${rc}). Проверьте сеть: curl -I https://raw.githubusercontent.com" "Download failed: ${repo}@${ref}/${path} (curl ${rc}). Check the network: curl -I https://raw.githubusercontent.com")"
         return 1
     fi
+    local ddir
+    ddir=$(dirname "$dest")
+    if ! mkdir -p "$ddir" 2>/dev/null; then
+        rm -f "$ftmp"
+        err "$(bi "Не создать каталог ${ddir} — нет прав или FS read-only" "Cannot create the ${ddir} directory — no permission or the FS is read-only")"
+        return 1
+    fi
+    if ! cp -f "$ftmp" "$dest" 2>/dev/null; then
+        local dfree
+        dfree=$(df -h "$ddir" 2>/dev/null | tail -1 | awk '{print $4}')
+        rm -f "$ftmp"
+        err "$(bi "Не записать ${dest} (свободно: ${dfree:-?}). Проверьте место и права на ${ddir}" "Cannot write ${dest} (free: ${dfree:-?}). Check space and permissions on ${ddir}")"
+        return 1
+    fi
+    rm -f "$ftmp"
     # Страховка от страницы ошибки вместо скрипта.
     if ! looks_like_script "$dest"; then
         err "$(bi "Скачанный файл не похож на скрипт (нет shebang) — вероятно, 404 или страница ошибки." "The downloaded file does not look like a script (no shebang) — probably a 404 or an error page.")"
