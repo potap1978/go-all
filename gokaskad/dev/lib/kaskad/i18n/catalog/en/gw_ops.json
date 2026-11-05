@@ -166,7 +166,7 @@
  "gw_ops.reissue.server_changed": "{title}: the server settings changed ({changed}) — settings issued earlier won’t connect. Reissue them (menu 17 → 2 → 1 or panel → “Users & devices”): {who}.",
  "gw_ops.reissue.vless": "{what} — VLESS links issued earlier won’t connect. Reissue them (menu 17 → 2 → 1 or panel → “Users & devices”): {who}.",
  "gw_ops.rules_unread": "routing rules: couldn’t be read ({err})",
- "gw_ops.script_fail.awg_core": "Couldn’t prepare the AmneziaWG core (amneziawg-go + awg). The repository is private: without a GitHub key it returns 404. What to do (any of): 1) a GitHub key — menu 8 → 6 (or the GH_TOKEN variable when starting gokaskad); 2) a kaskad-pro clone with bin/ in /opt/kaskad-pro; 3) put the files in place by hand: {go} and {tool}.",
+ "gw_ops.script_fail.awg_core": "Couldn’t prepare the AmneziaWG core (amneziawg-go + awg): it didn’t download from the public repository (network, mirror or GitHub rate limit). What to do (any of): 1) a GitHub key — menu 8 → 6 (or the GH_TOKEN variable when starting gokaskad) — for GitHub rate limit; 2) retry later (network or mirror); 3) a kaskad-pro clone with bin/ in /opt/kaskad-pro; 4) put the files in place by hand: {go} and {tool}.",
  "gw_ops.script_fail.awg_only": "The pool has AmneziaWG keys only, and the AmneziaWG core didn’t load.",
  "gw_ops.script_fail.bad_hash": "Wrong pool fingerprint.",
  "gw_ops.script_fail.bad_index": "Wrong key number.",

@@ -166,7 +166,7 @@
  "gw_ops.reissue.server_changed": "{title}: изменились настройки сервера ({changed}) — выданные раньше настройки не подключатся. Выдайте их заново (меню 17 → 2 → 1 или панель → «Пользователи»): {who}.",
  "gw_ops.reissue.vless": "{what} — выданные раньше ссылки VLESS не подключатся. Выдайте их заново (меню 17 → 2 → 1 или панель → «Пользователи»): {who}.",
  "gw_ops.rules_unread": "правила: не прочитаны ({err})",
- "gw_ops.script_fail.awg_core": "Не удалось подготовить ядро AmneziaWG (amneziawg-go + awg). Репозиторий приватный: без ключа GitHub он отдаёт 404. Что сделать (любое из): 1) ключ GitHub — меню 8 → 6 (или переменная GH_TOKEN при запуске gokaskad); 2) клон kaskad-pro с bin/ в /opt/kaskad-pro; 3) положить файлы вручную: {go} и {tool}.",
+ "gw_ops.script_fail.awg_core": "Не удалось подготовить ядро AmneziaWG (amneziawg-go + awg): оно не скачалось из публичного репозитория (сеть, зеркало или лимит GitHub). Что сделать (любое из): 1) ключ GitHub — меню 8 → 6 (или переменная GH_TOKEN при запуске gokaskad) — при лимите GitHub; 2) повторить позже (сеть или зеркало); 3) клон kaskad-pro с bin/ в /opt/kaskad-pro; 4) положить файлы вручную: {go} и {tool}.",
  "gw_ops.script_fail.awg_only": "В пуле только AWG, но ядро AmneziaWG не загрузилось.",
  "gw_ops.script_fail.bad_hash": "Неверный отпечаток пула.",
  "gw_ops.script_fail.bad_index": "Неверный номер ключа.",

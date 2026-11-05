@@ -217,7 +217,7 @@
  "setup.steps.ghFromEnv": "from the environment",
  "setup.steps.ghFromGoinstaller": "from goInstaller",
  "setup.steps.ghNoAnswer": "GitHub didn’t answer.",
- "setup.steps.ghNone": "No GitHub key: without it the AmneziaWG core can’t be downloaded. Paste a ghp_… or github_pat_… key — it comes with Kaskad PRO.",
+ "setup.steps.ghNone": "No GitHub key. The AmneziaWG core doesn’t need one — it’s fetched from the public repository. A key is only needed for the site template catalog (a private repository) and to avoid GitHub rate limits. Paste a ghp_… or github_pat_… key or skip this step.",
  "setup.steps.ghOk": "The GitHub key works.",
  "setup.steps.ghRejected": "GitHub didn’t accept the key.",
  "setup.steps.ghSaveAnyway": "Save without checking",
