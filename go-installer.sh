@@ -1902,7 +1902,7 @@ fetch_raw() {
         # Ни до какого ответа GitHub дело не дошло: имя, соединение, TLS,
         # обрыв. Ключ тут не проверялся, винить его нельзя.
         if _gh_net_rc "$rc"; then
-            err "$(bi "Не скачалось: ${repo}@${ref}/${path}. GitHub не ответил ни на одну из ${GH_TRIES} попыток. Причина: $(gh_net_reason "$rc") (код curl ${rc}). Ключ тут ни при чём." "Download failed: ${repo}@${ref}/${path}. GitHub answered none of ${GH_TRIES} attempts. Cause: $(gh_net_reason "$rc") (curl code ${rc}). The key is not at fault.")"
+            err "$(bi "Не скачалось: ${repo}@${ref}/${path}. GitHub не ответил ни на одну из ${GH_TRIES} попыток. Причина: $(gh_net_reason "$rc") (код curl ${rc}). Доступ к GitHub тут ни при чём." "Download failed: ${repo}@${ref}/${path}. GitHub answered none of ${GH_TRIES} attempts. Cause: $(gh_net_reason "$rc") (curl code ${rc}). GitHub access is not at fault.")"
             return 1
         fi
         err "$(bi "Не скачалось: ${repo}@${ref}/${path} (curl ${rc}). Проверьте сеть сервера: curl -I https://raw.githubusercontent.com" "Download failed: ${repo}@${ref}/${path} (curl ${rc}). Check the server network: curl -I https://raw.githubusercontent.com")"
@@ -4197,7 +4197,7 @@ net_mtu_offer() {
     local asking=1
     [ -t 0 ] || [ -n "${GOINST_NET_TEST:-}" ] || asking=0
     echo "" >&2
-    warn "$(bi "Сетевая карта ${NET_DEV} настроена на пакеты в ${NET_IFMTU} байт, а путь до GitHub пропускает только ${NET_PMTU}. Из-за этого соединения с GitHub могут рваться: «SSL connection timeout» при опросе версий и при скачивании установщиков. Ключ тут ни при чём." "Network card ${NET_DEV} is set to ${NET_IFMTU}-byte packets, but the path to GitHub carries only ${NET_PMTU}. Because of that GitHub connections may break: «SSL connection timeout» while checking versions and downloading installers. The key is not at fault.")"
+    warn "$(bi "Сетевая карта ${NET_DEV} настроена на пакеты в ${NET_IFMTU} байт, а путь до GitHub пропускает только ${NET_PMTU}. Из-за этого соединения с GitHub могут рваться: «SSL connection timeout» при опросе версий и при скачивании установщиков. Доступ к GitHub тут ни при чём." "Network card ${NET_DEV} is set to ${NET_IFMTU}-byte packets, but the path to GitHub carries only ${NET_PMTU}. Because of that GitHub connections may break: «SSL connection timeout» while checking versions and downloading installers. GitHub access is not at fault.")"
     kind=$(net_persist_kind "$NET_DEV")
     case "$kind" in
         ifupdown) say "$(bi "Исправление: размер ${NET_PMTU} для ${NET_DEV} сейчас и запись в /etc/network/interfaces (с копией рядом) — чтобы пережило перезагрузку." "Fix: size ${NET_PMTU} for ${NET_DEV} now, plus a line in /etc/network/interfaces (backed up) so it survives a reboot.")" ;;
@@ -15408,7 +15408,7 @@ main() {
                             nonet)  warn "$(bi "До GitHub не достучаться." "GitHub is unreachable.")"
                                     [ -n "${TOKEN_NETRC:-}" ] && say "$(bi "Причина" "Cause"): $(gh_net_reason "$TOKEN_NETRC"). $(bi "Пробовал ${GH_TRIES} раза на каждый запрос, ожидание до ${GH_MT} с." "Tried ${GH_TRIES} times per request, waiting up to ${GH_MT} s.")"
                                     exit 3 ;;
-                            limited) warn "$(bi "Исчерпан общий лимит запросов GitHub, снова заработает к $(gh_reset_text). Ключ не виноват." "The shared GitHub request limit is used up until $(gh_reset_text). The key is not at fault.")"; exit 4 ;;
+                            limited) warn "$(bi "Исчерпан общий лимит запросов GitHub, снова заработает к $(gh_reset_text). Ключ не виноват." "The shared GitHub request limit is used up until $(gh_reset_text). GitHub access is not at fault.")"; exit 4 ;;
                             *)      err "$(bi "GitHub этот ключ не принимает." "GitHub rejects this key.")"; exit 1 ;;
                         esac ;;
                 ''|set)  TOKEN=""; TOKEN_FROM=""; token_prompt; exit $? ;;
