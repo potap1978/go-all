@@ -3070,7 +3070,18 @@ self_install() {
         fi
         return 0
     fi
-    [ -n "$TOKEN" ] || return 0
+    # Репозиторий публичный: без токена ставим goinstall из GOINST_SELF_REF.
+    if [ -z "$TOKEN" ]; then
+        local tmp_nt
+        tmp_nt=$(mktemp "${TMPDIR:-/tmp}/goinst-self.XXXXXX") || return 0
+        if fetch_raw "$GOINST_SELF_REPO" "$GOINST_SELF_REF" "go-installer.sh" "$tmp_nt" 2>/dev/null; then
+            if _self_put "$tmp_nt"; then
+                ok "$(bi "Команда goinstall установлена." "The goinstall command is installed.")"
+            fi
+        fi
+        rm -f "$tmp_nt"
+        return 0
+    fi
     local tmp ref rc=0 hv why
     tmp=$(mktemp "${TMPDIR:-/tmp}/goinst-self.XXXXXX") || return 0
     if ref=$(self_ref_find "$tmp"); then
