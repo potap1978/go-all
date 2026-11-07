@@ -96,5 +96,11 @@
  "gw_in_vless.sync_legacy_recommend": "TLS with your own domain is possible, but the VLESS links will change: devices {n} ({who}). The mode does not change without your decision — to switch: «VLESS mode» → TLS (gw vless mode tls).",
  "gw_in_vless.log.consent_b_gone": "VLESS: the consent to Reality was given for the own site, and the cover site became a foreign one — the consent removed, the choice is «TLS» (Reality while TLS is impossible)",
  "gw_in_vless.mask_consent_a": "The consent to Reality was given for the own site. A foreign cover site has other risks: show the human this text; the consent: --accept-risks (MCP — the phrase in accept_risks, risks from data).",
- "gw_in_vless.log.mask_consent": "VLESS: a new consent to the risks of Reality with the foreign site {site} (via: {via}, who: {who})"
+ "gw_in_vless.log.mask_consent": "VLESS: a new consent to the risks of Reality with the foreign site {site} (via: {via}, who: {who})",
+ "gw_in_vless.err.vk": "{site} is a site of the VK group: VK sites can’t be chosen as a masking site. goInstaller’s “Scanner protection” cuts the server off from VK networks, and VLESS Reality with such a masking site stops working.",
+ "gw_in_vless.err.vk_how": "Choose another site of the list or “Pick automatically”.",
+ "gw_in_vless.err.vk_cli": "Choose another site: kaskadctl gw vless masks --check — the list, kaskadctl gw vless mask auto — pick automatically.",
+ "gw_in_vless.vk.warn": "The masking site {site} belongs to the VK group. goInstaller’s “Scanner protection” cuts the server off from VK networks: with it on, VLESS Reality with this masking site doesn’t work. VK sites are no longer offered for masking — change the masking site.",
+ "gw_in_vless.vk.fix_cli": "To change: kaskadctl gw vless masks --check — the list, then kaskadctl gw vless mask <site> (VLESS links will have to be given to the devices again).",
+ "gw_in_vless.log.vk_update": "VLESS: the masking site {site} belongs to the VK group; with goInstaller’s “Scanner protection” Reality doesn’t work with it. The server wasn’t switched — change the site yourself: “VLESS masking” in the panel or the SSH menu, kaskadctl gw vless mask <site>"
 }

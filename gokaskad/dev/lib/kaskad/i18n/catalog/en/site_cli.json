@@ -105,6 +105,7 @@
  "site_cli.status.free": "free",
  "site_cli.status.host": "Client address is the domain: {yn}",
  "site_cli.status.host_no": "no (kaskadctl gw host {domain})",
+ "site_cli.status.host_keys": "in the keys of WireGuard, AmneziaWG, OpenVPN, L2TP, PPTP, SOCKS5 and VLESS Reality; IKEv2 and the protocols on a self-signed certificate (SSTP, OpenConnect, Hysteria2) stay on the IP. Keep the keys on the IP: kaskadctl gw host {ip}. The whole server on the domain: kaskadctl gw host {domain}",
  "site_cli.status.no_domain": "Domain: not set (everything is on the server’s self-signed certificate). Set: kaskadctl site domain <name>",
  "site_cli.status.panel_pending": "being set up",
  "site_cli.status.pending": "New settings needed when moving to the domain: {list}",

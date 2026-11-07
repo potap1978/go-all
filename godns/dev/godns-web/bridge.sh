@@ -1,5 +1,5 @@
 #!/bin/bash
-# goDNS — Copyright (c) 2026 anten-ka. All rights reserved.
+# goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
 # goDNS — мост веб-панели: server.py зовёт отсюда те же функции lib/*.sh,
 # что выполняет SSH-меню. Один вызов = одно действие, всё неинтерактивно.

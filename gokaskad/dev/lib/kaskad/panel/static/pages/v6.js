@@ -475,9 +475,12 @@
     drawChg();
     foot();
   }
-  // блок «Сеть» окна «Настройки протокола» (кадр v3); host — section ядра, скрыт, пока блока нет
-  function ps(host, kind) {
+  // блок «Сеть» окна «Настройки протокола» (кадр v3); host — section ядра, скрыт, пока блока нет. net (3.3.7.18 Г) — поле
+  // сети IPv4 окна (app.js): встаёт под строкой «Сеть IPv4», его запасной блок (net._home) прячется; блока нет — поле
+  // возвращается в запасной блок
+  function ps(host, kind, net) {
     if (KINDS.indexOf(kind) < 0) { host.hidden = true; return; }
+    if (net) host._kkNet = net;
     host.setAttribute("data-v6-kind", kind);
     S.pss.add(host);
     paintPs(host);
@@ -486,7 +489,13 @@
   function paintPs(host) {
     const kind = host.getAttribute("data-v6-kind");
     const r = S.doc ? psRow(S.doc, kind) : null;
-    if (!r) { host.hidden = true; host.replaceChildren(); return; }
+    const net = host._kkNet || null;
+    if (!r) {
+      host.hidden = true; host.replaceChildren();
+      if (net && net._home) { net._home.append(net); net._home.hidden = false; }
+      return;
+    }
+    if (net && net._home) net._home.hidden = true;
     host.hidden = false;
     host.className = "gx-pblk kk-v6-ps";
     const kv = (k, v, s, cls) => el("div", { class: "kk-v6-netr__r" }, el("span", { class: "kk-v6-netr__k", text: k }), el("code", { text: v }), el("span", { class: "kk-v6-netr__s" + (cls ? " " + cls : ""), text: s || "" }));
@@ -503,7 +512,7 @@
     if (r.mode === "mtu") tail = why("triangle-exclamation", whyText("mtu", { mtu: r.mtu }), true);
     if (r.mode === "ppp") tail = why("circle-info", whyText("ppp"));
     host.replaceChildren(...[el("div", { class: "gx-pblk__h" }, el("h3", { class: "gx-pblk__t", text: t("v6.ps.netT") }), el("span", { class: "gx-pblk__now", text: r.net4.join(", ") })),
-      el("div", { class: "kk-v6-netr" }, lines), tail, sw].filter(Boolean));
+      el("div", { class: "kk-v6-netr" }, lines.slice(0, 1)), net, lines.length > 1 ? el("div", { class: "kk-v6-netr" }, lines.slice(1)) : null, tail, sw].filter(Boolean));
   }
   // «IPv6 у этого протокола»: прогон с новым списком исключений → подтверждение со списком «Что изменится» → запись
   async function psFlip(btn, kind, on) {

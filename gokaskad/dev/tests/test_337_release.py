@@ -93,8 +93,9 @@ class Release337Test(unittest.TestCase):
         ui_en = js_dict("lib", "kaskad", "panel", "static", "i18n-en.js")
         self.assertEqual((ui_ru["ex.tabGroups"], ui_en["ex.tabGroups"]), ("Группы", "Groups"))
         self.assertEqual((ui_ru["ov.host2"], ui_en["ov.host2"]), ("Сервер", "Server"))
-        self.assertEqual(ui_ru["rf.consent"], "Скрипт не используется на территории РФ")
-        self.assertEqual(ui_en["rf.consent"], "The script is not used in the Russian Federation")
+        # the text of the tick — the owner's of 06.11 (3.3.7.18); the README of 3.3.7 keeps the words of then
+        self.assertEqual(ui_ru["rf.consent"], "Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta")
+        self.assertEqual(ui_en["rf.consent"], "I undertake not to visit extremist and terrorist sites, including the sites of the Meta company")
         self.assertFalse([k for k in ui_ru if k.startswith("tz.")], "«Настройки → Время» is said to come next")
         kit = js_dict("lib", "kaskad", "panel", "static", "kit-i18n-en.js")
         self.assertEqual(kit["kit.what"], "What will change")

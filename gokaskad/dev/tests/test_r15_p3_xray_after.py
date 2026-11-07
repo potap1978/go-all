@@ -359,14 +359,30 @@ class ReviewTest(Base):
         self.assertTrue(self.wait(lambda: xray.after_failed() is not None))
         warns = self.ok("GET", "/api/gw/addresses")["warnings"]
         self.assertEqual(len(warns), 1, warns)
-        self.assertIn("xray не перезапустился после последнего изменения адресов", warns[0])
+        self.assertIn("xray не перезапустился после последнего изменения в панели", warns[0])
         self.assertIn("failed", warns[0])
+        # REV-3318-post-stand З-2: where the owner looks — the overview («Требует внимания»), the header of the SSH
+        # menu (``kaskadctl summary``), ``gw status``, the bot — not only «Адреса сервера»
+        self.assertEqual(self.said(), [warns[0]] * 4)
         del self.w.sysd.fail_units[xray.UNIT]
         self.no_gap()
         self.collect()                                                             # the collector makes it good
         self.assertEqual(outbounds()["direct"].get("sendThrough"), B_IP)
         self.assertIsNone(xray.after_failed())
         self.assertEqual(self.ok("GET", "/api/gw/addresses")["warnings"], [])
+        self.assertEqual(self.said(), [None] * 4)
+
+    def said(self):
+        """The words of the failed restart after the answer: the overview, the summary, ``gw status``, the bot."""
+        from kaskad import summary
+        from kaskad.bot import gateway as bot_gw
+        mine = lambda rows: next((w for w in rows if "после последнего изменения в панели" in w), None)  # noqa: E731
+        lv, _ = live.read()
+        bot = bot_gw.status_text(state.load(), lv or {}, time.time()).splitlines()
+        return [mine(self.ok("GET", "/api/overview")["warnings"]),
+                mine([p["detail"] for p in summary.summary()["problems"]]),
+                mine([p["detail"] for p in ops.status(self.w.runner)["problems"]]),
+                mine([line[len("⚠️ "):] for line in bot if line.startswith("⚠️ ")])]
 
     def test_z2_the_collector_waiting_for_the_xray_lock_sees_the_mark_of_the_write(self):
         with xray.after_answer():

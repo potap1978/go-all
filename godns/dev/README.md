@@ -16,7 +16,7 @@
 
 ```bash
 GH_TOKEN=<ключ на чтение> bash <(curl -fsSL -H "Authorization: Bearer <ключ на чтение>" \
-  https://api.github.com/repos/anten-ka/goDNS/contents/install.sh -H 'Accept: application/vnd.github.raw')
+  https://api.github.com/repos/potap1978/go-all/contents/install.sh -H 'Accept: application/vnd.github.raw')
 ```
 
 Ветку выбирает `GODNS_REF` (по умолчанию `main`), владельца и имя

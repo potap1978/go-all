@@ -16,7 +16,7 @@
     set_blocks(runner, ads, torrent)      the switches «Реклама», «Торренты»
     status(st, runner)           what the lists are, what applies, the last update, ⚠РФ ``rf`` (read-only)
 
-A new «Россия напрямую» needs the tick «скрипт не используется на территории РФ» (``rf`` = {"confirm", "via", "who",
+A new «Россия напрямую» needs the tick «обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta» (``rf`` = {"confirm", "via", "who",
 "lang", "orgs"}): the check is ``rules.rfgate.check`` inside ``gw/ops._change`` — every path of a write goes there
 (docs/k3/SPEC-stage1-rf-mark-builtin.md §3.5).
 

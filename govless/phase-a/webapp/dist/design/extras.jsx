@@ -34,7 +34,7 @@ function Admins({ theme = "D2", lang = "ru" }) {
   const T = getTokens(theme);
   const L = ADM_T[lang];
   const admins = [
-    { id: 384929111, name: "@antenka",     me: true },
+    { id: 384929111, name: "@potap1978",     me: true },
     { id: 712348822, name: "@sergey_m",    me: false },
     { id: 198477312, name: "anna.frolova", me: false },
   ];

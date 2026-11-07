@@ -68,7 +68,10 @@ class Inbound(object):
     xray_hot_prefix = None  # the ruleTag prefix of its per-user chains ("vl-", "sk-", "h2-"): gw/xray.py knows a hot
     #                         inbound by it — a new hot inbound needs no edit of xray.py
     xray_add_user = None   # how a NEW user comes live: "cli" (``xray api adu``), "grpc" (gw/xraygrpc.py — the inbounds
-    #                         ``adu`` does not know, Hysteria2), None — a restart of xray (SOCKS5: «not a UserManager»)
+    #                         ``adu`` does not know, Hysteria2), "inbound" (gw/xray.py WHOLE: the inbound replaced whole,
+    #                         ``rmi`` + ``adi`` — its tags in ``xray_inbound_tags``; the bridge of TrustTunnel), None —
+    #                         a restart of xray (SOCKS5: «not a UserManager»)
+    xray_inbound_tags = ()  # WHOLE: the tags of its xray inbounds, known without a state
 
     # ── spec §3 ──────────────────────────────────────────────────────────
     def requirements(self, runner):

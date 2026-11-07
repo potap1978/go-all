@@ -137,13 +137,20 @@ Reality отдаёт «чужие» соединения (активные пр�
 - **страна сервера** (`vless_lists.detect`): ipinfo.io/<IP>/country, затем ip-api.com, затем диапазоны сетей России,
   которые правила волны 3 уже держат на узле (ru4.txt, без сети); не определилась — зарубежный список. Запоминается в
   записи (`country`), повторно не спрашивается. Запросы несут только публичный адрес узла;
-- **Россия** — российские сайты (ya.ru, yandex.ru, vk.com, ozon.ru, … — около 100): узел в России, который весь день
+- **Россия** — российские сайты (ya.ru, yandex.ru, ozon.ru, … — около 100): узел в России, который весь день
   «ходит» на зарубежный сайт, заметнее; под «белыми списками» мобильных операторов российский сайт проходит;
 - **другая страна** — зарубежные (www.microsoft.com, dl.google.com, www.apple.com, … — около 80);
 - **автоподбор** (установка, «Подобрать автоматически»): до 8 сайтов списка в случайном порядке (не все узлы за одним
   сайтом) — первый с TLS 1.3 и HTTP/2, иначе первый с TLS 1.3; никто не ответил — первый, с заметкой;
 - **свой сайт узла** (`own`) — только пока сайт узла на 443, а VLESS — на другом порту (запасной вариант рядом с
-  сайтом, §4.4); **любой другой** — по имени (`custom`; можно вставить ссылку — берётся имя).
+  сайтом, §4.4); **любой другой** — по имени (`custom`; можно вставить ссылку — берётся имя);
+- **сайты группы ВК — никогда** (3.3.7.18, решение владельца 06.11): «Защита от сканеров» goInstaller режет узлу связь
+  с сетями ВК, и Reality с такой маской перестаёт работать. Один список доменов — `vless_lists.VK_GROUP` (vk.com,
+  mail.ru, ok.ru, dzen.ru, userapi.com, mycdn.me, …), сверка по суффиксу (регистр, точка в конце, IDN — punycode).
+  Новый выбор — отказ (`data.kind` «mask_vk», и без проверки), в списках и автоподборе их нет; уже стоящая маска ВК
+  у работающего Reality не меняется — предупреждение (`mask_vk` в `gw vless show`, `gw inbound list`, карточка панели,
+  меню SSH, бот), при обновлении — строка в журнал (`kaskadctl update notes`), импорт копии — как есть, с заметкой;
+  у TLS прежняя маска ВК с Reality не возвращается (`front.kept_mask`).
 
 `dest` всегда `<sni>:443`. «Проверить все» (`gw vless masks --check`) проверяет по 16 сайтов сразу — до минуты.
 
@@ -164,11 +171,13 @@ XTLS), не условие. Не прошёл — смена отказывае�
 443 нет чужих (сайта соседа в nginx, чужого слушателя, проброса, Docker). Раскладка (`site/front.py`):
 
 ```
-клиент ──TCP 443──► xray шлюза: VLESS + TLS (сертификат домена, rejectUnknownSni, ALPN http/1.1, flow vision)
+клиент ──TCP 443──► xray шлюза: VLESS + TLS (сертификат домена, rejectUnknownSni, ALPN h2 + http/1.1, flow vision)
                        │ свой UUID → маршрут устройства
                        └ всё прочее (браузер, сканер, панель на домене, /p/, подписка) ─► fallback, xver 1
                                      ─► nginx: listen unix:/run/kaskad-vless/site.sock proxy_protocol
                                         (сайт, панель по секретному пути, страницы людей /p/)
+                         TLS выбрал h2 ─► fallback alpn "h2", xver 1
+                                     ─► nginx: listen unix:/run/kaskad-vless/site-h2.sock (HTTP/2 без TLS, h2c)
 клиент ──TCP 80───► nginx (как было: редирект на https, проверки Let's Encrypt)
 ```
 
@@ -176,6 +185,13 @@ XTLS), не условие. Не прошёл — смена отказывае�
   домена для xray `/opt/kaskad/gw/tls/{fullchain,privkey}.pem` (ключ 0640 root:kaskad-xray, каталог 0750: служба
   xray работает не от root и не видит /etc/kaskad); xray перечитывает файлы сам раз в час (без `ocspStapling`: у
   Let's Encrypt больше нет OCSP, xray предупреждал об этом при каждом запуске — T-M6-qs330b №14);
+- HTTP/2 (3.3.7.18, решение владельца 06.11): так — у НОВОГО входа (`inbounds.vless.tls.alpn = "h2,http/1.1"`);
+  вход до 3.3.7.18 (поля нет) — ALPN `http/1.1` и один fallback, как было, при обновлении не меняется; переход
+  Reality → TLS дописывает `alpn = "h2,http/1.1"`, если поля нет (ссылки и так выдаются заново; записанное
+  `http/1.1` остаётся — решение координатора 06.11, `vless.alpn_to_tls`). nginx за xray
+  слушает оба сокета: до 1.25.1 (Debian 12 — 1.22, Ubuntu 24.04 — 1.24) — `listen unix:…site-h2.sock http2
+  proxy_protocol`, с 1.25.1 — тот же `listen` без `http2` и `http2 on;` сервера. vhost прежней версии `refresh` не
+  трогает; конфиг xray с fallback «h2» сначала дописывает h2c-сокет в vhost (`front.before_xray`/`after_xray`);
 - nginx за xray: тот же vhost, но вместо `listen 443 ssl` — `listen unix:… proxy_protocol`, `set_real_ip_from unix:`,
   `real_ip_header proxy_protocol` (адрес посетителя — настоящий: бан и лимит `/p/` работают как прежде),
   `absolute_redirect off` (nginx не пишет `http://` в редиректы), без строк TLS и без `ssl_reject_handshake`
@@ -313,8 +329,9 @@ Kill switch по слоям:
 
 - **ссылка Reality**: `vless://<uuid>@<host>:<port>?encryption=none&flow=xtls-rprx-vision&security=reality&sni=<sni>&fp=chrome&pbk=<pub>&sid=<shortId>&type=tcp&headerType=none#Kaskad · <имя>`
   (`host` — `gateway.host`: адрес или домен узла);
-- **ссылка TLS**: `vless://<uuid>@<домен>:443?encryption=none&flow=xtls-rprx-vision&security=tls&sni=<домен>&alpn=http%2F1.1&fp=chrome&type=tcp&headerType=none#Kaskad · <имя>`
-  (адрес — всегда домен: его называет сертификат);
+- **ссылка TLS**: `vless://<uuid>@<домен>:443?encryption=none&flow=xtls-rprx-vision&security=tls&sni=<домен>&alpn=h2%2Chttp%2F1.1&fp=chrome&type=tcp&headerType=none#Kaskad · <имя>`
+  (адрес — всегда домен: его называет сертификат; такой ALPN — у нового входа и после перехода Reality → TLS, у входа
+  до 3.3.7.18, уже стоящего на TLS, — `alpn=http%2F1.1`);
 - **QR** той же ссылки;
 - **поля** для ручной настройки: адрес, порт, UUID, flow, шифрование, транспорт, безопасность, SNI, fingerprint и
   у Reality — публичный ключ (pbk), shortId (sid), у TLS — ALPN; заголовки записей — «VLESS Reality — …» / «VLESS

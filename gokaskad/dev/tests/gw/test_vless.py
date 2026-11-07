@@ -270,7 +270,7 @@ class MaskTest(VlessCase):
             self.mod.mask_fields(self.st, "own")
 
     def test_a_site_of_the_list_a_custom_one_and_refusals(self):
-        self.assertEqual(self.mod.mask_fields(self.st, "VK.com")["mask"], "list")
+        self.assertEqual(self.mod.mask_fields(self.st, "Ya.RU")["mask"], "list")
         rec = self.mod.mask_fields(self.st, "https://cdn.example.org/")
         self.assertEqual((rec["sni"], rec["mask"]), ("cdn.example.org", "custom"))
         for bad in ("10.0.0.1", "local", "a b.com", "-x.com", ""):

@@ -33,7 +33,7 @@ class RuleTest(unittest.TestCase):
         self.assertIn('ask: (q) => request("GET", "/api/gw/vless/ask" + qs(q)),', js)
         self.assertIn("let extra = {}, pre = o.ask ? await vlAsk(o.ask, o.busy) : null;", js)           # vlRun
         self.assertIn('ask: { do: "tls" },', js)                                                         # Ц4
-        self.assertIn('ask: { do: "reality", site } });', js)                                            # согласие
+        self.assertIn('ask: { do: "reality", site }, onError });', js)                                            # согласие
         self.assertIn('ask: { do: "site_on" }, price: (dd) => vlSitePriceOpts(dd, "on") });', js)       # Ц2, карточка
         self.assertIn('const asked = await vlAsk({ do: on ? "site_on" : "site_off" }, busy);', js)       # Ц1, Ц2
         self.assertIn('let pre = vlPriceRead(await vlAsk({ do: "clear" }, t("site.clearBusy")));', js)   # «Убрать домен»

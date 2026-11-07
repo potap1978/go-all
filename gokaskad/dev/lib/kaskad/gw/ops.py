@@ -202,7 +202,7 @@ def _apply(st, sec, runner, probe=True, pre=None):
     _apply_adapters(st, sec, runner, res)
     sec.save(keep_deleted=True)
     pool_error = None
-    renum = []
+    renum, taken = [], []
     try:
         pool_exits = exits.pool(runner, roles=exits.ROLES)
     except KaskadError as e:
@@ -218,6 +218,12 @@ def _apply(st, sec, runner, probe=True, pre=None):
         ids = [e["id"] for e in pool_exits]
         ru = exits.ru_count(pool_exits)                                 # T15: each file by itself
         renum = exits.renumbered(snap.get("pool"), ids, snap.get("pool_ru"), ru)    # the lines that now hold another exit
+        taken = exits.taken_lines(renum, ids, ru)                       # T-3318-recheck Н-1: … and not none
+        if not taken and xray.restart_owed():
+            # T-3318-recheck-fix2 №1: a restart owed (a write a moment ago deferred it to its answer) — xray still runs
+            # what came before that write, not the snapshot: a line of this pool the snapshot did not hold so (the line
+            # the last key freed, taken by a new key) would lead to the exit xray has there — the restart inside too
+            taken = exits.renumbered(ids, snap.get("pool"), ru, snap.get("pool_ru"))
         # REV-q-r3 З-1: a Russian xray exit is probed by the collector only (its own SOCKS probe, never the
         # observatory): here it would be UNKNOWN every time and two applies >= UNKNOWN_MAX apart would call it «упал».
         # Left out of the answer — merge keeps its record as the collector last wrote it.
@@ -264,7 +270,12 @@ def _apply(st, sec, runner, probe=True, pre=None):
             # stage 1 (§2.5, §2.7; T4): the decision of the collector (pins.json is fresh: no move is undone), the number of
             # the render under the state lock this change holds, the xray lock up to 60 s (a timeout is no failure: the
             # state is saved, the collector applies it on its next tick — gw_ops.warn.xray_deferred)
-            res["xray"], dec = xray.apply_now(st, sec, runner, pool_exits, lock_wait=60)
+            # T-3318-recheck Н-1: a line that holds another exit now — xray restarts inside, never after the answer
+            # of the panel (its old marks would carry the traffic of one exit to another one meanwhile).
+            # T-3318-recheck-fix2 №2: legs held (.ru-hold) — inside as well: they wait for xray by this pool, and the
+            # mark goes only with an apply that ran it (below) — deferred, the answer said «ждут применения» falsely
+            # (the last Russian key away: no line holds another exit, its gone leg is held) and they waited a tick more
+            res["xray"], dec = xray.apply_now(st, sec, runner, pool_exits, lock_wait=60, answer=not (taken or hold))
             for w in res["xray"].get("warnings") or []:
                 _warn(res, w)
             for n in res["xray"].get("notes") or []:          # VLESS cut on purpose: said with the result
@@ -387,8 +398,8 @@ def xray_after_answer(runner, token):
     (``xray.after_answer``) — now, under the state lock: the render of the state as it is now (``xray.apply_now``,
     nothing deferred). Another token in the mark — a later write owes its own restart: nothing here. The answer is
     gone, so what this says goes to the journal: a failure (``gw_ops.log.xray_after_failed``) and the warnings of xray;
-    a failure also stays as ``xray.after_failed`` — a warning of ``GET /api/gw/addresses`` until a render is applied
-    (REV-3315-p3 З-1). The mark goes either way — the collector, no longer held back, applies on its next tick
+    a failure also stays as ``xray.after_failed`` — a warning of ``GET /api/gw/addresses``, the overview, ``summary``,
+    ``gw status`` and the bot until a render is applied (REV-3315-p3 З-1, REV-3318-post-stand З-2). The mark goes either way — the collector, no longer held back, applies on its next tick
     (nothing was noted as applied; a refusal of ``xray -test`` — its event ``xray_rejected`` in the feed). The state
     busy longer than AFTER_LOCK_S — the write that holds it applies xray itself, the mark expires by itself. -> the
     result of ``xray.apply`` | None."""
@@ -410,7 +421,7 @@ def xray_after_answer(runner, token):
     except KaskadError as e:
         err = util.redact(str(e)).strip()[:300] or type(e).__name__
         util.log_tr("gw_ops.log.xray_after_failed", err=err)
-        xray.after_failed_note(err)                     # З-1: ``GET /api/gw/addresses`` says it until applied
+        xray.after_failed_note(err)                     # З-1, З-2: said where the owner looks until applied
         return None
     for w in list(res.get("warnings") or []) + list(res.get("notes") or []):
         util.log_action("GW: %s" % util.redact(w))
@@ -517,6 +528,8 @@ def enable(runner, base=None, host=None, known_only=False, host_auto=False, reba
         if old != chosen and any(d.get("ips") for d in g["devices"]):
             addr.rebase(new, old, chosen)
             warnings.append(tr("gw_ops.warn.rebased"))
+        elif old != chosen and addr.raw_pools(new):
+            addr.rebase(new, old, chosen)               # 3.3.7.18 Г: the own /24 of inbounds installed while off
         g["net"]["base"] = chosen
         g["net"]["dns"] = addr.dns_ip(new)
         if want_host is not None:
@@ -1210,6 +1223,8 @@ def inbound_list(runner, st=None, with_status=True):
                               "offer": p["offer"], "kept": bool(p.get("kept"))}
                 if p["offer"]:
                     row["warnings"] = list(row["warnings"]) + [gwmtu.offer_text(kind, p, gwmtu.nic_of(st))]
+            if kind == VLESS:                                       # a cover of the VK group: a warning, no change
+                row["mask_vk"] = vless_vk(st)
         rows.append(row)
     return rows
 
@@ -1259,11 +1274,21 @@ def inbound_install(runner, kind, port=None, force=False, awg_engine=None, progr
     if callable(pre) and model.inbound(st0, kind) is None and not kept:
         extra, more = pre(runner, st0)                  # VLESS: the cover site, checked from the node (network)
         notes = list(notes) + list(more or [])
+    if model.inbound(st0, kind) is None and not kept:
+        extra = dict(extra or {}, **fresh_fields(kind))
     engine = _awg_first(runner, st0, kind, awg_engine, progress)
+    # 3.3.7.18 Г: a NEW inbound's pool takes a random free /24 of the network of the gateway (not the next 10.77.N): what
+    # the node holds (Docker, another VPN, a leg, a route) and the Addresses of the keys of the exits are read before the
+    # lock; a pool in use (its kind installed or kept, a device holding an address of it, an own /24 written) stays
+    node_nets = _node_nets(runner) if _fresh_pools(st0, kind) else ([], [])
     ad.install(runner)
 
     def mutate(new, sec):
         cur = model.inbound(new, kind)
+        for pool in _fresh_pools(new, kind):
+            got = addr.pick_pool(new, pool, *node_nets)
+            if got is not None:
+                addr.set_pool(new, pool, got)
         rec = dict(cur if cur is not None else (model.kept_inbound(new, kind) or {}))
         if cur is None and kind == VLESS:           # a snapshot in a kept record is never applied (SEC-vless-sh12 №2б);
             rec.pop("mode_pending", None)           # a refusal of TLS is of the other moment (§3.2 П4)
@@ -1293,6 +1318,10 @@ def inbound_install(runner, kind, port=None, force=False, awg_engine=None, progr
         notes = list(notes) + _vless_follow(runner, new=model.inbound(st0, kind) is None and not kept)
     st1 = state.load()
     final = model.inbound(st1, kind) or rec
+    if kind == VLESS and kept:                          # the kept cover of the VK group back: said (REV-3318b п. 8)
+        vk = vless_vk(st1)
+        if vk:
+            notes = list(notes) + [vk["text"]]
     prev = _previous(st1, kind, ad.title or kind, kept, final, moved)
     with util.journal_lang():
         util.log_action(tr("gw_ops.log.inbound_install", kind=kind,
@@ -1308,6 +1337,23 @@ def inbound_install(runner, kind, port=None, force=False, awg_engine=None, progr
         rec_ = awgengine.reconcile(runner)                  # 3.1 on a node of the module: the whole node to the program
         if rec_:
             out.setdefault("warnings", []).append("AmneziaWG: %s" % rec_["reason"])
+    return out
+
+
+def _fresh_pools(st, kind):
+    """The pools of ``kind`` no one uses yet (3.3.7.18 Г): no own /24 written, no installed or kept inbound of the pool
+    (L2TP, PPTP and SSTP share ``ppp``; a reinstall keeps its network — the settings given work again), no device holding
+    an address of it. A gateway that runs keeps all of its networks: an update installs nothing."""
+    raw = addr.raw_pools(st)
+    out = []
+    for pool in _kind_pools(kind):
+        if pool in raw:
+            continue
+        if any(model.inbound(st, k) is not None or model.kept_inbound(st, k) for k in pool_kinds(pool)):
+            continue
+        if any((d.get("ips") or {}).get(pool) for d in model.devices(st)):
+            continue
+        out.append(pool)
     return out
 
 
@@ -1435,15 +1481,19 @@ def inbound_port(runner, kind, port, proto=None, force=False, who=None):
 
 SETTINGS_RESTART = {
     # what an application restarts, by the field it changes (8.4.1; the words — gw_ops.settings.restart.<word>)
-    "wg": {"port": "syncconf", "mtu": "live"},
-    "awg1": {"port": "awg", "mtu": "live"}, "awg2": {"port": "awg", "mtu": "live"}, "awg3": {"port": "awg", "mtu": "live"},
-    "openvpn": {"port": "ovpn"}, "ocserv": {"port": "ocserv", "tls": "ocserv"}, "sstp": {"port": "sstp", "tls": "sstp"},
-    "l2tp": {}, "pptp": {}, "ikev2": {},
+    # «net» (3.3.7.18 Г): the /24 of the protocol — WireGuard/AmneziaWG restart the interface, OpenVPN its instance,
+    # PPP (accel-ppp), OpenConnect and IKEv2 lose the sessions of the old /24 (``_renet``)
+    "wg": {"port": "syncconf", "mtu": "live", "net": "wg_net"},
+    "awg1": {"port": "awg", "mtu": "live", "net": "awg"}, "awg2": {"port": "awg", "mtu": "live", "net": "awg"},
+    "awg3": {"port": "awg", "mtu": "live", "net": "awg"},
+    "openvpn": {"port": "ovpn", "net": "ovpn_net"}, "ocserv": {"port": "ocserv", "tls": "ocserv", "net": "ocserv_net"},
+    "sstp": {"port": "sstp", "tls": "sstp", "net": "ppp_net"},
+    "l2tp": {"net": "ppp_net"}, "pptp": {"net": "ppp_net"}, "ikev2": {"net": "ikev2_net"},
     "vless": {"port": "xray", "tls": "xray"}, "socks5": {"port": "xray"}, "hy2": {"port": "xray"},
     "tt": {"port": "tt", "h3": "tt", "tls": "tt", "on443": "tt"},     # SPEC-TT §6.2 (the joint С-4): its own server
 }
 OVPN_INST = {"udp_port": "udp", "tcp_port": "tcp"}
-ACCEL_RESTART = ("sstp",)   # the words of SETTINGS_RESTART that restart accel-ppp (it carries L2TP and PPTP as well)
+ACCEL_RESTART = ("sstp", "ppp_net")   # the words of SETTINGS_RESTART that cut every session of accel-ppp (L2TP, PPTP)
 
 
 def settings_last_path():
@@ -1506,6 +1556,20 @@ def _set_mtu(new, kind, n):
         params = dict(rec.get("params") or {})
         params["MTU"] = str(int(n))
         rec["params"] = params
+
+
+def fresh_fields(kind):
+    """Fields only a NEW inbound gets — no record and no kept one (a reinstall brings back its own; a record of an
+    older version without them reads as before — working inbounds are never switched). Решение владельца 06.11 (опыт
+    goTelegram: steadier, less filtered): SSTP and OpenConnect — TLS 1.2 only (``tunnel.TLS_NEW``); VLESS — the links
+    of TLS with ALPN h2 + http/1.1 (``vless.ALPN_NEW``; its versions stay «1.2 и 1.3» — Vision needs TLS 1.3)."""
+    from .inbounds import tunnel
+    from .inbounds import vless as vin
+    if kind in tunnel.TLS_NEW_KINDS:
+        return {"tls": {"versions": tunnel.TLS_NEW}}
+    if kind == VLESS:
+        return {"tls": {"alpn": vin.ALPN_NEW}}
+    return {}
 
 
 def tls_choices(st, kind):
@@ -1576,13 +1640,216 @@ def _tls_warnings(st, kind, v):
     return []
 
 
-def _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls=None, flags=None):
+# ── 3.3.7.18 Г: «Сеть» протокола — своя /24 внутри сети шлюза (SPEC-R1 F5; addr.set_pool) ─────────────────────────
+NET_STD_WORDS = ("default", "standard")                  # --net default: the /24 at the octet of the pool
+OVPN_POOL = {"udp": "ovpn_u", "tcp": "ovpn_t"}
+
+
+def _kind_pools(kind):
+    """The pools of ``kind`` as ``net._subnet_sources`` reads them (IKEv2 — its dynamic pool)."""
+    return tuple(addr.KIND_POOLS.get(kind) or ()) or ((addr.KIND_SUBNET[kind],) if kind in addr.KIND_SUBNET else ())
+
+
+def pool_kinds(pool):
+    """The inbound kinds of ``pool`` (ppp — L2TP, PPTP and SSTP: one network for the three)."""
+    return [k for k in model.INBOUND_KINDS if pool in _kind_pools(k)]
+
+
+def _pool_title(pool):
+    if pool in OVPN_POOL.values():
+        return "%s %s" % (registry.title("openvpn"), "UDP" if pool == "ovpn_u" else "TCP")
+    return ", ".join(registry.title(k) for k in pool_kinds(pool)) or pool
+
+
+def _ovpn_on(st):
+    rec = model.inbound(st, "openvpn") or {}
+    return [p for p, f in (("udp", "udp_port"), ("tcp", "tcp_port"))
+            if isinstance(rec.get(f), int) and not isinstance(rec.get(f), bool) and rec.get(f) > 0]
+
+
+def _net_pool(st, kind, proto=None):
+    """The pool whose /24 the window of ``kind`` changes: OpenVPN — of ``proto`` (none: the one instance that is on),
+    L2TP/PPTP/SSTP — ``ppp`` (the three share it). A protocol without addresses of its own — USAGE."""
+    title = registry.title(kind)
+    if kind not in addr.KIND_SUBNET:
+        raise KaskadError(tr("gw_ops.net.no_net", title=title), code=USAGE, data={"field": "net"})
+    if kind == "openvpn":
+        if proto is None:
+            on = _ovpn_on(st)
+            proto = on[0] if len(on) == 1 else None
+        if proto not in OVPN_POOL:
+            raise KaskadError(tr("gw_ops.net.ovpn_which"), code=USAGE, data={"field": "net_proto"})
+        return OVPN_POOL[proto]
+    if proto is not None:
+        raise KaskadError(tr("gw_ops.net.proto_ovpn"), code=USAGE, data={"field": "net_proto"})
+    return addr.KIND_SUBNET[kind]
+
+
+def _net_busy(st, pool, n, nets=(), keys=()):
+    """Why the /24 ``n`` can't be the network of ``pool`` now: [words] — another pool (its own /24, or the octet of a
+    pool without one — reserved), something of the node (``addr.node_networks``: Docker, another VPN, a leg kawgN, a
+    route), the Address of a key of an exit. Empty — free."""
+    why = []
+    c = addr.pool_conflict(st, pool, n)
+    if c:
+        why.append(_pool_why(st, c))
+    why += [w for o, w in nets if o.overlaps(n)]
+    why += [tr("gw_net.base.why_key", name=name, addr=ip) for ip, name in keys if ip in n]
+    return why
+
+
+def _pool_why(st, conflict):
+    """The words of ``addr.pool_conflict``: «сеть WireGuard (10.77.1.0/24)» — of a protocol that is here (installed or
+    removed with its record kept); «стандартная сеть OpenConnect (10.77.11.0/24)» — kept for a protocol not installed."""
+    pool, std = conflict
+    used = any(model.inbound(st, k) is not None or model.kept_inbound(st, k) for k in pool_kinds(pool))
+    return tr("gw_ops.net.why_std" if std and not used else "gw_ops.net.why_pool", title=_pool_title(pool),
+              net=addr._pool_net(pool, st))
+
+
+def _node_nets(runner):
+    """(the networks of the node, the Addresses of the keys of the exits) for the checks of a pool; never raises."""
+    try:
+        nets = addr.node_networks(runner)
+    except (KaskadError, OSError):
+        nets = []
+    try:
+        keys = _exit_addrs(runner)[0]
+    except (KaskadError, OSError, ValueError):
+        keys = []
+    return nets, keys
+
+
+def _net_target(runner, st, kind, pool, value, nets=None, keys=None):
+    """The /24 asked for ``pool`` (foreign input): «random» — a random free one (``addr.free_pools``), «default» — its
+    octet, else a CIDR (``addr.parse_pool``: /24, RFC 1918, inside the network of the gateway, not the /24 of the DNS);
+    taken — ConflictError with the reasons. ``runner`` None — the pure checks only (the preview of F7). -> IPv4Network
+    (the current one — no change)."""
+    if not isinstance(value, str):
+        raise KaskadError(tr("gw_addr.err.pool_format", value=repr(value)[:32]), code=USAGE, data={"field": "net"})
+    cur = addr._pool_net(pool, st)
+    v = value.strip().lower()
+    if runner is not None and (nets is None or keys is None):
+        nets, keys = _node_nets(runner)
+    nets, keys = nets or [], keys or []
+    if v == "random":
+        if runner is None:
+            raise KaskadError(tr("gw_addr.err.pool_format", value=repr(value)), code=USAGE, data={"field": "net"})
+        free = [n for n in addr.free_pools(st, pool, nets, keys) if n != cur]
+        if not free:
+            raise ConflictError(tr("gw_ops.net.none_free", base=addr.base(st)), data={"why": "none_free"})
+        return addr.POOL_RNG.choice(free)
+    if v in NET_STD_WORDS:
+        n = addr.standard_net(pool, st)
+    else:
+        try:
+            n = addr.parse_pool(value, st)
+        except StateError as e:
+            raise KaskadError(str(e), code=USAGE, data={"field": "net"})
+    if n == cur:
+        return n
+    why = _net_busy(st, pool, n, nets, keys)
+    if why:
+        raise ConflictError(tr("gw_ops.net.busy", net=n, why="; ".join(why[:3])),
+                            data={"why": "busy", "net": str(n), "taken": why[:10]})
+    return n
+
+
+def _pool_forwards(st, old, new):
+    """The forwards of ports to an address of the /24 ``old`` — the same host in ``new`` (they point at a device),
+    in place. -> [{"proto", "port", "old", "new"}]."""
+    import ipaddress
+    moved = []
+    for f in st.get("forwards") or []:
+        if isinstance(f, dict) and _in_net(f.get("to"), old):
+            a = ipaddress.IPv4Address(str(f["to"]).split("/")[0])
+            to = str(new.network_address + (int(a) - int(old.network_address)))
+            moved.append({"proto": f.get("proto"), "port": f.get("port"), "old": f["to"], "new": to})
+            f["to"] = to
+    return moved
+
+
+def _pool_mutate(st, pool, old, new):
+    """The /24 of ``pool`` ``old`` -> ``new`` in ``st``: ``net.pools``, the addresses of its devices (the same host),
+    ``subnet`` of every installed kind of the pool (a copy of ``addr.subnet``, Д4), the forwards to its devices. Another
+    pool on ``new`` (written between the check and the lock) — ConflictError, nothing changed. -> moved forwards."""
+    c = addr.pool_conflict(st, pool, new)
+    if c:
+        raise ConflictError(tr("gw_ops.net.busy", net=new, why=_pool_why(st, c)), data={"why": "busy", "net": str(new)})
+    addr.set_pool(st, pool, new)
+    addr.repool(st, pool, old, new)
+    g = model.gw(st)
+    for k in pool_kinds(pool):
+        if isinstance(g["inbounds"].get(k), dict):
+            g["inbounds"][k]["subnet"] = addr.subnet(k, st)
+    return _pool_forwards(st, old, new)
+
+
+def net_view_of(st, kind):
+    """The block «Сеть» of the window (F5): {"base", "prefix" («10.77.»), "dns", "pools": [{"pool", "proto", "cur",
+    "std", "own", "octet"}], "shared": [{"kind", "title"}] — L2TP, PPTP and SSTP share one network}; None — a protocol
+    without addresses of its own (VLESS, SOCKS5, Hysteria2, TrustTunnel)."""
+    if kind not in addr.KIND_SUBNET:
+        return None
+    b = addr.base(st)
+    own = addr.own_pools(st)
+    if kind == "openvpn":
+        on = _ovpn_on(st) or ["udp", "tcp"]
+        pools = [(OVPN_POOL[p], p) for p in ("udp", "tcp") if p in on]
+    else:
+        pools = [(addr.KIND_SUBNET[kind], None)]
+    rows = []
+    for pool, proto in pools:
+        n = addr._pool_net(pool, st)
+        rows.append({"pool": pool, "proto": proto, "cur": str(n), "std": str(addr.standard_net(pool, st)),
+                     "own": pool in own, "octet": (int(n.network_address) - int(b.network_address)) // 256})
+    shared = [k for k in pool_kinds(pools[0][0]) if k != kind] if pools[0][0] == "ppp" else []
+    return {"base": str(b), "prefix": ".".join(str(b.network_address).split(".")[:2]) + ".", "dns": addr.dns_ip(st),
+            "pools": rows, "shared": [{"kind": k, "title": registry.title(k)} for k in shared]}
+
+
+def net_offer(runner, kind, net=None, proto=None, shuffle=False):
+    """The field «Своя сеть» of the window (GET …/net), read-only (runs ``ip``): ``cur`` — the /24 now; ``?net=`` — is
+    it free (``check`` {"net", "free", "now", "why", "home"}: the words of ``addr.parse_pool`` / ``_net_busy``);
+    ``?random=1`` — a random free /24 (``net``; none — None)."""
+    st = state.load()
+    if model.inbound(st, kind) is None:
+        raise KaskadError(tr("gw_ops.err.not_installed", kind=registry.title(kind)))
+    pool = _net_pool(st, kind, proto)
+    cur = addr._pool_net(pool, st)
+    nets, keys = _node_nets(runner)
+    out = {"ok": True, "kind": kind, "pool": pool, "cur": str(cur), "base": str(addr.base(st))}
+    if shuffle:
+        free = [n for n in addr.free_pools(st, pool, nets, keys) if n != cur]
+        out["net"] = str(addr.POOL_RNG.choice(free)) if free else None
+    if net is not None:
+        try:
+            n = addr.parse_pool(net, st)
+        except StateError as e:
+            out["check"] = {"net": str(net)[:32], "free": False, "now": False, "why": str(e), "home": False}
+        else:
+            why = [] if n == cur else _net_busy(st, pool, n, nets, keys)
+            out["check"] = {"net": str(n), "free": not why, "now": n == cur, "why": "; ".join(why[:3]),
+                            "home": n in addr.HOME_NETS}
+    return out
+
+
+def _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls=None, flags=None, net=None, net_proto=None):
     """The checks of the fields before any lock (§3 «Общее»): the port as ``inbound_port`` checked it (VLESS TLS — 443
     only, 443 next to the site — ``site.front``, the hops of Hysteria2, ``port_conflicts`` unless ``force``), the MTU —
     ``gwmtu.manual_check`` (F2), the TLS versions — ``_tls_check`` (F4). A field equal to the current value is no
-    change. -> {"field", "protos", "port", "mtu", "tls", "front"} (None — not changed)."""
+    change. 3.3.7.18 Г: ``net`` — the /24 of the protocol (``_net_target``; OpenVPN — of ``net_proto``). -> {"field",
+    "protos", "port", "mtu", "tls", "front", "net", "pool"} (None — not changed)."""
     rec = model.inbound(st0, kind) or {}
-    out = {"field": None, "protos": [], "port": None, "mtu": None, "tls": None, "front": False}
+    out = {"field": None, "protos": [], "port": None, "mtu": None, "tls": None, "front": False, "net": None,
+           "pool": None}
+    if net is not None:
+        pool = _net_pool(st0, kind, net_proto)
+        n = _net_target(runner, st0, kind, pool, net)
+        if n != addr._pool_net(pool, st0):
+            out["net"], out["pool"] = str(n), pool
+    elif net_proto is not None:
+        raise KaskadError(tr("gw_ops.net.proto_alone"), code=USAGE, data={"field": "net_proto"})
     out.update(_flag_request(st0, kind, ad, flags or {}))
     if tls is not None and _tls_check(st0, kind, tls) != _tls_of(st0, kind):
         out["tls"] = tls
@@ -1680,6 +1947,12 @@ def _settings_mutate(new, kind, req):
         if req.get(f) is not None and _flag_now(rec, f) != req[f]:
             old[f] = _flag_now(rec, f)
             rec[f] = req[f]
+    if req.get("net") is not None:                      # 3.3.7.18 Г: the /24 of the protocol (its pool)
+        import ipaddress
+        cur, n = addr._pool_net(req["pool"], new), ipaddress.IPv4Network(req["net"])
+        if cur != n:
+            _pool_mutate(new, req["pool"], cur, n)
+            old["net"] = str(cur)
     return old
 
 
@@ -1691,8 +1964,12 @@ def _flag_now(rec, f):
 def settings_mutate(st, kind, changes):
     """F3, pure (for ``issue_preview`` of F7, CONTRACT-pending-3315): ``changes`` {"port"?, "proto"?, "mtu"?, "tls"?}
     put into ``st`` in place — nothing checked, written or applied. -> {"port": old, "mtu": old, "tls": old} of what
-    changed."""
-    req = {"field": None, "port": None, "mtu": None, "tls": None}
+    changed. ``net`` (+ ``net_proto``, 3.3.7.18 Г) — the pure checks of ``_net_target`` (foreign input: the form, the
+    network of the gateway, another pool), never «random»."""
+    req = {"field": None, "port": None, "mtu": None, "tls": None, "net": None, "pool": None}
+    if changes.get("net") is not None:
+        req["pool"] = _net_pool(st, kind, changes.get("net_proto"))
+        req["net"] = str(_net_target(None, st, kind, req["pool"], changes["net"]))
     if changes.get("tls") is not None:
         req["tls"] = _tls_check(st, kind, changes["tls"])
     if changes.get("port") is not None:
@@ -1722,6 +1999,9 @@ def _settings_marks(st, kind, req):
                 hard = False                            # the other remote of the file still connects
     if req.get("mtu") is not None:
         what.append("mtu")
+    if req.get("net") is not None and kind in NET_MARK_KINDS:
+        what.append("net")                              # 3.3.7.18 Г: the Address of the file (the rest — by the server)
+        hard = True
     if req.get("on443") is not None or req.get("h3") is False:
         what.append("link")                             # SPEC-TT §4.8: another host and port, or the HTTP/3 link gone
         hard = True
@@ -1783,11 +2063,21 @@ def _settings_plan(st0, kind, req, who=None, keep=None, safe=False):
     for f in SETTINGS_FLAGS.get(kind, ()):
         if req.get(f) is not None:
             changed[f] = {"old": not req[f], "new": req[f]}
+    net_warn = []
+    if req.get("net") is not None:                      # 3.3.7.18 Г
+        import ipaddress
+        cur = addr._pool_net(req["pool"], st0)
+        n = ipaddress.IPv4Network(req["net"])
+        changed["net"] = {"old": str(cur), "new": req["net"], "pool": req["pool"],
+                          "proto": next((p for p, v in OVPN_POOL.items() if v == req["pool"]), None)}
+        net_warn, net_yes = _net_warnings(st0, kind, req["pool"], cur, n)
+    else:
+        net_yes = False
     marks = _settings_marks(st0, kind, req)
     hard = marks["rows"] if marks["hard"] else []
     soft = [] if marks["hard"] else marks["rows"]
     via_xray = bool(pending.via_xray(kind, changed))
-    warnings = ([tr("gw_ops.settings.via_xray")] if via_xray else []) + tls_warn
+    warnings = ([tr("gw_ops.settings.via_xray")] if via_xray else []) + tls_warn + net_warn
     if req.get("front"):                                # REV-3315-a1 П-6: the switch to TLS said before «Применить»
         warnings.append(tr("gw_ops.settings.front_note"))
     hit = pending.admin_hit(st0, new, kind, who, changed)   # a code ("pool"/"base") only if the change cuts (F7)
@@ -1813,7 +2103,29 @@ def _settings_plan(st0, kind, req, who=None, keep=None, safe=False):
             "restart": restart, "reissue": {"hard": hard, "soft": soft},
             "warnings": warnings, "via_xray": via_xray, "admin_hit": hit or None, "hit_text": hit_text,
             "reissue_text": reissue_text, "with_text": with_text,
-            "need_yes": bool(hard) or via_xray or bool(hit) or bool(tls_warn), "front": bool(req.get("front"))}
+            "need_yes": bool(hard) or via_xray or bool(hit) or bool(tls_warn) or net_yes, "front": bool(req.get("front"))}
+
+
+def _net_warnings(st0, kind, pool, cur, n):
+    """«Что изменится» of a new /24 of the protocol (3.3.7.18 Г): the addresses of its devices move (the same host), the
+    network shared by L2TP, PPTP and SSTP changes for the three, the forwards to its devices move, a popular home /24
+    (Е2: the device at home loses its own network or the tunnel — the confirmation). -> (lines, need_yes)."""
+    out, need = [], False
+    n_dev = sum(1 for d in model.devices(st0) if _in_net((d.get("ips") or {}).get(pool), cur))
+    if n_dev:
+        out.append(trn("gw_ops.net.moved", n_dev, old=cur, new=n))
+    shared = [k for k in pool_kinds(pool) if k != kind and model.inbound(st0, k) is not None]
+    if shared:
+        out.append(tr("gw_ops.net.shared", titles=", ".join(registry.title(k) for k in shared)))
+    probe = copy.deepcopy(st0)
+    moved = _pool_forwards(probe, cur, n)
+    if moved:
+        out.append(tr("gw_net.base.what.forwards", items=", ".join("%s :%s → %s" % (m["proto"], m["port"], m["new"])
+                                                                   for m in moved)))
+    if n in addr.HOME_NETS:
+        out.append(tr("gw_ops.net.home", net=n))
+        need = True
+    return out, need
 
 
 def _accel_cut(runner, plan):
@@ -1833,7 +2145,7 @@ def _accel_cut(runner, plan):
 
 def settings_changed_text(changed):
     parts = []
-    for f in ("port", "mtu", "tls", "h3", "on443"):
+    for f in ("port", "mtu", "tls", "net", "h3", "on443"):
         c = changed.get(f)
         if c and f in ("h3", "on443"):
             parts.append(tr("gw_ops.settings.change.%s_%s" % (f, "on" if c.get("new") else "off")))
@@ -1857,7 +2169,7 @@ def plan_lines(plan):
 
 
 def inbound_settings(runner, kind, port=None, proto=None, mtu=None, tls=None, net=None, dry=False, yes=False,
-                     force=False, safe=False, who=None, ver=None, h3=None, on443=None):
+                     force=False, safe=False, who=None, ver=None, h3=None, on443=None, net_proto=None):
     """«Настройки протокола» одним действием (3.3.7.15 F3): порт, MTU (F2, WireGuard/AmneziaWG), TLS (F4) — проверки
     до блокировки, план «Что изменится» (``dry`` — только он, ничего не пишется), подтверждение (``need_yes`` без
     ``yes`` — ConflictError с планом), одна запись ``_change`` (один ``_apply``, не больше одного перезапуска службы),
@@ -1867,20 +2179,20 @@ def inbound_settings(runner, kind, port=None, proto=None, mtu=None, tls=None, ne
     if kind == VLESS and not dry:                       # a port of VLESS: under the lock of a transition (§3.5 Н1)
         from ..site import front
         with front.vless_guard(runner):
-            return _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver)
+            return _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver,
+                                     net_proto=net_proto)
     return _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver,
-                             {"h3": h3, "on443": on443})
+                             {"h3": h3, "on443": on443}, net_proto)
 
 
-def _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver, flags=None):
+def _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver, flags=None,
+                      net_proto=None):
     from . import pending
     ad = adapter(kind)
     st0 = state.load()
     if model.inbound(st0, kind) is None:
         raise KaskadError(tr("gw_ops.err.not_installed", kind=registry.title(kind)))
-    if net is not None:
-        raise KaskadError(tr("gw_ops.settings.no_net"), code=USAGE)          # F5 — not in 3.3.7.15 (§0а)
-    req = _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls, flags)
+    req = _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls, flags, net, net_proto)
     keep = {}
     plan = _settings_plan(st0, kind, req, who, keep, safe)
     _accel_cut(runner, plan)
@@ -1907,7 +2219,7 @@ def _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force,
     if req["front"]:
         if safe:
             raise ConflictError(tr("gw_ops.settings.front_no_safe", title=plan["title"]), data={"why": "front"})
-    elif not any(req.get(f) is not None for f in ("port", "mtu", "tls")):
+    elif not any(req.get(f) is not None for f in ("port", "mtu", "tls", "net")):
         pass                                            # the switches of SETTINGS_FLAGS alone: no «Вернуть прежние»
     elif _last_can_write():
         pid, last = aid, _last_rec(aid, st0, kind, req, field)
@@ -1957,9 +2269,27 @@ def _last_rec(aid, st0, kind, req, field):
         old["mtu"], new["mtu"] = gwmtu.client_mtu(st0, kind), req["mtu"]
     if req.get("tls") is not None:
         old["tls"], new["tls"] = _tls_of(st0, kind), req["tls"]
+    if req.get("net") is not None:                      # 3.3.7.18 Г: the /24 of the pool ``pool``
+        old["net"], new["net"] = str(addr._pool_net(req["pool"], st0)), req["net"]
     marks = _settings_marks(st0, kind, req)
-    return {"id": aid, "at": int(time.time()), "old": old, "new": new, "field": field, "what": marks["what"],
-            "hard": marks["hard"], "inst": marks["inst"], "marked": marks["ids"]}
+    out = {"id": aid, "at": int(time.time()), "old": old, "new": new, "field": field, "what": marks["what"],
+           "hard": marks["hard"], "inst": marks["inst"], "marked": marks["ids"]}
+    if req.get("net") is not None:
+        out["pool"] = req["pool"]
+    return out
+
+
+def _net_cut(runner, old, st):
+    """After a new /24 of a protocol is written (``old`` — {"net": the /24 before}, as ``_settings_mutate`` returns it):
+    the connections and the sessions of the old /24 go (``_renet``: conntrack, IKEv2, PPP, OpenConnect) while the
+    gateway is on. -> ({what: n}, warnings); never raises."""
+    import ipaddress
+    if "net" not in (old or {}) or not model.enabled(st):
+        return {}, []
+    try:
+        return _renet(runner, ipaddress.IPv4Network(old["net"]), st)
+    except Exception as e:                              # noqa: BLE001 — the network is written: said, not raised
+        return {}, [tr("gw_net.base.cut_failed", what="net", err=type(e).__name__)]
 
 
 def _last_can_write():
@@ -2012,7 +2342,7 @@ def _settings_apply(runner, kind, req, plan, rec0, ver, base, aid, lastw=(None, 
 
     with gsys.hold():                   # REV-3315-g3 Г3-2: Ctrl+C after the write never cuts the steps after it
         old, res = _change(runner, mutate)
-        new_vals = dict((f, req[f]) for f in ("port", "mtu", "tls") + SETTINGS_FLAGS.get(kind, ()) if f in old)
+        new_vals = dict((f, req[f]) for f in ("port", "mtu", "tls", "net") + SETTINGS_FLAGS.get(kind, ()) if f in old)
         if "on443" in old:                              # R-3317-TT-C3 §4 п. 3: the map of the shared 443 follows
             _sni443_refresh(runner)
         changed = dict((f, {"old": old[f], "new": new_vals[f]}) for f in old)
@@ -2029,6 +2359,7 @@ def _settings_apply(runner, kind, req, plan, rec0, ver, base, aid, lastw=(None, 
                 else:
                     _last_put_back(kind, prev)
             st = state.load()
+            cut, cut_warns = _net_cut(runner, old, st)  # 3.3.7.18 Г: the sessions of the old /24 of the protocol
             marks = _settings_marks(st, kind, req)
             given = _preview_given(kind, st)            # П5 З-2: «Скачать мои новые настройки» of this change
             try:
@@ -2041,8 +2372,10 @@ def _settings_apply(runner, kind, req, plan, rec0, ver, base, aid, lastw=(None, 
                 util.log_tr("gw_ops.log.reissue_mark", err=e)
             rows = [r for r in marks["rows"] if r["id"] != given] if old else []
             out = dict(base, port=(model.inbound(st, kind) or {}).get(field) if field else None, changed=changed,
-                       plan=plan, reissue=rows, warnings=(res or {}).get("warnings") or [],
+                       plan=plan, reissue=rows, warnings=list((res or {}).get("warnings") or []) + cut_warns,
                        apply=res, id=aid, restart=plan["restart"])
+            if cut:
+                out["cut"] = cut
             if kind == HY2 and "port" in old:
                 _hy2_reissue(out)                             # the port is in the links given out (the old words)
             elif rows:
@@ -2106,7 +2439,7 @@ def _undo_plan(runner, st, kind, title, last, who=None):
     no timer to bring the link back. Whom to give the settings again is said by the answer, as before."""
     from . import pending
     old, new = last.get("old") or {}, last.get("new") or {}
-    changed = dict((f, {"old": new.get(f), "new": old[f]}) for f in ("port", "mtu", "tls")
+    changed = dict((f, {"old": new.get(f), "new": old[f]}) for f in ("port", "mtu", "tls", "net")
                    if f in old and old[f] != new.get(f))
     via = bool(pending.via_xray(kind, changed))
     hit = pending.admin_hit(st, st, kind, who, changed)     # a port, MTU or TLS back moves no pool: one state for both
@@ -2130,6 +2463,9 @@ def _last_now(st, kind, last):
         out["mtu"] = gwmtu.client_mtu(st, kind) if kind in gwmtu.KINDS else None
     if "tls" in last["new"]:
         out["tls"] = _tls_of(st, kind)                  # F4: read softly, as the adapter reads it
+    if "net" in last["new"]:                            # 3.3.7.18 Г: the /24 of its pool now (moved with the base — F6)
+        pool = last.get("pool")
+        out["net"] = str(addr._pool_net(pool, st)) if pool in addr.POOL_OCTET else None
     return out
 
 
@@ -2144,8 +2480,32 @@ def _moved(kind, title, st, last):
     now = _last_now(st, kind, last)
     words = ", ".join(tr("gw_ops.settings.now." + f, v=(tls_text(now[f]) if f == "tls" else now[f])
                                                       if now[f] is not None else "—")
-                      for f in ("port", "mtu", "tls") if f in now)
+                      for f in ("port", "mtu", "tls", "net") if f in now)
     return ConflictError(tr("gw_ops.settings.undo_moved", title=title, now=words), data={"why": "moved", "now": now})
+
+
+def _undo_net(runner, st0, kind, title, last):
+    """«Вернуть прежние» of a /24 of the protocol (3.3.7.18 Г): (pool, the old /24) or None (the network was not
+    changed). The old /24 taken meanwhile (another pool, something of the node, a key of an exit) — refused as a port
+    taken (``undo_net_busy``), nothing written."""
+    import ipaddress
+    v, pool = (last.get("old") or {}).get("net"), last.get("pool")
+    if v is None:
+        return None
+    try:
+        n = ipaddress.IPv4Network(str(v))
+    except ValueError:
+        n = None
+    if n is None or pool not in addr.POOL_OCTET or pool not in _kind_pools(kind):
+        raise KaskadError(tr("gw_ops.settings.undo_nothing", title=title), code=USAGE)
+    if n == addr._pool_net(pool, st0):
+        return None
+    nets, keys = _node_nets(runner)
+    why = _net_busy(st0, pool, n, nets, keys)
+    if why:
+        raise ConflictError(tr("gw_ops.net.undo_busy", title=title, net=n, why="; ".join(why[:3])),
+                            data={"why": "net_busy", "net": str(n), "taken": why[:10]})
+    return pool, n
 
 
 def _settings_undo(runner, kind, pending, yes=False, dry=False, who=None):
@@ -2183,6 +2543,7 @@ def _settings_undo(runner, kind, pending, yes=False, dry=False, who=None):
     m = old.get("mtu")
     if kind in gwmtu.KINDS and isinstance(m, int) and not isinstance(m, bool) and m > gwmtu.manual_limit(st0, kind):
         gwmtu.manual_check(st0, kind, m)                # the card narrowed since: the words of F2 (over / closed)
+    back = _undo_net(runner, st0, kind, title, last)   # 3.3.7.18 Г: the old /24 — still free?
     if dry or not yes:                                  # П6: a shared service asks as «Применить» does
         plan = _undo_plan(runner, st0, kind, title, last, who)
         if dry:
@@ -2211,6 +2572,11 @@ def _settings_undo(runner, kind, pending, yes=False, dry=False, who=None):
         if t in TLS_WORDS and _tls_of(new, kind) != t:          # F4; a value this version does not know — left
             done["tls"] = {"old": _tls_of(new, kind), "new": t}
             _set_tls(new, kind, t)
+        if back is not None:                                    # 3.3.7.18 Г: the old /24, the same hosts
+            cur = addr._pool_net(back[0], new)
+            if cur != back[1]:
+                _pool_mutate(new, back[0], cur, back[1])
+                done["net"] = {"old": str(cur), "new": str(back[1])}
         return done
 
     try:
@@ -2220,11 +2586,12 @@ def _settings_undo(runner, kind, pending, yes=False, dry=False, who=None):
             _last_put_back(kind, None)
         raise
     st = state.load()
+    cut, cut_warns = _net_cut(runner, dict((f, v["old"]) for f, v in done.items() if f == "net"), st)
     rows = []
     try:
         kept = set(reissue.marked_by(kind, last["id"]))   # never given the new settings: the old ones work again
         reissue.drop_by(kind, last["id"], st=st)
-        what = [w for w in last.get("what") or [] if w in ("port", "mtu")]
+        what = [w for w in last.get("what") or [] if w in ("port", "mtu", "net")]
         # only what the clients carry (port, MTU) asks to give the settings again; TLS alone — files and links the same
         # (SPEC F4, REV-3315-a2 З-1)
         rows = [d for d in _reissue_devices(st, kind) if d["id"] not in kept] if what else []
@@ -2238,7 +2605,9 @@ def _settings_undo(runner, kind, pending, yes=False, dry=False, who=None):
     util.log_action("GW inbound settings undo: %s %s (%s)" % (kind, ", ".join(
         "%s %s -> %s" % (f, done[f]["old"], done[f]["new"]) for f in sorted(done)), last["id"]))
     out = {"ok": True, "kind": kind, "undone": done, "id": last["id"], "reissue": rows,
-           "warnings": (res or {}).get("warnings") or [], "apply": res}
+           "warnings": list((res or {}).get("warnings") or []) + cut_warns, "apply": res}
+    if cut:
+        out["cut"] = cut
     if rows:
         key = "gw_ops.settings.reissue_hard" if last.get("hard") else "gw_ops.settings.reissue_soft"
         out["text"] = tr("gw_ops.settings.undone", title=title, what=settings_changed_text(done)) + " " + tr(
@@ -2257,7 +2626,7 @@ def _last_view(last):
 def _tls_view(st, kind, choices):
     """F4, the block «TLS» of the window: {"cur", "choices": [{"value", "text", "hint"}], "note"} — the words for the
     panel and ``gw inbound show``; VLESS has no «только 1.2» and the note why «только 1.3» is still worth it."""
-    hints = {"1.2": tr("gw_ops.settings.tls_hint.only12")}
+    hints = {"1.2": tr("gw_ops.settings.tls_hint.only12")}           # «рекомендуем» (решение владельца 06.11)
     return {"cur": _tls_of(st, kind),
             "choices": [{"value": v, "text": tls_text(v), "hint": hints.get(v, "")} for v in choices],
             "note": tr("gw_ops.settings.tls_note.vless") if kind == VLESS else ""}
@@ -2281,6 +2650,7 @@ def inbound_settings_view(runner, kind):
     return {"ok": True, "kind": kind, "title": registry.title(kind), "port": port_offer(runner, kind, st=st),
             "mtu": gwmtu.manual_view(st, kind) if kind in gwmtu.KINDS else None,
             "tls": _tls_view(st, kind, choices) if choices else None,
+            "net": net_view_of(st, kind),               # 3.3.7.18 Г: the /24 of the protocol (None — no addresses)
             "restart": _restart_rows(st, kind, fields),
             "devices": [{"id": d["id"], "name": n} for d, n in zip(_reissue_devices(st, kind),
                                                                     _reissue_names(_reissue_devices(st, kind)))],
@@ -3156,6 +3526,7 @@ def vless_view(st, runner=None):
     {…, "ok"} | None, "reality_risks" {ver, site, need_pick, text, short, …} | None, "pending" {at, busy} | None}. No
     network; ``runner`` None — 443 only by the files (``front.reason``). Read-only."""
     from ..site import front
+    from .inbounds import vless as vin
     rec = model.inbound(st, VLESS) or {}
     sec = "tls" if front.tls_wanted(st) else "reality"
     out = {"security": sec, "domain": front.model.domain_of(st) if sec == "tls" else ""}
@@ -3205,7 +3576,26 @@ def vless_view(st, runner=None):
                pending={"at": pend.get("at"), "busy": front.lock_busy()} if isinstance(pend, dict) else None)
     if isinstance(rec.get("tls_error"), dict):
         out["tls_error"] = {"at": rec["tls_error"].get("at"), "why": rec["tls_error"].get("why")}
+    out["mask_vk"] = vless_vk(st, sec)
+    # ALPN of the links of TLS («h2,http/1.1» — a new inbound); Reality has none in its links (REV-3318b-tls придирка 3)
+    out["alpn"] = vin.alpn_of(rec) if sec == "tls" else None
+    # TLS now: the cover of Reality from before comes back with Reality (front.kept_mask; not one of the VK group)
+    out["mask_kept"] = bool(front.kept_mask(rec)) if sec == "tls" else None
     return out
+
+
+def vless_vk(st, sec=None):
+    """A cover of the VK group the working Reality has (``vless.vk_warn``: {"site", "group", "text"}) — never switched
+    silently: the card, ``gw vless show``, ``gw inbound list``, the SSH menu and the bot warn and offer the change. None
+    — no VLESS, TLS now, another cover. No network, read-only."""
+    from ..site import front
+    from .inbounds import vless as vin
+    rec = model.inbound(st, VLESS)
+    if not rec:
+        return None
+    if sec is None:
+        sec = "tls" if front.tls_wanted(st) else "reality"
+    return vin.vk_warn(dict(rec, security=sec))
 
 
 def vless_masks(runner, check=False, st=None):
@@ -3444,6 +3834,7 @@ def vless_ask(runner, do, site=None, lang=None):
             st = state.load()
             value, drop = _ASK_SITE[do]
             if smodel.peek(st)["domain"]:
+                site_ops._vk_site(site)                 # a cover of the VK group: the action refuses it, no price
                 site_ops.vless_price(st, runner, value, vless_site=site or None, drop_domain=drop)
     except ConflictError as e:
         data = getattr(e, "data", None) or {}
@@ -3486,6 +3877,11 @@ def vless_mode(runner, mode, site=None, accept=False, risks=None, via="cli", who
         raise KaskadError(tr("gw_in_vless.bad_mode", mode=mode), code=USAGE)
     via = via if via in front.VLESS_VIAS else "cli"
     who = "mcp" if via == "mcp" else who
+    if site not in (None, "", "auto", "own", "kept"):
+        try:                                            # a cover of the VK group — before the risks and the price
+            vin.refuse_vk(site)
+        except KaskadError as e:
+            raise KaskadError(str(e), code=USAGE, data=e.data)
     with (_no_guard() if dry else front.vless_guard(runner)):
         st = state.load()
         rec = _vless_rec(st)
@@ -3513,7 +3909,13 @@ def vless_mode(runner, mode, site=None, accept=False, risks=None, via="cli", who
                 raise _consent_refusal(front.risks_data(st, lang, site=site), tr("gw_in_vless.risks_changed"))
         if site == "auto" or not site:
             rd = front.risks_data(st, lang, site=None if site == "auto" else site)
-            raise _consent_refusal(rd, tr("gw_in_vless.pick_first"))
+            e = _consent_refusal(rd, tr("gw_in_vless.pick_first"))
+            # the saved cover is of the VK group (risks_data skips it): the wizard and the panel say so and where to
+            # change it, instead of a dead end (REV-3318b З-1)
+            vk = vless_vk(st) if not site else None
+            if vk:
+                e.data["mask_vk"] = vk
+            raise e
         rd = front.risks_data(st, lang, site=site)
         if not accept:
             raise _consent_refusal(rd)
@@ -3735,9 +4137,11 @@ OWN_ADDR_KINDS = ("tt",)
 
 def _issue_host(st, ip):
     """F13, 3.3.7.17: a copy of ``st`` whose ``gateway.host`` is ``ip`` (an address of ``give.pool`` in its one written
-    form — IPv6 without brackets: each adapter writes its own, MikroTik none). Never written: the state is not touched."""
+    form — IPv6 without brackets: each adapter writes its own, MikroTik none). Never written: the state is not touched.
+    ``host_auto`` False (R-3318a): the settings carry this very address — ``model.client_host`` never turns it into the
+    site's domain (its A records may hold this address too: the domain would undo the pin of the device)."""
     out = dict(st)
-    out["gateway"] = dict(model.gw(st), host=ip)
+    out["gateway"] = dict(model.gw(st), host=ip, host_auto=False)
     return out
 
 
@@ -3935,8 +4339,11 @@ _FULL_WORDS = "Достигнут предел"  # i18n: skip — вывод с�
 
 def script_env():
     """The environment of a mode of gokaskad whose output the core reads: the marks on (K3_MARKS=1) and the language
-    of the call (KASKAD_LANG) — the lines for people come in the language of the request."""
-    return {"K3_MARKS": "1", "KASKAD_LANG": get_lang()}
+    of the call (KASKAD_LANG) — the lines for people come in the language of the request. T-3318-recheck Н-1: under
+    the scope of a write of the panel (``api.answer_first``) — its token too (``xray.after_env``): the ``gw apply`` of
+    the script restarts xray after the answer of that write, as the core of the panel does; the CLI, the menu, the
+    tunnel of the panel — no token, the restart inside as before."""
+    return dict({"K3_MARKS": "1", "KASKAD_LANG": get_lang()}, **xray.after_env())
 
 
 def _script_lines(res):
@@ -4184,17 +4591,32 @@ def key_text(text):
     return exits.squeeze(text)              # long runs of blanks: the parser would chew them for minutes
 
 
-def exit_preview(runner, text, tofu_by=None):
+def exit_preview(runner, text, tofu_by=None, embedded=False):
     """What the text holds, before anything is written: {"ok", "items": [exits.preview rows + in_pool], "subscription",
     "text"}. The parser of the menu in this process (``--egress-ensure-parser`` only on a node without it); a
-    subscription link is not downloaded. No key, no secret in the answer; nothing logged."""
+    subscription link is not downloaded. No key, no secret in the answer; nothing logged. ``embedded`` (the form of the
+    panel, T-3318-recheck Н-2): no key, one link inside the hoster's words — a subscription too; the form adds that
+    link alone (ux.js ``subLine``). The wizard and the CLI send the text as it is — for them it stays «no keys»."""
     text = key_text(text)
-    if exits.is_subscription(text):
+    # T-3318-recheck-fix2 №5: the form — «a subscription» only for the one link it adds (ux.js subLine, the same rule):
+    # two links (wherever they stand) or a link line beside a key — «one link» asked, in the words of the form
+    if exits.is_subscription(text) and (not embedded or exits.sub_links(text)):
+        if embedded and not exits.embedded_subscription(text):
+            raise KaskadError(tr("gw_exits.preview.one_sub"), code=USAGE)
         return {"ok": True, "items": [], "subscription": True, "text": exits.SUBSCRIPTION_TEXT}
     parser = exits.load_parser(runner)
     # stage 1 (§9.1; T7): ``tofu_by`` — the panel asks for the fingerprint of a key over TLS without a check (the button
     # «Закрепить» of the preview, T8): ``tofu`` of the row (gw/tofu.check)
-    items = exits.preview(parser, text, set(i for i, _ in exits.line_ids()), _pool_peers(parser), tofu_by=tofu_by)
+    ids, peers = set(i for i, _ in exits.line_ids()), _pool_peers(parser)   # REV №8: their failure is no «no key»
+    try:
+        items = exits.preview(parser, text, ids, peers, tofu_by=tofu_by)
+    except KaskadError:
+        # T-3318-recheck Н-2: no key — one link of a subscription in the hoster's words («Ссылка подписки: https://…»)
+        if embedded and exits.embedded_subscription(text):
+            return {"ok": True, "items": [], "subscription": True, "text": exits.SUBSCRIPTION_TEXT}
+        if embedded and exits.many_links(text):         # two links in the words, one line or two: «one link»
+            raise KaskadError(tr("gw_exits.preview.one_sub"), code=USAGE)
+        raise
     new = [x for x in items if not x["in_pool"]]
     text = None
     if any(x.get("gw_net") for x in items):             # F6 Е3: «Сменить сеть шлюза на …» by the key refused
@@ -5160,6 +5582,9 @@ def status(runner):
     dead = no_exits_problem(st, doc.get("exits") if "exits_error" not in doc else [])
     if dead:
         doc["problems"].append(dead)
+    failed = xray.after_failed_text() if g["enabled"] else ""     # REV-3318-post-stand З-2
+    if failed:
+        doc["problems"].append({"kind": "xray_after", "detail": failed, "repaired": False})
     doc["mtu"] = gwmtu.view(st, gwmtu.read_nic())
     return doc
 
@@ -6365,7 +6790,7 @@ def suggest_base(runner, st=None, nets=None, keys=None):
         return None
     for c in list(addr.BASE_CANDIDATES) + ["10.%d.0.0/16" % x for x in range(80, NET_SUGGEST_LAST + 1)]:
         n = ipaddress.IPv4Network(c)
-        if n == cur or addr.overlaps(runner, n, nets) or any(ip in n for ip, _ in keys) or addr.home_clash(n):
+        if n == cur or addr.overlaps(runner, n, nets) or any(ip in n for ip, _ in keys) or addr.home_clash(n, st):
             continue
         return c
     return None
@@ -6470,7 +6895,7 @@ def _net_plan(runner, st0, new, who):
     if new == addr.WIDE_HOME:
         warnings.append(tr("gw_net.base.wide_home"))
         need_yes = True
-    clash = addr.home_clash(new) if new != addr.WIDE_HOME else []    # Н-4: its home /24 — said by «wide_home» already
+    clash = addr.home_clash(new, st0) if new != addr.WIDE_HOME else []    # Н-4: its home /24 — said by «wide_home» already
     if clash:
         warnings.append(tr("gw_net.base.home", nets=", ".join(clash)))
     hit = pending.admin_hit(st0, st_new, NET_SCOPE, who, changed)

@@ -20,6 +20,8 @@ SAMPLES = {
     r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/port": "/api/gw/inbounds/wg/port?port=40000",
     # 3.3.7.15 F3: окно «Настройки протокола» — ss, когда рекомендованный порт протокола не его нынешний
     r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/settings": "/api/gw/inbounds/wg/settings",
+    # 3.3.7.18 Г: «Своя сеть» окна «Настройки протокола» — ip route / ip addr (что держит сети сервера)
+    r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/net": "/api/gw/inbounds/wg/net?net=10.77.42.0/24",
     r"/api/host/day/(?P<day>[^/]{1,32})": "/api/host/day/2026-10-24",
     r"/api/host/bench/(?P<rid>[^/]{1,64})": "/api/host/bench/0123456789",
     r"/api/gw/vless/ask": "/api/gw/vless/ask?do=tls",
@@ -39,6 +41,7 @@ SAMPLES = {
 # «Настройки протокола» (F3) — у установленного протокола (здесь его нет)
 WITH_PROTOCOL = {r"/api/gw/vless/ask", r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/settings",
                  r"/api/gw/tt"}     # 3.3.7.17 TT В4а: systemctl is-active — только когда TrustTunnel стоит
+WITH_PROTOCOL |= {r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/net"}   # 3.3.7.18 Г: ip — только когда протокол стоит
 STREAMS = {"/api/events"}          # a stream (SSE): reads files of the node, no commands
 # the GETs of the browser test (SPEC-browser-channel §4.2): without a lease of this session — 403 «lease», with the
 # header of a foreign page or without it; they run nothing (the lease comes from POST start, refused to a foreign page)
@@ -92,6 +95,7 @@ class GetRunsTest(PanelCase):
                                   r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/log", r"/api/gw/vless/ask",
                                   r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/port",
                                   r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/settings",
+                                  r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/net",   # 3.3.7.18 Г: ip route / ip addr
                                   r"/api/gw/addresses",                      # 3.3.7.15 F10: ip, the echo (curl)
                                   r"/api/gw/net",                            # 3.3.7.15 F6: busy networks of the node
                                   r"/api/gw/tt"})                            # 3.3.7.17 TT В4а: is-active сервера

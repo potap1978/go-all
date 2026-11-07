@@ -11,7 +11,10 @@ goAmnezia does it, without new packages: a small DNS client over UDP on the stan
                                           added by hand — PLAN-multi-ip Ш2, Л7)
     check(domain, st, runner)          -> DNS of the contract:
         {"state": "ok|partial|elsewhere|none|unknown", "a": [...], "aaaa": [...], "own": [...],
-         "cloudflare": bool, "aaaa_foreign": bool, "ready": bool, "checked_at": "…Z", "advice": text | None}
+         "cloudflare": bool, "aaaa_foreign": bool, "ready": bool, "checked_at": "…Z", "advice": text | None,
+         "aaaa_unknown": bool}
+    fresh(doc, now=None)               -> the check is not older than FRESH (the daily ``site tick`` renews it)
+    leads_here(doc)                    -> the domain leads here and nowhere else (a certificate on disk is taken)
 
 States (all A records against all addresses of the node, as sets):
     ok         every A record leads here
@@ -21,7 +24,8 @@ States (all A records against all addresses of the node, as sets):
     unknown    no resolver answered, or the node does not know its own addresses (nothing to compare with)
 Flags: ``cloudflare`` — every foreign A address is in the networks of Cloudflare (the orange cloud: proxying is on);
 ``aaaa_foreign`` — an AAAA record not on an IPv6 of the node (Let's Encrypt tries IPv6 first); behind Cloudflare its
-own IPv6 is not «foreign». ``ready = ok and not cloudflare and not aaaa_foreign``.
+own IPv6 is not «foreign». ``ready = ok and not cloudflare and not aaaa_foreign``. ``aaaa_unknown`` — no resolver
+answered the AAAA question (``aaaa`` [] then says nothing: the domain stays out of the keys, gw/model.client_host).
 """
 
 import ipaddress
@@ -33,6 +37,9 @@ from .. import util
 from ..i18n import tr
 
 RESOLVERS = (("1.1.1.1", 53), ("8.8.8.8", 53), ("77.88.8.8", 53))
+# s: a check older than this says nothing of today (REV-3318a С3: the domain moved to another server, the orange cloud
+# of Cloudflare switched on) — the domain stays out of the keys until the daily ``site tick`` checks again (04:40)
+FRESH = 48 * 3600
 TIMEOUT = 2.0
 TRIES = 2
 A, AAAA, CNAME = 1, 28, 5
@@ -277,6 +284,28 @@ def check(domain, st, runner, servers=None):
     aaaa_status, aaaa = query(domain, AAAA, servers)
     own4, own6 = own_addresses(st, runner)
     d = evaluate(a_status, a, aaaa if aaaa_status == "ok" else [], own4, own6)
+    d["aaaa_unknown"] = aaaa_status == "fail"
     d["checked_at"] = util.now_iso()
     d["advice"] = advice(domain, d)
     return d
+
+
+def leads_here(doc):
+    """The check ``doc`` says the domain leads to this node and nowhere else (every A record its own, no foreign AAAA,
+    not behind Cloudflare) — a certificate on disk is taken by itself only then (REV-3318a З6: partial, unknown or no
+    check — the links of the panel and of people would move to a name that does not open here)."""
+    return isinstance(doc, dict) and doc.get("state") == "ok" and doc.get("cloudflare") is False \
+        and doc.get("aaaa_foreign") is False
+
+
+def fresh(doc, now=None):
+    """``doc`` (a check of ``check``) was made less than FRESH ago (a clock a little behind: 5 min). No time or an
+    unreadable one — False. Never raises."""
+    import calendar
+    import time
+    try:
+        at = calendar.timegm(time.strptime(str((doc or {}).get("checked_at") or ""), "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, OverflowError):
+        return False
+    age = (time.time() if now is None else now) - at
+    return -300 <= age <= FRESH

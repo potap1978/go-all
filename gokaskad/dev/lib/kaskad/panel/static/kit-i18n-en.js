@@ -8,6 +8,8 @@ window.KASKAD_I18N_ADD_EN["kit"] = {
   "kit.tabs": "Section tabs",
   "kit.counting": "Calculating the effect…",
   "kit.running": "Applying…",
+  "kit.cutCheck": "The connection dropped — checking whether the change was applied…",
+  "kit.appliedCut": "The change was applied: the connection dropped while the gateway restarted, the panel is back.",
   "kit.recount": "Data changed — recalculated",
   "kit.noCount": "Couldn't calculate the effect",
   "kit.anyway": "{action} anyway",

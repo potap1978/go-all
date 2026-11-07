@@ -280,7 +280,8 @@ class StepsTest(RootCase):
     def test_domain_name_kept_for_the_page(self):
         self.password()
         dns = {"state": "none", "ready": False, "a": [], "own": [IP], "advice": "нет A-записи", "checked_at": None}
-        with mock.patch("kaskad.site.ops.set_domain", lambda r, name: {"domain": "vpn.example.ru", "dns": dns, "text": ""}):
+        with mock.patch("kaskad.site.ops.set_domain",                 # vless_auto=False: REV-3318a З5
+                        lambda r, name, **kw: {"domain": "vpn.example.ru", "dns": dns, "text": ""}):
             out = steps.run("domain", {"name": "VPN.example.ru"}, self.runner)
         self.assertEqual(out["data"]["dns"], "none")
         a = model.load()["answers"]

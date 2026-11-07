@@ -118,7 +118,7 @@ const call = async (m, p, body) => { const r = await window.KASKAD_MOCK.fetch(p,
         self.assertEqual(out["ib"]["options"], [])
         # запись протокола и вид режима ядра (gw.ops.vless_view, VLESS Ш3): причина, «исправить», рекомендация, согласие
         self.assertEqual(sorted(rec), ["consent", "country", "dest", "domain", "enabled", "fix", "forced", "fp", "legacy", "mask", "mask_check",
-                                       "mask_list", "node_domain", "pending", "port", "pub", "reality_risks", "reason", "reason_text",
+                                       "mask_kept", "mask_list", "mask_vk", "node_domain", "pending", "port", "pub", "reality_risks", "reason", "reason_text",
                                        "recommend", "security", "short_id", "sni", "want"])
         self.assertTrue(all(m["check"] is None for m in out["masks"]["masks"]))
         self.assertTrue(all(isinstance(m["check"], dict) for m in out["checked"]["masks"]))

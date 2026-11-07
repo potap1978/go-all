@@ -2,7 +2,7 @@
 
 Cloudflare WARP и WARP+ для **3X-UI** и **AmneziaWG** на Linux VPS.
 
-Канал: [YouTube @antenkaru](https://www.youtube.com/@antenkaru).
+Канал: [YouTube ](https://www.youtube.com/).
 
 ## Главное меню
 

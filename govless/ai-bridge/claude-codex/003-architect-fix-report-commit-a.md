@@ -25,8 +25,8 @@
 8. `xuifast_` → `govless_` — temp-файлы `/tmp/xuifast_*` (regex `\b` не ловил, т.к. `_` — word-char)
 
 ### Локальные пути (не URL)
-- `$HOME/self-signed-cert-script-by-antenka` → `$HOME/goVLESS` (install.sh)
-- `/root/self-signed-cert-script-by-antenka` → `/root/goVLESS` (test_*.sh, deploy_pro.sh)
+- `$HOME/self-signed-cert-script-by-potap1978` → `$HOME/goVLESS` (install.sh)
+- `/root/self-signed-cert-script-by-potap1978` → `/root/goVLESS` (test_*.sh, deploy_pro.sh)
 
 ### Документация переписана начисто
 - `README.md` — убраны "будет переименовано" формулировки, всё в настоящем времени
@@ -38,7 +38,7 @@
 
 ### Bootstrap clone URL (FIXME → Commit C)
 - `install.sh:23` и `bootstrap.sh:8` всё ещё клонируют из публичного
-  `https://github.com/potap1978/self-signed-cert-script-by-antenka.git`.
+  `https://github.com/potap1978/self-signed-cert-script-by-potap1978.git`.
 - **Почему:** private-репо нельзя клонировать без токена. Менять URL на `goVLESS.git`
   СЕЙЧАС — значит сломать bootstrap для конечных пользователей. Замена URL — это
   архитектурное решение (release-mirror или release-tarball), оно идёт Commit C.

@@ -49,7 +49,7 @@ class ProfileTest(PanelRfCase):
         self.assertEqual(d["orgs"], _all_orgs())
         self.assertIn("Meta", d["block"])
         self.assertIn("признана экстремистской", d["block"])
-        self.assertEqual(d["consent"], "Скрипт не используется на территории РФ")
+        self.assertEqual(d["consent"], "Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta")
         self.assertEqual(self.raw(), before)                      # nothing written
         self.assertEqual(self.w.runner.calls[n:], [])             # nothing ran (С6)
 
@@ -185,6 +185,6 @@ class StatusTest(PanelRfCase):
         self.assertEqual(rf["need"]["orgs"], ["meta"])
         self.assertEqual(rf["need"]["block"],
                          "⚠ Данная организация признана экстремистской на территории Российской Федерации (Meta)")
-        self.assertEqual(rf["need"]["consent"], "Скрипт не используется на территории РФ")
+        self.assertEqual(rf["need"]["consent"], "Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta")
         self.assertEqual(rf["marked"]["force"][0]["org"], "meta")
         self.assertTrue(rf["required"])

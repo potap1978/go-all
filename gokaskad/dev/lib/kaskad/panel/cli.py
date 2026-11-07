@@ -176,7 +176,9 @@ def status_doc(runner, show=False):
             "password": bool(rec), "login": rec.get("login"), "require_password": cfg["require_password"],
             "tunnel": conf.tunnel_command(), "proxy": proxy_doc(cfg, show),
             # 3.3.7.5 П-4: the panel and the links of people on the domain — the one condition (menu 18 reads it)
-            "pages_domain": conf.pages_domain(cfg) or None}
+            "pages_domain": conf.pages_domain(cfg) or None,
+            # R-3318a п. 2: the port of the links serves the node's self-signed certificate — what to do ("" — fine)
+            "links_cert": conf.links_cert(cfg), "links_warning": conf.links_cert_warning(cfg)}
 
 
 def cmd_status(args):
@@ -202,6 +204,8 @@ def cmd_status(args):
                         else "panel.cli.publicMode", url=doc["url"] or tr("panel.cli.addrUnknown")))
         lines.append(_site_cert_line() or tr("panel.cli.certFingerprint",
                                              fp=doc["fingerprint"] or tr("panel.cli.noCertYet")))
+        if doc.get("links_warning"):
+            lines.append("⚠ " + doc["links_warning"])
     else:
         lines.append(tr("panel.cli.publicModeOff"))
     if not getattr(args, "show", False) and (doc["mode"] == "public" or doc["proxy"]["on"]):

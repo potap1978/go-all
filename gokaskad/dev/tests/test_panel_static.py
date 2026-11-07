@@ -375,7 +375,7 @@ class ApiPathsTest(unittest.TestCase):
         r"/api/overview", r"/api/forwards", r"/api/forwards/", r"/api/gw", r"/api/gw/(enable|disable|host|route)",
         r"/api/gw/inbounds", r"/api/gw/inbounds/", r"/api/gw/people", r"/api/gw/users", r"/api/gw/users/",
         r"/api/gw/devices", r"/api/gw/devices/", r"/api/gw/exits", r"/api/gw/exits/", r"/api/gw/exits/preview", r"/api/rules",
-        r"/api/rules/(update|profile|blocks|consent|ru-via)", r"/api/panel", r"/api/appearance", r"/api/intro", r"/api/events", r"/api/login", r"/api/logout", r"/api/session",
+        r"/api/rules/(update|profile|blocks|consent|ru-via)", r"/api/panel", r"/api/appearance", r"/api/intro", r"/api/events", r"/api/events/clear", r"/api/login", r"/api/logout", r"/api/session",
         r"/api/",
         # /api/rules/consent — «Подтвердить» ⚠РФ (SPEC-stage1-rf-mark-builtin §5.1, R4); /api/rules/ru-via — выбор
         # российской группы пользователей и устройств одной записью (T15 Q6, SPEC-groups §8.6)

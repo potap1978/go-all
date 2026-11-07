@@ -126,5 +126,7 @@
  "cli.update.updated": "Updated to v{version}.",
  "cli.version_help": "version",
  "cli.warning": "Warning: {text}",
- "cli.yes": "yes"
+ "cli.yes": "yes",
+ "cli.update.help.notes": "after an update: what the server kept as it is but is worth changing — a line in the journal (internal)",
+ "cli.update.notes.none": "No notes after the update."
 }

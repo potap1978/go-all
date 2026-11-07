@@ -78,7 +78,8 @@ r.chip = [X.botChip({}, {}), X.botChip({ token: true }, {}), X.botChip({ token: 
   X.botChip({ token: true, chat: true, running: true }, { send: "nostart" }), X.botChip({ token: true, chat: true, running: true }, { send: "err" }),
   X.botChip({ token: true }, { tok: "net" }), X.botChip({ token: true }, { tok: "fail" }), X.botChip({}, { tok: "fail" })];
 r.tokState = ["bad_token", "bad_format", "net", "net_proxy", "telegram", "", "http"].map(X.tokState);
-r.ty = ["", "vpn://AAA", "VLESS://x@y", "[Interface]\nPrivateKey = a", "# x\n[Interface]\n", "https://sub.example.net/s-1/all", "http://1.2.3.4/x", "hello world"].map(X.exitType);
+r.ty = ["", "vpn://AAA", "VLESS://x@y", "[Interface]\nPrivateKey = a", "# x\n[Interface]\n", "https://sub.example.net/s-1/all", "http://1.2.3.4/x", "hello world",
+  "tt://?AAAA", "TT://?x", "hysteria2://p@h:443", "hy2://p@h:443", "ss://YWVz@h:8388", "trojan://p@h:443", "vmess://eyJ2Ijoy", "foo://bar", "hostname = \"x\""].map(X.exitType);
 console.log(JSON.stringify(r));
 """)
         self.assertEqual([x["state"] for x in out["pub"]], ["empty", "ok", "private", "bad", "bad", "ok"])
@@ -114,7 +115,10 @@ console.log(JSON.stringify(r));
                                        "wait", "off"])   # a failure of the panel itself is not «нет связи с Telegram»
         # R-333 С2: «токен не подошёл» — only when Telegram refused it
         self.assertEqual(out["tokState"], ["bad", "bad", "noexit", "net", "net", "fail", "fail"])
-        self.assertEqual(out["ty"], ["empty", "awg", "vless", "conf", "conf", "sub", "sub", "bad"])
+        # T-3318 Б-1: nothing is refused by its beginning — the schemes of the parser of exits named, the rest «other»
+        # (the server decides); «bad» only from the server's answer
+        self.assertEqual(out["ty"], ["empty", "awg", "vless", "conf", "conf", "sub", "sub", "other",
+                                     "tt", "tt", "hy2", "hy2", "ss", "trojan", "vmess", "other", "other"])
 
     def test_protocol_model(self):
         out = run_node(prelude("en") + r"""
@@ -718,7 +722,8 @@ require(process.argv[2]); require(process.argv[3]);
         out = run_node(prelude() + r"""
 (async () => {
   const calls = [];
-  const api = { preview: (b) => { calls.push(["preview", b.key.slice(0, 6)]); return Promise.resolve({ items: [{ name: "Vienna", title: "VLESS" }], module_build: false }); },
+  const api = { preview: (b) => { calls.push(["preview", b.key.slice(0, 6)]); return /^vless:/.test(b.key) ? Promise.resolve({ items: [{ name: "Vienna", title: "VLESS" }], module_build: false })
+      : Promise.reject(Object.assign(new Error("В тексте нет ключей выхода."), { status: 400 })); },
     addKey: (b) => { calls.push(["addKey", b.key.slice(0, 8)]); return Promise.resolve({ added: [{ name: "Vienna" }] }); },
     addSub: (b) => { calls.push(["addSub", b.url, b.auto]); return Promise.reject(Object.assign(new Error("Сервер подписки ответил 404"), { data: { reason: "http" } })); } };
   const e = X.exitsInput({ lang: "ru", api, rows: [], onAdded: (k) => calls.push(["added", k]), onError: () => calls.push("error") });
@@ -726,7 +731,8 @@ require(process.argv[2]); require(process.argv[3]);
   const ta = e.el.all((n) => n.tagName === "TEXTAREA")[0];
   const add = btnText(e.el, "Добавить");
   const r = { explain0: txtOf(byCls(e.el, "ux-ei__explain")[0]), dis0: add.disabled };
-  input(ta, "hello"); r.bad = txtOf(byCls(e.el, "ux-ei__state")[0]); r.disBad = add.disabled;
+  input(ta, "hello"); r.checking = txtOf(byCls(e.el, "ux-ei__state")[0]); r.disChecking = add.disabled; await tick();
+  r.bad = txtOf(byCls(e.el, "ux-ei__state")[0]); r.disBad = add.disabled;
   input(ta, "vless://uuid@203.0.113.10:443#Vienna"); await tick();
   r.known = txtOf(byCls(e.el, "ux-ei__state")[0]);
   add.click(); await flush();
@@ -753,7 +759,9 @@ require(process.argv[2]); require(process.argv[3]);
         self.assertIn("Что такое подписка:", out["explain0"])              # no rows — the explanation is shown
         self.assertIn("goAmnezia Pro", out["explain0"])
         self.assertTrue(out["dis0"])
-        self.assertEqual(out["bad"], "Не узнали формат — подойдёт один из вариантов над полем.")
+        self.assertEqual(out["checking"], "Проверяем, что это за ключ…")      # T-3318 Б-1: the server decides
+        self.assertFalse(out["disChecking"])
+        self.assertEqual(out["bad"], "В тексте нет ключей выхода.")              # its reason, not a guess of the page
         self.assertTrue(out["disBad"])
         self.assertEqual(out["known"], "Узнали: ключ VLESS · Vienna")
         self.assertEqual(out["cleared"], "")
@@ -768,9 +776,100 @@ require(process.argv[2]); require(process.argv[3]);
         self.assertEqual(out["explainKeys"], "Что такое подписка?")
         self.assertIn("Что такое подписка:", out["explainNone"])
         self.assertEqual(out["explainInit"], "Что такое подписка?")              # known from the start
-        self.assertEqual(out["calls"], [["preview", "vless:"], ["addKey", "vless://"], ["added", "key"], ["preview", "vless:"],
+        self.assertEqual(out["calls"], [["preview", "hello"], ["preview", "vless:"], ["addKey", "vless://"], ["added", "key"], ["preview", "vless:"],
                                         ["addSub", "https://sub.example.net/s-abc/all", True], "error"])
 
+
+    def test_exits_input_server_decides_the_format(self):
+        """T-3318 Б-1 (k3/stand/logs/T-3318-tt.md): on a computer «Ключи и подписки» refused tt:// by its beginning —
+        «Не узнали формат», «Добавить» off, no request. Every scheme of the parser of exits is named at once and goes to
+        the preview; an unknown beginning (the TOML of TrustTunnel) — «Проверяем…», «Добавить» open, the kind from the
+        server; its refusal — its words; a refusal by the server of a known key (the same server) — «Добавить» closed;
+        no answer (status 0) — said, «Добавить» stays open. EN too; the hint names tt://."""
+        out = run_node(prelude("en") + r"""
+(async () => {
+  const calls = [];
+  const answer = (key) => {
+    if (/^tt:/.test(key) && /SELF/.test(key)) return Promise.resolve({ items: [{ title: "TrustTunnel", name: "ttlinux", problem: "the server of this TrustTunnel key is this server — ask for a new key" }] });
+    if (/^tt:/.test(key)) return Promise.resolve({ items: [{ title: "TrustTunnel", name: "ttlinux" }] });
+    if (/^hostname/.test(key)) return Promise.resolve({ items: [{ title: "TrustTunnel", name: "Office" }] });
+    if (/^net/.test(key)) return Promise.reject(Object.assign(new Error("No connection to the panel"), { status: 0 }));
+    if (/^(hysteria2|ss|trojan|vmess):/.test(key)) return Promise.resolve({ items: [{ title: "X", name: "N" }] });
+    return Promise.reject(Object.assign(new Error("No exit keys in the text."), { status: 400 }));
+  };
+  const api = { preview: (b) => { calls.push(["preview", b.key.split(":")[0].split(" ")[0]]); return answer(b.key); },
+    addKey: (b) => { calls.push(["addKey", b.key.split(":")[0].split(" ")[0]]); return Promise.resolve({}); }, addSub: () => Promise.resolve({}) };
+  const e = X.exitsInput({ lang: "en", api, rows: [] });
+  document.body.appendChild(e.el);
+  const ta = e.el.all((n) => n.tagName === "TEXTAREA")[0], add = btnText(e.el, "Add");
+  const st = () => txtOf(byCls(e.el, "ux-ei__state")[0]);
+  const r = { hint: txtOf(byCls(e.el, "ux-ei__hint")[0]), ph: ta.getAttribute("placeholder") };
+  input(ta, "tt://?AAAA"); r.tt0 = st(); r.ttDis0 = add.disabled; await tick(); r.tt1 = st(); r.ttDis1 = add.disabled;
+  add.click(); await flush(); r.cleared = ta.value;
+  r.schemes = [];
+  for (const k of ["hysteria2://p@h:443", "ss://YWVz@h:8388", "trojan://p@h:443", "vmess://eyJ2Ijoy"]) { input(ta, k); r.schemes.push([st(), add.disabled]); }
+  await tick();
+  input(ta, "hostname = \"vpn.example.org\""); r.toml0 = st(); r.tomlDis0 = add.disabled; await tick(); r.toml1 = st(); r.tomlDis1 = add.disabled;
+  input(ta, "foo://bar"); await tick(); r.bad = st(); r.badDis = add.disabled;
+  input(ta, "net check"); await tick(); r.net = st(); r.netDis = add.disabled;
+  input(ta, "tt://?SELF"); await tick(); r.self = st(); r.selfDis = add.disabled;
+  r.calls = calls;
+  console.log(JSON.stringify(r));
+})();
+""")
+        self.assertIn("TrustTunnel — tt://", out["hint"])
+        self.assertIn("tt://", out["ph"])
+        self.assertEqual(out["tt0"], "Recognised: TrustTunnel key")              # by its beginning, at once
+        self.assertFalse(out["ttDis0"])                                         # before the fix: True, no request
+        self.assertEqual(out["tt1"], "Recognised: TrustTunnel key · ttlinux")
+        self.assertFalse(out["ttDis1"])
+        self.assertEqual(out["cleared"], "")
+        self.assertEqual(out["schemes"], [["Recognised: Hysteria2 key", False], ["Recognised: Shadowsocks key", False],
+                                          ["Recognised: Trojan key", False], ["Recognised: VMess key", False]])
+        self.assertEqual(out["toml0"], "Checking what this key is…")
+        self.assertFalse(out["tomlDis0"])
+        self.assertEqual(out["toml1"], "Recognised: TrustTunnel key · Office")   # the kind the server named
+        self.assertFalse(out["tomlDis1"])
+        self.assertEqual(out["bad"], "No exit keys in the text.")
+        self.assertTrue(out["badDis"])
+        self.assertEqual(out["net"], "No connection to the panel")
+        self.assertFalse(out["netDis"])                                         # «Добавить» will say the reason
+        self.assertEqual(out["self"], "the server of this TrustTunnel key is this server — ask for a new key")
+        self.assertTrue(out["selfDis"])
+        self.assertEqual(out["calls"][:3], [["preview", "tt"], ["addKey", "tt"], ["preview", "hysteria2"]])
+        self.assertEqual([c[1] for c in out["calls"] if c[0] == "preview"],
+                         ["tt", "hysteria2", "ss", "trojan", "vmess", "hostname", "foo", "net", "tt"])
+
+    def test_exits_input_a_subscription_inside_a_text(self):
+        """REV-3318-post-stand П-3: a text whose beginning is unknown and that the server took for a subscription (a
+        line http(s)://, e.g. the message of a hoster) — «Добавить» sends the link only, not the whole text; two links
+        or a key next to it — «вставьте одну ссылку подписки», «Добавить» closed."""
+        out = run_node(prelude() + r"""
+(async () => {
+  const calls = [];
+  const api = { preview: () => Promise.resolve({ items: [], subscription: true }), addKey: (b) => { calls.push(["key", b.key]); return Promise.resolve({}); },
+    addSub: (b) => { calls.push(["sub", b.url]); return Promise.resolve({}); } };
+  const e = X.exitsInput({ lang: "ru", api, rows: [] });
+  document.body.appendChild(e.el);
+  const ta = e.el.all((n) => n.tagName === "TEXTAREA")[0], add = btnText(e.el, "Добавить");
+  const st = () => txtOf(byCls(e.el, "ux-ei__state")[0]);
+  const r = {};
+  input(ta, "Ваша подписка:\n  https://sub.example.com/s/abc  \nсрок — месяц"); await tick();
+  r.one = st(); r.oneDis = add.disabled;
+  add.click(); await flush();
+  input(ta, "Подписки:\nhttps://a.example.com/1\nhttps://b.example.com/2"); await tick();
+  r.two = st(); r.twoDis = add.disabled;
+  input(ta, "Ключ и подписка\nvless://uuid@203.0.113.10:443#V\nhttps://a.example.com/1"); await tick();
+  r.mixed = st(); r.mixedDis = add.disabled;
+  r.calls = calls;
+  console.log(JSON.stringify(r));
+})();
+""")
+        self.assertFalse(out["oneDis"])
+        self.assertEqual(out["calls"], [["sub", "https://sub.example.com/s/abc"]])     # before the fix: the whole text
+        for k in ("two", "mixed"):
+            self.assertEqual(out[k], "Вставьте одну ссылку подписки — отдельно от ключей и других ссылок.")
+            self.assertTrue(out[k + "Dis"])
 
     def test_exits_input_by_domain_and_nothing_to_add(self):
         """https://<IP> with a certificate of a domain that leads to the same server — «Добавить по домену» (the

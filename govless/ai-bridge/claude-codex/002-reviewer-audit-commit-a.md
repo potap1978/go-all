@@ -17,7 +17,7 @@ None
 
 ### P1 (release blocker unless human accepts)
 - **Public bootstrap path now clones the old repo but expects renamed files**
-  - **Evidence:** `bootstrap.sh:8` still uses `https://github.com/potap1978/self-signed-cert-script-by-antenka.git`, while `bootstrap.sh:45` requires `govless.sh` and `bootstrap.sh:55` executes it. Same mismatch in `install.sh:23` vs `install.sh:27-28`. `003-architect-fix-report-commit-a.md` explicitly defers this to Commit C.
+  - **Evidence:** `bootstrap.sh:8` still uses `https://github.com/potap1978/self-signed-cert-script-by-potap1978.git`, while `bootstrap.sh:45` requires `govless.sh` and `bootstrap.sh:55` executes it. Same mismatch in `install.sh:23` vs `install.sh:27-28`. `003-architect-fix-report-commit-a.md` explicitly defers this to Commit C.
   - **Impact:** A fresh public one-liner install can clone the old repo/branch and then fail with "Download failed" or `chmod: govless.sh: No such file`, depending on entry point. This is user-visible install breakage if Commit A is released before Commit C.
   - **Recommendation:** Before release, make bootstrap atomic with the rename: point to a public mirror/release tarball that actually contains `govless.sh`, or temporarily keep the old executable path until the distribution URL is ready.
 
@@ -52,7 +52,7 @@ None
 - `git status --short --branch` — clean `main...origin/main` before audit file.
 - `git rev-parse HEAD` — confirmed `bbe6491ec76edcda503363735b2803ea56e0c309`.
 - `git show --stat --find-renames bbe6491` and `git show --name-status --find-renames bbe6491` — reviewed changed surface.
-- `rg -n "XUIFAST|xuifast|GOVLESS_GOVLESS|XUIFAST_|self-signed-cert-script-by-antenka|is\\.gd/xuifast" -S . -g '!ai-bridge/**' -g '!.git/**'` — only intentional old public clone URL remains outside `ai-bridge`.
+- `rg -n "XUIFAST|xuifast|GOVLESS_GOVLESS|XUIFAST_|self-signed-cert-script-by-potap1978|is\\.gd/xuifast" -S . -g '!ai-bridge/**' -g '!.git/**'` — only intentional old public clone URL remains outside `ai-bridge`.
 - `git grep -n "XUIFAST\\|xuifast\\|GOVLESS_GOVLESS" bbe6491 -- . ':!ai-bridge'` — no residual matches.
 - `comm -3 <(rg -o "I18N\\[[^]]+\\]" lib/lang/en.sh | sed 's/I18N\\[//;s/\\]//' | sort) <(rg -o "I18N\\[[^]]+\\]" lib/lang/ru.sh | sed 's/I18N\\[//;s/\\]//' | sort)` — no i18n key drift.
 - `rg -c "^I18N\\[" lib/lang/en.sh lib/lang/ru.sh` — both language files have 230 keys.
@@ -62,7 +62,7 @@ None
 
 ## Remaining Risk
 - No VPS runtime smoke was run, so systemd/nginx/certbot behavior is source-audited only.
-- I did not fetch the old public `self-signed-cert-script-by-antenka` repo during the audit; the bootstrap finding is based on the local code mismatch and Architect's Commit C note.
+- I did not fetch the old public `self-signed-cert-script-by-potap1978` repo during the audit; the bootstrap finding is based on the local code mismatch and Architect's Commit C note.
 - Local runtime sourcing is limited by macOS `/bin/bash` 3.2 (`declare -gA` is unsupported). This appears pre-existing in `0445b07`, and the target environment is Ubuntu/Debian with newer bash, so I did not count it against Commit A.
 
 ## Next Action for Architect

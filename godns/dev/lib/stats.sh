@@ -1,5 +1,5 @@
 #!/bin/bash
-# goDNS — Copyright (c) 2026 anten-ka. All rights reserved.
+# goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
 # goDNS — счётчик запросов: минутные срезы накопительных счётчиков движка,
 # окна 1м/15м/1ч/1д/7д, строки для главной панели и подробный экран.

@@ -376,7 +376,9 @@ def _marker(fn, src):
 
 def applies(fn, depth=3, seen=None):
     """Does ``fn`` (a route handler) bring the whole gateway to the state (gw.ops._change / _apply, rules.ops
-    apply_system) — directly or through the core functions it names (``ops.device_grant`` passed to ``_call``)?"""
+    apply_system) — directly or through the core functions it names (``ops.device_grant`` passed to ``_call``)? A
+    handler under ``api.answer_first`` (T-3318) — the handler itself: its source AND the names of its own module."""
+    fn = inspect.unwrap(fn) if callable(fn) else fn
     seen = set() if seen is None else seen
     if fn in seen:
         return False

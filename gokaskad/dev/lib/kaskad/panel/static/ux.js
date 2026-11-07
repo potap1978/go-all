@@ -37,6 +37,8 @@
                                (по желанию: кнопка у ошибки «Добавить», например «Сменить сеть шлюза на …»; пока она на
                                экране, «Добавить» недоступна до правки текста — тот же ключ не пройдёт; ключ, помеченный
                                предпросмотром с suggest_base, — та же кнопка у предупреждения: errFix({data: {suggest_base}})),
+                               applied(kind, text) -> Promise<bool>, onApplied(kind) (по желанию: «Добавить» оборвался без
+                               ответа, e.code "net" — применилось ли; да — onApplied вместо ошибки),
                                hosting: [{id, name, region, url}], guide: {href, text} (только https), listLabel(n)}
                                -> {el, set(rows, others), setHosting(hosting, guide), recheck(), destroy()}; recheck() —
                                причина ошибки снята не в поле (сеть шлюза сменили кнопкой errFix): ошибка и её кнопка
@@ -1431,15 +1433,38 @@
   // ═════════════════════════════════════════════════════════════════════════
   // ExitsInput — ключи и подписки выходов, HANDOFF §1
   // ═════════════════════════════════════════════════════════════════════════
-  // Тип по началу текста: awg (vpn://), vless, conf ([Interface]), sub (http/https), bad, empty
+  // Вид по началу текста — только подпись и путь запроса (ключ или подписка): годится ли ключ, решает сервер
+  // (POST /api/gw/exits/preview — тот же разборщик, что у «Добавить», lib/kaskad/gw/exits.py _SCHEMES). Здесь ничего не
+  // отбраковывается (T-3318 Б-1: tt:// гасил «Добавить» на компьютере): awg (vpn://), vless, tt, hy2, ss, trojan, vmess,
+  // conf ([Interface]), sub (одна ссылка http/https), other — начало не знакомо (TOML TrustTunnel, ключи внутри текста):
+  // формат скажет сервер; empty. 'bad' даёт только ответ сервера (S.type в exitsInput), не эта функция
+  var KEY_SCHEMES = { vpn: 'awg', vless: 'vless', tt: 'tt', hysteria2: 'hy2', hy2: 'hy2', ss: 'ss', trojan: 'trojan', vmess: 'vmess' };
   function exitType(text) {
     var s = String(text || '').trim();
     if (!s) { return 'empty'; }
-    if (/^vpn:\/\//i.test(s)) { return 'awg'; }
-    if (/^vless:\/\//i.test(s)) { return 'vless'; }
+    var m = /^([a-z][a-z0-9]*):\/\//i.exec(s);
+    if (m && Object.prototype.hasOwnProperty.call(KEY_SCHEMES, m[1].toLowerCase())) { return KEY_SCHEMES[m[1].toLowerCase()]; }
     if (/^\[Interface\]/i.test(s) || /\n\s*\[Interface\]/i.test('\n' + s)) { return 'conf'; }
     if (/^https?:\/\/\S+$/i.test(s)) { return 'sub'; }
-    return 'bad';
+    return 'other';
+  }
+  // REV-3318-post-stand П-3: текст, который сервер признал подпиской (строка http(s)://), а начало не знакомо — в
+  // «Добавить» уходит сама ссылка: ровно одна строка http(s) без пробелов, прочие строки — простой текст (подпись
+  // хостера); вторая ссылка или ключ рядом (vless://, [Interface]) — '' («вставьте одну ссылку подписки»)
+  // T-3318-recheck Н-2: ссылка в строке с подписью («Ссылка подписки: https://…», «https://… — спасибо») — та же одна
+  // ссылка текста, точка, запятая или скобка в её конце — не её; ссылок две или рядом схема ключа (x://, [Interface]) —
+  // '' (так же решает сервер: kaskad.gw.exits.embedded_subscription)
+  // T-3318-recheck-fix2 №5: сначала все ссылки текста — две, где бы ни стояли (своей строкой, в словах, в одной строке),
+  // — '' (сервер в форме отвечает теми же словами «Вставьте одну ссылку подписки», gw_exits.preview.one_sub)
+  function subLine(text) {
+    var s = String(text || '');
+    var found = s.match(/https?:\/\/[^\s<>"'«»]+/gi) || [];
+    if (found.length !== 1) { return ''; }
+    if (/(^|[^a-z0-9+.\-])(?!https?:\/\/)[a-z][a-z0-9+.\-]*:\/\/|\[Interface\]/i.test(s)) { return ''; }
+    var rows = s.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+    var subs = rows.filter(function (x) { return /^https?:\/\/\S+$/i.test(x); });
+    if (subs.length === 1) { return subs[0]; }
+    return found[0].replace(/[.,;:!?)\]}]+$/, '');
   }
   // Строка списка «Добавлено»: {title, meta, status: {tone, text}}
   function exitRowText(row, lang) {
@@ -1462,6 +1487,15 @@
   // подписки»: сервер принимает подписки любого источника
   var GA_SUB = /^https?:\/\/[^\/\s?#]+\/s-[A-Za-z0-9_-]{43}(?:\/[A-Za-z0-9._-]*)?(?:[?#]\S*)?$/i;
   function typeKey(type, text) { return type === 'sub' && !GA_SUB.test(String(text || '').trim()) ? 'ei.tSubAny' : TYPE_TEXT[type]; }
+  // Подпись вида: свои слова у vpn://, vless://, .conf и подписки; у прочих схем — «ключ <протокол>»; у узнанного
+  // сервером (type 'key') — его название (title строки предпросмотра: «TrustTunnel», «AmneziaWG 2.0», …)
+  var KEY_NAME = { tt: 'TrustTunnel', hy2: 'Hysteria2', ss: 'Shadowsocks', trojan: 'Trojan', vmess: 'VMess' };
+  function typeLabel(lang, type, text, title) {
+    var k = typeKey(type, text);
+    if (k) { return t(lang, k); }
+    var name = KEY_NAME[type] || String(title || '');
+    return name ? t(lang, 'ei.tKey', { name: name }) : t(lang, 'ei.tAny');
+  }
 
   // «Нет сервера за рубежом?» (OWNER-FEEDBACK №45): партнёрские хостинги — кнопками «имя · где его серверы ↗» и просьба
   // выбрать страну не Россию (выход в России бесполезен). Адреса — только из product.HOSTING (мастер — product.links.hosting,
@@ -1493,7 +1527,7 @@
 
   function exitsInput(o) {
     var lang = o.lang || 'ru', api = o.api;
-    var S = { rows: o.rows || [], others: o.others || 0, text: '', file: '', type: 'empty', name: '', preview: null, adding: false, pending: null, err: '', fix: null, open: false, drag: false, t0: 0,
+    var S = { rows: o.rows || [], others: o.others || 0, text: '', file: '', type: 'empty', name: '', title: '', badText: '', preview: null, adding: false, pending: null, err: '', fix: null, open: false, drag: false, t0: 0,
       hosting: o.hosting || [], guide: o.guide || null };
     var KEY_FILE_MAX = 64 * 1024, seq = 0, debounce = null, tick = null, dead = false;
     var area = h('textarea', { id: 'ux-ei-' + Math.random().toString(36).slice(2, 8), class: 'ux-area ux-area--exit', rows: '3', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off',
@@ -1509,7 +1543,7 @@
     var el = h('section', { class: 'ux-ei', 'data-ux': 'exits' },
       h('label', { class: 'ux-ei__label', for: area.id, text: t(lang, 'ei.label') }),
       h('div', { class: 'ux-ei__hint' }, t(lang, 'ei.hint1'), h('code', { text: 'vpn://' }), t(lang, 'ei.hint2'), h('code', { text: '.conf' }),
-        t(lang, 'ei.hint3'), h('code', { text: 'vless://' }), t(lang, 'ei.hint4')),
+        t(lang, 'ei.hint3'), h('code', { text: 'vless://' }), t(lang, 'ei.hintTt'), h('code', { text: 'tt://' }), t(lang, 'ei.hint4')),
       area, pick, h('div', { class: 'ux-ei__row' }, state, h('div', { class: 'ux-ei__btns' }, fileBtn, addBtn)),
       explain, banner, list);
 
@@ -1537,16 +1571,24 @@
       rd.readAsText(f);
     }
     function changed() {
-      S.type = exitType(S.text); S.name = ''; S.preview = null; S.dupe = ''; S.dupeAct = null;
+      S.type = exitType(S.text); S.name = ''; S.title = ''; S.badText = ''; S.subUrl = ''; S.checkErr = ''; S.preview = null; S.dupe = ''; S.dupeAct = null;
       clearTimeout(debounce);
       var my = ++seq, text = S.text;                            // поздний ответ разбора прежнего текста не нужен
       paint();
-      if (S.type === 'awg' || S.type === 'vless' || S.type === 'conf') {
+      if (S.type !== 'empty' && S.type !== 'sub') {             // ключ любого вида — разбирает сервер (T-3318 Б-1)
         debounce = setTimeout(function () {
           api.preview({ key: text }).then(function (r) {
             if (my !== seq || dead) { return; }
             S.preview = r || null;
             var items = (r && r.items) || [], it = items[0];
+            if (S.type === 'other') {                           // начало незнакомое — вид назвал сервер
+              S.type = r && r.subscription ? 'sub' : items.length ? 'key' : 'bad';
+              S.title = it ? String(it.title || '') : '';
+              if (S.type === 'sub') {                           // REV-3318-post-stand П-3: в подписку — сама ссылка
+                S.subUrl = subLine(text);
+                if (!S.subUrl) { S.type = 'bad'; S.badText = t(lang, 'ei.oneSub'); }
+              }
+            }
             S.name = it ? String(it.name || it.title || '') : '';
             // нечего добавлять: все ключи текста уже в пуле или с изъяном (T-M6-qs330c: тот же сервер VLESS) — сказать
             // сразу, «Добавить» закрыта
@@ -1559,7 +1601,13 @@
             // у предупреждения та же кнопка «Сменить сеть шлюза на …», что у ошибки «Добавить» (после смены — recheck)
             S.dupeAct = bad && bad.suggest_base && o.errFix ? o.errFix({ data: { suggest_base: String(bad.suggest_base) } }) : null;
             paint();
-          }, function () { /* разбор не удался — «Добавить» скажет причину */ });
+          }, function (e) {
+            // начало незнакомое и сервер ответил отказом — его причина вместо «Не узнали формат»; обрыв связи (status
+            // 0) ничего не решает — сказать его, «Добавить» открыта. Знакомое начало — как прежде: причину скажет «Добавить»
+            if (my !== seq || dead || S.type !== 'other') { return; }
+            if (e && e.status === 0) { S.checkErr = errText(lang, e); } else { S.type = 'bad'; S.badText = errText(lang, e); }
+            paint();
+          });
         }, 350);
       } else if (S.type === 'sub' && api.checkSub) {
         // подписка уже добавлена (R-333i П3) — сказать сразу, «Добавить» закрыта; ничего не скачивается
@@ -1575,20 +1623,21 @@
     function go() {
       if (S.adding || S.type === 'empty' || S.type === 'bad' || S.dupe) { return; }
       var text = S.text.trim(), kind = S.type === 'sub' ? 'sub' : 'key';
+      if (kind === 'sub' && S.subUrl) { text = S.subUrl; }    // строка ссылки, найденная в тексте (П-3)
       var build = !!(S.preview && S.preview.module_build);
       S.adding = true; S.err = ''; S.fix = null; S.t0 = Date.now();
-      S.pending = { kind: kind, name: S.name || t(lang, typeKey(S.type, text)), status: build ? 'build' : 'wait', keys: 0 };
+      S.pending = { kind: kind, name: S.name || typeLabel(lang, S.type, text, S.title), status: build ? 'build' : 'wait', keys: 0 };
       paint();
       if (build) { tick = setInterval(paintBanner, 1000); }
       var p = kind === 'sub' ? api.addSub({ url: text, auto: true }) : api.addKey({ key: text });
       var sent = text;
       text = null;
-      Promise.resolve(p).then(function (res) {
+      var done = function () {
         S.adding = false; S.pending = null; clearInterval(tick);
-        area.value = ''; S.text = ''; S.type = 'empty'; S.name = ''; S.preview = null;
+        area.value = ''; S.text = ''; S.type = 'empty'; S.name = ''; S.title = ''; S.badText = ''; S.subUrl = ''; S.preview = null;
         paint();
-        if (o.onAdded) { o.onAdded(kind, res); }
-      }, function (e) {
+      };
+      var failed = function (e) {
         S.adding = false; S.pending = null; clearInterval(tick);
         S.err = errText(lang, e);
         S.fix = kind === 'sub' ? byDomain(e, sent) : null;
@@ -1596,6 +1645,22 @@
         sent = null;
         paint();
         if (o.onError) { o.onError(e, go); }
+      };
+      Promise.resolve(p).then(function (res) {
+        done();
+        if (o.onAdded) { o.onAdded(kind, res); }
+      }, function (e) {
+        // T-3318-recheck-fix2 №3: ответ не дошёл (перезапуск шлюза внутри запроса) — сначала узнать, не применилось ли
+        // (o.applied: ключи текста уже в пуле); да — как успех, без «повторите»; нет — прежняя ошибка
+        if (!(e && e.code === 'net' && typeof o.applied === 'function')) { failed(e); return; }
+        Promise.resolve().then(function () { return o.applied(kind, sent); }).then(function (ok) { return ok === true; }, function () { return false; })
+          .then(function (ok) {
+            if (dead) { sent = null; return; }
+            if (!ok) { failed(e); return; }
+            sent = null;
+            done();
+            if (o.onApplied) { o.onApplied(kind); }
+          });
       });
     }
     function paintBanner() {
@@ -1608,7 +1673,7 @@
     function paint() {
       if (dead) { return; }
       var ty = S.type;
-      area.className = 'ux-area ux-area--exit' + (ty === 'bad' ? ' is-warn' : ty !== 'empty' ? ' is-ok' : '') + (S.drag ? ' is-drop' : '');
+      area.className = 'ux-area ux-area--exit' + (ty === 'bad' ? ' is-warn' : ty !== 'empty' && ty !== 'other' ? ' is-ok' : '') + (S.drag ? ' is-drop' : '');
       area.disabled = S.adding;
       addBtn.disabled = S.adding || ty === 'empty' || ty === 'bad' || !!S.dupe || (!!S.err && !!S.act);
       addBtn.textContent = S.adding ? t(lang, 'c.adding') : t(lang, 'c.add');
@@ -1619,14 +1684,15 @@
           onclick: function () { area.value = fix.url; S.text = fix.url; S.type = exitType(fix.url); S.err = ''; S.fix = null; go(); } })
           : ea && ea.label && typeof ea.on === 'function' ? h('button', { type: 'button', class: 'ux-btn ux-btn--sm', 'data-ux-k': 'err-fix', text: String(ea.label), onclick: function () { ea.on(); } }) : null);
       }
-      else if (ty === 'bad') { put(state, h('span', { class: 'ux-warntx', text: t(lang, 'ei.bad') })); }
+      else if (ty === 'bad') { put(state, h('span', { class: 'ux-warntx', text: S.badText || t(lang, 'ei.bad') })); }
       else if (S.dupe) {
         var da = S.dupeAct;
         put(state, h('span', { class: 'ux-warntx', text: S.dupe }), da && da.label && typeof da.on === 'function'
           ? h('button', { type: 'button', class: 'ux-btn ux-btn--sm', 'data-ux-k': 'err-fix', text: String(da.label), onclick: function () { da.on(); } }) : null);
       }
+      else if (ty === 'other') { put(state, h('span', { class: S.checkErr ? 'ux-warntx' : 'ux-tx2', text: S.checkErr || t(lang, 'ei.checking') })); }
       else if (ty !== 'empty') {
-        var what = t(lang, typeKey(ty, S.text)) + (S.name ? ' · ' + S.name : '');
+        var what = typeLabel(lang, ty, S.text, S.title) + (S.name ? ' · ' + S.name : '');
         var firstAwg = S.preview && S.preview.module_build ? tri(t(lang, 'ei.firstAwg')) : null;
         put(state, h('span', { class: 'ux-okc' }, ic('check', 12)), h('span', {}, t(lang, 'ei.known'), ' ', h('b', { text: what })), firstAwg);
       } else { clear(state); }

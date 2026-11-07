@@ -35,8 +35,9 @@ Endpoints (auth "admin" unless said; every POST/PUT/DELETE of an admin route nee
          · PUT gw/inbounds/<kind>/port {port, proto?, force?} · PUT gw/inbounds/<kind>/option {key, value}
          · GET gw/inbounds/<kind>/port?port=N&random=1   the port of «Установить …?» (read-only, runs ss: what to
            put in the field, the recommended ports, is N free — ops.port_offer; круг 1 №14)
-         · GET gw/inbounds/<kind>/settings · PUT gw/inbounds/<kind>/settings {port?, proto?, mtu?, tls?, dry?, yes?,
-           force?, safe?, ver} · POST gw/inbounds/<kind>/settings/undo   «Настройки протокола» one action (F2, F3)
+         · GET gw/inbounds/<kind>/settings · PUT gw/inbounds/<kind>/settings {port?, proto?, mtu?, tls?, net?,
+           net_proto?, dry?, yes?, force?, safe?, ver} · POST gw/inbounds/<kind>/settings/undo   «Настройки протокола»
+           one action (F2, F3; net — 3.3.7.18 Г) · GET gw/inbounds/<kind>/net?net=&proto=&random=1   the field «Своя сеть»
     GET  gw/reissue                    «ждут новых настроек» of every protocol: {kind: {title, hard, soft}} (F1)
     GET  gw/net · PUT gw/net/base {base, ver, dry?, yes?} · POST gw/net/undo   «Сеть шлюза» /16 (F6; the safe apply F7)
     GET  gw/vless/masks                the cover sites of VLESS Reality to choose from (not checked: nothing runs)
@@ -104,6 +105,8 @@ Endpoints (auth "admin" unless said; every POST/PUT/DELETE of an admin route nee
 ids in paths: users ``u-<8 hex>``, devices ``d-<8 hex>``, exits ``e-<10 hex>`` (names are for bodies).
 """
 
+import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -119,7 +122,7 @@ from ..gw import rev as grev
 from ..i18n import tr
 from . import auth, conf, routes, server, sse
 from . import lang as weblang
-from .once import Once
+from .once import Once, Replay
 from .routes import HttpError, json_response, route
 
 RUNNER = None                       # serve(): the counting (and scoped) runner of this process
@@ -417,6 +420,7 @@ def _overview_core(fresh):
     st = _st()
     g = model.peek(st)
     doc, _ = live.read()
+    cleared = live.cleared()
     lv = doc if fresh else None
     inb = []
     lin = (lv or {}).get("inbounds") or {}
@@ -457,6 +461,14 @@ def _overview_core(fresh):
         warnings.append(err)
     if exits.offline_empty(st):
         warnings.append(tr(exits.NO_EXITS_OFFLINE))
+    links = conf.links_cert_warning()                   # R-3318a п. 2: «Требует внимания» of the overview, a row
+    if links:
+        warnings.append(links)
+    if g["enabled"]:                                    # REV-3318-post-stand З-2: a write said «готово», xray did not
+        from ..gw import xray                           # follow (its restart after the answer failed) — a row too
+        failed = xray.after_failed_text()
+        if failed:
+            warnings.append(failed)
     return {"ok": True, "version": __version__, "engine": st.get("engine"),
             "gateway": {"enabled": bool(g["enabled"]), "host": model.public_host(st), "users": len(g["users"]),
                         "devices": len(g["devices"]),
@@ -470,7 +482,9 @@ def _overview_core(fresh):
             # who is online from this answer too; null without fresh data
             "devices": dict(devs) if lv is not None else None,
             "forwards": {"count": len(fw), "packets": packets, "bytes": nbytes},
-            "events": live.feed_events((doc or {}).get("events") or [])[-20:],     # Н9: an outage — one line
+            # Н9: an outage — one line; В2: «Очистить» — without those up to the mark (``events_cleared``, ts)
+            "events": live.shown(live.feed_events((doc or {}).get("events") or []), cleared)[-20:],
+            "events_cleared": cleared,
             "warnings": warnings}
 
 
@@ -652,7 +666,10 @@ def login_link(req):
 def overview(req):
     sse.poll_seen()                         # 3.3.7.11: the fallback poll watches too — the collector keeps ≤ 5 s for it
     doc, age, fresh = _live_now()
-    core = snapshot.derived(("overview", fresh, weblang.current()), _view_files(), lambda: _overview_core(fresh))
+    from ..gw import xray
+    core = snapshot.derived(("overview", fresh, weblang.current()),
+                            _view_files() + [paths.events_cleared(), xray.after_failed_path()],
+                            lambda: _overview_core(fresh))
     out = _with_live(core, doc, age, fresh, host=True)
     out["gen"] = sse.state_gen()            # changes with every SSE «state»: the fallback poll re-reads on it
     return json_response(out)
@@ -708,18 +725,22 @@ def _client_addresses(st):
     TLS mode names the domain (its certificate), SSTP and OpenConnect switched to the domain's certificate
     (``site use``) — the domain; everything else (WireGuard, AmneziaWG, OpenVPN, IKEv2, L2TP, PPTP, SOCKS5, VLESS
     Reality) — ``gateway.host`` («Адрес для клиентов»: an IP, or the domain after «Подключать устройства по домену»).
+    R-3318a: the protocols that check no certificate of the node by its name (WireGuard, AmneziaWG, OpenVPN, L2TP,
+    PPTP, SOCKS5, VLESS Reality) — ``model.client_host`` (the site's domain by its rule, as their adapters write it);
+    IKEv2, SSTP and OpenConnect on the self-signed one, Hysteria2 self-signed, TrustTunnel — ``gateway.host``.
     ``ip`` — the IPv4 of the node: ``gateway.host`` when it is one, else the A records of the domain that are the
     node's own (the last DNS check of the site), else None."""
     import ipaddress
     from ..site import model as smodel
     host = model.public_host(st)
+    keys = model.client_host(st) or host
     d = smodel.domain_of(st)
     hosts = [{"host": host, "kinds": []}]
     for k in model.installed_kinds(st):
-        h = host
+        h = keys if k in model.CLIENT_HOST_KINDS else host
         try:
             if k == "vless":
-                h = ops.vless_view(st).get("domain") or host
+                h = ops.vless_view(st).get("domain") or keys
             elif k == "hy2":                            # Hysteria2 with the domain's certificate names the domain
                 h = (d if (model.inbound(st, k) or {}).get("cert_mode") == "domain" and d else host)
             elif k in smodel.USE_KINDS:
@@ -832,8 +853,8 @@ def gw_addresses(req):
     out = dict(doc, ok=True, mip=md, page=addresses.page(st, doc), ver=mip.addresses_ver(st))
     give, give_warn = _give_doc(st, doc)
     out.update(give)
-    failed = xray.after_failed()                        # REV-3315-p3 З-1: a write said «готово», xray did not follow
-    out["warnings"] = [tr("gw_addresses.warn.xray_after_failed", err=failed["err"])] if failed else []
+    failed = xray.after_failed_text()                   # REV-3315-p3 З-1: a write said «готово», xray did not follow
+    out["warnings"] = [failed] if failed else []        # REV-3318-post-stand З-2: any write of the panel, one text
     if give_warn:                                       # REV-3317-Sh5 З-3: ``give: null`` — the page still opens
         out["warnings"].append(give_warn)
     return json_response(out)
@@ -856,20 +877,52 @@ def _xray_after(req, fn, *args, **kw):
     ``GET /api/gw/addresses``, the collector applies on its next tick. The listener ``local`` (the SSH tunnel, never
     behind xray) — the restart inside the request as before, its failure in the answer (REV-3315-p3 З-1). No restart
     needed — nothing owed."""
-    if req.listener == "local":
+    with _after_scope(req) as owed:
         res = _call(fn, *args, **kw)
-        res["xray_after"] = False
+        res["xray_after"] = bool(owed and owed["token"])
         return res
+
+
+@contextlib.contextmanager
+def _after_scope(req):
+    """The scope of ``_xray_after`` and ``answer_first``: a restart of xray an apply inside it needs waits for the
+    answer of ``req`` (``xray.after_answer``) and is owed to ``req.after`` (``ops.xray_after_answer``, the server runs
+    it ``server.AFTER_S`` after the answer has left). -> the box {"token"}; None on the listener ``local`` (the SSH
+    tunnel, never behind xray): no scope, the restart inside the request as before. T-3318-recheck Н-1: a child process
+    of the write (``gokaskad --egress-add`` and the other modes of the pool, ``ops.script_env``) got the token of the
+    scope and deferred its own restart by it — the mark of that token makes the restart this write's
+    (``xray.after_adopt``)."""
+    if req.listener == "local":
+        yield None
+        return
     from ..gw import xray
     with xray.after_answer() as owed:
         try:
-            res = _call(fn, *args, **kw)
-            res["xray_after"] = bool(owed["token"])
-            return res
+            yield owed
         finally:
+            xray.after_adopt(owed)
             token = owed["token"]
             if token:
                 req.after.append(lambda: ops.xray_after_answer(runner(), token))
+
+
+def answer_first(handler):
+    """T-3318 (stand, R-3318 «Перезапуск после ответа»): a write of the panel whose apply may restart kaskad-gw-xray —
+    a VLESS device or person away (the user leaves), a new SOCKS5 account, a route, a group, an exit, the scheme, the
+    rules — answers BEFORE that restart: the panel on the domain on 443 sits behind this xray, a restart inside the
+    request lost its own answer («Нет связи с панелью», people did it again). The whole handler runs under
+    ``_after_scope`` (П3 of «Адреса сервера» for every write of it): ``xray -test`` first (a refusal — in the answer),
+    the restart itself right after the answer; the panel gone before it — the collector restarts after
+    ``xray.AFTER_HOLD_S``; what goes live through the API (``hot_plan``) and a config that takes the direct rules of
+    Russia away are never deferred. Only for a write whose answer does not read what xray runs after its apply
+    (``front.xray_fronts``, ``xray.applied_ok``, «restarted»): an install, a port, a mode of VLESS, Hysteria2 and
+    the site keep the restart inside the request. The CLI, the bot and MCP (``kaskadctl``) never pass here."""
+    @functools.wraps(handler)
+    def wrapped(req):
+        with _after_scope(req):
+            return handler(req)
+    wrapped.answer_first = True
+    return wrapped
 
 
 def _addr_body(b, allowed):
@@ -1185,6 +1238,7 @@ def gw_addresses_spread(req):
 
 
 @route("PUT", r"/api/gw/host")
+@answer_first
 def gw_host(req):
     """The address for clients: ``host`` (an IP or a name), ``detect`` (the address of the route, as before) or
     ``to_ip`` (круг 1 №39 «Вернуть на IP»: the detected PUBLIC IPv4 of the node instead of the domain; a private one —
@@ -1203,6 +1257,7 @@ def gw_host(req):
 
 
 @route("PUT", r"/api/gw/route")
+@answer_first
 def gw_route(req):
     """The default route of the node (§7.9, проверка 19, З-4): ``{via, fail, ver, direct_ok?}``, ``?dry=1``; without
     ``ver`` — 400 ``ver_required``, another — 409 ``object_changed``; past the exits more than before without
@@ -1283,7 +1338,8 @@ def gw_inbound_port(req):
               text=res.get("text") or "", warnings=_warnings(res))
 
 
-SETTINGS_FORM = ("port", "proto", "mtu", "tls", "dry", "yes", "force", "safe", "ver", "h3", "on443")   # h3, on443 — TrustTunnel
+SETTINGS_FORM = ("port", "proto", "mtu", "tls", "dry", "yes", "force", "safe", "ver", "h3", "on443",   # h3, on443 — TrustTunnel
+                 "net", "net_proto")                                                  # net — 3.3.7.18 Г
 
 
 def _settings_mtu(b):
@@ -1293,6 +1349,38 @@ def _settings_mtu(b):
     if v is None or v == "":
         return None
     return int(v) if isinstance(v, str) and _PORT_RE.match(v) else v
+
+
+def _net_fields(b):
+    """``net`` (a string up to 32: «10.77.42.0/24», «random», «default») and ``net_proto`` (udp/tcp) of a body; anything
+    else — 400 (3.3.7.18 Г)."""
+    if b.get("net") is not None and not isinstance(b.get("net"), str):
+        raise HttpError(400, tr("panel.api.fieldString", field="net"))
+    net = _str(b, "net", max_len=32)
+    net_proto = _str(b, "net_proto", max_len=3)
+    if net_proto not in (None, "udp", "tcp"):
+        raise HttpError(400, tr("panel.api.badProto"))
+    return net, net_proto
+
+
+@route("GET", r"/api/gw/inbounds/%s/net" % _KIND, runs=True)        # ip route / ip addr — what of the node holds nets
+def gw_inbound_net_offer(req):
+    """The field «Своя сеть» of «Настройки протокола» (3.3.7.18 Г), read-only: ``cur`` — the /24 now; ``?net=`` — is
+    it free (``check``); ``?random=1`` — a random free /24; ``?proto=udp|tcp`` — OpenVPN. -> ops.net_offer."""
+    net = req.query.get("net")
+    if net is not None and len(net) > 32:
+        raise HttpError(400, tr("panel.api.fieldTooLong", field="net", max=32))
+    proto = req.query.get("proto") or None
+    if proto not in (None, "udp", "tcp"):
+        raise HttpError(400, tr("panel.api.badProto"))
+    rnd = req.query.get("random")
+    if rnd not in (None, "", "0", "1"):
+        raise HttpError(400, tr("panel.api.badFlag", field="random"))
+    try:
+        res = ops.net_offer(runner(), req.match.group("kind"), net=net or None, proto=proto, shuffle=rnd == "1")
+    except KaskadError as e:
+        raise routes.core_error(e)
+    return ok(**dict((k, v) for k, v in res.items() if k != "ok"))
 
 
 @route("GET", r"/api/gw/inbounds/%s/settings" % _KIND, runs=True)      # ss — what holds the ports (port_offer)
@@ -1311,19 +1399,21 @@ def gw_inbound_settings(req):
     """F3: ``{port?, proto?, mtu?, tls?, dry?, yes?, force?, safe?, ver}`` — one application. ``dry`` (body or
     ``?dry=1``) — «Что изменится», nothing written, no ``ver`` needed; otherwise ``ver`` of ``GET …/settings`` is
     required (400 ``ver_required``; another — 409 ``object_changed``). A change that needs a confirmation without
-    ``yes`` — 409 with the plan in ``data``. A field the form does not know — 400; ``net`` — refused with words."""
+    ``yes`` — 409 with the plan in ``data``. A field the form does not know — 400. ``net`` (3.3.7.18 Г) — the /24 of
+    the protocol (a string; the core checks it), ``net_proto`` — udp/tcp of OpenVPN."""
     b = req.json()
-    extra = sorted(k for k in b if k not in SETTINGS_FORM and k != "net")
+    extra = sorted(k for k in b if k not in SETTINGS_FORM)
     if extra:
         _refused(pops.bad_field(extra[0]))
     proto = _str(b, "proto", max_len=3)
     if proto not in (None, "udp", "tcp"):
         raise HttpError(400, tr("panel.api.badProto"))
+    net, net_proto = _net_fields(b)
     tls = _str(b, "tls", max_len=8)
     dry = bool(_bool(b, "dry", False)) or _dry(req)
     want = _need_ver(req, b, dry)
     res = _call(ops.inbound_settings, runner(), req.match.group("kind"), port=_port(b.get("port"), "port"), proto=proto,
-                mtu=_settings_mtu(b), tls=tls, net=b.get("net"), dry=dry, yes=bool(_bool(b, "yes", False)),
+                mtu=_settings_mtu(b), tls=tls, net=net, net_proto=net_proto, dry=dry, yes=bool(_bool(b, "yes", False)),
                 force=bool(_bool(b, "force", False)), safe=bool(_bool(b, "safe", False)),
                 who={"via": "panel", "ip": req.client_ip}, ver=want, h3=_bool(b, "h3", None),
                 on443=_bool(b, "on443", None))
@@ -1347,7 +1437,11 @@ def gw_inbound_settings_undo(req):
 
 
 @route("PUT", r"/api/gw/inbounds/%s/option" % _KIND)
+@answer_first
 def gw_inbound_option(req):
+    """A switch of the inbound (SOCKS5 UDP, Hysteria2 Salamander, plain L2TP; Hysteria2 hop/cert as ``PUT
+    /api/gw/hy2``). REV-3318-post-stand З-3: the answer reads the state and ``reissue``, never what xray runs — the
+    restart after the answer (``answer_first``), a refusal of ``xray -test`` still in it."""
     b = req.json()
     value = b.get("value")
     if isinstance(value, bool):
@@ -1647,19 +1741,37 @@ def gw_people(req):
 _UID = r"(?P<id>u-[0-9a-f]{8})"
 _DID = r"(?P<id>d-[0-9a-f]{8})"
 
+_IDEM_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+_CREATED = Replay()          # POST gw/users, gw/devices: a creation the browser sent again (panel.once.Replay, В1)
+
+
+def _replayed(req, fn):
+    """3.3.7.18 В1: ``fn()`` — the answer of a creation; the same request again — that answer, nothing created twice.
+    «The same» — the header ``Idempotency-Key`` of the call (the panel makes a new one for every call, the browser
+    re-sends the request with it), the method, the path and the body; no key (or not 16–64 of ``[A-Za-z0-9_-]``) —
+    ``fn()`` as before (the CLI, curl). -> a Response of its own (the kept one is never sent twice)."""
+    k = (req.headers.get("idempotency-key") or "").strip()
+    key = (req.method, req.path, k, hashlib.sha256(req.body or b"").hexdigest()) if _IDEM_RE.match(k) else None
+    r = _CREATED(key, fn)
+    return routes.Response(r.status, r.body, dict(r.headers))
+
 
 @route("POST", r"/api/gw/users")
+@answer_first
 def gw_user_add(req):
     """``{name, via?, fail?, direct_ok?}`` — his own route past the exits only with ``direct_ok`` (409 ``direct_ok``,
-    REV-3316-final З2; the window «Пускать напрямую?» of the panel asks first)."""
-    b = req.json()
-    via, fail = _route_args(b)
-    u = _call(ops.user_add, runner(), _str(b, "name", True, 64), via, fail,
-              direct_ok=_bool(b, "direct_ok", False) is True)
-    return ok(user=u)
+    REV-3316-final З2; the window «Пускать напрямую?» of the panel asks first). ``Idempotency-Key`` — В1."""
+    def add():
+        b = req.json()
+        via, fail = _route_args(b)
+        u = _call(ops.user_add, runner(), _str(b, "name", True, 64), via, fail,
+                  direct_ok=_bool(b, "direct_ok", False) is True)
+        return ok(user=u)
+    return _replayed(req, add)
 
 
 @route("DELETE", r"/api/gw/users/%s" % _UID)
+@answer_first
 def gw_user_del(req):
     force = (req.query.get("force") or "").lower() in ("1", "true", "yes", "on")
     # missing_ok: a repeated DELETE (the browser re-sends it when the connection broke before the answer) — «уже удалён»
@@ -1669,6 +1781,7 @@ def gw_user_del(req):
 
 
 @route("PUT", r"/api/gw/users/%s/route" % _UID)
+@answer_first
 def gw_user_route(req):
     """The route of a person with its ``ver`` (§7.9 «Версия объекта»), ``?dry=1``; ``direct_ok`` — «как выше» by his
     group of users goes past the exits (3.3.7.16, REV-3316-a2 С-1: else 409 ``direct_ok`` with the list)."""
@@ -1684,6 +1797,7 @@ def gw_user_route(req):
 
 
 @route("PUT", r"/api/gw/users/%s/enabled" % _UID)
+@answer_first
 def gw_user_enabled(req):
     on = _bool(req.json(), "enabled", required=True)
     res = _call(ops.user_enable, runner(), req.match.group("id"), on)
@@ -1691,17 +1805,23 @@ def gw_user_enabled(req):
 
 
 @route("POST", r"/api/gw/devices")
+@answer_first
 def gw_device_add(req):
-    """``{user, name, kind?, platform?, access?, via?, fail?, direct_ok?}`` — as ``POST /api/gw/users``."""
-    b = req.json()
-    via, fail = _route_args(b)
-    res = _call(ops.device_add, runner(), _str(b, "user", True, 64), _str(b, "name", True, 64),
-                kind=_str(b, "kind", max_len=16) or "other", platform=_str(b, "platform", max_len=16) or "other",
-                access=_kinds(b.get("access")), via=via, fail=fail, direct_ok=_bool(b, "direct_ok", False) is True)
-    return ok(device=res["device"], warnings=_warnings(res))
+    """``{user, name, kind?, platform?, access?, via?, fail?, direct_ok?}`` — as ``POST /api/gw/users`` (with its
+    ``Idempotency-Key``: a re-sent request makes no second device of the same name, В1)."""
+    def add():
+        b = req.json()
+        via, fail = _route_args(b)
+        res = _call(ops.device_add, runner(), _str(b, "user", True, 64), _str(b, "name", True, 64),
+                    kind=_str(b, "kind", max_len=16) or "other", platform=_str(b, "platform", max_len=16) or "other",
+                    access=_kinds(b.get("access")), via=via, fail=fail,
+                    direct_ok=_bool(b, "direct_ok", False) is True)
+        return ok(device=res["device"], warnings=_warnings(res))
+    return _replayed(req, add)
 
 
 @route("DELETE", r"/api/gw/devices/%s" % _DID)
+@answer_first
 def gw_device_del(req):
     # missing_ok: a repeated DELETE (the browser re-sends it when the connection broke before the answer: the change
     # restarted xray that carried the panel) — «уже удалено», 200, not «Устройства d-… нет» (T-M6-qs330b №6)
@@ -1710,6 +1830,7 @@ def gw_device_del(req):
 
 
 @route("PUT", r"/api/gw/devices/%s/access" % _DID)
+@answer_first
 def gw_device_access(req):
     b = req.json()
     did = req.match.group("id")
@@ -1737,6 +1858,7 @@ def gw_device_access(req):
 
 
 @route("PUT", r"/api/gw/devices/%s/route" % _DID)
+@answer_first
 def gw_device_route(req):
     """The route of a device with its ``ver`` (§7.9 «Версия объекта»), ``?dry=1``; ``direct_ok`` — as for a person."""
     b = req.json()
@@ -1751,6 +1873,7 @@ def gw_device_route(req):
 
 
 @route("PUT", r"/api/gw/devices/%s/enabled" % _DID)
+@answer_first
 def gw_device_enabled(req):
     on = _bool(req.json(), "enabled", required=True)
     res = _call(ops.device_enable, runner(), req.match.group("id"), on)
@@ -1758,6 +1881,7 @@ def gw_device_enabled(req):
 
 
 @route("POST", r"/api/gw/devices/%s/reset" % _DID)
+@answer_first
 def gw_device_reset(req):
     b = req.json()
     res = _call(ops.device_reset, runner(), req.match.group("id"), inbound=_str(b, "inbound", max_len=16))
@@ -1765,6 +1889,7 @@ def gw_device_reset(req):
 
 
 @route("POST", r"/api/gw/devices/%s/issue" % _DID)
+@answer_first
 def gw_device_issue(req):
     """Settings with secrets: never cached, never in a view or an event. Under the state lock: the core's
     address context (addr.using) is global to the process and a change may run in another thread."""
@@ -1801,12 +1926,14 @@ def _rename(what, ref, name, b):
 
 
 @route("PUT", r"/api/gw/users/%s/name" % _UID)
+@answer_first
 def gw_user_rename(req):
     b = req.json()
     return _rename("user", req.match.group("id"), _name_of(b), b)
 
 
 @route("PUT", r"/api/gw/devices/%s/name" % _DID)
+@answer_first
 def gw_device_rename(req):
     b = req.json()
     return _rename("device", req.match.group("id"), _name_of(b), b)
@@ -1884,6 +2011,7 @@ EXIT_FORM = ("name", "quota", "speed_skip", "rev", "allow_duplicate")
 
 
 @route("PUT", r"/api/gw/exits/(?P<id>e-[0-9a-f]{10})(?P<dup>-[0-9]{1,4})?")
+@answer_first
 def gw_exit_set(req):
     """The form of an exit (§7.9, D-080): ``name`` (no ``rev``), ``quota`` / ``speed_skip`` (with ``rev``), ``?dry=1``.
     The order of the checks — the row of §7.9: the body (empty — 400; ``enabled`` — 400 ``rev_required`` / ``use_enabled``;
@@ -1931,6 +2059,7 @@ def gw_exit_set(req):
 
 
 @route("POST", r"/api/gw/exits")
+@answer_first
 def gw_exit_add(req):
     """A key of an exit into the pool (ops.exit_add): the text goes to the script on stdin and nowhere else — not into
     the answer, not into the log, not into an error."""
@@ -1959,7 +2088,8 @@ def gw_exit_preview(req):
     secret and never goes into a URL)."""
     key = _key_body(req)
     try:
-        res = ops.exit_preview(runner(), key, tofu_by="panel" if _bool(req.json(), "tofu", False) else None)
+        res = ops.exit_preview(runner(), key, tofu_by="panel" if _bool(req.json(), "tofu", False) else None,
+                               embedded=True)
     except KaskadError as e:
         raise routes.core_error(e)
     finally:
@@ -1970,6 +2100,7 @@ def gw_exit_preview(req):
 
 
 @route("DELETE", r"/api/gw/exits/(?P<id>e-[0-9a-f]{10}(?:-[0-9]{1,4})?)")
+@answer_first
 def gw_exit_del(req):
     """«Удалить ключ» (§7.9, D-098): ``?rev=`` (400 ``rev_required`` without it), ``?dry=1``; the three steps of a write
     through the script of the pool (ops.exit_del); gone — 404 ``gone`` with ``data.gone``."""
@@ -1995,6 +2126,7 @@ def gw_exit_del(req):
 # The address is a secret: it comes in a POST body, is never answered, logged or put into an error.
 
 @route("POST", r"/api/gw/exit-subs")
+@answer_first
 def gw_exit_sub_add(req):
     b = req.json()
     url = b.get("url")
@@ -2011,12 +2143,14 @@ def gw_exit_sub_add(req):
 
 
 @route("POST", r"/api/gw/exit-subs/refresh")
+@answer_first
 def gw_exit_subs_refresh(req):
     res = _call(exitsubs.refresh, runner(), None)
     return ok(all_ok=res["ok"], results=res["results"], text=res["text"], subs=exitsubs.listing(), rev=res.get("rev"))
 
 
 @route("POST", r"/api/gw/exit-subs/(?P<id>s-[0-9a-f]{6})/refresh")
+@answer_first
 def gw_exit_sub_refresh(req):
     res = _call(exitsubs.refresh, runner(), req.match.group("id"))
     r = (res["results"] or [{}])[0]
@@ -2024,6 +2158,7 @@ def gw_exit_sub_refresh(req):
 
 
 @route("POST", r"/api/gw/exit-subs/(?P<id>s-[0-9a-f]{6})/restore")
+@answer_first
 def gw_exit_sub_restore(req):
     res = _call(exitsubs.restore, runner(), req.match.group("id"))
     return ok(all_ok=res["ok"], restored=res["restored"], result=res["result"], text=res["text"],
@@ -2031,6 +2166,7 @@ def gw_exit_sub_restore(req):
 
 
 @route("PUT", r"/api/gw/exit-subs/(?P<id>s-[0-9a-f]{6})")
+@answer_first
 def gw_exit_sub_set(req):
     """``{auto}`` — daily or by hand; ``{label, allow_duplicate?}`` — the label of the subscription (T13; "" — the
     domain again). Both in one body — the label first."""
@@ -2051,6 +2187,7 @@ def gw_exit_sub_set(req):
 
 
 @route("DELETE", r"/api/gw/exit-subs/(?P<id>s-[0-9a-f]{6})")
+@answer_first
 def gw_exit_sub_del(req):
     keep = (req.query.get("keep_keys") or "") in ("1", "true", "yes")
     try:
@@ -2142,6 +2279,7 @@ def gw_ugroup_paths(req):
 
 
 @route("POST", r"/api/gw/ugroups")
+@answer_first
 def gw_ugroup_add(req):
     b = req.json()
     _only(b, ("name", "users", "confirm_not_rf", "orgs", "direct_ok"))
@@ -2155,6 +2293,7 @@ def gw_ugroup_add(req):
 
 
 @route("PUT", r"/api/gw/ugroups/%s" % _UGID)
+@answer_first
 def gw_ugroup_set(req):
     """The name and/or the members ``{ver, name?, users?, confirm_not_rf?, orgs?, direct_ok?}`` (``users`` — the whole
     new list)."""
@@ -2174,6 +2313,7 @@ def gw_ugroup_set(req):
 
 
 @route("DELETE", r"/api/gw/ugroups/%s" % _UGID)
+@answer_first
 def gw_ugroup_delete(req):
     """«Удалить группу»: ``?dry=1``; ``ver`` in the body or ``?ver=``; the body — ``{ver?, confirm_not_rf?, orgs?,
     direct_ok?}``. The users stay, without a group."""
@@ -2214,6 +2354,7 @@ def gw_cfg_get(req):
 
 
 @route("PUT", _CFG)
+@answer_first
 def gw_cfg_set(req):
     """``{section: "path"|"sub"|"addr", value? | tpl? | inherit?: true, ver, confirm_not_rf?, orgs?, direct_ok?,
     yes?}`` — exactly one of ``value``/``tpl``/``inherit``; ``?dry=1`` — «Что изменится» and the ``ver`` now.
@@ -2243,6 +2384,7 @@ def gw_cfg_set(req):
 
 
 @route("POST", _CFG + r"/unlink")
+@answer_first
 def gw_cfg_unlink(req):
     """«Отвязать» (CONTRACT §6.3, А4): ``{section, ver}`` — the values stay, the link with the template and the marks
     go («своё»); ``?dry=1`` — «Что изменится» (nothing by the path) and the ``ver`` now."""
@@ -2308,6 +2450,7 @@ def gw_template_get(req):
 
 
 @route("POST", r"/api/gw/templates")
+@answer_first
 def gw_template_add(req):
     """``{name, sections: {path?, sub?}}`` or ``{from_builtin: "b-…"}`` («Сделать свой из встроенного») -> {template}.
     A section or a field of a later version — 400 ``field`` «в следующих выпусках» (``templates.validate_write``)."""
@@ -2319,6 +2462,7 @@ def gw_template_add(req):
 
 
 @route("PUT", r"/api/gw/templates/%s" % _TID)
+@answer_first
 def gw_template_set(req):
     """«Сохранить» шаблона: ``{ver, name?, sections?: {path?, sub?}, confirm_not_rf?, orgs?, direct_ok?}`` (``sections``
     given — ``path`` and ``sub`` become what it says, the other stored sections stay); ``?dry=1`` — «Что изменится» for
@@ -2343,6 +2487,7 @@ def gw_template_set(req):
 
 
 @route("DELETE", r"/api/gw/templates/%s" % _TID)
+@answer_first
 def gw_template_delete(req):
     """«Удалить шаблон»: ``{ver?, outcome?: "unlink"|"inherit", confirm_not_rf?, orgs?, direct_ok?}`` (``ver`` — in the
     body or ``?ver=``); linked with somebody and no ``outcome`` — 409 ``need`` (``data.need = "outcome"``,
@@ -2364,6 +2509,7 @@ def gw_template_delete(req):
 
 
 @route("POST", r"/api/gw/templates/%s/issue" % _TID_ANY)
+@answer_first
 def gw_template_issue(req):
     """«Выдать шаблон»: ``{targets: ["user:u-…", "device:d-…", "ugroup:ug-…"], grant?: [kind], ver, confirm_not_rf?,
     orgs?, direct_ok?}`` — always a link (no ``mode``); a built-in one — a copy «<имя> (копия)» first; ``grant`` — the
@@ -2425,6 +2571,7 @@ def gw_policy_get(req):
 
 
 @route("PUT", r"/api/gw/policy")
+@answer_first
 def gw_policy_set(req):
     """``{policy, rev, direct_ok?}``: «напрямую» when the exits of a group fail sends its people past the exits — 409
     ``direct_ok`` without ``direct_ok: true`` (REV-direct-consent-all С2); the dry run says it (``need``)."""
@@ -2438,6 +2585,7 @@ def gw_policy_set(req):
 
 
 @route("POST", r"/api/gw/policy/reset")
+@answer_first
 def gw_policy_reset(req):
     b = req.json()
     dry = _dry(req)
@@ -2482,6 +2630,7 @@ def gw_policy_check_url(req):
 
 
 @route("POST", r"/api/gw/groups")
+@answer_first
 def gw_group_add(req):
     b = req.json()
     want = _need_rev(req, b)
@@ -2494,6 +2643,7 @@ def gw_group_add(req):
 
 
 @route("PUT", r"/api/gw/groups/%s" % _GROUP_ID)
+@answer_first
 def gw_group_rename(req):
     """The name of a group in place (D-086): ``{name, allow_duplicate?}``, without ``rev``."""
     b = req.json()
@@ -2505,6 +2655,7 @@ def gw_group_rename(req):
 
 
 @route("DELETE", r"/api/gw/groups/%s" % _GROUP_ID)
+@answer_first
 def gw_group_delete(req):
     """«Удалить группу» (policy_ops.group_delete): ``?rev=`` (a dry run needs none), ``?dry=1``, where its parts go —
     ``exits_to``, ``reassign``, ``tg_proxy_to``, ``new_exits_to``, ``subs_to``. ``exits=drop`` (8а, a Russian group
@@ -2539,6 +2690,7 @@ def gw_group_delete(req):
 
 
 @route("POST", r"/api/gw/groups/%s/regroup" % _GROUP_ID)
+@answer_first
 def gw_group_regroup(req):
     """F14 «Разложить заново» (``policy_ops.group_regroup``): ``{dry?}`` (or ``?dry=1``), no other field; no ``rev`` or
     ``ver`` — the policy does not change, a repeat is harmless. The dry run — the moves of the next round (approximate);
@@ -2573,7 +2725,8 @@ def gw_pending_confirm(req):
     return _answer(_call(pending.confirm, runner(), token))
 
 
-_PREVIEW_KEYS = ("device", "port", "proto", "mtu", "tls", "base")       # base: F6 «Сеть шлюза»
+_PREVIEW_KEYS = ("device", "port", "proto", "mtu", "tls", "base",      # base: F6 «Сеть шлюза»
+                 "net", "net_proto")                                   # net: 3.3.7.18 Г «Сеть» протокола
 
 
 @route("POST", r"/api/gw/inbounds/%s/settings/issue" % _KIND)
@@ -2600,6 +2753,11 @@ def gw_inbound_settings_issue(req):
         v = _str(b, key, max_len=n)
         if v is not None:
             changes[key] = v
+    net, net_proto = _net_fields(b)                     # 3.3.7.18 Г: the /24 of the protocol (the core checks it)
+    if net is not None:
+        changes["net"] = net
+        if net_proto is not None:
+            changes["net_proto"] = net_proto
     if "base" in b:                                     # F6: foreign input — a string only, never empty (400)
         v = b["base"]
         if not isinstance(v, str) or not v.strip() or len(v) > 32:
@@ -2674,6 +2832,7 @@ def gw_net_undo(req):
 
 
 @route("POST", r"/api/gw/exits/%s/manual" % _EXIT_ID)
+@answer_first
 def gw_exit_manual(req):
     b = req.json()
     eid = _no_dup(req)
@@ -2683,6 +2842,7 @@ def gw_exit_manual(req):
 
 
 @route("POST", r"/api/gw/exits/%s/country" % _EXIT_ID)
+@answer_first
 def gw_exit_country(req):
     b = req.json()
     eid = _no_dup(req)
@@ -2694,6 +2854,7 @@ def gw_exit_country(req):
 
 
 @route("POST", r"/api/gw/exits/%s/enabled" % _EXIT_ID)
+@answer_first
 def gw_exit_enabled(req):
     b = req.json()
     eid = _no_dup(req)
@@ -2704,6 +2865,7 @@ def gw_exit_enabled(req):
 
 
 @route("POST", r"/api/gw/exits/%s/move" % _EXIT_ID)
+@answer_first
 def gw_exit_move(req):
     """``{group, tier?, confirm_role?, rev, direct_ok?}``: into a group that goes «напрямую» when its exits fail — the
     devices on this exit past the exits, 409 ``direct_ok`` without ``direct_ok: true`` (REV-direct-consent-all С2)."""
@@ -3315,6 +3477,25 @@ def _tunnel_admin(req):
     cfg = _cfg()
     return auth.tunnel(req.headers, req.client_ip, req.listener == "local", public=cfg["public"]["on"],
                        require_password=cfg["require_password"])
+
+
+@route("POST", r"/api/events/clear")
+def events_clear(req):
+    """3.3.7.18 В2 «Очистить» списка событий: ``{before?}`` — ``ts`` of the newest event the page shows (only what
+    was seen goes; none — now). The events stay in live.json (the bot, the outages) and the journal — the list of the
+    panel starts anew (``live.clear_feed``) in every tab (SSE ``state`` «events»). -> {cleared: ts, hidden: N}."""
+    b = req.json()
+    before = b.get("before")
+    if before is not None and (isinstance(before, bool) or not isinstance(before, int) or before <= 0):
+        raise HttpError(400, tr("panel.api.badBefore"))
+    try:
+        res = live.clear_feed(before)
+    except OSError as e:
+        raise HttpError(500, tr("panel.api.eventsClearFailed", error=util.redact(str(e))[:200]))
+    finally:
+        _changed()
+    util.log_tr("journal.events.cleared", n=res["hidden"])
+    return ok(cleared=res["before"], hidden=res["hidden"])
 
 
 @route("GET", r"/api/events")

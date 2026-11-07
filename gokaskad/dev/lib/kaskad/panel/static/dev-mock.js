@@ -216,6 +216,14 @@
   var via = NEED_LOGIN ? null : "tunnel";
   var authed = function () { return via === "tunnel" ? !(db.panel.public || db.panel.require) : !!via; };
   var nowS = function () { return Math.floor(Date.now() / 1000); };
+  // В2 «Очистить» (v3.3.7.18): события после отметки и идущая авария (начало без своего конца позже — как live.shown сервера,
+  // REV-3318c З-2); db.events — новые первыми
+  var EV_OUTAGE = { node_offline: "node_online", node_ru_offline: "node_ru_online" };
+  var evShown = function (cut) {
+    return db.events.filter(function (e, i) {
+      return !cut || !(e.ts <= cut) || (EV_OUTAGE[e.kind] && !db.events.slice(0, i).some(function (x) { return x.kind === EV_OUTAGE[e.kind]; }));
+    });
+  };
   var rid = function (p, n) { var s = ""; var a = "0123456789abcdef"; for (var i = 0; i < n; i++) s += a[Math.floor(Math.random() * 16)]; return p + s; };
   var clone = function (o) { return JSON.parse(JSON.stringify(o)); };
 
@@ -243,7 +251,7 @@
   var VLESS_MASKS_BY = {
     int: [["www.microsoft.com", "Microsoft", true, true], ["dl.google.com", "Google (загрузки)", true, true], ["www.apple.com", "Apple", true, true],
       ["www.samsung.com", "Samsung", true, true], ["www.nvidia.com", "NVIDIA", true, false], ["addons.mozilla.org", "Mozilla", true, true]],
-    ru: [["vk.com", "ВКонтакте", true, true], ["www.ozon.ru", "Ozon", true, true], ["www.wildberries.ru", "Wildberries", true, true], ["ya.ru", "Яндекс", false, false]]
+    ru: [["www.avito.ru", "Авито", true, true], ["www.ozon.ru", "Ozon", true, true], ["www.wildberries.ru", "Wildberries", true, true], ["ya.ru", "Яндекс", false, false]]
   };
   var VLESS_MASKS_ALL = VLESS_MASKS_BY.int.concat(VLESS_MASKS_BY.ru);
   var db;
@@ -294,7 +302,8 @@
       warnings: ["Без домена — самоподписанный сертификат. Часть приложений проверяет только «небезопасно: да» и примет любой сертификат. Надёжнее — домен."], note: "Hysteria2 работает по UDP (QUIC). Если в мобильной сети не подключается — используйте VLESS." };
     // запись входа VLESS, как её отдаёт GET gw/inbounds (_public_record: без закрытого ключа)
     // security "reality" | "tls", mask_list и country — по стране сервера; domain и tls_block — только когда есть (vless=…)
-    var vru = VLESS_MODE === "ru", vsni = vru ? "vk.com" : "www.microsoft.com";
+    // vless=vk — сайт маскировки из группы ВК, поставленный до v3.3.7.18 (ядро его не меняет, карточка предупреждает)
+    var vru = VLESS_MODE === "ru" || VLESS_MODE === "vk", vsni = VLESS_MODE === "vk" ? "vk.com" : vru ? "www.ozon.ru" : "www.microsoft.com";
     d.inbounds.vless._record = { enabled: true, port: 4443, sni: vsni, dest: vsni + ":443", mask: "list", fp: "chrome",
       mask_check: { ok: true, tls: "TLSv1.3", alpn: "h2", h2: true, why: "", at: new Date(Date.now() - 3 * 86400e3).toISOString().replace(/\.\d+Z$/, "Z") },
       short_id: "6ba85179e30d4fc2", pub: "Gh7Kq2mVx0bQp5LrT9sWnE3yJcA8dUfZ1iHoXkM4vR0",
@@ -467,7 +476,7 @@
   }
   function githubDoc() {
     var g = db.github;
-    return { ok: true, set: g.set, source: g.source, ours: g.source === "bot" || g.source === "config", state: g.state, checked: g.checked, error: g.error, repo: "anten-ka/kaskad-pro" };
+    return { ok: true, set: g.set, source: g.source, ours: g.source === "bot" || g.source === "config", state: g.state, checked: g.checked, error: g.error, repo: "potap1978/go-all" };
   }
   // как userpage.status: ссылка полная, только когда панель открыта из интернета
   function pageDoc(u) {
@@ -725,7 +734,8 @@
       inbounds: inb, exits: { total: items.length, alive: items.some(function (i) { return i.state === "nodata"; }) ? null : items.filter(function (i) { return i.usable; }).length, items: items },
       devices: fresh ? lv.devices : null,
       forwards: LEGACY ? { count: 0, packets: null, bytes: null } : { count: db.forwards.length, packets: fresh ? pk : null, bytes: fresh ? by : null },
-      events: db.events.slice(0, 20),
+      events: evShown(db.evCleared).slice(0, 20),
+      events_cleared: db.evCleared || 0,                                 // В2 (v3.3.7.18): как api._overview_core
       warnings: warnings,
       // как api._with_live: сборщик молчит — host из /proc панели (live.Host.sample), без health и полей полного раунда
       live: liveInfo(), now: nowS(), host: fresh ? hostDoc() : { cpu: db._cpu || 6.0, mem_total: 2063990784, mem_used: db._mem || 813000000, load: [0.12, 0.2, 0.18], uptime: 3 * 86400 + 4000 }
@@ -874,7 +884,7 @@
   function rfAllowed() { return !!db.rf.consent || db.rf.legacy; }
   function rfNeedData() {
     var orgs = db.rf.uncovered.length ? ["meta"].concat(db.rf.uncovered) : ["meta"], names = orgs.map(function (o) { return o === "fbk" ? "ФБК" : "Meta"; }).join(", ");
-    return { need: "rf_consent", orgs: orgs, names: names, block: "⚠ Данная организация признана экстремистской на территории Российской Федерации (" + names + ")", consent: "Скрипт не используется на территории РФ" };
+    return { need: "rf_consent", orgs: orgs, names: names, block: "⚠ Данная организация признана экстремистской на территории Российской Федерации (" + names + ")", consent: "Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta" };
   }
   function rfDoc() {
     var vals = ["meta.com", "facebook.com", "instagram.com", "fbcdn.net", "oculus.com"];
@@ -2587,7 +2597,10 @@
     return { domain: tls ? String(rec.domain || v.dom || "") : "", node_domain: v.dom || "", want: v.want, legacy: v.want === null, reason: reason, forced: VL_FORCED.indexOf(reason) >= 0 && v.want !== "reality",
       reason_text: v.why || "", fix: fx ? { do: fx, text: VL_FIX_T[fx] } : null, consent: v.consent || null, pending: v.pending || null,
       recommend: ["ready", "legacy", "consent_bad"].indexOf(reason) >= 0 ? { mode: "tls", devices: n, reissue: vlessReissue(), text: n ? ML("TLS уже можно — нужна перевыдача ключей (" + n + vlPl(n) + "): gw vless mode tls.", "TLS is possible now — keys have to be given out again (" + n + vlPl(n) + "): gw vless mode tls.") : ML("TLS уже можно: gw vless mode tls.", "TLS is possible now: gw vless mode tls.") } : null,
-      reality_risks: v.dom ? vlRisks(rec, site, n) : null, tls_error: v.tls_error || undefined };
+      reality_risks: v.dom ? vlRisks(rec, site, n) : null, tls_error: v.tls_error || undefined,
+      mask_vk: !tls && VLESS_MODE === "vk" ? { site: rec.sni, group: "vk.com", text: ML("Сайт маскировки " + rec.sni + " — из группы ВК. «Защита от сканеров» goInstaller закрывает узлу связь с сетями ВК: когда она включена, VLESS Reality с этой маской не работает. Сайты ВК для маскировки больше не предлагаем — смените сайт маскировки.",
+        "The masking site " + rec.sni + " belongs to the VK group. goInstaller’s “Scanner protection” cuts the server off from VK networks: with it on, VLESS Reality with this masking site doesn’t work. VK sites are no longer offered for masking — change the masking site.") } : null,
+      mask_kept: tls ? true : null };
   }
   function vlNames(rows) { var nm = rows.map(function (x) { return x.user_name ? x.name + " (" + x.user_name + ")" : x.name; }); return nm.length > 3 ? nm.slice(0, 3).join(", ") + ML(" и ещё " + (nm.length - 3), " and " + (nm.length - 3) + " more") : nm.join(", "); }
   // переход на TLS (vless_to_tls): цена — отказом, затем TLS на 443, сайт включён, согласие и tls_error сняты
@@ -2706,6 +2719,10 @@
       if (!v) throw httpErr(400, "Поле «site» обязательно.", null);
       if (v === "own") throw httpErr(400, "Своего сайта на узле нет: «свой сайт» работает в режиме «сайт» (меню «Домен и сайт»).", 2);
       if (v === "auto") v = list[0][0];
+      // как ядро (vless.refuse_vk): сайт группы ВК — отказ и с проверкой, и без; часть списка vless_lists.VK_GROUP
+      var vk = /(^|\.)(vk\.com|vk\.ru|vkontakte\.ru|userapi\.com|mail\.ru|ok\.ru|dzen\.ru|mycdn\.me|my\.com)$/.exec(v.replace(/\.$/, ""));
+      if (vk) throw httpErr(400, ML(v + " — сайт группы ВК (" + vk[2] + "): маскировку под сайты ВК выбрать нельзя. «Защита от сканеров» goInstaller закрывает узлу связь с сетями ВК, и VLESS Reality с такой маской перестаёт работать. Выберите другой сайт из списка или «Подобрать автоматически».",
+        v + " is a site of the VK group (" + vk[2] + "): VK sites can’t be chosen as a masking site. goInstaller’s “Scanner protection” cuts the server off from VK networks, and VLESS Reality with such a masking site stops working. Choose another site of the list or “Pick automatically”."), 2, { kind: "mask_vk", site: v, group: vk[2] });
       var c = check ? vlessCheck(v) : { ok: null, tls: "", alpn: "", h2: false, why: "не проверялся", at: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
       if (check && !c.ok) throw httpErr(400, v + " не подходит для маскировки: " + c.why + ".", 2);
       var changed = v !== rec.sni;
@@ -3753,8 +3770,8 @@
   }
   function psTlsView(k) {
     var ch = k === "vless" ? ["1.2-1.3", "1.3"] : ["1.2-1.3", "1.3", "1.2"];
-    return { cur: psDb().tls[k] || "1.2-1.3", choices: ch.map(function (v) { return { value: v, text: ML(PS_TLS_TEXT[v][0], PS_TLS_TEXT[v][1]), hint: v === "1.2" ? ML("если хостер или сеть ломают TLS 1.3", "if the hoster or the network breaks TLS 1.3") : "" }; }),
-      note: k === "vless" ? ML("Подключения VLESS и так идут по TLS 1.3; «только 1.3» закрывает TLS 1.2 для сайта за VLESS.", "VLESS connections use TLS 1.3 anyway; “1.3 only” closes TLS 1.2 for the site behind VLESS.") : "" };
+    return { cur: psDb().tls[k] || "1.2-1.3", choices: ch.map(function (v) { return { value: v, text: ML(PS_TLS_TEXT[v][0], PS_TLS_TEXT[v][1]), hint: v === "1.2" ? ML("рекомендуем: работает стабильнее, фильтры режут реже", "recommended: more stable; filtered less often") : "" }; }),
+      note: k === "vless" ? ML("Подключения VLESS идут только по TLS 1.3 (так устроен Vision), поэтому «только 1.2» здесь нет; «только 1.3» закрывает TLS 1.2 и для сайта за VLESS.", "VLESS connections use TLS 1.3 only (this is how Vision works), so there is no “1.2 only” here; “1.3 only” closes TLS 1.2 for the site behind VLESS too.") : "" };
   }
   function psRestart(k, fields) {
     var rows = [], by = {};
@@ -3778,6 +3795,7 @@
     if (c.port) out.push(ML("порт ", "port ") + c.port.old + " → " + c.port.new);
     if (c.mtu) out.push("MTU " + c.mtu.old + " → " + c.mtu.new);
     if (c.tls) out.push("TLS " + ML(PS_TLS_TEXT[c.tls.old][0], PS_TLS_TEXT[c.tls.old][1]) + " → " + ML(PS_TLS_TEXT[c.tls.new][0], PS_TLS_TEXT[c.tls.new][1]));
+    if (c.net) out.push(ML("сеть ", "network ") + c.net.old + " → " + c.net.new);
     if (c.h3) out.push("HTTP/3 " + (c.h3.new ? ML("включён", "on") : ML("выключен", "off")));
     if (c.on443) out.push(ML("на 443 ", "on 443 ") + (c.on443.new ? ML("включён", "on") : ML("выключен", "off")));
     return out.join(", ");
@@ -3787,13 +3805,30 @@
     if (!r || !r.installed) throw httpErr(400, ML(psT(k) + " не установлен.", psT(k) + " is not installed."), 1);
     var fixed = ["l2tp", "pptp", "ikev2"].indexOf(k) >= 0, mtu = PS_S4[k] !== undefined, tls = psTlsOn(k);
     var fields = [].concat(fixed ? [] : ["port"], mtu ? ["mtu"] : [], tls ? ["tls"] : []);
-    var last = p.last[k];
+    var last = p.last[k], netV = psNetView(k);
     var lastView = last ? (function () { var ch = {}; Object.keys(last.old).forEach(function (f) { ch[f] = { old: last.old[f], new: last.new[f] }; }); return { at: last.at, id: last.id, changed: ch, text: psChangedText(ch) }; })() : null;
     return { ok: true, kind: k, title: psT(k), port: { kind: k, fixed: fixed, protos: fixed ? [] : psProto(k).split("+"), port: fixed ? null : psPortOf(k), recommended: [], kept: null, kept_busy: "", check: null },
       mtu: mtu ? psMtuView(k) : null, tls: tls ? psTlsView(k) : null, restart: psRestart(k, fields), devices: psDevs(k).map(function (d) { return { id: d.id, name: d.name }; }),
-      reissue: psMarksView(k), last: lastView, closed: k === "wg" && psOn("closed"), pending: psPendView(), ver: psVer(k) };
+      reissue: psMarksView(k), last: lastView, closed: k === "wg" && psOn("closed"), pending: psPendView(), ver: psVer(k), net: netV };
   }
-  var PS_FORM = ["port", "proto", "mtu", "tls", "h3", "on443", "dry", "yes", "force", "safe", "ver"];
+  var PS_FORM = ["port", "proto", "mtu", "tls", "h3", "on443", "dry", "yes", "force", "safe", "ver", "net", "net_proto"];
+  // v3.3.7.18 Г: «Сеть» протокола — /24 внутри сети шлюза 10.77.0.0/16 (ops.net_view_of / net_offer); третье число пула
+  var PS_NET = { wg: [["wg", null, 1]], awg1: [["awg1", null, 2]], awg2: [["awg2", null, 3]], awg3: [["awg3", null, 4]], l2tp: [["ppp", null, 5]], pptp: [["ppp", null, 5]],
+    sstp: [["ppp", null, 5]], ikev2: [["ikev2", null, 8]], openvpn: [["ovpn_u", "udp", 9], ["ovpn_t", "tcp", 10]], ocserv: [["ocserv", null, 11]] };
+  function psOct(pool, std) { var p = psDb(); p.pools = p.pools || {}; return p.pools[pool] || std; }
+  function psNetView(k) {
+    if (!PS_NET[k]) return null;
+    var shared = PS_NET[k][0][0] === "ppp" ? ["l2tp", "pptp", "sstp"].filter(function (x) { return x !== k && db.inbounds[x] && db.inbounds[x].installed; }).map(function (x) { return { kind: x, title: psT(x) }; }) : [];
+    return { base: "10.77.0.0/16", prefix: "10.77.", dns: "10.77.0.1", shared: shared, pools: PS_NET[k].map(function (x) { var o = psOct(x[0], x[2]);
+      return { pool: x[0], proto: x[1], cur: "10.77." + o + ".0/24", std: "10.77." + x[2] + ".0/24", own: o !== x[2], octet: o }; }) };
+  }
+  function psNetBusy(pool, o) {
+    if (o === 0) return ML("в 10.77." + o + ".0/24 — DNS шлюза 10.77.0.1; выберите другую /24", "10.77.0.0/24 holds the gateway DNS 10.77.0.1; choose another /24");
+    var other = null;
+    Object.keys(PS_NET).forEach(function (k) { PS_NET[k].forEach(function (x) { if (x[0] !== pool && psOct(x[0], x[2]) === o) other = other || k; }); });
+    if (other) return ML("сеть " + psT(other) + " (10.77." + o + ".0/24)", "the network of " + psT(other) + " (10.77." + o + ".0/24)");
+    return o === 20 ? ML("маршрут 10.77.20.0/24 через docker0", "route 10.77.20.0/24 via docker0") : "";
+  }
   function psPlan(k, req) {
     var r = db.inbounds[k], changed = {}, warnings = [];
     if (req.port !== undefined) changed.port = { old: psPortOf(k), new: req.port, field: req.proto === "tcp" ? "tcp_port" : "port", protos: [req.proto || psProto(k)] };
@@ -3801,7 +3836,9 @@
     if (req.tls !== undefined) changed.tls = { old: psDb().tls[k] || "1.2-1.3", new: req.tls };
     if (req.h3 !== undefined) changed.h3 = { old: !req.h3, new: req.h3 };
     if (req.on443 !== undefined) changed.on443 = { old: !req.on443, new: req.on443 };
-    var devs = psDevs(k).map(psRow), hard = changed.port || changed.on443 ? devs : [], soft = !changed.port && changed.mtu ? devs : [];
+    if (req.net !== undefined) changed.net = { old: "10.77." + psOct(req.pool, req.std) + ".0/24", new: req.net, pool: req.pool, proto: req.netProto || null };
+    var netKeys = !!changed.net && /^(wg|awg1|awg2|awg3)$/.test(k);
+    var devs = psDevs(k).map(psRow), hard = changed.port || changed.on443 || netKeys ? devs : [], soft = !changed.port && !netKeys && changed.mtu ? devs : [];
     var xray = /^(vless|socks5|hy2)$/.test(k) && !!(changed.port || changed.tls);
     if (xray) warnings.push(ML("Если вы открыли панель через VLESS, SOCKS5 или Hysteria2 этого сервера, связь может оборваться.", "If you opened the panel through VLESS, SOCKS5 or Hysteria2 of this server, the link may drop."));
     var tlsWarn = changed.tls && req.tls === "1.3" && k === "sstp";
@@ -3813,6 +3850,9 @@
     if (front) warnings.push(ML("Порт 443 занят сайтом: VLESS встанет перед сайтом и перейдёт на TLS со своим доменом — ссылки у всех устройств сменятся. «Вернуть прежние» для этого перехода не будет.",
       "Port 443 is the site’s: VLESS will stand in front of the site and move to TLS with its own domain — the links of every device change. The previous settings can’t be returned after this switch."));
     var restart = psRestart(k, Object.keys(changed));
+    if (changed.net) restart.rows.push({ what: "net", word: netKeys ? "awg" : "net", text: netKeys ? ML("Сеть: перезапуск интерфейса на несколько секунд; устройства со старыми настройками не подключатся, пока не получат новые.", "Network: the interface restarts for a few seconds; devices with the old settings won’t connect until they get the new ones.")
+      : ML("Сеть: подключения прежней сети прервутся — устройства переподключатся сами и получат адрес новой сети; выдавать настройки заново не нужно.", "Network: connections of the old network drop — the devices reconnect by themselves and get an address of the new network; no need to give the settings again.") });
+    if (changed.net && psDevs(k).length) warnings.push(ML("Адреса " + psDevs(k).length + " устройств переедут из " + changed.net.old + " в " + changed.net.new + " — номера в сети те же.", "The addresses of " + psDevs(k).length + " devices move from " + changed.net.old + " to " + changed.net.new + " — the same numbers in the network."));
     if (k === "sstp" && (changed.port || changed.tls)) { var n = 3; warnings.push(ML("Оборвутся " + n + " подключения (SSTP, L2TP, PPTP).", n + " connections will drop (SSTP, L2TP, PPTP).")); }
     var plan = { kind: k, title: psT(k), changed: changed, restart: restart, reissue: { hard: hard, soft: soft }, warnings: warnings, via_xray: xray, admin_hit: hit, front: front,
       need_yes: hard.length > 0 || xray || !!hit || !!tlsWarn || (k === "sstp" && !!(changed.port || changed.tls)) };
@@ -3834,6 +3874,14 @@
       var held = Object.keys(db.inbounds).filter(function (x) { return x !== k && db.inbounds[x].installed && (db.inbounds[x].ports || []).some(function (pp) { var pm = /\/(tcp|udp)$/.exec(pp); return parseInt(pp, 10) === pn && (!pm || wantPr.indexOf(pm[1]) >= 0); }); })[0];
       if (held && !body.force) throw httpErr(409, ML("Порт " + pn + "/" + psProto(k) + " занят: его занимает протокол шлюза " + psT(held) + ".", "Port " + pn + "/" + psProto(k) + " is taken: the gateway protocol " + psT(held) + " holds it."), 3, { conflicts: [{ kind: "inbound", detail: held }] });
       if (pn !== psPortOf(k)) { req.port = pn; if (body.proto) req.proto = body.proto; }
+    }
+    if (body.net !== undefined && body.net !== null && PS_NET[k]) {
+      var row = PS_NET[k].filter(function (x) { return !body.net_proto || x[1] === body.net_proto; })[0] || PS_NET[k][0];
+      var nm = /^10\.77\.(\d{1,3})\.0\/24$/.exec(String(body.net)), o = nm ? Number(nm[1]) : -1;
+      if (!nm || o > 255) throw httpErr(400, ML("сеть протокола — /24 внутри сети шлюза 10.77.0.0/16, а " + body.net + " вне её", "the network of a protocol is a /24 inside the gateway network 10.77.0.0/16, and " + body.net + " is outside it"), 2);
+      var why = psNetBusy(row[0], o);
+      if (why) throw httpErr(o === 0 ? 400 : 409, ML("Сеть " + body.net + " занята: " + why + ". Выберите другую.", "The network " + body.net + " is taken: " + why + ". Choose another one."), o === 0 ? 2 : 3);
+      if (o !== psOct(row[0], row[2])) { req.net = String(body.net); req.pool = row[0]; req.std = row[2]; req.netProto = row[1]; req.oct = o; }
     }
     if (body.mtu !== undefined && body.mtu !== null) {
       var mv = psMtuView(k), n = body.mtu;
@@ -3904,6 +3952,7 @@
       if (req.port) { var pr = (req.proto || psProto(k).split("+")[0]); if (k === "openvpn") r.ports = (r.ports.length ? r.ports : ["1194/udp"]).map(function (x) { return /\/(\w+)$/.exec(x)[1] === pr ? req.port + "/" + pr : x; }); else r.ports = [req.port + "/" + psProto(k)].concat((r.ports || []).slice(1)); }
       if (req.mtu) p.mtu[k] = req.mtu;
       if (req.tls) p.tls[k] = req.tls;
+      if (req.net) { psOct(req.pool, req.std); p.pools[req.pool] = req.oct; }
       if (k === "tt") { if (req.port) ttRec().port = req.port; if (req.h3 !== undefined) ttRec().h3 = req.h3; if (req.on443 !== undefined) ttRec().on443 = req.on443; ttPorts(); }
       var rows = plan.reissue.hard.concat(plan.reissue.soft);
       if (rows.length) p.marks[k] = rows.map(function (x) { return { id: x.id, what: Object.keys(plan.changed).filter(function (f) { return f !== "tls"; }), hard: plan.reissue.hard.length > 0 }; });
@@ -3917,6 +3966,15 @@
         text: ML(psT(k) + ": настройки применены, но последний шаг не прошёл (OSError): кому выдать настройки заново, могло не отметиться. Проверьте устройства или нажмите «Вернуть прежние».",
           psT(k) + ": the settings are applied, but the last step failed (OSError): whom to give the settings again may be unmarked. Check the devices or return the previous settings.") });
       return Object.assign(base, { changed: plan.changed, reissue: rows, text: ML(psT(k) + ": применено — ", psT(k) + ": applied — ") + psChangedText(plan.changed) + ".", warnings: [], pending: pend, id: aid });
+    }
+    if ((m = /^\/api\/gw\/inbounds\/(\w+)\/net$/.exec(path)) && method === "GET") {               // v3.3.7.18 Г: поле «Своя сеть»
+      var kn = m[1], rows = PS_NET[kn], qn = query ? query.get("net") : null, qp = query ? query.get("proto") : null;
+      if (!rows) throw httpErr(400, ML(psT(kn) + ": своей сети адресов у протокола нет — менять нечего.", psT(kn) + " has no address network of its own — nothing to change."), 2);
+      var rw = rows.filter(function (x) { return !qp || x[1] === qp; })[0] || rows[0], co = psOct(rw[0], rw[2]), outN = { ok: true, kind: kn, pool: rw[0], cur: "10.77." + co + ".0/24", base: "10.77.0.0/16" };
+      if (query && query.get("random") === "1") { var rn; do { rn = 12 + Math.floor(Math.random() * 240); } while (psNetBusy(rw[0], rn) || rn === co); outN.net = "10.77." + rn + ".0/24"; }
+      if (qn) { var mq = /^10\.77\.(\d{1,3})\.0\/24$/.exec(qn), oq = mq ? Number(mq[1]) : -1, wq = mq && oq <= 255 ? (oq === co ? "" : psNetBusy(rw[0], oq)) : ML("сеть протокола — /24 внутри сети шлюза 10.77.0.0/16", "a /24 inside the gateway network 10.77.0.0/16");
+        outN.check = { net: qn, free: !wq, now: oq === co, why: wq, home: false }; }
+      return outN;
     }
     if ((m = /^\/api\/gw\/inbounds\/(\w+)\/settings\/undo$/.exec(path)) && method === "POST") {
       var k2 = m[1], p2 = psDb(), l = p2.last[k2], r2 = db.inbounds[k2];
@@ -3934,6 +3992,7 @@
       if (l.old.port) r2.ports = [l.old.port + "/" + psProto(k2)].concat((r2.ports || []).slice(1));
       if (l.old.mtu) p2.mtu[k2] = l.old.mtu;
       if (l.old.tls) p2.tls[k2] = l.old.tls;
+      if (l.old.net && PS_NET[k2]) { var nb2 = /^10\.77\.(\d+)\./.exec(l.old.net); PS_NET[k2].forEach(function (x) { if (("10.77." + psOct(x[0], x[2]) + ".0/24") === l.new.net && nb2) p2.pools[x[0]] = Number(nb2[1]); }); }
       if (k2 === "tt") { if (l.old.port) ttRec().port = l.old.port; if (l.old.h3 !== undefined) ttRec().h3 = l.old.h3; if (l.old.on443 !== undefined) ttRec().on443 = l.old.on443; ttPorts(); }
       delete p2.last[k2]; delete p2.marks[k2];
       if (p2.pending && p2.pending.scope === k2) p2.pending = null;
@@ -4476,6 +4535,14 @@
     }
     if (method === "GET" && path === "/api/session") return { ok: true, auth: authed(), via: authed() ? via : null, scheme: FROM_NET || LISTENER !== "local" ? "https" : "http", listener: LISTENER, public: db.panel.public, password: db.panel.password, login: authed() ? db.panel.login : null, require_password: db.panel.require, version: db.version, expires_in: null,
       has: authed() ? { activity: ACT !== "none" } : undefined };                 // как сервер (T-3377 Н-2): ?act=none — сервер без сбора
+    // В2 (v3.3.7.18) «Очистить» событий — как api.events_clear: отметка только вперёд, не дальше «сейчас»; события на месте
+    if (method === "POST" && path === "/api/events/clear") {
+      if (body.before !== undefined && (typeof body.before !== "number" || body.before % 1 || body.before <= 0)) throw httpErr(400, "«before» — время события, целое число секунд.", 2);
+      var mark = Math.max(db.evCleared || 0, Math.min(body.before === undefined ? nowS() : body.before, nowS()));
+      var was = evShown(db.evCleared).length;
+      db.evCleared = mark;
+      return { ok: true, cleared: mark, hidden: was - evShown(mark).length };
+    }
     // «Знакомство с панелью» — как api.intro_get / intro_put: устройство мастера — первое
     if (method === "GET" && path === "/api/intro") return { ok: true, due: INTRO_DUE && !db.introDone, done: !INTRO_DUE || !!db.introDone, setup_finished: true, device: db.devices.length ? db.devices[0].id : null };
     if (method === "PUT" && path === "/api/intro") { if (typeof body.done !== "boolean") throw httpErr(400, "Нужно «done»: true или false.", 2); db.introDone = body.done; return { ok: true, done: body.done }; }

@@ -26,7 +26,7 @@ from .. import util
 from ..bot import onboard
 from ..errors import KaskadError
 from ..i18n import tr
-from .api import _KIND, _answer, _changed, _need_rev, _pcall, _st, ok, runner
+from .api import _KIND, _answer, _changed, _need_rev, _pcall, _st, answer_first, ok, runner
 from .routes import HttpError, core_error, route
 
 _BOT_STATUS = {"bad_format": 400, "bad_token": 400, "bad_chat": 400, "no_token": 400, "net": 502, "net_proxy": 502, "telegram": 502}
@@ -85,6 +85,7 @@ def bot_test(req, journal="journal.panel.bot"):
 
 
 @route("POST", r"/api/bot/proxy")
+@answer_first
 def bot_proxy(req):
     from ..gw import policy_ops as pops
     b = req.json()

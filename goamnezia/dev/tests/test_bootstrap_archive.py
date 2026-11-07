@@ -30,7 +30,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BASH = os.environ.get('BASH5') or shutil.which('bash') or 'bash'
 BOOTSTRAP = ROOT / 'bootstrap.sh'
-SNAP_DIR = 'anten-ka-goamnezia_pro-abc1234'
+SNAP_DIR = 'potap1978-go-all-abc1234'
 FAKE_SHA = 'a' * 40
 
 # Лишнее, чего в списках загрузчика нет и на сервере быть не должно.

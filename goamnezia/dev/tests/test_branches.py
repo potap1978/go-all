@@ -37,7 +37,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BASH = os.environ.get('BASH5') or shutil.which('bash') or 'bash'
 BOOTSTRAP = ROOT / 'bootstrap.sh'
 INSTALL = ROOT / 'install.sh'
-REPO = 'anten-ka/goamnezia_pro'
+REPO = 'potap1978/go-all'
 PAT = 'goamnezia-branches-test-token'
 SHA = {'main': '1' * 40, 'dev': '2' * 40}
 ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]|\r')
@@ -194,7 +194,7 @@ class FakeGitHub:
         self.save()
 
     def make_tree(self, name):
-        root = self.tmp / 'gh' / name / ('anten-ka-goamnezia_pro-%s' % SHA[name][:7])
+        root = self.tmp / 'gh' / name / ('potap1978-goamnezia_pro-%s' % SHA[name][:7])
         for rel in FILES:
             p = root / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -335,7 +335,7 @@ class BootstrapBranches(unittest.TestCase):
         r, out = self.bootstrap()
         self.assertEqual(r.returncode, 0, out)
         urls = self.gh.urls()
-        self.assertIn('https://raw.githubusercontent.com/%s/%s/bootstrap.sh' % (REPO, SHA['main']), urls)
+        self.assertIn('https://raw.githubusercontent.com/%s/%s/goamnezia/dev/bootstrap.sh' % (REPO, SHA['main']), urls)
         # Работала копия из коммита — и ровно один раз; второй раз она себя не качает и API не спрашивает.
         self.assertEqual(out.count('LOADER main REF=%s' % SHA['main']), 1, out)
         self.assertEqual(sum('bootstrap.sh' in u for u in urls), 1, urls)
@@ -628,8 +628,8 @@ class SelfUpdateScreen(unittest.TestCase):
         urls = self.gh.urls()
         self.assertEqual(urls, [
             'https://api.github.com/repos/%s/commits/dev' % REPO,
-            'https://raw.githubusercontent.com/%s/%s/lib/common.sh' % (REPO, SHA['dev']),
-            'https://raw.githubusercontent.com/%s/%s/bootstrap.sh' % (REPO, SHA['dev']),
+            'https://raw.githubusercontent.com/%s/%s/goamnezia/dev/lib/common.sh' % (REPO, SHA['dev']),
+            'https://raw.githubusercontent.com/%s/%s/goamnezia/dev/bootstrap.sh' % (REPO, SHA['dev']),
         ])
         self.assertIn('Accept: application/vnd.github.sha', self.gh.requests()[0]['headers'])
 
@@ -702,7 +702,7 @@ class SelfUpdateScreen(unittest.TestCase):
         self.assertIn(why, flat)
         self.assertIn('Ключ нигде не сохраняется.', flat)
         # NC6-03: где взять ключ — одной строкой, без паники
-        self.assertIn('Где его взять: в закрытой группе Anten-ka Club, ветка goinstall.', flat)
+        self.assertIn('Где его взять: в закрытой группе Kaskad Club, ветка goinstall.', flat)
         self.assertLess(flat.index(why), flat.index('Ключ доступа к репозиторию (ввод не показывается)'))
         # Версия — после ключа и до вопроса
         self.assertLess(flat.index('Ключ доступа к репозиторию'), flat.index('Доступна v%s' % VER['dev']))
@@ -734,7 +734,7 @@ class SelfUpdateScreen(unittest.TestCase):
         r, out = self.h.run('2\n', SU_CONFIRM='1', GOAMNEZIA_PAT='', SU_PAT_TTY=PAT, GOAMNEZIA_LANG='en')
         flat = ' '.join(out.split())
         self.assertIn('The access key is the same one you pasted into the install command', flat)
-        self.assertIn('Where to get it: the private Anten-ka Club group, the goinstall topic.', flat)
+        self.assertIn('Where to get it: the private Kaskad Club group, the goinstall topic.', flat)
         self.assertIn('Available: v%s — you have v%s.' % (VER['dev'], VERSION), flat)
         self.assertIn('Update goAmnezia pro to v%s from branch dev?' % VER['dev'], flat)
         self.assertNotIn(PAT, out)
@@ -767,8 +767,8 @@ class SelfUpdateScreen(unittest.TestCase):
         self.assertIn('Доступна v%s — у вас v%s.' % (VER['dev'], VERSION), out)
         self.assertIn('Ветка dev, коммит —.', out)
         urls = self.gh.urls()
-        self.assertIn('https://raw.githubusercontent.com/%s/dev/lib/common.sh' % REPO, urls)
-        self.assertIn('https://raw.githubusercontent.com/%s/dev/bootstrap.sh' % REPO, urls)
+        self.assertIn('https://raw.githubusercontent.com/%s/dev/goamnezia/dev/lib/common.sh' % REPO, urls)
+        self.assertIn('https://raw.githubusercontent.com/%s/dev/goamnezia/dev/bootstrap.sh' % REPO, urls)
         env = self.h.loader_env()
         self.assertEqual(env.get('GOAMNEZIA_BRANCH'), 'dev', out)
         self.assertNotIn('GOAMNEZIA_REF', env)
@@ -871,7 +871,7 @@ class SwitchDryRun(unittest.TestCase):
 class OneLiners(unittest.TestCase):
     """Однострочники в шапках и документах ведут на стабильную main; dev — только с GOAMNEZIA_BRANCH=dev."""
 
-    ONE = re.compile(r'raw\.githubusercontent\.com/anten-ka/goamnezia_pro/([A-Za-z0-9._/-]+?)/bootstrap\.sh')
+    ONE = re.compile(r'raw\.githubusercontent\.com/potap1978/go-all/([A-Za-z0-9._/-]+?)/bootstrap\.sh')
 
     def test_headers_and_docs_point_to_main(self):
         for rel in ('bootstrap.sh', 'install.sh', 'README.md', 'DOCS_HUMAN.md'):

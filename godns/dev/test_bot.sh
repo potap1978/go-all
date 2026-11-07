@@ -1,5 +1,5 @@
 #!/bin/bash
-# goDNS — Copyright (c) 2026 anten-ka. All rights reserved.
+# goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
 # goDNS — тесты Telegram-бота: чистая логика, без root и сети.
 #

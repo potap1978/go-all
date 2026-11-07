@@ -154,7 +154,7 @@ class CipherTest(BackupCase):
         text = backup.export(self.w.runner, PW)["text"]
         cases = [("просто текст", "не файл копии"), (text[:40], "обрезан"),
                  (json.dumps({"kind": "kaskad-awg-export", "v": 1}), "экспорт AmneziaWG"),
-                 (text.replace("KASKAD-BACKUP 1", "KASKAD-BACKUP 2"), "более новой версией")]
+                 (text.replace("KASKAD-BACKUP 1", "KASKAD-BACKUP 3"), "более новой версией")]   # «2»: 3.3.7.18 Г
         for t, words in cases:
             with self.assertRaises(KaskadError) as c:
                 backup.unseal(self.w.runner, t, PW)

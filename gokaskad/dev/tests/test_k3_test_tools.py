@@ -546,6 +546,15 @@ def terminal_signals():
         signal.signal(s, signal.SIG_DFL)
 
 
+def mini_env(**kw):
+    """The environment of a k3_test.sh of the mini tree: os.environ + kw, without the K3_TR_STRICT_LOG of the run around
+    unless kw gives one — a key another module of that run left there (-j N: in parallel) would fail the mini run."""
+    e = dict(os.environ, **kw)
+    if "K3_TR_STRICT_LOG" not in kw:
+        e.pop("K3_TR_STRICT_LOG", None)
+    return e
+
+
 MINI_GOOD = "import unittest\nclass T(unittest.TestCase):\n    def test(self):\n        pass\n"
 # П3-б (REV-ns-p3a З-1): what lib/kaskad/i18n does in the strict mode when the raise is swallowed by «except Exception»
 MINI_SWALLOW = ("import os, unittest\nclass T(unittest.TestCase):\n    def test(self):\n"
@@ -604,9 +613,7 @@ class K3TestShTest(unittest.TestCase):
         return d
 
     def sh(self, d, *args, sigint=None, **env):
-        e = dict(os.environ, XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", **env)
-        if "K3_TR_STRICT_LOG" not in env:
-            e.pop("K3_TR_STRICT_LOG", None)          # the journal of the run around — not for the mini tree
+        e = mini_env(XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", **env)
         t0 = time.time()
         # the signal for INT and HUP (a job of a script, «nohup»)
         pre = None if sigint is None else (lambda: [signal.signal(s, sigint) for s in (signal.SIGINT, signal.SIGHUP)])
@@ -684,7 +691,7 @@ class K3TestShTest(unittest.TestCase):
         d = self.mini()
         pidf = os.path.join(d, "child.pid")
         for j, sig, code in (("2", signal.SIGTERM, 143), ("1", signal.SIGTERM, 143), ("2", signal.SIGINT, 130)):
-            e = dict(os.environ, XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", K3_MINI_PID=pidf,
+            e = mini_env(XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", K3_MINI_PID=pidf,
                      K3_UNIT_TIMEOUT="120")
             p = subprocess.Popen(["bash", os.path.join(d, "tools", "k3_test.sh"), "-j", j, "--parts", "unit",
                                   "--units", "tests.test_hang"], cwd=d, env=e, stdout=subprocess.PIPE,
@@ -777,7 +784,7 @@ class K3TestShTest(unittest.TestCase):
         session of its own (headless Chrome «detached»), the runner; the module is «снят», not a failure."""
         d = self.mini(SH_DETACH)
         pidf = os.path.join(d, "child.pid")
-        e = dict(os.environ, XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", K3_MINI_PID=pidf, K3_UNIT_TIMEOUT="120")
+        e = mini_env(XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", K3_MINI_PID=pidf, K3_UNIT_TIMEOUT="120")
         k3 = os.path.join(d, "tools", "k3_test.sh")
         args = ["--parts", "unit,egress_parser", "--units", "tests.test_detach"]
         sel_code = ("import sys; sys.path.insert(0, %r); import test_select as t; sys.exit(t.run_cmd(sys.argv[1:]))"
@@ -836,10 +843,15 @@ class K3TestShTest(unittest.TestCase):
 
     def test_nohup_run_outlives_hup(self):
         """REV-speed-5 З8: started by «nohup» (HUP ignored), the run outlives a closed terminal or a dropped SSH (HUP
-        to its group): the module and the step go on, the run reaches ALL GREEN — -j 2 and -j 1."""
+        to its group): the module and the step go on, the run reaches ALL GREEN — -j 2 and -j 1. The run around (full
+        run 3.3.7.18) had a key in its K3_TR_STRICT_LOG from another module — the mini run is green all the same."""
         d = self.mini(SH_SLOW)
         pidf = os.path.join(d, "child.pid")
-        e = dict(os.environ, XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", K3_MINI_PID=pidf, TMPDIR=d)
+        around = os.path.join(d, "around-tr.log")
+        with open(around, "w") as f:
+            f.write("other.key: {n}\n")
+        with mock.patch.dict(os.environ, {"K3_TR_STRICT": "1", "K3_TR_STRICT_LOG": around}):
+            e = mini_env(XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", K3_MINI_PID=pidf, TMPDIR=d)
         for j in ("2", "1"):
             for x in (".mod", ".step"):
                 if os.path.exists(pidf + x):
@@ -880,7 +892,7 @@ class K3TestShTest(unittest.TestCase):
         their own (the sentinel of k3_proc, the runner watching its parent, k3_proc watching $K3_TEST_PID)."""
         d = self.mini(SH_DETACH)
         pidf = os.path.join(d, "child.pid")
-        e = dict(os.environ, XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", K3_MINI_PID=pidf, K3_UNIT_TIMEOUT="120",
+        e = mini_env(XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", K3_MINI_PID=pidf, K3_UNIT_TIMEOUT="120",
                  TMPDIR=d)
         for j, how in (("2", "group"), ("1", "group"), ("2", "k3"), ("1", "k3")):
             with self.subTest(j=j, how=how):
@@ -903,7 +915,7 @@ class K3TestShTest(unittest.TestCase):
         the module and the step beside it; CONT (fg) — on; TERM then stops it all."""
         d = self.mini(SH_DETACH)
         pidf = os.path.join(d, "child.pid")
-        e = dict(os.environ, XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", K3_MINI_PID=pidf, K3_UNIT_TIMEOUT="120",
+        e = mini_env(XDG_CACHE_HOME=d, K3_PAR_LOCKS=d, K3_LAYOUT="0", K3_MINI_PID=pidf, K3_UNIT_TIMEOUT="120",
                  TMPDIR=d)
         p = subprocess.Popen(["bash", os.path.join(d, "tools", "k3_test.sh"), "-j", "2", "--parts",
                               "unit,egress_parser", "--units", "tests.test_detach"], cwd=d, env=e,

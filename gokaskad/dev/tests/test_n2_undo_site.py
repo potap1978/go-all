@@ -193,7 +193,9 @@ class UndoHysteria2Test(_UndoCase):
         its own: the undo hands the certificate out — Hysteria2 moves to it, and that is said."""
         site_ops.mode(self.w.runner, "domain", yes=True)
         site_ops.clear(self.w.runner, yes=True)
-        site_ops.set_domain(self.w.runner, F.DOMAIN)
+        # R-3318a: «kaskadctl site domain» of the owner takes the certificate on disk at once now; the state of
+        # 3.3.7.17 and before (set again without it) — the path of a copy of the settings (keep_working False)
+        site_ops.set_domain(self.w.runner, F.DOMAIN, keep_working=False)
         self.assertEqual(smodel.peek(state.load())["cert"], "")
         self.hy2()
         self.assertEqual(self.cert_mode(), "self")

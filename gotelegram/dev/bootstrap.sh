@@ -4,9 +4,10 @@
 
 set -euo pipefail
 
-REPO="anten-ka/gotelegram_pro"
-BRANCH="${GOTELEGRAM_BRANCH:-main}"
+REPO="potap1978/go-all"
+BRANCH="main"
 REPO_SLUG="${REPO}"
+SUBDIR="gotelegram/dev/"
 PAT="${GOTELEGRAM_PAT:-}"
 INSTALL_DIR="/opt/gotelegram"
 
@@ -74,11 +75,11 @@ auth_header() { [ -z "$PAT" ] || printf 'Authorization: token %s\n' "$PAT"; }
 # Запрос идёт после проверок root и токена: без них сеть трогать незачем.
 RESOLVED_REF="${BRANCH}"
 _api_json="$(curl -q -fsSL --connect-timeout 10 --max-time 30 -H @<(auth_header) \
-             "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null || true)"
+             "https://api.github.com/repos/${REPO}/commits/${BRANCH}?path=${SUBDIR%/}" 2>/dev/null || true)"
 _sha="$(printf '%s' "${_api_json}" | grep -oE '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' \
         | head -1 | grep -oE '[0-9a-f]{40}' || true)"
 if [ -n "${_sha}" ]; then RESOLVED_REF="${_sha}"; fi
-RAW="https://raw.githubusercontent.com/${REPO}/${RESOLVED_REF}"
+RAW="https://raw.githubusercontent.com/${REPO}/${RESOLVED_REF}/${SUBDIR}"
 
 # Как качаем. Живой случай 29.10.2026: каталог шаблонов (13,6 МБ) шёл из приватного
 # репозитория со скоростью ~80 КБ/с — три минуты без единой строки на экране, и

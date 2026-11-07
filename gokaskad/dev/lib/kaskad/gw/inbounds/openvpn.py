@@ -727,7 +727,7 @@ class OpenVpnInbound(Inbound):
                   "key": tunnel.sget(sec, "dev.%s.ovpn.key" % dev["id"]), "tls-crypt": tunnel.sget(sec, "ovpn.tls_crypt")}
         if not all(blocks.values()):
             raise InboundError(tr("gw_in_openvpn.err.no_device_cert", device=tunnel.device_name(dev)))
-        host = tunnel.host(st)
+        host = tunnel.client_host(st)                 # R-3318a: verify-x509-name of a fixed CN — a name is fine
         remotes = ["remote %s %d %s" % (host, self.port(st, inst), "udp" if inst == "udp" else "tcp")
                    for inst in self.instances(st)]
         if not remotes:

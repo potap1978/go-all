@@ -42,7 +42,7 @@ None.
   - **Recommendation:** Persist generated client metadata/links under `$GOVLESS_DIR` with `0600`, for example `/opt/govless/links.json` and `/opt/govless/users_map.json`, and make menu/bot regenerate links from 3X-UI DB/API when the cache is missing.
 
 - **Bootstrap still points to the old repo/branch**
-  - **Evidence:** `bootstrap.sh:6-9` still uses `REPO="https://github.com/potap1978/self-signed-cert-script-by-antenka.git"` and `BRANCH="test"` while expecting `$INSTALL_DIR/govless.sh` later. This was originally flagged in 002 and is still present.
+  - **Evidence:** `bootstrap.sh:6-9` still uses `REPO="https://github.com/potap1978/self-signed-cert-script-by-potap1978.git"` and `BRANCH="test"` while expecting `$INSTALL_DIR/govless.sh` later. This was originally flagged in 002 and is still present.
   - **Impact:** The public one-liner install path is not reliably tied to `potap1978/go-all`. A user can get stale code, a missing `govless.sh`, or a branch whose contents differ from the audited private repo.
   - **Recommendation:** Before public release, switch bootstrap to the approved public release mirror/tarball or authenticated private-flow docs, then smoke-test `bash <(curl ...)` on a clean VPS.
 

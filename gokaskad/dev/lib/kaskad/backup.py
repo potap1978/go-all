@@ -54,12 +54,17 @@ import shutil
 from collections.abc import Mapping
 
 from . import __version__, paths, secrets, state, util
-from .errors import CONFLICT, USAGE, ConflictError, KaskadError, UnsupportedError
+from .errors import CONFLICT, USAGE, ConflictError, KaskadError, StateError, UnsupportedError
 from .i18n import tr, trn
 
 FORMAT = "kaskad-backup"
 VERSION = 1
 MAGIC = "KASKAD-BACKUP 1"
+# 3.3.7.18 Г: a copy whose gateway holds own /24 of protocols (``gateway.net.pools``) starts with «KASKAD-BACKUP 2» — an
+# older Kaskad reads only «1» and refuses «2» in words (``backup.err.newer``) instead of restoring devices outside the
+# networks it knows; this one reads both (the MAC covers the header line and the body, never the first line)
+MAGIC2 = "KASKAD-BACKUP 2"
+MAGICS = (MAGIC, MAGIC2)
 ITER = 600000
 SALT_LEN = 16
 MIN_PASSWORD = 8
@@ -399,7 +404,17 @@ def seal(runner, payload, password, parts):
     body = "".join(_openssl(runner, False, enc, json.dumps(payload, ensure_ascii=True, sort_keys=True)).split())
     sig = hmac.new(mac, (hline + "\n" + body).encode("ascii"), hashlib.sha256).hexdigest()
     wrapped = "\n".join(body[i:i + 76] for i in range(0, len(body), 76))
-    return "%s\n%s\n%s\nMAC %s\n" % (MAGIC, hline, wrapped, sig)
+    return "%s\n%s\n%s\nMAC %s\n" % (_magic_of(payload), hline, wrapped, sig)
+
+
+def _magic_of(payload):
+    """«KASKAD-BACKUP 2» when the state of the copy holds own /24 of protocols (3.3.7.18 Г), else «1» as before."""
+    try:
+        doc = json.loads(((payload or {}).get("files") or {}).get(F_STATE) or "{}")
+    except (TypeError, ValueError):
+        return MAGIC
+    net = ((doc.get("gateway") or {}).get("net") or {}) if isinstance(doc, dict) else {}
+    return MAGIC2 if isinstance(net, dict) and isinstance(net.get("pools"), dict) and net["pools"] else MAGIC
 
 
 def header_of(text):
@@ -409,7 +424,7 @@ def header_of(text):
     if len(text) > FILE_MAX:
         raise KaskadError(tr("backup.err.too_big", mb=FILE_MAX // 2 ** 20), code=USAGE)
     lines = [l.strip() for l in text.replace("\r", "\n").split("\n") if l.strip()]
-    if not lines or lines[0] != MAGIC:
+    if not lines or lines[0] not in MAGICS:
         first = lines[0] if lines else ""
         if first.startswith("KASKAD-BACKUP "):
             raise KaskadError(tr("backup.err.newer", version=first.split(" ", 1)[1][:16]), code=USAGE)
@@ -675,6 +690,13 @@ def preview(runner, doc, parts=None, st=None, same_node=False, agents=False, exa
     gone = _vless_consent_gone(fst, parts, st, exact) if "gateway" in parts else None
     if gone is not None:                                  # REV-3378-final п.4: said before, as the tariff
         warnings.append(tr("backup.preview.vless_consent", domain=gone or "—"))
+    g_copy = fst.get("gateway") if "gateway" in parts and isinstance(fst, dict) else None
+    ib_copy = g_copy.get("inbounds") if isinstance(g_copy, dict) else None
+    vk = _vless_vk(ib_copy.get("vless") if isinstance(ib_copy, dict) else None)
+    if vk:                                                # a cover of the VK group in the copy: said before too
+        warnings.append(tr("backup.note.vless_vk", site=vk["site"]))
+    if isinstance(g_copy, dict):
+        blockers += _net_blockers(runner, g_copy)
     ch = changes(doc["files"], here_files, [r["part"] for r in rows if r["action"] != "none"], st)
     out = {"ok": not blockers, "parts": rows, "address": addr, "warnings": warnings, "blockers": blockers,
             "created": m.get("created") or "", "version": (m.get("from") or {}).get("version") or "",
@@ -682,6 +704,29 @@ def preview(runner, doc, parts=None, st=None, same_node=False, agents=False, exa
             [tr("backup.preview.lost", text=x["text"]) for x in ch["lost"]] + ["~ %s" % x["text"] for x in ch["changed"]]}
     if offer:
         out["agents"] = offer
+    return out
+
+
+def _net_blockers(runner, g_copy):
+    """3.3.7.18 Г: the networks of the copy before anything of this node goes — an own /24 of a protocol this version
+    does not take (outside the network of the gateway, the /24 of the DNS, on another pool: its devices would be left
+    outside every network), and the network of the gateway (with the networks of the protocols in it) of a copy whose
+    gateway was on taken here by something (Docker, another VPN, a route) — the restore would stop at the switching on,
+    the gateway of this node removed already. -> [words]."""
+    from .gw import addr
+    out = []
+    net = g_copy.get("net") if isinstance(g_copy.get("net"), dict) else {}
+    try:
+        bad = addr.rejected_pools({"gateway": {"net": net}})
+        b = addr.parse_base(net.get("base")) if net.get("base") else None
+    except StateError:
+        return [tr("backup.preview.base_bad", base=str(net.get("base"))[:32])]
+    if bad:
+        out.append(tr("backup.preview.pool_bad", pools=", ".join("%s %s" % (p, str(v)[:32]) for p, v in sorted(bad.items()))))
+    if b is not None and g_copy.get("enabled"):
+        why = addr.overlaps(runner, b)
+        if why:
+            out.append(tr("backup.preview.base_busy", base=b, why="; ".join(why[:3])))
     return out
 
 
@@ -1403,6 +1448,9 @@ def _apply_gateway(ctx):
         for kind, rec in inbounds.items():
             if kind == "vless":
                 rec = _vless_import(rec, ctx)
+                vk = _vless_vk(rec)
+                if vk:                                  # a working cover is taken as it is: the note only (06.11)
+                    ctx.notes.append(tr("backup.note.vless_vk", site=vk["site"]))
             model.keep_inbound(new, kind, rec)
         rfgate.check(st, new, refuse=False)           # never refuses an import: the mode need, the line below
         if rfgate.mode(new) == "need":                # chosen and not applied — also when the points are the node's own
@@ -1664,6 +1712,13 @@ def _vless_import(rec, ctx):
             ctx.notes.append(tr("backup.note.vless_consent", domain=str((c or {}).get("domain") or "—")
                                 if isinstance(c, dict) else "—"))
     return rec
+
+
+def _vless_vk(rec):
+    """A cover of the VK group the VLESS record of a copy has (Reality): {"site", …} | None. The import takes it as it
+    is — the links of the devices name it — and says so (решение владельца 06.11: working covers are not switched)."""
+    from .gw.inbounds import vless as vin
+    return vin.vk_warn(rec) if isinstance(rec, dict) else None
 
 
 def _vless_consent_gone(fst, parts, st, exact):

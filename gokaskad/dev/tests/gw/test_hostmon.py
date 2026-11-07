@@ -1420,7 +1420,8 @@ class Round2Test(unittest.TestCase):
         node.tick(hour=True, certs=[{"what": "ip", "hours_left": 20.0, "state": "expiring", "renew_left_h": 72,
                                      "try_ok": False, "try_at": node.now, "reason": "challenge"}])
         self.assertEqual(H.light(node.st, "ru")["top"][0]["text"], "Сертификат для IP-адреса кончается через 20 ч, "
-                         "продление не удалось: Let's Encrypt не достучался до порта 80")
+                         "продление не удалось: Let's Encrypt не достучался до порта 80 сервера — откройте TCP 80 "
+                         "снаружи (фаервол хостера и сервера) и запустите kaskadctl ipcert issue")   # R-3318a п. 5
         node = Node()
         node.tick(hour=True, certs=[{"what": "ip", "hours_left": 20.0, "state": "expiring", "renew_left_h": 72,
                                      "try_ok": False, "try_at": node.now, "reason": "something_new"}])

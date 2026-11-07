@@ -521,11 +521,13 @@ class BridgedPlacesTest(TtCase):
             self.assertTrue(scheme._xray_carried(st, d, ctx))
             new = copy.deepcopy(st)
             new["gateway"]["devices"].append(ttdev("d-c", "Планшет"))
-            got = [x for x in scheme.disruptions(st, new, ctx, ready=False) if x["what"] == "xray"]
+            every = scheme.disruptions(st, new, ctx, ready=False)
+        got = [x for x in every if x["what"] == "tt"]
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0]["devices"], 1)
-        self.assertEqual(got[0]["text"], ttm.tr("panel.scheme.disruptXrayTtN", n=1))
+        self.assertEqual(got[0]["text"], ttm.tr("panel.scheme.disruptTtN", n=1))
         self.assertIn("TrustTunnel", got[0]["text"])
+        self.assertFalse([x for x in every if x["what"] == "xray"])     # T-3318 С-2: the bridge — through the API
 
     def test_inlog_never_says_closed_for_tt(self):
         from kaskad.gw import inlog

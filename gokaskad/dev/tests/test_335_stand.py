@@ -198,7 +198,8 @@ class PanelDeleteWordsTest(unittest.TestCase):
     def test_the_panel(self):
         js = read("lib", "kaskad", "panel", "static", "app.js")
         # этап 1 (T8): удаление ключа — Kit.confirmAction плитки; слова ядра — в тосте после записи
-        self.assertIn('if (how === "ok" && okKey) toast(t(okKey, { name }), res && typeof res.text === "string" ? res.text : "", "success");', js)
+        # T-3318-recheck-fix2 №3: «applied» (ответ не дошёл, свежий список — удалён) — тот же тост, свои слова
+        self.assertIn('if ((how === "ok" || how === "applied") && okKey) toast(t(okKey, { name }), how === "applied" ? t("kit.appliedCut") : res && typeof res.text === "string" ? res.text : "", "success");', js)
         self.assertIn('onDone: exitActsDone("ex.deletedT", exitDelName(r), true, r.id)', js)
         self.assertIn('const said = o.okText && r && typeof r.text === "string" ? r.text : "";', js)
         self.assertIn('(said ? said + " " : "")', js)

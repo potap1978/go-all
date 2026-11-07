@@ -21,7 +21,7 @@ from tests.test_3316_cfg_cli import CfgCase, run_cli
 from tests.test_3316_sub_recipe import rec
 from tests.test_mcp import TOOLS, McpCase, call
 
-RF_PHRASE = "Скрипт не используется на территории РФ"
+RF_PHRASE = "Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta"
 
 
 def snap():

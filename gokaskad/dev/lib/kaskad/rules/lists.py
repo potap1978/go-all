@@ -5,7 +5,7 @@ order: block -> always through the exit -> Russia directly -> the route of the d
                off by default (then torrents follow the route of the device)
     force      youtube, telegram, github, google-play, twitch-ads, category-geoblock-ru, google-deepmind —
                sites that cut Russian addresses themselves: through the exit even when they resolve to a Russian
-               address (a cache of YouTube inside a Russian ISP)
+               address (a cache of inside a Russian ISP)
     direct     geoip ``direct`` (most of it: Russian networks, ~35.6 k CIDR -> ~15 k ranges) and the domains of
                private, category-ru, whitelist, apple, microsoft, epicgames, riot, steam, escapefromtarkov,
                twitch, pinterest, faceit

@@ -67,12 +67,13 @@ class Release33716Test(unittest.TestCase):
         return (_js(lang), _js(lang, "pages/exits-groups-i18n-%s.js"), _js(lang, "kit-i18n-%s.js"))
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.3.7.17")  # hotfix 3.3.7.17 on top
+        self.assertEqual(kaskad.__version__, "3.3.7.18")  # hotfix 3.3.7.17 and 3.3.7.18 on top
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.14, 3\.3\.7\.15, 3\.3\.7\.16 и 3\.3\.7\.17\)")
+        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.14, 3\.3\.7\.15, 3\.3\.7\.16, 3\.3\.7\.17 и 3\.3\.7\.18\)")
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){2,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.3.7.17")   # the hotfix 3.3.7.17 above it
+        self.assertEqual(first.group(1), "3.3.7.18")   # 3.3.7.18, then the hotfix 3.3.7.17 above it
+        self.assertLess(self.readme.index("**3.3.7.17 — "), self.readme.index("**3.3.7.16 — "))
         self.assertLess(self.readme.index("**3.3.7.16 — "), self.readme.index("**3.3.7.15 — "))
 
     def test_the_update_sees_it_newer(self):
@@ -429,10 +430,12 @@ class Release33716Test(unittest.TestCase):
 
     def test_no_text_promises_the_next_release(self):
         """REV-release-3316 П-1 (one version, the owner 03.11): no new text promises «в следующем выпуске» / "the next
-        release"; left — the issue of a certificate (``site.ops.email_later``) and the old ``gw_ops.settings.no_net``."""
-        left = {"ru": {"site.ops.email_later", "gw_ops.settings.no_net"}, "en": set()}
+        release"; left — the issue of a certificate (``site.ops.email_later``); ``gw_ops.settings.no_net`` went in
+        3.3.7.18 Г (the network of a protocol is here)."""
+        left = {"ru": {"site.ops.email_later"}, "en": set()}
         for lang, w in (("ru", "следующем выпуске"), ("en", "next release")):
             got = set()
+            # k3-select: dirs=lib/kaskad/i18n — every catalog of the language (R-3318a: the scan of k3_select placed)
             for f in glob.glob(os.path.join(kaskad.__path__[0], "i18n", "catalog", lang, "*.json")):
                 with open(f, encoding="utf-8") as fh:
                     got.update(k for k, v in json.load(fh).items() if isinstance(v, str) and w in v)
@@ -486,6 +489,12 @@ class Release33716Test(unittest.TestCase):
         «Как откатить» rolls back to 3.3.7.15 and before, the guide of the MCP agent says «3.3.7.16»."""
         part = self.readme[self.readme.index("### Как откатить"):]
         self.assertIn("перед откатом на версию 3.3.7.15 или более раннюю, где его нет", part)
+        # 3.3.7.18 (REV-release-3318 З-1): its own rollback to 3.3.7.17 comes first, RU and EN — the rest of the
+        # section (the rollback of 3.3.7.16) still names no 3.3.7.17
+        for head, nxt in (("**Откат с 3.3.7.18 на 3.3.7.17**", "Откат с 3.3.7.16 на 3.3.7.15"),
+                          ("**Rolling back from 3.3.7.18 to 3.3.7.17**", "Rolling back from 3.3.7.16 to 3.3.7.15")):
+            at = part.index(head)
+            part = part[:at] + part[part.index(nxt, at):]
         self.assertNotIn("3.3.7.17", part)            # the hotfix 3.3.7.17 is in «Что нового» only
         guide = text("lib/kaskad/mcp/AGENT_GUIDE.md")
         self.assertNotIn("3.3.7.17", guide)

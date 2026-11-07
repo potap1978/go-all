@@ -83,7 +83,7 @@ class FreshNodeTest(RfCase):
         self.assertEqual(e.data["need"], "rf_consent")
         self.assertEqual(e.data["orgs"], _all_orgs())        # no lists: every organisation with domains
         self.assertIn("Meta", e.data["block"])
-        self.assertIn("Скрипт не используется на территории РФ", e.data["consent"])
+        self.assertIn("Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta", e.data["consent"])
         self.assertEqual(self.raw(), before)                 # the model is as it was
         self.assertEqual(self.secrets_raw(), sec_before)
         self.assertEqual(self.w.runner.calls[n:], [])         # С6: no nft, xray, dnsmasq — nothing ran

@@ -63,7 +63,7 @@ class WordsTest(unittest.TestCase):
                              "через выход «Вена», при отказе — блок")
 
     def test_refusals_of_a_file_and_a_password(self):
-        newer = "KASKAD-BACKUP 2\n{}\nAAAA\nMAC 00\n"
+        newer = "KASKAD-BACKUP 3\n{}\nAAAA\nMAC 00\n"           # «2» is a copy with own networks (3.3.7.18 Г)
         awg = json.dumps({"kind": "kaskad-awg-export"})
         with use_lang("en"):
             msgs = [_err(backup.header_of, "just text"), _err(backup.header_of, newer), _err(backup.header_of, awg),
@@ -72,7 +72,7 @@ class WordsTest(unittest.TestCase):
                     _err(secrets._check_key, "bad key"), _err(backup.read_snapshot, "/nonexistent")]
             for m in msgs:
                 self.assertIsNone(CYR.search(m), m)
-            self.assertIn("newer Kaskad (2)", msgs[1])
+            self.assertIn("newer Kaskad (3)", msgs[1])
             self.assertIn("“Protocols → AmneziaWG engine → Import”", msgs[2])
             self.assertEqual(msgs[4], "The backup password must be at least 8 characters.")
             self.assertEqual(msgs[6], "Unknown backup parts: nope (available: %s)." % ", ".join(backup.PARTS))

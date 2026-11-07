@@ -169,9 +169,10 @@ class AskTest(WantCase):
         site_ops.mode(self.w.runner, "site", yes=True)
         self.same(self.ask("site_off"), *self.refusal(site_ops.mode, self.w.runner, "domain"))
         self.same(self.ask("clear"), *self.refusal(site_ops.clear, self.w.runner, way_in=True))
-        got = self.ask("site_off", "vk.com")
-        self.assertEqual(got["site"], "vk.com")
-        self.assertIn("vk.com", got["text"])
+        got = self.ask("site_off", "dl.google.com")
+        self.assertEqual(got["site"], "dl.google.com")
+        self.assertIn("dl.google.com", got["text"])
+        self.assertIsNone(self.ask("site_off", "vk.com")["need"])              # 3.3.7.18: a VK cover — the action refuses
 
     def test_nothing_to_ask_is_need_none_and_nothing_done(self):
         self.ok("gw", "device", "del", self.dev["id"])

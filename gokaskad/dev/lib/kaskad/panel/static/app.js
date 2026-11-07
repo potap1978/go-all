@@ -302,6 +302,15 @@
   const apiUrl = (p) => (String(p).charAt(0) === "/" ? BASE + String(p).slice(1) : String(p));
   const doFetch = (url, init) => (MOCK && window.KASKAD_MOCK ? window.KASKAD_MOCK.fetch(url, init) : fetch(url, init));
   let authGate = null;                              // показан ли вход; один обработчик 401 за раз
+  // 3.3.7.18 В1: ключ одного вызова создания (Idempotency-Key, panel.once.Replay сервера). Изменение перезапускает то,
+  // через что открыта панель (xray перед сайтом на 443, туннель): связь рвётся до ответа, и браузер сам отправляет
+  // запрос ещё раз — с тем же ключом, и сервер отвечает тем же, второе устройство не появляется. Новый вызов (снова
+  // «Добавить», повтор после «Пускать напрямую?») — новый ключ
+  function idemKey() {
+    const b = new Uint8Array(16);
+    try { crypto.getRandomValues(b); } catch (e) { for (let i = 0; i < b.length; i += 1) b[i] = Math.floor(Math.random() * 256); }
+    return Array.from(b, (x) => (x < 16 ? "0" : "") + x.toString(16)).join("");
+  }
   async function request(method, path, body, o) {
     const opts = o || {};
     const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -314,6 +323,7 @@
       if (body !== undefined) headers["Content-Type"] = "application/json";
     }
     if (opts.ifMatch) headers["If-Match"] = opts.ifMatch;                       // версия, которую видели (B15: PUT расписания)
+    if (opts.idem && method !== "GET") headers["Idempotency-Key"] = idemKey();  // В1: повтор браузером — тот же ответ
     // opts.tag — {etag, data} прошлого ответа (сводка активности, SPEC-activity §5.1): сервер отвечает 304 без тела, если
     // данные не менялись; cache: "no-store" — браузер сам ETag не шлёт, панель помнит его здесь
     if (opts.tag && opts.tag.etag && opts.tag.data !== undefined) headers["If-None-Match"] = opts.tag.etag;
@@ -411,6 +421,7 @@
       setUndo: (k, yes) => request("POST", "/api/gw/inbounds/" + enc(k) + "/settings/undo", yes ? { yes: true } : {}, { timeout: APPLY_TIMEOUT_MS }),
       setIssue: (k, b) => request("POST", "/api/gw/inbounds/" + enc(k) + "/settings/issue", b),
       offer: (k, q) => request("GET", "/api/gw/inbounds/" + enc(k) + "/port" + qs(q)),                  // {port?, random?}: порт окна «Установить» (№14)
+      netOffer: (k, q) => request("GET", "/api/gw/inbounds/" + enc(k) + "/net" + qs(q)),              // {net?, proto?, random?}: «Своя сеть» (3.3.7.18 Г)
       option: (k, b) => request("PUT", "/api/gw/inbounds/" + enc(k) + "/option", b),                    // {key, value}
       label: (k, b) => request("PUT", "/api/gw/inbounds/" + enc(k) + "/label", b),                      // {label, allow_duplicate?}: подпись для людей (T13)
       log: (k) => request("GET", "/api/gw/inbounds/" + enc(k) + "/log"),                                  // {lines: [{t, err}], units, cmd, fail} — 3.3.3
@@ -461,6 +472,9 @@
         budget: () => request("GET", "/api/host/speed/budget"),                                     // {today_bytes, tests_hour, tests_day, caps{side_bytes, …}, via}
       },
     },
+    // 3.3.7.18 В2 «Очистить» списка событий: {before} — время самого свежего показанного (уходит только виденное) →
+    // {cleared, hidden}; события сервера и журнал остаются, список «Обзора» начинается заново во всех вкладках
+    eventsClear: (b) => request("POST", "/api/events/clear", b),
     hosting: () => request("GET", "/api/hosting"),                                                  // {hosting: [{id, name, region, url}], guide} — product.HOSTING
     people: () => request("GET", "/api/gw/people"),
     // активность людей (SPEC-activity §5; сбор — 3.3.7.9): сводка за сутки — 48 окон по 30 мин на устройство (с ETag:
@@ -477,13 +491,13 @@
       user: (id, range) => request("GET", "/api/gw/users/" + enc(id) + "/activity" + qs({ range })),
     },
     users: {
-      add: (b) => request("POST", "/api/gw/users", b),                                                  // {name, via?, fail?}
+      add: (b) => request("POST", "/api/gw/users", b, { idem: true }),                                  // {name, via?, fail?}; В1
       del: (id, force) => request("DELETE", "/api/gw/users/" + enc(id) + (force ? qs({ force: 1 }) : ""), force ? { force: true } : undefined),
       route: (id, b) => request("PUT", "/api/gw/users/" + enc(id) + "/route", b),                       // {via, fail, ver} (ver — route_ver, SE §7.9)
       rename: (id, b) => request("PUT", "/api/gw/users/" + enc(id) + "/name", b),                       // {name}: без rev и без применения (T13)
     },
     devices: {
-      add: (b) => request("POST", "/api/gw/devices", b),                                                // {user, name, kind, platform, access, via?, fail?}
+      add: (b) => request("POST", "/api/gw/devices", b, { idem: true }),                                // {user, name, kind, platform, access, via?, fail?}; В1
       del: (id) => request("DELETE", "/api/gw/devices/" + enc(id)),
       rename: (id, b) => request("PUT", "/api/gw/devices/" + enc(id) + "/name", b),                     // {name, allow_duplicate?} (T13)
       access: (id, b) => request("PUT", "/api/gw/devices/" + enc(id) + "/access", b),                   // {kind, on} — без списка: устаревший список снял бы чужой вход
@@ -772,6 +786,7 @@
       gen: firstOf(j.gen, j.generation, j.state_gen),
       warnings: arr(j.warnings).map((w) => (isObj(w) ? String(w.detail || w.text || "") : String(w))).filter(Boolean),
       startUntil: left !== null && left > 0 ? Date.now() + left * 1000 : null,
+      evCleared: num(j.events_cleared) > 0 ? num(j.events_cleared) : 0,     // В2: до какой секунды события скрыты
       liveRaw: j,
     };
   }
@@ -1066,7 +1081,7 @@
   function defRes(key, fn, norm, o) {
     R[key] = Object.assign({ key, fn, norm, data: null, loaded: false, error: null, missing: false, issued: 0, applied: 0, run: null, next: null, optional: false }, o || {});
   }
-  defRes("overview", API.overview, normOverview, { after: (d) => { setEvents(d.liveRaw && d.liveRaw.events); applyLive(d.liveRaw, "snapshot"); startWatch(d); } });
+  defRes("overview", API.overview, normOverview, { after: (d) => { S.evCleared = d.evCleared; setEvents(d.liveRaw && d.liveRaw.events); applyLive(d.liveRaw, "snapshot"); startWatch(d); } });
   defRes("forwards", API.forwards.list, normForwards);
   defRes("gw", API.gw.get, normGw);
   defRes("inbounds", API.inbounds.list, normInbounds);
@@ -1143,15 +1158,26 @@
   // Живые данные: SSE-события и ответы GET overview сливаются в одну модель.
   // liveOk — свежи ли они: true — да; false — сборщик молчит (live.json старше 30 с: поток прислал {"full": true}
   // без данных, у GET overview live.fresh = false) — состояние входов, сессии, «в сети» неизвестны; null — ещё не знаем.
-  const S = { page: "overview", live: null, liveOk: null, conn: "init", auth: "unknown", via: null, sse: false, events: [] };
+  // evCleared — время, до которого события скрыты «Очистить» (events_cleared сервера, В2): их нет и в потоке alert
+  const S = { page: "overview", live: null, liveOk: null, conn: "init", auth: "unknown", via: null, sse: false, events: [], evCleared: 0 };
   const liveSubs = new Set();
   const stateSubs = new Set();
   // События (live.json: events, до 50 за сутки) — отдельно от живой модели: поток SSE их не несёт, новые приходят событием alert
   const evKey = (e) => (e.id !== undefined && e.id !== null ? "i" + e.id : [e.ts, e.kind, e.text].join("|"));
+  // «Очистить» (В2) прячет только прошедшее (REV-3318c З-2): начало аварии без своего конца позже — строка «авария идёт»
+  // (node_offline без node_online, как live.OUTAGE_PAIRS и live.going сервера), её видно и до отметки
+  const EV_OUTAGE = { node_offline: "node_online", node_ru_offline: "node_ru_online" };
+  function evGoing(e, list) {
+    const end = isObj(e) ? EV_OUTAGE[e.kind] : null;
+    return !!end && !list.some((x) => isObj(x) && x.kind === end && (num(x.ts) || 0) >= (num(e.ts) || 0));
+  }
+  const evClearable = () => S.events.some((e) => !evGoing(e, S.events));     // есть что очищать: не только идущая авария
   function setEvents(list, add) {
     if (!Array.isArray(list)) return;
     const seen = new Set();
-    S.events = (add ? list.concat(S.events) : list).filter((e) => isObj(e) && !seen.has(evKey(e)) && seen.add(evKey(e)))
+    const cut = S.evCleared;                                      // «Очистить» (В2): скрытое до этой секунды — не строка
+    const all = add ? list.concat(S.events) : list;
+    S.events = all.filter((e) => isObj(e) && !(cut && num(e.ts) !== null && num(e.ts) <= cut && !evGoing(e, all)) && !seen.has(evKey(e)) && seen.add(evKey(e)))
       .sort((x, y) => (Number(y.ts) || 0) - (Number(x.ts) || 0)).slice(0, 50);
     scheduleRefresh();
   }
@@ -1521,7 +1547,7 @@
   // кнопка «Ввести ключ GitHub» на «Протоколах»)
   // policy (группы выходов) живёт в state.json; сборщик пишет размещение и состояние выходов (exits, pool) — вкладка
   // «Группы», метки групп на плитках и выбор групп маршрута видят правки из CLI, бота и другой вкладки (REV-s1-t8-a С-3)
-  const PART_RES = { state: ["overview", "forwards", "gw", "inbounds", "tt", "people", "exits", "policy", "rules", "site", "awg", "reissue", "pending", "ugroups", "templates"], exits: ["exits", "policy", "overview", "gw", "people"], pool: ["exits", "policy", "overview", "gw", "people", "awg"], panel: ["panel", "github", "inbounds", "site"] };
+  const PART_RES = { events: ["overview"], state: ["overview", "forwards", "gw", "inbounds", "tt", "people", "exits", "policy", "rules", "site", "awg", "reissue", "pending", "ugroups", "templates"], exits: ["exits", "policy", "overview", "gw", "people"], pool: ["exits", "policy", "overview", "gw", "people", "awg"], panel: ["panel", "github", "inbounds", "site"] };
   let stateTimer = null;
   let stateParts = new Set();
   let stateAll = false;
@@ -5794,6 +5820,20 @@
     }
     set(best);
   }
+  // 3.3.7.18 В2 «Очистить» списка событий (накопились жёлтые предупреждения — начать с нуля): окно с подтверждением, как
+  // у других опасных действий (confirmDialog); уходит только показанное — до времени самого свежего из списка. Сервер
+  // ставит отметку «скрыто до» (события и журнал на месте) — список пуст во всех вкладках; повторное нажатие, пока
+  // идёт, — ничего (oneAtATime)
+  function evClear() {
+    return oneAtATime("evclear", async () => {
+      const before = S.events.reduce((m, e) => (evGoing(e, S.events) ? m : Math.max(m, num(e.ts) || 0)), 0);   // идущая авария остаётся
+      if (!before) return;
+      if (!(await confirmDialog({ title: t("ov.evClearQ"), text: t("ov.evClearText"), okLabel: t("ov.evClear"), danger: true, icon: "trash-bin" }))) return;
+      const r = await act(() => API.eventsClear({ before: Math.floor(before) }), { ok: t("ov.evCleared"), reload: ["overview"] });
+      if (r && num(r.cleared)) { S.evCleared = Math.max(S.evCleared, num(r.cleared)); setEvents(S.events); }
+    });
+  }
+  const evClearBtn = (kind) => U.btn(t("ov.evClear"), kind, evClear, { icon: kind === "link" ? null : "trash-bin", aria: t("ov.evClearAria") });
   // max — сколько строк (часть «События» — полный журнал, до 50); без него — 10 последних
   function ovEvents(max) {
     const body = blk(() => ({ evs: S.events.slice(0, max || 10).map((e) => ({ ts: e.ts, kind: e.kind, text: e.text })), known: !!S.live || S.events.length > 0 }), (v) => {
@@ -5802,7 +5842,9 @@
       if (!max) list.setAttribute("data-flow-fill", "");        // UI-2: строки сверх ровных колонок — под «Показать ещё N»
       return list;
     });
-    return U.sec(t("ov.events"), "", [body], { find: "overview.events", list: true, chips: [U.chip(t("ov.eventsD"), "", { nodot: true })] });
+    // «Очистить» (В2) — в шапке, когда есть что очищать
+    const clr = blk(() => ({ n: S.events.length, c: evClearable() }), (v) => (v.c ? evClearBtn("tertiary") : null), { tag: "span" });
+    return U.sec(t("ov.events"), "", [body], { find: "overview.events", list: true, chips: [U.chip(t("ov.eventsD"), "", { nodot: true })], acts: [clr] });
   }
   // Лёгкое здоровье узла (SPEC-node-score §3.6, §3.9 п. 5, A7). При свежем live — host.health из lvHost(); сборщик молчит
   // (live.fresh = false: шлюз выключен или сборщик стоит) — плитка сама спрашивает GET /api/host/health: не чаще раза в
@@ -5936,14 +5978,14 @@
   // «События» (Н4): пять последних строками «время · точка · что»; «Все события» — часть «События»
   const EV_DOT = { danger: "bad", warning: "warn", success: "ok" };
   function ovEvCard() {
-    return blk(() => ({ evs: S.events.slice(0, 5).map((e) => [e.ts, e.kind, e.text]), n: S.events.length, known: !!S.live || S.events.length > 0 }), () => {
+    return blk(() => ({ evs: S.events.slice(0, 5).map((e) => [e.ts, e.kind, e.text]), n: S.events.length, c: evClearable(), known: !!S.live || S.events.length > 0 }), () => {
       const evs = S.events.slice(0, 5);
       const list = evs.length ? el("ul", { class: "kk-ov__list" }, evs.map((e) => el("li", { class: "kk-ov__r" }, el("span", { class: "kk-ov__tm", text: toDate(e.ts) ? DATES.time(toDate(e.ts)) : DASH, title: fmtTs(e.ts) }),
         el("span", { class: "gx-ev__d" + (EV_DOT[evLook(e)[1]] ? " gx-ev__d--" + EV_DOT[evLook(e)[1]] : "") }),
         el("span", { class: "kk-ov__b" }, el("span", { class: "kk-ov__t", text: e.text || t("ev." + (EV_ICON[e.kind] ? e.kind : "other")) })))))
         : el("p", { class: "kk-ov__ok" }, icon("clock", 16), txt(S.live || S.events.length ? t("ov.noEventsText") : t("ov.noEventsWait")));
       const all = U.btn(t("ov.evAll"), "link", () => goNav("overview", { tab: "events" }));
-      return findAt("overview.events", el("section", { class: "gx-card kk-ov__card" }, el("div", { class: "kk-ov__hrow" }, el("h2", { class: "kk-ov__h", text: t("ov.events") }), evs.length ? all : null), list));
+      return findAt("overview.events", el("section", { class: "gx-card kk-ov__card" }, el("div", { class: "kk-ov__hrow" }, el("h2", { class: "kk-ov__h", text: t("ov.events") }), evClearable() ? evClearBtn("link") : null, evs.length ? all : null), list));
     });
   }
   let ovDiag = null;                                      // модуль проверки сервера собран в части (его leave — при уходе)
@@ -6033,9 +6075,10 @@
   const evRows = (list) => list.map((e) => ({ t: fmtTs(e.ts), tone: evLook(e)[1], text: e.text || t("ev." + (EV_ICON[e.kind] ? e.kind : "other")) }));
   // телефон, часть «События» (nav2): весь журнал строками
   function ovMevAll() {
-    return blk(() => ({ evs: S.events.map((e) => [e.ts, e.kind, e.text]), known: !!S.live || S.events.length > 0 }), (v) => {
+    return blk(() => ({ evs: S.events.map((e) => [e.ts, e.kind, e.text]), c: evClearable(), known: !!S.live || S.events.length > 0 }), (v) => {
       const K = window.Kit;
-      return findAt("overview.events", K.msec(t("ov.events"), v.evs.length ? K.evs(evRows(S.events)) : K.mlist([K.mrow({ lead: { glyph: "clock" }, title: t("ov.noEvents"), sub: v.known ? t("ov.noEventsText") : t("ov.noEventsWait") })])));
+      return findAt("overview.events", K.msec(t("ov.events"), v.evs.length ? K.evs(evRows(S.events)) : K.mlist([K.mrow({ lead: { glyph: "clock" }, title: t("ov.noEvents"), sub: v.known ? t("ov.noEventsText") : t("ov.noEventsWait") })]),
+        v.c ? { link: { label: t("ov.evClear"), on: evClear } } : {}));            // В2 «Очистить» — ссылкой справа
     });
   }
 
@@ -6552,7 +6595,32 @@
     if (isObj(c.port) && known(c.port.old)) out.push(t("ps.wPort", { v: c.port.old }));
     if (isObj(c.mtu) && known(c.mtu.old)) out.push("MTU " + c.mtu.old);
     if (isObj(c.tls) && known(c.tls.old)) out.push("TLS " + psTlsText(tv, c.tls.old));
+    if (isObj(c.net) && known(c.net.old)) out.push(t("ps.wNet", { v: c.net.old }));
     return out.join(", ");
+  }
+  // «Сеть» протокола (3.3.7.18 Г): группы — по пулу (OpenVPN — UDP и TCP, свои сети; за одно применение — одна, как порт);
+  // view.net — {prefix «10.77.», pools: [{pool, proto, cur, std, own, octet}], shared}
+  const NET_KEYS = ["wg", "awg1", "awg2", "awg3"];                        // Address — в файле: ключи выдать заново (ops.NET_MARK_KINDS)
+  function psNetGroups(view) {
+    const nv = isObj(view) && isObj(view.net) ? view.net : null;
+    if (!nv) return [];
+    const many = arr(nv.pools).length > 1;
+    return arr(nv.pools).filter((p) => isObj(p) && ip4(p.cur)).map((p) => ({ key: String(p.pool), cur: String(p.cur), proto: p.proto || null,
+      prefix: String(nv.prefix || ""), std: String(p.std || ""), own: !!p.own, cap: many && p.proto ? String(p.proto).toUpperCase() : "" }));
+  }
+  // Сеть группы: «Прежняя» — нынешняя; «Случайная свободная» — /24 сервера; «Своя» — третье число (1…255) и проверка сервера.
+  // -> {val (CIDR), changed, bad, empty}
+  function psNetVal(g) {
+    if (g.sel === "rnd") return { val: g.rnd || null, changed: !!g.rnd && g.rnd !== g.cur, bad: false, empty: false };
+    if (g.sel === "own") {
+      const v = String(g.oct || "").trim();
+      if (!v) return { val: null, changed: false, bad: false, empty: true };
+      const n = /^\d{1,3}$/.test(v) ? Number(v) : NaN;
+      const cidr = n >= 1 && n <= 255 ? g.prefix + n + ".0/24" : null;
+      const ok = !!cidr && !(g.chk && g.chk.bad);
+      return { val: ok ? cidr : null, changed: ok && cidr !== g.cur, bad: !ok, empty: false };
+    }
+    return { val: g.cur, changed: false, bad: false, empty: false };
   }
   // Группы порта: OpenVPN — по полю (UDP и TCP — свои порты; за одно применение меняется один: выбор в одной группе
   // возвращает другую к прежнему, ответ на п. 2 r2), остальные — одна группа с протоколами порта (OpenConnect — tcp+udp)
@@ -6582,7 +6650,7 @@
   // tls — другой. -> {body, n — сколько полей меняется, bad, empty}
   function psBody(st) {
     const body = {};
-    let n = 0, bad = false, empty = false;
+    let n = 0, bad = false, empty = false, emptyNet = false;                // T-3318-recheck Н-5: своя сеть пустая — своя подпись
     st.groups.forEach((g) => {
       const v = psPortVal(g);
       bad = bad || v.bad; empty = empty || v.empty;
@@ -6594,9 +6662,14 @@
       if (c.state === "ok") { body.mtu = c.n; n += 1; }
     }
     if (st.tls && st.tlsSel && st.tlsSel !== st.tls.cur) { body.tls = st.tlsSel; n += 1; }
+    arr(st.nets).forEach((g) => {                                       // 3.3.7.18 Г: одна сеть за применение
+      const v = psNetVal(g);
+      bad = bad || v.bad; emptyNet = emptyNet || v.empty;
+      if (v.changed && body.net === undefined) { body.net = v.val; if (g.proto) body.net_proto = g.proto; n += 1; }
+    });
     // TrustTunnel (В4б): HTTP/3 и «На 443» — выбор блоков части pages/tt.js ({h3: {cur, sel}, on443: {cur, sel}})
     if (isObj(st.tt)) ["h3", "on443"].forEach((f) => { const x = st.tt[f]; if (isObj(x) && typeof x.sel === "boolean" && x.sel !== x.cur) { body[f] = x.sel; n += 1; } });
-    return { body, n, bad, empty };
+    return { body, n, bad, empty: empty || emptyNet, emptyPort: empty, emptyNet };
   }
 
   let psSeq = 0;
@@ -6756,6 +6829,95 @@
       changed();
     }
 
+    // «Сеть» (3.3.7.18 Г): выбор как у порта — «Прежняя», «Случайная свободная» (↻), «Своя»: третье число в поле сети шлюза
+    // («10.77.[__].0/24», как в окне «Сеть шлюза») с проверкой сервера при вводе. Встаёт в блок «Сеть» части pages/v6.js под
+    // строкой «Сеть IPv4»; части нет — своим блоком (netBlk)
+    st.nets = psNetGroups(view).map((g) => Object.assign(g, { sel: "cur", oct: "", chk: null, rnd: null, rndFail: false }));
+    const nsName = "psns-" + ibPpSeq;
+    const netNote = el("p", { class: "gx-hint", hidden: true, text: t("ps.netOne") });
+    const netParts = st.nets.map((g) => {
+      const rows = {};
+      const rad = el("div", { class: "kb2-pp", role: "radiogroup", "aria-label": g.cap ? t("ps.netF") + " " + g.cap : t("ps.netF") });
+      const octIn = el("input", { inputmode: "numeric", maxlength: "3", "aria-label": t("ps.netOct", { prefix: g.prefix }) });
+      const ownBox = el("span", { class: "gx-gwr__oct" }, el("span", { text: g.prefix }), octIn, el("span", { text: ".0/24" }));
+      const opt = (key, lab, extra) => {
+        const id = nsName + "-" + g.key + "-" + key, sid = id + "-s";
+        const radio = el("input", { type: "radio", name: nsName + "-" + g.key, id, value: key, class: "kb2-pp__rad", "aria-describedby": sid });
+        radio.addEventListener("change", () => { if (radio.checked) netChoose(g, key); });
+        const c = el("code"), chip = key === "cur" ? el("span", { class: "gx-chip gx-chip--tag gx-chip--tiny", text: t("ps.now") }) : null;
+        const s = el("span", { class: "kb2-pp__s", id: sid });
+        const n = el("div", { class: "kb2-pp__r" + (key === "own" ? " kb2-pp__r--own" : "") }, radio, el("label", { class: "kb2-pp__b", for: id }, el("b", {}, el("span", { text: lab }), c, chip), s), extra || null);
+        n.addEventListener("click", (e) => { if (e.target.closest && e.target.closest("button, label, input")) return; netChoose(g, key); });
+        rows[key] = { n, radio, c, s };
+        rad.append(n);
+      };
+      const another = async () => {
+        let doc = null;
+        try { doc = await API.inbounds.netOffer(kind, { random: 1, proto: g.proto || undefined }); } catch (e) { doc = null; }
+        if (!d.el.isConnected) return;
+        if (isObj(doc) && ip4(doc.net)) { g.rnd = String(doc.net); g.rndFail = false; netChoose(g, "rnd"); } else { g.rndFail = !g.rnd; paint(); }
+      };
+      opt("cur", t("ps.netKept"));
+      opt("rnd", t("ps.netRnd"), U.btn("", "ghost", another, { icon: "arrow-rotate-right", tip: t("ps.netAnother") }));
+      opt("own", t("ps.netOwn"), ownBox);
+      let otimer = 0, oseq = 0;
+      octIn.addEventListener("click", (e) => e.stopPropagation());
+      octIn.addEventListener("focus", () => { if (g.sel !== "own") netChoose(g, "own"); });
+      octIn.addEventListener("input", () => {
+        octIn.value = octIn.value.replace(/\D/g, "").slice(0, 3);
+        g.oct = octIn.value; g.chk = null;
+        if (g.sel !== "own") netChoose(g, "own"); else changed();
+        clearTimeout(otimer);
+        const v = psNetVal(g);
+        if (v.empty || !v.val) return;
+        if (v.val === g.cur) { g.chk = { text: t("ps.netCur"), bad: false, ok: false }; paint(); return; }
+        g.chk = { text: t("ps.netChecking"), bad: false, ok: false, wait: true };
+        paint();
+        const q = ++oseq, want = g.oct;
+        otimer = setTimeout(async () => {
+          let doc = null;
+          try { doc = await API.inbounds.netOffer(kind, { net: v.val, proto: g.proto || undefined }); } catch (e) { doc = null; }
+          if (q !== oseq || !d.el.isConnected || g.oct !== want) return;
+          const c = isObj(doc) && isObj(doc.check) ? doc.check : null;
+          g.chk = !c ? null : c.free === true ? { text: t(c.home ? "ps.netHome" : "ps.netFree"), bad: false, ok: !c.home, warn: !!c.home }
+            : { text: t("ps.netBusy", { why: String(c.why || "") }), bad: true };
+          changed();
+        }, 350);
+      });
+      g.paint = () => {
+        const v = psNetVal(g);
+        Object.keys(rows).forEach((k) => { rows[k].n.classList.toggle("is-sel", g.sel === k); rows[k].radio.checked = g.sel === k; });
+        rows.own.n.classList.toggle("is-bad", g.sel === "own" && v.bad);
+        rows.cur.c.textContent = g.cur;
+        rows.rnd.c.textContent = g.rnd || "";
+        rows.rnd.c.hidden = !g.rnd; rows.own.c.hidden = true;
+        const say = (k, text, bad, ok, warn) => { const w = !bad && !ok && !!warn; rows[k].s.replaceChildren(...(w ? [icon("triangle-exclamation", 14)] : []), txt(text));
+          rows[k].s.className = "kb2-pp__s" + (bad ? " is-bad" : ok ? " is-ok" : w ? " is-warn" : ""); };
+        say("cur", g.own ? t("ps.netOwnNow", { std: g.std }) : t("ps.netStd"));
+        say("rnd", g.rndFail ? t("ib.ppRndFail") : t("ib.ppRndHint"));
+        const ov = String(g.oct || "").trim();
+        say("own", !ov ? t("ps.netOwnHint") : v.bad && !(g.chk && g.chk.bad) ? t("ps.netBad") : g.chk ? g.chk.text : t("ps.netOwnHint"),
+          !!ov && v.bad, !!(g.chk && g.chk.ok), !!(g.chk && g.chk.warn));
+        octIn.setAttribute("aria-invalid", g.sel === "own" && v.bad ? "true" : "false");
+      };
+      return el("div", { class: "gx-pblk__grp" }, g.cap ? el("span", { class: "gx-pblk__cap", text: g.cap + " · " + g.cur }) : null, rad);
+    });
+    function netChoose(g, key) {
+      g.sel = key;
+      let reset = false;                                       // OpenVPN: за одно применение — одна сеть
+      if (key !== "cur") st.nets.forEach((x) => { if (x !== g && x.sel !== "cur") { x.sel = "cur"; reset = true; } });
+      if (reset) netNote.hidden = false;
+      if (key === "rnd" && !g.rnd && !g.rndFail) {
+        API.inbounds.netOffer(kind, { random: 1, proto: g.proto || undefined }).then((doc) => { if (!d.el.isConnected) return; if (isObj(doc) && ip4(doc.net)) g.rnd = String(doc.net); else g.rndFail = true; changed(); }, () => { g.rndFail = true; changed(); });
+      }
+      changed();
+    }
+    const shared = arr(isObj(view.net) ? view.net.shared : null).filter(isObj).map((x) => String(x.title || x.kind));
+    const netEd = st.nets.length ? el("div", { class: "gx-pblk__grp" }, el("div", { class: "gx-pblk__grps" }, netParts), netNote,
+      el("p", { class: "gx-pblk__d", text: [shared.length ? t("ps.netShared", { titles: shared.join(", ") }) : "", t(NET_KEYS.indexOf(kind) >= 0 ? "ps.netDKeys" : "ps.netD")].filter(Boolean).join(" ") })) : null;
+    const netBlk = netEd ? sec("", t("ps.netT"), st.nets.map((g) => g.cur).join(" · "), [netEd]) : null;
+    if (netEd) netEd._home = netBlk;                           // pages/v6.js забирает поле в свой блок «Сеть» и прячет этот
+
     // «MTU»: полоска пакета первой (клиент + 80 + S4 → пакет снаружи; бюджет 1400; предел — пунктир), поле — под ней
     let mtuBlk = null, mtuPaint = () => {};
     if (mv) {
@@ -6857,7 +7019,7 @@
       // Н14 (решение координатора к вопросу 5): VLESS · TLS / SOCKS5 / Hysteria2 без жёстких пометок применяются из окна —
       // его две кнопки и есть подтверждение, подсказки «Дальше — подтверждение» нет; с жёсткими — подтверждение
       const front = !!(p && p.via_xray && p.front);
-      const hint = b.bad ? t("ps.footBad") : b.empty ? t("ps.footOwn") : st.lock ? "" : front && b.n ? t("ps.noSafeFront") : b.n && p && p.need_yes && !psDirect(p) ? t("ps.footYes") : "";
+      const hint = b.bad ? t("ps.footBad") : b.emptyPort ? t("ps.footOwn") : b.emptyNet ? t("ps.footOwnNet") : st.lock ? "" : front && b.n ? t("ps.noSafeFront") : b.n && p && p.need_yes && !psDirect(p) ? t("ps.footYes") : "";
       const dis = b.bad || b.empty || !b.n || st.lock;
       const xray = !!(p && p.via_xray && !p.front);
       const btns = [hint ? el("span", { class: "gx-hint gx-pset__fh", text: hint }) : null, errBox, U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true, cls: "gx-pset__cancel" })];
@@ -6871,7 +7033,7 @@
       d.setFoot(btns);
       d.foot.classList.add("gx-pset__foot");
     }
-    function paint() { st.groups.forEach((g) => g.paint()); mtuPaint(); }
+    function paint() { st.groups.forEach((g) => g.paint()); st.nets.forEach((g) => g.paint()); mtuPaint(); }
     function changed() { errBox.hidden = true; st.lock = false; paint(); askPlan(); foot(); }
 
     async function apply(safe, yes) {
@@ -6903,8 +7065,8 @@
     const lastNode = psLastNode(r, PS_LAST[kind], () => { d.body.replaceChildren(U.skel(3)); reload(); });
     // TrustTunnel (В4б): HTTP/3 · Сертификат половинами и «На 443» — после порта; выбор — в st.tt (psBody)
     const ttBlks = kind === "tt" && PARTS.tt && isObj(R.tt.data) ? PARTS.tt.psBlocks(R.tt.data, st, changed) : [];
-    const v6Blk = v6Host((pt, h) => pt.ps(h, kind), "section");                // V6T V6: блок «Сеть» (pages/v6.js)
-    d.body.replaceChildren(...[lastNode, el("div", { class: "gx-pset" }, el("div", { class: "gx-pset__main" }, portBlk, mtuBlk, tlsBlk, ...ttBlks, v6Blk), chg)].filter(Boolean));
+    const v6Blk = v6Host((pt, h) => pt.ps(h, kind, netEd), "section");         // V6T V6: блок «Сеть» (pages/v6.js) с полем сети (Г)
+    d.body.replaceChildren(...[lastNode, el("div", { class: "gx-pset" }, el("div", { class: "gx-pset__main" }, portBlk, mtuBlk, tlsBlk, ...ttBlks, netBlk, v6Blk), chg)].filter(Boolean));
     const sb = d.box.querySelector(".gx-sheet__sub");
     if (sb) sb.textContent = [st.groups.length ? st.groups.map((g) => g.cur + g.sfx).join(", ") : [ibPorts(r), t("ps.fixed")].filter(Boolean).join(" · "), mv ? "MTU " + mv.cur : "", tv ? "TLS " + psTlsText(tv, tv.cur) : "",
       tn("ps.devN", arr(view.devices).length)].filter(Boolean).join(" · ");
@@ -6983,6 +7145,7 @@
     if (isObj(c.port)) out.push(t("ps.dPort", { old: c.port.old, new: c.port.new }));
     if (isObj(c.mtu)) out.push("MTU " + c.mtu.old + " → " + c.mtu.new);
     if (isObj(c.tls)) out.push("TLS " + psTlsText(tv, c.tls.old) + " → " + psTlsText(tv, c.tls.new));
+    if (isObj(c.net)) out.push(t("ps.dNet", { old: c.net.old, new: c.net.new }));
     if (isObj(c.base)) out.push(c.base.old + " → " + c.base.new);
     return out.join(", ");
   }
@@ -6992,6 +7155,7 @@
     if (isObj(c.port)) { b.port = c.port.new; const pr = arr(c.port.protos); if (plan.kind === "openvpn" && pr.length === 1) b.proto = pr[0]; }
     if (isObj(c.mtu)) b.mtu = c.mtu.new;
     if (isObj(c.tls)) b.tls = c.tls.new;
+    if (isObj(c.net)) { b.net = c.net.new; if (c.net.proto) b.net_proto = c.net.proto; }
     if (isObj(c.base)) b.base = c.base.new;
     return b;
   }
@@ -7728,9 +7892,11 @@
     const rows = isObj(rec.recommend) && Array.isArray(rec.recommend.reissue) ? rec.recommend.reissue.filter(isObj) : null;
     const names = rows ? rows.map(vlDevName).filter(Boolean) : vlPeopleNames();
     const price = n ? tn("vl.recPrice", n, { list: names.length ? " (" + vlNames(names) + ")" : "" }) : t("vl.recFree");
+    // сайт маскировки из группы ВК: оставить или подтвердить его нельзя (ядро отказывает, REV-3318b З-1) — смена сайта
+    const keep = isObj(rec.mask_vk) ? U.btn(t("vl.vkChange"), "tertiary", () => openVlessMask(r))
+      : U.btn(t(rec.reason === "consent_bad" ? "vl.confirmReality" : "vl.keepReality"), "tertiary", () => vlReality(r, vlCurSite(rec)));
     return el("div", { class: "gx-vrec" }, el("p", { class: "gx-vrec__t" }, el("b", { text: t("vl.recB") }), txt(" " + price)),
-      el("div", { class: "gx-vrec__btns" }, U.btn(t("vl.toTls"), "primary", () => vlToTls(r)),
-        U.btn(t(rec.reason === "consent_bad" ? "vl.confirmReality" : "vl.keepReality"), "tertiary", () => vlReality(r, vlCurSite(rec)))));
+      el("div", { class: "gx-vrec__btns" }, U.btn(t("vl.toTls"), "primary", () => vlToTls(r)), keep));
   }
   // текущий сайт Reality в виде, который понимает ядро: own — свой сайт узла
   const vlCurSite = (rec) => (rec.mask === "own" ? "own" : String(rec.sni || ""));
@@ -7749,6 +7915,8 @@
     const out = [];
     // сайт маскировки не отвечает — «что-то не так»: красной строкой и в свёрнутой карточке
     if (!tls && c && c.ok === false) out.push(el("div", { class: "gx-pnote gx-pnote--danger" }, icon("circle-exclamation", 16), el("span", { text: t("vl.maskBadNote", { sni: sni || DASH, why: String(c.why || DASH) }) })));
+    // сайт маскировки из группы ВК (решение владельца 06.11): ядро его не меняет — предупреждение и где сменить
+    if (!tls && isObj(rec.mask_vk) && rec.mask_vk.text) out.push(el("div", { class: "gx-pnote gx-pnote--warning", "data-note": "vless-vk" }, icon("triangle-exclamation", 16), el("span", { text: String(rec.mask_vk.text) + " " + t("vl.vkHow") })));
     if (phone) { out.push(vlMore(rec, tls, c)); return out; }
     out.push(U.kv([{ k: t("vl.mode"), v: tls ? t("vl.modeTls", { domain: dom || DASH }) : "Reality · " + (rec.mask === "own" ? (dom || sni || DASH) : (sni || DASH)), main: true }], { stack: true }));
     const side = el("div", { class: "kk-vside" });
@@ -7766,13 +7934,15 @@
   function vlMore(rec, tls, c) {
     let rows;
     if (tls) {
-      rows = [{ k: t("vl.cert"), v: "Let’s Encrypt · " + (vlDomain(rec) || DASH) }, { k: "ALPN", v: "http/1.1", mono: true },
+      rows = [{ k: t("vl.cert"), v: "Let’s Encrypt · " + (vlDomain(rec) || DASH) }, { k: "ALPN", v: String(rec.alpn || "http/1.1").split(",").join(", "), mono: true },
         { k: t("vl.fp"), v: String(rec.fp || "chrome"), mono: true }];
       if (rec.pub) rows.push({ k: t("vl.keptKey"), v: t("vl.keptKeyV") });
     } else {
       const at = c && c.at && typeof c.ok === "boolean" ? t("vl.checkedAt", { t: fmtTs(c.at) }) : "";     // взят без проверки — времени нет
-      const list = VL_LIST[rec.mask_list] ? U.chip(t(VL_LIST[rec.mask_list]), "", { nodot: true, tip: vlListText(rec.mask_list, rec.country) }) : null;
-      rows = [{ k: t("vl.mask"), v: rec.sni ? String(rec.sni) : DASH, mono: !!rec.sni, chips: [VL_MASK[rec.mask] ? U.chip(t(VL_MASK[rec.mask]), "", { nodot: true }) : null, list] },
+      // сайт группы ВК прежней записи «из списка»: в списках его больше нет — ни «из списка», ни списка (REV-3318b п. 5)
+      const vkList = rec.mask === "list" && isObj(rec.mask_vk);
+      const list = VL_LIST[rec.mask_list] && !vkList ? U.chip(t(VL_LIST[rec.mask_list]), "", { nodot: true, tip: vlListText(rec.mask_list, rec.country) }) : null;
+      rows = [{ k: t("vl.mask"), v: rec.sni ? String(rec.sni) : DASH, mono: !!rec.sni, chips: [VL_MASK[rec.mask] && !vkList ? U.chip(t(VL_MASK[rec.mask]), "", { nodot: true }) : null, list] },
         { k: t("vl.check"), chips: [vlCheckChip(c)], s: [c && c.ok === false && c.why ? String(c.why) : "", at].filter(Boolean).join(" · ") },
         { k: t("vl.shortId"), v: rec.short_id ? String(rec.short_id) : DASH, mono: true, copy: rec.short_id ? String(rec.short_id) : null },
         { k: t("vl.pub"), v: rec.pub ? String(rec.pub) : DASH, mono: true, copy: rec.pub ? String(rec.pub) : null }];
@@ -7885,7 +8055,8 @@
     const siteOff = rec.reason === "no_site" || (R.site.loaded && !R.site.missing && isObj(rd("site")) && rd("site").mode !== "site");
     // выбор Reality как режима при возможном TLS — согласие (Н2, З8); вынужденный Reality и без домена — без согласия
     const consent = !!dom && tlsOk && (tls || ["legacy", "consent_bad", "ready"].indexOf(rec.reason) >= 0);
-    const kept = tls && (rec.mask === "list" || rec.mask === "custom") && rec.sni ? String(rec.sni) : "";
+    // прежний сайт Reality — если ядро его вернёт (mask_kept: не сайт группы ВК, front.kept_mask)
+    const kept = tls && rec.mask_kept !== false && (rec.mask === "list" || rec.mask === "custom") && rec.sni ? String(rec.sni) : "";
     const curSite = tls ? "" : String(rec.sni || "");
     const own = !!dom && !VL_NO_TLS.slice(0, 2).includes(rec.reason) && !(rec.mask === "own" && !tls) && (tls || !siteOff);
     // свой сайт: порт Reality — текущий, если он не 443 (ядро: front.risks_data), иначе 8443
@@ -7986,10 +8157,14 @@
       st.busy = true; st.fail = null; foot();
       if (consent && st.pick === "auto") { site = await pickAuto(); if (!site) { st.busy = false; foot(); return; } }
       let res;
-      if (consent) res = await vlReality(r, site);
+      // сайт группы ВК: выбрать нельзя ни с проверкой, ни без — причина над низом окна, без «Всё равно взять»; так же
+      // и с согласием на Reality (REV-3318b п. 6)
+      const vkFail = (e) => { if (!e || e.status !== 400 || !isObj(e.data) || e.data.kind !== "mask_vk") return false; st.fail = U.al("danger", t("vl.vkT"), e.message); return true; };
+      if (consent) res = await vlReality(r, site, vkFail);
       else {
         res = await vlRun((x) => API.vless.mask(Object.assign(check ? { site } : { site, check: false }, x)), { busy: check ? t("vl.applyingCheck") : t("ib.applying"),
           onError: (e) => {
+            if (vkFail(e)) return true;
             if (!check || !e || e.status !== 400 || e.code !== 2) return false;
             // сайт не прошёл проверку TLS 1.3: причина над низом окна и «Всё равно взять» (check: false)
             st.fail = U.al("danger", t("vl.badSiteT"), e.message, { btns: [U.btn(t("vl.takeAnyway"), "dsoft", () => { st.busy = false; apply(false); })] });
@@ -8054,8 +8229,9 @@
   }
   // Reality как выбор человека при домене (§3.5 T→R, Н2): сначала без согласия — ядро отвечает текстом рисков по сайту
   // (409 reality_consent), затем окно согласия и тот же запрос с accept_risks, risks, site и yes (цена — в тексте рисков)
-  async function vlReality(r, site) {
-    const res = await vlRun((x) => API.vless.mode(Object.assign({ mode: "reality", site }, x)), { busy: t("ib.applying"), ask: { do: "reality", site } });
+  // onError — свои отказы (окно маскировки: сайт группы ВК — причина в окне)
+  async function vlReality(r, site, onError) {
+    const res = await vlRun((x) => API.vless.mode(Object.assign({ mode: "reality", site }, x)), { busy: t("ib.applying"), ask: { do: "reality", site }, onError });
     if (res) vlessDone(r, res, t("vl.whatMode"), res.changed === false ? t("vl.realitySame") : t("vl.realityDone", { site: String(res.sni || site) }));
     return res;
   }
@@ -11172,6 +11348,18 @@
       let group = null;
       try { group = dest ? await dest.group() : null; } catch (e) { failed = e; loadAll(["policy"]); }   // 409 rev — свежая политика к повтору
       const r = failed ? null : await act(() => API.exits.add(group ? { key, group } : { key }), { quiet: true, reload: ["exits", "overview", "gw", "people", "policy"], onError: (e) => { failed = e; return true; } });
+      // T-3318-recheck-fix2 №3: ответ не дошёл (перезапуск шлюза внутри запроса) — ключи уже в пуле? Тогда не «повторите»
+      if (!r && failed && failed.code === "net") {
+        if (d.el.isConnected) view.replaceChildren(U.al("accent", t("kit.cutCheck"), "", { icon: "hourglass" }));
+        if (await keysAdded(key)) {
+          adding = false;
+          if (dest) dest.lock(false);
+          if (d.el.isConnected) d.close();
+          loadAll(["exits", "overview", "gw", "people", "policy"]);
+          toast(t("ex.added"), t("kit.appliedCut"), "success");
+          return;
+        }
+      }
       adding = false;
       if (dest) dest.lock(false);
       const open = d.el.isConnected;                    // окно закрыли, пока шло: ключ уже стёрт, итог — как обычно
@@ -11304,12 +11492,21 @@
     loadAll(["exits", "overview", "gw", "people", "policy"]);
     // объекта нет (404 gone): плитка уйдёт при перечитывании — сказать тостом, не ошибкой (SE §7.9, D-132)
     if (how === "gone") toast(t(del ? "kit.gone" : "kit.goneElse"), "", "info");
-    // слова ядра об итоге («Маршруты перешли на … — тот же ключ», 3.3.5) — в тосте, как у прежнего удаления
-    if (how === "ok" && okKey) toast(t(okKey, { name }), res && typeof res.text === "string" ? res.text : "", "success");
+    // слова ядра об итоге («Маршруты перешли на … — тот же ключ», 3.3.5) — в тосте, как у прежнего удаления;
+    // «applied» — ответ не дошёл (перезапуск шлюза), а свежий список говорит, что изменение применилось (T-3318-recheck-fix2 №3)
+    if ((how === "ok" || how === "applied") && okKey) toast(t(okKey, { name }), how === "applied" ? t("kit.appliedCut") : res && typeof res.text === "string" ? res.text : "", "success");
     // телефон: удалили с экрана этого выхода (#exits?focus=<id>) — назад к списку, итог сказан тостом, а не пустым
     // экраном «Этого выхода больше нет» (T-3377 Н-14)
-    if (del && id && (how === "ok" || how === "gone") && isPhone() && S.page === "exits" && phoneExitFocus(navState()) === id) exitDetailBack();
+    if (del && id && (how === "ok" || how === "gone" || how === "applied") && isPhone() && S.page === "exits" && phoneExitFocus(navState()) === id) exitDetailBack();
   };
+  // T-3318-recheck-fix2 №3: связь оборвалась на «Удалить ключ» — ключа нет в свежем списке выходов: удалён
+  const exitGone = (id) => () => load("exits").then((d) => !!d && !arr(d.rows).some((x) => x.id === id));
+  // …на «Добавить»: предпросмотр того же текста — его ключи уже в пуле (или с изъяном, его ядро не взяло бы и так)
+  function keysInPool(x) {
+    const it = arr(x && x.items);
+    return it.some((y) => isObj(y) && y.in_pool === true) && it.every((y) => isObj(y) && (y.in_pool === true || !!y.problem));
+  }
+  const keysAdded = (key) => window.Kit.appliedAfterCut(() => API.exits.preview({ key }).then(keysInPool));
   const exitToggleAct = (r) => exitToggleCA(r).el;
   const exitDelAct = (r) => exitDelCA(r).el;
   function exitToggleCA(r) {
@@ -11323,7 +11520,7 @@
     return window.Kit.confirmAction({ label: t("ex.delKey"), anywayLabel: t("ex.delKeyLow"), iconOnly: true, icon: "trash-bin", kind: "dsoft", del: true, cls: "gx-trash",
       aria: t("c.delName", { name: exitDelName(r) }), question: t("ex.delKeyQ", { name: exitDelName(r) }), hostOf: (b) => b.closest(".gx-tc"), readRev: exitsRev, reread: () => loadAll(["exits", "policy"]),
       warn, dis: () => groupDirty(r.group), dry: () => API.exits.del(r.id, null, true), run: (rev) => API.exits.del(r.id, rev),
-      impact: exitImpact([]), onDone: exitActsDone("ex.deletedT", exitDelName(r), true, r.id) });
+      applied: exitGone(r.id), impact: exitImpact([]), onDone: exitActsDone("ex.deletedT", exitDelName(r), true, r.id) });
   }
   // Деталь выхода (боковая панель) — часть «Группы» (pages/exits-groups.js)
   // at — "charts": окно сразу на «Графиках» (нажатие на линию выхода, HANDOFF «Выходы (В1, В2)»)
@@ -11564,6 +11761,9 @@
         else toast(!a.length && act ? t("gw.sameNet") : a.length > 1 ? t("ex.addedN", { n: a.length }) : t("ex.added"), [a.map((x) => x.name).filter(Boolean).join(", ")].concat(good).filter(Boolean).join(" "), tone, act ? { act } : undefined);
       },
       onError: (e, retry) => { if (e && e.code === "timeout") loadAll(EXIT_RES); keyNeeded(e, retry); },
+      // T-3318-recheck-fix2 №3: «Добавить» ключа оборвался без ответа — ключи уже в пуле (предпросмотр того же текста)
+      applied: (kind, text) => (kind === "key" ? keysAdded(text) : Promise.resolve(false)),
+      onApplied: () => { loadAll(EXIT_RES); toast(t("ex.added"), t("kit.appliedCut"), "success"); },
       // Ш5: ключ целиком в сети шлюза; сеть сменили — ошибка этой карточки ложна, тот же ключ разбирается заново (З-1
       // REV-3315-fin: раньше ошибка и кнопка оставались, второе нажатие звало к «Вернуть прежнюю сеть»)
       errFix: (e) => gwSuggestAct(e && isObj(e.data) ? e.data.suggest_base : "", () => ux.recheck()) });
@@ -12143,8 +12343,8 @@
   // ── ⚠РФ (SPEC-stage1-rf-mark-builtin §5.1, R4) ────────────────────────
   // GET /api/rules → rf: {required, mode: full|legacy|need|none, orgs [{id, name}], uncovered [id], marked {force […]},
   // marked_n {force}, scan {regexp_unchecked, regexp_unchecked_by, unknown, stale} | null, need {block, consent, orgs,
-  // names}} — блок владельца и текст галочки на языке страницы (rules/panel._status). Галочка «Скрипт не используется на
-  // территории РФ» — отдельная, по умолчанию снята; без неё «Включить», «Сохранить» и «Подтвердить» неактивны. Ответ 409
+  // names}} — блок владельца и текст галочки на языке страницы (rules/panel._status). Галочка «Обязуюсь не посещать экстремистские и террористические сайты,
+  // в том числе сайты компании Meta» — отдельная, по умолчанию снята; без неё «Включить», «Сохранить» и «Подтвердить» неактивны. Ответ 409
   // с data.need = "rf_consent" (старая вкладка; список организаций изменился, пока читали) — тот же блок по data, без
   // перезагрузки; галочка — тот же запрос с confirm_not_rf и orgs показанного блока.
   const rfOf = () => (R.rules && R.rules.loaded && isObj(R.rules.data) && isObj(R.rules.data.rf) ? R.rules.data.rf : null);
@@ -12928,7 +13128,7 @@
     const head = blk(() => gwEnabled(), (on) => (on === null ? null : U.chip(t(on ? "m.gwOn" : "m.gwOff"), on ? "success" : "off")));
     return U.sec(t("st.gw"), "", [blk(() => { const s = R.site && R.site.loaded && !R.site.missing ? rd("site") : null;
       return { gw: gwEnabled(), host: R.gw.data ? R.gw.data.host : "", auto: R.gw.data ? R.gw.data.hostAuto : true, net: R.gw.data ? R.gw.data.net : {}, st: resState("gw"), err: resError("gw"),
-        dom: s && s.domain ? s.domain : "", name: s ? s.name || "" : "", byDom: !!(s && s.domain && s.hostIsDomain), dnsOk: !!(s && s.dns && s.dns.state === "ok"), busy: SB.host }; }, (v) => {
+        dom: s && s.domain ? s.domain : "", name: s ? s.name || "" : "", byDom: !!(s && s.domain && s.hostIsDomain), keysDom: !!(s && s.domain && s.keysDomain), dnsOk: !!(s && s.dns && s.dns.state === "ok"), busy: SB.host }; }, (v) => {
       if (v.st === "loading") return U.skel(2);
       if (v.st === "error") return U.state("error", v.err, () => loadAll(["gw"]));
       const out = [gwAddr(v)];
@@ -12963,7 +13163,8 @@
     const save = () => { const h = hostIn.value.trim(); if (h) act(() => API.gw.host({ host: h }), { busy: t("ib.applying"), ok: t("st.hostSaved"), reload: ["gw", "overview", "site"] }); };
     const detect = () => act(() => API.gw.host({ detect: true }), { busy: t("ib.applying"), ok: t("st.hostSaved"), reload: ["gw", "overview", "site"] });
     append(box, [el("div", { class: "gx-field__row" }, hostIn, hostIn._sec || null, U.btn(t("c.save"), "tertiary", save, { md: true }), U.btn(t("st.detect"), "ghost", detect, { md: true })),
-      el("span", { class: "gx-hint", text: t("st.gwHostD") + (v.host ? " " + (v.auto ? t("st.hostAuto") : t("st.hostManual")) : "") })]);
+      // REV-3318a З7: ключи сами идут на домен — под IP не «этот адрес попадает в настройки», а что куда и как оставить IP
+      el("span", { class: "gx-hint", text: v.keysDom ? t("st.gwKeysDom", { domain: v.name || v.dom }) : t("st.gwHostD") + (v.host ? " " + (v.auto ? t("st.hostAuto") : t("st.hostManual")) : "") })]);
     // домен есть — предложить подключать устройства по нему (окно siteHost говорит, кому нужны новые настройки)
     if (v.dom) {
       append(box, [el("div", { class: "kk-gw2__alt" }, el("span", { text: t("st.gwAlt", { domain: v.name || v.dom }) }),
@@ -13006,7 +13207,7 @@
       impact: { sstp: num(imp.sstp) || 0, ocserv: num(imp.ocserv) || 0 },
       // 3.3.7.5 круг 3: что смена и снятие домена сделают со ссылками людей и входом по порту — строки сервера
       peopleWarn: { clear: arr(isObj(j.people_warn) ? j.people_warn.clear : []).map(String), change: arr(isObj(j.people_warn) ? j.people_warn.change : []).map(String) },
-      hostIsDomain: j.host_is_domain === true, renewBy: isObj(j.renew) && j.renew.by ? String(j.renew.by) : "", email: String(j.email || ""),
+      hostIsDomain: j.host_is_domain === true, keysDomain: j.keys_domain === true, renewBy: isObj(j.renew) && j.renew.by ? String(j.renew.by) : "", email: String(j.email || ""),
     };
   }
   defRes("site", API.site.get, normSite, { optional: true });            // старый узел без /api/site — раздела нет

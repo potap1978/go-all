@@ -345,14 +345,15 @@ class SettingsTest(SettingsWorld, CliGwCase):
     def test_refusals_before_any_lock(self):
         self.world()
         before = self.files()
-        for kw, code in ((dict(net="10.77.20.0/24"), errors.USAGE), (dict(tls="1.3"), errors.USAGE),
+        for kw, code in ((dict(net="10.88.20.0/24"), errors.USAGE), (dict(tls="1.3"), errors.USAGE),
                          (dict(proto="udp"), errors.USAGE), (dict(mtu=True), errors.USAGE),
                          (dict(mtu=1321), errors.USAGE), (dict(port="70000"), None)):
             with self.assertRaises(KaskadError, msg=kw) as cm:
                 ops.inbound_settings(self.w.runner, "wg", yes=True, **kw)
             if code is not None:
                 self.assertEqual(cm.exception.code, code, kw)
-        self.assertIn("следующем выпуске", str(self.capture(ops.inbound_settings, self.w.runner, "wg", net="x")))
+        # 3.3.7.18 Г: the network of a protocol is here (F5) — a wrong one is refused with the form to write
+        self.assertIn("10.77.42.0/24", str(self.capture(ops.inbound_settings, self.w.runner, "wg", net="x")))
         self.assertEqual(self.files(), before)
         res = ops.inbound_settings(self.w.runner, "wg", port=51820, yes=True)     # the same port: nothing to do
         self.assertEqual((res["changed"], res["apply"]), ({}, None))
@@ -497,7 +498,8 @@ class SettingsApiTest(SettingsWorld, PanelCase, CliGwCase):
         self.world()
         ver = self.ok("GET", "/api/gw/inbounds/wg/settings")["ver"]
         for body in ({"port": True}, {"port": "abc"}, {"mtu": True}, {"mtu": "abc"}, {"mtu": 1300.5}, {"extra": 1},
-                     {"net": "10.77.20.0/24"}, {"tls": True}, {"yes": "yes"}):
+                     {"net": "192.168.20.0/24"}, {"net": 5}, {"net_proto": "x"}, {"tls": True}, {"yes": "yes"}):
+            # 3.3.7.18 Г: ``net`` — the /24 of the protocol (F5): outside the gateway network or not a string — 400
             self.err(400, "PUT", "/api/gw/inbounds/wg/settings", dict(body, ver=ver))
         self.err(400, "PUT", "/api/gw/inbounds/zzz/settings", {"port": 51999, "ver": ver})
         self.assertIn(self.call("PUT", "/api/gw/inbounds/wg/settings", {"port": 51999, "ver": ver},

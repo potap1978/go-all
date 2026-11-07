@@ -297,7 +297,7 @@
  "bot.menu.page_next": "Next ➡️",
  "bot.menu.page_of": "{n} of {total}",
  "bot.menu.page_prev": "⬅️ Back",
- "bot.menu.promo": "<b>🏢 Hosting that works</b>\n\n<b>🌍 Russia and Europe</b>\n👉 {eu_url}\n\n<code>OFF60</code> — 60% off\n<code>antenka20</code> — +20% (3 months)\n<code>antenka6</code> — +15% (6 months)\n<code>antenka12</code> — +5% (12 months)\n\n<b>🇧🇾 Belarus</b>\n👉 {by_url}\n<code>OFF60</code> — 60% off",
+ "bot.menu.promo": "<b>🏢 Hosting that works</b>\n\n<b>🌍 Russia and Europe</b>\n👉 {eu_url}\n\n<code>OFF60</code> — 60% off\n<code>PROMO20</code> — +20% (3 months)\n<code>PROMO6</code> — +15% (6 months)\n<code>PROMO12</code> — +5% (12 months)\n\n<b>🇧🇾 Belarus</b>\n👉 {by_url}\n<code>OFF60</code> — 60% off",
  "bot.menu.stale_button": "⌛ This button has expired — open the menu again: /menu",
  "bot.menu.stale_message": "⌛ I don’t process messages sent while the bot was down — open the menu: /menu",
  "bot.menu.stale_toast": "⌛ This button has expired — open the menu again",
@@ -350,7 +350,7 @@
  "bot.mon.gw_addr_dark": "an address went silent",
  "bot.mon.gw_addr_back": "an address takes connections again",
  "bot.mon.gw_addr_dark_host": "the client address went silent",
- "bot.mon.rf_legacy": "⚠️ <b>Russia direct</b>\nRussia direct works as before. The built-in list “always through the exit” has ⚠RU resources ({names}). Confirm in “Routing rules” of the web panel (or in the SSH menu 17 → 8) that the script is not used in the Russian Federation.",
+ "bot.mon.rf_legacy": "⚠️ <b>Russia direct</b>\nRussia direct works as before. The built-in list “always through the exit” has ⚠RU resources ({names}). Confirm in “Routing rules” of the web panel (or in the SSH menu 17 → 8): “I undertake not to visit extremist and terrorist sites, including the sites of the Meta company”.",
  "bot.mon.rf_need": "⚠️ <b>Russia direct</b>\nRussia direct is chosen but not on: there is no ⚠RU confirmation — everything goes through the exit. Confirm in “Routing rules” of the web panel or in the SSH menu 17 → 8.",
  "bot.mon.rf_uncovered": "⚠️ <b>Russia direct</b>\nA ⚠RU organization appeared in the list “always through the exit” ({names}). Confirm in “Routing rules” of the web panel (or in the SSH menu 17 → 8).",
  "bot.mon.cfg_broken": "⛔ <b>The traffic path is broken</b>\n{lines}\nChoose the path again in the panel.",
@@ -554,6 +554,7 @@
  "bot.site.head_site_not_off": "Site not turned off",
  "bot.site.head_site_not_on": "Site not turned on",
  "bot.site.host_not_domain": "The client address isn’t the domain (to change it: SSH menu 17 → 4).",
+ "bot.site.host_keys": "WireGuard, AmneziaWG, OpenVPN, L2TP, PPTP, SOCKS5 and VLESS Reality keys are on the domain; IKEv2 and the protocols on a self-signed certificate stay on the IP. To keep the keys on the IP: SSH menu 17 → 4 — set the IP by hand.",
  "bot.site.installing": "⏳ Installing template “{name}”: downloading it from GitHub and checking the page — up to a couple of minutes. I’ll send the result here.",
  "bot.site.item_gone": "{i}. ❌ <s>{name}</s> — removed by its author, can’t be chosen",
  "bot.site.item_no_preview": " — the author took the demo down, the template still installs",
@@ -685,5 +686,6 @@
  "bot.gw.direct_ask": "⚠️ Route “{name}”: {what}",
  "bot.gw.direct_row": "• “{device}” ({user}) — {route}",
  "bot.gw.direct_more": "• and {n} more",
- "bot.gw.btn_direct_ok": "⚠️ Confirm — past the exits"
+ "bot.gw.btn_direct_ok": "⚠️ Confirm — past the exits",
+ "bot.site.vless_vk": "⚠️ {text} Change it in the panel (“VLESS masking”) or in the SSH menu."
 }

@@ -105,6 +105,10 @@
   const groupLabel = (gid) => { const f = forms[gid]; const g = f ? f.draft : groupOf(gid); return g ? g.label || (g.id === "main" ? t("ep.main") : g.name || g.id) : gid; };
   const tierLabel = (tr, i) => tr.name || t("ep.tierN", { n: i + 1 });
   const readRev = () => { const p = pol(); return p ? p.rev : null; };
+  // T-3318-recheck-fix2 №3: перенос оборвался без ответа (перезапуск шлюза внутри запроса) — в свежем списке выход уже в
+  // группе цели (Kit.confirmAction o.applied: тост «перенесён», а не «Нет связи… повторите» с 409 на повторе)
+  const movedTo = (id, gid) => () => K.load("exits").then(() => { const r = rowOf(typeof id === "function" ? id() : id); return !!r && r.group === gid; });
+  const movedText = (how) => (how === "applied" ? t("kit.appliedCut") : "");
   // имя протокола выхода через xray — как exits.PROTO_TITLES сервера и EXIT_PROTO ядра: «Hysteria2», не заглавными (бриф
   // fix п. 6); вид 3.3.5 «vless» и xray без протокола — VLESS; неизвестное — как есть, без заглавных
   const PROTO_TITLE = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", trusttunnel: "TrustTunnel" };
@@ -129,12 +133,21 @@
     if (!f) { f = forms[g.id] = { base: copy(g), draft: copy(g), rev, list: [], what: null, card: null, sb: null }; return f; }
     return f;
   }
+  // Имя группы — вне rev (rev.fingerprint сервера) и пишется само (PUT gw/groups/<gid>, «Переименовать»): rev после него
+  // тот же, и форма с прежним rev держала прежнее имя — шапка карточки (groupLabel по черновику) показывала старое, пока
+  // не сохранили состав или набор (3.3.7.18 В3). Имя и подпись — всегда из свежих данных, в основе и в черновике:
+  // в KEYS их нет, правок формы и «Что изменится» это не трогает
+  const NAME_KEYS = ["name", "label"];
+  function syncName(f, fresh) {
+    [f.base, f.draft].forEach((x) => NAME_KEYS.forEach((k) => { if (fresh[k] === undefined) delete x[k]; else x[k] = copy(fresh[k]); }));
+  }
   // Свежие данные (после чтения): форма без правок — берёт их; с правками и другой rev — перекладка (SE §7)
   function syncForms() {
     const p = pol();
     if (!p) return;
     Object.keys(forms).forEach((gid) => {
       const f = forms[gid], fresh = p.policy.groups.find((g) => g.id === gid) || null;
+      if (fresh && !f.gone) syncName(f, fresh);
       if (f.rev === p.rev && fresh) return;
       if (f.sb && f.sb.saving()) return;                 // своё «Сохранить» в полёте — перекладка по его исходу
       if (!dirtyOf(gid)) {
@@ -2068,7 +2081,8 @@
     const ca = track(Kit.confirmAction({ label: t("ep.addHere", { g: groupLabel(gid) }), anywayLabel: t("ep.addHereLow"), md: true, kind: "tertiary",
       dis: () => (!st.id ? t("ep.pickExit") : unsavedWhy(gid, rowOf(st.id) && rowOf(st.id).group)), readRev, reread,
       dry: () => K.API.exits.move(st.id, { group: gid }, true), run: (rev) => withConsent((b) => K.API.exits.move(st.id, b), { group: gid, rev }),
-      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok") { d.close(); K.toast(t("ep.moved", { name: exitName(st.id), g: groupLabel(gid) }), "", "success"); } } }));
+      applied: movedTo(() => st.id, gid),
+      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok" || how === "applied") { d.close(); K.toast(t("ep.moved", { name: exitName(st.id), g: groupLabel(gid) }), movedText(how), "success"); } } }));
     const list = cand.length ? radioLive(cand.map((r) => {
       const why = unsavedWhy(r.group);
       return { v: r.id, title: r.name, desc: t("ep.fromGroup", { g: groupLabel(r.group) }) + (why ? " · " + why : ""), chips: [stateChip(r)], dis: !!why };
@@ -2097,7 +2111,8 @@
     const ca = track(Kit.confirmAction({ label: t("ep.moveBtn"), anywayLabel: t("ep.moveBtnLow"), md: true, kind: "tertiary",
       dis: () => (!st.to ? t("ep.pickGroup") : unsavedWhy(r.group, st.to) || exUnsaved(id)), readRev, reread,
       dry: () => K.API.exits.move(id, body(), true), run: (rev) => withConsent((b) => K.API.exits.move(id, b), Object.assign(body(), { rev })),
-      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok") { d.close(); K.toast(t("ep.moved", { name: r.name, g: groupLabel(st.to) }), "", "success"); } } }));
+      applied: () => movedTo(id, st.to)(),
+      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok" || how === "applied") { d.close(); K.toast(t("ep.moved", { name: r.name, g: groupLabel(st.to) }), movedText(how), "success"); } } }));
     const here = (g) => { const i = g.tiers.findIndex((x) => x.id === r.tier); return t("ep.moveHere", { s: i < 0 ? "" : g.role === "ru" ? t("ep.ru.stepN", { n: i + 1 }) : tierLabel(g.tiers[i], i) }).replace(/,\s*$/, ""); };
     const btns = [];
     const blocks = (mine === "ru" ? ["ru", "abroad"] : ["abroad", "ru"]).map((role) => {
@@ -2144,7 +2159,8 @@
     const ca = track(Kit.confirmAction({ label: t("ep.removeBtn"), anywayLabel: t("ep.removeBtnLow"), md: true, kind: "tertiary",
       dis: () => unsavedWhy(gid, "main") || exUnsaved(id), readRev, reread,
       dry: () => K.API.exits.move(id, { group: "main" }, true), run: (rev) => withConsent((b) => K.API.exits.move(id, b), { group: "main", rev }),
-      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok") { d.close(); K.toast(t("ep.moved", { name, g: groupLabel("main") }), "", "success"); } } }));
+      applied: movedTo(id, "main"),
+      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok" || how === "applied") { d.close(); K.toast(t("ep.moved", { name, g: groupLabel("main") }), movedText(how), "success"); } } }));
     const d = K.openDialog({ icon: "split", title: t("ep.removeTitle", { name }), blocks: [U.p(t("ep.removeText", { g: groupLabel(gid), main: groupLabel("main") })), ca.el],
       onClose: () => actionsLive.delete(ca) });
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true })]);

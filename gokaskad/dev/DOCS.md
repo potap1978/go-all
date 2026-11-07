@@ -31,17 +31,17 @@ Kaskad PRO — bash-скрипт для Linux, который создаёт **�
 ### Вариант A: репозиторий публичный
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/install.sh)
 ```
 
-Или файлом: `curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh -o install.sh && bash install.sh`.
+Или файлом: `curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/install.sh -o install.sh && bash install.sh`.
 Однострочник сам сохраняет программу во временный файл, проверяет, что она скачана целиком, и продолжает с него —
 результат тот же, что при запуске файлом. `curl … | bash` тоже работает, если открыт терминал (вопросы читаются с него).
 
 ### Вариант B: репозиторий приватный (GitHub PAT)
 
 ```bash
-bash <(curl -fsSL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh)
+bash <(curl -fsSL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/potap1978/go-all/main/install.sh)
 ```
 
 ### Повторный запуск меню
@@ -52,7 +52,7 @@ gokaskad
 
 ### Поверх бесплатного Kaskad
 
-Бесплатный Kaskad из инструкции (github.com/anten-ka/kaskad) ставит ту же
+Бесплатный Kaskad из инструкции (github.com/potap1978/go-all) ставит ту же
 команду `gokaskad` и такие же правила, только без меток `kaskad:`. Kaskad PRO
 при запуске заменяет команду своей и забирает эти правила себе: каскады
 продолжают работать и появляются в меню. Чужие DNAT, у которых нет пары
@@ -351,7 +351,7 @@ journalctl -u kaskad-bot -f
 Если репозиторий приватный — нужен PAT:
 
 ```bash
-curl -sL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh
+curl -sL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/potap1978/go-all/main/install.sh
 ```
 
 ### Мониторинг не запускается

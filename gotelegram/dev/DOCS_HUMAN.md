@@ -7,7 +7,7 @@
 
 
 **Версия:** 2.5.0
-**Репозиторий:** `anten-ka/gotelegram_pro`
+**Репозиторий:** `potap1978/go-all`
 **Для кого:** владельцы VPS, которым нужен надёжный MTProxy для Telegram с маскировкой под обычный HTTPS-сайт.
 
 Если ты впервые видишь проект: установщик сам скачивает нужные файлы, ставит ядро прокси, создаёт меню `gotelegram`, умеет выпустить SSL-сертификат, поднять сайт-маскировку, Telegram-бота, локальную web-админку и бэкапы. Для обычной работы не нужно вручную редактировать `/etc/telemt/config.toml`.
@@ -40,13 +40,13 @@ goTelegram Pro — это готовый менеджер прокси-серв�
 На чистом Ubuntu/Debian VPS под root:
 
 ```bash
-export GOTELEGRAM_PAT="YOUR_PAT"; bash <(curl -sL -H "Authorization: token $GOTELEGRAM_PAT" "https://raw.githubusercontent.com/anten-ka/gotelegram_pro/main/bootstrap.sh")
+export GOTELEGRAM_PAT="YOUR_PAT"; bash <(curl -sL -H "Authorization: token $GOTELEGRAM_PAT" "https://raw.githubusercontent.com/potap1978/go-all/main/bootstrap.sh")
 ```
 
 Если нужно поставить строго зафиксированный релиз или тег, укажи ветку/тег явно:
 
 ```bash
-export GOTELEGRAM_PAT="YOUR_PAT" GOTELEGRAM_BRANCH="v2.5.0"; bash <(curl -sL -H "Authorization: token $GOTELEGRAM_PAT" "https://raw.githubusercontent.com/anten-ka/gotelegram_pro/v2.5.0/bootstrap.sh")
+export GOTELEGRAM_PAT="YOUR_PAT" GOTELEGRAM_BRANCH="v2.5.0"; bash <(curl -sL -H "Authorization: token $GOTELEGRAM_PAT" "https://raw.githubusercontent.com/potap1978/go-all/v2.5.0/bootstrap.sh")
 ```
 
 `bootstrap.sh` скачает все файлы из приватного репозитория, создаст симлинк `/usr/local/bin/gotelegram` и запустит главное меню. Через минуту команда `gotelegram` уже будет работать откуда угодно.
@@ -367,8 +367,8 @@ A: Сам MTProxy — да, это публичная технология из 
 
 ## 13. Контакты и развитие
 
-- Баги и пожелания — issues в репозитории `anten-ka/gotelegram_pro`.
-- Владелец: Vitalii (`anten-ka`).
+- Баги и пожелания — issues в репозитории `potap1978/go-all`.
+- Владелец: potap1978.
 - Ветки: `main` — основная стабильная установка; `beta` — следующая публичная сборка для проверки; `alpha` — ранние личные эксперименты владельца.
 
 ---
@@ -634,4 +634,4 @@ A: Сам MTProxy — да, это публичная технология из 
 - **2.2.1** — критические фиксы `$()` capture (все UI-вывод через `>&2`), StartBootstrap dist-структура, symlink SCRIPT_DIR через `readlink -f`, XSS в HTML-превью бота, OS-release injection.
 - **2.2** — переход с mtg на telemt v3, новый TOML-формат конфига, stealth-архитектура.
 
-Полный changelog — в commit-истории `anten-ka/gotelegram_pro`.
+Полный changelog — в commit-истории `potap1978/go-all`.

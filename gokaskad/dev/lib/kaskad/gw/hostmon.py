@@ -150,6 +150,9 @@ NO_PROBLEM = ("services",)  # NS-D4: their problems are there already (and the s
 # the codes of ipcert.store.last_try.reason (ipcert/ops.py, acme.py, http01.py) said as words; another code — no reason
 CERT_REASONS = ("limit", "challenge", "net", "nonce", "server", "unsupported", "profile", "private", "openssl",
                 "port80")
+# of them, the ones whose words are general («ошибка выпуска», «нет публичного адреса»): the text of the try is said
+# instead when it is there (REV-3318a З9 — a failure on the disk, the address not found, which address is private)
+TEXT_REASONS = ("server", "private", "net")
 SERVICES = ("dns", "xray")  # live.json gateway.services: the names said by gw_host.svc.<name>
 # the texts the readers (A5–A8) say by themselves: the light of the tile, the hint of the bot without the gateway
 READER_KEYS = ("gw_host.light.ok", "gw_host.light.warn", "gw_host.light.crit", "gw_host.light.wait",
@@ -915,8 +918,20 @@ def _ev_cert(rule, st, s, rs, cfg, ctx, now, mono):
             lvl = _sub_level(rs, "ip", ((h < R and failed) or h < 48, h >= R,
                                         h < 24 or c.get("state") == "expired", h >= R))
             code = c.get("reason") if failed else None
-            find = _find("cert_ip", lvl, hours=int(max(0, h)), reason=msg("gw_host.reason." + code)) \
-                if code in CERT_REASONS else _find("cert_ip", lvl, "_noreason", hours=int(max(0, h)))
+            text = c.get("try_text") if isinstance(c.get("try_text"), str) else ""
+            if code in TEXT_REASONS and text:     # REV-3318a З9: the general words say less than the try itself
+                find = _find("cert_ip", lvl, hours=int(max(0, h)), reason=text)
+            elif code in CERT_REASONS:
+                find = _find("cert_ip", lvl, hours=int(max(0, h)), reason=msg("gw_host.reason." + code))
+            elif failed:                            # R-3318a п. 5: a code of no words — the text of the try itself
+                find = _find("cert_ip", lvl, hours=int(max(0, h)), reason=text) if text else \
+                    _find("cert_ip", lvl, "_noreason", hours=int(max(0, h)))
+            elif c.get("timer") in ("off", "none") and h < R:
+                find = _find("cert_ip", lvl, "_notimer", hours=int(max(0, h)))    # nobody starts the renewal
+            elif h < R:
+                find = _find("cert_ip", lvl, "_notry", hours=int(max(0, h)))      # due, no try since the window
+            else:
+                find = _find("cert_ip", lvl, "_noreason", hours=int(max(0, h)))
             got.append((lvl, "ip", find, h / 24.0))
     if not got:
         return _na("no_cert")

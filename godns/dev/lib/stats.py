@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# goDNS — Copyright (c) 2026 anten-ka. All rights reserved.
+# goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 """goDNS — окна статистики запросов поверх НАКОПИТЕЛЬНЫХ счётчиков dnsdist.
 
 Зачем это на python3, а не на bash: та же причина, что у json_get — python3

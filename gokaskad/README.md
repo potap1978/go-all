@@ -2,7 +2,7 @@
 
 **Каскадный менеджер VPN / Proxy с Telegram-ботом, мониторингом, GeoIP и live ping.**
 
-> Канал: [YouTube @antenkaru](https://www.youtube.com/@antenkaru)
+> Канал: [YouTube ](https://www.youtube.com/)
 
 **Не разбираетесь в серверах и терминале?** → [ИНСТРУКЦИЯ_ДЛЯ_ПОЛЬЗОВАТЕЛЯ.md](ИНСТРУКЦИЯ_ДЛЯ_ПОЛЬЗОВАТЕЛЯ.md) — пошагово простыми словами.
 

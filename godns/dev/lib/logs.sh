@@ -1,5 +1,5 @@
 #!/bin/bash
-# goDNS — Copyright (c) 2026 anten-ka. All rights reserved.
+# goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
 # goDNS — жёсткий бюджет логов: не более GODNS_LOG_CAP_MB на всё хозяйство
 # goDNS, из них GODNS_LOG_LIVE_MB — живой несжатый слой, остальное — сжатый

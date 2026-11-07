@@ -110,6 +110,24 @@ class VlessModeCoreTest(_Case):
         self.assertNotEqual(smodel.peek(state.load())["mode"], "site")          # the site stays off
         self.assertIn("Reality", out["text"])
 
+    def test_a_cover_of_the_vk_group_is_said_not_a_dead_end(self):
+        """REV-3318b З-1: сохранённый сайт маскировки из группы ВК — risks_data его не называет; шаг отдаёт mask_vk
+        (что сказать и где сменить), state.vless — тоже; ничего не меняется."""
+        self.put(sni="vk.com", dest="vk.com:443", mask="list")
+        before = raw()
+        out = self.step({"mode": "reality"})
+        d = out["data"]
+        self.assertEqual((d["need"], d["site"]), ("reality_consent", None), out)
+        self.assertEqual((d["mask_vk"]["site"], d["mask_vk"]["group"]), ("vk.com", "vk.com"))
+        self.assertIn("из группы ВК", d["mask_vk"]["text"])
+        self.assertEqual(raw(), before)
+        v = steps.vless_now()
+        self.assertEqual(v["mask_vk"]["site"], "vk.com")
+        self.assertEqual(sorted(v["mask_vk"]), ["group", "site", "text"])
+        self.put(sni="www.microsoft.com", dest="www.microsoft.com:443")
+        self.assertIsNone(steps.vless_now()["mask_vk"])
+        self.assertNotIn("mask_vk", self.step({"mode": "reality"})["data"])
+
     def test_the_risks_of_another_text_are_refused(self):
         before = raw()
         out = self.step({"mode": "reality", "site": "www.microsoft.com", "accept_risks": True, "risks": "r1b",
@@ -360,6 +378,34 @@ console.log(JSON.stringify({ text, foot: !!foot.act, asked, title: m.title, body
         self.assertEqual(x["second"], "Подписки обновятся сами при следующем обновлении в приложении.")    # М-3
         self.assertEqual(x["last"], "qs-vdevs")
         self.assertEqual(x["icon"], "lock")                                                          # М3: значок, без крестика
+
+    def test_vk_cover_offers_the_change_not_keep(self):
+        """REV-3318b З-1: маска ВК — предупреждение и «Сменить сайт маскировки…» (в панель) вместо «Оставить Reality»;
+        окно согласия без сайта — понятная строка без команды CLI ядра и та же ссылка, «Понимаю риски» нет."""
+        got = self.run_js(self.M1 + """
+const vk = { site: "vk.com", group: "vk.com", text: "Сайт маскировки vk.com — из группы ВК." };
+Object.assign(S.st.vless, { devices: 9, reason: "legacy", want: null, legacy: true, mask_vk: vk,
+  recommend: { mode: "tls", devices: 9, text: "Можно перейти на TLS со своим доменом. Цена: 9." } });
+const card = siteCard(u), text = flat(card);
+const keep = find(card, (x) => x.btn === "Оставить Reality"), link = find(card, (x) => x.a && x.a["data-k"] === "vl-vk-change");
+STEP_ANSWER = { ok: false, state: "error", error: { code: "conflict", text: "Сначала подберите сайт маскировки (gw vless masks --check)" },
+  data: { need: "reality_consent", block: "Текст", title: "Reality", risks: "r1a", site: null, phrase: "Понимаю риски, выбрать Reality", mask_vk: vk } };
+S.st.vless.mask_vk = null;
+const plain = find(siteCard(u), (x) => x.btn === "Оставить Reality");
+await plain.act();
+const m = S.modal, body = flat(m.body()), foot = m.foot(() => { S.modal = null; });
+console.log(JSON.stringify({ text, keep: !!keep, href: link && link.a.href, target: link && link.a.target, body,
+  accept: !!find(foot, (x) => x.btn === "Понимаю риски, выбрать Reality"), back: !!find(foot, (x) => x.btn === "Назад"),
+  footLink: !!find(foot, (x) => x.a && x.a["data-k"] === "vl-vk-change") }));
+""")
+        self.assertFalse(got["keep"])
+        self.assertEqual((got["href"], got["target"]), ("/#inbounds?focus=vless", "_blank"))
+        self.assertIn("Сайт маскировки vk.com — из группы ВК.", got["text"])
+        self.assertIn("в меню SSH «Маскировка VLESS»", got["text"])
+        self.assertIn("Сменить сайт маскировки…", got["text"])
+        self.assertNotIn("gw vless masks", got["body"])
+        self.assertIn("Сайт маскировки vk.com — из группы ВК. Сначала выберите сайт маскировки", got["body"])
+        self.assertEqual((got["accept"], got["back"], got["footLink"]), (False, True, True))
 
     def test_back_changes_nothing_and_tls_shows_the_site(self):
         got = self.run_js(self.M1 + """

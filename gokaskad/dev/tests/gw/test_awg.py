@@ -340,7 +340,7 @@ class CoreDownloadTest(AwgCase):
             self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, name)).st_mode), 0o755)
         self.assertEqual([f for f in os.listdir(d) if f.startswith(".")], [])
         self.assertTrue(all(auth == "token ghp_SECRET1" for _, auth in seen))
-        self.assertEqual(seen[0][0], "https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/bin/amneziawg-go-linux-amd64")
+        self.assertEqual(seen[0][0], "https://raw.githubusercontent.com/potap1978/go-all/main/bin/amneziawg-go-linux-amd64")
         unit = slurp(os.path.join(paths.systemd_dir(), "kaskad-gw-awg2.service"))
         self.assertIn("ExecStart=%s/amneziawg-go -f kgw-awg2" % d, unit)
         self.assertNotIn("ghp_SECRET1", slurp(paths.log()) if os.path.exists(paths.log()) else "")

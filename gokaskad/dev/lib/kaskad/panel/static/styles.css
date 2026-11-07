@@ -976,6 +976,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 @container kkpart (max-width: 719.98px) { .kk-part__cols { grid-template-columns: minmax(0, 1fr); } }
 .kk-ov__card { display: grid; gap: 8px; padding: 18px 20px; min-width: 0; }
 .kk-ov__hrow { display: flex; align-items: center; gap: 8px; }
+.kk-ov__hrow > .gx-link + .gx-link { margin-left: 12px; }      /* «Очистить» (опасная) не вплотную к «Все события» (REV-3318c П-5) */
 .kk-ov__h { margin: 0; flex: 1; min-width: 0; font: 600 var(--fs-lg)/1.5rem var(--font-head); }
 .kk-ov__list { display: grid; margin: 0; padding: 0; list-style: none; min-width: 0; }
 .kk-ov__r { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 0; min-width: 0; box-shadow: inset 0 1px 0 var(--separator); }

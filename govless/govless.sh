@@ -1348,7 +1348,7 @@ submenu_about() {
     echo -e "  Security:   Reality / TLS"
     echo -e "  Author:     potap1978"
     echo -e "  GitHub:     github.com/potap1978"
-    echo -e "  YouTube:    youtube.com/@potap1978"
+    echo -e "  YouTube:    example.com/potap1978"
     show_credits
     # Disclaimer (info-only, no gate — operator can re-read anytime)
     show_disclaimer

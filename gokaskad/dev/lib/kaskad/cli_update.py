@@ -11,6 +11,10 @@
                              after an update: the files of 2.x a copy (.kbk) may have brought before 3.3.7.2 — the
                              monitors (bash of 2.x read them with ``source``) rewritten checked, bad ones removed; the
                              names of servers cleaned (REV-3371-2 Б-1/Б-2); --k3-post-update calls it
+    update notes [--quiet] [--json]
+                             after an update: what the node keeps as it is and the person should change (now: a
+                             cover of the VK group under VLESS Reality) — a line in the journal each, nothing changed;
+                             --k3-post-update calls it (hidden from MCP)
     update run [--json]      update now: ``gokaskad --self-update`` — menu 11 without questions (no GitHub key is asked
                              for; a bot that does not come up on the new version — the old one comes back)
 
@@ -271,6 +275,11 @@ def cmd_run(args):
 def cmd_units(args):
     from . import unit_refresh
     res = unit_refresh.refresh(_r())
+    try:                            # R-3318a п. 5: the IP certificate is there and needed, its timer is not on — on
+        from .ipcert import ops as ipcert
+        res["healed"] = [ipcert.TIMER] if ipcert.heal_timer(_r()) else []
+    except Exception:               # noqa: BLE001 — an update never fails for it
+        res["healed"] = []
     if getattr(args, "quiet", False) and not getattr(args, "json", False):
         return errors.OK
     lines = [tr("cli.update.units.done", units=", ".join(res["written"])) if res["written"]
@@ -298,6 +307,31 @@ def cmd_files(args):
     return errors.OK
 
 
+def notes(st=None):
+    """After an update of the code (k3_post_update, the new lib in place): what the node keeps as it is and the person
+    should change — a line in the journal each, nothing changed. Now: a cover of the VK group under a working VLESS
+    Reality (решение владельца 06.11 — working nodes are not switched silently). -> [lines] (in the language of the
+    moment; the journal gets them in its own)."""
+    from . import state
+    from .gw import ops as gops
+    try:
+        vk = gops.vless_vk(state.load() if st is None else st)
+    except Exception:                                   # noqa: BLE001 — a note after an update, never a failed update
+        vk = None
+    if not vk:
+        return []
+    util.log_tr("gw_in_vless.log.vk_update", site=vk["site"])
+    return [tr("gw_in_vless.log.vk_update", site=vk["site"])]
+
+
+def cmd_notes(args):
+    lines = notes()
+    if getattr(args, "quiet", False) and not getattr(args, "json", False):
+        return errors.OK
+    emit(args, {"ok": True, "notes": lines}, lines or [tr("cli.update.notes.none")])
+    return errors.OK
+
+
 def register(subparsers):
     p = subparsers.add_parser("update", help=tr("cli.update.help.group"))
     sub = p.add_subparsers(dest="update_cmd", metavar=tr("cli.metavar_command"))
@@ -310,3 +344,6 @@ def register(subparsers):
     pf = add_json_flag(sub.add_parser("files", help=tr("cli.update.help.files")))
     pf.add_argument("--quiet", action="store_true", help=tr("cli.update.help.units_quiet"))
     pf.set_defaults(func=cmd_files)
+    pn = add_json_flag(sub.add_parser("notes", help=tr("cli.update.help.notes")))
+    pn.add_argument("--quiet", action="store_true", help=tr("cli.update.help.units_quiet"))
+    pn.set_defaults(func=cmd_notes)

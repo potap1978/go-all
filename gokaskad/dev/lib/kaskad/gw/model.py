@@ -60,6 +60,11 @@ XRAY_BRIDGED = ("tt",)
 # decision №1 of the coordinator): TrustTunnel, off by default, is never offered as «не включён на сервере» on a node
 # without it — the window, /p/, the bot and SSH there say what they said before it (gw/ops.py ``issue``).
 OFFER_INSTALLED_ONLY = ("tt",)
+# Inbounds whose settings carry ``client_host`` (R-3318a: no certificate of the node is checked by that name — the
+# site's domain works there as well as the IP); every other one keeps ``public_host``: IKEv2, SSTP and OpenConnect —
+# the certificate of the node is made for it (their own domain only by ``site use``), Hysteria2 — self-signed on it
+# (with the domain's certificate it names the domain itself), TrustTunnel — the addresses of the giving, its own name
+CLIENT_HOST_KINDS = ("wg", "awg1", "awg2", "awg3", "openvpn", "l2tp", "pptp", "socks5", "vless")
 # Inbounds whose links apps take by the subscription of /p/ -> the schemes of those links (panel/userpage.py; the hint
 # «Имя обновится … при следующем обновлении подписки» of gw/rename.py — REV-3371 З-2). SOCKS5 gives no link apps take.
 SUB_KINDS = {"vless": ("vless://",), "hy2": ("hysteria2://",)}
@@ -146,30 +151,62 @@ def activity_keep(st):
 
 
 def public_host(st):
-    """The address clients connect to — ``st["gateway"]["host"]``, a public IPv4 or a DNS name, detected
-    at ``gw enable`` or set with ``gw host`` (``host_auto`` false). Adapters put it into issued configs
-    (Endpoint, server, the SAN of certificates). "" if unknown. Hotfix 3.3.7.17: a host found by itself
-    (``host_auto``) that is an IPv4 of the A records of the site's domain with a valid certificate — the domain
-    (the links and keys carry the name the certificate is for, not the bare IP)."""
+    """The address for clients as it is set — ``st["gateway"]["host"]``, a public IPv4 or a DNS name, detected
+    at ``gw enable`` or set with ``gw host`` (``host_auto`` false). "" if unknown. The IP of the node wherever an
+    address is compared or made for (3.3.7.18, R-3318a): the address for devices of the giving (gw/give.py), the
+    locks of «Приём подключений» (gw/mip.py), the node's own addresses (gw/net.py, site/dns.py), the certificates made
+    for the node (IKEv2, SSTP, OpenConnect, Hysteria2 self-signed: their CN/SAN), the IP certificate (ipcert). The
+    name the settings of the devices carry is ``client_host`` (the hotfix 3.3.7.17 put the domain here — every one of
+    those places got a name instead of the IP)."""
+    return str(peek(st).get("host") or "")
+
+
+def client_host(st, any_age=False):
+    """The name the settings of the devices carry (the keys, QR, files, the subscription, /p/, the bot, MCP) for a
+    protocol that checks no certificate of the node by it — WireGuard, AmneziaWG, OpenVPN (``verify-x509-name`` of a
+    fixed CN), L2TP, PPTP, SOCKS5, VLESS Reality (``tunnel.client_host``). The rule (3.3.7.17, R-3318a): the address
+    for clients found by itself (``host_auto``) that is the only A record of the site's domain, with no AAAA, a fresh
+    check of DNS and a valid copy of its certificate (``_site_domain_of``) — the domain; else ``public_host`` (an
+    address set by hand — as it is: ``kaskadctl gw host <IP>`` keeps the keys on the IP). "" if unknown.
+    ``any_age`` — a check of DNS of any age counts (the keys given out while it was fresh may name the domain: whom to
+    give them again, site/ops ``_keys_affected``); never for a key given now."""
     g = peek(st)
     host = str(g.get("host") or "")
     if host and g.get("host_auto", True) is not False:
-        d = _site_domain_of(st, host)
+        d = _site_domain_of(st, host, any_age)
         if d:
             return d
     return host
 
 
-def _site_domain_of(st, ip):
-    """The site's domain when ``ip`` is one of its A records (the last check of DNS, kept in the state — no lookup
-    here) and its certificate is valid; else None. Never raises."""
+def _site_domain_of(st, ip, any_age=False):
+    """The site's domain when the devices may connect to ``ip`` by it with EVERY protocol of ``CLIENT_HOST_KINDS``,
+    else None (the last check of DNS kept in the state — no lookup here). Any doubt — the IP stays (REV-3318a С1–С3:
+    an honest IP over a key that does not connect). Every condition:
+
+    * ``ip`` an IPv4 and the ONLY address of the A records (``state`` "ok": every one the node's own) — another one,
+      even of this node, sends a client where the lock of «Приём подключений» or the giving does not expect it (С2);
+    * no AAAA record at all, and the AAAA question answered (``aaaa_unknown``) — a client with IPv6 goes to it first:
+      OpenVPN, L2TP, PPTP and SOCKS5 take no IPv6 (gw/give.NO_V6_KINDS), VLESS Reality listens on IPv6 only with the
+      IPv6 of the giving, a UDP key has no way back to the A record (С1); a foreign one would send it elsewhere;
+    * not behind Cloudflare (it passes no WireGuard);
+    * the check fresh (``site.dns.fresh``: the daily ``site tick`` renews it) — an old one says nothing of a domain
+      moved since or put behind Cloudflare (С3);
+    * the copy of its certificate valid (``smodel.active``: the domain really serves this node; expired — the IP).
+
+    Never raises."""
     if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip):
         return None
     try:
-        from ..site import model as smodel
+        from ..site import dns as sdns, model as smodel
         s = smodel.peek(st)
         dns = s.get("dns") or {}
-        if not s["domain"] or ip not in (dns.get("a") or []) or smodel.active(st) is None:
+        a = dns.get("a") if isinstance(dns.get("a"), list) else []
+        if not s["domain"] or set(a) != {ip} or dns.get("state") != "ok" or dns.get("aaaa") \
+                or dns.get("aaaa_unknown") is True or dns.get("aaaa_foreign") is not False \
+                or dns.get("cloudflare") is not False or not (any_age or sdns.fresh(dns)):
+            return None
+        if smodel.active(st) is None:
             return None
         return s["domain"]
     except Exception:                                   # noqa: BLE001 — the address of 3.3.7.16 then

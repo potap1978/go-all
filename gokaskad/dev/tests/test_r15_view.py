@@ -142,8 +142,10 @@ console.log(JSON.stringify([
   psBody({ groups: [], mtu, mtuIn: "1500", tls: null }),
 ]));
 """)
-        self.assertEqual(out[0], {"body": {"port": 40000, "mtu": 1300}, "n": 2, "bad": False, "empty": False})
-        self.assertEqual(out[1], {"body": {}, "n": 0, "bad": False, "empty": True})          # «Впишите свой порт»
+        self.assertEqual(out[0], {"body": {"port": 40000, "mtu": 1300}, "n": 2, "bad": False, "empty": False,
+                                  "emptyPort": False, "emptyNet": False})
+        self.assertEqual(out[1], {"body": {}, "n": 0, "bad": False, "empty": True,               # «Впишите свой порт»
+                                  "emptyPort": True, "emptyNet": False})
         self.assertEqual((out[2]["bad"], out[2]["n"]), (True, 0))                            # занятый свой порт
         self.assertEqual(out[3]["body"], {"port": 1444, "proto": "tcp"})                     # OpenVPN: поле — по proto
         self.assertEqual(out[4]["body"], {"tls": "1.3"})

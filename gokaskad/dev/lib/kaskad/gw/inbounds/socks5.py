@@ -297,7 +297,7 @@ class Socks5Inbound(Inbound):
         if not found:
             raise InboundError(tr("gw_in.err.not_user_pw", device=tunnel.device_name(dev), title="SOCKS5"))
         _, lg, pw = found[0]
-        host, port = tunnel.host(st), self.port(st)
+        host, port = tunnel.client_host(st), self.port(st)
         h = ("[%s]" % host) if ":" in host else host
         q = lambda v: quote(str(v), safe="")      # noqa: E731
         url = "socks5://%s:%s@%s:%d" % (q(lg), q(pw), h, port)

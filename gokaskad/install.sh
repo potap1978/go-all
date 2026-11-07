@@ -4,7 +4,7 @@ set -o pipefail
 # ══════════════════════════════════════════════════════════════
 #  KASKAD PRO v2.11 — Cascading VPN / Proxy Manager
 #  Telegram Bot · Live Ping · Monitoring · Alerts · GeoIP · System Stats
-#  Channel: https://www.youtube.com/@antenkaru
+#  Channel: https://www.youtube.com/
 # ══════════════════════════════════════════════════════════════
 
 KASKAD_VERSION="2.13.2"
@@ -1429,7 +1429,7 @@ bot_handle_callback() {
                  || tg_edit "$chat_id" "$msg_id" "$s" "$(kbd_back)" ;;
 
         promo)
-            local pt="<b>🏢 Хостинг, который работает</b>\n\n<b>🌍 РФ и Европа</b>\n👉 https://vk.cc/ct29NQ\n\n<code>OFF60</code> — 60% скидка\n<code>antenka20</code> — +20% (3мес)\n<code>antenka6</code> — +15% (6мес)\n<code>antenka12</code> — +5% (12мес)\n\n<b>🇧🇾 Беларусь</b>\n👉 https://vk.cc/cUxAhj\n<code>OFF60</code> — 60% скидка"
+            local pt="<b>🏢 Хостинг, который работает</b>\n\n<b>🌍 РФ и Европа</b>\n👉 https://vk.cc/ct29NQ\n\n<code>OFF60</code> — 60% скидка\n<code>PROMO20</code> — +20% (3мес)\n<code>PROMO6</code> — +15% (6мес)\n<code>PROMO12</code> — +5% (12мес)\n\n<b>🇧🇾 Беларусь</b>\n👉 https://vk.cc/cUxAhj\n<code>OFF60</code> — 60% скидка"
             [ "$use_send" -eq 1 ] && tg_send "$chat_id" "$pt" "$(kbd_back)" > /dev/null \
                 || tg_edit "$chat_id" "$msg_id" "$pt" "$(kbd_back)" ;;
 
@@ -3059,7 +3059,7 @@ show_promo() {
     echo -e "${MAGENTA}║ ХОСТИНГ СО СКИДКОЙ ДО -60%                                 ║${NC}"
     echo -e "${MAGENTA}╚══════════════════════════════════════════════════════════════╝${NC}"
     echo -e "\n${CYAN}🌍 РФ И ЕВРОПА${NC}\n${WHITE} >>> https://vk.cc/ct29NQ${NC}"
-    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "60% скидка" "antenka20" "+20% (3мес)" "antenka6" "+15% (6мес)" "antenka12" "+5% (12мес)"
+    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "60% скидка" "PROMO20" "+20% (3мес)" "PROMO6" "+15% (6мес)" "PROMO12" "+5% (12мес)"
     echo -e "\n${CYAN}🇧🇾 БЕЛАРУСЬ${NC}\n${WHITE} >>> https://vk.cc/cUxAhj${NC}"
     printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "60% скидка"
     echo -e "\n${YELLOW}QR-код... (3с)${NC}"; for i in 3 2 1; do echo -ne "$i..."; sleep 1; done; echo ""
@@ -3101,7 +3101,7 @@ show_menu() {
         clear
         echo -e "${MAGENTA}******************************************************"
         echo " potap1978  ·  Kaskad PRO v${KASKAD_VERSION}"
-        echo " YouTube: https://www.youtube.com/@antenkaru"
+        echo " YouTube: https://www.youtube.com/"
         echo -e "******************************************************${NC}"
         echo -e "${WHITE}IP: ${GREEN}${MY_IP}${NC}  ${WHITE}Iface: ${CYAN}${IFACE}${NC}"
         echo -e "------------------------------------------------------"

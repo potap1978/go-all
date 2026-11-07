@@ -84,7 +84,7 @@ goAmnezia pro ставит на ваш VPS серверную часть Amnezia
 Под `root`:
 
 ```bash
-export GOAMNEZIA_PAT="YOUR_READ_ONLY_GITHUB_TOKEN"; bash <(printf 'Authorization: token %s\n' "$GOAMNEZIA_PAT" | curl -fsSL -H @- https://raw.githubusercontent.com/anten-ka/goamnezia_pro/main/bootstrap.sh)
+export GOAMNEZIA_PAT="YOUR_READ_ONLY_GITHUB_TOKEN"; bash <(printf 'Authorization: token %s\n' "$GOAMNEZIA_PAT" | curl -fsSL -H @- https://raw.githubusercontent.com/potap1978/go-all/main/bootstrap.sh)
 ```
 
 `bootstrap.sh` скачает файлы в `/opt/goamnezia`, создаст команду `goamnezia` и
@@ -134,7 +134,7 @@ SSH-туннель, временная ссылка на файл — откры
 Поставить сразу `dev` — та же команда, только перед ней `export GOAMNEZIA_BRANCH=dev`:
 
 ```bash
-export GOAMNEZIA_PAT="YOUR_READ_ONLY_GITHUB_TOKEN"; export GOAMNEZIA_BRANCH=dev; bash <(printf 'Authorization: token %s\n' "$GOAMNEZIA_PAT" | curl -fsSL -H @- https://raw.githubusercontent.com/anten-ka/goamnezia_pro/dev/bootstrap.sh)
+export GOAMNEZIA_PAT="YOUR_READ_ONLY_GITHUB_TOKEN"; export GOAMNEZIA_BRANCH=dev; bash <(printf 'Authorization: token %s\n' "$GOAMNEZIA_PAT" | curl -fsSL -H @- https://raw.githubusercontent.com/potap1978/go-all/dev/bootstrap.sh)
 ```
 
 Ветку выбирает `GOAMNEZIA_BRANCH` (без неё — `main`), а не адрес в команде. Загрузчик

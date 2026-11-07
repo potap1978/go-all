@@ -58,6 +58,12 @@ class TlsWorld(object):
             self.enabled_world()
         for k in ("wg", "sstp", "ocserv"):
             self.cli("gw", "inbound", "install", k)
+        # the records as 3.3.7.17 made them (no ``tls`` — «1.2 и 1.3»): a NEW inbound has «только 1.2» since 06.11
+        # (tests/test_3318_tls12_h2.py)
+        st = state.load()
+        for k in ("sstp", "ocserv"):
+            self.assertEqual(model.inbound(st, k).pop("tls"), {"versions": "1.2"})
+        state.save(st)
         self.cli("gw", "user", "add", "Мама")
         self.cli("gw", "device", "add", "Мама", "Ноутбук", "--platform", "windows", "--access", "sstp")
         self.cli("gw", "device", "add", "Мама", "Роутер", "--platform", "mikrotik", "--access", "sstp")
@@ -263,10 +269,11 @@ class TlsSettingsTest(TlsWorld, CliGwCase):
         v = ops.inbound_settings_view(self.w.runner, "sstp")
         self.assertEqual(v["tls"]["cur"], "1.2-1.3")
         self.assertEqual([c["value"] for c in v["tls"]["choices"]], ["1.2-1.3", "1.3", "1.2"])
-        self.assertEqual(v["tls"]["choices"][2]["hint"], "если хостер или сеть ломают TLS 1.3")
+        self.assertEqual(v["tls"]["choices"][2]["hint"], "рекомендуем: работает стабильнее, фильтры режут реже")
         self.assertIsNone(ops.inbound_settings_view(self.w.runner, "wg")["tls"])
         out, _ = self.cli("gw", "inbound", "show", "sstp")
-        self.assertIn("  TLS: 1.2 и 1.3 (можно: только 1.3, только 1.2 — если хостер или сеть ломают TLS 1.3)", out)
+        self.assertIn("  TLS: 1.2 и 1.3 (можно: только 1.3, только 1.2 — рекомендуем: работает стабильнее, фильтры режут реже)",
+                      out)
         out, _ = self.cli("gw", "inbound", "set", "sstp", "--tls", "1.3", "--dry")
         self.assertIn("TLS 1.2 и 1.3 → только 1.3", out)
         self.assertIn("Windows 10 и MikroTik", out)
@@ -379,7 +386,8 @@ class VlessTlsTest(FrontCase):
         self.assertEqual(self.vless_ib()["streamSettings"]["tlsSettings"]["minVersion"], "1.2")
         v = ops.inbound_settings_view(self.w.runner, "vless")["tls"]
         self.assertEqual([c["value"] for c in v["choices"]], ["1.2-1.3", "1.3"])          # no «только 1.2»
-        self.assertIn("закрывает TLS 1.2 для сайта за VLESS", v["note"])
+        self.assertIn("закрывает TLS 1.2 и для сайта за VLESS", v["note"])
+        self.assertIn("«только 1.2» здесь нет", v["note"])
         plan = ops.inbound_settings(self.w.runner, "vless", tls="1.3", dry=True)["plan"]
         self.assertTrue(plan["via_xray"] and plan["need_yes"])                            # З-6
         self.assertEqual([r["word"] for r in plan["restart"]["rows"]], ["xray"])

@@ -462,7 +462,11 @@ class XrayOfANodeTest(FrontCase):
         ib["listen"] = sni443.sock_path("tls") + ",0660"
         ib["streamSettings"]["sockopt"] = {"acceptProxyProtocol": True}
         self.assertEqual(on, want)
-        self.assertEqual(ib["settings"]["fallbacks"], [{"dest": paths.P("/run/kaskad-vless/site.sock"), "xver": 1}])
+        # the router reads only the SNI (ssl_preread): the ALPN and both fallbacks of a new inbound stay xray's
+        self.assertEqual(ib["settings"]["fallbacks"], [{"dest": paths.P("/run/kaskad-vless/site.sock"), "xver": 1},
+                                                       {"alpn": "h2", "dest": paths.P("/run/kaskad-vless/site-h2.sock"),
+                                                        "xver": 1}])
+        self.assertEqual(ib["streamSettings"]["tlsSettings"]["alpn"], ["h2", "http/1.1"])
 
 
 from kaskad import nft                                                     # noqa: E402

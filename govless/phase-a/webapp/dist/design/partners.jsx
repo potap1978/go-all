@@ -30,8 +30,8 @@ const PART = {
     cardsLabel: "Карты",
     promoH1: [
       { code:"OFF60",     d:"60% скидка",                                            badge:"−60%" },
-      { code:"antenka20", d:"+20% к балансу и 3% скидка при оплате за 3 мес.", badge:"+20% / +3%" },
-      { code:"antenka6",  d:"+15% к балансу и 5% скидка при оплате за 6 мес.", badge:"+15% / +5%" },
+      { code:"potap197820", d:"+20% к балансу и 3% скидка при оплате за 3 мес.", badge:"+20% / +3%" },
+      { code:"potap19786",  d:"+15% к балансу и 5% скидка при оплате за 6 мес.", badge:"+15% / +5%" },
     ],
     promoH2: [
       { code:"OFF60",     d:"60% скидка",                                            badge:"−60%" },
@@ -77,8 +77,8 @@ const PART = {
     cardsLabel: "Cards",
     promoH1: [
       { code:"OFF60",     d:"60% off",                                  badge:"−60%" },
-      { code:"antenka20", d:"+20% balance & 3% off the 3-month plan",   badge:"+20% / +3%" },
-      { code:"antenka6",  d:"+15% balance & 5% off the 6-month plan",   badge:"+15% / +5%" },
+      { code:"potap197820", d:"+20% balance & 3% off the 3-month plan",   badge:"+20% / +3%" },
+      { code:"potap19786",  d:"+15% balance & 5% off the 6-month plan",   badge:"+15% / +5%" },
     ],
     promoH2: [
       { code:"OFF60",     d:"60% off",                                  badge:"−60%" },

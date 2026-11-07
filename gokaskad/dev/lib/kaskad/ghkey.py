@@ -34,11 +34,18 @@ from . import paths, util
 from .i18n import tr
 
 KEY_RE = re.compile(r"(?:ghp_|github_pat_)[A-Za-z0-9_]{20,240}")           # whole string (fullmatch): no "\n" at the end
-REPO = os.environ.get("AWG_REPO") or "potap1978/go-all"   # the repository of the core (awg.CORE_REPO)
-REFS = ("dev", "main")                                     # its branches, in the order fetch_core tries them
+REPO = os.environ.get("AWG_REPO") or "potap1978/go-all"      # the repository of the core (awg.CORE_REPO)
+REFS = ("dev", "main")                                      # logical refs, in the order fetch_core tries them
 
 def core_path(ref):
-    return {"dev": ("main", "gokaskad/dev/"), "main": ("main", "gokaskad/"), "test": ("main", "gokaskad/test/")}.get(ref, ("main", "gokaskad/"))
+    """(branch, subdir) of the repository where bin/ of the core lives for a logical ref."""
+    if ref == "dev":
+        return "main", "gokaskad/dev/"
+    if ref == "main":
+        return "main", "gokaskad/"
+    if ref == "test":
+        return "main", "gokaskad/test/"
+    return "main", "gokaskad/%s/" % ref
 OURS = ("bot", "config")                 # the sources save() and delete() write
 CHECK_TIMEOUT = 10                       # s per request; main, then test — at most two
 CHECK_FILE = "bin/awg-linux-amd64"       # the smallest file of the core: what fetch_core downloads

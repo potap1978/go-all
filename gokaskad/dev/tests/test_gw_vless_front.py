@@ -132,12 +132,14 @@ class SiteModeSwitchesVlessTest(FrontCase):
         ss = ib["streamSettings"]
         self.assertEqual(ss["security"], "tls")
         tls = ss["tlsSettings"]
-        self.assertEqual((tls["serverName"], tls["rejectUnknownSni"], tls["alpn"]), (DOMAIN, True, ["http/1.1"]))
+        # a new inbound (3.3.7.18, решение владельца 06.11): HTTP/2 on the server too, h2 first
+        self.assertEqual((tls["serverName"], tls["rejectUnknownSni"], tls["alpn"]), (DOMAIN, True, ["h2", "http/1.1"]))
         chain, key = vin.tls_files()
         # no ocspStapling (T-M6-qs330b №14): Let's Encrypt has no OCSP — xray warned at every start; the hourly hot
         # reload of the files stays (xray's default)
         self.assertEqual(tls["certificates"], [{"certificateFile": chain, "keyFile": key}])
-        self.assertEqual(ib["settings"]["fallbacks"], [{"dest": front.sock_path(), "xver": 1}])
+        self.assertEqual(ib["settings"]["fallbacks"], [{"dest": front.sock_path(), "xver": 1},
+                                                       {"alpn": "h2", "dest": front.h2c_path(), "xver": 1}])
         self.assertEqual(ib["settings"]["clients"][0]["flow"], "xtls-rprx-vision")
         self.assertNotIn("realitySettings", ss)
         with open(key, "rb") as f, open(os.path.join(paths.P("/etc/kaskad/site/tls/current"), "privkey.pem"),
@@ -148,6 +150,8 @@ class SiteModeSwitchesVlessTest(FrontCase):
         # nginx: behind xray — the socket with the PROXY protocol, no TCP 443, no TLS of its own
         text = self.vhost()
         self.assertIn("listen unix:%s proxy_protocol;" % front.sock_path(), text)
+        self.assertIn("listen unix:%s http2 proxy_protocol;" % front.h2c_path(), text)      # nginx 1.24 of the fake
+        self.assertTrue(front.nginx_h2c())
         self.assertIn("real_ip_header proxy_protocol;", text)
         self.assertIn("set_real_ip_from unix:;", text)
         self.assertIn("absolute_redirect off;", text)
@@ -164,8 +168,9 @@ class SiteModeSwitchesVlessTest(FrontCase):
         # the link: TLS, the domain, no Reality keys
         u, q, doc = self.link(self.dev["id"])
         self.assertEqual((u.username, u.hostname, u.port), (uid, DOMAIN, 443))
+        # a new inbound (3.3.7.18, решение владельца 06.11): ALPN h2 + http/1.1 in the link, as on the server
         self.assertEqual((q["security"], q["sni"], q["alpn"], q["flow"], q["fp"]),
-                         ("tls", DOMAIN, "http/1.1", "xtls-rprx-vision", "chrome"))
+                         ("tls", DOMAIN, "h2,http/1.1", "xtls-rprx-vision", "chrome"))
         self.assertNotIn("pbk", q)
         self.assertNotIn("sid", q)
         self.assertIn("VLESS TLS", doc["items"][0]["title"])

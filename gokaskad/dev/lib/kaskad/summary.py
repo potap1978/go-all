@@ -73,6 +73,7 @@ ADVICE = {
     "policy_rc_d": 16,
     "state": 16,
     "site_cert": 19,
+    "panel_cert": 0,            # R-3318a: the commands are in the text of the problem (ipcert, site cert-installed)
     "site_nginx": 19,
     "net": 16,
     "exits_same": 8,            # the pool is deleted from in 8 → 7 → F3 (stand T-335-release С1), not in 17 → 3
@@ -364,6 +365,24 @@ def summary(check=False, runner=None):
     gone = _addresses_gone(adoc, st)
     if gone:
         probs.append(problem("gw_host_gone", gone, "rule"))
+    # 8. R-3318a п. 2: the port of the links of people serves the node's self-signed certificate — no app of the
+    # subscription and no browser trusts it (files only: the panel settings, the copies of the certificates)
+    try:
+        from .panel import conf
+        links = conf.links_cert_warning()
+    except Exception:                                   # noqa: BLE001 — a broken panel never breaks the header
+        links = ""
+    if links:
+        probs.append(problem("panel_cert", links, "rule"))
+    # 9. REV-3318-post-stand З-2: the restart of xray after the answer of the panel failed — the write said «готово»,
+    # xray may still run the settings of before (files only: ``xray.after_failed``, gone once a render is applied)
+    try:
+        from .gw import xray
+        failed = xray.after_failed_text() if on else ""
+    except Exception:                                   # noqa: BLE001 — a broken mark never breaks the header
+        failed = ""
+    if failed:
+        probs.append(problem("gw_xray_after", failed, "rule"))
     doc["problems"] = dedupe(probs)
     return doc
 

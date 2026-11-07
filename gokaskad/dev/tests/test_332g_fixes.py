@@ -257,7 +257,7 @@ console.log(JSON.stringify(out));
         self.assertFalse(got["threw"])
 
     def test_guide_label_and_file_url(self):
-        """№18: «наша инструкция» only for anten-ka.com itself; file.url only of /p/…/file/…"""
+        """№18: «наша инструкция» only for example.com itself; file.url only of /p/…/file/…"""
         js = prelude() + r"""
 const base = { kind: "awg3", os: "keenetic", items: [{ format: "conf", filename: "a.conf", body: "", file: "", notes: [] }], support: { level: "native" } };
 const f = (file) => { const r = JSON.parse(JSON.stringify(base)); r.items[0].file = file; return G.model(r, {}).rt.file; };
@@ -268,8 +268,8 @@ const g = G.mount({ viewer: "admin", lang: "ru", onProto: () => {} });
 document.body.appendChild(g.el);
 const lab = (url) => { g.set({ kind: "vless", os: "mikrotik", items: [], support: { level: "workaround", guide: url } }); 
   const a = g.el.all((n) => n.tagName === "A" && n.getAttribute("href") === url)[0]; return a ? a.textContent : null; };
-out.ours = lab("https://anten-ka.com/guides/no30/"); out.www = lab("https://www.anten-ka.com/x");
-out.fake = lab("https://x.example/?anten-ka.com"); out.fake2 = lab("https://anten-ka.com.evil.example/");
+out.ours = lab("#"); out.www = lab("https://www.example.com/x");
+out.fake = lab("https://x.example/?example.com"); out.fake2 = lab("https://example.com.evil.example/");
 console.log(JSON.stringify(out));
 """
         got = run_node(js)

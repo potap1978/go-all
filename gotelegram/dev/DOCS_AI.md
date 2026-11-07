@@ -7,7 +7,7 @@
 
 
 **Версия:** 2.6.0
-**Репозиторий:** `anten-ka/gotelegram_pro`
+**Репозиторий:** `potap1978/go-all`
 **Активная ветка:** `main` — основной код и продакшен. `beta` и `alpha` существуют для следующих сборок.
 **Целевая ОС:** Ubuntu 20.04+, Debian 11+
 
@@ -43,10 +43,10 @@ goTelegram Pro — это менеджер MTProxy для Telegram, собран
 Архитектура stealth-режима:
 ```
 Клиент Telegram  ──┐
-                   ├─► anten-ka.com:443 (telemt, 0.0.0.0:443)
+                   ├─► example.com:443 (telemt, 0.0.0.0:443)
 Обычный браузер ───┘                 │
                                      │  dns_overrides:
-                                     ▼  "anten-ka.com:8443:127.0.0.1"
+                                     ▼  "example.com:8443:127.0.0.1"
                             127.0.0.1:8443 (nginx)
                                      │
                                      ▼
@@ -65,7 +65,7 @@ tls_domain = google.com (или любой из QUICK_DOMAINS)
 ## 2. Репозиторий и ветки
 
 ```
-anten-ka/gotelegram_pro
+potap1978/go-all
 ├── main          ← продакшен и дефолтная установка
 ├── beta          ← следующая публичная сборка для проверки пользователями
 └── alpha         ← ранние личные сборки владельца
@@ -174,7 +174,7 @@ port = 443
 listen_addr_ipv4 = "0.0.0.0"
 
 [censorship]
-tls_domain = "anten-ka.com"
+tls_domain = "example.com"
 mask = true
 mask_port = 8443
 tls_emulation = false   # false → mask-трафик идёт на mask_port, nginx имеет свой Let's Encrypt cert
@@ -183,7 +183,7 @@ tls_emulation = false   # false → mask-трафик идёт на mask_port, n
 main = "HEX_SECRET_32"
 
 [network]
-dns_overrides = ["anten-ka.com:8443:127.0.0.1"]
+dns_overrides = ["example.com:8443:127.0.0.1"]
 # формат host:port:ip — именно три поля через двоеточие
 ```
 
@@ -220,7 +220,7 @@ drop-in'ы в `/etc/sysctl.d/`). См. §10 баг #29.
 
 ### Почему `unknown_sni_action = Drop` нас кусал
 
-В Pro-режиме при старом конфиге с `tls_domain = anten-ka.com` telemt дропает всех клиентов, которые приходят с другим SNI. Если потом перегенерировать конфиг в Lite (`tls_domain = google.com`), но НЕ перезапустить telemt полноценно (`systemctl start` no-op на живом сервисе), то у telemt в памяти остаётся старое `anten-ka.com`, и клиенты с SNI=google.com дропаются. Симптом пользователя: «ключ Lite не работает, telemt живой». Фикс — в `start_telemt()`, см. раздел 10, баг #23.
+В Pro-режиме при старом конфиге с `tls_domain = example.com` telemt дропает всех клиентов, которые приходят с другим SNI. Если потом перегенерировать конфиг в Lite (`tls_domain = google.com`), но НЕ перезапустить telemt полноценно (`systemctl start` no-op на живом сервисе), то у telemt в памяти остаётся старое `example.com`, и клиенты с SNI=google.com дропаются. Симптом пользователя: «ключ Lite не работает, telemt живой». Фикс — в `start_telemt()`, см. раздел 10, баг #23.
 
 ### Fake-TLS секрет (ee-формат)
 
@@ -389,7 +389,7 @@ SSH-выбор (`select_template`): страницы по 25, `n`/`p`, слов�
 20. **bootstrap.sh** — скачивание приватного репо через `raw.githubusercontent.com/.../bootstrap.sh?token=...`, создание symlink, запуск install.sh.
 21. **КРИТИЧЕСКИЙ StartBootstrap dist/** — sb_* шаблоны хранят production в `dist/`. Фикс: клонируем в `$sb_tmp`, проверяем `dist/index.html`, копируем `dist/*` в `$clone_dir`, + universal fallback через `find`.
 22. **templates_catalog.sh ls stdout leak** — `ls -la` в блоке ошибки `download_template` шёл в stdout. Фикс: `>&2`.
-23. **КРИТИЧЕСКИЙ start_telemt stale config (v2.4.1)** — `systemctl start` это no-op для уже активного сервиса. После переустановки Lite поверх Pro конфиг на диске менялся, но telemt держал в памяти старый `tls_domain=anten-ka.com` и дропал клиентов с SNI=google.com. Фикс: `start_telemt` теперь делает `restart` если сервис уже активен. См. `lib/telemt.sh:189-213`.
+23. **КРИТИЧЕСКИЙ start_telemt stale config (v2.4.1)** — `systemctl start` это no-op для уже активного сервиса. После переустановки Lite поверх Pro конфиг на диске менялся, но telemt держал в памяти старый `tls_domain=example.com` и дропал клиентов с SNI=google.com. Фикс: `start_telemt` теперь делает `restart` если сервис уже активен. См. `lib/telemt.sh:189-213`.
 24. **КРИТИЧЕСКИЙ safe_edit_message TypeError (v2.4.2)** — в iter2 аудите субагент нашёл: `cb_pro_confirm` в success-пути вызывал `safe_edit_message(query, text, ..., disable_web_page_preview=True)`, но сигнатура обёртки этот kwarg не принимала. Runtime TypeError прямо в хэппи-пути смены шаблона из бота. Фикс: добавлен `disable_web_page_preview: Optional[bool] = None` + условный форвард через `**kwargs`.
 25. **template_id field name mismatch (v2.4.2)** — `save_gotelegram_config` всегда писал ключ `template_id`, но `bot.py` читал `config.get('template')` и писал `config['template']` в `handle_text_message`. Результат: статус шаблона в боте никогда не отображался, а поле в JSON появлялось фантомно и не использовалось. Фикс: везде только `template_id`. Исторические чтения совместимы через `config.get("template_id") or config.get("template")` для legacy конфигов.
 26. **jq 1.5 compat в bot_update_config_field (v2.4.2)** — использовалось `jq '... | .updated_at = (now | todate)'`, но фильтр `now|todate` только с jq 1.6. На Debian 10 jq 1.5 падал с syntax error, config не обновлялся. Фикс: генерим timestamp через `date -Iseconds` в shell и передаём через `jq --arg t`.
@@ -546,7 +546,7 @@ Traffic retention: обе CSV-истории хранятся максимум 3
    ```python
    import os, base64, json, urllib.request, ssl
    TOKEN = os.environ["GOTELEGRAM_PAT"]
-   REPO = "anten-ka/gotelegram_pro"
+   REPO = "potap1978/go-all"
    BRANCH = "main"  # или beta/alpha для соответствующей ветки
    API = f"https://api.github.com/repos/{REPO}"
    headers = {

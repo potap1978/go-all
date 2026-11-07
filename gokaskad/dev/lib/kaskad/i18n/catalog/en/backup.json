@@ -160,5 +160,9 @@
  "backup.warn.site_back": "the site on the domain {domain} did not come back on: {error}",
  "backup.warn.use_back": "{title} did not go back to the certificate of the domain {domain}: {error}",
  "backup.warn.panel_reload": "the panel didn’t reload its settings: {error}",
- "backup.note.vless_consent": "VLESS: the consent to Reality in the copy was given for another domain ({domain}) — not taken; the server switches to TLS when it can (with devices — a recommendation with the price)"
+ "backup.note.vless_consent": "VLESS: the consent to Reality in the copy was given for another domain ({domain}) — not taken; the server switches to TLS when it can (with devices — a recommendation with the price)",
+ "backup.note.vless_vk": "The copy’s VLESS masking site {site} belongs to the VK group: with goInstaller’s “Scanner protection” Reality doesn’t work with it. The site was taken as it is (the devices’ links don’t change) — change it in “VLESS masking” if the protection is on here.",
+ "backup.preview.pool_bad": "The copy holds a protocol network this version doesn’t accept: {pools}. Make the copy again on the server it came from, or put the protocol back on its standard network there.",
+ "backup.preview.base_bad": "The copy holds a wrong gateway network {base} — the gateway can’t be restored from it.",
+ "backup.preview.base_busy": "The gateway network of the copy {base} (the protocol networks are inside it) is taken on this server: {why}. Free it (Docker, another VPN) and try again — otherwise the devices of the copy won’t connect."
 }

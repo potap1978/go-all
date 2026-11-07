@@ -82,6 +82,7 @@ when they differ, so neither a restart of the collector nor a reboot leaves the 
 """
 
 import calendar
+import contextlib
 import glob
 import json
 import math
@@ -719,6 +720,87 @@ def feed_events(events):
             open_[ends[kind]] = []
         out.append(e)
     return out
+
+
+# ── «Очистить» списка событий (3.3.7.18 В2) ──────────────────────────────────
+# The list of the panel starts anew: the events up to a moment are hidden from it — live.json keeps them (the bot
+# holds an outage by its node_offline, a restarted collector finds the open one; the journal /var/log/kaskad.log is
+# never touched). The mark only goes forward; no file — nothing hidden.
+
+CLEARED_SKEW = 120          # s: a mark further ahead of the clock of the server — the clock went back (REV-3318c З-3)
+
+
+def cleared(now=None):
+    """``ts`` up to which (inclusive) the events are hidden from the list (``clear_feed``), 0 — none. A mark ahead of
+    the clock by more than CLEARED_SKEW s is none (REV-3318c З-3): ``clear_feed`` never sets one past «now», so the
+    clock went back after «Очистить» (NTP) — kept, it would hide every new event until the clock catches up with it."""
+    doc = snapshot.read_json(paths.events_cleared(), None)
+    v = _int(doc.get("before")) if isinstance(doc, dict) else None
+    if not v or v <= 0:
+        return 0
+    return 0 if v > (time.time() if now is None else now) + CLEARED_SKEW else v
+
+
+def shown(events, before=None):
+    """``events`` of the feed without those up to the mark (``before``: read now when None); one without ``ts``
+    stays, and so does an outage going on (REV-3318c З-2: ``going``) — «Очистить» hides only what is over."""
+    before = cleared() if before is None else before
+    evs = list(events or [])
+    if not before:
+        return evs
+    on = going(evs)
+    return [e for i, e in enumerate(evs)
+            if not isinstance(e, dict) or i in on or (_ts(e.get("ts")) or before + 1) > before]
+
+
+def going(events):
+    """Indexes in ``events`` (in the order of the file) of the outages going on: a start of OUTAGE_PAIRS with no end
+    of its own after it — the line «Сервер без связи» of the feed (``feed_events`` keeps it till the end comes)."""
+    ends = dict((v, k) for k, v in OUTAGE_PAIRS.items())
+    open_ = dict((k, []) for k in OUTAGE_PAIRS)
+    for i, e in enumerate(events or []):
+        kind = e.get("kind") if isinstance(e, dict) else None
+        if kind in open_:
+            open_[kind].append(i)
+        elif kind in ends:
+            open_[ends[kind]] = []
+    return set(i for v in open_.values() for i in v)
+
+
+@contextlib.contextmanager
+def _mark_locked():
+    """One «Очистить» at a time among the panel, its threads and ``kaskadctl gw events clear`` (REV-3318c П-3): read,
+    max, write of the mark under ``flock`` of /run/kaskad/events-cleared.lock — two at once never write the smaller
+    mark last. No lock (no run dir) — the write goes on without it: the worst is some hidden lines back."""
+    fd = None
+    try:
+        util.ensure_run_dir()
+        fd = os.open(os.path.join(paths.run_dir(), "events-cleared.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+            fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)                            # closing the descriptor lets the lock go
+
+
+def clear_feed(before=None, now=None):
+    """«Очистить»: hide the events with ``ts`` ≤ ``before`` (now when None; never past now — a page with a fast clock
+    hides nothing that has not come yet) — the mark only goes forward (``_mark_locked``). -> {"before", "hidden"}
+    (``hidden`` — the events of live.json that the list does not show any more)."""
+    now = int(time.time() if now is None else now)
+    want = now if before is None else min(int(before), now)
+    with _mark_locked():
+        mark = max(cleared(now), want)
+        util.atomic_write(paths.events_cleared(), json.dumps({"before": mark, "at": now}), 0o644)
+    doc, _ = read()
+    evs = feed_events((doc or {}).get("events") or [])
+    return {"before": mark, "hidden": len(evs) - len(shown(evs, mark))}
 
 
 def outage_open():

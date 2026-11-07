@@ -23,3 +23,8 @@ def route_of(st, device):
     if isinstance(route, str):
         route = {"via": route, "fail": "block"}
     return route
+
+
+def client_host(st):
+    """The name of the settings (R-3318a, ``model.client_host``): no site in these tests — ``gateway.host`` as set."""
+    return str((st.get("gateway") or {}).get("host") or "")

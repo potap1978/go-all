@@ -22,7 +22,7 @@ WEB_PREFIX = "webui-ui"
 WEB_DST = ROOT / "godns-web" / "static" / "lang"
 
 HEADER = """#!/bin/bash
-# goDNS — Copyright (c) 2026 anten-ka. All rights reserved.
+# goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
 # ЭТОТ ФАЙЛ СГЕНЕРИРОВАН. Руками не править.
 # Источник: .i18n-keys/*.tsv  →  python3 tools/build-lang.py

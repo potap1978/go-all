@@ -217,7 +217,7 @@
  "setup.steps.ghFromEnv": "из окружения",
  "setup.steps.ghFromGoinstaller": "из goInstaller",
  "setup.steps.ghNoAnswer": "GitHub не ответил.",
- "setup.steps.ghNone": "Ключа GitHub нет. Для ядра AmneziaWG он не нужен — ядро скачивается из публичного репозитория. Ключ нужен лишь для каталога шаблонов сайта (приватный репозиторий) и при лимите GitHub. Вставьте ключ ghp_… или github_pat_… либо пропустите этот шаг.",
+ "setup.steps.ghNone": "Ключа GitHub нет: без него ядро AmneziaWG не скачается. Вставьте ключ ghp_… или github_pat_… — его дают вместе с Kaskad PRO.",
  "setup.steps.ghOk": "Ключ GitHub работает.",
  "setup.steps.ghRejected": "GitHub не принял ключ.",
  "setup.steps.ghSaveAnyway": "Сохранить без проверки",

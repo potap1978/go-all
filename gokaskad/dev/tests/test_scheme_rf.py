@@ -59,7 +59,7 @@ class SchemeRfTest(RfCase):
         status, body = self.refused({"intents": [{"type": "route", "device": "d-00000002", "via": "block"}, RU_D1]})
         self.assertEqual((status, body["code"]), (409, errors.CONFLICT))
         self.assertEqual(body["data"]["need"], "rf_consent")              # З7: data reaches the answer
-        self.assertIn("Скрипт не используется на территории РФ", body["data"]["consent"])
+        self.assertIn("Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta", body["data"]["consent"])
         self.assertEqual(self.raw(), before)                              # neither intent of the batch
         self.assertEqual(self.w.runner.calls[n:], [])
 

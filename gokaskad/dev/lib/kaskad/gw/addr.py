@@ -21,11 +21,21 @@ Adapters (work package 5) call ``subnet(kind)`` without the state and ``allocate
 a pool key (wg, awg1-3, ovpn_u, ovpn_t, ocserv) and get the address string. Without ``st`` the base is
 the one of the state being applied (``using(st)`` — the core wraps every adapter call in it), else the
 saved state.json.
+
+3.3.7.18 Г (SPEC-R1 F5, «сеть протокола»): a pool may have its own /24 — ``gateway.net.pools = {pool: "10.77.142.0/24"}``,
+an absolute CIDR, only for the pools that are not at their octet above (no field — the table above, the state of every
+version before). Its own /24 is always INSIDE the base: the kill switch (ip rules ``from <base>``), ``gw_nets``, the
+client-ip-range of accel-ppp and the DNS .0.1 stay as they are — nothing of nft or routing knows a pool. Read softly
+(``pool_nets``): a /24 outside the base, the /24 of the DNS (.0.x) or one overlapping another pool is not taken — the
+pool keeps its octet and ``rejected_pools`` names it. A /24 of a pool with no own one (its octet) is never given to
+another pool. A NEW inbound gets a random free /24 (``pick_pool``, the generator ``POOL_RNG`` — tests replace it); the
+environment ``KASKAD_POOL_PICK=standard`` keeps the octets (the old layout: the tests of before, a stand that wants it).
 """
 
 import contextlib
 import ipaddress
 import os
+import random
 
 from .. import paths
 from ..errors import KaskadError, StateError
@@ -48,7 +58,10 @@ OWN_IFACES = ("kgw", "kawg", "ppp", "vpns")    # kgw-* inbounds (ocserv: kgw-oc*
 OWN_TABLES = ("199", "200", "220")  # kill switch, TPROXY table, strongSwan's table
 
 _CURRENT = []                       # states being applied (innermost last)
-_SAVED = {}                         # (mtime, size) -> base of state.json
+_SAVED = {}                         # (mtime, size) -> {"base", "pools"} of state.json
+_NETS = {}                          # (base, raw pools) -> (the nets of every pool, the own /24 not taken)
+POOL_RNG = random.SystemRandom()    # the generator of ``pick_pool`` (a test puts random.Random(seed) here)
+POOL_PICK_ENV = "KASKAD_POOL_PICK"  # "standard" — a new inbound keeps the octet of its pool
 
 
 @contextlib.contextmanager
@@ -98,51 +111,156 @@ def new_base(value):
     return net
 
 
-def home_clash(base):
+def home_clash(base, st=None):
     """Е2: the /24 of the gateway in ``base`` (its DNS .0.x and every pool) equal to a popular home network ->
-    [str /24], in the order of the third octet."""
+    [str /24], in the order of the third octet. ``st`` — the pools at the offsets they have in it (their own /24 moved
+    with the base as ``rebase`` moves them); without — at their octets."""
     b = parse_base(base) if not isinstance(base, ipaddress.IPv4Network) else base
-    nets = [ipaddress.IPv4Network((int(b.network_address) + o * 256, 24))
-            for o in sorted(set([0] + list(POOL_OCTET.values())))]
+    offs = list(POOL_OCTET.values())
+    if st is not None:
+        try:
+            cur = parse_base(_net_raw(st).get("base") or DEFAULT_BASE)      # ``base`` is the argument here
+            offs = [(int(n.network_address) - int(cur.network_address)) // 256 for n in pool_nets(st).values()]
+        except StateError:                              # a hint never raises: the octets
+            pass
+    nets = [ipaddress.IPv4Network((int(b.network_address) + o * 256, 24)) for o in sorted(set([0] + offs))]
     return [str(n) for n in nets if n in HOME_NETS]
 
 
-def _saved_base():
+def _saved_net():
+    """{"base", "pools"} of the saved state.json (cached by its mtime and size)."""
     p = paths.state()
     try:
         s = os.stat(p)
     except OSError:
-        return None
+        return {}
     key = (p, s.st_mtime_ns, s.st_size)
     if key not in _SAVED:
         from .. import state
         try:
-            raw = (((state.load().get("gateway") or {}).get("net") or {}).get("base"))
+            net = ((state.load().get("gateway") or {}).get("net") or {})
         except StateError:
-            raw = None
+            net = {}
+        net = net if isinstance(net, dict) else {}
         _SAVED.clear()
-        _SAVED[key] = raw
+        _SAVED[key] = {"base": net.get("base"), "pools": dict(_raw_pools(net))}
     return _SAVED[key]
+
+
+def _net_raw(st=None):
+    """``gateway.net`` of ``st``; without it — of the state being applied (``using``), else of the saved state."""
+    if st is None and _CURRENT:
+        st = _CURRENT[-1]
+    if st is None:
+        return _saved_net()
+    net = (((st or {}).get("gateway") or {}).get("net"))
+    return net if isinstance(net, dict) else {}
+
+
+def _raw_pools(net):
+    """{pool: text} of ``gateway.net.pools`` — known pools and strings only (anything else is not read)."""
+    p = net.get("pools") if isinstance(net, dict) else None
+    if not isinstance(p, dict):
+        return {}
+    return dict((k, v) for k, v in p.items() if k in POOL_OCTET and isinstance(v, str))
 
 
 def base(st=None):
     """IPv4Network of the gateway's base: of ``st``; without it — of the state being applied
     (``using``), else of the saved state; the default if none says."""
-    if st is None and _CURRENT:
-        st = _CURRENT[-1]
-    if st is None:
-        raw = _saved_base()
-    else:
-        raw = (((st or {}).get("gateway") or {}).get("net") or {}).get("base")
-    return parse_base(raw or DEFAULT_BASE)
+    return parse_base(_net_raw(st).get("base") or DEFAULT_BASE)
+
+
+def _std_net(b, pool):
+    """The /24 of ``pool`` at its octet in the base ``b`` (the table of the module)."""
+    return ipaddress.IPv4Network((int(b.network_address) + POOL_OCTET[pool] * 256, 24))
+
+
+def dns_net(b):
+    """The /24 of the DNS of the gateway (.0.x of the base: kgw0, .0.1) — never a pool."""
+    return ipaddress.IPv4Network((int(b.network_address), 24))
+
+
+def _parse24(text):
+    try:
+        n = ipaddress.IPv4Network(str(text).strip())
+    except ValueError:
+        return None
+    return n if n.prefixlen == 24 else None
+
+
+def _compute(b, raw):
+    """(nets {pool: IPv4Network}, rejected {pool: text}): an own /24 is taken while it is a /24 inside ``b``, not the
+    /24 of the DNS and overlapping no other pool (the octet of a pool without its own, or an own one taken before it in
+    the order of POOL_OCTET); a /24 not taken — the pool is at its octet. A pool put back at its octet that overlaps an
+    own one taken — that own one is dropped as well, until nothing overlaps (an octet never overlaps another)."""
+    d24 = dns_net(b)
+    cand, bad = {}, {}
+    for p in POOL_OCTET:
+        if p not in raw:
+            continue
+        n = _parse24(raw[p])
+        if n is None or not n.subnet_of(b) or n.overlaps(d24):
+            bad[p] = raw[p]
+        else:
+            cand[p] = n
+    while True:
+        nets = dict((p, _std_net(b, p)) for p in POOL_OCTET if p not in cand)
+        drop = None
+        for p in POOL_OCTET:
+            if p not in cand:
+                continue
+            if any(cand[p].overlaps(x) for x in nets.values()):
+                drop = p
+                break
+            nets[p] = cand[p]
+        if drop is None:
+            return nets, bad
+        bad[drop] = raw[drop]
+        del cand[drop]
+
+
+def _resolved(st=None):
+    net = _net_raw(st)
+    b = parse_base(net.get("base") or DEFAULT_BASE)
+    raw = _raw_pools(net)
+    key = (str(b), tuple(sorted(raw.items())))
+    got = _NETS.get(key)
+    if got is None:
+        if len(_NETS) > 256:
+            _NETS.clear()
+        got = _NETS[key] = _compute(b, raw)
+    return got
+
+
+def pool_nets(st=None):
+    """{pool: IPv4Network} — the /24 of every pool now (its own one when taken, else its octet)."""
+    return dict(_resolved(st)[0])
+
+
+def own_pools(st=None):
+    """{pool: "a.b.c.0/24"} — the pools on an own /24 that is taken (not at their octet)."""
+    nets, bad = _resolved(st)
+    raw = _raw_pools(_net_raw(st))
+    return dict((p, str(nets[p])) for p in raw if p not in bad)
+
+
+def rejected_pools(st=None):
+    """{pool: text} — the own /24 of the state that is not taken (the pool works at its octet)."""
+    return dict(_resolved(st)[1])
+
+
+def standard_net(pool, st=None):
+    """The /24 of ``pool`` at its octet in the base of ``st``."""
+    if pool not in POOL_OCTET:
+        raise KaskadError(tr("gw_addr.err.unknown_pool", pool=repr(pool)))
+    return _std_net(base(st), pool)
 
 
 def _pool_net(pool, st=None):
     if pool not in POOL_OCTET:
         raise KaskadError(tr("gw_addr.err.unknown_pool", pool=repr(pool)))
-    b = base(st)
-    first = int(b.network_address) + POOL_OCTET[pool] * 256
-    return ipaddress.IPv4Network((first, 24))
+    return _resolved(st)[0][pool]
 
 
 def pools_of(kind):
@@ -181,8 +299,9 @@ def pool_of_ip(st, ip):
         a = ipaddress.IPv4Address(str(ip))
     except ValueError:
         return None
+    nets = _resolved(st)[0]
     for pool in POOL_OCTET:
-        if a in _pool_net(pool, st):
+        if a in nets[pool]:
             return pool
     return None
 
@@ -196,7 +315,7 @@ def valid_client_ip(st, ip, pool=None):
     p = pool_of_ip(st, a)
     if p is None or (pool is not None and p != pool):
         return False
-    host = int(a) - int(_pool_net(p, st).network_address)
+    host = int(a) - int(_resolved(st)[0][p].network_address)
     return FIRST_HOST <= host <= LAST_HOST
 
 
@@ -261,7 +380,8 @@ def release(st, device, kind):
 
 
 def rebase(st, old, new):
-    """Move every device address from base ``old`` to ``new`` (same offsets). Used when the base changes."""
+    """Move every device address from base ``old`` to ``new`` (same offsets). Used when the base changes. The own /24
+    of the pools (``gateway.net.pools``) inside ``old`` move by the same shift (3.3.7.18 Г)."""
     o, n = parse_base(old), parse_base(new)
     for d in ((st.get("gateway") or {}).get("devices") or []):
         ips = d.get("ips") or {}
@@ -272,6 +392,123 @@ def rebase(st, old, new):
                 continue
             if a in o:
                 ips[pool] = str(n.network_address + (int(a) - int(o.network_address)))
+    net = ((st.get("gateway") or {}).get("net"))
+    pools = net.get("pools") if isinstance(net, dict) else None
+    if isinstance(pools, dict):
+        for pool, text in list(pools.items()):
+            p = _parse24(text) if isinstance(text, str) else None
+            if p is not None and p.subnet_of(o):
+                pools[pool] = str(ipaddress.IPv4Network((int(n.network_address) + int(p.network_address)
+                                                         - int(o.network_address), 24)))
+
+
+# ── the own /24 of a pool (3.3.7.18 Г, SPEC-R1 F5) ─────────────────────────
+
+def raw_pools(st):
+    """{pool: text} of ``gateway.net.pools`` of ``st`` as written (``own_pools`` — the ones taken)."""
+    return _raw_pools(_net_raw(st) if st is not None else {})
+
+
+def parse_pool(value, st):
+    """A /24 asked for a pool (foreign input): «10.77.42.0/24» or «10.77.42.0» (a /24); inside 10/8, 172.16/12 or
+    192.168/16 (as the network of the gateway, F6); inside the network of the gateway of ``st``; not its /24 of the DNS
+    (.0.x). -> IPv4Network; else StateError in words (the network of another range — «Сеть шлюза»)."""
+    text = str(value if value is not None else "").strip()
+    if not text or len(text) > 32:
+        raise StateError(tr("gw_addr.err.pool_format", value=repr(text[:32])))
+    if "/" not in text:
+        text += "/24"
+    try:
+        n = ipaddress.IPv4Network(text)
+    except ValueError:
+        try:
+            loose = ipaddress.IPv4Network(text, strict=False)
+        except ValueError:
+            raise StateError(tr("gw_addr.err.pool_format", value=repr(text)))
+        raise StateError(tr("gw_addr.err.pool_host", value=text, net=loose))
+    if n.prefixlen != 24:
+        raise StateError(tr("gw_addr.err.pool_size", net=n))
+    b = base(st)
+    if not rfc1918(n):
+        raise StateError(tr("gw_addr.err.pool_private", net=n))
+    if not n.subnet_of(b):
+        raise StateError(tr("gw_addr.err.pool_outside", net=n, base=b))
+    if n.overlaps(dns_net(b)):
+        raise StateError(tr("gw_addr.err.pool_dns", net=n, dns=dns_ip(st)))
+    return n
+
+
+def pool_conflict(st, pool, net):
+    """The pool (another one) whose /24 overlaps ``net`` now — its own or its octet (an octet of a pool without its own
+    is never given away) -> (pool, standard: bool) or None."""
+    nets = _resolved(st)[0]
+    own = own_pools(st)
+    for p in POOL_OCTET:
+        if p != pool and nets[p].overlaps(net):
+            return p, p not in own
+    return None
+
+
+def set_pool(st, pool, net):
+    """The own /24 of ``pool`` in ``st`` (its octet — the field goes; no field left — ``pools`` goes: the state of a
+    gateway at its octets is the state of the versions before)."""
+    g = st.setdefault("gateway", {})
+    n = g.setdefault("net", {})
+    pools = n.get("pools") if isinstance(n.get("pools"), dict) else {}
+    if net == _std_net(base(st), pool):
+        pools.pop(pool, None)
+    else:
+        pools[pool] = str(net)
+    if pools:
+        n["pools"] = pools
+    else:
+        n.pop("pools", None)
+
+
+def repool(st, pool, old, new):
+    """The addresses of the devices in ``pool`` from the /24 ``old`` to ``new`` — the same host (.37 -> .37). -> n."""
+    moved = 0
+    for d in ((st.get("gateway") or {}).get("devices") or []):
+        ips = d.get("ips") or {}
+        ip = ips.get(pool)
+        try:
+            a = ipaddress.IPv4Address(str(ip))
+        except ValueError:
+            continue
+        if a in old:
+            ips[pool] = str(new.network_address + (int(a) - int(old.network_address)))
+            moved += 1
+    return moved
+
+
+def free_pools(st, pool, nets=(), keys=()):
+    """[IPv4Network] — the /24 inside the base ``pool`` may take: not the /24 of the DNS, no octet of a pool (an octet
+    of a pool without its own is reserved, and a new inbound never looks like the old layout), not the /24 of another
+    pool, nothing of the node in it (``nets`` of ``node_networks``), no Address of a key of an exit (``keys``: [ip] or
+    [(ip, name)] of ``ops._exit_addrs``), not a popular home /24 (Е2)."""
+    keys = [k[0] if isinstance(k, tuple) else k for k in keys]
+    b = base(st)
+    cur = _resolved(st)[0]
+    taken = [dns_net(b)] + [_std_net(b, p) for p in POOL_OCTET] + [n for p, n in cur.items() if p != pool]
+    taken += [n for n, _ in nets]
+    out = []
+    for i in range(b.num_addresses // 256):
+        n = ipaddress.IPv4Network((int(b.network_address) + i * 256, 24))
+        if n in HOME_NETS or any(n.overlaps(t) for t in taken) or any(k in n for k in keys):
+            continue
+        out.append(n)
+    return out
+
+
+def pick_pool(st, pool, nets=(), keys=(), rng=None):
+    """A random free /24 for a NEW inbound's ``pool`` (``free_pools``) or None (keep the octet: none free, or
+    ``KASKAD_POOL_PICK=standard``). ``rng`` — else ``POOL_RNG``."""
+    if os.environ.get(POOL_PICK_ENV, "").strip() == "standard":
+        return None
+    free = free_pools(st, pool, nets, keys)
+    if not free:
+        return None
+    return (rng or POOL_RNG).choice(free)
 
 
 # ── overlap with the node's own routes ─────────────────────────────────────

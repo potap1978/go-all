@@ -1998,9 +1998,16 @@
     if (!v.devices && (v.reason === "no_site" || v.reason === "legacy")) return { auto: true, sub: t("dm.site.need") };
     return null;
   }
+  // сайт маскировки Reality из группы ВК (steps.vless_now → mask_vk, REV-3318b З-1): мастер своего выбора сайта не
+  // имеет — сменить его можно в панели («Маскировка…» карточки VLESS, ссылка ниже) или в меню SSH
+  const vlessVk = () => { const mv = S.st && S.st.vless && S.st.vless.mask_vk; return mv && mv.text ? mv : null; };
+  const vkPanelBtn = () => h("a", { class: "ga-btn ga-btn--tertiary ga-btn--sm", href: "/#inbounds?focus=vless", target: "_blank", rel: "noopener", "data-k": "vl-vk-change" },
+    h("span", { text: t("dm.vl.vkChange") }));
   function vlessKids(v, u) {
     const jv = running(["vless-mode"]), r = S.res["vless-mode"];
     const busy = !!jv || !!S.busy["vless-mode"] || !!running(["site", "template"]), out = [];
+    const vk = vlessVk();
+    if (vk) out.push(note("warning", "", String(vk.text) + " " + t("dm.vl.vkHow"), { hl: "site-vless-vk" }));
     if (v.auto) {
       const dom = (S.st.vless && S.st.vless.node_domain) || u.checked || domName(u.name);
       out.push(h("ul", { class: "qs-vimpact", "data-k": "site-vless" }, [["lock", t("dm.site.l1")], ["globe", t("dm.site.l2")],
@@ -2013,7 +2020,8 @@
       // кнопки — под текстом цены, как в макете М2 (справа они сжимали текст в узкую колонку, DQA-3378 М-5)
       out.push(note("accent", i > 0 ? tx.slice(0, i + 1) : tx, i > 0 ? tx.slice(i + 2) : "", { extra: h("div", { class: "qs-vbtns" },
         btn(t("dm.vl.toTls"), "primary", () => vlessMode({ mode: "tls" }), { sm: true, disabled: busy, k: "vl-tls" }),
-        btn(t("dm.vl.keep"), "tertiary", () => vlessMode({ mode: "reality" }), { sm: true, disabled: busy, k: "vl-keep" })) }));
+        // маска ВК: «Оставить Reality» вела в тупик (ядро просит сначала другой сайт) — вместо неё смена сайта
+        vk ? vkPanelBtn() : btn(t("dm.vl.keep"), "tertiary", () => vlessMode({ mode: "reality" }), { sm: true, disabled: busy, k: "vl-keep" })) }));
     }
     if (v.chosen) out.push(h("p", { class: "qs-small", "data-k": "site-chosen", text: t("dm.site.chosen") }));
     if (jv) out.push(liveList("", arr(jv.items)), ...runningNote(jv));
@@ -2063,12 +2071,16 @@
   }
   // согласие на Reality при домене (§4.3, HANDOFF-vless §3): «Понимаю риски» — не основная; «Назад» — основная, фокус
   // на ней; Esc и щелчок мимо — тоже «Назад». Сайт и версия текста — те, что показаны (ядро сверяет их, С2)
+  // Сайта нет (ядро: pick_first — сохранённый сайт не годится, например из группы ВК): своего выбора сайта у мастера
+  // нет — понятная строка вместо команды CLI ядра и ссылка «Сменить сайт маскировки…» в панель (REV-3318b З-1)
   function askReality(d, res) {
     const site = d.site, can = !!(site && d.risks);
+    const vk = d.mask_vk && d.mask_vk.text ? d.mask_vk : null;
+    const why = site ? (res.error && res.error.text) || res.text || "" : (vk ? String(vk.text) + " " : "") + t("dm.vl.pickPanel");
     S.modal = { title: d.title || t("dm.vl.keep"), cls: "qs-modal--risk", focus: "consent-back", icon: "shield-exclamation",
-      body: () => riskBlock(d.block).concat(can ? [] : [note("warning", (res.error && res.error.text) || res.text || "", "")]),
+      body: () => riskBlock(d.block).concat(can ? [] : [note("warning", why, "")]),
       foot: (close) => [can ? btn(d.phrase || t("dm.vl.phrase"), "tertiary", async () => { S.modal = null; render();
-        await vlessMode({ mode: "reality", site, accept_risks: true, risks: d.risks, yes: true }); }, { k: "consent-yes" }) : null,
+        await vlessMode({ mode: "reality", site, accept_risks: true, risks: d.risks, yes: true }); }, { k: "consent-yes" }) : site ? null : vkPanelBtn(),
         btn(t("dm.vl.back"), "primary", close, { k: "consent-back" })] };
     render();
   }
@@ -2266,7 +2278,7 @@
     res ? resNote(res) : null];
   }
   // «Россия напрямую» (R7, SPEC-stage1-rf-mark-builtin §5.3, D-019): по умолчанию на новом узле — всё через выход.
-  // Включить — только с отдельной галочкой ⚠РФ «Скрипт не используется на территории РФ», по умолчанию снятой: блок и
+  // Включить — только с отдельной галочкой ⚠РФ «Обязуюсь не посещать…», по умолчанию снятой: блок и
   // текст галочки — из ответа шага rules (ядро, rfgate), «Сохранить» неактивна без галочки; сервер без неё ответит
   // need_input и ничего не поменяет. С галочкой уходят и коды показанных организаций (rf.orgs): согласие — только на
   // них; список успел измениться — need_input с новым блоком, галочку ставить заново (SEC-s1-r67 №1).

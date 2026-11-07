@@ -183,8 +183,8 @@
    "minLength": 1,
    "maxLength": 65536,
    "description": {
-    "ru": "Ключ выхода: ключ VPN (vless, hy2, ss, trojan, vmess, vpn://) или весь текст .conf AmneziaWG/WireGuard; можно несколько строк. Уходит в ядро через stdin, в журналы — только длина",
-    "en": "Exit key: a VPN key (vless, hy2, ss, trojan, vmess, vpn://) or the whole text of an AmneziaWG/WireGuard .conf; several lines allowed. Goes to the core via stdin, the logs get its length only"
+    "ru": "Ключ выхода: ключ VPN (vless, hy2, ss, trojan, vmess, tt — TrustTunnel, vpn://) или весь текст .conf AmneziaWG/WireGuard; можно несколько строк. Уходит в ядро через stdin, в журналы — только длина",
+    "en": "Exit key: a VPN key (vless, hy2, ss, trojan, vmess, tt — TrustTunnel, vpn://) or the whole text of an AmneziaWG/WireGuard .conf; several lines allowed. Goes to the core via stdin, the logs get its length only"
    }
   },
   "exit_key_tofu": {
@@ -1900,8 +1900,8 @@
     "en": "Give a template; show changes of dry=true to the human. direct_ok, ⚠RU — only with consent"
    },
    "error_words": {
-    "Повторите с --confirm-not-rf (подтверждение: скрипт не используется на территории РФ).": "Покажите человеку этот блок и передайте в confirm_not_rf фразу, которую он подтвердил, а в orgs — data.orgs.",
-    "Repeat with --confirm-not-rf (confirmation: the script is not used in the Russian Federation).": "Show the human this block and pass in confirm_not_rf the phrase they confirmed, and in orgs — data.orgs.",
+    "Повторите с --confirm-not-rf (подтверждение: «Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta»).": "Покажите человеку этот блок и передайте в confirm_not_rf фразу, которую он подтвердил, а в orgs — data.orgs.",
+    "Repeat with --confirm-not-rf (confirmation: “I undertake not to visit extremist and terrorist sites, including the sites of the Meta company”).": "Show the human this block and pass in confirm_not_rf the phrase they confirmed, and in orgs — data.orgs.",
     "Повторите с --direct-ok, если это и нужно.": "Покажите человеку список data.direct и пользователей data.direct_users (или тех, кого называет сообщение); только с его согласия повторите с direct_ok=true.",
     "Repeat with --direct-ok if that is what you want.": "Show the human the list data.direct and the users data.direct_users (or those the message names); only with their consent repeat with direct_ok=true."
    }
@@ -2076,8 +2076,8 @@
     }
    },
    "description": {
-    "ru": "Что в ключе выхода до добавления: тип (VLESS, AmneziaWG 1.5/2.0/3.1, WireGuard), где, есть ли в пуле, проблемы. Ничего не меняет; ключ — через stdin. Нет на узле разборщика ключей — скачивается один раз",
-    "en": "What an exit key holds — before adding: kind, where, already in the pool, problems. Changes nothing; the key goes via stdin. If the node has no key parser yet, it is downloaded once"
+    "ru": "Что в ключе выхода до добавления: тип (VLESS, Hysteria2, Shadowsocks, Trojan, VMess, TrustTunnel, AmneziaWG 1.5/2.0/3.1, WireGuard), где, есть ли в пуле, проблемы. Ничего не меняет; ключ — через stdin. Нет на узле разборщика ключей — скачивается один раз",
+    "en": "What an exit key holds — before adding: kind (VLESS, Hysteria2, Shadowsocks, Trojan, VMess, TrustTunnel, AmneziaWG 1.5/2.0/3.1, WireGuard), where, already in the pool, problems. Changes nothing; the key goes via stdin. If the node has no key parser yet, it is downloaded once"
    }
   },
   "exit_sub_list": {
@@ -4105,8 +4105,8 @@
     "--via=mcp"
    ],
    "error_words": {
-    "Повторите с --confirm-not-rf (подтверждение: скрипт не используется на территории РФ).": "Покажите человеку этот блок и передайте в confirm_not_rf фразу, которую он подтвердил, а в orgs — data.orgs.",
-    "Repeat with --confirm-not-rf (confirmation: the script is not used in the Russian Federation).": "Show the human this block and pass in confirm_not_rf the phrase they confirmed, and in orgs — data.orgs."
+    "Повторите с --confirm-not-rf (подтверждение: «Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta»).": "Покажите человеку этот блок и передайте в confirm_not_rf фразу, которую он подтвердил, а в orgs — data.orgs.",
+    "Repeat with --confirm-not-rf (confirmation: “I undertake not to visit extremist and terrorist sites, including the sites of the Meta company”).": "Show the human this block and pass in confirm_not_rf the phrase they confirmed, and in orgs — data.orgs."
    }
   },
   "rules_profile": {
@@ -4151,8 +4151,8 @@
     "--via=mcp"
    ],
    "error_words": {
-    "Повторите с --confirm-not-rf (подтверждение: скрипт не используется на территории РФ).": "Покажите человеку этот блок и передайте в confirm_not_rf фразу, которую он подтвердил, а в orgs — data.orgs.",
-    "Repeat with --confirm-not-rf (confirmation: the script is not used in the Russian Federation).": "Show the human this block and pass in confirm_not_rf the phrase they confirmed, and in orgs — data.orgs."
+    "Повторите с --confirm-not-rf (подтверждение: «Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta»).": "Покажите человеку этот блок и передайте в confirm_not_rf фразу, которую он подтвердил, а в orgs — data.orgs.",
+    "Repeat with --confirm-not-rf (confirmation: “I undertake not to visit extremist and terrorist sites, including the sites of the Meta company”).": "Show the human this block and pass in confirm_not_rf the phrase they confirmed, and in orgs — data.orgs."
    }
   },
   "rules_consent": {
@@ -4179,8 +4179,8 @@
     "--via=mcp"
    ],
    "error_words": {
-    "Повторите с --confirm-not-rf (подтверждение: скрипт не используется на территории РФ).": "Покажите человеку этот блок и передайте в confirm_not_rf фразу, которую он подтвердил, а в orgs — data.orgs.",
-    "Repeat with --confirm-not-rf (confirmation: the script is not used in the Russian Federation).": "Show the human this block and pass in confirm_not_rf the phrase they confirmed, and in orgs — data.orgs."
+    "Повторите с --confirm-not-rf (подтверждение: «Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta»).": "Покажите человеку этот блок и передайте в confirm_not_rf фразу, которую он подтвердил, а в orgs — data.orgs.",
+    "Repeat with --confirm-not-rf (confirmation: “I undertake not to visit extremist and terrorist sites, including the sites of the Meta company”).": "Show the human this block and pass in confirm_not_rf the phrase they confirmed, and in orgs — data.orgs."
    },
    "description": {
     "ru": "Подтвердить ⚠РФ без смены профиля (rules_status → rf.mode = legacy, need или rf.uncovered не пуст): «Россия напрямую» уже выбрана, согласия нет. Только с фразой, которую подтвердил человек",
@@ -6141,6 +6141,10 @@
    "ru": "После обновления, сам: проверка файлов мониторов и имён серверов",
    "en": "After an update, by itself: the monitor files and the names of servers checked"
   },
+  "update notes": {
+   "ru": "После обновления, сам: что узел оставил как есть (сайт маскировки VLESS из группы ВК) — строкой в журнал",
+   "en": "After an update, by itself: what the server kept as it is (a VLESS masking site of the VK group) — a line in the journal"
+  },
   "gw accel check": {
    "ru": "Проверка файла конфига (служебное)",
    "en": "Config file check (internal)"
@@ -6388,6 +6392,10 @@
   "gw ugroup show": {
    "ru": "Одна группа из ugroups_list (с именами пользователей — users_list)",
    "en": "One group of ugroups_list (the names of the users — users_list)"
+  },
+  "gw events clear": {
+   "ru": "Очистить список событий панели — действие человека: кнопка «Очистить» в «Обзоре › События» или kaskadctl; событий в MCP нет",
+   "en": "Clearing the event list of the panel is a human action: the button “Clear” in Overview › Events or kaskadctl; MCP has no events"
   }
  },
  "resources": [

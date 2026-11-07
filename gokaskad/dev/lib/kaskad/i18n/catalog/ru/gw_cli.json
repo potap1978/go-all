@@ -45,6 +45,7 @@
  "gw_cli.device.reset": "Устройство «{name}»: новые ключи и пароли — {kinds}. Его подключения прерваны.",
  "gw_cli.device.reset_also": "Общий пароль устройства сменился и у: {also}.",
  "gw_cli.device.revoked": "Устройство «{name}»: вход {kind} снят.",
+ "gw_cli.events.cleared": "Список событий панели очищен (скрыто: {n}). Новые события появятся, как придут; журнал сервера не удалён.",
  "gw_cli.disabled": "Шлюз выключен. Пользователи, устройства и входы сохранены (включить: kaskadctl gw enable).",
  "gw_cli.enabled": "Шлюз включён: сеть {base}, DNS {dns}, адрес для клиентов {host}.",
  "gw_cli.exit.country_done": "Выход «{name}»: новая страна {country} принята.",
@@ -137,6 +138,8 @@
  "gw_cli.help.device_rename": "переименовать устройство (id и логин не меняются)",
  "gw_cli.help.device_route": "маршрут устройства (inherit — как у пользователя)",
  "gw_cli.help.devices": "устройства",
+ "gw_cli.help.events": "События панели — список «События» в «Обзоре»",
+ "gw_cli.help.events_clear": "Очистить список событий панели: показанные уйдут из списка, новые появятся, как придут; журнал не удаляется",
  "gw_cli.help.direct_ok": "согласие: устройства пойдут мимо выходов",
  "gw_cli.help.disable": "выключить шлюз",
  "gw_cli.help.dry": "только показать, что изменится, ничего не меняя",
@@ -676,5 +679,10 @@
  "gw_cli.speedq.plan_over": "Сверх дневного бюджета: {exits} — запуск только с --force.",
  "gw_cli.speedq.over_budget": "Замер выйдет за дневной бюджет тестов: {exits}. Сверх суточного лимита — с --force (месячный лимит остаётся).",
  "gw_cli.speedq.started": "Замер запущен на сервере, по очереди: {exits}. Как идёт — gw speedtest-status.",
- "gw_cli.speedq.stopped": "Замер останавливается."
+ "gw_cli.speedq.stopped": "Замер останавливается.",
+ "gw_cli.help.settings_net": "сеть протокола /24 внутри сети шлюза: 10.77.42.0/24, random — случайная свободная, default — стандартная",
+ "gw_cli.help.settings_net_proto": "OpenVPN: сеть экземпляра udp или tcp",
+ "gw_cli.settings.net": "  сеть{proto}: {cur} (стандартная)",
+ "gw_cli.settings.net_own": "  сеть{proto}: {cur} (своя; стандартная — {std})",
+ "gw_cli.settings.net_shared": "сеть общая с {titles}"
 }

@@ -13,8 +13,8 @@ import os
 from kaskad.mcp import server as mcp
 from tests.test_mcp import McpCase, call
 
-RU = "Скрипт не используется на территории РФ"
-EN = "The script is not used in the Russian Federation"
+RU = "Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta"
+EN = "I undertake not to visit extremist and terrorist sites, including the sites of the Meta company"
 
 
 class PhraseTest(McpCase):
@@ -23,7 +23,7 @@ class PhraseTest(McpCase):
         s = self.run_session([
             call(1, "rules_default", {"profile": "ru_direct", "confirm_not_rf": True}),
             call(2, "rules_default", {"profile": "ru_direct", "confirm_not_rf": "yes"}),
-            call(3, "rules_default", {"profile": "ru_direct", "confirm_not_rf": "скрипт не используется на территории рф"}),
+            call(3, "rules_default", {"profile": "ru_direct", "confirm_not_rf": "обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании meta"}),
             call(4, "rules_default", {"profile": "ru_direct", "confirm_not_rf": "  " + RU + " "}),
             call(5, "rules_profile", {"target": "device", "id": "d-1a2b3c4d", "profile": "ru_direct",
                                       "confirm_not_rf": EN}),
@@ -92,8 +92,8 @@ class PhraseTest(McpCase):
     def test_the_cli_hint_is_said_for_the_agent(self):
         cat = mcp.load_catalog(os.path.join(os.path.dirname(mcp.__file__), "actions.json"), "ru", mcp.Log("error", io.StringIO()))
         tool = cat.tools["rules_default"]
-        text = tool.agent_words("⚠ Данная организация …\nПовторите с --confirm-not-rf (подтверждение: скрипт не "
-                                "используется на территории РФ).")
+        from kaskad.i18n import tr                     # the words of the core as they are (the tick of 06.11 in them)
+        text = tool.agent_words("⚠ Данная организация …\n" + tr("rules.rf.cli_retry", "ru"))
         self.assertNotIn("--confirm-not-rf", text)
         self.assertIn("confirm_not_rf фразу, которую он подтвердил, а в orgs — data.orgs", text)
         self.assertEqual(mcp.parser_problems(cat), [])

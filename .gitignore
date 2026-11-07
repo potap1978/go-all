@@ -1,3 +1,23 @@
 *.bak
 *.bak_*
 Go-All_CONTEXT_TRANSFER_2.md
+# temp working files (cleanup 2026-11-07)
+.ext_3318/
+.tar_3318.tar.gz
+.probe_*.py
+.check_*.py
+.clean_*.py
+.fix_*.py
+.show_*.py
+.cmp_*.py
+.diff_*.py
+.dl_*.py
+.extract_*.py
+.inv_*.py
+.list_*.py
+.rebuild_*.py
+.verify_*.py
+.final_*.py
+.apply_*.py
+.upd_*.py
+.commit_*.py

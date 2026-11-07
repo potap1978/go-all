@@ -59,7 +59,9 @@ after the shared rules of the lists (``ls-``); every xray exit has ``tproxy-<id>
 12700+N) with its own rules (``px-``); ``pool-socks`` 127.0.0.1:12699 -> gw-all; the API and the counters of the
 outbounds always. The decision moves, deaths, the pool, the quota go through the API (``hot_plan``/``hot_apply``:
 users, chains, ``ado``/``adi``/``rmo``/``rmi``, all the rules anew + ``bo``); a restart only for a block by choice, a
-user leaving, a new SOCKS5 account, a changed base. ``render(…)`` without a decision is the config of 3.3.5 as it was.
+user leaving, a new SOCKS5 account, a changed base. The SOCKS bridge gw-tt of TrustTunnel (WHOLE, T-3318 С-2) is
+replaced whole (``rmi`` + ``adi``) when its accounts change; one that left loses what it has open by ``ss -K``.
+``render(…)`` without a decision is the config of 3.3.5 as it was.
 
 The service runs as the system user ``kaskad-xray`` (created if missing) with CAP_NET_ADMIN (TPROXY,
 SO_MARK of the AWG outbounds) and CAP_NET_BIND_SERVICE only, NoNewPrivileges; the config reaches it as a
@@ -100,6 +102,10 @@ METRICS_PORT = 10852
 STATS_PORT = 10854                  # the StatsService of the VLESS inbound (inbounds/vless.py STATS_PORT)
 STATS_TAG = "gw-stats"
 HOT_SERVICES = ("HandlerService", "RoutingService")      # users and their rules without a restart (127.0.0.1 only)
+# ``xray_add_user`` of an inbound whose accounts change by replacing it whole through the API (``rmi`` + ``adi``) — the
+# SOCKS bridge gw-tt of TrustTunnel (T-3318 С-2: socks is no UserManager, a restart cut the answer of the panel behind
+# xray); its tags (``xray_inbound_tags``) are known without a state — it comes and goes as the inbounds of the pool
+WHOLE = "inbound"
 # ruleTag prefixes of the per-user chains: those of the adapters (``xray_hot_prefix``: "vl-" VLESS, "sk-" SOCKS5, "h2-"
 # Hysteria2 by its SPEC) — ``hot_prefixes()``; these two are known even when an adapter is not registered (an old file)
 HOT_PREFIX = ("vl-", "sk-")
@@ -114,6 +120,8 @@ HOT_LOCK_S = 20                     # s: the calls of the API under the xray loc
 RESTART_GAP_S = 60                  # the collector restarts xray once a minute at the most (the storm, §2.5)
 AFTER_HOLD_S = 20                   # s: a restart owed to the answer of the panel holds the collector back so long
 ANSWER = "answer"                   # ``defer_restart`` of a write of the panel: the restart after its answer
+AFTER_ENV = "K3_XRAY_AFTER"         # T-3318-recheck Н-1: the token of a write of the panel its child process defers to
+_AFTER_TOKEN = re.compile(r"[0-9a-f]{16}\Z")
 STORM = "storm"                     # ``defer_restart`` of the collector: ``not restart_due()`` under the xray lock
 REJECT_RETRY_S = 300                # the same config refused by ``xray -test`` is not tested again sooner (§2.7)
 FAIL_BLOCK = "fail-block"           # the fallback block of a group (§2.2): no restart, Russia stays direct
@@ -1261,17 +1269,18 @@ def applied_ok(res):
         "error", "lock_timeout", "stale", "deferred", "xports_missing", "restart_owed", "ru_open"))
 
 
-def apply_now(st, sec, runner, pool_exits, lock_wait=60):
+def apply_now(st, sec, runner, pool_exits, lock_wait=60, answer=True):
     """``apply`` of a change made under the STATE lock (``gw/ops._apply``, ``rules/ops.apply``; §2.4, §2.5): the
     decision as the collector left it (``exits.decision``: pins.json and the snapshot — no move is undone), the number
     of the render taken now (the state lock orders the numbers) and its fingerprint (``collect.fingerprint``: the
     collector does not draw the same again). Under ``after_answer`` (a write of the panel) a restart waits for its
-    answer (ANSWER; the mark of it is set under the xray lock). -> (the result of ``apply``, the decision)."""
+    answer (ANSWER; the mark of it is set under the xray lock); ``answer`` False — never (T-3318-recheck Н-1: a line of
+    the pool holds another exit now, ``ops._apply``). -> (the result of ``apply``, the decision)."""
     from . import collect
     dec = exits.decision(st, pool_exits=pool_exits)
     seq = next_seq()
     fp = collect.fingerprint(st, dec, pool_exits)
-    ans = getattr(_AFTER, "box", None) is not None
+    ans = answer and getattr(_AFTER, "box", None) is not None
     return apply(st, sec, runner, pool_exits, decision=dec, seq=seq, fp=fp, lock_wait=lock_wait, cut_ru=True,
                  defer_restart=ANSWER if ans else False), dec
 
@@ -1283,6 +1292,7 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
     ran = {} if ran is None else ran
     path = config_path()
     restart = False
+    later = False                              # REV-3318-post-stand З-1: a restart found AFTER the file — may wait too
     active = gsys.unit_active(runner, UNIT)
     owed = pending() is not None               # B7: what runs is not known to be the file (REV-s1-b6 №1, Б2)
     try:
@@ -1290,7 +1300,8 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
             old = _read_config(path)
             ran["running"] = old               # what runs (and boots) before the file changes (REV-s1-b5 З2)
             tags = hot_tags(st, sec)
-            plan = hot_plan(old, cfg, tags, modes=add_modes(st, sec), seen=_hy2_seen(runner)) \
+            whole = whole_tags()               # T-3318 С-2: the bridge gw-tt — replaced whole, never a restart for it
+            plan = hot_plan(old, cfg, tags, modes=add_modes(st, sec), seen=_hy2_seen(runner), whole=whole) \
                 if active and not owed else None   # owed: the running config is not ``old`` — a restart
             refused = None                     # ANSWER: the refusal of ``xray -test`` — not asked a second time below
             # under the xray lock (П3 З-2); an address it sends from gone — no window of the storm (П6); back — the
@@ -1366,14 +1377,32 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
                 if plan.get("routing") is not None:
                     out["hot"]["routing"] = 1
                 _hy2_note(runner, cfg)
+                left = whole_left(old, cfg, whole) if isinstance(old, dict) else []
+                if left:                       # T-3318 С-2: an account of the bridge left — what it has open goes now
+                    out["whole_cut"] = cut_whole_conns(runner, old, left)
+                    if out["whole_cut"] is None:
+                        restart = later = True     # not known to be cut: the restart of before cuts it (and says so)
+                        out["notes"] = [tr("gw_xray.cut_note")]
                 lost = ru_lost(old, cfg) if cut_ru and isinstance(old, dict) else set()
                 if lost:                       # T-q Н-5x: what went through the old Russian router goes, as the kernel's
                     out["ru_cut"] = cut_ru_conns(runner, old, lost)
             else:
                 restart = True
+                # the API refused what it was asked, or a restart is owed already (another write a moment ago)
+                later = plan is not None or owed
                 if isinstance(old, dict) and leaves(old, cfg, tags):
                     out["notes"] = [tr("gw_xray.cut_note")]
+            if later and defer_restart == ANSWER and _answer_later(runner, xray, path, text, old, cfg, out, active):
+                return False
         elif owed:
+            # REV-3318-post-stand З-1: the restart a write of the panel owes to its answer (``_answer_later``: the mark
+            # «owed» with nothing of Russia the config does not allow) — the collector waits for it, AFTER_HOLD_S at
+            # most; another write of the panel meanwhile owes it to its own answer
+            if defer_restart == STORM and _after_held() and not (pending() or set()) - ru_direct_paths(cfg):
+                out["deferred"] = True
+                return False
+            if defer_restart == ANSWER and _answer_later(runner, xray, path, text, cfg, cfg, out, active):
+                return False
             restart = True                             # the file is the render, the process may not be: run the file
         if copied and not restart and active:
             restart = True                             # a new xray (the pinned version came): run it, not the old file
@@ -1395,6 +1424,31 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
         w = _front().after_xray(runner)                # nginx follows what xray runs now
         if w:
             out.setdefault("warnings", []).append(w)
+    return True
+
+
+def _answer_later(runner, xray, path, text, old, cfg, out, active=True):
+    """REV-3318-post-stand З-1: ANSWER (a write of the panel, ``after_answer``) and a restart found only AFTER the file
+    was replaced and the API was asked — what an account of the bridge gw-tt left open not known to be cut
+    (``cut_whole_conns`` None: no ``ss``, a kernel without INET_DIAG_DESTROY), the API refused the plan, or a restart
+    owed already (``pending``: another write a moment ago) — waits for the answer as well: the mark «a restart owed»
+    (the call after the answer and, the panel gone, the collector after AFTER_HOLD_S restart the file on the disk) and
+    the mark of the answer (``_after_owe``: a new token — this write owns the restart). Never for a config that takes
+    direct rules of Russia away (REV-s1-b5 П4) — from the file before (``old``) or from what the running process may
+    still send (``pending``) —, nor for one ``xray -test`` refuses (the usual way: the refusal in the answer), nor when
+    xray is not running (a start cuts no answer); no place for the mark — the restart now. -> True when deferred."""
+    box = getattr(_AFTER, "box", None)
+    if box is None or not active or not isinstance(old, dict):
+        return False
+    allowed = ru_direct_paths(cfg)
+    if ru_direct_paths(old) - allowed or (pending() or set()) - allowed:
+        return False
+    if not out.get("tested") and _takes(runner, xray, path, text) is not None:
+        return False
+    if pending() is None and not _note_pending(set()):
+        return False
+    _after_owe(box)                            # under the xray lock: the collector waiting for it sees it
+    out["deferred"] = True
     return True
 
 
@@ -1555,7 +1609,17 @@ def _restart_stamp():
 # xray lock, holds the restarts of the collector back for AFTER_HOLD_S at most (``restart_due``, asked by the collector
 # under the same lock — STORM); the panel calls ``ops.xray_after_answer`` right after its answer has left
 # (``Request.after``). A dead panel — the collector restarts after the hold; a reboot takes the mark away with /run.
-# A failure of that call stays as ``xray-after-failed.json`` until a render is applied (``after_failed``).
+# A restart found only after the file was replaced and the API asked (the bridge gw-tt, the API refused) — the file
+# stays, the mark «owed» (``pending``) makes that call restart it (``_answer_later``, REV-3318-post-stand З-1).
+# A failure of that call stays as ``xray-after-failed.json`` until a render is applied (``after_failed``): the
+# warning of ``GET /api/status`` (the overview), ``kaskadctl summary`` and ``gw status`` (З-2).
+# T-3318-recheck Н-1: a write whose apply is a child process — ``gokaskad --egress-add`` / ``--egress-del`` /
+# ``--egress-replace`` / ``--egress-ru-apply`` and their ``kaskadctl gw apply`` — is out of reach of the thread-local
+# scope: the child restarted xray itself and cut the answer. The scope hands its own token to the child
+# (``after_env``: AFTER_ENV in the environment of ``ops.script_env``), every kaskadctl under it runs its command
+# under ``after_answer`` with that token (``after_child``, ``kaskad.cli.main``) — the same deferral, the mark of the
+# same token; back in the panel the mark of that token makes the restart this write's (``after_adopt``). Without the
+# token (SSH, the menu, the bot, MCP, the timers, the tunnel of the panel) — nothing changes.
 
 _AFTER = threading.local()
 
@@ -1573,6 +1637,46 @@ def after_answer():
         _AFTER.box = prev
 
 
+def after_env():
+    """T-3318-recheck Н-1: the environment of a child process of a write of the panel (``ops.script_env``) —
+    {AFTER_ENV: the token of this write} under ``after_answer``, {} outside it (the CLI, the tunnel of the panel). One
+    token per write, however many children it runs (``box["child"]``); a child that runs a child of its own
+    (``after_child``) hands on the token of the panel (``box["as"]``) — the panel finds it in the mark."""
+    box = getattr(_AFTER, "box", None)
+    if box is None:
+        return {}
+    if not box.get("child"):
+        box["child"] = box.get("as") or os.urandom(8).hex()
+    return {AFTER_ENV: box["child"]}
+
+
+def after_adopt(box):
+    """T-3318-recheck Н-1, back in the panel after its children: the mark holds the token a child of this write owed
+    (its ``gw apply`` deferred the restart to this answer, ``after_child``) — the restart is this write's
+    (``box["token"]``). Another token in the mark — a later write owns the restart; no mark — nothing owed. -> True
+    when adopted."""
+    child = box.get("child") if isinstance(box, dict) else None
+    if child and after_token() == child:
+        box["token"] = child
+        return True
+    return False
+
+
+@contextlib.contextmanager
+def after_child(environ=None):
+    """T-3318-recheck Н-1, the other side: kaskadctl started by a child of a write of the panel (AFTER_ENV — its token,
+    16 hex) runs its command under ``after_answer`` with that token — ``_after_owe`` writes it, not a new one, so the
+    panel finds its own token in the mark (``after_adopt``) and restarts right after its answer. No token or not
+    16 hex (SSH, the menu, the bot, MCP, the timers) -> None: nothing changes."""
+    tok = str((os.environ if environ is None else environ).get(AFTER_ENV) or "")
+    if not _AFTER_TOKEN.match(tok):
+        yield None
+        return
+    with after_answer() as box:
+        box["as"] = tok
+        yield box
+
+
 def _after_path():
     return os.path.join(paths.gw_run_dir(), "xray-after.json")
 
@@ -1580,10 +1684,11 @@ def _after_path():
 def _after_owe(box):
     """The mark of a restart owed to the answer (under the state lock of the write and the xray lock of its apply): a
     new token each write (a later write owns the restart, the call of an earlier one does nothing). A mark that can't
-    be written holds nothing back — the call after the answer comes anyway."""
+    be written holds nothing back — the call after the answer comes anyway. A child of a write of the panel
+    (``after_child``) — the token of that write (``box["as"]``): the panel restarts by it."""
     if box is None:
         return
-    box["token"] = os.urandom(8).hex()
+    box["token"] = box.get("as") or os.urandom(8).hex()
     try:
         util.ensure_run_dir(paths.gw_run_dir())
         util.atomic_write(_after_path(), util.json_text({"token": box["token"], "at": int(time.time())}), 0o600)
@@ -1616,7 +1721,7 @@ def _after_failed_path():
 
 def after_failed_note(err):
     """П3 З-1: the restart after the answer of the panel failed — {at, err} (redacted, short) until a render is applied
-    (``note_applied``); ``GET /api/gw/addresses`` says it while it is there."""
+    (``note_applied``); ``after_failed_text`` says it while it is there (З-2: not «Адреса сервера» only)."""
     try:
         util.ensure_run_dir(paths.gw_run_dir())
         util.atomic_write(_after_failed_path(), util.json_text({"at": int(time.time()), "err": str(err)[:300]}), 0o600)
@@ -1628,6 +1733,21 @@ def after_failed():
     """{"at", "err"} of the restart after the answer that failed and is not made good yet (None — none)."""
     doc = _read_config(_after_failed_path())
     return doc if isinstance(doc, dict) and isinstance(doc.get("err"), str) else None
+
+
+def after_failed_path():
+    """The file of ``after_failed`` (a dependency of the cached overview of the panel)."""
+    return _after_failed_path()
+
+
+def after_failed_text():
+    """REV-3318-post-stand З-2: the words of ``after_failed`` where the owner looks — the overview of the panel
+    («Требует внимания»), ``kaskadctl summary`` (the header of the SSH menu), ``gw status``, the bot (in the language
+    bound now). Files only. -> "" when none."""
+    failed = after_failed()
+    if not failed:
+        return ""
+    return tr("gw_xray.warn.after_failed", err=util.redact(failed["err"]).strip() or "?")
 
 
 def _after_failed_clear():
@@ -1646,6 +1766,26 @@ def after_done(token):
             os.unlink(_after_path())
         except OSError:
             pass
+
+
+def restart_owed():
+    """T-3318-recheck-fix2 №1: the running xray may not run what the last apply drew (and the snapshot of the pool
+    remembers) — a write of the panel owes it a restart after its answer (the mark ``xray-after.json``, no restart of
+    xray a whole second after it: the call after the answer takes the mark away, a restart of anyone runs the file)
+    or what runs is not known to be the file (``pending``). Files only (the clock of the mark and of the stamp — the
+    same ``time.time``)."""
+    if pending() is not None:
+        return True
+    doc = _after_doc()
+    if not isinstance(doc.get("token"), str):
+        return False
+    at = doc.get("at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        return True
+    try:
+        return int((util.read_text(_restart_stamp()) or "").strip()) <= at
+    except ValueError:
+        return True
 
 
 # ── «what runs may not be the file» (B7: REV-s1-b6 №1, Б2; REV-s1-b6-sec Н-1) ──
@@ -1953,6 +2093,18 @@ def add_modes(st, sec):
     return out
 
 
+def whole_tags():
+    """The tags of the inbounds that go live whole (``xray_add_user`` WHOLE: ``rmi`` + ``adi``, accounts included) —
+    named by their adapters (``xray_inbound_tags``), so an old config and a new one alike: the bridge that comes with the
+    first account and goes with the last (or with the inbound off) is no change of the base."""
+    from . import registry
+    out = set()
+    for ad in registry.all_adapters().values():
+        if getattr(ad, "xray_hot", False) and getattr(ad, "xray_add_user", None) == WHOLE:
+            out.update(str(t) for t in getattr(ad, "xray_inbound_tags", ()) or ())
+    return tuple(sorted(out))
+
+
 def hot_adapters(st, sec):
     """{tag of a hot inbound: its adapter} — ``xray_account`` of the "grpc" ones."""
     out = {}
@@ -2012,14 +2164,30 @@ def _pool_in(ib):
     return (t.startswith("tproxy-") and t != "tproxy-in") or t.startswith(("probe-", "tproxy6-"))   # V6T: v6x.TWIN
 
 
-def _base(cfg, tags):
+def _base(cfg, tags, whole=()):
     """What only a restart changes: the config without the routing (rules and balancers go live as a whole), the users
-    of the hot inbounds and the exits of the pool (their outbounds and inbounds come and go through the API, §2.7)."""
+    of the hot inbounds, the exits of the pool (their outbounds and inbounds come and go through the API, §2.7) and the
+    inbounds replaced whole (``whole``: WHOLE, the bridge gw-tt)."""
     c = _strip(cfg, tags, ())
     c.pop("routing", None)
     c["outbounds"] = [o for o in c.get("outbounds") or [] if not _pool_out(o)]
-    c["inbounds"] = [i for i in c.get("inbounds") or [] if not _pool_in(i)]
+    c["inbounds"] = [i for i in c.get("inbounds") or [] if not _pool_in(i) and not _whole_in(i, whole)]
     return c
+
+
+def _whole_in(ib, whole):
+    return isinstance(ib, dict) and bool(whole) and ib.get("tag") in whole
+
+
+def whole_left(old, new, whole):
+    """The tags of ``whole`` an account of which leaves between ``old`` and ``new`` (revoked, paused, a new password,
+    the inbound gone): the connections it has open must go — ``cut_whole_conns`` (the API takes it out of new ones)."""
+    out = []
+    for t in sorted(whole or ()):
+        a, b = _clients(old, [t]), _clients(new, [t])
+        if any(b.get(k) != a[k] for k in a):
+            out.append(t)
+    return out
 
 
 def __getattr__(name):
@@ -2221,6 +2389,40 @@ def cut_ru_conns(runner, old, tags):
     return gone if ok else None
 
 
+def cut_whole_conns(runner, old, tags):
+    """T-3318 С-2: an account left an inbound replaced whole through the API (``whole_left``) — the connections xray
+    accepted on it (its listen address and port in ``old``) closed by ``ss -K``, as the restart of before closed them:
+    the API takes the account out of new ones only. The others of the same inbound go too (a socket tells no account) and
+    come again at once (the bridge gw-tt: the server of TrustTunnel opens each stream anew, the new inbound takes theirs).
+    By the fact, xray's sockets only (``_cut_one``). -> the number closed; None — no ``ss``, it failed, a port not told,
+    or a socket it took stayed (a kernel without CONFIG_INET_DIAG_DESTROY): the caller restarts xray instead."""
+    ibs = _by_tag((old or {}).get("inbounds"), lambda i: i.get("tag") in (tags or ()))
+    if not ibs:
+        return 0
+    names = ", ".join(sorted(ibs))
+    if not runner.which("ss"):
+        util.log_action("GW xray: %s replaced through the API — no ss: its connections not cut" % names)
+        return None
+    pid = _own_pid(runner)
+    seen = gone = 0
+    for t in sorted(ibs):
+        port, listen = ibs[t].get("port"), str(ibs[t].get("listen") or "")
+        if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
+            util.log_action("GW xray: %s replaced through the API — its port not known: not cut" % t)
+            return None
+        flt = (["src", listen, "and"] if listen not in ("", "*", "0.0.0.0", "::") else []) + ["sport", "=", ":%d" % port]
+        got = _cut_one(runner, flt, pid)
+        if got is None:
+            util.log_action("GW xray: %s replaced through the API — ss failed: its connections not cut" % names)
+            return None
+        seen += got[0]
+        gone += got[1]
+    ok = gone >= seen
+    util.log_action("GW xray: %s replaced through the API — %d of %d connections closed%s"
+                    % (names, gone, seen, "" if ok else " — NOT all (ss -K: CONFIG_INET_DIAG_DESTROY)"))
+    return gone if ok else None
+
+
 def _ext_rule(x):
     return any("ext:" in str(v) for k in ("domain", "ip") for v in (x.get(k) or []))
 
@@ -2229,12 +2431,14 @@ def _by_tag(items, pred):
     return dict((i["tag"], i) for i in items or [] if isinstance(i, dict) and i.get("tag") and pred(i))
 
 
-def hot_plan(old, new, tags, modes=None, seen=None):
+def hot_plan(old, new, tags, modes=None, seen=None, whole=()):
     """What the API must do to bring a running xray from ``old`` to ``new`` without a restart, or None (a restart).
 
     Live: users of the hot inbounds (``tags``) coming (``adu`` — "cli", ``xraygrpc`` — "grpc"; ``modes`` {tag: mode},
     None: by the protocol), their chains (``rmrules`` + ``adrules -append``, whole), the exits of the pool (``ado``/
-    ``adi`` + their rules, ``rmrules``/``rmi``/``rmo``), any other change of the routing — all the rules and balancers
+    ``adi`` + their rules, ``rmrules``/``rmi``/``rmo``), the inbounds of ``whole`` (WHOLE: the bridge gw-tt — new,
+    changed in any way, its accounts too, or gone: ``rmi``/``adi`` as an inbound of the pool; who left among its accounts
+    — ``whole_left``, the caller cuts what it had open), any other change of the routing — all the rules and balancers
     in one ``adrules`` without ``-append`` (then ``bo`` anew: it is lost, T0), when its rules with lists are not more
     than HOT_MAX_EXT_RULES. A restart: the base changed (``_base``), a user leaves or goes to «block» by choice (its open
     connections must go), a new user of an inbound without a live way (SOCKS5), a Hysteria2 exit on a server this run of
@@ -2247,15 +2451,17 @@ def hot_plan(old, new, tags, modes=None, seen=None):
     for c in (old, new):
         if not set(HOT_SERVICES) <= set((c.get("api") or {}).get("services") or []):
             return None
-    if _base(old, tags) != _base(new, tags):
+    whole = set(whole or ())
+    if _base(old, tags, whole) != _base(new, tags, whole):
         return None
     prefixes = hot_prefixes()
-    a, b = _clients(old, tags), _clients(new, tags)
+    utags = [t for t in tags if t not in whole]      # whose users come one by one (the inbounds of ``whole`` — whole)
+    a, b = _clients(old, utags), _clients(new, utags)
     if any(b.get(k) != a[k] for k in a):
         # a user leaves (revoked, paused, a new UUID or password): only a restart cuts the connections it has open —
         # the API takes it out of new ones only (and ``rmu`` is never called for it)
         return None
-    if (_plain_block(new) - _plain_block(old)) & _known_users(old, tags):
+    if (_plain_block(new) - _plain_block(old)) & _known_users(old, utags):
         return None                  # a user moved to «block» by choice: its open connections must go too — a restart
     modes = dict(modes or {})
     proto = dict((ib.get("tag"), ib.get("protocol")) for ib in new.get("inbounds") or [] if isinstance(ib, dict))
@@ -2266,7 +2472,8 @@ def hot_plan(old, new, tags, modes=None, seen=None):
             return None              # SOCKS5: «proxy is not a UserManager» (T0 С0.7) — a new account restarts xray
         modes[tag] = mode
     oo, no = _by_tag(old.get("outbounds"), _pool_out), _by_tag(new.get("outbounds"), _pool_out)
-    oi, ni = _by_tag(old.get("inbounds"), _pool_in), _by_tag(new.get("inbounds"), _pool_in)
+    live_in = lambda i: _pool_in(i) or _whole_in(i, whole)                     # noqa: E731
+    oi, ni = _by_tag(old.get("inbounds"), live_in), _by_tag(new.get("inbounds"), live_in)
     add_outbounds = [no[t] for t in sorted(no) if oo.get(t) != no[t]]
     rm_outbounds = sorted(t for t in oo if no.get(t) != oo[t])
     add_inbounds = [ni[t] for t in sorted(ni) if oi.get(t) != ni[t]]

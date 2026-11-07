@@ -627,6 +627,10 @@ T2): `state.empty()` даёт `gen 2`, файл без `gen` при `state.load(
      владелец может поменять** на «Данные организации признаны…»).
 2. **Галочка:** RU «Скрипт не используется на территории РФ»; EN «The script is not used in the Russian Federation».
    Это же — фраза подтверждения MCP (§5.3), ключ `rules.rf.consent`.
+   **С 3.3.7.18 (владелец 06.11):** RU «Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты
+   компании Meta»; EN «I undertake not to visit extremist and terrorist sites, including the sites of the Meta company».
+   Логика согласия та же (ключ, флаг `--confirm-not-rf`, `confirm_not_rf`); производные строки CLI, меню, бота и MCP
+   говорят новую фразу. Старые цитаты ниже — история.
 3. **Значок:** RU «⚠РФ», **EN «⚠RU»** (как в `rules.rf.bad` кода R1; «⚠RF» нигде); подсказка RU «ресурс признан
    экстремистским в РФ», EN «recognised as extremist in Russia».
 4. **Плашки и сообщение бота:**

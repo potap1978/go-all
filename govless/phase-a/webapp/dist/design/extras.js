@@ -40,7 +40,7 @@ function Admins({
   const L = ADM_T[lang];
   const admins = [{
     id: 384929111,
-    name: "@antenka",
+    name: "@potap1978",
     me: true
   }, {
     id: 712348822,

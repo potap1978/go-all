@@ -1,5 +1,5 @@
 #!/bin/bash
-# goDNS — Copyright (c) 2026 anten-ka. All rights reserved.
+# goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
 # ╔═══════════════════════════════════════════════════════════════════╗
 # ║  goDNS — DoH/DoT резолвер на сертификате goVLESS / goTelegram     ║
@@ -102,7 +102,7 @@ show_dashboard() {
     local w=55
     echo ""
     echo -e "  ${MAGENTA}$(printf '*%.0s' $(seq 1 $w))${NC}"
-    echo -e "  ${MAGENTA}anten-ka  ·  ${BOLD}goDNS Pro${NC}${MAGENTA} v${GODNS_VERSION}${NC}"
+    echo -e "  ${MAGENTA}potap1978  ·  ${BOLD}goDNS Pro${NC}${MAGENTA} v${GODNS_VERSION}${NC}"
     echo -e "  ${MAGENTA}$(t banner_subtitle)${NC}"
     echo -e "  ${MAGENTA}$(printf '*%.0s' $(seq 1 $w))${NC}"
 
@@ -2307,7 +2307,7 @@ submenu_about() {
     done
     echo ""
     print_rule
-    echo -e "  ${DIM}dnsdist: powerdns.com  •  goDNS Pro: anten-ka${NC}"
+    echo -e "  ${DIM}dnsdist: powerdns.com  •  goDNS Pro: potap1978${NC}"
     print_rule
     return 0
 }

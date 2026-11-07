@@ -125,8 +125,8 @@ class FindingsTest(unittest.TestCase):
     def test_critic2_small_things(self):  # critic2 №12, 22, 23
         s = dictionary("setup/setup-i18n-en.js")
         self.assertEqual(s["imp.move"], "Move")
-        self.assertEqual(hits(r"\b[Tt]he club\b|anten-ka club"), [], "клуб — «the Anten-ka club»")
-        self.assertIn("The Anten-ka club (where you got Kaskad)", dictionary("i18n-en.js")["gh.why"])
+        self.assertEqual(hits(r"\b[Tt]he club\b|potap1978 club"), [], "клуб — «the Kaskad club»")
+        self.assertIn("The Kaskad club (where you got Kaskad)", dictionary("i18n-en.js")["gh.why"])
         self.assertNotIn("twice as fast", dictionary("i18n-en.js")["awg.desc"])
         self.assertIn("вдвое меньше процессора", dictionary("i18n-ru.js")["awg.desc"])   # RU и EN — одно: half the CPU
         self.assertIn("“Forwarding engine and migration”", dictionary("i18n-en.js")["fw.legacyCode"])

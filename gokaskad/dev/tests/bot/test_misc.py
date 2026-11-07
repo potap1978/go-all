@@ -245,7 +245,7 @@ class MenuStyleTest(BotCase):
 
     def test_promo_text_is_the_bash_one(self):
         self.assertIn("👉 https://vk.cc/ct29NQ", menus.promo())
-        self.assertIn("<code>antenka12</code> — +5% (12мес)", menus.promo())
+        self.assertIn("<code>PROMO12</code> — +5% (12мес)", menus.promo())
         self.assertIn("<b>🇧🇾 Беларусь</b>\n👉 https://vk.cc/cUxAhj\n<code>OFF60</code> — 60% скидка", menus.promo())
 
 

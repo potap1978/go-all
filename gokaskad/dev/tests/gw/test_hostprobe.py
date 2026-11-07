@@ -337,6 +337,15 @@ class CgroupTest(HostProbeCase):
 
 
 class CertTest(HostProbeCase):
+    def setUp(self):
+        super().setUp()
+        # R-3318a п. 5: the IP certificate is read while it is needed (the open mode on); the timer by its link
+        from kaskad.ipcert import ops as ipops
+        for name, value in (("needed", True), ("timer_state", "on")):
+            p = mock.patch.object(ipops, name, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+
     def status(self, hours, last_try=None, state="valid"):
         return {"state": state, "ip": "203.0.113.5", "hours_left": hours, "days_left": round(hours / 24.0, 1),
                 "renew_left_h": 72, "last_try": last_try, "staging": False}
@@ -346,7 +355,7 @@ class CertTest(HostProbeCase):
         with mock.patch.object(store, "status", lambda ip=None: self.status(160.0)):
             certs = hostprobe.read({}, 1.0, ("hour",))["certs"]
         self.assertEqual(certs, [{"what": "ip", "hours_left": 160.0, "state": "valid", "renew_left_h": 72,
-                                  "try_ok": None, "try_at": None, "reason": None}])
+                                  "try_ok": None, "try_at": None, "reason": None, "timer": "on", "try_text": None}])
         lt = {"at": "2026-10-17T10:00:00Z", "ok": False, "reason": "rate_limited", "text": "…"}
         with mock.patch.object(store, "status", lambda ip=None: self.status(20.0, lt, "expiring")):
             certs = hostprobe.read({}, 1.0, ("hour",))["certs"]

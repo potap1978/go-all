@@ -4,6 +4,7 @@
  "summary.advice.exits_same": "Delete the extra key: 8 → 7 → F3, or in the web panel — “Exits”.",
  "summary.advice.gw": "The watchdog fixes this itself every minute; if it’s still there — 17 → 5 “Status”.",
  "summary.advice.gw_clock": "Quotas start counting again on their own once the clock is synchronised.",
+ "summary.advice.panel_cert": "The state of the IP certificate — kaskadctl ipcert status.",
  "summary.advice.gw_collect": "Details — 17 → 5 “Status”.",
  "summary.advice.gw_conflict": "Another server setting is in the way and won’t fix itself: details — 17 → 5 “Status”.",
  "summary.advice.gw_data": "Part of the gateway settings is not applied: details — 17 → 5 “Status”.",

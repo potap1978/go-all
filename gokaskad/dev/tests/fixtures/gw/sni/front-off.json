@@ -73,6 +73,7 @@
   "vhost": [
    "listen 80;",
    "listen unix:/run/kaskad-vless/site.sock proxy_protocol;",
+   "listen unix:/run/kaskad-vless/site-h2.sock http2 proxy_protocol;",
    "listen 80 default_server;"
   ],
   "vless": {

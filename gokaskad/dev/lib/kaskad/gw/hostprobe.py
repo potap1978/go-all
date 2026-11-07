@@ -562,12 +562,43 @@ def _certs(cfg):
     except Exception:                                # noqa: BLE001
         return None
     if isinstance(s, dict) and s.get("state") in ("valid", "expiring", "expired"):
+        need, timer = _ip_use()
+        if need is False:
+            return out                               # R-3318a п. 5: the open mode is off — nobody uses it, no alarm
         lt = s.get("last_try") if isinstance(s.get("last_try"), dict) else {}
         out.append({"what": "ip", "hours_left": s.get("hours_left"), "state": s.get("state"),
                     "renew_left_h": s.get("renew_left_h"),
                     "try_ok": bool(lt["ok"]) if "ok" in lt else None, "try_at": _parse_at(lt.get("at")),
-                    "reason": lt.get("reason")})
+                    "reason": lt.get("reason"), "timer": timer,
+                    "try_text": _redact(lt.get("text"))[:TRY_TEXT_MAX] if isinstance(lt.get("text"), str) else None})
     return out
+
+
+TRY_TEXT_MAX = 200
+
+
+def _redact(text):
+    """The text of the try as the card may say it (REV-3318a З9: the card shows it now for «server», «private», «net»)."""
+    from .. import util
+    return util.redact(text)
+
+
+def _ip_use():
+    """(needed, timer) of the IP certificate (R-3318a п. 5): ``ipcert.ops.needed`` (the open mode is on) and
+    ``timer_state`` («on» | «off» | «none»); not known — None each (the evaluation of before)."""
+    try:
+        from ..ipcert import ops as ipops
+    except Exception:                                # noqa: BLE001
+        return None, None
+    try:
+        need = bool(ipops.needed())
+    except Exception:                                # noqa: BLE001
+        need = None
+    try:
+        timer = ipops.timer_state()
+    except Exception:                                # noqa: BLE001
+        timer = None
+    return need, timer
 
 
 def _ifaces(mono, minute):

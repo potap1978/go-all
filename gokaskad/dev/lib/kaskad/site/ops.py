@@ -249,6 +249,26 @@ def _affected(st, kinds):
     return out
 
 
+def _keys_affected(st, d):
+    """REV-3318a С4: the devices whose keys name the domain ``d`` by themselves (``gm.client_host``: WireGuard,
+    AmneziaWG, OpenVPN, L2TP, PPTP, SOCKS5, VLESS Reality — not VLESS on TLS: its links name the domain anyway and its
+    price is asked by ``vless_price``) — taken BEFORE the domain goes or changes: their keys keep connecting only while
+    its A record leads here. Rows of ``_affected`` with ``keys`` = ``d`` (``reissue_text`` says them apart). Never
+    raises."""
+    try:
+        from ..gw import model as gm
+        if not d or gm.client_host(st, any_age=True).lower() != d.lower():
+            return []
+        tls = ((gm.inbound(st, "vless") or {}).get("security") or "reality") == "tls"
+        on = gm.enabled_kinds(st)                       # a protocol not on the node gave no keys
+        rows = _affected(st, [k for k in gm.CLIENT_HOST_KINDS if k in on and not (k == "vless" and tls)])
+    except Exception:                                   # noqa: BLE001 — a line less, never a failed change
+        return []
+    for r in rows:
+        r["keys"] = d
+    return rows
+
+
 def hy2_reissue(consumers_out):
     """The rows «выдать заново» of Hysteria2 out of ``consumers.reload`` / ``cert_installed`` (its certificate switched
     by itself: the domain came or went — SPEC-stage1-hy2-inbound §3.4)."""
@@ -259,18 +279,34 @@ def hy2_reissue(consumers_out):
 
 
 def reissue_text(rows, what):
-    """The F-2 line «выдайте заново …» of ``rows`` ("" when nobody)."""
+    """The F-2 line «выдайте заново …» of ``rows`` ("" when nobody). The rows of ``_keys_affected`` (``keys``: the
+    domain their keys named) — a line of their own (REV-3318a С4): the domain no longer goes into the keys."""
     if not rows:
         return ""
+    from ..gw import model as gm, registry
+    keys = [r for r in rows if r.get("keys")]
+    rest = [r for r in rows if not r.get("keys")]
+    out = []
+    if rest:
+        kinds = sorted(set(r["kind"] for r in rest), key=lambda k: list(TITLES).index(k) if k in TITLES else 9)
+        out.append(tr("site.ops.reissue", kinds=", ".join(TITLES.get(k, k) for k in kinds), what=what,
+                      **_names_of(rest)))
+    if keys:
+        order = list(gm.CLIENT_HOST_KINDS)
+        kinds = sorted(set(r["kind"] for r in keys), key=lambda k: order.index(k) if k in order else 99)
+        out.append(tr("site.ops.reissue_keys", kinds=", ".join(registry.title(k) for k in kinds),
+                      domain=model.unicode(keys[0]["keys"]), **_names_of(keys)))
+    return " ".join(out)
+
+
+def _names_of(rows):
     names = []
     for r in rows:
         n = "%s (%s)" % (r["name"], r["user_name"]) if r.get("user_name") else r["name"]
         if n not in names:
             names.append(n)
     more = len(names) - REISSUE_SHOWN
-    kinds = sorted(set(r["kind"] for r in rows), key=lambda k: list(TITLES).index(k) if k in TITLES else 9)
-    return tr("site.ops.reissue", kinds=", ".join(TITLES.get(k, k) for k in kinds), what=what,
-              names=", ".join(names[:REISSUE_SHOWN]), more=tr("site.ops.reissue_more", n=more) if more > 0 else "")
+    return {"names": ", ".join(names[:REISSUE_SHOWN]), "more": tr("site.ops.reissue_more", n=more) if more > 0 else ""}
 
 
 def _notify(text):
@@ -380,9 +416,23 @@ def status(runner, st=None):
             "use_impact": dict((k, len(impact[k])) for k in model.USE_KINDS),
             "use_impact_total": len(active_ids),
             "host_is_domain": bool(d) and host == d,
+            # R-3318a: the keys of WireGuard, AmneziaWG, OpenVPN, L2TP, PPTP, SOCKS5 and VLESS Reality name the domain by
+            # themselves (``gm.client_host``: found address, DNS of the domain on this node, a valid copy)
+            "keys_domain": bool(d) and host != d and gm.client_host(st).lower() == d
+            and any(k in gm.CLIENT_HOST_KINDS for k in gm.enabled_kinds(st)),     # some protocol on gives such keys
+            "host": gm.public_host(st) or None,         # REV-3318a З7: «оставить ключи на IP: kaskadctl gw host <IP>»
+            "links_warning": _links_warning(),          # R-3318a п. 2: the links on a self-signed certificate
             # 3.3.7.5 круг 3: what «Сменить домен» and «Убрать домен» do to the links of people and the way in
             "people_links": pl, "people_warn": {"clear": people_warn(pl, "clear"), "change": people_warn(pl, "change")},
             "renew": {"by": rb or None}, "deps": {"certbot": acme.have_certbot(runner)}, "email": s["acme_email"]}
+
+
+def _links_warning():
+    try:
+        from ..panel import conf
+        return conf.links_cert_warning()
+    except Exception:                                   # noqa: BLE001 — a line less, never a failed status
+        return ""
 
 
 def _tt_use(st):
@@ -407,11 +457,13 @@ def _hy2_use(st):
 
 # ── the domain ─────────────────────────────────────────────────────────────
 
-def set_domain(runner, name, say=None, keep_working=True):
+def set_domain(runner, name, say=None, keep_working=True, vless_auto=True):
     """The domain of the node. A WORKING domain (``working``: its certificate is handed out or its site is on) is not
     dropped for a new name that is not ready: that goes through ``change_domain`` — the new name checked and given its
     certificate first, the old one away last, everything back on a failure (T-M6-qs330d №1). ``keep_working`` False
-    — the old way (the copy of settings restores a node exactly: kaskad.backup)."""
+    — the old way (the copy of settings restores a node exactly: kaskad.backup). ``vless_auto`` False — the wizard: a
+    live certificate taken here (``adopt``) puts no site and no TLS of VLESS on — its own card «Сайт и панель на
+    домене» does (REV-3318a З5, as its step «cert»: ``issue(vless_auto=False)``)."""
     d = model.parse_domain(name)
     st = _load()
     old = model.domain_of(st)
@@ -441,7 +493,16 @@ def set_domain(runner, name, say=None, keep_working=True):
             acme.set_renewal_mode(runner, d, how, nginx.acme_root() if how == "webroot" else None)
         except KaskadError as e:
             warnings.append(tr("site.ops.port80_not_ready", error=e))
+    got = {"adopted": False, "warnings": []}
+    if keep_working:            # the owner's own action; a copy of the settings decides itself (backup: same_node)
+        try:
+            got = adopt(runner, doc, vless_auto=vless_auto)  # §3.3 as the first certificate of ``issue``
+        except KaskadError as e:
+            got = {"adopted": False, "warnings": [tr("site.ops.adopt_failed", domain=model.unicode(d), error=e)]}
+    warnings += got["warnings"]
     out = {"ok": True, "site": status(runner), "dns": doc, "affected": affected}
+    if got["adopted"]:
+        out["adopted"] = True
     if warnings:
         out["warnings"] = warnings
     if affected:
@@ -501,8 +562,21 @@ def clear(runner, way_in=False, yes=False, vless_site=None, vless_auto=False):
     (§3.6, ``vless_price``) — asked before anything changes, the way in too. ``vless_auto`` — an action of the system
     (an import, the undo of a domain switch, the removal, the setup): no cover to name is picked by the core
     (``vless_price``)."""
+    _vk_site(vless_site)
     with front.vless_guard(runner):
         return _clear(runner, yes, vless_site, vless_auto, way_in)
+
+
+def _vk_site(vless_site):
+    """The cover named for Reality when the site goes off: one of the VK group is refused before the price is asked
+    (``vless.refuse_vk``, решение владельца 06.11) — USAGE with data «mask_vk»."""
+    if not vless_site:
+        return
+    from ..gw.inbounds import vless as vin
+    try:
+        vin.refuse_vk(vless_site)
+    except KaskadError as e:
+        raise KaskadError(str(e), code=USAGE, data=e.data)
 
 
 def _clear(runner, yes, vless_site, vless_auto=False, way_in=False):
@@ -523,7 +597,7 @@ def _clear(runner, yes, vless_site, vless_auto=False, way_in=False):
         st = _load()
         s, d = model.peek(st), model.domain_of(st)
     was = [k for k in model.USE_KINDS if s["use"][k]]
-    affected = _affected(st, was)
+    affected = _affected(st, was) + _keys_affected(st, d)     # С4: before the copy and the DNS check go
 
     def reset(ns):
         ns.update(domain="", mode="off", cert="", staging=False, dns=None, renew_by="",
@@ -899,6 +973,7 @@ def _finish(runner, d, staging, warnings, vless_auto=False):
     watchdog timers, the state, the copy for the consumers. ``vless_auto`` — the first certificate of the domain
     (SPEC-vless-tls-default §3.3): VLESS that wants TLS goes on it by itself when nobody has its links
     (``gw.ops.vless_after_cert``); whom to give links again of Hysteria2 and VLESS — one line (В12)."""
+    before = _people_host()
     acme.set_autorenew(d, True)
     if acme.hook_state(d) == "foreign":
         warnings.append(tr("site.ops.foreign_hook", domain=model.unicode(d)))
@@ -921,7 +996,84 @@ def _finish(runner, d, staging, warnings, vless_auto=False):
         warnings.append(reissue_text(rows + vrows, what))
     if v and v.get("line"):
         warnings.append(v["line"])
+    moved = _links_moved(before)
+    if moved:
+        warnings.append(moved)
     return got.get("consumers") or []
+
+
+def _people_host():
+    """(host, people) of the links of the pages and subscriptions now (``conf.access_doc``) while they are public and
+    somebody has one; else None. Never raises."""
+    try:
+        from ..panel import conf, userpage
+        acc = conf.access_doc(conf.load())
+        if not acc["public"] or not acc.get("host"):
+            return None
+        n = len(set(userpage._stored_tokens()) | set(userpage._stored_sub_tokens()))
+        return (str(acc["host"]), n) if n else None
+    except Exception:                                   # noqa: BLE001 — a line less, never a failed certificate
+        return None
+
+
+def _links_moved(before):
+    """R-3318a (item 4, the owner: a domain with a valid certificate — the links go by it): the links of people were on
+    an IP and the copy of the certificate moved them to the domain — the honest line (an app adds the subscription
+    anew; the old links on the IP open while the IP has its own certificate). "" — nothing moved."""
+    if not before:
+        return ""
+    import ipaddress
+    try:
+        ipaddress.ip_address(before[0].strip("[]"))
+    except ValueError:
+        return ""                                       # from a domain: «Сменить домен» says it (people_warn)
+    now = _people_host()
+    if not now or now[0].lower() == before[0].lower():
+        return ""
+    return tr("site.ops.people_links_to_domain", domain=model.unicode(now[0]), ip=before[0], n=int(before[1]))
+
+
+def _adoptable(d):
+    """certbot's live certificate of ``d`` the node takes as its own without a new issue (R-3318a, item 4: the domain is
+    set, its DNS leads here, its certificate of Let's Encrypt is valid — the copy for the panel and the links): real
+    (not of the staging CA), for the domain, not expired. None otherwise (DNS: ``adopt``)."""
+    live = _live(d)
+    if live is None or live.get("staging") or certinfo.expired(live) or not certinfo.covers(live, d):
+        return None
+    return live
+
+
+def _needs_copy(st, live):
+    """The node does not hand out the live certificate yet: the state names none, or the copy is not this one."""
+    if model.peek(st)["cert"] != "letsencrypt":
+        return True
+    have = model.copy_info()
+    return have is None or have.get("sha256") != live.get("sha256")
+
+
+def adopt(runner, doc=None, vless_auto=False):
+    """R-3318a, item 4: the domain's live certificate of Let's Encrypt is valid but the node does not hand it out (the
+    domain set again after «Убрать домен» — the certificate stayed on disk; the deploy hook missed; a copy of the
+    settings) — what ``issue`` does for a live certificate (``_finish``: the hook, the renewal, the watchdog, the
+    state, the copy, the reload of the panel), without certbot. Only by DNS that leads here (REV-3318a З6,
+    ``dns.leads_here``: partial, unknown — the links would move to a name that does not open here): ``doc`` — the check
+    just made; None — made here and kept when the state names no certificate (``cert-installed`` by hand); a state
+    already on Let's Encrypt (the copy of a renewed one, install.sh) is not asked again, as before. -> {"adopted": bool,
+    "consumers", "warnings", "dns"?: the check that did not lead here}."""
+    st = _load()
+    d = model.domain_of(st)
+    warnings = []
+    live = _adoptable(d) if d else None
+    if live is None or not _needs_copy(st, live):
+        return {"adopted": False, "consumers": [], "warnings": warnings}
+    if doc is None and model.peek(st)["cert"] != "letsencrypt":
+        doc = dns.check(d, st, runner)
+        _save_site(lambda s: s.update(dns=doc) if s["domain"] == d else None)
+    if doc is not None and not dns.leads_here(doc):
+        return {"adopted": False, "consumers": [], "warnings": warnings, "dns": doc}
+    cons = _finish(runner, d, False, warnings, vless_auto=vless_auto)
+    util.log_tr("site.ops.log_adopted", domain=d, until=live["not_after"][:10])
+    return {"adopted": True, "consumers": cons, "warnings": warnings}
 
 
 def issue(runner, staging=False, vless_auto=True):
@@ -1013,6 +1165,19 @@ def renew(runner):
 
 
 def cert_installed(runner, lineage=None):
+    """The deploy hook of certbot (``lineage``) and «kaskadctl site cert-installed» by hand. By hand with the state
+    naming no certificate (R-3318a, item 4) — ``adopt``: the copy, and the renewal of it from now on; DNS of the domain
+    not leading here (REV-3318a З6) — no copy either: {"ok", "skipped": "dns", "text": what DNS says}."""
+    if lineage is None:
+        got = adopt(runner)
+        if got["adopted"]:
+            return {"ok": True, "consumers": got["consumers"], "changed": True, "adopted": True,
+                    "warnings": got["warnings"]}
+        if got.get("dns") is not None and model.peek(_load())["cert"] != "letsencrypt":
+            d = model.domain_of(_load())
+            return {"ok": True, "consumers": [], "changed": False, "skipped": "dns", "dns": got["dns"],
+                    "text": tr("site.ops.adopt_dns", domain=model.unicode(d),
+                               advice=got["dns"].get("advice") or tr("site.ops.adopt_dns_unknown"))}
     return consumers.cert_installed(runner, lineage=lineage)
 
 
@@ -1194,6 +1359,10 @@ def vless_price(st, runner, value, yes=False, vless_site=None, drop_domain=False
     p = front.predict(st, runner, value, drop_domain=drop_domain)
     if not p["changes"] or not p["devices"]:
         return None
+    fr, to = p["from"], p["to"]
+    if drop_domain and fr.get("security") == to.get("security") == "reality" and fr.get("port") == to.get("port") \
+            and fr.get("sni") == to.get("sni") and not p["need_pick"]:
+        return None             # REV-3318a С4: only the domain of the keys goes (``client_host``) — ``_keys_affected``
     pick = value == "domain" and p["need_pick"] and not vless_site and not vless_auto
     if yes and not pick:
         return p
@@ -1243,6 +1412,7 @@ def mode(runner, value, template_id=None, fresh=False, vless_want=None, vless=Tr
     the site goes on all the same and VLESS stays on Reality next to it (off 443, «tls_failed», REV-vless-sh2 №1)."""
     if value not in ("site", "domain"):
         raise KaskadError(tr("site.ops.bad_mode"), code=USAGE)
+    _vk_site(vless_site)
     with front.vless_guard(runner):
         return _mode(runner, value, template_id, fresh, vless_want, vless, tx, yes, vless_site, via, who, vless_auto,
                      keep_site)
@@ -1491,7 +1661,8 @@ def _write_site(runner, d, panel_path, behind=None):
     """Our site vhost.  Kaskad's own nginx: Debian's «Welcome to nginx!» goes away and unknown names on :80 get 444 —
     the IP and scanners learn neither the server nor our domain; someone else's nginx keeps its default.  The 444 and
     the TLS handshake rejection only when no foreign vhost listens there.  ``behind`` (None — as xray of the gateway
-    runs now, site.front.xray_fronts): the site listens on the socket behind xray instead of 443.  Every way the site
+    runs now, site.front.xray_fronts): the site listens on the socket behind xray instead of 443 (and on its h2c socket
+    next to it — the fallback «h2» of a new VLESS inbound, 3.3.7.18).  Every way the site
     is (re)written while it is on — ``site mode site``, the wizard, a new panel path, nginx moved behind xray or back —
     ends with nginx running AND enabled: domain mode had disabled it (3.3.0 T-M6 №2). The vhost moved from 443 to the
     socket — xray of the gateway takes 443 next: back only once nginx has really let it go (``front.wait_443_free``,
@@ -1505,7 +1676,7 @@ def _write_site(runner, d, panel_path, behind=None):
         off443 = bool(behind) and nginx.vhost_on_443()
         nginx.write(runner, d, panel_path, reject_handshake=not behind and nginx.can_reject_handshake(runner),
                     reject80=nginx.can_reject80(runner, skip_default=own), drop_default=own,
-                    behind=front.sock_path() if behind else None)
+                    behind=front.sock_path() if behind else None, h2c=front.h2c_path() if behind else None)
     nginx.enable(runner)
     if off443:
         try:
@@ -1761,7 +1932,10 @@ def use(runner, kind, on, dry_run=False):
 def tick(runner):
     """kaskad-site.timer, daily: a new certificate the hook did not bring is handed out; under 21 days left —
     ``certbot renew``; it did not help — an event in the journal and a line to the bot.
-    -> {"ok", "days_left", "action": "none"|"ok"|"installed"|"renewed"|"failed"|"missing"}."""
+    -> {"ok", "days_left", "action": "none"|"ok"|"installed"|"renewed"|"failed"|"missing"}. A state naming no
+    certificate is left alone (R-3318a): a certificate on disk is taken only by the owner — ``set_domain``, «kaskadctl
+    site cert-installed» (``adopt``); a copy of another server never takes it (tests/test_n2_undo_site.py)."""
+    dns_refresh(runner)                                 # REV-3318a С3: the domain in the keys by a fresh check only
     st = _load()
     s = model.peek(st)
     d = s["domain"]
@@ -1810,6 +1984,39 @@ def tick(runner):
         _notify("⚠️ Kaskad: " + msg)
         return {"ok": True, "days_left": days, "action": "failed", "text": msg}
     return {"ok": True, "days_left": days, "action": action}
+
+
+def dns_refresh(runner):
+    """REV-3318a С3 (``tick``, daily): DNS of the domain checked again and kept — the domain goes into the keys only by a
+    fresh check (``dns.fresh``), a domain moved to another server or put behind Cloudflare leaves them by the next
+    tick. Resolvers silent (``unknown``) — the last check stays while fresh (a glitch of a night never flips the keys).
+    The keys named the domain and no longer do — an event in the journal and a line to the bot: why, the IP, whom to
+    give the keys again. -> the check or None (no domain). Never raises."""
+    from ..gw import model as gm
+    try:
+        st = _load()
+        s = model.peek(st)
+        d = s["domain"]
+        if not d:
+            return None
+        before = gm.client_host(st, any_age=True).lower() == d
+        rows = _keys_affected(st, d) if before else []
+        doc = dns.check(d, st, runner)
+        keep = doc["state"] == "unknown" and (s["dns"] or {}).get("state") not in (None, "unknown") \
+            and dns.fresh(s["dns"])                     # a fresh one only: an old one goes (said once, not nightly)
+        if not keep:
+            _save_site(lambda ns: ns.update(dns=doc) if ns["domain"] == d else None)
+        if before and gm.client_host(_load()).lower() != d:
+            msg = tr("site.ops.dns_keys_ip", domain=model.unicode(d), ip=gm.public_host(st) or "?",
+                     why=doc.get("advice") or tr("site.ops.dns_keys_why"))
+            more = reissue_text(rows, "")
+            msg = " ".join(x for x in (msg, more) if x)
+            util.log_action("SITE: " + msg)
+            _notify("⚠️ Kaskad: " + msg)
+        return doc
+    except Exception as e:                              # noqa: BLE001 — the watchdog of the certificate goes on
+        util.log_tr("site.ops.log_dns_failed", error=util.redact(str(e)))
+        return None
 
 
 # ── removal ────────────────────────────────────────────────────────────────

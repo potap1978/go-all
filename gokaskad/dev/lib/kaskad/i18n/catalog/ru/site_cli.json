@@ -105,6 +105,7 @@
  "site_cli.status.free": "свободен",
  "site_cli.status.host": "Адрес для клиентов — домен: {yn}",
  "site_cli.status.host_no": "нет (kaskadctl gw host {domain})",
+ "site_cli.status.host_keys": "в ключах WireGuard, AmneziaWG, OpenVPN, L2TP, PPTP, SOCKS5 и VLESS Reality; на IP остаются IKEv2 и протоколы на самоподписанном сертификате (SSTP, OpenConnect, Hysteria2). Оставить ключи на IP: kaskadctl gw host {ip}. Весь сервер на домен: kaskadctl gw host {domain}",
  "site_cli.status.no_domain": "Домен: не задан (всё на самоподписанном сертификате узла). Задать: kaskadctl site domain <имя>",
  "site_cli.status.panel_pending": "настраивается",
  "site_cli.status.pending": "Новые настройки при переводе на домен: {list}",

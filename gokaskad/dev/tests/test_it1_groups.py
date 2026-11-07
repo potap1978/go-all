@@ -85,6 +85,7 @@ class GroupsTest(unittest.TestCase):
         js = read("pages/exits-groups.js")
         # withConsent — the real «Пускать напрямую?» of the writes (REV-direct-consent-all С2): no 409 here, it passes
         return [jsparts.const(js, "withConsent"), jsparts.const(js, "isRuLast"), jsparts.function(js, "mergeNeed"),
+                jsparts.const(js, "movedTo"), jsparts.const(js, "movedText"),          # T-3318-recheck-fix2 №3
                 jsparts.function(js, "delParams"),
                 jsparts.function(js, "groupMenu"), jsparts.function(js, "delGroupDialog"), jsparts.function(js, "removeDialog")]
 

@@ -580,8 +580,8 @@ class TextsTest(unittest.TestCase):
                          "⚠ Данная организация признана экстремистской на территории Российской Федерации (Meta, ФБК)")
         self.assertEqual(rfmark.block_text(["meta"], "en"),
                          "⚠ This organisation is recognised as extremist in the Russian Federation (Meta)")
-        self.assertEqual(rfmark.consent_text("ru"), "Скрипт не используется на территории РФ")
-        self.assertEqual(rfmark.consent_text("en"), "The script is not used in the Russian Federation")
+        self.assertEqual(rfmark.consent_text("ru"), "Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta")
+        self.assertEqual(rfmark.consent_text("en"), "I undertake not to visit extremist and terrorist sites, including the sites of the Meta company")
 
     def test_badge_en(self):
         """The mark in English is «⚠RU» (REV-s1-w0 П6), in Russian «⚠РФ»."""

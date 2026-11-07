@@ -56,6 +56,7 @@ from ..errors import CONFLICT, ERROR, LOCKED, UNSUPPORTED, USAGE, KaskadError
 from ..gw import cfg, exits, model, ops, registry, rename
 from ..gw import live as gw_live
 from . import routes
+from .api import answer_first
 from .routes import HttpError, json_response, route
 
 LAYOUT_NAME = "layout.json"
@@ -1138,6 +1139,12 @@ def _xray_carried(st, d, ctx):
     return mark == exits.MARK_XRAY or exits.VLESS_MARK_BASE < mark <= exits.VLESS_MARK_BASE + exits.MAX_VLESS_INDEX
 
 
+def _tt_carried(st, d, ctx):
+    """The device is online now through TrustTunnel (its server restarts when an account of TT comes or goes)."""
+    lv = (ctx.live.get("devices") or {}).get(d.get("id")) if ctx.live else None
+    return isinstance(lv, dict) and bool(lv.get("online")) and model.device_active(st, d) and lv.get("inbound") in _BRIDGED
+
+
 # xray inbounds whose new users come live (VLESS — ``adu``, Hysteria2 — gRPC AlterInbound): only a user leaving restarts
 _HOT_USER_KINDS = ("vless", "hy2")
 # inbounds with a daemon of their own whose devices xray carries through a SOCKS bridge (SPEC-TT §6.1: TrustTunnel, the
@@ -1151,7 +1158,8 @@ def disruptions(old, new, ctx, ready=None):
     change live through xray's API, no restart):
     every connection through SOCKS5, the VLESS inbound and the VLESS exits reconnects; dnsmasq — its config changes with «a device may
     go directly» (``exits.direct_needed``) and «a client of the kernel is ru_direct» (``rules.apply.kernel_clients``),
-    SIGHUP does not re-read nftset: names do not resolve for a moment. [{"what": "xray"|"dns", "devices", "text"}]."""
+    SIGHUP does not re-read nftset: names do not resolve for a moment; the server of TrustTunnel — an account of it came
+    or went (Р-8). [{"what": "xray"|"tt"|"dns", "devices", "text"}]."""
     if not model.enabled(new):
         return []
     from ..rules import apply as rules_apply
@@ -1162,8 +1170,9 @@ def disruptions(old, new, ctx, ready=None):
         # VLESS: its users and their routes go live through xray's API (docs/k3/SPEC-vless-inbound.md §2.1) — no restart.
         # SOCKS5, stage 1 (§2.4, REV-s1-t45 З2): its routes and profiles go live too (``xray.hot_plan``); a restart only
         # when an account comes or goes (SOCKS5 is no UserManager) or one goes to «block» by choice (its connections)
-        # TrustTunnel (§4.6 Р-8): its accounts are those of the bridge gw-tt — a new or a removed one restarts xray and the
-        # server of TT (it reads its accounts only at the start), as SOCKS5
+        # TrustTunnel (§4.6 Р-8): its accounts are those of the bridge gw-tt — a new or a removed one restarts the server
+        # of TT only (it reads its accounts only at the start; the bridge is replaced through xray's API, T-3318 С-2);
+        # one going to «block» by choice restarts xray, as SOCKS5
         kinds = [k for k in model.XRAY_KINDS + _BRIDGED if k not in _HOT_USER_KINDS and k in model.enabled_kinds(st)]
         accounts, blocked = set(), set()
         for d in model.devices(st):
@@ -1174,14 +1183,20 @@ def disruptions(old, new, ctx, ready=None):
                         blocked.add((k, d.get("id")))
         return accounts, blocked
     (ao, bo), (an, bn) = socks(old), socks(new)
-    if ao != an or (bn - bo) & ao:
+    moved = set((k, i) for k, i in ao ^ an if k not in _BRIDGED)      # SOCKS5 accounts: xray restarts
+    blocked = (bn - bo) & ao                                           # into «block» by choice: xray restarts
+    if moved or blocked:
         n = sum(1 for d in model.devices(old) if _xray_carried(old, d, ctx))
-        tt = any(k in _BRIDGED for k, _ in (ao ^ an) | ((bn - bo) & ao))
+        tt = any(k in _BRIDGED for k, _ in blocked)
         if tt:                         # the keys as literals: tests/test_i18n_web.py finds them in the code
             text = tr("panel.scheme.disruptXrayTtN", n=n) if n else tr("panel.scheme.disruptXrayTt")
         else:
             text = tr("panel.scheme.disruptXrayN", n=n) if n else tr("panel.scheme.disruptXray")
         out.append({"what": "xray", "devices": n, "text": text})
+    if any(k in _BRIDGED for k, _ in ao ^ an):         # an account of TT came or went: its server restarts (Р-8)
+        n = sum(1 for d in model.devices(old) if _tt_carried(old, d, ctx))
+        text = tr("panel.scheme.disruptTtN", n=n) if n else tr("panel.scheme.disruptTt")
+        out.append({"what": "tt", "devices": n, "text": text})
     def vless(st):                     # VLESS / Hysteria2 devices on the gateway xray and whether their route is «block»
         on = [k for k in _HOT_USER_KINDS if k in model.enabled_kinds(st)]
         return dict(((k, d.get("id")), model.route_of(st, d)["via"] == "block") for d in model.devices(st)
@@ -1840,6 +1855,7 @@ def http_layout(req):
 
 
 @route("POST", r"/api/scheme/apply")
+@answer_first
 def http_apply(req):
     return json_response(apply(req.json(), client_ip=req.client_ip))
 

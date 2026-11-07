@@ -350,7 +350,7 @@ class SiteModeTest(SiteCase):
         with self.assertRaises(ops.Refusal) as e:
             ops.mode(self.w.runner, "site")
         self.assertEqual((e.exception.doc["reason"], e.exception.code), ("no_domain", CONFLICT))
-        ops.set_domain(self.w.runner, DOMAIN)
+        ops.set_domain(self.w.runner, "other." + DOMAIN)      # R-3318a: DOMAIN's certificate on disk would be taken
         with self.assertRaises(ops.Refusal) as e:
             ops.mode(self.w.runner, "site")
         self.assertEqual(e.exception.doc["reason"], "no_cert")

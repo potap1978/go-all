@@ -172,6 +172,21 @@
     if (code === "net") return "net";
     return "fail";
   }
+  // T-3318-recheck-fix2 №3 (REV-3318-recheck-fix №3): запись оборвалась без ответа (err.net) — шлюз мог перезапустить
+  // xray внутри запроса (панель по домену стоит за ним: ключ из середины пула, перенос между ролями, ключ при ждущем
+  // перезапуске), изменение тогда уже на узле. check() — проверка по свежим данным (true — применилось); перед каждой —
+  // пауза CUT_WAIT_MS, пока панель снова на связи; снова обрыв или срок — следующая; отказ, false, все паузы вышли — false
+  const CUT_WAIT_MS = [2500, 2500, 3000];
+  async function appliedAfterCut(check, waits) {
+    for (const ms of Array.isArray(waits) ? waits : CUT_WAIT_MS) {
+      await new Promise((r) => setTimeout(r, ms));
+      try { return (await check()) === true; } catch (e) {
+        const k = errKind(e);
+        if (k !== "net" && k !== "timeout") return false;
+      }
+    }
+    return false;
+  }
   // Обещание со своим сроком: не ответило за ms — отказ {code: "dry_timeout"}
   function withTimeout(p, ms) {
     return new Promise((res, rej) => {
@@ -244,7 +259,8 @@
       // после 409 на «Всё равно» прогон снова не удался — сказать и про изменившиеся данные (ТЗ 09-ui-common, строка 24б)
       case "failed": v.text = s.note ? h.t("kit.changedRefresh") + ". " + h.t("kit.noCount") : h.t("kit.noCount"); v.tone = "warning"; v.primary = { label: h.t("kit.anyway", { action: s.anywayLabel || label }), kind: "anyway", enabled: true }; break;
       case "busy": v.text = h.t("kit.busy"); v.tone = "warning"; v.primary = { label: h.t("kit.retry"), kind: "retry", enabled: true }; break;
-      case "running": v.text = s.lines && s.lines.length ? "" : h.t("kit.running"); v.lines = s.lines || []; v.primary = { label, kind: "run", enabled: false }; v.busy = true; break;
+      // s.cut — связь оборвалась на записи, проверяю по свежим данным, применилось ли (o.applied)
+      case "running": v.text = s.cut ? h.t("kit.cutCheck") : s.lines && s.lines.length ? "" : h.t("kit.running"); v.lines = s.lines || []; v.primary = { label, kind: "run", enabled: false }; v.busy = true; break;
       case "changedAnyway": v.text = h.t("kit.changedRefresh"); v.tone = "warning"; v.primary = null; break;
       case "gone": v.text = s.del ? h.t("kit.gone") : h.t("kit.goneElse"); v.primary = null; break;
       case "stale": v.text = h.t("kit.stale"); v.tone = "danger"; v.primary = null; break;
@@ -262,11 +278,13 @@
   //     dis: () => "" | причина неактивности (несохранённые правки), readRev: () => rev чтения, из которого построен объект,
   //     reread: () => Promise — перечитать данные (409 на «Всё равно»: потом новый прогон и readRev() заново),
   //     dry: () => Promise<{rev, moves, warnings}>, run: (rev) => Promise<res>, impact: (res) => [строки],
-  //     onDone(res, how) — после записи (how: "ok" | "gone" | "timeout"), host — куда раскрыть подтверждение (по умолчанию —
-  //     сам компонент)}. -> {el, open(), close(), refresh(), destroy()}
+  //     onDone(res, how) — после записи (how: "ok" | "gone" | "timeout" | "applied"), host — куда раскрыть подтверждение
+  //     (по умолчанию — сам компонент), applied: () => Promise<bool> — связь оборвалась на записи: применилось ли (по
+  //     свежим данным; appliedAfterCut) — да: onDone(null, "applied"), нет — прежнее «Нет связи… повторите»;
+  //     cutWait — паузы перед проверками (тест)}. -> {el, open(), close(), refresh(), destroy()}
   function confirmAction(o) {
     const h = need("confirmAction");
-    const st = { phase: "idle", lines: [], rev: null, anywayRev: null, recounted: false, error: "", retry: null, seq: 0, again: null, note: false };
+    const st = { phase: "idle", lines: [], rev: null, anywayRev: null, recounted: false, error: "", retry: null, seq: 0, again: null, note: false, cut: false };
     let life = null;                                       // жизнь открытого подтверждения (layers.confirmLife ядра)
     const btn = o.iconOnly ? h.U.btn("", o.kind || "tertiary", () => open(), { icon: o.icon, tip: o.label, aria: o.aria || o.label, cls: o.cls || null })
       : h.U.btn(o.label, o.kind || "tertiary", () => open(), { icon: o.icon || null, md: !!o.md });
@@ -333,7 +351,7 @@
     }
     function exec(rev, anyway) {
       const my = ++st.seq;
-      st.phase = "running"; st.again = null; st.note = false; render();
+      st.phase = "running"; st.again = null; st.note = false; st.cut = false; render();
       Promise.resolve().then(() => o.run(rev)).then((res) => {
         if (my !== st.seq) return;
         if (life) { life(); life = null; }
@@ -350,9 +368,22 @@
         if (k === "busy") { st.phase = "busy"; st.retry = () => exec(rev, anyway); render(); return; }
         if (k === "stale") { st.phase = "stale"; render(); return; }
         if (k === "timeout") { st.phase = "error"; st.error = h.t("err.timeoutChange"); st.retry = null; render(); if (o.onDone) o.onDone(null, "timeout"); return; }
-        st.phase = "error"; st.error = (e && e.message) || h.t("kit.failed"); st.retry = k === "net" ? () => exec(rev, anyway) : null;
-        st.again = k === "net" ? null : anyway ? "anyway" : "run"; render();
-        if (o.onDone && k !== "net") o.onDone(null, "error");
+        const failed = () => {
+          st.phase = "error"; st.error = (e && e.message) || h.t("kit.failed"); st.retry = k === "net" ? () => exec(rev, anyway) : null;
+          st.again = k === "net" ? null : anyway ? "anyway" : "run"; render();
+          if (o.onDone && k !== "net") o.onDone(null, "error");
+        };
+        if (k !== "net" || !o.applied) { failed(); return; }
+        // T-3318-recheck-fix2 №3: обрыв — сначала узнать по свежим данным, не применилось ли уже (повтор дал бы 404 или 409)
+        st.cut = true; render();
+        appliedAfterCut(o.applied, o.cutWait).then((ok) => {
+          if (my !== st.seq) return;
+          st.cut = false;
+          if (!ok) { failed(); return; }
+          if (life) { life(); life = null; }
+          st.phase = "idle"; render();
+          if (o.onDone) o.onDone(null, "applied");
+        });
       });
     }
     function rereadThenCount(my) {
@@ -1021,6 +1052,8 @@
     DRY_MS,
     errKind,
     withTimeout,
+    CUT_WAIT_MS,
+    appliedAfterCut,
     impactLines,
     confirmActionModel,
     confirmAction,

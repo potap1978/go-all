@@ -3063,7 +3063,7 @@ gw_calls | grep -qx 'gw inbound option l2tp plain on --json' && printf '%s' "$o"
   && printf '%s' "$o" | grep -q '^ 3) Удалить протокол$' \
   && ok "L2TP: пункты карточки подряд (1, 2, 3); «L2TP без шифрования» — с предупреждением → gw inbound option l2tp plain on" || bad "L2TP без шифрования" "$(gw_seq) | $o"
 o=$(printf '1\nабв\n7\n0\n0\n' | lib t_proto 2>&1 | strip)
-[ "$(printf '%s\n' "$o" | grep -c 'Нет такого пункта: номер от 1 до 4, 0 — назад')" = 2 ] && ! gw_calls | grep -q 'inbound disable\|uninstall' \
+[ "$(printf '%s\n' "$o" | grep -c 'Нет такого пункта: номер от 1 до 5, 0 — назад')" = 2 ] && ! gw_calls | grep -q 'inbound disable\|uninstall' \
   && ok "карточка: слово и чужой номер — «нет такого пункта» со словами, ничего не делается" || bad "карточка: неверный выбор" "$o"
 o=$(printf 'abc\n99\n0\n' | lib t_proto 2>&1 | strip)
 [ "$(printf '%s\n' "$o" | grep -c 'Нет такого пункта: номер от 1 до 12, 0 — назад')" = 2 ] \
@@ -3191,8 +3191,8 @@ o=$(printf '5\n2\n\n0\n' | lib t_p15c 2>&1 | strip)
   || bad "F9: карточка — отмена возврата" "$(gw_seq) | $o"
 gwf inbound_show.wg.json '{"ok": true, "kind": "wg", "reissue": {"title": "WireGuard", "hard": [], "soft": []}, "last": null}'
 : > "$CALLS/kaskadctl.log"
-o=$(printf '5\n0\n' | lib t_p15c 2>&1 | strip)
-! printf '%s' "$o" | grep -q 'Вернуть прежние\|Ждут новых' && printf '%s' "$o" | grep -q 'Нет такого пункта: номер от 1 до 4' \
+o=$(printf '6\n0\n' | lib t_p15c 2>&1 | strip)
+! printf '%s' "$o" | grep -q 'Вернуть прежние\|Ждут новых' && printf '%s' "$o" | grep -q 'Нет такого пункта: номер от 1 до 5' \
   && ok "карточка: без последнего применения — пункта «Вернуть прежние» и строки «ждут» нет" || bad "F9: карточка без last" "$o"
 # EN: тексты меню без русского
 t_p15en() { k3_lang_set en; K3_TEST_TTY=1; k3_gw_proto_port wg WireGuard; echo "RC=$?"; }
@@ -3203,6 +3203,90 @@ o=$(printf '5000\n1\n\n' | lib t_p15en 2>&1 | strip)
 ! printf '%s' "$o" | LC_ALL=en_US.UTF-8 grep -q '[А-Яа-яЁё]' && printf '%s' "$o" | grep -q '1) Apply' && printf '%s' "$o" | grep -q '1) Keep the new settings' \
   && printf '%s' "$o" | grep -q 'Choice (2:00 left): \|Choice (1:59 left): ' && printf '%s' "$o" | grep -q 'No answer — the settings return by themselves' \
   && ok "EN: «Сменить порт» и ожидание — без русского" || bad "F9: EN" "$o"
+
+echo "── 20б. «Сменить сеть» протокола (3.3.7.18 Г): случайная / своя / стандартная, точная сеть из --dry, OpenVPN UDP/TCP ──"
+p18_show() {   # $1 — вид, $2 — pools JSON
+    gwf "inbound_show.$1.json" "{\"ok\": true, \"kind\": \"$1\", \"net\": {\"base\": \"10.77.0.0/16\", \"prefix\": \"10.77.\", \"dns\": \"10.77.0.1\", \"pools\": $2, \"shared\": []}, \"reissue\": {\"hard\": [], \"soft\": []}, \"last\": null}"
+}
+p18_set() {   # $1 — вид, $2 — новая сеть (ответ --dry), $3 — proto или null
+    gwf "inbound_set.$1.once.json" "{\"ok\": true, \"dry\": true, \"kind\": \"$1\", \"changed\": {\"net\": {\"old\": \"10.77.1.0/24\", \"new\": \"$2\", \"pool\": \"wg\", \"proto\": $3}}, \"need_yes\": true, \"lines\": [\"WireGuard: что изменится — сеть 10.77.1.0/24 → $2\", \"  Устройства с прежними настройками WireGuard не подключатся — выдайте им настройки заново: Телефон (Мама).\"]}"
+    gwf "inbound_set.$1.json" "{\"ok\": true, \"kind\": \"$1\", \"changed\": {\"net\": {\"old\": \"10.77.1.0/24\", \"new\": \"$2\"}}, \"reissue\": [{\"id\": \"d-00000001\", \"name\": \"Телефон\"}], \"pending\": null, \"text\": \"$P15_TEXT\"}"
+    : > "$CALLS/kaskadctl.log"
+}
+t_p18n() { K3_TEST_TTY=1; k3_gw_proto_net wg WireGuard; echo "RC=$?"; }
+p18_show wg '[{"pool": "wg", "proto": null, "cur": "10.77.1.0/24", "std": "10.77.1.0/24", "own": false, "octet": 1}]'
+p18_set wg 10.77.42.0/24 null
+o=$(printf '1\n1\n\n' | lib t_p18n 2>&1 | strip)
+[ "$(gw_seq)" = "gw inbound show wg --json;gw inbound set wg --net random --dry --json;gw inbound set wg --net 10.77.42.0/24 --yes --json;" ] \
+  && printf '%s' "$o" | grep -q 'Сеть сейчас: 10.77.1.0/24' && printf '%s' "$o" | grep -q '^ *1) Случайная свободная$' \
+  && printf '%s' "$o" | grep -q '^ *2) Своя — ввести третье число$' && printf '%s' "$o" | grep -q '^ *3) Стандартная$' \
+  && printf '%s' "$o" | grep -q 'что изменится — сеть 10.77.1.0/24 → 10.77.42.0/24' && printf '%s' "$o" | grep -q '\[OK\] WireGuard: сеть 10.77.42.0/24\.$' \
+  && printf '%s' "$o" | flat | grep -q 'выдайте им настройки заново: Телефон (Мама)' && printf '%s' "$o" | grep -q 'RC=0' \
+  && ok "«Сменить сеть»: «1) Случайная» → --net random --dry → применяется ТА ЖЕ сеть из «Что изменится» (не новая случайная)" \
+  || bad "Г: случайная сеть" "$(gw_seq) | $o"
+p18_set wg 10.77.77.0/24 null
+o=$(printf '2\n077\n1\n\n' | lib t_p18n 2>&1 | strip)
+[ "$(gw_seq)" = "gw inbound show wg --json;gw inbound set wg --net 10.77.77.0/24 --dry --json;gw inbound set wg --net 10.77.77.0/24 --yes --json;" ] \
+  && ok "«2) Своя»: третье число (077 → 77) → --net 10.77.77.0/24" || bad "Г: своя сеть" "$(gw_seq) | $o"
+for bad_oct in 0 256 'abc' '1;id' '1 2'; do
+    p18_set wg 10.77.77.0/24 null
+    o=$(printf '2\n%s\n\n' "$bad_oct" | lib t_p18n 2>&1 | strip)
+    [ "$(gw_seq)" = "gw inbound show wg --json;" ] && printf '%s' "$o" | grep -q 'Нужно число от 1 до 255' \
+      || { bad "Г: третье число «$bad_oct» не отклонено" "$(gw_seq) | $o"; continue; }
+done
+[ "$(gw_seq)" = "gw inbound show wg --json;" ] && ok "«2) Своя»: 0, 256, буквы, «1;id», «1 2» — отказ до ядра, ничего не вызвано"
+p18_set wg 10.77.77.0/24 null
+o=$(printf '2\n\n' | lib t_p18n 2>&1 | strip)
+[ "$(gw_seq)" = "gw inbound show wg --json;" ] && printf '%s' "$o" | grep -q 'RC=0' \
+  && ok "«2) Своя» и Enter — отмена" || bad "Г: Enter у третьего числа" "$(gw_seq) | $o"
+p18_set wg 10.77.1.0/24 null
+o=$(printf '3\n2\n' | lib t_p18n 2>&1 | strip)
+[ "$(gw_seq)" = "gw inbound show wg --json;gw inbound set wg --net default --dry --json;" ] \
+  && ok "«3) Стандартная» → --net default --dry; «2) Отмена» — ничего не применено" || bad "Г: стандартная и отмена" "$(gw_seq) | $o"
+gwf inbound_set.wg.once.json '{"ok": true, "dry": true, "kind": "wg", "changed": {}, "lines": ["WireGuard: менять нечего — эти настройки уже стоят."]}'
+: > "$CALLS/kaskadctl.log"
+o=$(printf '3\n\n' | lib t_p18n 2>&1 | strip)
+[ "$(gw_seq)" = "gw inbound show wg --json;gw inbound set wg --net default --dry --json;" ] && printf '%s' "$o" | grep -q 'менять нечего' \
+  && ! printf '%s' "$o" | grep -q 'Применить' && ok "та же сеть — «менять нечего», без вопроса" || bad "Г: та же сеть" "$(gw_seq) | $o"
+gwf inbound_set.wg.once.json '{"ok": true, "dry": true, "kind": "wg", "changed": {"net": {"old": "10.77.1.0/24", "new": "10.77.1.0/24; rm -rf /"}}, "lines": ["x"]}'
+: > "$CALLS/kaskadctl.log"
+o=$(printf '1\n1\n\n' | lib t_p18n 2>&1 | strip)
+[ "$(gw_seq)" = "gw inbound show wg --json;gw inbound set wg --net random --dry --json;" ] \
+  && ok "ответ --dry с не-сетью — не применяется" || bad "Г: проверка сети из --dry" "$(gw_seq) | $o"
+p18_set wg 10.77.42.0/24 null
+gwf inbound_set.wg.json "{\"ok\": true, \"kind\": \"wg\", \"reissue\": [{\"id\": \"d-00000001\", \"name\": \"Телефон\"}], \"pending\": $P15_PEND, \"note\": \"$P15_NOTE\", \"text\": \"$P15_TEXT $P15_NOTE\"}"
+o=$(printf '1\n1\n1\n\n' | lib t_p18n 2>&1 | strip)
+gw_calls | grep -qx 'gw pending confirm --token 0123456789abcdef --json' && printf '%s' "$o" | grep -q '^ *1) Оставить новые настройки$' \
+  && ! printf '%s' "$o" | grep -q 'Подтвердите в панели' \
+  && ok "«Сменить сеть» через туннель администратора — то же ожидание 2 мин: «1» → gw pending confirm" || bad "Г: ожидание" "$(gw_seq) | $o"
+t_p18o() { K3_TEST_TTY=1; k3_gw_proto_net openvpn OpenVPN; echo "RC=$?"; }
+p18_show openvpn '[{"pool": "ovpn_u", "proto": "udp", "cur": "10.77.9.0/24", "std": "10.77.9.0/24", "own": false, "octet": 9}, {"pool": "ovpn_t", "proto": "tcp", "cur": "10.77.10.0/24", "std": "10.77.10.0/24", "own": false, "octet": 10}]'
+p18_set openvpn 10.77.50.0/24 '"tcp"'
+o=$(printf '2\n1\n1\n\n' | lib t_p18o 2>&1 | strip)
+[ "$(gw_seq)" = "gw inbound show openvpn --json;gw inbound set openvpn --net random --net-proto tcp --dry --json;gw inbound set openvpn --net 10.77.50.0/24 --net-proto tcp --yes --json;" ] \
+  && printf '%s' "$o" | grep -q 'Какую сеть OpenVPN менять' && printf '%s' "$o" | grep -q 'Сеть сейчас: 10.77.10.0/24' \
+  && ok "OpenVPN: «2) TCP» → сеть сейчас — TCP, --net-proto tcp в --dry и применении" || bad "Г: OpenVPN TCP" "$(gw_seq) | $o"
+p18_show openvpn '[{"pool": "ovpn_t", "proto": "tcp", "cur": "10.77.10.0/24", "std": "10.77.10.0/24", "own": false, "octet": 10}]'
+p18_set openvpn 10.77.50.0/24 '"tcp"'
+o=$(printf '1\n1\n\n' | lib t_p18o 2>&1 | strip)
+[ "$(gw_seq)" = "gw inbound show openvpn --json;gw inbound set openvpn --net random --net-proto tcp --dry --json;gw inbound set openvpn --net 10.77.50.0/24 --net-proto tcp --yes --json;" ] \
+  && ! printf '%s' "$o" | grep -q 'Какую сеть OpenVPN менять' && printf '%s' "$o" | grep -q 'Сеть сейчас: 10.77.10.0/24' \
+  && ok "OpenVPN: включён один TCP — без вопроса UDP/TCP, его сеть (REV-3318-post-stand П-4)" || bad "П-4: OpenVPN один экземпляр" "$(gw_seq) | $o"
+t_p18c() { K3_TEST_TTY=1; k3_gw_proto_card wg; }
+gwf inbound_show.wg.json '{"ok": true, "kind": "wg", "reissue": {"title": "WireGuard", "hard": [], "soft": []}, "last": {"at": 1, "id": "a-12345678", "changed": {"port": {"old": 51820, "new": 5000}}, "text": "порт 51820 → 5000"}}'
+: > "$CALLS/kaskadctl.log"
+o=$(printf '0\n' | lib t_p18c 2>&1 | strip)
+printf '%s' "$o" | grep -q '^ 5) Вернуть прежние настройки$' && printf '%s' "$o" | grep -q '^ 6) Сменить сеть$' \
+  && ok "карточка: «6) Сменить сеть» последним — «5) Вернуть прежние» на прежнем номере" || bad "Г: карточка" "$o"
+t_p18e() { k3_lang_set en; K3_TEST_TTY=1; k3_gw_proto_net wg WireGuard; echo "RC=$?"; }
+p18_show wg '[{"pool": "wg", "proto": null, "cur": "10.77.1.0/24", "std": "10.77.1.0/24", "own": false, "octet": 1}]'
+gwf inbound_set.wg.once.json '{"ok": true, "dry": true, "kind": "wg", "changed": {"net": {"old": "10.77.1.0/24", "new": "10.77.42.0/24"}}, "lines": ["WireGuard: what changes — network 10.77.1.0/24 → 10.77.42.0/24"]}'
+gwf inbound_set.wg.json '{"ok": true, "kind": "wg", "reissue": [], "pending": null, "text": "WireGuard: applied."}'
+: > "$CALLS/kaskadctl.log"
+o=$(printf '2\n42\n1\n\n' | lib t_p18e 2>&1 | strip)
+! printf '%s' "$o" | LC_ALL=en_US.UTF-8 grep -q '[А-Яа-яЁё]' && printf '%s' "$o" | grep -q '1) Random free' && printf '%s' "$o" | grep -q 'The network now: 10.77.1.0/24' \
+  && printf '%s' "$o" | grep -q '\[OK\] WireGuard: network 10.77.42.0/24\.' \
+  && ok "EN: «Сменить сеть» — без русского" || bad "Г: EN" "$o"
 
 echo "── 21. «Пользователи и устройства» ──"
 t_people() { K3_TEST_TTY=1; k3_gw_people; }
@@ -6370,6 +6454,22 @@ printf '%s' "$o" | grep -q '^ *12) VLESS *443/tcp *работает · устр�
   && ! printf '%s' "$o" | grep -q 'Режим по сайту узла\|Сменить сайт маскировки' \
   && gw_calls | grep -qx 'gw vless show --json' \
   && ok "«Протоколы» → VLESS: режим Reality, порт, устройства, сайт маскировки с проверкой (gw vless show); «Маскировка VLESS» вместо двух пунктов, номера подряд" || bad "карточка VLESS" "$(gw_seq) | $o"
+# 3.3.7.18 (решение владельца 06.11): сайт маскировки из группы ВК у работающего Reality — ядро его не меняет; карточка
+# и «Маскировка VLESS» предупреждают и говорят, где сменить (gw vless show → mask_vk)
+VSHOW0=$(cat "$FAKE_DIR/gw/vless.show.json")
+gwf vless.show.json "$(printf '%s' "$VSHOW0" | jq -c '.sni = "vk.com" | .dest = "vk.com:443" | .mask_list = "ru"
+    | .mask_vk = {"site": "vk.com", "group": "vk.com", "text": "Сайт маскировки vk.com — из группы ВК. Смените сайт маскировки."}')"
+o=$(printf '0\n' | K3_TERM_COLS=80 lib t_vcard 2>&1 | strip)
+t_vmode() { K3_TEST_TTY=1; k3_gw_vless_mode_menu; }
+o2=$(printf '0\n0\n' | K3_TERM_COLS=80 lib t_vmode 2>&1 | strip)
+printf '%s' "$o" | grep -q '^Сайт маскировки: vk.com (из списка)' \
+  && printf '%s' "$o" | grep -q '^⚠ Сайт маскировки vk.com — из группы ВК. Смените сайт маскировки.$' \
+  && printf '%s' "$o" | grep -q '^Сменить: «Маскировка VLESS» → Reality → другой сайт' \
+  && printf '%s' "$o2" | grep -q '^⚠ Сайт маскировки vk.com — из группы ВК' \
+  && ! gw_calls | grep -q 'gw vless mask ' \
+  && ok "маска ВК у работающего Reality: карточка VLESS и «Маскировка VLESS» предупреждают и говорят, где сменить; сайт не меняется" \
+  || bad "карточка VLESS: маска ВК" "$(gw_seq) | $o | $o2"
+gwf vless.show.json "$VSHOW0"
 # смена сайта: номер из списка → gw vless mask <сайт>; итог — кому выдать ссылки заново
 : > "$CALLS/kaskadctl.log"
 o=$(printf '3\n2\n3\n\n0\n0\n' | K3_TERM_COLS=80 lib t_vcard 2>&1 | strip)
@@ -6418,13 +6518,13 @@ gw_calls | grep -qx 'gw vless masks --check --json' \
   && ok "«Проверить все сайты с узла» → gw vless masks --check; проверка — у каждого сайта" || bad "маскировка: проверить все" "$(gw_seq) | $o"
 # список маскировки в 80×24: свой сайт и 8 сайтов, все с длинной причиной отказа
 gwf vless.masks.json "$(jq -cn '{"ok": true, "current": "www.microsoft.com", "checked": true, "masks": ([{"sni": "vpn.example.com", "title": "свой сайт узла", "mask": "own"}]
-    + ([["www.microsoft.com","Microsoft"],["dl.google.com","Google (загрузки)"],["www.apple.com","Apple"],["www.samsung.com","Samsung"],["www.nvidia.com","NVIDIA"],["addons.mozilla.org","Mozilla"],["ya.ru","Яндекс"],["vk.com","ВКонтакте"]]
+    + ([["www.microsoft.com","Microsoft"],["dl.google.com","Google (загрузки)"],["www.apple.com","Apple"],["www.samsung.com","Samsung"],["www.nvidia.com","NVIDIA"],["addons.mozilla.org","Mozilla"],["ya.ru","Яндекс"],["ozon.ru","Ozon"]]
       | map({"sni": .[0], "title": .[1], "mask": "list"}))
     | map(. + {"current": (.sni == "www.microsoft.com"), "check": {"ok": false, "tls": "", "alpn": "", "h2": false, "why": "сайт недоступен с узла (Connection refused)"}}))}')"
 t_vmasks() { scr k3_gw_vless_masks; }
 o=$(printf '0\n' | K3_TERM_COLS=80 K3_TERM_ROWS=24 lib t_vmasks 2>&1 | strip)
 f=$(printf '%s' "$o" | FIT_W=80 FIT_H=24 fit)
-[ "$f" = "1 ok" ] && printf '%s' "$o" | grep -q '^  9) vk.com  *✗ сайт недоступен с узла (Connection refused)$' && printf '%s' "$o" | grep -q '^ 12) Подобрать автоматически$' \
+[ "$f" = "1 ok" ] && printf '%s' "$o" | grep -q '^  9) ozon.ru  *✗ сайт недоступен с узла (Connection refused)$' && printf '%s' "$o" | grep -q '^ 12) Подобрать автоматически$' \
   && ok "сайт маскировки, 80×24: девять сайтов с причинами отказа — экран не выше и не шире окна" || bad "маскировка: 80×24" "$f | $o"
 # «Новые ключи узла»: только после подтверждения цифрой (Enter и 2 — отмена) → gw vless rekey --yes
 gwf vless.rekey.json '{"ok": true, "kind": "vless", "created": ["ключ узла VLESS"], "pub": "NEWPUB", "short_id": "cd34", "reissue": [{"id": "d-00000001", "name": "Телефон", "platform": "android", "user": "u-00000001", "user_name": "Мама"}], "text": "Ключи узла VLESS сменились — выданные раньше ссылки VLESS не подключатся. Выдайте их заново (меню 17 → 2 → 1 или панель → «Пользователи»): Телефон (Мама).", "apply": null}'
@@ -6610,7 +6710,7 @@ for BB in $BOOT_BASHES; do
   done
   # curl … | bash без терминала и без аргументов: правильная команда и выход, ничего не менялось
   o=$(cat "$S" | TMPDIR="$BT" K3_BOOT_TTY="$W/no-tty" LANG=en_US.UTF-8 "$BB" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s' "$o" | grep -qF 'bash <(curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/' \
+  [ "$rc" = 1 ] && printf '%s' "$o" | grep -qF 'bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/' \
     && printf '%s' "$o" | grep -q 'нет терминала для ответов' && printf '%s' "$o" | grep -q 'has no terminal for answers' && [ -z "$(ls -A "$BT")" ] \
     && ok "bash $bv: curl | bash без терминала → подсказка «bash <(curl -fsSL …)», код 1, копии нет" || bad "bash $bv: | bash без tty" "rc=$rc $o"
 done
@@ -7301,8 +7401,8 @@ rf_log() { grep -v '^rules status' "$RF_LOG" 2>/dev/null; }
 rf_st none true '[]'
 o=$(printf '1\n\n0\n' | rf_run k3_rules_menu 2>&1 | strip)
 [ -z "$(rf_log)" ] && printf '%s' "$o" | flat | grep -qF '⚠ Данная организация признана экстремистской на территории Российской Федерации (Meta, ФБК)' \
-  && printf '%s' "$o" | flat | grep -qF 'Подтвердите: скрипт не используется на территории РФ.' \
-  && printf '%s' "$o" | grep -q '^ *1) Подтверждаю — скрипт не используется на территории РФ$' && printf '%s' "$o" | grep -q '^ *2) Отмена$' \
+  && printf '%s' "$o" | flat | grep -qF 'Подтвердите: обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta.' \
+  && printf '%s' "$o" | flat | grep -qF ' 1) Подтверждаю — обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta 2) Отмена ' && printf '%s' "$o" | grep -q '^ *2) Отмена$' \
   && printf '%s' "$o" | grep -q 'Выбор \[2\]: ' && printf '%s' "$o" | grep -q 'Отменено — ничего не изменилось.' \
   && ok "17 → 8 → 1 без согласия: блок владельца (Meta, ФБК), «1) Подтверждаю … 2) Отмена», Enter — «Отмена», ядро не зовётся" \
   || bad "галочка: Enter — отмена" "$(rf_log) | $o"
@@ -7330,7 +7430,7 @@ rf_st legacy true '[]' ru_direct
 o=$(printf '6\n\n6\n1\n0\n' | rf_run k3_rules_menu 2>&1 | strip)
 [ "$(rf_log)" = "rules consent --confirm-not-rf --via ssh --orgs meta,fbk" ] \
   && printf '%s' "$o" | flat | grep -qF '⚠РФ: Россия напрямую работает как раньше. Во встроенном списке «всегда через выход» есть ресурсы ⚠РФ (Meta, ФБК).' \
-  && printf '%s' "$o" | grep -q '^ 6) Подтвердить ⚠РФ: скрипт не используется на территории РФ$' \
+  && printf '%s' "$o" | grep -q '^ 6) Подтвердить ⚠РФ: не посещать экстремистские и террористические сайты$' \
   && [ "$(printf '%s' "$o" | fit 'Данная организация')" = "3 ok" ] \
   && ok "legacy: жёлтая строка в шапке правил, «6) Подтвердить ⚠РФ» — Enter отмена, 1 — rules consent --confirm-not-rf --via ssh --orgs; 80×24" \
   || bad "legacy: подтвердить" "$(rf_log) | $(printf '%s' "$o" | fit) | $o"
@@ -7384,8 +7484,8 @@ o=$(printf '1\n0\n' | rf_en k3_rules_menu 2>&1 | strip)
 rf_st none true '[]' all_exit all_exit "" FBK
 o=$(printf '1\n\n0\n' | rf_en k3_rules_menu 2>&1 | strip)
 [ -z "$(rf_log)" ] && printf '%s' "$o" | flat | grep -qF '⚠ This organization is recognized as extremist in the Russian Federation (Meta, FBK)' \
-  && printf '%s' "$o" | grep -q '1) I confirm — the script is not used in the Russian Federation$' && printf '%s' "$o" | grep -q 'Choice \[2\]: ' \
-  && ! printf '%s' "$o" | grep -q '[А-Яа-яЁё]' && ok "по-английски: блок, «I confirm …», «Choice [2]», без кириллицы" || bad "en: галочка" "$(printf '%s' "$o" | grep '[А-Яа-яЁё]') | $o"
+  && printf '%s' "$o" | flat | grep -qF '1) Yes — I undertake not to visit extremist and terrorist sites, including the sites of the Meta company 2) ' && printf '%s' "$o" | grep -q 'Choice \[2\]: ' \
+  && ! printf '%s' "$o" | grep -q '[А-Яа-яЁё]' && ok "по-английски: блок, «Yes — I undertake …», «Choice [2]», без кириллицы" || bad "en: галочка" "$(printf '%s' "$o" | grep '[А-Яа-яЁё]') | $o"
 rf_st legacy true '[]' ru_direct all_exit "" FBK
 o=$(printf '0\n' | rf_en k3_rules_menu 2>&1 | strip)
 printf '%s' "$o" | flat | grep -qF '⚠RU: Russian sites direct works as before.' && ! printf '%s' "$o" | grep -q '[А-Яа-яЁё]' \

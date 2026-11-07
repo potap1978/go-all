@@ -502,6 +502,64 @@ def panel_cert():
     return node_cert()
 
 
+def _domain_live():
+    """The site's domain when certbot's certificate of it is on disk, real (not of the staging CA), for it and not
+    expired, and the last check of DNS leads here (REV-3318a З6: ``site.dns.leads_here``) — «kaskadctl site
+    cert-installed» takes it (site.ops.adopt); else ""."""
+    try:
+        from ..site import certinfo, dns as sdns
+        from ..site import model as smodel
+        s = smodel.peek(state.load())
+        d = s["domain"]
+        if not d or not sdns.leads_here(s["dns"]):
+            return ""
+        info = certinfo.read(os.path.join(smodel.live_dir(d), "fullchain.pem"))
+        if info is None or info.get("staging") or certinfo.expired(info) or not certinfo.covers(info, d):
+            return ""
+        return d
+    except (KaskadError, ImportError, OSError, ValueError):
+        return ""
+
+
+def links_cert(cfg=None):
+    """R-3318a п. 2 (stand T-complaint-sub-2026-11-06 №1): the certificate the port of the open mode serves to the links
+    of people (the pages /p/ and the subscriptions name ``public_host``) — {"served": "domain" (the copy of the site's
+    one: the links name the domain) | "ip" (Let's Encrypt for the IP) | "node" (the node's self-signed one: no app of
+    the subscription and no browser trusts it), "host", "port", "domain": the site's domain whose own valid certificate
+    is on disk ("" — none)}; None — the links are not on that port (the open mode off, the pages behind nginx)."""
+    cfg = cfg if cfg is not None else load()
+    pub = cfg.get("public") or {}
+    if not pub.get("on") or not pub.get("port") or pages_domain(cfg):
+        return None
+    if site_cert() is not None:
+        served = "domain"
+    elif ip_cert(cfg) is not None:
+        served = "ip"
+    else:
+        served = "node"
+    return {"served": served, "host": public_host(cfg), "port": pub["port"],
+            "domain": _domain_live() if served == "node" else ""}
+
+
+def links_cert_warning(cfg=None):
+    """The words of R-3318a п. 2 when the links get the node's self-signed certificate (``links_cert`` "node"): what
+    is wrong and what to do — ``kaskadctl ipcert issue`` (TCP 80 open from outside; the old links work again) and, with
+    the domain's own certificate on disk, ``kaskadctl site cert-installed`` (the links move to the domain: the
+    subscription is added anew). "" — nothing to say. Never raises."""
+    try:
+        got = links_cert(cfg)
+    except (KaskadError, OSError, ValueError, KeyError):
+        return ""
+    if not got or got["served"] != "node":
+        return ""
+    from ..site import model as smodel
+    text = tr("panel.conf.linksSelfSigned", host=host_for_url(got["host"]) or "?", port=got["port"])
+    text += " " + tr("panel.conf.linksFixIp")
+    if got["domain"]:
+        text += " " + tr("panel.conf.linksFixDomain", domain=smodel.unicode(got["domain"]))
+    return text
+
+
 def sni_ip_cert(cfg=None):
     """(certificate PEM, key PEM) the open mode serves next to the domain's one — for a client that names no host
     (no SNI) or an IP address (https://<IP>:<порт>/: the wizard opened before the domain, old links of /p/): the

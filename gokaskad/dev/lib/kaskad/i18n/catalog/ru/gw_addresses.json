@@ -35,6 +35,5 @@
  "gw_addresses.where.iface": "интерфейс {iface}",
  "gw_addresses.where.manual": "добавлен вручную, не проверен",
  "gw_addresses.where.manual_local": "добавлен вручную, на сервере — {local}",
- "gw_addresses.where.nat": "NAT: {local} ({iface})",
- "gw_addresses.warn.xray_after_failed": "xray не перезапустился после последнего изменения адресов: {err}. Сборщик повторит сам; если xray откажет снова — это будет в ленте событий."
+ "gw_addresses.where.nat": "NAT: {local} ({iface})"
 }

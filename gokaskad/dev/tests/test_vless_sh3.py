@@ -397,7 +397,8 @@ class DomainLaterTest(InstallCase):
         site_ops.clear(self.w.runner, yes=True)
         with mock.patch.object(consumers, "cert_installed", with_hy2), \
                 mock.patch.object(gops, "vless_after_cert", return_value=v):
-            res = self.issue()
+            res = site_ops.set_domain(self.w.runner, F.DOMAIN)    # R-3318a: the certificate on disk taken at once
+        self.assertTrue(res.get("adopted"))
         lines = [w for w in res["warnings"] if "Выдайте их заново" in w]
         self.assertEqual(len(lines), 1, res["warnings"])
         self.assertIn("Hysteria2", lines[0])

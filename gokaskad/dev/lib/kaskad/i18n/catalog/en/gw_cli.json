@@ -45,6 +45,7 @@
  "gw_cli.device.reset": "Device “{name}”: new keys and passwords — {kinds}. Its connections were cut.",
  "gw_cli.device.reset_also": "The device’s shared password also changed for: {also}.",
  "gw_cli.device.revoked": "Device “{name}”: inbound {kind} revoked.",
+ "gw_cli.events.cleared": "The event list of the panel is cleared ({n} hidden). New events appear as they come; the server’s journal is not deleted.",
  "gw_cli.disabled": "Gateway turned off. Users, devices and inbounds are kept (turn on: kaskadctl gw enable).",
  "gw_cli.enabled": "Gateway turned on: network {base}, DNS {dns}, client address {host}.",
  "gw_cli.exit.country_done": "Exit “{name}”: the new country {country} is accepted.",
@@ -137,6 +138,8 @@
  "gw_cli.help.device_rename": "rename a device (the id and the login stay)",
  "gw_cli.help.device_route": "the route of a device (inherit — same as its user)",
  "gw_cli.help.devices": "devices",
+ "gw_cli.help.events": "Events of the panel — the list “Events” of the Overview",
+ "gw_cli.help.events_clear": "Clear the event list of the panel: the events shown leave it, new ones appear as they come; the journal is not deleted",
  "gw_cli.help.direct_ok": "consent: devices will go past the exits",
  "gw_cli.help.disable": "turn the gateway off",
  "gw_cli.help.dry": "only show what would change, change nothing",
@@ -676,5 +679,10 @@
  "gw_cli.speedq.plan_over": "Past the daily budget: {exits} — start only with --force.",
  "gw_cli.speedq.over_budget": "The test goes past the daily budget of the tests: {exits}. Beyond the daily limit — with --force (the monthly limit stays).",
  "gw_cli.speedq.started": "Started on the server, one by one: {exits}. Progress — gw speedtest-status.",
- "gw_cli.speedq.stopped": "The measuring is stopping."
+ "gw_cli.speedq.stopped": "The measuring is stopping.",
+ "gw_cli.help.settings_net": "the /24 network of the protocol inside the gateway network: 10.77.42.0/24, random — a random free one, default — the standard one",
+ "gw_cli.help.settings_net_proto": "OpenVPN: the network of the udp or tcp instance",
+ "gw_cli.settings.net": "  network{proto}: {cur} (standard)",
+ "gw_cli.settings.net_own": "  network{proto}: {cur} (own; the standard one is {std})",
+ "gw_cli.settings.net_shared": "the network is shared with {titles}"
 }

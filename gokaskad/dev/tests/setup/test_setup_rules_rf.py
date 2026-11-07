@@ -41,7 +41,7 @@ class RulesStepTest(Base):
         self.assertEqual((d["rf"]["required"], d["rf"]["mode"], d["rf"]["uncovered"]), (True, "none", []))
         self.assertEqual(d["rf"]["orgs"], ["meta", "fbk"])                 # what the page sends back as shown
         self.assertIn("признана экстремистской на территории Российской Федерации", d["rf"]["block"])
-        self.assertEqual(d["rf"]["consent"], "Скрипт не используется на территории РФ")
+        self.assertEqual(d["rf"]["consent"], "Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta")
 
     def test_without_the_tick_need_and_nothing_changes(self):
         before = state.load()
@@ -53,7 +53,7 @@ class RulesStepTest(Base):
             self.assertEqual(out["state"], "need_input", body)
             self.assertEqual((out["error"]["code"], out["error"]["field"]), ("rf_consent", "confirm_not_rf"))
             self.assertEqual(out["data"]["need"]["need"], "rf_consent")
-            self.assertIn("Скрипт не используется на территории РФ", out["text"])
+            self.assertIn("Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta", out["text"])
         st = state.load()
         self.assertEqual(gmodel.rules_conf(st)["default"], "all_exit")
         self.assertNotIn("rf_consent", st.get("gateway") or {})
@@ -83,7 +83,7 @@ class RulesStepTest(Base):
         with use_lang("en"):
             out = steps.run("rules", {"ru_direct": True}, self.runner)
         self.assertEqual(out["state"], "need_input")
-        self.assertIn("The script is not used in the Russian Federation", out["text"])
+        self.assertIn("I undertake not to visit extremist and terrorist sites, including the sites of the Meta company", out["text"])
         self.assertIsNone(re.search("[А-Яа-яЁё]", out["data"]["rf"]["block"].replace("ФБК", "")))
 
 

@@ -4,7 +4,7 @@ set -o pipefail
 # ══════════════════════════════════════════════════════════════
 #  WARP Manager v2.5.2 — Unified 3X-UI + AmneziaWG
 #  Cloudflare WARP · Free / WARP+ · Multi-key · Telegram Bot
-#  Channel: https://www.youtube.com/@antenkaru
+#  Channel: https://www.youtube.com/
 # ══════════════════════════════════════════════════════════════
 
 WARP_VERSION="2.5.2"
@@ -523,7 +523,7 @@ check_license() {
     [ -n "$arg_key" ] && echo -e "  ${WHITE}Ключ ${YELLOW}${arg_key}${WHITE} не найден.${NC}" \
         || echo -e "  ${WHITE}Для установки требуется лицензионный ключ.${NC}"
     echo -e "\n  ${CYAN}Использование:${NC}\n  ${WHITE}bash <(curl -sL ...) ${GREEN}ВАШ_КЛЮЧ${NC}"
-    echo -e "\n  ${WHITE}Получить ключ: ${CYAN}https://www.youtube.com/@antenkaru${NC}\n"
+    echo -e "\n  ${WHITE}Получить ключ: ${CYAN}https://www.youtube.com/${NC}\n"
     exit 1
 }
 
@@ -4189,7 +4189,7 @@ bot_handle_callback() {
             tg_edit "$chat_id" "$msg_id" "$s" "$(kbd_back)" ;;
 
         promo)
-            local pt="<b>🏢 Хостинг со скидкой до -60%</b>\n\n<b>🌍 РФ и Европа</b>\n👉 https://vk.cc/ct29NQ\n\n<code>OFF60</code> — 60% скидка\n<code>antenka20</code> — +20% к балансу (3мес)\n<code>antenka6</code> — +15% к балансу (6мес)\n<code>antenka12</code> — +5% к балансу (12мес)\n\n<b>🇧🇾 Беларусь</b>\n👉 https://vk.cc/cUxAhj\n<code>OFF60</code> — 60% скидка"
+            local pt="<b>🏢 Хостинг со скидкой до -60%</b>\n\n<b>🌍 РФ и Европа</b>\n👉 https://vk.cc/ct29NQ\n\n<code>OFF60</code> — 60% скидка\n<code>PROMO20</code> — +20% к балансу (3мес)\n<code>PROMO6</code> — +15% к балансу (6мес)\n<code>PROMO12</code> — +5% к балансу (12мес)\n\n<b>🇧🇾 Беларусь</b>\n👉 https://vk.cc/cUxAhj\n<code>OFF60</code> — 60% скидка"
             tg_edit "$chat_id" "$msg_id" "$pt" "$(kbd_back)" ;;
 
         # ═══════ WARP+ keys ═══════
@@ -4661,7 +4661,7 @@ show_promo() {
     echo -e "${MAGENTA}  ХОСТИНГ СО СКИДКОЙ ДО -60%${NC}"
     echo -e "${MAGENTA}**********************************************************${NC}"
     echo -e "\n${CYAN}🌍 РФ И ЕВРОПА${NC}\n${WHITE} >>> https://vk.cc/ct29NQ${NC}"
-    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "60% скидка" "antenka20" "+20% (3мес)" "antenka6" "+15% (6мес)" "antenka12" "+5% (12мес)"
+    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "60% скидка" "PROMO20" "+20% (3мес)" "PROMO6" "+15% (6мес)" "PROMO12" "+5% (12мес)"
     echo -e "\n${CYAN}🇧🇾 БЕЛАРУСЬ${NC}\n${WHITE} >>> https://vk.cc/cUxAhj${NC}"
     printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "60% скидка"
     echo -e "\n${YELLOW}QR-код...${NC}"; sleep 2
@@ -4752,7 +4752,7 @@ show_menu() {
         [ "$MODE" = "amnezia" ] && mode_label="AmneziaWG"
         [ "$MODE" = "both" ] && mode_label="3X-UI + AmneziaWG"
         echo -e "${MAGENTA}**********************************************************"
-        echo -e "  potap1978 · WARP Manager v${WARP_VERSION}      YouTube: @antenkaru"
+        echo -e "  potap1978 · WARP Manager v${WARP_VERSION}      YouTube: "
         echo -e "**********************************************************${NC}"
         echo -e "  ${WHITE}Сервер:${NC} ${GREEN}${MY_IP}${NC}   ${WHITE}Режим:${NC} ${CYAN}${mode_label}${NC}"
         local any_running=0

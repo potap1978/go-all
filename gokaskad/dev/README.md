@@ -2,7 +2,6 @@
 
 **Каскадный менеджер VPN / Proxy с Telegram-ботом, мониторингом, GeoIP и live ping.**
 
-> Канал: [YouTube @antenkaru](https://www.youtube.com/@antenkaru)
 
 **Не разбираетесь в серверах и терминале?** → [ИНСТРУКЦИЯ_ДЛЯ_ПОЛЬЗОВАТЕЛЯ.md](ИНСТРУКЦИЯ_ДЛЯ_ПОЛЬЗОВАТЕЛЯ.md) — пошагово простыми словами.
 
@@ -94,19 +93,222 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## Kaskad 3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16 и 3.3.7.17)
+## Kaskad 3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17 и 3.3.7.18)
 
 Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
 
+**3.3.7.18 — ключи, подписка и ссылки через домен сайта, предупреждение о самоподписанном сертификате ссылок, продление сертификата для IP, маскировка VLESS Reality без сайтов ВК, TLS 1.2 и HTTP/2 у новых SSTP, OpenConnect и VLESS TLS, своя сеть протокола, исправления панели**
+
+- Ключи через домен сайта. Если адрес для клиентов определился сам, а у домена сайта одна A-запись — этот IP,
+  AAAA-записи нет, домен не за Cloudflare, DNS проверен меньше 48 ч назад и сертификат домена действует, — в ключи, QR
+  и подписку WireGuard, AmneziaWG, OpenVPN, L2TP, PPTP, SOCKS5 и VLESS Reality идёт домен. IKEv2 и протоколы на
+  самоподписанном сертификате (SSTP, OpenConnect, Hysteria2) остаются на IP: их сертификат выпущен на IP. Выданные
+  раньше ключи с IP работают, как работали. Что идёт на домен, а что на IP, — в `kaskadctl site status`.
+- Когда ключи остаются на IP. Не выполнено хоть одно условие (несколько A-записей, есть AAAA, домен за Cloudflare,
+  сертификат истёк, DNS давно не проверяли) — ключи на IP, как в 3.3.7.16. DNS домена проверяется раз в сутки, в 04:40;
+  сразу — `kaskadctl site dns`. После обновления ключи могут быть на IP до этой проверки. Домен перенесли на другой
+  сервер или за Cloudflare — новые ключи и подписка снова на IP; журнал и бот скажут «DNS домена … изменился» и
+  назовут устройства, которым выдать ключи заново. «Убрать домен» и смена домена тоже их называют. Оставить ключи
+  на IP: «Настройки › Шлюз» → «Адрес для клиентов» → «Сохранить» (адрес станет заданным вручную; вернуть домен —
+  «Определить сам»), `kaskadctl gw host <IP>` или SSH-меню 17 → 4. Адрес, заданный вручную, не меняется.
+- Ссылки страниц и подписок пользователей (/p/) — на домене, пока у панели действует сертификат домена, иначе на IP.
+  Задали домен (в панели, мастере или `kaskadctl site domain`), а на сервере уже лежит действующий сертификат
+  Let’s Encrypt этого домена и DNS ведёт сюда, — сертификат берётся сразу, без нового выпуска, и панель со ссылками
+  переходит на домен. Так бывает после «Убрать домен» и того же домена снова. Ответ скажет, что ссылки пользователей
+  теперь на домене и у скольких они есть: старые ссылки на IP открываются, пока у IP есть свой сертификат, а в
+  приложениях подписку лучше добавить заново.
+- Самоподписанный сертификат на порту ссылок теперь виден. Если ссылкам подписок и страниц достаётся самоподписанный
+  сертификат (нет ни сертификата домена, ни сертификата для IP), приложения подписки ему не доверяют и подписку не
+  обновляют, а страница открывается с предупреждением. Об этом говорят «Обзор», `kaskadctl panel status` и
+  `site status`, шапка SSH-меню и бот (экран «Домен»), и сразу — что сделать: `kaskadctl ipcert issue` — сертификат
+  Let’s Encrypt на IP (нужен открытый снаружи TCP 80; старые ссылки снова заработают) или, если на сервере лежит
+  действующий сертификат домена, `kaskadctl site cert-installed` (ссылки перейдут на домен, подписку в приложениях нужно
+  добавить заново).
+- Сертификат для IP: продление и причина. Предупреждение «Сертификат для IP-адреса кончается через … ч» вместо
+  «продление не идёт» называет причину: таймер kaskad-ipcert.timer выключен (включит `kaskadctl ipcert issue`),
+  продление ни разу не запускалось, Let’s Encrypt не достучался до порта 80 или порт 80 занят (что открыть или
+  освободить), а после неудачной попытки — её собственный текст. После обновления таймер продления ставится сам, если
+  его нет, а сертификат для IP есть и нужен; выключенный вами таймер остаётся выключенным. Панель не открыта из
+  интернета — сертификат для IP не нужен, и тревоги о нём больше нет.
+- Порт 80 после сертификата для IP свободен сразу. Раньше сразу после `kaskadctl ipcert issue` новый выпуск
+  сертификата для IP или сертификата домена (`kaskadctl site cert issue`) мог получить отказ «Порт 80/tcp занят другой
+  программой», хотя порт 80 никто не слушал: после проверки Let’s Encrypt порт оставался занятым ещё около минуты.
+- Маскировку VLESS Reality под сайты ВК больше не выбрать. «Защита от сканеров» goInstaller закрывает узлу связь с
+  сетями ВК, и Reality с такой маской перестаёт работать. Новый выбор сайта ВК — отказ с причиной и тем, что выбрать
+  вместо: другой сайт из списка или «Подобрать автоматически» (окно «Маскировка VLESS», мастер, меню SSH,
+  `kaskadctl gw vless mask`, MCP `vless_mask`). В списках сайтов и в «Подобрать автоматически» сайтов ВК нет.
+- Работающий VLESS Reality с маской ВК сам не переключается: обновление и `kaskadctl gw apply` маску не трогают, при
+  обновлении в журнал пишется одна строка. Предупреждение «Сайт маскировки … — из группы ВК» видно в карточке VLESS в
+  панели, в `kaskadctl gw vless show` и `gw inbound list`, в меню SSH, в боте и в MCP `vless_show`. Сменить —
+  «Маскировка…» в карточке VLESS или `kaskadctl gw vless mask <сайт>`; где панель и мастер предлагали «Оставить
+  Reality» или «Подтвердить Reality», теперь — «Сменить сайт маскировки…». После смены ссылки VLESS устройствам нужно
+  выдать заново. Копия настроек (.kbk) переносит маску как есть, с тем же предупреждением.
+- TLS 1.2 по умолчанию у новых SSTP и OpenConnect: «Версии TLS» — «только 1.2» (рекомендуем: работает стабильнее,
+  фильтры режут реже). У уже стоящих версии не меняются. «1.2 и 1.3» и «только 1.3» выбираются, как прежде:
+  «Протоколы» → у протокола «Настройки» → «Версии TLS».
+- HTTP/2 у нового VLESS TLS: ALPN h2 и http/1.1 в ссылках и на сервере, сайт и панель на домене отвечают и по HTTP/2.
+  VLESS, который переходит с Reality на TLS, тоже получает HTTP/2 — ссылки при этом переходе всё равно выдаются заново.
+  У уже стоящего VLESS TLS — http/1.1, как было. ALPN видно в `kaskadctl gw vless show` и в «Подробнее» карточки VLESS.
+  Версии TLS у VLESS — «1.2 и 1.3» или «только 1.3»: подключения VLESS идут только по TLS 1.3 (так устроен Vision).
+- Своя сеть протокола: «Протоколы» → у протокола «Настройки» → «Сеть» — «Прежняя», «Случайная свободная» или «Своя»
+  (третье число сети /24 внутри сети шлюза). Сеть, занятую другим протоколом, DNS шлюза, сетями сервера или адресом
+  ключа выхода, не выбрать. Устройства сохраняют свой номер в новой сети; устройства WireGuard и AmneziaWG получают
+  метку «ждёт настроек» — им настройки нужно выдать заново, остальные протоколы переподключаются сами. Из SSH — меню
+  17 → 1 → протокол → «Сменить сеть» или `kaskadctl gw inbound set <вид> --net <сеть>|random|default`; что сейчас —
+  `kaskadctl gw inbound show <вид>`. Протокол, впервые поставленный на 3.3.7.18, сразу получает случайную свободную
+  сеть /24; у поставленных раньше сеть прежняя (L2TP, PPTP и SSTP делят одну сеть). Копия настроек переносит свои сети;
+  перед откатом на 3.3.7.17 — шаг из «Как откатить».
+- Новый текст галочки ⚠РФ: «Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании
+  Meta» вместо «Скрипт не используется на территории РФ» — в панели, мастере, меню SSH, боте и MCP. Что галочка
+  разрешает, не изменилось; данное раньше согласие остаётся в силе.
+- Ответ панели — до перезапуска xray. Пользователи и устройства (добавить, удалить, доступ к протоколам, маршрут,
+  пауза), группы, шаблоны, выходы и их подписки, схема, правила и переключатели протокола (SOCKS5 UDP и другие) сначала
+  отвечают, а xray шлюза перезапускается сразу после ответа. Раньше, если панель открыта через домен на 443 (VLESS TLS
+  перед сайтом), перезапуск обрывал ответ: панель писала «Нет связи с панелью», хотя изменение прошло, и устройство
+  добавляли ещё раз. На стенде при создании пользователя с устройством устройство теперь одно. Повтор того же запроса
+  «Добавить устройство» или «Добавить пользователя» сервер второй раз не выполняет — отвечает ответом первого, мастер
+  на повторе возвращает уже созданное устройство. Не удался перезапуск после ответа — об этом говорят «Обзор», шапка
+  SSH-меню, `kaskadctl gw status` и бот, пока xray не примет настройки (сборщик повторит сам; сразу —
+  `kaskadctl gw apply`). Исключение — изменения, после которых строка пула ведёт к другому выходу: удаление ключа, за
+  которым в пуле есть другие ключи (их номера сдвигаются), замена пула подпиской, перенос ключа между российской и
+  зарубежной группами, удаление группы вместе с её ключами, новый ключ, пока не прошёл перезапуск после прошлого
+  изменения, и изменение российских ключей, чьи туннели ждут применения. Тогда xray перезапускается в запросе, чтобы
+  трафик не ушёл в другой выход; связь с панелью на миг рвётся, и панель сама проверяет свежий список: если удаление,
+  перенос или добавление ключа прошло, она так и пишет («Изменение применилось…»), а не просит повторить.
+- Устройство TrustTunnel — без перезапуска xray. Добавить или удалить устройство TrustTunnel, включить или снять у него
+  TrustTunnel — xray шлюза берёт изменение на ходу, перезапускается только сервер TrustTunnel; у снятого устройства
+  открытые соединения рвутся сразу. Если оборвать их не удалось (на сервере нет `ss` или ядро этого не умеет), xray
+  перезапускается, как раньше, но после ответа панели. Перевод устройства TrustTunnel в «блок» по-прежнему
+  перезапускает xray.
+- Ключ `tt://` на компьютере: «Выходы» → «Ключи и подписки» больше не отбраковывает ключ по началу («Не узнали
+  формат», «Добавить» не нажать). Ключи `tt://`, Hysteria2, Shadowsocks, Trojan, VMess и конфиг TOML TrustTunnel
+  уходят на проверку сервера: годится ли ключ, говорит сервер — своей причиной. Текст, в котором сервер нашёл ссылку
+  подписки (отдельной строкой или в строке с подписью: «Ссылка подписки: https://…»), добавляется как эта ссылка; две
+  ссылки или ссылка рядом с ключом — «Вставьте одну ссылку подписки».
+- «Очистить» в событиях: в «Обзоре» — у карточки «События» (рядом с «Все события») и в части «События». Показанные
+  события уходят из списка во всех вкладках и на всех устройствах, новые появляются, как придут. Идущая авария (сервер
+  без связи или не достаёт до российских адресов) остаётся в списке до её конца. События сервера и журнал не удаляются,
+  бот работает как прежде. Из SSH — `kaskadctl gw events clear`.
+- Имя группы выходов — сразу: «Выходы › Группы» → «⋯» → «Переименовать» — новое имя в шапке карточки сразу, без
+  «Сохранить» (раньше там оставалось старое до сохранения состава); несохранённые правки остаются на месте. То же во
+  «Внутренних группах».
+
+*In English.* **3.3.7.18 — keys, the subscription and links by the site’s domain, a warning about a self-signed certificate of the links, renewal of the certificate for the IP, VLESS Reality masking without VK sites, TLS 1.2 and HTTP/2 for new SSTP, OpenConnect and VLESS TLS, an own network of a protocol, panel fixes**
+
+- Keys by the site’s domain. When the client address was found by itself, the site’s domain has one A record — this
+  IP, no AAAA record, the domain is not behind Cloudflare, DNS was checked less than 48 h ago and the domain’s
+  certificate is valid, the keys, QR codes and the subscription of WireGuard, AmneziaWG, OpenVPN, L2TP, PPTP, SOCKS5
+  and VLESS Reality carry the domain. IKEv2 and the protocols on a self-signed certificate (SSTP, OpenConnect,
+  Hysteria2) stay on the IP: their certificate is issued for the IP. Keys given earlier with the IP work as they did.
+  What goes on the domain and what on the IP — `kaskadctl site status`.
+- When the keys stay on the IP. Any condition not met (several A records, an AAAA record, the domain behind
+  Cloudflare, the certificate expired, DNS not checked for long) — the keys are on the IP, as in 3.3.7.16. The DNS of
+  the domain is checked once a day, at 04:40; at once — `kaskadctl site dns`. After the update the keys may stay on
+  the IP until that check. The domain moved to another server or behind Cloudflare — new keys and the subscription
+  are on the IP again; the journal and the bot say "The DNS of … changed" and name the devices to give the keys to
+  again. "Remove domain" and a change of the domain name them too. To keep the keys on the IP: "Settings › Gateway" →
+  "Client address" → "Save" (the address becomes set manually; "Detect automatically" brings the domain back),
+  `kaskadctl gw host <IP>` or the SSH menu 17 → 4. An address set manually does not change.
+- Users’ page and subscription links (/p/) are on the domain while the panel has a valid certificate of the domain,
+  otherwise on the IP. When a domain is set (in the panel, the wizard or `kaskadctl site domain`) and a valid
+  Let’s Encrypt certificate of this domain is already on the server and DNS leads here, the certificate is taken at
+  once, with no new issue, and the panel with the links moves to the domain. That happens after "Remove domain" and the
+  same domain again. The reply says that the users’ links are now on the domain and how many users have them: old
+  links on the IP open while the IP has its own certificate, and in the apps the subscription had better be added
+  again.
+- A self-signed certificate on the port of the links is now visible. When subscription and page links get a
+  self-signed certificate (neither a certificate of the domain nor one for the IP), subscription apps do not trust it
+  and do not update the subscription, and the page opens with a warning. "Overview", `kaskadctl panel status` and
+  `site status`, the head of the SSH menu and the bot (the "Domain" screen) say so, with what to do:
+  `kaskadctl ipcert issue` — a Let’s Encrypt certificate for the IP (TCP 80 must be open from outside; the old links
+  work again) or, when a valid certificate of the domain is on the server, `kaskadctl site cert-installed` (the links
+  move to the domain, the subscription has to be added again in the apps).
+- The certificate for the IP: renewal and the reason. The warning "The IP address certificate expires in … h" now
+  names the reason instead of "it is not being renewed": the timer kaskad-ipcert.timer is off
+  (`kaskadctl ipcert issue` switches it on), no renewal was ever tried, Let’s Encrypt could not reach port 80 or port 80
+  is taken (what to open or free), and after a failed try — its own text. After the update the renewal timer is set
+  up by itself when it is missing while the certificate for the IP is there and needed; a timer you switched off stays
+  off. The panel not open from the internet — the certificate for the IP is not needed, and there is no alarm about it
+  any more.
+- Port 80 after the certificate for the IP is free at once. Before, right after `kaskadctl ipcert issue` a new issue
+  of a certificate for the IP or of the domain’s certificate (`kaskadctl site cert issue`) could be refused with "Port
+  80/tcp is taken by another program" while nobody listened on port 80: after the check of Let’s Encrypt the port
+  stayed taken for about a minute.
+- VLESS Reality masking as VK sites can no longer be chosen. goInstaller’s "Scanner protection" cuts the node off from
+  VK networks, and Reality with such a masking site stops working. A new choice of a VK site is refused with the reason
+  and what to choose instead: another site of the list or "Pick automatically" (the "VLESS masking" window, the wizard,
+  the SSH menu, `kaskadctl gw vless mask`, MCP `vless_mask`). The lists of sites and "Pick automatically" have no VK
+  sites.
+- A working VLESS Reality with a VK masking site is not switched by itself: the update and `kaskadctl gw apply` leave
+  the masking site as it is, the update writes one line to the journal. The warning "The masking site … belongs to the
+  VK group" shows on the VLESS card in the panel, in `kaskadctl gw vless show` and `gw inbound list`, in the SSH menu,
+  in the bot and in MCP `vless_show`. To change it — "Masking…" on the VLESS card or `kaskadctl gw vless mask <site>`;
+  where the panel and the wizard offered "Keep Reality" or "Confirm Reality", there is now "Change the masking site…".
+  After the change the devices need their VLESS links again. A copy of the settings (.kbk) carries the masking site as
+  it is, with the same warning.
+- TLS 1.2 by default for new SSTP and OpenConnect: "TLS versions" — "1.2 only" (recommended: more stable; filtered
+  less often). Installed ones keep their versions. "1.2 and 1.3" and "1.3 only" are chosen as before: "Protocols" →
+  "Settings" of a protocol → "TLS versions".
+- HTTP/2 for a new VLESS TLS: ALPN h2 and http/1.1 in the links and on the server, the site and the panel on the domain
+  answer over HTTP/2 too. VLESS switching from Reality to TLS gets HTTP/2 as well — the links are given again at that
+  switch anyway. An installed VLESS TLS keeps http/1.1, as before. ALPN shows in `kaskadctl gw vless show` and in
+  "Details" of the VLESS card. TLS versions of VLESS are "1.2 and 1.3" or "1.3 only": VLESS connections use TLS 1.3
+  only (this is how Vision works).
+- An own network of a protocol: "Protocols" → "Settings" of a protocol → "Network" — "Previous", "Random free" or
+  "Your own" (the third number of a /24 network inside the gateway network). A network taken by another protocol, the
+  gateway DNS, the server’s networks or the address of an exit key cannot be chosen. Devices keep their number in the
+  new network; WireGuard and AmneziaWG devices get the mark "waits for settings" and need their settings again, the
+  other protocols reconnect by themselves. From SSH — the menu 17 → 1 → a protocol → "Change network" or
+  `kaskadctl gw inbound set <kind> --net <network>|random|default`; what it is now — `kaskadctl gw inbound show <kind>`.
+  A protocol installed for the first time on 3.3.7.18 gets a random free /24 network at once; installed earlier ones
+  keep theirs (L2TP, PPTP and SSTP share one network). A copy of the settings carries the own networks; before a
+  rollback to 3.3.7.17 — the step of "How to roll back".
+- A new text of the ⚠РФ tick: "I undertake not to visit extremist and terrorist sites, including the sites of the Meta
+  company" instead of "The script is not used in the Russian Federation" — in the panel, the wizard, the SSH menu, the
+  bot and MCP. What the tick allows has not changed; a consent given earlier stays valid.
+- The panel answers before xray restarts. Users and devices (add, delete, access to protocols, route, pause), groups,
+  templates, exits and their subscriptions, the scheme, the rules and the switches of a protocol (SOCKS5 UDP and
+  others) answer first, and the gateway xray restarts right after the answer. Before, when the panel is open by the
+  domain on 443 (VLESS TLS in front of the site), the restart cut the answer: the panel said "No connection to the
+  panel" while the change went through, and the device was added once more. On the test stand creating a user with a
+  device now gives one device. A repeat of the same request "Add device" or "Add user" is not run by the server a
+  second time — it answers with the reply of the first one, and the wizard on a repeat returns the device already
+  made. A restart after the answer that failed is said by "Overview", the head of the SSH menu,
+  `kaskadctl gw status` and the bot until xray takes the settings (the collector retries by itself; at once —
+  `kaskadctl gw apply`). The exception is a change after which a line of the pool leads to another exit: deleting an
+  exit key with other keys after it in the pool (their numbers shift), replacing the pool by a subscription, moving a
+  key between a Russian and a foreign group, deleting a group with its keys, a new key while the restart of the
+  previous change has not come yet, and a change of the Russian keys whose tunnels wait to be applied. Then xray
+  restarts inside the request so that no traffic goes to another exit; the connection to the panel drops for a moment,
+  and the panel checks the fresh list itself: when deleting, moving or adding the key went through, it says so ("The
+  change was applied…") instead of asking to try again.
+- A TrustTunnel device without a restart of xray. Adding or deleting a TrustTunnel device, switching TrustTunnel on or
+  off for it — the gateway xray takes the change on the fly, only the TrustTunnel server restarts; the open
+  connections of a device taken off go at once. When they could not be cut (no `ss` on the server or the kernel
+  cannot do it), xray restarts as before, but after the panel’s answer. Moving a TrustTunnel device to "block" still
+  restarts xray.
+- A `tt://` key on a computer: "Exits" → "Keys and subscriptions" no longer refuses a key by its beginning ("Format not
+  recognised", "Add" off). `tt://` keys, Hysteria2, Shadowsocks, Trojan, VMess and the TOML config of TrustTunnel go
+  to the server’s check: whether the key fits, the server says — with its own reason. A text in which the server found
+  a subscription link (on a line of its own or in a line with words: "Subscription link: https://…") is added as that
+  link; two links or a link next to a key — "Paste one subscription link".
+- "Clear" in the events: in "Overview" — on the "Events" card (next to "All events") and in the "Events" part. The
+  shown events leave the list in all tabs and on all devices, new ones appear as they come. An outage going on (the
+  server offline or not reaching Russian addresses) stays in the list until it ends. The server’s events and the
+  journal are not deleted, the bot works as before. From SSH — `kaskadctl gw events clear`.
+- An exit group’s name at once: "Exits › Groups" → "⋯" → "Rename" — the new name in the head of the card at once,
+  without "Save" (the old one stayed there until the members were saved); unsaved edits stay in place. The same in
+  "Domestic groups".
+
 **3.3.7.17 — исправление: в ключах и подписке — домен сервера, а не IP**
 
-- Если адрес для клиентов определился сам и это IP, на который указывает домен сайта с действующим сертификатом, ключи, QR и подписка теперь отдают домен. Адрес, заданный вручную (`kaskadctl gw host`), не меняется.
+- Если адрес для клиентов определился сам и это IP, на который указывает домен сайта с действующим сертификатом, ключи, QR и подписка теперь отдают домен. Адрес, заданный вручную (`kaskadctl gw host`), не меняется. В 3.3.7.18 правило доделано (выше): домен доходит до самих ключей, а там, где нужен IP узла (выдача по нескольким IP, свои адреса узла, сертификат для IP), снова IP, а не домен.
 
-*In English.* **3.3.7.17 — fix: the keys and the subscription carry the server's domain, not the IP**
+*In English.* **3.3.7.17 — fix: the keys and the subscription carry the server’s domain, not the IP**
 
-- When the address for clients was found by itself and it is an IP the site's domain with a valid certificate points to, the keys, QR codes and the subscription now give the domain. An address set by hand (`kaskadctl gw host`) stays.
+- When the address for clients was found by itself and it is an IP the site’s domain with a valid certificate points to, the keys, QR codes and the subscription now give the domain. An address set by hand (`kaskadctl gw host`) stays. In 3.3.7.18 the rule is finished (above): the domain reaches the keys themselves, and where the node’s IP is needed (the hand-out over several IPs, the node’s own addresses, the certificate for the IP) it is the IP again, not the domain.
 
 **3.3.7.16 — IPv6 для устройств, TrustTunnel (вход и выход) и общий порт 443, группы пользователей и шаблоны, выдача по нескольким IP, «Группы» и «Все выходы» в мс и Мбит/с, «мимо выходов» только с согласием**
 
@@ -2002,7 +2204,7 @@ When the choice arrives:
 - **Бесплатный Kaskad и Kaskad PRO 2.x:** обновление 2.x из меню берёт только `main` (там 2.13), поэтому 3.x ставится командой с веткой `test`:
 
   ```bash
-  export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/test/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+  export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/test/install.sh -o install.sh && chmod +x install.sh && ./install.sh
   ```
 
   Репозиторий закрытый: нужен ключ GitHub из клуба (тот же, что для «Варианта B» ниже, или goInstaller с выбором
@@ -2010,6 +2212,39 @@ When the choice arrives:
 - **Вернуться на 2.13:** меню 16 → 4 «Вернуться на Kaskad 2.13».
 
 ### Как откатить
+
+**Откат с 3.3.7.18 на 3.3.7.17** — до отката два шага: своя сеть протоколов и копия настроек. Остальное шагов не
+требует: ключи повтора запросов панель держит только в памяти, новые файлы 3.3.7.18 (скрытые события, сокет HTTP/2
+сайта) старая версия не читает, таймер kaskad-ipcert.timer есть и в 3.3.7.17.
+
+1. Своя сеть протоколов. Протокол, впервые поставленный на 3.3.7.18, получил случайную сеть /24, а своя сеть есть и у
+   каждого протокола, где её меняли (у протокола «Настройки» → «Сеть», меню 17 → 1 → «Сменить сеть»,
+   `kaskadctl gw inbound set … --net`). 3.3.7.17 своих сетей не знает: она поднимет протоколы на стандартных сетях, и
+   устройства WireGuard и AmneziaWG не подключатся, пока им не выдать настройки заново. Поэтому до отката посмотрите
+   `kaskadctl gw inbound show <вид>` у каждого протокола (строка «сеть: … (своя; стандартная — …)») и у каждого со
+   своей сетью верните стандартную: `kaskadctl gw inbound set <вид> --net default --yes`; у OpenVPN — для каждого
+   экземпляра, с `--net-proto udp` или `--net-proto tcp`. L2TP, PPTP и SSTP делят одну сеть — хватит команды для
+   одного из них. Команда откажет, если стандартную сеть занял своей сетью другой протокол, — сначала верните
+   стандартную ему. Затем выдайте заново настройки устройствам WireGuard и AmneziaWG с меткой «ждёт настроек»: их
+   адреса в стандартной сети 3.3.7.17 оставит.
+2. Копия настроек. Копию, где у протоколов своя сеть (первая строка файла — `KASKAD-BACKUP 2`), 3.3.7.17 и более
+   ранние не примут: «Копия сделана более новой версией Kaskad». Снимите новую копию после шага 1 — у неё первая
+   строка `KASKAD-BACKUP 1`.
+
+После отката на 3.3.7.17:
+- домен в ключах — снова по правилу 3.3.7.17: он попадает и туда, где нужен IP узла (выдача по нескольким IP, свои
+  адреса узла, сертификат для IP);
+- сайт и панель на домене отвечают только по HTTP/1.1; ссылки VLESS TLS с ALPN h2 и http/1.1 продолжают работать;
+- предупреждения о маске VLESS Reality из группы ВК пропадают, и сайты ВК снова можно выбрать;
+- события, скрытые кнопкой «Очистить», снова видны;
+- SSTP и OpenConnect, поставленные на 3.3.7.18, остаются на «только 1.2»;
+- у галочки ⚠РФ — прежний текст, данное согласие действует;
+- записи панели снова перезапускают xray до ответа: через домен на 443 панель может написать «Нет связи с панелью» —
+  прежде чем повторять, обновите страницу; повтор «Добавить устройство» снова может создать второе устройство, а
+  устройство TrustTunnel снова перезапускает xray;
+- `tt://` в «Ключах и подписках» на компьютере — снова «Не узнали формат» (добавить ключ — `kaskadctl gw exit-add`,
+  ключ — на вход команды);
+- сразу после `kaskadctl ipcert issue` порт 80 снова может около минуты считаться занятым — повторите через минуту.
 
 Откат с 3.3.7.16 на 3.3.7.15 или более раннюю — по порядку: `kaskadctl gw v6 off --yes` (если включали IPv6 для
 устройств), `kaskadctl site shared443 off` и `kaskadctl gw tt-down` (если включали общий порт 443 или TrustTunnel),
@@ -2099,7 +2334,43 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
    версии не записаны: какие файлы на каком адресе — по последней записи 3.3.7.16, возможна лишняя пометка «выдайте
    заново».
 
-*In English.* Rolling back from 3.3.7.16 to 3.3.7.15 or earlier, in this order: `kaskadctl gw v6 off --yes` (if IPv6
+*In English.* **Rolling back from 3.3.7.18 to 3.3.7.17** — two steps before it: the own networks of the protocols
+and the copy of the settings. Nothing else needs a step: the panel keeps the keys of repeated requests in memory only,
+the new files of 3.3.7.18 (the hidden events, the HTTP/2 socket of the site) are not read by the older version, the
+timer kaskad-ipcert.timer is in 3.3.7.17 too.
+
+1. The own networks of the protocols. A protocol installed for the first time on 3.3.7.18 got a random /24 network,
+   and every protocol whose network was changed has its own one too ("Settings" of a protocol → "Network", the menu
+   17 → 1 → "Change network", `kaskadctl gw inbound set … --net`). 3.3.7.17 does not know own networks: it brings the
+   protocols up on the standard networks, and WireGuard and AmneziaWG devices do not connect until they get their
+   settings again. So before the rollback look at `kaskadctl gw inbound show <kind>` of every protocol (the line
+   "network: … (own; the standard one is …)") and give each one with its own network the standard one back:
+   `kaskadctl gw inbound set <kind> --net default --yes`; for OpenVPN — for each instance, with `--net-proto udp` or
+   `--net-proto tcp`. L2TP, PPTP and SSTP share one network — the command for one of them is enough. The command
+   refuses when another protocol took the standard network with its own one — give the standard one back to that
+   protocol first. Then give the settings again to the WireGuard and AmneziaWG devices marked "waits for settings":
+   3.3.7.17 keeps their addresses in the standard network.
+2. The copy of the settings. A copy where the protocols have own networks (the first line of the file is
+   `KASKAD-BACKUP 2`) is not taken by 3.3.7.17 and earlier: "The backup was made by a newer Kaskad". Make a new copy
+   after step 1 — its first line is `KASKAD-BACKUP 1`.
+
+After the rollback to 3.3.7.17:
+- the domain in the keys follows the rule of 3.3.7.17 again: it also goes where the node’s IP is needed (the hand-out
+  over several IPs, the node’s own addresses, the certificate for the IP);
+- the site and the panel on the domain answer over HTTP/1.1 only; VLESS TLS links with ALPN h2 and http/1.1 keep
+  working;
+- the warnings about a VLESS Reality masking site of the VK group are gone, and VK sites can be chosen again;
+- the events hidden with "Clear" show again;
+- SSTP and OpenConnect installed on 3.3.7.18 stay on "1.2 only";
+- the ⚠РФ tick has its former text, the consent given stays valid;
+- the writes of the panel restart xray before the answer again: by the domain on 443 the panel may say "No connection
+  to the panel" — reload the page before repeating; a repeat of "Add device" may make a second device again, and a
+  TrustTunnel device restarts xray again;
+- `tt://` in "Keys and subscriptions" on a computer is "Format not recognised" again (to add the key —
+  `kaskadctl gw exit-add`, the key on its input);
+- right after `kaskadctl ipcert issue` port 80 may count as taken for about a minute again — retry in a minute.
+
+Rolling back from 3.3.7.16 to 3.3.7.15 or earlier, in this order: `kaskadctl gw v6 off --yes` (if IPv6
 for devices was turned on), `kaskadctl site shared443 off` and `kaskadctl gw tt-down` (if the shared port 443 or
 TrustTunnel was turned on), the rollback of the version, then the accounting by address goes (if the server has two
 addresses of one family or more). The hand-out over several IPs, user groups and templates need no steps before the
@@ -2223,17 +2494,17 @@ addresses the watchdog took out of the hand-out are handed out again.
 ### Вариант A: репозиторий публичный
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/install.sh)
 ```
 
-Или файлом: `curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh -o install.sh && bash install.sh`.
+Или файлом: `curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/install.sh -o install.sh && bash install.sh`.
 Однострочник сам сохраняет программу во временный файл, проверяет, что она скачана целиком, и продолжает с него —
 результат тот же, что при запуске файлом. `curl … | bash` тоже работает, если открыт терминал (вопросы читаются с него).
 
 ### Вариант B: репозиторий приватный (с GitHub PAT)
 
 ```bash
-bash <(curl -fsSL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh)
+bash <(curl -fsSL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/potap1978/go-all/main/install.sh)
 ```
 
 Далее скрипт установит зависимости, включит IP forwarding/BBR и создаст глобальную команду `gokaskad`.

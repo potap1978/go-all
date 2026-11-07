@@ -770,13 +770,13 @@ goWARP PRO работает с контейнерами `^amnezia-awg[0-9]*$`: �
 
 ## 9. Репозиторий, документация, выкладка
 
-- Репозиторий `anten-ka/goamnezia_pro` (приватный), ветки `dev` (работа) → `rc1` → `main`
+- Репозиторий `potap1978/go-all` (приватный), ветки `dev` (работа) → `rc1` → `main`
   (осиротевший снимок без персональных данных и внутренних доков, как у goTelegram).
 - Версия — единственная константа `GOAMNEZIA_VERSION` в `lib/common.sh`; старт с `0.1.0`,
   релиз MVP — `1.0.0`. Changelog в трёх местах (коммит `X.Y.Z: суть`, `DOCS_HUMAN.md`, экран
   после апгрейда).
 - Однострочник установки — как у goTelegram: `export GOAMNEZIA_PAT=…; bash <(curl -sL -H
-  "Authorization: token $GOAMNEZIA_PAT" https://raw.githubusercontent.com/anten-ka/goamnezia_pro/dev/bootstrap.sh)`.
+  "Authorization: token $GOAMNEZIA_PAT" https://raw.githubusercontent.com/potap1978/go-all/dev/bootstrap.sh)`.
 - Перед каждым push — grep по IP стендов, доменам, Telegram ID, префиксам токенов (правило
   серии). Ключи и адреса стендов — только локально.
 
@@ -825,7 +825,7 @@ goWARP PRO работает с контейнерами `^amnezia-awg[0-9]*$`: �
    Плюс роутер с AWG 1.x для приёмки линейки 1.
 5. **Бот от root или сразу демон** по UNIX-сокету (как goDNS)? По умолчанию — как goTelegram,
    демон в этапе упрочнения.
-6. **Название команды и репозитория**: `goamnezia`, `anten-ka/goamnezia_pro`.
+6. **Название команды и репозитория**: `goamnezia`, `potap1978/go-all`.
 7. ~~**Порты AWG:** предлагаю `awg3` на UDP/443 по умолчанию~~ — **решено и реализовано иначе**:
    UDP/443 в Pro занимает **профиль по умолчанию `awg2`** (2.0), потому что именно его видит
    официальное приложение Amnezia (п. 1 и 2 выше, §4.4, `docs/CONTRACT.md` §2). `awg3` и `awg1`

@@ -14,6 +14,7 @@
  "journal.page.on": "Страница пользователя включена: {name} ({id})",
  "journal.page.rotated": "Страница пользователя: ссылка заменена: {name} ({id})",
  "journal.page.shown": "Страница пользователя: настройки показаны: {name} ({id}), устройств {n}",
+ "journal.events.cleared": "Список событий панели очищен (скрыто: {n}); события сервера и журнал на месте",
  "journal.panel.awg_export": "GW AWG export: из панели (файл скачан в браузер)",
  "journal.panel.bot": "PANEL: бот подключён в панели (@{user}, {ip})",
  "journal.panel.gh_removed": "PANEL: ключ GitHub удалён в панели ({ip})",

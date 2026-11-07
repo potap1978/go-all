@@ -256,6 +256,63 @@ console.log(JSON.stringify(o));
         self.assertEqual(out["legacy"][-1]["cls"], "gx-details kk-vmore")
         self.assertEqual([x["cls"] for x in out["phone"]], ["gx-details kk-vmore"])
 
+    def test_vk_mask_note(self):
+        """3.3.7.18 (решение владельца 06.11): сайт маскировки из группы ВК у работающего Reality (mask_vk ядра) — заметка
+        с текстом ядра и где сменить, и на телефоне; у TLS и у другого сайта — нет."""
+        out = self.run_js(self.RECS + r"""
+const vk = Object.assign({}, R0.legacy, { sni: "vk.com", mask_vk: { site: "vk.com", group: "vk.com", text: "Сайт ВК." } });
+const o = { full: vlessInfo(row(vk)).map(flat), phone: vlessInfo(row(vk), true).map(flat),
+  tls: vlessInfo(row(Object.assign({}, R0.tls, { mask_vk: { text: "x" } }))).map(flat), plain: vlessInfo(row(R0.legacy)).map(flat) };
+console.log(JSON.stringify(o));
+""")
+        note = lambda k: [x for x in out[k] if "gx-pnote--warning" in str(x.get("cls"))]          # noqa: E731
+        for k in ("full", "phone"):
+            self.assertEqual(len(note(k)), 1, k)
+            self.assertIn("Сайт ВК. vl.vkHow", json.dumps(note(k)[0], ensure_ascii=False), k)
+        self.assertEqual((note("tls"), note("plain")), ([], []))
+
+    def test_tls_alpn_row_from_the_core(self):
+        """3.3.7.18 (решение владельца 06.11): «Подробнее» у TLS — ALPN ссылок из ядра (vless_view.alpn: новый вход —
+        h2 и http/1.1); старое ядро без поля — http/1.1, как было."""
+        out = self.run_js(self.RECS + r"""
+const alpn = (rec) => flat(vlMore(rec, true, null)).kids[1].kv.find((x) => x.k === "ALPN").v;
+console.log(JSON.stringify({ h2: alpn(Object.assign({}, R0.tls, { alpn: "h2,http/1.1" })), old: alpn(R0.tls) }));
+""")
+        self.assertEqual((out["h2"], out["old"]), ("h2, http/1.1", "http/1.1"))
+
+    def test_vk_mask_plate_offers_the_change(self):
+        """REV-3318b З-1: у сайта группы ВК «Оставить/Подтвердить Reality» вели в отказ ядра — в плашке вместо них
+        «Сменить сайт маскировки…» (окно маскировки); п. 5: прежняя запись «из списка» с vk.com — без «из списка»."""
+        out = self.run_js(self.RECS + r"""
+const vk = { site: "vk.com", group: "vk.com", text: "Сайт ВК." };
+const o = {};
+for (const k of ["legacy", "ready", "consent_bad"]) {
+  const p = flat(vlRecPlate(row(Object.assign({}, R0[k], { sni: "vk.com", mask_vk: vk }))));
+  o[k] = p.kids[1].kids.map((b) => b.btn);
+  o[k + "_plain"] = flat(vlRecPlate(row(R0[k]))).kids[1].kids.map((b) => b.btn);
+}
+const more = (rec) => flat(vlMore(rec, false, null)).kids[1].kv[0];
+o.vkList = more(Object.assign({}, R0.legacy, { sni: "vk.com", mask_list: "ru", mask_vk: vk }));
+o.list = more(Object.assign({}, R0.legacy, { mask_list: "ru" }));
+console.log(JSON.stringify(o));
+""")
+        for k in ("legacy", "ready", "consent_bad"):
+            self.assertEqual(out[k], ["vl.toTls", "vl.vkChange"], k)
+        self.assertEqual(out["legacy_plain"], ["vl.toTls", "vl.keepReality"])
+        self.assertEqual(out["consent_bad_plain"], ["vl.toTls", "vl.confirmReality"])
+        self.assertEqual((out["vkList"]["v"], out["vkList"]["chips"]), ("vk.com", []))
+        self.assertEqual(out["list"]["chips"][0], "vl.maskList")
+        js = read("app.js")
+        plate = jsparts.function(js, "vlRecPlate")
+        self.assertIn('isObj(rec.mask_vk) ? U.btn(t("vl.vkChange"), "tertiary", () => openVlessMask(r))', plate)
+        # п. 6: с согласием на Reality отказ ВК — причиной в окне маскировки, как без согласия
+        mask = jsparts.function(js, "openVlessMask")
+        self.assertIn("if (consent) res = await vlReality(r, site, vkFail);", mask)
+        self.assertIn("if (vkFail(e)) return true;", mask)
+        self.assertIn("ask: { do: \"reality\", site }, onError });", jsparts.function(js, "vlReality"))
+        self.assertEqual((i18n_vals()["vl.vkChange"], "Change the masking site…" in read("i18n-en.js")),
+                         ("Сменить сайт маскировки…", True))
+
     def test_dqa3378_plate_names_and_site_hint(self):
         """DQA-3378 М-1: имена в плашке — из рекомендации ядра (recommend.reissue), без загрузки «Людей»; ядро без
         reissue — из «Людей» (не загружены — без имён). К4: под «Reality — сайт выключен» — «TLS включится вместе с
@@ -567,6 +624,12 @@ class WindowTest(unittest.TestCase):
         # «Купить домен» — только партнёрская ссылка https из GET /api/hosting
         self.assertIn('/^https:\\/\\//.test(String(buy.url || ""))', f)
         self.assertIn('rel: "noopener"', f)
+        # 3.3.7.18: прежний сайт Reality — только если ядро его вернёт (не ВК); отказ «сайт группы ВК» — без «Всё равно
+        # взять» (ни с проверкой, ни без)
+        self.assertIn("rec.mask_kept !== false", f)
+        vk = f.index('e.data.kind !== "mask_vk"')
+        self.assertLess(vk, f.index('t("vl.takeAnyway")'))
+        self.assertIn('U.al("danger", t("vl.vkT"), e.message)', f[vk:vk + 200])
 
     def test_phone(self):
         """Телефон (Т1–Т4; Т3 Б r3 — тот же вид, что на компьютере): строка VLESS — имя с режимом; раскрытая — режим,
@@ -630,9 +693,18 @@ const call = async (m, p, body) => { const r = await window.KASKAD_MOCK.fetch(p,
     def test_russia(self):
         out = self.mock("&vless=ru")
         rec = out["ib"]["record"]
-        self.assertEqual((rec["mask_list"], rec["country"]["code"], rec["sni"]), ("ru", "RU", "vk.com"))
+        self.assertEqual((rec["mask_list"], rec["country"]["code"], rec["sni"]), ("ru", "RU", "www.ozon.ru"))
         self.assertIn("ya.ru", [m["sni"] for m in out["masks"]["masks"]])
-        self.assertEqual([m["sni"] for m in out["masks"]["masks"] if m["current"]], ["vk.com"])
+        self.assertEqual([m["sni"] for m in out["masks"]["masks"] if m["current"]], ["www.ozon.ru"])
+        self.assertIsNone(rec.get("mask_vk"))
+        # 3.3.7.18: сайтов группы ВК в списке масок нет (как у ядра — vless_lists.VK_GROUP)
+        self.assertNotIn("vk.com", [m["sni"] for m in out["masks"]["masks"]])
+
+    def test_vk_mask_warns(self):
+        out = self.mock("&vless=vk")
+        rec = out["ib"]["record"]
+        self.assertEqual((rec["security"], rec["sni"]), ("reality", "vk.com"))
+        self.assertIn("из группы ВК", rec["mask_vk"]["text"])
 
     def test_tls(self):
         out = self.mock("&vless=tls")

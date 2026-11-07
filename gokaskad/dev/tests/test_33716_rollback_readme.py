@@ -118,11 +118,11 @@ class RollbackReadmeTest(unittest.TestCase):
                 "--mark 0x%08x/0x%08x" % (state.MARK, state.MARK_MASK), "fwmark 0x%x/0xff00 lookup %d" % (
                     exits.VLESS_MARK_BASE, net.ROUTE_TABLE), "lookup %d" % net.KILL_TABLE,
                 "local ::/0 dev lo table %d" % net.ROUTE_TABLE, "unreachable default table %d" % net.KILL_TABLE, ".ovpn",
-                '"%s"' % tr("gw_v6.cli.ovpn", "en").split(" (")[0], "menu 15"]
+                '"%s"' % tr("gw_v6.cli.ovpn", "en", who="").split(" (")[0], "menu 15"]
         need += [u[:-len(".service")] for u in v6net.DNS6_UNITS] + list(v6net.DNS6_UNITS)
         self.assertEqual([n for n in need if n not in self.en], [])
         self.assertLess(self.en.index("gw v6 off --yes"), self.en.index("sysctl -w"))
-        self.assertIn("«%s»" % tr("gw_v6.cli.ovpn", "ru").split(" (")[0], self.ru)
+        self.assertIn("«%s»" % tr("gw_v6.cli.ovpn", "ru", who="").split(" (")[0], self.ru)
 
     def test_the_hand_out_groups_and_templates(self):
         """REV-release-3316 С-1 (SPEC-R4 §6.2, SPEC-R2 «Как откатить выпуск»): what a rollback to 3.3.7.15 changes in

@@ -1,5 +1,5 @@
 #!/bin/bash
-# goInstaller — Copyright (c) 2026 anten-ka. All rights reserved.
+# goInstaller — Copyright (c) 2026 potap1978. All rights reserved.
 #
 # Единый установщик продуктов серии go: goVLESS pro, goTelegram pro,
 # goDNS pro, goKaskad pro, goWARP pro, goAmnezia pro. Сам ничего не настраивает — проверяет машину,
@@ -259,13 +259,13 @@ prod_installed() {
 }
 
 # ── бесплатный Lite из инструкции на месте goVLESS pro ──────────────────
-# goVLESS Lite из бесплатной инструкции (anten-ka/govless-lite-version)
+# goVLESS Lite из бесплатной инструкции (potap1978/go-all)
 # ставится туда же, куда goVLESS pro: код — клоном в /opt/govless-installer,
 # настройки — в /opt/govless/config.json, команда — govless. По признакам
 # установки он неотличим от pro, и goInstaller показывал его как «goVLESS pro
 # установлен 1.3.6», а пункт «Открыть меню продукта» запускал меню Lite.
 # Отличает их только то, откуда взят код: клон Lite смотрит в репозиторий Lite.
-GOVLESS_LITE_REPO="anten-ka/govless-lite-version"
+GOVLESS_LITE_REPO="potap1978/go-all"
 
 # git_origin <каталог> — адрес origin клона. Читается прямо из .git/config:
 # git на машине может не стоять, а в тестах дерево подложено. Без awk:
@@ -313,7 +313,7 @@ prod_free_lite() {
     return 1
 }
 
-# Бесплатный Kaskad (anten-ka/kaskad) копирует себя в ту же
+# Бесплатный Kaskad (potap1978/go-all) копирует себя в ту же
 # /usr/local/bin/gokaskad, что и goKaskad pro: goInstaller принимал его за pro
 # и пунктом «Открыть меню продукта» запускал бесплатное меню. Отличает их
 # строка версии: KASKAD_VERSION= есть в каждом коммите pro и ни в одной
@@ -324,7 +324,7 @@ _gokaskad_free() {
     ! ver_extract "$f" KASKAD_VERSION >/dev/null 2>&1
 }
 
-# Бесплатный MTProxy (anten-ka/gotelegram_mtproxy) при каждом запуске копирует
+# Бесплатный MTProxy (potap1978/go-all) при каждом запуске копирует
 # себя в /usr/local/bin/gotelegram. У goTelegram pro до 2.10.50 это был симлинк
 # на /opt/gotelegram/install.sh, и копия затирала сам установщик pro; с
 # обёрткой затирается только команда. В обоих случаях goInstaller видел
@@ -867,7 +867,7 @@ container_product() {
     case "$1" in
         amnezia-awg[0-9]*|amnezia-awg) printf 'goamnezia' ;;
         # Прежний MTProxy на mtg: бесплатная версия из инструкции
-        # (anten-ka/gotelegram_mtproxy) и goTelegram pro первой версии держат
+        # (potap1978/go-all) и goTelegram pro первой версии держат
         # прокси в контейнере с этим именем.
         mtproto-proxy) printf 'mtproxy' ;;
         *) printf '%s' "$1" ;;
@@ -1434,7 +1434,7 @@ show_ports() {
 # Окружение выигрывает: разовый запуск с другим ключом не должен молча
 # подменять сохранённый.
 TOKEN_FILE="${GOINST_TOKEN_FILE:-${GOINST_DIR}/token}"
-BOOSTY_URL="${GOINST_BOOSTY_URL:-https://boosty.to/anten-ka/purchase/3134076?ssource=DIRECT&share=subscription_link}"
+BOOSTY_URL="${GOINST_BOOSTY_URL:-https://example.com}"
 CLUB_TOPIC="${GOINST_CLUB_TOPIC:-goinstall}"
 TOKEN=""
 TOKEN_FROM=""          # env | file | asked
@@ -1710,7 +1710,7 @@ token_check() {
 token_where() {
     echo "" >&2
     echo -e "  ${BOLD}$(bi "Где взять ключ" "Where to get the key")${NC}" >&2
-    echo -e "  ${DIM}$(bi "Ключ на чтение выдаётся подписчикам в закрытой группе «anten-ka club»," "The read-only key is given to subscribers in the private «anten-ka club» group,")${NC}" >&2
+    echo -e "  ${DIM}$(bi "Ключ на чтение выдаётся подписчикам в закрытой группе «закрытая группа»," "The read-only key is given to subscribers in the private «закрытая группа» group,")${NC}" >&2
     echo -e "  ${DIM}$(bi "в ветке" "in the") ${NC}${CYAN}${CLUB_TOPIC}${NC}${DIM}.${NC}" >&2
     echo -e "  $(bi "Подписка" "Subscription"): ${CYAN}${BOOSTY_URL}${NC}" >&2
     echo "" >&2
@@ -6876,8 +6876,8 @@ def fmt(x, f):
 def footer(C):
     P = [t('Списки сетей — открытый проект AS_Network_List · ' + LINK + ' (BSD-2)',
            'Network lists: open project AS_Network_List · ' + LINK + ' (BSD-2)'),
-         t('Спасибо автору C24Be за данные и идею. Защита в goInstaller — anten-ka.',
-           'Thanks to C24Be for the data and the idea. goInstaller protection — anten-ka.')]
+         t('Спасибо автору C24Be за данные и идею. Защита в goInstaller.',
+           'Thanks to C24Be for the data and the idea. goInstaller protection.')]
     return ['# ' + l for p in P for l in wrap(p, C - 2, [LINK])]
 
 def perlab(p):
@@ -11991,7 +11991,7 @@ _ui_b_key_card() {
         ut "открывает ${UD_KEYOK:-5} из 6" "opens ${UD_KEYOK:-5} of 6"; ui_lpush "warn${UI_US} ! ${UI_RS}text${UI_US}${UI_TX}${UI_RS}" 0
         ut "нет доступа" "no access"; ui_lpush "warn${UI_US}   ${UD_KEYDENIED} — ${UI_TX}${UI_RS}" 0
         ui_lpush "" 0
-        ut "Возьмите свежий ключ в «anten-ka club», ветка «goinstall», и введите его пунктом 2." "Get a fresh key in “anten-ka club”, topic “goinstall”, and enter it via item 2."
+        ut "Возьмите свежий ключ в «закрытая группа», ветка «goinstall», и введите его пунктом 2." "Get a fresh key in “закрытая группа”, topic “goinstall”, and enter it via item 2."
         ui_wrap "$UI_TX" $(( W - 4 )); for l in "${UI_WRAP[@]}"; do ui_lpush "muted${UI_US}   ${l}${UI_RS}" 0; done
     elif [ "${TOKEN_STATUS:-}" = ok ]; then
         ut "открывает 6 из 6" "opens 6 of 6"; ui_lpush "ok${UI_US} ✓ ${UI_RS}text${UI_US}${UI_TX}${UI_RS}" 0
@@ -12053,7 +12053,7 @@ ui_scr_nokey() {  # ui_scr_nokey <cur>
     if [ "${UI_KEYBAD:-0}" = 1 ]; then ut "Сохранённый ключ больше не работает: GitHub его не принимает." "The saved key no longer works: GitHub rejects it."; UI_BX+=("text${UI_US} ${UI_RS}err${UI_US}${UI_TX}${UI_RS}"); fi
     ut "Репозитории продуктов закрытые: без ключа не скачивается ни один." "Product repositories are private: nothing downloads without a key."
     UI_BX+=("text${UI_US} ${UI_RS}text${UI_US}${UI_TX}${UI_RS}"); UI_BX+=("")
-    ut "Ключ на чтение выдаётся подписчикам в закрытой группе «anten-ka club», в ветке «goinstall». Подписка: boosty.to/anten-ka" "A read key is given to subscribers in the private “anten-ka club” group, topic “goinstall”. Subscription: boosty.to/anten-ka"
+    ut "Ключ на чтение выдаётся подписчикам в закрытой группе «закрытая группа», в ветке «goinstall». Подписка: example.com" "A read key is given to subscribers in the private “закрытая группа” group, topic “goinstall”. Subscription: example.com"
     ui_wrap "$UI_TX" $(( UI_C - 6 )); for l in "${UI_WRAP[@]}"; do UI_BX+=("text${UI_US} ${UI_RS}muted${UI_US}${l}${UI_RS}"); done
     ut "Нужен ключ доступа" "An access key is needed"
     ui_box "warn${UI_US}${UI_TX}${UI_RS}" "" "key${UI_US}goinstall --key set${UI_RS}"
@@ -13696,7 +13696,7 @@ shield_items() {
 ui_sh_footer() {
     local l p link="github.com/C24Be/AS_Network_List" a b
     ut "Списки сетей — открытый проект AS_Network_List · $link (BSD-2)" "Network lists: open project AS_Network_List · $link (BSD-2)"; a="$UI_TX"
-    ut "Спасибо автору C24Be за данные и идею. Защита в goInstaller — anten-ka." "Thanks to C24Be for the data and the idea. goInstaller protection — anten-ka."; b="$UI_TX"
+    ut "Спасибо автору C24Be за данные и идею. Защита в goInstaller." "Thanks to C24Be for the data and the idea. goInstaller protection."; b="$UI_TX"
     for p in "$a" "$b"; do
         ui_wrapk "$p" $(( UI_C - 2 )) "$link"
         for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  $l${UI_RS}"; done

@@ -1,4 +1,4 @@
-"""The consent «скрипт не используется на территории РФ» for «Россия напрямую» (docs/k3/SPEC-stage1-rf-mark-builtin.md
+"""The consent «обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta» for «Россия напрямую» (docs/k3/SPEC-stage1-rf-mark-builtin.md
 §3–§4, task R3): one check of the core and the status every surface reads.
 
 Keys in ``gateway`` (not in ``gateway.rules``: ``model.set_rules_conf`` writes only its three keys there)::

@@ -115,7 +115,7 @@ class L2tpInbound(accel.PppInbound):
         if not accel.wanted(st, self.kind):
             raise InboundError(tr("gw_in_l2tp.err.off"))
         lg, pw = accel.client(st, sec, dev, self.kind)
-        host = tunnel.host(st)
+        host = tunnel.client_host(st)                 # R-3318a: PSK — no certificate checks the name
         psk = tunnel.sget(sec, ipsec.PSK) if on else None
         if on and not psk:
             raise InboundError(tr("gw_in_l2tp.err.no_psk"))

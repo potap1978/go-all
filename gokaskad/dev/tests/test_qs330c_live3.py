@@ -75,7 +75,7 @@ def wizard_scope():
                                                 "vlessSite", "vlessKids", "vlessMode", "vlessAnswer", "riskBlock",
                                                 "askReality", "askPrice", "whoList", "sitePrice", "siteAnswer",
                                                 "siteThenNext")]
-    parts += [jsparts.const(js, n) for n in ("vlessAsks", "sitePriced")]
+    parts += [jsparts.const(js, n) for n in ("vlessAsks", "sitePriced", "vlessVk", "vkPanelBtn")]   # REV-3318b З-1
     i18n = read("setup/setup-i18n-ru.js")
     return """
 const window = {};

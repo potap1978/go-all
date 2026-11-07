@@ -342,8 +342,9 @@ class HooksTest(unittest.TestCase):
         self.assertIn('v6: () => request("GET", "/api/gw/v6")', src)
         self.assertIn('v6Put: (b, dry) => request("PUT", "/api/gw/v6" + (dry ? "?dry=1" : ""), b', src)
         self.assertIn('out.push(v6Host((pt, h) => pt.row(h), "div"));', src)            # строка «Шлюза» — под «Сетью шлюза»
-        self.assertIn('const v6Blk = v6Host((pt, h) => pt.ps(h, kind), "section");', src)
-        self.assertRegex(src, r"portBlk, mtuBlk, tlsBlk, (\.\.\.ttBlks, )?v6Blk\), chg\)")
+        # 3.3.7.18 Г: the block «Сеть» takes the IPv4 field of the window (netEd); without the part — its own block netBlk
+        self.assertIn('const v6Blk = v6Host((pt, h) => pt.ps(h, kind, netEd), "section");', src)
+        self.assertRegex(src, r"portBlk, mtuBlk, tlsBlk, (\.\.\.ttBlks, )?(netBlk, )?v6Blk\), chg\)")
         self.assertIn('loadScript("dev-mock-v6.js")', src)
 
     def test_search_record_and_the_paths_list(self):

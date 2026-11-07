@@ -1,5 +1,5 @@
 #!/bin/bash
-# goDNS — Copyright (c) 2026 anten-ka. All rights reserved.
+# goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
 # Установщик-загрузчик. Продукт лежит в публичном монорепозитории
 # potap1978/go-all (подкаталог godns/dev), поэтому исходники тянутся через

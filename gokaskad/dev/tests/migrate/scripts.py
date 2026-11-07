@@ -2,7 +2,7 @@
 iptables emulator.
 
 The function bodies are kept verbatim in fixtures (extracted from install.sh v2.13 and from
-anten-ka/kaskad v1.1): ``pro213_rule_functions.sh``, ``free_v11_apply.sh``. A tiny interpreter
+potap1978/kaskad v1.1): ``pro213_rule_functions.sh``, ``free_v11_apply.sh``. A tiny interpreter
 runs their ``iptables ...`` lines with the variables substituted, honours
 ``if ! iptables -C ...; then ... fi``, skips other ``if`` blocks (rc / ufw checks) and emulates
 ``remove_rules_for_port`` (``iptables -S | grep label | eval "iptables -D ..."``).

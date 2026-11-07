@@ -27,8 +27,10 @@ Errors go to stderr. ``KaskadError`` raised from a handler is turned into its me
 """
 
 import argparse
+import contextlib
 import importlib
 import json
+import os
 import sys
 
 from . import __version__, errors, util
@@ -91,6 +93,27 @@ def build_parser():
     return parser
 
 
+def _for_terminal(e):
+    """The words of a refusal for a person at the terminal: a cover of the VK group (``data.kind`` «mask_vk») names the
+    commands, not «Подобрать автоматически» of the panel and the SSH menu (REV-3318b придирка 4); else as it is."""
+    d = e.data if isinstance(getattr(e, "data", None), dict) else {}
+    if d.get("kind") == "mask_vk" and isinstance(d.get("site"), str) and isinstance(d.get("group"), str):
+        from .gw.inbounds import vless
+        return vless.vk_refusal(d["site"], d["group"], cli=True)
+    return str(e)
+
+
+def _panel_child():
+    """T-3318-recheck Н-1: kaskadctl started by a child process of a write of the panel (``gokaskad --egress-add`` and
+    the other modes of the pool — their ``gw apply``, ``gw exit-handover``): the token of that write in the environment
+    (``gw/xray.AFTER_ENV``) — the command runs under ``xray.after_child``, a restart of xray waits for the answer of
+    that write. No token (SSH, the menu, the bot, MCP, the timers) — nothing changes, the gateway is not imported."""
+    if not os.environ.get("K3_XRAY_AFTER"):
+        return contextlib.nullcontext()
+    from .gw import xray
+    return xray.after_child()
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -99,13 +122,15 @@ def main(argv=None):
         parser.print_help(sys.stderr)
         return errors.USAGE
     try:
-        rc = func(args)
+        with _panel_child():
+            rc = func(args)
         return errors.OK if rc is None else int(rc)
     except errors.KaskadError as e:
         if getattr(args, "json", False):
             emit(args, {"ok": False, "error": str(e), "code": e.code, "data": e.data})
         else:
-            sys.stderr.write((util.core_line("error", str(e)) or tr("cli.error", error=e)) + "\n")
+            said = _for_terminal(e)
+            sys.stderr.write((util.core_line("error", said) or tr("cli.error", error=said)) + "\n")
         return e.code
     except KeyboardInterrupt:
         sys.stderr.write(tr("cli.interrupted") + "\n")

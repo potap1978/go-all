@@ -528,7 +528,7 @@
       var view = function () {
         return { profile: R.profile, ads: true, torrent: false, rf: { required: !R.consent, mode: R.profile === "ru_direct" ? (R.consent ? "full" : "need") : "none",
           orgs: ["meta", "fbk"], names: "Meta, ФБК", block: "⚠ Данная организация признана экстремистской на территории Российской Федерации (Meta, ФБК)",
-          consent: "Скрипт не используется на территории РФ", uncovered: [] } };
+          consent: "Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta", uncovered: [] } };
       };
       // с галочкой — и коды показанных организаций (orgs), иначе тоже need_input (SEC-s1-r67 №1)
       if (b.ru_direct === true && !R.consent && (b.confirm_not_rf !== true || !Array.isArray(b.orgs) || b.orgs.length < 2)) {

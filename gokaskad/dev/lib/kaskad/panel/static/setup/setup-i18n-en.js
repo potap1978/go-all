@@ -454,6 +454,9 @@ window.KASKAD_SETUP_I18N_EN = {
   "dm.vl.more": "and {n} more",
   "dm.vl.back": "Back",
   "dm.vl.phrase": "I understand the risks, choose Reality",
+  "dm.vl.vkChange": "Change the masking site…",
+  "dm.vl.vkHow": "Change it in the panel (the VLESS card → “Masking…”) or in the SSH menu “VLESS masking”.",
+  "dm.vl.pickPanel": "Choose the masking site first: in the panel (the VLESS card → “Masking…”) or in the SSH menu “VLESS masking”.",
 
   // дополнительно
   "x.on": "on",

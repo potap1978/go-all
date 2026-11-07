@@ -117,3 +117,4 @@ def gw_restore_dir(): return P("/run/kaskad/gw/restore")       # 3.3.7.16: «В�
 def gw_pending_apply(): return P("/var/lib/kaskad/gw/pending-apply.json")   # F7: the live wait for a confirmation (0600)
 def gw_pending_lock(): return P("/run/kaskad/gw/pending.lock")  # F7: one flock of guard/confirm/disarm/expire (С-2)
 def gw_pending_events(): return P("/var/lib/kaskad/gw/pending-events")    # F7: events of other processes for the feed
+def events_cleared(): return P("/var/lib/kaskad/gw/events-cleared.json")  # 3.3.7.18 В2: «Очистить» событий

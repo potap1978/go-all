@@ -1047,6 +1047,7 @@ def cmd_inbound_list(args):
         lines.append("%-8s %-28s %-18s %-12s %s" % (
             r["kind"], r["title"][:28], st, ", ".join(r["ports"]) or "—",
             tr("gw_cli.inbound.row_counts", devices="%d" % r["devices"], sessions="%d" % r["sessions"])))
+        lines.extend(_mask_vk_lines(r.get("mask_vk"), "         "))
     emit(args, {"ok": True, "inbounds": rows}, lines)
     return errors.OK
 
@@ -1103,8 +1104,8 @@ def cmd_inbound_set(args):
     ``--dry`` — «Что изменится»; a change that needs a confirmation without ``--yes`` — the plan and CONFLICT."""
     try:
         res = ops.inbound_settings(_r(), args.kind, port=args.port, proto=args.proto, mtu=_mtu_arg(args.mtu),
-                                   tls=args.tls, dry=args.dry, yes=args.yes, force=args.force, safe=args.safe,
-                                   who=pending.who_ssh())
+                                   tls=args.tls, net=args.net, net_proto=args.net_proto, dry=args.dry, yes=args.yes,
+                                   force=args.force, safe=args.safe, who=pending.who_ssh())
     except errors.ConflictError as e:
         if (e.data or {}).get("need") != "yes":
             raise
@@ -1153,6 +1154,13 @@ def cmd_inbound_show(args):
     if m:
         lines.append(tr("gw_cli.settings.mtu", cur=m["cur"], min=m["min"], limit=m["limit"], server=m["server"])
                      if m["open"] else tr("gw_cli.settings.mtu_closed", cur=m["cur"], why=m["why"]))
+    n = v.get("net")
+    if n:                                                   # 3.3.7.18 Г: the /24 of the protocol (OpenVPN — two)
+        for row in n["pools"]:
+            lines.append(tr("gw_cli.settings.net_own" if row["own"] else "gw_cli.settings.net", cur=row["cur"],
+                            proto=(" " + row["proto"].upper()) if row["proto"] else "", std=row["std"]))
+        if n["shared"]:
+            lines.append("  " + tr("gw_cli.settings.net_shared", titles=", ".join(x["title"] for x in n["shared"])))
     t = v.get("tls")
     if t:                                                   # F4: VLESS TLS, SSTP, OpenConnect
         lines.append(tr("gw_cli.settings.tls", cur=ops.tls_text(t["cur"]), choices=", ".join(
@@ -1318,12 +1326,19 @@ def _vless_why(res):
     return out
 
 
+def _mask_vk_lines(warn, pad=""):
+    """A cover of the VK group a working Reality has (``vless.vk_warn``): the warning and how to change it."""
+    if not isinstance(warn, dict) or not warn.get("text"):
+        return []
+    return [pad + "⚠ " + warn["text"], pad + "  " + tr("gw_in_vless.vk.fix_cli")]
+
+
 def cmd_vless_show(args):
     res = ops.vless_show(_r())
     head = tr("gw_cli.vless.head", state=_on_off(res["enabled"]), port=res["port"], devices="%d" % res["devices"])
     if res.get("security") == "tls":
         lines = [head, tr("gw_cli.vless.mode_tls", domain=res["domain"]),
-                 "fingerprint: %s   flow: %s" % (res["fp"], res["flow"])]
+                 "fingerprint: %s   flow: %s   ALPN: %s" % (res["fp"], res["flow"], res.get("alpn") or "http/1.1")]
     else:
         why = _vless_why(res)                           # T-3378 Н-16, Н-5, Н-14: by the reason, as the card
         lines = [head, tr("gw_cli.vless.mode_reality") + ("" if why else (
@@ -1332,6 +1347,7 @@ def cmd_vless_show(args):
                     check=_check_text(res.get("mask_check"))),
                  tr("gw_cli.vless.pub", pub=res["pub"] or "—"),
                  "shortId: %s   fingerprint: %s   flow: %s" % (res["short_id"] or "—", res["fp"], res["flow"])]
+        lines.extend(_mask_vk_lines(res.get("mask_vk")))
     pend = res.get("pending")
     if pend:                                            # §4.2: идёт смена режима | брошенная — откатить
         lines.append("⚠ " + (tr("gw_in_vless.busy", at=pend.get("at") or "—") if pend.get("busy")
@@ -1595,6 +1611,19 @@ def cmd_user_onoff(args):
     res = ops.user_enable(_r(), args.user, on)
     _warnings(res)
     emit(args, res, tr("gw_cli.user.enabled" if on else "gw_cli.user.disabled", name=res["user"]["name"]))
+    return errors.OK
+
+
+# ── events ─────────────────────────────────────────────────────────────────
+
+def cmd_events_clear(args):
+    """3.3.7.18 В2: «Очистить» of the list of events of the panel, as its button in «Обзор» (``live.clear_feed``):
+    the events up to now leave the list in every tab; live.json, the bot and the journal stay as they are."""
+    from . import live
+    res = live.clear_feed()
+    util.log_tr("journal.events.cleared", n=res["hidden"])
+    emit(args, {"ok": True, "cleared": res["before"], "hidden": res["hidden"]},
+         tr("gw_cli.events.cleared", n="%d" % res["hidden"]))
     return errors.OK
 
 
@@ -2119,6 +2148,9 @@ def register(subparsers):
     p1.add_argument("--proto", default=None, choices=("udp", "tcp"))
     p1.add_argument("--mtu", default=None)
     p1.add_argument("--tls", default=None, choices=("1.2-1.3", "1.3", "1.2"))
+    p1.add_argument("--net", default=None, metavar="CIDR", help=tr("gw_cli.help.settings_net"))
+    p1.add_argument("--net-proto", dest="net_proto", default=None, choices=("udp", "tcp"),
+                    help=tr("gw_cli.help.settings_net_proto"))
     p1.add_argument("--dry", action="store_true", help=tr("gw_cli.help.settings_dry"))
     p1.add_argument("--yes", action="store_true", help=tr("gw_cli.help.settings_yes"))
     p1.add_argument("--force", action="store_true", help=tr("gw_cli.help.force_port"))
@@ -2172,6 +2204,11 @@ def register(subparsers):
         p1 = add_json_flag(usub.add_parser(verb))
         p1.add_argument("user")
         p1.set_defaults(func=cmd_user_onoff)
+
+    pe = sub.add_parser("events", help=tr("gw_cli.help.events"))
+    esub = pe.add_subparsers(dest="events_cmd", metavar=tr("cli.metavar_command"))
+    esub.required = True
+    add_json_flag(esub.add_parser("clear", help=tr("gw_cli.help.events_clear"))).set_defaults(func=cmd_events_clear)
 
     pd = sub.add_parser("device", help=tr("gw_cli.help.devices"))
     dsub = pd.add_subparsers(dest="device_cmd", metavar=tr("cli.metavar_command"))

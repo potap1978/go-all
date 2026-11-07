@@ -34,7 +34,8 @@ goes to argv or to the journal; every string of a TOML file goes through ``ttbin
 
 The bridge (step В2, §4.6): ``xray_inbounds`` — ``gw-tt``, socks on 127.0.0.1:TT_BRIDGE_PORT with the logins and the
 TT passwords of the devices, no sniffing; ``xray_routing`` — the chains ``tt-<login>-…`` of SOCKS5 (``socks5.user_rules``)
-and the UDP rule of the bridge (``udp_target``: one path for all the TT devices, else closed); hot as SOCKS5.
+and the UDP rule of the bridge (``udp_target``: one path for all the TT devices, else closed); hot as SOCKS5, and its
+accounts too: the bridge is replaced whole through the API (gw/xray.py WHOLE, T-3318 С-2), never a restart of xray.
 ``nft_rules(st)`` — the module function gw/ttnet.py (step Х2) reads: {"out": [gw_out], "out6": [gw_out6]} — the bridge
 port only for root and kaskad-tt, the server only to the bridge.
 
@@ -517,11 +518,14 @@ class TtInbound(Inbound):
     engine = "trusttunnel_endpoint"
     title = TITLE
     # the bridge gw-tt is a SOCKS inbound of the gateway xray, «hot» as SOCKS5 (SPEC-stage1-exits §2.4): a route or a pin
-    # of a device moves through xray's API; a new or a removed account (a new password) restarts xray — ``adu`` on
-    # socks is refused («proxy is not a UserManager»), and the server re-reads its accounts only at its start anyway
+    # of a device moves through xray's API; a new or a removed account (a new password) replaces the bridge whole
+    # through the API (gw/xray.py WHOLE: ``rmi`` + ``adi`` — ``adu`` on socks is refused, «proxy is not a UserManager»),
+    # what a removed one has open goes by ``ss -K`` (``cut_whole_conns``); xray is NOT restarted (T-3318 С-2: the panel
+    # behind it on 443 lost its answer). The server re-reads its accounts only at its start anyway (Р-8)
     xray_hot = True
     xray_hot_prefix = RULE_PREFIX
-    xray_add_user = None
+    xray_add_user = "inbound"                   # gw/xray.py WHOLE
+    xray_inbound_tags = (BRIDGE_TAG,)
 
     # ── names ──
     def dir(self):

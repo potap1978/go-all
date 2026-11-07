@@ -150,7 +150,7 @@ cat << "EOF"
 EOF
 
 echo -e "\n### QR-КОД YOUTUBE ###"
-qrencode -t ANSIUTF8 "https://www.youtube.com/antenkaru"
+qrencode -t ANSIUTF8 "https://www.youtube.com/potap1978ru"
 wait_for_enter
 
 for i in {1..2}; do echo "============================================================"; done

@@ -371,7 +371,7 @@ old_install() {
     old_tree "$2" "$S/old" || return 1
     lay_listed "$S/old" "$GOAMNEZIA_DIR"
     seed_config "$1"
-    printf 'branch=dev\nrepo=anten-ka/goamnezia_pro\nref=%s\n' "$SHA_OLD" >"$GOAMNEZIA_DIR/.install-source"
+    printf 'branch=dev\nrepo=potap1978/go-all\nref=%s\n' "$SHA_OLD" >"$GOAMNEZIA_DIR/.install-source"
     APP="$GOAMNEZIA_DIR/install.sh"
     act profile-install --profile=awg2 --port=443; [ "$(jget .status)" = success ] || return 1
     act user-add --name=anna;                      [ "$(jget .status)" = success ] || return 1

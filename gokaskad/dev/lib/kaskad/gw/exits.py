@@ -1378,6 +1378,36 @@ def is_subscription(text):
     return bool(_SUBSCRIPTION.search(str(text or "")))
 
 
+# T-3318-recheck Н-2: a link of a subscription inside a line of the hoster's words («Ссылка подписки: https://…») — said
+# a subscription only when the parser found no key in the text (``ops.exit_preview``); ux.js ``subLine`` takes the same
+# one link the same way (the panel adds the link alone: ``POST /api/gw/exit-subs``)
+_SUB_IN = re.compile(r"https?://[^\s<>\"'«»]+", re.I | re.A)      # re.A: «httpſ://» is no link (as in ux.js)
+_SUB_TAIL = re.compile(r"[.,;:!?)\]}]+\Z")
+_KEYISH = re.compile(r"(?<![a-z0-9+.\-])(?!https?://)[a-z][a-z0-9+.\-]*://|\[Interface\]", re.I | re.A)
+
+
+def sub_links(text):
+    """T-3318-recheck-fix2 №5: every http(s) link of a text, on its own line or inside the words."""
+    return _SUB_IN.findall(str(text or ""))
+
+
+def embedded_subscription(text):
+    """The one http(s) link of a text with no key beside it (no other scheme ``x://``, no ``[Interface]``) -> the link
+    without the marks that end a sentence (``.,;:!?)]}``); "" — no link, two or more (wherever they stand), or a key."""
+    s = str(text or "")
+    if _KEYISH.search(s):
+        return ""
+    found = sub_links(s)
+    return _SUB_TAIL.sub("", found[0]) if len(found) == 1 else ""
+
+
+def many_links(text):
+    """T-3318-recheck-fix2 №5: two http(s) links or more and no key beside them — not one subscription: the form of the
+    panel asks for one link (``gw_exits.preview.one_sub``, the words of ux.js ``ei.oneSub``)."""
+    s = str(text or "")
+    return not _KEYISH.search(s) and len(sub_links(s)) > 1
+
+
 def plain_wg(rec):
     """An AmneziaWG record without a single AmneziaWG parameter: a plain WireGuard key."""
     return not any(str(v or "").strip() for v in ((rec or {}).get("params") or {}).values())
@@ -2874,6 +2904,15 @@ def renumbered(old_ids, new_ids, old_ru=0, new_ru=0):
         return [base + i for i, o in enumerate(old, 1) if (new[i - 1] if i <= len(new) else None) != o]
     return diff(old_ids[:len(old_ids) - old_ru], new_ids[:len(new_ids) - new_ru], 0) + \
         diff(old_ids[len(old_ids) - old_ru:], new_ids[len(new_ids) - new_ru:], RU_INDEX_BASE)
+
+
+def taken_lines(lines, new_ids, new_ru=0):
+    """T-3318-recheck Н-1: of the ``renumbered`` lines those the new pool still has — they hold ANOTHER exit now (a key
+    removed above them, the pool replaced), not none: the running xray carries their marks (tproxy-<id> 12400+N, the
+    legs 256+N) to that other exit until it restarts. A line gone (the last key removed) is not one of them."""
+    n = len(list(new_ids or []))
+    ru = max(0, min(int(new_ru or 0), n))
+    return [i for i in lines or () if 1 <= i <= n - ru or RU_INDEX_BASE < i <= RU_INDEX_BASE + ru]
 
 
 def ru_count(rows):

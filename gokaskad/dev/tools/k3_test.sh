@@ -25,6 +25,9 @@
 set -u
 # П3-а: a «{name}» tr()/trn() leaves unfilled fails the tests (lib/kaskad/i18n: K3_TR_STRICT); K3_TR_STRICT=0 — off.
 export K3_TR_STRICT="${K3_TR_STRICT:-1}"
+# 3.3.7.18 Г: the steps written for the octets of before (10.77.1.x …) keep them; a new inbound of a real server takes a
+# random free /24 (kaskad.gw.addr.pick_pool) — its tests set the environment themselves (tests/__init__.py does the same)
+export KASKAD_POOL_PICK="${KASKAD_POOL_PICK:-standard}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 FAILED=0

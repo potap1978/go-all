@@ -35,6 +35,5 @@
  "gw_addresses.where.iface": "interface {iface}",
  "gw_addresses.where.manual": "added by hand, not checked",
  "gw_addresses.where.manual_local": "added by hand, on the server — {local}",
- "gw_addresses.where.nat": "NAT: {local} ({iface})",
- "gw_addresses.warn.xray_after_failed": "xray didn’t restart after the last change of the addresses: {err}. The collector will retry by itself; if xray refuses again, it will be in the event feed."
+ "gw_addresses.where.nat": "NAT: {local} ({iface})"
 }

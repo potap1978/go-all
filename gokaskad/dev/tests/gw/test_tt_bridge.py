@@ -186,7 +186,8 @@ class BridgeRenderTest(BridgeCase):
         first_tt = min(i for i, r in enumerate(rules) if str(r.get("ruleTag", "")).startswith("tt-"))
         self.assertLess(rules.index(priv[0]), first_tt)
         self.assertIn("gw-tt", xray.hot_tags(self.st, self.sec))
-        self.assertEqual(xray.add_modes(self.st, self.sec)["gw-tt"], None)  # a new account: a restart (as SOCKS5)
+        self.assertEqual(xray.add_modes(self.st, self.sec)["gw-tt"], xray.WHOLE)   # an account: the bridge replaced whole
+        self.assertIn("gw-tt", xray.whole_tags())                           # (T-3318 С-2: never a restart of xray)
         self.assertEqual(cfg["outbounds"][0]["tag"], "block")
         self.assertIn("tt-", xray.hot_prefixes())
         self.assertFalse([r for r in rules if "gw-tt" in r.get("inboundTag", []) and r.get("outboundTag") == "direct"
@@ -195,7 +196,7 @@ class BridgeRenderTest(BridgeCase):
         if ok is not None:
             self.assertTrue(ok[0], ok[1][-500:])
 
-    def test_a_route_moves_live_a_new_account_restarts(self):
+    def test_a_route_moves_live_a_new_account_replaces_the_bridge(self):
         self.tt_node(socks=False)
         old = self.render()
         tags = xray.hot_tags(self.st, self.sec)
@@ -208,7 +209,9 @@ class BridgeRenderTest(BridgeCase):
         self.st["gateway"]["devices"].append(dict(copy.deepcopy(self.dev("d-00000001")), id="d-00000009",
                                                   login="planshet-0009", access=["tt"]))
         self.sec[ttm.password_key("d-00000009")] = "tt-pw-0009"
-        self.assertIsNone(xray.hot_plan(new, self.render(), tags, modes=xray.add_modes(self.st, self.sec)))
+        self.assertIsNone(xray.hot_plan(new, self.render(), tags, modes=xray.add_modes(self.st, self.sec)))  # no whole
+        plan = xray.hot_plan(new, self.render(), tags, modes=xray.add_modes(self.st, self.sec), whole=xray.whole_tags())
+        self.assertEqual((plan["rm_inbounds"], [i["tag"] for i in plan["add_inbounds"]]), (["gw-tt"], ["gw-tt"]))
 
     def test_no_tt_before_the_joint(self):
         """Before С-3 «tt» is no known kind: the config of xray is that of 3.3.7.16 even with a record of TT."""

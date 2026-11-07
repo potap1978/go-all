@@ -4,7 +4,7 @@ set -o pipefail
 # ══════════════════════════════════════════════════════════════
 #  KASKAD PRO v2.11 — Cascading VPN / Proxy Manager
 #  Telegram Bot · Live Ping · Monitoring · Alerts · GeoIP · System Stats
-#  Channel: https://www.youtube.com/@antenkaru
+#  Channel: https://www.youtube.com/@promoru
 # ══════════════════════════════════════════════════════════════
 
 KASKAD_VERSION="2.13"

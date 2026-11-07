@@ -96,5 +96,11 @@
  "gw_in_vless.sync_legacy_recommend": "Можно перейти на TLS со своим доменом, но ссылки VLESS сменятся: устройств {n} ({who}). Без вашего решения режим не меняется — перейти: «Режим VLESS» → TLS (gw vless mode tls).",
  "gw_in_vless.log.consent_b_gone": "VLESS: согласие на Reality давали для своего сайта, а сайт маскировки стал чужим — согласие снято, выбор «TLS» (Reality — пока TLS невозможен)",
  "gw_in_vless.mask_consent_a": "Согласие на Reality давали для своего сайта. Чужой сайт маскировки — другие риски: покажите человеку этот текст; согласие: --accept-risks (MCP — фраза в accept_risks, risks — из data).",
- "gw_in_vless.log.mask_consent": "VLESS: новое согласие на риски Reality с чужим сайтом {site} (через: {via}, кто: {who})"
+ "gw_in_vless.log.mask_consent": "VLESS: новое согласие на риски Reality с чужим сайтом {site} (через: {via}, кто: {who})",
+ "gw_in_vless.err.vk": "{site} — сайт группы ВК: маскировку под сайты ВК выбрать нельзя. «Защита от сканеров» goInstaller закрывает узлу связь с сетями ВК, и VLESS Reality с такой маской перестаёт работать.",
+ "gw_in_vless.err.vk_how": "Выберите другой сайт из списка или «Подобрать автоматически».",
+ "gw_in_vless.err.vk_cli": "Выберите другой сайт: kaskadctl gw vless masks --check — список, kaskadctl gw vless mask auto — подобрать автоматически.",
+ "gw_in_vless.vk.warn": "Сайт маскировки {site} — из группы ВК. «Защита от сканеров» goInstaller закрывает узлу связь с сетями ВК: когда она включена, VLESS Reality с этой маской не работает. Сайты ВК для маскировки больше не предлагаем — смените сайт маскировки.",
+ "gw_in_vless.vk.fix_cli": "Сменить: kaskadctl gw vless masks --check — список, затем kaskadctl gw vless mask <сайт> (ссылки VLESS устройствам нужно будет выдать заново).",
+ "gw_in_vless.log.vk_update": "VLESS: сайт маскировки {site} — из группы ВК; с «Защитой от сканеров» goInstaller Reality с ним не работает. Узел не переключён — смените сайт сами: «Маскировка VLESS» в панели или меню SSH, kaskadctl gw vless mask <сайт>"
 }

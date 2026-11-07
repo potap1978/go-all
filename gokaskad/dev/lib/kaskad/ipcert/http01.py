@@ -16,7 +16,7 @@ the rule we added.
 import errno
 import http.server
 import os
-import socket
+import socketserver
 import threading
 
 from .. import conflicts, state, util
@@ -77,8 +77,12 @@ class _Server(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
 
     def server_bind(self):
-        socket.socket.bind(self.socket, self.server_address)
-        self.server_address = self.socket.getsockname()
+        # without getfqdn() of HTTPServer (a DNS lookup), as the panel's Listener — but WITH SO_REUSEADDR of TCPServer
+        # (T-3318 §2): this server closes first, its connections stay TIME_WAIT on :80 ≈ 60 s with the flag of this
+        # socket; without it no one could bind 80 meanwhile — the next ``ipcert issue``, certbot of ``site cert
+        # issue`` (its own SO_REUSEADDR does not help: Linux wants the flag on both) — «порт 80 занят», nobody on it.
+        # A program that LISTENS on 80 still refuses the bind (SO_REUSEADDR is not SO_REUSEPORT)
+        socketserver.TCPServer.server_bind(self)
 
 
 class Standalone(object):

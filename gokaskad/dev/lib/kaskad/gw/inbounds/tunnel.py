@@ -97,8 +97,21 @@ def dns(st):
 
 
 def host(st):
-    """The address clients connect to: public IPv4 or domain of the node."""
+    """The address clients connect to as it is set (``gateway.host``: public IPv4 or domain of the node) — the one a
+    certificate of the node is made for and checked by (IKEv2, SSTP, OpenConnect, Hysteria2 self-signed, the node
+    certificate of gw/tls.py): a name there that the certificate does not carry breaks the connection."""
     h = str(gateway(st).get("host") or "").strip()
+    if not h:
+        raise InboundError(tr("gw_in.err.no_host"))
+    return h
+
+
+def client_host(st):
+    """The name in the settings of a protocol that checks no certificate of the node by it (WireGuard, AmneziaWG,
+    OpenVPN, L2TP, PPTP, SOCKS5, VLESS Reality): ``model.client_host`` — the site's domain by its rule (3.3.7.17,
+    R-3318a), else ``host``."""
+    from kaskad.gw import model
+    h = model.client_host(st).strip()
     if not h:
         raise InboundError(tr("gw_in.err.no_host"))
     return h
@@ -117,7 +130,12 @@ def port_value(cfg, key, default):
 
 
 TLS_VERSIONS = ("1.2-1.3", "1.3", "1.2")    # 3.3.7.15 F4: ``inbounds.<kind>.tls.versions`` (VLESS TLS, SSTP, ocserv)
-TLS_DEFAULT = TLS_VERSIONS[0]
+TLS_DEFAULT = TLS_VERSIONS[0]               # a record without the field: as before 3.3.7.15 — never switched silently
+# A NEW inbound of SSTP and OpenConnect (no record, no kept one — gw.ops.fresh_fields): TLS 1.2 only, written into
+# its record (решение владельца 06.11, опыт goTelegram: steadier, less filtered). VLESS TLS is not here: Vision of
+# xray refuses a client whose outer TLS is not 1.3 (gw.ops.tls_choices) — it keeps «1.2 и 1.3».
+TLS_NEW = "1.2"
+TLS_NEW_KINDS = ("sstp", "ocserv")
 
 
 def tls_versions(cfg):

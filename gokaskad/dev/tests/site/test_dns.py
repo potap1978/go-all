@@ -200,8 +200,8 @@ class CheckTest(SiteCase):
     def test_check_document(self):
         self.answers[dns.AAAA] = ("ok", ["2001:db8::99"])
         d = dns.check(DOMAIN, state.load(), self.w.runner)
-        self.assertEqual(sorted(d), ["a", "aaaa", "aaaa_foreign", "advice", "checked_at", "cloudflare", "own", "ready",
-                                     "state"])
+        self.assertEqual(sorted(d), ["a", "aaaa", "aaaa_foreign", "aaaa_unknown", "advice", "checked_at", "cloudflare",
+                                     "own", "ready", "state"])          # aaaa_unknown: REV-3318a С1
         self.assertEqual((d["state"], d["a"], d["aaaa"], d["own"]), ("ok", [NODE], ["2001:db8::99"], [NODE]))
         self.assertTrue(d["aaaa_foreign"])
         self.assertFalse(d["ready"])

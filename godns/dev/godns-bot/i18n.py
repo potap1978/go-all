@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# goDNS — Copyright (c) 2026 anten-ka. All rights reserved.
+# goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 """goDNS bot — i18n: t()/tf() и язык на пользователя.
 
 Приём целиком из goTelegram (gotelegram-bot/i18n.py): словари в

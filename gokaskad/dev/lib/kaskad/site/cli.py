@@ -151,7 +151,11 @@ def status_lines(doc):
             lines.append(tr("site_cli.status.back", list=", ".join(
                 "%s — %d" % (title, imp.get(key, 0)) for title, key in back)))
         lines.append(tr("site_cli.status.host", yn=tr("site_cli.yes") if doc.get("host_is_domain") else
+                        tr("site_cli.status.host_keys", domain=doc["domain"], ip=doc.get("host") or "<IP>")
+                        if doc.get("keys_domain") else
                         tr("site_cli.status.host_no", domain=doc["domain"])))
+    if doc.get("links_warning"):                       # R-3318a п. 2: the links on the node's self-signed certificate
+        lines.append("⚠ " + doc["links_warning"])
     rb = (doc.get("renew") or {}).get("by")
     if rb:
         lines.append(tr("site_cli.status.renew", by=rb))
@@ -260,11 +264,15 @@ def cmd_installed(args):
     if not args.quiet:
         if res.get("skipped") == "lineage":
             text = tr("site_cli.installed.lineage")
+        elif res.get("skipped") == "dns":                  # REV-3318a З6: DNS does not lead here — no copy
+            text = res["text"]
         elif res.get("skipped"):
             text = tr("site_cli.installed.no_domain")
         else:
             text = tr("site_cli.installed.done", names=", ".join(c["name"] for c in res["consumers"])
                       or tr("site_cli.installed.unchanged"))
+        if res.get("warnings"):                            # R-3318a: taken by hand — the links of people moved
+            text = [text] + ["⚠ " + w for w in res["warnings"]]
     emit(args, res, text)
     return errors.OK
 

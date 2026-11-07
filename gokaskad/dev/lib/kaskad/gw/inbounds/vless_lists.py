@@ -9,6 +9,9 @@ that «talks» to a Russian site all day looks odd.
                             country of the node's public IPv4 — ipinfo.io, then ip-api.com, then the ranges of Russia
                             the rules of wave 3 keep on the node (no network at all); "" — unknown (international list)
     list_of(code)           -> ("ru" | "int", [sites])
+    VK_GROUP, vk_group(h)   the sites of the VK group and the one ``h`` belongs to ("" — none): never a cover of Reality
+                            (решение владельца 06.11 — «Защита от сканеров» goInstaller режет узлу связь с сетями ВК, и
+                            Reality с такой маской перестаёт работать); none of them is in RU or INT
 
 Nothing secret goes anywhere: the requests carry only the node's own public address (which those services see anyway).
 """
@@ -22,7 +25,7 @@ GEO_TIMEOUT = 5.0
 
 # ── Russian sites (popular in Russia, reachable there) ──────────────────────
 RU = (
-    "ya.ru", "yandex.ru", "vk.com", "ok.ru", "dzen.ru", "mail.ru", "ozon.ru", "wildberries.ru", "avito.ru",
+    "ya.ru", "yandex.ru", "ozon.ru", "wildberries.ru", "avito.ru",
     "market.yandex.ru", "music.yandex.ru", "kinopoisk.ru", "yandex.cloud", "1c.ru", "2gis.ru", "aliexpress.ru",
     "amediateka.ru", "auto.ru", "aviasales.ru", "beeline.ru", "book24.ru", "cdek.ru", "chitai-gorod.ru", "cian.ru",
     "detmir.ru", "dodopizza.ru", "drive2.ru", "edadeal.ru", "eldorado.ru", "flowwow.com", "fontanka.ru", "forbes.ru",
@@ -51,6 +54,49 @@ INT = (
     "www.behance.net", "dribbble.com", "producthunt.com", "ebay.com", "booking.com", "bbc.com", "nytimes.com",
     "theguardian.com", "adobe.com", "python.org", "debian.org", "kernel.org", "ubuntu.com",
 )
+
+# ── the VK group: never a cover of Reality ───────────────────────────────────
+# goInstaller's «Защита от сканеров» drops every packet of the node to the networks of VK (its sets vk4/vk6), and xray
+# with Reality connects to the cover site itself (``dest``): a cover of the VK group stops Reality from working
+# (k3/handoff/REPLY2-goinstaller-shield-2026-11-04.md, «Уточнения» п. 9; решение владельца 06.11). One list: the
+# registrable domains of the group's sites, CDNs and mail; a name matches when it is one of them or under one of them
+# (``vk_group``). IDN — in punycode here.
+VK_GROUP = (
+    "vk.com", "vk.ru", "vk.me", "vk.cc", "vk.link", "vk.company", "vkontakte.ru", "vk-portal.net", "vk-cdn.net",
+    "vkuser.net", "vkuseraudio.net", "vkuservideo.net", "userapi.com", "vkvideo.ru", "vkplay.ru", "vkplay.live",
+    "mail.ru", "imgsmail.ru", "mradx.net", "list.ru", "bk.ru", "inbox.ru", "internet.ru", "my.com",
+    "ok.ru", "odnoklassniki.ru", "okcdn.ru", "mycdn.me", "dzen.ru", "youla.ru", "rustore.ru", "tamtam.chat",
+    "max.ru", "sferum.ru",
+    # REV-3318b З-2: answer from the networks of VK too (AS47541, AS47764 — whois.cymru, 06.11)
+    "vk.team", "vk.video", "vk.design", "vk-apps.com", "ok.me", "odkl.ru", "tarantool.io",
+)
+
+
+def _host_of(name):
+    """A name as the lists keep it: lower case, no scheme, path, port or trailing dot; Unicode labels in punycode."""
+    s = str(name or "").strip().lower()
+    if "://" in s:
+        s = s.split("://", 1)[1]
+    s = s.split("/", 1)[0].split("?", 1)[0]
+    if s.count(":") == 1:
+        s = s.split(":", 1)[0]
+    s = s.rstrip(".")
+    if s and not s.isascii():
+        try:
+            s = s.encode("idna").decode("ascii").lower()
+        except UnicodeError:                            # an empty or too long label: compared as it is
+            pass
+    return s
+
+
+def vk_group(name):
+    """The domain of the VK group ``name`` is or is under («vk.com» for «m.VK.com.»), else "". No exception."""
+    s = _host_of(name)
+    for d in VK_GROUP:
+        if s == d or s.endswith("." + d):
+            return d
+    return ""
+
 
 TITLES = TrMap({"ru": "gw_in_vless.list.ru", "int": "gw_in_vless.list.int"})   # words of the moment (gw/ops.py too)
 SOURCES = ("ipinfo", "ip-api", "local")

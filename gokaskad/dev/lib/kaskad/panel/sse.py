@@ -12,9 +12,9 @@ Events (data is one line of JSON):
             views): ``{"full": true}`` without anything else, sent again when the file goes stale while the
             stream is open; the next fresh write comes as a full event again. Data always carries ``ts``.
     state   something the sections show changed: ``{"gen": N, "parts": ["state", "exits", "pool", "appearance",
-            "layout", "panel"]}`` — a change made by this panel (``kaskad.snapshot.generation``) or by anybody
-            else (the signature of state.json, exits.json, upstream.txt, appearance.json, layout.json); the page
-            re-reads what it shows.
+            "layout", "events", "panel"]}`` — a change made by this panel (``kaskad.snapshot.generation``) or by
+            anybody else (the signature of state.json, exits.json, upstream.txt, appearance.json, layout.json,
+            events-cleared.json — «Очистить» of the events, 3.3.7.18); the page re-reads what it shows.
     alert   one event of live.json that appeared after the stream opened: ``{"id", "ts", "kind": "exit_dead|
             exit_alive|inbound_down|inbound_up|gw_part_restored", "text", "exit"?, "inbound"?}``; stage 1
             (SPEC-stage1-exits §7.9, T7) — every kind of the feed passes as it is: ``exit_degraded``,
@@ -57,7 +57,8 @@ DROP = ("events", "seq", "i18n")    # not in ``live``: events go as ``alert``, s
 def _watched():
     from ..gw import exits
     return (("state", paths.state()), ("exits", exits.snapshot_path()), ("pool", paths.egress_up()),
-            ("appearance", conf.appearance_path()), ("layout", conf.layout_path()))
+            ("appearance", conf.appearance_path()), ("layout", conf.layout_path()),
+            ("events", paths.events_cleared()))          # 3.3.7.18 В2: «Очистить» событий — «Обзор» во всех вкладках
 
 
 def state_key():
@@ -353,9 +354,13 @@ class Stream(object):
                 evs = [e for e in (raw or {}).get("events") or [] if isinstance(e, dict) and isinstance(e.get("id"), int)]
                 if evs and last_id > max(e["id"] for e in evs):
                     last_id = 0                     # the ids went back (the clock): take the file as it is
+                # В2: what «Очистить» hid is no news either; an outage going on is (З-2: by the whole file — its end
+                # after it in the file makes it over)
+                vis = set(e["id"] for e in live.shown(evs)) if evs else set()
                 for ev in evs:
                     if ev["id"] > last_id:
-                        out.append(event("alert", ev))
+                        if ev["id"] in vis:
+                            out.append(event("alert", ev))
                         last_id = ev["id"]
                 if new_gen != gen:
                     out.append(event("state", {"gen": new_gen, "parts": hub.parts_since(gen)}))

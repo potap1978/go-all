@@ -46,7 +46,7 @@ class PptpInbound(accel.PppInbound):
         dev = tunnel.find_device(st, device)
         p = issue_os.platform_of(dev, os)
         lg, pw = accel.client(st, sec, dev, self.kind)
-        host = tunnel.host(st)
+        host = tunnel.client_host(st)
         notes = [n for n in (issue_os.builtin_gone(p, self.kind), tr("gw_in_pptp.weak"), tr("gw_in_pptp.own")) if n]
         notes.append(accel.v6_note())                        # V0, Р-15: IPv6 of the device goes past the server
         fields = tunnel.record("fields", tr("gw_in.rec.fields", title="PPTP"),

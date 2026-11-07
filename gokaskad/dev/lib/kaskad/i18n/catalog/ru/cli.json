@@ -126,5 +126,7 @@
  "cli.update.updated": "Обновлено до v{version}.",
  "cli.version_help": "версия",
  "cli.warning": "Внимание: {text}",
- "cli.yes": "да"
+ "cli.yes": "да",
+ "cli.update.help.notes": "после обновления: что узел оставил как есть, но стоит сменить, — строкой в журнал (служебное)",
+ "cli.update.notes.none": "Замечаний после обновления нет."
 }

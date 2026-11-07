@@ -536,7 +536,7 @@ class WgFamily(Inbound):
         ip = str(ip).split("/")[0]
         return {"ip": ip, "priv": priv,
                 "psk": tunnel.sget(sec, self.device_key(device["id"], "psk")) or "",
-                "server_pub": cfg.get("pub") or pubkey(spriv), "host": tunnel.host(st),
+                "server_pub": cfg.get("pub") or pubkey(spriv), "host": tunnel.client_host(st),
                 "port": self.port(st), "dns": tunnel.dns(st), "mtu": self.mtu(st),
                 "address": self.allowed(ip, self.addr6(st, ip, self.v6_prefix(st)))}   # V6T: «, <ip6>/128»
 

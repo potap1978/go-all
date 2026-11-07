@@ -1044,7 +1044,7 @@ I18N[mt_su_no_branch]="The repository has no branch %s."
 I18N[mt_su_no_sha]="GitHub API did not name the branch commit — taking the files by branch name: right after a release they may lag a few minutes."
 I18N[mt_su_no_version]="Could not learn which version branch %s holds: check the access key and the network."
 I18N[mt_su_switch]="Branch change: %s → %s."
-I18N[mt_su_pat_why]="The access key is the same one you pasted into the install command: the repository is private and gives out no files without it. The key is not stored anywhere. Where to get it: the private Anten-ka Club group, the goinstall topic."
+I18N[mt_su_pat_why]="The access key is the same one you pasted into the install command: the repository is private and gives out no files without it. The key is not stored anywhere. Where to get it: the private Kaskad Club group, the goinstall topic."
 I18N[mt_su_avail]="Available: v%s — you have v%s."
 I18N[mt_su_latest]="You have the latest version of branch %s — v%s."
 I18N[mt_su_commit]="Branch %s, commit %s."
@@ -1075,7 +1075,7 @@ I18N[se_admins_install_hint]="The bot is installed from the «Telegram bot» ite
 I18N[se_admins_pair]="Bind by message"
 I18N[se_admins_none]="No administrators — the bot lets nobody in. Bind yourself: the «Bind by message» item."
 I18N[se_wipe_phrase]="delete"
-I18N[about_docs_url]="the goAmnezia pro section on anten-ka.com"
+I18N[about_docs_url]="the goAmnezia pro section on example.com"
 
 # ── Mode and site ───────────────────────────────────────────────────────────
 I18N[ms_note]="Where the cover site lives, plus domain, certificate and panel."

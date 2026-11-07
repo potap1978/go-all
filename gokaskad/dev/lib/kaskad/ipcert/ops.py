@@ -118,14 +118,23 @@ def issue(runner=None, ip=None, staging=False, force=False, progress=None, crypt
         text = _text(e, ip)
         store.note_try(False, e.reason, text, e.retry_after)
         util.log_tr("ipcert.log.refused", reason=e.reason, ip=ip, detail=e.detail or e.text)
+        _arm_after_refusal(runner)
         raise Refusal(e.reason, text, e.retry_after)
     except Refusal as e:
         store.note_try(False, e.reason, e.text, e.retry_after)
         util.log_tr("ipcert.log.not_issued", ip=ip, reason=e.reason)
+        _arm_after_refusal(runner)
         raise
     except KaskadError as e:
         store.note_try(False, "server", str(e))
+        _arm_after_refusal(runner)
         raise Refusal("server", str(e))
+    except (OSError, ValueError) as e:              # R-3318a п. 5: a disk, a key, a CSR — said, not a silent stop
+        text = tr("ipcert.err.local", error=e)
+        store.note_try(False, "server", text)
+        util.log_tr("ipcert.log.not_issued", ip=ip, reason="server")
+        _arm_after_refusal(runner)
+        raise Refusal("server", text)
     store.note_try(True)
     return res
 
@@ -220,8 +229,13 @@ def tick(runner=None):
         return {"ok": True, "action": "none", "why": "not_needed"}
     try:
         ip = public_ip(runner)
-    except KaskadError as e:
-        return {"ok": False, "action": "none", "why": str(e)}
+    except Refusal as e:                            # R-3318a п. 5: the card says why, not «продление не идёт»
+        store.note_try(False, e.reason, e.text)
+        return {"ok": False, "action": "none", "why": e.text}
+    except KaskadError as e:                        # REV-3318a З9: the address not found (the network, the probe) —
+        text = tr("ipcert.err.addr", error=util.redact(str(e)))     # not «у сервера нет публичного адреса»
+        store.note_try(False, "net", text)
+        return {"ok": False, "action": "none", "why": text}
     st = store.status(ip)
     if st["state"] == "valid" and not st["staging"]:
         return {"ok": True, "action": "none", "why": "valid", "cert": st}
@@ -230,6 +244,10 @@ def tick(runner=None):
         return dict(res, action="renewed")
     except Refusal as e:
         return dict(e.doc, action="failed")
+    except Exception as e:                          # noqa: BLE001 — a timer never dies silently (R-3318a п. 5)
+        text = tr("ipcert.err.local", error=e)
+        store.note_try(False, "server", text)
+        return {"ok": False, "action": "failed", "reason": "server", "text": text}
 
 
 def unit_texts():
@@ -256,6 +274,45 @@ def ensure_units(runner):
     return TIMER
 
 
+def timer_state():
+    """R-3318a п. 5: «on» — the timer is enabled (its link in timers.target.wants: what ``systemctl enable`` makes,
+    read without systemctl — the collector asks every hour), «off» — its file is there but nobody starts it, «none» —
+    no timer at all. Files only."""
+    from ..gw import sys as gsys
+    if os.path.lexists(os.path.join(paths.systemd_dir(), "timers.target.wants", TIMER)):
+        return "on"
+    return "off" if os.path.exists(gsys.unit_path(TIMER)) else "none"
+
+
+def _arm_after_refusal(runner):
+    """A renewal that failed keeps its timer (a manual «ipcert issue» refused while a certificate is there): the next
+    try comes by itself in 12 h. Never raises."""
+    try:
+        if store.info() is not None and timer_state() != "on":
+            ensure_units(runner)
+    except Exception as e:                          # noqa: BLE001
+        util.log_tr("ipcert.log.no_timer", error=e)
+
+
+def heal_timer(runner=None):
+    """R-3318a п. 5 (``kaskadctl update units`` after an update): a certificate of the IP is there and needed, its timer
+    is not there (made only by a successful issue; a removed unit) — the timer is made and started now. A timer there
+    and off is left so (REV-3318a П10: it may be the owner's choice; ``k3_post_update`` runs at every start of the
+    daemons). -> True when it was made."""
+    runner = runner or sysrun.default_runner()
+    try:
+        # REV-3318a П10: only a timer that is not there — one switched off (by the owner too) stays off: the card says
+        # it («таймер выключен — включит kaskadctl ipcert issue»)
+        if store.info() is None or timer_state() != "none" or not needed():
+            return False
+        ensure_units(runner)
+    except Exception as e:                          # noqa: BLE001 — an update never fails for it
+        util.log_tr("ipcert.log.no_timer", error=e)
+        return False
+    util.log_tr("ipcert.log.timer_healed")
+    return True
+
+
 def status(runner=None):
     from ..gw import sys as gsys
     ip = None
@@ -264,7 +321,7 @@ def status(runner=None):
     except KaskadError:
         pass
     doc = store.status(ip)
-    doc.update(ok=True, for_ip=ip, needed=needed(), timer=os.path.exists(gsys.unit_path(TIMER)),
+    doc.update(ok=True, for_ip=ip, needed=needed(), timer=os.path.exists(gsys.unit_path(TIMER)), timer_state=timer_state(),
                serving=store.serving_pair(ip) is not None if ip else False)
     return doc
 

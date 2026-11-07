@@ -146,7 +146,7 @@ Why:
     chosen and before TPROXY, a NEW connection of a client in gw_rd (profile ru_direct, lists present) to a
     Russian network (gw_ru — geoip ``direct`` of RoscomVPN, ~15 k ranges) or to an address dnsmasq resolved for a
     «direct» domain (gw_ru_dns) goes directly (0x201) — unless the address belongs to an «always through the
-    exit» domain (gw_force: YouTube on a Russian cache, Telegram, GitHub ...). A device blocked by choice is never
+    exit» domain (gw_force: on a Russian cache, Telegram, GitHub ...). A device blocked by choice is never
     in gw_rd (``rules.apply.rd``); stage 1 dropped the old ``meta mark != 0x2ff``: the fallback block of a group (its
     exits unfit) keeps Russia directly on the kernel's inbounds too, as on xray's (§2.3, Б1); such a device is in
     gw_live only for that (gw_ruonly: no node services). Established connections keep their mark (ct mark).

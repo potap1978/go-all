@@ -185,26 +185,35 @@ def _tls_lines(cert, key):
     ssl_session_tickets off;""" % (cert, key)
 
 
-def _behind_lines(sock):
+def _behind_lines(sock, h2c=None, new_http2=False):
     """The site behind xray of the gateway (VLESS + TLS on 443, site.front): plain HTTP on a Unix socket, the PROXY
     protocol from xray's fallback gives the visitor's address (bans and limits of /p/ by it), redirects stay relative
-    (nginx would write http:// — the visitor is on https)."""
-    return """listen unix:%s proxy_protocol;
-    set_real_ip_from unix:;
-    real_ip_header proxy_protocol;
-    absolute_redirect off;""" % _escape(sock)
+    (nginx would write http:// — the visitor is on https). ``h2c`` — the second socket, HTTP/2 without TLS: xray hands
+    it the visitors whose TLS chose h2 (its fallback «h2», 3.3.7.18). nginx before 1.25.1 (Debian 12 — 1.22, Ubuntu
+    24.04 — 1.24): ``listen … http2`` makes that socket HTTP/2 only, the first one stays HTTP/1.x; 1.25.1 and later —
+    ``http2 on;`` of the server (``listen … http2`` is deprecated there), nginx tells HTTP/2 from HTTP/1.x on a plain
+    socket by the preface of HTTP/2, so either socket serves both. No ``h2c`` — the lines of before byte for byte."""
+    lines = ["listen unix:%s proxy_protocol;" % _escape(sock)]
+    if h2c:
+        lines.append("listen unix:%s%s proxy_protocol;" % (_escape(h2c), "" if new_http2 else " http2"))
+    lines += ["set_real_ip_from unix:;", "real_ip_header proxy_protocol;", "absolute_redirect off;"]
+    if h2c and new_http2:
+        lines.append("http2 on;")
+    return "\n    ".join(lines)
 
 
-def render(domain, panel_path, reject_handshake=False, version=None, ipv6=None, reject80=False, behind=None):
+def render(domain, panel_path, reject_handshake=False, version=None, ipv6=None, reject80=False, behind=None,
+           h2c=None):
     """Return our complete vhost.  The caller writes it atomically and tests it.  ``behind`` — the path of the Unix
     socket when xray of the gateway holds 443 (VLESS + TLS) and hands the site everything else (site.front); nginx
-    listens on no TCP 443 then and the TLS lines go (xray terminates TLS)."""
+    listens on no TCP 443 then and the TLS lines go (xray terminates TLS). ``h2c`` (only with ``behind``) — the socket
+    of the same site over HTTP/2 without TLS (``_behind_lines``)."""
     domain, panel_path = _escape(domain), _escape(panel_path)
     cert, key = model.fullchain_path(), model.privkey_path()
     ipv6 = has_ipv6() if ipv6 is None else bool(ipv6)
     listen80 = "listen 80;" + ("\n    listen [::]:80;" if ipv6 else "")
     if behind:
-        h2 = _behind_lines(behind)
+        h2 = _behind_lines(behind, h2c, _new_http2(version))
         reject_handshake = False
     elif _new_http2(version):
         h2 = "listen 443 ssl;" + ("\n    listen [::]:443 ssl;" if ipv6 else "") + "\n    http2 on;"
@@ -503,14 +512,15 @@ def _ours_away():
     return [(vhost_path(), None), (enabled_path(), None), (acme_vhost_path(), None), (acme_enabled_path(), None)]
 
 
-def write(runner, domain, panel_path, reject_handshake=False, reject80=False, drop_default=False, behind=None):
+def write(runner, domain, panel_path, reject_handshake=False, reject80=False, drop_default=False, behind=None,
+          h2c=None):
     """The site: our vhost (and no ACME-only vhost), tested; exact old files restored on failure.
 
     ``drop_default`` unlinks Debian's ``sites-enabled/default`` in the same transaction and records it in
     ``default_mark_path()`` (only for nginx that Kaskad owns; ``restore_default`` puts the link back). ``behind`` — the
-    socket when xray holds 443 (``render``)."""
+    socket when xray holds 443, ``h2c`` — its HTTP/2 socket next to it (``render``)."""
     changes = [(vhost_path(), ("file", render(domain, panel_path, reject_handshake, _version(runner),
-                                               reject80=reject80, behind=behind))),
+                                               reject80=reject80, behind=behind, h2c=h2c))),
                (enabled_path(), ("link", vhost_path())), (acme_enabled_path(), None), (acme_vhost_path(), None)]
     mark = None
     if drop_default and os.path.lexists(default_enabled_path()):
@@ -528,7 +538,8 @@ def write(runner, domain, panel_path, reject_handshake=False, reject80=False, dr
         raise
 
 
-_BEHIND_RE = re.compile(r"(?m)^\s*listen unix:(\S+) proxy_protocol;")
+# the sockets behind xray in the order ``_behind_lines`` writes them: the first — HTTP/1.x, the second (if any) — h2c
+_BEHIND_RE = re.compile(r"(?m)^\s*listen unix:(\S+)(?: http2)? proxy_protocol;")
 _LISTEN_443_RE = re.compile(r"(?m)^\s*listen\s+(?:\S*:)?443(?:[\s;]|$)")
 
 
@@ -539,10 +550,10 @@ def vhost_on_443():
 
 def refresh(runner, domain, panel_path, dry=False):
     """BC2a: our site vhost again by this version's template, with the arrangement it has now (behind xray on the
-    socket or on 443, the TLS handshake rejection, the 444 on :80, IPv6 — read from the file, nothing is decided
-    anew), so that an update brings new ``location`` blocks to a node with a site. Only our vhost of this very site
-    (its ``server_name`` and panel prefix are in it — a change of either still in progress is not touched). The same
-    text — nothing is written and nginx is not reloaded. Else one transaction: write, ``nginx -t``, reload of a running
+    socket or on 443, its h2c socket, the TLS handshake rejection, the 444 on :80, IPv6 — read from the file, nothing
+    is decided anew), so that an update brings new ``location`` blocks to a node with a site. Only our vhost of this
+    very site (its ``server_name`` and panel prefix are in it — a change of either still in progress is not touched).
+    The same text — nothing is written and nginx is not reloaded. Else one transaction: write, ``nginx -t``, reload of a running
     nginx (a stopped one is not started); a failed test — the previous file back, no reload (NginxTestError); a failed
     reload after a passed test — the previous file back too (KaskadError), so the next refresh tries again.
     ``dry`` — only the comparison: {"changed": False, "would": bool}.
@@ -553,9 +564,10 @@ def refresh(runner, domain, panel_path, dry=False):
     d, p = _escape(domain or ""), _escape(panel_path or "")
     if not d or not p or ("server_name %s;" % d) not in old or ("location ^~ /%s/ {" % p) not in old:
         return {"changed": False, "reload": None, "skipped": "foreign"}
-    m = _BEHIND_RE.search(old)
+    socks = _BEHIND_RE.findall(old)            # the h2c socket too only when the file has it (a vhost of before: one)
     new = render(domain, panel_path, reject_handshake="ssl_reject_handshake on;" in old, version=_version(runner),
-                 ipv6="listen [::]:80" in old, reject80="return 444;" in old, behind=m.group(1) if m else None)
+                 ipv6="listen [::]:80" in old, reject80="return 444;" in old, behind=socks[0] if socks else None,
+                 h2c=socks[1] if len(socks) > 1 else None)
     if dry or new == old:
         return {"changed": False, "reload": None, "would": new != old}
     verb = _apply(runner, [(vhost_path(), ("file", new))], secret=panel_path, start=False,

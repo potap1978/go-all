@@ -6,11 +6,13 @@ kaskad-gw-xray.service), like SOCKS5 (docs/k3/SPEC-vless-inbound.md). Two modes 
               international ones; checked from the node — TLS 1.3), or the node's own site while it is on 443 and
               VLESS is not
     tls       the domain with its site (``site mode site``, a live certificate of Let's Encrypt): VLESS + TLS on 443
-              with the certificate of the domain, ``rejectUnknownSni``, ALPN http/1.1, ``xtls-rprx-vision``; everything
-              that is not VLESS goes to the site through xray's fallback (nginx behind xray on a Unix socket with the
-              PROXY protocol — site/front.py). The renewed certificate: the copy for xray (/opt/kaskad/gw/tls) is
-              replaced by the deploy hook (site.consumers.reload) and xray re-reads it by itself (the hourly hot reload of
-              the certificate files, no restart; no ``ocspStapling`` — Let's Encrypt has no OCSP server any more)
+              with the certificate of the domain, ``rejectUnknownSni``, ALPN h2 + http/1.1 (a new inbound; an older
+              one — http/1.1, ``alpn_of``), ``xtls-rprx-vision``; everything that is not VLESS goes to the site through
+              xray's fallback (nginx behind xray on a Unix socket with the PROXY protocol; the visitors whose TLS chose
+              h2 — on its h2c socket — site/front.py). The renewed certificate: the copy for xray (/opt/kaskad/gw/tls)
+              is replaced by the deploy hook (site.consumers.reload) and xray re-reads it by itself (the hourly hot
+              reload of the certificate files, no restart; no ``ocspStapling`` — Let's Encrypt has no OCSP server any
+              more)
 
     xray_inbounds(st, sec)          -> [inbound]  a client per device with vless in its access — its own UUID, email
                                        = the device login; no sniffing; present while the inbound is on, with no
@@ -34,8 +36,9 @@ per-user traffic counters (``xray api statsquery``): a device whose counters gre
 a smaller value starts again from it).
 
 Issuance: Reality — ``vless://<uuid>@<host>:<port>?…&security=reality&pbk=…&sid=…&sni=…&fp=chrome&flow=…#name``;
-TLS — ``vless://<uuid>@<domain>:443?…&security=tls&sni=<domain>&alpn=http/1.1&fp=chrome&flow=…#name``; the same link
-as a QR code and the fields for manual entry (v2RayTun, Hiddify, Streisand, v2rayN, NekoBox, v2rayNG).
+TLS — ``vless://<uuid>@<domain>:443?…&security=tls&sni=<domain>&alpn=h2,http/1.1&fp=chrome&flow=…#name`` (a new
+inbound, ``alpn_of``; an older record — ``alpn=http/1.1``); the same link as a QR code and the fields for manual entry
+(v2RayTun, Hiddify, Streisand, v2rayN, NekoBox, v2rayNG).
 """
 
 import base64
@@ -72,6 +75,16 @@ CHECK_TIMEOUT = 5.0                 # s per site of the TLS 1.3 check
 PICK_TRIES = 8                      # sites of the list checked from the node when one is picked automatically
 SECURITIES = ("reality", "tls")
 ALPN_TLS = "http/1.1"               # VLESS + TLS: ALPN of the inbound and of the links (as goVLESS Pro over TCP)
+# ALPN of the links of VLESS TLS (``inbounds.vless.tls.alpn``, reserved by SPEC-R1 §0а): a NEW inbound gets ALPN_NEW
+# (решение владельца 06.11, опыт goTelegram — the ClientHello of the apps as of a browser: h2 and http/1.1; with
+# ``fp`` chrome and only «http/1.1» xray cuts the list to http/1.1); no field or another value — ALPN_TLS, as before
+# (working inbounds are never switched); Reality -> TLS writes ALPN_NEW when there is no field (``alpn_to_tls``: the
+# links are given again then anyway). The server offers the same names as the links (``server_alpn``): a new
+# inbound — h2 first (решение владельца 06.11: HTTP/2 by default), and the visitors of the site whose TLS chose h2 go to
+# its h2c socket (the second fallback, ``fallbacks``; site/front.py, site/nginx.py); an older inbound — http/1.1 and its
+# one fallback, byte for byte. The VLESS devices are not concerned: xray tells VLESS by its header, not by the ALPN.
+ALPN_NEW = "h2,http/1.1"
+ALPN_LINKS = (ALPN_TLS, ALPN_NEW)
 RULE_PREFIX = "vl-"                 # ruleTag of the per-user chains (gw/xray.py hot_plan removes them by it)
 TLS_DIR = "/opt/kaskad/gw/tls"      # the copy of the domain's certificate xray of the gateway reads (its user may)
 # Cover sites («маскировка»): by the country of the server (vless_lists, as goVLESS Pro). The node checks the chosen
@@ -214,7 +227,7 @@ def masks(st, check=False, country=None):
     cfg = tunnel.inbound_cfg(st, "vless") or {}
     if own and cfg.get("port") != 443:
         rows.append({"sni": own, "title": tr("gw_in_vless.own_site"), "mask": "own"})
-    rows.extend({"sni": s, "title": s, "mask": "list"} for s in sites if s != own)
+    rows.extend({"sni": s, "title": s, "mask": "list"} for s in sites if s != own and not vless_lists.vk_group(s))
     got = check_many([r["sni"] for r in rows]) if check else {}
     for r in rows:
         r["check"] = got.get(r["sni"]) if check else None
@@ -238,11 +251,86 @@ def _listed(host):
     return host in vless_lists.RU or host in vless_lists.INT
 
 
+def alpn_of(cfg):
+    """ALPN of the links of VLESS TLS for the record ``cfg``: ``tls.alpn`` when it is one of ALPN_LINKS, else ALPN_TLS
+    (written strictly, read softly: a record of 3.3.7.17 and older, a value by hand). -> "h2,http/1.1" | "http/1.1"."""
+    t = (cfg or {}).get("tls")
+    v = t.get("alpn") if isinstance(t, dict) else None
+    return v if isinstance(v, str) and v in ALPN_LINKS else ALPN_TLS
+
+
+def alpn_to_tls(rec):
+    """Reality -> TLS (решение координатора 06.11, REV-3318b-tls заметно 1): the links are given again anyway, so a
+    record with no ALPN of its own (3.3.7.17 and older) takes HTTP/2 with TLS — ALPN_NEW, written into ``rec`` in the
+    very change that puts ``security`` "tls". An ALPN written (``http/1.1`` too, a value by hand) stays; ``tls`` that
+    is no dict — as it is (read softly: ``alpn_of``). Left after a refused transition: inert on Reality (a new
+    Reality inbound has it too). -> True if written."""
+    t = rec.get("tls")
+    if t is None:
+        rec["tls"] = {"alpn": ALPN_NEW}
+        return True
+    if isinstance(t, dict) and not t.get("alpn"):
+        t["alpn"] = ALPN_NEW
+        return True
+    return False
+
+
+def server_alpn(cfg):
+    """ALPN of the VLESS TLS inbound of xray for the record ``cfg``: the names of its links in the same order —
+    ["h2", "http/1.1"] (a new inbound) | ["http/1.1"]."""
+    return alpn_of(cfg).split(",")
+
+
+def fallbacks(cfg):
+    """The fallbacks of the VLESS TLS inbound: everything that is not VLESS — to the site behind xray (PROXY v1); with
+    h2 in ``server_alpn`` the visitors whose TLS chose h2 — to the h2c socket of the site (an HTTP/1.x reader would not
+    understand them). The first one stays the fallback of before."""
+    from kaskad.site import front
+    out = [{"dest": front.sock_path(), "xver": 1}]
+    if front.H2_ALPN in server_alpn(cfg):
+        out.append({"alpn": front.H2_ALPN, "dest": front.h2c_path(), "xver": 1})
+    return out
+
+
+def refuse_vk(value):
+    """A new cover of Reality from the VK group is refused (решение владельца 06.11, vless_lists.VK_GROUP): InboundError
+    with data {"kind": "mask_vk", "site", "group"} — why and what to choose instead; nothing else is checked here."""
+    group = vless_lists.vk_group(value)
+    if group:
+        n = vless_lists._host_of(value)                 # «почта.vk.com» — in punycode; anything odd — the group only
+        host = valid_host(value) or (n if re.match(r"^[a-z0-9.-]{1,253}$", n) else group)
+        raise InboundError(vk_refusal(host, group), data={"kind": "mask_vk", "site": host, "group": group})
+
+
+def vk_refusal(site, group, cli=False):
+    """The words of the refusal ``refuse_vk``: the site (the group in brackets only when it is another name — «vk.com»,
+    «m.vk.com (vk.com)», REV-3318b придирка 3), why, and what to choose instead — the panel and the SSH menu name
+    «Подобрать автоматически», a person at the terminal (``cli``) the commands (придирка 4)."""
+    shown = site if not group or site == group else "%s (%s)" % (site, group)
+    how = tr("gw_in_vless.err.vk_cli") if cli else tr("gw_in_vless.err.vk_how")
+    return tr("gw_in_vless.err.vk", site=shown) + " " + how
+
+
+def vk_warn(rec):
+    """A cover of the VK group a working Reality already has (set before 06.11, or brought by a copy): it is never
+    switched silently (working nodes are not) — {"site", "group", "text"} for the card, the CLI, the SSH menu and the
+    bot, which offer the change; None — no such cover, VLESS is on TLS (the cover is not used then) or switched off."""
+    rec = rec if isinstance(rec, dict) else {}
+    if (rec.get("security") or "reality") != "reality" or rec.get("mask") == "own" or rec.get("enabled") is False:
+        return None                                     # VLESS switched off: nothing works through it (придирка 7)
+    # the name in the links (sni) and the site xray itself connects to (dest — what the shield cuts): either one
+    for host in (valid_host(rec.get("sni")), valid_host(str(rec.get("dest") or "").rpartition(":")[0])):
+        group = vless_lists.vk_group(host) if host else ""
+        if group:
+            return {"site": host, "group": group, "text": tr("gw_in_vless.vk.warn", site=host)}
+    return None
+
+
 def pick_mask(st, country=None):
     """The cover site of Reality: the node's own site (on 443 while VLESS is not), else up to PICK_TRIES sites of the
     country's list in a random order (not every node behind the same site) — the first with TLS 1.3 and HTTP/2, else
     the first with TLS 1.3. None answers (no internet yet) — the first tried, with its failed check (the card says
-    so). -> {"sni", "dest", "mask", "mask_check", "mask_list", "country"}."""
+    so). Never a site of the VK group. -> {"sni", "dest", "mask", "mask_check", "mask_list", "country"}."""
     country = country_of(st) if country is None else country
     lst, sites = vless_lists.list_of(country.get("code"))
     extra = {"mask_list": lst, "country": dict(country)}
@@ -252,7 +340,7 @@ def pick_mask(st, country=None):
         c = checked(own[0]["sni"])
         if c["ok"]:
             return dict(sni=own[0]["sni"], dest="%s:443" % own[0]["sni"], mask="own", mask_check=c, **extra)
-    order = list(sites)
+    order = [h for h in sites if not vless_lists.vk_group(h)]
     _rng.shuffle(order)
     first = tls13 = None
     for host in order[:PICK_TRIES]:
@@ -275,8 +363,8 @@ def mask_for_mode(st, value, check=True):
 
 def mask_fields(st, value, check=True, for_mode=False):
     """``gw vless mask <value>``: ``own`` (the node's site), ``auto`` (pick_mask), a site of the lists or any host name
-    (``custom``). Checked from here unless ``check`` is False; a site that fails the check is refused.
-    -> {"sni", "dest", "mask", "mask_check", "mask_list", "country"}."""
+    (``custom``). Checked from here unless ``check`` is False; a site that fails the check is refused, a site of the VK
+    group — always (``refuse_vk``, «без проверки» too). -> {"sni", "dest", "mask", "mask_check", "mask_list", "country"}."""
     v = str(value or "").strip().lower()
     country = country_of(st)
     extra = {"mask_list": vless_lists.list_of(country.get("code"))[0], "country": dict(country)}
@@ -296,6 +384,7 @@ def mask_fields(st, value, check=True, for_mode=False):
         if cfg.get("port") == 443 and not for_mode:
             raise InboundError(tr("gw_in_vless.err.own_on_443"))
     else:
+        refuse_vk(v)                                    # before the name check: «почта.vk.com» is VK too
         host = valid_host(v)
         if not host:
             raise InboundError(tr("gw_in_vless.err.bad_host", value=repr(value)))
@@ -589,22 +678,23 @@ class VlessInbound(Inbound):
         acc = self.accounts(st, sec)
         clients = [{"id": u, "email": lg, "flow": FLOW} for _, lg, u in sorted(acc, key=lambda a: a[1])]
         if self.security(st) == "tls":
-            from kaskad.site import front, nginx
+            from kaskad.site import nginx
             chain, key = tls_files()
             d = self.domain(st)
+            rec = self.cfg(st)
             return [{
                 "tag": TAG,
                 "listen": "::" if nginx.has_ipv6() else "0.0.0.0",
                 "port": PORTS[0],
                 "protocol": "vless",
-                "settings": {"clients": clients, "decryption": "none",
-                             "fallbacks": [{"dest": front.sock_path(), "xver": 1}]},
+                "settings": {"clients": clients, "decryption": "none", "fallbacks": fallbacks(rec)},
                 "streamSettings": {"network": "tcp", "security": "tls",
                                    # F4: «только 1.3» closes TLS 1.2 to the site behind VLESS (Vision is on 1.3)
                                    "tlsSettings": {"serverName": d, "rejectUnknownSni": True, "minVersion":
                                                    "1.3" if tunnel.tls_versions(tunnel.inbound_cfg(st, self.kind))
                                                    == "1.3" else "1.2",
-                                                   "alpn": [ALPN_TLS],
+                                                   # a new inbound: h2 + http/1.1, an older one: http/1.1 (ALPN_NEW)
+                                                   "alpn": server_alpn(rec),
                                                    # no ``ocspStapling``: Let's Encrypt has no OCSP any more (a
                                                    # warning at every start); xray re-reads the files hourly anyway
                                                    "certificates": [{"certificateFile": chain, "keyFile": key}]}},
@@ -789,16 +879,18 @@ class VlessInbound(Inbound):
 
     # ── issuance ──
     def address(self, st):
-        """The address in the links: the domain in TLS mode (its certificate names it), else gateway.host."""
-        return self.domain(st) if self.security(st) == "tls" else tunnel.host(st)
+        """The address in the links: the domain in TLS mode (its certificate names it), else the name of the settings
+        (``tunnel.client_host``: Reality checks no certificate of the node by it)."""
+        return self.domain(st) if self.security(st) == "tls" else tunnel.client_host(st)
 
     def link(self, st, device, uid):
         host, port = self.address(st), self.port(st)
         h = ("[%s]" % host) if ":" in host else host
         q = lambda v: quote(str(v), safe="")      # noqa: E731
         if self.security(st) == "tls":
-            params = (("encryption", "none"), ("flow", FLOW), ("security", "tls"), ("sni", host), ("alpn", ALPN_TLS),
-                      ("fp", self.fingerprint(st)), ("type", "tcp"), ("headerType", "none"))
+            params = (("encryption", "none"), ("flow", FLOW), ("security", "tls"), ("sni", host),
+                      ("alpn", alpn_of(self.cfg(st))), ("fp", self.fingerprint(st)), ("type", "tcp"),
+                      ("headerType", "none"))
         else:
             params = (("encryption", "none"), ("flow", FLOW), ("security", "reality"), ("sni", self.reality_sni(st)),
                       ("fp", self.fingerprint(st)), ("pbk", self.cfg(st).get("pub") or ""), ("sid", self.short_id(st)),
@@ -827,9 +919,9 @@ class VlessInbound(Inbound):
         if tls:
             rows = [[addr_l, self.address(st)], [port_l, str(self.port(st))], ["UUID", uid], ["Flow", FLOW],
                     [enc_l, "none"], [tr_l, "tcp"], [sec_l, "tls"], ["SNI", self.address(st)],
-                    ["ALPN", ALPN_TLS], ["Fingerprint", self.fingerprint(st)]]
+                    ["ALPN", alpn_of(self.cfg(st))], ["Fingerprint", self.fingerprint(st)]]
         else:
-            rows = [[addr_l, tunnel.host(st)], [port_l, str(self.port(st))], ["UUID", uid], ["Flow", FLOW],
+            rows = [[addr_l, self.address(st)], [port_l, str(self.port(st))], ["UUID", uid], ["Flow", FLOW],
                     [enc_l, "none"], [tr_l, "tcp"], [sec_l, "reality"],
                     ["SNI", self.reality_sni(st)], ["Fingerprint", self.fingerprint(st)],
                     [tr("gw_in_vless.label.pbk"), self.cfg(st).get("pub") or ""], ["shortId (sid)", self.short_id(st)]]

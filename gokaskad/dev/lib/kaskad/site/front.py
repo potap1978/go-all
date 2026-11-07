@@ -11,6 +11,14 @@ Two layouts:
                      xray hands over decrypted to its ``fallback``: nginx on the Unix socket
                      /run/kaskad-vless/site.sock with the PROXY protocol (the real address of the visitor for the bans
                      and the limits of /p/). Port 80 stays nginx's in both layouts (redirect, Let's Encrypt).
+                     HTTP/2 (3.3.7.18, решение владельца 06.11): a NEW inbound offers ALPN h2 + http/1.1 and hands
+                     the visitors whose TLS chose h2 to a second socket, site-h2.sock — the same site over HTTP/2
+                     without TLS (h2c); every other visitor — site.sock as before. An inbound of before keeps ALPN
+                     http/1.1 and its one fallback (gw/inbounds/vless.py ``alpn_of``) — until it goes Reality → TLS
+                     (``_sync``: the links are given again anyway, ``alpn_to_tls``). nginx behind xray listens on
+                     both sockets (a vhost written before this version keeps its one: ``nginx.refresh`` decides
+                     nothing anew); a config of xray with the fallback «h2» brings the h2c socket to nginx first
+                     (``before_xray``, ``after_xray``).
 
 The truth of the layout is what xray of the gateway RUNS (``xray_fronts``: /etc/kaskad/gw/xray.json has VLESS + TLS on
 443), not what state.json wishes: nginx must never listen on 443 while xray holds it, and must never stay behind a
@@ -44,6 +52,8 @@ from . import model
 
 SOCK_DIR = "/run/kaskad-vless"
 SOCK_NAME = "site.sock"
+H2C_NAME = "site-h2.sock"        # the same site over HTTP/2 without TLS: the fallback «h2» of xray (3.3.7.18)
+H2_ALPN = "h2"
 TMPFILES = "/etc/tmpfiles.d/kaskad-vless.conf"
 VLESS = "vless"
 TLS_PORT = 443
@@ -76,6 +86,11 @@ def sock_dir():
 
 def sock_path():
     return os.path.join(sock_dir(), SOCK_NAME)
+
+
+def h2c_path():
+    """The socket of the site over HTTP/2 without TLS (h2c), next to ``sock_path`` — xray's fallback «h2»."""
+    return os.path.join(sock_dir(), H2C_NAME)
 
 
 def tmpfiles_path():
@@ -185,12 +200,34 @@ def config_fronts(cfg):
                and (ib.get("streamSettings") or {}).get("security") == "tls" for ib in (cfg or {}).get("inbounds") or [])
 
 
+def config_h2c(cfg):
+    """The config of xray (``config_fronts``) hands the visitors of HTTP/2 to the h2c socket of the site: its VLESS
+    TLS inbound of 443 has a fallback with ALPN «h2» (a new inbound, 3.3.7.18)."""
+    return any(isinstance(ib, dict) and ib.get("protocol") == "vless" and ib.get("port") == TLS_PORT
+               and (ib.get("streamSettings") or {}).get("security") == "tls"
+               and any(isinstance(f, dict) and f.get("alpn") == H2_ALPN
+                       for f in ((ib.get("settings") or {}).get("fallbacks") or []))
+               for ib in (cfg or {}).get("inbounds") or [])
+
+
 # ── the nginx side ─────────────────────────────────────────────────────────
 
 def nginx_behind():
     """Our site vhost listens on the socket (behind xray), not on 443."""
     from . import nginx
     return ("unix:" + sock_path()) in (util.read_text(nginx.vhost_path()) or "")
+
+
+def nginx_h2c():
+    """Our site vhost listens on the h2c socket too (``h2c_path``: a vhost written behind xray by 3.3.7.18 or later)."""
+    from . import nginx
+    return ("unix:%s " % h2c_path()) in (util.read_text(nginx.vhost_path()) or "")
+
+
+def _nginx_short(cfg):
+    """nginx cannot serve every fallback of ``cfg`` (fronting): not behind xray yet, or the fallback «h2» has no h2c
+    socket of the site to go to (the vhost of an older version) — written behind again, both sockets."""
+    return not nginx_behind() or (config_h2c(cfg) and not nginx_h2c())
 
 
 def ensure_sock_dir(runner=None):
@@ -211,7 +248,7 @@ def ensure_sock_dir(runner=None):
 
 
 def drop_sock_dir():
-    for p in (tmpfiles_path(), sock_path()):
+    for p in (tmpfiles_path(), sock_path(), h2c_path()):
         try:
             os.unlink(p)
         except OSError:
@@ -234,6 +271,7 @@ def _rewrite(runner, behind):
     path = conf.load()["proxy"].get("path") or ""
     if not path:
         return False
+    was_behind = behind and nginx_behind()          # behind already: only the h2c socket added (_nginx_short)
     if behind:
         ensure_sock_dir(runner)
     sops._write_site(runner, s["domain"], path, behind=behind)
@@ -242,7 +280,9 @@ def _rewrite(runner, behind):
             nginx.ufw_allow443(runner)              # VLESS took the shared rule with it: the site's own back
         except KaskadError:
             pass
-    if behind:
+    if was_behind:
+        util.log_tr("site.front.log_h2c", sock=h2c_path())
+    elif behind:
         util.log_tr("site.front.log_behind", sock=sock_path())
     else:
         util.log_tr("site.front.log_back")
@@ -330,7 +370,8 @@ def before_xray(runner, cfg):
     """xray is about to take 443 (``cfg`` fronts) while nginx is in front: nginx goes behind first, and xray starts
     only once nginx has really let 443 go (``site.ops._write_site`` waits: ``wait_443_free``). nginx not ours or none —
     nothing rewritten, no wait. KaskadError (nginx refused, or 443 still held) — xray must not take 443: the caller
-    keeps its old config and ``after_xray`` brings nginx back to 443.
+    keeps its old config and ``after_xray`` brings nginx back to 443. nginx behind already, but ``cfg`` has the fallback
+    «h2» and the vhost (of an older version) no h2c socket — written behind again with it (``_nginx_short``).
 
     The shared 443 on (SPEC-TT §5.3, the third layout «the router in front»): ``cfg`` behind the router takes no 443 —
     as before for nginx (it goes behind xray TLS in (a)); a ``cfg`` that listens on 443 itself (the layout cannot be
@@ -340,7 +381,7 @@ def before_xray(runner, cfg):
     if sni443.enabled() and sni443.takes_443(cfg):
         p = sni443.plan(state.load())
         sni443.give_way(runner, sni443.why_text(p) or tr("gw_sni443.why.xray_443"))
-    if config_fronts(cfg) and not nginx_behind():
+    if config_fronts(cfg) and _nginx_short(cfg):
         return _rewrite(runner, True)
     return False
 
@@ -372,7 +413,7 @@ def after_xray(runner, stopped=False):
         from ..gw import sni443
         router = not stopped and sni443.enabled()
         fronts = not stopped and xray_fronts(runner)
-        if fronts and not nginx_behind():
+        if fronts and _nginx_short(_deployed()):
             _rewrite(runner, True)
         elif not fronts and nginx_behind() and not router:
             if not stopped and xray_holds_443(runner):
@@ -771,7 +812,7 @@ def _link_of(st, p):
         dom = model.domain_of(st)
         return ("tls", dom, TLS_PORT, dom)
     sni = None if f.get("_pick") else f.get("sni", rec.get("sni"))
-    return ("reality", gm.public_host(st), f.get("port", rec.get("port")), sni)
+    return ("reality", gm.client_host(st), f.get("port", rec.get("port")), sni)     # R-3318a: as vless.address
 
 
 def predict(st, runner, site_mode=None, want=None, drop_domain=False):
@@ -810,9 +851,11 @@ def predict(st, runner, site_mode=None, want=None, drop_domain=False):
 
 def kept_mask(rec):
     """The record (VLESS on TLS now) keeps the cover site of its Reality from before — a site of the lists or one
-    chosen by hand (not «own»: the node's own site is what TLS replaced). -> bool."""
+    chosen by hand (not «own»: the node's own site is what TLS replaced; not a site of the VK group: Reality comes back
+    with a new cover then, as any new choice — vless_lists.VK_GROUP). -> bool."""
     from ..gw.inbounds import vless as vin
-    return (rec or {}).get("mask") in ("list", "custom") and bool(vin.valid_host((rec or {}).get("sni")))
+    host = vin.valid_host((rec or {}).get("sni"))
+    return (rec or {}).get("mask") in ("list", "custom") and bool(host) and not vin.vless_lists.vk_group(host)
 
 
 def make_room(runner, why):
@@ -1034,7 +1077,7 @@ def link_key(st):
     sec = rec.get("security") or "reality"
     if sec == "tls":
         return ("tls", model.domain_of(st), TLS_PORT)
-    return ("reality", gm.public_host(st), rec.get("port"), rec.get("sni"), rec.get("pub"), rec.get("short_id"),
+    return ("reality", gm.client_host(st), rec.get("port"), rec.get("sni"), rec.get("pub"), rec.get("short_id"),
             rec.get("fp"))
 
 
@@ -1156,11 +1199,14 @@ def _sync(runner, pick=None, want=None, since=None):
             ensure_sock_dir(runner)
 
         gone = []
+        from ..gw.inbounds import vless as vin
 
         def mutate(new, sec):
             r = gm.inbound(new, VLESS)
             if r is None:
                 raise KaskadError(tr("site.front.no_vless_err"))
+            if fields.get("security") == "tls" and (r.get("security") or "reality") != "tls":
+                vin.alpn_to_tls(r)                      # R→T: links again anyway — HTTP/2 when no ALPN of its own
             r.update(fields)
             gone[:] = [fit_consent(r)]
             return dict(r)
@@ -1169,7 +1215,6 @@ def _sync(runner, pick=None, want=None, since=None):
         log_consent_gone(any(gone))
         if fields.get("security") == "tls" and gm.enabled(state.load()) and not xray_fronts(runner):
             # xray or nginx refused: Reality next to the site — off 443 (nginx's), masked by the node's own site
-            from ..gw.inbounds import vless as vin
             # «xray holds 443 without TLS» is the symptom of the refusal, gone with Reality off 443 below — not its why
             # (its hint «gw vless sync» never tries TLS again, REV-vless-sh3 придирка 2)
             warn = "; ".join(w for w in ((res or {}).get("warnings") or [])
@@ -1232,7 +1277,9 @@ def risks_data(st, lang=None, site=None, devices=None):
     from ..i18n import trn
     rec = _rec(st) or {}
     if site is None:
-        if rec.get("mask") in ("list", "custom", "own") and vin.valid_host(rec.get("sni")):
+        # a saved cover of the VK group is no cover to consent to (it cannot be chosen again): own, else none to pick
+        if rec.get("mask") in ("list", "custom", "own") and vin.valid_host(rec.get("sni")) \
+                and (rec.get("mask") == "own" or not vin.vless_lists.vk_group(rec.get("sni"))):
             site = "own" if rec.get("mask") == "own" else rec.get("sni")
         elif vin.own_domain(st):
             site = "own"

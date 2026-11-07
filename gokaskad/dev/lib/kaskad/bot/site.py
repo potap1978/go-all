@@ -177,7 +177,8 @@ def _template_name(t):
 
 def status_text(doc, ctx):
     if not doc.get("domain"):
-        return tr("bot.site.no_domain", ip=h(_my_ip(ctx)))
+        w = doc.get("links_warning")                    # R-3318a п. 2: the links on the IP — the certificate matters
+        return tr("bot.site.no_domain", ip=h(_my_ip(ctx))) + ("\n⚠️ " + h(w) if w else "")
     name = _name(doc)
     lines = [tr("bot.site.domain_line", name=h(name),
                 ascii=(" (%s)" % h(doc["domain"])) if name != doc["domain"] else ""),
@@ -197,8 +198,12 @@ def status_text(doc, ctx):
     p80 = doc.get("port80") or {}
     if p80.get("free") is False:
         lines.append(tr("bot.site.port80_busy", who=h(p80.get("who") or "?")))
-    if not doc.get("host_is_domain") and _gw_set_up(data.state_doc()):
+    if doc.get("keys_domain"):                          # REV-3318a З7: the keys already name the domain
+        lines.append(tr("bot.site.host_keys"))
+    elif not doc.get("host_is_domain") and _gw_set_up(data.state_doc()):
         lines.append(tr("bot.site.host_not_domain"))
+    if doc.get("links_warning"):                        # R-3318a п. 2: the links on the node's self-signed certificate
+        lines.append("⚠️ " + h(doc["links_warning"]))
     lines += vless_lines(data.state_doc())
     return "\n".join(lines)
 
@@ -219,6 +224,9 @@ def vless_lines(st):
         return [tr("bot.site.vless_tls")]
     why = (v.get("reason_text") or "").rstrip(" .")
     out = [tr("bot.site.vless_reality", why=tr("bot.site.vless_why", why=h(why)) if why else "")]
+    vk = v.get("mask_vk")
+    if isinstance(vk, dict) and vk.get("text"):        # a cover of the VK group: the warning, the change elsewhere
+        out.append(tr("bot.site.vless_vk", text=h(vk["text"])))
     rec = (v.get("recommend") or {}).get("text")
     fix = (v.get("fix") or {}).get("text")
     if rec:

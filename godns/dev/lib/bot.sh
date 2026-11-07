@@ -1,5 +1,5 @@
 #!/bin/bash
-# goDNS — Copyright (c) 2026 anten-ka. All rights reserved.
+# goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
 # goDNS — Telegram-бот: установка, привязка админа, снятие (SSH-сторона).
 #
@@ -376,7 +376,7 @@ godns_bot_render_botd_unit() {
     cat <<UNIT
 [Unit]
 Description=goDNS Pro bot privileged daemon (godns-botd)
-Documentation=https://github.com/anten-ka/goDNS
+Documentation=https://github.com/potap1978/go-all
 After=network.target
 
 [Service]
@@ -401,7 +401,7 @@ godns_bot_render_bot_unit() {
     cat <<UNIT
 [Unit]
 Description=goDNS Pro Telegram bot (godns-bot)
-Documentation=https://github.com/anten-ka/goDNS
+Documentation=https://github.com/potap1978/go-all
 After=network-online.target ${GODNS_BOTD_UNIT}.service
 Wants=network-online.target
 

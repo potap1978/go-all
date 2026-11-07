@@ -175,6 +175,11 @@ def status_text(st, live, now):
     probs = gw_live.get("problems") if isinstance(gw_live.get("problems"), list) else []
     for p in probs[:5]:
         lines.append("⚠️ %s" % h(util.redact(p)))
+    if g["enabled"]:                            # REV-3318-post-stand З-2: the restart after the panel's answer failed
+        from ..gw import xray
+        failed = xray.after_failed_text()
+        if failed:
+            lines.append("⚠️ %s" % h(failed))
     if g["enabled"]:
         age = _age(live, now)
         if age is None:

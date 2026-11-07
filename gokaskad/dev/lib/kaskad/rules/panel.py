@@ -36,6 +36,7 @@ import re
 from .. import errors, paths, snapshot, state, sysrun, util
 from ..gw import model
 from ..i18n import tr
+from ..panel.api import answer_first
 from ..panel.routes import HttpError, json_response, route
 from . import ops, rfgate
 
@@ -116,6 +117,7 @@ def get_rules(req):
 
 
 @route("POST", r"/api/rules/update")
+@answer_first
 def post_update(req):
     body = req.json()
     force = _bool(body, "force") or False
@@ -128,6 +130,7 @@ def post_update(req):
 
 
 @route("PUT", r"/api/rules/profile")
+@answer_first
 def put_profile(req):
     body = req.json()
     target = body.get("target")
@@ -159,6 +162,7 @@ def put_profile(req):
 
 
 @route("PUT", r"/api/rules/blocks")
+@answer_first
 def put_blocks(req):
     body = req.json()
     ads, torrent = _bool(body, "ads"), _bool(body, "torrent")
@@ -171,6 +175,7 @@ def put_blocks(req):
 
 
 @route("PUT", r"/api/rules/consent")
+@answer_first
 def put_consent(req):
     """«Подтвердить» ⚠РФ (modes legacy, need, uncovered — §5.1): the consent alone, through ``_change`` with ``rf``."""
     body = req.json()
@@ -184,6 +189,7 @@ def put_consent(req):
 
 
 @route("PUT", r"/api/rules/ru-via")
+@answer_first
 def put_ru_via(req):
     """«Российские сайты» of people and devices (``ops.set_ru_via_many``): ``items`` — ids only (``u-…``/``d-…``: a
     page always has them; a name could match another), ``via`` — ``inherit``, ``direct`` or a Russian group, ``ver`` —

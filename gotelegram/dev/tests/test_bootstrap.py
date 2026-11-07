@@ -220,7 +220,7 @@ class BootstrapDownloadTests(unittest.TestCase):
             self.assertIn("INSTALL_SH_STARTED v1", p.stdout)
             self.assertTrue(self._same_as("v1"))
             self.assertTrue(all(r["auth"] == f"token {TOKEN}" for r in self.stand.log))
-            self.assertTrue(all(r["path"].startswith(f"/raw/anten-ka/gotelegram_pro/{SHA}/")
+            self.assertTrue(all(r["path"].startswith(f"/raw/potap1978/go-all/{SHA}/")
                                 for r in self.stand.log if r["rel"]))
             cat = [r for r in self.stand.log if r["rel"] == "templates_catalog.json"]
             self.assertTrue(cat[0]["gzip"], "каталог должен идти с --compressed")

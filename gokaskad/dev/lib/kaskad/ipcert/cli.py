@@ -51,7 +51,8 @@ def _status_lines(doc):
                         hours=int(doc.get("hours_left") or 0),
                         staging=tr("ipcert.cli.staging") if doc.get("staging") else ""))
     lines.append(tr("ipcert.cli.needed", needed=tr("ipcert.cli.yes" if doc.get("needed") else "ipcert.cli.needed_no"),
-                    timer=tr("ipcert.cli.timer_yes" if doc.get("timer") else "ipcert.cli.no")))
+                    timer=tr("ipcert.cli.timer_off" if doc.get("timer_state") == "off"       # R-3318a п. 5
+                             else "ipcert.cli.timer_yes" if doc.get("timer") else "ipcert.cli.no")))
     lt = doc.get("last_try") or {}
     if lt and not lt.get("ok"):
         lines.append(tr("ipcert.cli.last_try", at=fmt_datetime(lt.get("at") or ""), text=lt.get("text")))

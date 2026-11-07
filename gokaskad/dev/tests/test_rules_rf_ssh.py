@@ -195,8 +195,10 @@ class TextsTest(RfCase):
             self.assertEqual(t["GWR_RF_BLOCK"].replace("%s", "{names}"),
                              us(tr("rules.rf.block", lang, names="{names}")), lang)
             consent = tr("rules.rf.consent", lang)
-            self.assertTrue(t["GWR_RF_YES"].endswith(consent[0].lower() + consent[1:]), (lang, t["GWR_RF_YES"]))
-            self.assertIn(consent[0].lower() + consent[1:], t["GWR_RF_ASK"])
+            # inside a sentence: «Обязуюсь…» -> «обязуюсь…»; the English «I undertake…» keeps its «I» (06.11)
+            said = consent if consent.startswith("I ") else consent[0].lower() + consent[1:]
+            self.assertTrue(t["GWR_RF_YES"].endswith(said), (lang, t["GWR_RF_YES"]))
+            self.assertIn(said, t["GWR_RF_ASK"])
             # REV-338-sec: the menu with a broken registry says the refusal of the core, word for word
             self.assertEqual(t["GWR_RF_UNREAD"], us(tr("rules.rf.unread", lang)), lang)
 

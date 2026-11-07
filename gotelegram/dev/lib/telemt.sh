@@ -325,7 +325,7 @@ EOF
 # the running process keeps its old in-memory config and the freshly generated
 # /etc/telemt/config.toml is silently ignored. This was the root cause of the
 # "lite-mode key doesn't work after reinstall" bug: telemt had loaded the
-# previous Pro config (tls_domain=anten-ka.com) and was rejecting SNI=google.com
+# previous Pro config (tls_domain=example.com) and was rejecting SNI=google.com
 # clients with unknown_sni_action=Drop even though the on-disk config said
 # tls_domain=google.com.
 wait_telemt_ready() {

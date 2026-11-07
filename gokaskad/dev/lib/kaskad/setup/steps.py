@@ -19,6 +19,7 @@ import os
 import re
 import socket
 import tempfile
+import threading
 import time
 
 from .. import errors, i18n, paths, state, sysrun, util
@@ -1039,7 +1040,9 @@ def s_domain(c):
         _domain_try(name, d, "ok", zone=zone)
         kept = smodel.domain_of(state.load())
         return res("ok", "", data=dict(dns_doc(doc), kept=kept, switch=True))
-    r = sops.set_domain(c.runner, name)
+    # a live certificate on disk is taken here (``adopt``) — the site and TLS of VLESS only by the card «Сайт и
+    # панель на домене» (REV-3318a З5: «Не включать сайт» must still mean it)
+    r = sops.set_domain(c.runner, name, vless_auto=False)
     # the name (not a secret) — the page restores the stage after a reload and checks DNS again
     _domain_answer(r.get("domain") or name, None, zone)
     # a domain that was set before (not working) went away: whom to give the settings again — ``text`` of set_domain
@@ -1214,7 +1217,7 @@ def s_cert(c):
             _domain_answer(name, None, zone)
         else:
             if name and smodel.parse_domain(name) != smodel.domain_of(state.load()):
-                sops.set_domain(c.runner, name)          # no working domain: the name as the step «domain» sets it
+                sops.set_domain(c.runner, name, vless_auto=False)    # no working domain: as the step «domain»
             # the wizard puts the site on by its own card «Сайт и панель на домене» (§3.2: autostart without devices of
             # VLESS, «Не включать сайт» → the consent) — not the §3.3 step of the certificate
             r = sops.issue(c.runner, vless_auto=False)
@@ -1377,7 +1380,9 @@ def vless_now():
     """VLESS of the node for the stage «Домен и сайт» (SPEC-vless-tls-default §3.2, Ш4): None when VLESS is not
     installed (or the state cannot be read); else {security, devices — how many devices have VLESS, reason, forced,
     want, legacy, recommend {mode, devices, text} | None, node_domain, reality_risks {ver, site, need_pick, title,
-    text, price, phrase} | None} — ``gw.ops.vless_view`` (no network, read-only). No keys, no ids of links."""
+    text, price, phrase} | None, mask_vk {site, group, text} | None — a cover of the VK group under Reality: the page
+    warns and offers the change instead of «Оставить Reality» (REV-3318b З-1)} — ``gw.ops.vless_view`` (no network,
+    read-only). No keys, no ids of links."""
     from ..gw import model as gmodel
     from ..gw import ops as gops
     try:
@@ -1387,12 +1392,14 @@ def vless_now():
         v = gops.vless_view(st)
         rr = v.get("reality_risks")
         rec = v.get("recommend")
+        mv = v.get("mask_vk")
         return {"security": v.get("security"), "devices": len(gops._reissue_devices(st, gops.VLESS)),
                 "reason": v.get("reason") or "", "forced": bool(v.get("forced")), "want": v.get("want"),
                 "legacy": bool(v.get("legacy")), "node_domain": v.get("node_domain") or "",
                 "recommend": {"mode": rec.get("mode"), "devices": rec.get("devices"), "text": rec.get("text")}
                 if isinstance(rec, dict) else None,
-                "reality_risks": dict((k, rr.get(k)) for k in _VLESS_RISKS_FIELDS) if isinstance(rr, dict) else None}
+                "reality_risks": dict((k, rr.get(k)) for k in _VLESS_RISKS_FIELDS) if isinstance(rr, dict) else None,
+                "mask_vk": dict((k, mv.get(k)) for k in ("site", "group", "text")) if isinstance(mv, dict) else None}
     except (KaskadError, OSError, ValueError):
         return None
 
@@ -1750,7 +1757,7 @@ def _rules_view():
 @step("rules", "extras")
 def s_rules(c):
     """«Россия напрямую», реклама, торренты — the switches of kaskad.rules. ``ru_direct: true`` turns «Россия напрямую»
-    on only with ``confirm_not_rf: true`` — the tick ⚠РФ «скрипт не используется на территории РФ» the person put
+    on only with ``confirm_not_rf: true`` — the tick ⚠РФ «обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta» the person put
     (docs/k3/SPEC-stage1-rf-mark-builtin.md §5.3, D-019): without it — ``need_input`` with the block, nothing changes
     (a new node stays «всё через выход»). ``orgs`` — the ids of the block the page showed (``data.rf.orgs``): the
     consent covers only them, without them or with a narrower list — ``need_input`` with the block of now
@@ -1805,6 +1812,14 @@ def s_person(c):
     if plat not in gmodel.PLATFORMS:
         return fail(tr("setup.steps.platformBad", platforms=", ".join(gmodel.PLATFORMS)), code="bad_input",
                     field="platform")
+    with _PERSON:                            # В1: the same request again waits for this one and takes its device
+        return _person(c, gmodel, gops, name, dev_name, plat)
+
+
+_PERSON = threading.Lock()                   # «person» of the wizard: one at a time in the panel (3.3.7.18 В1)
+
+
+def _person(c, gmodel, gops, name, dev_name, plat):
     st = state.load()
     from .. import names                     # T13: «мама» is the person «Мама» (a new one would be refused as a duplicate)
     user = next((u for u in gmodel.users(st) if u.get("name") == name), None) or \
@@ -1823,8 +1838,16 @@ def s_person(c):
     # the cut is no check: device_add → names.check still refuses control characters, «|» and the rest (REV-s1-t13-2 п. 1)
     head, sep, tail = dev_name.rpartition(" · ")
     dev_name = names.fit(head, sep + tail) if sep else names.fit(dev_name)
-    r = gops.device_add(c.runner, user["id"], dev_name, platform=plat, access=access)
-    d = r["device"]
+    # 3.3.7.18 В1: the device of this wizard for the same person, platform and name is that device — not a second one.
+    # The page asks again only for another person or platform (setup.js issueDevice); the same request again is the
+    # browser's: the change restarted what the page is reached through, the answer was lost, the request re-sent (it
+    # waited for this one under _PERSON — the user and the device are there, not a «уже есть» of the user)
+    prev = gmodel.find_device(state.load(), model.load()["answers"].get("device"))
+    if prev and prev.get("user") == user["id"] and prev.get("platform") == plat and \
+            names.same(prev.get("name"), dev_name):
+        d = prev
+    else:
+        d = gops.device_add(c.runner, user["id"], dev_name, platform=plat, access=access)["device"]
     model.update(lambda doc: doc["answers"].update({"device": d["id"], "device_at": int(_now()), "device_user": name,
                                                     "device_platform": plat}))
     return res("ok", tr("setup.steps.deviceCreated", name=d["name"]), data={"user": user["id"], "device": d["id"],
