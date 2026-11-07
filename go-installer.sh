@@ -5245,7 +5245,7 @@ SHIELD_TVK="TVK-AS"
 # vkplay.ru, cloud.vk.com — в сетях blacklist-vk-v4 (подписи сетей в
 # blacklist_with_comments: VKONTAKTE-FRONT, ODNOKLASSNIKI-FRONT, VK pochta
 # mail.ru, VKCS «VK Cloud Solutions», VK-FRONT «VK Services»). Чего в сетях
-# ВК нет (boosty.to, my.games), не пишем.
+# ВК-сети не пишем.
 SHIELD_VK_SVC_RU=$'ВКонтакте и VK Видео\nОдноклассники\nMail.ru (почта, облако)\nмессенджер Макс\nДзен\nRuStore\nЮла\nVK Play\nVK Cloud\nи другие сервисы VK'
 SHIELD_VK_SVC_EN=$'VKontakte and VK Video\nOdnoklassniki (OK)\nMail.ru (mail, cloud)\nMax messenger\nDzen\nRuStore\nYoula\nVK Play\nVK Cloud\nand other VK services'
 SHIELD_UNIT="goinstall-shield"
@@ -8777,7 +8777,7 @@ print(d)
 PY
 }
 # Домены ВК — на случай, когда адреса домена не разрешились (нет сети, DNS).
-# Сверены 03.11.2026 с сетями списка ВК; boosty.to в них нет — не здесь.
+# Сверено с сетями списка ВК; не здесь.
 _shield_mask_known() {
     case ".$1" in
         *.vk.com|*.vk.ru|*.vk.me|*.vk.company|*.vkontakte.ru|*.vkvideo.ru|*.userapi.com|*.vk-cdn.net|*.vkuser.net) return 0 ;;

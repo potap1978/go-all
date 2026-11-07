@@ -4033,9 +4033,9 @@ gw_st true '{"wg": {}}' 0 0
 ! printf '%s' "$o" | grep -q 'GW-MENU' && [ ! -e "$OM" ] && ok "шлюз уже настроен → не предлагается, отметка снята" || bad "предложение при настроенном" "$o"
 body=$(sed -n '/^run_startup() {/,/^}/p' "$S")
 f=$(printf '%s\n' "$body" | grep -n 'k3_fresh_check' | head -1 | cut -d: -f1); i=$(printf '%s\n' "$body" | grep -n '^    init_config' | head -1 | cut -d: -f1)
-pr=$(printf '%s\n' "$body" | grep -n '^    show_promo' | cut -d: -f1); of=$(printf '%s\n' "$body" | grep -n 'k3_gw_offer_fresh' | cut -d: -f1); m=$(printf '%s\n' "$body" | grep -n '^    show_menu' | cut -d: -f1)
-[ -n "$f" ] && [ -n "$i" ] && [ "$f" -lt "$i" ] && [ -n "$of" ] && [ "$pr" -lt "$of" ] && [ "$of" -lt "$m" ] \
-  && ok "run_startup: первая ли установка — до init_config; предложение — после промо, до меню" || bad "run_startup" "f=$f i=$i pr=$pr of=$of m=$m"
+of=$(printf '%s\n' "$body" | grep -n 'k3_gw_offer_fresh' | cut -d: -f1); m=$(printf '%s\n' "$body" | grep -n '^    show_menu' | head -1 | cut -d: -f1)
+[ -n "$f" ] && [ -n "$i" ] && [ "$f" -lt "$i" ] && [ -n "$of" ] && [ "$of" -lt "$m" ] \
+  && ok "run_startup: первая ли установка — до init_config; предложение — до меню" || bad "run_startup" "f=$f i=$i of=$of m=$m"
 # 3.2.21 (критик, М-1): отметка «предложить шлюз» — сразу после init_config первой установки (обрыв до nftables)
 mk=$(printf '%s\n' "$body" | grep -n 'K3_FRESH" = 1 \] && k3_gw_offer_mark' | head -1 | cut -d: -f1)
 [ -n "$mk" ] && [ "$mk" -gt "$i" ] && [ "$mk" -lt "$pr" ] \
@@ -4186,24 +4186,7 @@ pages() { printf '%s' "$1" | lib t_instr 2>&1 | strip | grep -o '([0-9]*/12)' | 
 [ "$(pages $'10\n13\n99\n08\n0\n')" = "(1/12) (10/12) (10/12) (10/12) (10/12) " ] \
   && ok "номер — переход на страницу (10), лишнее (13, 99, 08) его не сдвигает" || bad "переход по номеру" "$(pages $'10\n13\n99\n08\n0\n')"
 [ "$(pages $'12\nn\np\n0\n')" = "(1/12) (12/12) (12/12) (11/12) " ] && ok "на последней странице «далее» никуда не уводит" || bad "последняя страница" "$(pages $'12\nn\np\n0\n')"
-# рамки «Загрузка» (run_startup) и «ХОСТИНГ СО СКИДКОЙ» (промо): правая граница — на месте, при любой длине версии
-t_frames() {
-    clear() { :; }; sleep() { :; }
-    show_promo </dev/null 2>/dev/null | sed -n '2,4p'
-    local lpad rpad v
-    for v in 3.1.0 3.10.12; do
-        KASKAD_VERSION="$v"
-        eval "$(sed -n '/^run_startup() {/,/^}/p' "$S" | grep -E '^    local lpad=|^    \[ "\$rpad" -ge 1 \]|^    printf "\$\{MAGENTA\}║%\*s')"
-    done
-}
-res=$(lib t_frames | strip | python3 -c '
-import sys, unicodedata
-def width(s):
-    return sum(0 if unicodedata.combining(c) else (2 if unicodedata.east_asian_width(c) in "WF" else 1) for c in s)
-w = sorted(set(width(l) for l in sys.stdin.read().split("\n") if l.strip()))
-print(" ".join(map(str, w)))
-')
-[ "$res" = "64" ] && ok "рамки «Загрузка» (версии 3.1.0 и 3.10.12) и «ХОСТИНГ СО СКИДКОЙ»: все строки одной ширины, правая граница на месте" || bad "рамки" "$res"
+# промо-экран убран (2026-11-07): проверка рамок t_frames больше не нужна
 
 # ══ WP-I (3.2): волна 3 в install.sh ══════════════════════════════════════════════════════════════
 # Ответы поддельного kaskadctl для групп panel, rules, page, bot: $FAKE_DIR/<группа>/<подкоманда>.{json,rc,err}.
@@ -6655,9 +6638,9 @@ o=$(printf '1\n\n1\n' | lib t_qs2 2>&1 | strip)
 printf '%s' "$o" | grep -q 'Ссылка не получена' && printf '%s' "$o" | grep -q 'Хотите подключить к этому серверу телефоны и роутеры?' \
   && printf '%s' "$o" | grep -q 'GW-MENU' && ok "ссылки нет: дальше SSH спрашивает про шлюз (1 — мастер шлюза)" || bad "квик-старт без ссылки и шлюз" "$o"
 body=$(sed -n '/^run_startup() {/,/^}/p' "$S")
-pr=$(printf '%s\n' "$body" | grep -n '^    show_promo' | cut -d: -f1); qs=$(printf '%s\n' "$body" | grep -n '^    k3_setup_offer_fresh' | cut -d: -f1)
+qs=$(printf '%s\n' "$body" | grep -n '^    k3_setup_offer_fresh' | cut -d: -f1)
 of=$(printf '%s\n' "$body" | grep -n '^    k3_gw_offer_fresh' | cut -d: -f1)
-[ -n "$qs" ] && [ "$pr" -lt "$qs" ] && [ "$qs" -lt "$of" ] && ok "run_startup: выбор «браузер или SSH» — после промо, до вопроса про шлюз" || bad "порядок run_startup" "pr=$pr qs=$qs of=$of"
+[ -n "$qs" ] && [ "$qs" -lt "$of" ] && ok "run_startup: выбор «браузер или SSH» — до вопроса про шлюз" || bad "порядок run_startup" "qs=$qs of=$of"
 t_qsm() { scr k3_setup_menu; }
 use_root qs6; fake_ctl; engine_nft; setup_fake
 o=$(printf '1\n\n2\n\n0\n' | lib t_qsm 2>&1 | strip)
@@ -6853,7 +6836,7 @@ o=$(printf '\n2\n2\n0\n' | KASKAD_LANG=en lib t_en_start 2>&1)
 c=$(printf '%s' "$o" | cyr)
 so=$(printf '%s' "$o" | strip)
 [ -z "$c" ] && printf '%s' "$so" | grep -q 'KASKAD PRO v.* — Loading' && printf '%s' "$so" | grep -q 'Root rights confirmed' \
-  && printf '%s' "$so" | grep -q 'Interface: eth0' && printf '%s' "$so" | grep -q 'HOSTING UP TO 60% OFF' \
+  && printf '%s' "$so" | grep -q 'Interface: eth0' \
   && printf '%s' "$so" | grep -q 'How do you want to set up Kaskad?' && printf '%s' "$so" | grep -q 'Connect phones and routers to this server?' \
   && printf '%s' "$so" | grep -q 'You can connect them later: item 17' && printf '%s' "$so" | grep -q '11) Update · Language' \
   && grep -qx 'KASKAD_LANG="en"' "$KASKAD_DIR/config" \

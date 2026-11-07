@@ -157,7 +157,7 @@ INSTALL_SH = "/opt/gotelegram/install.sh"
 
 PROMO_LINK_1 = ""
 PROMO_LINK_2 = ""
-TIP_LINK = "https://pay.cloudtips.ru/p/7410814f"
+TIP_LINK = ""
 YOUTUBE_LINK = os.getenv("GOTELEGRAM_YOUTUBE_LINK", "").strip()
 PROMO_STAMP_FILE = "/opt/gotelegram/.promo_bot_last_shown"
 
@@ -5482,14 +5482,12 @@ def get_promo_text() -> str:
         "<b>💰 Хостинг #1 — скидка до 60%</b>\n"
         f"<a href='{PROMO_LINK_1}'>{PROMO_LINK_1}</a>\n\n"
         "<b>Промокоды:</b>\n"
-        "  <code>OFF60</code> — 60% на первый месяц\n"
-        "  <code>PROMO20</code> — 20% + 3% за 3 мес\n"
-        "  <code>PROMO6</code> — 15% + 5% за 6 мес\n\n"
+
+
         "━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "<b>💰 Хостинг #2 — скидка до 60%</b>\n"
         f"<a href='{PROMO_LINK_2}'>{PROMO_LINK_2}</a>\n\n"
         "<b>Промокод:</b>\n"
-        "  <code>OFF60</code> — 60% на первый месяц\n\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "<b>☕ Донат / Чаевые</b>\n"
         f"<a href='{TIP_LINK}'>{TIP_LINK}</a>"

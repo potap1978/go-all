@@ -4189,7 +4189,7 @@ bot_handle_callback() {
             tg_edit "$chat_id" "$msg_id" "$s" "$(kbd_back)" ;;
 
         promo)
-            local pt="<b>🏢 Хостинг со скидкой до -60%</b>\n\n<b>🌍 РФ и Европа</b>\n👉 https://vk.cc/ct29NQ\n\n<code>OFF60</code> — 60% скидка\n<code>PROMO20</code> — +20% к балансу (3мес)\n<code>PROMO6</code> — +15% к балансу (6мес)\n<code>PROMO12</code> — +5% к балансу (12мес)\n\n<b>🇧🇾 Беларусь</b>\n👉 https://vk.cc/cUxAhj\n<code>OFF60</code> — 60% скидка"
+            local pt=""
             tg_edit "$chat_id" "$msg_id" "$pt" "$(kbd_back)" ;;
 
         # ═══════ WARP+ keys ═══════
