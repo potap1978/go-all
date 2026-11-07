@@ -46,6 +46,29 @@ k3_upd_url() {
         *)    printf 'https://raw.githubusercontent.com/%s/main/gokaskad/%s/install.sh' "$K3_REPO" "$1" ;;
     esac
 }
+
+# k3_dl_with_mirrors <url> <out> [max-time] — скачать файл, при неудаче пробовать зеркала GitHub.
+# Для github.com/* и raw.githubusercontent.com/* перебираем: прямой, ghproxy.net, gh-proxy.com, mirror.ghproxy.com, ghfast.top.
+# Для остальных адресов — только прямой (зеркала работают лишь для GitHub). 0 = файл скачан непустым.
+k3_dl_with_mirrors() {
+    local url="$1" out="$2" mt="${3:-120}" m
+    : > "$out" 2>/dev/null || return 1
+    if curl -fsSL --retry 2 --connect-timeout 15 --max-time "$mt" -o "$out" "$url" 2>/dev/null && [ -s "$out" ]; then
+        return 0
+    fi
+    case "$url" in
+        https://github.com/*|https://raw.githubusercontent.com/*) ;;
+        *) [ -s "$out" ] && return 0; return 1 ;;
+    esac
+    for m in 'https://ghproxy.net/' 'https://gh-proxy.com/' 'https://mirror.ghproxy.com/' 'https://ghfast.top/'; do
+        : > "$out" 2>/dev/null
+        if curl -fsSL --retry 1 --connect-timeout 15 --max-time "$mt" -o "$out" "${m}${url}" 2>/dev/null && [ -s "$out" ]; then
+            return 0
+        fi
+    done
+    rm -f "$out" 2>/dev/null
+    return 1
+}
 K3_SELF="${BASH_SOURCE[0]:-$0}"; case "$K3_SELF" in /*) ;; *) K3_SELF="$PWD/$K3_SELF" ;; esac
 # K3_G — вторая строка файла (там без комментариев: версия должна остаться в первых 20 строках — её ищут
 # cli_update.file_version и старые версии). Запуск не из файла: bash <(curl …) читает скрипт из канала /dev/fd/N,
@@ -6748,7 +6771,7 @@ kaskad_gh_token() {
 # curl с ключом: заголовок уходит через конфиг-файл 0600, а не аргументом —
 # argv любого процесса читается всеми локальными пользователями (/proc/<pid>/cmdline).
 kaskad_gh_curl() {   # <ключ|""> <url> <файл> [max-time]; 0 = скачан непустой файл
-    local tok="$1" url="$2" out="$3" mt="${4:-90}" cfg="" rc
+    local tok="$1" url="$2" out="$3" mt="${4:-90}" cfg="" rc m
     if [ -n "$tok" ]; then
         cfg=$(mktemp "${KASKAD_DIR}/.hdr.XXXXXX" 2>/dev/null) || cfg=$(mktemp) || return 1
         chmod 600 "$cfg"; printf 'header = "Authorization: token %s"\n' "$tok" > "$cfg"
@@ -6757,7 +6780,18 @@ kaskad_gh_curl() {   # <ключ|""> <url> <файл> [max-time]; 0 = скача
     else
         curl -fsSL --connect-timeout 10 --max-time "$mt" -o "$out" "$url" 2>/dev/null; rc=$?
     fi
-    [ "$rc" = "0" ] && [ -s "$out" ]
+    [ "$rc" = "0" ] && [ -s "$out" ] && return 0
+    # Нет токена и прямой не сработал — пробуем зеркала GitHub
+    [ -n "$tok" ] && return 1
+    case "$url" in
+        https://raw.githubusercontent.com/*|https://github.com/*) ;;
+        *) return 1 ;;
+    esac
+    for m in 'https://ghproxy.net/' 'https://gh-proxy.com/' 'https://mirror.ghproxy.com/' 'https://ghfast.top/'; do
+        : > "$out" 2>/dev/null
+        curl -fsSL --connect-timeout 10 --max-time "$mt" -o "$out" "${m}${url}" 2>/dev/null && [ -s "$out" ] && return 0
+    done
+    return 1
 }
 
 get_menu_style() { source "$KASKAD_CONF" 2>/dev/null; echo "${MENU_STYLE:-inline}"; }
@@ -9884,8 +9918,7 @@ egress_ensure_xray_now() {
     local x
     x=$(mktemp -d "$EGRESS_DIR/.x.XXXXXX" 2>/dev/null) || { echo -e "${RED}$(t EGRESS_XRAY_TMP_FAIL)${NC}"; [ -n "$own" ]; return; }
     echo -e "${YELLOW}$(tf EGRESS_XRAY_DOWNLOAD "$EGRESS_XVER")${NC}"
-    if ! curl -fsSL --retry 2 --connect-timeout 15 --max-time 120 -o "$x/$z" \
-            "https://github.com/XTLS/Xray-core/releases/download/${EGRESS_XVER}/${z}"; then
+    if ! k3_dl_with_mirrors "https://github.com/XTLS/Xray-core/releases/download/${EGRESS_XVER}/${z}" "$x/$z" 120; then
         rm -rf "$x"; echo -e "${RED}$(t EGRESS_XRAY_DOWNLOAD_FAIL)${NC}"
         log_action "xray: $EGRESS_XVER — $(K3_LANG=$(k3_log_lang) t EGRESS_XRAY_DOWNLOAD_FAIL)"
         : > "$tried"
