@@ -123,8 +123,8 @@ LINKS = {"exit_guide": None}
 # ``region`` is a key of the catalog (hosting() gives the words); ``exit`` — a server there can be an exit (not in
 # Russia): AdminVPS sells Russia too, the page says «choose a country other than Russia».
 HOSTING = (
-    {"id": "adminvps", "name": "AdminVPS", "url": "https://vk.cc/ct29NQ", "region": "setup.product.hostRuEu"},
-    {"id": "cloudvps", "name": "Cloud VPS", "url": "https://vk.cc/cUxAhj", "region": "setup.product.hostBy"},
+    {"id": "adminvps", "name": "AdminVPS", "url": "", "region": "setup.product.hostRuEu"},
+    {"id": "cloudvps", "name": "Cloud VPS", "url": "", "region": "setup.product.hostBy"},
 )
 
 DEVICES = ("iphone", "android", "windows", "mac", "router")       # the quick buttons; the full list — platforms
@@ -151,7 +151,10 @@ def hosting():
 
 
 def hosting_url(id_):
-    return next(x["url"] for x in HOSTING if x["id"] == id_)
+    for x in HOSTING:
+        if x["id"] == id_:
+            return x.get("url") or ""
+    return ""
 
 
 def protocol_card(kind):

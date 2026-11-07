@@ -4656,17 +4656,7 @@ bot_menu() {
 # ═══════════════════════════════════════════════════════════════
 
 show_promo() {
-    clear; echo ""
-    echo -e "${MAGENTA}**********************************************************${NC}"
-    echo -e "${MAGENTA}  ХОСТИНГ СО СКИДКОЙ ДО -60%${NC}"
-    echo -e "${MAGENTA}**********************************************************${NC}"
-    echo -e "\n${CYAN}🌍 РФ И ЕВРОПА${NC}\n${WHITE} >>> https://vk.cc/ct29NQ${NC}"
-    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "60% скидка" "PROMO20" "+20% (3мес)" "PROMO6" "+15% (6мес)" "PROMO12" "+5% (12мес)"
-    echo -e "\n${CYAN}🇧🇾 БЕЛАРУСЬ${NC}\n${WHITE} >>> https://vk.cc/cUxAhj${NC}"
-    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "60% скидка"
-    echo -e "\n${YELLOW}QR-код...${NC}"; sleep 2
-    echo -e "\n${WHITE}"; command -v qrencode &>/dev/null && qrencode -t ANSIUTF8 "https://vk.cc/ct29NQ" || echo "Ссылки выше."; echo -e "${NC}"
-    read -p "Enter..."
+    return 0
 }
 
 show_info() {
@@ -4858,7 +4848,7 @@ show_menu() {
             6)  if has_3xui_mode; then show_3xui_menu; fi ;;
             7)  bot_menu ;;
             8)  show_status_all ;;
-            9)  show_info; show_promo ;;
+            9)  show_info ;;
             10) full_uninstall ;;
             0)  exit 0 ;;
         esac

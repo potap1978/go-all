@@ -1429,7 +1429,7 @@ bot_handle_callback() {
                  || tg_edit "$chat_id" "$msg_id" "$s" "$(kbd_back)" ;;
 
         promo)
-            local pt="<b>🏢 Хостинг, который работает</b>\n\n<b>🌍 РФ и Европа</b>\n👉 https://vk.cc/ct29NQ\n\n<code>OFF60</code> — 60% скидка\n<code>PROMO20</code> — +20% (3мес)\n<code>PROMO6</code> — +15% (6мес)\n<code>PROMO12</code> — +5% (12мес)\n\n<b>🇧🇾 Беларусь</b>\n👉 https://vk.cc/cUxAhj\n<code>OFF60</code> — 60% скидка"
+            local pt=""
             [ "$use_send" -eq 1 ] && tg_send "$chat_id" "$pt" "$(kbd_back)" > /dev/null \
                 || tg_edit "$chat_id" "$msg_id" "$pt" "$(kbd_back)" ;;
 
@@ -3054,17 +3054,7 @@ bot_menu() {
 # ═══════════════════════════════════════════════════════════════
 
 show_promo() {
-    clear; echo ""
-    echo -e "${MAGENTA}╔══════════════════════════════════════════════════════════════╗${NC}"
-    echo -e "${MAGENTA}║ ХОСТИНГ СО СКИДКОЙ ДО -60%                                 ║${NC}"
-    echo -e "${MAGENTA}╚══════════════════════════════════════════════════════════════╝${NC}"
-    echo -e "\n${CYAN}🌍 РФ И ЕВРОПА${NC}\n${WHITE} >>> https://vk.cc/ct29NQ${NC}"
-    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "60% скидка" "PROMO20" "+20% (3мес)" "PROMO6" "+15% (6мес)" "PROMO12" "+5% (12мес)"
-    echo -e "\n${CYAN}🇧🇾 БЕЛАРУСЬ${NC}\n${WHITE} >>> https://vk.cc/cUxAhj${NC}"
-    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "60% скидка"
-    echo -e "\n${YELLOW}QR-код... (3с)${NC}"; for i in 3 2 1; do echo -ne "$i..."; sleep 1; done; echo ""
-    echo -e "\n${WHITE}"; command -v qrencode &>/dev/null && qrencode -t ANSIUTF8 "https://vk.cc/ct29NQ" || echo "Ссылки выше."; echo -e "${NC}"
-    read -p "Нажмите Enter..."
+    return 0
 }
 
 show_instructions() {
@@ -3127,7 +3117,7 @@ show_menu() {
             1) configure_rule "udp" "AmneziaWG";; 2) configure_rule "tcp" "VLESS";;
             3) configure_rule "tcp" "MTProto/TProxy";; 4) configure_custom_rule;;
             5) list_active_rules;; 6) ping_menu;; 7) monitoring_menu;; 8) bot_menu;;
-            9) delete_single_rule;; 10) flush_rules;; 11) self_update;; 12) show_promo;;
+            9) delete_single_rule;; 10) flush_rules;; 11) self_update;; 12) :;;
             13) show_instructions;; 14) manage_aliases_menu;; 15) full_uninstall;; 0) exit 0;; esac
     done
 }
@@ -3226,7 +3216,7 @@ run_startup() {
 
     migrate_dnat_comments
     adopt_free_kaskad_rules
-    show_promo
+# promo removed: show_promo
     show_menu
 }
 

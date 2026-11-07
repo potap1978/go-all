@@ -155,8 +155,8 @@ BACKUP_SCHEDULE_FILE = "/opt/gotelegram/backup_schedule.json"
 TEMPLATES_CATALOG = "/opt/gotelegram/templates_catalog.json"
 INSTALL_SH = "/opt/gotelegram/install.sh"
 
-PROMO_LINK_1 = "https://vk.cc/ct29NQ"
-PROMO_LINK_2 = "https://vk.cc/cUxAhj"
+PROMO_LINK_1 = ""
+PROMO_LINK_2 = ""
 TIP_LINK = "https://pay.cloudtips.ru/p/7410814f"
 YOUTUBE_LINK = os.getenv("GOTELEGRAM_YOUTUBE_LINK", "").strip()
 PROMO_STAMP_FILE = "/opt/gotelegram/.promo_bot_last_shown"
@@ -5504,15 +5504,7 @@ def get_promo_text() -> str:
 
 
 def should_show_promo_bot() -> bool:
-    """Check if promo should be shown (once per 24h)."""
-    try:
-        if not os.path.exists(PROMO_STAMP_FILE):
-            return True
-        with open(PROMO_STAMP_FILE, "r") as f:
-            last_ts = int(f.read().strip())
-        return (int(time.time()) - last_ts) >= 86400
-    except (ValueError, OSError):
-        return True
+    return False
 
 
 def mark_promo_shown_bot() -> None:

@@ -85,8 +85,8 @@ class HostingOnePlaceTest(unittest.TestCase):
         from kaskad.i18n import use_lang
         got = product.doc()["links"]["hosting"]
         self.assertEqual([(x["id"], x["name"], x["url"], x["region"]) for x in got],
-                         [("adminvps", "AdminVPS", "https://vk.cc/ct29NQ", "РФ и Европа"),
-                          ("cloudvps", "Cloud VPS", "https://vk.cc/cUxAhj", "Беларусь")])
+                         [("adminvps", "AdminVPS", "", "РФ и Европа"),
+                          ("cloudvps", "Cloud VPS", "", "Беларусь")])
         with use_lang("en"):
             self.assertEqual([x["region"] for x in product.doc()["links"]["hosting"]], ["Russia and Europe", "Belarus"])
 
@@ -100,8 +100,8 @@ class HostingOnePlaceTest(unittest.TestCase):
             self.assertIn("{by_url}", words)
             with use_lang(lang):
                 text = menus.promo()
-            self.assertIn("https://vk.cc/ct29NQ", text)
-            self.assertIn("https://vk.cc/cUxAhj", text)
+            self.assertEqual("", text)
+            self.assertEqual("", text)
 
     # k3-select: dirs=.,!tests,!*.md — git grep over the whole tree but tests/ and *.md: any file may get a copy
     def test_no_second_copy(self):
@@ -130,8 +130,8 @@ class HostingOnePlaceTest(unittest.TestCase):
             out = subprocess.run(["bash", "-c", blk + "\n" + tf + "\nK3_LANG=" + lang +
                                   '\ntf BOT_PROMO "$K3_HOST_URL_ADMINVPS" "$K3_HOST_URL_CLOUDVPS"'],
                                  stdout=subprocess.PIPE, universal_newlines=True, env=dict(tr_strict_env(), LANG="C.UTF-8")).stdout
-            self.assertIn("https://vk.cc/ct29NQ", out)
-            self.assertIn("https://vk.cc/cUxAhj", out)
+            self.assertNotIn("vk.cc", out)
+            self.assertNotIn("vk.cc", out)
             self.assertNotIn("%s", out)
 
     def test_page(self):

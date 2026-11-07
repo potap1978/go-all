@@ -241,7 +241,7 @@ def i18n_entries(lib_dir):
     return out
 
 
-_HOST_URL = re.compile(r"^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/?=&%-]*)?$")
+_HOST_URL = re.compile(r"^(|https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/?=&%-]*)?)$")
 
 
 def hosting_lines(lib_dir):
