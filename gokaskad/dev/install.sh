@@ -4902,7 +4902,7 @@ k3_branch_to_dev() {
 # ещё раз без ключа; таймауты короткие, без повторов. Нет сети (адрес не найден, нет соединения, время вышло) —
 # сразу код 1. Печатает версию.
 k3_branch_version() {
-    local url; url=$(k3_upd_url "$1") tk cfg head rc v
+    local url tk cfg head rc v; url=$(k3_upd_url "$1")
     local -a toks=("")
     [ -n "${2:-}" ] && toks=("$2" "")
     for tk in "${toks[@]}"; do
@@ -5950,7 +5950,7 @@ _k3_su_branch_line() {
 
 # install.sh ветки $1 → файл $2: с ключом $3 (если есть), потом анонимно. 0 — похоже на скрипт.
 _k3_su_fetch() {
-    local url; url=$(k3_upd_url "$1") out="$2" hdr="$4" tok
+    local url out="$2" hdr="$4" tok; url=$(k3_upd_url "$1")
     local -a toks=("")
     [ -n "$3" ] && toks=("$3" "")
     for tok in "${toks[@]}"; do
@@ -6255,7 +6255,7 @@ K3_UPDATE_PEEK_BYTES=16384
 # Начало install.sh ветки $1 → файл $2 ($3 — ключ GitHub или пусто, $4 — файл для заголовка с ключом). 0 — это
 # install.sh (первая строка #!/bin/bash) и в нём есть KASKAD_VERSION.
 _k3_su_peek() {
-    local url; url=$(k3_upd_url "$1") out="$2" hdr="$4" tok
+    local url out="$2" hdr="$4" tok; url=$(k3_upd_url "$1")
     local -a toks=("")
     [ -n "$3" ] && toks=("$3" "")
     for tok in "${toks[@]}"; do
