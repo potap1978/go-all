@@ -30,7 +30,7 @@
 .kk-dn--row .gx-xt__cols { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .kk-dn--row .gx-xt__cols::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--separator); pointer-events: none; }
 .kk-dn--row .gx-xt__col { display: block; min-width: 0; }
-.kk-dn--row .gx-xt:not(.gx-xt--tree) .gx-xt__g.is-open > .gx-xt__r, .kk-dn--row .gx-xt:not(.gx-xt--tree) .gx-xt__g.is-open > .gx-xt__sub { background: color-mix(in oklab, var(--surface-2) 55%, var(--card-bg)); }
+.kk-dn--row .gx-xt:not(.gx-xt--tree) .gx-xt__g.is-open:not(.gx-xt--tree) > .gx-xt__r, .kk-dn--row .gx-xt:not(.gx-xt--tree) .gx-xt__g.is-open:not(.gx-xt--tree) > .gx-xt__sub { background: color-mix(in oklab, var(--surface-2) 55%, var(--card-bg)); }
 .kk-dn--row .gx-xt__list > .gx-xt__cols:first-child > .gx-xt__col > .gx-xt__g:first-child > .gx-xt__r:first-child { box-shadow: none; }
 
 /* ── gx-xt ── */
@@ -48,7 +48,7 @@
 .gx-xt__list > .gx-xt__g:first-child > .gx-xt__r:first-child,
 .gx-xt__list > .gx-xt__cols:first-child > .gx-xt__col:first-child > .gx-xt__g:first-child > .gx-xt__r:first-child { box-shadow: none; }
 .gx-xt__r:hover { background: var(--surface-hover); }
-.gx-xt:not(.gx-xt--tree) .gx-xt__g.is-open { background: color-mix(in oklab, var(--surface-2) 55%, transparent); }
+.gx-xt:not(.gx-xt--tree) .gx-xt__g.is-open:not(.gx-xt--tree) { background: color-mix(in oklab, var(--surface-2) 55%, transparent); }
 .gx-xt__r--sub, .gx-xt__r--add { cursor: default; }
 .gx-xt__r.is-flash { box-shadow: inset 0 0 0 2px var(--accent); }
 .gx-xt__r:focus:not(:focus-visible) { outline: none; }
@@ -119,6 +119,23 @@
 .gx-xt--tree .gx-xt__r--sub:hover .gx-xt__tr--end { border-color: var(--tch); }
 .gx-xt--tree .gx-xt__r--sub:has(~ .gx-xt__r--sub:hover) .gx-xt__tr,
 .gx-xt--tree .gx-xt__g:has(.gx-xt__r--sub:hover) > .gx-xt__r .gx-xt__tr--u { border-left-color: var(--tch); }
+
+/* Дерево у одной группы (.gx-xt__g.gx-xt--tree — нода и её выходы в «Все выходы», NODE-W5): подстроки — сами группы со
+   своим раскрытием (выход → подробности). Та же линия, тот же отвод и угол последнего узла, что у подстрок
+   .gx-xt__r--sub; через раскрытие подстроки, за которой есть ещё подстроки, линия идёт дальше. Подложки у группы-дерева
+   и разделителей между её подстроками нет (как у «Пользователей»); своя подложка раскрытой подстроки — как у строк вне
+   дерева. Числа (--tx, --av, --tw, --xt-ind) — в файле списка */
+.gx-xt__sub > .gx-xt__g > .gx-xt__r .gx-xt__tr--d { display: block; }
+.gx-xt__g.gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__r:not(.is-flash) { box-shadow: none; }
+.gx-xt__g.gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__sub { position: relative; }
+.gx-xt__g.gx-xt--tree > .gx-xt__sub > .gx-xt__g:not(:last-child) > .gx-xt__sub::before { content: ""; position: absolute; left: calc(var(--tx) - var(--tl) / 2); top: 0; bottom: 0; border-left: var(--tl) solid var(--tc); pointer-events: none; }
+.gx-xt__g.gx-xt--tree > .gx-xt__sub > .gx-xt__g:last-child { margin-bottom: 4px; }
+.gx-xt__g.gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__r:hover .gx-xt__tr { --th: var(--tch); }
+.gx-xt__g.gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__r:hover .gx-xt__tr--d::before { content: ""; position: absolute; left: calc(var(--tl) * -1); top: 0; height: calc(50% + var(--tl) / 2); border-left: var(--tl) solid var(--tch); }
+.gx-xt__g.gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__r:hover .gx-xt__tr--end { border-color: var(--tch); }
+.gx-xt__g.gx-xt--tree > .gx-xt__sub > .gx-xt__g:has(~ .gx-xt__g > .gx-xt__r:hover) > .gx-xt__r .gx-xt__tr,
+.gx-xt__g.gx-xt--tree > .gx-xt__sub > .gx-xt__g:has(~ .gx-xt__g > .gx-xt__r:hover) > .gx-xt__sub::before,
+.gx-xt__g.gx-xt--tree:has(> .gx-xt__sub > .gx-xt__g > .gx-xt__r:hover) > .gx-xt__r .gx-xt__tr--u { border-left-color: var(--tch); }
 
 /* маленький переключатель строки */
 .gx-xt__sw { width: 32px; height: 24px; display: grid; place-items: center; padding: 0; border: 0; background: none; cursor: pointer; border-radius: var(--r-pill); }

@@ -77,7 +77,7 @@ class PanelCase(GwCase):
     def call(self, method, path, body=None, headers=None, csrf=True, tunnel=True, cookie=None, host=None,
              port=None, https=False, raw_body=None):
         h = {"Host": host if host is not None else "127.0.0.1:%d" % (port or self.port)}
-        if method in ("POST", "PUT", "DELETE") and csrf:
+        if method in ("POST", "PUT", "PATCH", "DELETE") and csrf:
             h["X-Kaskad-Admin"] = "1"
         if not tunnel:
             h["X-Forwarded-For"] = "198.51.100.9"

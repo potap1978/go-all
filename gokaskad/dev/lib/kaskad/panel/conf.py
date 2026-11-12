@@ -502,6 +502,26 @@ def panel_cert():
     return node_cert()
 
 
+def served_cert(cfg=None):
+    """ALERT-1 п. 4 (Н-56): what the open mode answers with now (``panel_cert``'s choice, files only) — {"kind": "domain"
+    | "ip" | "node", "name": the domain / the address / "", "until": the ISO date of its end or None}; for «ip» the
+    numbers of ``ipcert.store.status()``. Never raises: None — not known."""
+    try:
+        from ..site import certinfo
+        cfg = cfg if cfg is not None else load()
+        got = site_cert()
+        if got is not None:
+            return {"kind": "domain", "name": got[0], "until": certinfo.parse(got[1])["not_after"]}
+        if ip_cert(cfg) is not None:
+            from ..ipcert import store as ipstore
+            s = ipstore.status()
+            return {"kind": "ip", "name": s.get("ip") or "", "until": s.get("not_after")}
+        crt, _ = node_cert()
+        return {"kind": "node", "name": "", "until": certinfo.parse(crt)["not_after"] if crt else None}
+    except Exception:                                 # noqa: BLE001 — a line less, never a failed status
+        return None
+
+
 def _domain_live():
     """The site's domain when certbot's certificate of it is on disk, real (not of the staging CA), for it and not
     expired, and the last check of DNS leads here (REV-3318a З6: ``site.dns.leads_here``) — «kaskadctl site

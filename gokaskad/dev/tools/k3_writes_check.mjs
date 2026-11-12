@@ -439,9 +439,10 @@ const SCENARIOS = {
   async "group-focus-phone"() {
     // REV-337-final З-1: на телефоне (390) вкладки «Группы» нет — «Открыть группу» и адрес «tab=groups&focus=<группа>»
     // ведут на список выходов, а не на деталь выхода с id группы («Этого выхода больше нет»)
+    // «+» шапки списка выходов на телефоне — «Добавить ноду выхода» (NODE-PRIMARY, 2323dc11; было «Ключ»)
     await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     try {
-      const listed = `(async () => { const ex = (await W.mock('GET', '/api/gw/exits'))[1].exits.filter((e) => e.name); return document.documentElement.dataset.device === 'phone' && !!W.btn('Ключ') && ex.length > 0 && ex.every((e) => W.text().includes(e.name)); })()`;
+      const listed = `(async () => { const ex = (await W.mock('GET', '/api/gw/exits'))[1].exits.filter((e) => e.name); return document.documentElement.dataset.device === 'phone' && !!W.btn(window.KaskadPanel.t('nd.add'), document.querySelector('.kk-mhead') || document.createElement('div')) && ex.length > 0 && ex.every((e) => W.text().includes(e.name)); })()`;
       await open("", "people?focus=d-3c3c0003&open=settings");
       await step(`document.documentElement.dataset.device === 'phone' && !!W.btn('Открыть группу')`, 8000, "телефон, кнопка «Открыть группу»");
       await mustClick("Открыть группу");
@@ -453,7 +454,7 @@ const SCENARIOS = {
       if (await js(`W.text().includes('Этого выхода больше нет')`)) throw new Error("адрес: «Этого выхода больше нет»");
       const ex0 = await js(`(async () => { const e = (await W.mock('GET', '/api/gw/exits'))[1].exits.find((x) => x.name); return [e.id, e.name]; })()`);
       await open("", "exits?focus=" + ex0[0]);                            // деталь выхода на телефоне — как была
-      await step(`W.text().includes(${JSON.stringify(ex0[1])}) && !W.text().includes('Этого выхода больше нет') && !W.btn('Ключ')`, 8000, "деталь выхода (без кнопки «Ключ» в шапке)");
+      await step(`W.text().includes(${JSON.stringify(ex0[1])}) && !W.text().includes('Этого выхода больше нет') && !W.btn(window.KaskadPanel.t('nd.add'), document.querySelector('.kk-mhead') || document.createElement('div'))`, 8000, "деталь выхода (без «+» в шапке)");
     } finally {
       await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     }

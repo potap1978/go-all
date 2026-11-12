@@ -4161,6 +4161,9 @@ def exits_view(runner, st=None, roles=("abroad",)):
     lex = ((doc or {}).get("exits") or {}) if live.fresh(age) else {}
     now = exits._now()
     src = exitsubs.owners()
+    from .nodes import store as nodes_store             # NODE-K1: an exit of a node — {"kind": "node", "id"} (no name:
+    for k, v in nodes_store.owners().items():           # the panel's mark «из подписки» needs one — not for a node)
+        src.setdefault(k, v)
     gw_off = not model.enabled(st)                      # the collector checks the exits only while the gateway is on
     rows = []
     for e in pool_exits:
@@ -5571,6 +5574,11 @@ def status(runner):
         doc["exits_error"] = str(e)
     doc["dns"] = dns.status(runner)
     doc["xray"] = xray.status(runner)
+    if not doc["xray"]["active"]:                          # Н-70: stopped by design (no exit, no inbound draws it)
+        try:
+            doc["xray"]["needed"] = bool(xray.needed(st, secrets.load(), exits.pool(runner, roles=exits.ROLES)))
+        except (KaskadError, OSError, ValueError, KeyError, TypeError):
+            pass
     doc["collect"] = {"active": gsys.unit_active(runner, collect.UNIT)}
     try:                                                   # wave 3: rules «Россия напрямую»
         from ..rules import ops as rules_ops

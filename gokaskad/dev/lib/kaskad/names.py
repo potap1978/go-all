@@ -45,7 +45,7 @@ from . import errors
 from .i18n import tr
 
 MAX = 40
-WHAT = ("name", "user", "device", "exit", "inbound", "sub", "forward", "server", "group", "level")
+WHAT = ("name", "user", "device", "exit", "inbound", "sub", "forward", "server", "group", "level", "node", "tag")
 _ALLOWED_CF = frozenset((0x200C, 0x200D))
 _BAD_CATEGORIES = frozenset(("Cc", "Cs", "Zl", "Zp"))
 _REASON_OF = {"Cn": "unassigned", "Co": "private"}
@@ -125,9 +125,9 @@ def _fail(reason, what, lang, **kw):
     return errors.KaskadError(tr("names.err." + reason, lang, what=label, **kw), code=errors.USAGE, data=data)
 
 
-def check(value, what="name", lang=None):
+def check(value, what="name", lang=None, limit=MAX):
     """The clean name of ``value`` (see the module) or KaskadError(code=USAGE). ``what`` — one of WHAT: the words of
-    the refusal («Имя человека …»)."""
+    the refusal («Имя человека …»); ``limit`` — fewer code points than MAX (a tag of an exit node: 20, NODE-W5)."""
     if value is None:
         value = ""
     if not isinstance(value, str):
@@ -141,8 +141,8 @@ def check(value, what="name", lang=None):
         raise _fail("empty", what, lang)
     if all(_invisible(ch) for ch in s):
         raise _fail("invisible", what, lang)
-    if len(s) > MAX:
-        raise _fail("long", what, lang, n=len(s))
+    if len(s) > min(limit, MAX):
+        raise _fail("long", what, lang, n=len(s), max=min(limit, MAX))
     return s
 
 

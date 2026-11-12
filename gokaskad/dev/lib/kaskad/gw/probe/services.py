@@ -2,7 +2,7 @@
 
 ``safe_get`` with ``max_mb = 0,25``; good when the code is one of ``expect`` and the request to the service (its hops,
 without the resolver through the exit) took ≤ ``max_ms``.
-Ready ones: and Google ``generate_204`` (204), Cloudflare ``cp.cloudflare.com/generate_204`` (204).
+Ready ones: YouTube and Google ``generate_204`` (204), Cloudflare ``cp.cloudflare.com/generate_204`` (204).
 The result is a row of ``metrics.db.svc``: {"svc", "ok", "code", "ms"} (+ ``why`` of a failure, ``host``) and
 ``bytes`` — every byte received through the exit for the check, DoH too (the traffic of the probes, §5.6, §6).
 """

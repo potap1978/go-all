@@ -21,3 +21,27 @@ Go-All_CONTEXT_TRANSFER_2.md
 .apply_*.py
 .upd_*.py
 .commit_*.py
+
+# temp working files (cleanup 2026-11-12)
+.kaskad_*/
+.kaskad_*.tar.gz
+.analyze_*
+.find_*
+.fetch_*
+.backup_*
+.sync_*
+.grep_*
+.chk_*
+.bash_*
+.show_*
+.upstream_*
+.commit_msg*
+.clean_*
+.final_fixes*
+.diff_install*
+.extract_fixes*
+.patch_results*
+.verify_inst*
+.check_i18n*
+.check_local*
+.append_*

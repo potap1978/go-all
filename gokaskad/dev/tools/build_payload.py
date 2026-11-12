@@ -12,7 +12,9 @@ The code travels inside the single-file program as a deterministic tar.gz:
       names sorted; the translation catalogs ``lib/kaskad/i18n/catalog/<lang>/*.json`` ride as data (*.json) and
       must be complete (i18n_problems),
       stored as ``kaskad/...``;
-    * tar: ustar, mtime 0, uid/gid 0, empty owner names, mode 0644, regular files only;
+    * tar: ustar, mtime 0, uid/gid 0, empty owner names, mode 0644 (0755 — only the files of ``EXEC``: programs that
+      another program runs directly, e.g. the SSH_ASKPASS helper of exit nodes; the unpacking of install.sh keeps the
+      mode), regular files only;
     * gzip: mtime 0, no file name, level 9;
     * base64, 76 characters per line.
 
@@ -75,6 +77,9 @@ _I18N_LINE = re.compile(r"^M_(ru|en)_([A-Za-z0-9_]+)='((?:[^']|'\\'')*)'$")
 # Подстановки printf (для tf): %s, %d, %5s, %-3d, %%… Флаг «пробел» не берём: «60% off» — текст, а не подстановка.
 _PRINTF = re.compile(r"%(?:%|[-+0#]*[0-9*]*(?:\.[0-9*]+)?[sdiouxXfFeEgGcbq])")
 WIDTH = 76
+# Files run directly by another program (not imported): 0755 in the archive and after the unpacking (k3_ensure_lib).
+# gw/nodes/askpass.py — SSH_ASKPASS of ssh; written at run time under /run it could not run (noexec, stand Н-34).
+EXEC = ("kaskad/gw/nodes/askpass.py",)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -123,6 +128,10 @@ def collect(lib_dir):
     return out
 
 
+def file_mode(name):
+    return 0o755 if name in EXEC else 0o644
+
+
 def build_archive(files):
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tf:
@@ -130,7 +139,7 @@ def build_archive(files):
             ti = tarfile.TarInfo(name)
             ti.size = len(data)
             ti.mtime = 0
-            ti.mode = 0o644
+            ti.mode = file_mode(name)
             ti.uid = ti.gid = 0
             ti.uname = ti.gname = ""
             ti.type = tarfile.REGTYPE
@@ -173,6 +182,12 @@ def parse_block(block):
     if hashlib.sha256(archive).hexdigest() != m.group(1):
         raise ValueError("sha256 архива не совпадает с K3_LIB_SHA")
     return m.group(1), archive
+
+
+def archive_modes(archive):
+    """{name: mode} of the files of the archive."""
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tf:
+        return dict((ti.name, ti.mode & 0o7777) for ti in tf.getmembers())
 
 
 def archive_files(archive):
@@ -241,7 +256,7 @@ def i18n_entries(lib_dir):
     return out
 
 
-_HOST_URL = re.compile(r"^(|https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/?=&%-]*)?)$")
+_HOST_URL = re.compile(r"^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/?=&%-]*)?$")
 
 
 def hosting_lines(lib_dir):
@@ -358,8 +373,17 @@ def check(script, lib_dir, clean=False):
     try:
         sha, archive = parse_block(lines[s:e + 1])
         embedded = archive_files(archive)
+        modes = archive_modes(archive)
     except ValueError as err:
         print("K3_PAYLOAD: %s — пересоберите: python3 tools/build_payload.py" % err)
+        return 1
+    missing = [n for n in EXEC if n not in dict(current)]
+    if missing:
+        print("K3_PAYLOAD: нет файлов EXEC (%s) — поправьте EXEC в tools/build_payload.py" % ", ".join(missing))
+        return 1
+    wrong = sorted(n for n, m in modes.items() if m != file_mode(n))
+    if wrong:
+        print("K3_PAYLOAD: права файлов не те (%s) — пересоберите: python3 tools/build_payload.py" % ", ".join(wrong))
         return 1
     if embedded != current:
         have = dict(embedded)
@@ -382,6 +406,10 @@ def build(script, lib_dir):
     if not _i18n_ok(lib_dir):
         return 1
     files = collect(lib_dir)                           # первым: служебные файлы панели — отказ до записи
+    missing = [n for n in EXEC if n not in dict(files)]
+    if missing:
+        print("K3_PAYLOAD: нет файлов EXEC (%s) — поправьте EXEC в tools/build_payload.py" % ", ".join(missing))
+        return 1
     lines = read_lines(script)
     s, e = find_block(lines)
     block = render_block(build_archive(files))

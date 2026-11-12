@@ -86,7 +86,9 @@ class UpdateTest(RulesCase):
         http.calls = []
         res = ops.update(http=http, **QUIET)
         self.assertFalse(res["changed"])
-        self.assertEqual(http.calls, [source.GITHUB_GEOIP + ".sha256", source.GITHUB_GEOSITE + ".sha256"])
+        # (TORRENT-2: besides — the two files of ngosang/trackerslist, tests/test_torrent_trackers.py)
+        self.assertEqual([c for c in http.calls if "/ngosang/trackerslist" not in c],
+                         [source.GITHUB_GEOIP + ".sha256", source.GITHUB_GEOSITE + ".sha256"])
         self.assertEqual(store.active().id, v.id)
         # --force downloads again and makes a new version
         res = ops.update(http=http, force=True, **QUIET)

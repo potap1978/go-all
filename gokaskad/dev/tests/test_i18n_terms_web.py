@@ -27,7 +27,9 @@ def hits(pattern, allowed=(), flags=0):
 
 class TermsTest(unittest.TestCase):
     def test_server_not_node(self):
-        self.assertEqual(hits(r"\bnodes?\b", flags=re.I), [])
+        # «exit node» — термин владельца для другого сервера с продуктами (нода выхода, 10.11; так же в каталоге CLI
+        # gw_nodes): разрешён только он, машина с Kaskad — по-прежнему server
+        self.assertEqual(hits(r"(?<!exit )\bnodes?\b", flags=re.I), [])
         self.assertEqual(hits(r"\b(server|node) menu\b", flags=re.I), [], "раздел — «the SSH menu»")
 
     def test_rules_are_routing_rules(self):
@@ -125,8 +127,8 @@ class FindingsTest(unittest.TestCase):
     def test_critic2_small_things(self):  # critic2 №12, 22, 23
         s = dictionary("setup/setup-i18n-en.js")
         self.assertEqual(s["imp.move"], "Move")
-        self.assertEqual(hits(r"\b[Tt]he club\b|potap1978 club"), [], "клуб — «the Kaskad club»")
-        self.assertIn("The Kaskad club (where you got Kaskad)", dictionary("i18n-en.js")["gh.why"])
+        self.assertEqual(hits(r"\b[Tt]he club\b|anten-ka club"), [], "клуб — «the Anten-ka club»")
+        self.assertIn("The Anten-ka club (where you got Kaskad)", dictionary("i18n-en.js")["gh.why"])
         self.assertNotIn("twice as fast", dictionary("i18n-en.js")["awg.desc"])
         self.assertIn("вдвое меньше процессора", dictionary("i18n-ru.js")["awg.desc"])   # RU и EN — одно: half the CPU
         self.assertIn("“Forwarding engine and migration”", dictionary("i18n-en.js")["fw.legacyCode"])

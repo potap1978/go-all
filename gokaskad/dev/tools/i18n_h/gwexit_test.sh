@@ -84,7 +84,7 @@ gw_calls | grep -qx 'gw route pool --fail block --json' && gw_calls | grep -qx '
   && printf '%s' "$o" | grep -qx 'Switch “if the exits are down” to “direct”?' && printf '%s' "$o" | grep -qx ' 1) Yes, switch to “direct”' \
   && printf '%s' "$o" | grep -qx ' 2) No, keep “as its group”' && printf '%s' "$o" | grep -q '^Choice \[2\]: ' \
   && printf '%s' "$o" | grep -qx '\[OK\] Saved: on failure — direct\.' && printf '%s' "$o" | grep -q '\[OK\] Exit “Vienna”: off for the gateway\.' \
-  && printf '%s' "$o" | grep -q 'No such item: a number from 1 to 7, 0 — back\.' \
+  && printf '%s' "$o" | grep -q 'No such item: a number from 1 to 8, 0 — back\.' \
   && printf '%s' "$o" | grep -q '^ 6) State and groups — view only$' \
   && printf '%s' "$o" | grep -q '^ 7) Rename an exit (a readable name)$' \
   && ok "17 → 3 на английском: маршрут по умолчанию (пул, блок), «если выходы не работают» → напрямую, выход выключен, неверный пункт" \

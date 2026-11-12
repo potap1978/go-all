@@ -43,7 +43,7 @@ class StaticTest(unittest.TestCase):
         self.assertIn(".gx-xt__tr { display: none; position: absolute; left: calc(var(--tx) - var(--tl) / 2);", xt)
         self.assertIn(".gx-xt__tr--u { top: calc(50% + var(--av) + 3px); }", xt)        # на 3 px ниже аватара
         self.assertIn("border-bottom-left-radius: var(--trad); }", xt)                  # последний узел скруглён
-        self.assertIn(".gx-xt:not(.gx-xt--tree) .gx-xt__g.is-open { background:", xt)   # подложка — только у списков без дерева
+        self.assertIn(".gx-xt:not(.gx-xt--tree) .gx-xt__g.is-open:not(.gx-xt--tree) { background:", xt)   # подложка — только у списков и групп без дерева (группа-дерево — NODE-W5)
         self.assertIn(".gx-xt--tree .gx-xt__sub > .gx-xt__r:not(.is-flash) { box-shadow: none; }", xt)
         self.assertIn(".gx-xt--tree .gx-xt__g:has(.gx-xt__r--sub:hover) > .gx-xt__r .gx-xt__tr--u", xt)   # ветка под курсором
         # X — центр аватара, отступ устройства — под началом имени (HANDOFF «Линия дерева», «Отступ устройства»)

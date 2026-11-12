@@ -98,7 +98,7 @@ class HeadFootPlatformTest(unittest.TestCase):
         self.assertIn('const giveTitle = (dev) => t("qp.title", { name: dev.name });', self.app)
         g = self.app[self.app.index("function giveSub(u, dev)"):]
         g = g[:g.index("\n  }\n")]
-        self.assertIn('tn("pp.devCount", full.devices.length)', g)         # формы числа — словарь (1 устройство, 2 устройства)
+        self.assertIn('tn("pp.devCount", n)', g)                           # формы числа — словарь (1 устройство, 2 устройства)
         self.assertIn("findUser(u.id)", g)                                   # пользователь целиком, не строка под фильтром
         self.assertIn("protoSort(arr(dev.access)).map(inboundTitle)", g)
         self.assertIn('"qp.title": "Как подключить «{name}»?",', self.ru)
@@ -457,7 +457,7 @@ console.log(JSON.stringify(out));
                          ["В магазинах есть подделки с похожими названиями — ставьте приложения только по ссылкам отсюда"])
         got = self.run_pair("awg3", "ios")
         self.assertEqual((got["tips"], got["tri"]), (0, 0), got)
-        self.assertEqual(got["pair"], [[[], [["#", "_blank", "noopener noreferrer",
+        self.assertEqual(got["pair"], [[[], [["https://anten-ka.com/guides/no37/", "_blank", "noopener noreferrer",
                                              "Наша инструкция ↗"]]]], got)
 
     def test_a_note_still_needed_is_grey_under_the_heading(self):

@@ -1,6 +1,5 @@
-"""The GitHub key of the node (a personal access token). The AmneziaWG core (``bin/``) is in the public
-potap1978/go-all repository and downloads anonymously; a key is optional (avoids GitHub rate limits and
-allows a private fork via AWG_REPO). The site template catalog lives in a private repository and needs a key.
+"""The GitHub key of the node (a personal access token): the repository potap1978/go-all gives the
+AmneziaWG core (``bin/``) and the updates of gokaskad only with it.
 
 One order of lookup for everybody (install.sh ``kaskad_gh_token``, ``kaskad.gw.inbounds.awg.gh_token``):
 
@@ -35,10 +34,11 @@ from .i18n import tr
 
 KEY_RE = re.compile(r"(?:ghp_|github_pat_)[A-Za-z0-9_]{20,240}")           # whole string (fullmatch): no "\n" at the end
 REPO = os.environ.get("AWG_REPO") or "potap1978/go-all"      # the repository of the core (awg.CORE_REPO)
-REFS = ("dev", "main")                                      # logical refs, in the order fetch_core tries them
+REFS = ("dev", "main")                                      # its branches, in the order fetch_core tries them
+
 
 def core_path(ref):
-    """(branch, subdir) of the repository where bin/ of the core lives for a logical ref."""
+    """(branch, subdir) of the B+ layout of potap1978/go-all: dev/main/test live in the main branch of the monorepo."""
     if ref == "dev":
         return "main", "gokaskad/dev/"
     if ref == "main":

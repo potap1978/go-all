@@ -150,7 +150,7 @@ class WindowRulesTest(unittest.TestCase):
                 ("drops", "drops", "pkts", [(3, "warn"), (1.5, "warn"), (0.5, "ok")]),
                 ("drops", "drops", "pkts", [(2, "warn")]),                              # «≥ 2»
                 ("nic_err", "errs", "pkts", [(1.4, "warn"), (0.7, "warn"), (0.2, "ok")]),
-                ("retrans", "retrans", "out_segs", [(3, "warn"), (1.7, "warn"), (1, "ok")])):
+                ("retrans", "retrans", "out_segs", [(12, "warn"), (8, "warn"), (5, "ok")])):     # ALERT-1 п. 6
             node = Node()
             for pct, want in phases:
                 node.run(ticks(rid), **{key: int(pct * 10), base: 1000})
@@ -166,7 +166,7 @@ class WindowRulesTest(unittest.TestCase):
     def test_a_draft_crit_gives_warn(self):
         """NS-D11, §10.1 п. 5, 17, 18: a crit with no source does not act — the value past ``crit_draft`` is warn."""
         for rid, kw in (("steal", {"steal": 40.0}), ("mem", {"mem_pct": 3.0}), ("psi_cpu", {"psi_cpu": 70.0}),
-                        ("retrans", {"retrans": 80, "out_segs": 1000})):
+                        ("retrans", {"retrans": 300, "out_segs": 1000})):
             node = Node()
             node.run(ticks(rid), **kw)
             self.assertEqual(node.level(rid), "warn", rid)
@@ -402,18 +402,29 @@ class MinuteRulesTest(unittest.TestCase):
         node.minutes(1)
         self.assertEqual(node.level("clock"), "warn")
         self.assertEqual(node.rs("clock")["find"]["key"], "gw_host.find.clock.warn")
-        node.minute["clock"] = {"synced": True, "offset_s": 0.04}
+        node.minute["clock"] = {"synced": True, "offset_s": 25.0}
         node.minutes(1)
-        self.assertEqual(node.level("clock"), "warn")                        # 0.04 is not back past 0.03
+        self.assertEqual(node.level("clock"), "warn")                        # 25 s is not back past 20 s
         node.minute["clock"] = {"synced": True, "offset_s": -0.01}
         node.minutes(1)
         self.assertEqual(node.level("clock"), "ok")
-        node.minute["clock"] = {"synced": True, "offset_s": 0.06}
+        node.minute["clock"] = {"synced": True, "offset_s": 31.0}
         node.minutes(3)
         self.assertEqual(node.rs("clock")["find"]["key"], "gw_host.find.clock.warn_offset")
-        node.minute["clock"] = {"synced": True, "offset_s": 2.0}             # past the draft crit (1 s): warn
+        node.minute["clock"] = {"synced": True, "offset_s": 130.0}           # past the draft crit (120 s): warn
         node.minutes(3)
         self.assertEqual(node.level("clock"), "warn")
+
+    def test_clock_offsets_that_break_nothing_are_quiet(self):
+        """ALERT-1 (owner 11.11): «Часы сбиты на 0,05 с» was pushed — nothing breaks below 30 s (Shadowsocks 2022, the
+        narrowest window); the offset of adjtimex() never passes 0.5 s (the kernel's MAXPHASE) anyway."""
+        self.assertEqual((H.CLOCK_WARN, H.CLOCK_CRIT_DRAFT), ([30.0, 20.0], [120.0, 120.0]))
+        node = Node()
+        for off in (0.05, 0.2, -0.5, 1.0, 29.0):
+            node.minute["clock"] = {"synced": True, "offset_s": off}
+            node.minutes(4)
+            self.assertEqual(node.level("clock"), "ok", off)
+        self.assertEqual([e for e in node.events if "clock" in json.dumps(e)], [])
 
     def test_clock_just_after_boot(self):
         node = Node()
@@ -549,6 +560,53 @@ class CertTest(unittest.TestCase):
                                                                "gw_host.event.clear"])
         _n, got = self.run_cert(self.ip(None, state="expired"))
         self.assertEqual(got, ["crit"])
+
+    def ip_try(self, hours, try_ok, ago_h, start_ago_h, timer="on", **kw):
+        """An IP certificate that started ``start_ago_h`` hours before the first tick, its last try ``ago_h`` hours."""
+        return dict({"what": "ip", "hours_left": hours, "state": "expiring", "renew_left_h": 72, "try_ok": try_ok,
+                     "try_at": NOW0 + 3600 - ago_h * 3600, "start_at": NOW0 + 3600 - start_ago_h * 3600,
+                     "reason": None, "timer": timer}, **kw)
+
+    def test_a_renewal_that_went_through_is_no_alarm(self):
+        """ALERT-1 п. 2: a try that succeeded in the window and after the start of this very certificate — what was read
+        is older than the renewal: no alarm, not «попыток не было, хотя таймер включён» (stand C1, Н-62)."""
+        node, got = self.run_cert(self.ip_try(17, True, 0.5, 1))
+        self.assertEqual(got, ["ok"])
+        self.assertEqual(node.evs("cert"), [])
+        _n, got = self.run_cert(self.ip_try(None, True, 0.5, 1, state="expired"))
+        self.assertEqual(got, ["crit"])                                     # an expired one is always an alarm
+
+    def test_the_text_says_which_try(self):
+        """ALERT-1 п. 2: a try before this certificate (stand C1: a certificate of 18 h put after the try of 17:59) — «не
+        запускалось после выпуска, последняя попытка — N ч назад»; no try at all — «попыток не было»; a try that failed
+        — its reason."""
+        node, got = self.run_cert(self.ip_try(17, True, 4, 1))
+        self.assertEqual(got, ["crit"])
+        f = node.rs("cert")["find"]
+        self.assertEqual((f["key"], f["args"]["ago"]), ("gw_host.find.cert_ip.crit_since", 4))
+        text = H.say(f, "ru")
+        self.assertIn("последняя попытка — 4 ч назад", text)
+        self.assertNotIn("попыток не было", text)
+        node, _ = self.run_cert(self.ip_try(40, True, 100, 101))           # the timer stopped after the issue
+        self.assertEqual(node.rs("cert")["find"]["key"], "gw_host.find.cert_ip.warn_since")
+        node, _ = self.run_cert(self.ip_try(17, None, 0, 0, try_at=None))
+        self.assertEqual(node.rs("cert")["find"]["key"], "gw_host.find.cert_ip.crit_notry")
+        self.assertIn("попыток не было", H.say(node.rs("cert")["find"], "ru"))
+        node, _ = self.run_cert(self.ip_try(17, False, 0.5, 1, reason="challenge"))
+        self.assertEqual(node.rs("cert")["find"]["args"]["reason"], H.msg("gw_host.reason.challenge"))
+
+    def test_the_renewal_clears_at_once(self):
+        """ALERT-1 п. 1 (Н-62): renewed a minute after the alarm — «снова в норме» goes out in that round, not after
+        the 15 min of the antispam (a certificate does not flap)."""
+        node = Node()
+        node.tick(hour=True, certs=[self.ip_try(17, True, 4, 1)])
+        self.assertEqual(node.level("cert"), "crit")
+        node.tick(dt=60.0, hour=True, certs=[dict(self.ip_try(159, True, 0, 1), state="valid")])
+        self.assertEqual(node.level("cert"), "ok")
+        self.assertEqual([e["key"] for e in node.evs("cert")], ["gw_host.event.raise", "gw_host.event.clear"])
+        self.assertEqual(H.light(node.st, "ru")["alarms"], [])
+        self.assertFalse(H.RULES["cert"]["quiet_down"])
+        self.assertTrue(all(r["quiet_down"] for r in H.HOST_RULES if r["id"] != "cert"))
 
     def test_site_certificate_has_no_problem(self):
         node = Node()

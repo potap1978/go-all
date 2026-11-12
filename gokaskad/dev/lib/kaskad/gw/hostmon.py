@@ -72,10 +72,23 @@ MIB = 1024 ** 2
 
 # К2-3: the floor of the rule «Повторы TCP» in its window of 5 min. 10 000 segments ≈ 33/s ≈ 14 MB at the MSS — less
 # is a quiet node, its share is the noise of a few dead connections; 500 resent ≈ 1.7/s — more than the ≤ 15 retries
-# each of 2–3 connections of scanners make (tcp_retries2), while the loss of 2 % on a channel under load (≥ 25 000
-# segments) gives that many anyway
+# each of 2–3 connections of scanners make (tcp_retries2), while the loss of RETRANS_WARN % on a channel under load
+# (≥ RETRANS_MIN_OUT segments) gives that many anyway
 RETRANS_MIN_OUT = 10000
 RETRANS_MIN_BAD = 500
+# ALERT-1 п. 6 (owner 11.11: «по дефолту мы не сообщаем о TCP-потерях до 10 %, а то начинает орать уже при 2–3 %»):
+# resent below 10 % of the segments is no warning, no event, no colour — the number is still shown; the warning goes
+# below 7.5 % (the hysteresis of before: ×5, 2 → 1.5), the draft crit ×5 too (5/4 → 25/20, still not acting)
+RETRANS_WARN = [10, 7.5]
+RETRANS_CRIT_DRAFT = [25, 20]
+# ALERT-1 (owner 11.11: the push of «Часы сбиты на 0,05 с»): the offset alarms from where a protocol of the node breaks,
+# not at 0.05 s. The narrowest window is 30 s — an exit of Shadowsocks 2022 refuses a request whose time is off by more
+# (SIP022); VMess — 120 s; the join of an exit node — 300 s (gw.nodes.flow.CLOCK_SKEW); TLS — about an hour (Let's
+# Encrypt backdates notBefore by 1 h); Reality checks the time only where an exit set maxTimeDiff (Kaskad sets none).
+# The offset of adjtimex() is the NTP residual the kernel slews — never past 0.5 s (MAXPHASE), the daemons step bigger
+# ones — so it no longer alarms by itself; an unsynchronised clock (it drifts without a bound) still does (``unsynced``)
+CLOCK_WARN = [30.0, 20.0]
+CLOCK_CRIT_DRAFT = [120.0, 120.0]
 RANK = {"ok": 0, "warn": 1, "crit": 2}
 REAL = ("ok", "warn", "crit")
 TEMP_WHY = ("error", "no_file", "noisy", "no_route")         # a temporary na — for the automaton like «wait»
@@ -86,11 +99,14 @@ CONTAINERS = ("lxc", "lxc-libvirt", "openvz", "docker", "podman", "systemd-nspaw
 
 
 def _rule(rid, group, metric, window_s=0, warn=None, crit=None, crit_draft=None, alarm=None, hold=1, min_n=0,
-          needs=None, draft=False, instant=False, every="round", unit="pct", down=False, ge=False, min_bad=0):
+          needs=None, draft=False, instant=False, every="round", unit="pct", down=False, ge=False, min_bad=0,
+          quiet_down=True):
+    # ``quiet_down`` False: «стало лучше» / «снова в норме» is told at once, not after the antispam window (§3.5) — a
+    # value that cannot flap (a certificate renewed: ALERT-1 п. 1)
     return {"id": rid, "group": group, "metric": metric, "window_s": window_s, "cover": COVER, "warn": warn,
             "crit": crit, "crit_draft": crit_draft, "alarm": alarm, "hold": hold, "min_n": min_n, "needs": needs,
             "draft": draft, "instant": instant, "every": every, "unit": unit, "down": down, "ge": ge,
-            "min_bad": min_bad}
+            "min_bad": min_bad, "quiet_down": quiet_down}
 
 
 # One line — one row of SPEC §2 (data, not code). ``crit`` None and ``crit_draft`` set: the threshold has no source,
@@ -121,16 +137,16 @@ HOST_RULES = (
     # К2-3 (T-KT2): on a quiet node 2–3 connections of scanners (FIN-WAIT, 90 % of their bytes resent) gave 7–8 % — the
     # share means something only with traffic: ≥ RETRANS_MIN_OUT segments sent and ≥ RETRANS_MIN_BAD resent in 5 min
     # (SYN/SYN-ACK resent not counted: hostprobe ``syn_retrans``); still a draft (warn, no push) till the calibration
-    _rule("retrans", "net", "retrans", 300, warn=[2, 1.5], crit_draft=[5, 4], draft=True, min_n=RETRANS_MIN_OUT,
-          min_bad=RETRANS_MIN_BAD),
+    _rule("retrans", "net", "retrans", 300, warn=RETRANS_WARN, crit_draft=RETRANS_CRIT_DRAFT, draft=True,
+          min_n=RETRANS_MIN_OUT, min_bad=RETRANS_MIN_BAD),
     _rule("listen", "net", "listen", 60, warn=[1, 0.5], crit=[5, 2], alarm="crit", unit="per_s"),
     _rule("conntrack", "conntrack", "conntrack_pct", warn=[90, 85], crit=[95, 90], alarm="crit", hold=3,
           instant=True, needs="conntrack"),
     _rule("fd", "conntrack", "fd", warn=[70, 65], crit=[90, 85], alarm="crit", hold=3, instant=True, every="minute"),
-    _rule("clock", "clock", "clock", warn=[0.05, 0.03], crit_draft=[1.0, 1.0], alarm="warn", hold=3, instant=True,
+    _rule("clock", "clock", "clock", warn=CLOCK_WARN, crit_draft=CLOCK_CRIT_DRAFT, alarm="warn", hold=3, instant=True,
           every="minute", unit="s"),
     _rule("cert", "cert", "cert", warn=[14, 14], crit=[7, 7], alarm="crit", instant=True, every="hour",
-          unit="days", down=True),
+          unit="days", down=True, quiet_down=False),
     _rule("loss", "loss", "loss", LOSS_SPAN, warn=[2, 1], crit_draft=[10, 5], alarm="warn", needs="probes"),
     _rule("rtt", "loss", "rtt", LOSS_SPAN, warn=[3, 2], unit="x", needs="probes"),
     _rule("anchor", None, "anchor", LOSS_SPAN, warn=[10, 5], needs="probes"),
@@ -912,11 +928,15 @@ def _ev_cert(rule, st, s, rs, cfg, ctx, now, mono):
                 if c.get("state") != "expired":
                     continue
                 h = 0.0
-            at = _num(c.get("try_at"))
-            failed = c.get("try_ok") is False and at is not None and \
-                (now is None or at >= now - max(0.0, R - h) * 3600)     # a try after the start of the renewal
-            lvl = _sub_level(rs, "ip", ((h < R and failed) or h < 48, h >= R,
-                                        h < 24 or c.get("state") == "expired", h >= R))
+            at, start = _num(c.get("try_at")), _num(c.get("start_at"))
+            expired = c.get("state") == "expired"
+            in_win = at is not None and (now is None or at >= now - max(0.0, R - h) * 3600)   # after the renewal began
+            failed = c.get("try_ok") is False and in_win
+            # ALERT-1 п. 2: a try that succeeded in the window and after the start of this very certificate — the renewal
+            # went through and what was read is older than it (the next read has the new one): no alarm, not «не идёт»
+            renewed = c.get("try_ok") is True and in_win and (start is None or at >= start) and not expired
+            lvl = _sub_level(rs, "ip", (not renewed and ((h < R and failed) or h < 48), renewed or h >= R,
+                                        expired or (not renewed and h < 24), renewed or h >= R))
             code = c.get("reason") if failed else None
             text = c.get("try_text") if isinstance(c.get("try_text"), str) else ""
             if code in TEXT_REASONS and text:     # REV-3318a З9: the general words say less than the try itself
@@ -928,8 +948,11 @@ def _ev_cert(rule, st, s, rs, cfg, ctx, now, mono):
                     _find("cert_ip", lvl, "_noreason", hours=int(max(0, h)))
             elif c.get("timer") in ("off", "none") and h < R:
                 find = _find("cert_ip", lvl, "_notimer", hours=int(max(0, h)))    # nobody starts the renewal
+            elif h < R and at is not None and now is not None:
+                # ALERT-1 п. 2: there was a try, none since this certificate / the window began — when, not «попыток не было»
+                find = _find("cert_ip", lvl, "_since", hours=int(max(0, h)), ago=int(max(0.0, now - at) // 3600))
             elif h < R:
-                find = _find("cert_ip", lvl, "_notry", hours=int(max(0, h)))      # due, no try since the window
+                find = _find("cert_ip", lvl, "_notry", hours=int(max(0, h)))      # no try at all, the timer on
             else:
                 find = _find("cert_ip", lvl, "_noreason", hours=int(max(0, h)))
             got.append((lvl, "ip", find, h / 24.0))
@@ -1206,7 +1229,7 @@ def step(rs, cur, rule, ctx, now, mono):
         rs["pending"] = None
         rs["said"], rs["since"] = lvl, now
         return rs, _publish(rs, rule, ctx, "raise", lvl, said, mono)
-    if quiet:                                       # lower / clear within the window: the event waits, the view not
+    if quiet and rule.get("quiet_down", True):      # lower / clear within the window: the event waits, the view not
         rs["pending"] = lvl
         return rs, None
     rs["pending"] = None

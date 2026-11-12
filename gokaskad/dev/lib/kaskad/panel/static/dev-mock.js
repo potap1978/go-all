@@ -476,7 +476,7 @@
   }
   function githubDoc() {
     var g = db.github;
-    return { ok: true, set: g.set, source: g.source, ours: g.source === "bot" || g.source === "config", state: g.state, checked: g.checked, error: g.error, repo: "potap1978/go-all" };
+    return { ok: true, set: g.set, source: g.source, ours: g.source === "bot" || g.source === "config", state: g.state, checked: g.checked, error: g.error, repo: "anten-ka/kaskad-pro" };
   }
   // как userpage.status: ссылка полная, только когда панель открыта из интернета
   function pageDoc(u) {
@@ -3714,6 +3714,7 @@
     if (db.ps) return db.ps;
     var p = db.ps = { ver: {}, mtu: {}, tls: { vless: "1.2-1.3", sstp: "1.2-1.3", ocserv: "1.2-1.3" }, last: {}, marks: {}, pending: null, net: { last: null, ver: 1 }, staleOnce: psOn("stale") };
     if (psOn("mtuoff")) PS_S4.awg2 = 70;
+    if (psOn("s4small")) PS_S4.awg2 = 12;              // Н-6 (T-3318-recheck): узкий сегмент S4 — подпись над полосой
     Object.keys(PS_S4).forEach(function (k) { p.mtu[k] = psLimit(k) >= 1280 ? psLimit(k) : 1260; });
     if (psOn("wait")) {
       p.marks.wg = [{ id: "d-7ae67ae0", what: ["port"], hard: true }];

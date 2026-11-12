@@ -322,8 +322,19 @@ def status(runner=None):
         pass
     doc = store.status(ip)
     doc.update(ok=True, for_ip=ip, needed=needed(), timer=os.path.exists(gsys.unit_path(TIMER)), timer_state=timer_state(),
-               serving=store.serving_pair(ip) is not None if ip else False)
+               serving=store.serving_pair(ip) is not None if ip else False, **_panel_view())
     return doc
+
+
+def _panel_view():
+    """{"domain": the domain whose valid certificate the open mode serves, or None; "port": the port of the open mode}
+    — ``ipcert status`` says then that the IP certificate is only for an entry by the address (Н-69). Never raises."""
+    try:
+        from ..panel import conf
+        got = conf.site_cert()
+        return {"domain": got[0] if got is not None else None, "port": conf.load()["public"].get("port") or None}
+    except Exception:                                 # noqa: BLE001 — a line less, never a failed status
+        return {"domain": None, "port": None}
 
 
 def remove(runner=None):

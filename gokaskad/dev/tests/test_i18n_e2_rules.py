@@ -85,7 +85,7 @@ class EnglishTest(unittest.TestCase):
         self.assertIn("  geoip: no tag, source github, sha256 abababababab…", lines)
         self.assertIn("Russian networks: 12,345 (678 ranges), IPv6: 9, dropped: —", lines)
         self.assertIn("default: Russian sites direct (no lists yet — everything through the exit)", lines)
-        self.assertIn("block ads: yes; torrents: follow the route", lines)
+        self.assertIn("block ads: yes; torrent trackers and transfers: follow the route", lines)
         self.assertIn("  d-1 Phone                Russian sites direct (from the user)", lines)
         # M6 332c №11: дата — в общем формате с пометкой UTC, как в меню (год — только если не текущий)
         self.assertTrue(any(re.fullmatch(r"last update: Oct 4(, 2026)?, 09:42 UTC — error: geoip — timeout", l)
@@ -154,7 +154,7 @@ class RussianTest(unittest.TestCase):
         self.assertIn("сети России: 12 345 (диапазонов 678), IPv6: 9, отброшено: —", lines)
         self.assertIn("по умолчанию: Россия напрямую (пока списков нет — всё через выход)", lines)
         self.assertIn("  d-2 Laptop               всё через выход (по умолчанию)", lines)
-        self.assertIn("блокировать рекламу: да; торренты: по маршруту", lines)
+        self.assertIn("блокировать рекламу: да; торрент-трекеры и раздачи: по маршруту", lines)
         self.assertIn("таймер kaskad-gw-rules.timer: включён", lines)
         self.assertIn("nftset: нет — домены не учитываются", line)
         self.assertIn("по умолчанию: всё через выход", line)
@@ -187,10 +187,10 @@ class CliEnglishTest(RulesGwCase):
         self.assertEqual((rc2, out2.strip()), (0, "Default profile: everything through the exit."))
         self.assertEqual(rc3, 2)
         self.assertIn("the value is on or off, not 'maybe'", err3)
-        self.assertEqual((rc4, out4.strip()), (0, "Torrents: blocked."))
+        self.assertEqual((rc4, out4.strip()), (0, "Torrent trackers and transfers: blocked."))
         with use_lang("ru"):
             rc, out, _ = self.run_cli("rules", "block", "torrent", "off")
-        self.assertEqual(out.strip(), "Торренты: идут по маршруту.")
+        self.assertEqual(out.strip(), "Торрент-трекеры и раздачи: идут по маршруту.")
 
 
 

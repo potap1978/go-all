@@ -13,7 +13,9 @@
  "names.what.inbound": "Protocol label",
  "names.what.level": "Level name",
  "names.what.name": "Name",
+ "names.what.node": "Exit node name",
  "names.what.server": "Server name",
  "names.what.sub": "Subscription name",
+ "names.what.tag": "Exit node tag",
  "names.what.user": "User name"
 }

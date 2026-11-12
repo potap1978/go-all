@@ -125,6 +125,20 @@ class ProbeTest(IpCase):
         conf.save({"schema": 1, "public": {"on": False}})            # the open mode off: nobody uses it
         self.assertEqual(hostprobe._certs({}), [])
 
+    def test_the_panel_on_the_domain_no_alarm_of_the_ip(self):
+        """ALERT-1 п. 5: the domain's valid certificate serves the panel and the links (``conf.site_cert``) — the IP one
+        of the quick setup left on disk, renewal failing, says nothing anywhere (the light, the problems, the header, the
+        bot: all from this list); the renewal itself goes on while the open mode is on (old links by the address)."""
+        self.runner.on(["systemctl"], (0, "", ""))
+        self.issue()
+        store.note_try(False, "challenge", "порт 80 закрыт")
+        self.assertEqual([c["what"] for c in hostprobe._certs({})], ["ip"])
+        with mock.patch.object(conf, "site_cert", return_value=("example.com", "CRT", "KEY")):
+            self.assertEqual(hostprobe._certs({}), [])
+            self.assertTrue(ops.needed())                             # not «зря»: the address keeps its certificate
+        with mock.patch.object(conf, "site_cert", side_effect=RuntimeError("broken")):
+            self.assertEqual([c["what"] for c in hostprobe._certs({})], ["ip"])     # not known — as before
+
 
 class CardTest(IpCase):
     def test_the_card_says_why(self):
@@ -163,3 +177,36 @@ class CardTest(IpCase):
         store.note_try(False, "server", "token 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw2 failed")
         got = hostprobe._certs({})
         self.assertNotIn("AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw2", got[0]["try_text"])
+
+
+class ServedTest(IpCase):
+    """ALERT-1 п. 4 (Н-56): what the open mode answers with — from the files (``ipcert.store.status()`` for the IP)."""
+
+    def test_the_ip_one_the_domain_one_the_node_one(self):
+        from kaskad.panel import cli as pcli
+        from kaskad.site import ops as sops
+        self.assertEqual(conf.served_cert()["kind"], "node")
+        self.assertIsNone(pcli._ip_cert_line())
+        self.runner.on(["systemctl"], (0, "", ""))
+        self.issue()
+        got = conf.served_cert()
+        self.assertEqual((got["kind"], got["name"], got["until"]), ("ip", "1.1.1.1", store.status()["not_after"]))
+        self.assertIn("1.1.1.1", pcli._ip_cert_line())
+        self.assertIn("Let's Encrypt", pcli._ip_cert_line())
+        from tests.ipcert.fakeca import cert_pem
+        with mock.patch.object(conf, "site_cert", return_value=("example.com", cert_pem(hours=2000), "KEY")):
+            self.assertEqual(conf.served_cert()["kind"], "domain")
+            self.assertIsNone(pcli._ip_cert_line())
+        with mock.patch.object(conf, "site_cert", side_effect=RuntimeError("broken")):
+            self.assertIsNone(conf.served_cert())                     # never raises
+        with mock.patch.object(sops, "port80", return_value={"free": True, "who": ""}), \
+                mock.patch.object(sops, "port443", return_value={"free": True, "who": "", "shared443": None}), \
+                mock.patch.object(sops.acme, "have_certbot", return_value=False):
+            doc = sops.status(self.runner)
+        self.assertEqual(doc["panel_cert"]["kind"], "ip")
+        self.assertEqual(doc["node_kinds"], [])                       # no SSTP / OpenConnect here
+        conf.save({"schema": 1, "public": {"on": False}})
+        with mock.patch.object(sops, "port80", return_value={"free": True, "who": ""}), \
+                mock.patch.object(sops, "port443", return_value={"free": True, "who": "", "shared443": None}), \
+                mock.patch.object(sops.acme, "have_certbot", return_value=False):
+            self.assertIsNone(sops.status(self.runner)["panel_cert"])   # the open mode off: no line

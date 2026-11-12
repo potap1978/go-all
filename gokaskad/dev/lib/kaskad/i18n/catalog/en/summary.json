@@ -14,7 +14,7 @@
  "summary.advice.gw_unfinished": "The gateway install was interrupted — finish it: 17 → 6.",
  "summary.advice.gw_xray_ru_open": "The watchdog won’t fix this: stop the xray process by hand or reboot the server, then run kaskadctl gw apply; details — 17 → 5 “Status”.",
  "summary.advice.host": "The cause and the advice — 22 “Server load & network”.",
- "summary.advice.host_cert": "The IP address certificate is not renewing: the cause — 22; the “IP certificate” section of the web panel.",
+ "summary.advice.host_cert": "Cause and what to do — kaskadctl ipcert status or item 22.",
  "summary.advice.host_clock": "Turn on time sync (timedatectl set-ntp true); details — 22.",
  "summary.advice.host_conntrack": "Connections or open files are near the limit: details — 22 “Server load & network”.",
  "summary.advice.host_cpu": "What loads the processor and what to do — 22 “Server load & network”.",

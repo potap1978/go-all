@@ -93,8 +93,8 @@ ctl_log | grep -qx 'rules default all_exit' && ctl_log | grep -qx 'rules block t
   && printf '%s' "$s" | grep -q 'No such item: enter a number from 1 to 5, 0 — back.' && printf '%s' "$s" | grep -q '^\[OK\] Default profile: all via exit.$' \
   && ok "17 → 8 на английском: списки, профиль по умолчанию, пункты, «No such item», kaskadctl rules default|block|update" || bad "17 → 8 на английском" "$(ctl_log) | $s"
 o=$(printf '0\n' | lib h3_ru k3_rules_menu 2>&1 | strip)
-printf '%s' "$o" | grep -q '^По умолчанию: Россия напрямую (пока списков нет — всё через выход)$' && printf '%s' "$o" | grep -q '^ 3) Торренты: по маршруту устройства → блокировать$' \
-  && ok "17 → 8 по-русски — прежний текст" || bad "17 → 8 по-русски" "$o"
+printf '%s' "$o" | grep -q '^По умолчанию: Россия напрямую (пока списков нет — всё через выход)$' && printf '%s' "$o" | grep -q '^ 3) Торрент-трекеры и раздачи: по маршруту устройства → блокировать$' \
+  && ok "17 → 8 по-русски — прежний текст, переключатель — «Торрент-трекеры и раздачи» (TORRENT-1)" || bad "17 → 8 по-русски" "$o"
 : > "$CALLS/kaskadctl.log"; o=$(printf '7\n2\n' | lib h3_en k3_rules_target device d-00000001 Phone 2>&1)
 en_clean "профиль правил устройства (пользователи → 10)" "$o"
 printf '%s' "$o" | strip | grep -q '^Routing rules for “Phone”: now Russian sites direct (from the user)$' && ctl_log | grep -qx 'rules profile device d-00000001 ru_direct' \

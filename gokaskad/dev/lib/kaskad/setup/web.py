@@ -444,6 +444,78 @@ def api_ux_mcp_del(req):
     return _ux().mcp_key_del(req)
 
 
+# «Поставить выход на свой сервер» of the stage «Выходы» (NODE-WZ): the window «Добавить ноду выхода» of the panel
+# (pages/nodes.js — one file) with the panel's own handlers (kaskad.panel.nodes) behind the wizard's session — the same
+# checks as the panel's: the session (here — the wizard's, after its password is set), X-Kaskad-Admin (csrf), the Origin
+# — here a write needs it present and our own (a missing one is refused too). Only what the window needs: the list (the
+# ring of the installation), the add session and «Проверить снова»; the access of the products (secrets), the removal
+# and the exits of a node stay the panel's. The root password — a text/plain body streamed into a buffer (body="stream":
+# the server lets it unread only with a live session of the wizard), never JSON, never a str here.
+def _pn():
+    from ..panel import nodes as pnodes
+    return pnodes
+
+
+def _own_origin(req):
+    origin = str((req.headers or {}).get("origin") or "").strip().lower()
+    if not origin or origin != "%s://%s" % (req.scheme, str((req.headers or {}).get("host") or "").strip().lower()):
+        raise HttpError(403, tr("panel.server.foreignOrigin"), code="origin")
+
+
+def _nodes_write(req):
+    need(req)
+    _own_origin(req)
+    if not model.load()["password_set"]:
+        raise HttpError(409, tr("setup.web.passwordFirst"), data={"reason": "password_first"})
+
+
+_NODE_PW_MAX = 64 + 1 + 512                          # = kaskad.panel.nodes.PW_BODY_MAX (a test holds them equal)
+
+
+@route("GET", r"/api/setup/ux/nodes", auth="public")
+def api_ux_nodes(req):
+    need(req)
+    return _pn().nodes_list(req)
+
+
+@route("POST", r"/api/setup/ux/nodes/add", auth="public", csrf=True)
+def api_ux_nodes_add(req):
+    _nodes_write(req)
+    return _pn().nodes_add(req)
+
+
+@route("POST", r"/api/setup/ux/nodes/add/state", auth="public", csrf=True)
+def api_ux_nodes_state(req):
+    _nodes_write(req)
+    return _pn().nodes_add_state(req)
+
+
+@route("POST", r"/api/setup/ux/nodes/add/answer", auth="public", csrf=True)
+def api_ux_nodes_answer(req):
+    _nodes_write(req)
+    return _pn().nodes_add_answer(req)
+
+
+@route("POST", r"/api/setup/ux/nodes/add/password", auth="public", csrf=True, body="stream", body_max=_NODE_PW_MAX)
+def api_ux_nodes_password(req):
+    _nodes_write(req)
+    if req.rfile is None:                            # not streamed (no live session when the server looked) — nothing
+        raise HttpError(401, tr("setup.web.signInNeeded"), data={"auth": "required"})
+    return _pn().nodes_add_password(req)
+
+
+@route("POST", r"/api/setup/ux/nodes/add/cancel", auth="public", csrf=True)
+def api_ux_nodes_cancel(req):
+    _nodes_write(req)
+    return _pn().nodes_add_cancel(req)
+
+
+@route("POST", r"/api/setup/ux/nodes/(?P<id>n-[0-9a-f]{8})/retry", auth="public", csrf=True)
+def api_ux_nodes_retry(req):
+    _nodes_write(req)
+    return _pn().node_retry(req)
+
+
 @route("POST", r"/api/setup/finish", auth="public", csrf=True)
 def api_finish(req):
     need(req)

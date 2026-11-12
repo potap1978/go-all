@@ -2,6 +2,7 @@
 
 **Каскадный менеджер VPN / Proxy с Telegram-ботом, мониторингом, GeoIP и live ping.**
 
+> Канал: [YouTube @antenkaru](https://www.youtube.com/@antenkaru)
 
 **Не разбираетесь в серверах и терминале?** → [ИНСТРУКЦИЯ_ДЛЯ_ПОЛЬЗОВАТЕЛЯ.md](ИНСТРУКЦИЯ_ДЛЯ_ПОЛЬЗОВАТЕЛЯ.md) — пошагово простыми словами.
 
@@ -93,11 +94,270 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## Kaskad 3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17 и 3.3.7.18)
+## Kaskad 3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19 и 3.3.7.21)
 
 Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.3.7.21 — ноды выхода в панели и мастере: окно добавления, дерево с названием и тегами, выдать и удалить выход, удалить ноду двумя путями, взять выходы уже стоящего продукта; без ложных тревог; активность SOCKS5; торренты закрыты и по протоколу**
+
+- Окно «Добавить ноду выхода». «Выходы» → «Ключи и подписки» → «Добавить ноду выхода» — три шага: «Подключение»
+  (адрес, отпечаток ключа ноды — «Совпадает», потом пароль root; «Другой способ» — порт SSH и вход ключом), «Что
+  ставим» (продукты, «Настроить», согласие с условиями; отказ проверки ноды — с причиной) и «Установка» — кольцо из
+  пяти этапов: «Подключение», «Передача», «Установка», «Выходы», «Проверка связи». Пароль root отправляется только
+  после «Совпадает» и не попадает ни в аргументы команд, ни в журнал, ни на диск. Окно можно закрыть — установка
+  продолжится; 30 минут без ответа до начала установки — то же, что «Отмена». Добавление на сервере идёт одно: другое
+  окно предложит «Отменить то добавление». На «Готово» — «Показать доступ» (вход в панели продуктов, один раз).
+  Нода выхода — первый путь: в мастере «Быстрый старт», этап «Выходы», — «Поставить выход на свой сервер» (ключ —
+  ниже, в «Уже есть ключ или подписка?»); в «Ключи и подписки» и «Все выходы» первая — «Добавить ноду выхода», на
+  телефоне — зелёный «+» раздела «Выходы». Файлы ноды (goInstaller и продукты) — с ветки `test`, если ветка
+  обновлений Kaskad `test`, `dev` или не записана; с `main` — только если записана `main`. Установка из `test` сама
+  записывает `KASKAD_BRANCH="test"`, а сервер из `test` без этой строки записывает её при обновлении (меню 11). Отказ
+  ноды в мастере — с причиной, кодом и «Проверить снова» (окно на тот же адрес); под кольцом — «шаг продукта N из M».
+- Нода — дерево в «Все выходы», как в «Пользователях». В строке ноды — её название (до 40 знаков; без названия —
+  адрес ноды) и теги (до 5, каждый до 20 знаков: например страна, хостинг, назначение), под ней — её выходы.
+  Состояние — по выходам: «работает», «работают 2 из 3» или «не отвечает»; так же считает и «Проверить снова». В меню
+  «⋯» ноды — «Добавить выход», «Проверить снова», «Переименовать», «Теги», «Удалить ноду»; в kaskadctl —
+  `kaskadctl gw exit-node rename <нода> <название>` и `kaskadctl gw exit-node tag <нода> --set <теги>`. Название и
+  теги видны в «Все выходы», «Ключи и подписки» и в выборе выхода маршрута; поиск находит ноду по названию, тегу и
+  адресу, тег — фильтром. Ноды свёрнуты, раскрытые помнятся в браузере; нод больше трёх — «Развернуть все» и
+  «Свернуть все». На телефоне строка ноды открывает нижний лист с её выходами. MCP название и теги не меняет.
+- Выдать и удалить выход ноды. «Добавить выход» (`kaskadctl gw exit-node exit-add <нода>`, `--product`, `--addr`,
+  `--profile`) — продукт, адрес ноды и у goAmnezia Pro профиль AmneziaWG (3.1, 2.0 или 1.5 — из тех, что есть на
+  ноде) на выбор, ключ сразу в пул; на адресе — один выход продукта и профиля: если он уже есть на ноде, Kaskad берёт
+  его ключ снова, а не заводит второй; отказ продукта — с причиной. «Удалить выход» (корзина,
+  `gw exit-node exit-del <нода>`) удаляет выход и его пользователя в продукте на ноде; нода не ответила — «Убрать
+  только из Kaskad» (`--local`). MCP выходы нод не выдаёт и не удаляет: только панель и kaskadctl. Нода, добавленная
+  на 3.3.7.19, этого не умеет (на ней старый посредник Kaskad): Kaskad так и пишет и просит удалить ноду и добавить
+  её заново.
+- Удалить ноду — двумя путями. «Удалить ноду» (`gw exit-node del <нода>`): «Убрать из Kaskad» — выходы уходят из
+  пула, их пользователи — из продукта, продукт остаётся на ноде («Оставить выходы ключами», `--keep-exits` — выходы
+  остаются обычными ключами); «Удалить всё с ноды» (`--purge`) — Kaskad откатывает свою установку и убирает свой
+  вход, только у ноды, которую ставил Kaskad. Пока идёт откат, нода — «удаляется с ноды», потом её запись уходит, а
+  панель сама, без обновления страницы, показывает окном, что удалено и что осталось на ноде (общие пакеты — Docker,
+  nginx, certbot и другие — Kaskad не трогает). Откат не удался — строка ноды остаётся с причиной и «Проверить
+  снова». До подтверждения Kaskad называет, чьи маршруты идут через выходы ноды. В kaskadctl по умолчанию — «Отмена»,
+  для скриптов — `--yes`. Войти на ноду нельзя (сменился ключ сервера, отказ входа) — Kaskad называет причину и что
+  убрать на ноде руками, пароль не спрашивает.
+- Взять выходы уже стоящего продукта. На ноде уже стоит goAmnezia Pro или goVLESS (например, после «Убрать из
+  Kaskad») — окно предлагает «Взять выходы с установленного», kaskadctl — `gw exit-node add --take`: Kaskad заводит в
+  продукте своих пользователей и кладёт их ключи в пул, ничего не ставя; настройки продукта не меняются. У goAmnezia
+  Pro берётся каждый включённый профиль AmneziaWG (3.1, 2.0, 1.5); профиль, от которого продукт отказался, Kaskad
+  называет с причиной, остальные берёт. Продукт на ноде этого не умеет — вариант недоступен, с причиной. «Удалить
+  всё с ноды» у такой ноды нет.
+- Тревоги о сертификатах — только по делу. Пока сертификат домена годен, о сертификате IP-адреса тревоги нет: ни в
+  «Обзоре», ни в шапке SSH-меню, ни в пунктах 21 и 22, ни в сообщениях бота (`kaskadctl ipcert status` по-прежнему
+  показывает его срок и попытки). После продления сертификата IP или домена предупреждение уходит в том же круге
+  проверки, до 10 секунд (бот при выключенном шлюзе — за минуту), а «снова в норме» приходит сразу.
+- Тексты о сертификатах. Если продление пробовали раньше выпуска этого сертификата, проверка так и пишет:
+  «продление не запускалось после выпуска этого сертификата (последняя попытка — N ч назад)». Совет в шапке SSH-меню —
+  «Причина и что делать — kaskadctl ipcert status или пункт 22.», к сертификату сайта — «Настройки → Домен и сайт»
+  (раздела «Сайт» в панели нет). `kaskadctl ipcert status` пишет «не продлевается — последняя попытка не удалась»
+  и что панель по адресу отдаёт сейчас; из отказов Let’s Encrypt убрано неверное «работаем на своём сертификате».
+  Без домена `kaskadctl site status`, `kaskadctl panel status`, `kaskadctl panel public on` и «Настройки → Домен и
+  сайт» называют сертификат, которым панель отвечает на самом деле: Let’s Encrypt для IP-адреса или самоподписанный
+  сертификат узла.
+- Повторы TCP — с 10%. Предупреждение «Повторы TCP» — с 10% повторно отправленных сегментов (было с 2%),
+  снимается ниже 7,5%. Ниже 10% нет ни предупреждения, ни события, ни «Требует внимания», ни жёлтого «Здоровья
+  сервера»; цифра в проверке видна, как раньше. Оценка сервера 0–1000 не меняется.
+- Часы сервера — от 30 секунд. Тревога о сбитых часах — с расхождения 30 с (было 0,05 с), снимается ниже 20 с: с
+  30 с отказывают выходы Shadowsocks 2022, с 2 минут — VMess. «Часы сервера не синхронизированы» — тревога, как
+  раньше.
+- xray без устройств — не сбой. Когда через xray шлюза ничего не идёт (например, удалено последнее устройство SOCKS5),
+  Kaskad его останавливает, и проверка шлюза больше не пишет «xray шлюза (…) не работает…»; `kaskadctl gw status` —
+  «xray: остановлен — не нужен: через него сейчас ничего не идёт». Нужен и упал — тревога, как раньше.
+- Активность SOCKS5. Трафик устройств SOCKS5 попадает в активность пользователя, как у VLESS и Hysteria2: видно, в
+  сети ли устройство, когда было и сколько передало (раньше там был ноль, даже когда трафик шёл). Считается TCP: UDP
+  через SOCKS5 xray пользователю не приписывает.
+- Торрент-трекеры и раздачи. Переключатель «Торренты» («Правила» → «Блокировка», SSH-меню,
+  `kaskadctl rules block torrent on`) называется «Торрент-трекеры и раздачи» и закрывает не только трекеры и сайты
+  из списка: шлюз отбрасывает поиск раздач по DHT, UDP-трекеры и открытое рукопожатие BitTorrent у WireGuard,
+  AmneziaWG, L2TP, SSTP, OpenConnect и IKEv2 (DNS их устройств идёт только через шлюз, DoT и DoH публичных DNS
+  закрыты), xray — рукопожатие у SOCKS5, VLESS, TrustTunnel и Hysteria2. К списку RoscomVPN добавлен свой список
+  Kaskad: rutracker с адресами анонса t-ru.org, rutor, nnm-club, kinozal, The Pirate Bay, 1337x, зеркала RARBG, YTS,
+  TorrentGalaxy, nyaa, EZTV и открытые трекеры. Он действует и без скачанных списков, а при обновлении правил к нему
+  добавляется публичный список ngosang/trackerslist — его трекеры закрыты и по имени, и по адресу с портом. Анонс
+  HTTP-трекера (`GET /announce?info_hash=`) тоже отбрасывается. Не блокируются: раздачи, начатые до включения, —
+  обмен с уже найденными пирами по шифрованному каналу; трекеры по HTTPS и частные трекеры с ключом в адресе, которых
+  нет в списках; у SOCKS5, VLESS, TrustTunnel и Hysteria2 — ещё DHT и UDP-трекеры через VLESS-выход и свой DNS
+  устройства. Выключен — всё как раньше.
+- «Обзор» на английском. После переключения панели на English «Обзор» иногда показывал служебные ключи вместо
+  текста — теперь текст на месте.
+
+*In English.* **3.3.7.21 — exit nodes in the panel and the wizard: the add window, a tree with names and tags, give and delete an exit, delete an exit node two ways, take the exits of a product already there; no false alarms; SOCKS5 activity; torrents closed by protocol too**
+
+- The window "Add exit node". "Exits" → "Keys and subscriptions" → "Add exit node" — three steps: "Connect" (the
+  address, the fingerprint of the exit node key — "Matches", then the root password; "Another way" — the SSH port and
+  signing in with a key), "What to install" (the products, "Customize", accepting the terms; a refusal of the exit
+  node check comes with its reason) and "Install" — a ring of five stages: "Connect", "Transfer", "Install", "Exits",
+  "Connection check". The root password is sent only after "Matches" and never goes into command arguments, the
+  journal or the disk. The window may be closed — the installation goes on; 30 minutes without an answer before the
+  installation starts are the same as "Cancel". One add at a time on the server: another window offers "Cancel that
+  one". On "Done" — "Show access" (the sign-in of the product panels, once).
+  The exit node is the first way: in the wizard "Quick Start", the stage "Exits" — "Install an exit on my server"
+  (a key — below, in "Already have a key or a subscription?"); in "Keys and subscriptions" and "All exits" the
+  first button is "Add exit node", on a phone — the green "+" of "Exits". The files of an exit node (goInstaller and
+  the products) come from the branch `test` when the update branch of Kaskad is `test`, `dev` or not written; from
+  `main` — only when `main` is written. An install from `test` writes `KASKAD_BRANCH="test"` itself, and a server from
+  `test` without that line writes it on update (menu 11). A refused exit node in the wizard shows its reason, its code
+  and "Check again" (the window on the same address); under the ring — "product step N of M".
+- An exit node is a tree in "All exits", as in "Users". Its row has its name (up to 40 characters; without a name —
+  the address of the exit node) and its tags (up to 5, each up to 20 characters: for example a country, a hosting
+  provider, a purpose), under it — its exits. The state is by its exits: "works", "2 of 3 work" or "not responding";
+  "Check again" counts the same way. The menu "⋯" of the exit node — "Add an exit", "Check again", "Rename", "Tags",
+  "Delete exit node"; in kaskadctl — `kaskadctl gw exit-node rename <node> <name>` and
+  `kaskadctl gw exit-node tag <node> --set <tags>`. The name and the tags show in "All exits", "Keys and
+  subscriptions" and the exit choice of a route; the search finds an exit node by its name, tag and address, a tag
+  is a filter. Exit nodes are collapsed, the opened ones are remembered in the browser; more than three exit nodes —
+  "Expand all" and "Collapse all". On a phone the row of an exit node opens a bottom sheet with its exits. MCP does
+  not change the name or the tags.
+- Give and delete an exit of an exit node. "Add an exit" (`kaskadctl gw exit-node exit-add <node>`, `--product`,
+  `--addr`, `--profile`) — the product, an address of the exit node and for goAmnezia Pro the AmneziaWG profile (3.1,
+  2.0 or 1.5 — of those the exit node has) to choose, the key goes straight to the pool; one exit of a product and a
+  profile per address: if it is on the exit node already, Kaskad takes its key again instead of creating a second
+  one; a refusal of the product comes with its reason. "Delete exit" (the trash, `gw exit-node exit-del <node>`)
+  deletes the exit and its user in the product on the exit node; the exit node did not answer — "Remove from Kaskad
+  only" (`--local`). MCP neither gives nor deletes exits of exit nodes: only the panel and kaskadctl do. An exit
+  node added on 3.3.7.19 cannot do it (it has an old Kaskad helper): Kaskad says so and asks to delete the exit node
+  and add it again.
+- Delete an exit node — two ways. "Delete exit node" (`gw exit-node del <node>`): "Remove from Kaskad" — the exits
+  leave the pool, their users leave the product, the product stays on the exit node ("Keep exits as keys",
+  `--keep-exits` — the exits stay as ordinary keys); "Delete everything from the exit node" (`--purge`) — Kaskad rolls
+  back its installation and removes its way in, only for an exit node Kaskad installed. While the rollback runs the
+  exit node is "being removed from the exit node", then its record goes, and the panel itself, without reloading
+  the page, shows in a window what was removed and what is left on the exit node (shared packages — Docker, nginx,
+  certbot and others — Kaskad does not touch). The rollback failed — the row of the exit node stays with the cause
+  and "Check again". Before you confirm Kaskad says whose routes go through the exits of the exit node. In kaskadctl
+  the default is "Cancel", for scripts — `--yes`. No way to sign in to the exit node (the server key changed, the
+  sign-in refused) — Kaskad names the cause and what to remove on the exit node by hand, and asks for no password.
+- Take the exits of a product already there. goAmnezia Pro or goVLESS is on the exit node already (for example, after
+  "Remove from Kaskad") — the window offers "Take exits from the installed product", kaskadctl —
+  `gw exit-node add --take`: Kaskad creates its users in the product and puts their keys into the pool, installing
+  nothing; the settings of the product do not change. Of goAmnezia Pro every AmneziaWG profile that is on (3.1, 2.0,
+  1.5) is taken; a profile the product refuses Kaskad names with its reason and takes the others. The product
+  on the exit node cannot do it — the choice is unavailable, with the reason. Such an exit node has no "Delete
+  everything from the exit node".
+- Certificate alarms — only when they matter. While the domain certificate is valid there is no alarm about the IP
+  address certificate: not in "Overview", the header of the SSH menu, items 21 and 22 or the messages of the bot
+  (`kaskadctl ipcert status` still shows its term and tries). After the IP or domain certificate is renewed the
+  warning goes within the same round of the check, up to 10 seconds (the bot with the gateway off — within a minute),
+  and "back to normal" comes at once.
+- The certificate texts. When a renewal was tried before this certificate was issued, the check says so: "no renewal
+  was tried since this certificate was issued (the last try was N h ago)". The tip in the header of the SSH menu is
+  "Cause and what to do — kaskadctl ipcert status or item 22.", for the site certificate — "Settings → Domain and
+  site" (the panel has no section "Site"). `kaskadctl ipcert status` says "not renewing — the last try failed" and
+  what the panel serves on the address now; the wrong "Kaskad keeps its own certificate" is gone from the refusals of
+  Let’s Encrypt. Without a domain `kaskadctl site status`, `kaskadctl panel status`, `kaskadctl panel public on` and
+  "Settings → Domain and site" name the certificate the panel really serves: Let’s Encrypt for the IP address or the
+  self-signed certificate of the node.
+- TCP retransmits — from 10%. The warning "TCP retransmits" comes from 10% of segments sent again (before — from
+  2%) and goes below 7.5%. Below 10% there is no warning, no event, no "Needs attention" and no yellow "Server
+  health"; the number is shown in the check as before. The server score 0–1000 does not change.
+- The server clock — from 30 seconds. The alarm about a clock that is off comes from 30 s (before — 0.05 s) and goes
+  below 20 s: from 30 s Shadowsocks 2022 exits refuse, from 2 minutes — VMess. "The server clock is not synchronised"
+  is an alarm as before.
+- xray without devices is no fault. When nothing goes through the gateway xray (for example, the last SOCKS5 device
+  was deleted), Kaskad stops it, and the check of the gateway no longer says "Gateway xray (…) is down…";
+  `kaskadctl gw status` — "xray: stopped — not needed: nothing goes through it now". Needed and down — an alarm as
+  before.
+- SOCKS5 activity. The traffic of SOCKS5 devices goes into the activity of a user, as with VLESS and Hysteria2: it
+  shows whether a device is online, when it was and how much it sent (before — zero, even while traffic went). TCP
+  is counted: xray does not tie UDP over SOCKS5 to a user.
+- Torrent trackers and transfers. The switch "Torrents" ("Routing rules" → "Blocking", the SSH menu,
+  `kaskadctl rules block torrent on`) is now "Torrent trackers and transfers" and closes more than the trackers and
+  sites from the list: the gateway drops finding peers over DHT, UDP trackers and the plain BitTorrent handshake of
+  WireGuard, AmneziaWG, L2TP, SSTP, OpenConnect and IKEv2 (the DNS of their devices goes only through the gateway, DoT
+  and DoH of public DNS are closed), xray — the handshake of SOCKS5, VLESS, TrustTunnel and Hysteria2. Kaskad adds a
+  list of its own to that of RoscomVPN: rutracker with its announce hosts t-ru.org, rutor, nnm-club, kinozal,
+  The Pirate Bay, 1337x, RARBG mirrors, YTS, TorrentGalaxy, nyaa, EZTV and open trackers. It works without downloaded
+  lists too, and an update of the rules adds the public list ngosang/trackerslist — its trackers are closed by name
+  and by address with the port. The announce of an HTTP tracker (`GET /announce?info_hash=`) is dropped as well. Not
+  blocked: transfers started before the switch — exchange with peers already found over an encrypted connection;
+  HTTPS trackers and private trackers with a key in the address that are not on the lists; for SOCKS5, VLESS,
+  TrustTunnel and Hysteria2 also DHT and UDP trackers through a VLESS exit and the device’s own DNS. Off — everything
+  as before.
+- "Overview" in English. After the panel was switched to English, "Overview" sometimes showed service keys instead of
+  the text — now the text is in place.
+
+**3.3.7.19 — ноды выхода: goAmnezia Pro и goVLESS на ваш зарубежный сервер из Kaskad, IPv6 не уходит мимо выхода AmneziaWG, исправления панели**
+
+- Ноды выхода. Нода выхода — ваш сервер за рубежом (от 2 ГБ памяти, amd64, Ubuntu 24.04 или Debian 12 и новее).
+  Kaskad сам входит на неё по SSH, ставит через goInstaller goAmnezia Pro, goVLESS или оба и кладёт их выходы в пул —
+  копировать ключи руками не нужно. Пока — из SSH: меню 17 → 3 → «Ноды выхода» или `kaskadctl gw exit-node add`;
+  окно в панели будет позже. MCP ноды не добавляет: вход на сервер по SSH — только из SSH-меню или kaskadctl.
+- Вход на ноду. До пароля Kaskad показывает отпечаток ключа ноды и спрашивает, совпадает ли он с тем, что показывает
+  хостер. Пароль root вводится скрыто (для скриптов — одной строкой из stdin, `--password-stdin`) и не попадает ни в
+  аргументы команд, ни в журнал, ни на диск. Вместо пароля можно добавить на ноде строку ключа для root: она действует
+  60 минут, Kaskad уберёт её сам. Дальше Kaskad ходит на ноду под своим пользователем kaskad с узким списком команд.
+- Установка. Условия продуктов показываются и принимаются до установки (`--accept-terms` — для скриптов).
+  Установочные файлы собираются на этом сервере по ключу GitHub из настроек — ключ на ноду не уходит. Ветка
+  goInstaller и продуктов — по ветке обновлений Kaskad: сервер на `main` берёт `main`, на `test` или `dev` — `test`;
+  другую задаёт `--ref`. С какой ветки собраны файлы, видно на экране и в журнале. Вход в панели продуктов
+  показывается один раз и только в терминале. Выходы ноды попадают в группу на выбор (`--group`).
+- Управление нодами: `kaskadctl gw exit-node list` — ноды и их состояние, `gw exit-node show <нода>` — подробно,
+  `gw exit-node retry <нода>` — «Проверить снова» (продолжить прерванную установку, добавить выходы, проверить ноги;
+  ждёт итога, `--no-wait` — вернуться сразу), `gw exit-node del <нода>` — убрать ноду (`--keep-exits` — её выходы
+  остаются обычными ключами). Установка идёт службой kaskad-exit-node@… и после перезапуска сервера продолжается с
+  того же шага. Отказ или сбой — Kaskad убирает с ноды то, что поставил, а что осталось, пишет в `show`. Копия
+  настроек (.kbk) переносит ноды: записи, ключ входа и отпечаток каждой ноды.
+- IPv6 не уходит мимо выхода AmneziaWG. Выход AmneziaWG несёт только IPv4, и раньше сайт, у которого есть только
+  адрес IPv6, открывался с IPv6 самого сервера Kaskad — мимо выхода. Теперь IPv6 закрыт для каждого выхода AmneziaWG:
+  такой сайт через него не открывается, IPv4 идёт через выход, как шёл. Выходы VLESS не затронуты. Работающим выходам
+  правило ставится при обновлении, без перезапуска xray и выходов.
+- Итог действия — по свежему списку. Сообщения об удалении ключа и группы, переносе ключа, новой группе, удалении и
+  обновлении подписок появляются после того, как панель перечитала список (раньше удалённая плитка ещё была на
+  экране).
+- «Применилось ли» — у большего числа действий. Если связь с панелью оборвалась на перезапуске шлюза, панель сама
+  проверяет свежий список и пишет «Изменение применилось…» теперь и при удалении группы, удалении ключа в карточке
+  выхода, добавлении и удалении подписки, а не просит повторить.
+- Окно «Как подключить…» сразу после «Добавить устройство» считает и новое устройство (раньше — «2 устройства» при
+  трёх).
+- «Настройки» протокола: окно подтверждения «Что изменится» открывается до записи изменения — без ошибки 409 в консоли
+  браузера.
+- Телефон: в «Настройках» протокола метка «сейчас» больше не растягивается на всю ширину, подпись S4 на полосе MTU
+  видна целиком.
+
+*In English.* **3.3.7.19 — exit nodes: goAmnezia Pro and goVLESS on your server abroad from Kaskad, IPv6 no longer goes past an AmneziaWG exit, panel fixes**
+
+- Exit nodes. An exit node is your server abroad (2 GB of memory or more, amd64, Ubuntu 24.04 or Debian 12 or newer).
+  Kaskad signs in to it over SSH itself, installs goAmnezia Pro, goVLESS or both through goInstaller and puts their
+  exits into the pool — no keys to copy by hand. For now — from SSH: menu 17 → 3 → "Exit nodes" or
+  `kaskadctl gw exit-node add`; a panel window comes later. MCP adds no exit nodes: signing in to a server over SSH is
+  for the SSH menu or kaskadctl only.
+- Signing in to the exit node. Before the password Kaskad shows the fingerprint of the exit node key and asks whether
+  it matches the one your hoster shows. The root password is typed hidden (for scripts — one line of stdin,
+  `--password-stdin`) and never goes into command arguments, the journal or the disk. Instead of the password you can
+  add a key line for root on the exit node: it is valid 60 minutes, Kaskad removes it itself. After that Kaskad signs
+  in to the exit node as its own user kaskad with a narrow list of commands.
+- The installation. The terms of the products are shown and accepted before the installation (`--accept-terms` — for
+  scripts). The installation files are built on this server with the GitHub key of the settings — the key does not go
+  to the exit node. The branch of goInstaller and the products follows the update branch of Kaskad: a server on `main`
+  takes `main`, on `test` or `dev` — `test`; `--ref` sets another one. The branch the files came from is shown on the
+  screen and in the journal. The sign-in of the product panels is shown once and only in the terminal. The exits of
+  the exit node go to the group you choose (`--group`).
+- Managing exit nodes: `kaskadctl gw exit-node list` — the exit nodes and their state, `gw exit-node show <node>` — in
+  detail, `gw exit-node retry <node>` — "Check again" (continue a stopped installation, add the exits, check the legs;
+  waits for the result, `--no-wait` — return at once), `gw exit-node del <node>` — remove the exit node
+  (`--keep-exits` — its exits stay as ordinary keys). The installation runs as the service kaskad-exit-node@… and
+  goes on from the same step after a restart of the server. On a refusal or a failure Kaskad removes from the exit
+  node what it installed and says in `show` what is left. The copy of the settings (.kbk) carries the exit nodes: the
+  records, the sign-in key and the fingerprint of each.
+- IPv6 no longer goes past an AmneziaWG exit. An AmneziaWG exit carries IPv4 only, and before a site with an IPv6
+  address only was opened from the IPv6 of the Kaskad server itself — past the exit. Now IPv6 is closed for every
+  AmneziaWG exit: such a site does not open through it, IPv4 goes through the exit as before. VLESS exits are not
+  touched. The working exits get the rule on the update, without a restart of xray or the exits.
+- The result of an action — by the fresh list. The messages about deleting a key and a group, moving a key, a new
+  group, deleting and refreshing subscriptions come after the panel has read the list again (before, the deleted tile
+  was still on the screen).
+- "Was it applied" — for more actions. When the connection to the panel dropped while the gateway restarted, the
+  panel checks the fresh list itself and says "The change was applied…" now also for deleting a group, deleting a key
+  in the exit card, adding and deleting a subscription, instead of asking to try again.
+- The window "How to connect…" right after "Add device" counts the new device too (before — "2 devices" with three).
+- The "Settings" of a protocol: the confirmation "What will change" opens before the change is written — without an
+  error 409 in the browser console.
+- Phone: in the "Settings" of a protocol the mark "now" no longer stretches across the whole width, the label S4 on
+  the MTU bar is seen whole.
 
 **3.3.7.18 — ключи, подписка и ссылки через домен сайта, предупреждение о самоподписанном сертификате ссылок, продление сертификата для IP, маскировка VLESS Reality без сайтов ВК, TLS 1.2 и HTTP/2 у новых SSTP, OpenConnect и VLESS TLS, своя сеть протокола, исправления панели**
 
@@ -2198,13 +2458,14 @@ When the choice arrives:
 
 ### Как обновиться
 
-- **Уже Kaskad 3:** меню 11 «Обновить скрипт». Пока в `main` лежит 2.13, меню само берёт ветку `test`, а если и там версия старше вашей — `dev`; версию не понижает. Перед загрузкой меню пишет, какая ветка и откуда. Ветку можно закрепить: строка `KASKAD_BRANCH="test"` в `/etc/kaskad/config`.
+- **Уже Kaskad 3:** меню 11 «Обновить скрипт». Пока в `main` лежит 2.13, меню само берёт ветку `test`, а если и там версия старше вашей — `dev`; версию не понижает. Перед загрузкой меню пишет, какая ветка и откуда. Ветку можно закрепить: строка `KASKAD_BRANCH="test"` в `/etc/kaskad/config`. Сервер без этой строки, обновившись из `test`, записывает её сам (с 3.3.7.21).
+- **Выпуски Kaskad 3 (ветка `test`):** команда установки с адресом `.../kaskad-pro/test/install.sh` сама записывает в `/etc/kaskad/config` строку `KASKAD_BRANCH="test"` и пишет «Ветка обновлений: test (выпуски Kaskad 3) — записана автоматически» (версия файла та же, что в `test`, и новее `main`). Дальше меню 11 и ноды выхода берут файлы из `test`.
 - **Тестовые сборки Kaskad 3 (ветка `dev`):** команда установки с адресом `.../kaskad-pro/dev/install.sh` сама записывает в `/etc/kaskad/config` строку `KASKAD_BRANCH="dev"` и пишет «Ветка обновлений: dev (тестовые сборки) — записана автоматически». Дальше меню 11 и каталог шаблонов сайта берут файлы из `dev`. Ветку можно передать и явно: `KASKAD_BRANCH=dev ./install.sh` — явная переменная перебивает записанную строку и при запуске поверх установленного (строка «Ветка обновлений: … — записана из команды установки»); без переменной записанная ветка не меняется. Сервер, поставленный раньше без этой строки, запишет её сам при первом обновлении из меню 11. Сервер с записанной `k3` (до 3.3.4) один раз переходит на `dev` сам.
 - **Вернуться на стабильную ветку:** в `/etc/kaskad/config` замените строку на `KASKAD_BRANCH="test"` (или `"main"`, когда там выйдет 3.x). Версия при этом не понижается: обновление придёт, когда на выбранной ветке появится версия новее вашей.
 - **Бесплатный Kaskad и Kaskad PRO 2.x:** обновление 2.x из меню берёт только `main` (там 2.13), поэтому 3.x ставится командой с веткой `test`:
 
   ```bash
-  export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/test/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+  export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/test/install.sh -o install.sh && chmod +x install.sh && ./install.sh
   ```
 
   Репозиторий закрытый: нужен ключ GitHub из клуба (тот же, что для «Варианта B» ниже, или goInstaller с выбором
@@ -2212,6 +2473,47 @@ When the choice arrives:
 - **Вернуться на 2.13:** меню 16 → 4 «Вернуться на Kaskad 2.13».
 
 ### Как откатить
+
+**Откат с 3.3.7.21 на 3.3.7.19** — без нод выхода шагов нет; пороги тревог и тексты о сертификатах вернутся
+прежними (снова тревога о повторах TCP с 2%, о часах — с 0,05 с, о сертификате IP — и при годном домене). Если ноды
+выхода добавлены:
+
+1. Нода «удаляется с ноды» (в `kaskadctl gw exit-node list`) или открыто окно «Добавить ноду выхода» — дождитесь
+   итога. «Удалить всё с ноды» 3.3.7.19 не знает: служба доведёт откат установки, но запись ноды останется с «не
+   поставилась» — уберите её `kaskadctl gw exit-node del <нода>`.
+2. Записи нод 3.3.7.21 версия 3.3.7.19 читает; их новые поля (адрес и профиль выхода, нода, взятая с уже стоящего
+   продукта, причина, по которой Kaskad не может войти, название и теги ноды) она пропускает и не стирает — после
+   нового обновления они на месте.
+   Посредника Kaskad, которого ставит 3.3.7.21, 3.3.7.19 понимает. Окна добавления и строки ноды в «Все выходы» в
+   3.3.7.19 нет — ноды ведутся из SSH-меню 17 → 3 и `kaskadctl gw exit-node`. Выдать и удалить выход ноды, «Удалить
+   всё с ноды» и «Взять выходы» 3.3.7.19 не умеет, а её `kaskadctl gw exit-node del <нода>` убирает выходы только из
+   пула — их пользователи остаются в продукте на ноде. Снять их или удалить всё с ноды — до отката.
+3. Копия настроек (.kbk) 3.3.7.21 загружается в 3.3.7.19 и наоборот: файлы нод те же (записи, ключ входа и отпечаток
+   каждой ноды), новые поля записей переходят как есть.
+
+«Торрент-трекеры и раздачи» и активность SOCKS5 шагов не требуют: при откате шлюз заново собирает таблицу, xray и DNS
+кодом 3.3.7.19. Отброс DHT, UDP-трекеров, рукопожатия и анонса BitTorrent, трекеры по адресу, свой список Kaskad и DNS
+устройств только через шлюз уходят — переключатель снова закрывает трекеры и сайты из списков RoscomVPN, как в
+3.3.7.19 (выключенный переключатель снимает эти правила и без отката). Скачанный список трекеров остаётся в
+`/var/lib/kaskad/rules/trackers/`, 3.3.7.19 его не читает. Трафик SOCKS5 в активность 3.3.7.19 снова не считает.
+xray шлюза перезапускается не больше одного раза — если меняются его настройки (переключатель включён или есть
+устройства SOCKS5); так же — при обновлении на 3.3.7.21. Подключения через xray на мгновение рвутся, устройства
+переподключаются сами.
+
+**Откат с 3.3.7.19 на 3.3.7.18** — без нод выхода шагов нет. Если ноды выхода добавлены:
+
+1. Нода в середине установки (в `kaskadctl gw exit-node list` — «проверка», «передача файлов», «установка», «приём
+   результата» или «проверка выходов») — дождитесь итога: службу установки ноды 3.3.7.18 не знает.
+2. Ноды 3.3.7.18 не видит и не ведёт; их выходы остаются в пуле и работают как обычные ключи. Убрать ноду вместе с
+   пользователем kaskad на ней — до отката: `kaskadctl gw exit-node del <нода> --keep-exits` (выходы останутся
+   обычными ключами, продукты на ноде — тоже).
+3. Копия настроек (.kbk), сделанная на 3.3.7.19 с нодами выхода, на 3.3.7.18 не загрузится: в ней файлы нод, которых
+   старая версия не знает («В копии чужой файл (…) — не загружаю»). Копия без нод — сделанная до их добавления или после
+   `del` — загружается, как раньше.
+
+После отката правила, которыми 3.3.7.19 закрыла IPv6 выходов AmneziaWG (`ip -6 rule` … `fwmark` … `unreachable`),
+остаются до перезагрузки сервера и ничего не ломают; после перезагрузки 3.3.7.18 их не ставит, и IPv6 снова может уйти
+мимо выхода AmneziaWG, как до 3.3.7.19.
 
 **Откат с 3.3.7.18 на 3.3.7.17** — до отката два шага: своя сеть протоколов и копия настроек. Остальное шагов не
 требует: ключи повтора запросов панель держит только в памяти, новые файлы 3.3.7.18 (скрытые события, сокет HTTP/2
@@ -2334,7 +2636,51 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
    версии не записаны: какие файлы на каком адресе — по последней записи 3.3.7.16, возможна лишняя пометка «выдайте
    заново».
 
-*In English.* **Rolling back from 3.3.7.18 to 3.3.7.17** — two steps before it: the own networks of the protocols
+*In English.* **Rolling back from 3.3.7.21 to 3.3.7.19** — no steps without exit nodes; the thresholds of the alarms
+and the certificate texts come back as they were (again an alarm about TCP retransmits from 2%, about the clock from
+0.05 s, about the IP certificate even with a valid domain). When exit nodes were added:
+
+1. An exit node "being removed from the exit node" (in `kaskadctl gw exit-node list`) or the window "Add exit node"
+   open — wait for the result. 3.3.7.19 does not know "Delete everything from the exit node": the service finishes the
+   rollback of the installation, but the record of the exit node stays as "not installed" — remove it with
+   `kaskadctl gw exit-node del <node>`.
+2. 3.3.7.19 reads the records of the exit nodes of 3.3.7.21; their new fields (the address and the profile of an
+   exit, an exit node taken from a product already there, the cause Kaskad cannot sign in, the name and the tags of
+   an exit node) it skips and does not erase — after the next update they are in place. 3.3.7.19 understands the
+   Kaskad helper 3.3.7.21 installs. 3.3.7.19 has no add window and no exit node row in "All exits" — the exit nodes
+   are managed from the SSH menu 17 → 3 and `kaskadctl gw exit-node`. 3.3.7.19 cannot give or delete an exit of an
+   exit node, "Delete everything from the exit node" or "Take exits", and its `kaskadctl gw exit-node del <node>`
+   removes the exits from the pool only — their users stay in the product on the exit node. Remove them or
+   everything from the exit node before the rollback.
+3. A copy of the settings (.kbk) of 3.3.7.21 loads into 3.3.7.19 and back: the files of the exit nodes are the same
+   (the records, the sign-in key and the fingerprint of each), the new fields of the records go as they are.
+
+"Torrent trackers and transfers" and the SOCKS5 activity need no steps: on the rollback the gateway builds its table,
+xray and DNS again with the code of 3.3.7.19. Dropping DHT, UDP trackers, the BitTorrent handshake and announce,
+trackers by address, Kaskad’s own list and the DNS of devices only through the gateway go — the switch again closes
+the trackers and sites from the lists of RoscomVPN, as in 3.3.7.19 (a switch turned off removes these rules without a
+rollback too). The downloaded tracker list stays in `/var/lib/kaskad/rules/trackers/`, 3.3.7.19 does not read it.
+3.3.7.19 again does not count SOCKS5 traffic in the activity. The gateway xray restarts once at the most — when its
+settings change (the switch is on or there are SOCKS5 devices); the same on the update to 3.3.7.21. Connections
+through xray drop for a moment, devices reconnect by themselves.
+
+**Rolling back from 3.3.7.19 to 3.3.7.18** — no steps without exit nodes. When exit nodes were added:
+
+1. An exit node in the middle of its installation (in `kaskadctl gw exit-node list` — "checking", "sending files",
+   "installing", "taking the result" or "checking the exits") — wait for the result: 3.3.7.18 does not know the
+   installation service of an exit node.
+2. 3.3.7.18 does not see or manage exit nodes; their exits stay in the pool and work as ordinary keys. To remove an
+   exit node with the user kaskad on it — before the rollback: `kaskadctl gw exit-node del <node> --keep-exits` (the
+   exits stay as ordinary keys, the products on the exit node too).
+3. A copy of the settings (.kbk) made on 3.3.7.19 with exit nodes is not loaded by 3.3.7.18: it has the files of the
+   exit nodes the older version does not know ("The backup contains an unknown file (…) — not loading it"). A copy without exit
+   nodes — made before they were added or after `del` — loads as before.
+
+After the rollback the rules with which 3.3.7.19 closed IPv6 of the AmneziaWG exits (`ip -6 rule` … `fwmark` …
+`unreachable`) stay until the server reboots and break nothing; after a reboot 3.3.7.18 does not set them, and IPv6
+may go past an AmneziaWG exit again, as before 3.3.7.19.
+
+**Rolling back from 3.3.7.18 to 3.3.7.17** — two steps before it: the own networks of the protocols
 and the copy of the settings. Nothing else needs a step: the panel keeps the keys of repeated requests in memory only,
 the new files of 3.3.7.18 (the hidden events, the HTTP/2 socket of the site) are not read by the older version, the
 timer kaskad-ipcert.timer is in 3.3.7.17 too.
@@ -2494,17 +2840,17 @@ addresses the watchdog took out of the hand-out are handed out again.
 ### Вариант A: репозиторий публичный
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh)
 ```
 
-Или файлом: `curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/install.sh -o install.sh && bash install.sh`.
+Или файлом: `curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh -o install.sh && bash install.sh`.
 Однострочник сам сохраняет программу во временный файл, проверяет, что она скачана целиком, и продолжает с него —
 результат тот же, что при запуске файлом. `curl … | bash` тоже работает, если открыт терминал (вопросы читаются с него).
 
 ### Вариант B: репозиторий приватный (с GitHub PAT)
 
 ```bash
-bash <(curl -fsSL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/potap1978/go-all/main/install.sh)
+bash <(curl -fsSL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh)
 ```
 
 Далее скрипт установит зависимости, включит IP forwarding/BBR и создаст глобальную команду `gokaskad`.

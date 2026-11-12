@@ -246,15 +246,17 @@ console.log(JSON.stringify({ label: o.label, q: o.question, impact: o.impact, ho
 const g = home(); g.rules = [{ id: "r1", then: "remove", when: { match: "all", conds: [{ metric: "loss", op: ">", value: 10 }], hold: { minutes: 5 } } }];
 form(g); LIVE = { main: { active_tier: "t1", ranks: RANKS } };
 ROWS.k5.diesAfter = 4;
-const look = (o) => { CONFIRMS.length = 0; LOG.length = 0; Object.assign(ROWS.k5, { reasons: [], rulesOn: [], quota: null, manual: null }, o);
+// бэклог 3.3.7.18: тост — после перечитывания (fresh.then), поэтому ждём ход очереди
+const look = async (o) => { CONFIRMS.length = 0; LOG.length = 0; Object.assign(ROWS.k5, { reasons: [], rulesOn: [], quota: null, manual: null }, o);
   tiersBlock("main"); const c = CONFIRMS.find((x) => x.question === 'ep.restoreQ{"name":"Ключ 5"}'); c.onDone({}, "ok");
+  await new Promise((r) => setTimeout(r, 0));
   return { lines: c.impact.impact, toast: LOG.filter((x) => x[0] === "toast").map((x) => [x[1], x[3]]) }; };
 const res = {
-  quota: look({ reasons: [{ code: "quota" }], quota: { action: "remove", reset: "2026-12-01" } }),
-  quota0: look({ reasons: [{ code: "quota" }], quota: { action: "standby", reset: null } }),
-  rule: look({ reasons: [{ code: "rule", args: { rule: "r1" } }], rulesOn: [{ id: "r1", since: 100 }] }),
-  dead: look({ reasons: [{ code: "dead" }] }),
-  own: look({ manual: "standby", reasons: [{ code: "manual_standby" }] }) };
+  quota: await look({ reasons: [{ code: "quota" }], quota: { action: "remove", reset: "2026-12-01" } }),
+  quota0: await look({ reasons: [{ code: "quota" }], quota: { action: "standby", reset: null } }),
+  rule: await look({ reasons: [{ code: "rule", args: { rule: "r1" } }], rulesOn: [{ id: "r1", since: 100 }] }),
+  dead: await look({ reasons: [{ code: "dead" }] }),
+  own: await look({ manual: "standby", reasons: [{ code: "manual_standby" }] }) };
 console.log(JSON.stringify(res));
 """)
         check = 'ep.ord.bk.check{"name":"Ключ 5","tier":"ep.tierN{\\"n\\":1}"}'
@@ -276,10 +278,12 @@ const P = { exits: { f: "all", ip: [] } };
 const EX_F = ["all", "ok", "bad"];
 const exRowSt = (r) => ({ k: r.st });
 const XT = () => ({ ccOn: () => false });
+const exQ = () => "", exTagNow = () => "", exRowHit = () => true, exTagOn = () => true;   // NODE-W5: поиск и теги нод — tests/test_node_w5_tree.py
 const tb = (w, dn, addr) => { const at = {}, cl = new Set(), ccx = ["type", "grp", "rtt", "act"].map((k) => ({ k, hidden: false, getAttribute: () => k }));
   return { clientWidth: w, at, cl, ccx, style: { getPropertyValue: () => String(addr || 153) }, closest: (s) => (s === ".kk-dn--" + dn ? {} : null),
-    setAttribute(k, v) { at[k] = v; }, classList: { toggle(c, on) { if (on) cl.add(c); else cl.delete(c); } }, querySelectorAll: () => ccx }; };
-const fit = (w, dn, addr) => { const t = tb(w, dn, addr); exFit(t); return [t.at["data-exl"], t.at["data-exh"], t.cl.has("kk-ex-one"), t.ccx.filter((x) => !x.hidden).map((x) => x.k).join(",")]; };
+    setAttribute(k, v) { at[k] = v; }, classList: { toggle(c, on) { if (on) cl.add(c); else cl.delete(c); } }, querySelector: () => null, querySelectorAll: () => ccx }; };
+const fit = (w, dn, addr, tree) => { const t = tb(w, dn, addr); if (tree) t.querySelector = (s) => (s === ".gx-xt__g.gx-xt--tree" ? {} : null);
+  exFit(t); return [t.at["data-exl"], t.at["data-exh"], t.cl.has("kk-ex-one"), t.ccx.filter((x) => !x.hidden).map((x) => x.k).join(",")]; };
 """
 
 
@@ -287,7 +291,7 @@ const fit = (w, dn, addr) => { const t = tb(w, dn, addr); exFit(t); return [t.at
 class AllExitsTest(unittest.TestCase):
     def scope(self):
         js = read("app.js")
-        return [APP] + [jsparts.const(js, n) for n in ("EXF", "exIpOk", "exFiltered")] + [jsparts.function(js, "exFit")]
+        return [APP] + [jsparts.const(js, n) for n in ("EXF", "EX_IND", "exIpOk")] + [jsparts.function(js, n) for n in ("exFiltered", "exFit")]
 
     def test_columns_hide_one_by_one_and_address_goes_under_the_name(self):
         out = run(self.scope(), r"""
@@ -306,6 +310,21 @@ console.log(JSON.stringify({ md: [1400, 1000, 900, 800, 700, 600, 524].map((w) =
         self.assertEqual(out["lg"][0][1], "rtt act")
         # «Строка» — одной колонкой, пока в половину не помещается основа с адресом (436 + 156 = 592; две — от 1185)
         self.assertEqual([x[2] for x in out["row"]], [True, False, True])
+
+    def test_tree_takes_its_indent_from_the_columns(self):
+        # NODE-W5: есть группа ноды (дерево) — имя выхода сдвинуто на --xt-ind (52 · 70 · 48), столбцы прячутся раньше
+        # на столько же: дерево на ширине w = без дерева на w − отступ
+        out = run(self.scope(), r"""
+const ws = [1400, 1000, 900, 800, 700, 640, 600, 560, 524];
+const pick = (x) => [x[0], x[1]];
+console.log(JSON.stringify({ md: ws.map((w) => [pick(fit(w, "md", 0, true)), pick(fit(w - 52, "md"))]),
+  lg: ws.map((w) => [pick(fit(w, "lg", 0, true)), pick(fit(w - 70, "lg"))]), row: ws.map((w) => [pick(fit(w, "row", 156, true)), pick(fit(w - 48, "row", 156))]),
+  plain: fit(640, "md"), tree: fit(640, "md", 0, true) }));
+""")
+        for dn in ("md", "lg", "row"):
+            for got, want in out[dn]:
+                self.assertEqual(got, want, dn)
+        self.assertNotEqual(out["plain"][0], out["tree"][0])                        # на 640 дерево прячет на столбец больше
 
     def test_filters_state_and_family(self):
         out = run(self.scope(), r"""

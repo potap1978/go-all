@@ -42,6 +42,8 @@ The table ``ip6 kaskad6`` while IPv6 is on (§4; besides gw_fwd6, gw_out6, gw_pr
         fib daddr type local drop                      the node itself (Р-9)
         ip6 daddr @gw_nets6 drop                       other devices (И-7)
         ip6 daddr @gw_priv6 drop                       private, NAT64, IPv4-mapped (И-7) — also before TPROXY
+        (TORRENT-1, the switch on: rules.apply.nft_bt_rules, :53 dropped, nft_dns_guard("ip6") — plan6 ``bt``;
+         TORRENT-2: the trackers of the downloaded list by address . port — plan6 ``bt6``, nft_tracker_ip_rules)
         ct state established,related ct mark and 0xffff == 0x301 meta l4proto udp meta mark set 0x301
             tproxy to [::1]:12401 accept               one per xray exit
         ct state established,related meta mark set ct mark and 0xffff return
@@ -101,6 +103,7 @@ import time
 from .. import nft, paths, util
 from ..errors import USAGE, KaskadError
 from ..i18n import tr, trn
+from ..rules import apply as rules_apply
 from . import addr, exits, model, v6cap
 from . import mtu as gwmtu
 
@@ -613,7 +616,8 @@ def plan6(st, p, runner=None, now=None):
            "live6": six(live4), "rd6": six(rd4),
            "rx6": None if rx4 is None else dict((a, m) for ip, m in rx4 for a in m46.get(ip, ())),
            "out6": o6, "open6": opened, "aaaa": sorted(aaaa, key=lambda x: int(ipaddress.IPv4Address(x))),
-           "reach": reach, "vless": vless, "dns6": c["dns6"]}
+           "reach": reach, "vless": vless, "dns6": c["dns6"], "bt": rules_apply.torrent_on(st),
+           "bt6": rules_apply.trackers.ip_ports("ip6") if rules_apply.torrent_on(st) else []}      # TORRENT-2
     p[KEY] = out
     return out
 
@@ -670,6 +674,9 @@ def tun_rules(p6):
         out.append('ip6 daddr %s iifname != "%s" meta ipsec missing drop' % (cap, C))
     out += ["ip6 saddr != @%s return" % NETS6, "ip6 saddr != @%s drop" % LIVE6, "fib daddr type local drop",
             "ip6 daddr @%s drop" % NETS6, "ip6 daddr @%s drop" % PRIV6]
+    if p6.get("bt"):            # TORRENT-1 (rules.apply): the protocol; DNS — the gateway has none by IPv6, IPv4 asks it
+        out += rules_apply.nft_bt_rules() + ["meta l4proto { tcp, udp } th dport 53 drop"] \
+            + rules_apply.nft_dns_guard("ip6") + rules_apply.nft_tracker_ip_rules("ip6", pairs=p6.get("bt6") or ())
     out += ["ct state established,related ct mark %s 0xffff == %s meta l4proto udp meta mark set %s tproxy to [%s]:%d "
             "accept" % (A, _hex(m), _hex(m), TPROXY6_ADDR, port) for m, port in tp]
     out += ["ct state established,related meta mark set ct mark %s 0xffff return" % A,
@@ -871,10 +878,12 @@ def dns_rules(st):
     pool (5374), ahead of the old DNAT; only once they run (``dns6``)."""
     if not on(st) or not conf(st)["dns6"]:
         return []
+    from . import net as gnet
     ip = addr.dns_ip(st)
-    out = ["ip saddr @%s ip daddr %s meta mark %s %s dport 53 meta mark set 0x0 dnat to %s:%d"
-           % (AAAA, ip, _hex(exits.MARK_DIRECT), proto, ip, DNS6_PORT_DIRECT) for proto in ("udp", "tcp")]
-    out += ["ip saddr @%s ip daddr %s %s dport 53 meta mark set 0x0 dnat to %s:%d" % (AAAA, ip, proto, ip, DNS6_PORT)
+    dst = gnet.dns_match(st)                           # TORRENT-1: any :53 of a client while the switch is on
+    out = ["ip saddr @%s %smeta mark %s %s dport 53 meta mark set 0x0 dnat to %s:%d"
+           % (AAAA, dst, _hex(exits.MARK_DIRECT), proto, ip, DNS6_PORT_DIRECT) for proto in ("udp", "tcp")]
+    out += ["ip saddr @%s %s%s dport 53 meta mark set 0x0 dnat to %s:%d" % (AAAA, dst, proto, ip, DNS6_PORT)
             for proto in ("udp", "tcp")]
     return out
 

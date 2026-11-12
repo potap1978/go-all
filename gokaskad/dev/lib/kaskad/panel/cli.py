@@ -108,6 +108,15 @@ def _site_cert_line():
         return None
 
 
+def _ip_cert_line(cfg=None):
+    """ALERT-1 п. 4 (Н-56): «Сертификат Let's Encrypt для IP-адреса …, до …» while the open mode serves it (no domain
+    certificate valid), or None — then the fingerprint of the node's self-signed one is the line."""
+    got = conf.served_cert(cfg)
+    if not got or got.get("kind") != "ip" or not got.get("until"):
+        return None
+    return tr("panel.cli.ipCert", ip=got.get("name") or "?", date=fmt_date(got["until"][:10]))
+
+
 def cmd_serve(args):
     from . import server
     return server.serve(args.port)
@@ -202,8 +211,8 @@ def cmd_status(args):
     if doc["mode"] == "public":
         lines.append(tr("panel.cli.publicFallback" if doc["pages_domain"]
                         else "panel.cli.publicMode", url=doc["url"] or tr("panel.cli.addrUnknown")))
-        lines.append(_site_cert_line() or tr("panel.cli.certFingerprint",
-                                             fp=doc["fingerprint"] or tr("panel.cli.noCertYet")))
+        lines.append(_site_cert_line() or _ip_cert_line() or tr("panel.cli.certFingerprint",
+                                                                fp=doc["fingerprint"] or tr("panel.cli.noCertYet")))
         if doc.get("links_warning"):
             lines.append("⚠ " + doc["links_warning"])
     else:
@@ -269,10 +278,12 @@ def cmd_public(args):
     doc = {"ok": True, "public": dict(cfg["public"], url=url, url_masked=conf.public_url_masked(cfg)),
            "reloaded": reloaded, "fingerprint": conf.fingerprint() if on else ""}
     if on:
-        lines = [tr("panel.cli.publicMode", url=url),
-                 tr("panel.cli.certFingerprint", fp=doc["fingerprint"]),
-                 tr("panel.cli.publicSelfSigned"),
-                 tr("panel.cli.publicSignIn", menu=tr(MENU_LINK))]
+        # ALERT-1 п. 4: «браузер предупредит о самоподписанном» only when the node's one is what it serves
+        known = _site_cert_line() or _ip_cert_line(cfg)
+        lines = [tr("panel.cli.publicMode", url=url)]
+        lines += [known] if known else [tr("panel.cli.certFingerprint", fp=doc["fingerprint"]),
+                                        tr("panel.cli.publicSelfSigned")]
+        lines.append(tr("panel.cli.publicSignIn", menu=tr(MENU_LINK)))
         if not auth.password_set():
             lines.append(tr("panel.cli.publicNoPassword", menu=tr(MENU_PASSWORD)))
         lines.append(tr("panel.cli.hostingFirewall", port=cfg["public"]["port"]))

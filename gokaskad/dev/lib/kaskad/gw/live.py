@@ -1064,6 +1064,18 @@ def _unit_file(unit):
     return os.path.exists(os.path.join(paths.systemd_dir(), unit))
 
 
+def _xray_needed(st, pool, on_kinds):
+    """Should xray of the node run — the decision of ``xray.apply`` itself (``xray.needed``): it stops xray when no
+    usable exit and no enabled inbound draws one (SOCKS5 without a single device, Н-70), and xray stopped so is no
+    fault. Secrets unreadable — the old rule by the enabled kinds."""
+    from . import xray
+    try:
+        from .. import secrets
+        return bool(xray.needed(st, secrets.load(), pool or []))
+    except (KaskadError, OSError, ValueError, KeyError, TypeError):
+        return bool(xray._usable(st, pool or [])) or any(k in model.XRAY_KINDS + model.XRAY_BRIDGED for k in on_kinds)
+
+
 _UNIT_NAME = re.compile(r"^[A-Za-z0-9@._:-]{1,128}$")
 _RESULTS = ("exit-code", "signal", "core-dump", "timeout", "start-limit-hit", "resources", "watchdog", "oom-kill",
             "exec-condition")                       # Result= of systemd with a text of their own (gw_live.result.*)
@@ -1869,9 +1881,7 @@ class Live(object):
                 services["dns"] = _unit_active(runner, DNS_UNIT)
                 if not services["dns"]:
                     problem("gw_service", "gw_live.dns_down", unit=DNS_UNIT)
-            from . import xray
-            need_xray = bool(xray._usable(st, pool or [])) or any(k in model.XRAY_KINDS + model.XRAY_BRIDGED for k in on_kinds)
-            if need_xray:
+            if _xray_needed(st, pool, on_kinds):
                 services["xray"] = _unit_active(runner, XRAY_UNIT)
                 if not services["xray"]:
                     problem("gw_service", "gw_live.xray_down", unit=XRAY_UNIT)

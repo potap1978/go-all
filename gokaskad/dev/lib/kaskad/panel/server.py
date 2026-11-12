@@ -491,7 +491,9 @@ def public_view(cfg, path):
 # few files answer at the root; the panel's page, its API and anything else stay a path nobody knows.
 _SETUP_SHARED = frozenset(("/boot.js", "/tokens.css", "/components.css", "/give.css", "/ux.css", "/icons.js", "/qr.js",
                            "/qr-slides.js", "/give-i18n-ru.js", "/give-i18n-en.js", "/give.js", "/ux-i18n-ru.js",
-                           "/ux-i18n-en.js", "/ux.js"))
+                           "/ux-i18n-en.js", "/ux.js",
+                           # NODE-WZ: the window «Добавить ноду выхода» — one file for the panel and the wizard
+                           "/pages/nodes.js", "/pages/nodes-i18n-ru.js", "/pages/nodes-i18n-en.js"))
 _SETUP_SHARED_RE = re.compile(r"^/(?:fonts/%s\.woff2|static/apps/%s\.png)$" % (_NAME, _NAME))    # REV-3376 1–2: only app icons
 
 
@@ -869,6 +871,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # the browser test (SPEC-browser-channel §4.1 п. 1–2): an "admin" route with body="stream" and a session — the
         # body is not read here, only its headers; without a session the usual path (the answer of any /api/*)
         stream = r.body == "stream" and session is not None and r.auth == "admin"
+        if setup is not None and r.body == "stream":
+            # NODE-WZ: a route of the wizard (the root password of «Добавить ноду выхода») — only with its own live
+            # session; without one the usual path, and the handler answers 401 (kaskad.setup.web.need)
+            stream = r.auth == "public" and not setup.expired and _setup_web().has_session(headers)
         if stream:
             length, body = self._stream_length(headers, r.body_max), b""
         else:
@@ -883,7 +889,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(page_refused(method, path, base), head=method == "HEAD")
             raise _Done()
         # a change, or a GET that runs commands (Route.runs, REV-3377-stand-fix 1): not for a foreign page
-        if method in ("POST", "PUT", "DELETE") or r.runs:
+        if method in ("POST", "PUT", "PATCH", "DELETE") or r.runs:
             origin = (headers.get("origin") or "").strip()
             if origin and (origin != "null" or r.runs) and origin.lower() != "%s://%s" % (scheme, (headers.get("host") or "").lower()):
                 self._fail(403, tr("panel.server.foreignOrigin"))

@@ -86,7 +86,8 @@ class WindowMarkupTest(unittest.TestCase):
 
     def test_footer_of_the_window(self):
         a = self.app
-        self.assertIn("if (yes === undefined && psDirect(st.plan)) yes = true;", a)                       # Н14
+        self.assertIn("if (psDirect(plan)) return { yes: true };", a)                                      # Н14 (psFirstAsk)
+        self.assertIn("if (ask.yes) yes = true;", a)
         self.assertIn('b.n && p && p.need_yes && !psDirect(p) ? t("ps.footYes") : ""', a)
         self.assertIn('U.btn(t("ps.safeBtn"), "tertiary", null, { md: true, dis: true, tip: t("ps.noSafeFront") })', a)   # Е11
         self.assertIn('front && b.n ? t("ps.noSafeFront")', a)

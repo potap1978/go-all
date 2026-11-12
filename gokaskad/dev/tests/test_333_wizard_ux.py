@@ -85,8 +85,8 @@ class HostingOnePlaceTest(unittest.TestCase):
         from kaskad.i18n import use_lang
         got = product.doc()["links"]["hosting"]
         self.assertEqual([(x["id"], x["name"], x["url"], x["region"]) for x in got],
-                         [("adminvps", "AdminVPS", "", "РФ и Европа"),
-                          ("cloudvps", "Cloud VPS", "", "Беларусь")])
+                         [("adminvps", "AdminVPS", "https://vk.cc/ct29NQ", "РФ и Европа"),
+                          ("cloudvps", "Cloud VPS", "https://vk.cc/cUxAhj", "Беларусь")])
         with use_lang("en"):
             self.assertEqual([x["region"] for x in product.doc()["links"]["hosting"]], ["Russia and Europe", "Belarus"])
 
@@ -100,8 +100,8 @@ class HostingOnePlaceTest(unittest.TestCase):
             self.assertIn("{by_url}", words)
             with use_lang(lang):
                 text = menus.promo()
-            self.assertEqual("", text)
-            self.assertEqual("", text)
+            self.assertIn("https://vk.cc/ct29NQ", text)
+            self.assertIn("https://vk.cc/cUxAhj", text)
 
     # k3-select: dirs=.,!tests,!*.md — git grep over the whole tree but tests/ and *.md: any file may get a copy
     def test_no_second_copy(self):
@@ -130,8 +130,8 @@ class HostingOnePlaceTest(unittest.TestCase):
             out = subprocess.run(["bash", "-c", blk + "\n" + tf + "\nK3_LANG=" + lang +
                                   '\ntf BOT_PROMO "$K3_HOST_URL_ADMINVPS" "$K3_HOST_URL_CLOUDVPS"'],
                                  stdout=subprocess.PIPE, universal_newlines=True, env=dict(tr_strict_env(), LANG="C.UTF-8")).stdout
-            self.assertNotIn("vk.cc", out)
-            self.assertNotIn("vk.cc", out)
+            self.assertIn("https://vk.cc/ct29NQ", out)
+            self.assertIn("https://vk.cc/cUxAhj", out)
             self.assertNotIn("%s", out)
 
     def test_page(self):
@@ -489,6 +489,8 @@ class R333iExitsExtrasTest(unittest.TestCase):
     def run_js(self, body, lang="ru"):
         js = read("setup/setup.js")
         parts = [jsparts.function(js, n) for n in ("exitUxRows", "askSubDel", "delExitRow", "unsentHint")]
+        # NODE-WZ: «Добавлено» — и ноды выхода (S.res.nodes; здесь их нет — tests/setup/test_setup_nodes.py)
+        parts += [jsparts.const(js, "nodesList"), jsparts.function(js, "nodeUxRow")]
         i18n = read("setup/setup-i18n-ru.js") + ("\n" + read("setup/setup-i18n-en.js") if lang == "en" else "")
         uxi = read("ux-i18n-ru.js") + ("\n" + read("ux-i18n-en.js") if lang == "en" else "")
         src = """

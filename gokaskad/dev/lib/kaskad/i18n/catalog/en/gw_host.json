@@ -1,7 +1,7 @@
 {
- "gw_host.advice.cert": "It is not being renewed. Tip: the “Site” section of the panel or item 19 of the SSH menu",
+ "gw_host.advice.cert": "It is not being renewed. Tip: “Settings → Domain and site” in the panel or item 19 of the SSH menu",
  "gw_host.advice.cert_ip": "Advice: kaskadctl ipcert status — the certificate, the timer and the last try; kaskadctl ipcert issue — renew now (TCP 80 must be open from outside)",
- "gw_host.advice.clock": "With a wrong time TLS and Reality break. Tip: timedatectl set-ntp true (chrony or systemd-timesyncd)",
+ "gw_host.advice.clock": "An unsynchronised clock drifts; from 30 s off, Shadowsocks 2022 exits refuse, from 2 min — VMess. Tip: timedatectl set-ntp true (chrony or systemd-timesyncd)",
  "gw_host.advice.conntrack": "Tip: find out who opens thousands of connections, or raise net.netfilter.nf_conntrack_max",
  "gw_host.advice.cpu": "This happens when there are more devices than the core handles. Tip: the AmneziaWG kernel module, move some users to another server, a plan with more cores",
  "gw_host.advice.disk": "Most often the logs grow. Tip: journalctl --vacuum-size=200M",
@@ -70,6 +70,8 @@
  "gw_host.find.cert_ip.warn_notimer": "The IP address certificate expires in {hours} h — it is not being renewed: the timer kaskad-ipcert.timer is off (kaskadctl ipcert issue switches it on; TCP 80 must be open from outside)",
  "gw_host.find.cert_ip.crit_notry": "The IP address certificate expires in {hours} h — no renewal was tried although the timer is on (kaskadctl ipcert status; renew now — kaskadctl ipcert issue, TCP 80 must be open from outside)",
  "gw_host.find.cert_ip.warn_notry": "The IP address certificate expires in {hours} h — no renewal tried yet (the timer runs every 12 h)",
+ "gw_host.find.cert_ip.crit_since": "The IP address certificate expires in {hours} h — no renewal was tried since this certificate was issued (the last try was {ago} h ago) although the timer is on (kaskadctl ipcert status; renew now — kaskadctl ipcert issue, TCP 80 must be open from outside)",
+ "gw_host.find.cert_ip.warn_since": "The IP address certificate expires in {hours} h — no renewal tried yet (the last try was {ago} h ago; the timer runs every 12 h)",
  "gw_host.find.clock.warn": "The server clock is not synchronised",
  "gw_host.find.clock.warn_offset": "The server clock is off by {sec} s",
  "gw_host.find.conntrack.crit": "The connection table is {pct}% full — new connections will soon stop getting through",

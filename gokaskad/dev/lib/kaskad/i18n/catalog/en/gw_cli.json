@@ -467,6 +467,7 @@
  "gw_cli.state.down": "NOT running",
  "gw_cli.state.idle": "waiting for the first device",
  "gw_cli.state.not_running": "not running",
+ "gw_cli.state.not_needed": "stopped — not needed: nothing goes through it now",
  "gw_cli.state.running": "running",
  "gw_cli.status.aaaa": ", AAAA answers are dropped",
  "gw_cli.status.counts": "users: {users}, devices: {devices}",

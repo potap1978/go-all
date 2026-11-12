@@ -320,7 +320,7 @@
     const headers = { Accept: "application/json", "X-Kaskad-Lang": LANG };       // тексты сервера — на языке страницы
     if (method !== "GET") {
       headers["X-Kaskad-Admin"] = "1";
-      if (body !== undefined) headers["Content-Type"] = "application/json";
+      if (body !== undefined) headers["Content-Type"] = opts.text ? "text/plain; charset=utf-8" : "application/json";
     }
     if (opts.ifMatch) headers["If-Match"] = opts.ifMatch;                       // версия, которую видели (B15: PUT расписания)
     if (opts.idem && method !== "GET") headers["Idempotency-Key"] = idemKey();  // В1: повтор браузером — тот же ответ
@@ -329,7 +329,9 @@
     if (opts.tag && opts.tag.etag && opts.tag.data !== undefined) headers["If-None-Match"] = opts.tag.etag;
     let res, text;
     try {
-      res = await doFetch(apiUrl(path), { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, credentials: "same-origin", cache: "no-store", signal: ctl ? ctl.signal : undefined });
+      // opts.text — тело строкой как есть (пароль root окна «Добавить ноду выхода»: сервер читает его в буфер и затирает,
+      // JSON не разбирает); opts.keep — запрос переживает закрытие вкладки (отмена добавления ноды при уходе)
+      res = await doFetch(apiUrl(path), { method, headers, body: body !== undefined ? (opts.text ? String(body) : JSON.stringify(body)) : undefined, credentials: "same-origin", cache: "no-store", signal: ctl ? ctl.signal : undefined, keepalive: opts.keep ? true : undefined });
       text = await res.text();
     } catch (e) {
       // срок вышел: изменение на узле могло дойти до конца — act() перечитает разделы
@@ -528,6 +530,23 @@
       sync: () => request("POST", "/api/gw/vless/sync", {}),                                           // режим по сайту узла → {changed, security, why, error, reissue, text}
       mode: (b) => request("POST", "/api/gw/vless/mode", b),                                           // {mode: tls|reality, site?, accept_risks?, risks?, yes?} → 409 reality_consent / vless_change
       ask: (q) => request("GET", "/api/gw/vless/ask" + qs(q)),                                         // {do: tls|reality|site_on|site_off|clear, site?} → 200 {need: reality_consent|vless_change|null, …} (T-3378 Н-2)
+    },
+    // NODE-W1: ноды выхода и окно «Добавить ноду выхода» (panel/nodes.py). sid — id сессии добавления: только в теле
+    nodes: {
+      list: () => request("GET", "/api/gw/nodes"),                                                     // {nodes, add}
+      add: (b) => request("POST", "/api/gw/nodes/add", b),                                            // {host, port?, auth?} -> {sid, state}; 409 busy
+      state: (b) => request("POST", "/api/gw/nodes/add/state", b),                                    // {sid, since?}
+      answer: (b) => request("POST", "/api/gw/nodes/add/answer", b),                                  // {sid, step, value}
+      password: (text) => request("POST", "/api/gw/nodes/add/password", text, { text: true }),        // «sid\nпароль» строкой
+      cancel: (b, keep) => request("POST", "/api/gw/nodes/add/cancel", b, { keep: !!keep }),          // {sid} | {other: true}
+      retry: (id) => request("POST", "/api/gw/nodes/" + enc(id) + "/retry", {}, { timeout: LONG_TIMEOUT_MS }),
+      access: (id) => request("POST", "/api/gw/nodes/" + enc(id) + "/access", {}),                    // входы панелей — один раз
+      // how: "kaskad" — убрать из Kaskad (по умолчанию) | "keep" — выходы остаются ключами | "purge" — удалить всё с ноды (U2)
+      del: (id, how) => request("DELETE", "/api/gw/nodes/" + enc(id) + qs({ keep_exits: how === "keep" ? 1 : null, mode: how === "purge" ? "purge" : null }), undefined, { timeout: LONG_TIMEOUT_MS }),
+      caps: (id) => request("GET", "/api/gw/nodes/" + enc(id) + "/caps", undefined, { timeout: LONG_TIMEOUT_MS }),   // адреса и продукты ноды — спрашивает ноду
+      exitAdd: (id, b) => request("POST", "/api/gw/nodes/" + enc(id) + "/exits", b, { timeout: LONG_TIMEOUT_MS }),    // {product, addr[, profile]}: ключ — с ноды сразу в пул
+      exitDel: (id, eid, rev, local) => request("DELETE", "/api/gw/nodes/" + enc(id) + "/exits/" + enc(eid) + qs({ rev, local: local ? 1 : null }), undefined, { timeout: LONG_TIMEOUT_MS }),
+      label: (id, b) => request("PATCH", "/api/gw/nodes/" + enc(id), b),                             // NODE-W5: {name?, tags?} -> {node}
     },
     exits: {
       list: () => request("GET", "/api/gw/exits"),
@@ -879,6 +898,29 @@
     users.slice().sort(order).forEach((u, i) => KS.alias(u.name, t("stm.user", { n: i + 1 })));
     devs.slice().sort(order).forEach((d, i) => KS.alias(d.name, t("stm.device", { n: i + 1 })));
   }
+  // NODE-W5: теги ноды — строки (сервер их уже проверил: до 5, каждый до 20 знаков)
+  const ndTagsOf = (v) => arr(v).filter((x) => typeof x === "string" && x).map((x) => x.slice(0, 20)).slice(0, 5);
+  // NODE-W1: ноды выхода (GET /api/gw/nodes: flow.public + ход установки, ring — кольцо этапов) и идущее добавление
+  function normNodes(j) {
+    const ring = (r) => (isObj(r) ? { stage: Math.max(1, Math.min(5, num(r.stage) || 1)), part: Math.max(0, Math.min(1, Number(r.stage_part) || 0)),
+      error: r.error === true, fact: String(r.fact || ""), since: num(r.since) } : null);
+    const nodes = arr(j && j.nodes).filter((n) => isObj(n) && n.id).map((n) => ({
+      id: String(n.id), host: String(n.host || ""), port: num(n.port) || 22, state: String(n.state || ""), code: n.code ? String(n.code) : "",
+      text: String(n.text || ""), fp: String(n.fp || ""), keyType: String(n.key_type || ""), addr4: n.addr4 ? String(n.addr4) : "", addr6: n.addr6 ? String(n.addr6) : "",
+      group: n.group ? String(n.group) : "", step: n.step ? String(n.step) : "", access: n.access ? String(n.access) : "", running: n.running === true, halted: n.halted === true,
+      products: arr(n.products).filter(isObj).map((p) => ({ id: String(p.id || ""), version: String(p.version || ""), mode: String(p.mode || ""), domain: p.domain ? String(p.domain) : "" })),
+      exits: arr(n.exits).filter(isObj).map((e) => ({ id: e.id ? String(e.id) : "", name: String(e.name || ""), addr: e.addr ? String(e.addr) : "", kind: String(e.kind || "") })),
+      left: arr(n.left).map(String), kept: arr(n.kept).map(String), ring: ring(n.ring),
+      // U2: «Удалить всё с ноды» — только нода, которую ставил Kaskad (нет поля — ставил), и пока Kaskad входит на неё;
+      // Н-64: выходы работают, а вход Kaskad на ноду — нет (reach — код, reachText — причина словами сервера)
+      byKaskad: n.installed_by_kaskad !== false, managed: n.managed !== false, reach: n.reach ? String(n.reach) : "", reachText: n.reach_text ? String(n.reach_text) : "",
+      // NODE-W5: название (нет — показывается адрес) и теги, которые ей дал человек
+      name: n.name ? String(n.name) : "", tags: ndTagsOf(n.tags) }));
+    const a = j && isObj(j.add) && j.add.active ? { step: String(j.add.step || ""), host: String(j.add.host || "") } : null;
+    // Н-78: «Удалить всё с ноды», что закончилось: слова итога сервера (что удалено, что осталось на ноде)
+    const purged = arr(j && j.purged).filter((x) => isObj(x) && x.id).map((x) => ({ id: String(x.id), lines: arr(x.lines).map(String), kept: num(x.kept) || 0 }));
+    return { nodes, add: a, purged };
+  }
   function normExits(j) {
     const rows = arr(j.exits).filter((e) => isObj(e) && e.id).map((e) => ({
       id: String(e.id), index: num(e.index), kind: String(e.kind || ""), version: String(e.version || ""), host: String(e.host || ""),
@@ -893,6 +935,9 @@
       twin: e.twin ? String(e.twin) : "",                 // другая копия того же ключа: маршруты уйдут на неё при удалении
       // source — подписка, которая принесла ключ ({sub, name}); null — ключ добавлен вручную
       source: isObj(e.source) && e.source.name ? { sub: String(e.source.sub || ""), name: String(e.source.name) } : null,
+      // NODE-W1 (W4): выход, который поставила нода выхода, — её id и адрес (группа строк под нодой, «· нода выхода»)
+      // NODE-W5: name — название ноды или её адрес, tags — её теги
+      node: isObj(e.node) && e.node.id ? { id: String(e.node.id), name: String(e.node.name || e.node.host || ""), host: String(e.node.host || ""), tags: ndTagsOf(e.node.tags) } : null,
       ...normExitPolicy(e),
     }));
     // subs — подписки выходов (exitsubs.public: адреса в ответе нет); text — «обновлена 3 ч назад: ключей 4»
@@ -1106,6 +1151,8 @@
   // 3.3.7.17 TrustTunnel (В4б): карточка входа GET /api/gw/tt — по желанию: сервер до 3.3.7.17 (404) — строки TrustTunnel
   // нет и так (её нет в gw/inbounds)
   defRes("tt", API.tt.show, normTt, { optional: true });
+  // NODE-W1: ноды выхода — по желанию: сервер старше (404) — блока «Ноды выхода» нет
+  defRes("nodes", API.nodes.list, normNodes, { optional: true, after: (d) => { ndPurgeSeen(d); ndPoll(d); } });
 
   function load(key, o) {
     const opts = o || {};
@@ -1547,7 +1594,7 @@
   // кнопка «Ввести ключ GitHub» на «Протоколах»)
   // policy (группы выходов) живёт в state.json; сборщик пишет размещение и состояние выходов (exits, pool) — вкладка
   // «Группы», метки групп на плитках и выбор групп маршрута видят правки из CLI, бота и другой вкладки (REV-s1-t8-a С-3)
-  const PART_RES = { events: ["overview"], state: ["overview", "forwards", "gw", "inbounds", "tt", "people", "exits", "policy", "rules", "site", "awg", "reissue", "pending", "ugroups", "templates"], exits: ["exits", "policy", "overview", "gw", "people"], pool: ["exits", "policy", "overview", "gw", "people", "awg"], panel: ["panel", "github", "inbounds", "site"] };
+  const PART_RES = { events: ["overview"], state: ["overview", "forwards", "gw", "inbounds", "tt", "people", "exits", "policy", "rules", "site", "awg", "reissue", "pending", "ugroups", "templates", "nodes"], exits: ["exits", "policy", "overview", "gw", "people"], pool: ["exits", "policy", "overview", "gw", "people", "awg"], panel: ["panel", "github", "inbounds", "site"] };
   let stateTimer = null;
   let stateParts = new Set();
   let stateAll = false;
@@ -2950,6 +2997,7 @@
   let lastLayout = "";
   const layoutKey = () => (mq(PHONE_MQ) ? "p" : "d") + (mq(NARROW_MQ) ? "n" : "w") + (mq(MID_MQ) ? "m" : "");
   window.addEventListener("resize", () => {
+    if (!lastLayout) return;                                       // Н-89: до boot() (словари EN ещё грузятся) — не рисуем
     const k = layoutKey();
     if (k === lastLayout) return;
     lastLayout = k;
@@ -4920,6 +4968,14 @@
   // поле «Если выходы не работают», как в 3.3.5.
   // Политика отказа без своего маршрута — унаследованная (o.inheritFail): поле показывает её, а пока его не трогают,
   // её не отправляют — ядро сохраняет унаследованную; раньше выбор «Пул» молча ставил «блок» (T-scheme-3.2.15, Н1)
+  // NODE-W5: выход ноды в выборе маршрута — с припиской «· нода «название»» (без названия — адрес ноды; в режиме стрима —
+  // только название, не похожее на адрес)
+  function exPickNode(e) {
+    const nd = e && e.node;
+    if (!nd) return "";
+    const nm = ndNamed(nd), at = SM() ? (nm && hitSafe(nm) ? nm : "") : nm || nd.host || "";
+    return at ? " · " + t("route.ofNode", { name: at }) : "";
+  }
   function routePicker(cur, o = {}) {
     const groups = routeGroups();
     const exitRows = exAbRows().filter((e) => exitOwn(e.id));         // российский выход маршрутом устройства не бывает
@@ -4935,7 +4991,7 @@
     if (groups) groups.forEach((g) => opts.push({ v: g.id === "main" ? "pool" : "group:" + g.id, l: t("route.group", { name: routeGroupLabel(g) }) }));
     else opts.push({ v: "pool", l: t("route.pool") });
     const many = !!groups && groups.length > 1;
-    exitRows.forEach((e) => opts.push({ v: "exit:" + e.id, l: many && e.group ? t("route.exitIn", { name: e.name, g: routeGroupLabel(groups.find((g) => g.id === e.group)) || e.group }) : t("route.exit", { name: e.name }) }));     // повтор ключа маршрутом не бывает
+    exitRows.forEach((e) => opts.push({ v: "exit:" + e.id, l: (many && e.group ? t("route.exitIn", { name: e.name, g: routeGroupLabel(groups.find((g) => g.id === e.group)) || e.group }) : t("route.exit", { name: e.name })) + exPickNode(e) }));     // повтор ключа маршрутом не бывает
     if (st.via.indexOf("exit:") === 0 && !opts.some((x) => x.v === st.via)) opts.push({ v: st.via, l: t("route.exitGone") });
     opts.push({ v: "direct", l: t("route.direct") }, { v: "block", l: t("route.block") });
     const HINT = { inherit: o.inheritHint || "route.hintInherit", pool: groups ? "" : "route.hintPool", direct: "route.hintDirect", block: "route.hintBlock" };
@@ -5282,7 +5338,7 @@
     const groups = routeGroups();
     const lc = (s) => s.charAt(0).toLowerCase() + s.slice(1);          // Т3, Г4: «группа «Основная»» — со строчной, как в значении
     const opts = groups ? groups.map((g) => ({ v: g.id === "main" ? "pool" : "group:" + g.id, l: lc(t("route.group", { name: routeGroupLabel(g) })) })) : [{ v: "pool", l: lc(t("route.pool")) }];
-    exAbRows().filter((e) => exitOwn(e.id)).forEach((e) => opts.push({ v: "exit:" + e.id, l: lc(t("route.exit", { name: e.name })) }));
+    exAbRows().filter((e) => exitOwn(e.id)).forEach((e) => opts.push({ v: "exit:" + e.id, l: lc(t("route.exit", { name: e.name })) + exPickNode(e) }));
     const st = { via: isObj(cur) && cur.via ? String(cur.via) : "pool", fail: isObj(cur) && cur.fail === "direct" ? "direct" : "block" };
     if (routeThrough(st) && !opts.some((o) => o.v === st.via)) opts.push({ v: st.via, l: routeText({ via: st.via }, false) });
     let through = routeThrough(st) ? st.via : opts[0].v;
@@ -5399,7 +5455,8 @@
   // tt — TrustTunnel в «Протоколах» (3.3.7.17 В4б): раскрытая строка и блоки окна «Настройки» (хуки ttInfo, psDraw)
   // sni443 — «Домен и сайт › Общий порт 443» (3.3.7.17 С3, хук стыка С-8: siteSniCard)
   // v6 — «IPv6 для устройств» (3.3.7.17 V6T V6): строка карточки «Шлюз», окно, блок «Сеть» окна настроек протокола
-  const PART_NAMES = ["exits-groups", "speed", "ovb", "addresses", "ugroups", "templates", "sub-recipe", "tt", "sni443", "v6"];
+  // nodes — окно «Добавить ноду выхода» (NODE-W1, SPEC-exit-node-web-manual W2.0): три шага, кольцо этапов установки
+  const PART_NAMES = ["exits-groups", "speed", "ovb", "addresses", "ugroups", "templates", "sub-recipe", "tt", "sni443", "nodes", "v6"];
   // speed — карточка «От вашего устройства до сервера» на «Проверка сервера › Сейчас» (BC5); расчёт — speed-calc.js
   const PART_DEPS = { "exits-groups": ["charts.js"], speed: ["speed-calc.js"] };
   const PARTS = Object.create(null);
@@ -6456,6 +6513,19 @@
   // жёстких пометок и без задетого администратора) — окно с двумя кнопками и строкой xray в «Что изменится» уже и есть
   // подтверждение: «Применить» идёт с yes. Жёсткие пометки или admin_hit — отдельное подтверждение (psConfirm)
   const psDirect = (p) => isObj(p) && p.via_xray === true && !arr(isObj(p.reissue) ? p.reissue.hard : null).length && !p.admin_hit && !psHit(p);
+  // Н-4 (T-3318-recheck): первое «Применить» — план полей окна (plan; ещё не пришёл — null) просит подтверждения: свежий
+  // план тех же полей (dry() — PUT …/settings ?dry, ничего не пишется) и подтверждение по нему ДО записи. Раньше запись
+  // без yes получала 409 need=yes — штатный шаг, но ошибкой в консоли браузера. Изменилось к записи — 409 need=yes и то
+  // же окно по плану ответа, как прежде. -> Promise<{plan}> — спросить (psConfirm); {yes: true} — писать с yes (Н14:
+  // окно — уже подтверждение); {} — писать как есть. yes — только для плана, показанного в окне (REV-3319 С1): свежий
+  // план прогона человек не видел (ни строки xray, ни «Применить с откатом») — и «прямой» идёт в psConfirm
+  async function psFirstAsk(plan, dry) {
+    if (psDirect(plan)) return { yes: true };
+    if (isObj(plan) && !plan.need_yes) return {};
+    const res = await dry();
+    const p = isObj(res) && isObj(res.plan) ? res.plan : res;
+    return isObj(p) && p.need_yes ? { plan: p } : {};
+  }
   // Е11: свой порт ov — это 443 перед сайтом по плану сервера (front: VLESS встанет перед сайтом)
   const psFrontAt = (p, ov) => isObj(p) && p.front === true && isObj(p.changed) && isObj(p.changed.port) && String(p.changed.port.new) === String(ov).trim();
   function psChgItems(plan) {
@@ -6923,7 +6993,8 @@
     if (mv) {
       const geo0 = psMtuGeo(mv, null);
       const seg = (cls, txt0) => el("span", { class: "gx-mtu__seg gx-mtu__seg--" + cls, text: txt0 });
-      const sc = seg("c", ""), sh = seg("h", "+" + geo0.ov), s4 = geo0.s4 ? seg("s4", "S4 " + geo0.s4) : null;
+      // Н-6 (T-3318-recheck): подпись S4 — своим узлом: узкий сегмент (S4 12 — 14–16 px) выносит её над полосой (pset.css)
+      const sc = seg("c", ""), sh = seg("h", "+" + geo0.ov), s4 = geo0.s4 ? el("span", { class: "gx-mtu__seg gx-mtu__seg--s4" }, el("span", { class: "gx-mtu__lab", text: "S4 " + geo0.s4 })) : null;
       const at = (n, left, width) => { n.style.setProperty("left", left + "%"); if (width !== undefined) n.style.setProperty("width", width + "%"); return n; };
       const limT = el("span", { class: "is-lim", text: t("ps.limit", { n: mv.limit }) });
       const budT = el("span", { class: "is-bud", text: String(geo0.budget) });
@@ -7039,8 +7110,25 @@
     async function apply(safe, yes) {
       const b = psBody(st);
       if (b.bad || b.empty || !b.n || st.lock) return;
-      if (yes === undefined && psDirect(st.plan)) yes = true;            // Н14: окно — уже подтверждение (план сервера на эти поля)
       errBox.hidden = true;
+      // Н14: окно — уже подтверждение (план сервера на эти поля); Н-4: план просит подтверждения — окно до записи (psFirstAsk)
+      if (yes === undefined) {
+        let ask;
+        try {
+          ask = await withBusy(t("ib.applying"), () => psFirstAsk(st.plan, () => API.inbounds.setPut(kind, Object.assign({}, b.body, { dry: true }, safe ? { safe: true } : {}))));
+        } catch (e) {
+          if (!e || e.status === 401) return;
+          // отказ прогона — тот же, что у записи (сервер проверяет поля до dry): как у записи, «Применить» недоступна до
+          // правки поля (Е5, Е10 r2; REV-3319 З1); обрыв и ожидание другого протокола — не запирают
+          if (e.code === "timeout" || e.code === "net") loadAll(PS_RES);
+          else if (e.code !== "pending_busy") st.lock = true;
+          showErr(e.message || t("err.unknown"));
+          foot();
+          return;
+        }
+        if (ask.plan) { psConfirm(r, ask.plan, safe, view, (s2) => apply(s2, true)); return; }
+        if (ask.yes) yes = true;
+      }
       const body = Object.assign({}, b.body, { ver: view.ver });
       if (safe) body.safe = true;
       if (yes) body.yes = true;
@@ -8987,7 +9075,11 @@
   const giveTitle = (dev) => t("qp.title", { name: dev.name });
   function giveSub(u, dev) {
     const full = (u && findUser(u.id)) || u;
-    return [full ? full.name : "", full && Array.isArray(full.devices) ? tn("pp.devCount", full.devices.length) : "",
+    // Н-3 (T-3318-recheck): окно открылось сразу после «Добавить устройство» — список «Пользователей» ещё прежний, без
+    // этого устройства («Иван · 2 устройства» при трёх): устройство окна в счёте всегда
+    const devs = full && Array.isArray(full.devices) ? full.devices : null;
+    const n = devs ? devs.length + (dev && dev.id && !devs.some((x) => isObj(x) && x.id === dev.id) ? 1 : 0) : 0;
+    return [full ? full.name : "", devs ? tn("pp.devCount", n) : "",
       protoSort(arr(dev.access)).map(inboundTitle).join(", ")].filter(Boolean).join(" · ");
   }
   // Окно «Выдать настройки» (Т3, Д2 Б r3, кадры О5 / О6; владелец 24.10 — как вкладки goAmnezia Pro, подписка первой):
@@ -11310,7 +11402,18 @@
       foot();
       let r = null;
       let failed = null;
-      try { r = await API.exitSubs.add({ url, auto: subAuto }); } catch (e) { failed = e; } finally { subAdding = false; }
+      const before = subIds();
+      try { r = await API.exitSubs.add({ url, auto: subAuto }); } catch (e) { failed = e; }
+      if (!r && failed && failed.code === "net" && d.el.isConnected) subView.replaceChildren(U.al("accent", t("kit.cutCheck"), "", { icon: "hourglass" }));
+      // ответ не дошёл (перезапуск шлюза в запросе) — подписка уже в списке? Тогда не «повторите» (повтор — 409 «уже есть»)
+      if (!r && failed && failed.code === "net" && await subAdded(before, url)) {
+        subAdding = false;
+        if (d.el.isConnected) d.close();
+        loadAll(["exits", "overview", "gw", "people"]);
+        toast(t("xs.added"), t("kit.appliedCut"), "success");
+        return;
+      }
+      subAdding = false;
       if (r || (failed && failed.code === "timeout")) loadAll(["exits", "overview", "gw", "people"]);   // срок вышел — подписка могла добавиться
       const open = d.el.isConnected;
       if (!r && !open) { showError(failed || {}); return; }
@@ -11489,12 +11592,15 @@
   const groupDirty = (gid) => { const pt = PARTS["exits-groups"]; return gid && pt && pt.dirtyGroup && pt.dirtyGroup(gid) ? t("kit.unsavedFirst") : ""; };
   const exitImpact = (extra) => (res) => window.Kit.impactLines(res, { group: groupName, extra });
   const exitActsDone = (okKey, name, del, id) => (res, how) => {
-    loadAll(["exits", "overview", "gw", "people", "policy"]);
-    // объекта нет (404 gone): плитка уйдёт при перечитывании — сказать тостом, не ошибкой (SE §7.9, D-132)
-    if (how === "gone") toast(t(del ? "kit.gone" : "kit.goneElse"), "", "info");
-    // слова ядра об итоге («Маршруты перешли на … — тот же ключ», 3.3.5) — в тосте, как у прежнего удаления;
-    // «applied» — ответ не дошёл (перезапуск шлюза), а свежий список говорит, что изменение применилось (T-3318-recheck-fix2 №3)
-    if ((how === "ok" || how === "applied") && okKey) toast(t(okKey, { name }), how === "applied" ? t("kit.appliedCut") : res && typeof res.text === "string" ? res.text : "", "success");
+    // тост итога — после перечитывания (бэклог 3.3.7.18, T-3318-recheck2): «Ключ «…» удалён» рядом с ещё видной плиткой
+    const fresh = loadAll(["exits", "overview", "gw", "people", "policy"]);
+    fresh.then(() => {
+      // объекта нет (404 gone): плитка уйдёт при перечитывании — сказать тостом, не ошибкой (SE §7.9, D-132)
+      if (how === "gone") toast(t(del ? "kit.gone" : "kit.goneElse"), "", "info");
+      // слова ядра об итоге («Маршруты перешли на … — тот же ключ», 3.3.5) — в тосте, как у прежнего удаления;
+      // «applied» — ответ не дошёл (перезапуск шлюза), а свежий список говорит, что изменение применилось (T-3318-recheck-fix2 №3)
+      if ((how === "ok" || how === "applied") && okKey) toast(t(okKey, { name }), how === "applied" ? t("kit.appliedCut") : res && typeof res.text === "string" ? res.text : "", "success");
+    });
     // телефон: удалили с экрана этого выхода (#exits?focus=<id>) — назад к списку, итог сказан тостом, а не пустым
     // экраном «Этого выхода больше нет» (T-3377 Н-14)
     if (del && id && (how === "ok" || how === "gone" || how === "applied") && isPhone() && S.page === "exits" && phoneExitFocus(navState()) === id) exitDetailBack();
@@ -11507,6 +11613,19 @@
     return it.some((y) => isObj(y) && y.in_pool === true) && it.every((y) => isObj(y) && (y.in_pool === true || !!y.problem));
   }
   const keysAdded = (key) => window.Kit.appliedAfterCut(() => API.exits.preview({ key }).then(keysInPool));
+  // бэклог 3.3.7.18 (REV-3318-recheck-fix №3, замена пула подпиской): «Добавить» подписки оборвался без ответа — в свежем
+  // списке новая подписка (её id не было до запроса) с доменом этого адреса (по IP домена у строки нет — ""); списка до
+  // запроса нет или адрес не разобрать — не знаем: false, прежнее «Нет связи… повторите». Адрес подписки — секрет: из него
+  // берётся только домен для сравнения, сам адрес никуда не отправляется и не сохраняется
+  const subIds = () => (R.exits.loaded && R.exits.data ? new Set(arr(R.exits.data.subs).map((x) => x.id)) : null);
+  const subHost = (url) => { try { const h = new URL(String(url)).hostname.toLowerCase(); return /^[\d.]+$/.test(h) || h.indexOf(":") >= 0 ? "" : h; } catch (e) { return null; } };
+  const subAdded = (before, url) => {
+    const host = subHost(url);
+    if (!before || host === null) return Promise.resolve(false);
+    return window.Kit.appliedAfterCut(() => load("exits").then((d) => !!d && arr(d.subs).some((x) => !before.has(x.id) && String(x.domain || "").toLowerCase() === host)));
+  };
+  // …«Удалить» подписки: её нет в свежем списке
+  const subGone = (id) => () => window.Kit.appliedAfterCut(() => load("exits").then((d) => !!d && !arr(d.subs).some((x) => x.id === id)));
   const exitToggleAct = (r) => exitToggleCA(r).el;
   const exitDelAct = (r) => exitDelCA(r).el;
   function exitToggleCA(r) {
@@ -11515,12 +11634,22 @@
       dry: () => API.exits.enabled(r.id, { on: !r.enabled }, true), run: (rev) => API.exits.enabled(r.id, { on: !r.enabled, rev }),
       impact: exitImpact(r.enabled ? [t("ex.disableText")] : []), onDone: exitActsDone(r.enabled ? "ex.disabledT" : "ex.enabledT", r.name) });
   }
-  function exitDelCA(r) {
+  function exitDelCA(r, nodeOpts) {
+    if (!nodeOpts && r.node && r.node.id) return ndExitDelCA(r);
     const warn = exitDelWarn(r);
-    return window.Kit.confirmAction({ label: t("ex.delKey"), anywayLabel: t("ex.delKeyLow"), iconOnly: true, icon: "trash-bin", kind: "dsoft", del: true, cls: "gx-trash",
+    return window.Kit.confirmAction(Object.assign({ label: t("ex.delKey"), anywayLabel: t("ex.delKeyLow"), iconOnly: true, icon: "trash-bin", kind: "dsoft", del: true, cls: "gx-trash",
       aria: t("c.delName", { name: exitDelName(r) }), question: t("ex.delKeyQ", { name: exitDelName(r) }), hostOf: (b) => b.closest(".gx-tc"), readRev: exitsRev, reread: () => loadAll(["exits", "policy"]),
       warn, dis: () => groupDirty(r.group), dry: () => API.exits.del(r.id, null, true), run: (rev) => API.exits.del(r.id, rev),
-      applied: exitGone(r.id), impact: exitImpact([]), onDone: exitActsDone("ex.deletedT", exitDelName(r), true, r.id) });
+      applied: exitGone(r.id), impact: exitImpact([]), onDone: exitActsDone("ex.deletedT", exitDelName(r), true, r.id) }, nodeOpts));
+  }
+  // выход ноды (U2): сухой прогон — пула (маршруты, rev), запись — через ноду (её пользователь снимается с продукта);
+  // «Убрать только из Kaskad» после отказа ноды показывает свой тост (shown) — общий тогда молчит
+  function ndExitDelCA(r) {
+    const done = exitActsDone("nd.exitDeletedT", exitDelName(r), true, r.id);
+    // Н-76: выход ноды — пользователь продукта на ноде, не ключ из «Ключи и подписки»: «Удалить выход»
+    return exitDelCA(r, { label: t("nd.exitDel"), anywayLabel: t("nd.exitDelLow"), question: t("nd.exitDelQ", { name: exitDelName(r) }),
+      warn: [exitDelWarn(r), t("nd.exitDelWarn")].filter(Boolean).join(" "), run: (rev) => ndExitDel(r, rev),
+      onDone: (res, how) => { if (!(res && res.shown)) done(res, how); } });
   }
   // Деталь выхода (боковая панель) — часть «Группы» (pages/exits-groups.js)
   // at — "charts": окно сразу на «Графиках» (нажатие на линию выхода, HANDOFF «Выходы (В1, В2)»)
@@ -11644,7 +11773,7 @@
   // имя (домен или «подписка N»), состояние словами сервера (не обновлялась давно или с ошибкой — предупреждением),
   // «Обновлять раз в сутки», «Обновить», «Удалить»; сверху — «Обновить все». Обновление ждёт минуты (первый ключ
   // AmneziaWG собирает модуль ядра) — плашка идущего действия; подписки меняются по одной за раз.
-  const EXIT_RES = ["exits", "overview", "gw", "people"];
+  const EXIT_RES = ["exits", "overview", "gw", "people", "nodes"];
   function exitSubsCard() {
     return blk(() => ({ subs: R.exits.loaded && R.exits.data ? R.exits.data.subs : [] }), (v) => {
       if (!v.subs.length) return null;
@@ -11671,10 +11800,17 @@
     noticeDialog({ title: failed ? t("xs.refreshFailed") : t("xs.refreshed"), tone: failed ? "danger" : "warning",
       list: rs.map((x) => String(x.text || x.error || "")).filter(Boolean).concat(warns, good) });
   }
-  async function subsRun(busy, fn) {
+  // applied (по желанию; subGone): связь оборвалась на записи (err.net — шлюз перезапустил xray в запросе, замена пула
+  // подпиской) — свежий список говорит, что изменение прошло: {applied: true} вместо «Нет связи… повторите»
+  async function subsRun(busy, fn, applied) {
     let r = null;
-    try { r = await withBusy(busy, fn, t("xs.busyHint")); } catch (e) { if (e && e.code === "timeout") loadAll(EXIT_RES); showError(e); return null; }
-    loadAll(EXIT_RES);
+    try { r = await withBusy(busy, fn, t("xs.busyHint")); } catch (e) {
+      if (e && e.code === "net" && applied && (await withBusy(t("kit.cutCheck"), applied))) { loadAll(EXIT_RES); return { applied: true }; }
+      if (e && e.code === "timeout") loadAll(EXIT_RES);
+      showError(e);
+      return null;
+    }
+    await loadAll(EXIT_RES);              // итог (тост «Подписка удалена»…) — по свежему списку (REV-3319 З2, как №1)
     return r;
   }
   function refreshSub(x) {
@@ -11717,15 +11853,15 @@
     const how = await subDeleteChoice(x);
     if (!how) return;
     oneAtATime("subs", async () => {
-      const r = await subsRun(t("xs.deleting"), () => API.exitSubs.del(x.id, how === "keep"));
-      if (r) toast(t("xs.deleted"), String(r.text || ""), "success");
+      const r = await subsRun(t("xs.deleting"), () => API.exitSubs.del(x.id, how === "keep"), subGone(x.id));
+      if (r) toast(t("xs.deleted"), r.applied ? t("kit.appliedCut") : String(r.text || ""), "success");
     });
   }
   // ExitsInput (ux.js, HANDOFF-ux-333 §1, №35 и №37 владельца): поле «Вставьте ключ или ссылку подписки» видно сразу,
   // файл .conf — кнопкой или перетаскиванием, «Что такое подписка / Где взять». Список «Добавлено» здесь — подписки
   // (строкой «Подписка goAmnezia · N ключей · обновляется сама», ×, «Обновить», «⋯»); ключи — карточками ниже, со
   // своим состоянием и маршрутами, — второй раз их не повторяем. Ключ и адрес подписки живут только в поле и в теле запроса.
-  let exitsUx = null, hostingDoc = null;
+  let exitsUx = null, hostingDoc = null, subsBefore = null;       // subsBefore — id подписок до «Добавить» формы (subAdded)
   // «Нет сервера за рубежом?» в пояснении ExitsInput — те же партнёрские хостинги, что в мастере (product.HOSTING через
   // GET /api/hosting, OWNER-FEEDBACK №45); спрашиваем раз за показ панели, сбой — строки просто нет
   function loadHosting(ux) {
@@ -11741,12 +11877,290 @@
         U.menu([{ label: t("kit.rename"), icon: "pencil", on: () => renameSub(x) }, { label: x.auto ? t("xs.autoOff") : t("xs.autoOn"), icon: "clock", on: () => setSubAuto(x, !x.auto) },
           x.excluded ? { label: t("xs.restore", { n: x.excluded }), icon: "arrow-rotate-left", on: () => restoreSub(x) } : null], { label: t("c.moreOf", { title: x.name }) })] }));
   }
+  // ── NODE-W1: «Ноды выхода» (SPEC-exit-node-web-manual W1, W4; кадры Н-11, Н-12, Н-14…Н-21) ─────────────
+  // Карточка раздела под полем ключа, «Добавить ноду выхода» — кнопкой в её шапке (как «Добавить подписку»); окно —
+  // часть pages/nodes.js (K.loadPart("nodes")). Строка ноды — та же, что строка «Добавлено» поля ключа (ux-ei__item):
+  // адрес, состояние словом и цветом (ux-st), продукты с версиями из записи ноды, «живых из всех»; раскрытие по
+  // нажатию — выходы ноды с состоянием выхода (точка — только у них), что осталось на ноде, поломка одной плашкой
+  // (причина, код, одна кнопка), «Показать доступ», «Проверить снова», «Удалить ноду». Состояния, которых Kaskad ещё
+  // не знает (диагностика — следующее ТЗ), идут той же плашкой: слово и текст сервера, код. Пока ставится — опрос раз в 3 с.
+  const ND_OPEN = new Set();
+  let ndTimer = 0;
+  const ND_KNOWN = ["check", "transfer", "installing", "binding", "legs", "ready", "purging"];
+  const nodesData = () => (R.nodes && R.nodes.loaded && !R.nodes.missing && R.nodes.data ? R.nodes.data : null);
+  const ndTitle = (id) => (id === "goamnezia" ? "goAmnezia Pro" : id === "govless" ? "goVLESS" : id);
+  // поломка: известные состояния отказа и любое состояние, которого панель не знает
+  const ndBad = (n) => n.halted || (n.state && ND_KNOWN.indexOf(n.state) < 0);
+  function openNodeAdd(o) {
+    loadPart("nodes").then((pt) => pt.open(o || {}), (e) => toast(t("err.pageLoadT"), (e && e.message) || "", "danger"));
+  }
+  function ndLive(n) {
+    const rows = exitRows(), mine = n.exits.map((e) => rows.find((r) => r.id === e.id) || null);
+    return { all: n.exits.length, live: mine.filter((r) => r && r.usable).length, rows: mine };
+  }
+  // Н-87: опрос — после каждого ответа списка нод (after ресурса nodes), а не из блока «Ключи и подписки»: на «Все
+  // выходы» блока нет, и «удаляется» висело до «Обновить». Пока нода ставится или удаляется — раз в 3 с; пока ждём
+  // итога «Удалить всё с ноды» (ND_PURGE: сервер ещё не сказал «удаляется» или откат не удался) — раз в 5 с. Нода
+  // «удаляется», которую увидели после перезагрузки страницы, — тоже ждём её итога. Ушли с «Выходов» или вкладка
+  // скрыта — опрос стоит: вход на «Выходы» и возврат во вкладку перечитывают ноды сами (EXIT_RES, reloadPage)
+  const ND_POLL_MS = 3000, ND_WAIT_MS = 5000;
+  function ndPoll(d) {
+    clearTimeout(ndTimer);
+    ndTimer = 0;
+    if (!d) return;
+    d.nodes.forEach((n) => { if (n.state === "purging" && !ND_PURGE.has(n.id)) ND_PURGE.set(n.id, n.host); });
+    const run = d.nodes.some((n) => n.running);
+    if (!run && !ND_PURGE.size) return;
+    ndTimer = setTimeout(() => {
+      ndTimer = 0;
+      if (S.page !== "exits" || document.hidden || authGate) return;
+      load("nodes", { auto: true }).catch(() => ndPoll(nodesData()));
+    }, run ? ND_POLL_MS : ND_WAIT_MS);
+  }
+  // U2 «Удалить ноду»: «Убрать из Kaskad» (по умолчанию), «Оставить выходы ключами» (есть выходы), «Удалить всё с ноды»
+  // (только нода, которую ставил Kaskad); кто идёт через выходы ноды — до ответа (Н-66), кроме «оставить ключами»
+  function ndDelChoice(n) {
+    return new Promise((resolve) => {
+      let done = false, how = "kaskad";
+      const fin = (v) => { if (done) return; done = true; resolve(v); };
+      const ids = n.exits.map((e) => e.id).filter(Boolean), pinned = ids.length ? exitPinned(ids) : [];
+      const ways = [{ id: "kaskad", title: t("nd.delKaskad"), desc: t(n.exits.length ? "nd.delKaskadD" : "nd.delKaskadD0") },
+        n.exits.length ? { id: "keep", title: t("nd.delKeep"), desc: t("nd.delKeepD") } : null,
+        n.byKaskad && n.managed ? { id: "purge", title: t("nd.delPurge"), desc: t("nd.delPurgeD") } : null].filter(Boolean);
+      const d = openDialog({ stack: true, alert: true, icon: "trash-bin", tone: "danger", title: t("nd.delTitle", { host: n.host }), onClose: () => fin(null) });
+      const body = () => d.body.replaceChildren(...[U.radio(ways.map((w) => ({ title: w.title, desc: w.desc, on: how === w.id, pick: () => { how = w.id; body(); } })), { aria: t("nd.delHow") }),
+        pinned.length && how !== "keep" ? U.al("warning", t("nd.delPinned", { list: pinned.join("; ") }), "") : null].filter(Boolean));
+      body();
+      d.setFoot([U.btn(t("c.cancel"), "tertiary", () => { fin(null); d.close(); }, { md: true }),
+        U.btn(t("nd.delGo"), "danger", () => { fin(how); d.close(); }, { md: true })]);
+    });
+  }
+  // Н-77, Н-78: «Удалить всё с ноды», начатое в этом окне (id → адрес): строка ноды держится, пока идёт откат и при
+  // его ошибке; записи не стало — итог сервера окном: что удалено и что осталось на ноде (ничего лишнего Kaskad не трогает)
+  const ND_PURGE = new Map();
+  function ndPurgedNotice(host, end) {
+    const lines = arr(end && end.lines);
+    noticeDialog({ title: t("nd.purgedT", { host }), text: lines[0] || "", list: lines.slice(1), tone: end && end.kept ? "warning" : "success" });
+  }
+  function ndPurgeSeen(d) {
+    if (!d || !ND_PURGE.size) return;
+    ND_PURGE.forEach((host, id) => {
+      if (d.nodes.some((n) => n.id === id)) return;
+      ND_PURGE.delete(id);
+      const end = d.purged.find((x) => x.id === id);
+      if (end) ndPurgedNotice(host, end);
+    });
+  }
+  async function ndDel(n) {
+    const how = await ndDelChoice(n);
+    if (!how) return;
+    // Н-77: тост — сразу, до ответа (ответ приходит позже, чем выходы уходят из списка)
+    if (how === "purge") { ND_PURGE.set(n.id, n.host); toast(t("nd.purging"), t("nd.purgingD"), "info"); }
+    try {
+      const r = await API.nodes.del(n.id, how);
+      if (r.purging) { /* сказано тостом выше; итог — ndPurgeSeen */ } else if (r.manual) {
+        noticeDialog({ title: t("nd.deleted"), text: String(r.manual), tone: "warning" });                 // Н-67: причина словами
+      } else toast(t("nd.deleted"), "", "success");
+    } catch (e) { ND_PURGE.delete(n.id); showError(e); }
+    loadAll(["nodes", "exits"]);
+  }
+  // U2 «Добавить выход»: продукт ноды и её адрес — из ответа ноды (caps); адрес, где выход этого продукта уже есть, —
+  // недоступен. Отказ продукта — его причиной нашими словами (сервер: flow.text по what/field/reason), код рядом
+  const ndCanAdd = (n) => n.managed && ["ready", "leg_down"].indexOf(n.state) >= 0 && !n.running && n.products.some((p) => p.id === "goamnezia" || p.id === "govless");
+  const ndErr = (e) => U.al("danger", (e && e.message) || t("err.unknown"), "", { code: e && /^E_[A-Z0-9_]+$/.test(String(e.code || "")) ? e.code : "" });
+  async function ndExitAdd(n) {
+    const d = openDialog({ title: t("nd.exitAddTitle"), sub: n.host, icon: "plus", size: "md", blocks: [U.p(t("nd.exitAsking"))] });
+    const closeBtn = () => [U.btn(t("c.close"), "primary", () => d.close(), { md: true })];
+    d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true })]);
+    let caps = null;
+    try { caps = await API.nodes.caps(n.id); } catch (e) { if (d.box.isConnected) { d.body.replaceChildren(ndErr(e)); d.setFoot(closeBtn()); } return; }
+    const prods = arr(caps.products).filter((p) => isObj(p) && (p.id === "goamnezia" || p.id === "govless"));
+    const addrs = arr(caps.addrs).filter((a) => isObj(a) && typeof a.addr === "string" && (a.family === 4 || a.family === 6));
+    const st = { product: (prods.find((p) => p.can) || prods[0] || {}).id || null, profile: null, addr: null, err: null, busy: false };
+    // Н-92: профиль goAmnezia Pro — из тех, что включены на ноде (сервер: запись ноды); выход «уже есть» — по продукту и профилю
+    const profs = () => { const p = prods.find((x) => x.id === st.product); return p && p.id === "goamnezia" ? arr(p.profiles).filter((x) => /^awg[123]$/.test(x)) : []; };
+    const hkey = () => (st.profile ? st.product + ":" + st.profile : st.product);
+    const free = (a) => !(isObj(a.have) && a.have[hkey()]);
+    const draw = () => {
+      if (!d.box.isConnected) return;
+      if (profs().indexOf(st.profile) < 0) st.profile = profs()[0] || null;
+      if (!addrs.some((a) => a.addr === st.addr && free(a))) st.addr = (addrs.find(free) || {}).addr || null;
+      const p = prods.find((x) => x.id === st.product) || null, out = [];
+      if (prods.length > 1) out.push(U.p(t("nd.exitProduct")), U.radio(prods.map((x) => ({ title: [ndTitle(x.id), x.version].filter(Boolean).join(" "), desc: x.can ? "" : t("nd.exitOld"),
+        on: st.product === x.id, dis: st.busy, pick: () => { st.product = x.id; st.err = null; draw(); } })), { aria: t("nd.exitProduct") }));
+      else if (p && !p.can) out.push(U.al("warning", t("nd.exitOld"), ""));
+      if (profs().length > 1) out.push(U.p(t("nd.exitProfile")), U.radio(profs().map((x) => ({ title: t("ibt." + x),
+        on: st.profile === x, dis: st.busy, pick: () => { st.profile = x; st.err = null; draw(); } })), { aria: t("nd.exitProfile") }));
+      out.push(U.p(t("nd.exitAddr")), addrs.length ? U.radio(addrs.map((a) => ({ title: a.addr, mono: true, desc: "IPv" + a.family, note: free(a) ? "" : t("nd.exitHave"),
+        on: st.addr === a.addr, dis: st.busy || !free(a), pick: () => { st.addr = a.addr; st.err = null; draw(); } })), { aria: t("nd.exitAddr") }) : U.p(t("nd.exitNoAddr")));
+      if (st.err) out.push(st.err);
+      d.body.replaceChildren(...out);
+      const go = U.btn(t("nd.exitAddGo"), "primary", () => run(), { md: true });
+      go.disabled = st.busy || !st.addr || !p || !p.can;
+      if (st.busy) go.setAttribute("aria-busy", "true");
+      d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), go]);
+    };
+    const run = async () => {
+      const addr = st.addr;
+      st.busy = true; st.err = null; draw();
+      try {
+        const r = await API.nodes.exitAdd(n.id, Object.assign({ product: st.product, addr }, st.profile ? { profile: st.profile } : {}));
+        d.close();
+        toast(t(r.existed ? "nd.exitExisted" : "nd.exitAdded", { addr: st.profile ? addr + " · " + t("ibt." + st.profile) : addr }), r.legs === false ? t("nd.exitLegDown") : "", r.legs === false ? "warning" : "success");
+      } catch (e) { st.busy = false; st.err = ndErr(e); draw(); }
+      loadAll(["nodes", "exits"]);
+    };
+    draw();
+  }
+  // U2 «Удалить выход» ноды (корзина строки выхода): пользователь выхода снимается с продукта ноды, потом выход уходит из
+  // пула. Нода не ответила или отказала (409 с кодом E_…) — вопрос «Убрать только из Kaskad?»: на ноде пользователь
+  // останется (подтверждение в строке к этому времени закрыто щелчком в окне — ответ и перечитку делает это окно)
+  function ndExitDel(r, rev) {
+    return API.nodes.exitDel(r.node.id, r.id, rev).catch((e) => {
+      if (!(e && e.status === 409 && /^E_[A-Z0-9_]+$/.test(String(e.code || "")))) throw e;
+      return new Promise((resolve, reject) => {
+        let done = false;
+        const d = openDialog({ stack: true, alert: true, icon: "triangle-exclamation", tone: "warning", title: t("nd.exitLocalTitle"), onClose: () => { if (!done) { done = true; reject(e); } },
+          blocks: [ndErr(e), U.p(t("nd.exitLocalText"))] });
+        d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }),
+          U.btn(t("nd.exitLocalGo"), "danger", () => {
+            done = true; d.close();
+            API.nodes.exitDel(r.node.id, r.id, rev, true).then((x) => {
+              toast(t("nd.exitDeletedLocal"), "", "success");
+              loadAll(["nodes", "exits", "policy"]);
+              resolve(Object.assign({}, x, { shown: true }));
+            }, (e2) => { showError(e2); reject(e2); });
+          }, { md: true })]);
+      });
+    });
+  }
+  async function ndRetry(n) {
+    if (n.state === "stuck") ND_PURGE.set(n.id, n.host);           // откат «Удалить всё с ноды» повторяется — итог скажем
+    try {
+      const r = await API.nodes.retry(n.id);
+      if (r && r.purged) { ND_PURGE.delete(n.id); if (r.end) ndPurgedNotice(n.host, r.end); }
+    } catch (e) { showError(e); }
+    loadAll(["nodes", "exits"]);
+  }
+  // NODE-W5 (владелец 12.11): название ноды (до 40 знаков; «Показывать адрес» — без названия) и теги (до 5 по 20,
+  // через запятую) — PATCH /api/gw/nodes/<id> (вход администратора); отказ сервера — его словами под полем
+  const ndRename = (n) => renameNow({ title: t("nd.renameTitle"), value: n.name || "", aria: t("nd.nameAria"), reset: { label: t("nd.nameReset") },
+    save: (v) => API.nodes.label(n.id, { name: v || null }).then((r) => ({ shown: (r && r.node && r.node.name) || n.host })), reload: ["nodes", "exits"] });
+  function ndTags(n) {
+    let d = null, busy = false;
+    const inp = U.input({ value: arr(n.tags).join(", "), aria: t("nd.tagsL"), max: 140 });
+    const err = el("div", { class: "kk-stack" });
+    const save = async () => {
+      if (busy) return;                                     // двойной Enter — один запрос
+      busy = true;
+      err.replaceChildren();
+      try {
+        await API.nodes.label(n.id, { tags: inp.value.split(",").map((x) => x.trim()).filter(Boolean) });
+      } catch (e) {
+        busy = false;
+        if (e && e.status === 404) { d.close(); loadAll(["nodes", "exits"]); showError(e); return; }
+        err.replaceChildren(ndErr(e));
+        inp.focus();
+        return;
+      }
+      d.close();
+      loadAll(["nodes", "exits"]);
+    };
+    inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); save(); } });
+    d = openDialog({ icon: "layers", size: "sm", title: t("nd.tagsTitle"), blocks: [U.field(t("nd.tagsL"), inp, { hint: t("nd.tagsHint") }), err] });
+    d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), U.btn(t("c.save"), "primary", save, { md: true })]);
+    setTimeout(() => { inp.focus(); inp.select(); }, 0);
+    return d;
+  }
+  // нода, которой можно дать название и теги: не та, что удаляется
+  const ndLabelable = (n) => !!n && n.state !== "purging" && !ND_PURGE.has(n.id);
+  async function ndAccess(n) {
+    let r = null;
+    try { r = await API.nodes.access(n.id); } catch (e) { showError(e); return; } finally { loadAll(["nodes"]); }
+    if (!r.shown) { toast(t(r.lost ? "nd.accessLost" : "nd.accessGone"), "", "warning"); return; }
+    const d = openDialog({ title: t("nd.accessTitle"), size: "md", blocks: [U.p(t("nd.accessOnce"))].concat(arr(r.lines).map((x) => U.code(String(x), { sec: "stm.w.pass" }))) });
+    d.setFoot([U.btn(t("c.close"), "primary", () => d.close(), { md: true })]);
+  }
+  // слово сервера (state_text «состояние: причина») — до двоеточия в строке, целиком — в плашке поломки
+  const ndWord = (n) => { const s = String(n.text || ""), i = s.indexOf(": "); return i > 0 ? s.slice(0, i) : s; };
+  const ndWhy = (n) => { const s = String(n.text || ""), i = s.indexOf(": "); return i > 0 ? s.slice(i + 2) : ""; };
+  // состояние строки (тон ux-st: ok | warn | err | wait)
+  function ndState(n, lv) {
+    if (ndBad(n)) return { tone: "err", text: ndWord(n) };
+    if (n.running) return { tone: "wait", text: n.ring && n.ring.fact ? t("nd.goingAt", { fact: n.ring.fact }) : ndWord(n) };
+    if (lv.all && lv.live < lv.all) return { tone: "warn", text: tn("nd.downN", lv.all - lv.live) };
+    return { tone: "ok", text: t("nd.up") };
+  }
+  // раскрытие: поломка одной плашкой, выходы ноды, что осталось на ноде, кнопки
+  function ndSub(n) {
+    const lv = ndLive(n), out = [], bad = ndBad(n);
+    if (bad) {
+      const one = n.state === "refused" ? U.btn(t("nd.del"), "dsoft", () => ndDel(n)) : U.btn(t("nd.retry"), "tertiary", () => ndRetry(n));
+      // слово состояния — в строке; здесь — причина (Н-76: «отказ, на ноде ничего не менялось» дважды)
+      out.push(U.al("danger", ndWhy(n) || ndWord(n), "", { code: n.code || "", btns: [one] }));
+    }
+    if (!bad && (n.state === "purging" || ND_PURGE.has(n.id))) out.push(U.p(t("nd.purgingD")));   // Н-77
+    // Н-64: выходы работают, а управлять нодой Kaskad не может (вход не пустил, ключ сервера сменился) — плашкой
+    if (!bad && n.reachText) out.push(U.al("warning", t("nd.reach"), n.reachText, { code: n.reach }));
+    if (n.exits.length) {
+      out.push(U.list(n.exits.map((e, i) => {
+        const r = lv.rows[i], st = r ? exRowSt(r) : null;
+        const tone = st ? (st.dot === "on" ? "success" : st.dot === "bad" ? "danger" : st.dot === "warn" ? "warning" : "default") : "default";
+        return { title: r ? exNameOf(r) : e.name, meta: r ? [exTypeText(r), exIpWord(r)].filter(Boolean).join(" · ") : "", chips: [U.chip(st ? st.w : t("nd.exitGone"), tone)] };
+      })));
+    }
+    const kv = [n.left.length ? { k: t("nd.left"), v: n.left.join(", ") } : null, n.kept.length ? { k: t("nd.kept"), v: n.kept.join(", ") } : null].filter(Boolean);
+    if (kv.length) out.push(U.kv(kv));
+    const btns = [n.access === "pending" ? U.btn(t("nd.access"), "tertiary", () => ndAccess(n), { md: true }) : null,
+      ndCanAdd(n) ? U.btn(t("nd.exitAdd"), "tertiary", () => ndExitAdd(n), { md: true }) : null,
+      ndLabelable(n) ? U.btn(t("nd.rename"), "tertiary", () => ndRename(n), { md: true }) : null,
+      ndLabelable(n) ? U.btn(t("nd.tags"), "tertiary", () => ndTags(n), { md: true }) : null,
+      !bad && !n.running ? U.btn(t("nd.retry"), "tertiary", () => ndRetry(n), { md: true }) : null,
+      n.running || n.state === "refused" ? null : U.btn(t("nd.del"), "dsoft", () => ndDel(n), { md: true })];
+    if (btns.some(Boolean)) out.push(U.btns(btns));
+    return out;
+  }
+  function ndRow(n) {
+    const lv = ndLive(n), open = ND_OPEN.has(n.id), s = ndState(n, lv);
+    const sub = el("div", { class: "kk-stack", hidden: !open }, ...ndSub(n));
+    const tog = U.btn("", "ghost", () => {
+      const o = !ND_OPEN.has(n.id);
+      if (o) ND_OPEN.add(n.id); else ND_OPEN.delete(n.id);
+      sub.hidden = !o;
+      tog.setAttribute("aria-expanded", String(o));
+      tog.replaceChildren(icon(o ? "chevron-down" : "chevron-right", 16));
+    }, { icon: open ? "chevron-down" : "chevron-right", tip: t("nd.more"), aria: t("nd.moreOf", { host: n.host }) });
+    tog.setAttribute("aria-expanded", String(open));
+    const prods = n.products.map((p) => [ndTitle(p.id), p.version].filter(Boolean).join(" ")).join(" · ");
+    const row = el("div", { class: "ux-ei__item" + (n.state === "refused" ? " is-dim" : "") }, tog,
+      el("div", { class: "ux-ei__b" },
+        // NODE-W5: название ноды — первым, адрес — за ним (без названия — адрес, как было)
+        el("div", { class: "ux-ei__t" }, ndNamed(n) ? el("b", { text: ndNamed(n) }) : null, ndNamed(n) ? txt(" · ") : null,
+          el(ndNamed(n) ? "span" : "b", { class: "gx-mono", text: n.host }), txt(" · "),
+          el("span", { class: "ux-st ux-st--" + s.tone }, el("span", { text: s.text }))),
+        prods ? el("div", { class: "ux-ei__m", text: prods }) : null),
+      lv.all ? el("span", { class: "gx-small", text: t("nd.liveOf", { a: fmtInt(lv.live), n: fmtInt(lv.all) }) }) : null);
+    return el("div", { class: "kk-stack", "data-hold-row": "node:" + n.id }, row, sub);
+  }
+  function nodesBlock() {
+    return blk(() => ({ d: nodesData(), ex: R.exits.loaded && R.exits.data ? R.exits.data.rows.map((r) => [r.id, r.usable, r.name, r.state]) : [], sm: SM() }), (v) => {
+      if (!R.nodes || R.nodes.missing) return null;
+      const nodes = v.d ? v.d.nodes : [];
+      const going = v.d && v.d.add ? U.al("plain", t("nd.addGoing", { host: v.d.add.host }), "", { btns: [U.btn(t("nd.addOpen"), "tertiary", () => openNodeAdd({ resume: true }))] }) : null;
+      const list = nodes.length ? el("div", { class: "ux-ei__list" }, nodes.map(ndRow)) : null;
+      // пусто (Н-21) — одна строка-пояснение под заголовком; есть ноды — только список
+      return [U.sec(t("nd.title"), nodes.length ? null : t("nd.lead"), [going, list], { icon: "server", acts: [U.btn(t("nd.add"), "primary", () => openNodeAdd(), { icon: "server", md: true })] })];
+    });
+  }
+  function nodeSheet(n) {
+    openBottom({ title: ndShown(n), sub: [ndState(n, ndLive(n)).text, ndTagsShown(n).join(", ")].filter(Boolean).join(" · "), blocks: ndSub(n) });
+  }
   function exitsInputCard() {
     if (!window.KaskadUX) return exitSubsCard();
     if (exitsUx) exitsUx.destroy();
     // others — ключи выходов карточками ниже: есть хоть один — «Что такое подписка» свёрнут в ссылку (R-333 З5)
     const ux = exitsUx = window.KaskadUX.exitsInput({ lang: LANG, rows: [], others: exAbroad().length, listLabel: (n) => t("xs.listN", { n: fmtInt(n) }),
-      api: { preview: (b) => API.exits.preview(b), addKey: (b) => API.exits.add(b), addSub: (b) => API.exitSubs.add(b) },
+      api: { preview: (b) => API.exits.preview(b), addKey: (b) => API.exits.add(b), addSub: (b) => { subsBefore = subIds(); return API.exitSubs.add(b); } },
       onAdded: (kind, r) => {
         loadAll(EXIT_RES);
         const warns = arr(r && r.warnings).filter((x) => typeof x === "string" && x);
@@ -11762,8 +12176,9 @@
       },
       onError: (e, retry) => { if (e && e.code === "timeout") loadAll(EXIT_RES); keyNeeded(e, retry); },
       // T-3318-recheck-fix2 №3: «Добавить» ключа оборвался без ответа — ключи уже в пуле (предпросмотр того же текста)
-      applied: (kind, text) => (kind === "key" ? keysAdded(text) : Promise.resolve(false)),
-      onApplied: () => { loadAll(EXIT_RES); toast(t("ex.added"), t("kit.appliedCut"), "success"); },
+      // бэклог 3.3.7.18: …подписки — она уже в свежем списке (subAdded: подписки до запроса — subsBefore)
+      applied: (kind, text) => (kind === "key" ? keysAdded(text) : kind === "sub" ? subAdded(subsBefore, text) : Promise.resolve(false)),
+      onApplied: (kind) => { loadAll(EXIT_RES); toast(t(kind === "sub" ? "xs.added" : "ex.added"), t("kit.appliedCut"), "success"); },
       // Ш5: ключ целиком в сети шлюза; сеть сменили — ошибка этой карточки ложна, тот же ключ разбирается заново (З-1
       // REV-3315-fin: раньше ошибка и кнопка оставались, второе нажатие звало к «Вернуть прежнюю сеть»)
       errFix: (e) => gwSuggestAct(e && isObj(e.data) ? e.data.suggest_base : "", () => ux.recheck()) });
@@ -11849,8 +12264,9 @@
   // part — часть (nav2 на телефоне): «Все выходы» — выходы строками; «Ключи и подписки» — добавить ключ или подписку и
   // подписки строками; «Маршрут по умолчанию» — строка маршрута (выбор — окном)
   function exitsMlist(part) {
-    return blk(() => ({ part, st: resState("exits"), err: resError("exits"), poolErr: R.exits.data ? R.exits.data.error : "", rows: exAbroad(), ru: exRuN(), subs: R.exits.loaded && R.exits.data ? R.exits.data.subs : [],
-      f: P.exits.f, ip: P.exits.ip || [], sm: SM(),
+    return blk(() => ({ part, st: resState("exits"), err: resError("exits"), poolErr: R.exits.data ? R.exits.data.error : "", rows: exAbroad(), ru: exRuN(), subs: R.exits.loaded && R.exits.data ? R.exits.data.subs : [], nodes: part === "keys" ? nodesData() : null,
+      f: P.exits.f, ip: P.exits.ip || [], q: exQ(), tag: P.exits.tag || "", sm: SM(),
+      nl: part === "list" && nodesData() ? nodesData().nodes.map((n) => [n.id, n.running, n.state, n.name, n.tags.join("|")]) : null,
       code: exitsAddCode(R.exits.data), names: namesSig(), cur: (R.exits.data && R.exits.data.defaultRoute) || (R.gw.data && R.gw.data.route) || null,
       offline: R.exits.data && R.exits.data.offline ? (R.exits.data.offlineText || t("ex.offline")) : "" }), (v) => {
       const K = window.Kit;
@@ -11865,13 +12281,18 @@
       }
       if (part === "keys") {
         const add = (glyph, title, on) => K.mrow({ cls: "gx-mrow--nav", lead: { glyph }, title, chev: false, onClick: on });
-        out.push(K.mlist([add("plus", t("ex.add"), () => addExitDialog()), add("link", t("xs.addSub"), () => addExitDialog({ tab: "sub" }))]));
+        // нода выхода — первой строкой (владелец 12.11)
+        out.push(K.mlist([nodesData() ? add("server", t("nd.add"), () => openNodeAdd()) : null, add("plus", t("ex.add"), () => addExitDialog()),
+          add("link", t("xs.addSub"), () => addExitDialog({ tab: "sub" }))].filter(Boolean)));
       }
       // российские выходы — в своей части: строка-ссылка под списком (и под пустым списком)
       const ruRow = part === "list" && v.ru ? K.mlist([K.mrow({ lead: { icon: "router" }, title: t("ex.ruLinkM", { n: fmtInt(v.ru) }), sub: t("n2.exRu"), aria: t("ex.ruLinkM", { n: fmtInt(v.ru) }),
         key: "exits:ru", onClick: () => goNav("exits", { tab: "ru" }) })]) : null;
       if (part === "list" && !v.rows.length) {
-        out.push(U.empty("globe", t("ex.emptyTitle"), t("ex.emptyText"), { code: v.code, btns: [U.btn(t("ex.add"), "primary", () => addExitDialog(), { icon: "plus", md: true })] }), ruRow);
+        const nd = !(R.nodes && R.nodes.missing);          // пусто — первой нода выхода (владелец 12.11)
+        out.push(U.empty("globe", t("ex.emptyTitle"), t(nd ? "ex.emptyTextNd" : "ex.emptyText"), { code: v.code, btns: nd
+          ? [U.btn(t("nd.add"), "primary", () => openNodeAdd(), { icon: "server", md: true }), U.btn(t("ex.add"), "tertiary", () => addExitDialog(), { icon: "plus", md: true })]
+          : [U.btn(t("ex.add"), "primary", () => addExitDialog(), { icon: "plus", md: true })] }), ruRow);
         return out;
       }
       // 3.3.7.16 (доска r1 x-p, решения координатора 3–4): два фильтра двумя рядами; вторая строка — «AWG 2.0 · адрес»
@@ -11880,14 +12301,45 @@
         exFilterLoad();
         const rows = exFiltered(v.rows);
         out.push(el("div", { class: "kk-ex-msegs" }, ...exSegs(v.rows, true)));
-        out.push(K.msec(t("m.exitsN", { n: rows.length }), K.mlist(rows.map((r) => {
+        const exM = (r, before) => {
           const w = exitWord(r), kind = exitKindText(r);
           const sub = el("span", { class: "kk-exm2" }, kind ? el("span", { class: "kk-exm2__k", text: kind }) : null, exAddrNode(r, "kk-exm2__a"), exIpChip(r));
           return K.mrow({ cls: "kk-exm", lead: { icon: "globe", tone: r.enabled ? w.tone : "" }, title: exNameOf(r), subNode: sub, end: K.mst(w.text, w.tone), key: "exit:" + r.id,
             aria: [exNameOf(r), kind, SM() ? "" : r.addr || r.host || "", exIpWord(r)].filter(Boolean).join(", "),
-            onClick: () => { P.exits.fromList = true; goNav("exits", { focus: r.id }); } });
-        })), { tour: "exits" }), rows.length ? null : U.empty("magnifier", t("ex.xt.nothing"), t("ex.xt.nothingText")), ruRow);
+            onClick: () => { if (before) before(); P.exits.fromList = true; goNav("exits", { focus: r.id }); } });
+        };
+        // W4 урезанный: выходы ноды — одной строкой ноды (как на компьютере); нажатие — лист с её выходами и действиями
+        const seen = new Set(), mrows = [];
+        rows.forEach((r) => {
+          if (!r.node) { mrows.push(exM(r)); return; }
+          if (seen.has(r.node.id)) return;
+          seen.add(r.node.id);
+          const xs = rows.filter((x) => x.node && x.node.id === r.node.id), st = exNodeSt(xs), nd = r.node;
+          const tone = { on: "success", warn: "warning", bad: "danger" }[st.dot] || "", name = ndShown(nd), tags = ndTagsShown(nd);
+          const n = nodesData() ? nodesData().nodes.find((x) => x.id === nd.id) || null : null;
+          const prods = n ? n.products.map((p) => [ndTitle(p.id), p.version].filter(Boolean).join(" ")).join(" · ") : "";
+          // NODE-W5: теги — мелкими метками у правого края (как «IPv4» у выхода): два, остальные — «+N»
+          const sub = el("span", { class: "kk-exm2" }, el("span", { class: "kk-exm2__p", text: prods || tn("nd.nExits", xs.length) }),
+            ...tags.slice(0, 2).map((x) => { const c = U.chip(x, "", { nodot: true, tip: x }); c.classList.add("kk-exip"); return c; }),
+            tags.length > 2 ? el("span", { class: "gx-xt__more", text: "+" + (tags.length - 2), title: tags.slice(2).join(", ") }) : null);
+          mrows.push(K.mrow({ cls: "kk-exm", lead: { icon: "server", tone }, title: name, subNode: sub, end: K.mst(st.w, tone), key: "node:" + nd.id,
+            aria: [name, tags.join(", "), st.full, prods].filter(Boolean).join(", "), onClick: () => {
+              let b = null;
+              const go = (fn) => () => { b.close(null); fn(n); };
+              const del = n && !n.running ? U.btns([ndCanAdd(n) ? U.btn(t("nd.exitAdd"), "tertiary", go(ndExitAdd), { md: true }) : null,
+                ndLabelable(n) ? U.btn(t("nd.rename"), "tertiary", go(ndRename), { md: true }) : null,
+                ndLabelable(n) ? U.btn(t("nd.tags"), "tertiary", go(ndTags), { md: true }) : null,
+                U.btn(t("nd.retry"), "tertiary", go(ndRetry), { md: true }),
+                U.btn(t("nd.del"), "dsoft", go(ndDel), { md: true })]) : null;
+              b = openBottom({ title: name, sub: [st.full, tags.join(", ")].filter(Boolean).join(" · "), blocks: [K.mlist(xs.map((x) => exM(x, () => b.close(null)))), del] });
+            } }));
+        });
+        const found = !!v.q || !!exTagNow(v.rows);
+        out.push(K.msec(t("m.exitsN", { n: rows.length }), K.mlist(mrows), { tour: "exits" }), rows.length ? null : U.empty("magnifier", t(found ? "ex.xt.nothingQ" : "ex.xt.nothing"), t(found ? "ex.xt.nothingQText" : "ex.xt.nothingText")), ruRow);
       }
+      const nd = part === "keys" ? nodesData() : null;
+      if (nd && nd.nodes.length) out.push(K.msec(t("nd.title"), K.mlist(nd.nodes.map((n) => K.mrow({ lead: { icon: "server", tone: ndBad(n) ? "danger" : "" }, title: ndShown(n), sub: n.text,
+        subTone: ndBad(n) ? "danger" : "", key: "node:" + n.id, aria: ndShown(n), onClick: () => nodeSheet(n) })))));
       if (part === "keys" && v.subs.length) out.push(K.msec(t("m.subsN", { n: v.subs.length }), K.mlist(v.subs.map((x) => {
         const tone = x.stale ? (x.error ? "danger" : "warning") : "";
         return K.mrow({ lead: { icon: "arrow-rotate-right", tone }, title: x.name, sub: x.stale && x.text ? x.text : tn("xs.keys", x.keys) + " · " + (x.auto ? t("m.subAuto") : t("m.subHand")),
@@ -12026,12 +12478,14 @@
     return [own ? { label: t("ex.details"), icon: "sliders", on: () => openExitDetail(r.id) } : null,
       own ? { label: t("ex.rename"), icon: "pencil", on: () => renameExit(r) } : null,
       own ? { label: t(r.enabled ? "ex.disableBtn" : "ex.enableBtn"), icon: r.enabled ? "pause" : "play", sep: true, on: ops.tog } : null,
-      { label: t("ex.delKey"), icon: "trash-bin", danger: true, sep: own, on: ops.del },
+      { label: t(r.node && r.node.id ? "nd.exitDel" : "ex.delKey"), icon: "trash-bin", danger: true, sep: own, on: ops.del },
       { label: "id", icon: "copy", k: r.id, kmono: true, sep: true, on: () => copyText(r.id) }].filter(Boolean);
   }
+  // тип строки «Все выходы»: вид ключа и «· подписка» (выходы ноды — внутри строки ноды, без хвоста)
+  const exTypeText = (r) => exitKindText(r) + (exitKindText(r) && r.source ? " · " + t("ex.xt.sub") : "");
   // значения столбцов строки (и раскрытия, когда столбец свёрнут): тип, отклик, группа, трафик за сутки
   function exXVals(r, a) {
-    const type = exitKindText(r) + (r.source && exitKindText(r) ? " · " + t("ex.xt.sub") : "");
+    const type = exTypeText(r);
     const vol = a ? a.rx + a.tx : 0;
     return { type, rtt: r.state === "alive" && r.enabled && known(r.rttMs) ? t("ex.xt.ms", { n: fmtInt(Math.round(r.rttMs)) }) : DASH,
       grp: r.hasPolicy && r.group ? groupName(r.group) : "", act: exitOwn(r.id) && a && vol > 0 ? fmtBytes(vol) : DASH };
@@ -12056,15 +12510,17 @@
     return sec ? el("span", { class: cls }, sec.el, sec.eye) : el("span", { class: cls, text: a, title: a });
   }
   function exitXRow(r, a, ops) {
-    const st = exRowSt(r), own = exitOwn(r.id), type = exitKindText(r) + (r.source && exitKindText(r) ? " · " + t("ex.xt.sub") : "");
+    const st = exRowSt(r), own = exitOwn(r.id), type = exTypeText(r);
     const grp = r.hasPolicy && r.group ? groupName(r.group) : "", vol = a ? a.rx + a.tx : 0, name = exNameOf(r);
     const rtt = r.state === "alive" && r.enabled && known(r.rttMs) ? t("ex.xt.ms", { n: fmtInt(Math.round(r.rttMs)) }) : DASH;
     // «Крупно»: под именем — только трафик за сутки (адрес — своим столбцом)
     const second = own ? (a ? (vol > 0 ? fmtBytes(vol) : t("ex.act.zero")) : DASH) : "";
     const lg = el("span", { class: "kk-actl kk-lg" }, own ? exSpark(r, a, "gx-spark--lg", true) : null, el("span", { class: "kk-actl__t", text: second || DASH, title: second || null }));
     const sub2 = el("span", { class: "kk-exa2" }, exAddrNode(r, "kk-exa__t"), exIpChip(r));
-    const x = el("button", { type: "button", class: "gx-xt__x" }, icon("chevron-down", 14, "gx-xt__chev"), el("span", { class: "gx-xt__dev" }, icon("globe", 14)),
-      el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n", title: [r.name, type].filter(Boolean).join(" · ") }, txt(name))), lg, sub2),
+    // NODE-W5: выход ноды — узел её дерева (ops.tree: mid | end — последний, угол скруглён); найденное поиском — подсветкой
+    const tr = ops.tree ? el("i", { class: "gx-xt__tr gx-xt__tr--d" + (ops.tree === "end" ? " gx-xt__tr--end" : ""), "aria-hidden": "true" }) : null;
+    const x = el("button", { type: "button", class: "gx-xt__x" }, tr, icon("chevron-down", 14, "gx-xt__chev"), el("span", { class: "gx-xt__dev" }, icon("globe", 14)),
+      el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n", title: [r.name, type].filter(Boolean).join(" · ") }, ...hitText(name, ops.q || ""))), lg, sub2),
       own ? exSpark(r, a, "gx-spark--row kk-nlg kk-nmd", true) : null);
     const aria = [name, st.w, type, r.addr && !SM() ? r.addr : "", exIpWord(r), own && a ? t("pp.act.day", { v: fmtBytes(vol) }) : ""].filter(Boolean).join(", ");
     const cell = (cls, text, tip, ck) => el("span", { class: "gx-xt__c " + cls, title: tip || null, "data-ck": ck || null }, el("span", { class: "gx-xt__t" + (text === DASH ? " gx-xt__mut" : ""), text }));
@@ -12079,6 +12535,73 @@
       cell("kk-nlg kk-nrow kk-xwr", rtt, null, "rtt"),
       own ? el("span", { class: "gx-xt__c kk-act kk-nlg kk-nrow kk-xwa", "data-ck": "act" }, exSpark(r, a, ""), el("span", { class: "kk-act__v", text: a && vol > 0 ? fmtBytes(vol) : DASH })) : cell("kk-nlg kk-nrow kk-xwa", DASH, null, "act"),
       el("span", { class: "gx-xt__acts" }, U.menu(exMenu(r, ops), { label: t("c.moreOf", { title: r.name }), aria: t("c.moreOf", { title: r.name }), cls: "ga-btn--xs" })));
+  }
+  // NODE-W1, W4 урезанный (владелец 12.11): выходы управляемой ноды (поле node строки API) — одна раскрывающаяся
+  // строка: адрес ноды, продукты с версиями из её записи, «работает» / «работают N из M» / «не отвечает» — по
+  // состоянию её выходов (exRowSt, как счётчики раздела; своего здоровья у ноды нет); внутри — обычные строки выходов.
+  // Действия — меню «⋯» строки (U2): «Добавить выход», «Проверить снова», «Удалить ноду»; «Удалить выход» — корзина строки
+  // выхода (exitDelCA: через ноду)
+  function exNodeSt(xs) {
+    const ok = xs.filter((r) => exRowSt(r).k === "ok").length, bad = xs.filter((r) => exRowSt(r).k === "bad").length;
+    // в ячейке «Состояние» — коротко («2 из 3»: столбец узкий), целиком — в подсказке и aria
+    if (ok === xs.length) return { dot: "on", w: t("nd.up"), full: t("nd.up") };
+    if (!ok && bad) return { dot: "bad", w: t("nd.noneUp"), full: t("nd.noneUp") };
+    return { dot: ok ? "warn" : "", w: t("nd.liveOf", { a: fmtInt(ok), n: fmtInt(xs.length) }), full: t("nd.someUp", { a: fmtInt(ok), n: fmtInt(xs.length) }) };
+  }
+  // Н-77: нода без выходов в пуле, которую держим строкой (exHeld): откат идёт — «удаляется»; не удался — «не убрано»
+  // (слово сервера целиком — в подсказке, причина — в раскрытии)
+  const exHeldSt = (n) => (n.state === "stuck" || ndBad(n) ? { dot: "bad", w: t("nd.stuckW"), full: ndWord(n) } : { dot: "", w: t("nd.purgingW"), full: t("nd.purgingFull") });
+  // NODE-W5 (владелец 12.11): подпись ноды — название, которое ей дал человек, иначе адрес; в режиме стрима адрес (и
+  // название, похожее на адрес, — KS.looks) — словом «Нода выхода»
+  const ndNamed = (nd) => (nd && nd.name && nd.name !== nd.host ? nd.name : "");
+  const ndShown = (nd) => { const nm = ndNamed(nd); return SM() ? (nm && hitSafe(nm) ? nm : t("nd.node")) : nm || (nd && nd.host) || ""; };
+  // теги, которые можно показать: в режиме стрима — без похожих на адрес (KS.looks), как сам адрес
+  const ndTagsShown = (nd) => arr(nd && nd.tags).filter(hitSafe);
+  // теги ноды — мелкими метками строки (как «IPv4», kk-exip) после названия: сколько помещается, остальные — «+N» (XT.slots)
+  function ndTagSlots(tags) {
+    if (!tags.length) return null;
+    const box = el("span", { class: "gx-xt__slots kk-ndtags" });
+    tags.forEach((x, i) => {
+      const c = U.chip(x, "", { nodot: true, tip: x });
+      c.classList.add("kk-exip");
+      c.setAttribute("data-si", String(i));
+      c.setAttribute("data-full", x);
+      box.append(c);
+    });
+    box.append(el("span", { class: "gx-xt__more", hidden: true }));
+    return box;
+  }
+  function exNodeXRow(nd, xs, held, q) {
+    const n = held || (nodesData() ? nodesData().nodes.find((x) => x.id === nd.id) || null : null), st = held ? exHeldSt(held) : exNodeSt(xs);
+    const host = nd.host || "", addr = { addr: host }, named = ndNamed(nd), tags = ndTagsShown(nd);
+    const prods = n ? n.products.map((p) => [ndTitle(p.id), p.version].filter(Boolean).join(" ")).join(" · ") : "";
+    const type = t("nd.ofNode"), tip = [prods, held ? "" : tn("nd.nExits", xs.length)].filter(Boolean).join(" · "), name = ndShown(nd);
+    // линия дерева от значка ноды к её выходам — видна, пока нода раскрыта (xt.css .gx-xt__tr--u)
+    const x = el("button", { type: "button", class: "gx-xt__x" }, xs.length ? el("i", { class: "gx-xt__tr gx-xt__tr--u", "aria-hidden": "true" }) : null,
+      icon("chevron-down", 14, "gx-xt__chev"), el("span", { class: "gx-xt__dev" }, icon("server", 14)),
+      el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n", title: SM() ? (named && hitSafe(named) ? named : null) : [named, host].filter(Boolean).join(" · ") }, ...hitText(name, q || "")),
+        ndTagSlots(tags)),
+        el("span", { class: "kk-actl kk-lg" }, el("span", { class: "kk-actl__t", text: prods || DASH, title: prods || null })),
+        el("span", { class: "kk-exa2" }, exAddrNode(addr, "kk-exa__t"))));
+    const cell = (cls, text, tip, ck) => el("span", { class: "gx-xt__c " + cls, title: tip || null, "data-ck": ck || null }, el("span", { class: "gx-xt__t" + (text === DASH ? " gx-xt__mut" : ""), text }));
+    const going = n && (n.running || (held && exHeldSt(held).dot !== "bad"));
+    // «⋯»: «Переименовать» и «Теги» (NODE-W5; кроме ноды, которую удаляют), затем действия ноды (U2)
+    const lab = ndLabelable(n) ? [{ label: t("nd.rename"), icon: "pencil", on: () => ndRename(n) }, { label: t("nd.tags"), icon: "layers", on: () => ndTags(n) }] : [];
+    const own = n && !going ? [ndCanAdd(n) ? { label: t("nd.exitAdd"), icon: "plus", on: () => ndExitAdd(n) } : null,
+      n.state !== "refused" ? { label: t("nd.retry"), icon: "arrow-rotate-right", on: () => ndRetry(n) } : null,
+      { label: t("nd.del"), icon: "trash-bin", danger: true, on: () => ndDel(n) }].filter(Boolean) : [];
+    if (lab.length && own.length) own[0] = Object.assign({ sep: true }, own[0]);
+    const acts = lab.concat(own);
+    return el("div", { class: "gx-xt__r", "data-node": nd.id, tabindex: "-1", role: "group", "aria-label": [name, tags.join(", "), st.full, type, tip].filter(Boolean).join(", ") },
+      el("span"), x,
+      el("span", { class: "gx-xt__c kk-exa" }, exAddrNode(addr, "kk-exa__t")),
+      el("span", { class: "gx-xt__c kk-exipc" }),
+      el("span", { class: "gx-xt__c kk-exst" + (st.dot ? " kk-exst--" + st.dot : ""), title: st.full }, el("span", { class: "gx-dot", "aria-hidden": "true" }), el("span", { class: "gx-xt__t", text: st.w })),
+      cell("kk-nrow kk-xwt", type, tip, "type"),
+      cell("kk-nrow kk-xwg", DASH, null, "grp"),
+      cell("kk-nlg kk-nrow kk-xwr", DASH, null, "rtt"),
+      cell("kk-nlg kk-nrow kk-xwa", DASH, null, "act"),
+      el("span", { class: "gx-xt__acts" }, acts.length ? U.menu(acts, { label: t("c.moreOf", { title: name }), aria: t("c.moreOf", { title: name }), cls: "ga-btn--xs" }) : null));
   }
   // раскрытие строки: подписка, «с какого времени», рукопожатие или как проверяется, адрес, причина (тексты плитки
   // exitItem); действия — «Выключить» и «Подробнее», ✎ слева, корзина справа отдельно. Подтверждения раскрываются здесь
@@ -12096,7 +12619,7 @@
       return sec ? el("span", { class: "kk-exd__v" + (x.mono ? " gx-mono" : "") }, sec.el, sec.eye) : el("span", { class: "kk-exd__v" + (x.mono ? " gx-mono" : ""), text: x.v, title: x.v || null });
     };
     // адрес — своим столбцом (3.3.7.16); в раскрытии его строки нет
-    const kv = (it.rows || []).filter((x) => x && x.k !== t("ex.forGw")).concat(ccx)
+    const kv = (it.rows || []).filter((x) => x && x.k !== t("ex.forGw")).concat(r.node ? [{ k: t("nd.node"), v: r.node.host, mono: true, sec: "stm.w.addr" }] : [], ccx)
       .map((x) => el("div", { class: "kk-exd__r", "data-ccx": x.ccx || null, hidden: x.ccx ? true : null }, el("span", { class: "kk-exd__k", text: x.k }), kvVal(x)));
     const ak = it.alert && ["success", "warning", "danger"].indexOf(it.alert.k) >= 0 ? it.alert.k : "plain";
     const al = it.alert ? el("div", { class: "gx-tc__al gx-tc__al--" + ak }, icon(TONE_ICON[ak] || "circle-info", 16), el("span", { text: it.alert.text || "" })) : null;
@@ -12108,7 +12631,7 @@
       kv.length ? el("div", { class: "kk-exd__kv" }, ...kv) : null, al, el("div", { class: "gx-tc__btns gx-tc__btns--row" }, left, del.el));
     return { node, tog, del };
   }
-  function exitsTable(rows, starting) {
+  function exitsTable(rows, starting, held, q) {
     // сворачиваются «Тип», «Группа», «Отклик», «Активность» (решение 12); «Выход», «Адрес», «IP», «Состояние»,
     // переключатель и «⋯» — нет. Порядок столбцов — решение владельца 03.11: Выход · Адрес · IP · Состояние · Тип · Группа
     const head = [{ t: "" }, { t: t("ex.xt.cExit"), cls: "gx-xt__hf" }, { t: t("ex.xt.addr"), cls: "gx-xt__hf kk-exa" }, { t: t("ex.xt.cIp"), cls: "gx-xt__hf kk-exipc" },
@@ -12116,15 +12639,38 @@
       { t: t("ex.xt.cGroup"), cls: "kk-nrow kk-xwg", k: "grp", cc: true }, { t: t("ex.xt.cRtt"), cls: "kk-nlg kk-nrow kk-xwr", k: "rtt", cc: true },
       { t: t("ex.xt.cAct"), cls: "kk-nlg kk-nrow kk-xwa", k: "act", cc: true }, { t: "", cls: "gx-xt__end" }];
     const list = el("div", { class: "gx-xt__list" });
-    const groups = rows.map((r) => {
+    const one = (r, tree) => {
       let g = null;
       const sub = exitXSub(r, starting), own = exitOwn(r.id);
       const onT = (o) => { if (o) P.exits.open.add(r.id); else P.exits.open.delete(r.id); };
       // переключатель и «⋯» открывают подтверждение в раскрытии строки (раскрывают её, если свёрнута)
       const reveal = (ca) => () => { if (!XT().isOpen(g)) XT().toggle(g, true, onT); if (ca) ca.open(); };
-      g = XT().group(exitXRow(r, exAct(r), { tog: own ? reveal(sub.tog) : null, del: reveal(sub.del) }), [sub.node], P.exits.open.has(r.id), onT, { "data-hold-row": "exit:" + r.id, "data-eid": r.id });
+      g = XT().group(exitXRow(r, exAct(r), { tog: own ? reveal(sub.tog) : null, del: reveal(sub.del), tree, q }), [sub.node], P.exits.open.has(r.id), onT, { "data-hold-row": "exit:" + r.id, "data-eid": r.id });
       g.classList.add("kk-exit");
       return g;
+    };
+    // выходы одной ноды — её строкой с места первого из них (фильтр раздела уже оставил только подходящие; нода без
+    // подходящих выходов не показывается). NODE-W5: нода — дерево, как «Пользователи» (группа gx-xt--tree): под ней —
+    // обычные строки её выходов с линией от её значка; по умолчанию свёрнута, раскрытие помнится в браузере (exNodeOpen),
+    // поиск раскрывает найденную
+    const groups = [], seen = new Set();
+    rows.forEach((r) => {
+      if (!r.node) { groups.push(one(r)); return; }
+      if (seen.has(r.node.id)) return;
+      seen.add(r.node.id);
+      const xs = rows.filter((x) => x.node && x.node.id === r.node.id), nid = r.node.id;
+      const g = XT().group(exNodeXRow(r.node, xs, null, q), xs.map((x, i) => one(x, i === xs.length - 1 ? "end" : "mid")), exNodeOpen(nid), (o) => exNodeOpenSet(nid, o),
+        { "data-hold-row": "node:" + nid, "data-node": nid });
+      g.classList.add("kk-exit", "gx-xt--tree");
+      groups.push(g);
+    });
+    // Н-77: нода, чьих выходов в пуле уже нет, пока Kaskad откатывает её установку (или откат не удался), — своей строкой;
+    // раскрытие — то же, что у неё в «Ноды выхода» (ход отката, причина ошибки, «Проверить снова»)
+    (held || []).forEach((n) => {
+      const g = XT().group(exNodeXRow({ id: n.id, host: n.host, name: n.name, tags: n.tags }, [], n, q), [el("div", { class: "gx-tc kk-exd" }, ...ndSub(n))], exNodeOpen(n.id),
+        (o) => exNodeOpenSet(n.id, o), { "data-hold-row": "node:" + n.id, "data-node": n.id });
+      g.classList.add("kk-exit");
+      groups.push(g);
     });
     list.append(XT().cols(groups));                                         // «Строка» — две колонки сверху вниз (XT.cols)
     const tb = XT().table({ cls: "gx-xt--exa", head, twin: true, cc: { key: EX_CC, text: XT_CC_TEXT() }, fit: exFit }, list);
@@ -12144,9 +12690,13 @@
   // адреса (столбцы, промежутки 8, поля 20), add — что прибавляет столбец; числа — те же, что в сетке styles.css
   const EXF = { md: { base: 436, add: [["type", 104], ["grp", 76], ["rtt", 56], ["act", 80]], always: [] },
     lg: { base: 544, add: [["type", 104], ["grp", 92]], always: ["rtt", "act"] }, row: { base: 436, add: [], always: ["type", "grp", "rtt", "act"] } };
+  // NODE-W5: в таблице с нодами имя выхода ноды сдвинуто деревом (--xt-ind в styles.css: 52 · 70 · 48) — на столько же
+  // меньше места под необязательные столбцы, иначе имена выходов ноды обрезаются до двух-трёх букв
+  const EX_IND = { md: 52, lg: 70, row: 48 };
   function exFit(tb) {
     const dn = tb.closest(".kk-dn--lg") ? "lg" : tb.closest(".kk-dn--row") ? "row" : "md", f = EXF[dn];
-    const W = tb.clientWidth, base = f.base + (parseFloat(tb.style.getPropertyValue("--exa-a")) || 153);
+    const tree = tb.querySelector(".gx-xt__g.gx-xt--tree") ? EX_IND[dn] : 0;
+    const W = tb.clientWidth, base = f.base + tree + (parseFloat(tb.style.getPropertyValue("--exa-a")) || 153);
     if (!W) return;
     let room = W - base, n = 0;
     while (n < f.add.length && room >= f.add[n][1]) { room -= f.add[n][1]; n += 1; }
@@ -12171,12 +12721,39 @@
     try { v = JSON.parse(lsGet(EX_FK) || "null"); } catch (e) { v = null; }
     if (isObj(v) && EX_F.indexOf(v.f) >= 0) P.exits.f = v.f;
     P.exits.ip = isObj(v) ? arr(v.ip).filter((x, i, a) => (x === "v4" || x === "v6") && a.indexOf(x) === i) : [];
+    P.exits.tag = isObj(v) && typeof v.tag === "string" && v.tag.length <= 20 ? v.tag : "";   // NODE-W5: тег ноды (ключ — строчными)
     if (EX_F.indexOf(P.exits.f) < 0) P.exits.f = "all";
   }
-  const exFilterSave = () => lsSet(EX_FK, JSON.stringify({ f: P.exits.f, ip: P.exits.ip || [] }));
+  const exFilterSave = () => lsSet(EX_FK, JSON.stringify({ f: P.exits.f, ip: P.exits.ip || [], tag: P.exits.tag || "" }));
   const exIpOk = (r) => { const ip = P.exits.ip || []; return !ip.length || ip.indexOf(r.ip) >= 0; };
-  const exFiltered = (rows) => rows.filter((r) => (EX_F.indexOf(P.exits.f) <= 0 || exRowSt(r).k === P.exits.f) && exIpOk(r));
-  // два сегмента фильтра: состояние (числа — по всем) и IPv4 / IPv6 (числа — по всем, нажатие включает и снимает)
+  // NODE-W5 (владелец 12.11): поиск — по названию, тегу и адресу ноды (найденная — со всеми своими выходами, что прошли
+  // фильтры) и по имени и адресу выхода; в режиме стрима то, что похоже на адрес, не ищется (его не видно, hitSafe).
+  // Тег — фильтром: только выходы нод с этим тегом (теги одинаковые без учёта регистра — один)
+  const exQ = () => String(P.exits.q || "").trim().toLowerCase();
+  const exHas = (s, q) => !!s && hitSafe(s) && String(s).toLowerCase().indexOf(q) >= 0;
+  const exNodeHit = (nd, q) => !q || exHas(ndNamed(nd), q) || arr(nd.tags).some((x) => exHas(x, q)) || exHas(nd.host, q);
+  const exRowHit = (r, q) => !q || exHas(exNameOf(r), q) || exHas(r.addr || r.host, q) || (!!r.node && exNodeHit(r.node, q));
+  const exTagKey = (s) => String(s).toLowerCase();
+  const exTagSig = (rows) => exTagList(rows).map((x) => x.l + ":" + rows.filter((r) => r.node && exTagOn(r.node.tags, x.k)).length).join("|");
+  const exTagOn = (tags, k) => !k || arr(tags).some((x) => exTagKey(x) === k);
+  // теги нод пула и нод, которые откатываются (Н-77): [{k, l}] по алфавиту; в режиме стрима — без похожих на адрес
+  function exTagList(rows) {
+    const m = new Map(), add = (tags) => arr(tags).filter(hitSafe).forEach((x) => { const k = exTagKey(x); if (!m.has(k)) m.set(k, x); });
+    rows.forEach((r) => { if (r.node) add(r.node.tags); });
+    exHeld(rows).forEach((n) => add(n.tags));
+    return [...m.entries()].sort((a, b) => a[1].localeCompare(b[1], LANG)).map(([k, l]) => ({ k, l }));
+  }
+  // выбранный тег, если такой ещё есть (тег сняли со всех нод — фильтра нет)
+  const exTagNow = (rows) => { const k = P.exits.tag || ""; return k && exTagList(rows).some((x) => x.k === k) ? k : ""; };
+  function exFiltered(rows) {
+    const q = exQ(), tag = exTagNow(rows);
+    return rows.filter((r) => (EX_F.indexOf(P.exits.f) <= 0 || exRowSt(r).k === P.exits.f) && exIpOk(r) && (!tag || (!!r.node && exTagOn(r.node.tags, tag))) && exRowHit(r, q));
+  }
+  // ноды, которые откатываются, — по тем же поиску и тегу (состояние «Работают» их прячет)
+  const exHeldShown = (rows) => { const q = exQ(), tag = exTagNow(rows); return P.exits.f === "ok" ? [] : exHeld(rows).filter((n) => exTagOn(n.tags, tag) && exNodeHit(n, q)); };
+  // два сегмента фильтра: состояние (числа — по всем) и IPv4 / IPv6 (числа — по всем, нажатие включает и снимает);
+  // NODE-W5: третий — теги нод (есть хоть один): меньше 10 — такими же кнопками (нажатие включает и снимает), иначе —
+  // выпадающим списком «Все теги · …»
   function exSegs(rows, phone) {
     const c = exCounts(rows), ip = P.exits.ip || [];
     const pick = (f) => () => { P.exits.f = f; exFilterSave(); scheduleRefresh(); };
@@ -12184,8 +12761,45 @@
     const s1 = U.seg(EX_F.map((f) => ({ label: t(f === "all" ? "ex.xt.fAll" : f === "ok" ? "ex.xt.fOk" : "ex.xt.fBad"), n: fmtInt(c[f]), on: P.exits.f === f, pick: pick(f) })), { aria: t("ex.xt.who"), full: !!phone });
     const s2 = U.seg([["v4", "ex.xt.fV4"], ["v6", "ex.xt.fV6"]].map((x) => ({ label: t(x[1]), n: fmtInt(rows.filter((r) => r.ip === x[0]).length), on: ip.indexOf(x[0]) >= 0,
       tip: t("ex.xt.ipTip"), pick: tog(x[0]) })), { aria: t("ex.xt.ipWho"), full: !!phone });
-    return [s1, s2];
+    return [s1, s2, exTagSeg(rows, phone)].filter(Boolean);
   }
+  function exTagSeg(rows, phone) {
+    const tags = exTagList(rows), cur = exTagNow(rows);
+    if (!tags.length) return null;
+    const set = (k) => { P.exits.tag = k; exFilterSave(); scheduleRefresh(); };
+    const nOf = (k) => fmtInt(rows.filter((r) => r.node && exTagOn(r.node.tags, k)).length);
+    if (tags.length < 10) {
+      return U.seg(tags.map((x) => ({ label: x.l, n: nOf(x.k), on: cur === x.k, tip: t("ex.xt.tagTip"), pick: () => set(cur === x.k ? "" : x.k) })), { aria: t("ex.xt.tagWho"), full: !!phone });
+    }
+    const sel = U.select([{ v: "", l: t("ex.xt.tagAll") }].concat(tags.map((x) => ({ v: x.k, l: x.l + " · " + nOf(x.k) }))), cur, (v) => set(v), { aria: t("ex.xt.tagWho") });
+    sel.classList.add("kk-ex__tagsel");
+    return sel;
+  }
+  // NODE-W5: раскрытые ноды «Все выходы» помнятся в браузере (localStorage, try — приватное окно: до перезагрузки);
+  // по умолчанию нода свёрнута. При поиске найденные раскрыты, закрыть можно — до смены запроса (как «Пользователи»)
+  const EX_NO = "kaskad-exits-nodes-open", EX_NID = /^n-[0-9a-f]{8}$/, EX_NO_MAX = 64;
+  function exNodeOpens() {
+    if (!P.exits.nOpen) {
+      let a = [];
+      try { a = JSON.parse(lsGet(EX_NO) || "[]"); } catch (e) { a = []; }
+      P.exits.nOpen = new Set(arr(a).filter((x) => typeof x === "string" && EX_NID.test(x)).slice(-EX_NO_MAX));
+    }
+    return P.exits.nOpen;
+  }
+  const exNodeOpenSave = () => lsSet(EX_NO, JSON.stringify([...exNodeOpens()].slice(-EX_NO_MAX)));
+  function exNodeShut(q) { if (P.exits.qShutFor !== q || !P.exits.qShut) { P.exits.qShutFor = q; P.exits.qShut = new Set(); } return P.exits.qShut; }
+  const exNodeOpen = (id) => { const q = exQ(); return q ? !exNodeShut(q).has(id) : exNodeOpens().has(id); };
+  // ids — ноды, open — раскрыть или свернуть; tick — «Свернуть все» пересчитывается, epoch — список собирается заново
+  function exNodeOpenSet(ids, open, rebuild) {
+    const q = exQ(), s = q ? exNodeShut(q) : exNodeOpens();
+    [].concat(ids).forEach((id) => { s.delete(id); if (q ? !open : open) s.add(id); });
+    if (!q) exNodeOpenSave();
+    P.exits.nTick = (P.exits.nTick || 0) + 1;
+    if (rebuild) P.exits.nEpoch = (P.exits.nEpoch || 0) + 1;
+    scheduleRefresh();
+  }
+  // ноды строк и нод, которые откатываются, — по порядку показа
+  const exNodeIds = (rows, held) => { const ids = []; rows.forEach((r) => { if (r.node && ids.indexOf(r.node.id) < 0) ids.push(r.node.id); }); held.forEach((n) => { if (ids.indexOf(n.id) < 0) ids.push(n.id); }); return ids; };
   // «Все выходы» — только зарубежные; российские (роль ru, T15 Q6) — в своей части, здесь одна строка-ссылка внизу
   // (макет «RU Groups Q6 r1», кадр 1.6: «Российские выходы: 3 — в «Российских группах»»)
   const exAbroad = () => exitRows().filter((r) => r.role !== "ru");
@@ -12195,6 +12809,13 @@
     const a = el("a", { class: "kk-lnk", href: "#exits?tab=ru", text: t("ex.ruLinkA") });
     a.addEventListener("click", () => { n2Go = "exits:ru"; });
     return el("div", { class: "kk-rux__link" }, icon("router", 14), el("span", { text: t("ex.ruLinkPre", { n: fmtInt(n) }) }), a);
+  }
+  // Н-77: ноды, которых нет среди строк выходов, пока Kaskad откатывает их установку («Удалить всё с ноды»: выходы уже ушли
+  // из пула), откат не удался или удаление начато в этом окне и сервер ещё не ответил
+  function exHeld(rows) {
+    const d = nodesData();
+    if (!d) return [];
+    return d.nodes.filter((n) => (n.state === "purging" || n.state === "stuck" || ND_PURGE.has(n.id)) && !rows.some((r) => r.node && r.node.id === n.id));
   }
   // часть «Все выходы»: фильтр · ⓘ «как проверяются» · плотность · «Добавить ключ»; поле ключа — в соседней части,
   // поэтому кнопка открывает окно (focusExitInput); пустой пул — своя заглушка с той же кнопкой
@@ -12207,49 +12828,80 @@
       tips: { lg: t("ex.xt.dnLgTip"), md: t("ex.xt.dnMdTip"), row: t("ex.xt.dnRowTip") }, icons: true, target: () => body,
       onChange: () => { body.querySelectorAll(".gx-xt--exa").forEach((tb) => XT().fitSlots(tb)); SPK().fit(body); } });
     XT().applyDensity(body, XT().density(EX_DN));
-    // «Добавить ключ» — на окне до 1280 значком с подсказкой (r4: «+ Добавить» значком), подпись — для диктора
-    const add = U.btn(t("ex.add"), "primary", focusExitInput, { icon: "plus", md: true, tip: t("ex.add"), aria: t("ex.add"), cls: "kk-ex__add" });
-    add.lastChild.replaceWith(el("span", { class: "kk-ex__addt", text: t("ex.add") }));
+    // «Добавить ключ» — на окне до 1280 значком с подсказкой (r4: «+ Добавить» значком), подпись — для диктора.
+    // Владелец 12.11: главная — «Добавить ноду выхода» (окно ноды), «Добавить ключ» — второстепенной рядом
+    const addBtn = (label, kind, on, ic) => {
+      const b = U.btn(label, kind, on, { icon: ic, md: true, tip: label, aria: label, cls: "kk-ex__add" });
+      b.lastChild.replaceWith(el("span", { class: "kk-ex__addt", text: label }));
+      return b;
+    };
+    const ndOn = !(R.nodes && R.nodes.missing);           // сервер без нод (старый) — только ключ, главной
+    const add = ndOn ? [addBtn(t("nd.add"), "primary", () => openNodeAdd(), "server"), addBtn(t("ex.add"), "tertiary", focusExitInput, "plus")]
+      : [addBtn(t("ex.add"), "primary", focusExitInput, "plus")];
     // как проверяются выходы — ⓘ: подсказка мышью, нажатие — текст под строкой (касание, чтение с экрана)
     const infoP = el("p", { class: "gx-p kk-ex__info", id: "ex-info", hidden: true, text: t("ex.listText") });
     const info = el("button", { type: "button", class: "gx-nrow__i kk-ninfo", title: t("ex.listText"), "aria-label": t("ex.xt.info"), "aria-expanded": "false", "aria-controls": "ex-info" }, icon("circle-info", 14));
     info.addEventListener("click", () => { infoP.hidden = !infoP.hidden; info.setAttribute("aria-expanded", String(!infoP.hidden)); });
-    const seg = blk(() => { const rows = exAbroad(); return { f: P.exits.f, ip: P.exits.ip || [], c: exCounts(rows), v: rows.map((r) => r.ip), n: rows.length }; },
+    const seg = blk(() => { const rows = exAbroad(); return { f: P.exits.f, ip: P.exits.ip || [], c: exCounts(rows), v: rows.map((r) => r.ip), n: rows.length, tag: P.exits.tag || "", tags: exTagSig(rows) }; },
       (v) => (v.n ? exSegs(exAbroad(), false) : null), { cls: "gx-segwrap-host kk-ex__segs" });
+    // NODE-W5: поиск — полем, как в «Пользователях»: слева в строке с плотностью и «Добавить ключ», фильтры — строкой под
+    // ней; «Свернуть все / Развернуть все» — когда нод больше трёх: по тому, раскрыта ли хоть одна из показанных
+    const q = el("input", { type: "search", placeholder: t("ex.xt.search"), "aria-label": t("ex.xt.searchAria"), autocomplete: "off", spellcheck: "false", "data-keep": "exq", value: P.exits.q || "" });
+    q.addEventListener("input", () => { P.exits.q = q.value; scheduleRefresh(); });
+    const search = el("div", { class: "gx-search-in gx-usearch" }, icon("magnifier", 16), q);
+    const fold = blk(() => {
+      const rows = exAbroad(), all = exNodeIds(rows, exHeld(rows)).length, ids = all > 3 ? exNodeIds(exFiltered(rows), exHeldShown(rows)) : [];
+      return { all, ids, open: ids.filter(exNodeOpen), tick: P.exits.nTick || 0 };
+    }, (v) => {
+      if (v.all <= 3 || !v.ids.length) return null;
+      const any = v.open.length > 0;
+      return U.btn(t(any ? "ex.xt.nodesFold" : "ex.xt.nodesOpen"), "ghost", () => exNodeOpenSet(v.ids, !any, true), { icon: any ? "chevron-right" : "chevron-down", md: true, cls: "kk-ex__fold" });
+    }, { cls: "kk-ex__foldwrap" });
     // 3.3.7.14 (Claude Design r1 «вправо»): плотность и «Добавить ключ» — правой группой, а не за пустой распоркой;
     // 3.3.7.16: два фильтра — плотность значками до окна 1600 (решение координатора 2: подпись — в title и aria)
-    const bar = el("div", { class: "gx-toolbar kk-ex__bar kk-ex__bar2" }, seg, info, el("div", { class: "kk-ex__end" }, dn, add));
+    const bar = el("div", { class: "gx-toolbar kk-ex__bar kk-ex__bar2" }, search, el("div", { class: "kk-ex__end" }, fold, dn, ...add));
+    const fbar = el("div", { class: "gx-toolbar kk-ex__fbar" }, seg, info);
     const list = blk(() => {
       const rows = exAbroad();
       if (rows.some((r) => exitOwn(r.id))) exaWant();
       return { st: resState("exits"), err: resError("exits"), poolErr: R.exits.data ? R.exits.data.error : "", rows, ru: exRuN(), starting: collectorStarting(),
         code: exitsAddCode(R.exits.data), grp: R.policy.data && !R.policy.missing ? R.policy.data.policy.groups.map((g) => [g.id, g.label, g.name]) : null,
-        rev: exitsRev(), f: P.exits.f, ip: P.exits.ip || [], sm: SM(), act: EXA.v, open: exaLiveSig(), min: Math.floor(Date.now() / 60000) };
+        rev: exitsRev(), f: P.exits.f, ip: P.exits.ip || [], q: exQ(), tag: P.exits.tag || "", ne: P.exits.nEpoch || 0, sm: SM(), act: EXA.v, open: exaLiveSig(), min: Math.floor(Date.now() / 60000),
+        nd: nodesData() ? nodesData().nodes.map((n) => [n.id, n.running, n.state, n.code, n.products.map((p) => p.id + p.version).join(), n.name, n.tags.join("|")]) : null, hp: [...ND_PURGE.keys()] };
     }, (v) => {
-      bar.hidden = v.st === "ready" && !v.rows.length;                   // пустой пул: фильтр и плотность не нужны
+      const held = exHeldShown(v.rows);
+      bar.hidden = fbar.hidden = v.st === "ready" && !v.rows.length && !exHeld(v.rows).length;   // пустой пул: фильтр и плотность не нужны
       if (v.st === "loading") return U.skel(3);
       if (v.st === "error") return U.state("error", v.err, () => loadAll(["exits"]));
       const out = [];
       if (v.poolErr) out.push(U.al("danger", t("ex.poolError"), v.poolErr, { card: true }));
-      if (!v.rows.length) {
-        const b = U.btn(t("ex.add"), "primary", focusExitInput, { icon: "plus", md: true });
-        out.push(el("div", { class: "gx-xt", "data-tour": "exits" }, el("div", { class: "gx-xt__empty" }, U.empty("globe", t("ex.emptyTitle"), t("ex.emptyText"), { code: v.code, btns: [b] })), exRuLink(v.ru)));
+      if (!v.rows.length && !held.length) {
+        // пусто — первой нода выхода (владелец 12.11), ключ — второстепенной
+        const btns = ndOn ? [U.btn(t("nd.add"), "primary", () => openNodeAdd(), { icon: "server", md: true }), U.btn(t("ex.add"), "tertiary", focusExitInput, { icon: "plus", md: true })]
+          : [U.btn(t("ex.add"), "primary", focusExitInput, { icon: "plus", md: true })];
+        out.push(el("div", { class: "gx-xt", "data-tour": "exits" }, el("div", { class: "gx-xt__empty" }, U.empty("globe", t("ex.emptyTitle"), t(ndOn ? "ex.emptyTextNd" : "ex.emptyText"), { code: v.code, btns })), exRuLink(v.ru)));
         return out;
       }
-      const rows = exFiltered(v.rows);
-      const tb = rows.length ? exitsTable(rows, v.starting) : el("div", { class: "gx-xt" }, el("div", { class: "gx-xt__empty" }, U.empty("magnifier", t("ex.xt.nothing"), t("ex.xt.nothingText"))));
+      const rows = exFiltered(v.rows), found = !!v.q || !!exTagNow(v.rows);
+      const tb = rows.length || held.length ? exitsTable(rows, v.starting, held, v.q) : el("div", { class: "gx-xt" }, el("div", { class: "gx-xt__empty" },
+        U.empty("magnifier", t(found ? "ex.xt.nothingQ" : "ex.xt.nothing"), t(found ? "ex.xt.nothingQText" : "ex.xt.nothingText"))));
       const lk = exRuLink(v.ru);
       if (lk) tb.append(lk);
       out.push(tb);
       return out;
     });
     body.append(list);
-    return [bar, infoP, body];
+    return [el("div", { class: "kk-ex__bars" }, bar, fbar), infoP, body];
   }
   PAGES.exits = {
-    res: ["exits", "gw", "people", "policy"],
+    res: ["exits", "gw", "people", "policy", "nodes"],
     opens: { add: () => addExitDialog(), sub: () => addExitDialog({ tab: "sub" }) },          // из поиска (?open=)
-    findObj: (id) => $('section[data-page="exits"] [data-hold-row="exit:' + id + '"] > .gx-xt__r'),   // строка выхода из поиска на компьютере
+    // строка выхода из поиска на компьютере; выход свёрнутой ноды — нода раскрывается (NODE-W5: ноды по умолчанию свёрнуты)
+    findObj: (id) => {
+      const r = $('section[data-page="exits"] [data-hold-row="exit:' + id + '"] > .gx-xt__r'), g = r && r.closest(".gx-xt__g.gx-xt--tree[data-node]");
+      if (g && !XT().isOpen(g)) XT().toggle(g, true, (o) => exNodeOpenSet(g.getAttribute("data-node"), o));
+      return r;
+    },
     // focus, который читает сама часть «Группы» (T8): деталь выхода (open=exit) и группа (main | g-<6 hex>) — ядро не
     // подсвечивает плитку и не убирает focus из адреса до того, как часть его прочтёт (стык 3.3.6 ↔ T8m)
     ownFocus: (n) => n.open === "exit" || /^(main|g-[0-9a-f]{6})$/.test(n.focus || ""),
@@ -12289,7 +12941,8 @@
   const exN2 = (c) => ({ n: (id) => (id === "ru" && c.n ? c.n : null), tone: (id) => (id === "ru" && c.warn ? "warn" : "") });
   // содержимое части «Выходов» на компьютере и планшете
   function exPart(cur) {
-    if (cur === "keys") return [].concat(exitsInputCard());
+    // нода выхода — первый путь (владелец 12.11): «Ноды выхода» с главной кнопкой, поле ключа и подписки — ниже
+    if (cur === "keys") return [].concat(nodesBlock(), exitsInputCard());
     if (cur === "default") return [defaultRouteCard()];
     if (cur === "groups" || cur === "ru") return [egMount(cur === "ru" ? (pt, box) => pt.buildRu(box) : (pt, box) => pt.build(box))];
     return exitsList();                                                    // «Все выходы» — таблица gx-xt
@@ -12309,7 +12962,11 @@
   // Телефон: деталь выхода — только по id выхода (e-…): адрес группы (?focus=g-…|main, «Открыть группу» в карточке
   // устройства) и запись описи (?focus=exits.route) — часть, а не деталь «Этого выхода больше нет» (REV-337-final З-1)
   const phoneExitFocus = (n) => (n.tab !== "groups" && /^e-[0-9a-f]{10}(?:-\d{1,4})?$/.test(n.focus || "") ? n.focus : null);
-  PAGES.exits.phoneHead = (n) => (phoneExitFocus(n) ? { hide: true } : { act: { label: t("m.key"), icon: "plus", on: () => addExitDialog(), tip: t("ex.add") } });
+  // «+» шапки — главный путь (владелец 12.11): окно «Добавить ноду выхода»; ключ — «Ключи и подписки» → «Добавить ключ».
+  // Сервер без нод (R.nodes.missing) — как было, ключ
+  PAGES.exits.phoneHead = (n) => (phoneExitFocus(n) ? { hide: true } : R.nodes && R.nodes.missing
+    ? { act: { label: t("m.key"), icon: "plus", on: () => addExitDialog(), tip: t("ex.add") } }
+    : { act: { label: t("nd.add"), icon: "plus", on: () => openNodeAdd(), tip: t("nd.add") } });
   // кнопка части «Часть · Все выходы ▾» над содержимым (лист — без «Группы»)
   PAGES.exits.phone = function (root, n) {
     fpArm();
@@ -12317,8 +12974,15 @@
     if (f) { root.append(exitDetail(f)); return; }
     const cur = exPhoneCur(n);
     exPartOff(cur);
-    root.append(partPick(n2Spec("exits", cur, { skip: ["groups"] }), t("n2.part")), cur === "ru" ? egMount((pt, box) => pt.buildRu(box, { phone: true })) : exitsMlist(cur));
+    root.append(...[partPick(n2Spec("exits", cur, { skip: ["groups"] }), t("n2.part")), cur === "list" ? exMsearch() : null, cur === "ru" ? egMount((pt, box) => pt.buildRu(box, { phone: true })) : exitsMlist(cur)].filter(Boolean));
   };
+  // NODE-W5: поиск на телефоне — полем над списком (как «Пользователи»); пустой пул — без поля
+  function exMsearch() {
+    const q = el("input", { type: "search", placeholder: t("ex.xt.search"), "aria-label": t("ex.xt.searchAria"), autocomplete: "off", spellcheck: "false", "data-keep": "exq", value: P.exits.q || "" });
+    q.addEventListener("input", () => { P.exits.q = q.value; scheduleRefresh(); });
+    const box = el("label", { class: "kk-msearch" }, icon("magnifier", 16), q);
+    return el("div", {}, blk(() => ({ n: exAbroad().length }), (v) => { box.hidden = !v.n; return null; }), box);
+  }
 
   // ── 20. Правила (3.2) ────────────────────────────────────────────────────
   // GET /api/rules — kaskad.rules.ops.status(): default, default_applied (пока списков нет — all_exit), block_ads,
@@ -13208,7 +13872,21 @@
       // 3.3.7.5 круг 3: что смена и снятие домена сделают со ссылками людей и входом по порту — строки сервера
       peopleWarn: { clear: arr(isObj(j.people_warn) ? j.people_warn.clear : []).map(String), change: arr(isObj(j.people_warn) ? j.people_warn.change : []).map(String) },
       hostIsDomain: j.host_is_domain === true, keysDomain: j.keys_domain === true, renewBy: isObj(j.renew) && j.renew.by ? String(j.renew.by) : "", email: String(j.email || ""),
+      // ALERT-1 п. 4 (Н-56): чем панель отвечает на самом деле (domain | ip | node; null — открытый режим выключен или
+      // сервер до ALERT-1) и какие входы остаются на самоподписанном сертификате узла
+      served: isObj(j.panel_cert) ? { kind: String(j.panel_cert.kind || ""), until: j.panel_cert.until || null } : null,
+      nodeKinds: arr(j.node_kinds).map(String),
     };
+  }
+  // Подзаголовок раздела: без домена — чем панель отвечает сейчас (Let's Encrypt для IP или самоподписанный узла), а не
+  // «всё на самоподписанном», когда панель уже на сертификате IP (Н-56)
+  function siteLead(s) {
+    const lead = t("site.lead");
+    if (s && s.domain) return lead;
+    const sv = s && s.served;
+    if (!sv || sv.kind !== "ip" || !sv.until) return lead + " " + t("site.leadNode");
+    const list = arr(s.nodeKinds).map((k) => SITE_KIND[k] || "").filter(Boolean).join(", ");
+    return lead + " " + (list ? t("site.leadIpNode", { date: siteDate(sv.until), list }) : t("site.leadIp", { date: siteDate(sv.until) }));
   }
   defRes("site", API.site.get, normSite, { optional: true });            // старый узел без /api/site — раздела нет
   const SITE_KIND = { sstp: "SSTP", ocserv: "OpenConnect", hy2: "Hysteria2" };
@@ -14067,7 +14745,7 @@
       if (v.missing) return null;
       const s = rd("site");
       const steps = blk(() => { const x = rd("site"); return x ? { d: !!x.domain, dns: !!(x.dns && x.dns.ready), le: siteLive(x) && !x.cert.staging, use: x.use, mode: x.mode } : null; }, () => { const x = rd("site"); return x ? siteSteps(x) : null; });
-      const head = U.sec(t("site.title"), t("site.lead"), [steps], { plain: true, icon: "globe", find: "settings.site" });
+      const head = U.sec(t("site.title"), siteLead(s), [steps], { plain: true, icon: "globe", find: "settings.site" });
       if (v.st === "loading" && !s) return [head, el("div", { class: "gx-card" }, U.skel(2))];
       if (v.st === "error" && !s) return [head, U.state("error", v.err, () => loadAll(["site"]))];
       if (!v.has) return [head, siteDomainCard(), siteSniCard()];
@@ -15204,7 +15882,11 @@
       try { await loadScript("i18n-en.js"); } catch (e) { /* нет файла — русский */ }
       try { await loadScript("ux-i18n-en.js"); } catch (e) { /* общие компоненты — по-русски */ }
       try { await loadScript("kit-i18n-en.js"); } catch (e) { /* компоненты Kit — по-русски */ }
-      DICT = Object.assign({}, window.KASKAD_I18N || {}, window.KASKAD_I18N_EN || {});
+      // Н-89: словари частей, влитые пока шли эти загрузки (часть «Обзора» ovb успевала загрузиться раньше), остаются:
+      // новый DICT ядра без них давал сырые ключи ovb.* — часть уже зарегистрирована, её словарь второй раз не вливается
+      const next = Object.assign({}, window.KASKAD_I18N || {}, window.KASKAD_I18N_EN || {});
+      Object.keys(DICT_OWNER).forEach((k) => { if (DICT[k] !== undefined) next[k] = DICT[k]; });
+      DICT = next;
     }
     addDict("kit");                                               // словарь Kit — в DICT после словаря ядра, затем init
     initParts();
@@ -15221,6 +15903,7 @@
       if (MOCK) { try { await loadScript("dev-mock-adr.js"); } catch (e) { /* без «Адресов сервера» (F10–F13) */ } }
       if (MOCK) { try { await loadScript("dev-mock-cfg.js"); } catch (e) { /* без групп пользователей и шаблонов (3.3.7.16 Ф1) */ } }
       if (MOCK) { try { await loadScript("dev-mock-v6.js"); } catch (e) { /* без «IPv6 для устройств» (3.3.7.17 V6T) */ } }
+      if (MOCK) { try { await loadScript("dev-mock-nodes.js"); } catch (e) { /* без «Нод выхода» (NODE-W1) */ } }
       const scene = QS.get("scene") || "";                         // сцена «как на узле»: записанные ответы живого узла
       if (MOCK && /^[a-z0-9]{1,32}$/.test(scene)) { try { await loadScript("dev-mock-scene-" + scene + ".js"); await loadScript("dev-mock-scene.js"); } catch (e) { /* нет сцены — обычная заглушка */ } }
     }

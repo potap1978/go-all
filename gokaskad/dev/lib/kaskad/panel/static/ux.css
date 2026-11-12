@@ -513,6 +513,8 @@ a.ux-link, .ux-fold a:not(.ux-btn), .ux-ei a { color: var(--accent-text); }
 .kb2-pp__b { display: grid; gap: 2px; min-width: 0; cursor: inherit; }
 .kb2-pp__b > b { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; font: 500 var(--fs)/1.25rem var(--font); }
 .kb2-pp__b > b > code { font: 600 .9375rem/1.25rem var(--mono); white-space: nowrap; }
+/* Н-6 (T-3318-recheck): метка «сейчас» — по своим словам и в столбике телефона (grid ниже тянул её на всю ширину, 284 px) */
+.kb2-pp__b > b > .gx-chip { justify-self: start; }
 .kb2-pp__s { font-size: .78125rem; line-height: 1rem; color: var(--text-2); overflow-wrap: anywhere; }
 .kb2-pp__s.is-ok { color: var(--success-text); }
 .kb2-pp__s.is-bad { color: var(--danger-text); }

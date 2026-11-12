@@ -84,19 +84,20 @@ def covers(inf, ip):
 
 
 def status(ip=None):
-    """{"state": none | valid | expiring | expired | other_ip, "ip", "not_after", "hours_left", "days_left",
-    "staging", "issuer", "last_try", "renew_left_h"} — no key material, nothing secret."""
+    """{"state": none | valid | expiring | expired | other_ip, "ip", "not_before", "not_after", "hours_left",
+    "days_left", "staging", "issuer", "last_try", "renew_left_h"} — no key material, nothing secret."""
     inf = info()
     m = meta()
-    out = {"state": "none", "ip": m.get("ip"), "not_after": None, "hours_left": None, "days_left": None,
-           "staging": False, "issuer": None, "profile": m.get("profile"), "last_try": m.get("last_try"),
-           "renew_left_h": RENEW_LEFT_H}
+    out = {"state": "none", "ip": m.get("ip"), "not_before": None, "not_after": None, "hours_left": None,
+           "days_left": None, "staging": False, "issuer": None, "profile": m.get("profile"),
+           "last_try": m.get("last_try"), "renew_left_h": RENEW_LEFT_H}
     if inf is None:
         return out
     left = hours_left(inf)
     names = [n for n in inf.get("names") or [] if norm_ip(n)]
-    out.update(ip=names[0] if names else m.get("ip"), not_after=inf["not_after"], hours_left=round(left, 1),
-               days_left=round(left / 24.0, 1), staging=bool(inf["staging"]), issuer=inf["issuer"])
+    out.update(ip=names[0] if names else m.get("ip"), not_before=inf.get("not_before"), not_after=inf["not_after"],
+               hours_left=round(left, 1), days_left=round(left / 24.0, 1), staging=bool(inf["staging"]),
+               issuer=inf["issuer"])
     if left <= 0:
         out["state"] = "expired"
     elif ip is not None and not covers(inf, ip):

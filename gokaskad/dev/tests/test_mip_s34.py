@@ -640,7 +640,7 @@ AWG_DIR="$LEG_DIR"
         d = tempfile.mkdtemp(prefix="k3-l2-")
         self.addCleanup(shutil.rmtree, d, True)
         calls = os.path.join(d, "calls")
-        src = "".join(function(n) for n in ("egress_leg_table_foreign", "egress_leg_table_refuse",
+        src = "".join(function(n) for n in ("egress_awg_v6_close", "egress_leg_table_foreign", "egress_leg_table_refuse",
                                            "egress_awg_route_leg", "egress_awg_conf_unit")) + self.FAKE_IP + call
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C.UTF-8", "CALLS": calls,
                "ROUTES": routes, "RULES": rules, "LEG_DIR": d}
@@ -677,7 +677,7 @@ AWG_DIR="$LEG_DIR"
         closed = "0:\tfrom all lookup local\n32765:\tfrom all fwmark 0x101 unreachable\n"
         out, err, calls = self.run_bash('egress_awg_route_leg 257 257', routes=foreign, rules=closed)
         self.assertIn("RC:1", out)
-        self.assertNotIn("rule add", calls)                                    # closed already: not a second rule
+        self.assertNotIn("IP:rule add", calls)                                 # closed already: not a second rule
         out, err, calls = self.run_bash('egress_awg_route_leg 257 257 kawg1', routes="", rules=closed)
         self.assertIn("RC:0", out)
         lines = calls.splitlines()

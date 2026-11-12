@@ -51,12 +51,11 @@ class IpcertEnglishTest(IpCase):
         with use_lang("en"), self.assertRaises(Refusal) as cm:
             self.issue(ip="10.0.0.5")
         self.assertEqual(cm.exception.text, "The address 10.0.0.5 is not public: Let’s Encrypt issues certificates "
-                                            "only for addresses reachable from the internet. Kaskad keeps its own "
-                                            "certificate.")
+                                            "only for addresses reachable from the internet.")   # Н-68: no tail
         with use_lang("ru"), self.assertRaises(Refusal) as cm:
             self.issue(ip="10.0.0.5")
         self.assertEqual(cm.exception.text, "Адрес 10.0.0.5 не публичный: Let's Encrypt выдаёт сертификаты только на "
-                                            "адреса, доступные из интернета. Работаем на своём сертификате.")
+                                            "адреса, доступные из интернета.")
 
     def test_limit_with_retry_after(self):
         self.ca.fail_order = (429, {"type": acme.PROBLEM + "rateLimited",
@@ -64,8 +63,8 @@ class IpcertEnglishTest(IpCase):
         with use_lang("en"), self.assertRaises(Refusal) as cm:
             self.issue()
         self.assertRegex(cm.exception.text, r"^Let’s Encrypt is temporarily not issuing a certificate for %s \(rate "
-                                            r"limit\): you can retry after [A-Z][a-z]{2} \d{1,2}(, \d{4})?, \d\d:\d\d UTC\. Kaskad keeps "
-                                            r"its own certificate for now\.$" % re.escape(IP))
+                                            r"limit\): you can retry after [A-Z][a-z]{2} \d{1,2}(, \d{4})?, \d\d:\d\d UTC\.$"
+                                            % re.escape(IP))
 
     def test_acme_problem_texts(self):
         body = json.dumps({"type": acme.PROBLEM + "serverInternal", "detail": "boom"}).encode()

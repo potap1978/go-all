@@ -988,6 +988,20 @@ class HostTickTest(MonitorCase):
         self.assertEqual(len(self.tg.texts(OWNER)), 3)
         self.assertTrue(self.tg.texts(OWNER)[2].startswith("🔴 Сервер: Диск /"), self.tg.texts(OWNER)[2])
 
+    def test_a_renewed_certificate_is_read_the_next_minute(self):
+        # ALERT-1 п. 1 (Н-62): бот — хозяин здоровья (шлюз выключен); сертификат продлён — его файлы читаются в следующую
+        # минуту, а не через час; ничего не менялось — только часовой набор
+        from unittest import mock
+        from kaskad.gw import hostprobe
+        from kaskad.ipcert import store
+        self.gateway(False)
+        real, every = hostprobe.read, []
+        with mock.patch.object(hostprobe, "read", lambda ctx, mono, ev: every.append(list(ev)) or real(ctx, mono, ev)):
+            self.minute(2)
+            store.note_try(True)
+            self.minute(2)
+        self.assertEqual(every, [["minute", "hour"], ["minute"], ["minute", "certs"], ["minute"]])
+
     def test_a_file_not_written_never_loses_the_alert(self):
         # REV-ns-a6 С-1: диск и иноды заполнены — hostmon.json и host-health.json не пишутся, а 🔴 всё равно приходит
         # (затем 🟢); в журнале — одна строка на смену ошибки, не трассировка каждую минуту

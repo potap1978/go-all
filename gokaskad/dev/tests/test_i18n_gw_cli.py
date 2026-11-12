@@ -141,7 +141,8 @@ class CliEnTest(CliGwCase):
         rc, out, _ = self.en("gw", "status")
         self.assertEqual(rc, 0)
         for line in ("gateway: on\n", "network: 10.77.0.0/16, DNS 10.77.0.1, client address 203.0.113.10\n",
-                     "users: 0, devices: 0\n", "inbounds: \n", "exits: 0, working 0\n", "xray: not running\n"):
+                     "users: 0, devices: 0\n", "inbounds: \n", "exits: 0, working 0\n",
+                     "xray: stopped — not needed: nothing goes through it now\n"):    # Н-70: wg only, no exits
             self.assertIn(line, out)
         self.assertIn(", port 51820/udp, sessions 0, devices 0\n", out)
         self.assertEqual(self.mine("gw", "check")[1], "The gateway is fine.\n")

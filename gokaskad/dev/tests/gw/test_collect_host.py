@@ -229,6 +229,32 @@ class EventsAndProblemsTest(HostWorld):
         self.assertIn("gw_service", probs)
         self.assertFalse([p for p in probs if p.startswith("host_") and p != "host_cert"], probs)
 
+    def test_a_renewed_ip_certificate_is_read_in_the_next_round(self):
+        """ALERT-1 п. 1 (Н-62, stand C1): the timer renewed the IP certificate a minute after the alarm — the problem,
+        the light and the event go in the next round (the files of the certificate changed), not an hour later; while
+        nothing changes the certificates are read once an hour, as before."""
+        from kaskad.ipcert import store
+        reads = []
+
+        def certs(cfg):
+            reads.append(1)
+            return self.certs
+        self.certs = [{"what": "ip", "hours_left": 17.0, "state": "expiring", "renew_left_h": 72, "try_ok": True,
+                       "try_at": self.now - 4 * 3600, "start_at": self.now - 3600, "reason": None, "timer": "on"}]
+        with mock.patch.object(hostprobe, "_certs", certs):
+            self.minutes(1)
+            self.assertIn("host_cert", self.problems())
+            self.assertEqual(len(reads), 1)                                 # one read in the minute: the hour set
+            self.certs = [{"what": "ip", "hours_left": 159.0, "state": "valid", "renew_left_h": 72, "try_ok": True,
+                           "try_at": self.now, "start_at": self.now - 3600, "reason": None, "timer": "on"}]
+            store.note_try(True)                                            # what the issue writes last
+            self.round()
+            self.assertEqual(len(reads), 2)
+        self.assertNotIn("host_cert", self.problems())
+        self.assertEqual(self.health()["checks"]["cert"]["level"], "ok")
+        self.assertEqual([e["key"] for e in self.host_events("host_cert")],
+                         ["gw_host.event.raise", "gw_host.event.clear"])
+
     def test_one_problem_per_clock(self):
         self.patch_clock = mock.patch.object(hostprobe, "clock", lambda: {"synced": False, "offset_s": 0.2})
         self.patch_clock.start()

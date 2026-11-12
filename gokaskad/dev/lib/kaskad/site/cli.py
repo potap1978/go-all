@@ -113,6 +113,29 @@ def port443_line(p443, mode):
     return tr("site_cli.p443.free")
 
 
+KIND_TITLES = {"sstp": "SSTP", "ocserv": "OpenConnect"}
+
+
+def served_lines(doc):
+    """ALERT-1 п. 4 (Н-56): what the panel answers with in fact and who stays on the node's self-signed certificate —
+    not «всё на самоподписанном», while the panel serves Let's Encrypt for the IP (``panel_cert`` of the status)."""
+    out = []
+    pc = doc.get("panel_cert") if isinstance(doc.get("panel_cert"), dict) else {}
+
+    def until(v):
+        return tr("site_cli.status.until", date=fmt_date(v[:10])) if isinstance(v, str) and v else ""
+    if pc.get("kind") == "ip":                          # with a domain too: its certificate is not served yet
+        out.append(tr("site_cli.status.panel_ip", ip=pc.get("name") or "?", until=until(pc.get("until"))))
+    elif pc.get("kind") == "node":
+        out.append(tr("site_cli.status.panel_node", until=until(pc.get("until"))))
+    kinds = [KIND_TITLES[k] for k in doc.get("node_kinds") or [] if k in KIND_TITLES]
+    c = doc.get("cert") or {}
+    if kinds and not doc.get("domain"):                 # with a domain the lines of «Сертификат домена у» say it
+        out.append(tr("site_cli.status.node_left", list=", ".join(kinds),
+                      until=until(c.get("not_after")) if c.get("kind") == "selfsigned" else ""))
+    return out
+
+
 def status_lines(doc):
     if not doc.get("domain"):
         lines = [tr("site_cli.status.no_domain")]
@@ -121,7 +144,10 @@ def status_lines(doc):
             else doc["domain"]
         lines = [tr("site_cli.status.domain", name=name,
                     ascii=" (%s)" % doc["domain"] if name != doc["domain"] else "")]
-    lines.append(cert_line(doc.get("cert")))
+    served = served_lines(doc)
+    if doc.get("domain") or not served:
+        lines.append(cert_line(doc.get("cert")))
+    lines += served
     if doc.get("domain"):
         lines += dns_lines(doc.get("dns"))
     p = doc.get("port80") or {}

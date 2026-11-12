@@ -211,7 +211,7 @@ window.KASKAD_UX_I18N_EN = {
   "ei.what": "What is a subscription?",
   "ei.hide": "Hide explanation",
   "ns.q": "No server abroad?",
-  "ns.b": "Rent a VPS from a host below and install goAmnezia Pro on it — that will be your exit.",
+  "ns.b": "Rent a VPS from a host below — Kaskad will install goAmnezia Pro and goVLESS on it by itself.",
   "ns.guideB": "How to set up an exit: goAmnezia Pro on a VPS abroad —",
   "ns.ru": "An exit needs a server outside Russia — pick another country when ordering.",
   "ns.guide": "guide ↗",

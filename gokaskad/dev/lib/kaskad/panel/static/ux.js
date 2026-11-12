@@ -33,14 +33,16 @@
      KaskadUX.shareMenu(o)     o: {lang, name, up, getPage(), getSub(), enable(kind) -> Promise, more(kind), onGive()}
      KaskadUX.exitsInput(o)    o: {lang, api: {preview({key}), addKey({key}), addSub({url}), checkSub({url}) -> {already, text}
                                (по желанию: подписка уже добавлена — «Добавить» закрыта)}, rows (row.busy — текст «Удаляю…»:
-                               строка занята, × нет), onAdded(kind, res), onError(e, retry), errFix(e) -> {label, on} | null
+                               строка занята, × нет; row.kind 'node' — нода выхода, значок сервера; row.noDel — без ×; row.retry — ссылка «Проверить ещё раз», row.retryText — её
+                               свой текст), onAdded(kind, res), onError(e, retry), errFix(e) -> {label, on} | null
                                (по желанию: кнопка у ошибки «Добавить», например «Сменить сеть шлюза на …»; пока она на
                                экране, «Добавить» недоступна до правки текста — тот же ключ не пройдёт; ключ, помеченный
                                предпросмотром с suggest_base, — та же кнопка у предупреждения: errFix({data: {suggest_base}})),
                                applied(kind, text) -> Promise<bool>, onApplied(kind) (по желанию: «Добавить» оборвался без
                                ответа, e.code "net" — применилось ли; да — onApplied вместо ошибки),
-                               hosting: [{id, name, region, url}], guide: {href, text} (только https), listLabel(n)}
-                               -> {el, set(rows, others), setHosting(hosting, guide), recheck(), destroy()}; recheck() —
+                               hosting: [{id, name, region, url}], guide: {href, text} (только https), listLabel(n),
+                               listApart (список «Добавлено» не в el — его ставит хозяин: .list)}
+                               -> {el, list, set(rows, others), setHosting(hosting, guide), recheck(), destroy()}; recheck() —
                                причина ошибки снята не в поле (сеть шлюза сменили кнопкой errFix): ошибка и её кнопка
                                уходят, тот же текст разбирается заново, «Добавить» снова доступна
      KaskadUX.noServer(o)      o: {lang, hosting, guide} — «Нет сервера за рубежом?» (мастер этап 3 и ExitsInput панели)
@@ -1545,7 +1547,7 @@
       h('div', { class: 'ux-ei__hint' }, t(lang, 'ei.hint1'), h('code', { text: 'vpn://' }), t(lang, 'ei.hint2'), h('code', { text: '.conf' }),
         t(lang, 'ei.hint3'), h('code', { text: 'vless://' }), t(lang, 'ei.hintTt'), h('code', { text: 'tt://' }), t(lang, 'ei.hint4')),
       area, pick, h('div', { class: 'ux-ei__row' }, state, h('div', { class: 'ux-ei__btns' }, fileBtn, addBtn)),
-      explain, banner, list);
+      explain, banner, o.listApart ? null : list);         // listApart: список кладёт хозяин сам (мастер: в карточку ноды)
 
     area.addEventListener('input', function () { S.file = ''; S.text = area.value; S.err = ''; S.fix = null; changed(); });
     area.addEventListener('dragover', function (ev) { ev.preventDefault(); if (!S.drag) { S.drag = true; area.classList.add('is-drop'); } });
@@ -1722,20 +1724,20 @@
         var busy = row === S.pending || !!row.busy;
         // data-hold-row — ключ ряда: открытое меню «⋯» держит при живой перерисовке только свой ряд (app.js blkHold)
         return h('div', { class: 'ux-ei__item' + (busy ? ' is-busy' : ''), 'data-id': row.id || '', 'data-hold-row': row.id && row !== S.pending ? 'ei:' + row.id : null },
-          h('span', { class: 'ux-ei__ic' }, ic(row.kind === 'sub' ? 'arrow-rotate-right' : 'key', 18)),
+          h('span', { class: 'ux-ei__ic' }, ic(row.kind === 'sub' ? 'arrow-rotate-right' : row.kind === 'node' ? 'server' : 'key', 18)),
           h('div', { class: 'ux-ei__b' },
             h('div', { class: 'ux-ei__t' }, h('b', { text: x.title }), x.type ? h('span', { class: 'ux-tx2', text: ' · ' + x.type }) : null, ' · ',
               h('span', { class: 'ux-st ux-st--' + x.status.tone }, x.status.tone === 'wait' ? spin('sm') : null, h('span', { text: x.status.text })),
-              row.retry ? h('button', { type: 'button', class: 'ux-link', text: t(lang, 'ei.retry'), onclick: row.retry }) : null),
+              row.retry ? h('button', { type: 'button', class: 'ux-link', text: row.retryText || t(lang, 'ei.retry'), onclick: row.retry }) : null),
             x.meta ? h('div', { class: row.kind === 'sub' ? 'ux-ei__m' : 'ux-ei__m ux-mono', text: x.meta, title: x.meta }) : null),
           (row.extra || []).filter(Boolean),
-          busy ? null : h('button', { type: 'button', class: 'ux-x', 'aria-label': t(lang, 'ei.del', { name: x.title }), title: t(lang, 'ei.del', { name: x.title }),
+          busy || row.noDel ? null : h('button', { type: 'button', class: 'ux-x', 'aria-label': t(lang, 'ei.del', { name: x.title }), title: t(lang, 'ei.del', { name: x.title }),
             onclick: function () { if (row.onDel) { row.onDel(); } } }, ic('xmark', 16)));
       }));
     }
     paint();
     // set(rows, others): others — сколько ещё выходов у хоста вне списка (ключи карточками); без числа — прежнее
-    return { el: el, set: function (rows, others) { S.rows = rows || []; if (typeof others === 'number') { S.others = others; } paint(); },
+    return { el: el, list: list, set: function (rows, others) { S.rows = rows || []; if (typeof others === 'number') { S.others = others; } paint(); },
       setHosting: function (hosting, guide) { S.hosting = hosting || []; S.guide = guide || null; paint(); },
       // З-1 REV-3315-fin: после «Сменить сеть шлюза» → «Применить» прежняя ошибка и её кнопка ложны (вторая звала бы к
       // «Вернуть прежнюю сеть»): снять их и разобрать тот же текст заново

@@ -16,4 +16,5 @@ MODULES = (
     "kaskad.panel.host",       # A7: the light health of the node and its history (SPEC-node-score §3.8)
     "kaskad.gw.inbounds.tt_panel",   # 3.3.7.17 TT В4: GET /api/gw/tt — the card of TrustTunnel (SPEC-TT §6.2)
     "kaskad.gw.v6_panel",      # V6T (3.3.7.17): «IPv6 для устройств» — GET/PUT /api/gw/v6 (SPEC-V6T §9)
+    "kaskad.panel.nodes",      # NODE-W1: «Ноды выхода» and the window «Добавить ноду выхода» (/api/gw/nodes*)
 )

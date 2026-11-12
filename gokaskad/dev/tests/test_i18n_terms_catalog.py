@@ -41,7 +41,9 @@ class TermsTest(unittest.TestCase):
         allow = {
             "setup.steps.modeBad": "“node” — значение режима в API мастера (node|classic), в кавычках, не слово о машине",
         }
-        self.assertEqual(_hits(r"\bnodes?\b", allow, re.I), [])
+        # «exit node(s)» — the term of the owner (10.11, нода выхода, GLOSSARY-en.md); kaskad-node / exit-node — the
+        # names of the mediator and of the command, {node} — a placeholder; a bare «node» — still no
+        self.assertEqual(_hits(r"(?<!exit )(?<!kaskad-)(?<!exit-)(?<!\{)\bnodes?\b", allow, re.I), [])
 
     def test_forwards_are_not_rules(self):
         fwd = [k for k in EN if k.startswith(("bot.fwd.", "cli.fwd.")) or k == "bot.menu.btn_rules"]

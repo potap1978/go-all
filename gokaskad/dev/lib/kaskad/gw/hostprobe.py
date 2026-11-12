@@ -21,7 +21,8 @@ top-level cgroup (``cg.slices``, ≤ SLICES_MAX; NS-D17) and of our own units wi
 UNITS_MAX: only to name the unit of ``oom_svc``), open files of xray and amneziawg-go (``fd_proc``).
 The lists (top-level cgroups, our limited units, the PIDs) are taken once an hour; a unit gone between two reads is
 ``None`` in ``cg.units`` (a oneshot probe after an OOM: its cgroup is removed), not an error.
-The hour set: the certificates (the site's, as ``summary._site``; the IP one — ``ipcert.store.status()``).
+The hour set: the certificates (the site's, as ``summary._site``; the IP one — ``ipcert.store.status()``); the set
+"certs" — the same at once when their files changed (``cert_sig``, ALERT-1 п. 1).
 Once per process: the virtualisation (/proc/1/environ ``container=``, /run/systemd/container, /proc/vz, the flag
 ``hypervisor`` of /proc/cpuinfo — no ``systemd-detect-virt``), the cgroup version and ``memory_localevents``.
 
@@ -565,9 +566,11 @@ def _certs(cfg):
         need, timer = _ip_use()
         if need is False:
             return out                               # R-3318a п. 5: the open mode is off — nobody uses it, no alarm
+        if _domain_serves():
+            return out                               # ALERT-1 п. 5: the panel and the links are on the domain's one
         lt = s.get("last_try") if isinstance(s.get("last_try"), dict) else {}
         out.append({"what": "ip", "hours_left": s.get("hours_left"), "state": s.get("state"),
-                    "renew_left_h": s.get("renew_left_h"),
+                    "renew_left_h": s.get("renew_left_h"), "start_at": _parse_at(s.get("not_before")),
                     "try_ok": bool(lt["ok"]) if "ok" in lt else None, "try_at": _parse_at(lt.get("at")),
                     "reason": lt.get("reason"), "timer": timer,
                     "try_text": _redact(lt.get("text"))[:TRY_TEXT_MAX] if isinstance(lt.get("text"), str) else None})
@@ -575,6 +578,38 @@ def _certs(cfg):
 
 
 TRY_TEXT_MAX = 200
+
+
+def _domain_serves():
+    """ALERT-1 п. 5: the domain's valid certificate is what the open mode serves (``panel.conf.site_cert``: the domain
+    set, its copy valid for it) — the panel, the pages and the links of people name the domain; the IP certificate is
+    then only what an address typed by hand gets: its expiry or a renewal that failed is no alarm (the renewal itself
+    goes on while the open mode is on — ``ipcert.ops.needed``). Not known — False (the evaluation of before)."""
+    try:
+        from ..panel import conf
+        return conf.site_cert() is not None
+    except Exception:                                # noqa: BLE001
+        return False
+
+
+def cert_sig(st=None):
+    """ALERT-1 п. 1 (Н-62): the signature of what ``_certs`` reads — the IP certificate (the chain behind ``current``
+    and meta.json: ``kaskadctl ipcert issue``, the timer), the copy of the site's (``site cert-installed``: issued,
+    renewed by certbot, removed), the settings of the panel (the open mode), the timer of the IP one and the domain of
+    ``st``. The collector and the bot read the certificates again in the round after it changed, not up to an hour later
+    (panel/server.py re-reads the certificate it serves the same way). Files only; never raises: None — not known."""
+    try:
+        from .. import snapshot
+        from ..ipcert import ops as ipops, store
+        from ..panel import conf
+        from ..site import model as sm
+        s = sm.peek(st) if st is not None else None
+        return (snapshot.signature(store.fullchain_path()), snapshot.signature(store.meta_path()),
+                snapshot.signature(sm.fullchain_path()), snapshot.signature(sm.privkey_path()),
+                snapshot.signature(conf.config_path()), ipops.timer_state(),
+                (s["domain"], s["mode"]) if s is not None else None)
+    except Exception:                                # noqa: BLE001 — a signature never stops the round
+        return None
 
 
 def _redact(text):
@@ -631,7 +666,7 @@ def _pressure():
 def read(cfg=None, mono=None, every=()):
     """One round of raw counters (the contract of SPEC §3.1; ``ifaces`` and ``absent`` beside it). ``cfg`` —
     {"st": state.json (the site's certificate)}; ``mono`` — the monotonic time of the round; ``every`` — "minute"
-    and/or "hour": the sets due this round."""
+    and/or "hour": the sets due this round; "certs" — the certificates only (their files changed: ``cert_sig``)."""
     mono = time.monotonic() if mono is None else mono
     every = set([every] if isinstance(every, str) else (every or ()))
     minute, hour = "minute" in every or "hour" in every, "hour" in every
@@ -661,7 +696,7 @@ def read(cfg=None, mono=None, every=()):
         if raw["cg"] is None and _C.cgv != 2:
             absent.append("cg")
         raw["fd_proc"] = _fd_proc(mono)
-    if hour:
+    if hour or "certs" in every:
         raw["certs"] = _certs(cfg)
     if minute:
         raw["probe_mt"] = probe_mtime()

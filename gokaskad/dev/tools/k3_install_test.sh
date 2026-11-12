@@ -591,6 +591,10 @@ printf '%s' "$o" | grep -q 'RC=0 ERR=\[\]' && ok "k3_ensure_lib → 0" || bad "k
 [ "$(cat "$K3_OPT/lib/$SHA12/.ok" 2>/dev/null)" = "$SHA" ] && ok "lib/$SHA12/.ok = sha256 архива" || bad ".ok"
 [ "$(readlink "$K3_OPT/lib/current")" = "$SHA12" ] && ok "current → $SHA12" || bad "current → $(readlink "$K3_OPT/lib/current")"
 [ -f "$K3_OPT/lib/$SHA12/kaskad/cli.py" ] && [ -f "$K3_OPT/lib/$SHA12/kaskad/migrate/__init__.py" ] && ok "файлы lib/kaskad распакованы" || bad "нет файлов кода"
+# Н-34: помощник пароля нод (SSH_ASKPASS) ssh запускает сам — 0755 из payload, остальной код 0644
+a_m=$(stat -c %a "$K3_OPT/lib/$SHA12/kaskad/gw/nodes/askpass.py" 2>/dev/null || stat -f %Lp "$K3_OPT/lib/$SHA12/kaskad/gw/nodes/askpass.py" 2>/dev/null)
+c_m=$(stat -c %a "$K3_OPT/lib/$SHA12/kaskad/cli.py" 2>/dev/null || stat -f %Lp "$K3_OPT/lib/$SHA12/kaskad/cli.py" 2>/dev/null)
+[ "$a_m" = 755 ] && [ "$c_m" = 644 ] && ok "права кода: gw/nodes/askpass.py 0755 (его запускает ssh), cli.py 0644" || bad "права кода" "askpass=$a_m cli=$c_m"
 v=$("$K3_OPT/bin/kaskadctl" version 2>&1); [ "$v" = "Kaskad $CUR" ] && ok "обёртка kaskadctl запускает код: «${v}»" || bad "kaskadctl version" "$v"
 # T-N5 3.2.19, №10: подсказки «kaskadctl gw …» — команда в PATH: ссылка /usr/local/bin/kaskadctl на обёртку
 [ "$(readlink "$KASKAD_ROOT/usr/local/bin/kaskadctl")" = "$K3_OPT/bin/kaskadctl" ] \
@@ -1085,7 +1089,8 @@ o=$(KASKAD_BRANCH="dev/3.x_b-1" lib t_rb auto 2>&1)
 [ "$(cfg_branch)" = "dev/3.x_b-1" ] && printf '%s' "$o" | grep -q 'NOTE=Ветка обновлений: dev/3.x_b-1 — записана из команды установки' \
   && [ ! -s "$CALLS/curl.log" ] && ok "KASKAD_BRANCH из команды установки записана в настройки, GitHub не спрашивали" || bad "ветка из окружения" "$o | $(cat "$KASKAD_DIR/config")"
 for junk in '../main' 'a..b' 'dev;id' 'dev x' '$(id)'; do
-    use_root br-junk; mk_version "$CUR" "$FAKE_DIR/gh/test.sh"; mk_version 2.13 "$FAKE_DIR/gh/main.sh"
+    # main новее этой сборки — автоопределение ничего не пишет (с 3.3.7.21 версия = test записала бы test, Н-98)
+    use_root br-junk; mk_version "$CUR" "$FAKE_DIR/gh/test.sh"; mk_version "$NEWER" "$FAKE_DIR/gh/main.sh"
     o=$(KASKAD_BRANCH="$junk" lib t_rb auto 2>&1)
     if [ -z "$(cfg_branch)" ] && ! grep -q 'KASKAD_BRANCH' "$KASKAD_DIR/config" && printf '%s' "$o" | grep -q 'NOTE=\[!\] KASKAD_BRANCH из команды установки не принята' \
        && ! printf '%s' "$o" | grep -qF "$junk"; then ok "мусор в KASKAD_BRANCH («${junk}») отклонён, не записан и не показан"
@@ -1119,9 +1124,23 @@ grep -q -- '-r 0-16383' "$CALLS/curl_argv.log" && grep -q -- '--max-time 10' "$C
   && ok "версии веток — по началу файла (-r 0-16383), таймаут 10 с, без повторов" || bad "лёгкий запрос версии" "$(cat "$CALLS/curl_argv.log")"
 ! grep -q 'BRANCHKEY' "$CALLS/curl_argv.log" && grep -q -- '--config' "$CALLS/curl_argv.log" && ! ls -A "$KASKAD_DIR" | grep -q '^\.hdr' \
   && ok "ключ GitHub при определении ветки — через --config, не в argv; временный файл убран" || bad "ключ в argv" "$(cat "$CALLS/curl_argv.log")"
+# 3.3.7.21 (Н-98): версия равна test, main старше — файл пришёл из test: KASKAD_BRANCH="test" и строка, как у dev. Без
+# записи сервер из test оставался «на main», и ноды выхода брали goInstaller из main (2.x) — E_PKG_CHECKSUM.
 use_root br-eq; mk_version 2.13 "$FAKE_DIR/gh/main.sh"; mk_version "$CUR" "$FAKE_DIR/gh/test.sh"
 o=$(lib t_rb auto 2>&1)
-! grep -q KASKAD_BRANCH "$KASKAD_DIR/config" && printf '%s' "$o" | grep -qx 'NOTE=' && ok "версия равна test → ничего не записано (человек ставил test)" || bad "V = test" "$o"
+[ "$(cfg_branch)" = test ] && [ "$(grep -c '^KASKAD_BRANCH=' "$KASKAD_DIR/config")" = 1 ] \
+  && printf '%s' "$o" | grep -qx 'NOTE=Ветка обновлений: test (выпуски Kaskad 3) — записана автоматически' \
+  && grep -q 'Update branch saved: test (auto)' "$KASKAD_ROOT/var/log/kaskad.log" && [ "$(wc -l < "$CALLS/curl.log" | tr -d ' ')" = 2 ] \
+  && ok "версия равна test, main 2.13 старше → KASKAD_BRANCH=\"test\" и строка «записана автоматически» (Н-98)" || bad "V = test" "$o | $(cat "$KASKAD_DIR/config")"
+use_root br-eq-en; mk_version 2.13 "$FAKE_DIR/gh/main.sh"; mk_version "$CUR" "$FAKE_DIR/gh/test.sh"; mk_version "$CUR" "$FAKE_DIR/gh/dev.sh"
+o=$(KASKAD_LANG=en lib t_rb auto 2>&1)
+[ "$(cfg_branch)" = test ] && printf '%s' "$o" | grep -qx 'NOTE=Update branch: test (Kaskad 3 releases) — saved automatically' \
+  && ok "EN; версия равна и test, и dev → test (выпуск, не тестовая сборка)" || bad "V = test (EN)" "$o | $(cat "$KASKAD_DIR/config")"
+use_root br-eq-own; mk_version 2.13 "$FAKE_DIR/gh/main.sh"; mk_version "$CUR" "$FAKE_DIR/gh/test.sh"
+printf 'KASKAD_BRANCH="dev"\n' > "$KASKAD_DIR/config"
+o=$(unset KASKAD_BRANCH; lib t_rb auto 2>&1)
+[ "$(cfg_branch)" = dev ] && [ ! -s "$CALLS/curl.log" ] && o=$(KASKAD_BRANCH=main lib t_rb auto 2>&1) && [ "$(cfg_branch)" = main ] \
+  && ok "версия равна test, а ветка записана (dev) или задана командой (main) — их не трогаем" || bad "V = test поверх своей ветки" "$o | $(cat "$KASKAD_DIR/config")"
 use_root br-main; mk_version "$NEWER" "$FAKE_DIR/gh/main.sh"; mk_version "$OLDER" "$FAKE_DIR/gh/test.sh"
 o=$(lib t_rb auto 2>&1)
 ! grep -q KASKAD_BRANCH "$KASKAD_DIR/config" && ok "на main новее ($NEWER) → в dev не попадает" || bad "V < main" "$o"
@@ -1180,6 +1199,45 @@ su_setup 2.13 3.1.0 uc-fail
 o=$(lib t_uc 2>/dev/null)
 printf '%s' "$o" | grep -q '"ok":false,"reason":"fetch","text":"Не удалось скачать install.sh ветки dev."' && ! grep -q KASKAD_BRANCH "$KASKAD_DIR/config" \
   && ok "--update-check: dev не ответила → ok false, ветка не записана" || bad "--update-check ошибка dev" "$o"
+
+# 3.3.7.21 (Н-98): сервер из test без записанной ветки лечится обновлением. Меню 11 (его прежний код, self_update не
+# менялся) — main 2.13 → test, файл test той же версии, но другой (исправление без смены номера) — ставится; update.json
+# пишется до замены, --k3-post-update нового файла видит в нём «test, эта версия» и пишет KASKAD_BRANCH="test".
+su_setup 2.13 "" heal-same; mk_version "$CUR" "$FAKE_DIR/gh/test.sh"; echo '# 3.3.7.21 hotfix' >> "$FAKE_DIR/gh/test.sh"
+o=$(lib t_su 2>&1 | strip)
+[ "$(cfg_branch)" = test ] && cmp -s "$FAKE_DIR/gh/test.sh" "$C" && printf '%s' "$o" | grep -q "Обновлено до v$CUR (ветка test)" \
+  && grep -q 'Update branch saved: test (auto)' "$KASKAD_ROOT/var/log/kaskad.log" \
+  && ok "меню 11 без ветки: main 2.13 → test той же версии (другой файл) — поставлен, KASKAD_BRANCH=\"test\" записана (Н-98)" \
+  || bad "лечение ветки обновлением (та же версия)" "$o | $(cat "$KASKAD_DIR/config")"
+su_setup 2.13 $NEWER heal-newer
+o=$(lib t_su 2>&1 | strip)
+[ "$(ver_of "$C")" = "$NEWER" ] && [ "$(cfg_branch)" = test ] && printf '%s' "$o" | grep -q "Обновлено до v$NEWER (ветка test)" \
+  && ok "меню 11 без ветки: main 2.13 → test $NEWER — обновлено, KASKAD_BRANCH=\"test\" записана" || bad "лечение ветки обновлением (новее)" "$o | $(cat "$KASKAD_DIR/config")"
+t_heal() { k3_branch_heal; printf 'BR=%s\n' "$(k3_conf_branch)"; }
+heal_case() {   # $1 — строки настроек, $2 — update.json или "-" (нет файла); печатает ветку после k3_branch_heal
+    use_root heal-unit; printf '%b' "$1" > "$KASKAD_DIR/config"
+    [ "$2" = - ] || printf '%s\n' "$2" > "$KASKAD_DIR/update.json"
+    lib t_heal 2>&1 | sed -n 's/^BR=//p'
+}
+hb=""
+[ "$(heal_case 'KASKAD_LANG="ru"\n' "{\"at\": 1, \"latest\": \"$CUR\", \"branch\": \"test\"}")" = test ] || hb+="test/эта версия; "
+[ "$(heal_case 'KASKAD_BRANCH=""\n' "{\"at\": 1, \"latest\": \"$CUR\", \"branch\": \"test\"}")" = test ] || hb+="пустая строка; "
+[ -z "$(heal_case 'KASKAD_LANG="ru"\n' "{\"at\": 1, \"latest\": \"$CUR\", \"branch\": \"dev\"}")" ] || hb+="dev записана; "
+[ -z "$(heal_case 'KASKAD_LANG="ru"\n' "{\"at\": 1, \"latest\": \"$CUR\", \"branch\": \"main\"}")" ] || hb+="main записана; "
+[ -z "$(heal_case 'KASKAD_LANG="ru"\n' "{\"at\": 1, \"latest\": \"$CUR\", \"branch\": \"testing\"}")" ] || hb+="testing; "
+[ -z "$(heal_case 'KASKAD_LANG="ru"\n' "{\"at\": 1, \"latest\": \"$NEWER\", \"branch\": \"test\"}")" ] || hb+="другая версия; "
+[ -z "$(heal_case 'KASKAD_LANG="ru"\n' '{"at": 1, "latest": "$(id)", "branch": "test"}')" ] || hb+="мусор в версии; "
+[ -z "$(heal_case 'KASKAD_LANG="ru"\n' -)" ] || hb+="без update.json; "
+[ "$(heal_case 'KASKAD_BRANCH="main"\n' "{\"at\": 1, \"latest\": \"$CUR\", \"branch\": \"test\"}")" = main ] || hb+="своя main перезаписана; "
+[ "$(heal_case 'KASKAD_BRANCH="dev-x"\n' "{\"at\": 1, \"latest\": \"$CUR\", \"branch\": \"test\"}")" = dev-x ] || hb+="своя dev-x перезаписана; "
+[ -z "$hb" ] && ok "k3_branch_heal: только пустая ветка, update.json «test» и эта версия → test; dev, main, другая версия, мусор, своя ветка — без изменений" \
+  || bad "k3_branch_heal" "$hb"
+use_root heal-start; printf 'KASKAD_LANG="ru"\n' > "$KASKAD_DIR/config"
+printf '{"at": 1, "latest": "%s", "branch": "test"}\n' "$CUR" > "$KASKAD_DIR/update.json"
+bash "$S" --k3-post-update </dev/null >/dev/null 2>&1
+[ "$(cfg_branch)" = test ] && ok "--k3-post-update (и старт служб) записывает test по update.json — без сети" || bad "post-update не записал test" "$(cat "$KASKAD_DIR/config")"
+body=$(sed -n '/^k3_post_update() {/,/^}/p' "$S")
+printf '%s\n' "$body" | sed -n '2,4p' | grep -q '^    k3_branch_heal ' && ok "--k3-post-update: k3_branch_heal сразу после перехода k3 → dev" || bad "post-update без k3_branch_heal"
 
 echo "── 8c. 3.3.4: записанная k3 (заморожена на 3.3.3) — один раз на dev; цепочка main → test → dev ──"
 t_peek() { k3_update_peek; echo "RC=$?"; }
@@ -3558,15 +3616,15 @@ gw_calls | grep -qx 'gw route exit:e-1111111111 --fail direct --json' && gw_call
 jq '.gateway.routes.default = {"via": "direct", "fail": "block"}' "$KASKAD_DIR/state.json" > "$W/st.tmp" && mv "$W/st.tmp" "$KASKAD_DIR/state.json"
 : > "$CALLS/kaskadctl.log"; o=$(printf '0\n' | lib t_exits 2>&1 | strip)
 printf '%s' "$o" | grep -q 'Маршрут по умолчанию: напрямую\.' && ! printf '%s' "$o" | grep -q 'Если выходы не работают' && ! gw_calls | grep -q '^gw route' \
-  && [ "$(printf '%s\n' "$o" | grep -E '^ [0-9]\) ' | tr '\n' '|')" = " 1) Маршрут по умолчанию| 2) Добавить ключ выхода| 3) Выход: выключить или включить для шлюза| 4) Подписки выходов — ключи по ссылке, обновление раз в сутки| 5) Состояние и группы — только просмотр| 6) Переименовать выход (понятное имя)| 0) Назад|" ] \
+  && [ "$(printf '%s\n' "$o" | grep -E '^ [0-9]\) ' | tr '\n' '|')" = " 1) Маршрут по умолчанию| 2) Добавить ключ выхода| 3) Выход: выключить или включить для шлюза| 4) Подписки выходов — ключи по ссылке, обновление раз в сутки| 5) Состояние и группы — только просмотр| 6) Переименовать выход (понятное имя)| 7) Ноды выхода — свой сервер за рубежом, выход ставит Kaskad| 0) Назад|" ] \
   && ok "маршрут «напрямую» — пункта «если выходы не работают» нет (он ничего не значит), номера подряд (T-G2b, N-5)" || bad "пункт отказа при direct" "$o"
 # T-G2b N-5: выходов нет и маршрут «напрямую» — пункты 1, 2 без пропуска, «выключить выход» не предлагается
 gwf exits.json '{"ok": true, "exits": []}'
-o=$(printf '6\n5\n0\n' | lib t_exits 2>&1 | strip)
-[ "$(printf '%s\n' "$o" | grep -E '^ [0-9]\) ' | sort -u | tr '\n' '|')" = " 0) Назад| 1) Маршрут по умолчанию| 2) Добавить ключ выхода| 3) Подписки выходов — ключи по ссылке, обновление раз в сутки| 4) Состояние и группы — только просмотр|" ] \
+o=$(printf '7\n6\n0\n' | lib t_exits 2>&1 | strip)
+[ "$(printf '%s\n' "$o" | grep -E '^ [0-9]\) ' | sort -u | tr '\n' '|')" = " 0) Назад| 1) Маршрут по умолчанию| 2) Добавить ключ выхода| 3) Подписки выходов — ключи по ссылке, обновление раз в сутки| 4) Состояние и группы — только просмотр| 5) Ноды выхода — свой сервер за рубежом, выход ставит Kaskad|" ] \
   && printf '%s' "$o" | grep -q 'В пуле нет выходов: добавьте ключ (пункт 2)\.' \
-  && [ "$(printf '%s' "$o" | grep -c 'Нет такого пункта: номер от 1 до 4, 0 — назад')" = 2 ] \
-  && ok "17 → 3 без выходов: пункты 1, 2, 3 (подписки), 4 (состояние и группы) подряд, подсказка «пункт 2»; 5 и 6 — «нет такого пункта»" || bad "17 → 3 без выходов" "$o"
+  && [ "$(printf '%s' "$o" | grep -c 'Нет такого пункта: номер от 1 до 5, 0 — назад')" = 2 ] \
+  && ok "17 → 3 без выходов: пункты 1, 2, 3 (подписки), 4 (состояние и группы), 5 (ноды выхода) подряд, подсказка «пункт 2»; 6 и 7 — «нет такого пункта»" || bad "17 → 3 без выходов" "$o"
 gwf exits.json '{"ok": true, "exits": [{"id": "e-3333333333", "index": 1, "name": "Рига", "kind": "awg", "version": "3.1", "host": "198.51.100.33", "usable": false, "enabled": true, "alive": false, "detail": "ещё не проверялся", "text": "ещё не проверялся", "state": "unknown"},
  {"id": "e-4444444444", "index": 2, "name": "Вена", "kind": "vless", "host": "198.51.100.34", "usable": false, "enabled": true, "alive": false, "detail": "xray шлюза не отвечает", "text": "ещё не проверялся (xray шлюза не отвечает)", "state": "unknown"}]}'
 t_exstep() { K3_TEST_TTY=1; egress_awg_runs() { return 0; }; k3_gw_exits_step; echo "RC=$? ROUTE=$K3_GW_ROUTE"; }   # ядро AWG есть
@@ -3695,7 +3753,7 @@ t_groups() { K3_TEST_TTY=1; k3_gw_exits_menu; }
 o=$(printf '6\n\n0\n' | lib t_groups 2>&1 | strip)
 printf '%s' "$o" | grep -q 'Маршрут по умолчанию: группа «Стриминг»; если выходы недоступны — как у группы (с сервера напрямую)\.' \
   && printf '%s' "$o" | grep -q '^ 2) Если выходы недоступны: как у группы (с сервера напрямую) → сделать «напрямую»$' \
-  && [ "$(printf '%s\n' "$o" | grep -E '^ [0-9]\) ' | sort -u | tr '\n' '|')" = " 0) Назад| 1) Маршрут по умолчанию| 2) Если выходы недоступны: как у группы (с сервера напрямую) → сделать «напрямую»| 3) Добавить ключ выхода| 4) Выход: выключить или включить для шлюза| 5) Подписки выходов — ключи по ссылке, обновление раз в сутки| 6) Состояние и группы — только просмотр| 7) Переименовать выход (понятное имя)|" ] \
+  && [ "$(printf '%s\n' "$o" | grep -E '^ [0-9]\) ' | sort -u | tr '\n' '|')" = " 0) Назад| 1) Маршрут по умолчанию| 2) Если выходы недоступны: как у группы (с сервера напрямую) → сделать «напрямую»| 3) Добавить ключ выхода| 4) Выход: выключить или включить для шлюза| 5) Подписки выходов — ключи по ссылке, обновление раз в сутки| 6) Состояние и группы — только просмотр| 7) Переименовать выход (понятное имя)| 8) Ноды выхода — свой сервер за рубежом, выход ставит Kaskad|" ] \
   && ! printf '%s' "$o" | grep -q 'g-1a2b3c' \
   && ok "17 → 3, маршрут через группу: имя группы, а не id; «если выходы недоступны — как у группы (…)»; «Состояние и группы» — шестым, сразу за «Подписками», «Переименовать выход» — последним" \
   || bad "17 → 3: маршрут через группу" "$o"
@@ -4033,9 +4091,9 @@ gw_st true '{"wg": {}}' 0 0
 ! printf '%s' "$o" | grep -q 'GW-MENU' && [ ! -e "$OM" ] && ok "шлюз уже настроен → не предлагается, отметка снята" || bad "предложение при настроенном" "$o"
 body=$(sed -n '/^run_startup() {/,/^}/p' "$S")
 f=$(printf '%s\n' "$body" | grep -n 'k3_fresh_check' | head -1 | cut -d: -f1); i=$(printf '%s\n' "$body" | grep -n '^    init_config' | head -1 | cut -d: -f1)
-of=$(printf '%s\n' "$body" | grep -n 'k3_gw_offer_fresh' | cut -d: -f1); m=$(printf '%s\n' "$body" | grep -n '^    show_menu' | head -1 | cut -d: -f1)
-[ -n "$f" ] && [ -n "$i" ] && [ "$f" -lt "$i" ] && [ -n "$of" ] && [ "$of" -lt "$m" ] \
-  && ok "run_startup: первая ли установка — до init_config; предложение — до меню" || bad "run_startup" "f=$f i=$i of=$of m=$m"
+pr=$(printf '%s\n' "$body" | grep -n '^    show_promo' | cut -d: -f1); of=$(printf '%s\n' "$body" | grep -n 'k3_gw_offer_fresh' | cut -d: -f1); m=$(printf '%s\n' "$body" | grep -n '^    show_menu' | cut -d: -f1)
+[ -n "$f" ] && [ -n "$i" ] && [ "$f" -lt "$i" ] && [ -n "$of" ] && [ "$pr" -lt "$of" ] && [ "$of" -lt "$m" ] \
+  && ok "run_startup: первая ли установка — до init_config; предложение — после промо, до меню" || bad "run_startup" "f=$f i=$i pr=$pr of=$of m=$m"
 # 3.2.21 (критик, М-1): отметка «предложить шлюз» — сразу после init_config первой установки (обрыв до nftables)
 mk=$(printf '%s\n' "$body" | grep -n 'K3_FRESH" = 1 \] && k3_gw_offer_mark' | head -1 | cut -d: -f1)
 [ -n "$mk" ] && [ "$mk" -gt "$i" ] && [ "$mk" -lt "$pr" ] \
@@ -4186,7 +4244,24 @@ pages() { printf '%s' "$1" | lib t_instr 2>&1 | strip | grep -o '([0-9]*/12)' | 
 [ "$(pages $'10\n13\n99\n08\n0\n')" = "(1/12) (10/12) (10/12) (10/12) (10/12) " ] \
   && ok "номер — переход на страницу (10), лишнее (13, 99, 08) его не сдвигает" || bad "переход по номеру" "$(pages $'10\n13\n99\n08\n0\n')"
 [ "$(pages $'12\nn\np\n0\n')" = "(1/12) (12/12) (12/12) (11/12) " ] && ok "на последней странице «далее» никуда не уводит" || bad "последняя страница" "$(pages $'12\nn\np\n0\n')"
-# промо-экран убран (2026-11-07): проверка рамок t_frames больше не нужна
+# рамки «Загрузка» (run_startup) и «ХОСТИНГ СО СКИДКОЙ» (промо): правая граница — на месте, при любой длине версии
+t_frames() {
+    clear() { :; }; sleep() { :; }
+    show_promo </dev/null 2>/dev/null | sed -n '2,4p'
+    local lpad rpad v
+    for v in 3.1.0 3.10.12; do
+        KASKAD_VERSION="$v"
+        eval "$(sed -n '/^run_startup() {/,/^}/p' "$S" | grep -E '^    local lpad=|^    \[ "\$rpad" -ge 1 \]|^    printf "\$\{MAGENTA\}║%\*s')"
+    done
+}
+res=$(lib t_frames | strip | python3 -c '
+import sys, unicodedata
+def width(s):
+    return sum(0 if unicodedata.combining(c) else (2 if unicodedata.east_asian_width(c) in "WF" else 1) for c in s)
+w = sorted(set(width(l) for l in sys.stdin.read().split("\n") if l.strip()))
+print(" ".join(map(str, w)))
+')
+[ "$res" = "64" ] && ok "рамки «Загрузка» (версии 3.1.0 и 3.10.12) и «ХОСТИНГ СО СКИДКОЙ»: все строки одной ширины, правая граница на месте" || bad "рамки" "$res"
 
 # ══ WP-I (3.2): волна 3 в install.sh ══════════════════════════════════════════════════════════════
 # Ответы поддельного kaskadctl для групп panel, rules, page, bot: $FAKE_DIR/<группа>/<подкоманда>.{json,rc,err}.
@@ -6325,6 +6400,16 @@ printf '%s' "$so" | grep -qx 'Выходы: нет — устройства бе
 head_js '.exits = {"total": 0, "alive": 0, "via": "direct", "fail": null, "error": null} | .problems = []'
 o=$(K3_TERM_COLS=76 lib t_head <<< "0" 2>&1 | strip)
 printf '%s' "$o" | grep -q '^Выходы: нет — устройства выходят в интернет с адреса сервера' && ok "маршрут «напрямую»: выходов нет — и не нужно, без красного" || bad "выходы: напрямую" "$(printf '%s' "$o" | grep '^Выходы')"
+# Н-76 (стенд r11, 80 столбцов): «… с адреса сервера · AmneziaWG: модуль» / « ядра» — окно переносило посреди слов;
+# не влезает — движок AmneziaWG своей строкой (влезает — в строке выходов, как «живы 3 из 5 · AmneziaWG: …» выше)
+awgres=""
+for c in 80 76; do
+    o=$(K3_TERM_COLS=$c lib t_head <<< "0" 2>&1 | strip)
+    printf '%s' "$o" | grep -A1 '^Выходы:' | tr '\n' '|' | grep -qx 'Выходы: нет — устройства выходят в интернет с адреса сервера|AmneziaWG: модуль ядра|' \
+      && [ "$(printf '%s' "$o" | FIT_W=$c FIT_H=24 fit)" = "1 ok" ] || awgres+=" ${c}: $(printf '%s' "$o" | grep -A1 '^Выходы:' | tr '\n' '|')"
+done
+[ -z "$awgres" ] && ok "шапка: движок AmneziaWG не влезает в строку выходов (80 и 76 столбцов) — своей строкой, без переноса посреди «модуль ядра»" \
+  || bad "шапка: перенос «модуль ядра»" "$awgres"
 # много входов: не влезают — работающие числом; и так не влезают — числа по значкам
 ALLIN='[{"short":"WireGuard"},{"short":"AWG 1.5"},{"short":"AWG 2.0"},{"short":"AWG 3.1"},{"short":"L2TP"},{"short":"IKEv2"},{"short":"SSTP"},{"short":"OpenVPN"},{"short":"OpenConnect"},{"short":"SOCKS5"},{"short":"PPTP"}]'
 head_js ".gateway.inbounds = ($ALLIN | to_entries | map(.value + {state: (if .key == 4 then \"down\" elif .key == 9 then \"unknown\" else \"run\" end)}))"
@@ -6638,9 +6723,9 @@ o=$(printf '1\n\n1\n' | lib t_qs2 2>&1 | strip)
 printf '%s' "$o" | grep -q 'Ссылка не получена' && printf '%s' "$o" | grep -q 'Хотите подключить к этому серверу телефоны и роутеры?' \
   && printf '%s' "$o" | grep -q 'GW-MENU' && ok "ссылки нет: дальше SSH спрашивает про шлюз (1 — мастер шлюза)" || bad "квик-старт без ссылки и шлюз" "$o"
 body=$(sed -n '/^run_startup() {/,/^}/p' "$S")
-qs=$(printf '%s\n' "$body" | grep -n '^    k3_setup_offer_fresh' | cut -d: -f1)
+pr=$(printf '%s\n' "$body" | grep -n '^    show_promo' | cut -d: -f1); qs=$(printf '%s\n' "$body" | grep -n '^    k3_setup_offer_fresh' | cut -d: -f1)
 of=$(printf '%s\n' "$body" | grep -n '^    k3_gw_offer_fresh' | cut -d: -f1)
-[ -n "$qs" ] && [ "$qs" -lt "$of" ] && ok "run_startup: выбор «браузер или SSH» — до вопроса про шлюз" || bad "порядок run_startup" "qs=$qs of=$of"
+[ -n "$qs" ] && [ "$pr" -lt "$qs" ] && [ "$qs" -lt "$of" ] && ok "run_startup: выбор «браузер или SSH» — после промо, до вопроса про шлюз" || bad "порядок run_startup" "pr=$pr qs=$qs of=$of"
 t_qsm() { scr k3_setup_menu; }
 use_root qs6; fake_ctl; engine_nft; setup_fake
 o=$(printf '1\n\n2\n\n0\n' | lib t_qsm 2>&1 | strip)
@@ -6693,7 +6778,7 @@ for BB in $BOOT_BASHES; do
   done
   # curl … | bash без терминала и без аргументов: правильная команда и выход, ничего не менялось
   o=$(cat "$S" | TMPDIR="$BT" K3_BOOT_TTY="$W/no-tty" LANG=en_US.UTF-8 "$BB" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s' "$o" | grep -qF 'bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/' \
+  [ "$rc" = 1 ] && printf '%s' "$o" | grep -qF 'bash <(curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/' \
     && printf '%s' "$o" | grep -q 'нет терминала для ответов' && printf '%s' "$o" | grep -q 'has no terminal for answers' && [ -z "$(ls -A "$BT")" ] \
     && ok "bash $bv: curl | bash без терминала → подсказка «bash <(curl -fsSL …)», код 1, копии нет" || bad "bash $bv: | bash без tty" "rc=$rc $o"
 done
@@ -6836,7 +6921,7 @@ o=$(printf '\n2\n2\n0\n' | KASKAD_LANG=en lib t_en_start 2>&1)
 c=$(printf '%s' "$o" | cyr)
 so=$(printf '%s' "$o" | strip)
 [ -z "$c" ] && printf '%s' "$so" | grep -q 'KASKAD PRO v.* — Loading' && printf '%s' "$so" | grep -q 'Root rights confirmed' \
-  && printf '%s' "$so" | grep -q 'Interface: eth0' \
+  && printf '%s' "$so" | grep -q 'Interface: eth0' && printf '%s' "$so" | grep -q 'HOSTING UP TO 60% OFF' \
   && printf '%s' "$so" | grep -q 'How do you want to set up Kaskad?' && printf '%s' "$so" | grep -q 'Connect phones and routers to this server?' \
   && printf '%s' "$so" | grep -q 'You can connect them later: item 17' && printf '%s' "$so" | grep -q '11) Update · Language' \
   && grep -qx 'KASKAD_LANG="en"' "$KASKAD_DIR/config" \

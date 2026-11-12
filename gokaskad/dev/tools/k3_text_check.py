@@ -278,7 +278,7 @@ _DOMAIN = re.compile(r"(?i)(?<![\w.-])(?<![^/]/)(?<!^/)((?:[a-zа-яё0-9](?:[a-
 REAL_SITES = {
     "ozon.ru", "gosuslugi.ru", "yandex.ru", "ya.ru", "mail.ru", "vk.ru", "sberbank.ru", "online.sberbank.ru",
     "tbank.ru", "wildberries.ru", "avito.ru", "kinopoisk.ru", "rutube.ru", "dzen.ru", "mos.ru", "nalog.ru",
-    "nalog.gov.ru", "ok.ru", "max.ru", "rbc.ru", "ria.ru", "lenta.ru", "2ip.ru", "potap1978.ru", "kaskad.ru",
+    "nalog.gov.ru", "ok.ru", "max.ru", "rbc.ru", "ria.ru", "lenta.ru", "2ip.ru", "anten-ka.ru", "kaskad.ru",
     "adminvps.ru", "vk.cc", "ru.wikipedia.org", "nic.ru", "reg.ru", "tinkoff.ru", "gismeteo.ru", "hh.ru",
     "kremlin.ru", "government.ru", "cbr.ru", "pochta.ru", "rzd.ru", "aeza.ru", "timeweb.ru", "beget.ru",
     "selectel.ru", "vdsina.ru", "firstvds.ru", "ruvds.com", "sber.ru", "netcraze.ru", "hoaxisr.ru",

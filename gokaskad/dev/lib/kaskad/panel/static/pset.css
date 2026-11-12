@@ -72,6 +72,13 @@
 .gx-mtu__seg--c { border-radius: var(--r-tag) 0 0 var(--r-tag); background: var(--accent); color: var(--accent-foreground); }
 .gx-mtu__seg--h { justify-content: flex-end; padding-right: 6px; background: color-mix(in oklab, var(--accent) 42%, var(--surface-3)); color: var(--foreground); }
 .gx-mtu__seg--s4 { background: color-mix(in oklab, var(--accent) 20%, var(--surface-3)); color: var(--foreground); box-shadow: inset 1px 0 0 var(--surface); }
+/* Н-6 (T-3318-recheck): «S4 N» — в сегменте, пока влезает; сегмент уже 7ch (S4 12 на шкале 1200…1500 — 14–16 px, была видна
+   срезанная «1») — подпись над полосой, в ряду «предел»/бюджет, правым краем к концу сегмента (левее отметки бюджета) */
+.gx-mtu__seg--s4 { container: mtus4 / inline-size; overflow: visible; }
+.gx-mtu__lab { white-space: nowrap; }
+@container mtus4 (max-width: 7ch) {
+  .gx-mtu__lab { position: absolute; right: 0; bottom: calc(100% + 4px); padding-right: 4px; font: 500 .75rem/1rem var(--font); color: var(--text-2); }
+}
 .gx-mtu.is-bad .gx-mtu__seg--c { background: var(--danger); color: var(--accent-foreground); }
 .gx-mtu.is-off { opacity: var(--disabled-opacity, .5); }
 .gx-mtu__mk { position: absolute; top: -4px; bottom: -4px; width: 0; margin-left: -1px; border-left: 2px solid var(--foreground); }

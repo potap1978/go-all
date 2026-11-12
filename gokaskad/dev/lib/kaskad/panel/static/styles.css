@@ -597,6 +597,38 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .gx-xt .gx-tc.kk-exd { gap: 10px; margin: 0 12px 12px 52px; padding: 2px 0 0; background: none; border: 0; box-shadow: none; border-radius: 0; }
 .kk-dn--lg .gx-xt .gx-tc.kk-exd { margin-left: 100px; }
 .kk-dn--row .gx-xt .gx-tc.kk-exd { margin-left: 40px; }
+/* NODE-W5 (владелец 12.11): нода и её выходы — дерево, как «Пользователи» (xt.css .gx-xt--tree, группа-дерево). --tx —
+   центр значка ноды от левого края строки (отступ 8 + переключатель + зазор + шеврон 14 + зазор кнопки + половина
+   значка), --xt-ind — выход ноды начинается под началом имени ноды (его строка — обычная строка выхода, только сдвинута);
+   отвод --tw кончается за 3 px до шеврона выхода. Подробности выхода — с тем же сдвигом, линия идёт левее них */
+.gx-xt--exa .gx-xt__g.gx-xt--tree { --tx: 85px; --av: 11px; --trad: 8px; --tw: 16px; --xt-ind: 52px; }
+.kk-dn--lg .gx-xt--exa .gx-xt__g.gx-xt--tree { --tx: 102px; --av: 16px; --trad: 10px; --tw: 25px; --xt-ind: 70px; }
+.kk-dn--row .gx-xt--exa .gx-xt__g.gx-xt--tree { --tx: 79px; --av: 11px; --trad: 6px; --tw: 14px; --xt-ind: 48px; }
+.gx-xt--exa .gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__r > .gx-xt__x { padding-left: var(--xt-ind); }
+.gx-xt--exa .gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__sub > .gx-tc.kk-exd { margin-left: calc(52px + var(--xt-ind)); }
+.kk-dn--lg .gx-xt--exa .gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__sub > .gx-tc.kk-exd { margin-left: calc(100px + var(--xt-ind)); }
+.kk-dn--row .gx-xt--exa .gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__sub > .gx-tc.kk-exd { margin-left: calc(40px + var(--xt-ind)); }
+/* теги ноды — мелкие метки строки (как «IPv4» / «имя», .kk-exip) после названия, не шире 9rem (в «Строке» — 6rem): сколько
+   помещается, остальные — «+N» (xt.js XT.slots); название — целиком, пока оставляет тегам 4rem, дальше — с многоточием. Над таблицей — строка поиска
+   (как у «Пользователей», слева) с плотностью и «Добавить ключ», под ней — строка фильтров; «Свернуть все» — в правой
+   группе. Телефон: продукты ноды, у правого края — два тега и «+N» */
+/* строка ноды — во всю ячейку (ширина имени и тегов — от ячейки, а не от их содержимого) */
+.gx-xt--exa .gx-xt__r[data-node] > .gx-xt__x { width: 100%; }
+.gx-xt--exa .gx-xt__r[data-node] .gx-xt__nb, .gx-xt--exa .gx-xt__r[data-node] .gx-xt__nl { flex: 1 1 auto; }
+.gx-xt__nl > .gx-xt__n:has(+ .kk-ndtags) { flex: 0 0 auto; max-width: calc(100% - 4rem); }
+.gx-xt__nl > .kk-ndtags { flex: 0 1 auto; min-width: 0; max-width: 9rem; }
+.kk-dn--row .gx-xt__nl > .kk-ndtags { max-width: 6rem; }
+.kk-ndtags > .gx-chip.kk-exip { padding: 0 6px; }
+.kk-ex__bars { display: grid; gap: 8px; min-width: 0; }
+.kk-ex__bars > [hidden] { display: none; }
+.kk-ex__bar > .gx-usearch { flex: 0 1 260px; width: 260px; max-width: 260px; }
+.kk-ex__fbar { flex-wrap: wrap; row-gap: 8px; }
+.kk-ex__tagsel { width: auto; max-width: 220px; height: 40px; }
+[data-device="phone"] .kk-ex__tagsel { width: 100%; max-width: none; height: var(--h-field); }
+.kk-ex__foldwrap { display: contents; }
+.kk-ex__fold { flex: 0 0 auto; white-space: nowrap; }
+.kk-exm2__p { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kk-exm2 > .kk-exip + .kk-exip { margin-left: 0; }
 .kk-exd__kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 24px; min-width: 0; }
 .kk-exd__r { display: flex; gap: 8px; min-width: 0; font-size: var(--fs-sm); line-height: 1.25rem; }
 .kk-exd__r[hidden] { display: none; }                                   /* значение свёрнутого столбца (№25) — только пока он свёрнут */

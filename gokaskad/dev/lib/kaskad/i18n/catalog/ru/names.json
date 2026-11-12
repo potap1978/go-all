@@ -13,7 +13,9 @@
  "names.what.inbound": "Подпись протокола",
  "names.what.level": "Имя уровня",
  "names.what.name": "Имя",
+ "names.what.node": "Название ноды",
  "names.what.server": "Имя сервера",
  "names.what.sub": "Подпись подписки",
+ "names.what.tag": "Тег ноды",
  "names.what.user": "Имя пользователя"
 }

@@ -467,6 +467,7 @@
  "gw_cli.state.down": "НЕ работает",
  "gw_cli.state.idle": "ждёт первого устройства",
  "gw_cli.state.not_running": "не работает",
+ "gw_cli.state.not_needed": "остановлен — не нужен: через него сейчас ничего не идёт",
  "gw_cli.state.running": "работает",
  "gw_cli.status.aaaa": ", ответы AAAA убираются",
  "gw_cli.status.counts": "пользователей: {users}, устройств: {devices}",

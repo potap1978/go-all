@@ -33,7 +33,10 @@ class ExitsBarTest(unittest.TestCase):
     def test_the_view_switch_and_add_are_a_right_group_not_behind_a_spacer(self):
         js = read(STATIC, "app.js")
         # 3.3.7.16 (решение координатора 2): kk-ex__bar2 — плотность значками до окна 1600
-        self.assertIn('const bar = el("div", { class: "gx-toolbar kk-ex__bar kk-ex__bar2" }, seg, info, el("div", { class: "kk-ex__end" }, dn, add));', js)
+        # NODE-W5: поиск — слева в этой строке (как у «Пользователей»), «Свернуть все» — в правой группе; фильтры — строкой ниже
+        # владелец 12.11: в правой группе две кнопки — «Добавить ноду выхода» главной и «Добавить ключ» (tests/panel/test_node_primary.py)
+        self.assertIn('const bar = el("div", { class: "gx-toolbar kk-ex__bar kk-ex__bar2" }, search, el("div", { class: "kk-ex__end" }, fold, dn, ...add));', js)
+        self.assertIn('const fbar = el("div", { class: "gx-toolbar kk-ex__fbar" }, seg, info);', js)
         line = next(x for x in js.splitlines() if 'class: "gx-toolbar kk-ex__bar ' in x)
         self.assertNotIn("gx-toolbar__sp", line)
         # the spacer stays for the other rows («Users», «Forwards» — the owner's decision: only «Exits»)
@@ -52,7 +55,7 @@ class ExitsBarTest(unittest.TestCase):
     def test_the_checker_keeps_the_rule(self):
         tool = read(ROOT, "tools", "k3_layout_check.mjs")
         self.assertIn("if (de.dataset.device !== 'phone') for (const bar of document.querySelectorAll('.kk-ex__bar')) {", tool)
-        self.assertIn("if (a && Math.abs(a.right - b.right) > 1.5) out.push(['exend', name(add),", tool)
+        self.assertIn("if (z && Math.abs(z.right - b.right) > 1.5) out.push(['exend', name(last),", tool)   # two buttons (owner 12.11)
         self.assertIn("if (Math.abs(a.left - d.right - 10) > 1.5) out.push(['exend', name(dn),", tool)
         self.assertIn("else if (d && Math.abs(d.right - b.right) > 1.5) out.push(['exend', name(dn),", tool)
 

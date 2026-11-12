@@ -345,7 +345,7 @@
   ": без изменений (ключей в подписке: ": ": no changes (keys in the subscription: ",
   ": выход выбирает xray среди всех живых выходов пула": ": xray picks the exit among all live exits in the pool",
   ": добавлено ": ": added ",
-  ": если выходы перестанут работать, трафик пойдёт с адреса узла мимо выхода — и YouTube, Telegram тоже": ": if the exits go down, traffic will go from the server’s address, bypassing the exit — and Telegram too",
+  ": если выходы перестанут работать, трафик пойдёт с адреса узла мимо выхода — и YouTube, Telegram тоже": ": if the exits go down, traffic will go from the server’s address, bypassing the exit — YouTube and Telegram too",
   ": любой живой выход пула — выберет автоматически": ": any live exit in the pool — picked automatically",
   ": маршрут ": ": route ",
   ": маршрут «напрямую» — трафик пойдёт с адреса узла, мимо выходов": ": “direct” route — traffic will go from the server’s address, bypassing exits",

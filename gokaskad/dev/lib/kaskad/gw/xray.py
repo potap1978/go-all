@@ -6,7 +6,7 @@ needed: the pool has exits, or an adapter adds an inbound (SOCKS5, VLESS Reality
 carries what goes through VLESS and SOCKS5:
 
     inbounds   tproxy-in   127.0.0.1:12345 dokodemo-door, tcp+udp, sockopt.tproxy, followRedirect, no
-                           sniffing (see IPOnDemand below) (mark 0x200 from gw_pre: the pool's VLESS legs)
+                           sniffing of names (see IPOnDemand below) (mark 0x200 from gw_pre: the pool's VLESS legs)
                tproxy-<id> 127.0.0.1:12400+N, the same, one per VLESS exit (mark 0x300+N: route exit:<id>)
                dns-in      127.0.0.1:10853 dokodemo-door -> 1.1.1.1:53 (dnsmasq's upstream; through the pool)
                metrics-in  127.0.0.1:10852 -> the metrics outbound (/debug/vars: observatory for exits.probe)
@@ -46,7 +46,13 @@ first, so names pointing at private addresses are blocked too. The lookup goes t
 context.go: GetTargetDomain returns the routeOnly RouteTarget) — and checks ITS addresses instead of the
 real destination: so the client inbounds have no sniffing (a fake SNI or Host to a private address would
 pass, every TLS connection would cost a lookup). TPROXY connections then carry only their real
-destination IP: no lookup at all.
+destination IP: no lookup at all. The one exception — TORRENT-1, only while «Торрент-трекеры и раздачи» is on: the
+client inbounds (tproxy-*, SOCKS5, VLESS, Hysteria2, the bridge of TrustTunnel) sniff with an EMPTY destOverride
+(``rules.apply.xray_sniff``) — xray names the protocol (``protocol: bittorrent`` -> block, ``rules.apply.
+xray_bt_rule``, right after the block of private addresses; tproxy-<id> — in the rules ``px-`` of its exit) and never
+replaces the destination nor its routing target (dispatcher: ``shouldOverride`` is false without a protocol to
+override), so the block of private addresses still checks the real address. Its cost: a connection whose server speaks
+first (SMTP, FTP) waits up to 200 ms for the client's first bytes before xray dials out.
 
 The config depends on the pool, the adapters' accounts and the node's addresses — NOT on liveness and NOT
 on the routes of TPROXY devices, so a dead or revived leg or a device moved to another exit never
@@ -361,13 +367,27 @@ def needed(st, sec, pool_exits):
     return bool(_usable(st, pool_exits)) or bool(adapter_inbounds(st, sec))
 
 
-def _tproxy_inbound(tag, port):
-    # no sniffing: with IPOnDemand a sniffed domain (SNI, Host) would be resolved and checked INSTEAD of
+def _tproxy_inbound(tag, port, sniff=None):
+    # no sniffing of names: with IPOnDemand a sniffed domain (SNI, Host) would be resolved and checked INSTEAD of
     # the real destination — a fake SNI would open a private address, and every TLS connection would
-    # cost a DNS lookup. No rule of ours routes TPROXY traffic by domain.
-    return {"tag": tag, "listen": net.TPROXY_ADDR, "port": port, "protocol": "dokodemo-door",
-            "settings": {"network": "tcp,udp", "followRedirect": True},
-            "streamSettings": {"sockopt": {"tproxy": "tproxy"}}}
+    # cost a DNS lookup. No rule of ours routes TPROXY traffic by domain. ``sniff`` (TORRENT-1, the switch
+    # «Торрент-трекеры и раздачи»: ``rules.apply.xray_sniff``) names the protocol only — an empty destOverride.
+    ib = {"tag": tag, "listen": net.TPROXY_ADDR, "port": port, "protocol": "dokodemo-door",
+          "settings": {"network": "tcp,udp", "followRedirect": True},
+          "streamSettings": {"sockopt": {"tproxy": "tproxy"}}}
+    if sniff:
+        ib["sniffing"] = dict(sniff)
+    return ib
+
+
+def _sniffed(inbounds, sniff):
+    """TORRENT-1: the client inbounds of the adapters (SOCKS5, VLESS, Hysteria2, the bridge of TrustTunnel) with the
+    sniffing of the protocol while the switch is on (``sniff``); ``inbounds`` are copies (``adapter_inbounds``)."""
+    if sniff:
+        for ib in inbounds:
+            if isinstance(ib, dict) and ib.get("protocol") in rules_apply.XRAY_PROTOCOLS:
+                ib["sniffing"] = dict(sniff)
+    return inbounds
 
 
 def _server_name(e):
@@ -691,7 +711,8 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
       hot inbound; ``statsOutbound*`` for the counters of the quotas (never ``statsInbound*``: T0 С0.13);
     * ``gw-vless`` — the xray exits of «Основная» (narrowed with «по соединениям»); the observatory at the interval of
       the policy (``policy.observatory_s``)."""
-    extra = adapter_inbounds(st, sec)
+    sniff = rules_apply.xray_sniff(st)        # TORRENT-1: the protocol of the clients' traffic, only while the switch is on
+    extra = _sniffed(adapter_inbounds(st, sec), sniff)
     drawn, xr = _drawn(st, pool_exits, decision)
     tags = [e["tag"] for e in drawn]
     known = set(tags)
@@ -710,8 +731,8 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
     hot = hot_tags(st, sec) if extra else []
     stats_users = bool(extra) and stats_wanted(st, sec)
     api = bool(tags) or bool(hot) or stats_users
-    inbounds = [_tproxy_inbound("tproxy-in", TPROXY_PORT)]
-    inbounds += [_tproxy_inbound(exits.tproxy_tag(e["id"]), exits.tproxy_port(e)) for e in xr]
+    inbounds = [_tproxy_inbound("tproxy-in", TPROXY_PORT, sniff)]
+    inbounds += [_tproxy_inbound(exits.tproxy_tag(e["id"]), exits.tproxy_port(e), sniff) for e in xr]
     if pool_tags:
         inbounds.append({"tag": "dns-in", "listen": "127.0.0.1", "port": DNS_PORT, "protocol": "dokodemo-door",
                          "settings": {"address": UPSTREAM_DNS, "port": 53, "network": "tcp,udp"}})
@@ -815,11 +836,15 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
     first_ip = len(rules)                    # the fail-block of «всё через выход» goes here (no exit, someone direct)
     rules.append({"type": "field", "inboundTag": list(clients), "ip": blocked, "outboundTag": "block"})
     rules.append({"type": "field", "inboundTag": list(clients), "domain": ["full:localhost"], "outboundTag": "block"})
+    if sniff:                    # TORRENT-1: a sniffed handshake of BitTorrent — before every route of the clients
+        rules.append(rules_apply.xray_bt_rule([t for t in clients if t != POOL_SOCKS_TAG]))
     for e in xr:                 # one exit — its own rules: it comes and goes through the API without the others
         own = [exits.tproxy_tag(e["id"]), probe_tag(e["id"])]
         px = [{"type": "field", "inboundTag": list(own), "ip": blocked, "outboundTag": "block"},
-              {"type": "field", "inboundTag": list(own), "domain": ["full:localhost"], "outboundTag": "block"},
-              {"type": "field", "inboundTag": list(own), "outboundTag": e["tag"]}]
+              {"type": "field", "inboundTag": list(own), "domain": ["full:localhost"], "outboundTag": "block"}]
+        if sniff:                # its tproxy-<id> (the probe never sniffs): the rule comes and goes with the exit
+            px.append(rules_apply.xray_bt_rule([exits.tproxy_tag(e["id"])]))
+        px.append({"type": "field", "inboundTag": list(own), "outboundTag": e["tag"]})
         for r, t in zip(px, _rule_tags(PX_PREFIX, e["id"], px)):
             r["ruleTag"] = t
         rules.extend(px)

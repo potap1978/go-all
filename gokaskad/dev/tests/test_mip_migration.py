@@ -35,6 +35,9 @@ L2_OPEN = ("""    hex=$(printf '0x%x' "$mark")
         return 1
     fi
 """)
+# Н-36 (NODE-K2): the mark of the leg closed for IPv6 too — one line at the top (egress_awg_v6_close)
+V6_CLOSE = """    egress_awg_v6_close "$mark"                                # Н-36: IPv6 по метке ноги — никогда мимо выхода
+"""
 L2_CLOSE = ("""    if [ "$rc" -eq 0 ] && grep -qE "[[:space:]]fwmark ${hex}[[:space:]]+unreachable([[:space:]]|\\$)" <<< "$rules"; then
         while ip rule del fwmark "$mark" unreachable 2>/dev/null; do :; done     # С-4: таблица снова своя
     fi
@@ -197,8 +200,9 @@ class LegFunctionsTest(unittest.TestCase):
         for name in LEG_FUNCS:
             new = fn(os.path.join(REPO, "install.sh"), name)
             if name == "egress_awg_route_leg":
-                self.assertEqual((new.count(L2_OPEN), new.count(L2_CLOSE)), (1, 1))
-                new = new.replace(L2_OPEN, "").replace(L2_CLOSE, "").replace(" pref=() hex\n", " pref=()\n")
+                self.assertEqual((new.count(L2_OPEN), new.count(L2_CLOSE), new.count(V6_CLOSE)), (1, 1, 1))
+                new = new.replace(V6_CLOSE, "").replace(L2_OPEN, "").replace(L2_CLOSE, "")
+                new = new.replace(" pref=() hex\n", " pref=()\n")
                 new = new.replace("${hex}", "$(printf '0x%x' \"$mark\")")
             self.assertEqual(new, fn(old, name), name)
 

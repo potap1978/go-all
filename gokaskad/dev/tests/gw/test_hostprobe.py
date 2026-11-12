@@ -355,7 +355,12 @@ class CertTest(HostProbeCase):
         with mock.patch.object(store, "status", lambda ip=None: self.status(160.0)):
             certs = hostprobe.read({}, 1.0, ("hour",))["certs"]
         self.assertEqual(certs, [{"what": "ip", "hours_left": 160.0, "state": "valid", "renew_left_h": 72,
-                                  "try_ok": None, "try_at": None, "reason": None, "timer": "on", "try_text": None}])
+                                  "try_ok": None, "try_at": None, "reason": None, "timer": "on", "try_text": None,
+                                  "start_at": None}])
+        with mock.patch.object(store, "status", lambda ip=None: dict(self.status(160.0),
+                                                                     not_before="2026-10-17T09:00:00Z")):
+            certs = hostprobe.read({}, 1.0, ("hour",))["certs"]
+        self.assertEqual(certs[0]["start_at"], 1792227600.0)               # ALERT-1 п. 2: the start of this one
         lt = {"at": "2026-10-17T10:00:00Z", "ok": False, "reason": "rate_limited", "text": "…"}
         with mock.patch.object(store, "status", lambda ip=None: self.status(20.0, lt, "expiring")):
             certs = hostprobe.read({}, 1.0, ("hour",))["certs"]
@@ -366,6 +371,36 @@ class CertTest(HostProbeCase):
         self.assertEqual(certs[0]["reason"], "rate_limited")
         with mock.patch.object(store, "status", lambda ip=None: dict(self.status(1.0), state="none")):
             self.assertEqual(hostprobe.read({}, 1.0, ("hour",))["certs"], [])            # no certificate in use
+
+    def test_the_set_certs_reads_the_certificates_only(self):
+        # ALERT-1 п. 1 (Н-62): the files of a certificate changed — the round reads them, nothing of the minute set
+        self.tree()
+        with mock.patch.object(hostprobe, "_certs", lambda cfg: [{"what": "ip", "hours_left": 159.0}]):
+            raw = hostprobe.read({}, 1.0, ("certs",))
+        self.assertEqual(raw["certs"], [{"what": "ip", "hours_left": 159.0}])
+        self.assertEqual((raw["minute"], raw["hour"], raw["fs"], raw["clock"]), (False, False, None, None))
+        self.assertIsNone(hostprobe.read({}, 2.0, ())["certs"])
+
+    def test_the_signature_follows_the_files(self):
+        from kaskad.ipcert import store
+        from kaskad.panel import conf
+        from kaskad.site import model as sm
+        a = hostprobe.cert_sig({})
+        self.assertIsNotNone(a)
+        self.assertEqual(a, hostprobe.cert_sig({}))
+        store.note_try(True)                                               # the timer renewed: meta.json written
+        b = hostprobe.cert_sig({})
+        self.assertNotEqual(a, b)
+        self.write("/etc/kaskad/site/tls/current/fullchain.pem", "x")     # the copy of the domain's (cert-installed)
+        self.assertTrue(os.path.exists(sm.fullchain_path()))
+        c = hostprobe.cert_sig({})
+        self.assertNotEqual(b, c)
+        conf.save({"schema": 1, "public": {"on": True, "port": 41234}})    # the open mode switched
+        d = hostprobe.cert_sig({})
+        self.assertNotEqual(c, d)
+        self.assertNotEqual(d, hostprobe.cert_sig({"site": {"domain": "example.com", "mode": "domain"}}))
+        with mock.patch.object(store, "meta_path", mock.Mock(side_effect=RuntimeError("x"))):
+            self.assertIsNone(hostprobe.cert_sig({}))                       # never raises
 
     def test_the_site_certificate(self):
         from kaskad.site import certinfo, model as sm

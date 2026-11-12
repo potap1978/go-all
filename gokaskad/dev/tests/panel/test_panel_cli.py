@@ -170,6 +170,28 @@ class PanelCliTest(GwCase):
         self.assertEqual(rc, errors.ERROR)
         self.assertNotIn("kaskadctl", out + err)
 
+    def test_open_mode_says_the_certificate_it_serves(self):
+        """ALERT-1 п. 4 (Н-56): «Браузер предупредит о самоподписанном…» only with the node's certificate; Let's Encrypt
+        for the IP — its line (``panel status`` too), not the fingerprint and a warning."""
+        st = state.empty()
+        st["gateway"] = {"host": "203.0.113.10"}
+        state.save(st)
+        secrets.set("tls.server.crt", fixture("node.crt"))
+        secrets.set("tls.server.key", fixture("node.key"))
+        rc, out, err = self.run_cli("panel", "public", "on")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Браузер предупредит о самоподписанном сертификате", out)
+        ip = {"kind": "ip", "name": "203.0.113.10", "until": "2026-11-18T09:37:00Z"}
+        with mock.patch.object(conf, "served_cert", return_value=ip):
+            rc, out, err = self.run_cli("panel", "public", "on")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("Сертификат Let's Encrypt для IP-адреса 203.0.113.10, до 18.11.2026", out)
+            self.assertNotIn("самоподписанном", out)
+            with mock.patch.object(pcli, "_active", return_value=False):
+                rc, out, err = self.run_cli("panel", "status")
+            self.assertIn("Сертификат Let's Encrypt для IP-адреса 203.0.113.10, до 18.11.2026", out)
+            self.assertNotIn("Отпечаток сертификата", out)
+
     def test_open_mode_makes_the_node_certificate_when_missing(self):
         st = state.empty()
         st["gateway"] = {"host": "203.0.113.10"}

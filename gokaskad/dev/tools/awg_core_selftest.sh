@@ -31,7 +31,7 @@ lib() {
         KASKAD_DIR="$KAS_TMP/kaskad"; KASKAD_CONF="$KASKAD_DIR/config"; BOT_STATE_DIR="$KASKAD_DIR/bot_state"
         EGRESS_DIR="$KASKAD_DIR/egress"; AWG_DIR="$EGRESS_DIR/awg"; AWG_GO="$AWG_DIR/amneziawg-go"; AWG_TOOL="$AWG_DIR/awg"
         mkdir -p "$KASKAD_DIR" "$BOT_STATE_DIR"
-        AWG_REPO="potap1978/no-such-repo-$$"; KASKAD_ARCH="amd64"
+        AWG_REPO="anten-ka/no-such-repo-$$"; KASKAD_ARCH="amd64"
         export KASKAD_AWG_ROOTS="$KAS_ROOTS" GOINST_TOKEN_FILE="$KAS_TMP/goinst-token"
         unset GH_TOKEN GITHUB_TOKEN GITHUB_PAT
         kaskad_gh_curl(){ return 1; }   # сети нет; проверке нужна «сеть» — она подменяет функцию сама

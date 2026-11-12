@@ -1,9 +1,12 @@
 """SOCKS5 inbound: what it gives the gateway xray (inbound, routing by user), UFW, issuance links."""
 
 import json
+import os
+import sys
 from urllib.parse import unquote
 
-from tests.gw.tunnel_case import GwCase, device, gw_state
+from kaskad import paths
+from tests.gw.tunnel_case import GwCase, device, gw_state, slurp
 
 SOCKS = {"socks5": {"enabled": True, "port": 1080, "udp": True}}
 
@@ -112,3 +115,82 @@ class IssueTest(SocksCase):
         for dev_id in ("d-off", "d-wg"):
             with self.assertRaises(self.gw.base.InboundError):
                 self.s5.issue(self.st, self.sec, self.dev(dev_id), None)
+
+
+class SessionsTest(SocksCase):
+    """Н-85 (стенд круг 12): трафик через SOCKS5 не попадал в активность — ``status()`` всегда отдавал пустые сессии.
+    Теперь — счётчики xray по учётке (``user>>>login>>>traffic``, xray называет пользователя SOCKS его логином), как у
+    VLESS; логин, который есть и у VLESS, считает только VLESS (у xray один счётчик на логин)."""
+
+    def setUp(self):
+        super().setUp()
+        self.s5.prepare(self.st, self.sec)
+        self.s5.apply(self.st, self.sec, self.runner)
+        self.node.sysd.u("kaskad-gw-xray.service")["active"] = True
+        self.xray = os.path.join(paths.opt(), "gw", "xray")
+        self.write(self.xray[len(self.root):], "#!/bin/sh\n", 0o755)
+        self.stats = {"dev-pc": (100, 2000), "dev-guest": (0, 0), "vl-only": (7, 7)}
+        self.asked = 0
+        self.runner._handlers.insert(0, ([self.xray, "api", "statsquery"], self._stats))     # before the catch-all
+        self.vmod = sys.modules["kaskad.gw.inbounds.vless"]
+        self.now = 1791190000.0
+        old = self.vmod._now
+        self.vmod._now = lambda: self.now
+        self.addCleanup(setattr, self.vmod, "_now", old)
+
+    def _stats(self, argv, inp):
+        self.asked += 1
+        if self.stats is None:
+            return 1, "", "failed to dial 127.0.0.1:10854: connection refused"
+        stat = []
+        for lg, (up, down) in self.stats.items():
+            if up:
+                stat.append({"name": "user>>>%s>>>traffic>>>uplink" % lg, "value": str(up)})
+            if down:
+                stat.append({"name": "user>>>%s>>>traffic>>>downlink" % lg, "value": str(down)})
+        return 0, json.dumps({"stat": stat}), ""
+
+    def test_counters_of_a_login_are_the_session_of_its_device(self):
+        self.assertTrue(self.s5.xray_stats)                         # gw/xray.py: per-user counters on with SOCKS5 alone
+        s = self.s5.status(self.runner)
+        self.assertEqual(s["sessions"], [{"device": "d-pc", "ip": None, "since": 1791190000, "last": 1791190000,
+                                          "rx": 100, "tx": 2000}])
+        self.assertEqual((s["rx"], s["tx"]), (100, 2000))           # «vl-only» is no SOCKS5 account: not counted
+        self.stats["dev-guest"] = (5 * 2 ** 20, 64)                 # 5 MB through SOCKS5 (the stand: 0 KB)
+        self.now += 30
+        s = self.s5.status(self.runner)
+        by = dict((x["device"], x) for x in s["sessions"])
+        self.assertEqual(sorted(by), ["d-guest", "d-pc"])
+        self.assertEqual((by["d-guest"]["rx"], by["d-guest"]["since"]), (5 * 2 ** 20, int(self.now)))
+        self.now += 200                                             # no growth for longer than ACTIVE: gone
+        self.assertEqual(self.s5.status(self.runner)["sessions"], [])
+        kept = json.loads(slurp(self.s5.traffic_path()))
+        self.assertEqual(sorted(kept), ["dev-guest", "dev-pc"])
+        self.assertEqual(oct(os.stat(self.s5.traffic_path()).st_mode & 0o777), "0o600")
+        state = slurp(self.s5.state_path())
+        self.assertEqual(json.loads(state)["users"], {"dev-guest": "d-guest", "dev-pc": "d-pc", "dev-vienna": "d-vienna"})
+        self.assert_no_secrets(state)
+        self.assertEqual(oct(os.stat(self.s5.state_path()).st_mode & 0o777), "0o600")
+
+    def test_a_login_of_vless_too_is_left_to_vless(self):
+        vl = self.gw.adapter("vless")
+        self.write(vl.state_path()[len(self.root):], json.dumps({"users": {"dev-pc": "d-pc"}}) + "\n")
+        self.stats["dev-guest"] = (10, 20)
+        s = self.s5.status(self.runner)
+        self.assertEqual([x["device"] for x in s["sessions"]], ["d-guest"])     # dev-pc — VLESS reports it
+        self.assertEqual((s["rx"], s["tx"]), (10, 20))
+
+    def test_xray_silent_or_down_means_no_sessions(self):
+        self.assertEqual([x["device"] for x in self.s5.status(self.runner)["sessions"]], ["d-pc"])
+        self.stats = None
+        self.assertEqual(self.s5.status(self.runner)["sessions"], [])
+        self.node.sysd.u("kaskad-gw-xray.service")["active"] = False
+        asked = self.asked
+        s = self.s5.status(self.runner)
+        self.assertEqual((s["running"], s["sessions"], self.asked), (False, [], asked))     # not even asked
+
+    def test_a_state_file_of_an_older_version(self):
+        self.assertEqual([x["device"] for x in self.s5.status(self.runner)["sessions"]], ["d-pc"])
+        self.write(self.s5.state_path()[len(self.root):], json.dumps({"port": 1080, "udp": True, "accounts": 3}) + "\n")
+        s = self.s5.status(self.runner)
+        self.assertEqual((s["running"], s["sessions"]), (True, []))             # none until the next apply

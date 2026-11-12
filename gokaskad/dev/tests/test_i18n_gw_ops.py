@@ -65,7 +65,7 @@ class InboundWordsTest(unittest.TestCase):
 # what install.sh 3.3.2 (F, k3-332f) prints in --egress-add with K3_MARKS=1 — here in English
 EN_AWG_CORE = [
     "Couldn’t prepare the AmneziaWG core (amneziawg-go + awg) for amd64.",
-    "It needs bin/amneziawg-go-linux-amd64 and bin/awg-linux-amd64 from the potap1978/go-all repository.",
+    "It needs bin/amneziawg-go-linux-amd64 and bin/awg-linux-amd64 from the anten-ka/kaskad-pro repository.",
     "The repository is private: without a GitHub key it returns 404. What to do (any of):",
     "1) a GitHub key — menu 8 → 6 (or the GH_TOKEN variable when starting gokaskad);",
     "2) a kaskad-pro clone with bin/ in /opt/kaskad-pro;",

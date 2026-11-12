@@ -38,6 +38,8 @@
                | restore <sub> | auto <sub> on|off             subscriptions of the exits (gw/exitsubs.py): the address on STDIN (a
                                                secret), the daily timer kaskad-exit-sub, only the keys of the
                                                subscription change; <sub> — s-xxxxxx, its number or its domain
+    gw exit-node add | list | show | retry | del   exit nodes: goAmnezia Pro / goVLESS installed on a foreign server by
+                                               an install key over SSH, their exits into the pool (gw/cli_nodes.py)
     gw scheme                                  people → devices → inbounds → rules → routes → exits, compact (read-only)
     gw route <via> | --via V [--fail block|direct] [--direct-ok]   the default route (pool, group:<group id>,
                                                exit:<exit id>, direct, block); «block» of a route through the exits —
@@ -192,7 +194,7 @@ def exit_line(e):
     text = exits.state_text({"enabled": False}) if e.get("enabled", True) is False and not e.get("problem") \
         else (e.get("text") or exits.state_text(e))
     return "%s%s — %s%s" % (e["name"], (" (%s)" % e["where"]) if e.get("named") and e.get("where") else "", text,
-                            " [%s]" % e["source"]["name"] if e.get("source") else "")
+                            " [%s]" % e["source"]["name"] if (e.get("source") or {}).get("name") else "")
 
 
 def _core_text(row):
@@ -257,7 +259,8 @@ def cmd_status(args):
                                 tr("gw_cli.status.aaaa") if doc["dns"].get("filter_aaaa") else ""))
     if doc["dns"].get("note"):
         lines.append("  %s" % doc["dns"]["note"])
-    lines.append("xray: %s" % _active_text(doc["xray"]["active"]))
+    lines.append("xray: %s" % (tr("gw_cli.state.not_needed") if doc["xray"].get("needed") is False
+                               else _active_text(doc["xray"]["active"])))
     if doc.get("rules"):
         lines.append(tr("gw_cli.status.rules", line=doc["rules"].get("line", "")))
     for p in doc.get("problems") or []:
@@ -2105,6 +2108,8 @@ def register(subparsers):
     cli_tt.register(sub)                                # 3.3.7.17 TT В4: gw tt show|cert-sync|watch, tt-ok, tt-down
     from . import cli_v6
     cli_v6.register(sub)                                # V6T (SPEC-V6T §9, стык С-V1): gw v6 show | off
+    from . import cli_nodes
+    cli_nodes.register(sub)                             # NODE-K1 (SPEC-exit-node-install-key §7.2 п. 7): gw exit-node
     ph = add_json_flag(sub.add_parser("hook", help=tr("gw_cli.help.hook")))
     ph.add_argument("kind")
     ph.add_argument("action", choices=("up", "down"))

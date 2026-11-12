@@ -444,6 +444,9 @@ class ApiPathsTest(unittest.TestCase):
         # 3.3.7.16 «Группы» и «Все выходы» (договор stand/logs/R-groups-exits-api.md): очередь «Измерить скорость
         # всех» — состояние и «Остановить» (старт — /api/gw/groups/<gid>/speedtest под /api/gw/groups/), отпечаток
         r"/api/gw/speedtest", r"/api/gw/speedtest/stop", r"/api/gw/exits/fp",
+        # NODE-W1 (SPEC-exit-node-web-manual §W4): ноды выхода и окно «Добавить ноду выхода» (kaskad.panel.nodes);
+        # /api/gw/nodes/<id>(/retry|/access) — под префиксом /api/gw/nodes/
+        r"/api/gw/nodes", r"/api/gw/nodes/", r"/api/gw/nodes/add", r"/api/gw/nodes/add/(state|answer|password|cancel)",
     ]
 
     def test_paths(self):
@@ -753,6 +756,7 @@ require(process.argv[7]);                    // 3.3.7.15 F14: «Разложит
 require(process.argv[8]);                    // 3.3.7.15 F10–F13: «Адреса сервера» — dev-mock-adr.js поверх
 require(process.argv[9]);                    // 3.3.7.16 Ф1: группы пользователей — dev-mock-cfg.js поверх
 require(process.argv[10]);                   // 3.3.7.17 V6T V6: «IPv6 для устройств» — dev-mock-v6.js поверх
+require(process.argv[11]);                   // NODE-W1: «Ноды выхода» и окно добавления — dev-mock-nodes.js поверх
 const calls = JSON.parse(process.argv[3]);
 (async () => {
   const out = [];
@@ -784,7 +788,8 @@ const calls = JSON.parse(process.argv[3]);
             r = subprocess.run(["node", script, os.path.join(STATIC, "dev-mock.js"), json.dumps(calls), os.path.join(STATIC, "dev-mock-ux.js"),
                                 os.path.join(STATIC, "dev-mock-diag.js"), os.path.join(STATIC, "dev-mock-speed.js"),
                                 os.path.join(STATIC, "dev-mock-regroup.js"), os.path.join(STATIC, "dev-mock-adr.js"),
-                                os.path.join(STATIC, "dev-mock-cfg.js"), os.path.join(STATIC, "dev-mock-v6.js")],
+                                os.path.join(STATIC, "dev-mock-cfg.js"), os.path.join(STATIC, "dev-mock-v6.js"),
+                                os.path.join(STATIC, "dev-mock-nodes.js")],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace")[:500])
         answers = json.loads(r.stdout.decode("utf-8"))

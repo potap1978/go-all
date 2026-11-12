@@ -44,7 +44,8 @@ class TermsTest(unittest.TestCase):
         self.assertGreater(len(EN), 1500)
 
     def test_server_not_node(self):
-        self.assertEqual(hits(r"\b[Nn]odes?\b"), [])
+        # «exit node(s)» — the term of the owner (10.11, нода выхода, GLOSSARY-en.md); a bare «node» — still no
+        self.assertEqual(hits(r"(?<![Ee]xit )\b[Nn]odes?\b"), [])
 
     def test_rules_only_qualified(self):
         # «rule» допустимо: «routing rule(s)», «rules profile», и технические правила файрвола в строке, где назван

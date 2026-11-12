@@ -19,7 +19,8 @@ needs no cookie, any open page could make the node run them). HEAD goes by the G
 ``body``: "read" — the server reads the body (≤ 1 MiB) before the handler (default); "stream" — an "admin" route with a
 session gets the body unread: the server checks only its headers (Content-Length, no chunked, ≤ ``body_max``) and
 the login, Origin and ``X-Kaskad-Admin``, then the handler reads ``req.rfile`` itself (k3/handoff/SPEC-browser-channel.md
-§4.1). Without a session the body path is the usual one (the same answer as any ``/api/*``).
+§4.1). Without a session the body path is the usual one (the same answer as any ``/api/*``). A "public" route of the
+quick setup (``/api/setup/…``, NODE-WZ) streams the same way with a live session of the wizard.
 ``head``: False — HEAD gets 405 after the login check, before the handler (the routes of the browser test, §4.1 п. 5).
 A handler returns a ``Response`` or raises ``HttpError``; anything else raised becomes 500 without details
 (the server logs the traceback without request bodies).
@@ -56,7 +57,7 @@ def route(method, pattern, auth="admin", csrf=None, runs=False, body="read", bod
     """Register ``handler(req) -> Response`` for ``method`` and the regex ``pattern`` (anchored). ``body="stream"`` —
     only for "admin" POST/PUT with ``body_max`` > 0 (the biggest Content-Length the server lets through to the
     handler)."""
-    if method not in ("GET", "POST", "PUT", "DELETE"):
+    if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
         raise ValueError("method %r" % (method,))
     if auth not in ("admin", "public", "page"):
         raise ValueError("auth %r" % (auth,))
@@ -64,9 +65,12 @@ def route(method, pattern, auth="admin", csrf=None, runs=False, body="read", bod
         raise ValueError("runs: only an admin GET (changes are checked anyway)")
     if body not in ("read", "stream"):
         raise ValueError("body %r" % (body,))
-    if body == "stream" and (auth != "admin" or method not in ("POST", "PUT") or not isinstance(body_max, int)
-                             or isinstance(body_max, bool) or body_max <= 0):
-        raise ValueError("body stream: admin POST/PUT with body_max > 0")
+    # NODE-WZ: a "public" route of the quick setup (/api/setup/…) may stream too — the server lets its body unread only
+    # with a live session of the wizard (server: setup.expired, kaskad.setup.web.has_session), the handler checks it again
+    setup = auth == "public" and pattern.startswith("/api/setup/")
+    if body == "stream" and (not (auth == "admin" or setup) or method not in ("POST", "PUT")
+                             or not isinstance(body_max, int) or isinstance(body_max, bool) or body_max <= 0):
+        raise ValueError("body stream: admin (or /api/setup/) POST/PUT with body_max > 0")
     if csrf is None:
         csrf = auth == "admin" and method != "GET"
 

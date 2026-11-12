@@ -106,12 +106,22 @@
     ["exits.exits", "exits", "Выбор", "через выходы", () => { ui("exits").choice = "exits"; }],
     ["exits.directhave", "exits", "Выбор", "без выхода, а выходы есть", async () => { M.demoExits(); ui("exits").choice = "direct"; await A().reload("exits"); }],
     ["exits.empty", "exits", "Ключи", "пусто", async () => { M.state.exits = []; ui("exits").choice = "exits"; await A().reload("exits"); }],
+    ["exits.keysopen", "exits", "Ключи", "пусто, поле ключа раскрыто", async () => { M.state.exits = []; ui("exits").choice = "exits"; ui("exits").keysOpen = true; await A().reload("exits"); }],
     ["exits.keys", "exits", "Ключи", "2 из 3", async () => { M.demoExits(); ui("exits").choice = "exits"; await A().reload("exits"); }],
     ["exits.adding", "exits", "Ключи", "сборка модуля", async () => { M.state.exits = []; ui("exits").choice = "exits"; await A().step("exits-add", { text: "vpn://AAAD-demo" }); await wait(1300); }],
     ["exits.mvless", "exits", "Поле ключа", "VLESS", async () => { ui("exits").choice = "exits"; await typeKey("vless://3f1c-demo@198.51.100.45:443?security=reality"); }],
     ["exits.mawg", "exits", "Поле ключа", "AmneziaWG", async () => { M.state.exits = []; ui("exits").choice = "exits"; await A().reload("exits"); await typeKey("vpn://AAAD3nicbVPLbtswEPwVgeeCpkS-demo"); }],
     ["exits.msub", "exits", "Поле ключа", "подписка", async () => { ui("exits").choice = "exits"; await typeKey("https://sub.example.net/u/7Hq2Zk3Q"); }],
     ["exits.bad", "exits", "Поле ключа", "не узнали", async () => { ui("exits").choice = "exits"; await typeKey("просто текст"); }],
+    // NODE-WZ: «Поставить выход на свой сервер» — окно «Добавить ноду выхода» панели; нода в списке «Добавлено»
+    ["exits.nodewin", "exits", "Нода выхода", "окно: адрес", async () => { await nodeWin(); }],
+    ["exits.nodefp", "exits", "Нода выхода", "окно: отпечаток", async () => { await nodeWin(); await nodeNext(1500); }],
+    ["exits.nodewhat", "exits", "Нода выхода", "окно: что ставим", async () => { await nodeWin(); await nodeNext(1500); await nodeNext(500);
+      const pw = document.querySelector(".gx-dlg input[type=password]"); if (pw) { pw.value = "demo"; pw.dispatchEvent(new Event("input")); } await nodeNext(2600); }],
+    ["exits.noderun", "exits", "Нода выхода", "ставится", async () => { await nodeDemo("run"); }],
+    ["exits.nodedone", "exits", "Нода выхода", "готова", async () => { await nodeDemo("done"); }],
+    ["exits.nodefail", "exits", "Нода выхода", "не поставилась", async () => { await nodeDemo("fail"); }],
+    ["exits.noderefused", "exits", "Нода выхода", "отказ до установки", async () => { await nodeDemo("refused"); }],
     ["exits.subs", "exits", "Ключи", "подписка и ключи", async () => { M.demoExits(); ui("exits").choice = "exits"; await A().step("exits-add", { text: "https://sub.example.net/u/7Hq2Zk3Q" }); await wait(2600); await A().reload("exits"); }],
     // × подписки: вопрос панели «с ключами / оставить ключи / отмена» (R-333i З1) и строка во время удаления
     ["exits.subask", "exits", "Ключи", "× подписки: вопрос", async () => { M.demoExits(); ui("exits").choice = "exits"; await A().step("exits-add", { text: "https://sub.example.net/u/7Hq2Zk3Q" }); await wait(2600); await A().reload("exits"); A().render(); await wait(100);
@@ -198,6 +208,24 @@
     await A().step("cert", {});
     await wait(2200);
   }
+  // NODE-WZ: нода в мастере — окно (адрес вписан, «Дальше» — главной кнопкой окна) и строки нод мока dev-mock-nodes.js
+  async function nodeDemo(what) {
+    if (M.nodesDemo) M.nodesDemo(what);
+    ui("exits").choice = "exits";
+    await A().reload("exits"); await A().reload("nodes"); await wait(300);
+  }
+  async function nodeWin() {
+    await nodeDemo("clear");
+    await A().openNodeWin(); await wait(200);
+    const a = document.querySelector(".gx-dlg input");
+    if (a) { a.value = "192.0.2.10"; a.dispatchEvent(new Event("input")); }
+    await wait(100);
+  }
+  async function nodeNext(ms) {
+    const b = document.querySelector(".gx-dlg__foot .ga-btn--primary");
+    if (b && !b.disabled) b.click();
+    await wait(ms);
+  }
   // поле общего компонента (ux.js): текст — как от человека (событие input), ответ разбора — через 350 мс
   async function typeIn(sel, text) {
     A().render();
@@ -208,7 +236,8 @@
     el.dispatchEvent(new Event("input"));
     await wait(700);
   }
-  const typeKey = (text) => typeIn(".ux-ei textarea", text);
+  // поле ключа — второй путь, свёрнут строкой «Уже есть ключ или подписка?» (владелец 12.11): сцена с ключом его раскрывает
+  const typeKey = (text) => { ui("exits").keysOpen = true; return typeIn(".ux-ei textarea", text); };
   async function issue(pf, who, inp) {
     const u = ui("done");
     u.tab = "connect"; u.pf = pf; u.who = who; u.inp = inp || "";
@@ -228,7 +257,9 @@
     // общие компоненты (ux.js) держат поле между отрисовками — у каждой сцены своё, с чистого листа
     if (!(o && o.keep)) {
       ["exits", "extras"].forEach((k) => { const u = A().S.ui[k]; if (u && u.ux) { Object.keys(u.ux).forEach((n) => { const c = u.ux[n]; if (c && c.destroy) c.destroy(); }); u.ux = {}; u.uxLang = {}; u.uxSig = ""; } });
-      if (A().S.ui.exits) A().S.ui.exits.deleting = "";            // хвост сцены «× подписки: удаляю»
+      if (A().S.ui.exits) { A().S.ui.exits.deleting = ""; delete A().S.ui.exits.keysOpen; }   // хвост сцены «× подписки: удаляю»; поле ключа — само
+      if (window.KaskadNodeAdd) window.KaskadNodeAdd.close();     // окно ноды прошлой сцены (NODE-WZ)
+      if (M.nodesDemo) { M.nodesDemo("clear"); A().S.res.nodes = null; }
       A().S.modal = null;
     }
     await after(sc[4]);

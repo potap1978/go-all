@@ -1,7 +1,7 @@
 {
- "gw_host.advice.cert": "Продление не идёт. Совет: раздел «Сайт» панели или пункт 19 SSH-меню",
+ "gw_host.advice.cert": "Продление не идёт. Совет: «Настройки → Домен и сайт» в панели или пункт 19 SSH-меню",
  "gw_host.advice.cert_ip": "Совет: kaskadctl ipcert status — сертификат, таймер и последняя попытка; kaskadctl ipcert issue — продлить сейчас (нужен открытый снаружи TCP 80)",
- "gw_host.advice.clock": "При неверном времени ломаются TLS и Reality. Совет: timedatectl set-ntp true (chrony или systemd-timesyncd)",
+ "gw_host.advice.clock": "Часы без синхронизации уходят; от 30 с расхождения отказывают выходы Shadowsocks 2022, от 2 мин — VMess. Совет: timedatectl set-ntp true (chrony или systemd-timesyncd)",
  "gw_host.advice.conntrack": "Совет: узнайте, кто открывает тысячи соединений, или увеличьте net.netfilter.nf_conntrack_max",
  "gw_host.advice.cpu": "Так бывает, когда устройств больше, чем тянет ядро. Совет: модуль ядра AmneziaWG, часть пользователей — на другой узел, тариф с большим числом ядер",
  "gw_host.advice.disk": "Чаще всего растут журналы. Совет: journalctl --vacuum-size=200M",
@@ -70,6 +70,8 @@
  "gw_host.find.cert_ip.warn_notimer": "Сертификат для IP-адреса кончается через {hours} ч — продление не идёт: таймер kaskad-ipcert.timer выключен (включит kaskadctl ipcert issue; нужен открытый снаружи TCP 80)",
  "gw_host.find.cert_ip.crit_notry": "Сертификат для IP-адреса кончается через {hours} ч — продление не запускалось: попыток не было, хотя таймер включён (kaskadctl ipcert status; продлить сейчас — kaskadctl ipcert issue, нужен открытый снаружи TCP 80)",
  "gw_host.find.cert_ip.warn_notry": "Сертификат для IP-адреса кончается через {hours} ч — продление ещё не запускалось (таймер раз в 12 ч)",
+ "gw_host.find.cert_ip.crit_since": "Сертификат для IP-адреса кончается через {hours} ч — продление не запускалось после выпуска этого сертификата (последняя попытка — {ago} ч назад), хотя таймер включён (kaskadctl ipcert status; продлить сейчас — kaskadctl ipcert issue, нужен открытый снаружи TCP 80)",
+ "gw_host.find.cert_ip.warn_since": "Сертификат для IP-адреса кончается через {hours} ч — продление ещё не запускалось (последняя попытка — {ago} ч назад; таймер раз в 12 ч)",
  "gw_host.find.clock.warn": "Часы сервера не синхронизированы",
  "gw_host.find.clock.warn_offset": "Часы сервера сбиты на {sec} с",
  "gw_host.find.conntrack.crit": "Таблица соединений заполнена на {pct}% — новые соединения скоро перестанут проходить",

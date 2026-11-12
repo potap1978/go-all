@@ -506,9 +506,9 @@ def github_state(runner, check=True):
     if out["state"] == "ok":
         out["text"] = tr("setup.steps.ghFound", source=out["from"]) if out["from"] else tr("setup.steps.ghOk")
     elif out["state"] == "none":
-        out.update(ask=False, text=tr("setup.steps.ghNone"))
+        out.update(ask=True, text=tr("setup.steps.ghNone"))
     elif out["state"] == "bad":
-        out.update(ask=False, text=tr("setup.steps.ghBad"))
+        out.update(ask=True, text=tr("setup.steps.ghBad"))
     else:
         out["text"] = tr("setup.steps.ghUnchecked")
     return out
@@ -947,6 +947,10 @@ def s_exits_add(c):
 def s_exits(c):
     from ..gw import exits as gexits, ops as gops
     rows = gops.exits_view(c.runner)
+    if rows:
+        # NODE-WZ: the first exits of this stage may come from elsewhere — an exit node the window put (its service adds
+        # them, not the step «exits-add»): the route goes to the pool as after the first key (no-op unless pending)
+        _route_after_add(c)
     st = state.load()
     alive = sum(1 for r in rows if r.get("usable"))
     for r in rows:
@@ -1533,7 +1537,7 @@ def _summary_subs(ex):
     out, seen = [], {}
     for e in ex:
         src = e.get("source")
-        if not isinstance(src, dict):
+        if not isinstance(src, dict) or not src.get("sub"):     # a subscription only (a node: {"kind": "node", "id"})
             continue
         sid = src.get("sub") or src.get("name")
         if sid not in seen:
@@ -1980,7 +1984,7 @@ def s_summary(c):
            "titles": dict((k, gregistry.title(k)) for k in gmodel.enabled_kinds(st)),
            # «Выходы» как в ExitsInput (3.3.3): ключи, добавленные вручную, по именам; ключи подписки — одной записью
            # «{подписка} (N ключей)» (the page says it in its language)
-           "exits": {"names": [e.get("name") for e in ex if not e.get("source")],
+           "exits": {"names": [e.get("name") for e in ex if not (e.get("source") or {}).get("sub")],
                      "subs": _summary_subs(ex), "alive": sum(1 for e in ex if e.get("usable")), "total": len(ex)},
            # «на связи» — the same fact as «Устройство подключилось» (the collector), not what this page saw itself
            # (T-M6-qs330 №12: «ждём» with a device connected); None — the collector has not told yet

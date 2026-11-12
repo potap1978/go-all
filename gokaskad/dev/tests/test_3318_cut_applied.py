@@ -101,7 +101,7 @@ class WiredTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r'how === "ok" \|\| how === "applied"', eg)), 3)
         self.assertIn('if (!r && failed && failed.code === "net") {', app)                     # the dialog «Добавить»
         self.assertIn("if (await keysAdded(key)) {", app)
-        self.assertIn('applied: (kind, text) => (kind === "key" ? keysAdded(text) : Promise.resolve(false)),', app)
+        self.assertIn('applied: (kind, text) => (kind === "key" ? keysAdded(text) : kind === "sub" ? subAdded(subsBefore, text) : Promise.resolve(false)),', app)
         self.assertIn("e.code === 'net' && typeof o.applied === 'function'", ux)
 
     def test_the_words(self):

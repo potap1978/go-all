@@ -23,8 +23,9 @@ reached state.json past the check of a write (a hand edit, an import in the mode
 all_exit. Every reader of «Russia directly» goes through ``profile()`` / ``ru_ok()`` (tests/test_rules_rf_guard.py).
 
 Blocking is global: dnsmasq answers every client of the gateway the same way, so the switches «Реклама» and
-«Торренты» block for every profile; xray blocks them for every SOCKS5 and VLESS user too (the same behaviour on every
-inbound). Profiles decide only «Russia directly».
+«Торрент-трекеры и раздачи» block for every profile; xray blocks them for every SOCKS5 and VLESS user too (the same
+behaviour on every inbound). «Торрент-трекеры и раздачи» also blocks the protocol itself — ``nft_bt_rules`` and the
+rest of the section TORRENT-1 below. Profiles decide only «Russia directly».
 """
 
 import hashlib
@@ -38,7 +39,7 @@ import time
 from .. import nft, paths, snapshot, util
 from ..gw import model
 from ..i18n import tr
-from . import lists, rfgate, store
+from . import lists, rfgate, store, trackers
 
 BACKOFF = (300, 900, 3600, 10800)    # s before the next load of the networks after 1, 2, 3, 4+ failures in a row
 _now = time.time                     # tests patch this
@@ -567,10 +568,11 @@ def groups(st, v=None):
     if cats is None:
         return None
     conf = model.rules_conf(st)
-    key = (v.path if v is not None else None, id(cats), conf["block_ads"], conf["block_torrent"])
+    key = (v.path if v is not None else None, id(cats), conf["block_ads"], conf["block_torrent"], trackers.version())
     hit = _groups_memo.get(key)
     if hit is None:
-        hit = lists.groups(cats, conf["block_ads"], conf["block_torrent"])
+        hit = lists.groups(cats, conf["block_ads"], conf["block_torrent"],
+                           trackers.block_names(cats) if conf["block_torrent"] else ())
         _groups_memo.clear()
         _groups_memo[key] = hit
     return hit
@@ -592,8 +594,12 @@ def dnsmasq_lines(st, nftset=True, v=None, aaaa=False):
     gw_ru_dns6); the two old dnsmasq never get them."""
     v = store.active() if v is None else v
     g = groups(st, v)
-    if not g:
-        return []
+    if not g:                                   # TORRENT-2: no lists of RoscomVPN — Kaskad's tracker list all the same
+        names = lists.minimal(torrent_names(st, v))
+        if not names:
+            return []
+        head = "# Kaskad: торрент-трекеры %d (доменов; списков RoscomVPN нет)" % len(names)  # i18n: skip — dnsmasq.conf
+        return [head] + ["address=/%s/" % d for d in names]
     out = ["# Kaskad: правила RoscomVPN — блок %d, всегда через выход %d, напрямую %d (доменов)"  # i18n: skip — dnsmasq.conf
            % (len(g["block"]), len(g["force"]), len(g["direct"]))]
     out.extend("address=/%s/" % d for d in g["block"])
@@ -611,6 +617,128 @@ def dnsmasq_lines(st, nftset=True, v=None, aaaa=False):
             out.append("# dnsmasq без nftset: домены «напрямую» и «всегда через выход» не учитываются, "  # i18n: skip — dnsmasq.conf
                        "напрямую идут только сети России")
     return out
+
+
+# ── «Торрент-трекеры и раздачи»: the protocol itself, not only the names of the list (TORRENT-1) ──────────
+#
+# The switch block_torrent blocked only the ~430 names of the category torrent (dnsmasq, xray by name): the exchange
+# itself went on (k3/stand/logs/T-torrent-block-2026-11-12.md). While it is on, besides the names:
+#
+#   the kernel path (gw/net.py gw_pre — before the route marks and TPROXY, so the forwards, the AmneziaWG legs and the
+#   VLESS legs of WireGuard/AmneziaWG/L2TP/SSTP/OpenConnect/IKEv2 alike; gw/v6net.py gw_tun6 — IPv6 of the devices):
+#     ``nft_bt_rules`` — DHT (UDP whose payload starts «d1:ad2:id20:» a query / «d1:rd2:id20:» an answer: KRPC is never
+#     encrypted), the connect of a UDP tracker (BEP 15: the magic 0x41727101980 in the first 8 bytes) and the plain
+#     handshake of BitTorrent over TCP («\x13BitTorrent prot», 16 of its 20 bytes, right after the TCP header — one
+#     rule per data offset 5…15: nft has no search in the payload, the offset of the data is fixed by ``tcp doff``);
+#     uTP is not matched (its first byte alone — QUIC and games would be cut);
+#     ``nft_dns_guard`` — DNS of a device only through the gateway (any :53 is DNAT-ed to its dnsmasq: gw/net.py
+#     ``dns_match``), DoT/DoQ (853) and DoH of the public resolvers (DOH4/DOH6, port 443) dropped;
+#   the sockets of the gateway xray (gw_out, ``meta skuid``): the same signatures for what xray sends out itself —
+#     directly or through an AmneziaWG leg (the payload is plain there); through a VLESS exit it is encrypted;
+#   xray (SOCKS5, VLESS, TrustTunnel, Hysteria2, tproxy-*): ``XRAY_SNIFF`` + ``xray_bt_rule`` (protocol bittorrent ->
+#     block). The sniffing only names the protocol: ``destOverride`` is empty, so no sniffed name ever replaces the
+#     destination nor its routing target, and IPOnDemand checks the real address as before (gw/xray.py notes).
+# Off — none of it: the tables and the config of xray are those without the switch, byte for byte.
+BT_DHT = ("64313a6164323a696432303a", "64313a7264323a696432303a")    # «d1:ad2:id20:», «d1:rd2:id20:»
+BT_UDP_TRACKER = "41727101980"                                     # BEP 15, the connect request
+BT_HANDSHAKE = "13426974546f7272656e742070726f74"                  # «\x13BitTorrent prot»
+BT_DOFFS = tuple(range(5, 16))                                     # the data offset of TCP, 32-bit words
+DOT_PORT = 853
+DOH_PORT = 443
+# well-known public resolvers of DoH (their 443 serves DNS only): Google, Cloudflare, Quad9, AdGuard, OpenDNS, Yandex,
+# Mullvad — a device that set one of them up never asks the gateway
+DOH4 = ("1.0.0.1", "1.0.0.2", "1.0.0.3", "1.1.1.1", "1.1.1.2", "1.1.1.3", "8.8.4.4", "8.8.8.8", "9.9.9.9", "9.9.9.10",
+        "9.9.9.11", "77.88.8.1", "77.88.8.8", "94.140.14.14", "94.140.14.15", "94.140.15.15", "94.140.15.16",
+        "146.112.41.2", "149.112.112.10", "149.112.112.11", "149.112.112.112", "194.242.2.2", "208.67.220.220",
+        "208.67.222.222")
+DOH6 = ("2001:4860:4860::8844", "2001:4860:4860::8888", "2606:4700:4700::1001", "2606:4700:4700::1002",
+        "2606:4700:4700::1003", "2606:4700:4700::1111", "2606:4700:4700::1112", "2606:4700:4700::1113", "2620:fe::9",
+        "2620:fe::10", "2620:fe::11", "2620:fe::fe", "2620:fe::fe:10", "2620:fe::fe:11", "2620:119:35::35",
+        "2620:119:53::53", "2a02:6b8::feed:ff", "2a02:6b8:0:1::feed:ff", "2a07:e340::2", "2a10:50c0::ad1:ff",
+        "2a10:50c0::ad2:ff")
+XRAY_SNIFF = {"enabled": True, "destOverride": [], "metadataOnly": False, "routeOnly": True}
+# TORRENT-2: the announce of a plain HTTP tracker — the request line from its FIXED start, right after the TCP header
+# (one rule per data offset, as the handshake). nft cannot search the payload, so «starts with GET /announce? and holds
+# info_hash= somewhere» is not said; these are the starts of the announce of aria2, libtorrent (qBittorrent, Deluge),
+# Transmission and µTorrent, whose first parameter is info_hash. Not caught: a passkey before info_hash
+# (``/ann?pk=…&info_hash=``, ``/<passkey>/announce``) — such private trackers are blocked by name (rules/trackers.py),
+# and HTTPS. Each start is a multiple of 4 bytes (loaded in pieces of at most 16 bytes — one register of nft).
+BT_ANNOUNCE = (b"GET /announce?info_hash=", b"GET /announce.php?info_hash=", b"GET /ann?info_ha")
+
+
+def torrent_on(st):
+    """The switch «Торрент-трекеры и раздачи» (``gateway.rules.block_torrent``)."""
+    return bool(model.rules_conf(st)["block_torrent"])
+
+
+def _raw_at(bit, data):
+    """``@th,<bit>,<len> 0x…`` matches of ``data`` from bit ``bit`` on, in pieces of at most 128 bits."""
+    out = []
+    for i in range(0, len(data), 16):
+        piece = data[i:i + 16]
+        out.append("@th,%d,%d 0x%s" % (bit + i * 8, len(piece) * 8, piece.hex()))
+    return " ".join(out)
+
+
+def nft_bt_rules(match=""):
+    """nft rules (texts) that drop the BitTorrent protocol: DHT, the connect of a UDP tracker, the plain handshake, the
+    announce of a plain HTTP tracker (TORRENT-2, ``BT_ANNOUNCE``). ``match`` — what goes before each (``meta skuid 990 ``
+    for the sockets of xray); the same text in ip and ip6."""
+    out = ["%smeta l4proto udp @th,64,96 0x%s drop" % (match, h) for h in BT_DHT]
+    out.append("%smeta l4proto udp @th,64,64 0x%s drop" % (match, BT_UDP_TRACKER))
+    out += ["%stcp doff %d @th,%d,128 0x%s drop" % (match, d, d * 32, BT_HANDSHAKE) for d in BT_DOFFS]
+    out += ["%stcp doff %d %s drop" % (match, d, _raw_at(d * 32, a)) for d in BT_DOFFS for a in BT_ANNOUNCE]
+    return out
+
+
+def torrent_names(st, v=None):
+    """The names of Kaskad's tracker list (rules/trackers.py: the bundled ones and the downloaded ones) while the switch
+    is on — the category torrent gets them in dnsmasq (``groups``) and in xray (``xray_rules``); [] off."""
+    if not torrent_on(st):
+        return []
+    v = store.active() if v is None else v
+    return trackers.block_names(categories(v))
+
+
+def nft_tracker_ip_rules(family="ip", match="", pairs=None):
+    """The trackers of the downloaded list known by address (TORRENT-2): ``address . port`` (tcp and udp) dropped — the
+    port with it, never the whole address (an untrusted list). [] without any. ``pairs`` — [(address, port)], else the
+    stored list of ``family`` (ip | ip6)."""
+    pairs = trackers.ip_ports(family) if pairs is None else list(pairs)
+    if not pairs:
+        return []
+    return ["%smeta l4proto { tcp, udp } %s daddr . th dport { %s } drop"
+            % (match, family, ", ".join("%s . %d" % (a, p) for a, p in pairs))]
+
+
+def xray_tracker_ip_rule(tags, pairs):
+    """The rule of xray for the same trackers by address (SOCKS5, VLESS, TrustTunnel, Hysteria2 — through a VLESS exit
+    gw_out never sees them): their addresses AND their ports; None without any."""
+    if not pairs:
+        return None
+    ips = sorted(set(a for a, _ in pairs), key=lambda a: (ipaddress.ip_address(a).version, ipaddress.ip_address(a)))
+    ports = sorted(set(p for _, p in pairs))
+    return {"type": "field", "inboundTag": list(tags), "ip": ips, "port": ",".join(str(p) for p in ports),
+            "outboundTag": "block"}
+
+
+def nft_dns_guard(family="ip"):
+    """DoT/DoQ of any server and DoH of the public resolvers — dropped (``family`` ip | ip6). Plain DNS is not here:
+    IPv4 is DNAT-ed to the gateway (gw/net.py ``dns_match``), IPv6 of the devices has no DNS of the gateway — its :53 is
+    dropped (``v6net.tun_rules``)."""
+    doh = DOH4 if family == "ip" else DOH6
+    return ["meta l4proto { tcp, udp } th dport %d drop" % DOT_PORT,
+            "%s daddr { %s } meta l4proto { tcp, udp } th dport %d drop" % (family, ", ".join(doh), DOH_PORT)]
+
+
+def xray_sniff(st):
+    """The ``sniffing`` of a client inbound of xray while the switch is on (a copy), else None."""
+    return dict(XRAY_SNIFF, destOverride=[]) if torrent_on(st) else None
+
+
+def xray_bt_rule(tags):
+    """The rule of xray that closes a sniffed BitTorrent handshake of the inbounds ``tags``."""
+    return {"type": "field", "inboundTag": list(tags), "protocol": ["bittorrent"], "outboundTag": "block"}
 
 
 # ── xray of the gateway (SOCKS5) ───────────────────────────────────────────
@@ -730,14 +858,20 @@ def xray_rules(st, sec, target, adapters, man=None, is_ready=None, chained=(), s
     rules = []
     found = socks_users(st, sec, adapters)
     block, force, direct, geoip = _codes(st, man)
-    if block:              # a chained inbound blocks ads before its first user too: that user comes without a restart
+    # TORRENT-2: Kaskad's tracker list with the category torrent — by name (``domain:`` takes the subdomains) and by
+    # address and port; needs no asset file, so it stands also without the lists of RoscomVPN
+    tnames = ["domain:" + n for n in torrent_names(st)]
+    tpairs = (trackers.ip_ports("ip") + trackers.ip_ports("ip6")) if torrent_on(st) else []
+    if block or tnames or tpairs:   # a chained inbound blocks before its first user too: it comes without a restart
         have = set(t for tags, _ in found for t in tags)
         found = found + [([t], []) for t in sorted(chained) if t not in have]
     pooled = []
     for tags, users in found:
-        if block:
+        if block or tnames:
             rules.append({"type": "field", "inboundTag": list(tags),
-                          "domain": [_ext(GEOSITE_ASSET, c) for c in block], "outboundTag": "block"})
+                          "domain": [_ext(GEOSITE_ASSET, c) for c in block] + tnames, "outboundTag": "block"})
+        if tpairs:
+            rules.append(xray_tracker_ip_rule(tags, tpairs))
         if set(tags) & set(chained):
             if shared:
                 pooled.extend(users)

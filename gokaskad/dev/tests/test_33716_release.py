@@ -67,12 +67,14 @@ class Release33716Test(unittest.TestCase):
         return (_js(lang), _js(lang, "pages/exits-groups-i18n-%s.js"), _js(lang, "kit-i18n-%s.js"))
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.3.7.18")  # hotfix 3.3.7.17 and 3.3.7.18 on top
+        self.assertEqual(kaskad.__version__, "3.3.7.21")  # hotfix 3.3.7.17, 3.3.7.18, 3.3.7.19 and 3.3.7.21 on top
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.14, 3\.3\.7\.15, 3\.3\.7\.16, 3\.3\.7\.17 и 3\.3\.7\.18\)")
+        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.16, 3\.3\.7\.17, 3\.3\.7\.18, 3\.3\.7\.19 и 3\.3\.7\.21\)")
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){2,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.3.7.18")   # 3.3.7.18, then the hotfix 3.3.7.17 above it
+        self.assertEqual(first.group(1), "3.3.7.21")   # 3.3.7.21, 3.3.7.19, 3.3.7.18, then the hotfix 3.3.7.17 above it
+        self.assertLess(self.readme.index("**3.3.7.19 — "), self.readme.index("**3.3.7.18 — "))
+        self.assertLess(self.readme.index("**3.3.7.18 — "), self.readme.index("**3.3.7.17 — "))
         self.assertLess(self.readme.index("**3.3.7.17 — "), self.readme.index("**3.3.7.16 — "))
         self.assertLess(self.readme.index("**3.3.7.16 — "), self.readme.index("**3.3.7.15 — "))
 

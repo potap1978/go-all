@@ -36,12 +36,15 @@ SAMPLES = {
     # 3.3.7.16 Ф10 (А4): шаблон — state.json и записи в коде; «Как увидит приложение» — как выдача подписки (/sub)
     r"/api/gw/templates/(?P<tid>t-[0-9a-f]{6}|b-[a-z0-9-]{1,32})": "/api/gw/templates/b-exits",
     r"/api/gw/users/(?P<id>u-[0-9a-f]{8})/sub/plan": "/api/gw/users/u-00000001/sub/plan",
+    # NODE-U1: «Добавить выход» — caps ноды выхода (ssh к ноде; здесь ноды нет — 404 без команд)
+    r"/api/gw/nodes/(?P<id>n-[0-9a-f]{8})/caps": "/api/gw/nodes/n-00000001/caps",
 }
 # marked, but run commands only on a node with the protocol (the fake node here has no VLESS): T-3378 Н-2;
 # «Настройки протокола» (F3) — у установленного протокола (здесь его нет)
 WITH_PROTOCOL = {r"/api/gw/vless/ask", r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/settings",
                  r"/api/gw/tt"}     # 3.3.7.17 TT В4а: systemctl is-active — только когда TrustTunnel стоит
 WITH_PROTOCOL |= {r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/net"}   # 3.3.7.18 Г: ip — только когда протокол стоит
+WITH_PROTOCOL |= {r"/api/gw/nodes/(?P<id>n-[0-9a-f]{8})/caps"}       # NODE-U1: ssh — только когда нода есть
 STREAMS = {"/api/events"}          # a stream (SSE): reads files of the node, no commands
 # the GETs of the browser test (SPEC-browser-channel §4.2): without a lease of this session — 403 «lease», with the
 # header of a foreign page or without it; they run nothing (the lease comes from POST start, refused to a foreign page)
@@ -98,7 +101,8 @@ class GetRunsTest(PanelCase):
                                   r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/net",   # 3.3.7.18 Г: ip route / ip addr
                                   r"/api/gw/addresses",                      # 3.3.7.15 F10: ip, the echo (curl)
                                   r"/api/gw/net",                            # 3.3.7.15 F6: busy networks of the node
-                                  r"/api/gw/tt"})                            # 3.3.7.17 TT В4а: is-active сервера
+                                  r"/api/gw/tt",                             # 3.3.7.17 TT В4а: is-active сервера
+                                  r"/api/gw/nodes/(?P<id>n-[0-9a-f]{8})/caps"})   # NODE-U1: ssh к ноде (caps)
 
     def test_a_foreign_page_gets_403_from_the_marked_ones_only(self):
         for r in admin_gets():

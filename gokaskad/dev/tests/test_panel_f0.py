@@ -345,9 +345,12 @@ console.log(JSON.stringify({ a: t("sx.a"), b: t("sx.b"), nav: t("nav.settings"),
     def test_boot_builds_dict_then_kit_then_init(self):
         boot = jsparts.function(APP, "boot")
         i_ux, i_kit = boot.index('loadScript("ux-i18n-en.js")'), boot.index('loadScript("kit-i18n-en.js")')
-        i_dict, i_add, i_init = boot.index("DICT = Object.assign("), boot.index('addDict("kit")'), boot.index("initParts()")
+        # Н-89: the core dictionary is built in ``next`` (the parts merged meanwhile stay — DICT_OWNER), then becomes DICT
+        i_core = boot.index("Object.assign({}, window.KASKAD_I18N || {}, window.KASKAD_I18N_EN || {})")
+        i_dict, i_add, i_init = boot.index("DICT = next;"), boot.index('addDict("kit")'), boot.index("initParts()")
         self.assertLess(i_ux, i_kit)
-        self.assertLess(i_kit, i_dict)
+        self.assertLess(i_kit, i_core)
+        self.assertLess(i_core, i_dict)
         self.assertLess(i_dict, i_add)
         self.assertLess(i_add, i_init)
         self.assertLess(i_init, boot.index("start()"))

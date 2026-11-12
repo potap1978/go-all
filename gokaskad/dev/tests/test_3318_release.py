@@ -71,12 +71,14 @@ class Release3318Test(unittest.TestCase):
     # ── the version ────────────────────────────────────────────────────────────
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.3.7.18")
+        self.assertEqual(kaskad.__version__, "3.3.7.21")       # 3.3.7.19, 3.3.7.21 on top (tests/test_33721_release.py)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.16, 3\.3\.7\.17 и 3\.3\.7\.18\)")
+        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.17, 3\.3\.7\.18, 3\.3\.7\.19 и 3\.3\.7\.21\)")
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){2,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.3.7.18")
+        self.assertEqual(first.group(1), "3.3.7.21")
+        self.assertLess(self.readme.index("**3.3.7.21 — "), self.readme.index("**3.3.7.19 — "))
+        self.assertLess(self.readme.index("**3.3.7.19 — "), self.readme.index("**3.3.7.18 — "))
         self.assertLess(self.readme.index("**3.3.7.18 — "), self.readme.index("**3.3.7.17 — "))
         self.assertLess(self.readme.index("**3.3.7.17 — "), self.readme.index("**3.3.7.16 — "))
 
@@ -458,7 +460,7 @@ class Release3318Test(unittest.TestCase):
         for lang in ("ru", "en"):
             tt = [b for b in _bullets(self.raw[lang]) if "TrustTunnel" in b]
             self.assertEqual(len(tt), 2, lang)                                     # the device and the window
-        self.assertNotIn("3.3.7.19", self.readme)
+        self.assertNotIn("3.3.7.19", self.e)                  # the entry of 3.3.7.18 names no later version
         # the HTTP/2 item promises no switch of an installed VLESS TLS (no ALPN field in «Настройки» of a protocol)
         for lang, q in LANGS:
             h2 = _item(self.raw[lang], "HTTP/2 " + {"ru": "у нового", "en": "for a new"}[lang])

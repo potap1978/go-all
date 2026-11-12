@@ -35,14 +35,16 @@ from urllib.parse import quote
 
 from kaskad.gw import issue_os, registry
 from kaskad.gw.inbounds import tunnel
-from kaskad import util
+from kaskad import paths, util
 from kaskad.gw.inbounds.base import Inbound, InboundError
+from kaskad.gw.inbounds.vless import VlessInbound
 from kaskad.gw.inbounds.texts import lazy_texts
 from kaskad.i18n import retr, tr, trs
 
 TAG = "gw-socks5"
 RULE_PREFIX = "sk-"                 # ruleTag of the per-user chains (gw/xray.py hot_plan swaps them by it)
 XRAY_UNIT = "kaskad-gw-xray.service"
+TRAFFIC_FILE = "socks5-traffic.json"   # the last counters of xray per login (/run): «online» and ``since`` (as VLESS)
 __getattr__ = lazy_texts(__name__, {"OWN": "gw_in_socks5.own"})        # socks5.OWN: words of the moment
 
 
@@ -132,6 +134,12 @@ class Socks5Inbound(Inbound):
     xray_hot = True                   # stage 1 (§2.4): routes and pins of accounts move through xray's API
     xray_hot_prefix = RULE_PREFIX
     xray_add_user = None              # a new account — a restart (adu on socks: «proxy is not a UserManager», T0 С0.7)
+    # Н-85: the activity of a SOCKS5 device — xray's per-user counters (``user>>>login>>>traffic``; xray names a SOCKS
+    # user by its login), the same API and reading as VLESS. Only TCP is counted: UDP of SOCKS5 reaches xray without
+    # the user (UDP ASSOCIATE carries no login) — no counter has it.
+    xray_stats = True
+    counters = VlessInbound.counters
+    traffic = VlessInbound.traffic
     engine = "xray"
     title = "SOCKS5"
 
@@ -140,6 +148,9 @@ class Socks5Inbound(Inbound):
 
     def state_path(self):
         return os.path.join(self.dir(), "socks5.json")
+
+    def traffic_path(self):
+        return os.path.join(paths.gw_run_dir(), TRAFFIC_FILE)
 
     def default_port(self):
         return 1080
@@ -229,7 +240,9 @@ class Socks5Inbound(Inbound):
 
     # ── interface of §3 ──
     def render(self, st, sec):
-        info = {"port": self.port(st), "udp": self.udp(st), "accounts": len(self.accounts(st, sec))}
+        acc = self.accounts(st, sec)
+        info = {"port": self.port(st), "udp": self.udp(st), "accounts": len(acc),
+                "users": dict((lg, d["id"]) for d, lg, _ in acc)}         # login -> device: the counters of status()
         return {self.state_path(): (json.dumps(info, sort_keys=True) + "\n", 0o600)}
 
     def requirements(self, runner):
@@ -277,7 +290,20 @@ class Socks5Inbound(Inbound):
         if idle:
             out["idle"] = True
             out["warnings"] = [tr("gw_in_socks5.idle")]
+        elif running:
+            got = self.traffic(runner, self._own_users(info))
+            if got is not None:
+                out["sessions"], out["rx"], out["tx"] = got
         return out
+
+    def _own_users(self, info):
+        """{login: device} whose counters are SOCKS5's: a login that is a VLESS user too is left to VLESS — xray keeps
+        one counter per login for both inbounds, and VLESS reports it already (never counted twice). A state file of
+        an older version (no ``users``) — none until the next apply."""
+        users = info.get("users") if isinstance(info.get("users"), dict) else {}
+        vl = tunnel.read_json(VlessInbound().state_path(), None)
+        taken = vl.get("users") if isinstance(vl, dict) and isinstance(vl.get("users"), dict) else {}
+        return dict((lg, d) for lg, d in users.items() if isinstance(d, str) and lg not in taken)
 
     # ── issuance ──
     def _udp_key(self, st, sec):

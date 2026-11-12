@@ -39,6 +39,11 @@ as they are; the others close leaks and isolate clients (``rules()``, the notes 
         ip saddr @gw_ruonly fib daddr type local drop                        stage 1: Russia only, not the node
         fib daddr type local meta mark set 0x202 ct mark set ct mark or 0x202 return    the node itself
         ip daddr @gw_nets return                                             other clients: gw_fwd drops
+        (TORRENT-1, only while «Торрент-трекеры и раздачи» is on: ``rules.apply.nft_bt_rules`` — DHT, the connect of a
+         UDP tracker, the plain handshake of BitTorrent — and ``nft_dns_guard`` — DoT, DoH of the public resolvers —
+         drop here, before the marks and TPROXY; the DNS return above takes ANY :53 (``dns_match``), gw_dns DNATs it;
+         gw_out drops the same signatures of the sockets of xray; TORRENT-2: the announce of a plain HTTP tracker in
+         ``nft_bt_rules``, the trackers by address . port — ``nft_tracker_ip_rules``, gw_out6 for xray's IPv6)
         ct state established,related ct mark and 0xffff == 0x200 meta l4proto udp meta mark set 0x200
             tproxy to 127.0.0.1:12345 accept
         ct state established,related ct mark and 0xffff == 0x301 meta l4proto udp meta mark set 0x301
@@ -146,7 +151,7 @@ Why:
     chosen and before TPROXY, a NEW connection of a client in gw_rd (profile ru_direct, lists present) to a
     Russian network (gw_ru — geoip ``direct`` of RoscomVPN, ~15 k ranges) or to an address dnsmasq resolved for a
     «direct» domain (gw_ru_dns) goes directly (0x201) — unless the address belongs to an «always through the
-    exit» domain (gw_force: on a Russian cache, Telegram, GitHub ...). A device blocked by choice is never
+    exit» domain (gw_force: YouTube on a Russian cache, Telegram, GitHub ...). A device blocked by choice is never
     in gw_rd (``rules.apply.rd``); stage 1 dropped the old ``meta mark != 0x2ff``: the fallback block of a group (its
     exits unfit) keeps Russia directly on the kernel's inbounds too, as on xray's (§2.3, Б1); such a device is in
     gw_live only for that (gw_ruonly: no node services). Established connections keep their mark (ct mark).
@@ -793,14 +798,23 @@ def dns_dnat_rules(st):
     there."""
     from . import dns
     ip = addr.dns_ip(st)
-    out = ["ip saddr @gw_nets ip daddr %s meta l4proto { tcp, udp } th dport %d meta mark set ip saddr map @%s"
-           % (ip, DNS_PORT, MAP)]
+    dst = dns_match(st)                                # TORRENT-1: any :53 of a client while the switch is on
+    out = ["ip saddr @gw_nets %smeta l4proto { tcp, udp } th dport %d meta mark set ip saddr map @%s"
+           % (dst, DNS_PORT, MAP)]
     out += v6net.dns_rules(st)                         # V6T (Р-6): gw_aaaa to the dnsmasq with AAAA, ahead of the rest
-    out += ["ip saddr @gw_nets ip daddr %s meta mark %s %s dport %d meta mark set 0x0 dnat to %s:%d"
-            % (ip, _hex(exits.MARK_DIRECT), proto, DNS_PORT, ip, dns.PORT_DIRECT) for proto in ("udp", "tcp")]
-    out += ["ip saddr @gw_nets ip daddr %s %s dport %d meta mark set 0x0 dnat to %s:%d"
-            % (ip, proto, DNS_PORT, ip, dns.PORT) for proto in ("udp", "tcp")]
+    out += ["ip saddr @gw_nets %smeta mark %s %s dport %d meta mark set 0x0 dnat to %s:%d"
+            % (dst, _hex(exits.MARK_DIRECT), proto, DNS_PORT, ip, dns.PORT_DIRECT) for proto in ("udp", "tcp")]
+    out += ["ip saddr @gw_nets %s%s dport %d meta mark set 0x0 dnat to %s:%d"
+            % (dst, proto, DNS_PORT, ip, dns.PORT) for proto in ("udp", "tcp")]
     return out
+
+
+def dns_match(st):
+    """Which DNS of a client the gateway takes (gw_pre returns it before the route marks, gw_dns DNATs it to dnsmasq):
+    ``ip daddr <its own address> `` — or, while «Торрент-трекеры и раздачи» is on (TORRENT-1, rules.apply), ANY address
+    (""): a device with a DNS of its own (8.8.8.8, the provider's) is answered by the dnsmasq of the gateway all the
+    same — the list is not bypassed. The answer comes back from the address it asked (conntrack undoes the DNAT)."""
+    return "" if rules_apply.torrent_on(st) else "ip daddr %s " % addr.dns_ip(st)
 
 
 SPREAD_GUARD_PRE = "meta mark %s meta mark set %s" % (_hex(MARK_SPREAD), _hex(exits.MARK_BLOCK))
@@ -853,8 +867,8 @@ def rules(st, p=None, spoof=None):
     pre += spoof_rules(st) if spoof is None else list(spoof)
     pre += ['ip daddr @gw_nets iifname != "%s" meta ipsec missing drop' % C,
             "ip saddr != @gw_nets return",
-            "ip daddr %s meta l4proto { tcp, udp } th dport %d ct mark set ct mark %s %s return"
-            % (dns, DNS_PORT, nft.OR, K),
+            "%smeta l4proto { tcp, udp } th dport %d ct mark set ct mark %s %s return"
+            % (dns_match(st), DNS_PORT, nft.OR, K),
             "ip daddr %s icmp type echo-request ct mark set ct mark %s %s return" % (dns, nft.OR, K),
             # SEC-3372 З-1: the own ports of the two dnsmasq are not asked past port 53 — a device «всё через выход»
             # would ask kaskad-gw-dnsdirect itself (the direct upstream). Before DNAT (gw_dns is nat -102, this is
@@ -865,6 +879,10 @@ def rules(st, p=None, spoof=None):
             "ip saddr @%s fib daddr type local drop" % RUONLY,       # Б1: only Russia — no services of the node
             "fib daddr type local meta mark set %s ct mark set ct mark %s %s return" % (N, nft.OR, N),
             "ip daddr @gw_nets return"]
+    bt = rules_apply.torrent_on(st)
+    if bt:                                             # TORRENT-1: before the marks and TPROXY — every path of the kernel
+        pre += rules_apply.nft_bt_rules() + rules_apply.nft_dns_guard("ip")
+        pre += rules_apply.nft_tracker_ip_rules("ip")  # TORRENT-2: the trackers of the downloaded list by address
     pre += ["ct state established,related ct mark %s 0xffff == %s meta l4proto udp meta mark set %s "
             "tproxy to %s:%d accept" % (nft.AND, _hex(m), _hex(m), TPROXY_ADDR, port) for m, port in tproxies]
     pre += ["ct state established,related meta mark set ct mark %s 0xffff return" % nft.AND,
@@ -904,6 +922,9 @@ def rules(st, p=None, spoof=None):
     if uid is not None:
         out.append("meta skuid %d ip daddr %s ct direction original meta l4proto { tcp, udp } th dport != %d drop"
                    % (uid, LOOPBACK, DNS_PORT))
+        if bt:                                         # TORRENT-1: what xray sends out itself (direct, AmneziaWG legs)
+            out += rules_apply.nft_bt_rules("meta skuid %d " % uid)
+            out += rules_apply.nft_tracker_ip_rules("ip", "meta skuid %d " % uid)          # TORRENT-2
     out += root_only_rules(p)
     out += ttnet.out_rules(st, p)                      # the ports of the sidecars, the fences of the uids of TT
     # Ш4: the legs with their own address (SNAT by Endpoint), Н4 — the clients from the source of the route; then as before
@@ -1004,6 +1025,9 @@ def rules6_out(uid, st=None):
     if isinstance(uid, int) and not isinstance(uid, bool) and uid > 0:
         out.append("meta skuid %d ip6 daddr %s ct direction original meta l4proto { tcp, udp } th dport != %d drop"
                    % (uid, LOOPBACK6, DNS_PORT))
+        if st is not None and rules_apply.torrent_on(st):     # TORRENT-2: xray's own IPv6, as gw_out for IPv4
+            out += rules_apply.nft_bt_rules("meta skuid %d " % uid)
+            out += rules_apply.nft_tracker_ip_rules("ip6", "meta skuid %d " % uid)
     if st is not None:
         from . import ttnet
         out += ttnet.out6_rules(st, {"uid": uid})

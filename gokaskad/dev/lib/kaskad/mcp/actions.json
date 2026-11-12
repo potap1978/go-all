@@ -338,8 +338,8 @@
     "torrent"
    ],
    "description": {
-    "ru": "Что блокировать: реклама или торренты",
-    "en": "What to block: ads or torrents"
+    "ru": "Что блокировать: реклама или торрент-трекеры и раздачи",
+    "en": "What to block: ads or torrent trackers and transfers"
    }
   },
   "onoff": {
@@ -4207,8 +4207,8 @@
     }
    },
    "description": {
-    "ru": "Блокировка рекламы или торрентов: on/off",
-    "en": "Block ads or torrents: on/off"
+    "ru": "Блокировка рекламы или торрент-трекеров и раздач: on/off",
+    "en": "Block ads or torrent trackers and transfers: on/off"
    }
   },
   "rules_update": {
@@ -6396,6 +6396,50 @@
   "gw events clear": {
    "ru": "Очистить список событий панели — действие человека: кнопка «Очистить» в «Обзоре › События» или kaskadctl; событий в MCP нет",
    "en": "Clearing the event list of the panel is a human action: the button “Clear” in Overview › Events or kaskadctl; MCP has no events"
+  },
+  "gw exit-node add": {
+   "ru": "Добавить ноду выхода — только человек: вход root по SSH (пароль или строка ключа), сверка отпечатка сервера, условия продуктов; SSH-меню или kaskadctl в терминале",
+   "en": "Adding an exit node is for humans only: root sign-in over SSH (a password or a key line), the server fingerprint, the terms of the products; SSH menu or kaskadctl in a terminal"
+  },
+  "gw exit-node list": {
+   "ru": "Список нод выхода — шаг NODE-K1 без MCP (окно панели и инструменты — отдельным шагом); выходы нод видны в exits_list",
+   "en": "The list of exit nodes — step NODE-K1 has no MCP (the panel window and the tools come as a separate step); the exits of nodes are in exits_list"
+  },
+  "gw exit-node show": {
+   "ru": "Нода выхода подробно (и вход в её панель — один раз, человеку в терминале) — не для агента",
+   "en": "An exit node in detail (and the entry of its panel — once, to a person in a terminal) — not for an agent"
+  },
+  "gw exit-node retry": {
+   "ru": "«Проверить снова» для ноды выхода — действие человека в SSH-меню или kaskadctl",
+   "en": "«Check again» of an exit node is a human action: SSH menu or kaskadctl"
+  },
+  "gw exit-node del": {
+   "ru": "Удалить ноду выхода (её выходы из пула, пользователь kaskad с ноды) — только человек",
+   "en": "Deleting an exit node (its exits out of the pool, the user kaskad off the node) is for humans only"
+  },
+  "gw exit-node exit-add": {
+   "ru": "Выдать ещё выход на ноде выхода (продукт и адрес ноды, ключ сразу в пул) — действие человека в панели или kaskadctl",
+   "en": "Giving one more exit on an exit node (the product and an address of the node, the key straight into the pool) is a human action: the panel or kaskadctl"
+  },
+  "gw exit-node exit-del": {
+   "ru": "Удалить выход ноды выхода (его пользователь снимается с продукта на ноде) — только человек",
+   "en": "Deleting an exit of an exit node (its user goes off the product on the node) is for humans only"
+  },
+  "gw exit-node rename": {
+   "ru": "Название ноды выхода — правка человека: меню «⋯» ноды в «Все выходы» или kaskadctl; MCP видит выходы нод в exits_list",
+   "en": "The name of an exit node is a human edit: the menu “⋯” of the exit node in All exits or kaskadctl; MCP sees the exits of exit nodes in exits_list"
+  },
+  "gw exit-node tag": {
+   "ru": "Теги ноды выхода — правка человека: меню «⋯» ноды в «Все выходы» или kaskadctl; в MCP — только чтение",
+   "en": "The tags of an exit node are a human edit: the menu “⋯” of the exit node in All exits or kaskadctl; MCP only reads"
+  },
+  "gw exit-node run": {
+   "ru": "Служебная: шаги установки ноды выхода в службе kaskad-exit-node@<iid> — запускает сама служба, не вручную и не агент",
+   "en": "Internal: the installation steps of an exit node in the service kaskad-exit-node@<iid> — run by the service itself, not by hand or by an agent"
+  },
+  "gw exit-node web-session": {
+   "ru": "Служебная: сессия окна «Добавить ноду выхода» веб-панели — её запускает панель (kaskad-exit-node-add), пароль root — только через её сокет; не вручную и не агентом",
+   "en": "Internal: the session of the web panel window «Add exit node» — started by the panel (kaskad-exit-node-add), the root password only through its socket; not by hand or by an agent"
   }
  },
  "resources": [

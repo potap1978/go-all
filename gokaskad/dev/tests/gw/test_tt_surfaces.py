@@ -580,8 +580,9 @@ DECIDED = {
     ("gw/ops.py", "_needs_xray", "XRAY_BRIDGED"): "tt учтён (стык С-4: мосту нужен xray)",
     ("gw/ops.py", "inbound_install", "XRAY_KINDS"): "tt учтён (стык С-4: XRAY_BRIDGED)",
     ("gw/ops.py", "inbound_install", "XRAY_BRIDGED"): "tt учтён (стык С-4: без xray — отказ)",
-    ("gw/live.py", "full", "XRAY_KINDS"): "tt учтён (стык С-4: XRAY_BRIDGED)",
-    ("gw/live.py", "full", "XRAY_BRIDGED"): "tt учтён (стык С-4: need_xray)",
+    # ALERT-1 Н-70: the rule moved from ``full`` into ``_xray_needed`` (its fallback when the secrets are unreadable)
+    ("gw/live.py", "_xray_needed", "XRAY_KINDS"): "tt учтён (стык С-4: XRAY_BRIDGED)",
+    ("gw/live.py", "_xray_needed", "XRAY_BRIDGED"): "tt учтён (стык С-4: need_xray)",
     ("gw/exits.py", "direct_needed", "XRAY_KINDS"): "tt учтён (стык С-6: XRAY_BRIDGED)",
     ("gw/exits.py", "direct_needed", "XRAY_BRIDGED"): "tt учтён (стык С-6: DNS шлюза TT не берёт)",
     ("rules/apply.py", "", "XRAY_KINDS"): "tt учтён (SOCKS_KINDS)",

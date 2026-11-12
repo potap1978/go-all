@@ -123,6 +123,12 @@ F_APPEARANCE = "files/etc/kaskad/panel/appearance.json"
 F_LAYOUT = "files/etc/kaskad/panel/layout.json"
 F_KEYS = "files/root/.ssh/authorized_keys"
 F_TRAFFIC = "files/var/lib/kaskad/gw/traffic.json"   # stage 1 (T7): the counters of the quotas (gw.pins, §3.5)
+# NODE-K1 (SPEC-exit-node-install-key §7.4 п. 7): the exit nodes go with «exits» — the sources of the exits of the pool:
+# the records and, per node, the gateway's key and the pinned host key (no task, no package). Only when there are nodes:
+# an older Kaskad refuses a file it does not know — a copy without nodes is as before
+F_NODES = "files/etc/kaskad/nodes/nodes.json"
+F_NODES_DIR = "files/etc/kaskad/nodes/"
+_NODE_FILE = re.compile(r"^(n-[0-9a-f]{8})/(key|key\.pub|known_hosts)$")
 _MONITOR_NAME = re.compile(r"^[0-9A-Za-z._:-]{1,64}\.conf$")
 _TOFU_SERVER = re.compile(r"^[0-9A-Za-z.:\[\]_-]{1,300}\|[0-9A-Za-z.*:\[\]_-]{1,300}$")   # host:port|sni (egress_parse)
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -265,6 +271,7 @@ def collect(runner, parts=PARTS, st=None):
         tofu = _tofu_export()
         if tofu is not None:
             files[F_TOFU] = tofu
+        files.update(_nodes_export())
     cfg_keys = (BOT_KEYS if "bot" in parts else ()) + (GITHUB_KEYS if "github" in parts else ()) + \
         (GATEWAY_KEYS if "gateway" in parts else ())
     if cfg_keys:
@@ -305,6 +312,9 @@ def summary(files, parts):
         ru = len([l for l in (files.get(F_POOL_RU) or "").splitlines() if l.strip()])
         if ru:
             out["exits"]["ru_keys"] = ru
+        nodes = (_json(files.get(F_NODES), {}) or {}).get("nodes")
+        if isinstance(nodes, list) and nodes:
+            out["exits"]["nodes"] = len(nodes)
     if "forwards" in parts:
         out["forwards"] = {"forwards": len(st.get("forwards") or []),
                            "names": len([l for l in (files.get(F_ALIASES) or "").splitlines() if "=" in l]),
@@ -516,6 +526,8 @@ def _text(t):
 def _known(rel):
     if rel in (F_STATE, F_SECRETS, F_POOL, F_POOL_RU, F_SUBS, F_TOFU, F_ALIASES, F_CONFIG, F_PANEL, F_APPEARANCE, F_LAYOUT, F_KEYS,
                F_TRAFFIC):
+        return True
+    if rel == F_NODES or (rel.startswith(F_NODES_DIR) and _NODE_FILE.match(rel[len(F_NODES_DIR):])):
         return True
     return rel.startswith(F_MONITORS) and bool(_MONITOR_NAME.match(rel[len(F_MONITORS):]))
 
@@ -744,6 +756,8 @@ def _row(p, f, h):
                                 if busy else "")}
     if p == "exits":
         what = tr("backup.row.exits", keys=f["keys"], subs=f["subs"])
+        if f.get("nodes"):
+            what += tr("backup.row.exits_nodes", nodes=f["nodes"])
         busy = h.get("keys") or h.get("subs")
         return {"action": "replace" if busy else ("add" if f["keys"] or f["subs"] else "none"),
                 "text": what + (tr("backup.row.exits_here", keys=h["keys"], subs=h["subs"]) if busy else "")}
@@ -1331,6 +1345,44 @@ def _tofu_import(text):
         util.atomic_write(paths.egress_tofu_done(), "", 0o600)
 
 
+def _nodes_export():
+    """{rel: text} of the exit nodes (F_NODES and the files of each node) — empty when there is none."""
+    from .gw.nodes import store as nstore
+    if not nstore.exists():
+        return {}
+    doc = nstore.load()
+    if not doc["nodes"]:
+        return {}
+    out = {F_NODES: util.json_text(doc)}
+    for n in doc["nodes"]:
+        for name in ("key", "key.pub", "known_hosts"):
+            t = _read(os.path.join(nstore.node_dir(n["id"]), name))
+            if t:
+                out[F_NODES_DIR + n["id"] + "/" + name] = t
+    return out
+
+
+def _nodes_import(files):
+    """The exit nodes of the copy in place of this gateway's (nodes.json replaced; the files of every node of the copy
+    written 0600 in its directory 0700). A copy without nodes leaves the nodes here as they are. -> how many."""
+    from .gw.nodes import store as nstore
+    doc = _json(files.get(F_NODES), None)
+    if not isinstance(doc, dict) or not isinstance(doc.get("nodes"), list):
+        return 0
+    nodes = [n for n in doc["nodes"] if isinstance(n, dict) and nstore.NID.match(str(n.get("id") or ""))]
+    with nstore.locked():
+        for rel, t in sorted(files.items()):
+            m = _NODE_FILE.match(rel[len(F_NODES_DIR):]) if rel.startswith(F_NODES_DIR) else None
+            if m is None or not any(n["id"] == m.group(1) for n in nodes):
+                continue
+            d = nstore.node_dir(m.group(1))
+            os.makedirs(d, 0o700, exist_ok=True)
+            os.chmod(d, 0o700)
+            util.atomic_write(os.path.join(d, m.group(2)), t, 0o600)
+        nstore.save(dict(doc, nodes=nodes))
+    return len(nodes)
+
+
 def _apply_exits(ctx):
     from .gw import exits, exitsubs
     pool = [l.strip() for l in (ctx.files.get(F_POOL) or "").splitlines() if l.strip()]
@@ -1364,6 +1416,9 @@ def _apply_exits(ctx):
     else:
         raise KaskadError(tr("backup.err.pool_busy"))
     exitsubs.timer_sync(ctx.runner, exitsubs.load())
+    nodes = _nodes_import(ctx.files)
+    if nodes:
+        ctx.log(tr("backup.log.exits_nodes", nodes=nodes))
     if ru:                                              # the Russian keys counted too (REV-s1-q4 П2)
         ctx.log(tr("backup.log.exits_ru", keys=len(pool) + len(ru), ru=len(ru), subs=len(doc["subs"])))
     else:

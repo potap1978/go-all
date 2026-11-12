@@ -194,8 +194,10 @@
     if (body !== undefined) {
       init.method = "POST";
       init.headers["X-Kaskad-Admin"] = "1";
-      init.headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(body);
+      // o.text — тело строкой как есть (пароль root окна «Добавить ноду выхода»: сервер читает его в буфер, JSON нет)
+      init.headers["Content-Type"] = o.text ? "text/plain; charset=utf-8" : "application/json";
+      init.body = o.text ? String(body) : JSON.stringify(body);
+      if (o.keep) init.keepalive = true;                 // переживает закрытие вкладки (отмена добавления ноды при уходе)
     }
     let r;
     try { r = await f("api/setup/" + path, init); }
@@ -396,7 +398,7 @@
       if (im.bak) { closeBackup(); im.view = "found"; }
       setTimeout(() => { try { document.getElementById("qs-main").focus({ preventScroll: true }); } catch (e) { /* нет каркаса */ } }, 0);
     }
-    ["exits", "dns", "conn"].forEach(stop);
+    ["exits", "nodes", "dns", "conn"].forEach(stop);
     if (ENTER[kind]) ENTER[kind]();
     const sc = document.getElementById("qs-scroll");
     if (sc) sc.scrollTop = 0;
@@ -482,7 +484,8 @@
     D.footGrid.toggleAttribute("data-wide", !!view.wide);
     D.footRow.replaceChildren(...footKids(view.foot || {}));
     D.footRow.setAttribute("data-stage", kind);          // чей этап внизу (проход этапов в layout_scan --walk)
-    const layerOpen = !!(S.sheet || S.modal), opener = layerOpen && !D.layer && f ? f.k : null;   // data-k кнопки, открывшей окно
+    // S.nodeWin — окно «Добавить ноду выхода» (nodes-host.js: свой слой в <body>, фокус ведёт само)
+    const layerOpen = !!(S.sheet || S.modal || S.nodeWin), opener = layerOpen && !D.layer && f ? f.k : null;   // data-k кнопки, открывшей окно
     layers.replaceChildren(...[S.sheet ? sheet() : null, S.modal ? modal() : null].filter(Boolean));
     D.root.inert = layerOpen;                            // под окном ничего не нажимается и не получает фокус
     restore(f);
@@ -1230,8 +1233,16 @@
     if (p.port.random && !busy && !p.installed) return t("pr.portAuto", { t: p.title });
     return (busy && p.port.free ? p.port.free : p.port.port) + "/" + arr(p.port.protos).join(",");
   }
-  // ghCard убран (2026-11-07): ключ GitHub больше не требуется для ядра AmneziaWG
-
+  function ghCard(gh, after) {
+    const u = ui("gh"), res = S.res["github-key"];
+    const save = async (force) => { const r = await step("github-key", { key: (u.key || "").trim(), force: !!force }); if (r.ok) { u.key = ""; if (after) after(); } };
+    const missing = gh.state === "none";
+    const kids = [cardHead(missing ? t("pr.ghMissing") : t("pr.ghBad"), missing ? t("pr.ghMissingS") : t("pr.ghBadS"), { icon: "key", tone: "warning" }),
+      h("div", { class: "qs-field__row" }, input("gh-key", u.key, (v) => { u.key = v; }, { mono: true, ph: matchMedia("(max-width: 400px)").matches ? "github_pat_…" : t("pr.ghPh"), aria: t("pr.ghPh"), bad: !!(res && !res.ok), enter: () => save(false), type: "password" }),
+        btn(t("c.check"), "tertiary", () => save(false), { busy: !!S.busy["github-key"], disabled: !(u.key || "").trim(), k: "gh-check" }))];
+    if (res) kids.push(res.ok ? note(res.state === "partial" ? "warning" : "success", res.state === "partial" ? res.text : t("pr.ghSaved")) : resNote(res, { onAction: (a) => save(!!a.force) }));
+    return card({ "data-hl-target": "gh" }, kids);
+  }
   VIEW.protocols = () => {
     const pend = modePending();
     if (pend) return pend;
@@ -1277,6 +1288,7 @@
     const ports = chosen.map(portText).filter(Boolean).join(" · ");
     main.push(h("p", { class: "qs-small qs-line qs-ports", "data-hl-target": "summary", title: ports || null }, h("span", { class: "qs-dot", "data-tone": "warning" }, icon("shield", 12)),
       h("span", { text: ports ? t("pr.fw") : t("pr.pickOne") })));
+    if (awg && gh.ask) main.push(ghCard(gh, () => reload("protocols-plan")));
     if (done && u.view === "pick") main.push(resNote(done, { ok: false }));
     const todo = chosen.filter((p) => !p.installed);
     // «Пропустить» — пока «Дальше» значит «Установить» (или закрыта): пропуск идёт дальше без установки
@@ -1396,7 +1408,92 @@
     const via = ((d && d.route) || {}).via || "pool";
     return arr(d && d.exits).length && via !== "direct" && via !== "block" ? "exits" : "direct";
   }
-  function startExitsPoll() { reload("exits"); every("exits", 10, () => { if (!running(["exits-add"])) reload("exits"); }); }
+  function startExitsPoll() { reload("exits"); reload("nodes"); every("exits", 10, () => { if (!running(["exits-add"])) { reload("exits"); reload("nodes"); } }); }
+  // ── «Поставить выход на свой сервер» (NODE-WZ): окно «Добавить ноду выхода» панели — тот же файл ../pages/nodes.js,
+  // хозяин — nodes-host.js (компоненты панели и слой окна) и API /api/setup/ux/nodes… (обработчики панели за сессией
+  // мастера, kaskad.setup.web). Ноды — строками списка «Добавлено» поля ключа; пока нода ставится — опрос раз в 3 с;
+  // её выходы пришли в пул — список выходов заново: «Дальше» открывается, как после ключа.
+  const nodesList = () => arr(S.res.nodes && S.res.nodes.nodes);
+  const nodeSig = (list) => JSON.stringify(list.map((n) => [n.id, !!n.running, !!n.halted, n.step, arr(n.exits).length]));
+  RELOAD.nodes = async () => {
+    let r;
+    try { r = await api("ux/nodes", undefined, { own: true }); } catch (e) { return; }       // связь вернётся — следующий опрос
+    if (r.status !== 200 || !r.body || !r.body.ok || cur() !== "exits") return;
+    const was = S.res.nodes ? nodeSig(nodesList()) : null;
+    S.res.nodes = r.body;
+    if (was !== null && was !== nodeSig(nodesList())) reload("exits");
+    if (nodesList().some((n) => n.running)) { if (!S.timers.nodes) every("nodes", 3, () => reload("nodes")); } else stop("nodes");
+    render();
+  };
+  // ответ /api/setup/ux/nodes… -> тело {ok, …} или отказ в форме ApiError панели (message, code, data — их ждёт окно)
+  function nodeCall(path, body, o) {
+    return api("ux/nodes" + path, body, Object.assign({ own: true }, o || {})).then((r) => {
+      if (r.status === 200 && r.body && r.body.ok) return r.body;
+      const b = r.body || {};
+      throw Object.assign(new Error(b.error || t("sys.error")), { status: r.status, code: b.code || (b.data || {}).reason || "http", data: b.data || {} });
+    }, (e) => { if (e && e.sys && window.KaskadNodeAdd) window.KaskadNodeAdd.close(); throw e; });   // сессии нет — окно закрыть
+  }
+  const NODE_API = {
+    list: () => nodeCall(""),
+    add: (b) => nodeCall("/add", b),
+    state: (b) => nodeCall("/add/state", b),
+    answer: (b) => nodeCall("/add/answer", b),
+    password: (text) => nodeCall("/add/password", text, { text: true }),                  // «sid\nпароль» строкой
+    cancel: (b, keep) => nodeCall("/add/cancel", b, { keep: !!keep }),
+    retry: (id) => nodeCall("/" + encodeURIComponent(id) + "/retry", {}),
+  };
+  let nodeHost = null, nodeLoad = null;
+  function nodeFiles() {
+    if (window.KaskadNodeAdd && window.KaskadNodeHost) return Promise.resolve();
+    if (nodeLoad) return nodeLoad;
+    let v = "";
+    try { const me = document.querySelector('script[src*="setup.js"]'); v = me ? (new URL(me.src).searchParams.get("v") || "") : ""; } catch (e) { v = ""; }
+    const q = v ? "?v=" + encodeURIComponent(v) : "";
+    nodeLoad = load("../pages/nodes-i18n-ru.js" + q).then(() => (LANG === "en" ? load("../pages/nodes-i18n-en.js" + q).catch(() => null) : null))
+      .then(() => load("nodes-host.js" + q)).then(() => load("../pages/nodes.js" + q));
+    nodeLoad.catch(() => { nodeLoad = null; });
+    return nodeLoad;
+  }
+  function nodeHostOf() {
+    const ND = Object.assign({}, (window.KASKAD_I18N_ADD || {}).nodes || {}, LANG === "en" ? (window.KASKAD_I18N_ADD_EN || {}).nodes || {} : {});
+    const fill = (s, vars) => String(s).replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m));
+    const nt = (key, vars) => (Object.prototype.hasOwnProperty.call(ND, key) ? fill(ND[key], vars) : t(key, vars));
+    const kit = window.KaskadNodeHost.kit({ t: nt, fmtDur: mmss, layer: (on) => { S.nodeWin = on; render(); } });
+    return Object.assign(kit, { t: nt, tn: (key, n, vars) => fill(plural(n, nt(key)), Object.assign({ n }, vars)), api: NODE_API,
+      exits: () => arr(exitsData() && exitsData().exits), loadExits: () => RELOAD.exits(), groups: () => [],
+      onClosed: () => { S.nodeWin = false; reload("exits"); reload("nodes"); render(); } });
+  }
+  // o.again = {host, port} — окно сразу на этот адрес (Н-99); кнопка зовёт без него (событие нажатия — не o)
+  function openNodeWin(o) {
+    const again = o && o.again ? { again: o.again } : {};
+    return nodeFiles().then(() => {
+      if (!nodeHost || nodeHost.lang !== LANG) nodeHost = Object.assign(nodeHostOf(), { lang: LANG });
+      window.KaskadNodeAdd.open(nodeHost, again);
+    }, () => toast(t("sys.error")));
+  }
+  // поломка — как в панели (app.js ndBad): служба остановилась и ждёт человека, или состояние не из хода установки и не
+  // «готова» (отказ, не поставилась, …) — такая нода не «ставится» (Н-99: отказ висел «ставится… 1 из 5»)
+  const ND_GOING = ["check", "transfer", "installing", "binding", "legs", "ready", "purging"];
+  const nodeBad = (n) => !!n.halted || (!!n.state && ND_GOING.indexOf(n.state) < 0);
+  // строка ноды в «Добавлено»: имя (или адрес) · «нода выхода» · состояние; ниже — её выходы. Удаляют ноду в панели
+  function nodeUxRow(n, d) {
+    const pool = arr(d && d.exits), mine = arr(n.exits).map((e) => pool.find((x) => x.id === e.id)).filter(Boolean);
+    const live = mine.filter((x) => x.usable).length, ring = n.ring || {};
+    const row = { id: "node:" + n.id, kind: "node", name: n.name || n.host, type: t("ex.nodeType"), noDel: true,
+      host: arr(n.exits).map((e) => e.name).filter(Boolean).join(", ") || arr(n.products).map((p) => (p && p.id === "govless" ? "goVLESS" : "goAmnezia Pro")).join(" · ") };
+    if (nodeBad(n)) {
+      // слово и причина сервера (state_text) и код; «Проверить снова»: отказ или откат установки (на ноде ничего
+      // Kaskad не оставил) — окно на тот же адрес, новая сессия (запись отказа сервер убирает сам, flow._same_host);
+      // остановка службы — её «Проверить снова» (flow.retry), как в панели
+      const text = String(n.text || t("ex.nodeFail")), code = String(n.code || "");
+      const anew = !n.halted && (n.state === "refused" || n.state === "failed");
+      return Object.assign(row, { status: "err", statusText: code && text.indexOf(code) < 0 ? text + " · " + code : text, retryText: t("ex.nodeAgain"),
+        retry: anew ? () => openNodeWin({ again: { host: n.host, port: n.port } }) : () => NODE_API.retry(n.id).then(() => reload("nodes"), (e) => toast(e.message)) });
+    }
+    if (n.running || !mine.length) return Object.assign(row, { status: "wait", statusText: t("ex.nodeRun", { n: Number(ring.stage) || 1 }) });
+    if (!live) return Object.assign(row, { status: "err", statusText: t("ex.nodeDown") });
+    return Object.assign(row, { status: "ok", statusText: live === mine.length ? tn("ex.nodeUp", live).replace("{n}", live) : t("ex.nodeSome", { a: live, n: mine.length }) });
+  }
   RELOAD.exits = async () => {                         // опрос: сбой одного ответа не стирает список ключей
     try {
       const r = await api("step/exits", {});
@@ -1486,7 +1583,7 @@
         status: st === "ok" ? "ok" : "err", statusText: st === "ok" ? "" : (e.text || ""), busy: u.deleting === e.id ? t("ex.deleting") : "",
         retry: st === "ok" ? null : () => reload("exits"), onDel: () => delExitRow(() => step("exit-del", { id: e.id }), e.id, e.name || e.id) };
     });
-    return subs.concat(keys);
+    return subs.concat(nodesList().map((n) => nodeUxRow(n, d)), keys);       // выходы ноды — в её строке (source: node)
   }
   // × подписки — тот же вопрос, что в панели (app.js subDeleteChoice): «Удалить с её ключами / Оставить ключи в пуле /
   // Отмена»; ключ подписки выбран маршрутом по умолчанию — предупреждение (R-333i З1)
@@ -1524,7 +1621,8 @@
     if (!u.ux.input || u.uxLang.input !== LANG) {
       if (u.ux.input) u.ux.input.destroy();
       u.uxLang.input = LANG; u.uxSig = "";
-      u.ux.input = X.exitsInput({ lang: LANG, rows: [],
+      // список «Добавлено» (ноды, подписки, ключи) — в карточке ноды над полем ключа (NODE-WZ: нода — первый путь)
+      u.ux.input = X.exitsInput({ lang: LANG, rows: [], listApart: true,
         api: { preview: (b) => api("step/exits-preview", { text: String(b.key || "").trim() }).then((r) => { if (r.status === 200 && r.body.ok) return r.body.data || {}; throw stepErr(r.body); }),
           // подписка уже добавлена — «Добавить» закрыта (предпроверка мастера, R-333i П3)
           checkSub: (b) => api("step/exits-preview", { text: String(b.url || "").trim() }).then((r) => { if (r.status === 200 && r.body.ok) return { already: !!(r.body.data || {}).sub_already, text: r.body.text || "" }; throw stepErr(r.body); }),
@@ -1533,22 +1631,40 @@
         onError: (e, retry) => { if (e && e.code === "github_key") { u.ghRetry = retry; render(); } } });
     }
     // строки перерисовываются, только когда поменялись (опрос раз в 10 с не трогает кнопки под фокусом)
-    const rows = exitUxRows(d), sig = JSON.stringify(rows.map((x) => [x.id, x.name, x.keys, x.type, x.host, x.status, x.statusText, x.busy]));
+    const rows = exitUxRows(d), sig = JSON.stringify(rows.map((x) => [x.id, x.name, x.keys, x.type, x.host, x.status, x.statusText, x.busy, !!x.retry, x.retryText || ""]));
     if (sig !== u.uxSig) { u.uxSig = sig; u.ux.input.set(rows, 0); }
     return u.ux.input.el;
   }
+  // первый путь (владелец 12.11): своя нода выхода — карточка с главной кнопкой окна «Добавить ноду выхода»; список
+  // «Добавлено» (ноды, подписки, ключи) — здесь же
+  function nodeCard(d) {
+    const u = ui("exits"), list = arr(d && d.exits), field = exitsUx(d);
+    const kids = [cardHead(t("ex.nodeH"), t("ex.nodeS"), { icon: "server" }),
+      h("div", { class: "qs-btns" }, btn(t("ex.nodeGo"), "primary", openNodeWin, { k: "ex-node-go", icon: "server" })),
+      u.ux && u.ux.input && u.ux.input.el === field ? u.ux.input.list : null];
+    if (list.some((e) => e.kind === "xray" || e.kind === "vless")) kids.push(h("p", { class: "qs-small", "data-k": "ex-vless-ping", text: t("ex.vlessPing") }));   // T-M6-qs330c №3
+    return card({ "data-k": "ex-node" }, kids);
+  }
+  // второй путь — ключ или подписка: «Уже есть ключ или подписка?» строкой, поле — по нажатию; ключи или подписки уже
+  // есть (или ключ добавляется) — раскрыто само, пока его не свернули
   function keysCard(d) {
-    const u = ui("exits"), list = arr(d && d.exits), j = running(["exits-add"]), add = S.res["exits-add"];
+    const u = ui("exits"), j = running(["exits-add"]), add = S.res["exits-add"];
+    const own = arr(d && d.exits).some((e) => !e.source) || arr(d && d.sub_rows).length > 0;
+    const open = typeof u.keysOpen === "boolean" ? u.keysOpen : !!(own || j);
     const kids = [exitsUx(d)];
     if (j) kids.push(liveList(t("ex.liveRun"), arr(j.items), { timer: true, started: j.started }), ...runningNote(j));
     // ключ GitHub для первого ключа AmneziaWG: карточка здесь, после ключа — та же попытка ещё раз (текст в поле)
     if (!j && add && add.error && add.error.code === "github_key") {
-      kids.push(note("warning", t("ex.ghNeed"), add.error.text));
+      kids.push(note("warning", t("ex.ghNeed"), add.error.text),
+        ghCard({ state: "none" }, () => { const again = u.ghRetry; S.res["exits-add"] = null; u.ghRetry = null; render(); if (again) again(); }));
     }
     const busy = jobRunning() && !j ? note("warning", t("ex.busyOther"), "", { icon: "clock" }) : null;
     if (busy) kids.push(busy);
-    if (list.some((e) => e.kind === "xray" || e.kind === "vless")) kids.push(h("p", { class: "qs-small", "data-k": "ex-vless-ping", text: t("ex.vlessPing") }));   // T-M6-qs330c №3
-    return h("div", { class: "qs-stack", "data-hl-target": "keys" }, kids);
+    // поле не уходит из страницы, только прячется: набранное и компонент живут (чистка u.ux — по isConnected)
+    return h("div", { class: "qs-stack", "data-k": "ex-keys", "data-hl-target": "keys" },
+      h("div", { class: "qs-details" }, h("button", { type: "button", class: "qs-details__t", "aria-expanded": open ? "true" : "false", "aria-controls": "ex-keys-b", "data-k": "ex-keys-t",
+        on: { click: () => { u.keysOpen = !open; render(); } } }, icon("chevron-right", 14), t("ex.keysT"))),
+      h("div", { id: "ex-keys-b", "data-k": "ex-keys-b", hidden: !open }, h("div", { class: "qs-stack" }, kids)));
   }
   VIEW.exits = () => {
     const u = ui("exits"), d = exitsData();
@@ -1559,6 +1675,8 @@
     // выбор — две карточки в ряд (на 1100–1260 не три узких столбца), на телефоне — столбцом
     const main = [h("div", { class: "qs-grid-2 qs-grid-pick", role: "radiogroup", "aria-label": t("head.exits"), "data-hl-target": "choice" },
       opt("direct", t("ex.direct"), t("ex.directD")), opt("exits", t("ex.exits"), t("ex.exitsD"), true))];
+    // «Через выходы»: первой — своя нода выхода (владелец 12.11), под ней — хостинги, ниже — ключ или подписка
+    if (u.choice === "exits") main.push(nodeCard(d));
     // пока выходов нет — откуда их взять (UX-333 §1, №45)
     if (d && !arr(d.exits).length && !arr(d.sub_rows).length) main.push(noServerLine());
     const res = S.res["exits-choice"];
@@ -1576,7 +1694,9 @@
       if (wk && u.warnSeen !== wk) main.push(warnNote(add, { btns: [btn(t("c.gotIt"), "tertiary", () => { u.warnSeen = wk; render(); }, { sm: true, k: "ex-warn-ok" })] }));
       if (d && arr(d.exits).length) main.push(routeCard(d));
       const total = d ? arr(d.exits).length : 0;
-      nextBtn = total || running(["exits-add"]) ? { disabled: !!running(["exits-add"]) } : { disabled: true, hint: t("ex.hintNoKeys") };
+      // нода ставится, выходов ещё нет — «Дальше» откроется сама, когда её выходы придут в пул (NODE-WZ)
+      const nodeRun = nodesList().some((n) => n.running && !nodeBad(n));     // отказ — не «ставится» (Н-99)
+      nextBtn = total || running(["exits-add"]) ? { disabled: !!running(["exits-add"]) } : { disabled: true, hint: t(nodeRun ? "ex.hintNodeRun" : "ex.hintNoKeys") };
     } else if (u.choice === "direct") {
       nextBtn = { busy: !!S.busy["exits-choice"], act: async () => { const r = await step("exits-choice", { choice: "direct" }); if (r.ok) next(); } };
     } else nextBtn = { disabled: true };               // выбор ещё не определён (ждём данные) — молча ничего не шлём
@@ -1821,7 +1941,7 @@
     if (u.tplErr) {
       const e = u.tplErr.error || {};
       const again = () => loadTemplates(!!u.tplErr.more);
-      if (e.code === "github_key") out.push(note("warning", t("dm.tplErr"), e.text));
+      if (e.code === "github_key") out.push(note("warning", t("dm.tplErr"), e.text), ghCard({ state: "none" }, again));
       else out.push(resNote(u.tplErr, { retry: again }));
     }
     if (u.tplLoading === "list") out.push(h("p", { class: "qs-small", role: "status", "aria-live": "polite", text: tp ? t("c.loading") : t("dm.tplLoading") }));
@@ -2733,13 +2853,13 @@
     try { await start(); } catch (e) { if (!e.sys) showSys("noconn"); }
   }
   // режим просмотра для разработки (только ?mock=1 вне секретного пути)
-  window.KaskadSetup = MOCK ? { S, ui, render, step, stage, loadState, onJob, enter, reload, showSys, setOffline, toast, prepMove, stop } : undefined;
+  window.KaskadSetup = MOCK ? { S, ui, render, step, stage, loadState, onJob, enter, reload, showSys, setOffline, toast, prepMove, stop, openNodeWin } : undefined;
   function load(src) {
     return new Promise((ok, no) => { const el = document.createElement("script"); el.src = src; el.onload = ok; el.onerror = no; document.head.append(el); });
   }
   function go() {
     if (!MOCK) { boot(); return; }
-    load("../dev-mock-install.js").catch(() => null).then(() => load("dev-mock-setup.js")).then(() => load("../dev-mock-ux.js").catch(() => null))
+    load("../dev-mock-install.js").catch(() => null).then(() => load("dev-mock-setup.js")).then(() => load("../dev-mock-ux.js").catch(() => null)).then(() => load("../dev-mock-nodes.js").catch(() => null))
       .then(() => load("dev-view-setup.js").catch(() => null))
       .then(() => (LANG === "en" ? load("../dev-mock-en.js").catch(() => null) : null)).then(boot, () => { MOCK = false; boot(); });
   }

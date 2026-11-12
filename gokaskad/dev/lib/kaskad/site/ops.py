@@ -422,6 +422,10 @@ def status(runner, st=None):
             and any(k in gm.CLIENT_HOST_KINDS for k in gm.enabled_kinds(st)),     # some protocol on gives such keys
             "host": gm.public_host(st) or None,         # REV-3318a З7: «оставить ключи на IP: kaskadctl gw host <IP>»
             "links_warning": _links_warning(),          # R-3318a п. 2: the links on a self-signed certificate
+            # ALERT-1 п. 4 (Н-56): what the open mode answers with in fact (the domain / Let's Encrypt for the IP / the
+            # node's) — None when it is off; the inbounds installed that stay on the node's self-signed one
+            "panel_cert": conf.served_cert() if pub else None,
+            "node_kinds": [k for k in model.USE_KINDS if gm.inbound(st, k) is not None and not (act and s["use"][k])],
             # 3.3.7.5 круг 3: what «Сменить домен» and «Убрать домен» do to the links of people and the way in
             "people_links": pl, "people_warn": {"clear": people_warn(pl, "clear"), "change": people_warn(pl, "change")},
             "renew": {"by": rb or None}, "deps": {"certbot": acme.have_certbot(runner)}, "email": s["acme_email"]}

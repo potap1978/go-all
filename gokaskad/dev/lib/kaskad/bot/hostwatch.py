@@ -63,6 +63,7 @@ class HostWatch(object):
         self.sig = None
         self.disk_at = None
         self.hour_at = None
+        self.cert_sig = None    # hostprobe.cert_sig of the last minute: changed — the certificates read again
         self.level = None       # (level, since) of host-health.json
         self.unsent = []        # [(ts, line)] the alerts Telegram did not take yet
 
@@ -94,9 +95,13 @@ class HostWatch(object):
             if self.hour_at is None or not 0 <= mono - self.hour_at < HOUR:
                 every.append("hour")
                 self.hour_at = mono
+            csig = hostprobe.cert_sig(st)             # ALERT-1 п. 1 (= collect._host_eval): renewed — read now
+            if "hour" not in every and csig != self.cert_sig:
+                every.append("certs")
+            self.cert_sig = csig
             raw = hostprobe.read({"st": st}, mono, every)
         else:                                         # off: nothing is read (§4 A5 п. 1), the rules go «na off»
-            raw, self.hour_at = {}, None              # (= collect._host_eval); on again — the hour set at once
+            raw, self.hour_at, self.cert_sig = {}, None, None      # (= collect._host_eval); on again — the hour set
         notify = model.notify(st)
         lvl = notify.get("host_level")
         ctx = {"owner": "bot", "push": notify.get("push") or {}, "host_level": lvl if lvl in ("crit", "warn")

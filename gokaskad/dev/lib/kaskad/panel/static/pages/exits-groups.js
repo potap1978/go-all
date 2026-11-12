@@ -109,6 +109,8 @@
   // группе цели (Kit.confirmAction o.applied: тост «перенесён», а не «Нет связи… повторите» с 409 на повторе)
   const movedTo = (id, gid) => () => K.load("exits").then(() => { const r = rowOf(typeof id === "function" ? id() : id); return !!r && r.group === gid; });
   const movedText = (how) => (how === "applied" ? t("kit.appliedCut") : "");
+  // тост итога кнопок «сразу» (перенос, удаление группы и ключа, «Стандарт», «В запас»…) — после перечитывания
+  // (fresh.then), не рядом с прежней карточкой (бэклог 3.3.7.18, T-3318-recheck2)
   // имя протокола выхода через xray — как exits.PROTO_TITLES сервера и EXIT_PROTO ядра: «Hysteria2», не заглавными (бриф
   // fix п. 6); вид 3.3.5 «vless» и xray без протокола — VLESS; неизвестное — как есть, без заглавных
   const PROTO_TITLE = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", trusttunnel: "TrustTunnel" };
@@ -254,7 +256,7 @@
     ca = track(Kit.confirmAction({ label: t("ep.stdBtn"), anywayLabel: t("ep.stdBtnLow"), kind: "tertiary", md: true,
       dis: () => unsavedWhy(gid), readRev, reread, dry: () => K.API.policy.reset({ preset, group: gid }, true),
       run: (rev) => K.API.policy.reset({ preset, group: gid, rev }), impact: impact([t("ep.stdLine")]),
-      onDone: (res, how) => { reread(); if (how === "ok") { d.close(); K.toast(t("ep.stdDone"), "", "success"); } } }));
+      onDone: (res, how) => { const fresh = Promise.resolve(reread()); if (how === "ok") { d.close(); fresh.then(() => K.toast(t("ep.stdDone"), "", "success")); } } }));
     d.body.append(ca.el);
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true })]);
     ca.open();
@@ -1007,7 +1009,7 @@
       impact: impact(backLines(gid, tr, ti, name, r, n)),
       // снятый сторожем после «Вернуть» — «проверяется» до своей проверки (сервер: health unknown): «снова в работе» —
       // только у снятого вручную (REV-groups-exits-all С1)
-      onDone: (res, how) => { if (how === "ok") K.toast(t(backHeld(r) ? "ep.restoredCheck" : "ep.restored", { name }), "", backHeld(r) ? "info" : "success"); reread(); } });
+      onDone: (res, how) => { const fresh = Promise.resolve(reread()); if (how === "ok") fresh.then(() => K.toast(t(backHeld(r) ? "ep.restoredCheck" : "ep.restored", { name }), "", backHeld(r) ? "info" : "success")); } });
     if (ca.el && ca.el.classList) ca.el.classList.add("ge-backw");
     return { el: ca.el, host };
   }
@@ -1944,7 +1946,7 @@
       if (!name) { inp.setAttribute("aria-invalid", "true"); err.textContent = t("kit.nameEmpty"); inp.focus(); return; }
       try {
         await K.API.groups.add({ name, role: st.role, allow_duplicate: dup || undefined, rev: readRev() });
-        d.close(); K.toast(t("ep.groupAdded", { g: name }), "", "success"); reread();
+        d.close(); Promise.resolve(reread()).then(() => K.toast(t("ep.groupAdded", { g: name }), "", "success"));
       } catch (e) {
         const k = Kit.errKind(e);
         if (k === "dup") { err.replaceChildren(el("span", { text: t("kit.dupQ", { name }) }), U.btn(t("kit.dupYes"), "tertiary", () => go(true))); return; }
@@ -2051,16 +2053,21 @@
       throw x;
     });
     const label = () => t(st.drop ? "ep.delGroupKeys" : "ep.delGroup");
+    let gname = "";                                      // имя группы в миг «Удалить» (тост «Группа «…» удалена»)
     const ca = Kit.confirmAction({ get label() { return label(); }, anywayLabel: t("ep.delGroupLow"), kind: "dsoft", md: true, del: true,
       // выходы уезжают в группу «Куда перенести» — как окно переноса (moveDialog): у группы-цели или у выхода группы
       // несохранённые правки (квота в листе выхода) — сначала сохранить или отменить
       dis: () => (!st.need ? t("kit.counting") : st.drop ? ((st.need.uses || []).indexOf("subs") >= 0 ? t("ep.delRuSubs") : st.drop.map(exUnsaved).find(Boolean) || "")
         : (st.need.exits && st.need.exits.length ? unsavedWhy(st.to) || st.need.exits.map(exUnsaved).find(Boolean) || "" : "")), readRev, reread,
       dry: () => call({ dry: 1 }).catch((e) => (Kit.errKind(e) === "changed" && st.need ? call({ dry: 1 }) : Promise.reject(e))),
-      run: (rev) => call({ rev }),
+      // имя для тоста — в миг нажатия: после записи (и проверки «применилось ли») группы в свежей политике уже нет
+      run: (rev) => { gname = groupLabel(gid); return call({ rev }); },
       // у удаления с ключами — строка «Удалятся ключи: …» до строк «кто куда»
       impact: (res) => impact(st.drop ? [t("ep.delDropLine", { list: st.drop.map((id) => "«" + exitName(id) + "»").join(", ") })] : [])(res),
-      onDone: (res, how) => { reread(); if (how === "ok" || how === "gone") { delete forms[gid]; d.close(); if (how === "ok") K.toast(t(st.drop ? "ep.groupDeletedKeys" : "ep.groupDeleted", { g: groupLabel(gid) }), "", "success"); } } });
+      // бэклог 3.3.7.18 (REV-3318-recheck-fix №3): связь оборвалась на записи (удаление с ключами через домен — xray
+      // перезапускается в запросе) — группы нет в свежей политике: удалена (ключи уходят раньше группы, policy_ops)
+      applied: () => K.load("policy").then(() => !groupOf(gid)),
+      onDone: (res, how) => { const g = gname || groupLabel(gid), fresh = Promise.resolve(reread()); if (how === "ok" || how === "gone" || how === "applied") { delete forms[gid]; d.close(); if (how !== "gone") fresh.then(() => K.toast(t(st.drop ? "ep.groupDeletedKeys" : "ep.groupDeleted", { g }), movedText(how), "success")); } } });
     d.body.append(ca.el);
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true })]);
     const draw0 = drawFields;
@@ -2082,7 +2089,7 @@
       dis: () => (!st.id ? t("ep.pickExit") : unsavedWhy(gid, rowOf(st.id) && rowOf(st.id).group)), readRev, reread,
       dry: () => K.API.exits.move(st.id, { group: gid }, true), run: (rev) => withConsent((b) => K.API.exits.move(st.id, b), { group: gid, rev }),
       applied: movedTo(() => st.id, gid),
-      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok" || how === "applied") { d.close(); K.toast(t("ep.moved", { name: exitName(st.id), g: groupLabel(gid) }), movedText(how), "success"); } } }));
+      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { const fresh = Promise.resolve(reread()); if (how === "ok" || how === "applied") { d.close(); fresh.then(() => K.toast(t("ep.moved", { name: exitName(st.id), g: groupLabel(gid) }), movedText(how), "success")); } } }));
     const list = cand.length ? radioLive(cand.map((r) => {
       const why = unsavedWhy(r.group);
       return { v: r.id, title: r.name, desc: t("ep.fromGroup", { g: groupLabel(r.group) }) + (why ? " · " + why : ""), chips: [stateChip(r)], dis: !!why };
@@ -2112,7 +2119,7 @@
       dis: () => (!st.to ? t("ep.pickGroup") : unsavedWhy(r.group, st.to) || exUnsaved(id)), readRev, reread,
       dry: () => K.API.exits.move(id, body(), true), run: (rev) => withConsent((b) => K.API.exits.move(id, b), Object.assign(body(), { rev })),
       applied: () => movedTo(id, st.to)(),
-      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok" || how === "applied") { d.close(); K.toast(t("ep.moved", { name: r.name, g: groupLabel(st.to) }), movedText(how), "success"); } } }));
+      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { const fresh = Promise.resolve(reread()); if (how === "ok" || how === "applied") { d.close(); fresh.then(() => K.toast(t("ep.moved", { name: r.name, g: groupLabel(st.to) }), movedText(how), "success")); } } }));
     const here = (g) => { const i = g.tiers.findIndex((x) => x.id === r.tier); return t("ep.moveHere", { s: i < 0 ? "" : g.role === "ru" ? t("ep.ru.stepN", { n: i + 1 }) : tierLabel(g.tiers[i], i) }).replace(/,\s*$/, ""); };
     const btns = [];
     const blocks = (mine === "ru" ? ["ru", "abroad"] : ["abroad", "ru"]).map((role) => {
@@ -2160,7 +2167,7 @@
       dis: () => unsavedWhy(gid, "main") || exUnsaved(id), readRev, reread,
       dry: () => K.API.exits.move(id, { group: "main" }, true), run: (rev) => withConsent((b) => K.API.exits.move(id, b), { group: "main", rev }),
       applied: movedTo(id, "main"),
-      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { reread(); if (how === "ok" || how === "applied") { d.close(); K.toast(t("ep.moved", { name, g: groupLabel("main") }), movedText(how), "success"); } } }));
+      impact: impact([t("ep.pinsMove")]), onDone: (res, how) => { const fresh = Promise.resolve(reread()); if (how === "ok" || how === "applied") { d.close(); fresh.then(() => K.toast(t("ep.moved", { name, g: groupLabel("main") }), movedText(how), "success")); } } }));
     const d = K.openDialog({ icon: "split", title: t("ep.removeTitle", { name }), blocks: [U.p(t("ep.removeText", { g: groupLabel(gid), main: groupLabel("main") })), ca.el],
       onClose: () => actionsLive.delete(ca) });
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true })]);
@@ -2662,7 +2669,7 @@
       kv(t("ep.country"), r.country ? r.country.code : "—")];
     const rev = readRev;
     const dis = () => unsavedWhy(g) || exUnsaved(id);
-    const done = (okKey) => (res, how) => { reread(); if (how === "ok" && okKey) K.toast(t(okKey, { name: r.name }), "", "success"); if (how === "gone") K.toast(t("kit.goneElse"), "", "info"); };
+    const done = (okKey) => (res, how) => { Promise.resolve(reread()).then(() => { if (how === "ok" && okKey) K.toast(t(okKey, { name: r.name }), "", "success"); if (how === "gone") K.toast(t("kit.goneElse"), "", "info"); }); };
     if (r.country && r.country.was) {
       const acc = trackD(Kit.confirmAction({ label: t("ep.countryAccept"), anywayLabel: t("ep.countryAcceptLow"), dis, readRev: rev, reread, dry: () => K.API.exits.country(id, { accept: true }, true),
         run: (x) => K.API.exits.country(id, { accept: true, rev: x }), impact: impact([]), onDone: done("ep.countryDone") }));
@@ -2691,7 +2698,9 @@
         dry: () => K.API.exits.enabled(id, { on: !r.enabled }, true), run: (x) => K.API.exits.enabled(id, { on: !r.enabled, rev: x }), impact: impact([]), onDone: done(r.enabled ? "ep.disabled" : "ep.enabled") })).el,
       trackD(Kit.confirmAction({ label: t("ep.delKey"), anywayLabel: t("ep.delKeyLow"), kind: "dsoft", del: true, dis, readRev: rev, reread, question: t("ep.delKeyQ", { name: r.name }),
         dry: () => K.API.exits.del(id, null, true), run: (x) => K.API.exits.del(id, x), impact: impact([]),
-        onDone: (res, how) => { reread(); if (how === "ok" || how === "gone") { if (sheet) sheet.close(); K.toast(how === "ok" ? t("ep.keyDeleted", { name: r.name }) : t("kit.gone"), how === "ok" && res && typeof res.text === "string" ? res.text : "", how === "ok" ? "success" : "info"); } } })).el,
+        // как «Удалить ключ» плитки (T-3318-recheck-fix2 №3): обрыв на записи — ключа нет в свежем списке: удалён
+        applied: () => K.load("exits").then(() => !rowOf(id)),
+        onDone: (res, how) => { const fresh = Promise.resolve(reread()); if (how === "ok" || how === "gone" || how === "applied") { if (sheet) sheet.close(); fresh.then(() => K.toast(how === "gone" ? t("kit.gone") : t("ep.keyDeleted", { name: r.name }), how === "applied" ? t("kit.appliedCut") : how === "ok" && res && typeof res.text === "string" ? res.text : "", how === "gone" ? "info" : "success")); } } })).el,
     ];
     kids.push(el("div", { class: "kk-eg-dacts", "data-hold-row": "eg-detail:" + id }, ...acts));
     return kids;

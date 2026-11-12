@@ -44,7 +44,8 @@
 //               выхода» > 56 px (Д2b, D-3315-view-adr-r2 «Д1, пустота»).
 //   rggrid    — «Выходы › Группы» [rg] (3.3.7.15 F14, HANDOFF-regroup «Ширина → сетка»): подтверждение «Разложить
 //               заново» на части ≥ 880 — полоски слева, итог справа, кнопки у правого края; уже — итог под полосками.
-//   exend     — «Выходы › Все выходы», компьютер: переключатель вида и «Добавить ключ» не у правого края строки, перенесённый
+//   exend     — «Выходы › Все выходы», компьютер: переключатель вида и последняя из «Добавить ноду выхода» / «Добавить ключ»
+//               не у правого края строки, перенесённый
 //               «+» — не под переключателем справа (3.3.7.14, Claude Design r1 «вправо», Е2/Е3; на 1000 «Крупнее»).
 //   headaxis  — шапка компьютера не в одну линию: центры логотипа, заголовка и кнопок расходятся > 2 px (UI-3).
 //   subnav    — раздел с подменю: второй уровень шире 0,8 первого (и шире 200 — эталон r4 на ≥ 2000) или отстоит от бокового меню > 24 px (владелец 20.10, UI-5).
@@ -82,6 +83,8 @@
 //               пункта «Ждут настроек», хотя пометки пришли (П1).
 //   (3.3.7.15 Д1, сверка Claude Design №13 r2) psgrid — ещё: отметка полосы сети шлюза ближе 6 px к краю сегмента, подпись
 //               сегмента срезана краем (Ш3, Ш4); pcrow — строка пометки «… желательно выдать заново» срезана (Н8);
+//   (Н-6 T-3318-recheck) psgrid — ещё: подпись полосы MTU шире своего сегмента или на другой подписи полосы; метка
+//               «сейчас» варианта порта и сети растянута шире своих слов;
 //   psneed    — подтверждение с ?ps=hit: «Сначала скачайте свои настройки…» не над кнопками подвала (Н10);
 //   pswait    — «Пользователи» с пометками: слова «ждёт настроек» срезаны, а не значок; имя срезано рядом с несжатой меткой (П1);
 //   subfit    — «Настройки» на 1440×900: подменю ниже области раздела (вопрос V2: «этап 3» в строку, зазор групп 8).
@@ -649,9 +652,12 @@ const CHECK = `(() => {
   // второй строки; в одной строке между ними зазор 10 px (на телефоне строка — столбик, там не проверяется)
   if (de.dataset.device !== 'phone') for (const bar of document.querySelectorAll('.kk-ex__bar')) {
     if (skip(bar) || !vis(bar)) continue;
-    const b = bar.getBoundingClientRect(), dn = bar.querySelector('.kk-pp__dn'), add = bar.querySelector('.kk-ex__add');
-    const a = add && vis(add) ? add.getBoundingClientRect() : null, d = dn && vis(dn) ? dn.getBoundingClientRect() : null;
-    if (a && Math.abs(a.right - b.right) > 1.5) out.push(['exend', name(add), '«Добавить ключ» ' + Math.round(a.left) + '…' + Math.round(a.right) + ', правый край строки ' + Math.round(b.right)]);
+    // владелец 12.11: кнопок две — «Добавить ноду выхода» (главная) и «Добавить ключ»; у правого края — последняя, зазор
+    // 10 px — от переключателя вида до первой
+    const b = bar.getBoundingClientRect(), dn = bar.querySelector('.kk-pp__dn'), adds = [...bar.querySelectorAll('.kk-ex__add')].filter(vis);
+    const add = adds[0], last = adds[adds.length - 1];
+    const a = add ? add.getBoundingClientRect() : null, z = last ? last.getBoundingClientRect() : null, d = dn && vis(dn) ? dn.getBoundingClientRect() : null;
+    if (z && Math.abs(z.right - b.right) > 1.5) out.push(['exend', name(last), '«' + last.textContent.trim() + '» ' + Math.round(z.left) + '…' + Math.round(z.right) + ', правый край строки ' + Math.round(b.right)]);
     if (d && a && Math.abs((d.top + d.bottom) - (a.top + a.bottom)) / 2 < Math.min(d.height, a.height) / 2) { if (Math.abs(a.left - d.right - 10) > 1.5) out.push(['exend', name(dn), 'вид → «+»: ' + Math.round(a.left - d.right) + ' px вместо 10']); }
     else if (d && Math.abs(d.right - b.right) > 1.5) out.push(['exend', name(dn), 'переключатель вида ' + Math.round(d.left) + '…' + Math.round(d.right) + ', правый край строки ' + Math.round(b.right)]);
   }
@@ -1188,6 +1194,20 @@ const PSGRID = `(() => { const out = [], R = (e) => e.getBoundingClientRect(), p
     const tw = document.createTreeWalker(sg, NodeFilter.SHOW_TEXT), tr = [];
     for (let n; (n = tw.nextNode());) { const rg = document.createRange(); rg.selectNodeContents(n); tr.push(...[...rg.getClientRects()].filter((x) => x.width > 0.5)); }
     if (tr.some((x) => x.left < r.left - 0.5 || x.right > r.right + 0.5)) out.push(['psgrid', '.gx-gwr__s', 'подпись сегмента срезана краем: «' + sg.textContent.trim() + '»']); }
+  // Н-6 (T-3318-recheck, 390): полоса MTU — aria-hidden, общие детекторы её не видят: подпись в сегменте не шире его («S4 30»
+  // в 14–35 px срезалась до «1»), подписи полосы не друг на друге; метка «сейчас» варианта порта и сети — по словам, а не во
+  // всю ширину столбика телефона (было 284 px при словах 41)
+  const mtu = box.querySelector('.gx-mtu'), mrs = [];
+  if (mtu) for (const n of mtu.querySelectorAll('.gx-mtu__top > span, .gx-mtu__ax > span, .gx-mtu__seg, .gx-mtu__lab')) {
+    for (const x of n.childNodes) { if (x.nodeType !== 3 || !x.textContent.trim()) continue;
+      const rg = document.createRange(); rg.selectNodeContents(x); const q = rg.getBoundingClientRect(); if (q.width > 0.5) mrs.push({ n, q, s: x.textContent.trim() }); } }
+  for (const L of mrs) { const sg = L.n.closest('.gx-mtu__seg'), c = sg && getComputedStyle(L.n).position !== 'absolute' ? R(sg) : null;
+    if (c && (L.q.left < c.left - 0.5 || L.q.right > c.right + 0.5)) out.push(['psgrid', '.gx-mtu__seg', 'подпись полосы MTU «' + L.s + '» шире сегмента: ' + px(L.q.width) + ' из ' + px(c.width) + ' px']); }
+  for (let i = 0; i < mrs.length; i++) for (let j = i + 1; j < mrs.length; j++) { const A = mrs[i].q, B = mrs[j].q;
+    if (Math.min(A.right, B.right) - Math.max(A.left, B.left) > 1 && Math.min(A.bottom, B.bottom) - Math.max(A.top, B.top) > 1) out.push(['psgrid', '.gx-mtu', 'подписи полосы MTU друг на друге: «' + mrs[i].s + '» и «' + mrs[j].s + '»']); }
+  for (const c of box.querySelectorAll('.kb2-pp__b > b > .gx-chip')) { if (!c.getClientRects().length) continue;
+    const rg = document.createRange(); rg.selectNodeContents(c); const tw = rg.getBoundingClientRect().width, cs = getComputedStyle(c), w = R(c).width;
+    if (w > tw + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + 4) out.push(['psgrid', '.kb2-pp__b .gx-chip', 'метка «' + c.textContent.trim() + '» растянута: ' + px(w) + ' px при словах ' + px(tw) + ' px']); }
   return out; })()`;
 const PEND_CHECK = `(() => { const bar = document.querySelector('#pendHost > .gx-pend'); if (!bar) return [['pend', '#pendHost', 'нет полосы ожидания']];
   const pg = document.querySelector('#main > .gx-page:not([hidden])'); if (!pg) return [];
@@ -1235,6 +1255,8 @@ const PSVIEWS = [["awg2", "inbounds", PSOPEN("awg2", true)], ["vless", "inbounds
 // 3.3.7.15 Д1 (Н10): подтверждение, когда администратор подключён через WireGuard (мок ?ps=hit) — «Сначала скачайте…» над
 // кнопками подвала (на телефоне подвал column-reverse ставил её под ними)
 PSVIEWS.push(["wg+hit", "inbounds", PSVIEWS[2][2], "ps=hit"]);
+// Н-6 (T-3318-recheck): S4 12 (как AmneziaWG на стенде) — сегмент 14–16 px, подпись «S4 12» над полосой, а не срезанная «1»
+PSVIEWS.push(["awg2-s4", "inbounds", PSOPEN("awg2", false), "ps=s4small"]);
 // 3.3.7.17 V6T V6: «IPv6 для устройств» (pages/v6.js) — окно из строки «Шлюза» с включённым выключателем («Что изменится» по
 // прогону, протоколы доски r2: мок v6k=board), окно «недоступно» (v6=kernel) и блок «Сеть» окна WireGuard (v6=on) — на 8
 // ширинах UI-A2 (390…2560) при любом наборе, как детектор доски (stand/logs/R-3317-V6T-V6.md)

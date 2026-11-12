@@ -484,6 +484,92 @@ _GW_RULES += [
      lambda g: ([_m(_S6, "@" + g[0]), _m(_D6, "@" + g[1], "!="), _m({"&": [_CTMARK, _hx(g[2])]}, _hx(g[3])),
                  {"snat": {"addr": g[4]}}], [g[0], g[1]])),
 ]
+def _raw(off, ln, value):
+    """``@th,OFF,LEN VALUE`` as nft -j prints it; the kernel loads at most 128 bits into one register and an offset of
+    at most 255 bytes — beyond that real nft refuses the rule, so does this fake."""
+    off, ln = int(off), int(ln)
+    if ln not in (32, 64, 96, 128) or off % 8 or off // 8 > 255 or int(value, 16) >> ln:
+        raise NftError("Error: raw payload @th,%d,%d %s is not loadable" % (off, ln, value))
+    return _m({"payload": {"base": "th", "offset": off, "len": ln}}, int(value, 16))
+
+
+def _doff(doff, off):
+    """TCP data right after the header: the offset of the raw payload is the data offset (32-bit words) * 32 bits."""
+    d = int(doff)
+    if not 5 <= d <= 15 or int(off) != d * 32:
+        raise NftError("Error: tcp doff %s does not put the data at bit %s" % (doff, off))
+    return _m({"payload": {"protocol": "tcp", "field": "doff"}}, d)
+
+
+def _uid(g):
+    return [_m({"meta": {"key": "skuid"}}, int(g))] if g else []
+
+
+def _pieces(text):
+    """``@th,A,L 0x… @th,B,M 0x… `` — each piece loadable, each right after the one before it."""
+    out, at = [], None
+    words = text.split()
+    for i in range(0, len(words), 2):
+        off, ln = words[i][len("@th,"):].split(",")
+        if at is not None and int(off) != at:
+            raise NftError("Error: the pieces of the payload do not follow each other: %s" % text)
+        at = int(off) + int(ln)
+        out.append(_raw(off, ln, words[i + 1]))
+    return out
+
+
+def _addr_ports(family, text):
+    """``ip daddr . th dport { A . P, … }`` as nft -j prints it: a concatenation against a set of concatenations."""
+    elems = []
+    for item in text.split(", "):
+        a, p = item.split(" . ")
+        ip = ipaddress.ip_address(a)
+        if (ip.version == 6) != (family == "ip6"):
+            raise NftError("Error: datatype mismatch, expected %s address: %s" % (family, a))
+        elems.append({"concat": [str(ip), _port(p)]})
+    return _m({"concat": [{"payload": {"protocol": family, "field": "daddr"}},
+                          {"payload": {"protocol": "th", "field": "dport"}}]}, {"set": elems})
+
+
+_GW_RULES += [
+    # TORRENT-1 (kaskad/rules/apply.py nft_bt_rules, nft_dns_guard; gw/net.py dns_match): while «Торрент-трекеры и
+    # раздачи» is on — the signatures of BitTorrent (gw_pre, gw_tun6, gw_out with the uid of xray), DoT and DoH, any :53
+    (r"^(?:meta skuid (\d+) )?meta l4proto udp @th,(\d+),(\d+) (0x[0-9a-f]+) drop$",
+     lambda g: (_uid(g[0]) + [_m(_L4, "udp"), _raw(g[1], g[2], g[3]), {"drop": None}], [])),
+    (r"^(?:meta skuid (\d+) )?tcp doff (\d+) @th,(\d+),(\d+) (0x[0-9a-f]+) drop$",
+     lambda g: (_uid(g[0]) + [_doff(g[1], g[2]), _raw(g[2], g[3], g[4]), {"drop": None}], [])),
+    # TORRENT-2: the announce of a plain HTTP tracker — a start longer than one register, loaded in pieces that follow
+    # each other right after the TCP header
+    (r"^(?:meta skuid (\d+) )?tcp doff (\d+) ((?:@th,\d+,\d+ 0x[0-9a-f]+ ){2,4})drop$",
+     lambda g: (_uid(g[0]) + [_doff(g[1], g[2].split(",")[1])] + _pieces(g[2]) + [{"drop": None}], [])),
+    (r"^(?:meta skuid (\d+) )?meta l4proto \{ tcp, udp \} (ip|ip6) daddr \. th dport \{ ([0-9a-f.:, ]+) \} drop$",
+     lambda g: (_uid(g[0]) + [_m(_L4, {"set": ["tcp", "udp"]}), _addr_ports(g[1], g[2]), {"drop": None}], [])),
+    (r"^meta l4proto \{ tcp, udp \} th dport (\d+) drop$",
+     lambda g: ([_m(_L4, {"set": ["tcp", "udp"]}), _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[0])),
+                 {"drop": None}], [])),
+    (r"^(ip|ip6) daddr \{ ([0-9a-f.:, ]+) \} meta l4proto \{ tcp, udp \} th dport (\d+) drop$",
+     lambda g: ([_m({"payload": {"protocol": g[0], "field": "daddr"}},
+                    {"set": [str(ipaddress.ip_address(x)) for x in g[1].split(", ")]}),
+                 _m(_L4, {"set": ["tcp", "udp"]}), _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[2])),
+                 {"drop": None}], [])),
+    (r"^meta l4proto \{ tcp, udp \} th dport 53 ct mark set ct mark %s %s return$" % (_OR, _HEX),
+     lambda g: ([_m(_L4, {"set": ["tcp", "udp"]}), _m({"payload": {"protocol": "th", "field": "dport"}}, 53),
+                 {"mangle": {"key": _CTMARK, "value": {"|": [_CTMARK, _hx(g[0])]}}}, _RET], [])),
+    (r"^ip saddr @(\w+) meta l4proto \{ tcp, udp \} th dport (\d+) meta mark set ip saddr map @(\w+)$",
+     lambda g: ([_m(_SADDR, "@" + g[0]), _m(_L4, {"set": ["tcp", "udp"]}),
+                 _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[1])),
+                 {"mangle": {"key": _MMARK, "value": {"map": {"key": _SADDR, "data": "@" + g[2]}}}}], [g[0], g[2]])),
+    (r"^ip saddr @(\w+) meta mark %s (tcp|udp) dport (\d+) meta mark set %s dnat to %s:(\d+)$" % (_HEX, _HEX, _IP),
+     lambda g: ([_m(_SADDR, "@" + g[0]), _m(_MMARK, _hx(g[1])),
+                 _m({"payload": {"protocol": g[2], "field": "dport"}}, _port(g[3])),
+                 {"mangle": {"key": _MMARK, "value": _hx(g[4])}},
+                 {"dnat": {"addr": g[5], "port": _port(g[6])}}], [g[0]])),
+    (r"^ip saddr @(\w+) (tcp|udp) dport (\d+) meta mark set %s dnat to %s:(\d+)$" % (_HEX, _IP),
+     lambda g: ([_m(_SADDR, "@" + g[0]), _m({"payload": {"protocol": g[1], "field": "dport"}}, _port(g[2])),
+                 {"mangle": {"key": _MMARK, "value": _hx(g[3])}},
+                 {"dnat": {"addr": g[4], "port": _port(g[5])}}], [g[0]])),
+]
+
 _GW_RULES = [(re.compile(rx), fn) for rx, fn in _GW_RULES]
 
 

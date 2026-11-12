@@ -21,11 +21,14 @@ the like restarted xray inside the request, the answer died with it («Нет с
   every write route that reaches such a child (``script_env``) is MUST or KEEP; outside the panel — no token."""
 
 import contextlib
+import importlib
 import inspect
 import io
 import os
 import re
+import sys
 import threading
+import tokenize
 import unittest
 from unittest import mock
 
@@ -52,6 +55,8 @@ def marked(r):
 
 # the writes that must answer first: (method, a regex the pattern of the route matches)
 MUST = [
+    ("DELETE", r"^/api/gw/nodes/"),         # NODE-W1: the exits of the node out of the pool (flow.delete → ops.exit_del)
+    ("POST", r"^/api/gw/nodes/.*/exits$"),  # NODE-U1: «Добавить выход» — the key of the node into the pool (ops.exit_add)
     ("POST", r"^/api/gw/users$"), ("DELETE", r"^/api/gw/users/"), ("PUT", r"^/api/gw/users/.*/route$"),
     ("PUT", r"^/api/gw/users/.*/enabled$"), ("POST", r"^/api/gw/devices$"), ("DELETE", r"^/api/gw/devices/"),
     ("PUT", r"^/api/gw/devices/.*/access$"), ("PUT", r"^/api/gw/devices/.*/route$"),
@@ -106,6 +111,10 @@ NONE = [
     ("POST", r"^/api/gw/users/.*/(page|sub)$"), ("PUT", r"^/api/scheme/layout$"), ("POST", r"^/api/gw/trace$"),
     ("POST", r"^/api/setup/(login|logout|move|lang|stage|ux/)"), ("POST", r"^/api/bot/(check|test)$"),
     ("POST", r"^/api/mcp/keys$"), ("DELETE", r"^/api/mcp/keys/"), ("POST", r"^/api/host/"), ("PUT", r"^/api/host/"),
+    # NODE-W1: the window «Добавить ноду выхода» talks to its session process (the exits come into the pool later, from
+    # the service kaskad-exit-node@ — out of the panel); «Проверить снова» starts that service; «Показать доступ»
+    ("POST", r"^/api/gw/nodes/add(/state|/answer|/password|/cancel)?$"), ("POST", r"^/api/gw/nodes/.*/(retry|access)$"),
+    ("PATCH", r"^/api/gw/nodes/\(\?P<id>[^/]*$"),     # NODE-W5: the name and the tags of a node — a label, nothing applied
 ]
 
 
@@ -120,28 +129,106 @@ def deferred(r):
         return False
 
 
+_TEXT = {tokenize.STRING, tokenize.COMMENT} | set(getattr(tokenize, n) for n in (
+    "FSTRING_START", "FSTRING_MIDDLE", "FSTRING_END", "TSTRING_START", "TSTRING_MIDDLE", "TSTRING_END") if hasattr(tokenize, n))
+_FROM = re.compile(r"^[ \t]*from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+\(?([\w, \t]+)\)?", re.M)
+_IMPORT = re.compile(r"^[ \t]*import[ \t]+([\w.]+)(?:[ \t]+as[ \t]+(\w+))?", re.M)
+
+
+def code_of(src):
+    """``src`` without its strings and comments (blanks in their place): REV-3318-recheck-fix №4 — the walk found
+    «Адреса сервера» and IPv6 through the WORDS of the docstring of ``api._after_scope`` («``ops.script_env``»)."""
+    rows = [list(x) for x in src.splitlines(True)]
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
+    except (tokenize.TokenError, SyntaxError):
+        return src
+    for tok in toks:
+        if tok.type not in _TEXT:
+            continue
+        (r0, c0), (r1, c1) = tok.start, tok.end
+        for r in range(r0, r1 + 1):
+            row = rows[r - 1]
+            for i in range(c0 if r == r0 else 0, c1 if r == r1 else len(row)):
+                if row[i] != "\n":
+                    row[i] = " "
+    return "".join("".join(x) for x in rows)
+
+
+def imported_in(fn, code):
+    """The names an import INSIDE ``fn`` gives (``from ..gw import ops as gops``, ``from . import exitsubs``): REV №4 —
+    move and the delete of a group reach the script of the pool only through such lazy imports."""
+    base = fn.__module__ or ""
+    mod = sys.modules.get(base)
+    pkg = base if hasattr(mod, "__path__") else base.rpartition(".")[0]
+    out = {}
+    for where, what in _FROM.findall(code):
+        try:
+            m = importlib.import_module(where, pkg) if where.strip(".") else \
+                importlib.import_module(pkg.rsplit(".", len(where) - 1)[0] if len(where) > 1 else pkg)
+        except (ImportError, ValueError):
+            continue
+        for part in what.split(","):
+            name, _, alias = part.strip().partition(" as ")
+            name, alias = name.strip(), alias.strip() or name.strip()
+            if not name:
+                continue
+            obj = getattr(m, name, None)
+            if obj is None:
+                try:
+                    obj = importlib.import_module("." + name, m.__name__)
+                except ImportError:
+                    obj = None
+            if obj is not None:
+                out[alias] = obj
+    for full, alias in _IMPORT.findall(code):
+        try:
+            m = importlib.import_module(full)
+        except ImportError:
+            continue
+        if alias:
+            out[alias] = m
+        else:
+            out[full.split(".")[0]] = sys.modules.get(full.split(".")[0])
+    return out
+
+
 def reaches(fn, needle, depth=4, seen=None):
-    """``fn`` names ``needle`` (``script_env(``) in its source or in a function of kaskad it calls, ``depth`` deep —
-    the walk of ``test_panel_contract.applies``."""
+    """``fn`` names ``needle`` (``script_env(``) in its CODE (strings and comments are not code) or in a function of
+    kaskad it calls — through its module or an import inside it, ``depth`` deep (the walk of
+    ``test_panel_contract.applies``). A call through a table (``backup._apply_exits``, the steps of the wizard) is not
+    a call the walk sees — ``THROUGH_A_TABLE`` below."""
     fn = inspect.unwrap(fn) if callable(fn) else fn
     seen = set() if seen is None else seen
     if fn in seen:
         return False
     seen.add(fn)
     try:
-        src = inspect.getsource(fn)
+        src = code_of(inspect.getsource(fn))
     except (OSError, TypeError):
         return False
     if needle in src:
         return True
     if depth == 0:
         return False
-    g = getattr(fn, "__globals__", {})
+    g = dict(getattr(fn, "__globals__", {}))
+    g.update(imported_in(fn, src))
     names = [getattr(g.get(mod), attr, None) for mod, attr in re.findall(r"\b([a-z_]\w*)\.([a-z_]\w*)\b", src)
              if inspect.ismodule(g.get(mod))]
     names += [g.get(n) for n in re.findall(r"(?<![.\w])([a-z_]\w*)\(", src)]
     return any(inspect.isfunction(f) and (f.__module__ or "").startswith("kaskad")
                and reaches(f, needle, depth - 1, seen) for f in names)
+
+
+# REV-3318-recheck-fix №4: the writes the walk must find reaching the script of the pool (MUST: the child gets the token)
+THROUGH_A_CHILD = [("POST", r"^/api/gw/exits$"), ("DELETE", r"^/api/gw/exits/"), ("POST", r"^/api/gw/exit-subs$"),
+                   ("DELETE", r"^/api/gw/exit-subs/"), ("POST", r"^/api/gw/exits/.*/move$"),
+                   ("DELETE", r"^/api/gw/groups/")]
+# …and the ones that reach it through a TABLE the walk cannot follow: (method, route, the function of the table that runs
+# the script) — they keep the restart inside the request (KEEP)
+THROUGH_A_TABLE = [("POST", r"^/api/backup/import$", "kaskad.backup", "_apply_exits"),
+                   ("POST", r"^/api/setup/step/", "kaskad.setup.steps", "s_exits_add"),
+                   ("POST", r"^/api/setup/step/", "kaskad.setup.steps", "s_exit_del")]
 
 
 def lists_of(r):
@@ -196,13 +283,36 @@ class MarkedTest(unittest.TestCase):
         rs = load_routes()
         child = [r for r in rs if reaches(r.handler, "script_env(", depth=5)]
         names = sorted((r.method, r.pattern) for r in child)
-        for need in (("POST", r"^/api/gw/exits$"), ("DELETE", r"^/api/gw/exits/"), ("POST", r"^/api/gw/exit-subs$"),
-                     ("DELETE", r"^/api/gw/exit-subs/")):
-            self.assertTrue([1 for m, p in names if m == need[0] and re.search(need[1], p)], (need, names))
+        # REV-3318-recheck-fix №4: move and the delete of a group (lazy imports) found and MUST — answer_first taken
+        # off one of them, its line moved to KEEP or NONE — fails here
+        for need in THROUGH_A_CHILD:
+            got = [r for r in child if r.method == need[0] and re.search(need[1], r.pattern)]
+            self.assertTrue(got, (need, names))
+            self.assertEqual([(r.pattern, lists_of(r), deferred(r)) for r in got if lists_of(r) != ["MUST"] or not deferred(r)],
+                             [], need)
         self.assertEqual(["%s %s" % (r.method, r.pattern) for r in child
                           if lists_of(r) not in (["MUST"], ["KEEP"])], [])
         self.assertEqual(["%s %s" % (r.method, r.pattern) for r in child if lists_of(r) == ["MUST"] and not deferred(r)],
                          [], "MUST through a child: the token comes only from the scope (answer_first, _xray_after)")
+        # through a table: its function reaches the script — the route is KEEP (the restart inside, the answer after it)
+        for method, rx, mod, name in THROUGH_A_TABLE:
+            self.assertTrue(reaches(getattr(importlib.import_module(mod), name), "script_env(", depth=5), (mod, name))
+            got = [r for r in rs if r.method == method and re.search(rx, r.pattern)]
+            self.assertTrue(got, (method, rx))
+            self.assertEqual([(r.pattern, lists_of(r)) for r in got if lists_of(r) != ["KEEP"] or deferred(r)], [], rx)
+
+    def test_the_walk_reads_code_not_words(self):
+        """REV-3318-recheck-fix №4: «Адреса сервера» and IPv6 reached the script only through the words of a docstring —
+        the walk reads the code: a name in a string or a comment is no call, an import inside the function is."""
+        self.assertFalse(reaches(api._after_scope, "script_env(", depth=0))      # its docstring names ops.script_env
+        self.assertIn("script_env", inspect.getsource(api._after_scope))
+        rs = load_routes()
+        for method, rx in (("PUT", r"^/api/gw/addresses/in$"), ("PUT", r"^/api/gw/v6$")):
+            got = [r for r in rs if r.method == method and re.search(rx, r.pattern)]
+            self.assertTrue(got, rx)
+            self.assertEqual([r.pattern for r in got if reaches(r.handler, "script_env(", depth=5)], [], rx)
+        self.assertEqual(code_of('x = "script_env("  # script_env(\ny = 1\n').split(), ["x", "=", "y", "=", "1"])
+        self.assertTrue(reaches(api.gw_exit_move, "script_env(", depth=5))     # through «from . import …» in exit_move
 
 
 class ScopeTest(unittest.TestCase):

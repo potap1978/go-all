@@ -38,7 +38,7 @@ from .. import nft, secrets, state, sysrun, util
 from ..errors import CONFLICT, USAGE, KaskadError
 from ..gw import model
 from ..i18n import fmt_datetime, tr
-from . import attribution, dat, lists, rfgate, source, store
+from . import attribution, dat, lists, rfgate, source, store, trackers
 from . import apply as rapply
 
 APPLY_LOCK_TIMEOUT = 120.0           # s: the timer's update waits for a long ``gw apply`` of the menu
@@ -230,12 +230,14 @@ def last_status():
 
 def update(runner=None, force=False, http=None, apply_live=True, lock_timeout=APPLY_LOCK_TIMEOUT, log=None):
     """``kaskadctl rules update [--force]`` / the timer. Returns {"ok", "changed", "warnings", "version", "lists",
-    "apply"?}. Raises KaskadError when nothing could be downloaded (the stored lists stay) and LockedError when an
-    update is already running."""
+    "trackers", "apply"?} (``trackers`` — TORRENT-2, rules/trackers.py: the public tracker list, downloaded every time,
+    its own last good copy; a new one is applied while «Торрент-трекеры и раздачи» is on). Raises KaskadError when
+    nothing could be downloaded (the stored lists stay) and LockedError when an update is already running."""
     log = log or util.log_action
     with store.update_lock():
         cur = store.active()
         at = util.now_iso()
+        trk = trackers.update(http)              # TORRENT-2: its own last good copies; never raises
         try:
             res = _fetch_and_store(cur, force, http)
         except KaskadError as e:
@@ -245,6 +247,10 @@ def update(runner=None, force=False, http=None, apply_live=True, lock_timeout=AP
                 log(tr("rules.log.update_failed", error=util.said(getattr(e, "msg", None) or str(e)),
                        kept=tr("rules.log.kept", lists=label(cur)) if cur else ""))
             raise
+        res["trackers"] = dict((k, trk[k]) for k in ("changed", "hosts", "ip4", "ip6"))
+        torrent = rapply.torrent_on(state.load())
+        if torrent:                              # the switch off — the list is not used, its failure is no news
+            res["warnings"].extend(trk["warnings"])
         v = store.active()
         # ⚠РФ: the marks of the lists counted again when they are new, missing or stale — a failure is a warning, the
         # update stays done and the old result stays (REV-SPEC-stage1-fix-21 З-3); written under this update_lock
@@ -264,7 +270,7 @@ def update(runner=None, force=False, http=None, apply_live=True, lock_timeout=AP
                    warnings=("; " + said) if kept else ""))
         elif kept:
             log(tr("rules.log.unchanged", warnings=said))
-    if res["changed"] and apply_live:
+    if apply_live and (res["changed"] or (trk["changed"] and torrent)):
         res["apply"] = apply_system(runner, lock_timeout)
     return res
 

@@ -76,8 +76,8 @@ class EnglishTest(unittest.TestCase):
                 lines = site_cli.status_lines(doc)
                 # the name of the domain is data (IDN as it was typed)
                 self.assertEnglish("\n".join(l.replace("пример", "x") for l in lines), "status")
-            self.assertIn("Domain: not set (everything is on the server’s self-signed certificate). Set: "
-                          "kaskadctl site domain <name>", site_cli.status_lines(DOCS[0]))
+            # ALERT-1 п. 4 (Н-56): not «everything is on the self-signed» — what is served is a line of its own
+            self.assertIn("Domain: not set. Set: kaskadctl site domain <name>", site_cli.status_lines(DOCS[0]))
             self.assertIn("Port 443/tcp: held by the gateway’s xray, but the site is not behind it — the site won’t "
                           "open on the domain: kaskadctl gw vless sync", site_cli.status_lines(DOCS[1]))
             self.assertIn("Certificate: Let’s Encrypt (TEST, staging), valid until Dec 30, 2026 (81 d left), issuer R11",
@@ -248,8 +248,7 @@ class RussianAsBeforeTest(unittest.TestCase):
 
     def test_lines(self):
         with use_lang("ru"):
-            self.assertEqual(site_cli.status_lines(DOCS[0])[0], "Домен: не задан (всё на самоподписанном сертификате "
-                                                                "узла). Задать: kaskadctl site domain <имя>")
+            self.assertEqual(site_cli.status_lines(DOCS[0])[0], "Домен: не задан. Задать: kaskadctl site domain <имя>")
             self.assertEqual(site_cli.port443_line({"free": True}, "site"), "Порт 443/tcp: на нём сайт (nginx).")
             self.assertEqual(site_cli.dns_lines({"state": "none", "ready": False}),
                              ["DNS: A-записи нет ()", "  A: нет; AAAA: нет; адреса сервера: неизвестны",

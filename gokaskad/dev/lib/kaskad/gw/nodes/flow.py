@@ -1,0 +1,1515 @@
+"""An exit node installed by the gateway over SSH (SPEC-exit-node-install-key-2026-11-10, К12, раздел 3, 7.2).
+
+The person's part runs in the command (``add``): Ш1 the host key shown and confirmed BEFORE the password leaves the
+gateway, the probe; the choice (products, modes, ports) checked against what the node has; Ш2 the package; Ш3 the key
+(checked by К4 п. 1–11 — ``kik.make``) and the record «ждёт привязки» (the task file); Ш4 ``--install-key check`` from
+/run (a refusal — nothing on the node); Ш5 the user kaskad and the mediator, the sign-in as kaskad checked, the line
+``kaskad-setup:<iid>`` gone, root closed, the password forgotten. The rest runs as the service
+``kaskad-exit-node@<iid>`` (``run``) that a reboot of the gateway restarts from the step in the task file: Ш6 the
+package (resumed from ``have``), Ш7 the start (a lost answer never starts a second one), Ш9 waiting (a failed poll is
+no failure), Ш10 the binding by the tag (3.5) and the exits into the pool through ``ops.exit_add`` (the key on stdin),
+the legs checked; Ш11 the cleaning (``install-rollback`` if anything changed, ``unenroll`` if the node was not ours).
+
+Secrets: the root password — only in the memory of ``add`` (sshc); the exits — from the result straight to
+``exit_add``; the entries of panels (``access``) — never stored on the gateway: shown once to the person waiting (the
+node keeps result.json 0600 until ``install-ack``; nobody looked within ACCESS_WAIT — acknowledged, the person is told
+how to get a new password). The task file and the journal hold codes, the iid, the node id, the first 8 signs of the
+tag — never a key of an exit, an access, a password or the GitHub key."""
+
+import json
+import os
+import re
+import time
+
+from ... import ghkey, paths, util
+from ...errors import ConflictError, KaskadError, USAGE
+from ...i18n import tr
+from . import kik, pkg, result, scripts, sshc, store
+
+TAG_TTL = 30 * 60                   # 3.5: the tag lives 30 minutes from the key
+CLOCK_SKEW = 300                    # 3.1
+MEM_MIN = 1800                      # К4 п. 15 (MiB)
+DISK_MIN = 2048
+WAIT_TOTAL = 75 * 60                # 3.4
+POLL = 5
+CALL_FAILS_MAX = 120                # Ш6/Ш9: failed calls in a row before the step gives up (each call: 4 tries)
+ACCESS_WAIT = 30 * 60
+PUT_TRIES = 3                       # 3.3: a file whose sum does not match goes again at most three times
+UNIT = "kaskad-exit-node@%s.service"
+SYSTEMD_UNIT = "kaskad-exit-node@.service"
+TIMEOUTS = {"version": 30, "info": 30, "pkg-begin": 30, "pkg-put": 60, "pkg-verify": 300, "install-start": 60,
+            "install-status": 30, "install-result": 60, "install-ack": 30, "install-rollback": 900, "unenroll": 60,
+            "caps": 130, "user-add": 130, "user-del": 130}     # kaskad-node 1.1.0 waits for goInstaller ≤ 120 s
+DEFAULT_DNS = ["1.1.1.1", "1.0.0.1"]   # the default of goAmnezia (lib/export.sh GA_EXPORT_DNS_DEFAULT)
+OS_OK = {"ubuntu": (24, 4), "debian": (12, 0)}
+
+OPS = ("user-add", "user-del")      # Н-75: the actions on a product that stands (``detail.op`` of their refusals)
+
+_now = time.time                    # tests replace these
+_sleep = time.sleep
+
+
+class NodeError(KaskadError):
+    """A step refused or failed: ``ncode`` — the code of К10 (of the node, the installer, the mediator or the gateway),
+    ``detail`` — its detail (foreign values already cleaned)."""
+
+    def __init__(self, ncode, detail=None, message=None):
+        self.ncode, self.detail = ncode, dict(detail or {})
+        super().__init__(message or text(ncode, self.detail), data={"code": ncode, "detail": self.detail})
+
+
+def _hex(n):
+    return os.urandom(n).hex()
+
+
+def new_nid():
+    return "n-" + _hex(4)
+
+
+def new_iid():
+    return _hex(8)
+
+
+def text(code, detail=None, message=None):
+    """The words of a code for a person, in the language of the moment (раздел 7.2 п. 8): our own text by ``code``;
+    the node's ``message`` — only a cleaned detail after it; a step of the product for E_INSTALL_FAILED (К0 п. 11)."""
+    d = dict((k, result.clean(v, 80) if isinstance(v, str) else v) for k, v in (detail or {}).items()
+             if not isinstance(v, (dict, list)))
+    if isinstance(d.get("product"), str):
+        d["product"] = _title(d["product"])
+    if isinstance(d.get("rule"), str) and re.match(r"\A[a-z_]{1,32}\Z", d["rule"]):
+        from ...i18n import has as _has
+        if _has("gw_nodes.rule." + d["rule"]):
+            d["rule"] = tr("gw_nodes.rule." + d["rule"])
+    key = "gw_nodes.code.%s" % code
+    from ...i18n import has, lookup
+    var = _variant(code, d)
+    op = d.get("op") if d.get("op") in OPS else None
+    # U1.2: our words by ``what`` / ``field`` / ``reason`` of a refusal; Н-75: a refusal of giving or removing an exit
+    # (``op``) is not «не поставился» of an installation
+    for k in ([key + "." + var] if var else []) + ([key + "." + op.replace("-", "_")] if op else []):
+        if has(k):
+            key = k
+            break
+    if has(key):
+        words = tr(key, **dict((n, d.get(n, "?")) for n in re.findall(r"\{([a-z_]+)\}", lookup(key) or "")))
+    else:
+        words = tr("gw_nodes.code.other", code=result.clean(code, 40))
+    if code == "E_INSTALL_FAILED" and d.get("step") and d.get("step") != op:
+        words += " " + tr("gw_nodes.code.step", step=d["step"])
+    m = result.clean(message, 200) if message else ""
+    return words + (" " + tr("gw_nodes.code.detail", text=m) if m else "")
+
+
+def _variant(code, d):
+    """The part of the detail that changes the words of a code (U1.2: E_UNSUPPORTED ``what``, E_KEY_FIELD_VALUE
+    ``field`` without ``path``, E_NOT_ALLOWED ``reason``) -> a key suffix [a-z0-9_] or None."""
+    v = None
+    if code == "E_UNSUPPORTED" and isinstance(d.get("what"), str):
+        v = d["what"]
+        if v.startswith("feature:profile-"):
+            d["profile"] = v[len("feature:profile-"):][:16]
+            v = "feature:profile-x"
+    elif code == "E_KEY_FIELD_VALUE" and "path" not in d and isinstance(d.get("field"), str):
+        v = "field_" + d["field"]
+    elif code == "E_NOT_ALLOWED" and isinstance(d.get("reason"), str):
+        v = d["reason"]
+    elif code == "E_CAPS_OLD" and str(d.get("product") or "").lower() == "goinstaller":
+        v = "goinstaller"                           # Н-75: goInstaller itself cannot (or is not there) — not «{product}»
+    if v is None:
+        return None
+    v = re.sub(r"[^a-z0-9]+", "_", v.lower()).strip("_")
+    return v[:40] or None
+
+
+def log(event, **kw):
+    """The journal of the gateway (раздел 9 п. 7): an event with the iid, the node and the code; the tag — 8 signs."""
+    parts = ["GW exit-node %s" % event] + ["%s=%s" % (k, v) for k, v in sorted(kw.items()) if v is not None]
+    util.log_action(" ".join(parts))
+
+
+# ── the person's side ─────────────────────────────────────────────────────
+
+class Ui(object):
+    """What ``add`` asks and says (the CLI gives the terminal; the tests — their answers). ``choose`` — numbered
+    choices only (the owner's rule: «1) Да  2) Нет  Выбор [1]:»)."""
+
+    def say(self, line):
+        pass
+
+    def choose(self, question, options, default=1, flag=None):
+        return default
+
+    def password(self, prompt):
+        raise KaskadError(tr("gw_nodes.err.no_password"), code=USAGE)
+
+    def show_secret(self, lines):
+        pass
+
+    def seen(self, kind, data):
+        """What the window of the panel shows beside the next question (NODE-W1): ``"hostkey"`` — {"fp", "type"};
+        ``"setup"`` — Ш5 begins (the window may cancel no more). The CLI says it in words (``say``) and ignores this."""
+
+    def what(self, opts, info):
+        """The window of the panel (NODE-W1, SPEC-exit-node-web-manual W2 п. 4): the choice of the products, modes,
+        families and protection — asked AFTER the sign-in and the probe (``info``), written into ``opts``. -> True when
+        ``opts`` changed (``add`` checks the typed values again). The CLI has its answers before ``add``: False."""
+        return False
+
+
+def host_ok(host):
+    """The address of a node a person typed (раздел 9 п. 1): a public IPv4/IPv6 or a domain by К3.4."""
+    if kik.v4_pub(host) or kik.v6_pub(host):
+        return True
+    return kik.domain_ok(host)
+
+
+def _ssh_key(nid):
+    """The gateway's key for the node (ed25519, no passphrase; 0600) -> «ssh-ed25519 <blob>»."""
+    d = store.node_dir(nid)
+    os.makedirs(d, 0o700, exist_ok=True)
+    os.chmod(d, 0o700)
+    path = store.key_file(nid)
+    if not os.path.exists(path):
+        import subprocess
+        p = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kaskad-node:" + nid, "-f", path],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        if p.returncode != 0:
+            raise NodeError("E_SETUP_FAILED", {"step": "keygen"})
+        os.chmod(path, 0o600)
+        os.chmod(path + ".pub", 0o600)
+    with open(path + ".pub", encoding="ascii") as f:
+        parts = f.read().split()
+    pub = " ".join(parts[:2])
+    if not kik.PUBKEY(pub):
+        raise NodeError("E_SETUP_FAILED", {"step": "keygen"})
+    return pub
+
+
+def pub_fp(pub):
+    import base64
+    return sshc.fingerprint(base64.b64decode(pub.split()[1]))
+
+
+def check_facts(info, now):
+    """Ш1: what the probe says — the clock, the memory, the system — before anything is built (the installer checks
+    it again: К4 п. 14–15)."""
+    if abs(info["time"] - int(now)) > CLOCK_SKEW:
+        raise NodeError("E_CLOCK_SKEW", {"skew": abs(info["time"] - int(now))})
+    nd = info["node"]
+    if nd["mem_mb"] < MEM_MIN:
+        raise NodeError("E_MEM_LOW", {"mem_mb": nd["mem_mb"], "min_mb": MEM_MIN})
+    if nd["arch"] != "amd64":
+        raise NodeError("E_ARCH_UNSUPPORTED", {"arch": nd["arch"]})
+    m = re.match(r"\A(ubuntu|debian)-([0-9]+)(?:\.([0-9]+))?\Z", nd["os"])
+    if not m or (int(m.group(2)), int(m.group(3) or 0)) < OS_OK[m.group(1)]:
+        raise NodeError("E_OS_UNSUPPORTED", {"os": nd["os"]})
+    if nd["disk_free_mb"] < DISK_MIN:
+        raise NodeError("E_DISK_LOW", {"free_mb": nd["disk_free_mb"], "min_mb": DISK_MIN})
+
+
+def busy_ports(info):
+    """{(proto, port): holder} of what listens on the node and what its registry reserves (7.2 п. 9, П п. 6)."""
+    out = {}
+    for p in info["listen"]:
+        out.setdefault((p["proto"], p["port"]), p["holder"])
+    for p in info["reserved"]:
+        out.setdefault((p["proto"], p["port"]), p["owner"] or "unknown")
+    return out
+
+
+def check_ports(products, info):
+    busy = busy_ports(info)
+    for p in products:
+        for proto, port, _b in kik.product_ports(p):
+            if (proto, port) in busy:
+                raise NodeError("E_PORT_BUSY", {"product": p["id"], "proto": proto, "port": port,
+                                                "holder": busy[(proto, port)]})
+
+
+def free_port(info, taken, lo=20000, hi=60000, proto="tcp"):
+    import random
+    busy = set(busy_ports(info)) | set(taken)
+    rng = random.SystemRandom()
+    for _ in range(500):
+        p = rng.randint(lo, hi)
+        if (proto, p) not in busy:
+            return p
+    raise NodeError("E_PORT_BUSY", {"proto": proto, "port": 0, "holder": "unknown", "product": "?"})
+
+
+def users_of(iid, product, families):
+    """One exit per profile (goAmnezia) or one (goVLESS), per family: «k-<iid8>-<profile|vless>-v<4|6>» (К15)."""
+    out = []
+    if product["id"] == "goamnezia":
+        for pr in product["profiles"]:
+            for fam in families:
+                out.append({"name": "k-%s-%s-v%d" % (iid[:8], pr["profile"], fam), "profile": pr["profile"],
+                            "family": fam})
+    else:
+        for fam in families:
+            out.append({"name": "k-%s-vless-v%d" % (iid[:8], fam), "family": fam})
+    return out
+
+
+def own_allow():
+    """The gateway's own public addresses for ``shield.allow`` (7.2 п. 1: the protection of the node must not cut the
+    gateway itself): «Адреса сервера» of this server, those К3.3 takes."""
+    try:
+        from .. import addresses
+        from ... import state
+        doc = addresses.cached(state.load())
+        ips = list(addresses.known_list(doc)) + [x for x in (doc or {}).get("v6") or [] if isinstance(x, str)]
+    except Exception:
+        return []
+    out = []
+    for ip in ips:
+        if kik.allow_item(ip) and ip not in out:
+            out.append(ip)
+    return out[:16]
+
+
+def payload(iid, tag, created, lang, node, pubkey, manifest_sha, shield, products):
+    """Ш3: the payload of the key (К3) of what the person chose. ``products`` — the objects of К3.4 in their order."""
+    return {"v": kik.VERSION, "iid": iid, "created": int(created), "lang": lang,
+            "node": {"addr4": node["addr4"], "addr6": node.get("addr6")}, "kaskad": {"pubkey": pubkey},
+            "bind": {"tag": tag, "expires": int(created) + TAG_TTL},
+            "pkg": {"manifest_sha256": manifest_sha} if manifest_sha else None,
+            "shield": {"scan": bool(shield["scan"]), "vk": bool(shield["vk"]), "allow": list(shield["allow"])},
+            "products": products}
+
+
+# ── the calls of the mediator ─────────────────────────────────────────────
+
+def agent_call(sess, action, words=(), stdin=b"", tries=None):
+    """``ssh kaskad@node <action> <words>`` -> the answer (dict). The words are ours (checked again here); a broken
+    answer — NodeError(E_RESULT_INVALID)."""
+    if action not in TIMEOUTS:
+        raise ValueError(action)
+    for w in words:
+        if not re.match(r"\A[a-z0-9._-]{1,64}\Z", w):
+            raise ValueError("word")
+    rc, out = sess.call([action] + list(words), stdin=stdin, timeout=TIMEOUTS[action], tries=tries)
+    line = (out or b"").strip().splitlines()[-1:] or [b""]
+    try:
+        doc = json.loads(line[0].decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise NodeError("E_RESULT_INVALID", {"action": action})
+    if not isinstance(doc, dict) or not isinstance(doc.get("ok"), bool) or not isinstance(doc.get("code"), str):
+        raise NodeError("E_RESULT_INVALID", {"action": action})
+    return doc
+
+
+def _agent_fail(doc):
+    d = dict((k, v) for k, v in doc.items() if k not in ("ok", "code", "message", "result"))
+    code = doc["code"] if re.match(r"\A[A-Z][A-Z0-9_]{1,40}\Z", doc["code"]) else "E_INTERNAL"
+    if isinstance(doc.get("detail"), dict):
+        d.update(doc["detail"])
+        d.pop("detail", None)
+    return NodeError(code, d, message=None)
+
+
+def kaskad_session(node, iid=None):
+    return sshc.Session(node["host"], node["port"], "kaskad", store.known_hosts(node["id"]), node["key_type"],
+                        store.ctl_dir(node["id"]), key_file=store.key_file(node["id"]))
+
+
+# ── the service: Ш6 … Ш11 ─────────────────────────────────────────────────
+
+class Hooks(object):
+    """What the service does in the gateway itself (tests replace it): the exits into the pool and their legs."""
+
+    def runner(self):
+        from ... import sysrun
+        return sysrun.default_runner()
+
+    def exit_add(self, text, group):
+        from .. import ops
+        return ops.exit_add(self.runner(), text, group=group, by="cli")
+
+    def legs(self, ids):
+        """{id: True | False | None} — does the leg of each exit answer (None — not known yet)."""
+        from .. import exits
+        r = self.runner()
+        pool = [e for e in exits.pool(r) if e["id"] in ids]
+        try:
+            res = exits.probe(r, pool, active=True)
+        except KaskadError:
+            return dict((i, None) for i in ids)
+        return dict((i, (res.get(i) or {}).get("alive")) for i in ids)
+
+
+HOOKS = Hooks()
+RUNNING = ("check", "transfer", "installing", "binding", "legs", "purging")   # a step is being done now: no «delete»
+
+
+def _step(iid, step, **fields):
+    t = store.update_task(iid, step=step, **fields)
+    return t
+
+
+def _node_state(nid, state, code=None, detail=None, **fields):
+    store.update_node(nid, state=state, code=code, detail=dict(detail or {}), **fields)
+
+
+class _Sent(object):
+    """How much of the package is on the node (Ш6) — ``sent`` [bytes, of bytes] of the task file, for the ring of the
+    panel's window (NODE-W1): numbers only, written at most once a second."""
+
+    def __init__(self, iid, total):
+        self.iid, self.total, self.have, self.at = iid, int(total), {}, 0.0
+
+    def file(self, name, have):
+        self.have[name] = have
+        if _now() - self.at >= 1.0:
+            self._write()
+
+    def end(self):
+        self.have = {"": self.total}
+        self._write()
+
+    def _write(self):
+        self.at = _now()
+        store.update_task(self.iid, sent=[min(sum(self.have.values()), self.total), self.total])
+
+
+def transfer(sess, task):
+    """Ш6 (3.3): pkg-begin → pkg-put by 1 MiB from the ``have`` the node says → pkg-verify. A break — on from ``have``;
+    a sum that does not match — the file again, at most PUT_TRIES times."""
+    iid = task["iid"]
+    pdir = store.pkg_dir(iid)
+    with open(os.path.join(pdir, "manifest.json"), "rb") as f:
+        manifest = f.read()
+    ours = dict((c["file"], c["size"]) for c in json.loads(manifest.decode("utf-8"))["components"])
+    sums_failed = {}
+    fails = 0
+    sent = _Sent(iid, sum(ours.values()))
+    while True:
+        try:
+            doc = agent_call(sess, "pkg-begin", [iid], manifest)
+            if not doc["ok"]:
+                raise _agent_fail(doc)
+            for f in doc.get("files") or []:
+                # К13.1: the name of a word is ours (of our manifest), never the node's string
+                name = next((n for n in ours if n == f.get("file")), None)
+                size, have = (ours[name] if name else None), f.get("have")
+                if name is None or f.get("size") != size or not (isinstance(have, int) and not isinstance(have, bool)
+                                                                 and 0 <= have <= size):
+                    raise NodeError("E_RESULT_INVALID", {"action": "pkg-begin"})
+                path = os.path.join(pdir, name)
+                sent.file(name, have)
+                with open(path, "rb") as fh:
+                    while have < size:
+                        fh.seek(have)
+                        chunk = fh.read(1 << 20)
+                        r = agent_call(sess, "pkg-put", [iid, name, str(have)], chunk)
+                        if r["code"] == "E_PKG_OFFSET" and isinstance(r.get("have"), int):
+                            have = r["have"]
+                            continue
+                        if not r["ok"]:
+                            raise _agent_fail(r)
+                        if not isinstance(r.get("have"), int) or r["have"] <= have:
+                            raise NodeError("E_RESULT_INVALID", {"action": "pkg-put"})
+                        have = r["have"]
+                        sent.file(name, have)
+                        fails = 0
+            v = agent_call(sess, "pkg-verify", [iid])
+            if v["ok"]:
+                sent.end()
+                return
+            if v["code"] in ("E_PKG_CHECKSUM", "E_PKG_SIZE") and isinstance(v.get("file"), str):
+                n = sums_failed[v["file"]] = sums_failed.get(v["file"], 0) + 1
+                if n >= PUT_TRIES:
+                    raise NodeError("E_PKG_CHECKSUM", {"name": v["file"]})
+                continue
+            raise _agent_fail(v)
+        except sshc.SshError as e:
+            if e.code != "E_SSH_CONNECT":
+                raise NodeError(e.code)
+            fails += 1
+            if fails >= CALL_FAILS_MAX:
+                raise NodeError("E_SSH_CONNECT")
+            _sleep(POLL)
+
+
+def start(sess, task):
+    """Ш7: install-start with the key on stdin; the mediator never starts a second run (``running``/``done``)."""
+    doc = agent_call(sess, "install-start", [task["iid"]], (task["key"] + "\n").encode("ascii"))
+    if not doc["ok"]:
+        raise _agent_fail(doc)
+    if doc.get("state") not in ("running", "done"):
+        raise NodeError("E_RESULT_INVALID", {"action": "install-start"})
+
+
+def wait(sess, task):
+    """Ш9 (3.4): install-status every POLL s; a failed poll is no failure; WAIT_TOTAL in all. -> "done" | "dead"."""
+    since = task.get("wait_since") or int(_now())
+    if not task.get("wait_since"):
+        store.update_task(task["iid"], wait_since=since)
+    fails = 0
+    last = None
+    while _now() - since < WAIT_TOTAL:
+        try:
+            doc = agent_call(sess, "install-status", [task["iid"]], tries=())
+            fails = 0
+        except (sshc.SshError, NodeError) as e:
+            if isinstance(e, sshc.SshError) and e.code != "E_SSH_CONNECT":
+                raise NodeError(e.code)
+            fails += 1
+            if fails >= CALL_FAILS_MAX * 4:
+                raise NodeError("E_SSH_CONNECT")
+            _sleep(POLL)
+            continue
+        st = doc.get("state") if doc.get("ok") else None
+        if st in ("done", "dead"):
+            return st
+        if st == "none":
+            return "dead"
+        prog = doc.get("progress")
+        if isinstance(prog, dict) and isinstance(prog.get("step"), str):
+            step = result.clean(prog["step"], 40)
+            if step != last:
+                last = step
+                store.update_task(task["iid"], progress={"step": step, "index": prog.get("index")
+                                                         if isinstance(prog.get("index"), int) else None,
+                                                         "total": prog.get("total")
+                                                         if isinstance(prog.get("total"), int) else None})
+        _sleep(POLL)
+    return "dead"
+
+
+def fetch_result(sess, task):
+    doc = agent_call(sess, "install-result", [task["iid"]])
+    if not doc["ok"]:
+        raise _agent_fail(doc)
+    res = doc.get("result")
+    try:
+        return result.parse(res)
+    except result.ResultError as e:
+        raise NodeError(e.code)
+
+
+def bind(sess, task):
+    """Ш10, 3.5: the result accepted only for the record «ждёт привязки» it started, with its tag, once."""
+    res = fetch_result(sess, task)
+    why = result.bind_check(res, task)
+    if why == "used":
+        return res, False
+    if why:
+        raise NodeError(why)
+    key, _err = kik.check(task["key"])
+    if key is None or result.match(res, key):
+        raise NodeError("E_RESULT_INVALID", {"why": "match"})
+    with store.locked():
+        t = store.load_task(task["iid"])
+        if t.get("tag_used"):
+            return res, False
+        t["tag_used"] = True
+        store.save_task(t)
+    log("bound", iid=task["iid"], node=task["nid"], tag=task["tag"][:8], code=res["code"])
+    return res, True
+
+
+def add_exits(res, task):
+    """The exits of an «ok» result into the pool (``exit_add``: the key on its stdin, the group the person chose); the
+    ones added before (a retry) are skipped. -> [{"name", "id"}]."""
+    done = dict((e["name"], e.get("id")) for e in task.get("exits") or [])
+    out = list(task.get("exits") or [])
+    for p in res["products"]:
+        for e in p["exits"]:
+            if e["name"] in done:
+                continue
+            try:
+                r = HOOKS.exit_add(e["key"], task.get("group"))
+                ids = [a["id"] for a in r.get("added") or [] if isinstance(a, dict)]
+            except ConflictError:
+                ids = []                                     # the very key is in the pool already: nothing new
+            except KaskadError as err:
+                store.update_task(task["iid"], exits=out)
+                raise NodeError("E_EXIT_ADD", {"name": e["name"]}, message=None) from err
+            out.append({"name": e["name"], "id": ids[0] if ids else None, "family": e["family"], "kind": e["kind"]})
+            store.update_task(task["iid"], exits=out)
+    return out
+
+
+def check_legs(exits, rounds=6):
+    """The legs of the new exits answer (``HOOKS.legs``): every one — True; a leg still silent after ``rounds`` looks
+    POLL s apart (unknown is waited for, a «no» is believed from the third look) — False."""
+    ids = [e["id"] for e in exits if e.get("id")]
+    if not ids:
+        return True
+    for n in range(rounds):
+        st = HOOKS.legs(ids)
+        if all(st.get(i) is True for i in ids):
+            return True
+        if n >= 2 and any(st.get(i) is False for i in ids):
+            return False
+        _sleep(POLL)
+    return False
+
+
+def cleanup(sess, task):
+    """Ш11: install-rollback when the installation started (the installer undoes what it did), then unenroll when
+    the node was not ours before. -> None (all undone) or the strings «left» of a rollback that could not finish: then
+    no unenroll — the gateway keeps its way in, «Проверить снова» repeats the rollback (a full one: result ok or
+    none — and only then unenroll)."""
+    if task.get("started"):
+        doc = agent_call(sess, "install-rollback", [task["iid"]])
+        if not doc["ok"] and doc["code"] != "E_NO_SUCH":
+            raise _agent_fail(doc)
+        r = doc.get("result")
+        if r is not None and not (isinstance(r, dict) and r.get("status") == "ok"):
+            d = r.get("detail") if isinstance(r, dict) and isinstance(r.get("detail"), dict) else {}
+            left = d.get("left") if isinstance(d.get("left"), list) else []
+            left = [result.clean(x, 80) for x in left if isinstance(x, str)][:32]
+            _keep(task, r, left)                         # W_LEFT of this rollback (Н-41), without what is in «left»
+            return left
+        _keep(task, r)                                   # a full rollback: its W_LEFT, an empty one too (Н-44)
+    if not task.get("enrolled_before"):
+        try:
+            doc = agent_call(sess, "unenroll", [], b'{"confirm":"unenroll"}')
+        except sshc.SshError as e:
+            if e.code == "E_SSH_AUTH" and task.get("unenroll_sent"):
+                return None                                  # 3.2 К13.2: after unenroll the sign-in is closed
+            raise
+        store.update_task(task["iid"], unenroll_sent=True)
+        if not doc["ok"]:
+            raise _agent_fail(doc)
+    return None
+
+
+def run(iid, stop=None):
+    """The service ``kaskad-exit-node@<iid>`` (and the tests): the task from its step to the end (or to the step
+    ``stop``). -> the task (None — it was deleted meanwhile)."""
+    task = store.load_task(iid)
+    if task is None:
+        raise KaskadError(tr("gw_nodes.err.no_task", iid=iid), code=USAGE)
+    nodes = store.load()
+    node = next((n for n in nodes["nodes"] if n["id"] == task["nid"]), None)
+    if node is None:
+        store.update_task(iid, step="failed", code="E_INTERNAL")
+        return store.load_task(iid)
+    sess = kaskad_session(node)
+    try:
+        return _drive(sess, iid, stop)
+    finally:
+        sess.close()
+
+
+def _drive(sess, iid, stop=None):
+    while True:
+        task = store.load_task(iid)
+        if task is None:                                 # the node was deleted while the service slept
+            return None
+        step = task["step"]
+        if stop is not None and step == stop:
+            return task
+        nid = task["nid"]
+        try:
+            if step == "transfer":
+                _node_state(nid, "transfer")
+                transfer(sess, task)
+                store.drop_pkg(iid)                         # the node has it, checked: the gateway's copy goes
+                _step(iid, "start")
+            elif step == "start":
+                start(sess, task)
+                log("started", iid=iid, node=nid)
+                _step(iid, "wait", started=True)
+                _node_state(nid, "installing")
+            elif step == "wait":
+                st = wait(sess, task)
+                if st == "done":
+                    _step(iid, "bind")
+                else:
+                    log("dead", iid=iid, node=nid)
+                    _step(iid, "cleanup", code="E_INSTALL_DEAD", detail={})
+            elif step == "bind":
+                res, _new = bind(sess, task)
+                _keep(task, res)                             # W_LEFT of the installation (Н-41)
+                if res["status"] != "ok":
+                    d = dict((k, v) for k, v in res["detail"].items())
+                    step_of = next((p["detail"].get("step") for p in res["products"]
+                                    if isinstance(p.get("detail"), dict) and p["detail"].get("step")), None)
+                    if res["code"] == "E_INSTALL_FAILED" and step_of and "step" not in d:
+                        d["step"] = step_of
+                    msg = result.clean(res["message"], 200)
+                    log("refused" if res["status"] == "refused" else "failed", iid=iid, node=nid, code=res["code"])
+                    _step(iid, "cleanup", code=res["code"], detail=d, message=msg,
+                          started=res["status"] == "failed" and not res["rolled_back"])
+                    continue
+                facts = res["node"] or {}
+                prods = [{"id": p["id"], "version": p["version"], "mode": p["mode"], "domain": p["domain"],
+                          "replayed": p["replayed"], "ports": p["ports"]} for p in res["products"]]
+                access = sum(len(p["access"]) for p in res["products"])
+                # К0 п. 10: a repeat (``replayed``) gives no entry of a panel the product keeps only as a hash
+                lost = not access and any(p["replayed"] and p["mode"] in kik.DOMAIN_MODES[p["id"]]
+                                          for p in res["products"])
+                _node_state(nid, "binding", products=prods, bound=True, facts=facts)
+                _step(iid, "exits", access_n=access, access_lost=lost)
+            elif step == "exits":
+                res = fetch_result(sess, task)
+                if result.bind_check(res, task) not in ("used", None):
+                    raise NodeError("E_TAG_MISMATCH")
+                ex = add_exits(res, task)
+                _node_state(nid, "legs", exits=ex, group=task.get("group"))
+                ok = check_legs(ex)
+                if not ok:
+                    log("leg_down", iid=iid, node=nid)
+                    _node_state(nid, "leg_down", code="E_LEG_DOWN", exits=ex)
+                    _step(iid, "access" if task.get("access_n") else "ack", legs_ok=False)
+                else:
+                    _node_state(nid, "ready", code=None, exits=ex)
+                    _step(iid, "access" if task.get("access_n") else "ack", legs_ok=True)
+                if task.get("access_n"):
+                    store.update_task(iid, access_until=int(_now()) + ACCESS_WAIT)
+            elif step == "access":
+                if _now() < (task.get("access_until") or 0):
+                    _sleep(min(30, max(1, int(task["access_until"] - _now()))))
+                    continue
+                with store.locked():
+                    t = store.load_task(iid)
+                    if t["step"] != "access":
+                        continue
+                    t["step"], t["access_lost"] = "ack", True
+                    store.save_task(t)
+            elif step == "access-show":
+                if _now() < (task.get("access_until") or 0) + 300:
+                    _sleep(5)
+                    continue
+                _step(iid, "ack", access_lost=True)
+            elif step == "ack":
+                doc = agent_call(sess, "install-ack", [iid])
+                if not doc["ok"]:
+                    raise _agent_fail(doc)
+                _step(iid, "done")
+                log("done", iid=iid, node=nid, code="OK")
+                if task.get("legs_ok") is not False:
+                    _node_state(nid, "ready", code=None)
+                return store.load_task(iid)
+            elif step == "cleanup":
+                left = cleanup(sess, task)
+                if left is not None:                         # the rollback did not finish: a person is needed
+                    log("stuck", iid=iid, node=nid, code="E_ROLLBACK_FAILED")
+                    _node_state(nid, "stuck", code="E_ROLLBACK_FAILED", detail=task.get("detail") or {}, left=left)
+                    _step(iid, "cleanup", cleanup_code="E_ROLLBACK_FAILED")
+                    return store.load_task(iid)
+                if task.get("purge"):                        # «Удалить всё с ноды» (U2): rolled back, unenrolled
+                    log("purged", iid=iid, node=nid)
+                    _note_purged(nid)                        # Н-78: what went and what stayed — said after the record
+                    store.drop_task(iid)
+                    store.drop_node(nid)
+                    return None
+                code = task.get("code") or "E_INTERNAL"
+                _node_state(nid, "failed", code=code, detail=task.get("detail") or {}, message=task.get("message"),
+                            enrolled=bool(task.get("enrolled_before")), left=left)
+                _step(iid, "failed")
+                log("cleaned", iid=iid, node=nid, code=code)
+                if not task.get("enrolled_before"):
+                    _forget_keys(nid)
+                return store.load_task(iid)
+            else:                                            # done, failed, stuck: nothing to do
+                return task
+        except (NodeError, sshc.SshError) as e:
+            code = getattr(e, "ncode", None) or getattr(e, "code", "E_INTERNAL")
+            detail = getattr(e, "detail", {}) if isinstance(getattr(e, "detail", None), dict) else {}
+            if step in ("exits",) and code == "E_EXIT_ADD":
+                _node_state(nid, "exit_add_failed", code=code, detail=detail)
+                _step(iid, "exits", code=code, halt=code)
+                return store.load_task(iid)
+            if step == "cleanup":
+                log("stuck", iid=iid, node=nid, code=code)
+                _node_state(nid, "stuck", code=task.get("code") or code, detail=task.get("detail") or detail)
+                _step(iid, "cleanup", cleanup_code=code)
+                return store.load_task(iid)
+            if step in ("exits", "ack", "access") or (step == "bind" and code in ("E_SSH_CONNECT",)):
+                _node_state(nid, "check_again", code=code, detail=detail)
+                store.update_task(iid, halt=code)        # the service stops here: «Проверить снова» goes on
+                return store.load_task(iid)
+            log("failed", iid=iid, node=nid, code=code)
+            _step(iid, "cleanup", code=code, detail=detail)
+
+
+def _keep(task, r, left=()):
+    """Н-41, Н-44: what the installer left on the node by design (``W_LEFT`` of its LAST result — it speaks for every
+    try of the iid) — the record of the node (``kept``, cleaned, ≤ 32); an empty one clears it. Nothing of ``left``
+    (a rollback that did not finish) is said twice. ``show`` and ``--json`` say it."""
+    n = next((x for x in store.load()["nodes"] if x["id"] == task["nid"]), None)
+    if n is None:
+        return
+    new = [x for x in result.kept(r) if x not in (left or ())][:result.KEPT_MAX]
+    if new != (n.get("kept") or []):
+        store.update_node(n["id"], kept=new)
+
+
+def _note_purged(nid):
+    """Н-78: «Удалить всё с ноды» ended — its products, its address and W_LEFT of the rollback (``kept``: what
+    goInstaller left by design, maybe used by other programs — Kaskad removes nothing more) into store.note_purged."""
+    n = store.get(store.load(), nid)
+    if n is None:
+        return
+    store.note_purged({"id": nid, "host": n["host"],
+                       "products": [p["id"] for p in n.get("products") or [] if p.get("id") in kik.PRODUCTS],
+                       "kept": [result.clean(x, 80) for x in n.get("kept") or [] if isinstance(x, str)][:result.KEPT_MAX]})
+
+
+KEPT_KINDS = {"pkg": "pkg", "package": "pkg", "img": "img", "image": "img", "dir": "dir", "file": "file"}
+KEPT_EACH = 6
+
+
+def kept_short(kept, each=KEPT_EACH):
+    """Н-78: W_LEFT («pkg:docker.io», «img:…», «dir:/…») for a person, briefly: by kind, the first ``each`` of a kind
+    and «и ещё N»; a list cut at KEPT_MAX ends «и другое»; a string of an unknown kind — as it is."""
+    groups, other = {}, []
+    for x in kept:
+        k, _, v = x.partition(":")
+        if v and k in KEPT_KINDS:
+            groups.setdefault(KEPT_KINDS[k], []).append(v)
+        else:
+            other.append(x)
+
+    def few(names):
+        s = ", ".join(names[:each])
+        return s + (" " + tr("gw_nodes.kept.more", n=len(names) - each) if len(names) > each else "")
+    parts = [tr("gw_nodes.kept." + k, list=few(groups[k])) for k in ("pkg", "img", "dir", "file") if groups.get(k)]
+    if other:
+        parts.append(few(other))
+    return "; ".join(parts) + (" " + tr("gw_nodes.kept.etc") if len(kept) >= result.KEPT_MAX else "")
+
+
+def purge_lines(note):
+    """Н-78: the honest end of «Удалить всё с ноды» (a note of store.note_purged): what went — the products with their
+    users, the user kaskad and the mediator — and what stayed on the node by design (W_LEFT), briefly."""
+    prods = ", ".join(_title(p) for p in note.get("products") or []) or "—"
+    kept = [x for x in note.get("kept") or [] if isinstance(x, str)]
+    return [tr("gw_nodes.purge.gone", host=note.get("host") or "?", products=prods),
+            tr("gw_nodes.purge.kept", what=kept_short(kept)) if kept else tr("gw_nodes.purge.kept_none")]
+
+
+def purged_pub(note):
+    """A note of a purge for the panel: the words of its end, no more."""
+    return {"id": note["id"], "host": note.get("host"), "at": note.get("at"), "lines": purge_lines(note),
+            "kept": len(note.get("kept") or [])}
+
+
+def _forget_keys(nid):
+    """After unenroll the gateway's key of the node is of no use: it goes (the record of the node stays)."""
+    for name in ("key", "key.pub"):
+        try:
+            os.unlink(os.path.join(store.node_dir(nid), name))
+        except OSError:
+            pass
+
+
+# ── the unit of the service ───────────────────────────────────────────────
+
+def unit_text():
+    return ("[Unit]\n"
+            "Description=Kaskad: installation of an exit node %i\n"
+            "After=network-online.target\n"
+            "Wants=network-online.target\n\n"
+            "[Service]\n"
+            "Type=simple\n"
+            "ExecStart=" + paths.kaskadctl() + " gw exit-node run %i\n"
+            "Restart=no\n\n"
+            "[Install]\n"
+            "WantedBy=multi-user.target\n")
+
+
+def service_start(runner, iid):
+    """The task as a service that a reboot restarts (enabled until it ends)."""
+    if not store.IID.match(iid):
+        raise ValueError("iid")
+    path = os.path.join(paths.systemd_dir(), SYSTEMD_UNIT)
+    if util.read_text(path) != unit_text():
+        os.makedirs(os.path.dirname(path), 0o755, exist_ok=True)
+        util.atomic_write(path, unit_text(), 0o644)
+        runner.run(["systemctl", "daemon-reload"], timeout=60)
+    res = runner.run(["systemctl", "enable", "--now", UNIT % iid], timeout=60)
+    if not res.ok:
+        raise NodeError("E_SERVICE", {})
+
+
+def service_end(runner, iid):
+    runner.run(["systemctl", "disable", UNIT % iid], timeout=60)
+
+
+# ── the command ``add``: Ш1 … Ш5 ──────────────────────────────────────────
+
+def gh_key():
+    key, _src = ghkey.current()
+    return key
+
+
+def default_ref():
+    """The branch of goInstaller and the products when ``add`` has no ``--ref`` (the owner 11.11: the series is
+    published to the branches test; Kaskad takes the products from test). By the update branch of this node —
+    KASKAD_BRANCH of /etc/kaskad/config, as the self-update and the site templates read it: «main» written → main,
+    any other (test, dev, k3 …) and none → test. 3.3.7.21 (Н-98): none was main — a node installed from test before
+    install.sh wrote the branch (k3_remember_branch, k3_branch_heal) took goInstaller of main (2.x: no gopack.sha256)
+    and was refused E_PKG_CHECKSUM; Kaskad 3 is never on main without that line (main has 2.13), so a node of this
+    code is never built from main unless main is written."""
+    from ...bot import config as bconf
+    branch = (bconf.parse(util.read_text(paths.config()) or "").get("KASKAD_BRANCH") or "").strip()
+    return "main" if branch == "main" else "test"
+
+
+def wanted_products(opts, info, iid, families):
+    """The objects of К3.4 of the person's choice (``opts`` — the parsed options of ``add``)."""
+    out = []
+    taken = set()
+    for pid in opts["products"]:
+        common = {"id": pid, "ref": opts.get("ref") or default_ref(), "version": "0.0",
+                  "terms": {"accepted": False, "at": 0}}
+        if pid == "goamnezia":
+            mode = opts.get("ga_mode") or "lite"
+            profiles = opts.get("ga_profiles") or []
+            if not profiles:
+                port = 443 if ("udp", 443) not in busy_ports(info) else free_port(info, taken, proto="udp")
+                profiles = [{"profile": "awg2", "line": "2.0", "port": port, "preset": "default"}]
+            for pr in profiles:
+                taken.add(("udp", pr["port"]))
+            p = dict(common, mode=mode, profiles=profiles, dns=opts.get("ga_dns") or list(DEFAULT_DNS))
+        else:
+            mode = opts.get("gv_mode") or ("pro" if opts.get("domain") else "lite")
+            pp = opts.get("gv_panel_port") or free_port(info, taken)
+            taken.add(("tcp", pp))
+            sp = opts.get("gv_sub_port") or free_port(info, taken)
+            taken.add(("tcp", sp))
+            p = dict(common, mode=mode, transport=opts.get("gv_transport") or "tcp", fp=opts.get("gv_fp") or "chrome",
+                     panel_port=pp, sub_port=sp, sni=(opts.get("gv_sni") or "auto") if mode == "lite" else None)
+        with_domain = p["mode"] in kik.DOMAIN_MODES[pid]
+        p["domain"] = opts.get("domain") if with_domain else None
+        p["site"] = {"template": opts.get("site") or "random"} if with_domain else None
+        p["users"] = users_of(iid, p, families)
+        out.append(p)
+    return out
+
+
+def _order(p):
+    """A product object of К3.4 with exactly its fields (no extra one ever goes to a key)."""
+    keys = ["id", "ref", "version", "mode", "domain", "site", "terms", "users"]
+    keys += ["profiles", "dns"] if p["id"] == "goamnezia" else ["sni", "transport", "fp", "panel_port", "sub_port"]
+    return dict((k, p[k]) for k in keys)
+
+
+def add(opts, ui, runner=None, net=None, follow=True):
+    """The whole ``add``. ``opts`` — {"host", "port", "auth": "password"|"key", "fingerprint" (or None — ask),
+    "products", modes and ports, "domain", "site", "families", "addr4", "addr6", "shield", "allow", "ref", "group",
+    "lang", "accept_terms", "yes"}. -> {"node": id, "iid", "state", "code", "text"} (never a secret)."""
+    host, port = opts["host"], int(opts.get("port") or 22)
+    if not host_ok(host) or not 0 < port < 65536:
+        raise KaskadError(tr("gw_nodes.err.bad_host"), code=USAGE)
+    check_choice(opts)                               # Н-39: what the person typed — before any ssh and the password
+    opts["ref"] = opts.get("ref") or default_ref()   # one branch for goInstaller and every product of this node
+    if opts.get("auth") != "key" and not sshc.askpass_ok():
+        raise NodeError("E_ASKPASS")                 # the password could not reach ssh: said before it is asked
+    _same_host(host, opts["products"])
+    nid, iid = new_nid(), new_iid()
+    tag = _hex(16)
+    lang = opts.get("lang") or "ru"
+    created = int(_now())
+    # Ш1: the host key without signing in; the person compares it before any password leaves
+    key = sshc.scan(host, port)
+    ui.say(tr("gw_nodes.ui.fp", fp=key["fp"], type=key["type"]))
+    ui.seen("hostkey", {"fp": key["fp"], "type": key["type"]})
+    if opts.get("fingerprint"):
+        if opts["fingerprint"] != key["fp"]:
+            raise NodeError("E_SSH_HOSTKEY", {"why": "fingerprint"}, message=tr("gw_nodes.err.fp_mismatch"))
+    elif ui.choose(tr("gw_nodes.ui.fp_q"), [tr("gw_nodes.ui.fp_yes"), tr("gw_nodes.ui.fp_no")], default=2,
+                   flag="--fingerprint") != 1:
+        raise KaskadError(tr("gw_nodes.ui.cancelled"), code=USAGE)
+    pub = _ssh_key(nid)
+    sshc.pin(store.known_hosts(nid), host, port, key)
+    node = {"id": nid, "host": host, "port": port, "fp": key["fp"], "key_type": key["type"], "created": created,
+            "updated": created, "state": "check", "code": None, "detail": {}, "iid": iid, "enrolled": False,
+            "bound": False, "products": [], "exits": [], "group": opts.get("group"), "facts": {}}
+    store.add_node(node)
+    log("add", node=nid, iid=iid, host=host)
+    root = None
+    password = None
+    try:
+        if opts.get("auth") == "key":
+            exp = time.strftime("%Y%m%d%H%M%S", time.gmtime(created + 3600))
+            ui.say(tr("gw_nodes.ui.root_line"))
+            ui.show_secret(['restrict,expiry-time="%sZ" %s kaskad-setup:%s' % (exp, pub, iid)])
+            if ui.choose(tr("gw_nodes.ui.root_line_q"), [tr("gw_nodes.ui.root_line_yes"), tr("gw_nodes.ui.cancel")]) != 1:
+                raise KaskadError(tr("gw_nodes.ui.cancelled"), code=USAGE)
+            root = sshc.Session(host, port, "root", store.known_hosts(nid), key["type"], store.ctl_dir(nid),
+                                key_file=store.key_file(nid))
+        else:
+            password = opts.get("password") or ui.password(tr("gw_nodes.ui.password", host=host))
+            root = sshc.Session(host, port, "root", store.known_hosts(nid), key["type"], store.ctl_dir(nid),
+                                password=password)
+            password = None
+            opts.pop("password", None)
+        info = _probe(root)
+        check_facts(info, _now())
+        store.update_node(nid, facts=dict(info["node"]), state="check")
+        if ui.what(opts, info):                      # the window of the panel: the choice after the probe (NODE-W1)
+            check_choice(opts)
+        present = [p for p in opts["products"] if info["products"].get(p)]
+        if present and not opts.get("take"):         # U2, Н-65: a product there — its exits may be taken instead
+            why = take_why(info, present)
+            if why is not None:                      # Н-75: they cannot be — the reason, not a question
+                ui.say(text(*why))
+            if why is not None or ui.choose(
+                    tr("gw_nodes.ui.take_q", product=_title(present[0]), version=info["products"][present[0]]),
+                    [tr("gw_nodes.ui.take_yes"), tr("gw_nodes.ui.take_no")], default=2, flag="--take") != 1:
+                raise NodeError("E_PRODUCT_PRESENT", {"product": present[0], "version": info["products"][present[0]],
+                                                      "mode": "?"})
+            opts["take"] = True
+        if opts.get("take"):
+            _take(root, nid, iid, pub, created, opts, info, ui, host)
+            root.close()
+            root = None
+            return {"node": nid, "iid": iid, "taken": True}
+        addr4, addr6 = _addrs(opts, info, host)
+        fams = [f for f in opts.get("families") or [4, 6] if f == 4 or addr6]
+        prods = wanted_products(opts, info, iid, fams)
+        store.update_node(nid, addr4=addr4, addr6=addr6)
+        shield = {"scan": opts.get("shield", {}).get("scan", True), "vk": opts.get("shield", {}).get("vk", True),
+                  "allow": []}
+        if shield["scan"] or shield["vk"]:
+            allow = list(opts.get("allow") or []) + own_allow()
+            shield["allow"] = [a for i, a in enumerate(allow) if kik.allow_item(a) and a not in allow[:i]][:16]
+        draft = payload(iid, tag, created, lang, {"addr4": addr4, "addr6": addr6}, pub, "0" * 64, shield,
+                        [_order(dict(p, version="1.0", terms={"accepted": True, "at": created})) for p in prods])
+        bad = kik.validate(draft)                        # the choice itself (К3.5) — said before anything is built
+        if bad:
+            raise NodeError(bad[0], bad[1])
+        if any(p["domain"] for p in prods) and info["ufw"]["active"]:
+            ui.say(tr("gw_nodes.ui.ufw_domain"))                        # К0 п. 10
+        if info["ufw"]["limit22"]:
+            ui.say(tr("gw_nodes.ui.ufw_limit22"))
+        check_ports(prods, info)
+        # Ш2: the package — the GitHub key checked for every repository first
+        refs = dict((n, opts["ref"]) for n in ["goinstaller"] + opts["products"])
+        ui.say(tr("gw_nodes.ui.pkg", ref=opts["ref"]))
+        log("pkg", node=nid, iid=iid, ref=opts["ref"])
+        try:
+            pl = pkg.plan(opts["products"], refs, gh_key(), net)
+        except pkg.PkgError as e:
+            raise NodeError(e.code, e.detail)
+        for p in prods:
+            p["version"] = pl["versions"][p["id"]]
+            why = pkg.supports(pl["gopacks"][p["id"]], p)
+            if why:
+                raise NodeError("E_UNSUPPORTED", {"product": p["id"], "what": why})
+        for p in prods:                                  # the terms of the product, accepted by the person here
+            terms = (pl["terms"].get(p["id"]) or {}).get(lang) or ""
+            if terms:
+                ui.show_secret([result.clean(x, 400) for x in terms.splitlines()[:60]])
+            if not opts.get("accept_terms") and ui.choose(
+                    tr("gw_nodes.ui.terms_q", product=_title(p["id"])),
+                    [tr("gw_nodes.ui.terms_yes"), tr("gw_nodes.ui.terms_no")], default=2, flag="--accept-terms") != 1:
+                raise NodeError("E_TERMS_REQUIRED", {"product": p["id"]})
+            p["terms"] = {"accepted": True, "at": int(_now())}
+            log("terms", node=nid, iid=iid, product=p["id"], by=opts.get("by") or "cli")
+        prods = [_order(p) for p in prods]
+        built_at = int(_now())                         # 3.5: the tag lives TAG_TTL from the key — built now, after
+        built = pkg.build(pl, prods, shield, iid, built_at, refs, store.pkg_dir(iid), net)   # the person's answers
+        node_addr = {"addr4": addr4, "addr6": addr6}
+        # Ш3: the key, checked by К4 п. 1–11 before it leaves; the record «ждёт привязки»
+        line = kik.make(payload(iid, tag, built_at, lang, node_addr, pub, built["manifest_sha256"], shield, prods))
+        task = {"schema": 1, "iid": iid, "nid": nid, "key": line, "tag": tag, "expires": built_at + TAG_TTL,
+                "created": built_at, "step": "check", "code": None, "detail": {}, "group": opts.get("group"),
+                "enrolled_before": False, "started": False, "tag_used": False, "exits": []}
+        with store.locked():
+            store.save_task(task)
+        # Ш4: the check of goInstaller from /run, removed by the same script
+        ui.say(tr("gw_nodes.ui.check"))
+        res = _check(root, iid, pkg.installer_script(pl), line)
+        if res["status"] != "ok":
+            raise NodeError(res["code"], res["detail"], message=None)
+        if not opts.get("yes") and ui.choose(tr("gw_nodes.ui.go_q", n=sum(len(p["users"]) for p in prods),
+                                                group=opts.get("group") or tr("gw_nodes.ui.group_default")),
+                                             [tr("gw_nodes.ui.go_yes"), tr("gw_nodes.ui.cancel")], flag="--yes") != 1:
+            raise KaskadError(tr("gw_nodes.ui.cancelled"), code=USAGE)
+        # Ш5: the user kaskad and the mediator; root closed after the sign-in as kaskad works
+        ui.seen("setup", {})                         # the window: no «Отмена» from here on (NODE-W1)
+        ui.say(tr("gw_nodes.ui.setup"))
+        _setup(root, nid, iid, pub, created, opts.get("auth") == "key")
+        root.close()
+        root = None
+        store.update_node(nid, enrolled=True, state="transfer")
+        store.update_task(iid, step="transfer")
+        log("setup", node=nid, iid=iid)
+    except (NodeError, sshc.SshError, kik.KeyDefect, pkg.PkgError) as e:
+        code = getattr(e, "ncode", None) or getattr(e, "code", "E_INTERNAL")
+        detail = getattr(e, "detail", {}) if isinstance(getattr(e, "detail", None), dict) else {}
+        _abort(root, nid, iid, opts.get("auth") == "key")
+        store.update_node(nid, state="refused" if code not in ("E_SETUP_FAILED",) else "failed", code=code,
+                          detail=detail)
+        log("refused", node=nid, iid=iid, code=code)
+        raise NodeError(code, detail)
+    except BaseException as e:
+        _abort(root, nid, iid, opts.get("auth") == "key")
+        if isinstance(e, KeyboardInterrupt) or (isinstance(e, KaskadError) and e.code == USAGE):
+            store.drop_node(nid)                       # the person said «нет» (or could not answer): no record left
+            log("cancelled", node=nid, iid=iid)
+        else:
+            store.update_node(nid, state="failed", code="E_INTERNAL")
+        raise
+    finally:
+        password = None
+        if root is not None:
+            root.close()
+    if runner is not None:
+        try:
+            service_start(runner, iid)
+        except NodeError:                            # the node is ready for Ш6: «Проверить снова» starts it again
+            store.update_node(nid, state="check_again", code="E_SERVICE", detail={})
+            log("service", node=nid, iid=iid, code="E_SERVICE")
+            raise
+    elif follow:
+        run(iid)
+    return {"node": nid, "iid": iid}
+
+
+_CHOICE_FLAGS = {"panel_port": "--gv-panel-port", "sub_port": "--gv-sub-port"}
+
+
+def check_choice(opts):
+    """Н-39: the values the person typed for the products (the ports of goVLESS, the profiles and DNS of goAmnezia
+    Pro) — by the schema of the key (kik) before any ssh: a wrong one is said before the root password, with the code
+    the later check of the draft gives (E_KEY_FIELD_VALUE, the same ``path``)."""
+    for i, pid in enumerate(opts.get("products") or []):
+        if pid == "goamnezia":
+            f = {"profiles": opts.get("ga_profiles"), "dns": opts.get("ga_dns")}
+        else:
+            f = {"panel_port": opts.get("gv_panel_port"), "sub_port": opts.get("gv_sub_port")}
+        f = dict((k, v) for k, v in f.items() if v)
+        bad = kik.check_fields(pid, f)
+        if not bad:
+            continue
+        top = re.split(r"[.\[]", bad)[0]
+        if top in _CHOICE_FLAGS:
+            msg = tr("gw_nodes.err.bad_port", flag=_CHOICE_FLAGS[top], value=result.clean(f[top], 12))
+        elif top == "profiles":
+            m = re.match(r"profiles\[(\d+)\]", bad)
+            pr = f["profiles"][int(m.group(1))] if m and int(m.group(1)) < len(f["profiles"]) else {}
+            v = ":".join(str(pr.get(k, "")) for k in ("profile", "line", "port", "preset")) if isinstance(pr, dict) \
+                else ""
+            msg = tr("gw_nodes.err.bad_profile", value=result.clean(v or bad, 40))
+        else:
+            msg = tr("gw_nodes.err.bad_dns")
+        raise NodeError("E_KEY_FIELD_VALUE", {"path": "products[%d].%s" % (i, bad)}, message=msg)
+
+
+def _take(root, nid, iid, pub, created, opts, info, ui, host):
+    """U2 «Нода с уже стоящим продуктом» (Н-65: a node removed «из Kaskad» keeps its product): Ш5 as for an
+    installation (the mediator, the user kaskad, root's line gone), then manage.take — ``caps`` and ``user-add`` of an
+    exit per family on the main address; no package, no key of installation, nothing installed. A refusal undoes Ш5
+    (the caller's ``_abort``); the pool refused a key — the node stays, its exits that went in recorded («Добавить
+    выход» gives the missing one the same name, so the same key)."""
+    from . import manage
+    prods = [p for p in kik.PRODUCTS if p in opts["products"] and info["products"].get(p)]
+    if not prods:
+        raise NodeError("E_PRODUCT_MISSING", {"product": (opts["products"] or ["?"])[0]})
+    why = take_why(info, prods)
+    if why is not None:                              # Н-75: said before Ш5 — nothing on the node changes
+        raise NodeError(*why)
+    addr4, addr6 = _addrs(opts, info, host)
+    fams = [f for f in opts.get("families") or [4, 6] if f == 4 or addr6]
+    store.update_node(nid, addr4=addr4, addr6=addr6, installed_by_kaskad=False,
+                      products=[{"id": p, "version": info["products"][p], "mode": "?", "domain": None,
+                                 "replayed": False, "ports": []} for p in prods])
+    with store.locked():
+        store.save_task({"schema": 1, "iid": iid, "nid": nid, "key": "", "tag": "", "expires": 0, "created": created,
+                         "step": "take", "code": None, "detail": {}, "group": opts.get("group"), "take": True,
+                         "enrolled_before": False, "started": False, "tag_used": True, "exits": []})
+    # Н-92: goAmnezia Pro gives an exit per profile switched on — how many, the node says only when they are taken
+    if not opts.get("yes") and ui.choose(tr("gw_nodes.ui.take_go_q_all" if "goamnezia" in prods else "gw_nodes.ui.take_go_q",
+                                            n=len(prods) * len(fams),
+                                            group=opts.get("group") or tr("gw_nodes.ui.group_default")),
+                                         [tr("gw_nodes.ui.go_yes"), tr("gw_nodes.ui.cancel")], flag="--yes") != 1:
+        raise KaskadError(tr("gw_nodes.ui.cancelled"), code=USAGE)
+    ui.seen("setup", {})                             # the window: no «Отмена» from here on
+    ui.say(tr("gw_nodes.ui.setup"))
+    _setup(root, nid, iid, pub, created, opts.get("auth") == "key")
+    try:
+        ex = manage.take(root, store.must(store.load(), nid), prods, fams, iid, ui)
+    except NodeError as e:
+        if e.ncode != "E_EXIT_ADD":
+            raise
+        store.update_node(nid, enrolled=True, bound=True, state="exit_add_failed", code=e.ncode, detail=e.detail)
+        store.update_task(iid, step="done")
+        log("taken", node=nid, iid=iid, code=e.ncode)
+        return
+    store.update_node(nid, enrolled=True, bound=True, state="legs", group=opts.get("group"))
+    ok = check_legs(ex)
+    store.update_node(nid, state="ready" if ok else "leg_down", code=None if ok else "E_LEG_DOWN")
+    store.update_task(iid, step="done")
+    log("taken", node=nid, iid=iid, code="OK" if ok else "E_LEG_DOWN")
+
+
+TAKE_CAPS = ("key-user-add", "key-user-del")
+
+
+def take_why(info, prods):
+    """Н-75: can the exits of ``prods`` (on the node already) be taken — by what the probe asked of goInstaller
+    (result.info ``caps``) before Kaskad changes anything. -> None (they can, or the probe could not tell: the refusal
+    of ``caps`` comes after Ш5, as before) or (code, detail) of the reason, for the choice and for the refusal."""
+    c = info.get("caps")
+    if not isinstance(c, dict):
+        return None
+    if c["goinstaller"] != "ok":                     # none, or one that knows no caps: goInstaller is what gives exits
+        return "E_CAPS_OLD", {"product": "goinstaller"}
+    for p in prods:
+        if not set(TAKE_CAPS) <= set(c["products"].get(p) or []):
+            return "E_CAPS_OLD", {"product": p}
+    return None
+
+
+def _same_host(host, products):
+    """A node of this address already here: refused or failed — its record goes (the person adds it again); else the
+    product the person asks for and the node has — E_PRODUCT_PRESENT before any password (7.4 п. 8), another product —
+    E_NODE_PRESENT «уже добавлена» (a second product on a node — later, «на вырост»)."""
+    for n in store.load()["nodes"]:
+        if n.get("host") != host:
+            continue
+        if n.get("state") in ("refused", "failed") and not n.get("enrolled"):
+            store.drop_node(n["id"])                 # with its directory (keys, known_hosts)
+            continue
+        have = next((p for p in n.get("products") or [] if p.get("id") in products), None)
+        if have is not None:
+            raise NodeError("E_PRODUCT_PRESENT", {"product": have["id"], "version": have.get("version") or "?",
+                                                  "mode": have.get("mode") or "?", "node": n["id"]})
+        raise NodeError("E_NODE_PRESENT", {"host": host, "node": n["id"]})       # Н-37: a code as other refusals
+
+
+def _title(pid):
+    return {"goamnezia": "goAmnezia Pro", "govless": "goVLESS", "goinstaller": "goInstaller"}.get(pid, pid)
+
+
+def _addrs(opts, info, host):
+    v4 = [a["addr"] for a in info["addrs"] if a["family"] == 4 and kik.v4_pub(a["addr"])]
+    v6 = [a["addr"] for a in info["addrs"] if a["family"] == 6 and kik.v6_pub(a["addr"])]
+    addr4 = opts.get("addr4") or (host if kik.v4_pub(host) else (v4[0] if len(v4) == 1 else None))
+    if not addr4 or not kik.v4_pub(addr4) or (v4 and addr4 not in v4 and not opts.get("addr4")):
+        raise NodeError("E_ADDR4", {})
+    if opts.get("addr6") == "none":
+        addr6 = None
+    else:
+        addr6 = opts.get("addr6") or (host if kik.v6_pub(host) else (v6[0] if len(v6) == 1 else None))
+        if addr6 is not None and not kik.v6_pub(addr6):
+            raise NodeError("E_ADDR6", {})
+    return addr4, addr6
+
+
+def _probe(sess):
+    rc, out = sess.call(["bash", "-s"], stdin=scripts.probe(scripts.agent_source()).encode("ascii"), timeout=75)
+    doc = _last(out)
+    if isinstance(doc, dict) and doc.get("ok") is False and doc.get("code") == "E_OS_UNSUPPORTED":
+        raise NodeError("E_OS_UNSUPPORTED", {"os": "?"})
+    info = result.info(doc)
+    if info is None:
+        raise NodeError("E_RESULT_INVALID", {"action": "probe"})
+    return info
+
+
+def _last(out):
+    lines = [x for x in (out or b"").decode("utf-8", "replace").strip().splitlines() if x.strip()]
+    try:
+        return json.loads(lines[-1]) if lines else None
+    except ValueError:
+        return None
+
+
+def _check(sess, iid, installer, line):
+    rc, out = sess.call(["bash", "-s"], stdin=scripts.check(iid, installer, line).encode("ascii"), timeout=120)
+    doc = _last(out)
+    if isinstance(doc, dict) and doc.get("ok") is False and "status" not in doc:
+        raise NodeError(doc.get("code") if doc.get("code") in ("E_SETUP_FAILED",) else "E_RESULT_INVALID")
+    try:
+        return result.parse(doc)
+    except result.ResultError as e:
+        raise NodeError(e.code)
+
+
+def _setup(root, nid, iid, pub, created, key_auth):
+    src = scripts.agent_source()
+    store.update_task(iid, setup_sent=True)          # its answer may be lost: _abort undoes by this mark
+    rc, out = root.call(["bash", "-s"], stdin=scripts.setup(nid, iid, pub, src, pub_fp(pub), int(created))
+                        .encode("ascii"), timeout=120)
+    doc = _last(out)
+    if not isinstance(doc, dict) or doc.get("ok") is not True:
+        why = result.clean((doc or {}).get("message"), 40) if isinstance(doc, dict) else "answer"
+        raise NodeError("E_SETUP_FAILED", {"step": why or "setup"})
+    store.update_task(iid, setup_done=True)
+    node = next(n for n in store.load()["nodes"] if n["id"] == nid)
+    ks = kaskad_session(node)
+    try:
+        v = agent_call(ks, "version")
+    except sshc.SshError as e:
+        raise NodeError("E_SETUP_FAILED", {"step": "kaskad_" + e.code.lower()})
+    if not v.get("ok") or 1 not in (v.get("contract") or []):
+        raise NodeError("E_SETUP_FAILED", {"step": "kaskad_version"})
+    rc, out = root.call(["bash", "-s"], stdin=scripts.tail(iid).encode("ascii"), timeout=30)
+    doc = _last(out)
+    if not isinstance(doc, dict) or doc.get("ok") is not True:
+        raise NodeError("E_SETUP_FAILED", {"step": "tail"})
+
+
+def _abort(root, nid, iid, key_auth):
+    """A refusal or a failure before the service: the node keeps nothing of the gateway (К12 «до изменений»): the
+    setup undone (if it ran), the line kaskad-setup gone; the task and the package of the gateway removed."""
+    t = None
+    try:
+        t = store.load_task(iid)
+    except KaskadError:
+        pass
+    if root is not None:
+        try:
+            if t is not None and (t.get("setup_sent") or t.get("setup_done")):     # undo: only a node of this nid
+                root.call(["bash", "-s"], stdin=scripts.undo(nid).encode("ascii"), timeout=60)
+            if key_auth:
+                root.call(["bash", "-s"], stdin=scripts.tail(iid).encode("ascii"), timeout=30)
+        except (sshc.SshError, KaskadError):
+            pass
+    store.drop_task(iid)
+    _forget_keys(nid)
+
+
+# ── list, show, retry, del ────────────────────────────────────────────────
+
+def _exit_pub(n, e):
+    fam = e.get("family") if e.get("family") in (4, 6) else None
+    addr = e.get("addr") or ((n.get("addr4") if fam == 4 else n.get("addr6")) if fam else None)
+    return {"name": e["name"], "id": e.get("id"), "family": fam, "kind": e.get("kind"), "addr": addr,
+            "profile": e.get("profile") if isinstance(e.get("profile"), str) else None}
+
+
+def public(n, snap=None):
+    """A node for the CLI and the menu: no key, no access; foreign strings cleaned; ``name`` and ``tags`` — the labels
+    of the person (store.label_of: None and [] — none). ``live`` — its exits by the
+    existing health of the pool (Н-64: «работает» is what its exits do, not a word kept since the installation);
+    ``reach`` — the way in failed at the last «Проверить снова» (Н-67), its words in ``reach_text``."""
+    from . import manage
+    lv = live_of(n, snap)
+    name, tags = store.label_of(n)                  # NODE-W5: the labels of the person (none — the address is shown)
+    return {"id": n["id"], "host": n["host"], "port": n["port"], "name": name, "tags": tags,
+            "state": n.get("state"), "code": n.get("code"),
+            "text": state_text(n, lv), "products": [{"id": p["id"], "version": result.clean(p.get("version"), 32),
+                                                     "mode": result.clean(p.get("mode"), 32),
+                                                     "domain": p.get("domain")} for p in n.get("products") or []],
+            "exits": [_exit_pub(n, e) for e in n.get("exits") or [] if isinstance(e, dict) and e.get("name")],
+            "fp": n.get("fp"), "key_type": n.get("key_type"), "iid": n.get("iid"), "left": n.get("left") or [],
+            "kept": [result.clean(x, 80) for x in n.get("kept") or [] if isinstance(x, str)][:result.KEPT_MAX],
+            "installed_by_kaskad": n.get("installed_by_kaskad") is not False, "managed": manage.managed(n),
+            "addrs": manage.addrs_of(n), "live": lv, "reach": n.get("reach"),
+            "reach_text": text(n["reach"]) if n.get("reach") else None}
+
+
+def health_snapshot():
+    """The snapshot of the collector for a list of nodes (one read for every row); {} — none or unreadable."""
+    try:
+        from .. import exits as gx
+        return gx.load_snapshot() or {}
+    except Exception:                                # noqa: BLE001 — words of a list only: never stops it
+        return {}
+
+
+def live_of(n, snap=None):
+    """{"alive", "bad", "total"} of the exits of the node in the pool by the health of the collector (exits.usable_rec;
+    «bad» — ``off``; not measured yet — neither), or None (no exit in the pool)."""
+    ids = [e["id"] for e in n.get("exits") or [] if isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"]]
+    if not ids:
+        return None
+    try:
+        from .. import exits as gx
+        snap = gx.load_snapshot() if snap is None else snap
+        recs = snap.get("exits") or {}
+        alive = sum(1 for i in ids if isinstance(recs.get(i), dict) and gx.usable_rec(recs[i]))
+        bad = sum(1 for i in ids if isinstance(recs.get(i), dict) and gx.health_of(recs[i])[0] == "off")
+    except Exception:                                # noqa: BLE001 — words of a list only: never stops it
+        return None
+    return {"alive": alive, "bad": bad, "total": len(ids)}
+
+
+def state_text(n, live=None):
+    st = n.get("state") or "check"
+    if n.get("code") and st in ("refused", "failed", "stuck", "leg_down", "exit_add_failed", "check_again"):
+        d = dict(n.get("detail") or {})
+        d.setdefault("want", n.get("addr4") or "?")
+        return tr("gw_nodes.state.%s" % st) + ": " + text(n["code"], d, n.get("message"))
+    if st == "ready" and live and live["bad"]:
+        if live["alive"] == 0:
+            return tr("gw_nodes.state.none_up", n=live["total"])
+        return tr("gw_nodes.state.some_up", a=live["alive"], n=live["total"])
+    return tr("gw_nodes.state.%s" % st)
+
+
+def show_access(iid, ui):
+    """The entries of the panels — once, to the person who looks now; then install-ack. -> True | False (none)."""
+    with store.locked():
+        t = store.load_task(iid)
+        if t is None or t["step"] != "access":
+            return False
+        t["step"] = "access-show"
+        store.save_task(t)
+    node = next((n for n in store.load()["nodes"] if n["id"] == t["nid"]), None)
+    sess = kaskad_session(node)
+    try:
+        res = fetch_result(sess, t)
+        lines = []
+        for p in res["products"]:
+            for a in p["access"]:
+                lines.append(tr("gw_nodes.ui.access", product=_title(p["id"]), url=a["url"], login=a["login"],
+                                password=a["password"]))
+        ui.show_secret(lines)
+        doc = agent_call(sess, "install-ack", [iid])
+        if not doc["ok"]:
+            raise _agent_fail(doc)
+        _step(iid, "done", access_shown=True)
+        store.update_node(t["nid"], state="ready" if t.get("legs_ok") is not False else "leg_down")
+    finally:
+        sess.close()
+    return True
+
+
+def halted(task):
+    """The service stopped and waits for the person (``stuck``, ``check_again``, ``exit_add_failed``): the marks a
+    waiting command reads — the task of a halted service never moves by itself."""
+    return bool(task.get("halt") or (task.get("step") == "cleanup" and task.get("cleanup_code")))
+
+
+def retry(ref, runner=None):
+    """«Проверить снова»: the step of the node's last installation goes on (a cleaning, the exits, the legs). The
+    marks of the halt are cleared BEFORE the service starts (Н-40): a command waiting for the service (``retry``
+    without ``--no-wait``) never takes the previous halt for the answer of this try."""
+    doc = store.load()
+    n = store.must(doc, ref)
+    t = store.load_task(n.get("iid") or "") if store.IID.match(n.get("iid") or "") else None
+    if t is None or t["step"] in ("done", "failed"):
+        if n.get("state") in ("refused", "failed"):
+            raise KaskadError(tr("gw_nodes.err.add_again"), code=USAGE)
+        if n.get("bound") and n.get("state") not in RUNNING:
+            from . import manage                     # Н-64: a node that was added — checked for real, the cause named
+            return manage.check(n)
+        return n
+    marks = {"halt": t.get("halt"), "cleanup_code": t.get("cleanup_code")}
+    store.update_task(t["iid"], halt=None, cleanup_code=None)
+    if runner is not None:
+        try:
+            service_start(runner, t["iid"])
+        except NodeError:                            # nothing started: the halt is as it was
+            store.update_task(t["iid"], **marks)
+            raise
+    else:
+        run(t["iid"])
+    m = store.get(store.load(), n["id"])         # «Удалить всё с ноды» repeated to its end: the record is gone
+    return m if m is not None else dict(n, state="purged", exits=[])
+
+
+def manual_text(code, users=None):
+    """Н-67: what stayed on a node Kaskad could not clean, by the cause — the key of the server changed (a new system
+    or a forged server: nothing to clean — and no password to type), the sign-in of Kaskad refused (the commands for
+    root), no answer (the same commands, later); ``users`` — the users of Kaskad left in a product."""
+    words = []
+    if code == "E_SSH_HOSTKEY":
+        words.append(tr("gw_nodes.manual_hostkey"))
+    elif code == "E_SSH_CONNECT":
+        words.append(tr("gw_nodes.manual_connect"))
+    elif code:
+        words.append(tr("gw_nodes.manual_auth") if code == "E_SSH_AUTH" else tr("gw_nodes.manual"))
+    if users:
+        words.append(tr("gw_nodes.manual_users", names=", ".join(users[:10])))
+    return " ".join(words) or None
+
+
+def delete(ref, keep_exits=False, runner=None, purge=False):
+    """The node out of the gateway (U2, one question with two ways):
+
+    «Убрать из Kaskad» (default): its exits out of the pool and their users off the products of the node
+    (``user-del`` of our names), the mediator and the user kaskad off the node (unenroll); the products stay. With
+    ``keep_exits`` the exits stay in the pool as ordinary keys and their users on the node. What could not be cleaned is
+    said by its cause (Н-67: ``manual_text``).
+
+    «Удалить всё с ноды» (``purge``; only a node Kaskad installed): the exits out of the pool, then the service rolls the
+    installation back (``install-rollback``) and unenrolls (the step «cleanup» of the task, as Ш11); the record goes when
+    both are done; a rollback that did not finish — «не убрано» (stuck), «Проверить снова» repeats it."""
+    from . import manage
+    doc = store.load()
+    n = store.must(doc, ref)
+    t = store.load_task(n.get("iid") or "") if store.IID.match(n.get("iid") or "") else None
+    if t is not None and t["step"] not in ("done", "failed") and n.get("state") in RUNNING:
+        raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))
+    if purge:
+        return _purge(n, t, runner)
+    with store.node_op(n["id"], manage._busy):
+        if runner is not None and t is not None:
+            runner.run(["systemctl", "disable", "--now", UNIT % t["iid"]], timeout=60)     # a service waiting (access)
+        removed, left_users, reach = [], [], None
+        if not keep_exits:
+            reach = manage.users_off(n)                  # the names are of the record: before it changes
+            if reach:
+                left_users = [e["name"] for e in n.get("exits") or [] if isinstance(e, dict) and e.get("name")]
+            from .. import ops
+            r = HOOKS.runner()
+            for e in n.get("exits") or []:
+                if e.get("id"):
+                    try:
+                        ops.exit_del(r, e["id"])
+                        removed.append(e["id"])
+                    except KaskadError:
+                        pass
+        manual = None
+        if reach in ("E_SSH_HOSTKEY", "E_SSH_CONNECT", "E_SSH_AUTH"):
+            manual = manual_text(reach, left_users)     # no way in: unenroll would fail the same way
+        elif n.get("enrolled") and os.path.exists(store.key_file(n["id"])):
+            sess = kaskad_session(n)
+            try:
+                d = agent_call(sess, "unenroll", [], b'{"confirm":"unenroll"}')
+                if not d["ok"]:
+                    manual = manual_text("E_UNENROLL", left_users)
+                elif left_users:
+                    manual = manual_text(None, left_users)
+            except sshc.SshError as e:
+                manual = manual_text(e.code, left_users)
+            except NodeError:
+                manual = manual_text("E_UNENROLL", left_users)
+            finally:
+                sess.close()
+        elif left_users:
+            manual = manual_text(None, left_users)
+        if t is not None:
+            store.drop_task(t["iid"])
+        store.drop_node(n["id"])
+    log("deleted", node=n["id"], code=reach)
+    return {"node": n["id"], "exits_removed": removed, "manual": manual, "purging": False}
+
+
+def _purge(n, t, runner):
+    from . import manage
+    if n.get("installed_by_kaskad") is False:
+        raise KaskadError(tr("gw_nodes.err.purge_taken"), code=USAGE)
+    if t is None or t.get("take") or not manage.managed(n):
+        raise KaskadError(tr("gw_nodes.err.purge_no_way"), code=USAGE)
+    with store.node_op(n["id"], manage._busy):
+        if runner is not None:
+            runner.run(["systemctl", "disable", "--now", UNIT % t["iid"]], timeout=60)     # a service waiting (access)
+        from .. import ops
+        r = HOOKS.runner()
+        removed = []
+        for e in n.get("exits") or []:
+            if e.get("id"):
+                try:
+                    ops.exit_del(r, e["id"])
+                    removed.append(e["id"])
+                except KaskadError:
+                    pass
+        store.update_node(n["id"], exits=[], state="purging", code=None, detail={}, reach=None)
+        store.update_task(t["iid"], step="cleanup", started=True, enrolled_before=False, purge=True, code=None,
+                          detail={}, halt=None, cleanup_code=None)
+        log("purge", node=n["id"], iid=t["iid"])
+    if runner is not None:
+        try:
+            service_start(runner, t["iid"])
+        except NodeError:                            # «Проверить снова» starts it again
+            store.update_node(n["id"], state="stuck", code="E_SERVICE", detail={})
+            store.update_task(t["iid"], cleanup_code="E_SERVICE")
+            raise
+    else:
+        run(t["iid"])
+    return {"node": n["id"], "exits_removed": removed, "manual": None, "purging": True, "iid": t["iid"]}

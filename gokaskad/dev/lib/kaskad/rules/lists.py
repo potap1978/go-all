@@ -5,7 +5,7 @@ order: block -> always through the exit -> Russia directly -> the route of the d
                off by default (then torrents follow the route of the device)
     force      youtube, telegram, github, google-play, twitch-ads, category-geoblock-ru, google-deepmind —
                sites that cut Russian addresses themselves: through the exit even when they resolve to a Russian
-               address (a cache of inside a Russian ISP)
+               address (a cache of YouTube inside a Russian ISP)
     direct     geoip ``direct`` (most of it: Russian networks, ~35.6 k CIDR -> ~15 k ranges) and the domains of
                private, category-ru, whitelist, apple, microsoft, epicgames, riot, steam, escapefromtarkov,
                twitch, pinterest, faceit
@@ -211,16 +211,22 @@ def _minimal(names, earlier):
     return sorted(out)
 
 
-def groups(cats, block_ads=True, block_torrent=False):
+def minimal(names):
+    """The names without the redundant ones (one under another of the list) — what ``address=/name/`` needs."""
+    return _minimal(names, set())
+
+
+def groups(cats, block_ads=True, block_torrent=False, torrent_extra=()):
     """{code: {"domains": [...], ...}} (``category`` of every code, lower-case keys) -> {"block": [...],
-    "force": [...], "direct": [...], "missing": [codes the list does not have]}."""
+    "force": [...], "direct": [...], "missing": [codes the list does not have]}. ``torrent_extra`` — the names of
+    Kaskad's tracker list (rules/trackers.py ``block_names``), blocked with the category torrent (TORRENT-2)."""
     def names(codes):
         out = []
         for c in codes:
             out.extend((cats.get(c) or {}).get("domains") or [])
         return out
     block_codes = (BLOCK_ADS if block_ads else ()) + (BLOCK_TORRENT if block_torrent else ())
-    block = _minimal(names(block_codes), set())
+    block = _minimal(names(block_codes) + (list(torrent_extra) if block_torrent else []), set())
     taken = set(block)
     force = _minimal(names(FORCE) + list(FORCE_EXTRA), taken)
     taken.update(force)

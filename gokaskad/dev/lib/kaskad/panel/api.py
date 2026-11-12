@@ -1976,8 +1976,33 @@ def gw_offers(req):
 
 def _exits_files():
     """The files ``GET /api/gw/exits`` is made of (its cache in the process and ``GET /api/gw/exits/fp``)."""
+    from ..gw.nodes import store as nodes_store
     return [paths.state(), exits.snapshot_path(), paths.egress_up(), paths.egress_parser(), exitsubs.path(),
-            grev.ru_pool_path(), paths.pins_json(), paths.traffic_json(), paths.metrics_db()]
+            grev.ru_pool_path(), paths.pins_json(), paths.traffic_json(), paths.metrics_db(), nodes_store.nodes_file()]
+
+
+def _node_marks(rows):
+    """NODE-W1 (W4 урезанный, владелец 12.11): an exit a node put into the pool — ``source`` {"kind": "node", "id"} (as
+    ``ops.exits_view`` of the CLI) and ``node`` {id, name, managed, host}: «Все выходы» shows the exits of a node as one
+    expandable row. Only the exits of a managed node (a record of the nodes file); the other fields are not changed;
+    NODE-W5: ``name`` — the name the person gave the node or its address, ``tags`` — its tags (store.label_of)."""
+    from ..gw.nodes import store as nodes_store
+    if not nodes_store.exists():
+        return
+    try:
+        own = nodes_store.owners()
+        recs = dict((n["id"], n) for n in nodes_store.load()["nodes"])
+    except KaskadError:
+        return
+    for r in rows:
+        src = own.get(r.get("id"))
+        if src is not None and src["id"] in recs:
+            n = recs[src["id"]]
+            name, tags = nodes_store.label_of(n)
+            if not r.get("source"):
+                r["source"] = dict(src)
+            r["node"] = {"id": src["id"], "name": name or n.get("host"), "managed": True, "host": n.get("host"),
+                         "tags": tags}
 
 
 @route("GET", r"/api/gw/exits")
@@ -1988,6 +2013,7 @@ def gw_exits(req):
         rv, st = grev.current(_st())
         rows, err = _exit_rows(st, roles=exits.ROLES)
         pops.exit_fields(st, rows)
+        _node_marks(rows)
         offline = exits.offline_empty(st)
         out = {"ok": True, "exits": rows, "add": exits.add_hint(st), "offline": offline,
                "offline_text": tr(exits.NO_EXITS_OFFLINE) if offline else "", "rev": rv,

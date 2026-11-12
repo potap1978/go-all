@@ -738,7 +738,7 @@ class TestDeployRandom(DeployBase):
         self.assertEqual((res["ok"], res["id"], res["fallback"], res["tries"]), (True, T.STUB_ID, True, 3))
         self.assertEqual(len(self.world.clones), 3)
         page = self.site_read("index.html").lower()
-        for word in ("vpn", "kaskad", "potap1978", "potap1978"):
+        for word in ("vpn", "kaskad", "anten-ka", "antenka"):
             self.assertNotIn(word, page)
         self.assertIn("<title>welcome</title>", page)
         self.assertEqual(self.site_read(".kaskad_template_id"), T.STUB_ID + "\n")

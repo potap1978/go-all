@@ -384,22 +384,36 @@ class RetransQuietNodeTest(unittest.TestCase):
         self.assertEqual(self.level(12, 400), "ok")
 
     def test_loss_under_load_is_caught(self):
-        self.assertEqual(self.level(50, 2000), "warn")                            # 60 000 сегментов, 2,5 %
-        self.assertEqual(self.level(30, 600), "warn")                             # 18 000, 5 % = 900 повторов
+        # ALERT-1 п. 6 (владелец 11.11): «не сообщаем о TCP-потерях до 10 %» — с 10 % предупреждение
+        self.assertEqual(self.level(240, 2000), "warn")                           # 60 000 сегментов, 12 %
+        self.assertEqual(self.level(60, 500), "warn")                             # 15 000, 12 % = 1 800 повторов
+
+    def test_under_ten_percent_says_nothing(self):
+        """ALERT-1 п. 6: 2–3 % (и 9,9 %) под нагрузкой — ни предупреждения, ни события, ни «Требует внимания», ни
+        жёлтого «Здоровья сервера»; цифра повторов в проверке остаётся."""
+        for retrans, out_segs in ((50, 2000), (75, 2500), (99, 1000)):            # 2,5 %, 3 %, 9,9 %
+            node = Node()
+            node.run(ticks("retrans"), retrans=retrans, out_segs=out_segs)
+            self.assertEqual(node.level("retrans"), "ok", (retrans, out_segs))
+            self.assertEqual(node.evs("retrans"), [])
+            lt = H.light(node.st, "ru")
+            self.assertEqual(lt["level"], "ok")
+            self.assertEqual((lt["top"], lt["alarms"]), ([], []))
+            self.assertEqual(lt["checks"]["retrans"]["value"], round(100.0 * retrans / out_segs, 2))
+        self.assertEqual((H.RULES["retrans"]["warn"], H.RULES["retrans"]["crit_draft"]), ([10, 7.5], [25, 20]))
 
     def test_a_warn_goes_only_past_the_off_threshold(self):
-        """REV-s1-kt2-final П-1: в полосе 25 000–33 333 сегментов за 5 мин warn, вошедший на 2,5 %, держится при 1,9 %,
-        хотя повторов стало меньше 500, и снимается ниже 1,5 % (порог «выкл»); подняться под min_bad warn не может — и при
-        доле выше порога «вкл» (REV-338 П-1)."""
+        """REV-s1-kt2-final П-1, ALERT-1 п. 6: warn, вошедший на 12 %, держится при 8 % (между «вкл» 10 и «выкл» 7,5) и
+        снимается ниже 7,5 %; без трафика не судим."""
         node = Node()
-        node.run(ticks("retrans"), retrans=25, out_segs=1000)                     # 30 000 сегментов, 2,5 %
+        node.run(ticks("retrans"), retrans=120, out_segs=1000)                    # 30 000 сегментов, 12 %
         self.assertEqual(node.level("retrans"), "warn")
-        node.run(ticks("retrans"), retrans=16, out_segs=850)                      # 25 500, 1,88 % = 480 < 500
+        node.run(ticks("retrans"), retrans=80, out_segs=1000)                     # 8 %: выше «выкл»
         self.assertEqual(node.level("retrans"), "warn")
-        node.run(ticks("retrans"), retrans=10, out_segs=850)                      # 1,18 %: ниже «выкл»
+        node.run(ticks("retrans"), retrans=70, out_segs=1000)                     # 7 %: ниже «выкл»
         self.assertEqual(node.level("retrans"), "ok")
-        node.run(ticks("retrans"), retrans=16, out_segs=700)                      # 21 000, 2,29 % — выше «вкл» 2 %, но
-        self.assertEqual(node.level("retrans"), "ok")                             # 480 < 500 (min_bad): не поднимает
+        node.run(ticks("retrans"), retrans=16, out_segs=700)                      # 21 000, 2,29 % — тихо
+        self.assertEqual(node.level("retrans"), "ok")
         node.run(ticks("retrans"), retrans=1, out_segs=10)                        # трафика нет: не судим — ok
         self.assertEqual(node.level("retrans"), "ok")
 

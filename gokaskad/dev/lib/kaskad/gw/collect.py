@@ -159,7 +159,7 @@ OBS_QUIET_S = 60            # s: the metrics of xray did not answer — a pool o
 # the lock of a round take up to ~10 s, REV-3316-final П1)
 RECHECK_LEAD = 2 * exits.CHECK_PERIOD
 HOST_DISK_S = 3600          # s: hostmon.json at least this often (and at every change of the levels said, §3.7)
-HOST_HOUR_S = 3600          # s: the hour set of hostprobe (the certificates)
+HOST_HOUR_S = 3600          # s: the hour set of hostprobe (the certificates; changed files — at once: cert_sig)
 HOST_COST_S = 3600          # s: the window of health.cost and its line in the journal (REV З-4)
 
 
@@ -249,6 +249,7 @@ class Mem(object):
         self.host_raw = None        # the raw of the last full round (the deltas of hostmon, not of live.Host)
         self.host_min_at = None     # mono of the last minute set / hour set of hostprobe
         self.host_hour_at = None
+        self.host_cert_sig = None   # hostprobe.cert_sig of the last round: changed — the certificates read again
         self.host_disk_at = None    # mono of the last write of hostmon.json
         self.host_sig = None        # the levels said, as written last
         self.host_hint = None       # wall: the hint of the probes told (hostmon.json «probes_hint»)
@@ -2346,6 +2347,10 @@ def _host_eval(st, res, mono, now):
         if MEM.host_hour_at is None or not 0 <= mono - MEM.host_hour_at < HOST_HOUR_S:
             every.append("hour")
             MEM.host_hour_at = mono
+        csig = hostprobe.cert_sig(st)                  # ALERT-1 п. 1 (Н-62): renewed / issued — read now, not in an hour
+        if "hour" not in every and csig != MEM.host_cert_sig:
+            every.append("certs")
+        MEM.host_cert_sig = csig
         if "minute" in every:
             _people_plan(st)
         raw = hostprobe.read({"st": st}, mono, every)
@@ -2353,7 +2358,7 @@ def _host_eval(st, res, mono, now):
         MEM.host_raw = raw
         ctx["uptime"], ctx["virt"] = raw.get("uptime"), raw.get("virt")
     else:                                              # off: nothing is read (§4 A5 п. 1), the alarms go «na off»
-        MEM.host_raw = MEM.host_min_at = MEM.host_hour_at = None
+        MEM.host_raw = MEM.host_min_at = MEM.host_hour_at = MEM.host_cert_sig = None
         MEM.people_plan = None
         if MEM.people is not None:                     # the hour of «Связь с людьми» is forgotten, not closed later
             MEM.people.step(None, mono, now)
