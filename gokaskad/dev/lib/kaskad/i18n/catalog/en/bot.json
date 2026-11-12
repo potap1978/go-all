@@ -297,7 +297,7 @@
  "bot.menu.page_next": "Next ➡️",
  "bot.menu.page_of": "{n} of {total}",
  "bot.menu.page_prev": "⬅️ Back",
- "bot.menu.promo": "<b>🏢 Hosting that works</b>\n\n<b>🌍 Russia and Europe</b>\n👉 {eu_url}\n\n<code>OFF60</code> — 60% off\n<code>antenka20</code> — +20% (3 months)\n<code>antenka6</code> — +15% (6 months)\n<code>antenka12</code> — +5% (12 months)\n\n<b>🇧🇾 Belarus</b>\n👉 {by_url}\n<code>OFF60</code> — 60% off",
+ "bot.menu.promo": "",
  "bot.menu.stale_button": "⌛ This button has expired — open the menu again: /menu",
  "bot.menu.stale_message": "⌛ I don’t process messages sent while the bot was down — open the menu: /menu",
  "bot.menu.stale_toast": "⌛ This button has expired — open the menu again",

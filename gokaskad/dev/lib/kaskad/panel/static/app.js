@@ -4368,7 +4368,7 @@
     // tabs — части «Настроек» (UI-5, шаблон T13): на компьютере подменю и одна часть, на телефоне — своей страницей
     { id: "settings", label: "nav.settings", lazy: null, i18n: false, syn: "find.settingsSyn", focus: null, open: ["host", "bot", "mcp", "password", "link", "export", "import", "tour"],
       tabs: [{ id: "look", label: "st.look" }, { id: "access", label: "st.access" }, { id: "gateway", label: "st.gw" }, { id: "bot", label: "st.botAgent" },
-        { id: "notify", label: "nt.title" }, { id: "site", label: "site.title" }, { id: "github", label: "gh.title" }, { id: "backup", label: "bk.title" }, { id: "about", label: "st.about" },
+        { id: "notify", label: "nt.title" }, { id: "site", label: "site.title" }, { id: "backup", label: "bk.title" }, { id: "about", label: "st.about" },
         { id: "time", label: "st.time" }, { id: "storage", label: "st.storage" }, { id: "health", label: "st.health" }, { id: "addresses", label: "adr.title" }],
       items: [
         { id: "settings.look", kind: "card", label: "st.look", hint: "st.lookText", syn: "find.lookSyn", at: { tab: "look", focus: "settings.look" } },
@@ -4409,7 +4409,6 @@
         { id: "settings.siteCheck", kind: "card", group: "site.title", label: "site.chkT", hint: "site.chkD", syn: "find.siteCheckSyn", need: "maskOn", at: { tab: "site", focus: "settings.siteCheck" } },
         // секретный адрес панели — в «О панели» (UI-A1: в «Доступе» лишней карточки нет)
         { id: "settings.sitePanel", kind: "card", group: "st.about", label: "site.panelT", hint: "site.panelD", syn: "find.sitePanelSyn", need: "panelAddr", at: { tab: "about", focus: "settings.sitePanel" } },
-        { id: "settings.github", kind: "card", label: "gh.title", hint: "gh.text", syn: "find.ghSyn", at: { tab: "github", focus: "settings.github" } },
         { id: "settings.backup", kind: "card", label: "bk.title", hint: "bk.text", syn: "find.backupSyn", at: { tab: "backup", focus: "settings.backup" } },
         { id: "settings.export", kind: "action", icon: "arrow-down-to-line", group: "bk.title", label: "bk.export", syn: "find.exportSyn", at: { tab: "backup", open: "export" } },
         { id: "settings.import", kind: "action", icon: "arrow-up-from-line", group: "bk.title", label: "bk.import", syn: "find.importSyn", at: { tab: "backup", open: "import" } },
@@ -13751,25 +13750,6 @@
     openGithubKey({ bad: e.data.key === "bad", then: again });
     return true;
   }
-  function githubCard() {
-    return U.sec(t("gh.title"), t("gh.text"), [blk(() => ({ st: R.github.loaded ? (R.github.missing ? "missing" : "ready") : (R.github.error ? "error" : "loading"), err: resError("github"), g: R.github.data }), (v) => {
-      if (v.st === "loading") return U.skel(2);
-      if (v.st === "error") return U.state("error", v.err, () => loadAll(["github"]));
-      if (v.st === "missing") return U.p(t("gh.old"));                    // сервер без /api/github: ключ — в меню узла
-      const g = v.g || {};
-      const [label, tone] = GH_STATE[g.state] || GH_STATE.none;
-      const rows = [{ k: t("gh.state"), chip: U.chip(t(label), tone) }];
-      if (g.set) rows.push({ k: t("gh.source"), v: t(GH_SOURCE[g.source] || "gh.srcOurs") });
-      if (g.checked) rows.push({ k: t("gh.checked"), v: fmtTs(g.checked) });
-      const out = [U.kv(rows)];
-      if (g.error) out.push(U.al(g.state === "bad" ? "danger" : "warning", g.state === "bad" ? t("gh.badTitle") : t("gh.netTitle"), g.error));
-      if (g.set && !g.ours) out.push(U.p(t("gh.notOurs")));
-      out.push(githubForm({ inline: true, label: g.set ? t("gh.fieldNew") : t("gh.field") }).node);
-      if (g.set) out.push(U.actions([U.btn(t("gh.check"), "tertiary", checkGithubKey, { md: true })]));
-      if (g.set && g.ours) out.push(U.danger(t("site.danger"), t("gh.delWhy"), [U.btn(t("gh.delete"), "dsoft", delGithubKey, { md: true })]));
-      return out;
-    })], { icon: "key", id: "github", find: "settings.github" });
-  }
   function checkGithubKey() { return oneAtATime("ghcheck", checkGithubKey1); }
   async function checkGithubKey1() {
     const r = await act(() => API.github.check(), { busy: t("gh.checking"), reload: ["github", "inbounds"] });
@@ -15615,7 +15595,6 @@
       site.dataset.tour = "settings";        // шаг тура «Настройки» обводит домен и сайт (R-333 повтор №5)
       return site;
     },
-    github: () => githubCard(),
     notify: () => notifyCard(),               // этап 1 (T8): «Уведомления»; нет у сервера (404) — пусто
     time: () => timeCard(),                   // UI-A1: часовой пояс узла; нет у сервера (404) — пусто
     storage: () => storageCard(),             // UI-A1, Н1: «Хранить историю активности» (3.3.7.9); нет у сервера — заготовка
@@ -15628,7 +15607,7 @@
       { icon: "circle-info", find: "settings.about", actions: [U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],
   };
   const ST_ROWS = [["look", "palette", "st.look"], ["access", "shield-check", "st.access"], ["gateway", "split", "st.gw"], ["bot", "paper-plane", "st.botAgent"], ["notify", "bell", "nt.title"],
-    ["site", "globe", "site.title"], ["github", "key", "gh.title"], ["backup", "hard-drive", "bk.title"], ["about", "circle-info", "st.about"],
+    ["site", "globe", "site.title"], ["backup", "hard-drive", "bk.title"], ["about", "circle-info", "st.about"],
     ["time", "clock", "st.time"], ["storage", "box", "st.storage"], ["health", "gauge", "st.health"], ["addresses", "server", "adr.title"]];
   // UI-5 (шаблон T13 «Страница с подменю», HANDOFF Claude Design 20.10): части группами — Панель · Сервер · Связь · Данные.
   // Одна раскладка на компьютере (подменю), планшете (узкое подменю) и телефоне (список с подписями групп).

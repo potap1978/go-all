@@ -506,9 +506,9 @@ def github_state(runner, check=True):
     if out["state"] == "ok":
         out["text"] = tr("setup.steps.ghFound", source=out["from"]) if out["from"] else tr("setup.steps.ghOk")
     elif out["state"] == "none":
-        out.update(ask=True, text=tr("setup.steps.ghNone"))
+        out.update(ask=False, text=tr("setup.steps.ghNone"))
     elif out["state"] == "bad":
-        out.update(ask=True, text=tr("setup.steps.ghBad"))
+        out.update(ask=False, text=tr("setup.steps.ghBad"))
     else:
         out["text"] = tr("setup.steps.ghUnchecked")
     return out

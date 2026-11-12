@@ -391,7 +391,7 @@
   const UNIT = { down: "dg.u.mbps", up: "dg.u.mbps", rtt: "dg.u.ms" };
   const PARTW = { night: "dg.part.night", morning: "dg.part.morning", day: "dg.part.day", evening: "dg.part.evening", mixed: "dg.part.mixed" };
   const DAYC = ["green", "yellow", "red", "grey"];
-  const BRAND = "Kaskad Pro · anten-ka";                        // подпись кадра — имя продукта и канала, не перевод
+  const BRAND = "Kaskad Pro";                        // подпись кадра — имя продукта и канала, не перевод
   const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const isNum = (v) => typeof v === "number" && isFinite(v);
 

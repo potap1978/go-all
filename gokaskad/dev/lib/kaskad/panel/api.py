@@ -3811,7 +3811,7 @@ def panel_settings(req):
 
 
 # ── the GitHub key (kaskad.ghkey) ──────────────────────────────────────────
-# The core of AmneziaWG (and the updates of gokaskad) come from a private repository: without a key the panel could
+# The core of AmneziaWG (and the updates of gokaskad) come from the public potap1978/go-all: without a key the panel could
 # only send people to the SSH menu (8 → 6). The key never leaves the server: answers carry its state only.
 
 @route("GET", r"/api/github")
