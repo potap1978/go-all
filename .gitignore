@@ -45,3 +45,6 @@ Go-All_CONTEXT_TRANSFER_2.md
 .check_i18n*
 .check_local*
 .append_*
+# leftover from previous attempts (2026-11-12)
+.fresh_byte/
+.fresh_final/
