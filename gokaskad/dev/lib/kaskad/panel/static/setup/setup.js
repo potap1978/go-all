@@ -1233,16 +1233,6 @@
     if (p.port.random && !busy && !p.installed) return t("pr.portAuto", { t: p.title });
     return (busy && p.port.free ? p.port.free : p.port.port) + "/" + arr(p.port.protos).join(",");
   }
-  function ghCard(gh, after) {
-    const u = ui("gh"), res = S.res["github-key"];
-    const save = async (force) => { const r = await step("github-key", { key: (u.key || "").trim(), force: !!force }); if (r.ok) { u.key = ""; if (after) after(); } };
-    const missing = gh.state === "none";
-    const kids = [cardHead(missing ? t("pr.ghMissing") : t("pr.ghBad"), missing ? t("pr.ghMissingS") : t("pr.ghBadS"), { icon: "key", tone: "warning" }),
-      h("div", { class: "qs-field__row" }, input("gh-key", u.key, (v) => { u.key = v; }, { mono: true, ph: matchMedia("(max-width: 400px)").matches ? "github_pat_…" : t("pr.ghPh"), aria: t("pr.ghPh"), bad: !!(res && !res.ok), enter: () => save(false), type: "password" }),
-        btn(t("c.check"), "tertiary", () => save(false), { busy: !!S.busy["github-key"], disabled: !(u.key || "").trim(), k: "gh-check" }))];
-    if (res) kids.push(res.ok ? note(res.state === "partial" ? "warning" : "success", res.state === "partial" ? res.text : t("pr.ghSaved")) : resNote(res, { onAction: (a) => save(!!a.force) }));
-    return card({ "data-hl-target": "gh" }, kids);
-  }
   VIEW.protocols = () => {
     const pend = modePending();
     if (pend) return pend;
@@ -1288,7 +1278,6 @@
     const ports = chosen.map(portText).filter(Boolean).join(" · ");
     main.push(h("p", { class: "qs-small qs-line qs-ports", "data-hl-target": "summary", title: ports || null }, h("span", { class: "qs-dot", "data-tone": "warning" }, icon("shield", 12)),
       h("span", { text: ports ? t("pr.fw") : t("pr.pickOne") })));
-    if (awg && gh.ask) main.push(ghCard(gh, () => reload("protocols-plan")));
     if (done && u.view === "pick") main.push(resNote(done, { ok: false }));
     const todo = chosen.filter((p) => !p.installed);
     // «Пропустить» — пока «Дальше» значит «Установить» (или закрыта): пропуск идёт дальше без установки
@@ -1665,8 +1654,7 @@
     if (j) kids.push(liveList(t("ex.liveRun"), arr(j.items), { timer: true, started: j.started }), ...runningNote(j));
     // ключ GitHub для первого ключа AmneziaWG: карточка здесь, после ключа — та же попытка ещё раз (текст в поле)
     if (!j && add && add.error && add.error.code === "github_key") {
-      kids.push(note("warning", t("ex.ghNeed"), add.error.text),
-        ghCard({ state: "none" }, () => { const again = u.ghRetry; S.res["exits-add"] = null; u.ghRetry = null; render(); if (again) again(); }));
+      kids.push(note("warning", t("ex.ghNeed"), add.error.text));
     }
     const busy = jobRunning() && !j ? note("warning", t("ex.busyOther"), "", { icon: "clock" }) : null;
     if (busy) kids.push(busy);
@@ -1951,7 +1939,7 @@
     if (u.tplErr) {
       const e = u.tplErr.error || {};
       const again = () => loadTemplates(!!u.tplErr.more);
-      if (e.code === "github_key") out.push(note("warning", t("dm.tplErr"), e.text), ghCard({ state: "none" }, again));
+      if (e.code === "github_key") out.push(note("warning", t("dm.tplErr"), e.text));
       else out.push(resNote(u.tplErr, { retry: again }));
     }
     if (u.tplLoading === "list") out.push(h("p", { class: "qs-small", role: "status", "aria-live": "polite", text: tp ? t("c.loading") : t("dm.tplLoading") }));
