@@ -41,6 +41,8 @@ class T10Case(CliGwCase):
 
 
 class GroupsTest(T10Case):
+    CLEAN_LAYOUT = False        # 3.3.7.21: both exits in one level, as before the templates (layout: tests/*layouts*)
+
     def test_groups_json_names_labels_and_the_table(self):
         gid = self.group()
         rc, doc, err = self.run_json("gw", "groups")
@@ -211,7 +213,9 @@ class RouteTest(T10Case):
         row = [r for r in doc["exits"] if r["id"] == self.aid][0]
         for k in ("health", "reasons", "group", "tier", "devices", "rtt_ms", "recovering", "unstable", "manual_why"):
             self.assertIn(k, row)
-        self.assertEqual((row["group"], row["tier"]), ("main", "t1"))
+        # «main» of a clean install follows «IPv6, затем IPv4» (two levels, owner 13.11): both exits of the fixture are
+        # IPv4 — one level, made by the template (t2; the empty t1 of the new policy is dropped)
+        self.assertEqual((row["group"], row["tier"]), ("main", "t2"))
         self.assertEqual(doc["groups"], [{"id": "main", "label": "Основная", "role": "abroad", "fail": "block"}])
 
     def _m1(self, eid, rows):

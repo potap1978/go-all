@@ -100,7 +100,7 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
 
 ### Что нового
 
-**3.3.7.21 — ноды выхода в панели и мастере: окно добавления, дерево с названием и тегами, выдать и удалить выход, удалить ноду двумя путями, взять выходы уже стоящего продукта; без ложных тревог; активность SOCKS5; торренты закрыты и по протоколу**
+**3.3.7.21 — ноды выхода в панели и мастере: окно добавления, дерево с названием и тегами, выдать и удалить выход, удалить ноду двумя путями, взять выходы уже стоящего продукта; без ложных тревог; активность SOCKS5; торренты закрыты и по протоколу; шаблоны расстановки выходов в группах**
 
 - Окно «Добавить ноду выхода». «Выходы» → «Ключи и подписки» → «Добавить ноду выхода» — три шага: «Подключение»
   (адрес, отпечаток ключа ноды — «Совпадает», потом пароль root; «Другой способ» — порт SSH и вход ключом), «Что
@@ -115,6 +115,15 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
   обновлений Kaskad `test`, `dev` или не записана; с `main` — только если записана `main`. Установка из `test` сама
   записывает `KASKAD_BRANCH="test"`, а сервер из `test` без этой строки записывает её при обновлении (меню 11). Отказ
   ноды в мастере — с причиной, кодом и «Проверить снова» (окно на тот же адрес); под кольцом — «шаг продукта N из M».
+- Ход ноды — в шапке любого раздела. Пока нода ставится, подключается («Взять выходы»), удаляется или ей добавляют
+  выход, рядом с меткой связи — метка с кольцом этапов: «Нода «Стокгольм» · ставится · 3 из 5»; нод несколько —
+  «Ноды: 2 в работе» и список по нажатию. Нажатие открывает окно ноды на её этапе. Кончилось — «готово» на несколько
+  секунд; поломка — «нужна помощь», пока окно ноды не открыли (и после перезагрузки страницы, и в другой вкладке, и
+  если вкладку закрыли во время установки). Слов в метке столько, сколько помещается: заголовок раздела она не
+  сжимает, поле поиска сужает только ради «3 из 5» и не до значка — тогда «ставится · 3 из 5», «3 из 5» или одно
+  кольцо (в узкой шапке кольцу уступают место «A A A» и кнопка темы — они есть в «Виде»); на телефоне — кольцо и
+  число нод в строке под заголовком; в режиме стрима адреса нет. Установка, чью службу на сервере Kaskad убили
+  (нехватка памяти, kill -9), больше не «ставится» вечно: нода «прервано» с «Проверить снова» и «Удалить ноду».
 - Нода — дерево в «Все выходы», как в «Пользователях». В строке ноды — её название (до 40 знаков; без названия —
   адрес ноды) и теги (до 5, каждый до 20 знаков: например страна, хостинг, назначение), под ней — её выходы.
   Состояние — по выходам: «работает», «работают 2 из 3» или «не отвечает»; так же считает и «Проверить снова». В меню
@@ -135,8 +144,8 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
   пула, их пользователи — из продукта, продукт остаётся на ноде («Оставить выходы ключами», `--keep-exits` — выходы
   остаются обычными ключами); «Удалить всё с ноды» (`--purge`) — Kaskad откатывает свою установку и убирает свой
   вход, только у ноды, которую ставил Kaskad. Пока идёт откат, нода — «удаляется с ноды», потом её запись уходит, а
-  панель сама, без обновления страницы, показывает окном, что удалено и что осталось на ноде (общие пакеты — Docker,
-  nginx, certbot и другие — Kaskad не трогает). Откат не удался — строка ноды остаётся с причиной и «Проверить
+  панель сама, без обновления страницы, показывает окном, что удалено и что осталось на ноде (образы Docker, которые
+  собрала установка продукта, у нод, добавленных начиная с 3.3.7.21, тоже удаляются; у нод, добавленных раньше, они названы среди того, что удалить самому; общие пакеты — Docker, nginx, certbot и другие — Kaskad не трогает). Откат не удался — строка ноды остаётся с причиной и «Проверить
   снова». До подтверждения Kaskad называет, чьи маршруты идут через выходы ноды. В kaskadctl по умолчанию — «Отмена»,
   для скриптов — `--yes`. Войти на ноду нельзя (сменился ключ сервера, отказ входа) — Kaskad называет причину и что
   убрать на ноде руками, пароль не спрашивает.
@@ -145,7 +154,9 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
   продукте своих пользователей и кладёт их ключи в пул, ничего не ставя; настройки продукта не меняются. У goAmnezia
   Pro берётся каждый включённый профиль AmneziaWG (3.1, 2.0, 1.5); профиль, от которого продукт отказался, Kaskad
   называет с причиной, остальные берёт. Продукт на ноде этого не умеет — вариант недоступен, с причиной. «Удалить
-  всё с ноды» у такой ноды нет.
+  всё с ноды» у такой ноды нет. Нода подключена к другому Kaskad (или осталась от переустановленного) — окно
+  спрашивает «Забрать её?», kaskadctl — `gw exit-node add --retake`: прежний Kaskad теряет управление, продукты и
+  выходы остаются.
 - Тревоги о сертификатах — только по делу. Пока сертификат домена годен, о сертификате IP-адреса тревоги нет: ни в
   «Обзоре», ни в шапке SSH-меню, ни в пунктах 21 и 22, ни в сообщениях бота (`kaskadctl ipcert status` по-прежнему
   показывает его срок и попытки). После продления сертификата IP или домена предупреждение уходит в том же круге
@@ -184,8 +195,20 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
   устройства. Выключен — всё как раньше.
 - «Обзор» на английском. После переключения панели на English «Обзор» иногда показывал служебные ключи вместо
   текста — теперь текст на месте.
+- Расстановка выходов в группах. «Выходы» → «Группы» → группа → «Расстановка выходов» — шаблоны, которые сами
+  раскладывают выходы по уровням, и новые тоже: «IPv6, затем IPv4» (рекомендуем; два уровня — все выходы по IPv6, затем
+  все по IPv4; при чистой установке — у группы «Основная»), «По протоколам» (IPv6, затем IPv4, в каждом свой уровень на
+  AWG 3.1, AWG 2.0 и VLESS), «Только IPv4» (один уровень), «Скрытность», «Скорость», «По нодам», «Равномерно». Нажатие
+  на шаблон открывает предпросмотр: уровни с выходами, что останется вне уровней, сколько устройств переедет, — и
+  «Применить»; после — «Вернуть как было». Поведение и проверки группы, правило «если все выходы недоступны» и адреса
+  выходов шаблон не меняет. «Свой шаблон» — свои правила уровней (до 12 шаблонов, до 10 правил, названия не
+  повторяются). Правка уровней вручную снимает шаблон — «Своя расстановка». Выход с доменом вместо IP-адреса шаблон
+  считает IPv4. Группа не остаётся без выходов: если ни один выход не подошёл к уровням шаблона, те, что он оставляет
+  вне уровней, встают на уровень «Остальные», и группа об этом пишет. После обновления уровни групп остаются как были —
+  шаблон выбираете сами. У внутренних групп шаблонов нет. `kaskadctl gw policy` называет шаблон группы в строке о новых
+  выходах.
 
-*In English.* **3.3.7.21 — exit nodes in the panel and the wizard: the add window, a tree with names and tags, give and delete an exit, delete an exit node two ways, take the exits of a product already there; no false alarms; SOCKS5 activity; torrents closed by protocol too**
+*In English.* **3.3.7.21 — exit nodes in the panel and the wizard: the add window, a tree with names and tags, give and delete an exit, delete an exit node two ways, take the exits of a product already there; no false alarms; SOCKS5 activity; torrents closed by protocol too; exit layout templates in groups**
 
 - The window "Add exit node". "Exits" → "Keys and subscriptions" → "Add exit node" — three steps: "Connect" (the
   address, the fingerprint of the exit node key — "Matches", then the root password; "Another way" — the SSH port and
@@ -202,9 +225,21 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
   `main` — only when `main` is written. An install from `test` writes `KASKAD_BRANCH="test"` itself, and a server from
   `test` without that line writes it on update (menu 11). A refused exit node in the wizard shows its reason, its code
   and "Check again" (the window on the same address); under the ring — "product step N of M".
+- An exit node’s course — in the header of every section. While an exit node installs, connects ("Take the exits"),
+  is removed or gets a new exit, a mark with the ring of stages stands next to the connection mark: "Exit node
+  “Stockholm” · installing · 3 of 5"; several exit nodes — "Exit nodes in progress: 2" and a list on a click. A click
+  opens the window of the exit node at its stage. Finished — "done" for a few seconds; a failure — "needs attention"
+  until the window of the exit node is opened (after a page reload, in another tab, and when the tab was closed during
+  the installation). The mark has as many words as fit: it never squeezes the section title and narrows the search
+  field only for "3 of 5", never to an icon — then "installing · 3 of 5", "3 of 5" or the ring alone (in a narrow
+  header "A A A" and the theme button give way to the ring — they are in "Appearance"); on a phone — the ring and
+  the number of exit nodes in the line
+  under the title; no address in stream mode. An installation whose service on the Kaskad server was killed (out of
+  memory, kill -9) no longer shows "installing" for ever: the exit node is "interrupted" with "Check again" and
+  "Delete exit node".
 - An exit node is a tree in "All exits", as in "Users". Its row has its name (up to 40 characters; without a name —
   the address of the exit node) and its tags (up to 5, each up to 20 characters: for example a country, a hosting
-  provider, a purpose), under it — its exits. The state is by its exits: "works", "2 of 3 work" or "not responding";
+  provider, a purpose), under it — its exits. The state is by its exits: "working", "2 of 3 work" or "not responding";
   "Check again" counts the same way. The menu "⋯" of the exit node — "Add an exit", "Check again", "Rename", "Tags",
   "Delete exit node"; in kaskadctl — `kaskadctl gw exit-node rename <node> <name>` and
   `kaskadctl gw exit-node tag <node> --set <tags>`. The name and the tags show in "All exits", "Keys and
@@ -226,8 +261,8 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
   `--keep-exits` — the exits stay as ordinary keys); "Delete everything from the exit node" (`--purge`) — Kaskad rolls
   back its installation and removes its way in, only for an exit node Kaskad installed. While the rollback runs the
   exit node is "being removed from the exit node", then its record goes, and the panel itself, without reloading
-  the page, shows in a window what was removed and what is left on the exit node (shared packages — Docker, nginx,
-  certbot and others — Kaskad does not touch). The rollback failed — the row of the exit node stays with the cause
+  the page, shows in a window what was removed and what is left on the exit node (the Docker images the product’s
+  installation built go too for exit nodes added since 3.3.7.21; for exit nodes added earlier they are named among what to remove yourself; shared packages — Docker, nginx, certbot and others — Kaskad does not touch). The rollback failed — the row of the exit node stays with the cause
   and "Check again". Before you confirm Kaskad says whose routes go through the exits of the exit node. In kaskadctl
   the default is "Cancel", for scripts — `--yes`. No way to sign in to the exit node (the server key changed, the
   sign-in refused) — Kaskad names the cause and what to remove on the exit node by hand, and asks for no password.
@@ -237,7 +272,9 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
   nothing; the settings of the product do not change. Of goAmnezia Pro every AmneziaWG profile that is on (3.1, 2.0,
   1.5) is taken; a profile the product refuses Kaskad names with its reason and takes the others. The product
   on the exit node cannot do it — the choice is unavailable, with the reason. Such an exit node has no "Delete
-  everything from the exit node".
+  everything from the exit node". The exit node is connected to another Kaskad (or left by a reinstalled one) — the
+  window asks "Take it?", kaskadctl — `gw exit-node add --retake`: the former Kaskad loses the control, products
+  and exits stay.
 - Certificate alarms — only when they matter. While the domain certificate is valid there is no alarm about the IP
   address certificate: not in "Overview", the header of the SSH menu, items 21 and 22 or the messages of the bot
   (`kaskadctl ipcert status` still shows its term and tries). After the IP or domain certificate is renewed the
@@ -279,6 +316,18 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
   as before.
 - "Overview" in English. After the panel was switched to English, "Overview" sometimes showed service keys instead of
   the text — now the text is in place.
+- Exit layout in groups. "Exits" → "Groups" → a group → "Exit layout" — templates that lay the exits out on the levels
+  by themselves, new ones too: "IPv6, then IPv4" (recommended; two levels — every IPv6 exit, then every IPv4 one; on a
+  clean install — for the group "Main"), "By protocol" (IPv6, then IPv4, a level per AWG 3.1, AWG 2.0 and VLESS in
+  each), "IPv4 only" (one level), "Stealth", "Speed", "By exit node", "Even". A click on a template opens a preview: the
+  levels with their exits, what stays out of the levels, how many devices move — and "Apply"; after it — "Put it back".
+  The template does not change the group’s behaviour and checks, the "all exits down" rule or the exits’ addresses. "Own
+  template" — your own level rules (up to 12 templates, up to 10 rules, no two of one name). Editing the levels by hand
+  turns the template off — "Own arrangement". An exit with a domain instead of an IP address counts as IPv4. A group is
+  not left without exits: when no exit fits the levels of the template, the ones it leaves out stand on the level
+  "Others", and the group says so. After the update the levels of the groups stay as they were — you choose a template
+  yourself. Domestic groups have no templates. `kaskadctl gw policy` names the template of a group in the line about
+  new exits.
 
 **3.3.7.19 — ноды выхода: goAmnezia Pro и goVLESS на ваш зарубежный сервер из Kaskad, IPv6 не уходит мимо выхода AmneziaWG, исправления панели**
 
@@ -746,7 +795,7 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
   `gw ugroup show`, MCP — `ugroups_list`.
 - Templates: "Users & devices" → "Groups" → "Templates". A template keeps the sections "Traffic path" and/or
   "Subscription" and is given to a group, a user or a device as a link: an edit of the template reaches everyone it is
-  given to, "Unlink" keeps the values as their own. The built-in ones — "All through exits", "Russia direct", "VLESS,
+  given to, "Unlink" keeps the values as their own. The built-in ones — "All through exits", "Russian sites direct", "VLESS,
   then AmneziaWG" — are given as a copy. The window "Give the template “…”" has "Give to", "What will change" by
   device and "Give access to protocols (once)". The subscription of a template — "Subscription name" and "Lines in
   order" (up to 12); for a user it is edited in the window "How to connect…". Everywhere you see where a value comes
@@ -1566,7 +1615,7 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
 - The Russian sites of selected users can go through your own router or a server in Russia instead of straight from
   this server. A Russian group of exits is made in "Exits › Russian groups": each key is its own step in order, and if
   none answers — directly from the server. Who goes through which group is chosen in "Routing rules", the "Russian
-  sites" block → "Choose users…"; the choice works for users with the "Russia direct" profile, the others go directly
+  sites" block → "Choose users…"; the choice works for users with the "Russian sites direct" profile, the others go directly
   from the server as before. The internet provider of the router or of the server in Russia sees these connections. In
   the SSH menu the choice is shown in the user's card, and the command `kaskadctl rules ru-via` can set it too.
 - The bot reaches Telegram through the exits of a group, so it works where Telegram is blocked too, for example on a
@@ -2500,6 +2549,19 @@ xray шлюза перезапускается не больше одного р
 устройства SOCKS5); так же — при обновлении на 3.3.7.21. Подключения через xray на мгновение рвутся, устройства
 переподключаются сами.
 
+«Расстановка выходов» шагов не требует: 3.3.7.19 шаблонов не знает, уровни групп остаются как есть, а свои шаблоны
+и шаблон каждой группы она хранит и не стирает. Выходы, которые шаблон оставил вне уровней (например, IPv6 у «Только
+IPv4»), 3.3.7.19 снова ставит на уровни — как новые выходы, обычно в последний уровень группы. После нового
+обновления шаблон группы на месте; чтобы снова убрать эти выходы из уровней — «Применить» его в группе.
+
+Сам откат — 3.3.7.19 поверх: скачайте её `install.sh` по коммиту выпуска и запустите (нужен ключ GitHub из клуба).
+Пользователи, устройства, выходы, записи нод и настройки остаются. Ветку обновлений не меняйте: без `KASKAD_BRANCH` в
+команде записанная ветка та же, и меню 11 потом снова предложит 3.3.7.21.
+
+```bash
+export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+```
+
 **Откат с 3.3.7.19 на 3.3.7.18** — без нод выхода шагов нет. Если ноды выхода добавлены:
 
 1. Нода в середине установки (в `kaskadctl gw exit-node list` — «проверка», «передача файлов», «установка», «приём
@@ -2664,6 +2726,21 @@ rollback too). The downloaded tracker list stays in `/var/lib/kaskad/rules/track
 settings change (the switch is on or there are SOCKS5 devices); the same on the update to 3.3.7.21. Connections
 through xray drop for a moment, devices reconnect by themselves.
 
+"Exit layout" needs no step: 3.3.7.19 does not know the templates, the levels of the groups stay as they are, and it
+keeps your templates and the template of each group without erasing them. The exits a template left out of the
+levels (for example IPv6 ones of "IPv4 only") 3.3.7.19 puts on the levels again — as new exits, usually into the
+last level of the group. After the next update the template of the group is in place; to take these exits out of the
+levels again — "Apply" it in the group.
+
+The rollback itself is 3.3.7.19 installed over it: download its `install.sh` by the commit of the release and run it
+(the GitHub key of the club is needed). The users, devices, exits, records of the exit nodes and settings stay. Do not
+change the update branch: without `KASKAD_BRANCH` in the command the written branch stays, and menu 11 offers
+3.3.7.21 again later.
+
+```bash
+export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+```
+
 **Rolling back from 3.3.7.19 to 3.3.7.18** — no steps without exit nodes. When exit nodes were added:
 
 1. An exit node in the middle of its installation (in `kaskadctl gw exit-node list` — "checking", "sending files",
@@ -2778,7 +2855,7 @@ TrustTunnel inbound or exits or "Shared port 443" were turned on):
 3.3.7.16 puts its own nft chains and sets: `gw_edge` and `gw_edge_ru` in the table `ip kaskad`, `gw_edge6` in
 `ip6 kaskad6`. Taking them away before the rollback is no use — the collector puts them back every 2 min. After the
 rollback to 3.3.7.15 they stay in the kernel until the server reboots. They only count packets (`policy accept`,
-nothing is cut), but with the lists "Russia direct" the rule of `gw_edge` refers to the set `gw_ru`: while the rule
+nothing is cut), but with the lists "Russian sites direct" the rule of `gw_edge` refers to the set `gw_ru`: while the rule
 stands, turning the gateway off in the old version cannot take that set away alone and creates the whole table
 `ip kaskad` anew. Take them away right after the rollback — the chain first, then the sets (the answer "No such file
 or directory" — there is no such object): the commands above, after "Учёт по адресам". The files of the accounting and

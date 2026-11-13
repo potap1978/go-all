@@ -843,6 +843,7 @@
   // (стенд П8); касание — до click или TOUCH_DOWN_MS (pointerup приходит раньше ухода фокуса, REV-335-7 Т1); нажатие —
   // только основной кнопкой (П3). Возвращает «снять слежку».
   var CONFIRM_IDLE_MS = 30000, TOUCH_DOWN_MS = 700;
+  var CONFIRM_HOVER_MAX_MS = 180000;   // Н-120: под курсором — ждёт, но не дольше (как app.js confirmLife)
   function confirmLife(box, close) {
     if (typeof document === 'undefined' || !document.addEventListener) { return function () {}; }
     var tm = null, down = false, downTm = null;
@@ -858,13 +859,19 @@
       document.removeEventListener('keydown', poke, true);
     }
     function done() { var had = box.contains(document.activeElement); off(); if (box.isConnected) { close(had); } }
-    function arm() { clearTimeout(tm); tm = setTimeout(done, CONFIRM_IDLE_MS); }
+    // Н-120 (круг 15): курсор над подтверждением — время не вышло, до CONFIRM_HOVER_MAX_MS без действий (app.js confirmLife)
+    var last = Date.now();
+    function idle() {
+      var hov = typeof box.matches === 'function' && box.isConnected && box.matches(':hover');
+      if (hov && Date.now() - last < CONFIRM_HOVER_MAX_MS) { arm(); } else { done(); }
+    }
+    function arm() { clearTimeout(tm); tm = setTimeout(idle, CONFIRM_IDLE_MS); }
     function other(ev) { if (ev.detail !== box) { done(); } }
     function away(ev) {
       if (!box.isConnected) { off(); } else if (!box.contains(ev.target) && !(down && ev.type === 'focusin')) { done(); }
       if (ev.type === 'click') { unpress(); }
     }
-    function poke(ev) { if (box.contains(ev.target)) { arm(); } }
+    function poke(ev) { if (box.contains(ev.target)) { last = Date.now(); arm(); } }
     function press(ev) { if (ev.button === 0 && !(MAC && ev.ctrlKey)) { clearTimeout(downTm); down = true; } poke(ev); }   // ctrl+щелчок на Mac — меню (REV-336 П-3); на Windows и Linux — обычный щелчок (REV-336-2 П-3)
     function lift(ev) {
       clearTimeout(downTm);

@@ -118,7 +118,10 @@ const out = {};
       pop = { open: p0, exp: m.getAttribute('aria-expanded'), closed: !w.classList.contains('is-pop'), text: w.querySelector('.gx-pop').textContent.slice(0, 80) }; }
     const ru = document.querySelector('.kk-g2__ru');
     const r = { names, menus, bottomDel, mainItems, streamItems, scn: scn ? { t: scn.querySelector('.kk-scn__t').textContent, rows: scn.querySelectorAll('.kk-scn__r').length } : null,
-      pop, bp: (document.querySelector('.kk-lv__bp') || {}).textContent || "", ruLink: ru ? ru.textContent : null };
+      pop, bp: (document.querySelector('.kk-lv__bp') || {}).textContent || "", ruLink: ru ? ru.textContent : null,
+      // 3.3.7.21: «Разложить по протоколу» заменён блоком «Расстановка выходов» — карточки шаблонов над уровнями
+      lay: document.querySelector('[data-eg-lay]') ? document.querySelector('[data-eg-lay]').querySelectorAll('[role="radio"]').length : 0,
+      layAdd: document.querySelectorAll('button[data-eg-lay-add]:not([role])').length };
     if (ru) { ru.click(); await s(800); r.ruHash = location.hash; }
     return r;
   })()`);

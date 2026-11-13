@@ -92,6 +92,8 @@ class PolicyCase(PanelCase):
 
 
 class ReadTest(PolicyCase):
+    CLEAN_LAYOUT = False        # 3.3.7.21: both exits in one level, as before the templates (layout: tests/*layouts*)
+
     def test_policy_view_labels_presets_forecast(self):
         doc = self.policy()
         self.assertIsInstance(doc["rev"], int)
@@ -146,6 +148,8 @@ class ReadTest(PolicyCase):
 
 
 class RevTest(PolicyCase):
+    CLEAN_LAYOUT = False        # 3.3.7.21: both exits in one level, as before the templates (layout: tests/*layouts*)
+
     LIST = None
 
     def calls(self, gid, eid):
@@ -259,6 +263,8 @@ class RevTest(PolicyCase):
 
 
 class DryTest(PolicyCase):
+    CLEAN_LAYOUT = False        # 3.3.7.21: both exits in one level, as before the templates (layout: tests/*layouts*)
+
     def same_dry_and_real(self, method, path, body, check=None):
         """A dry run writes nothing (after a read the count is in the file already) and gives the moves of the write."""
         self.rev()

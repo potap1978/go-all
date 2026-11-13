@@ -211,6 +211,8 @@ class RegroupCase(PolicyCase):
 
 
 class RegroupTickTest(RegroupCase):
+    CLEAN_LAYOUT = False        # 3.3.7.21: both exits in one level, as before the templates (layout: tests/*layouts*)
+
     def test_request_and_one_round_move_to_home(self):
         """SPEC F14 «Тесты» п. 1–2: night off, the device away from its «home» exit. A round without the request — it
         stays; the dry run — the move, pins.json and the directory untouched; the request — the file (0600), one

@@ -29,7 +29,7 @@ import sys
 import tarfile
 import time
 
-AGENT_VERSION = "1.1.0"
+AGENT_VERSION = "1.2.0"             # 1.2.0 (Н-122): install-rollback takes the images of the installation off
 CONTRACT = [1]
 ROOT = ""                           # tests only — a prefix of every path (never read from the environment)
 OWNER_UID = 0                       # the owner the policy must have (tests only: their own uid)
@@ -39,6 +39,7 @@ POLICY = "/etc/kaskad-node/policy.json"
 NODE = "/etc/kaskad-node/node.json"
 LOG = "/var/log/kaskad-node.log"
 PKG = "/var/lib/kaskad-node/pkg"
+PREV = "/var/lib/kaskad-node-prev"  # NODE-RETAKE: the copy of the management before a setup (scripts.PREV)
 AK = "/home/kaskad/.ssh/authorized_keys"
 ROOT_AK = "/root/.ssh/authorized_keys"
 PORTS_D = "/etc/go-ports.d"
@@ -64,6 +65,11 @@ R_COMMAND = re.compile(r"\A[A-Za-z0-9._ -]{1,256}\Z")
 R_TOKEN = re.compile(r"\A[A-Za-z0-9._-]{1,32}\Z")
 SHAPE = re.compile(r"\AKIK([1-9][0-9]{0,2})\.([A-Za-z0-9_-]+)\.([0-9a-f]{16})\Z")
 PUBKEY = re.compile(r"\Assh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}\Z")
+# Н-122: a repository of Docker as a product names it (``amnezia-awg2``, ``amneziavpn/amneziawg-go``) — no tag, no
+# digest, no registry with a port, never a word that starts with «-»; a tag as Docker lists it («<none>» is none)
+R_IMAGE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,62}(?:/[a-z0-9][a-z0-9._-]{0,62}){0,2}\Z")
+R_IMAGE_TAG = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\Z")
+R_IMAGE_USED = re.compile(r"is using its referenced image|is being used by|in use by a container")
 
 CHUNK = 1 << 20                     # pkg-put: at most 1 MiB per call
 FILE_MAX = 200 << 20                # К5.2: one file ≤ 200 MiB, the package ≤ 400 MiB
@@ -77,6 +83,9 @@ ROLLBACK_TIMEOUT = 900
 USER_STDIN_MAX = 4096               # U1: the task of user-add / user-del (JSON) — at most 4 KiB
 USER_ANSWER_MAX = 64 << 10          # … the answer of goInstaller — one line of at most 64 KiB
 USER_TIMEOUT = 120
+IMAGES_ASK = b'{"images":"remove"}'      # Н-122: stdin of install-rollback of «Удалить всё с ноды» (none — as 1.1.0)
+IMAGES_MAX = 16                     # … the images of one installation at most
+IMAGES_TIMEOUT = 60                 # … s for all of them (a docker that hangs does not hold the answer)
 CAPS_PROBE_TIMEOUT = 15             # the probe asks goInstaller its caps (Н-75): no answer by then — not known
 
 
@@ -827,8 +836,76 @@ def act_install_ack(a, _stdin):
     ok()
 
 
-def act_install_rollback(a, _stdin):
+def _own_images(res):
+    """Н-122: the Docker images this installation left on the node, by the installer's own word — the lines
+    ``image:<name>`` of ``W_LEFT`` in the result of its rollback (a product names there only what its installation
+    brought: its lists before and after). Nothing is guessed: a name not by R_IMAGE is not touched. -> [name]."""
+    ws = list(res["warnings"]) if isinstance(res.get("warnings"), list) else []
+    for p in res["products"] if isinstance(res.get("products"), list) else []:
+        if isinstance(p, dict) and isinstance(p.get("warnings"), list):
+            ws += p["warnings"]
+    out = []
+    for w in ws:
+        d = w.get("detail") if isinstance(w, dict) and w.get("code") == "W_LEFT" else None
+        left = d.get("left") if isinstance(d, dict) else None
+        for x in left if isinstance(left, list) else []:
+            kind, _, name = x.partition(":") if isinstance(x, str) else ("", "", "")
+            if kind in ("image", "img") and len(name) <= 128 and R_IMAGE.match(name) and name not in out \
+                    and len(out) < IMAGES_MAX:
+                out.append(name)
+    return out
+
+
+def _image_ref(name):
+    """A name as ``docker image ls`` prints it (REV-RC-33721 N5): Docker Hub's prefix off — «docker.io/library/x» and
+    «library/x» read «x», «docker.io/y/x» reads «y/x»; any other name as it is."""
+    for hub in ("docker.io/", "index.docker.io/"):
+        if name.startswith(hub):
+            name = name[len(hub):]
+            break
+    return name[len("library/"):] if name.startswith("library/") and name.count("/") == 1 else name
+
+
+def _images_off(names):
+    """Н-122, «Удалить всё с ноды»: the images of ``names`` off the node — ``docker image rm <name>:<tag>``, NEVER
+    with force: Docker itself refuses an image a container uses (running or stopped) and keeps the layers another
+    image shares; nothing but these names is asked of it. -> {"gone": [name — not on the node now], "left": {name:
+    "in_use" (a container uses it) | "failed" (no docker, no tag to name it by, its refusal, the time is out)}}."""
+    gone, left = [], {}
+    end = time.time() + IMAGES_TIMEOUT
+    for name in names:
+        rc, out = 124, ""
+        if time.time() < end:
+            rc, out, _err = run(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", name],
+                                timeout=max(1, min(20, end - time.time())))
+        if rc != 0:
+            left[name] = "failed"
+            continue
+        shown = out.split()
+        tags = set(x.rpartition(":")[2] for x in shown if _image_ref(x.rpartition(":")[0]) == _image_ref(name))
+        why = "failed" if any(not R_IMAGE_TAG.match(t) for t in tags) else None     # «<none>»: no name to remove by
+        if shown and not tags:
+            why = "failed"                          # Docker named it otherwise: not proven gone (REV-RC-33721 N5)
+        for tag in sorted(t for t in tags if R_IMAGE_TAG.match(t)):
+            if time.time() >= end:
+                why = why or "failed"
+                break
+            rc, _out, err = run(["docker", "image", "rm", "%s:%s" % (name, tag)],
+                                timeout=max(1, min(30, end - time.time())))
+            if rc != 0:                              # Docker's refusal: «… container <id> is using its referenced image»
+                why = "in_use" if R_IMAGE_USED.search(err) else (why or "failed")
+        if why:
+            left[name] = why
+        else:
+            gone.append(name)
+    return {"gone": gone, "left": left}
+
+
+def act_install_rollback(a, stdin):
     iid = a[0]
+    ask = stdin(64).strip()                         # Н-122: nothing (as before) or the word of «Удалить всё с ноды»
+    if ask not in (b"", IMAGES_ASK):
+        fail("E_BAD_REQUEST", "bad request")
     if _active(iid):
         fail("E_BUSY", "the installation is running")
     argv = _installer_argv(iid, "rollback")
@@ -838,12 +915,31 @@ def act_install_rollback(a, _stdin):
     res = _last_json(out)
     if res is None:
         fail("E_INTERNAL", "no answer of the installer", rc=rc)
+    if ask and isinstance(res, dict) and res.get("status") == "ok":     # a full rollback only: the products are gone
+        ok(result=res, images=_images_off(_own_images(res)))
     ok(result=res)
 
 
 def _unenroll_later():
     """What goes a moment after ``unenroll``: the user (with his processes) and this program, the journal."""
     return "pkill -KILL -u kaskad; sleep 1; userdel -r kaskad; rm -f %s %s" % (P(SELF), P(LOG))
+
+
+def _unlink_ak():
+    """authorized_keys of kaskad goes — never through a link: the home and its .ssh are his (REV-NODE-RETAKE N2), so
+    .ssh is opened without following a link and the file goes by its name in it. No .ssh or a link — nothing to do
+    (userdel -r takes the home a moment later)."""
+    try:
+        fd = os.open(P(os.path.dirname(AK)), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return
+    try:
+        os.unlink(os.path.basename(AK), dir_fd=fd)
+    except OSError as e:
+        if e.errno != errno.ENOENT:
+            fail("E_INTERNAL", "cannot remove a file")
+    finally:
+        os.close(fd)
 
 
 def act_unenroll(_a, stdin):
@@ -858,13 +954,15 @@ def act_unenroll(_a, stdin):
     for n in (os.listdir(base) if os.path.isdir(base) else []):
         if R_IID.match(n) and _active(n):
             fail("E_BUSY", "an installation is running")
-    for path in (P(AK), P("/etc/sudoers.d/kaskad-node"), P(POLICY), P(NODE)):
+    _unlink_ak()
+    for path in (P("/etc/sudoers.d/kaskad-node"), P(POLICY), P(NODE)):
         try:
             os.unlink(path)
         except OSError as e:
             if e.errno != errno.ENOENT:
                 fail("E_INTERNAL", "cannot remove a file")
     shutil.rmtree(P("/var/lib/kaskad-node"), ignore_errors=True)
+    shutil.rmtree(P(PREV), ignore_errors=True)       # NODE-RETAKE: a copy a take-over left (a commit not answered)
     try:
         os.rmdir(P("/etc/kaskad-node"))
     except OSError:
@@ -878,16 +976,19 @@ def act_unenroll(_a, stdin):
 
 
 def _drop_root_setup():
-    """The lines ``… kaskad-setup:<iid>`` out of root's authorized_keys (the others untouched)."""
+    """The lines ``… kaskad-setup:<iid>`` out of root's authorized_keys (the others untouched). A line goes with its
+    own newline only: pasted last without one, it leaves the newline of the line before it — the file is as it was
+    before the line was added, and a later ``echo key >>`` does not glue two keys into one (Н-118)."""
     path = P(ROOT_AK)
     data = _read(path, 1 << 20)
     if data is None:
         return
-    lines = data.decode("utf-8", "surrogateescape").split("\n")
+    parts = data.decode("utf-8", "surrogateescape").split("\n")
+    lines = [x + "\n" for x in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
     keep = [x for x in lines if not re.search(r" kaskad-setup:[0-9a-f]{16}\s*\Z", x)]
     if keep != lines:
         st = os.lstat(path)
-        _write(path, "\n".join(keep).encode("utf-8", "surrogateescape"), stat.S_IMODE(st.st_mode))
+        _write(path, "".join(keep).encode("utf-8", "surrogateescape"), stat.S_IMODE(st.st_mode))
 
 
 # ── the exits of a product already on the node (1.1.0; SPEC-exit-node-web-manual U1) ──
@@ -1065,8 +1166,12 @@ def main(argv=None, environ=None, stdin=None, stdout=None):
         if words:
             r = d.extra.get("result") if isinstance(d.extra.get("result"), dict) else {}
             # the code of goInstaller's (product's) answer of caps/user-*: a word by R_CODE, never its text or keys
-            log(caller, words, d.code, rc, r.get("code") if words[0] in ("caps",) + USER_ACTIONS
-                and isinstance(r.get("code"), str) and R_CODE.match(r["code"]) else None)
+            note = r.get("code") if words[0] in ("caps",) + USER_ACTIONS \
+                and isinstance(r.get("code"), str) and R_CODE.match(r["code"]) else None
+            im = d.extra.get("images")
+            if isinstance(im, dict):                     # Н-122: the images taken off are in the journal (how many)
+                note = "images-gone-%d-left-%d" % (len(im["gone"]), len(im["left"]))
+            log(caller, words, d.code, rc, note)
         return rc
 
 

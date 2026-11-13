@@ -139,7 +139,8 @@ const H = `(() => {
     text: (root) => (root || document.body).innerText,
     mock: async (m, p, b) => { const r = await window.KASKAD_MOCK.fetch(p, { method: m, headers: { 'X-Kaskad-Admin': '1' }, body: b ? JSON.stringify(b) : undefined }); return [r.status, await r.json()]; },
     rev: async () => (await W.mock('GET', '/api/gw/policy'))[1].rev,
-    setSelect: (s, v) => { s.value = v; s.dispatchEvent(new Event('change')); },
+    // a value the list has no option for is refused: «value = …» would quietly leave «» (no choice a person can make)
+    setSelect: (s, v) => { if (![...s.options].some((o) => o.value === v)) throw new Error('no option «' + v + '»'); s.value = v; s.dispatchEvent(new Event('change')); },
   };
   return true;
 })()`;
@@ -153,6 +154,9 @@ async function open(qs, hash) {
 }
 const step = async (expr, ms = 6000, what = expr) => { if (!(await until(expr, ms))) throw new Error("не дождался: " + what.slice(0, 160)); };
 const click = (txt, root = "") => js(`(() => { const b = W.btn(${JSON.stringify(txt)}${root ? ", " + root : ""}); if (!b || b.disabled) return false; b.click(); return true; })()`);
+// a choice of a list built from data that may still be loading (the groups come with GET policy, after the window
+// opened from #people?…&open=route): wait for its option first (REV-RC-33721: the window listed no groups yet)
+const choose = async (sel, v, ms = 6000) => { await step(`!!${sel} && [...${sel}.options].some((o) => o.value === ${JSON.stringify(v)})`, ms, "вариант «" + v + "» в списке"); await js(`W.setSelect(${sel}, ${JSON.stringify(v)}); true`); };
 const mustClick = async (txt, root = "") => { if (!(await click(txt, root))) throw new Error("нет активной кнопки «" + txt + "»"); };
 const mainCard = `W.card('Основная')`;
 const failSel = (card) => `${card}.querySelector('.kk-eg-row select')`;
@@ -485,7 +489,7 @@ const SCENARIOS = {
     if (await js(`[...${sel}.options].some((o) => o.textContent === 'Пул выходов')`)) throw new Error("«Пул выходов» при группах");
     await js(`W.setSelect(${sel}, 'exit:e-41a19b9cbe'); true`);
     await step(`W.text(document.querySelector('.gx-sheet')).includes('другие выходы группы «Основная», затем')`, 3000, "строка «другие выходы группы»");
-    await js(`W.setSelect(${sel}, 'group:g-5f1a2b'); true`);
+    await choose(sel, "group:g-5f1a2b");
     await step(`W.text(document.querySelector('.gx-sheet')).includes('как у группы')`, 3000, "строка «как у группы»");
     await mustClick("Применить", "document.querySelector('.gx-sheet')");
     await step(`!!W.btn('Применить', document.querySelector('.gx-dlg, [role=dialog]:not(.gx-sheet)'))`, 4000, "сводка маршрута");
@@ -520,7 +524,9 @@ const SCENARIOS = {
     await step(`location.hash === '#people?show=noexit'`, 4000, "фильтр «Без выхода» в адресе");
     await js(`document.querySelector('nav[data-subnav="people"] button.gx-subnav__i').click(), true`);
     await js(`(document.querySelectorAll('.gx-xt__x[aria-expanded=false]').forEach((b) => b.click()), true)`);
-    await step(`${tips}.includes('выбранный выход удалён:') && ${tips}.includes('идёт напрямую|выходы недоступны — идёт с сервера напрямую')`, 6000, "жёлтые пометки");
+    // Н-108 (круг 14): по свежим данным — «выбранный выход удалён — трафик идёт через группу …», без них — «выбранный
+    // выход удалён»: общее начало
+    await step(`${tips}.includes('выбранный выход удалён') && ${tips}.includes('идёт напрямую|выходы недоступны — идёт с сервера напрямую')`, 6000, "жёлтые пометки");
   },
   async "rule-form"() {
     // форма условия (SE §7.2): возврат не по ту сторону порога — ошибка под полем и «Сохранить» неактивна; исправили —
@@ -703,7 +709,7 @@ const SCENARIOS = {
     await open("", "people?focus=d-7ae67ae0&open=settings");
     const sel = `document.querySelector('.gx-sheet .kk-route select')`;
     await step(`!!${sel}`, 6000, "форма маршрута");
-    await js(`W.setSelect(${sel}, 'group:g-5f1a2b'); true`);
+    await choose(sel, "group:g-5f1a2b");
     await js(`(async () => { const d = (await W.mock('GET', '/api/gw/people'))[1].devices.find((x) => x.id === 'd-7ae67ae0'); return W.mock('PUT', '/api/gw/devices/d-7ae67ae0/route', { via: 'block', fail: 'block', ver: d.route_ver }); })()`);
     await mustClick("Применить", "document.querySelector('.gx-sheet')");
     await mustClick("Применить", "document.querySelector('.gx-dlg, [role=dialog]:not(.gx-sheet)')");
@@ -717,7 +723,7 @@ const SCENARIOS = {
     const sel = `document.querySelector('.gx-sheet .kk-route select')`, sheet = "document.querySelector('.gx-sheet')";
     const dlg = "document.querySelector('.gx-dlg, [role=dialog]:not(.gx-sheet)')";
     await step(`!!${sel}`, 6000, "форма маршрута");
-    await js(`W.setSelect(${sel}, 'group:g-5f1a2b'); true`);
+    await choose(sel, "group:g-5f1a2b");
     await js(`(async () => { const d = (await W.mock('GET', '/api/gw/people'))[1].devices.find((x) => x.id === 'd-7ae67ae0'); return W.mock('PUT', '/api/gw/devices/d-7ae67ae0/route', { via: 'block', fail: 'block', ver: d.route_ver }); })()`);
     await sleep(1500);
     if ((await js(`${sel}.value`)) !== "group:g-5f1a2b") throw new Error("выбор заменён молча: " + (await js(`${sel}.value`)));
@@ -739,7 +745,7 @@ const SCENARIOS = {
     const dlg = "[...document.querySelectorAll('.gx-dlg, [role=dialog]:not(.gx-sheet)')].pop()";   // верхнее окно
     const sel = `${dlg}.querySelector('.kk-route select')`;
     await step(`!!${dlg} && !!${sel}`, 6000, "окно маршрута пользователя");
-    await js(`W.setSelect(${sel}, 'group:g-5f1a2b'); true`);
+    await choose(sel, "group:g-5f1a2b");
     await js(`(async () => { const u = (await W.mock('GET', '/api/gw/people'))[1].users.find((x) => x.id === 'u-1a2b3c4d'); return W.mock('PUT', '/api/gw/users/u-1a2b3c4d/route', { via: 'block', fail: 'block', ver: u.route_ver }); })()`);
     await mustClick("Применить", dlg);
     await mustClick("Применить", dlg);                     // сводка
@@ -775,7 +781,7 @@ const SCENARIOS = {
     await open("", "people?focus=d-7ae67ae0&open=settings");
     const sel = `document.querySelector('.gx-sheet .kk-route select')`;
     await step(`!!${sel}`, 6000, "форма маршрута");
-    await js(`W.setSelect(${sel}, 'group:g-5f1a2b'); true`);
+    await choose(sel, "group:g-5f1a2b");
     await js(`(async () => { const d = (await W.mock('GET', '/api/gw/people'))[1].devices.find((x) => x.id === 'd-0a1b2c3d'); return W.mock('PUT', '/api/gw/devices/d-0a1b2c3d/route', { via: 'block', fail: 'block', ver: d.route_ver }); })()`);
     await sleep(2500);
     if ((await js(`${sel}.value`)) !== "group:g-5f1a2b") throw new Error("выбор сброшен: " + (await js(`${sel}.value`)));
@@ -878,7 +884,7 @@ const SCENARIOS = {
     await open("", "people?focus=d-7ae67ae0&open=settings");
     const sel = `document.querySelector('.gx-sheet .kk-route select')`;
     await step(`!!${sel}`, 6000, "форма маршрута");
-    await js(`W.setSelect(${sel}, 'group:g-5f1a2b'); true`);
+    await choose(sel, "group:g-5f1a2b");
     await js(`W.mock('PUT', '/api/gw/devices/d-7ae67ae0/name', { name: 'Телефон Оли' })`);
     await step(`W.text(document.querySelector('.gx-sheet')).includes('Телефон Оли')`, 6000, "новое имя в листе");
     await mustClick("Применить", "document.querySelector('.gx-sheet')");

@@ -46,6 +46,11 @@
 .kk-srv__s { flex: 0 1 auto; min-width: 0; font-family: var(--font); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
 .kk-srv__s--bad { color: var(--danger-text); }
 .kk-srv__s--warn { color: var(--warning-text); }
+/* NODE-HDR: на телефоне ход ноды — кольцо (и число нод) у правого края строки состояния; высота строки та же, поле
+   нажатия шире метки */
+.kk-srv .kk-ndh { margin-left: auto; height: 20px; padding: 0 6px; font: 600 .75rem/1 var(--font); }
+[data-hero][data-device="phone"] .kk-srv .kk-ndh { min-height: 20px; min-width: 28px; }   /* цель касания 44 — полем ::after */
+.kk-srv .kk-ndh--m::after { content: ""; position: absolute; inset: -12px -8px; }
 
 /* ── Тело раздела на телефоне: прокрутка только по вертикали, разделы — с промежутком 20 px ───────────────── */
 [data-device="phone"] .gx-main { padding: 4px var(--page-p) calc(var(--sp-6) + 8px); overflow-x: hidden; }
@@ -218,6 +223,7 @@
 .kk-msearch { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border-radius: var(--r-field); background: var(--surface); border: 1px solid var(--border); color: var(--text-2); }
 .kk-msearch > input { flex: 1; min-width: 0; height: 42px; border: 0; background: none; color: var(--foreground); font: 400 max(1rem, 16px) var(--font); outline: none; }
 .kk-msearch:focus-within { border-color: var(--accent); }
+.kk-msearch > input:focus-visible { outline: none; }        /* Н-105: одна рамка — у поля, не прямоугольник input ([data-hero] :focus-visible) */
 [data-device="phone"] .kk-mpage .gx-seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; }
 [data-device="phone"] .kk-mpage .gx-seg > button { min-width: 0; }
 

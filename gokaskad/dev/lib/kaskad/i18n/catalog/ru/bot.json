@@ -297,7 +297,7 @@
  "bot.menu.page_next": "дальше ➡️",
  "bot.menu.page_of": "{n} из {total}",
  "bot.menu.page_prev": "⬅️ назад",
- "bot.menu.promo": "",
+ "bot.menu.promo": "<b>🏢 Хостинг, который работает</b>\n\n<b>🌍 РФ и Европа</b>\n👉 {eu_url}\n\n<code>OFF60</code> — 60% скидка\n<code>antenka20</code> — +20% (3мес)\n<code>antenka6</code> — +15% (6мес)\n<code>antenka12</code> — +5% (12мес)\n\n<b>🇧🇾 Беларусь</b>\n👉 {by_url}\n<code>OFF60</code> — 60% скидка",
  "bot.menu.stale_button": "⌛ Кнопка устарела — откройте меню заново: /menu",
  "bot.menu.stale_message": "⌛ Сообщения, отправленные, пока бот не работал, не выполняю — откройте меню: /menu",
  "bot.menu.stale_toast": "⌛ Кнопка устарела — откройте меню заново",

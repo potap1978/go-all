@@ -105,7 +105,7 @@ class Door(AgentCase):
         self.assertIsNone(result.info(dict(self.call("probe", ssh=False, env={}), caps={"goinstaller": "x"}))["caps"])
 
     def test_policy_of_new_nodes(self):
-        self.assertEqual(agent.AGENT_VERSION, "1.1.0")
+        self.assertEqual(agent.AGENT_VERSION, "1.2.0")       # 1.2.0 (Н-122): the same actions and policy as 1.1.0
         acts = json.loads(scripts.policy_json())["actions"]
         self.assertTrue({"caps", "user-add", "user-del"} <= set(acts))
 
@@ -345,6 +345,21 @@ class ExitAdd(UCase):
         self.assertEqual(len(self.node(n["id"])["exits"]), 1)              # not recorded; the name gives it again
         self.assertNoSecrets(ui)
 
+    def test_the_record_names_the_exit_before_the_pool(self):
+        """Н-104 (круг 14): «Добавить выход» — the node's record knows the exit's coming id while its line goes into the
+        pool (the owners of the pool name the node at ``exit_add``), and the final record keeps the pool's id."""
+        n, _ui = self.ready()
+        seen, real = [], self.w.hooks.exit_add
+
+        def spy(text, group):
+            want = self.w.hooks.coming(text)[0]
+            seen.append((want, store.owners().get(want)))
+            return real(text, group)
+        with mock.patch.object(self.w.hooks, "exit_add", spy):
+            r = manage.exit_add(n["id"], "goamnezia", nw.ADDR6)
+        self.assertEqual(seen, [(r["exit"]["id"], {"kind": "node", "id": n["id"]})])
+        self.assertEqual([e["id"] for e in self.node(n["id"])["exits"]][-1], r["exit"]["id"])
+
     def test_one_action_at_a_time(self):
         n, _ui = self.ready()
         with store.node_op(n["id"], manage._busy):
@@ -433,24 +448,84 @@ class DeleteNode(UCase):
         self.w.fire_timers()
         self.assertEqual(self.w.leftovers(), [])
 
+    def test_the_record_says_deleting_while_the_exits_go(self):
+        """Н-110 (круг 14): from the start of «Убрать из Kaskad» and «Удалить всё с ноды» the record of the node says it is
+        being deleted (every tab of the panel: ``deleting`` of its row), before the first exit goes; the mark goes with
+        the record, or with «purging» written."""
+        self.assert_marked(purge=False)
+
+    def test_the_record_says_deleting_while_the_exits_go_purge(self):
+        self.assert_marked(purge=True)
+
+    def assert_marked(self, purge):
+        from kaskad.panel import nodes as pnodes
+        n, _ui = self.ready()
+        self.seed(*n["exits"])
+        seen = []
+
+        def spy(r, eid):
+            m = store.get(store.load(), n["id"])
+            seen.append((flow.deleting(m), pnodes._row(m)["deleting"]))
+        with mock.patch("kaskad.gw.ops.exit_del", side_effect=spy):
+            flow.delete(n["id"], purge=purge)
+        self.assertEqual(seen, [(True, True)])
+        self.assertIsNone(store.get(store.load(), n["id"]))
+
+    def test_a_failed_deletion_leaves_no_mark(self):
+        """Н-110: the deletion fails half way (anything, not only a refusal of the pool) — the record stays, never
+        «удаляется» after it; a busy node (another action going) is not marked at all."""
+        from kaskad.panel import nodes as pnodes
+        n, _ui = self.ready()
+        with mock.patch("kaskad.gw.ops.exit_del", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                flow.delete(n["id"])
+        m = store.get(store.load(), n["id"])
+        self.assertIsNotNone(m)
+        self.assertFalse(flow.deleting(m))
+        self.assertIs(pnodes._row(m)["deleting"], False)
+        with store.node_op(n["id"], manage._busy):
+            with self.assertRaises(ConflictError):
+                flow.delete(n["id"])
+            self.assertFalse(flow.deleting(store.get(store.load(), n["id"])))
+
+    def test_a_mark_of_a_process_gone_is_not_believed(self):
+        """Н-110: a process killed hard (SIGKILL, a reboot) leaves the mark — not «удаляется» for ever: the process of the
+        mark is gone, or the mark is older than DELETING_TTL; a record of an older Kaskad (no mark) — not deleting."""
+        import subprocess
+        import sys
+        import time as _t
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        now = int(_t.time())
+        self.assertTrue(flow.deleting({"deleting": {"pid": os.getpid(), "at": now}}))
+        for d in ({"pid": p.pid, "at": now}, {"pid": os.getpid(), "at": now - flow.DELETING_TTL - 1},
+                  {"pid": os.getpid(), "at": now + 600}, {"pid": True, "at": now}, {"pid": 0, "at": now},
+                  {"pid": str(os.getpid()), "at": now}, None, "yes"):
+            self.assertFalse(flow.deleting({"deleting": d}), d)
+        self.assertFalse(flow.deleting({"id": "n-0123abcd", "state": "ready"}))
+
     def test_purge_says_what_went_and_what_stayed(self):
         """Н-78: «Удалить всё с ноды» removes nothing but the installation of Kaskad (shared packages may be someone
         else's) and says honestly at the end what went and what stayed on the node — W_LEFT, briefly."""
         kept = ["pkg:docker.io", "pkg:containerd", "pkg:runc", "pkg:nginx", "pkg:certbot", "pkg:sqlite3", "pkg:socat",
                 "pkg:qrencode", "img:amnezia-awg2", "dir:/opt/go-installer/install-key/x", "odd thing"]
         n, _ui = self.ready(kept=kept)
+        self.w.docker({"amnezia-awg2": {"tags": ["latest"], "used": True}})      # Н-122: a container still uses it
         with mock.patch("kaskad.gw.ops.exit_del"):
             flow.delete(n["id"], purge=True)
         self.assertEqual(store.load()["nodes"], [])
         note = store.purged(n["id"])
-        self.assertEqual((note["host"], note["products"], note["kept"]), (nw.HOST, ["goamnezia"], kept))
+        said = kept[:8] + ["image-used:amnezia-awg2"] + kept[9:]             # the image stayed — and why
+        self.assertEqual((note["host"], note["products"], note["kept"]), (nw.HOST, ["goamnezia"], said))
         self.assertEqual(flow.purge_lines(note), [
             "С ноды %s удалено: goAmnezia Pro со всеми пользователями, пользователь kaskad и посредник Kaskad." % nw.HOST,
             "На ноде осталось то, чем могут пользоваться и другие программы, — Kaskad это не трогает; удалите сами, "
-            "если не нужно: пакеты docker.io, containerd, runc, nginx, certbot, sqlite3 и ещё 2; образы amnezia-awg2; "
-            "папки /opt/go-installer/install-key/x; odd thing."])
+            "если не нужно: пакеты docker.io, containerd, runc, nginx, certbot, sqlite3 и ещё 2 пакета, а также папки "
+            "/opt/go-installer/install-key/x; odd thing.",
+            "Образы Docker этой установки Kaskad удалить не смог — удалите сами, если не нужны: amnezia-awg2 (заняты "
+            "контейнером на ноде)."])
         self.assertEqual(store.purged("n-00000000"), None)
-        self.assertTrue(flow.kept_short(["pkg:%d" % i for i in range(32)]).endswith("и ещё 26 и другое"))
+        self.assertTrue(flow.kept_short(["pkg:%d" % i for i in range(32)]).endswith("и ещё не меньше 26 пакетов"))
         self.assertEqual(flow.purge_lines(dict(note, kept=[]))[1], "Об оставшемся на ноде goInstaller не сообщил.")
         store.note_purged(dict(note, id="n-11111111"))                       # the notes of other nodes stay, ≤ 8
         for i in range(store.PURGED_MAX + 2):
@@ -567,6 +642,21 @@ class TakeExisting(UCase):
         self.assertEqual(manage.profiles_of(n), ["awg3", "awg2"])
         self.assertEqual(n["products"][0]["profiles"], ["awg3", "awg2"])
         self.assertNoSecrets(ui)
+
+    def test_taken_exits_are_the_node_s_from_the_start(self):
+        """Н-104 (круг 14): «Взять выходы» — while each key goes into the pool, the record of the node already names its
+        coming id (no lone «не проверен» exit outside the node in «Все выходы»); a refusal of the pool keeps none."""
+        self.w.goinstall(profiles=["awg3", "awg2"])
+        seen, real = [], self.w.hooks.exit_add
+
+        def spy(text, group):
+            want = self.w.hooks.coming(text)[0]
+            seen.append((store.owners().get(want) or {}).get("kind"))
+            return real(text, group)
+        with mock.patch.object(self.w.hooks, "exit_add", spy):
+            res, _ui = self.add(families=[4, 6], take=True)
+        self.assertEqual(seen, ["node"] * 4)
+        self.assertEqual(len(self.node(res["node"])["exits"]), 4)
 
     def test_a_profile_that_cannot_be_taken_is_named(self):
         """Н-92: the product refuses one profile (its users are off) — the other is taken, the refused one is named with

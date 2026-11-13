@@ -2729,6 +2729,55 @@ def gw_group_regroup(req):
     return _answer(_pcall(pops.group_regroup, runner(), req.match.group("gid"), dry=dry))
 
 
+@route("POST", r"/api/gw/groups/%s/layout" % _GROUP_ID)
+@answer_first
+def gw_group_layout(req):
+    """3.3.7.21 «Расстановка выходов» (``policy_ops.group_layout``): ``{layout, rev, dry?}`` (or ``?dry=1``) — the
+    exits of the group laid out by the template ``layout`` (a built-in id or «l-xxxxxx»). The dry run (no ``rev``
+    needed) is the preview: the levels as they will be, ``out``, ``merged``, ``no_v6``, ``devices``."""
+    b = req.json()
+    extra = sorted(k for k in b if k not in ("layout", "rev", "dry"))
+    if extra:
+        _refused(pops.bad_field(extra[0]))
+    dry = bool(_bool(b, "dry", False)) or _dry(req)
+    want = _need_rev(req, b, dry)
+    return _answer(_pcall(pops.group_layout, runner(), req.match.group("gid"), _str(b, "layout", True, 16),
+                          want_rev=want, dry=dry))
+
+
+_LAYOUT_ID = r"(?P<lid>l-[0-9a-f]{6})"
+
+
+def _layout_body(req):
+    b = req.json()
+    extra = sorted(k for k in b if k not in ("name", "rules"))
+    if extra:
+        _refused(pops.bad_field(extra[0]))
+    if "name" not in b or "rules" not in b:
+        raise HttpError(400, tr("panel.api.fieldMissing", field="name" if "name" not in b else "rules"))
+    return b.get("name"), b.get("rules")
+
+
+@route("POST", r"/api/gw/layouts")
+def gw_layout_add(req):
+    """«Свой шаблон» of «Расстановка выходов» (``policy_ops.layout_save``): ``{name, rules}``, without ``rev``. The
+    templates are a list of the policy only — no tier changes, no apply of the gateway (NONE of T-3318)."""
+    name, rules = _layout_body(req)
+    return _answer(_call(pops.layout_save, runner(), None, name, rules))
+
+
+@route("PUT", r"/api/gw/layouts/%s" % _LAYOUT_ID)
+def gw_layout_edit(req):
+    name, rules = _layout_body(req)
+    return _answer(_call(pops.layout_save, runner(), req.match.group("lid"), name, rules))
+
+
+@route("DELETE", r"/api/gw/layouts/%s" % _LAYOUT_ID)
+def gw_layout_delete(req):
+    """The groups that follow the template become «Своя расстановка» (their tiers stay)."""
+    return _answer(_call(pops.layout_delete, runner(), req.match.group("lid")))
+
+
 # ── F7 (3.3.7.15, полоса Г): the safe apply — the wait, its confirmation, «Скачать мои новые настройки» ──────
 
 @route("GET", r"/api/gw/pending")
@@ -3811,7 +3860,7 @@ def panel_settings(req):
 
 
 # ── the GitHub key (kaskad.ghkey) ──────────────────────────────────────────
-# The core of AmneziaWG (and the updates of gokaskad) come from the public potap1978/go-all: without a key the panel could
+# The core of AmneziaWG (and the updates of gokaskad) come from a private repository: without a key the panel could
 # only send people to the SSH menu (8 → 6). The key never leaves the server: answers carry its state only.
 
 @route("GET", r"/api/github")

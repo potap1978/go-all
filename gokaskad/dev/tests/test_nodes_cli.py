@@ -297,7 +297,10 @@ class NodeCli(CliGwCase):
         self.assertEqual(store.load()["nodes"][0]["exits"][-1]["name"].split("-")[2], "awg2")
 
     def test_del_purge(self):
-        n = self.ready_node(kept=["pkg:docker.io", "pkg:nginx", "img:amnezia-awg2"])
+        n = self.ready_node(kept=["pkg:docker.io", "pkg:nginx", "img:amnezia-awg2", "image:amneziavpn/amneziawg-go"])
+        # Н-122: the image the product built goes with it; one a container still uses stays and is named with the cause
+        self.nw.docker({"amnezia-awg2": {"tags": ["latest"]}, "postgres": {"tags": ["16"]},
+                        "amneziavpn/amneziawg-go": {"tags": ["1.0"], "used": True}})
         rc, out, err = self.cli("gw", "exit-node", "del", n["id"], "--purge", "--keep-exits", "--yes")
         self.assertNotEqual(rc, 0)
         with mock.patch("kaskad.gw.ops.exit_del") as dl, mock.patch.object(cli_nodes, "_r", lambda: None):
@@ -306,7 +309,10 @@ class NodeCli(CliGwCase):
         self.assertIn(tr("gw_nodes.ui.purged", node=n["id"], n=1), out)
         # Н-78: what went and what stayed on the node — said, not «всё удалено»
         self.assertIn("удалено: goAmnezia Pro со всеми пользователями, пользователь kaskad и посредник Kaskad.", out)
-        self.assertIn("удалите сами, если не нужно: пакеты docker.io, nginx; образы amnezia-awg2.", out)
+        self.assertIn("удалите сами, если не нужно: пакеты docker.io, nginx.\n", out)       # REV-RC-33721 N2: the tried
+        self.assertIn("\nОбразы Docker этой установки Kaskad удалить не смог — удалите сами, если не нужны: "  # image — a
+                      "amneziavpn/amneziawg-go (заняты контейнером на ноде).", out)              # line of its own
+        self.assertEqual(sorted(self.nw.docker_images()), ["amneziavpn/amneziawg-go", "postgres"])    # not ours: intact
         self.assertNotIn("всё удалено", out)
         self.assertEqual(store.load()["nodes"], [])
         self.nw.fire_timers()

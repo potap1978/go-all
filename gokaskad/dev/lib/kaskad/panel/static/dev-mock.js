@@ -374,6 +374,9 @@
       ];
       if (RUG && RUG !== "empty" && RUG !== "free" && RUG !== "one" && RUG !== "tier") d.devices[2].ru_via = RU_OFFICE;   // ноутбук Папы — своё «Офис»
       if (TT) ttScene(d);
+      // стенд круг 15 (Н-115, 1920): у «Папы» выбран удалённый выход — у имени число устройств и «через «Основная»»;
+      // метка не срезается краем строки имени (k3_layout_check ?gone=1, boxcut)
+      if (Q.get("gone") === "1") d.users[1].route = { via: "exit:e-00000gone0", fail: "block" };
       d.forwards = [
         { proto: "tcp", port: 443, to: "203.0.113.50", to_port: 443, name: "Сайт", origin: "k3", added: "2026-09-10T10:00:00Z" },
         { proto: "udp", port: 51821, to: "198.51.100.7", to_port: 51820, name: "AWG на Вену", origin: "k3", added: "2026-09-11T10:00:00Z" },
@@ -476,7 +479,7 @@
   }
   function githubDoc() {
     var g = db.github;
-    return { ok: true, set: g.set, source: g.source, ours: g.source === "bot" || g.source === "config", state: g.state, checked: g.checked, error: g.error, repo: "potap1978/go-all" };
+    return { ok: true, set: g.set, source: g.source, ours: g.source === "bot" || g.source === "config", state: g.state, checked: g.checked, error: g.error, repo: "anten-ka/kaskad-pro" };
   }
   // как userpage.status: ссылка полная, только когда панель открыта из интернета
   function pageDoc(u) {

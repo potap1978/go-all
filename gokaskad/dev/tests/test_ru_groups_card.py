@@ -109,7 +109,10 @@ ORDER_CONSTS = ("perConn", "tierMode", "sameSet", "ORD_SHOWN", "ordHeld", "ordOp
                 # 3.3.7.16 (доска kaskad-groups-exits r1): показанные ряды, «не участвуют» тремя списками, «обычно N мс»,
                 # «Измерить скорость всех»
                 "ORD_FREE", "OUT_ORDER", "outSorted", "agoText", "USUAL_PCT", "SQ_MS", "SQ", "sqLive", "sqRecent", "sqFor", "sqItem", "sqSig", "upOn",
-                "backHeld")
+                "backHeld",
+                # round 16 (Н-129): under the name of a level row — where a node's exit is (the real helpers; the rows of
+                # these tests are not nodes' exits, so the line is the kind as before)
+                "KS", "SM", "ipWord", "exitWhere")
 ORDER_FUNCS = ("ranksFit", "rankOf", "shownOrder", "ordModel", "ordApply", "ordMove", "ordArrow", "setMethod", "autoBack", "ordNote", "ordImpact",
                "ordCell", "ordTip", "tolMs", "rowWhy", "ordVal", "ordBar", "wasOf", "colHead",
                "heldRank", "ordShowNew", "outKind", "rankIds", "previewRanks", "capAge", "outReason", "backLines", "backAction", "usualOf", "spdText",

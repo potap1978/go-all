@@ -560,8 +560,11 @@ def _tier_said(tiers, tid, side):
     """T15 Q5: the words of a level for the push of ``exit_failover`` — the owner's name of the level (``<side>label``)
     and its exits (``<side>exits``, ids: the layer of events names them), so a push never says the id «t2» (in a
     Russian group each key is its own level, the push names the key)."""
-    t = next((x for x in tiers or [] if isinstance(x, dict) and x.get("id") == tid), None) or {}
-    return {side + "label": str(t.get("name") or "").strip(), side + "exits": [e for e in t.get("exits") or [] if e]}
+    i = next((k for k, x in enumerate(tiers or []) if isinstance(x, dict) and x.get("id") == tid), None)
+    t = tiers[i] if i is not None else {}
+    # ``<side>n`` — the place of the level (1…), «Уровень N» of a level without a name (Н-136, round 16)
+    return dict({side + "label": str(t.get("name") or "").strip(), side + "exits": [e for e in t.get("exits") or [] if e]},
+                **({side + "n": i + 1} if i is not None else {}))
 
 
 def _best_of(grp, states, metrics, skip_quota=False):

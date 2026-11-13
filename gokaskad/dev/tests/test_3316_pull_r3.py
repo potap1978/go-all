@@ -194,7 +194,9 @@ class PeopleColumnsTest(unittest.TestCase):
         css, app = read("levels.css"), read("app.js")
         # метки состояния целиком (З-6), имя сжимается; срезано и с квадратом — у строки метки группы нет (is-ug-x, Н3)
         self.assertIn("grid-template-columns: minmax(min(var(--pp-nw, 0px), 100%), var(--pp-nw, max-content)) calc(var(--pp-cw, 18px) + 8px) max-content max-content minmax(0, max-content);", css)
-        self.assertIn("minmax(auto, var(--pp-nw, max-content))", rule(css, ".gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl.is-ug-x") or "")
+        # круг 15 (Н-115): строка is-ug-x — flex (имя уступает первым, метка — многоточием, не за край строки; boxcut)
+        self.assertIn("display: flex", rule(css, ".gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl.is-ug-x") or "")
+        self.assertIn("var(--pp-nw, auto)", rule(css, ".gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl.is-ug-x > .gx-xt__n") or "")
         # строка не входит и с квадратом — меток групп нет во всей таблице (is-ug-none, REV-3316-pull-r3 Н2)
         sel = ".gx-xt--k1.kk-pp-ug .gx-xt__nl.is-ug-x > .lv-ugt, .gx-xt--k1.kk-pp-ug.is-ug-none .gx-xt__nl > .lv-ugt"
         self.assertIn("display: none", rule(css, sel) or "")

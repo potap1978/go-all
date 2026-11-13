@@ -113,7 +113,7 @@ console.log(JSON.stringify({ rows: ex.rows.map((r) => ({ id: r.id, pstate: r.pst
         self.assertTrue(rows[self.vid]["has"])
         self.assertEqual(rows[self.vid]["country"], {"code": "DE", "was": "AT"})
         self.assertEqual(rows[self.vid]["reasons"], ["rule"])
-        self.assertEqual((rows[self.aid]["manual"], rows[self.aid]["group"], rows[self.aid]["tier"]), ("standby", "main", "t1"))
+        self.assertEqual((rows[self.aid]["manual"], rows[self.aid]["group"], rows[self.aid]["tier"]), ("standby", "main", "t2"))   # LAYOUT-2LEVELS: one level «IPv4» (t2) of «IPv6, затем IPv4»
         self.assertEqual(out["rev"], out["prev"])
         self.assertEqual(out["groups"][0][:2], ["main", "Основная"])
 

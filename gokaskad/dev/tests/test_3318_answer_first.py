@@ -78,6 +78,7 @@ MUST = [
     ("PUT", r"^/api/gw/v6$"), ("PUT", r"^/api/gw/(users|devices)/.*/name$"), ("POST", r"^/api/gw/devices/.*/issue$"),
     ("POST", r"^/api/gw/exit-subs/(refresh|.*/refresh|.*/restore)$"), ("PUT", r"^/api/gw/exit-subs/"),
     ("PUT", r"^/api/gw/cfg/"), ("POST", r"^/api/gw/cfg/.*/unlink$"), ("PUT", r"^/api/gw/groups/"),
+    ("POST", r"^/api/gw/groups/.*/layout$"),    # 3.3.7.21 «Расстановка выходов»: the tiers of the group, then the apply
 ]
 # the writes whose answer reads what xray runs after the apply (front.xray_fronts, xray.applied_ok, «restarted»):
 # the restart stays inside the request — a deferred one would read the old file and undo TLS, or lose the refusal
@@ -115,6 +116,8 @@ NONE = [
     # the service kaskad-exit-node@ — out of the panel); «Проверить снова» starts that service; «Показать доступ»
     ("POST", r"^/api/gw/nodes/add(/state|/answer|/password|/cancel)?$"), ("POST", r"^/api/gw/nodes/.*/(retry|access)$"),
     ("PATCH", r"^/api/gw/nodes/\(\?P<id>[^/]*$"),     # NODE-W5: the name and the tags of a node — a label, nothing applied
+    # 3.3.7.21: the person's layout templates — a list of the policy; a delete only forgets the template of the groups
+    ("POST", r"^/api/gw/layouts$"), ("PUT", r"^/api/gw/layouts/"), ("DELETE", r"^/api/gw/layouts/"),
 ]
 
 

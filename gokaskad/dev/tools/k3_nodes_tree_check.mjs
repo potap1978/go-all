@@ -78,6 +78,12 @@ const menuOf = async (name) => {
 };
 const pick = async (label) => { await js(`(() => { [...document.querySelectorAll('#layers .gx-menu__item')].find((b) => b.textContent.includes(${JSON.stringify(label)})).click(); return true; })()`); await sleep(300); };
 const out = { errors };
+// Н-105 (круг 14): у поля поиска одна рамка фокуса — у поля (:focus-within), у самого input контура нет
+// (сначала клавиша — фокус «с клавиатуры», как у человека с Tab: тогда :focus-visible и у программного focus())
+const ring = async () => { for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+  return js(`(() => { const q = document.querySelector('${SEC} input[data-keep="exq"]'); q.focus();
+  const r = { fv: q.matches(':focus-visible'), input: getComputedStyle(q).outlineStyle, field: q.parentElement.className.split(' ')[0], within: q.parentElement.matches(':focus-within') };
+  q.blur(); return r; })()`); };
 
 // ── дерево: две ноды, готова одна ──
 await open("&lang=ru&nodes=1");
@@ -131,6 +137,7 @@ await open("&lang=ru&nodes=12");
   await js(`(location.hash = '#exits?tab=list&focus=' + ${JSON.stringify(eid)}, true)`);
   await until(`(${G("Варшава")}).classList.contains('is-open')`, 8000);
   w.focus = await js(`(() => { const r = document.querySelector('${SEC} [data-hold-row="exit:${eid}"] > .gx-xt__r'); return !!r && r.offsetHeight > 0; })()`);
+  w.ring = await ring();
   out.twelve = w;
 }
 
@@ -163,6 +170,15 @@ await open("&lang=ru&nodes=12");
   e.keys = await js(`(() => { const t = [...document.querySelectorAll('${SEC} .ux-ei__t')].find((x) => x.textContent.includes('Стокгольм · запас')); return [t.querySelector('b').textContent, t.querySelector('.gx-mono').textContent].join(' · '); })()`);
   await js(`(location.hash = '#exits?tab=default', true)`); await sleep(1200);
   e.route = await js(`[...document.querySelectorAll('${SEC} select option')].map((o) => o.textContent).find((s) => s.includes('Стокгольм · запас')) || ''`);
+  // Н-109: «Удалить ноду» — название в заголовке, адрес строкой под ним (настоящий openDialog)
+  await js(`(location.hash = '#exits?tab=list', true)`);
+  await until(`!!${G("Стокгольм · запас")}`, 8000);
+  await menuOf("Стокгольм · запас");
+  await pick("Удалить ноду");
+  await until(`!!document.querySelector('#layers .gx-dlg .gx-dlg__title')`, 3000);
+  e.del = await js(`(() => { const b = document.querySelector('#layers .gx-dlg'), s = b.querySelector('.gx-sheet__sub'), r = s && s.getBoundingClientRect();
+    return [b.querySelector('.gx-dlg__title').textContent, s ? s.textContent : null, !!r && r.height > 0 && r.top >= b.querySelector('.gx-dlg__title').getBoundingClientRect().bottom - 1]; })()`);
+  await key("Escape", "Escape"); await sleep(300);
   out.edit = e;
 }
 
@@ -179,6 +195,7 @@ await open("&lang=ru&nodes=12");
   await key("Escape", "Escape"); await sleep(400);
   await js(`(() => { const q = document.querySelector('input[data-keep="exq"]'); q.value = 'хельс'; q.dispatchEvent(new Event('input')); return true; })()`); await sleep(700);
   p.search = await js(`[...document.querySelectorAll('.gx-mrow')].filter((x) => /^Хельсинки · /.test(((x.querySelector('.gx-mrow__t') || x).textContent || '').trim())).length`);
+  p.ring = await ring();
   // другие части на телефоне: поле поиска — только у «Список», и никакого «null» текстом (append(… : null) так пишет)
   p.parts = {};
   for (const tab of ["keys", "default", "ru"]) {

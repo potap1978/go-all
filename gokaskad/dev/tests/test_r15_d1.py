@@ -214,7 +214,7 @@ class WindowFlowTest(unittest.TestCase):
         self.assertIn("on: () => gwNetOpen({ base, onDone: done })", self.app)
         self.assertEqual(self.app.count("gwNetDone(pre, res);"), 2)          # «Применить» и «Вернуть прежнюю сеть»
         self.assertIn("recheck: function () { if (dead || S.adding) { return; } S.err = ''; S.fix = null; S.act = null; changed(); },", self.ux)
-        self.assertIn("function noticeDialog({ title, text, list, tone, act, ico })", self.app)
+        self.assertIn("function noticeDialog({ title, sub, text, list, tone, act, ico })", self.app)
         self.assertIn("S.act = !S.fix && o.errFix ? o.errFix(e) : null;", self.ux)
         self.assertIn("'data-ux-k': 'err-fix'", self.ux)
         self.assertIn("if (same) out.suggest_base = free;", self.mock)

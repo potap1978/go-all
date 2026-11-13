@@ -22,7 +22,8 @@
   // Ключи формы группы (Kit.rebaseModel): что копится до «Сохранить»
   // new_exits_tier — «Куда встают новые и перенесённые» (РФ-группы Ш2, REV-plan З-2: счётчик правок, «что изменится»,
   // перекладка при конфликте видят и его)
-  const KEYS = ["fail", "preset", "tiers", "new_exits_tier", "evict_degraded", "return_to_primary", "night_rebalance", "drop_on_degrade", "per_connection",
+  // layout — шаблон «Расстановки выходов» (3.3.7.21): правка уровней вручную снимает его в черновике (layoutTouch)
+  const KEYS = ["fail", "preset", "tiers", "layout", "new_exits_tier", "evict_degraded", "return_to_primary", "night_rebalance", "drop_on_degrade", "per_connection",
     "flap_standby", "rules", "checks.freq", "checks.speed", "checks.services", "checks.geo"];
   const PRESET_KEYS = ["flap_standby", "evict_degraded", "return_to_primary", "night_rebalance", "drop_on_degrade", "rules"];
   const PRESETS = ["economy", "standard", "strict", "custom"];
@@ -88,7 +89,9 @@
     "ep.ord.note.even", "ep.ord.note.per_connection", "ep.ord.why.degraded", "ep.ord.why.standby", "ep.ord.why.off", "ep.ord.why.unknown",
     "ep.ord.why.nometric",
     "ep.scn.t.standard", "ep.scn.t.custom", "ep.scn.t.economy", "ep.scn.t.strict", "ep.scn.t.compat", "ep.scn.t.ru_home",
-    "ep.scn.line.economy", "ep.scn.line.strict", "ep.scn.line.compat", "ep.scn.line.ru_home"
+    "ep.scn.line.economy", "ep.scn.line.strict", "ep.scn.line.compat", "ep.scn.line.ru_home",
+    // 3.3.7.21 «Расстановка выходов»: семейство, протоколы и ноды правила
+    "ep.key.layout", "ep.lay.famL.any", "ep.lay.famL.v6", "ep.lay.famL.v4", "ep.lay.fam.v6", "ep.lay.fam.v4", "ep.lay.scopeL.all", "ep.lay.scopeL.first", "ep.lay.scopeL.each", "ep.lay.scope.first", "ep.lay.scope.each", "ep.lay.cls.awg31", "ep.lay.cls.awg20", "ep.lay.cls.awg_old", "ep.lay.cls.wg", "ep.lay.cls.vless_tls", "ep.lay.cls.vless_reality", "ep.lay.cls.vless", "ep.lay.cls.other"
   ]);
   const has = (k) => DYN_KEYS.has(k);
   const tk = (prefix, code, vars) => (has(prefix + code) ? t(prefix + code, vars) : String(code === undefined || code === null ? "" : code));
@@ -100,7 +103,27 @@
   const rows = () => (K.R.exits && K.R.exits.loaded && K.R.exits.data ? K.R.exits.data.rows : []);
   const rowOf = (id) => rows().find((r) => r.id === id) || null;
   const exitsKnown = () => !!(K.R.exits && K.R.exits.loaded);
-  const exitName = (id) => { const r = rowOf(id); return r ? r.name : id; };
+  // выход ноды, ряда которого в пуле ещё нет (политика с ним пришла раньше списка выходов: ноду только поставили), —
+  // имя, которое у него будет в пуле: where записи ноды (как «Все выходы» и мастер, Н-112, Н-123), а не id
+  const nodeWhere = (id) => { const R = K.R.nodes, d = R && R.loaded && !R.missing ? R.data : null;
+    for (const n of (d && d.nodes) || []) for (const e of n.exits || []) if (e.id === id && e.where) return e.where;
+    return ""; };
+  const exitName = (id) => { const r = rowOf(id); return r ? r.name : nodeWhere(id) || id; };
+  // Н-129 (круг 16): выход ноды с автоименем (пул: «AmneziaWG 2.0 · адрес», name_short — «AmneziaWG 2.0») — где он:
+  // название ноды, которое дал человек, и IPv4 / IPv6, иначе адрес (как столбец «Адрес» «Всех выходов»). Режим стрима —
+  // без адреса (слово IPv4 / IPv6) и без названия, похожего на адрес (KS.looks). Выход не ноды или со своим именем — []
+  const KS = (typeof window !== "undefined" && window.KaskadStream) || null;
+  const SM = () => !!(KS && KS.on);
+  const ipWord = (r) => (r.ip === "v6" ? "IPv6" : r.ip === "v4" ? "IPv4" : "");
+  const exitWhere = (r) => {
+    if (!r || !r.node || !r.nameShort || r.nameShort === r.name) return [];
+    const nd = r.node, nm = nd.name && nd.name !== nd.host ? nd.name : "";
+    if (nm && !(SM() && KS.looks(nm))) return [nm, ipWord(r)].filter(Boolean);
+    return [SM() ? ipWord(r) : r.addr || nd.host || ipWord(r)].filter(Boolean);
+  };
+  // имя выхода в фишках и списках «Расстановки»: выход ноды — «AmneziaWG 2.0 · Нода · IPv6» (две ноды различимы и в
+  // режиме стрима), остальные — имя пула (exitName)
+  const exitTag = (id) => { const r = rowOf(id), w = exitWhere(r); return w.length ? [r.nameShort].concat(w).join(" · ") : exitName(id); };
   const groupOf = (gid) => { const p = pol(); return p ? p.policy.groups.find((g) => g.id === gid) || null : null; };
   const groupLabel = (gid) => { const f = forms[gid]; const g = f ? f.draft : groupOf(gid); return g ? g.label || (g.id === "main" ? t("ep.main") : g.name || g.id) : gid; };
   const tierLabel = (tr, i) => tr.name || t("ep.tierN", { n: i + 1 });
@@ -561,14 +584,14 @@
       list: () => f.list.map((ed) => ({ text: t("ep.editLine", { what: tk("ep.key.", ed.key.replace(".", "_")) }), apply: () => { f.draft = Kit.applyAgain(f.draft, ed); f.list = f.list.filter((x) => x !== ed); edited(gid); } })) });
     // тело — на всю ширину под шапкой: первый уровень (что делать без выходов, набор, уровни, условия), второй —
     // «Поведение и проверки», удаление и полоса «Сохранить»; свёрнутая — пустое скрытое тело (цель aria-controls)
-    kids.push(shown && !f.gone ? el("div", { class: "kk-eg-body", id: bodyId }, failRow(gid), presetBlock(gid), tiersBlock(gid), ru ? ruFacts(gid) : null, rulesBlock(gid), moreBlock(gid), f.sb.el)
+    kids.push(shown && !f.gone ? el("div", { class: "kk-eg-body", id: bodyId }, failRow(gid), presetBlock(gid), ru ? null : layoutBlock(gid), tiersBlock(gid), ru ? ruFacts(gid) : null, rulesBlock(gid), moreBlock(gid), f.sb.el)
       : f.gone ? null : el("div", { class: "kk-eg-body", id: bodyId, hidden: true }));
     card.replaceChildren(...kids.filter(Boolean));
     if (f.list.length) f.sb.setList(f.listText); else f.sb.refresh();
     refreshButtons();
   }
   // правка формы, после которой карточка собирается заново: прежний «что изменится» устарел
-  const edited = (gid) => { renderCard(gid); const f = forms[gid]; if (f && f.sb && !f.list.length) f.sb.update(); };
+  const edited = (gid) => { layoutTouch(gid); renderCard(gid); const f = forms[gid]; if (f && f.sb && !f.list.length) f.sb.update(); };
   const changed = (gid) => { const f = forms[gid]; if (f && f.sb) f.sb.update(); refreshButtons(); };
   const freqChanged = (f) => !same(f.base.checks.freq, f.draft.checks.freq);
   // «Свой интервал» — 10–600 с (policy._validate); поле этого числа — во втором уровне группы
@@ -644,6 +667,482 @@
     if (c.services) g.checks.services = copy(c.services);
     if (c.geo) g.checks.geo = copy(c.geo);
     if (c.speed && c.speed.enabled !== undefined) g.checks.speed.enabled = !!c.speed.enabled;
+  }
+
+  // ── «Расстановка выходов» (3.3.7.21, BRIEF-GROUP-LAYOUTS; владелец 12.11 «поставил предустановку и ничего не
+  // настраивал»): шаблоны уровней группы. Карточки — те же, что у набора поведения (U.radio, kk-eg-presets): встроенные,
+  // затем свои, текущий отмечен, последней — «Свой шаблон». Нажатие — окно с предпросмотром сервера (POST …/layout
+  // {dry}: уровни с выходами, что останется вне уровней, сколько устройств переедет) и «Применить» / «Отмена»; запись —
+  // сразу, своим запросом (как «Включить «Стандарт»»), пока у группы несохранённые правки — карточки неактивны. Сервер
+  // — единственный, кто расставляет (gw/layouts.py): панель только показывает его прогон. Правка уровней вручную
+  // снимает шаблон в черновике (layoutTouch) и на сервере при «Сохранить» (policy_ops._keep_layouts) — «Своя
+  // расстановка»; строка под карточками говорит это. У российской группы шаблонов нет (каждый ключ — свой уровень).
+  const LAY_CLASSES = ["awg31", "awg20", "awg_old", "wg", "vless_tls", "vless_reality", "vless", "other"];
+  const LAY_FAMS = ["any", "v6", "v4"];
+  const LAY_SCOPES = ["all", "first", "each"];
+  const LAY_MAX_RULES = 10;                                // layouts.MAX_RULES
+  const layShape = (g) => JSON.stringify(((g && g.tiers) || []).map((tr) => [tr.id, (tr.exits || []).slice().sort()]));
+  // черновик: уровни как в сохранённой группе — её шаблон; изменены (выход перенесён, уровень добавлен, убран, сдвинут)
+  // — шаблона нет (вернули как было — снова есть)
+  function layoutTouch(gid) {
+    const f = forms[gid];
+    if (!f || !f.base || !f.base.layout) return;
+    f.draft.layout = layShape(f.draft) === layShape(f.base) ? copy(f.base.layout) : null;
+  }
+  // правило словами: своё имя или «IPv6 · AWG 3.1»; «каждая нода» / «первая нода» — после
+  function layRuleText(r) {
+    const cls = (r.classes || []).filter((c) => LAY_CLASSES.indexOf(c) >= 0);
+    const parts = [];
+    if (r.family === "v6" || r.family === "v4") parts.push(t("ep.lay.fam." + r.family));
+    if (cls.length && cls.length < LAY_CLASSES.length) parts.push(cls.map((c) => t("ep.lay.cls." + c)).join(", "));
+    let s = (r.name || "").trim() || (parts.length ? parts.join(" · ") : t("ep.lay.allExits"));
+    if (r.scope === "first" || r.scope === "each") s += " (" + t("ep.lay.scope." + r.scope) + ")";
+    return r.skip ? t("ep.lay.skipped", { what: s }) : s;
+  }
+  // схема уровней карточки одной строкой: «IPv6: AWG 3.1 → 2.0 → VLESS · затем IPv4», «IPv4: … · IPv6 — вне уровней»,
+  // «Все выходы — один уровень», «Нода 1 → нода 2 → …»; соседние куски с той же цепочкой — «затем IPv4».
+  // compact — строка карточки блока (две строки, у 1280 — 114 px): версии AWG одним «AWG», одинаковые цепочки двух
+  // семей — «IPv6 → IPv4: AWG → VLESS», семья вне уровней — «без IPv6»; полная схема — в подсказке карточки
+  const LAY_SHORT = { awg31: ["AWG", "3.1"], awg20: ["AWG", "2.0"], awg_old: ["AWG", "1.x"], wg: ["", "WireGuard"],
+    vless_tls: ["VLESS", "TLS"], vless_reality: ["VLESS", "Reality"], vless: ["", "VLESS"], other: ["", ""] };
+  function laySchema(rules, short) {
+    const compact = short === true;                     // не индекс .map(laySchema)
+    const rs = (rules || []).filter((r) => r && typeof r === "object");
+    const famOf = (r) => (r.family === "v6" || r.family === "v4" ? r.family : "");
+    const skip = rs.filter((r) => r.skip), live = rs.filter((r) => !r.skip);
+    if (live.length === 1 && !famOf(live[0]) && !(live[0].classes || []).length && !skip.length)
+      return live[0].scope === "each" ? t("ep.lay.sch.each") : live[0].scope === "first" ? t("ep.lay.sch.first") : t("ep.lay.sch.one");
+    const segs = [];
+    live.forEach((r) => {
+      const fam = famOf(r);
+      let seg = segs[segs.length - 1];
+      if (!seg || seg.fam !== fam) { seg = { fam, toks: [], last: "" }; segs.push(seg); }
+      const cls = (r.classes || []).filter((c) => LAY_SHORT[c]);
+      let tok = cls.map((c) => {
+        const [fm, v] = LAY_SHORT[c];
+        if (c === "other") return t("ep.lay.cls.other");
+        if (compact && fm && /^\d/.test(v)) { seg.last = fm; return fm; }       // «AWG 3.1», «2.0» → «AWG»
+        const s = fm && fm !== seg.last ? fm + " " + v : v;
+        seg.last = fm || v;
+        return s;
+      }).filter((s, i, a) => !compact || a.indexOf(s) === i).join(" + ");
+      if (!tok) tok = fam ? "" : t("ep.lay.allExits");
+      if (r.scope === "each") tok = (tok ? tok + " " : "") + "(" + t("ep.lay.scope.each") + ")";
+      else if (r.scope === "first") tok = (tok ? tok + " " : "") + "(" + t("ep.lay.scope.first") + ")";
+      if (tok && !(compact && seg.toks[seg.toks.length - 1] === tok)) seg.toks.push(tok);
+    });
+    const famName = (f) => t("ep.lay.fam." + f);
+    const parts = [];
+    let plain = [];                                        // куски без протоколов («IPv6 → IPv4») — одной цепочкой
+    segs.forEach((s, i) => {
+      if (s.fam && !s.toks.length) { plain.push(famName(s.fam)); return; }
+      if (plain.length) { parts.push(plain.join(" → ")); plain = []; }
+      const prev = segs[i - 1], last = parts[parts.length - 1];
+      const same = prev && s.fam && prev.fam && prev.toks.join("|") === s.toks.join("|");
+      if (same && compact && last && last.fams) last.fams.push(famName(s.fam));
+      else if (same) parts.push(t("ep.lay.sch.then", { fam: famName(s.fam) }));
+      else parts.push({ fams: s.fam ? [famName(s.fam)] : [], toks: s.toks });
+    });
+    if (plain.length) parts.push(plain.join(" → "));
+    const meth = live.length && live.every((r) => (r.method || "best_rtt") === (live[0].method || "best_rtt")) ? live[0].method || "best_rtt" : "";
+    if (meth && meth !== "best_rtt") parts.push(tk("ep.method.", meth).toLowerCase());
+    skip.forEach((r) => parts.push(t(compact ? "ep.lay.sch.outS" : "ep.lay.sch.out", { what: famOf(r) ? famName(famOf(r)) : layRuleText(Object.assign({}, r, { skip: false })) })));
+    return parts.map((p) => (typeof p === "string" ? p : (p.fams.length ? p.fams.join(" → ") + ": " : "") + p.toks.join(" → "))).join(" · ");
+  }
+  function layoutsAll() {
+    const p = pol();
+    const own = ((p && p.policy && p.policy.layouts) || []).map((x) => ({ id: x.id, name: x.name, desc: K.tn("ep.lay.ownD", (x.rules || []).length), rules: x.rules, own: true }));
+    return ((p && p.layouts_builtin) || []).map((x) => Object.assign({}, x)).concat(own);
+  }
+  const layName = (lid) => { const x = layoutsAll().find((y) => y.id === lid); return x ? x.name : String(lid || ""); };
+  // Н-131 (круг 16): «Вернуть как было» после «Применить» — не только 5 с в тосте, но и строкой блока «Расстановка
+  // выходов», пока уровни и шаблон группы те же, что сразу после «Применить» (любая их смена — правка, новые выходы по
+  // шаблону, другая вкладка — строку снимает), и пока страница открыта: прежние уровни знает только эта вкладка (сервер
+  // их не хранит). Н-132: нажали — сразу «Возвращаю…» (тост и кнопка заняты), итог — тостом после записи
+  const LAY_UNDO = Object.create(null);                  // gid -> {before, name, after: вид групп после «Применить» | null, busy}
+  const LAY_STALE = new Set();                            // Н-134: «gid|lid» — свой шаблон изменён после «Применить» (эта вкладка)
+  // REV-R16 C: вид — настройки уровней (имя, способ, веса, допуски, выходы; что именно — Н-141 ниже) и шаблон: сервер оставляет
+  // шаблон при переименовании уровня или смене способа (policy_ops._keep_layouts), а «Вернуть как было» вернуло бы
+  // прежние и молча стёрло правку — любая правка уровней строку снимает
+  // Н-141 (круг 17): вид — только то, что правит человек или что меняет расстановку: порядок уровней (id), имя, способ,
+  // «по порядку (вручную)», допуски, веса, выходы уровня набором (их порядок — только у уровня «вручную»: у остальных его
+  // ведёт сервер, v6 первыми) и шаблон; подпись (label) и прочие поля сервера строку не снимают
+  const LAY_KEYS = ["id", "name", "method", "tolerance_ms", "tolerance_pct"];
+  const layNow = (g) => JSON.stringify([((g && g.tiers) || []).map((tr) => {
+    const ex = (tr.exits || []).slice(), w = tr.weights || {}, man = tr.order === "manual";
+    return LAY_KEYS.map((k) => (tr[k] === undefined ? null : tr[k])).concat([man, man ? ex : ex.sort(), Object.keys(w).sort().map((e) => [e, w[e]])]);
+  }), (g && g.layout && g.layout.id) || null]);
+  // Н-141: вид «после» — с данных, где эта запись уже есть (rev ответа «Применить»): перечитывание не удалось (loadQuiet
+  // молчит) — в данных прежние уровни, и следующее чтение сняло бы строку без всякой правки; тогда вид — при первом
+  // чтении с этой rev (другая rev — строки нет, тост её заменял)
+  const layRev = (u) => u.rev !== undefined && u.rev !== null;
+  function laySnap(gid, u) { if (u.after === null && !u.busy && (!layRev(u) || readRev() === u.rev)) u.after = layNow(groupOf(gid)); }
+  function layUndoOf(gid) {
+    const u = LAY_UNDO[gid];
+    if (!u) return null;
+    if (layRev(u)) laySnap(gid, u);
+    if (u.after !== null && !u.busy && layNow(groupOf(gid)) !== u.after) { delete LAY_UNDO[gid]; return null; }
+    return u.after === null && !u.busy ? null : u;        // запись ещё не перечитана — строки нет (тост её заменяет)
+  }
+  // строка под карточками: что будет с новыми выходами; после «Применить» — в ней же «Вернуть как было» (REV-R16 E: одна
+  // строка о шаблоне, а не две подряд)
+  function layNote(gid, note, dis) {
+    const u = layUndoOf(gid);
+    if (!u) return el("p", { class: "gx-hint", "data-eg-lay-note": gid, text: note });
+    const b = U.btn(t(u.busy ? "ep.lay.undoing" : "ep.lay.undo"), "link", () => layoutUndo(gid, u.before));
+    b.disabled = !!u.busy || dis;
+    if (u.busy) b.setAttribute("aria-busy", "true");
+    b.setAttribute("data-eg-lay-undo-btn", gid);
+    return el("p", { class: "gx-hint", "data-eg-lay-note": gid, "data-eg-lay-undo": gid }, el("span", { text: note + " " }), b);
+  }
+  // Блок плотный, как «Набор настроек» рядом (владелец: плотные списки, подробности по нажатию; REV-GROUP-LAYOUTS
+  // N4): карточка — имя и схема уровней строкой; описание — в подсказке карточки и в окне предпросмотра. «Свой
+  // шаблон» — не выбор, а действие: кнопка в строке заголовка (как «Разложить заново» у «Уровней»), что она делает —
+  // в её подсказке. Под карточками — одна строка о текущем шаблоне и, если есть, заметки сервера: шаблон не нашёл
+  // выходов для уровней (S1, fallback) или уровней уже 10 и новые выходы добавлены в последний (capped)
+  function layoutBlock(gid) {
+    // layout {id: null, out} — своя расстановка, где выходы, не поставленные прежним шаблоном, остаются вне уровней
+    const f = forms[gid], lay = f.base.layout || null, cur = (lay && lay.id) || null, why = unsavedWhy(gid), p = pol();
+    const max = (p && p.layouts_max) || 12, nOwn = layoutsAll().filter((x) => x.own).length;
+    const items = layoutsAll().map((x) => ({ title: x.name, note: laySchema(x.rules, true), sch: laySchema(x.rules), on: x.id === cur, dis: !!why, tip: [x.desc, laySchema(x.rules)].filter(Boolean).join("\n"),
+      // одна фишка: «Сейчас» у текущего, иначе «Рекомендуем» / «свой» (две фишки в узкой карточке — две лишние строки)
+      chips: [x.id === cur ? U.chip(t("ep.lay.now"), "success") : x.recommended ? U.chip(t("ep.lay.rec"), "accent") : x.own ? U.chip(t("ep.lay.own"), "default") : null].filter(Boolean),
+      pick: () => layoutPreview(gid, x.id) }));
+    const list = U.radio(items, { aria: t("ep.lay.title") });
+    list.classList.add("kk-eg-presets");
+    list.setAttribute("data-eg-lay", gid);
+    // подсказки: у карточки — описание и схема; у имени — его полный текст, у краткой схемы — полная
+    Array.from(list.children || []).forEach((b, i) => {
+      if (!items[i] || !b.querySelector) return;
+      b.title = items[i].tip;
+      const nm = b.querySelector(".gx-radio__t > span"), sc = b.querySelector(".gx-radio__n");
+      if (nm) nm.title = items[i].title;
+      if (sc) sc.title = items[i].sch;
+    });
+    const full = nOwn >= max;
+    const addBtn = U.btn(t("ep.lay.add"), "tertiary", () => layoutEditor(gid, null), { icon: "plus", tip: full ? t("ep.lay.addMax", { n: max }) : t("ep.lay.addD") });
+    addBtn.disabled = !!why || full;
+    addBtn.setAttribute("data-eg-lay-add", gid);
+    // одна строка под карточками: что будет с новыми выходами и что сделает правка уровней
+    const nOut = ((lay && lay.out) || []).length;
+    const note = cur && !(f.draft.layout && f.draft.layout.id) ? t("ep.lay.willClear", { name: layName(cur) })
+      : cur ? t("ep.lay.cur", { name: layName(cur) }) : nOut ? t("ep.lay.ownOut", { n: nOut }) : t("ep.lay.ownArr");
+    const warns = cur ? [lay.fallback ? t("ep.lay.fallbackNow") : "", lay.capped ? t("ep.lay.cappedNow", { max: MAX_TIERS }) : ""].filter(Boolean) : [];
+    // Н-133 (круг 16): шаблон оставил выходы вне уровней («Только IPv4» — IPv6) — строкой и у группы, не только в
+    // предпросмотре (при fallback они стоят на «Остальных» — об этом строка выше)
+    const outNow = cur && nOut && !lay.fallback ? t("ep.lay.outNow", { list: layNames(lay.out) }) : "";
+    // Н-134: свой шаблон изменили в этой вкладке после «Применить» — уровни группы по прежней версии
+    const stale = cur && LAY_STALE.has(gid + "|" + cur) ? t("ep.lay.stale", { name: layName(cur) }) : "";
+    return el("div", { class: "kk-eg-blk" }, el("div", { class: "kk-rg-h" }, sub(t("ep.lay.title"), t("ep.lay.text")), addBtn), list,
+      layNote(gid, note, !!why), outNow ? el("p", { class: "gx-hint", "data-eg-lay-out": gid, text: outNow }) : null,
+      stale ? el("p", { class: "gx-hint kk-eg-warn", "data-eg-lay-stale": gid, text: stale }) : null,
+      full ? el("p", { class: "gx-hint", text: t("ep.lay.addMax", { n: max }) }) : null,
+      warns.map((w) => el("p", { class: "gx-hint kk-eg-warn", role: "status", "data-eg-lay-warn": gid, text: w })),
+      why ? el("p", { class: "gx-hint", text: why }) : null);
+  }
+  // фишка выхода: длинное имя — многоточием, целиком — в подсказке
+  const layChip = (id, tone) => { const c = U.chip("", tone); c.replaceChildren(el("span", { class: "kk-lay__nm", text: exitTag(id) })); c.title = exitTag(id); return c; };
+  const layNames = (ids) => ids.slice(0, 3).map(exitTag).join(", ") + (ids.length > 3 ? " " + t("ep.lay.andMore", { n: ids.length - 3 }) : "");
+  // предпросмотр простыми словами: «Что изменится» (уровней было → станет, кто переедет, что останется вне уровней,
+  // подсказки: нет IPv6, выходы с доменом считаются IPv4, лишние уровни слиты) и что НЕ меняется; затем уровни сервера
+  // (имя, способ, выходы фишками). Пустая группа и один выход — свои строки. ``was`` — уровней с выходами у группы
+  // сейчас. S1 (fallback): ни один выход не подошёл к уровням шаблона — те, что он оставляет вне уровней, стоят на
+  // «Остальные» (иначе группа осталась бы без выходов) — строка-предупреждение. N1: «по соединениям» у «Основной» —
+  // закреплённых устройств нет, вместо числа переездов — строка об этом (per_conn)
+  function layPreviewBody(res, was) {
+    const lv = (res.levels || []).filter((x) => (x.exits || []).length), outIds = res.out || [];
+    const total = lv.reduce((a, x) => a + x.exits.length, 0) + outIds.length;
+    const dv = res.devices || {}, n = Number(dv.moved) || 0;
+    const items = [];
+    if (!total) items.push(["", "circle-info", t("ep.lay.empty")]);
+    else {
+      items.push(["", "layers", t("ep.lay.chgLevels", { a: was, b: lv.length })]);
+      if (res.fallback) items.push(["warn", "triangle-exclamation", t("ep.lay.fallback", { list: layNames(lv[0] ? lv[0].exits : []) })]);
+      items.push(dv.per_conn ? ["", "persons", t("ep.lay.perConn")] : [n ? "warn" : "", "persons", n ? K.tn("ep.lay.moveN", n) : t("ep.lay.moveNone")]);
+      if (outIds.length) items.push(["warn", "eye-slash", t("ep.lay.outLine", { list: layNames(outIds) })]);
+      if (total === 1) items.push(["", "circle-info", t("ep.lay.one")]);
+    }
+    if (res.no_v6 && total) items.push(["", "circle-info", t("ep.lay.noV6")]);     // пустой группе хватает строки «выходов нет»
+    if (res.named && total) items.push(["", "circle-info", t("ep.lay.named", { n: res.named })]);
+    if (res.merged) items.push(["warn", "triangle-exclamation", t("ep.lay.merged", { n: res.merged, max: MAX_TIERS })]);
+    items.push(["", "lock", t("ep.lay.keep")]);
+    const chg = el("aside", { class: "gx-chg kk-lay__chg", "aria-label": t("ps.chg") }, el("div", { class: "gx-chg__h" }, K.icon("list-check", 16), el("span", { text: t("ps.chg") })),
+      el("ul", { class: "gx-impact" }, items.map((x) => el("li", { class: "gx-impact__i" + (x[0] ? " gx-impact__i--" + x[0] : "") },
+        el("span", { class: "gx-impact__m" }, K.icon(x[1], 14)), el("span", { text: x[2] })))));
+    chg.setAttribute("data-lay-moved", dv.per_conn ? "conn" : String(n));
+    if (res.fallback) chg.setAttribute("data-lay-fallback", "");
+    const out = [chg];
+    if (lv.length) out.push(el("ol", { class: "kk-lay__lv", "aria-label": t("ep.lay.levels") }, lv.map((x, i) => el("li", { class: "kk-lay__l" },
+      el("div", { class: "kk-lay__h" }, el("b", { text: x.name ? t("ep.tierHead", { n: i + 1, name: x.name }) : t("ep.tierN", { n: i + 1 }) }),
+        el("span", { class: "gx-desc", text: tk("ep.method.", x.method) + " · " + K.tn("ep.exitsN", x.exits.length) })),
+      el("div", { class: "kk-lay__ex" }, x.exits.map((id) => layChip(id, "default")))))));
+    return out;
+  }
+  function layoutPreview(gid, lid) {
+    if (unsavedWhy(gid)) return null;
+    const x = layoutsAll().find((y) => y.id === lid);
+    if (!x) return null;
+    const body = el("div", { class: "kk-lay", "data-lay-prev": lid, "aria-live": "polite" },
+      el("div", { class: "kk-rg__wait", role: "status" }, el("span", { class: "gx-spin gx-spin--sm", "aria-hidden": "true" }), t("ep.lay.wait")));
+    const d = K.openDialog({ icon: "layers", size: "md", title: t("ep.lay.prevT", { name: x.name }), sub: groupLabel(gid),
+      blocks: [U.p(x.desc || ""), el("p", { class: "gx-hint kk-lay__sch", text: laySchema(x.rules) }), body] });
+    const g0 = forms[gid] ? forms[gid].base : groupOf(gid);
+    const was = ((g0 && g0.tiers) || []).filter((tr) => (tr.exits || []).length).length;
+    const st = { rev: null, busy: false };
+    const go = U.btn(t("ep.lay.apply"), "primary", () => run(), { md: true });
+    go.dataset.layGo = lid;
+    go.disabled = true;
+    const own = x.own ? [U.btn(t("ep.lay.edit"), "ghost", () => { d.close(); layoutEditor(gid, x); }, { md: true, icon: "pencil" }),
+      U.btn(t("ep.lay.del"), "ghost", () => layoutDelete(gid, x, d), { md: true, icon: "trash-bin" })] : [];
+    d.setFoot(own.concat([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), go]));
+    const fail = (e) => body.replaceChildren(U.al("danger", t("ep.lay.err"), (e && e.message) || "", { btns: [U.btn(t("kit.retry"), "tertiary", load)] }));
+    function load() {
+      go.disabled = true;
+      return K.API.groups.layout(gid, { layout: lid, dry: true }).then((res) => {
+        st.rev = res && res.rev !== undefined ? res.rev : readRev();
+        body.replaceChildren(...layPreviewBody(res || {}, was));
+        go.disabled = false;
+      }, fail);
+    }
+    function run() {
+      if (st.busy || go.disabled) return null;
+      st.busy = true; go.disabled = true; go.setAttribute("aria-busy", "true");
+      const before = { tiers: copy((g0 && g0.tiers) || []), layout: copy((g0 && g0.layout) || null) };
+      return K.API.groups.layout(gid, { layout: lid, rev: st.rev }).then((res) => {
+        d.close();
+        // Н-131: и строкой блока, пока уровни и шаблон группы — те, что сразу после этой записи (вид — после перечитывания
+        // с этой записью, Н-141)
+        const u = { before, name: x.name, after: null, busy: false, rev: res && res.rev !== undefined ? res.rev : null };
+        LAY_UNDO[gid] = u;
+        LAY_STALE.delete(gid + "|" + lid);
+        Promise.resolve(reread()).then(() => { if (LAY_UNDO[gid] === u) laySnap(gid, u); syncForms(); renderAll(); });
+        // «Вернуть как было» — в этом тосте (пока он виден): прежние уровни и прежний шаблон (layoutUndo)
+        K.toast(t("ep.lay.done", { name: x.name, g: groupLabel(gid) }), "", "success", { act: { label: t("ep.lay.undo"), on: () => layoutUndo(gid, before) } });
+      }, (e) => {
+        st.busy = false; go.removeAttribute("aria-busy");
+        // данные устарели (409) — прогон заново с новыми, иначе — ошибка строкой и «Применить» снова доступна
+        if (e && e.status === 409 && e.code === "policy_changed") { Promise.resolve(reread()).then(load); return; }
+        go.disabled = false;
+        K.toast((e && e.message) || t("kit.failed"), "", "danger");
+      });
+    }
+    load();
+    return d;
+  }
+  // «Вернуть как было» после «Применить»: был шаблон — он применяется снова (тот же расчёт сервера), и, если выходы с тех
+  // пор не менялись (те же уровни), возвращаются и настройки уровней (имена, способы, веса) — запись формы, шаблон
+  // остаётся (policy_ops._keep_layouts: уровни те же); выходы поменялись — шаблон вернулся, уровни расставлены заново
+  // (тост говорит это). Была своя расстановка — прежние уровни записью формы (шаблон снимается сервером; выходы, что
+  // новый шаблон оставил вне уровней и что были в уровнях, возвращаются в уровни). Были у неё выходы вне уровней
+  // ({id: null, out}), а новый шаблон их поставил, — форма шлёт этот же layout: сервер снова убирает их из уровней
+  // (REV-GROUP-LAYOUTS N2, policy_ops._keep_layouts). Выходы группы с тех пор поменялись (сервер: use_move или
+  // layout.out) — вернуть нельзя: своя строка, а не общее «не удалось»
+  function layoutUndo(gid, before) {
+    const tid = before.layout && before.layout.id;
+    const shapeOf = (tiers) => layShape({ tiers });
+    // Н-132: ответ сразу — «Возвращаю…» тостом и занятая кнопка строки (запись — шаблон, перечитывание и уровни — идёт
+    // секунды); второе нажатие, пока идёт первое, — ничего
+    const u = LAY_UNDO[gid] && LAY_UNDO[gid].before === before ? LAY_UNDO[gid] : null;
+    if (u && u.busy) return Promise.resolve(null);
+    // REV-R17 N1, N3: из тоста — как у кнопки строки: несохранённые правки группы — сначала их (запись прежних имён rev
+    // не меняет, и «Сохранить» вернул бы имена шаблона); «Вернуть» не этого «Применить» (строку уже сняли: ушли со
+    // страницы, другое «Применить») или уровни с тех пор изменили — отказ тостом, а не молча стёртая правка
+    const why = unsavedWhy(gid);
+    const stale = !u || (u.after !== null && layNow(groupOf(gid)) !== u.after);
+    if (why || stale) {
+      if (!why && u) delete LAY_UNDO[gid];
+      K.toast(why || t("ep.lay.undoStale", { g: groupLabel(gid) }), "", "warning");
+      if (u) renderAll();
+      return Promise.resolve(null);
+    }
+    u.busy = true; renderAll();
+    K.toast(t("ep.lay.undoing"), "", "info");
+    const end = (keep) => { if (u && LAY_UNDO[gid] === u) { if (keep) u.busy = false; else delete LAY_UNDO[gid]; } };
+    const step = tid ? K.API.groups.layout(gid, { layout: tid, rev: readRev() }).then(() => reread()) : Promise.resolve();
+    let sent = null;                                     // группа, как её записали (Н-142)
+    return step.then(() => {
+      const p = pol(), g = p && (p.policy.groups || []).find((y) => y.id === gid);
+      if (!g) throw new Error(t("ep.lay.undoGone"));
+      if (tid && shapeOf(g.tiers) !== shapeOf(before.tiers)) return "relaid";
+      const doc = copy(p.policy);
+      doc.groups = doc.groups.map((y) => {
+        const c = stripLabels(copy(y));
+        if (y.id !== gid) return c;
+        c.tiers = stripLabels({ tiers: copy(before.tiers) }).tiers;
+        if (!tid) c.layout = before.layout && (before.layout.out || []).length ? { id: null, custom: false, out: copy(before.layout.out) } : null;
+        sent = c;
+        return c;
+      });
+      return withConsent((b) => K.API.policy.put(b), { policy: doc, rev: p.rev }).then(() => "ok");
+    }).then((how) => {
+      end(false);
+      Promise.resolve(reread()).then(() => { if (how === "ok") layFormSync(gid, sent); syncForms(); renderAll(); });
+      K.toast(how === "ok" ? t("ep.lay.undone", { g: groupLabel(gid) }) : t("ep.lay.undoRelaid", { name: layName(tid) }), "", how === "ok" ? "success" : "warning");
+    }, (e) => {
+      const moved = !!e && (e.code === "use_move" || (e.code === "field" && /\.layout\.out$/.test(String((e.data || {}).field || ""))));
+      end(!moved);                                       // не удалось по другой причине — строка остаётся: можно ещё раз
+      Promise.resolve(reread()).then(() => { syncForms(); renderAll(); });
+      if (moved) K.toast(t("ep.lay.undoMoved", { g: groupLabel(gid) }), "", "warning");
+      else K.toast(t("ep.lay.undoFail"), (e && e.message) || "", "danger");
+    });
+  }
+  // Н-142 (круг 17): имена уровней — вне rev сервера (gw/rev.py), а повтор шаблона в «Вернуть как было» уже переложил
+  // форму на его имена: запись прежних имён rev не меняет, syncForms форму с той же rev не трогает — на экране и в
+  // следующем «Сохранить» остались имена шаблона. Форма без правок берёт записанное: свежие данные, если запись в них
+  // уже есть (rev формы сброшен — syncForms перекладывает её на них), иначе (перечитывание не удалось) — записанные уровни
+  function layFormSync(gid, sent) {
+    const f = forms[gid];
+    if (!f || f.gone || !sent || dirtyOf(gid)) return;
+    if (layNow(groupOf(gid)) === layNow(sent)) { f.rev = null; return; }
+    [f.base, f.draft].forEach((x) => { x.tiers = copy(sent.tiers); x.layout = copy(sent.layout); });
+  }
+  // удалить свой шаблон: подтверждение в окне; группы с ним — «Своя расстановка», их уровни остаются
+  function layoutDelete(gid, x, d) {
+    const used = ((pol() && pol().policy.groups) || []).filter((g) => g.layout && g.layout.id === x.id).map((g) => g.label || groupLabel(g.id));
+    const q = K.openDialog({ stack: true, tone: "danger", icon: "trash-bin", title: t("ep.lay.delT", { name: x.name }),
+      blocks: [U.p(used.length ? t("ep.lay.delUsed", { list: used.join(", ") }) : t("ep.lay.delText"))] });
+    q.setFoot([U.btn(t("c.cancel"), "tertiary", () => q.close(), { md: true }), U.btn(t("ep.lay.del"), "danger", () => {
+      K.API.layouts.del(x.id).then(() => { q.close(); if (d) d.close(); reread(); K.toast(t("ep.lay.deleted", { name: x.name }), "", "success"); },
+        (e) => K.toast((e && e.message) || t("kit.failed"), "", "danger"));
+    }, { md: true })]);
+    return q;
+  }
+  // «Свой шаблон»: имя и правила уровней (добавить, убрать, сдвинуть; у правила — семейство адреса, протоколы фишками,
+  // ноды, способ выбора или «не ставить в уровни»). За основу — шаблон группы, если он есть (его правила как есть; своя
+  // расстановка без шаблона правилами не описывается — тогда одно правило «все выходы»). Сохранить — свой шаблон
+  // сервера (проверка там же); после — его предпросмотр в этой группе.
+  // Плотно (владелец: плотные списки, раскрытие по нажатию; REV-GROUP-LAYOUTS N4): правило — строка-сводка
+  // «1 · IPv6 · AWG 3.1 · Лучший отклик» со стрелками и корзиной; нажатие (Enter / пробел — это кнопка) раскрывает его
+  // настройки на месте, фокус остаётся на строке. Новое правило («Добавить уровень») — сразу раскрыто, как и
+  // единственное правило пустого редактора. Правка шаблона, по которому стоят группы, их уровни не двигает — строка
+  // говорит: перестроятся после «Применить» в группе
+  const LAY_ED = { seq: 0 };                              // номер окна: id настроек правила (aria-controls)
+  // Н-135 (круг 16): поле имени с пределом (names.MAX — 40 знаков) — счётчик «n из 40» под полем, как у «Переименовать»
+  // (Kit.rename): U.input срезает лишнее, счётчик говорит, что предел достигнут (не молча на полуслове)
+  function nameField(label, inp, max, o) {
+    const f = U.field(label, inp, Object.assign({ hint: "" }, o || {})), h = f._hint;
+    if (!h) return f;
+    // диктор — только у предела (последние 5 знаков): счётчик на каждый знак он повторял бы (REV-R16 E)
+    const say = el("span", { class: "gx-vh", "aria-live": "polite" });
+    f.append(say);
+    const n = () => {
+      const k = Array.from(inp.value).length, s = t("kit.nameCount", { n: k, max });
+      h.textContent = s;
+      say.textContent = k >= max - 5 ? s : "";
+    };
+    inp.addEventListener("input", n);
+    n();
+    return f;
+  }
+  function layoutEditor(gid, x) {
+    const g = forms[gid] ? forms[gid].base : groupOf(gid);
+    const base = x || (g && g.layout ? layoutsAll().find((y) => y.id === g.layout.id) : null);
+    const ed = { name: x ? x.name : base ? t("ep.lay.copyName", { name: base.name }) : "", rules: copy((base && base.rules) || [{ name: "", family: "any", classes: [], scope: "all", method: "best_rtt", skip: false }]), err: "" };
+    const nameIn = U.input({ value: ed.name, max: 40, aria: t("ep.lay.name"), ph: t("ep.lay.namePh"), onInput: (v) => { ed.name = v; sync(); } });
+    const list = el("div", { class: "kk-lay__rules", "data-lay-rules": "" });
+    const errBox = el("div", { class: "kk-lay__err" });
+    // схема уровней по правилам — как в карточке, обновляется на каждую правку
+    const sch = el("p", { class: "gx-hint kk-lay__sch", "aria-live": "polite", "data-lay-sch": "" });
+    const names = [];                                       // поле имени каждого правила: подсказка — правило словами
+    const sums = [];                                        // строка-сводка каждого правила (sync обновляет)
+    const OPEN = new Set();                                 // раскрытые правила (сами объекты ed.rules: ↑ ↓ их не теряют)
+    if (!base) ed.rules.forEach((r) => OPEN.add(r));
+    const seq = ++LAY_ED.seq;
+    const ruleSum = (r, i) => (i + 1) + " · " + layRuleText(r) + (r.skip ? "" : " · " + tk("ep.method.", r.method || "best_rtt"));
+    const addBtn = U.btn(t("ep.lay.addRule"), "tertiary", () => { if (ed.rules.length >= LAY_MAX_RULES) return; const r = { name: "", family: "any", classes: [], scope: "all", method: "best_rtt", skip: false };
+      ed.rules.push(r); OPEN.add(r);
+      draw(["[data-lay-rule='" + (ed.rules.length - 1) + "'] input", "[data-lay-add]"]); }, { icon: "plus" });
+    const used = x ? ((pol() && pol().policy.groups) || []).filter((y) => y.layout && y.layout.id === x.id).map((y) => y.label || groupLabel(y.id)) : [];
+    const d = K.openDialog({ icon: "sliders", size: "md", title: x ? t("ep.lay.editT", { name: x.name }) : t("ep.lay.addT"),
+      blocks: [nameField(t("ep.lay.name"), nameIn, 40), el("p", { class: "gx-hint", text: t("ep.lay.rulesD") }),
+        used.length ? el("p", { class: "gx-hint", "data-lay-used": "", text: t("ep.lay.editUsed", { list: used.join(", ") }) }) : null,
+        sch, list, el("div", { class: "kk-eg-acts" }, addBtn), errBox].filter(Boolean) });
+    const save = U.btn(t("c.save"), "primary", () => send(), { md: true });
+    save.dataset.laySave = "";
+    d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), save]);
+    function sync() {
+      save.disabled = !ed.name.trim() || !ed.rules.length;
+      addBtn.disabled = ed.rules.length >= LAY_MAX_RULES;
+      sch.textContent = t("ep.lay.schIs", { s: laySchema(ed.rules) });
+      names.forEach((n, i) => { if (n && ed.rules[i]) n.placeholder = layRuleText(Object.assign({}, ed.rules[i], { name: "", skip: false })); });
+      sums.forEach((n, i) => { if (n && ed.rules[i]) n.title = n.textContent = ruleSum(ed.rules[i], i); });
+    }
+    function ruleRow(r, i) {
+      const sel = (items, v, set, aria) => U.select(items, v, (nv) => { set(nv); sync(); }, { aria });
+      const fam = sel(LAY_FAMS.map((v) => ({ v, l: t("ep.lay.famL." + v) })), r.family || "any", (v) => { r.family = v; }, t("ep.lay.famA", { n: i + 1 }));
+      const how = sel(["best_rtt", "even", "weights", "capacity", "skip"].map((v) => ({ v, l: v === "skip" ? t("ep.lay.skip") : t("ep.method." + v) })),
+        r.skip ? "skip" : r.method || "best_rtt", (v) => { if (v === "skip") r.skip = true; else { r.skip = false; r.method = v; } }, t("ep.lay.howA", { n: i + 1 }));
+      const scope = sel(LAY_SCOPES.map((v) => ({ v, l: t("ep.lay.scopeL." + v) })), r.scope || "all", (v) => { r.scope = v; }, t("ep.lay.scopeA", { n: i + 1 }));
+      const chips = el("div", { class: "gx-quick", role: "group", "aria-label": t("ep.lay.clsA", { n: i + 1 }) }, LAY_CLASSES.map((c) => {
+        const on = (r.classes || []).indexOf(c) >= 0;
+        const b = el("button", { type: "button", "aria-pressed": String(on), text: t("ep.lay.cls." + c) });
+        b.addEventListener("click", () => { r.classes = on ? r.classes.filter((y) => y !== c) : (r.classes || []).concat([c]); draw("[data-lay-c='" + i + ":" + c + "']"); });
+        b.setAttribute("data-lay-c", i + ":" + c);
+        return b;
+      }));
+      const nm = U.input({ value: r.name || "", max: 40, aria: t("ep.lay.ruleNameA", { n: i + 1 }), ph: layRuleText(Object.assign({}, r, { name: "", skip: false })), onInput: (v) => { r.name = v; sync(); } });
+      names[i] = nm;
+      // ↑ ↓ и «убрать» перерисовывают список — фокус остаётся на той же кнопке у правила на его новом месте
+      const mv = (dir) => { const j = i + dir; if (j < 0 || j >= ed.rules.length) return; const tmp = ed.rules[i]; ed.rules[i] = ed.rules[j]; ed.rules[j] = tmp;
+        draw(["[data-lay-mv='" + j + ":" + dir + "']", "[data-lay-mv='" + j + ":" + -dir + "']"]); };
+      const up = U.btn("", "ghost", () => mv(-1), { icon: "arrow-up-from-line", tip: t("ep.up"), aria: t("ep.lay.upA", { n: i + 1 }) });
+      const dn = U.btn("", "ghost", () => mv(1), { icon: "arrow-down-to-line", tip: t("ep.down"), aria: t("ep.lay.downA", { n: i + 1 }) });
+      const rm = U.btn("", "ghost", () => { ed.rules.splice(i, 1); draw(["[data-lay-rm='" + Math.min(i, ed.rules.length - 1) + "']", "[data-lay-add]"]); }, { icon: "trash-bin", tip: t("ep.lay.rmRule"), aria: t("ep.lay.rmA", { n: i + 1 }) });
+      up.setAttribute("data-lay-mv", i + ":-1"); dn.setAttribute("data-lay-mv", i + ":1"); rm.setAttribute("data-lay-rm", String(i));
+      up.disabled = i === 0; dn.disabled = i === ed.rules.length - 1; rm.disabled = ed.rules.length < 2;
+      // строка-сводка — кнопка раскрытия (Enter / пробел); настройки — под ней, скрыты, пока правило свёрнуто
+      const open = OPEN.has(r), bodyId = "lay-rule-" + seq + "-" + i;
+      const sumTx = el("span", { class: "kk-lay__sum", text: ruleSum(r, i), title: ruleSum(r, i) });
+      sums[i] = sumTx;
+      const tog = el("button", { type: "button", class: "kk-lay__tog", "aria-expanded": String(open), "aria-controls": bodyId, "data-lay-tog": String(i) }, K.icon("chevron-down", 16), sumTx);
+      const body = el("div", { class: "kk-lay__rb", id: bodyId, hidden: !open },
+        nameField(t("ep.lay.ruleName"), nm, 40, { opt: t("ep.lay.opt") }),
+        el("div", { class: "gx-fields__grid gx-fields__grid--2" }, U.field(t("ep.lay.fam"), fam), U.field(t("ep.lay.scope"), scope)),
+        el("div", { class: "kk-lay__cls" }, el("span", { class: "gx-field__l", text: t("ep.lay.cls") }), chips,
+          el("span", { class: "gx-hint", text: (r.classes || []).length ? "" : t("ep.lay.clsAny") })),
+        U.field(t("ep.lay.how"), how));
+      const row = el("div", { class: "kk-lay__rule" + (open ? " is-open" : ""), "data-lay-rule": String(i) },
+        el("div", { class: "kk-lay__h" }, tog, el("span", { class: "kk-lay__btns" }, up, dn, rm)), body);
+      tog.addEventListener("click", () => {
+        const on = !OPEN.has(r);
+        if (on) OPEN.add(r); else OPEN.delete(r);
+        tog.setAttribute("aria-expanded", String(on));
+        body.hidden = !on;
+        row.classList.toggle("is-open", on);
+      });
+      return row;
+    }
+    function draw(focusSel) {
+      names.length = 0;
+      sums.length = 0;
+      list.replaceChildren(...ed.rules.map(ruleRow));
+      errBox.replaceChildren(...(ed.err ? [U.al("danger", t("ep.lay.saveErr"), ed.err, { row: true })] : []));
+      sync();
+      const box = d.el || list;
+      for (const s of [].concat(focusSel || [])) {
+        const n = (s === "[data-lay-add]" ? addBtn : box.querySelector ? box.querySelector(s) : null);
+        if (n && !n.disabled) { try { n.focus({ preventScroll: true }); } catch (e) { /* узел ушёл */ } break; }
+      }
+    }
+    function send() {
+      if (save.disabled) return null;
+      save.disabled = true;
+      const body = { name: ed.name.trim(), rules: ed.rules.map((r) => ({ name: (r.name || "").trim(), family: r.family || "any", classes: (r.classes || []).slice(), scope: r.scope || "all", method: r.method || "best_rtt", skip: !!r.skip })) };
+      const call = x ? K.API.layouts.edit(x.id, body) : K.API.layouts.add(body);
+      // Н-134 (круг 16): правила изменились — у групп с этим шаблоном уровни по прежней версии (строка у группы до
+      // «Применить» в ней; знает эта вкладка — сервер версию применённого шаблона не хранит)
+      const rk = (rs) => JSON.stringify((rs || []).map((r) => [(r.name || "").trim(), r.family || "any", (r.classes || []).slice().sort(), r.scope || "all", r.method || "best_rtt", !!r.skip]));
+      const users = x && rk(x.rules) !== rk(body.rules) ? ((pol() && pol().policy.groups) || []).filter((y) => y.layout && y.layout.id === x.id).map((y) => y.id) : [];
+      return call.then((res) => {
+        users.forEach((g) => LAY_STALE.add(g + "|" + x.id));
+        d.close();
+        const lid = (res && res.id) || (x && x.id);
+        Promise.resolve(reread()).then(() => { if (lid && !unsavedWhy(gid) && forms[gid]) layoutPreview(gid, lid); });
+        K.toast(t("ep.lay.saved", { name: body.name }), "", "success");
+      }, (e) => { ed.err = (e && e.message) || t("kit.failed"); draw(); });
+    }
+    draw();
+    return { d, ed, draw, send };
   }
 
   // Уровни: упорядоченный список «в форме» (↑ ↓ и выбор уровня; без перетаскивания на 390 px)
@@ -940,9 +1439,12 @@
   // 3.3.7.16 (доска r1): к норме — «равны: каждый не дальше 20 % от своей нормы» / «очередь: хуже своей нормы…»; «По
   // скорости» — «доли по скорости приёма · последний тест 2 ч назад» (замеры старые — «по старым замерам»; идёт «Измерить
   // скорость всех» — «доли пересчитываются по мере замеров»); замеров нет — «скорость ещё не измерялась — до теста поровну»
-  function rowWhy(tr, r, ri, gid) {
+  // one — в шапке уровня из одного ряда (владелец 13.11): число выходов этого ряда; слова — о нём, со строчной после «·»
+  // (REV-LAYOUT-2LEVELS F5, F6): без «новые идут во все ряды» (строк рядов нет) и без «поровну» у одного выхода
+  function rowWhy(tr, r, ri, gid, one) {
     if (!r) return "";
-    if (r.by === "per_connection") return ri ? "" : t("ep.ord.rw.conn");
+    if (r.by === "per_connection") return ri || one === 1 ? "" : t("ep.ord.rw.conn");
+    if (r.nodata && one) return ri ? "" : t(r.by === "capacity" ? (one > 1 ? "ep.ord.one.spd" : "ep.ord.one.spd1") : (one > 1 ? "ep.ord.one.rtt" : "ep.ord.one.rtt1"));
     if (r.nodata) return ri ? "" : t(r.by === "capacity" ? "ep.ord.spdNone" : "ep.ord.note.nodata_rtt");
     if (r.by === "rtt") return ri ? t("ep.ord.rw.queue", { n: ri }) : t("ep.ord.rw.rtt", { ms: K.fmtInt(tolMs(tr, r)) });
     const pct = K.fmtInt(tr.tolerance_pct === undefined ? 20 : tr.tolerance_pct);
@@ -952,7 +1454,7 @@
       const age = capAge(gid, tr);
       if (age) return t(age.old ? "ep.ord.rw.capOld" : "ep.ord.rw.cap", { t: agoText(age.ago) });
     }
-    if (r.by === "weights" || r.by === "capacity") return ri ? "" : t("ep.ord.rw.shares");
+    if (r.by === "weights" || r.by === "capacity") return ri ? "" : t(one ? "ep.ord.one.shares" : "ep.ord.rw.shares");
     return ri ? "" : t("ep.method.even");
   }
   // возраст замеров скорости уровня: ago — с последнего теста, old — самый старый старше суток и двух промежутков
@@ -1278,9 +1780,22 @@
         g.tiers.length > 1 && !tr.exits.length ? { label: t("ep.tierDrop"), on: () => { g.tiers.splice(ti, 1); if (g.new_exits_tier === tr.id) g.new_exits_tier = "last"; edited(gid); } } : null].filter(Boolean), { label: tierLabel(tr, ti) });
       const tgrip = g.tiers.length > 1 ? Kit.orderGrip({ key: "@" + tr.id, name: tierLabel(tr, ti), pressed: lifted === "@" + tr.id }) : null;
       const bt = (f.base.tiers || []).find((x) => x.id === tr.id), mWas = bt && bt.method !== tr.method ? t("ep.ord.was", { x: tk("ep.method.", bt.method) }) : "";
+      // ряды сервера (−1 — вне рядов: ручной, «не участвуют», рядов нет). Владелец 13.11 («группы… было более
+      // лаконично»): ряд один — все выходы «равны» — строки ряда с меткой «Р1» нет, его причина — приглушённо в шапке
+      // уровня после числа выходов («2 выхода · равны: до +30 мс от лучшего»; «Поровну» — уже в выборе способа; у
+      // единственного выхода «равны» не о чем — без неё, кроме «замеров ещё нет»); строки рядов — только у двух и больше.
+      // «Включить тест скорости» у причины — строкой, как была
+      const r0 = rk.st === "ok" && mode !== "free" ? rk.r : null, sp0 = (f.base.checks && f.base.checks.speed) || {};
+      const one = !ru && !!r0 && r0.rows.length === 1 && !(r0.nodata && r0.by === "capacity" && !sp0.enabled);
+      // F4 (REV-LAYOUT-2LEVELS): слова ряда — о выходах в нём; снятые сторожем и ждущие проверки — вне ряда: «4 выхода ·
+      // 3 в работе · равны: …», а не «4 выхода · равны» с неработающим среди «равных»
+      const nOne = one ? r0.rows[0].length : 0;
+      const oneWhy = one && (r0.nodata || (r0.by !== "even" && nOne > 1)) ? rowWhy(tr, r0, 0, gid, nOne) : "";
+      const nEx = K.tn(ru ? "ep.ru.keysN" : "ep.exitsN", tr.exits.length) + (oneWhy && nOne < tr.exits.length ? " · " + t("ep.ord.one.inUse", { n: K.fmtInt(nOne) }) : "");
       const head = el("div", { class: "kk-eg-tier__h" + (mWas ? " is-dirty" : ""), "data-ord-head": tr.id },
-        el("span", { class: "kk-eg-tier__tt" }, tgrip, el("b", { text: tr.name ? t("ep.tierHead", { n: ti + 1, name: tr.name }) : t("ep.tierN", { n: ti + 1 }) }),
-          el("span", { class: "gx-desc", text: K.tn(ru ? "ep.ru.keysN" : "ep.exitsN", tr.exits.length) })),
+        // имя и «N выходов» — своим блоком за ручкой: перенесённая вторая строка встаёт под имя, а не под ручку
+        el("span", { class: "kk-eg-tier__tt" }, tgrip, el("span", { class: "kk-eg-tier__tn" }, el("b", { text: tr.name ? t("ep.tierHead", { n: ti + 1, name: tr.name }) : t("ep.tierN", { n: ti + 1 }) }),
+          el("span", { class: "gx-desc", "data-ord-one": oneWhy ? tr.id : null, text: oneWhy ? nEx + " · " + oneWhy : nEx }))),
         el("span", { class: "kk-eg-l kk-eg-tier__m" }, mWas ? el("span", { class: "ko-was", text: mWas }) : null, el("span", { text: t("ep.method") }), methodInfo(!ru)),
         el("span", { class: "kk-eg-tier__pw" }, meth), tmenu, ru ? null : sqHead(gid, tr, rk, mode));
       const note = ordNote(gid, g, tr, mode, rk);
@@ -1294,11 +1809,13 @@
       const list = el("ul", { class: "kk-eg-exits", "aria-label": tierLabel(tr, ti) });
       if (!tr.exits.length) list.append(el("li", { class: "kk-eg-empty", "data-ord-empty": tr.id, text: t("ep.tierEmpty") }));
       else list.append(colHead(ru, rk, mode, tr));
-      // ряды сервера по строкам: номер ряда (−1 — вне рядов: ручной, «не участвуют», рядов нет), первая и последняя
-      // строка ряда — для метки и линии от неё; во внутренней группе с одним ключом на шаг меток нет
-      const r0 = rk.st === "ok" && mode !== "free" ? rk.r : null, cells = sec.items.map((id, ei) => ordCell(rk, mode, id, ei));
-      const ris = sec.items.map((id, ei) => { let ri = -1; if (r0 && !cells[ei].out) r0.rows.forEach((row, i) => { if (row.some((y) => y.id === id)) ri = i; }); return ri; });
+      // ряды сервера по строкам: номер ряда (−1 — вне рядов: ручной, «не участвуют», рядов нет; ряд один — тоже: его
+      // причина в шапке), первая и последняя строка ряда — для метки и линии от неё; во внутренней группе с одним ключом
+      // на шаг меток нет
+      const cells = sec.items.map((id, ei) => ordCell(rk, mode, id, ei));
+      const ris = sec.items.map((id, ei) => { let ri = -1; if (r0 && !one && !cells[ei].out) r0.rows.forEach((row, i) => { if (row.some((y) => y.id === id)) ri = i; }); return ri; });
       const labs = !(ru && tr.exits.length < 2);
+      const rkWhy = {};                                   // ряды со строкой причины: линии от метки в строках у них нет
       const rtts = sec.items.map((id) => { const r = rowOf(id); return r && typeof r.rttMs === "number" && r.rttMs > 0 ? r.rttMs : Infinity; });
       const bestMs = Math.min(...rtts.concat([Infinity]));
       // «не участвуют» автоуровня — тремя списками (доска r1): «Сняты сторожем · N» (причина, время, «Вернуть»), «Ждут
@@ -1319,12 +1836,13 @@
         // «По скорости» без замеров — рядом «Включить тест скорости», если тест группы выключен (макет П6 · 5, доска r1)
         const sp = (f.base.checks && f.base.checks.speed) || {};
         const toSp = why && !ri && r0 && r0.nodata && r0.by === "capacity" && !sp.enabled ? U.btn(t("ep.ord.spdOn"), "link", () => toSpeed(gid)) : null;
-        if (why) list.append(el("li", { class: "ko-why" + (many ? " ko-in0" : "") }, el("span", { class: "ko-rk" + (ri ? " ko-rk--2" : ""), text: t("ep.ord.R", { n: ri + 1 }) }),
-          el("span", { class: "ko-why__t", text: why }, toSp ? " " : null, toSp)));
+        // строка ряда (владелец 13.11): метка «Р1» и причина — с начала колонки «Выход», зазор между ними обычный
+        if (why) { rkWhy[ri] = true; list.append(el("li", { class: "ko-why" }, el("span", { class: "ko-rk" + (ri ? " ko-rk--2" : ""), text: t("ep.ord.R", { n: ri + 1 }) }),
+          el("span", { class: "ko-why__t", text: why }, toSp ? " " : null, toSp))); }
         // метка у строки: место в ручном; ряд без строки причины — у первой его строки; иначе скрыта (читается экранным диктором)
-        const labOn = labs && !!c.tag && c.tag !== "—" && (mode === "free" || (first && !why));
+        const labOn = labs && !one && !!c.tag && c.tag !== "—" && (mode === "free" || (first && !why));
         anyLab = anyLab || labOn;
-        const line = !many ? "" : (first && !why ? " ko-in0" : " ko-in") + (last ? " ko-end" : "");
+        const line = !many || rkWhy[ri] ? "" : (first && !why ? " ko-in0" : " ko-in") + (last ? " ko-end" : "");
         const was = wasOf(gid, ti, id, c.tag, mode, rk, ei);
         let v = ru ? null : ordVal(rk, mode, id, c, r, bestMs);
         // причина словами на месте полоски и числа (доска r1, ge-st): «не участвует» автоуровня и строки очереди
@@ -1350,10 +1868,13 @@
         up.disabled = !can(id, -1); dn.disabled = !can(id, 1);
         const grip = Kit.orderGrip({ key: id, name: exitName(id), dis: mode === "locked", tip: t("ep.ord.locked"), pressed: lifted === id });
         const tierSel = U.select(g.tiers.map((x, i) => ({ v: String(i), l: tierLabel(x, i) })), String(ti), (v) => { moveTo(gid, id, Number(v)); }, { aria: t("ep.tierOf", { name: exitName(id) }) });
+        tierSel.title = tierLabel(tr, ti);                // имя уровня целиком, если поле его режет (ux2 13.11)
         const wt = tr.method === "weights" ? numIn(tr.weights[id] || 1, 1, 100, t("ep.weightOf", { name: exitName(id) }), (v) => { if (v !== null) { tr.weights[id] = v; changed(gid); } }) : null;
         const more = U.menu([{ label: t("ep.details"), on: () => openExit(id) }, { label: t("ep.moveTo"), on: () => moveDialog(id) },
           { label: t("ep.removeFrom"), on: () => removeDialog(id, gid) }], { label: exitName(id) });
-        const desc = [was ? t("ep.ord.was", { x: was }) : "", r ? kindText(r) : ""].filter(Boolean).join(" · ");
+        // Н-129: под именем — тип (если имя не он сам) и где выход: «AmneziaWG 2.0 / AmneziaWG 2.0» двух нод не различить
+        const kd = r ? kindText(r) : "", desc = [was ? t("ep.ord.was", { x: was }) : "", kd && kd !== ((r && r.nameShort) || exitName(id)) ? kd : ""]
+          .concat(exitWhere(r)).filter(Boolean).join(" · ");
         const ms = c.ms ? c.ms.text : r && r.rttMs !== null && r.rttMs !== undefined ? t("ep.ms", { n: K.fmtInt(r.rttMs) }) : "—";
         const stale = (rk.st === "none" && mode === "ranked" && tr.exits.length > 1) || capOld;
         const cls = "kk-eg-exit" + (c.out ? " is-out" : "") + (stale ? " is-stale" : "") + (lifted === id ? " is-lifted" : "")
@@ -1365,7 +1886,7 @@
         list.append(el("li", { class: cls, "data-hold-row": "eg:" + id, "data-ord-row": id },
           // метка ряда или места — первой (колонка меток макета), за ней ручка и ↑↓
           el("span", { class: "kk-eg-ord" }, el("span", { class: "kk-eg-rk" + (labOn ? "" : " gx-vh"), title: c.tip || null, text: c.tag || "" }), grip, up, dn),
-          el("button", { type: "button", class: "kk-eg-exit__n", onclick: () => openExit(id) }, el("b", { text: (r && r.nameShort) || exitName(id), title: exitName(id) }), el("span", { class: "gx-desc", text: desc })),
+          el("button", { type: "button", class: "kk-eg-exit__n", onclick: () => openExit(id) }, el("b", { text: (r && r.nameShort) || exitName(id), title: exitName(id) }), el("span", { class: "gx-desc", text: desc, title: desc || null })),
           v && !chip && !st ? ordBar(v) : null,
           // отклик и устройства на выходе (РФ-группы Ш1: по «Устройств» видно, как разложены устройства) — две колонки
           // на компьютере, одной строкой под именем в узкой части (kk-eg-nums: display contents / flex; не kk-eg-num —
@@ -1385,7 +1906,8 @@
         if (back) list.append(back.host);
       });
       const capCls = !ru && r0 && r0.by === "capacity" ? " ge-cap" : "";
-      box.append(el("div", { class: "kk-eg-tier" + capCls + (ru ? " is-ru" : "") + (mode === "free" ? " ko-man" : "") + (anyLab ? " ko-hasrk" : "") + (labs ? "" : " ko-nolab") + (lifted === "@" + tr.id ? " is-lifted" : ""),
+      if (capCls && box.classList) box.classList.add("ge-capg");          // колонки «По скорости» шире — у всех уровней группы (одна сетка)
+      box.append(el("div", { class: "kk-eg-tier" + capCls + (ru ? " is-ru" : "") + (mode === "free" ? " ko-man" : "") + (anyLab ? " ko-hasrk" : "") + (ru && !g.tiers.some((x) => x.exits.length >= 2) ? " ko-nolab" : "") + (lifted === "@" + tr.id ? " is-lifted" : ""),
         "data-ord-sec": tr.id, "data-sq-max": qLive ? String(Math.round(maxD)) : null }, head,
         // нет рядов (сервер молчит, правка до «Сохранить», к норме) — строкой под шапкой (ko-note), со значком
         note ? el("p", { class: "ko-note kk-eg-rkn", role: "status" }, K.icon(rk.st === "none" && mode === "ranked" ? "triangle-exclamation" : "circle-info", 14), el("span", { text: note })) : null,
@@ -1403,10 +1925,10 @@
     const addTier = U.btn(t("ep.addTier"), "tertiary", () => { if (g.tiers.length >= MAX_TIERS) return; g.tiers.push({ id: newTierId(g), name: "", exits: [], method: "even", weights: {}, tolerance_ms: 30, tolerance_pct: 20 }); edited(gid); }, { icon: "plus" });
     addTier.disabled = full;
     if (full) addTier.title = t("ep.tiersMax", { n: MAX_TIERS });
-    // «Разложить по протоколу» — что именно сделает, словами рядом (№30); у российской группы (ключи по шагам) — нет
+    // «Разложить по протоколу» (№30) с 3.3.7.21 — шаблоны «Расстановки выходов» над уровнями (layoutBlock: «Скрытность»
+    // и «IPv6, затем IPv4» раскладывают по протоколу на сервере)
     // data-ord-foot — нижняя граница списка уровней для перетаскивания: ниже — «сюда нельзя» (REV-order С-1)
-    box.append(el("div", { class: "kk-eg-acts", "data-ord-foot": "" }, addTier,
-      ru ? null : U.btn(t("ep.byProto"), "tertiary", () => byProto(gid)), ru ? null : el("p", { class: "gx-hint kk-lv__bp", text: t("ep.byProtoD") }), add,
+    box.append(el("div", { class: "kk-eg-acts", "data-ord-foot": "" }, addTier, add,
       addWhy ? el("span", { class: "gx-hint", text: addWhy }) : null, full ? el("span", { class: "gx-hint", text: t("ep.tiersMax", { n: MAX_TIERS }) }) : null));
     // перетаскивание (мышь, перо, палец) и клавиатура — Kit.orderList (PLAN-order Ш4) над теми же ходами, что стрелки
     if (Kit.orderList) Kit.orderList({ root: box, key: "eg:" + gid, model: () => ordModel(gid), max: MAX_TIERS, newId: () => newTierId(forms[gid].draft),
@@ -1423,14 +1945,6 @@
     const g = forms[gid].draft;
     g.tiers.forEach((tr) => { tr.exits = tr.exits.filter((x) => x !== id); });
     g.tiers[ti].exits.push(id);
-    edited(gid);
-  }
-  // «Разложить по протоколу»: AmneziaWG — уровень 1, xray — уровень 2
-  function byProto(gid) {
-    const g = forms[gid].draft, all = [].concat(...g.tiers.map((tr) => tr.exits));
-    while (g.tiers.length < 2) g.tiers.push({ id: newTierId(g), name: "", exits: [], method: "even", weights: {}, tolerance_ms: 30, tolerance_pct: 20 });
-    g.tiers.forEach((tr) => { tr.exits = []; });
-    all.forEach((id) => { const r = rowOf(id); g.tiers[r && r.kind === "awg" ? 0 : 1].exits.push(id); });
     edited(gid);
   }
   function tierRename(gid, ti) {
@@ -2947,7 +3461,8 @@
     },
     // «Не сохранять»: правки форм вкладки пропадают
     discard() { Object.keys(forms).forEach((gid) => { delete forms[gid]; }); exForm = null; },
-    leave() { cardsBox = null; ruBox = null; ruCardsBox = null; clearTimeout(SQ.timer); SQ.timer = null; SQ.seq += 1; if (SQ.off) { SQ.off(); SQ.off = null; } },
+    leave() { cardsBox = null; ruBox = null; ruCardsBox = null; clearTimeout(SQ.timer); SQ.timer = null; SQ.seq += 1; if (SQ.off) { SQ.off(); SQ.off = null; }
+      Object.keys(LAY_UNDO).forEach((g) => { if (!LAY_UNDO[g].busy) delete LAY_UNDO[g]; }); },   // Н-131: ушли со страницы — строки «Вернуть как было» нет
     // «Тест скорости — общее на сервер» для «Настройки › Проверка сервера» (круг 1 Т1): карточка, её правки и «Сохранить»
     speedCard: (o) => speedCard(o),
     speedDirty: () => speedDirty(),

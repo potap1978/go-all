@@ -14,7 +14,7 @@ in a subprocess — and read by this one, and back:
    says after a restart what the old one said after its restart; the bot of this version on the monitor.json and
    live.json of the old one sends nothing;
 5. a clean install: the presets, the switches of the pushes and the first policy — as 3.3.7.8 had them, plus only the
-   switch ``node_ru_offline`` (SPEC-groups §10, on).
+   switch ``node_ru_offline`` (SPEC-groups §10, on) and the empty fields of 3.3.7.21 «Расстановка выходов».
 
 No git or no commit (a tarball) — skipped."""
 
@@ -110,6 +110,16 @@ def get(io, name):
         return json.load(f)
 
 
+def with_21(doc):
+    """3.3.7.21 «Расстановка выходов»: the only new fields a policy of an older version is read with — no template of
+    the groups (``layout`` null: nothing moves) and no own templates (``layouts`` empty)."""
+    doc = copy.deepcopy(doc)
+    for g in doc.get("groups") or []:
+        g["layout"] = None
+    doc["layouts"] = []
+    return doc
+
+
 class ForwardTest(RuWorld):
     """1, 2: the data of 3.3.7.4 / 3.3.7.6 / 3.3.7.8 read by this version."""
 
@@ -128,7 +138,7 @@ class ForwardTest(RuWorld):
                 io = made(rev)
                 pool = get(io, "pool.json")
                 doc = get(io, "policy.json")
-                self.assertEqual(P.normalize(copy.deepcopy(doc)), get(io, "policy_norm.json"))
+                self.assertEqual(P.normalize(copy.deepcopy(doc)), with_21(get(io, "policy_norm.json")))
                 errors, _warn = P.validate(P.normalize(copy.deepcopy(doc)), pool)
                 self.assertEqual(errors, [])
                 again = get(io, "policy_refresh.json")
@@ -323,8 +333,11 @@ class FreshInstallTest(unittest.TestCase):
                     for role in P.ROLES)
         self.assertEqual(json.loads(json.dumps(mine)), theirs)
         fresh = get(io, "fresh.json")
-        self.assertEqual(json.loads(json.dumps(P.default_doc())), fresh["doc"])
-        self.assertEqual(json.loads(json.dumps(P.default_group(HOME, "ru", None, name="Дом"))), fresh["ru"])
+        # 3.3.7.21: plus ``layout`` null of a group and ``layouts`` [] (a clean install sets «main» to «IPv6, затем
+        # IPv4» in ``ensure_initial`` — tests/gw/test_group_layouts.py MigrationTest)
+        self.assertEqual(json.loads(json.dumps(P.default_doc())), with_21(fresh["doc"]))
+        self.assertEqual(json.loads(json.dumps(P.default_group(HOME, "ru", None, name="Дом"))),
+                         dict(fresh["ru"], layout=None))
         sw = get(io, "notify.json")
         self.assertEqual(dict((k, v) for k, v in model.NOTIFY_PUSH.items() if k in sw), sw)
         self.assertEqual(set(model.NOTIFY_PUSH) - set(sw), {"node_ru_offline", "cfg_broken"})   # cfg_broken — 3.3.7.16 Ф14

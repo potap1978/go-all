@@ -398,6 +398,7 @@
  "gw_cli.pol.night": "Ночная перебалансировка: {how}",
  "gw_cli.pol.night_at": "да, в {at}",
  "gw_cli.pol.nt.first": "на первый уровень",
+ "gw_cli.pol.nt.layout": "по шаблону расстановки «{name}»",
  "gw_cli.pol.nt.last": "на последний уровень",
  "gw_cli.pol.nt.last_ru": "каждый — своим уровнем в конце",
  "gw_cli.pol.nt.tier": "в уровень «{tier}»",

@@ -10,6 +10,8 @@
      сервер читает ключ хоста → на том же экране отпечаток и «Совпадает» / «Отмена»; поле пароля — только после
      «Совпадает» (сервер и процесс сессии пароль раньше не берут). Пароль уходит строкой «sid\nпароль»
      (POST …/add/password, text/plain), поле очищается сразу. «Изменить» у адреса — отмена сессии и снова адрес.
+     NODE-RETAKE: нода подключена к другому Kaskad (проба сказала) — на том же экране вопрос «Забрать её?» (шаг сессии
+     retake): «Забрать ноду» / «Отмена».
    2 «Что ставим» (Н-5…Н-7) — «Нода проверена: …» (или отказ с кодом на её месте и «Проверить снова»), продукт —
      один из трёх (goAmnezia Pro, goVLESS, оба) с числом выходов, сводка настроек и «Настроить», условия галочкой,
      одна кнопка «Поставить N выходов» (она же подтверждение). «Назад» — отмена сессии и снова шаг 1. Продукт уже стоит
@@ -44,9 +46,10 @@
   const GA_MODE = { lite: "nw.ga.lite", lite_site: "nw.ga.lite_site", pro: "nw.ga.pro" };
   const GV_MODE = { pro: "nw.gv.pro", lite: "nw.gv.lite" };
   const STAGE = [null, "nw.st1", "nw.st2", "nw.st3", "nw.st4", "nw.st5"];          // кольцо «Ход»: этапы 1–5 (web.stage)
+  const NODE_SETTLE_MS = 180000;                     // Н-101: после «Готово» выходы, что ещё проверяются, ждём не дольше
   let cur = null;                                                    // одно окно за раз
 
-  const fresh = (W) => Object.assign(W, { sid: null, st: null, node: null, went: false, err: "", busyHost: "", seq: (W.seq || 0) + 1,
+  const fresh = (W) => Object.assign(W, { sid: null, st: null, node: null, went: false, byNode: false, err: "", busyHost: "", seq: (W.seq || 0) + 1,
     choice: { products: ["goamnezia"], take: null, ga_mode: "lite", gv_mode: "pro", domain: "", families: null, group: "", shield: { scan: true, vk: true },
       gv_panel_port: "", gv_sub_port: "", ga_port: "", ga_dns: "", addr4: "", addr6: "", accept_terms: false }, more: false, access: null });
 
@@ -69,8 +72,13 @@
       const port = Number(again.port);
       if (Number.isInteger(port) && port > 0 && port < 65536 && port !== 22) { W.port = String(port); W.other = true; }
     }
+    // NODE-HDR: {node: id, host} — метка хода в шапке панели: окно сразу на шаге «Установка» этой ноды (кольцо, выходы,
+    // поломка с «Проверить снова», «Готово» и «Показать доступ») — по записи ноды (pollNode), без сессии добавления
+    const nodeId = o && !o.resume && !again && typeof o.node === "string" && /^n-[0-9a-f]{8}$/.test(o.node) ? o.node : "";
+    if (nodeId) Object.assign(W, { went: true, byNode: true, host: typeof o.host === "string" ? o.host : "", st: { step: "started", node: nodeId } });
     draw(W);
     if (again) start(W);
+    else if (nodeId) pollNode(W);
   }
   // окно закрыто: до «Поставить» — отмена (на сервере _abort, записи нет); после — установка идёт службой
   function closed(W) {
@@ -89,8 +97,12 @@
     if (st && (st.step === "what" || st.phase === "what")) return 2;
     return 1;
   };
-  function strip(n) {
-    return el("div", { class: "gx-steps", role: "list" }, ["nw.s1", "nw.s2", "nw.s3"].map((k, i) =>
+  // Н-117 (круг 15): «Взять выходы с установленного» ничего не ставит — шаг 3, заголовок и подпись окна говорят
+  // «подключаем», а не «ставим» / «установка продолжится» (строка ноды тоже — «подключается»). Окно из шапки (byNode)
+  // выбора не знает — по записи ноды (step «take»)
+  const takingOf = (W) => !!(W.node && W.node.step === "take") || (!W.byNode && W.choice && W.choice.take === true);
+  function strip(n, take) {
+    return el("div", { class: "gx-steps", role: "list" }, ["nw.s1", "nw.s2", take ? "nw.s3take" : "nw.s3"].map((k, i) =>
       el("span", { class: "gx-step" + (i + 1 < n ? " is-done" : i + 1 === n ? " is-on" : ""), role: "listitem", "aria-current": i + 1 === n ? "step" : null },
         el("span", { class: "gx-step__n" }, i + 1 < n ? H.icon("check", 12) : String(i + 1)), document.createTextNode(t(k)))));
   }
@@ -112,14 +124,20 @@
     const n = stepOf(W);
     const host = n > 1 ? hostOf(W) : "";
     if (W.subEl) { W.subEl.textContent = host; W.subEl.hidden = !host; }
-    const body = [strip(n)];
+    const body = [strip(n, takingOf(W))];
     let foot = [];
     if (n === 1) foot = step1(W, body);
     else if (n === 2) foot = step2(W, body);
     else foot = step3(W, body);
     W.d.body.replaceChildren(...body.filter(Boolean));
     W.d.setFoot(foot);
+    // Н-138 (круг 16): окно показывает отказ ноды (неверный пароль) — метка «нужна помощь» в шапке о том же не горит
+    if (refusedHost() && H.onRefused) H.onRefused();
   }
+  // адрес ноды, отказ которой сейчас на экране окна этой вкладки, иначе "". REV-R16 B: отказ «нода уже есть» /
+  // «продукт уже стоит» (flow._same_host) говорит о другой ноде того же адреса, а не о ней — её «нужна помощь» остаётся
+  const NOT_HERS = ["E_NODE_PRESENT", "E_PRODUCT_PRESENT"];
+  const refusedHost = () => (cur && cur.d.box.isConnected && cur.st && cur.st.step === "refused" ? (NOT_HERS.indexOf(String(cur.st.code || "")) < 0 ? String(hostOf(cur) || "") : "") : "");
 
   // ── шаг 1 «Подключение» (Н-1…Н-4) ──
   function step1(W, body) {
@@ -176,6 +194,12 @@
       if (st.line) body.push(U.code(st.line, { sec: "stm.w.key" }));
       return [cancel, U.btn(t("nw.keyDone"), "primary", () => answer(W, "key", 1), { md: true })];
     }
+    if (st.step === "retake") {                                     // NODE-RETAKE: нода другого Kaskad — забрать с согласия
+      const left = st.was === "left";                              // осталась от прежнего Kaskad (без его node.json)
+      body.push(U.kv([addrRow, keyRow]), U.al("warning", t(left ? "nw.retakeLeftQ" : "nw.retakeQ"), t(left ? "nw.retakeLeftText" : "nw.retakeText"), { role: "alert" }));
+      if (W.err) body.push(U.al("danger", W.err, ""));
+      return [U.btn(t("c.cancel"), "tertiary", () => answer(W, "retake", 2), { md: true }), U.btn(t("nw.retakeYes"), "primary", () => answer(W, "retake", 1), { md: true })];
+    }
     body.push(U.kv([addrRow, keyRow]));
     body.push(busyLine(st.step === "starting" || st.step === "scan" ? t("nw.scan") : lastLine(st)));
     return [cancel];
@@ -205,12 +229,13 @@
     const st = W.st, f = (st && st.facts) || {}, c = W.choice, have = f.products || {};
     const refused = !!(st && FINAL.indexOf(st.step) >= 0);
     // U2, Н-65: продукт уже стоит (поставлен руками или нода убрана из Kaskad) — «Взять выходы»: Kaskad ничего не ставит,
-    // только заводит в продукте своих пользователей; выбран сам, пока человек не выбрал иное и стоит выбранное
+    // только заводит в продукте своих пользователей; выбран сам, пока человек не выбрал иное (Н-117, круг 15: и когда
+    // стоит не тот продукт, что выбран по умолчанию, — ноду добавляют снова, чтобы взять её выходы)
     const present = Object.keys(TITLE).filter((id) => have[id]);
     // Н-75: взять нельзя (проба спросила goInstaller) — вариант недоступен с причиной сразу, а не отказ после нажатия;
     // выбран тогда первый вариант, где ничего не стоит (нет такого — ничего, кнопка выключена)
     const takeNo = isObj(f.take_no) && f.take_no.text ? String(f.take_no.text) : "";
-    if (c.take === null && present.length && c.products.some((id) => have[id])) {
+    if (c.take === null && present.length) {
       const free = PICKS.find((p) => p.p.every((id) => !have[id]));
       if (takeNo) { c.take = false; c.products = free ? free.p.slice() : []; } else { c.take = true; c.products = present.slice(); }
     }
@@ -222,8 +247,11 @@
     let go = null;
     const ok = () => c.products.length && (c.take || c.accept_terms) && (!needDomain || c.domain);
     const sync = () => { if (go) go.disabled = !ok(); };
+    // Н-103 (круг 14): goAmnezia Pro отдаёт по выходу на каждый включённый профиль (3.1 и 2.0 — четыре на два адреса), а
+    // сколько профилей включено, нода скажет, только выдав выходы, — число не обещаем: «по выходу на профиль и адрес»
+    const takeN = (prods) => (prods.indexOf("goamnezia") >= 0 ? t("nw.nOutProf") : H.tn("nw.nOut", nExits(Object.assign({}, c, { products: prods }), f)));
     if (!W.more || refused || c.take) {
-      const take = present.length ? { title: t("nw.take"), desc: refused || takeNo ? "" : H.tn("nw.nOut", nExits(Object.assign({}, c, { products: present }), f)),
+      const take = present.length ? { title: t("nw.take"), desc: refused || takeNo ? "" : takeN(present),
         note: takeNo || t("nw.takeNote", { v: present.map((id) => TITLE[id] + " " + have[id]).join(", ") }), on: !!c.take, dis: refused || !!takeNo,
         pick: () => { c.take = true; c.products = present.slice(); W.more = false; draw(W); } } : null;
       body.push(lab(t("nw.what")), U.radio(PICKS.map((p) => {
@@ -257,7 +285,8 @@
     if (W.err) body.push(U.al("danger", W.err, ""));
     const back = U.btn(t("nw.back"), "tertiary", () => change(W), { md: true });
     if (refused) return [back, U.btn(t("nw.again"), "primary", () => again(W), { md: true })];
-    go = U.btn(H.tn(c.take ? "nw.takeGo" : "nw.go", nExits(c, f)), "primary", () => what(W), { md: true });      // не dis: у U.btn с dis нет обработчика
+    const goText = c.take && c.products.indexOf("goamnezia") >= 0 ? t("nw.takeGoAll") : H.tn(c.take ? "nw.takeGo" : "nw.go", nExits(c, f));
+    go = U.btn(goText, "primary", () => what(W), { md: true });      // не dis: у U.btn с dis нет обработчика
     sync();
     return [back, go];
   }
@@ -314,21 +343,40 @@
     return el("div", { class: "gx-nring", role: "img", "aria-label": t(STAGE[n] || STAGE[1]) + ", " + t("nw.nOf5", { n }) }, svg,
       el("div", { class: "gx-nring__c" }, el("span", { class: "gx-nring__t", text: t(STAGE[n] || STAGE[1]) }), el("span", { class: "gx-nring__n", text: t("nw.nOf5", { n }) })));
   }
-  // выходы ноды: состояние — из ресурса exits панели (точка состояния — только у строки выхода)
+  // выходы ноды: состояние — из ресурса exits панели (точка состояния — только у строки выхода). Н-101 (круг 14): правило
+  // панели (её pstate) — «не отвечает» только у выхода, который проверки признали нерабочим (health «off»); новый выход
+  // до своих первых настоящих проверок (health «unknown») — «проверяется», а не красная метка через 5 с после запуска.
+  // Имя — то же, что в списках выходов (строка пула: «VLESS · адрес», Н-102); пока строки нет — то же имя из записи ноды
+  // (where, Н-112: не внутреннее «k-…-v4»)
+  const xState = (r) => (!r ? "wait" : r.usable ? "up" : (r.pstate || r.health) === "unknown" ? "check" : "down");
   function exitsOf(n) {
     const rows = arr(H.exits());
     return arr(n && n.exits).map((e) => {
-      const r = rows.find((x) => x.id === e.id);
-      return { name: String(e.name || (r && r.name) || ""), up: !!(r && r.usable), seen: !!r };
+      const r = rows.find((x) => x.id === e.id) || null, s = xState(r);
+      return { id: e.id || "", name: String((r && r.name) || e.where || e.name || ""), up: s === "up", st: s };
     });
   }
+  // ещё ждём проверок: есть выход с id, который проверяется или ещё не в списке, и не прошло NODE_SETTLE_MS после
+  // «Готово». Выход без id (пул отказал: такой ключ там уже есть) проверки не ждёт — итог «Готово: работают a из n»
+  const settled = (W) => !!W.doneAt && Date.now() - W.doneAt > NODE_SETTLE_MS;
+  const stillChecking = (W, xs) => !settled(W) && xs.some((x) => x.id && (x.st === "check" || x.st === "wait"));
   function step3(W, body) {
     const st = W.st, n = W.node, r = ringOf(W);
     const done = !!(n && ["access", "ack", "done"].indexOf(n.step) >= 0 && !r.error);
     const bad = r.error || !!(st && ["refused", "failed", "lost"].indexOf(st.step) >= 0);
-    const xs = exitsOf(n), up = xs.filter((x) => x.up).length;
-    const want = xs.length || nExits(W.choice, (st && st.facts) || {});
-    body.push(lab(done ? (up === xs.length ? H.tn("nw.doneAll", xs.length) : t("nw.doneSome", { a: up, n: xs.length })) : H.tn("nw.going", want)));
+    const xs = exitsOf(n), up = xs.filter((x) => x.up).length, checking = stillChecking(W, xs);
+    // Н-103: «Взять выходы» goAmnezia Pro — по выходу на каждый включённый профиль: сколько, нода скажет, когда их выдаст.
+    // NODE-HDR: окно из шапки (byNode) выбора не знает — число выходов только по записи ноды
+    // Н-128 (круг 16): «Ставим 4 выхода» — по плану, пока выходы приходят по одному (не «Ставим 1 выход» на этапе 4);
+    // пришло больше плана — по факту
+    // окно из шапки (byNode) выбора не знает — план по записи ноды (plan: выходы, которые установка ставит)
+    const plan = W.byNode ? (W.node && W.node.plan) || 0 : W.choice.take && W.choice.products.indexOf("goamnezia") >= 0 ? 0 : nExits(W.choice, (st && st.facts) || {});
+    const want = Math.max(xs.length, plan);
+    const take = takingOf(W);
+    // Н-101: итог «Готово: работают 3 из 4» — только когда проверены все; пока кто-то «проверяется» — «Проверяю выходы»
+    const head = !done ? (want ? H.tn(take ? "nw.taking" : "nw.going", want) : t(take ? "nw.goingTake" : "nw.goingNode")) : up === xs.length ? H.tn("nw.doneAll", xs.length)
+      : checking ? t("nw.doneCheck", { a: up, n: xs.length }) : t("nw.doneSome", { a: up, n: xs.length });
+    body.push(lab(head));
     body.push(ringEl(r, done));
     if (bad) {
       const retry = n && N.retry ? U.btn(t("nw.retry"), "tertiary", () => N.retry(n.id).then(() => pollNode(W), (e) => { W.err = e.message; draw(W); })) : null;
@@ -339,12 +387,13 @@
       const sec = r.since ? Math.max(0, Math.round(Date.now() / 1000 - r.since)) : null;
       body.push(el("small", { class: "gx-small", text: [r.fact, sec !== null ? t("nw.for", { t: H.fmtDur(sec) }) : ""].filter(Boolean).join(" · ") }));
     }
-    if (xs.length) body.push(U.list(xs.map((x) => ({ title: x.name, chips: [x.up ? U.chip(t("nw.xUp"), "success") : x.seen ? U.chip(t("nw.xDown"), "danger") : U.chip(t("nw.xWait"), "default")] }))));
+    const CHIP = { up: ["nw.xUp", "success"], down: ["nw.xDown", "danger"], check: ["nw.xCheck", "default"], wait: ["nw.xWait", "default"] };
+    if (xs.length) body.push(U.list(xs.map((x) => ({ title: x.name, chips: [U.chip(t(CHIP[x.st][0]), CHIP[x.st][1])] }))));
     // «Готово»: продуктом на ноде управляют на самой ноде (учёток для человека Kaskad не создаёт; владелец 12.11)
     const cmds = done ? arr(n.products).map((p) => CMD[typeof p === "string" ? p : p && p.id]).filter(Boolean) : [];
     if (cmds.length) body.push(U.p(t("nw.manage", { cmds: cmds.join(" / ") })));
     if (W.err) body.push(U.al("danger", W.err, ""));
-    if (!done && !bad) body.push(U.p(t("nw.canClose")));
+    if (!done && !bad) body.push(U.p(t(take ? "nw.canCloseTake" : "nw.canClose")));
     if (done && n.access === "pending" && !W.access && !N.access) body.push(U.p(t("nw.accessPanel")));     // мастер: доступ — в панели
     else if (done && n.access === "pending" && !W.access) {
       body.push(el("div", { class: "gx-toolbar" }, el("span", { class: "gx-p", text: t("nw.accessOnce") }), el("span", { class: "gx-toolbar__sp" }),
@@ -353,6 +402,8 @@
     if (W.access) body.push(U.p(t("nd.accessOnce")), ...W.access.map((x) => U.code(String(x), { sec: "stm.w.pass" })));
     const foot = [];
     if (st && FINAL.indexOf(st.step) < 0 && st.phase === "check") foot.push(U.btn(t("c.cancel"), "tertiary", () => cancel(W), { md: true }));
+    // nit 2 (REV NODE-HDR): окно из метки шапки на ноду, которой больше нет, — только «Закрыть» («Назад» открывал пустое окно добавления)
+    if (W.byNode && !n && bad) { foot.push(U.btn(t("c.close"), "primary", () => W.d.close(), { md: true })); return foot; }
     if (bad && !n) foot.push(U.btn(t("nw.back"), "tertiary", () => change(W), { md: true }));
     foot.push(done || bad ? U.btn(t("nw.finish"), "primary", () => W.d.close(), { md: true }) : U.btn(t("nw.closeWin"), "tertiary", () => W.d.close(), { md: true }));
     return foot;
@@ -408,13 +459,22 @@
     while (W.seq === mine && W.d.box.isConnected) {
       try {
         const d = await N.list();
+        if (W.seq !== mine) return;
         const n = arr(d.nodes).find((x) => x.id === W.st.node);
+        // NODE-HDR: окно из шапки на ноду, которой больше нет (удалили в другой вкладке) — так и сказать, без вечного опроса
+        if (!n && W.byNode) { W.st = { step: "lost", node: W.st.node, text: t("nw.nodeGone") }; W.node = null; draw(W); return; }
         if (n) W.node = { id: n.id, step: String(n.step || ""), access: String(n.access || ""), code: n.code || "", text: String(n.text || ""), exits: arr(n.exits), products: arr(n.products),
+          plan: Math.max(0, Math.min(99, Math.floor(Number(n.plan) || 0))),
           ring: isObj(n.ring) ? { stage: Number(n.ring.stage) || 1, part: Number(n.ring.stage_part) || 0, error: n.ring.error === true, fact: String(n.ring.fact || ""), since: Number(n.ring.since) || null } : null };
         draw(W);
         // выходы ноды появились — их состояние из ресурса exits панели (строки «работает / не отвечает»)
         if (n && arr(n.exits).length) Promise.resolve(H.loadExits()).then(() => draw(W), () => {});
-        if (n && (["access", "ack", "done"].indexOf(n.step) >= 0 || (n.ring && n.ring.error && !n.running))) return;
+        if (n && n.ring && n.ring.error && !n.running) return;
+        if (n && ["access", "ack", "done"].indexOf(n.step) >= 0) {
+          // Н-101: установка кончилась, а выход ещё проверяется — опрос дальше (не дольше 3 мин), итог окна пересчитается сам
+          W.doneAt = W.doneAt || Date.now();
+          if (!stillChecking(W, exitsOf(W.node))) { draw(W); return; }          // итог — с последним состоянием
+        }
       } catch (e) { /* сеть: следующий круг */ }
       await new Promise((res) => setTimeout(res, 2000));
     }
@@ -473,8 +533,8 @@
       const pol = K.R.policy && K.R.policy.data && !K.R.policy.missing ? arr(K.R.policy.data.policy && K.R.policy.data.policy.groups) : [];
       return pol.filter((g) => g.role !== "ru").map((g) => ({ v: g.id, l: String(g.name || g.label || g.id) }));
     },
-    onClosed: () => K.load("nodes") });
-  window.KaskadNodeAdd = { open, close: () => { if (cur) cur.d.close(); }, isOpen: () => !!cur };
+    onClosed: () => K.load("nodes"), onRefused: () => { if (K.ndWinSeen) K.ndWinSeen(); } });
+  window.KaskadNodeAdd = { open, close: () => { if (cur) cur.d.close(); }, isOpen: () => !!cur, refusedHost };
   const K = window.KaskadPanel;
   if (!K) return;
   // build — как у других частей (K.part требует его): кнопка, открывающая окно; блок «Ноды выхода» зовёт open сам

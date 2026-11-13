@@ -26,7 +26,7 @@
  "gw_sub.log.recipe_failed": "Subscription: the recipe could not be read ({err}) — the subscription went out without a recipe.",
  "gw_sub.log.seen_failed": "Subscription: who fetched the new one was not written ({err}) — the subscription went out.",
  "gw_sub.tpl.builtin.exits": "All through exits",
- "gw_sub.tpl.builtin.ru_direct": "Russia direct",
+ "gw_sub.tpl.builtin.ru_direct": "Russian sites direct",
  "gw_sub.tpl.builtin.sub_vless_awg": "VLESS, then AmneziaWG",
  "gw_sub.tpl.copy": " (copy)",
  "gw_sub.tpl.copy_n": " (copy {n})",

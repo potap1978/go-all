@@ -45,10 +45,13 @@ UNIT = "kaskad-exit-node-add"
 IDLE = 30 * 60                      # W3: a session without an answer of the person lives 30 minutes
 START_GRACE = 60                    # seconds a launched session may take to write its pid
 FINAL = ("started", "refused", "cancelled", "failed", "lost")
-ASK = ("fp", "password", "key", "what", "terms", "confirm")
-PHASE_OF = {"fp": "fp", "password": "login", "key": "login", "what": "what", "terms": "check", "confirm": "confirm"}
-PHASE_AFTER = {"fp": "login", "password": "login", "key": "login", "what": "check", "terms": "check",
-               "confirm": "setup"}
+# «retake» (NODE-RETAKE): the node is held by another Kaskad — «Забрать ноду» (1) / «Отмена» (2), after the probe and
+# before «Что ставим» (the step «Подключение» of the window)
+ASK = ("fp", "password", "key", "retake", "what", "terms", "confirm")
+PHASE_OF = {"fp": "fp", "password": "login", "key": "login", "retake": "login", "what": "what", "terms": "check",
+            "confirm": "confirm"}
+PHASE_AFTER = {"fp": "login", "password": "login", "key": "login", "retake": "login", "what": "check",
+               "terms": "check", "confirm": "setup"}
 LINES_MAX = 12
 MSG_MAX = 16 * 1024                 # a request to the session (the answer «what» is the biggest: < 2 KiB)
 PW_MAX = 512                        # bytes of a root password
@@ -255,7 +258,7 @@ def public(st):
            "host": o.get("host"), "port": o.get("port"), "auth": o.get("auth"), "lines": list(st.get("lines") or []),
            "updated": st.get("updated")}
     for k in ("question", "options", "default", "fp", "key_type", "facts", "line", "terms", "node", "iid", "code",
-              "reason", "message", "error"):
+              "reason", "message", "error", "was"):
         if st.get(k) is not None:
             out[k] = st[k]
     if st.get("code"):
@@ -305,9 +308,11 @@ def stage(node=None, task=None, session=None):
             out["fact"] = tr("gw_nodes.web.fact.install", i=max(0, min(i, n)), n=n)
         else:
             out["fact"] = tr("gw_nodes.web.fact.install0")
-    elif st in ("bind", "exits") and nstate != "legs":
+    # «Взять выходы» (step «take», Н-104 круг 14): nothing installs — the exits of the product go into the pool, then
+    # their legs are checked: the stages 4 and 5, never «Установка остановилась»
+    elif st in ("bind", "exits", "take") and nstate != "legs":
         out.update(stage=4, fact=tr("gw_nodes.web.fact.exits"))
-    elif st in ("bind", "exits"):
+    elif st in ("bind", "exits", "take"):
         out.update(stage=5, fact=tr("gw_nodes.web.fact.legs", n=exits))
     elif st in ("access", "ack", "done"):
         out.update(stage=5, stage_part=1.0, fact=tr("gw_nodes.web.fact.done", n=exits))
@@ -516,7 +521,7 @@ class Session(object):
                     value = self.answer[1]
                     self.answer, self.waiting = None, None
                     self.save(step="working", phase=PHASE_AFTER[step], waiting=False, question=None, options=None,
-                              default=None, line=None, terms=None, asked=None)
+                              default=None, line=None, terms=None, asked=None, was=None)
                     return value
                 left = IDLE - (_mono() - self.asked)
                 if left <= 0:
@@ -634,7 +639,7 @@ class WebUi(flow.Ui):
     """The questions of ``flow.add`` as steps of the window (W2): a question goes into the state, the answer comes
     through the socket. ``choose`` knows its question by the flag of the CLI (the same question of the same ``add``)."""
 
-    STEP_OF = {"--fingerprint": "fp", "--accept-terms": "terms", "--yes": "confirm"}
+    STEP_OF = {"--fingerprint": "fp", "--accept-terms": "terms", "--yes": "confirm", "--retake": "retake"}
 
     def __init__(self, sess):
         self.s = sess
@@ -653,6 +658,9 @@ class WebUi(flow.Ui):
                     raise _Cancel(self.s.cancel)
                 self.s.past = True
                 self.s.save(phase="setup")
+        elif kind == "retake":                      # NODE-RETAKE (nit 2): which question the step «retake» draws —
+            with self.s.cv:                          # a fixed word, never the node's
+                self.s.save(was="left" if data.get("was") == "left" else "other")
 
     def show_secret(self, lines):
         self.shown.extend(result.clean(x, 400) for x in list(lines)[:60])
@@ -677,7 +685,7 @@ class WebUi(flow.Ui):
         self.shown = []
         v = self.s.ask(step, question=result.clean(question, 400), default=default,
                        options=[result.clean(o, 120) for o in options], **extra)
-        if v != 1 and step in ("fp", "key", "confirm"):    # «Нет — отменить»: flow.add undoes, the session — cancelled
+        if v != 1 and step in ("fp", "key", "retake", "confirm"):   # «Нет — отменить»: flow.add undoes, cancelled
             with self.s.cv:
                 self.s.cancel = self.s.cancel or "cancelled"
         return v

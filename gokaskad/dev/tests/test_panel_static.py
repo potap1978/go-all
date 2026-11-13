@@ -322,6 +322,7 @@ class I18nTest(unittest.TestCase):
                                "ex.xt.cIp", "ex.xt.fV4", "ex.xt.fV6",   # 3.3.7.16: «IP», фильтр IPv4/IPv6 «Выходов»
                                "ep.ord.tk.rule",                    # 3.3.7.16: «{what} {hold}» — условие сторожа и срок
                                "tp.subSum", "ug.subSum",
+                               "ep.lay.fam.", "ep.lay.cls.",        # 3.3.7.21: «IPv6», «AWG 3.1», «VLESS TLS» — имена протоколов
                                "tt.h3", "tt.udp")):     # 3.3.7.17 TT В4б: «HTTP/3», «UDP» — имена протоколов          # 3.3.7.16 Т3, Г3: «{name}»: {rows} — имя шаблона и протоколы                            # «4 IPv4 · 2 IPv6» — числа и имена протоколов            # F14: «{who} — {device}:», «{from} → {to}» — шаблоны имён
                 continue
             self.assertTrue(re.search("[А-Яа-яЁё]", val), "нет русского текста у %s" % key)
@@ -411,6 +412,7 @@ class ApiPathsTest(unittest.TestCase):
         r"/api/hosting",
         # этап 1 (T8 на моке, контракт SE §7.9): политика и группы выходов, общий тест скорости, уведомления
         r"/api/gw/policy", r"/api/gw/policy/(reset|check-url|hint-seen)", r"/api/gw/groups", r"/api/gw/groups/", r"/api/gw/probes/speed",
+        r"/api/gw/layouts", r"/api/gw/layouts/",                             # 3.3.7.21: свои шаблоны расстановки
         r"/api/notify",
         # UI-A1: «Настройки › Время» — часовой пояс узла (SE §7.9, docs/k3/SPEC-stage1-exits/11-ui-api-bot.md)
         r"/api/settings/time",
@@ -757,6 +759,7 @@ require(process.argv[8]);                    // 3.3.7.15 F10–F13: «Адрес
 require(process.argv[9]);                    // 3.3.7.16 Ф1: группы пользователей — dev-mock-cfg.js поверх
 require(process.argv[10]);                   // 3.3.7.17 V6T V6: «IPv6 для устройств» — dev-mock-v6.js поверх
 require(process.argv[11]);                   // NODE-W1: «Ноды выхода» и окно добавления — dev-mock-nodes.js поверх
+require(process.argv[12]);                   // 3.3.7.21: «Расстановка выходов» — dev-mock-layouts.js поверх
 const calls = JSON.parse(process.argv[3]);
 (async () => {
   const out = [];
@@ -789,7 +792,7 @@ const calls = JSON.parse(process.argv[3]);
                                 os.path.join(STATIC, "dev-mock-diag.js"), os.path.join(STATIC, "dev-mock-speed.js"),
                                 os.path.join(STATIC, "dev-mock-regroup.js"), os.path.join(STATIC, "dev-mock-adr.js"),
                                 os.path.join(STATIC, "dev-mock-cfg.js"), os.path.join(STATIC, "dev-mock-v6.js"),
-                                os.path.join(STATIC, "dev-mock-nodes.js")],
+                                os.path.join(STATIC, "dev-mock-nodes.js"), os.path.join(STATIC, "dev-mock-layouts.js")],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace")[:500])
         answers = json.loads(r.stdout.decode("utf-8"))

@@ -251,7 +251,8 @@ def event_text(ev, lang=None):
 #   exit_standby — ``why`` (rule:<id>|manual|sub_confirm|unstable; + ``rule_name``, ``sub``, ``sub_name``, ``flaps``,
 #     ``until``); exit_removed — ``why`` (dead|quota|country|maintenance|rule:<id>|disabled);
 #   exit_failover — ``from_tier``, ``to_tier`` (ids of the levels), ``from_label``/``to_label`` (the owner's names of
-#     the levels), ``from_names``/``to_names`` (their exits by name, T15 Q5), ``moved``, ``back``;
+#     the levels), ``from_names``/``to_names`` (their exits by name, T15 Q5), ``from_n``/``to_n`` (the place of the
+#     level, 1…: «Уровень N» of a level without a name in a foreign group, round 16 Н-136), ``moved``, ``back``;
 #   exit_quota — ``used_gb``, ``limit_gb``, ``pct``, ``reset`` (YYYY-MM-DD); exit_country_changed — ``old``, ``new``,
 #     ``all_exits``; speedtest_budget — ``period`` (day|month);
 #   group_last_step — ``group``, ``name`` (of the group), ``step`` (block|direct), ``devices``; ``direct`` — devices
@@ -489,7 +490,8 @@ def _said_s1(kind, a, lang):
         return tr("gw_live.event.exit_removed", lang, name=name)
     if kind == "exit_failover":
         moved = _count(a.get("moved")) or 0
-        to, frm = _txt(a.get("to_tier"), lang), _txt(a.get("from_tier"), lang)
+        # Н-136 (round 16): the owner's name of the level, as in a Russian group — never the id «t1» (T15 Q5)
+        to, frm = _tier_word(a, "to_", lang, True), _tier_word(a, "from_", lang, True)
         if a.get("back") is True:
             if not moved:                         # «(0 устройств)» says nothing
                 return tr("gw_live.event.exit_failover_back_none", lang, to=to)
@@ -620,12 +622,17 @@ def _said_ru(kind, a, lang):
     return None
 
 
-def _tier_word(a, side, lang):
+def _tier_word(a, side, lang, num=False):
     """A level of a Russian group in a push (T15 Q5): the owner's name of the level, else its keys by name (in
-    ``ru_home`` one key a level), else the old args (an event of an earlier version: the value as it was)."""
+    ``ru_home`` one key a level), else the old args (an event of an earlier version: the value as it was). ``num`` —
+    a foreign group (Н-136, round 16): a level without a name is «Уровень N», as the panel calls it (its exits by name
+    only for an event without the number)."""
     label = a.get(side + "label")
     if isinstance(label, str) and label.strip():
         return label.strip()
+    n = a.get(side + "n")
+    if num and isinstance(n, int) and not isinstance(n, bool) and 0 < n <= 99:
+        return tr("gw_live.tier_n", lang, n=n)
     got = [n for n in a.get(side + "names") or [] if isinstance(n, str) and n]
     if got:
         return ", ".join(got[:3]) + (", …" if len(got) > 3 else "")
@@ -1683,7 +1690,7 @@ class Live(object):
                 else:
                     pend["args"]["moved"] = int(pend["args"].get("moved") or 0) + int(a.get("moved") or 0)
                     pend["args"]["to_tier"] = a.get("to_tier")
-                    for k in ("to_label", "to_names"):
+                    for k in ("to_label", "to_names", "to_n"):
                         pend["args"].pop(k, None)
                         if k in a:
                             pend["args"][k] = a[k]

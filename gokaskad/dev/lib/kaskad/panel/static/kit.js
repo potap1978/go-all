@@ -642,8 +642,11 @@
       inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); go(false); } else if (ev.key === "Escape") { ev.stopPropagation(); cancel(); } });
       const ok = h.U.btn(h.t("kit.renameSave"), "primary", () => go(false));
       const no = h.U.btn(h.t("c.cancel"), "tertiary", cancel);
+      ok.classList.add("kk-rn__ok");
+      no.classList.add("kk-rn__no");
       const kids = [inp, cnt, no, ok];
-      if (o.reset && o.reset.label) kids.push(h.U.btn(o.reset.label, "ghost", () => go(false, true)));
+      // «Показывать адрес» / «Сбросить имя» — кнопкой со значком (круг 15, Н-115: без значка читалась простым текстом)
+      if (o.reset && o.reset.label) kids.push(h.U.btn(o.reset.label, "ghost", () => go(false, true), { icon: "arrow-rotate-left", cls: "kk-rn__reset" }));
       if (st.dup !== null) kids.push(h.el("span", { class: "kk-rn__dup", role: "alert" }, h.el("span", { text: h.t("kit.dupQ", { name: st.dup }) }), h.U.btn(h.t("kit.dupYes"), "tertiary", () => go(true))));
       if (st.err) kids.push(h.el("span", { class: "kk-rn__err", role: "alert", text: st.err }));
       root.replaceChildren(h.el("span", { class: "kk-rn__edit" }, ...kids.filter(Boolean)));

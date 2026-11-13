@@ -6,7 +6,7 @@
                      [--gv-transport tcp|xhttp|grpc] [--gv-fp chrome] [--gv-panel-port N] [--gv-sub-port N]
                      [--gv-sni auto|DOMAIN] [--domain D] [--site random|ID] [--family 4|6|46] [--addr4 IP]
                      [--addr6 IP|none] [--shield on|off|scan|vk] [--allow NET]… [--ref main|dev|test] [--group G]
-                     [--accept-terms] [--take] [--yes] [--no-wait] [--json]
+                     [--accept-terms] [--take] [--retake] [--yes] [--no-wait] [--json]
     gw exit-node list [--json] | show NODE [--json] | retry NODE [--no-wait] [--json]
     gw exit-node del NODE [--keep-exits | --purge] [--yes] [--no-wait] [--json]
     gw exit-node exit-add NODE [--product goamnezia|govless] [--addr IP] [--profile awg3|awg2|awg1] [--json]
@@ -21,6 +21,7 @@ with --password-stdin, as one line of stdin — never an argument, never a journ
 without its flag — a refusal with the flag to give. The entries of panels are printed once, on the terminal only
 (never in --json). NODE — n-xxxxxxxx, its number in ``list`` or its address; EXIT — the name of an exit of the node,
 its pool id or its number in ``show``. ``--take`` — the product is on the node already: take its exits (U2, Н-65);
+``--retake`` — the node is connected to another Kaskad (or holds what one left): take it over (NODE-RETAKE);
 ``del`` asks «Убрать из Kaskad» / «…выходы оставить ключами» / «Удалить всё с ноды» and names the people routed through
 the exits of the node (Н-66). Without --ref the branch of goInstaller
 and the products follows the update branch of this node (KASKAD_BRANCH: main written → main, else — test, dev,
@@ -172,7 +173,7 @@ def _opts(args, ui):
             "domain": domain or None, "site": args.site, "families": fam, "addr4": args.addr4, "addr6": args.addr6,
             "shield": shield, "allow": args.allow or [], "ref": args.ref, "group": args.group,
             "lang": lang if lang in ("ru", "en") else "ru", "accept_terms": args.accept_terms, "yes": args.yes,
-            "take": bool(getattr(args, "take", False)), "by": "cli"}
+            "take": bool(getattr(args, "take", False)), "retake": bool(getattr(args, "retake", False)), "by": "cli"}
 
 
 STEPS = ("transfer", "start", "wait", "bind", "exits", "ack", "access")
@@ -551,6 +552,7 @@ def register(sub):
     a.add_argument("--lang", default=None)
     a.add_argument("--accept-terms", action="store_true", help=tr("gw_nodes.help.accept_terms"))
     a.add_argument("--take", action="store_true", help=tr("gw_nodes.help.take"))
+    a.add_argument("--retake", action="store_true", help=tr("gw_nodes.help.retake"))
     a.add_argument("--yes", action="store_true")
     a.add_argument("--no-wait", action="store_true")
     a.add_argument("--foreground", action="store_true", help=argparse.SUPPRESS)

@@ -71,6 +71,14 @@
 .gx-xt--k1.is-cc-tight .gx-xt__nl > .gx-chip { min-width: 0; padding-inline: 5px; font-size: 0; }
 .gx-xt--k1.is-cc-tight .gx-xt__nl > .gx-chip::before { display: inline-block; margin: 0; vertical-align: 0; }
 .gx-xt--k1.is-cc-tight .gx-xt__nl > .gx-chip[data-row]::after { content: none; }
+/* стенд, круг 15 (Н-115): окно 1920 — таблица ~1400 px, имя 13rem: метка у имени «через «Основная»» обрезалась
+   («через «Основн…»). С таблицы 1300 px имя — как у широкой; линия остаётся шире 600 px */
+@container xt (min-width: 1300px) {
+  .gx-xt--k1 > * { --pnw: 15rem; }
+  .gx-xt--k1.kk-pp-mk > * { --pnw: 17.5rem; }
+  .kk-dn--lg .gx-xt--k1 > * { --pnw: 16.25rem; }
+  .kk-dn--lg .gx-xt--k1.kk-pp-mk > * { --pnw: 18.125rem; }
+}
 /* широкая таблица (окна 2000–2560): имя шире; свободное — линии (1 доля), «Протоколам» (0,6 — плашки без «+N») и
    «Маршруту» (0,5 — имя целиком) */
 @container xt (min-width: 1500px) {
@@ -262,6 +270,12 @@
 .gx-xt--k1 .gx-xt__nl > .gx-chip { display: block; flex: none; max-width: calc(100% - 4em); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25rem; padding-inline: 7px; }
 .gx-xt--k1 .gx-xt__nl > .gx-chip::before { display: inline-block; margin-right: 6px; vertical-align: 1px; }
 .gx-xt--k1 .gx-xt__nl { overflow: hidden; }
+/* круг 15 (Н-115): метка не вылезает за край строки имени — сперва уступает имя (до 2,5em), затем метка сжимается
+   многоточием (полный текст — в подсказке); «100% − 4em» не считал число устройств у имени, и на 1920 метка «через
+   «Основная»» срезалась краем строки без многоточия. «Ждёт настроек» сжимается сама (psWaitFit), тесная — точка */
+.gx-xt--k1 .gx-xt__nl > .gx-chip:not(.gx-wait) { flex: 0 1 auto; }
+.gx-xt--k1 .gx-xt__nl > .gx-xt__n { flex-shrink: 1000; }
+.gx-xt--k1.is-cc-tight .gx-xt__nl > .gx-chip { flex: none; }
 .gx-xt--k1 .gx-chip[data-row] > .kk-stf { display: none; }
 .gx-xt--k1 .gx-chip[data-row]::after { content: attr(data-row); }
 .kk-dn--row .gx-xt--k1 .gx-xt__nl > .gx-chip { padding-inline: 6px; font-size: .71875rem; }

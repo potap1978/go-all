@@ -131,7 +131,7 @@
 "error":"",
 "ok":true,
 "ours":true,
-"repo":"potap1978/go-all",
+"repo":"anten-ka/kaskad-pro",
 "set":true,
 "source":"config",
 "state":"ok"

@@ -333,6 +333,82 @@ class SessionRulesTest(NodesWebCase):
         self.assertEqual(self.launched, [])
 
 
+class RetakeTest(NodesWebCase):
+    """NODE-RETAKE in the window: the node of another Kaskad — the step «retake» after the sign-in (phase «login»),
+    the question and its two options from the server; the answer only with the session's id, a number of an option,
+    at that step, an admin with the header; «Забрать ноду» — the choice and the installation go on, the node is this
+    gateway's; «Отмена» — cancelled, nothing on the node, no record."""
+
+    MGMT = ("/etc/kaskad-node/node.json", "/home/kaskad/.ssh/authorized_keys", "/etc/sudoers.d/kaskad-node",
+            "/usr/local/sbin/kaskad-node")
+
+    def mgmt(self):
+        out = {}
+        # k3-select: files=!* — the files of the sandbox node (a temp root), none of the repository
+        for p in self.MGMT:
+            with open(self.nw.R + p, "rb") as f:
+                out[p] = f.read()
+        return out
+
+    def to_retake(self, node=True):
+        self.nw.other_gateway(node=node)
+        sid = self.start()
+        self.wait_step(sid, "fp")
+        self.answer(sid, "fp", 1)
+        self.wait_step(sid, "password")
+        self.password(sid)
+        return sid, self.wait_step(sid, "retake")
+
+    def test_take_it_in_the_window(self):
+        sid, st = self.to_retake()
+        self.assertEqual((st["phase"], st["waiting"], st["default"]), ("login", True, 2))
+        self.assertEqual((st["question"], st["was"]), (tr("gw_nodes.ui.retake_q"), "other"))
+        self.assertEqual(st["options"], [tr("gw_nodes.ui.retake_yes"), tr("gw_nodes.ui.cancel")])
+        before = self.mgmt()
+        # the answer: not with a foreign id, not off the options, not another step, not without the login or the header
+        self.assertEqual(self.answer("0" * 64, "retake", 1, status=403)["code"], "sid")
+        for bad in (3, 0, "1", True, None):
+            self.answer(sid, "retake", bad, status=400)
+        self.answer(sid, "what", WHAT, status=409)
+        r = self.call("POST", "/api/gw/nodes/add/answer", {"sid": sid, "step": "retake", "value": 1}, tunnel=False)
+        self.assertEqual(r.status, 401)
+        r = self.call("POST", "/api/gw/nodes/add/answer", {"sid": sid, "step": "retake", "value": 1}, csrf=False)
+        self.assertEqual(r.status, 403)
+        self.assertEqual(self.state(sid)["state"]["step"], "retake")
+        self.assertEqual(self.mgmt(), before)                              # nothing changed while it asks
+        self.answer(sid, "retake", 1)
+        self.assertNotIn("was", self.wait_step(sid, "what"))              # said only at its question
+        self.answer(sid, "what", dict(WHAT, retake=True), status=400)    # the flag is no field of the choice
+        self.answer(sid, "what", WHAT)
+        st = self.wait_step(sid, "started")
+        with open(self.nw.R + "/etc/kaskad-node/node.json") as f:
+            self.assertEqual(json.load(f)["nid"], st["node"])
+        with open(self.nw.R + "/home/kaskad/.ssh/authorized_keys") as f:
+            ak = f.read()
+        self.assertNotIn("n-ffffffff", ak)
+        self.assertNotIn(nw.OTHER_PUBKEY.split()[1], ak)
+        n = store.must(store.load(), st["node"])
+        self.assertEqual((n["retake"]["by"], n["retake"]["was"]), ("panel", "other"))
+
+    def test_what_was_left_in_its_own_words(self):
+        """REV-NODE-RETAKE nit 2: only what a Kaskad left (no node.json) — the window draws «осталась от прежнего
+        Kaskad» (``was`` «left»), the server says the same."""
+        sid, st = self.to_retake(node=False)
+        self.assertEqual((st["question"], st["was"]), (tr("gw_nodes.ui.retake_left_q"), "left"))
+        self.answer(sid, "retake", 2)
+        self.wait_step(sid, "cancelled")
+
+    def test_cancel_leaves_the_node_and_no_record(self):
+        sid, _st = self.to_retake()
+        before = self.mgmt()
+        self.answer(sid, "retake", 2)
+        st = self.wait_step(sid, "cancelled")
+        self.assertNotIn("code", st)
+        self.assertEqual(self.nodes()["nodes"], [])
+        self.assertEqual(self.mgmt(), before)
+        self.assertEqual(store.tasks(), [])
+
+
 class NodeCardTest(NodesWebCase):
 
     def installed(self, **what):
@@ -653,7 +729,7 @@ console.log(JSON.stringify(out));
         """Н-77: «Все выходы» — the node whose exits left the pool stays a row while its rollback goes («удаляется»), when
         it failed («не убрано», the server's word in the tip) and when this window started it and the server has not
         answered yet; a node that still has exit rows is not doubled; a node that works is not held."""
-        src = self.app_parts("ND_PURGE", "exHeldSt", "exHeld")
+        src = self.app_parts("ND_PURGE", "ND_DELETING", "ndDeleting", "ndGoing", "exGoingSt", "exPurgeSt", "exHeldSt", "exHeld")
         out = self.js(r"""
 const t = (k) => k;
 const ndBad = (n) => n.halted || ["check", "transfer", "installing", "binding", "legs", "ready", "purging"].indexOf(n.state) < 0;
@@ -683,20 +759,23 @@ console.log(JSON.stringify([held, exHeldSt(DATA.nodes[0]), exHeldSt(DATA.nodes[1
     def test_purge_toast_at_once_and_its_end(self):
         """Н-77, Н-78: the toast of «Удалить всё с ноды» at the answer of the question (not after the server's answer);
         the record gone — the end of the server in a window (what went, what stayed), once, only for this window's."""
-        src = self.app_parts("ND_PURGE", "ndPurgedNotice", "ndPurgeSeen", "ndDel")
+        src = self.app_parts("ND_PURGE", "ndPurgeOf", "ndPurgedNotice", "ndPurgeSeen", "ND_DELETING", "ndDel", "ndNamed", "ndShown")
         out = self.js(r"""
-const t = (k, o) => k + (o && o.host ? ":" + o.host : "");
+const t = (k, o) => k + (o && o.name ? ":" + o.name : "");            // round 15 Н-123: the title names the node
+const SM = () => false, hitSafe = () => true;
 const arr = (v) => (Array.isArray(v) ? v : []);
 const said = [];
-const noticeDialog = (o) => said.push(["notice", o.title, o.text, o.list, o.tone]);
+const noticeDialog = (o) => said.push(["notice", o.title, o.sub, o.text, o.list, o.tone]);
 const toast = (a, b, k) => said.push(["toast", a, b, k]);
 const showError = (e) => said.push(["error", e.message]);
 const ndDelChoice = async () => "purge";
 const loadAll = () => said.push(["load"]);
+const scheduleRefresh = () => {};
+const nodesData = () => null, ndHdrSync = () => {};                   // NODE-HDR: the header mark (tests/test_node_hdr.py)
 const API = { nodes: { del: async () => { said.push(["request"]); return { purging: true }; } } };
 %s
 (async () => {
-  await ndDel({ id: "n-1", host: "192.0.2.10" });
+  await ndDel({ id: "n-1", host: "192.0.2.10", name: "Хельсинки" });
   ndPurgeSeen({ nodes: [{ id: "n-1" }], purged: [] });                       // still there: nothing
   ndPurgeSeen({ nodes: [], purged: [{ id: "n-1", lines: ["gone", "kept"], kept: 3 }, { id: "n-2", lines: ["x"], kept: 0 }] });
   ndPurgeSeen({ nodes: [], purged: [{ id: "n-1", lines: ["gone", "kept"], kept: 3 }] });   // said once
@@ -704,12 +783,12 @@ const API = { nodes: { del: async () => { said.push(["request"]); return { purgi
 })();
 """ % src)
         self.assertEqual(out, [["toast", "nd.purging", "nd.purgingD", "info"], ["request"], ["load"],
-                               ["notice", "nd.purgedT:192.0.2.10", "gone", ["kept"], "warning"]])
+                               ["notice", "nd.purgedT:Хельсинки", "192.0.2.10", "gone", ["kept"], "warning"]])
 
     def test_node_plaque_says_the_reason_once(self):
         """Н-76: the word of the state is in the row; the plaque of the expanded row says the reason, not the word again
         («отказ, на ноде ничего не менялось» twice); a node being removed says the rollback goes (Н-77)."""
-        src = self.app_parts("ND_PURGE", "ndLabelable", "ndWord", "ndWhy", "ndSub")
+        src = self.app_parts("ND_PURGE", "ND_DELETING", "ndDeleting", "ndLabelable", "ndWord", "ndWhy", "ndSub")
         out = self.js(r"""
 const t = (k) => k;
 const U = new Proxy({}, { get: (_o, name) => (...args) => ({ u: name, args }) });
@@ -730,9 +809,10 @@ console.log(JSON.stringify([refused[0].u, refused[0].args.slice(0, 2), purging.m
         """Н-92: «Добавить выход» of goAmnezia Pro with 3.1 and 2.0 on — a choice of the profile (titles AmneziaWG 3.1 /
         2.0, the first chosen); the address where an exit of THAT profile is — not chosen; the request carries the
         profile; goVLESS — no profile in the request; one profile — no choice."""
-        src = self.app_parts("ndExitAdd")
+        src = self.app_parts("ND_XDEL", "ndExitAdd", "ndNamed", "ndShown")
         out = self.js(r"""
 const t = (k, o) => k + (o && o.addr ? ":" + o.addr : "");
+const SM = () => false, hitSafe = () => true;                          // round 15 Н-115: the subtitle names the node
 const arr = (v) => (Array.isArray(v) ? v : []), isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const ndTitle = (id) => id, ndErr = (e) => ({ err: e.message });
 const U = { p: (x) => ({ p: x }), al: (...a) => ({ al: a[1] }), radio: (items, o) => ({ radio: o.aria, items }),
@@ -740,6 +820,7 @@ const U = { p: (x) => ({ p: x }), al: (...a) => ({ al: a[1] }), radio: (items, o
 let body = [], foot = [];
 const d = { box: { isConnected: true }, body: { replaceChildren: (...x) => { body = x; } }, setFoot: (f) => { foot = f; }, close() {} };
 const openDialog = () => d, toast = () => {}, loadAll = () => {};
+const ND_XADD = new Map(), ndHdrSeen = new Map(), ndHdrFail = new Map(), ndHdrSync = () => {}, nodesData = () => null, scheduleRefresh = () => {};   // NODE-HDR
 const sent = [];
 let CAPS = null;
 const API = { nodes: { caps: async () => CAPS, exitAdd: async (id, b) => { sent.push(b); return { existed: false, legs: true }; } } };
@@ -783,8 +864,9 @@ const go = () => foot[foot.length - 1];
     def test_nodes_are_read_again_while_a_purge_goes(self):
         """Н-87: «Удалить всё с ноды» — the list of nodes is read again by itself (every answer arms the next look):
         3 s while a node is installed or removed, 5 s while this window waits for the end; the end (the record gone)
-        stops it; another page or a hidden tab — no request; a node seen «удаляется» after a reload is waited for too."""
-        src = self.app_parts("ND_PURGE", "ND_POLL_MS", "ndPoll")
+        stops it; a hidden tab — no request; a node seen «удаляется» after a reload is waited for too. NODE-HDR: the
+        header mark shows a node's course on every page — another page polls too (tests/test_node_hdr.py)."""
+        src = self.app_parts("ND_PURGE", "ndPurgeOf", "ND_POLL_MS", "ndPoll")
         out = self.js(r"""
 const timers = [];
 globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
@@ -804,7 +886,7 @@ ND_PURGE.set("a", "h-a");                                            // «Уда
 ndPoll(DATA); out.push(armed()); fire(); out.push(loads.slice());
 DATA = { nodes: [{ id: "a", host: "h-a", state: "purging", running: true }] };
 ndPoll(DATA); out.push(armed());
-S.page = "users"; fire(); out.push(loads.length);                    // another page: no request, no new timer
+S.page = "users"; fire(); out.push(loads.length);                    // NODE-HDR: another page polls too
 S.page = "exits"; ndPoll(DATA); document.hidden = true; fire(); out.push([loads.length, armed()]);
 document.hidden = false;
 ND_PURGE.clear();
@@ -814,10 +896,10 @@ DATA = { nodes: [] }; ND_PURGE.clear();                                // the en
 ndPoll(DATA); out.push(armed());
 console.log(JSON.stringify(out));
 """ % src)
-        self.assertEqual(out, [[], [5000], ["nodes:true"], [3000], 1, [1, []], ["b"], []])
+        self.assertEqual(out, [[], [5000], ["nodes:true"], [3000], 2, [2, []], ["b"], []])
         with open(os.path.join(self.STATIC, "app.js"), encoding="utf-8") as f:
             app = f.read()
-        self.assertIn('defRes("nodes", API.nodes.list, normNodes, { optional: true, after: (d) => { ndPurgeSeen(d); ndPoll(d); } });', app)
+        self.assertIn('defRes("nodes", API.nodes.list, normNodes, { optional: true, after: (d) => { ndPurgeSeen(d); ndPoll(d); ndHdrSync(d); } });', app)
 
     def test_exit_of_a_node_is_deleted_as_an_exit(self):
         """Н-76: an exit of a node — «Удалить выход» (the menu and the confirmation), not «Удалить ключ»."""

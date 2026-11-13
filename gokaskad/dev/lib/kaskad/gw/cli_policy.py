@@ -538,10 +538,19 @@ def _freq_word(grp):
     return tr(key) if has(key) else str(mode)
 
 
-def _new_tier_word(grp):
+def _new_tier_word(grp, doc=None):
     """Where a new or moved exit of the group goes — the words of the panel («Новые и перенесённые …»); an unknown
-    tier id acts as «last» (``policy.new_tier``), so it reads as «last» here too."""
+    tier id acts as «last» (``policy.new_tier``), so it reads as «last» here too. A template: its name (an own one —
+    from ``doc["layouts"]``)."""
     ru = grp.get("role") == "ru"
+    lay = grp.get("layout")
+    if not ru and isinstance(lay, dict) and lay.get("id"):       # 3.3.7.21: a group with a template places by it
+        from . import layouts
+        if lay["id"] in layouts.BUILTIN_IDS:
+            name = tr("gw_layouts.name." + lay["id"])
+        else:
+            name = (layouts.find(doc, lay["id"]) or {}).get("name") or lay["id"]
+        return tr("gw_cli.pol.nt.layout", name=name)
     where = grp.get("new_exits_tier") or "last"
     if where == "first":
         return tr("gw_cli.pol.nt.first")
@@ -580,7 +589,7 @@ def policy_lines(doc, names=None):
             if t.get("order") == "manual" and not _per_conn(g):
                 lines.append("    " + tr("gw_cli.pol.manual", method=_kept_method(t)))
         lines.append("  " + tr("gw_cli.pol.new_tier_ru" if g.get("role") == "ru" else "gw_cli.pol.new_tier",
-                               how=_new_tier_word(g)))
+                               how=_new_tier_word(g, doc)))
         lines.append("  " + tr("gw_cli.pol.night", how=_night_word(g)))
         rules = [r for r in g.get("rules") or [] if isinstance(r, dict) and r.get("enabled", True)]
         lines.append("  " + tr("gw_cli.pol.rules", n=len(rules)))

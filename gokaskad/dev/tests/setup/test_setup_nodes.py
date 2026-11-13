@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 from kaskad.gw.nodes import web as nweb
+from kaskad.i18n import tr
 from kaskad.panel import nodes as pnodes
 from kaskad.setup import model, steps, web
 from tests import nodes_world as nw
@@ -152,6 +153,32 @@ class RoutesTest(WizardNodesCase):
         r = self.wcall("POST", "/api/setup/ux/nodes/%s/retry" % n["id"], {}, tok, origin=False)
         self.assertEqual(r.status, 403)                        # «Проверить снова» — the same checks
 
+    def test_retake_in_the_wizard(self):
+        """NODE-RETAKE: the wizard's window asks the same «Забрать её?»; its answer goes by the wizard's route with
+        the same checks (its session, X-Kaskad-Admin, our Origin) and takes the node."""
+        self.nw.other_gateway()
+        tok = self.signed_in()
+        sid = self.wcall("POST", "/api/setup/ux/nodes/add", {"host": nw.HOST, "port": 22, "auth": "password"}, tok).json()["sid"]
+        self.wstate(tok, sid, "fp")
+        self.wcall("POST", "/api/setup/ux/nodes/add/answer", {"sid": sid, "step": "fp", "value": 1}, tok)
+        self.wstate(tok, sid, "password")
+        self.wcall("POST", "/api/setup/ux/nodes/add/password", tok=tok, raw_body=(sid + "\n" + nw.PASSWORD).encode("utf-8"),
+                   headers={"Content-Type": "text/plain; charset=utf-8"})
+        st = self.wstate(tok, sid, "retake")
+        self.assertEqual(st["options"][0], tr("gw_nodes.ui.retake_yes"))
+        yes = {"sid": sid, "step": "retake", "value": 1}
+        for kw in ({"origin": False}, {"origin": "https://evil.example.com"}, {"csrf": False}):
+            self.assertEqual(self.wcall("POST", "/api/setup/ux/nodes/add/answer", yes, tok, **kw).status, 403, kw)
+        self.assertEqual(self.wcall("POST", "/api/setup/ux/nodes/add/answer", yes).status, 401)    # no session
+        self.assertEqual(self.wstate(tok, sid, "retake")["step"], "retake")
+        r = self.wcall("POST", "/api/setup/ux/nodes/add/answer", yes, tok)
+        self.assertEqual(r.status, 200, r)
+        self.wstate(tok, sid, "what")
+        self.wcall("POST", "/api/setup/ux/nodes/add/answer", {"sid": sid, "step": "what", "value": WHAT}, tok)
+        st = self.wstate(tok, sid, "started")
+        with open(self.nw.R + "/etc/kaskad-node/node.json") as f:
+            self.assertEqual(json.load(f)["nid"], st["node"])
+
     def test_the_files_of_the_window_answer(self):
         # setup.js loads them on the first press (nodeFiles): «../pages/…» — at the root (_SETUP_SHARED), nodes-host.js —
         # next to the page; as every file of index.html — 200 to a stranger of the public listener
@@ -212,7 +239,8 @@ class SourceTest(unittest.TestCase):
         self.assertTrue(called)
         self.assertEqual(called - given, set())
         used = set(re.findall(r"\bH\.(\w+)\b", win))
-        self.assertEqual(used, {"openDialog", "onClosed", "icon", "isPhone", "groups", "tn", "exits", "fmtDur", "loadExits"})
+        # onRefused — round 16 (Н-138): the panel puts out its header mark of the refused node; the wizard has none (a no-op)
+        self.assertEqual(used, {"openDialog", "onClosed", "icon", "isPhone", "groups", "tn", "exits", "fmtDur", "loadExits", "onRefused"})
         wiz = self.read("setup/setup.js")
         host_of = wiz[wiz.index("  function nodeHostOf() {"):wiz.index("  function openNodeWin(")]
         for k in used - {"openDialog", "icon", "isPhone", "fmtDur"}:            # these four — from the kit

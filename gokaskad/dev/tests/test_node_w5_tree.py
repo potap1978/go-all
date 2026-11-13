@@ -174,6 +174,7 @@ const arr = (v) => (Array.isArray(v) ? v : []);
 const LS = new Map(), lsGet = (k) => (LS.has(k) ? LS.get(k) : null), lsSet = (k, v) => LS.set(k, v);
 let P = { exits: {} }, refresh = 0;
 const scheduleRefresh = () => { refresh += 1; };
+const ndHdrAckId = () => {};                              // NODE-HDR: opening a row acknowledges its failure
 %s
 const A = "n-0a0a0a0a", B = "n-0b0b0b0b", C = "n-0c0c0c0c";
 const got = {};
@@ -243,6 +244,7 @@ const el = () => ({ replaceChildren(...a) { if (a.length) errs.push(a[0]); } });
 const openDialog = (o) => ({ title: o.title, close: () => { closed += 1; }, setFoot: (b) => { foot = b; } });
 const API = { nodes: { label: async (id, b) => { sent.push([id, b]); if (fail) throw fail; return { ok: true }; } } };
 const loads = [], loadAll = (x) => loads.push(x), ndErr = (e) => "err:" + e.message, showError = () => {};
+const ndFocusBack = () => {};                                          // round 15 Н-115: focus back on «⋯» (tests/test_round15_ui.py)
 %s
 (async () => {
   const d = ndTags({ id: "n-0a0a0a0a", tags: ["FI", "Aeza"] });
@@ -338,6 +340,19 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual(p["search"], 2)                                  # the search finds the nodes on the phone too
         for tab in ("keys", "default", "ru"):                               # other parts: no search field, no "null" text
             self.assertEqual(p["parts"][tab], {"nul": 0, "search": False}, tab)
+
+    def test_h105_one_focus_ring(self):
+        """Н-105 (круг 14): the search field of «Все выходы» focused — the ring of the field only (:focus-within); the
+        input inside has no outline of its own ([data-hero] :focus-visible drew a second rectangle) — computer and phone."""
+        for where, r in (("desktop", self.r["twelve"]["ring"]), ("phone", self.r["phone"]["ring"])):
+            self.assertTrue(r["fv"], where)                              # the input is :focus-visible …
+            self.assertEqual(r["input"], "none", where)                   # … and draws no outline
+            self.assertTrue(r["within"], where)
+            self.assertIn(r["field"], ("gx-search-in", "kk-msearch"), where)
+
+    def test_h109_the_delete_window_names_the_node(self):
+        """Н-109 (круг 14): «Удалить ноду» of a named node — the name in the title, the address on a line under it."""
+        self.assertEqual(self.r["edit"]["del"], ["Удалить ноду выхода «Стокгольм · запас»?", "192.0.2.21", True])
 
     def test_english(self):
         self.assertEqual(self.r["en"], ["Exit node, tag, address or exit", "Expand all", "All tags", "Helsinki · main"])

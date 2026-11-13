@@ -23,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIX = os.path.join(HERE, "fixtures", "nodes")
 STUB_GI = os.path.join(FIX, "stub_goinstaller.py")
 FAKE_SSH = os.path.join(FIX, "fake_ssh.py")
+USERS_STUB = os.path.join(FIX, "stub_users.py")
 GH_KEY = "ghp_" + "T" * 36
 PASSWORD = "Root-pass-1a2b3c"
 HOST = "192.0.2.10"
@@ -39,6 +40,51 @@ def _exe(path, text):
     with open(path, "w") as f:
         f.write(text)
     os.chmod(path, 0o755)
+
+
+# Н-122: ``docker image ls --format {{.Repository}}:{{.Tag}} <repository>`` and ``docker image rm <repository>:<tag>``
+# as Docker answers them (the refusal of an image a container uses — its real words); any other call — rc 2. Every
+# call goes to the calls file. %s — the images file, the calls file. As Docker, a name of Docker Hub is taken in any
+# of its forms («docker.io/library/x», «library/x» — «x») and printed short; ``"shown"`` of an image — the name its
+# lines print instead (REV-RC-33721 N5).
+_DOCKER_STUB = r'''import json, sys
+STATE, CALLS = %r, %r
+a = sys.argv[1:]
+with open(CALLS, "a") as f:
+    f.write(json.dumps(a) + "\n")
+with open(STATE) as f:
+    im = json.load(f)
+def short(n):
+    for hub in ("docker.io/", "index.docker.io/"):
+        if n.startswith(hub):
+            n = n[len(hub):]
+            break
+    return n[len("library/"):] if n.startswith("library/") and n.count("/") == 1 else n
+if a[:4] == ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"] and len(a) == 5:
+    rec = im.get(short(a[4])) or {}
+    for tag in rec.get("tags") or []:
+        print("%%s:%%s" %% (rec.get("shown") or short(a[4]), tag))
+    sys.exit(0)
+if a[:2] == ["image", "rm"] and len(a) == 3 and not a[2].startswith("-"):
+    repo, _, tag = a[2].rpartition(":")
+    repo = short(repo)
+    rec = im.get(repo)
+    if rec is None or tag not in rec["tags"]:
+        sys.stderr.write("Error response from daemon: No such image: %%s\n" %% a[2])
+        sys.exit(1)
+    if rec.get("used"):
+        sys.stderr.write('Error response from daemon: conflict: unable to remove repository reference "%%s" (must '
+                         'force) - container 3f2a1b9c0d4e is using its referenced image 9c1d2e3f4a5b\n' %% a[2])
+        sys.exit(1)
+    rec["tags"].remove(tag)
+    if not rec["tags"]:
+        del im[repo]
+    with open(STATE, "w") as f:
+        json.dump(im, f)
+    print("Untagged: %%s" %% a[2])
+    sys.exit(0)
+sys.exit(2)
+'''
 
 
 def tgz(files, top="repo-1234567", comment=None):
@@ -203,6 +249,26 @@ class NodeWorld(object):
         _exe(self.R + "/usr/local/bin/goinstall", "#!/bin/sh\nexec %s %s %s \"$@\"\n"
              % (_q(sys.executable), _q(STUB_GI), _q(self.scenario)))
 
+    def docker(self, images):
+        """Docker on the node (a stub of ``docker image ls|rm``, Н-122): ``images`` — {repository: {"tags": [tag, …],
+        "used": a container uses it}}. Without this call the node has no docker at all. What it was asked —
+        ``docker_calls()``, what it still holds — ``docker_images()``."""
+        with open(self.R + "/.docker.json", "w") as f:
+            json.dump(images, f)
+        _exe(self.stubs + "/docker", "#!%s\n%s" % (sys.executable, _DOCKER_STUB % (self.R + "/.docker.json",
+                                                                              self.R + "/.docker-calls.jsonl")))
+
+    def docker_images(self):
+        with open(self.R + "/.docker.json") as f:
+            return json.load(f)
+
+    def docker_calls(self):
+        try:
+            with open(self.R + "/.docker-calls.jsonl") as f:
+                return [json.loads(x) for x in f.read().splitlines()]
+        except OSError:
+            return []
+
     def users(self):
         """The users the products on the node hold now (the stub): {id: {name: {"family", "addr"}}}."""
         try:
@@ -240,8 +306,10 @@ class NodeWorld(object):
         os.symlink(py, os.path.join(S, "python3"))
         _exe(S + "/id", '#!/bin/sh\n[ "$1" = -u ] && { echo 0; exit 0; }\n[ "$1" = kaskad ] && [ -f "%s/.user-kaskad" ] '
                         '&& exit 0\nexit 1\n' % R)
-        _exe(S + "/useradd", '#!/bin/sh\ntouch "%s/.user-kaskad"; mkdir -p "%s/home/kaskad"\n' % (R, R))
-        _exe(S + "/userdel", '#!/bin/sh\nrm -f "%s/.user-kaskad"; rm -rf "%s/home/kaskad"\n' % (R, R))
+        # useradd/userdel (NODE-RETAKE): the user as ``useradd --system`` makes him — /etc/passwd and /etc/shadow of the
+        # node hold his lines (scripts._WHO reads them); ``id kaskad`` — by the mark /.user-kaskad
+        _exe(S + "/useradd", '#!/bin/sh\nexec %s %s %s add\n' % (_q(py), _q(USERS_STUB), _q(R)))
+        _exe(S + "/userdel", '#!/bin/sh\nexec %s %s %s del\n' % (_q(py), _q(USERS_STUB), _q(R)))
         for n in ("passwd", "chown", "pkill", "sudo", "sleep"):
             _exe(S + "/" + n, "#!/bin/sh\nexit 0\n")
         _exe(S + "/visudo", '#!/bin/sh\n[ -f "$2" ] && grep -q "kaskad ALL=(root) NOPASSWD: /usr/local/sbin/kaskad-node'
@@ -341,11 +409,40 @@ class NodeWorld(object):
             subprocess.run(c, env={"PATH": self.path}, check=False)
         return len(cmds)
 
+    def kaskad_user(self, uid=998, home="/home/kaskad", shell="/bin/sh", password="!", ak=None):
+        """A user kaskad on the node made before (NODE-RETAKE): as a Kaskad makes him by default; ``ak`` — the lines of
+        his authorized_keys (None — no file)."""
+        import subprocess
+        subprocess.run([sys.executable, USERS_STUB, self.R, "add", str(uid), home, shell, password], check=True)
+        if ak is not None:
+            os.makedirs(self.R + "/home/kaskad/.ssh", exist_ok=True)
+            os.chmod(self.R + "/home/kaskad/.ssh", 0o700)
+            with open(self.R + "/home/kaskad/.ssh/authorized_keys", "w") as f:
+                f.write("".join(x + "\n" for x in ak))
+            os.chmod(self.R + "/home/kaskad/.ssh/authorized_keys", 0o600)
+
+    def other_gateway(self, nid="n-ffffffff", node=True):
+        """NODE-RETAKE: the management of another Kaskad on the node — node.json of its ``nid`` (``node`` False — gone,
+        what is left after it), its mediator, policy, sudoers, the user kaskad of its profile with its key."""
+        os.makedirs(self.R + "/etc/kaskad-node", exist_ok=True)
+        if node:
+            with open(self.R + "/etc/kaskad-node/node.json", "w") as f:
+                f.write('{"enrolled":1,"iid":"00000000000000aa","nid":"%s","pubkey_fp":"old"}\n' % nid)
+        with open(self.R + "/etc/kaskad-node/policy.json", "w") as f:
+            f.write('{"actions":["version"],"contract":1}\n')
+        for p, text in (("/usr/local/sbin/kaskad-node", "# the mediator of the Kaskad before\n"),
+                        ("/etc/sudoers.d/kaskad-node", "kaskad ALL=(root) NOPASSWD: /old\n")):
+            os.makedirs(os.path.dirname(self.R + p), exist_ok=True)
+            with open(self.R + p, "w") as f:
+                f.write(text)
+        self.kaskad_user(ak=['restrict,command="sudo -n /usr/local/sbin/kaskad-node --ssh" %s kaskad-node:%s'
+                             % (OTHER_PUBKEY, nid)])
+
     def leftovers(self):
         """What of the gateway is on the node (К6): [paths]."""
         out = []
         for p in ("/usr/local/sbin/kaskad-node", "/etc/kaskad-node", "/etc/sudoers.d/kaskad-node",
-                  "/home/kaskad", "/var/lib/kaskad-node", "/.user-kaskad"):
+                  "/home/kaskad", "/var/lib/kaskad-node", "/.user-kaskad", "/var/lib/kaskad-node-prev"):
             if os.path.lexists(self.R + p):
                 out.append(p)
         try:
@@ -387,6 +484,10 @@ class FakeHooks(flow.Hooks):
         self.n += 1
         self.added.append((text, group))
         return {"ok": True, "added": [{"id": "e-%010x" % self.n, "name": "x"}]}
+
+    def coming(self, text):
+        """The id the next ``exit_add`` gives (the preview of the pool says it before the pool changes)."""
+        return ["e-%010x" % (self.n + 1)]
 
     def legs(self, ids):
         return dict((i, self.alive) for i in ids)

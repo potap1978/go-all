@@ -304,14 +304,16 @@ const pc = home(); pc.per_connection = true; form(pc);
 LIVE = { main: { active_tier: "t1", ranks: { t1: { by: "per_connection", queue: false, order: "auto", nodata: false, out: [],
   rows: [["k1", "k2", "k3", "k4", "k5"].map((id) => ({ id, v: null, share: 0.2 }))] } } } };
 box = tiersBlock("main");
-console.log(JSON.stringify({ heads, was, ru, pcWhy: whys(box), pcNotes: notes(box), pcNum: find(box, (x) => cls(x, "kk-eg-rtt"))[0].a.text }));
+const pcHead = find(find(box, (x) => x.a && x.a["data-ord-head"] === "t1")[0], (x) => cls(x, "gx-desc"))[0].a.text;
+console.log(JSON.stringify({ heads, was, ru, pcWhy: whys(box), pcHead, pcNotes: notes(box), pcNum: find(box, (x) => cls(x, "kk-eg-rtt"))[0].a.text }));
 """)
         self.assertEqual(out["heads"], ["kk-eg-tier__h", "kk-eg-tier__h is-dirty"])
         self.assertEqual(out["was"], ['ep.ord.was{"x":"ep.method.even"}'])
         self.assertTrue(out["ru"]["vps"].startswith('ep.ord.was{"x":"ep.ru.stepN{\\"n\\":2}"}'), out["ru"])
         self.assertTrue(out["ru"]["router"].startswith('ep.ord.was{"x":"ep.ru.stepN{\\"n\\":1}"}'), out["ru"])
         self.assertEqual((out["ru"]["dirty"], out["ru"]["why"], out["ru"]["bars"]), (2, [], 0))  # во внутренней группе силы нет
-        self.assertEqual(out["pcWhy"], ["ep.ord.rw.conn"])                                # «поровну по соединениям» — у ряда
+        # «поровну по соединениям» — ряд один: строки ряда нет, причина — в шапке уровня (владелец 13.11, LAYOUT-2LEVELS)
+        self.assertEqual((out["pcWhy"], out["pcHead"]), ([], "ep.exitsN#5 · ep.ord.rw.conn"))
         self.assertEqual(out["pcNotes"], ["ep.ord.note.per_connection"])                  # у уровня 2 рядов нет — словами
         self.assertEqual(out["pcNum"], "≈ 20%")
 

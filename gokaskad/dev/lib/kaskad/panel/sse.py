@@ -12,9 +12,10 @@ Events (data is one line of JSON):
             views): ``{"full": true}`` without anything else, sent again when the file goes stale while the
             stream is open; the next fresh write comes as a full event again. Data always carries ``ts``.
     state   something the sections show changed: ``{"gen": N, "parts": ["state", "exits", "pool", "appearance",
-            "layout", "events", "panel"]}`` — a change made by this panel (``kaskad.snapshot.generation``) or by
-            anybody else (the signature of state.json, exits.json, upstream.txt, appearance.json, layout.json,
-            events-cleared.json — «Очистить» of the events, 3.3.7.18); the page re-reads what it shows.
+            "layout", "events", "nodes", "panel"]}`` — a change made by this panel (``kaskad.snapshot.generation``)
+            or by anybody else (the signature of state.json, exits.json, upstream.txt, appearance.json, layout.json,
+            events-cleared.json — «Очистить» of the events, 3.3.7.18; nodes.json — the exit nodes, NODE-HDR); the
+            page re-reads what it shows.
     alert   one event of live.json that appeared after the stream opened: ``{"id", "ts", "kind": "exit_dead|
             exit_alive|inbound_down|inbound_up|gw_part_restored", "text", "exit"?, "inbound"?}``; stage 1
             (SPEC-stage1-exits §7.9, T7) — every kind of the feed passes as it is: ``exit_degraded``,
@@ -56,9 +57,13 @@ DROP = ("events", "seq", "i18n")    # not in ``live``: events go as ``alert``, s
 
 def _watched():
     from ..gw import exits
+    from ..gw.nodes import store as nodes_store
     return (("state", paths.state()), ("exits", exits.snapshot_path()), ("pool", paths.egress_up()),
             ("appearance", conf.appearance_path()), ("layout", conf.layout_path()),
-            ("events", paths.events_cleared()))          # 3.3.7.18 В2: «Очистить» событий — «Обзор» во всех вкладках
+            ("events", paths.events_cleared()),          # 3.3.7.18 В2: «Очистить» событий — «Обзор» во всех вкладках
+            # NODE-HDR: the records of the exit nodes — a node added, installing, being deleted in another tab, the CLI
+            # or the bot: the header mark of every page and tab shows it (the panel then polls only while it goes)
+            ("nodes", nodes_store.nodes_file()))
 
 
 def state_key():

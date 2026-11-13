@@ -16,6 +16,7 @@ node keeps result.json 0600 until ``install-ack``; nobody looked within ACCESS_W
 how to get a new password). The task file and the journal hold codes, the iid, the node id, the first 8 signs of the
 tag — never a key of an exit, an access, a password or the GitHub key."""
 
+import contextlib
 import json
 import os
 import re
@@ -23,8 +24,8 @@ import time
 
 from ... import ghkey, paths, util
 from ...errors import ConflictError, KaskadError, USAGE
-from ...i18n import tr
-from . import kik, pkg, result, scripts, sshc, store
+from ...i18n import tr, trn
+from . import agent, kik, pkg, result, scripts, sshc, store
 
 TAG_TTL = 30 * 60                   # 3.5: the tag lives 30 minutes from the key
 CLOCK_SKEW = 300                    # 3.1
@@ -38,8 +39,9 @@ PUT_TRIES = 3                       # 3.3: a file whose sum does not match goes 
 UNIT = "kaskad-exit-node@%s.service"
 SYSTEMD_UNIT = "kaskad-exit-node@.service"
 TIMEOUTS = {"version": 30, "info": 30, "pkg-begin": 30, "pkg-put": 60, "pkg-verify": 300, "install-start": 60,
-            "install-status": 30, "install-result": 60, "install-ack": 30, "install-rollback": 900, "unenroll": 60,
+            "install-status": 30, "install-result": 60, "install-ack": 30, "install-rollback": 990, "unenroll": 60,
             "caps": 130, "user-add": 130, "user-del": 130}     # kaskad-node 1.1.0 waits for goInstaller ≤ 120 s
+# (install-rollback: the mediator gives the rollback ≤ 900 s, then — 1.2.0, Н-122 — the images ≤ 60 s more)
 DEFAULT_DNS = ["1.1.1.1", "1.0.0.1"]   # the default of goAmnezia (lib/export.sh GA_EXPORT_DNS_DEFAULT)
 OS_OK = {"ubuntu": (24, 4), "debian": (12, 0)}
 
@@ -116,6 +118,17 @@ def _variant(code, d):
         v = d["reason"]
     elif code == "E_CAPS_OLD" and str(d.get("product") or "").lower() == "goinstaller":
         v = "goinstaller"                           # Н-75: goInstaller itself cannot (or is not there) — not «{product}»
+    elif code == "E_NODE_PRESENT" and d.get("why") == "same":
+        v = "same"                                  # NODE-RETAKE: this very node, in the list under another address
+    elif code == "E_SETUP_FAILED" and isinstance(d.get("step"), str):
+        # NODE-RETAKE: the words of the step of Ш5 (the setup's refusals and failures, the gateway's own steps); a step
+        # with no words of its own (a node's word) — the general text with the step cleaned
+        v = d["step"]
+        m = re.match(r"\Ano_([a-z0-9]{1,16})\Z", v)
+        if m:
+            d["cmd"], v = m.group(1), "no_cmd"
+        elif v.startswith("kaskad_") and v != "kaskad_version":
+            v = "kaskad_ssh"
     if v is None:
         return None
     v = re.sub(r"[^a-z0-9]+", "_", v.lower()).strip("_")
@@ -327,6 +340,30 @@ class Hooks(object):
         from .. import ops
         return ops.exit_add(self.runner(), text, group=group, by="cli")
 
+    def coming(self, text):
+        """The pool ids the keys of ``text`` will get — the parser's preview, before the pool changes (Н-104, круг 14:
+        the record of the node names its exit before the line is in the pool, so «Все выходы» never shows it without
+        its node); [] — not known (no parser, the key is refused: exit_add says why)."""
+        from .. import exits, ops
+        try:
+            found = ops._found(self.runner(), text)
+            before = set(i for i, _ in exits.line_ids())    # as ops.exit_add: a line there already is not coming
+        except (KaskadError, OSError, ValueError):
+            return []
+        return [x["id"] for x in found or [] if isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"]
+                and x["id"] not in before]
+
+    def replace(self, ids):
+        """REV-GROUP-LAYOUTS N3: the exits ``ids`` went into the pool before the record of the node named them — placed
+        again by the template of their group now that their node is known (``policy_ops.layout_replace``). Never
+        stops the installation: a failure is a line in the journal (the exit stays where it is, it works)."""
+        from .. import policy_ops
+        try:
+            return policy_ops.layout_replace(ids)
+        except Exception as e:                          # noqa: BLE001 — the placing is no step of the installation
+            log("replace_failed", why=type(e).__name__)
+            return False
+
     def legs(self, ids):
         """{id: True | False | None} — does the leg of each exit answer (None — not known yet)."""
         from .. import exits
@@ -512,13 +549,20 @@ def bind(sess, task):
 
 def add_exits(res, task):
     """The exits of an «ok» result into the pool (``exit_add``: the key on its stdin, the group the person chose); the
-    ones added before (a retry) are skipped. -> [{"name", "id"}]."""
+    ones added before (a retry) are skipped. -> [{"name", "id"}]. Н-104 (круг 14): the record of the node names each
+    exit from the moment its line is in the pool — its coming id first (``HOOKS.coming``), then the one the pool gave;
+    a refusal leaves only those that went in. The coming id not told (or another one given): the exit was placed
+    without its node — ``HOOKS.replace`` places it again by the template of its group (REV-GROUP-LAYOUTS N3)."""
     done = dict((e["name"], e.get("id")) for e in task.get("exits") or [])
     out = list(task.get("exits") or [])
     for p in res["products"]:
         for e in p["exits"]:
             if e["name"] in done:
                 continue
+            rec = {"name": e["name"], "id": None, "family": e["family"], "kind": e["kind"], "where": exit_where(e)}
+            pend = HOOKS.coming(e["key"])[:1]
+            if pend:
+                store.update_node(task["nid"], exits=out + [dict(rec, id=pend[0])])
             try:
                 r = HOOKS.exit_add(e["key"], task.get("group"))
                 ids = [a["id"] for a in r.get("added") or [] if isinstance(a, dict)]
@@ -526,9 +570,13 @@ def add_exits(res, task):
                 ids = []                                     # the very key is in the pool already: nothing new
             except KaskadError as err:
                 store.update_task(task["iid"], exits=out)
+                store.update_node(task["nid"], exits=out)
                 raise NodeError("E_EXIT_ADD", {"name": e["name"]}, message=None) from err
-            out.append({"name": e["name"], "id": ids[0] if ids else None, "family": e["family"], "kind": e["kind"]})
+            out.append(dict(rec, id=ids[0] if ids else None))
             store.update_task(task["iid"], exits=out)
+            store.update_node(task["nid"], exits=out)
+            if ids[:1] and ids[:1] != pend:
+                HOOKS.replace(ids[:1])                  # N3: its node known only now — its template places it again
     return out
 
 
@@ -554,7 +602,10 @@ def cleanup(sess, task):
     no unenroll — the gateway keeps its way in, «Проверить снова» repeats the rollback (a full one: result ok or
     none — and only then unenroll)."""
     if task.get("started"):
-        doc = agent_call(sess, "install-rollback", [task["iid"]])
+        # Н-122: «Удалить всё с ноды» asks the mediator to take the images of the installation off too (a mediator of
+        # 1.1.0 reads no stdin here and says nothing of them: they stay named). A failed installation keeps them —
+        # the next try does not build them again
+        doc = agent_call(sess, "install-rollback", [task["iid"]], agent.IMAGES_ASK if task.get("purge") else b"")
         if not doc["ok"] and doc["code"] != "E_NO_SUCH":
             raise _agent_fail(doc)
         r = doc.get("result")
@@ -564,7 +615,8 @@ def cleanup(sess, task):
             left = [result.clean(x, 80) for x in left if isinstance(x, str)][:32]
             _keep(task, r, left)                         # W_LEFT of this rollback (Н-41), without what is in «left»
             return left
-        _keep(task, r)                                   # a full rollback: its W_LEFT, an empty one too (Н-44)
+        # a full rollback: its W_LEFT, an empty one too (Н-44); the images the mediator took off are not in it
+        _keep(task, r, images=result.images(doc.get("images")))
     if not task.get("enrolled_before"):
         try:
             doc = agent_call(sess, "unenroll", [], b'{"confirm":"unenroll"}')
@@ -729,14 +781,14 @@ def _drive(sess, iid, stop=None):
             _step(iid, "cleanup", code=code, detail=detail)
 
 
-def _keep(task, r, left=()):
+def _keep(task, r, left=(), images=None):
     """Н-41, Н-44: what the installer left on the node by design (``W_LEFT`` of its LAST result — it speaks for every
     try of the iid) — the record of the node (``kept``, cleaned, ≤ 32); an empty one clears it. Nothing of ``left``
-    (a rollback that did not finish) is said twice. ``show`` and ``--json`` say it."""
+    (a rollback that did not finish) is said twice. ``show`` and ``--json`` say it. ``images`` — Н-122, result.kept."""
     n = next((x for x in store.load()["nodes"] if x["id"] == task["nid"]), None)
     if n is None:
         return
-    new = [x for x in result.kept(r) if x not in (left or ())][:result.KEPT_MAX]
+    new = [x for x in result.kept(r, images) if x not in (left or ())][:result.KEPT_MAX]
     if new != (n.get("kept") or []):
         store.update_node(n["id"], kept=new)
 
@@ -752,13 +804,19 @@ def _note_purged(nid):
                        "kept": [result.clean(x, 80) for x in n.get("kept") or [] if isinstance(x, str)][:result.KEPT_MAX]})
 
 
-KEPT_KINDS = {"pkg": "pkg", "package": "pkg", "img": "img", "image": "img", "dir": "dir", "file": "file"}
+KEPT_KINDS = {"pkg": "pkg", "package": "pkg", "img": "img", "image": "img", "dir": "dir", "file": "file",
+              "image-used": "img_used", "image-failed": "img_failed"}       # Н-122: an image that stayed, and why
+KEPT_ORDER = ("pkg", "img", "img_used", "img_failed", "dir", "file")
 KEPT_EACH = 6
+KEPT_TRIED = ("image-used", "image-failed")      # REV-RC-33721 N2: the images Kaskad tried — a sentence of their own
 
 
-def kept_short(kept, each=KEPT_EACH):
-    """Н-78: W_LEFT («pkg:docker.io», «img:…», «dir:/…») for a person, briefly: by kind, the first ``each`` of a kind
-    and «и ещё N»; a list cut at KEPT_MAX ends «и другое»; a string of an unknown kind — as it is."""
+def kept_short(kept, each=KEPT_EACH, cut=None):
+    """Н-78: W_LEFT («pkg:docker.io», «image:…», «dir:/…») for a person, briefly: by kind, the first ``each`` of a kind
+    and how many more; a string of an unknown kind — as it is. Н-122: «пакеты a, b и ещё 26 пакетов, а также образы
+    Docker x; папки /y». A list cut at KEPT_MAX lost packages only (result.kept), so their count is «не меньше»; no
+    more packages to say it of — the end says the list may be incomplete. ``cut`` — whether the whole list was cut
+    (a part of it given: ``purge_lines``); none — by the length of ``kept``."""
     groups, other = {}, []
     for x in kept:
         k, _, v = x.partition(":")
@@ -766,28 +824,58 @@ def kept_short(kept, each=KEPT_EACH):
             groups.setdefault(KEPT_KINDS[k], []).append(v)
         else:
             other.append(x)
+    cut = len(kept) >= result.KEPT_MAX if cut is None else cut
+    said = []                                        # the cut is said once, by the packages
 
-    def few(names):
-        s = ", ".join(names[:each])
-        return s + (" " + tr("gw_nodes.kept.more", n=len(names) - each) if len(names) > each else "")
-    parts = [tr("gw_nodes.kept." + k, list=few(groups[k])) for k in ("pkg", "img", "dir", "file") if groups.get(k)]
+    def few(names, kind=None):
+        s, more = ", ".join(names[:each]), len(names) - each
+        if more <= 0:
+            return s
+        if kind != "pkg":
+            return s + " " + tr("gw_nodes.kept.more", n=more)
+        said.append(cut)
+        return s + " " + trn("gw_nodes.kept.more_pkg_cut" if cut else "gw_nodes.kept.more_pkg", more)
+    parts = [tr("gw_nodes.kept." + k, list=few(groups[k], k)) for k in KEPT_ORDER if groups.get(k)]
     if other:
         parts.append(few(other))
-    return "; ".join(parts) + (" " + tr("gw_nodes.kept.etc") if len(kept) >= result.KEPT_MAX else "")
+    out = parts[0] if parts else ""
+    if len(parts) > 1:
+        out = tr("gw_nodes.kept.also", first=parts[0], rest="; ".join(parts[1:]))
+    return out + (" " + tr("gw_nodes.kept.etc") if cut and not any(said) else "")
 
 
-def purge_lines(note):
+def purge_lines(note, here=False):
     """Н-78: the honest end of «Удалить всё с ноды» (a note of store.note_purged): what went — the products with their
-    users, the user kaskad and the mediator — and what stayed on the node by design (W_LEFT), briefly."""
+    users, the user kaskad and the mediator — and what stayed on the node by design (W_LEFT), briefly. ``here`` — the
+    panel's window, whose title names the node (Н-123, круг 15: by its name, the address under it and none in the stream
+    mode — so the first line has no address). REV-RC-33721 N2: the images Kaskad tried to remove and could not
+    («image-used:», «image-failed:») are not of «Kaskad это не трогает» — a line of their own."""
     prods = ", ".join(_title(p) for p in note.get("products") or []) or "—"
     kept = [x for x in note.get("kept") or [] if isinstance(x, str)]
-    return [tr("gw_nodes.purge.gone", host=note.get("host") or "?", products=prods),
-            tr("gw_nodes.purge.kept", what=kept_short(kept)) if kept else tr("gw_nodes.purge.kept_none")]
+    tried = {}
+    for x in kept:
+        k, _, v = x.partition(":")
+        if v and k in KEPT_TRIED:
+            tried.setdefault(k, []).append(v)
+    rest = [x for x in kept if not (x.partition(":")[2] and x.partition(":")[0] in KEPT_TRIED)]
+    out = [tr("gw_nodes.purge.gone_here", products=prods) if here else
+           tr("gw_nodes.purge.gone", host=note.get("host") or "?", products=prods)]
+    if rest or not tried:
+        out.append(tr("gw_nodes.purge.kept", what=kept_short(rest, cut=len(kept) >= result.KEPT_MAX)) if rest else
+                   tr("gw_nodes.purge.kept_none"))
+    if tried:
+        def few(names):
+            more = len(names) - KEPT_EACH
+            return ", ".join(names[:KEPT_EACH]) + (" " + tr("gw_nodes.kept.more", n=more) if more > 0 else "")
+        what = [tr("gw_nodes.purge.img_used", list=few(tried["image-used"]))] if tried.get("image-used") else []
+        what += [few(tried["image-failed"])] if tried.get("image-failed") else []
+        out.append(tr("gw_nodes.purge.images", what="; ".join(what)))
+    return out
 
 
 def purged_pub(note):
     """A note of a purge for the panel: the words of its end, no more."""
-    return {"id": note["id"], "host": note.get("host"), "at": note.get("at"), "lines": purge_lines(note),
+    return {"id": note["id"], "host": note.get("host"), "at": note.get("at"), "lines": purge_lines(note, here=True),
             "kept": len(note.get("kept") or [])}
 
 
@@ -945,6 +1033,7 @@ def add(opts, ui, runner=None, net=None, follow=True):
         info = _probe(root)
         check_facts(info, _now())
         store.update_node(nid, facts=dict(info["node"]), state="check")
+        _holder(opts, info, ui, nid, iid, host)      # NODE-RETAKE: the node of another Kaskad — taken only by consent
         if ui.what(opts, info):                      # the window of the panel: the choice after the probe (NODE-W1)
             check_choice(opts)
         present = [p for p in opts["products"] if info["products"].get(p)]
@@ -1013,7 +1102,10 @@ def add(opts, ui, runner=None, net=None, follow=True):
         line = kik.make(payload(iid, tag, built_at, lang, node_addr, pub, built["manifest_sha256"], shield, prods))
         task = {"schema": 1, "iid": iid, "nid": nid, "key": line, "tag": tag, "expires": built_at + TAG_TTL,
                 "created": built_at, "step": "check", "code": None, "detail": {}, "group": opts.get("group"),
-                "enrolled_before": False, "started": False, "tag_used": False, "exits": []}
+                "enrolled_before": False, "started": False, "tag_used": False, "exits": [],
+                # Н-128 (round 16): the exits this installation sets up (one per profile and family) — the head «Ставим N
+                # выходов» of the window opened from the header mark (it knows no choice); a task of before — none
+                "plan": sum(len(p.get("users") or ()) for p in prods)}
         with store.locked():
             store.save_task(task)
         # Ш4: the check of goInstaller from /run, removed by the same script
@@ -1028,7 +1120,8 @@ def add(opts, ui, runner=None, net=None, follow=True):
         # Ш5: the user kaskad and the mediator; root closed after the sign-in as kaskad works
         ui.seen("setup", {})                         # the window: no «Отмена» from here on (NODE-W1)
         ui.say(tr("gw_nodes.ui.setup"))
-        _setup(root, nid, iid, pub, created, opts.get("auth") == "key")
+        _setup(root, nid, iid, pub, created, opts.get("auth") == "key", take=opts.get("retake") is True)
+        _commit(root, nid, iid, opts.get("retake"))  # NODE-RETAKE: the installation goes on as this gateway's node
         root.close()
         root = None
         store.update_node(nid, enrolled=True, state="transfer")
@@ -1038,8 +1131,10 @@ def add(opts, ui, runner=None, net=None, follow=True):
         code = getattr(e, "ncode", None) or getattr(e, "code", "E_INTERNAL")
         detail = getattr(e, "detail", {}) if isinstance(getattr(e, "detail", None), dict) else {}
         _abort(root, nid, iid, opts.get("auth") == "key")
-        store.update_node(nid, state="refused" if code not in ("E_SETUP_FAILED",) else "failed", code=code,
-                          detail=detail)
+        if code == "E_NODE_PRESENT":                 # NODE-RETAKE: the same node under another address — it is in the
+            store.drop_node(nid)                     # list already: no second record (as _same_host, before a record)
+        else:
+            store.update_node(nid, state="refused" if refusal(code, detail) else "failed", code=code, detail=detail)
         log("refused", node=nid, iid=iid, code=code)
         raise NodeError(code, detail)
     except BaseException as e:
@@ -1064,6 +1159,20 @@ def add(opts, ui, runner=None, net=None, follow=True):
     elif follow:
         run(iid)
     return {"node": nid, "iid": iid}
+
+
+SETUP_REFUSALS = ("not_root", "who", "other_gateway", "user_exists", "user_foreign")
+
+
+def refusal(code, detail):
+    """A refusal (the record «refused»: nothing on the node changed, «Повторить» would not help) or a failure
+    («failed»). E_SETUP_FAILED is a refusal only for the steps the setup says before any write (REV-NODE-RETAKE nit 5):
+    not root, a command missing (``no_<cmd>``), who holds the node, another Kaskad's node, what one left, a foreign user
+    kaskad; the rest of Ш5 wrote and was put back — a failure."""
+    if code != "E_SETUP_FAILED":
+        return True
+    step = (detail or {}).get("step") if isinstance(detail, dict) else None
+    return isinstance(step, str) and (step in SETUP_REFUSALS or re.match(r"\Ano_[a-z0-9]{1,16}\Z", step) is not None)
 
 
 _CHOICE_FLAGS = {"panel_port": "--gv-panel-port", "sub_port": "--gv-sub-port"}
@@ -1126,16 +1235,18 @@ def _take(root, nid, iid, pub, created, opts, info, ui, host):
         raise KaskadError(tr("gw_nodes.ui.cancelled"), code=USAGE)
     ui.seen("setup", {})                             # the window: no «Отмена» from here on
     ui.say(tr("gw_nodes.ui.setup"))
-    _setup(root, nid, iid, pub, created, opts.get("auth") == "key")
+    _setup(root, nid, iid, pub, created, opts.get("auth") == "key", take=opts.get("retake") is True)
     try:
         ex = manage.take(root, store.must(store.load(), nid), prods, fams, iid, ui)
     except NodeError as e:
         if e.ncode != "E_EXIT_ADD":
-            raise
+            raise                                    # NODE-RETAKE: not committed — _abort puts the management back
+        _commit(root, nid, iid, opts.get("retake"))  # the node stays this gateway's (its exits that went in)
         store.update_node(nid, enrolled=True, bound=True, state="exit_add_failed", code=e.ncode, detail=e.detail)
         store.update_task(iid, step="done")
         log("taken", node=nid, iid=iid, code=e.ncode)
         return
+    _commit(root, nid, iid, opts.get("retake"))      # NODE-RETAKE: the last step that may fail is behind
     store.update_node(nid, enrolled=True, bound=True, state="legs", group=opts.get("group"))
     ok = check_legs(ex)
     store.update_node(nid, state="ready" if ok else "leg_down", code=None if ok else "E_LEG_DOWN")
@@ -1205,7 +1316,52 @@ def _probe(sess):
     info = result.info(doc)
     if info is None:
         raise NodeError("E_RESULT_INVALID", {"action": "probe"})
+    info["who"] = who(out)
     return info
+
+
+WHO_LINE = re.compile(r"\AKASKAD-WHO (none|here) (-|n-[0-9a-f]{8}) (none|left|foreign)\Z")
+
+
+def who(out):
+    """NODE-RETAKE: who holds the node, by the probe's line «KASKAD-WHO …» (scripts._WHO) -> {"node": "here"|"none",
+    "nid": the nid of its node.json or None, "user": "none"|"left"|"foreign"}. Only these fixed words are taken (an
+    answer of the node is foreign: a word off the list — the line is not there); no line — nothing known (the setup
+    refuses by the same rule on the node itself)."""
+    for x in (out or b"").decode("utf-8", "replace").splitlines():
+        m = WHO_LINE.match(x.strip())
+        if m:
+            return {"node": m.group(1), "nid": None if m.group(2) == "-" else m.group(2), "user": m.group(3)}
+    return {"node": "none", "nid": None, "user": "none"}
+
+
+def _holder(opts, info, ui, nid, iid, host):
+    """NODE-RETAKE, after the probe and before the choice: the node holds node.json of another Kaskad, or what one left
+    (the user kaskad of the profile «left») — the person is asked «Забрать её?» (the CLI: ``--retake``); «да» — the
+    setup runs with ``take`` (scripts.setup), the consent goes into the record of the node and the journal (who, when;
+    no secret); «нет» — cancelled, nothing on the node changed. A user kaskad not of that profile — a refusal now, the
+    node untouched. node.json of a node of this gateway (another address of it) — «уже добавлена»."""
+    w = info.get("who") or {}
+    mine = w.get("nid") and next((n for n in store.load()["nodes"] if n["id"] == w["nid"]), None)
+    if mine:                                         # its own words (nit 4): not «второй продукт»
+        raise NodeError("E_NODE_PRESENT", {"host": result.clean(mine.get("host"), 80), "node": mine["id"],
+                                           "why": "same"})
+    if w.get("user") == "foreign":
+        raise NodeError("E_SETUP_FAILED", {"step": "user_foreign"})
+    if w.get("node") != "here" and w.get("user") != "left":
+        opts["retake"] = False                       # nobody holds it: --retake given before takes nothing over
+        return
+    # «other» — node.json of another Kaskad; «left» — only what one left (nit 2: «осталась от прежнего Kaskad»)
+    was = "other" if w.get("node") == "here" else "left"
+    ui.seen("retake", {"was": was})                  # the window draws the words of this case
+    if opts.get("retake") is not True and ui.choose(
+            tr("gw_nodes.ui.retake_q" if was == "other" else "gw_nodes.ui.retake_left_q"),
+            [tr("gw_nodes.ui.retake_yes"), tr("gw_nodes.ui.cancel")], default=2, flag="--retake") != 1:
+        raise KaskadError(tr("gw_nodes.ui.cancelled"), code=USAGE)
+    opts["retake"] = True
+    by = opts.get("by") if opts.get("by") in ("cli", "panel") else "cli"
+    store.update_node(nid, retake={"by": by, "at": int(_now()), "was": was})
+    log("retake", node=nid, iid=iid, by=by, was=was)
 
 
 def _last(out):
@@ -1227,11 +1383,14 @@ def _check(sess, iid, installer, line):
         raise NodeError(e.code)
 
 
-def _setup(root, nid, iid, pub, created, key_auth):
+def _setup(root, nid, iid, pub, created, key_auth, take=False):
+    """Ш5. ``take`` (NODE-RETAKE: the person agreed to take the node of another Kaskad over) — the fixed flag of the
+    setup; the copy of the management before stays until ``_commit``, the caller's last step (until then any failure —
+    ``_abort`` → ``undo`` puts it back)."""
     src = scripts.agent_source()
     store.update_task(iid, setup_sent=True)          # its answer may be lost: _abort undoes by this mark
-    rc, out = root.call(["bash", "-s"], stdin=scripts.setup(nid, iid, pub, src, pub_fp(pub), int(created))
-                        .encode("ascii"), timeout=120)
+    rc, out = root.call(["bash", "-s"], stdin=scripts.setup(nid, iid, pub, src, pub_fp(pub), int(created),
+                                                            take=take is True).encode("ascii"), timeout=120)
     doc = _last(out)
     if not isinstance(doc, dict) or doc.get("ok") is not True:
         why = result.clean((doc or {}).get("message"), 40) if isinstance(doc, dict) else "answer"
@@ -1251,33 +1410,78 @@ def _setup(root, nid, iid, pub, created, key_auth):
         raise NodeError("E_SETUP_FAILED", {"step": "tail"})
 
 
+def _commit(root, nid, iid, take):
+    """NODE-RETAKE, the very last step of a take-over (``take`` — the setup ran with it; REV-NODE-RETAKE S2): the copy
+    of the management before (PREV) goes only when all else is done — after «Взять выходы» (manage.take, its E_EXIT_ADD
+    too) or right after Ш5 of an installation; any failure before it — ``_abort`` → ``undo`` puts that management back.
+    ``commit_sent`` goes into the task first: from here on ``_abort`` never undoes (PREV may be gone already, and the
+    undo by node.json would remove the management and the user kaskad of the Kaskad before) and keeps the key. A failure
+    or a lost answer of the commit itself takes nothing back: the node is this gateway's and works; the copy, if it
+    stayed, is inert (only ``undo`` of this nid restores it, and none comes after this add) — the next setup on the
+    node or ``unenroll`` removes it; the journal says it."""
+    if take is not True:
+        return
+    store.update_task(iid, commit_sent=True)
+    try:
+        rc, out = root.call(["bash", "-s"], stdin=scripts.commit(nid).encode("ascii"), timeout=30)
+        doc = _last(out)
+        done = isinstance(doc, dict) and doc.get("ok") is True
+    except (sshc.SshError, KaskadError):
+        done = False
+    # a warning, not a failure: the node is this gateway's and works (REV-LAYOUT-2LEVELS, scope C nit — E_SETUP_FAILED
+    # read as a failed take-over in the journal)
+    log("retaken", node=nid, iid=iid, code=None if done else "W_RETAKE_UNCONFIRMED", step=None if done else "retake")
+
+
 def _abort(root, nid, iid, key_auth):
     """A refusal or a failure before the service: the node keeps nothing of the gateway (К12 «до изменений»): the
-    setup undone (if it ran), the line kaskad-setup gone; the task and the package of the gateway removed."""
+    setup undone (if it ran), the line kaskad-setup gone; the task and the package of the gateway removed. A take-over
+    past its commit (``commit_sent``) is not undone and the key of the node stays: the node is this gateway's now, the
+    management before is gone for good (REV-NODE-RETAKE S2)."""
     t = None
     try:
         t = store.load_task(iid)
     except KaskadError:
         pass
+    taken = bool(t is not None and t.get("commit_sent"))
     if root is not None:
         try:
-            if t is not None and (t.get("setup_sent") or t.get("setup_done")):     # undo: only a node of this nid
+            if t is not None and (t.get("setup_sent") or t.get("setup_done")) and not taken:   # only a node of this nid
                 root.call(["bash", "-s"], stdin=scripts.undo(nid).encode("ascii"), timeout=60)
             if key_auth:
                 root.call(["bash", "-s"], stdin=scripts.tail(iid).encode("ascii"), timeout=30)
         except (sshc.SshError, KaskadError):
             pass
     store.drop_task(iid)
-    _forget_keys(nid)
+    if not taken:
+        _forget_keys(nid)
 
 
 # ── list, show, retry, del ────────────────────────────────────────────────
 
+def exit_where(e):
+    """«AmneziaWG 2.0 · 192.0.2.10:51820», «VLESS · [2001:db8::1]:443» — the name the pool gives a line of a node that has
+    no name of its own (exits.set_where), by the node's answer (``kind``, ``line``, ``host``, ``port``, checked by
+    result.py): kept in the record from the moment the exit is made (Н-112, Н-123, круг 15: until the pool row came, and
+    again while «Удалить всё с ноды» took the rows away, the panel and the wizard showed the inner name «k-<iid8>-awg2-v4»).
+    Without the line or the port (a record of an older version) — the kind and the address only."""
+    from .. import exits as gx
+    kind, line = e.get("kind"), e.get("line")
+    title = (gx.key_title("awg", line if line in ("1.0", "1.5", "2.0", "3.1") else "") if kind == "awg"
+             else gx.proto_title("vless") if kind == "vless" else "")
+    host, port = e.get("host"), e.get("port")
+    host = host if isinstance(host, str) else ""
+    if host and isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536:
+        host = gx.host_port("%s:%d" % (host, port))
+    return result.clean(" · ".join(x for x in (title, host) if x), 120)
+
+
 def _exit_pub(n, e):
     fam = e.get("family") if e.get("family") in (4, 6) else None
     addr = e.get("addr") or ((n.get("addr4") if fam == 4 else n.get("addr6")) if fam else None)
+    where = e.get("where") if isinstance(e.get("where"), str) and e.get("where") else exit_where({"kind": e.get("kind"), "host": addr})
     return {"name": e["name"], "id": e.get("id"), "family": fam, "kind": e.get("kind"), "addr": addr,
-            "profile": e.get("profile") if isinstance(e.get("profile"), str) else None}
+            "profile": e.get("profile") if isinstance(e.get("profile"), str) else None, "where": where}
 
 
 def public(n, snap=None):
@@ -1374,6 +1578,36 @@ def halted(task):
     return bool(task.get("halt") or (task.get("step") == "cleanup" and task.get("cleanup_code")))
 
 
+STALL_S = 15 * 60                   # REV-NODE-HDR: a task not written this long — systemd is asked if its service lives
+
+
+def _quiet(task, runner):
+    """The half of ``stalled`` that asks nobody: the task is not ended, not halted and not written for STALL_S — only
+    then systemd is worth asking (``delete`` refuses a node whose service works at once, without a mark, Н-121)."""
+    if runner is None or not isinstance(task, dict) or halted(task) or task.get("step") in ("done", "failed"):
+        return False
+    up, iid = task.get("updated"), task.get("iid") or ""
+    return isinstance(up, (int, float)) and not isinstance(up, bool) and _now() - up >= STALL_S \
+        and bool(store.IID.match(iid))
+
+
+def stalled(task, runner):
+    """REV-NODE-HDR: the service of a task killed hard (SIGKILL, OOM; ``kaskad-exit-node@.service`` has Restart=no)
+    leaves the task at a working step and the node «ставится» («удаляется») for ever. Stalled: the task is not ended,
+    not halted, not written for STALL_S, and its unit is enabled (``service_start``; an install of ``add --foreground``
+    runs in its own process, no unit — never stalled) but neither active nor starting. A live long step keeps its unit
+    active — never misjudged; the age keeps ``systemctl`` off the usual list. No runner, no answer — not stalled."""
+    if not _quiet(task, runner):
+        return False
+    iid = task["iid"]
+    try:
+        res = runner.run(["systemctl", "show", "-p", "ActiveState", "-p", "UnitFileState", UNIT % iid], timeout=10)
+    except Exception:                                # noqa: BLE001 — a word of a list: never stops it
+        return False
+    props = dict(line.split("=", 1) for line in str(getattr(res, "out", "") or "").splitlines() if "=" in line)
+    return props.get("UnitFileState") == "enabled" and props.get("ActiveState") in ("inactive", "failed")
+
+
 def retry(ref, runner=None):
     """«Проверить снова»: the step of the node's last installation goes on (a cleaning, the exits, the legs). The
     marks of the halt are cleared BEFORE the service starts (Н-40): a command waiting for the service (``retry``
@@ -1418,8 +1652,48 @@ def manual_text(code, users=None):
     return " ".join(words) or None
 
 
-def delete(ref, keep_exits=False, runner=None, purge=False):
-    """The node out of the gateway (U2, one question with two ways):
+DELETING_TTL = 30 * 60              # Н-110: a mark «удаляется» older than this is not believed
+
+
+@contextlib.contextmanager
+def _deleting(nid, marked=None):
+    """Н-110 (круг 14): the record of the node says it is being deleted while ``delete`` takes its exits off (tens of
+    seconds) — every page and every tab of the panel shows «удаляется», not «работает». The mark names the process doing
+    it; it goes when the deletion ends — the record gone, «purging» written, or a failure (never left «удаляется»).
+    Н-121 (круг 15): the mark is the first thing a deletion does, before anything that takes time (systemd, the node,
+    the pool); ``marked()`` — the caller is told at once (the panel wakes its pages: the other tabs re-read the nodes
+    now, not at their next look); it failing is a failure of the deletion like any other — the mark goes."""
+    store.update_node(nid, deleting={"pid": os.getpid(), "at": int(time.time())})
+    try:
+        if marked is not None:
+            marked()
+        yield
+    finally:
+        store.update_node(nid, deleting=None)       # the record gone (deleted): nothing to do
+
+
+def deleting(n):
+    """Н-110: is the node being deleted now — the mark of ``_deleting`` of a process still alive, not older than
+    DELETING_TTL (a process killed hard leaves no node «удаляется» for ever); a record without it (older Kaskad) — no."""
+    d = n.get("deleting") if isinstance(n, dict) else None
+    if not isinstance(d, dict):
+        return False
+    pid, at = d.get("pid"), d.get("at")
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in (pid, at)) or pid <= 0:
+        return False
+    if not 0 <= time.time() - at < DELETING_TTL:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:                                  # alive, another user's
+        pass
+    return True
+
+
+def delete(ref, keep_exits=False, runner=None, purge=False, marked=None):
+    """The node out of the gateway (U2, one question with two ways; ``marked`` — see ``_deleting``):
 
     «Убрать из Kaskad» (default): its exits out of the pool and their users off the products of the node
     (``user-del`` of our names), the mediator and the user kaskad off the node (unenroll); the products stay. With
@@ -1433,11 +1707,16 @@ def delete(ref, keep_exits=False, runner=None, purge=False):
     doc = store.load()
     n = store.must(doc, ref)
     t = store.load_task(n.get("iid") or "") if store.IID.match(n.get("iid") or "") else None
-    if t is not None and t["step"] not in ("done", "failed") and n.get("state") in RUNNING:
+    # a step of the node is being done: «delete» only when its service is dead (stalled). A task written lately — the
+    # service works: refused at once, no mark; a quiet one — systemd is asked (seconds) under the mark (Н-121)
+    working = t is not None and t["step"] not in ("done", "failed") and n.get("state") in RUNNING
+    if working and not _quiet(t, runner):
         raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))
     if purge:
-        return _purge(n, t, runner)
-    with store.node_op(n["id"], manage._busy):
+        return _purge(n, t, runner, working, marked)
+    with store.node_op(n["id"], manage._busy), _deleting(n["id"], marked):
+        if working and not stalled(t, runner):
+            raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))   # a dead service (stalled) — delete goes on
         if runner is not None and t is not None:
             runner.run(["systemctl", "disable", "--now", UNIT % t["iid"]], timeout=60)     # a service waiting (access)
         removed, left_users, reach = [], [], None
@@ -1480,13 +1759,15 @@ def delete(ref, keep_exits=False, runner=None, purge=False):
     return {"node": n["id"], "exits_removed": removed, "manual": manual, "purging": False}
 
 
-def _purge(n, t, runner):
+def _purge(n, t, runner, working=False, marked=None):
     from . import manage
     if n.get("installed_by_kaskad") is False:
         raise KaskadError(tr("gw_nodes.err.purge_taken"), code=USAGE)
     if t is None or t.get("take") or not manage.managed(n):
         raise KaskadError(tr("gw_nodes.err.purge_no_way"), code=USAGE)
-    with store.node_op(n["id"], manage._busy):
+    with store.node_op(n["id"], manage._busy), _deleting(n["id"], marked):
+        if working and not stalled(t, runner):
+            raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))   # as in ``delete``: asked under the mark
         if runner is not None:
             runner.run(["systemctl", "disable", "--now", UNIT % t["iid"]], timeout=60)     # a service waiting (access)
         from .. import ops

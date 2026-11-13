@@ -162,6 +162,7 @@ class EndToEnd(FlowCase):
         res, ui = self.add(families=[4, 6])
         t = store.load_task(res["iid"])
         self.assertEqual(t["step"], "done")
+        self.assertEqual(t["plan"], 2)              # round 16 Н-128: the task knows how many exits it sets up (v4 + v6)
         n = self.node(res["node"])
         self.assertEqual((n["state"], n["code"], n["enrolled"], n["bound"]), ("ready", None, True, True))
         self.assertEqual([e["name"] for e in n["exits"]],
@@ -298,6 +299,33 @@ class EndToEnd(FlowCase):
         self.assertEqual(n["state"], "ready")
         self.assertEqual(len(flow.HOOKS.added), 1)
         self.assertEqual(store.load_task(res["iid"])["step"], "done")
+
+    def test_the_node_names_its_exit_before_the_pool_has_it(self):
+        """Н-104 (круг 14): an exit's line was in the pool seconds before the node's record listed it — «Все выходы»
+        showed a lone «не проверен» exit outside the node. Now the record names the coming id first: at each
+        ``exit_add`` the owners of the pool already know it; the record ends with the ids the pool gave."""
+        hooks, seen = flow.HOOKS, []
+        real = hooks.exit_add
+
+        def spy(text, group):
+            want = hooks.coming(text)[0]
+            seen.append((want, (store.owners().get(want) or {}).get("kind")))
+            return real(text, group)
+        with mock.patch.object(hooks, "exit_add", spy):
+            res, _ui = self.add(products=["goamnezia", "govless"], gv_mode="pro", domain="vpn.example.com", families=[4, 6])
+        self.assertEqual(len(seen), 4)
+        self.assertEqual([k for _i, k in seen], ["node"] * 4, seen)
+        n = self.node(res["node"])
+        self.assertEqual([e["id"] for e in n["exits"]], [i for i, _k in seen])
+        self.assertEqual(set(store.owners()), set(i for i, _k in seen))
+
+    def test_a_refused_exit_leaves_no_coming_id(self):
+        """Н-104: the pool refuses the key — the coming id does not stay in the record of the node."""
+        flow.HOOKS.fail_add = True
+        res, _ui = self.add()
+        n = self.node(res["node"])
+        self.assertEqual((n["state"], n.get("exits") or []), ("exit_add_failed", []))
+        self.assertEqual(store.owners(), {})
 
     def test_same_node_again(self):
         """7.4 п. 8 offline: «Добавить» the same node again — E_PRODUCT_PRESENT before any password or ssh; another

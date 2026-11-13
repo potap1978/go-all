@@ -127,7 +127,7 @@
  "gw_trace.who.device": "Device “{name}”{user}",
  "gw_trace.who.inbounds_off": "its protocols are off — nothing to connect with",
  "gw_trace.who.new": "New device with default settings",
- "gw_trace.who.no_consent": "Russia direct is not on: no ⚠RU confirmation — everything goes through an exit for now",
+ "gw_trace.who.no_consent": "Russian sites direct is not on: no ⚠RU confirmation — everything goes through an exit for now",
  "gw_trace.who.no_inbounds": "no protocols — nothing to connect with",
  "gw_trace.who.no_lists": "no RoscomVPN lists yet — everything goes through an exit for now",
  "gw_trace.who.user": "New device of user “{name}”",

@@ -125,7 +125,13 @@ class ChromeTest(unittest.TestCase):
         g = self.r["grp"]
         self.assertEqual((g["scn"]["t"], g["scn"]["rows"]), ("Что будет при «Как раньше»", 0))   # не «Стандарт» — одной строкой
         self.assertEqual((g["pop"]["open"], g["pop"]["exp"], g["pop"]["closed"]), (True, "false", True))   # нажатие открыло, Esc закрыл
-        self.assertTrue(g["bp"].startswith("AmneziaWG и WireGuard — на уровень 1"))
+        # 3.3.7.21 (BRIEF-GROUP-LAYOUTS п. 8): «Разложить по протоколу» — шаблоны «Расстановки выходов» (все встроенные
+        # сервера — 7 с «По протоколам» владельца 13.11) на его месте над уровнями; «Свой шаблон» — кнопка под ними, не
+        # карточка выбора (REV-GROUP-LAYOUTS, придирка)
+        from kaskad.gw import layouts
+        self.assertEqual(g["bp"], "")
+        self.assertEqual((g["lay"], g["layAdd"]), (len(layouts.BUILTIN_IDS), 1))
+        self.assertEqual(len(layouts.BUILTIN_IDS), 7)
 
     def test_russian_part(self):
         v = self.r["ru"]

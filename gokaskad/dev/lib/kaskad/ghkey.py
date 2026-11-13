@@ -1,4 +1,4 @@
-"""The GitHub key of the node (a personal access token): the repository potap1978/go-all gives the
+"""The GitHub key of the node (a personal access token): the private repository anten-ka/kaskad-pro gives the
 AmneziaWG core (``bin/``) and the updates of gokaskad only with it.
 
 One order of lookup for everybody (install.sh ``kaskad_gh_token``, ``kaskad.gw.inbounds.awg.gh_token``):

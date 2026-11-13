@@ -8,7 +8,7 @@
                                                ``purged`` — «Удалить всё с ноды» that ended: what went, what stayed (Н-78)
     POST   /api/gw/nodes/add {host, port, auth}   a new add session -> {sid, state}; another going on — 409 busy
     POST   /api/gw/nodes/add/state {sid, since?}  the state of the session (``since`` — waits ≤ 4 s for a change)
-    POST   /api/gw/nodes/add/answer {sid, step, value}   fp | key | terms | confirm — the number of the option;
+    POST   /api/gw/nodes/add/answer {sid, step, value}   fp | key | retake | terms | confirm — the option number;
                                                what — the choice of the step «Что ставим» (web.what_opts)
     POST   /api/gw/nodes/add/password          text/plain «<sid>\\n<password>»: the body is read into a buffer here
                                                (body="stream"), the password goes to the session through its socket
@@ -49,19 +49,35 @@ def _task(n):
     return store.load_task(iid) if store.IID.match(iid) else None
 
 
-def _row(n, snap=None):
-    """A node for the panel: flow.public + where its installation is (no key, no access, no secret)."""
+def _row(n, snap=None, runner=None):
+    """A node for the panel: flow.public + where its installation is (no key, no access, no secret). ``runner`` — the
+    list asks systemd of a task gone quiet (flow.stalled): its service killed hard — the node «прервано» (an install)
+    or «не убрано» (the rollback of «Удалить всё с ноды») with «Проверить снова» and «Удалить», not «ставится» for ever."""
     p = flow.public(n, snap)
     t = _task(n)
+    purge = n.get("state") == "purging"              # «Удалить всё с ноды»: the rollback, not an installation
+    dead = n.get("state") in flow.RUNNING and flow.stalled(t, runner)
+    if dead:
+        n = dict(n, state="stuck" if purge else "check_again", code="E_SERVICE_DEAD", detail={})
+        p.update(state=n["state"], code=n["code"], text=flow.state_text(n))
     prog = (t or {}).get("progress") if t and t.get("step") == "wait" else None
-    if n.get("state") == "purging":                  # «Удалить всё с ноды»: the rollback, not an installation
+    if purge:
         t = None
     p.update(step=t["step"] if t else None, progress=prog if isinstance(prog, dict) else None,
              access="pending" if t and t["step"] == "access" else ("lost" if t and t.get("access_lost") else None),
-             running=n.get("state") in flow.RUNNING and not (t and flow.halted(t)), halted=bool(t and flow.halted(t)),
+             running=n.get("state") in flow.RUNNING and not (t and flow.halted(t)),
+             halted=bool(dead or (t and flow.halted(t))),
              addr4=n.get("addr4"), addr6=n.get("addr6"), group=n.get("group"), created=n.get("created"),
-             ring=web.stage(n, t) if t else None)
+             ring=web.stage(n, t) if t else None,
+             # Н-128 (round 16): how many exits the installation sets up (the task's plan; a task of before — 0)
+             plan=_plan(t),
+             deleting=flow.deleting(n))              # Н-110: «удаляется» in every tab, from the start of the deletion
     return p
+
+
+def _plan(t):
+    v = (t or {}).get("plan")
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 99 else 0
 
 
 def _add_view():
@@ -71,12 +87,13 @@ def _add_view():
     return {"active": True, "step": st.get("step"), "host": (st.get("opts") or {}).get("host")}
 
 
-@route("GET", r"/api/gw/nodes")
+@route("GET", r"/api/gw/nodes", runs=True)          # REV-NODE-HDR: systemctl show of a task gone quiet (flow.stalled)
 def nodes_list(req):
     try:
         nodes = store.load()["nodes"] if store.exists() else []
         snap = flow.health_snapshot() if nodes else None    # the health of the exits — read once for every row
-        rows = [_row(n, snap) for n in nodes]
+        run = api.runner() if any(n.get("state") in flow.RUNNING for n in nodes) else None
+        rows = [_row(n, snap, run) for n in nodes]
         # Н-78: «Удалить всё с ноды» that ended — what went and what stayed (the window that started it says it)
         purged = [flow.purged_pub(x) for x in store.purged()] if store.exists() else []
     except KaskadError as e:
@@ -264,7 +281,10 @@ def node_del(req):
     mode = req.query.get("mode") or "kaskad"
     if mode not in ("kaskad", "purge") or (mode == "purge" and keep):
         raise HttpError(400, tr("gw_nodes.web.err.bad_field", field="mode"), code="bad")
-    res = _do(flow.delete, req.match.group("id"), keep_exits=keep, purge=mode == "purge", runner=api.runner())
+    # Н-121: the record says «удаляется» first — the streams of the panel are woken right then (``marked``), so every
+    # other tab re-reads the nodes at once, not when the first exit has left the pool
+    res = _do(flow.delete, req.match.group("id"), keep_exits=keep, purge=mode == "purge", runner=api.runner(),
+              marked=api._changed)
     out = {"ok": True, "node": res["node"], "exits_removed": res["exits_removed"], "manual": res["manual"],
            "purging": bool(res.get("purging"))}
     n = store.get(store.load(), res["node"]) if res.get("purging") else None

@@ -11,9 +11,14 @@
      busy     добавление уже идёт из другого окна (POST add — 409 busy)
      ufw      на ноде включён ufw с limit 22 — предупреждения шага «Что ставим»
      take     на ноде уже стоит goAmnezia Pro 1.0.14 — шаг «Что ставим» с «Взять выходы с установленного»
+     retake   NODE-RETAKE: нода подключена к другому Kaskad — после входа вопрос «Забрать её?» («Забрать ноду» / «Отмена»)
      u        как 1; у готовой ноды второй IPv6 (выдать выход goAmnezia Pro на нём — отказ feature:addr6), она взята
               с продукта (без «Удалить всё с ноды»), вход Kaskad не пускает (плашка Н-64), удаление выхода — нода не отвечает
      12       NODE-W5: двенадцать готовых нод с названиями и тегами (16 тегов — выбор тега списком), две — без названия
+     hdr      NODE-HDR: одна нода ставится, стоит на этапе 3 (время не идёт), название в 30 знаков — метка шапки
+     hdr2     как hdr и вторая нода «удаляется» (отметка сервера deleting) — «Ноды: 2 в работе» и список
+     hdrbad   одна нода «не поставилась», её установку видели (память панели в localStorage) — «нужна помощь»
+     hdrmix   как hdr и ещё нода, как hdrbad — «Ноды: 1 в работе · 1 нужна помощь»
    Без сцены — нод нет. Адреса — 192.0.2.x, домены — example.com.
    Мастер (setup/index.html?mock=1, NODE-WZ) берёт те же ответы: его адреса api/setup/ux/nodes… — это /api/gw/nodes…
    панели (kaskad.setup.web зовёт её же обработчики); выходы готовых нод — в ответе шага exits мастера (source: node).
@@ -39,7 +44,7 @@
 
   // ход установки ноды по времени от t0 (с): этапы как web.stage — передача 6 с, установка 8 с, выходы 3 с, связь 3 с
   function ringOf(n) {
-    var e = now() - n.t0, ex = n.exits.length;
+    var e = typeof n.freeze === 'number' ? n.freeze : now() - n.t0, ex = n.exits.length;
     if (n.fail) return { stage: 2, stage_part: 0.4, error: true, fact: ML('Установка остановилась', 'The installation stopped'), since: n.t0 };
     if (e < 6) { var mb = Math.round(e / 6 * 38); return { stage: 2, stage_part: Math.round(e / 6 * 1000) / 1000, error: false, fact: ML('Передано ' + mb + ' из 38 МБ', 'Sent ' + mb + ' of 38 MB'), since: n.t0 }; }
     if (e < 14) { var i = Math.min(11, Math.floor((e - 6) / 8 * 12)); return { stage: 3, stage_part: Math.round(i / 12 * 1000) / 1000, error: false, fact: ML('шаг продукта ' + i + ' из 12', 'product step ' + i + ' of 12'), since: n.t0 }; }
@@ -77,13 +82,15 @@
     var tx = STATE_TEXT[s.state] || ['', ''];
     var ex = n.purging ? [] : (done || r.stage >= 5 ? n.exits : []).map(function (e) {
       var a = xaddr(e, n);
-      return { name: e.name, id: e.id, family: /:/.test(a) ? 6 : 4, kind: /VLESS/.test(e.name) ? 'vless' : 'awg', addr: a, profile: /VLESS/.test(e.name) ? null : 'awg2' };
+      // как flow._exit_pub: name — внутреннее имя пользователя продукта на ноде (k-…-v4), where — имя строки пула (Н-112)
+      var vl = /VLESS/.test(e.name), fam = /:/.test(a) ? 6 : 4;
+      return { name: 'k-' + n.id.slice(2, 10) + '-' + (vl ? 'vless' : 'awg2') + '-v' + fam, where: e.name, id: e.id, family: fam, kind: vl ? 'vless' : 'awg', addr: a, profile: vl ? null : 'awg2' };
     });
     return { id: n.id, host: n.host, name: nameOf(n), tags: tagsOf(n), port: 22, state: s.state, code: n.fail ? 'E_TRANSFER' : null,
       text: ML(tx[0], tx[1]) + (n.fail ? ML(': файлы не дошли до ноды', ': the files did not reach the exit node') : ''),
       products: n.products, exits: ex, fp: n.fp, key_type: 'ed25519', iid: n.id.replace('n-', 'i-'),
       left: [], kept: [], step: s.step, progress: s.progress || null, access: s.step === 'access' && !n.taken ? 'pending' : null,
-      running: !!n.purging || (!n.fail && !done), halted: !!n.fail, addr4: n.addr4, addr6: n.addr6 || null, group: 'main', created: n.t0, ring: n.purging ? null : r,
+      running: !!n.purging || (!n.fail && !done), halted: !!n.fail, deleting: !!n.deleting, addr4: n.addr4, addr6: n.addr6 || null, group: 'main', created: n.t0, ring: n.purging ? null : r,
       installed_by_kaskad: !n.taken, managed: true, addrs: n.addrs || null,
       reach: n.noReach ? 'E_SSH_AUTH' : null, reach_text: n.noReach ? ML('нода не пустила Kaskad по его ключу — добавьте ноду заново', 'the node refused Kaskad’s key — add the node again') : null };
   }
@@ -101,6 +108,16 @@
     NODES.push(node('exit.example.com', '192.0.2.20', now() - 9));
   }
   if (scene === 'fail') NODES.push(node('192.0.2.30', '192.0.2.30', now() - 600, { fail: true }));
+  // NODE-HDR: метка хода в шапке — этап 3 без хода времени, длинное название (30 знаков: многоточие внутри метки)
+  if (scene === 'hdr' || scene === 'hdr2') NODES.push(node('192.0.2.60', '192.0.2.60', now() - 10, { freeze: 10, nm: ['Франкфурт-на-Майне · резерв 02', 'Frankfurt am Main · backup 002'] }));
+  if (scene === 'hdr2') NODES.push(node('192.0.2.61', '192.0.2.61', now() - 3600, { shown: true, deleting: true, nm: ['Стокгольм', 'Stockholm'] }));
+  if (scene === 'hdrbad' || scene === 'hdrmix') {
+    if (scene === 'hdrmix') NODES.push(node('192.0.2.60', '192.0.2.60', now() - 10, { freeze: 10, nm: ['Франкфурт-на-Майне · резерв 02', 'Frankfurt am Main · backup 002'] }));
+    var bad = node('192.0.2.62', '192.0.2.62', now() - 600, { fail: true, nm: ['Варшава', 'Warsaw'] });
+    NODES.push(bad);
+    // её установку видели (память панели «w»: вкладку закрыли во время установки) — поломку метка отметит при загрузке
+    try { g.localStorage.setItem('kaskad-node-help', JSON.stringify({ w: [[bad.id, 'inst']], h: [], a: [] })); } catch (e) { /* приватное окно */ }
+  }
   if (scene === '12') {
     [['192.0.2.10', ['Хельсинки · основная', 'Helsinki · main'], ['FI', 'Aeza', ['стрим', 'stream']]], ['exit.example.com', null, []],
       ['192.0.2.21', ['Стокгольм', 'Stockholm'], ['SE', 'Aeza']], ['192.0.2.22', ['Варшава', 'Warsaw'], ['PL', 'AdminVPS']],
@@ -121,7 +138,9 @@
     var e = now() - S.t;
     if (S.step === 'starting' && e > 0.8) set({ step: 'fp', phase: 'fp', waiting: true, fp: 'SHA256:' + hex(43), key_type: 'ed25519' }, ML('Ключ сервера получен', 'Got the server key'));
     else if (S.step === 'probe' && e > 1.5) {
-      if (scene === 'refuse') set({ step: 'refused', phase: 'what', waiting: false, code: 'E_PROBE_RAM', text: ML('На ноде меньше 1 ГБ памяти — рекомендуем от 2 ГБ', 'The exit node has less than 1 GB of memory — 2 GB or more is recommended') });
+      // NODE-RETAKE (?nodes=retake): нода подключена к другому Kaskad — вопрос «Забрать её?» до «Что ставим»
+      if (scene === 'retake' && !S.retaken) set({ step: 'retake', phase: 'login', waiting: true }, ML('Нода выхода подключена к другому Kaskad', 'The exit node is connected to another Kaskad'));
+      else if (scene === 'refuse') set({ step: 'refused', phase: 'what', waiting: false, code: 'E_PROBE_RAM', text: ML('На ноде меньше 1 ГБ памяти — рекомендуем от 2 ГБ', 'The exit node has less than 1 GB of memory — 2 GB or more is recommended') });
       else set({ step: 'what', phase: 'what', waiting: true, facts: { os: 'Debian 12', arch: 'x86_64', mem_mb: 1980, disk_free_mb: 18400, v4: [S.host.indexOf('example') >= 0 ? '192.0.2.40' : S.host],
         v6: ['2001:db8::40'], products: { goinstaller: scene === 'take' ? '1.3.2' : null, goamnezia: scene === 'take' ? '1.0.14' : null, govless: null }, ufw: { active: scene === 'ufw', limit22: scene === 'ufw' } } }, ML('Нода проверена', 'Exit node checked'));
     } else if (S.step === 'check' && e > 2) set({ step: 'setup', phase: 'setup', waiting: false }, ML('Настраиваю вход Kaskad на ноде', 'Setting up Kaskad’s access on the exit node'));
@@ -170,6 +189,12 @@
       } else {
         set({ step: 'probe', phase: 'login', waiting: false, line: null }, ML('Вхожу по ключу…', 'Signing in with the key…'));
       }
+      return json(200, { ok: true, state: pub() });
+    }
+    if (b.step === 'retake') {
+      if (Number(b.value) !== 1) { set({ step: 'cancelled', waiting: false }, ML('Отменено', 'Canceled')); return json(200, { ok: true, state: pub() }); }
+      S.retaken = true;
+      set({ step: 'probe', phase: 'login', waiting: false }, ML('Забираю ноду выхода…', 'Taking the exit node…'));
       return json(200, { ok: true, state: pub() });
     }
     if (b.step === 'what') {

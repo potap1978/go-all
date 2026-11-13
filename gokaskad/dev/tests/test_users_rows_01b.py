@@ -72,7 +72,7 @@ class StaticTest(unittest.TestCase):
         self.assertIn("function stChip(label, rowS, tone, tip)", app)
         self.assertIn('c.setAttribute("data-row", rowS)', app)
         self.assertIn(".gx-xt--k1 .gx-chip[data-row]::after { content: attr(data-row); }", read("people.css"))   # Д2 Б: во всех плотностях
-        for k, v in (("pp.k1.directR", "напрямую"), ("pp.k1.goneR", "удалён"), ("pp.k1.allOffR", "выключены"),
+        for k, v in (("pp.k1.directR", "напрямую"), ("pp.k1.goneR", "выход удалён"), ("pp.k1.allOffR", "выключены"),
                      ("pp.k1.devsOf", "Устройства пользователя «{name}»")):
             self.assertIn('"%s": "%s",' % (k, v), ru)
         for k in ("pp.k1.directR", "pp.k1.goneR", "pp.k1.allOffR", "pp.k1.devsOf"):

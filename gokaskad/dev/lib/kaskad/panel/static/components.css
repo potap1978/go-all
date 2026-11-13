@@ -353,6 +353,9 @@ select.gx-input { padding-right: 36px; appearance: none; -webkit-appearance: non
 .gx-search-in { display: flex; align-items: center; gap: 8px; min-width: 0; height: var(--h-md); padding: 0 12px; border-radius: var(--r-field); background: var(--field-background); box-shadow: var(--field-shadow); color: var(--text-2); }
 .gx-search-in:focus-within { box-shadow: inset 0 0 0 1px var(--accent-text), 0 0 0 3px var(--accent-soft); }
 .gx-search-in > input { flex: 1; min-width: 0; align-self: stretch; border: 0; background: transparent; color: var(--foreground); font: 400 var(--fs) var(--font); outline: none; }
+/* Н-105 (круг 14): рамка фокуса — одна, у поля (:focus-within выше); [data-hero] :focus-visible (tokens.css) сильнее
+   правила выше и рисовал ещё прямоугольник самого input за скруглённой рамкой */
+.gx-search-in > input:focus-visible { outline: none; }
 [data-device="phone"] .gx-search-in > input { font-size: max(1rem, 16px); }
 .gx-search-in > input[type="search"]::-webkit-search-cancel-button { cursor: pointer; }
 
@@ -577,6 +580,28 @@ select.gx-input { padding-right: 36px; appearance: none; -webkit-appearance: non
 .gx-nring__c { position: relative; display: grid; gap: 2px; max-width: 100px; text-align: center; }
 .gx-nring__t { font: 600 var(--fs-sm)/1.3 var(--font); color: var(--foreground); }
 .gx-nring__n { font: 400 var(--fs-sm)/1.3 var(--font); color: var(--text-2); font-variant-numeric: tabular-nums; }
+/* NODE-HDR (владелец 12.11): ход ноды выхода в шапке — метка формы метки связи (gx-chip, kk-conn), кнопкой; вместо точки —
+   то же кольцо этапов мелко (16 px, линия 2 px, зазоры шире); без этапов (удаление, «Добавить выход») кольцо крутится.
+   Форма — data-fit (ndHdrFit по месту в шапке, REV S1/N6): full — «Нода «Имя» · ставится · 3 из 5» (длинное имя
+   обрезает ndHdrCutName — без зазора перед кавычкой), what — «ставится · 3 из 5», stage — «3 из 5», count — число нод,
+   ring — одно кольцо. Наведение — как у кнопок шапки (фон на ступень светлее), у тонов — их цвет плотнее */
+.kk-ndh { position: relative; gap: 6px; border: 0; cursor: pointer; font-family: var(--font); transition: background var(--dur); }
+.kk-ndh[hidden] { display: none; }
+.kk-ndh::before { display: none; }
+.kk-ndh:hover { background: var(--surface-3); }
+.kk-ndh.gx-chip--danger:hover { background: color-mix(in oklab, var(--danger-soft), var(--danger-text) 14%); }
+.kk-ndh.gx-chip--success:hover { background: color-mix(in oklab, var(--success-soft), var(--success-text) 14%); }
+.kk-ndh:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.kk-ndh__r { width: 16px; height: 16px; flex: none; }
+.kk-ndh__r .gx-nring__s, .kk-ndh__r .gx-nring__p { stroke-width: 16; }
+.kk-ndh__r.is-spin { animation: gx-spin 1.4s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .kk-ndh__r.is-spin { animation: none; } }
+.kk-ndh__t, .kk-ndh__w, .kk-ndh__g, .kk-ndh__c { display: none; min-width: 0; white-space: nowrap; }
+.kk-ndh[data-fit="full"] .kk-ndh__t { display: inline-flex; }
+.kk-ndh[data-fit="what"] .kk-ndh__w, .kk-ndh[data-fit="stage"] .kk-ndh__g, .kk-ndh[data-fit="count"] .kk-ndh__c { display: inline; }
+.kk-ndh__t > span { flex: none; white-space: pre; }
+.kk-ndh__t > .kk-ndh__n { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kk-ndh__g, .kk-ndh__c { font-variant-numeric: tabular-nums; }
 .gx-step.is-done .gx-step__n { background: var(--success-soft); color: var(--success-text); }
 .gx-step-sep { color: var(--text-3); }
 .gx-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
@@ -721,6 +746,9 @@ select.gx-input { padding-right: 36px; appearance: none; -webkit-appearance: non
 .gx-menu__item { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px 0 10px; border: 0; border-radius: var(--r-tag); background: transparent; color: var(--foreground); font: 500 var(--fs-sm) var(--font); text-align: left; white-space: nowrap; cursor: pointer; }
 .gx-menu__item > .gi { flex: none; color: var(--text-2); }
 .gx-menu__item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* NODE-HDR: длинная подпись пункта со значением справа (gx-menu__k) — многоточием внутри меню, а не за его краем
+   (пункт — элемент сетки: без min-width 0 он шире меню по длине подписи) */
+.gx-menu__item { min-width: 0; }
 .gx-menu__item:hover:not([disabled]), .gx-menu__item:focus-visible { background: var(--surface-2); }
 .gx-menu__item[disabled] { opacity: var(--disabled-opacity); cursor: not-allowed; }
 .gx-menu__item--danger, .gx-menu__item--danger > .gi { color: var(--danger-text); }
@@ -782,8 +810,17 @@ html[lang="en"] noscript .kk-ns-sep, html[lang="ru"] noscript .kk-ns-sep { displ
 .kk-rn__dup[hidden] { display: none; }
 .kk-rn__err { color: var(--danger-text); }
 .kk-rn__n { color: var(--text-3); white-space: nowrap; }
-.kk-rn-dlg .kk-rn, .kk-rn-dlg .kk-rn__edit { display: flex; width: 100%; }
-.kk-rn-dlg .kk-rn__in { width: 100%; flex: 1 1 100%; }
+.kk-rn-dlg .kk-rn { display: flex; width: 100%; }
+/* окно имени (круг 15, Н-115): поле; под ним — «Показывать адрес» слева и счётчик справа; ошибка; кнопки окна — справа
+   своей строкой (раньше счётчик, «Отмена» и «Сохранить имя» шли одной строкой под полем, сброс — отдельно, без вида
+   кнопки). Пустые строки сетки не дают зазора: отступы — полями, не row-gap */
+.kk-rn-dlg .kk-rn__edit { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "in in in" "rs n n" "msg msg msg" ". no ok"; column-gap: 8px; row-gap: 0; align-items: center; }
+.kk-rn-dlg .kk-rn__in { width: 100%; grid-area: in; }
+.kk-rn-dlg .kk-rn__n { grid-area: n; justify-self: end; margin-top: 6px; }
+.kk-rn-dlg .kk-rn__reset { grid-area: rs; justify-self: start; margin-top: 6px; margin-left: -8px; }
+.kk-rn-dlg .kk-rn__dup, .kk-rn-dlg .kk-rn__err { grid-area: msg; margin-top: 8px; }
+.kk-rn-dlg .kk-rn__no { grid-area: no; margin-top: 16px; }
+.kk-rn-dlg .kk-rn__ok { grid-area: ok; margin-top: 16px; }
 .kk-rnh { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .kk-rnh > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .kk-rnb { flex: none; opacity: .7; }

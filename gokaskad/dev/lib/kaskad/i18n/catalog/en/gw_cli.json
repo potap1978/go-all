@@ -398,6 +398,7 @@
  "gw_cli.pol.night": "Night rebalancing: {how}",
  "gw_cli.pol.night_at": "yes, at {at}",
  "gw_cli.pol.nt.first": "to the first tier",
+ "gw_cli.pol.nt.layout": "by the layout template “{name}”",
  "gw_cli.pol.nt.last": "to the last tier",
  "gw_cli.pol.nt.last_ru": "each as its own tier at the end",
  "gw_cli.pol.nt.tier": "to the tier “{tier}”",

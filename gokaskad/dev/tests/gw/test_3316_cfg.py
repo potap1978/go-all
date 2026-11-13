@@ -693,6 +693,7 @@ class GuardTest(unittest.TestCase):
         ("gw/ops.py", "status"): "the status of the rules of RoscomVPN",
         ("gw/policy.py", "_norm_group"): "the rules of a group of the exit policy",
         ("gw/policy_ops.py", "group_add.mutate"): "«fail» of a new group of the exit policy",
+        ("gw/policy_ops.py", "layout_save.change"): "the level rules of a layout template (3.3.7.21), not a route",
         ("gw/xray.py", "_strip"): "the routing rules of the config of xray",
         ("gw/trace.py", "trace.finish"): "«via» of a line of the answer of the trace",
         ("gw/hostping.py", "_learn"): "«via» of a probe of the host (dns / ping)",

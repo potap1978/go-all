@@ -1233,6 +1233,16 @@
     if (p.port.random && !busy && !p.installed) return t("pr.portAuto", { t: p.title });
     return (busy && p.port.free ? p.port.free : p.port.port) + "/" + arr(p.port.protos).join(",");
   }
+  function ghCard(gh, after) {
+    const u = ui("gh"), res = S.res["github-key"];
+    const save = async (force) => { const r = await step("github-key", { key: (u.key || "").trim(), force: !!force }); if (r.ok) { u.key = ""; if (after) after(); } };
+    const missing = gh.state === "none";
+    const kids = [cardHead(missing ? t("pr.ghMissing") : t("pr.ghBad"), missing ? t("pr.ghMissingS") : t("pr.ghBadS"), { icon: "key", tone: "warning" }),
+      h("div", { class: "qs-field__row" }, input("gh-key", u.key, (v) => { u.key = v; }, { mono: true, ph: matchMedia("(max-width: 400px)").matches ? "github_pat_…" : t("pr.ghPh"), aria: t("pr.ghPh"), bad: !!(res && !res.ok), enter: () => save(false), type: "password" }),
+        btn(t("c.check"), "tertiary", () => save(false), { busy: !!S.busy["github-key"], disabled: !(u.key || "").trim(), k: "gh-check" }))];
+    if (res) kids.push(res.ok ? note(res.state === "partial" ? "warning" : "success", res.state === "partial" ? res.text : t("pr.ghSaved")) : resNote(res, { onAction: (a) => save(!!a.force) }));
+    return card({ "data-hl-target": "gh" }, kids);
+  }
   VIEW.protocols = () => {
     const pend = modePending();
     if (pend) return pend;
@@ -1278,6 +1288,7 @@
     const ports = chosen.map(portText).filter(Boolean).join(" · ");
     main.push(h("p", { class: "qs-small qs-line qs-ports", "data-hl-target": "summary", title: ports || null }, h("span", { class: "qs-dot", "data-tone": "warning" }, icon("shield", 12)),
       h("span", { text: ports ? t("pr.fw") : t("pr.pickOne") })));
+    if (awg && gh.ask) main.push(ghCard(gh, () => reload("protocols-plan")));
     if (done && u.view === "pick") main.push(resNote(done, { ok: false }));
     const todo = chosen.filter((p) => !p.installed);
     // «Пропустить» — пока «Дальше» значит «Установить» (или закрыта): пропуск идёт дальше без установки
@@ -1450,7 +1461,8 @@
     const kit = window.KaskadNodeHost.kit({ t: nt, fmtDur: mmss, layer: (on) => { S.nodeWin = on; render(); } });
     return Object.assign(kit, { t: nt, tn: (key, n, vars) => fill(plural(n, nt(key)), Object.assign({ n }, vars)), api: NODE_API,
       exits: () => arr(exitsData() && exitsData().exits), loadExits: () => RELOAD.exits(), groups: () => [],
-      onClosed: () => { S.nodeWin = false; reload("exits"); reload("nodes"); render(); } });
+      onClosed: () => { S.nodeWin = false; reload("exits"); reload("nodes"); render(); },
+      onRefused: () => {} });                       // Н-138 (круг 16): метки хода в шапке у мастера нет — нечего гасить
   }
   // o.again = {host, port} — окно сразу на этот адрес (Н-99); кнопка зовёт без него (событие нажатия — не o)
   function openNodeWin(o) {
@@ -1468,8 +1480,13 @@
   function nodeUxRow(n, d) {
     const pool = arr(d && d.exits), mine = arr(n.exits).map((e) => pool.find((x) => x.id === e.id)).filter(Boolean);
     const live = mine.filter((x) => x.usable).length, ring = n.ring || {};
+    // Н-101: новый выход до первых настоящих проверок (health «unknown») — «проверяется», как в панели, а не «не отвечает»
+    const checking = mine.some((x) => !x.usable && x.health === "unknown");
+    // Н-102: имена выходов — как в списках выходов (строка пула: «VLESS · адрес»); пока строки нет — то же имя из записи
+    // ноды (where, Н-112: не внутреннее «k-…-v4» на 1–10 с)
     const row = { id: "node:" + n.id, kind: "node", name: n.name || n.host, type: t("ex.nodeType"), noDel: true,
-      host: arr(n.exits).map((e) => e.name).filter(Boolean).join(", ") || arr(n.products).map((p) => (p && p.id === "govless" ? "goVLESS" : "goAmnezia Pro")).join(" · ") };
+      host: arr(n.exits).map((e) => (pool.find((x) => x.id === e.id) || {}).name || e.where || e.name).filter(Boolean).join(", ")
+        || arr(n.products).map((p) => (p && p.id === "govless" ? "goVLESS" : "goAmnezia Pro")).join(" · ") };
     if (nodeBad(n)) {
       // слово и причина сервера (state_text) и код; «Проверить снова»: отказ или откат установки (на ноде ничего
       // Kaskad не оставил) — окно на тот же адрес, новая сессия (запись отказа сервер убирает сам, flow._same_host);
@@ -1480,7 +1497,11 @@
         retry: anew ? () => openNodeWin({ again: { host: n.host, port: n.port } }) : () => NODE_API.retry(n.id).then(() => reload("nodes"), (e) => toast(e.message)) });
     }
     if (n.running || !mine.length) return Object.assign(row, { status: "wait", statusText: t("ex.nodeRun", { n: Number(ring.stage) || 1 }) });
+    if (!live && checking) return Object.assign(row, { status: "wait", statusText: t("ex.nodeCheck") });
     if (!live) return Object.assign(row, { status: "err", statusText: t("ex.nodeDown") });
+    // Н-111 (круг 15): часть выходов работает, остальные ещё не проверены — не зелёное «работают 3 из 4» (читалось как
+    // «один сломан»), а нейтральное «проверяются»
+    if (checking) return Object.assign(row, { status: "wait", statusText: t("ex.nodeSomeCheck", { a: live, n: mine.length }) });
     return Object.assign(row, { status: "ok", statusText: live === mine.length ? tn("ex.nodeUp", live).replace("{n}", live) : t("ex.nodeSome", { a: live, n: mine.length }) });
   }
   RELOAD.exits = async () => {                         // опрос: сбой одного ответа не стирает список ключей
@@ -1644,7 +1665,8 @@
     if (j) kids.push(liveList(t("ex.liveRun"), arr(j.items), { timer: true, started: j.started }), ...runningNote(j));
     // ключ GitHub для первого ключа AmneziaWG: карточка здесь, после ключа — та же попытка ещё раз (текст в поле)
     if (!j && add && add.error && add.error.code === "github_key") {
-      render();
+      kids.push(note("warning", t("ex.ghNeed"), add.error.text),
+        ghCard({ state: "none" }, () => { const again = u.ghRetry; S.res["exits-add"] = null; u.ghRetry = null; render(); if (again) again(); }));
     }
     const busy = jobRunning() && !j ? note("warning", t("ex.busyOther"), "", { icon: "clock" }) : null;
     if (busy) kids.push(busy);
@@ -1929,7 +1951,7 @@
     if (u.tplErr) {
       const e = u.tplErr.error || {};
       const again = () => loadTemplates(!!u.tplErr.more);
-      if (e.code === "github_key") out.push(note("warning", t("dm.tplErr"), e.text));
+      if (e.code === "github_key") out.push(note("warning", t("dm.tplErr"), e.text), ghCard({ state: "none" }, again));
       else out.push(resNote(u.tplErr, { retry: again }));
     }
     if (u.tplLoading === "list") out.push(h("p", { class: "qs-small", role: "status", "aria-live": "polite", text: tp ? t("c.loading") : t("dm.tplLoading") }));

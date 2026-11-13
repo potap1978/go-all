@@ -127,7 +127,7 @@ class ChromeTest(unittest.TestCase):
                                           "exits-touch-below", "exits-long-press", "exits-right", "exits-focus",
                                           "exits-sub-menu", "inbounds-press", "inbounds-restart",
                                           "exits-touch-hold", "exits-right-live", "flash", "flash-view", "settings-back", "share-copy", "sheet-swipe", "phone-ux", "phone-forms",
-                                          "sheet-low", "live-label"})
+                                          "sheet-low", "live-label", "exits-hover", "exits-seg-press"})
 
     def test_details_survive_the_redraw(self):
         """REV-ui1 З-3, UI-3 ч.2: раскрытая карточка не в HOLD_SEL — карточку собирают заново, раскрытая остаётся раскрытой по протоколу."""
@@ -195,6 +195,24 @@ class ChromeTest(unittest.TestCase):
         self.assertTrue(r["opened"] and r["kept"], r)
         self.assertTrue(r["closed"], "the question hangs without the human longer than 30 s: %s" % r)
         self.assertTrue(r["focusBack"], "closed by itself, the focus fell to body, not to the bin: %s" % r)
+
+    def test_a_question_under_the_pointer_waits(self):
+        """Stand round 15, Н-120: the pointer rests on the question (the person reads the warning) — 31 s without a click
+        or a key, the question is still there; it closed under the pointer, the rows below jumped up and «Удалить» hit
+        the next row. Without the pointer it closes after 30 s as before (exits-idle above)."""
+        r = self.rows["exits-hover"]
+        self.assertTrue(r["opened"], r)
+        self.assertTrue(r["hoverKept"], "the question under the pointer closed by itself: %s" % r)
+
+    def test_the_counters_wait_with_the_list(self):
+        """Stand round 15, Н-119: a press in «Все выходы» holds the whole list (the rows of the old data) — the counters
+        «Все · Работают …» over it drew the new data: «Все 3» over 4 rows. They wait with the list now."""
+        r = self.rows["exits-seg-press"]
+        self.assertEqual(r["del"], 200, r)
+        self.assertEqual(r["before"][0], r["before"][1], r)
+        self.assertEqual(r["mid"][0], r["mid"][1], "the counters ran ahead of the list held by a press: %s" % r)
+        self.assertEqual(r["mism"], 0, r)
+        self.assertEqual(r["after"], [r["before"][0] - 1] * 2, r)
 
     def test_a_click_below_a_warned_question(self):
         """The stand П8: a question with a warning line above, a real mouse on the bin of a tile below — the second opens."""

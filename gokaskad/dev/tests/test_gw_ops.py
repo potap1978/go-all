@@ -443,6 +443,8 @@ class PeopleTest(CliGwCase):
 
 
 class ExitsTest(CliGwCase):
+    CLEAN_LAYOUT = False        # 3.3.7.21: both exits in one level, as before the templates (layout: tests/*layouts*)
+
     def test_exits_list_and_the_watchdog(self):
         self.enabled_world()
         self.ok("gw", "inbound", "install", "wg")

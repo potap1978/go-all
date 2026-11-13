@@ -524,6 +524,17 @@ def _no_ranks(dec):
     dec = copy.deepcopy(dec)
     for g in dec["groups"].values():
         g.pop("ranks", None)
+
+    def words(x):                       # Н-136 (round 16): the place of a level in a push — words, not the choice
+        if isinstance(x, dict):
+            x.pop("from_n", None)
+            x.pop("to_n", None)
+            for v in x.values():
+                words(v)
+        elif isinstance(x, list):
+            for v in x:
+                words(v)
+    words(dec)
     return dec
 
 

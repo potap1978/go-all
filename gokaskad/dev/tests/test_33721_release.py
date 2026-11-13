@@ -87,24 +87,26 @@ class Release33721Test(unittest.TestCase):
 
     # ── the entry as a whole ───────────────────────────────────────────────────
 
-    def test_thirteen_items_both_languages(self):
-        """The exit nodes first (the window, the tree with its name and tags, the exits, the deletion, the take), then
-        the alarms, then SOCKS5, the torrents and «Обзор» in English."""
-        heads = {"ru": ("Окно «Добавить ноду выхода».", "Нода — дерево в «Все выходы», как в «Пользователях».",
+    def test_fifteen_items_both_languages(self):
+        """The exit nodes first (the window, the course in the header, the tree with its name and tags, the exits, the
+        deletion, the take), then the alarms, then SOCKS5, the torrents, «Обзор» in English and the exit layout of the
+        groups (NODE-HDR and GROUP-LAYOUTS each added one item — 15 after the merge of the two branches)."""
+        heads = {"ru": ("Окно «Добавить ноду выхода».", "Ход ноды — в шапке любого раздела.", "Нода — дерево в «Все выходы», как в «Пользователях».",
                         "Выдать и удалить выход ноды.",
                         "Удалить ноду — двумя путями.", "Взять выходы уже стоящего продукта.",
                         "Тревоги о сертификатах — только по делу.", "Тексты о сертификатах.", "Повторы TCP — с 10%.",
                         "Часы сервера — от 30 секунд.", "xray без устройств — не сбой.", "Активность SOCKS5.",
-                        "Торрент-трекеры и раздачи.", "«Обзор» на английском."),
-                 "en": ('The window "Add exit node".', 'An exit node is a tree in "All exits", as in "Users".',
+                        "Торрент-трекеры и раздачи.", "«Обзор» на английском.", "Расстановка выходов в группах."),
+                 "en": ('The window "Add exit node".', "An exit node’s course — in the header of every section.", 'An exit node is a tree in "All exits", as in "Users".',
                         "Give and delete an exit of an exit node.", "Delete an exit node — two ways.",
                         "Take the exits of a product already there.", "Certificate alarms — only when they matter.",
                         "The certificate texts.", "TCP retransmits — from 10%.", "The server clock — from 30 seconds.",
                         "xray without devices is no fault.", "SOCKS5 activity.", "Torrent trackers and transfers.",
-                        '"Overview" in English.')}
+                        '"Overview" in English.', "Exit layout in groups.")}
         for lang in ("ru", "en"):
             got = _bullets(self.raw[lang])
-            self.assertEqual(len(got), 13, lang)
+            self.assertEqual(len(got), 15, lang)
+            self.assertEqual(len(heads[lang]), 15, lang)
             for i, (b, h) in enumerate(zip(got, heads[lang])):
                 self.assertTrue(b.startswith(h), (lang, i, b[:60]))
         self.assertIsNone(re.search(r"[А-Яа-яЁё]", self.en_raw.split("**", 2)[2]), "Cyrillic in the English part")
@@ -139,9 +141,10 @@ class Release33721Test(unittest.TestCase):
                     except SystemExit as e:
                         self.fail("%s: %r (%s)" % (lang, span, e))
         self.assertEqual(seen, {"gw exit-node exit-add", "gw exit-node exit-del", "gw exit-node del",
-                                "gw exit-node add --take", "gw exit-node rename", "gw exit-node tag --set",
+                                "gw exit-node add --take", "gw exit-node add --retake", "gw exit-node rename",
+                                "gw exit-node tag --set",
                                 "ipcert status", "site status", "panel status", "panel public on", "gw status",
-                                "rules block torrent on"})
+                                "rules block torrent on", "gw policy"})
         self.assertEqual(flags, {"--product", "--addr", "--profile", "--local", "--keep-exits", "--purge", "--yes"})
         with contextlib.redirect_stderr(io.StringIO()):
             for argv in (["exit-add", "1", "--product", "govless", "--addr", "192.0.2.10"], ["exit-del", "1", "--local"],
@@ -266,7 +269,7 @@ class Release33721Test(unittest.TestCase):
         src = text("lib/kaskad/gw/cli_nodes.py")
         self.assertIn('ways.append((None, tr("gw_nodes.ui.cancel")))', src)
         self.assertIn("default=len(ways)", src)
-        self.assertIn('after: (d) => { ndPurgeSeen(d); ndPoll(d); }', text("lib/kaskad/panel/static/app.js"))
+        self.assertIn('after: (d) => { ndPurgeSeen(d); ndPoll(d); ndHdrSync(d); }', text("lib/kaskad/panel/static/app.js"))
 
     def test_take_the_exits_and_no_purge_of_them(self):
         """«Взять выходы с установленного» / `add --take`; a node taken so has no «Удалить всё с ноды» — the core
@@ -427,6 +430,26 @@ class Release33721Test(unittest.TestCase):
             self.assertIn("English", part)
         self.assertTrue(os.path.isfile(os.path.join(REPO, "tests", "test_n89_lang_switch.py")))
 
+    def test_exit_layouts(self):
+        """GROUP-LAYOUTS: the item names what the panel and the catalogs name — the place, the block, every built-in
+        template, «Применить» / «Вернуть как было», «Свой шаблон», the level «Остальные» (S1: a group is
+        not left without exits), the limits of the code, «Своя расстановка», the line of ``kaskadctl gw policy``."""
+        from kaskad.gw import layouts as L
+        for lang, q in LANGS:
+            part = self.item(lang, "Расстановка выходов в группах.", "Exit layout in groups.")
+            js, ep = _js(lang), _js(lang, "pages/exits-groups-i18n-%s.js")
+            words = [js["ex.tabGroups"], ep["ep.lay.title"], ep["ep.lay.apply"], ep["ep.lay.undo"], ep["ep.lay.add"],
+                     tr("gw_layouts.rest", lang), js["ex.groupMain"]]
+            words += [tr("gw_layouts.name." + i, lang) for i in L.BUILTIN_IDS]
+            for w in words:
+                self.assertIn(q % w, part, (lang, w))
+            self.assertIn(ep["ep.lay.ownArr"].split(":")[0], part)
+            for w in ("12", "10", "IPv4", "`kaskadctl gw policy`"):
+                self.assertIn(w, part, (lang, w))
+        self.assertEqual((L.MAX_LAYOUTS, L.MAX_RULES), (12, 10))
+        for lang in ("ru", "en"):   # the raw template (tr() without {name} raises under K3_TR_STRICT of k3_test.sh)
+            self.assertIn("{name}", _cat(lang, "gw_cli")["gw_cli.pol.nt.layout"], lang)
+
     # ── what is not promised; the entry of 3.3.7.19 ────────────────────────────
 
     def test_what_is_not_promised(self):
@@ -472,6 +495,35 @@ class Rollback33721Test(unittest.TestCase):
                       {"ru": "название и теги ноды", "en": "the name and the tags of an exit node"}[lang],  # NODE-W5
                       {"ru": "адрес и профиль выхода", "en": "the address and the profile of an exit"}[lang]):  # Н-92
                 self.assertIn(w, p, (lang, w))
+
+    def test_how_to_roll_back(self):
+        """Н-97 (круг 13): the section says HOW — the install.sh of 3.3.7.19 by the commit of its release, run over this
+        one, the branch unchanged (menu 11 offers 3.3.7.21 again); the commit is that release (its version line)."""
+        try:
+            p = subprocess.run(["git", "-C", REPO, "rev-parse", REV19 + "^{commit}"], capture_output=True, timeout=60)
+            v = subprocess.run(["git", "-C", REPO, "show", "%s:install.sh" % REV19], capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            raise unittest.SkipTest("no git")
+        if p.returncode != 0 or v.returncode != 0:
+            raise unittest.SkipTest("no commit %s" % REV19)
+        sha = p.stdout.decode().strip()
+        self.assertIn('\nKASKAD_VERSION="3.3.7.19"\n', v.stdout.decode("utf-8"))
+        url = "https://raw.githubusercontent.com/anten-ka/kaskad-pro/%s/install.sh" % sha
+        for lang, _q in LANGS:
+            p = self.part[lang]
+            for w in (url, "-o install.sh && chmod +x install.sh && ./install.sh", "`KASKAD_BRANCH`", "GH_TOKEN",
+                      {"ru": "меню 11 потом снова предложит 3.3.7.21", "en": "menu 11 offers 3.3.7.21 again"}[lang]):
+                self.assertIn(w, p, (lang, w))
+
+    def test_exit_layouts(self):
+        """GROUP-LAYOUTS: «Расстановка выходов» needs no step; what 3.3.7.19 does with it — checked on its code
+        (LayoutsOnTheCodeOf3319Test)."""
+        from kaskad.i18n import tr as _tr
+        for lang, q in LANGS:
+            p, ep = self.part[lang], _js(lang, "pages/exits-groups-i18n-%s.js")
+            for w in (ep["ep.lay.title"], _tr("gw_layouts.name.v4-only", lang), ep["ep.lay.apply"]):
+                self.assertIn(q % w, p, (lang, w))
+            self.assertIn({"ru": "обычно в последний уровень группы", "en": "usually into the last level of the group"}[lang], p)
 
     def test_the_torrents_and_socks5(self):
         """The switch and the SOCKS5 counters need no step: the update path of 3.3.7.19 runs gw apply with its own code
@@ -547,6 +599,72 @@ def _old_tree(dest):
     if arc.returncode != 0:
         raise unittest.SkipTest("git archive %s: %s" % (REV19, arc.stderr[-300:]))
     subprocess.run(["tar", "-x", "-C", dest], input=arc.stdout, check=True, timeout=120)
+
+
+LAYOUT_SIDE = r'''
+import json, os, sys
+import kaskad
+from kaskad.gw import policy as P
+io_dir = sys.argv[1]
+with open(os.path.join(io_dir, "in.json"), encoding="utf-8") as f:
+    inp = json.load(f)
+doc = P.normalize(inp["policy"])
+out = {"version": kaskad.__version__, "errors": P.validate(P.normalize(inp["policy"]), inp["pool"])[0]}
+P.place_new(doc, inp["pool"])
+out["tiers"] = dict((g["id"], [t["exits"] for t in g["tiers"]]) for g in doc["groups"])
+st = {"gen": 2, "gateway": {"exit_policy": inp["policy"]}}
+P.save(st, doc)
+saved = st["gateway"]["exit_policy"]
+out["layout"] = dict((g["id"], g.get("layout")) for g in saved["groups"])
+out["layouts"] = saved.get("layouts")
+with open(os.path.join(io_dir, "out.json"), "w", encoding="utf-8") as f:
+    json.dump(out, f, ensure_ascii=False)
+'''
+
+
+class LayoutsOnTheCodeOf3319Test(unittest.TestCase):
+    """«Как откатить», «Расстановка выходов»: the policy of 3.3.7.21 with the person's templates, a group of «Только
+    IPv4» that left an IPv6 exit out and a group on «Остальные» of the left-out ones (S1, ``fallback``) — on the code of
+    3.3.7.19 in a process of its own: no error; the left-out exit goes onto a level as a new exit (the last level of
+    the group of its key — here «Основная»); the templates and the template of each group kept."""
+
+    def test_rollback(self):
+        from kaskad.gw import layouts as L, policy as P
+        tmp = tempfile.mkdtemp(prefix="k33721-lay-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        old = os.path.join(tmp, "old")
+        os.makedirs(old)
+        _old_tree(old)
+        v4, v6, v6b = "e-0000000a01", "e-0000000a02", "e-0000000a03"
+        facts = {"exits": {v4: {"fam": "v4", "cls": "awg31", "node": "n1"}, v6: {"fam": "v6", "cls": "awg31", "node": "n1"},
+                           v6b: {"fam": "v6", "cls": "awg31", "node": "n2"}}, "nodes": ["n1", "n2"], "labels": {}}
+        doc = P.default_doc("standard")
+        doc["layouts"] = [{"id": "l-0a0b0c", "name": "Мой", "rules": [L.rule("v6", ["awg31"])]}]
+        doc["groups"][0]["tiers"][0]["exits"] = [v4, v6]
+        L.apply(doc, doc["groups"][0], "v4-only", facts, "ru")
+        g2 = P.default_group("g-0a0b0c", "abroad", "standard", name="Стриминг", exits=[v6b])
+        doc["groups"].append(g2)
+        L.apply(doc, g2, "v4-only", facts, "ru")
+        self.assertEqual((doc["groups"][0]["layout"]["out"], g2["layout"].get("fallback")), ([v6], True))
+        pool = [{"id": e, "role": "abroad", "kind": "awg", "version": "3.1"} for e in (v4, v6, v6b)]
+        io_dir = os.path.join(tmp, "io")
+        os.makedirs(io_dir)
+        with open(os.path.join(io_dir, "in.json"), "w", encoding="utf-8") as f:
+            json.dump({"policy": doc, "pool": pool}, f, ensure_ascii=False)
+        env = dict(os.environ, KASKAD_ROOT=os.path.join(tmp, "root"), KASKAD_LANG="ru",
+                   PYTHONPATH=os.path.join(old, "lib"))
+        env.pop("K3_TR_STRICT_LOG", None)
+        p = subprocess.run([sys.executable, "-c", LAYOUT_SIDE, io_dir], cwd=old, env=env, capture_output=True,
+                           text=True, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stderr[-4000:])
+        with open(os.path.join(io_dir, "out.json"), encoding="utf-8") as f:
+            res = json.load(f)
+        self.assertEqual(res["version"], "3.3.7.19")
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["tiers"], {"main": [[v4, v6]], "g-0a0b0c": [[v6b]]})   # back on the last level
+        self.assertEqual(res["layout"]["main"]["id"], "v4-only")                   # kept as it was
+        self.assertIs(res["layout"]["g-0a0b0c"]["fallback"], True)
+        self.assertEqual([x["id"] for x in res["layouts"]], ["l-0a0b0c"])
 
 
 class OnTheCodeOf3319Test(unittest.TestCase):
@@ -667,6 +785,23 @@ class OnTheCodeOf3319Test(unittest.TestCase):
             pub = flow.public(n, snap={})
         self.assertTrue(pub["installed_by_kaskad"])
         self.assertEqual([e["name"] for e in pub["exits"]], ["k-0c0c0c0c-awg2-v4"])
+
+
+class LayoutDetectorWaitsForTheWidthTest(unittest.TestCase):
+    """REV-RC-33721 (full run 13.11, «overview?tab=schedule 390 light ru: cut … Тёмная тема 379…419 в 72…378»): the
+    layout detector measured a view before the page handled its «resize» (Chrome dispatches it with the next frame) —
+    the desktop frame at 390. ``view`` now waits two frames and the panel's device of the width; its media query is the
+    panel's own PHONE_MQ (a change of the breakpoint changes both)."""
+
+    def test_view_waits_and_the_phone_query_is_the_panels(self):
+        src = text("tools/k3_layout_check.mjs")
+        view = src[src.index("const view = async (w, h = 900) => {"):]
+        view = view[:view.index("\n};\n")]
+        self.assertIn("await js(VIEW_FRAMES)", view)
+        self.assertIn("await until(VIEW_DEVICE, 3000)", view)
+        self.assertIn("requestAnimationFrame(() => requestAnimationFrame(", src)
+        phone = re.search(r'const PHONE_MQ = "([^"]+)";', text("lib/kaskad/panel/static/app.js")).group(1)
+        self.assertIn('matchMedia("%s").matches ? "phone" : "desktop"' % phone, src)
 
 
 if __name__ == "__main__":

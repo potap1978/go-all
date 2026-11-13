@@ -4184,7 +4184,7 @@
    },
    "description": {
     "ru": "Подтвердить ⚠РФ без смены профиля (rules_status → rf.mode = legacy, need или rf.uncovered не пуст): «Россия напрямую» уже выбрана, согласия нет. Только с фразой, которую подтвердил человек",
-    "en": "Confirm ⚠RU without changing a profile (rules_status → rf.mode = legacy, need, or rf.uncovered not empty): “Russia direct” is chosen, there is no consent. Only with the phrase the human confirmed"
+    "en": "Confirm ⚠RU without changing a profile (rules_status → rf.mode = legacy, need, or rf.uncovered not empty): “Russian sites direct” is chosen, there is no consent. Only with the phrase the human confirmed"
    }
   },
   "rules_block": {

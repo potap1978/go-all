@@ -6,6 +6,7 @@
 //   overlap   — строки текста двух разных элементов налезают друг на друга (видимые части, с учётом обрезки);
 //   clipped   — текст обрезан без многоточия (overflow: hidden, scrollWidth > clientWidth);
 //   textcut   — строка текста вылезла из блока и срезана его краем (overflow: hidden у предка, не прокрутка);
+//   boxcut    — метка (.gx-chip) вылезла из строки и срезана её краем, без своего многоточия (круг 15, Н-115);
 //   ellipsis  — многоточие без title (полного текста не узнать);
 //   colhead   — заголовок колонки таблицы (role=columnheader) обрезан, даже с title: подпись колонки видна целиком
 //               («Замер…» вместо «Замеров» в «Обзор › Проверка сервера», REV-3377-final П-1);
@@ -54,11 +55,18 @@
 //               поиск, заголовок должен помещаться целиком на всех трёх «A A A» (стенд T-it1b Н-3, «Пол…»).
 //   headprio  — компьютер: заголовок раздела в шапке обрезан (многоточие), а поле поиска ещё не сжалось до значка —
 //               заголовок уступает место последним (З-1 REV-3313-final: на 1100 «Вид» уходил за край, а простое сжатие
-//               заголовка обрезало и короткие «Сводка», «Вид»).
+//               заголовка обрезало и короткие «Сводка», «Вид»). Метка хода ноды (#ndHdr, REV-NODE-HDR S1) не обрезает
+//               заголовок, целый без неё, и не сжимает до значка поле поиска (замер той же шапки с меткой и без).
 //   headbox   — компьютер: часть кнопки или поля шапки вылезла за свою кнопку по горизонтали или легла на соседнюю
 //               (Н-5 стенда 3.3.7.13: «⌘K» из сжатого поля поиска на «Онлайн» у «Пользователей» на 1100–1199).
 //   pname     — «Пользователи», компьютер: имя срезано (и на доли пикселя — ширина текста по Range), а метка группы
 //               рядом видна: метка уступает место первой (3.3.7.16, REV-3316-pull Н3, «Ма…» на 1440 «Средне»).
+//   egcols    — «Выходы › Группы», уровни группы (виды lay-tiers*, части ≥ 720 с шапкой колонок): у всех уровней группы
+//               колонки строк выхода на одном x (ручка, имя, полоска, число справа, устройства, выбор уровня, «⋯»),
+//               подписи шапки колонок — над своими колонками; метка ряда «Р1» строки ряда — с начала колонки «Выход»,
+//               причина — не ближе 6 px от метки (владелец 13.11: «P1 висит левее колонки и прижата к тексту»);
+//               ux2 (13.11): полоска — не дальше --ko-nmax + 8 от начала имени (на 2000 было ≈700 px пустоты), текст поля
+//               способа и уровня — целиком в поле (на 1280 «Лучший отк», «IPv6 · AWG :»).
 //   lvrow     — «Список групп» и «Шаблоны» (таблицы .lv-ugx, .lv-tpx): видимый текст ячейки вылез за строку по вертикали
 //               (у строки своя высота, ячейка растёт по тексту — детекторы обрезки этого не видят), имя шаблона — больше двух
 //               строк (стенд T-3316, 1440: «из шаблона «…»» в 4 строки поверх шапки, имя копии в 3 строки; вид &tpl=long).
@@ -217,13 +225,21 @@ const NOWL = "now=long";
 // 3.3.7.17 С3: «Домен и сайт › Общий порт 443» включён, с сайтом и TrustTunnel «на 443» (dev-mock ?sni=tt) — самая длинная
 // карточка: схема с разбором по имени, «Перед откатом версии» с командой, строка TrustTunnel
 const SNI = "site=on&sni=tt";
-const QS = ["", "site=long", "fw=long", UX, "rf=need", "rf=uncovered", "rf=full", ...HEALTH, DIAG_EMPTY, SCENE, RUG, RUG_E, ND, YOUNG, ...REL, X5, NOWL, SNI];
+// NODE-HDR (владелец 12.11): ход ноды выхода в шапке — метка с кольцом этапов (dev-mock-nodes ?nodes=hdr: нода ставится,
+// этап 3, название в 30 знаков — многоточие внутри метки, шапка не едет; на каждом разделе — свой заголовок); hdr2 — две
+// ноды: «Ноды: 2 в работе»; hdrmix — в работе и сломанная: «Ноды: 1 в работе · 1 нужна помощь»
+const NDH = ["nodes=hdr", "nodes=hdr2", "nodes=hdrmix"];
+// стенд круг 15 (Н-115): выбранный выход пользователя удалён (dev-mock ?gone=1) — у имени «Папы» число устройств и
+// «через «Основная»»; на 1920 метка была срезана краем строки имени без многоточия (boxcut)
+const GONE = "gone=1";
+const QS = ["", "site=long", "fw=long", UX, "rf=need", "rf=uncovered", "rf=full", ...HEALTH, DIAG_EMPTY, SCENE, RUG, RUG_E, ND, YOUNG, ...REL, X5, NOWL, SNI, ...NDH, GONE];
 const QS_PAGES = { "site=long": ["overview", "settings"], "fw=long": ["forwards"], [UX]: ["inbounds", "people", "exits", "exits?tab=keys", "settings?tab=bot"],
   "rf=need": ["overview", "rules", "rules?tab=lists", "people"], "rf=uncovered": ["rules"], "rf=full": ["overview", "rules"],
   ...Object.fromEntries(HEALTH.map((q) => [q, ["overview", "overview?tab=health"]])), [DIAG_EMPTY]: ["overview?tab=schedule"], [SCENE]: ["overview", "inbounds"],
   [RUG]: ["exits?tab=ru", "exits", "rules"], [RUG_E]: ["exits?tab=ru"],
   [ND]: ["overview", "overview?tab=sum", "overview?tab=now"], [YOUNG]: ["overview", "overview?tab=now"], ...Object.fromEntries(REL.map((q) => [q, ["overview?tab=now"]])),
-  [X5]: ["overview?tab=sum", "exits"], [NOWL]: ["overview?tab=now"], [SNI]: ["settings?tab=site"] };
+  [X5]: ["overview?tab=sum", "exits"], [NOWL]: ["overview?tab=now"], [SNI]: ["settings?tab=site"],
+  [NDH[0]]: PAGES.filter((p) => !/focus=|open=|show=/.test(p)), [NDH[1]]: ["exits", "forwards"], [NDH[2]]: ["people", "rules"], [GONE]: ["people"] };
 const NARROW = 360;                                       // UX-333 (повтор З2′): шапка блока команды на 360 обрезала подпись
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const CHROMES = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome",
@@ -376,7 +392,17 @@ ws.addEventListener("message", (ev) => { const m = JSON.parse(ev.data); if (m.id
 const cdp = (method, params = {}) => new Promise((ok, bad) => { const id = ++seq; wait.set(id, (m) => (m.error ? bad(new Error(method + ": " + m.error.message)) : ok(m.result))); ws.send(JSON.stringify({ id, method, params })); });
 const js = async (expr) => { const r = await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 300)); return r.result.value; };
 const until = async (expr, ms) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (await js(expr)) return true; } catch (e) { /* страница грузится */ } await sleep(150); } return false; };
-const view = (w, h = 900) => cdp("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: w < 600 });
+// REV-RC-33721 (full run 13.11): the override is answered before the page gets its «resize» — Chrome dispatches it with
+// the next frame, late under load — and a view measured the desktop frame at 390 («Тёмная тема 379…419 в 72…378»).
+// Two frames (the resize dispatched: the panel redraws in its handler at once; a frame that never comes — 1 s) and
+// the panel's device as the width says (PHONE_MQ of app.js; no panel on the page — nothing to wait for)
+const VIEW_FRAMES = `new Promise((r) => { const t = setTimeout(() => r(false), 1000); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r(true); })); })`;
+const VIEW_DEVICE = `(() => { const d = document.documentElement.dataset.device; return !d || d === (matchMedia("(max-width: 699.98px)").matches ? "phone" : "desktop"); })()`;
+const view = async (w, h = 900) => {
+  await cdp("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: w < 600 });
+  try { await js(VIEW_FRAMES); } catch (e) { /* the page is loading */ }
+  await until(VIEW_DEVICE, 3000);
+};
 // окно вытягивается по высоте содержимого: проверяется вся страница, а не первый экран (область .gx-main прокручивается)
 async function fit(w) {
   let h = 900;
@@ -569,6 +595,14 @@ const CHECK = `(() => {
       }
     }
   }
+  // метка, срезанная краем предка (стенд круг 15, Н-115: «через «Основная» на 1920 — край метки срезан строкой имени, без
+  // многоточия; текст метки — в ::after, обход текстов выше его не видит, а многоточие самой метки снимало проверку)
+  for (const e of document.querySelectorAll('.gx-chip')) {
+    if (skip(e) || !vis(e)) continue;
+    const k = hardClip(e.parentElement); if (!k) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width > 1 && (r.right > k.right + 1 || r.left < k.left - 1)) out.push(['boxcut', name(e), (e.textContent.trim() || String(getComputedStyle(e, '::after').content)).slice(0, 40) + ' x ' + Math.round(r.left) + '…' + Math.round(r.right) + ' в ' + Math.round(k.left) + '…' + Math.round(k.right)]);
+  }
   for (const L of lines.reduce((m, L) => { (m.get(L.p) || m.set(L.p, []).get(L.p)).push(L); return m; }, new Map())) {
     const [p, ls] = L, fs = parseFloat(getComputedStyle(p).fontSize) || 14;
     if (ls.length >= 4 && ls.filter((x) => x.q.right - x.q.left < fs * 2.5).length >= ls.length * 0.75) out.push(['column', name(p), ls[0].s + ' (' + ls.length + ' строк)']);
@@ -727,6 +761,22 @@ const CHECK = `(() => {
     if (!t || !f || !vis(t) || !vis(f) || t.scrollWidth <= t.clientWidth + 1) continue;
     const fw = f.getBoundingClientRect().width, fmin = parseFloat(getComputedStyle(f).minWidth) || 0;
     if (fw > fmin + 1) out.push(['headprio', '.gx-head .gx-h1', t.textContent.trim().slice(0, 40) + ' ' + t.scrollWidth + '>' + t.clientWidth + ', поле поиска ' + Math.round(fw) + ' > ' + fmin]);
+  }
+  // REV-NODE-HDR S1: метка хода ноды (#ndHdr) не обрезает заголовок раздела, целый без неё, и не сжимает до значка поле
+  // поиска, которое без неё — поле: та же шапка замеряется ещё раз с меткой, скрытой на время замера
+  for (const h of document.querySelectorAll('.gx-frame > header.gx-head')) {
+    const c = h.querySelector('#ndHdr'), t = h.querySelector('.gx-h1'), f = h.querySelector('.kk-hfind');
+    if (!c || !vis(c) || !t || !vis(t)) continue;
+    const m = () => ({ cut: t.scrollWidth > t.clientWidth + 1, tw: t.getBoundingClientRect().width,
+      fw: f && vis(f) ? f.getBoundingClientRect().width : null, fmin: f ? parseFloat(getComputedStyle(f).minWidth) || 0 : 0 });
+    const w = m(), d0 = c.style.display, y0 = h.dataset.ndYield;
+    c.style.display = 'none';
+    delete h.dataset.ndYield;                    // без метки шапке нечего уступать: «A A A» и тема — на месте
+    const o = m();
+    c.style.display = d0;
+    if (y0) h.dataset.ndYield = y0;
+    if (w.cut && !o.cut) out.push(['headprio', '#ndHdr', 'метка ноды обрезала заголовок «' + t.textContent.trim().slice(0, 30) + '» ' + Math.round(o.tw) + ' → ' + Math.round(w.tw)]);
+    if (w.fw !== null && o.fw !== null && w.fw <= w.fmin + 1 && o.fw > o.fmin + 1) out.push(['headprio', '#ndHdr', 'метка ноды сжала поле поиска до значка ' + Math.round(o.fw) + ' → ' + Math.round(w.fw)]);
   }
   // Н-5 стенда 3.3.7.13: потомок кнопки или поля шапки компьютера не выходит за свою кнопку по горизонтали и не ложится
   // на соседнюю — «⌘K» (aria-hidden: его строку overlap не видит) вылезал из сжатого поля поиска на «Онлайн» на 1100–1199.
@@ -906,8 +956,11 @@ const mapDoc = () => {
   }
   return { full: !process.env.K3_PAGES, groups, rules };
 };
+// K3_QS=a|b — только эти режимы мока у разделов («-» — без режима), например K3_QS='nodes=hdr|nodes=hdr2' (NODE-HDR)
+const QS_ONLY = process.env.K3_QS ? process.env.K3_QS.split("|").map((x) => (x === "-" ? "" : x)) : null;
 for (const lang of LANGS) for (const theme of THEMES) for (const qs of QS) for (const page of MAIN) {
   if (qs && !QS_PAGES[qs].includes(page)) continue;
+  if (QS_ONLY && !QS_ONLY.includes(qs)) continue;
   if (!mine()) continue;
   await view(WIDTHS[WIDTHS.length - 1]);
   await cdp("Page.navigate", { url: `${BASE}?mock=1&lang=${lang}${qs ? "&" + qs : ""}#${page}` }); await sleep(300);
@@ -1301,6 +1354,9 @@ if (!process.env.K3_PAGES || PS_ONLY || PAGES.includes("pset") || PAGES.includes
     const miss = await js(act);
     if (miss) { bad++; console.log(`FAIL pset:${name} ${w} ${theme} ${lang}: view | ${miss}`); continue; }
     await sleep(500);
+    // 13.11 (full run under load): the window opens by hero-pop (scale .96 → 1, .18 s); a Chrome starved of frames was
+    // measured at its first frame — 1152 of 1200 px, «Что изменится» 307 of 320. The window as it stays, not mid-way
+    await js(`(() => { for (const d of document.querySelectorAll('.gx-dlg')) for (const a of d.getAnimations()) { try { if (Number.isFinite(a.effect.getComputedTiming().endTime)) a.finish(); } catch (e) {} } return true; })()`);
     const found = [...(await js(CHECK)), ...(name.startsWith("wg+") || name.startsWith("v6row") ? [] : await js(PSGRID)), ...(name === "wg+hit" ? await js(NEED_CHECK) : []), ...(await measure(false, `pset:${name} ${w} ${theme} ${lang}`))]; runs++;
     await note("pset");
     for (const [kind, where, what] of found) { bad++; console.log(`FAIL pset:${name} ${w} ${theme} ${lang}: ${kind} | ${where} | ${what}`); }
@@ -1321,6 +1377,107 @@ if (!process.env.K3_PAGES || PS_ONLY || PAGES.includes("pset") || PAGES.includes
     await note("pset");
     for (const [kind, where, what] of found) { bad++; console.log(`FAIL ${page}&ps=pend ${w} ${theme} ${lang}: ${kind} | ${where} | ${what}`); }
     jsFail(`${page}&ps=pend ${w} ${theme} ${lang}`);
+  }
+}
+// 3.3.7.21 «Расстановка выходов» (BRIEF-GROUP-LAYOUTS п. 10): окно предпросмотра шаблона (уровни с выходами, «вне
+// уровней», сколько устройств переедет; у своего — «Изменить» и «Удалить»), его ошибка и окно «Свой шаблон» — на 8 ширинах
+// (700…2560: у телефона, уже 700 px, части «Группы» нет — app.js PAGES.exits.phone, skip: ["groups"]), RU и EN, обе темы. Блок карточек — в виде «Группы» [open] (карточки групп раскрыты). Мок dev-mock-layouts.js:
+// lay=v6x — у «Основной» уровни по «IPv6, затем IPv4», выходы по IPv6 есть; own — свой шаблон; err — прогон 500;
+// v6all — все выходы по IPv6: «Только IPv4» не находит выходов для уровней (REV-GROUP-LAYOUTS S1, строка-предупреждение).
+// «Свой шаблон» — кнопка под карточками ([data-eg-lay-add]): окно с правилами строками-сводками (6 правил шаблона группы
+// свёрнуты — lay-ed; lay-ed-open — первое раскрыто и добавлено новое, оно раскрыто сразу)
+const LAY_IDS = ["v6-first", "v6-proto", "v4-only", "stealth", "speed", "by-node", "even"];   // gw/layouts.BUILTIN, по порядку карточек
+const LAYOPEN = (k, done, then) => `(async () => { const w = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  for (let i = 0; i < 60 && !document.querySelector('.kk-eg-tog'); i++) await w(100);
+  const t = document.querySelector('.kk-eg-card .kk-eg-tog[aria-expanded="false"]'); if (t) { t.click(); await w(500); }
+  let l = null; for (let i = 0; i < 60 && !(l = document.querySelector('[data-eg-lay="main"]')); i++) await w(100);
+  if (!l) return 'нет блока «Расстановка выходов» у «Основной»';
+  const cs = [...l.querySelectorAll('[role="radio"]')], c = ${k === "add" ? "document.querySelector('[data-eg-lay-add=\"main\"]')" : "cs[" + k + "]"}; if (!c) return 'нет карточки ' + ${JSON.stringify(String(k))};
+  c.click(); for (let i = 0; i < 60 && !document.querySelector(${JSON.stringify(done)}); i++) await w(100);
+  if (!document.querySelector(${JSON.stringify(done)})) return 'окно не открылось: нет ' + ${JSON.stringify(done)};
+  ${then || ""}
+  return ''; })()`;
+// окно своего шаблона: первое правило раскрыть, добавить новое (раскрыто сразу)
+const LAY_ED_OPEN = `{ const d = [...document.querySelectorAll('.gx-dlg')].pop(); const tg = d.querySelector('[data-lay-tog="0"]'); if (tg) tg.click();
+  const add = [...d.querySelectorAll('.kk-eg-acts .ga-btn')].pop(); if (add) add.click(); await w(400); }`;
+const LAY_W = [700, ...W8.filter((x) => x >= 700)];
+// уровни (lay-tiers*) — ещё 1680 и 1920 (владелец 13.11: ширины 1280…2560, его — около 2000)
+const LAY_TW = [...LAY_W, 1680, 1920].sort((a, b) => a - b);
+// egcols: колонки уровней группы на одном x, метка ряда — с колонки «Выход» (см. шапку файла)
+const EGCOLS = `(() => { const out = [], L = (e) => { if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return r.width ? r : null; };
+  for (const blk of document.querySelectorAll('.kk-eg-blk')) {
+    const tiers = [...blk.children].filter((x) => x.classList && x.classList.contains('kk-eg-tier'));
+    if (!tiers.length || !tiers.some((t) => L(t.querySelector('.ko-ch')))) continue;           // узкая часть: своя сетка, шапки колонок нет
+    const col = {}, put = (k, x, where) => { if (x === null || x === undefined) return; (col[k] = col[k] || []).push([Math.round(x), where]); };
+    tiers.forEach((t, ti) => {
+      const ch = [...t.querySelectorAll('.ko-ch > span')].map(L), w = 'уровень ' + (ti + 1);
+      if (ch[1]) put('name', ch[1].left, w + ' шапка «Выход»');
+      t.querySelectorAll('.kk-eg-exit').forEach((r, ri) => { const wr = w + ' строка ' + (ri + 1), q = (s) => L(r.querySelector(s));
+        const g = q('.gx-grip'), n = q('.kk-eg-exit__n'), b = q('.ko-bar'), num = q('.ko-num'), d = q('.kk-eg-dev'), pw = q(':scope > .kk-eg-tier__pw'), m = q(':scope > .gx-menu-btn');
+        if (g) put('grip', g.left, wr); if (n) put('name', n.left, wr); if (b) put('bar', b.left, wr); if (num) put('num', num.right, wr);
+        if (d) put('dev', d.left, wr); if (pw) put('lvl', pw.left, wr); if (m) put('menu', m.left, wr); });
+      const nm = L(t.querySelector('.kk-eg-exit .kk-eg-exit__n')) || ch[1];
+      // ux2: имя — не шире --ko-nmax (полоска рядом с именем); выбранное в поле способа и уровня — целиком
+      // 22.5rem — --ko-nmax в styles.css (число здесь, а не из CSS: без переменной правило не выключается)
+      const nmax = 22.5 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+      t.querySelectorAll('.kk-eg-exit').forEach((r, ri) => { const n = L(r.querySelector('.kk-eg-exit__n')), b = L(r.querySelector(':scope > .ko-bar'));
+        if (n && b && b.left - n.left > nmax + 8 + 1.5) out.push(['egcols', '.ko-bar', w + ' строка ' + (ri + 1) + ': полоска в ' + Math.round(b.left - n.left) + ' px от имени (колонка «Выход» — не шире ' + Math.round(nmax) + ')']); });
+      const cv = document.createElement('canvas').getContext('2d');
+      t.querySelectorAll('.kk-eg-tier__pw select').forEach((sl) => { if (!L(sl)) return; const cs = getComputedStyle(sl), o = sl.options[sl.selectedIndex]; if (!o) return;
+        cv.font = cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily; const need = cv.measureText(o.text).width, room = sl.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+        if (need > room + 0.5) out.push(['egcols', '.kk-eg-tier__pw select', w + ': «' + o.text + '» не входит в поле: ' + Math.round(need) + ' px при ' + Math.round(room)]); });
+      t.querySelectorAll('.ko-why').forEach((y, yi) => { const rk = L(y.querySelector('.ko-rk')), tx = L(y.querySelector('.ko-why__t'));
+        if (rk && nm && Math.abs(rk.left - nm.left) > 1.5) out.push(['egcols', '.ko-why .ko-rk', w + ': метка ряда ' + (yi + 1) + ' не с колонки «Выход»: ' + Math.round(rk.left) + ' ≠ ' + Math.round(nm.left)]);
+        if (rk && tx && tx.left - rk.right < 6) out.push(['egcols', '.ko-why__t', w + ': причина ряда ' + (yi + 1) + ' прижата к метке: зазор ' + Math.round(tx.left - rk.right) + ' px']); });
+    });
+    for (const k of Object.keys(col)) { const xs = col[k], x0 = xs[0][0], bad = xs.find((x) => Math.abs(x[0] - x0) > 1);
+      if (bad) out.push(['egcols', k, 'колонка «' + k + '» не на одном x: ' + xs[0][1] + ' — ' + x0 + ', ' + bad[1] + ' — ' + bad[0]]); }
+  }
+  return out; })()`;
+const LAYTIERS = `(async () => { const w = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  for (let i = 0; i < 60 && !document.querySelector('.kk-eg-tog'); i++) await w(100);
+  const t = document.querySelector('.kk-eg-card .kk-eg-tog[aria-expanded="false"]'); if (t) { t.click(); await w(500); }
+  let h = null; for (let i = 0; i < 60 && !(h = document.querySelector('[data-ord-head]')); i++) await w(100);
+  if (!h) return 'нет уровней у «Основной»';
+  h.scrollIntoView({ block: 'start' }); await w(300); return ''; })()`;
+const LAY_DONE = '.gx-dlg [data-lay-prev] [data-lay-moved]';
+const LAYVIEWS = [["lay", LAYOPEN(LAY_IDS.indexOf("v6-first"), LAY_DONE), "lay=v6x"], ["lay-out", LAYOPEN(LAY_IDS.indexOf("v4-only"), LAY_DONE), "lay=v6x"],
+  ["lay-proto", LAYOPEN(LAY_IDS.indexOf("v6-proto"), LAY_DONE), "lay=v6x"],                 // владелец 13.11: прежние шесть уровней
+  ["lay-own", LAYOPEN(LAY_IDS.length, LAY_DONE), "lay=own"], ["lay-err", LAYOPEN(LAY_IDS.indexOf("speed"), '.gx-dlg [data-lay-prev] .gx-al'), "lay=err"],
+  ["lay-ed", LAYOPEN("add", '.gx-dlg [data-lay-rules] .kk-lay__rule'), "lay=v6x"],
+  ["lay-ed-open", LAYOPEN("add", '.gx-dlg [data-lay-rules] .kk-lay__rule', LAY_ED_OPEN), "lay=v6x"],
+  ["lay-fb", LAYOPEN(LAY_IDS.indexOf("v4-only"), '.gx-dlg [data-lay-prev] [data-lay-fallback]'), "lay=v6all"],
+  // уровни с именами от шаблона («Уровень 1 · IPv6 · AWG 3.1») без окна: в узкой части имя переносится, а не налезает
+  // на «Способ выбора» (700…820 — было наложение); окна нет — проверка окна LAY_CHECK не нужна (true в конце)
+  ["lay-tiers", LAYTIERS, "lay=v6x", true], ["lay-tiers-p", LAYTIERS, "lay=v6p", true],
+  ["lay-tiers-r", LAYTIERS, "ge=1", true]];   // доска групп: «IPv6» — два ряда («Р1», «Р2»), «Стриминг» — «По скорости» (egcols)
+// окно целиком в экране по ширине, подвал виден, у правил шаблона — фишки протоколов не наезжают на соседние
+const LAY_CHECK = `(() => { const out = [], d = [...document.querySelectorAll('.gx-dlg')].pop(); if (!d) return [['lay', '.gx-dlg', 'нет окна']];
+  const r = d.getBoundingClientRect(); if (r.left < -0.5 || r.right > innerWidth + 0.5) out.push(['lay', '.gx-dlg', 'окно шире экрана: ' + Math.round(r.left) + '…' + Math.round(r.right)]);
+  const f = d.querySelector('.gx-dlg__foot'); if (!f || !f.getClientRects().length) out.push(['lay', '.gx-dlg__foot', 'нет подвала']);
+  for (const b of d.querySelectorAll('.gx-dlg__foot .ga-btn')) if (b.scrollWidth > b.clientWidth + 1) out.push(['lay', '.gx-dlg__foot .ga-btn', 'слова кнопки «' + b.textContent.trim() + '» срезаны']);
+  for (const q of d.querySelectorAll('.kk-lay__cls .gx-quick')) { const bs = [...q.querySelectorAll('button')].map((b) => b.getBoundingClientRect());
+    for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) { const a = bs[i], b = bs[j];
+      if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) { out.push(['lay', '.kk-lay__cls', 'фишки протоколов наехали друг на друга']); i = bs.length; break; } } }
+  for (const c of d.querySelectorAll('.kk-lay__ex .gx-chip')) if (c.getBoundingClientRect().right > r.right + 0.5) { out.push(['lay', '.kk-lay__ex', 'имя выхода за краем окна']); break; }
+  return out; })()`;
+if (!process.env.K3_PAGES || PAGES.includes("lay") || PAGES.includes("exits?tab=groups")) for (const lang of LANGS) for (const theme of THEMES) {
+  for (const [name, act, q, page] of LAYVIEWS) for (const w of (page ? LAY_TW : LAY_W)) {
+    if (!mine()) continue;
+    // страница грузится на 1440 и сужается до ширины вида, как в основном обходе
+    await view(1440, 1000);
+    await cdp("Page.navigate", { url: `${BASE}?mock=1&lang=${lang}&${q}#exits?tab=groups` }); await sleep(300);
+    await js(`${FONT_LS}localStorage.setItem("kaskad-appearance-v1", JSON.stringify({ v: 3, theme: "${theme}" })); true`);
+    await cdp("Page.reload"); await sleep(600);
+    await until(`(() => { const p = document.querySelector('.gx-page:not([hidden])'); return !!p && p.children.length > 0 && !document.querySelector('#progress:not([hidden])') && !document.querySelector('.gx-skel') && !!document.querySelector('.kk-eg-tog'); })()`, 8000);
+    await view(w, 1000); await sleep(300);
+    const miss = await js(act);
+    if (miss) { bad++; console.log(`FAIL ${name} ${w} ${theme} ${lang}: view | ${miss}`); continue; }
+    await sleep(400);
+    const found = [...(await js(CHECK)), ...(page ? await js(EGCOLS) : await js(LAY_CHECK)), ...(await measure(false, `${name} ${w} ${theme} ${lang}`))]; runs++;
+    await note("lay");
+    for (const [kind, where, what] of found) { bad++; console.log(`FAIL ${name} ${w} ${theme} ${lang}: ${kind} | ${where} | ${what}`); }
+    jsFail(`${name} ${w} ${theme} ${lang}`);
   }
 }
 // 3.3.7.15 Д1 (сверка Claude Design, вопрос V2): подменю «Настроек» на 1440×900 влезает целиком — низ подменю не ниже низа

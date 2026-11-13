@@ -591,6 +591,14 @@
       // F14 «Разложить заново» (3.3.7.15): {dry: true} — кто переедет (ничего не пишет), {} — запрос сборщику: ответ сразу
       // {accepted}, итог — событием group_regrouped ленты; без rev (политика не меняется, повтор безвреден)
       regroup: (gid, b) => request("POST", "/api/gw/groups/" + enc(gid) + "/regroup", b),
+      // 3.3.7.21 «Расстановка выходов»: {layout, dry: true} — предпросмотр (без rev), {layout, rev} — применить
+      layout: (gid, b) => request("POST", "/api/gw/groups/" + enc(gid) + "/layout", b),
+    },
+    // свои шаблоны расстановки (3.3.7.21): {name, rules} без rev; удаление — группы с ним становятся «Своей расстановкой»
+    layouts: {
+      add: (b) => request("POST", "/api/gw/layouts", b),
+      edit: (lid, b) => request("PUT", "/api/gw/layouts/" + enc(lid), b),
+      del: (lid) => request("DELETE", "/api/gw/layouts/" + enc(lid)),
     },
     // 3.3.7.15 «Настройки › Сервер › Адреса» (F10–F13, F12а): документ страницы и записи ролей адресов. Каждая запись
     // несёт ver из чтения (иначе 400 ver_required, чужая правка — 409); 409 need: "confirm" — тот же запрос с yes: true
@@ -908,8 +916,10 @@
       id: String(n.id), host: String(n.host || ""), port: num(n.port) || 22, state: String(n.state || ""), code: n.code ? String(n.code) : "",
       text: String(n.text || ""), fp: String(n.fp || ""), keyType: String(n.key_type || ""), addr4: n.addr4 ? String(n.addr4) : "", addr6: n.addr6 ? String(n.addr6) : "",
       group: n.group ? String(n.group) : "", step: n.step ? String(n.step) : "", access: n.access ? String(n.access) : "", running: n.running === true, halted: n.halted === true,
+      deleting: n.deleting === true,                                     // Н-110: сервер удаляет ноду сейчас (любая вкладка)
       products: arr(n.products).filter(isObj).map((p) => ({ id: String(p.id || ""), version: String(p.version || ""), mode: String(p.mode || ""), domain: p.domain ? String(p.domain) : "" })),
-      exits: arr(n.exits).filter(isObj).map((e) => ({ id: e.id ? String(e.id) : "", name: String(e.name || ""), addr: e.addr ? String(e.addr) : "", kind: String(e.kind || "") })),
+      // where — имя, которое у выхода будет (или было) в пуле: «AmneziaWG 2.0 · адрес» (Н-112, Н-123: не «k-…-v4»)
+      exits: arr(n.exits).filter(isObj).map((e) => ({ id: e.id ? String(e.id) : "", name: String(e.name || ""), where: e.where ? String(e.where) : "", addr: e.addr ? String(e.addr) : "", kind: String(e.kind || "") })),
       left: arr(n.left).map(String), kept: arr(n.kept).map(String), ring: ring(n.ring),
       // U2: «Удалить всё с ноды» — только нода, которую ставил Kaskad (нет поля — ставил), и пока Kaskad входит на неё;
       // Н-64: выходы работают, а вход Kaskad на ноду — нет (reach — код, reachText — причина словами сервера)
@@ -963,7 +973,9 @@
       tiers: arr(g.tiers).filter(isObj).map((tr) => Object.assign({}, tr, { id: String(tr.id), name: String(tr.name || ""), exits: arr(tr.exits).map(String), weights: isObj(tr.weights) ? tr.weights : {} })),
       checks: isObj(g.checks) ? g.checks : {}, rules: arr(g.rules).filter(isObj),
     }));
-    return { rev: num(j.rev), policy: Object.assign({}, p, { groups, hint_seen: p.hint_seen === true }), presets: isObj(j.presets) ? j.presets : {}, forecast: isObj(j.forecast) ? j.forecast : {} };
+    return { rev: num(j.rev), policy: Object.assign({}, p, { groups, hint_seen: p.hint_seen === true }), presets: isObj(j.presets) ? j.presets : {}, forecast: isObj(j.forecast) ? j.forecast : {},
+      // 3.3.7.21 «Расстановка выходов»: встроенные шаблоны (имена и описания — на языке панели) и предел своих
+      layouts_builtin: arr(j.layouts_builtin).filter((x) => isObj(x) && x.id), layouts_max: num(j.layouts_max) };
   }
   function exitStateName(s, alive) {
     if (s === "ok" || s === "alive" || s === "degraded") return "alive";
@@ -1152,7 +1164,7 @@
   // нет и так (её нет в gw/inbounds)
   defRes("tt", API.tt.show, normTt, { optional: true });
   // NODE-W1: ноды выхода — по желанию: сервер старше (404) — блока «Ноды выхода» нет
-  defRes("nodes", API.nodes.list, normNodes, { optional: true, after: (d) => { ndPurgeSeen(d); ndPoll(d); } });
+  defRes("nodes", API.nodes.list, normNodes, { optional: true, after: (d) => { ndPurgeSeen(d); ndPoll(d); ndHdrSync(d); } });
 
   function load(key, o) {
     const opts = o || {};
@@ -1348,6 +1360,9 @@
   function blkHold(b) {
     const ae = document.activeElement;
     const n = b.node;
+    // follow — блок, о данных которого говорит этот (счётчики над списком): тот ждёт целиком — ждёт и этот (круг 15,
+    // Н-119). Только «целиком»: свои ряды тот вернёт сам (holdRows), трогать их отсюда — снять с них фокус
+    if (b.follow && b.follow !== b && b.follow.node.isConnected && blkHold(b.follow) === true) return true;
     if (pressHolds(n) || (b.hold && b.hold.isConnected && pressHolds(b.hold))) return true;
     if (!!ae && ae !== n && n.contains(ae) && ae.matches(HOLD_TYPE) && !SENT.has(ae)) return true;
     const rows = [];
@@ -1413,7 +1428,8 @@
     return kids;
   }
   // Подтверждение на месте живёт, пока человек с ним (REV-335-5 №2): открылось второе — первое закрывается; щелчок или
-  // фокус вне его — закрывается; CONFIRM_IDLE_MS без щелчков и клавиш в нём — закрывается само. nodes — его узлы (ряд
+  // фокус вне его — закрывается; CONFIRM_IDLE_MS без щелчков и клавиш в нём — закрывается само, кроме подтверждения под
+  // курсором (Н-120: оно ждёт, пока курсор над ним, до CONFIRM_HOVER_MAX_MS без действий). nodes — его узлы (ряд
   // и строка предупреждения над ним); close(true) — закрыть, не забирая фокус. Возвращает «снять слежку». Тот же
   // уговор — у подтверждений ux.js: событие kaskad:confirm-open на document. Закрывает щелчок (click), а не нажатие: блок
   // не перерисовывается между нажатием и отпусканием, и щелчок по корзине другой плитки открывает её подтверждение.
@@ -1424,6 +1440,7 @@
   // уходит фокус; «нажато» держится до click или TOUCH_DOWN_MS. Нажатием считается только основная кнопка (П3): правый
   // щелчок мимо закрывает сразу, как Tab.
   const CONFIRM_IDLE_MS = 30000;
+  const CONFIRM_HOVER_MAX_MS = 180000;
   const TOUCH_DOWN_MS = 700;
   function confirmLife(nodes, close) {
     const own = nodes[0];
@@ -1442,14 +1459,21 @@
       document.removeEventListener("keydown", poke, true);
     }
     function done() { const had = inside(document.activeElement); off(); if (own.isConnected) close(!had); }
-    function arm() { clearTimeout(tm); tm = setTimeout(done, CONFIRM_IDLE_MS); }
+    // Н-120 (круг 15): человек читает предупреждение, курсор — над подтверждением: время не вышло (закрывалось через 30 с
+    // под курсором, строки ниже уезжали вверх, щелчок «Удалить» шёл мимо). Не дольше CONFIRM_HOVER_MAX_MS без щелчков и
+    // клавиш — курсор, оставленный над ним, блок навсегда не держит. Фокус в нём присутствием не считается: он там всегда
+    // после открытия (REV-335-6 Н2 — закрылось само, фокус на корзину)
+    let last = Date.now();
+    const hovered = () => nodes.some((n) => typeof n.matches === "function" && n.isConnected && n.matches(":hover"));
+    function idle() { if (hovered() && Date.now() - last < CONFIRM_HOVER_MAX_MS) arm(); else done(); }
+    function arm() { clearTimeout(tm); tm = setTimeout(idle, CONFIRM_IDLE_MS); }
     function other(ev) { if (ev.detail !== own) done(); }
     function away(ev) {                                           // фокус, вернувшийся в ряд после перерисовки, — не действие
       if (!own.isConnected) off();
       else if (!inside(ev.target) && !(down && ev.type === "focusin")) done();
       if (ev.type === "click") unpress();
     }
-    function poke(ev) { if (inside(ev.target)) arm(); }
+    function poke(ev) { if (inside(ev.target)) { last = Date.now(); arm(); } }
     function press(ev) { if (ev.button === 0 && !ctrlMenu(ev)) { clearTimeout(downTm); down = true; } poke(ev); }
     function lift(ev) {
       clearTimeout(downTm);
@@ -1593,8 +1617,9 @@
   // panel — изменение, сделанное этой панелью без следа в файлах состояния (пароль, ключ GitHub — от него зависит
   // кнопка «Ввести ключ GitHub» на «Протоколах»)
   // policy (группы выходов) живёт в state.json; сборщик пишет размещение и состояние выходов (exits, pool) — вкладка
-  // «Группы», метки групп на плитках и выбор групп маршрута видят правки из CLI, бота и другой вкладки (REV-s1-t8-a С-3)
-  const PART_RES = { events: ["overview"], state: ["overview", "forwards", "gw", "inbounds", "tt", "people", "exits", "policy", "rules", "site", "awg", "reissue", "pending", "ugroups", "templates", "nodes"], exits: ["exits", "policy", "overview", "gw", "people"], pool: ["exits", "policy", "overview", "gw", "people", "awg"], panel: ["panel", "github", "inbounds", "site"] };
+  // «Группы», метки групп на плитках и выбор групп маршрута видят правки из CLI, бота и другой вкладки (REV-s1-t8-a С-3).
+  // nodes — записи нод выхода (nodes.json, NODE-HDR): метка хода ноды в шапке любого раздела и вкладки
+  const PART_RES = { events: ["overview"], state: ["overview", "forwards", "gw", "inbounds", "tt", "people", "exits", "policy", "rules", "site", "awg", "reissue", "pending", "ugroups", "templates", "nodes"], exits: ["exits", "policy", "overview", "gw", "people"], pool: ["exits", "policy", "overview", "gw", "people", "awg"], panel: ["panel", "github", "inbounds", "site"], nodes: ["nodes"] };
   let stateTimer = null;
   let stateParts = new Set();
   let stateAll = false;
@@ -2440,7 +2465,10 @@
     };
     entry.close = close;
     if (o.stack) {
-      box.append(el("div", { class: "gx-dlg__stack" }, el("span", { class: "gx-dlg__ic" + (tone !== "accent" ? " gx-dlg__ic--" + tone : "") }, icon(o.icon || TONE_ICON[tone] || "circle-info", 20)), el("h2", { class: "gx-dlg__title", text: o.title || "" })));
+      // o.sub — строка под заголовком (Н-109: адрес ноды под её названием), как у шапки ниже
+      const h2 = el("h2", { class: "gx-dlg__title", text: o.title || "" });
+      box.append(el("div", { class: "gx-dlg__stack" }, el("span", { class: "gx-dlg__ic" + (tone !== "accent" ? " gx-dlg__ic--" + tone : "") }, icon(o.icon || TONE_ICON[tone] || "circle-info", 20)),
+        o.sub ? el("div", {}, h2, el("div", { class: "gx-sheet__sub", text: o.sub })) : h2));
     } else {
       const head = el("div", { class: "gx-sheet__head gx-sheet__head--top" });
       // o.lead — свой узел слева в шапке (аватар человека в «Графике»), иначе значок o.icon
@@ -2609,7 +2637,7 @@
     entry.close = close;
     items.filter(Boolean).forEach((it) => {
       if (it.sep) box.append(el("div", { class: "gx-menu__sep", role: "separator" }));
-      const mi = el("button", { type: "button", role: "menuitem", tabindex: "-1", class: "gx-menu__item" + (it.danger ? " gx-menu__item--danger" : ""), disabled: it.dis ? true : null },
+      const mi = el("button", { type: "button", role: "menuitem", tabindex: "-1", class: "gx-menu__item" + (it.danger ? " gx-menu__item--danger" : ""), disabled: it.dis ? true : null, title: it.tip || null },
         it.icon ? icon(it.icon, 16) : null, el("span", { text: it.label }),
         it.k ? el("span", { class: "gx-menu__k" + (it.kmono ? " gx-menu__k--mono" : ""), text: it.k }) : null);   // UI-4: значение справа (маршрут, id)
       mi.addEventListener("click", (ev) => {
@@ -2667,9 +2695,9 @@
   // Сообщение, которое обязано быть прочитано: одна кнопка «ОК»
   // act {label, on, icon} — по желанию кнопка рядом с «ОК» (Ш5: «Сменить сеть шлюза на …» в итоге пакета ключей)
   // ico — свой значок (Ш5-пакет r2: ключ не добавлен — «внимание» треугольником)
-  function noticeDialog({ title, text, list, tone, act, ico }) {
+  function noticeDialog({ title, sub, text, list, tone, act, ico }) {
     return new Promise((resolve) => {
-      const d = openDialog({ stack: true, alert: true, icon: ico || (tone === "danger" ? "circle-exclamation" : "circle-info"), tone: tone || "warning", title, onClose: () => resolve(true),
+      const d = openDialog({ stack: true, alert: true, icon: ico || (tone === "danger" ? "circle-exclamation" : "circle-info"), tone: tone || "warning", title, sub: sub || null, onClose: () => resolve(true),
         blocks: [text ? U.p(text, { lg: true }) : null, list && list.length ? el("ul", { class: "kk-ul kk-ul--plain" }, list.map((x) => el("li", { text: x }))) : null] });
       d.setFoot([act ? U.btn(act.label, "tertiary", () => { d.close(true); act.on(); }, { md: true, icon: act.icon || null }) : null,
         U.btn(t("c.ok"), "primary", () => d.close(true), { md: true })]);
@@ -3118,7 +3146,10 @@
     const title = t("lk.lang");
     const pick = async (v) => {
       if (v === LANG) return;
-      if (await act(() => API.lang({ lang: v }), { busy: t("lk.langBusy") })) location.reload();
+      if (await act(() => API.lang({ lang: v }), { busy: t("lk.langBusy") })) {
+        try { sessionStorage.setItem(LANG_BACK, lookSheet ? "sheet" : "page"); } catch (e) { /* хранилище закрыто — страница сверху */ }
+        location.reload();
+      }
     };
     return el("div", { class: "gx-look__sec gx-look__sec--seg", "data-look": "lang" }, el("span", { class: "gx-look__lbl", text: title }),
       U.slide([["ru", t("lk.langRu")], ["en", t("lk.langEn")]].map(([v, label]) => ({ label, on: LANG === v, pick: () => pick(v) })), { aria: title }),
@@ -3218,6 +3249,25 @@
       el("div", { class: "kk-pv__box", "aria-hidden": "true" },
         el("div", { class: "kk-pv__side" }, item("house", t("nav.overview")), item("globe", t("nav.exits")), item("gear", t("nav.settings"), true)),
         el("div", { class: "kk-pv__main" }, card)));
+  }
+  // Н-127 (круг 15): язык сменили — страница перезагрузилась и открывалась сверху «Вида», «Язык», которым только что
+  // пользовались, — за краем. Вернуть к нему: шторка «Вид» — открыть снова, страница «Настройки › Вид» — та же; «Язык»
+  // — в середину экрана, фокус — на выбранный язык
+  const LANG_BACK = "kaskad-lang-back";
+  function langBack() {
+    let w = null;
+    try { w = sessionStorage.getItem(LANG_BACK); sessionStorage.removeItem(LANG_BACK); } catch (e) { return; }
+    if (w !== "sheet" && w !== "page") return;
+    if (w === "sheet") openLook();
+    let n = 0;
+    const go = () => {
+      const sec = [...document.querySelectorAll('[data-look="lang"]')].find((x) => x.getClientRects().length > 0);
+      if (!sec) { if (++n < 20) setTimeout(go, 150); return; }            // раздел «Настройки» строится частью — ждём
+      sec.scrollIntoView({ block: "center" });
+      const b = sec.querySelector('button[aria-pressed="true"], button[aria-selected="true"]') || sec.querySelector("button");
+      if (b) b.focus({ preventScroll: true });
+    };
+    requestAnimationFrame(go);
   }
   function openLook() {
     if (lookSheet) return;
@@ -3751,9 +3801,10 @@
       // главная кнопка раздела: уже 600 — только «+» (подпись прячет mobile.css, макет t1), для диктора и подсказки —
       // полное действие («Добавить пользователя»): иначе с «Aa» заголовок раздела обрезался до «Пол…» (T-it1b Н-3)
       if (ph.act) row.append(U.btn(ph.act.label, "primary", ph.act.on, { icon: ph.act.icon || "plus", md: true, tip: ph.act.tip || null, aria: ph.act.tip || null, cls: "kk-mhead__act" }));
-      // поиск по панели (3.3.6) — всегда сверху: полем под строкой состояния; у «Людей» и «Пробросов» ниже свой поиск по
-      // списку — там значком в строке заголовка
-      const own = S.page === "people" || S.page === "forwards";
+      // поиск по панели (3.3.6) — всегда сверху: полем под строкой состояния; у «Людей», «Пробросов» и «Все выходы» ниже
+      // свой поиск по списку — там значком в строке заголовка (круг 15, Н-125: на 390 два поля одно под другим — какое
+      // из них ищет в списке, не понять)
+      const own = S.page === "people" || S.page === "forwards" || (S.page === "exits" && exPhoneCur(navState()) === "list");
       if (own) row.append(findButton("phoneIcon"));
       head.append(row, srvLine());
       if (!own) head.append(findButton("phone"));
@@ -3776,7 +3827,7 @@
       tt.append(el("h1", { class: "gx-h1", text: h1, title: h1 }));
       head.append(tt);
     }
-    head.append(el("div", { class: "gx-head__sp" }), findButton(mode === "top" ? "icon" : "field"), connChip(), refreshBtn, fontSwitch(false),
+    head.append(el("div", { class: "gx-head__sp" }), findButton(mode === "top" ? "icon" : "field"), ndHdrNode(false), connChip(), refreshBtn, fontSwitch(false),
       streamBtn(),
       el("button", { type: "button", class: "gx-iconbtn", id: "themeToggle", "aria-label": dark ? t("sh.themeLight") : t("sh.themeDark"), title: dark ? t("sh.themeLight") : t("sh.themeDark"), onclick: () => setLook({ theme: dark ? "light" : "dark" }) }, icon(dark ? "sun" : "moon", 16)),
       el("button", { type: "button", class: "gx-viewbtn", title: t("sh.view"), onclick: () => goNav("settings", { tab: "look" }) }, icon("sliders", 16), el("span", { class: "gx-viewbtn__t", text: t("sh.view") })));
@@ -3833,7 +3884,8 @@
     const v = srvState();
     const n = el("div", { class: "kk-srv" + (v.tone === "ok" ? "" : " kk-srv--" + v.tone), id: "srvLine", "data-sig": v.tone + "|" + v.text, title: t("conn.tip." + (CONN[connShown()] ? connShown() : "init")) },
       el("span", { class: "kk-srv__h", id: "phoneHost", text: hostName(), title: hostTip() || null }),
-      el("span", { class: "kk-srv__s" + (v.tone === "bad" || v.tone === "warn" ? " kk-srv__s--" + v.tone : ""), text: "· " + v.text }));
+      el("span", { class: "kk-srv__s" + (v.tone === "bad" || v.tone === "warn" ? " kk-srv__s--" + v.tone : ""), text: "· " + v.text }),
+      ndHdrNode(true));                     // NODE-HDR: ход ноды выхода — кольцо (и число нод) у правого края строки
     return n;
   }
   function renderShell() {
@@ -3853,6 +3905,8 @@
     if (cc && cc.dataset.state !== connShown()) cc.replaceWith(connChip());
     const sl = $("#srvLine");
     if (sl) { const v = srvState(); if (sl.dataset.sig !== v.tone + "|" + v.text) sl.replaceWith(srvLine()); }
+    const nh = $("#ndHdr");
+    if (nh) { ndHdrPaint(nh); ndHdrFitSoon(); }                   // соседи метки могли стать шире или уже
     const tb = $("#tabs");
     if (tb && !tb.hidden && tb.dataset.t3 !== tab3()) renderTabs(navMode());
     const v = $("#verText");
@@ -4368,7 +4422,7 @@
     // tabs — части «Настроек» (UI-5, шаблон T13): на компьютере подменю и одна часть, на телефоне — своей страницей
     { id: "settings", label: "nav.settings", lazy: null, i18n: false, syn: "find.settingsSyn", focus: null, open: ["host", "bot", "mcp", "password", "link", "export", "import", "tour"],
       tabs: [{ id: "look", label: "st.look" }, { id: "access", label: "st.access" }, { id: "gateway", label: "st.gw" }, { id: "bot", label: "st.botAgent" },
-        { id: "notify", label: "nt.title" }, { id: "site", label: "site.title" }, { id: "backup", label: "bk.title" }, { id: "about", label: "st.about" },
+        { id: "notify", label: "nt.title" }, { id: "site", label: "site.title" }, { id: "github", label: "gh.title" }, { id: "backup", label: "bk.title" }, { id: "about", label: "st.about" },
         { id: "time", label: "st.time" }, { id: "storage", label: "st.storage" }, { id: "health", label: "st.health" }, { id: "addresses", label: "adr.title" }],
       items: [
         { id: "settings.look", kind: "card", label: "st.look", hint: "st.lookText", syn: "find.lookSyn", at: { tab: "look", focus: "settings.look" } },
@@ -4409,6 +4463,7 @@
         { id: "settings.siteCheck", kind: "card", group: "site.title", label: "site.chkT", hint: "site.chkD", syn: "find.siteCheckSyn", need: "maskOn", at: { tab: "site", focus: "settings.siteCheck" } },
         // секретный адрес панели — в «О панели» (UI-A1: в «Доступе» лишней карточки нет)
         { id: "settings.sitePanel", kind: "card", group: "st.about", label: "site.panelT", hint: "site.panelD", syn: "find.sitePanelSyn", need: "panelAddr", at: { tab: "about", focus: "settings.sitePanel" } },
+        { id: "settings.github", kind: "card", label: "gh.title", hint: "gh.text", syn: "find.ghSyn", at: { tab: "github", focus: "settings.github" } },
         { id: "settings.backup", kind: "card", label: "bk.title", hint: "bk.text", syn: "find.backupSyn", at: { tab: "backup", focus: "settings.backup" } },
         { id: "settings.export", kind: "action", icon: "arrow-down-to-line", group: "bk.title", label: "bk.export", syn: "find.exportSyn", at: { tab: "backup", open: "export" } },
         { id: "settings.import", kind: "action", icon: "arrow-up-from-line", group: "bk.title", label: "bk.import", syn: "find.importSyn", at: { tab: "backup", open: "import" } },
@@ -4668,7 +4723,8 @@
     if (authGate) return;
     const p = PAGES[S.page];
     if (!p) return;
-    const keys = p.res.concat(["overview", "pending"]);
+    // NODE-HDR: ноды выхода — на любом разделе (метка хода в шапке; её опрос — ndPoll, пока что-то идёт)
+    const keys = p.res.concat(["overview", "pending"], p.res.indexOf("nodes") < 0 ? ["nodes"] : []);
     loadAll(only ? keys.filter((k) => only.has(k)) : keys, { auto: false });
   }
   // адрес, который сейчас на экране: «Назад» браузера на другую вкладку того же раздела при правках — вопрос, «Остаться»
@@ -4702,12 +4758,14 @@
       if (old) old.replaceChildren();
     }
     S.page = id;
+    // тот же раздел с несохранёнными правками (пункт меню «Настройки» из части с правками) — адрес и часть остаются.
+    // Адрес — до шапки: её заголовок берёт часть из адреса (Н-137, круг 16: «Выходы» в меню из «Группы» — адрес уже
+    // «Все выходы», а заголовок был собран по прежнему «?tab=groups»)
+    if (push !== false && location.hash !== "#" + id && !(prev === id && pageDirty(id))) history.replaceState(null, "", "#" + id);
     pageSection(id);
     $$("section[data-page]").forEach((s) => { s.hidden = s.dataset.page !== id; });
     renderShell();
     document.title = pageTitle(id) + " — " + t("app.name");
-    // тот же раздел с несохранёнными правками (пункт меню «Настройки» из части с правками) — адрес и часть остаются
-    if (push !== false && location.hash !== "#" + id && !(prev === id && pageDirty(id))) history.replaceState(null, "", "#" + id);
     if (prev !== id) { const m = $("#main"); if (m) m.scrollTop = 0; }
     hashShown = location.hash;
     buildPage();
@@ -4788,7 +4846,8 @@
     if (r.via === "pool") s = r.groupName ? t("route.group", { name: r.groupName }) : routeGroups() ? t("route.group", { name: routeGroupLabel(routeGroupOf("pool")) || t("ex.groupMain") }) : t("route.pool");
     else if (r.via === "direct") s = t("route.direct");
     else if (r.via === "block") s = t("route.block");
-    else if (r.via.indexOf("exit:") === 0) s = t("route.exit", { name: exitName(r.via.slice(5)) });
+    // Н-115 (круг 15): выхода в пуле нет (удалён) — так и сказать, а не «Выход «e-c470c822fd»» (сырой id в «Было»)
+    else if (r.via.indexOf("exit:") === 0) s = R.exits && R.exits.loaded && R.exits.data && !arr(R.exits.data.rows).some((x) => x.id === r.via.slice(5)) ? t("route.exitDel") : t("route.exit", { name: exitName(r.via.slice(5)) });
     else if (r.via.indexOf("group:") === 0) s = t("route.group", { name: r.groupName || routeGroupLabel(routeGroupOf(r.via)) || r.via.slice(6) });
     else if (r.via === "inherit") s = t("route.inherit");          // «как задано выше» — не сырое значение (REV-s1-t8-2 З-1)
     else s = r.via;
@@ -4930,7 +4989,14 @@
     // short — короткая метка для строки таблицы «Людей» (полная — в подсказке и для диктора)
     if (n.step === "last_block") out.push({ key: "block", tone: "danger", chip: t("pp.noExit"), short: t("pp.k1.noExitS"), why: at ? t("pp.noExitWhy", { g, t: at }) : t("pp.noExitWhyNoT", { g }) });
     else if (n.step === "last_direct") out.push({ key: "direct", tone: "warning", chip: t("pp.lastDirect"), short: t("pp.k1.directS"), rowS: t("pp.k1.directR"), why: t("pp.lastDirectWhy", { g, t: at || DASH }) });
-    if (n.missing) out.push({ key: "missing", tone: "warning", chip: t("pp.exitGone"), short: t("pp.k1.goneS"), rowS: t("pp.k1.goneR"), why: t("pp.exitGoneWhy", { g }) });
+    // Н-108 (круг 14): выбранный выход удалён, а интернет есть — трафик идёт через группу: метка говорит куда (в «Без
+    // выхода» такое устройство не считается — там только те, у кого интернета нет); группа без выходов — метка «нет
+    // выхода» выше, «через группу» тогда не пишем. Только по свежим данным сборщика: без них сервер пишет каждому шаг
+    // «exit», и куда на самом деле идёт трафик, неизвестно — тогда просто «выход удалён», и в подсказке тоже без «через»
+    // (Н-116, круг 15: короткое «удалён» у имени читалось как «пользователь удалён»)
+    const via = g && S.liveOk === true && n.step === "exit";
+    if (n.missing) out.push({ key: "missing", tone: "warning", chip: via ? t("pp.exitGoneVia", { g }) : t("pp.exitGone"), short: via ? t("pp.k1.goneViaS", { g }) : t("pp.k1.goneS"),
+      rowS: via ? t("pp.k1.goneViaR", { g }) : t("pp.k1.goneR"), why: via ? t("pp.exitGoneWhy", { g }) : t("pp.exitGoneWhyNoVia") });
     return out;
   }
   // человек: худший шаг его включённых устройств (сервер считает и выключенные — пауза не сбой)
@@ -4975,6 +5041,9 @@
     const nm = ndNamed(nd), at = SM() ? (nm && hitSafe(nm) ? nm : "") : nm || nd.host || "";
     return at ? " · " + t("route.ofNode", { name: at }) : "";
   }
+  // Н-115 (круг 15): выход ноды без своего имени — «AmneziaWG 2.0 · IPv4» (адрес и так у ноды): «Выход «AmneziaWG 2.0 ·
+  // 192.0.2.27:443» · нода «Хельсинки»» не входил в закрытый список («…нода «Хе»)
+  const exPickName = (e) => (e.node && e.unnamed ? [e.nameShort || e.name, exIpWord(e)].filter(Boolean).join(" · ") : e.name);
   function routePicker(cur, o = {}) {
     const groups = routeGroups();
     const exitRows = exAbRows().filter((e) => exitOwn(e.id));         // российский выход маршрутом устройства не бывает
@@ -4990,7 +5059,7 @@
     if (groups) groups.forEach((g) => opts.push({ v: g.id === "main" ? "pool" : "group:" + g.id, l: t("route.group", { name: routeGroupLabel(g) }) }));
     else opts.push({ v: "pool", l: t("route.pool") });
     const many = !!groups && groups.length > 1;
-    exitRows.forEach((e) => opts.push({ v: "exit:" + e.id, l: (many && e.group ? t("route.exitIn", { name: e.name, g: routeGroupLabel(groups.find((g) => g.id === e.group)) || e.group }) : t("route.exit", { name: e.name })) + exPickNode(e) }));     // повтор ключа маршрутом не бывает
+    exitRows.forEach((e) => opts.push({ v: "exit:" + e.id, l: (many && e.group ? t("route.exitIn", { name: exPickName(e), g: routeGroupLabel(groups.find((g) => g.id === e.group)) || e.group }) : t("route.exit", { name: exPickName(e) })) + exPickNode(e) }));     // повтор ключа маршрутом не бывает
     if (st.via.indexOf("exit:") === 0 && !opts.some((x) => x.v === st.via)) opts.push({ v: st.via, l: t("route.exitGone") });
     opts.push({ v: "direct", l: t("route.direct") }, { v: "block", l: t("route.block") });
     const HINT = { inherit: o.inheritHint || "route.hintInherit", pool: groups ? "" : "route.hintPool", direct: "route.hintDirect", block: "route.hintBlock" };
@@ -5534,7 +5603,7 @@
     liveMark: (k) => (liveOff() || !isObj(LV()[k]) ? null : LV()[k]), liveSub: (fn) => { liveSubs.add(fn); return () => liveSubs.delete(fn); },
     // событие ленты (alert) для части — {kind, args, text, …} как в ленте; возвращает отписку. openBottom — лист снизу
     // телефона (подтверждение «Разложить заново», окна «Адресов»); rehead — перерисовать шапку (деталь со своей строкой)
-    alertSub: (fn) => { alertSubs.add(fn); return () => alertSubs.delete(fn); }, openBottom, rehead: () => renderHead(navMode()),
+    alertSub: (fn) => { alertSubs.add(fn); return () => alertSubs.delete(fn); }, openBottom, rehead: () => renderHead(navMode()), ndWinSeen,
     // «Российские группы» (T15 Q6): окно «Добавить ключ» с назначением в группу ({group: gid | "+ru"}) и выбор
     // пользователей группы (окно «Выбрать пользователей…» правил)
     addKey: (o) => addExitDialog(o || {}), ruPick: (gid) => ruPickDialog(gid),
@@ -9849,7 +9918,7 @@
     const on = all.devices.filter((d) => d.online === true).length, known1 = all.devices.some((d) => d.online !== null);
     const a = all.devices.length ? actUser(all.devices, A) : null, f1 = firstOf1(all.devices);
     const ao = { live: on > 0, since: f1 ? f1.since : null, off: !all.enabled, open: null };
-    // метка у имени на телефоне — короче словом, как в таблице (rowS: «напрямую», «удалён»; П2 r2), полный текст — в подсказке
+    // метка у имени на телефоне — короче словом, как в таблице (rowS: «напрямую», «выход удалён»; П2 r2), полный текст — в подсказке
     const chip = pr ? stChip(pr.short || pr.chip, pr.rowS, pr.tone, ppTip(pr)) : null;
     const uw = psUserWait(all.devices);                                   // телефон: «ждёт настроек» — значком ключа (№13 r2 П2)
     const onTxt = known1 && all.devices.length ? t("pp.k1.nOf", { n: on, total: all.devices.length }) : DASH;
@@ -10225,6 +10294,10 @@
   // again — 409 прошлого «Применить» (маршрут изменили, пока человек правил): окно открывается заново со свежим маршрутом,
   // сообщением и «Применить снова» (строка 19); pick — выбор, возвращённый «Применить снова»
   function openUserRoute(id, again, pick) {
+    // REV-RC-33721: the groups of the list come with GET policy; a window opened while it still loads
+    // (#people?…&open=route right after the page opened) listed none and never got them — wait for that load (no new
+    // request; failed — the window opens as before)
+    if (!R.policy.loaded && R.policy.run) { R.policy.run.catch(() => null).then(() => openUserRoute(id, again, pick)); return; }
     const u = findUser(id);
     if (!u) return;
     const inh = userInhNow(u);
@@ -11900,19 +11973,24 @@
   // Н-87: опрос — после каждого ответа списка нод (after ресурса nodes), а не из блока «Ключи и подписки»: на «Все
   // выходы» блока нет, и «удаляется» висело до «Обновить». Пока нода ставится или удаляется — раз в 3 с; пока ждём
   // итога «Удалить всё с ноды» (ND_PURGE: сервер ещё не сказал «удаляется» или откат не удался) — раз в 5 с. Нода
-  // «удаляется», которую увидели после перезагрузки страницы, — тоже ждём её итога. Ушли с «Выходов» или вкладка
-  // скрыта — опрос стоит: вход на «Выходы» и возврат во вкладку перечитывают ноды сами (EXIT_RES, reloadPage)
+  // «удаляется», которую увидели после перезагрузки страницы, — тоже ждём её итога. NODE-HDR (владелец 12.11): ход ноды
+  // виден в шапке любого раздела — опрос идёт и на других разделах, пока у метки есть ход; вкладка скрыта — опрос стоит:
+  // возврат во вкладку перечитывает ноды сам (reloadPage)
   const ND_POLL_MS = 3000, ND_WAIT_MS = 5000;
   function ndPoll(d) {
     clearTimeout(ndTimer);
     ndTimer = 0;
     if (!d) return;
-    d.nodes.forEach((n) => { if (n.state === "purging" && !ND_PURGE.has(n.id)) ND_PURGE.set(n.id, n.host); });
-    const run = d.nodes.some((n) => n.running);
-    if (!run && !ND_PURGE.size) return;
+    d.nodes.forEach((n) => { if (n.state === "purging" && !ND_PURGE.has(n.id)) ND_PURGE.set(n.id, ndPurgeOf(n)); });
+    // REV N1: на «Все выходы» — строки нод и итог «Удалить всё с ноды» (как раньше); на других разделах — только пока у
+    // метки шапки есть ход (ставится, подключается, удаляется): нода «ставится» без кольца и сессии или застрявшая после
+    // «Удалить всё с ноды» другие разделы не опрашивает
+    const ex = S.page === "exits";
+    const run = ex ? d.nodes.some((n) => n.running || n.deleting) : d.nodes.some((n) => ["inst", "take", "del"].indexOf(ndOp(n)) >= 0);
+    if (!run && !(ex && ND_PURGE.size)) return;
     ndTimer = setTimeout(() => {
       ndTimer = 0;
-      if (S.page !== "exits" || document.hidden || authGate) return;
+      if (document.hidden || authGate) return;
       load("nodes", { auto: true }).catch(() => ndPoll(nodesData()));
     }, run ? ND_POLL_MS : ND_WAIT_MS);
   }
@@ -11926,7 +12004,11 @@
       const ways = [{ id: "kaskad", title: t("nd.delKaskad"), desc: t(n.exits.length ? "nd.delKaskadD" : "nd.delKaskadD0") },
         n.exits.length ? { id: "keep", title: t("nd.delKeep"), desc: t("nd.delKeepD") } : null,
         n.byKaskad && n.managed ? { id: "purge", title: t("nd.delPurge"), desc: t("nd.delPurgeD") } : null].filter(Boolean);
-      const d = openDialog({ stack: true, alert: true, icon: "trash-bin", tone: "danger", title: t("nd.delTitle", { host: n.host }), onClose: () => fin(null) });
+      // Н-109 (круг 14): в заголовке — название ноды («Стокгольм»), адрес — подзаголовком (без названия — адрес, как было;
+      // в режиме стрима адреса нет — ndShown)
+      // (REV-RC-33721 N6: stream mode, no safe name — a title without a name, not «…ноду выхода «Нода выхода»?»)
+      const named = ndNamed(n) && !SM() ? n.host : null, anon = SM() && !(ndNamed(n) && hitSafe(ndNamed(n)));
+      const d = openDialog({ stack: true, alert: true, icon: "trash-bin", tone: "danger", title: anon ? t("nd.delTitle0") : t("nd.delTitle", { name: ndShown(n) }), sub: named, onClose: () => fin(null) });
       const body = () => d.body.replaceChildren(...[U.radio(ways.map((w) => ({ title: w.title, desc: w.desc, on: how === w.id, pick: () => { how = w.id; body(); } })), { aria: t("nd.delHow") }),
         pinned.length && how !== "keep" ? U.al("warning", t("nd.delPinned", { list: pinned.join("; ") }), "") : null].filter(Boolean));
       body();
@@ -11936,42 +12018,65 @@
   }
   // Н-77, Н-78: «Удалить всё с ноды», начатое в этом окне (id → адрес): строка ноды держится, пока идёт откат и при
   // его ошибке; записи не стало — итог сервера окном: что удалено и что осталось на ноде (ничего лишнего Kaskad не трогает)
+  // Н-123 (круг 15): итог называет ноду, как «Удалить ноду» (Н-109): в заголовке — название, адрес — подзаголовком (без
+  // названия — адрес; в режиме стрима адреса нет — ndShown); записи ноды к итогу уже нет — ND_PURGE помнит {host, name}
   const ND_PURGE = new Map();
-  function ndPurgedNotice(host, end) {
-    const lines = arr(end && end.lines);
-    noticeDialog({ title: t("nd.purgedT", { host }), text: lines[0] || "", list: lines.slice(1), tone: end && end.kept ? "warning" : "success" });
+  const ndPurgeOf = (n) => ({ host: n.host, name: n.name || "" });
+  function ndPurgedNotice(nd, end) {
+    const o = typeof nd === "string" ? { host: nd, name: "" } : nd || { host: "", name: "" };
+    const lines = arr(end && end.lines), anon = SM() && !(ndNamed(o) && hitSafe(ndNamed(o)));   // N6: as in ndDelChoice
+    noticeDialog({ title: anon ? t("nd.purgedT0") : t("nd.purgedT", { name: ndShown(o) }), sub: ndNamed(o) && !SM() ? o.host : null, text: lines[0] || "", list: lines.slice(1), tone: end && end.kept ? "warning" : "success" });
   }
   function ndPurgeSeen(d) {
     if (!d || !ND_PURGE.size) return;
-    ND_PURGE.forEach((host, id) => {
+    ND_PURGE.forEach((nd, id) => {
       if (d.nodes.some((n) => n.id === id)) return;
       ND_PURGE.delete(id);
       const end = d.purged.find((x) => x.id === id);
-      if (end) ndPurgedNotice(host, end);
+      if (end) ndPurgedNotice(nd, end);
     });
   }
+  // Н-110 (круг 14): нода, которую удаляют из этого окна (любым из трёх способов), пока сервер не ответил: выходы
+  // снимаются по одному десятки секунд, и строка ноды до этого говорила «работает» — теперь «удаляется»
+  const ND_DELETING = new Set();
+  // (n.deleting — отметка сервера: удаление идёт, видно и после перезагрузки, и в другой вкладке)
+  const ndDeleting = (n) => !!n && (n.state === "purging" || n.deleting === true || ND_PURGE.has(n.id) || ND_DELETING.has(n.id));
   async function ndDel(n) {
     const how = await ndDelChoice(n);
     if (!how) return;
     // Н-77: тост — сразу, до ответа (ответ приходит позже, чем выходы уходят из списка)
-    if (how === "purge") { ND_PURGE.set(n.id, n.host); toast(t("nd.purging"), t("nd.purgingD"), "info"); }
+    if (how === "purge") { ND_PURGE.set(n.id, ndPurgeOf(n)); toast(t("nd.purging"), t("nd.purgingD"), "info"); }
+    ND_DELETING.add(n.id);
+    ndHdrSync(nodesData());                         // NODE-HDR: «удаляется» в шапке — с нажатия
+    scheduleRefresh();
     try {
       const r = await API.nodes.del(n.id, how);
       if (r.purging) { /* сказано тостом выше; итог — ndPurgeSeen */ } else if (r.manual) {
         noticeDialog({ title: t("nd.deleted"), text: String(r.manual), tone: "warning" });                 // Н-67: причина словами
       } else toast(t("nd.deleted"), "", "success");
-    } catch (e) { ND_PURGE.delete(n.id); showError(e); }
-    loadAll(["nodes", "exits"]);
+    } catch (e) { ND_PURGE.delete(n.id); showError(e); } finally {
+      ND_DELETING.delete(n.id);                    // и когда окно ответа само упало: строка не остаётся «удаляется»
+      loadAll(["nodes", "exits"]);
+    }
   }
   // U2 «Добавить выход»: продукт ноды и её адрес — из ответа ноды (caps); адрес, где выход этого продукта уже есть, —
   // недоступен. Отказ продукта — его причиной нашими словами (сервер: flow.text по what/field/reason), код рядом
   const ndCanAdd = (n) => n.managed && ["ready", "leg_down"].indexOf(n.state) >= 0 && !n.running && n.products.some((p) => p.id === "goamnezia" || p.id === "govless");
   const ndErr = (e) => U.al("danger", (e && e.message) || t("err.unknown"), "", { code: e && /^E_[A-Z0-9_]+$/.test(String(e.code || "")) ? e.code : "" });
   async function ndExitAdd(n) {
-    const d = openDialog({ title: t("nd.exitAddTitle"), sub: n.host, icon: "plus", size: "md", blocks: [U.p(t("nd.exitAsking"))] });
+    // Н-115 (круг 15): под заголовком — название ноды и адрес (в режиме стрима — без адреса, ndShown), как в «Удалить ноду»
+    const d = openDialog({ title: t("nd.exitAddTitle"), sub: SM() ? ndShown(n) : [ndNamed(n), n.host].filter(Boolean).join(" · "), icon: "plus", size: "md", blocks: [U.p(t("nd.exitAsking"))] });
     const closeBtn = () => [U.btn(t("c.close"), "primary", () => d.close(), { md: true })];
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true })]);
     let caps = null;
+    // Н-106: выход этой ноды ещё удаляется — сначала дождаться (адрес освободится), потом спросить ноду
+    const xdel = ND_XDEL.get(n.id);
+    if (xdel && xdel.size) {
+      d.body.replaceChildren(U.p(t("nd.exitWaitDel")));
+      await Promise.all([...xdel]);
+      if (!d.box.isConnected) return;
+      d.body.replaceChildren(U.p(t("nd.exitAsking")));
+    }
     try { caps = await API.nodes.caps(n.id); } catch (e) { if (d.box.isConnected) { d.body.replaceChildren(ndErr(e)); d.setFoot(closeBtn()); } return; }
     const prods = arr(caps.products).filter((p) => isObj(p) && (p.id === "goamnezia" || p.id === "govless"));
     const addrs = arr(caps.addrs).filter((a) => isObj(a) && typeof a.addr === "string" && (a.family === 4 || a.family === 6));
@@ -11992,6 +12097,9 @@
         on: st.profile === x, dis: st.busy, pick: () => { st.profile = x; st.err = null; draw(); } })), { aria: t("nd.exitProfile") }));
       out.push(U.p(t("nd.exitAddr")), addrs.length ? U.radio(addrs.map((a) => ({ title: a.addr, mono: true, desc: "IPv" + a.family, note: free(a) ? "" : t("nd.exitHave"),
         on: st.addr === a.addr, dis: st.busy || !free(a), pick: () => { st.addr = a.addr; st.err = null; draw(); } })), { aria: t("nd.exitAddr") }) : U.p(t("nd.exitNoAddr")));
+      // Н-114 (круг 15): у выбранного продукта (и профиля) выходы уже есть на всех адресах — одной строкой, почему
+      // добавить нечего и что делать (а не выключенные варианты и кнопка без объяснения)
+      if (p && p.can && addrs.length && !st.addr) out.push(U.al("accent", t("nd.exitAllHave", { p: [ndTitle(p.id), st.profile ? t("ibt." + st.profile) : ""].filter(Boolean).join(" · ") }), ""));
       if (st.err) out.push(st.err);
       d.body.replaceChildren(...out);
       const go = U.btn(t("nd.exitAddGo"), "primary", () => run(), { md: true });
@@ -12002,11 +12110,25 @@
     const run = async () => {
       const addr = st.addr;
       st.busy = true; st.err = null; draw();
+      // NODE-HDR: «добавляется выход» в шапке, пока эта вкладка ждёт ответа (у сервера отметки нет)
+      ND_XADD.set(n.id, (ND_XADD.get(n.id) || 0) + 1);
+      ndHdrSync(nodesData());
+      scheduleRefresh();
       try {
         const r = await API.nodes.exitAdd(n.id, Object.assign({ product: st.product, addr }, st.profile ? { profile: st.profile } : {}));
         d.close();
         toast(t(r.existed ? "nd.exitExisted" : "nd.exitAdded", { addr: st.profile ? addr + " · " + t("ibt." + st.profile) : addr }), r.legs === false ? t("nd.exitLegDown") : "", r.legs === false ? "warning" : "success");
-      } catch (e) { st.busy = false; st.err = ndErr(e); draw(); }
+      } catch (e) {
+        st.busy = false; st.err = ndErr(e); draw();
+        // отказ — не «готово»; окно уже закрыли — причину держит метка шапки, пока её не нажмут (а не пропадает молча)
+        ndHdrSeen.delete(n.id);
+        if (!d.box.isConnected) ndHdrFail.set(n.id, { why: (e && e.message) || t("err.unknown"), n });
+      } finally {
+        const c = (ND_XADD.get(n.id) || 1) - 1;
+        if (c > 0) ND_XADD.set(n.id, c); else ND_XADD.delete(n.id);
+        ndHdrSync(nodesData());
+        scheduleRefresh();
+      }
       loadAll(["nodes", "exits"]);
     };
     draw();
@@ -12014,7 +12136,25 @@
   // U2 «Удалить выход» ноды (корзина строки выхода): пользователь выхода снимается с продукта ноды, потом выход уходит из
   // пула. Нода не ответила или отказала (409 с кодом E_…) — вопрос «Убрать только из Kaskad?»: на ноде пользователь
   // останется (подтверждение в строке к этому времени закрыто щелчком в окне — ответ и перечитку делает это окно)
+  // Н-106 (круг 14): удаление выхода ноды идёт десятки секунд (пользователь снимается с продукта на ноде, пул собирается
+  // заново), а строка выхода уходит сразу — «Добавить выход», открытое в это время, спрашивало ноду раньше, чем запись ноды
+  // забыла выход («выход уже есть» ещё 20–60 с). Идущие удаления выходов ноды (id ноды → обещания) — окно ждёт их
+  const ND_XDEL = new Map();
+  // Н-115 (круг 15): выходы ноды, которые удаляются из этого окна (id), — строка выхода говорит «удаляется», а не
+  // «работает» 5–10 с до того, как уйдёт из списка (как строка ноды, Н-110)
+  const ND_XDEL_IDS = new Set();
   function ndExitDel(r, rev) {
+    const nid = r.node.id, p = ndExitDelNow(r, rev);
+    const all = ND_XDEL.get(nid) || new Set();
+    const one = p.catch(() => null);
+    all.add(one);
+    ND_XDEL.set(nid, all);
+    ND_XDEL_IDS.add(r.id);
+    scheduleRefresh();
+    one.then(() => { all.delete(one); if (!all.size && ND_XDEL.get(nid) === all) ND_XDEL.delete(nid); ND_XDEL_IDS.delete(r.id); scheduleRefresh(); });
+    return p;
+  }
+  function ndExitDelNow(r, rev) {
     return API.nodes.exitDel(r.node.id, r.id, rev).catch((e) => {
       if (!(e && e.status === 409 && /^E_[A-Z0-9_]+$/.test(String(e.code || "")))) throw e;
       return new Promise((resolve, reject) => {
@@ -12034,17 +12174,31 @@
     });
   }
   async function ndRetry(n) {
-    if (n.state === "stuck") ND_PURGE.set(n.id, n.host);           // откат «Удалить всё с ноды» повторяется — итог скажем
+    if (n.state === "stuck") ND_PURGE.set(n.id, ndPurgeOf(n));           // откат «Удалить всё с ноды» повторяется — итог скажем
     try {
       const r = await API.nodes.retry(n.id);
-      if (r && r.purged) { ND_PURGE.delete(n.id); if (r.end) ndPurgedNotice(n.host, r.end); }
+      if (r && r.purged) { ND_PURGE.delete(n.id); if (r.end) ndPurgedNotice(ndPurgeOf(n), r.end); }
     } catch (e) { showError(e); }
     loadAll(["nodes", "exits"]);
   }
   // NODE-W5 (владелец 12.11): название ноды (до 40 знаков; «Показывать адрес» — без названия) и теги (до 5 по 20,
   // через запятую) — PATCH /api/gw/nodes/<id> (вход администратора); отказ сервера — его словами под полем
+  // Н-115 (круг 15): после «Теги» и «Переименовать» список перерисован — «⋯» строки ноды новая, и фокус уходил на
+  // заголовок раздела (с рамкой фокуса); возвращаем его на «⋯» той же ноды. Только когда фокус потерян (body или
+  // заголовок — focusLost): окно, открытое из окна ноды, вернуло его на свою кнопку само
+  function ndFocusBack(id) {
+    const back = () => {
+      const ae = document.activeElement;
+      if (ae && ae !== document.body && !ae.matches("h1, h2, #main")) return;
+      const b = document.querySelector('.gx-xt__r[data-node="' + CSS.escape(id) + '"] .gx-xt__acts button');
+      if (b) b.focus({ preventScroll: true });
+    };
+    // перерисовка — кадром или запасным таймером (scheduleRefresh), у «Переименовать» — после ответа списка
+    requestAnimationFrame(back);
+    [400, 1200].forEach((ms) => setTimeout(back, ms));
+  }
   const ndRename = (n) => renameNow({ title: t("nd.renameTitle"), value: n.name || "", aria: t("nd.nameAria"), reset: { label: t("nd.nameReset") },
-    save: (v) => API.nodes.label(n.id, { name: v || null }).then((r) => ({ shown: (r && r.node && r.node.name) || n.host })), reload: ["nodes", "exits"] });
+    save: (v) => API.nodes.label(n.id, { name: v || null }).then((r) => { ndFocusBack(n.id); return { shown: (r && r.node && r.node.name) || n.host }; }), reload: ["nodes", "exits"] });
   function ndTags(n) {
     let d = null, busy = false;
     const inp = U.input({ value: arr(n.tags).join(", "), aria: t("nd.tagsL"), max: 140 });
@@ -12063,7 +12217,7 @@
         return;
       }
       d.close();
-      loadAll(["nodes", "exits"]);
+      Promise.resolve(loadAll(["nodes", "exits"])).then(() => ndFocusBack(n.id));
     };
     inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); save(); } });
     d = openDialog({ icon: "layers", size: "sm", title: t("nd.tagsTitle"), blocks: [U.field(t("nd.tagsL"), inp, { hint: t("nd.tagsHint") }), err] });
@@ -12072,7 +12226,7 @@
     return d;
   }
   // нода, которой можно дать название и теги: не та, что удаляется
-  const ndLabelable = (n) => !!n && n.state !== "purging" && !ND_PURGE.has(n.id);
+  const ndLabelable = (n) => !!n && !ndDeleting(n);
   async function ndAccess(n) {
     let r = null;
     try { r = await API.nodes.access(n.id); } catch (e) { showError(e); return; } finally { loadAll(["nodes"]); }
@@ -12086,9 +12240,23 @@
   // состояние строки (тон ux-st: ok | warn | err | wait)
   function ndState(n, lv) {
     if (ndBad(n)) return { tone: "err", text: ndWord(n) };
+    if (ndDeleting(n)) return { tone: "wait", text: t("nd.purgingW") };                                   // Н-110
     if (n.running) return { tone: "wait", text: n.ring && n.ring.fact ? t("nd.goingAt", { fact: n.ring.fact }) : ndWord(n) };
     if (lv.all && lv.live < lv.all) return { tone: "warn", text: tn("nd.downN", lv.all - lv.live) };
     return { tone: "ok", text: t("nd.up") };
+  }
+  // REV-RC-33721 P2: what stayed after the rollback (W_LEFT words «pkg:x», «image:x», «image-used:x», «dir:/x»…) for a
+  // person, by kind, as the end of «Удалить всё с ноды» (flow.kept_short); a word of an unknown kind — as it is
+  const ND_KEPT_KINDS = new Map([["pkg", "nd.keptPkg"], ["package", "nd.keptPkg"], ["img", "nd.keptImg"], ["image", "nd.keptImg"],
+    ["image-used", "nd.keptImgUsed"], ["image-failed", "nd.keptImgFailed"], ["dir", "nd.keptDir"], ["file", "nd.keptFile"]]);
+  function ndKeptText(kept) {
+    const by = new Map(), other = [];
+    for (const x of kept) {
+      const i = x.indexOf(":"), k = i > 0 ? ND_KEPT_KINDS.get(x.slice(0, i)) : null, v = i > 0 ? x.slice(i + 1) : "";
+      if (k && v) by.set(k, (by.get(k) || []).concat(v)); else other.push(x);
+    }
+    return ["nd.keptPkg", "nd.keptImg", "nd.keptImgUsed", "nd.keptImgFailed", "nd.keptDir", "nd.keptFile"].filter((k) => by.has(k))
+      .map((k) => t(k, { list: by.get(k).join(", ") })).concat(other).join("; ");
   }
   // раскрытие: поломка одной плашкой, выходы ноды, что осталось на ноде, кнопки
   function ndSub(n) {
@@ -12105,17 +12273,23 @@
       out.push(U.list(n.exits.map((e, i) => {
         const r = lv.rows[i], st = r ? exRowSt(r) : null;
         const tone = st ? (st.dot === "on" ? "success" : st.dot === "bad" ? "danger" : st.dot === "warn" ? "warning" : "default") : "default";
-        return { title: r ? exNameOf(r) : e.name, meta: r ? [exTypeText(r), exIpWord(r)].filter(Boolean).join(" · ") : "", chips: [U.chip(st ? st.w : t("nd.exitGone"), tone)] };
+        // Н-123 (круг 15): строки в пуле нет (удаляется, ещё не добавлена) — имя, которое дал пул: «AmneziaWG 2.0», адрес —
+        // второй строкой, как у строк пула; в режиме стрима адреса нет
+        const wh = e.where ? e.where.split(" · ") : [];
+        return { title: r ? exNameOf(r) : wh[0] || e.name, meta: r ? [exTypeText(r), exIpWord(r)].filter(Boolean).join(" · ") : SM() ? "" : wh.slice(1).join(" · "), chips: [U.chip(st ? st.w : t("nd.exitGone"), tone)] };
       })));
     }
-    const kv = [n.left.length ? { k: t("nd.left"), v: n.left.join(", ") } : null, n.kept.length ? { k: t("nd.kept"), v: n.kept.join(", ") } : null].filter(Boolean);
+    const kv = [n.left.length ? { k: t("nd.left"), v: n.left.join(", ") } : null, n.kept.length ? { k: t("nd.kept"), v: ndKeptText(n.kept) } : null].filter(Boolean);
     if (kv.length) out.push(U.kv(kv));
+    // нода, которую удаляют (Н-110, и отметкой сервера), — без своих действий, как её строка в «Все выходы» (NODE-HDR:
+    // окно ноды из метки шапки показывало «Добавить выход» и «Удалить ноду» у ноды, которая удаляется)
+    const busy = n.running || (ndDeleting(n) && !bad);                  // REV N5: как меню «⋯» дерева
     const btns = [n.access === "pending" ? U.btn(t("nd.access"), "tertiary", () => ndAccess(n), { md: true }) : null,
-      ndCanAdd(n) ? U.btn(t("nd.exitAdd"), "tertiary", () => ndExitAdd(n), { md: true }) : null,
+      ndCanAdd(n) && !busy ? U.btn(t("nd.exitAdd"), "tertiary", () => ndExitAdd(n), { md: true }) : null,
       ndLabelable(n) ? U.btn(t("nd.rename"), "tertiary", () => ndRename(n), { md: true }) : null,
       ndLabelable(n) ? U.btn(t("nd.tags"), "tertiary", () => ndTags(n), { md: true }) : null,
-      !bad && !n.running ? U.btn(t("nd.retry"), "tertiary", () => ndRetry(n), { md: true }) : null,
-      n.running || n.state === "refused" ? null : U.btn(t("nd.del"), "dsoft", () => ndDel(n), { md: true })];
+      !bad && !busy ? U.btn(t("nd.retry"), "tertiary", () => ndRetry(n), { md: true }) : null,
+      busy || n.state === "refused" ? null : U.btn(t("nd.del"), "dsoft", () => ndDel(n), { md: true })];
     if (btns.some(Boolean)) out.push(U.btns(btns));
     return out;
   }
@@ -12124,7 +12298,7 @@
     const sub = el("div", { class: "kk-stack", hidden: !open }, ...ndSub(n));
     const tog = U.btn("", "ghost", () => {
       const o = !ND_OPEN.has(n.id);
-      if (o) ND_OPEN.add(n.id); else ND_OPEN.delete(n.id);
+      if (o) { ND_OPEN.add(n.id); ndHdrAckId(n.id); } else ND_OPEN.delete(n.id);
       sub.hidden = !o;
       tog.setAttribute("aria-expanded", String(o));
       tog.replaceChildren(icon(o ? "chevron-down" : "chevron-right", 16));
@@ -12142,7 +12316,7 @@
     return el("div", { class: "kk-stack", "data-hold-row": "node:" + n.id }, row, sub);
   }
   function nodesBlock() {
-    return blk(() => ({ d: nodesData(), ex: R.exits.loaded && R.exits.data ? R.exits.data.rows.map((r) => [r.id, r.usable, r.name, r.state]) : [], sm: SM() }), (v) => {
+    return blk(() => ({ d: nodesData(), ex: R.exits.loaded && R.exits.data ? R.exits.data.rows.map((r) => [r.id, r.usable, r.name, r.state]) : [], sm: SM(), hd: [...ND_DELETING] }), (v) => {
       if (!R.nodes || R.nodes.missing) return null;
       const nodes = v.d ? v.d.nodes : [];
       const going = v.d && v.d.add ? U.al("plain", t("nd.addGoing", { host: v.d.add.host }), "", { btns: [U.btn(t("nd.addOpen"), "tertiary", () => openNodeAdd({ resume: true }))] }) : null;
@@ -12152,7 +12326,349 @@
     });
   }
   function nodeSheet(n) {
+    ndHdrAckId(n.id);
     openBottom({ title: ndShown(n), sub: [ndState(n, ndLive(n)).text, ndTagsShown(n).join(", ")].filter(Boolean).join(" · "), blocks: ndSub(n) });
+  }
+  // ── NODE-HDR (владелец 12.11: «добавить в шапку уведомление о процессе установки ноды, чтобы было видно там процесс») ──
+  // Метка в шапке любого раздела — форма метки связи (kk-conn: gx-chip 28 px; на телефоне — в строке состояния под
+  // заголовком, кольцо и число), вместо точки — кольцо этапов окна ноды (gx-nring, мелко). Что идёт — по данным сервера
+  // (ресурс nodes, его опрос ndPoll — только пока что-то идёт): установка «ставится», «Взять выходы» «подключается» —
+  // этап N из 5, удаление «удаляется»; «Добавить выход» — пока эта вкладка ждёт ответа (у сервера отметки нет). Кончилось
+  // хорошо — «готово» ND_HDR_DONE_MS и метка уходит; поломка — «нужна помощь», пока человек не откроет окно ноды (память
+  // браузера ndMem: переживает перезагрузку и закрытую вкладку, видна во всех вкладках). Одна нода — по нажатию её окно;
+  // несколько — «Ноды: N в работе» и список. Имя ноды — чужой ввод: только текстом; в режиме стрима адреса нет (ndShown)
+  const ND_XADD = new Map();                        // «Добавить выход» этой вкладки: id ноды → сколько запросов ждём
+  const ND_HDR_KEY = "kaskad-node-help", ND_HDR_DONE_MS = 5000, ND_HDR_ID = /^n-[0-9a-f]{8}$/, ND_HDR_MAX = 50;
+  const ndHdrSeen = new Map();                      // id → {op, n}: ход, который видели, — до его конца
+  const ndHdrDone = new Map();                      // id → {at, op, n}: «готово» / «удалена» (n — запись до удаления)
+  const ndHdrFail = new Map();                      // id → {why, n}: «Добавить выход» отказал, а его окно уже закрыли
+  let ndHdrTimer = 0;
+  // память браузера (localStorage, одна на все вкладки): w — ноды, чей ход видели ([id, ход]: вкладку закрыли во время
+  // установки — поломку отметит следующая страница, REV N3); h — «нужна помощь» ([id, подпись поломки]); a — поломки,
+  // которые человек уже открыл ([id, подпись]: отставшая вкладка метку не вернёт, новая поломка той же ноды — снова
+  // метка, REV N2). Чужое и битое отброшено, в каждом списке — не больше ND_HDR_MAX
+  const ND_MEM0 = () => ({ w: [], h: [], a: [] });
+  function ndMemRead() {
+    try {
+      const v = JSON.parse(localStorage.getItem(ND_HDR_KEY) || "null");
+      if (!isObj(v)) return ND_MEM0();
+      const L = (k, ok) => (Array.isArray(v[k]) ? v[k].filter((x) => Array.isArray(x) && x.length === 2 && typeof x[0] === "string" && ND_HDR_ID.test(x[0])
+        && typeof x[1] === "string" && ok(x[1])).slice(0, ND_HDR_MAX).map((x) => [x[0], x[1]]) : []);
+      const sig = (x) => x.length <= 160;
+      return { w: L("w", (x) => ["inst", "take", "del"].indexOf(x) >= 0), h: L("h", sig), a: L("a", sig) };
+    } catch (e) { return ND_MEM0(); }
+  }
+  let ndMem = null, ndMemOwn = false;               // ndMemOwn: запись не удалась (приватное окно) — память только этой вкладки
+  const ndMemGet = () => ndMem || (ndMem = ndMemRead());
+  // перед изменением — свежая из localStorage: другая вкладка могла только что записать «открыли»
+  const ndMemFresh = () => (ndMemOwn ? ndMemGet() : (ndMem = ndMemRead()));
+  function ndMemSave(m) {
+    ndMem = { w: m.w.slice(-ND_HDR_MAX), h: m.h.slice(-ND_HDR_MAX), a: m.a.slice(-ND_HDR_MAX) };
+    try {
+      if (ndMem.w.length || ndMem.h.length || ndMem.a.length) localStorage.setItem(ND_HDR_KEY, JSON.stringify(ndMem)); else localStorage.removeItem(ND_HDR_KEY);
+    } catch (e) { ndMemOwn = true; }
+  }
+  // другая вкладка изменила память (поломку открыли там) — перечитать и перерисовать метку
+  window.addEventListener("storage", (ev) => { if (ev.key === ND_HDR_KEY || ev.key === null) { ndMem = ndMemRead(); scheduleRefresh(); } });
+  // подпись поломки: состояние, код, этап кольца, начало установки — другая поломка той же ноды — другая подпись
+  const ndFailSig = (n) => [n.state || "", n.code || "", n.ring ? n.ring.stage : "", n.ring && n.ring.since ? n.ring.since : ""].join("|").slice(0, 160);
+  const ndHelpHas = (id) => ndMemGet().h.some((x) => x[0] === id);
+  // человек открыл окно ноды (из метки, строкой на «Все выходы», листом на телефоне): «нужна помощь» ушла — во всех
+  // вкладках; эта поломка запомнена открытой
+  function ndHdrAck(n) {
+    if (!n) return;
+    const m = ndMemFresh(), had = ndHdrFail.delete(n.id);
+    if (m.h.some((x) => x[0] === n.id)) ndMemSave({ w: m.w, h: m.h.filter((x) => x[0] !== n.id), a: m.a.filter((x) => x[0] !== n.id).concat([[n.id, ndFailSig(n)]]) });
+    else if (!had) return;
+    scheduleRefresh();
+  }
+  // nit 3: окно ноды открыли не из метки — раскрыли её строку («Ноды выхода», дерево «Все выходы») или лист на телефоне
+  const ndHdrAckId = (id) => { const d = nodesData(), n = d && d.nodes.find((x) => x.id === id); if (n && ndBad(n)) ndHdrAck(n); };
+  // Н-138 (круг 16): отказ, который сейчас на экране окна «Добавить ноду выхода» этой вкладки (неверный пароль), —
+  // увиден: метка «нужна помощь» о той же ноде не загорается ни при открытом окне, ни после «Закрыть» (ndHdrAck).
+  // Нода — по адресу (у сессии добавления с отказом id ноды нет): IPv6 — без скобок, без регистра
+  const ndHostKey = (h) => String(h || "").trim().replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  function ndWinSeen() {
+    const w = window.KaskadNodeAdd, host = w && typeof w.refusedHost === "function" ? ndHostKey(w.refusedHost()) : "", d = nodesData();
+    // REV-R16 B: only a node that itself refused the sign-in (state «refused»): another broken node of the same address
+    // (leg_down, stuck…) keeps its «нужна помощь» — the window does not speak of it
+    if (host && d) d.nodes.forEach((n) => { if (n.state === "refused" && ndHostKey(n.host) === host) ndHdrAck(n); });
+  }
+  // ход ноды сейчас: inst | take | del | xadd; "" — нет (поломка — не ход: о ней «нужна помощь»)
+  function ndOp(n) {
+    if (!n || ndBad(n)) return "";
+    if (ndDeleting(n)) return "del";
+    if (ND_XADD.has(n.id)) return "xadd";
+    if (ndGoing(n)) return n.step === "take" ? "take" : "inst";
+    return "";
+  }
+  // после каждого ответа списка нод (и когда эта вкладка начала или кончила своё): ход кончился — «готово» или «нужна
+  // помощь». Удаление, после которого нода осталась (отказ показало окно удаления), — без «готово»; запись ушла не
+  // удалением (отменили окно до установки) — тихо
+  function ndHdrSync(d) {
+    if (!d) return;
+    const now = Date.now(), ids = new Set(d.nodes.map((n) => n.id)), m0 = ndMemFresh();
+    const w = new Map(m0.w), h = new Map(m0.h), a = new Map(m0.a);
+    d.nodes.forEach((n) => {
+      const op = ndOp(n);
+      if (op) {
+        ndHdrSeen.set(n.id, { op, n }); ndHdrDone.delete(n.id); ndHdrFail.delete(n.id);
+        if (op !== "xadd") w.set(n.id, op);       // «Добавить выход» — только эта вкладка: у сервера отметки нет
+        h.delete(n.id); a.delete(n.id);           // снова в работе: прежняя поломка и «открыли» — в прошлом
+        return;
+      }
+      const bad = ndBad(n), sig = bad ? ndFailSig(n) : "";
+      if (bad && a.has(n.id) && a.get(n.id) !== sig) { a.delete(n.id); h.set(n.id, sig); }   // открытая нода сломалась иначе
+      if (!bad) { h.delete(n.id); a.delete(n.id); }
+      const was = ndHdrSeen.get(n.id) || (w.has(n.id) ? { op: w.get(n.id), n } : null);
+      ndHdrSeen.delete(n.id);
+      w.delete(n.id);
+      if (!was) return;
+      if (bad) { if (a.get(n.id) !== sig) h.set(n.id, sig); } else if (was.op !== "del") ndHdrDone.set(n.id, { at: now, op: was.op, n });
+    });
+    // записи нет: шло удаление (видели в этой вкладке) — «удалена»; остальное о ней забыто
+    new Set([...ndHdrSeen.keys(), ...w.keys()]).forEach((id) => {
+      if (ids.has(id)) return;
+      const was = ndHdrSeen.get(id);
+      ndHdrSeen.delete(id); w.delete(id);
+      if (was && was.op === "del") ndHdrDone.set(id, { at: now, op: "del", n: was.n });
+    });
+    [h, a].forEach((x) => x.forEach((v, id) => { if (!ids.has(id)) x.delete(id); }));
+    ndHdrFail.forEach((x, id) => { if (!ids.has(id)) ndHdrFail.delete(id); });
+    const m = { w: [...w], h: [...h], a: [...a] };
+    if (JSON.stringify(m) !== JSON.stringify(m0)) ndMemSave(m);
+    ndWinSeen();
+    ndHdrArm();
+  }
+  // «готово» уходит само: один таймер до ближайшего конца показа (постоянного таймера нет)
+  function ndHdrArm() {
+    clearTimeout(ndHdrTimer);
+    ndHdrTimer = 0;
+    const now = Date.now();
+    let next = Infinity;
+    ndHdrDone.forEach((x, id) => { const left = x.at + ND_HDR_DONE_MS - now; if (left <= 0) ndHdrDone.delete(id); else next = Math.min(next, left); });
+    if (next < Infinity) ndHdrTimer = setTimeout(() => { ndHdrArm(); scheduleRefresh(); }, next + 50);
+  }
+  // что показывает метка: {id, n, st: inst | take | del | xadd | bad | done, op (ход «готово»), why, gone}
+  function ndHdrItems() {
+    const d = nodesData(), now = Date.now(), out = [];
+    if (!d) return out;
+    d.nodes.forEach((n) => {
+      const op = ndOp(n), done = ndHdrDone.get(n.id), fail = ndHdrFail.get(n.id);
+      if (op) out.push({ id: n.id, n, st: op });
+      else if (fail) out.push({ id: n.id, n, st: "bad", why: fail.why });
+      else if (ndBad(n) && ndHelpHas(n.id)) out.push({ id: n.id, n, st: "bad" });
+      else if (done && now - done.at < ND_HDR_DONE_MS) out.push({ id: n.id, n, st: "done", op: done.op });
+    });
+    ndHdrDone.forEach((x, id) => { if (now - x.at < ND_HDR_DONE_MS && !d.nodes.some((n) => n.id === id)) out.push({ id, n: x.n, st: "done", op: x.op, gone: true }); });
+    return out;
+  }
+  const ND_HDR_W = { inst: "nd.goingW", take: "nd.takingW", del: "nd.purgingW", xadd: "nh.xadd", bad: "nh.help" };
+  const ND_HDR_RANK = { bad: 0, inst: 1, take: 1, del: 1, xadd: 1, done: 2 };
+  // подпись ноды: название, иначе адрес; в режиме стрима — только название, не похожее на адрес (иначе «Нода выхода»)
+  const ndHdrName = (n) => { const nm = ndNamed(n); return SM() ? (nm && hitSafe(nm) ? nm : "") : nm || (n && n.host) || ""; };
+  function ndHdrWhat(it) {
+    const w = it.st === "done" ? t(it.op === "del" ? "nh.gone" : "nh.done") : t(ND_HDR_W[it.st]);
+    const stage = it.st === "inst" || it.st === "take" ? t("nh.nOf5", { n: fmtInt(it.n.ring ? it.n.ring.stage : 1) }) : "";
+    return [w, stage].filter(Boolean).join(" · ");
+  }
+  // «Нода «Имя» · ставится · 3 из 5»; подсказка и aria — ещё факт этапа (наши слова с числами, не строка ноды) и причина
+  const ndHdrLabel = (it) => { const nm = ndHdrName(it.n), what = ndHdrWhat(it); return nm ? t("nh.one", { name: nm, what }) : t("nh.oneNo", { what }); };
+  const ndHdrTip = (it) => [ndHdrLabel(it), (it.st === "inst" || it.st === "take") && it.n.ring ? it.n.ring.fact : "", it.why && !SM() ? it.why : ""].filter(Boolean).join(" · ");
+  function ndHdrRing(it) {
+    const r = it.n && it.n.ring;
+    if (it.st === "done") return { stage: 5, part: 1, done: true };
+    if (it.st === "bad") return { stage: r ? r.stage : 1, part: 0, error: true };
+    if (it.st === "del" || it.st === "xadd") return { stage: 1, part: 1, spin: true };      // без этапов: кольцо крутится
+    return { stage: r ? r.stage : 1, part: r ? r.part : 0 };
+  }
+  // кольцо этапов окна ноды (pages/nodes.js ringEl: пять дуг по часовой от верха с зазорами, те же классы gx-nring__s /
+  // is-done / is-bad / gx-nring__p) — мелко, без подписи; зазор шире (иначе на 16 px его не видно)
+  function ndRingMini(r) {
+    const NS = "http://www.w3.org/2000/svg";
+    const sv = (tag, a) => { const x = document.createElementNS(NS, tag); Object.keys(a).forEach((k) => x.setAttribute(k, a[k])); return x; };
+    const arc = (i, part) => {
+      const R = 52, C = 64, gap = 16, a0 = -90 + i * 72 + gap / 2, a1 = a0 + (72 - gap) * Math.max(0.02, Math.min(1, part));
+      const pt = (a) => [(C + R * Math.cos(a * Math.PI / 180)).toFixed(2), (C + R * Math.sin(a * Math.PI / 180)).toFixed(2)];
+      const p0 = pt(a0), p1 = pt(a1);
+      return "M " + p0[0] + " " + p0[1] + " A " + R + " " + R + " 0 0 1 " + p1[0] + " " + p1[1];
+    };
+    const svg = sv("svg", { viewBox: "0 0 128 128", class: "kk-ndh__r" + (r.spin ? " is-spin" : ""), "aria-hidden": "true", focusable: "false" });
+    for (let i = 1; i <= 5; i++) {
+      const s = r.done || i < r.stage ? " is-done" : i === r.stage && r.error ? " is-bad" : "";
+      svg.append(sv("path", { d: arc(i - 1, 1), class: "gx-nring__s" + s }));
+      if (!r.done && !r.error && i === r.stage && r.part > 0) svg.append(sv("path", { d: arc(i - 1, r.part), class: "gx-nring__p" }));
+    }
+    return svg;
+  }
+  // метка: кнопка одна на шапку (id ndHdr), рисует её ndHdrPaint — при сборке шапки и из headBits (узел тот же: фокус
+  // не теряется); нечего показать — hidden
+  function ndHdrNode(phone) {
+    const b = el("button", { type: "button", class: "gx-chip kk-ndh" + (phone ? " kk-ndh--m" : ""), id: "ndHdr", hidden: true });
+    b.addEventListener("click", (ev) => { ev.stopPropagation(); ndHdrClick(b); });
+    ndHdrPaint(b);
+    return b;
+  }
+  function ndHdrPaint(b) {
+    const items = R.nodes && R.nodes.loaded && !R.nodes.missing ? ndHdrItems() : [];
+    const sig = JSON.stringify([SM(), LANG, items.map((it) => [it.id, it.st, ndHdrTip(it), ndHdrRing(it)])]);
+    if (b.dataset.sig === sig) return;
+    b.dataset.sig = sig;
+    const phone = b.classList.contains("kk-ndh--m");
+    b.hidden = !items.length;
+    if (!items.length) {
+      b.replaceChildren(); ["title", "aria-label", "aria-haspopup", "data-forms", "data-fit"].forEach((a) => b.removeAttribute(a));
+      const hd = b.closest && b.closest(".gx-head");
+      if (hd) delete hd.dataset.ndYield;                               // метки нет — «A A A» и тема на месте
+      return;
+    }
+    const lead = items.slice().sort((x, y) => ND_HDR_RANK[x.st] - ND_HDR_RANK[y.st])[0], one = items.length === 1;
+    const tone = lead.st === "bad" ? "danger" : items.every((x) => x.st === "done") ? "success" : "";
+    b.className = "gx-chip kk-ndh" + (phone ? " kk-ndh--m" : "") + (tone ? " gx-chip--" + tone : "");
+    const going = items.filter((x) => ND_HDR_RANK[x.st] === 1).length, bad = items.filter((x) => x.st === "bad").length;
+    // REV N4: и в работе, и сломанные — оба числа словами (красная метка с «1 в работе» прятала поломку)
+    const many = going && bad ? t("nh.manyBoth", { n: fmtInt(going), b: fmtInt(bad) }) : going ? t("nh.many", { n: fmtInt(going) })
+      : bad ? t("nh.manyHelp", { n: fmtInt(bad) }) : t("nh.manyDone");
+    // формы подписи (ndHdrFit выбирает по месту): full — вся строка; what — ход («ставится · 3 из 5»); stage — «3 из 5»;
+    // ring — одно кольцо; несколько нод — full и count (число нод)
+    const kids = [ndRingMini(ndHdrRing(lead))];
+    let forms;
+    if (one) {
+      const nm = ndHdrName(lead.n), what = ndHdrWhat(lead), stg = lead.st === "inst" || lead.st === "take";
+      // имя — своим узлом (длинное обрезает ndHdrCutName: кавычки и ход видны целиком)
+      const parts = nm ? t("nh.one", { name: "\u0001", what }).split("\u0001") : [t("nh.oneNo", { what })];
+      const nmEl = nm ? el("span", { class: "kk-ndh__n", text: nm }) : null;
+      if (nmEl) nmEl.__full = nm;
+      kids.push(el("span", { class: "kk-ndh__t" }, el("span", { text: parts[0] }), nmEl, parts.length > 1 ? el("span", { text: parts.slice(1).join("") }) : null),
+        el("span", { class: "kk-ndh__w", text: what }),
+        stg ? el("span", { class: "kk-ndh__g", text: t("nh.nOf5", { n: fmtInt(lead.n.ring ? lead.n.ring.stage : 1) }) }) : null);
+      forms = ["full", "what"].concat(stg ? ["stage"] : [], ["ring"]);
+    } else {
+      kids.push(el("span", { class: "kk-ndh__t" }, el("span", { text: many })), el("span", { class: "kk-ndh__c", text: fmtInt(items.length) }));
+      forms = ["full", "count"];
+    }
+    b.replaceChildren(...kids.filter(Boolean));
+    // телефон: кольцо и число — «3 из 5» рядом с кольцом, если строка состояния его вмещает (Н-130, круг 16; ndHdrFit)
+    b.dataset.forms = (phone ? forms.filter((f) => f === "stage" || f === "ring" || f === "count") : forms).join(",");
+    b.dataset.fit = forms[forms.length - 1];
+    const tip = one ? ndHdrTip(lead) : [many].concat(items.map(ndHdrTip)).join("\n");
+    b.title = tip;
+    b.setAttribute("aria-label", one ? tip : [many].concat(items.map(ndHdrTip)).join("; "));
+    if (one) b.removeAttribute("aria-haspopup"); else b.setAttribute("aria-haspopup", "menu");
+    ndHdrFitSoon();
+  }
+  // REV S1/N6: сколько слов у метки — по месту в шапке. Мерка — та же шапка без метки: заголовок раздела не уже, чем без
+  // неё, поле поиска не уже ND_HDR_FIELD (или своей ширины без метки, если та меньше), шапка не шире себя. От полной формы
+  // к кольцу — первая, что помещается; уже 1440 — не больше короткой формы («3 из 5», «удаляется», число нод). Не
+  // помещается и кольцо (узкая шапка с длинным заголовком) — место уступают «A A A», затем кнопка темы (обе есть в «Виде»;
+  // ниже 900 «A A A» в шапке и так нет). Зовётся после отрисовки шапки и метки (headBits), при смене размера шапки
+  // (ResizeObserver) и когда догрузились шрифты. Короткая форма («3 из 5», число нод; RC-21 5b: на «Пользователях» 1440
+  // метка была голым кольцом при поле 223 px) — за счёт поля, но поле остаётся полем: не уже ND_HDR_FIELD_MIN (find.css:
+  // уже 100 px содержимого, 12 + 8 отступов, — значок)
+  const ND_HDR_FIELD = 200;
+  const ND_HDR_FIELD_MIN = 120;
+  let ndHdrFitQ = 0, ndHdrRo = null, ndHdrRoOn = null;
+  function ndHdrFitSoon() {
+    if (ndHdrFitQ) return;
+    const later = window.requestAnimationFrame || ((f) => setTimeout(f, 16));
+    ndHdrFitQ = later(() => { ndHdrFitQ = 0; ndHdrFit($("#ndHdr")); });
+  }
+  function ndHdrFit(b) {
+    const head = b && b.isConnected ? b.closest(".gx-head") : null;
+    if (head) delete head.dataset.ndYield;
+    if (!b || !b.isConnected || b.hidden) return;
+    const all = (b.dataset.forms || "ring").split(",");
+    if (head && window.ResizeObserver && ndHdrRoOn !== head) {
+      if (!ndHdrRo) ndHdrRo = new ResizeObserver(() => ndHdrFitSoon());
+      if (ndHdrRoOn) ndHdrRo.unobserve(ndHdrRoOn);
+      ndHdrRo.observe(head);
+      ndHdrRoOn = head;
+    }
+    const narrow = window.innerWidth < 1440;
+    const forms = narrow ? all.filter((f) => f !== "full" && !(f === "what" && all.indexOf("stage") >= 0)) : all;
+    const floor = forms[forms.length - 1];
+    b.dataset.fit = floor;
+    if (!head) {
+      // телефон (Н-130, круг 16): строка состояния — «3 из 5» рядом с кольцом, если имя узла и состояние от этого не
+      // становятся уже, чем без метки; иначе — одно кольцо
+      const line = b.closest(".kk-srv");
+      if (!line || forms.length < 2) return;
+      const parts = Array.from(line.querySelectorAll(".kk-srv__h, .kk-srv__s"));
+      const w = () => parts.reduce((a, x) => a + x.getBoundingClientRect().width, 0);
+      b.style.display = "none";
+      const w0 = w();
+      b.style.display = "";
+      for (const f of forms) { b.dataset.fit = f; if (w() >= w0 - 0.5) return; }
+      b.dataset.fit = floor;
+      return;
+    }
+    const h1 = head.querySelector(".gx-h1"), fld = head.querySelector(".kk-hfind");
+    const hw = () => (h1 ? h1.getBoundingClientRect().width : 0), fw = () => (fld ? fld.getBoundingClientRect().width : 0);
+    b.style.display = "none";                                          // мерка: шапка без метки
+    const h0 = hw(), f0 = fw();
+    b.style.display = "";
+    const keep = (f) => Math.min(f0, f === "stage" || f === "count" ? ND_HDR_FIELD_MIN : ND_HDR_FIELD);
+    const fits = (f) => hw() >= h0 - 0.5 && fw() >= keep(f) - 0.5 && head.scrollWidth <= head.clientWidth + 1;
+    for (const lv of ["", "1", "2"]) {
+      if (lv) head.dataset.ndYield = lv; else delete head.dataset.ndYield;
+      for (const f of lv ? [floor] : forms) {                          // уступки шапки — только ради кольца (числа)
+        b.dataset.fit = f;
+        if (f === "full") ndHdrCutName(b);
+        if (fits(f)) return;
+      }
+    }
+    b.dataset.fit = floor;                                             // и так не помещается — кольцо, «A A A» и тема скрыты
+  }
+  // nit 1: длинное имя — обрезка своими руками (многоточие CSS оставляло зазор перед «»»): столько знаков, сколько
+  // помещается в место имени, и «…»
+  function ndHdrCutName(b) {
+    const s = b.querySelector(".kk-ndh__n");
+    if (!s || !s.__full) return;
+    s.textContent = s.__full;
+    const room = s.clientWidth;
+    if (s.scrollWidth <= room + 0.5) return;
+    const ch = Array.from(s.__full);
+    let lo = 1, hi = ch.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      s.textContent = ch.slice(0, mid).join("").trimEnd() + "…";
+      if (s.scrollWidth <= room + 0.5) lo = mid; else hi = mid - 1;
+    }
+    s.textContent = ch.slice(0, lo).join("").trimEnd() + "…";
+  }
+  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener("loadingdone", () => ndHdrFitSoon());
+  function ndHdrClick(b) {
+    const items = ndHdrItems();
+    if (!items.length) return;
+    if (items.length === 1) { ndHdrOpen(items[0]); return; }
+    // tip — полная строка «Нода «Имя» · ставится · 3 из 5»: длинное имя в меню режется многоточием
+    openMenu(b, items.map((it) => ({ label: ndHdrName(it.n) || t("nd.node"), k: ndHdrWhat(it), sub: ndHdrWhat(it), tip: ndHdrLabel(it), icon: "server", on: () => ndHdrOpen(it) })), { label: t("nh.list") });
+  }
+  // окно ноды. Установка и «Взять выходы» (идут, кончились, поломка с кольцом) — окно «Добавить ноду выхода» на шаге
+  // «Установка» этой ноды (кольцо этапов, выходы, «Проверить снова», «Показать доступ»); до задачи ноды (идут вопросы
+  // окна добавления) — то окно, как «Открыть» блока «Ноды выхода». Удаление и «Добавить выход» — раскрытие строки ноды
+  // (ndSub) окном, на телефоне — её лист (nodeSheet). Открыли — «нужна помощь» и «готово» ушли (человек увидел)
+  function ndHdrOpen(it) {
+    if (it.st === "bad") ndHdrAck(it.n);
+    ndHdrDone.delete(it.id);
+    scheduleRefresh();
+    if (it.why) { noticeDialog({ title: t("nd.exitAddTitle"), text: it.why, tone: "danger" }); return; }
+    if (it.gone) { setPage("exits"); return; }
+    const d = nodesData(), n = (d && d.nodes.find((x) => x.id === it.id)) || it.n;
+    const inst = it.st === "inst" || it.st === "take" || (it.st === "done" && (it.op === "inst" || it.op === "take")) || (it.st === "bad" && n.state !== "stuck" && !!n.ring);
+    if (inst && n.ring) openNodeAdd({ node: n.id, host: n.host });
+    else if (inst && d && d.add) openNodeAdd({ resume: true });
+    else ndWin(n);
+  }
+  // окно строки ноды на компьютере — её раскрытие (ndSub), живое: данные нод и выходов обновились — окно тоже
+  function ndWin(n) {
+    if (isPhone()) { nodeSheet(n); return; }
+    if (!R.exits.loaded) loadQuiet("exits");                // выходы ноды — их состояние из ресурса exits
+    const cur = () => (nodesData() ? nodesData().nodes.find((x) => x.id === n.id) || null : null);
+    const d = openDialog({ icon: "server", size: "md", title: ndShown(n), sub: ndNamed(n) && !SM() ? n.host : null,
+      blocks: [blk(() => ({ n: cur(), ex: R.exits.loaded && R.exits.data ? R.exits.data.rows.map((r) => [r.id, r.usable, r.name, r.state]) : [], sm: SM(), hd: [...ND_DELETING], hx: [...ND_XADD.keys()] }),
+        (v) => (v.n ? [U.p(ndState(v.n, ndLive(v.n)).text)].concat(ndSub(v.n)) : [U.p(t("nh.goneText"))]))] });
+    d.setFoot([U.btn(t("c.close"), "primary", () => d.close(), { md: true })]);
   }
   function exitsInputCard() {
     if (!window.KaskadUX) return exitSubsCard();
@@ -12265,7 +12781,9 @@
   function exitsMlist(part) {
     return blk(() => ({ part, st: resState("exits"), err: resError("exits"), poolErr: R.exits.data ? R.exits.data.error : "", rows: exAbroad(), ru: exRuN(), subs: R.exits.loaded && R.exits.data ? R.exits.data.subs : [], nodes: part === "keys" ? nodesData() : null,
       f: P.exits.f, ip: P.exits.ip || [], q: exQ(), tag: P.exits.tag || "", sm: SM(),
-      nl: part === "list" && nodesData() ? nodesData().nodes.map((n) => [n.id, n.running, n.state, n.name, n.tags.join("|")]) : null,
+      // Н-130 (круг 16): и этап ноды, которая ставится без выходов в пуле (её строка «ставится · 3 из 5»), как на компьютере
+      nl: part === "list" && nodesData() ? nodesData().nodes.map((n) => [n.id, n.running, n.state, n.deleting, n.name, n.tags.join("|"), n.step, n.ring ? n.ring.stage : 0]) : null,
+      nadd: part === "list" && !!(nodesData() && nodesData().add), hd: part === "list" ? [...ND_DELETING] : null, hp: part === "list" ? [...ND_PURGE.keys()] : null,
       code: exitsAddCode(R.exits.data), names: namesSig(), cur: (R.exits.data && R.exits.data.defaultRoute) || (R.gw.data && R.gw.data.route) || null,
       offline: R.exits.data && R.exits.data.offline ? (R.exits.data.offlineText || t("ex.offline")) : "" }), (v) => {
       const K = window.Kit;
@@ -12287,7 +12805,7 @@
       // российские выходы — в своей части: строка-ссылка под списком (и под пустым списком)
       const ruRow = part === "list" && v.ru ? K.mlist([K.mrow({ lead: { icon: "router" }, title: t("ex.ruLinkM", { n: fmtInt(v.ru) }), sub: t("n2.exRu"), aria: t("ex.ruLinkM", { n: fmtInt(v.ru) }),
         key: "exits:ru", onClick: () => goNav("exits", { tab: "ru" }) })]) : null;
-      if (part === "list" && !v.rows.length) {
+      if (part === "list" && !v.rows.length && !exHeld(v.rows).length) {
         const nd = !(R.nodes && R.nodes.missing);          // пусто — первой нода выхода (владелец 12.11)
         out.push(U.empty("globe", t("ex.emptyTitle"), t(nd ? "ex.emptyTextNd" : "ex.emptyText"), { code: v.code, btns: nd
           ? [U.btn(t("nd.add"), "primary", () => openNodeAdd(), { icon: "server", md: true }), U.btn(t("ex.add"), "tertiary", () => addExitDialog(), { icon: "plus", md: true })]
@@ -12313,9 +12831,11 @@
           if (!r.node) { mrows.push(exM(r)); return; }
           if (seen.has(r.node.id)) return;
           seen.add(r.node.id);
-          const xs = rows.filter((x) => x.node && x.node.id === r.node.id), st = exNodeSt(xs), nd = r.node;
+          const n = nodesData() ? nodesData().nodes.find((x) => x.id === r.node.id) || null : null;
+          // Н-130: нода ставится или удаляется — её ход («ставится · 4 из 5»), как строка ноды на компьютере (Н-104, Н-110)
+          const xs = rows.filter((x) => x.node && x.node.id === r.node.id), nd = r.node;
+          const st = n && !ndBad(n) && (ndGoing(n) || ndDeleting(n)) ? exHeldSt(n) : exNodeSt(xs);
           const tone = { on: "success", warn: "warning", bad: "danger" }[st.dot] || "", name = ndShown(nd), tags = ndTagsShown(nd);
-          const n = nodesData() ? nodesData().nodes.find((x) => x.id === nd.id) || null : null;
           const prods = n ? n.products.map((p) => [ndTitle(p.id), p.version].filter(Boolean).join(" ")).join(" · ") : "";
           // NODE-W5: теги — мелкими метками у правого края (как «IPv4» у выхода): два, остальные — «+N»
           const sub = el("span", { class: "kk-exm2" }, el("span", { class: "kk-exm2__p", text: prods || tn("nd.nExits", xs.length) }),
@@ -12333,8 +12853,16 @@
               b = openBottom({ title: name, sub: [st.full, tags.join(", ")].filter(Boolean).join(" · "), blocks: [K.mlist(xs.map((x) => exM(x, () => b.close(null)))), del] });
             } }));
         });
+        // Н-130 (круг 16): нода без выходов в пуле, которую держим строкой (ставится, удаляется, застряла; exHeld), — и на
+        // телефоне, как в дереве «Все выходы»: «ставится · 3 из 5»; нажатие — как у метки шапки (окно хода или лист ноды)
+        const held = exHeldShown(v.rows);
+        held.forEach((n) => {
+          const st = exHeldSt(n), tone = st.dot === "bad" ? "danger" : "", name = ndShown(n);
+          mrows.push(K.mrow({ cls: "kk-exm", lead: { icon: "server", tone }, title: name, sub: st.full, subTone: tone, end: K.mst(st.w, tone), key: "node:" + n.id,
+            aria: [name, ndTagsShown(n).join(", "), st.full].filter(Boolean).join(", "), onClick: () => ndHdrOpen({ id: n.id, n, st: ndOp(n) || (ndBad(n) ? "bad" : "") }) }));
+        });
         const found = !!v.q || !!exTagNow(v.rows);
-        out.push(K.msec(t("m.exitsN", { n: rows.length }), K.mlist(mrows), { tour: "exits" }), rows.length ? null : U.empty("magnifier", t(found ? "ex.xt.nothingQ" : "ex.xt.nothing"), t(found ? "ex.xt.nothingQText" : "ex.xt.nothingText")), ruRow);
+        out.push(K.msec(t("m.exitsN", { n: rows.length }), K.mlist(mrows), { tour: "exits" }), rows.length || held.length ? null : U.empty("magnifier", t(found ? "ex.xt.nothingQ" : "ex.xt.nothing"), t(found ? "ex.xt.nothingQText" : "ex.xt.nothingText")), ruRow);
       }
       const nd = part === "keys" ? nodesData() : null;
       if (nd && nd.nodes.length) out.push(K.msec(t("nd.title"), K.mlist(nd.nodes.map((n) => K.mrow({ lead: { icon: "server", tone: ndBad(n) ? "danger" : "" }, title: ndShown(n), sub: n.text,
@@ -12384,7 +12912,8 @@
     if (r.state === "dead" || (r.hasPolicy && r.pstate === "off")) return { w: t("ex.dead"), dot: "bad", k: "bad" };
     if (r.hasPolicy && r.pstate === "degraded") return { w: t("ex.pst.degraded"), dot: "warn", k: "bad" };
     if (r.state === "alive") return { w: t("ex.alive"), dot: "on", k: "ok" };
-    return { w: t(r.state === "nodata" ? "ex.nodata" : "ex.xt.unknown"), dot: "", k: "other" };
+    // chk — выход ещё не проверен (новый): строка ноды не красит «1 из 2» жёлтым из-за него (Н-111, круг 15)
+    return { w: t(r.state === "nodata" ? "ex.nodata" : "ex.xt.unknown"), dot: "", k: "other", chk: r.state !== "nodata" };
   }
   const exCounts = (rows) => ({ all: rows.length, ok: rows.filter((r) => exRowSt(r).k === "ok").length, bad: rows.filter((r) => exRowSt(r).k === "bad").length });
   // Линия выхода за сутки (HANDOFF «Выходы (В1, В2)»): GET /api/gw/exits/activity — все выходы одним ответом (3.3.7.10;
@@ -12509,7 +13038,7 @@
     return sec ? el("span", { class: cls }, sec.el, sec.eye) : el("span", { class: cls, text: a, title: a });
   }
   function exitXRow(r, a, ops) {
-    const st = exRowSt(r), own = exitOwn(r.id), type = exTypeText(r);
+    const st = ND_XDEL_IDS.has(r.id) ? { w: t("nd.purgingW"), dot: "", k: "other" } : exRowSt(r), own = exitOwn(r.id), type = exTypeText(r);
     const grp = r.hasPolicy && r.group ? groupName(r.group) : "", vol = a ? a.rx + a.tx : 0, name = exNameOf(r);
     const rtt = r.state === "alive" && r.enabled && known(r.rttMs) ? t("ex.xt.ms", { n: fmtInt(Math.round(r.rttMs)) }) : DASH;
     // «Крупно»: под именем — только трафик за сутки (адрес — своим столбцом)
@@ -12545,11 +13074,23 @@
     // в ячейке «Состояние» — коротко («2 из 3»: столбец узкий), целиком — в подсказке и aria
     if (ok === xs.length) return { dot: "on", w: t("nd.up"), full: t("nd.up") };
     if (!ok && bad) return { dot: "bad", w: t("nd.noneUp"), full: t("nd.noneUp") };
+    // Н-111 (круг 15): остальные выходы просто ещё не проверены (новые) — нейтрально, без жёлтой точки «часть не работает»
+    const chk = xs.filter((r) => exRowSt(r).chk).length;
+    if (ok && ok + chk === xs.length) return { dot: "", w: t("nd.liveOf", { a: fmtInt(ok), n: fmtInt(xs.length) }), full: t("nd.someCheck", { a: fmtInt(ok), n: fmtInt(xs.length) }) };
     return { dot: ok ? "warn" : "", w: t("nd.liveOf", { a: fmtInt(ok), n: fmtInt(xs.length) }), full: t("nd.someUp", { a: fmtInt(ok), n: fmtInt(xs.length) }) };
   }
   // Н-77: нода без выходов в пуле, которую держим строкой (exHeld): откат идёт — «удаляется»; не удался — «не убрано»
   // (слово сервера целиком — в подсказке, причина — в раскрытии)
-  const exHeldSt = (n) => (n.state === "stuck" || ndBad(n) ? { dot: "bad", w: t("nd.stuckW"), full: ndWord(n) } : { dot: "", w: t("nd.purgingW"), full: t("nd.purgingFull") });
+  // Н-104 (круг 14): нода, которая ставится (окно добавления закрыто), — «ставится… N из 5» (этап кольца), пока её выходов
+  // в пуле нет и пока они приходят по одному; Н-110: нода, которую удаляют, — «удаляется», пока выходы снимаются
+  // в узкой ячейке «Состояние» — слово («ставится» помещается, «ставится… 3 из 5» — нет), этап и факт — в подсказке и aria
+  // идёт задача ноды (установка или «Взять выходы», у неё кольцо этапов) или идёт окно добавления (до задачи — вопросы
+  // о продуктах; добавление одно за раз); нода в «проверке» без того и другого (служба убита) — не «ставится» вечно
+  const ndGoing = (n) => !!n && n.running && !ndBad(n) && (!!n.ring || !!(nodesData() && nodesData().add));
+  // «Взять выходы» ничего не ставит — «подключается» (окно так и говорит: Kaskad ничего не ставит)
+  const exGoingSt = (n) => { const tk = n.step === "take", at = t(tk ? "nd.takingN" : "nd.goingN", { n: fmtInt(Number(n.ring && n.ring.stage) || 1) }); return { dot: "", w: t(tk ? "nd.takingW" : "nd.goingW"), full: n.ring && n.ring.fact ? at + " · " + n.ring.fact : at }; };
+  const exPurgeSt = () => ({ dot: "", w: t("nd.purgingW"), full: t("nd.purgingFull") });
+  const exHeldSt = (n) => (n.state === "stuck" || ndBad(n) ? { dot: "bad", w: t("nd.stuckW"), full: ndWord(n) } : ndDeleting(n) ? exPurgeSt() : n.running ? exGoingSt(n) : exPurgeSt());
   // NODE-W5 (владелец 12.11): подпись ноды — название, которое ей дал человек, иначе адрес; в режиме стрима адрес (и
   // название, похожее на адрес, — KS.looks) — словом «Нода выхода»
   const ndNamed = (nd) => (nd && nd.name && nd.name !== nd.host ? nd.name : "");
@@ -12571,7 +13112,9 @@
     return box;
   }
   function exNodeXRow(nd, xs, held, q) {
-    const n = held || (nodesData() ? nodesData().nodes.find((x) => x.id === nd.id) || null : null), st = held ? exHeldSt(held) : exNodeSt(xs);
+    const n = held || (nodesData() ? nodesData().nodes.find((x) => x.id === nd.id) || null : null);
+    // Н-104, Н-110: нода ставится или удаляется — её ход, а не состояние выходов («работает», «не проверен»)
+    const st = held || (n && !ndBad(n) && (ndGoing(n) || ndDeleting(n))) ? exHeldSt(n) : exNodeSt(xs);
     const host = nd.host || "", addr = { addr: host }, named = ndNamed(nd), tags = ndTagsShown(nd);
     const prods = n ? n.products.map((p) => [ndTitle(p.id), p.version].filter(Boolean).join(" ")).join(" · ") : "";
     const type = t("nd.ofNode"), tip = [prods, held ? "" : tn("nd.nExits", xs.length)].filter(Boolean).join(" · "), name = ndShown(nd);
@@ -12583,7 +13126,7 @@
         el("span", { class: "kk-actl kk-lg" }, el("span", { class: "kk-actl__t", text: prods || DASH, title: prods || null })),
         el("span", { class: "kk-exa2" }, exAddrNode(addr, "kk-exa__t"))));
     const cell = (cls, text, tip, ck) => el("span", { class: "gx-xt__c " + cls, title: tip || null, "data-ck": ck || null }, el("span", { class: "gx-xt__t" + (text === DASH ? " gx-xt__mut" : ""), text }));
-    const going = n && (n.running || (held && exHeldSt(held).dot !== "bad"));
+    const going = n && (n.running || ((held || ndDeleting(n)) && exHeldSt(n).dot !== "bad"));
     // «⋯»: «Переименовать» и «Теги» (NODE-W5; кроме ноды, которую удаляют), затем действия ноды (U2)
     const lab = ndLabelable(n) ? [{ label: t("nd.rename"), icon: "pencil", on: () => ndRename(n) }, { label: t("nd.tags"), icon: "layers", on: () => ndTags(n) }] : [];
     const own = n && !going ? [ndCanAdd(n) ? { label: t("nd.exitAdd"), icon: "plus", on: () => ndExitAdd(n) } : null,
@@ -12791,7 +13334,7 @@
   // ids — ноды, open — раскрыть или свернуть; tick — «Свернуть все» пересчитывается, epoch — список собирается заново
   function exNodeOpenSet(ids, open, rebuild) {
     const q = exQ(), s = q ? exNodeShut(q) : exNodeOpens();
-    [].concat(ids).forEach((id) => { s.delete(id); if (q ? !open : open) s.add(id); });
+    [].concat(ids).forEach((id) => { s.delete(id); if (q ? !open : open) s.add(id); if (open) ndHdrAckId(id); });
     if (!q) exNodeOpenSave();
     P.exits.nTick = (P.exits.nTick || 0) + 1;
     if (rebuild) P.exits.nEpoch = (P.exits.nEpoch || 0) + 1;
@@ -12811,10 +13354,12 @@
   }
   // Н-77: ноды, которых нет среди строк выходов, пока Kaskad откатывает их установку («Удалить всё с ноды»: выходы уже ушли
   // из пула), откат не удался или удаление начато в этом окне и сервер ещё не ответил
+  // Н-104 (круг 14): и нода, которая ставится, пока её выходов в пуле нет (окно добавления закрыто — строки ноды не было)
   function exHeld(rows) {
     const d = nodesData();
     if (!d) return [];
-    return d.nodes.filter((n) => (n.state === "purging" || n.state === "stuck" || ND_PURGE.has(n.id)) && !rows.some((r) => r.node && r.node.id === n.id));
+    return d.nodes.filter((n) => (n.state === "stuck" || ndDeleting(n) || ndGoing(n))
+      && !rows.some((r) => r.node && r.node.id === n.id));
   }
   // часть «Все выходы»: фильтр · ⓘ «как проверяются» · плотность · «Добавить ключ»; поле ключа — в соседней части,
   // поэтому кнопка открывает окно (focusExitInput); пустой пул — своя заглушка с той же кнопкой
@@ -12866,7 +13411,7 @@
       return { st: resState("exits"), err: resError("exits"), poolErr: R.exits.data ? R.exits.data.error : "", rows, ru: exRuN(), starting: collectorStarting(),
         code: exitsAddCode(R.exits.data), grp: R.policy.data && !R.policy.missing ? R.policy.data.policy.groups.map((g) => [g.id, g.label, g.name]) : null,
         rev: exitsRev(), f: P.exits.f, ip: P.exits.ip || [], q: exQ(), tag: P.exits.tag || "", ne: P.exits.nEpoch || 0, sm: SM(), act: EXA.v, open: exaLiveSig(), min: Math.floor(Date.now() / 60000),
-        nd: nodesData() ? nodesData().nodes.map((n) => [n.id, n.running, n.state, n.code, n.products.map((p) => p.id + p.version).join(), n.name, n.tags.join("|")]) : null, hp: [...ND_PURGE.keys()] };
+        nd: nodesData() ? nodesData().nodes.map((n) => [n.id, n.running, n.state, n.deleting, n.code, n.products.map((p) => p.id + p.version).join(), n.name, n.tags.join("|"), n.ring ? n.ring.stage : 0]) : null, hp: [...ND_PURGE.keys()], hd: [...ND_DELETING], xd: [...ND_XDEL_IDS] };
     }, (v) => {
       const held = exHeldShown(v.rows);
       bar.hidden = fbar.hidden = v.st === "ready" && !v.rows.length && !exHeld(v.rows).length;   // пустой пул: фильтр и плотность не нужны
@@ -12889,6 +13434,10 @@
       out.push(tb);
       return out;
     });
+    // Н-119 (круг 15): счётчики «Все · Работают · IPv4 …» и «Свернуть все» — о том же, что нарисовал список: список
+    // ждёт целиком (нажатие в нём — щелчок «Удалить выход», меню без ключа ряда) — ждут и они, иначе «Все 7» над 8
+    // строками прежних данных; список держит только ряды — он собран по новым данным, и они тоже (blkHold, follow)
+    [seg, fold].forEach((x) => { const b = BLK_OF.get(x); if (b) b.follow = BLK_OF.get(list) || null; });
     body.append(list);
     return [el("div", { class: "kk-ex__bars" }, bar, fbar), infoP, body];
   }
@@ -13749,6 +14298,25 @@
     if (!e || !isObj(e.data) || e.data.needs_key !== true) return false;
     openGithubKey({ bad: e.data.key === "bad", then: again });
     return true;
+  }
+  function githubCard() {
+    return U.sec(t("gh.title"), t("gh.text"), [blk(() => ({ st: R.github.loaded ? (R.github.missing ? "missing" : "ready") : (R.github.error ? "error" : "loading"), err: resError("github"), g: R.github.data }), (v) => {
+      if (v.st === "loading") return U.skel(2);
+      if (v.st === "error") return U.state("error", v.err, () => loadAll(["github"]));
+      if (v.st === "missing") return U.p(t("gh.old"));                    // сервер без /api/github: ключ — в меню узла
+      const g = v.g || {};
+      const [label, tone] = GH_STATE[g.state] || GH_STATE.none;
+      const rows = [{ k: t("gh.state"), chip: U.chip(t(label), tone) }];
+      if (g.set) rows.push({ k: t("gh.source"), v: t(GH_SOURCE[g.source] || "gh.srcOurs") });
+      if (g.checked) rows.push({ k: t("gh.checked"), v: fmtTs(g.checked) });
+      const out = [U.kv(rows)];
+      if (g.error) out.push(U.al(g.state === "bad" ? "danger" : "warning", g.state === "bad" ? t("gh.badTitle") : t("gh.netTitle"), g.error));
+      if (g.set && !g.ours) out.push(U.p(t("gh.notOurs")));
+      out.push(githubForm({ inline: true, label: g.set ? t("gh.fieldNew") : t("gh.field") }).node);
+      if (g.set) out.push(U.actions([U.btn(t("gh.check"), "tertiary", checkGithubKey, { md: true })]));
+      if (g.set && g.ours) out.push(U.danger(t("site.danger"), t("gh.delWhy"), [U.btn(t("gh.delete"), "dsoft", delGithubKey, { md: true })]));
+      return out;
+    })], { icon: "key", id: "github", find: "settings.github" });
   }
   function checkGithubKey() { return oneAtATime("ghcheck", checkGithubKey1); }
   async function checkGithubKey1() {
@@ -15595,6 +16163,7 @@
       site.dataset.tour = "settings";        // шаг тура «Настройки» обводит домен и сайт (R-333 повтор №5)
       return site;
     },
+    github: () => githubCard(),
     notify: () => notifyCard(),               // этап 1 (T8): «Уведомления»; нет у сервера (404) — пусто
     time: () => timeCard(),                   // UI-A1: часовой пояс узла; нет у сервера (404) — пусто
     storage: () => storageCard(),             // UI-A1, Н1: «Хранить историю активности» (3.3.7.9); нет у сервера — заготовка
@@ -15607,7 +16176,7 @@
       { icon: "circle-info", find: "settings.about", actions: [U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],
   };
   const ST_ROWS = [["look", "palette", "st.look"], ["access", "shield-check", "st.access"], ["gateway", "split", "st.gw"], ["bot", "paper-plane", "st.botAgent"], ["notify", "bell", "nt.title"],
-    ["site", "globe", "site.title"], ["backup", "hard-drive", "bk.title"], ["about", "circle-info", "st.about"],
+    ["site", "globe", "site.title"], ["github", "key", "gh.title"], ["backup", "hard-drive", "bk.title"], ["about", "circle-info", "st.about"],
     ["time", "clock", "st.time"], ["storage", "box", "st.storage"], ["health", "gauge", "st.health"], ["addresses", "server", "adr.title"]];
   // UI-5 (шаблон T13 «Страница с подменю», HANDOFF Claude Design 20.10): части группами — Панель · Сервер · Связь · Данные.
   // Одна раскладка на компьютере (подменю), планшете (узкое подменю) и телефоне (список с подписями групп).
@@ -15849,8 +16418,10 @@
     canonHash();
     setPage(pageFromHash(), false);
     loadLook();
+    langBack();
     loadQuiet("panel", { auto: true });
     loadQuiet("gw", { auto: true });
+    loadQuiet("nodes", { auto: true });               // NODE-HDR: метка хода ноды выхода в шапке — на любом разделе
     // «И имена»: живые события (всплывашки с именами) — после подписей из people (namesWait его уже запросил)
     const names = SM() && KS.names ? loadQuiet("people", { auto: true }) : null;
     (names ? names.then(() => loadQuiet("overview", { auto: true })) : loadQuiet("overview", { auto: true })).then(() => { if (!authGate) startTransport(); });
@@ -15883,6 +16454,7 @@
       if (MOCK) { try { await loadScript("dev-mock-cfg.js"); } catch (e) { /* без групп пользователей и шаблонов (3.3.7.16 Ф1) */ } }
       if (MOCK) { try { await loadScript("dev-mock-v6.js"); } catch (e) { /* без «IPv6 для устройств» (3.3.7.17 V6T) */ } }
       if (MOCK) { try { await loadScript("dev-mock-nodes.js"); } catch (e) { /* без «Нод выхода» (NODE-W1) */ } }
+      if (MOCK) { try { await loadScript("dev-mock-layouts.js"); } catch (e) { /* без «Расстановки выходов» (3.3.7.21) */ } }
       const scene = QS.get("scene") || "";                         // сцена «как на узле»: записанные ответы живого узла
       if (MOCK && /^[a-z0-9]{1,32}$/.test(scene)) { try { await loadScript("dev-mock-scene-" + scene + ".js"); await loadScript("dev-mock-scene.js"); } catch (e) { /* нет сцены — обычная заглушка */ } }
     }

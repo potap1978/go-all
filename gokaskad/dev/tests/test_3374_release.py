@@ -57,7 +57,7 @@ class Release3374Test(unittest.TestCase):
         self.assertNotRegex(text(*STATIC, "exits-groups.js"), r'v: "ru", title: t\("ep\.roleRu"\)[^}]*dis: true')
         self.assertIn("Включить их пока нельзя", self.ru)
         self.assertIn("They cannot be turned on yet", self.en)
-        self.assertIn('"ep.roleRuD": "Russian sites only — for selected users with the “Russia direct” profile"', en)
+        self.assertIn('"ep.roleRuD": "Russian sites only — for selected users with the “Russian sites direct” profile"', en)
         # no setup recipe for a half-way state: no API request, no exit-add into a group nobody can choose
         for part in (self.ru, self.en):
             for words in ("API", "exit-add", "exit-move"):

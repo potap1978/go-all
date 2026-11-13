@@ -5,7 +5,7 @@ import random
 from unittest import mock
 
 from kaskad import state, sysrun
-from kaskad.gw import collect, exits, hostprobe, model, net, ops, registry, xray
+from kaskad.gw import collect, exits, hostprobe, layouts, model, net, ops, registry, xray
 from tests.fakes_gw import FAKE_XRAY, T0, GwWorld, register_dummies, scenario_state
 from tests.fakes_nft import write_os_release
 from tests.helpers import RootCase
@@ -13,6 +13,9 @@ from tests.helpers import RootCase
 
 class GwCase(RootCase):
     UFW = None
+    # 3.3.7.21: «main» of a clean install laid out by «IPv6, затем IPv4» (layouts.CLEAN_INSTALL); False — the levels
+    # of before the templates (one level with every exit), for the tests about something else inside one level
+    CLEAN_LAYOUT = True
 
     def setUp(self):
         super().setUp()
@@ -34,6 +37,8 @@ class GwCase(RootCase):
                          mock.patch.object(ops, "_rng", random.Random(5)),
                          # 3.3.4: the fake egress xray (touch_exec) is «the pinned release» of this machine
                          mock.patch.dict(xray.XRAY_SHA256, {xray.arch(): hashlib.sha256(FAKE_XRAY).hexdigest()})]
+        if not self.CLEAN_LAYOUT:
+            self._patches.append(mock.patch.object(layouts, "CLEAN_INSTALL", None))
         for p in self._patches:
             p.start()
         registry.reset()

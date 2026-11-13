@@ -31,6 +31,8 @@
 // REV-335-6 Н3, Н2 — ProtocolCard (ux.js): inbounds-two — второе подтверждение закрывает первое (one), щелчок мимо
 //   закрывает (clickClosed); inbounds-idle — через 31 с закрылось само (closed), фокус — на «Удалить протокол» своей
 //   строки (focusBack; до Т3 — на «⋯»).
+// Стенд, круг 15: exits-hover — курсор на подтверждении 31 с: оно на месте (hoverKept, Н-120); exits-seg-press — нажатие
+//   держит список «Все выходы» целиком, выход удалён: счётчики над списком ждут с ним (mid, mism — Н-119).
 // 3.3.6 — REV-335-7, REV-335-6 Н4/Н5, BACKLOG-3.3.6 п. 8:
 //   exits-touch-below — то же, что exits-warn-below, касанием на телефоне (390, Input.dispatchTouchEvent: pointerup
 //                       раньше mousedown и ухода фокуса, Т1);
@@ -378,6 +380,52 @@ await page("exits", `!!document.querySelector('${TRASH}')`);
   const closed = !(await js(`!!document.querySelector('.is-confirm')`));
   const focusBack = await js(`!!document.activeElement && document.activeElement.matches('${TRASH}')`);
   res.push({ where: "exits-idle", opened, kept, closed, focusBack });
+  console.error(JSON.stringify(res[res.length - 1]));
+}
+
+// ── Стенд круг 15, Н-120: курсор лежит на подтверждении (человек читает предупреждение) — 31 с без щелчков и клавиш,
+//    подтверждение на месте (hoverKept): иначе оно закрывалось под курсором, строки ниже уезжали вверх ──
+await page("exits", `!!document.querySelector('${TRASH}')`);
+{
+  const opened = await js(`(() => { document.querySelector('${TRASH}').click(); return !!document.querySelector('.is-confirm'); })()`);
+  const p = await js(`(() => { const q = document.querySelector('.is-confirm .gx-confirm__q') || document.querySelector('.is-confirm'); q.scrollIntoView({ block: 'center' });
+    const r = q.getBoundingClientRect(); return { x: r.left + Math.min(24, r.width / 2), y: r.top + r.height / 2 }; })()`);
+  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, button: "none" });
+  await sleep(31500);
+  const hoverKept = await js(`!!document.querySelector('.is-confirm') && document.querySelector('.is-confirm').matches(':hover')`);
+  await js(`(() => { const r = document.querySelector('.is-confirm'); if (r) r.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; })()`);
+  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2, button: "none" });
+  res.push({ where: "exits-hover", opened, hoverKept });
+  console.error(JSON.stringify(res[res.length - 1]));
+}
+
+// ── Стенд круг 15, Н-119: нажатие в списке «Все выходы» держит его целиком (прежние строки) — счётчики над ним ждут
+//    вместе с ним: «Все 3» над четырьмя строками (mid) — расхождение; кадров с расхождением — mism ──
+await page("exits", `!!document.querySelector('[data-hold-row^="exit:"]') && !!document.querySelector('.kk-ex__segs .gx-seg__n')`);
+{
+  const r = await js(`(async () => {
+    const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+    const M = window.KASKAD_MOCK;
+    const segN = () => { const b = document.querySelector('.kk-ex__segs .gx-seg button .gx-seg__n'); return b ? Number(b.textContent.replace(/\\D/g, '')) : -1; };
+    const rows = () => [...document.querySelectorAll('[data-hold-row^="exit:"]')];
+    const now = () => [segN(), rows().length];
+    const before = now();
+    const rev = (await (await M.fetch('/api/gw/exits')).json()).rev;
+    const id = rows().pop().getAttribute('data-hold-row').slice(5);
+    let mism = 0, run = true;
+    const tick = () => { if (!run) return; const [a, b] = now(); if (a !== b) mism += 1; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    const target = rows()[0].querySelector('button') || rows()[0];
+    target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }));
+    const del = (await M.fetch('/api/gw/exits/' + encodeURIComponent(id) + '?rev=' + rev, { method: 'DELETE', headers: { 'X-Kaskad-Admin': '1', Accept: 'application/json' } })).status;
+    await sleep(1500);
+    const mid = now();
+    target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerType: 'mouse' }));
+    await sleep(1200);
+    run = false;
+    return { before, del, mid, after: now(), mism };
+  })()`);
+  res.push(Object.assign({ where: "exits-seg-press" }, r));
   console.error(JSON.stringify(res[res.length - 1]));
 }
 

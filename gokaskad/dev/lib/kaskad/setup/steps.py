@@ -506,9 +506,9 @@ def github_state(runner, check=True):
     if out["state"] == "ok":
         out["text"] = tr("setup.steps.ghFound", source=out["from"]) if out["from"] else tr("setup.steps.ghOk")
     elif out["state"] == "none":
-        out.update(ask=False, text=tr("setup.steps.ghNone"))
+        out.update(ask=True, text=tr("setup.steps.ghNone"))
     elif out["state"] == "bad":
-        out.update(ask=False, text=tr("setup.steps.ghBad"))
+        out.update(ask=True, text=tr("setup.steps.ghBad"))
     else:
         out["text"] = tr("setup.steps.ghUnchecked")
     return out
@@ -953,8 +953,12 @@ def s_exits(c):
         _route_after_add(c)
     st = state.load()
     alive = sum(1 for r in rows if r.get("usable"))
+    recs = gexits.load_snapshot().get("exits") or {}
     for r in rows:
         r["state"] = "ok" if r.get("usable") else ("idle" if not r.get("enabled") else "err")
+        # Н-101 (круг 14): the state of health as the panel's rows have it (ok | degraded | standby | off | unknown) —
+        # a new exit before its first real checks is «unknown» («проверяется»), not «не отвечает»
+        r["health"] = gexits.health_of(recs.get(r.get("id")))[0]
     route = gexits.default_route(st)
     subs = features.has("gw", "exit-sub", "list")
     # the subscriptions as rows of ExitsInput (3.3.3): name, keys, auto — no address, no key

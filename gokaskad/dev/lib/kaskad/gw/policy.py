@@ -185,7 +185,10 @@ def default_group(gid=MAIN, role="abroad", preset=None, name="", exits=None):
          "new_exits_tier": "last",
          "per_connection": False,
          "fail": "direct" if role == "ru" else "block",
-         "checks": default_checks(role)}
+         "checks": default_checks(role),
+         # 3.3.7.21 «Расстановка выходов» (gw/layouts.py): the template the group follows ({id, custom, out}) or None
+         # («Своя расстановка»: new exits by ``new_exits_tier``). None by default — an updated node keeps its tiers
+         "layout": None}
     apply_preset(g, preset if preset != CUSTOM else ("ru_home" if role == "ru" else "compat"))
     g["preset"] = preset
     return g
@@ -194,7 +197,7 @@ def default_group(gid=MAIN, role="abroad", preset=None, name="", exits=None):
 def default_doc(preset="compat"):
     """The effective policy of a node with none stored (one «main», ``preset``)."""
     return {"version": VERSION, "hint_seen": False, "probes": default_probes(), "new_exits_group": MAIN,
-            "tg_proxy_group": MAIN, "groups": [default_group(MAIN, "abroad", preset)]}
+            "tg_proxy_group": MAIN, "groups": [default_group(MAIN, "abroad", preset)], "layouts": []}
 
 
 def apply_preset(grp, preset):
@@ -331,6 +334,10 @@ def normalize(doc):
         out["groups"] = [_norm_group(g) if isinstance(g, dict) else g for g in raw]
     else:
         out["groups"] = [default_group(MAIN, "abroad", "compat")]
+    from . import layouts
+    for g in out["groups"]:
+        if isinstance(g, dict):
+            layouts.upgrade(g)                      # owner 13.11: laid out by the former «IPv6, затем IPv4» — v6-proto
     return out
 
 
@@ -377,6 +384,13 @@ def hints_of(st, subs=None):
     return out
 
 
+def layouts_on():
+    """The template «main» of a clean install gets (``layouts.CLEAN_INSTALL``; the tests of the levels of before the
+    templates set it to None)."""
+    from . import layouts
+    return bool(layouts.CLEAN_INSTALL)
+
+
 def ensure_initial(st):
     """``gw/ops.enable`` (T7): no policy in ``st`` -> one group «main» written, «Стандарт» for a node born on the code
     of stage 1 (``state.born_new``), «Как раньше» (compat) for an updated one; a policy there — untouched. The names
@@ -384,6 +398,11 @@ def ensure_initial(st):
     if stored(st) is not None:
         return False
     doc = default_doc("standard" if state.born_new(st) else "compat")
+    if state.born_new(st) and layouts_on():
+        # 3.3.7.21 (BRIEF-GROUP-LAYOUTS п. 6): «main» of a clean install follows «IPv6, затем IPv4» — a node added in
+        # the wizard is laid out at once; an updated node — none (its tiers stay as they were)
+        from . import layouts
+        doc["groups"][0]["layout"] = layouts.ref_of(layouts.CLEAN_INSTALL)
     g = st.get("gateway")
     if not isinstance(g, dict):
         g = st["gateway"] = {}
@@ -494,16 +513,22 @@ def _pool_order(pool):
     return out
 
 
-def place_new(doc, pool, hints=None):
+def place_new(doc, pool, hints=None, facts=None):
     """Place every exit of ``pool`` that is in no group (in place; SPEC-groups §2.4) — the same in every process:
     a foreign one — the hint ``exit_pref.group`` (``hints[eid]``: a gid or a list of gids, the first fit wins — the
     hint of the key, then the group of its subscription) -> ``new_exits_group`` -> «main»; a Russian one — its hint ->
     the first Russian group -> none (out of the groups: no traffic goes to it). The tier — ``new_exits_tier`` of the
-    group (``last`` | ``first`` | a tier id; an unknown id — the last). -> [(eid, gid, tier id)]."""
+    group (``last`` | ``first`` | a tier id; an unknown id — the last); a group with a template (``layout``,
+    gw/layouts.py) — the level of its rule (``place_in``; ``facts`` — layouts.Facts or its data, None: read lazily
+    from ``pool``). An exit a template left out (``layout.out``) is not placed. -> [(eid, gid, tier id | None — left
+    out by the template)]."""
+    from . import layouts
     hints = hints or {}
     placed = []
+    skip = layouts.out_ids(doc)
+    F = layouts.as_facts(facts, rows=pool if isinstance(pool, (list, tuple)) else None)
     for eid, role in _pool_order(pool):
-        if group_of(doc, eid) is not None:
+        if group_of(doc, eid) is not None or eid in skip:
             continue
         want = hints.get(eid)
         want = [want] if isinstance(want, str) else list(want or [])
@@ -523,10 +548,22 @@ def place_new(doc, pool, hints=None):
                               None)
         if target is None:
             continue
-        t = new_tier(target)
-        t.setdefault("exits", []).append(eid)
-        placed.append((eid, target["id"], t.get("id")))
+        t = place_in(doc, target, eid, F)
+        placed.append((eid, target["id"], t.get("id") if isinstance(t, dict) else None))
     return placed
+
+
+def place_in(doc, grp, eid, facts=None):
+    """Put a new exit into the group ``grp`` (in place): a group with a template — the level of its rule
+    (``layouts.place_one``; it may leave it out — "out", ``layout.out``), else ``new_tier``. -> the tier | "out"."""
+    if isinstance(grp.get("layout"), dict):
+        from . import layouts
+        t = layouts.place_one(doc, grp, eid, facts)
+        if t is not None:
+            return t
+    t = new_tier(grp)
+    t.setdefault("exits", []).append(eid)
+    return t
 
 
 def new_tier(grp):
@@ -574,11 +611,13 @@ def prune_gone(doc, known):
     else:
         by_role, keep_ids = None, set(known)
     gone = []
+    from . import layouts
     for g in doc.get("groups") or []:
         if not isinstance(g, dict):
             continue
         if by_role is not None and by_role.get(g.get("role", "abroad")) is None:
             continue
+        n = len(gone)
         for t in g.get("tiers") or []:
             if not isinstance(t, dict) or not isinstance(t.get("exits"), list):
                 continue
@@ -586,6 +625,12 @@ def prune_gone(doc, known):
             if len(keep) != len(t["exits"]):
                 gone.extend((e, g.get("id")) for e in t["exits"] if e not in keep_ids)
                 t["exits"] = keep
+        lay = g.get("layout")
+        if isinstance(lay, dict) and isinstance(lay.get("out"), list):   # 3.3.7.21: left out by its template
+            gone.extend((e, g.get("id")) for e in lay["out"] if e not in keep_ids)
+            lay["out"] = [e for e in lay["out"] if e in keep_ids]
+        if len(gone) > n:
+            layouts.collapse(g)                     # a template's level left empty goes (BRIEF п. 3)
     return rep + gone
 
 
@@ -852,6 +897,8 @@ def validate(doc, pool=None, prev=None, lang=None):
         if tg is None or tg.get("role", "abroad") != "abroad":
             out.err("ep.err." + key, key, value=repr(v))
     _validate_probes(out, doc.get("probes"))
+    from . import layouts
+    layouts.validate(out, doc)                      # 3.3.7.21: the person's templates and ``layout`` of the groups
     for gi, g in enumerate(groups):
         if not isinstance(g, dict):
             continue
@@ -1257,6 +1304,18 @@ def save(st, doc, pool=None, prev=None, lang=None):
                           data={"errors": errors, "warnings": warnings})
     new = normalize(doc)
     _store_names(new)
+    from . import layouts
+    new["layouts"] = [dict(x, name=names.check(x.get("name"), "name"), rules=layouts.norm_rules(x.get("rules") or []))
+                      for x in layouts.own(new)]
+    for g in new["groups"]:
+        if isinstance(g, dict) and isinstance(g.get("layout"), dict):
+            lay = g["layout"]
+            # «out» — only the exits that stand on no level (a form that put one back on a level takes it out of here)
+            out = [e for e in lay.get("out") or [] if group_of(new, e) is None]
+            g["layout"] = layouts.note({"id": lay.get("id"), "custom": bool(lay.get("custom")), "out": out},
+                                       **dict((k, lay.get(k) is True) for k in layouts.FLAGS))
+            if lay.get("id") is None:                   # no template and nothing left out — plain «Своя расстановка»
+                g["layout"] = layouts.without_template(g["layout"])
     for g in new["groups"]:
         if g.get("preset") != CUSTOM and not matches_preset(g, g.get("preset")):
             g["preset"] = CUSTOM

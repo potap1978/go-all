@@ -20,7 +20,7 @@ import json
 import re
 
 from ... import util
-from . import kik
+from . import agent, kik
 
 RESULT_MAX = 256 * 1024
 _CODE = re.compile(r"\A[A-Z][A-Z0-9_]{1,40}\Z")
@@ -184,14 +184,40 @@ def parse(obj, size=None):
 
 
 KEPT_MAX = 32
+KEPT_READ = 1024                    # W_LEFT lines looked at before the list is cut to KEPT_MAX
+IMAGE_WHY = {"in_use": "image-used", "failed": "image-failed"}      # why an image stayed -> the kind of its line
 
 
-def kept(r):
+def images(doc):
+    """Н-122: what the mediator says of the images of the installation after the rollback of «Удалить всё с ноды»
+    (``images`` of its answer to ``install-rollback``): {"gone": {name}, "left": {name: "in_use" | "failed"}}; a
+    mediator of 1.1.0 says nothing, a broken word is no word — None (the images stay named as the installer left
+    them). Foreign input: names by the mediator's own rule (``agent.R_IMAGE``) only, the reasons — the two we know."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("gone"), list) or not isinstance(doc.get("left"), dict):
+        return None
+
+    def name(x):
+        return isinstance(x, str) and len(x) <= 128 and bool(agent.R_IMAGE.match(x))
+    return {"gone": set(x for x in doc["gone"][:64] if name(x)),
+            "left": dict((k, v) for k, v in list(doc["left"].items())[:64]
+                         if name(k) and isinstance(v, str) and v in IMAGE_WHY)}
+
+
+def _is_pkg(line):
+    return line.partition(":")[0] in ("pkg", "package")
+
+
+def kept(r, images=None):
     """What the installer says stayed on the node after its rollback by design (``W_LEFT``: packages, images — К0 п. 8)
     in a result of the installation or of the rollback — ``warnings[].detail.left`` of the result and of its
     products, cleaned, without repeats, at most KEPT_MAX. Not ``left`` of an unfinished rollback (E_ROLLBACK_FAILED).
-    Any shape is read safely (the answer of a rollback is not checked by ``parse``). -> [str]."""
-    out = []
+    Any shape is read safely (the answer of a rollback is not checked by ``parse``). -> [str].
+
+    Н-122: ``images`` (``images()``) — the mediator took the images of the installation off: an image gone is not
+    named, one that stayed says why by its kind (``image-used:<name>`` — a container uses it, ``image-failed:<name>``).
+    A long list is cut to KEPT_MAX by leaving packages out, never the few other lines (two products bring 36 packages
+    and more — the images, the folders and the files were cut off the end and nobody named them)."""
+    out, seen = [], set()
     if not isinstance(r, dict):
         return out
     ws = list(r.get("warnings") or []) if isinstance(r.get("warnings"), list) else []
@@ -203,8 +229,19 @@ def kept(r):
             continue
         for x in w["detail"].get("left") or [] if isinstance(w["detail"].get("left"), list) else []:
             s = clean(x, 80) if isinstance(x, str) else ""
-            if s and s not in out and len(out) < KEPT_MAX:
+            kind, _, name = s.partition(":")
+            if images is not None and kind in ("image", "img") and name:
+                if name in images["gone"]:
+                    continue
+                if name in images["left"]:
+                    s = "%s:%s" % (IMAGE_WHY[images["left"][name]], name)
+            if s and s not in seen and len(out) < KEPT_READ:
+                seen.add(s)
                 out.append(s)
+    if len(out) > KEPT_MAX:
+        rest = [x for x in out if not _is_pkg(x)][:KEPT_MAX]
+        keep = set(rest + [x for x in out if _is_pkg(x)][:KEPT_MAX - len(rest)])
+        out = [x for x in out if x in keep]
     return out
 
 

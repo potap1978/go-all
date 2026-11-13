@@ -671,7 +671,9 @@ def view(st=None, lang=None):
     out = _labels(doc, lang)
     if _no_before(st):
         out["hint_seen"] = True             # новому узлу «как раньше» нет: первый enable даст «Стандарт» — плашки нет
-    return {"ok": True, "rev": rev, "policy": out, "presets": presets, "forecast": forecast(doc, pool)}
+    from . import layouts
+    return {"ok": True, "rev": rev, "policy": out, "presets": presets, "forecast": forecast(doc, pool),
+            "layouts_builtin": layouts.builtins(lang), "layouts_max": layouts.MAX_LAYOUTS}
 
 
 def groups(st=None, lang=None):
@@ -804,13 +806,60 @@ def set_policy(runner, body, want_rev=None, dry=False, direct_ok=False):
         pr = doc.get("probes") if isinstance(doc.get("probes"), dict) else {}
         pr["speed"] = copy.deepcopy((prev.get("probes") or {}).get("speed"))
         doc["probes"] = pr
+        leave = _keep_layouts(prev, doc)
         a, b = _membership(prev, ids), _membership(doc, ids)
         for eid in ids:
-            if a.get(eid) is not None and b.get(eid) != a.get(eid):
+            if a.get(eid) is not None and b.get(eid) != a.get(eid) and \
+                    not (b.get(eid) is None and eid in leave.get(a.get(eid), ())):
                 raise _refuse("use_move", 400, USAGE, {"exit": eid})
         _new, warnings = _save(st, doc, P.stored(st), pool)
         return {"warnings": warnings}
     return run(runner, mutate, want_rev, dry, what="set", direct_ok=direct_ok)
+
+
+def _keep_layouts(prev, doc):
+    """3.3.7.21 «Расстановка выходов» in the form of a group (BRIEF п. 3): the person's templates are not the form's
+    (``exit_policy.layouts`` — their own writes: ``layout_save``/``layout_delete``) — kept as stored; the template of a
+    group is set only by ``group_layout`` (the apply with its preview): sent as stored — kept (its ``out`` too), sent
+    ``null`` — «Своя расстановка», anything else — 400 ``field``; a manual edit of the levels (an exit moved, a level
+    added, removed or moved: ``layouts.shape``) clears it on save, whatever was sent.
+
+    ``{"id": null, "out": [...]}`` (REV-GROUP-LAYOUTS N2: «Вернуть как было» of a template that placed the exits the
+    group had left out) — «Своя расстановка» with those exits out of the levels again: only exits of this group (400
+    ``field`` otherwise), and never every exit of it (S1: a group is not left without exits while it holds some).
+    -> {gid: {exits that may leave the levels of the group}} for the check of ``set_policy``."""
+    from . import layouts
+    doc["layouts"] = copy.deepcopy(prev.get("layouts") or [])
+    leave = {}
+    for i, g in enumerate(doc.get("groups") or []):
+        if not isinstance(g, dict):
+            continue
+        old = P.group(prev, g.get("id")) or {}
+        was = old.get("layout") if isinstance(old.get("layout"), dict) else None
+        sent = g.get("layout", was)
+        f = "groups[%d].layout" % i
+        if isinstance(sent, dict) and sent.get("id") is None and not sent.get("custom"):
+            was_out = [e for e in (was or {}).get("out") or [] if isinstance(e, str)]
+            mine = set(P.exits_of(old)) | set(was_out)
+            want = sent.get("out", [])
+            if not isinstance(want, list) or any(not isinstance(e, str) or e not in mine for e in want):
+                raise bad_field(f + ".out", tr("gw_policy_ops.layout_out"))
+            out = list(dict.fromkeys(was_out + want))
+            if out and not [e for e in P.exits_of(g) if e not in out]:
+                raise bad_field(f + ".out", tr("gw_policy_ops.layout_empty"))
+            g["layout"] = layouts.without_template({"out": out})
+            leave[g.get("id")] = set(want)
+            continue
+        # a tab opened before the update sends the id the group had before ``layouts.upgrade`` — as stored, no 400
+        # (REV-LAYOUT-2LEVELS F3: «IPv6, затем IPv4» of a group read as «По протоколам» now)
+        if sent is not None and (was is None or not isinstance(sent, dict) or sent.get("id") != was.get("id")) and \
+                not layouts.upgraded_from(old, sent):
+            raise bad_field(f, tr("gw_policy_ops.layout_put"))
+        if sent is None or layouts.shape(g) != layouts.shape(old):
+            g["layout"] = layouts.without_template(was)     # the exits the template left out stay out
+        else:
+            g["layout"] = copy.deepcopy(was)
+    return leave
 
 
 def reset(runner, preset=None, group=None, want_rev=None, dry=False, want_moves=None):
@@ -1052,6 +1101,172 @@ def group_regroup(runner, gid, dry=False, now=None):
             "text": tr("gw_policy_ops.regroup_accepted"), "note": note}
 
 
+# ── «Расстановка выходов»: layout templates of a group (3.3.7.21, BRIEF-GROUP-LAYOUTS) ─────────────────────────────
+
+def _layout_devices(st, gid, now=None):
+    """Who moves after the levels of ``gid`` change (the preview of «Применить»; REV-GROUP-LAYOUTS N1): the moves of
+    the real decision of ``assign`` on the changed state (``st`` holds the new levels) in this group, as the dry run of
+    «Разложить заново» counts them — at once (an exit out of the group or «снят»), and on the way back to the first
+    level after ``hold_min`` (a second round then: a device left on a lower level goes back only if «возврат на
+    первый уровень» is on); a device on its own exit («exit:E») stays while E is in the group. «По соединениям» of
+    «Основной» — nobody is pinned: ``per_conn`` (each new connection takes the level the group stands on).
+    Approximate as «Разложить заново» (the pins of the file, the states of the snapshot). -> {moved, devices:
+    [{device, name, from}], per_conn}."""
+    from . import pins as PN
+    now = time.time() if now is None else now
+    pool = pool_rows()
+    subs = _subs()
+    grp = P.group(P.load(st, pool, subs), gid) or {}
+    if grp.get("per_connection") and gid == P.MAIN:
+        return {"moved": 0, "devices": [], "per_conn": True}
+    snap = exits.load_snapshot()
+    pins_doc = PN.read()
+    health = _snap_health(snap)
+    d = _decide(st, pool, subs, snap, pins_doc, now, health=health)
+    hold = 60 * int((grp.get("return_to_primary") or {}).get("hold_min") or 10)
+    later = _decide(st, pool, subs, snap, d, now + hold + 1, health=health)
+    names = dict((x.get("id"), x.get("name") or "") for x in model.devices(st))
+    moving = {}
+    for m in (d.get("moves") or []) + (later.get("moves") or []):
+        if m.get("group") != gid or m.get("why") == "rebalance" or m.get("device") in moving:
+            continue                                # «rebalance» — the night's, not this change's
+        moving[m["device"]] = {"device": m["device"], "name": names.get(m["device"], ""), "from": m.get("from")}
+    rows = [moving[k] for k in sorted(moving)]
+    return {"moved": len(rows), "devices": rows[:DEVICES_SHOWN], "per_conn": False}
+
+
+def group_layout(runner, gid, layout, want_rev=None, dry=False, lang=None):
+    """«Расстановка выходов» of one group (BRIEF п. 4): the exits of ``gid`` laid out by the template ``layout`` (a
+    built-in id or «l-xxxxxx» of ``exit_policy.layouts``) — ``layouts.apply``: its tiers rewritten (the behaviour
+    preset, checks, fail rule, per_connection stay; weights of an exit that stays on a level «по весам»), the group
+    remembers the template (new exits — by it). A Russian group — 409 ``layout_ru``; no such template — 400 ``field``.
+    ``dry`` — nothing written: the levels as they will be ({id, name, method, exits}), ``out`` (left out of the levels),
+    ``merged`` (levels over the limit merged into the last), ``no_v6`` (IPv6 levels of the template found no IPv6
+    exit), ``fallback`` (S1: no level of the template got an exit — the left-out ones stand on «Остальные», the group
+    is not left without exits), ``named`` (exits with a name instead of an address, counted with IPv4 by the rules
+    of a family), ``devices`` (who moves, ``_layout_devices``)."""
+    from . import layouts
+
+    def mutate(st):
+        pool = pool_rows()
+        _gone_then_rev(st, gid, want_rev, pool)
+        doc = _base_w(st, pool)
+        g = P.group(doc, gid)
+        if g.get("role", "abroad") != "abroad":
+            raise _refuse("layout_ru", 409, CONFLICT, {"group": gid})
+        if layouts.find(doc, layout) is None:
+            raise bad_field("layout", tr("gw_policy_ops.layout_bad", value=str(layout)[:40]))
+        facts = layouts.Facts()
+        res = layouts.apply(doc, g, layout, facts, lang)
+        _new, warnings = _save(st, doc, P.stored(st), pool)
+        fams = [facts.of(e).get("fam") for e in res["ids"]]
+        by_fam = any(r.get("family") in ("v6", "v4") for r in res["tpl"].get("rules") or [])
+        out = {"group": gid, "layout": {"id": layout, "custom": bool(layouts.LID.match(layout))},
+               "levels": [{"id": t["id"], "name": t.get("name") or "", "method": t.get("method"),
+                           "exits": list(t.get("exits") or [])} for t in res["tiers"] if t.get("exits")],
+               "out": list(res["out"]), "merged": res["merged"], "fallback": res["fallback"],
+               "no_v6": layouts.has_v6_rule(res["tpl"]) and "v6" not in fams,
+               # a name instead of an address (or a key no parser tells) — counted with IPv4 by the rules of a family
+               "named": sum(1 for x in fams if x is None) if by_fam else 0, "warnings": warnings}
+        if dry:
+            out["devices"] = _layout_devices(st, gid)
+        return out
+    return run(runner, mutate, None, dry, check=False, what="layout %s %s" % (gid, layout))
+
+
+def _layout_write(change, what):
+    """A write of the person's templates: in a ``state.transaction`` without an apply (a template routes nothing by
+    itself; a group that loses its template keeps its tiers), ``rev`` counted. -> change's answer."""
+    with state.transaction() as st:
+        pool = pool_rows()
+        doc = _base_w(st, pool)
+        out = change(doc)
+        new, _w = _save(st, doc, P.stored(st), pool)
+        R.note(st)
+        out["layouts"] = copy.deepcopy(new.get("layouts") or [])
+    util.log_action("GW policy: %s" % what)
+    return dict(out, ok=True)
+
+
+def layout_save(runner, lid=None, name=None, rules=None):
+    """«Свой шаблон» (BRIEF п. 5): a new template of the person (``lid`` None — «l-xxxxxx», at most
+    ``layouts.MAX_LAYOUTS`` — 409 ``layouts_many``) or its edit (gone — 404 ``gone``). Validated by ``policy.save``
+    (name — text, the rules — known values, 1…10; 400 ``field``). The name of another template of the person or of a
+    built-in one (either language; case and spaces do not count) — 400 ``field``: two cards of one name could not be
+    told apart. The groups that follow it keep their tiers: the new rules place their new exits; to lay out the
+    standing ones again — «Применить» in the group. -> {ok, id, layouts}."""
+    from . import layouts
+    box = {}
+
+    def change(doc):
+        lst = doc.get("layouts") if isinstance(doc.get("layouts"), list) else []
+        doc["layouts"] = lst
+        if lid:
+            x = next((y for y in lst if isinstance(y, dict) and y.get("id") == lid), None)
+            if x is None:
+                raise gone("layout", lid)
+        if isinstance(name, str) and layouts.name_key(name) and \
+                layouts.name_key(name) in layouts.names_taken(doc, but=lid):
+            raise bad_field("name", tr("gw_policy_ops.layout_name_taken", name=" ".join(name.split())[:40]))
+        if not lid:
+            if len(layouts.own(doc)) >= layouts.MAX_LAYOUTS:
+                raise _refuse("layouts_many", 409, CONFLICT, {"max": layouts.MAX_LAYOUTS}, max=layouts.MAX_LAYOUTS)
+            have = set(y.get("id") for y in lst if isinstance(y, dict))
+            rng = random.SystemRandom()
+            nid = "l-%06x" % rng.randrange(1 << 24)
+            while nid in have:
+                nid = "l-%06x" % rng.randrange(1 << 24)
+            x = {"id": nid}
+            lst.append(x)
+        x["name"] = name
+        x["rules"] = rules
+        box["id"] = x["id"]
+        return {"id": x["id"]}
+    return _layout_write(change, "layout %s saved" % (lid or "new"))
+
+
+def layout_delete(runner, lid):
+    """Delete a template of the person (BRIEF п. 5): the groups that follow it become «Своя расстановка» (``layout``
+    None, the tiers untouched). Gone — 404 ``gone``. -> {ok, id, groups: [gids], layouts}."""
+    from . import layouts
+
+    def change(doc):
+        lst = [y for y in doc.get("layouts") or [] if isinstance(y, dict)]
+        if not any(y.get("id") == lid for y in lst):
+            raise gone("layout", lid)
+        doc["layouts"] = [y for y in lst if y.get("id") != lid]
+        hit = []
+        for g in doc.get("groups") or []:
+            lay = g.get("layout") if isinstance(g, dict) else None
+            if isinstance(lay, dict) and lay.get("id") == lid:
+                g["layout"] = layouts.without_template(lay)   # its tiers and what it left out stay
+                hit.append(g.get("id"))
+        return {"id": lid, "groups": hit}
+    return _layout_write(change, "layout %s deleted" % lid)
+
+
+def layout_replace(ids):
+    """REV-GROUP-LAYOUTS N3: the exits ``ids`` of a new exit node placed before its record named them
+    (``nodes.flow.add_exits``: the preview of the pool did not tell the coming id) — placed again by the template of
+    their group now that their node is known (``layouts.replace``; «По нодам» left them in «Остальные» otherwise). In
+    its own ``state.transaction``, as ``after_pool``: the collector routes by the new levels on its next round.
+    -> True if a level changed."""
+    from . import layouts
+    if not ids or not state.exists():
+        return False
+    with state.transaction() as st:
+        raw = P.stored(st)
+        if raw is None:
+            return False                                # no policy yet: the first placing knows the node
+        doc = P.normalize(raw)
+        if not layouts.replace(doc, ids, layouts.Facts(rows=pool_rows())):
+            return False
+        st["gateway"]["exit_policy"] = doc
+        R.note(st)
+    util.log_action("GW policy: %s placed again by the template of the group" % ", ".join(ids))
+    return True
+
+
 def tg_proxy_set(runner, gid, want_rev=None, dry=False):
     """«Как бот ходит в Telegram» (SPEC-tg-proxy Р1, Р5): ``exit_policy.tg_proxy_group`` — a foreign group or
     ``policy.TG_DIRECT``; the bot's proxy is rebuilt by ``run`` (its lines changed). A group gone — 404 before ``rev``;
@@ -1203,8 +1418,10 @@ def _group_out(gid, box, exits_to=None, reassign=None, tg_proxy_to=None, new_exi
             return t
         if members and drop is None:
             t = target(exits_to, "exits_to", role)
-            for eid in members:                     # onto its new_exits_tier; a Russian group — each its own (§6.6)
-                P.new_tier(t).setdefault("exits", []).append(eid)
+            from . import layouts
+            facts = layouts.Facts()
+            for eid in members:                     # onto its new_exits_tier; a Russian group — each its own (§6.6);
+                P.place_in(doc, t, eid, facts)      # a group with a template — the level of its rule (3.3.7.21)
         for eid in live if drop == "plan" else ():
             model.set_exit(st, eid, enabled=False)  # the count of the plan: the key gone, as exit_del counts it
         if reassign and _has_refs(refs) and role == "ru":
@@ -1503,11 +1720,15 @@ def exit_move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, 
         if src is not None and src.get("role", "abroad") != t.get("role", "abroad") and not confirm_role:
             raise _refuse("confirm_role", 409, CONFLICT, dict({"exit": eid, "from": src.get("id"), "to": group},
                                                               **({"block": block} if block else {})))
+        from . import layouts
         for g in doc.get("groups") or []:
             for x in (g.get("tiers") or []) if isinstance(g, dict) else []:
                 if isinstance(x, dict) and eid in (x.get("exits") or []):
                     x["exits"] = [e for e in x["exits"] if e != eid]
                     (x.get("weights") or {}).pop(eid, None)
+                    if g is not t:
+                        layouts.collapse(g)             # 3.3.7.21: a level of its template left empty goes
+        layouts.forget_out(doc, [eid])                  # moved by hand: no template keeps it out any more
         tiers = t.get("tiers") or []
         if not tiers:
             tiers = t["tiers"] = [P.default_tier("t1")]
@@ -1515,9 +1736,18 @@ def exit_move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, 
             dst = next((x for x in tiers if isinstance(x, dict) and x.get("id") == tier), None)
             if dst is None:
                 raise bad_field("tier")
+            if layouts.has_template(t):
+                t["layout"] = layouts.without_template(t["layout"])    # a level chosen by hand: «Своя расстановка»
+            dst.setdefault("exits", []).append(eid)
         else:
-            dst = P.new_tier(t)                         # new_exits_tier; a Russian group — a tier of its own (§6.6)
-        dst.setdefault("exits", []).append(eid)
+            # new_exits_tier; a Russian group — a tier of its own (§6.6); a group with a template — the level of its
+            # rule (3.3.7.21); the template leaves it out — moved by hand, so the template gives way («Своя
+            # расстановка») and the exit goes by new_exits_tier
+            dst = P.place_in(doc, t, eid, layouts.Facts())
+            if dst == "out":
+                layouts.forget_out(doc, [eid])
+                t["layout"] = layouts.without_template(t["layout"])
+                dst = P.place_in(doc, t, eid)
         _new, warnings = _save(st, doc, P.stored(st), pool)
         out = {"group": group, "tier": dst.get("id"), "warnings": warnings}
         if block:                                       # the key only when somebody goes to «блок» (CONTRACT §4)

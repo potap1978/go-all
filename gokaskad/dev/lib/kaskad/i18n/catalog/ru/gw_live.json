@@ -21,6 +21,7 @@
  "gw_live.event.exit_failover_back": "Устройства вернулись на основной уровень «{to}» ({devices})",
  "gw_live.event.exit_failover_back_none": "Снова основной уровень «{to}»",
  "gw_live.event.exit_failover_to": "Переход на уровень «{to}»: {devices}",
+ "gw_live.tier_n": "Уровень {n}",
  "gw_live.event.exit_quota": "Выход «{name}»: израсходовано {pct}% квоты — {used} из {limit} ГБ{reset}",
  "gw_live.event.exit_quota_full": "Выход «{name}»: квота исчерпана — {used} из {limit} ГБ{reset}",
  "gw_live.event.exit_recovered": "Выход «{name}» снова в работе",

@@ -412,7 +412,11 @@
    r2). «Строка» и тесная таблица метки группы не показывают */
 .gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl { display: grid; justify-content: start; column-gap: 0;
   grid-template-columns: minmax(min(var(--pp-nw, 0px), 100%), var(--pp-nw, max-content)) calc(var(--pp-cw, 18px) + 8px) max-content max-content minmax(0, max-content); }
-.gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl.is-ug-x { grid-template-columns: minmax(auto, var(--pp-nw, max-content)) calc(var(--pp-cw, 18px) + 8px) max-content max-content minmax(0, max-content); }
+/* is-ug-x — строкой flex, не сеткой (круг 15, Н-115): в сетке колонка метки max-content, и метка, которой не хватило места
+   и после сжатия имени, вылезала за край строки — на 1920 «через «Основная» срезалась без многоточия. Во flex имя уступает
+   первым (до 2,5em, основа — ширина самого длинного имени, как колонка сетки), затем метка сжимается многоточием (people.css) */
+.gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl.is-ug-x { display: flex; }
+.gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl.is-ug-x > .gx-xt__n { flex: 0 1000 var(--pp-nw, auto); }
 .gx-xt--k1.kk-pp-ug .gx-xt__nl.is-ug-x > .lv-ugt, .gx-xt--k1.kk-pp-ug.is-ug-none .gx-xt__nl > .lv-ugt { display: none; }
 .kk-dn--row .gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl { display: flex; column-gap: 8px; }
 .gx-xt--k1.kk-pp-ug:not(.is-cc-tight) .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nl > * { grid-row: 1; }

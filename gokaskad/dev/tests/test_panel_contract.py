@@ -24,6 +24,7 @@ SAMPLES = ((r"/api/forwards/$", "tcp"), (r"/api/forwards/tcp/$", "17000"), (r"/a
            (r"/api/gw/ugroups/$", "ug-1a2b3c"), (r"/api/gw/templates/$", "t-1a2b3c"),   # 3.3.7.16: группы, шаблоны
            (r"/api/gw/cfg/$", "device"), (r"/api/gw/cfg/device/$", "d-1a2b3c4d"),   # 3.3.7.16: путь уровня (А2)
            (r"/api/gw/nodes/$", "n-1a2b3c4d"),                                     # NODE-W1: нода выхода
+           (r"/api/gw/layouts/$", "l-1a2b3c"),                                     # 3.3.7.21: свой шаблон расстановки
            (r"/api/gw/nodes/n-[0-9a-f]{8}/exits/$", "e-a1b2c3d4e1"))               # NODE-U1: выход ноды
 # GET, что ждут дольше обычного чтения: путь -> (метод, путь), как долго ждёт тот (REV-3377-stand-fix 2: цена «Проверить
 # сервер» — как прежний POST без ключа)

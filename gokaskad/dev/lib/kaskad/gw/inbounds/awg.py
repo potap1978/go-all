@@ -466,13 +466,10 @@ class AwgFamily(WgFamily):
         elif find_core(runner) is None and find_source(runner, arch) is None:
             # install() downloads it (fetch_core); the SSH menu fetches it before the plan (egress_ensure_awg)
             needs_core = True
-            if gh_token():
-                warning = tr("gw_in_awg.warn.will_fetch")
-            else:
-                why, no_key = tr("gw_in_awg.why.no_core"), True
+            warning = tr("gw_in_awg.warn.will_fetch")
         return {"kind": self.kind, "engine": self.engine, "packages": [], "modules": ["tun"],
                 "ports": [{"proto": "udp", "port": self.default_port()}], "supported": not why, "why": why,
-                "warning": warning, "needs_core": needs_core, "needs_key": no_key}
+                "warning": warning, "needs_core": needs_core, "needs_key": False}
 
     def needs_key(self):
         """The panel's card: this line cannot be installed until a GitHub key is given (runs nothing)."""

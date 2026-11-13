@@ -285,7 +285,7 @@ def _into_pool(e, group):
 
 def _record(e, pool_id):
     return {"name": e["name"], "id": pool_id, "family": e["family"], "kind": e["kind"], "addr": e["addr"],
-            "profile": e["profile"]}
+            "profile": e["profile"], "where": flow.exit_where(e)}       # Н-112: the pool's name from the start
 
 
 def addrs_of(n):
@@ -331,7 +331,15 @@ def exit_add(ref, product, addr, profile=None):
             e = user_add(sess, n, product, [user])[0]
         finally:
             sess.close()
-        rec = _record(e, _into_pool(e, n.get("group")))
+        pend = flow.HOOKS.coming(e["key"])[:1]      # Н-104: named in the record before its line is in the pool
+        if pend:
+            store.add_exit(n["id"], _record(e, pend[0]))
+        try:
+            rec = _record(e, _into_pool(e, n.get("group")))
+        except BaseException:
+            if pend:
+                store.drop_exit(n["id"], e["name"])
+            raise
         store.add_exit(n["id"], rec)
         if rec["kind"] == "awg" and rec.get("profile") in PROFILES:
             m = store.must(store.load(), n["id"])
@@ -577,6 +585,9 @@ def take(root, node, products, fams, iid, ui):
         sess.close()
     out = []
     for e in got:
+        pend = flow.HOOKS.coming(e["key"])[:1]          # Н-104: the node names the exit before its line is in the pool
+        if pend:
+            store.update_node(node["id"], exits=out + [_record(e, pend[0])])
         try:
             pid = _into_pool(e, node.get("group"))
         except flow.NodeError:

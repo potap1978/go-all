@@ -347,6 +347,7 @@ _SCHEMES = {"vless": "vless", "hysteria2": "hysteria2", "hy2": "hysteria2", "ss"
 # never an outbound of the parser (its xray_outbound gives None for tt://). Its own words of the parser codes — gw_exit_tt
 # «code.<code>» (problem codes «problem.tt.<code>», ``word``); the codes = gw/exit_tt.py CODES (a test)
 TT_PROTO = "trusttunnel"
+SECS = ("tls", "reality", "none")       # 3.3.7.21: the security of an xray key (``sec`` of a row, the parser's pool_label)
 TT_CODES = ("tt_version", "tt_sub_only", "tt_auth_key", "tt_insecure", "toml_unsupported", "bad_addr", "self_ep")
 TT_WORDS = "problem.tt."
 
@@ -1089,6 +1090,7 @@ def pool(runner=None, parser=None, roles=("abroad",)):
             continue
         seen.add(eid)
         with _quiet():
+            lab = {}
             try:
                 lab = parser.pool_label(line) or {}
                 e["name"] = term_text(lab.get("name"))
@@ -1125,6 +1127,10 @@ def pool(runner=None, parser=None, roles=("abroad",)):
                         _problem(e, "too_far", max=_max_index(role, MAX_VLESS_INDEX))
                     elif ob:
                         e.update(kind=XRAY, proto=proto, mark=VLESS_MARK_BASE + idx, outbound=ob)
+                        # 3.3.7.21: the security of the key (tls | reality | none) — «VLESS TLS» and «VLESS Reality»
+                        # of the layout templates (gw/layouts.py) are told apart by it; unknown — no field
+                        if isinstance(lab, dict) and lab.get("sec") in SECS:
+                            e["sec"] = lab["sec"]
                     else:
                         _key_problem(e, parser, line, "unparsed")
                 else:
@@ -1769,12 +1775,17 @@ def term_text(s):
     return " ".join(_UNSAFE.sub(" ", _CTRL.sub(" ", s)).split())
 
 
+NODE_USER_NAME = re.compile(r"\Ak-[0-9a-f]{8}-[a-z0-9]{1,8}-v[46](?:-[0-9a-f]{4})?\Z")
+
+
 def own_name(e):
     """The name the key itself carries (#fragment of vless://, the description of vpn://); "" when the parser only
-    put a placeholder there («amneziawg», «host:port» of a vless:// without a fragment)."""
+    put a placeholder there («amneziawg», «host:port» of a vless:// without a fragment) or when it is the name Kaskad gave
+    the exit's user on its exit node (``k-<iid8>-<profile|vless>-v4``, nodes/manage.name_of — Н-102, круг 14: the exits of
+    a node are «VLESS · адрес» like «AmneziaWG 2.0 · адрес», the inner name stays the product's and the record's)."""
     n = term_text(e.get("name"))                    # from someone else's link: no ESC, BEL, «\»… (SSH menu)
     h = host_port(term_text(e.get("host")))
-    if not n or n.lower() in GENERIC_NAMES or host_port(n) in (h, host_only(h)):
+    if not n or n.lower() in GENERIC_NAMES or host_port(n) in (h, host_only(h)) or NODE_USER_NAME.match(n):
         return ""
     return n
 
@@ -1815,6 +1826,8 @@ def public(e, st=None, snap=None):
     if is_xray(e):
         out["kind"] = XRAY
     out["proto"] = proto_of(e) if is_xray(e) else ""
+    if is_xray(e) and e.get("sec") in SECS:
+        out["sec"] = e["sec"]                             # 3.3.7.21: tls | reality | none (layout templates)
     out["role"] = role_of(e)
     pref = model.exit_pref(st or {}, e["id"])
     out["where"] = e.get("where") or ""
