@@ -6800,21 +6800,24 @@ kaskad_gh_token() {
 # curl с ключом: заголовок уходит через конфиг-файл 0600, а не аргументом —
 # argv любого процесса читается всеми локальными пользователями (/proc/<pid>/cmdline).
 k3_dl_with_mirrors() {
+    # порядок: сначала зеркала для GitHub-URL (быстро, 1-3 с на 8 МБ), потом прямой путь
+    # (на части серверов raw.githubusercontent.com отдаёт 8 МБ за 180 с — почти весь таймаут 300 с)
     local url="$1" out="$2" mt="${3:-120}" m
     : > "$out" 2>/dev/null || return 1
+    case "$url" in
+        https://github.com/*|https://raw.githubusercontent.com/*)
+            for m in 'https://ghproxy.net/' 'https://gh-proxy.com/' 'https://mirror.ghproxy.com/' 'https://ghfast.top/'; do
+                : > "$out" 2>/dev/null
+                if curl -fsSL --retry 1 --connect-timeout 10 --max-time 60 -o "$out" "${m}${url}" 2>/dev/null && [ -s "$out" ]; then
+                    return 0
+                fi
+            done
+            ;;
+    esac
+    : > "$out" 2>/dev/null
     if curl -fsSL --retry 2 --connect-timeout 15 --max-time "$mt" -o "$out" "$url" 2>/dev/null && [ -s "$out" ]; then
         return 0
     fi
-    case "$url" in
-        https://github.com/*|https://raw.githubusercontent.com/*) ;;
-        *) [ -s "$out" ] && return 0; return 1 ;;
-    esac
-    for m in 'https://ghproxy.net/' 'https://gh-proxy.com/' 'https://mirror.ghproxy.com/' 'https://ghfast.top/'; do
-        : > "$out" 2>/dev/null
-        if curl -fsSL --retry 1 --connect-timeout 15 --max-time "$mt" -o "$out" "${m}${url}" 2>/dev/null && [ -s "$out" ]; then
-            return 0
-        fi
-    done
     rm -f "$out" 2>/dev/null
     return 1
 }
