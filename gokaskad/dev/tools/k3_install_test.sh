@@ -1124,6 +1124,21 @@ grep -q -- '-r 0-16383' "$CALLS/curl_argv.log" && grep -q -- '--max-time 10' "$C
   && ok "версии веток — по началу файла (-r 0-16383), таймаут 10 с, без повторов" || bad "лёгкий запрос версии" "$(cat "$CALLS/curl_argv.log")"
 ! grep -q 'BRANCHKEY' "$CALLS/curl_argv.log" && grep -q -- '--config' "$CALLS/curl_argv.log" && ! ls -A "$KASKAD_DIR" | grep -q '^\.hdr' \
   && ok "ключ GitHub при определении ветки — через --config, не в argv; временный файл убран" || bad "ключ в argv" "$(cat "$CALLS/curl_argv.log")"
+# 3.3.7.22: с ключом перенаправление — только на https (--proto-redir =https, как ghkey панели): на http curl не идёт
+! grep -- '--config' "$CALLS/curl_argv.log" | grep -qv -- '--proto-redir =https' \
+  && ok "версии веток с ключом — curl с --proto-redir =https" || bad "версия ветки: нет --proto-redir" "$(cat "$CALLS/curl_argv.log")"
+n=$(grep -c 'curl .*--config "\$\(cfg\|hdr\)"' "$S"); m=$(grep 'curl .*--config "\$\(cfg\|hdr\)"' "$S" | grep -c -- '--proto-redir =https ')
+[ "$n" = 4 ] && [ "$m" = 4 ] && ok "все 4 вызова curl с ключом GitHub (--config) — с --proto-redir =https" \
+  || bad "curl с ключом без --proto-redir" "$(grep -n 'curl .*--config "\$\(cfg\|hdr\)"' "$S" | grep -v -- '--proto-redir =https ')"
+use_root gh-redir; mk_version 3.1.0 "$FAKE_DIR/gh/test.sh"; : > "$CALLS/curl_argv.log"
+t_ghr() { kaskad_gh_curl "ghp_REDIRKEY0123456789abcdef" "https://raw.githubusercontent.com/${K3_REPO}/test/install.sh" "$W/ghr.out"
+          echo "GH=$?"; _k3_su_fetch test "$W/ghr.fetch" "ghp_REDIRKEY0123456789abcdef" "$W/ghr.hdr"; echo "SU=$?"; }
+o=$(lib t_ghr 2>&1); rm -f "$W/ghr.out" "$W/ghr.fetch" "$W/ghr.hdr"
+printf '%s' "$o" | grep -qx 'GH=0' && printf '%s' "$o" | grep -qx 'SU=0' \
+  && [ "$(grep -c 'kaskad-pro/test/install.sh (key)$' "$CALLS/curl.log")" = 2 ] && [ "$(wc -l < "$CALLS/curl_argv.log" | tr -d ' ')" = 2 ] \
+  && [ "$(grep -c -- '--proto-redir =https --config' "$CALLS/curl_argv.log")" = 2 ] && ! grep -q REDIRKEY "$CALLS/curl_argv.log" \
+  && ok "kaskad_gh_curl и _k3_su_fetch с ключом — curl с --proto-redir =https, ключ не в argv" \
+  || bad "загрузка с ключом без --proto-redir" "$o | $(cat "$CALLS/curl.log") | $(cat "$CALLS/curl_argv.log")"
 # 3.3.7.21 (Н-98): версия равна test, main старше — файл пришёл из test: KASKAD_BRANCH="test" и строка, как у dev. Без
 # записи сервер из test оставался «на main», и ноды выхода брали goInstaller из main (2.x) — E_PKG_CHECKSUM.
 use_root br-eq; mk_version 2.13 "$FAKE_DIR/gh/main.sh"; mk_version "$CUR" "$FAKE_DIR/gh/test.sh"
@@ -5134,6 +5149,7 @@ mk_version "$NEWER" "$FAKE_DIR/gh/test.sh"; : > "$CALLS/curl_argv.log"
 o=$(lib t_peek 2>&1 | strip)
 [ "$(UJ)" = "$NEWER test" ] && printf '%s' "$o" | grep -q 'RC=0' && grep -q -- '-r 0-16383' "$CALLS/curl_argv.log" \
   && ! grep -q PEEKSECRET "$CALLS/curl_argv.log" && grep -q 'kaskad-pro/test/install.sh (key)' "$CALLS/curl.log" \
+  && grep -q -- '--proto-redir =https --config' "$CALLS/curl_argv.log" \
   && cmp -s "$S" "$C" && cmp -s "$KASKAD_DIR/config" "$W/cfg.before" && [ "$(perm "$KASKAD_DIR/update.json")" = 600 ] \
   && ok "--update-check-bg: начало install.sh ветки test (-r 0-16383), ключ — в --config (не в argv), update.json: $NEWER; программа и настройки не тронуты" \
   || bad "фоновая проверка обновления" "$o | $(UJ) | $(cat "$CALLS/curl_argv.log")"

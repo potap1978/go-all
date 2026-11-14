@@ -19,7 +19,7 @@ import time
 from .. import util
 from ..errors import KaskadError
 from ..i18n import get_lang, tr
-from ..panel import auth, routes, sse
+from ..panel import auth, media, routes, sse
 from ..panel.routes import HttpError, json_response, route
 from . import jobs, link, model, product, steps
 
@@ -298,6 +298,32 @@ def api_product(req):
     return json_response(dict(product.doc(model.mode(model.load())), ok=True))
 
 
+# ── video hints (kaskad.panel.media): the clips come from GitHub through the memory of the panel ──
+MEDIA_BASE = "api/setup/media/"                       # relative: the page lives under /setup-<secret>/
+
+
+@route("GET", r"/api/setup/media", auth="public")
+def api_media(req):
+    """The clips of a stage in the language of the page; ``ready`` — GitHub answers for the clip now (the page shows
+    its button only then: no key or no network — no button, the wizard goes on)."""
+    need(req)
+    stage = req.query.get("stage")
+    if stage not in product.STAGES:
+        raise HttpError(400, tr("setup.web.mediaStage"))
+    # the mode of the saved state (as the rail the page draws), never of the request: a clip of one rail only
+    # («Первое подключение» — the «Готово» of the node) is not shown on the same stage of the other one
+    mode = model.mode(model.load())
+    return json_response({"ok": True, "clips": media.listing(get_lang(), stage, MEDIA_BASE, mode=mode)})
+
+
+@route("GET", r"/api/setup/media/(?P<key>[a-z0-9]{1,16}-[a-z]{2}-[a-z0-9]{1,8})", auth="public")
+def api_media_file(req):
+    """A clip or its poster by a key of the manifest — only with the session of the wizard, from memory (never the
+    disk), ``Range`` for seeking. Nothing of the address is a path: an unknown key is a 404."""
+    need(req)
+    return media.respond(req.match.group("key"), req.headers)
+
+
 @route("GET", r"/api/setup/steps", auth="public")
 def api_steps(req):
     need(req)
@@ -521,6 +547,7 @@ def api_finish(req):
     need(req)
     from ..panel import conf
     out = steps.run("finish", {}, None, None, by="web")
+    media.clear("finish")                                       # the video hints leave the memory with the wizard
     tok = auth.SESSIONS.create("password", req.client_ip)       # «Открыть панель» without a second login
     cfg = conf.load()
     # 3.3.7.5: the panel of the open mode lives under its secret prefix (the root of the port is an empty site);

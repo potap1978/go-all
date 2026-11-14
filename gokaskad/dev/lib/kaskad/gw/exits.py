@@ -17,8 +17,9 @@ parsed by the SAME ``egress_parse.py`` the egress uses (imported by path with im
 
 Liveness (``probe``): AWG — the interface exists and a TCP connection through the leg itself answers every
 round (``connect_through``: the leg's mark 256+N, so its own ip rule and table — the path of its clients — to
-1.1.1.1, 8.8.8.8 and 9.9.9.9 port 443 at once, any one answering; in this process, no command, all legs in
-one ≤4 s wait). The handshake is shown, not believed: WireGuard re-handshakes only every 2 minutes, the last
+the targets of ``probe_targets.json`` (abroad: 1.1.1.1:80, 104.16.123.96:443, 140.82.121.3:443 — never a public DoH
+resolver on 443: an exit that is another Kaskad with «Торрент-трекеры и раздачи» on drops those), any one answering;
+in this process, no command, all legs in one ≤4 s wait). The handshake is shown, not believed: WireGuard re-handshakes only every 2 minutes, the last
 handshake of a dead leg stayed «fresh» for up to 3 minutes and its clients sat without internet that long (stand
 T-G1, C3-1). Nothing passive is believed either: packets keep coming in through a leg whose sending is cut
 (the exit retransmits to its clients for minutes) — only an answer to our own connection counts. While a leg
@@ -119,7 +120,11 @@ UNKNOWN_MAX = 60                    # s of unknown answers after which they coun
                                     # (a foreign xray exit: ``stale_s`` — scaled by the interval of the observatory)
 PROBE_URL = "http://cp.cloudflare.com/generate_204"   # plain HTTP, as the egress observatory (TLS curve bug)
 PROBE_TIMEOUT = 4                   # s: one wait for the connections of every leg (SYN is resent at 1 s and 3 s)
-PROBE_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443), ("9.9.9.9", 443))   # Cloudflare, Google, Quad9: any one
+# the default of probe_targets.json «abroad» (a file without it): no public DoH resolver on 443 nor anything on 853 —
+# an exit that is another Kaskad with «Торрент-трекеры и раздачи» on drops them (rules/apply.py nft_dns_guard; 13.11:
+# 1.1.1.1/8.8.8.8/9.9.9.9 :443 made every exit behind such a node red). Cloudflare :80 (HTTP, not DoH), the web front
+# www.cloudflare.com, github.com (another operator): any one. tests/gw/test_probe_targets_doh.py
+PROBE_TARGETS = (("1.1.1.1", 80), ("104.16.123.96", 443), ("140.82.121.3", 443))
 PROBE_STAGGER = 1.0                 # s: the next target of a leg only when the earlier ones have not answered (Н3)
 SO_MARK = getattr(socket, "SO_MARK", 36)          # Linux: the route mark of a socket (root)
 OUTBOUND_MSS = 1000                 # tcpMaxSeg of VLESS outbounds, the egress default EGRESS_MSS

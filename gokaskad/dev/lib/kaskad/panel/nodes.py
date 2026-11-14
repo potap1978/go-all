@@ -4,6 +4,8 @@
 "admin" route: the login and the header X-Kaskad-Admin of the panel (routes.route), the Origin checked by the server.
 
     GET    /api/gw/nodes                       the nodes (flow.public) + their installation (step, progress, access)
+                                               ``kaskad_v6`` — false: the nodes have IPv6 exits and this server has
+                                               no IPv6 out (they never answer); null — no such exit or not asked
                                                and ``add`` — the add session going on now ({active, step, host}; no id);
                                                ``purged`` — «Удалить всё с ноды» that ended: what went, what stayed (Н-78)
     POST   /api/gw/nodes/add {host, port, auth}   a new add session -> {sid, state}; another going on — 409 busy
@@ -96,9 +98,13 @@ def nodes_list(req):
         rows = [_row(n, snap, run) for n in nodes]
         # Н-78: «Удалить всё с ноды» that ended — what went and what stayed (the window that started it says it)
         purged = [flow.purged_pub(x) for x in store.purged()] if store.exists() else []
+        # owner 14.11: the nodes have IPv6 exits — does this server itself go out by IPv6 (web.kaskad_v6: its own
+        # kernel is asked); False — the panel and the wizard say the IPv6 level does not work. No such exit — null
+        six = any(isinstance(e, dict) and e.get("family") == 6 for n in nodes for e in n.get("exits") or [])
+        k6 = web.kaskad_v6(api.runner(), ttl=web.K6_TTL) if six else None
     except KaskadError as e:
         raise routes.core_error(e)
-    return json_response({"ok": True, "nodes": rows, "add": _add_view(), "purged": purged})
+    return json_response({"ok": True, "nodes": rows, "add": _add_view(), "purged": purged, "kaskad_v6": k6})
 
 
 def _session(req, b):

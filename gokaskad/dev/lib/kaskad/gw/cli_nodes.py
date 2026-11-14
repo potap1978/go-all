@@ -121,6 +121,22 @@ def _profile(text):
             "preset": parts[3] if len(parts) == 4 else ("router" if parts[0] == "awg1" else "default")}
 
 
+def _ask_domain(ui, ga_dom, gv_dom, ga_mode, gv_mode, tries=3):
+    """A mode that needs a domain and no --domain: the domain is asked; an empty answer (Enter) is a choice, not a
+    domain=None that fails only after SSH (E_KEY_COMBINATION): «1) Ввести домен 2) <the same products without a
+    domain>». Empty ``tries`` times — a usage error before anything is touched. -> (domain, ga_mode, gv_mode)."""
+    alt = "gw_nodes.ui.no_domain_both" if ga_dom and gv_dom else (
+        "gw_nodes.ui.no_domain_gv" if gv_dom else "gw_nodes.ui.no_domain_ga")
+    for _ in range(tries):
+        domain = ui.ask(tr("gw_nodes.ui.domain_q"), flag="--domain")
+        if domain:
+            return domain, ga_mode, gv_mode
+        if ui.choose(tr("gw_nodes.ui.no_domain_q"), [tr("gw_nodes.ui.no_domain_enter"), tr(alt)],
+                     default=1, flag="--domain") == 2:
+            return None, "lite" if ga_dom else ga_mode, "lite" if gv_dom else gv_mode
+    raise KaskadError(tr("gw_nodes.err.gv_domain" if gv_dom else "gw_nodes.err.ga_domain"), code=USAGE)
+
+
 def _opts(args, ui):
     """The options of ``add`` -> ``opts`` of flow.add; what is missing and a terminal is here — asked."""
     host = args.host
@@ -130,9 +146,12 @@ def _opts(args, ui):
         raise KaskadError(tr("gw_nodes.err.bad_host"), code=USAGE)
     prod = args.product
     if prod is None:
+        # owner 14.11: both products are the answer by Enter — as the window of the panel and the wizard («Kaskad сам
+        # поставит goAmnezia Pro и goVLESS»). Without a terminal — goAmnezia Pro as before: goVLESS needs its mode
+        # said (--domain or --gv-mode lite), a scripted call is not to fail on a question it never heard
         prod = ("goamnezia", "govless", "both")[ui.choose(tr("gw_nodes.ui.product_q"), [
             tr("gw_nodes.ui.product_ga"), tr("gw_nodes.ui.product_gv"), tr("gw_nodes.ui.product_both")],
-            flag="--product") - 1] \
+            default=3, flag="--product") - 1] \
             if _tty() else "goamnezia"
     products = ["goamnezia", "govless"] if prod == "both" else [prod]
     ga_mode, gv_mode, domain = args.ga_mode, args.gv_mode, args.domain
@@ -147,10 +166,10 @@ def _opts(args, ui):
                 tr("gw_nodes.ui.gv_pro"), tr("gw_nodes.ui.gv_lite")], flag="--gv-mode") - 1]
         else:
             raise KaskadError(tr("gw_nodes.err.gv_domain"), code=USAGE)
-    need_domain = (ga_mode in ("lite_site", "pro") and "goamnezia" in products) or \
-        ("govless" in products and gv_mode == "pro")
-    if need_domain and not domain:
-        domain = ui.ask(tr("gw_nodes.ui.domain_q"), flag="--domain")
+    ga_dom = ga_mode in ("lite_site", "pro") and "goamnezia" in products
+    gv_dom = "govless" in products and gv_mode == "pro"
+    if (ga_dom or gv_dom) and not domain:
+        domain, ga_mode, gv_mode = _ask_domain(ui, ga_dom, gv_dom, ga_mode, gv_mode)
     if domain and not kik.domain_ok(domain):
         raise KaskadError(tr("gw_nodes.err.bad_domain"), code=USAGE)
     auth = args.auth
@@ -171,6 +190,7 @@ def _opts(args, ui):
             "gv_mode": gv_mode, "gv_transport": args.gv_transport, "gv_fp": args.gv_fp,
             "gv_panel_port": args.gv_panel_port, "gv_sub_port": args.gv_sub_port, "gv_sni": args.gv_sni,
             "domain": domain or None, "site": args.site, "families": fam, "addr4": args.addr4, "addr6": args.addr6,
+            "ask_family": args.family is None and _tty(),        # Kaskad without IPv6 — «Только IPv4?» (flow._say_no_v6)
             "shield": shield, "allow": args.allow or [], "ref": args.ref, "group": args.group,
             "lang": lang if lang in ("ru", "en") else "ru", "accept_terms": args.accept_terms, "yes": args.yes,
             "take": bool(getattr(args, "take", False)), "retake": bool(getattr(args, "retake", False)), "by": "cli"}

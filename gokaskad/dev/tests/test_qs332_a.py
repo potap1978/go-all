@@ -453,7 +453,7 @@ class StableLayoutTest(unittest.TestCase):
     def test_stage2_the_list_takes_the_place_of_its_blanks(self):
         js = read("setup/setup.js")
         got = node(PROTO_JS % (stubs(), jsparts.function(js, "protoSkel"), jsparts.function(js, "portText"),
-                               "", block(js, "VIEW.protocols = () => {")))
+                               jsparts.function(js, "protoTags"), block(js, "VIEW.protocols = () => {")))
         # everything up to the grid is the same before and after the plan: the title row, then the grid
         self.assertEqual(got["before"][:3], ["mode", "div.qs-row", "div.qs-grid-protos"])
         self.assertEqual(got["after"][:3], got["before"][:3])
@@ -488,7 +488,7 @@ class StableLayoutTest(unittest.TestCase):
         self.assertNotIn("wide", view)
         for gone in ("function schemeView", "function tourView", "function loadTrace", "function schemeModel"):
             self.assertNotIn(gone, js)
-        self.assertNotIn('"scheme"', read("setup/dev-mock-setup.js").split("var VIDEOS")[-1].split("};")[0])
+        self.assertNotIn("var VIDEOS", read("setup/dev-mock-setup.js"))      # 3.3.7.21: no stubs of the clips in the mock
 
     def test_summary_says_the_name_once(self):
         js = read("setup/setup.js")

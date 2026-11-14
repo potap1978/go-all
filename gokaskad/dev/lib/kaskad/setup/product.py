@@ -1,5 +1,5 @@
 """The product object of the quick setup (design handoff §4: «Настройка продукта — один объект, остальное общее»):
-stages, videos, the words of the protocol cards, the list of «Дополнительно». The page gets it from
+stages, the words of the protocol cards, the list of «Дополнительно». The page gets it from
 ``GET /api/setup/product``; the protocols themselves (which exist, ports, what holds them) come from the gateway's
 registry at run time — a new inbound (VLESS of the branch k3-vless) appears by itself, with neutral words until its
 card is written here.
@@ -35,45 +35,6 @@ RAIL = {"node": ("import", "protocols", "exits", "domain", "extras", "done"),
         "classic": ("import", "forward", "domain", "done")}
 MODE_SLOT = {"node": "protocols", "classic": "forward"}
 DEFAULT_MODE = "node"
-
-# videos: stubs until stage E (src null — the page shows «Ролик готовится — шаг проходится и без него»); title and
-# the words of the chapters are keys of the catalog (videos() gives the words)
-VIDEOS = {
-    "welcome": {"title": "setup.product.videoWelcome", "dur": "0:50", "src": None,
-                "chapters": [["0:00", "setup.product.chapWelcomeSteps", "steps"],
-                             ["0:20", "setup.product.chapWelcomePw", "pw"],
-                             ["0:38", "setup.product.chapWelcomeTrust", "trust"]]},
-    "import": {"title": "setup.product.videoImport", "dur": "1:10", "src": None,
-               "chapters": [["0:00", "setup.product.chapImportFound", "found"],
-                            ["0:30", "setup.product.chapImportKeep", "keep"],
-                            ["0:52", "setup.product.chapImportOther", "other"]]},
-    "protocols": {"title": "setup.product.videoProtocols", "dur": "1:30", "src": None,
-                  "chapters": [["0:00", "setup.product.chapProtocolsMode", "mode"],
-                               ["0:35", "setup.product.chapProtocolsMix", "mix"],
-                               ["0:58", "setup.product.chapProtocolsProtos", "protos"],
-                               ["1:18", "setup.product.chapProtocolsSummary", "summary"]]},
-    "forward": {"title": "setup.product.videoForward", "dur": "0:50", "src": None,
-                "chapters": [["0:00", "setup.product.chapForwardFwd", "fwd"],
-                             ["0:30", "setup.product.chapForwardFwdcheck", "fwdcheck"]]},
-    "exits": {"title": "setup.product.videoExits", "dur": "1:20", "src": None,
-              "chapters": [["0:00", "setup.product.chapExitsChoice", "choice"],
-                           ["0:22", "setup.product.chapExitsAddkey", "addkey"],
-                           ["0:50", "setup.product.chapExitsKeys", "keys"],
-                           ["1:05", "setup.product.chapExitsRoute", "route"]]},
-    "domain": {"title": "setup.product.videoDomain", "dur": "2:10", "src": None,
-               "chapters": [["0:00", "setup.product.chapDomainRecord", "record"],
-                            ["0:50", "setup.product.chapDomainIpcopy", "ipcopy"],
-                            ["1:25", "setup.product.chapDomainDns", "dns"],
-                            ["1:50", "setup.product.chapDomainSite", "site"]]},
-    "extras": {"title": "setup.product.videoExtras", "dur": "0:40", "src": None,
-               "chapters": [["0:00", "setup.product.chapExtrasXbot", "xbot"],
-                            ["0:18", "setup.product.chapExtrasXmcp", "xmcp"],
-                            ["0:30", "setup.product.chapExtrasXbak", "xbak"]]},
-    "done": {"title": "setup.product.videoDone", "dur": "1:10", "src": None,
-             "chapters": [["0:00", "setup.product.chapDoneDevice", "device"],
-                          ["0:20", "setup.product.chapDoneQr", "qr"],
-                          ["0:45", "setup.product.chapDoneStatus", "status"]]},
-}
 
 # The words of the protocol cards (the registry gives the title, the ports and whether it works here). Owner's choice
 # 2026-10-09: AmneziaWG 2.0, AmneziaWG 3.1, WireGuard, L2TP/IPsec are ticked at once; the rest — by a tick.
@@ -173,11 +134,6 @@ def extras():
     return [dict(x, title=tr(x["title"]), desc=tr(x["desc"])) for x in EXTRAS]
 
 
-def videos():
-    return dict((k, dict(v, title=tr(v["title"]), chapters=[[t, tr(c), hl] for t, c, hl in v["chapters"]]))
-                for k, v in VIDEOS.items())
-
-
 def platform_title(p):
     t = PLATFORM_TITLES.get(p)
     return _tr(t) if t else p
@@ -199,6 +155,6 @@ def doc(mode=None):
             "accent": "#45D0C0", "accentLight": "oklch(.53 .17 288)", "hue": 288, "cmd": CMD, "ssh": ssh(),
             "modes": sorted(RAIL), "mode": mode,
             "steps": [stage_doc(k) for k in RAIL[mode]], "welcome": stage_doc("welcome"),
-            "videos": videos(), "extras": extras(), "devices": list(DEVICES),
+            "extras": extras(), "devices": list(DEVICES),
             "platforms": platform_titles(), "device_platform": DEVICE_PLATFORM,
             "protocol_cards": protocol_cards(), "base_mb": BASE_MB, "links": dict(LINKS, domain_buy=hosting_url("adminvps"), hosting=hosting())}

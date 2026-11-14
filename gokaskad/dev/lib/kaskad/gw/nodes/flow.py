@@ -251,6 +251,28 @@ def free_port(info, taken, lo=20000, hi=60000, proto="tcp"):
     raise NodeError("E_PORT_BUSY", {"proto": proto, "port": 0, "holder": "unknown", "product": "?"})
 
 
+def _say_no_v6(ui, opts, fams):
+    """Owner 14.11: IPv6 exits of the node are about to be made while this server itself has no IPv6 out — they never
+    answer and the devices quietly go by IPv4. Said before «Поставить?» in the CLI and the SSH menu (the window of the
+    panel says it at «Что ставим» itself, ``facts.kaskad_v6``); never a refusal — IPv6 switched on at the hoster later
+    makes them work. The families were not said and a terminal is here (``opts["ask_family"]``, the CLI) — asked
+    «1) IPv4 и IPv6 2) Только IPv4», as «Только IPv4» of the window. -> the families to make."""
+    if 6 not in fams or opts.get("by") == "panel":
+        return fams
+    try:
+        ok = HOOKS.kaskad_v6()
+    except Exception:                               # noqa: BLE001 — a warning is never the reason of a refusal
+        ok = None
+    if ok is not False:
+        return fams
+    ui.say(tr("gw_nodes.ui.kaskad_no_v6"))
+    if opts.get("ask_family") and 4 in fams and ui.choose(
+            tr("gw_nodes.ui.kaskad_no_v6_q"), [tr("gw_nodes.ui.fam_46"), tr("gw_nodes.ui.fam_4")],
+            default=1, flag="--family") == 2:
+        return [4]
+    return fams
+
+
 def users_of(iid, product, families):
     """One exit per profile (goAmnezia) or one (goVLESS), per family: «k-<iid8>-<profile|vless>-v<4|6>» (К15)."""
     out = []
@@ -335,6 +357,13 @@ class Hooks(object):
     def runner(self):
         from ... import sysrun
         return sysrun.default_runner()
+
+    def kaskad_v6(self):
+        """Owner 14.11: this server goes out by IPv6 (``addresses.out6_now`` — its own kernel is asked: no packet, no
+        cache); None — not asked."""
+        from .. import addresses
+        r = self.runner()
+        return addresses.out6_now(r) if r is not None else None
 
     def exit_add(self, text, group):
         from .. import ops
@@ -983,7 +1012,7 @@ def _order(p):
 def add(opts, ui, runner=None, net=None, follow=True):
     """The whole ``add``. ``opts`` — {"host", "port", "auth": "password"|"key", "fingerprint" (or None — ask),
     "products", modes and ports, "domain", "site", "families", "addr4", "addr6", "shield", "allow", "ref", "group",
-    "lang", "accept_terms", "yes"}. -> {"node": id, "iid", "state", "code", "text"} (never a secret)."""
+    "lang", "accept_terms", "yes", "ask_family"}. -> {"node": id, "iid", "state", "code", "text"} (never a secret)."""
     host, port = opts["host"], int(opts.get("port") or 22)
     if not host_ok(host) or not 0 < port < 65536:
         raise KaskadError(tr("gw_nodes.err.bad_host"), code=USAGE)
@@ -1003,8 +1032,9 @@ def add(opts, ui, runner=None, net=None, follow=True):
     if opts.get("fingerprint"):
         if opts["fingerprint"] != key["fp"]:
             raise NodeError("E_SSH_HOSTKEY", {"why": "fingerprint"}, message=tr("gw_nodes.err.fp_mismatch"))
-    elif ui.choose(tr("gw_nodes.ui.fp_q"), [tr("gw_nodes.ui.fp_yes"), tr("gw_nodes.ui.fp_no")], default=2,
-                   flag="--fingerprint") != 1:
+    # by the way of signing in (stand 3.3.7.22 §5): with the key no password goes anywhere — the line for root comes next
+    elif ui.choose(tr("gw_nodes.ui.fp_q_key") if opts.get("auth") == "key" else tr("gw_nodes.ui.fp_q"),
+                   [tr("gw_nodes.ui.fp_yes"), tr("gw_nodes.ui.fp_no")], default=2, flag="--fingerprint") != 1:
         raise KaskadError(tr("gw_nodes.ui.cancelled"), code=USAGE)
     pub = _ssh_key(nid)
     sshc.pin(store.known_hosts(nid), host, port, key)
@@ -1053,7 +1083,7 @@ def add(opts, ui, runner=None, net=None, follow=True):
             root = None
             return {"node": nid, "iid": iid, "taken": True}
         addr4, addr6 = _addrs(opts, info, host)
-        fams = [f for f in opts.get("families") or [4, 6] if f == 4 or addr6]
+        fams = _say_no_v6(ui, opts, [f for f in opts.get("families") or [4, 6] if f == 4 or addr6])
         prods = wanted_products(opts, info, iid, fams)
         store.update_node(nid, addr4=addr4, addr6=addr6)
         shield = {"scan": opts.get("shield", {}).get("scan", True), "vk": opts.get("shield", {}).get("vk", True),
@@ -1219,7 +1249,7 @@ def _take(root, nid, iid, pub, created, opts, info, ui, host):
     if why is not None:                              # Н-75: said before Ш5 — nothing on the node changes
         raise NodeError(*why)
     addr4, addr6 = _addrs(opts, info, host)
-    fams = [f for f in opts.get("families") or [4, 6] if f == 4 or addr6]
+    fams = _say_no_v6(ui, opts, [f for f in opts.get("families") or [4, 6] if f == 4 or addr6])
     store.update_node(nid, addr4=addr4, addr6=addr6, installed_by_kaskad=False,
                       products=[{"id": p, "version": info["products"][p], "mode": "?", "domain": None,
                                  "replayed": False, "ports": []} for p in prods])

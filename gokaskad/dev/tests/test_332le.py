@@ -134,16 +134,25 @@ class EngineJournalTest(unittest.TestCase):
 
 
 class VideoTipTest(unittest.TestCase):
-    def test_no_video_column_a_link_in_the_head(self):
-        # 3.3.3 (UX-333): колонки «Видео к шагу» нет — в шапке этапа «▶ Видео — скоро» (ролика нет) или ссылка на ролик
+    def test_no_video_column_a_plaque_in_the_head(self):
+        # 3.3.3 (UX-333): колонки «Видео к шагу» нет — ролик открывается из шапки этапа. 3.3.7.21: заглушки
+        # «Видео — скоро» тоже нет — у этапа без ролика (или без связи с GitHub) в шапке ничего; 14.11 — вместо
+        # ссылки «▶ Видео · 0:45» плашка на каждый ролик (tests/setup/test_setup_media_js.py — плашки и окно)
         css = read("lib/kaskad/panel/static/setup/qs.css")
         self.assertNotIn('"main video"', css)
         self.assertNotIn(".qs-video", css)
+        self.assertNotIn(".qs-head__vid", css)
         js = read("lib/kaskad/panel/static/setup/setup.js")
-        self.assertIn("function videoLink(kind)", js)
-        self.assertIn('"aria-disabled": "true", "data-k": "vid-soon"', js)
-        self.assertIn('"vid.soon": "Video — coming soon"', read("lib/kaskad/panel/static/setup/setup-i18n-en.js"))
-        self.assertIn('"vid.soon": "Видео — скоро"', read("lib/kaskad/panel/static/setup/setup-i18n-ru.js"))
+        self.assertIn("function videoPlaques(kind)", js)
+        self.assertIn('class: "qs-vcard", "data-k": "vid-" + c.id', js)
+        self.assertNotIn("qs-head__vid", js)
+        self.assertNotIn("vid-soon", js)
+        self.assertNotIn("aria-disabled", js[js.index("function videoPlaques(kind)"):js.index("function vidOpen(")])
+        for lang in ("en", "ru"):
+            texts = read("lib/kaskad/panel/static/setup/setup-i18n-%s.js" % lang)
+            self.assertIn('"vid.open": ', texts)
+            for gone in ('"vid.soon"', '"vid.watch"', '"vid.named"'):
+                self.assertNotIn(gone, texts)
 
 
 if __name__ == "__main__":

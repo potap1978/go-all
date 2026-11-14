@@ -122,6 +122,9 @@
     ["exits.nodedone", "exits", "Нода выхода", "готова", async () => { await nodeDemo("done"); }],
     ["exits.nodefail", "exits", "Нода выхода", "не поставилась", async () => { await nodeDemo("fail"); }],
     ["exits.noderefused", "exits", "Нода выхода", "отказ до установки", async () => { await nodeDemo("refused"); }],
+    ["exits.nodenov6", "exits", "Нода выхода", "у сервера Kaskad нет IPv6", async () => { await nodeDemo("nov6"); }],
+    ["exits.nodewhatnov6", "exits", "Нода выхода", "окно: что ставим, нет IPv6", async () => { await nodeWin(); M.nodesNoV6 = true; await nodeNext(1500); await nodeNext(500);
+      const pw = document.querySelector(".gx-dlg input[type=password]"); if (pw) { pw.value = "demo"; pw.dispatchEvent(new Event("input")); } await nodeNext(2600); }],
     ["exits.subs", "exits", "Ключи", "подписка и ключи", async () => { M.demoExits(); ui("exits").choice = "exits"; await A().step("exits-add", { text: "https://sub.example.net/u/7Hq2Zk3Q" }); await wait(2600); await A().reload("exits"); }],
     // × подписки: вопрос панели «с ключами / оставить ключи / отмена» (R-333i З1) и строка во время удаления
     ["exits.subask", "exits", "Ключи", "× подписки: вопрос", async () => { M.demoExits(); ui("exits").choice = "exits"; await A().step("exits-add", { text: "https://sub.example.net/u/7Hq2Zk3Q" }); await wait(2600); await A().reload("exits"); A().render(); await wait(100);
@@ -137,6 +140,8 @@
     ["domain.hints", "domain", "DNS", "ждём 15 мин", async () => { flag("dns", "wait"); Object.assign(ui("domain"), K3); await A().step("dns", { name: "k3.example.com" }).then((r) => { ui("domain").dns = r.data; ui("domain").dnsSince = Date.now() / 1000 - 960; }); }],
     ["domain.cf", "domain", "DNS", "Cloudflare", async () => { flag("dns", "cloudflare"); Object.assign(ui("domain"), K3); ui("domain").dns = (await A().step("dns", { name: "k3.example.com" })).data; }],
     ["domain.wrong", "domain", "DNS", "не туда", async () => { flag("dns", "elsewhere"); Object.assign(ui("domain"), K3); ui("domain").dns = (await A().step("dns", { name: "k3.example.com" })).data; }],
+    ["domain.partial", "domain", "DNS", "лишняя A-запись", async () => { flag("dns", "partial"); Object.assign(ui("domain"), K3); ui("domain").dns = (await A().step("dns", { name: "k3.example.com" })).data; }],
+    ["domain.aaaa", "domain", "DNS", "чужая AAAA", async () => { flag("dns", "aaaa"); Object.assign(ui("domain"), K3); ui("domain").dns = (await A().step("dns", { name: "k3.example.com" })).data; }],
     ["domain.ok", "domain", "DNS", "готов + сертификат", async () => { flag("dns", "ok"); flag("fail", null); Object.assign(ui("domain"), K3, { certAuto: false }); res("cert", null); const r = await A().step("dns", { name: "k3.example.com" }); ui("domain").dns = r.data; await A().step("cert", {}); await wait(2200); }],
     // R-333 З1/С3: DNS готов — сертификат по кнопке; во время выпуска поля имени закрыты, ход выпуска виден
     ["domain.ready", "domain", "DNS", "готов, сертификат по кнопке", async () => { flag("dns", "ok"); flag("fail", null); Object.assign(ui("domain"), K3, { certAuto: false }); res("cert", null); ui("domain").dns = (await A().step("dns", { name: "k3.example.com" })).data; }],
@@ -238,9 +243,12 @@
   }
   // поле ключа — второй путь, свёрнут строкой «Уже есть ключ или подписка?» (владелец 12.11): сцена с ключом его раскрывает
   const typeKey = (text) => { ui("exits").keysOpen = true; return typeIn(".ux-ei textarea", text); };
+  // имя в сцене — на языке страницы: в EN «Mom», а не «Мама» (и не «mama» в имени туннеля и файла)
+  const WHO_EN = { "Мама": "Mom", "Папа": "Dad", "Сын": "Son", "Дача": "Cottage" };
+  const whoName = (who) => (document.documentElement.lang === "en" && WHO_EN[who]) || who;
   async function issue(pf, who, inp) {
     const u = ui("done");
-    u.tab = "connect"; u.pf = pf; u.who = who; u.inp = inp || "";
+    u.tab = "connect"; u.pf = pf; u.who = whoName(who); u.inp = inp || "";
     A().render();
     await wait(300);
     const b = document.querySelector('[data-k="issue"]');

@@ -82,6 +82,10 @@
 2. Имя резолвится **через тот же выход** DoH к `https://1.1.1.1/dns-query` (AWG — сокет с меткой; xray — через
    `probe-<id>` к IP 1.1.1.1). Отказ, если хоть один адрес: `not ipaddress.ip_address(a).is_global`, или в
    `0.0.0.0/8`, `100.64.0.0/10`, `198.18.0.0/15`, `224.0.0.0/4`, `240.0.0.0/4`, адресах узла и `gw_nets`.
+   13.11: DoH failed on its way (an exit that is a Kaskad with «Торрент-трекеры и раздачи» on drops DoH of the public
+   resolvers and DNATs any :53 to its dnsmasq) — plain DNS over TCP to `1.1.1.1:53` the same way, the same guard; an
+   answer of DoH (NXDOMAIN, no A) is final. The way remembers it (`Via.dns53`) until the end of the probe run: DoH is
+   tried once per exit per run, not per request.
 3. Подключение — к **проверенному IP** (xray: SOCKS ATYP=IPv4), SNI и `Host` = имя (защита от DNS rebinding, З1).
 4. Редиректы ≤ 3, каждый проходит 1–3 заново; https → http — отказ.
 5. Лимиты: байты (`max_mb`, потолок 50 МБ), время (`max_s`, потолок 30 с), подключение 5 с, TTFB 10 с, заголовки ≤ 16 КБ.

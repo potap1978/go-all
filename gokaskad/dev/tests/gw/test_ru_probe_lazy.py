@@ -49,7 +49,7 @@ class TargetsTest(unittest.TestCase):
             doc = json.load(f)
         self.assertRegex(doc["checked"], r"^\d{4}-\d\d-\d\d$")                 # §6.1: the day of the check
         self.assertIsNone(doc["ru"]["http"])
-        self.assertEqual(doc["ru"]["tcp"], [["77.88.8.8", 443], ["77.88.8.1", 443]])
+        self.assertEqual(doc["ru"]["tcp"], [["77.88.55.242", 443], ["5.255.255.242", 443]])   # ya.ru, not its DoH (13.11)
         self.assertEqual(doc["ru"]["dns"], [["77.88.8.8", 53], ["77.88.8.1", 53]])
         self.assertIsNone(exits.probe_targets("ru")["http"])
         self.assertEqual(exits.probe_targets("abroad")["http"], exits.PROBE_URL)

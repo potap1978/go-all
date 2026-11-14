@@ -25,6 +25,8 @@ import hashlib
 import json
 import os
 import re
+import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,22 +35,23 @@ from . import paths, util
 from .i18n import tr
 
 KEY_RE = re.compile(r"(?:ghp_|github_pat_)[A-Za-z0-9_]{20,240}")           # whole string (fullmatch): no "\n" at the end
-REPO = os.environ.get("AWG_REPO") or "potap1978/go-all"      # the repository of the core (awg.CORE_REPO)
+REPO = os.environ.get("AWG_REPO") or "potap1978/go-all"   # the repository of the core (awg.CORE_REPO)
 REFS = ("dev", "main")                                      # its branches, in the order fetch_core tries them
+OURS = ("bot", "config")                 # the sources save() and delete() write
+CHECK_TIMEOUT = 10                       # s per request; dev, then main — at most two
+CHECK_FILE = "bin/awg-linux-amd64"       # the smallest file of the core: what fetch_core downloads
 
 
 def core_path(ref):
-    """(branch, subdir) of the B+ layout of potap1978/go-all: dev/main/test live in the main branch of the monorepo."""
+    """(branch, subdir) of the core of ``ref`` in potap1978/go-all (B+ layout of the product): dev — the file of
+the branch main under gokaskad/dev/, main — under gokaskad/, test — under gokaskad/test/. '' when there is no core."""
     if ref == "dev":
-        return "main", "gokaskad/dev/"
+        return ("main", "gokaskad/dev/")
     if ref == "main":
-        return "main", "gokaskad/"
+        return ("main", "gokaskad/")
     if ref == "test":
-        return "main", "gokaskad/test/"
-    return "main", "gokaskad/%s/" % ref
-OURS = ("bot", "config")                 # the sources save() and delete() write
-CHECK_TIMEOUT = 10                       # s per request; main, then test — at most two
-CHECK_FILE = "bin/awg-linux-amd64"       # the smallest file of the core: what fetch_core downloads
+        return ("main", "gokaskad/test/")
+    return (ref, "")
 _LAZY = {"BAD_FORMAT": "ghkey.bad_format"}   # BAD_FORMAT: panel.api and setup.steps import it
 
 
@@ -151,24 +154,115 @@ def status():
     return out
 
 
+_PORTS = {"https": 443, "http": 80}
+
+
+def _origin(url):
+    """(scheme, host, port) of a URL, the port of the scheme when none is written; None — no such thing (no host, a
+    port that is no number, a user or password before «@» — ``https://evil.example@raw.githubusercontent.com`` is
+    not an address the key may follow): it is the same as nothing, itself included."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        if "@" in u.netloc:                  # urlsplit takes everything before the last «@» as user:password
+            return None
+        scheme = (u.scheme or "").lower()
+        port = u.port if u.port is not None else _PORTS.get(scheme)
+    except ValueError:
+        return None
+    return (scheme, u.hostname, port) if scheme and u.hostname and port is not None else None
+
+
 class _KeyStaysHome(urllib.request.HTTPRedirectHandler):
     """urllib carries every header of a request over a redirect, «Authorization» too: the key would go to whatever
-    host GitHub (or something in between) redirects to. A redirect to another host goes without it."""
+    GitHub (or something in between) redirects to. It goes on only to the same scheme, host and port (``_origin``);
+    anywhere else the request goes without it — another host, another port, another scheme of the same host. A
+    redirect from https to anything but https is not followed at all (HTTPError with the code of the redirect, like
+    a redirect urllib itself refuses): without the key the private repository answers 404, which reads as «a bad
+    key», and what came back in clear could be anybody's."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, to = _origin(req.full_url), _origin(newurl)
+        if old is not None and old[0] == "https" and (to is None or to[0] != "https"):
+            raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+        if new is not None and (old is None or old != to):
             new.remove_header("Authorization")
         return new
 
 
 _OPENER = urllib.request.build_opener(_KeyStaysHome())
+CONNECT_EACH = 5                         # s one address may take when the addresses share a deadline (``connect_s``)
 
 
-def open_github(req, timeout):
-    """A request with the key to GitHub (the check here, the core in ``awg.fetch_core``): redirects to another host go
-    without the key."""
-    return _OPENER.open(req, timeout=timeout)
+def _families(infos):
+    """The addresses of ``getaddrinfo`` with the families taking turns (IPv6, IPv4, IPv6 …, the first family first,
+    RFC 8305 §4): a node with a broken IPv6 route reaches the IPv4 address second, not after every IPv6 one."""
+    if not infos:
+        return []
+    first = [a for a in infos if a[0] == infos[0][0]]
+    other = [a for a in infos if a[0] != infos[0][0]]
+    out = []
+    for i in range(max(len(first), len(other))):
+        out.extend(x[i] for x in (first, other) if i < len(x))
+    return out
+
+
+def _connect(address, timeout, source_address=None, by=0.0):
+    """``socket.create_connection`` with one deadline ``by`` (``_clock()`` seconds) for every address of the host:
+    each gets at most CONNECT_EACH s (the last one — whatever is left), none starts after ``by``. A black-holed GitHub
+    with eight addresses no longer holds the caller eight times ``timeout``. The socket keeps ``timeout`` for reads."""
+    host, port = address
+    infos = _families(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM))
+    per = timeout if isinstance(timeout, (int, float)) else socket.getdefaulttimeout()
+    err = None
+    for i, (af, kind, proto, _, sa) in enumerate(infos):
+        left = by - _clock()
+        if left <= 0:
+            break
+        wait = left if i == len(infos) - 1 else min(left, CONNECT_EACH)
+        s = None
+        try:
+            s = socket.socket(af, kind, proto)
+            s.settimeout(wait if per is None else min(wait, per))
+            if source_address:
+                s.bind(source_address)
+            s.connect(sa)
+            s.settimeout(per)
+            return s
+        except OSError as e:
+            err = e
+            if s is not None:
+                s.close()
+    raise err if err is not None else socket.timeout("connect to %s: no time left" % host)
+
+
+def _clock():
+    return time.monotonic()
+
+
+class _ConnectBy(urllib.request.HTTPSHandler):
+    """HTTPS whose connects (every address, the redirects of the same request too) share one deadline."""
+
+    def __init__(self, by):
+        urllib.request.HTTPSHandler.__init__(self)
+        self.by = by
+
+    def do_open(self, http_class, req, **kw):
+        def conn(host, **a):
+            c = http_class(host, **a)
+            c._create_connection = lambda address, timeout, source=None: _connect(address, timeout, source, self.by)
+            return c
+        return urllib.request.HTTPSHandler.do_open(self, conn, req, **kw)
+
+
+def open_github(req, timeout, connect_s=None):
+    """A request with the key to GitHub (the check here, the core in ``awg.fetch_core``, the clips of
+    ``panel.media``): redirects to another host, port or scheme go without the key, from https to plain http — are
+    not followed (``_KeyStaysHome``). ``connect_s`` — all the connects of this request
+    together take at most that many seconds (``_connect``); None — each address may take ``timeout`` as before."""
+    if connect_s is None:
+        return _OPENER.open(req, timeout=timeout)
+    return urllib.request.build_opener(_KeyStaysHome(), _ConnectBy(_clock() + connect_s)).open(req, timeout=timeout)
 
 
 def check(key, timeout=CHECK_TIMEOUT):

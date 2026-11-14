@@ -36,7 +36,9 @@ LABEL = "k7m2q9xa"
 SELF_HOST = "t0123456789.invalid"
 PORT = 24443
 KNOWN = model.INBOUND_KINDS                    # «tt» — a known kind since the joint С-3
-DOH = ("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query")
+# 13.11: plain DNS over TCP to 1.1.1.1 right after its DoH (an exit that is a Kaskad with «Торрент-трекеры и раздачи» on
+# drops DoH of the public resolvers, answers :53 by its dnsmasq)
+DOH = ("https://1.1.1.1/dns-query", "tcp://1.1.1.1:53", "https://8.8.8.8/dns-query")
 
 
 def _read(path):
@@ -59,10 +61,12 @@ def raw_of(link):
 
 
 def tlv(tag, value):
-    """One entry with a short value (< 64 bytes: the varint of RFC 9000 is the byte itself) — by hand, not by ttlink."""
+    """One entry with a short value — by hand, not by ttlink: the varint of RFC 9000 of its length is the byte itself
+    below 64, two bytes «0b01» + 14 bits below 16384 (the DNS upstreams since 13.11: 69 bytes)."""
     value = value.encode("utf-8") if isinstance(value, str) else value
-    assert len(value) < 64, value
-    return bytes([tag, len(value)]) + value
+    assert len(value) < 16384, value
+    n = bytes([len(value)]) if len(value) < 64 else bytes([0x40 | len(value) >> 8, len(value) & 0xFF])
+    return bytes([tag]) + n + value
 
 
 def ttdev(i, platform="android", name=None, access=("tt",), **kw):

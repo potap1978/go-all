@@ -26,6 +26,7 @@
        tpl=nokey          «Выбрать вручную»: каталог шаблонов не скачать без ключа GitHub (fail=templates — любая ошибка)
        le=limit           выпуск сертификата: лимит Let's Encrypt (5 одинаковых за неделю) со сроком «retry after»
        site=removed       сайт снят вручную (kaskadctl site remove): запись шага «site: ok» осталась, по факту — выключен
+       media=1            видео-подсказки отвечает стенд разработки (python3 tools/qs_media.py serve); без него их нет
        have=<домен>       у сервера уже работает этот домен (сертификат, сайт, VLESS на TLS): новое имя в поле только
                           проверяется — сервер не меняется, пока для него не выпущен сертификат; смена — шагом cert
                           (строки DNS → сертификат → переключение; fail=cert — откат к прежнему); после смены —
@@ -61,16 +62,6 @@
   var RAIL = { node: ["import", "protocols", "exits", "domain", "extras", "done"],
                classic: ["import", "forward", "domain", "done"] };
   var MODE_SLOT = { node: "protocols", classic: "forward" };
-  var VIDEOS = {
-    welcome: { title: "Как пройти быстрый старт", dur: "0:50", src: null, chapters: [["0:00", "Как устроен мастер", "steps"], ["0:20", "Придумываем пароль", "pw"], ["0:38", "Почему браузер не ругается", "trust"]] },
-    "import": { title: "Переезд со старой версии", dur: "1:10", src: null, chapters: [["0:00", "Что мастер нашёл", "found"], ["0:30", "Что не трогаем", "keep"], ["0:52", "Файл копии настроек", "other"]] },
-    protocols: { title: "Узел или классический Каскад", dur: "1:30", src: null, chapters: [["0:00", "Два режима", "mode"], ["0:35", "Смешивание протоколов", "mix"], ["0:58", "Какие протоколы отметить", "protos"], ["1:18", "Порты и место", "summary"]] },
-    forward: { title: "Первый проброс", dur: "0:50", src: null, chapters: [["0:00", "Куда и какой порт", "fwd"], ["0:30", "Проверка", "fwdcheck"]] },
-    exits: { title: "Выходы за рубеж", dur: "1:20", src: null, chapters: [["0:00", "Нужны ли выходы", "choice"], ["0:22", "Добавляем ключ", "addkey"], ["0:50", "Проверка ключей", "keys"], ["1:05", "Маршрут и отказ", "route"]] },
-    domain: { title: "Домен и A-запись в AdminVPS", dur: "2:10", src: null, chapters: [["0:00", "Покупка и A-запись", "record"], ["0:50", "IP сервера", "ipcopy"], ["1:25", "Проверка DNS", "dns"], ["1:50", "Сайт-маскировка", "site"]] },
-    extras: { title: "Что включить сразу", dur: "0:40", src: null, chapters: [["0:00", "Бот в Telegram", "xbot"], ["0:18", "Ключ ИИ-агента", "xmcp"], ["0:30", "Копия настроек", "xbak"]] },
-    done: { title: "Подключаем телефон по QR", dur: "1:10", src: null, chapters: [["0:00", "Устройство", "device"], ["0:20", "QR и файлы", "qr"], ["0:45", "Подключение", "status"]] }
-  };
   var EXTRAS = [
     { id: "bot", title: "Бот в Telegram", desc: "Управление и уведомления в Telegram.", hl: "xbot" },
     { id: "mcp", title: "Ключ ИИ-агента", desc: "Claude Code, Claude Desktop или Cursor управляют узлом.", hl: "xmcp" },
@@ -258,7 +249,7 @@
     return { id: "kaskad", name: "Kaskad PRO", version: "3.3.0", logo: "static/logo.svg", accent: "#45D0C0",
              accentLight: "oklch(.53 .17 288)", hue: 288, cmd: "kaskadctl setup link", ssh: "gokaskad → «Быстрая настройка»",
              modes: ["classic", "node"], mode: S.mode, welcome: stageDoc("welcome"), steps: RAIL[S.mode].map(stageDoc),
-             videos: VIDEOS, extras: EXTRAS.map(function (x) { return Object.assign({}, x); }),
+             extras: EXTRAS.map(function (x) { return Object.assign({}, x); }),
              devices: ["iphone", "android", "windows", "mac", "router"],
              device_platform: { iphone: "ios", android: "android", windows: "windows", mac: "macos", router: "keenetic" },
              platforms: { ios: "iPhone и iPad", android: "Android", androidtv: "Android TV", windows: "Windows", macos: "macOS",
@@ -284,6 +275,24 @@
     { part: "exits", what: "keys", n: 9, text: "9 выходов" }, { part: "exits", what: "subs", n: 1, text: "1 подписка выходов" },
     { part: "forwards", what: "forwards", n: 1, text: "1 проброс" }, { part: "site", what: "domain", n: 1, text: "домен m6.example.com" }];
   var BAK_EXPIRED = "Копия закрыта: с её открытия прошло больше 15 минут (или сервер перезагружали). Откройте файл копии снова.";
+  // Имя устройства латиницей — как issue_os.translit сервера: кириллица транслитом, остальное «-»; платформа из
+  // «{кто} · {платформа}» в имя не идёт (issue_os.device_title). Из него — имя файла .conf (оно же имя туннеля в
+  // приложении) и логин: в EN «goKaskadPro-Mom-awg31», а не вшитое русское слово (владелец 14.11).
+  var pageEn = function () { return typeof document !== "undefined" && !!document.documentElement && document.documentElement.lang === "en"; };
+  function devSlug(dev) {
+    var T = { "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o",
+      "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya" };
+    var who = String((dev && (dev.name || dev.user)) || "").split(" \u00b7 ")[0];
+    return who.split("").map(function (c) { var l = c.toLowerCase(); return T.hasOwnProperty(l) ? T[l] : c; }).join("")
+      .replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/-{2,}/g, "-").replace(/^[-._]+|[-._]+$/g, "");
+  }
+  // как issue_os.conf_filename: Android, Android TV, Linux и «Другое» — «gKP-», имя туннеля до 15 знаков; иначе
+  // «goKaskadPro-», до 32; хвост — протокол (у устройства мастера несколько протоколов файлом)
+  function confFile(dev, os, code) {
+    var short = ["android", "androidtv", "linux", "other"].indexOf(os) >= 0, base = short ? "gKP" : "goKaskadPro";
+    var room = (short ? 15 : 32) - base.length - code.length - 2, name = room >= 1 ? devSlug(dev).slice(0, room).replace(/[-._]+$/, "") : "";
+    return base + "-" + (name ? name + "-" : "") + code + ".conf";
+  }
   var STEP = {
     password: function (b) {
       var pw = b.password || "";
@@ -443,6 +452,13 @@
     dns: function (b) {
       var nm = ((b && b.name) || "").toLowerCase(), sw = working() && !!nm && nm !== S.domain;
       var mode = P.get("dns"), view = mode || (S.dnsPolls++ >= 2 ? "ok" : "wait");
+      // ?dns=partial | aaaa — лишняя запись (steps.dns_doc: вид «wait» с адресами foreign / foreign6): рядом с верной
+      // A-записью осталась прежняя; у имени есть AAAA на чужой адрес
+      var left = view === "partial" || view === "aaaa" ? view : "";
+      if (left) view = "wait";
+      var dst = left === "partial" ? "partial" : left === "aaaa" ? "ok" : view === "wait" ? "unknown" : view;
+      var recA = left === "partial" ? [IP, "192.0.2.3"] : left === "aaaa" || view === "ok" ? [IP] : view === "elsewhere" ? ["192.0.2.3"] : [];
+      var fgn = { foreign: left === "partial" ? ["192.0.2.3"] : [], foreign6: left === "aaaa" ? ["2001:db8::3"] : [] };
       if (sw) {
         var kept = "Домен " + S.domain + " работает как раньше — на сервере ничего не менялось.";
         var adv2 = { cloudflare: "Похоже, у домена в Cloudflare включено проксирование (оранжевое облако). Переключите запись в «DNS only».",
@@ -452,15 +468,15 @@
         // как steps._domain_try: рабочий домен остаётся в answers.domain, новое имя — последней попыткой (qs330e №3)
         S.answers.domain = S.domain; S.answers.domain_try = { name: nm, state: view, why: "", at: new Date().toISOString() };
         return res(view === "ok" ? "ok" : "checking", adv2 ? adv2 + " " + kept : (view === "ok" ? "Домен смотрит на этот сервер." : "Жду DNS…"),
-          { dns: view, dns_state: view === "wait" ? "unknown" : view, ready: view === "ok", a: view === "ok" ? [IP] : view === "elsewhere" ? ["192.0.2.3"] : [], own: [IP],
-            advice: adv2, checked_at: new Date().toISOString(), hint_after: 900, kept: S.domain, switch: true });
+          Object.assign({ dns: view, dns_state: dst, ready: view === "ok", a: recA, own: [IP],
+            advice: adv2, checked_at: new Date().toISOString(), hint_after: 900, kept: S.domain, switch: true }, fgn));
       }
       var adv = { cloudflare: "Похоже, у домена в Cloudflare включено проксирование (оранжевое облако). Переключите запись в «DNS only».",
                   elsewhere: "Домен указывает на 192.0.2.3, а адрес этого сервера — " + IP + ": поправьте A-запись.",
                   none: "У домена нет A-записи: добавьте A-запись со значением " + IP + "." }[view] || "";
       return res(view === "ok" ? "ok" : "checking", adv || (view === "ok" ? "Домен смотрит на этот сервер." : "Жду DNS…"),
-        { dns: view, dns_state: view === "wait" ? "unknown" : view, ready: view === "ok", a: view === "ok" ? [IP] : view === "elsewhere" ? ["192.0.2.3"] : [], own: [IP],
-          advice: adv, checked_at: new Date().toISOString(), hint_after: 900 });
+        Object.assign({ dns: view, dns_state: dst, ready: view === "ok", a: recA, own: [IP],
+          advice: adv, checked_at: new Date().toISOString(), hint_after: 900 }, fgn));
     },
     templates: function (b) {
       var all = [{ id: "photo-rakurs", name: "Фотостудия «Ракурс»", category: "photo" }, { id: "cafe-zerno", name: "Кофейня «Зерно»", category: "food" },
@@ -565,13 +581,13 @@
       return res("ok", "", { device: b.device || S.answers.device, inbound: b.inbound, access: [b.inbound] });
     },
     issue: function (b) {
-      var dev = S.devices.filter(function (d) { return d.id === b.device; })[0] || { id: b.device, name: "Устройство", platform: "ios" };
-      var os = b.os || dev.platform, k = b.inbound || "awg2", slug = "mama-" + os, items;
+      var dev = S.devices.filter(function (d) { return d.id === b.device; })[0] || { id: b.device, name: pageEn() ? "Device" : "Устройство", platform: "ios" };
+      var os = b.os || dev.platform, k = b.inbound || "awg2", slug = (devSlug(dev).toLowerCase() || "device") + "-" + os, items;
       var phone = os === "ios" || os === "android";
       if (k === "wg") {                                  // как wg.py: QR файла .conf и сам файл
         var wconf = "[Interface]\nPrivateKey = demo-not-a-real-key\nAddress = 10.66.0.2/32\n";
         items = [{ format: "qr", title: "WireGuard — QR-код", body: [wconf], filename: "", notes: ["Для приложения WireGuard на телефоне."] },
-          { format: "conf", title: "WireGuard — файл .conf", body: wconf, filename: "gKP-telefon-wg.conf", notes: [] }];
+          { format: "conf", title: "WireGuard — файл .conf", body: wconf, filename: confFile(dev, os, "wg"), notes: [] }];
       } else if (/^awg/.test(k)) {                       // как awg.py: vpn://, его части для QR, QR файла .conf, файл .conf
         var line = { awg1: "1.5", awg2: "2.0", awg3: "3.1" }[k], pf = partsFor(line), n = pf.n;
         var link = "vpn://AAAD3nic-demo-" + k + "-not-a-real-key-" + slug;
@@ -579,7 +595,7 @@
         items = [{ format: "vpn", title: "AmneziaWG " + line + " — ссылка vpn://", body: link, filename: "", notes: ["AmneziaVPN: «+» → «Вставить» (ключ из буфера) → «Продолжить»."] },
           { format: "qr", title: "AmneziaWG " + line + " — QR для AmneziaVPN", body: qrParts(n, k + slug, pf.len), filename: "", notes: n > 1 ? ["Кодов: " + n + ", сканируйте в любом порядке."] : [] },
           { format: "qr", title: "AmneziaWG " + line + " — QR файла .conf", body: [conf], filename: "", notes: ["Для AmneziaWG и других приложений, которые читают .conf."] },
-          { format: "conf", title: "AmneziaWG " + line + " — файл .conf", body: conf, filename: "goKaskadPro-telefon-awg" + line.replace(".", "") + ".conf", notes: line === "3.1" ? ["Приложение Amnezia теряет поля 3.x при импорте .conf — в нём только vpn:// или его QR."] : [] }];
+          { format: "conf", title: "AmneziaWG " + line + " — файл .conf", body: conf, filename: confFile(dev, os, "awg" + line.replace(".", "")), notes: line === "3.1" ? ["Приложение Amnezia теряет поля 3.x при импорте .conf — в нём только vpn:// или его QR."] : [] }];
         if (!phone && os !== "macos" && os !== "windows") items = [items[3]];
       } else if (k === "openvpn") {
         items = [{ format: "ovpn", title: "OpenVPN — файл .ovpn", body: "client\nremote " + IP + " 1194 udp\n", filename: slug + ".ovpn", notes: [] }];
@@ -1026,6 +1042,14 @@
       try { body = JSON.parse((init || {}).body || "{}"); } catch (e) { return respond(400, { ok: false, error: "тело запроса — не JSON" }); }
     }
     REQ_EN = ((init || {}).headers || {})["X-Kaskad-Lang"] === "en";       // язык текстов ядра VLESS (vlBlock …)
+    // видео-подсказки: с media=1 отвечает стенд разработки (python3 tools/qs_media.py serve — список и сами ролики
+    // отдаёт kaskad.panel.media из папки на этом компьютере); без него роликов нет, как у сервера без сети
+    if (/^media(\/|$)/.test(path)) {
+      var none = function () { return respond(200, { ok: true, clips: [] }); };
+      if (P.get("media") !== "1") return none();
+      if (path === "media") u.searchParams.set("mode", S.mode);    // сервер берёт режим из своего состояния, стенд — от макета
+      return window.fetch(path === "media" ? u.href : url, init).then(function (r) { return r.ok ? r : none(); }, none);
+    }
     var r = route(method, path, body);
     return respond(r[0], r[1]);
   }

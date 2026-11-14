@@ -112,11 +112,13 @@ ORDER_CONSTS = ("perConn", "tierMode", "sameSet", "ORD_SHOWN", "ordHeld", "ordOp
                 "backHeld",
                 # round 16 (Н-129): under the name of a level row — where a node's exit is (the real helpers; the rows of
                 # these tests are not nodes' exits, so the line is the kind as before)
-                "KS", "SM", "ipWord", "exitWhere")
+                "KS", "SM", "ipWord", "exitWhere",
+                # the compact levels table (owner 13.11): the «Нода» column — the real helpers
+                "isV4", "addrHost", "pickAddr", "exitNode")
 ORDER_FUNCS = ("ranksFit", "rankOf", "shownOrder", "ordModel", "ordApply", "ordMove", "ordArrow", "setMethod", "autoBack", "ordNote", "ordImpact",
                "ordCell", "ordTip", "tolMs", "rowWhy", "ordVal", "ordBar", "wasOf", "colHead",
                "heldRank", "ordShowNew", "outKind", "rankIds", "previewRanks", "capAge", "outReason", "backLines", "backAction", "usualOf", "spdText",
-               "sqQueuedPos", "sqHead", "sqAsk", "sqStart", "sqStop")
+               "sqQueuedPos", "sqHead", "sqAsk", "sqStart", "sqStop", "nodeCell", "tierDialog")
 
 
 def order_scope():

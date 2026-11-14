@@ -89,7 +89,7 @@ console.log(JSON.stringify({ st: rk.st, pv: !!rk.pv, by: rk.r.by, rows: rk.r.row
 
     def test_speed_column_head_without_measurements(self):
         out = run(self.scope(), r"""
-const head = (r) => find(colHead(false, { st: "ok", r }, "ranked"), (x) => cls(x, "ge-ch1"))[0].kids[0].a.text;
+const head = (r) => find(colHead(false, [{ rk: { st: "ok", r }, mode: "ranked", n: true }]), (x) => cls(x, "ge-ch1"))[0].kids[0].a.text;
 console.log(JSON.stringify([head({ by: "capacity", nodata: true, rows: [] }), head({ by: "rtt", nodata: true, rows: [] }), head({ by: "capacity", rows: [] })]));
 """)
         self.assertEqual(out, ["ep.ord.col.cap", "ep.ord.col.share", "ep.ord.col.cap"])   # g-cap-draft: «Скорость · доля»

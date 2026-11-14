@@ -637,13 +637,17 @@
     var I = GE_IDS, d = nowS() - 86400;
     var x = function (id, i, kind, ver, host, name, state, detail, since, more) { return Object.assign(exit(id, i, kind, ver, host, name || "", state, detail, since), more || {}); };
     var auto = function (e) { e.name = e.where; e.named = false; return e; };
+    // колонка «Нода» таблицы уровней (13.11): нода с названием (Хельсинки), без названия (Стокгольм — её IPv4), только с
+    // IPv6 (Франкфурт); Токио — ключ, добавленный руками (адрес ключа)
+    var nFi = { id: "n-0a1b2c3d", name: "Финляндия", host: "192.0.2.10", tags: ["FI"] }, nSe = { id: "n-1b2c3d4e", name: "", host: "192.0.2.20", tags: [] },
+      nDe = { id: "n-2c3d4e5f", name: "", host: "2001:db8:9::3", tags: [] };
     return [
-      x(I.hel, 1, "awg", "2.0", "2001:db8::2", "Хельсинки", "alive", "отвечает", d, { _port: 2430, _hs: 30 }),
-      x(I.sto, 2, "vless", "", "2001:db8:5::7", "Стокгольм", "alive", "xray: выход работает", d),
-      x(I.fra, 3, "awg", "3.1", "2001:db8:9::3", "Франкфурт", "alive", "отвечает", d, { _hs: 40 }),
+      x(I.hel, 1, "awg", "2.0", "2001:db8::2", "Хельсинки", "alive", "отвечает", d, { _port: 2430, _hs: 30, node: nFi }),
+      x(I.sto, 2, "vless", "", "2001:db8:5::7", "Стокгольм", "alive", "xray: выход работает", d, { node: nSe }),
+      x(I.fra, 3, "awg", "3.1", "2001:db8:9::3", "Франкфурт", "alive", "отвечает", d, { _hs: 40, node: nDe }),
       x(I.tok, 4, "awg", "3.1", "2001:db8:7::1", "Токио", "dead", "нет ответа", nowS() - 3 * 600, { _port: 443, _hs: 1900, _silent: 3 * 600, fails: 3 }),
-      x(I.hel4, 5, "awg", "2.0", "192.0.2.10", "Хельсинки · IPv4", "alive", "отвечает", d, { _port: 443, _hs: 30 }),
-      x(I.sto4, 6, "vless", "", "192.0.2.20", "Стокгольм · IPv4", "alive", "xray: выход работает", d),
+      x(I.hel4, 5, "awg", "2.0", "192.0.2.10", "Хельсинки · IPv4", "alive", "отвечает", d, { _port: 443, _hs: 30, node: nFi }),
+      x(I.sto4, 6, "vless", "", "192.0.2.20", "Стокгольм · IPv4", "alive", "xray: выход работает", d, { node: nSe }),
       x(I.ams, 7, "awg", "3.1", "198.51.100.7", "Амстердам", "alive", "отвечает", d, { _hs: 20 }),
       x(I.par, 8, "hysteria2", "", "198.51.100.12", "Париж", "alive", "xray: выход работает", d, { _port: 8443 }),
       auto(x(I.awg, 9, "awg", "2.0", "192.0.2.30", "", "alive", "отвечает", d, { _hs: 25 })),

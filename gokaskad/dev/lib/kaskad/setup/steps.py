@@ -30,7 +30,9 @@ from ..i18n import fmt_date, tr, trn
 
 STEPS = {}
 
-NET_HOSTS = (("1.1.1.1", 443), ("77.88.8.8", 443), ("8.8.8.8", 443))
+# no public DoH resolver on 443 (a node behind another Kaskad with «Торрент-трекеры и раздачи» on would look offline):
+# Cloudflare :80 (HTTP), ya.ru, github.com (gw/probe_targets.json «why»; tests/gw/test_probe_targets_doh.py)
+NET_HOSTS = (("1.1.1.1", 80), ("77.88.55.242", 443), ("140.82.121.3", 443))
 CONNECT_STUCK = 120          # s without a handshake — the hints (design §5)
 DNS_HINT = 15 * 60           # s of waiting for DNS — the hints
 
@@ -232,7 +234,7 @@ def _wizard_open():
 
 
 def online(force=False):
-    """Can the node reach the internet (TCP to a few well-known 443s; cached 10 s)."""
+    """Can the node reach the internet (TCP to a few well-known addresses, ``NET_HOSTS``; cached 10 s)."""
     now = _now()
     if not force and _net_cache[1] is not None and now - _net_cache[0] < 10:
         return _net_cache[1]
@@ -1164,8 +1166,13 @@ def _reissue(r):
 
 def dns_doc(d):
     """The DNS check as the page shows it: state ok | wait (not yet / partial / unknown) | cloudflare | elsewhere |
-    none, with the advice of kaskad.site.dns."""
+    none, with the advice of kaskad.site.dns. ``foreign`` / ``foreign6`` — the A / AAAA records that lead elsewhere
+    (site.dns.foreign): a leftover record beside the right one never becomes right by waiting — the page names the
+    addresses and says «удалите» instead of «Пока не видно» for ever (owner 14.11; review 22a п. 6: changing a
+    leftover A record to the server address would make a duplicate record)."""
+    from ..site import dns as sdns
     s = d.get("state")
+    fa, f6 = sdns.foreign(d)
     if d.get("cloudflare"):
         view = "cloudflare"
     elif d.get("ready"):
@@ -1176,7 +1183,7 @@ def dns_doc(d):
         view = "wait"
     return {"dns": view, "dns_state": s, "ready": bool(d.get("ready")), "a": d.get("a") or [],
             "own": d.get("own") or [], "advice": d.get("advice") or "", "checked_at": d.get("checked_at"),
-            "hint_after": DNS_HINT}
+            "hint_after": DNS_HINT, "foreign": fa, "foreign6": f6}
 
 
 @step("dns", "domain", record=False, network=True)

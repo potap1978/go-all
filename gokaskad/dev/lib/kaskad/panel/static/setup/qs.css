@@ -13,6 +13,9 @@
   --foreground: oklch(.22 .01 250); --text-2: oklch(.45 .012 250); --text-3: oklch(.52 .01 250);
 }
 [data-hero][data-qs] body { background: var(--background); }
+/* красный плашек видео-подсказок «как на YouTube» (владелец 14.11): тон #FF0033 темнее — белый текст 4,77 : 1 (WCAG ≥ 4,5);
+   один на обе темы, наведение — он же темнее (color-mix) */
+[data-hero][data-qs] { --qs-video-red: #E6002E; }
 
 /* ── Каркас ─────────────────────────────────────────────────────────────── */
 .qs { display: flex; height: 100dvh; overflow: hidden; color: var(--foreground); font: 400 15px/1.5 var(--font);
@@ -104,11 +107,28 @@
 /* ── Шапка шага и подписи ───────────────────────────────────────────────── */
 .qs-caption { font: 500 11px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--accent-text); } /* только рельс и шапка шага */
 .qs-head { display: flex; flex-direction: column; gap: 8px; }
-.qs-head__top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; }
-.qs-head__vid { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text-3); text-decoration: none; white-space: nowrap; }
-.qs-head__vid[aria-disabled="true"] { cursor: default; }
-a.qs-head__vid { color: var(--accent-text); }
-a.qs-head__vid:hover { text-decoration: underline; }
+/* видео-подсказки этапа (плашки, владелец 14.11): под подзаголовком — плашка на каждый ролик: кадр-обложка 16:9 с «▶»,
+   название в одну-две строки, длина; вся плашка — кнопка окна vid.js. Роликов несколько — плашки рядом, телефон —
+   столбиком. Заголовок этапа на месте: плашки приходят после ответа сервера и встают под текстом шапки.
+   «Не выровнено» (владелец 14.11): ряд плашек — та же сетка, что карточки под ним (.qs-grid-2: два столбца, зазор
+   --sp-3, во всю ширину контента, телефон — один столбец), один ролик — в левом столбце, третий — на новой строке;
+   плашки ряда одной высоты (stretch), название — до двух строк, длина прижата книзу. Вид — как на YouTube: красный фон,
+   белые название и длина, на обложке — красный скруглённый прямоугольник с белым «▶»; без свечения и градиентов */
+.qs-vcards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); margin-top: 8px; }
+.qs-vcard { min-width: 0; display: flex; align-items: stretch; gap: 12px; padding: 8px 14px 8px 8px; border: 1px solid transparent;
+  border-radius: var(--r-tile); background: var(--qs-video-red); color: #fff; font: inherit; text-align: left; cursor: pointer;
+  transition: background-color var(--dur) var(--ease); }
+.qs-vcard:hover, .qs-vcard[aria-expanded="true"] { background: color-mix(in oklab, var(--qs-video-red) 84%, #000); }
+.qs-vcard__pic { position: relative; flex: none; align-self: center; width: 96px; height: 54px; overflow: hidden; display: grid; place-items: center; border-radius: var(--radius);
+  background: #0f0f0f; }
+.qs-vcard__img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.qs-vcard__play { position: relative; width: 30px; height: 21px; display: grid; place-items: center; border-radius: 6px; background: var(--qs-video-red); color: #fff; }
+.qs-vcard__tt { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 2px; }
+.qs-vcard__t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; font: 600 14px/1.3 var(--font); text-wrap: pretty; }
+.qs-vcard__d { font: 400 12.5px/1.3 var(--font); font-variant-numeric: tabular-nums; }
+/* ролик во весь экран (vid.js): страница под ним не прокручивается */
+html[data-qsv="full"] .qs-scroll { overflow: hidden; }
+@media (max-width: 767px) { .qs-vcards { grid-template-columns: minmax(0, 1fr); } }
 .qs-h1 { margin: 0; font: 600 34px/1.15 var(--font-head); letter-spacing: -.01em; text-wrap: pretty; }
 .qs-why { margin: 0; max-width: 620px; font-size: 16px; color: var(--text-2); text-wrap: pretty; }
 .qs-label { font: 600 var(--fs-sm)/1.4 var(--font); color: var(--text-3); }

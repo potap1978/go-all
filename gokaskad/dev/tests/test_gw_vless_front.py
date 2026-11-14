@@ -58,7 +58,7 @@ class FrontCase(SiteFakes, VlessCase):
         self.w.sysd.units["nginx"] = {"enabled": True, "active": True, "packaged": True}
         deployed = {"ok": True, "id": "demo", "name": "Демо", "source": "repo", "fallback": False}
         from kaskad.setup import steps
-        # the network steps of the wizard (site, cert, dns) ask steps.online() — a real TCP to 1.1.1.1/8.8.8.8: under
+        # the network steps of the wizard (site, cert, dns) ask steps.online() — a real TCP to steps.NET_HOSTS: under
         # load or without the network the step said «offline» and the tests of 3.3.x failed (REV-speed-4)
         for p in (mock.patch.object(templates, "deploy", return_value=deployed),
                   mock.patch.object(consumers, "_reload_panel", return_value=False),

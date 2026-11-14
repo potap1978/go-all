@@ -12,7 +12,7 @@ username = "dev-0001"
 password = "Tt-pw-0001-abcdefghijk"
 skip_verification = false
 upstream_protocol = "http2"
-dns_upstreams = ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]
+dns_upstreams = ["https://1.1.1.1/dns-query", "tcp://1.1.1.1:53", "https://8.8.8.8/dns-query"]
 
 [listener.tun]
 included_routes = ["0.0.0.0/0", "2000::/3"]

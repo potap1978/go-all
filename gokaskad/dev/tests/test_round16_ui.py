@@ -123,8 +123,12 @@ console.log(JSON.stringify({ plain, where, sm, smAddrName }));
         src = read(EG)
         for c in ("layChip", "layNames"):
             self.assertIn("exitTag", jsparts.const(src, c), c)
-        # the level row: under the bold short name — the node (not the kind once more)
-        self.assertIn("exitWhere(r)", src[src.index("Н-129: под именем"):src.index("Н-129: под именем") + 400])
+        # the level row (compact table, owner 13.11): where the exit is — the «Нода» column (nodeCell), not once more
+        # under the bold short name (that line is the kind only); behaviour — test_lay2_levels_ui.LevelsTableTest
+        tb = jsparts.function(src, "tiersBlock")
+        self.assertIn("nodeCell(r)", tb)
+        line = tb[tb.index("const kd = r ? kindText(r)"):]
+        self.assertNotIn("exitWhere", line[:line.index(".join(")])
 
     UNDO = """
 const el = (tag, a, ...kids) => ({ tag, a, kids: kids.flat().filter((x) => x !== null && x !== undefined) });

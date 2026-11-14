@@ -119,11 +119,16 @@ console.log(JSON.stringify({ after, alT: al.title, alText: al.text, tagsM, impac
         out = run(self.scope(), r"""
 form(home()); LIVE = { main: { active_tier: "t1", ranks: RANKS } };
 const box = tiersBlock("main");
-btnOf(box, 'ep.downName{"name":"Ключ 5"}').fn();                            // последняя строка уровня 1 ↓ — в уровень 2
+// ↓ последней строки уровня в другой уровень не ведёт (13.11: стрелки — внутри уровня); туда — ручкой: клавиатура
+// (поднять, ↓) — тот же ход Kit.orderStep, что был у стрелки
+const arrowOff = btnOf(box, 'ep.downName{"name":"Ключ 5"}').disabled;
+const L = ORDER_LISTS[ORDER_LISTS.length - 1], m = L.model(), at = Kit.orderAt(m, "k5");
+L.onMove(at, Kit.orderStep(m, at, 1), "key");                                // последняя строка уровня 1 ↓ — в уровень 2
 const t = forms.main.draft.tiers;
-const res = { t1: [t[0].exits, t[0].order || null], t2: [t[1].exits, t[1].order || null], notes: notes(tiersBlock("main")) };
+const res = { arrowOff, t1: [t[0].exits, t[0].order || null], t2: [t[1].exits, t[1].order || null], notes: notes(tiersBlock("main")) };
 console.log(JSON.stringify(res));
 """)
+        self.assertTrue(out["arrowOff"])
         self.assertEqual(out["t1"], [["k1", "k3", "k4", "k2"], None])
         self.assertEqual(out["t2"], [["k5", "r2"], None])
         self.assertEqual(out["notes"][0], "ep.ord.note.changed")                  # второго расчёта в браузере нет
@@ -155,26 +160,33 @@ SELECTS.length = 0;
 const box = tiersBlock("main");
 const grips = find(box, (x) => x.grip && x.grip.charAt(0) !== "@");
 const up = btnOf(box, 'ep.upName{"name":"Ключ 2"}'), up1 = btnOf(box, 'ep.upName{"name":"r2"}') || btnOf(box, 'ep.upName{"name":"VPS"}');
-console.log(JSON.stringify({ dis: grips.every((x) => x.dis), tip: grips[0].tip, meth: SELECTS[0].select, note: notes(box)[0], upDis: up.disabled, crossDis: up1.disabled }));
+const menu = find(rowEl(box, "r2"), (x) => Array.isArray(x.menu))[0].menu.map((x) => x.label);
+console.log(JSON.stringify({ dis: grips.every((x) => x.dis), tip: grips[0].tip, meth: SELECTS[0].select, note: notes(box)[0], upDis: up.disabled, crossDis: up1.disabled, menu }));
 """)
         self.assertTrue(out["dis"])
         self.assertEqual(out["tip"], "ep.ord.locked")
         self.assertNotIn("manual", out["meth"])
         self.assertEqual(out["note"], "ep.ord.note.per_connection")
         self.assertTrue(out["upDis"])                                              # внутри уровня — порядок не действует
-        self.assertFalse(out["crossDis"])                                          # в другой уровень — можно
+        # в другой уровень — можно: «Перенести в уровень…» в «⋯» строки (13.11: ↑↓ — только внутри уровня, ручка заперта)
+        self.assertTrue(out["crossDis"])
+        self.assertIn("ep.tierMove", out["menu"])
 
     def test_domestic_group_arrows_swap_steps_not_merge(self):
         out = run(self.scope(), r"""
 const g = grp("g-a", "ru", [tier("t1", ["r1"]), tier("t2", ["r2"]), tier("t3", ["r3"])], { new_exits_tier: "last" }); form(g);
 let box = tiersBlock("g-a");
-btnOf(box, 'ep.upName{"name":"VPS"}').fn();                                   // шаг 2 ↑ — местами с шагом 1
+// у шага из одного ключа ↑↓ нет (13.11: стрелки — внутри уровня); шаг двигает ручка — клавиатурой тот же ход Kit.orderStep
+const off = ["ep.upName", "ep.downName"].map((k) => btnOf(box, k + '{"name":"VPS"}').disabled);
+const key = (dir) => { const L = ORDER_LISTS[ORDER_LISTS.length - 1], m = L.model(), at = Kit.orderAt(m, "r2"); L.onMove(at, Kit.orderStep(m, at, dir), "key"); };
+key(-1);                                                                       // шаг 2 ↑ — местами с шагом 1
 const a = forms["g-a"].draft.tiers.map((x) => x.id + ":" + x.exits.join(","));
 box = tiersBlock("g-a");
-btnOf(box, 'ep.downName{"name":"VPS"}').fn();
+key(1);
 const b = forms["g-a"].draft.tiers.map((x) => x.id + ":" + x.exits.join(","));
-console.log(JSON.stringify({ a, b }));
+console.log(JSON.stringify({ off, a, b }));
 """)
+        self.assertEqual(out["off"], [True, True])
         self.assertEqual(out["a"], ["t2:r2", "t1:r1", "t3:r3"])                  # до правки: t1 = r1, r2 (слияние)
         self.assertEqual(out["b"], ["t1:r1", "t2:r2", "t3:r3"])
 
@@ -279,15 +291,20 @@ console.log(JSON.stringify({
         out = run(self.scope(), r"""
 const txt = (li) => li.kids.map((k) => (k.a && k.a.text) || (k.kids && k.kids[0] && k.kids[0].a && k.kids[0].a.text) || "");
 const ok = (r) => ({ st: "ok", r });
-console.log(JSON.stringify({ rtt: txt(colHead(false, ok(RANKS.t1), "ranked")), w: txt(colHead(false, ok({ by: "weights", rows: [] }), "ranked"))[2],
-  even: txt(colHead(false, ok({ by: "even", rows: [] }), "ranked"))[2], free: txt(colHead(false, ok(RANKS.t1), "free"))[2],
-  wChanged: txt(colHead(false, { st: "changed", r: null }, "ranked", tier("t2", [], "weights")))[2],
-  ru: txt(colHead(true, ok({ by: "even", rows: [] }), "ranked")) }));
+// шапка — одна над уровнями группы (13.11): по одному уровню — как была у него; уровни с разным числом — «Отклик · доля»
+const one = (ru, rk, mode, tr) => txt(colHead(ru, [{ rk, mode, tr, n: true }]));
+console.log(JSON.stringify({ rtt: one(false, ok(RANKS.t1), "ranked"), w: one(false, ok({ by: "weights", rows: [] }), "ranked")[3],
+  even: one(false, ok({ by: "even", rows: [] }), "ranked")[3], free: one(false, ok(RANKS.t1), "free")[3],
+  wChanged: one(false, { st: "changed", r: null }, "ranked", tier("t2", [], "weights"))[3],
+  mix: txt(colHead(false, [{ rk: ok(RANKS.t1), mode: "ranked", n: true }, { rk: ok({ by: "even", rows: [] }), mode: "ranked", n: true }]))[3],
+  ru: one(true, ok({ by: "even", rows: [] }), "ranked") }));
 """)
-        # 3.3.7.16 (доска r1, вопрос 5): у зарубежной — одна подпись над полоской и числом, столбца «Сила» нет
-        self.assertEqual(out["rtt"], ["", "ep.ord.col.exit", "ep.rtt", "ep.ord.col.dev", "ep.ord.col.tier"])
+        # 3.3.7.16 (доска r1, вопрос 5): у зарубежной — одна подпись над полоской и числом, столбца «Сила» нет;
+        # 13.11: колонка «Нода» после «Выхода», колонки «Уровень» нет (поле у строк убрано)
+        self.assertEqual(out["rtt"], ["", "ep.ord.col.exit", "ep.ord.col.node", "ep.rtt", "ep.ord.col.dev"])
         self.assertEqual((out["w"], out["even"], out["free"], out["wChanged"]), ("ep.ord.col.w", "ep.ord.col.share", "ep.rtt", "ep.ord.col.w"))
-        self.assertEqual(out["ru"], ["", "ep.ru.key", "ep.chStates", "ep.rtt", "ep.ord.col.dev", "ep.ord.col.tier"])   # силы у шагов нет
+        self.assertEqual(out["mix"], "ep.ord.col.mix")
+        self.assertEqual(out["ru"], ["", "ep.ru.key", "ep.ord.col.node", "ep.chStates", "ep.rtt", "ep.ord.col.dev"])   # силы у шагов нет
 
     def test_was_on_method_and_steps_and_per_connection_reason(self):
         out = run(self.scope(), r"""
@@ -297,7 +314,7 @@ let box = tiersBlock("main");
 const heads = find(box, (x) => x.a && x.a["data-ord-head"]).map((x) => x.a.class);
 const was = find(box, (x) => cls(x, "ko-was")).map((x) => x.a.text);
 const g = grp("g-a", "ru", [tier("t1", ["r1"]), tier("t2", ["r2"])]); form(g);
-btnOf(tiersBlock("g-a"), 'ep.upName{"name":"VPS"}').fn();                       // шаг 2 ↑ — местами
+tiersBlock("g-a"); { const L = ORDER_LISTS[ORDER_LISTS.length - 1], m = L.model(), at = Kit.orderAt(m, "r2"); L.onMove(at, Kit.orderStep(m, at, -1), "key"); }   // шаг 2 ↑ (ручкой) — местами
 box = tiersBlock("g-a");
 const ru = { vps: descOf(box, "r2"), router: descOf(box, "r1"), dirty: find(box, (x) => cls(x, "is-dirty")).length, why: whys(box), bars: find(box, (x) => cls(x, "ko-bar")).length };
 const pc = home(); pc.per_connection = true; form(pc);

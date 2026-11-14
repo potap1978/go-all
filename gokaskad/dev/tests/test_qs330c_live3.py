@@ -66,7 +66,7 @@ def wizard_scope():
     js = read("setup/setup.js")
     # 3.3.3 (DomainSteps): поддомен и домен — два поля; их вид и имя целиком — SLD … domReady, setDomFields
     parts = [jsparts.const(js, "domName"), jsparts.const(js, "isMail"), jsparts.dates(read("boot.js"))]
-    parts += [jsparts.const(js, n) for n in ("SLD", "LBL", "subOk", "domFull", "domReady", "isWorkDomain")]
+    parts += [jsparts.const(js, n) for n in ("SLD", "LBL", "subOk", "domFull", "domReady", "isWorkDomain", "nbHy")]   # nbHy: dnsBlock, resNote
     parts += [jsparts.function(js, n) for n in ("domSplit", "domBody", "domOk", "setDomFields", "checkDomain", "dropDomainResults", "domainEdited", "autoCert",
                                                 "certNow", "workDomain",
                                                 "dnsBlock", "certErrText", "localWhen", "siteOn", "certCard",

@@ -241,7 +241,7 @@ console.log(JSON.stringify({ name: u.name, checked: u.checked, dns: out.steps[0]
 """)
         self.assertEqual(got["checked"], "m6d.example.org")
         self.assertEqual(got["dns"], ["dns", {"name": "m6d.example.org", "zone": "example.org"}])
-        self.assertIn("Последняя проверка: m6e.example.org — нет A-записи", got["hint"])
+        self.assertIn("Последняя проверка: m6e.example.org — нет A\u2011записи", got["hint"])   # U+2011: no break at 390
         self.assertIn("Проверить снова", got["hint"])
         self.assertIsNone(got["same"])                                 # the same name in the field: the DNS block says it
 

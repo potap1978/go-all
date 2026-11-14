@@ -73,7 +73,7 @@ import urllib.parse
 
 from .. import __version__, paths, sysrun, util
 from ..errors import KaskadError
-from . import MODULES, auth, conf, routes, sse
+from . import MODULES, auth, conf, media, routes, sse
 from . import lang as weblang
 from ..i18n import tr
 
@@ -1323,6 +1323,7 @@ class Panel(object):
         self._tls_checked = 0.0
         self._addrs = None                # the addresses of the open mode (conf.listen_addresses), None — look again
         auth.SESSIONS.on_change = self._sessions_changed
+        media.on_change = self.write_status    # a clip came into memory or left it (F-obs: «media» of the status)
 
     def _sessions_changed(self, n):
         """A session came or went: the status file, and every open event stream looks whether its session is still
@@ -1626,6 +1627,8 @@ class Panel(object):
         sse.HUB.kick()                                 # F19b: the tunnel's streams look again at its right (settings)
 
     def stop(self):
+        if media.on_change == self.write_status:        # a late idle drop writes no status of a stopped panel
+            media.on_change = None
         sse.HUB.stop()
         with self._lock:
             for kind in list(self.servers):
@@ -1655,7 +1658,7 @@ class Panel(object):
                 else None,
                 "fingerprint": self.fingerprint if pub["on"] else "", "sessions": auth.SESSIONS.count(),
                 "require_password": self.cfg["require_password"], "version": STATIC.version,
-                "proxy": self.cfg["proxy"]["on"],
+                "proxy": self.cfg["proxy"]["on"], "media": media.status(),
                 "updated": util.now_iso()}
 
     def write_status(self):

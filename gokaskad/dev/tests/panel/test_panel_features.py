@@ -347,3 +347,127 @@ class KeyRedirectTest(unittest.TestCase):
         other = h.redirect_request(req, None, 302, "Found", {}, "https://evil.example/collect")
         self.assertIsNotNone(same.get_header("Authorization"))
         self.assertIsNone(other.get_header("Authorization"))
+
+    # 3.3.7.22 (release review of 3.3.7.21): the same host is not enough — the key stays only with the same scheme,
+    # host and port; https → plain http of the same host would have sent it in clear
+    HOME = "https://raw.githubusercontent.com/o/r/main/bin/x"
+
+    def hop(self, to, frm=None):
+        """The request ``_KeyStaysHome`` makes of a redirect ``frm`` → ``to`` (the key on the first one)."""
+        req = urllib.request.Request(frm or self.HOME, headers={"Authorization": "token ghp_" + "a" * 36,
+                                                                "User-Agent": "kaskad"})
+        return ghkey._KeyStaysHome().redirect_request(req, io.BytesIO(), 302, "Found", {}, to)
+
+    def test_the_same_scheme_host_and_port_keep_the_key(self):
+        for to in ("https://raw.githubusercontent.com/o/r/test/bin/x", "https://raw.githubusercontent.com:443/y",
+                   "HTTPS://RAW.GitHubUserContent.com/y"):
+            new = self.hop(to)
+            self.assertEqual(new.get_header("Authorization"), "token ghp_" + "a" * 36, to)
+            self.assertEqual(new.get_header("User-agent"), "kaskad", to)
+
+    def test_https_to_plain_http_is_not_followed(self):
+        for to in ("http://raw.githubusercontent.com/o/r/main/bin/x", "http://raw.githubusercontent.com:443/x",
+                   "http://evil.example/collect", "ftp://raw.githubusercontent.com/x"):
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                self.hop(to)
+            self.assertEqual(cm.exception.code, 302, to)
+            cm.exception.close()
+
+    def test_another_port_goes_without_the_key(self):
+        for to in ("https://raw.githubusercontent.com:8443/o/r/main/bin/x", "https://raw.githubusercontent.com:444/"):
+            new = self.hop(to)
+            self.assertIsNone(new.get_header("Authorization"), to)
+            self.assertEqual(new.get_header("User-agent"), "kaskad", to)     # only the key is taken off
+
+    def test_another_host_or_scheme_goes_without_the_key(self):
+        for frm, to in ((None, "https://objects.githubusercontent.com/x"),
+                        (None, "https://raw.githubusercontent.com.evil.example/x"),
+                        (None, "https://evil.example:443/raw.githubusercontent.com"),
+                        ("http://127.0.0.1:8080/a", "http://u@127.0.0.1:8080/a"),     # a user before «@»: no origin
+                        ("http://127.0.0.1:8080/a", "https://127.0.0.1:8080/a"),      # up to https: another origin too
+                        ("http://127.0.0.1:8080/a", "http://127.0.0.1/a"),
+                        ("http://127.0.0.1:8080/a", "http://localhost:8080/a")):
+            self.assertIsNone(self.hop(to, frm).get_header("Authorization"), (frm, to))
+        self.assertIsNotNone(self.hop("http://127.0.0.1:8080/b", "http://127.0.0.1:8080/a").get_header("Authorization"))
+
+    def test_an_address_that_is_no_address_never_gets_the_key(self):
+        # 3.3.7.22: a user or password before «@» — the host after it is GitHub's, yet the key does not follow
+        for to in ("https://raw.githubusercontent.com:port/x", "https://[::1/x", "https:///x",
+                   "https://evil.example@raw.githubusercontent.com/x", "https://u:p@raw.githubusercontent.com/x",
+                   "https://@raw.githubusercontent.com/x", "https://raw.githubusercontent.com@evil.example/x"):
+            with self.assertRaises(urllib.error.HTTPError, msg=to) as cm:   # from https: nowhere known to go
+                self.hop(to)
+            cm.exception.close()
+        for url in ("https://raw.githubusercontent.com:port/x", "https://evil.example@raw.githubusercontent.com/x",
+                    "https://u:p@raw.githubusercontent.com:443/x", "https://@raw.githubusercontent.com/x"):
+            self.assertIsNone(ghkey._origin(url), url)
+        self.assertEqual(ghkey._origin("http://Example.com/x"), ("http", "example.com", 80))
+        # the address it came from is no address: wherever it goes — even the home one — it goes without the key
+        for frm, to in (("https://raw.githubusercontent.com:port/x", self.HOME),
+                        ("https://evil.example@raw.githubusercontent.com/x", self.HOME),
+                        ("http://127.0.0.1:port/a", "http://u@127.0.0.1:8080/a")):   # no address either: None == None
+            new = self.hop(to, frm)
+            self.assertIsNone(new.get_header("Authorization"), frm)
+            self.assertEqual(new.get_header("User-agent"), "kaskad", frm)
+
+    def test_a_chain_never_gets_the_key_back(self):
+        away = self.hop("https://evil.example/x")
+        back = ghkey._KeyStaysHome().redirect_request(away, io.BytesIO(), 302, "Found", {}, self.HOME)
+        self.assertIsNone(back.get_header("Authorization"))
+
+
+class KeyRedirectLiveTest(unittest.TestCase):
+    """The same through ``ghkey.open_github`` and a real redirect: two servers of 127.0.0.1 — the one asked sends on to
+    itself, to its other name and to the other port; what came with «Authorization» is written down by both."""
+
+    def setUp(self):
+        import http.server
+        import threading
+        seen = self.seen = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.server.server_address[1], self.path, self.headers.get("Authorization")))
+                to = {"/same": "/landed", "/port": "http://127.0.0.1:%d/landed" % self.server.other,
+                      "/name": "http://localhost:%d/landed" % self.server.server_address[1]}.get(self.path)
+                self.send_response(302 if to else 200)
+                if to:
+                    self.send_header("Location", to)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = [http.server.HTTPServer(("127.0.0.1", 0), H) for _ in range(2)]
+        for s, o in zip(self.srv, reversed(self.srv)):
+            s.other = o.server_address[1]
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+            self.addCleanup(s.server_close)
+            self.addCleanup(s.shutdown)
+        self.a, self.b = (s.server_address[1] for s in self.srv)
+        p = mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"})   # a proxy of the tester's shell: not asked
+        p.start()
+        self.addCleanup(p.stop)
+
+    def get(self, path):
+        req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.a, path),
+                                     headers={"Authorization": "token " + KEY, "User-Agent": "kaskad"})
+        del self.seen[:]
+        with ghkey.open_github(req, 10) as r:
+            self.assertEqual(r.read(), b"ok")
+        return self.seen
+
+    def test_the_same_server_keeps_the_key(self):
+        self.assertEqual(self.get("/same"), [(self.a, "/same", "token " + KEY), (self.a, "/landed", "token " + KEY)])
+
+    def test_the_other_port_gets_no_key(self):
+        self.assertEqual(self.get("/port"), [(self.a, "/port", "token " + KEY), (self.b, "/landed", None)])
+
+    def test_the_other_name_of_the_host_gets_no_key(self):
+        try:
+            seen = self.get("/name")
+        except urllib.error.URLError as e:                 # «localhost» that is not 127.0.0.1 here: nothing to check
+            self.skipTest("localhost: %s" % e.reason)
+        self.assertEqual(seen, [(self.a, "/name", "token " + KEY), (self.a, "/landed", None)])

@@ -7,7 +7,8 @@
     wg / awg           syncconf/setconf (the config text is recorded), show <if> latest-handshakes|transfer,
                        --version of the AmneziaWG core
     openssl            genpkey / req / x509 -req write files where -out says (certificates are the real
-                       ones of tests/fixtures/gw/tunnel), passwd -6 -salt S -stdin
+                       ones of tests/fixtures/gw/tunnel; a self-signed leaf without keyUsage — pinned.crt, the
+                       form of pki.self_pinned), passwd -6 -salt S -stdin
     openvpn --genkey secret <file>, occtl (show users JSON, disconnect user)
 
 Every command the code runs must be one of these: anything else lands in ``runner.unmatched``.
@@ -130,6 +131,8 @@ class FakeOpenssl(object):
         self.crls = []
         self.fail = set()               # subcommands that fail
         self.client_certs = []          # client certificates handed out in turn (default: client.crt always)
+        self.self_cert = "ocserv.crt"   # what ``req -x509`` of a leaf writes: with keyUsage (pki.self_signed) …
+        self.pinned_cert = "pinned.crt"  # … and without it (pki.self_pinned, TrustTunnel)
 
     def _ca_fixture(self, cnf):
         if "nameConstraints" not in cnf:
@@ -165,7 +168,10 @@ class FakeOpenssl(object):
             cnf = _read(_arg(argv, "-config"))
             self.configs.append(cnf)
             if "-x509" in argv:
-                _write(_arg(argv, "-out"), self._ca_fixture(cnf) if "CA:TRUE" in cnf else fixture("ocserv.crt"))
+                if "CA:TRUE" in cnf:
+                    _write(_arg(argv, "-out"), self._ca_fixture(cnf))
+                else:                                   # pki.self_pinned (no keyUsage) / pki.self_signed
+                    _write(_arg(argv, "-out"), fixture(self.self_cert if "keyUsage" in cnf else self.pinned_cert))
             else:
                 _write(_arg(argv, "-out"), "-----BEGIN CERTIFICATE REQUEST-----\nTESTCSR\n-----END CERTIFICATE REQUEST-----\n")
             return 0, "", ""

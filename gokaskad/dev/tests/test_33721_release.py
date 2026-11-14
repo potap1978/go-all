@@ -62,12 +62,13 @@ class Release33721Test(unittest.TestCase):
     # ── the version ────────────────────────────────────────────────────────────
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.3.7.21")
+        self.assertEqual(kaskad.__version__, "3.3.7.22")       # 3.3.7.22 on top (tests/test_33722_release.py)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.18, 3\.3\.7\.19 и 3\.3\.7\.21\)")
+        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.18, 3\.3\.7\.19, 3\.3\.7\.21 и 3\.3\.7\.22\)")
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){2,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.3.7.21")
+        self.assertEqual(first.group(1), "3.3.7.22")
+        self.assertLess(self.readme.index("*In English.* **3.3.7.22 — "), self.readme.index("**3.3.7.21 — "))
         self.assertLess(self.readme.index("**3.3.7.21 — "), self.readme.index("*In English.* **3.3.7.21 — "))
         self.assertLess(self.readme.index("*In English.* **3.3.7.21 — "), self.readme.index("**3.3.7.19 — "))
         # 3.3.7.20 never reached the branch test: no entry, no version in the header, no rollback of its own
@@ -87,26 +88,28 @@ class Release33721Test(unittest.TestCase):
 
     # ── the entry as a whole ───────────────────────────────────────────────────
 
-    def test_fifteen_items_both_languages(self):
+    def test_sixteen_items_both_languages(self):
         """The exit nodes first (the window, the course in the header, the tree with its name and tags, the exits, the
         deletion, the take), then the alarms, then SOCKS5, the torrents, «Обзор» in English and the exit layout of the
-        groups (NODE-HDR and GROUP-LAYOUTS each added one item — 15 after the merge of the two branches)."""
+        groups (NODE-HDR and GROUP-LAYOUTS each added one item — 15 after the merge of the two branches), and the
+        video hints of the Quick Start — the 16th."""
         heads = {"ru": ("Окно «Добавить ноду выхода».", "Ход ноды — в шапке любого раздела.", "Нода — дерево в «Все выходы», как в «Пользователях».",
                         "Выдать и удалить выход ноды.",
                         "Удалить ноду — двумя путями.", "Взять выходы уже стоящего продукта.",
                         "Тревоги о сертификатах — только по делу.", "Тексты о сертификатах.", "Повторы TCP — с 10%.",
                         "Часы сервера — от 30 секунд.", "xray без устройств — не сбой.", "Активность SOCKS5.",
-                        "Торрент-трекеры и раздачи.", "«Обзор» на английском.", "Расстановка выходов в группах."),
+                        "Торрент-трекеры и раздачи.", "«Обзор» на английском.", "Расстановка выходов в группах.",
+                        "Видео-подсказки в мастере «Быстрый старт»."),
                  "en": ('The window "Add exit node".', "An exit node’s course — in the header of every section.", 'An exit node is a tree in "All exits", as in "Users".',
                         "Give and delete an exit of an exit node.", "Delete an exit node — two ways.",
                         "Take the exits of a product already there.", "Certificate alarms — only when they matter.",
                         "The certificate texts.", "TCP retransmits — from 10%.", "The server clock — from 30 seconds.",
                         "xray without devices is no fault.", "SOCKS5 activity.", "Torrent trackers and transfers.",
-                        '"Overview" in English.', "Exit layout in groups.")}
+                        '"Overview" in English.', "Exit layout in groups.", "Video hints in the Quick Start wizard.")}
         for lang in ("ru", "en"):
             got = _bullets(self.raw[lang])
-            self.assertEqual(len(got), 15, lang)
-            self.assertEqual(len(heads[lang]), 15, lang)
+            self.assertEqual(len(got), 16, lang)
+            self.assertEqual(len(heads[lang]), 16, lang)
             for i, (b, h) in enumerate(zip(got, heads[lang])):
                 self.assertTrue(b.startswith(h), (lang, i, b[:60]))
         self.assertIsNone(re.search(r"[А-Яа-яЁё]", self.en_raw.split("**", 2)[2]), "Cyrillic in the English part")
@@ -133,7 +136,8 @@ class Release33721Test(unittest.TestCase):
                 elif words[0] != "gw":
                     continue
                 argv = [{"<нода>": "1", "<node>": "1", "<название>": "Хельсинки", "<name>": "Helsinki",
-                         "<теги>": "FI,Aeza", "<tags>": "FI,Aeza"}.get(w, w) for w in words]
+                         "<теги>": "FI,Aeza", "<tags>": "FI,Aeza", "<выход>": "1", "<exit>": "1"}.get(w, w)
+                        for w in words]
                 seen.add(" ".join(w for w in words if not w.startswith("<")))
                 with contextlib.redirect_stderr(io.StringIO()):
                     try:
@@ -144,7 +148,7 @@ class Release33721Test(unittest.TestCase):
                                 "gw exit-node add --take", "gw exit-node add --retake", "gw exit-node rename",
                                 "gw exit-node tag --set",
                                 "ipcert status", "site status", "panel status", "panel public on", "gw status",
-                                "rules block torrent on", "gw policy"})
+                                "rules block torrent on", "gw policy", "gw exit-speedtest"})
         self.assertEqual(flags, {"--product", "--addr", "--profile", "--local", "--keep-exits", "--purge", "--yes"})
         with contextlib.redirect_stderr(io.StringIO()):
             for argv in (["exit-add", "1", "--product", "govless", "--addr", "192.0.2.10"], ["exit-del", "1", "--local"],
@@ -406,6 +410,63 @@ class Release33721Test(unittest.TestCase):
         from kaskad.rules import trackers
         for n in ("t-ru.org", "rutor.info", "nnm-club.me", "kinozal.tv", "thepiratebay.org", "1337x.to"):
             self.assertIn(n, trackers.BUNDLED)
+
+    def test_the_hint_of_the_closed_doh(self):
+        """Stand T-doh-guard (14.11): the hint under the switch says what to do and nothing the switch's own text says
+        already (no bold «DoH и DoT закрыты»), names the other Kaskad as Kaskad (the machine with Kaskad is a server,
+        «нода» / "node" is an exit node only), and is as wide as the switch rows above it. The entry says the same."""
+        app = text("lib/kaskad/panel/static/app.js")
+        css = text("lib/kaskad/panel/static/components.css")
+        for lang, q in LANGS:
+            d = _js(lang)
+            hint, desc = d["ru.torrentDns"], d["ru.torrentD"]
+            self.assertNotIn("ru.torrentDnsT", d)
+            closed = {"ru": "DoT и DoH публичных DNS закрыты", "en": "DoT and DoH of public DNS are closed"}[lang]
+            self.assertIn(closed, desc)                                     # said once — by the switch itself
+            self.assertIsNone(re.search(r"закрыт|closed|blocked", hint), hint)
+            self.assertIsNone(re.search(r"\bнод|\bnodes?\b", hint, re.I), hint)
+            tail = {"ru": "это касается и пользователей того Kaskad", "en": "the same goes for that Kaskad’s users"}[lang]
+            self.assertIn(tail, hint)
+            part = self.item(lang, "Торрент-трекеры и раздачи.", "Torrent trackers and transfers.")
+            self.assertIn(tail, part)
+            self.assertIsNone(re.search(r"той ноды|that node’s|Нода, у которой|A node whose", part))
+        self.assertNotIn("torrentDnsT", app)
+        self.assertIn('U.al("accent", "", t("ru.torrentDns"))', app)
+        self.assertIn('n.classList.add("gx-al--sw")', app)
+        row = re.search(r"(?m)^\.gx-sw \{[^}]*\bmax-width: (\d+px);", css).group(1)
+        self.assertEqual(re.search(r"(?m)^\.gx-al--sw \{ max-width: (\d+px); \}", css).group(1), row)
+
+    def test_probe_history_and_trusttunnel_without_a_domain(self):
+        """Folded into the item of the torrents (the count stays 15): the results of the speed, services and country
+        checks reach the history again (tests/gw/test_probe_history.py); TrustTunnel without a domain connects from
+        the official apps — the certificate is issued anew at the update and the devices wait for new settings
+        (tests/gw/test_tt_pinned_cert.py). The words are the product's own."""
+        from kaskad.gw import reissue
+        from kaskad.gw.inbounds import pki
+        from kaskad.gw.inbounds import tt as ttm
+        for lang, q in LANGS:
+            part = self.item(lang, "Торрент-трекеры и раздачи.", "Torrent trackers and transfers.")
+            for w in ({"ru": "снова попадают в историю", "en": "reach the history again"}[lang],
+                      {"ru": "`kaskadctl gw exit-speedtest <выход>` отвечает за секунды",
+                       "en": "`kaskadctl gw exit-speedtest <exit>` answers within seconds"}[lang],
+                      {"ru": "TrustTunnel без домена теперь подключается из приложений TrustTunnel и консольной программы",
+                       "en": "TrustTunnel without a domain now connects from the TrustTunnel apps and the console client"}[lang],
+                      "unable to get local issuer certificate",
+                      q % {"ru": "Ждут новых настроек", "en": "Waiting for new settings"}[lang],
+                      {"ru": "прежние ссылки без домена не подключатся", "en": "the earlier links without a domain will not connect"}[lang],
+                      {"ru": "Ключ такого сервера в пуле выходов другого Kaskad тоже добавьте заново.",
+                       "en": "Add such a server’s key to another Kaskad’s exit pool again too."}[lang],
+                      {"ru": "С доменом ничего не меняется.", "en": "With a domain nothing changes."}[lang], "`.toml`"):
+                self.assertIn(w, part, (lang, w))
+            self.assertIn("unable to get local issuer certificate", _cat(lang, "gw_in_tt")["gw_in_tt.log.self_reissued"])
+            self.assertIn({"ru": "сертификат", "en": "certificate"}[lang], _js(lang)["ps.whyLink"])   # the reason shown
+        self.assertIn("link", reissue.HARD_WHAT)
+        self.assertTrue(callable(pki.self_pinned) and callable(ttm.TtInbound._self_pair))
+        # the key of a TrustTunnel exit carries the certificate too: the client of the exit checks the same way
+        self.assertIn('"certificate = %s" % q(fields.get("certificate") or "")', text("lib/kaskad/gw/exit_tt.py"))
+        # the rollback: 3.3.7.19 keeps a pair it finds (it makes one only when there is none)
+        for lang, w in (("ru", "3.3.7.19 его не\nменяет"), ("en", "3.3.7.19 does not change it")):
+            self.assertIn(w, self.readme, lang)
 
     # ── SOCKS5 (Н-85), «Обзор» in English (Н-89) ──────────────────────────────
 

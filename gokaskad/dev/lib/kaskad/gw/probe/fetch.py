@@ -8,6 +8,11 @@ and «Проверить ссылку»:
 2. The name is resolved **through the same exit** — DoH to ``https://1.1.1.1/dns-query`` (AmneziaWG: the socket with
    the mark of the leg; xray: SOCKS5 of ``probe-<id>`` to the IP 1.1.1.1). Refused when any address is not global or
    is in 0.0.0.0/8, 100.64.0.0/10, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4, among the node's addresses or ``gw_nets``.
+   DoH failed on its way (13.11: an exit that is another Kaskad with «Торрент-трекеры и раздачи» on drops DoH of the
+   public resolvers, rules/apply.py ``nft_dns_guard``, and DNATs any :53 to its dnsmasq) — plain DNS over TCP to
+   1.1.1.1:53 the same way (``_dns53``), every later name of that way too (``Via.dns53``: once per probe run, not per
+   request); its answer passes the same guard, and the connection is still checked by TLS of the name. An answer of
+   DoH (NXDOMAIN, no A) is final.
 3. The connection goes to the **checked IP** (xray: SOCKS ATYP=IPv4); SNI and ``Host`` are the name (DNS rebinding:
    a second answer of the resolver is never what we connect to).
 4. Redirects ≤ 3, each one checked by 1–3 again; https → http — refused.
@@ -23,7 +28,7 @@ The client is stdlib: ``ssl.create_default_context()`` (the certificate is alway
 ``Accept-Encoding: identity``, ``User-Agent: Kaskad-speedtest``, ``recv_into`` a 256 KB buffer.
 Failures are ``FetchError(code, **args)`` — and only them: an error of the socket, of TLS or of a broken
 ``Location`` becomes one too (``read``, ``timeout``, ``url``). The codes have texts ``gw_probe.why.<code>`` (RU and EN).
-``rx`` of a result (and of a FetchError) — every byte received through the exit for it: DoH, headers, bodies.
+``rx`` of a result (and of a FetchError) — every byte received through the exit for it: DoH (and :53), headers, bodies.
 
 ``safe_post`` (03.11) — the upload of the speed test by the same rules: noise of ``max_bytes`` in one POST with
 ``Content-Length``, cut at ``max_s``; the speed — of the body the server took (its answer came), or of what the far end
@@ -63,6 +68,7 @@ USER_AGENT = "Kaskad-speedtest"
 DOH_IP = "1.1.1.1"
 DOH_PATH = "/dns-query"
 DOH_MAX = 64 * 1024
+DNS53 = (DOH_IP, 53)                 # the fallback of DoH: plain DNS over TCP, the same resolver, the same way
 BAD_PORTS = (25, 53)
 BLOCKED = tuple(ipaddress.ip_network(n) for n in
                 ("0.0.0.0/8", "100.64.0.0/10", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4"))
@@ -261,7 +267,12 @@ def shown(url):
 
 class Via(object):
     """How a socket reaches the internet: ``awg`` — the mark 256+N of the leg; ``xray`` — SOCKS5 of ``probe-<id>``
-    (127.0.0.1:12700+N); ``direct`` — the node's own path (the direct check of the country, §4.3)."""
+    (127.0.0.1:12700+N); ``direct`` — the node's own path (the direct check of the country, §4.3).
+
+    ``dns53`` — DoH failed once this way: ``resolve`` asks plain DNS over TCP at once from then on. A probe run builds
+    its ways once (``run.Exit``), so a guarded exit pays the DoH timeout once per run, not per request."""
+
+    dns53 = False
 
     def __init__(self, kind, mark=None, port=None):
         self.kind, self.mark, self.port = kind, mark, port
@@ -553,12 +564,37 @@ def _mbps(b):
 def resolve(host, via, guard, lim=None):
     """[IPv4] of ``host`` by DoH (``https://1.1.1.1/dns-query``, the JSON form) through ``via``; every address is
     checked by the guard (one bad — FetchError ``addr``). An IP literal is checked as it is (IPv6 — only by a guard
-    with ``allow6``: never resolved, the name of IPv6 is not asked)."""
+    with ``allow6``: never resolved, the name of IPv6 is not asked).
+
+    DoH failed on its way (no connection, TLS, HTTP, a broken JSON) — plain DNS over TCP to ``DNS53`` through the same
+    ``via`` (``_dns53``), and ``via.dns53`` makes every later name of this way (the next hops, the next requests of
+    the same probe run) ask it at once. An answer of DoH (an rcode, no A) is final; an address the guard refuses is
+    never asked again another way. A dead exit pays two timeouts (DoH, then :53) on its first name of a run only: a SYN
+    lost to the guard and one lost to a dead exit look the same."""
     if ":" in host:
         return [guard.addr6(host)]
     if _is_ipv4(host):
         return [guard.addr(host)]
     lim = lim or limits()
+    doc = None
+    if not getattr(via, "dns53", False):
+        try:
+            doc = _doh(host, via, lim)
+        except (FetchError, OSError):                   # OSError: socket.timeout, ssl.SSLError, a reset while sending
+            via.dns53 = True
+    if doc is None:
+        ips = _dns53(host, via, lim)
+    else:
+        if doc.get("Status") != 0:
+            raise FetchError("dns", what="rcode %s" % doc.get("Status"))
+        ips = [a.get("data") for a in doc.get("Answer") or [] if isinstance(a, dict) and a.get("type") == 1]
+        if not ips:
+            raise FetchError("dns", what="no A")
+    return [guard.addr(a) for a in ips]
+
+
+def _doh(host, via, lim):
+    """The JSON answer (a dict) of DoH for «A ``host``» through ``via``; FetchError when its way failed."""
     s, _ = open_tls(via, DOH_IP, 443, DOH_IP, lim)
     try:
         started = _mono()
@@ -574,12 +610,67 @@ def resolve(host, via, guard, lim=None):
         doc = json.loads(body["kept"].decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         raise FetchError("dns", what="json")
-    if not isinstance(doc, dict) or doc.get("Status") != 0:
-        raise FetchError("dns", what="rcode %s" % (doc.get("Status") if isinstance(doc, dict) else "?"))
-    ips = [a.get("data") for a in doc.get("Answer") or [] if isinstance(a, dict) and a.get("type") == 1]
+    if not isinstance(doc, dict):
+        raise FetchError("dns", what="json")
+    return doc
+
+
+def _dns_read(s, n, lim, until):
+    """``n`` bytes of the DNS answer over TCP, never past ``until`` nor the deadline of the request."""
+    def left():
+        t = _left(lim, until - _mono())                 # FetchError ``timeout`` past the deadline of the request
+        if t <= 0:
+            raise FetchError("dns", what="timeout")
+        return t
+    out = b""
+    while len(out) < n:
+        s.settimeout(left())
+        try:
+            got = s.recv(n - len(out))
+        except socket.timeout:
+            left()
+            raise FetchError("dns", what="timeout")
+        except (ssl.SSLError, OSError) as e:
+            raise FetchError("read", what=type(e).__name__)
+        if not got:
+            raise FetchError("dns", what="eof")
+        _count(lim, len(got))
+        out += got
+    return out
+
+
+def _dns53(host, via, lim):
+    """[IPv4] of ``host`` by plain DNS over TCP to ``DNS53`` through ``via`` — the fallback of DoH. The answer must carry
+    our random id; only the A records of ``host`` and of its CNAME chain are taken (site/dns.py, RFC 1035)."""
+    from ...site import dns as wire
+    qid = struct.unpack("!H", os.urandom(2))[0]
+    try:
+        q = wire.encode_query(host, wire.A, qid)
+    except ValueError:                                  # guard.url let only ASCII labels of 1–63 by
+        raise FetchError("host")
+    s = via.connect(DNS53[0], DNS53[1], _left(lim, lim["connect_s"]), lim.get("deadline"))
+    try:
+        until = _mono() + min(lim["ttfb_s"], 10.0)
+        s.settimeout(_left(lim, lim["ttfb_s"]))
+        try:
+            s.sendall(struct.pack("!H", len(q)) + q)
+        except socket.timeout:
+            raise FetchError("dns", what="timeout")
+        except OSError as e:
+            raise FetchError("read", what=type(e).__name__)
+        size = struct.unpack("!H", _dns_read(s, 2, lim, until))[0]
+        msg = _dns_read(s, size, lim, until)
+    finally:
+        drop(s)
+    status, ips = wire.decode_answer(msg, qid, host, wire.A)
+    if status == "nxdomain":
+        raise FetchError("dns", what="rcode 3")
+    if status != "ok":
+        rcode = msg[3] & 0x0F if len(msg) >= 12 else 0
+        raise FetchError("dns", what="rcode %d" % rcode if rcode else "answer")
     if not ips:
         raise FetchError("dns", what="no A")
-    return [guard.addr(a) for a in ips]
+    return ips
 
 
 # ── safe_get ───────────────────────────────────────────────────────────────

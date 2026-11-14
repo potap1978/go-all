@@ -1225,21 +1225,36 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 /* №31в: уровень — шапка и строки выхода одной сеткой: ↑↓ · имя · состояние · отклик · вес · выбор 148 · «⋯» */
 /* РФ-группы Ш1: после отклика — «Устройств» (88): ↑↓ · имя · состояние · отклик · устройств · вес · выбор 148 · «⋯» */
 /* PLAN-order Ш6 (макет Claude Design «Порядок в группах» r1, классы ko-*): шапка уровня, шапка колонок и строки — одна
-   сетка: метка ряда 48 · ручка 24 · ↑↓ 56 · имя · полоска силы 72 · число 140 · устройства 88 · уровень 176 · «⋯» 32
+   сетка: отступ строк 56 (было — метка ряда 48) · ручка 24 · ↑↓ 56 · имя · полоска силы 72 · число 140 · устройства 88 ·
+   уровень 176 · «⋯» 32
    (вес — полем в колонке числа). У внутренней группы вместо полоски — «Состояние» 120 и число 64: силы у шагов нет */
-.kk-eg-tier { --ko-lab: 48px; --ko-c3: 72px; --ko-num: 140px; --ko-lvl: 176px; --ko-nmax: 22.5rem; }
-.kk-eg-tier.is-ru { --ko-c3: 120px; --ko-num: 64px; }
-.kk-eg-tier.ko-nolab { --ko-lab: 0px; }
-/* ux2 (владелец 13.11, экран ≈2000: «без разъезжания»): колонка «Выход» — не шире --ko-nmax, полоска отклика — рядом с
-   именем; лишнее место — колонке «Устройства» (текст слева): данные слева, выбор уровня и «⋯» — у правого края, как в шапке */
-.kk-eg-tier__h, .kk-eg-exit, .ko-ch { display: grid; grid-template-columns: calc(var(--ko-lab) + 88px) minmax(0, var(--ko-nmax)) var(--ko-c3) var(--ko-num) minmax(88px, 1fr) var(--ko-lvl) 32px; align-items: center; column-gap: 8px; }
-.kk-eg-tier__h { min-height: 40px; }
-.kk-eg-tier__tt { grid-column: 1 / 3; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }   /* REV-it1 №2: «N выходов» — под имя уровня, если в колонке тесно (720–900: наезжало на «Способ выбора») */
+/* вариант Б (владелец 13.11): --ko-hx — x имени уровня (ручка 24 + зазор 8): с него заголовки групп рядов («Р1»,
+   «Сняты сторожем · N»); --ko-lab — отступ строк выхода (линия группы — в нём, под меткой «Р1»), один у всех уровней и групп */
+/* компактная таблица уровней (владелец 13.11: «лаконично, понятно, без пропусков»): шапка колонок — одна над уровнями
+   (ko-ch — прямо в блоке), уровень — полосой в той же таблице, без своей карточки; волосок между уровнями. Колонки:
+   ↑↓ · выход · нода · полоска · число · устройства · «⋯» (поле «Уровень» у строки убрано — «Перенести в уровень…» в
+   «⋯»). Выход и нода делят остаток 5 : 4 (длиннее — многоточием, целиком в подсказке); ширина таблицы —
+   не больше суммы колонок (--ko-tmax: выход и нода вместе — 24rem) — на широком экране строка читается одной линией,
+   без дыр между колонками; заголовок блока и кнопки под ним — той же ширины. Число — 104 («184 мс» над «обычно 150 мс»),
+   у группы с уровнем «По весам» — 140 (поле веса со словом «Вес» и доля) */
+.ko-blk { --ko-hx: 32px; --ko-lab: 56px; --ko-c3: 88px; --ko-num: 104px; --ko-dev: 6rem; --ko-lvl: 12rem; --ko-nfr: 1.25fr; --ko-nn: 24rem;
+  --ko-tmax: calc(var(--ko-lab) + 88px + var(--ko-nn) + var(--ko-c3) + var(--ko-num) + var(--ko-dev) + 32px + 6 * 8px); }
+.ko-blk.ko-ru { --ko-c3: 120px; --ko-num: 72px; }
+.ko-blk.ko-wg:not(.ko-ru) { --ko-num: 140px; }
+.ko-blk > * { max-width: var(--ko-tmax); }
+.ko-blk > .kk-eg-tier { padding: 0; border-radius: 0; background: none; gap: 0; }
+.ko-blk > .kk-eg-tier + .kk-eg-tier { margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--border); }   /* волосок между уровнями */
+.kk-eg-exit, .ko-ch { display: grid; grid-template-columns: calc(var(--ko-lab) + 88px) minmax(0, var(--ko-nfr)) minmax(0, 1fr) var(--ko-c3) var(--ko-num) var(--ko-dev) 32px; align-items: center; column-gap: 8px; }
+/* полоса уровня: ручка и имя с числом выходов слева, ⓘ, поле способа (12rem: «По порядку (вручную)» целиком) и «⋯» —
+   справа («⋯» — на x «⋯» строк); подписи «Способ выбора» нет — она заголовком подсказки ⓘ */
+.kk-eg-tier__h { display: grid; grid-template-columns: minmax(0, 1fr) auto var(--ko-lvl) 32px; align-items: center; column-gap: 8px; min-height: 44px; }
+.kk-eg-tier__tt { grid-column: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }   /* REV-it1 №2: «N выходов» — под имя уровня, если в колонке тесно (720–900: наезжало на «Способ выбора») */
+.kk-eg-tier__tt:not(:has(> .gx-grip)) { padding-left: var(--ko-hx); }   /* уровень один (ручки нет) — имя на том же x, что у групп с уровнями */
 .kk-eg-tier__tn { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }   /* владелец 13.11: вторая строка шапки — под именем уровня */
 .kk-eg-tier__tn > b { white-space: nowrap; }
-.kk-eg-tier__m { grid-column: 3 / 6; justify-self: end; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.kk-eg-tier__m { grid-column: 2; justify-self: end; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
 .kk-eg-tier__pw { min-width: 0; display: flex; }
-.kk-eg-tier__pw > *, .kk-eg-tier__h .kk-eg-tier__pw .gx-input, .kk-eg-exit .kk-eg-tier__pw .gx-input { width: 100%; min-width: 0; max-width: none; }
+.kk-eg-tier__pw > *, .kk-eg-tier__h .kk-eg-tier__pw .gx-input { width: 100%; min-width: 0; max-width: none; }
 /* ux2 (13.11: на 1280 «Лучший отк», «IPv6 · AWG :»): поля способа и уровня — стрелка ближе к краю, текст длиннее поля —
    многоточием (целиком — в подсказке) */
 .kk-eg-tier .kk-eg-tier__pw select.gx-input { padding-left: 10px; padding-right: 28px; background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%; text-overflow: ellipsis; }
@@ -1256,15 +1271,20 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-eg-ord > .gx-grip + .ga-btn { grid-column: 3; grid-row: 1; }
 .kk-eg-ord > .ga-btn + .ga-btn { grid-column: 4; grid-row: 1; }
 .kk-eg-ord > .ga-btn { width: 28px; height: 32px; min-width: 0; }
-.kk-eg-ord > .ga-btn[disabled] { opacity: var(--disabled-opacity); }
+.kk-eg-ord > .ga-btn[disabled] { visibility: hidden; }   /* ↑↓ — только внутри уровня: некуда — стрелки нет, место остаётся (13.11) */
 .kk-eg-exit > .kk-eg-exit__n { grid-column: 2; grid-row: 1; }
-.kk-eg-exit > .ko-bar { grid-column: 3; grid-row: 1; }
-.kk-eg-exit .kk-eg-st { grid-column: 3; grid-row: 1; }
-.kk-eg-tier:not(.is-ru) .kk-eg-exit .kk-eg-st { grid-column: 3 / 5; }   /* «не участвуют»: фишка на месте полоски и числа */
-.kk-eg-exit .ko-num { grid-column: 4; grid-row: 1; }
-.kk-eg-exit .kk-eg-dev { grid-column: 5; grid-row: 1; text-align: left; }   /* макет: устройства — слева, после числа справа */
-.kk-eg-exit > .kk-eg-tier__pw { grid-column: 6; grid-row: 1; }
+.kk-eg-exit > .ko-node { grid-column: 3; grid-row: 1; }
+.kk-eg-exit > .ko-bar { grid-column: 4; grid-row: 1; }
+.kk-eg-exit .kk-eg-st { grid-column: 4; grid-row: 1; }
+.kk-eg-tier:not(.is-ru) .kk-eg-exit .kk-eg-st { grid-column: 4 / 6; }   /* «не участвуют»: фишка на месте полоски и числа */
+.kk-eg-exit .ko-num { grid-column: 5; grid-row: 1; }
+.kk-eg-exit .kk-eg-dev { grid-column: 6; grid-row: 1; text-align: left; }   /* макет: устройства — слева, после числа справа */
 .kk-eg-exit > .gx-menu-btn { grid-column: 7; grid-row: 1; }
+/* «Нода»: название или адрес одной строкой, целиком — в подсказке; адрес — моно; режим стрима — маска с «глазом» */
+.ko-node { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ko-node:not(:has(> *)) { display: block; }   /* текстом — многоточие (у flex его нет) */
+.ko-node.gx-mono { font-size: var(--fs-xs); }
+.ko-node.is-none { color: var(--text-3); }
 /* разделитель строки — от колонки ручки (метки рядов — вне сетки строк, как в макете) */
 .kk-eg-exit::after { content: ""; position: absolute; left: var(--ko-lab); right: 0; top: 0; height: 1px; background: var(--separator); pointer-events: none; }
 .kk-eg-exit.is-dirty { background: linear-gradient(var(--accent-soft), var(--accent-soft)) var(--ko-lab) 0 / calc(100% - var(--ko-lab)) 100% no-repeat; }   /* метка места — вне подложки */
@@ -1272,20 +1292,24 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-eg-exit.is-lifted { background: var(--surface-raised); }   /* «было: Р2 · AmneziaWG 2.0» — одной строкой */
 .kk-eg-exit.is-dirty > .kk-eg-exit__n > b::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: var(--accent); vertical-align: middle; }
 .kk-eg-exit.is-out .kk-eg-exit__n > b { color: var(--text-2); font-weight: 400; }
-/* метка ряда «Р1» (Р2 и ниже — приглушённо); место в ручном порядке — числом без подложки */
-.ko-rk, .kk-eg-exit.ko-lab .kk-eg-rk { min-width: 28px; height: 22px; padding: 0 6px; box-sizing: border-box; border-radius: var(--r-tag); background: var(--accent-soft); color: var(--accent-text); font: 600 .75rem/1.375rem var(--mono); text-align: center; }
-.ko-rk--2, .kk-eg-exit.ko-lab.ko-r2 .kk-eg-rk { background: var(--surface-3); color: var(--text-2); }
-.kk-eg-tier.ko-man .kk-eg-exit.ko-lab .kk-eg-rk { background: none; color: var(--text-2); font-weight: 500; font-size: var(--fs-sm); }
-/* ряд силы: метка и причина строкой над рядом. Владелец 13.11 («P1 висит левее колонки „Выход“ и прижата к тексту»):
-   метка — с начала колонки «Выход» (та же ширина первой колонки, что у строк и шапки колонок), причина — через обычный
-   зазор 8; линия от метки вниз — только у метки в строке (ряд без своей строки причины, ko-in0) */
-.ko-why { position: relative; display: grid; grid-template-columns: calc(var(--ko-lab) + 88px) auto minmax(0, 1fr); column-gap: 8px; align-items: center; min-height: 42px; box-shadow: inset 0 1px 0 var(--separator); font-size: var(--fs-xs); line-height: 1.0625rem; color: var(--text-2); }
-.ko-why > .ko-rk { grid-column: 2; }
-.ko-why > .ko-why__t { grid-column: 3; }
+/* метка ряда «Р1» (Р2 и ниже — приглушённо); место в ручном порядке — числом без подложки, с x имени уровня */
+.ko-rk { min-width: 28px; height: 22px; padding: 0 6px; box-sizing: border-box; border-radius: var(--r-tag); background: var(--accent-soft); color: var(--accent-text); font: 600 .75rem/1.375rem var(--mono); text-align: center; }
+.ko-rk--2 { background: var(--surface-3); color: var(--text-2); }
+.kk-eg-exit.ko-lab .kk-eg-rk { justify-self: start; margin-left: var(--ko-hx); font: 500 var(--fs-sm)/1.375rem var(--mono); color: var(--text-2); }
+/* вариант Б (владелец 13.11: «P1 и P2 в ряд… чуть левее… внутри как будто должны находиться выходы»): ряд — группа.
+   Заголовок — метка и причина приглушённо, с x имени уровня (--ko-hx, у всех уровней и групп); строки ряда — вложенным
+   списком с тем же отступом, что у строк вне групп, тонкая линия слева — под меткой, от первой строки ряда до последней.
+   «Сняты сторожем · N» и другие «не участвуют» — так же, разделитель сильнее. Заголовки одной высоты (36), метка и
+   причина — по базовой линии (перенесённая причина — первой строкой у метки) */
+.ko-grp { display: flex; flex-direction: column; min-width: 0; }
+.ko-grp__l { position: relative; display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.ko-grp__l::before { content: ""; position: absolute; left: calc(var(--ko-hx) + 13px); top: 0; bottom: 0; width: 1px; background: var(--border); pointer-events: none; }
+.ko-grp__l > .kk-eg-exit:first-child::after { display: none; }   /* строка сразу под заголовком — без разделителя: она внутри группы */
+.ko-why, .kk-eg-outh { display: flex; align-items: baseline; gap: 8px; min-height: max(36px, calc(1.375rem + 14px)); margin-left: var(--ko-hx); padding: 7px 0; box-sizing: border-box; font-size: var(--fs-xs); line-height: 1.0625rem; color: var(--text-2); }
+.ko-why { box-shadow: inset 0 1px 0 var(--separator); }
+.ko-why > .ko-rk { flex: none; }
+.kk-eg-tier .kk-eg-empty { padding-left: var(--ko-hx); }   /* «В уровне нет выходов» — с x имени уровня */
 .ko-why__t { min-width: 0; text-wrap: pretty; }
-.kk-eg-exit.ko-in::before, .kk-eg-exit.ko-in0::before { content: ""; position: absolute; left: 15px; top: 0; bottom: 0; width: 1px; background: var(--border); pointer-events: none; }
-.kk-eg-exit.ko-in0::before { top: calc(50% + 14px); }
-.kk-eg-exit.ko-end::before { bottom: 16px; }
 /* шапка колонок: «Сила» перед числом — сначала графика */
 .ko-ch { min-height: 28px; font: 500 .75rem/1rem var(--font); color: var(--text-3); }
 .ko-ch > span { min-width: 0; white-space: nowrap; }
@@ -1301,13 +1325,12 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-eg-exit.is-stale .ko-num > .kk-eg-rtt { color: var(--text-3); }
 .ko-num .kk-eg-w .gx-input { width: 60px; }
 .ko-num > .kk-eg-w + .kk-eg-rtt::before { content: "· "; color: var(--text-3); }
-/* «Не участвуют · N» — приглушённо, разделитель сильнее */
-.kk-eg-outh { padding: 8px 0 8px var(--ko-lab); border-top: 1px solid var(--border); font-size: var(--fs-xs); font-weight: 500; color: var(--text-3); }
-.kk-eg-outh + .kk-eg-exit::after { display: none; }
+/* «Не участвуют · N» — приглушённо, разделитель сильнее (геометрия — у заголовка ряда, ko-why; рамка 1 — за счёт отступа сверху) */
+.kk-eg-outh { padding-top: 6px; border-top: 1px solid var(--border); font-weight: 500; line-height: max(1.375rem, 22px); color: var(--text-3); }   /* строка — высотой метки «Р1»: заголовки групп одной высоты */
 /* 3.3.7.16 (доска kaskad-groups-exits r1, ge.css): одна подпись над полоской и числом; «По скорости» — число шире
    («↓ 184 · ↑ 61 Мбит/с · 27 %», Onest с табличными цифрами), полоска короче; «обычно N мс» мелко под числом */
 .ko-ch > .ge-ch1 { grid-column: span 2; display: inline-flex; align-items: center; gap: 2px; justify-self: start; }
-.kk-eg-tier.ge-cap, .kk-eg-blk.ge-capg > .kk-eg-tier:not(.is-ru) { --ko-num: 184px; --ko-lvl: 9.25rem; }   /* владелец 13.11: колонки — одни у всех уровней группы */
+.ko-blk.ge-capg:not(.ko-ru) { --ko-num: 184px; }   /* владелец 13.11: колонки — одни у всех уровней группы */
 .ge-cap .ko-num > .kk-eg-rtt { font-family: var(--font); font-variant-numeric: tabular-nums; }
 .ko-num.ge-num2 { flex-direction: column; align-items: flex-end; gap: 0; }
 .ge-usual { font-size: var(--fs-xs); line-height: 1rem; color: var(--text-2); white-space: nowrap; }
@@ -1326,11 +1349,11 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .ge-ca:empty, .ge-ca:has(> .kk-ca[hidden]) { display: none; }
 .ge-ca > .kk-ca { flex-basis: auto; }
 /* шапка уровня: «Измерить скорость всех» или прогресс замера — строкой на всю ширину шапки */
-.kk-eg-tier__h > .ge-hx { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 2px 0 4px var(--ko-lab); }
+.kk-eg-tier__h > .ge-hx { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 2px 0 4px var(--ko-hx); }   /* с x имени уровня (вариант Б) */
 .ge-hx__t { font-size: var(--fs-xs); line-height: 1.0625rem; color: var(--text-2); }
 .ge-run > .ko-bar.ge-run__bar { width: 160px; flex: none; }
 .ge-run__n { font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; }
-.kk-eg-tier > .kk-ca { flex: none; margin: 2px 0 6px var(--ko-lab); }
+.kk-eg-tier > .kk-ca { flex: none; margin: 2px 0 6px var(--ko-hx); }
 .ko-note.ge-upd { gap: 6px; }
 .ko-note.ge-upd > span { flex: none; }
 /* переезд строк (FLIP): поднимается — поверх, опускается — под ней. Кольцо — outline, не второй тенью: в тёмной теме
@@ -1424,7 +1447,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 /* уровень в узкой части (узкое окно; nav2: по ширине части) — PLAN-order Ш6, макет Т1–Т4: в строке ручка слева, имя,
    полоска и число, ↑↓ справа; под именем — устройства, уровень и «⋯». Шапки колонок нет, метка ряда — строкой над рядом */
 @container kkpart (max-width: 719.98px) {
-  .kk-eg-tier { --ko-lab: 0px; --ko-g: 32px; --ko-rk: 0px; --ko-bar: 40px; --ko-n: 72px; }
+  .kk-eg-tier { --ko-hx: 0px; --ko-lab: 0px; --ko-g: 32px; --ko-rk: 0px; --ko-bar: 40px; --ko-n: 72px; }
   .kk-eg-tier.ko-hasrk { --ko-rk: 24px; }
   .kk-eg-tier.is-ru { --ko-bar: 0px; --ko-n: 0px; }
   .kk-eg-tier.ge-cap { --ko-n: 168px; }
@@ -1450,25 +1473,27 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
   .kk-eg-exit .ko-num { grid-column: 5; grid-row: 1; }
   .kk-eg-tier:not(.is-ru) .kk-eg-exit .kk-eg-st { grid-column: 4 / 6; grid-row: 1; justify-self: end; }
   .kk-eg-exit .kk-eg-dev { grid-column: 3; grid-row: 2; text-align: left; }
-  .kk-eg-exit > .kk-eg-tier__pw { grid-column: 4 / 7; grid-row: 2; }
+  .kk-eg-exit > .ko-node { grid-column: 4 / 7; grid-row: 2; justify-self: end; max-width: 100%; }   /* на месте прежнего поля «Уровень» */
   .kk-eg-exit > .gx-menu-btn { grid-column: 7; grid-row: 2; }
+  /* узкая часть — уровни карточками, как были (таблица — от 720) */
+  .ko-blk > .kk-eg-tier { padding: 10px 12px; border-radius: var(--r-field); background: var(--neutral-soft); gap: 6px; }
+  .ko-blk > .kk-eg-tier + .kk-eg-tier { margin-top: 0; padding-top: 10px; border-top: 0; }
   .kk-eg-exit .kk-eg-w { display: none; }
   .kk-eg-exit .kk-eg-w + .kk-eg-rtt::before { content: none; }
-  .kk-eg-exit.ko-in::before, .kk-eg-exit.ko-in0::before { display: none; }
+  .ko-grp__l::before { display: none; }   /* узкая часть: строки без отступа — заголовок группы над ними, линии нет */
   .kk-eg-exit::after { left: 0; }
-  .kk-eg-outh { padding-left: 0; }
-  .ko-why { grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; min-height: 34px; }
-  .ko-why > .ko-rk, .ko-why > .ko-why__t { grid-column: auto; }
+  .ko-why, .kk-eg-outh { min-height: 34px; }
+  .kk-eg-exit.ko-lab .kk-eg-rk { margin-left: 0; }
   .kk-eg-tier.is-ru .kk-eg-exit > .kk-eg-exit__n { grid-column: 3 / 6; }
   .kk-eg-tier.is-ru .kk-eg-exit > .kk-eg-nums { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; grid-column: 3 / 8; grid-row: 2; min-width: 0; }
   .kk-eg-tier.is-ru .kk-eg-exit .kk-eg-nums > * { grid-column: auto; grid-row: auto; }
   .kk-eg-tier.is-ru .kk-eg-exit .ko-num > .kk-eg-rtt { color: var(--text-2); }
-  .kk-eg-tier.is-ru .kk-eg-exit > .kk-eg-tier__pw { grid-column: 3 / 7; grid-row: 3; width: 132px; justify-self: end; }
+  .kk-eg-tier.is-ru .kk-eg-exit > .ko-node { grid-column: 3 / 7; grid-row: 3; }
   .kk-eg-tier.is-ru .kk-eg-exit > .gx-menu-btn { grid-column: 7; grid-row: 3; }
 }
 /* то же на телефоне: «Внутренние группы» там без контейнера kkpart (общая карточка группы, РФ-группы Ш1); ручка и ↑↓ —
    44 × 44 (макет Т3, палец) */
-[data-device="phone"] .kk-eg-tier { --ko-lab: 0px; --ko-g: 32px; --ko-rk: 0px; --ko-bar: 40px; --ko-n: 72px; }
+[data-device="phone"] .kk-eg-tier { --ko-hx: 0px; --ko-lab: 0px; --ko-g: 32px; --ko-rk: 0px; --ko-bar: 40px; --ko-n: 72px; }
 [data-device="phone"] .kk-eg-tier.ko-hasrk { --ko-rk: 24px; }
 [data-device="phone"] .kk-eg-tier.is-ru { --ko-bar: 0px; --ko-n: 0px; }
 /* «По скорости» на телефоне: число «↓ · ↑ · доля» — в две строки, колонка шире, полоски нет (она — в числе) */
@@ -1493,29 +1518,32 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 [data-device="phone"] .kk-eg-exit .ko-num { grid-column: 5; grid-row: 1; }
 [data-device="phone"] .kk-eg-tier:not(.is-ru) .kk-eg-exit .kk-eg-st { grid-column: 4 / 6; grid-row: 1; justify-self: end; }
 [data-device="phone"] .kk-eg-exit .kk-eg-dev { grid-column: 3; grid-row: 2; text-align: left; }
-[data-device="phone"] .kk-eg-exit > .kk-eg-tier__pw { grid-column: 4 / 7; grid-row: 2; }
+[data-device="phone"] .kk-eg-exit > .ko-node { grid-column: 4 / 7; grid-row: 2; justify-self: end; max-width: 100%; }
 [data-device="phone"] .kk-eg-exit > .gx-menu-btn { grid-column: 7; grid-row: 2; }
+[data-device="phone"] .ko-blk > .kk-eg-tier { padding: 10px 12px; border-radius: var(--r-field); background: var(--neutral-soft); gap: 6px; }
+[data-device="phone"] .ko-blk > .kk-eg-tier + .kk-eg-tier { margin-top: 0; padding-top: 10px; border-top: 0; }
 [data-device="phone"] .kk-eg-exit .kk-eg-w { display: none; }
 [data-device="phone"] .kk-eg-exit .kk-eg-w + .kk-eg-rtt::before { content: none; }
-[data-device="phone"] .kk-eg-exit.ko-in::before, [data-device="phone"] .kk-eg-exit.ko-in0::before { display: none; }
+[data-device="phone"] .ko-grp__l::before { display: none; }
 [data-device="phone"] .kk-eg-exit::after { left: 0; }
-[data-device="phone"] .kk-eg-outh { padding-left: 0; }
-[data-device="phone"] .ko-why { grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; min-height: 34px; }
-[data-device="phone"] .ko-why > .ko-rk, [data-device="phone"] .ko-why > .ko-why__t { grid-column: auto; }
+[data-device="phone"] .ko-why, [data-device="phone"] .kk-eg-outh { min-height: 34px; }
+[data-device="phone"] .kk-eg-exit.ko-lab .kk-eg-rk { margin-left: 0; }
 [data-device="phone"] .kk-eg-tier.is-ru .kk-eg-exit > .kk-eg-exit__n { grid-column: 3 / 6; }
 [data-device="phone"] .kk-eg-tier.is-ru .kk-eg-exit > .kk-eg-nums { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; grid-column: 3 / 8; grid-row: 2; min-width: 0; }
 [data-device="phone"] .kk-eg-tier.is-ru .kk-eg-exit .kk-eg-nums > * { grid-column: auto; grid-row: auto; }
 [data-device="phone"] .kk-eg-tier.is-ru .kk-eg-exit .ko-num > .kk-eg-rtt { color: var(--text-2); }
-[data-device="phone"] .kk-eg-tier.is-ru .kk-eg-exit > .kk-eg-tier__pw { grid-column: 3 / 7; grid-row: 3; width: 132px; justify-self: end; }
+[data-device="phone"] .kk-eg-tier.is-ru .kk-eg-exit > .ko-node { grid-column: 3 / 7; grid-row: 3; }
 [data-device="phone"] .kk-eg-tier.is-ru .kk-eg-exit > .gx-menu-btn { grid-column: 7; grid-row: 3; }
 [data-device="phone"] .kk-eg-tier { --ko-g: 44px; }
 [data-device="phone"] .kk-eg-ord > .gx-grip, [data-device="phone"] .kk-eg-ord > .ga-btn { width: 44px; height: 44px; }
-/* средняя ширина части (720–879: окно ~1280 рядом с подменю): метка 44, число 112 (вес — полем без слова «вес»),
-   уровень 9rem — «Лучший отклик» и «IPv6 · AWG 3.1» целиком (ux2 13.11; было 128 — «Лучший отк»), имени остаётся место */
+/* средняя ширина части (720–879: окно 1280–1366 рядом с подменю): имени и ноде — место «Хельсинки · IPv4» и
+   «exit.example.com» (13.11, таблица уровней; поле «Уровень» у строк убрано): полоска 40, число 96 —
+   по самому широкому («обычно 150 мс»; вес — полем 50 без слова «вес»), «По скорости» — 104, число в две строки */
 @container kkpart (min-width: 720px) and (max-width: 879.98px) {
-  .kk-eg-tier { --ko-lab: 44px; --ko-num: 112px; --ko-lvl: 9rem; }
-  .kk-eg-tier.is-ru { --ko-num: 64px; }
-  .kk-eg-tier.ko-nolab { --ko-lab: 0px; }
+  .ko-blk { --ko-c3: 40px; --ko-num: 96px; }
+  .ko-blk.ko-ru { --ko-num: 64px; }
+  .ko-blk.ko-wg:not(.ko-ru), .ko-blk.ge-capg:not(.ko-ru) { --ko-num: 104px; }
+  .ko-num .kk-eg-w .gx-input { width: 50px; padding: 0 8px; }   /* «100» целиком (поле 50: при отступах 14 — 22 px на цифры) */
   .ko-num .kk-eg-w > span { display: none; }
 }
 /* внутренняя группа в узкой части (окно до ~1100 рядом с подменю): схема сверху вниз, ключи и настройки — столбиком */

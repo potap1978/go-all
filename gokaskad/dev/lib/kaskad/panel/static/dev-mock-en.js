@@ -957,6 +957,8 @@
   "Фотограф": "Photographer",
   "Фотостудия «Ракурс»": "“Angle” photo studio",
   "Хельсинки": "Helsinki",
+  "Финляндия": "Finland",
+  "Австрия": "Austria",
   "Хостер мог закрыть порт протокола: откройте его в файрволе хостера (в панели хостера, раздел «Сеть» или «Firewall»).": "The hosting provider may have closed the protocol’s port: open it in the hosting provider’s firewall (in the provider’s panel, the “Network” or “Firewall” section).",
   "Пользователь приостановлен: подписка отдаёт пустой список, пока доступ не возобновят.": "The user is paused: the subscription returns an empty list until access is resumed.",
   "Через ": "Via ",

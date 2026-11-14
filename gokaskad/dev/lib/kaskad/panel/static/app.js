@@ -929,7 +929,8 @@
     const a = j && isObj(j.add) && j.add.active ? { step: String(j.add.step || ""), host: String(j.add.host || "") } : null;
     // Н-78: «Удалить всё с ноды», что закончилось: слова итога сервера (что удалено, что осталось на ноде)
     const purged = arr(j && j.purged).filter((x) => isObj(x) && x.id).map((x) => ({ id: String(x.id), lines: arr(x.lines).map(String), kept: num(x.kept) || 0 }));
-    return { nodes, add: a, purged };
+    // владелец 14.11: у этого сервера нет IPv6, а у нод есть выходы по IPv6 (сервер спросил своё ядро; иначе — null)
+    return { nodes, add: a, purged, v6no: !!j && j.kaskad_v6 === false };
   }
   function normExits(j) {
     const rows = arr(j.exits).filter((e) => isObj(e) && e.id).map((e) => ({
@@ -12321,8 +12322,10 @@
       const nodes = v.d ? v.d.nodes : [];
       const going = v.d && v.d.add ? U.al("plain", t("nd.addGoing", { host: v.d.add.host }), "", { btns: [U.btn(t("nd.addOpen"), "tertiary", () => openNodeAdd({ resume: true }))] }) : null;
       const list = nodes.length ? el("div", { class: "ux-ei__list" }, nodes.map(ndRow)) : null;
+      // у сервера Kaskad нет IPv6, а выходы нод по IPv6 есть: их уровень не работает, устройства идут по IPv4 (владелец 14.11)
+      const k6 = v.d && v.d.v6no ? U.al("warning", t("nd.k6T"), t("nd.k6B"), { role: "status" }) : null;
       // пусто (Н-21) — одна строка-пояснение под заголовком; есть ноды — только список
-      return [U.sec(t("nd.title"), nodes.length ? null : t("nd.lead"), [going, list], { icon: "server", acts: [U.btn(t("nd.add"), "primary", () => openNodeAdd(), { icon: "server", md: true })] })];
+      return [U.sec(t("nd.title"), nodes.length ? null : t("nd.lead"), [going, k6, list], { icon: "server", acts: [U.btn(t("nd.add"), "primary", () => openNodeAdd(), { icon: "server", md: true })] })];
     });
   }
   function nodeSheet(n) {
@@ -12797,6 +12800,8 @@
         return out;
       }
       if (part === "keys") {
+        // у сервера Kaskad нет IPv6, а выходы нод по IPv6 есть — то же предупреждение, что над списком нод на компьютере
+        if (v.nodes && v.nodes.v6no) out.push(U.al("warning", t("nd.k6T"), t("nd.k6B"), { role: "status" }));
         const add = (glyph, title, on) => K.mrow({ cls: "gx-mrow--nav", lead: { glyph }, title, chev: false, onClick: on });
         // нода выхода — первой строкой (владелец 12.11)
         out.push(K.mlist([nodesData() ? add("server", t("nd.add"), () => openNodeAdd()) : null, add("plus", t("ex.add"), () => addExitDialog()),
@@ -13735,6 +13740,15 @@
       const setBlock = (b) => act(() => API.rules.blocks(b), { busy: t("ib.applying"), ok: t("c.saved"), reload: ["rules"] });
       const blockRows = () => [U.sw(t("ru.ads"), t("ru.adsD"), d.block_ads === true, (on) => setBlock({ ads: on }), { find: "rules.ads" }),
         U.sw(t("ru.torrent"), t("ru.torrentD"), d.block_torrent === true, (on) => setBlock({ torrent: on }), { last: true, find: "rules.torrent" })];
+      // TORRENT-1 (13.11): DoH/DoT of public DNS are closed while it is on — an app with DoH (Happ -> Quad9) is left
+      // without names and says nothing; the way out is said right under the switch, only while it is on. No bold
+      // start: «DoH и DoT закрыты» is already the switch's own text. gx-al--sw — as wide as the switch rows above
+      const torrentDns = () => {
+        if (d.block_torrent !== true) return null;
+        const n = U.al("accent", "", t("ru.torrentDns"));
+        n.classList.add("gx-al--sw");
+        return n;
+      };
       const rows = [{ k: t("ru.version"), v: lst ? listsLabel(lst) : t("ru.noLists") }];
       if (kern && known(kern.cidrs)) rows.push({ k: t("ru.nets"), v: fmtInt(kern.cidrs), s: known(kern.ranges) ? t("ru.ranges", { n: fmtInt(kern.ranges) }) : null });
       if (grp) [["direct", "ru.gDirect"], ["force", "ru.gForce"], ["block", "ru.gBlock"]].forEach(([k, l]) => { if (known(grp[k])) rows.push({ k: t(l), v: fmtInt(grp[k]) }); });
@@ -13746,7 +13760,7 @@
       const listAlerts = () => [failed ? U.al("danger", t("ru.updateFailed"), (last.error ? dot(String(last.error)) + " " : "") + (lst ? t("ru.keptOld") : t("ru.allExit")))
         : (lst ? null : U.al("warning", t("ru.noListsTitle"), t("ru.noListsText"))), lst && lst.fallback ? U.al("warning", t("ru.fallbackTitle"), t("ru.fallbackText")) : null, rulesTableAlert(d.table)];
       if (!isPhone() || !window.Kit) {
-        if (v.cur === "block") return U.sec(t("ru.blockTitle"), t("ru.blockText"), blockRows(), { icon: "ban", cls: "kk-part__form" });
+        if (v.cur === "block") return U.sec(t("ru.blockTitle"), t("ru.blockText"), [...blockRows(), torrentDns()], { icon: "ban", cls: "kk-part__form" });
         if (v.cur === "lists") {
           return [plaque, U.sec(t("ru.listsTitle"), t("ru.listsText"), [...listAlerts(), U.kv(rows), ...rfMarkedRows(rf, !!plaque), d.attribution ? U.p(String(d.attribution)) : null,
             U.btns([U.btn(t("ru.update"), "primary", update, { md: true, icon: "arrow-rotate-right", find: "rules.update" })])], { icon: "file-text" })];
@@ -13756,7 +13770,7 @@
       // телефон (М11): длинные пояснения — одной строкой и «Подробнее»; ⚠РФ — как на компьютере (плашка вверху, выбор до
       // «Сохранить» с галочкой, пометка записей в списках)
       const K = window.Kit;
-      if (v.cur === "block") return K.msec(t("ru.blockTitle"), [K.moreLine(t("ru.blockText"), { title: t("ru.blockTitle") }), K.mlist(blockRows())]);
+      if (v.cur === "block") return K.msec(t("ru.blockTitle"), [K.moreLine(t("ru.blockText"), { title: t("ru.blockTitle") }), K.mlist(blockRows()), torrentDns()]);
       if (v.cur === "lists") {
         return [plaque, K.msec(t("ru.listsTitle"), [K.moreLine(t("ru.listsText"), { title: t("ru.listsTitle") }), ...listAlerts(),
           K.mlist(rows.map((x) => { const val = x.v + (x.s ? " · " + x.s : ""); return K.mkv(x.k, x.chip ? el("span", { class: "gx-mrow__val" }, txt(val + " "), x.chip) : val); })),

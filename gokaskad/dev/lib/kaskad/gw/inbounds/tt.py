@@ -104,7 +104,13 @@ PURGE_DIRS = ("/usr/lib/kaskad/tt", "/etc/kaskad/gw/tt", "/etc/kaskad/gw/ttc", "
 NOLOGIN = ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false")
 
 ADDR_MAX = 8                                    # addresses in one link (the parser of the exits takes ≤ 8 too)
-DNS_UPSTREAMS = ("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query")      # Р-6: DoH by TCP through the bridge
+# Р-6: DoH by TCP through the bridge, by the user's path. 13.11 (coordinator; a deviation of Р-6, SPEC-TT Р-6а): plain
+# DNS over TCP to 1.1.1.1:53 is an upstream too — an exit that is another Kaskad with «Торрент-трекеры и раздачи» on
+# drops DoH of the public resolvers (rules/apply.py nft_dns_guard) and answers any :53 by its dnsmasq; TCP, as the UDP
+# of the bridge may be closed (``udp_target``). The client (DnsLibs) has no ordered failover: it asks the upstreams in
+# parallel and takes them by an RTT-weighted random choice, so the order here is not a priority; a dropped DoH never
+# answers, the :53 one does. Every other device already asks 1.1.1.1:53 in plain through the exit (gw/xray.py dns-in).
+DNS_UPSTREAMS = ("https://1.1.1.1/dns-query", "tcp://1.1.1.1:53", "https://8.8.8.8/dns-query")
 TUN_ROUTES = ("0.0.0.0/0", "2000::/3")          # [listener.tun] included_routes of the CLI by default
 CONSOLE_PLATFORMS = ("windows", "macos", "linux", "other")     # the file of the console program goes to computers
 
@@ -291,6 +297,24 @@ def new_label():
 
 def new_self_host():
     return "t%s.invalid" % _random.token_hex(5)
+
+
+def _anchors_itself(cert_pem):
+    """``pki.anchors_itself`` of the stored self-signed certificate; an unreadable one — True (nothing to conclude
+    from it: it is never replaced on a guess)."""
+    try:
+        return pki.anchors_itself(cert_pem)
+    except Exception:                                   # noqa: BLE001 — the DER walk of a text edited by hand
+        return True
+
+
+def _self_anew(was, now):
+    """Two identities of the links (``link_identity``): the same name, another self-signed certificate — the pair made
+    anew in the form the TrustTunnel apps take (``_self_pair``: the only way the certificate changes under the same
+    name). A domain's certificate, a new name or an unknown one is not that."""
+    a, b = str(was.get("cert") or ""), str(now.get("cert") or "")
+    return (was.get("hostname") == now.get("hostname") and a.startswith("self:") and b.startswith("self:")
+            and len(a) > 5 and len(b) > 5 and a != b)
 
 
 def fingerprint(cert_pem):
@@ -903,7 +927,17 @@ class TtInbound(Inbound):
 
     def _self_pair(self, st, sec, runner):
         """The self-signed pair (EC P-256, 10 years) and its name ``t<10 hex>.invalid`` — made once, never again by
-        itself: a new one breaks every link given out, only a person asks for it (§4.5, «Ждут новых настроек»)."""
+        itself: a new one breaks every link given out, only a person asks for it (§4.5, «Ждут новых настроек»).
+
+        One exception (3.3.7.21, stand T-doh-guard §5): the pair of an earlier version carries ``keyUsage =
+        digitalSignature`` (``pki.self_signed``), and the TrustTunnel apps and the console client — one verifier,
+        BoringSSL with the certificate of the link as its only trust anchor — refuse such a certificate as its own
+        anchor: «unable to get local issuer certificate», no link without a domain ever connected them. It is made
+        anew once, in the form they take (``pki.self_pinned``), under the SAME name (hosts.toml and the SNI stay). The
+        client compares the whole certificate, not the key, so every link given out needs the new one whatever the
+        key: ``self_fp`` changes, ``mark_link`` marks the devices («Ждут новых настроек», reason ``link``; also on a
+        machine that never applied the inbound — ``_seed_identity``), ``apply`` hands the server the new files
+        (SIGHUP). Without a runner the old pair stays until the next apply."""
         cfg = self.cfg(st)
         crt, key = tunnel.sget(sec, SELF_CRT), tunnel.sget(sec, SELF_KEY)
         host = cfg.get("self_host")
@@ -917,16 +951,22 @@ class TtInbound(Inbound):
             else:
                 crt = key = None                        # not ours (no name of ours in it): a new pair
         made = []
-        if not crt or not key:
+        refused = bool(crt and key) and runner is not None and not _anchors_itself(crt)
+        if not crt or not key or refused:
             if runner is None:
                 return []                               # the next apply (with a runner) makes it
-            host = new_self_host()
+            if refused:
+                self._seed_identity(st)                 # before anything changes: what the links given out name
+            else:
+                host = new_self_host()
             tunnel.ensure_dir(self.dir())
-            key, crt = pki.self_signed(runner, self.dir(), host, host)
+            key, crt = pki.self_pinned(runner, self.dir(), host, host)
+            if not _anchors_itself(crt):                # never stored: the next apply would make one more, and one more
+                raise InboundError(tr("gw_in_tt.err.cert_form"))
             tunnel.sput(sec, SELF_KEY, key)
             tunnel.sput(sec, SELF_CRT, crt)
             cfg["self_host"] = host
-            made.append(trs("gw_in.made.server_cert"))
+            made.append(trs("gw_in.made.server_cert"))   # the journal says why only when links are marked (mark_link)
         try:
             fp = fingerprint(crt)
         except Exception:                               # noqa: BLE001 — unreadable: no pin rather than no inbound
@@ -934,6 +974,20 @@ class TtInbound(Inbound):
         if cfg.get("self_fp") != fp:
             cfg["self_fp"] = fp
         return made
+
+    def _seed_identity(self, st):
+        """identity.json of the links as they are now, when there is none — the inbound was never applied on this
+        machine (a copy of the settings of an earlier version loaded onto a new server): ``mark_link`` takes a missing
+        file for «nothing was given out yet», while the links of the loaded devices do name the certificate that is
+        about to be replaced. With the file there it is left alone. Never raises (a line of the journal)."""
+        path = self.path(IDENTITY)
+        try:
+            if util.read_text(path):
+                return
+            tunnel.ensure_dir(self.dir())
+            util.atomic_write(path, json.dumps(self.link_identity(st), sort_keys=True) + "\n", 0o600)
+        except (OSError, ValueError) as e:
+            util.log_tr("gw_ops.log.reissue_mark", err=e)
 
     # ── render ──
     def listen_address(self, st):
@@ -1219,7 +1273,10 @@ class TtInbound(Inbound):
         except (OSError, ValueError) as e:
             util.log_tr("gw_ops.log.reissue_mark", err=e)
             return False
-        return isinstance(was, dict) and bool(ids)
+        marked = isinstance(was, dict) and bool(ids)
+        if marked and _self_anew(was, now):
+            tunnel.log_tr(self.kind, "gw_in_tt.log.self_reissued")
+        return marked
 
     def _log(self, action, names, prepared, users):
         with util.journal_lang():

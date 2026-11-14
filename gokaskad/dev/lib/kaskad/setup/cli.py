@@ -135,11 +135,19 @@ def cmd_link(args):
 
 
 def cmd_status(args):
+    from ..gw import sys as gsys
     from ..ipcert import store as ipstore
+    from ..panel import cli as pcli
+    from ..panel import conf as pconf
     doc = model.load()
     view = model.public_view(doc)
+    # F-obs: the video hints live in the memory of the running panel — what it said last in its status.json (None — no
+    # panel running): {"clips", "posters", "bytes", "dropped": {"at", "why", …} | None}. Alive — the check of
+    # ``kaskadctl panel status`` (panel/cli.py status_doc): the file of a stopped panel stays on the disk.
+    alive = os.path.exists(gsys.unit_path(pcli.UNIT)) and pcli._active(_r())
     view.update(ok=True, url=link.url(doc) if model.active(doc) else None, path=link.secret_masked(doc),
-                job=jobs.localize(jobs.status()), ipcert=ipstore.status())
+                job=jobs.localize(jobs.status()), ipcert=ipstore.status(),
+                media=(pconf.read_status() or {}).get("media") if alive else None)
     rl = view["rail"]
     lines = [tr({"off": "setup.cli.statusOff", "active": "setup.cli.statusActive",
                  "finished": "setup.cli.statusFinished"}[doc["status"]])]

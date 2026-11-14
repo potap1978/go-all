@@ -46,9 +46,11 @@ class ChromeOrderTest(unittest.TestCase):
         self.assertEqual(t["tags"], ["Р1", "Р1", "Р1", "Р2"])
         self.assertEqual(t["ms"], ["11 мс", "12 мс", "12 мс", "95 мс"])
         self.assertEqual(t["grips"], ["on"] * 4)
-        self.assertEqual(t["arrows"], 8)                                   # ↑ и ↓ у каждой строки
-        self.assertEqual(len(t["arrowsOn"]), 7)                            # «Выше» у первой — некуда
+        self.assertEqual(t["arrows"], 8)                                   # ↑ и ↓ у каждой строки (некуда — скрыта, место держит)
+        # 13.11: ↑↓ — только внутри уровня: «Выше» у первой и «Ниже» у последней — некуда (в другой уровень — ручкой и «⋯»)
+        self.assertEqual(len(t["arrowsOn"]), 6)
         self.assertNotIn("Выше: Ключ 1", t["arrowsOn"])
+        self.assertNotIn("Ниже: " + SERVER_ORDER[-1], t["arrowsOn"])
         self.assertEqual(t["method"], "best_rtt")
         # Ш6 (макет П1): причина у каждого ряда, полоска — лучший / свой (11 / 11, 11 / 12, 11 / 12, 11 / 95)
         self.assertEqual(t["why"], ["равны: до +30 мс от лучшего", "очередь: если Р1 выпадет"])
@@ -116,7 +118,9 @@ class ChromeOrderTest(unittest.TestCase):
     def test_per_connection_grips_are_off(self):
         c = self.r["conn"]
         self.assertEqual(c["tier"]["grips"], ["off"] * 4)
-        self.assertEqual(c["tier"]["arrowsOn"], ["Ниже: Ключ 4"])          # только в соседний уровень
+        # ручки заперты, внутри уровня порядок не действует; в соседний уровень — «Перенести в уровень…» в «⋯» строки
+        # (13.11: стрелки только внутри уровня; пункт меню — test_panel_order.test_per_connection_is_locked)
+        self.assertEqual(c["tier"]["arrowsOn"], [])
         self.assertNotIn("manual", c["tier"]["method"])
         self.assertEqual(c["after"], c["tier"]["rows"])
         self.assertEqual(c["tier"]["man"], "")
@@ -164,6 +168,7 @@ class ChromeOrderTest(unittest.TestCase):
     def test_domestic_group_steps_swap(self):
         st = self.r["steps"]
         self.assertEqual(st["before"][:2], [["Роутер"], ["Дача"]])
+        self.assertEqual(st["arrowsOn"], 0)                                # ключ один в шаге — ↑↓ нет (13.11)
         self.assertEqual(st["after"][:2], [["Дача"], ["Роутер"]])
 
     def test_domestic_move_inside_a_step_says_what_it_was(self):

@@ -54,6 +54,10 @@
   const mmss = (s) => { s = Math.max(0, Math.floor(s || 0)); return pad2(Math.floor(s / 60)) + ":" + pad2(s % 60); };
   const rng = (r) => (!r ? "" : r[0] === r[1] ? String(r[0]) : r[0] + "–" + r[1]);
   const arr = (x) => (Array.isArray(x) ? x : []);
+  // текст сервера на странице — «A‑запись» / «AAAA‑запись» с неразрывным дефисом U+2011, как в словаре мастера (на
+  // 390 px строка не рвётся на «A-» / «запись»); каталог сервера остаётся с обычным дефисом — его читает и терминал
+  // (ревью 3.3.7.22 F4)
+  const nbHy = (s) => String(s).replace(/\b(A{1,4})-(?=\u0437\u0430\u043f\u0438\u0441)/g, "$1\u2011");
   const now = () => Date.now() / 1000;
   let NF1 = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 1 });
   const size = (b) => { const u = t("c.bytes").split(" "); return b >= 1048576 ? NF1.format(b / 1048576) + " " + u[2] : b >= 1024 ? Math.round(b / 1024) + " " + u[1] : b + " " + u[0]; };
@@ -277,8 +281,9 @@
   const open = (kind) => stage(kind, "open");
 
   // ── Ход долгих действий: SSE и запасной опрос ───────────────────────────────
-  let es = null, lastEvent = 0, pollTimer = 0;
+  let es = null, lastEvent = 0, pollTimer = 0, esHold = false;
   function startEvents() {
+    if (esHold) return;                                    // a new password is being set (submitPw)
     try {
       const ES = MOCK && window.KASKAD_SETUP_MOCK ? window.KASKAD_SETUP_MOCK.EventSource : window.EventSource;
       if (!ES) { pollJob(); return; }
@@ -464,6 +469,8 @@
     const app = document.getElementById("app"), layers = document.getElementById("layers");
     if (S.sys) {
       D.root = null;
+      // экран «мастер закрыт / вход»: ролику не место; quiet — без onChange (это и есть отрисовка) и без фокуса
+      if (window.KaskadVid) window.KaskadVid.close({ quiet: true });
       const f = remember();
       app.replaceChildren(sysScreen());
       layers.replaceChildren();
@@ -502,6 +509,7 @@
     }
     D.layer = layerOpen;
     applyHl();
+    if (window.KaskadVid) window.KaskadVid.sync({ inert: layerOpen });   // окно ролика: над нижней панелью, под окном — не нажимается
   }
   // окно и шторка: Escape закрывает, Tab не уходит под них
   document.addEventListener("keydown", (e) => {
@@ -630,8 +638,8 @@
       cap = t("head.cap", { i: pad2(c ? c.n : 0), n: pad2(rl.total), range: rng(c ? c.range : null) });
       title = t("head." + k); why = t("head." + k + "Why");
     }
-    return h("header", { class: "qs-head" }, h("div", { class: "qs-head__top" }, h("span", { class: "qs-caption", text: cap }), videoLink(kind)),
-      h("h1", { class: "qs-h1", text: title }), h("p", { class: "qs-why", text: why }));
+    return h("header", { class: "qs-head" }, h("span", { class: "qs-caption", text: cap }),
+      h("h1", { class: "qs-h1", text: title }), h("p", { class: "qs-why", text: why }), videoPlaques(kind));
   }
   function banners() {
     const out = [];
@@ -653,13 +661,82 @@
   }
 
   // ── Видео ───────────────────────────────────────────────────────────────────
-  // 3.3.3 (UX-333): колонки «Видео к шагу» нет. В шапке этапа — маленькая ссылка на ролик (откроется отдельно), пока
-  // ролика нет — некликабельное «▶ Видео — скоро»; у этапа без ролика — ничего.
-  function videoLink(kind) {
-    const v = ((S.product && S.product.videos) || {})[kind];
-    if (!v) return null;
-    if (v.src) return h("a", { class: "qs-head__vid", href: v.src, target: "_blank", rel: "noopener", "data-k": "vid-open" }, icon("play", 12), t("vid.watch", { dur: v.dur || "" }));
-    return h("span", { class: "qs-head__vid", "aria-disabled": "true", "data-k": "vid-soon" }, icon("play", 12), t("vid.soon"));
+  // Видео-подсказки (3.3.7.21; плашки — владелец 14.11): под подзаголовком этапа — плашка на каждый ролик (кадр-обложка
+  // с «▶», название в одну-две строки, длина; вся плашка — одна кнопка), роликов несколько — плашки рядом (телефон —
+  // столбиком). Ролик открывается в окне vid.js: на телефоне и планшете — во весь экран, на компьютере — окно справа
+  // внизу (тянется, меняет размер, сворачивается, Esc / ×). Смотреть необязательно. Ролики лежат на GitHub, панель
+  // отдаёт их из памяти (api/setup/media); плашка есть, только когда сервер говорит «ролик сейчас доступен» (ready) и
+  // обложка загрузилась: нет ключа GitHub или сети — плашки нет, мастер работает как раньше. Этап без ролика — без
+  // плашки. Пока ролик недоступен или сервер не ответил (fail: 500, нет связи — это не «этап без роликов»), список
+  // спрашивается заново сам — через VID_EVERY с, не больше VID_TRIES раз за этап (ключ GitHub может появиться на этом же
+  // этапе). Этап или язык сменились, пока ждали ответа (want), — спрашиваем сразу после него.
+  const VID = { stage: "", lang: "", clips: [], at: 0, tries: 0, fail: false, busy: false, want: "", timer: 0 };
+  const VID_EVERY = 20, VID_TRIES = 15;
+  // обложки плашек: адрес → { img, ok: null — грузится | true | false }. Грузятся только для открытого этапа и только
+  // ролики ready; узел картинки один на все отрисовки (не мигает, не грузится заново). Не загрузилась — плашки нет;
+  // при следующем входе на этап (или смене языка) — ещё попытка.
+  const VID_PICS = new Map();
+  const vidDur = (sec) => Math.floor(sec / 60) + ":" + pad2(Math.floor(sec % 60));
+  function vidAsk(kind) {
+    if (VID.busy) { VID.want = kind; return; }
+    const same = VID.stage === kind && VID.lang === LANG;
+    const done = !VID.fail && VID.clips.every((c) => c.ready);     // пустой список с ответом 200 — этап без роликов
+    if (same && VID.at && (done || VID.tries >= VID_TRIES || now() - VID.at < VID_EVERY)) return;
+    if (!same) {
+      Object.assign(VID, { stage: kind, lang: LANG, clips: [], at: 0, tries: 0, fail: false });
+      for (const [src, p] of VID_PICS) if (p.ok === false) VID_PICS.delete(src);
+    }
+    const lang = LANG, was = JSON.stringify(VID.clips);
+    clearTimeout(VID.timer);
+    VID.busy = true;
+    VID.want = "";
+    VID.tries++;
+    api("media?stage=" + kind, undefined, { raw: true })
+      .then((r) => (r.status === 200 && r.body && Array.isArray(r.body.clips) ? r.body.clips : null), () => null)
+      .then((clips) => {
+        VID.busy = false;
+        VID.at = now();
+        VID.fail = !clips;
+        VID.clips = clips || [];
+        const want = VID.want;
+        VID.want = "";
+        if (VID.fail || !VID.clips.every((c) => c.ready)) {
+          if (VID.tries < VID_TRIES) VID.timer = setTimeout(render, VID_EVERY * 1000 + 100);   // render → videoPlaques → vidAsk
+        }
+        if (want && (want !== kind || LANG !== lang)) vidAsk(want);          // этап или язык сменились, пока ждали
+        else if (JSON.stringify(VID.clips) !== was) render();
+      });
+  }
+  // обложка ролика (адрес — от сервера, как у самого ролика); у ролика без обложки — пустой кадр с «▶»
+  function vidPic(c) {
+    if (!c.poster) return { ok: true, img: null };
+    let p = VID_PICS.get(c.poster);
+    if (!p) {
+      p = { ok: null, img: null };
+      const done = (ok) => () => { if (p.ok === null) { p.ok = ok; render(); } };
+      p.img = h("img", { class: "qs-vcard__img", alt: "", decoding: "async", on: { load: done(true), error: done(false) }, src: c.poster });
+      VID_PICS.set(c.poster, p);
+    }
+    return p;
+  }
+  function videoPlaques(kind) {
+    if (!window.KaskadVid) return null;
+    vidAsk(kind);
+    const list = (VID.stage === kind && VID.lang === LANG ? VID.clips : []).filter((c) => c.ready && vidPic(c).ok === true);
+    if (!list.length) return null;
+    const open = window.KaskadVid.current();
+    return h("div", { class: "qs-vcards" }, list.map((c) => {
+      const dur = vidDur(c.dur);
+      return h("button", { type: "button", class: "qs-vcard", "data-k": "vid-" + c.id, "aria-haspopup": "dialog", "aria-expanded": open === c.id ? "true" : "false",
+        "aria-label": t("vid.open", { title: c.title, dur }), on: { click: () => vidOpen(c) } },
+      h("span", { class: "qs-vcard__pic" }, vidPic(c).img, h("span", { class: "qs-vcard__play" }, icon("play", 12))),
+      h("span", { class: "qs-vcard__tt" }, h("span", { class: "qs-vcard__t", text: c.title }), h("span", { class: "qs-vcard__d", text: dur })));
+    }));
+  }
+  function vidOpen(c) {
+    window.KaskadVid.open(c, { opener: "vid-" + c.id, avoid: ".qs-foot", onChange: render,
+      texts: { win: t("vid.win", { title: c.title }), move: t("vid.move"), size: t("vid.size"), min: t("vid.min"), max: t("vid.max"), close: t("vid.close"),
+        play: t("vid.play"), pause: t("vid.pause"), loading: t("vid.loading"), fail: t("vid.fail"), retry: t("vid.retry") } });
   }
   function applyHl() {
     for (const el of document.querySelectorAll("[data-hl-active]")) el.removeAttribute("data-hl-active");
@@ -825,15 +902,15 @@
   function resNote(res, o) {
     o = o || {};
     if (!res) return null;
-    const st = res.state;
-    if (st === "ok") return o.ok === false ? null : note("success", res.text || o.okText || t("c.done"), "", { btns: o.okBtns });
-    if (st === "partial") return note("warning", res.text, arr((res.data || {}).failed).map((x) => x.text).join(" · ") || arr((res.data || {}).warnings).join(" · "), { btns: o.warnBtns });
-    if (st === "unavailable") return note("info", "", (res.error && res.error.text) || res.text || t("c.soon"));
-    if (st === "offline") return note("danger", t("sys.offline"), res.text);
-    if (st === "need_input") return note("warning", res.text, "", { btns: actionBtns(res, o) });
-    if (st === "checking") return note("info", res.text);
+    const st = res.state, tx = res.text ? nbHy(res.text) : res.text;      // текст сервера — «A‑запись» (nbHy)
+    if (st === "ok") return o.ok === false ? null : note("success", tx || o.okText || t("c.done"), "", { btns: o.okBtns });
+    if (st === "partial") return note("warning", tx, nbHy(arr((res.data || {}).failed).map((x) => x.text).join(" · ") || arr((res.data || {}).warnings).join(" · ")), { btns: o.warnBtns });
+    if (st === "unavailable") return note("info", "", (res.error && res.error.text ? nbHy(res.error.text) : "") || tx || t("c.soon"));
+    if (st === "offline") return note("danger", t("sys.offline"), tx);
+    if (st === "need_input") return note("warning", tx, "", { btns: actionBtns(res, o) });
+    if (st === "checking") return note("info", tx);
     const e = res.error || {};
-    return note("danger", e.text || res.text || t("sys.error"), "", { btns: actionBtns(res, o).concat(o.retry ? [btn(t("c.retryShort"), "inverse", o.retry, { sm: true })] : []) });
+    return note("danger", (e.text ? nbHy(e.text) : "") || tx || t("sys.error"), "", { btns: actionBtns(res, o).concat(o.retry ? [btn(t("c.retryShort"), "inverse", o.retry, { sm: true })] : []) });
   }
   function actionBtns(res, o) {
     const a = res && res.error && res.error.action;
@@ -927,13 +1004,23 @@
     const nextKind = (arr(S.rail.stages).find((x) => x.state !== "done" && x.state !== "skipped") || arr(S.rail.stages)[0] || {}).kind;
     return { main, foot: { next: pwSet ? { label: t("c.next"), act: () => open(nextKind) } : { label: t("w.start"), disabled: !ok, busy: !!S.busy.password, act: submitPw, hint: ok ? "" : (u.pw ? t("w.hintShort") : t("w.hintEmpty")) } } };
   };
+  // F-ev: a new password ends the session of the page (the answer brings another cookie); the event stream of the old
+  // one would come back once with the old cookie — a 401 in the console. Closed before the request, opened after it.
   async function submitPw() {
     const u = ui("welcome");
     if ((u.pw || "").length < 10 || S.busy.password) return;
-    const res = await step("password", { password: u.pw });
-    if (res.ok) { u.pw = ""; u.err = ""; u.show = false; await loadState(); }
-    else u.err = (res.error && res.error.text) || res.text || t("sys.error");
-    render();
+    esHold = true;
+    if (es) { try { es.close(); } catch (e) { /* уже закрыт */ } es = null; }
+    let res;
+    try { res = await step("password", { password: u.pw }); } finally { esHold = false; }
+    try {
+      if (res.ok) { u.pw = ""; u.err = ""; u.show = false; await loadState(); }
+      else u.err = (res.error && res.error.text) || res.text || t("sys.error");
+    } catch (e) { /* api(): no connection (its banner is shown) or a system screen (S.sys) — nothing more to say */ }
+    finally {
+      if (!es && !S.sys) startEvents();                    // also when loadState failed: the stream is not left closed
+      render();
+    }
   }
 
   // ── 1. Импорт ──────────────────────────────────────────────────────────────
@@ -1233,6 +1320,11 @@
     if (p.port.random && !busy && !p.installed) return t("pr.portAuto", { t: p.title });
     return (busy && p.port.free ? p.port.free : p.port.port) + "/" + arr(p.port.protos).join(",");
   }
+  // метки карточки протокола: «рекомендуем» — только у того, что можно выбрать; у недоступного и уже установленного
+  // её нет (стенд 3.3.7.22: «рекомендуем» стояло рядом с «Недоступно»). Прочие метки («слабое шифрование») — всегда
+  function protoTags(p, disabled) {
+    return arr(p.tags).filter((tg) => !disabled || tg !== t("pr.tagRec"));
+  }
   VIEW.protocols = () => {
     const pend = modePending();
     if (pend) return pend;
@@ -1260,6 +1352,7 @@
       const off = p.supported === false, on = !!sel[p.kind];
       const conf = p.port && arr(p.port.conflicts)[0];
       const why = off ? t("pr.unsupported", { why: p.why_not || "" }) : p.why;
+      const tags = protoTags(p, off || p.installed);
       return choice({ on, disabled: off || p.installed, k: "pr-" + p.kind, cls: "qs-choice--proto", pick: () => { u.sel = Object.assign({}, sel, { [p.kind]: !on }); render(); },
         // 3.3.3: название целиком в одну строку; метки — своей строкой внизу карточки, одинаково у всех; описание —
         // полностью, без многоточия. Строки карточек одного ряда — общая сетка (subgrid в qs.css): описания, жёлтые
@@ -1269,8 +1362,8 @@
           (conf || p.warning) ? h("span", { class: "qs-choice__warns" },
             conf ? h("span", { class: "qs-choice__warn", text: p.port.free ? t("pr.portBusy", { port: p.port.port, who: conf.detail, free: p.port.free }) : t("pr.portBusyNoFree", { port: p.port.port, who: conf.detail }) }) : null,
             p.warning ? h("span", { class: "qs-choice__warn", text: p.warning }) : null) : null,
-          (arr(p.tags).length || p.installed) ? h("span", { class: "qs-choice__tags" }, p.installed ? chip(t("pr.installed"), "success") : null,
-            arr(p.tags).map((tg) => chip(tg, tg === t("pr.tagRec") ? "accent" : tg === t("pr.tagWeak") ? "warning" : "tag"))) : null] });
+          (tags.length || p.installed) ? h("span", { class: "qs-choice__tags" }, p.installed ? chip(t("pr.installed"), "success") : null,
+            tags.map((tg) => chip(tg, tg === t("pr.tagRec") ? "accent" : tg === t("pr.tagWeak") ? "warning" : "tag"))) : null] });
     })));
     // порты для файрвола хостера — в конце, списком из настоящих портов сервера (3.3.3, UX-333 §7: PortsSummary);
     // здесь — только что так будет (план портов — подсказкой при наведении)
@@ -1641,6 +1734,9 @@
     const kids = [cardHead(t("ex.nodeH"), t("ex.nodeS"), { icon: "server" }),
       h("div", { class: "qs-btns" }, btn(t("ex.nodeGo"), "primary", openNodeWin, { k: "ex-node-go", icon: "server" })),
       u.ux && u.ux.input && u.ux.input.el === field ? u.ux.input.list : null];
+    // у сервера Kaskad нет IPv6, а у нод есть выходы по IPv6 (список нод: сервер спросил своё ядро) — они не работают,
+    // устройства молча идут по IPv4 (владелец 14.11)
+    if (S.res.nodes && S.res.nodes.kaskad_v6 === false) kids.push(note("warning", t("ex.k6T"), t("ex.k6B")));
     if (list.some((e) => e.kind === "xray" || e.kind === "vless")) kids.push(h("p", { class: "qs-small", "data-k": "ex-vless-ping", text: t("ex.vlessPing") }));   // T-M6-qs330c №3
     return card({ "data-k": "ex-node" }, kids);
   }
@@ -1980,10 +2076,17 @@
     if (!d) return box("wait", t("dm.waitT"), t("dm.waitS"), { since: u.dnsSince || now() });
     if (d.dns === "ok") return box("ok", t("dm.ok"), addr + " → " + arr(d.a).join(", ") + (d.kept ? " · " + t("dm.switchNext", { d: d.kept }) : ""));
     if (d.dns === "cloudflare") return box("warn", t("dm.cf"), t("dm.cfB"));
-    if (d.dns === "elsewhere") return box("err", t("dm.elsewhere"), arr(d.a).length ? t("dm.elsewhereB", { d: addr, a: arr(d.a).join(", "), ip: want }) : (d.advice || t("dm.waitS")));
+    // лишняя запись сама не исчезнет (владелец 14.11): рядом с верной A-записью осталась прежняя (dns_state partial) или
+    // у имени есть AAAA на чужой адрес — называем адреса и что сделать, как у «не туда», а не «Пока не видно» без конца
+    const fa = arr(d.foreign), f6 = arr(d.foreign6);
+    const aaaa = f6.length ? t("dm.aaaaB", { d: addr, a: f6.join(", ") }) : "";
+    if (d.dns === "elsewhere") return box("err", t("dm.elsewhere"), arr(d.a).length ? [t("dm.elsewhereB", { d: addr, a: arr(d.a).join(", "), ip: want }), aaaa].filter(Boolean).join(" ") : (d.advice ? nbHy(d.advice) : t("dm.waitS")));
+    if (fa.length) return box("err", t("dm.partial"), [t("dm.partialB", { d: addr, a: fa.join(", ") }), aaaa].filter(Boolean).join(" "));
+    // записи A ещё нет (none) — главное «пока не видно», чужая AAAA — тем же блоком следом
+    if (aaaa && d.dns !== "none") return box("err", t("dm.aaaa"), aaaa);
     const hints = u.dnsSince && now() - u.dnsSince > (d.hint_after || 900) ? h("div", { class: "qs-hints" }, h("b", { text: t("dm.hints") }),
       [t("dm.hint1"), t("dm.hint2"), t("dm.hint3")].map((x, i) => h("div", { class: "qs-hint" }, h("i", { text: String(i + 1) }), h("span", { text: x })))) : null;
-    return box("wait", t("dm.waitT"), t("dm.waitS"), { since: u.dnsSince || now(), extra: hints });
+    return box("wait", t("dm.waitT"), [t("dm.waitS"), aaaa].filter(Boolean).join(" "), { since: u.dnsSince || now(), extra: hints });
   }
   // Отказ выпуска словами сервера. Срок лимита Let's Encrypt сервер пишет по своим часам (``retry_text`` — эта часть
   // текста), страница — по часам этого компьютера (T-M6-qs330c №2: «04:23 UTC» человеку в Москве — лишняя арифметика)

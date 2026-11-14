@@ -13,7 +13,7 @@
      NODE-RETAKE: нода подключена к другому Kaskad (проба сказала) — на том же экране вопрос «Забрать её?» (шаг сессии
      retake): «Забрать ноду» / «Отмена».
    2 «Что ставим» (Н-5…Н-7) — «Нода проверена: …» (или отказ с кодом на её месте и «Проверить снова»), продукт —
-     один из трёх (goAmnezia Pro, goVLESS, оба) с числом выходов, сводка настроек и «Настроить», условия галочкой,
+     один из трёх (goAmnezia Pro, goVLESS, оба; выбраны оба — владелец 14.11) с числом выходов, сводка настроек и «Настроить», условия галочкой,
      одна кнопка «Поставить N выходов» (она же подтверждение). «Назад» — отмена сессии и снова шаг 1. Продукт уже стоит
      (U2, Н-65) — ещё вариант «Взять выходы с установленного» ({take: true}): без установки, условий и настроек.
    3 «Установка» (Н-8, Н-9) — кольцо из 5 этапов с этапом и «N из 5» в центре, шутливая строка этапа и мелкая строка
@@ -43,6 +43,12 @@
   const TITLE = { goamnezia: "goAmnezia Pro", govless: "goVLESS" };
   const CMD = { goamnezia: "goamnezia", govless: "govless" };                         // меню продукта на ноде (по SSH, root)
   const PICKS = [{ id: "ga", p: ["goamnezia"], name: "goAmnezia Pro" }, { id: "gv", p: ["govless"], name: "goVLESS" }, { id: "both", p: ["goamnezia", "govless"], t: "nw.pBoth" }];
+  // Что выбрано, пока человек не выбрал сам: оба продукта (владелец 14.11 — мастер обещает «Kaskad сам поставит
+  // goAmnezia Pro и goVLESS», а окно ставило один goAmnezia Pro); один из них на ноде уже стоит — тот, которого нет.
+  // have — версии продуктов на ноде по пробе ({} — пробы ещё нет); null — ставить нечего (стоят оба)
+  const PICK_FIRST = ["both", "ga", "gv"];
+  const freePick = (have) => PICK_FIRST.map((id) => PICKS.find((p) => p.id === id)).find((p) => p.p.every((id) => !(have || {})[id])) || null;
+  const freeProducts = (have) => { const p = freePick(have); return p ? p.p.slice() : []; };
   const GA_MODE = { lite: "nw.ga.lite", lite_site: "nw.ga.lite_site", pro: "nw.ga.pro" };
   const GV_MODE = { pro: "nw.gv.pro", lite: "nw.gv.lite" };
   const STAGE = [null, "nw.st1", "nw.st2", "nw.st3", "nw.st4", "nw.st5"];          // кольцо «Ход»: этапы 1–5 (web.stage)
@@ -50,7 +56,7 @@
   let cur = null;                                                    // одно окно за раз
 
   const fresh = (W) => Object.assign(W, { sid: null, st: null, node: null, went: false, byNode: false, err: "", busyHost: "", seq: (W.seq || 0) + 1,
-    choice: { products: ["goamnezia"], take: null, ga_mode: "lite", gv_mode: "pro", domain: "", families: null, group: "", shield: { scan: true, vk: true },
+    choice: { products: freeProducts({}), take: null, ga_mode: "lite", gv_mode: "pro", domain: "", families: null, group: "", shield: { scan: true, vk: true },
       gv_panel_port: "", gv_sub_port: "", ga_port: "", ga_dns: "", addr4: "", addr6: "", accept_terms: false }, more: false, access: null });
 
   function open(host, o) {
@@ -211,6 +217,8 @@
     const eff = fams.filter((x) => x === 4 || (c.addr6 !== "none" && arr(f.v6).length));
     return c.products.length * eff.length;
   }
+  // выходы по IPv6 будут: семейство выбрано (или по умолчанию — у ноды есть IPv6) и адрес IPv6 не «без него»
+  const v6Planned = (c, f) => famsOf(c, f).indexOf(6) >= 0 && c.addr6 !== "none" && arr(f.v6).length > 0;
   function factsLine(f) {
     const mem = f.mem_mb ? (Math.round(f.mem_mb / 102.4) / 10) + " " + t("nw.gb") : "";
     return [f.os, mem, arr(f.v6).length ? t("nw.v6yes") : t("nw.v6no"), f.ufw && f.ufw.active ? t("nw.ufw") : ""].filter(Boolean).join(" · ");
@@ -236,13 +244,13 @@
     // выбран тогда первый вариант, где ничего не стоит (нет такого — ничего, кнопка выключена)
     const takeNo = isObj(f.take_no) && f.take_no.text ? String(f.take_no.text) : "";
     if (c.take === null && present.length) {
-      const free = PICKS.find((p) => p.p.every((id) => !have[id]));
-      if (takeNo) { c.take = false; c.products = free ? free.p.slice() : []; } else { c.take = true; c.products = present.slice(); }
+      if (takeNo) { c.take = false; c.products = freeProducts(have); } else { c.take = true; c.products = present.slice(); }
     }
-    if (c.take && (!present.length || takeNo)) { c.take = false; c.products = ["goamnezia"]; }
+    if (c.take && (!present.length || takeNo)) { c.take = false; c.products = freeProducts(have); }
     // Н-7: отказ проверки — на месте строки фактов
     body.push(refused ? refusal(st, t("nw.noChange")) : U.p(t("nw.checked", { facts: factsLine(f) })));
     const ga = c.products.indexOf("goamnezia") >= 0, gv = c.products.indexOf("govless") >= 0;
+    if (ga && gv) c.ga_mode = "lite";                 // оба — goAmnezia Pro только «Лайт» (правило сервера, web.what_opts)
     const needDomain = !c.take && ((ga && c.ga_mode !== "lite") || (gv && c.gv_mode === "pro"));
     let go = null;
     const ok = () => c.products.length && (c.take || c.accept_terms) && (!needDomain || c.domain);
@@ -267,6 +275,11 @@
         tune.setAttribute("aria-expanded", "false");
         body.push(el("div", { class: "gx-toolbar" }, el("span", { class: "gx-p", text: summary(c, f) }), el("span", { class: "gx-toolbar__sp" }), tune));
         if (needDomain) body.push(domainField(c, sync));
+        // goVLESS по умолчанию работает через TLS своим доменом (владелец 20.10) и теперь выбран сразу — домена у ноды
+        // нет: Reality одним нажатием здесь же, а не выключенная «Поставить» с выбором под «Настроить»; обратно — тоже
+        if (gv && c.gv_mode === "pro" && !(ga && c.ga_mode !== "lite")) body.push(el("div", {}, U.btn(t("nw.noDomain"), "link", () => { c.gv_mode = "lite"; draw(W); })));
+        else if (gv && c.gv_mode === "lite") body.push(el("div", { class: "gx-toolbar" }, el("span", { class: "gx-p", text: t("nw.gvLiteNow") }), el("span", { class: "gx-toolbar__sp" }),
+          U.btn(t("nw.haveDomain"), "link", () => { c.gv_mode = "pro"; draw(W); })));
       }
     } else {                                                         // Н-6: «Настроить» раскрыто
       const hide = U.btn(t("nw.tuneHide"), "link", () => { W.more = false; draw(W); });
@@ -275,6 +288,10 @@
         el("div", {}, hide));
       tune(W, body, f, ga, gv, sync, needDomain);
     }
+    // владелец 14.11: у сервера Kaskad нет IPv6 (facts.kaskad_v6 — сервер спросил своё ядро о маршруте и адресе) — выходы
+    // ноды по IPv6 не заработают, устройства молча пойдут по IPv4: сказать до «Поставить» / «Взять», с «Только IPv4»
+    if (!refused && f.kaskad_v6 === false && v6Planned(c, f)) body.push(U.al("warning", t("nw.k6T"), t("nw.k6B"), {
+      btns: arr(f.v4).length ? [U.btn(t("nw.k6Only4"), "tertiary", () => { c.families = [4]; draw(W); })] : [] }));
     if (!refused && !c.take) {
       // предупреждения ufw — те же, что говорит flow.add в CLI (gw_nodes.ui.ufw_*), но до «Поставить», а не после
       if (f.ufw && f.ufw.limit22) body.push(U.al("warning", t("nw.ufwLimit22"), ""));
@@ -392,6 +409,8 @@
     // «Готово»: продуктом на ноде управляют на самой ноде (учёток для человека Kaskad не создаёт; владелец 12.11)
     const cmds = done ? arr(n.products).map((p) => CMD[typeof p === "string" ? p : p && p.id]).filter(Boolean) : [];
     if (cmds.length) body.push(U.p(t("nw.manage", { cmds: cmds.join(" / ") })));
+    // у сервера Kaskad нет IPv6, а у этой ноды есть выходы по IPv6: «не отвечает» у них — от этого (список нод говорит)
+    if (W.k6no && arr(n && n.exits).some((e) => isObj(e) && e.family === 6)) body.push(U.al("warning", t("nw.k6T"), t("nw.k6After")));
     if (W.err) body.push(U.al("danger", W.err, ""));
     if (!done && !bad) body.push(U.p(t(take ? "nw.canCloseTake" : "nw.canClose")));
     if (done && n.access === "pending" && !W.access && !N.access) body.push(U.p(t("nw.accessPanel")));     // мастер: доступ — в панели
@@ -461,6 +480,7 @@
         const d = await N.list();
         if (W.seq !== mine) return;
         const n = arr(d.nodes).find((x) => x.id === W.st.node);
+        W.k6no = d.kaskad_v6 === false;
         // NODE-HDR: окно из шапки на ноду, которой больше нет (удалили в другой вкладке) — так и сказать, без вечного опроса
         if (!n && W.byNode) { W.st = { step: "lost", node: W.st.node, text: t("nw.nodeGone") }; W.node = null; draw(W); return; }
         if (n) W.node = { id: n.id, step: String(n.step || ""), access: String(n.access || ""), code: n.code || "", text: String(n.text || ""), exits: arr(n.exits), products: arr(n.products),

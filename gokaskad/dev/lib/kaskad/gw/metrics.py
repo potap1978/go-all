@@ -14,6 +14,12 @@
   7 days (h1) and 30 days (events) — still above it: a warning in the journal; then VACUUM once a day, a line in the
   journal.
 * ``rx``/``tx`` of a point are deltas by the rule of deltas (``delta``): the collector passes them in.
+* The results of the unit of probes (speed/speed_up/svc/geo, the probe bytes of ``traffic``) — every round, not once a
+  minute: ``write_probe`` writes the rows after ``meta.probe_seq`` together with the new ``probe_seq`` in one
+  transaction (T-doh-guard 14.11), so a restart of the collector neither loses nor doubles them. The code of before
+  14.11 (a rollback to it) writes the results it sees and leaves the seq where it was: back on this code such a
+  result is known by the row it left in its table (``probe_there``) and its bytes are not added again. A statement
+  the base can never run (a table or a column it does not have) does not hold the rest back (``_schema_failure``).
 * SCHEMA 2 — the health of the node (k3/handoff/SPEC-node-score.md §3.4): ``host_m1/m10/h1`` (a minute of the node,
   ``write_host_minute``) and ``host_ping_m1/m10/h1`` (light probes per anchor, ``write_ping_minute``), thinned and kept
   like m1/m10/h1 (``HOST_COLS``/``PING_COLS`` say how), ``host_h1`` under the cap with a floor of 30 days (the band
@@ -274,6 +280,37 @@ def _val(v, kind=float):
     return v if math.isfinite(v) and -_REAL_MAX <= v <= _REAL_MAX else None
 
 
+# what SQLite says of a statement this base can never run as it is: a table or a column it does not have, another
+# number of columns (a base altered by a later code and the code rolled back). All of them are SQLITE_ERROR, the
+# words the same in every SQLite of 3.x; the code of the error is known to Python only from 3.11
+_SCHEMA_SAYS = ("no such table", "no such column", "has no column named", "values were supplied")
+_SQLITE_ERROR = 1
+# the row a result of the unit of probes leaves in its table, by the key of the table (``Writer.probe_there``)
+_PROBE_ROW = {"speed": "SELECT 1 FROM speed WHERE exit = ? AND ts = ?",
+              "svc": "SELECT 1 FROM svc WHERE exit = ? AND svc = ? AND ts = ?",
+              "geo": "SELECT 1 FROM geo WHERE exit = ? AND ts = ?"}
+
+
+def _schema_failure(e):
+    """The base has no place for what a statement writes (``_SCHEMA_SAYS``) — an OperationalError as well, but one that
+    comes again every time: trying once more is no use, the rest of the base works."""
+    if sqlite3 is None or not isinstance(e, sqlite3.OperationalError):
+        return False
+    code = getattr(e, "sqlite_errorcode", None)
+    if isinstance(code, int) and code & 0xFF != _SQLITE_ERROR:     # busy, I/O, full, …: whatever the words are
+        return False
+    return any(s in str(e).lower() for s in _SCHEMA_SAYS)
+
+
+def _base_failure(e):
+    """A failure of the base itself that may pass (locked or busy, I/O, full, read-only, broken), not of the values of
+    one row: ``write_probe`` rolls back and the same rows come again. Not one: a bad row (DataError, IntegrityError,
+    InterfaceError, TypeError, …) and a statement the base can never run (``_schema_failure``) — skipped with a line
+    in the journal, the rest is written; any other OperationalError is taken as one that may pass."""
+    return sqlite3 is not None and (isinstance(e, (sqlite3.OperationalError, sqlite3.InternalError))
+                                    or type(e) is sqlite3.DatabaseError) and not _schema_failure(e)
+
+
 class Writer(object):
     """The connection of the collector. Every method swallows its errors — sqlite or bad values (a line in the
     journal, False): the history must never stop a tick."""
@@ -284,6 +321,7 @@ class Writer(object):
         self._lock_fd = lock_fd
         self._maint = None                         # monotonic time of the last maintain
         self._said = set()
+        self._batch = False                        # inside ``write_probe``: the add_* run in its one transaction
 
     # -- plumbing --
     def close(self):
@@ -303,7 +341,25 @@ class Writer(object):
             util.log_action("GW metrics.db: %s failed: %s" % (where, e))
         return False
 
+    def _no_place(self, where, e):
+        """A part of a result of the unit of probes the base can never take (``_schema_failure``): left out and not
+        tried again, the rest of the results is written. One line per table for the life of the writer; the text of
+        SQLite names the table or the column, never a value of the row."""
+        if "no_place:" + where not in self._said:
+            self._said.add("no_place:" + where)
+            util.log_action("GW metrics.db: %s: the base has no place for it (%s) - left out, not tried again; "
+                            "the rest of the probe results is written" % (where, e))
+        return False
+
     def _tx(self, where, fn):
+        if self._batch:                            # ``write_probe``: its transaction; a bad row is skipped here, and
+            try:                                   # what the base has no place for; a failure of the base itself that
+                fn(self.conn)                      # may pass rolls the whole batch back
+                return True
+            except Exception as e:
+                if _base_failure(e):
+                    raise
+                return self._no_place(where, e) if _schema_failure(e) else self._err(where, e)
         try:
             with self.conn:
                 fn(self.conn)
@@ -392,6 +448,49 @@ class Writer(object):
             c.execute("UPDATE traffic SET rx = rx + ?, tx = tx + ?, probe = probe + ? WHERE exit = ? AND day = ?", v)
             c.execute("INSERT OR IGNORE INTO traffic VALUES (?,?,?,?,?)", (eid, day) + v[:3])
         return self._tx("traffic", go)
+
+    def probe_seq(self):
+        """The last ``seq`` of probe-results.json written (meta ``probe_seq``); None — none yet (a new base or one of the
+        code before 14.11). A failure of the base raises: a lost read must not look like «none yet»."""
+        row = self.conn.execute("SELECT v FROM meta WHERE k = 'probe_seq'").fetchone()
+        return _num(row[0], int) if row else None
+
+    def probe_there(self, table, key):
+        """Is the row of a result of the unit of probes in its table already: ``speed`` and ``geo`` by (exit, ts),
+        ``svc`` by (exit, svc, ts)? The seq is moved only by a code that knows it, so a row there above the seq was
+        written by a code that does not (``collect._probe_seen``). A failure of the base that may pass raises, like
+        ``probe_seq``: a lost read must not look like «not there»; values that are no key and a table the base does
+        not have — False (``write_probe`` leaves such a row out itself)."""
+        try:
+            return self.conn.execute(_PROBE_ROW[table], key).fetchone() is not None
+        except Exception as e:
+            if _base_failure(e):
+                raise
+            return False
+
+    def write_probe(self, rows, seq, put):
+        """The results of the unit of probes and the ``seq`` they reach — ONE transaction (T-doh-guard 14.11): ``put(self,
+        row)`` for every row (``collect._probe_row``: the add_* of its kind), then ``meta.probe_seq = seq``. A row with
+        bad values is skipped, and a part of it the base has no place for (``_schema_failure``: a line in the journal,
+        once, the rest is written and the seq moves — such a part is not tried again); a failure of the base that may
+        pass (``_base_failure``) rolls all back and the seq stays — the same rows come again next round. -> True when
+        written."""
+        self._batch = True
+        try:
+            with self.conn:
+                for r in rows:
+                    try:
+                        put(self, r)
+                    except Exception as e:
+                        if _base_failure(e):
+                            raise
+                        self._err("probe_row", e)
+                self._set_meta(self.conn, "probe_seq", int(seq))
+            return True
+        except Exception as e:                    # the base, or the seq itself: nothing written
+            return self._err("probe_seq", e)
+        finally:
+            self._batch = False
 
     def add_event(self, ts, key, eid=None, args=None):
         """A published event (after the antispam) or a transition (``key = "transition"``, before it; §3.6)."""

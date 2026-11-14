@@ -1126,6 +1126,7 @@ window.KASKAD_I18N_EN = {
   "ru.tableWait": "Until then Russian networks go via an exit; loading will retry automatically.",
   "ru.torrent": "Torrent trackers and transfers",
   "ru.torrentD": "Blocked: trackers and torrent sites from the lists of RoscomVPN and Kaskad (rutracker, rutor, nnm-club, kinozal, The Pirate Bay, 1337x, open trackers — the list updates with the rules), by address too; finding peers over DHT, UDP trackers, the announce of an HTTP tracker, the plain BitTorrent handshake; a device’s DNS goes only through the gateway, DoT and DoH of public DNS are closed. Not blocked: transfers started before the switch — exchange with peers already found over an encrypted connection; HTTPS trackers and private trackers with a key in the address that are not on the lists; for SOCKS5, VLESS, TrustTunnel and Hysteria2 also DHT and UDP trackers through a VLESS exit and the device’s own DNS. When off, torrents follow the device’s route.",
+  "ru.torrentDns": "If a user’s app, browser or phone uses DoH or DoT to a public DNS (Private DNS on a phone) and sites don’t open, choose plain DNS there. If this server is another Kaskad’s exit, the same goes for that Kaskad’s users.",
   "ru.update": "Update lists",
   "ru.traceD": "Enter a domain or IP — the scheme highlights where this traffic goes: blocked, direct or through an exit.",
   "ru.traceQ": "Domain or IP",
@@ -2734,7 +2735,9 @@ window.KASKAD_I18N_EN = {
   "lv.re.ruNone": "No domestic groups — add a domestic exit in “Exits”.",
   // NODE-W1: «Ноды выхода» (блок в «Выходах › Ключи и подписки»; окно — pages/nodes-i18n-*.js)
   "nd.title": "Exit nodes",
-  "nd.lead": "Have your own server abroad? Kaskad will install goAmnezia Pro or goVLESS on it and add the exits.",
+  "nd.lead": "Have your own server abroad? Kaskad will install goAmnezia Pro and goVLESS on it by itself and add their exits.",
+  "nd.k6T": "The Kaskad server has no IPv6",
+  "nd.k6B": "The exit nodes’ IPv6 exits don’t work, so the IPv6 level is skipped and devices go over IPv4. Enable IPv6 at the hoster of the Kaskad server — the exits will start working on their own. Or do nothing: IPv4 stays.",
   "nd.add": "Add exit node",
   "nd.addGoing": "Exit node {host} is being added.",
   "nd.addOpen": "Open",

@@ -9,6 +9,8 @@ goAmnezia does it, without new packages: a small DNS client over UDP on the stan
                                           addresses of the interfaces (IPv6 without ULA fc00::/7) and «Адреса
                                           сервера» (gw/addresses.py: the external addresses of a NAT cloud, the ones
                                           added by hand — PLAN-multi-ip Ш2, Л7)
+    foreign(doc)                       -> ([A], [AAAA]) of a check that lead elsewhere — what the person changes or
+                                          deletes (the wizard's DNS view names them instead of waiting)
     check(domain, st, runner)          -> DNS of the contract:
         {"state": "ok|partial|elsewhere|none|unknown", "a": [...], "aaaa": [...], "own": [...],
          "cloudflare": bool, "aaaa_foreign": bool, "ready": bool, "checked_at": "…Z", "advice": text | None,
@@ -250,6 +252,20 @@ def evaluate(a_status, a, aaaa, own4, own6):
     return {"state": state, "a": list(a), "aaaa": list(aaaa), "own": list(own4) + list(own6),
             "cloudflare": cloudflare, "aaaa_foreign": aaaa_foreign,
             "ready": state == "ok" and not cloudflare and not aaaa_foreign}
+
+
+def foreign(d):
+    """(the A records, the AAAA records) of the check ``d`` that lead elsewhere — the leftovers a person changes or
+    deletes: a default record of the registrar or an old server beside the right one (``partial``), an AAAA not on an
+    IPv6 of the node (``aaaa_foreign``). ([], []) when the node cannot tell: its own addresses or the answer are not
+    known (``unknown``), the foreign ones are Cloudflare's proxy (its own advice), no A record leads here at all
+    (``elsewhere`` and ``none`` name the whole list themselves — only the AAAA part is given then)."""
+    if not isinstance(d, dict) or d.get("cloudflare") or d.get("state") not in ("ok", "partial", "elsewhere", "none"):
+        return [], []
+    own = set(x for x in d.get("own") or [] if isinstance(x, str))
+    a = [x for x in d.get("a") or [] if isinstance(x, str) and x not in own] if d.get("state") == "partial" else []
+    aaaa = [x for x in d.get("aaaa") or [] if isinstance(x, str) and x not in own] if d.get("aaaa_foreign") else []
+    return a, aaaa
 
 
 def advice(domain, d):

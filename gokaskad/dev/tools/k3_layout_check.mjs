@@ -61,12 +61,16 @@
 //               (Н-5 стенда 3.3.7.13: «⌘K» из сжатого поля поиска на «Онлайн» у «Пользователей» на 1100–1199).
 //   pname     — «Пользователи», компьютер: имя срезано (и на доли пикселя — ширина текста по Range), а метка группы
 //               рядом видна: метка уступает место первой (3.3.7.16, REV-3316-pull Н3, «Ма…» на 1440 «Средне»).
-//   egcols    — «Выходы › Группы», уровни группы (виды lay-tiers*, части ≥ 720 с шапкой колонок): у всех уровней группы
-//               колонки строк выхода на одном x (ручка, имя, полоска, число справа, устройства, выбор уровня, «⋯»),
-//               подписи шапки колонок — над своими колонками; метка ряда «Р1» строки ряда — с начала колонки «Выход»,
-//               причина — не ближе 6 px от метки (владелец 13.11: «P1 висит левее колонки и прижата к тексту»);
-//               ux2 (13.11): полоска — не дальше --ko-nmax + 8 от начала имени (на 2000 было ≈700 px пустоты), текст поля
-//               способа и уровня — целиком в поле (на 1280 «Лучший отк», «IPv6 · AWG :»).
+//   egcols    — «Выходы › Группы», таблица уровней группы (виды lay-tiers*, части ≥ 720 с шапкой колонок; владелец 13.11,
+//               «компактная таблица»): шапка колонок одна — над всеми уровнями (не в каждом); колонки строк выхода и полос
+//               уровней на одном x (ручка, имя, нода, полоска, число справа, устройства, «⋯»), подписи шапки — над своими
+//               колонками; колонка «Нода» есть в шапке и в каждой строке; поля «Уровень» у строки нет; без дыр: выход и
+//               нода вместе — не шире 24rem от начала имени до полоски, «⋯» — сразу за колонкой устройств (6rem); вариант Б
+//               (13.11: «P1 и P2 в ряд… выходы как будто внутри»): заголовки групп — метка ряда «Р1» и «Сняты сторожем · N» —
+//               с x имени уровня, у всех уровней и раскрытых групп одного x, одной высоты, причина — не ближе 6 px от метки;
+//               строки группы — с того же x, что строки вне групп; линия группы видна, в отступе (между началом заголовка
+//               и ручкой строк) и ровно от верха первой строки группы до низа последней; с 1280 при обычном размере текста
+//               имя выхода и нода не срезаны; текст поля способа — целиком в поле (на 1280 «Лучший отк»).
 //   lvrow     — «Список групп» и «Шаблоны» (таблицы .lv-ugx, .lv-tpx): видимый текст ячейки вылез за строку по вертикали
 //               (у строки своя высота, ячейка растёт по тексту — детекторы обрезки этого не видят), имя шаблона — больше двух
 //               строк (стенд T-3316, 1440: «из шаблона «…»» в 4 строки поверх шапки, имя копии в 3 строки; вид &tpl=long).
@@ -1403,36 +1407,70 @@ const LAY_ED_OPEN = `{ const d = [...document.querySelectorAll('.gx-dlg')].pop()
 const LAY_W = [700, ...W8.filter((x) => x >= 700)];
 // уровни (lay-tiers*) — ещё 1680 и 1920 (владелец 13.11: ширины 1280…2560, его — около 2000)
 const LAY_TW = [...LAY_W, 1680, 1920].sort((a, b) => a - b);
-// egcols: колонки уровней группы на одном x, метка ряда — с колонки «Выход» (см. шапку файла)
-const EGCOLS = `(() => { const out = [], L = (e) => { if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return r.width ? r : null; };
+// egcols: таблица уровней группы (владелец 13.11, «компактная таблица»): шапка колонок — одна над уровнями, колонки всех
+// строк и полос уровней — на одном x, колонка «Нода» есть, поля «Уровень» у строк нет, дыр нет; заголовки групп рядов —
+// с x имени уровня, линия группы — по её строкам (см. шапку файла)
+const EGCOLS = `(() => { const out = [], hxAll = {}, L = (e) => { if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return r.width ? r : null; };
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
   for (const blk of document.querySelectorAll('.kk-eg-blk')) {
     const tiers = [...blk.children].filter((x) => x.classList && x.classList.contains('kk-eg-tier'));
-    if (!tiers.length || !tiers.some((t) => L(t.querySelector('.ko-ch')))) continue;           // узкая часть: своя сетка, шапки колонок нет
+    const chs = [...blk.querySelectorAll('.ko-ch')].filter(L);
+    if (!tiers.length || !chs.length) continue;                                   // узкая часть: своя сетка, шапки колонок нет
+    // одна шапка колонок — над уровнями (прямо в блоке, до первого уровня), не в каждом уровне
+    const top = chs.filter((c) => c.parentElement === blk);
+    if (chs.length !== 1 || top.length !== 1 || !(top[0].compareDocumentPosition(tiers[0]) & 4)) { out.push(['egcols', '.ko-ch', 'шапок колонок ' + chs.length + ' (над уровнями — ' + top.length + '): нужна одна над всеми уровнями']); continue; }
     const col = {}, put = (k, x, where) => { if (x === null || x === undefined) return; (col[k] = col[k] || []).push([Math.round(x), where]); };
+    const ch = [...top[0].children].map(L);
+    if (ch[1]) put('name', ch[1].left, 'шапка «Выход»');
+    if (ch.length < 5 || !ch[2]) out.push(['egcols', '.ko-ch', 'в шапке нет колонки «Нода»']); else put('node', ch[2].left, 'шапка «Нода»');
+    if (ch.length && ch[ch.length - 1]) put('dev', ch[ch.length - 1].left, 'шапка «Устройства»');
+    const cv = document.createElement('canvas').getContext('2d');
     tiers.forEach((t, ti) => {
-      const ch = [...t.querySelectorAll('.ko-ch > span')].map(L), w = 'уровень ' + (ti + 1);
-      if (ch[1]) put('name', ch[1].left, w + ' шапка «Выход»');
+      const w = 'уровень ' + (ti + 1);
+      const hm = L(t.querySelector('.kk-eg-tier__h > .gx-menu-btn')); if (hm) put('menu', hm.left, w + ' полоса «⋯»');
       t.querySelectorAll('.kk-eg-exit').forEach((r, ri) => { const wr = w + ' строка ' + (ri + 1), q = (s) => L(r.querySelector(s));
-        const g = q('.gx-grip'), n = q('.kk-eg-exit__n'), b = q('.ko-bar'), num = q('.ko-num'), d = q('.kk-eg-dev'), pw = q(':scope > .kk-eg-tier__pw'), m = q(':scope > .gx-menu-btn');
-        if (g) put('grip', g.left, wr); if (n) put('name', n.left, wr); if (b) put('bar', b.left, wr); if (num) put('num', num.right, wr);
-        if (d) put('dev', d.left, wr); if (pw) put('lvl', pw.left, wr); if (m) put('menu', m.left, wr); });
-      const nm = L(t.querySelector('.kk-eg-exit .kk-eg-exit__n')) || ch[1];
-      // ux2: имя — не шире --ko-nmax (полоска рядом с именем); выбранное в поле способа и уровня — целиком
-      // 22.5rem — --ko-nmax в styles.css (число здесь, а не из CSS: без переменной правило не выключается)
-      const nmax = 22.5 * parseFloat(getComputedStyle(document.documentElement).fontSize);
-      t.querySelectorAll('.kk-eg-exit').forEach((r, ri) => { const n = L(r.querySelector('.kk-eg-exit__n')), b = L(r.querySelector(':scope > .ko-bar'));
-        if (n && b && b.left - n.left > nmax + 8 + 1.5) out.push(['egcols', '.ko-bar', w + ' строка ' + (ri + 1) + ': полоска в ' + Math.round(b.left - n.left) + ' px от имени (колонка «Выход» — не шире ' + Math.round(nmax) + ')']); });
-      const cv = document.createElement('canvas').getContext('2d');
+        const g = q('.gx-grip'), n = q('.kk-eg-exit__n'), nd = q(':scope > .ko-node'), b = q('.ko-bar'), num = q('.ko-num'), d = q('.kk-eg-dev'), m = q(':scope > .gx-menu-btn');
+        if (g) put('grip', g.left, wr); if (n) put('name', n.left, wr); if (nd) put('node', nd.left, wr); if (b) put('bar', b.left, wr); if (num) put('num', num.right, wr);
+        if (d) put('dev', d.left, wr); if (m) put('menu', m.left, wr);
+        if (!nd) out.push(['egcols', '.ko-node', wr + ': нет ячейки «Нода»']);
+        // поле «Уровень» у строки убрано (в другой уровень — «⋯» и ручка): select в строке — только не он
+        if ([...r.querySelectorAll('select')].some((x) => L(x))) out.push(['egcols', '.kk-eg-exit select', wr + ': у строки поле выбора (поле «Уровень» убрано)']);
+        // без дыр: выход и нода вместе — не шире 24rem (--ko-nn), от устройств до «⋯» — колонка устройств (6rem)
+        if (n && b && b.left - n.left > 24 * rem + 16 + 1.5) out.push(['egcols', '.ko-bar', wr + ': полоска в ' + Math.round(b.left - n.left) + ' px от имени (выход и нода — не шире ' + Math.round(24 * rem + 16) + ')']);
+        if (d && m && m.left - d.left > 6 * rem + 8 + 1.5) out.push(['egcols', '.gx-menu-btn', wr + ': «⋯» в ' + Math.round(m.left - d.left) + ' px от устройств (дыра у правого края)']); });
+      // выбранное в поле способа — целиком
       t.querySelectorAll('.kk-eg-tier__pw select').forEach((sl) => { if (!L(sl)) return; const cs = getComputedStyle(sl), o = sl.options[sl.selectedIndex]; if (!o) return;
         cv.font = cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily; const need = cv.measureText(o.text).width, room = sl.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
         if (need > room + 0.5) out.push(['egcols', '.kk-eg-tier__pw select', w + ': «' + o.text + '» не входит в поле: ' + Math.round(need) + ' px при ' + Math.round(room)]); });
+      // вариант Б (владелец 13.11): заголовки групп — метка ряда «Р1» и «Сняты сторожем · N» — с x имени уровня (hx, один у
+      // всех уровней всех групп); причина — не ближе 6 px от метки; заголовки одной высоты
+      const tn = L(t.querySelector('.kk-eg-tier__tn > b')); if (tn) put('hx', tn.left, w + ' имя уровня');
       t.querySelectorAll('.ko-why').forEach((y, yi) => { const rk = L(y.querySelector('.ko-rk')), tx = L(y.querySelector('.ko-why__t'));
-        if (rk && nm && Math.abs(rk.left - nm.left) > 1.5) out.push(['egcols', '.ko-why .ko-rk', w + ': метка ряда ' + (yi + 1) + ' не с колонки «Выход»: ' + Math.round(rk.left) + ' ≠ ' + Math.round(nm.left)]);
+        if (rk) put('hx', rk.left, w + ' метка ряда ' + (yi + 1));
         if (rk && tx && tx.left - rk.right < 6) out.push(['egcols', '.ko-why__t', w + ': причина ряда ' + (yi + 1) + ' прижата к метке: зазор ' + Math.round(tx.left - rk.right) + ' px']); });
+      t.querySelectorAll('.kk-eg-outh').forEach((o, oi) => { const rg = document.createRange(); rg.selectNodeContents(o); const tr = rg.getBoundingClientRect(); if (tr.width) put('hx', tr.left, w + ' «' + o.textContent.trim() + '»'); });
+      t.querySelectorAll('.ko-why, .kk-eg-outh').forEach((y) => { const r = L(y); if (r) put('headh', r.height, w + ' заголовок «' + y.textContent.trim().slice(0, 24) + '»'); });
+      // строки группы — вложенным списком с отступом, линия слева: в отступе (правее начала заголовка, левее ручки строк),
+      // от верха первой строки группы до низа последней, видна
+      t.querySelectorAll('.ko-grp').forEach((gp, gi) => { const ul = gp.querySelector(':scope > .ko-grp__l'), wg = w + ' группа ' + (gi + 1);
+        const rows = ul ? [...ul.children].filter((x) => x.classList.contains('kk-eg-exit')).map(L).filter(Boolean) : [];
+        if (!ul || !rows.length) { out.push(['egcols', '.ko-grp', wg + ': нет строк под заголовком']); return; }
+        const u = L(ul), cs = getComputedStyle(ul, '::before'), g0 = L(ul.querySelector('.kk-eg-exit .gx-grip')), hd = L(gp.firstElementChild);
+        if (cs.display === 'none' || cs.content === 'none' || !(parseFloat(cs.width) >= 1) || /rgba\\(0, 0, 0, 0\\)|transparent/.test(cs.backgroundColor)) { out.push(['egcols', '.ko-grp__l::before', wg + ': линии группы нет']); return; }
+        const lx = u.left + parseFloat(cs.left), top = u.top + parseFloat(cs.top), bot = u.bottom - parseFloat(cs.bottom);
+        if (Math.abs(top - rows[0].top) > 1 || Math.abs(bot - rows[rows.length - 1].bottom) > 1) out.push(['egcols', '.ko-grp__l::before', wg + ': линия ' + Math.round(top) + '…' + Math.round(bot) + ' — не по строкам ' + Math.round(rows[0].top) + '…' + Math.round(rows[rows.length - 1].bottom)]);
+        if (hd && g0 && !(lx >= hd.left + 4 && lx + 1 <= g0.left - 4)) out.push(['egcols', '.ko-grp__l::before', wg + ': линия на x ' + Math.round(lx) + ' — не между началом заголовка ' + Math.round(hd.left) + ' и ручкой строк ' + Math.round(g0.left)]);
+        put('line', lx, wg + ' линия'); });
+      // имя выхода и нода — целиком с 1280 (размер текста «обычный»): «Хельсинки · IPv4», «2001:db8:9::3» (13.11)
+      if (innerWidth >= 1280 && document.documentElement.dataset.fs === 'm') t.querySelectorAll('.kk-eg-exit__n > b, .kk-eg-exit > .ko-node').forEach((b) => { if (L(b) && !b.children.length && b.scrollWidth > b.clientWidth + 0.5) out.push(['egcols', b.className.indexOf('ko-node') >= 0 ? '.ko-node' : '.kk-eg-exit__n > b', w + ': «' + b.textContent + '» срезано: ' + b.scrollWidth + ' px при ' + b.clientWidth]); });
     });
     for (const k of Object.keys(col)) { const xs = col[k], x0 = xs[0][0], bad = xs.find((x) => Math.abs(x[0] - x0) > 1);
-      if (bad) out.push(['egcols', k, 'колонка «' + k + '» не на одном x: ' + xs[0][1] + ' — ' + x0 + ', ' + bad[1] + ' — ' + bad[0]]); }
+      if (bad) out.push(['egcols', k, (k === 'headh' ? 'высота заголовков групп разная: ' : 'колонка «' + k + '» не на одном x: ') + xs[0][1] + ' — ' + x0 + ', ' + bad[1] + ' — ' + bad[0]]); }
+    for (const k of ['hx', 'grip', 'name']) if (col[k]) (hxAll[k] = hxAll[k] || []).push(col[k][0]);
   }
+  // и между группами (раскрытые карточки части): заголовки групп рядов и строки — с одного x
+  for (const k of Object.keys(hxAll)) { const xs = hxAll[k], bad = xs.find((x) => Math.abs(x[0] - xs[0][0]) > 1);
+    if (bad) out.push(['egcols', k, 'между группами «' + k + '» не на одном x: ' + xs[0][1] + ' — ' + xs[0][0] + ', ' + bad[1] + ' — ' + bad[0]]); }
   return out; })()`;
 const LAYTIERS = `(async () => { const w = (ms) => new Promise((ok) => setTimeout(ok, ms));
   for (let i = 0; i < 60 && !document.querySelector('.kk-eg-tog'); i++) await w(100);

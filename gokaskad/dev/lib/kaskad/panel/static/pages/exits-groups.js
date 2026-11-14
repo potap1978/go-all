@@ -121,6 +121,29 @@
     if (nm && !(SM() && KS.looks(nm))) return [nm, ipWord(r)].filter(Boolean);
     return [SM() ? ipWord(r) : r.addr || nd.host || ipWord(r)].filter(Boolean);
   };
+  // колонка «Нода» таблицы уровней (владелец 13.11): у выхода ноды — название, которое ей дал человек, иначе её IPv4
+  // (IPv6 — если v4 нет; запись ноды K.R.nodes, адрес ноды в ряду пула); у ключа не с ноды (добавлен руками, из
+  // подписки) — адрес сервера ключа (IPv4 первым), иначе пусто («—»). → { name, addr } — одно из двух. Новых запросов нет
+  const isV4 = (s) => /^\d{1,3}(\.\d{1,3}){3}$/.test(s);
+  const addrHost = (a) => { const s = String(a || "").trim(), m = /^\[([^\]]+)\](?::\d+)?$/.exec(s);
+    return m ? m[1] : s.split(":").length === 2 ? s.slice(0, s.lastIndexOf(":")) : s; };
+  const pickAddr = (xs) => { const a = xs.filter(Boolean).map(String); return a.find(isV4) || a.find((x) => x.indexOf(":") >= 0) || a[0] || ""; };
+  const exitNode = (r) => {
+    if (!r) return { name: "", addr: "" };
+    const nd = r.node;
+    if (!nd) return { name: "", addr: pickAddr([r.host, addrHost(r.addr)]) };
+    const R = K.R.nodes, d = R && R.loaded && !R.missing ? R.data : null, n = ((d && d.nodes) || []).find((x) => x.id === nd.id) || null;
+    const nm = (n && n.name) || (nd.name && nd.name !== nd.host ? nd.name : "");
+    return nm ? { name: nm, addr: "" } : { name: "", addr: pickAddr([n && n.addr4, nd.host, n && n.host, n && n.addr6]) };
+  };
+  // ячейка «Нода»: целиком — в подсказке; режим стрима — имя остаётся (похожее на адрес — как адрес), адрес — маской с
+  // «глазом», как столбец «Адрес» «Всех выходов» (KS.secret: значения нет в DOM, пока его не показали)
+  function nodeCell(r) {
+    const x = exitNode(r), v = x.name || x.addr;
+    if (!v) return el("span", { class: "ko-node is-none", text: "—" });
+    if (SM() && (x.addr || KS.looks(x.name))) { const s = KS.secret(v, { what: t("stm.w.addr") }); return el("span", { class: "ko-node" }, s.el, s.eye); }
+    return el("span", { class: "ko-node" + (x.addr ? " gx-mono" : ""), text: v, title: v });
+  }
   // имя выхода в фишках и списках «Расстановки»: выход ноды — «AmneziaWG 2.0 · Нода · IPv6» (две ноды различимы и в
   // режиме стрима), остальные — имя пула (exitName)
   const exitTag = (id) => { const r = rowOf(id), w = exitWhere(r); return w.length ? [r.nameShort].concat(w).join(" · ") : exitName(id); };
@@ -244,7 +267,8 @@
   // уровни и группа) — здесь, первыми абзацами
   function methodInfo(more) {
     const b = el("button", { type: "button", class: "gx-ib", "aria-label": t("ep.methodInfoL") }, K.icon("circle-info", 14));
-    return infoPop(b, "", (more ? [t("ep.tiersText"), t("ep.groupVsTier")] : []).concat([t("ep.methodInfo")]), METHODS.concat(["manual"]).map((m) => [t("ep.method." + m), t("ep.methodInfo." + m)]));
+    // заголовок подсказки — «Способ выбора»: в полосе уровня подписи у поля нет (таблица уровней 13.11: полоса тише)
+    return infoPop(b, t("ep.method"), (more ? [t("ep.tiersText"), t("ep.groupVsTier")] : []).concat([t("ep.methodInfo")]), METHODS.concat(["manual"]).map((m) => [t("ep.method." + m), t("ep.methodInfo." + m)]));
   }
   // ряды «силы» групп из живых данных — в ключе перерисовки «Групп» (PLAN-order Ш5)
   const ranksSig = () => { const lg = K.liveMark ? K.liveMark("groups") : null; return lg ? JSON.stringify(Object.keys(lg).map((k) => [k, (lg[k] && lg[k].ranks) || null])) : ""; };
@@ -1579,18 +1603,24 @@
   }
   // шапка колонок уровня (на узкой части не видна): у зарубежной — одна подпись над полоской и числом (доска r1,
   // вопрос 5); у внутренней группы — «Состояние», силы нет (выход выбирается по шагам)
-  function colHead(ru, rk, mode, tr) {
+  // шапка колонок — одна над всеми уровнями группы (владелец 13.11, «компактная таблица»): heads — [{rk, mode, tr}] уровней
+  // с выходами. Подпись числа — общая, если у всех уровней одна; разная — «Отклик · доля» (что именно — в выборе способа
+  // в полосе уровня)
+  function colHead(ru, heads) {
     // у внутренней группы число — отклик; рядов нет, а способ «По весам» — в колонке поле веса
-    const by = ru || mode === "free" ? "" : rk.st !== "ok" ? (tr && tr.method === "weights" ? "weights" : "") : rk.r.nodata && rk.r.by !== "capacity" ? "even" : rk.r.by;   // «По скорости» без замеров — «Скорость · доля» (доска r1)
-    const num = by === "weights" ? "ep.ord.col.w" : by === "capacity" ? "ep.ord.col.cap" : by === "even" || by === "per_connection" ? "ep.ord.col.share" : "ep.rtt";
-    const info = by === "rtt" || by === "x_norm" ? ordInfo(by) : null;
+    const byOf = (h) => (ru || h.mode === "free" ? "" : h.rk.st !== "ok" ? (h.tr && h.tr.method === "weights" ? "weights" : "") : h.rk.r.nodata && h.rk.r.by !== "capacity" ? "even" : h.rk.r.by);   // «По скорости» без замеров — «Скорость · доля» (доска r1)
+    const keyOf = (by) => (by === "weights" ? "ep.ord.col.w" : by === "capacity" ? "ep.ord.col.cap" : by === "even" || by === "per_connection" ? "ep.ord.col.share" : "ep.rtt");
+    const hs = heads.some((h) => h.n) ? heads.filter((h) => h.n) : heads;   // уровень, где числа нет ни у одной строки (все сняты), подпись не решает
+    const bys = hs.map(byOf), keys = bys.map(keyOf).filter((k, i, a) => a.indexOf(k) === i);
+    const num = keys.length === 1 ? keys[0] : "ep.ord.col.mix";
+    const by = bys.find((b) => b === "rtt" || b === "x_norm"), info = by ? ordInfo(by) : null;
     // доска r1 (вопрос 5): у зарубежной — одна подпись над полоской и числом («Отклик», «Доля», «Скорость · доля»): полоска
     // показывает то же число, своего столбца «Сила» нет
-    if (!ru) return el("li", { class: "ko-ch" }, el("span", { class: "ko-ch__o" }), el("span", { text: t("ep.ord.col.exit") }),
-      el("span", { class: "ko-ch__num ge-ch1" }, el("span", { text: t(num) }), info), el("span", { text: t("ep.ord.col.dev") }), el("span", { text: t("ep.ord.col.tier") }));
-    return el("li", { class: "ko-ch" }, el("span", { class: "ko-ch__o" }), el("span", { text: t("ep.ru.key") }),
+    if (!ru) return el("div", { class: "ko-ch" }, el("span", { class: "ko-ch__o" }), el("span", { text: t("ep.ord.col.exit") }), el("span", { text: t("ep.ord.col.node") }),
+      el("span", { class: "ko-ch__num ge-ch1" }, el("span", { text: t(num) }), info), el("span", { text: t("ep.ord.col.dev") }));
+    return el("div", { class: "ko-ch" }, el("span", { class: "ko-ch__o" }), el("span", { text: t("ep.ru.key") }), el("span", { text: t("ep.ord.col.node") }),
       el("span", { text: t("ep.chStates") }), el("span", { class: "ko-ch__num" }, el("span", { text: t(num) }), info),
-      el("span", { text: t("ep.ord.col.dev") }), el("span", { text: t("ep.ord.col.tier") }));
+      el("span", { text: t("ep.ord.col.dev") }));
   }
   // ── «Измерить скорость всех» (решение владельца 03.11; договор stand/logs/R-groups-exits-api.md) ─────────────────
   // Очередь идёт на сервере (юнит kaskad-gw-speedq), панель показывает. Опрос GET /api/gw/speedtest — раз в 2 с, пока
@@ -1756,11 +1786,18 @@
     // строка «Уровни» с «Разложить заново» справа и подтверждением под ней (F14, rgHead)
     // 3.3.7.16 (доска r1): у зарубежной группы подсказка «Уровней» — одна строка; что такое группа и уровни — в ⓘ «Способа
     // выбора». У российской (шаги) — как была
-    const box = el("div", { class: "kk-eg-blk" }, rgHead(gid, sub(t("ep.tiers"), t(ru ? "ep.tiersText" : "ep.tiersLine"))),
+    // компактная таблица (владелец 13.11): одна шапка колонок над уровнями, уровень — полосой в той же сетке (ko-blk:
+    // колонки и ширина таблицы — у блока, одни у всех уровней)
+    const box = el("div", { class: "kk-eg-blk ko-blk" + (ru ? " ko-ru" : g.tiers.some((x) => x.method === "weights") ? " ko-wg" : "") }, rgHead(gid, sub(t("ep.tiers"), t(ru ? "ep.tiersText" : "ep.tiersLine"))),
       ru ? el("p", { class: "kk-g2__gl" }, K.icon("circle-info", 14), el("span", { text: t("ep.groupVsTier") })) : null,
       ru && !countExits(g) ? el("p", { class: "gx-hint", text: t("ep.ru.emptyGroup") }) : null);
     const model = ordModel(gid), opts = ordOpts(gid), lifted = Kit.orderLifted ? Kit.orderLifted("eg:" + gid) : null;
     const can = (key, dir) => { const at = Kit.orderAt(model, key), to = at ? Kit.orderStep(model, at, dir) : null; return !!to && Kit.orderMove(model, at, to, opts).ok; };
+    // ↑↓ строки — только внутри уровня (владелец 13.11: «без мёртвых кнопок»): некуда — стрелки нет (место остаётся);
+    // в другой уровень — ручкой (мышь, палец, клавиатура) и «Перенести в уровень…» в «⋯» строки
+    const canIn = (key, dir) => { const at = Kit.orderAt(model, key), to = at ? Kit.orderStep(model, at, dir) : null;
+      return !!to && to.s === at.s && to.i !== undefined && Kit.orderMove(model, at, to, opts).ok; };
+    const heads = [], secs = [];
     const where = (s) => (ru ? t("ep.ru.stepN", { n: s + 1 }) : tierLabel(g.tiers[s], s));
     g.tiers.forEach((tr, ti) => {
       const sec = model.sections[ti], mode = sec.mode, rk = rankOf(gid, tr);
@@ -1796,7 +1833,8 @@
         // имя и «N выходов» — своим блоком за ручкой: перенесённая вторая строка встаёт под имя, а не под ручку
         el("span", { class: "kk-eg-tier__tt" }, tgrip, el("span", { class: "kk-eg-tier__tn" }, el("b", { text: tr.name ? t("ep.tierHead", { n: ti + 1, name: tr.name }) : t("ep.tierN", { n: ti + 1 }) }),
           el("span", { class: "gx-desc", "data-ord-one": oneWhy ? tr.id : null, text: oneWhy ? nEx + " · " + oneWhy : nEx }))),
-        el("span", { class: "kk-eg-l kk-eg-tier__m" }, mWas ? el("span", { class: "ko-was", text: mWas }) : null, el("span", { text: t("ep.method") }), methodInfo(!ru)),
+        // справа — ⓘ способа и поле (подписи «Способ выбора» в полосе нет: она — заголовком подсказки, у поля — имя для диктора)
+        el("span", { class: "kk-eg-l kk-eg-tier__m" }, mWas ? el("span", { class: "ko-was", text: mWas }) : null, methodInfo(!ru)),
         el("span", { class: "kk-eg-tier__pw" }, meth), tmenu, ru ? null : sqHead(gid, tr, rk, mode));
       const note = ordNote(gid, g, tr, mode, rk);
       // порядок держит фокус или поднятая строка, а ряды у сервера уже другие — строки стоят, «показать» переставит
@@ -1808,14 +1846,16 @@
       if (man) { man.classList.add("kk-eg-man"); man.classList.add("ko-al"); }
       const list = el("ul", { class: "kk-eg-exits", "aria-label": tierLabel(tr, ti) });
       if (!tr.exits.length) list.append(el("li", { class: "kk-eg-empty", "data-ord-empty": tr.id, text: t("ep.tierEmpty") }));
-      else list.append(colHead(ru, rk, mode, tr));
+      const head1 = tr.exits.length ? { rk, mode, tr, n: false } : null;   // n — у строк уровня есть число (подпись шапки — по ним)
+      if (head1) heads.push(head1);
       // ряды сервера по строкам: номер ряда (−1 — вне рядов: ручной, «не участвуют», рядов нет; ряд один — тоже: его
-      // причина в шапке), первая и последняя строка ряда — для метки и линии от неё; во внутренней группе с одним ключом
-      // на шаг меток нет
-      const cells = sec.items.map((id, ei) => ordCell(rk, mode, id, ei));
-      const ris = sec.items.map((id, ei) => { let ri = -1; if (r0 && !one && !cells[ei].out) r0.rows.forEach((row, i) => { if (row.some((y) => y.id === id)) ri = i; }); return ri; });
+      // причина в шапке); во внутренней группе с одним ключом на шаг рядов и меток нет.
+      // Вариант Б (владелец 13.11: «P1 и P2 в ряд… выходы как будто внутри»): ряд — группой li.ko-grp — заголовок (метка
+      // «Р1» и причина приглушённо) с x имени уровня, строки ряда — вложенным списком с отступом и линией слева; так же —
+      // «Сняты сторожем · N», «Ждут первой проверки · N», «Не участвуют · N». Строки вне групп — тем же отступом
       const labs = !(ru && tr.exits.length < 2);
-      const rkWhy = {};                                   // ряды со строкой причины: линии от метки в строках у них нет
+      const cells = sec.items.map((id, ei) => ordCell(rk, mode, id, ei));
+      const ris = sec.items.map((id, ei) => { let ri = -1; if (labs && r0 && !one && !cells[ei].out) r0.rows.forEach((row, i) => { if (row.some((y) => y.id === id)) ri = i; }); return ri; });
       const rtts = sec.items.map((id) => { const r = rowOf(id); return r && typeof r.rttMs === "number" && r.rttMs > 0 ? r.rttMs : Infinity; });
       const bestMs = Math.min(...rtts.concat([Infinity]));
       // «не участвуют» автоуровня — тремя списками (доска r1): «Сняты сторожем · N» (причина, время, «Вернуть»), «Ждут
@@ -1827,22 +1867,25 @@
       const maxD = Math.max(1, ...sec.items.map((id) => { const r = rowOf(id); return r && r.speed && r.speed.mbps > 0 ? r.speed.mbps : 0; }));
       // замеры уровня старые — числа серым (один раз на уровень)
       const capOld = !!r0 && r0.by === "capacity" && !r0.nodata && !qLive && !!(capAge(gid, tr) || {}).old;
-      let anyLab = false;
+      let anyLab = false, grp = null;                     // grp — вложенный список открытой группы (ряд или «не участвуют»)
+      const openGrp = (head) => { grp = el("ul", { class: "ko-grp__l" }); list.append(el("li", { class: "ko-grp" }, head, grp)); };
       sec.items.forEach((id, ei) => {
         const r = rowOf(id), c = cells[ei], ri = ris[ei], ok = okind[ei];
-        if (ok && ok !== okind[ei - 1]) list.append(el("li", { class: "kk-eg-outh", text: t(OUT_T[ok], { n: K.fmtInt(okind.filter((x) => x === ok).length) }) }));
-        const first = ri >= 0 && ris[ei - 1] !== ri, last = ri >= 0 && ris[ei + 1] !== ri, many = ri >= 0 && !(first && last);
-        const why = first && labs ? rowWhy(tr, r0, ri, gid) : "";
-        // «По скорости» без замеров — рядом «Включить тест скорости», если тест группы выключен (макет П6 · 5, доска r1)
-        const sp = (f.base.checks && f.base.checks.speed) || {};
-        const toSp = why && !ri && r0 && r0.nodata && r0.by === "capacity" && !sp.enabled ? U.btn(t("ep.ord.spdOn"), "link", () => toSpeed(gid)) : null;
-        // строка ряда (владелец 13.11): метка «Р1» и причина — с начала колонки «Выход», зазор между ними обычный
-        if (why) { rkWhy[ri] = true; list.append(el("li", { class: "ko-why" }, el("span", { class: "ko-rk" + (ri ? " ko-rk--2" : ""), text: t("ep.ord.R", { n: ri + 1 }) }),
-          el("span", { class: "ko-why__t", text: why }, toSp ? " " : null, toSp))); }
-        // метка у строки: место в ручном; ряд без строки причины — у первой его строки; иначе скрыта (читается экранным диктором)
-        const labOn = labs && !one && !!c.tag && c.tag !== "—" && (mode === "free" || (first && !why));
+        if (ok && ok !== okind[ei - 1]) openGrp(el("div", { class: "kk-eg-outh", text: t(OUT_T[ok], { n: K.fmtInt(okind.filter((x) => x === ok).length) }) }));
+        if (ri >= 0 && ris[ei - 1] !== ri) {
+          // заголовок ряда: метка всегда, причина — если есть (у «По скорости» и «По весам» Р2 и ниже её нет)
+          const why = rowWhy(tr, r0, ri, gid);
+          // «По скорости» без замеров — рядом «Включить тест скорости», если тест группы выключен (макет П6 · 5, доска r1)
+          const sp = (f.base.checks && f.base.checks.speed) || {};
+          const toSp = why && !ri && r0 && r0.nodata && r0.by === "capacity" && !sp.enabled ? U.btn(t("ep.ord.spdOn"), "link", () => toSpeed(gid)) : null;
+          openGrp(el("div", { class: "ko-why" }, el("span", { class: "ko-rk" + (ri ? " ko-rk--2" : ""), text: t("ep.ord.R", { n: ri + 1 }) }),
+            why ? el("span", { class: "ko-why__t", text: why }, toSp ? " " : null, toSp) : null));
+        }
+        if (ri < 0 && !ok) grp = null;                    // вне рядов и не «не участвует» — строкой самого уровня
+        const host = grp || list;
+        // метка у строки — место в ручном порядке; иначе скрыта (читается экранным диктором: ряд — в заголовке группы)
+        const labOn = labs && mode === "free" && !!c.tag && c.tag !== "—";
         anyLab = anyLab || labOn;
-        const line = !many || rkWhy[ri] ? "" : (first && !why ? " ko-in0" : " ko-in") + (last ? " ko-end" : "");
         const was = wasOf(gid, ti, id, c.tag, mode, rk, ei);
         let v = ru ? null : ordVal(rk, mode, id, c, r, bestMs);
         // причина словами на месте полоски и числа (доска r1, ge-st): «не участвует» автоуровня и строки очереди
@@ -1865,29 +1908,29 @@
         const upL = t("ep.upName", { name: exitName(id) }), dnL = t("ep.downName", { name: exitName(id) });
         const up = U.btn("", "ghost", () => ordArrow(gid, id, -1, upL), { icon: "arrow-up-from-line", tip: t("ep.up"), aria: upL });
         const dn = U.btn("", "ghost", () => ordArrow(gid, id, 1, dnL), { icon: "arrow-down-to-line", tip: t("ep.down"), aria: dnL });
-        up.disabled = !can(id, -1); dn.disabled = !can(id, 1);
+        up.disabled = !canIn(id, -1); dn.disabled = !canIn(id, 1);
         const grip = Kit.orderGrip({ key: id, name: exitName(id), dis: mode === "locked", tip: t("ep.ord.locked"), pressed: lifted === id });
-        const tierSel = U.select(g.tiers.map((x, i) => ({ v: String(i), l: tierLabel(x, i) })), String(ti), (v) => { moveTo(gid, id, Number(v)); }, { aria: t("ep.tierOf", { name: exitName(id) }) });
-        tierSel.title = tierLabel(tr, ti);                // имя уровня целиком, если поле его режет (ux2 13.11)
         const wt = tr.method === "weights" ? numIn(tr.weights[id] || 1, 1, 100, t("ep.weightOf", { name: exitName(id) }), (v) => { if (v !== null) { tr.weights[id] = v; changed(gid); } }) : null;
-        const more = U.menu([{ label: t("ep.details"), on: () => openExit(id) }, { label: t("ep.moveTo"), on: () => moveDialog(id) },
-          { label: t("ep.removeFrom"), on: () => removeDialog(id, gid) }], { label: exitName(id) });
-        // Н-129: под именем — тип (если имя не он сам) и где выход: «AmneziaWG 2.0 / AmneziaWG 2.0» двух нод не различить
+        // поле «Уровень» у строки убрано (владелец 13.11): в другой уровень — «Перенести в уровень…» здесь и ручкой
+        const more = U.menu([{ label: t("ep.details"), on: () => openExit(id) }, g.tiers.length > 1 ? { label: t("ep.tierMove"), on: () => tierDialog(gid, id) } : null,
+          { label: t("ep.moveTo"), on: () => moveDialog(id) }, { label: t("ep.removeFrom"), on: () => removeDialog(id, gid) }].filter(Boolean), { label: exitName(id) });
+        // под именем — тип (если имя не он сам); где выход (Н-129) — колонкой «Нода» (nodeCell), не второй раз под именем
         const kd = r ? kindText(r) : "", desc = [was ? t("ep.ord.was", { x: was }) : "", kd && kd !== ((r && r.nameShort) || exitName(id)) ? kd : ""]
-          .concat(exitWhere(r)).filter(Boolean).join(" · ");
+          .filter(Boolean).join(" · ");
         const ms = c.ms ? c.ms.text : r && r.rttMs !== null && r.rttMs !== undefined ? t("ep.ms", { n: K.fmtInt(r.rttMs) }) : "—";
         const stale = (rk.st === "none" && mode === "ranked" && tr.exits.length > 1) || capOld;
         const cls = "kk-eg-exit" + (c.out ? " is-out" : "") + (stale ? " is-stale" : "") + (lifted === id ? " is-lifted" : "")
-          + (was ? " is-dirty" : "") + (labOn ? " ko-lab" + (ri > 0 ? " ko-r2" : "") : "") + line + (chip || st ? " ko-chip" : "");
+          + (was ? " is-dirty" : "") + (labOn ? " ko-lab" : "") + (chip || st ? " ko-chip" : "");
         // «Вернуть» снятого сторожем или вручную — подтверждение на месте, строкой под выходом (li.ge-ca; Kit.confirmAction)
         const back = st && st.back ? backAction(gid, tr, ti, id, r) : null;
+        if (head1 && !((chip || st) && !ru)) head1.n = true;
         const num = el("span", { class: "kk-eg-rtt" + (v && v.txt ? " ge-txt" : " gx-mono") + (v && v.warn ? " ge-warn" : ""), "data-sq-live": v && v.live ? v.live : null,
           title: (v ? v.tip : c.ms && c.ms.tip) || null, text: v ? v.num : ms });
-        list.append(el("li", { class: cls, "data-hold-row": "eg:" + id, "data-ord-row": id },
+        host.append(el("li", { class: cls, "data-hold-row": "eg:" + id, "data-ord-row": id },
           // метка ряда или места — первой (колонка меток макета), за ней ручка и ↑↓
           el("span", { class: "kk-eg-ord" }, el("span", { class: "kk-eg-rk" + (labOn ? "" : " gx-vh"), title: c.tip || null, text: c.tag || "" }), grip, up, dn),
           el("button", { type: "button", class: "kk-eg-exit__n", onclick: () => openExit(id) }, el("b", { text: (r && r.nameShort) || exitName(id), title: exitName(id) }), el("span", { class: "gx-desc", text: desc, title: desc || null })),
-          v && !chip && !st ? ordBar(v) : null,
+          nodeCell(r), v && !chip && !st ? ordBar(v) : null,
           // отклик и устройства на выходе (РФ-группы Ш1: по «Устройств» видно, как разложены устройства) — две колонки
           // на компьютере, одной строкой под именем в узкой части (kk-eg-nums: display contents / flex; не kk-eg-num —
           // это класс полей чисел форм условия и квоты: display contents прятал их, владелец 29.10). В автоуровне с
@@ -1902,17 +1945,19 @@
             wt && v && v.bar === null ? null : num, v && v.usual ? el("span", { class: "ge-usual", text: v.usual }) : null),
             back ? el("span", { class: "kk-eg-dev ge-back" }, back.el)
               : el("span", { class: "kk-eg-dev" + (rgUpdOf(gid, id) ? " kk-rg-upd" : ""), title: t("ep.devOnExit"), text: r && typeof r.devices === "number" ? K.tn("ep.devicesN", r.devices) : "—" })),
-          el("span", { class: "kk-eg-tier__pw" }, tierSel), more));
-        if (back) list.append(back.host);
+          more));
+        if (back) host.append(back.host);
       });
       const capCls = !ru && r0 && r0.by === "capacity" ? " ge-cap" : "";
       if (capCls && box.classList) box.classList.add("ge-capg");          // колонки «По скорости» шире — у всех уровней группы (одна сетка)
-      box.append(el("div", { class: "kk-eg-tier" + capCls + (ru ? " is-ru" : "") + (mode === "free" ? " ko-man" : "") + (anyLab ? " ko-hasrk" : "") + (ru && !g.tiers.some((x) => x.exits.length >= 2) ? " ko-nolab" : "") + (lifted === "@" + tr.id ? " is-lifted" : ""),
+      secs.push(el("div", { class: "kk-eg-tier" + capCls + (ru ? " is-ru" : "") + (mode === "free" ? " ko-man" : "") + (anyLab ? " ko-hasrk" : "") + (lifted === "@" + tr.id ? " is-lifted" : ""),
         "data-ord-sec": tr.id, "data-sq-max": qLive ? String(Math.round(maxD)) : null }, head,
         // нет рядов (сервер молчит, правка до «Сохранить», к норме) — строкой под шапкой (ko-note), со значком
         note ? el("p", { class: "ko-note kk-eg-rkn", role: "status" }, K.icon(rk.st === "none" && mode === "ranked" ? "triangle-exclamation" : "circle-info", 14), el("span", { text: note })) : null,
         upd, ru ? null : sqAsk(gid, tr), man, laterHint(gid, tr), list));
     });
+    if (heads.length) box.append(colHead(ru, heads));
+    secs.forEach((x) => box.append(x));
     const addWhy = unsavedWhy(gid);
     // у российской — «Добавить ключ в «<группа>»» (окно ключа с этой группой, REV-plan С-3); «Добавить выход…» (перенос
     // из другой группы) у неё не нужен: перенос — «Перенести в группу…» в «⋯» ключа
@@ -1946,6 +1991,36 @@
     g.tiers.forEach((tr) => { tr.exits = tr.exits.filter((x) => x !== id); });
     g.tiers[ti].exits.push(id);
     edited(gid);
+  }
+  // «Перенести в уровень…» из «⋯» строки (владелец 13.11: поле «Уровень» у строки убрано): уровни группы списком, текущий —
+  // «сейчас здесь»; выход встаёт последним в выбранный уровень (как прежнее поле), до «Сохранить» — правка группы.
+  // Уровень — по id: пока окно открыто, черновик могли перечитать (409) или уровень убрать; выхода в группе уже нет — не
+  // возвращаем его туда
+  function tierDialog(gid, id) {
+    const f = forms[gid], g = f && f.draft;
+    const from = g ? g.tiers.findIndex((x) => x.exits.indexOf(id) >= 0) : -1;
+    if (from < 0 || g.tiers.length < 2) return;
+    const st = { to: "" };
+    const go = U.btn(t("ep.moveBtn"), "primary", () => {
+      const ff = forms[gid], tiers = ff ? ff.draft.tiers : [], ti = tiers.findIndex((x) => x.id === st.to);
+      d.close();
+      if (ti < 0 || !tiers.some((x) => x.exits.indexOf(id) >= 0)) return;
+      moveTo(gid, id, ti);
+      focusIn(ff.card, '[data-ord-grip="' + CSS.escape(id) + '"]');
+    }, { md: true, dis: true });
+    const btns = [];
+    const list = U.radio(g.tiers.map((x, i) => ({ title: x.name ? t("ep.tierHead", { n: i + 1, name: x.name }) : t("ep.tierN", { n: i + 1 }),
+      desc: i === from ? t("ep.tierMoveHere") : x.exits.length ? K.tn("ep.exitsN", x.exits.length) : t("ep.tierEmpty"), dis: i === from })), { aria: t("ep.tierMove") });
+    Array.from(list.children).forEach((b, i) => {
+      btns.push(b);
+      b.addEventListener("click", () => {
+        if (i === from) return;
+        st.to = g.tiers[i].id; go.disabled = false;
+        btns.forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+      });
+    });
+    const d = K.openDialog({ icon: "split", size: "480px", title: t("ep.tierMoveTitle", { name: exitName(id) }), blocks: [list] });
+    d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), go]);
   }
   function tierRename(gid, ti) {
     const g = forms[gid].draft, tr = g.tiers[ti];
@@ -2811,11 +2886,14 @@
     a.addEventListener("click", (ev) => { ev.preventDefault(); K.goNav("exits", { tab: "ru" }); });
     return a;
   }
+  // владелец 14.11: ответ списка нод kaskad_v6 === false (ядро панели: R.nodes.data.v6no) — у нод есть выходы по IPv6, а
+  // у этого сервера IPv6 нет
+  const k6No = () => { const R = K.R.nodes; return !!(R && R.loaded && !R.missing && R.data && R.data.v6no); };
   function build(root) {
     cardsBox = el("div", { class: "kk-eg-cards" });
     const top = K.blk(() => ({ st: K.R.policy.loaded ? (K.R.policy.missing ? "missing" : "ready") : K.R.policy.error ? "error" : "loading",
       rev: pol() ? pol().rev : null, sig: pol() ? JSON.stringify(pol().policy) : "", ex: rows().map((r) => [r.id, r.name, r.pstate, r.group, r.tier, r.rttMs, r.enabled]),
-      rk: ranksSig(), sq: sqSig(), sp: rows().map((r) => [r.id, r.speed, r.rulesOn, r.stateSince, r.devices, r.rttNorm]) }), (v) => {
+      rk: ranksSig(), sq: sqSig(), sp: rows().map((r) => [r.id, r.speed, r.rulesOn, r.stateSince, r.devices, r.rttNorm]), k6: k6No() }), (v) => {
       if (v.st === "loading") return K.Tpl.state("loading", { rows: 3, card: true });
       if (v.st === "error") return K.Tpl.state("error", { text: K.R.policy.error ? K.R.policy.error.message : "", onRetry: () => K.loadAll(["policy"]) });
       if (v.st === "missing") return K.Tpl.state("empty", { icon: "pool", title: t("ep.missingT"), text: t("ep.missing") });
@@ -2837,6 +2915,8 @@
       add.dataset.egAcc = "add";
       head.append(el("div", { class: "gx-card__acts", "data-hold-row": "egt:add" }, add));
       out.push(head);
+      // у сервера Kaskad нет IPv6, а у нод есть выходы по IPv6: уровень IPv6 пропускается, устройства идут по IPv4
+      if (v.k6) out.push(U.al("warning", t("ep.k6T"), t("ep.k6B"), { role: "status" }));
       renderAll();
       out.push(cardsBox);
       return out;

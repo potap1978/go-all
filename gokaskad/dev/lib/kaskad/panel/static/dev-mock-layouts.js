@@ -40,7 +40,15 @@
   var V6X = { 'e-41a19b9cbe': true, 'e-9aa1b2c3d4': true };
   function json(status, doc) { return Promise.resolve(new Response(JSON.stringify(doc), { status: status, headers: { 'Content-Type': 'application/json' } })); }
   function fail(status, text, code, data) { return json(status, Object.assign({ ok: false, error: text, code: code || 3 }, data ? { data: data } : {})); }
-  function read(path) { return base(path, { method: 'GET', headers: { Accept: 'application/json' } }).then(function (r) { return r.json(); }); }
+  // колонка «Нода» таблицы уровней (13.11) в сценах v6x / v6p: Вена — с ноды с названием, Хельсинки — с ноды без
+  // названия (её IPv4), Токио — с ноды только с IPv6; «Новый ключ» — добавлен руками (адрес ключа)
+  var NODE_OF = { 'e-41a19b9cbe': { id: 'n-4a5b6c7d', name: 'Австрия', host: '192.0.2.40', tags: ['AT'] },
+    'e-7c2d8e0f13': { id: 'n-5b6c7d8e', name: '', host: '192.0.2.41', tags: [] }, 'e-9aa1b2c3d4': { id: 'n-6c7d8e9f', name: '', host: '2001:db8:7::1', tags: [] } };
+  function withNodes(doc) {
+    if ((scene === 'v6x' || scene === 'v6p') && doc && Array.isArray(doc.exits)) doc.exits.forEach(function (e) { if (NODE_OF[e.id] && !e.node) e.node = NODE_OF[e.id]; });
+    return doc;
+  }
+  function read(path) { return base(path, { method: 'GET', headers: { Accept: 'application/json' } }).then(function (r) { return r.json(); }).then(withNodes); }
   function db() { return M.db(); }
   function polDb() { var d = db(); return d.policy || null; }
   function own() { var p = polDb(); if (p && !Array.isArray(p.layouts)) p.layouts = []; return p ? p.layouts : []; }
@@ -143,6 +151,9 @@
   }
   M.fetch = function (url, init) {
     var u = new URL(url, location.href), path = u.pathname, method = ((init && init.method) || 'GET').toUpperCase();
+    if (method === 'GET' && path === '/api/gw/exits' && (scene === 'v6x' || scene === 'v6p')) {
+      return base(url, init).then(function (r) { return r.json().then(function (doc) { return json(r.status, withNodes(doc)); }); });
+    }
     if (method === 'GET' && path === '/api/gw/policy') {
       return read('/api/gw/exits').then(function (ex) {
         return base(url, init).then(function (r0) { return seed(ex.exits || []) ? base(url, init) : r0; });

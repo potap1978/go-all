@@ -31,6 +31,8 @@ the way of the default IPv6 route; no such route — False) and ``echo6`` (what 
 once in FRESH s, with the NAT probes); never ``temporary``, ``tentative``, ``dadfailed`` or link-local. The keys
 ``addresses`` (IPv4) and ``v6`` (strings) are as before: the menu, the bot, MCP and the panel read them.
 
+    out6_now(runner)                                    -> this server goes out by IPv6 now (the kernel's route and
+                                                           its source; no packet, no cache): True | False | None
     collect(runner, st=None, refresh=False, net=True)   -> the document (``kaskadctl gw addresses --json``)
     cached(st)                                          -> the same from the files only (summary: the menu header)
     known(doc, ip)                                      -> ip is an address of this server (found or added by hand)
@@ -316,6 +318,22 @@ def _ways6(runner, found6):
         rr = runner.run(["ip", "-6", "route", "get", PROBE_DST6, "from", a["ip"]])
         ways[a["ip"]] = parse_route(rr.out) if rr.ok else None
     return main6, ways
+
+
+def out6_now(runner):
+    """This server can go out by IPv6 — asked of the kernel now (owner 14.11: behind a Kaskad without IPv6 the IPv6
+    exits of a node never answer and the devices quietly go by IPv4). ``ip -6 route get PROBE_DST6`` is a lookup in
+    the routing tables of this machine: no packet leaves, no cache is read or written. True — there is a route out
+    and the source the kernel takes for it is a global IPv6 of this server; False — no route, IPv6 off, or the source
+    is not a global address (link-local, ULA); None — ``ip`` gave no answer (not found, cut by the timeout): nothing
+    is said."""
+    r = runner.run(["ip", "-6", "route", "get", PROBE_DST6], timeout=10)
+    if r.rc in (124, 127):
+        return None
+    if not r.ok or parse_route(r.out) is None:
+        return False
+    src = re.search(r"\bsrc ([0-9A-Fa-f:.]+)", r.out or "")
+    return bool(src) and is_public6(src.group(1))
 
 
 PROC_NET = "/proc/sys/net"              # the sysctl tree of the network (paths.P: tests set KASKAD_ROOT)

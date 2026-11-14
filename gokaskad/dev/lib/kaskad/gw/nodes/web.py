@@ -325,6 +325,29 @@ def stage(node=None, task=None, session=None):
     return out
 
 
+K6_TTL = 20                          # s: the list of the nodes is asked every 2–3 s while a node is installed
+_K6 = {"at": None, "v": None}
+
+
+def kaskad_v6(runner=None, ttl=0):
+    """Owner 14.11: the Kaskad server itself goes out by IPv6 (``addresses.out6_now``: the route and the source the
+    kernel of THIS server gives — no packet, no call outside) — True | False | None (not asked: nothing is said).
+    Without it the IPv6 exits of a node never answer, their level is passed and the devices quietly go by IPv4: the
+    window says so at «Что ставим» (``facts.kaskad_v6``), the list of the nodes — to the panel and the wizard.
+    ``ttl`` — an answer not older than that many seconds is given again (the list is polled)."""
+    now = _mono()
+    if ttl and _K6["at"] is not None and 0 <= now - _K6["at"] < ttl:
+        return _K6["v"]
+    try:
+        from .. import addresses
+        v = addresses.out6_now(runner or sysrun.default_runner())
+    except Exception:                               # noqa: BLE001 — a warning is never the reason of a refusal
+        v = None
+    v = v if isinstance(v, bool) else None
+    _K6.update(at=now, v=v)
+    return v
+
+
 def facts_of(info):
     """What the probe said, for the step «Что ставим» — the node's own facts (no secret): the system, memory, disk,
     its public addresses, the products already there, ufw."""
@@ -694,7 +717,7 @@ class WebUi(flow.Ui):
         return self.s.ask("password", question=result.clean(prompt, 200))
 
     def what(self, opts, info):
-        facts = facts_of(info)
+        facts = dict(facts_of(info), kaskad_v6=kaskad_v6())      # owner 14.11: no IPv6 on this server — said here
         with self.s.cv:
             self.s.save(facts=facts)
         opts.update(self.s.ask("what", facts=facts))

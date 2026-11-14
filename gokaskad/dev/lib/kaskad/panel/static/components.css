@@ -102,6 +102,7 @@ button.gx-chip--btn:focus-visible { outline: 2px solid var(--accent-text); outli
 .gx-al__text { color: var(--text-2); overflow-wrap: anywhere; text-wrap: pretty; }
 .gx-al__text b { font-weight: 600; color: var(--foreground); }
 .gx-al__btns { display: flex; gap: var(--sp-2); flex-wrap: wrap; align-items: center; }
+.gx-al--sw { max-width: 720px; } /* подсказка под переключателем: не шире его строки (gx-sw) */
 .gx-al--row { align-items: center; }
 .gx-al--row .gx-al__body { flex-direction: row; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: var(--sp-2) var(--sp-4); }
 .gx-al--row .gx-al__text { flex: 1 1 320px; }

@@ -4,12 +4,14 @@
 //   out      — текст вылез за рамку своей карточки/плашки;
 //   overlap  — текст одного элемента налезает на текст или плашку другого (бейдж на названии, линия на «узел»);
 //   rows     — карточки одного ряда сетки разной высоты, жёлтые строки одного ряда не на одной высоте;
+//   align    — ряд плашек видео-подсказок (.qs-vcards) не по краям контента этапа или сетки карточек под ним;
 //   hscroll  — страница шире окна;
 //   js       — исключение на странице или console.error (R-333i Б1: отрисовка падала, а вёрстка оставалась целой).
 // --walk: проход этапов подряд без сброса между сценами (2 → 3 «Через выходы» → 4 → отказ выпуска → 5 → 3 → 6):
 //   foot     — внизу кнопки чужого этапа или не та кнопка («Дальше без домена» после отказа выпуска).
 // node layout_scan.mjs <base> [--langs ru,en] [--themes dark,light] [--widths 1440,390] [--only <подстрока id>]
-//                       [--shots <каталог>] [--cyr] [--walk]  — --cyr: найти кириллицу на английских экранах
+//                       [--shots <каталог>] [--cyr] [--walk] [--media]  — --cyr: найти кириллицу на английских экранах;
+//                       --media: с плашками видео-подсказок (base — стенд tools/qs_media.py serve; сцена ждёт плашки до 2,5 с)
 // Вывод — JSON {problems: [...], scenes: N}; код 0 всегда (решает тест).
 import { spawn } from "node:child_process";
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
@@ -21,7 +23,7 @@ const BASE = A[0];
 const opt = (k, d) => { const i = A.indexOf("--" + k); return i > 0 ? A[i + 1] : d; };
 const LANGS = opt("langs", "ru,en").split(","), THEMES = opt("themes", "dark,light").split(",");
 const WIDTHS = opt("widths", "1440,390").split(",").map(Number), ONLY = opt("only", ""), SHOTS = opt("shots", "");
-const CYR = A.includes("--cyr"), WALK = A.includes("--walk");
+const CYR = A.includes("--cyr"), WALK = A.includes("--walk"), MEDIA = A.includes("--media");
 const CHROME = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"].find((p) => p && existsSync(p));
 if (!CHROME) { console.error("layout_scan: пропущено: нет Chrome"); console.log(JSON.stringify({ skip: "пропущено: нет Chrome", scenes: 0, problems: [] })); process.exit(0); }
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
@@ -162,7 +164,7 @@ const CHECK = String.raw`(() => {
     }
   }
   // 4. ряды сеток: карточки одного ряда — одной высоты; жёлтые строки — на одной высоте
-  for (const g of app.querySelectorAll(".qs-grid-protos, .qs-grid-2, .qs-grid-3, .qs-needs")) {
+  for (const g of app.querySelectorAll(".qs-grid-protos, .qs-grid-2, .qs-grid-3, .qs-needs, .qs-vcards")) {
     if (hidden(g)) continue;
     const kids = [...g.children].filter(vis), rows = {};
     kids.forEach((k) => { const r = k.getBoundingClientRect(); (rows[Math.round(r.top)] = rows[Math.round(r.top)] || []).push({ k, r }); });
@@ -173,6 +175,24 @@ const CHECK = String.raw`(() => {
       if (Math.max(...hs) - Math.min(...hs) > 1) out.push({ k: "rows", el: name(g), t: "высоты " + hs.join("/") });
       const ws = row.map((x) => x.k.querySelector(".qs-choice__warn")).filter(Boolean).map((w) => Math.round(w.getBoundingClientRect().top));
       if (ws.length > 1 && Math.max(...ws) - Math.min(...ws) > 1) out.push({ k: "rows", el: name(g), t: "жёлтые строки " + ws.join("/") });
+    }
+  }
+  // 4а. ряд плашек видео (владелец 14.11 «не выровнено»): края ряда — края контента этапа (.qs-main) и сетки карточек
+  // под ним, столбцы и зазор — как у этой сетки; каждая плашка — ровно в своём столбце
+  for (const v of app.querySelectorAll(".qs-vcards")) {
+    if (hidden(v)) continue;
+    const r = v.getBoundingClientRect(), m = v.closest(".qs-main"), g = m && m.querySelector(":scope > .qs-grid-2"), es = (x) => Math.round(x.left) + "…" + Math.round(x.right);
+    const gs = g && !hidden(g) ? getComputedStyle(g) : null, vs = getComputedStyle(v);
+    for (const o of [m, gs && g].filter(Boolean)) {
+      const q = o.getBoundingClientRect();
+      if (Math.abs(r.left - q.left) > 1 || Math.abs(r.right - q.right) > 1) out.push({ k: "align", el: name(v), in: name(o), t: es(r) + " против " + es(q) });
+    }
+    if (gs && (vs.gridTemplateColumns !== gs.gridTemplateColumns || vs.columnGap !== gs.columnGap)) out.push({ k: "align", el: name(v), in: name(g), t: "столбцы " + vs.gridTemplateColumns + " / " + vs.columnGap + " против " + gs.gridTemplateColumns + " / " + gs.columnGap });
+    if (vs.display !== "grid") { out.push({ k: "align", el: name(v), t: "не сетка: " + vs.display }); continue; }
+    const tw = vs.gridTemplateColumns.split(" ").map(parseFloat), gap = parseFloat(vs.columnGap) || 0, starts = tw.map((w, i) => r.left + tw.slice(0, i).reduce((a, x) => a + x + gap, 0));
+    for (const b of [...v.children].filter(vis)) {
+      const q = b.getBoundingClientRect(), i = starts.findIndex((x) => Math.abs(q.left - x) <= 1);
+      if (i < 0 || Math.abs(q.width - tw[i]) > 1) out.push({ k: "align", el: name(b), in: name(v), t: es(q) + " не по столбцу " + tw.map(Math.round).join("/") });
     }
   }
   // 4б. окно и шторка (#layers): кнопка или текст за краем экрана (R-333i: три кнопки окна на 320 уходили влево)
@@ -225,7 +245,7 @@ for (const lang of LANGS) for (const theme of THEMES) for (const w of WIDTHS) {
   const H = w < 600 ? 844 : 900;
   await view(w, H);
   for (let a = 0; ; a++) {                // медленная машина: одна повторная загрузка
-    await cdp("Page.navigate", { url: `${BASE}/setup/index.html?mock=1&bar=0&lang=${lang}&theme=${theme}` });
+    await cdp("Page.navigate", { url: `${BASE}/setup/index.html?mock=1&bar=0&lang=${lang}&theme=${theme}${MEDIA ? "&media=1" : ""}` });
     try { await until(`!!(window.KaskadDev && window.KaskadSetup && window.KaskadSetup.S.rail)`, 30000); break; } catch (e) { if (a) throw e; }
   }
   await js(`document.fonts.ready.then(() => true)`);
@@ -239,6 +259,7 @@ for (const lang of LANGS) for (const theme of THEMES) for (const w of WIDTHS) {
   for (const id of ids) {
     try { await js(`Promise.resolve(window.KaskadDev.run(${JSON.stringify(id)})).then(() => true)`); } catch (e) { problems.push({ lang, theme, w, id, k: "error", t: String(e.message).slice(0, 200) }); continue; }
     await sleep(350);
+    if (MEDIA) { await until(`document.querySelectorAll(".qs-vcard").length > 0`, 2500).catch(() => {}); await sleep(100); }
     scenes++;
     const got = await js(CHECK);
     for (const p of got) problems.push(Object.assign({ lang, theme, w, id }, p));

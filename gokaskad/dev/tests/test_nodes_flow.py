@@ -275,6 +275,29 @@ class EndToEnd(FlowCase):
         self.assertTrue(self.w.hooks.added[2][0].startswith("vless://"))
         self.assertNoSecrets(ui)
 
+    def test_the_window_default_installs_both_products(self):
+        """Owner 14.11: the window «Добавить ноду выхода» has both products chosen (the wizard promises «Kaskad сам
+        поставит goAmnezia Pro и goVLESS»). Its answer by «Поставить» with nothing changed but «Нет домена» (Reality —
+        the literal tests/test_22a_ui.py holds the window to) goes the whole way: the options, the key, goInstaller,
+        four exits — an IPv4 and an IPv6 one of each product — in the pool and in the record of the node."""
+        from kaskad.gw.nodes import web
+        value = {"products": ["goamnezia", "govless"], "ga_mode": "lite", "gv_mode": "lite", "domain": None,
+                 "families": None, "group": None, "shield": {"scan": True, "vk": True}, "gv_panel_port": None,
+                 "gv_sub_port": None, "ga_port": None, "ga_dns": None, "addr4": None, "addr6": None, "accept_terms": True}
+        o = web.what_opts(value, {"v4": [nw.HOST], "v6": [nw.ADDR6], "products": {}})
+        self.assertEqual((o["products"], o["families"], o["gv_mode"], o["domain"]),
+                         (["goamnezia", "govless"], [4, 6], "lite", None))
+        res, ui = self.add(**o)
+        n = self.node(res["node"])
+        self.assertEqual(n["state"], "ready")
+        self.assertEqual(sorted(p["id"] for p in n["products"]), ["goamnezia", "govless"])
+        self.assertEqual(sorted((e["kind"], e["family"]) for e in n["exits"]),
+                         [("awg", 4), ("awg", 6), ("vless", 4), ("vless", 6)])
+        self.assertEqual(sorted(e["name"].split("-", 2)[2] for e in n["exits"]), ["awg2-v4", "awg2-v6", "vless-v4", "vless-v6"])
+        self.assertEqual(len(self.w.hooks.added), 4)
+        self.assertEqual(store.load_task(res["iid"])["plan"], 4)             # «Ставим 4 выхода»
+        self.assertNoSecrets(ui)
+
     def test_leg_down(self):
         self.w.hooks_alive = False
         hooks = flow.HOOKS

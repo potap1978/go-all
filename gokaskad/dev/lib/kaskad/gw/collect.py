@@ -920,7 +920,8 @@ def _place(st, pool_exits):
 
 def _results():
     """The results of the unit of probes the collector has not taken yet (probe-results.json, ``seq``): {eid: {"geo",
-    "speed_mbps", "services": {sid: ok}}} for health, the rows for metrics.db, and the last extra pass (§4.3)."""
+    "speed_mbps", "services": {sid: ok}}} for health, the new rows, and the last extra pass (§4.3). metrics.db keeps a
+    seq of its own (``_probe_history``): this one is of the process — the first tick takes only what comes after it."""
     from .probe import run as prun
     doc = prun.read_results()
     rows = [r for r in doc.get("results") or [] if isinstance(r, dict) and isinstance(r.get("seq"), int)]
@@ -1492,10 +1493,9 @@ def exits_tick(st, runner, log=None, legs=True, probed=None):
             prev = health.node_online(prev, pol, role="ru")    # T15 Q3: the Russian addresses back — their windows
         hnode = {"offline": MEM.node["offline"], "ru_offline": MEM.node["ru_offline"], "mono": mono, "pool": pool_exits,
                  "tz": tz.zone()}
-        res_new, rows, gpass = _results()
+        res_new, _rows, gpass = _results()          # metrics.db takes the rows by its own seq (``_probe_history``)
         for eid, x in res_new.items():
             MEM.results.setdefault(eid, {}).update(x)
-        out["probe_rows"] = rows
         if gpass is not None:
             hnode["geo_pass"] = gpass
         obs = _obs(st, pool_exits, new, probed, mono, now, exits.stale_s(pr.get("obs_s")),
@@ -1998,7 +1998,8 @@ def clock_problem(st, pool_exits, mono=None):
 
 def _minute(runner, st, res, pool_exits, d, now):
     """Once in MINUTE_S (§3.5, §5.6): the counters into traffic.json (only with the clock synchronised) and the point of
-    every exit into metrics.db (m1), the results of the unit of probes, the thinning once an hour. A repeated key
+    every exit into metrics.db (m1), the thinning once an hour (the results of the unit of probes — every round,
+    ``_probe_history``). A repeated key
     (``dup_of``) is no exit of its own: no point, no counters (T-3379 Н-3 — «e-…-201» of a change of role in the charts)."""
     from . import pins as PN
     pool_exits = [e for e in pool_exits if not e.get("dup_of")]
@@ -2051,10 +2052,86 @@ def _minute(runner, st, res, pool_exits, d, now):
     _host_minute(w, mono, now)
     _people_flush(w)
     _bench_spool(w, res, now)
-    for r in res.get("probe_rows") or []:
-        _probe_row(w, r)
     w.maybe_maintain(now, _max_mb(st))
     return True
+
+
+def _probe_history():
+    """The results of the unit of probes into metrics.db — every round (T-doh-guard 14.11: from 16.10 they went only with
+    the minute, and only the rows of the round that wrote it got there — speed/svc/geo stayed empty and «Проверить
+    скорость» of the CLI waited for its row 60 s in vain). The rows of probe-results.json after ``meta.probe_seq`` go in
+    with the new seq in one transaction (``Writer.write_probe``): a restart neither loses nor doubles a row (the bytes
+    of ``traffic.probe`` add up); a failure of the base that may pass — the same rows next round. A base without the
+    seq (a new one, or one of the code before) starts after what the unit has numbered so far; numbers below the seq —
+    the unit's files begun anew: all of the file is new. The bytes of a result another code has written already (a
+    rollback to the code of before the seq, then up again) are not added a second time (``_probe_seen``). Nothing
+    new — nothing written."""
+    w = _writer()
+    if not w:
+        return
+    from .probe import run as prun
+    doc = prun.read_results()
+    rows = [r for r in doc.get("results") or [] if isinstance(r, dict) and isinstance(r.get("seq"), int)
+            and not isinstance(r.get("seq"), bool)]
+    top = max([r["seq"] for r in rows] + [prun._seq(doc.get("seq"))])
+    seq = w.probe_seq()
+    if seq is None:
+        w.write_probe((), max(top, prun._seq(prun.read_state().get("seq"))), _probe_row)
+        return
+    if top < seq:
+        seq = 0
+    new = sorted((r for r in rows if r["seq"] > seq), key=lambda r: r["seq"])
+    if new:
+        seen = _probe_seen(w, new)
+        w.write_probe(new, top, lambda w, r: _probe_row(w, r, counted=r["seq"] in seen))
+
+
+def _probe_key(r):
+    """The row a result of the unit of probes leaves in metrics.db (``_probe_row``) -> (table, the values of its key):
+    ``speed`` and ``geo`` by (exit, ts), ``svc`` by (exit, svc, ts). None — it leaves none of its own, only its bytes
+    in ``traffic``: a country that was not read, ``geo_pass``, a kind this code does not know, a ts that is no time."""
+    ts = r.get("ts")
+    if not ts or isinstance(ts, bool):
+        return None
+    try:
+        ts = int(ts)                                # as the add_* keep it
+    except (TypeError, ValueError, OverflowError):
+        return None
+    k = r.get("kind")
+    if k == "speed":
+        return "speed", (r.get("exit"), ts)
+    if k == "svc":
+        return "svc", (r.get("exit"), r.get("svc"), ts)
+    if k == "geo" and r.get("loc"):
+        return "geo", (r.get("exit"), ts)
+    return None
+
+
+def _probe_seen(w, rows):
+    """The results of ``rows`` (new by ``meta.probe_seq``) another code has written already -> their seqs: their bytes
+    are in ``traffic.probe`` and must not be added again. The seq is moved only by the code that knows it: the
+    collector of before 14.11 (a rollback to it, then up again — release review 3.3.7.21) wrote the results of the
+    rounds of its minutes and left the seq where it was, so every one of them still in the file came a second time.
+    The rows of ``speed`` / ``svc`` / ``geo`` are written over (the same values), the bytes were added twice.
+
+    A result is known by the row it leaves in its table (``_probe_key``), there before this batch is written: this
+    code writes a row only together with the seq above it, so a row above the seq is of another code. Looked up before
+    the batch — two results of one key in it (the country of an exit read twice within a second: the reading and the
+    extra pass) are both new and both counted, as before; they come in one commit of the unit, so in one batch (were
+    they ever in two, the bytes of the second would not be counted). A result that leaves no row of its own cannot be
+    told: in a batch where another code is seen to have written it is taken as written too (a few KB of a reading
+    that failed: better not counted than counted twice), in any other — as new. A failure of the base that may pass
+    raises (``Writer.probe_there``): nothing is written this round."""
+    seen, loose = set(), []
+    for r in rows:
+        key = _probe_key(r)
+        if key is None:
+            loose.append(r["seq"])
+        elif w.probe_there(*key):
+            seen.add(r["seq"])
+    if seen:
+        seen.update(loose)
+    return seen
 
 
 def _bench_spool(w, res, now):
@@ -2116,7 +2193,9 @@ def _writer():
     return MEM.metrics
 
 
-def _probe_row(w, r):
+def _probe_row(w, r, counted=False):
+    """A result of the unit of probes into metrics.db: the row of its kind and its bytes into ``traffic.probe`` of the
+    day; ``counted`` — the bytes are there already (``_probe_seen``): only the row, written over."""
     eid, ts = r.get("exit"), r.get("ts") or int(_now())
     k = r.get("kind")
     if k == "speed":
@@ -2132,7 +2211,7 @@ def _probe_row(w, r):
     elif k == "geo" and r.get("loc"):
         w.add_geo(eid, ts, r.get("ip"), r.get("loc"))
     probe = _int0(r.get("bytes")) + (_int0(r.get("up_bytes")) if k == "speed" else 0)   # ↑ of the test too
-    if probe:
+    if probe and not counted:
         w.add_traffic(eid, tz.day(ts), probe=probe)
 
 
@@ -2181,8 +2260,8 @@ def _where(e):
 
 def _after(runner, st, res, pr, log):
     """The work of a tick after the state lock is let go (§2.7): xray under its own lock, ``bo`` of gw-all and of the
-    bot, the conntrack of the moved devices, the requests to the unit of probes, metrics.db and traffic.json once a
-    minute. Never fails the round: each part logs its error (hourly)."""
+    bot, the conntrack of the moved devices, the requests to the unit of probes, its results into metrics.db, metrics.db
+    and traffic.json once a minute. Never fails the round: each part logs its error (hourly)."""
     d = res.get("decision")
     events = res.setdefault("events", [])
     if res.get("xray"):
@@ -2219,6 +2298,10 @@ def _after(runner, st, res, pr, log):
                 prun.request(kind, eid, after)
         except Exception as e:                       # noqa: BLE001
             _note_error("probe_request", e)
+    try:
+        _probe_history()                             # every round: the CLI waits for its speed in metrics.db
+    except Exception as e:                           # noqa: BLE001
+        _note_error("probe_history", e)
     try:
         _samples(pr["pool"], pr["probed"])
         _transitions(events, _now())

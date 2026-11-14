@@ -12,6 +12,8 @@
  "gw_in_tt.err.pair_names": "TrustTunnel: the certificate in {path} is not issued for {domain}.",
  "gw_in_tt.log.tls_kept": "certificate not updated, the previous copy stays in use: {error}",
  "gw_in_tt.log.tls_synced": "server certificate written (mode {mode})",
+ "gw_in_tt.log.self_reissued": "self-signed certificate issued anew: the TrustTunnel apps did not accept the earlier one (unable to get local issuer certificate). Links given out without a domain will not connect with the new one — give the settings again",
+ "gw_in_tt.err.cert_form": "TrustTunnel: openssl issued a self-signed certificate in a form the TrustTunnel apps do not accept (keyUsage without keyCertSign) — it is not saved. Check openssl on the server and run again: kaskadctl gw apply.",
  "gw_in_tt.err.restart": "TrustTunnel: could not queue the restart: {error}",
  "gw_in_tt.log.applied": "applied: {action}; accounts: {users}; files: {files}{created}",
  "gw_in_tt.log.removed": "removed (the server program and the user kaskad-tt stay until the gateway is removed completely)",

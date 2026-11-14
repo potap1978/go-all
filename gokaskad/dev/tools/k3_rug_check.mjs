@@ -163,7 +163,7 @@ out.move = await js(`(async () => {
   const s = (ms) => new Promise((r) => setTimeout(r, ms));
   ${EXPAND}
   document.querySelector('.kk-eg-card--ru .kk-eg-exit [aria-haspopup="menu"]').click(); await s(400);
-  const it = [...document.querySelectorAll('.gx-menu button, .gx-menu [role="menuitem"]')].find((b) => /Перенести/.test(b.textContent)); it.click(); await s(600);
+  const it = [...document.querySelectorAll('.gx-menu button, .gx-menu [role="menuitem"]')].find((b) => /Перенести в группу/.test(b.textContent)); it.click(); await s(600);
   const heads = [...document.querySelectorAll('.gx-dlg .kk-eg-l')].map((x) => x.textContent);
   const here = [...document.querySelectorAll('.gx-dlg .gx-radio__i')].find((b) => /Дом/.test(b.textContent));
   [...document.querySelectorAll('.gx-dlg .gx-radio__i')].find((b) => /Стриминг/.test(b.textContent)).click(); await s(300);

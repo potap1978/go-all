@@ -3,10 +3,13 @@
     new_ca(runner, workdir, cn, scope=None, eku=None)           -> (key_pem, cert_pem)  CA, 10 years
     issue(runner, workdir, ca_key, ca_cert, cn, usage, san=None) -> (key_pem, cert_pem)  usage server|client|ike
     self_signed(runner, workdir, cn, san=None)                  -> (key_pem, cert_pem)  server leaf, signs itself
+    self_pinned(runner, workdir, cn, san=None)                  -> (key_pem, cert_pem)  the same, no keyUsage: a client
+                                                                   holds the whole certificate as its trust anchor
     crl(runner, workdir, ca_key, ca_cert, revoked)              -> crl_pem  (``openssl ca -gencrl``)
     spki_pin(cert_pem)            -> "pin-sha256:<base64>" of the SubjectPublicKeyInfo (pure Python)
     sha256_fingerprint(cert_pem)  -> "AB:CD:..." of the DER certificate (pure Python)
     serial_hex(cert_pem), subject_cn(cert_pem), name_constraints(cert_pem)      (pure Python)
+    key_usage(cert_pem), anchors_itself(cert_pem)                                (pure Python)
 
 ``key="rsa"`` (new_ca, issue, self_signed) makes RSA 2048 keys instead of EC P-256 — for the built-in
 clients of Windows, Apple and Android (IKEv2, SSTP), where RSA is the safe common ground. Usage ``ike``
@@ -28,6 +31,15 @@ and matches no real name; ``IP:0.0.0.0/32`` matches no address (IPv6 SANs are ou
 root is no good for code signing or S/MIME. Checked with OpenSSL 3: our server certificate verifies (also with
 ``-purpose sslserver``); another address, a DNS name, a CN-only name, IPv6, S/MIME — «permitted subtree
 violation» or a purpose error.
+
+``self_pinned`` is for a client that is given the certificate itself and puts it into its trust store (TrustTunnel:
+``certificate`` of the link — an X509_STORE of BoringSSL, ``X509_verify_cert``, no partial chains). BoringSSL, LibreSSL
+and OpenSSL up to 1.1.1 take a certificate for self-signed — and so for its own anchor — only when its keyUsage is
+absent or has keyCertSign; with ``keyUsage = digitalSignature`` alone (``self_signed``) they look for another issuer
+and answer «unable to get local issuer certificate» (OpenSSL 3 and later accept both). So this leaf has NO keyUsage,
+as the certificate of TrustTunnel's own setup wizard; it stays ``CA:FALSE`` — never a CA, it can vouch for nothing but
+itself — with the EKU serverAuth. ``self_signed`` is for the clients that pin a hash (Hysteria2, OpenConnect) and for
+the panel: unchanged.
 
 Temporary files live in a 0700 directory inside ``workdir`` (the adapter's own directory) and are
 removed whatever happens; keys never appear on a command line. One explicit config file per call,
@@ -91,8 +103,10 @@ def _config(cn, usage, san, key="ec", scope=None, eku=None):
             lines.append("nameConstraints = critical, %s" % ", ".join("permitted;" + n for n in scope_names(scope)))
     else:
         ku = "digitalSignature, keyEncipherment" if key == "rsa" else "digitalSignature"
-        lines += ["basicConstraints = critical, CA:FALSE", "keyUsage = critical, %s" % ku,
-                  "extendedKeyUsage = %s" % _EKU.get(usage, "serverAuth"),
+        lines.append("basicConstraints = critical, CA:FALSE")
+        if usage != "pinned":                           # ``self_pinned``: no keyUsage at all (see the module text)
+            lines.append("keyUsage = critical, %s" % ku)
+        lines += ["extendedKeyUsage = %s" % _EKU.get(usage, "serverAuth"),
                   "subjectKeyIdentifier = hash"]
         if usage in ("server", "client", "ike"):
             lines.append("authorityKeyIdentifier = keyid")
@@ -175,6 +189,12 @@ def new_ca(runner, workdir, cn, key="ec", scope=None, eku=None):
 
 def self_signed(runner, workdir, cn, san=None, key="ec"):
     return _self_sign(runner, workdir, cn, "self", san, key)
+
+
+def self_pinned(runner, workdir, cn, san=None, key="ec"):
+    """A self-signed server leaf the client holds whole as its trust anchor: ``self_signed`` without keyUsage
+    (``anchors_itself`` is True for it). Still ``CA:FALSE``."""
+    return _self_sign(runner, workdir, cn, "pinned", san, key)
 
 
 def issue(runner, workdir, ca_key, ca_cert, cn, usage, san=None, key="ec"):
@@ -281,6 +301,9 @@ def thumbprint(cert_pem):
 
 _OID_CN = bytes.fromhex("550403")                 # 2.5.4.3 commonName
 _OID_NAME_CONSTRAINTS = bytes.fromhex("551d1e")   # 2.5.29.30
+_OID_KEY_USAGE = bytes.fromhex("551d0f")          # 2.5.29.15
+KEY_USAGES = ("digitalSignature", "nonRepudiation", "keyEncipherment", "dataEncipherment", "keyAgreement",
+              "keyCertSign", "cRLSign", "encipherOnly", "decipherOnly")      # the bits of keyUsage, from the first
 
 
 def _items(der, start, end):
@@ -355,3 +378,34 @@ def name_constraints(cert_pem):
                         out.append(_general_name(der, *base[0]))
             return out
     return None
+
+
+def key_usage(cert_pem):
+    """The keyUsage of a certificate — the names of its bits (``KEY_USAGES``), e.g. ``["digitalSignature"]``; None
+    when the certificate has no keyUsage extension (then no usage is ruled out)."""
+    der = pem_der(cert_pem)
+    for tag, vp, vl in _tbs(der)[6:]:
+        if tag != 0xA3:                                        # [3] extensions
+            continue
+        _, sp, sl = _tlv(der, vp)
+        for _, ep, el in _items(der, sp, sp + sl):             # Extension
+            parts = _items(der, ep, ep + el)
+            if not parts or der[parts[0][1]:parts[0][1] + parts[0][2]] != _OID_KEY_USAGE:
+                continue
+            _, op, _ = parts[-1]                               # extnValue OCTET STRING
+            btag, bp, bl = _tlv(der, op)                       # BIT STRING: the count of unused bits, then the bits
+            if btag != 0x03 or bl < 1:
+                raise ValueError("keyUsage is not a BIT STRING")
+            bits = der[bp + 1:bp + bl]
+            return [name for i, name in enumerate(KEY_USAGES)
+                    if i // 8 < len(bits) and bits[i // 8] & (0x80 >> (i % 8))]
+    return None
+
+
+def anchors_itself(cert_pem):
+    """True when a client holding this self-signed certificate as its trust anchor accepts it from the server with
+    every verifier of the OpenSSL family (see the module text): its keyUsage is absent or has keyCertSign. False —
+    the leaf of ``self_signed``: BoringSSL (the TrustTunnel apps), LibreSSL and OpenSSL ≤ 1.1.1 refuse it.
+    ValueError — not a certificate."""
+    ku = key_usage(cert_pem)
+    return ku is None or "keyCertSign" in ku

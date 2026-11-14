@@ -11,6 +11,8 @@
      busy     добавление уже идёт из другого окна (POST add — 409 busy)
      ufw      на ноде включён ufw с limit 22 — предупреждения шага «Что ставим»
      take     на ноде уже стоит goAmnezia Pro 1.0.14 — шаг «Что ставим» с «Взять выходы с установленного»
+     nov6     как 1, но у сервера Kaskad нет IPv6 (facts.kaskad_v6 и kaskad_v6 списка — false): предупреждение на шаге
+              «Что ставим» с «Только IPv4», в блоке «Ноды выхода», в «Группах» и на этапе «Выходы» мастера
      retake   NODE-RETAKE: нода подключена к другому Kaskad — после входа вопрос «Забрать её?» («Забрать ноду» / «Отмена»)
      u        как 1; у готовой ноды второй IPv6 (выдать выход goAmnezia Pro на нём — отказ feature:addr6), она взята
               с продукта (без «Удалить всё с ноды»), вход Kaskad не пускает (плашка Н-64), удаление выхода — нода не отвечает
@@ -22,8 +24,9 @@
    Без сцены — нод нет. Адреса — 192.0.2.x, домены — example.com.
    Мастер (setup/index.html?mock=1, NODE-WZ) берёт те же ответы: его адреса api/setup/ux/nodes… — это /api/gw/nodes…
    панели (kaskad.setup.web зовёт её же обработчики); выходы готовых нод — в ответе шага exits мастера (source: node).
-   M.nodesDemo('clear' | 'run' | 'done' | 'fail' | 'refused') — сцены панели просмотра мастера: нод нет | одна ставится (этап 2) |
-   одна готова (два выхода) | одна не поставилась; 'refused' — отказ до установки (Н-99: E_PKG_CHECKSUM, выходов нет). */
+   M.nodesDemo('clear' | 'run' | 'done' | 'fail' | 'refused' | 'nov6') — сцены панели просмотра мастера: нод нет | одна ставится
+   (этап 2) | одна готова (два выхода) | одна не поставилась; 'refused' — отказ до установки (Н-99: E_PKG_CHECKSUM, выходов
+   нет); 'nov6' — готовая нода с выходом по IPv6, а у сервера Kaskad IPv6 нет (kaskad_v6 списка — false). */
 (function (g) {
   'use strict';
   var M = g.KASKAD_MOCK || g.KASKAD_SETUP_MOCK;
@@ -94,13 +97,17 @@
       installed_by_kaskad: !n.taken, managed: true, addrs: n.addrs || null,
       reach: n.noReach ? 'E_SSH_AUTH' : null, reach_text: n.noReach ? ML('нода не пустила Kaskad по его ключу — добавьте ноду заново', 'the node refused Kaskad’s key — add the node again') : null };
   }
+  // выходы ноды — продукты × семейства, как flow.users_of (по выходу на продукт и семейство; IPv6 — когда у ноды он есть):
+  // «Поставить 4 выхода» окна кончается четырьмя выходами, а выходы по IPv6 дают сцене nov6 предупреждение этапа 3
   function node(host, addr4, t0, extra) {
-    return Object.assign({ id: nid(), host: host, addr4: addr4, t0: t0, fp: 'SHA256:' + hex(43), shown: false,
-      products: [{ id: 'goamnezia', version: '1.0.14', mode: 'lite', domain: null }, { id: 'govless', version: '1.4.9', mode: 'lite', domain: null }],
-      exits: [{ id: 'e-' + hex(10), name: 'AmneziaWG · ' + addr4 }, { id: 'e-' + hex(10), name: 'VLESS · ' + addr4 }] }, extra || {});
+    var x = extra || {}, prods = x.products || [{ id: 'goamnezia', version: '1.0.14', mode: 'lite', domain: null }, { id: 'govless', version: '1.4.9', mode: 'lite', domain: null }];
+    var fams = (x.fams || [4, 6]).filter(function (f) { return f === 4 || x.addr6; });
+    var exits = [];
+    prods.forEach(function (p) { fams.forEach(function (f) { exits.push({ id: 'e-' + hex(10), name: (p.id === 'govless' ? 'VLESS' : 'AmneziaWG') + ' · ' + (f === 6 ? x.addr6 : addr4) }); }); });
+    return Object.assign({ id: nid(), host: host, addr4: addr4, t0: t0, fp: 'SHA256:' + hex(43), shown: false, products: prods, exits: exits }, x);
   }
   var NODES = [];
-  if (scene === '1' || scene === 'fail' || scene === 'u') {
+  if (scene === '1' || scene === 'fail' || scene === 'u' || scene === 'nov6') {
     NODES.push(node('192.0.2.10', '192.0.2.10', now() - 3600, { shown: true, addr6: '2001:db8::10', nm: ['Хельсинки · основная', 'Helsinki · main'], tg: ['FI', 'Aeza', ['стрим', 'stream']],
       down: ['e-a1b2c3d4e3'], exits: [{ id: 'e-a1b2c3d4e1', name: 'AmneziaWG · 192.0.2.10' }, { id: 'e-a1b2c3d4e2', name: 'VLESS · 192.0.2.10' }, { id: 'e-a1b2c3d4e3', name: 'AmneziaWG · 2001:db8::10' }],
       taken: scene === 'u', noReach: scene === 'u', unreach: scene === 'u',
@@ -142,10 +149,11 @@
       if (scene === 'retake' && !S.retaken) set({ step: 'retake', phase: 'login', waiting: true }, ML('Нода выхода подключена к другому Kaskad', 'The exit node is connected to another Kaskad'));
       else if (scene === 'refuse') set({ step: 'refused', phase: 'what', waiting: false, code: 'E_PROBE_RAM', text: ML('На ноде меньше 1 ГБ памяти — рекомендуем от 2 ГБ', 'The exit node has less than 1 GB of memory — 2 GB or more is recommended') });
       else set({ step: 'what', phase: 'what', waiting: true, facts: { os: 'Debian 12', arch: 'x86_64', mem_mb: 1980, disk_free_mb: 18400, v4: [S.host.indexOf('example') >= 0 ? '192.0.2.40' : S.host],
-        v6: ['2001:db8::40'], products: { goinstaller: scene === 'take' ? '1.3.2' : null, goamnezia: scene === 'take' ? '1.0.14' : null, govless: null }, ufw: { active: scene === 'ufw', limit22: scene === 'ufw' } } }, ML('Нода проверена', 'Exit node checked'));
+        v6: ['2001:db8::40'], products: { goinstaller: scene === 'take' ? '1.3.2' : null, goamnezia: scene === 'take' ? '1.0.14' : null, govless: null }, ufw: { active: scene === 'ufw', limit22: scene === 'ufw' },
+        kaskad_v6: !(scene === 'nov6' || M.nodesNoV6) } }, ML('Нода проверена', 'Exit node checked'));
     } else if (S.step === 'check' && e > 2) set({ step: 'setup', phase: 'setup', waiting: false }, ML('Настраиваю вход Kaskad на ноде', 'Setting up Kaskad’s access on the exit node'));
     else if (S.step === 'setup' && e > 1.5) {
-      var n = node(S.host, S.facts.v4[0], S.taken ? now() - 30 : now(), { products: S.products, taken: !!S.taken });
+      var n = node(S.host, S.facts.v4[0], S.taken ? now() - 30 : now(), { products: S.products, taken: !!S.taken, fams: S.fams, addr6: S.addr6 });
       NODES.push(n);
       set({ step: 'started', phase: 'setup', waiting: false, node: n.id, iid: n.id.replace('n-', 'i-') }, ML('Установка запущена', 'The installation started'));
     }
@@ -199,6 +207,10 @@
     }
     if (b.step === 'what') {
       var v = b.value || {}, pr = Array.isArray(v.products) ? v.products.filter(function (x) { return x === 'goamnezia' || x === 'govless'; }) : [];
+      // семейства — как окно (nExits): выбранные, иначе по фактам ноды; адрес IPv6 «без него» (none) — без выходов по IPv6
+      var v6 = S.facts.v6 || [];
+      S.fams = (Array.isArray(v.families) && v.families.length ? v.families : v6.length ? [4, 6] : [4]).filter(function (f) { return f === 4 || (f === 6 && v.addr6 !== 'none' && v6.length); });
+      S.addr6 = S.fams.indexOf(6) >= 0 ? (v.addr6 && v.addr6 !== 'none' ? v.addr6 : v6[0]) : null;
       if (v.take === true) {                           // U2: взять выходы с установленного — без условий и установки
         S.products = ['goamnezia', 'govless'].filter(function (id) { return S.facts.products[id]; }).map(function (id) { return { id: id, version: S.facts.products[id], mode: 'lite', domain: null }; });
         S.taken = true; S.t0 = now();
@@ -278,6 +290,9 @@
   M.nodesDemo = function (what) {
     S = null;
     NODES = [];
+    M.nodesNoV6 = what === 'nov6';        // у сервера Kaskad нет IPv6, а у готовой ноды есть выход по IPv6
+    if (what === 'nov6') NODES.push(node('192.0.2.10', '192.0.2.10', now() - 3600, { shown: true, addr6: '2001:db8::10',
+      exits: [{ id: 'e-a1b2c3d4e1', name: 'AmneziaWG · 192.0.2.10' }, { id: 'e-a1b2c3d4e3', name: 'AmneziaWG · 2001:db8::10' }] }));
     if (what === 'run') NODES.push(node('192.0.2.10', '192.0.2.10', now() - 3));
     if (what === 'done') NODES.push(node('192.0.2.10', '192.0.2.10', now() - 3600, { shown: true }));
     if (what === 'fail') NODES.push(node('192.0.2.30', '192.0.2.30', now() - 600, { fail: true }));
@@ -365,7 +380,10 @@
     if (method === 'GET' && path === '/api/gw/nodes') {
       tick();
       NODES = NODES.filter(function (n) { return !(n.purging && now() - n.purging > 12); });  // «Удалить всё с ноды» кончилось
-      return json(200, { ok: true, nodes: NODES.map(row), add: S && FINAL.indexOf(S.step) < 0 ? { active: true, step: S.step, host: S.host } : (scene === 'busy' ? { active: true, step: 'fp', host: '192.0.2.50' } : null) });
+      // kaskad_v6 — как panel.nodes.nodes_list: false, когда у нод есть выходы по IPv6, а у сервера Kaskad IPv6 нет
+      var rows = NODES.map(row), six = rows.some(function (n) { return n.exits.some(function (e) { return e.family === 6; }); });
+      return json(200, { ok: true, nodes: rows, add: S && FINAL.indexOf(S.step) < 0 ? { active: true, step: S.step, host: S.host } : (scene === 'busy' ? { active: true, step: 'fp', host: '192.0.2.50' } : null),
+        kaskad_v6: six ? !(scene === 'nov6' || M.nodesNoV6) : null });
     }
     var cm = /^\/api\/gw\/nodes\/(n-[0-9a-f]{8})\/caps$/.exec(path);
     if (method === 'GET' && cm) return caps(cm[1]);

@@ -8,8 +8,9 @@ import os
 import unittest
 from unittest import mock
 
-from kaskad import paths
+from kaskad import i18n, paths
 from kaskad.errors import KaskadError, USAGE
+from kaskad.i18n import tr
 from kaskad.gw.nodes import flow, store
 from tests import nodes_world as nw
 from tests.test_nodes_flow import FlowCase
@@ -247,6 +248,21 @@ class Cancel(FlowCase):
                              if os.path.isdir(nodes_dir) else [], [], kw)
             self.assertEqual(store.tasks(), [], kw)
             self.assertEqual(self.w.leftovers(), [], kw)
+
+    def test_the_fingerprint_question_by_the_way_of_signing_in(self):
+        # stand 3.3.7.22 §5: with the key the question spoke of the password that never goes
+        for auth, key in (("password", "gw_nodes.ui.fp_q"), ("key", "gw_nodes.ui.fp_q_key")):
+            for lang in ("ru", "en"):
+                ui = nw.ui([2])                                       # «Нет — отменить» at the fingerprint
+                with i18n.use_lang(lang):
+                    with self.assertRaises(KaskadError):
+                        flow.add(nw.opts(auth=auth, lang=lang), ui)
+                    self.assertEqual(ui.asked, [tr(key)], (auth, lang))
+        for lang, word in (("ru", "пароль"), ("en", "password")):
+            text = tr("gw_nodes.ui.fp_q_key", lang)
+            self.assertNotIn(word, text.lower())
+            self.assertIn("authorized_keys", text)
+            self.assertIn(word, tr("gw_nodes.ui.fp_q", lang).lower())
 
 
     def test_ctrl_c_at_the_question(self):

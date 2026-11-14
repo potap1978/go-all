@@ -12,6 +12,8 @@
  "gw_in_tt.err.pair_names": "TrustTunnel: сертификат в {path} выписан не на {domain}.",
  "gw_in_tt.log.tls_kept": "сертификат не обновлён, работает прежняя копия: {error}",
  "gw_in_tt.log.tls_synced": "сертификат сервера записан (режим {mode})",
+ "gw_in_tt.log.self_reissued": "самоподписанный сертификат выпущен заново: прежний приложения TrustTunnel не принимали (unable to get local issuer certificate). Ссылки, выданные без домена, с новым не подключатся — выдайте настройки заново",
+ "gw_in_tt.err.cert_form": "TrustTunnel: openssl выпустил самоподписанный сертификат не в том виде, который принимают приложения TrustTunnel (keyUsage без keyCertSign) — он не сохранён. Проверьте openssl на сервере и повторите: kaskadctl gw apply.",
  "gw_in_tt.err.restart": "TrustTunnel: не удалось поставить перезапуск в очередь: {error}",
  "gw_in_tt.log.applied": "применено: {action}; учёток {users}; файлы: {files}{created}",
  "gw_in_tt.log.removed": "удалён (программа сервера и пользователь kaskad-tt остаются до полного удаления шлюза)",

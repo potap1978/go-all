@@ -12,7 +12,7 @@ password = "Tt-pw-0001-abcdefghijk"
 skip_verification = false
 certificate = "-----BEGIN CERTIFICATE-----\u000aMIIBsjCCAVegAwIBAgIUdPKpaMHpPEnJifiDSmPBnrrxnNYwCgYIKoZIzj0EAwIw\u000aHjEcMBoGA1UEAwwTdDAxMjM0NTY3ODkuaW52YWxpZDAeFw0yNjExMDIyMTM1NDha\u000aFw0zNjEwMzAyMTM1NDhaMB4xHDAaBgNVBAMME3QwMTIzNDU2Nzg5LmludmFsaWQw\u000aWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQiTyKimyMXc7UXYdGkpERdDBP///HZ\u000a/9nQUDWAM3diOAoohWDT9qUygWXo6qDOxcglfLjtcz7U488JuK6xNQqBo3MwcTAd\u000aBgNVHQ4EFgQU2we/Fz6DcuBtZXs16lrbMdNZ824wHwYDVR0jBBgwFoAU2we/Fz6D\u000acuBtZXs16lrbMdNZ824wDwYDVR0TAQH/BAUwAwEB/zAeBgNVHREEFzAVghN0MDEy\u000aMzQ1Njc4OS5pbnZhbGlkMAoGCCqGSM49BAMCA0kAMEYCIQCmWmNwlDib9Be5Kx1o\u000ai5dBGEymhuKG8VmASMhl/fzDowIhAOylYpJSRpcX1408NB0C+hGBheIHkTXhOSEw\u000aZoajs0mM\u000a-----END CERTIFICATE-----\u000a"
 upstream_protocol = "http2"
-dns_upstreams = ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]
+dns_upstreams = ["https://1.1.1.1/dns-query", "tcp://1.1.1.1:53", "https://8.8.8.8/dns-query"]
 
 [listener.tun]
 included_routes = ["0.0.0.0/0", "2000::/3"]

@@ -358,7 +358,7 @@ console.log(JSON.stringify(out));
         asks = re.findall(r"\bskip: (true|movable && !fileJob|!!todo.length \|\| !chosen.length|!fwDone)\b", js)
         self.assertEqual(sorted(asks), sorted(["true", "movable && !fileJob", "!!todo.length || !chosen.length", "!fwDone"]))
         ru = read("setup/setup-i18n-ru.js")
-        for k in ("dm.s1", "dm.s2", "dm.s3", "dm.s4", "dm.cfTip", "ps.title", "ps.copy", "dm.s1Where", "vid.soon"):
+        for k in ("dm.s1", "dm.s2", "dm.s3", "dm.s4", "dm.cfTip", "ps.title", "ps.copy", "dm.s1Where", "vid.open"):
             self.assertIn('"%s":' % k, ru)
         self.assertIn('"pr.fw": "Порты покажем в конце — со списком для хостера."', ru)
 
@@ -732,14 +732,14 @@ console.log(JSON.stringify(out));
     def test_texts(self):
         ru, en = i18n("ru"), i18n("en")
         # REV-334 №2–3: поддомен — по желанию; без «почта перестанет»; парковка — не данность; добавить или заменить
-        self.assertEqual(ru["dm.subNone"], "Без поддомена A-запись — «@», для самого домена. Если на нём уже работает "
+        self.assertEqual(ru["dm.subNone"], "Без поддомена A\u2011запись — «@», для самого домена. Если на нём уже работает "
                          "сайт, он перестанет открываться — тогда лучше впишите поддомен.")
         self.assertEqual(ru["dm.s2"], "Впишите домен (поддомен — по желанию)")
         self.assertEqual(en["dm.s2"], "Enter your domain (subdomain optional)")
         # REV-334 П1: менять только A с тем же именем, CNAME — удалить и добавить A (A рядом с CNAME не бывает);
         # у «@» обычно ещё MX и TXT
-        self.assertEqual(ru["dm.s3Why"], "У регистратора в разделе «DNS» добавьте запись. Если A-запись с таким именем уже "
-                         "есть — измените её; если CNAME — удалите его и добавьте A-запись; MX и TXT не трогайте. Заполните поля так:")
+        self.assertEqual(ru["dm.s3Why"], "У регистратора в разделе «DNS» добавьте запись. Если A\u2011запись с таким именем уже "
+                         "есть — измените её; если CNAME — удалите его и добавьте A\u2011запись; MX и TXT не трогайте. Заполните поля так:")
         self.assertEqual(en["dm.s3Why"], "At your registrar, in the “DNS” section, add a record. If an A record with this name "
                          "already exists, change it; if it is a CNAME, delete it and add an A record; leave MX and TXT records "
                          "as they are. Fill in:")

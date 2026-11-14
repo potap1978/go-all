@@ -110,7 +110,9 @@ class TermsTest(unittest.TestCase):
 class FindingsTest(unittest.TestCase):
     def test_wizard_heads(self):  # №10
         d = dictionary("setup/setup-i18n-en.js")
-        self.assertEqual(d["head.welcomeWhy"], "About {n} minutes without a domain; you can skip any stage.")
+        self.assertEqual(d["head.welcomeWhy"], "About {n} minutes without a domain; optional stages can be skipped.")
+        self.assertEqual(dictionary("setup/setup-i18n-ru.js")["head.welcomeWhy"],
+                         "Дальше — {n} минут без домена; необязательные этапы можно пропустить.")
         self.assertEqual(d["head.doneClassicWhy"], "We’ll check that the forward exists and the other server answers.")
         self.assertEqual(d["head.exitsWhy"], "An exit is your VPN abroad.")
 
