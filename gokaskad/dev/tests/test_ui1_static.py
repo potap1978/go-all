@@ -118,13 +118,16 @@ class LayoutRulesTest(unittest.TestCase):
         css = read("styles.css")
         m = re.search(r"@media \(min-width: 1100px\) \{\n(.*?)\n\}", css, re.S)   # Т3: и шире 1280
         self.assertTrue(m)
-        # З-1 (REV-3313-final): поле поиска растёт от 0 (до 340, «крупнее» — до 180), заголовок сжимается последним —
-        # когда поле уже значком; замер порядка уступок — детектор headprio в tools/k3_layout_check.mjs
+        # HUNT-design D-1/D-3 (15.11): поле поиска — одной ширины во всех разделах (от 1280 — 240, уже — значком,
+        # find.css), заголовок уступает сам: без имени узла, затем в две строки (app.js headFit); замер — детекторы
+        # headprio (заголовок цел) и headstable (поле и кнопки на одном x во всех разделах) в tools/k3_layout_check.mjs
         self.assertIn(".gx-head__title { flex-shrink: 1; max-width: 55%; }", m.group(1))
-        self.assertIn(".gx-head .kk-hfind { flex: 1000 0 0; max-width: 340px; }", m.group(1))
-        self.assertIn('html[data-fs="l"] .gx-head .kk-hfind { max-width: 180px; }', m.group(1))
-        # «крупнее» уже 1100 — поле значком, как у всех (find.css): основа 180 без @media перебивала его (на 1000 «Св…»)
-        self.assertNotRegex(css.split("@media (min-width: 1100px)")[0], r'html\[data-fs="l"\] \.gx-head \.kk-hfind \{')
+        m3 = re.search(r"@media \(min-width: 1280px\) \{\n(.*?)\n\}", css, re.S)
+        self.assertTrue(m3)
+        self.assertIn(".gx-head .kk-hfind { flex: 0 0 240px; width: 240px; max-width: none; }", m3.group(1))
+        self.assertNotIn("flex: 1000 0 0", css)                     # поле не растёт в свободное место раздела
+        self.assertIn('.gx-head[data-hfit~="2"] .gx-h1 {', css)
+        self.assertIn("@media (max-width: 1279.98px) {", read("find.css"))
         # Т3 №17: «Вид» значком — на всех окнах уже 1280 (с «A A A» подпись не влезала на 720 на «крупнее»)
         m2 = re.search(r"@media \(max-width: 1279\.98px\) \{\n(.*?)\n\}", css, re.S)
         self.assertTrue(m2)

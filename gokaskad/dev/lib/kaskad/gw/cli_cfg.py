@@ -330,7 +330,7 @@ def cfg_lines(st, level, doc):
 
 def title_lines(sub, level=None):
     """«Название подписки: «Мамина» (из шаблона «Дом»)» — the name in the app of the card (``sub.title``, CONTRACT §10
-    п. 1: from the user up), where it comes from; none set — no line (the app shows «goKaskad PRO · <имя>»)."""
+    п. 1: from the user up), where it comes from; none set — no line (the app shows «goKaskad K-3 · <имя>»)."""
     t = sub.get("title") if isinstance(sub, dict) and isinstance(sub.get("title"), dict) else {}
     if not isinstance(t.get("value"), str) or not t["value"]:
         return []

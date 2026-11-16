@@ -225,6 +225,8 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual(sb0["plat"], "iPhone и iPad", sb0)
         self.assertGreaterEqual(sb0["apps"], 5, sb0)
         self.assertEqual((sb0["tri"], sb0["oldList"]), (0, False), sb0)
+        # REV-26-sub-2 F4: the owner's caption is in this window too — once, after incy, whole
+        self.assertEqual(sb0["cap"], ["Другие приложения — некоторые выходы могут не работать из-за приложения @1"], sb0)
         self.assertEqual((sb0["hidden"], sb0["token"], sb0["qr"]), (True, False, False), sb0)
         for b in ("Новая ссылка", "Отозвать ссылку"):
             self.assertTrue(any(b in x for x in sb0["btns"]), (b, sb0))         # свои функции окна на месте
@@ -273,15 +275,30 @@ class ChromeTest(unittest.TestCase):
             self.assertLessEqual(g[k]["rowH"], 56, (k, g[k]))
             self.assertEqual((g[k]["scroll"], g[k]["appsIn"]), (0, True), (k, g[k]))
         self.assertEqual(g["s0"]["fakes"], "В магазинах есть подделки с похожими названиями — ставьте приложения только по ссылкам отсюда", g)
+        # координатор 15.11: строка владельца — одной подписью, целиком (не «Некоторые выходы могут не…» в каждой строке):
+        # после incy (вторая в списке), у «Другое» без incy — первой; окно при этом не прокручивается (выше)
+        # первой (incy нет) — без «Другие приложения —»: над ней никого (координатор 15.11)
+        cap = "Другие приложения — некоторые выходы могут не работать из-за приложения"
+        self.assertEqual((g["s0"]["cap"], g["sAnd"]["cap"], g["s3"]["cap"]),
+                         ([cap + " @1"], [cap + " @1"], ["Некоторые выходы могут не работать из-за приложения @0"]), g)
+        # REV-26-sub-2 F1: the row selected by default (incy) shows one line of its note on a PC — the line starts with the
+        # key point: iPhone — the remedy «Нужен Apple ID другой страны», Windows (pre-alpha, unverified) — «Не проверено на
+        # устройстве»; the window still does not scroll. Without the fix: «Нет в российском App Store —…» and
+        # «Предварительная версия (pre-alpha)…»
+        self.assertTrue(g["s0"]["lead"].startswith("Нужен Apple ID другой страны"), g["s0"]["lead"])
+        self.assertTrue(g["sWin"]["lead"].startswith("Не проверено на устройстве"), g["sWin"]["lead"])
+        self.assertEqual((g["sWin"]["scroll"], g["sWin"]["appsIn"], g["sWin"]["cap"]), (0, True, [cap + " @1"]), g["sWin"])
         # подвал: слева пометка с замком, «Закрыть» справа (у ключа — своя пометка)
         self.assertEqual((g["s0"]["foot"], g["s0"]["lock"], g["s0"]["closeRight"]), ("Ссылка подписки — показывайте только самому пользователю.", True, True), g)
-        self.assertEqual(g["s1"]["foot"], "Здесь ключ — показывайте только самому пользователю. Панель его не хранит.", g)
+        self.assertEqual(g["s1"]["foot"], "Здесь ключ — показывайте только самому пользователю: с ним подключится любой.", g)
         e = self.r["giveEn"]
         self.assertEqual((e["title"], e["sub"]), ("How to connect “Mom’s phone”?", "Mom · 2 devices · WireGuard, AmneziaWG 2.0, AmneziaWG 3.1, VLESS"), e)
         self.assertEqual(e["plats"], "iPhone & iPad*|Android|Android TV|Windows|macOS|Linux|Other", e)
-        self.assertTrue(e["apps"].startswith("Karing+rec|"), e)
+        self.assertTrue(e["apps"].startswith("incy+rec|Karing|"), e)                 # owner 15.11: incy, then Karing
         self.assertEqual((e["rowH"] <= 56, e["scroll"], e["appsIn"]), (True, 0, True), e)
         self.assertEqual(e["fakes"], "The stores have fakes with similar names — install the apps only via the links here", e)
+        self.assertEqual(e["cap"], ["Other apps — some exits may not work because of the app @1"], e)
+        self.assertTrue(e["lead"].startswith("Needs a foreign Apple ID"), e["lead"])          # F1, EN
         self.assertEqual(e["foot"], "This is a subscription link — show it only to the user.", e)
         # 3.3.7.16 АБ (С4): у «Mom» свой рецепт «Family» — строка «Протокол» показывает его по порядку
         self.assertEqual(e["proto"], "“Family”: VLESS, AmneziaWG 3.1", e)

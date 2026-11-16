@@ -54,7 +54,7 @@ printf '%s' "$o" | grep -q 'The gateway is a protocol translator' && printf '%s'
   && printf '%s' "$o" | grep -q 'PPTP encryption is weak' && printf '%s' "$o" | grep -q '1) Check PPTP' \
   && printf '%s' "$o" | grep -q 'WireGuard *51820/udp *in use → will take 38211' && printf '%s' "$o" | grep -q 'AmneziaWG 3.1 does not work here: no core' \
   && printf '%s' "$o" | grep -q 'A port is a number from 1 to 65535.' && printf '%s' "$o" | grep -q 'Skip WireGuard' \
-  && printf '%s' "$o" | grep -q '1) Kaskad picks a port  2) Enter a port  3) Skip AmneziaWG 2.0' && printf '%s' "$o" | grep -q 'AmneziaWG 2.0 skipped.' \
+  && printf '%s' "$o" | grep -q '1) goKaskad K-3 picks a port  2) Enter a port  3) Skip AmneziaWG 2.0' && printf '%s' "$o" | grep -q 'AmneziaWG 2.0 skipped.' \
   && printf '%s' "$o" | grep -q 'The previous port and keys are back' && printf '%s' "$o" | grep -q 'L2TP/IPsec (accel-ppp is built from source — up to two minutes) … ✓' \
   && printf '%s' "$o" | grep -q '\[OK\] Gateway is on: network 10.77.0.0/16, client address 203.0.113.10.' \
   && printf '%s' "$o" | grep -q 'WireGuard .* working · devices 1, sessions 0' && printf '%s' "$o" | grep -q 'FIRST-DEVICE' \
@@ -100,7 +100,7 @@ t_en_re() { K3_TEST_TTY=1; k3_gw_reenable; K3_FRESH=0; : > "$K3_GW_OFFER_MARK"; 
             k3_gw_menu() { echo "GW-MENU"; }; clear() { :; }; K3_PAUSE_SEC=0 k3_gw_offer_fresh; }
 o=$(printf '2\n' | en t_en_re 2>&1 | strip)
 en_clean "включить снова, предложение после установки" "$o"
-printf '%s' "$o" | grep -q 'The gateway is on again.' && printf '%s' "$o" | grep -q "Kaskad $CUR: phones and routers" \
+printf '%s' "$o" | grep -q 'The gateway is on again.' && printf '%s' "$o" | grep -q "goKaskad K-3 $CUR: phones and routers" \
   && printf '%s' "$o" | grep -q '2) No, later' && printf '%s' "$o" | grep -q 'You can connect them later' \
   && ok "включить снова и предложение шлюза после установки — по-английски" || bad "предложение после установки" "$o"
 

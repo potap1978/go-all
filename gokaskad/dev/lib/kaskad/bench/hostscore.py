@@ -257,6 +257,51 @@ def offline_spans(events):
     return out
 
 
+def noexit_spans(events, group="main"):
+    """[(ts, key, args)] of group_last_step / group_restored, oldest first -> [(down, up | None)] of ``group`` (HUNT-user
+    U-4: the days its devices had no working exit — «Основная», where every device without a route of its own goes; it
+    is never deleted, so a span left open is still open). A restored without its last step (before the rows read) —
+    from its ``after_s``; a last step again (another step, a restart) — the same span."""
+    out, cur = [], None
+    for ts, key, args in sorted(events, key=lambda e: e[0]):
+        args = args if isinstance(args, dict) else {}
+        if key not in ("group_last_step", "group_restored") or args.get("group") != group:
+            continue
+        if key == "group_last_step":
+            if cur is None:
+                cur = ts
+        else:
+            after = _num(args.get("after_s"))
+            start = cur if cur is not None else (ts - after if after is not None and after > 0 else None)
+            if start is not None and ts > start:
+                out.append((start, ts))
+            cur = None
+    if cur is not None:
+        out.append((cur, None))
+    return out
+
+
+def main_down_now():
+    """Since when devices of «Основная» have no working exit now, by the collector's tick: None — none has (or no live
+    data), 0 — some have, the time unknown. Read by the devices (``no_exit`` of live.json, ``group`` "main"), not by
+    the step of the group: «Основная» stays on its last step with no device left in it (moved to another group, as the
+    panel advises, deleted or paused) and no group_restored ever comes (REV-26-user С-1) — every day after it would be
+    red. A span of ``noexit_spans`` left open counts up to now only while confirmed: an open one the collector does not
+    confirm also lost its group_restored (pins.json forgotten by a reinstall)."""
+    from .. import paths, snapshot
+    try:
+        doc = snapshot.read_json(paths.live_json())
+    except Exception:                                # noqa: BLE001 — no confirmation
+        return None
+    ne = (doc if isinstance(doc, dict) else {}).get("no_exit")
+    ne = [v for v in (ne.values() if isinstance(ne, dict) else ()) if isinstance(v, dict) and v.get("group") == "main"
+          and v.get("step") in ("last_block", "last_direct")]
+    if not ne:
+        return None
+    since = [s for s in (_num(v.get("since")) for v in ne) if s is not None and s > 0]
+    return int(min(since)) if since else 0
+
+
 def _hhmm(ts, z=None):
     return time.strftime("%H:%M", tz.local(ts, z))
 
@@ -300,7 +345,7 @@ def reason_msg(reason):
     a = dict(reason.get("args") or {})
     code = reason["code"]
     kw = {}
-    if code in ("offline", "alarm", "warn"):
+    if code in ("offline", "no_exit", "alarm", "warn"):
         kw["min"] = fmt_num(a.get("min") or 0)
     elif code == "loss":
         kw.update(pct=fmt_num(a.get("pct") or 0, digits=1), thr=fmt_num(a.get("thr") or 0))
@@ -339,6 +384,14 @@ PING_SEL = ("anchor", "ts", "n", "lost", "runs", "rtt_med", "rtt_p90", "jit", "j
 HOST_SEL = ("ts", "n", "busy", "busy_max", "steal", "mem_avail_min", "disk", "disk_free", "warn_min", "alarm_min")
 
 
+EVENT_KINDS = ("node_offline", "node_online", "group_last_step", "group_restored")
+_FEED = "gw_live.event."          # the prefix of the key of a published event (its words in the catalog)
+
+
+def _kind(key):
+    return key[len(_FEED):] if isinstance(key, str) and key.startswith(_FEED) else key
+
+
 def read(lo, hi):
     """The rows of metrics.db in [lo, hi): {"ok", "ping", "ping_m10", "host", "steal", "canary", "events", "people",
     "first"}; first — the ts of the oldest row of host_h1 / host_m10 in the whole base (the age of the history: the
@@ -367,9 +420,12 @@ def read(lo, hi):
         out["steal"] = [(r["ts"], r["steal"]) for r in out["host"] if r["ts"] < first] + list(m10)
         out["canary"] = [tuple(r) for r in q("SELECT ts, canary_ms, busy FROM host_m10 WHERE (n > 0 OR "
                                              "canary_ms IS NOT NULL) AND ts >= ? AND ts < ?", lo, hi)]
-        out["events"] = [(ts, k, _json(a)) for ts, k, a in q(
-            "SELECT ts, key, args FROM events WHERE key IN ('node_offline', 'node_online') AND ts >= ? AND ts < ? "
-            "ORDER BY ts", lo - 7 * DAY, hi)]
+        # the collector stores a published event under the key of its words («gw_live.event.node_offline», collect.
+        # _published) — read both: by the bare kind no outage of a node was ever counted (HUNT-user U-4)
+        keys = EVENT_KINDS + tuple(_FEED + k for k in EVENT_KINDS)
+        out["events"] = [(ts, _kind(k), _json(a)) for ts, k, a in q(
+            "SELECT ts, key, args FROM events WHERE key IN (%s) AND ts >= ? AND ts < ? ORDER BY ts"
+            % ", ".join("?" * len(keys)), *(keys + (lo - 7 * DAY, hi)))]
         old = [r[0] for t in ("host_h1", "host_m10") for r in q("SELECT MIN(ts) FROM %s" % t) if r[0] is not None]
         out["first"] = min(old) if old else None
         out["ok"] = True
@@ -434,6 +490,13 @@ class Ctx(object):
         self.runs, self.epochs, self.events = smp["runs"], smp["epochs"], smp["events"]
         self.rows = read(self.now - SPAN, self.now + 1)
         self.spans = offline_spans(self.rows["events"])
+        self.noexit = noexit_spans(self.rows["events"])
+        down = main_down_now()
+        if self.noexit and self.noexit[-1][1] is None and down is None:
+            self.noexit = self.noexit[:-1]          # no device of it without an exit now: not «без выхода» up to now
+        elif down and not (self.noexit and self.noexit[-1][1] is None):
+            # its group_last_step older than the rows read: since when the collector says (never before a closed one)
+            self.noexit.append((max([down] + [b for _, b in self.noexit[-1:]]), None))
         self._views, self._wins = {}, {}
         self.rows["ping"].sort(key=lambda r: r["ts"])
         self.rows["steal"] = sorted((x for x in self.rows["steal"] if _num(x[1]) is not None), key=lambda x: x[0])
@@ -512,6 +575,7 @@ class Ctx(object):
         full = any(r["status"] in S.GOOD_STATUS and r.get("mode") == "full" and r.get("by") != "auto"
                    and self.day_of(r["ts"]) == day for r in self.runs)
         d = {"hours": len([r for r in host if (_num(r.get("n")) or 0) > 0]), "test": test, "offline_min": off,
+             "noexit_min": int(S.offline_minutes(self.noexit, start, end, now=self.now)),
              "lost": sum(_num(r.get("lost")) or 0 for r in node), "n": sum(_num(r.get("n")) or 0 for r in node),
              "alarm_min": sum(_num(r.get("alarm_min")) or 0 for r in host),
              "warn_min": sum(_num(r.get("warn_min")) or 0 for r in host)}
@@ -768,9 +832,9 @@ def day_doc(spec, day, now=None, z=None, rule=None):
     reason = entry["reason"]
     if reason:
         win = None
-        if reason["code"] == "offline":
+        if reason["code"] in ("offline", "no_exit"):
             sp = [(max(a, x["start"]), min(b if b is not None else min(x["end"], cx.now), x["end"]))
-                  for a, b in cx.spans]
+                  for a, b in (cx.spans if reason["code"] == "offline" else cx.noexit)]
             sp = [s for s in sp if s[1] > s[0]]
             if sp:
                 a, b = max(sp, key=lambda s: s[1] - s[0])

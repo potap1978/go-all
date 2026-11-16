@@ -40,5 +40,27 @@ class SafeStdoutTest(unittest.TestCase):
             r = subprocess.run([sys.executable, "-I", "-c", code % (lib, call)], env=env, capture_output=True, timeout=60)
             self.assertEqual(r.stdout, want, (call, r.stderr))
 
+    def test_the_version_a_parser_reads(self):
+        # REV-26-last A3: «kaskadctl version» went from 2 words («Kaskad 3.3.7.25») to 3 («goKaskad K-3 3.3.7.26»).
+        # Who reads it: tools/k3_install_test.sh (the whole line), the live smoke check (the first dotted number);
+        # MCP and the rest take --json; install.sh only its exit code; goInstaller and the migration read
+        # KASKAD_VERSION= of the file. No one takes the 2nd word. The version is the last word and the only number
+        import json
+        import re
+        from kaskad import __version__
+        lib = os.path.join(ROOT, "lib")
+        code = ("import runpy, sys; sys.path.insert(0, %r); sys.argv = ['kaskadctl', 'version'] + sys.argv[1:]; "
+                "runpy.run_module('kaskad', run_name='__main__', alter_sys=True)") % lib
+        out = {}
+        for flag in ("", "--json"):
+            r = subprocess.run([sys.executable, "-I", "-c", code] + ([flag] if flag else []), capture_output=True,
+                               timeout=60, env=dict(os.environ, LC_ALL="C.UTF-8"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out[flag] = r.stdout.decode("utf-8")
+        self.assertEqual(out[""], "goKaskad K-3 %s\n" % __version__)
+        self.assertEqual(out[""].split()[-1], __version__)
+        self.assertEqual(re.findall(r"\b\d+\.\d+\.\d+(?:\.\d+)?\b", out[""]), [__version__])
+        self.assertEqual(json.loads(out["--json"]), {"version": __version__})
+
 if __name__ == "__main__":
     unittest.main()

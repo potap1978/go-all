@@ -111,7 +111,7 @@ class TermsTest(unittest.TestCase):
         # калька «на нём работает панель» → «… — the panel needs it»
         self.assertEqual(hits(r"it runs (the|Quick)|runs on it"), [])
         for k in ("PNL_NO_CORE", "SITE_NO_CORE", "GW_NO_CORE", "QS_NOCORE", "BOT_SSH_SW_NO_LIB"):
-            self.assertRegex(EN[k], r"The Kaskad 3 core is unavailable \(%s\) — .* needs? it\.", k)
+            self.assertRegex(EN[k], r"The goKaskad K-3 core is unavailable \(%s\) — .* needs? it\.", k)
 
     def test_panel_and_address_terms(self):
         self.assertEqual(hits(r"(?i)internet access"), [])

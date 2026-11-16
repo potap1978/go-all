@@ -18,7 +18,11 @@ Endpoints (auth "admin" unless said; every POST/PUT/DELETE of an admin route nee
     GET  session (public)              who am I: {"auth", "via": tunnel|password|link, "password", "public", …}
     POST login (public, X-Kaskad-Admin) {"login"?, "password"} -> cookie; 401 / 429 (Retry-After) / 503
     POST logout (public, X-Kaskad-Admin)
-    GET  /login?t=<token> (public)     one-time link -> 303 "/" (+ cookie) or "/?link=expired" | "/?link=limit"
+    GET  /login?t=<token> (public)     one-time link: a live one -> the page with the button «Войти» (nothing spent,
+                                       panel/linkpage.py, HUNT-security S-1), a dead one -> 303 "/?link=expired" |
+                                       "/?link=limit", a preview robot -> 404
+    POST /login (public, X-Kaskad-Admin) {"t"} — the button: spends the link -> {"ok": true} + cookie; 410 / 429
+                                       {"link": "expired" | "limit"}; a robot, a form post, another site -> 404
     GET  health (public)               {"ok", "version", "uptime", "commands": commands this panel ran}
     GET  overview                      gateway, inbounds, exits, devices (live, null when unknown), forwards (count,
                                        traffic), host, events, warnings, live {ts, age, fresh, starting?}, gen
@@ -120,7 +124,7 @@ from ..gw import addr, awgengine, cfg, exits, exitsubs, inlog, live, model, ops,
 from ..gw import policy_ops as pops
 from ..gw import rev as grev
 from ..i18n import tr
-from . import auth, conf, routes, server, sse
+from . import auth, conf, linkpage, routes, server, sse
 from . import lang as weblang
 from .once import Once, Replay
 from .routes import HttpError, json_response, route
@@ -636,10 +640,15 @@ def logout(req):
 
 @route("GET", r"/login", auth="public")
 def login_link(req):
+    """The one-time link (HUNT-security 2026-11-15 S-1): the GET spends nothing — a live link gets the page with the
+    button, its POST (``login_link_post``) opens the session. A link-preview robot gets the 404 and the link is not even
+    looked at."""
     h = {"Cache-Control": "no-store", "Location": "/"}
     t = req.query.get("t")
     if not t:
         return routes.Response(303, b"", h)
+    if linkpage.robot(req):
+        return linkpage.not_found()
     # the links' own count (auth.LINKS): wrong passwords from this address — over the SSH tunnel it is everybody's
     # 127.0.0.1 — never close the way in by a link the menu or the bot has just given (stand T-G1b, N5)
     key = auth.bucket(req.client_ip)
@@ -647,17 +656,36 @@ def login_link(req):
     if not allowed:
         h["Location"] = "/?link=limit"
         return routes.Response(303, b"", h)
-    if not auth.redeem_link(t):
+    if not auth.link_alive(t):
         h["Location"] = "/?link=expired"
         return routes.Response(303, b"", h)
+    auth.LINKS.refund(key)                              # REV-26 S1-a: a live link counts no try (the POST does)
+    return linkpage.page("panel", t)
+
+
+@route("POST", r"/login", auth="public", csrf=True)
+def login_link_post(req):
+    """The button of the link's page: the only place a one-time link is spent (linkpage.posted: not a robot, JSON,
+    the page's own origin; the server checked X-Kaskad-Admin and Origin before)."""
+    t = linkpage.posted(req)
+    if t is None:
+        return linkpage.not_found()
+    key = auth.bucket(req.client_ip)
+    allowed, _, _ = auth.LINKS.begin(key)
+    if not allowed:
+        return linkpage.answer("limit")
+    if not auth.redeem_link(t):
+        return linkpage.answer("expired")
     auth.LINKS.clear(key)
     old = (req.session or {}).get("token")
     if old:
         auth.SESSIONS.drop(old)
     token = auth.SESSIONS.create("link", req.client_ip)
-    h["Set-Cookie"] = auth.set_cookie(token, req.scheme == "https")
     util.log_tr("journal.panel.login_link", ip=req.client_ip)
-    return routes.Response(303, b"", h)
+    return linkpage.answer(cookie=auth.set_cookie(token, req.scheme == "https"))
+
+
+login_link_post.nojs_page = True                       # REV-26 S1-d: a form post without the script -> linkpage.nojs
 
 
 # ── overview ───────────────────────────────────────────────────────────────
@@ -1622,6 +1650,8 @@ def _people_view(fresh):
         r["user_name"] = names.get(d.get("user"), "")
         r["live"] = ldev.get(d.get("id")) if ldev is not None else None
         r["net"] = nets.get(d.get("id"))
+        if r["net"] and r["net"]["step"] == "last_block":
+            r["net"]["ru_open"] = _ru_open(st, d, ru_nets.get(d.get("id")))
         r.update(_ru_fields(st, d, ru_nets.get(d.get("id"))))
         devs.append(r)
     for u in users:                                     # a person: the step of the worst of his devices
@@ -1642,10 +1672,30 @@ def _people_view(fresh):
 _STEP_ORDER = {"exit": 0, "last_direct": 1, "last_block": 2}
 
 
+def _group_exits(grp):
+    """The exit ids of every tier of a policy group (``assign._tiers``), in order, each once."""
+    from ..gw import assign
+    out = []
+    for t in assign._tiers(grp):
+        for e in t.get("exits") or []:
+            if e not in out:
+                out.append(e)
+    return out
+
+
 def _nets(st, lv):
-    """{device id: {step, group, since, missing}} (§7.9 ``GET /api/gw/people``, §4.4, §7.3): the step of the device by
-    the decision of the collector (``live.no_exit``: on the last step of its group — since when; else ``exit``), its
-    group, ``missing`` — its own route goes to an exit gone from the pool (§2.2). Files only."""
+    """{device id: {step, group, since, missing, empty}} (§7.9 ``GET /api/gw/people``, §4.4, §7.3): the step of the
+    device by the decision of the collector (``live.no_exit``: on the last step of its group — since when; else
+    ``exit``), its group, ``missing`` — its own route goes to an exit gone from the pool (§2.2), ``empty`` — the group
+    has no exit at all. Files only.
+
+    HUNT-user 15.11 (U-10, U-16): the collector writes ``no_exit`` on its next tick, the panel re-reads the people at
+    once after its own change — so what the panel itself just did counts now: an entry of ``no_exit`` for ANOTHER
+    group than the one the route resolves into is stale (the route was changed: «нет выхода» stayed on a device that
+    already went through a working group), and a group with no exit, or with every exit «off» by the states of the
+    decision (``exits.decision``: an exit turned off for the gateway is «off» at once), is on its last step now
+    (``exits._last``: block or direct as the group and the route say), before the collector says so. An «unknown» exit
+    (no check yet) is never taken for a dead one."""
     from ..gw import policy as gpol
     out = {}
     no_exit = ((lv or {}).get("no_exit") or {}) if isinstance(lv, dict) else {}
@@ -1653,19 +1703,44 @@ def _nets(st, lv):
         dec = exits.decision(st)
     except (KaskadError, OSError, ValueError):
         dec = {"states": {}, "policy": gpol.load(st)}
+    states = dec.get("states") or {}
+    read = "rows" in dec                                # the decision was read: its states say «off» for real
     for d in model.devices(st):
         r = model.route_of(st, d)
         if r.get("via") in ("direct", "block"):
             out[d["id"]] = None                         # its own route: not through the exits
             continue
         try:
-            gid, _grp, missing = exits.route_group(st, r, dec)
+            gid, grp, missing = exits.route_group(st, r, dec)
         except (KaskadError, ValueError):
-            gid, missing = None, False
+            gid, grp, missing = None, None, False
         ne = no_exit.get(d["id"]) if isinstance(no_exit.get(d["id"]), dict) else None
-        out[d["id"]] = {"step": ne.get("step") if ne else "exit", "group": (ne or {}).get("group") or gid,
-                        "since": (ne or {}).get("since"), "missing": bool(missing)}
+        if ne and gid and ne.get("group") and ne.get("group") != gid:
+            ne = None                                   # the decision of the route before (U-10)
+        ids = _group_exits(grp) if grp is not None and read else None
+        empty = ids is not None and not ids
+        step = ne.get("step") if ne else "exit"
+        if step == "exit" and ids is not None and all(states.get(e, "off") == "off" for e in ids):
+            step = exits._last(grp, r)                  # nothing in the group can carry it now (U-16, U-7)
+        out[d["id"]] = {"step": step, "group": (ne or {}).get("group") or gid,
+                        "since": (ne or {}).get("since"), "missing": bool(missing), "empty": empty}
     return out
+
+
+def _ru_open(st, d, ru_net):
+    """True — the Russian sites of the device still open while its foreign group is on the block of its last step
+    (HUNT-user 15.11 U-8: «Устройство без интернета» while ya.ru answered): «Россия напрямую» acts for it
+    (``rules.apply.device_rd``: the profile, the lists, the consent ⚠РФ) and its «Российские сайты» go directly or
+    through a Russian group that carries them (``ru_net``: an exit or its last step «direct») — the same rule as
+    ``gw.hooks`` (``ru_open``: the address in gw_live for Russia alone)."""
+    from ..rules import apply as rules_apply
+    try:
+        if not rules_apply.device_rd(st, d):
+            return False
+    except (KaskadError, OSError, ValueError):
+        return False
+    step = (ru_net or {}).get("step")
+    return step in ("direct", "exit", "last_direct")
 
 
 def _ru_nets(st, lv):

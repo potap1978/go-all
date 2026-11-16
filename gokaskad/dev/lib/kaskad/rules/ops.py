@@ -319,6 +319,8 @@ def apply_system(runner=None, lock_timeout=APPLY_LOCK_TIMEOUT):
             try:
                 res["dns"] = dns.apply(st, runner, via_pool=xray.dns_via_pool(st, pool),
                                        direct=exits.direct_needed(st, (dec or {}).get("policy")))
+                if dns.ru_error(res["dns"]):            # 3.3.7.25: said, never raised (its people keep kaskad-dns)
+                    res["warnings"].append(tr("rules.apply.dns", error=dns.ru_error(res["dns"])))
             except KaskadError as e:
                 res["warnings"].append(tr("rules.apply.dns", error=e))
         return res

@@ -1,6 +1,13 @@
 {
  "gw_trace.cat.ads": "реклама и телеметрия",
  "gw_trace.cat.torrent": "торренты",
+ "gw_trace.catname.category-ads": "реклама",
+ "gw_trace.catname.category-geoblock-ru": "сайты, закрытые для России",
+ "gw_trace.catname.category-ru": "российские сайты",
+ "gw_trace.catname.private": "частные адреса",
+ "gw_trace.catname.twitch-ads": "реклама Twitch",
+ "gw_trace.catname.whitelist": "белый список РФ",
+ "gw_trace.catname.win-spy": "телеметрия Windows",
  "gw_trace.dns.no_answer": "DNS не ответил",
  "gw_trace.dns.no_v4": "у домена нет адресов IPv4",
  "gw_trace.dns.nxdomain": "такого домена нет",

@@ -199,7 +199,7 @@ printf '{"ok": true, "pages": [{"user": "u-00000001"}]}\n' > "$FAKE_DIR/page/lis
 : > "$CALLS/kaskadctl.log"; o=$(printf '9\n4\n9\n3\n\n0\n0\n' | lib h3_en k3_gw_page_menu u-00000001 Mom 2>&1)
 en_clean "страница включена, подписка включена" "$o"
 s=$(printf '%s' "$o" | strip)
-printf '%s' "$s" | grep -q '^ 4) Subscription for apps (v2RayTun, Hiddify, incy…)$' && printf '%s' "$s" | grep -q 'enter a number from 1 to 4, 0 — back' \
+printf '%s' "$s" | grep -q '^ 4) Subscription for apps (incy, Karing, v2RayTun…)$' && printf '%s' "$s" | grep -q 'enter a number from 1 to 4, 0 — back' \
   && printf '%s' "$s" | grep -q 'enter a number from 1 to 3, 0 — back' && printf '%s' "$s" | grep -q 'Revoke the subscription? The app will no longer get keys from it.' \
   && ! ctl_log | grep -q 'page sub off' && ok "включённые страница и подписка на английском: пункты, отзыв — по умолчанию «No»" || bad "страница включена на английском" "$(ctl_log) | $s"
 o=$(printf '0\n' | lib h3_ru k3_gw_page_menu u-00000001 Мама 2>&1 | strip)

@@ -61,10 +61,10 @@ class MenuComponentTest(unittest.TestCase):
                      'anchor.setAttribute("aria-expanded", "false")', "pushLayer(entry)", "dropLayer(entry)", "restoreFocus(anchor)",
                      '"ArrowDown"', '"ArrowUp"', '"Home"', '"End"', '"Tab"', 'bd.addEventListener("click"',
                      'window.addEventListener("scroll", onMove, true)', 'window.addEventListener("resize", onMove)', 'box.style.left = "0px"',
-                     "go(o.last ? -1 : 0)", "U.busyWhile(anchor, it.on())", "gx-menu__item--danger"):
+                     "go(o.last ? -1 : 0)", "U.busyWhile(anchor, it.on(), n)", "gx-menu__item--danger"):
             self.assertIn(need, f)
         # фокус возвращается на «⋯» ДО действия: окно действия запомнит её и вернёт фокус туда же
-        self.assertLess(f.index("close(null);"), f.index("U.busyWhile(anchor, it.on())"))
+        self.assertLess(f.index("close(null);"), f.index("U.busyWhile(anchor, it.on(), n)"))
         # Esc — общий обработчик слоёв: верхний слой (меню) закрывается
         self.assertIn('if (ev.key === "Escape" && closeTopLayer()) ev.preventDefault();', self.js)
         # перерисованная карточка: меню старой кнопки закрывается

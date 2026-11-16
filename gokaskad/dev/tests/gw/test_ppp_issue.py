@@ -127,15 +127,15 @@ class WindowsTest(IssueCase):
             return dict(self.item(res, "fields")["body"])["Проверка сервера"], names
         text, names = check("d-win")
         self.assertNotIn("kaskad-ikev2-ca.crt", names)
-        self.assertEqual(text, "сертификат центра Kaskad — внутри скрипта kaskad-ikev2.ps1, отдельного файла не нужно")
+        self.assertEqual(text, "сертификат центра goKaskad K-3 — внутри скрипта kaskad-ikev2.ps1, отдельного файла не нужно")
         self.assertIn("kaskad-ikev2.ps1", names)
         for dev_id in ("d-iphone", "d-mac"):
             text, names = check(dev_id)
-            self.assertEqual(text, "сертификат центра Kaskad — внутри профиля kaskad-ikev2.mobileconfig", dev_id)
+            self.assertEqual(text, "сертификат центра goKaskad K-3 — внутри профиля kaskad-ikev2.mobileconfig", dev_id)
             self.assertIn("kaskad-ikev2.mobileconfig", names)
         for dev_id in ("d-android", "d-lin"):
             text, names = check(dev_id)
-            self.assertEqual(text, "сертификат центра Kaskad, файл kaskad-ikev2-ca.crt", dev_id)
+            self.assertEqual(text, "сертификат центра goKaskad K-3, файл kaskad-ikev2-ca.crt", dev_id)
             self.assertIn("kaskad-ikev2-ca.crt", names)
 
     def test_step_texts_in_the_words_of_every_screen(self):

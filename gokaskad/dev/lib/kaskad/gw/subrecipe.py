@@ -335,7 +335,7 @@ def effective(st, device):
 
 def title(st, user):
     """The name of the subscription of ``user`` in the app, by the field: the title of the user's recipe (own or
-    template), else of the template of his group; None — none (``subscription`` keeps «goKaskad PRO · <name>»). A link
+    template), else of the template of his group; None — none (``subscription`` keeps «goKaskad K-3 · <name>»). A link
     the chain stops at (``_walk``) — no title above it either."""
     starts, ug_of = _starts(st, None, user)
     _got, r, _skipped = _walk(st, starts, ug_of, lambda x: x["title"] is not None)

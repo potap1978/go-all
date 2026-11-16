@@ -321,7 +321,7 @@ window.KASKAD_I18N_ADD_EN["diag"] = {
   "dg.sh.dl": "Download",
   "dg.sh.sendHint": "Opens the phone’s Share sheet: Telegram, messages, mail.",
   "dg.sh.sendNo": "Sending a file isn’t available here — download it and send it yourself.",
-  "dg.sh.fTitle": "My server · Kaskad Pro",
+  "dg.sh.fTitle": "My server · goKaskad K-3",
   "dg.sh.fCond": "checked {part} · {ppl}",
   "dg.sh.fPplYes": "includes the connection to your users",
   "dg.sh.fPplNo": "the connection to your users is not measured",

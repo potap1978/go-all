@@ -55,7 +55,7 @@
   const NODE_SETTLE_MS = 180000;                     // Н-101: после «Готово» выходы, что ещё проверяются, ждём не дольше
   let cur = null;                                                    // одно окно за раз
 
-  const fresh = (W) => Object.assign(W, { sid: null, st: null, node: null, went: false, byNode: false, err: "", busyHost: "", seq: (W.seq || 0) + 1,
+  const fresh = (W) => Object.assign(W, { sid: null, st: null, node: null, went: false, byNode: false, err: "", busyHost: "", seq: (W.seq || 0) + 1, pwShow: false,
     choice: { products: freeProducts({}), take: null, ga_mode: "lite", gv_mode: "pro", domain: "", families: null, group: "", shield: { scan: true, vk: true },
       gv_panel_port: "", gv_sub_port: "", ga_port: "", ga_dns: "", addr4: "", addr6: "", accept_terms: false }, more: false, access: null });
 
@@ -116,27 +116,126 @@
   const busyLine = (text) => el("div", { class: "gx-busy", role: "status" }, el("span", { class: "gx-spin" }),
     el("div", { class: "gx-busy__b" }, el("div", { class: "gx-busy__t", text })));
   const lastLine = (st) => arr(st && st.lines).slice(-1)[0] || t("nw.working");
-  const codeOf = (st) => (st && st.code && st.code !== "E_USAGE" ? String(st.code) : "");
-  const refusal = (st, text) => U.al("danger", st.text || st.message || t("nw.failed"), text || "", { code: codeOf(st), role: "alert" });
+  // stand 3.3.7.23 §5a: «the address is already a node» / «the product is already there» are not failures — their words
+  // say what is on the node and what to do; the raw code under them (E_PRODUCT_PRESENT) told the person nothing
+  const codeOf = (st) => (st && st.code && ["E_USAGE", "E_NODE_PRESENT", "E_PRODUCT_PRESENT"].indexOf(String(st.code)) < 0 ? String(st.code) : "");
+  // stand 3.3.7.23 §5e: a refusal by Kaskad's own record of the address (st.record — the server) — «Удалить ноду» opens
+  // the panel's dialog of that node (its choice and confirmation); the wizard has no such dialog (no H.delNode)
+  const refusal = (st, text) => U.al("danger", st.text || st.message || t("nw.failed"), text || "", { code: codeOf(st), role: "alert",
+    btns: typeof st.record === "string" && H && typeof H.delNode === "function" ? [dropBtn(st.record)] : [] });
+  // review D-a: while that node is being deleted (after its choice; tens of seconds) the button is off — one deletion
+  const dropBtn = (id) => { const b = U.btn(t("nd.del"), "dsoft", () => dropRecord(id)); if (cur && cur.dropping === id) b.disabled = true; return b; };
   const hostOf = (W) => (W.st && W.st.host) || W.host;
+  // the panel's stream mode (stream.js); the wizard has none — false
+  const streamOn = () => !!(typeof window !== "undefined" && window.KaskadStream && window.KaskadStream.on);
   // «ssh-ed25519» → «ED25519»; отпечаток — группами по 7 знаков (Н-2), коротко — начало и конец (Н-3)
   const keyType = (k) => String(k || "").replace(/^ssh-/, "").replace(/^ecdsa-sha2-.*$/, "ecdsa").toUpperCase();
   const fpBody = (fp) => String(fp || "").replace(/^SHA256:/, "");
   const fpGroups = (fp) => "SHA256: " + (fpBody(fp).match(/.{1,7}/g) || []).join(" ");
   const fpShort = (fp) => { const b = fpBody(fp); return "SHA256:" + (b.length > 9 ? b.slice(0, 4) + "…" + b.slice(-3) : b); };
 
+  // NODE-STILL (3.3.7.22): the poll of the session answers every ≤ 4 s even when nothing changed (wait_change, demo
+  // mock: 0.7 s) and the node list every 2 s. A frame that shows the same as the one on screen keeps the nodes on
+  // screen: what a person types (the root password is in no state — a new field was empty), focus, caret, scroll of
+  // the body, no jump of the window. Same, node by node (sameNode): tag, attributes and text as the new node — as the
+  // node on screen shows them, or as the last frame built them there (W.last: what changed on screen came from
+  // elsewhere — «Режим стрима» masks addresses, an extension tags a field, a copy button ticks); a field — the value
+  // it was built with is still wanted, or the state took what is typed (trimmed too); a node marked _live (the clock
+  // and the joke of step 3) differs by its text only — that is put in place. Anything else — the frame is new, as
+  // before (its handlers see the new state).
+  const FORM = { INPUT: 1, TEXTAREA: 1, SELECT: 1 };
+  const valOf = (n) => (n.type === "checkbox" || n.type === "radio" ? n.checked : n.value);
+  let PEND = [];                                                     // what a kept frame puts in place: [node, "kv" | "text", value]
+  function snap(n) {                                                 // what a frame built: tags, attributes, texts (a copy of the
+    if (n.nodeType !== 1) return { t: n.nodeType, n: n.nodeName, d: n.nodeValue };   // nodes would load an img or a video)
+    const a = new Map();
+    for (const x of n.attributes) a.set(x.name, x.value);
+    return { t: 1, n: n.nodeName, a, k: Array.from(n.childNodes, snap) };
+  }
+  function looks(a, b) {                                             // the node on screen itself (not its children) shows the same
+    if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return false;
+    if (a.nodeType !== 1) return a.nodeValue === b.nodeValue;
+    const bt = b.attributes;
+    if (a.attributes.length !== bt.length) return false;
+    for (const x of bt) if (a.getAttributeNS(x.namespaceURI, x.localName) !== x.value) return false;
+    return true;
+  }
+  function built(s, b) {                                             // the same — as the last frame built it there (s: its snap)
+    if (!s || s.t !== b.nodeType || s.n !== b.nodeName) return false;
+    if (s.t !== 1) return s.d === b.nodeValue;
+    const bt = b.attributes;
+    if (s.a.size !== bt.length) return false;
+    for (const x of bt) if (s.a.get(x.name) !== x.value) return false;
+    return true;
+  }
+  function builtDeep(s, b) {
+    if (!built(s, b)) return false;
+    if (s.t !== 1) return true;
+    const bk = b.childNodes;
+    if (s.k.length !== bk.length) return false;
+    for (let i = 0; i < bk.length; i++) if (!builtDeep(s.k[i], bk[i])) return false;
+    return true;
+  }
+  function inert(b) {                                                // no field and no _live node inside
+    if (b.nodeType !== 1) return true;
+    if (FORM[b.nodeName] || b._live || b.querySelector("input, textarea, select")) return false;
+    for (const x of b.getElementsByTagName("*")) if (x._live) return false;
+    return true;
+  }
+  // a — on screen, s — the snap of what the last frame built there (null: unknown), b — the new one
+  function sameNode(a, s, b) {
+    const mark = PEND.length;
+    if (looks(a, b) || (a.nodeType === b.nodeType && a.nodeName === b.nodeName && built(s, b))) {
+      let ok = true;
+      if (FORM[a.nodeName]) {
+        const want = valOf(b), now = valOf(a);
+        ok = a._kv === want || want === now || (typeof now === "string" && want === now.trim());
+        if (ok) PEND.push([a, "kv", want]);
+      }
+      if (ok && b._live) { PEND.push([a, "text", b.textContent]); return true; }
+      if (ok && (a.nodeType !== 1 || sameKids(a.childNodes, s && s.t === 1 ? s.k : null, b.childNodes))) return true;
+      PEND.length = mark;
+    }
+    // the node on screen was changed by something else (a copy tick, an extension) and the frame builds what it built
+    return !!s && builtDeep(s, b) && inert(b);
+  }
+  function sameKids(ak, sk, bk) {
+    if (sk && sk.length !== bk.length) sk = null;
+    if (ak.length !== bk.length) {                                   // children put there by something else: as built — kept
+      if (!sk) return false;
+      for (let i = 0; i < bk.length; i++) if (!(builtDeep(sk[i], bk[i]) && inert(bk[i]))) return false;
+      return true;
+    }
+    for (let i = 0; i < bk.length; i++) if (!sameNode(ak[i], sk ? sk[i] : null, bk[i])) return false;
+    return true;
+  }
   function draw(W) {
     if (!W.d.box.isConnected) return;
+    if (!W.st || W.st.step !== "password") W.pwShow = false;        // «Показать» lives on the password step only
     const n = stepOf(W);
     const host = n > 1 ? hostOf(W) : "";
-    if (W.subEl) { W.subEl.textContent = host; W.subEl.hidden = !host; }
+    if (W.subEl && W.subTo !== host) { W.subTo = host; W.subEl.textContent = host; }   // what was written, not the masked text
+    if (W.subEl && W.subEl.hidden !== !host) W.subEl.hidden = !host;
     const body = [strip(n, takingOf(W))];
     let foot = [];
     if (n === 1) foot = step1(W, body);
     else if (n === 2) foot = step2(W, body);
     else foot = step3(W, body);
-    W.d.body.replaceChildren(...body.filter(Boolean));
-    W.d.setFoot(foot);
+    const kids = body.filter(Boolean), feet = (foot || []).filter(Boolean), last = W.last || { body: null, foot: null };
+    W.last = { body: kids.map(snap), foot: feet.map(snap) };         // this frame as built — before the screen (stream) changes it
+    PEND = [];
+    const ak = W.d.body.childNodes, af = W.d.foot.childNodes;       // body and foot hold what draw put there: the same count
+    if (ak.length === kids.length && af.length === feet.length && sameKids(ak, last.body, kids) && sameKids(af, last.foot, feet)) {
+      for (const [x, what, v] of PEND) {
+        if (what === "kv") x._kv = v;
+        else if (v !== (x._liveTo !== undefined ? x._liveTo : x.textContent)) { x._liveTo = v; x.textContent = v; }
+      }
+    } else {
+      W.d.body.replaceChildren(...kids);
+      W.d.setFoot(feet);
+      for (const box of [W.d.body, W.d.foot]) for (const x of box.querySelectorAll("input, textarea, select")) x._kv = valOf(x);   // the values built
+    }
+    PEND = [];
     // Н-138 (круг 16): окно показывает отказ ноды (неверный пароль) — метка «нужна помощь» в шапке о том же не горит
     if (refusedHost() && H.onRefused) H.onRefused();
   }
@@ -151,7 +250,7 @@
     const cancel = U.btn(t("c.cancel"), "tertiary", () => W.d.close(), { md: true });
     if (!st || FINAL.indexOf(st.step) >= 0) {
       let go = null;
-      const addr = U.input({ ph: t("nw.addrPh"), value: W.host, mono: true, aria: t("nw.addr"), onInput: (v) => { W.host = v.trim(); if (go) go.disabled = !W.host; },
+      const addr = U.input({ ph: t("nw.addrPh"), value: W.host, mono: true, aria: t("nw.addr"), onInput: (v) => { W.host = v.trim(); if (go) go.disabled = !W.host || !!W.dropping; },
         onEnter: () => { if (go && !go.disabled) go.click(); } });
       body.push(U.field(t("nw.addr"), addr));
       const other = U.btn(t(W.other ? "nw.otherHide" : "nw.other"), "link", () => { W.other = !W.other; draw(W); });
@@ -163,16 +262,18 @@
           { title: t("nw.authKey"), on: W.auth === "key", pick: () => { W.auth = "key"; draw(W); } }], { aria: t("nw.auth") }));
       }
       if (st && st.step !== "cancelled") body.push(refusal(st));
+      if (st && W.dropping && st.record === W.dropping) body.push(busyLine(t("nw.dropping")));   // review D-a
       if (W.busyHost) body.push(U.al("warning", t("nw.busy", { host: W.busyHost }), "", { btns: [U.btn(t("nw.cancelOther"), "tertiary", () => cancelOther(W))] }));
       if (W.err) body.push(U.al("danger", W.err, ""));
       // U.btn с dis не вешает обработчик — кнопку включаем и выключаем свойством disabled
       go = U.btn(t("nw.next"), "primary", () => start(W), { md: true });
-      go.disabled = !W.host;
+      go.disabled = !W.host || !!W.dropping;
       return [go];
     }
     const port = Number(st.port) && Number(st.port) !== 22 ? ":" + st.port : "";
     const addrRow = { k: t("nw.addr"), v: hostOf(W) + port, mono: true, btns: [U.btn(t("nw.change"), "link", () => change(W))] };
-    const keyRow = st.fp && st.step !== "fp" ? { k: t("nw.keyOf"), v: fpShort(st.fp), mono: true, s: t("nw.keyOk") } : null;
+    // review D-b: the short form of the key is masked in stream mode as the full one at «Сверьте» (sec)
+    const keyRow = st.fp && st.step !== "fp" ? { k: t("nw.keyOf"), v: fpShort(st.fp), mono: true, s: t("nw.keyOk"), sec: "stm.w.fp" } : null;
     if (st.step === "fp") {                                         // Н-2: отпечаток, пароля ещё нет
       body.push(U.kv([addrRow]), lab(t("nw.fpCheck")),
         U.kv([{ k: t("nw.fpOf", { type: keyType(st.key_type) }), v: fpGroups(st.fp), mono: true, wrap: true, sec: "stm.w.fp", copy: st.fp }]),
@@ -183,15 +284,20 @@
     if (st.step === "password") {                                   // Н-3: ключ сверен, поле пароля
       body.push(U.kv([addrRow, keyRow]));
       let send = null;
-      const pw = U.input({ type: "password", ac: "off", aria: t("nw.password"), onEnter: () => { if (send) send.click(); } });
-      const eye = U.btn(t("nw.show"), "ghost", () => {
-        const show = pw.type === "password";
-        pw.type = show ? "text" : "password";
-        eye.replaceChildren(document.createTextNode(t(show ? "nw.hide" : "nw.show")));
+      // stand 3.3.7.23 §5c: stream mode — the root password is never shown on screen: no «Показать», always dots
+      // (the window masks the address the same way; turning the mode on closes the window — streamChanged)
+      const sm = streamOn();
+      if (sm) W.pwShow = false;
+      // shown or not — in W (NODE-STILL): the next frame of the poll is the same and keeps the field with what is typed
+      const pw = U.input({ type: W.pwShow ? "text" : "password", ac: "off", aria: t("nw.password"), onEnter: () => { if (send) send.click(); } });
+      const eye = sm ? null : U.btn(t(W.pwShow ? "nw.hide" : "nw.show"), "ghost", () => {
+        W.pwShow = pw.type === "password";
+        pw.type = W.pwShow ? "text" : "password";
+        eye.replaceChildren(document.createTextNode(t(W.pwShow ? "nw.hide" : "nw.show")));
       }, { md: true });
       body.push(U.field(t("nw.password"), pw, { btns: [eye] }));
       if (W.err) body.push(U.al("danger", W.err, ""));
-      send = U.btn(t("nw.next"), "primary", () => { const v = pw.value; pw.value = ""; pw.type = "password"; return password(W, v); }, { md: true });
+      send = U.btn(t("nw.next"), "primary", () => { const v = pw.value; pw.value = ""; pw.type = "password"; W.pwShow = false; return password(W, v); }, { md: true });
       setTimeout(() => { if (pw.isConnected && !H.isPhone()) pw.focus(); }, 30);
       return [cancel, send];
     }
@@ -400,9 +506,14 @@
       body.push(n && n.text ? U.al("danger", n.text, "", { code: n.code || "", role: "alert", btns: [retry] }) : refusal(st || {}));
     } else if (!done) {
       const jk = JOKES[r.stage] || JOKES[1];
-      body.push(U.p(t(jk[Math.floor((Date.now() - W.at) / 6000) % jk.length]), { center: true }));
+      // the joke and the clock change with time, not with the state: put in place (_live, NODE-STILL), the frame stays
+      const joke = U.p(t(jk[Math.floor((Date.now() - W.at) / 6000) % jk.length]), { center: true });
+      joke._live = true;
+      body.push(joke);
       const sec = r.since ? Math.max(0, Math.round(Date.now() / 1000 - r.since)) : null;
-      body.push(el("small", { class: "gx-small", text: [r.fact, sec !== null ? t("nw.for", { t: H.fmtDur(sec) }) : ""].filter(Boolean).join(" · ") }));
+      const clock = el("small", { class: "gx-small", text: [r.fact, sec !== null ? t("nw.for", { t: H.fmtDur(sec) }) : ""].filter(Boolean).join(" · ") });
+      clock._live = true;
+      body.push(clock);
     }
     const CHIP = { up: ["nw.xUp", "success"], down: ["nw.xDown", "danger"], check: ["nw.xCheck", "default"], wait: ["nw.xWait", "default"] };
     if (xs.length) body.push(U.list(xs.map((x) => ({ title: x.name, chips: [U.chip(t(CHIP[x.st][0]), CHIP[x.st][1])] }))));
@@ -432,6 +543,7 @@
   const bad = (W, e) => { W.err = (e && e.message) || t("nw.failed"); draw(W); };
   async function start(W) {
     W.err = "";
+    W.pwShow = false;                                // a new session: the root password field starts hidden
     let r;
     try {
       r = await N.add({ host: W.host, port: Number(W.port) || 22, auth: W.auth });
@@ -454,6 +566,26 @@
   }
   // «Проверить снова» после отказа пробы (Н-7): новая сессия на тот же адрес — отпечаток и вход заново
   function again(W) { fresh(W); draw(W); return start(W); }
+  // §5e: «Удалить ноду» of the refusal — the record went (H.delNode -> true): the refusal is no longer so, the window is
+  // back at the address (kept) and «Дальше»; the record stayed (cancelled, refused) — the refusal stays as it is.
+  // Review D-a: from the choice to the end (tens of seconds) — «Удаляю ноду…», the button off (no second press); a
+  // failure — the refusal back, with the error under it
+  async function dropRecord(id) {
+    const W = cur;
+    if (!W || W.dropTry) return;                    // one at a time: from the press (its choice too) to the end
+    W.dropTry = true;
+    const live = () => cur === W && W.d.box.isConnected;
+    const why = (e) => { W.err = (e && e.message) || t("nw.failed"); };
+    let gone = false;
+    try {
+      gone = (await H.delNode(id, { onGo: () => { W.dropping = id; W.err = ""; if (live()) draw(W); }, onFail: why })) === true;
+    } catch (e) { why(e); }
+    const was = !!W.dropping;
+    W.dropping = null;
+    W.dropTry = false;
+    if (!live()) return;
+    if (gone && W.st && W.st.step === "refused" && W.st.record === id) { fresh(W); draw(W); } else if (was || W.err) draw(W);
+  }
   async function cancelOther(W) {
     try { await N.cancel({ other: true }); W.busyHost = ""; draw(W); } catch (e) { bad(W, e); }
   }
@@ -553,7 +685,8 @@
       const pol = K.R.policy && K.R.policy.data && !K.R.policy.missing ? arr(K.R.policy.data.policy && K.R.policy.data.policy.groups) : [];
       return pol.filter((g) => g.role !== "ru").map((g) => ({ v: g.id, l: String(g.name || g.label || g.id) }));
     },
-    onClosed: () => K.load("nodes"), onRefused: () => { if (K.ndWinSeen) K.ndWinSeen(); } });
+    onClosed: () => K.load("nodes"), onRefused: () => { if (K.ndWinSeen) K.ndWinSeen(); },
+    delNode: K.ndDelId ? (id, o) => K.ndDelId(id, o) : null });
   window.KaskadNodeAdd = { open, close: () => { if (cur) cur.d.close(); }, isOpen: () => !!cur, refusedHost };
   const K = window.KaskadPanel;
   if (!K) return;

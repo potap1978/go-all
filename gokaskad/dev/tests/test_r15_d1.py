@@ -124,7 +124,9 @@ class WindowMarkupTest(unittest.TestCase):
         self.assertIn('K.icon(r.glyph || (r.tone === "danger" ? "circle-exclamation"', ovb)
         # П1: колонка имени шире при пометках, слова целиком или значок
         self.assertIn('if (list.querySelector(".gx-xt__nl > .gx-wait")) { tb.classList.add("kk-pp-wait"); psWaitFit(tb); }', self.app)
-        self.assertIn(".kk-dn--md .gx-xt--k1.kk-pp-wait > * { --pnw: clamp(15.5rem, 100cqw - 18.625rem - 300px, 19.5rem); }", self.css)
+        # stand 3.3.7.23 §4a: and half of the table over 1100 px (tests/test_users_hint_rows.py)
+        self.assertIn(".kk-dn--md .gx-xt--k1.kk-pp-wait > * { --pnw: clamp(15.5rem, min(100cqw - 18.625rem - 300px, "
+                      "19.5rem + max(0px, 100cqw - 1100px) / 2), 30rem); }", self.css)
         self.assertIn(".kk-dn--md .gx-xt--k1.kk-pp-wait, .kk-dn--lg .gx-xt--k1.kk-pp-wait { --cc-min: 96; }", self.css)
         self.assertIn(".gx-chip.gx-wait.is-icon > .gx-wait__t { display: none; }", self.css)
         # П2: телефон — короче словом, как в таблице

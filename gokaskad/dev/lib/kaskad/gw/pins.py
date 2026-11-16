@@ -6,7 +6,7 @@ pins.json — by group (SPEC-groups §2.7)::
     {"version": 1, "saved": <ts>,
      "groups": {"<gid>": {"pins": {"<device id>": {"exit", "tier", "since", "why"}},
                           "tier_good_since": {"<tier id>": <ts>}, "active_tier": "<tier id>"|null,
-                          "last_step": null|"direct"|"block", "told_tier": "<tier id>"|null}},
+                          "last_step": null|"direct"|"block", "last_since": <ts>|null, "told_tier": "<tier id>"|null}},
      "gw_all": "gx-<exit id>"|null}
 
 Only the collector writes it (``Store``), at once in the tick where the pins changed, before the state lock is let go:
@@ -17,8 +17,15 @@ collector»: ``handover_file`` (the routes of a key that leaves the pool go to i
 file under the state lock; ``Store.doc`` sees the new file and takes it.
 
 Clock jumps (a VPS without RTC, NTP after boot): the times in the files are only for people; on reading they are
-clamped (``since``, ``tier_good_since`` ≤ now; the snapshot of states — ``clamp_states``), so a jump back neither
-keeps an exit «removed» for hours nor stops the return to the primary tier.
+clamped (``since``, ``tier_good_since``, ``last_since`` ≤ now; the snapshot of states — ``clamp_states``), so a jump
+back neither keeps an exit «removed» for hours nor stops the return to the primary tier.
+
+``last_since`` — since when the group stands on its last step with devices on it (``assign``): kept in the file so a
+restart of the collector (an update, a reboot) neither moves «с ЧЧ:ММ» of the panel and the CLI to the restart nor tells
+the feed «последний шаг» again (FIND-scheme 14.11 F4). A file without it (an earlier version): the first tick takes
+when the group's exits went down (``assign._down_since``, 2h of 3.3.7.25), not its own time, and tells the feed
+nothing again (``assign._told_last``, HUNT-code 15.11 F1). Not a part of the
+decision (``decision_key``).
 
 traffic.json — ``{"version": 1, "exits": {"<exit id>": {"day", "day_bytes", "period_start", "period_bytes",
 "last": {"rx", "tx"}, "warned": {"<period_start>": [80, 100]}}}}``: quotas do not depend on sqlite; ``last`` outlives a
@@ -143,6 +150,9 @@ def normalize(doc, now=None):
         at = g.get("active_tier")
         ng["active_tier"] = at if isinstance(at, str) and at else None
         ng["last_step"] = g.get("last_step") if g.get("last_step") in LAST_STEPS else None
+        ls = _int(g.get("last_since"))
+        if ng["last_step"] is not None and ls is not None and ls > 0:   # F4: only next to its step
+            ng["last_since"] = min(ls, now)
         if "told_tier" in g:                       # the tier the feed said (T-3379 З-1); none — assign takes active_tier
             tt = g.get("told_tier")
             ng["told_tier"] = tt if isinstance(tt, str) and tt else None
@@ -362,6 +372,9 @@ def _traffic_rec(r):
     for k in ("rx", "tx"):
         v = _int(last.get(k))
         out["last"][k] = v if v is not None and v >= 0 else None      # None: no point of reference yet
+    nd = last.get("node")
+    if isinstance(nd, dict):                       # 3.3.7.23: the reference of the node's counters (``traffic_add``)
+        out["last"]["node"] = dict((k, _counter(nd.get(k))) for k in ("rx", "tx"))
     w = r.get("warned") if isinstance(r.get("warned"), dict) else {}
     for ps, lv in w.items():
         if isinstance(ps, str) and isinstance(lv, list):
@@ -449,13 +462,17 @@ def _counter(v):
     return v if v is not None and v >= 0 else None
 
 
-def traffic_add(doc, eid, rx, tx, now=None, quota=None, z=None):
+def traffic_add(doc, eid, rx, tx, now=None, quota=None, z=None, node=False):
     """The counters of exit ``eid`` read now (``rx``/``tx`` — the cumulative counters of xray or kawgN) -> (d_rx, d_tx)
     by the rule of deltas; the day and the quota period of the exit grow by them.
 
     * No point of reference (a new exit, a broken file set aside, an unreadable ``last``) -> the reading becomes it,
       the delta is 0: the whole counter since xray / kawgN came up is no traffic of this period.
     * A counter missing in this tick (``None``) -> its ``last`` stays, its delta is 0 (no double count next tick).
+    * ``node`` (3.3.7.23) — the counters of the node of a VLESS exit with Vision (gw/xcount.py): their reference is
+      ``last.node``, and the one of xray's counter (``last.rx``/``tx``) is dropped. Two counters of one exit are never
+      compared: the first reading of the node's is a reference (delta 0, not the jump «xray's → the node's»), and
+      3.3.7.22 after a rollback reads xray's counter again with no reference — not the whole xray counter into the quota.
     * The day and the period only go forward: a new one starts when it is later than the recorded one. A change of
       the zone to the west or the clock jumping back (boot without RTC, §3.4) keep counting into the recorded day and
       period — the split changes from the nearest midnight (§3.7), the counters and ``warned`` are not wiped."""
@@ -464,14 +481,20 @@ def traffic_add(doc, eid, rx, tx, now=None, quota=None, z=None):
     r = ex.get(eid)
     if not isinstance(r, dict) or _traffic_rec(r) != r:
         r = ex[eid] = _traffic_rec(r)                 # a new exit, or a record not read through the store
+    if node:
+        ref = r["last"].setdefault("node", {"rx": None, "tx": None})
+        r["last"]["rx"] = r["last"]["tx"] = None
+    else:
+        r["last"].pop("node", None)                   # back to xray's counter (or kawgN): its own reference, None
+        ref = r["last"]
     d = {}
     for k, cur in (("rx", _counter(rx)), ("tx", _counter(tx))):
-        last = r["last"][k]
+        last = ref[k]
         if cur is None:
             d[k] = 0                                  # not read this tick: keep the reference
             continue
         d[k] = 0 if last is None else delta(cur, last)
-        r["last"][k] = cur
+        ref[k] = cur
     got = d["rx"] + d["tx"]
     today = tz.day(now, z)
     if r["day"] is None or today > r["day"]:

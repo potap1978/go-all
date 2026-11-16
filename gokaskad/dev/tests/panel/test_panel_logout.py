@@ -35,7 +35,7 @@ class LogoutTest(PanelCase):
         self.err(401, "GET", "/api/overview", tunnel=False, cookie=tok)
 
     def test_logout_of_a_link_session(self):
-        r = self.call("GET", "/login?t=" + auth.issue_link("cli"), tunnel=False)
+        r = self.link_login("/login?t=" + auth.issue_link("cli"))
         tok = self.cookie_of(r)
         self.assertEqual(self.ok("GET", "/api/session", tunnel=False, cookie=tok)["via"], "link")
         self.assertEqual(self.call("POST", "/api/logout", tunnel=False, cookie=tok).status, 200)

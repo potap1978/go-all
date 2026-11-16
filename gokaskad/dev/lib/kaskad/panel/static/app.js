@@ -787,6 +787,7 @@
     // российском последнем шаге и policy.node_ru_offline — сервер не достаёт до российских адресов
     if (isObj(src.groups)) out.groups = src.groups;
     if (isObj(src.no_exit_ru)) out.no_exit_ru = src.no_exit_ru;
+    if (isObj(src.no_exit)) out.no_exit = src.no_exit;       // HUNT-user U-10/U-16: who is on a last step — applyLive
     if (isObj(src.policy)) out.policy = src.policy;
     return out;
   }
@@ -868,7 +869,8 @@
       // ver маршрута (SE §7.9 «Версия объекта»): форма шлёт его, чужая правка между чтением и записью — 409 object_changed
       routeVer: d.route_ver ? String(d.route_ver) : null,
       // net — где сейчас трафик (SE §4.4, §7.3): exit | last_direct | last_block, группа и с какого времени; missing — маршрут на удалённый выход
-      net: isObj(d.net) && ["exit", "last_direct", "last_block"].indexOf(d.net.step) >= 0 ? { step: d.net.step, group: String(d.net.group || ""), since: num(d.net.since), missing: d.net.missing === true } : null,
+      net: isObj(d.net) && ["exit", "last_direct", "last_block"].indexOf(d.net.step) >= 0 ? { step: d.net.step, group: String(d.net.group || ""), since: num(d.net.since), missing: d.net.missing === true,
+        empty: d.net.empty === true, ruOpen: d.net.ru_open === true } : null,     // HUNT-user U-7: the group has no exit; U-8: Russian sites still open
     };
   }
   // Сводка активности (SPEC-activity §5.1) → {on, why, step, t0, n, now, since, cover[48], devices: {id: {on, kb, rx, tx,
@@ -1273,9 +1275,17 @@
     // во время замера из браузера — не перечитывать: связь после него вернётся сама и принесёт overview (QUIET)
     startTimer = d.startUntil ? setTimeout(() => { if (!QUIET.on) loadQuiet("overview"); }, Math.max(0, d.startUntil - Date.now()) + 500) : null;
   }
+  // HUNT-user 15.11 (U-10, U-16): the step of a device («нет выхода») lives in GET people (api._nets), but the
+  // collector changes it in live.json alone (no_exit, no_exit_ru) — no part of a state event: the list kept a stale
+  // «нет выхода» after a route change, or stayed healthy after the only exit was turned off, until a reload. A change
+  // of these maps in the live data re-reads the people of the page (once for a burst). No map and an empty one are the
+  // same: a map that only appeared empty (the first live data without it) re-read the list for nothing
+  const noExitSig = (lv) => JSON.stringify([lv && lv.no_exit, lv && lv.no_exit_ru].map((m) => (m && typeof m === "object" && Object.keys(m).length ? m : null)));
+  let noExitTimer = null;
   function applyLive(rawObj, mode) {
     if (!isObj(rawObj)) return;
     if (KS) KS.harvest(rawObj);                           // адреса устройств и выходов в живых данных — в реестр сетки
+    const neBefore = S.live ? noExitSig(S.live) : null;
     if (mode === "patch") {
       if (!S.live) return;                                       // первое событие потока — полное; до него патчу не на что лечь
       const p = Object.assign({}, rawObj);
@@ -1289,6 +1299,10 @@
       if (mode === "full") { S.sse = true; setLiveOk(known(live.ts)); }      // сервер шлёт данные только свежими, всегда с ts
       else if (isObj(rawObj.live) && typeof rawObj.live.fresh === "boolean") setLiveOk(rawObj.live.fresh);   // снимок: S.sse = false
       S.live = live;
+    }
+    if (neBefore !== null && R.people.loaded && noExitSig(S.live) !== neBefore) {
+      clearTimeout(noExitTimer);
+      noExitTimer = setTimeout(() => reloadPage(new Set(["people"])), 400);
     }
     scheduleRefresh();
     // подписчикам (схема) — то, что пришло по проводу: полное событие или merge patch; из снимка GET — полная картина
@@ -1423,6 +1437,7 @@
         if (k.nodeType !== 1) continue;
         if (k.matches(sel)) { kids[i] = r; return; }
         const f = k.querySelector(sel);
+        if (f === r) return;                                     // STILL kept the row where it is: not taken off and back
         if (f) { f.replaceWith(r); return; }
       }
     });
@@ -1493,6 +1508,112 @@
     arm();
     return off;
   }
+  // STILL in a block (3.3.7.25; backlog of 3.3.7.23: «Выходы › Все выходы» built the whole table anew on each answer of
+  // the poll — hover, an open «⋯», focus, a selected text, the scroll, the expanded node rows jumped). The approach of
+  // pages/nodes.js and setup/setup.js (3.3.7.22): the frame is built whole, as before; a block with o.still compares it
+  // with its nodes on screen, node by node — the same as on screen OR as the last frame built it there (STILL_SNAP:
+  // tags, attributes, texts; fitting by width changes them on screen, the class compared as a set). The same — the node
+  // stays with its handlers (they saw the same state). A unit (data-hold-row: a row group of the table) that differs
+  // takes the new nodes in its place, the rest stays; anything else that differs — the new frame, as before. What
+  // changes with the clock or the traffic, not with the state: _live "text" — a leaf without handlers (its text and
+  // attributes are put in place), _live "node" — a node with handlers of its own (the line of the day: swapped when its
+  // _still key differs), _liveA — attributes put in place (the aria-label of a row says the volume of the day). _still —
+  // what a node shows that its DOM does not (the items of a «⋯» menu, the points of a line, a masked value). A row held
+  // by an open action (HOLD_SEL) is not replaced: holdRows keeps it. Fields are not kept (a still block has none).
+  // After a change inside a kept node — its __stillFit (the table fits columns, slots and lines again).
+  const STILL_SNAP = new WeakMap();                              // node on screen → snap of the frame built there last
+  const STILL_ID = /^(?:id|for|aria-controls|aria-labelledby|aria-describedby)$/;   // numbered by the build (xt.js gx-xt-sN)
+  const stillVal = (k, v) => (k === "class" ? v.split(/\s+/).filter(Boolean).sort().join(" ") : STILL_ID.test(k) ? v.replace(/\d+$/, "#") : v);
+  const STILL_FORM = { INPUT: 1, TEXTAREA: 1, SELECT: 1 };
+  // _live "text" (liveT) — only a leaf: an element inside would be a node with handlers of its own
+  const liveT = (n) => { if (n && n.nodeType === 1 && !n.firstElementChild) n._live = "text"; return n; };
+  // _live "node" (liveN) — with the key of what it shows (no key — it would never be swapped)
+  const liveN = (n, key) => { if (n && n.nodeType === 1) { n._live = "node"; n._still = String(key); } return n; };
+  function stillSnap(n) {
+    if (n.nodeType !== 1) return { t: n.nodeType, n: n.nodeName, d: n.nodeValue };
+    if (n._live === "text" || n._live === "node") return { t: 1, n: n.nodeName, live: n._live };
+    const a = new Map(), la = n._liveA || null;
+    for (const x of n.attributes) if (!la || la.indexOf(x.name) < 0) a.set(x.name, stillVal(x.name, x.value));
+    return { t: 1, n: n.nodeName, a, la, k: n._still, kids: Array.from(n.childNodes, stillSnap) };
+  }
+  function stillEq(x, y) {                                       // two snaps: built the same
+    if (!x || !y || x.t !== y.t || x.n !== y.n) return false;
+    if (x.t !== 1) return x.d === y.d;
+    if (x.live || y.live) return x.live === y.live;
+    if (x.k !== y.k || x.a.size !== y.a.size || x.kids.length !== y.kids.length) return false;
+    for (const [k, v] of y.a) if (x.a.get(k) !== v) return false;
+    for (let i = 0; i < y.kids.length; i++) if (!stillEq(x.kids[i], y.kids[i])) return false;
+    return true;
+  }
+  // a itself (not its children) shows what bs builds: as on screen, or as the last frame built it there (s)
+  function stillSelf(a, s, bs) {
+    if (a.nodeType !== bs.t || a.nodeName !== bs.n) return false;
+    if (bs.t !== 1) return a.nodeValue === bs.d || (!!s && s.t === bs.t && s.d === bs.d);
+    if (a._still !== bs.k || STILL_FORM[bs.n]) return false;
+    let n = 0, on = true;
+    for (const x of a.attributes) {
+      if (bs.la && bs.la.indexOf(x.name) >= 0) continue;
+      n++;
+      if (bs.a.get(x.name) !== stillVal(x.name, x.value)) { on = false; break; }
+    }
+    if (on && n === bs.a.size) return true;
+    if (!s || s.t !== 1 || s.live || s.n !== bs.n || s.k !== bs.k || s.a.size !== bs.a.size) return false;
+    for (const [k, v] of bs.a) if (s.a.get(k) !== v) return false;
+    return true;
+  }
+  // a — on screen, s — its snap of the last frame (null — unknown), bs and b — the new frame. true — a stays; ops — what
+  // changes in it then (applied by the caller only when the whole node stays: b stays whole until then)
+  function stillNode(a, s, bs, b, ops) {
+    if (bs.live) {
+      if (a.nodeType !== 1 || a.nodeName !== bs.n || a._live !== bs.live) return false;
+      if (bs.live === "node" ? a._still !== b._still : a.textContent !== b.textContent || !b.isEqualNode(a)) ops.push([bs.live, a, b]);
+      return true;
+    }
+    if (!stillSelf(a, s, bs)) return false;
+    if (bs.t !== 1) return true;
+    if (bs.la) ops.push(["attr", a, b]);
+    const ak = a.childNodes, sk = s && s.t === 1 && !s.live && s.kids.length === bs.kids.length ? s.kids : null;
+    // children put there by something else («+N» of the slots, the line drawn): kept when the frame builds what it built
+    if (ak.length !== bs.kids.length) return !!sk && bs.kids.every((k, i) => stillEq(sk[i], k));
+    for (let i = 0; i < ak.length; i++) {
+      const mark = ops.length, bn = b.childNodes[i], an = ak[i];
+      if (stillNode(an, sk ? sk[i] : null, bs.kids[i], bn, ops)) continue;
+      ops.length = mark;
+      const key = bn.nodeType === 1 ? bn.getAttribute("data-hold-row") : null;
+      if (!key || an.nodeType !== 1 || an.getAttribute("data-hold-row") !== key) return false;
+      if (!(an.matches(HOLD_SEL) || an.querySelector(HOLD_SEL))) ops.push(["unit", an, bn]);   // held — holdRows keeps it
+    }
+    return true;
+  }
+  function stillApply(ops) {
+    for (const [k, a, b] of ops) {
+      if (k === "unit" || k === "node") { a.replaceWith(b); continue; }
+      const names = k === "attr" ? b._liveA : null;
+      if (!names) {                                              // a leaf: its attributes and text as built now
+        for (const x of Array.from(a.attributes)) if (!b.hasAttribute(x.name)) a.removeAttribute(x.name);
+      }
+      for (const x of names || Array.from(b.attributes, (y) => y.name)) {
+        const v = b.getAttribute(x);
+        if (v === null) a.removeAttribute(x); else if (a.getAttribute(x) !== v) a.setAttribute(x, v);
+      }
+      if (!names && a.textContent !== b.textContent) a.textContent = b.textContent;
+    }
+  }
+  // kids of a still block against its nodes on screen, place by place; a kid that stays — the node on screen
+  function stillKids(box, kids) {
+    const old = box.childNodes, out = kids.slice();
+    const snaps = kids.map((k) => (k.isConnected ? null : stillSnap(k)));   // a live node reused (connected): as it is
+    kids.forEach((k, i) => {
+      const a = old.length === kids.length ? old[i] : null, ops = [];
+      if (!a || !snaps[i] || !stillNode(a, STILL_SNAP.get(a) || null, snaps[i], k, ops)) return;
+      out[i] = a;
+      if (!ops.length) return;
+      stillApply(ops);
+      if (typeof a.__stillFit === "function") { try { a.__stillFit(); } catch (e) { console.error(e); } }
+    });
+    out.forEach((n, i) => { if (snaps[i]) STILL_SNAP.set(n, snaps[i]); });
+    return out;
+  }
   function blkUpdate(b, force) {
     b.age = (b.age || 0) + 1;
     if (b.node.isConnected) b.seen = true;
@@ -1508,10 +1629,12 @@
     try { kids = b.build(v); } catch (e) { console.error(e); kids = [el("p", { class: "gx-p", text: t("err.render") })]; }
     kids = [].concat(kids).filter((x) => x !== null && x !== undefined && x !== false).map((x) => (x.nodeType ? x : txt(x)));
     const focus = rowFocus(b.node);
+    if (b.still) kids = stillKids(b.node, kids);           // STILL: what shows the same stays (after rowFocus: it changes the screen)
     if (held) holdRows(kids, held);
     if (held && b.hold) holdRows([b.hold], held);           // ряды чужого узла: build() его уже перерисовал
     b.rows = !!held;
-    b.node.replaceChildren(...kids);
+    const cur = b.node.childNodes;
+    if (!(b.still && cur.length === kids.length && kids.every((k, i) => k === cur[i]))) b.node.replaceChildren(...kids);
     // UI-1 F14: блоку нечего показать (ни узла, ни текста) — его нет в раскладке: пустой узел в сетке или ряду с gap
     // давал лишний зазор. Живую область (role / aria-live) не прячем: из display:none диктор новое не прочтёт
     if (!b.live) b.node.toggleAttribute("data-blk-empty", !kids.some((x) => x.nodeType === 1 || /\S/.test(x.textContent)));
@@ -1575,7 +1698,7 @@
     const opts = o || {};
     const tag = opts.tag || "div";
     const node = el(tag, { class: opts.cls || (tag === "div" ? "kk-stack" : null), role: opts.role || null, "aria-live": opts.live || null });
-    const b = { node, compute, build, sig: null, seen: false, hold: opts.hold || null, rows: false, live: !!(opts.role || opts.live) };
+    const b = { node, compute, build, sig: null, seen: false, hold: opts.hold || null, rows: false, live: !!(opts.role || opts.live), still: !!opts.still };
     BLOCKS.add(b);
     BLK_OF.set(node, b);
     blkUpdate(b);
@@ -1865,7 +1988,7 @@
       const b = el("button", { type: "button", class: cls.join(" "), "aria-label": o.aria || (label ? null : (o.tip || null)), title: o.tip || null, disabled: o.dis ? true : null, "data-find": o.find || null });
       if (o.icon) b.append(icon(o.icon, special ? 14 : o.isz || 16, o.spin ? "gi-spin" : ""));
       if (label) b.append(txt(label));
-      if (onClick && !o.dis) b.addEventListener("click", (ev) => { ev.stopPropagation(); U.busyWhile(b, onClick(ev, b)); });
+      if (onClick && !o.dis) b.addEventListener("click", (ev) => { ev.stopPropagation(); const n = layerStack.length; U.busyWhile(b, onClick(ev, b), n); });
       return b;
     },
     // Корзина дизайна v2: значок 32 px, опасный мягкий; подпись — «Удалить» (title) и «Удалить «имя»» (aria-label).
@@ -1913,9 +2036,10 @@
     },
     // «Идёт действие»: кольцо на кнопке, пока обещание не выполнено. Открылось окно (подтверждение) — кольца нет:
     // кнопка ждёт человека, а не узел; долгие действия показывает ещё и плашка #progress.
-    busyWhile(b, r) {
+    // layers — the number of layers before the action ran: an action that opens its confirm at once (before its first
+    // await) has it counted by now, and the ring went on over the open confirm (HUNT-user U-10: «Применить» of the card)
+    busyWhile(b, r, layers = layerStack.length) {
       if (!r || typeof r.then !== "function" || kindOf(b) === "copy") return r;
-      const layers = layerStack.length;
       const tm = setTimeout(() => { if (layerStack.length === layers && b.isConnected) b.setAttribute("aria-busy", "true"); }, 250);
       const done = () => { clearTimeout(tm); b.removeAttribute("aria-busy"); };
       r.then(done, done);
@@ -2038,6 +2162,9 @@
       const b = U.btn("", "ghost", null, { icon: "ellipsis", tip: o.tip || t("c.more"), aria: o.aria || null, cls: "gx-menu-btn" + (o.cls ? " " + o.cls : "") });
       b.setAttribute("aria-haspopup", "menu");
       b.setAttribute("aria-expanded", "false");
+      // STILL: what the menu offers is not in the DOM until it opens — a kept row keeps its menu only when it offers the same
+      b._still = Array.isArray(items) ? JSON.stringify(items.filter(Boolean).map((it) => [it.label, it.icon || "", !!it.danger, !!it.sep, it.k || "", !!it.dis,
+        typeof it.checked === "boolean" ? it.checked : null])) : "";
       b.addEventListener("click", (ev) => { ev.stopPropagation(); openMenu(b, items, o); });
       b.addEventListener("keydown", (ev) => {                       // стрелки на кнопке открывают меню сразу на пункте
         if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
@@ -2583,7 +2710,7 @@
     const sw = (on) => el("span", { class: "ux-sw" + (on ? " is-on" : ""), "aria-hidden": "true" }, el("span", { class: "ux-sw__k" }));
     const row = (it) => {
       const n = window.Kit.mrow({ cls: "gx-mrow--nav" + (it.danger ? " gx-mrow--danger" : ""), lead: it.icon ? { glyph: it.icon } : null, title: it.label, sub: it.sub || "", chev: false, dis: !!it.dis,
-        end: typeof it.checked === "boolean" ? sw(it.checked) : null, onClick: () => { sh.close(null); U.busyWhile(anchor, it.on()); } });
+        end: typeof it.checked === "boolean" ? sw(it.checked) : null, onClick: () => { sh.close(null); const n = layerStack.length; U.busyWhile(anchor, it.on(), n); } });
       // переключатель — role="switch": лист не меню (у списка нет role="menu"), menuitemcheckbox вне меню недопустим (П-11)
       if (typeof it.checked === "boolean") { n.setAttribute("role", "switch"); n.setAttribute("aria-checked", it.checked ? "true" : "false"); }
       return n;
@@ -2644,7 +2771,8 @@
       mi.addEventListener("click", (ev) => {
         ev.stopPropagation();
         close(null);                                   // фокус — на «⋯»: окно действия вернёт его туда же
-        U.busyWhile(anchor, it.on());
+        const n = layerStack.length;
+        U.busyWhile(anchor, it.on(), n);
       });
       box.append(mi);
     });
@@ -2746,6 +2874,17 @@
       toast(t("c.copyFailed"), "", "danger");
       return false;
     }
+  }
+  // HUNT-user 15.11 U-2: copy a text that comes later (a link the press itself creates) — the clipboard is written in
+  // the press, a ClipboardItem whose blob is a promise keeps the user's gesture while the server answers (Safari,
+  // Chrome, Firefox 127+); writeText after the answer has no gesture any more. textP — Promise<string> ("" — nothing to
+  // copy). -> Promise<bool>: false — the browser cannot or refused (the caller says «нажмите ещё раз»)
+  function copyLater(textP) {
+    try {
+      if (!(window.isSecureContext && navigator.clipboard && navigator.clipboard.write && typeof window.ClipboardItem === "function")) { textP.catch(() => null); return Promise.resolve(false); }
+      const blob = Promise.resolve(textP).then((s) => { if (!s) throw new Error("nothing"); return new Blob([String(s)], { type: "text/plain" }); });
+      return navigator.clipboard.write([new window.ClipboardItem({ "text/plain": blob })]).then(() => true, () => false);
+    } catch (e) { return Promise.resolve(false); }
   }
   // Скачать текст файлом: Blob-адрес живёт 10 с (ссылка на скачивание не нужна ни серверу, ни CSP)
   function saveFile(name, text, mime) {
@@ -3828,11 +3967,55 @@
       tt.append(el("h1", { class: "gx-h1", text: h1, title: h1 }));
       head.append(tt);
     }
-    head.append(el("div", { class: "gx-head__sp" }), findButton(mode === "top" ? "icon" : "field"), ndHdrNode(false), connChip(), refreshBtn, fontSwitch(false),
+    // HUNT-design D-13 (15.11): метка хода ноды — слева от поиска: её формы (кольцо … вся строка) берут место у промежутка
+    // и заголовка, а поле поиска и кнопки справа стоят на месте, пока идёт установка (было: поиск прыгал на 134 px)
+    head.append(el("div", { class: "gx-head__sp" }), ndHdrNode(false), findButton(mode === "top" ? "icon" : "field"), connChip(), refreshBtn, fontSwitch(false),
       streamBtn(),
       el("button", { type: "button", class: "gx-iconbtn", id: "themeToggle", "aria-label": dark ? t("sh.themeLight") : t("sh.themeDark"), title: dark ? t("sh.themeLight") : t("sh.themeDark"), onclick: () => setLook({ theme: dark ? "light" : "dark" }) }, icon(dark ? "sun" : "moon", 16)),
       el("button", { type: "button", class: "gx-viewbtn", title: t("sh.view"), onclick: () => goNav("settings", { tab: "look" }) }, icon("sliders", 16), el("span", { class: "gx-viewbtn__t", text: t("sh.view") })));
     if (mode === "top" && showLogout()) head.append(el("button", { type: "button", class: "gx-iconbtn", "aria-label": t("c.logout"), title: t("c.logout"), onclick: logout }, icon("logout", 16)));
+    headFit(head);
+  }
+  // HUNT-design D-1/D-3 (15.11): шапка компьютера — поле поиска и кнопки одной ширины во всех разделах (ширины от раздела
+  // не зависят — «шапка скачет», владелец 20.10), а заголовок раздела — целиком. Чего не хватает заголовку, уступают по
+  // порядку: метка хода ноды — до кольца (ndHdrFit), имя узла перед заголовком (меню «Значки»; data-hfit «c»), затем
+  // заголовок встаёт в две строки помельче («2»; метка — самой длинной формой, при которой он цел), путь над ним
+  // («Настройки › Сервер ›», «p») и последней — сама метка («n»: она не обрезает заголовок, целый без неё — REV-NODE-HDR
+  // S1). Имя узла и путь — целиком или никак («203.0.113…», «Вых… ›» не помогают): обрезанные прячутся и при целом
+  // заголовке. Не помещается и так — многоточие, целиком — в подсказке. Зовётся после сборки шапки, при смене её размера, после
+  // шрифтов и когда метка ноды, метка связи или имя узла сменили слова (ndHdrFitSoon)
+  let headRo = null;
+  function headFit(head) {
+    if (!head || !head.isConnected || head.hidden || !head.classList.contains("gx-head")) return;
+    if (!headRo && window.ResizeObserver) { headRo = new ResizeObserver(() => ndHdrFitSoon()); headRo.observe(head); }
+    delete head.dataset.hfit;
+    const b = head.querySelector("#ndHdr"), mark = !!b && !b.hidden;
+    if (mark) ndHdrFit(b);
+    const h1 = head.querySelector(".gx-h1");
+    if (!h1 || !h1.getClientRects().length) return;
+    // в две строки заголовок не уже самого длинного слова (styles.css: min-width) — тогда он вылезает из своего блока
+    const box = h1.parentElement, cut = () => h1.scrollWidth > h1.clientWidth + 1 || h1.scrollHeight > h1.clientHeight + 1 || (!!box && box.scrollWidth > box.clientWidth + 1);
+    const host = head.querySelector("#crumbHost"), path = head.querySelector(".gx-crumb--path");
+    const shown = (e) => !!e && e.getClientRects().length > 0;
+    const hostCut = () => shown(host) && host.scrollWidth > host.clientWidth + 1;
+    const pathCut = () => shown(path) && Array.from(path.children).some((x) => x.scrollWidth > x.clientWidth + 1);
+    const ok = () => !cut() && !hostCut() && !pathCut();
+    if (ok()) return;
+    // две строки и метка — только ради самого заголовка; метка — последней (до неё она уже кольцо)
+    const steps = [host ? "c" : "", "2", path ? "p" : "", mark ? "n" : ""].filter(Boolean), on = new Set();
+    const put = () => {
+      head.dataset.hfit = steps.filter((x) => on.has(x)).join(" ");
+      if (mark && !on.has("n")) ndHdrFit(b, on.has("2"));
+    };
+    for (const s of steps) {
+      if ((s === "2" || s === "n") && !cut()) continue;
+      on.add(s);
+      put();
+      if (!ok()) continue;
+      // путь или метка ушли после второй строки — может, заголовку теперь хватает и одной
+      if (s !== "2" && on.has("2")) { on.delete("2"); put(); if (!ok()) { on.add("2"); put(); } }
+      return;
+    }
   }
   // Нижние вкладки телефона: значок тревоги — только у раздела с поломкой (выходы, протоколы) и у «Ещё» (сумма тревог
   // разделов внутри); раздел из «Ещё» подсвечивает «Ещё»
@@ -3903,11 +4086,13 @@
     if (full) { renderShell(); return; }
     $$("[data-badge]").forEach(applyBadge);
     const cc = $("#connChip");
-    if (cc && cc.dataset.state !== connShown()) cc.replaceWith(connChip());
+    // соседи метки ноды стали шире или уже — её подпись подбирается заново (ndHdrFitSoon); ничего не менялось — метку
+    // не трогаем (бэклог 3.3.7.24: подбор на каждом опросе)
+    if (cc && cc.dataset.state !== connShown()) { cc.replaceWith(connChip()); ndHdrFitSoon(); }
     const sl = $("#srvLine");
     if (sl) { const v = srvState(); if (sl.dataset.sig !== v.tone + "|" + v.text) sl.replaceWith(srvLine()); }
     const nh = $("#ndHdr");
-    if (nh) { ndHdrPaint(nh); ndHdrFitSoon(); }                   // соседи метки могли стать шире или уже
+    if (nh) ndHdrPaint(nh);
     const tb = $("#tabs");
     if (tb && !tb.hidden && tb.dataset.t3 !== tab3()) renderTabs(navMode());
     const v = $("#verText");
@@ -3916,7 +4101,7 @@
     ["#brandHost", "#crumbHost", "#phoneHost"].forEach((sel) => {
       const n = $(sel);
       if (!n) return;
-      if (n.textContent !== h) n.textContent = h;
+      if (n.textContent !== h) { n.textContent = h; ndHdrFitSoon(); }
       if ((n.getAttribute("title") || "") !== tip) { if (tip) n.setAttribute("title", tip); else n.removeAttribute("title"); }
     });
   }
@@ -4762,7 +4947,9 @@
     // тот же раздел с несохранёнными правками (пункт меню «Настройки» из части с правками) — адрес и часть остаются.
     // Адрес — до шапки: её заголовок берёт часть из адреса (Н-137, круг 16: «Выходы» в меню из «Группы» — адрес уже
     // «Все выходы», а заголовок был собран по прежнему «?tab=groups»)
-    if (push !== false && location.hash !== "#" + id && !(prev === id && pageDirty(id))) history.replaceState(null, "", "#" + id);
+    // U-17 (HUNT-user 15.11): another section — a new entry of the history («Назад» returns to the section before, never
+    // past the panel to the page or the used one-time login link before it); the same section — the address in place
+    if (push !== false && location.hash !== "#" + id && !(prev === id && pageDirty(id))) history[prev && prev !== id ? "pushState" : "replaceState"](null, "", "#" + id);
     pageSection(id);
     $$("section[data-page]").forEach((s) => { s.hidden = s.dataset.page !== id; });
     renderShell();
@@ -4985,11 +5172,22 @@
     const n = d && d.net;
     if (!n || d.enabled === false || ownerOn === false) return [];
     const g = n.group ? routeGroupLabel(routeGroups() ? routeGroups().find((x) => x.id === n.group) : null) || n.group : "";
-    const at = n.since ? fmtTs(n.since) : "";
+    const since = n.step === "exit" ? null : groupDownSince(n.group, n.since);
+    const at = since ? fmtTs(since) : "";
     const out = [];
     // short — короткая метка для строки таблицы «Людей» (полная — в подсказке и для диктора)
-    if (n.step === "last_block") out.push({ key: "block", tone: "danger", chip: t("pp.noExit"), short: t("pp.k1.noExitS"), why: at ? t("pp.noExitWhy", { g, t: at }) : t("pp.noExitWhyNoT", { g }) });
-    else if (n.step === "last_direct") out.push({ key: "direct", tone: "warning", chip: t("pp.lastDirect"), short: t("pp.k1.directS"), rowS: t("pp.k1.directR"), why: t("pp.lastDirectWhy", { g, t: at || DASH }) });
+    if (n.step === "last_block") {
+      // LV8: the block cuts the kernel's connections at once; the open ones of xray (VLESS, SOCKS5, Hysteria2, TrustTunnel)
+      // MAY live on until the app reconnects: the collector's fallback block, a subscription refresh, a move from «direct»
+      // never restart xray, TrustTunnel never; an owner's change taking an exit away does — hence «may»
+      const xk = (Array.isArray(d.access) ? d.access : []).filter((k) => ["vless", "socks5", "hy2", "tt"].indexOf(k) >= 0).map((k) => t("ibs." + k));
+      // HUNT-user 15.11: a group with no exit is not «все выходы недоступны» (U-7); the Russian sites that still open
+      // are said, not «Устройство без интернета» (U-8: ya.ru answered from the client)
+      const why = n.empty ? t(n.ruOpen ? "pp.noExitEmptyRu" : "pp.noExitEmpty", { g })
+        : at ? t(n.ruOpen ? "pp.noExitWhyRu" : "pp.noExitWhy", { g, t: at }) : t(n.ruOpen ? "pp.noExitWhyRuNoT" : "pp.noExitWhyNoT", { g });
+      out.push({ key: "block", tone: "danger", chip: t(n.ruOpen ? "pp.noExitRu" : "pp.noExit"), short: t("pp.k1.noExitS"), why: xk.length ? why + " " + t("pp.noExitXray", { p: xk.join("/") }) : why });
+    }
+    else if (n.step === "last_direct") out.push({ key: "direct", tone: "warning", chip: t("pp.lastDirect"), short: t("pp.k1.directS"), rowS: t("pp.k1.directR"), why: n.empty ? t("pp.lastDirectEmpty", { g }) : t("pp.lastDirectWhy", { g, t: at || DASH }) });
     // Н-108 (круг 14): выбранный выход удалён, а интернет есть — трафик идёт через группу: метка говорит куда (в «Без
     // выхода» такое устройство не считается — там только те, у кого интернета нет); группа без выходов — метка «нет
     // выхода» выше, «через группу» тогда не пишем. Только по свежим данным сборщика: без них сервер пишет каждому шаг
@@ -4999,6 +5197,19 @@
     if (n.missing) out.push({ key: "missing", tone: "warning", chip: via ? t("pp.exitGoneVia", { g }) : t("pp.exitGone"), short: via ? t("pp.k1.goneViaS", { g }) : t("pp.k1.goneS"),
       rowS: via ? t("pp.k1.goneViaR", { g }) : t("pp.k1.goneR"), why: via ? t("pp.exitGoneWhy", { g }) : t("pp.exitGoneWhyNoVia") });
     return out;
+  }
+  // HUNT-user U-7: one outage start of a group on every page — the latest change of state among its exits (with it
+  // none was left working), the rule of its card (pages/exits-groups.js nowLine) and of the collector for a step
+  // already down (assign._down_since); no exit with a time (turned off — its since is of the checks before, none at
+  // all) — the collector's (dflt). The collector's when later (REV-26-user П-1): exit A dead since 10:00, B turned off
+  // at 12:00 — the devices had internet until 12:00, the moment the last working exit went
+  function groupDownSince(gid, dflt) {
+    const gs = R.policy && R.policy.loaded && !R.policy.missing && R.policy.data ? R.policy.data.policy.groups : null;
+    const g = gs && gid ? gs.find((x) => x.id === gid) : null;
+    const rows = R.exits.loaded && R.exits.data ? R.exits.data.rows : [];
+    let since = 0;
+    if (g) arr(g.tiers).forEach((tr) => arr(tr.exits).forEach((id) => { const r = rows.find((x) => x.id === id); if (r && r.enabled !== false && typeof r.since === "number" && r.since > since) since = r.since; }));
+    return Math.max(since, typeof dflt === "number" && dflt > 0 ? dflt : 0) || null;
   }
   // человек: худший шаг его включённых устройств (сервер считает и выключенные — пауза не сбой)
   function userNetMarks(u) {
@@ -5027,6 +5238,28 @@
     return null;
   };
   const routeGroupLabel = (g) => (g ? g.label || g.name || (g.id === "main" ? t("ex.groupMain") : g.id) : "");
+  // HUNT-user 15.11 U-3: the route goes through a group where nothing carries traffic now — a new user and device
+  // landed in the empty «Основная» without a word, the red «нет выхода» came only after the key was issued. The rule
+  // of api._nets (the step of a device): no exit in the group, or every one turned off or «off» by its checks (an
+  // «unknown» one — not checked yet — is never dead); the last step of the group by the collector (live.groups) too.
+  // -> null | {gid, g (its name), empty, step: "last_block" | "last_direct"}
+  function routeDown(rt) {
+    if (!routeThrough(rt) || !R.exits.loaded || !R.exits.data) return null;
+    const rows = R.exits.data.rows;
+    const ok = (id) => { const r = rows.find((x) => x.id === id); return !!r && r.enabled !== false && r.pstate !== "off"; };
+    if (String(rt.via).indexOf("exit:") === 0 && ok(rt.via.slice(5))) return null;
+    const gs = routeGroups(), g = gs ? routeGroupOf(rt.via) : null;
+    if (gs && !g) return null;
+    const ids = g ? [].concat(...arr(g.tiers).map((tr) => arr(tr.exits))) : exAbRows().map((r) => r.id);    // no policy — the pool
+    const lg = liveOff() ? null : LV().groups, lv = g && isObj(lg) && isObj(lg[g.id]) ? lg[g.id] : null;
+    if (ids.length && !(lv && (lv.last_step === "block" || lv.last_step === "direct")) && ids.some(ok)) return null;
+    return { gid: g ? g.id : "main", g: g ? routeGroupLabel(g) : t("ex.groupMain"), empty: !ids.length,
+      step: (g && g.fail === "direct") || rt.fail === "direct" ? "last_direct" : "last_block" };
+  }
+  // the warning of a dead route (routeDown) with the way to «Выходы › Группы»; leave — close the window first
+  const routeDownAl = (dn, leave, title) => U.al(dn.step === "last_direct" ? "warning" : "danger", title || t("route.downT"),
+    t(dn.step === "last_direct" ? (dn.empty ? "route.downDirectEmpty" : "route.downDirect") : (dn.empty ? "route.downEmpty" : "route.downAll"), { g: dn.g }),
+    { btns: [U.btn(t("route.toExits"), "tertiary", () => { if (leave) leave(); goNav("exits", { tab: "groups", focus: dn.gid }); }, { icon: "split" })] });
   // Выбор маршрута: «как у владельца» (inherit), группа выходов («Основная» — via pool), выход, напрямую, блок.
   // Группа: поле отказа не показывается — строка «как у группы: блок / напрямую» (fail маршрута не шлётся — ядро
   // сохраняет прежний; прежний «напрямую» — «напрямую (задано у маршрута)» и «Как у группы»). Выход: «если выход
@@ -5074,7 +5307,13 @@
     const exitFail = el("div", { class: "kk-route__then" }, exitFailText, exitFailSel);
     // группа: что будет при отказе всех её выходов
     const groupFail = el("div", { class: "gx-hint kk-route__gf" });
+    // HUNT-user U-3: the choice leads to a group with no working exit — said here, before the key is issued
+    // (o.inheritNow — what «как …» gives now, o.leave — closes the window for «Открыть «Выходы»»)
+    const down = el("div", { class: "kk-route__down" });
     const sync = () => {
+      const dn = routeDown(st.via === "inherit" ? (o.inheritNow ? o.inheritNow() : null) : { via: st.via, fail: st.failSet ? st.fail : (groups ? "block" : st.fail) });
+      down.replaceChildren(...(dn ? [routeDownAl(dn, o.leave)] : []));
+      down.hidden = !dn;
       const isExit = st.via.indexOf("exit:") === 0, g = groups ? routeGroupOf(st.via) : null;
       const isGroup = !!groups && (st.via === "pool" || st.via.indexOf("group:") === 0);
       failField.hidden = groups ? true : !(st.via === "pool" || isExit);
@@ -5116,10 +5355,10 @@
       sync(); if (o.onChange) o.onChange(get());
     }, { aria: o.label || t("route.via") });
     sync();
-    const node = el("div", { class: "kk-route" }, U.field(o.label || t("route.via"), sel), hint, groupFail, exitFail, failField);
+    const node = el("div", { class: "kk-route" }, U.field(o.label || t("route.via"), sel), hint, groupFail, exitFail, failField, down);
     // другой владелец в окне «Новое устройство»: подпись «как у …» — его
     const setInherit = (label) => { const op = Array.from(sel.options).find((x) => x.value === "inherit"); if (op) op.textContent = label; };
-    return { node, get, setInherit, state: () => ({ via: st.via, fail: st.fail, failSet: st.failSet }) };
+    return { node, get, setInherit, sync, state: () => ({ via: st.via, fail: st.fail, failSet: st.failSet }) };
   }
   // Сводка смены маршрута перед «Применить» (T-scheme-3.2.16, Н-6, Н-7): было → станет с тем, что унаследовано;
   // свой маршрут, равный унаследованному, путь не меняет — так и сказано; «мимо выхода» — только если путь правда стал
@@ -5177,6 +5416,7 @@
   // cfg.Inherit). 3.3.7.16 Ф2: участник группы пользователей получает путь группы (или своего шаблона), а не узла;
   // устройство со своим шаблоном — путь шаблона (REV-3316-a2 С-1: окно говорило «пул», а запись уводила «напрямую»)
   const userInhNow = (u) => (u && u.routeInh ? u.routeInh : defaultRouteNow());
+  const userEffNow = (u) => (u && u.route ? u.route : userInhNow(u));      // what a device of his with «как у …» gets
   const devInhNow = (d) => (d && d.routeInh ? d.routeInh : userRouteNow(findUser(d && d.user)));
   const inhFrom = (r) => (r && (r.from === "ugroup" || r.from === "tpl") ? r.from : "");
   const inheritDefaultLabel = (u) => {
@@ -5598,13 +5838,16 @@
     U, Tpl: window.KaskadT || null, Kit: window.Kit || null, API, R, load, loadAll, blk, blkForce, openDialog, openSheet, openMenu,
     confirmDialog, typedConfirm, toast, goNav, navState, pageTitle, page, loadPage, part, loadPart, openFind, findRecords, lang: LANG,
     // свой скрипт по требованию (тот же адрес и версия, что у app.js): pages/diag-share.js при открытии «Поделиться»
-    loadScript,
+    loadScript, groupDownSince,
     // живые метки сборщика для частей (3.3.7.10: графики выхода обновляются по минуте истории): liveMark("metrics") —
     // {ts} или null (сборщик молчит); liveSub(fn) — подписка на события потока, возвращает отписку
     liveMark: (k) => (liveOff() || !isObj(LV()[k]) ? null : LV()[k]), liveSub: (fn) => { liveSubs.add(fn); return () => liveSubs.delete(fn); },
     // событие ленты (alert) для части — {kind, args, text, …} как в ленте; возвращает отписку. openBottom — лист снизу
     // телефона (подтверждение «Разложить заново», окна «Адресов»); rehead — перерисовать шапку (деталь со своей строкой)
     alertSub: (fn) => { alertSubs.add(fn); return () => alertSubs.delete(fn); }, openBottom, rehead: () => renderHead(navMode()), ndWinSeen,
+    // stand 3.3.7.23 §5e: «Удалить ноду» from a refusal of the add window (Kaskad's own record of the address) — the
+    // same dialog as the node's row (ndDel: the choice, who goes through its exits); true — the record is gone after it
+    ndDelId,
     // «Российские группы» (T15 Q6): окно «Добавить ключ» с назначением в группу ({group: gid | "+ru"}) и выбор
     // пользователей группы (окно «Выбрать пользователей…» правил)
     addKey: (o) => addExitDialog(o || {}), ruPick: (gid) => ruPickDialog(gid),
@@ -6056,7 +6299,7 @@
       err: resState("gw", "overview") === "error" ? resError("gw", "overview") : "", awg: o.mode, awgList: o.list,
       down: R.inbounds.loaded ? R.inbounds.data.filter((r) => ibState(r).key === "down").map((r) => ({ kind: r.kind, title: r.title, why: ibWhy(r) })) : [],
       dead: R.exits.loaded && R.exits.data ? exAbRows().filter((r) => r.enabled && exitState(r) === "dead").map((r) => ({ id: r.id, name: r.name, why: r.detail || t("ex.dead") })) : [],
-      noExit: noExitDevices().length,
+      noExit: noExitDevices().length, noExitRu: noExitDevices().filter((d) => d.net && d.net.ruOpen).length,
       rf: isObj(rf) && (rf.mode === "legacy" || rf.mode === "need" || (rf.mode === "full" && arr(rf.uncovered).length)) ? rf.mode : "",
       // MTU «ждут»: та же пометка, что строкой «ждут новых настроек» (reissue) — не второй строкой (кроме вопроса ask)
       mtu: m ? m.inbounds.filter((r) => m.ask.indexOf(r.kind) >= 0 || (r.waiting.length && !rk[r.kind])).map((r) => r.kind) : [], wait };
@@ -6079,7 +6322,10 @@
     v.down.filter((r) => said.indexOf(r.kind) < 0).forEach((r) => add({ key: "ib:" + r.kind, tone: "danger", icon: "triangle-exclamation", title: t("ov.ibDown", { name: r.title }), sub: r.why,
       go: () => goNav("inbounds", { focus: r.kind }) }));
     v.dead.forEach((r) => add({ key: "ex:" + r.id, tone: "danger", icon: "globe", title: t("ov.exDown", { name: r.name }), sub: r.why, go: () => goNav("exits", { tab: "list", focus: r.id }) }));
-    if (v.noExit) add({ key: "noexit", tone: "danger", icon: "circle-exclamation", title: tn("ov.noExitN", v.noExit), sub: t("ov.noExitWhy"),
+    // REV-26-user З-1: the words of the people page — a group with no exit is not «все выходы недоступны», a device
+    // whose Russian sites work is not «без интернета»
+    const nxWhy = !v.noExitRu ? t("ov.noExitWhy") : v.noExitRu >= v.noExit ? t("ov.noExitWhyRu") : t("ov.noExitWhyMix", { n: fmtInt(v.noExitRu) });
+    if (v.noExit) add({ key: "noexit", tone: "danger", icon: "circle-exclamation", title: tn("ov.noExitN", v.noExit), sub: nxWhy,
       go: () => { P.people.q = ""; goNav("people", { show: "noexit" }); } });                  // фильтр — адресом (nav2 r1)
     arr(v.wait).forEach((w) => add({ key: "wait:" + w.kind, tone: "warning", icon: "key", glyph: "key", title: tn("ps.ovWait", w.n, { title: w.title }), sub: w.names.join(", "),
       go: () => { P.people.q = ""; goNav("people", { show: "wait" }); }, link: t("nav.peopleShort") }));
@@ -7642,13 +7888,19 @@
     return { tone: hard ? "hard" : "soft", text: tn(hard ? "ps.rowWaitHard" : "ps.rowWaitSoft", rows.length),
       tip: [t(hard ? "ps.waitHard" : "ps.waitSoft"), why].filter(Boolean).join(" · ") + ": " + rows.map((x) => x.name).join(", ") };
   }
-  // устройство: {tone, text} | null — один протокол: слова макета; несколько — «WireGuard: …; AmneziaWG 2.0: …»
+  // device: {tone, text} | null — what to do first, then why (review 3.3.7.23: the device row is narrow and its end is
+  // cut — «WireGuard: не подкл…» hid the action): one protocol — «Выдайте заново — не подключится, сменился порт»;
+  // several — «Выдайте заново: WireGuard, AmneziaWG 2.0 — WireGuard: не подключится, сменился порт; AmneziaWG 2.0:
+  // сменился MTU». The full text — in the title of the row (psWaitLine)
   function psDevWait(id) {
     const list = R.reissue.loaded && R.reissue.data ? arr(R.reissue.data.devs[id]) : [];
     if (!list.length) return null;
-    const line = (x) => [t(x.hard ? "ps.waitHard" : "ps.waitSoft"), psWhy([x.what])].filter(Boolean).join(" · ");
-    const hard = list.some((x) => x.hard);
-    return { tone: hard ? "hard" : "soft", text: list.length === 1 ? line(list[0]) : list.map((x) => x.title + ": " + line(x)).join("; ") };
+    const hard = list.some((x) => x.hard), act = t(hard ? "ps.devAgainHard" : "ps.devAgainSoft");
+    const why = (x) => [x.hard ? t("ps.devNoConn") : "", psWhy([x.what])].filter(Boolean).join(", ");
+    if (list.length === 1) return { tone: hard ? "hard" : "soft", text: [act, why(list[0])].filter(Boolean).join(" — ") };
+    const whys = list.filter((x) => why(x)).map((x) => x.title + ": " + why(x)).join("; ");
+    const head = act + ": " + list.map((x) => x.title).join(", ");
+    return { tone: hard ? "hard" : "soft", text: whys ? head + " — " + whys : head };
   }
   // пользователь: худшая пометка его устройств
   function psUserWait(devs) {
@@ -7685,6 +7937,7 @@
     // ячейка имени и заголовок активности (его ширина меняется и тогда, когда колонка имени уже на пределе clamp)
     const actH = [...tb.querySelectorAll(".gx-xt__hc")].find((h) => h.querySelector(":scope > .gx-xt__hl.kk-nmd") && h.querySelector(":scope > .gx-xt__hl.kk-nrow"));
     x.__psWaitFit = fit;
+    tb.__psWaitFit = fit;                                                  // ugTagFit runs it after its own pass (fix-22)
     if (actH) actH.__psWaitFit = fit;
     if (typeof ResizeObserver === "function") {
       if (!psWaitRo) psWaitRo = new ResizeObserver((es) => es.forEach((e) => { const f = e.target.__psWaitFit; if (!f || !e.target.isConnected) psWaitRo.unobserve(e.target); else f(); }));
@@ -9101,7 +9354,7 @@
     // dis — причина, почему переключатель недоступен (подсказкой и для диктора)
     const tip = dis ? label + " — " + dis : label;
     const b = el("button", { type: "button", class: "gx-xt__sw", role: "switch", "aria-checked": String(!!on), "aria-label": tip, title: tip, disabled: dis ? true : null }, el("span", { class: "gx-track gx-track--sm" }));
-    if (!dis) b.addEventListener("click", (ev) => { ev.stopPropagation(); U.busyWhile(b, flip(!on)); });
+    if (!dis) b.addEventListener("click", (ev) => { ev.stopPropagation(); const n = layerStack.length; U.busyWhile(b, flip(!on), n); });
     return b;
   }
   // «Выдать настройки» человеку в одно нажатие: устройств нет — добавить; иначе — одно окно выдачи (openGive), устройство
@@ -9142,6 +9395,18 @@
   // устройства>», за выбранным устройством. Число устройств — у пользователя целиком (строка списка бывает отфильтрована:
   // «В сети»)
   const giveTitle = (dev) => t("qp.title", { name: dev.name });
+  // HUNT-user U-3: where the device goes now — its step from the list (api._nets), else (a device just added, not in
+  // the list yet) its route by routeDown. A paused device or person — a choice, not a fault: nothing
+  function devDown(dev) {
+    const cur = (dev && dev.id && findDevice(dev.id)) || dev;
+    if (!cur || cur.enabled === false || (findUser(cur.user) || {}).enabled === false) return null;
+    if (cur.net) {
+      if (cur.net.step !== "last_block" && cur.net.step !== "last_direct") return null;
+      const g = routeGroups() ? routeGroups().find((x) => x.id === cur.net.group) : null;
+      return { gid: cur.net.group, g: routeGroupLabel(g) || cur.net.group, empty: cur.net.empty, step: cur.net.step };
+    }
+    return routeDown(cur.routeEff || cur.route || devInhNow(cur));
+  }
   function giveSub(u, dev) {
     const full = (u && findUser(u.id)) || u;
     // Н-3 (T-3318-recheck): окно открылось сразу после «Добавить устройство» — список «Пользователей» ещё прежний, без
@@ -9168,11 +9433,18 @@
     const d = openDialog({ title: giveTitle(st.dev), sub: giveSub(u, st.dev), icon: "qr-code", size: "1088px",
       onClose: () => { if (cur) cur.destroy(); } });
     d.box.classList.add("gs-dlg", "kk-iss");
+    // HUNT-user U-3: the device has no working exit on its route — said above the QR, before the key is given
+    const down = el("div", { class: "kk-iss__down" });
     const head = () => {
       const tt = d.box.querySelector(".gx-sheet__title"), sb = d.box.querySelector(".gx-sheet__sub");
       if (tt) tt.textContent = giveTitle(st.dev);
       if (sb) sb.textContent = giveSub(u, st.dev);
       d.box.setAttribute("aria-label", giveTitle(st.dev));
+      // only a device left without internet: one that goes direct still connects (the list marks it «напрямую»), and the
+      // window keeps its height (T-it1b п.4–5: no scroll at 1440×900)
+      const dn0 = devDown(st.dev), dn = dn0 && dn0.step !== "last_direct" ? dn0 : null;
+      down.replaceChildren(...(dn ? [routeDownAl(dn, () => d.close(), t("qp.downT"))] : []));
+      down.hidden = !dn;
     };
     const tabs = subOk ? el("div", { class: "kk-ktab", role: "tablist", "aria-label": t("qp.how") }) : null;
     const pick = devs.length > 1 ? el("div", { class: "kk-iss__pick" }, el("span", { text: t("qp.dev") }), el("div", { class: "kk-iss__chips", role: "group", "aria-label": t("qp.dev") })) : null;
@@ -9210,7 +9482,8 @@
         U.btn(t("c.close"), "tertiary", () => d.close(), { md: true })]);
     }
     d.box.classList.toggle("kb2-is", true);
-    d.body.append(...[tabs, panel].filter(Boolean));
+    d.body.append(...[down, tabs, panel].filter(Boolean));
+    head();
     chips();
     show(st.tab, true);
     return d;
@@ -9252,15 +9525,21 @@
       if (SM()) { if (qrOn) KS.track(qrLive); else KS.untrack(qrLive); }
       draw();
     }, { icon: "qr-code" });
-    // «Скопировать»: адрес известен — копирование в самом нажатии (Safari); подписку пришлось включить — адрес на экране,
-    // второе нажатие копирует
+    // «Скопировать»: адрес известен — копирование в самом нажатии (Safari); подписку пришлось включить — адрес на экране.
+    // HUNT-user U-2: the link the press creates is copied by that press too — the clipboard gets it in the press, its
+    // text comes when the server answers (copyLater); a browser that cannot — «нажмите ещё раз», as before
     const cpBtn = U.btn(t("c.copy"), "tertiary", async () => {
       const had = urlOf();
       if (had) { if (!SM()) shown = true; if (await copyText(had, { quiet: true })) toast(t("c.copied")); if (!dead) draw(); return; }
-      if (!(await ensure()) || dead) return;
+      let give = null;
+      const copied = copyLater(new Promise((ok) => { give = ok; }));
+      let ready = false;
+      // REV-26-user П-3: ensure() throws on a network error or a timeout — the clipboard's promise is settled anyway
+      try { ready = (await ensure()) && !dead; } finally { give(ready ? urlOf() : ""); }
+      if (!ready) return;
       if (!SM()) shown = true;
       draw();
-      if (urlOf()) toast(t("qp.ready"), "", "info");
+      if (urlOf()) { if (await copied) toast(t("c.copied")); else toast(t("qp.ready"), "", "info"); }
     }, { icon: "copy" });
     const kb = el("div", { class: "kk-iss__kb" }, qrBtn, cpBtn);
     function draw() {
@@ -9792,6 +10071,9 @@
       // не входит и без метки группы (длинное имя, длинная метка состояния) — в этой строке имя уступает меткам
       // состояния (levels.css is-ug-x): они целиком (З-6)
       ls.filter(over).forEach((l) => l.classList.add("is-ug-x"));
+      // fix-22: is-ug-x and --pp-nw change the name line after psWaitFit measured it (its observer watches the cell, whose
+      // width stays) — «waits for settings» stayed in words and was cut 2 px by the chip edge; measure it again
+      if (tb.__psWaitFit) tb.__psWaitFit();
     };
     const x = tb.querySelector(".gx-xt__x:not(.gx-xt__x--sub)");
     if (!x) return;
@@ -9961,7 +10243,7 @@
       if (v.state === "loading") return U.skel(4);
       if (v.state === "error") return U.state("error", v.err, () => loadAll(["people"]));
       if (!v.nUsers) return U.empty("persons", t("pp.emptyTitle"), t("pp.emptyText"), { btns: [U.btn(t("pp.addUser"), "primary", openAddUser, { icon: "plus", md: true })] });
-      if (!v.users.length) return U.empty("magnifier", t("c.nothingFound"), t("pp.nothingText"));
+      if (!v.users.length) return U.empty("magnifier", t("c.nothingFound"), t(v.q ? "pp.nothingText" : "pp.nothingFilter"));
       const A = actNow();
       const box = el("div", { class: "gx-mlist kk-plist", "data-tour": "people" }, v.users.map((u) => ppMrow(u, A, v.q)));
       SPK().watch(box);                                                    // линии строк (Д2 Б, Т1) — по размеру, заново при смене
@@ -10218,7 +10500,8 @@
         if (v.state === "error") return U.state("error", v.err, () => loadAll(["people"]));
         if (P.people.nav) setTimeout(peopleNavApply, 0);
         if (!v.nUsers) { const b = U.btn(t("pp.k1.addFirst"), "primary", openAddUser, { icon: "plus", md: true }); b.setAttribute("data-tour", "people"); return el("div", { class: "gx-xt" }, el("div", { class: "gx-xt__empty" }, U.empty("persons", t("pp.emptyTitle"), t("pp.emptyText"), { btns: [b] }))); }
-        if (!v.users.length) return el("div", { class: "gx-xt" }, el("div", { class: "gx-xt__empty" }, U.empty("magnifier", t("c.nothingFound"), t("pp.nothingText"))));
+        // HUNT-user U-18: «На паузе» with nobody paused is not a search — not «Ищем по имени…»
+        if (!v.users.length) return el("div", { class: "gx-xt" }, el("div", { class: "gx-xt__empty" }, U.empty("magnifier", t("c.nothingFound"), t(v.q ? "pp.nothingText" : "pp.nothingFilter"))));
         return peopleTable(v);
       });
       body.append(list);
@@ -10254,7 +10537,8 @@
 
   function openAddUser() {
     const nameIn = U.input({ aria: t("pp.userName"), ph: t("pp.userNamePh"), max: 40, onEnter: () => go() });
-    const route = routePicker(null, { inherit: true, inheritLabel: inheritDefaultLabel(), inheritHint: "route.hintInheritDefault", inheritFail: defaultFail() });
+    const route = routePicker(null, { inherit: true, inheritLabel: inheritDefaultLabel(), inheritHint: "route.hintInheritDefault", inheritFail: defaultFail(),
+      inheritNow: () => userInhNow(null), leave: () => d.close() });
     const d = openDialog({ title: t("pp.addUser"), icon: "person", blocks: [U.field(t("pp.userName"), nameIn), route.node] });
     const go = async () => {
       const name = nameIn.value.trim();
@@ -10267,7 +10551,8 @@
       d.close();
       // свой маршрут мимо выходов (и «при отказе — напрямую») сервер пишет только с direct_ok (REV-3316-final З2):
       // 409 direct_ok — то же окно «Пускать напрямую?» и повтор
-      const send = (b) => act(() => API.users.add(b), { ok: t("pp.userAdded"), reload: ["people", "overview"],
+      // HUNT-user U-12: the window is closed at once — «Применяю изменения…» says the user is coming (as «Добавить устройство»)
+      const send = (b) => act(() => API.users.add(b), { busy: t("ib.applying"), ok: t("pp.userAdded"), reload: ["people", "overview"],
         onError: (e) => (!b.direct_ok && e && e.code === "direct_ok" ? directAgain(e, () => send(Object.assign({}, b, { direct_ok: true }))) : false) });
       await send(body);
     };
@@ -10302,7 +10587,8 @@
     const u = findUser(id);
     if (!u) return;
     const inh = userInhNow(u);
-    const route = routePicker(u.route, { inherit: true, pick: pick || null, inheritLabel: inheritDefaultLabel(u), inheritHint: inheritHintOf(inh, "route.hintInheritDefault"), inheritFail: inh ? inh.fail : null });
+    const route = routePicker(u.route, { inherit: true, pick: pick || null, inheritLabel: inheritDefaultLabel(u), inheritHint: inheritHintOf(inh, "route.hintInheritDefault"), inheritFail: inh ? inh.fail : null,
+      inheritNow: () => inh, leave: () => d.close() });
     const toMap = U.btns([U.btn(t("pp.onMapRoute"), "tertiary", () => { d.close(); showOnMap(u.id, "route"); }, { icon: "scheme" })]);
     const warn = again ? U.al("warning", t("pp.routeChangedT", { name: u.name }), t("pp.routeMine", { r: again.rt.via === "inherit" ? inheritDefaultLabel(u) : routeText({ via: again.rt.via, fail: again.rt.fail || "block" }, true) }),
       { btns: [U.btn(t("kit.applyAgain"), "tertiary", () => { d.close(); openUserRoute(id, null, again.pick); })] }) : null;
@@ -10366,9 +10652,10 @@
     };
     const drawKind = () => kindHost.replaceChildren(U.select(DEVICE_KINDS.map((k) => ({ v: k, l: devKindText(k) })), st.kind, (v) => { st.kind = v; st.touchedKind = true; }, { aria: t("pp.kind") }));
     const nameIn = U.input({ aria: t("pp.devName"), ph: t("pp.devNamePh"), max: 40, onInput: (v) => { st.name = v; } });
-    const userSel = U.select(people.users.map((u) => ({ v: u.id, l: u.name })), st.user, (v) => { st.user = v; route.setInherit(inheritOwnerLabel(findUser(v))); }, { aria: t("pp.owner") });
+    const userSel = U.select(people.users.map((u) => ({ v: u.id, l: u.name })), st.user, (v) => { st.user = v; route.setInherit(inheritOwnerLabel(findUser(v))); route.sync(); }, { aria: t("pp.owner") });
     const platSel = U.select(PLATFORMS.map((p) => ({ v: p, l: platText(p) })), st.platform, (v) => { st.platform = v; suggest(); drawKind(); drawAccess(); loadOffers(v); }, { aria: t("pp.platform") });
-    const route = routePicker(null, { inherit: true, inheritLabel: inheritOwnerLabel(findUser(st.user)), inheritFail: ownerFail(st.user) });
+    const route = routePicker(null, { inherit: true, inheritLabel: inheritOwnerLabel(findUser(st.user)), inheritFail: ownerFail(st.user),
+      inheritNow: () => userEffNow(findUser(st.user)), leave: () => d.close() });
     drawKind();
     drawAccess();
     const d = openDialog({ title: t("pp.addDevice"), icon: "smartphone", size: "md", sub: t("pp.addDeviceSub"),
@@ -10844,8 +11131,9 @@
   function openRecipe(uid, onSaved) {
     return loadPart("sub-recipe").then((SR) => SR.openUser(uid, { onSaved }), (e) => showError(e));
   }
-  // «Как увидит приложение» во вкладке «Подписка» (С4): строки подписки устройства окна (GET …/sub/plan), под ссылкой;
-  // на телефоне — свёрнуто. Часть не загрузилась или сервер старше — блока нет
+  // «Как увидит приложение» во вкладке «Подписка» (С4): строки подписки (GET …/sub/plan), под ссылкой; ссылка одна на все
+  // устройства — строки всех, устройства окна отмечены (A5-1); на телефоне — свёрнуто. Часть не загрузилась или сервер
+  // старше — блока нет
   function giveApp(u, dev) {
     const host = el("div", { hidden: true });
     let view = null, ro = null, raf = 0;
@@ -10868,7 +11156,7 @@
     };
     const load = () => Promise.all([loadPart("sub-recipe"), API.sub.plan(u.id)]).then(([SR, plan]) => {
       if (!host.isConnected && view) return;
-      if (!view) { view = SR.app({ plan, dev: dev.id, closed: isPhone() }); host.replaceChildren(view.el); } else view.set(plan);
+      if (!view) { view = SR.app({ plan, dev: dev.id, closed: isPhone(), all: true }); host.replaceChildren(view.el); } else view.set(plan);
       host.hidden = false;
       watch();
     }, () => { host.hidden = true; });
@@ -10927,7 +11215,8 @@
         send(dok);
       }, { md: true });
       const unchanged = (rt) => rt.via === (d.route ? d.route.via : "inherit") && (rt.fail === undefined || !d.route || rt.fail === d.route.fail);
-      const route = routePicker(d.route, { inherit: true, pick: rsel.pick, inheritLabel: inheritOwnerLabel(findUser(d.user), d), inheritHint: inheritHintOf(d.routeInh, undefined), inheritFail: d.routeEff ? d.routeEff.fail : null, onChange: (rt) => {
+      const route = routePicker(d.route, { inherit: true, pick: rsel.pick, inheritLabel: inheritOwnerLabel(findUser(d.user), d), inheritHint: inheritHintOf(d.routeInh, undefined), inheritFail: d.routeEff ? d.routeEff.fail : null,
+        inheritNow: () => devInhNow(d), leave: () => sh.close(), onChange: (rt) => {
         applyBtn.disabled = unchanged(rt);
         if (applyBtn.disabled) { rsel.pick = null; rsel.ver = null; return; }
         if (!rsel.pick) rsel.ver = d.routeVer;             // ver той версии, с которой человек начал править
@@ -11000,7 +11289,7 @@
       } else {
         out.push(U.al("warning", "", t("pg.secret"), { icon: "lock" }));
         if (p.url) {
-          out.push(U.code(String(p.url), { label: t("pg.link"), sec: "stm.w.page" }), el("section", { class: "kk-item" }, qrCard([String(p.url)], u.name)));
+          out.push(U.code(String(p.url), { label: t("pg.link"), sec: "stm.w.page" }), el("section", { class: "kk-item" }, qrCard([String(p.url)], u.name, { label: "qr.forPage" })));
         } else if (!p.public) {
           out.push(U.al("warning", t("pg.closedT"), t("pg.closedText"), { btns: [U.btn(t("pg.toPublic"), "primary", toPublic, { icon: "globe" })] }));
           if (tunnelHere() && p.path) out.push(U.code(location.origin + String(p.path), { label: t("pg.here"), hint: t("pg.hereHint"), sec: "stm.w.page" }));
@@ -11022,7 +11311,7 @@
   }
 
   // Подписка для приложений (GET/POST gw/users/{id}/sub — kaskad.panel.userpage): своя секретная ссылка …/p/<токен>/sub,
-  // по ней v2RayTun, Hiddify, v2rayN, incy сами подтягивают ключи всех устройств пользователя (раз в 12 ч). Отдельно от
+  // по ней incy, Karing, v2RayTun, Hiddify, v2rayN сами подтягивают ключи всех устройств пользователя (раз в 12 ч). Отдельно от
   // страницы: включить, показать ссылку и QR, сменить, отозвать — как меню 17 → 2 → 12 → «Подписка».
   function openSub(userId) { return single("sub", () => openSub1(userId)); }
   function openSub1(userId) {
@@ -11096,23 +11385,23 @@
   // подпись «для какого приложения и в каком формате», части ключа (AmneziaVPN читает их в любом порядке) — по
   // очереди в той же рамке. Код строит qr.js на этой же странице; «Скопировать», SVG и текст — у показанной части.
   const QR_FOR = { vpnpart: "qr.forVpn", vpn: "qr.forVpn", vless: "qr.forVless", hy2: "qr.forHy2", awgconf: "qr.forAwg", wgconf: "qr.forWg", url: "qr.forUrl" };
+  // o.label — the key of its caption when the kind of the link does not say it (HUNT-user U-14: the page of the user is an
+  // https:// link too — it was «v2RayTun, Hiddify · ссылка подписки»)
   function qrCard(payloads, title, o = {}) {
-    if (SM()) return KS.qr({ draw: () => qrCardDraw(payloads, title), open: !!o.open });   // режим стрима: кода нет до «Показать QR»
-    return qrCardDraw(payloads, title);
+    if (SM()) return KS.qr({ draw: () => qrCardDraw(payloads, title, o.label), open: !!o.open });   // режим стрима: кода нет до «Показать QR»
+    return qrCardDraw(payloads, title, o.label);
   }
-  function qrCardDraw(payloads, title) {
+  function qrCardDraw(payloads, title, label) {
     const wrap = el("div", { class: "gx-qrcard" });
     const pic = el("div", { class: "gx-qrcard__slot" }, el("span", { class: "gx-spin" }));
     const at = el("div", { class: "gx-qrcard__at" });
     const textBox = el("pre", { class: "gx-conftext__pre", hidden: true });
     const codes = [];
     let i = 0;
-    const info = () => {
-      textBox.textContent = payloads[i] === undefined ? "" : payloads[i];
-      at.textContent = codes[i] ? t("issue.qrInfo", { v: codes[i].version, n: payloads[i].length }) : "";
-    };
+    // HUNT-user U-14: no «Версия кода 4, данных: 74 зн.» under the code — the inside of a QR means nothing to a person
+    const info = () => { textBox.textContent = payloads[i] === undefined ? "" : payloads[i]; };
     Promise.all([loadScript("qr.js"), loadScript("qr-slides.js")]).then(() => {
-      const K = window.KaskadQRSlides, Q = window.KaskadQR, k = QR_FOR[K.kind(payloads[0])];
+      const K = window.KaskadQRSlides, Q = window.KaskadQR, k = label || QR_FOR[K.kind(payloads[0])];
       let s = null;
       s = K.make({ count: payloads.length, label: k ? t(k) : (title || t("issue.fmtQr")),
         texts: { part: t("issue.qrOf") },
@@ -11997,14 +12286,16 @@
   }
   // U2 «Удалить ноду»: «Убрать из Kaskad» (по умолчанию), «Оставить выходы ключами» (есть выходы), «Удалить всё с ноды»
   // (только нода, которую ставил Kaskad); кто идёт через выходы ноды — до ответа (Н-66), кроме «оставить ключами»
-  function ndDelChoice(n) {
+  // review 3.3.7.23 (a): o.noPurge — from a refusal of the add window (ndDelId): the record is of a server that may be
+  // another one now (reinstalled) — no «Удалить всё с ноды»
+  function ndDelChoice(n, o) {
     return new Promise((resolve) => {
       let done = false, how = "kaskad";
       const fin = (v) => { if (done) return; done = true; resolve(v); };
       const ids = n.exits.map((e) => e.id).filter(Boolean), pinned = ids.length ? exitPinned(ids) : [];
       const ways = [{ id: "kaskad", title: t("nd.delKaskad"), desc: t(n.exits.length ? "nd.delKaskadD" : "nd.delKaskadD0") },
         n.exits.length ? { id: "keep", title: t("nd.delKeep"), desc: t("nd.delKeepD") } : null,
-        n.byKaskad && n.managed ? { id: "purge", title: t("nd.delPurge"), desc: t("nd.delPurgeD") } : null].filter(Boolean);
+        n.byKaskad && n.managed && !(o && o.noPurge) ? { id: "purge", title: t("nd.delPurge"), desc: t("nd.delPurgeD") } : null].filter(Boolean);
       // Н-109 (круг 14): в заголовке — название ноды («Стокгольм»), адрес — подзаголовком (без названия — адрес, как было;
       // в режиме стрима адреса нет — ndShown)
       // (REV-RC-33721 N6: stream mode, no safe name — a title without a name, not «…ноду выхода «Нода выхода»?»)
@@ -12042,9 +12333,12 @@
   const ND_DELETING = new Set();
   // (n.deleting — отметка сервера: удаление идёт, видно и после перезагрузки, и в другой вкладке)
   const ndDeleting = (n) => !!n && (n.state === "purging" || n.deleting === true || ND_PURGE.has(n.id) || ND_DELETING.has(n.id));
-  async function ndDel(n) {
-    const how = await ndDelChoice(n);
+  // review D-a: o.onGo — the choice is made, the deletion begins (the add window's refusal says «Удаляю ноду…»);
+  // o.onFail(e) — the deletion failed: the caller says it (instead of the panel's error window)
+  async function ndDel(n, o) {
+    const how = await ndDelChoice(n, o);
     if (!how) return;
+    if (o && o.onGo) o.onGo(how);
     // Н-77: тост — сразу, до ответа (ответ приходит позже, чем выходы уходят из списка)
     if (how === "purge") { ND_PURGE.set(n.id, ndPurgeOf(n)); toast(t("nd.purging"), t("nd.purgingD"), "info"); }
     ND_DELETING.add(n.id);
@@ -12055,10 +12349,21 @@
       if (r.purging) { /* сказано тостом выше; итог — ndPurgeSeen */ } else if (r.manual) {
         noticeDialog({ title: t("nd.deleted"), text: String(r.manual), tone: "warning" });                 // Н-67: причина словами
       } else toast(t("nd.deleted"), "", "success");
-    } catch (e) { ND_PURGE.delete(n.id); showError(e); } finally {
+    } catch (e) { ND_PURGE.delete(n.id); if (o && o.onFail) o.onFail(e); else showError(e); } finally {
       ND_DELETING.delete(n.id);                    // и когда окно ответа само упало: строка не остаётся «удаляется»
       loadAll(["nodes", "exits"]);
     }
+  }
+  // stand 3.3.7.23 §5e: the node by its id (the add window knows only the id of the record that refused it) -> ndDel;
+  // true — no record of that id after it (deleted, or gone before). o — {onGo, onFail} of ndDel (review D-a)
+  async function ndDelId(id, o) {
+    const find = () => { const d = nodesData(); return d ? d.nodes.find((x) => x.id === id) || null : null; };
+    if (!find()) await load("nodes").catch(() => null);
+    const n = find();
+    if (!n) return !!nodesData();
+    await ndDel(n, Object.assign({}, o, { noPurge: true }));
+    await load("nodes").catch(() => null);
+    return !find();
   }
   // U2 «Добавить выход»: продукт ноды и её адрес — из ответа ноды (caps); адрес, где выход этого продукта уже есть, —
   // недоступен. Отказ продукта — его причиной нашими словами (сервер: flow.text по what/field/reason), код рядом
@@ -12259,13 +12564,16 @@
     return ["nd.keptPkg", "nd.keptImg", "nd.keptImgUsed", "nd.keptImgFailed", "nd.keptDir", "nd.keptFile"].filter((k) => by.has(k))
       .map((k) => t(k, { list: by.get(k).join(", ") })).concat(other).join("; ");
   }
+  // review 3.3.7.23 (c): the codes whose words say what to do — no raw code line under them; the same list as codeOf of
+  // the add window (pages/nodes.js) and the wizard's row (setup.js nodeUxRow) — tests/test_33723_nits.py holds them equal
+  const ndCodeShown = (c) => (c && ["E_USAGE", "E_NODE_PRESENT", "E_PRODUCT_PRESENT"].indexOf(String(c)) < 0 ? String(c) : "");
   // раскрытие: поломка одной плашкой, выходы ноды, что осталось на ноде, кнопки
   function ndSub(n) {
     const lv = ndLive(n), out = [], bad = ndBad(n);
     if (bad) {
       const one = n.state === "refused" ? U.btn(t("nd.del"), "dsoft", () => ndDel(n)) : U.btn(t("nd.retry"), "tertiary", () => ndRetry(n));
       // слово состояния — в строке; здесь — причина (Н-76: «отказ, на ноде ничего не менялось» дважды)
-      out.push(U.al("danger", ndWhy(n) || ndWord(n), "", { code: n.code || "", btns: [one] }));
+      out.push(U.al("danger", ndWhy(n) || ndWord(n), "", { code: ndCodeShown(n.code), btns: [one] }));
     }
     if (!bad && (n.state === "purging" || ND_PURGE.has(n.id))) out.push(U.p(t("nd.purgingD")));   // Н-77
     // Н-64: выходы работают, а управлять нодой Kaskad не может (вход не пустил, ключ сервера сменился) — плашкой
@@ -12470,9 +12778,12 @@
   const ND_HDR_RANK = { bad: 0, inst: 1, take: 1, del: 1, xadd: 1, done: 2 };
   // подпись ноды: название, иначе адрес; в режиме стрима — только название, не похожее на адрес (иначе «Нода выхода»)
   const ndHdrName = (n) => { const nm = ndNamed(n); return SM() ? (nm && hitSafe(nm) ? nm : "") : nm || (n && n.host) || ""; };
+  // stand 3.3.7.23 §5d: a node going with no ring yet (no task: the add window still asks — key, password, products) —
+  // «подключается» without «N из 5»: nothing installs before «Поставить» (was «ставится · 1 из 5» at the password)
   function ndHdrWhat(it) {
-    const w = it.st === "done" ? t(it.op === "del" ? "nh.gone" : "nh.done") : t(ND_HDR_W[it.st]);
-    const stage = it.st === "inst" || it.st === "take" ? t("nh.nOf5", { n: fmtInt(it.n.ring ? it.n.ring.stage : 1) }) : "";
+    const go = it.st === "inst" || it.st === "take", pre = go && !it.n.ring;
+    const w = it.st === "done" ? t(it.op === "del" ? "nh.gone" : "nh.done") : t(pre ? "nd.takingW" : ND_HDR_W[it.st]);
+    const stage = go && !pre ? t("nh.nOf5", { n: fmtInt(it.n.ring.stage) }) : "";
     return [w, stage].filter(Boolean).join(" · ");
   }
   // «Нода «Имя» · ставится · 3 из 5»; подсказка и aria — ещё факт этапа (наши слова с числами, не строка ноды) и причина
@@ -12482,7 +12793,7 @@
     const r = it.n && it.n.ring;
     if (it.st === "done") return { stage: 5, part: 1, done: true };
     if (it.st === "bad") return { stage: r ? r.stage : 1, part: 0, error: true };
-    if (it.st === "del" || it.st === "xadd") return { stage: 1, part: 1, spin: true };      // без этапов: кольцо крутится
+    if (it.st === "del" || it.st === "xadd" || !r) return { stage: 1, part: 1, spin: true };      // без этапов: кольцо крутится (§5d: и до задачи)
     return { stage: r ? r.stage : 1, part: r ? r.part : 0 };
   }
   // кольцо этапов окна ноды (pages/nodes.js ringEl: пять дуг по часовой от верха с зазорами, те же классы gx-nring__s /
@@ -12512,6 +12823,8 @@
     ndHdrPaint(b);
     return b;
   }
+  // ничего не возвращает: метка не изменилась (dataset.sig) — не трогается; новые слова — форму подписи подбирает
+  // сама (ndHdrFit в шапке, иначе ndHdrFitSoon); сменилось одно кольцо или метке нечего показать — подбирать нечего
   function ndHdrPaint(b) {
     const items = R.nodes && R.nodes.loaded && !R.nodes.missing ? ndHdrItems() : [];
     const sig = JSON.stringify([SM(), LANG, items.map((it) => [it.id, it.st, ndHdrTip(it), ndHdrRing(it)])]);
@@ -12520,9 +12833,10 @@
     const phone = b.classList.contains("kk-ndh--m");
     b.hidden = !items.length;
     if (!items.length) {
-      b.replaceChildren(); ["title", "aria-label", "aria-haspopup", "data-forms", "data-fit"].forEach((a) => b.removeAttribute(a));
+      b.replaceChildren(); ["title", "aria-label", "aria-haspopup", "data-forms", "data-fit", "data-look", "data-ring"].forEach((a) => b.removeAttribute(a));
+      // REV-26 D: the mark is gone — the title takes its room back now (one line, 26 px), not at the next resize or route
       const hd = b.closest && b.closest(".gx-head");
-      if (hd) delete hd.dataset.ndYield;                               // метки нет — «A A A» и тема на месте
+      if (hd) headFit(hd);
       return;
     }
     const lead = items.slice().sort((x, y) => ND_HDR_RANK[x.st] - ND_HDR_RANK[y.st])[0], one = items.length === 1;
@@ -12532,12 +12846,27 @@
     // REV N4: и в работе, и сломанные — оба числа словами (красная метка с «1 в работе» прятала поломку)
     const many = going && bad ? t("nh.manyBoth", { n: fmtInt(going), b: fmtInt(bad) }) : going ? t("nh.many", { n: fmtInt(going) })
       : bad ? t("nh.manyHelp", { n: fmtInt(bad) }) : t("nh.manyDone");
+    const tip = one ? ndHdrTip(lead) : [many].concat(items.map(ndHdrTip)).join("\n");
+    b.title = tip;
+    b.setAttribute("aria-label", one ? tip : [many].concat(items.map(ndHdrTip)).join("; "));
+    if (one) b.removeAttribute("aria-haspopup"); else b.setAttribute("aria-haspopup", "menu");
+    // бэклог 3.3.7.24: доля этапа и факт ноды в подсказке меняются с каждым опросом — кольцо и подсказка меняются на
+    // месте; слова метки (и подобранная форма подписи) пересобираются, только когда меняются сами (раньше — каждый опрос:
+    // метка до следующего кадра падала к форме «кольцо», поле поиска дёргалось)
+    const rs = JSON.stringify(ndHdrRing(lead));
+    const look = JSON.stringify([phone, one, one ? [ndHdrName(lead.n), ndHdrWhat(lead), lead.st, !!lead.n.ring && lead.n.ring.stage] : [many, items.length]]);
+    const ring0 = b.firstElementChild;
+    if (b.dataset.look === look && ring0) {
+      if (b.dataset.ring !== rs) { b.replaceChild(ndRingMini(ndHdrRing(lead)), ring0); b.dataset.ring = rs; }
+      return;
+    }
+    b.dataset.look = look; b.dataset.ring = rs;
     // формы подписи (ndHdrFit выбирает по месту): full — вся строка; what — ход («ставится · 3 из 5»); stage — «3 из 5»;
     // ring — одно кольцо; несколько нод — full и count (число нод)
     const kids = [ndRingMini(ndHdrRing(lead))];
     let forms;
     if (one) {
-      const nm = ndHdrName(lead.n), what = ndHdrWhat(lead), stg = lead.st === "inst" || lead.st === "take";
+      const nm = ndHdrName(lead.n), what = ndHdrWhat(lead), stg = (lead.st === "inst" || lead.st === "take") && !!lead.n.ring;
       // имя — своим узлом (длинное обрезает ndHdrCutName: кавычки и ход видны целиком)
       const parts = nm ? t("nh.one", { name: "\u0001", what }).split("\u0001") : [t("nh.oneNo", { what })];
       const nmEl = nm ? el("span", { class: "kk-ndh__n", text: nm }) : null;
@@ -12554,11 +12883,10 @@
     // телефон: кольцо и число — «3 из 5» рядом с кольцом, если строка состояния его вмещает (Н-130, круг 16; ndHdrFit)
     b.dataset.forms = (phone ? forms.filter((f) => f === "stage" || f === "ring" || f === "count") : forms).join(",");
     b.dataset.fit = forms[forms.length - 1];
-    const tip = one ? ndHdrTip(lead) : [many].concat(items.map(ndHdrTip)).join("\n");
-    b.title = tip;
-    b.setAttribute("aria-label", one ? tip : [many].concat(items.map(ndHdrTip)).join("; "));
-    if (one) b.removeAttribute("aria-haspopup"); else b.setAttribute("aria-haspopup", "menu");
-    ndHdrFitSoon();
+    // в шапке — форма сразу, без кадра с одним кольцом (бэклог 3.3.7.24): вся шапка (headFit — и заголовок); метка ещё
+    // не в шапке — после отрисовки
+    const hd = b.isConnected ? b.closest(".gx-head") : null;
+    if (hd) headFit(hd); else if (b.isConnected) ndHdrFit(b); else ndHdrFitSoon();
   }
   // REV S1/N6: сколько слов у метки — по месту в шапке. Мерка — та же шапка без метки: заголовок раздела не уже, чем без
   // неё, поле поиска не уже ND_HDR_FIELD (или своей ширины без метки, если та меньше), шапка не шире себя. От полной формы
@@ -12570,23 +12898,22 @@
   // уже 100 px содержимого, 12 + 8 отступов, — значок)
   const ND_HDR_FIELD = 200;
   const ND_HDR_FIELD_MIN = 120;
-  let ndHdrFitQ = 0, ndHdrRo = null, ndHdrRoOn = null;
+  let ndHdrFitQ = 0;                                                 // размер шапки сторожит headFit (headRo)
   function ndHdrFitSoon() {
     if (ndHdrFitQ) return;
     const later = window.requestAnimationFrame || ((f) => setTimeout(f, 16));
-    ndHdrFitQ = later(() => { ndHdrFitQ = 0; ndHdrFit($("#ndHdr")); });
+    ndHdrFitQ = later(() => {
+      ndHdrFitQ = 0;
+      const hd = $("#head");
+      if (hd && hd.classList.contains("gx-head")) headFit(hd); else ndHdrFit($("#ndHdr"));
+    });
   }
-  function ndHdrFit(b) {
+  // whole (headFit, заголовок в две строки): форма годится, пока заголовок цел (не «не уже, чем без метки»: в две строки он
+  // занимает всё своё место, и любая метка его сужает)
+  function ndHdrFit(b, whole) {
     const head = b && b.isConnected ? b.closest(".gx-head") : null;
-    if (head) delete head.dataset.ndYield;
     if (!b || !b.isConnected || b.hidden) return;
     const all = (b.dataset.forms || "ring").split(",");
-    if (head && window.ResizeObserver && ndHdrRoOn !== head) {
-      if (!ndHdrRo) ndHdrRo = new ResizeObserver(() => ndHdrFitSoon());
-      if (ndHdrRoOn) ndHdrRo.unobserve(ndHdrRoOn);
-      ndHdrRo.observe(head);
-      ndHdrRoOn = head;
-    }
     const narrow = window.innerWidth < 1440;
     const forms = narrow ? all.filter((f) => f !== "full" && !(f === "what" && all.indexOf("stage") >= 0)) : all;
     const floor = forms[forms.length - 1];
@@ -12607,20 +12934,25 @@
     }
     const h1 = head.querySelector(".gx-h1"), fld = head.querySelector(".kk-hfind");
     const hw = () => (h1 ? h1.getBoundingClientRect().width : 0), fw = () => (fld ? fld.getBoundingClientRect().width : 0);
+    // D-1: и имя узла (меню «Значки»), и путь («Выходы ›») перед заголовком — не уже, чем без метки: метка уступает им
+    // раньше, чем имя прячется, а путь встаёт с многоточием
+    const crumbs = Array.from(head.querySelectorAll(".gx-crumb"));
+    const cw = () => crumbs.reduce((a, x) => a + (x.getClientRects().length ? x.getBoundingClientRect().width : 0), 0);
     b.style.display = "none";                                          // мерка: шапка без метки
-    const h0 = hw(), f0 = fw();
+    const h0 = hw(), f0 = fw(), c0 = cw();
     b.style.display = "";
     const keep = (f) => Math.min(f0, f === "stage" || f === "count" ? ND_HDR_FIELD_MIN : ND_HDR_FIELD);
-    const fits = (f) => hw() >= h0 - 0.5 && fw() >= keep(f) - 0.5 && head.scrollWidth <= head.clientWidth + 1;
-    for (const lv of ["", "1", "2"]) {
-      if (lv) head.dataset.ndYield = lv; else delete head.dataset.ndYield;
-      for (const f of lv ? [floor] : forms) {                          // уступки шапки — только ради кольца (числа)
-        b.dataset.fit = f;
-        if (f === "full") ndHdrCutName(b);
-        if (fits(f)) return;
-      }
+    const hb = h1 && h1.parentElement;
+    const whole1 = () => !!h1 && h1.scrollWidth <= h1.clientWidth + 1 && h1.scrollHeight <= h1.clientHeight + 1 && (!hb || hb.scrollWidth <= hb.clientWidth + 1);
+    const fits = (f) => (whole ? whole1() : hw() >= h0 - 0.5) && cw() >= c0 - 0.5 && fw() >= keep(f) - 0.5 && head.scrollWidth <= head.clientWidth + 1;
+    for (const f of forms) {
+      b.dataset.fit = f;
+      if (f === "full") ndHdrCutName(b);
+      if (fits(f)) return;
     }
-    b.dataset.fit = floor;                                             // и так не помещается — кольцо, «A A A» и тема скрыты
+    // и кольцо не помещается — кольцо; место заголовку дальше уступают имя узла и вторая строка (headFit), а не кнопки
+    // справа от поиска («A A A» и тема — на месте: D-3, шапка одна во всех разделах)
+    b.dataset.fit = floor;
   }
   // nit 1: длинное имя — обрезка своими руками (многоточие CSS оставляло зазор перед «»»): столько знаков, сколько
   // помещается в место имени, и «…»
@@ -12714,7 +13046,9 @@
     const off = exitOff(r);
     const since = off || r.state === "unknown" || r.state === "nodata" || !known(r.since) ? { k: t("ex.lastChange"), v: DASH }
       : { k: r.state === "alive" ? t("ex.aliveSince") : t("ex.deadSince"), v: fmtTs(r.since) };
-    const third = awg ? { k: t("ex.handshake"), v: known(r.hs) && r.state !== "nodata" ? t("ex.hsAgo", { d: fmtDur(r.hs) }) : DASH } : { k: t("ex.checkHow"), v: t("ex.checkXray") };
+    // live — the age of the handshake changes with the clock (STILL of «Все выходы» puts it in place, 3.3.7.25)
+    // HUNT-user U-16: a turned-off exit shows no handshake — «12 с назад» read as if it still carried the devices
+    const third = awg ? { k: t("ex.handshake"), v: !off && known(r.hs) && r.state !== "nodata" ? t("ex.hsAgo", { d: fmtDur(r.hs) }) : DASH, live: true } : { k: t("ex.checkHow"), v: t("ex.checkXray") };
     return {
       key: "exit:" + r.id,                         // открытое подтверждение держит только эту плитку (blkHold)
       cls: "kk-exit", title: r.name, subNode: r.unnamed ? null : [exitKindText(r) ? txt(exitKindText(r) + (r.host ? " · " : "")) : null, r.host ? el("span", { class: "gx-mono", text: r.host }) : null].filter(Boolean),
@@ -12841,9 +13175,11 @@
           const xs = rows.filter((x) => x.node && x.node.id === r.node.id), nd = r.node;
           const st = n && !ndBad(n) && (ndGoing(n) || ndDeleting(n)) ? exHeldSt(n) : exNodeSt(xs);
           const tone = { on: "success", warn: "warning", bad: "danger" }[st.dot] || "", name = ndShown(nd), tags = ndTagsShown(nd);
-          const prods = n ? n.products.map((p) => [ndTitle(p.id), p.version].filter(Boolean).join(" ")).join(" · ") : "";
-          // NODE-W5: теги — мелкими метками у правого края (как «IPv4» у выхода): два, остальные — «+N»
-          const sub = el("span", { class: "kk-exm2" }, el("span", { class: "kk-exm2__p", text: prods || tn("nd.nExits", xs.length) }),
+          const pl = n ? n.products.map((p) => [ndTitle(p.id), p.version].filter(Boolean).join(" ")) : [], prods = pl.join(" · ");
+          // NODE-W5: теги — мелкими метками у правого края (как «IPv4» у выхода): два, остальные — «+N». Версии — по продукту
+          // (перенос между продуктами, D-8), целиком — в подсказке
+          const sub = el("span", { class: "kk-exm2" }, el("span", { class: "kk-exm2__p", title: prods || null },
+            ...(pl.length ? pl.map((x, i) => el("span", { text: (i ? "· " : "") + x })) : [txt(tn("nd.nExits", xs.length))])),
             ...tags.slice(0, 2).map((x) => { const c = U.chip(x, "", { nodot: true, tip: x }); c.classList.add("kk-exip"); return c; }),
             tags.length > 2 ? el("span", { class: "gx-xt__more", text: "+" + (tags.length - 2), title: tags.slice(2).join(", ") }) : null);
           mrows.push(K.mrow({ cls: "kk-exm", lead: { icon: "server", tone }, title: name, subNode: sub, end: K.mst(st.w, tone), key: "node:" + nd.id,
@@ -13003,7 +13339,10 @@
     const s = SPK().make({ kb: a ? a.kb : ACT0, nd: a ? a.nd : ACTND, frac: a ? a.frac : 1, scale: SPK().SCALE.exits, any: !!a && r.enabled && a.kb.some((x) => x > 0),
       dot: exRowSt(r).dot, label: exActTip(r, a), win: a ? (i) => exActWin(a, i) : null, open: () => openExitDetail(r.id, "charts") }, cls);
     if (hide) { s.removeAttribute("role"); s.removeAttribute("aria-label"); s.setAttribute("aria-hidden", "true"); }
-    return s;
+    // STILL (3.3.7.25): the line grows with the traffic — swapped on its own in a kept row of «Все выходы» when its
+    // points, tone or label change (the points are not in the DOM before it is drawn); st and t0 — the window tip reads
+    // them (REV-25-ui П-2: every value the node or its handlers read is in the key; a.now moves with frac)
+    return liveN(s, JSON.stringify([a ? [a.kb, a.nd, a.frac, a.st, a.t0] : null, !!a && r.enabled && a.kb.some((x) => x > 0), exRowSt(r).dot, exActTip(r, a), cls, !!hide]));
   }
   // «⋯» выхода: Подробнее · Переименовать — Выключить / Включить · Удалить ключ — id. У повтора ключа — удалить и id
   function exMenu(r, ops) {
@@ -13040,7 +13379,9 @@
     const a = r.addr || r.host || "";                       // сервер прошлой версии — без addr: адрес ключа (host)
     if (!a) return el("span", { class: cls + " gx-xt__mut", text: DASH });
     const sec = SM() ? KS.secret(a, { what: t("stm.w.addr") }) : null;
-    return sec ? el("span", { class: cls }, sec.el, sec.eye) : el("span", { class: cls, text: a, title: a });
+    const n = sec ? el("span", { class: cls }, sec.el, sec.eye) : el("span", { class: cls, text: a, title: a });
+    n.__a = a;                                              // REV-26 A: the width of the column «Адрес» (exColW) — by the address, also under the mask
+    return n;
   }
   function exitXRow(r, a, ops) {
     const st = ND_XDEL_IDS.has(r.id) ? { w: t("nd.purgingW"), dot: "", k: "other" } : exRowSt(r), own = exitOwn(r.id), type = exTypeText(r);
@@ -13048,7 +13389,9 @@
     const rtt = r.state === "alive" && r.enabled && known(r.rttMs) ? t("ex.xt.ms", { n: fmtInt(Math.round(r.rttMs)) }) : DASH;
     // «Крупно»: под именем — только трафик за сутки (адрес — своим столбцом)
     const second = own ? (a ? (vol > 0 ? fmtBytes(vol) : t("ex.act.zero")) : DASH) : "";
-    const lg = el("span", { class: "kk-actl kk-lg" }, own ? exSpark(r, a, "gx-spark--lg", true) : null, el("span", { class: "kk-actl__t", text: second || DASH, title: second || null }));
+    // STILL (3.3.7.25): the volume of the day, the line, the reply time and the aria-label of the row change with the
+    // traffic and the probes — put in place in a kept row (liveT, liveN in exSpark, _liveA), not a new row
+    const lg = el("span", { class: "kk-actl kk-lg" }, own ? exSpark(r, a, "gx-spark--lg", true) : null, liveT(el("span", { class: "kk-actl__t", text: second || DASH, title: second || null })));
     const sub2 = el("span", { class: "kk-exa2" }, exAddrNode(r, "kk-exa__t"), exIpChip(r));
     // NODE-W5: выход ноды — узел её дерева (ops.tree: mid | end — последний, угол скруглён); найденное поиском — подсветкой
     const tr = ops.tree ? el("i", { class: "gx-xt__tr gx-xt__tr--d" + (ops.tree === "end" ? " gx-xt__tr--end" : ""), "aria-hidden": "true" }) : null;
@@ -13056,18 +13399,21 @@
       el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n", title: [r.name, type].filter(Boolean).join(" · ") }, ...hitText(name, ops.q || ""))), lg, sub2),
       own ? exSpark(r, a, "gx-spark--row kk-nlg kk-nmd", true) : null);
     const aria = [name, st.w, type, r.addr && !SM() ? r.addr : "", exIpWord(r), own && a ? t("pp.act.day", { v: fmtBytes(vol) }) : ""].filter(Boolean).join(", ");
-    const cell = (cls, text, tip, ck) => el("span", { class: "gx-xt__c " + cls, title: tip || null, "data-ck": ck || null }, el("span", { class: "gx-xt__t" + (text === DASH ? " gx-xt__mut" : ""), text }));
-    return el("div", { class: "gx-xt__r" + (r.enabled && own ? "" : " is-off"), "data-eid": r.id, tabindex: "-1", role: "group", "aria-label": aria },
-      own ? xtSw(r.enabled, t("ex.xt.sw", { name }), () => { ops.tog(); }) : el("span"),
+    const cell = (cls, text, tip, ck, live) => el("span", { class: "gx-xt__c " + cls, title: tip || null, "data-ck": ck || null }, (live ? liveT : (x) => x)(el("span", { class: "gx-xt__t" + (text === DASH ? " gx-xt__mut" : ""), text })));
+    const row = el("div", { class: "gx-xt__r" + (r.enabled && own ? "" : " is-off"), "data-eid": r.id, tabindex: "-1", role: "group", "aria-label": aria },
+      // HUNT-user U-16: two unnamed exits of one kind («AmneziaWG 2.0») — the address tells their switches apart
+      own ? xtSw(r.enabled, t("ex.xt.sw", { name: [name, SM() ? "" : r.addr || r.host || ""].filter(Boolean).join(" · ") }), () => { ops.tog(); }) : el("span"),
       x,
       el("span", { class: "gx-xt__c kk-exa" }, exAddrNode(r, "kk-exa__t")),
       el("span", { class: "gx-xt__c kk-exipc" }, exIpChip(r)),
       el("span", { class: "gx-xt__c kk-exst" + (st.dot ? " kk-exst--" + st.dot : ""), title: st.w }, el("span", { class: "gx-dot", "aria-hidden": "true" }), el("span", { class: "gx-xt__t", text: st.w })),
       cell("kk-nrow kk-xwt", type || DASH, type, "type"),
       cell("kk-nrow kk-xwg", grp || DASH, grp, "grp"),
-      cell("kk-nlg kk-nrow kk-xwr", rtt, null, "rtt"),
-      own ? el("span", { class: "gx-xt__c kk-act kk-nlg kk-nrow kk-xwa", "data-ck": "act" }, exSpark(r, a, ""), el("span", { class: "kk-act__v", text: a && vol > 0 ? fmtBytes(vol) : DASH })) : cell("kk-nlg kk-nrow kk-xwa", DASH, null, "act"),
+      cell("kk-nlg kk-nrow kk-xwr", rtt, null, "rtt", true),
+      own ? el("span", { class: "gx-xt__c kk-act kk-nlg kk-nrow kk-xwa", "data-ck": "act" }, exSpark(r, a, ""), liveT(el("span", { class: "kk-act__v", text: a && vol > 0 ? fmtBytes(vol) : DASH }))) : cell("kk-nlg kk-nrow kk-xwa", DASH, null, "act"),
       el("span", { class: "gx-xt__acts" }, U.menu(exMenu(r, ops), { label: t("c.moreOf", { title: r.name }), aria: t("c.moreOf", { title: r.name }), cls: "ga-btn--xs" })));
+    row._liveA = ["aria-label"];
+    return row;
   }
   // NODE-W1, W4 урезанный (владелец 12.11): выходы управляемой ноды (поле node строки API) — одна раскрывающаяся
   // строка: адрес ноды, продукты с версиями из её записи, «работает» / «работают N из M» / «не отвечает» — по
@@ -13093,7 +13439,8 @@
   // о продуктах; добавление одно за раз); нода в «проверке» без того и другого (служба убита) — не «ставится» вечно
   const ndGoing = (n) => !!n && n.running && !ndBad(n) && (!!n.ring || !!(nodesData() && nodesData().add));
   // «Взять выходы» ничего не ставит — «подключается» (окно так и говорит: Kaskad ничего не ставит)
-  const exGoingSt = (n) => { const tk = n.step === "take", at = t(tk ? "nd.takingN" : "nd.goingN", { n: fmtInt(Number(n.ring && n.ring.stage) || 1) }); return { dot: "", w: t(tk ? "nd.takingW" : "nd.goingW"), full: n.ring && n.ring.fact ? at + " · " + n.ring.fact : at }; };
+  // §5d (stand 3.3.7.23): no ring yet — the add window still asks: «подключается», no stage
+  const exGoingSt = (n) => { if (!n.ring) return { dot: "", w: t("nd.takingW"), full: t("nd.takingW") }; const tk = n.step === "take", at = t(tk ? "nd.takingN" : "nd.goingN", { n: fmtInt(Number(n.ring.stage) || 1) }); return { dot: "", w: t(tk ? "nd.takingW" : "nd.goingW"), full: n.ring.fact ? at + " · " + n.ring.fact : at }; };
   const exPurgeSt = () => ({ dot: "", w: t("nd.purgingW"), full: t("nd.purgingFull") });
   const exHeldSt = (n) => (n.state === "stuck" || ndBad(n) ? { dot: "bad", w: t("nd.stuckW"), full: ndWord(n) } : ndDeleting(n) ? exPurgeSt() : n.running ? exGoingSt(n) : exPurgeSt());
   // NODE-W5 (владелец 12.11): подпись ноды — название, которое ей дал человек, иначе адрес; в режиме стрима адрес (и
@@ -13139,16 +13486,22 @@
       { label: t("nd.del"), icon: "trash-bin", danger: true, on: () => ndDel(n) }].filter(Boolean) : [];
     if (lab.length && own.length) own[0] = Object.assign({ sep: true }, own[0]);
     const acts = lab.concat(own);
-    return el("div", { class: "gx-xt__r", "data-node": nd.id, tabindex: "-1", role: "group", "aria-label": [name, tags.join(", "), st.full, type, tip].filter(Boolean).join(", ") },
+    // STILL (3.3.7.25): the step of an install («ставится… 3 из 5 · факт») is in the tip and the aria-label only — put in
+    // place in a kept row; the word, the dot and the menu are the state (a new row)
+    const stc = el("span", { class: "gx-xt__c kk-exst" + (st.dot ? " kk-exst--" + st.dot : ""), title: st.full }, el("span", { class: "gx-dot", "aria-hidden": "true" }), el("span", { class: "gx-xt__t", text: st.w }));
+    stc._liveA = ["title"];
+    const row = el("div", { class: "gx-xt__r", "data-node": nd.id, tabindex: "-1", role: "group", "aria-label": [name, tags.join(", "), st.full, type, tip].filter(Boolean).join(", ") },
       el("span"), x,
       el("span", { class: "gx-xt__c kk-exa" }, exAddrNode(addr, "kk-exa__t")),
       el("span", { class: "gx-xt__c kk-exipc" }),
-      el("span", { class: "gx-xt__c kk-exst" + (st.dot ? " kk-exst--" + st.dot : ""), title: st.full }, el("span", { class: "gx-dot", "aria-hidden": "true" }), el("span", { class: "gx-xt__t", text: st.w })),
+      stc,
       cell("kk-nrow kk-xwt", type, tip, "type"),
       cell("kk-nrow kk-xwg", DASH, null, "grp"),
       cell("kk-nlg kk-nrow kk-xwr", DASH, null, "rtt"),
       cell("kk-nlg kk-nrow kk-xwa", DASH, null, "act"),
       el("span", { class: "gx-xt__acts" }, acts.length ? U.menu(acts, { label: t("c.moreOf", { title: name }), aria: t("c.moreOf", { title: name }), cls: "ga-btn--xs" }) : null));
+    row._liveA = ["aria-label"];
+    return row;
   }
   // раскрытие строки: подписка, «с какого времени», рукопожатие или как проверяется, адрес, причина (тексты плитки
   // exitItem); действия — «Выключить» и «Подробнее», ✎ слева, корзина справа отдельно. Подтверждения раскрываются здесь
@@ -13158,18 +13511,22 @@
     const tog = own ? exitToggleCA(r) : null, del = exitDelCA(r);
     // значения свёрнутых столбцов (№25): строки раскрытия с data-ccx видны, только пока их столбец свёрнут (xt.js ccApply)
     const cv = exXVals(r, exAct(r));
-    const ccx = [["type", t("ex.xt.cType"), cv.type], ["rtt", t("ex.xt.cRtt"), cv.rtt], ["grp", t("ex.xt.cGroup"), cv.grp], ["act", t("ex.xt.cActDay"), cv.act]]
-      .map((x) => ({ k: x[1], v: x[2] || DASH, ccx: x[0] }));
+    const ccx = [["type", t("ex.xt.cType"), cv.type], ["rtt", t("ex.xt.cRtt"), cv.rtt, true], ["grp", t("ex.xt.cGroup"), cv.grp], ["act", t("ex.xt.cActDay"), cv.act, true]]
+      .map((x) => ({ k: x[1], v: x[2] || DASH, ccx: x[0], live: !!x[3] }));
     // sec — режим стрима: адрес маской с глазом (показ на 10 с), без подсказки со значением
+    // live (STILL, 3.3.7.25): the value changes with the clock and the traffic (the handshake age, reply, volume) — in place
     const kvVal = (x) => {
       const sec = x.sec && x.v && SM() ? KS.secret(String(x.v), { what: t(x.sec) }) : null;
-      return sec ? el("span", { class: "kk-exd__v" + (x.mono ? " gx-mono" : "") }, sec.el, sec.eye) : el("span", { class: "kk-exd__v" + (x.mono ? " gx-mono" : ""), text: x.v, title: x.v || null });
+      if (sec) return el("span", { class: "kk-exd__v" + (x.mono ? " gx-mono" : "") }, sec.el, sec.eye);
+      const v = el("span", { class: "kk-exd__v" + (x.mono ? " gx-mono" : ""), text: x.v, title: x.v || null });
+      return x.live ? liveT(v) : v;
     };
     // адрес — своим столбцом (3.3.7.16); в раскрытии его строки нет
     const kv = (it.rows || []).filter((x) => x && x.k !== t("ex.forGw")).concat(r.node ? [{ k: t("nd.node"), v: r.node.host, mono: true, sec: "stm.w.addr" }] : [], ccx)
       .map((x) => el("div", { class: "kk-exd__r", "data-ccx": x.ccx || null, hidden: x.ccx ? true : null }, el("span", { class: "kk-exd__k", text: x.k }), kvVal(x)));
     const ak = it.alert && ["success", "warning", "danger"].indexOf(it.alert.k) >= 0 ? it.alert.k : "plain";
-    const al = it.alert ? el("div", { class: "gx-tc__al gx-tc__al--" + ak }, icon(TONE_ICON[ak] || "circle-info", 16), el("span", { text: it.alert.text || "" })) : null;
+    // STILL: the text of the alert counts time («не работает 12 мин») — put in place; its tone is the state
+    const al = it.alert ? el("div", { class: "gx-tc__al gx-tc__al--" + ak }, icon(TONE_ICON[ak] || "circle-info", 16), liveT(el("span", { text: it.alert.text || "" }))) : null;
     const src = r.source ? U.chip(r.source.name, "accent", { icon: "link", tip: t("xs.fromSub") }) : null;
     const left = el("span", { class: "gx-tc__acts" }, tog ? tog.el : null,
       own ? U.btn(t("ex.details"), "ghost", () => openExitDetail(r.id), { aria: t("ex.detailsName", { name: r.name }) }) : null,
@@ -13222,12 +13579,21 @@
     list.append(XT().cols(groups));                                         // «Строка» — две колонки сверху вниз (XT.cols)
     const tb = XT().table({ cls: "gx-xt--exa", head, twin: true, cc: { key: EX_CC, text: XT_CC_TEXT() }, fit: exFit }, list);
     // ширина столбца «Адрес» — по самому длинному адресу списка (моно .75rem ≈ 7,3 px на знак), не уже подписи и не
-    // шире 26 знаков (длиннее — с многоточием, целиком в подсказке); сетка и пороги свёртки считают от неё (exFit)
+    // шире 26 знаков (длиннее — с многоточием, целиком в подсказке); сетка и пороги свёртки считают от неё (exFit).
+    // Это оценка до замера: на экране exFit мерит адреса шрифтом ячейки (exColW, REV-26 A)
     const longest = rows.reduce((m, r) => Math.max(m, String(r.addr || r.host || "").length), 0);
-    tb.style.setProperty("--exa-a", Math.max(56, Math.ceil(Math.min(26, longest) * 7.3) + 2) + "px");
+    tb.style.setProperty("--exa-a", Math.max(exAddrMin(), Math.ceil(Math.min(26, longest) * 7.3) + 2) + "px");
     tb.setAttribute("data-tour", "exits");                                 // обучение, шаг «Выходы»
     tb.querySelectorAll(".gx-xt__h > .kk-xwa > .gx-xt__hl").forEach((h) => { h.title = t("ex.xt.cActTip"); });
     SPK().watch(tb);
+    // STILL (3.3.7.25): the table stayed on screen, rows or lines in it are new — the same fitting as after a build:
+    // columns by width and folded ones, names, slots (the observed row may be new), the new lines drawn and watched
+    tb.__stillFit = () => {
+      if (tb.__xtCc) XT().ccApply(tb); else XT().fitSlots(tb);
+      const first = tb.querySelector(".gx-xt__slots") || tb.querySelector(".gx-xt__list .gx-xt__g > .gx-xt__r");
+      if (first && first.__xtT !== tb) XT().slots(tb, tb.__xtSlots);    // a row of the new frame points to its own table
+      SPK().watch(tb);
+    };
     return tb;
   }
   // «Все выходы» по ширине таблицы (доска r1 «Ширина → сетка», решения координатора 1 и 3): столбцы прячутся по одному —
@@ -13240,17 +13606,97 @@
   // NODE-W5: в таблице с нодами имя выхода ноды сдвинуто деревом (--xt-ind в styles.css: 52 · 70 · 48) — на столько же
   // меньше места под необязательные столбцы, иначе имена выходов ноды обрезаются до двух-трёх букв
   const EX_IND = { md: 52, lg: 70, row: 48 };
+  // HUNT-design D-2 (15.11, «имена режутся» на 1440, «VLESS · подписка» — и на 1920): «Состояние», «Тип», «Группа»,
+  // «Отклик» — шириной своего самого длинного значения и подписи (у подписи-кнопки — и значок свёртки), не шире cap rem
+  // (длиннее — многоточие, целиком в подсказке ячейки), а не постоянной ширины стилей (её число — второе, EXF считает
+  // от него). Ширина — текста шрифтом ячейки (canvas: и у спрятанного столбца). Имя выхода — первым: необязательные
+  // столбцы встают, только пока самое длинное видимое имя (не шире 20rem) помещается целиком; «Адрес» второй строкой
+  // (data-exl="s") — по-прежнему от имени 172. REV-26 C (решение координатора 15.11): имя, которому нужно больше 20rem
+  // (было 30), — с многоточием, целиком в подсказке; «Тип», «Группа», «Отклик» ради него у всех строк не прячутся
+  const EXC = { st: ["kk-exst", 108, 12], ty: ["kk-xwt", 96, 12], gr: ["kk-xwg", 68, 12], rt: ["kk-xwr", 48, 6] };
+  const EXC_LG_GR = 84, EX_NM_MAX = 20;
+  // режим стрима: в столбце «Адрес» маска 8 точек и глаз одной строкой (69 + 4 + 24 px) — не уже их (бэклог 3.3.7.24)
+  const exAddrMin = () => (SM() ? 100 : 56);
+  let exCv = null;
+  function exColW(tb) {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const tw = (e, v) => {
+      const s = e ? String(v !== undefined ? v : e.textContent || "").trim() : "";
+      if (!s) return 0;
+      try {
+        const cs = getComputedStyle(e);
+        exCv = exCv || document.createElement("canvas").getContext("2d");
+        exCv.font = [cs.fontStyle, cs.fontWeight, cs.fontSize, cs.fontFamily].join(" ");
+        return exCv.measureText(s).width;
+      } catch (x) { return 0; }
+    };
+    const out = {};
+    Object.keys(EXC).forEach((k) => {
+      const [cls, , cap] = EXC[k];
+      // подпись «Состояния» — простая (за «IP»), остальные — кнопки свёртки (значок 16 + зазор 4 − поле кнопки 6)
+      const h = k === "st" ? tb.querySelector(".gx-xt__hw .gx-xt__h > .kk-exipc + .gx-xt__hf") : tb.querySelector(".gx-xt__hw .gx-xt__h > ." + cls);
+      let w = h ? tw(h.querySelector(".gx-xt__hl") || h) + (h.classList.contains("gx-xt__hc") ? 14 : 0) : 0;
+      tb.querySelectorAll(".gx-xt__list .gx-xt__r > .gx-xt__c." + cls).forEach((c) => {
+        const dot = c.querySelector(":scope > .gx-dot");                  // точка состояния и зазор ячейки 6
+        w = Math.max(w, tw(c.querySelector(":scope > .gx-xt__t") || c) + (dot ? 6 + (parseFloat(getComputedStyle(dot).width) || 8) : 0));
+      });
+      out[k] = Math.ceil(Math.min(w, cap * rem) + 2);
+    });
+    // REV-26 A (15.11): «Адрес» — тем же замером, не оценкой 7,3 px на знак (у моно .75rem знак 7,2: лишние 5 px на
+    // 24 знаках прятали «Отклик» на 1440); не шире 26 знаков, не уже подписи; под маской стрима — по самому адресу (__a)
+    let a = tw(tb.querySelector(".gx-xt__hw .gx-xt__h > .kk-exa"));
+    tb.querySelectorAll(".gx-xt__list .gx-xt__r > .kk-exa > .kk-exa__t").forEach((e) => {
+      a = Math.max(a, tw(e, e.__a !== undefined ? String(e.__a).slice(0, 26) : undefined));
+    });
+    out.a = a ? Math.ceil(a) + 2 : 0;
+    return out;
+  }
+  // сколько нужно столбцу «Выход», чтобы видимые имена встали целиком (от края ячейки: дерево, шеврон, значок); имя,
+  // которому нужно больше cap px, не в счёт (REV-26 C: оно с многоточием)
+  function exNameW(tb, cap) {
+    let w = 0;
+    tb.querySelectorAll(".gx-xt__list .gx-xt__r > .gx-xt__x").forEach((x) => {
+      const n = x.querySelector(".gx-xt__n");
+      if (!n || !n.getClientRects().length) return;
+      const v = n.getBoundingClientRect().left - x.getBoundingClientRect().left + n.scrollWidth + 2;
+      if (!(v > cap)) w = Math.max(w, v);
+    });
+    return w;
+  }
   function exFit(tb) {
     const dn = tb.closest(".kk-dn--lg") ? "lg" : tb.closest(".kk-dn--row") ? "row" : "md", f = EXF[dn];
     const tree = tb.querySelector(".gx-xt__g.gx-xt--tree") ? EX_IND[dn] : 0;
-    const W = tb.clientWidth, base = f.base + tree + (parseFloat(tb.style.getPropertyValue("--exa-a")) || 153);
+    const W = tb.clientWidth;
     if (!W) return;
+    const cw = exColW(tb), gr0 = dn === "lg" ? EXC_LG_GR : EXC.gr[1];
+    [["--exa-st", cw.st], ["--exa-ty", cw.ty], ["--exa-gr", cw.gr], ["--exa-rt", cw.rt]].concat(cw.a ? [["--exa-a", Math.max(exAddrMin(), cw.a)]] : [])
+      .forEach(([p, v]) => { if (tb.style.getPropertyValue(p) !== v + "px") tb.style.setProperty(p, v + "px"); });
+    const base = f.base - EXC.st[1] + cw.st + tree + (parseFloat(tb.style.getPropertyValue("--exa-a")) || 153);
+    const add = f.add.map(([k, w]) => [k, k === "type" ? w - EXC.ty[1] + cw.ty : k === "grp" ? w - gr0 + cw.gr : k === "rtt" ? w - EXC.rt[1] + cw.rt : w]);
     let room = W - base, n = 0;
-    while (n < f.add.length && room >= f.add[n][1]) { room -= f.add[n][1]; n += 1; }
-    const hid = f.always.concat(f.add.slice(n).map((x) => x[0])), stack = W < base;
-    if (stack) hid.push("addr");
-    tb.setAttribute("data-exl", stack ? "s" : String(f.add.length - n));
-    tb.setAttribute("data-exh", hid.join(" "));
+    while (n < add.length && room >= add[n][1]) { room -= add[n][1]; n += 1; }
+    const stack = W < base;
+    const apply = (k) => {
+      const h = f.always.concat(add.slice(k).map((x) => x[0]));
+      if (stack) h.push("addr");
+      tb.setAttribute("data-exl", stack ? "s" : String(add.length - k));
+      tb.setAttribute("data-exh", h.join(" "));
+      return h;
+    };
+    let hid = apply(n);
+    // имя — первым: самое длинное видимое имя (не шире 20rem) уже столбца «Выход» (ширина подписи шапки — ширина столбца)
+    // — прячется ещё один необязательный столбец. REV-26 B: столбец меряется на сетке, что на экране, — свёрнутые
+    // человеком столбцы по 24 px (ccFit1 после каждой смены data-exl), а не на сетке стилей без них («Отклик» прятался
+    // при 150 px свободного места у имени)
+    const hd = stack ? null : tb.querySelector(":scope > .gx-xt__hw .gx-xt__h > .gx-xt__hf");
+    if (hd && n > 0) {
+      const grid = () => { if (tb.__xtCc) XT().ccFit1(tb); };
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16, need = exNameW(tb, EX_NM_MAX * rem), n0 = n;
+      grid();
+      while (n > 0 && hd.getBoundingClientRect().width < need - 0.5) { n -= 1; hid = apply(n); grid(); }
+      // REV-26 C: имя не встаёт и без всех необязательных столбцов — они на месте (прятать их ради него незачем)
+      if (n !== n0 && hd.getBoundingClientRect().width < need - 0.5) { n = n0; hid = apply(n); grid(); }
+    }
     tb.classList.toggle("kk-ex-one", dn === "row" && W < 2 * base + 1);
     const map = {};
     hid.forEach((k) => { map[k] = true; });
@@ -13438,7 +13884,7 @@
       if (lk) tb.append(lk);
       out.push(tb);
       return out;
-    });
+    }, { still: true });                                     // STILL (3.3.7.25): rows that show the same stay on screen
     // Н-119 (круг 15): счётчики «Все · Работают · IPv4 …» и «Свернуть все» — о том же, что нарисовал список: список
     // ждёт целиком (нажатие в нём — щелчок «Удалить выход», меню без ключа ряда) — ждут и они, иначе «Все 7» над 8
     // строками прежних данных; список держит только ряды — он собран по новым данным, и они тоже (blkHold, follow)
@@ -14017,8 +14463,9 @@
       q.addEventListener("keydown", (ev) => { const x = q.value.trim(); if (ev.key === "Enter" && x) { ev.preventDefault(); traceNav("-:" + x); } });
       return [chips, K.mlist([K.mrow({ lead: { icon: "scheme", tone: "accent" }, title: t("m.schemeFull"), sub: t("m.schemeFullS"), onClick: () => goNav("scheme", { view: "list" }) })]),
         el("label", { class: "kk-msearch" }, icon("magnifier", 16), q),
-        ...(v.users.length ? v.users.map((u) => K.msec(u.name, K.mlist(u.devs.map((d) => K.mrow({ lead: { icon: KIND_ICON[d.kind] || "server", tone: d.on === true ? "success" : "" }, title: d.name, sub: d.chain,
-          end: d.off ? K.mst(t("pp.disabled"), "warning") : d.on === true ? K.mst(t("pp.online"), "success") : d.on === false ? K.mst(t("pp.offline"), "off") : null, key: "chain:" + d.id, aria: d.name,
+        // LV10 (FIND-scheme 14.11): путь — в две строки (имя группы не обрезается), «на связи» — словами схемы
+        ...(v.users.length ? v.users.map((u) => K.msec(u.name, K.mlist(u.devs.map((d) => K.mrow({ lead: { icon: KIND_ICON[d.kind] || "server", tone: d.on === true ? "success" : "" }, title: d.name, sub: d.chain, cls: "kk-mrow2",
+          end: d.off ? K.mst(t("pp.disabled"), "warning") : d.on === true ? K.mst(t("m.chainOn"), "success") : d.on === false ? K.mst(t("m.chainOff"), "off") : null, key: "chain:" + d.id, aria: d.name,
           onClick: () => goNav("scheme", { focus: d.id, from: "list" }) }))))) : [U.empty("scheme", t("m.noChains"), t("m.noChainsText"))])];
     });
   }

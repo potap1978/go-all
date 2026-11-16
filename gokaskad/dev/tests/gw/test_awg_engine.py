@@ -645,7 +645,7 @@ class ExportImportTest(EngineCase):
         p = self.write("/tmp/junk.json", "not json at all")
         with self.assertRaises(KaskadError) as cm:
             awgengine.check_export(p)
-        self.assertIn("не файл экспорта AmneziaWG Kaskad: внутри не JSON", str(cm.exception))
+        self.assertIn("не файл экспорта AmneziaWG goKaskad K-3: внутри не JSON", str(cm.exception))
         self.assertNotIn("Expecting", str(cm.exception))
         with self.assertRaises(KaskadError) as cm:
             awgengine.check_export(os.path.dirname(p))

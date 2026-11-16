@@ -75,9 +75,11 @@ class RenderTest(GwCase):
         # bot 10851; never 10853 of dnsmasq), one rule after the rule of xray's user; nothing of 3.3.5 goes
         self.assertEqual(lines[lines.index("set gw_xports {") + 1:lines.index("set gw_xports {") + 3],
                          ["type inet_service", "elements = { 10851, 10852, 10854, 12699, 12701 }"])
-        self.assertEqual(lines.index("ip daddr 127.0.0.1 tcp dport @gw_xports meta skuid != 0 reject") - 1,
-                         lines.index("meta skuid 990 ip daddr 127.0.0.0/8 ct direction original meta l4proto "
-                                     "{ tcp, udp } th dport != 53 drop"))
+        # U-1 (HUNT-security 2026-11-15): between them the fence of xray's user (the devices' networks, private ranges)
+        loop = lines.index("meta skuid 990 ip daddr 127.0.0.0/8 ct direction original meta l4proto "
+                           "{ tcp, udp } th dport != 53 drop")
+        self.assertEqual(lines[loop + 1:loop + 4], net.xray_fence(990))       # REV-26 U1-c: + the node's own addresses
+        self.assertEqual(lines.index("ip daddr 127.0.0.1 tcp dport @gw_xports meta skuid != 0 reject"), loop + 4)
         self.assertIn("elements = { 10.77.0.0/16 }", lines)
         # devices: pool (rendezvous -> the AmneziaWG leg 2), user route exit:<awg>, device route exit:<vless>
         # (line 1 of the pool: mark 0x301, its own TPROXY port 12401)
@@ -152,8 +154,20 @@ class RenderTest(GwCase):
         out = dict(net.rules(st))["gw_out"]
         self.assertEqual(out[1], "meta skuid 990 ip daddr 127.0.0.0/8 ct direction original "
                                  "meta l4proto { tcp, udp } th dport != 53 drop")
-        self.assertEqual(out[2:], [root_only])
+        # U-1 (HUNT-security 2026-11-15): nor the devices' networks, nor the private ranges (but DNS)
+        self.assertEqual(out[2:5], ["meta skuid 990 ip daddr @gw_nets ct direction original "
+                                    "meta l4proto { tcp, udp } th dport != 53 drop",
+                                    "meta skuid 990 ip daddr @gw_priv ip daddr != 127.0.0.0/8 ct direction original "
+                                    "meta l4proto { tcp, udp } th dport != 53 drop",
+                                    # REV-26 U1-c: nor the node's own addresses
+                                    "meta skuid 990 fib daddr type local ct direction original "
+                                    "meta l4proto { tcp, udp } th dport != 53 drop"])
+        self.assertEqual(out[5:], [root_only])
         self.assertEqual(net.rules6_out(net.xray_uid()), ["meta skuid 990 ip6 daddr ::1 ct direction original "
+                                                          "meta l4proto { tcp, udp } th dport != 53 drop",
+                                                          "meta skuid 990 ip6 daddr { fc00::/7, fe80::/10 } ct direction "
+                                                          "original meta l4proto { tcp, udp } th dport != 53 drop",
+                                                          "meta skuid 990 fib daddr type local ct direction original "
                                                           "meta l4proto { tcp, udp } th dport != 53 drop"])
 
     def test_update_script(self):
@@ -439,7 +453,7 @@ class RoutingTest(GwCase):
         self.w.ip.rules.remove((4006, "from all fwmark 0x102 lookup 258"))
         self.w.ip.rules.append((3999, "from all fwmark 0x102 lookup 258"))
         probs = net.routing_problems(self.w.runner, st)
-        self.assertEqual(probs, ["правила Kaskad не на своих местах (leg:2): их место — pref 4000–4006"])
+        self.assertEqual(probs, ["правила goKaskad K-3 не на своих местах (leg:2): их место — pref 4000–4006"])
         net.ensure_routing(self.w.runner, st)
         self.assertEqual(self.ours(), BLOCK + [(4006, "from all fwmark 0x102 lookup 258")])
         self.assertEqual(net.routing_problems(self.w.runner, st), [])
@@ -469,7 +483,7 @@ class RoutingTest(GwCase):
         self.assertEqual(sorted(h["id"] for h in hij), ["base", "kill", "leg:2", "reply", "vless", "xray"])
         self.assertEqual([f["pref"] for f in hij[0]["culprits"]], [3999])          # the rule of table 51820
         probs = net.routing_problems(self.w.runner, st)
-        self.assertIn("чужое правило «3999: not from all fwmark 0xca6c lookup 51820» стоит выше правил Kaskad: "
+        self.assertIn("чужое правило «3999: not from all fwmark 0xca6c lookup 51820» стоит выше правил goKaskad K-3: "
                       "пакеты пути через xray (метка 0x200) уходят в таблицу 51820 (dev wg0)", probs)
         net.ensure_routing(self.w.runner, st)
         block = [(p - 9, t) for p, t in BLOCK] + [(3997, "from all fwmark 0x102 lookup 258")]
@@ -478,8 +492,8 @@ class RoutingTest(GwCase):
         self.assertEqual(net.routing_problems(self.w.runner, st), [])
         log = self.read("/var/log/kaskad.log")
         self.assertIn("GW routing: чужое правило «3999: not from all fwmark 0xca6c lookup 51820» стоит выше правил "
-                      "Kaskad", log)
-        self.assertIn("правила Kaskad переставлены выше (pref 3991–3997)", log)
+                      "goKaskad K-3", log)
+        self.assertIn("правила goKaskad K-3 переставлены выше (pref 3991–3997)", log)
         d = net.route_decision(self.w.runner, "1.1.1.1", "10.77.0.2", "kgw0", 0x200)
         self.assertEqual((d["type"], d["table"]), ("local", "200"))
         d = net.route_decision(self.w.runner, "1.1.1.1", "10.77.0.2", "kgw0", 0x102)
@@ -495,7 +509,7 @@ class RoutingTest(GwCase):
         self.assertEqual(self.rule_calls(calls), [])
         # wg-quick down: the block goes back home; up again: above it again (no ratchet towards pref 1)
         self.wg_quick_down()
-        self.assertTrue(net.routing_problems(self.w.runner, st)[0].startswith("правила Kaskad не на своих местах"))
+        self.assertTrue(net.routing_problems(self.w.runner, st)[0].startswith("правила goKaskad K-3 не на своих местах"))
         net.ensure_routing(self.w.runner, st)
         self.assertEqual(self.ours()[0], BLOCK[0])
         self.wg_quick()
@@ -530,7 +544,7 @@ class RoutingTest(GwCase):
         since = len(self.w.ip.calls)
         probs = net.routing_problems(self.w.runner, st)
         self.assertIn("ip rule 31998 from 10.77.0.0/16 to 10.77.0.0/16 lookup main остался от Kaskad 3.1.0", probs)
-        self.assertIn("правила Kaskad не на своих местах (kill, leg:2, reply, vless, xray): их место — pref "
+        self.assertIn("правила goKaskad K-3 не на своих местах (kill, leg:2, reply, vless, xray): их место — pref "
                       "4000–4006", probs)
         net.ensure_routing(self.w.runner, st)
         self.assertEqual(self.ours(), BLOCK + [(4006, "from all fwmark 0x102 lookup 258")])
@@ -553,7 +567,7 @@ class RoutingTest(GwCase):
         self.assertEqual(net.routing_problems(self.w.runner, st), [])
         self.w.ip.rules.append((4002, "from 192.0.2.7 lookup 100"))
         self.assertEqual(net.routing_problems(self.w.runner, st),
-                         ["правила Kaskad не на своих местах (base, kill, reply, vless, xray): их место — pref "
+                         ["правила goKaskad K-3 не на своих местах (base, kill, reply, vless, xray): их место — pref "
                           "3997–4001"])
         net.ensure_routing(self.w.runner, st)
         self.assertEqual(self.ours(), [(p - 3, t) for p, t in BLOCK])
@@ -573,8 +587,8 @@ class RoutingTest(GwCase):
         self.assertEqual(self.rule_calls(calls), [])
         conf = net.routing_conflicts(self.w.runner, st)
         self.assertEqual(len(conf), 5)
-        self.assertIn("чужое правило «0: from all lookup 51820» стоит выше правил Kaskad: пакеты пути через xray "
-                      "(метка 0x200) уходят в таблицу 51820 (dev wg0) — правила Kaskad выше уже не поставить",
+        self.assertIn("чужое правило «0: from all lookup 51820» стоит выше правил goKaskad K-3: пакеты пути через xray "
+                      "(метка 0x200) уходят в таблицу 51820 (dev wg0) — правила goKaskad K-3 выше уже не поставить",
                       "\n".join(conf))
         probs = ops.check(st, self.w.runner)
         self.assertEqual([p["kind"] for p in probs if p["kind"] == "gw_conflict"], ["gw_conflict"] * 5)
@@ -753,8 +767,8 @@ class TablesAndPortsTest(GwCase):
         self.assertFalse([p for p in probs if "таблице 200" in p], probs)  # nothing the collector would retry
         conf = net.routing_conflicts(self.w.runner, st)
         self.assertEqual(conf, ["в таблице 200 чужие маршруты: «default via 192.0.2.1 dev eth0» — таблицы 199 и 200 "
-                                "нужны шлюзу Kaskad (выход через xray и аварийный выключатель): перенесите свои маршруты "
-                                "и правила в другую таблицу (например, 201) или не включайте шлюз; Kaskad их не трогает"])
+                                "нужны шлюзу goKaskad K-3 (выход через xray и аварийный выключатель): перенесите свои маршруты "
+                                "и правила в другую таблицу (например, 201) или не включайте шлюз; goKaskad K-3 их не трогает"])
         self.assertEqual([p["kind"] for p in ops.check(st, self.w.runner) if p["kind"] == "gw_conflict"],
                          ["gw_conflict"])
         net.remove_routing(self.w.runner)                                 # gw disable takes only ours

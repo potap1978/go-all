@@ -171,6 +171,20 @@ class NodeAndLinesTest(SchemeRuCase):
             json.dump(doc, f)
         snapshot.forget()
         self.assertEqual(scheme.live_part()["groups"], doc["groups"])
+        self.assertNotIn("metrics", scheme.live_part())                 # no history base: none, as live.json
+
+    def test_live_part_carries_the_open_minute_of_the_exits(self):
+        """3.3.7.22 report «одинаковая скорость у пула и у группы»: the rate of a group's line is that of its keys
+        (live.json -> metrics.cur). A reload of the scheme takes ``live`` as a full snapshot: without ``metrics`` it
+        wiped the counters, and the SSE patches after it carry no ``ts`` till the next minute."""
+        m = {"ts": 1791189960, "at": 1791190000, "cur": {"e-ru00000001": [100, 200]}}
+        doc = {"v": 1, "ts": time.time(), "seq": 3, "devices": {}, "exits": {}, "inbounds": {}, "groups": {},
+               "metrics": m}
+        os.makedirs(os.path.dirname(paths.live_json()), exist_ok=True)
+        with open(paths.live_json(), "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        snapshot.forget()
+        self.assertEqual(scheme.live_part()["metrics"], m)
 
     def test_empty_group(self):
         self.world()

@@ -82,7 +82,8 @@ class InheritWordsTest(unittest.TestCase):
         # «owner» в английских текстах — владелец бота/сервера (админ), не человек устройства
         allow = {"bot.cli.h_send_test", "bot.lang.owner_only", "bot.menu.not_bound", "bot.menu.not_bound_toast",
                  "backup.row.bot", "gw_in.ufw.denied", "gw_in_ipsec.log.rotate", "gw_in_sstp.pppd_note",
-                 "gw_gate.comment_owner", "setup.steps.botWaitStart"}
+                 "gw_gate.comment_owner", "setup.steps.botWaitStart",
+                 "gw_cli.help.apply_auto"}                     # LV8: the server's owner (kaskadctl gw apply --auto)
         en = catalog("en")
         self.assertEqual(sorted(k for k, v in en.items() if re.search(r"\b[Oo]wner", v) and k not in allow), [])
         web = read("lib/kaskad/panel/static/i18n-en.js") + read("lib/kaskad/panel/static/setup/setup-i18n-en.js") \

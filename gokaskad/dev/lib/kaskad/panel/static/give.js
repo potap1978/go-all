@@ -19,7 +19,7 @@
          o — {viewer: "admin"|"person"|"wizard", lang, device: {name}, app, phone, actions: {grant, enable}}
      KaskadGive.mount(o) -> {el, set(r), update(o2), destroy()}
          o — то же плюс: only: 'apps' — только список «Установите приложение» (вкладка «Подписка» окна панели: r —
-         {kind: 'sub', os, install: блок install_apps.sub_block}, строка приложения — «ссылка подписки»; шапку шага,
+         {kind: 'sub', os, install: блок install_apps.sub_block с caption}, строка приложения — «ссылка подписки»; шапку шага,
          ссылку и шаги рисует хозяин, выбранное приложение — onRender(vm).app), selectors (ряды «Платформа / Протокол»,
          только панель), platforms, chips (протоколы
          устройства на /p/), onPlatform(p), onProto(k), onGrant(k), onEnable(k), drawQr(item, i) -> Node,
@@ -36,7 +36,7 @@
   var KINDS = ['awg3', 'awg2', 'awg1', 'wg', 'vless', 'hy2', 'tt', 'openvpn', 'ocserv', 'ikev2', 'l2tp', 'sstp', 'pptp', 'socks5'];
   var TITLES = { awg3: 'AmneziaWG 3.1', awg2: 'AmneziaWG 2.0', awg1: 'AmneziaWG 1.5', wg: 'WireGuard', vless: 'VLESS', hy2: 'Hysteria2', tt: 'TrustTunnel',
     openvpn: 'OpenVPN', ocserv: 'OpenConnect', ikev2: 'IKEv2', l2tp: 'L2TP/IPsec', sstp: 'SSTP', pptp: 'PPTP', socks5: 'SOCKS5' };
-  var BRAND = 'goKaskad PRO';                                  // issue_os.app_label: имя ключа в приложении
+  var BRAND = 'goKaskad K-3';                                  // issue_os.app_label: имя ключа в приложении
   var AMNEZIA_LINK = { amneziavpn: 1, defaultvpn: 1, 'amneziavpn-site': 1 };   // эти берут ссылку vpn://
   var FILE_FMT = { conf: 1, ovpn: 1, mobileconfig: 1, ps1: 1 };
   var MIME = { mobileconfig: 'application/x-apple-aspen-config', ps1: 'text/plain;charset=utf-8', ovpn: 'application/x-openvpn-profile' };
@@ -258,7 +258,9 @@
       var f = fmtOf(bun || want, items);
       // «есть подделки» — одной строкой над списком (fakesLine), не у каждой строки: и у подписки, и у ключа, /p/,
       // мастера (круг 1, правило владельца «без дублей предупреждений»)
-      var fakes = str(a.fakes), lines = [a.note, a.unverified].map(str).filter(Boolean);
+      // у рекомендуемого (выбран по умолчанию; на ПК во вкладке «Подписка» — одной строкой, give.css) «не проверено»
+      // первым: видимая строка несёт главное (REV-26-sub-2 F1, координатор 15.11); у остальных — своя пометка первой
+      var fakes = str(a.fakes), lines = (a.recommended ? [a.unverified, a.note] : [a.note, a.unverified]).map(str).filter(Boolean);
       links.slice(1).forEach(function (l) { if (str(l.note)) { lines.push(str(l.label) + ': ' + str(l.note)); } });
       var icon = ICON_SRC.exec(str(a.icon));
       return { id: str(a.id), name: str(a.name) || str(a.id), icon: icon ? icon[1] : '', fakes: !!fakes,
@@ -269,8 +271,14 @@
     for (i = 0; i < vm.apps.length; i++) { if (vm.apps[i].id === o.app) { app = vm.apps[i]; } }
     app = app || vm.apps[0] || null;
     vm.app = app;
-    // подписка (kind 'sub'): только список приложений — ключа, файла и пути в приложении у неё здесь нет
-    if (kind === 'sub') { vm.keyName = ''; vm.key = null; vm.others = []; vm.path = null; vm.pathText = ''; return vm; }
+    // подписка (kind 'sub'): только список приложений — ключа, файла и пути в приложении у неё здесь нет. caption — серая
+    // строка владельца «Другие приложения — …» один раз над строкой before (install_apps.sub_block; координатор 15.11:
+    // не в каждой строке); строки before в списке нет — без неё
+    if (kind === 'sub') {
+      var cap = isObj(inst.caption) ? inst.caption : {};
+      vm.caption = str(cap.text) && vm.apps.some(function (a) { return a.id === str(cap.before); }) ? { text: str(cap.text), before: str(cap.before) } : null;
+      vm.keyName = ''; vm.key = null; vm.others = []; vm.path = null; vm.pathText = ''; return vm;
+    }
     var want0 = app ? app.bundle : wantOf('', kind);
     var bun = b.by[want0] || b.by[b.order[0]] || null;
     if (bun) {
@@ -294,7 +302,7 @@
       var fit = vm.key.qr && K() && K().fit ? K().fit(vm.key.qr, o.fit || null) : null;
       vm.key.fit = fit;
       vm.key.dense = !!(fit && !fit.ok);
-      // «Появится как …»: ссылку vpn:// / vless:// приложение называет по описанию в ней (goKaskad PRO · …), файл .conf —
+      // «Появится как …»: ссылку vpn:// / vless:// приложение называет по описанию в ней (goKaskad K-3 · …), файл .conf —
       // по имени файла без расширения; у прочего (https://, нет файла) имя не знаем — подсказки нет (T-67-332 №2)
       var keyFile = vm.key.file && vm.key.file.name ? vm.key.file.name.replace(/\.conf$/i, '') : '';
       vm.keyName = (bun.app === 'amnezia' || bun.app === 'vless' || bun.app === 'hy2' || bun.app === 'tt') ? keyName : (bun.app !== 'url' && keyFile && keyFile !== vm.key.file.name ? keyFile : '');
@@ -307,8 +315,13 @@
     // плотный и не показан «всё равно» (o.shown) — ключ идёт файлом, 3.3.3 №38); нет пути — шаг сервера
     var how = arr(r.howto).map(str).filter(Boolean);
     var pathKey = app ? ((vm.key && vm.key.bundle !== 'amnezia' && vm.key.bundle !== 'vless' && vm.key.bundle !== 'hy2' && (!vm.key.qr || (vm.key.dense && !o.shown)) && has(lang, 'pathFile.' + app.id)) ? 'pathFile.' + app.id : 'path.' + app.id) : '';
-    vm.path = pathKey && has(lang, pathKey) ? t(lang, pathKey).split(' › ') : null;
-    vm.pathText = vm.path ? '' : (app && vm.apps[0] && app.id !== vm.apps[0].id ? t(lang, 's3plain') : (how[how.length - 1] || t(lang, 's3plain')));
+    // HUNT-user U-9/U-19: у WireGuard и AmneziaWG на компьютере камеры нет — ключ берут файлом (pathOs.<os>.<app>); у Linux
+    // это команда в терминале — строкой, не плашками ({file} — имя файла ключа)
+    var osKey = app && vm.key && vm.key.file ? 'pathOs.' + os + '.' + app.id : '';
+    if (osKey && has(lang, osKey)) { pathKey = osKey; }
+    var cmd = !!osKey && pathKey === osKey && os === 'linux';
+    vm.path = pathKey && has(lang, pathKey) && !cmd ? t(lang, pathKey).split(' › ') : null;
+    vm.pathText = cmd ? t(lang, pathKey, { file: vm.key.file.name }) : vm.path ? '' : (app && vm.apps[0] && app.id !== vm.apps[0].id ? t(lang, 's3plain') : (how[how.length - 1] || t(lang, 's3plain')));
     if (kind === 'tt' && vm.key) { vm.tt = ttModel(vm, items, how); }
     return vm;
   }
@@ -424,8 +437,9 @@
   }
 
   // ── компонент ────────────────────────────────────────────────────────────
+  var mounts = 0;                                          // id элементов окна — свои у каждого экземпляра
   function mount(o) {
-    var lang = o.lang === 'en' ? 'en' : 'ru';
+    var lang = o.lang === 'en' ? 'en' : 'ru', uid = 'gs' + (++mounts);
     var T = function (k, v) { return t(lang, k, v); };
     var root = h('div', { cls: 'gs', 'data-viewer': o.viewer || 'admin' });
     // отрисовка меняет только body; «Скопировано» объявляет одна постоянная область live (№14: aria-live на кнопке
@@ -988,7 +1002,8 @@
       }));
     }
 
-    function appRow(vm, a) {
+    // desc — id подписи над строкой (caption подписки): диктор читает её у каждого приложения под ней
+    function appRow(vm, a, desc) {
       var on = vm.app && vm.app.id === a.id, open = st.card === a.id && !phone;
       // вкладка «Подписка» на ПК (макет Б r3, О5): строка в одну линию — значок, имя, «рекомендуем», магазин, QR значком;
       // подпись «ссылка подписки» не нужна (вся вкладка о ней)
@@ -996,7 +1011,7 @@
       // радиокнопка — сам кружок с подписью приложения; ссылки пометки — рядом, не внутри радио
       // (FIX-332g №14: вложенный интерактив в role=radio недоступен экранному диктору); нажатие по строке — выбор
       var radio = h('span', { cls: 'gs-radio', role: 'radio', 'aria-checked': on ? 'true' : 'false', tabindex: on ? '0' : '-1', 'data-gk': 'app:' + a.id,
-        'aria-label': a.name + (a.recommended ? ', ' + T('recommended') : '') + ', ' + a.fmtWord + (a.ext ? ' ' + a.ext : '') });
+        'aria-label': a.name + (a.recommended ? ', ' + T('recommended') : '') + ', ' + a.fmtWord + (a.ext ? ' ' + a.ext : ''), 'aria-describedby': desc || null });
       // треугольника в строке приложения нет нигде — подписка, статический ключ, /p/, мастер (решение координатора,
       // круг 1; поручение владельца): справочные пометки каталога («Бесплатно…», «Платно…», «Нет в российском App
       // Store…», «не проверено») серой строкой под именем, до двух строк, у выбранного — целиком (нажатие на строку);
@@ -1023,7 +1038,9 @@
         if (open) { qw.appendChild(storeCard(a)); }
         acts.push(qw);
       }
-      return h('div', { cls: 'gs-app' + (line ? ' gs-app--line' : '') + (on ? ' is-on' : '') }, [main, acts.length ? h('div', { cls: 'gs-app__acts' }, acts) : null]);
+      // is-picked — выбрано нажатием (стрелкой), не первым по умолчанию: вкладка «Подписка» на ПК раскрывает пометку
+      // только ему (give.css; incy первым — владелец 15.11)
+      return h('div', { cls: 'gs-app' + (line ? ' gs-app--line' : '') + (on ? ' is-on' : '') + (on && st.app === a.id ? ' is-picked' : '') }, [main, acts.length ? h('div', { cls: 'gs-app__acts' }, acts) : null]);
     }
     // серая строка пометок приложения: до двух строк с многоточием (give.css), весь текст — в title; ссылки
     // кроме первой (она — кнопка магазина) — словами после текста
@@ -1050,9 +1067,15 @@
       return h('a', { cls: 'gs-open', href: a.store.url, target: '_blank', rel: 'noopener noreferrer', 'data-gk': 'open' },
         [appIcon(a, 36), h('span', { cls: 'gs-open__tx' }, [h('b', { text: storeLabel(a.store) }), h('span', { text: a.name })]), ic('arrow-right-from-square', 20)]);   // шкала 14/16/20/24 (доска TT r2: 18 → 20)
     }
-    // список приложений шага 1: радиокнопки строк, стрелки ходят по ним
+    // список приложений шага 1: радиокнопки строк, стрелки ходят по ним. Подпись подписки (vm.caption) — текстом между
+    // строками, не радио: стрелки её минуют (ходят по vm.apps), строкам под ней она — описание (aria-describedby)
     function appList(vm) {
-      var list = h('div', { cls: 'gs-apps', role: 'radiogroup', 'aria-label': T('s1') }, vm.apps.map(function (a) { return appRow(vm, a); }));
+      var cap = vm.caption, capId = cap ? uid + '-cap' : '', below = '', rows = [];
+      vm.apps.forEach(function (a) {
+        if (cap && a.id === cap.before) { below = capId; rows.push(h('div', { cls: 'gs-apps__cap', id: capId, text: cap.text })); }
+        rows.push(appRow(vm, a, below));
+      });
+      var list = h('div', { cls: 'gs-apps', role: 'radiogroup', 'aria-label': T('s1') }, rows);
       list.addEventListener('keydown', function (e) {
         var d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
         if (!d || !e.target.getAttribute || e.target.getAttribute('role') !== 'radio') { return; }

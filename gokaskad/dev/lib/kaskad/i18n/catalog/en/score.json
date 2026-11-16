@@ -24,6 +24,7 @@
  "score.unit.net_cv": "%",
  "score.day.no_data": "No data for this day",
  "score.day.offline": "Offline for {min} min during the day",
+ "score.day.no_exit": "No working exit for {min} min during the day",
  "score.day.loss": "Loss over the day {pct}% (limit {thr}%)",
  "score.day.alarm": "Server alarm for {min} min",
  "score.day.warn": "Server warnings for {min} min",

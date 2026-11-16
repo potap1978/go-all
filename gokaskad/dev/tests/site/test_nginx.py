@@ -283,7 +283,7 @@ class NginxCase(RootCase):
     def test_nginx_refusal_says_whether_the_failed_file_is_ours(self):
         ours = ops._nginx_test_text(nginx.NginxTestError("/etc/nginx/sites-enabled/kaskad:37", ours=True))
         other = ops._nginx_test_text(nginx.NginxTestError("/etc/nginx/sites-enabled/default:7", ours=False))
-        self.assertIn("ошибка в настройках сайта Kaskad — сообщите разработчику, прежний файл возвращён", ours)
+        self.assertIn("ошибка в настройках сайта goKaskad K-3 — сообщите разработчику, прежний файл возвращён", ours)
         self.assertNotIn("соседа", ours)
         self.assertIn("/etc/nginx/sites-enabled/default:7", other)
         self.assertIn("проверьте конфигурацию nginx соседа", other)

@@ -978,12 +978,12 @@ class Catalog(object):
         secret = [t.name for t in self.tools.values() if t.secret]
         stdin = [t.name for t in self.tools.values() if t.stdin_param is not None]
         j = lambda items: ", ".join(items) or "—"   # noqa: E731
-        ru = ["MCP-сервер {name} {ver}: узел Kaskad PRO через kaskadctl --json — тот же путь, что у SSH-меню, бота и "
+        ru = ["MCP-сервер {name} {ver}: узел goKaskad K-3 через kaskadctl --json — тот же путь, что у SSH-меню, бота и "
               "веб-панели, с теми же проверками и замком. Ответ инструмента — JSON kaskadctl; при ok=false или коде "
               "возврата ≠ 0 результат помечен isError: error — причина словами, code — 1 ошибка, 2 неверные параметры, "
               "3 конфликт (занято, уже есть), 4 откат, 5 недоступно здесь, 6 занято другим изменением (повторить позже); "
               "надёжнее смотреть code_name. timeout с running=true — команда ещё идёт: не повторяй, проверь чтением."]
-        en = ["MCP server {name} {ver}: a Kaskad PRO node through kaskadctl --json — the same path as the SSH menu, the "
+        en = ["MCP server {name} {ver}: a goKaskad K-3 node through kaskadctl --json — the same path as the SSH menu, the "
               "bot and the web panel, with the same checks and lock. Every tool returns the kaskadctl JSON; on ok=false "
               "or a non-zero exit the result is flagged isError: error — the reason in words, code — 1 error, 2 bad "
               "parameters, 3 conflict (taken, exists), 4 rolled back, 5 not available here, 6 busy (retry later); rely on "

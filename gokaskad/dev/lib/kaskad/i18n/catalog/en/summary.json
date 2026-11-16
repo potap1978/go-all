@@ -1,5 +1,5 @@
 {
- "summary.advice.command": "Another version replaced the gokaskad command: update Kaskad — 11.",
+ "summary.advice.command": "Another version replaced the gokaskad command: update goKaskad K-3 — 11.",
  "summary.advice.exits_dead": "Check the exit keys: 17 → 3.",
  "summary.advice.exits_same": "Delete the extra key: 8 → 7 → F3, or in the web panel — “Exits”.",
  "summary.advice.gw": "The watchdog fixes this itself every minute; if it’s still there — 17 → 5 “Status”.",
@@ -29,7 +29,7 @@
  "summary.advice.policy_rc_d": "The watchdog removes it itself once apt is free; details — 16.",
  "summary.advice.site_cert": "Check and renew the certificate: 19 → 2.",
  "summary.advice.site_nginx": "The watchdog starts nginx itself every minute; if that didn’t help — 19 → 9 “Check site” and nginx -t.",
- "summary.advice.state": "Kaskad settings can’t be read: 16 “Forwarding engine and migration” — backups and rollback.",
+ "summary.advice.state": "goKaskad K-3 settings can’t be read: 16 “Forwarding engine and migration” — backups and rollback.",
  "summary.cert_expired": "The certificate of {name} expired on {end}.",
  "summary.cert_soon": "The certificate of {name} expires on {end} (in {days} d): renewal didn’t work.",
  "summary.gw_unfinished": "The gateway install was interrupted: the gateway is not on.",

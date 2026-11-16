@@ -1,5 +1,5 @@
 {
- "gw_ifwatch.by_kaskad": "Kaskad — причина «{why}», кто: {by}",
+ "gw_ifwatch.by_kaskad": "goKaskad K-3 — причина «{why}», кто: {by}",
  "gw_ifwatch.by_unknown": "не записано",
  "gw_ifwatch.core.kernel": "модуль ядра",
  "gw_ifwatch.core.userspace": "программа",
@@ -15,8 +15,8 @@
  "gw_ifwatch.when": "через {up} с после загрузки",
  "gw_ifwatch.when_unknown": "время загрузки неизвестно",
  "gw_ifwatch.who_bypassed": "служба не перезапускалась — интерфейс пересоздан в обход неё (чужая команда ip link или выгрузка модуля amneziawg)",
- "gw_ifwatch.who_not_kaskad": "Kaskad её не перезапускал — systemd или чужая команда systemctl (journalctl -b -u {unit})",
- "gw_ifwatch.who_not_removed": "Kaskad его не снимал",
- "gw_ifwatch.who_not_set": "Kaskad настройки не менял — чужая команда awg/wg set или setconf",
- "gw_ifwatch.who_restarted": "служба {unit} запущена заново ({starts}), Kaskad её не перезапускал — systemd или чужая команда systemctl (journalctl -b -u {unit})"
+ "gw_ifwatch.who_not_kaskad": "goKaskad K-3 её не перезапускал — systemd или чужая команда systemctl (journalctl -b -u {unit})",
+ "gw_ifwatch.who_not_removed": "goKaskad K-3 его не снимал",
+ "gw_ifwatch.who_not_set": "goKaskad K-3 настройки не менял — чужая команда awg/wg set или setconf",
+ "gw_ifwatch.who_restarted": "служба {unit} запущена заново ({starts}), goKaskad K-3 её не перезапускал — systemd или чужая команда systemctl (journalctl -b -u {unit})"
 }

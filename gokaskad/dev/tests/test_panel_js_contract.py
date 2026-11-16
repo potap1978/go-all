@@ -84,17 +84,20 @@ const app = (function () {
 
 def graph_scope():
     js = read("graph.js")
-    parts = [jsparts.function(js, n) for n in ("call", "errBody", "errText", "mergePatch", "mergeLive", "liveFresh",
+    parts = [jsparts.function(js, n) for n in ("call", "errBody", "errText", "mergePatch", "mergeLive", "bytePair",
+                                               "exitRates", "liveFresh",
                                                "devOnline", "indexBase", "ipOf", "dupExit", "clamp", "liveExitSt",
                                                "exitsNoData", "exitSt", "fitView", "focusRef", "focusOf", "traceOf",
                                                "effRoute", "effProfile", "userProfile", "rebuildDraft",
                                                "applyToDraft", "computeView", "copyRoute", "sameRoute",
                                                "nodeTitle", "viaTitle", "kindTitle", "defProfile", "ruInfo",
+                                               "exitNoName", "exitTitle",
                                                "ruWorks", "ruOpen", "simRef", "simTrace", "kindOn", "pathInbound",
                                                "isXrayKind", "isVless", "xrayIn", "devPath", "whoPath", "chainOf", "linkGeom", "viewPut",
                                                "traceEdges", "mkTrace", "whoTrace", "filterHint", "liveExits",
                                                "inheritedRoute", "keptFail", "simKinds", "onNow", "edgeLive",
-                                               "overlapFix", "nodeW", "nodeH", "poolRows", "poolEmptyHelp",
+                                               "overlapFix", "nodeW", "nodeH", "groupRows", "tierNow", "poolEmptyHelp",
+                                               "groupVia", "exitOwner", "ruNowOf",
                                                "rfSync", "rfKey", "rfReset", "pending", "intentKey", "sameAsBase",
                                                "ruOf", "ruKnown", "ruNodeOk")]
     parts += [jsparts.const(js, "GAP_X", keyword="var")]
@@ -113,7 +116,7 @@ const graph = (function () {
            traceOf: traceOf, applyToDraft: applyToDraft, simRef: simRef, simTrace: simTrace, devPath: devPath,
            chainOf: chainOf, linkGeom: linkGeom, pathInbound: pathInbound, whoTrace: whoTrace, traceEdges: traceEdges,
            inheritedRoute: inheritedRoute, keptFail: keptFail, onNow: onNow, edgeLive: edgeLive, overlapFix: overlapFix,
-           poolRows: poolRows, poolEmptyHelp: poolEmptyHelp };
+           groupRows: groupRows, poolEmptyHelp: poolEmptyHelp };
 })();
 // the scheme's ctx.api — exactly what graphCtx() of app.js passes (test_graph_ctx_passes_the_whole_body checks it)
 graph.S.ctx = { api: (method, path, body) => app.request(String(method || "GET").toUpperCase(), String(path), body === null ? undefined : body).catch((e) => { throw app.graphError(e); }) };
@@ -466,8 +469,8 @@ console.log(JSON.stringify({ readable: graph.READABLE,
   wide: r(graph.fitView(wide, 1100, 700, false, 0.3)), small: r(graph.fitView(small, 1100, 700, false, 0.3)),
   smallAll: r(graph.fitView(small, 1100, 700, true, 0.3)) }));
 """, {})
-        self.assertEqual(out["readable"], 0.75)
-        self.assertEqual(out["big"], {"k": 0.75, "x": 10, "y": 10})           # its start, readable
+        self.assertEqual(out["readable"], 0.62)                                # FIND-scheme LV4: 0.75 cut half off
+        self.assertEqual(out["big"], {"k": 0.623, "x": 13, "y": 13})          # its start, all its width, readable
         self.assertEqual(out["bigAll"]["k"], 0.3)                              # «Вписать»: all of it
         self.assertEqual(out["wide"], {"k": 0.803, "x": 28, "y": 28})          # all its width fits readably
         self.assertEqual(out["small"], out["smallAll"])                        # a small one: simply fitted
@@ -702,7 +705,9 @@ console.log(JSON.stringify(out));
         scheme = self.ok("GET", "/api/scheme")
         dup = "exit:%s-3" % self.vid                                             # a repeated key of the pool
         scheme["nodes"].append({"id": dup, "type": "exit", "position": None, "data": {"id": self.vid + "-3", "kind": "bad", "name": "повтор"}})
-        next(n for n in scheme["nodes"] if n["id"] == "pool")["data"]["exits"].append(self.vid + "-3")
+        pool = next(n for n in scheme["nodes"] if n["id"] == "pool")["data"]
+        pool["exits"].append(self.vid + "-3")
+        pool["dups"].append(self.vid + "-3")                                     # the server lists repeats apart (LV3)
         scheme["edges"].append({"id": "member:%s-3" % self.vid, "type": "member", "source": "pool", "target": dup})
         out = node("""
 const S = graph.S;
@@ -733,7 +738,7 @@ S.onlyActive = false;
 // М8
 out.dupNode = S.view.nodes.some((n) => n.id === DATA.dup);
 out.dupEdge = S.view.edges.some((e) => e.k === "member:" + DATA.vid + "-3");
-out.dupRow = graph.poolRows().filter((r) => r.dup).map((r) => r.id);
+out.dupRow = graph.groupRows(S.idx.node.pool).filter((r) => r.dup).map((r) => r.id);
 // Н12
 S.ports = { a: { w: 200, h: 120, p: {} }, b: { w: 200, h: 80, p: {} }, c: { w: 200, h: 80, p: {} } };
 S.pos = { a: { x: 0, y: 0 }, b: { x: 20, y: 90 }, c: { x: 600, y: 10 } };
@@ -744,7 +749,7 @@ console.log(JSON.stringify(out));
         self.assertEqual((out["keptUser"], out["keptDev"]), ("direct", "direct"))
         self.assertEqual(out["vless"]["alts"], ["member:" + self.vid])
         self.assertEqual(out["vless"]["geoms"], [["pool", "exit:" + self.vid]])      # branches from the pool only
-        self.assertEqual(out["vless"]["rows"]["pool"], "vless")
+        self.assertNotIn("pool", out["vless"]["rows"])        # FIND-scheme LV3: no «VLESS» row, the rows are by level
         self.assertFalse([k for k in out["vless"]["edges"] if k.startswith("member:")])
         self.assertEqual((out["awg"]["last"], out["awg"]["alts"]), ("member:" + self.aid, []))
         self.assertEqual(out["on"], [0, 1])
@@ -1085,8 +1090,8 @@ console.log(JSON.stringify({ k: V.k, seen: seen, smallFitted: fitted }));
             self.assertTrue(o["seen"][nid], nid)
         self.assertFalse(o["seen"]["u"])                                           # начало названо в панели
         self.assertEqual(sorted(o["smallFitted"]), ["filter", "pool"])            # влезает — вписан целиком
-        self.assertIn("var LAYER = { user: 0, inbound: 1, filter: 2, rules: 3, pool: 4, direct: 4, block: 4, exit: 5, "
-                      "ru_group: 4 };", js)                       # российская группа — в колонке целей (T15 Q6)
+        self.assertIn("var LAYER = { user: 0, inbound: 1, filter: 2, rules: 3, pool: 4, group: 4, direct: 4, block: 4, "
+                      "exit: 5, ru_group: 4 };", js)       # F1: the foreign groups too                       # российская группа — в колонке целей (T15 Q6)
         css = read("graph.css")
         self.assertIn("grid-template-columns: minmax(0, 1fr)", css)               # холст не шире карточки (Н-4)
         self.assertIn(".kg.is-narrow .kg-insp.kg-insp--sim { max-height: 55vh;", css)
@@ -1405,7 +1410,8 @@ def tile_scope():
     """ovbHealth and its pieces cut out of app.js (what OVB_CTX.health gives the part ovb), the clock of the light,
     the request GET /api/host/health counted."""
     js = read("app.js")
-    parts = [jsparts.const(js, n) for n in ("DASH", "known", "isObj", "arr", "num", "HH_EVERY_MS", "HH", "HH_LEVELS", "KS")]
+    parts = [jsparts.const(js, n) for n in ("DASH", "known", "isObj", "arr", "num", "HH_EVERY_MS", "HH", "HH_LEVELS", "KS",
+                                            "noExitSig")]
     parts += [jsparts.function(js, n) for n in ("hostHealthForget", "hostHealthPull", "hostHealthOf", "ovbHealth",
                                                 "setLiveOk", "resetData", "applyLive")]
     return """
@@ -1418,7 +1424,9 @@ const tile = (function () {
   const document = { get hidden() { return ST.hidden; } };
   const liveOff = () => ST.off;
   const lvHost = () => ST.host;
-  const R = { overview: { data: { version: "3.4.0" } } };
+  const R = { overview: { data: { version: "3.4.0" } }, people: { loaded: false } };   // HUNT-user U-10: no people — no re-read
+  let noExitTimer = null;
+  const reloadPage = () => {};
   const API = { host: { health: () => { ST.calls += 1; return ST.fail ? Promise.reject(new Error("500")) : Promise.resolve(ST.answer); } } };
   // applyLive / setLiveOk / resetData: только их связь со здоровьем плитки (смена свежести live, выход)
   const loadQuiet = () => {}, normLive = (o) => o, liveStale = () => false, mergePatch = (a, b) => Object.assign({}, a, b);

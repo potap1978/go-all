@@ -102,7 +102,7 @@ class FormatTest(SubCase):
         r = self.sub(self.sub_token())
         title = r.headers["profile-title"]
         self.assertTrue(title.startswith("base64:"))
-        self.assertEqual(base64.b64decode(title[7:]).decode("utf-8"), "goKaskad PRO · %s" % NAME1)
+        self.assertEqual(base64.b64decode(title[7:]).decode("utf-8"), "goKaskad K-3 · %s" % NAME1)
         self.assertEqual(r.headers["profile-update-interval"], "12")
         self.assertEqual(r.headers["Cache-Control"], "no-store")
         self.assertNotIn("Content-Disposition", r.headers)
@@ -111,6 +111,18 @@ class FormatTest(SubCase):
     def test_other_apps_get_the_same(self):
         tok = self.sub_token()
         self.assertEqual(self.links(self.sub(tok, ua=UA_HIDDIFY)), self.links(self.sub(tok)))
+
+    def test_happ_and_karing_are_not_robots(self):
+        """fix-26-sub guard: the User-Agents of Happ and of Karing (its own + the «compatible» ones of its list,
+        setting_manager.dart kUserAgentList; Dart's default) get the subscription, never the 404 of a preview robot."""
+        tok = self.sub_token()
+        want = self.links(self.sub(tok))
+        for ua in ("Happ/3.3.1", "Happ/2.6.0/ios CFNetwork/1568.100.1 Darwin/24.0.0", "karing/1.2.10.1301",
+                   "karing/1.2.10.1301;mihomo/1.19.28;clash-verge;FLClash;ClashMeta;v2ray;sing-box 1.12.0",
+                   "NekoBox/Android/1.4.1 (Prefer ClashMeta Format)", "mihomo.party/v2.0.0 (clash.meta)",
+                   "Dart/3.5 (dart:io)", "curl/8.5.0"):
+            self.assertFalse(userpage.is_bot(ua), ua)
+            self.assertEqual(self.links(self.sub(tok, ua=ua)), want, ua)
 
     def test_only_enabled_devices_and_installed_inbounds(self):
         tok = self.sub_token()
@@ -334,12 +346,46 @@ class AdminTest(SubCase):
         прежние поля те же. Порядок платформ JSON не держит (ключи сортируются) — панель ставит их по своему списку."""
         from kaskad.gw import install_apps
         ids = lambda apps: {p: [a["id"] for a in b["apps"]] for p, b in apps.items()}
-        want = ids(install_apps.sub_blocks())
+        # fix-26-sub: Мама's subscription holds vless:// and amneziawg:// lines — the list of a mixed subscription
+        want = ids(install_apps.sub_blocks({"links": True, "confs": True}))
         for doc in (json.loads(self.admin("GET", UID1).body), json.loads(self.admin("POST", UID1, {"action": "enable"}).body)):
             self.assertEqual(ids(doc["apps"]), want)
+            self.assertEqual(doc["carries"], {"links": True, "confs": True})
             self.assertTrue(doc["apps"]["ios"]["apps"][0]["recommended"])
             self.assertTrue({"user", "enabled", "path", "url", "public", "note", "devices", "empty_note", "interval", "qr",
-                             "qr_note"} <= set(doc))
+                             "qr_note", "carries"} <= set(doc))
+        # Дача: VLESS only — the list of the catalog as before 26
+        doc = json.loads(self.admin("GET", UID2).body)
+        self.assertEqual(doc["carries"], {"links": True, "confs": False})
+        self.assertEqual(ids(doc["apps"]), ids(install_apps.sub_blocks()))
+
+    def test_awg_only_subscription_offers_only_the_apps_that_read_it(self):
+        """fix-26-sub (owner 15.11 «Happ и Karing не сканируют подписки, а incy ок»): a person whose devices have only
+        AmneziaWG / WireGuard gets only amneziawg:// lines — Happ and Karing take nothing from them, so the tab lists
+        only the apps of ``subscription_conf`` (incy), recommended; a paused person — the catalog list as is."""
+        from kaskad.gw import install_apps
+        st = state.load()
+        for d in st["gateway"]["devices"]:
+            if d["user"] == UID1:
+                d["access"] = [k for k in d["access"] if k not in model.SUB_KINDS]
+        state.save(st)
+        doc = json.loads(self.admin("GET", UID1).body)
+        self.assertEqual(doc["carries"], {"links": False, "confs": True})
+        readers = install_apps.catalog()["subscription_conf"]
+        self.assertEqual(readers, ["incy"])
+        self.assertTrue(doc["apps"])
+        for p, b in doc["apps"].items():
+            self.assertEqual([a["id"] for a in b["apps"]], readers, p)
+            self.assertTrue(b["apps"][0]["recommended"], p)
+        body = base64.b64decode(self.sub(self.sub_token()).body).decode("utf-8")
+        self.assertEqual(set(x.split("://")[0] for x in body.split("\n")), {"amneziawg"})   # the body it is about
+        st = state.load()
+        model.get_user(st, UID1)["enabled"] = False
+        state.save(st)
+        doc = json.loads(self.admin("GET", UID1).body)
+        self.assertEqual(doc["carries"], {"links": False, "confs": False})
+        self.assertEqual({p: [a["id"] for a in b["apps"]] for p, b in doc["apps"].items()},
+                         {p: [a["id"] for a in b["apps"]] for p, b in install_apps.sub_blocks().items()})
 
 
 class CliTest(SubCase):

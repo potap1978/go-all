@@ -79,7 +79,7 @@ class Port80Test(SiteCase):
         self.assertEqual(e.doc["reason"], "port80")
         self.assertIn("nginx", e.doc["text"])
         self.assertIn("временно занять этот порт", e.doc["text"])
-        self.assertIn("Kaskad чужие службы не останавливает", e.doc["text"])
+        self.assertIn("goKaskad K-3 чужие службы не останавливает", e.doc["text"])
         self.assertNotIn("подключения к нему снаружи", e.doc["text"])
         self.assertEqual(self.certbot.calls, [])
         self.assertEqual(ops.status(self.w.runner)["port80"]["free"], False)

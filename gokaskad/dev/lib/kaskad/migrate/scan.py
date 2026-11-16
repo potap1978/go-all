@@ -487,7 +487,7 @@ def assign(cands, nat, k3=None):
         if key in k3:
             to, to_port = k3[key]
             for c in same:
-                c.status, c.reason, c.winner = "duplicate", "k3", "Kaskad 3 → %s:%d" % (to, to_port)
+                c.status, c.reason, c.winner = "duplicate", "k3", "goKaskad K-3 → %s:%d" % (to, to_port)
             continue
         elist = entries_for_key(entries, key[0], key[1])
         listed = set(id(e.rule) for e, _cv in elist)

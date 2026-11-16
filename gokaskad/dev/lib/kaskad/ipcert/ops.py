@@ -286,10 +286,17 @@ def timer_state():
 
 def _arm_after_refusal(runner):
     """A renewal that failed keeps its timer (a manual «ipcert issue» refused while a certificate is there): the next
-    try comes by itself in 12 h. Never raises."""
+    try comes by itself in 12 h. 3.3.7.26 (stand 3.3.7.25: «Нужен сейчас: да · таймер продления: нет»): a FIRST issue
+    that failed (no certificate yet) made no timer — nothing ever tried again, and Happ/Karing users of the address kept
+    a self-signed one; now the timer is made whenever the certificate is needed, with a line in the journal. The timer
+    itself is the backoff: twice a day with up to 1 h of random delay, a limit of Let's Encrypt (``retry_after``)
+    respected by ``issue``; a private address never gets here (no try at all). Never raises."""
     try:
-        if store.info() is not None and timer_state() != "on":
+        have = store.info() is not None
+        if timer_state() != "on" and (have or needed()):
             ensure_units(runner)
+            if not have:
+                util.log_tr("ipcert.log.retry_armed")
     except Exception as e:                          # noqa: BLE001
         util.log_tr("ipcert.log.no_timer", error=e)
 
@@ -303,13 +310,21 @@ def heal_timer(runner=None):
     try:
         # REV-3318a П10: only a timer that is not there — one switched off (by the owner too) stays off: the card says
         # it («таймер выключен — включит kaskadctl ipcert issue»)
-        if store.info() is None or timer_state() != "none" or not needed():
+        if timer_state() != "none" or not needed():
+            return False
+        have = store.info() is not None
+        # 3.3.7.26: no certificate yet, its first issue failed (a node of 3.3.7.25 and before made no timer then) —
+        # the timer tries again; never tried or removed by the owner (``remove`` purges meta.json) — nothing; refused
+        # as a private address or none (``check_ip``: no contact with Let's Encrypt) — nothing either, as
+        # ``_arm_after_refusal`` (REV-26-rest F6)
+        last = store.meta().get("last_try") or {}
+        if not have and (last.get("ok") is not False or last.get("reason") == "private"):
             return False
         ensure_units(runner)
     except Exception as e:                          # noqa: BLE001 — an update never fails for it
         util.log_tr("ipcert.log.no_timer", error=e)
         return False
-    util.log_tr("ipcert.log.timer_healed")
+    util.log_tr("ipcert.log.timer_healed" if have else "ipcert.log.retry_armed")
     return True
 
 

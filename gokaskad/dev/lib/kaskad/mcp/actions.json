@@ -1314,8 +1314,8 @@
    "destructive": false,
    "params": {},
    "description": {
-    "ru": "Версия Kaskad на сервере",
-    "en": "Kaskad version on the server"
+    "ru": "Версия goKaskad K-3 на сервере",
+    "en": "goKaskad K-3 version on the server"
    }
   },
   "gateway_status": {
@@ -2007,7 +2007,7 @@
     }
    },
    "description": {
-    "ru": "Настройки устройства: инструкция (howto) и записи (.conf, vpn://, QR-коды картинками). ВНИМАНИЕ: в ответе ПРИВАТНЫЕ КЛЮЧИ и пароли — отдавай только тому, кто попросил, не сохраняй в заметки. Сервер не меняет; в журнал Kaskad — строка о выдаче (без ключей)",
+    "ru": "Настройки устройства: инструкция (howto) и записи (.conf, vpn://, QR-коды картинками). ВНИМАНИЕ: в ответе ПРИВАТНЫЕ КЛЮЧИ и пароли — отдавай только тому, кто попросил, не сохраняй в заметки. Сервер не меняет; в журнал goKaskad K-3 — строка о выдаче (без ключей)",
     "en": "Device settings: how-to and records (.conf, vpn:// link, QR codes as images). WARNING: the answer holds PRIVATE KEYS and passwords — hand them only to whoever asked, never keep them in notes. Changes nothing on the server; logs a line about the issue (no keys)"
    }
   },
@@ -2555,8 +2555,8 @@
     }
    },
    "description": {
-    "ru": "Ссылка подписки пользователя для приложений (v2RayTun, Hiddify, v2rayN, incy). ВНИМАНИЕ: ссылка — секрет (ключи VLESS, Hysteria2, AmneziaWG и WireGuard всех его устройств); отдавай только этому пользователю",
-    "en": "A user's subscription link for apps (v2RayTun, Hiddify, v2rayN, incy). WARNING: the link is a secret that gives the VLESS, Hysteria2, AmneziaWG and WireGuard keys of all his devices; give it to that user only"
+    "ru": "Ссылка подписки пользователя для приложений (incy, Karing, v2RayTun, Hiddify, v2rayN). ВНИМАНИЕ: ссылка — секрет (ключи VLESS, Hysteria2, AmneziaWG и WireGuard всех его устройств); отдавай только этому пользователю",
+    "en": "A user's subscription link for apps (incy, Karing, v2RayTun, Hiddify, v2rayN). WARNING: the link is a secret that gives the VLESS, Hysteria2, AmneziaWG and WireGuard keys of all his devices; give it to that user only"
    }
   },
   "bot_status": {
@@ -2595,8 +2595,8 @@
    "timeout": 360,
    "params": {},
    "description": {
-    "ru": "Есть ли новая версия Kaskad (по правилам меню 11): branch — ветка, auto — выбрана сама. Программу не меняет; найденную сама ветку dev запоминает",
-    "en": "Is there a newer Kaskad version (menu 11 rules): branch, auto — chosen by itself. Does not change the program; remembers the branch dev it found by itself"
+    "ru": "Есть ли новая версия goKaskad K-3 (по правилам меню 11): branch — ветка, auto — выбрана сама. Программу не меняет; найденную сама ветку dev запоминает",
+    "en": "Is there a newer goKaskad K-3 version (menu 11 rules): branch, auto — chosen by itself. Does not change the program; remembers the branch dev it found by itself"
    },
    "open_world": true
   },
@@ -4627,8 +4627,8 @@
    "timeout": 1500,
    "params": {},
    "description": {
-    "ru": "Обновить Kaskad сейчас — меню 11 без вопросов: проверки файла, копия gokaskad.bak, перезапуск бота с откатом. После обновления переподключите MCP-сервер",
-    "en": "Update Kaskad now — menu 11 without questions: file checks, gokaskad.bak backup, bot restart with rollback. Reconnect the MCP server afterwards"
+    "ru": "Обновить goKaskad K-3 сейчас — меню 11 без вопросов: проверки файла, копия gokaskad.bak, перезапуск бота с откатом. После обновления переподключите MCP-сервер",
+    "en": "Update goKaskad K-3 now — menu 11 without questions: file checks, gokaskad.bak backup, bot restart with rollback. Reconnect the MCP server afterwards"
    },
    "open_world": true,
    "confirm": "@tool"
@@ -5058,8 +5058,8 @@
    "timeout": 600,
    "params": {},
    "description": {
-    "ru": "Убрать домен и все файлы Kaskad для него (сайт, сертификат, таймеры)",
-    "en": "Remove the domain and all Kaskad files for it (site, certificate, timers)"
+    "ru": "Убрать домен и все файлы goKaskad K-3 для него (сайт, сертификат, таймеры)",
+    "en": "Remove the domain and all goKaskad K-3 files for it (site, certificate, timers)"
    }
   },
   "vless_show": {
@@ -5300,8 +5300,8 @@
    "destructive": false,
    "params": {},
    "description": {
-    "ru": "Группы выходов: id, name, label, role (abroad, ru), выходы и method по уровням (order=manual — вручную, без автовыбора: новые устройства — на верхний рабочий выход), active_tier, last_step, fail, no_exit — устройств без интернета (null — нет данных), rev. Настройка — в панели",
-    "en": "Groups of exits: id, name, label, role (abroad, ru), exits and method by tier (order=manual — by hand, no auto choice: new devices go to the topmost working exit), active_tier, last_step, fail, no_exit — devices without the internet (null — no data), rev. Set up in the panel"
+    "ru": "Группы выходов: id, name, label, role (abroad, ru), выходы и method по уровням (order=manual — вручную, без автовыбора: новые устройства — на верхний рабочий выход), active_tier, now_tiers — уровни, где устройства сейчас (после сбоя — до возврата), last_step, fail, no_exit — устройств без интернета (null — нет данных), rev. Настройка — в панели",
+    "en": "Groups of exits: id, name, label, role (abroad, ru), exits and method by tier (order=manual — by hand, no auto choice: new devices go to the topmost working exit), active_tier, now_tiers — the tiers the devices are on now (after an outage — until the return), last_step, fail, no_exit — devices without the internet (null — no data), rev. Set up in the panel"
    }
   },
   "exit_policy_get": {
@@ -5992,8 +5992,8 @@
    "destructive": false,
    "params": {},
    "description": {
-    "ru": "Часовой пояс Kaskad и системы",
-    "en": "The time zone of Kaskad and of the system"
+    "ru": "Часовой пояс goKaskad K-3 и системы",
+    "en": "The time zone of goKaskad K-3 and of the system"
    }
   },
   "tz_set": {
@@ -6011,8 +6011,8 @@
     }
    },
    "description": {
-    "ru": "Задать часовой пояс Kaskad (IANA)",
-    "en": "Set the Kaskad time zone (IANA)"
+    "ru": "Задать часовой пояс goKaskad K-3 (IANA)",
+    "en": "Set the goKaskad K-3 time zone (IANA)"
    }
   }
  },
@@ -6074,8 +6074,8 @@
    "en": "Internal: engine services"
   },
   "net teardown": {
-   "ru": "Снимает движок целиком — удаление Kaskad, только человек",
-   "en": "Tears the engine down — removal of Kaskad, humans only"
+   "ru": "Снимает движок целиком — удаление goKaskad K-3, только человек",
+   "en": "Tears the engine down — removal of goKaskad K-3, humans only"
   },
   "migrate scan": {
    "ru": "Переезд движка пробросов — решение человека (меню 16)",
@@ -6484,8 +6484,8 @@
    "tool": "version",
    "name": "Версия / Version",
    "description": {
-    "ru": "Версия Kaskad.",
-    "en": "Kaskad version."
+    "ru": "Версия goKaskad K-3.",
+    "en": "goKaskad K-3 version."
    }
   },
   {

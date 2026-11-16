@@ -202,6 +202,24 @@ console.log(JSON.stringify({ hidden: b.hidden, cls: b.className, id: b.attrs.id,
         self.assertEqual((out["forms"], out["fit"]), ("full,what,stage,ring", "ring"))
         self.assertNotIn("innerHTML", jsparts.function(APP, "ndHdrPaint") + jsparts.function(APP, "ndHdrClick"))
 
+    def test_paint_returns_nothing(self):
+        """Review 3.3.7.24 (3): ndHdrPaint picks the form of its words by itself (ndHdrFit / ndHdrFitSoon); its only
+        caller (headBits) takes no answer — none is given (the same mark, only the ring, a new mark, no mark), and the
+        comment above it no longer promises one."""
+        out = run_node(script("""
+set([going("n-0000000a", 2, { name: "Вена" })]);
+const b = ndHdrNode(false);
+const r = [ndHdrPaint(b)];
+DATA.nodes[0].ring.part = 0.7; r.push(ndHdrPaint(b));
+DATA.nodes[0].ring.stage = 3; r.push(ndHdrPaint(b));
+DATA = { nodes: [], add: null, purged: [] }; r.push(ndHdrPaint(b));
+console.log(JSON.stringify({ got: r.map((x) => typeof x), hidden: b.hidden }));
+"""))
+        self.assertEqual(out, {"got": ["undefined"] * 4, "hidden": True})
+        self.assertNotRegex(jsparts.function(APP, "ndHdrPaint"), r"\breturn (true|false)\b")
+        above = APP[:APP.index("  function ndHdrPaint(b) {")].rstrip("\n").split("\n")[-2:]   # its comment
+        self.assertNotIn("-> true", "\n".join(above))
+
     def test_two_nodes_count_and_list(self):
         """Two nodes going — «Ноды: 2 в работе», the number (shown when the words are not: phone, narrow desktop), a menu
         with each node and its course; one click on a single node opens its window, not a menu."""
@@ -271,6 +289,29 @@ console.log(JSON.stringify(r));
         self.assertEqual((out["after"], out["hidden"], out["timers2"]), ([], True, 0))
         self.assertEqual(out["deleted"], [["n-0000000b", "done", "Нода «Рига» · удалена"]])
         self.assertEqual((out["deleted2"], out["kept"]), ([], []))
+
+    def test_the_header_refits_when_the_mark_goes(self):
+        """REV-26 D: the mark in the header goes («готово» timed out) — the header is fitted again at once (headFit: the
+        title takes the room back, one line), as when the mark changes words; a mark not in a header — nothing to fit.
+        The real measurement: tools/k3_exfit_check.mjs (view «mark»)."""
+        out = run_node(script("""
+const fitted = [];
+function headFit(h) { fitted.push(h.id); }
+set([going("n-0000000a", 5, { name: "Вена" })]);
+const b = ndHdrNode(false);
+const head = { id: "head" };
+b.isConnected = true; b.closest = (s) => (s === ".gx-head" ? head : null);
+set([node("n-0000000a", { name: "Вена" })]); ndHdrPaint(b);
+const r = { done: fitted.length };
+NOW += 5100; timers.filter((x) => x.fn).forEach((x) => { const f = x.fn; x.fn = null; f(); }); ndHdrPaint(b);
+r.gone = fitted.slice(); r.hidden = b.hidden;
+const c = ndHdrNode(false); c.closest = () => null; ndHdrPaint(c);
+r.loose = fitted.length;
+console.log(JSON.stringify(r));
+"""))
+        self.assertEqual(out["done"], 1)                                    # «готово» drawn in the header — fitted
+        self.assertEqual((out["gone"], out["hidden"]), (["head", "head"], True))
+        self.assertEqual(out["loose"], 2)
 
     def test_stream_mode_shows_no_address(self):
         """Stream mode: a node without a name — «Нода выхода · …», a name like an address — the same; no address in the
@@ -371,7 +412,7 @@ console.log(JSON.stringify(r));
         """The node's window opened from the mark (its row's content, ndSub) — a node being deleted (the server's mark or
         this tab's click) offers no «Добавить выход», «Проверить снова», «Удалить ноду», as its row in «Все выходы»."""
         src = "\n".join(jsparts.const(APP, n) if n != "ndSub" else jsparts.function(APP, n)
-                        for n in ("ND_PURGE", "ND_DELETING", "ndDeleting", "ndLabelable", "ndWord", "ndWhy", "ndSub"))
+                        for n in ("ND_PURGE", "ND_DELETING", "ndDeleting", "ndLabelable", "ndWord", "ndWhy", "ndCodeShown", "ndSub"))
         out = run_node(r"""
 const t = (k) => k;
 const arr = (v) => (Array.isArray(v) ? v : []);
@@ -550,14 +591,18 @@ let M = null;
 function lay(fit) {
   const y = Number(head.dataset.ndYield || 0);                    // the header gave «A A A» (1) and the theme button (2)
   const free = M.room + (y >= 1 ? (M.fz === undefined ? 120 : M.fz) : 0) + (y >= 2 ? 56 : 0) - (b.style.display === "none" ? 0 : CHIP[fit]);
-  if (M.fixedField) return { field: 40, title: Math.max(0, Math.min(M.title, free - 40)), over: Math.max(0, 40 + Math.min(M.title, 60) - free) };
+  // the path before the title («Выходы ›»): it shrinks first (the title after it does not — styles.css)
+  if (M.fixedField) return { field: 40, title: Math.max(0, Math.min(M.title, free - 40)), over: Math.max(0, 40 + Math.min(M.title, 60) - free),
+    crumb: Math.max(0, Math.min(M.path || 0, free - 40 - M.title)) };
   if (free - M.title >= 40) return { field: Math.min(340, free - M.title), title: M.title, over: 0 };
   return { field: 40, title: Math.max(0, free - 40), over: Math.max(0, 40 - free) };
 }
 let CUT = 0;                                              // the whole line is tried — its name is cut to its room first
 const nm = { __full: "Имя", set textContent(v) { CUT += 1; }, get textContent() { return "Имя"; }, clientWidth: 100, scrollWidth: 10 };
 const b = { dataset: {}, style: {}, isConnected: true, hidden: false, closest: () => (M.noHead ? null : head), querySelector: (q) => (q === ".kk-ndh__n" ? nm : null) };
+const crumb = { getClientRects: () => [1], getBoundingClientRect: () => ({ width: lay(b.dataset.fit).crumb || 0 }) };
 const head = { dataset: {}, querySelector: (q) => (q === ".gx-h1" ? h1 : q === ".kk-hfind" ? fld : null), clientWidth: 1000,
+  querySelectorAll: (q) => (q === ".gx-crumb" && M.path ? [crumb] : []),
   get scrollWidth() { return 1000 + lay(b.dataset.fit).over; } };
 const h1 = { getBoundingClientRect: () => ({ width: lay(b.dataset.fit).title }) };
 const fld = { getBoundingClientRect: () => ({ width: lay(b.dataset.fit).field }) };
@@ -577,22 +622,83 @@ console.log(JSON.stringify(out));
             "wide": {"room": 1400, "title": 366},                         # everything fits: the whole line
             "field_first": {"room": 900, "title": 366},                   # the whole line would squeeze the field below 200
             "people_1440": {"room": 640, "title": 366},                   # «3 из 5» leaves the field 182 (≥ 120): it shows
-            "stage_keeps_a_field": {"room": 568, "title": 366},           # «3 из 5» would leave 110: the ring, «A A A» gives way
+            "stage_keeps_a_field": {"room": 568, "title": 366},           # «3 из 5» would leave 110: the ring (the title gives way)
             "many_short": {"room": 298, "title": 96, "forms": "full,count"},   # the count at a field of 150 (was +1)
-            "ring_needs_room": {"room": 430, "title": 366},               # even the ring cuts: «A A A» gives way
-            "ring_needs_more": {"room": 380, "title": 366, "fz": 0},      # under 900 (no «A A A»): the theme button too
+            "ring_needs_room": {"room": 430, "title": 366},               # even the ring cuts: the ring, nothing else hides
+            "ring_needs_more": {"room": 380, "title": 366, "fz": 0},      # under 900 (no «A A A»): the ring, the theme stays
             "icon_field": {"room": 400, "title": 96, "fixedField": True, "vw": 1024},   # the field is an icon anyway
+            # HUNT-design D-1: «3 из 5» would cut the path «Выходы ›» (150 → 102) — the ring keeps it whole
+            "path_kept": {"room": 330, "title": 96, "path": 150, "fixedField": True, "vw": 1024},
             "narrow_room": {"room": 2000, "title": 96, "vw": 1280},       # REV N6: under 1440 — «3 из 5» at most
             "narrow_del": {"room": 2000, "title": 96, "vw": 1280, "forms": "full,what,ring"},
             "many_wide": {"room": 1400, "title": 96, "forms": "full,count"},
             "many_narrow": {"room": 2000, "title": 96, "vw": 1100, "forms": "full,count"},
             "phone": {"room": 300, "title": 96, "forms": "count", "noHead": True}})     # the phone's line: no header to fit
         self.assertTrue(out.pop("cut"))                      # nit 1: the name is cut by hand when the whole line is tried
-        self.assertEqual(out, {"wide": "full", "field_first": "what", "people_1440": "stage", "ring_needs_room": "ring+1",
-                               "stage_keeps_a_field": "ring+1", "many_short": "count",
-                               "ring_needs_more": "ring+2",
-                               "icon_field": "stage", "narrow_room": "stage", "narrow_del": "what", "many_wide": "full",
+        # HUNT-design D-3 (15.11): the ring that does not fit takes nothing from the buttons right of the search («A A A»,
+        # the theme stay — one header in all sections); the title gives way itself (headFit: no host, two lines)
+        self.assertEqual(out, {"wide": "full", "field_first": "what", "people_1440": "stage", "ring_needs_room": "ring",
+                               "stage_keeps_a_field": "ring", "many_short": "count",
+                               "ring_needs_more": "ring",
+                               "icon_field": "stage", "path_kept": "ring", "narrow_room": "stage", "narrow_del": "what", "many_wide": "full",
                                "many_narrow": "count", "phone": "count"})
+
+    def test_the_header_title_is_whole(self):
+        """HUNT-design D-1/D-3 (15.11): the real headFit on a model header. The search and the buttons right of it do not
+        move; the title gets its room in order: the mark of the node (ndHdrFit — down to the ring), the host name before
+        the title (whole or not at all: data-hfit «c»), two smaller lines («2»; the mark refitted by «the title is
+        whole»), the path above it («p»), the mark itself («n»: it never cuts a title whole without it — REV-NODE-HDR
+        S1). The host and the path are whole or not at all — a cut one goes even when the title is whole; two lines and
+        the mark give way only for the title. Nothing is cut — nothing given way."""
+        src = "\n".join([jsparts.function(APP, "headFit"), "let headRo = null;"])
+        out = run_node(r"""
+const window = {};
+const ndHdrFitSoon = () => {};
+let M = null, CALLS = [];
+const ndHdrFit = (b, whole) => CALLS.push(whole ? "whole" : "fit");
+const hf = () => (head.dataset.hfit || "").split(" ");
+const over = () => M.need - (hf().includes("c") ? M.host : 0) - (hf().includes("p") ? M.path : 0) - (hf().includes("n") ? M.mark : 0);
+const two = () => hf().includes("2");
+const box = { clientWidth: 100, get scrollWidth() { return M.boxOver && !hf().includes("p") ? 120 : 100; } };   // the title's block
+const h1 = { getClientRects: () => [1], parentElement: box,
+  get clientWidth() { return 100; }, get scrollWidth() { return two() ? 100 : 100 + Math.max(0, over()); },
+  get clientHeight() { return 40; }, get scrollHeight() { return two() && over() > M.two ? 60 : 40; } };
+const host = { getClientRects: () => (hf().includes("c") ? [] : [1]), get clientWidth() { return M.hostRoom; }, scrollWidth: 90 };
+const path = { getClientRects: () => (hf().includes("p") ? [] : [1]), children: [{ clientWidth: 40, get scrollWidth() { return M.pathCut ? 90 : 40; } }] };
+const b = { hidden: false };
+const head = { isConnected: true, hidden: false, dataset: {}, classList: { contains: (c) => c === "gx-head" },
+  querySelector: (q) => (q === ".gx-h1" ? h1 : q === "#crumbHost" ? (M.noHost ? null : host) : q === "#ndHdr" ? (M.noMark ? null : b)
+    : q === ".gx-crumb--path" ? (M.noPath ? null : path) : null) };
+%s
+const out = {};
+for (const [name, c] of Object.entries(%s)) {
+  M = Object.assign({ need: 0, host: 90, two: 80, path: 60, mark: 40, hostRoom: 90 }, c); CALLS = []; head.dataset = { hfit: "stale" };
+  headFit(head);
+  out[name] = (head.dataset.hfit || "-") + " " + CALLS.join(",");
+}
+console.log(JSON.stringify(out));
+""" % (src, json.dumps({
+            "fits": {},                                                    # whole as it is: nothing given way
+            "host_cut": {"hostRoom": 60},                                  # «203.0.113…»: the host goes, the title stays
+            "host_frees": {"need": 50},                                    # the title needs 50: the host's 90 is enough
+            "two_lines": {"need": 120},                                    # more than the host: two lines, mark by «whole»
+            "path": {"need": 200},                                         # two lines are not enough: the path goes
+            "mark_last": {"need": 260},                                    # and the ring of the mark — the last
+            "no_path": {"need": 200, "noPath": True},                      # no path: the mark right after two lines
+            "no_host": {"need": 50, "noHost": True},                       # menu «Ряд» (no host): two lines at once
+            "no_mark": {"need": 50, "noMark": True},                       # no node going: the same without the mark
+            "path_cut": {"pathCut": True, "noHost": True},                 # «Вых… ›»: the path goes, the title one line
+            "one_line_again": {"need": 140, "two": 30},                    # two lines were not enough, the path went —
+                                                                           # one line is enough now: back to one line
+            "long_word": {"boxOver": True},                                # whole in its box, but its longest word
+                                                                           # sticks out of the block (min-width): cut
+            "still_cut": {"need": 900}})))                                 # all given way (… and the tooltip)
+        self.assertEqual(out, {"fits": "- fit", "host_cut": "c fit,fit", "host_frees": "c fit,fit",
+                               "two_lines": "c 2 fit,fit,whole", "path": "c 2 p fit,fit,whole,whole,fit,whole",
+                               "mark_last": "c 2 p n fit,fit,whole,whole", "no_path": "c 2 n fit,fit,whole",
+                               "no_host": "2 fit,whole", "no_mark": "c ", "path_cut": "p fit,fit",
+                               "one_line_again": "c p fit,fit,whole,whole,fit", "long_word": "c p fit,fit,whole,whole,fit",
+                               "still_cut": "c 2 p n fit,fit,whole,whole"})
 
     def test_the_name_is_cut_without_a_gap(self):
         """Nit 1: the name is cut by hand to the room it has, «…» right after the last letter (no space, no gap before

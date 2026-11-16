@@ -122,7 +122,7 @@
     ["exits.nodedone", "exits", "Нода выхода", "готова", async () => { await nodeDemo("done"); }],
     ["exits.nodefail", "exits", "Нода выхода", "не поставилась", async () => { await nodeDemo("fail"); }],
     ["exits.noderefused", "exits", "Нода выхода", "отказ до установки", async () => { await nodeDemo("refused"); }],
-    ["exits.nodenov6", "exits", "Нода выхода", "у сервера Kaskad нет IPv6", async () => { await nodeDemo("nov6"); }],
+    ["exits.nodenov6", "exits", "Нода выхода", "у сервера goKaskad K-3 нет IPv6", async () => { await nodeDemo("nov6"); }],
     ["exits.nodewhatnov6", "exits", "Нода выхода", "окно: что ставим, нет IPv6", async () => { await nodeWin(); M.nodesNoV6 = true; await nodeNext(1500); await nodeNext(500);
       const pw = document.querySelector(".gx-dlg input[type=password]"); if (pw) { pw.value = "demo"; pw.dispatchEvent(new Event("input")); } await nodeNext(2600); }],
     ["exits.subs", "exits", "Ключи", "подписка и ключи", async () => { M.demoExits(); ui("exits").choice = "exits"; await A().step("exits-add", { text: "https://sub.example.net/u/7Hq2Zk3Q" }); await wait(2600); await A().reload("exits"); }],

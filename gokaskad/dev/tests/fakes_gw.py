@@ -92,6 +92,137 @@ def strip_awg_keepalive(cfg):
     return n
 
 
+def unseal_legs(cfg):
+    """T-25: the other change of the render against the code before — the AmneziaWG legs of the gateway are
+    ForceIPv4 (``xray.seal_legs``), they were UseIPv4 as the parser draws them. Put back in ``cfg`` in place; -> how
+    many legs (a freedom with the mark of its leg) had it (the references of «Как раньше» compare the rest)."""
+    n = 0
+    for ob in (cfg or {}).get("outbounds") or []:
+        so = ((ob or {}).get("streamSettings") or {}).get("sockopt") or {}
+        st = (ob or {}).get("settings") or {}
+        if ob.get("protocol") == "freedom" and so.get("mark") and st.get("domainStrategy") == "ForceIPv4":
+            st["domainStrategy"] = "UseIPv4"
+            n += 1
+    return n
+
+
+# the ``domainStrategy`` of an outbound's ``settings`` (its last key, ``streamSettings`` next) — not the one of a
+# ``sockopt`` (the proxy exits resolve their server ForceIPv4 since before)
+_SEALED = re.compile(r'(\\?)"domainStrategy\1": (\\?)"ForceIPv4\2"(?=(?:\\n|\n) *\},(?:\\n|\n) *\1"streamSettings\1")')
+
+
+def unseal_legs_text(text):
+    """``unseal_legs`` on the TEXT of an ``indent`` dump of xray.json (plain, or escaped inside a JSON string): the
+    ``settings.domainStrategy`` ForceIPv4 of an outbound back to UseIPv4. -> (text, how many). The caller checks the
+    count against ``unseal_legs`` of the parsed config — only the legs may carry it (a sealed «direct» would not
+    match)."""
+    n = [0]
+
+    def back(m):
+        n[0] += 1
+        return '%s"domainStrategy%s": %s"UseIPv4%s"' % (m.group(1), m.group(1), m.group(2), m.group(2))
+    return _SEALED.sub(back, text), n[0]
+
+
+_XC_MARK = (re.compile(r'(\\?)"mark\1": (\d+),(?:\\n|\n) *'),          # the mark, another key after it
+            re.compile(r',(?:\\n|\n) *(\\?)"mark\1": (\d+)(?=\\n|\n)'))     # the mark, the last key
+
+
+def strip_xcount_marks(text):
+    """3.3.7.23 (gw/xcount.py, stand 2e): the one change of the render of xray against a release before it —
+    ``sockopt.mark`` 0x401…0x4ff of the VLESS outbounds with Vision (the node counts their bytes). Taken out of the
+    TEXT of an ``indent`` dump (plain, or escaped inside a JSON string); a mark of another range stays.
+    -> (text, how many were taken)."""
+    from kaskad.gw import xcount
+    n = [0]
+
+    def drop(m):
+        if xcount.MARK_BASE < int(m.group(2)) <= xcount.MARK_LAST:
+            n[0] += 1
+            return ""
+        return m.group(0)
+    for rx in _XC_MARK:
+        text = rx.sub(drop, text)
+    return text, n[0]
+
+
+# 3.3.7.26 (REV-26 U-1, U1-b, U1-c; gw/net.py xray_fence, xray_fence6): the rules of the fence of xray's user — the
+# devices' networks, the private ranges (but loopback and the kept servers of its exits), the node's own addresses
+_FENCE_LINE = re.compile(r"^[^\n]*meta skuid \d+ (?:ip daddr @gw_nets |ip daddr @gw_priv |fib daddr type local "
+                         r"|ip6 daddr \{ fc00::/7, fe80::/10 \} )[^\n]*th dport != 53 drop(?:\n|$)", re.M)
+_FENCE_EXPR = ('"@gw_nets"', '"@gw_priv"', '"fib"', '"fc00::"')
+
+
+def _fence_rule(item):
+    """A rule item of a JSON listing that is one of ``_FENCE_LINE``: ``meta skuid N`` and RIGHT AFTER it the destination
+    of the fence (@gw_nets, @gw_priv, the ULA set of IPv6, ``fib daddr type local``), then ``ct direction original`` and
+    a drop. REV-26-rest F8: the fences of the TT sidecar user (exit_tt.nft_rules: ``ct direction original`` right after
+    its uid, the same ranges) are not it — as in the text, where ``_FENCE_LINE`` does not take them either."""
+    r = item.get("rule") if isinstance(item, dict) else None
+    ex = r.get("expr") if isinstance(r, dict) else None
+    if not isinstance(ex, list) or len(ex) < 3:
+        return False
+    first = ex[0].get("match") if isinstance(ex[0], dict) else None
+    if not isinstance(first, dict) or first.get("left") != {"meta": {"key": "skuid"}}:
+        return False
+    dest, rest = json.dumps(ex[1], sort_keys=True), json.dumps(ex[2:], sort_keys=True)
+    return any(w in dest for w in _FENCE_EXPR) and '"original"' in rest and '"drop"' in rest
+
+
+def strip_xray_fence(obj):
+    """3.3.7.26: the one change of the nft of a node against a release before it — the fence of xray's user in
+    gw_out / gw_out6 (``_FENCE_LINE``). Taken out of the text of a script or a listing (a line; a list item that was
+    only that line goes), and out of a JSON listing of a table (``{"nftables": [...]}``: the rule item) — there the
+    handles are numbered again by their order (the fake counts every object, so the ones after a fence rule moved by
+    one); call it on BOTH sides. Any other rule with ``meta skuid`` (the loopback guards) stays.
+    -> (a copy of obj, how many rules were taken)."""
+    n = [0]
+
+    def text(s):
+        out, k = _FENCE_LINE.subn("", s)
+        n[0] += k
+        return out
+
+    def walk(o):
+        if isinstance(o, str):
+            return text(o)
+        if isinstance(o, list):
+            out = []
+            for x in o:
+                if isinstance(x, str):
+                    y = text(x)
+                    if x.strip() and not y.strip():
+                        continue                        # a list item that was only a fence rule
+                    out.append(y)
+                elif _fence_rule(x):
+                    n[0] += 1
+                else:
+                    out.append(walk(x))
+            return out
+        if isinstance(o, dict):
+            d = dict((k, walk(v)) for k, v in o.items())
+            if isinstance(d.get("nftables"), list):
+                d["nftables"] = _rank_handles(d["nftables"])
+            return d
+        return o
+    return walk(obj), n[0]
+
+
+def _rank_handles(items):
+    """The handles of one JSON listing -> 1..N by their order (the objects of a table and their creation order compared,
+    not the count of the fake's own counter)."""
+    hs = sorted(set(v["handle"] for it in items if isinstance(it, dict) for v in it.values()
+                    if isinstance(v, dict) and isinstance(v.get("handle"), int)))
+    rank = dict((h, i + 1) for i, h in enumerate(hs))
+    out = []
+    for it in items:
+        if isinstance(it, dict):
+            it = dict((k, dict(v, handle=rank[v["handle"]]) if isinstance(v, dict) and isinstance(v.get("handle"), int)
+                       else v) for k, v in it.items())
+        out.append(it)
+    return out
+
+
 def write_pool(lines):
     p = paths.egress_up()
     os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -799,11 +930,63 @@ class FakeConntrack(object):
         self.marked = {}
         self.dns_flows = {}        # SEC-3372 П-1: {(src, proto): flows} DNATed to the direct dnsmasq (reply sport 5364)
         self.port_flows = {}       # V6T (С-2): {(src, proto, reply sport): flows} — the dnsmasq of that port only
+        self.remote_flows = {}     # REV-25-dns-2 №1: {(src, proto, port): flows} — a client's own connection to a remote
+        #                            host on that port (no DNAT: orig dport = reply sport = port, never 53)
         self.legs = set()          # Ш4: {(Endpoint ip, port as text)} — the flows of the legs
+        self.by_src = {}           # LV8: {source address: {ct mark: flows}} — ``-L -s NET|A``, ``-D -s A [--mark M]``
+
+    def _src_call(self, a):
+        """LV8: the listing of a network or an address and the deletions of an address of ``by_src`` — ``-L|-D
+        [-f ipv6] -s …``. None — not such a call (the older branches answer it)."""
+        import ipaddress as _ip
+        op = a[:1]
+        b = a[3:] if a[1:3] == ["-f", "ipv6"] else a[1:]
+        if op == ["-L"] and b[:1] == ["-s"] and len(b) == 2:
+            try:
+                net_ = _ip.ip_network(b[1], strict=False)
+            except ValueError:
+                return None
+            rows = ["tcp      6 431999 ESTABLISHED src=%s dst=198.51.100.7 sport=40000 dport=443 src=198.51.100.7 "
+                    "dst=%s sport=443 dport=40000 [ASSURED] mark=%d use=1" % (s, s, m)
+                    for s, marks in sorted(self.by_src.items())
+                    if _ip.ip_address(s).version == net_.version and _ip.ip_address(s) in net_
+                    for m, n in sorted(marks.items()) for _ in range(n)]
+            return 0, "".join(r + "\n" for r in rows), ("conntrack v1.4.7 (conntrack-tools): %d flow entries have been "
+                                                      "shown.\n" % len(rows))
+        if op == ["-D"] and b[:1] == ["-s"] and len(b) >= 2 and b[1] in self.by_src:
+            marks = self.by_src[b[1]]
+            if len(b) == 2:
+                n = sum(marks.values())
+                marks.clear()
+            elif len(b) == 4 and b[2] == "--mark":
+                value, _, mask = b[3].partition("/")
+                value, mask = int(value, 16), int(mask or "0xffffffff", 16)
+                n = sum(marks.pop(m) for m in [m for m in marks if m & mask == value])
+            else:
+                return None
+            return (0 if n else 1), "", "conntrack v1.4.7 (conntrack-tools): %d flow entries have been deleted.\n" % n
+        return None
+
+    def src_calls(self):
+        """LV8: the calls ``_src_call`` takes (listings of ``-s`` and deletions by a source without a port)."""
+        return [c for c in self.calls if c[:1] in (["-L"], ["-D"]) and "-s" in c and "--reply-port-src" not in c]
+
+    @staticmethod
+    def _odport(a):
+        """REV-25-dns-2 №1: the value of ``--orig-port-dst`` (None — no such filter) and argv without the pair."""
+        if "--orig-port-dst" not in a:
+            return None, a
+        i = a.index("--orig-port-dst")
+        return a[i + 1], a[:i] + a[i + 2:]
 
     def __call__(self, argv, input):
         self.calls.append(list(argv[1:]))
         a = list(argv[1:])
+        got = self._src_call(a)
+        if got is not None:
+            return got
+        od, a = self._odport(a)
+        dns_ok = od in (None, "53")                    # the DNATed queries (orig dport 53)
         if a[:1] == ["-L"] and a[1:3] in (["-p", "udp"], ["-p", "tcp"]) and a[3:4] == ["--reply-port-src"]:
             rows = ["%s      %d 25 src=%s dst=10.77.0.1 sport=40000 dport=53 src=10.77.0.1 dst=%s sport=%s dport=40000 "
                     "mark=1258291200 use=1" % (proto, 17 if proto == "udp" else 6, src, src, a[4])
@@ -812,10 +995,24 @@ class FakeConntrack(object):
                      "mark=1258291200 use=1" % (proto, 17 if proto == "udp" else 6, src, src, port)
                      for (src, proto, port), n in sorted(self.port_flows.items()) if proto == a[2] and port == a[4]
                      for _ in range(n)]
+            if not dns_ok:
+                rows = []
+            rows += ["%s      %d 25 src=%s dst=198.51.100.9 sport=40000 dport=%s src=198.51.100.9 dst=%s sport=%s "
+                     "dport=40000 mark=0 use=1" % (proto, 17 if proto == "udp" else 6, src, port, src, port)
+                     for (src, proto, port), n in sorted(self.remote_flows.items())
+                     if proto == a[2] and port == a[4] and od in (None, port) for _ in range(n)]
             return 0, "".join(r + "\n" for r in rows), ("conntrack v1.4.7 (conntrack-tools): %d flow entries have been "
                                                       "shown.\n" % len(rows))
         if a[:2] == ["-D", "-s"] and a[3:5] in (["-p", "udp"], ["-p", "tcp"]) and a[5:6] == ["--reply-port-src"]:
-            n = self.dns_flows.pop((a[2], a[4]), 0) + self.port_flows.pop((a[2], a[4], a[6]), 0)
+            n = (self.dns_flows.pop((a[2], a[4]), 0) + self.port_flows.pop((a[2], a[4], a[6]), 0) if dns_ok else 0) \
+                + (self.remote_flows.pop((a[2], a[4], a[6]), 0) if od in (None, a[6]) else 0)
+            return (0 if n else 1), "", "conntrack v1.4.7 (conntrack-tools): %d flow entries have been deleted.\n" % n
+        if a[:1] == ["-D"] and a[1:3] in (["-p", "udp"], ["-p", "tcp"]) and a[3:4] == ["--reply-port-src"] and len(a) == 5:
+            # T-25 10-1: every flow of the dnsmasq on that port (its gate closed), whoever the source
+            hit = [k for k in self.port_flows if k[1] == a[2] and k[2] == a[4]] if dns_ok else []
+            n = sum(self.port_flows.pop(k) for k in hit)
+            far = [k for k in self.remote_flows if k[1] == a[2] and k[2] == a[4]] if od in (None, a[4]) else []
+            n += sum(self.remote_flows.pop(k) for k in far)
             return (0 if n else 1), "", "conntrack v1.4.7 (conntrack-tools): %d flow entries have been deleted.\n" % n
         if a[:3] == ["-D", "-f", "ipv6"]:            # V6T: the twins of IPv6 — one flow each
             return 0, "", "conntrack v1.4.7 (conntrack-tools): 1 flow entries have been deleted.\n"

@@ -6,6 +6,7 @@ import os
 import socket
 import ssl
 import time
+import urllib.parse
 from unittest import mock
 
 from kaskad import secrets, snapshot, state
@@ -133,6 +134,18 @@ class PanelCase(GwCase):
                 out += chunk
         finally:
             s.close()
+
+    def link_login(self, path, call=None, **kw):
+        """A one-time link as a browser opens it (HUNT-security 2026-11-15 S-1): the GET gets the page with the button
+        (nothing spent), the button POSTs {"t"} as JSON to the same path. ``path`` — "<base>/login?t=<token>";
+        ``call`` — the request function (``self.call`` by default; ``pcall`` of the tests behind nginx). -> the answer
+        of the POST (200 + cookie, 410/429 {"link"}); a GET that is not the page (303, 404) comes back as it is."""
+        call = call or (lambda *a, **k: self.call(*a, **dict({"tunnel": False}, **k)))
+        page = call("GET", path, **kw)
+        if page.status != 200:
+            return page
+        where, _, q = path.partition("?")
+        return call("POST", where, {"t": urllib.parse.parse_qs(q)["t"][0]}, **kw)
 
     def login(self, password, login_name="admin", tunnel=False):
         r = self.call("POST", "/api/login", {"login": login_name, "password": password}, tunnel=tunnel)

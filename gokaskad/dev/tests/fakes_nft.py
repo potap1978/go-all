@@ -66,6 +66,8 @@ _R_GUARD = re.compile(r"^ct mark %s %s != %s return$" % (_AND, _HEX, _HEX))
 _R_COUNT = re.compile(r'^meta l4proto (tcp|udp) ct original proto-dst (\d+) ct status dnat ct mark set ct mark %s %s '
                       r'counter name "(\w+)" return$' % (_OR, _HEX))
 _R_MASQ = re.compile(r"^ct status dnat ct mark %s %s == %s masquerade$" % (_AND, _HEX, _HEX))
+# 3.3.7.23 (gw/xcount.py): the rules of the counting of the VLESS exits with Vision, each with its comment
+_R_XC = re.compile(r'^(.+) comment "(kaskad-xc [0-9a-f]{12})"$')
 FAMILIES = ("ip", "ip6")
 
 
@@ -313,6 +315,31 @@ _GW_RULES = [
      lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m(_DADDR, {"prefix": {"addr": g[1], "len": int(g[2])}}),
                  _m({"ct": {"key": "direction"}}, "original"), _m(_L4, {"set": ["tcp", "udp"]}),
                  _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[3]), "!="), {"drop": None}], [])),
+    # U-1 (HUNT-security 2026-11-15, net.xray_fence): xray's sockets — nor the devices' networks, nor private ranges
+    (r"^meta skuid (\d+) ip daddr @(\w+) ((?:ip daddr != %s/\d+ )?)((?:ip daddr != \{ [\d., ]+ \} )?)"
+     r"ct direction original meta l4proto \{ tcp, udp \} th dport != (\d+) drop$" % _IP,
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m(_DADDR, "@" + g[1])]
+                + ([_m(_DADDR, {"prefix": {"addr": g[3], "len": int(g[2].strip().rsplit("/", 1)[1])}}, "!=")]
+                   if g[2] else [])
+                + ([_m(_DADDR, {"set": g[4].strip()[len("ip daddr != { "):-2].split(", ")}, "!=")] if g[4] else [])
+                + [_m({"ct": {"key": "direction"}}, "original"), _m(_L4, {"set": ["tcp", "udp"]}),
+                   _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[5]), "!="), {"drop": None}],
+                [g[1]])),
+    # REV-26 U1-c: nor the node's own addresses (gw_out and gw_out6)
+    (r"^meta skuid (\d+) fib daddr type local ct direction original meta l4proto \{ tcp, udp \} th dport != (\d+) drop$",
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m({"fib": {"result": "type", "flags": ["daddr"]}}, "local"),
+                 _m({"ct": {"key": "direction"}}, "original"), _m(_L4, {"set": ["tcp", "udp"]}),
+                 _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[1]), "!="), {"drop": None}], [])),
+    # REV-26 U1-b: the ULA servers of the xray exits kept (``ip6 daddr != { … }``)
+    (r"^meta skuid (\d+) ip6 daddr \{ ([0-9a-f:/, ]+) \} ((?:ip6 daddr != \{ [0-9a-f:, ]+ \} )?)ct direction original "
+     r"meta l4proto \{ tcp, udp \} th dport != (\d+) drop$",
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])),
+                 _m({"payload": {"protocol": "ip6", "field": "daddr"}},
+                    {"set": [{"prefix": {"addr": n.split("/")[0], "len": int(n.split("/")[1])}} for n in g[1].split(", ")]})]
+                + ([_m({"payload": {"protocol": "ip6", "field": "daddr"}},
+                       {"set": g[2].strip()[len("ip6 daddr != { "):-2].split(", ")}, "!=")] if g[2] else [])
+                + [_m({"ct": {"key": "direction"}}, "original"), _m(_L4, {"set": ["tcp", "udp"]}),
+                   _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[3]), "!="), {"drop": None}], [])),
     # F2: the clients' DNS to dnsmasq's own port (kaskad/gw/net.py dns_dnat_rules, chain gw_dns); 3.3.7.2: which
     # dnsmasq — by the mark of gw_route (0x201 -> kaskad-gw-dnsdirect), the mark back to 0 with the DNAT
     (r"^ip saddr @(\w+) ip daddr %s meta l4proto \{ tcp, udp \} th dport (\d+) meta mark set ip saddr map @(\w+)$"
@@ -570,6 +597,41 @@ _GW_RULES += [
                  {"dnat": {"addr": g[4], "port": _port(g[5])}}], [g[0]])),
 ]
 
+
+def _saddrs(text):
+    """``ip saddr @a ip saddr @b `` (one or two) -> ([matches], [sets])."""
+    names = re.findall(r"@(\w+)", text)
+    return [_m(_SADDR, "@" + n) for n in names], names
+
+
+def _daddr(ip):
+    return [_m(_DADDR, ip)] if ip else []
+
+
+_GW_RULES += [
+    # 3.3.7.25 (B1-a, gw/net.py dnsru_rules): the people of «Россия напрямую» to kaskad-gw-dnsru (5394) / -dnsru6 (5395)
+    # by source address (gw_rd, gw_rx 0x201; the IPv6 block scoped to gw_aaaa) behind the gate gw_dnsru (dport @set);
+    # the destination is absent while TORRENT-1 takes any :53
+    (r"^((?:ip saddr @\w+ ){1,2})(?:ip daddr %s )?(tcp|udp) dport @(\w+) meta mark set %s dnat to %s:(\d+)$"
+     % (_IP, _HEX, _IP),
+     lambda g: (_saddrs(g[0])[0] + _daddr(g[1]) + [
+         _m({"payload": {"protocol": g[2], "field": "dport"}}, "@" + g[3]),
+         {"mangle": {"key": _MMARK, "value": _hx(g[4])}}, {"dnat": {"addr": g[5], "port": _port(g[6])}}],
+         _saddrs(g[0])[1] + [g[3]])),
+    (r"^(ip saddr @\w+ )(?:ip daddr %s )?meta l4proto \{ tcp, udp \} th dport @(\w+) meta mark set ip saddr map @(\w+)$"
+     % _IP,
+     lambda g: (_saddrs(g[0])[0] + _daddr(g[1]) + [
+         _m(_L4, {"set": ["tcp", "udp"]}), _m({"payload": {"protocol": "th", "field": "dport"}}, "@" + g[2]),
+         {"mangle": {"key": _MMARK, "value": {"map": {"key": _SADDR, "data": "@" + g[3]}}}}],
+         _saddrs(g[0])[1] + [g[2], g[3]])),
+    (r"^(ip saddr @\w+ )(?:ip daddr %s )?meta mark %s (tcp|udp) dport @(\w+) meta mark set %s dnat to %s:(\d+)$"
+     % (_IP, _HEX, _HEX, _IP),
+     lambda g: (_saddrs(g[0])[0] + _daddr(g[1]) + [
+         _m(_MMARK, _hx(g[2])), _m({"payload": {"protocol": g[3], "field": "dport"}}, "@" + g[4]),
+         {"mangle": {"key": _MMARK, "value": _hx(g[5])}}, {"dnat": {"addr": g[6], "port": _port(g[7])}}],
+         _saddrs(g[0])[1] + [g[4]])),
+]
+
 _GW_RULES = [(re.compile(rx), fn) for rx, fn in _GW_RULES]
 
 
@@ -615,7 +677,27 @@ def compile_rule(text):
         if m:
             expr, sets = fn(m.groups())
             return expr, None, {"sets": sets}
+    m = _R_XC.match(text)
+    if m:
+        expr, counter = _xc_rule(m.group(1))
+        return expr, m.group(2), ({"counter": counter} if counter else {})
     raise NftError("syntax error, unexpected rule: %s" % text)
+
+
+def _xc_rule(body):
+    """A rule of gw/xcount.py (without its comment) -> (expr as nft -j prints it, the named counter or None)."""
+    key = {"meta": _MMARK, "ct": _CTMARK}
+    m = re.match(r"^(meta|ct) mark %s %s != %s return$" % (_AND, _HEX, _HEX), body)
+    if m:
+        return [_m({"&": [key[m.group(1)], _hx(m.group(2))]}, _hx(m.group(3)), "!="), _RET], None
+    if body == "ct mark set meta mark":
+        return [{"mangle": {"key": _CTMARK, "value": _MMARK}}], None
+    if body == "ct direction original return":
+        return [_m({"ct": {"key": "direction"}}, "original"), _RET], None
+    m = re.match(r'^(meta|ct) mark %s counter name "(\w+)" return$' % _HEX, body)
+    if m:
+        return [_m(key[m.group(1)], _hx(m.group(2))), {"counter": m.group(3)}, _RET], m.group(3)
+    raise NftError("syntax error, unexpected rule: %s" % body)
 
 
 def _depth(line):
@@ -1087,18 +1169,18 @@ class FakeNft(object):
             else:
                 self._del_elems(s, elems)
             return
-        m = re.match(r"^add counter ip (\w+) (\w+)$", line)
+        m = re.match(r"^add counter %s (\w+) (\w+)$" % F, line)      # ip6: the counting of gw/xcount.py
         if m:
-            self._counter(self._table(work, "ip", m.group(1)), m.group(2))
+            self._counter(self._table(work, m.group(1), m.group(2)), m.group(3))
             return
-        m = re.match(r"^delete counter ip (\w+) (\w+)$", line)
+        m = re.match(r"^delete counter %s (\w+) (\w+)$" % F, line)
         if m:
-            t = self._table(work, "ip", m.group(1))
-            if m.group(2) not in t["counters"]:
+            t = self._table(work, m.group(1), m.group(2))
+            if m.group(3) not in t["counters"]:
                 raise NftError(ENOENT)
-            if self._refs(t, m.group(2)):
+            if self._refs(t, m.group(3)):
                 raise NftError(EBUSY)
-            del t["counters"][m.group(2)]
+            del t["counters"][m.group(3)]
             return
         m = re.match(r"^add rule %s (\w+) (\w+) (.+)$" % F, line)
         if m:
@@ -1539,7 +1621,9 @@ class FakeSystemctl(object):
                 vals = {"Id": n, "LoadState": "loaded" if known else "not-found",
                         "ActiveState": "active" if active else ("failed" if (u or {}).get("result") else "inactive"),
                         "SubState": "running" if active else ((u or {}).get("sub") or "dead"),
-                        "Result": (u or {}).get("result") or "success", "ExecMainStatus": str((u or {}).get("status", 0))}
+                        "Result": (u or {}).get("result") or "success", "ExecMainStatus": str((u or {}).get("status", 0)),
+                        # kept after a stop, like systemd (3.3.7.26: collect._unit_start asks ActiveState with it)
+                        "ActiveEnterTimestampMonotonic": "%d" % int((u or {}).get("since_mono", 0) * 1e6)}
                 blocks.append("\n".join("%s=%s" % (p, vals.get(p, "")) for p in props))
             return 0, "\n\n".join(blocks) + "\n", ""
         if verb == "show" and "-p" in args and "--value" in args:

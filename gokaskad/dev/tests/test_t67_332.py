@@ -38,11 +38,11 @@ class ShowsAsTest(unittest.TestCase):
     def test_names(self):
         dev = {"name": "qa-iPhone"}
         r = issuance("awg3", "ios")
-        self.assertEqual(model(r, device=dev)["keyName"], "goKaskad PRO · AmneziaWG 3.1 · qa-iPhone")   # DefaultVPN: vpn://
-        self.assertEqual(model(r, device=dev, app="amneziavpn")["keyName"], "goKaskad PRO · AmneziaWG 3.1 · qa-iPhone")
+        self.assertEqual(model(r, device=dev)["keyName"], "goKaskad K-3 · AmneziaWG 3.1 · qa-iPhone")   # DefaultVPN: vpn://
+        self.assertEqual(model(r, device=dev, app="amneziavpn")["keyName"], "goKaskad K-3 · AmneziaWG 3.1 · qa-iPhone")
         self.assertEqual(model(r, device=dev, app="amneziawg")["keyName"], "goKaskadPro-mama-awg31")            # .conf
         self.assertEqual(model(issuance("wg", "ios"), device=dev)["keyName"], "goKaskadPro-mama-wg")
-        self.assertEqual(model(issuance("vless", "ios"), device=dev)["keyName"], "goKaskad PRO · VLESS · qa-iPhone")
+        self.assertEqual(model(issuance("vless", "ios"), device=dev)["keyName"], "goKaskad K-3 · VLESS · qa-iPhone")
         en = model(issuance("awg3", "android", lang="en"), device=dev, app="amneziawg", lang="en")
         self.assertEqual(en["keyName"], "goKaskadPro-mama-awg31")
 
@@ -61,7 +61,7 @@ console.log(JSON.stringify(out));
 """ % json.dumps(issuance("awg3", "ios"))
         got = run_node(js)
         self.assertEqual(got["amneziawg"], ["Появится как «goKaskadPro-mama-awg31»"])
-        self.assertEqual(got["amneziavpn"], ["Появится как «goKaskad PRO · AmneziaWG 3.1 · qa-iPhone»"])
+        self.assertEqual(got["amneziavpn"], ["Появится как «goKaskad K-3 · AmneziaWG 3.1 · qa-iPhone»"])
 
 
 @unittest.skipUnless(HAS_NODE, "нет node")

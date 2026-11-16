@@ -68,12 +68,12 @@ function lzwDecode(data, min, n) {
 }
 """
 
-FRAME_O = {"fmt": "sq", "title": "Мой сервер · Kaskad Pro", "cond": "проверено ночью · связь с вашими пользователями не измерена",
+FRAME_O = {"fmt": "sq", "title": "Мой сервер · goKaskad K-3", "cond": "проверено ночью · связь с вашими пользователями не измерена",
            "det": "", "metrics": [{"l": "Скачивание", "v": "735", "u": "Мбит/с"}, {"l": "Отдача", "v": "5", "u": "Мбит/с"},
                                   {"l": "Отклик", "v": "9,4", "u": "мс"}, {"l": "Потери", "v": "0,41", "u": "%"}],
            "total": "93", "totalL": "в целом", "totalU": "от обычного", "totalNote": "за 30 дней · 100 — как обычно у этого сервера",
            "strip": "Стабильность за 30 дней", "days": ["green"] * 27 + ["yellow", "red", "grey"], "date": "23 октября 2026",
-           "brand": "Kaskad Pro · anten-ka"}
+           "brand": "goKaskad K-3 · anten-ka"}
 
 
 def run(script, dicts=False):
@@ -163,7 +163,7 @@ class GifTest(unittest.TestCase):
             noTotal: texts(14.99).join("|"), all: Array.from(new Set(texts(14.99))),
             keep: sig(2.7) === sig(4.99), keep2: sig(6.0) === sig(8.49), rollSpeed: [texts(1.9).join(" ") !== texts(2.6).join(" "), texts(5.4).join(" ") !== texts(5.9).join(" ")] }));
         """)
-        self.assertEqual(r["intro"], ["23 октября 2026", "Kaskad Pro · anten-ka", "K", "Мой сервер · Kaskad Pro",
+        self.assertEqual(r["intro"], ["23 октября 2026", "goKaskad K-3 · anten-ka", "K", "Мой сервер · goKaskad K-3",
                                       "проверено ночью · связь с вашими пользователями не измерена"])
         self.assertTrue(r["introSame"])
         self.assertIn("Скачивание", r["at1"])
@@ -241,7 +241,7 @@ class ClipTextTest(unittest.TestCase):
     def test_english(self):
         o = self.clip(L="en", flags=ALL)
         self.assertEqual((o["title"], o["cond"], o["date"], o["totalL"], o["totalU"]),
-                         ("My server · Kaskad Pro", "checked at night · the connection to your users is not measured",
+                         ("My server · goKaskad K-3", "checked at night · the connection to your users is not measured",
                           "October 23, 2026", "overall", "of usual"))
         self.assertEqual(o["metrics"], [{"l": "Download", "v": "735", "u": "Mbit/s"}, {"l": "Upload", "v": "5", "u": "Mbit/s"},
                                         {"l": "Latency", "v": "9.4", "u": "ms"}, {"l": "Packet loss", "v": "0.41", "u": "%"}])

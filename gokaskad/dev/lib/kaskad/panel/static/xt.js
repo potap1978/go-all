@@ -177,7 +177,9 @@
       if (c.t) { l.setAttribute("title", c.t); }                 // узкая колонка (окно 1100, текст «крупнее») — подпись целиком
       b.appendChild(l);
       if (c.tr) { var lr = mk("span", "gx-xt__hl kk-nmd kk-nlg"); lr.textContent = c.tr; b.appendChild(lr); }
-      b.appendChild(dnIcon("ccol", "gx-xt__hi"));
+      var hi = dnIcon("ccol", "gx-xt__hi");
+      hi.__dn = "ccol";
+      b.appendChild(hi);
       b.appendChild(mk("span", "gx-xt__tip", { "aria-hidden": "true" }));
       b.addEventListener("click", function (ev) { ev.stopPropagation(); XT.ccToggle(t, c.k); });
       return b;
@@ -210,8 +212,9 @@
         b.classList.toggle("is-cc", c);
         b.setAttribute("aria-expanded", String(!c));
         b.setAttribute("aria-label", fn(c ? tx.expand : tx.collapse, lb));
-        var ic = b.querySelector(".gx-xt__hi");
-        if (ic) { b.replaceChild(dnIcon(c ? "cexp" : "ccol", "gx-xt__hi"), ic); }
+        // the icon — anew only when its kind changes (STILL of the panel, 3.3.7.25: a refit of a kept table replaced it each time)
+        var ic = b.querySelector(".gx-xt__hi"), dn = c ? "cexp" : "ccol";
+        if (ic && ic.__dn !== dn) { var ni = dnIcon(dn, "gx-xt__hi"); ni.__dn = dn; b.replaceChild(ni, ic); }
         var tip = b.querySelector(".gx-xt__tip");
         if (tip) { tip.textContent = fn(c ? tx.tipE : tx.tipC, lb); }
       });

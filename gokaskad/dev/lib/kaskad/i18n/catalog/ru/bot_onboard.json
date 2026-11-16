@@ -6,5 +6,5 @@
  "bot_onboard.net_no_exit": "Не достучались до Telegram — сначала добавьте выход.",
  "bot_onboard.no_token": "Вставьте токен бота от @BotFather.",
  "bot_onboard.telegram": "Telegram ответил ошибкой: {error}",
- "bot_onboard.test_message": "✅ Kaskad: бот подключён в панели. Это проверочное сообщение."
+ "bot_onboard.test_message": "✅ goKaskad K-3: бот подключён в панели. Это проверочное сообщение."
 }

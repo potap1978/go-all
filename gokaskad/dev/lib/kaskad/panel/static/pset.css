@@ -169,6 +169,10 @@
 .gx-waitl { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: .75rem; line-height: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gx-waitl--hard { color: var(--warning-text); }
 .gx-waitl--soft { color: var(--text-2); }
+/* fix-22: the ellipsis belongs to the words — text-overflow of the flex box does not reach its child, the words were cut
+   mid-letter («…адрес в»); the key keeps its size, the full text — title of .gx-waitl */
+.gx-waitl > .gi { flex: none; }
+.gx-waitl > span:not(.gi) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* телефон: у пользователя — только значок ключа (жёсткая — заливка, мягкая — пунктир), полный текст — aria-label */
 .gx-waiti { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: 50%; }
 .gx-waiti--hard { background: var(--warning-soft); color: var(--warning-text); }
@@ -265,8 +269,12 @@
    постоянные колонки: «Средне» 32 + 4,5rem + 6,5rem + 7,625rem + 92 + зазоры 60 + поля 20; «Крупно» 40 + 4,5rem + 6,5rem +
    5,25rem + 104 + 60 + 20. Число устройств у имени с пометкой не показано (оно же — в «В сети»). «Строка» — как была */
 .kk-dn--md .gx-xt--k1.kk-pp-wait, .kk-dn--lg .gx-xt--k1.kk-pp-wait { --cc-min: 96; }
-.kk-dn--md .gx-xt--k1.kk-pp-wait > * { --pnw: clamp(15.5rem, 100cqw - 18.625rem - 300px, 19.5rem); }
-.kk-dn--lg .gx-xt--k1.kk-pp-wait > * { --pnw: clamp(16.875rem, 100cqw - 16.25rem - 320px, 21rem); }
+/* stand 3.3.7.23 §4a: a table wider than 1100 px (windows from ~1680) — half of the width over 1100 goes to the name
+   column too (up to 30rem / 32rem), so the hint under a device says more than its action; the line keeps the rest */
+.kk-dn--md .gx-xt--k1.kk-pp-wait > * { --pnw: clamp(15.5rem, min(100cqw - 18.625rem - 300px, 19.5rem + max(0px, 100cqw - 1100px) / 2), 30rem); }
+/* «Крупно» at 1280: the column at its minimum — 17,125rem, not 16,875rem: the soft action «Лучше выдать заново» (125 px)
+   fits whole after the key (was 123 px of room) */
+.kk-dn--lg .gx-xt--k1.kk-pp-wait > * { --pnw: clamp(17.125rem, min(100cqw - 16.25rem - 320px, 21rem + max(0px, 100cqw - 1100px) / 2), 32rem); }
 .gx-xt--k1.kk-pp-wait .gx-xt__nl:has(> .gx-wait) > .kk-ucp { display: none; }
 /* подпись «Активность · сутки» не влезает в колонку (линия у́же, предел 96) — короче, как в «Строке» («За сутки»), без
    обрезки; влезает — целиком (П1 r2). Решает psWaitFit по ширине подписи (is-short), а не порог ширины таблицы */

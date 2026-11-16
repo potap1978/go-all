@@ -142,6 +142,91 @@ class LiveTest(LiveBase):
         self.assertEqual(self.peer(DOMAIN)[0], leaf_sha(self.ip[0]))
 
 
+class HstsTest(LiveBase):
+    """HUNT-security 15.11 M-1: the open mode sent no Strict-Transport-Security. Now — only to the name of the domain
+    whose valid certificate it serves — the value the site of the domain sends (site/nginx.py), never a weaker one;
+    never to an address, never with the node's or the IP certificate (a self-signed one under HSTS could never be
+    clicked through)."""
+
+    def head(self, sni, host, path="/p/nonexistent-page-token-0000"):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+            with ctx.wrap_socket(s, server_hostname=sni) as tls:
+                tls.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" % (path, host))
+                            .encode("ascii"))
+                got = b""
+                while b"\r\n\r\n" not in got:
+                    chunk = tls.recv(4096)
+                    if not chunk:
+                        break
+                    got += chunk
+        return got.split(b"\r\n\r\n")[0].decode("latin-1")
+
+    def site_mode(self, mode):
+        """The site part of the state: the domain in mode «site» (our nginx site) or «domain» (none)."""
+        from kaskad import state
+        with state.locked():
+            st = state.load()
+            st["site"] = {"domain": DOMAIN, "mode": mode}
+            state.save(st)
+        self.fresh()
+
+    def test_the_domain_gets_it_an_address_never(self):
+        self.site_mode("site")
+        self.peer(DOMAIN)                                             # the certificates read
+        self.assertEqual(self.panel.hsts_name, DOMAIN)
+        dom = self.head(DOMAIN, "%s:%d" % (DOMAIN.upper(), self.port))
+        self.assertIn("HTTP/1.", dom.split("\r\n")[0])
+        self.assertIn("\r\nStrict-Transport-Security: max-age=63072000; includeSubDomains\r\n", dom + "\r\n")
+        from kaskad.site import nginx
+        with open(nginx.__file__, encoding="utf-8") as f:
+            self.assertIn('add_header Strict-Transport-Security "%s" always;' % server.HSTS[1], f.read())
+        self.assertNotIn("Strict-Transport-Security", self.head(None, "127.0.0.1:%d" % self.port))
+
+    def test_mode_domain_pins_the_host_alone(self):
+        """REV-26-rest F2: in mode «domain» no site sends HSTS on the name (nginx.render_acme: :80 only) — the panel's
+        policy covers its own host, never the subdomains (someone else's services under the node's name)."""
+        self.site_mode("domain")
+        self.peer(DOMAIN)
+        dom = self.head(DOMAIN, "%s:%d" % (DOMAIN, self.port)) + "\r\n"
+        self.assertIn("\r\nStrict-Transport-Security: max-age=63072000\r\n", dom)
+        self.assertNotIn("includeSubDomains", dom)
+        self.site_mode("site")                                        # the same certificate, the site deployed
+        self.peer(DOMAIN)
+        self.assertIn("\r\nStrict-Transport-Security: max-age=63072000; includeSubDomains\r\n",
+                      self.head(DOMAIN, DOMAIN) + "\r\n")
+        with mock.patch("kaskad.state.load", side_effect=RuntimeError("broken")):
+            self.assertEqual(server._hsts_value(), server.HSTS_HOST)  # never raises: the narrower one
+
+    def test_a_trailing_dot_with_a_port_is_the_name(self):
+        """REV-26-rest F7: «Host: name.:port» is the name, as «name.» without a port."""
+        self.site_mode("site")
+        self.peer(DOMAIN)
+        self.assertIn("Strict-Transport-Security", self.head(DOMAIN, "%s.:%d" % (DOMAIN, self.port)))
+        self.assertIn("Strict-Transport-Security", self.head(DOMAIN, DOMAIN + "."))
+        self.assertEqual(server._host_name("VPN.example.com.:8443"), DOMAIN)
+        self.assertEqual(server._host_name("[2001:db8::1]:8443"), "2001:db8::1")
+
+    def test_no_domain_certificate_no_hsts(self):
+        self.domain = None                                            # the IP certificate for everybody
+        self.fresh()
+        self.peer(DOMAIN)
+        self.assertIsNone(self.panel.hsts_name)
+        self.assertNotIn("Strict-Transport-Security", self.head(DOMAIN, DOMAIN))
+        self.assertNotIn("Strict-Transport-Security", self.head(None, "127.0.0.1:%d" % self.port))
+
+    def test_the_name_rule(self):
+        crt = self.domain[1]
+        self.assertEqual(server._hsts_name(crt), DOMAIN)
+        self.assertIsNone(server._hsts_name("another certificate"))   # not the domain's served
+        self.domain = ("198.51.100.7", crt, self.domain[2])
+        self.assertIsNone(server._hsts_name(crt))                     # an address: never
+        with mock.patch.object(conf, "site_cert", side_effect=RuntimeError("broken")):
+            self.assertIsNone(server._hsts_name(crt))
+
+
 class PrevDomainTest(LiveBase):
     """T-M6-qs330d №1: after a change of the domain the old name gets its own (still valid) certificate for a while —
     a wizard opened on it learns the result and moves; its Host is still a name of the open mode."""

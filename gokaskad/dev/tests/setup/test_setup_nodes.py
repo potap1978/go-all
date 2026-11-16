@@ -153,6 +153,23 @@ class RoutesTest(WizardNodesCase):
         r = self.wcall("POST", "/api/setup/ux/nodes/%s/retry" % n["id"], {}, tok, origin=False)
         self.assertEqual(r.status, 403)                        # «Проверить снова» — the same checks
 
+    def test_a_refusal_by_the_record_names_no_button(self):
+        """Review 3.3.7.23 (e): the address is a node of Kaskad already — the wizard's window has no «Удалить ноду» (no
+        H.delNode): its words say where the node is deleted (the panel), never «нажмите «Удалить ноду»»."""
+        from kaskad.gw.nodes import store
+        store.add_node({"id": "n-c9a5bfac", "host": nw.HOST, "port": 22, "state": "ready", "enrolled": True, "code": None,
+                        "detail": {}, "products": [{"id": "goamnezia", "version": "1.0.14", "mode": "lite"}], "exits": [],
+                        "name": "Стокгольм"})
+        tok = self.signed_in()
+        r = self.wcall("POST", "/api/setup/ux/nodes/add", {"host": nw.HOST, "port": 22, "auth": "password"}, tok)
+        self.assertEqual(r.status, 200, r)
+        st = self.wstate(tok, r.json()["sid"], "refused")
+        self.assertEqual((st["code"], st["record"]), ("E_PRODUCT_PRESENT", "n-c9a5bfac"))
+        self.assertIn("«Стокгольм»", st["text"])
+        self.assertIn("в панели («Выходы»)", st["text"])
+        self.assertNotIn("Удалить ноду", st["text"])
+        self.assertNotIn("n-c9a5bfac", st["text"])
+
     def test_retake_in_the_wizard(self):
         """NODE-RETAKE: the wizard's window asks the same «Забрать её?»; its answer goes by the wizard's route with
         the same checks (its session, X-Kaskad-Admin, our Origin) and takes the node."""
@@ -239,11 +256,15 @@ class SourceTest(unittest.TestCase):
         self.assertTrue(called)
         self.assertEqual(called - given, set())
         used = set(re.findall(r"\bH\.(\w+)\b", win))
-        # onRefused — round 16 (Н-138): the panel puts out its header mark of the refused node; the wizard has none (a no-op)
-        self.assertEqual(used, {"openDialog", "onClosed", "icon", "isPhone", "groups", "tn", "exits", "fmtDur", "loadExits", "onRefused"})
+        # onRefused — round 16 (Н-138): the panel puts out its header mark of the refused node; the wizard has none (a no-op).
+        # delNode — stand r23 §5e: the panel deletes the node record a refusal names; the wizard has none (no button)
+        self.assertEqual(used, {"openDialog", "onClosed", "icon", "isPhone", "groups", "tn", "exits", "fmtDur", "loadExits", "onRefused",
+                                "delNode"})
+        self.assertIn('typeof H.delNode === "function"', win)    # optional: a host without it gets no button
         wiz = self.read("setup/setup.js")
         host_of = wiz[wiz.index("  function nodeHostOf() {"):wiz.index("  function openNodeWin(")]
-        for k in used - {"openDialog", "icon", "isPhone", "fmtDur"}:            # these four — from the kit
+        self.assertNotRegex(host_of, r"\bdelNode:")
+        for k in used - {"openDialog", "icon", "isPhone", "fmtDur", "delNode"}:  # these four — from the kit
             self.assertRegex(host_of, r"\b%s:" % k)
         api = wiz[wiz.index("  const NODE_API = {"):wiz.index("  let nodeHost = null")]
         self.assertEqual(set(re.findall(r"\n    (\w+):", api)), {"list", "add", "state", "answer", "password", "cancel", "retry"})
@@ -265,8 +286,8 @@ class SourceTest(unittest.TestCase):
             self.assertIn("goVLESS", wiz["ex.nodeS"])
             for k in ("nw.retry", "nw.accessPanel"):
                 self.assertTrue(nodes.get(k), (lang, k))
-        self.assertIn("goAmnezia Pro и goVLESS на нём Kaskad поставит сам", self.read("ux-i18n-ru.js"))
-        self.assertIn("Kaskad will install goAmnezia Pro and goVLESS on it by itself", self.read("ux-i18n-en.js"))
+        self.assertIn("goAmnezia Pro и goVLESS на нём goKaskad K-3 поставит сам", self.read("ux-i18n-ru.js"))
+        self.assertIn("goKaskad K-3 will install goAmnezia Pro and goVLESS on it by itself", self.read("ux-i18n-en.js"))
         self.assertNotIn("это и будет выход", self.read("ux-i18n-ru.js"))
 
 

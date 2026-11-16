@@ -17,7 +17,7 @@ from kaskad.panel import scheme
 from kaskad.rules import apply as rapply
 from kaskad.rules import ops as rops
 from kaskad.rules import rfgate
-from tests.fakes_gw import register_dummies, strip_awg_keepalive
+from tests.fakes_gw import register_dummies, strip_awg_keepalive, unseal_legs
 from tests.gw.test_trace import DNS, fake_dns
 from tests.rules_helpers import consented
 from tests.test_rules_gw import SOCKS_IN, RulesGwCase
@@ -324,6 +324,7 @@ class UpdatedNodeTest(GateCase):
         doc = {"nft": nft.render_full(st), "dnsmasq": rapply.dnsmasq_lines(st),
                "xray": json.loads(json.dumps(xray.render(st, sec, exits.pool(None)), sort_keys=True))}
         strip_awg_keepalive(doc["xray"])                 # Н3: the keepalive of the AWG outbounds — not of the rules
+        self.assertEqual(unseal_legs(doc["xray"]), 1)    # T-25: the AWG leg ForceIPv4 — not of the rules either
         got = json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=1).replace(self.root, "<ROOT>")
         self.assertIn("ext:", got)                                               # the lists of Russia are drawn
         self.golden("rf_legacy_gen1.json", got)

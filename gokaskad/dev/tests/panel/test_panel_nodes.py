@@ -241,6 +241,30 @@ class AddTest(NodesWebCase):
         self.assertEqual(self.nw.leftovers(), [])
         self.assertEqual([n["state"] for n in self.nodes()["nodes"]], ["refused"])     # as the CLI keeps it
 
+    def test_the_address_of_a_record_is_refused_by_it_with_its_id(self):
+        """Stand 3.3.7.23 §5e: the address is already a node of Kaskad (a reinstalled server): refused by that record
+        before any key — its own words, ``record`` (the id) for «Удалить ноду»; a refusal of the probe has no record."""
+        store.add_node({"id": "n-c9a5bfac", "host": nw.HOST, "port": 22, "state": "ready", "enrolled": True, "code": None,
+                        "detail": {}, "products": [{"id": "goamnezia", "version": "1.0.14", "mode": "lite"}], "exits": []})
+        st = self.wait_step(self.start(), "refused")
+        self.assertEqual((st["code"], st["record"]), ("E_PRODUCT_PRESENT", "n-c9a5bfac"))
+        self.assertNotIn("уже стоит", st["text"])
+        # review 3.3.7.23 (e): the node as the panel names it (no name — its address), not its id; the panel's window —
+        # «нажмите «Удалить ноду»», the button right below
+        self.assertNotIn("n-c9a5bfac", st["text"])
+        self.assertIn("«%s»" % nw.HOST, st["text"])
+        self.assertIn("нажмите «Удалить ноду»", st["text"])
+        store.drop_node("n-c9a5bfac")
+        self.nw.facts(mem_kb=900000)
+        sid = self.start()
+        self.wait_step(sid, "fp")
+        self.answer(sid, "fp", 1)
+        self.wait_step(sid, "password")
+        self.password(sid)
+        st = self.wait_step(sid, "refused")
+        self.assertEqual(st["code"], "E_MEM_LOW")
+        self.assertNotIn("record", st)
+
 
 class CancelTest(NodesWebCase):
 
@@ -550,7 +574,7 @@ class PartUTest(NodesWebCase):
         self.assertEqual(doc["nodes"], [])
         # Н-78: the window that started it says the end — what went, what stayed on the node
         self.assertEqual([(x["id"], x["kept"]) for x in doc["purged"]], [(n["id"], 0)])
-        self.assertIn("пользователь kaskad и посредник Kaskad", doc["purged"][0]["lines"][0])
+        self.assertIn("пользователь kaskad и посредник goKaskad K-3", doc["purged"][0]["lines"][0])
         self.assertEqual(doc["purged"][0]["lines"][1], "Об оставшемся на ноде goInstaller не сообщил.")
 
     def test_take_in_the_window(self):
@@ -565,7 +589,7 @@ class PartUTest(NodesWebCase):
         self.assertEqual((n["state"], n["installed_by_kaskad"], len(n["exits"])), ("ready", False, 1))
         r = self.call("DELETE", "/api/gw/nodes/%s?mode=purge" % n["id"])
         self.assertEqual(r.status, 400, r)
-        self.assertIn("ставил Kaskad", r.json()["error"])
+        self.assertIn("ставил goKaskad K-3", r.json()["error"])
 
     def test_cannot_take_said_at_the_choice(self):
         """Н-75: the product stands without the caps — the step «what» says it before the choice (facts.take_no: the
@@ -788,7 +812,7 @@ const API = { nodes: { del: async () => { said.push(["request"]); return { purgi
     def test_node_plaque_says_the_reason_once(self):
         """Н-76: the word of the state is in the row; the plaque of the expanded row says the reason, not the word again
         («отказ, на ноде ничего не менялось» twice); a node being removed says the rollback goes (Н-77)."""
-        src = self.app_parts("ND_PURGE", "ND_DELETING", "ndDeleting", "ndLabelable", "ndWord", "ndWhy", "ndSub")
+        src = self.app_parts("ND_PURGE", "ND_DELETING", "ndDeleting", "ndLabelable", "ndWord", "ndWhy", "ndCodeShown", "ndSub")
         out = self.js(r"""
 const t = (k) => k;
 const U = new Proxy({}, { get: (_o, name) => (...args) => ({ u: name, args }) });
@@ -929,8 +953,9 @@ globalThis.document = { createTextNode: (x) => ({ text: x }) };
 const mk = (name, args) => ({ u: name, args, disabled: false, setAttribute() {}, replaceChildren() {}, focus() {}, click() {} });
 const U = new Proxy({}, { get: (_o, name) => (...args) => mk(name, args) });
 let body = [], foot = [], def = null;
-const d = { box: { isConnected: true, focus() {}, querySelector: () => ({}) }, body: { replaceChildren: (...x) => { body = x; } },
-  setFoot: (f) => { foot = f; }, close() {} };
+// body and foot: the frame on screen is compared with the new one (NODE-STILL) — empty here, so every frame is new
+const d = { box: { isConnected: true, focus() {}, querySelector: () => ({}) }, body: { childNodes: [], querySelectorAll: () => [], replaceChildren: (...x) => { body = x; } },
+  foot: { childNodes: [], querySelectorAll: () => [] }, setFoot: (f) => { foot = f; }, close() {} };
 window.KaskadPanel = { el: (tag, attrs, ...kids) => ({ tag, attrs, kids }), t: (k) => k, tn: (k) => k, U, icon: () => ({}),
   isPhone: () => false, openDialog: () => d, load: () => {}, R: {}, part: (name, x) => { def = x; return true; },
   API: { nodes: { add: async () => ({ sid: "s", state: %s }), state: () => new Promise(() => {}), cancel: async () => ({}) } } };

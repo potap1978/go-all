@@ -18,5 +18,5 @@ client_random = "aabb/ff00"
 
 [listener.socks]
 address = "127.0.0.1:13103"
-username = "39d28c9bf2e264b358e356bf"
-password = "d1497c903b37b934c3dd677c"
+username = "2c79a2d9b55705207c7deeea"
+password = "ec6be4081f1aaa34acb08ad6"

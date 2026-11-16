@@ -46,8 +46,12 @@ class NetS1Test(GwCase):
         self.assertEqual(net.SPREAD_GUARD_FWD, "ip saddr @gw_nets ct mark and 0xffff == 0x2fe drop")
         # gw_out: + one rule, the ports of xray root alone may open — by the set gw_xports (§5.2, §2.9 П5; REV-s1-t5
         # З3: a set refilled with the pool, not a rule text); nothing of 3.3.5 changes or goes
-        self.assertEqual(got["gw_out"], old["gw_out"] + ["ip daddr 127.0.0.1 tcp dport @gw_xports meta skuid != 0 "
-                                                         "reject"])
+        # U-1 (HUNT-security 2026-11-15): + the fence of xray's user after its loopback rule (net.xray_fence)
+        uid = net._uid(p)
+        fence = net.xray_fence(uid, p.get("xkeep") or ()) if uid else []
+        i = len(old["gw_out"]) if not uid else [n for n, r in enumerate(old["gw_out"]) if "127.0.0.0/8" in r][0] + 1
+        self.assertEqual(got["gw_out"], old["gw_out"][:i] + fence + old["gw_out"][i:]
+                         + ["ip daddr 127.0.0.1 tcp dport @gw_xports meta skuid != 0 reject"])
         added = [r for r in got["gw_pre"] if r not in old["gw_pre"]]
         gone = [r for r in old["gw_pre"] if r not in got["gw_pre"]]
         self.assertEqual(added, ["ip daddr 10.77.0.1 meta l4proto { tcp, udp } th dport { 5354, 5364 } drop",  # SEC-3372 З-1

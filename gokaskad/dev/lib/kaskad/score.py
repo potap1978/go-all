@@ -1572,7 +1572,8 @@ def day_devs(view_doc, tested):
 
 
 def day_color(d, devs, drops):
-    """(color, partial, reason) of a day. d = {"hours", "test", "offline_min", "lost", "n", "alarm_min", "warn_min"};
+    """(color, partial, reason) of a day. d = {"hours", "test", "offline_min", "noexit_min", "lost", "n", "alarm_min",
+    "warn_min"};
     devs — day_devs() (or bare "down"/"up"); drops — bench_drop events of the day [{"link", "test", "value", "usual",
     "unit", "now" (rel)}] (NS-D33: «Сервер заметно хуже, чем обычно»)."""
     hours = d.get("hours") or 0
@@ -1582,6 +1583,8 @@ def day_color(d, devs, drops):
     off = d.get("offline_min") or 0
     if off >= 5:
         return "red", partial, {"code": "offline", "args": {"min": int(round(off))}}
+    if (d.get("noexit_min") or 0) >= 5:             # HUNT-user U-4: the devices of «Основная» had no working exit
+        return "red", partial, {"code": "no_exit", "args": {"min": int(d["noexit_min"])}}
     n = d.get("n") or 0
     if n > 0:
         pct = 100.0 * (d.get("lost") or 0) / n

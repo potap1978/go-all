@@ -118,6 +118,8 @@ NONE = [
     ("PATCH", r"^/api/gw/nodes/\(\?P<id>[^/]*$"),     # NODE-W5: the name and the tags of a node — a label, nothing applied
     # 3.3.7.21: the person's layout templates — a list of the policy; a delete only forgets the template of the groups
     ("POST", r"^/api/gw/layouts$"), ("PUT", r"^/api/gw/layouts/"), ("DELETE", r"^/api/gw/layouts/"),
+    # 3.3.7.26 (HUNT-security S-1): the button of the page of a one-time link spends it — a session, nothing applied
+    ("POST", r"^/login$"), ("POST", r"^/api/setup/link$"),
 ]
 
 

@@ -123,6 +123,7 @@ OPEN_MAX_AGE = 7200                 # s: a probe of IPv6 of an exit older than t
 FUTURE_SKEW = 300                   # s: a probe «from the future» more than that — closed
 DNS6_PORT = 5374                    # kaskad-gw-dns6 (through the pool), no filter-AAAA (V4: gw/dns.py)
 DNS6_PORT_DIRECT = 5384             # kaskad-gw-dnsdirect6 (directly)
+DNS6_PORT_RU = 5395                 # 3.3.7.25: kaskad-gw-dnsru6 («Россия напрямую» by person; dns.PORT_RU6)
 DNS6_UNITS = ("kaskad-gw-dns6.service", "kaskad-gw-dnsdirect6.service")
 EXITS_FILE = "v6-exits.json"        # /var/lib/kaskad/gw: {eid: {"v6", "addr6"?, "loc"?, "at", "err"?}} (V4, §8)
 MID_MSG = b"kaskad-v6t"             # the keyed hash of machine-id(5) is per use: not the one of bench, not of v6cap
@@ -868,14 +869,21 @@ def cap6_allow(st):
     return [CAP6_TPROXY] if on(st) else []
 
 
-def dns_ports(st):
-    """The own ports of the two dnsmasq with AAAA, closed to the devices past port 53 in gw_pre (SEC-3372 З-1)."""
-    return [DNS6_PORT, DNS6_PORT_DIRECT] if on(st) else []
+def dns_ports(st, p=None):
+    """The own ports of the two dnsmasq with AAAA, closed to the devices past port 53 in gw_pre (SEC-3372 З-1); 3.3.7.25:
+    of kaskad-gw-dnsru6 too while the plan ``p`` closes it ("dnsru_ports", ``dns.ru_ports``: wanted, or its unit
+    there)."""
+    if not on(st):
+        return []
+    ru = (p or {}).get("dnsru_ports") or ()
+    return [DNS6_PORT, DNS6_PORT_DIRECT] + ([DNS6_PORT_RU] if DNS6_PORT_RU in ru else [])
 
 
-def dns_rules(st):
+def dns_rules(st, p=None):
     """gw_dns (Р-6, Зм-8): the queries of gw_aaaa to the dnsmasq with AAAA — 0x201 directly (5384), else through the
-    pool (5374), ahead of the old DNAT; only once they run (``dns6``)."""
+    pool (5374), ahead of the old DNAT; only once they run (``dns6``). 3.3.7.25: between the two, while the plan ``p``
+    has "dnsru", the people of «Россия напрямую» to kaskad-gw-dnsru6 (``net.dnsru_rules`` scoped to gw_aaaa: the mark
+    read from gw_rx stays inside this block — its catch-all to 5374 takes every query of gw_aaaa, udp and tcp)."""
     if not on(st) or not conf(st)["dns6"]:
         return []
     from . import net as gnet
@@ -883,6 +891,7 @@ def dns_rules(st):
     dst = gnet.dns_match(st)                           # TORRENT-1: any :53 of a client while the switch is on
     out = ["ip saddr @%s %smeta mark %s %s dport 53 meta mark set 0x0 dnat to %s:%d"
            % (AAAA, dst, _hex(exits.MARK_DIRECT), proto, ip, DNS6_PORT_DIRECT) for proto in ("udp", "tcp")]
+    out += gnet.dnsru_rules(st, p, DNS6_PORT_RU, scope="ip saddr @%s " % AAAA)
     out += ["ip saddr @%s %s%s dport 53 meta mark set 0x0 dnat to %s:%d" % (AAAA, dst, proto, ip, DNS6_PORT)
             for proto in ("udp", "tcp")]
     return out
@@ -1167,11 +1176,13 @@ def _flows(runner, proto, port):
     return out
 
 
-def flush_dns6(runner, st, elems):
+def flush_dns6(runner, st, elems, split=None):
     """``net.flush_direct_dns`` while IPv6 is on (С-2): (1) flows to kaskad-gw-dnsdirect6 (5384) of a source whose mark
     is not 0x201 now; (2) a source out of gw_aaaa — its flows to 5374 and 5384; in it — its flows to 5354 and 5364 (the
     dnsmasq of its answer changed). gw_aaaa — as the live table has it; (2) only while the DNAT of gw_aaaa runs
-    (``dns6``: without it a device of gw_aaaa asks 5354/5364 as before). -> deleted entries."""
+    (``dns6``: without it a device of gw_aaaa asks 5354/5364 as before). 3.3.7.25: ``split`` (``net.ru_split``, only
+    while kaskad-gw-dnsru is there) — the flows to kaskad-gw-dnsru6 (5395) of a source no more «Россия напрямую» or out
+    of gw_aaaa, and those to kaskad-gw-dnsru (5394) of a source in gw_aaaa, go too. -> deleted entries."""
     if not on(st) or not runner.which("conntrack"):
         return 0
     from . import dns as dnsd, peek
@@ -1187,8 +1198,9 @@ def flush_dns6(runner, st, elems):
     n = 0
     for proto in ("udp", "tcp"):
         stale = {}
-        for port in (DNS6_PORT, DNS6_PORT_DIRECT, dnsd.PORT, dnsd.PORT_DIRECT):
-            if aaaa is None and port != DNS6_PORT_DIRECT:
+        for port in (DNS6_PORT, DNS6_PORT_DIRECT, dnsd.PORT, dnsd.PORT_DIRECT) + \
+                ((DNS6_PORT_RU, dnsd.PORT_RU) if split is not None else ()):
+            if aaaa is None and port not in (DNS6_PORT_DIRECT, DNS6_PORT_RU):
                 continue
             for a in _flows(runner, proto, port):
                 try:
@@ -1198,8 +1210,9 @@ def flush_dns6(runner, st, elems):
                     continue
                 inside = aaaa is not None and a in aaaa
                 if (port == DNS6_PORT_DIRECT and (elems or {}).get(a) != exits.MARK_DIRECT) or \
-                        (aaaa is not None and port in (DNS6_PORT, DNS6_PORT_DIRECT) and not inside) or \
-                        (port in (dnsd.PORT, dnsd.PORT_DIRECT) and inside):
+                        (port == DNS6_PORT_RU and not split(a)) or \
+                        (aaaa is not None and port in (DNS6_PORT, DNS6_PORT_DIRECT, DNS6_PORT_RU) and not inside) or \
+                        (port in (dnsd.PORT, dnsd.PORT_DIRECT, dnsd.PORT_RU) and inside):
                     stale.setdefault(port, set()).add(a)
         for port in sorted(stale):
             for a in sorted(stale[port]):

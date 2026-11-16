@@ -33,6 +33,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OLD = (("3.3.7.9", "52506ae6"), ("3.3.7.8", "abe39661"))
 RUNS = {"make": 2, "read": 1}
 NEW_KEYS = ("ru_via", "ru", "ru_net", "route_inherit")    # route_inherit — 3.3.7.16 (REV-3316-a2 С-1): «как выше» now
+NET_NEW_KEYS = ("empty", "ru_open")     # HUNT-user U-7, U-8: a group without exits; the Russian sites on the block
 _TMP = {}
 
 
@@ -105,6 +106,8 @@ def strip(doc):
     for row in (doc.get("users") or []) + (doc.get("devices") or []):
         for k in NEW_KEYS:
             row.pop(k, None)
+        for k in NET_NEW_KEYS:
+            (row.get("net") or {}).pop(k, None)
     return doc
 
 
@@ -128,6 +131,8 @@ def _as_old(g):
     of a tier): the rest — as the old release gave it."""
     g = dict(g, label=None)
     g.pop("per_connection", None)
+    g.pop("now_tiers", None)                # 3.3.7.23 (stand 2g, LV9): where the devices are — added beside the rest
+    g.pop("now_label", None)
     g["tiers"] = [dict((k, v) for k, v in t.items() if k not in ("method", "order")) for t in g.get("tiers") or []]
     return g
 

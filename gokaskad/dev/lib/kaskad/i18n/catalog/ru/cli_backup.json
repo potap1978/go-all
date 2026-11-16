@@ -22,7 +22,7 @@
  "cli_backup.help.undo": "вернуть настройки, какими они были до последнего импорта",
  "cli_backup.help.without": "части, которые не сохранять",
  "cli_backup.preview.apply": "Применить: та же команда с --yes.",
- "cli_backup.preview.head": "Копия от {created} (Kaskad {version}). Что будет:",
+ "cli_backup.preview.head": "Копия от {created} (версия {version}). Что будет:",
  "cli_backup.prompt.again": "Ещё раз: ",
  "cli_backup.prompt.password": "Пароль копии: ",
  "cli_backup.saved": "Копия сохранена: {file} ({size}). Храните её как пароль: в ней ключи и токены, открыть — только паролем.",

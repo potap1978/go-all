@@ -16,7 +16,7 @@
  "netcheck.log.update_from": "NET after the update ({was} → {now}): the network settings are applied again — as expected",
  "netcheck.log.update_to": "NET after the update to {now}: the network settings are applied again — as expected",
  "netcheck.nft": "nft can’t read the table: {error}",
- "netcheck.policy_rc_d": "{path} of Kaskad was left after an interrupted package install: package services don’t start on install and upgrade",
+ "netcheck.policy_rc_d": "{path} of goKaskad K-3 was left after an interrupted package install: package services don’t start on install and upgrade",
  "netcheck.policy_rc_d_busy": "couldn’t remove it (is apt busy again?) — will try in a minute",
  "netcheck.site": "the site on the domain is not checked: {error}",
  "netcheck.state": "state.json can’t be read: {error}",

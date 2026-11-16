@@ -86,7 +86,7 @@ class IfwatchTest(Base):
         ln = lines[0]
         self.assertIn("GW вход awg3 (kgw-awg3): интерфейс пересоздан через 42 с после загрузки (ifindex 7 → 12)", ln)
         self.assertIn("клиенты AmneziaWG переподключатся сами за 15–25 с", ln)
-        self.assertIn("служба kaskad-gw-awg3.service запущена заново (в 31 с), Kaskad её не перезапускал", ln)
+        self.assertIn("служба kaskad-gw-awg3.service запущена заново (в 31 с), goKaskad K-3 её не перезапускал", ln)
         self.assertIn("journalctl -b -u kaskad-gw-awg3.service", ln)
         self.assertIn("движок: модуль ядра", ln)
         self.assertEqual(self.logged, lines)
@@ -102,9 +102,9 @@ class IfwatchTest(Base):
         self.start(15)
         self.iface(9)
         ln = self.observe(T0 + 10)[0]
-        self.assertIn("кто: Kaskad — причина «смена движка (модуль ядра / программа)», кто: kaskadctl gw accel boot "
+        self.assertIn("кто: goKaskad K-3 — причина «смена движка (модуль ядра / программа)», кто: kaskadctl gw accel boot "
                       "(kaskad-gw-awgkmod.service)", ln)
-        self.assertNotIn("Kaskad её не перезапускал", ln)
+        self.assertNotIn("goKaskad K-3 её не перезапускал", ln)
 
     def test_an_old_restart_of_kaskad_does_not_explain_a_new_one(self):
         with mock.patch.object(tunnel, "now", lambda: T0 - 600):
@@ -115,7 +115,7 @@ class IfwatchTest(Base):
         self.observe(T0)
         self.start(25)
         self.iface(8)
-        self.assertIn("Kaskad её не перезапускал", self.observe(T0 + 10)[0])
+        self.assertIn("goKaskad K-3 её не перезапускал", self.observe(T0 + 10)[0])
 
     def test_recreated_without_a_start_of_the_unit(self):
         self.uptime(12)

@@ -295,7 +295,7 @@ class IssuedNamesTest(unittest.TestCase):
 
     def test_rule(self):
         from kaskad.gw import issue_os
-        self.assertEqual(issue_os.app_label("AmneziaWG 3.1"), "goKaskad PRO · AmneziaWG 3.1")
+        self.assertEqual(issue_os.app_label("AmneziaWG 3.1"), "goKaskad K-3 · AmneziaWG 3.1")
         # owner №31 (2026-10-11): the device's name; no device — the brand and the protocol
         want = {("wg", None): "goKaskadPro-wg.conf", ("awg1", "1.5"): "goKaskadPro-awg15.conf",
                 ("awg1", "1.0"): "goKaskadPro-awg10.conf", ("awg2", "2.0"): "goKaskadPro-awg20.conf",

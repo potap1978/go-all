@@ -191,10 +191,12 @@ def _rx_home(st, pool_exits):
         return None
 
 
-def _apply(st, sec, runner, probe=True, pre=None):
+def _apply(st, sec, runner, probe=True, pre=None, owner=True):
     """Bring the system to ``st`` (the caller holds the lock and saves afterwards). Raises KaskadError
     if the table or the routing fail; a failing adapter, xray or DNS is a warning. ``pre`` — apply the
-    table and the routing before the adapters (None: only if the gw part is missing from the live table)."""
+    table and the routing before the adapters (None: only if the gw part is missing from the live table). ``owner``
+    False — not a change of the owner (``gw apply --auto``: a refresh of a subscription): xray is not restarted for a
+    group it leaves without exits (``xray.apply_now``, LV8)."""
     res = {"warnings": []}
     for note in gwmtu.refresh(st):                     # §6.1: the card of the node -> the server MTU of the inbounds
         util.log_action("GW: %s" % note)
@@ -275,7 +277,8 @@ def _apply(st, sec, runner, probe=True, pre=None):
             # T-3318-recheck-fix2 №2: legs held (.ru-hold) — inside as well: they wait for xray by this pool, and the
             # mark goes only with an apply that ran it (below) — deferred, the answer said «ждут применения» falsely
             # (the last Russian key away: no line holds another exit, its gone leg is held) and they waited a tick more
-            res["xray"], dec = xray.apply_now(st, sec, runner, pool_exits, lock_wait=60, answer=not (taken or hold))
+            res["xray"], dec = xray.apply_now(st, sec, runner, pool_exits, lock_wait=60, answer=not (taken or hold),
+                                              owner=owner)
             for w in res["xray"].get("warnings") or []:
                 _warn(res, w)
             for n in res["xray"].get("notes") or []:          # VLESS cut on purpose: said with the result
@@ -302,6 +305,8 @@ def _apply(st, sec, runner, probe=True, pre=None):
         try:
             res["dns"] = dns.apply(st, runner, via_pool=xray.dns_via_pool(st, pool_exits),
                                    direct=exits.direct_needed(st, (dec or {}).get("policy")))
+            if dns.ru_error(res["dns"]):                    # 3.3.7.25: said, never raised (its people keep kaskad-dns)
+                _warn(res, dns.ru_error(res["dns"]))
         except KaskadError as e:
             _warn(res, str(e))
     else:
@@ -310,6 +315,8 @@ def _apply(st, sec, runner, probe=True, pre=None):
         # and the direct dnsmasq only for a device whose settings let it go directly
         try:
             res["dns"] = dns.apply(st, runner, via_pool=True, direct=exits.direct_needed(st))
+            if dns.ru_error(res["dns"]):
+                _warn(res, dns.ru_error(res["dns"]))
         except KaskadError as e:
             _warn(res, str(e))
     gsys.ensure_unit(runner, collect.UNIT, collect.unit_text())
@@ -428,8 +435,12 @@ def xray_after_answer(runner, token):
     return res
 
 
-def apply_all(runner):
-    """``gw apply``: everything from state (probing the exits first)."""
+AUTO_ENV = "K3_GW_AUTO"             # "1": the ``gw apply`` of a refresh of a subscription (gw/exitsubs.py through
+                                    # install.sh k3_gw_pool_changed) — not a change of the owner (LV8, ``--auto``)
+
+
+def apply_all(runner, owner=True):
+    """``gw apply``: everything from state (probing the exits first). ``owner`` False — ``gw apply --auto``."""
     pre = {"warnings": []}
     _xray_ready(state.load(), runner, pre)
     with state.locked(), gsys.hold():                   # F2
@@ -439,7 +450,7 @@ def apply_all(runner):
             raise KaskadError(tr("gw_ops.err.gw_off"))
         new = copy.deepcopy(st)
         sec = secrets.load()
-        res = _apply(new, sec, runner, pre=True)
+        res = _apply(new, sec, runner, pre=True, owner=owner)
         state.save(new)                                 # ⚠РФ: no person, device or profile changes — no rfgate.check
         sec.save()
     res["warnings"] = pre["warnings"] + res.get("warnings", [])
@@ -809,7 +820,11 @@ def _service_word(kind, port, panel=None):
     own choice (``panel.conf.choose_port``); ``panel`` — its ports read once by the caller (``_panel_ports``)."""
     fixed = {xray.TPROXY_PORT: "gw_xray.port.tproxy", xray.DNS_PORT: "gw_xray.port.dns",
              xray.METRICS_PORT: "gw_xray.port.metrics", xray.STATS_PORT: "gw_xray.port.stats",
-             xray.EGRESS_API_PORT: "gw_ops.port.svc.egress", dns.PORT: "gw_ops.port.svc.dnsmasq"}
+             xray.EGRESS_API_PORT: "gw_ops.port.svc.egress"}
+    # REV-25 №3 (3.3.7.26): every dnsmasq of the gateway, not 5354 only — directly (5364), the IPv6 twins (5374, 5384),
+    # «Россия напрямую» (5394, 5395): an inbound on every address taken there and the unit started later cannot bind
+    for p in _gw_dns_ports():
+        fixed[p] = "gw_ops.port.svc.dnsmasq"
     if port in fixed:
         return tr(fixed[port])
     if EXIT_SERVICE_PORTS[0] <= port <= EXIT_SERVICE_PORTS[1]:
@@ -817,6 +832,12 @@ def _service_word(kind, port, panel=None):
     if kind != "panel" and port in (_panel_ports() if panel is None else panel):
         return tr("gw_ops.port.svc.panel")
     return ""
+
+
+def _gw_dns_ports():
+    """The ports of every dnsmasq of the gateway (gw/dns.py: kaskad-dns, -gw-dnsdirect, the IPv6 twins, «Россия
+    напрямую» and its twin) — one list for the reserved words."""
+    return (dns.PORT, dns.PORT_DIRECT, dns.PORT6, dns.PORT_DIRECT6, dns.PORT_RU, dns.PORT_RU6)
 
 
 def _tt_word(st, kind, port, reserve=False):
@@ -1983,6 +2004,26 @@ def settings_mutate(st, kind, changes):
     return _settings_mutate(st, kind, req)
 
 
+def _carry_vals(st, kind):
+    """{field: value} a device's file carries of ``kind`` on ``st``: its port fields and its MTU (3.3.7.25 E-a, the
+    ``after`` of ``reissue.mark``)."""
+    rec = model.inbound(st, kind) or {}
+    out = dict((f, rec.get(f)) for f, _ in _fields(adapter(kind)))
+    if kind in gwmtu.KINDS:
+        out["mtu"] = gwmtu.client_mtu(st, kind)
+    return out
+
+
+def _carry_before(field, old):
+    """``old`` ({"port", "mtu", …} before a change or an undo) as the ``before`` of ``reissue.mark``."""
+    out = {}
+    if "port" in old and field:
+        out[field] = old["port"]
+    if "mtu" in old:
+        out["mtu"] = old["mtu"]
+    return out
+
+
 def _settings_marks(st, kind, req):
     """Whom an application leaves without working settings (F1): the port — hard for every device of the protocol
     (OpenVPN with two ``remote``: soft while the other one is on and unchanged); the MTU — soft. -> {"ids", "what",
@@ -2009,6 +2050,33 @@ def _settings_marks(st, kind, req):
         what.append("link")                             # a second link comes: the first one keeps working
     devs = _reissue_devices(st, kind) if what else []
     return {"ids": [d["id"] for d in devs], "rows": devs, "what": what, "hard": hard, "inst": inst}
+
+
+def _marks_left(kind, marks, values):
+    """``marks`` of ``_settings_marks`` without the devices ``reissue.mark`` with ``values`` would not mark: their file
+    carries the port or MTU of the change again (3.3.7.25 E-a) — for «Что изменится», nothing written. ``each`` —
+    {id: hard} per device (REV-25-ui З-2: the port set back with a new MTU — the MTU alone, soft)."""
+    each = dict((i, bool(marks["hard"])) for i in marks["ids"])
+    if marks["ids"]:
+        from . import reissue
+        try:
+            each = reissue.would_mark(kind, marks["ids"], marks["what"], values, marks["hard"])
+        except OSError:                                 # reissue.json unreadable: everyone, as before 3.3.7.25
+            pass
+    rows = [d for d in marks["rows"] if d["id"] in each]
+    return dict(marks, ids=[d["id"] for d in rows], rows=rows, each=each)
+
+
+def _hard_soft(rows, each):
+    """``rows`` split by ``each`` ({id: hard}; an id not in it — soft) -> (hard, soft)."""
+    return [r for r in rows if each.get(r["id"])], [r for r in rows if not each.get(r["id"])]
+
+
+def _reissue_said(title, rows, each):
+    """The answer's words of whom to give the settings again — the hard ones and the soft ones apart, as «Что
+    изменится» says them (REV-25-ui З-2)."""
+    return " ".join(tr("gw_ops.settings.reissue_" + k, title=title, who=_who(_reissue_names(part)))
+                    for k, part in zip(("hard", "soft"), _hard_soft(rows, each)) if part)
 
 
 def _restart_rows(st, kind, fields):
@@ -2073,9 +2141,14 @@ def _settings_plan(st0, kind, req, who=None, keep=None, safe=False):
         net_warn, net_yes = _net_warnings(st0, kind, req["pool"], cur, n)
     else:
         net_yes = False
-    marks = _settings_marks(st0, kind, req)
-    hard = marks["rows"] if marks["hard"] else []
-    soft = [] if marks["hard"] else marks["rows"]
+    old = {}
+    if req.get("port") is not None:
+        old["port"] = rec0.get(req["field"])
+    if req.get("mtu") is not None:
+        old["mtu"] = gwmtu.client_mtu(st0, kind)
+    vals = (_carry_before(req.get("field"), old), _carry_vals(new, kind))
+    marks = _marks_left(kind, _settings_marks(st0, kind, req), vals)
+    hard, soft = _hard_soft(marks["rows"], marks["each"])
     via_xray = bool(pending.via_xray(kind, changed))
     warnings = ([tr("gw_ops.settings.via_xray")] if via_xray else []) + tls_warn + net_warn
     if req.get("front"):                                # REV-3315-a1 П-6: the switch to TLS said before «Применить»
@@ -2362,25 +2435,31 @@ def _settings_apply(runner, kind, req, plan, rec0, ver, base, aid, lastw=(None, 
             cut, cut_warns = _net_cut(runner, old, st)  # 3.3.7.18 Г: the sessions of the old /24 of the protocol
             marks = _settings_marks(st, kind, req)
             given = _preview_given(kind, st)            # П5 З-2: «Скачать мои новые настройки» of this change
+            # the mark failed: everyone is named, as before 3.3.7.25
+            marked = dict((i, bool(marks["hard"])) for i in marks["ids"])
             try:
-                reissue.mark(kind, marks["ids"], marks["what"], marks["hard"], by=aid, inst=marks["inst"], st=st)
+                # 3.3.7.25 E-a: a device whose file carries the port/MTU of now again (set back by hand) is not marked;
+                # {id: hard} of what it needs of this change (REV-25-ui З-2)
+                marked = reissue.mark_each(kind, marks["ids"], marks["what"], marks["hard"], by=aid,
+                                           inst=marks["inst"], st=st,
+                                           values=(_carry_before(field, old), _carry_vals(st, kind)))
                 if given:
                     reissue.issued(kind, given, st=st)      # given the settings of now: as «Выдать»
                 if "port" in old:
                     inlog.mark_issued(kind)                 # Е4: «порт закрыт?» 10 min later without a session
             except (OSError, ValueError) as e:
                 util.log_tr("gw_ops.log.reissue_mark", err=e)
-            rows = [r for r in marks["rows"] if r["id"] != given] if old else []
+            rows = [r for r in marks["rows"] if r["id"] != given and r["id"] in marked] if old else []
             out = dict(base, port=(model.inbound(st, kind) or {}).get(field) if field else None, changed=changed,
                        plan=plan, reissue=rows, warnings=list((res or {}).get("warnings") or []) + cut_warns,
                        apply=res, id=aid, restart=plan["restart"])
             if cut:
                 out["cut"] = cut
-            if kind == HY2 and "port" in old:
-                _hy2_reissue(out)                             # the port is in the links given out (the old words)
+            if kind == HY2 and "port" in old and rows:
+                # the port is in the links given out (the old words) — of the devices marked now (REV-25-ui З-1)
+                _hy2_reissue(out, rows)
             elif rows:
-                key = "gw_ops.settings.reissue_hard" if marks["hard"] else "gw_ops.settings.reissue_soft"
-                out["text"] = tr(key, title=plan["title"], who=_who(_reissue_names(rows)))
+                out["text"] = _reissue_said(plan["title"], rows, marked)
             else:
                 out["text"] = tr("gw_ops.settings.applied", title=plan["title"], what=settings_changed_text(changed))
             return out
@@ -2587,7 +2666,7 @@ def _settings_undo(runner, kind, pending, yes=False, dry=False, who=None):
         raise
     st = state.load()
     cut, cut_warns = _net_cut(runner, dict((f, v["old"]) for f, v in done.items() if f == "net"), st)
-    rows = []
+    rows, each = [], {}
     try:
         kept = set(reissue.marked_by(kind, last["id"]))   # never given the new settings: the old ones work again
         reissue.drop_by(kind, last["id"], st=st)
@@ -2595,8 +2674,12 @@ def _settings_undo(runner, kind, pending, yes=False, dry=False, who=None):
         # only what the clients carry (port, MTU) asks to give the settings again; TLS alone — files and links the same
         # (SPEC F4, REV-3315-a2 З-1)
         rows = [d for d in _reissue_devices(st, kind) if d["id"] not in kept] if what else []
+        each = dict((d["id"], bool(last.get("hard"))) for d in rows)     # the mark fails: everyone, as before
         if rows and what:
-            reissue.mark(kind, [d["id"] for d in rows], what, bool(last.get("hard")), inst=last.get("inst"), st=st)
+            vals = (_carry_before(field, dict((f, v["old"]) for f, v in done.items())), _carry_vals(st, kind))
+            each = reissue.mark_each(kind, [d["id"] for d in rows], what, bool(last.get("hard")),
+                                     inst=last.get("inst"), st=st, values=vals)
+            rows = [d for d in rows if d["id"] in each]
         if "port" in done:
             inlog.mark_issued(kind)
     except (OSError, ValueError) as e:
@@ -2609,9 +2692,8 @@ def _settings_undo(runner, kind, pending, yes=False, dry=False, who=None):
     if cut:
         out["cut"] = cut
     if rows:
-        key = "gw_ops.settings.reissue_hard" if last.get("hard") else "gw_ops.settings.reissue_soft"
-        out["text"] = tr("gw_ops.settings.undone", title=title, what=settings_changed_text(done)) + " " + tr(
-            key, title=title, who=_who(_reissue_names(rows)))
+        out["text"] = tr("gw_ops.settings.undone", title=title, what=settings_changed_text(done)) + " " + \
+            _reissue_said(title, rows, each)
     else:
         out["text"] = tr("gw_ops.settings.undone", title=title, what=settings_changed_text(done))
     return out
@@ -4018,8 +4100,10 @@ def issue(runner, ref, inbound=None, os_name=None, where="menu", mark=True, host
     «Скопировать» of the panel (stand T-G1b, N4). ``mark=False`` — the subscription of /p/ (panel/userpage.py): an app
     refreshes it by itself every 12 h with every protocol of every device of the user — that is not «выдали»: the
     mark «ждут новых настроек» (SPEC-awg-engine §6.1) stays (the device may still hold its static key) and «выдали —
-    подключился ли кто-нибудь» (inlog.closed: «порт закрыт?» 10 min later) does not start; the bot asks with
-    ``mark=False`` too and calls ``mark_given`` once it shows the records (REV-3315-p8 З-3). ``host`` — 3.3.7.15 F13:
+    подключился ли кто-нибудь» (inlog.closed: «порт закрыт?» 10 min later) does not start; what the device's file
+    carries becomes unknown (``_fetched``: the mark loses ``had``, 3.3.7.25 REV-25-ui С-1); the bot asks with
+    ``mark=False`` too and calls ``mark_given`` once it shows the records (REV-3315-p8 З-3) — shown none, the device got
+    nothing: ``had`` stays. ``host`` — 3.3.7.15 F13:
     the settings for this address instead of ``gateway.host`` (the extra IPv6 line of the subscription): the adapters
     get a copy of the state with ``gateway.host`` replaced (the future ``model.endpoint_of``, PLAN-multi-ip-roles
     §6.1), none of them is touched; only with ``mark=False`` — no file or QR is ever given on another address.
@@ -4073,6 +4157,8 @@ def issue(runner, ref, inbound=None, os_name=None, where="menu", mark=True, host
     util.log_tr("gw_ops.log.issue", name=d["name"], id=d["id"], kind=kind, os=os_name)
     if mark:
         mark_given(kind, d["id"], el, st=st)
+    elif where != "bot":                               # the bot says «выдали» itself once it shows the records
+        _fetched(kind, d["id"], st)
     howto = issue_os.howto(os_name, kind, [it.get("filename") for it in items if it.get("filename")], where=where)
     # «Установите приложение»: приложения этой пары протокол + система со ссылками на магазины (каталоги, не код);
     # нет приложения — честная строка, протокол не подменяется (владелец, 3.3.2)
@@ -4108,6 +4194,17 @@ def mark_given(kind, dev_id, el=None, st=None):
         issued.record(st, dev_id, kind, el)            # SPEC-R4 §4.6: the address of the file (the marks «host»)
     except Exception as e:                             # noqa: BLE001 — the settings went: never fails the issue
         util.log_tr("gw_give.log.issued_failed", id=dev_id, kind=kind, err=type(e).__name__)
+
+
+def _fetched(kind, dev_id, st=None):
+    """``issue`` with ``mark=False`` on /p/ («Показать», the subscription): the settings of now went out with no
+    «выдали» — the mark stays, what the device's file carries is unknown from now (``reissue.fetched``, REV-25-ui С-1: a
+    port set back by hand names it again). Never fails the fetch: a failure is said in the journal."""
+    try:
+        from . import reissue
+        reissue.fetched(kind, dev_id, st=st)
+    except (OSError, ValueError) as e:
+        util.log_tr("gw_ops.log.issue_fetched", err=e)
 
 
 def _issue_el(st, m, d, kind, host, mark, p):
@@ -4476,16 +4573,24 @@ def _script_notes(lines, only=None):
     return out
 
 
-def _script_warnings(lines, only=None):
+# HUNT-user 15.11 U-6: the warnings of a standing state that adding keys never causes — told by the change that can
+# (a key deleted or turned off, a group changed), not by every addition: «В группе прокси бота нет годных ключей…»
+# came as a modal after a key of another group was added, on whatever page the person was by then
+NOT_BY_ADD = ("tg_group_empty",)
+
+
+def _script_warnings(lines, only=None, added=False):
     """The warnings of the rebuild (marks ``egress_warn``/``egress_limit`` -> the core's words), redacted, each once.
     An install.sh without marks: its «⚠ …» lines and the old Russian words. ``only`` (3.3.5) — the numbers of the pool
     keys this change touched (the added ones): the warnings of the other keys (the rebuild tells the whole pool) are
-    one line «ещё в пуле ключей с предупреждениями: N» instead; None — every one."""
+    one line «ещё в пуле ключей с предупреждениями: N» instead; None — every one. ``added`` — the change only added
+    keys: no warning of ``NOT_BY_ADD`` (a state before it)."""
     marks = _marks(lines)
     out = []
     if marks:
         mine = [(i, code, args) for i, code, args in marks if code in ("egress_warn", "egress_limit")
-                and not _good(code, args)]                  # good news — _script_notes (REV-s1-b2 П-2)
+                and not _good(code, args)                   # good news — _script_notes (REV-s1-b2 П-2)
+                and not (added and code == "egress_warn" and args[:1] and args[0] in NOT_BY_ADD)]
         others = set()
         if only is not None:
             nos = [_key_no(c, a) for _, c, a in mine]
@@ -4897,7 +5002,7 @@ def exit_add(runner, text, group=None, pin_tofu=None, by="panel"):
     if coming:
         _hints([i for i in coming if i not in new], gid, keep=set(new))
     rv = _after_pool("exit add", new, gid)
-    warns = _script_warnings(lines, mine)
+    warns = _script_warnings(lines, mine, added=True)
     if in_ru:
         warns.append(tr("gw_ops.err.keys_in_other_role", n=in_ru))
     out = {"ok": True, "added": added, "results": _results(found, before, after, full),
@@ -5844,6 +5949,8 @@ def check(st, runner, repair=False, log=None):
     units = [(dns.UNIT, tr("gw_ops.unit.dns")), (collect.UNIT, tr("gw_ops.unit.collect"))]
     if os.path.exists(gsys.unit_path(dns.UNIT_DIRECT)):     # 3.3.7.2: the DNS of the devices going out directly
         units.append((dns.UNIT_DIRECT, tr("gw_ops.unit.dns_direct")))
+    if os.path.exists(gsys.unit_path(dns.UNIT_RU)):         # 3.3.7.25: the DNS of «Россия напрямую» by person
+        units.append((dns.UNIT_RU, tr("gw_ops.unit.dns_ru")))
     if xray.needed(st, sec, pool_exits):
         units.append((xray.UNIT, tr("gw_ops.unit.xray")))
 
@@ -6122,9 +6229,10 @@ def inbound_option(runner, kind, key, value):
     return out
 
 
-def _hy2_reissue(out):
-    """``reissue`` and ``text`` of a change of Hysteria2 that changes its links given out (the port, the mask)."""
-    rows = _reissue_devices(state.load(), HY2)
+def _hy2_reissue(out, rows=None):
+    """``reissue`` and ``text`` of a change of Hysteria2 that changes its links given out (the port, the mask).
+    ``rows`` — the devices to name (the settings: those marked now); None — every device of Hysteria2."""
+    rows = _reissue_devices(state.load(), HY2) if rows is None else rows
     out["reissue"] = rows
     if rows:
         out["text"] = tr("gw_ops.hy2.reissue", who=_who(_reissue_names(rows)))

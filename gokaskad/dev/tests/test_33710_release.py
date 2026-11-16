@@ -36,7 +36,7 @@ class Release33710Test(unittest.TestCase):
         self.assertTrue(kaskad.__version__.startswith("3.3.7."), kaskad.__version__)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.8, 3\.3\.7\.9, 3\.3\.7\.10[ ,]")
+        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.8, 3\.3\.7\.9, 3\.3\.7\.10[ ,]")
         self.assertLess(self.readme.index("**3.3.7.10 — "), self.readme.index("**3.3.7.9 — "))
         order = subprocess.run(["sort", "-V"], input="3.3.8\n3.3.7.10\n3.3.7.9\n", capture_output=True, text=True).stdout
         self.assertEqual(order.split(), ["3.3.7.9", "3.3.7.10", "3.3.8"])

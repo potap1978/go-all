@@ -17,7 +17,7 @@
 .ga-btn .gi-spin, .gi-spin { animation: hero-spin .9s linear infinite; }
 .gx-spin { width: 16px; height: 16px; flex: none; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: gx-spin .8s linear infinite; display: inline-block; }
 .gx-spin--sm { width: 14px; height: 14px; }
-.gx-vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+/* .gx-vh (visually hidden) — the shared rule in give.css */
 
 /* ── 1. Кнопки (ga-btn) ───────────────────────────────────────────────────── */
 .ga-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); height: var(--h-md); padding: 0 18px; border: 0;

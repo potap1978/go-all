@@ -71,12 +71,12 @@ def add_json_flag(p):
 
 
 def _version(args):
-    emit(args, {"version": __version__}, "Kaskad %s" % __version__)
+    emit(args, {"version": __version__}, "goKaskad K-3 %s" % __version__)
     return errors.OK
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="kaskadctl", description="Kaskad 3")
+    parser = argparse.ArgumentParser(prog="kaskadctl", description="goKaskad K-3")
     sub = parser.add_subparsers(dest="group")
     pv = add_json_flag(sub.add_parser("version", help=tr("cli.version_help")))
     pv.set_defaults(func=_version)

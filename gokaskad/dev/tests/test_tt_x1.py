@@ -89,7 +89,7 @@ FIELDS = [
      "custom_sni": "tt0a1b.example.com", "has_ipv6": False, "username": "dev-7", "password": 'p@ss"#=\\[listener]\'',
      "skip_verification": False, "certificate": ssl.DER_cert_to_PEM_cert(b"\x30\x82\x00\x05abcde")
      + ssl.DER_cert_to_PEM_cert(b"\x30\x82\x01\x00" + bytes(range(256))), "upstream_protocol": "http3",
-     "anti_dpi": True, "client_random_prefix": "aabb/ff00", "name": "goKaskad PRO · Аня 📱",
+     "anti_dpi": True, "client_random_prefix": "aabb/ff00", "name": "goKaskad K-3 · Аня 📱",
      "dns_upstreams": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]},
 ]
 

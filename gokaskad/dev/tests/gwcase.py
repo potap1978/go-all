@@ -5,7 +5,7 @@ import random
 from unittest import mock
 
 from kaskad import state, sysrun
-from kaskad.gw import collect, exits, hostprobe, layouts, model, net, ops, registry, xray
+from kaskad.gw import collect, exits, hostprobe, layouts, model, net, ops, registry, xcount, xray
 from tests.fakes_gw import FAKE_XRAY, T0, GwWorld, register_dummies, scenario_state
 from tests.fakes_nft import write_os_release
 from tests.helpers import RootCase
@@ -16,6 +16,7 @@ class GwCase(RootCase):
     # 3.3.7.21: «main» of a clean install laid out by «IPv6, затем IPv4» (layouts.CLEAN_INSTALL); False — the levels
     # of before the templates (one level with every exit), for the tests about something else inside one level
     CLEAN_LAYOUT = True
+    XCOUNT = False                  # 3.3.7.23: the node's counters of the VLESS exits with Vision (see setUp)
 
     def setUp(self):
         super().setUp()
@@ -39,6 +40,12 @@ class GwCase(RootCase):
                          mock.patch.dict(xray.XRAY_SHA256, {xray.arch(): hashlib.sha256(FAKE_XRAY).hexdigest()})]
         if not self.CLEAN_LAYOUT:
             self._patches.append(mock.patch.object(layouts, "CLEAN_INSTALL", None))
+        if not self.XCOUNT:
+            # 3.3.7.23: the node's counters of the VLESS exits with Vision (gw/xcount.py) — none in the scenarios, as
+            # the fake world has no counter of xray or of /sys either (a test writes them when it needs them);
+            # tests/gw/test_xcount.py turns them on (XCOUNT)
+            self._patches += [mock.patch.object(collect, "_xc_round", lambda *a, **kw: None),
+                              mock.patch.object(xcount, "read", lambda *a, **kw: None)]
         for p in self._patches:
             p.start()
         registry.reset()

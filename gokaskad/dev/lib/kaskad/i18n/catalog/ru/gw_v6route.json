@@ -3,7 +3,7 @@
  "gw_v6route.raised": "GW routing IPv6: {hijacks} — правила IPv6 устройств переставлены выше (pref {start}–{end})",
  "gw_v6route.failed": "GW IPv6 устройств: маршрутизация не настроена, пересылка IPv6 не включена — {err}",
  "gw_v6route.no_kill": "в таблице {table} IPv6 чужие маршруты ({routes}) — без рубильника пересылка IPv6 устройств не включается",
- "gw_v6route.busy": "таблица {table} IPv6 занята чужими маршрутами ({routes}) — Kaskad её не трогает, IPv6 устройств через неё не идёт",
+ "gw_v6route.busy": "таблица {table} IPv6 занята чужими маршрутами ({routes}) — goKaskad K-3 её не трогает, IPv6 устройств через неё не идёт",
  "gw_v6route.missing": "нет правила ip -6 rule «{rule}» (IPv6 устройств)",
  "gw_v6route.stale": "ip -6 rule {pref} {text} остался от прежней сети IPv6 устройств",
  "gw_v6route.moved": "правила IPv6 устройств не на своих местах ({ids}): их место — pref {start}–{end}",

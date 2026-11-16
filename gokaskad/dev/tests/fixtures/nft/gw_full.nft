@@ -117,6 +117,9 @@ table ip kaskad {
 		type filter hook output priority -4; policy accept;
 		meta mark and 0xffffff00 == 0x100 oifname != "kawg*" drop
 		meta skuid 990 ip daddr 127.0.0.0/8 ct direction original meta l4proto { tcp, udp } th dport != 53 drop
+		meta skuid 990 ip daddr @gw_nets ct direction original meta l4proto { tcp, udp } th dport != 53 drop
+		meta skuid 990 ip daddr @gw_priv ip daddr != 127.0.0.0/8 ct direction original meta l4proto { tcp, udp } th dport != 53 drop
+		meta skuid 990 fib daddr type local ct direction original meta l4proto { tcp, udp } th dport != 53 drop
 		ip daddr 127.0.0.1 tcp dport @gw_xports meta skuid != 0 reject
 	}
 	chain gw_post {
@@ -143,5 +146,7 @@ table ip6 kaskad6 {
 	chain gw_out6 {
 		type filter hook output priority -4; policy accept;
 		meta skuid 990 ip6 daddr ::1 ct direction original meta l4proto { tcp, udp } th dport != 53 drop
+		meta skuid 990 ip6 daddr { fc00::/7, fe80::/10 } ct direction original meta l4proto { tcp, udp } th dport != 53 drop
+		meta skuid 990 fib daddr type local ct direction original meta l4proto { tcp, udp } th dport != 53 drop
 	}
 }

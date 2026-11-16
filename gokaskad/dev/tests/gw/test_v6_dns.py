@@ -24,7 +24,9 @@ class Case(V6Case):
         super().setUp()
         self._lists = [mock.patch.object(rules_apply, "groups", lambda *a, **kw: dict(GROUPS)),
                        mock.patch.object(rules_apply, "kernel_clients", lambda *a, **kw: True),
-                       mock.patch.object(rules_apply, "ready", lambda *a, **kw: True)]
+                       mock.patch.object(rules_apply, "ready", lambda *a, **kw: True),
+                       # 3.3.7.25: the pair of V6T alone here — kaskad-gw-dnsru and its twin: tests/gw/test_dns_ru.py
+                       mock.patch.object(dns, "ru_wanted", lambda *a, **kw: False)]
         for p in self._lists:
             p.start()
 

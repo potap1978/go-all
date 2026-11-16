@@ -363,6 +363,31 @@ class ReviewAssignTest(unittest.TestCase):
         dec = A.assign({}, {E1: "ok"}, d, dec, {}, {}, 150)
         self.assertEqual(dec["events"], [])                   # never told — no «restored» either
 
+    def test_an_update_does_not_tell_the_last_step_again(self):
+        """HUNT-code 15.11 F1: a pins.json of 3.3.7.22 (no ``last_since``) with the group on its last step — the first
+        tick after the update told the feed (and the bot's 🚫) «все выходы недоступны» once more."""
+        now, ds = 1763200000, devs(2)
+        st = {E1: {"state": "off", "reasons": ["down"], "since": now - 7200}}
+        old = {"version": 1, "groups": {"main": {"pins": {}, "tier_good_since": {}, "active_tier": None,
+                                                 "last_step": "block", "told_tier": None}}}
+        last = lambda dec: [e for e in dec["events"] if e["kind"] == "group_last_step"]   # noqa: E731
+        dec = A.assign({"main": ds}, st, doc([E1]), copy.deepcopy(old), {}, {}, now)
+        self.assertEqual(last(dec), [])
+        self.assertEqual(dec["groups"]["main"]["last_since"], now - 7200)   # 2h: since the exit went down
+        self.assertEqual(last(A.assign({"main": ds}, st, doc([E1]), dec, {}, {}, now + 30)), [])
+        # «при отказе» changed while it was updated: the step the feed said is not the one now — told, as fail_changed
+        ev = last(A.assign({"main": ds}, st, doc([E1], fail="direct"), copy.deepcopy(old), {}, {}, now))
+        self.assertEqual([(e["step"], e.get("why"), e["devices"]) for e in ev], [("direct", "fail_changed", 2)])
+        # a real step: the same old file on an exit, the exit down now — told
+        on = copy.deepcopy(old)
+        on["groups"]["main"].update(last_step=None, active_tier="t1")
+        ev = last(A.assign({"main": ds}, st, doc([E1]), on, {}, {}, now))
+        self.assertEqual([(e["step"], e.get("why"), e["devices"]) for e in ev], [("block", None, 2)])
+        # the collector's own memory (the key is there, None): devices came on a step that had none — told (as before)
+        mem = copy.deepcopy(old)
+        mem["groups"]["main"]["last_since"] = None
+        self.assertEqual(len(last(A.assign({"main": ds}, st, doc([E1]), mem, {}, {}, now))), 1)
+
     def test_gw_all_skips_an_exit_with_a_quota(self):
         d = doc([E1])
         d["groups"].append(P.default_group("g-123456", "abroad", "compat", name="S", exits=[E3, E4]))

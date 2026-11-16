@@ -404,7 +404,7 @@ class PreviewTest(RootCase):
         text = plan.build(scan.collect(env.runner)).preview()
         self.assertIn("tcp :8443: правило правили вручную, условия (-i eth0) будут сняты.", text)
         self.assertIn("оно не срабатывало и после переезда тоже не будет", text)
-        self.assertIn("такую цель Kaskad 3 не пробрасывает", text)
+        self.assertIn("такую цель goKaskad K-3 не пробрасывает", text)
 
     def test_no_open_connections_warning_any_more(self):
         # the engine adopts pre-switch connections (fwd_count sets the K mark on DNATed connections of
@@ -454,9 +454,9 @@ class StateRestoreTest(RootCase):
         self.assertEqual(pl.summary()["import"], 3)
         self.assertEqual(pl.summary()["state_restore"], 3)
         text = pl.preview()
-        self.assertIn("Верну 3 проброса из прошлой настройки Kaskad 3 — в iptables их сейчас нет (например, пропали "
+        self.assertIn("Верну 3 проброса из прошлой настройки goKaskad K-3 — в iptables их сейчас нет (например, пропали "
                       "после перезагрузки):", text)
-        self.assertIn("  tcp :443     → 203.0.113.5:443      Вена        из прошлой настройки Kaskad 3", text)
+        self.assertIn("  tcp :443     → 203.0.113.5:443      Вена        из прошлой настройки goKaskad K-3", text)
         self.assertNotIn("Пробросов Kaskad в iptables нет", text)
 
     def test_apply_brings_them_back_with_names(self):
@@ -480,7 +480,7 @@ class StateRestoreTest(RootCase):
                     "--to-destination", "10.0.0.8:8443")
         pl = plan.build(scan.collect(env.runner))
         self.assertEqual([c.key_text for c in pl.state_restores], ["tcp:443", "udp:51820"])
-        self.assertIn("tcp :8443 → 198.51.100.7:443 — из прошлой настройки Kaskad 3, но порт сейчас забирает другое "
+        self.assertIn("tcp :8443 → 198.51.100.7:443 — из прошлой настройки goKaskad K-3, но порт сейчас забирает другое "
                       "правило (-p tcp -m tcp --dport 8443 -j DNAT --to-destination 10.0.0.8:8443). Не верну.",
                       pl.preview())
 

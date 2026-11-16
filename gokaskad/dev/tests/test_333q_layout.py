@@ -215,6 +215,17 @@ class LayoutTest(unittest.TestCase):
                 self.assertTrue(r["selSeen"], self.tag(r))
             if r["where"] in ("wizard-open", "wizard-short"):
                 self.assertEqual(r["scr"], r["scr0"], self.tag(r))                # «Выдать» does not jump to the QR
+                self.assertEqual(r["rail"]["st"], r["rail0"], self.tag(r))        # nor moves the rail
+
+    def test_the_rail_keeps_the_current_stage_above_its_footer(self):
+        """D-12: theme, SSH and RU · EN are a footer stuck to the bottom of the rail, in the window at 657–800 px of
+        height; the rail scrolls itself (not the window — `scr` leaves it out) so the current stage stands above it."""
+        rows = [r for r in self.rows if r["where"] in ("wizard-open", "wizard-short")]
+        self.assertEqual(len(rows), 13)
+        for r in rows:
+            self.assertTrue(r["rail"]["cur"] and r["rail"]["foot"] and r["rail"]["fit"], self.tag(r) + " " + str(r["rail"]))
+        # on 1100–1600 × 800 the wide rail is taller than the window: stage 6 «Готово» is under the footer unless scrolled
+        self.assertTrue(any(r["rail"]["st"] > 0 for r in rows if r["vw"] >= 1100), [r["rail"] for r in rows])
 
     def test_the_parts_are_above_the_code_and_in_view_on_a_laptop(self):
         """Repeat №2: «Часть N из M» above the code; on 1366×657 and 1280×689 it and the top of the code are in view;

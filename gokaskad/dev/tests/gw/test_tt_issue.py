@@ -143,7 +143,7 @@ class LinkTest(IssueCase):
         self.use_domain()
         link = self.link()
         name = issue_os.app_label("TrustTunnel", "Телефон 1")
-        self.assertEqual(name, "goKaskad PRO · TrustTunnel · Телефон 1")
+        self.assertEqual(name, "goKaskad K-3 · TrustTunnel · Телефон 1")
         dns = b"".join(bytes([len(x)]) + x.encode() for x in DOH)
         want = (tlv(0x00, b"\x01") + tlv(0x01, DOMAIN) + tlv(0x05, "dev-0001") + tlv(0x06, "Tt-pw-0001-abcdefghijk")
                 + tlv(0x02, "192.0.2.10:%d" % PORT) + tlv(0x0C, name) + tlv(0x0D, dns))

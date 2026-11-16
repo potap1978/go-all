@@ -8,6 +8,7 @@ import threading
 import time
 from unittest import mock
 
+from kaskad.i18n import tr
 from kaskad.panel import auth, conf
 from tests.helpers import RootCase
 from tests.panel.panelcase import PanelCase
@@ -278,32 +279,140 @@ class TunnelTest(PanelCase):
 
 
 class LinkTest(PanelCase):
-    def test_one_time_link_redirects_and_burns(self):
+    SLACK = "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)"
+
+    def links_file(self):
+        return self.read("/etc/kaskad/panel/links.json")
+
+    def test_the_get_shows_a_page_and_spends_nothing_the_post_logs_in_once(self):
+        """HUNT-security 2026-11-15 S-1: a plain GET of /login?t= redeemed the link — a link-preview robot got the admin
+        session, the owner «ссылка устарела». Now the GET is a page with a button; only its POST spends the link."""
         token = auth.issue_link("cli")
-        r = self.call("GET", "/login?t=" + token, tunnel=False)
-        self.assertEqual((r.status, r.headers["location"]), (303, "/"))
+        before = self.links_file()
+        for _ in range(2):                                              # a preview fetch, then the owner's own
+            r = self.call("GET", "/login?t=" + token, tunnel=False)
+            self.assertEqual(r.status, 200, r)
+            self.assertEqual(r.cookies, [])
+            self.assertEqual(self.links_file(), before)                 # nothing spent
+        self.assertEqual(r.headers["content-type"], "text/html; charset=utf-8")
         self.assertEqual(r.headers["cache-control"], "no-store")
         self.assertEqual(r.headers["referrer-policy"], "no-referrer")
-        tok = self.cookie_of(r)
+        self.assertIn("noindex", r.headers["x-robots-tag"])
+        self.assertIn("script-src 'self'", r.headers["content-security-policy"])
+        self.assertEqual(r.text.count(token), 1)                        # only in the hidden field of the POST form
+        self.assertIn('<input type="hidden" name="t" value="%s">' % token, r.text)
+        self.assertIn('method="post" action="login"', r.text)
+        self.assertIn(">Войти</button>", r.text)
+        self.assertIn('src="linkin.js?v=', r.text)
+        self.assertNotIn("<script>", r.text)                            # CSP: no inline script
+        post = self.call("POST", "/login", {"t": token}, tunnel=False)
+        self.assertEqual((post.status, post.json()), (200, {"ok": True}), post)
+        tok = self.cookie_of(post)
         self.assertTrue(tok)
-        doc = self.ok("GET", "/api/session", tunnel=False, cookie=tok)
-        self.assertEqual(doc["via"], "link")
-        r = self.call("GET", "/login?t=" + token, tunnel=False)
+        self.assertEqual(self.ok("GET", "/api/session", tunnel=False, cookie=tok)["via"], "link")
+        r = self.call("GET", "/login?t=" + token, tunnel=False)         # spent: the panel explains
         self.assertEqual((r.status, r.headers["location"], r.cookies), (303, "/?link=expired", []))
+        again = self.call("POST", "/login", {"t": token}, tunnel=False)
+        self.assertEqual((again.status, again.json(), again.cookies), (410, {"ok": False, "link": "expired"}, []))
         self.assertIn("вход по одноразовой ссылке", self.read("/var/log/kaskad.log"))
         self.assertNotIn(token, self.read("/var/log/kaskad.log"))
+
+    def test_the_page_speaks_the_language_of_the_server(self):
+        import re
+        from kaskad.panel import lang as weblang
+        token = auth.issue_link("cli")
+        with mock.patch.object(weblang, "server_lang", return_value="en"):
+            r = self.call("GET", "/login?t=" + token, tunnel=False)
+        self.assertEqual(r.status, 200, r)
+        self.assertIn('<html lang="en"', r.text)
+        self.assertIn("<title>Sign in to the goKaskad K-3 panel</title>", r.text)
+        self.assertIn(">Sign in</button>", r.text)
+        self.assertIsNone(re.search("[\u0400-\u04FF]", r.text))           # no Russian in English
+
+    def test_preview_robots_get_the_404_and_burn_nothing(self):
+        token = auth.issue_link("cli")
+        before = self.links_file()
+        for ua in (self.SLACK, "TelegramBot (like TwitterBot)", "facebookexternalhit/1.1", "Discordbot/2.0",
+                   "WhatsApp/2.23.20.0"):
+            r = self.call("GET", "/login?t=" + token, tunnel=False, headers={"User-Agent": ua})
+            self.assertEqual((r.status, r.cookies), (404, []), ua)
+            self.assertNotIn(token.encode(), r.body)
+            r = self.call("POST", "/login", {"t": token}, tunnel=False, headers={"User-Agent": ua})
+            self.assertEqual((r.status, r.cookies), (404, []), ua)
+        self.assertEqual(self.links_file(), before)
+        self.assertEqual(self.link_login("/login?t=" + token).status, 200)       # the owner still gets in
+
+    def test_the_post_keeps_the_csrf_rules(self):
+        token = auth.issue_link("cli")
+        before = self.links_file()
+        # no X-Kaskad-Admin (a plain form post of another page) — the server's 403
+        self.assertEqual(self.call("POST", "/login", {"t": token}, tunnel=False, csrf=False).status, 403)
+        # another site
+        for h in ({"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"}):
+            self.assertEqual(self.call("POST", "/login", {"t": token}, tunnel=False, headers=h).status, 403, h)
+        # a form body, a same-site (not same-origin) page, no token of the right form — the 404, nothing spent
+        form = self.call("POST", "/login", None, tunnel=False, raw_body=("t=" + token).encode(),
+                         headers={"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(form.status, 404)
+        self.assertEqual(self.call("POST", "/login", {"t": token}, tunnel=False,
+                                   headers={"Sec-Fetch-Site": "same-site"}).status, 404)
+        self.assertEqual(self.call("POST", "/login", {"t": "x"}, tunnel=False).status, 404)
+        self.assertEqual(self.links_file(), before)
+        ok = self.call("POST", "/login", {"t": token}, tunnel=False,
+                       headers={"Sec-Fetch-Site": "same-origin", "Origin": "http://127.0.0.1:%d" % self.port})
+        self.assertEqual(ok.status, 200, ok)
 
     def test_link_from_the_panel_and_tries_of_bad_links(self):
         doc = self.ok("POST", "/api/panel/link", {})
         self.assertTrue(doc["url"].startswith("http://127.0.0.1:%d/login?t=" % self.port))
-        r = self.call("GET", doc["url"].split(str(self.port), 1)[1], tunnel=False)
-        self.assertEqual(r.headers["location"], "/")
+        r = self.link_login(doc["url"].split(str(self.port), 1)[1])
+        self.assertEqual((r.status, r.json()), (200, {"ok": True}))
         for _ in range(auth.LINK_ATTEMPTS):
             self.assertEqual(self.call("GET", "/login?t=" + "x" * 43, tunnel=False).headers["location"],
                              "/?link=expired")
         self.assertEqual(self.call("GET", "/login?t=" + auth.issue_link(), tunnel=False).headers["location"],
                          "/?link=limit")
+        self.assertEqual(self.call("POST", "/login", {"t": auth.issue_link()}, tunnel=False).json(),
+                         {"ok": False, "link": "limit"})
         self.assertEqual(self.call("GET", "/login", tunnel=False).headers["location"], "/")
+
+    def test_the_button_without_the_script_gets_a_plain_page(self):
+        """REV-26 S1-d: with JavaScript off the form posts natively (no X-Kaskad-Admin) — the server's CSRF refusal
+        was a raw 403 JSON. Now a plain HTML page in the server's language; the link is not spent."""
+        token = auth.issue_link("cli")
+        before = self.links_file()
+        r = self.call("POST", "/login", None, tunnel=False, csrf=False, raw_body=("t=" + token).encode(),
+                      headers={"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(r.status, 403)
+        self.assertTrue(r.headers["content-type"].startswith("text/html"), r.headers)
+        page = r.body.decode("utf-8")
+        self.assertIn("<!doctype html>", page)
+        self.assertIn(tr("panel.linkpage.nojsAgain"), page)
+        self.assertNotIn(token, page)
+        self.assertNotIn("<script", page)
+        self.assertEqual(self.links_file(), before)
+        self.assertEqual(self.call("POST", "/login", {"t": token}, tunnel=False, csrf=False).status, 403)  # JSON: as before
+        self.assertEqual(self.link_login("/login?t=" + token).status, 200)          # the link still works
+
+    def test_reloads_of_a_live_link_never_wear_the_limit(self):
+        """REV-26 S1-a: the GET of a live link took a try of auth.LINKS that was never given back — 5 reloads and the
+        POST used 6 of 10, a few more and the owner read «expired links opened too many times» about a live one."""
+        token = auth.issue_link("cli")
+        for _ in range(auth.LINK_ATTEMPTS + 2):
+            self.assertEqual(self.call("GET", "/login?t=" + token, tunnel=False).status, 200)
+        r = self.call("POST", "/login", {"t": token}, tunnel=False)
+        self.assertEqual((r.status, r.json()), (200, {"ok": True}))
+        for _ in range(auth.LINK_ATTEMPTS):                                  # dead links still count on the GET
+            self.call("GET", "/login?t=" + "x" * 43, tunnel=False)
+        self.assertEqual(self.call("GET", "/login?t=" + auth.issue_link(), tunnel=False).headers["location"],
+                         "/?link=limit")
+
+    def test_wrong_links_by_post_are_counted_too(self):
+        for _ in range(auth.LINK_ATTEMPTS):
+            r = self.call("POST", "/login", {"t": "z" * 43}, tunnel=False)
+            self.assertEqual((r.status, r.json()), (410, {"ok": False, "link": "expired"}))
+        r = self.call("POST", "/login", {"t": auth.issue_link()}, tunnel=False)
+        self.assertEqual((r.status, r.json()), (429, {"ok": False, "link": "limit"}))
 
     def test_wrong_passwords_never_close_the_link_of_the_menu(self):
         """T-G1b N5: over the SSH tunnel everybody is 127.0.0.1 — five typos of the password closed the login for 15
@@ -313,8 +422,8 @@ class LinkTest(PanelCase):
         for _ in range(auth.ATTEMPTS):
             self.err(401, "POST", "/api/login", {"password": "неправильный-пароль"}, tunnel=False)
         self.assertEqual(self.call("POST", "/api/login", {"password": "правильный-пароль"}, tunnel=False).status, 429)
-        r = self.call("GET", "/login?t=" + auth.login_link(by="cli")["token"], tunnel=False)
-        self.assertEqual((r.status, r.headers["location"]), (303, "/"))
+        r = self.link_login("/login?t=" + auth.login_link(by="cli")["token"])
+        self.assertEqual(r.status, 200, r)
         self.assertEqual(self.ok("GET", "/api/session", tunnel=False, cookie=self.cookie_of(r))["via"], "link")
         self.assertEqual(self.call("POST", "/api/login", {"password": "правильный-пароль"}, tunnel=False).status, 429)
         # and the other way round: spent links do not close the password

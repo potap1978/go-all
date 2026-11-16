@@ -457,6 +457,7 @@
      "security": "reality",
      "sockopt": {
       "domainStrategy": "ForceIPv4",
+      "mark": 1025,
       "tcpKeepAliveIdle": 100,
       "tcpKeepAliveInterval": 15,
       "tcpMaxSeg": 1000,
@@ -1109,6 +1110,7 @@
      "security": "reality",
      "sockopt": {
       "domainStrategy": "ForceIPv4",
+      "mark": 1025,
       "tcpKeepAliveIdle": 100,
       "tcpKeepAliveInterval": 15,
       "tcpMaxSeg": 1000,
@@ -1770,6 +1772,7 @@
      "security": "reality",
      "sockopt": {
       "domainStrategy": "ForceIPv4",
+      "mark": 1025,
       "tcpKeepAliveIdle": 100,
       "tcpKeepAliveInterval": 15,
       "tcpMaxSeg": 1000,

@@ -7,7 +7,7 @@
 .ux-fold, .ux-pc, .ux-ei, .ux-share, .ux-logroot { font-family: var(--font); color: var(--foreground); }
 .ux-fold *, .ux-pc *, .ux-ei *, .ux-share *, .ux-logroot * { box-sizing: border-box; }
 .ux-fold :focus-visible, .ux-pc :focus-visible, .ux-ei :focus-visible, .ux-share :focus-visible, .ux-logroot :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
-.ux-vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+/* .ux-vh (visually hidden) — the shared rule in give.css */
 .ux-ic { display: inline-flex; flex: none; align-items: center; justify-content: center; }
 .ux-mono, .ux-fold code, .ux-ei code { font-family: var(--mono); font-weight: 500; }
 .ux-fold code, .ux-ei code { font-size: .78125rem; padding: 1px 6px; border-radius: 6px; background: var(--surface-3); }

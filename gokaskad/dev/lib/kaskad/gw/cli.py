@@ -358,6 +358,8 @@ def cmd_addresses_exit(args):
     from . import mip
     if (args.group is None) == (args.id is None):
         raise errors.KaskadError(tr("gw_mip.err.exit_or_group"), code=errors.USAGE)
+    from . import cli_policy
+    cli_policy.resolve_groups(args, "group")              # U-20: the id or the name of the group
     res = mip.set_src(_r(), [args.id] if args.id else [], ip=args.ip, group=args.group)
     _warnings(res)
     emit(args, res, res["text"])
@@ -391,7 +393,10 @@ def cmd_disable(args):
 
 
 def cmd_apply(args):
-    res = ops.apply_all(_r())
+    # LV8: ``--auto`` (or K3_GW_AUTO=1 in the environment: a refresh of a subscription through install.sh) — not a change
+    # of the owner, a group it leaves without exits stays live in xray (``ops._apply``)
+    auto = getattr(args, "auto", False) or os.environ.get(ops.AUTO_ENV) == "1"
+    res = ops.apply_all(_r(), owner=not auto)
     _warnings(res)
     emit(args, dict(res, ok=True), tr("gw_cli.applied"))
     return errors.OK
@@ -776,6 +781,8 @@ def _key_from_stdin():
 
 
 def cmd_exit_add(args):
+    from . import cli_policy
+    cli_policy.resolve_groups(args, "group")              # U-20: the id or the name, before the key is read
     pin = tofu_pin(args.pin_tofu) if args.pin_tofu is not None else None
     text = _key_from_stdin()
     if getattr(args, "public_only", False):
@@ -2020,7 +2027,9 @@ def register(subparsers):
     from . import cli_addr
     cli_addr.register(asub_a)                           # 3.3.7.17 Ш5 (SPEC-R4 §5.3): direct, out, spread, reset, …
     add_json_flag(sub.add_parser("disable", help=tr("gw_cli.help.disable"))).set_defaults(func=cmd_disable)
-    add_json_flag(sub.add_parser("apply", help=tr("gw_cli.help.apply"))).set_defaults(func=cmd_apply)
+    pa = add_json_flag(sub.add_parser("apply", help=tr("gw_cli.help.apply")))
+    pa.add_argument("--auto", action="store_true", help=tr("gw_cli.help.apply_auto"))
+    pa.set_defaults(func=cmd_apply)
     pc = add_json_flag(sub.add_parser("check", help=tr("gw_cli.help.check")))
     pc.add_argument("--repair", action="store_true")
     pc.add_argument("--quiet", action="store_true")

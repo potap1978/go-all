@@ -16,6 +16,7 @@ from unittest import mock
 from kaskad.gw import collect, exits, model, pending, registry, trace, xray
 from kaskad.gw.inbounds import tt as ttm
 from tests import realbin
+from tests.fakes_gw import unseal_legs
 from tests.gw.s1_xray import S1Case
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -63,6 +64,8 @@ class Socks5ByteForByteTest(S1Case):
         self.assertFalse(any(r.get("network") == "udp" for r in out["udp_mixed"]["routing"]))
         self.assertTrue(any(str(r.get("ruleTag", "")).startswith("sk-") and "domain" in r
                             for r in out["udp_off"]["routing"]))                                  # lists per user
+        for k in ("render_mixed", "render_one", "render_pin"):    # T-25: the AWG leg ForceIPv4 — the one change
+            self.assertEqual(unseal_legs(out[k]), 1, k)
         golden(self, "socks5-golden.json", json.loads(json.dumps(out).replace(self.root, "")))
 
 

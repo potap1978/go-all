@@ -27,7 +27,7 @@ class SubscriptionServerTest(ProxyCase):
         self.assertEqual(r.headers["content-type"], "text/plain; charset=utf-8")
         self.assertEqual(r.headers["cache-control"], "no-store")
         self.assertEqual(r.headers["profile-update-interval"], "12")
-        self.assertEqual(base64.b64decode(r.headers["profile-title"][7:]).decode("utf-8"), "goKaskad PRO · Мама")
+        self.assertEqual(base64.b64decode(r.headers["profile-title"][7:]).decode("utf-8"), "goKaskad K-3 · Мама")
         r = self.pcall("GET", "/%s/p/%s/sub" % (PREFIX, self.tok))          # under the prefix too
         self.assertEqual(r.status, 200)
 

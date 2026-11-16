@@ -296,6 +296,9 @@
 .lv-app__l.is-skip::before { counter-increment: none; content: "–"; }
 .lv-app__l.is-skip .lv-app__n { text-decoration: line-through; text-decoration-color: var(--text-3); }
 .lv-app__why { grid-column: 3; font-size: .75rem; line-height: 1rem; color: var(--text-2); text-wrap: pretty; }
+/* вкладка «Подписка» (A5-1): строки всех устройств, строки устройства окна — полосой слева и пометкой «это устройство» */
+.lv-app__l.is-mine:not(.is-skip) { box-shadow: inset 3px 0 0 var(--accent); }
+.lv-app__me { font-weight: 600; color: var(--accent-text); }
 .lv-app__dev { display: flex; align-items: center; gap: 6px; padding: 6px 2px 0; font: 600 .75rem/1rem var(--font); color: var(--text-2); }
 .lv-app__dev > .gi { color: var(--text-3); }
 .lv-app__note { margin: 0; font-size: .75rem; line-height: 1rem; color: var(--text-2); text-wrap: pretty; }

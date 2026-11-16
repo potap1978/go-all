@@ -78,7 +78,7 @@ class Release33715Test(unittest.TestCase):
         self.assertTrue(kaskad.__version__.startswith("3.3.7."), kaskad.__version__)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.13, 3\.3\.7\.14, 3\.3\.7\.15[ ,]")
+        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.13, 3\.3\.7\.14, 3\.3\.7\.15[ ,]")
         self.assertLess(self.readme.index("**3.3.7.16 — "), self.readme.index("**3.3.7.15 — "))
         self.assertLess(self.readme.index("**3.3.7.15 — "), self.readme.index("**3.3.7.14 — "))
 
@@ -136,7 +136,9 @@ class Release33715Test(unittest.TestCase):
         for lang, q in LANGS:
             core, _, _ = self.words(lang)
             part = _item(self.raw[lang], q % core["ps.waitChip"])
-            for w in (core["ps.waitChip"], core["ps.waitHard"], core["ps.waitSoft"], core["ps.whyPort"],
+            # 3.3.7.23 renamed the soft mark «желательно» → «лучше выдать заново»; the 3.3.7.15 note keeps its words
+            soft = {"ru": "желательно выдать заново"}.get(lang, core["ps.waitSoft"])
+            for w in (core["ps.waitChip"], core["ps.waitHard"], soft, core["ps.whyPort"],
                       core["ps.whyMtu"], core["ps.whyNet"], core["ps.filterWait"], core["nav.peopleShort"],
                       _two(core["ps.ovWait"]).format(title="WireGuard", n=2),
                       _cat(lang, "bot")["bot.gw.waiting"].format(title="SSTP", devices="…")):

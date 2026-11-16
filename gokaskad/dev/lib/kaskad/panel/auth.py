@@ -25,9 +25,11 @@ session opened before any password remembers «no password» (``NO_PASSWORD``), 
 
 One-time links (``kaskadctl panel link``, the bot, ``POST /api/panel/link``): ``/login?t=<token>``, LINK_TTL s,
 single use. /etc/kaskad/panel/links.json (0600) keeps only SHA-256 of the tokens and their expiry; issue and
-redeem run under a file lock shared by every process (the CLI and the bot write, the panel redeems). The
-panel answers 303 to "/" at once: the token leaves the address bar, Referrer-Policy no-referrer keeps it out of
-Referer, and no request log keeps it anywhere. The bot calls ``login_link(ttl)`` -> {"url", "token", "ttl"}.
+redeem run under a file lock shared by every process (the CLI and the bot write, the panel redeems). The GET of
+the link spends nothing (HUNT-security 2026-11-15 S-1: a link-preview robot that fetched it got the admin session):
+a live link gets the page with the button «Войти» (``link_alive``, kaskad.panel.linkpage), the POST of that button
+redeems it and answers the cookie; the page drops the token from the address bar, Referrer-Policy no-referrer keeps it
+out of Referer, and no request log keeps it anywhere. The bot calls ``login_link(ttl)`` -> {"url", "token", "ttl"}.
 
 Tunnel: a request to the loopback listener from a loopback address without any X-Forwarded-*/Forwarded/
 X-Real-IP header is the owner who came over SSH (``ssh -L 1980:127.0.0.1:1980``) — admin without a password,
@@ -281,6 +283,14 @@ class RateLimit(object):
         with self._lock:
             self._hist.pop(key, None)
 
+    def refund(self, key):
+        """Give the last try of ``key`` back (REV-26 S1-a: the GET of a live one-time link — opening it is not a miss;
+        reloads of a live link never wear the limit down to «opened too many times»)."""
+        with self._lock:
+            hist = self._hist.get(key)
+            if hist:
+                hist.pop()
+
 
 class Misses(object):
     """``limit`` misses in ``window`` s -> the address is banned for ``ban`` s (the user page, spec §5)."""
@@ -318,7 +328,7 @@ class Misses(object):
 
 
 LIMIT = RateLimit()                 # passwords: the login form and «Текущий пароль» of the password change
-LINKS = RateLimit(LINK_ATTEMPTS, WINDOW)    # one-time links (GET /login?t=…): never closed by wrong passwords
+LINKS = RateLimit(LINK_ATTEMPTS, WINDOW)    # one-time links (GET and POST /login): never closed by wrong passwords
 PAGES = Misses()
 
 
@@ -577,6 +587,17 @@ def login_link(ttl=LINK_TTL, by="bot"):
     token = issue_link(by=by, ttl=ttl)
     installed = os.path.exists(os.path.join(paths.systemd_dir(), conf.UNIT))
     return {"url": conf.login_url(token) if installed else None, "token": token, "ttl": ttl}
+
+
+def link_alive(token):
+    """True while the token is a live one-time link — nothing spent (the GET of ``/login?t=`` shows the page with the
+    button only for a live link; HUNT-security 2026-11-15 S-1). A read under the same lock as ``redeem_link``."""
+    if not token or not re.match(r"^[A-Za-z0-9_-]{20,128}$", str(token)):
+        return False
+    h = _hash(token)
+    with _links_lock():
+        rows = _links_load(_now())
+    return any(hmac.compare_digest(str(r["hash"]), h) for r in rows)
 
 
 def redeem_link(token):

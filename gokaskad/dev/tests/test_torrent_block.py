@@ -98,7 +98,9 @@ class KernelTest(RulesGwCase):
         out = rules["gw_out"]
         self.assertEqual([r for r in out if "@th," in r], rapply.nft_bt_rules("meta skuid 990 "))
         loop = next(n for n, r in enumerate(out) if r.startswith("meta skuid 990 ip daddr 127.0.0.0/8"))
-        self.assertEqual(out[loop + 1], "meta skuid 990 " + DHT_Q)
+        fence = net.xray_fence(990)                                  # U-1: right after the loopback rule
+        self.assertEqual(out[loop + 1:loop + 1 + len(fence)], fence)
+        self.assertEqual(out[loop + 1 + len(fence)], "meta skuid 990 " + DHT_Q)
         # nothing in the forward chain, the post-routing or IPv6 of the old table
         for c in ("gw_fwd", "gw_post"):
             self.assertFalse([r for r in rules[c] if "@th," in r or "853" in r])

@@ -111,5 +111,5 @@ window.KASKAD_I18N_ADD_EN["templates"] = {
   "tp.gone": "The template is gone",
   "tp.backList": "To templates",
   "tp.notYetT": "Templates come with the next server update",
-  "tp.notYet": "The server does not serve templates yet — update Kaskad."
+  "tp.notYet": "The server does not serve templates yet — update goKaskad K-3."
 };

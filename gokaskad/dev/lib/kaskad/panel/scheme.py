@@ -79,8 +79,10 @@ def profile_title(p):
 TARGET_TYPES = ("pool", "exit", "direct", "block")
 
 _NODE_ID = re.compile(r"^(u-[0-9a-f]{8}|in:[a-z0-9]{2,8}|rules:[a-z0-9_]{2,24}|pool|direct|block|filter"
-                      r"|exit:e-[0-9a-f]{10}(-[0-9]{1,4})?|rug:g-[0-9a-f]{6})$")
+                      r"|exit:e-[0-9a-f]{10}(-[0-9]{1,4})?|rug:g-[0-9a-f]{6}|group:g-[0-9a-f]{6})$")
 RU_NODE = "rug:"                    # the node of a Russian group (T15 Q6, SPEC-groups §8.4): «rug:<gid>»
+GROUP_NODE = "group:"               # a foreign group besides «Основная» (F1, FIND-scheme 14.11): «group:<gid>», the route
+                                    # target ``group:<gid>`` itself; «Основная» is the node «pool»
 _DEV_ID = re.compile(r"^d-[0-9a-f]{8}$")
 
 _lock = threading.Lock()            # the caches below
@@ -125,8 +127,9 @@ def read_state():
     return state.as_loaded(st)          # ``gen`` as ``load`` sets it (D-135; REV-s1-b5 З1)
 
 
+# ``wg`` (3.3.7.23, stand 2c): a plain WireGuard key — the card says «Выход · WireGuard», not «Выход · AmneziaWG»
 _PUBLIC_EXIT = ("id", "index", "tag", "kind", "proto", "role", "mark", "iface", "version", "host", "name", "where",
-                "problem")
+                "problem", "wg")
 
 
 def pool_exits():
@@ -211,6 +214,11 @@ def live_part():
     for sec in ("devices", "exits", "inbounds", "groups"):      # groups — the step of each group (T15 Q6, §8.9)
         v = doc.get(sec)
         out[sec] = v if isinstance(v, dict) else {}
+    # the open minute of the exits' counters (3.3.7.11): the rate of a group's line is its keys' own. The client takes
+    # this as a full snapshot: without it every reload of the scheme wiped the counters, and the SSE patches carry only
+    # what changed (no ``ts`` till the next minute) — no group rate for up to a minute
+    if isinstance(doc.get("metrics"), dict):
+        out["metrics"] = doc["metrics"]
     return out
 
 
@@ -531,8 +539,10 @@ def _now(st, device, pool, alive, enabled=None, inbound=None, decision=None):
         n = exits.now_of(st, device, pool, alive, socks=inbound in trace.XRAY_IN)
     route = n["route"]
     fall = tr("panel.scheme.direct") if route.get("fail") == "direct" else tr("panel.scheme.block")
+    # F1 (FIND-scheme 14.11): the foreign group of a route «group:<gid>» — the scheme draws the device through its card
+    gname = _group_name(st, decision, n.get("group")) if str(route.get("via") or "").startswith(GROUP_NODE) else None
     out = {"target": n["target"], "exit": n["exit"], "balancer": n["balancer"], "exits": list(n["exits"]),
-           "inbound": inbound}
+           "inbound": inbound, "group": n.get("group")}
     if n["balancer"] == "any":
         out["why"] = tr("panel.scheme.whyAny", via={"vless": "VLESS", "hy2": "Hysteria2", "tt": "TrustTunnel"}.get(inbound, "SOCKS5"))
     elif n["balancer"] in (exits.XRAY, exits.OLD_XRAY):
@@ -543,14 +553,24 @@ def _now(st, device, pool, alive, enabled=None, inbound=None, decision=None):
     elif n["exit"]:
         name = _exit_name(st, n["exit"], pool)
         out["why"] = tr("panel.scheme.whyPoolExit", name=name) if route["via"] == "pool" \
+            else tr("panel.scheme.whyGroupExit", name=gname, exit=name) if gname \
             else tr("panel.scheme.exitNamed", name=name)
     elif route["via"] in ("direct", "block"):
         out["why"] = tr("panel.scheme.whyRoute", via=tr("panel.scheme." + route["via"]))
     elif n["dead"]:
         out["why"] = tr("panel.scheme.whyDead", name=_exit_name(st, n["dead"][0], pool), fall=fall)
+    elif gname:                              # not «в пуле»: the device is on another group (F1, G4)
+        out["why"] = tr("panel.scheme.whyNoAliveGroup", name=gname, fall=fall)
     else:
         out["why"] = tr("panel.scheme.whyNoAlive", fall=fall)
     return out
+
+
+def _group_name(st, dec, gid):
+    """The shown name of the group ``gid`` (its id when it is gone)."""
+    from ..gw import policy as P
+    grp = P.group((dec or {}).get("policy") or P.load(st), gid) if gid else None
+    return P.label(grp) if grp else (gid or "")
 
 
 def _now_by(st, device, pool, alive, enabled=None, decision=None):
@@ -562,6 +582,45 @@ def _now_by(st, device, pool, alive, enabled=None, decision=None):
         return {}
     acc = [k for k in device.get("access") or [] if isinstance(k, str) and k in kinds]
     return dict((k, _now(st, device, pool, alive, kinds, inbound=k, decision=decision)) for k in acc)
+
+
+_MAIN = "main"                      # gw.policy.MAIN: the group of the route «pool»
+_REPEAT = re.compile(r"^e-[0-9a-f]{10}-[0-9]{1,4}$")       # a repeated key of the pool (gw.policy.repeat_id): in no group
+
+
+def _abroad_groups(st, dec):
+    """The foreign groups of the effective policy (the one of the decision: the unplaced exits placed), «Основная»
+    first — the order of «Выходы»."""
+    from ..gw import policy as P
+    pol = (dec or {}).get("policy") or P.load(st)
+    out = [g for g in pol.get("groups") or [] if isinstance(g, dict) and g.get("role", "abroad") == "abroad"
+           and (g.get("id") == _MAIN or _RU_GID.match(str(g.get("id") or "")))]
+    return sorted(out, key=lambda g: 0 if g["id"] == _MAIN else 1)
+
+
+def _group_data(grp, by_id, usable_ids, alive, dec, active_ids):
+    """The card of a foreign group (F2, LV3): its OWN exits of the pool, by level in the order of use — {"id", "name",
+    "exits", "pins"} each (``pins`` — active devices pinned to an exit of the level now); ``now_tiers`` — the levels
+    the devices of the group are on NOW (LV9: the pins — after an outage ``active_tier`` is back on level 1 while the
+    devices still wait for the return), without pins (nobody, «по соединениям») — ``active_tier``; ``total``,
+    ``usable``, ``alive`` — over its exits only."""
+    from ..gw import policy as P
+    gid = grp.get("id")
+    g = ((dec or {}).get("groups") or {}).get(gid) or {}
+    pins = g.get("pins") if isinstance(g.get("pins"), dict) else {}
+    tiers, ids = [], []
+    for i, t in enumerate(x for x in grp.get("tiers") or [] if isinstance(x, dict)):
+        ex = [e for e in t.get("exits") or [] if isinstance(e, str) and e in by_id and e not in ids]
+        ids.extend(ex)
+        n = sum(1 for did, p in pins.items() if did in active_ids and isinstance(p, dict) and p.get("exit") in ex)
+        tiers.append({"id": t.get("id"), "name": P.tier_label(grp, i), "exits": ex, "pins": n})
+    now = P.now_tiers(tiers, g, active_ids)          # the same rule as «Выходы › Группы» and ``gw groups`` (2g)
+    return {"group": gid, "name": P.label(grp), "fail": "direct" if grp.get("fail") == "direct" else "block",
+            "per_connection": gid == _MAIN and bool(grp.get("per_connection")),
+            "tiers": tiers, "now_tiers": now, "active_tier": g.get("active_tier"),
+            "last_step": g.get("last_step") if g.get("last_step") in ("direct", "block") else None,
+            "exits": ids, "total": len(ids), "usable": sum(1 for i in ids if i in usable_ids),
+            "alive": sum(1 for i in ids if i in alive)}
 
 
 def _position(layout, nid):
@@ -755,18 +814,40 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
             edges.append({"id": "cat:%s:ru" % p, "type": "rule", "source": nid, "sourceHandle": "ru",
                           "target": "direct", "targetHandle": "in", "data": {"category": "ru"}})
 
-    # the pool and its exits
+    # the foreign groups and their exits (F1, F2, LV3, LV12 — FIND-scheme 14.11): «Основная» is the node «pool» (the
+    # route «pool»), every other foreign group a node «group:<gid>» (the route «group:<gid>»); each card holds ONLY its
+    # own exits, by level in the order of use; an exit card hangs on the card of its group (member line)
     usable_ids = set(e["id"] for e in exits.usable(st, pool, alive))
     hint = exits.add_hint(st)
-    nodes.append({"id": "pool", "type": "pool", "position": _position(layout, "pool"),
-                  "data": {"exits": pool_ids, "total": len(pool_ids), "usable": len(usable_ids),
-                           "alive": sum(1 for i in pool_ids if i in alive), "default": droute["via"] == "pool",
-                           "devices": counts.get("pool", 0),
-                           # an empty pool: where to add a key (the SSH menu with the right number) and whether the
-                           # devices of the default route are without internet now (exits.add_hint, offline_empty)
-                           "add_menu": hint["menu"], "add_what": hint["what"],
-                           "offline": exits.offline_empty(st, len(pool) or None)}})
-    for e in pool:
+    by_id = dict((e["id"], e) for e in pool)
+    active_ids = set(str(d.get("id")) for d in devices if model.device_active(st, d))
+    owner, place = {}, {}
+    for gi, grp in enumerate(_abroad_groups(st, dec)):
+        nid = "pool" if grp["id"] == _MAIN else GROUP_NODE + grp["id"]
+        data = _group_data(grp, by_id, usable_ids, alive, dec, active_ids)
+        data.update(default=droute["via"] == nid, devices=counts.get(nid, 0))
+        if nid == "pool":
+            # an empty pool: where to add a key (the SSH menu with the right number) and whether the devices of the
+            # default route are without internet now (exits.add_hint, offline_empty)
+            data.update(add_menu=hint["menu"], add_what=hint["what"], offline=exits.offline_empty(st, len(pool) or None),
+                        dups=[e["id"] for e in pool if _REPEAT.match(e["id"])])   # «повтор ключа» rows (М8)
+        nodes.append({"id": nid, "type": "pool" if nid == "pool" else "group", "position": _position(layout, nid),
+                      "data": data})
+        for ti, t in enumerate(data["tiers"]):
+            for pi, eid in enumerate(t["exits"]):
+                owner[eid] = nid
+                place[eid] = (gi, ti, pi, t)
+    if not any(n["type"] == "pool" for n in nodes):        # no «Основная» at all (never: policy.load adds it)
+        nodes.append({"id": "pool", "type": "pool", "position": _position(layout, "pool"),
+                      "data": dict(_group_data({"id": _MAIN, "tiers": []}, by_id, usable_ids, alive, dec, active_ids),
+                                   default=droute["via"] == "pool", devices=counts.get("pool", 0),
+                                   add_menu=hint["menu"], add_what=hint["what"],
+                                   offline=exits.offline_empty(st, len(pool) or None),
+                                   dups=[e["id"] for e in pool if _REPEAT.match(e["id"])])})
+    # LV12: the exit cards by group -> level -> place in it (the order of use), not in the order of upstream.txt; an
+    # exit in no foreign group (a hand-edited policy) after them
+    rank = dict((e["id"], i) for i, e in enumerate(pool))
+    for e in sorted(pool, key=lambda x: place.get(x["id"], (1 << 20, 0, rank[x["id"]], None))[:3]):
         row = exits.public(e, st, snap)
         row["usable"] = e["id"] in usable_ids
         row["missing"] = False
@@ -774,11 +855,16 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
         row["default"] = droute["via"] == nid
         row["devices"] = counts.get(nid, 0)
         row["now_devices"] = now_counts.get(nid, 0)
+        row["owner"] = owner.get(e["id"])
+        if e["id"] in place:
+            row["level"] = place[e["id"]][1] + 1
+            row["level_name"] = place[e["id"]][3]["name"]
         nodes.append({"id": nid, "type": "exit", "position": _position(layout, nid), "data": row})
-        edges.append({"id": "member:" + e["id"], "type": "member", "source": "pool", "sourceHandle": e["id"],
-                      "target": nid, "targetHandle": "in",
-                      "data": {"exit": e["id"], "state": row.get("state"), "enabled": row["enabled"],
-                               "usable": row["usable"], "problem": row.get("problem")}})
+        if row["owner"]:
+            edges.append({"id": "member:" + e["id"], "type": "member", "source": row["owner"], "sourceHandle": e["id"],
+                          "target": nid, "targetHandle": "in",
+                          "data": {"exit": e["id"], "state": row.get("state"), "enabled": row["enabled"],
+                                   "usable": row["usable"], "problem": row.get("problem")}})
     if droute["via"].startswith("exit:"):
         target_id(droute["via"])
     for eid in ghosts:                       # a route to an exit that is no longer in the pool
@@ -799,7 +885,8 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
         nodes.append(_ru_node(st, grp, ru_by_id, snap, ru_dec, layout, ru_devices, ru_chosen))
     # the last links of a path: the «rest» row of a profile -> the route's target, or -> the fail policy's
     # target while the exits of the route are dead (every possible one: the client draws those with devices)
-    vias = ["pool"] + ["exit:" + i for i in pool_ids] + ["exit:" + i for i in ghosts] + ["direct", "block"]
+    vias = ["pool"] + [n["id"] for n in nodes if n["type"] == "group"] + ["exit:" + i for i in pool_ids] + \
+        ["exit:" + i for i in ghosts] + ["direct", "block"]
     for p in [n["data"]["profile"] for n in nodes if n["type"] == "rules"]:
         for via in vias:
             edges.append({"id": "route:%s:%s" % (p, via), "type": "route_link", "source": "rules:" + p,
@@ -817,6 +904,10 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
             edges.append({"id": "rulink:" + grp["id"], "type": "ru_link", "source": "rules:" + PROFILE_RU,
                           "sourceHandle": "ru", "target": RU_NODE + grp["id"], "targetHandle": "in",
                           "data": {"group": grp["id"]}})
+    # every line ends on a card (F1: «group:<gid>» of a person whose own route names a group gone meanwhile — the core
+    # falls through, ``model.route_of``; no card, so no line)
+    ids = set(n["id"] for n in nodes)
+    edges = [e for e in edges if e["source"] in ids and e["target"] in ids]
     return {
         "ok": True,
         "version": graph_version(st),

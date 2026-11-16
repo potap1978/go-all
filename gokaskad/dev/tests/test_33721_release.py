@@ -43,6 +43,13 @@ REV19 = "7ae0cc34"                                       # Kaskad 3.3.7.19 as re
 NODE = {"ru": "нода", "en": "node"}
 
 
+
+def _was(text):
+    """3.3.7.26 renamed the product in the texts (goKaskad K-3, owner 15.11); the entry of an earlier release quotes
+    the words of its day — «Kaskad»."""
+    return text.replace("goKaskad K-3", "Kaskad")
+
+
 def _nodes_js(lang):
     return _js(lang, "pages/nodes-i18n-%s.js")
 
@@ -62,17 +69,17 @@ class Release33721Test(unittest.TestCase):
     # ── the version ────────────────────────────────────────────────────────────
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.3.7.22")       # 3.3.7.22 on top (tests/test_33722_release.py)
+        self.assertEqual(kaskad.__version__, "3.3.7.26")       # 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26 on top (tests/test_33726_release.py)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.18, 3\.3\.7\.19, 3\.3\.7\.21 и 3\.3\.7\.22\)")
+        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.18, 3\.3\.7\.19, 3\.3\.7\.21, 3\.3\.7\.22, 3\.3\.7\.23, 3\.3\.7\.24, 3\.3\.7\.25 и 3\.3\.7\.26\)")
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){2,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.3.7.22")
+        self.assertEqual(first.group(1), "3.3.7.26")
         self.assertLess(self.readme.index("*In English.* **3.3.7.22 — "), self.readme.index("**3.3.7.21 — "))
         self.assertLess(self.readme.index("**3.3.7.21 — "), self.readme.index("*In English.* **3.3.7.21 — "))
         self.assertLess(self.readme.index("*In English.* **3.3.7.21 — "), self.readme.index("**3.3.7.19 — "))
         # 3.3.7.20 never reached the branch test: no entry, no version in the header, no rollback of its own
-        head = re.search(r"(?m)^## Kaskad 3 \(версии ([^)]*)\)", self.readme).group(1)
+        head = re.search(r"(?m)^## goKaskad K-3 \(версии ([^)]*)\)", self.readme).group(1)
         self.assertNotIn("3.3.7.20", head)
         for w in ("**3.3.7.20 — ", "Откат с 3.3.7.20", "from 3.3.7.20"):
             self.assertNotIn(w, self.readme)
@@ -230,7 +237,7 @@ class Release33721Test(unittest.TestCase):
             part = self.item(lang, "Выдать и удалить выход ноды.", "Give and delete an exit of an exit node.")
             self.assertIn(q % core["nd.exitAdd"], part)
             self.assertEqual(core["nd.exitLocalGo"], cat["gw_nodes.ui.exit_local_yes"])
-            self.assertIn(q % core["nd.exitLocalGo"], part)
+            self.assertIn(q % _was(core["nd.exitLocalGo"]), part)
             self.assertIn("MCP", part)
             old = {"ru": ("добавьте её заново", "добавить её заново"), "en": ("add it again", "add it again")}[lang]
             self.assertIn(old[0], cat["gw_nodes.code.E_NODE_OLD"])
@@ -262,7 +269,7 @@ class Release33721Test(unittest.TestCase):
             part = self.item(lang, "Удалить ноду — двумя путями.", "Delete an exit node — two ways.")
             for w in (core["nd.del"], core["nd.delKaskad"], core["nd.delKeep"], core["nd.delPurge"],
                       cat["gw_nodes.state.purging"], cat["gw_nodes.ui.cancel"], core["nd.retry"]):
-                self.assertIn(q % w, part, (lang, w))
+                self.assertIn(q % _was(w), part, (lang, w))
             self.assertIn("`gw exit-node del <%s>`" % NODE[lang], part)
             for w in ("Docker", "nginx", "certbot"):
                 self.assertIn(w, part, (lang, w))
@@ -425,10 +432,10 @@ class Release33721Test(unittest.TestCase):
             self.assertIn(closed, desc)                                     # said once — by the switch itself
             self.assertIsNone(re.search(r"закрыт|closed|blocked", hint), hint)
             self.assertIsNone(re.search(r"\bнод|\bnodes?\b", hint, re.I), hint)
-            tail = {"ru": "это касается и пользователей того Kaskad", "en": "the same goes for that Kaskad’s users"}[lang]
+            tail = {"ru": "это касается и пользователей того goKaskad K-3", "en": "the same goes for that goKaskad K-3’s users"}[lang]
             self.assertIn(tail, hint)
             part = self.item(lang, "Торрент-трекеры и раздачи.", "Torrent trackers and transfers.")
-            self.assertIn(tail, part)
+            self.assertIn(_was(tail), part)
             self.assertIsNone(re.search(r"той ноды|that node’s|Нода, у которой|A node whose", part))
         self.assertNotIn("torrentDnsT", app)
         self.assertIn('U.al("accent", "", t("ru.torrentDns"))', app)

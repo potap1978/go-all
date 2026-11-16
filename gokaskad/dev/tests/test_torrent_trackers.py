@@ -320,7 +320,7 @@ class KernelTest(RulesGwCase):
         self.assertLess(on.index(IP_RULE6), next(n for n, r in enumerate(on) if "tproxy" in r))
         self.assertNotIn(IP_RULE6, v6net.tun_rules(dict(p6, bt=False, bt6=trackers.ip_ports("ip6"))))
         st = self.scenario()
-        self.assertEqual(len(net.rules6_out(990, st)), 1)
+        self.assertEqual(len(net.rules6_out(990, st)), 3)                # the loopback + U-1 (net.xray_fence6, U1-c)
         out6 = net.rules6_out(990, _on(st))
         self.assertIn("meta skuid 990 " + IP_RULE6, out6)
         self.assertEqual([r for r in out6 if "@th," in r], rapply.nft_bt_rules("meta skuid 990 "))

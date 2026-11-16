@@ -146,6 +146,17 @@ def _meta(path, k):
         c.close()
 
 
+def _old_brand(links):
+    """3.3.7.26 renamed the brand of the names in the apps (goKaskad PRO → goKaskad K-3, owner 15.11): the old version
+    gives the same lines with the old brand."""
+    return [l.replace("goKaskad%20K-3", "goKaskad%20PRO") for l in links]
+
+
+def _old_brand_doc(doc):
+    """The same for any value of the facts (the keys of a device carry the links)."""
+    return json.loads(json.dumps(doc).replace("goKaskad%20K-3", "goKaskad%20PRO"))
+
+
 def _blob(path):
     if not os.path.exists(path):
         return None
@@ -171,16 +182,16 @@ class ForwardTest(SubWorld):
                 self.assertEqual([_blob(f) for f in files], before)
                 now = self.facts(uid)
                 for key in ("page", "sub", "url", "sub_url", "status", "sub_status", "keys", "users", "devices"):
-                    self.assertEqual(now[key], was[key], key)
+                    self.assertEqual(_old_brand_doc(now[key]), was[key], key)
                 self.assertEqual((now["page_of"], now["sub_of"]), (uid, uid))
                 self.assertEqual((now["page_as_sub"], now["sub_as_page"]), (None, None))   # each token keeps its kind
                 self.assertTrue(now["sub_url"].endswith("/p/%s/sub" % was["sub"]))
                 # the lines of the old version — the same text, the same places; AmneziaWG and WireGuard after them
                 self.assertEqual([l.split("://")[0] for l in was["links"]], ["vless", "hysteria2", "vless"])
                 self.assertEqual(links, now["links"])
-                self.assertEqual(links[:len(was["links"])], was["links"])
+                self.assertEqual(_old_brand(links[:len(was["links"])]), was["links"])
                 self.assertEqual(_names(links[len(was["links"]):]),
-                                 ["goKaskad PRO · AmneziaWG 2.0 · Телефон", "goKaskad PRO · WireGuard · Ноутбук"])
+                                 ["goKaskad K-3 · AmneziaWG 2.0 · Телефон", "goKaskad K-3 · WireGuard · Ноутбук"])
                 self.assertTrue(all(l.startswith(AWG) for l in links[len(was["links"]):]))
                 # metrics.db: the number only grows — 3.3.7.10 added none (4, as 3.3.7.9), 3.3.7.16 — 5 (``speed_up``;
                 # a base of 4 up to 5 and back: gw.test_ge_speed_up.SchemaUpTest; older ones: gw.test_metrics_migrate)
@@ -242,9 +253,9 @@ class RollbackTest(SubWorld):
         old(PREV, "read", io)                                       # no error in the old page, subscription and panel
         got = get("read.json", io)
         for key in ("page", "sub", "url", "sub_url", "status", "sub_status", "keys", "users", "devices"):
-            self.assertEqual(got[key], new[key], key)
+            self.assertEqual(got[key], _old_brand_doc(new[key]), key)
         self.assertEqual((got["page_of"], got["sub_of"], got["page_as_sub"], got["sub_as_page"]), (uid, uid, None, None))
-        self.assertEqual(got["links"], [l for l in new["links"] if not l.startswith(AWG)])   # its own part, as it was
+        self.assertEqual(got["links"], _old_brand([l for l in new["links"] if not l.startswith(AWG)]))   # its own part
         self.assertIn("activity", got["live_keys"])                 # the old version really read the new live.json
         self.assertIn("devices", got["overview"])
         # its collector (the code of SCHEMA 4) opened the base of this version (5 since 3.3.7.16) and kept it: the

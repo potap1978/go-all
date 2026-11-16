@@ -64,9 +64,9 @@ class IdsBeforeThePoolTest(RenameCase):
         seen = []
         real = exitsubs.replace_pool
 
-        def spy(runner, cur, pool, only=()):
+        def spy(runner, cur, pool, only=(), auto=False):     # LV8: a refresh writes with auto=True
             seen.append(dict(exitsubs.load().get("ids") or {}))
-            return real(runner, cur, pool, only)
+            return real(runner, cur, pool, only, auto=auto)
 
         self.feed.bodies[IP_URL] = b64([key("9GB left"), VLESS_B])
         with mock.patch.object(exitsubs, "replace_pool", spy):

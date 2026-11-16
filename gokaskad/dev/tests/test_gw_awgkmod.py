@@ -317,7 +317,7 @@ class ParamsTest(KmodCase):
         self.assertEqual(awgkmod.conf_problems(conf31, leg=True), [])          # a leg of 3.1: with the set too
         self.assertEqual(awgkmod.conf_problems(conf31, leg=True, k31=False), [awgkmod.LEG31_WHY])  # without: #222
         self.assertEqual(awgkmod.conf_problems(conf31, k31=False),
-                         ["линия 3.1 остаётся на amneziawg-go: в модуле ядра нет набора исправлений Kaskad (%s)"
+                         ["линия 3.1 остаётся на amneziawg-go: в модуле ядра нет набора исправлений goKaskad K-3 (%s)"
                           % awgkmod.SET_ID])
         p = self.write("/tmp/leg.conf", self.CONF20)
         self.assertEqual(awgkmod.check_file(p), [])
@@ -545,7 +545,7 @@ class InstallTest(KmodCase):
         self.w.r._handlers.insert(0, (["dkms", "status"], (0, "amneziawg/1.0.20251004, %s, x86_64: installed\n" % K, "")))
         with self.assertRaises(KaskadError) as cm:
             awgkmod.install(self.w.r)
-        self.assertIn("не от Kaskad", str(cm.exception))
+        self.assertIn("не от goKaskad K-3", str(cm.exception))
         self.assertEqual(self.w.apt_calls, [])
 
     def test_on_again_does_not_rebuild(self):

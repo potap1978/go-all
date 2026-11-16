@@ -21,6 +21,8 @@ import sys
 import tempfile
 import unittest
 
+from tests.fakes_gw import strip_xcount_marks, strip_xray_fence, unseal_legs, unseal_legs_text
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REV = "8582b624"                                   # 3.3.7.12 = dev = test
 SIDE = "tests/mip_old_side.py"
@@ -102,6 +104,20 @@ def got(io, out):
         return f.read()
 
 
+# the fence rules this version draws on the node: gw_out three (gw_nets, gw_priv, the node's own), gw_out6 two — in
+# each of the two applies (nft_applied) and in the tables (nft_tables)
+FENCE = 3 + 2
+
+
+def fenced(new, old):
+    """3.3.7.26 (REV-26 U-1): the fence of xray's user — the one change of nft against 3.3.7.12; the rest byte for byte.
+    -> (new, old) without it, the handles of the tables numbered by their order on both sides."""
+    new, n = strip_xray_fence(new)
+    old, n_old = strip_xray_fence(old)
+    assert (n, n_old) == (3 * FENCE, 0), (n, n_old)
+    return new, old
+
+
 class MigrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -113,10 +129,15 @@ class MigrationTest(unittest.TestCase):
     def test_this_version_applies_a_node_of_3_3_7_12_byte_for_byte(self):
         side(REPO, "render", "new", self.root)
         old, new = got(self.io, "old"), got(self.io, "new")
+        new, n = strip_xcount_marks(new)                  # 3.3.7.23: the mark of the VLESS outbound with Vision (2e)
+        self.assertEqual(n, 1)
+        legs = unseal_legs(json.loads(json.loads(new)["xray"]))
+        new, n = unseal_legs_text(new)                    # 3.3.7.25 T-25: the AmneziaWG legs ForceIPv4 (seal_legs)
+        self.assertEqual((n, legs >= 1), (legs, True))
         doc = json.loads(new)
         self.assertTrue(doc["nft_applied"] and doc["xray"])                    # something was really rendered
         self.assertEqual(doc["listen"], ["203.0.113.10", "203.0.113.77"])      # the panel: no private, no Docker
-        self.assertEqual(new, old)
+        self.assertEqual(*fenced(doc, json.loads(old)))   # 3.3.7.26: the fence of xray's user aside (REV-26 U-1)
 
     def test_r2_without_a_choice_is_3_3_7_12_byte_for_byte(self):
         """REV-mip-s34 Б-1: Р2 of the lab — eth0 holds four addresses, the default route goes from the last one (not the
@@ -125,9 +146,15 @@ class MigrationTest(unittest.TestCase):
         side(self.old, "render", "r2-old", self.root, extra="r2")
         side(REPO, "render", "r2-new", self.root, extra="r2")
         old, new = json.loads(got(self.io, "r2-old")), json.loads(got(self.io, "r2-new"))
+        new["xray"], n = strip_xcount_marks(new["xray"])  # 3.3.7.23: the mark of the VLESS outbound with Vision (2e)
+        self.assertEqual(n, 1)
+        legs = unseal_legs(json.loads(new["xray"]))
+        new["xray"], n = unseal_legs_text(new["xray"])    # 3.3.7.25 T-25: the AmneziaWG legs ForceIPv4 (seal_legs)
+        self.assertEqual((n, legs >= 1), (legs, True))
         self.assertEqual((old["r2"], new["r2"]), ({"cache": False, "src": "85.143.0.30"},
                                                   {"cache": True, "src": "85.143.0.30"}))   # Р2 really, both sides
         self.assertTrue(new["nft_applied"] and new["xray"])
+        new, old = fenced(new, old)                       # 3.3.7.26: the fence of xray's user aside (REV-26 U-1)
         for k in ("nft_applied", "nft_tables", "xray", "legs"):
             self.assertEqual(new[k], old[k], k)
         self.assertNotIn("snat to", json.dumps(new["nft_applied"]))
@@ -142,7 +169,13 @@ class MigrationTest(unittest.TestCase):
         side(self.old, "render", "back", marked)
         self.assertEqual(got(self.io, "back"), got(self.io, "old"))             # 3.3.7.12: the same node
         side(REPO, "render", "new-marked", marked)
-        self.assertEqual(got(self.io, "new-marked"), got(self.io, "old"))       # an address by hand changes no rule
+        nm = strip_xcount_marks(got(self.io, "new-marked"))[0]
+        legs = unseal_legs(json.loads(json.loads(nm)["xray"]))
+        nm, n = unseal_legs_text(nm)
+        self.assertEqual((n, legs >= 1), (legs, True))
+        self.assertEqual(*fenced(json.loads(nm), json.loads(got(self.io, "old"))))   # an address by hand changes no
+        # rule (3.3.7.23: the mark of the VLESS outbound with Vision aside, 2e; 3.3.7.25 T-25: the AmneziaWG legs
+        # ForceIPv4 aside; 3.3.7.26: the fence of xray's user aside, REV-26 U-1)
         side(self.old, "export", "copy", marked)
         self.assertEqual(json.loads(got(self.io, "copy"))["gateway"]["addresses"],
                          {"manual": [{"ip": "93.184.216.34"}]})                 # its copy keeps the key

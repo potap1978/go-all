@@ -900,15 +900,26 @@ def plan(cur, sub, lines, others, held=(), ids=None, other=(), max_keys=POOL_MAX
             "excluded_more": excluded_more, "dups": dups, "returned": returned, "kept_by_hand": kept_by_hand}
 
 
-def replace_pool(runner, cur, pool, only=None):
+def _script_env(auto):
+    """``ops.script_env`` of a write of the pool; ``auto`` — a refresh (the timer, the button «Обновить»): the keys are
+    the service's, not a change of the owner — its ``gw apply`` is ``--auto`` (``ops.AUTO_ENV``, LV8: a group it leaves
+    without exits is no restart of xray)."""
+    from . import ops
+    env = ops.script_env()
+    if auto:
+        env[ops.AUTO_ENV] = "1"
+    return env
+
+
+def replace_pool(runner, cur, pool, only=None, auto=False):
     """``gokaskad --egress-replace <hash of cur>`` with ``pool`` on stdin. -> (rc (0 or RC_POOL_CHANGED), warnings,
     notes — the good news of the keys, «проверен — работает со всеми параметрами», REV-s1-b4 П-3); other failures
     raise in words (the script's own). ``only`` — the numbers of the keys whose warnings and news are told one by one
-    (ops._script_warnings; None — every key)."""
+    (ops._script_warnings; None — every key); ``auto`` — ``_script_env``."""
     from . import ops
     res = runner.run([exits._script(runner), "--egress-replace", pool_hash(cur)],
                      input="".join(l + "\n" for l in pool), timeout=REPLACE_TIMEOUT,
-                     env=ops.script_env())                     # 3.3.2: the marks @K3: and the language of the call
+                     env=_script_env(auto))                    # 3.3.2: the marks @K3: and the language of the call
     if res.rc in (0, RC_POOL_CHANGED):
         lines = ops._script_lines(res)
         return res.rc, ops._script_warnings(lines, only), ops._script_notes(lines, only)
@@ -930,15 +941,15 @@ def role_of(sub):
     return "ru" if isinstance(sub, dict) and sub.get("role") == "ru" else "abroad"
 
 
-def write_pool(runner, role, cur, pool, only=None):
+def write_pool(runner, role, cur, pool, only=None, auto=False):
     """The file of ``role`` from ``cur`` to ``pool``: upstream.txt — ``replace_pool`` (``--egress-replace``: the bot's
     proxy rebuilt), upstream-ru.txt — ``gokaskad --egress-ru-apply <hash of cur>`` (its legs and gw apply, the bot
-    untouched; T15 §7). -> (rc (0 or RC_POOL_CHANGED), warnings, notes)."""
+    untouched; T15 §7). ``auto`` — a refresh (``_script_env``). -> (rc (0 or RC_POOL_CHANGED), warnings, notes)."""
     if role != "ru":
-        return replace_pool(runner, cur, pool, only)
+        return replace_pool(runner, cur, pool, only, auto=auto)
     from . import ops
     res = runner.run([exits._script(runner), "--egress-ru-apply", pool_hash(cur)],
-                     input="".join(l + "\n" for l in pool), timeout=REPLACE_TIMEOUT, env=ops.script_env())
+                     input="".join(l + "\n" for l in pool), timeout=REPLACE_TIMEOUT, env=_script_env(auto))
     lines = ops._script_lines(res)
     if res.rc in (0, RC_POOL_CHANGED):
         return res.rc, ops._script_warnings(lines, only), ops._script_notes(lines, only)
@@ -1017,8 +1028,9 @@ def _refused(runner, lines, cur):
     return out
 
 
-def _apply(runner, doc, sub, lines, held=(), skipped=None):
-    """The pool for ``sub`` made of ``lines`` (and ``held``, plan), written (again when the pool changed meanwhile).
+def _apply(runner, doc, sub, lines, held=(), skipped=None, auto=False):
+    """The pool for ``sub`` made of ``lines`` (and ``held``, plan), written (again when the pool changed meanwhile;
+    ``auto`` — by a refresh, ``write_pool``).
     -> plan + warnings + skipped (``skipped`` and a code per held key the pool has not, _held_codes). Only held keys and
     none of them in the pool: KaskadError, nothing touched (as keys_of when every key is left out). A new line the real
     xray refuses or did not answer for (_refused) is left out as "xray_refused" / "xray_unchecked"; its key the pool has
@@ -1064,9 +1076,9 @@ def _apply(runner, doc, sub, lines, held=(), skipped=None):
         only = set(n for n, l in enumerate(p["pool"], 1) if exits.pool_id(l, p["ids"]) in touched)
         rc, warns, notes = 0, [], []
         if p["pool_other"] != oth:                      # a key of its own in the other file, updated there (Р2)
-            rc, warns, notes = write_pool(runner, other_role, oth, p["pool_other"], set())
+            rc, warns, notes = write_pool(runner, other_role, oth, p["pool_other"], set(), auto=auto)
         if rc == 0 and p["pool"] != cur:
-            rc, w2, n2 = write_pool(runner, role, cur, p["pool"], only)
+            rc, w2, n2 = write_pool(runner, role, cur, p["pool"], only, auto=auto)
             warns, notes = warns + w2, notes + n2
         if rc == 0:
             p["warnings"] = p["warnings"] + warns + _hand_over(runner, _twins(cur, p))
@@ -1370,7 +1382,7 @@ def _refresh_locked(runner, doc, subs, fetcher=None):
         try:
             skipped, held = [], []
             lines, pin = download(runner, sub, fetcher=fetcher, skipped=skipped, held=held)
-            p = _apply(runner, doc, sub, lines, held, skipped)
+            p = _apply(runner, doc, sub, lines, held, skipped, auto=True)     # LV8: the service's keys, not the owner
             lines = held = None
             _record(doc, sub, p, now)
             r = _result(sub, p, now)

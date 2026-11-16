@@ -14,7 +14,10 @@ carries what goes through VLESS and SOCKS5:
                            the VLESS inbound reads its per-user counters — sessions and traffic of «Обзор»)
                + what adapters give (``xray_inbounds``: gw-socks5 of the SOCKS5 adapter, gw-vless of VLESS Reality)
     outbounds  gx-<id> per enabled exit: VLESS from egress_parse.vless_outbound, AWG legs as freedom with
-               sockopt.mark 256+N (egress_parse.awg_outbound); direct; block
+               sockopt.mark 256+N (egress_parse.awg_outbound) and domainStrategy ForceIPv4 (T-25, ``seal_legs``: a
+               failed lookup fails the connection, never the node's resolver); direct (UseIPv4); block. A VLESS with
+               Vision: sockopt.mark 0x401…0x4ff by its id, not its line (no ip rule — the node counts its bytes,
+               gw/xcount.py)
     routing    (domainStrategy IPOnDemand)
                metrics-in -> metrics; gw-dns-int (xray's own DNS) -> balancer gw-all; dns-in -> gw-all
                stats-in -> the StatsService (first: nothing else ever sees it)
@@ -33,10 +36,10 @@ carries what goes through VLESS and SOCKS5:
     dns        tag gw-dns-int, IPv4 answers only: 1.1.1.1 and 1.0.0.1 THROUGH THE POOL (the routing rule
                above); ``localhost`` (the node's resolver) only for the hostnames of the pool's VLESS servers
                and of the observatory's probe — they must resolve before any leg is up; never a fallback
-               for other names. Without exits drawn (SOCKS5 alone, all off, all off by the quota) gw-dns-int goes
-               direct only when a user of SOCKS5/VLESS goes directly (its route or last step), else block; then
-               the other users of SOCKS5/VLESS -> fail-block above the block of addresses (no name of theirs is
-               resolved off the node).
+               for other names (nor the legs' own: ForceIPv4, ``LEG_DNS``). Without exits drawn (SOCKS5 alone, all
+               off, all off by the quota) gw-dns-int goes direct only when a user of SOCKS5/VLESS goes directly (its
+               route or last step), else block; then the other users of SOCKS5/VLESS -> fail-block above the block of
+               addresses (no name of theirs is resolved off the node).
 
 Why IPOnDemand (the spec text said IPIfNonMatch): with IPIfNonMatch xray resolves a name only when NO rule
 matched it — a SOCKS5 user rule matches every request, so ``evil.example`` -> 127.0.0.1 would never meet
@@ -95,7 +98,7 @@ from .. import conflicts, paths, util
 from ..errors import KaskadError
 from ..i18n import tr
 from ..rules import apply as rules_apply
-from . import exits, mip, model, net
+from . import exits, mip, model, net, xcount
 from . import sys as gsys
 
 UNIT = exits.XRAY_UNIT
@@ -130,7 +133,8 @@ AFTER_ENV = "K3_XRAY_AFTER"         # T-3318-recheck Н-1: the token of a write 
 _AFTER_TOKEN = re.compile(r"[0-9a-f]{16}\Z")
 STORM = "storm"                     # ``defer_restart`` of the collector: ``not restart_due()`` under the xray lock
 REJECT_RETRY_S = 300                # the same config refused by ``xray -test`` is not tested again sooner (§2.7)
-FAIL_BLOCK = "fail-block"           # the fallback block of a group (§2.2): no restart, Russia stays direct
+FAIL_BLOCK = "fail-block"           # the fallback block of a group (§2.2): Russia stays direct; a restart only by
+                                    # a change of the owner (LV8, ``hot_plan`` owner), never by the collector
 POOL_SOCKS_TAG = "pool-socks"       # 127.0.0.1:12699 -> gw-all («Проверить ссылку» through «Основная», §2.6)
 POOL_SOCKS_PORT = 12699
 POOL_PREFIXES = ("gx-", "gr-")      # the outbounds of the exits of the pool (exits.tag): they come and go live (§2.7)
@@ -143,6 +147,16 @@ _SS_PID = re.compile(r'\("([^"]+)",pid=(\d+)')
 UPSTREAM_DNS = "1.1.1.1"
 INT_DNS_TAG = "gw-dns-int"
 INT_DNS_SERVERS = ("1.1.1.1", "1.0.0.1")
+# T-25: how a ``freedom`` of the gateway resolves a name. One of xray 26.3.27 (proxy/freedom/freedom.go) whose
+# domainStrategy is not Force* dials the DOMAIN itself when its lookup through xray's DNS fails (NXDOMAIN, no A record,
+# a timeout of the pool): the Go resolver of the node — the hoster's DNS — answers past the exits, and a name with only
+# AAAA goes out by IPv6. So every freedom but «direct» — the AmneziaWG legs ``gx-``/``gr-`` — is ForceIPv4
+# (``seal_legs``): a failed lookup fails the connection. «direct» keeps UseIPv4: only the rules of those who go directly
+# (their route, last step, list «напрямую») reach it, their traffic leaves the node anyway. The proxy exits (VLESS,
+# Hysteria2, Trojan, SS, VMess, the socks of TrustTunnel) carry the name to their server — their ``sockopt`` ForceIPv4
+# resolves the server.
+LEG_DNS = "ForceIPv4"
+DIRECT_TAG = "direct"
 CREDENTIAL = "xray.json"
 USER = net.XRAY_USER
 NOLOGIN = ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false")
@@ -451,6 +465,45 @@ def render(st, sec, pool_exits, node_addrs=(), decision=None):
     return v6x.patch(_render_s1(st, sec, pool_exits, node_addrs, decision), st)
 
 
+def _freedom_dns(ob):
+    s = ob.get("settings")
+    return str((s.get("domainStrategy") if isinstance(s, dict) else None) or "AsIs")
+
+
+def seal_legs(cfg):
+    """T-25: every ``freedom`` of ``cfg`` but «direct» resolves names through xray's DNS alone (``LEG_DNS``: no lookup —
+    no connection, never the node's resolver); one already Force* keeps its own. The settings get a new dict (an
+    outbound shared with a record of the pool is never changed). -> ``cfg``."""
+    for ob in (cfg.get("outbounds") or []) if isinstance(cfg, dict) else ():
+        if isinstance(ob, dict) and ob.get("protocol") == "freedom" and ob.get("tag") != DIRECT_TAG \
+                and not _freedom_dns(ob).startswith("ForceIP"):
+            s = ob.get("settings")
+            ob["settings"] = dict(s if isinstance(s, dict) else {}, domainStrategy=LEG_DNS)
+    return cfg
+
+
+def freedom_leaks(cfg):
+    """T-25, a check of the gateway's xray CONFIG only: no ``freedom`` but «direct» may resolve a name itself, and no
+    balancer may pick «direct». -> sorted strings, [] — none: "outbound:<tag>" — a ``freedom`` but «direct» without
+    Force*; "balancer:<tag>" — a balancer that may take «direct» (a prefix of its selector or its ``fallbackTag``).
+    Not checked here: which rules reach «direct» (``_render_s1`` and ``rules.apply`` draw it for those who go
+    directly; xray's default outbound only with no exit drawn and no hot inbound), and a runtime override of a
+    balancer to «direct» (``bo -b gw-all direct`` by ``assign.gw_all`` when «Основная» has fail=direct and no exit
+    works — the owner's choice: xray's own DNS lookups then leave the node directly)."""
+    out = set()
+    obs = [ob for ob in (cfg.get("outbounds") or []) if isinstance(ob, dict)] if isinstance(cfg, dict) else []
+    for ob in obs:
+        if ob.get("protocol") == "freedom" and ob.get("tag") != DIRECT_TAG \
+                and not _freedom_dns(ob).startswith("ForceIP"):
+            out.add("outbound:%s" % ob.get("tag"))
+    routing = cfg.get("routing") if isinstance(cfg, dict) else None
+    for b in (routing.get("balancers") or []) if isinstance(routing, dict) else ():
+        if isinstance(b, dict) and (b.get("fallbackTag") == DIRECT_TAG
+                                    or any(DIRECT_TAG.startswith(str(p)) for p in b.get("selector") or [])):
+            out.add("balancer:%s" % b.get("tag"))
+    return sorted(out)
+
+
 def _render_335(st, sec, pool_exits, node_addrs=()):
     """The config of 3.3.5 — ONLY for the reference of T1 (tests/fixtures/gw/s1_t1_node_335.json: «Как раньше» against
     the code of 3.3.5); no caller of the gateway draws it (REV-s1-t5 С1)."""
@@ -749,7 +802,9 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
     extra_tags = [ib.get("tag") for ib in extra if ib.get("tag")]
     clients = ["tproxy-in"] + ([POOL_SOCKS_TAG] if pool_tags else []) + extra_tags
     mp = _mip(st, pool_exits)                # Ш4: the address of each xray exit (sendThrough), Н4 — of «direct»
-    outbounds = [copy.deepcopy(mip.xray_outbound(e, mp)) for e in drawn]
+    # 3.3.7.23: a VLESS with Vision — SO_MARK of its slot (``e["xmark"]``, by its id), the node counts its bytes
+    # (gw/xcount.py; xray's own counter of a spliced connection moves only when it ends)
+    outbounds = [copy.deepcopy(xcount.outbound(mip.xray_outbound(e, mp), e)) for e in drawn]
     direct = {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIPv4"}}
     if mip.direct_send(mp):
         direct["sendThrough"] = mip.direct_send(mp)
@@ -899,7 +954,7 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
         cfg["policy"]["system"] = {"statsOutboundUplink": True, "statsOutboundDownlink": True}
     if stats_users:                          # per-user counters (users = devices of VLESS by their login)
         cfg["policy"]["levels"]["0"].update({"statsUserUplink": True, "statsUserDownlink": True})
-    return cfg
+    return seal_legs(cfg)                    # T-25: the AmneziaWG legs ForceIPv4 (v6x.patch adds no outbound)
 
 
 def gate_line(runner):
@@ -940,7 +995,7 @@ def unit_text(xray, runner=None, gate=None):
 
 
 def apply(st, sec, runner, pool_exits=None, decision=None, seq=None, fp=None, defer_restart=False, lock_wait=60,
-          skip_rejected=False, cut_ru=False):
+          skip_rejected=False, cut_ru=False, owner=False):
     """Bring kaskad-gw-xray to the config of ``st`` (``render(…, decision)``): through the API when only what the API
     changes differs (``hot_plan``), else ``xray -test`` and a restart; stop the service when xray is not needed.
 
@@ -955,7 +1010,10 @@ def apply(st, sec, runner, pool_exits=None, decision=None, seq=None, fp=None, de
     {"deferred": True}; a later call does it (ANSWER — a write of the panel: only a config ``xray -test`` takes, the
     restart right after its answer, ``after_answer``; STORM — the collector: ``not restart_due()``, asked under the
     xray lock, so a mark set by a write it waited for counts). ``skip_rejected`` — a text ``xray -test`` refused less
-    than REJECT_RETRY_S ago is refused again without the test (the collector, §2.7).
+    than REJECT_RETRY_S ago is refused again without the test (the collector, §2.7). ``owner`` — a change of the owner
+    (``apply_now``): a user it takes from an exit to the last step «блок» of its group restarts xray as a block by
+    choice does (LV8, ``hot_plan``; the bridge of TrustTunnel never); the collector and a refresh of a subscription
+    never do (their fallback block cuts the kernel only, the card says so).
 
     Returns {"needed", "changed", "started", "restarted", "stopped"} + "hot" {kind: n}, "tested", "deferred", "stale",
     "lock_timeout", "xports_missing" (no gw_xports in the live table: the file is not replaced — the table first, REV-s1-b1
@@ -999,7 +1057,7 @@ def apply(st, sec, runner, pool_exits=None, decision=None, seq=None, fp=None, de
         ran = {}
         try:
             done = _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_restart, skip_rejected,
-                                 out, ran, cut_ru=cut_ru)
+                                 out, ran, cut_ru=cut_ru, owner=owner)
         except Exception as e:                 # noqa: BLE001 — B7 (REV-s1-b6 Б1, -sec П-1): ANY failure closes
             # REV-s1-b5 З2: against what RAN before the file was written (``ran["running"]``) as well as the disk — a
             # failure between the rename and the restart (enable, daemon-reload) leaves the old process running; an
@@ -1294,24 +1352,26 @@ def applied_ok(res):
         "error", "lock_timeout", "stale", "deferred", "xports_missing", "restart_owed", "ru_open"))
 
 
-def apply_now(st, sec, runner, pool_exits, lock_wait=60, answer=True):
+def apply_now(st, sec, runner, pool_exits, lock_wait=60, answer=True, owner=True):
     """``apply`` of a change made under the STATE lock (``gw/ops._apply``, ``rules/ops.apply``; §2.4, §2.5): the
     decision as the collector left it (``exits.decision``: pins.json and the snapshot — no move is undone), the number
     of the render taken now (the state lock orders the numbers) and its fingerprint (``collect.fingerprint``: the
     collector does not draw the same again). Under ``after_answer`` (a write of the panel) a restart waits for its
     answer (ANSWER; the mark of it is set under the xray lock); ``answer`` False — never (T-3318-recheck Н-1: a line of
-    the pool holds another exit now, ``ops._apply``). -> (the result of ``apply``, the decision)."""
+    the pool holds another exit now, ``ops._apply``). ``owner`` False — not a change of the owner (``gw apply --auto``:
+    a refresh of a subscription) — the last step «блок» it brings stays live, as the collector's (LV8).
+    -> (the result of ``apply``, the decision)."""
     from . import collect
     dec = exits.decision(st, pool_exits=pool_exits)
     seq = next_seq()
     fp = collect.fingerprint(st, dec, pool_exits)
     ans = answer and getattr(_AFTER, "box", None) is not None
     return apply(st, sec, runner, pool_exits, decision=dec, seq=seq, fp=fp, lock_wait=lock_wait, cut_ru=True,
-                 defer_restart=ANSWER if ans else False), dec
+                 owner=bool(owner), defer_restart=ANSWER if ans else False), dec
 
 
 def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_restart, skip_rejected, out, ran=None,
-                  cut_ru=False):
+                  cut_ru=False, owner=False):
     """The steps under the xray lock. -> False when nothing may be noted as applied (deferred). ``ran`` (a dict) gets
     "cfg" — the config xray runs after it (the one on the disk; redrawn when a healed pool changed it)."""
     ran = {} if ran is None else ran
@@ -1326,8 +1386,9 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
             ran["running"] = old               # what runs (and boots) before the file changes (REV-s1-b5 З2)
             tags = hot_tags(st, sec)
             whole = whole_tags()               # T-3318 С-2: the bridge gw-tt — replaced whole, never a restart for it
-            plan = hot_plan(old, cfg, tags, modes=add_modes(st, sec), seen=_hy2_seen(runner), whole=whole) \
-                if active and not owed else None   # owed: the running config is not ``old`` — a restart
+            why = {}                           # 3.3.7.26: the reason of a restart for the journal (``restart_line``)
+            plan = hot_plan(old, cfg, tags, modes=add_modes(st, sec), seen=_hy2_seen(runner), whole=whole,
+                            owner=owner, why=why) if active and not owed else None   # owed: the running config is not ``old``
             refused = None                     # ANSWER: the refusal of ``xray -test`` — not asked a second time below
             # under the xray lock (П3 З-2); an address it sends from gone — no window of the storm (П6); back — the
             # window as any change (П7, REV-3315-p256 З-1: a flapping address restarted xray every round)
@@ -1341,8 +1402,9 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
                     out["deferred"] = True     # file on disk = what runs: the next call restarts once the gap passed
                     if defer == ANSWER:
                         _after_owe(getattr(_AFTER, "box", None))    # under this lock: the collector waiting sees it
-                        if leaves(old, cfg, tags):
-                            out["notes"] = [tr("gw_xray.cut_note")]     # said in the answer: the restart still comes
+                        note = cut_note(old, cfg, tags, owner=owner, whole=whole)
+                        if note:
+                            out["notes"] = [note]      # said in the answer: the restart still comes
                     return False
             pure = plan is not None and _strip(old, tags) == _strip(cfg, tags)
             tmp = os.path.join(os.path.dirname(path), "xray.new.json")      # xray picks the format by extension
@@ -1365,6 +1427,7 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
                     text = util.json_text(cfg)
                     util.atomic_write(tmp, text, 0o600)
                     plan = None
+                    why.setdefault("code", "healed")   # a plan there was: the healing is why it restarts
                     _test(runner, xray, tmp, text, False)
                 out["tested"] = True
             try:
@@ -1413,10 +1476,13 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
                     out["ru_cut"] = cut_ru_conns(runner, old, lost)
             else:
                 restart = True
+                if plan is None and active and not owed:
+                    restart_line(why.get("code"))
                 # the API refused what it was asked, or a restart is owed already (another write a moment ago)
                 later = plan is not None or owed
-                if isinstance(old, dict) and leaves(old, cfg, tags):
-                    out["notes"] = [tr("gw_xray.cut_note")]
+                note = cut_note(old, cfg, tags, owner=owner, whole=whole) if isinstance(old, dict) else None
+                if note:
+                    out["notes"] = [note]
             if later and defer_restart == ANSWER and _answer_later(runner, xray, path, text, old, cfg, out, active):
                 return False
         elif owed:
@@ -1432,6 +1498,7 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
         if copied and not restart and active:
             restart = True                             # a new xray (the pinned version came): run it, not the old file
             out["binary"] = True
+            restart_line("binary")                     # REV-26-rest F3: this restart says why too
         if not out.pop("before", False):
             try:                                       # the same config, xray (re)starting: 443 free for it first
                 _front().before_xray(runner, cfg)
@@ -1450,6 +1517,20 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
         if w:
             out.setdefault("warnings", []).append(w)
     return True
+
+
+def restart_line(code):
+    """3.3.7.26 (stand 3.3.7.25 6-1): a running xray restarted for a new config logs why — ``gw exit-del`` restarted it
+    without a word (the devices of a group left without exits go to «блок»: LV8 cuts what they have open), while a hot
+    apply always says what it did. ``code`` — of ``hot_plan(why=…)``; unknown or None — "other". One line per restart
+    decided (a restart waiting for the answer of the panel or for the storm window is told when it is decided)."""
+    code = code if code in RESTART_WHY else "other"
+    with util.journal_lang():
+        util.log_action(tr("gw_xray.log.restart", why=tr("gw_xray.restart_why." + code)))
+
+
+RESTART_WHY = ("base", "user_left", "user_block", "group_block", "socks_new", "hy2_seen", "ext_rules", "too_many",
+               "no_api", "healed", "binary", "other")
 
 
 def _answer_later(runner, xray, path, text, old, cfg, out, active=True):
@@ -2218,6 +2299,8 @@ def whole_left(old, new, whole):
 def __getattr__(name):
     if name == "CUT_NOTE":                      # the words of the restart that cuts a device: the language of the moment
         return tr("gw_xray.cut_note")
+    if name == "CUT_NOTE_GROUP":                # … that cuts the devices of a group the owner left without exits (LV8)
+        return tr("gw_xray.cut_note_group")
     raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
@@ -2230,6 +2313,38 @@ def _plain_block(cfg):
     return out
 
 
+def _plain_users(cfg, tags, pred):
+    """Users of the plain rules (no domain, no ip) of the inbounds ``tags`` whose rule passes ``pred``."""
+    out, tags = set(), set(tags or ())
+    for x in (cfg.get("routing") or {}).get("rules") or []:
+        if isinstance(x, dict) and "domain" not in x and "ip" not in x and tags & set(x.get("inboundTag") or ()) \
+                and pred(x):
+            out.update(str(u) for u in x.get("user") or [])
+    return out
+
+
+def _plain_fail(cfg, tags):
+    """Users of ``tags`` a plain rule sends to ``fail-block``: the last step «блок» of their group (LV8)."""
+    return _plain_users(cfg, tags, lambda x: x.get("outboundTag") == FAIL_BLOCK)
+
+
+def _plain_exit(cfg, tags):
+    """Users of ``tags`` a plain rule sends to an exit: a balancer (a group, the pool, a pinned exit with «direct» as
+    its fail) or an outbound of the pool (``gx-``/``gr-``) — never «direct», «block», «fail-block»."""
+    return _plain_users(cfg, tags, lambda x: bool(x.get("balancerTag"))
+                        or str(x.get("outboundTag") or "").startswith(POOL_PREFIXES))
+
+
+def _owner_fail(old, new, tags):
+    """LV8 (decided 14.11, B; narrowed 15.11): the users of ``tags`` a change of the owner takes from an exit to the last
+    step «блок» of their group (the group emptied, its last exit off, the device routed from an exit into a group
+    without exits) — cut as a block by choice is. Not: one going there from «напрямую» (KT3-7: a route change with
+    every exit off stays live), one there or blocked by choice before. ``tags`` — the hot inbounds whose users come one
+    by one: never the bridge of TrustTunnel (``whole_tags``), its users live on until they reconnect (README)."""
+    return ((_plain_fail(new, tags) - _plain_fail(old, tags) - _plain_block(old)) & _plain_exit(old, tags)
+            & _known_users(old, tags))
+
+
 def _known_users(cfg, tags):
     out = set(str(k[1]) for k in _clients(cfg, tags))
     for x in (cfg.get("routing") or {}).get("rules") or []:
@@ -2238,13 +2353,35 @@ def _known_users(cfg, tags):
     return out
 
 
-def leaves(old, new, tags):
-    """A user of a hot inbound leaves (revoked, paused, a new UUID or password) or goes to «block» between ``old`` and
-    ``new``: the restart is on purpose — its open connections are cut (``hot_plan`` refuses the API for it)."""
+def _cut_why(old, new, tags, owner=False, whole=()):
+    """"leave" — a user of a hot inbound leaves (revoked, paused, a new UUID or password) or goes to «block» by choice;
+    "group" — ``owner``: a user of ``tags`` but ``whole`` taken from an exit to the last step «блок» (``_owner_fail``,
+    LV8); None — nobody cut on purpose."""
     a, b = _clients(old, tags), _clients(new, tags)
     if any(b.get(k) != a[k] for k in a):
-        return True
-    return bool((_plain_block(new) - _plain_block(old)) & _known_users(old, tags))
+        return "leave"
+    if (_plain_block(new) - _plain_block(old)) & _known_users(old, tags):
+        return "leave"
+    if owner and _owner_fail(old, new, [t for t in tags if t not in set(whole or ())]):
+        return "group"
+    return None
+
+
+def leaves(old, new, tags, owner=False, whole=()):
+    """A user of a hot inbound leaves (revoked, paused, a new UUID or password) or goes to «block» between ``old`` and
+    ``new`` (``owner`` — a change of the owner: from an exit to the last step «блок» too, LV8; ``whole`` — the bridges
+    that never restart for it): the restart is on purpose — its open connections are cut (``hot_plan`` refuses the API
+    for it)."""
+    return _cut_why(old, new, tags, owner, whole) is not None
+
+
+def cut_note(old, new, tags, owner=False, whole=()):
+    """The words of a restart that cuts on purpose (``leaves``) in the language of the moment, None — nobody: CUT_NOTE
+    for a user who leaves or is blocked by choice, CUT_NOTE_GROUP for one whose group the owner left without exits."""
+    why = _cut_why(old, new, tags, owner, whole)
+    if why is None:
+        return None
+    return tr("gw_xray.cut_note_group") if why == "group" else tr("gw_xray.cut_note")
 
 
 def _ru_routes(cfg):
@@ -2456,7 +2593,7 @@ def _by_tag(items, pred):
     return dict((i["tag"], i) for i in items or [] if isinstance(i, dict) and i.get("tag") and pred(i))
 
 
-def hot_plan(old, new, tags, modes=None, seen=None, whole=()):
+def hot_plan(old, new, tags, modes=None, seen=None, whole=(), owner=False, why=None):
     """What the API must do to bring a running xray from ``old`` to ``new`` without a restart, or None (a restart).
 
     Live: users of the hot inbounds (``tags``) coming (``adu`` — "cli", ``xraygrpc`` — "grpc"; ``modes`` {tag: mode},
@@ -2466,18 +2603,26 @@ def hot_plan(old, new, tags, modes=None, seen=None, whole=()):
     — ``whole_left``, the caller cuts what it had open), any other change of the routing — all the rules and balancers
     in one ``adrules`` without ``-append`` (then ``bo`` anew: it is lost, T0), when its rules with lists are not more
     than HOT_MAX_EXT_RULES. A restart: the base changed (``_base``), a user leaves or goes to «block» by choice (its open
-    connections must go), a new user of an inbound without a live way (SOCKS5), a Hysteria2 exit on a server this run of
-    xray met with another key (``seen``), more than HOT_MAX_TICK operations, an xray without the services.
+    connections must go; ``owner`` — from an exit to the last step «блок» of its group as well, LV8), a new user of an
+    inbound without a live way (SOCKS5), a Hysteria2 exit on a server this run of xray met with another key (``seen``),
+    more than HOT_MAX_TICK operations, an xray without the services.
 
     -> {"add_outbounds", "rm_outbounds", "add_inbounds", "rm_inbounds", "add_rules", "rm_rules", "routing",
-        "add_users", "rm_users", "inbounds", "modes"}"""
+        "add_users", "rm_users", "inbounds", "modes"}
+
+    ``why`` (a dict) — 3.3.7.26 (stand 3.3.7.25 6-1: ``gw exit-del`` restarted xray without a word): gets "code", the
+    reason of a None (the key ``gw_xray.restart_why.<code>`` of the journal line of the restart, ``restart_line``)."""
+    why = {} if why is None else why
     if not isinstance(old, dict) or not isinstance(new, dict):
+        why["code"] = "other"
         return None
     for c in (old, new):
         if not set(HOT_SERVICES) <= set((c.get("api") or {}).get("services") or []):
+            why["code"] = "no_api"
             return None
     whole = set(whole or ())
     if _base(old, tags, whole) != _base(new, tags, whole):
+        why["code"] = "base"
         return None
     prefixes = hot_prefixes()
     utags = [t for t in tags if t not in whole]      # whose users come one by one (the inbounds of ``whole`` — whole)
@@ -2485,15 +2630,22 @@ def hot_plan(old, new, tags, modes=None, seen=None, whole=()):
     if any(b.get(k) != a[k] for k in a):
         # a user leaves (revoked, paused, a new UUID or password): only a restart cuts the connections it has open —
         # the API takes it out of new ones only (and ``rmu`` is never called for it)
+        why["code"] = "user_left"
         return None
     if (_plain_block(new) - _plain_block(old)) & _known_users(old, utags):
+        why["code"] = "user_block"
         return None                  # a user moved to «block» by choice: its open connections must go too — a restart
+    if owner and _owner_fail(old, new, utags):
+        why["code"] = "group_block"
+        return None                  # LV8: the owner's change took it from an exit to «блок» — the same, one restart;
+        #                              the collector's fallback block (owner False) stays live: no restart storms
     modes = dict(modes or {})
     proto = dict((ib.get("tag"), ib.get("protocol")) for ib in new.get("inbounds") or [] if isinstance(ib, dict))
     add_users = [(k[0], b[k]) for k in sorted(b, key=lambda k: (str(k[0]), str(k[1]))) if a.get(k) != b[k]]
     for tag, _ in add_users:
         mode = modes.get(tag) if tag in modes else {"vless": "cli", "hysteria": "grpc"}.get(proto.get(tag))
         if mode not in ("cli", "grpc"):
+            why["code"] = "socks_new"
             return None              # SOCKS5: «proxy is not a UserManager» (T0 С0.7) — a new account restarts xray
         modes[tag] = mode
     oo, no = _by_tag(old.get("outbounds"), _pool_out), _by_tag(new.get("outbounds"), _pool_out)
@@ -2507,6 +2659,7 @@ def hot_plan(old, new, tags, modes=None, seen=None, whole=()):
     hy.update(_hy2_eps(old))
     for k, v in _hy2_eps(dict(new, outbounds=add_outbounds)).items():
         if k in hy and hy[k] != v:
+            why["code"] = "hy2_seen"
             return None              # T0: xray keeps a Hysteria2 client by its address — another key there restarts
     ro, rn = old.get("routing") or {}, new.get("routing") or {}
     live = lambda x: _is_chain(x, prefixes) or _is_chain(x, (PX_PREFIX,))      # noqa: E731
@@ -2517,6 +2670,7 @@ def hot_plan(old, new, tags, modes=None, seen=None, whole=()):
     if common_o != common_n or (ro.get("balancers") or []) != (rn.get("balancers") or []) \
             or ro.get("domainStrategy") != rn.get("domainStrategy"):
         if sum(1 for x in rn.get("rules") or [] if _ext_rule(x)) > HOT_MAX_EXT_RULES:
+            why["code"] = "ext_rules"
             return None              # Р28: more rules with lists than one gRPC call carries — a restart
         routing = copy.deepcopy(rn)
     else:
@@ -2526,10 +2680,12 @@ def hot_plan(old, new, tags, modes=None, seen=None, whole=()):
         add_rules = [x for x in new_rules if x["ruleTag"] not in old_tags]
         rm_rules = sorted(old_tags - new_tags)
         if sum(1 for bt in _batches(add_rules) if any(_ext_rule(x) for x in bt)) > 4:
+            why["code"] = "ext_rules"
             return None              # more calls with lists than HOT_LOCK_S carries (T0: 20 s — 4 of them)
     ops = len(add_rules) + len(rm_rules) + len(add_users) + len(add_outbounds) + len(rm_outbounds) + \
         len(add_inbounds) + len(rm_inbounds) + (1 if routing is not None else 0)
     if not ops or ops > HOT_MAX_TICK:
+        why["code"] = "too_many" if ops else "other"
         return None                  # nothing the API does (a restart re-reads the file) / a mass move over the limit
     return {"add_outbounds": add_outbounds, "rm_outbounds": rm_outbounds, "add_inbounds": add_inbounds,
             "rm_inbounds": rm_inbounds, "add_rules": add_rules, "rm_rules": rm_rules, "routing": routing,
@@ -2669,9 +2825,33 @@ def _hot_calls(plan, server, put, call, grpc=None, bo=None):
         return False
     if gone_o and not call(["rmo", server] + gone_o):
         return False
-    util.log_tr("gw_xray.log.hot", au=len(plan.get("add_users") or []), ru=len(plan.get("rm_users") or []),
-                ar=len(plan.get("add_rules") or []), rr=len(plan.get("rm_rules") or []))
+    _log_hot(plan)
     return True
+
+
+def _log_hot(plan):
+    """The line of a hot apply. B6-1 (3.3.7.25): the whole routing replaced (``routing``) says so — «правил +0 −0» read
+    as «nothing applied»; exits put or taken without a restart — their counts too (a key of an exit replaced: the same
+    tag in add and rm, no rule changed)."""
+    au, ru = len(plan.get("add_users") or []), len(plan.get("rm_users") or [])
+    with util.journal_lang():
+        if plan.get("routing") is not None:
+            line = tr("gw_xray.log.hot_routing", n=len((plan["routing"] or {}).get("rules") or []), au=au, ru=ru)
+        else:
+            line = tr("gw_xray.log.hot", au=au, ru=ru, ar=len(plan.get("add_rules") or []), rr=len(plan.get("rm_rules") or []))
+        # 3.3.7.26: a tag taken and put back (a live leg swap: the key or address of an exit changed) is one exit
+        # replaced, not one removed and one added — «выходов +4 −4» read as «exits removed»
+        added = set(o.get("tag") for o in plan.get("add_outbounds") or [] if isinstance(o, dict))
+        gone = set(plan.get("rm_outbounds") or [])
+        n = len(added & gone)
+        ao, ro = len(added - gone), len(gone - added)
+        if n and (ao or ro):
+            line += tr("gw_xray.log.hot_exits_both", ao=ao, ro=ro, n=n)
+        elif n:
+            line += tr("gw_xray.log.hot_exits_repl", n=n)
+        elif ao or ro:
+            line += tr("gw_xray.log.hot_exits", ao=ao, ro=ro)
+        util.log_action(line)
 
 
 def _has_bal(routing, tag):

@@ -55,7 +55,7 @@
  "gw_sni443.price.b": "443 will be taken by the SNI router: everything else goes to VLESS Reality, as now; VLESS links do not change.",
  "gw_sni443.price.d": "443 will be taken by the SNI router: only TrustTunnel «on 443», other connections are closed.",
  "gw_sni443.price.install": "First we install: {packages}.",
- "gw_sni443.price.rollback": "If it fails, everything goes back as it was. Turn the shared 443 off before rolling Kaskad back.",
+ "gw_sni443.price.rollback": "If it fails, everything goes back as it was. Turn the shared 443 off before rolling goKaskad K-3 back.",
  "gw_sni443.step.files": "files",
  "gw_sni443.step.state": "state",
  "gw_sni443.step.unit": "service",

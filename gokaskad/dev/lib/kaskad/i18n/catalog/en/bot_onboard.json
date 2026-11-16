@@ -6,5 +6,5 @@
  "bot_onboard.net_no_exit": "Couldn’t reach Telegram — add an exit first.",
  "bot_onboard.no_token": "Paste the bot token from @BotFather.",
  "bot_onboard.telegram": "Telegram returned an error: {error}",
- "bot_onboard.test_message": "✅ Kaskad: bot connected in the panel. This is a test message."
+ "bot_onboard.test_message": "✅ goKaskad K-3: bot connected in the panel. This is a test message."
 }

@@ -287,8 +287,10 @@ def _now_word(g):
     if not g.get("exits"):
         return tr("gw_cli.groups.now_empty")
     if g.get("last_step"):
-        at = live._clock(g.get("no_exit_since"))
+        at = live._clock_day(g.get("no_exit_since"), _now())      # 2h: the date when not today
         return tr("gw_cli.groups.now_last_at", time=at) if at else tr("gw_cli.groups.now_last")
+    if g.get("now_label"):                  # LV9 (stand 2g): where the devices are, as on «Схема»
+        return g["now_label"]
     if g.get("active_tier_label"):
         return g["active_tier_label"]
     return "—"
@@ -598,6 +600,7 @@ def policy_lines(doc, names=None):
 
 
 def cmd_policy(args):
+    resolve_groups(args, "group")
     st = state.load()
     doc = pops.view(st)
     if args.group:
@@ -610,6 +613,7 @@ def cmd_policy(args):
 
 
 def cmd_policy_reset(args):
+    resolve_groups(args, "group")
     gid = args.group or P.MAIN
     preset = args.preset or "compat"
 
@@ -628,6 +632,43 @@ def cmd_policy_reset(args):
 def _group_label(gid, st=None):
     grp = P.group(pops._base(state.load() if st is None else st), gid)
     return P.label(grp) if grp else gid
+
+
+def group_ref(st, ref, words=()):
+    """U-20 (HUNT-user 15.11): a group of exits given to a command — its id (main, g-…) or its name as the panel shows it
+    (``names.same``; «Основная» / «Main» for main) -> its id. ``words`` — what the option takes besides a group
+    (``direct`` of --reassign) — and None or "" come back as they are. No such group — the refusal of a group gone (code
+    3, ``data.gone``, as before) in the words of a terminal, never «обновите страницу»; a name two groups share — USAGE
+    with their ids; the id of one group that is the name of another — USAGE too (REV-26-rest F5: neither wins silently).
+    The one resolver of every command that takes a group of exits (``resolve_groups``)."""
+    if ref is None or ref == "" or ref in words:
+        return ref
+    from .. import names
+    ref = str(ref)
+    groups = [g for g in pops._base(st).get("groups") or [] if isinstance(g, dict) and g.get("id")]
+    hit = [g["id"] for g in groups if any(names.same(P.label(g, lang), ref) for lang in ("ru", "en"))]
+    if any(g["id"] == ref for g in groups):
+        other = [i for i in hit if i != ref]
+        if other:
+            raise errors.KaskadError(tr("gw_cli.group.id_and_name", ref=ref, ids=", ".join(other)), code=errors.USAGE)
+        return ref
+    if len(hit) == 1:
+        return hit[0]
+    if hit:
+        raise errors.KaskadError(tr("gw_cli.group.ambiguous", ref=ref, ids=", ".join(hit)), code=errors.USAGE)
+    raise pops._refuse("gone", 404, errors.CONFLICT, {"gone": True, "group": ref},
+                       text=tr("gw_cli.group.not_found", ref=ref))
+
+
+def resolve_groups(args, *fields, words=()):
+    """``group_ref`` on the attributes ``fields`` of ``args`` (in place: the hints to copy and the answers name the id);
+    the state read once. ``words`` — for every field (only --reassign has any: «direct»)."""
+    if not any(getattr(args, f, None) not in (None, "") for f in fields):
+        return args
+    st = state.load()
+    for f in fields:
+        setattr(args, f, group_ref(st, getattr(args, f, None), words))
+    return args
 
 
 # ── over one exit ──────────────────────────────────────────────────────────
@@ -727,6 +768,7 @@ def _role_changes(eid, gid):
 
 def cmd_exit_move(args):
     from .cli_cfg import direct_gated               # past the exits — only with --direct-ok (С2), said with the list
+    resolve_groups(args, "group")
     role = bool(args.confirm_role)
     done = lambda res: _done(args, res, tr("gw_cli.move.done", name=_exit_name(args.id),        # noqa: E731
                                            group=_group_label(args.group)))
@@ -771,6 +813,8 @@ def cmd_group_del(args):
     (``group_delete(exits="drop")``: the dry run names them, the question too); without it — as before, the last Russian
     group with keys is 409 ``ru_last``, its text now tells ``--with-keys``."""
     from .cli_cfg import direct_gated               # past the exits — only with --direct-ok (С2), said with the list
+    resolve_groups(args, "group", "exits_to", "tg_proxy_to", "new_exits_to", "subs_to")
+    resolve_groups(args, "reassign", words=("direct",))
     keys = bool(getattr(args, "with_keys", False))
     if keys and args.exits_to:
         raise errors.KaskadError(tr("gw_cli.gdel.keys_or_move"), code=errors.USAGE)
@@ -822,6 +866,7 @@ def cmd_group_del(args):
 
 
 def cmd_group_flap(args):
+    resolve_groups(args, "group")
     res = pops.group_flap_standby(_r(), args.group, args.on == "on", want_rev=args.rev, dry=args.dry)
     return _done(args, res, tr("gw_cli.flap.on" if args.on == "on" else "gw_cli.flap.off", group=_group_label(args.group)))
 
@@ -970,6 +1015,7 @@ def _queue_lines(q):
 
 def cmd_speedtest_all(args):
     from .probe import queue
+    resolve_groups(args, "group")
     st = state.load()
     if args.dry:
         p = queue.plan(st, args.group, args.tier, bool(args.force))

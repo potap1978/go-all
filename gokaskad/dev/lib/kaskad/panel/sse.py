@@ -12,10 +12,11 @@ Events (data is one line of JSON):
             views): ``{"full": true}`` without anything else, sent again when the file goes stale while the
             stream is open; the next fresh write comes as a full event again. Data always carries ``ts``.
     state   something the sections show changed: ``{"gen": N, "parts": ["state", "exits", "pool", "appearance",
-            "layout", "events", "nodes", "panel"]}`` — a change made by this panel (``kaskad.snapshot.generation``)
-            or by anybody else (the signature of state.json, exits.json, upstream.txt, appearance.json, layout.json,
-            events-cleared.json — «Очистить» of the events, 3.3.7.18; nodes.json — the exit nodes, NODE-HDR); the
-            page re-reads what it shows.
+            "layout", "events", "nodes", "pins", "ru_pool", "panel"]}`` — a change made by this panel
+            (``kaskad.snapshot.generation``) or by anybody else (the signature of state.json, exits.json, upstream.txt,
+            appearance.json, layout.json, events-cleared.json — «Очистить» of the events, 3.3.7.18; nodes.json — the
+            exit nodes, NODE-HDR; the decision in pins.json and upstream-ru.txt — «Схема», F3); the page re-reads what
+            it shows.
     alert   one event of live.json that appeared after the stream opened: ``{"id", "ts", "kind": "exit_dead|
             exit_alive|inbound_down|inbound_up|gw_part_restored", "text", "exit"?, "inbound"?}``; stage 1
             (SPEC-stage1-exits §7.9, T7) — every kind of the feed passes as it is: ``exit_degraded``,
@@ -63,13 +64,35 @@ def _watched():
             ("events", paths.events_cleared()),          # 3.3.7.18 В2: «Очистить» событий — «Обзор» во всех вкладках
             # NODE-HDR: the records of the exit nodes — a node added, installing, being deleted in another tab, the CLI
             # or the bot: the header mark of every page and tab shows it (the panel then polls only while it goes)
-            ("nodes", nodes_store.nodes_file()))
+            ("nodes", nodes_store.nodes_file()),
+            # F3 (FIND-scheme 14.11): the decision of the collector — a device re-pinned (the return to the first level,
+            # «Лучший отклик», a new device) changes neither state.json nor exits.json; «Схема» draws who goes where by
+            # it. Its DECISION only (``_pins_key``): the slow fields written once a minute are no change
+            ("pins", paths.pins_json()),
+            ("ru_pool", paths.egress_up_ru()))         # the keys of the internal groups (upstream-ru.txt)
+
+
+_PINS = {"sig": None, "key": None}
+
+
+def _pins_key(path):
+    """pins.json as its decision (``pins.decision_key``: the pins, the active tier and the last step of each group),
+    read again only when its signature changed. None — no file."""
+    sig = snapshot.signature(path)
+    if sig is None:
+        return None
+    if _PINS["sig"] != sig:
+        from ..gw import pins as PN
+        key = hashlib.sha1(PN.decision_key(PN.read()).encode("utf-8")).hexdigest()[:16]
+        _PINS.update(sig=sig, key=key)
+    return _PINS["key"]
 
 
 def state_key():
     """What the sections show, as a key: the generation of this panel's changes and the signatures of the watched
-    files (a change by the bot, the menu or another tab). Stats only."""
-    return (snapshot.generation(),) + tuple(snapshot.signature(p) for _, p in _watched())
+    files (a change by the bot, the menu or another tab). Stats only (pins.json: read when its signature changed)."""
+    return (snapshot.generation(),) + tuple(_pins_key(p) if name == "pins" else snapshot.signature(p)
+                                            for name, p in _watched())
 
 
 _POLL_WANT = [0.0]           # when the fallback poll last touched the beacon (``poll_seen``)

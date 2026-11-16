@@ -1,6 +1,6 @@
-# Kaskad PRO — гайд для агента (ресурс `kaskad://guide`)
+# goKaskad K-3 — гайд для агента (ресурс `kaskad://guide`)
 
-Ты управляешь узлом Kaskad PRO 3.x через MCP-сервер `kaskad-mcp`. Узел — сервер, через который пользователи и их
+Ты управляешь узлом goKaskad K-3 через MCP-сервер `kaskad-mcp`. Узел — сервер, через который пользователи и их
 устройства (телефоны, ноутбуки, роутеры) выходят в интернет по протоколам (WireGuard, AmneziaWG, L2TP, IKEv2 и
 другие), а трафик уходит дальше через **выходы** — ключи VLESS и AmneziaWG других серверов. Этот гайд — всё, что
 нужно, чтобы делать это безопасно. Прочитай его до первого изменяющего вызова.
@@ -110,7 +110,7 @@
 | `pages_list`, `page_url` | чтение (`page_url` — **секрет**) | личная страница пользователя с настройками его устройств |
 | `page_on` / `page_off` | изменение (`page_on` — **секрет**) | включить страницу и получить ссылку / выключить |
 | `page_rotate` | **разрушительное**, **секрет** | новая ссылка, старая умирает |
-| `page_sub_list`, `page_sub_url` | чтение (`page_sub_url` — **секрет**) | подписка для приложений (v2RayTun, Hiddify, incy): своя ссылка, не страница; в ней ключи VLESS, Hysteria2, AmneziaWG и WireGuard всех устройств пользователя |
+| `page_sub_list`, `page_sub_url` | чтение (`page_sub_url` — **секрет**) | подписка для приложений (incy, Karing, v2RayTun, Hiddify, v2rayN): своя ссылка, не страница; в ней ключи VLESS, Hysteria2, AmneziaWG и WireGuard всех устройств пользователя |
 | `page_sub_on` / `page_sub_off` | изменение (`page_sub_on` — **секрет**) | включить подписку и получить ссылку / отозвать |
 | `page_sub_rotate` | **разрушительное**, **секрет** | новая ссылка подписки, старая умирает — в приложении заменить |
 | `sub_plan` | чтение | подписка пользователя, как её увидит приложение: строки по порядку (имя строки в приложении, протокол, IPv6), по устройствам — откуда рецепт и почему строки нет; без ссылок и ключей |
@@ -504,7 +504,7 @@ target). Когда задача совпадает — следуй их шаг
 
 ## EN summary
 
-You manage a Kaskad PRO 3.x node: users → devices → protocols (inbounds) → rules → routes → exits (VLESS/AmneziaWG
+You manage a goKaskad K-3 node: users → devices → protocols (inbounds) → rules → routes → exits (VLESS/AmneziaWG
 keys). Users (`u-…`) own devices; "the person" and "the human" below are whoever you talk to (the
 node admin). Start with `gateway_status` and `scheme`; say what you will change before every mutating call. Destructive
 tools need `confirm` equal to the value of their target parameter (or the tool name when there is none) — only after

@@ -57,6 +57,7 @@ class NodeError(KaskadError):
 
     def __init__(self, ncode, detail=None, message=None):
         self.ncode, self.detail = ncode, dict(detail or {})
+        self.record = None              # the id of Kaskad's own node record that refused (_same_host), never a node's word
         super().__init__(message or text(ncode, self.detail), data={"code": ncode, "detail": self.detail})
 
 
@@ -72,13 +73,21 @@ def new_iid():
     return _hex(8)
 
 
-def text(code, detail=None, message=None):
+REC_PLACES = ("panel", "cli")
+
+
+def text(code, detail=None, message=None, rec=None):
     """The words of a code for a person, in the language of the moment (раздел 7.2 п. 8): our own text by ``code``;
-    the node's ``message`` — only a cleaned detail after it; a step of the product for E_INSTALL_FAILED (К0 п. 11)."""
+    the node's ``message`` — only a cleaned detail after it; a step of the product for E_INSTALL_FAILED (К0 п. 11).
+    ``rec`` — the refusal is by Kaskad's own record of the address (_same_host: NodeError.record; never a key of the
+    detail — a node's answer may carry any) and where it is said: "panel" (the window offers «Удалить ноду»), "cli"
+    (the command); True — the words name neither (the wizard)."""
     d = dict((k, result.clean(v, 80) if isinstance(v, str) else v) for k, v in (detail or {}).items()
              if not isinstance(v, (dict, list)))
     if isinstance(d.get("product"), str):
         d["product"] = _title(d["product"])
+    if code == "E_NODE_PRESENT" and not d.get("name"):
+        d["name"] = d.get("host") or "?"           # a refusal recorded by 3.3.7.23 (no name yet): its address
     if isinstance(d.get("rule"), str) and re.match(r"\A[a-z_]{1,32}\Z", d["rule"]):
         from ...i18n import has as _has
         if _has("gw_nodes.rule." + d["rule"]):
@@ -89,7 +98,9 @@ def text(code, detail=None, message=None):
     op = d.get("op") if d.get("op") in OPS else None
     # U1.2: our words by ``what`` / ``field`` / ``reason`` of a refusal; Н-75: a refusal of giving or removing an exit
     # (``op``) is not «не поставился» of an installation
-    for k in ([key + "." + var] if var else []) + ([key + "." + op.replace("-", "_")] if op else []):
+    # review 3.3.7.23 (b, e): the words of a refusal by the record — by the place, never by the detail
+    recs = (([key + ".rec_" + rec] if rec in REC_PLACES else []) + [key + ".rec"]) if rec else []
+    for k in recs + ([key + "." + var] if var else []) + ([key + "." + op.replace("-", "_")] if op else []):
         if has(k):
             key = k
             break
@@ -120,6 +131,8 @@ def _variant(code, d):
         v = "goinstaller"                           # Н-75: goInstaller itself cannot (or is not there) — not «{product}»
     elif code == "E_NODE_PRESENT" and d.get("why") == "same":
         v = "same"                                  # NODE-RETAKE: this very node, in the list under another address
+    elif code == "E_PRODUCT_PRESENT" and d.get("take") == "no":
+        v = "notake"                                # review 3.3.7.23 (d): its exits cannot be taken (take_why)
     elif code == "E_SETUP_FAILED" and isinstance(d.get("step"), str):
         # NODE-RETAKE: the words of the step of Ш5 (the setup's refusals and failures, the gateway's own steps); a step
         # with no words of its own (a node's word) — the general text with the step cleaned
@@ -1074,8 +1087,11 @@ def add(opts, ui, runner=None, net=None, follow=True):
             if why is not None or ui.choose(
                     tr("gw_nodes.ui.take_q", product=_title(present[0]), version=info["products"][present[0]]),
                     [tr("gw_nodes.ui.take_yes"), tr("gw_nodes.ui.take_no")], default=2, flag="--take") != 1:
-                raise NodeError("E_PRODUCT_PRESENT", {"product": present[0], "version": info["products"][present[0]],
-                                                      "mode": "?"})
+                # review 3.3.7.23 (d): the exits cannot be taken — the words do not advise taking them
+                d = {"product": present[0], "version": info["products"][present[0]], "mode": "?"}
+                if why is not None:
+                    d["take"] = "no"
+                raise NodeError("E_PRODUCT_PRESENT", d)
             opts["take"] = True
         if opts.get("take"):
             _take(root, nid, iid, pub, created, opts, info, ui, host)
@@ -1161,12 +1177,14 @@ def add(opts, ui, runner=None, net=None, follow=True):
         code = getattr(e, "ncode", None) or getattr(e, "code", "E_INTERNAL")
         detail = getattr(e, "detail", {}) if isinstance(getattr(e, "detail", None), dict) else {}
         _abort(root, nid, iid, opts.get("auth") == "key")
+        words = None
         if code == "E_NODE_PRESENT":                 # NODE-RETAKE: the same node under another address — it is in the
             store.drop_node(nid)                     # list already: no second record (as _same_host, before a record)
+            words = str(e) if isinstance(e, NodeError) else None     # _holder's words of the CLI (review 3.3.7.24, 1)
         else:
             store.update_node(nid, state="refused" if refusal(code, detail) else "failed", code=code, detail=detail)
         log("refused", node=nid, iid=iid, code=code)
-        raise NodeError(code, detail)
+        raise NodeError(code, detail, message=words)
     except BaseException as e:
         _abort(root, nid, iid, opts.get("auth") == "key")
         if isinstance(e, KeyboardInterrupt) or (isinstance(e, KaskadError) and e.code == USAGE):
@@ -1314,9 +1332,18 @@ def _same_host(host, products):
             continue
         have = next((p for p in n.get("products") or [] if p.get("id") in products), None)
         if have is not None:
-            raise NodeError("E_PRODUCT_PRESENT", {"product": have["id"], "version": have.get("version") or "?",
-                                                  "mode": have.get("mode") or "?", "node": n["id"]})
-        raise NodeError("E_NODE_PRESENT", {"host": host, "node": n["id"]})       # Н-37: a code as other refusals
+            # review 3.3.7.23 (e): the words name the node as the panel does (its name, else its address), not its id
+            code, d = "E_PRODUCT_PRESENT", {"product": have["id"], "version": have.get("version") or "?",
+                                            "mode": have.get("mode") or "?", "node": n["id"],
+                                            "name": result.clean(n.get("name") or host, 40)}
+        else:                                        # Н-37: a code as other refusals; backlog 3.3.7.24: named as above
+            code, d = "E_NODE_PRESENT", {"host": host, "node": n["id"], "name": result.clean(n.get("name") or host, 40)}
+        # stand 3.3.7.23 §5e: the refusal is by this record of Kaskad — an attribute, not a key of the detail: a node's
+        # own refusal carries a detail of its making, and the window offers «Удалить ноду» only for this. The message —
+        # the words of the CLI (the command that deletes the node); the panel's come from the record (web.public)
+        err = NodeError(code, d, message=text(code, d, rec="cli"))
+        err.record = n["id"]
+        raise err
 
 
 def _title(pid):
@@ -1374,8 +1401,12 @@ def _holder(opts, info, ui, nid, iid, host):
     w = info.get("who") or {}
     mine = w.get("nid") and next((n for n in store.load()["nodes"] if n["id"] == w["nid"]), None)
     if mine:                                         # its own words (nit 4): not «второй продукт»
-        raise NodeError("E_NODE_PRESENT", {"host": result.clean(mine.get("host"), 80), "node": mine["id"],
-                                           "why": "same"})
+        d = {"host": result.clean(mine.get("host"), 80), "node": mine["id"],
+             "name": result.clean(mine.get("name") or mine.get("host"), 40), "why": "same"}
+        # review 3.3.7.24 (1): the CLI's words name the command that deletes that node (by its id — the name is not a
+        # NODE of the command); the panel's words stay by the code and the detail (web.public -> text)
+        raise NodeError("E_NODE_PRESENT", d, message=tr("gw_nodes.code.E_NODE_PRESENT.same_cli", name=d["name"],
+                                                        node=d["node"]))
     if w.get("user") == "foreign":
         raise NodeError("E_SETUP_FAILED", {"step": "user_foreign"})
     if w.get("node") != "here" and w.get("user") != "left":

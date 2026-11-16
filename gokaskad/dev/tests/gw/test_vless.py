@@ -409,7 +409,7 @@ class IssueTest(VlessCase):
         self.assertEqual(q, {"encryption": "none", "flow": "xtls-rprx-vision", "security": "reality",
                              "sni": "www.microsoft.com", "fp": "chrome", "pbk": self.cfg()["pub"],
                              "sid": self.cfg()["short_id"], "type": "tcp", "headerType": "none"})
-        self.assertEqual(unquote(u.fragment), "goKaskad PRO · VLESS · Компьютер")   # brand · protocol · device (№9)
+        self.assertEqual(unquote(u.fragment), "goKaskad K-3 · VLESS · Компьютер")   # brand · protocol · device (№9)
         self.assertEqual(res["items"][1]["body"], [url])
         fields = dict(res["items"][2]["body"])
         self.assertEqual((fields["UUID"], fields["SNI"], fields["shortId (sid)"]),

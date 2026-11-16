@@ -914,7 +914,7 @@ class TableTest(GwCase):
         self.assertEqual([r for r in out if r not in [out[i] for i in accept + fence]], plain)
         self.assertEqual(out6[:len(plain6)], plain6)
         self.assertEqual(len(out6), len(plain6) + 3)
-        self.assertEqual(net.rules6_out(990), plain6[:1])                  # the probe table (no st): as before
+        self.assertEqual(net.rules6_out(990), plain6[:1 + len(net.xray_fence6(990))])     # the probe table: + U-1 fence
 
     def test_render_and_verify(self):
         st = self.scenario()

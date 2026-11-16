@@ -240,6 +240,7 @@ class Mem(object):
         self.addr6_mtime = None     # mtime of the cache file then (the cache is read again only when it changed)
         self.edge_at = None         # 3.3.7.17 Ш8: mono of the last round of the accounting by address (EDGE_EVERY)
         self.edge = None            # … edgenet.Mem of the process: the counters read last, per family
+        self.xc = None              # 3.3.7.23: xcount.Mem — the counters of the node for the VLESS exits with Vision
         self.host_reset()
 
     def host_reset(self):
@@ -431,14 +432,31 @@ def vouched_awg(runner, pool_exits, plan, doc):
     return out
 
 
-def _counters(pool_exits, doc):
-    """{eid: (rx, tx)} of this round: kawgN from /sys, the xray exits from ``/debug/vars`` (§5.6); an exit whose counter
-    was not read is not there (its delta is no 0, T3)."""
+def _xc_mem():
+    from . import xcount
+    if MEM.xc is None:
+        MEM.xc = xcount.Mem()
+    return MEM.xc
+
+
+def _counters(pool_exits, doc, runner=None):
+    """{eid: (rx, tx)} of this round: kawgN from /sys, the xray exits from ``/debug/vars`` (§5.6) — a VLESS with Vision
+    from the counters of the node (3.3.7.23, gw/xcount.py: xray adds the bytes of a spliced connection only when it
+    ends; never xray's counter for it — no runner, no reading: not read); an exit whose counter was not read is not
+    there (its delta is no 0, T3)."""
+    from . import xcount
     out = {}
     xr = exits.xray_counters(doc, [e["tag"] for e in pool_exits if exits.is_xray(e) and e.get("tag")]) if doc else {}
+    node = {}
+    if runner is not None and any(xcount.counted(e) for e in pool_exits):
+        mem = _xc_mem()
+        mem.got = xcount.read(runner, xcount.needed(pool_exits))    # the families of its exits only
+        node = xcount.values(pool_exits, mem.got, xr, mem)
     for e in pool_exits:
         if e.get("kind") == "awg" and e.get("iface"):
             got = exits.iface_counters(e["iface"])
+        elif xcount.counted(e):
+            got = node.get(e["id"])
         elif exits.is_xray(e):
             got = xr.get(e.get("tag"))
         else:
@@ -877,7 +895,7 @@ def probe_round(runner, legs=True, st=None):
             if got.get(mark) is not None:
                 probed[eid]["rtt"] = got[mark]
     out["probed"] = probed
-    out["counters"] = _counters(pool_exits, doc)
+    out["counters"] = _counters(pool_exits, doc, runner)
     _note_traffic(out["counters"], mono)
     _note_suspect(out["counters"])
     _restore_node()
@@ -1137,6 +1155,8 @@ def _pins_doc(d):
         groups[gid] = {"pins": dict(g.get("pins") or {}), "tier_good_since": dict(g.get("tier_good_since") or {}),
                        "active_tier": g.get("active_tier"), "last_step": g.get("last_step"),
                        "told_tier": g.get("told_tier")}   # REV-s1fin С-1: the next round compares against it
+        if g.get("last_step") and g.get("last_since") is not None:
+            groups[gid]["last_since"] = g.get("last_since")   # F4: «с ЧЧ:ММ» outlives a restart of the collector
     return {"version": 1, "saved": 0, "groups": groups, "gw_all": d.get("gw_all")}
 
 
@@ -1256,15 +1276,24 @@ def _unlink(p):
 
 def _prev_decision(pins_doc):
     """The Decision of the last tick for ``assign``: the one in memory (its ``last_since``, ``night_on``), else the
-    file; the file wins when another process rewrote it (``pins.handover_file``)."""
+    file; the file wins when another process rewrote it (``pins.handover_file``).
+
+    3.3.7.26 (HUNT-code 15.11 №4): memory overrode ``last_since`` for every group — one the memory does not have (or
+    has without it: the tick that put the group on its last step saved pins.json and failed before ``MEM.decision``)
+    read None, and ``assign`` told «последний шаг» once more and stamped it anew. Memory wins only with a value of its
+    own (the file may lag by up to 60 s: ``pins.Store.save``); else the file's. A group only the file has — as it is."""
     d = MEM.decision
     if d is None:
         return pins_doc
     out = dict(pins_doc)
     groups = {}
     for gid, g in (pins_doc.get("groups") or {}).items():
-        mine = (d.get("groups") or {}).get(gid) or {}
-        groups[gid] = dict(g, last_since=mine.get("last_since"), night_on=mine.get("night_on"))
+        mine = (d.get("groups") or {}).get(gid)
+        if not isinstance(mine, dict):
+            groups[gid] = g
+            continue
+        since = mine.get("last_since") if mine.get("last_since") is not None else g.get("last_since")
+        groups[gid] = dict(g, last_since=since, night_on=mine.get("night_on"))
     out["groups"] = groups
     return out
 
@@ -1411,14 +1440,16 @@ def _requests(st, events):
     return wrote, later
 
 
-def exits_tick(st, runner, log=None, legs=True, probed=None):
+def exits_tick(st, runner, log=None, legs=True, probed=None, later=None):
     """One round of the exits watchdog (caller holds the state lock; §2.7): ``merge`` of the probes (the reading of the
     answers) -> ``health.evaluate`` (every exit, the rules and checks of its group; the network of the node measured
     before the lock) -> new exits placed (``rev``) -> ``assign`` (by group) -> ``pins.json`` and the snapshot
     ``exits.json`` written AT ONCE (before the lock goes: another process never glues fresh pins to old states) -> the
     number of the render and the fingerprint (xray is applied after the lock) -> ``net.update_map`` with the decision
     in memory -> the events for live.json. The gateway part of the table (put back at once when it is gone) and ip
-    rule/table 200/kgw0 as before. ``probed`` — a ``probe_round`` made before the lock was taken.
+    rule/table 200/kgw0 as before. ``probed`` — a ``probe_round`` made before the lock was taken. ``later`` (a dict) —
+    the open connections of the addresses the table took the way out from go into it, cut by the caller after the lock
+    (``tick``, Z2: conntrack never holds the state lock); None — cut at once.
     Returns {"exits", "changes", "map_changed", "pool_changed", "legs", "repaired", "events", "decision", "xray"?,
     "node", "error"?}.
 
@@ -1575,8 +1606,11 @@ def exits_tick(st, runner, log=None, legs=True, probed=None):
             except KaskadError as e:
                 out["error"] = str(e)
     try:
-        live = peek.read(runner, sets=peek.RX_SETS if net.ru_groups((d or {}).get("policy")) else peek.HOT_SETS)
-        # F2 R-perf: chains, counters, gw_route/gw_live/gw_rd (gw_rx with a Russian group, Q2) — never gw_ru
+        from . import dns as _dns
+        live = peek.read(runner, sets=(peek.RX_SETS if net.ru_groups((d or {}).get("policy")) else peek.HOT_SETS)
+                         + ((net.DNSRU,) if _dns.ru_wanted(st) else ()))
+        # F2 R-perf: chains, counters, gw_route/gw_live/gw_rd (gw_rx with a Russian group, Q2) — never gw_ru;
+        # 3.3.7.25: gw_dnsru while kaskad-gw-dnsru is wanted (``net.update_map`` opens it once it runs)
     except KaskadError as e:
         out["error"] = str(e)
         out.pop("xray", None)                  # the table unknown: xray waits (SEC-s1-t45 З-2), the number stays wanted
@@ -1587,7 +1621,7 @@ def exits_tick(st, runner, log=None, legs=True, probed=None):
     xports = net.XPORTS in ((live or {}).get("set_info") or {})
     if not net.part_present(live):
         try:
-            nft.apply(st, runner)
+            nft.apply(st, runner, later=later)
             _mip_applied(runner, mip_fp)
             xports = True
             out["repaired"].append("table")
@@ -1602,7 +1636,7 @@ def exits_tick(st, runner, log=None, legs=True, probed=None):
         if out.get("ru_hold"):
             MEM.hold_try = mono
         try:
-            nft.apply(st, runner)                  # TPROXY rules of the VLESS exits follow the pool; gw_xports (З1)
+            nft.apply(st, runner, later=later)     # TPROXY rules of the VLESS exits follow the pool; gw_xports (З1)
             out["nft_ok"] = True
             _mip_applied(runner, mip_fp)           # Ш3/Ш4: the addresses as the table has them now
             xports = True
@@ -1617,7 +1651,8 @@ def exits_tick(st, runner, log=None, legs=True, probed=None):
     else:
         before = net.map_elems(live)
         # the plan from the decision (§2.7); with a render of xray this round — gw_xports first (REV-s1-t5 З3)
-        out["map_changed"] = net.update_map(runner, st, live=live, decision=d, ports=bool(out.get("xray")))
+        out["map_changed"] = net.update_map(runner, st, live=live, decision=d, ports=bool(out.get("xray")),
+                                            later=later)
         if out["map_changed"] and boot.pending():
             _tell_moves(st, runner, before, log)
     if out.get("xray") and not xports:
@@ -1841,9 +1876,14 @@ def _ru_watch(res, events, log, runner=None, ctx=None):
 
 
 def _unit_start(runner, unit):
-    """ActiveEnterTimestampMonotonic of a unit (its start), None when it is not active."""
-    res = runner.run(["systemctl", "show", "-p", "ActiveEnterTimestampMonotonic", "--value", unit])
-    v = (res.out or "").strip() if res.ok else ""
+    """ActiveEnterTimestampMonotonic of a unit (its start), None when it is not active. 3.3.7.26 (stand 3.3.7.25):
+    systemd keeps the timestamp of the last start after the unit stopped — a stopped kaskad-egress read as running,
+    and every start of the collector asked ``bo`` of its API («failed to dial 127.0.0.1:10851»): ActiveState too."""
+    res = runner.run(["systemctl", "show", "-p", "ActiveState", "-p", "ActiveEnterTimestampMonotonic", unit])
+    kv = dict(ln.split("=", 1) for ln in (res.out or "").splitlines() if "=" in ln) if res.ok else {}
+    if kv.get("ActiveState", "").strip() != "active":
+        return None
+    v = kv.get("ActiveEnterTimestampMonotonic", "").strip()
     return int(v) if v.isdigit() and int(v) > 0 else None
 
 
@@ -2012,12 +2052,14 @@ def _minute(runner, st, res, pool_exits, d, now):
     if synced is not None:
         _note_clock(synced, mono)
     if counters and synced:
+        from . import xcount
         doc = _traffic_doc()
         z = tz.zone()
         for e in pool_exits:
             got = counters.get(e["id"])
             rx, tx = got if got is not None else (None, None)
-            PN.traffic_add(doc, e["id"], rx, tx, now, model.exit_pref(st, e["id"]).get("quota"), z)
+            PN.traffic_add(doc, e["id"], rx, tx, now, model.exit_pref(st, e["id"]).get("quota"), z,
+                           node=xcount.counted(e))      # 3.3.7.23: the node's counters keep their own reference
         _save_traffic()
     w = _writer()
     if not w:
@@ -2888,6 +2930,25 @@ def _edge_round(st, runner, res):
         res["events"] = list(res.get("events") or []) + list(ev)
 
 
+def _xc_round(runner, pool):
+    """3.3.7.23: the counters of the node for the VLESS exits with Vision (``xcount.tick``) — after the round, without
+    the lock, a transaction of their own per family, only when due (the exits counted changed, a counter missing in
+    the last reading, every CHECK_EVERY s; the first round of the process cleans what a previous one left). A pool not
+    read this round (``pool`` of an error) never comes here: nothing is taken away on a guess. A failure — a line of the
+    journal once an hour, the round goes on. Then the held marks of an xray gone are freed (``xcount.free_gone``: the
+    final stand of 3.3.7.23, F4-a — the panel and the CLI, without a runner, usually see a new exit first)."""
+    try:
+        from . import xcount
+        xcount.tick(runner, pool, _xc_mem(), _mono())
+    except Exception as e:                           # noqa: BLE001 — the counting never stops the watchdog
+        _note_error("xcount", e)
+    try:
+        from . import xcount
+        xcount.free_gone(runner, _xc_mem(), _mono())
+    except Exception as e:                           # noqa: BLE001
+        _note_error("xmarks", e)
+
+
 def _mip_applied(runner, fp):
     """After an apply of the whole table (``nft.apply`` went through): the fingerprint the table has now, and the legs
     whose address changed, came or went since the last apply forgotten by conntrack (REV-mip-s34 С-3, PLAN §3 Ш4: the
@@ -2921,20 +2982,24 @@ def tick(runner, log=None):
             MEM.host_reset()                           # the bot is the owner now: its file at the next start (§2.1)
         return {"enabled": False}
     pr = probe_round(runner, st=st)
+    lost = {}                                          # LV8 (Z2): what the table took the way out from — cut after the lock
     try:
         with state.locked(timeout=LOCK_TIMEOUT):
             st = state.load()
             if not model.enabled(st) or st.get("engine") != "nft":
                 return {"enabled": False}
-            res = exits_tick(st, runner, log, probed=pr)
+            res = exits_tick(st, runner, log, probed=pr, later=lost)
     except NestedLockError as e:                     # a bug of the code, not «busy» (§3.1, проверка 19): said loudly
         util.log_tr("gw_collect.log.nested_lock", where=_where(e), error=util.redact(e))
         return {"enabled": True, "error": str(e)}
     except LockedError:
         return {"skipped": True}
+    if lost:                                           # the lock is free: a write of the panel never waits for conntrack;
+        res["cut"] = net.cut_lost(runner, st, net.still_lost(runner, lost))   # a way given back meanwhile — not cut
     _after(runner, st, res, pr, log)
     if not pr.get("error"):
         MEM.light_pool = pr["pool"]
+        _xc_round(runner, pr["pool"])
     try:
         LIVE.metrics_open = _exits_open(res.get("probe_counters"), _now())
     except Exception as e:                           # noqa: BLE001 — the open minute never fails the round
@@ -3074,8 +3139,9 @@ def _light_due(left):
 def _light_round(runner):
     """3.3.7.11, only while a panel watches: what the pages show, without the work of a round — the status of every
     enabled inbound (one call each, as the full round): who is online and the open window of activity; the counters of
-    the exits of the last full round (/sys, one ``/debug/vars`` with xray exits): the open minute of «Выходы». No
-    probes, no nft, no lock, nothing of the health or the decision. Never fails the pause; -> True written."""
+    the exits of the last full round (/sys, one ``/debug/vars`` with xray exits, ``nft -j list counters`` of our own
+    with a VLESS of Vision — 3.3.7.23, gw/xcount.py): the open minute of «Выходы». No probes, no change of nft, no lock,
+    nothing of the health or the decision. Never fails the pause; -> True written."""
     MEM.shown_at = _mono()                             # tried: a failing one is not tried again at every step
     try:
         st = state.load()
@@ -3091,7 +3157,7 @@ def _light_round(runner):
         if pool and MEM.open_base is not None:
             try:
                 doc = exits.debug_vars(runner) if any(exits.is_xray(e) for e in pool) else None
-                LIVE.metrics_open = _exits_open(_counters(pool, doc), _now())
+                LIVE.metrics_open = _exits_open(_counters(pool, doc, runner), _now())
             except Exception as e:                   # noqa: BLE001
                 _note_error("metrics_open", e)
     except Exception as e:                           # noqa: BLE001 — the watchdog matters more than the panel

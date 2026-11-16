@@ -136,8 +136,13 @@
 .kk-dn--row .gx-xt--k1.gx-xt--tree { --tx: 74px; --av: 10px; --trad: 6px; --tw: 13px; --xt-ind: 46px; }
 .kk-dn--lg .gx-xt--k1 .gx-xt__x--sub { padding-left: var(--xt-ind); }
 .kk-dn--lg .gx-xt--k1 .gx-xt__addb { padding-left: calc(var(--xt-ind) + 44px); }
-.kk-dn--md .gx-xt--k1 .gx-xt__r--sub { height: 40px; }
-.kk-dn--row .gx-xt--k1 .gx-xt__r--sub { height: 32px; }
+/* fix-22 (owner's 3.3.7.22 panel, «Средне»): a device row grows to its lines — name, platform and the «ждёт настроек»
+   hint (pset.css .gx-waitl) are 48 px and sat in a fixed 40 px row: the hint lay over the next device's name. Height —
+   as before (40 / 32), more when the lines need it; a row with the hint — taller by exactly its line (1rem), as the
+   «Протоколы» rows with it (№13 r2). «Крупно» grows already (min-height 64 below) */
+.kk-dn--md .gx-xt--k1 .gx-xt__r--sub { height: auto; min-height: 40px; }
+.kk-dn--md .gx-xt--k1 .gx-xt__r--sub:has(.gx-waitl) { min-height: calc(40px + 1rem); }
+.kk-dn--row .gx-xt--k1 .gx-xt__r--sub { height: auto; min-height: 32px; }
 .kk-dn--lg .gx-xt--k1 .gx-xt__r { height: auto; min-height: var(--xt-row); padding-top: 6px; padding-bottom: 6px; }
 .kk-dn--lg .gx-xt--k1 .gx-xt__r--sub { min-height: 64px; padding-top: 3px; padding-bottom: 3px; }
 /* №16 (+1 px): имя пользователя — Onest 500 16/20 («Крупно» 17/22, «Строка» 15/18); было 15 / 16 / 14 */
@@ -147,6 +152,9 @@
 /* устройство — мельче и тише: 400 14/17 (15/20, 13,5/16); платформа — строкой под именем, 12,5/15 (13,5/18; в «Строке»
    её нет) --text-3; «Крупно» — и у пользователя платформы устройств второй строкой (было 13/16 · 11,5/14) */
 .gx-xt--k1 .gx-xt__x--sub .gx-xt__nb { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; row-gap: 0; align-content: center; align-items: center; }
+/* stand 3.3.7.23 §4a: the name block of a device takes the whole cell — it shrink-wrapped, and the hint line and the
+   chip at the name (max-width in % of it) were cut at a fixed width with free room to the right */
+.gx-xt--k1 .gx-xt__x--sub .gx-xt__nb { flex: 1 1 auto; }
 .gx-xt--k1 .gx-xt__x--sub .gx-xt__nl { grid-column: 1 / -1; grid-row: 1; }
 .gx-xt--k1 .gx-xt__x--sub .gx-xt__n { font: 400 .875rem/1.0625rem var(--font); }
 .gx-xt--k1 .gx-xt__x--sub .gx-xt__os { grid-column: 1; grid-row: 2; min-width: 0; color: var(--text-3); font: 400 .78125rem/.9375rem var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -218,12 +226,15 @@
 .kk-prow__b { flex: 1 1 auto; min-width: 0; display: grid; gap: 1px; }
 .kk-prow__t { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .kk-prow__n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 var(--fs)/1.25rem var(--font); }
-/* метка у имени — сжимается первой (многоточием, полный текст — в подсказке метки), имя остаётся целым */
-.kk-prow__t > .gx-chip { flex: 0 100 auto; min-width: 36px; }
+/* метка состояния у имени («нет выхода», «пауза»…) — целиком: не помещается рядом с именем — встаёт строкой ниже (на
+   касании подсказки нет — HUNT-design D-7, «нет вых…» на 390); имя остаётся целым */
+.kk-prow__t:has(> .gx-chip) { flex-wrap: wrap; row-gap: 2px; }
+.kk-prow__t > .gx-chip { flex: none; max-width: 100%; }
 .kk-prow__s { min-width: 0; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kk-prow__on { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .kk-prow__on.is-on { color: var(--success-text); }
-.kk-prow.is-off .kk-prow__n, .kk-prow.is-off .kk-av { opacity: .55; }
+.kk-prow.is-off .kk-prow__n { color: var(--text-2); }            /* пауза — цветом, не прозрачностью (D-14, xt.css) */
+.kk-prow.is-off .kk-av { filter: grayscale(1); }
 /* переход ?focus= (с карты, из поиска): строка коротко подсвечена — как строка телефона .gx-mrow (mobile.css) */
 .kk-prow.is-flash { background: var(--accent-soft); }
 .kk-prow__more { flex: none; }
@@ -305,7 +316,8 @@
 .kk-mdev__b { flex: 1 1 auto; min-width: 0; display: grid; }
 .kk-mdev__n { font: 400 .875rem/1.25rem var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kk-mdev__os { font: 400 .78125rem/1rem var(--font); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kk-mdev.is-off .kk-mdev__n, .kk-mdev.is-off .kk-mdev__ic { opacity: .55; }
+.kk-mdev.is-off .kk-mdev__n { color: var(--text-2); }
+.kk-mdev.is-off .kk-mdev__ic { opacity: .55; }
 .kk-prow__on.is-mut { color: var(--text-3); }
 /* Д2 вариант Б, Т1 (телефон, планшет): вторая строка пользователя — линия на всю ширину, точки устройств и «N из M»;
    справа — «Выдать настройки» (QR) и раскрытие; у устройства — только точка «в сети» (слово — в подсказке) */
@@ -407,3 +419,8 @@
 [data-device="phone"] .kk-iss__body--sub > .kk-iss__steps { grid-column: auto; }
 [data-device="phone"] .kk-iss__kb > .ga-btn { height: 44px; }
 [data-device="phone"] .kk-ktab__b > span { display: none; }                 /* пояснения вкладок — длинные для 390 */
+/* HUNT-user U-3: «на маршруте нет рабочего выхода» — под выбором маршрута (во всю ширину и у двух полей рядом, «Маршрут по
+   умолчанию») и над ключом «Выдать настройки»; пусто — места не занимает */
+.kk-route__down:empty, .kk-iss__down[hidden] { display: none; }
+.kk-route__down, .kk-iss__down { min-width: 0; }
+[data-device="desktop"] .kk-route-wide .kk-route > .kk-route__down.kk-route__down { grid-column: 1 / -1; grid-row: 3; }

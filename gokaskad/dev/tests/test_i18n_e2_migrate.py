@@ -107,7 +107,7 @@ class PreviewEnTest(_Case):
         self.no_cyr(text)
         self.assertIn("tcp :8443: the rule was edited by hand, its conditions (-i eth0) will be dropped.", text)
         self.assertIn("it was not in effect and will not be after the switch either", text)
-        self.assertIn("Kaskad 3 does not forward to such a target", text)
+        self.assertIn("goKaskad K-3 does not forward to such a target", text)
         self.assertIn("Note:", text)
 
     def test_empty_server_and_blockers(self):
@@ -125,7 +125,7 @@ class PreviewEnTest(_Case):
         self.assertTrue(pl.blocked)
         self.assertIn("The switch is not possible right now:", text)
         self.assertIn("the port is published by a Docker container", text)
-        self.assertIn("with --force the port stays with Kaskad", text)
+        self.assertIn("with --force the port stays with goKaskad K-3", text)
         self.no_cyr(text)
 
     def test_plural(self):

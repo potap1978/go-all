@@ -108,6 +108,14 @@ SECURITY_HEADERS = (
     ("Cross-Origin-Resource-Policy", "same-origin"),
     ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
 )
+# HUNT-security 15.11 M-1: the open mode on the domain whose valid certificate it serves sends HSTS — the very value
+# the site of that domain sends (site/nginx.py: a browser keeps the policy it got last, a weaker one from the panel's
+# port would undo the site's; a test keeps them equal); never on an address (browsers ignore it there), never with the
+# node's or the IP certificate (a self-signed one under HSTS could never be clicked through). REV-26-rest F2: that value
+# in the site mode «site» alone; in «domain» no site answers on the name (nginx.render_acme: :80, Let's Encrypt only) —
+# ``HSTS_HOST``, the panel's host without its subdomains (``_hsts_value``)
+HSTS = ("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+HSTS_HOST = ("Strict-Transport-Security", "max-age=63072000")
 LOCAL_NAMES = ("127.0.0.1", "localhost", "::1")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "static")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -391,7 +399,7 @@ def _host_name(raw):
         end = v.find("]")
         return v[1:end] if end > 0 else v
     if v.count(":") == 1:
-        return v.split(":", 1)[0]
+        v = v.split(":", 1)[0]                          # REV-26-rest F7: «name.:port» is the name, as «name.»
     return v.rstrip(".")
 
 
@@ -604,7 +612,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                           ensure_ascii=False).encode("utf-8")
         try:
             self.send_response(code)
-            for k, v in SECURITY_HEADERS:
+            for k, v in SECURITY_HEADERS + self._hsts():
                 self.send_header(k, v)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -896,6 +904,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if (headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
                 self._fail(403, tr("panel.server.foreignOrigin"))
             if r.csrf and (headers.get("x-kaskad-admin") or "").strip() != "1":
+                if getattr(r.handler, "nojs_page", False):
+                    from . import linkpage
+                    if linkpage.nojs_form(headers):       # REV-26 S1-d: the link's button without the script
+                        self._send(linkpage.nojs())
+                        raise _Done()
                 self._fail(403, tr("panel.server.noAdminHeader"))
         query = dict((k, v[0]) for k, v in urllib.parse.parse_qs(u.query, keep_blank_values=True).items())
         reader = routes.BodyReader(self.rfile, length, self._wait) if stream else None
@@ -955,8 +968,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send(resp, head=method == "HEAD")
 
     # ── answers ──
+    def _hsts(self):
+        """M-1: (HSTS,) for an answer of the open mode (TLS) to the name of the domain whose valid certificate it
+        serves now (``Panel.hsts_name``: the Host of the request — the browser's SNI — is that name), else (); the value
+        — ``Panel.hsts`` (F2: by the site mode)."""
+        srv = self.server
+        panel = getattr(srv, "panel", None)
+        name = getattr(panel, "hsts_name", None)
+        if not name or getattr(srv, "kind", None) != "public" or getattr(srv, "scheme", "") != "https":
+            return ()
+        headers = getattr(self, "headers", None)          # None: an error before the request line was read
+        hsts = getattr(panel, "hsts", None) or HSTS_HOST
+        return (hsts,) if headers is not None and _host_name(headers.get("host")) == name else ()
+
     def _headers(self, extra):
-        for k, v in SECURITY_HEADERS:
+        for k, v in SECURITY_HEADERS + self._hsts():
             if k not in extra:
                 self.send_header(k, v)
         for k, v in extra.items():
@@ -1292,6 +1318,31 @@ def sni_callback(ip_ctx, names=None):
     return pick
 
 
+def _hsts_name(crt):
+    """M-1: the domain (lower case, no trailing dot) when ``crt`` — what the open mode serves now — is the domain's valid
+    certificate (``conf.site_cert``), else None: the node's and the IP one get no HSTS. Never raises."""
+    try:
+        got = conf.site_cert()
+    except Exception:                                  # noqa: BLE001 — no HSTS rather than a failed handshake
+        return None
+    if got is None or got[1] != crt or not got[0] or _is_address(str(got[0])):
+        return None
+    return str(got[0]).lower().rstrip(".")
+
+
+def _hsts_value():
+    """REV-26-rest F2: the HSTS header of the domain — ``HSTS`` (includeSubDomains) in the site mode «site», where the
+    site of the domain sends that very value (a weaker one from the panel's port would undo it); ``HSTS_HOST`` in
+    «domain»: no site of ours answers on the name, the panel pins its own host, not the subdomains of someone else's
+    services. Never raises: ``HSTS_HOST``."""
+    try:
+        from .. import state
+        from ..site import model as smodel
+        return HSTS if smodel.peek(state.load())["mode"] == "site" else HSTS_HOST
+    except Exception:                                  # noqa: BLE001 — the narrower policy rather than a failed answer
+        return HSTS_HOST
+
+
 def _load_cfg():
     """The settings; the open mode on and no secret prefix yet (a node updated from before 3.3.7.5) — it is made
     now: the open mode never serves the panel at the bare port."""
@@ -1318,6 +1369,8 @@ class Panel(object):
         self._lock = threading.RLock()
         self._tls = None
         self._tls_crt = None
+        self.hsts_name = None             # M-1: the domain whose valid certificate the open mode serves (HSTS), or None
+        self.hsts = HSTS_HOST             # F2: the header sent to it (``_hsts_value``: by the site mode)
         self._tls_pair = None             # (main certificate PEM, IP certificate PEM for SNI or None) of self._tls
         self._tls_sig = None
         self._tls_checked = 0.0
@@ -1396,8 +1449,10 @@ class Panel(object):
             if crt != self._tls_crt or renamed:
                 self._tls_crt = crt
                 self.fingerprint = conf.fingerprint()
+                self.hsts_name = _hsts_name(crt)
                 for key in self._public_keys():
                     self.servers[key][0].names = self._public_names()   # the domain is a name of the open mode now (or not)
+            self.hsts = _hsts_value()                   # F2: the site mode changes with the same certificate (state)
             self._tls_sig = sig
             return self._tls
 

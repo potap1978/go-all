@@ -272,7 +272,7 @@ class QrSlidesTest(unittest.TestCase):
         # «Режим стрима»: qrCard рисует через qrCardDraw (в режиме — только после «Показать QR»)
         self.assertIn('loadScript("qr-slides.js")', jsparts.function(app, "qrCardDraw"))
         self.assertIn("K.make(", jsparts.function(app, "qrCardDraw"))
-        self.assertIn("return qrCardDraw(payloads, title);", jsparts.function(app, "qrCard"))
+        self.assertIn("return qrCardDraw(payloads, title, o.label);", jsparts.function(app, "qrCard"))
         self.assertIn("G.mount(", jsparts.function(setup, "issueCard"))
         self.assertIn("window.KaskadGive.mount(", jsparts.function(user, "showInbound"))
         self.assertIn('loadScript("qr-slides.js")', jsparts.function(app, "giveLoad"))

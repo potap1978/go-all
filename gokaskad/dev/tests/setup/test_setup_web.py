@@ -58,9 +58,19 @@ class SetupWebCase(PanelCase):
                 return rest.split(";", 1)[0], c
         return None, None
 
+    def open_link(self, t, **kw):
+        """The link of the wizard as a browser opens it (HUNT-security 2026-11-15 S-1): the GET gets the page of the
+        button (nothing spent, nothing bound), the button POSTs {"t"} to <base>/api/setup/link. -> (page, post); a GET
+        that is not the page (303 «?link=…», 404) -> (it, None)."""
+        page = self.call("GET", "%s/?t=%s" % (self.base, t), tunnel=False, **kw)
+        if page.status != 200:
+            return page, None
+        return page, self.call("POST", self.base + "/api/setup/link", {"t": t}, tunnel=False, **kw)
+
     def enter(self):
-        r = self.call("GET", "%s/?t=%s" % (self.base, self.token), tunnel=False)
-        self.assertEqual(r.status, 303, r)
+        page, r = self.open_link(self.token)
+        self.assertEqual(page.status, 200, page)
+        self.assertEqual(r.status, 200, r)
         tok, raw = self.setup_cookie(r)
         self.assertTrue(tok, r.cookies)
         return tok, raw, r
@@ -77,13 +87,31 @@ class EntryTest(SetupWebCase):
         # under the path — nothing of the panel itself
         self.assertEqual(self.scall("GET", "/api/overview").status, 404)
 
+    def test_the_button_without_the_script_gets_a_plain_page(self):
+        """REV-26 S1-d: the wizard's link page posted without JavaScript — a plain HTML page, nothing spent."""
+        r = self.call("POST", self.base + "/api/setup/link", None, tunnel=False, csrf=False,
+                      raw_body=("t=" + self.token).encode(),
+                      headers={"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(r.status, 403)
+        self.assertTrue(r.headers["content-type"].startswith("text/html"), r.headers)
+        self.assertNotIn(self.token, r.body.decode("utf-8"))
+        tok, raw, r = self.enter()                                          # the link was not spent
+        self.assertEqual(r.json(), {"ok": True})
+
+    def test_reloads_of_a_live_link_never_wear_the_limit(self):
+        """REV-26 S1-a: the GET of a live link of the wizard counts no try of web.LINKS (the POST does)."""
+        for _ in range(auth.LINK_ATTEMPTS + 2):
+            self.assertEqual(self.call("GET", "%s/?t=%s" % (self.base, self.token), tunnel=False).status, 200)
+        tok, raw, r = self.enter()
+        self.assertEqual(r.json(), {"ok": True})
+
     def test_bare_base_redirects_to_slash(self):
         r = self.call("GET", self.base, tunnel=False)
         self.assertEqual((r.status, r.headers.get("location")), (301, self.base + "/"))
 
     def test_link_once_cookie_attributes_and_used(self):
         tok, raw, r = self.enter()
-        self.assertEqual(r.headers["location"], self.base + "/")             # the token leaves the address bar
+        self.assertEqual(r.json(), {"ok": True})                             # the page goes to <base>/ by itself
         self.assertIn("HttpOnly", raw)
         self.assertIn("SameSite=Strict", raw)
         self.assertIn("Path=%s/" % self.base, raw)
@@ -92,10 +120,54 @@ class EntryTest(SetupWebCase):
         again = self.call("GET", "%s/?t=%s" % (self.base, self.token), tunnel=False)
         self.assertEqual(again.headers["location"], self.base + "/?link=used")
         self.assertIsNone(self.setup_cookie(again)[0])
+        again = self.scall("POST", "/api/setup/link", {"t": self.token})
+        self.assertEqual((again.status, again.json()), (410, {"ok": False, "link": "used"}))
+        self.assertIsNone(self.setup_cookie(again)[0])
         doc = self.scall("GET", "/api/setup/session").json()
         self.assertEqual((doc["auth"], doc["reason"], doc["cmd"]), (False, "link", "kaskadctl setup link"))
         self.assertEqual(self.scall("GET", "/api/setup/state").status, 401)
         self.assertEqual(self.scall("GET", "/api/setup/state", cookie=tok).status, 200)
+
+    def test_a_preview_robot_neither_spends_nor_binds_the_link(self):
+        """HUNT-security 2026-11-15 S-1: the first GET redeemed the link of the wizard and, with «bind», bound the
+        wizard to the address of whoever fetched it — a link-preview robot took the session and the owner got the 404.
+        Now a robot gets the 404, a plain GET the page of the button; neither spends nor binds; only the POST does."""
+        import re
+        model.update(lambda d: d["link"].__setitem__("bind", True))
+
+        def mark():
+            d = model.load()
+            return d["link"].get("bound_ip"), [x.get("used") for x in d["tokens"]]
+        before = mark()
+        self.assertEqual(before, (None, [None]))
+        for ua in ("Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)", "TelegramBot (like TwitterBot)",
+                   "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"):
+            r = self.call("GET", "%s/?t=%s" % (self.base, self.token), tunnel=False, headers={"User-Agent": ua})
+            self.assertEqual((r.status, r.cookies), (404, []), ua)
+            self.assertNotIn(self.token.encode(), r.body)
+            r = self.scall("POST", "/api/setup/link", {"t": self.token}, headers={"User-Agent": ua})
+            self.assertEqual((r.status, r.cookies), (404, []), ua)
+        page = self.call("GET", "%s/?t=%s" % (self.base, self.token), tunnel=False)
+        self.assertEqual((page.status, page.cookies), (200, []))
+        self.assertEqual(page.headers["cache-control"], "no-store")
+        self.assertEqual(page.headers["referrer-policy"], "no-referrer")
+        self.assertEqual(page.text.count(self.token), 1)                    # only in the hidden field of the form
+        self.assertIn('method="post" action="api/setup/link"', page.text)
+        self.assertNotIn("data-auto", page.text)                            # a person presses it
+        for ref in re.findall(r'(?:src|href)="([^"]+)"', page.text):        # its files answer under the secret path
+            if not ref.startswith("data:"):
+                self.assertEqual(self.scall("GET", "/" + ref).status, 200, ref)
+        # the CSRF of the POST: no X-Kaskad-Admin, another site, a form body — refused, nothing spent
+        self.assertEqual(self.scall("POST", "/api/setup/link", {"t": self.token}, csrf=False).status, 403)
+        self.assertEqual(self.scall("POST", "/api/setup/link", {"t": self.token},
+                                    headers={"Sec-Fetch-Site": "cross-site"}).status, 403)
+        self.assertEqual(self.scall("POST", "/api/setup/link", None, raw_body=("t=" + self.token).encode(),
+                                    headers={"Content-Type": "application/x-www-form-urlencoded"}).status, 404)
+        self.assertEqual(mark(), before)
+        self.enter()
+        bound, used = mark()
+        self.assertEqual(bound, "127.0.0.1")                                 # bound by the press, not by a fetch
+        self.assertTrue(used[0])
 
     def test_page_is_served_under_the_path(self):
         r = self.scall("GET", "/")
@@ -296,9 +368,12 @@ class MoveTest(SetupWebCase):
         self.assertTrue(doc["url"].startswith(want + "?t="), doc["url"])
         self.assertTrue(0 < doc["expires_in"] <= link.MOVE_TTL)
         t = doc["url"].split("?t=", 1)[1]
-        # the browser opens it on the domain: a session «password» at once, the token leaves the address bar
-        r = self.call("GET", "%s/?t=%s" % (self.base, t), tunnel=False)
-        self.assertEqual((r.status, r.headers["location"]), (303, self.base + "/"))
+        # the browser opens it on the domain: the page presses its button by itself (data-auto: the wizard's own move,
+        # nobody copies this address), a session «password» at once
+        page, r = self.open_link(t)
+        self.assertEqual(page.status, 200, page)
+        self.assertIn('data-go="./" data-auto="">', page.text)
+        self.assertEqual(r.status, 200, r)
         new, _ = self.setup_cookie(r)
         doc = self.scall("GET", "/api/setup/session", cookie=new).json()
         self.assertEqual((doc["auth"], doc["via"]), (True, "password"))
@@ -306,6 +381,8 @@ class MoveTest(SetupWebCase):
         again = self.call("GET", "%s/?t=%s" % (self.base, t), tunnel=False)
         self.assertEqual(again.headers["location"], self.base + "/?link=revoked")
         self.assertIsNone(self.setup_cookie(again)[0])
+        again = self.scall("POST", "/api/setup/link", {"t": t})
+        self.assertEqual((again.status, again.json()), (410, {"ok": False, "link": "revoked"}))
         self.assertNotIn(t, slurp(paths.log()))
 
     def test_expired_move_token_asks_the_password(self):

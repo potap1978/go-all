@@ -113,7 +113,8 @@ class RollbackTest(unittest.TestCase):
     def test_this_version_gives_the_body_of_3_3_7_16(self):
         """Without the keys — the body of 3.3.7.16 byte for byte. With them (Ш4, SPEC-R4 §4.2–4.3): every IPv4 line of
         3.3.7.16 on B (the pin n:2 of the users), the IPv6 lines gone (``v6 = off`` of the devices)."""
-        self.assertEqual(self.new["null"], self.old[REV16]["null"])
+        # 3.3.7.26: the brand of the names in the apps is goKaskad K-3 (was goKaskad PRO) — the rest byte for byte
+        self.assertEqual([l.replace("goKaskad%20K-3", "goKaskad%20PRO") for l in self.new["null"]], self.old[REV16]["null"])
         old4 = [l for l in self.old[REV16]["sub1"] if not on([l], X6)]
         self.assertEqual(len(self.new["sub1"]), len(old4))
         self.assertEqual(on(self.new["sub1"], B_IP), self.new["sub1"])

@@ -265,4 +265,4 @@ class NetCliTest(CliCase):
         self.assertEqual(state.load()["engine"], "nft")                   # the caller decides about state
 
     def test_version_still_works(self):
-        self.assertEqual(self.run_cli("version"), (0, "Kaskad %s\n" % kaskad.__version__, ""))
+        self.assertEqual(self.run_cli("version"), (0, "goKaskad K-3 %s\n" % kaskad.__version__, ""))

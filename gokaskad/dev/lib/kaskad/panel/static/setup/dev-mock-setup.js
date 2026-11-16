@@ -157,7 +157,7 @@
     "awg1:other": ["Поставьте приложение AmneziaVPN с сайта amnezia.org/downloads (телефоны — из Google Play или App Store).", "Скопируйте ссылку vpn:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "Отправьте её себе на устройство — например, в «Избранное» Telegram — и там скопируйте.", "В AmneziaVPN: «+» → «Вставить» (ключ из буфера) → «Продолжить», затем «Подключиться»."],
     "vless:other": ["Поставьте приложение Hiddify с сайта hiddify.com (телефоны — Hiddify из Google Play или App Store).", "Скопируйте ссылку vless:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "В Hiddify: нажмите «+» и импортируйте ссылку из буфера обмена (в v2rayN — Ctrl+V в списке серверов), затем подключитесь."]
   };
-  var SOON = "Появится в этой версии Kaskad: функцию ещё доделывают — пункт заработает после обновления.";
+  var SOON = "Появится в этой версии goKaskad K-3: функцию ещё доделывают — пункт заработает после обновления.";
   // занятость — словами, как kaskad.setup.jobs.BUSY (без внутренних имён шагов)
   var BUSY = { "import": "Ещё переношу настройки Kaskad 2.x — подождите, пока закончу.", "import-undo": "Ещё возвращаю прежние настройки — подождите, пока закончу.",
     "import-file": "Ещё переношу настройки из файла — подождите, пока закончу.", protocols: "Ещё ставлю протоколы — подождите, пока закончу.",
@@ -246,7 +246,7 @@
   function product() {
     var cards = {};
     Object.keys(CARDS).forEach(function (k) { cards[k] = { why: CARDS[k][1], tags: CARDS[k][2], mb: CARDS[k][3], on: CARDS[k][4] }; });
-    return { id: "kaskad", name: "Kaskad PRO", version: "3.3.0", logo: "static/logo.svg", accent: "#45D0C0",
+    return { id: "kaskad", name: "goKaskad K-3", version: "3.3.0", logo: "static/logo.svg", accent: "#45D0C0",
              accentLight: "oklch(.53 .17 288)", hue: 288, cmd: "kaskadctl setup link", ssh: "gokaskad → «Быстрая настройка»",
              modes: ["classic", "node"], mode: S.mode, welcome: stageDoc("welcome"), steps: RAIL[S.mode].map(stageDoc),
              extras: EXTRAS.map(function (x) { return Object.assign({}, x); }),
@@ -304,14 +304,14 @@
     },
     scan: function () {
       if (P.get("clean") === "1") return res("ok", "Чистый сервер — начинаем с нуля.", { found: [
-          { id: "awgfile", title: "Файл экспорта AmneziaWG", detail: "пользователи, устройства и протоколы AmneziaWG с другого сервера Kaskad 3 (gokaskad → 17)", move: false, upload: true },
-          { id: "backup", title: "Копия настроек Kaskad", detail: P.get("soon") !== "1" ? "файл копии со всеми настройками" : SOON, move: false, upload: true, available: P.get("soon") !== "1" }],
+          { id: "awgfile", title: "Файл экспорта AmneziaWG", detail: "пользователи, устройства и протоколы AmneziaWG с другого сервера goKaskad K-3 (gokaskad → 17)", move: false, upload: true },
+          { id: "backup", title: "Копия настроек goKaskad K-3", detail: P.get("soon") !== "1" ? "файл копии со всеми настройками" : SOON, move: false, upload: true, available: P.get("soon") !== "1" }],
         clean: true, here: { items: [], empty: true, text: "" }, checked: "Kaskad 2.x, Amnezia, 3X-UI, WireGuard, goAmnezia", undo: false,
         plan: { summary: { mode: "none", "import": 0, has_work: false }, preview: "", imports: 0, blockers: [] } });
       // узел уже настроен (мастер открыт повторно): ни Kaskad 2.x, ни чужих VPN, но свои люди, выходы, проброс
       if (P.get("here") === "1") return res("ok", "На сервере уже есть: " + HERE.map(function (x) { return x.text; }).join(", ") + ".", { found: [
-          { id: "awgfile", title: "Файл экспорта AmneziaWG", detail: "пользователи, устройства и протоколы AmneziaWG с другого сервера Kaskad 3 (gokaskad → 17)", move: false, upload: true },
-          { id: "backup", title: "Копия настроек Kaskad", detail: "файл копии со всеми настройками", move: false, upload: true, available: true }],
+          { id: "awgfile", title: "Файл экспорта AmneziaWG", detail: "пользователи, устройства и протоколы AmneziaWG с другого сервера goKaskad K-3 (gokaskad → 17)", move: false, upload: true },
+          { id: "backup", title: "Копия настроек goKaskad K-3", detail: "файл копии со всеми настройками", move: false, upload: true, available: true }],
         clean: false, here: { items: HERE, empty: false, text: HERE.map(function (x) { return x.text; }).join(", ") },
         checked: "Kaskad 2.x, Amnezia, 3X-UI, WireGuard, goAmnezia", undo: false,
         plan: { summary: { mode: "none", "import": 0, has_work: false }, preview: "", imports: 0, blockers: [] } });
@@ -320,8 +320,8 @@
           { id: "k2", title: "Kaskad PRO 2.x", detail: "12 пробросов · бот · выход «Прокси для API Telegram» (2)", move: true, done: false },
           { id: "amnezia", title: "Amnezia-контейнеры", detail: "3 контейнера в Docker · продолжат работать как сейчас", move: false },
           { id: "xui", title: "3X-UI", detail: "панель 3X-UI · продолжит работать", move: false },
-          { id: "awgfile", title: "Файл экспорта AmneziaWG", detail: "пользователи, устройства и протоколы AmneziaWG с другого сервера Kaskad 3", move: false, upload: true },
-          { id: "backup", title: "Копия настроек Kaskad", detail: P.get("soon") !== "1" ? "файл копии со всеми настройками" : SOON,
+          { id: "awgfile", title: "Файл экспорта AmneziaWG", detail: "пользователи, устройства и протоколы AmneziaWG с другого сервера goKaskad K-3", move: false, upload: true },
+          { id: "backup", title: "Копия настроек goKaskad K-3", detail: P.get("soon") !== "1" ? "файл копии со всеми настройками" : SOON,
             move: false, upload: true, available: P.get("soon") !== "1" }],
         clean: false, here: { items: [], empty: true, text: "" }, checked: "Kaskad 2.x, Amnezia, 3X-UI, WireGuard, goAmnezia", undo: !!S.answers.imported,
         plan: { summary: { mode: "switch", "import": 12, duplicate: 0, shadowed: 1, skipped: 0, has_work: true },
@@ -484,7 +484,7 @@
         { id: "tyres-24", name: "Шиномонтаж 24", category: "auto" }, { id: "barber", name: "Барбершоп «Бритва»", category: "services" },
         { id: "photo-folio", name: "Портфолио фотографа", category: "photo" }, { id: "garden-blog", name: "Блог о садах", category: "blog", gone: true }];
       // как сервер: страницы по 25 (каталог большой — «Показать ещё»), категории со счётчиками; tpl=nokey — нужен ключ GitHub
-      if (P.get("tpl") === "nokey") return fail("Каталог шаблонов сайта лежит в закрытом репозитории Kaskad, и без ключа GitHub его не скачать. Задайте ключ и повторите.", "github_key", { action: { step: "github-key" } });
+      if (P.get("tpl") === "nokey") return fail("Каталог шаблонов сайта лежит в закрытом репозитории goKaskad K-3, и без ключа GitHub его не скачать. Задайте ключ и повторите.", "github_key", { action: { step: "github-key" } });
       var kinds = [["services", "Студия"], ["food", "Кафе"], ["photo", "Фотограф"], ["auto", "Автосервис"], ["blog", "Блог"]];
       for (var n = 1; n <= 64; n++) { var k = kinds[n % kinds.length]; all.push({ id: "mock-" + k[0] + "-" + n, name: k[1] + " №" + n, category: k[0] }); }
       var cats = [{ id: "services", title: "Услуги" }, { id: "food", title: "Еда" }, { id: "photo", title: "Фото" }, { id: "auto", title: "Авто" }, { id: "blog", title: "Блоги" }]
@@ -819,7 +819,7 @@
     }
     return out;
   }
-  var NO_EMAIL = "Почта для Let's Encrypt не задана — важные письма Let's Encrypt (об отзыве сертификата, об изменении условий) приходить не будут. За сроком сертификата Kaskad следит сам: продлевает его заранее, а если за 21 день до конца продлить не вышло — сообщает в Telegram.";
+  var NO_EMAIL = "Почта для Let's Encrypt не задана — важные письма Let's Encrypt (об отзыве сертификата, об изменении условий) приходить не будут. За сроком сертификата goKaskad K-3 следит сам: продлевает его заранее, а если за 21 день до конца продлить не вышло — сообщает в Telegram.";
   function working() { return !!P.get("have") && !!S.domain && !!S.certDomain && S.certDomain === S.domain; }
 
   // ── VLESS Ш4: как gw.ops.vless_view / vless_mode и цена site.ops (SPEC-vless-tls-default §3.2, §3.7, §4.3) ──
@@ -944,7 +944,7 @@
     var m;
     if (path === "session") {
       return [200, { ok: true, auth: !!S.auth, via: S.auth, reason: S.auth ? null : (S.reason || (S.pw ? "password" : "link")),
-                     password_set: S.pw, cmd: "kaskadctl setup link", ssh: "gokaskad → «Быстрая настройка»", name: "Kaskad PRO",
+                     password_set: S.pw, cmd: "kaskadctl setup link", ssh: "gokaskad → «Быстрая настройка»", name: "goKaskad K-3",
                      login: S.auth ? "admin" : null, expires_in: Math.max(0, Math.round(S.expires - NOW())) }];
     }
     if (path === "login") {

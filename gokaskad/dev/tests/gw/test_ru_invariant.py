@@ -415,6 +415,22 @@ def oracle_names_past_exits(cfg, goes_direct):
     return bad
 
 
+def oracle_legs_dns(cfg):
+    """T-25: the outbounds that dial a name by the node's resolver when xray's DNS (the pool) gave nothing — a
+    ``freedom`` whose domainStrategy is not Force* (xray 26.3.27 proxy/freedom: a failed lookup then dials the DOMAIN);
+    only «direct» may (the rules of those who go directly), and no balancer may fall back to it or take it by its
+    selector. [] — fine."""
+    bad = []
+    for ob in cfg.get("outbounds") or []:
+        st = (ob.get("settings") or {}).get("domainStrategy") or "AsIs"
+        if ob.get("protocol") == "freedom" and ob.get("tag") != "direct" and not st.startswith("ForceIP"):
+            bad.append("%s: %s" % (ob.get("tag"), st))
+    for b in (cfg.get("routing") or {}).get("balancers") or []:
+        if b.get("fallbackTag") == "direct" or any("direct".startswith(p) for p in b.get("selector") or []):
+            bad.append("balancer %s: takes «direct»" % b.get("tag"))
+    return bad
+
+
 def oracle_dnsmasq_ru(text, direct_ok=False):
     """The lines of dnsmasq's config (the text written on the disk) that send some names past the pool —
     ``server=/<names>/<upstream>`` with an upstream other than the pool (``#``: the default servers); a shared
@@ -457,6 +473,58 @@ def oracle_dns_dnat(rules, direct_port):
         if "meta mark set" in text and not m:
             marked_by_map = bool(re.search(r"\bmeta mark set ip saddr map @%s$" % net.MAP, text)) \
                 and text.count("meta mark set") == 1
+    return out
+
+
+def oracle_dnsru(text, direct, others):
+    """3.3.7.25 (B1-a): the config of kaskad-gw-dnsru as written on the disk — the lines that send a name past the pool
+    other than a name of the list «напрямую» (``direct``; ``others`` — the names of the block and of «всегда через выход»,
+    which must never be among them): a shared ``server=`` other than the pool, a ``server=/<names>/<upstream>`` with an
+    upstream other than the pool and «#» (the default servers) naming a name out of ``direct`` or in ``others``; no
+    ``no-resolv``. [] — fine."""
+    out = []
+    lines = text.splitlines()
+    if "no-resolv" not in lines:
+        out.append("dnsru: no no-resolv")
+    allowed = set(direct) - set(others)
+    for ln in lines:
+        if ln.startswith("server=/"):
+            body, up = ln[len("server=/"):].rsplit("/", 1)
+            if up in (POOL_DNS, "#"):
+                continue
+            bad = [n for n in body.split("/") if n not in allowed]
+            if bad:
+                out.append("dnsru: %s past the pool to %s" % (bad[:3], up))
+        elif ln.startswith("server=") and ln[len("server="):] != POOL_DNS:
+            out.append("dnsru: shared %s" % ln)
+    return out
+
+
+def oracle_dnsru_dnat(rules, port):
+    """3.3.7.25 (B1-a): the chain gw_dns as nft gets it — a query DNATed to kaskad-gw-dnsru (``port``) only by its PERSON:
+    a rule naming gw_rd as its source, or matching the mark 0x201 right after the mark was read from gw_rx (in the same
+    scope: the block of gw_aaaa or the whole chain) — and every such rule behind the gate gw_dnsru. Any other way a name
+    of the list of a person «всё через выход» meets the direct upstream. [] — fine."""
+    out = []
+    last = {}
+    for text in rules or []:
+        scope = "aaaa" if "ip saddr @gw_aaaa " in text else ""
+        m = DNAT_TO.search(text)
+        ms = re.search(r"\bmeta mark set ip saddr map @(\w+)$", text)
+        if ms and not m:
+            last[scope] = ms.group(1)
+            if not scope:
+                last["aaaa"] = ms.group(1)
+            continue
+        if not m or int(m.group(1)) != port:
+            continue
+        if "dport @%s " % net.DNSRU not in text:
+            out.append("gw_dns: to kaskad-gw-dnsru past the gate: %s" % text)
+        if "ip saddr @%s " % net.RD in text:
+            continue
+        if MARK_IS.findall(text) == ["0x%x" % exits.MARK_DIRECT] and last.get(scope) == net.RX:
+            continue
+        out.append("gw_dns: to kaskad-gw-dnsru not by its person: %s" % text)
     return out
 
 
@@ -638,6 +706,8 @@ class InvariantTest(B7Case):
         direct = exits.direct_needed(st, dec.get("policy"))
         text, _ = dns.text_of(st, via_pool=usable, direct=direct)                      # as gw/ops.py calls dns.apply
         dtext = dns.direct_text_of(st, usable) if direct else ""          # 3.3.7.2: the second dnsmasq — apply alike
+        rtext = dns.ru_text_of(st, usable) if dns.ru_wanted(st) else ""   # 3.3.7.25: kaskad-gw-dnsru — apply alike
+        grp = rapply.groups(st) or {}
         gw_dns = dict(net.rules(st, p))["gw_dns"]
         drawn_exits = [o["tag"] for o in cfg.get("outbounds") or [] if str(o.get("tag")).startswith(("gx-", "gr-"))]
         dns_int = [r for r in cfg["routing"]["rules"] if "gw-dns-int" in (r.get("inboundTag") or [])]
@@ -645,14 +715,19 @@ class InvariantTest(B7Case):
                 "route_direct": oracle_route_direct(cfg),
                 "dns_route": oracle_dns_route(cfg, oracle_someone_direct(st, True)),
                 "names_past": oracle_names_past_exits(cfg, goes), "names_checked": oracle_names_checked(cfg, goes),
+                "legs_dns": oracle_legs_dns(cfg),                                       # T-25: the legs ForceIPv4
                 "no_exits": not drawn_exits, "dns_int": (dns_int[0].get("outboundTag") if dns_int else None),
                 # 3.3.7.2 (SEC-3371 Б-2): kaskad-dns — the pool only, with or without a device «напрямую»; the direct
                 # upstream only in kaskad-gw-dnsdirect, and gw_dns sends there by the mark 0x201 of gw_route alone
                 "dnsmasq_ru": oracle_dnsmasq_ru(text, False)
                 + (oracle_dnsmasq_ru(dtext, oracle_someone_direct(st, False)) if dtext else [])
                 + oracle_dns_dnat(gw_dns, dns.PORT_DIRECT)
+                + (oracle_dnsru(rtext, grp.get("direct") or [], (grp.get("block") or []) + (grp.get("force") or []))
+                   if rtext else [])
+                + oracle_dnsru_dnat(gw_dns, dns.PORT_RU)
                 + oracle_dns_ports_closed(dict(net.rules(st, p))["gw_pre"], net.addr.dns_ip(st),
-                                          (dns.PORT, dns.PORT_DIRECT)),
+                                          (dns.PORT, dns.PORT_DIRECT) + ((dns.PORT_RU,) if "dnsru" in p else ())),
+                "dnsru": bool(rtext) and "dnsru" in p and bool(p["rd"]),
                 "dns_split": bool(dtext) and any(m != exits.MARK_DIRECT for m in p["elems"].values()),
                 "rd": list(p["rd"] or []), "ruonly": list(p["ruonly"] or []),
                 "rx": dict(p.get("rx") or {}), "rx_text": net.rx_elements(st, p),     # Q2: gw_rx
@@ -670,7 +745,7 @@ class InvariantTest(B7Case):
         # by the node's resolver (xray: only the servers of the exits and the probe; dnsmasq: only the pool) and the
         # DNS of xray and dnsmasq routed to the exits. «Россия напрямую» lets Russia go directly — not the names of
         # everyone on that path (a foreign name of a ru_direct person goes through the exit), so no name at all
-        for k in ("ru_dns", "dnsmasq_ru", "dns_route", "names_past"):
+        for k in ("ru_dns", "dnsmasq_ru", "dns_route", "names_past", "legs_dns"):
             if got[k]:
                 bad.append("DNS past the pool — %s: %s" % (k, got[k][:3]))
         by_login = oracle_users(st["gateway"]["devices"])
@@ -720,7 +795,7 @@ class InvariantTest(B7Case):
         rnd = random.Random(SEED)
         seen = {"allowed_direct": 0, "denied": 0, "ruonly": 0, "vless": 0, "hy2": 0, "block": 0, "by_name": 0, "group": 0,
                 "per_conn": 0, "no_exits_block": 0, "no_exits_direct": 0, "numgen": 0, "elem_direct": 0, "dns_split": 0,
-                "names_closed_vless": 0, "names_closed_socks": 0, "names_closed_hy2": 0}
+                "names_closed_vless": 0, "names_closed_socks": 0, "names_closed_hy2": 0, "dnsru": 0}
         for i in range(N):
             st = self.random_state(rnd)
             got = self.drawn(st, rnd)
@@ -730,6 +805,7 @@ class InvariantTest(B7Case):
             seen["numgen"] += bool(got["numgen"])
             seen["elem_direct"] += exits.MARK_DIRECT in got["elems"].values()
             seen["dns_split"] += got["dns_split"]      # the second dnsmasq and a device of the kernel not «напрямую»
+            seen["dnsru"] += got["dnsru"]              # 3.3.7.25: kaskad-gw-dnsru drawn and someone in gw_rd
             if got["no_exits"]:          # REV-337-final-sec З-1, Д-2: no exit drawn — the DNS of xray by its users
                 seen["no_exits_" + ("direct" if got["dns_int"] == "direct" else "block")] += 1
                 # Д-1: the DNS goes directly and someone of xray does not — the names of that one stay closed; the
@@ -757,7 +833,8 @@ class InvariantTest(B7Case):
         self.assertGreater(seen["denied"], N // 5, seen)
         self.assertGreater(seen["allowed_direct"], N // 10, seen)
         for k in ("ruonly", "vless", "hy2", "block", "by_name", "group", "per_conn", "no_exits_block", "no_exits_direct",
-                  "numgen", "elem_direct", "dns_split", "names_closed_vless", "names_closed_socks", "names_closed_hy2"):
+                  "numgen", "elem_direct", "dns_split", "names_closed_vless", "names_closed_socks", "names_closed_hy2",
+                  "dnsru"):
             self.assertGreater(seen[k], 0, (k, seen))
 
     def test_the_oracle_of_the_permission_is_the_node_s(self):
@@ -790,14 +867,14 @@ class InvariantTest(B7Case):
             rl = rapply.dnsmasq_lines(st, nftset=nftset)
             return dns.conf_text(st, via_pool, direct, filter_aaaa, rl), rl
 
-        def all_direct(st):                       # every client to the dnsmasq with 1.1.1.1
-            return [r.replace(":%d" % dns.PORT, ":%d" % dns.PORT_DIRECT) for r in real_rules(st)]
+        def all_direct(st, p=None):               # every client to the dnsmasq with 1.1.1.1
+            return [r.replace(":%d" % dns.PORT, ":%d" % dns.PORT_DIRECT) for r in real_rules(st, p)]
 
-        def no_mark(st):                          # the rule of the direct dnsmasq without its mark
-            return [re.sub(r"meta mark 0x201 ", "", r) for r in real_rules(st)]
+        def no_mark(st, p=None):                  # the rule of the direct dnsmasq without its mark
+            return [re.sub(r"meta mark 0x201 ", "", r) for r in real_rules(st, p)]
 
-        def own_mark(st):                         # 0x201 put by the chain itself, not by gw_route
-            rs = real_rules(st)
+        def own_mark(st, p=None):                 # 0x201 put by the chain itself, not by gw_route
+            rs = real_rules(st, p)
             return [rs[0].replace("meta mark set ip saddr map @%s" % net.MAP, "meta mark set 0x201")] + rs[1:]
         real_net_rules = net.rules
 
@@ -811,6 +888,34 @@ class InvariantTest(B7Case):
             self.assertGreater(self.leaks(plant, SEED + 11, allowed=False) + self.leaks(plant, SEED + 12, allowed=True),
                                0, plant)
         self.assertEqual(self.leaks(mock.patch.object(dns, "text_of", real_text), SEED + 11), 0)
+
+    def test_a_planted_dnsru_leak_is_caught(self):
+        """3.3.7.25 (B1-a): the forms of «the names of a person «всё через выход» meet the direct upstream because of
+        kaskad-gw-dnsru» are red: variant Б (the direct lines in the shared kaskad-dns), the DNAT for everyone (not by
+        gw_rd), the DNAT past the gate, a name of «всегда через выход» sent directly, a shared direct upstream in it."""
+        real_text, real_ru_rules, real_lines, real_ru_text = dns.text_of, net.dnsru_rules, dns.ru_lines, dns.ru_text_of
+
+        def variant_b(st, via_pool, direct=None, filter_aaaa=True, nftset=True):
+            text, rl = real_text(st, via_pool, direct, filter_aaaa, nftset)
+            return text + "\n".join(real_lines(st, via_pool)) + "\n", rl
+
+        def everyone(st, p, port, scope=""):
+            return [r.replace("ip saddr @%s " % net.RD, "ip saddr @gw_nets ") for r in real_ru_rules(st, p, port, scope)]
+
+        def no_gate(st, p, port, scope=""):
+            return [r.replace(" dport @%s " % net.DNSRU, " dport 53 ") for r in real_ru_rules(st, p, port, scope)]
+
+        def force_direct(st, via_pool, g=None):
+            grp = rapply.groups(st) or {}
+            return real_lines(st, via_pool, g) + ["server=/%s/1.1.1.1" % n for n in (grp.get("force") or [])[:2]]
+
+        def shared(st, via_pool, filter_aaaa=True, nftset=True, aaaa=False):
+            return real_ru_text(st, via_pool, filter_aaaa, nftset, aaaa) + "server=1.1.1.1\n"
+        for plant in (mock.patch.object(dns, "text_of", variant_b), mock.patch.object(net, "dnsru_rules", everyone),
+                      mock.patch.object(net, "dnsru_rules", no_gate), mock.patch.object(dns, "ru_lines", force_direct),
+                      mock.patch.object(dns, "ru_text_of", shared)):
+            self.assertGreater(self.leaks(plant, SEED + 21, allowed=True), 0, plant)
+        self.assertEqual(self.leaks(mock.patch.object(dns, "text_of", real_text), SEED + 21, allowed=True), 0)
 
     def test_a_planted_leak_is_caught(self):
         # the invariant is not blind: the forms the syntactic guard misses (REV-s1-b7 №3, -sec Н-1) are red here by
@@ -874,6 +979,19 @@ class InvariantTest(B7Case):
                 self.assertGreater(self.leaks(mock.patch.object(mod, name, plant), seed, allowed=allowed), 0,
                                    (plant.__name__, allowed))
         self.assertEqual(self.leaks(mock.patch.object(xray, "dns_config", real_dns), SEED + 7, allowed=True), 0)
+
+    def test_a_planted_leg_dns_leak_is_caught(self):
+        # T-25: the legs as before (UseIPv4 of the parser — ``seal_legs`` off) are red with and without the permission,
+        # the oracle and the code's own ``xray.freedom_leaks`` alike; the real render — green
+        dec = exits.decision(self.base, pool_exits=self.pool)
+        self.assertEqual(xray.freedom_leaks(xray.render(self.base, self.sec, self.pool, (), dec)), [])
+        before = mock.patch.object(xray, "seal_legs", lambda cfg: cfg)
+        for allowed, seed in ((False, SEED + 8), (True, SEED + 9)):
+            self.assertGreater(self.leaks(before, seed, allowed=allowed), 0, allowed)
+        with before:
+            cfg = xray.render(self.base, self.sec, self.pool, (), dec)
+        self.assertTrue(oracle_legs_dns(cfg))
+        self.assertEqual(xray.freedom_leaks(cfg), ["outbound:" + e["tag"] for e in self.pool if e.get("kind") == "awg"])
 
     def test_the_probe_a_of_the_review_is_red(self):
         # опыт A проверяльщика (REV-s1-kt1a-sec С-1): the consent, everybody «всё через выход», the exits down — a server

@@ -25,7 +25,7 @@ import sys
 import tempfile
 import unittest
 
-from tests.fakes_gw import parser_source
+from tests.fakes_gw import parser_source, strip_xcount_marks, strip_xray_fence, unseal_legs, unseal_legs_text
 from tests.test_tt_x1 import link_of
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -151,6 +151,13 @@ class PlainByteForByteTest(unittest.TestCase):
         doc["support"]["levels"].pop("tt", None)
         new["issue"] = json.dumps(doc, sort_keys=True, ensure_ascii=False)
         old["issue"] = json.dumps(json.loads(old["issue"]), sort_keys=True, ensure_ascii=False)
+        new["xray"], n = strip_xcount_marks(new["xray"])  # 3.3.7.23: the mark of the VLESS outbound with Vision (2e)
+        self.assertEqual(n, 1)
+        legs = unseal_legs(json.loads(new["xray"]))
+        new["xray"], n = unseal_legs_text(new["xray"])    # 3.3.7.25 T-25: the AmneziaWG legs ForceIPv4 (seal_legs)
+        self.assertEqual((n, legs >= 1), (legs, True))
+        new["nft"], n = strip_xray_fence(new["nft"])      # 3.3.7.26 REV-26 U-1: the fence of xray's user (gw_out three
+        self.assertEqual((n, strip_xray_fence(old["nft"])[1]), (5 * len(new["nft"]), 0))   # rules, gw_out6 two)
         for k in sorted(set(new) | set(old)):
             self.assertEqual(new.get(k), old.get(k), k)
 

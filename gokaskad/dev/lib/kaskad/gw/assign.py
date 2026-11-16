@@ -316,6 +316,19 @@ def _tier_index(grp, eid):
     return None
 
 
+def _down_since(grp, states, now):
+    """The moment the group lost its last usable exit: the latest ``since`` of its exits' states (the panel's rule for
+    «все выходы недоступны с …», exits-groups.js nowLine), not later than ``now``; no time known — ``now``."""
+    ts = [s.get("since") for e in _exits_of(grp) for s in [(states or {}).get(e)]
+          if isinstance(s, dict) and isinstance(s.get("since"), (int, float)) and not isinstance(s.get("since"), bool)
+          and s.get("since") > 0]
+    return min(max(ts), now) if ts else now
+
+
+def _exits_of(grp):
+    return [e for t in _tiers(grp) for e in t.get("exits") or []]
+
+
 def _last_step(grp, fail):
     return "last_direct" if (grp or {}).get("fail") == "direct" or fail == "direct" else "last_block"
 
@@ -345,6 +358,14 @@ def _clamp_group(gp, now):
     return out
 
 
+def _told_last(gp):
+    """HUNT-code 15.11 F1: the previous decision is a pins.json on the last step without ``last_since`` at all — a file
+    of an earlier version (it kept none; its collector told the feed the step) or one written while the step had no
+    devices (then a restart: the devices that come are not told — the exits' own events said they went down). The
+    collector's memory and a Decision always carry the key (``collect._prev_decision``, ``_empty_group``)."""
+    return isinstance(gp, dict) and gp.get("last_step") in ("block", "direct") and "last_since" not in gp
+
+
 def _night(grp, gp, node):
     nr = grp.get("night_rebalance") or {}
     loc = (node or {}).get("local")
@@ -363,7 +384,8 @@ def _night(grp, gp, node):
     return True
 
 
-def _group(gid, grp, devs, states, metrics, gp, node, now, moves, events):
+def _group(gid, grp, devs, states, metrics, gp, node, now, moves, events, told=False):
+    """``told`` — the group came on its last step from a pins.json without ``last_since`` (``_told_last``)."""
     tiers = _tiers(grp)
     si, sk = _klass(states, grp, seen=True)           # what the group stands on («unknown» as it was, §4.2)
     i, k = _klass(states, grp)                         # what a new device gets (never an «unknown» exit)
@@ -467,8 +489,17 @@ def _group(gid, grp, devs, states, metrics, gp, node, now, moves, events):
         ev = {"kind": "group_last_step", "group": gid, "role": grp.get("role", "abroad"), "step": step,
               "devices": n, "direct": len([s for s in steps.values() if s == "last_direct"])}
         if gp.get("last_since") is None and n:      # told once there are devices on it (none — nothing to tell)
-            gp["last_since"] = now
-            events.append(ev)
+            # 2h (stand 3.3.7.23): already on the last step with no time — a pins.json of an earlier version (it kept
+            # none) or a step that had no devices: since when its last exit went down, as the panel says («все выходы
+            # недоступны с …»), not the moment of this tick (the update). Once set it stays (idempotent)
+            gp["last_since"] = _down_since(grp, states, now) if was_last in ("block", "direct") else now
+            if not told:                            # a new step, or devices came on a step that had none
+                events.append(ev)
+            elif was_last != step:
+                # HUNT-code 15.11 F1: a pins.json of an earlier version (an update): its collector told the feed (and
+                # the bot's 🚫) this step already — nothing again, unless «при отказе» changed meanwhile (as below)
+                ev["why"] = "fail_changed"
+                events.append(ev)
         elif n and was_last in ("block", "direct") and was_last != step:
             # already on the last step, the owner changed «при отказе» (block <-> direct): the feed tells the step now
             # (KT3-3, К2-6 З-2) — the last line never says «нет интернета» while the devices go out directly
@@ -632,7 +663,8 @@ def assign(devices_by_group, states, policy, pins, metrics, node, now):
                     gp["steps"].pop(dev, None)
         else:
             devs = [d if isinstance(d, dict) else {"id": d} for d in (devices_by_group or {}).get(gid) or []]
-            _group(gid, grp, devs, states, metrics, gp, node, now, out["moves"], out["events"])
+            _group(gid, grp, devs, states, metrics, gp, node, now, out["moves"], out["events"],
+                   _told_last(old_groups.get(gid)))
         # the rows of «strength» of each tier (PLAN-order Ш2): in memory only — live.json shows them (``_clamp_group``
         # never carries them over, pins.json never keeps them: ``collect._pins_doc``, ``pins.normalize``)
         per_conn = bool(grp.get("per_connection")) and gid == P.MAIN

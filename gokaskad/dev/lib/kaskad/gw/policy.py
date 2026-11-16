@@ -655,6 +655,24 @@ def tier_label(grp, i, lang=None):
     return nm or tr("ep.name.tier", lang, n=i + 1)
 
 
+def now_tiers(tiers, held, active=None):
+    """LV9 (3.3.7.23, stand 2g): the ids of the tiers a FOREIGN group's devices are on NOW, in the order of the tiers —
+    those with a pin (``held`` — the group in pins.json / the decision) on one of their exits; ``active`` — the ids of
+    the active devices (only their pins; None — every pin). Nobody pinned (no devices, «по соединениям») — the working
+    tier of the collector (``active_tier``) when it is one of ``tiers``; else []. After an outage ``active_tier`` is back
+    on level 1 at once while the devices wait there for the return: one answer for «Схема», the card of «Выходы ›
+    Группы» and ``gw groups``. ``tiers`` — [{"id", "exits"}]."""
+    held = held if isinstance(held, dict) else {}
+    pins = held.get("pins") if isinstance(held.get("pins"), dict) else {}
+    on = set(p.get("exit") for did, p in pins.items()
+             if isinstance(p, dict) and (active is None or did in active))
+    tiers = [t for t in tiers or [] if isinstance(t, dict)]
+    now = [t.get("id") for t in tiers if any(e in on for e in t.get("exits") or [])]
+    if not now and any(t.get("id") == held.get("active_tier") for t in tiers):
+        now = [held["active_tier"]]
+    return now
+
+
 def _labels(grp):
     """The shown names of a group in both languages (a name equal to the default of «main» shows as the default)."""
     if grp.get("id") == MAIN and _default_name_of(grp):

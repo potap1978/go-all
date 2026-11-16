@@ -36,6 +36,7 @@ window.KASKAD_I18N_ADD_EN["sub-recipe"] = {
   "sr.app": "How the app will see it",
   "sr.appN": "{n} line|{n} lines",
   "sr.appDev": "Device to preview",
+  "sr.thisDev": "this device",
   "sr.ttl": "name",
   "sr.rowN": "line {n}",
   "sr.twin": "twin of line {n}",
@@ -51,5 +52,5 @@ window.KASKAD_I18N_ADD_EN["sub-recipe"] = {
   "sr.dirty": "Changes: {n}",
   "sr.stale": "The subscription was changed in another window. Refresh and make the edit again.",
   "sr.saveFail": "Could not save the subscription.",
-  "fmt.srDefTitle": "goKaskad PRO · {name}"
+  "fmt.srDefTitle": "goKaskad K-3 · {name}"
 };

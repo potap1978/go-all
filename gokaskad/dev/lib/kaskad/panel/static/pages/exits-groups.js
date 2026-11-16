@@ -517,18 +517,40 @@
 
   // ── карточка группы ─────────────────────────────────────────────────────────────────────────────────────────────
   function nowLine(g) {
-    // «сейчас: уровень N» — первый уровень с годным или ухудшенным выходом; нет — последний шаг (fail)
-    const i = g.tiers.findIndex((tr) => tr.exits.some((id) => { const r = rowOf(id); return r && r.enabled && (r.pstate === "ok" || r.pstate === "degraded"); }));
+    // «сейчас: уровень N» — уровни, где закреплены устройства группы (их ряды «N устройств»), как на «Схеме» и в
+    // kaskadctl gw groups (LV9, стенд 2g: после сбоя первый уровень снова годен, а устройства ждут возврата на другом);
+    // никого не закрепили — рабочий уровень сборщика (live.groups), без него — первый уровень с годным или ухудшенным
+    // выходом; нет и его — последний шаг (fail)
+    const on = g.tiers.map((tr, k) => (tr.exits.some((id) => { const r = rowOf(id); return !!r && typeof r.devices === "number" && r.devices > 0; }) ? tierLabel(tr, k) : null)).filter((x) => x !== null);
+    if (on.length) return U.chip(t("ep.nowTier", { n: on.join(", ") }), "success");
+    const lg = K.liveMark ? K.liveMark("groups") : null, lv = lg && g.id && lg[g.id] && typeof lg[g.id] === "object" ? lg[g.id] : null;
+    let i = lv && lv.active_tier ? g.tiers.findIndex((tr) => tr.id === lv.active_tier && tr.exits.length) : -1;
+    if (i < 0) i = g.tiers.findIndex((tr) => tr.exits.some((id) => { const r = rowOf(id); return r && r.enabled && (r.pstate === "ok" || r.pstate === "degraded"); }));
     if (i >= 0) return U.chip(t("ep.nowTier", { n: tierLabel(g.tiers[i], i) }), "success");
-    if (!g.tiers.some((tr) => tr.exits.length)) return null;
+    // HUNT-user U-7: a group with no exit and devices on it — red, as «все выходы недоступны» (the empty «Основная» had
+    // no mark while its 5 devices had no internet); with no device — nothing to say
+    if (!g.tiers.some((tr) => tr.exits.length)) { const n = devicesIn(g, true); return n ? U.chip(K.tn(g.fail === "direct" ? "ep.nowEmptyDirect" : "ep.nowEmpty", n), "danger") : null; }
     // «… — с ЧЧ:ММ» (не сегодня — с датой, REV-s1-t8m П-3): последняя смена состояния среди выходов группы (с неё не
-    // осталось ни одного годного)
-    let since = 0;
-    g.tiers.forEach((tr) => tr.exits.forEach((id) => { const r = rowOf(id); if (r && typeof r.since === "number" && r.since > since) since = r.since; }));
+    // осталось ни одного годного); выключенный для шлюза — без своего времени (его since — проверок до выключения,
+    // HUNT-user U-7: «с 13.11» у выключенного сейчас), как в карточке выхода
+    // one rule with the devices' marks (K.groupDownSince, REV-26-user З-2/П-1): the collector's step time when later
+    const since = K.groupDownSince(g.id, lv && lv.since);
     const direct = g.fail === "direct";
     return U.chip(since ? t(direct ? "ep.nowDirectSince" : "ep.nowBlockSince", { t: K.fmtTs(since) }) : t(direct ? "ep.nowDirect" : "ep.nowBlock"), "danger");
   }
-  function devicesIn(g) { let n = 0; g.tiers.forEach((tr) => tr.exits.forEach((id) => { const r = rowOf(id); if (r && r.devices) n += r.devices; })); return n; }
+  // устройства группы — по маршруту, как в CLI (FIND-scheme LV14): net.group (зарубежная) / ru_net.group (российская) из
+  // «Пользователей»; у группы на последнем шаге закреплений нет, а устройства есть. Пока «Пользователи» не пришли — по
+  // закреплениям выходов. on — only the devices that are on (the red «нет выходов — N устройств», REV-26-user П-2: a
+  // paused device or person is a choice, not «без выхода в интернет»)
+  function devicesIn(g, on) {
+    const p = K.R.people && K.R.people.loaded && K.R.people.data ? K.R.people.data : null;
+    if (p && Array.isArray(p.devices)) {
+      const ru = (g.role || "abroad") === "ru";
+      const off = on ? new Set((Array.isArray(p.users) ? p.users : []).filter((u) => u && u.enabled === false).map((u) => u.id)) : null;
+      return p.devices.filter((d) => { const n = ru ? d.ru_net : d.net; return !!n && n.group === g.id && !(on && (d.enabled === false || off.has(d.user))); }).length;
+    }
+    let n = 0; g.tiers.forEach((tr) => tr.exits.forEach((id) => { const r = rowOf(id); if (r && r.devices) n += r.devices; })); return n;
+  }
   function countExits(g) { return g.tiers.reduce((s, tr) => s + tr.exits.length, 0); }
 
   // Шапка свёрнутой строки (UI-A2; HANDOFF r3: gx-xc строкой 64): кнопка с именем растянута на всю шапку (::after) —
@@ -613,6 +635,59 @@
     card.replaceChildren(...kids.filter(Boolean));
     if (f.list.length) f.sb.setList(f.listText); else f.sb.refresh();
     refreshButtons();
+    card.querySelectorAll(".ko-blk").forEach(koFit);
+  }
+  // таблица уровней (владелец 14.11, styles.css ko-blk): «Выход» — шириной самого длинного имени таблицы и типа под ним
+  // (--ko-nw), «Нода» — самой широкой ячейки, не шире 18rem (--ko-dw); подписи шапки — не уже своих слов. Ширины —
+  // текста одной строкой (ko-fit на время замера), а не колонок. Заново — после шрифтов, когда блок стал видим или сменил
+  // ширину (ResizeObserver) и когда адрес ноды показали или скрыли (режим стрима); замер — в следующем кадре: он меняет
+  // ширину блока («ResizeObserver loop» в обратном вызове).
+  // Узкая часть и телефон (шапки колонок нет) — не мерим. Строка с «было: …» под именем — без типа (не прыгает при правке)
+  // Review 3.3.7.23: «Выход» is at most 30rem — one 100-character name does not stretch the column, it wraps to the
+  // second line, whole in the title. The measure and the new widths go without transitions (ko-still until the style
+  // flush): under «reduce motion» the global rule (1 ms, property all) made a max-width / grid-template-columns
+  // transition of every row on every redraw. Cards are built detached — measured again once inserted (renderAll,
+  // renderRuCards); one node-address observer per block
+  let koRo = null;
+  const KO_NW_MAX = 30;                                  // rem
+  function koFit(box) {
+    const fit = () => {
+      const ch = box.isConnected ? box.querySelector(":scope > .ko-ch") : null;
+      if (!ch || !ch.getClientRects().length) return;
+      const tw = (e) => { if (!e || !e.getClientRects().length) return 0; const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().width; };
+      const bw = (e) => (e && e.getClientRects().length ? e.getBoundingClientRect().width : 0);
+      box.classList.add("ko-fit", "ko-still");
+      let nw = tw(ch.children[1]), dw = tw(ch.children[2]);
+      box.querySelectorAll(".kk-eg-exit").forEach((r) => {
+        const n = r.querySelector(":scope > .kk-eg-exit__n");
+        const dirty = r.classList.contains("is-dirty");   // точка правки перед именем (b::before, 6 + 6 px) — в Range не входит
+        if (n) nw = Math.max(nw, tw(n.querySelector(":scope > b")) + (dirty ? 12 : 0), dirty ? 0 : tw(n.querySelector(":scope > .gx-desc")));
+        dw = Math.max(dw, bw(r.querySelector(":scope > .ko-node")));
+      });
+      box.classList.remove("ko-fit");
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const v = [Math.ceil(Math.min(nw, KO_NW_MAX * rem) + 1) + "px", Math.ceil(Math.min(dw, 18 * rem) + 1) + "px"];
+      if (box.style.getPropertyValue("--ko-nw") !== v[0]) box.style.setProperty("--ko-nw", v[0]);
+      if (box.style.getPropertyValue("--ko-dw") !== v[1]) box.style.setProperty("--ko-dw", v[1]);
+      void box.offsetWidth;                              // style flush with the new widths, still without transitions
+      box.classList.remove("ko-still");
+    };
+    let raf = 0;
+    const later = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; fit(); }); };
+    fit();
+    if (typeof ResizeObserver === "function") {
+      if (!koRo) koRo = new ResizeObserver((es) => es.forEach((e) => { const b = e.target;
+        if (!b.isConnected) koRo.unobserve(b); else if (b.__koLater) b.__koLater(); }));
+      box.__koLater = later;
+      koRo.observe(box);
+    }
+    // режим стрима: адрес ноды показали «глазом» (или он скрылся сам) — ячейка другой ширины, колонка — по ней
+    if (typeof MutationObserver === "function") {
+      if (box.__koMo) box.__koMo.disconnect();
+      box.__koMo = new MutationObserver(later);
+      box.__koMo.observe(box, { subtree: true, attributes: true, attributeFilter: ["data-sec-shown"] });
+    }
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
   }
   // правка формы, после которой карточка собирается заново: прежний «что изменится» устарел
   const edited = (gid) => { layoutTouch(gid); renderCard(gid); const f = forms[gid]; if (f && f.sb && !f.list.length) f.sb.update(); };
@@ -655,8 +730,9 @@
   }
   // Р-Г9 (SPEC-stage1-exit-groups §5): адреса сайтов узел узнаёт через «Основную» (один DNS на всех, gw-all); она лежит
   // и её последний шаг — блок — gw-all берёт лучший выход следующей зарубежной группы (assign.gw_all), и только когда
-  // недоступны и они — DNS молчит: российские сайты по имени не открываются даже при «Россия напрямую» и у людей
-  // российских групп; кроме xray-устройств российской группы с прокси-выходом — им имя разрешает роутер (§4.4).
+  // недоступны и они — DNS молчит. 3.3.7.25 (B1-a, вариант В): имена списков «напрямую» тем, чей российский трафик
+  // идёт с узла (gw_rd, gw_rx 0x201), отвечает свой dnsmasq kaskad-gw-dnsru — напрямую с узла; остальным и всем
+  // xray-устройствам — как было; xray-устройствам российской группы с прокси-выходом имя разрешает роутер (§4.4).
   // Строка — у «Основной» (по её черновику) и у российской группы (по сохранённой «Основной»)
   function dnsLine(gid, g) {
     if (gid === "main") return g.fail === "block" ? t("ep.dnsMainBlock") : "";
@@ -2855,6 +2931,7 @@
     // фоновое обновление переставило строки — они переезжают плавно (flipPrep); после перерисовки блока ядра (микрозадача)
     const play = cardsBox && cardsBox.isConnected ? flipPrep(cardsBox) : null, back = cardsBox ? focusKeep(cardsBox) : null;
     if (cardsBox) cardsBox.replaceChildren(...cardsOf(p, false).concat([ruLinkRow()]).filter(Boolean));
+    if (cardsBox) cardsBox.querySelectorAll(".ko-blk").forEach(koFit);        // built detached — measure now
     if (back) back();
     if (play) Promise.resolve().then(play);
     renderRuCards();
@@ -3467,6 +3544,7 @@
     const p = pol();
     if (!p || !ruCardsBox) return;
     ruCardsBox.replaceChildren(...cardsOf(p, true));
+    ruCardsBox.querySelectorAll(".ko-blk").forEach(koFit);
   }
   function buildRu(root, o) {
     const phone = !!(o && o.phone);

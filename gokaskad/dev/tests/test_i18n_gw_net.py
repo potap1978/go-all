@@ -157,8 +157,7 @@ class LiveEnglishTest(LiveCase):
             self.assertEqual(doc["events"][-1]["text"], "Protocol %s is down" % title)
             self.assertIn("Protocol %s is down" % title, doc["gateway"]["problems"])
             self.assertIn({"kind": "gw_inbound", "detail": "Protocol %s is down" % title}, doc["gateway"]["issues"])
-            self.assertEqual(live.NO_POOL_TEXT, "No exit in the pool is working: clients routed through exits are "
-                                                "blocked")
+            self.assertEqual(live.NO_POOL_TEXT, "No exit is working: devices routed through exits are blocked")
         with use_lang("ru"):
             doc, _ = live.read()
             self.assertEqual(doc["events"][-1]["text"], ev["text"])        # the same object: nothing to say again
@@ -265,7 +264,7 @@ class NetEnglishTest(unittest.TestCase):
             h = {"id": "xray", "decision": {"table": "51820", "dev": "wg0"},
                  "culprits": [{"pref": 3999, "text": "not from all fwmark 0xca6c lookup 51820"}]}
             self.assertEqual(net.hijack_text(h), "a foreign rule “3999: not from all fwmark 0xca6c lookup 51820” "
-                                                 "stands above the Kaskad rules: packets of the path through xray "
+                                                 "stands above the goKaskad K-3 rules: packets of the path through xray "
                                                  "(mark 0x200) go to table 51820 (dev wg0)")
             self.assertEqual(net._class_text("leg:3"), "packets of AmneziaWG leg kawg3 (mark 0x103)")
         with use_lang("ru"):

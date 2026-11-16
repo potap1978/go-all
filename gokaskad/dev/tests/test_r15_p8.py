@@ -96,23 +96,28 @@ class PreviewThenGiveTest(NetCase):
         self.assert_hard(self.tv)
 
     def test_s3_give_inside_the_window(self):
-        """«Выдать» в окне (51826) → откат: Телефон жёсткий; повтор — жёсткий и назван (П-2 A→B→A: безопасная
-        сторона)."""
+        """«Выдать» в окне (51826) → откат: Телефон жёсткий; повтор 51826 — его файл несёт 51826: не назван, пометка
+        снята (3.3.7.25 E-a; до неё — «безопасная сторона» REV-3315-p4 П-2 A→B→A). Ноутбук и ТВ (51820) — жёсткие."""
         self.f7()
         r = self.put()
         self.give()
         self.expire(r)
         self.assert_hard(self.phone)
         r = self.put()
-        self.assertIn("Телефон", r["text"])
-        self.assert_hard(self.phone)
+        self.assertNotIn("Телефон", r["text"])
+        self.assertNotIn(self.phone, self.marks())
+        self.assert_hard(self.laptop)
+        self.assert_hard(self.tv)
 
     def test_s4_no_give(self):
+        """F7 (51826) → откат → повтор 51826: файл Телефона из F7 несёт 51826 — не назван (3.3.7.25 E-a)."""
         self.f7()
         self.expire(self.put())
-        r = self.put()
-        self.assertIn("Телефон", r["text"])
         self.assert_hard(self.phone)
+        r = self.put()
+        self.assertNotIn("Телефон", r["text"])
+        self.assertNotIn(self.phone, self.marks())
+        self.assert_hard(self.laptop)
 
     def test_s6_a_stale_note(self):
         self.f7()

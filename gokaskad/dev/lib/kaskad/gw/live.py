@@ -324,19 +324,39 @@ def _num(v, lang):
     return fmt_num(v, lang, digits=0 if float(v).is_integer() else 1)
 
 
-def _clock(ts):
-    """HH:MM of ``ts`` on the server's clock (KASKAD_TZ, kaskad.tz — SE §3.7); without it — UTC+03:00."""
+def _local(ts):
+    """struct_time of ``ts`` on the server's clock (KASKAD_TZ, kaskad.tz — SE §3.7); without it — UTC+03:00; None —
+    no time."""
     if isinstance(ts, bool) or not isinstance(ts, (int, float)):
-        return ""
+        return None
     try:
         from .. import tz as ktz
-        t = ktz.local(ts)
+        return ktz.local(ts)
     except (ImportError, AttributeError, TypeError, ValueError, OSError, OverflowError):
         try:
-            t = time.gmtime(ts + _TZ_FALLBACK)
+            return time.gmtime(ts + _TZ_FALLBACK)
         except (ValueError, OSError, OverflowError):
-            return ""
-    return "%02d:%02d" % (t.tm_hour, t.tm_min)
+            return None
+
+
+def _clock(ts):
+    """HH:MM of ``ts`` on the server's clock (KASKAD_TZ, kaskad.tz — SE §3.7); without it — UTC+03:00."""
+    t = _local(ts)
+    return "%02d:%02d" % (t.tm_hour, t.tm_min) if t is not None else ""
+
+
+def _clock_day(ts, now=None):
+    """``_clock`` of ``ts``; another day than ``now`` on the same clock — with the date, as the panel's fmtTs: ru
+    «14.11, 11:39», en «Nov 14, 11:39»; another year — with it (2h, stand 3.3.7.23: CLI «с 23:35» for a step since
+    the day before)."""
+    t, n = _local(ts), _local(time.time() if now is None else now)
+    if t is None:
+        return ""
+    hm = "%02d:%02d" % (t.tm_hour, t.tm_min)
+    if n is None or tuple(t[:3]) == tuple(n[:3]):
+        return hm
+    import datetime
+    return "%s, %s" % (fmt_date(datetime.date(t.tm_year, t.tm_mon, t.tm_mday), short=t.tm_year == n.tm_year), hm)
 
 
 def _dur(seconds, lang):

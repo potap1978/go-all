@@ -250,9 +250,10 @@ def wait_end(timeout):
         time.sleep(0.1)
 
 
-def public(st):
+def public(st, place=None):
     """The state for the window — never the hash of the id, the pid or a secret; the words of a code — in the language
-    of the request (flow.text)."""
+    of the request (flow.text). ``place`` — "panel": the window there offers «Удалить ноду» of a record that refused
+    (its words say to press it); None — the wizard's window, which has no such dialog."""
     o = st.get("opts") or {}
     out = {"step": st.get("step"), "phase": st.get("phase"), "waiting": bool(st.get("waiting")),
            "host": o.get("host"), "port": o.get("port"), "auth": o.get("auth"), "lines": list(st.get("lines") or []),
@@ -261,9 +262,16 @@ def public(st):
               "reason", "message", "error", "was"):
         if st.get(k) is not None:
             out[k] = st[k]
+    # stand 3.3.7.23 §5e: a refusal by Kaskad's own record of the address (flow._same_host: NodeError.record, never a
+    # detail a node wrote) — its id, so the window can offer «Удалить ноду» (the panel's dialog of that node, with its
+    # own choice and confirmation); review 3.3.7.23 (b, e): its words — by that record and the place, not the detail
+    rec = st.get("record") if st.get("step") == "refused" else None
+    rec = rec if isinstance(rec, str) and re.match(r"\An-[0-9a-f]{8}\Z", rec) else None
     if st.get("code"):
-        out["text"] = flow.text(st["code"], st.get("detail") or {}) if st["code"] != "E_USAGE" else \
-            (st.get("message") or "")
+        out["text"] = flow.text(st["code"], st.get("detail") or {}, rec=(place or True) if rec else None) \
+            if st["code"] != "E_USAGE" else (st.get("message") or "")
+    if rec:
+        out["record"] = rec
     ring = stage(session=st)
     if ring is not None:
         out["ring"] = ring
@@ -391,8 +399,10 @@ def what_opts(v, facts):
     have = (facts or {}).get("products") or {}
     for p in prods:
         if have.get(p):
-            raise KaskadError(flow.text("E_PRODUCT_PRESENT", {"product": p, "version": have[p], "mode": "?"}),
-                              code=USAGE)
+            d = {"product": p, "version": have[p], "mode": "?"}
+            if (facts or {}).get("take_no"):        # review 3.3.7.23 (d): its exits cannot be taken — no such advice
+                d["take"] = "no"
+            raise KaskadError(flow.text("E_PRODUCT_PRESENT", d), code=USAGE)
     ga_mode = v.get("ga_mode") if "goamnezia" in prods else None
     gv_mode = v.get("gv_mode") if "govless" in prods else None
     if "goamnezia" in prods:
@@ -778,7 +788,8 @@ def session_main(runner=None):
     except (_Cancel, KeyboardInterrupt) as e:
         end = {"step": "cancelled", "reason": getattr(e, "why", None) or sess.cancel or "cancelled"}
     except flow.NodeError as e:
-        end = {"step": "refused", "code": result.clean(e.ncode, 40), "detail": _detail(e.detail)}
+        end = {"step": "refused", "code": result.clean(e.ncode, 40), "detail": _detail(e.detail),
+               "record": getattr(e, "record", None)}
     except KaskadError as e:
         if sess.cancel:
             end = {"step": "cancelled", "reason": sess.cancel}

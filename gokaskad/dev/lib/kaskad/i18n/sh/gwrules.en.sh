@@ -57,5 +57,5 @@ M_en_GWR_RF_ENV_OK='Russian sites direct is on (KASKAD_CONFIRM_NOT_RF=1: confirm
 M_en_GWR_RF_ENV_BAD='KASKAD_CONFIRM_NOT_RF=%s is not a confirmation (exactly 1 is): Russian sites direct is not on, all via exit.'
 M_en_GWR_RF_ENV_OLD='KASKAD_CONFIRM_NOT_RF counts only at the first install: confirm in menu 17 → 8 or in the panel (“Routing rules”).'
 M_en_GWR_RF_ENV_NOORGS='could not read the list of ⚠RU organizations — no consent written'
-M_en_GWR_RF_UNREAD='Could not read the list of ⚠RU organizations (the registry is broken) — no consent written. Update Kaskad.'
+M_en_GWR_RF_UNREAD='Could not read the list of ⚠RU organizations (the registry is broken) — no consent written. Update goKaskad K-3.'
 M_en_GWR_RF_ENV_FAIL='[ERROR] Russian sites direct is not on (KASKAD_CONFIRM_NOT_RF=1): %s'

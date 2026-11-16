@@ -19,7 +19,7 @@ import time
 from .. import util
 from ..errors import KaskadError
 from ..i18n import get_lang, tr
-from ..panel import auth, media, routes, sse
+from ..panel import auth, linkpage, media, routes, sse
 from ..panel.routes import HttpError, json_response, route
 from . import jobs, link, model, product, steps
 
@@ -123,8 +123,10 @@ def need(req):
 # ── the page and the link ──────────────────────────────────────────────────
 
 def entry(req, static_response):
-    """GET <base>/ — with ?t=<token>: redeem and 303 to the clean address (the token leaves the address bar); without:
-    the page (static/setup/index.html; the panel's index when the page is not there yet)."""
+    """GET <base>/ — with ?t=<token>: a live link gets the page with the button «Войти» (kaskad.panel.linkpage; the GET
+    spends nothing and binds nothing — HUNT-security 2026-11-15 S-1: a link-preview robot that opened the install's
+    link first took the wizard and, with ``bind``, locked the owner out), a dead one 303 to «?link=<why>», a preview
+    robot the 404; without: the page (static/setup/index.html; the panel's index when the page is not there yet)."""
     v = _setup(req)
     t = req.query.get("t")
     if not t:
@@ -132,6 +134,8 @@ def entry(req, static_response):
             return static_response(req, "setup/index.html")
         except HttpError:
             return routes.Response(200, _stub().encode("utf-8"), {"Content-Type": "text/html; charset=utf-8"})
+    if linkpage.robot(req):
+        return linkpage.not_found()
     h = {"Cache-Control": "no-store", "Location": v.base + "/"}
     key = auth.bucket(req.client_ip)
     allowed_, _, _ = LINKS.begin(key)
@@ -142,20 +146,46 @@ def entry(req, static_response):
         h["Location"] = v.base + "/?link=expired"
         return routes.Response(303, b"", h)
     info = {}
-    verdict = model.update(lambda doc: link.redeem(doc, t, req.client_ip, info=info))
+    verdict = link.check(v.doc, t, info=info)
     if verdict != "ok" and info.get("by") == "move":
         verdict = "revoked"                            # a stale move token: the page asks the password, nothing else
     if verdict != "ok":
         h["Location"] = v.base + "/?link=" + verdict
         return routes.Response(303, b"", h)
+    LINKS.refund(key)                                  # REV-26 S1-a: a live link counts no try (the POST does)
+    # the wizard's own move to the domain (link.issue_move): the browser with the session opened it — no press needed
+    return linkpage.page("setup", t, auto=info.get("by") == "move")
+
+
+@route("POST", r"/api/setup/link", auth="public", csrf=True)
+def api_link(req):
+    """The button of the link's page: the only place a link of the wizard is spent and bound (``link.redeem``)."""
+    v = _setup(req)
+    t = linkpage.posted(req)
+    if t is None:
+        return linkpage.not_found()
+    key = auth.bucket(req.client_ip)
+    allowed_, _, _ = LINKS.begin(key)
+    if not allowed_:
+        return linkpage.answer("limit")
+    if v.expired:
+        return linkpage.answer("expired")
+    info = {}
+    verdict = model.update(lambda doc: link.redeem(doc, t, req.client_ip, info=info))
+    if verdict != "ok" and info.get("by") == "move":
+        verdict = "revoked"
+    if verdict != "ok":
+        return linkpage.answer(verdict)
     LINKS.clear(key)
     old = cookie_token(req.headers)
     if old:
         SESSIONS.drop(old)
     tok = SESSIONS.create(info.get("via") or "link", req.client_ip)
-    h["Set-Cookie"] = set_cookie(tok, req)
     util.log_tr("journal.setup.login_link", ip=req.client_ip)
-    return routes.Response(303, b"", h)
+    return linkpage.answer(cookie=set_cookie(tok, req))
+
+
+api_link.nojs_page = True                              # REV-26 S1-d: a form post without the script -> linkpage.nojs
 
 
 _STUB = ("<!doctype html><html lang=\"%s\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">"

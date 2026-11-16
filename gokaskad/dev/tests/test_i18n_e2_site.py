@@ -117,7 +117,7 @@ class Pure(unittest.TestCase):
         self.assertEqual(ops.port80_text(p, "renew"),
                          "Порт 80/tcp занят: nginx (pid 812). Для проверки домена Let's Encrypt certbot должен временно "
                          "занять этот порт. Уберите этот проброс или остановите службу, затем повторите продление. "
-                         "Kaskad чужие службы не останавливает.")
+                         "goKaskad K-3 чужие службы не останавливает.")
         self.assertTrue(ops.reissue_text(rows, "x").endswith(" и ещё 3."))
         self.assertTrue(ops.warning(ops.NO_EMAIL).startswith("Почта для Let's Encrypt не задана"))
         self.assertEqual(ops.warning(ops.DEFAULT_PAGE), "на порту 80 отвечает страница nginx по умолчанию — сервер выдаёт себя")

@@ -38,6 +38,13 @@ KEYS = "WireGuard, AmneziaWG, OpenVPN, L2TP, PPTP, SOCKS5 %s VLESS Reality"     
 IP, DOM = "192.0.2.10", "vpn.example.com"
 
 
+
+def _was(text):
+    """3.3.7.26 renamed the product in the texts (goKaskad K-3, owner 15.11); the entry of an earlier release quotes
+    the words of its day — «Kaskad»."""
+    return text.replace("goKaskad K-3", "Kaskad")
+
+
 def _f(s, **kw):
     """A text of the core with its placeholders as the entry writes them («через {hours} ч» → «через … ч»)."""
     return re.sub(r"\{(\w+)\}", lambda m: kw.get(m.group(1), "…"), s)
@@ -71,12 +78,12 @@ class Release3318Test(unittest.TestCase):
     # ── the version ────────────────────────────────────────────────────────────
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.3.7.22")       # 3.3.7.19, 3.3.7.21, 3.3.7.22 on top (tests/test_33722_release.py)
+        self.assertEqual(kaskad.__version__, "3.3.7.26")       # 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26 on top (tests/test_33726_release.py)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.17, 3\.3\.7\.18, 3\.3\.7\.19, 3\.3\.7\.21 и 3\.3\.7\.22\)")
+        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.17, 3\.3\.7\.18, 3\.3\.7\.19, 3\.3\.7\.21, 3\.3\.7\.22, 3\.3\.7\.23, 3\.3\.7\.24, 3\.3\.7\.25 и 3\.3\.7\.26\)")
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){2,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.3.7.22")
+        self.assertEqual(first.group(1), "3.3.7.26")
         self.assertLess(self.readme.index("**3.3.7.21 — "), self.readme.index("**3.3.7.19 — "))
         self.assertLess(self.readme.index("**3.3.7.19 — "), self.readme.index("**3.3.7.18 — "))
         self.assertLess(self.readme.index("**3.3.7.18 — "), self.readme.index("**3.3.7.17 — "))
@@ -519,7 +526,7 @@ class Rollback3318Test(unittest.TestCase):
             s = self.part[lang]
             self.assertIn("`%s`" % backup.MAGIC2, s, lang)
             self.assertIn("`%s`" % backup.MAGIC, s, lang)
-            self.assertIn(q % tr("backup.err.newer", lang, version="2").split(" (")[0], s, lang)
+            self.assertIn(q % _was(tr("backup.err.newer", lang, version="2").split(" (")[0]), s, lang)
 
     def test_what_changes_after_it(self):
         """The five of REV-release-3318 З-1 and what the fixes of the stand bring back."""

@@ -30,6 +30,10 @@
 //               следующая строка наехала на тело (UI-3 круг 2; Т3 — строка раскрывается на месте).
 //   egfit     — «Выходы › Группы» на мок-данных при 1440: часть выше 780 px (HANDOFF r3, UI-A2); у вида групп — ещё
 //               вариант [open]: группы, «Тест скорости», «Поведение и проверки» и полный текст про адреса сайтов раскрыты.
+//   egdns     — там же [open] и «Российские группы» (rug=last, rug=tier) [open]: строка про адреса сайтов и ссылка
+//               «Подробнее» / «Свернуть» не в одну строку — раскрытие меняет высоту строки; «Основная» — от 1280,
+//               российские группы — от 1440 (T-25 5P-1); видимая карточка без строки или ссылки и ни одной
+//               проверенной карточки там, где она ждётся, — тоже FAIL (REV-25-dns-2 №5).
 //   «Протоколы» с моками uxfail и node3373 — ещё вариант [open]: все карточки раскрыты (пустоты, обрезка, наезды); без мока —
 //   [del] (у строки Hysteria2 открыт вопрос «Удалить протокол?») и [inst] (окно «Установить …?» с выбором порта, Т3 №14).
 //   phantom   — пустой узел (0 px) в сетке или ряду с gap: лишний зазор (REV-ui1 З-2, F14).
@@ -53,19 +57,34 @@
 //   sidenav   — строка бокового меню с подписями (или метка «этап N») шире колонки меню, меню прокручивается вбок (3.3.7.10).
 //   headtitle — телефон: заголовок раздела в шапке (.kk-mhead__t) обрезан — многоточие тоже не норма: рядом «Aa», «+» и
 //               поиск, заголовок должен помещаться целиком на всех трёх «A A A» (стенд T-it1b Н-3, «Пол…»).
-//   headprio  — компьютер: заголовок раздела в шапке обрезан (многоточие), а поле поиска ещё не сжалось до значка —
+//   headprio  — компьютер: заголовок раздела в шапке обрезан (многоточие) — и в две строки, имя узла или путь перед ним
+//               обрезаны («Вых… ›» — целиком или никак; HUNT-design D-1, 15.11); прежде:
+//               обрезан, а поле поиска ещё не сжалось до значка —
 //               заголовок уступает место последним (З-1 REV-3313-final: на 1100 «Вид» уходил за край, а простое сжатие
 //               заголовка обрезало и короткие «Сводка», «Вид»). Метка хода ноды (#ndHdr, REV-NODE-HDR S1) не обрезает
 //               заголовок, целый без неё, и не сжимает до значка поле поиска (замер той же шапки с меткой и без).
+//   headstable — компьютер: поле поиска и кнопки справа от него стоят не там (или не той ширины), что в первом разделе той же
+//               ширины окна, темы и языка (HUNT-design D-3: «шапка скачет»; заголовок уступает сам — headprio).
 //   headbox   — компьютер: часть кнопки или поля шапки вылезла за свою кнопку по горизонтали или легла на соседнюю
 //               (Н-5 стенда 3.3.7.13: «⌘K» из сжатого поля поиска на «Онлайн» у «Пользователей» на 1100–1199).
+//   phonecut  — телефон: метка беды или предупреждения, текст беды строки (.gx-mrow__s--bad/--warn) или версии продуктов ноды
+//               обрезаны (на касании подсказки нет — HUNT-design D-7…D-9); текст беды строки, что открывается нажатием, —
+//               до трёх строк (REV-26 E: целиком — в листе строки).
+//   exname    — «Все выходы», компьютер от 1280 (текст не «крупнее»): имя выхода или ноды, состояние, тип или группа обрезаны
+//               (HUNT-design D-2: столбцы — по значениям, имя — первым, теги ноды — строкой ниже); имя длиннее 20rem — с
+//               многоточием и подсказкой (REV-26 C).
+//   exaddr    — «Все выходы»: столбец «Адрес» шире своего самого длинного адреса больше чем на 3,5 px — ширина по оценке,
+//               не по замеру (REV-26 A: «Отклик» прятался на 1440 RU за 3 px).
+//   offdim    — строка на паузе (.is-off: пользователь, устройство, выход): её текст приглушён прозрачностью, а не цветом
+//               (контраст ниже 4.5 — HUNT-design D-14, 15.11).
 //   pname     — «Пользователи», компьютер: имя срезано (и на доли пикселя — ширина текста по Range), а метка группы
 //               рядом видна: метка уступает место первой (3.3.7.16, REV-3316-pull Н3, «Ма…» на 1440 «Средне»).
 //   egcols    — «Выходы › Группы», таблица уровней группы (виды lay-tiers*, части ≥ 720 с шапкой колонок; владелец 13.11,
 //               «компактная таблица»): шапка колонок одна — над всеми уровнями (не в каждом); колонки строк выхода и полос
 //               уровней на одном x (ручка, имя, нода, полоска, число справа, устройства, «⋯»), подписи шапки — над своими
-//               колонками; колонка «Нода» есть в шапке и в каждой строке; поля «Уровень» у строки нет; без дыр: выход и
-//               нода вместе — не шире 24rem от начала имени до полоски, «⋯» — сразу за колонкой устройств (6rem); вариант Б
+//               колонками; колонка «Нода» есть в шапке и в каждой строке; поля «Уровень» у строки нет; без дыр: колонка
+//               «Выход» не шире самого длинного имени (типа, подписи шапки), «Нода» — самой широкой ячейки (14.11: потолок
+//               24rem снят — tools/k3_egnames_check.mjs), «⋯» — сразу за колонкой устройств (6rem); вариант Б
 //               (13.11: «P1 и P2 в ряд… выходы как будто внутри»): заголовки групп — метка ряда «Р1» и «Сняты сторожем · N» —
 //               с x имени уровня, у всех уровней и раскрытых групп одного x, одной высоты, причина — не ближе 6 px от метки;
 //               строки группы — с того же x, что строки вне групп; линия группы видна, в отступе (между началом заголовка
@@ -569,6 +588,15 @@ const measure = async (levels, tag) => {
   }
   return fail;
 };
+// HUNT-design D-3: место поля поиска и кнопок справа от него в шапке компьютера (вид шапки «верхнее меню» — без сверки)
+const HEADS = new Map();
+const HEAD_STABLE = `(() => { const h = document.querySelector('.gx-frame > header.gx-head'), de = document.documentElement;
+  if (!h || !h.getClientRects().length || h.querySelector('.gx-topnav')) return null;
+  const f = h.querySelector('.kk-hfind'); if (!f || !f.getClientRects().length) return null;
+  const R = (e) => { const b = e.getBoundingClientRect(); return (e.id || e.className.split(' ')[0]) + ':' + Math.round(b.left) + '+' + Math.round(b.width); };
+  const kids = [f].concat([...h.children].filter((c) => c !== f && (f.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING) && c.getClientRects().length));
+  const cc = h.querySelector('#connChip');
+  return { k: [de.dataset.density, de.dataset.stream, de.dataset.fs, cc && cc.dataset.state].join('/'), v: kids.map(R).join(' ') }; })()`;
 const CHECK = `(() => {
   const out = [], vw = innerWidth, de = document.documentElement;
   const skip = (e) => !!e.closest('.kg-stage, [aria-hidden="true"], .sr-only, .gx-vh, .kk-vh, .up-vh, [hidden]');
@@ -754,17 +782,67 @@ const CHECK = `(() => {
       if (sd.scrollWidth > sd.clientWidth + 0.5) out.push(['sidenav', '.gx-side', 'прокрутка вбок ' + sd.scrollWidth + ' > ' + sd.clientWidth]);
     }
   }
+  // HUNT-design D-14: строка на паузе (пользователь, устройство, выход) приглушена цветом — её текст без прозрачности
+  // (opacity .55 давала контраст 2.3–3.9 при норме 4.5); выключенные кнопки ([disabled]) — не в счёт
+  for (const row of document.querySelectorAll('.gx-xt__r.is-off, .kk-prow.is-off, .kk-mdev.is-off')) {
+    if (!vis(row)) continue;
+    const tw2 = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let n; (n = tw2.nextNode());) {
+      const p = n.parentElement; if (!p || !n.textContent.trim() || !vis(p) || p.closest('[disabled], [aria-disabled="true"]')) continue;
+      let op = 1; for (let a = p; a && a !== row.parentElement; a = a.parentElement) op *= parseFloat(getComputedStyle(a).opacity);
+      if (op < 0.99) { out.push(['offdim', name(p), '«' + n.textContent.trim().slice(0, 24) + '» прозрачность ' + op.toFixed(2)]); break; }
+    }
+  }
+  // HUNT-design D-7…D-9: на касании подсказки нет — метка беды или предупреждения, текст беды в строке телефона и версии
+  // продуктов ноды не обрезаются (многоточие с title тоже: «нет вых…» у «Пользователей», «не обновлялась 986 ч: Серв…»)
+  if (de.dataset.device === 'phone') {
+    for (const e of document.querySelectorAll('.gx-chip--danger, .gx-chip--warning, .gx-mrow__s--bad, .gx-mrow__s--warn, .kk-exm2__p, .kk-exm2__p > span')) {
+      // метка хода ноды (.kk-ndh): слова у неё по месту (ndHdrFit), а «лишние» 8 px ширины — поле касания ::after
+      if (skip(e) || !vis(e) || !e.clientWidth || e.classList.contains('kk-ndh')) continue;
+      // метка — по ширине: её строка выше самой метки при крупном шрифте (22,5 в 20, было и до HUNT-design) — не обрезка;
+      // REV-26 E: текст беды строки, что открывается нажатием, — не выше трёх строк (целиком — в её листе и в title)
+      const clamp = e.matches('.gx-mrow:not(.gx-mrow--static) .gx-mrow__s') && !!e.title && getComputedStyle(e).webkitLineClamp === '3';
+      const tall = !e.classList.contains('gx-chip') && !clamp && e.scrollHeight > e.clientHeight + 1;
+      if (e.scrollWidth > e.clientWidth + 1 || tall) out.push(['phonecut', name(e), '«' + e.textContent.trim().slice(0, 30) + '» ' + e.scrollWidth + '>' + e.clientWidth + (tall ? ' h' + e.scrollHeight + '>' + e.clientHeight : '')]);
+    }
+  }
+  // HUNT-design D-2: «Все выходы» на компьютере от 1280 (текст не «крупнее») — имя выхода и ноды, состояние, тип, группа
+  // не обрезаны (на 1440 «Хельсинки …» рядом с «FI +2», «VLESS · подп…» — и на 1920); свёрнутые столбцы — не в счёт
+  if (vw >= 1280 && de.dataset.fs !== 'l') {
+    const rem = parseFloat(getComputedStyle(de).fontSize) || 16;
+    for (const e of document.querySelectorAll('.gx-xt--exa .gx-xt__list .gx-xt__r > .gx-xt__x .gx-xt__n, .gx-xt--exa .gx-xt__list .gx-xt__r > .gx-xt__c > .gx-xt__t')) {
+      if (!vis(e) || !e.clientWidth || e.closest('.gx-xt__c--cc')) continue;
+      // REV-26 C: имени, которому нужно больше 20rem от края ячейки, — многоточие (целиком в подсказке), не прятать столбцы
+      const x = e.classList.contains('gx-xt__n') ? e.closest('.gx-xt__x') : null;
+      if (x && e.title && e.getBoundingClientRect().left - x.getBoundingClientRect().left + e.scrollWidth + 2 > 20 * rem) continue;
+      if (e.scrollWidth > e.clientWidth + 1) out.push(['exname', name(e), '«' + e.textContent.trim().slice(0, 30) + '» ' + e.scrollWidth + '>' + e.clientWidth]);
+    }
+  }
+  // REV-26 A: «Адрес» в «Все выходы» — шириной своего самого длинного адреса (замер шрифтом ячейки, exColW), не оценкой
+  // 7,3 px на знак: лишние 5 px на 24 знаках прятали «Отклик» на 1440. Не уже 56 px (подпись), в режиме стрима — маска
+  for (const tb of document.querySelectorAll('.gx-xt--exa')) {
+    const cs = [...tb.querySelectorAll('.gx-xt__list .gx-xt__r > .kk-exa')].filter(vis);
+    if (!cs.length || tb.querySelector('.kk-exa .ks-eye, .kk-exa .ks-sv')) continue;
+    const ts = cs.map((c) => c.querySelector('.kk-exa__t')).filter(Boolean);
+    // самый длинный адрес — у выхода свёрнутой ноды (на экране его нет): сравнивать не с чем
+    const len = (t) => Math.min(26, t.textContent.trim().length);
+    if (Math.max(0, ...[...tb.querySelectorAll('.gx-xt__list .gx-xt__r > .kk-exa > .kk-exa__t')].map(len)) > Math.max(0, ...ts.map(len))) continue;
+    const w = cs[0].getBoundingClientRect().width, tw = Math.max(0, ...ts.map((t) => t.scrollWidth));
+    if (w > 60 && w > tw + 3.5) out.push(['exaddr', '.gx-xt--exa .kk-exa', 'столбец «Адрес» ' + w.toFixed(1) + ' px, самый длинный адрес ' + tw + ' px — ширина не по замеру']);
+  }
   // T-it1b Н-3: заголовок раздела в шапке телефона — целиком (многоточие с title «clipped»/«ellipsis» пропускают)
   for (const e of document.querySelectorAll('#head .kk-mhead__t')) {
     if (vis(e) && e.clientWidth > 1 && e.scrollWidth > e.clientWidth + 1) out.push(['headtitle', '.kk-mhead__t', e.textContent.trim().slice(0, 40) + ' ' + e.scrollWidth + '>' + e.clientWidth]);
   }
-  // З-1 (REV-3313-final): шапка компьютера — заголовок раздела уступает место последним: многоточие у него только когда
-  // поле поиска уже значком (не шире своего min-width). Простое flex-shrink делило нехватку с полем — «Сво…» на 1100
+  // HUNT-design D-1 (15.11; было З-1 REV-3313-final): шапка компьютера — заголовок раздела целиком, строкой или в две
+  // строки (app.js headFit: уступают метка ноды, имя узла, затем вторая строка); кнопки и поле поиска ради него не
+  // двигаются (headstable). Было: «Протоко…» на 768, «Пользователи и устр…» на 1024 при свободном месте в шапке
   for (const h of document.querySelectorAll('.gx-frame > header.gx-head')) {
-    const t = h.querySelector('.gx-h1'), f = h.querySelector('.kk-hfind');
-    if (!t || !f || !vis(t) || !vis(f) || t.scrollWidth <= t.clientWidth + 1) continue;
-    const fw = f.getBoundingClientRect().width, fmin = parseFloat(getComputedStyle(f).minWidth) || 0;
-    if (fw > fmin + 1) out.push(['headprio', '.gx-head .gx-h1', t.textContent.trim().slice(0, 40) + ' ' + t.scrollWidth + '>' + t.clientWidth + ', поле поиска ' + Math.round(fw) + ' > ' + fmin]);
+    const t = h.querySelector('.gx-h1'), c = h.querySelector('#crumbHost');
+    if (c && vis(c) && c.scrollWidth > c.clientWidth + 1) out.push(['headprio', '#crumbHost', 'имя узла обрезано ' + c.scrollWidth + '>' + c.clientWidth + ' — целиком или никак']);
+    for (const p of h.querySelectorAll('.gx-crumb--path > span:not(.gi)')) if (vis(p) && p.scrollWidth > p.clientWidth + 1) { out.push(['headprio', '.gx-crumb--path', 'путь обрезан «' + p.textContent.trim().slice(0, 30) + '» ' + p.scrollWidth + '>' + p.clientWidth + ' — целиком или никак']); break; }
+    if (!t || !vis(t) || (t.scrollWidth <= t.clientWidth + 1 && t.scrollHeight <= t.clientHeight + 1)) continue;
+    out.push(['headprio', '.gx-head .gx-h1', t.textContent.trim().slice(0, 40) + ' ' + t.scrollWidth + '>' + t.clientWidth + (h.dataset.hfit ? ' [' + h.dataset.hfit + ']' : '')]);
   }
   // REV-NODE-HDR S1: метка хода ноды (#ndHdr) не обрезает заголовок раздела, целый без неё, и не сжимает до значка поле
   // поиска, которое без неё — поле: та же шапка замеряется ещё раз с меткой, скрытой на время замера
@@ -1056,6 +1134,30 @@ for (const lang of LANGS) for (const theme of THEMES) for (const qs of QS) for (
       const h = await js(`(() => { const p = document.querySelector('.kk-part'); return p ? Math.round(p.getBoundingClientRect().height) : -1; })()`);
       if (!(h > 0 && h <= 780)) { bad++; console.log(`FAIL ${page} ${w} ${theme} ${lang}: egfit | .kk-part | высота ${h} > 780`); }
     }
+    // T-25 5P-1: строка про адреса сайтов и ссылка («Подробнее» / «Свернуть») — в одну строку, свёрнутая и раскрытая:
+    // иначе раскрытие меняет высоту строки. «Основная» — от 1280; российские группы (в строке — имя «Основной») — от 1440.
+    // Вид [open] — замер в обоих состояниях, затем как было
+    if (w >= 1280 && os === "open" && ((page === "exits?tab=groups" && !qs) || (page === "exits?tab=ru" && (qs === RUG || qs === RUG_T)))) {
+      // REV-25-dns-2 №5: не молча — карточка без подсказки или ссылки и ни одной проверенной карточки — FAIL
+      const miss = await js(`(async () => { const err = [], wait = () => new Promise((r) => setTimeout(r, 120)); let n = 0;
+        for (const d of document.querySelectorAll('.kk-eg-dns:not([hidden])')) {
+          if (d.dataset.egDns !== 'main' && ${w} < 1440) continue;
+          if (!d.getClientRects().length) continue;
+          const lead = () => [d.querySelector('.kk-eg-dns__l > .gx-hint'), d.querySelector('.kk-eg-dns__l > button')];
+          n++;
+          for (let k = 0; k < 2; k++) {
+            const [s, b] = lead();
+            if (!s || !b || !s.getClientRects().length) { err.push((d.dataset.egDns || '?') + ': нет строки подсказки или ссылки' + (k ? ' после нажатия' : '')); break; }
+            const S = s.getBoundingClientRect(), B = b.getBoundingClientRect(), lh = parseFloat(getComputedStyle(s).lineHeight) || 17;
+            const lines = Math.round(S.height / lh);
+            if (lines !== 1 || B.top >= S.bottom - 2) err.push((d.dataset.egDns || '?') + ': «' + b.textContent.trim() + '» не в строке подсказки (' + lines + ' стр., ' + Math.round(S.width) + ' px)');
+            b.click(); await wait();
+          }
+        }
+        if (!n && (${page === "exits?tab=groups"} || ${w} >= 1440)) err.push('ни одной видимой .kk-eg-dns — нечего проверить');
+        return err.join('; '); })()`);
+      if (miss) { bad++; console.log(`FAIL ${page}${qs ? "&" + qs : ""} [open] ${w} ${theme} ${lang}: egdns | .kk-eg-dns | ${miss}`); }
+    }
     await fit(w); await sleep(300);
     // 3.3.7.15 «Ширина → сетка» (HANDOFF-addresses, HANDOFF-regroup): пороги частей — по ширине части (kkpart)
     if (page === "settings?tab=addresses" && w >= 700) {
@@ -1120,6 +1222,14 @@ for (const lang of LANGS) for (const theme of THEMES) for (const qs of QS) for (
         if (pw >= 880 && btn && G.right - btn.getBoundingClientRect().right > 24) err.push('часть ' + P + ': кнопки не у правого края подтверждения');
         return err.join('; '); })()`);
       if (r) { bad++; console.log(`FAIL ${page} [rg] ${w} ${theme} ${lang}: rggrid | .kk-rg | ${r}`); }
+    }
+    // HUNT-design D-3 (15.11): шапка компьютера одна во всех разделах — поле поиска и кнопки справа от него на тех же x и
+    // той же ширины, что в первом разделе той же ширины окна, темы, языка, плотности, режима стрима, размера текста и
+    // состояния связи (было: поле с x 474 на «Обзоре», 547 на «Выходах», 670 у «Пользователей» на 1440)
+    const hs = await js(HEAD_STABLE);
+    if (hs) {
+      const k = `${w} ${theme} ${lang} ${hs.k}`, v0 = HEADS.get(k), at = `${page}${qs ? "&" + qs : ""}${os ? " [" + os + "]" : ""}`;
+      if (!v0) HEADS.set(k, { v: hs.v, at }); else if (v0.v !== hs.v) { bad++; console.log(`FAIL ${at} ${w} ${theme} ${lang}: headstable | .gx-head | ${hs.v} ≠ ${v0.v} (${v0.at})`); }
     }
     const found = [...(await js(CHECK)), ...(page.startsWith("people") ? [...(await js(NAME_CHECK)), ...(await js(LV_ROW_CHECK))] : []), ...(await measure(page.startsWith("people"), `${page}${qs ? "&" + qs : ""}${os ? " [" + os + "]" : ""} ${w} ${theme} ${lang}`))]; runs++;
     await note(page);
@@ -1425,6 +1535,8 @@ const EGCOLS = `(() => { const out = [], hxAll = {}, L = (e) => { if (!e || !e.g
     if (ch.length < 5 || !ch[2]) out.push(['egcols', '.ko-ch', 'в шапке нет колонки «Нода»']); else put('node', ch[2].left, 'шапка «Нода»');
     if (ch.length && ch[ch.length - 1]) put('dev', ch[ch.length - 1].left, 'шапка «Устройства»');
     const cv = document.createElement('canvas').getContext('2d');
+    const tw = (e) => { if (!e || !e.getClientRects().length) return 0; const g = document.createRange(); g.selectNodeContents(e); return g.getBoundingClientRect().width; };
+    const colw = {}, txw = { name: tw(top[0].children[1]), node: tw(top[0].children[2]) };
     tiers.forEach((t, ti) => {
       const w = 'уровень ' + (ti + 1);
       const hm = L(t.querySelector('.kk-eg-tier__h > .gx-menu-btn')); if (hm) put('menu', hm.left, w + ' полоса «⋯»');
@@ -1435,8 +1547,14 @@ const EGCOLS = `(() => { const out = [], hxAll = {}, L = (e) => { if (!e || !e.g
         if (!nd) out.push(['egcols', '.ko-node', wr + ': нет ячейки «Нода»']);
         // поле «Уровень» у строки убрано (в другой уровень — «⋯» и ручка): select в строке — только не он
         if ([...r.querySelectorAll('select')].some((x) => L(x))) out.push(['egcols', '.kk-eg-exit select', wr + ': у строки поле выбора (поле «Уровень» убрано)']);
-        // без дыр: выход и нода вместе — не шире 24rem (--ko-nn), от устройств до «⋯» — колонка устройств (6rem)
-        if (n && b && b.left - n.left > 24 * rem + 16 + 1.5) out.push(['egcols', '.ko-bar', wr + ': полоска в ' + Math.round(b.left - n.left) + ' px от имени (выход и нода — не шире ' + Math.round(24 * rem + 16) + ')']);
+        // без дыр (владелец 13.11; 14.11 — потолок «выход и нода — 24rem» снят, колонки — по тексту, koFit): колонка «Выход»
+        // не шире самого длинного имени таблицы (типа под ним, подписи шапки), «Нода» — самой широкой ячейки; от устройств
+        // до «⋯» — колонка устройств (6rem). Ширина текста — Range: перенесённое имя — во всю колонку, срезанное — шире её
+        if (n && nd) colw.name = Math.max(colw.name || 0, nd.left - n.left - 8);
+        if (nd && b) colw.node = Math.max(colw.node || 0, b.left - nd.left - 8);
+        const dirty = r.classList.contains('is-dirty');   // точка правки (b::before, 6 + 6 px) — в Range не входит
+        txw.name = Math.max(txw.name || 0, tw(r.querySelector('.kk-eg-exit__n > b')) + (dirty ? 12 : 0), dirty ? 0 : tw(r.querySelector('.kk-eg-exit__n > .gx-desc')));
+        txw.node = Math.max(txw.node || 0, tw(r.querySelector(':scope > .ko-node')));
         if (d && m && m.left - d.left > 6 * rem + 8 + 1.5) out.push(['egcols', '.gx-menu-btn', wr + ': «⋯» в ' + Math.round(m.left - d.left) + ' px от устройств (дыра у правого края)']); });
       // выбранное в поле способа — целиком
       t.querySelectorAll('.kk-eg-tier__pw select').forEach((sl) => { if (!L(sl)) return; const cs = getComputedStyle(sl), o = sl.options[sl.selectedIndex]; if (!o) return;
@@ -1462,8 +1580,9 @@ const EGCOLS = `(() => { const out = [], hxAll = {}, L = (e) => { if (!e || !e.g
         if (hd && g0 && !(lx >= hd.left + 4 && lx + 1 <= g0.left - 4)) out.push(['egcols', '.ko-grp__l::before', wg + ': линия на x ' + Math.round(lx) + ' — не между началом заголовка ' + Math.round(hd.left) + ' и ручкой строк ' + Math.round(g0.left)]);
         put('line', lx, wg + ' линия'); });
       // имя выхода и нода — целиком с 1280 (размер текста «обычный»): «Хельсинки · IPv4», «2001:db8:9::3» (13.11)
-      if (innerWidth >= 1280 && document.documentElement.dataset.fs === 'm') t.querySelectorAll('.kk-eg-exit__n > b, .kk-eg-exit > .ko-node').forEach((b) => { if (L(b) && !b.children.length && b.scrollWidth > b.clientWidth + 0.5) out.push(['egcols', b.className.indexOf('ko-node') >= 0 ? '.ko-node' : '.kk-eg-exit__n > b', w + ': «' + b.textContent + '» срезано: ' + b.scrollWidth + ' px при ' + b.clientWidth]); });
+      if (innerWidth >= 1280 && document.documentElement.dataset.fs === 'm') t.querySelectorAll('.kk-eg-exit__n > b, .kk-eg-exit > .ko-node').forEach((b) => { if (L(b) && !b.children.length && (b.scrollWidth > b.clientWidth + 0.5 || b.scrollHeight > b.clientHeight + 0.5)) out.push(['egcols', b.className.indexOf('ko-node') >= 0 ? '.ko-node' : '.kk-eg-exit__n > b', w + ': «' + b.textContent + '» срезано: ' + b.scrollWidth + '×' + b.scrollHeight + ' px при ' + b.clientWidth + '×' + b.clientHeight]); });
     });
+    for (const k of ['name', 'node']) if (colw[k] > txw[k] + 3) out.push(['egcols', k === 'name' ? '.kk-eg-exit__n' : '.ko-node', 'колонка «' + (k === 'name' ? 'Выход' : 'Нода') + '» ' + Math.round(colw[k]) + ' px при самом длинном тексте ' + Math.round(txw[k]) + ' (дыра)']);
     for (const k of Object.keys(col)) { const xs = col[k], x0 = xs[0][0], bad = xs.find((x) => Math.abs(x[0] - x0) > 1);
       if (bad) out.push(['egcols', k, (k === 'headh' ? 'высота заголовков групп разная: ' : 'колонка «' + k + '» не на одном x: ') + xs[0][1] + ' — ' + x0 + ', ' + bad[1] + ' — ' + bad[0]]); }
     for (const k of ['hx', 'grip', 'name']) if (col[k]) (hxAll[k] = hxAll[k] || []).push(col[k][0]);

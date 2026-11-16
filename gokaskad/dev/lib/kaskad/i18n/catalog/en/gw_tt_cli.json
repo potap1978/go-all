@@ -24,7 +24,7 @@
  "gw_tt_cli.show.down": "TrustTunnel was taken down with tt-down ({at}): the TrustTunnel exits stay down until the protocol or a TrustTunnel exit is turned on in the panel.",
  "gw_tt_cli.warn.down": "TrustTunnel was taken down with kaskadctl gw tt-down: the TrustTunnel exits do not work and their devices have no internet until TrustTunnel is turned on again.",
  "gw_tt_cli.warn.kept": "The new domain certificate did not fit — the previous copy is still in use: {error}",
- "gw_tt_cli.note.unknown": "This version of Kaskad does not run TrustTunnel yet.",
+ "gw_tt_cli.note.unknown": "This version of goKaskad K-3 does not run TrustTunnel yet.",
  "gw_tt_cli.cert.reloaded": "TrustTunnel: the domain certificate is renewed, the server re-read it without dropping connections.",
  "gw_tt_cli.cert.copied": "TrustTunnel: the domain certificate is written — the server takes it when it starts.",
  "gw_tt_cli.cert.same": "TrustTunnel: the domain certificate has not changed.",

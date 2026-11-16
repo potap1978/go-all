@@ -98,6 +98,12 @@ def names(links):
     return [urllib.parse.unquote(l.rpartition("#")[2]) for l in links]
 
 
+def old_brand(links):
+    """3.3.7.26 renamed the brand of the names in the apps (goKaskad PRO → goKaskad K-3, owner 15.11): an old tree
+    gives the same lines with the old brand."""
+    return [l.replace("goKaskad%20K-3", "goKaskad%20PRO") for l in links]
+
+
 class RollbackTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -107,11 +113,11 @@ class RollbackTest(unittest.TestCase):
     def test_this_version_reads_the_recipe(self):
         got = self.new
         self.assertEqual((got["validate"], got["validate2"]), ([], []))
-        self.assertEqual(names(got["sub0"]), ["goKaskad PRO · AmneziaWG 2.0 · Телефон", "goKaskad PRO · WireGuard · Телефон",
-                                              "goKaskad PRO · WireGuard · Ноутбук"])
+        self.assertEqual(names(got["sub0"]), ["goKaskad K-3 · AmneziaWG 2.0 · Телефон", "goKaskad K-3 · WireGuard · Телефон",
+                                              "goKaskad K-3 · WireGuard · Ноутбук"])
         # the user's own recipe [wg, (vless of «a2» — a later version: skipped), awg2]; the device's own — not acting
-        self.assertEqual(names(got["sub1"]), ["goKaskad PRO · WireGuard · Телефон", "goKaskad PRO · AmneziaWG 2.0 · Телефон",
-                                              "goKaskad PRO · WireGuard · Ноутбук"])
+        self.assertEqual(names(got["sub1"]), ["goKaskad K-3 · WireGuard · Телефон", "goKaskad K-3 · AmneziaWG 2.0 · Телефон",
+                                              "goKaskad K-3 · WireGuard · Ноутбук"])
         self.assertEqual(got["sub2"], got["sub1"])
         self.assertEqual(got["kept"], DOC)
 
@@ -123,7 +129,7 @@ class RollbackTest(unittest.TestCase):
                 self.assertEqual(got["sub1"], got["sub0"])                     # the recipe is not read
                 self.assertEqual(got["sub2"], got["sub0"])
                 self.assertEqual(got["kept"], DOC)                             # a write of the old tree keeps it
-                self.assertEqual(got["sub0"], self.new["sub0"])                # the same body as here without one
+                self.assertEqual(got["sub0"], old_brand(self.new["sub0"]))     # the same body as here without one
 
 
 if __name__ == "__main__":

@@ -392,7 +392,7 @@ class PressedUnderDialogTest(unittest.TestCase):
 
 
 class MockAlertTest(unittest.TestCase):
-    """Д1, Д5 r3: тост «Выход «Токио» снова работает (пример сообщения alert)» — демонстрация мока: текст есть только в
+    """Д1, Д5 r3: тост «Выход «Токио» снова работает (пример уведомления)» — демонстрация мока: текст есть только в
     dev-mock*.js (грузятся при ?mock=1), не в коде и словарях панели."""
 
     def test_only_in_the_mock(self):
@@ -402,8 +402,8 @@ class MockAlertTest(unittest.TestCase):
                     continue
                 with open(os.path.join(root, n), encoding="utf-8") as f:
                     src = f.read()
-                self.assertNotIn("пример сообщения alert", src, n)
-                self.assertNotIn("sample alert message", src, n)
+                self.assertNotIn("пример уведомления", src, n)
+                self.assertNotIn("sample notification", src, n)
 
 
 class PhoneSubTest(unittest.TestCase):

@@ -75,10 +75,11 @@ class TickTest(S1World):
         seen = {}
         real = net.update_map
 
-        def um(runner, st, live=None, elems=None, decision=None, ports=False):
+        def um(runner, st, live=None, elems=None, decision=None, ports=False, later=None):
             seen["decision"] = decision
             seen.setdefault("ports", []).append(ports)
-            return real(runner, st, live=live, elems=elems, decision=decision, ports=ports)
+            seen["later"] = later                    # LV8 (Z2): the collector's cut goes after the lock
+            return real(runner, st, live=live, elems=elems, decision=decision, ports=ports, later=later)
 
         def xa(st, sec, runner, pool, **kw):
             try:                                     # the state lock is not held by this thread any more (§2.5)
@@ -93,6 +94,7 @@ class TickTest(S1World):
             self.round()
             self.round()
         self.assertIs(seen["decision"], collect.MEM.decision)
+        self.assertIsInstance(seen["later"], dict)              # LV8 (Z2): never cut under the state lock
         self.assertTrue(seen["free"])
         self.assertIs(seen["kw"]["decision"], seen["tick"])
         self.assertTrue(seen["kw"]["skip_rejected"])
@@ -343,6 +345,34 @@ class BotTest(S1World):
             self.w.sysd.units[exits.EGRESS_UNIT]["since_mono"] = 9.0     # restarted: the target is lost
             collect._bot(self.w.runner, st, d, pool)
             self.assertEqual(calls[-2:], ["out_1", "out_1"])
+
+    def test_no_bo_while_the_bots_xray_is_stopped(self):
+        """3.3.7.26 (stand 3.3.7.25: «GW collect: bot_bo — failed to dial 127.0.0.1:10851» after each start of the
+        collector, kaskad-egress stopped): systemd keeps the time of the last start after a stop — the unit read as
+        running. Stopped — no ``bo``, no error; started again — ``bo`` once; the same for ``bo gw-all`` of the gateway."""
+        self.write("/etc/kaskad/egress/xray", "")
+        self.w.sysd.units[exits.EGRESS_UNIT] = {"enabled": True, "active": False, "since_mono": 5.0}
+        calls = []
+        real = self.w.runner.run
+
+        def run(argv, **kw):
+            if argv[1:3] == ["api", "bo"]:
+                calls.append(argv[-1])
+                return type("R", (), {"ok": False, "out": "", "err": "failed to dial 127.0.0.1:10851", "rc": 1})()
+            return real(argv, **kw)
+        pool = exits.pool(self.w.runner)
+        st = state.load()
+        d = {"states": {self.vid: "ok", self.aid: "degraded"}}
+        with mock.patch.object(self.w.runner, "run", run), mock.patch.object(collect, "_note_error") as noted:
+            self.assertIsNone(collect._bot(self.w.runner, st, d, pool))
+            self.assertEqual(calls, [])
+            noted.assert_not_called()
+            self.assertIsNone(collect._unit_start(self.w.runner, exits.EGRESS_UNIT))
+            self.assertIsNone(collect._unit_start(self.w.runner, xray.UNIT))         # never started: none either
+            self.w.sysd.units[exits.EGRESS_UNIT]["active"] = True
+            self.assertEqual(collect._unit_start(self.w.runner, exits.EGRESS_UNIT), 5000000)
+            collect._bot(self.w.runner, st, d, pool)
+            self.assertEqual(calls, ["out_1"])
 
 
 class DecisionTest(S1World):

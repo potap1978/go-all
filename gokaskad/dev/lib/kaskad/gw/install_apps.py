@@ -85,6 +85,8 @@ def icon_of(rel):
 
 
 def _app(app_id, p, kind=None):
+    """One row of «Установите приложение». ``kind`` — a protocol, or a tuple of them (REV-26 P2-a: the subscription
+    of AmneziaWG lines): «не проверено» when the app is unverified for any of them."""
     a = (catalog().get("apps") or {}).get(app_id)
     if not isinstance(a, dict):
         return None
@@ -99,12 +101,13 @@ def _app(app_id, p, kind=None):
     # «не проверено на устройстве»: список платформ (с unverified_kinds — только для этих протоколов) или пары
     # {платформа: [протокол, …] | "*"} — когда на разных платформах не проверены разные протоколы (UI-1 круг 2)
     marks = a.get("unverified") or ()
+    want = tuple(kind) if isinstance(kind, (tuple, list)) else (kind,)
     if isinstance(marks, dict):
         ks = marks.get(p)
-        unverified = ks == "*" or (isinstance(ks, list) and kind in ks)
+        unverified = ks == "*" or (isinstance(ks, list) and any(k in ks for k in want))
     else:
         kinds = a.get("unverified_kinds")
-        unverified = p in marks and (not kinds or kind in kinds)
+        unverified = p in marks and (not kinds or any(k in kinds for k in want))
     return {"id": app_id, "name": _loc(a.get("name")) or app_id, "recommended": False,
             "note": _loc((a.get("note") or {}).get(p)), "links": links, "icon": icon_of(a.get("icon")),
             # в магазине есть подделки с тем же названием (ios-apps-ru-2026-10 §5): ставить только по ссылке
@@ -134,35 +137,67 @@ def block(kind, platform_name):
     return {"supported": True, "builtin": "", "apps": apps, "text": ""}
 
 
-def sub_block(platform_name):
+CONF_KINDS = ("awg1", "awg2", "awg3", "wg")     # the amneziawg:// lines of a subscription (userpage.SUB_CONF_KINDS)
+
+
+def sub_block(platform_name, carries=None):
     """«Установите приложение» of the subscription (the tab «Подписка» of «Выдать настройки»): the apps of
     ``subscription[platform]`` of the catalog — the same rows as ``block`` (links, icon, note, fakes; «не проверено» as
     for VLESS: the list of the subscription is ``protocols.vless`` of the platform), the first one recommended.
     ``steps`` of an app — its own steps of adding a subscription (``sub_steps[platform]`` of the catalog app, both
     languages), only when the catalog has them: the panel says the neutral steps otherwise. No app — ``supported``
-    False, the panel does not offer the platform."""
+    False, the panel does not offer the platform.
+
+    The order (owner 15.11): ``subscription_first`` of the catalog (incy, then Karing) ahead of ``subscription[platform]``
+    on every platform that lists them, the rest as the catalog has them; the apps of ``subscription_conf`` (they read
+    every line) always ahead of the others. ``caption`` — the owner's grey line «Другие приложения — некоторые выходы
+    могут не работать из-за приложения» once, ``{"text", "before": <id of the first other app>}``: the panel draws it
+    above that row (after incy; on top where incy is absent — then without «Другие приложения —», nothing is above it:
+    «Некоторые выходы могут не работать из-за приложения», ``gw_issue.sub.mayFailAll``, coordinator 15.11); None when
+    every app reads every line (incy alone). The rows keep their own notes (coordinator 15.11: the line repeated in
+    every row was cut to «Некоторые выходы могут не…» on a PC and hid the row's own note).
+
+    ``carries`` — what the subscription of the person holds (``userpage.sub_status``): {"links": vless:// or
+    hysteria2:// lines, "confs": amneziawg:// lines of AmneziaWG and WireGuard}; None or no ``confs`` — the list as is.
+    Only the apps of ``subscription_conf`` read the amneziawg:// lines (fix-26-sub: Happ and Karing take nothing from
+    them, the panel recommended them anyway): ``confs`` without ``links`` — those apps alone; with ``links`` too — they
+    go first (they take every line). REV-26 P2-a: such an app is «не проверено» when it is for any kind of the
+    AmneziaWG family (``CONF_KINDS``; VLESS too with ``links``) — incy on iOS reads AmneziaWG unverified."""
     p = issue_os.platform(platform_name)
-    ids = (catalog().get("subscription") or {}).get(p)
-    apps = [a for a in (_app(x, p, "vless") for x in (ids if isinstance(ids, list) else [])) if a]
+    cat = catalog()
+    ids = (cat.get("subscription") or {}).get(p)
+    ids = ids if isinstance(ids, list) else []
+    first = cat.get("subscription_first")
+    head = [x for x in (first if isinstance(first, list) else []) if x in ids]
+    ids = head + [x for x in ids if x not in head]
+    readers = set(cat.get("subscription_conf") or ())
+    confs = bool(isinstance(carries, dict) and carries.get("confs"))
+    rest = [x for x in ids if x not in readers] if not confs or carries.get("links") else []
+    ids = [x for x in ids if x in readers] + rest
+    reads = (CONF_KINDS + (("vless",) if carries.get("links") else ())) if confs else ("vless",)
+    apps = [a for a in (_app(x, p, reads if confs and x in readers else "vless") for x in ids) if a]
     if not apps:
-        return {"supported": False, "builtin": "", "apps": [], "text": ""}
+        return {"supported": False, "builtin": "", "apps": [], "text": "", "caption": None}
+    other = [a["id"] for a in apps if a["id"] not in readers]
+    caption = {"text": tr("gw_issue.sub.mayFail" if other[0] != apps[0]["id"] else "gw_issue.sub.mayFailAll"),
+               "before": other[0]} if other else None
     for a in apps:
         raw = (catalog().get("apps") or {}).get(a["id"]) or {}
         steps = [s for s in (_loc(x) for x in ((raw.get("sub_steps") or {}).get(p) or [])) if s]
         if steps:
             a["steps"] = steps
     apps[0]["recommended"] = True
-    return {"supported": True, "builtin": "", "apps": apps, "text": ""}
+    return {"supported": True, "builtin": "", "apps": apps, "text": "", "caption": caption}
 
 
-def sub_blocks():
+def sub_blocks(carries=None):
     """{platform: sub_block} of the platforms of ``subscription`` that have an app, in the order of the platforms
-    (``userpage.admin_sub_doc`` → the field ``apps``)."""
+    (``userpage.admin_sub_doc`` → the field ``apps``); ``carries`` — as ``sub_block``."""
     subs = catalog().get("subscription") or {}
     out = {}
     for p in issue_os.PLATFORMS:
         if p in subs:
-            b = sub_block(p)
+            b = sub_block(p, carries)
             if b["supported"]:
                 out[p] = b
     return out

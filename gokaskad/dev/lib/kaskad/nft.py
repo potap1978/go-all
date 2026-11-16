@@ -77,7 +77,8 @@ TABLE = TABLE_FAMILY + " " + TABLE_NAME
 CHAINS = ("fwd_pre", "fwd_dnat", "fwd_count", "fwd_post")
 GATEWAY_PREFIX = "gw_"
 # Other parts of table ip kaskad, each a module with ``SECTION`` (active, full_lines, full_extra,
-# update_lines, verify, extra_tables). Missing modules are skipped (the gateway may not be shipped).
+# update_lines, verify, extra_tables; optional ``applied`` — after a verified apply). Missing modules are skipped (the
+# gateway may not be shipped).
 SECTION_MODULES = ("kaskad.gw.net",)
 
 PROBE_TABLE = "kaskad_probe"          # probe_support checks a twin table under this name (nft -c only)
@@ -556,7 +557,7 @@ def saved_counters():
     return c if isinstance(c, dict) else {}
 
 
-def apply(st, runner, write_file=True):
+def apply(st, runner, write_file=True, later=None):
     """Make the live table match ``st["forwards"]``: render_update -> check -> ``nft -f -`` ->
     read_live -> verify the live forwards equal the state. On success (and write_file) rewrite
     /etc/kaskad/net/kaskad.nft with render_full + current counters. Returns
@@ -566,7 +567,7 @@ def apply(st, runner, write_file=True):
 
     Extra result keys: ``recreated`` (the table was rebuilt, see the module notes) and
     ``warnings`` (ip_forward could not be switched on). ``KaskadError.data["stage"]`` is
-    "check", "apply" or "verify"."""
+    "check", "apply" or "verify". ``later`` — ``_applied``."""
     fwds = _forwards(st)
     want = _desired(fwds)
     live = read_live(runner)
@@ -597,9 +598,10 @@ def apply(st, runner, write_file=True):
     if write_file:
         _write_files(st, fwds, after.get("counters"), ctx)
     _note_applied()
+    done = _applied(st, runner, live, after, later)
     _, warn = ensure_ip_forward(runner)
     before = (live or {}).get("forwards") or {}
-    return {
+    out = {
         "ok": True,
         "added": [_kstr(k) for k in sorted(want, key=_kkey) if k not in before],
         "removed": [_kstr(k) for k in sorted(before, key=_kkey) if k not in want],
@@ -607,6 +609,27 @@ def apply(st, runner, write_file=True):
         "recreated": recreated,
         "warnings": [warn] if warn else [],
     }
+    out.update(done)
+    return out
+
+
+def _applied(st, runner, live, after, later=None):
+    """The optional ``applied(st, runner, before, after)`` of the active sections, once the new table is in and
+    verified (the gateway: the open connections of the addresses it took the way out from, LV8). Never raises — the
+    table is in already. ``later`` (a dict; the collector under the state lock) — passed on: a section puts there what
+    it would do now, the caller does it after the lock. -> what they report ({"cut": n})."""
+    out = {}
+    for sec in _active(st):
+        fn = getattr(sec, "applied", None)
+        if fn is None:
+            continue
+        try:
+            got = fn(st, runner, live, after) if later is None else fn(st, runner, live, after, later=later)
+        except Exception:                               # noqa: BLE001 — a section's afterword never fails the apply
+            continue
+        if isinstance(got, dict):
+            out.update(got)
+    return out
 
 
 def restore(runner):

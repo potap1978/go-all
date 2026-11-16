@@ -119,7 +119,7 @@ class DecisionTest(TraceCase):
         res = self.run_trace(st, D1, "ad.mail.ru")
         self.assertEqual(res["highlight"]["edges"], ["access:%s:wg" % D1, "flow:wg"])   # ends at the row of the filter
         self.assertEqual(res["highlight"]["rows"], {"filter": "ads"})
-        self.assertIn("категория category-ads", self.texts(res))
+        self.assertIn("категория реклама", self.texts(res))   # HUNT-user U-15: the words of the list
         self.assertEqual(res["summary"], "Заблокировано: реклама и телеметрия")
         # torrents: only with their switch; off — by the route
         self.assertEqual(self.run_trace(st, D2, "tracker.example")["verdict"], "exit")

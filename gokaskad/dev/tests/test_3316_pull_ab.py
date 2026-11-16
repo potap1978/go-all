@@ -214,10 +214,10 @@ window.KaskadPanel = { el, t, tn, icon, U, Kit: null, API, R, loadAll, openDialo
 
 
 PLAN = {"user": {"id": "u-00000001", "name": "Мама", "enabled": True}, "title": "Семья", "recipe": None,
-        "lines": [{"device": "d-00000001", "kind": "vless", "name": "goKaskad PRO · VLESS · Телефон Мамы", "ipv6": False},
-                  {"device": "d-00000001", "kind": "awg3", "name": "goKaskad PRO · AmneziaWG 3.1 · Телефон Мамы", "ipv6": False},
-                  {"device": "d-00000001", "kind": "vless", "name": "goKaskad PRO · VLESS · Телефон Мамы · IPv6", "ipv6": True},
-                  {"device": "d-00000002", "kind": "awg3", "name": "goKaskad PRO · AmneziaWG 3.1 · Ноутбук", "ipv6": False}],
+        "lines": [{"device": "d-00000001", "kind": "vless", "name": "goKaskad K-3 · VLESS · Телефон Мамы", "ipv6": False},
+                  {"device": "d-00000001", "kind": "awg3", "name": "goKaskad K-3 · AmneziaWG 3.1 · Телефон Мамы", "ipv6": False},
+                  {"device": "d-00000001", "kind": "vless", "name": "goKaskad K-3 · VLESS · Телефон Мамы · IPv6", "ipv6": True},
+                  {"device": "d-00000002", "kind": "awg3", "name": "goKaskad K-3 · AmneziaWG 3.1 · Ноутбук", "ipv6": False}],
         "devices": [{"id": "d-00000001", "name": "Телефон Мамы", "src": "own", "tpl": None, "from": [{"level": "user", "id": "u-00000001", "name": "Мама"}],
                      "fallback": False, "skipped": [{"level": "user", "n": 6, "kind": "x", "why": "next_version", "text": "строка следующей версии"}],
                      "rows": [{"kind": "vless", "ok": True, "why": None, "text": ""}, {"kind": "hy2", "ok": False, "why": "off", "text": "протокол выключен"},
@@ -361,15 +361,15 @@ b.fold(true);
 o.opened = b.el.className;
 console.log(JSON.stringify(o));
 """)
-        self.assertEqual([r[0] for r in out["phone"]], ["goKaskad PRO · VLESS · Телефон Мамы", "Hysteria2", "goKaskad PRO · AmneziaWG 3.1 · Телефон Мамы",
-                                                     "WireGuard", "строка 6", "goKaskad PRO · VLESS · Телефон Мамы · IPv6"])
+        self.assertEqual([r[0] for r in out["phone"]], ["goKaskad K-3 · VLESS · Телефон Мамы", "Hysteria2", "goKaskad K-3 · AmneziaWG 3.1 · Телефон Мамы",
+                                                     "WireGuard", "строка 6", "goKaskad K-3 · VLESS · Телефон Мамы · IPv6"])
         self.assertEqual(out["phone"][1][1:], ["протокол выключен", "lv-app__l is-skip"])
         self.assertEqual(out["phone"][3][1], "<b>нет доступа</b>")                 # the text of the server — as text
         self.assertEqual(out["bold"], 1)                                          # only the title
         self.assertEqual(out["phone"][5][1:], ["двойник строки 1", "lv-app__l lv-app__l--v6"])
         self.assertEqual((out["sum"], out["ttl"]), ("3 строки", "Семья"))         # with IPv6; r3 п. 16 — отдельной меткой, без «·»
         self.assertEqual(out["opts"], ["Телефон Мамы · iPhone / iPad", "Ноутбук · Windows"])
-        self.assertEqual(out["laptop"], [["goKaskad PRO · AmneziaWG 3.1 · Ноутбук", "строки как без рецепта", "lv-app__l"]])
+        self.assertEqual(out["laptop"], [["goKaskad K-3 · AmneziaWG 3.1 · Ноутбук", "строки как без рецепта", "lv-app__l"]])
         self.assertIn("is-closed", out["closed"])
         self.assertNotIn("is-closed", out["reopened"])
         self.assertEqual(out["folded"], ["lv-app is-closed", "false"])           # the tab folds it when the window would scroll
@@ -399,15 +399,15 @@ a.redraw();
 o.own = [rows(), a.el.querySelector(".lv-app__dev").textContent, texts(a.el, ".lv-app__note")[0], a.el.querySelector(".lv-app__ttl").querySelector("b").textContent];
 console.log(JSON.stringify(o));
 """)
-        self.assertEqual(out["draft"], [["goKaskad PRO · AmneziaWG 3.1 · Телефон Мамы", ""], ["goKaskad PRO · VLESS · Телефон Мамы", ""],
+        self.assertEqual(out["draft"], [["goKaskad K-3 · AmneziaWG 3.1 · Телефон Мамы", ""], ["goKaskad K-3 · VLESS · Телефон Мамы", ""],
                                         ["AmneziaWG 2.0", "появится после сохранения"], ["Hysteria2", "протокол выключен"],
-                                        ["goKaskad PRO · VLESS · Телефон Мамы · IPv6", "двойник строки 2"]])
-        self.assertEqual(out["noSkip"], [["goKaskad PRO · VLESS · Телефон Мамы", ""], ["goKaskad PRO · VLESS · Телефон Мамы · IPv6", ""]])
-        self.assertEqual(out["ttl"], "goKaskad PRO · Мама")                          # no title anywhere — as the app
+                                        ["goKaskad K-3 · VLESS · Телефон Мамы · IPv6", "двойник строки 2"]])
+        self.assertEqual(out["noSkip"], [["goKaskad K-3 · VLESS · Телефон Мамы", ""], ["goKaskad K-3 · VLESS · Телефон Мамы · IPv6", ""]])
+        self.assertEqual(out["ttl"], "goKaskad K-3 · Мама")                          # no title anywhere — as the app
         self.assertEqual(out["up"], "Дом")
         self.assertEqual(out["empty"], [0, "После сохранения строки возьмёт уровень выше."])
         # the device has its own link to a template (Сн7): the user's draft does not change its lines, the title — yes
-        self.assertEqual(out["own"][0], [["goKaskad PRO · AmneziaWG 3.1 · Ноутбук", "строки как без рецепта"]])
+        self.assertEqual(out["own"][0], [["goKaskad K-3 · AmneziaWG 3.1 · Ноутбук", "строки как без рецепта"]])
         self.assertEqual(out["own"][1], "Ноутбук · шаблон «Дом»")
         self.assertIn("своя подписка", out["own"][2])
         self.assertEqual(out["own"][3], "Новая")
@@ -455,7 +455,7 @@ console.log(JSON.stringify(o));
         self.assertEqual(len(out["warn"]), 1)                                      # hy2, wg and line 6 of the phone
         self.assertIn("3 строки", out["warn"][0])
         self.assertEqual((out["dis0"], out["dis1"]), (True, False))
-        self.assertEqual(out["preview"][:2], ["goKaskad PRO · AmneziaWG 3.1 · Телефон Мамы", "goKaskad PRO · VLESS · Телефон Мамы"])
+        self.assertEqual(out["preview"][:2], ["goKaskad K-3 · AmneziaWG 3.1 · Телефон Мамы", "goKaskad K-3 · VLESS · Телефон Мамы"])
         self.assertEqual((out["stale"] >= 2, out["refresh"]), (True, True))
         self.assertIn("недопустимый знак", out["inPlace"])
         body = {"section": "sub", "value": {"own": {"v": 1, "rows": [{"kind": "awg3", "addr": "main"}, {"kind": "vless", "addr": "main"}], "title": "Семья"}}, "ver": "v1"}
@@ -540,8 +540,8 @@ class MockPlanTest(unittest.TestCase):
         # 3.3.7.17 Ш7б: строка рецепта — с номером, адресом, повтором и заметками (userpage.sub_plan)
         self.assertEqual(sorted(phone["rows"][0]), ["addr", "inbound", "kind", "n", "notes", "ok", "same", "text", "why"])
         names = [x["name"] for x in plan["lines"] if x["device"] == "d-7ae67ae0"]
-        self.assertEqual(names, ["goKaskad PRO · VLESS · Телефон Мамы", "goKaskad PRO · AmneziaWG 3.1 · Телефон Мамы",
-                                 "goKaskad PRO · VLESS · Телефон Мамы · IPv6", "goKaskad PRO · AmneziaWG 3.1 · Телефон Мамы · IPv6"])
+        self.assertEqual(names, ["goKaskad K-3 · VLESS · Телефон Мамы", "goKaskad K-3 · AmneziaWG 3.1 · Телефон Мамы",
+                                 "goKaskad K-3 · VLESS · Телефон Мамы · IPv6", "goKaskad K-3 · AmneziaWG 3.1 · Телефон Мамы · IPv6"])
         dacha = [x for x in plan["devices"] if x["id"] == "d-b1c2d3e4"][0]
         self.assertEqual([(x["kind"], x["why"]) for x in dacha["rows"]], [("vless", "no_access"), ("awg3", "no_access")])
         blob = json.dumps(plan)

@@ -186,7 +186,9 @@ class LayoutTest(unittest.TestCase):
     def test_banner_slot_outside_the_scroll(self):
         js = read("setup.js")
         self.assertIn("D.bar, D.alerts, D.scroll, D.foot", js)            # between the bar and the scroll: always seen
-        self.assertIn("D.alerts.replaceChildren(...alerts())", js)
+        # STILL (3.3.7.22): the alerts go to their slot through put() — kept when the same
+        self.assertIn("al = alerts().map(keepTop);", js)
+        self.assertIn("put(D.alerts, al, false);", js)
         self.assertNotIn('note("warning", t("sys.noConn"), t("sys.noConnB")));\n    return out', js)
         css = read("qs.css")
         self.assertRegex(css, r"\.qs-alerts \{ flex: none;")

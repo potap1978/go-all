@@ -76,7 +76,9 @@
 .qs-welcome[data-state="ahead"] { cursor: default; }
 .qs-welcome__ic { display: none; place-items: center; color: var(--accent-text); }
 .qs-rail__fill { flex: 1; }
-.qs-rail > .qs-theme { align-self: flex-start; margin: 0 4px; }
+.qs-rail .qs-rail__foot > .qs-theme { align-self: flex-start; margin: 0 4px; }
+/* подвал рельса (D-12): прилипает к низу прокрутки рельса (поле рельса снизу 24 — им же и закрыт), над ним — этапы */
+.qs-rail__foot { position: sticky; bottom: -24px; display: flex; flex-direction: column; gap: var(--sp-5); margin: 0 -12px -24px; padding: 12px 12px 24px; background: var(--surface); }
 .qs-rail__ssh { padding: 12px; border: 1px dashed var(--border); border-radius: 14px; font-size: var(--fs-sm); color: var(--text-2); display: grid; gap: 2px; }
 .qs-rail__ssh > code { font: 500 13px var(--mono); color: var(--foreground); }
 /* язык сервера (3.3.2): RU · EN под рельсом и в шторке этапов */
@@ -665,8 +667,9 @@ textarea.gx-input.qs-area { height: auto; min-height: 120px; padding: 12px 14px;
   .qs-rail .qs-step[data-state="current"] .qs-step__n { font-size: 34px; }
   .qs-rail .qs-welcome { width: 52px; height: 52px; padding: 0; justify-content: center; }
   .qs-rail .qs-welcome__ic { display: grid; }
-  .qs-rail > .qs-theme { align-self: center; margin: 0; width: 40px; padding: 0; justify-content: center; }
-  .qs-rail > .qs-theme > span:not(.gi) { display: none; }
+  .qs-rail__foot { gap: 6px; align-items: center; margin: 0 0 -20px; padding: 6px 0 20px; bottom: -20px; }
+  .qs-rail .qs-rail__foot > .qs-theme { align-self: center; margin: 0; width: 40px; padding: 0; justify-content: center; }
+  .qs-rail .qs-rail__foot > .qs-theme > span:not(.gi) { display: none; }
   .qs-rail .qs-lang { grid-auto-flow: row; align-self: center; }
   .qs-rail .qs-lang__b { min-width: 0; width: 40px; padding: 0; }
 }
@@ -758,7 +761,7 @@ textarea.gx-input.qs-area { height: auto; min-height: 120px; padding: 12px 14px;
 /* ── Доступность и анимации ─────────────────────────────────────────────── */
 .qs :is(button, [role="button"], [role="radio"], [role="switch"], [tabindex], input, textarea):focus-visible,
 .qs-modal :is(button, input, textarea):focus-visible, .qs-sheet :is(button):focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
-.qs-vh { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* .qs-vh (visually hidden) — the shared rule in give.css */
 @keyframes qs-flow { to { stroke-dashoffset: -32; } }
 @keyframes qs-blink { 50% { opacity: .35; } }
 @keyframes qs-pulse { from { box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 55%, transparent); } to { box-shadow: 0 0 0 14px transparent; } }

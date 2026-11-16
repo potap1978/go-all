@@ -1,5 +1,5 @@
 {
- "summary.advice.command": "Команду gokaskad подменила другая версия: обновите Kaskad — 11.",
+ "summary.advice.command": "Команду gokaskad подменила другая версия: обновите goKaskad K-3 — 11.",
  "summary.advice.exits_dead": "Проверьте ключи выходов: 17 → 3.",
  "summary.advice.exits_same": "Удалите лишний ключ: 8 → 7 → F3 или в веб-панели — «Выходы».",
  "summary.advice.gw": "Сторож чинит это сам раз в минуту; не исправилось — 17 → 5 «Состояние».",
@@ -29,7 +29,7 @@
  "summary.advice.policy_rc_d": "Сторож уберёт его сам, когда apt освободится; подробности — 16.",
  "summary.advice.site_cert": "Проверьте и продлите сертификат: 19 → 2.",
  "summary.advice.site_nginx": "Сторож включает nginx сам раз в минуту; не помогло — 19 → 9 «Проверить сайт» и nginx -t.",
- "summary.advice.state": "Настройки Kaskad не читаются: 16 «Движок и перенос» — копии и откат.",
+ "summary.advice.state": "Настройки goKaskad K-3 не читаются: 16 «Движок и перенос» — копии и откат.",
  "summary.cert_expired": "Сертификат домена {name} истёк {end}.",
  "summary.cert_soon": "Сертификат домена {name} истекает {end} (через {days} дн.): продление не сработало.",
  "summary.gw_unfinished": "Установка шлюза была прервана: шлюз не включён.",

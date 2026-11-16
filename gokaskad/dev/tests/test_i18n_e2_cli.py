@@ -50,7 +50,7 @@ class HelpTest(RootCase):
             self.assertIsNone(CYR.search(t), t)
         self.assertIn("forwarding engine (nftables)", top)
         self.assertIn("port forwards (nftables engine)", top)
-        self.assertIn("update Kaskad (as menu 11)", top)
+        self.assertIn("update goKaskad K-3 (as menu 11)", top)
         self.assertIn("machine-readable output", texts[0])
         joined = "\n".join(texts)
         for words in ("COMMAND", "check the forwarding engine (watchdog)", "destination IPv4 address",
@@ -196,7 +196,7 @@ class ConflictsTest(RootCase):
         # site/ops.py, ipcert/http01.py and gw/ops.py cut these tails by their Russian words — still the same words
         tails = conflicts.effects()
         for t in (" — проброс отрежет вход на этот сервер", " — подключения к нему снаружи перестанут доходить",
-                  " — проброс Kaskad его перекроет", " — проброс заберёт его клиентов"):
+                  " — проброс goKaskad K-3 его перекроет", " — проброс заберёт его клиентов"):
             self.assertIn(t, tails)
         with use_lang("en"):
             en = conflicts.effects()

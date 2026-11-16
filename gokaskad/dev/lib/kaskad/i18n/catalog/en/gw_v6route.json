@@ -3,7 +3,7 @@
  "gw_v6route.raised": "GW routing IPv6: {hijacks} — the rules of IPv6 of the devices moved higher (pref {start}–{end})",
  "gw_v6route.failed": "GW IPv6 of the devices: routing not set up, IPv6 forwarding not switched on — {err}",
  "gw_v6route.no_kill": "table {table} of IPv6 has someone else’s routes ({routes}) — without the kill switch IPv6 forwarding of the devices stays off",
- "gw_v6route.busy": "table {table} of IPv6 holds someone else’s routes ({routes}) — Kaskad leaves it alone, IPv6 of the devices does not go through it",
+ "gw_v6route.busy": "table {table} of IPv6 holds someone else’s routes ({routes}) — goKaskad K-3 leaves it alone, IPv6 of the devices does not go through it",
  "gw_v6route.missing": "no ip -6 rule «{rule}» (IPv6 of the devices)",
  "gw_v6route.stale": "ip -6 rule {pref} {text} is left from a former network of IPv6 of the devices",
  "gw_v6route.moved": "the rules of IPv6 of the devices are out of place ({ids}): their place is pref {start}–{end}",

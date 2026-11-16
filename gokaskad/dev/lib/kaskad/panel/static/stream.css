@@ -3,7 +3,7 @@
    готовое (gx-kv / gx-kv__copy, gx-sw, gx-check, gx-input, gx-al, gx-details, gx-dlg, gx-menu, ga-btn, gs-cover) не
    меняется. Цвета и размеры — только токены. Подключается последним. */
 
-.ks-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* .ks-sr (visually hidden) — the shared rule in give.css */
 
 /* ── Маска: всегда 8 точек, какой бы длины ни было значение ─────────────── */
 .ks-mask { font-family: var(--mono); letter-spacing: .12em; color: var(--text-2); user-select: none; cursor: pointer; }

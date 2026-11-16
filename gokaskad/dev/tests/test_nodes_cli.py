@@ -308,9 +308,9 @@ class NodeCli(CliGwCase):
         self.assertEqual((rc, dl.call_count), (0, 1), out + err)
         self.assertIn(tr("gw_nodes.ui.purged", node=n["id"], n=1), out)
         # Н-78: what went and what stayed on the node — said, not «всё удалено»
-        self.assertIn("удалено: goAmnezia Pro со всеми пользователями, пользователь kaskad и посредник Kaskad.", out)
+        self.assertIn("удалено: goAmnezia Pro со всеми пользователями, пользователь kaskad и посредник goKaskad K-3.", out)
         self.assertIn("удалите сами, если не нужно: пакеты docker.io, nginx.\n", out)       # REV-RC-33721 N2: the tried
-        self.assertIn("\nОбразы Docker этой установки Kaskad удалить не смог — удалите сами, если не нужны: "  # image — a
+        self.assertIn("\nОбразы Docker этой установки goKaskad K-3 удалить не смог — удалите сами, если не нужны: "  # image — a
                       "amneziavpn/amneziawg-go (заняты контейнером на ноде).", out)              # line of its own
         self.assertEqual(sorted(self.nw.docker_images()), ["amneziavpn/amneziawg-go", "postgres"])    # not ours: intact
         self.assertNotIn("всё удалено", out)

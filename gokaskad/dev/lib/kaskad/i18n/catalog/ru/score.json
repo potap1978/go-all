@@ -24,6 +24,7 @@
  "score.unit.net_cv": "%",
  "score.day.no_data": "Нет данных за этот день",
  "score.day.offline": "Без сети {min} мин за сутки",
+ "score.day.no_exit": "Нет рабочего выхода {min} мин за сутки",
  "score.day.loss": "Потери за сутки {pct}% (порог {thr}%)",
  "score.day.alarm": "Тревога по серверу {min} мин",
  "score.day.warn": "Предупреждения по серверу {min} мин",

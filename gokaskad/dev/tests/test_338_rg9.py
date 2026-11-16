@@ -28,8 +28,22 @@ def panel_line(lang, key):
 class DnsMainBlockLineTest(unittest.TestCase):
     def test_no_by_name_no_dns(self):
         ru, en = panel_line("ru", "ep.dnsMainBlock"), panel_line("en", "ep.dnsMainBlock")
-        self.assertIn("российские сайты не откроются — даже у пользователей с «Россия напрямую»", ru)
-        self.assertIn("Russian sites won’t open — even for users with “Russian sites direct”", en)
+        # 3.3.7.25 (B1-a, variant В): the kernel devices of «Россия напрямую» get the names of the list «напрямую»
+        # from kaskad-gw-dnsru; the xray devices (one DNS of xray for all) still do not — the line says both
+        self.assertIn("откроются только российские сайты из списка «Сайты России — напрямую» — у пользователей с "
+                      "«Россия напрямую»", ru)
+        self.assertIn("only Russian sites from the “Russian sites — direct” list will open — for users with "
+                      "“Russian sites direct”", en)
+        # T-25 (С-1 of the stand): «direct» keeps UseIPv4 — on VLESS and the like the sites of the list open after two
+        # failed lookups of xray through the pool (≈ 15 s); the AmneziaWG legs are ForceIPv4 (no name past the pool)
+        self.assertIn("На VLESS и похожих протоколах они открываются с задержкой — 15–20 секунд", ru)
+        self.assertIn("On VLESS and similar protocols they open with a delay of 15–20 seconds", en)
+        # REV-25 Z3: the router's exception is of the VLESS-like devices only (§4.4), never of the whole group — as in
+        # ep.dnsRuGroup
+        self.assertIn("Исключение — устройства на VLESS и похожих протоколах во внутренней группе", ru)
+        self.assertIn("The exception is devices on VLESS and similar protocols in a domestic group", en)
+        for line in (panel_line("ru", "ep.dnsRuGroup"), panel_line("en", "ep.dnsRuGroup")):
+            self.assertTrue("Исключение — устройства на VLESS" in line or "The exception is devices on VLESS" in line)
         self.assertNotIn("по имени", ru)
         self.assertNotIn("by name", en)
         for line in (ru, en):
@@ -38,10 +52,25 @@ class DnsMainBlockLineTest(unittest.TestCase):
     def test_ru_group_line_says_the_same(self):
         # REV-338-2 П-1: «по имени» is not the whole truth — with no exit drawn the fail-block closes them altogether
         ru, en = panel_line("ru", "ep.dnsRuGroup"), panel_line("en", "ep.dnsRuGroup")
-        self.assertIn("российские сайты у пользователей этой группы не откроются", ru)
-        self.assertIn("Russian sites won’t open for users of this group", en)
+        # 3.3.7.25: only while their Russian traffic goes from the node (gw_rx 0x201), never through the group's exit
+        self.assertIn("у пользователей этой группы откроются только российские сайты из списка «Сайты России — "
+                      "напрямую» и только пока их российский трафик идёт с сервера напрямую, а не через выход группы", ru)
+        self.assertIn("users of this group get only Russian sites from the “Russian sites — direct” list, and only "
+                      "while their Russian traffic goes directly from the server, not through the group’s exit", en)
+        self.assertIn("На VLESS и похожих протоколах они открываются с задержкой — 15–20 секунд", ru)
+        self.assertIn("On VLESS and similar protocols they open with a delay of 15–20 seconds", en)
         self.assertNotIn("по имени", ru)
         self.assertNotIn("by name", en)
+
+    def test_no_untrue_vless_line(self):
+        # T-25: «не откроются и они» was untrue (С-1 of the stand); the lines are shorter than they were (599/541 RU,
+        # 667/615 EN characters before T-25)
+        for key, most in (("ep.dnsMainBlock", (599, 667)), ("ep.dnsRuGroup", (541, 615))):
+            ru, en = panel_line("ru", key), panel_line("en", key)
+            self.assertNotIn("не откроются и они", ru)
+            self.assertNotIn("won’t open either", en)
+            self.assertLess(len(ru), most[0], key)
+            self.assertLess(len(en), most[1], key)
 
 
 class NotesTest(unittest.TestCase):

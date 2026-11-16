@@ -1,8 +1,8 @@
 # Тексты SSH-меню: область migrate — пункт 16 «Движок и перенос» (перевод на nftables, возврат iptables,
 # резервные копии переезда, возврат на 2.13, «Для специалиста»). Приставка MIG_. Формат — как в core.ru.sh.
 # Общие
-M_ru_MIG_NOCORE='Ядро Kaskad 3 недоступно: %s'
-M_ru_MIG_BUSY='Kaskad уже что-то меняет, повторите через минуту.'
+M_ru_MIG_NOCORE='Ядро goKaskad K-3 недоступно: %s'
+M_ru_MIG_BUSY='goKaskad K-3 уже что-то меняет, повторите через минуту.'
 M_ru_MIG_GW_OFFING='[*] Выключаю шлюз...'
 M_ru_MIG_GW_ONING='[*] Включаю шлюз обратно...'
 M_ru_MIG_GW_ON_OK='Шлюз снова включён.'
@@ -52,7 +52,7 @@ M_ru_MIG_GW_REON_LATER='Хорошо. Включить потом: меню 17 �
 # 16 → 2: вернуть iptables
 M_ru_MIG_RB_ALREADY='Пробросы и так работают через iptables.'
 M_ru_MIG_RB_INTRO='Пробросы вернутся в iptables в формате Kaskad 2.13. Таблица nftables «kaskad», её службы и правило совместимости будут удалены, счётчики трафика пропадут.'
-M_ru_MIG_RB_UNSAVED='После перезагрузки пробросы пропадут: правила iptables здесь сохранять нечем (нет netfilter-persistent, а iptables-persistent на Debian 12+ и Ubuntu 24.04+ удаляет ufw — Kaskad его не ставит); чтобы они жили после перезагрузки, оставайтесь на nftables.'
+M_ru_MIG_RB_UNSAVED='После перезагрузки пробросы пропадут: правила iptables здесь сохранять нечем (нет netfilter-persistent, а iptables-persistent на Debian 12+ и Ubuntu 24.04+ удаляет ufw — goKaskad K-3 его не ставит); чтобы они жили после перезагрузки, оставайтесь на nftables.'
 M_ru_MIG_RB_GW_ON='Шлюз включён, а работает он только с nftables. Перед возвратом iptables его нужно выключить или удалить.'
 M_ru_MIG_RB_OPT1=' 1) Выключить шлюз и вернуть iptables — протоколы, пользователи и устройства сохранятся'
 M_ru_MIG_RB_OPT1_NOTE='    (включить снова — после перевода на nftables: 16 → 1, затем 17)'
@@ -64,7 +64,7 @@ M_ru_MIG_RB_YES='Вернуть iptables'
 M_ru_MIG_RB_FAIL='Вернуть iptables не удалось (код %s) — пробросы работают через nftables, подробности выше.'
 M_ru_MIG_RB_OK='[OK] Пробросы работают через iptables. Снова перевести: меню 16 → 1.'
 M_ru_MIG_RB_GW_KEPT='Шлюз выключен, но не удалён — удалить можно в пункте 17.'
-M_ru_MIG_PERSIST_OFFER='[!] Правила iptables не сохраняются: iptables-persistent на этой системе Kaskad не ставит (на Debian 12+ и Ubuntu 24.04+ он удаляет ufw). После перезагрузки пробросы пропадут — надёжнее движок nftables: меню 16 → 1.'
+M_ru_MIG_PERSIST_OFFER='[!] Правила iptables не сохраняются: iptables-persistent на этой системе goKaskad K-3 не ставит (на Debian 12+ и Ubuntu 24.04+ он удаляет ufw). После перезагрузки пробросы пропадут — надёжнее движок nftables: меню 16 → 1.'
 # 16 → 3: резервные копии переезда
 M_ru_MIG_BK_TITLE='Резервные копии (%s):'
 M_ru_MIG_BK_NOLIST='Список недоступен.'
@@ -90,9 +90,9 @@ M_ru_MIG_RET_BROKEN='Программа 2.x повреждена — ничег�
 M_ru_MIG_RET_GW_FAIL='Шлюз не выключился (%s) — ничего не менял.'
 M_ru_MIG_RET_FWD_BACK='[*] Возвращаю пробросы в iptables...'
 M_ru_MIG_RET_FWD_FAIL='Пробросы вернуть не удалось (код %s) — программу не менял.'
-M_ru_MIG_RET_GW_KEPT='Шлюз не удалён — программа осталась Kaskad %s%s. Повторите возврат или удалите шлюз в пункте 17.'
+M_ru_MIG_RET_GW_KEPT='Шлюз не удалён — программа осталась goKaskad K-3 %s%s. Повторите возврат или удалите шлюз в пункте 17.'
 M_ru_MIG_RET_GW_KEPT_IPT=', пробросы уже работают через iptables'
-M_ru_MIG_RET_GW_FILES='Ядро Kaskad 3 недоступно — шлюз удалён по файлам (службы, настройки, правила UFW).'
+M_ru_MIG_RET_GW_FILES='Ядро goKaskad K-3 недоступно — шлюз удалён по файлам (службы, настройки, правила UFW).'
 M_ru_MIG_RET_NOWRITE='Не удалось записать %s.'
 M_ru_MIG_RET_OK='[OK] Команда gokaskad — Kaskad PRO %s. Откройте меню заново: %sgokaskad'
 M_ru_MIG_RET_UFW_NOTE=' — и удалит ufw (см. предупреждение выше)'

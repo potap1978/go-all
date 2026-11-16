@@ -5,6 +5,7 @@
 call time (``sysrun.default_runner()``) so tests can substitute it.
 """
 
+import re
 import sys
 
 from .. import cli as base
@@ -23,6 +24,23 @@ STATUSES = ("import", "duplicate", "shadowed", "skipped")
 
 def edition_word(ed, default=None):
     return tr("migrate.edition." + ed) if ed in EDITIONS else (ed if default is None else default)
+
+
+# 3.x before 3.3.7.26 was called «Kaskad» (owner 15.11: the new name from 3.3.7.26 on)
+NEW_NAME_FROM = (3, 3, 7, 26)
+
+
+def edition_label(ed, version):
+    """The program and its version as a person reads it: «Kaskad PRO 2.13»; a 3.x before the new name keeps its old
+    name — «Kaskad 3.2.13», the new name never stands before an old number; from 3.3.7.26 the new name and «v» before
+    the version, as the SSH banners."""
+    version = version or ""
+    key = tuple(int(x) for x in re.findall(r"\d+", version)) if ed == "k3" and re.match(r"\d", version) else ()
+    if key:
+        if key < NEW_NAME_FROM:
+            return "%s %s" % (tr("migrate.edition.k3old"), version)
+        return "%s v%s" % (edition_word(ed), version)
+    return " ".join(x for x in (edition_word(ed, ed or ""), version) if x)
 
 
 def status_word(st):
@@ -65,8 +83,7 @@ def _runner():
 
 def _scan_text(inv, pl):
     rep = inv.report()
-    L = [tr("migrate.scan.installed", edition=edition_word(inv.edition),
-            version=(" " + inv.version) if inv.version else "",
+    L = [tr("migrate.scan.installed", edition=edition_label(inv.edition, inv.version), version="",
             engine="nftables" if inv.engine == "nft" else "iptables")]
     if inv.mixed:
         L.append(tr("migrate.scan.iptables_mixed", backend=rep["iptables"]["backend"]))
@@ -158,8 +175,7 @@ def cmd_backups(args):
         text = []
         for i in items:
             fr = i.get("from") or {}
-            src = " ".join(x for x in (edition_word(fr.get("edition"), fr.get("edition") or ""),
-                                       fr.get("version") or "") if x)
+            src = edition_label(fr.get("edition"), fr.get("version"))
             reason = i.get("reason")
             word = tr("migrate.cli.before_" + reason) if reason in ("migrate", "rollback") else (reason or "")
             text.append("%s  %s: %s → %s" % (i["path"], word,

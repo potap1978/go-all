@@ -58,7 +58,7 @@ TITLES = {"wg": "WireGuard", "awg1": "AmneziaWG 1.5", "awg2": "AmneziaWG 2.0", "
 # «mama»), and a name cut to fit ends with two characters of the device's id: «Телефон мамы» and «Телефон папы» are
 # «gKP-telefon-3f.conf» and «gKP-telefon-a1.conf», not one «gKP-telefon-mam» (FIX-332g №16). Keys issued before keep
 # their names (nothing renames them).
-BRAND = "goKaskad PRO"
+BRAND = "goKaskad K-3"
 CONF_BASE = "goKaskadPro"
 CONF_SHORT = "gKP"
 CONF_LONG_MAX, CONF_SHORT_MAX = 32, 15
@@ -96,7 +96,7 @@ def device_title(device_name):
 
 
 def app_label(title, device_name=None):
-    """«goKaskad PRO · AmneziaWG 3.1 · iPhone Маши» — the name of issued settings in an app (``title`` — the protocol's
+    """«goKaskad K-3 · AmneziaWG 3.1 · iPhone Маши» — the name of issued settings in an app (``title`` — the protocol's
     name; the device — owner, T-M6-332c №9: two devices of one person told apart in the app and the subscription;
     without the platform's word the wizard adds, 3.3.3 — device_title; give.js keyName is the same)."""
     name = device_title(device_name)

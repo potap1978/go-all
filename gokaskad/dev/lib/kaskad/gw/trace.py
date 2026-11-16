@@ -484,8 +484,13 @@ def _server(st):
     return model.public_host(st)
 
 
+# HUNT-user U-15: the words of a list whose name is not a brand («категория whitelist» was English in the Russian
+# panel); a brand (youtube, steam …) is said as it is
+CAT_WORDS = ("private", "category-ru", "whitelist", "category-geoblock-ru", "category-ads", "win-spy", "twitch-ads")
+
+
 def _cats_text(cats):
-    return ", ".join(cats)
+    return ", ".join(tr("gw_trace.catname." + c) if c in CAT_WORDS else c for c in cats)
 
 
 # ── the decision ───────────────────────────────────────────────────────────

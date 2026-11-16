@@ -36,7 +36,7 @@ class ReleaseVersionTest(unittest.TestCase):
 
     def test_readme_names_the_version(self):
         readme = text("README.md")
-        head = re.search(r"(?m)^## Kaskad 3 \(версии ([^)]*)\)", readme)
+        head = re.search(r"(?m)^## goKaskad K-3 \(версии ([^)]*)\)", readme)
         self.assertIsNotNone(head)
         self.assertTrue(head.group(1).endswith(" и " + kaskad.__version__), head.group(1))
         self.assertIn("**%s — " % kaskad.__version__, readme)

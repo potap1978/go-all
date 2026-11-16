@@ -860,6 +860,11 @@ class VidPanelTest(SetupWebCase):
         self.assertEqual(got["errors"], [])
         self.assertEqual(got["outside"], [])                                   # the page asks nobody but its server
         self.assertEqual(got["address"], self.base + "/")                      # the token left the address bar
+        # the link opened the page of the button first (HUNT-security S-1): the token already off the address bar, a
+        # script's click went nowhere, the real press opened the wizard
+        self.assertEqual(got["linkPage"]["address"], self.base + "/", got["linkPage"])
+        self.assertTrue(got["linkPage"]["field"])
+        self.assertEqual(got["linkPage"]["scriptClick"], "stayed")
         self.assertTrue(got["csp"] and all(c == server.CSP for c in got["csp"]), got["csp"])
         self.assertNotIn("media-src", server.CSP)
         self.assertIn("default-src 'self'", server.CSP)

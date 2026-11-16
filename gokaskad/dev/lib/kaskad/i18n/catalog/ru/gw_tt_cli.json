@@ -24,7 +24,7 @@
  "gw_tt_cli.show.down": "TrustTunnel снят командой tt-down ({at}): выходы TrustTunnel не поднимутся, пока в панели не включат протокол или выход TrustTunnel.",
  "gw_tt_cli.warn.down": "TrustTunnel снят командой kaskadctl gw tt-down: выходы TrustTunnel не работают, их устройства без интернета, пока TrustTunnel не включат снова.",
  "gw_tt_cli.warn.kept": "Новый сертификат домена не подошёл — работает прежняя копия: {error}",
- "gw_tt_cli.note.unknown": "Эта версия Kaskad ещё не запускает TrustTunnel.",
+ "gw_tt_cli.note.unknown": "Эта версия goKaskad K-3 ещё не запускает TrustTunnel.",
  "gw_tt_cli.cert.reloaded": "TrustTunnel: сертификат домена обновлён, сервер перечитал его без обрыва соединений.",
  "gw_tt_cli.cert.copied": "TrustTunnel: сертификат домена записан — сервер возьмёт его при запуске.",
  "gw_tt_cli.cert.same": "TrustTunnel: сертификат домена не менялся.",

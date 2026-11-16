@@ -630,7 +630,7 @@ window.addEventListener = (name, fn) => { HANDLERS[name] = fn; };
 let REDUCED = false;
 window.matchMedia = () => ({ matches: REDUCED });
 const location = { hash: "" };
-const history = { replaceState: (a, b, h) => { location.hash = h; } };
+const history = { replaceState: (a, b, h) => { location.hash = h; }, pushState: (a, b, h) => { location.hash = h; } };   // U-17: a section — a new entry
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // поддельный DOM: узлы с dataset/classList/hidden, $ по «тег#id[data-x="v"]» и потомкам через пробел
 class N {

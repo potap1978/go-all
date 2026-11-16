@@ -14,5 +14,8 @@
  "gw_dns.process_unknown": "unknown process",
  "gw_dns.stale": "Gateway DNS is in its old form ({what}): client queries go to port {port}, but dnsmasq may listen on 53",
  "gw_dns.version_unknown": "of an unknown version",
- "gw_dns.gone6": "no service of the DNS with IPv6 ({units}) — until it is back the devices ask the DNS without AAAA"
+ "gw_dns.gone6": "no service of the gateway DNS with IPv6 ({units}) — until it is back the devices ask the DNS without AAAA",
+ "gw_dns.not_started_ru": "Gateway DNS for “Russian sites direct” ({unit}) did not start: {why} — meanwhile these devices ask the main gateway DNS: Russian sites open by name only while an exit works",
+ "gw_dns.down_ru": "Gateway DNS for “Russian sites direct” ({unit}) does not start: {why} — meanwhile these devices ask the main gateway DNS",
+ "gw_dns.gone_ru": "no service of the gateway DNS for “Russian sites direct” ({units}) — until it is back these devices ask the main gateway DNS"
 }

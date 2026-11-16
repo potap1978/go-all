@@ -169,7 +169,7 @@ class Ip6Test(Locks):
         site(aaaa=[Y6], domain="other.example.com")
         rc, doc, _ = self.in6(X6)
         self.assertEqual((rc, doc["data"]["need"]), (errors.CONFLICT, "confirm"), doc)
-        self.assertIn("AAAA-записи домена панели panel.example.com Kaskad неизвестны", doc["data"]["consequences"][0])
+        self.assertIn("AAAA-записи домена панели panel.example.com goKaskad K-3 неизвестны", doc["data"]["consequences"][0])
         self.assertIn(Y6, doc["data"]["consequences"][0])
         self.assertNotIn("addresses", state.load()["gateway"])
         rc, doc, _ = self.in6(X6, "--yes")

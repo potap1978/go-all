@@ -157,6 +157,30 @@ class CliTest(RootCase):
         rc, out, _ = self.run_cli("migrate", "backups")
         self.assertIn("/var/backups/kaskad/", out)
 
+    def test_backups_name_the_program_of_their_time(self):
+        """3.3.7.26 rename: a backup of a 3.x before the new name reads «Kaskad 3.2.13», not «goKaskad K-3 3.2.13»;
+        from 3.3.7.26 on — «goKaskad K-3 v3.3.7.26» (as the SSH banners); 2.x — «Kaskad PRO 2.13» as before."""
+        from unittest import mock
+        from kaskad.migrate import cli as mcli
+        items = [{"path": "/var/backups/kaskad/a", "reason": "migrate", "from": {"edition": "k3", "version": "3.2.13"},
+                  "to": "3.2.13"},
+                 {"path": "/var/backups/kaskad/b", "reason": "rollback", "from": {"edition": "k3", "version": "3.3.7.26"},
+                  "to": "legacy"},
+                 {"path": "/var/backups/kaskad/c", "reason": "migrate", "from": {"edition": "pro", "version": "2.13"},
+                  "to": "3.3.7.26"},
+                 {"path": "/var/backups/kaskad/d", "reason": "migrate", "from": {"edition": "k3", "version": "3.3.7.25"},
+                  "to": "3.3.7.26"}]
+        with mock.patch.object(mcli.snapshot, "listing", return_value=items):
+            rc, out, _ = self.run_cli("migrate", "backups")
+        self.assertEqual(rc, errors.OK)
+        self.assertEqual(out.splitlines(), ["/var/backups/kaskad/a  перед переездом: Kaskad 3.2.13 → 3.2.13",
+                                            "/var/backups/kaskad/b  перед возвратом: goKaskad K-3 v3.3.7.26 → legacy",
+                                            "/var/backups/kaskad/c  перед переездом: Kaskad PRO 2.13 → 3.3.7.26",
+                                            "/var/backups/kaskad/d  перед переездом: Kaskad 3.3.7.25 → 3.3.7.26"])
+        self.assertEqual(mcli.edition_label("k3", "dev"), "goKaskad K-3 dev")      # not a version: as it was
+        self.assertEqual(mcli.edition_label("free", ""), "бесплатный Kaskad")
+        self.assertEqual(mcli.edition_label("k3", "3.4"), "goKaskad K-3 v3.4")
+
     def test_group_without_command(self):
         Env(self, "empty").start()
         rc, _out, err = self.run_cli("migrate")

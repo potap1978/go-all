@@ -10,8 +10,9 @@
 .kk-hfind:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .kk-hfind__t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kk-hfind__k { flex: none; }
-/* узкая шапка (меню «Значки», 700–1099): поле сжимается до значка */
-@media (max-width: 1099.98px) {
+/* узкая шапка (меню «Значки» и окно до 1280): поле — значком; от 1280 — полем одной ширины во всех разделах (styles.css,
+   HUNT-design D-3: поле росло в свободное место и стояло в каждом разделе на своём x, «Поиск по п…» у длинных заголовков) */
+@media (max-width: 1279.98px) {
   .gx-head .kk-hfind { flex: 0 0 var(--h-md); width: var(--h-md); padding: 0; justify-content: center; }
   .gx-head .kk-hfind .kk-hfind__t, .gx-head .kk-hfind .kk-hfind__k { display: none; }
 }

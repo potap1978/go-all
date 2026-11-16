@@ -43,7 +43,7 @@ i18n_code "меню 19 (домен и сайт, до шаблонов)" \
 t_h4_nocore() { k3_lib_ok() { return 1; }; K3_LIB_ERR="no core"; k3_panel_menu; k3_site_menu; }
 o=$(printf '\n\n' | en t_h4_nocore 2>&1 | strip)
 en_clean "18 и 19 без ядра" "$o"
-printf '%s' "$o" | grep -qx 'The Kaskad 3 core is unavailable (no core) — the panel needs it. Update Kaskad (item 11).' \
+printf '%s' "$o" | grep -qx 'The goKaskad K-3 core is unavailable (no core) — the panel needs it. Update goKaskad K-3 (item 11).' \
   && printf '%s' "$o" | grep -q '— the domain settings need it' && ok "18 и 19 без ядра — причина по-английски" || bad "18/19 без ядра" "$o"
 
 # ── 18: панель не установлена → установить; ключи ИИ-агентов из этого же экрана
@@ -179,7 +179,7 @@ t_h4_site() { h4_scr k3_site_menu; }
 o=$(printf 'vpn.example.com\n\n\n\n1\n\n1\n\n0\n' | K3_TERM_COLS=80 en t_h4_site 2>&1 | strip | sed 's/.*\r//')
 en_clean "19: сквозной путь" "$o"
 w=$(printf '%s' "$o" | h4_flat)
-printf '%s' "$w" | grep -q 'A domain gives Kaskad a real Let.s Encrypt certificate' && printf '%s' "$w" | grep -q 'value — 203.0.113.10 (this server.s address)' \
+printf '%s' "$w" | grep -q 'A domain gives goKaskad K-3 a real Let.s Encrypt certificate' && printf '%s' "$w" | grep -q 'value — 203.0.113.10 (this server.s address)' \
   && printf '%s' "$w" | grep -q '✓ Domain vpn.example.com is set.' && printf '%s' "$w" | grep -q '! DNS: no A record (A: none; server addresses: 203.0.113.10).' \
   && printf '%s' "$o" | grep -q '^ 1) Wait up to 5 minutes$' && printf '%s' "$w" | grep -q 'Checking every 15 s, up to 5 min.' \
   && printf '%s' "$w" | grep -q 'Waiting for DNS: [0-9]* s — check finished.' && printf '%s' "$w" | grep -q '✓ DNS is ready: all A records point to this server (203.0.113.10).' \

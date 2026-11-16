@@ -321,7 +321,7 @@ html[lang="en"] noscript .kk-ns-sep, html[lang="ru"] noscript .kk-ns-sep { displ
 .up-phead__t { font: 600 24px/1.25 var(--font-head); }
 .up-phead__n { color: var(--text-2); font-size: 14px; }
 .up-phead__n b { color: var(--text-2); font-weight: 400; }
-.up-vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* .up-vh (visually hidden) — the shared rule in give.css */
 .up-btn--sm { min-height: 36px; padding: 0 14px; font-size: 14px; }
 .up-label { margin: 20px 0 10px; color: var(--text-2); font-size: 14px; }
 .up-devs { display: grid; gap: 10px; }

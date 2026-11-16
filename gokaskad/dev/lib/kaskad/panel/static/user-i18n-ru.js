@@ -54,5 +54,5 @@ window.KASKAD_USER_I18N = {
   router_of: 'Роутер {b}',
   devices: 'Устройства',
   personal: 'Ссылка личная — не пересылайте её.',
-  brand: 'goKaskad PRO',
+  brand: 'goKaskad K-3',
 };

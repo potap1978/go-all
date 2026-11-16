@@ -85,7 +85,7 @@ class EngineEnglishTest(RootCase):
             p = self.write("/x.json", "not json")
             with self.assertRaises(KaskadError) as cm:
                 awgengine.read_export(p)
-            self.assertTrue(str(cm.exception).startswith("File %s isn’t a Kaskad AmneziaWG export file" % p))
+            self.assertTrue(str(cm.exception).startswith("File %s isn’t a goKaskad K-3 AmneziaWG export file" % p))
 
     def test_failure_code_from_data_not_words(self):
         # the words are in the language of the moment: the code of the record comes from data.kind
@@ -182,7 +182,7 @@ class SysMtuEnglishTest(RootCase):
         with mock.patch.object(gsys, "networkd_installed", lambda: True), \
                 server("en"), use_lang("ru"):
             self.assertTrue(gsys.networkd_keep_foreign())
-        self.assertIn("written — a restart of systemd-networkd no longer wipes Kaskad’s rules", util.read_text(paths.log()))
+        self.assertIn("written — a restart of systemd-networkd no longer wipes goKaskad K-3’s rules", util.read_text(paths.log()))
 
     def _st(self, nic):
         return {"gateway": {"inbounds": {"awg2": {"params": {"S4": "40", "MTU": "1280"}}},

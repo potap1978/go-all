@@ -6,6 +6,8 @@
 //   cols       — колонки рядом или друг под другом во всю ширину (wrapBad — перенесена, но не растянута);
 //   seen       — QR и «Часть N из M» целиком видны (без прокрутки руками);
 //   scr        — окно никто не прокручивал сам (при открытии, смене платформы, протокола и приложения — 0);
+//                the wizard's rail is not the window: it scrolls itself to keep the current stage above its sticky
+//                footer (D-12) — its own field `rail` { st, cur, foot, fit }: scroll, current stage and RU · EN in view;
 //   selSeen    — строки «Платформа / Протокол» на виду; partsSeen — «Часть N из M» на виду; frameTop — верх рамки на виду;
 //   whole      — кнопка «Показать QR целиком» видна (код не помещается — прокрутка только по ней, R-333-qr ≤2: повтор №2).
 // node tools/k3_give_layout.mjs <адрес статики панели> <chrome>  → JSON в stdout
@@ -42,6 +44,8 @@ async function until(expr, ms = 15000) { const end = Date.now() + ms; while (Dat
 const view = (w, h) => cdp("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: w < 600 });
 const gk = (k) => js(`(() => { const e = document.querySelector('[data-gk="${k}"]'); if (!e) return false; e.click(); return true; })()`);
 const settle = () => sleep(450);                       // ResizeObserver → кадр → перерисовка → прокрутка
+// the scroll of the window: every scrolled node but the wizard's rail (D-12 scrolls it to the current stage by design)
+const WINSCR = `Math.max(0, ...[...document.querySelectorAll('*')].filter((e) => !e.matches('.qs-rail')).map((e) => e.scrollTop || 0))`;
 
 // что на экране сейчас (в странице): см. шапку файла
 const PROBE = `(() => {
@@ -61,7 +65,17 @@ const PROBE = `(() => {
   };
   const phone = gs.getAttribute('data-phone') === '1';
   const out = { vw: innerWidth, vh: innerHeight, phone, gsW: Math.round(gs.getBoundingClientRect().width) };
-  out.scr = Math.max(0, ...[...document.querySelectorAll('*')].map((e) => e.scrollTop || 0));
+  out.scr = ${WINSCR};
+  // D-12: the current stage of the rail whole and above its sticky footer, the footer's last row (RU · EN) at the rail's
+  // bottom, the rail no taller than the window. Inside the rail's box, not the window's: with ?mock=1 the dev bar
+  // (#qsdev, 84 px) stands above the wizard and pushes its bottom under the window's edge
+  const rl = document.querySelector('.qs-rail');
+  if (rl && rl.getClientRects().length) {
+    const cur = rl.querySelector('[aria-current="step"]'), ft = rl.querySelector('.qs-rail__foot'), rb = rl.getBoundingClientRect();
+    const within = (e, z) => { if (!e) return false; const b = e.getBoundingClientRect(); return b.height > 0 && b.top >= rb.top - 0.5 && b.bottom <= z + 0.5; };
+    out.rail = { st: Math.round(rl.scrollTop), cur: within(cur, ft ? ft.getBoundingClientRect().top : rb.bottom),
+      foot: !!ft && within(ft.lastElementChild, rb.bottom), fit: rb.height <= innerHeight + 0.5 };
+  }
   const chips = [...gs.querySelectorAll('.gs-sel .gs-chips')];
   out.selSeen = chips.length ? chips.every((e) => inView(e)) : null;
   const wb = gs.querySelector('[data-gk="qrwhole"]');
@@ -154,11 +168,11 @@ async function wizard(w, h) {
   await sleep(900);
   await js(`(() => { const b = [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === "Скрыть"); if (b) b.click(); return true; })()`);
   await until(`!!document.querySelector('[data-k="issue"]')`, 20000);
-  const s0 = await js(`(document.getElementById('qs-scroll') || {}).scrollTop || 0`);
+  const s0 = await js(WINSCR), rail0 = await js(`Math.round((document.querySelector('.qs-rail') || {}).scrollTop || 0)`);
   await js(`(() => { document.querySelector('[data-k="issue"]').click(); return true; })()`);
   await until(`!!document.querySelector('.qs-give .gs .gs-step')`, 20000);
   await settle();
-  return s0;
+  return { scr0: s0, rail0 };
 }
 
 await cdp("Page.enable"); await cdp("Runtime.enable");
@@ -191,10 +205,10 @@ await panel(1366, 1000); await probe("panel-tall", { app: "defaultvpn" });
 await view(1366, 657); await settle(); await probe("panel-lower", { app: "defaultvpn" });
 // мастер (с 3.3.3 без колонки видео — ссылка «▶ Видео — скоро» в шапке): шаг во всю колонку, QR в полной рамке на
 // 1100–1440 (повтор №1); окно после «Выдать» не прокручено
-for (const w of [1100, 1150, 1200, 1240, 1280, 1300, 1440, 1441, 1600]) { const s0 = await wizard(w, 800); await probe("wizard-open", { app: "defaultvpn", scr0: s0 }); }
+for (const w of [1100, 1150, 1200, 1240, 1280, 1300, 1440, 1441, 1600]) { const s0 = await wizard(w, 800); await probe("wizard-open", { app: "defaultvpn", ...s0 }); }
 for (const w of [1160, 1260, 1500]) { await view(w, 800); await settle(); await probe("wizard-resize", { app: "defaultvpn" }); }
 // компьютер уже 1100
-for (const w of [800, 1024]) { const s0 = await wizard(w, 800); await probe("wizard-open", { app: "defaultvpn", scr0: s0 }); }
+for (const w of [800, 1024]) { const s0 = await wizard(w, 800); await probe("wizard-open", { app: "defaultvpn", ...s0 }); }
 // узкое место (блок выдачи сжат искусственно): свёрнут, «Расширьте окно…»; «Всё равно показать» — рамка в блоке
 for (const w of [1150, 1440]) {
   await wizard(w, 800);
@@ -203,7 +217,7 @@ for (const w of [1150, 1440]) {
   await gk("denseshow"); await settle(); await probe("wizard-anyway", { app: "defaultvpn" });
 }
 for (const [w, h] of [[1366, 657], [1280, 689]]) {
-  const s0 = await wizard(w, h); await probe("wizard-short", { app: "defaultvpn", scr0: s0 });
+  const s0 = await wizard(w, h); await probe("wizard-short", { app: "defaultvpn", ...s0 });
   await gk("qrwhole"); await settle(); await probe("wizard-short-whole", { app: "defaultvpn" });
 }
 // клавиатура: Enter на «Показать QR целиком» — кнопка гаснет, фокус на видимом узле и с контуром (четвёртый круг №1);
@@ -216,7 +230,7 @@ const FOCUS = `(() => {
     const o = getComputedStyle(p).overflowY;
     if (o === 'auto' || o === 'scroll' || o === 'hidden') { const pb = p.getBoundingClientRect(); if (b.top < pb.top - 0.5 || b.bottom > pb.bottom + 0.5) seen = false; }
   }
-  const scr = Math.max(0, ...[...document.querySelectorAll('*')].map((e) => e.scrollTop || 0));
+  const scr = ${WINSCR};
   return { gk: a.getAttribute('data-gk'), seen, ring: a.matches(':focus-visible') && cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0, scr };
 })()`;
 const key = async (k) => {

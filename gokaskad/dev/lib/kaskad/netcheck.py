@@ -237,10 +237,15 @@ def _run(st, runner, repair):
     gw = _gateway()
     after_boot = repair and boot.pending()
     calm = []                       # what a reboot lost and this run put back: one line at the end
+    # T-25 U-1: this run brought the table to a new version (step 2, «planned», Н-6) — the new services of that version
+    # it writes are the same planned work of the update (its line says it), not a repair line of their own
+    update = {"run": False, "kinds": frozenset(getattr(getattr(gw, "dns", None), "UPDATE_KINDS", ()))}
 
     def note(kind, text):
         if after_boot and kind in boot.KINDS:
             calm.append(boot.KINDS[kind])
+        elif update["run"] and kind in update["kinds"]:
+            pass
         else:
             stamps.log(kind, text, now)
 
@@ -290,6 +295,7 @@ def _run(st, runner, repair):
                 p["repaired"] = True
                 if planned:
                     p["planned"] = True
+                    update["run"] = True
                     stamps.log("update", tr("netcheck.log.update_from", was=was, now=__version__) if was
                                else tr("netcheck.log.update_to", now=__version__), now)
                 elif p["kind"] == "drift" and all(d.startswith(_DYNAMIC) for d in diffs):

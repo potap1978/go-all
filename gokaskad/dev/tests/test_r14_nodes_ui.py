@@ -282,7 +282,8 @@ console.log(JSON.stringify({ held, before, during, mark: ndState(NODES.nodes[5],
         self.assertEqual(out["before"], "nd.up")
         self.assertEqual(out["during"], ["nd.purgingW", "nd.purgingW"])
         self.assertEqual(out["mark"], "nd.purgingW")
-        self.assertEqual(out["adding"], ["n-4", "nd.goingW"])   # no task yet, the add session alive — held
+        # no task yet, the add session alive — held; stand 3.3.7.23 §5d: «подключается», not «ставится» (nothing installs)
+        self.assertEqual(out["adding"], ["n-4", "nd.takingW"])
         self.assertEqual(i18n("i18n-ru.js")["nd.goingN"], "ставится… {n} из 5")         # the stage — in the tip and aria
         self.assertEqual(i18n("i18n-en.js")["nd.goingN"], "installing… {n} of 5")
         self.assertEqual((i18n("i18n-ru.js")["nd.goingW"], i18n("i18n-en.js")["nd.goingW"]), ("ставится", "installing"))
@@ -424,7 +425,7 @@ const openDialog = () => ({ box: { isConnected: true }, body: { replaceChildren:
         (not counted in «Без выхода» — that is for devices without internet); review 4: only by fresh data of the
         collector (stale — the server says «exit» of every device: where the traffic goes is not known) — then the
         plain «выход удалён»; the group is down — no «через»."""
-        out = run_node(APP_STUBS + "const S = { liveOk: true };\n" + app_parts(("f", "netMarks")) + """
+        out = run_node(APP_STUBS + "const S = { liveOk: true }, R = { exits: { loaded: false } };\n" + app_parts(("f", "netMarks"), ("f", "groupDownSince")) + """
 const routeGroups = () => [{ id: "main", label: "Основная" }];
 const routeGroupLabel = (g) => (g ? g.label : "");
 const fmtTs = () => "12:00";

@@ -72,7 +72,7 @@ class WordsTest(unittest.TestCase):
                     _err(secrets._check_key, "bad key"), _err(backup.read_snapshot, "/nonexistent")]
             for m in msgs:
                 self.assertIsNone(CYR.search(m), m)
-            self.assertIn("newer Kaskad (3)", msgs[1])
+            self.assertIn("newer goKaskad K-3 (3)", msgs[1])
             self.assertIn("“Protocols → AmneziaWG engine → Import”", msgs[2])
             self.assertEqual(msgs[4], "The backup password must be at least 8 characters.")
             self.assertEqual(msgs[6], "Unknown backup parts: nope (available: %s)." % ", ".join(backup.PARTS))

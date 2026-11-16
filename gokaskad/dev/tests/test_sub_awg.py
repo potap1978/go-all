@@ -109,7 +109,7 @@ class AwgInTheSubscriptionTest(SubAwgCase):
         for line, kind, title in zip(links[2:], ("awg3", "awg2", "wg"), ("AmneziaWG 3.1", "AmneziaWG 2.0", "WireGuard")):
             conf, name = _conf_of(line)
             self.assertEqual(conf, self.conf(d["id"], kind))
-            self.assertEqual(name, "goKaskad PRO · %s · Телефон" % title)
+            self.assertEqual(name, "goKaskad K-3 · %s · Телефон" % title)
             self.assertNotIn("=", line.partition("#")[0][len("amneziawg://"):])   # base64url, no padding
         for l in links:
             self.assertEqual(l.split(), [l])                         # one line, no spaces: the apps split by lines
@@ -125,7 +125,7 @@ class AwgInTheSubscriptionTest(SubAwgCase):
         self.assertEqual(len(old), 4)
         self.assertEqual(new[:len(old)], old)
         self.assertEqual([_conf_of(l)[1] for l in new[len(old):]],
-                         ["goKaskad PRO · AmneziaWG 2.0 · Телефон", "goKaskad PRO · WireGuard · Ноутбук"])
+                         ["goKaskad K-3 · AmneziaWG 2.0 · Телефон", "goKaskad K-3 · WireGuard · Ноутбук"])
 
     def test_the_script_of_routeros_is_not_the_conf(self):
         self.world()
@@ -169,7 +169,7 @@ class AwgInTheSubscriptionTest(SubAwgCase):
         self.world()
         d = self.add_device(access="awg2,wg")
         self.ok("gw", "inbound", "disable", "wg")
-        self.assertEqual([_conf_of(l)[1] for l in self.sub(d["id"])], ["goKaskad PRO · AmneziaWG 2.0 · Телефон"])
+        self.assertEqual([_conf_of(l)[1] for l in self.sub(d["id"])], ["goKaskad K-3 · AmneziaWG 2.0 · Телефон"])
 
     def test_a_fetch_is_not_an_issue(self):
         # a fetch of the subscription is not «выдали»: «ждут новых настроек» stays (the device may still hold its
@@ -200,7 +200,7 @@ class AwgInTheSubscriptionTest(SubAwgCase):
         with mock.patch.object(ops, "issue", flaky):
             links = self.sub(d["id"])
         self.assertEqual(_scheme(links), ["vless", "amneziawg"])
-        self.assertEqual(_conf_of(links[1])[1], "goKaskad PRO · AmneziaWG 2.0 · Телефон")
+        self.assertEqual(_conf_of(links[1])[1], "goKaskad K-3 · AmneziaWG 2.0 · Телефон")
         self.assertIn("RuntimeError", self.log())
 
 
@@ -208,7 +208,7 @@ class LineFormatTest(SubAwgCase):
     def test_the_line_is_the_one_of_goamnezia_all_txt(self):
         # goAmnezia Pro pages_server.amneziawg_link: base64url of the .conf with one line feed, no «=», the name quoted
         conf = awg_conf(3, line="2.0")
-        name = "goKaskad PRO · AmneziaWG 2.0 · iPhone Маши"
+        name = "goKaskad K-3 · AmneziaWG 2.0 · iPhone Маши"
         ga = "amneziawg://%s#%s" % (base64.urlsafe_b64encode(conf.encode()).decode().rstrip("="),
                                     urllib.parse.quote(name, safe=""))
         self.assertEqual(userpage.amneziawg_link(conf, name), ga)

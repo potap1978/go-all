@@ -343,17 +343,17 @@ class WhatStayed(UCase):
         self.assertEqual(note["kept"], self.PKGS[:31] + ["image-used:busy/one"])
         # REV-RC-33721 N2: an image Kaskad tried is not of «Kaskad это не трогает» — a sentence of its own
         self.assertEqual(flow.purge_lines(note)[1:],
-                         ["На ноде осталось то, чем могут пользоваться и другие программы, — Kaskad это не трогает; "
+                         ["На ноде осталось то, чем могут пользоваться и другие программы, — goKaskad K-3 это не трогает; "
                           "удалите сами, если не нужно: пакеты p00, p01, p02, p03, p04, p05 и ещё не меньше 25 "
                           "пакетов.",
-                          "Образы Docker этой установки Kaskad удалить не смог — удалите сами, если не нужны: "
+                          "Образы Docker этой установки goKaskad K-3 удалить не смог — удалите сами, если не нужны: "
                           "busy/one (заняты контейнером на ноде)."])
         with use_lang("en"):
             self.assertEqual(flow.purge_lines(note)[1:],
-                             ["Left on the exit node what other programs may use too — Kaskad doesn’t touch it; "
+                             ["Left on the exit node what other programs may use too — goKaskad K-3 doesn’t touch it; "
                               "remove it yourself if not needed: packages p00, p01, p02, p03, p04, p05 and at least 25 "
                               "more packages.",
-                              "Kaskad could not remove the installation’s Docker images — remove them yourself if not "
+                              "goKaskad K-3 could not remove the installation’s Docker images — remove them yourself if not "
                               "needed: busy/one (in use by a container on the exit node)."])
 
     def test_a_mediator_of_1_1_0_leaves_them_named(self):
@@ -376,18 +376,18 @@ class WhatStayed(UCase):
                 "dir:/opt/x"]
         note = {"host": "192.0.2.9", "products": ["goamnezia"], "kept": kept}
         self.assertEqual(flow.purge_lines(note)[1:], [
-            "На ноде осталось то, чем могут пользоваться и другие программы, — Kaskad это не трогает; удалите сами, "
+            "На ноде осталось то, чем могут пользоваться и другие программы, — goKaskad K-3 это не трогает; удалите сами, "
             "если не нужно: пакеты docker.io, а также образы Docker old/x; папки /opt/x.",
-            "Образы Docker этой установки Kaskad удалить не смог — удалите сами, если не нужны: amneziavpn/amneziawg-go "
+            "Образы Docker этой установки goKaskad K-3 удалить не смог — удалите сами, если не нужны: amneziavpn/amneziawg-go "
             "(заняты контейнером на ноде); amnezia-awg2."])
         with use_lang("en"):
             self.assertEqual(flow.purge_lines(note)[1:], [
-                "Left on the exit node what other programs may use too — Kaskad doesn’t touch it; remove it yourself "
+                "Left on the exit node what other programs may use too — goKaskad K-3 doesn’t touch it; remove it yourself "
                 "if not needed: packages docker.io, and also Docker images old/x; folders /opt/x.",
-                "Kaskad could not remove the installation’s Docker images — remove them yourself if not needed: "
+                "goKaskad K-3 could not remove the installation’s Docker images — remove them yourself if not needed: "
                 "amneziavpn/amneziawg-go (in use by a container on the exit node); amnezia-awg2."])
         only = flow.purge_lines(dict(note, kept=["image-failed:a%d" % i for i in range(8)]))
-        self.assertEqual(only[1:], ["Образы Docker этой установки Kaskad удалить не смог — удалите сами, если не "
+        self.assertEqual(only[1:], ["Образы Docker этой установки goKaskad K-3 удалить не смог — удалите сами, если не "
                                     "нужны: a0, a1, a2, a3, a4, a5 и ещё 2."])
         probe = dict(note, kept=["pkg:docker.io", "pkg:nginx", "image-used:amneziavpn/amneziawg-go",
                                  "image-failed:amnezia-awg2"])           # the review's probe: «образы Docker» once

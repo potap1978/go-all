@@ -42,7 +42,7 @@ M_en_FWD_FREE_FOUND='[*] Forwards of the free Kaskad: %s — taking them over so
 M_en_FWD_FREE_DUP='%s :%s → %s:%s did not work (another forward comes first on this port) — removed.'
 M_en_FWD_FREE_NAME='Forward from the free version'
 # k3_legacy_locked: the reason in K3_FWD_ERR (shown by the menu and the bot) and the menu line
-M_en_FWD_LOCK_BUSY='Kaskad is busy with another change (the move or another window) — try again in a minute'
+M_en_FWD_LOCK_BUSY='goKaskad K-3 is busy with another change (the move or another window) — try again in a minute'
 M_en_FWD_LOCK_NFT='forwards have just switched to nftables — try again'
 M_en_FWD_LOCK_NFT_MSG='[!] Forwards have just switched to nftables — try again.'
 # port conflict (kaskadctl fwd add, code 3)

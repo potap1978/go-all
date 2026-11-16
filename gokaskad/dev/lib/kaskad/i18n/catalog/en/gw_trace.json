@@ -1,6 +1,13 @@
 {
  "gw_trace.cat.ads": "ads and telemetry",
  "gw_trace.cat.torrent": "torrents",
+ "gw_trace.catname.category-ads": "ads",
+ "gw_trace.catname.category-geoblock-ru": "sites closed to Russia",
+ "gw_trace.catname.category-ru": "Russian sites",
+ "gw_trace.catname.private": "private addresses",
+ "gw_trace.catname.twitch-ads": "Twitch ads",
+ "gw_trace.catname.whitelist": "Russia’s whitelist",
+ "gw_trace.catname.win-spy": "Windows telemetry",
  "gw_trace.dns.no_answer": "DNS did not answer",
  "gw_trace.dns.no_v4": "the domain has no IPv4 addresses",
  "gw_trace.dns.nxdomain": "no such domain",

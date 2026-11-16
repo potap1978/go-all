@@ -499,7 +499,7 @@ class GiveTest(SurfaceCase):
         self.assertTrue(vm["key"]["qr"]["body"][0].startswith("tt://"))
         self.assertTrue(vm["key"]["copy"].startswith("tt://"))
         self.assertNotIn("qr", [it["format"] for it in vm["others"]])
-        self.assertEqual(vm["keyName"], "goKaskad PRO · TrustTunnel · Телефон")
+        self.assertEqual(vm["keyName"], "goKaskad K-3 · TrustTunnel · Телефон")
 
     def test_computer_gets_the_file_too(self):
         # В4б (доска TT r2 t3-win): .toml — карточкой под шагами консольной программы (vm.tt.file), не кнопкой ключа

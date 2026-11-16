@@ -377,14 +377,21 @@
       return n;
     },
     // рисовать сразу и при каждой смене размера root (окно, плотность, раскрытие строки, боковая панель) или линии
+    // Again on a watched root (STILL of the panel, 3.3.7.25: rows or lines put into a table that stayed on screen) — the
+    // new lines are drawn now (the root is on screen: no empty frame) and watched too
     watch: function (root) {
-      if (!root || root.__spWatch) { return root; }
-      root.__spWatch = true;
+      if (!root) { return root; }
+      var each = function (ro) { Array.prototype.forEach.call(root.querySelectorAll(".gx-spark"), function (s) { if (s.__spRo !== ro) { s.__spRo = ro; ro.observe(s); } }); };
+      if (root.__spWatch) {
+        if (root.isConnected) { S.fit(root); if (root.__spWatch !== true) { each(root.__spWatch); } }
+        return root;
+      }
       var ro = g.ResizeObserver ? new g.ResizeObserver(function () { if (!root.isConnected) { ro.disconnect(); return; } S.fit(root); }) : null;
+      root.__spWatch = ro || true;
       g.requestAnimationFrame(function () {
         S.fit(root);
         // и каждая линия: ширина ячейки меняется без смены размера root (колонка «по содержимому» у соседей)
-        if (ro) { Array.prototype.forEach.call(root.querySelectorAll(".gx-spark"), function (s) { ro.observe(s); }); }
+        if (ro) { each(ro); }
       });
       if (ro) { ro.observe(root); }
       return root;

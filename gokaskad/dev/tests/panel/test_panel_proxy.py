@@ -229,8 +229,9 @@ class LimitsTest(ProxyCase):
             self.pcall("GET", "/login?t=" + "x" * 43, ip="198.51.100.1")
         r = self.pcall("GET", "/login?t=" + auth.issue_link(), ip="198.51.100.1")
         self.assertEqual(r.headers["location"], "/?link=limit")
-        r = self.pcall("GET", "/login?t=" + auth.issue_link(), ip="198.51.100.2")
-        self.assertEqual(r.headers["location"], "/")
+        r = self.link_login("/login?t=" + auth.issue_link(),
+                            call=lambda m, p, b=None, **k: self.pcall(m, p, b, ip="198.51.100.2", **k))
+        self.assertEqual(r.status, 200, r)
         self.assertTrue(self.cookie_of(r))
 
     def test_page_misses_per_real_address(self):
@@ -322,16 +323,22 @@ class CookiePrefixTest(ProxyCase):
 
     def test_a_link_brings_back_under_the_prefix(self):
         self.proxy_on(path=PREFIX, domain=DOMAIN)
-        r = self.pcall("GET", "/%s/login?t=%s" % (PREFIX, auth.issue_link()))
-        self.assertEqual((r.status, r.headers["location"]), (303, "/%s/" % PREFIX))
+        # the GET is the page of the button (HUNT-security 2026-11-15 S-1): its files and its POST are relative — under
+        # the prefix; the POST opens a session under the prefix
+        r = self.link_login("/%s/login?t=%s" % (PREFIX, auth.issue_link()), call=self.pcall)
+        self.assertEqual((r.status, r.json()), (200, {"ok": True}))
         tok = self.cookie_of(r)
         self.assertIn("Path=/%s/" % PREFIX, r.cookies[0])
         self.assertEqual(self.pcall("GET", "/%s/api/session" % PREFIX, cookie=tok).json()["via"], "link")
         r = self.pcall("GET", "/%s/login?t=%s" % (PREFIX, "x" * 43))
         self.assertEqual(r.headers["location"], "/%s/?link=expired" % PREFIX)
         # nginx that cuts the prefix off and says it in X-Forwarded-Prefix
-        r = self.pcall("GET", "/login?t=%s" % auth.issue_link(), headers={"X-Forwarded-Prefix": "/" + PREFIX})
-        self.assertEqual(r.headers["location"], "/%s/" % PREFIX)
+        fwd = {"X-Forwarded-Prefix": "/" + PREFIX}
+        r = self.link_login("/login?t=%s" % auth.issue_link(), call=self.pcall, headers=fwd)
+        self.assertEqual(r.status, 200, r)
+        self.assertIn("Path=/%s/" % PREFIX, r.cookies[0])
+        r = self.pcall("GET", "/login?t=%s" % ("x" * 43), headers=fwd)
+        self.assertEqual(r.headers["location"], "/%s/?link=expired" % PREFIX)
         # the link of the CLI and the bot, the link the panel gives
         self.assertEqual(conf.login_url("TOKEN"), "https://%s/%s/login?t=TOKEN" % (DOMAIN, PREFIX))
         doc = self.pcall("POST", "/%s/api/panel/link" % PREFIX, {}, cookie=tok).json()

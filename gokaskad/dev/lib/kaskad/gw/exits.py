@@ -1161,6 +1161,8 @@ def pool(runner=None, parser=None, roles=("abroad",)):
             e.update((k, src.get(k)) for k in ("name", "host", "version", "where", "wg"))
     if "ru" in roles:
         ru_ports(out)
+    from . import xcount                    # 3.3.7.23 (stand B4): the mark of a VLESS with Vision — by its id, not its line
+    xcount.assign_safe(out, runner, full=all(r in roles for r in ROLES))
     return [e for e in out if e["role"] in roles]
 
 

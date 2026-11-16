@@ -52,7 +52,13 @@
 .gx-xt__r--sub, .gx-xt__r--add { cursor: default; }
 .gx-xt__r.is-flash { box-shadow: inset 0 0 0 2px var(--accent); }
 .gx-xt__r:focus:not(:focus-visible) { outline: none; }
-.gx-xt__r.is-off > .gx-xt__c, .gx-xt__r.is-off .gx-xt__n, .gx-xt__r.is-off .gx-xt__av, .gx-xt__r.is-off .gx-xt__dev, .gx-xt__r.is-off .gx-xt__os { opacity: .55; }
+/* строка на паузе (выключен пользователь, устройство, выход) приглушена цветом, а не прозрачностью: текст остаётся читаемым
+   (≥ 4.5; прозрачность .55 давала 2.3–3.9 — HUNT-design D-14). Ячейки — серым третьего уровня, метки и значки в них — без
+   цвета (яркость та же), имя — вторым уровнем, аватар — серым; значки устройства и системы — прозрачностью (не текст) */
+.gx-xt__r.is-off > .gx-xt__c { color: var(--text-3); filter: grayscale(1); }
+.gx-xt__r.is-off .gx-xt__n { color: var(--text-2); }
+.gx-xt__r.is-off .gx-xt__av { filter: grayscale(1); }
+.gx-xt__r.is-off .gx-xt__dev, .gx-xt__r.is-off .gx-xt__os { opacity: .55; }
 .gx-xt__c { min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--text-2); white-space: nowrap; overflow: hidden; }
 .gx-xt__c > .gx-xt__t { overflow: hidden; text-overflow: ellipsis; }
 .gx-xt__mut { color: var(--text-3); }

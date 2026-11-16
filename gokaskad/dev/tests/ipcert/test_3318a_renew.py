@@ -11,6 +11,7 @@
 import os
 from unittest import mock
 
+from kaskad import util
 from kaskad.errors import KaskadError
 from kaskad.gw import hostmon as H
 from kaskad.gw import hostprobe
@@ -19,7 +20,7 @@ from kaskad.ipcert import ops, store
 from kaskad.ipcert.http01 import Refusal
 from kaskad.panel import conf
 from tests.gw.test_hostmon import Node
-from tests.ipcert.test_ipcert import IpCase
+from tests.ipcert.test_ipcert import IP, IpCase
 
 WANTS = "timers.target.wants"
 
@@ -83,6 +84,66 @@ class TimerTest(IpCase):
             with self.assertRaises(Refusal):
                 ops.issue(self.runner, force=True, crypto=self.crypto)
         ens.assert_called_once_with(self.runner)
+
+
+class FirstIssueRetryTest(IpCase):
+    """3.3.7.26 (stand 3.3.7.25: «Нужен сейчас: да · таймер продления: нет»): the first issue failed — no certificate,
+    no timer, never tried again (Happ/Karing users of the address kept the self-signed one). Now the failure makes the
+    timer (twice a day — the backoff; a limit's ``retry_after`` respected by ``issue``) and says so in the journal; a
+    node of before gets it from ``update units``; not needed, never tried, removed by the owner — nothing."""
+
+    def refused(self):
+        with mock.patch.object(ops, "_issue", side_effect=Refusal("challenge", "порт 80 закрыт")), \
+                mock.patch.object(util, "log_action") as log:
+            with self.assertRaises(Refusal):
+                ops.issue(self.runner, ip=IP, crypto=self.crypto)
+        return [c.args[0] for c in log.call_args_list]
+
+    def test_a_failed_first_issue_makes_the_timer_and_says_so(self):
+        self.runner.on(["systemctl"], (0, "", ""))
+        self.assertIsNone(store.info())
+        self.assertEqual(ops.timer_state(), "none")
+        logs = self.refused()
+        self.assertTrue(os.path.exists(gsys.unit_path(ops.TIMER)))
+        self.assertTrue(ops.status(self.runner)["timer"])
+        self.assertIn("IPCERT: сертификата на IP ещё нет, выпуск не удался — следующая попытка сама, по таймеру "
+                      "kaskad-ipcert.timer (раз в 12 ч)", logs)
+        link_timer()
+        self.assertNotIn("IPCERT: сертификата на IP ещё нет", "".join(self.refused()))   # the timer's own try: no line
+        with mock.patch.object(ops, "issue") as iss:                  # the timer tries again: the certificate is none
+            ops.tick(self.runner)
+        iss.assert_called_once()
+
+    def test_not_needed_no_timer(self):
+        conf.save({"schema": 1, "public": {"on": False}})
+        with mock.patch.object(ops, "ensure_units") as ens:
+            self.refused()
+        ens.assert_not_called()
+
+    def test_update_units_makes_it_for_a_node_that_failed_before(self):
+        with mock.patch.object(ops, "ensure_units") as ens:
+            self.assertFalse(ops.heal_timer(self.runner))             # never tried: nothing
+            store.note_try(True)
+            self.assertFalse(ops.heal_timer(self.runner))             # no failure on record: nothing
+            store.note_try(False, "challenge", "порт 80 закрыт")
+            with mock.patch.object(util, "log_action") as log:
+                self.assertTrue(ops.heal_timer(self.runner))
+            self.assertIn("следующая попытка сама", log.call_args[0][0])
+            ens.assert_called_once_with(self.runner)
+            store.purge()                                             # ``ipcert remove``: the owner's — nothing
+            self.assertFalse(ops.heal_timer(self.runner))
+        ens.assert_called_once_with(self.runner)
+
+    def test_update_units_never_arms_it_after_a_private_address(self):
+        """REV-26-rest F6: a refusal of ``check_ip`` (a private address, or none) contacts no Let's Encrypt and makes no
+        timer (``_arm_after_refusal``); ``update units`` armed one for it all the same."""
+        self.runner.on(["systemctl"], (0, "", ""))
+        with mock.patch.object(util, "log_action"), self.assertRaises(Refusal) as cm:
+            ops.issue(self.runner, ip="10.0.0.5", crypto=self.crypto)
+        self.assertEqual(cm.exception.reason, "private")
+        self.assertEqual((store.meta().get("last_try") or {}).get("reason"), "private")
+        self.assertFalse(ops.heal_timer(self.runner))
+        self.assertEqual(ops.timer_state(), "none")
 
 
 class TickRecordsTest(IpCase):

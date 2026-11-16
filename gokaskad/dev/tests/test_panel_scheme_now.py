@@ -90,7 +90,7 @@ class NowByInboundTest(SchemeCase):
         rows = self.rows()
         with open(os.path.join(STATIC, "graph.js"), encoding="utf-8") as f:
             js = f.read()
-        parts = [jsparts.function(js, n) for n in ("kindOn", "pathInbound", "liveExits", "isXrayKind", "isVless", "xrayIn", "devPath")]
+        parts = [jsparts.function(js, n) for n in ("kindOn", "pathInbound", "liveExits", "isXrayKind", "isVless", "xrayIn", "groupVia", "devPath")]
         script = """
 var DATA = %s;
 var S = { idx: { node: {}, dev: DATA.devs, exits: DATA.exits.map(function (id) { return { data: { id: id, usable: true } }; }) },

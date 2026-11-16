@@ -25,7 +25,7 @@
  "nft.no_masquerade": "no masquerade in fwd_post",
  "nft.no_table": "table ip kaskad is missing",
  "nft.not_json": "nft -j returned non-JSON: {error}",
- "nft.not_kaskad": "{where} — not a Kaskad forward",
+ "nft.not_kaskad": "{where} — not a goKaskad K-3 forward",
  "nft.read_failed": "couldn’t read table ip kaskad: {error}",
  "nft.rule_where": "rule fwd_dnat (handle {handle})",
  "nft.twice_in_table": "forward {fwd} is in the table twice",

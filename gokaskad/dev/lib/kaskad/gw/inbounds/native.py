@@ -180,8 +180,8 @@ def mobileconfig_ikev2(name, host, login, password, ca_pem, ca_cn, ident):
         "PayloadIdentifier": "net.kaskad.vpn.%s" % ident,
         "PayloadUUID": _uuid(host, ident, "profile"),
         "PayloadDisplayName": name,
-        "PayloadDescription": "IKEv2 VPN of the Kaskad gateway %s" % host,
-        "PayloadOrganization": "Kaskad",
+        "PayloadDescription": "IKEv2 VPN of the goKaskad K-3 gateway %s" % host,
+        "PayloadOrganization": "goKaskad K-3",
         "PayloadRemovalDisallowed": False,
         "PayloadContent": [ca, vpn],
     }

@@ -413,7 +413,15 @@
     eye.addEventListener("click", function (ev) { ev.stopPropagation(); if (shown) hide(); else show(); });
     mask.addEventListener("click", function (ev) { ev.stopPropagation(); show(); });
     paint();
+    // STILL of the panel (3.3.7.25, app.js stillSelf): the mask looks the same for any value — a kept row keeps it only for
+    // the same value. A hash (FNV-1a), not the value: nothing more of it is kept outside this closure
+    box._still = eye._still = stillKey(v);
     return { el: box, eye: eye, show: show, hide: hide, shown: function () { return shown; } };
+  }
+  function stillKey(v) {
+    var h = 2166136261, i;
+    for (i = 0; i < v.length; i++) { h ^= v.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return "s" + h.toString(36) + ":" + v.length;
   }
 
   // field(input, o) → глаз (кнопка) для поля ввода в режиме стрима. Точки — через -webkit-text-security (класс ks-sectext),

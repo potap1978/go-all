@@ -19,18 +19,20 @@
   var SVGNS = 'http://www.w3.org/2000/svg';
   var API = '/api';
   var NARROW = 680;                 // уже — список по этапам, холст только для просмотра
-  var GAP_X = 88, GAP_Y = 26;       // раскладка по колонкам
+  var GAP_X = 108, GAP_Y = 26;      // раскладка по колонкам
   var ZMAX = 1.8;
-  var READABLE = 0.75;              // первый вид: вписать, но не мельче — подписи блоков читаются (T-G1b, N10)
+  var READABLE = 0.62;              // первый вид: вписать, но не мельче — в блоках строки и цифры, не общий вид (T-G1b N10; LV4: 0,75
+                                    // не вмещал и пути целиком — на 1440 видны были только люди и протоколы)
   var PHONE_K = 0.5;                // телефон: подсветка не мельче этого — читается, остальное — прокруткой
   var MIN_TRACE_K = 0.55;           // широкий экран: подсветка с панелью не мельче этого — подписи читаются
   var SAVE_DELAY = 900;             // мс после последнего перетаскивания — сохранить раскладку
   var REFETCH_DELAY = 1500;
-  var LIVE_STALE = 60;              // с без свежих данных — цифры «—»
+  var LIVE_STALE = 30;              // с без свежих данных — цифры «—» (как live.STALE сервера: F6, вкладки не расходятся)
   var HIST_MAX = 80;
   var DEV_ICON = { phone: 'smartphone', tablet: 'tablet', laptop: 'laptop', pc: 'display', tv: 'tv', router: 'router', other: 'gadget' };
-  var LAYER = { user: 0, inbound: 1, filter: 2, rules: 3, pool: 4, direct: 4, block: 4, exit: 5, ru_group: 4 };
-  var TARGET = { pool: 1, exit: 1, direct: 1, block: 1 };
+  var LAYER = { user: 0, inbound: 1, filter: 2, rules: 3, pool: 4, group: 4, direct: 4, block: 4, exit: 5, ru_group: 4 };
+  // group — зарубежная группа кроме «Основной» (маршрут group:<gid>, F1 FIND-scheme 14.11); «Основная» — блок «Пул»
+  var TARGET = { pool: 1, group: 1, exit: 1, direct: 1, block: 1 };
   var OWN = Object.prototype.hasOwnProperty;
 
   /* ── Иконки ─────────────────────────────────────────────────────────── */
@@ -127,11 +129,14 @@
   }
   var nf0 = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0 });
   var nf1 = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+  // the unit and the digits by the ROUNDED value (backlog 3.3.7.24): 999 600 bit/s is «1,0 Мбит/с», not «1 000 кбит/с»;
+  // 99,96 Mbit/s is «100 Мбит/с», not «100,0»
   function fmtRate(bps) {
     if (bps == null || !isFinite(bps)) return '—';
-    if (bps < 1e6) return t('graph.unit.kbit', { v: nf0.format(Math.round(bps / 1000)) });
+    var k = Math.round(bps / 1000);
+    if (k < 1000) return t('graph.unit.kbit', { v: nf0.format(k) });
     var m = bps / 1e6;
-    return t('graph.unit.mbit', { v: m >= 100 ? nf0.format(m) : nf1.format(m) });
+    return t('graph.unit.mbit', { v: Math.round(m * 10) >= 1000 ? nf0.format(m) : nf1.format(m) });
   }
   // инициалы в кружке человека — от того, что на экране вместо имени: с «И имена» режима стрима — от «Пользователь N»
   // (Н-4 стенда 3.3.7.13: сетка stream.js меняет имя только целиком, по двум буквам человек узнаётся)
@@ -265,6 +270,39 @@
       var off2 = ctx.onState(function () { if (S) scheduleRefetch(); });
       if (typeof off2 === 'function') S.off.push(off2);
     }
+    safetyRefetch();
+  }
+  /* F3 (FIND-scheme 14.11): запасное перечитывание раз в SAFETY_MS — решение сборщика (закрепления pins.json) сервер шлёт
+     частью «pins» события state, но страница без SSE (опрос) и решение, которого не видно по файлам, тоже догоняются;
+     скрытая вкладка, открытое окно и жест — не сейчас. S2 (проверка 14.11): фокус в карточке справа (открытый список,
+     поле) — тоже не сейчас; тот же документ — перерисовывать нечего, только живые цифры; сервер не ответил — молча,
+     следующий круг повторит. */
+  var SAFETY_MS = 60000;
+  function safetyRefetch() {
+    later('safety', SAFETY_MS, function () {
+      var hidden = typeof document !== 'undefined' && document.hidden;
+      if (S.base && !hidden && !S.dialog && !S.gesture && !S.busy && !inspFocused()) load({ keep: true, safety: true });
+      safetyRefetch();
+    });
+  }
+  function inspFocused() {
+    var a = typeof document !== 'undefined' ? document.activeElement : null, b = S.dom.insp;
+    return !!(a && b && !b.hidden && a !== b && b.contains(a));
+  }
+  /* Подпись документа схемы для сравнения: без живых цифр, «молчит с / секунд» выхода (схема их не показывает) и
+     раскладки (позиции и порядок строк сохраняет сама вкладка; чужую раскладку выдаёт layout_version — его сравнивают
+     отдельно). */
+  function docSig(doc) {
+    try {
+      return JSON.stringify(doc, function (k, v) {
+        if (this === doc && (k === 'live' || k === 'layout_version')) return undefined;
+        if (k === 'position' || k === 'silent' || k === 'silent_since') return undefined;
+        if (k === 'devices' && Array.isArray(v) && v.length && v[0] && typeof v[0] === 'object') {
+          return v.slice().sort(function (a, b) { var x = String(a && a.id), y = String(b && b.id); return x < y ? -1 : x > y ? 1 : 0; });
+        }
+        return v;
+      });
+    } catch (_) { return null; }
   }
 
   /* ── Каркас ─────────────────────────────────────────────────────────── */
@@ -376,16 +414,23 @@ d.onlyAct = btn('kg-btn--ghost kg-btn--sm', 'only-active', t('graph.onlyActive')
   /* ── Данные ─────────────────────────────────────────────────────────── */
   function load(opts) {
     if (!S) return;
+    opts = opts || {};
     var seq = ++S.loadSeq;
     call('GET', '/scheme').then(function (r) {
       if (!S || seq !== S.loadSeq) return;
       S.dom.loading.hidden = true;
       if (!r.ok || !r.data || !Array.isArray(r.data.nodes)) {
         if (!S.base) { S.dom.loading.hidden = false; S.dom.loading.textContent = t('graph.err.load', { why: errText(r) }); }
-        else toast(t('graph.err.load', { why: errText(r) }));
+        else if (!opts.safety) toast(t('graph.err.load', { why: errText(r) }));
         return;
       }
-      setBase(r.data, opts || {});
+      // S2: запасное перечитывание принесло то же самое — карточки, выбор и карточка справа остаются как есть
+      if (opts.safety && S.base && S.baseSig != null && r.data.layout_version === S.layoutVersion && docSig(r.data) === S.baseSig) {
+        var lv = r.data.live;
+        if (lv && (!S.live.ts || (lv.ts && lv.ts >= S.live.ts))) { mergeLive(lv, true); updateLive(); }
+        return;
+      }
+      setBase(r.data, opts);
     });
   }
   function scheduleRefetch() {
@@ -396,7 +441,7 @@ d.onlyAct = btn('kg-btn--ghost kg-btn--sm', 'only-active', t('graph.onlyActive')
   }
 
   function indexBase(doc) {
-    var I = { node: {}, user: {}, dev: {}, devList: [], users: [], exits: [], rules: [], pool: null, ip: {}, ruGroups: [], ruEdge: {} };
+    var I = { node: {}, user: {}, dev: {}, devList: [], users: [], exits: [], rules: [], pool: null, groups: [], ip: {}, ruGroups: [], ruEdge: {} };
     // адрес устройства на входе — data.ip рёбер access (scheme.py _ip_of): ключи device.ips — пулы адресов (ppp у L2TP,
     // PPTP и SSTP, ovpn_u/ovpn_t у OpenVPN), а не виды входов
     (doc.edges || []).forEach(function (e) {
@@ -416,6 +461,7 @@ d.onlyAct = btn('kg-btn--ghost kg-btn--sm', 'only-active', t('graph.onlyActive')
       else if (n.type === 'ru_group') I.ruGroups.push(n);
       else if (n.type === 'rules') I.rules.push(n);
       else if (n.type === 'pool') I.pool = n;
+      else if (n.type === 'group') I.groups.push(n);
     });
     return I;
   }
@@ -429,6 +475,7 @@ d.onlyAct = btn('kg-btn--ghost kg-btn--sm', 'only-active', t('graph.onlyActive')
   function setBase(doc, opts) {
     var first = !S.base;
     S.base = doc;
+    S.baseSig = docSig(doc);
     S.idx = indexBase(doc);
     S.layoutVersion = typeof doc.layout_version === 'number' ? doc.layout_version : 0;
     // позиции: сохранённые на сервере; свои несохранённые перемещения важнее
@@ -465,7 +512,8 @@ d.onlyAct = btn('kg-btn--ghost kg-btn--sm', 'only-active', t('graph.onlyActive')
       renderEdges();
       updateLive(); deOverlap();                            // живые цифры меняют высоты — и сразу без наложений (Н12)
       sizeStage();
-      if (first || opts.fit) fit(true);                   // первый взгляд — схема целиком (Н-2); телефон — её начало (Н-4)
+      // первый взгляд — схема целиком, если так читается (Н-2), иначе — читаемо, на активной части (LV4); телефон — её начало (Н-4)
+      if (first || opts.fit) fit();
     } else renderList();
     renderEmpty();
     refreshSelection();
@@ -517,6 +565,11 @@ d.onlyAct = btn('kg-btn--ghost kg-btn--sm', 'only-active', t('graph.onlyActive')
   }
   function effRoute(did) {
     var d = S.draft.devices[did]; if (!d) return null;
+    // F5: маршруты устройства, его пользователя и по умолчанию не правили — ответ сервера (model.route_of: маршрут в
+    // удалённую или внутреннюю группу, сломанный — уровнем выше), а не своё прочтение
+    var b = S.idx.dev[did], u0 = b ? S.idx.user[b.user] : null;
+    if (b && b.effective && b.effective.via && sameRoute(d.route, b.route) && sameRoute((S.draft.users[d.user] || {}).route || null, u0 ? u0.route : null)
+      && S.base.default_route && sameRoute(S.draft.def, S.base.default_route)) return { via: b.effective.via, fail: b.effective.fail || 'block', from: b.effective.from || 'default' };
     if (d.route) return { via: d.route.via, fail: d.route.fail, from: 'device' };
     var u = S.draft.users[d.user];
     if (u && u.route) return { via: u.route.via, fail: u.route.fail, from: 'user' };
@@ -630,23 +683,37 @@ d.onlyAct = btn('kg-btn--ghost kg-btn--sm', 'only-active', t('graph.onlyActive')
   /* ── Вид: узлы и видимые связи ──────────────────────────────────────── */
   function nodeTitle(id) {
     var n = S.idx.node[id];
-    if (!n) return id;
+    // not on the scheme (deleted; a draft or a balancer may still name it) — words, never the service id «exit:e-…»
+    if (!n) return /^exit:/.test(id) ? t('graph.exitGone') : /^group:/.test(id) ? t('graph.groupGone') : id;
     if (n.type === 'user') return n.data.name;
     if (n.type === 'inbound') return n.data.title;
     if (n.type === 'rules') return n.data.title;
     if (n.type === 'pool') return t('graph.pool');
-    if (n.type === 'exit') return n.data.name || n.data.id;
+    if (n.type === 'group') return n.data.name || n.id;
+    if (n.type === 'exit') return exitTitle(n.data);
     if (n.type === 'ru_group') return n.data.name;
     if (n.type === 'direct') return t('graph.direct');
     if (n.type === 'block') return t('graph.block');
     return id;
   }
+  // review 3.3.7.24 (2): the ghost of a deleted exit with no name of its own (the server gives its id as the name,
+  // scheme.py) — «выход удалён», never the service id «e-…»
+  function exitNoName(d) { return !!(d && d.missing && (!d.name || d.name === d.id)); }
+  function exitTitle(d) { return exitNoName(d) ? t('graph.exitGone') : d.name || d.id; }
   function viaTitle(via) {
     if (via === 'pool') return t('graph.pool');
     if (via === 'direct') return t('graph.direct');
     if (via === 'block') return t('graph.block');
+    // backlog 3.3.7.24: a route to a deleted exit («выход «exit:e-…»» before) — «выход удалён», as the users page says
+    // (pp.k1.goneS); the server keeps such an exit as a ghost (kind «missing») with the name it had, if any
+    var n = S.idx.node[via];
+    if (/^group:/.test(via)) return n ? t('graph.groupNamed', { name: nodeTitle(via) }) : t('graph.groupGone');
+    if (!n) return t('graph.exitGone');
+    if (n.data && n.data.missing) return n.data.name && n.data.name !== n.data.id ? t('graph.exitGoneNamed', { name: n.data.name }) : t('graph.exitGone');
     return t('graph.exitNamed', { name: nodeTitle(via) });
   }
+  // цель маршрута — группа выходов: «Пул» («Основная») или другая зарубежная группа (group:<gid>)
+  function groupVia(via) { return via === 'pool' || /^group:g-[0-9a-f]{6}$/.test(String(via || '')); }
   function devTitle(did) { var d = S.idx.dev[did]; return d ? d.name : did; }
   function kindTitle(k) { return (S.base.kinds && S.base.kinds[k]) || k; }
   /* «Россия напрямую» — как она работает СЕЙЧАС, по таблице ядра (ревизия схемы, С2): data.ru узла правил
@@ -778,7 +845,7 @@ function isVless(eid) { var n = S.idx.node['exit:' + eid]; return !!(n && isXray
       else if (!sameIn && xrayIn(P.inbound)) { if (r.via === 'pool') { P.balancer = 'any'; P.exits = liveExits(); } else if (now.exit) P.exit = now.exit; }
       else if (!sameIn && now.balancer === 'any') { /* ядро: выход по hash устройства — назначит шлюз */ }
       else if (now.balancer) { P.balancer = now.balancer === 'any' ? 'any' : 'xray'; P.exits = (now.exits || []).slice(); }
-      else if (r.via === 'pool' && now.exit) P.exit = now.exit;
+      else if (groupVia(r.via) && now.exit) P.exit = now.exit;
     }
     return P;
   }
@@ -809,10 +876,10 @@ function isVless(eid) { var n = S.idx.node['exit:' + eid]; return !!(n && isXray
     var via = P.via || 'pool', tgt = P.target || via;
     if (tgt !== via && (tgt === 'direct' || tgt === 'block')) { e('fail:' + prof + ':' + via + ':' + tgt); n(tgt); return out; }
     e('route:' + prof + ':' + via); n(via);
-    if (via === 'pool') {
-      // выбор делает xray (балансировщик VLESS или SOCKS5): ствол — до пула, ветви — только в конце, к кандидатам (alts)
-      if (P.balancer) { if (isXrayKind(P.balancer)) out.rows.pool = 'vless'; (P.exits || []).forEach(function (x) { if (out.alts.indexOf('member:' + x) < 0) out.alts.push('member:' + x); }); }
-      else if (P.exit) { out.rows.pool = P.exit; e('member:' + P.exit); n('exit:' + P.exit); }
+    if (groupVia(via)) {
+      // выбор делает xray («по соединениям», SOCKS5): ствол — до группы, ветви — только в конце, к кандидатам (alts)
+      if (P.balancer) { (P.exits || []).forEach(function (x) { if (out.alts.indexOf('member:' + x) < 0) out.alts.push('member:' + x); }); }
+      else if (P.exit) { out.rows[via] = P.exit; e('member:' + P.exit); n('exit:' + P.exit); }
     }
     return out;
   }
@@ -826,11 +893,19 @@ function isVless(eid) { var n = S.idx.node['exit:' + eid]; return !!(n && isXray
     else if ((m = /^cat:([a-z0-9_]+):ru$/.exec(id))) g = { type: 'rule', s: 'rules:' + m[1], sh: 'c:ru', t: 'direct', cat: 'ru', profile: m[1] };
     else if ((m = /^fail:([a-z0-9_]+):(.+):(direct|block)$/.exec(id))) g = { type: 'fail', s: 'rules:' + m[1], sh: 'c:rest', t: m[3], profile: m[1], via: m[2], fall: m[3] };
     else if ((m = /^route:([a-z0-9_]+):(.+)$/.exec(id))) g = { type: 'route', s: 'rules:' + m[1], sh: 'c:rest', t: m[2], profile: m[1], via: m[2] };
-    else if ((m = /^member:(.+)$/.exec(id))) g = { type: 'member', s: 'pool', sh: 'm:' + (isVless(m[1]) ? 'vless' : m[1]), t: 'exit:' + m[1], exit: m[1] };
+    else if ((m = /^member:(.+)$/.exec(id))) g = { type: 'member', s: exitOwner(m[1]), sh: 'm:' + m[1], t: 'exit:' + m[1], exit: m[1] };
     else if ((m = /^rulink:(g-[0-9a-f]{6})$/.exec(id))) g = { type: 'ru', s: 'rules:ru_direct', sh: 'c:ru', t: 'rug:' + m[1], group: m[1] };
+    // внутренняя группа на последнем шаге «с сервера напрямую» → «Напрямую» (LV13): её российские сайты идут туда
+    else if ((m = /^rudirect:(g-[0-9a-f]{6})$/.exec(id))) g = { type: 'rudirect', s: 'rug:' + m[1], sh: 'out', t: 'direct', group: m[1] };
     if (!g || !I.node[g.s] || !I.node[g.t] || (g.type === 'member' && dupExit(g.exit))) return null;
     g.k = id;
     return g;
+  }
+  /* Блок группы, в которой выход (F2): сервер говорит data.owner («pool» | «group:<gid>» | null — ни в одной зарубежной
+     группе: линии нет); сервер до этого — пул. */
+  function exitOwner(eid) {
+    var n = S.idx.node['exit:' + eid];
+    return n && OWN.call(n.data, 'owner') ? n.data.owner : 'pool';
   }
   /* Звено в виде (создаётся при первой нужде); did — устройство, чей путь через него идёт. */
   function viewPut(V, id, did) {
@@ -852,7 +927,14 @@ var V = { nodes: S.base.nodes.filter(function (n) { return !(n.type === 'exit' &
       // российские сайты — через российскую группу: строка «Сайты и сети России» → группа, только при действующем
       // выборе (T15 Q6, §8.4); у сервера такой линии не было — «новая»
       var ro = ruOf(d.id);
-      if (ro && ro.acts && ro.group) { var re = viewPut(V, 'rulink:' + ro.via, d.id); if (re && I.ruEdge[d.id] !== ro.via) re.state = 'new'; }
+      if (ro && ro.acts && ro.group) {
+        var re = viewPut(V, 'rulink:' + ro.via, d.id); if (re && I.ruEdge[d.id] !== ro.via) re.state = 'new';
+        var rgn = I.node['rug:' + ro.via];
+        if (rgn && ruNowOf(rgn).step === 'last_direct') viewPut(V, 'rudirect:' + ro.via, d.id);      // LV13
+      } else if (ro && ro.acts && P.target !== 'direct' && P.target !== 'block' && ruOpen(d.id, effRoute(d.id)).open) {
+        // российские сайты без группы — с сервера напрямую: устройство на строке «Сайты и сети России» (LV1: её цифра)
+        viewPut(V, 'cat:' + P.profile + ':ru', d.id);
+      }
     });
     // постоянные звенья: фильтр узла → блок, «Россия» → напрямую, пул → выходы
     S.base.edges.forEach(function (e) { if (e.type === 'rule' || e.type === 'member') viewPut(V, e.id); });
@@ -889,14 +971,22 @@ Object.keys(S.trace.alts || {}).forEach(function (id) { if (!viewPut(S.view, id)
     if (!S.draft || S.draft.def.via !== n.id) return null;
     return h('span', { cls: 'kg-badge' + (S.base.default_route && S.base.default_route.via === n.id ? '' : ' is-new'), text: t('graph.default.badge') });
   }
-  /* Строки пула: выходы AmneziaWG (и неразобранные) — каждый своей строкой: ядро закрепляет за ним устройства; выходы
-     VLESS — одной строкой «балансировщик»: ядро отдаёт трафик xray, а выход среди живых выбирает он (ревизия С6). */
-  function poolRows() {
-    var ids = S.idx.pool ? S.idx.pool.data.exits || [] : [], out = [], vl = [];
-    ids.forEach(function (eid) { if (dupExit(eid)) out.push({ id: eid, dup: true }); else if (isVless(eid)) vl.push(eid); else out.push({ id: eid }); });
-    if (vl.length) out.push({ id: 'vless', group: true, exits: vl });
+  /* Строки карточки группы (LV3, FIND-scheme 14.11): уровни в порядке использования — заголовок уровня (когда их больше
+     одного: имя и «сейчас») и его выходы; каждый выход — своей строкой, и VLESS тоже: этап 1 закрепляет устройство за
+     выходом (балансировщика VLESS «на весь пул» больше нет, «по соединениям» — только у «Основной»). Повтор ключа — строкой
+     «не используется» (М8). Сервер до групп (без tiers) — все выходы одним уровнем. */
+  function groupRows(n) {
+    var d = (n && n.data) || {}, out = [], i = 0;
+    var tiers = Array.isArray(d.tiers) ? d.tiers : [{ id: '', name: '', exits: (d.exits || []).filter(function (x) { return !dupExit(x); }) }];
+    tiers.forEach(function (tr, k) {
+      if (tiers.length > 1) out.push({ id: 'lv:' + (tr.id || k), level: true, tier: tr, n: k + 1 });
+      (tr.exits || []).forEach(function (eid) { i += 1; out.push({ id: eid, n: i }); });
+    });
+    (Array.isArray(d.dups) ? d.dups : Array.isArray(d.tiers) ? [] : (d.exits || []).filter(dupExit)).forEach(function (eid) { i += 1; out.push({ id: eid, dup: true, n: i }); });
     return out;
   }
+  // уровень, на котором устройства группы сейчас (LV9: по закреплениям, сервер — now_tiers)
+  function tierNow(n, tid) { return !!(n && n.data && (n.data.now_tiers || []).indexOf(tid) >= 0); }
   /* Политика отказа у цели маршрута (пул, выход): у скольких устройств при отказе — блок, у скольких — напрямую мимо
      выхода (ревизия С3); по черновику. */
   function failCounts(nid) {
@@ -975,24 +1065,30 @@ Object.keys(S.trace.alts || {}).forEach(function (id) { if (!viewPut(S.view, id)
       if (note) el.appendChild(h('div', { cls: 'kg-nd__foot kg-nd__foot--note', text: note }));
       if (rd.supported && rd.profile === defProfile()) el.appendChild(h('div', { cls: 'kg-nd__foot' }, h('span', { cls: 'kg-badge', text: t('graph.default.badge') })));
       if (!onIt) el.classList.add('is-unused');
-    } else if (n.type === 'pool') {
-      var prow = h('div', { cls: 'kg-nd__rows' });
-      el = nodeShell(n, t('graph.pool.aria'));
+    } else if (n.type === 'pool' || n.type === 'group') {
+      // группа выходов (F1, F2, LV3): «Пул» — группа «Основная», остальные зарубежные — своими блоками; в каждом — только
+      // её выходы, по уровням
+      var gd = n.data, isPool = n.type === 'pool', prow = h('div', { cls: 'kg-nd__rows' }), grows = groupRows(n);
+      el = nodeShell(n, isPool ? t('graph.pool.aria') : t('graph.group.aria', { name: gd.name }));
       el.appendChild(pt('in', 'in'));
       L.sub = h('div', { cls: 'kg-nd__sub', text: tn('graph.devices', 0) });
-      el.appendChild(h('div', { cls: 'kg-nd__head' }, [ico('pool'), h('div', { cls: 'kg-nd__txt' }, [h('div', { cls: 'kg-nd__eb', text: t('graph.pool.eyebrow') }),
-        h('div', { cls: 'kg-nd__name', text: t('graph.pool') }), L.sub])]));
-      poolRows().forEach(function (r, i) {
-        // строка балансировщика — в две строки: название и «живых n из m · устройств» под ним (иначе обрезается)
+      el.appendChild(h('div', { cls: 'kg-nd__head' }, [ico('pool'), h('div', { cls: 'kg-nd__txt' }, [h('div', { cls: 'kg-nd__eb', text: isPool ? (gd.name ? t('graph.pool.eyebrowOf', { name: gd.name }) : t('graph.pool.eyebrow')) : t('graph.group.eyebrow') }),
+        h('div', { cls: 'kg-nd__name', text: isPool ? t('graph.pool') : gd.name }), L.sub])]));
+      grows.forEach(function (r) {
         // каждая строка — в две строки: имя и под ним «работает · закреплено n · на связи m» (в одну не помещалось, Н4)
         var val = h('small', { cls: 'kg-nd__rn', text: '' });
+        if (r.level) {
+          L['lv:' + r.tier.id] = val;
+          prow.appendChild(h('div', { cls: 'kg-nd__row kg-nd__lvl kg-nd__row--2l', 'data-tier': r.tier.id }, [h('span', { cls: 'kg-nd__rl' }, [r.tier.name || t('graph.group.levelN', { n: r.n }), val])]));
+          return;
+        }
         L['m:' + r.id] = val;
-        prow.appendChild(h('div', { cls: 'kg-nd__row kg-nd__mem kg-nd__row--2l' + (r.group ? ' kg-nd__mem--grp' : ''), 'data-row': r.id, 'data-exit': r.group ? null : r.id }, [
-          h('span', { cls: 'kg-nd__idx', text: r.group ? '⇄' : String(i + 1) }),
-          h('span', { cls: 'kg-nd__rl' }, [r.group ? t('graph.pool.vless', { n: r.exits.length }) : nodeTitle('exit:' + r.id), val]),
+        prow.appendChild(h('div', { cls: 'kg-nd__row kg-nd__mem kg-nd__row--2l', 'data-row': r.id, 'data-exit': r.id }, [
+          h('span', { cls: 'kg-nd__idx', text: String(r.n) }),
+          h('span', { cls: 'kg-nd__rl' }, [nodeTitle('exit:' + r.id), val]),
           r.dup ? null : pt('out', 'm:' + r.id, 'member')]));
       });
-      if (!poolRows().length) prow.appendChild(h('div', { cls: 'kg-nd__row kg-nd__row--note', text: t('graph.pool.empty') }));
+      if (!grows.length) prow.appendChild(h('div', { cls: 'kg-nd__row kg-nd__row--note', text: t(isPool ? 'graph.pool.empty' : 'graph.group.empty') }));
       el.appendChild(prow);
       footTarget(el, n);
     } else if (n.type === 'ru_group') {
@@ -1003,7 +1099,7 @@ Object.keys(S.trace.alts || {}).forEach(function (id) { if (!viewPut(S.view, id)
       el.appendChild(pt('in', 'in'));
       L.sub = h('div', { cls: 'kg-nd__sub', text: '' });
       el.appendChild(h('div', { cls: 'kg-nd__head' }, [ruIco(), h('div', { cls: 'kg-nd__txt' }, [h('div', { cls: 'kg-nd__eb', text: t('graph.ru.eyebrow') }),
-        h('div', { cls: 'kg-nd__nm' }, [h('div', { cls: 'kg-nd__name', text: rg.name })]), L.sub])]));
+        h('div', { cls: 'kg-nd__nm' }, [h('div', { cls: 'kg-nd__name', text: rg.name })]), L.sub]), pt('out', 'out', 'rule')]));
       (rg.exits || []).forEach(function (r) {
         var val = h('small', { cls: 'kg-nd__rn', text: '' });
         L['x:' + r.id] = val;
@@ -1019,21 +1115,22 @@ Object.keys(S.trace.alts || {}).forEach(function (id) { if (!viewPut(S.view, id)
       if (!mine) el.classList.add('is-unused');
     } else if (n.type === 'exit') {
       var e = n.data;
-      el = nodeShell(n, t('graph.exit.aria', { name: e.name || e.id }));
+      el = nodeShell(n, t('graph.exit.aria', { name: exitTitle(e) }));
       el.appendChild(pt('in', 'in'));
       // ключ без своего имени: имя — «вид · сервер:порт», адрес под ним его не повторяет (№17 живых проверок 3.3.0)
       var unnamedExit = !!e.where && e.name === e.where;
-      el.appendChild(head(ico('globe'), dupExit(e.id) ? t('graph.exit.kind.dup') : t('graph.exit.kind.' + (e.kind || 'bad')), e.name || e.id, unnamedExit ? '' : (e.host || (e.missing ? t('graph.exit.missingSub') : ''))));
+      el.appendChild(head(ico('globe'), exitKindText(e), exitTitle(e), unnamedExit ? '' : (e.host || (e.missing ? t('graph.exit.missingSub') : ''))));
       L.rate = h('span', { cls: 'kg-nd__val', text: '—' }); L.cnt = h('span', { cls: 'kg-nd__val', text: '—' });
       L.on = h('span', { cls: 'kg-nd__val', text: '—' });
       // «закреплено» — чей путь сейчас кончается здесь (на связи или нет), «на связи» — из них живые (ревизия С7, Н4)
       el.appendChild(h('div', { cls: 'kg-nd__rows kg-nd__rows--2' }, [
-        h('div', { cls: 'kg-nd__row', title: isXrayKind(e.kind) ? t('graph.exit.byBalancerHint') : t('graph.pin.hint') }, [h('span', { text: t('graph.pin') }), L.cnt]),
+        h('div', { cls: 'kg-nd__row', title: spreadExit(e.id) ? t('graph.exit.byBalancerHint') : t('graph.pin.hint') }, [h('span', { text: t('graph.pin') }), L.cnt]),
         h('div', { cls: 'kg-nd__row', title: t('graph.onNow.hint') }, [h('span', { text: t('graph.onNow') }), L.on]),
         h('div', { cls: 'kg-nd__row kg-nd__row--wide', title: t('graph.rate.hint') }, [h('span', { text: t('graph.rate') }), L.rate])]));
-      L.state = h('span', { cls: 'kg-chip', text: '—' });
+      // выход VLESS: ping через него не ходит — это не поломка (подсказка у метки состояния, как «ex.vlessPing» панели)
+      L.state = h('span', { cls: 'kg-chip', text: '—', title: isXrayKind(e.kind) ? t('graph.exit.vlessPing') : null });
       L.cand = h('span', { cls: 'kg-chip kg-chip--accent', hidden: true, title: t('graph.exit.candHint'), text: t('graph.exit.cand') });
-el.appendChild(h('div', { cls: 'kg-nd__foot' }, [L.state, L.cand, isXrayKind(e.kind) ? h('span', { cls: 'kg-chip', title: t('graph.exit.byBalancerHint'), text: t('graph.exit.byBalancer') }) : null, defaultBadge(n)]));
+el.appendChild(h('div', { cls: 'kg-nd__foot' }, [L.state, L.cand, spreadExit(e.id) ? h('span', { cls: 'kg-chip', title: t('graph.exit.byBalancerHint'), text: t('graph.exit.byBalancer') }) : null, defaultBadge(n)]));
       footTarget(el, n, true);
     } else {
       var isDirect = n.type === 'direct';
@@ -1047,9 +1144,30 @@ el.appendChild(h('div', { cls: 'kg-nd__foot' }, [L.state, L.cand, isXrayKind(e.k
         h('div', { cls: 'kg-nd__row', title: t('graph.pin.hint') }, [h('span', { text: t('graph.pin') }), L.cnt]),
         h('div', { cls: 'kg-nd__row', title: t('graph.onNow.hint') }, [h('span', { text: t('graph.onNow') }), L.on]),
         isDirect ? h('div', { cls: 'kg-nd__row kg-nd__row--wide', title: t('graph.rate.directHint') }, [h('span', { text: t('graph.rate') }), L.rate]) : null]));
+      // как считается «Трафик» «Напрямую» — видно сразу, не только во всплывающей подсказке (проверка 14.11)
+      if (isDirect) el.appendChild(h('div', { cls: 'kg-nd__note', text: t('graph.rate.directNote') }));
       if (defaultBadge(n)) el.appendChild(h('div', { cls: 'kg-nd__foot' }, defaultBadge(n)));
     }
     return el;
+  }
+
+  /* Надстрочник выхода (F9, LV5): «Выход · VLESS / Hysteria2 / … » — по протоколу выхода xray (этап 1: вид «xray», протокол
+     в proto), «Выход · WireGuard» — ключ WireGuard без параметров AmneziaWG, «Выход · AmneziaWG» — остальные. */
+  var XPROTO = { vless: 'VLESS', hy2: 'Hysteria2', hysteria2: 'Hysteria2', ss: 'Shadowsocks', shadowsocks: 'Shadowsocks', trojan: 'Trojan', vmess: 'VMess', socks: 'SOCKS5' };
+  function exitKindText(e) {
+    if (dupExit(e.id)) return t('graph.exit.kind.dup');
+    if (isXrayKind(e.kind)) return t('graph.exit.kind.proto', { proto: XPROTO[String(e.proto || 'vless').toLowerCase()] || String(e.proto || 'VLESS') });
+    if (e.kind === 'awg' && e.wg) return t('graph.exit.kind.wg');
+    return t('graph.exit.kind.' + (e.kind === 'awg' || e.kind === 'missing' || e.kind === 'bad' ? e.kind : 'bad'));
+  }
+  /* Выход «по соединениям» (§4.5, только у «Основной»): устройства не закреплены, выбор — на каждое соединение. */
+  function spreadExit(eid) { var n = S.idx.node['exit:' + eid], o = n && n.data.owner ? S.idx.node[n.data.owner] : null; return !!(o && o.data.per_connection); }
+  /* Выход ещё «работает», но последние проверки без ответа (LV7): live.json — fails из dies_after. -> {n, m} | null. */
+  function quiet(eid) {
+    if (!liveFresh()) return null;
+    var le = S.live.exits[eid], f = le && typeof le.fails === 'number' ? le.fails : 0;
+    if (f <= 0 || liveExitSt(le) === 'dead') return null;
+    return { n: f, m: typeof le.dies_after === 'number' && le.dies_after >= f ? le.dies_after : f };
   }
 
   function devRow(d) {
@@ -1065,7 +1183,8 @@ el.appendChild(h('div', { cls: 'kg-nd__foot' }, [L.state, L.cand, isXrayKind(e.k
     if (!kinds.length) chips.appendChild(h('span', { cls: 'kg-pc is-bad', text: t('graph.dev.noAccess') }));
     else if (!path && d.active) chips.appendChild(h('span', { cls: 'kg-pc is-bad', text: t('graph.dev.noPath') }));
     if (!d.active) chips.appendChild(h('span', { cls: 'kg-pc is-bad', text: t('graph.dev.off') }));
-    chips.appendChild(h('span', { cls: 'kg-dv__rt' + (r.from === 'device' ? ' is-own' : ''), title: t('graph.from.' + r.from), text: '→ ' + viaTitle(r.via) }));
+    var broken = !!D.route && r.from !== 'device';            // F5: свой маршрут устройства не действует — идёт уровнем выше
+    chips.appendChild(h('span', { cls: 'kg-dv__rt' + (r.from === 'device' ? ' is-own' : '') + (broken ? ' is-broken' : ''), title: broken ? t('graph.route.broken') : t('graph.from.' + r.from), text: '→ ' + viaTitle(r.via) }));
     if (S.base.profiles && S.base.profiles.supported) chips.appendChild(h('span', { cls: 'kg-dv__pf' + (p[1] === 'device' ? ' is-own' : ''), title: t('graph.pfrom.' + p[1]), text: profShort(p[0]) }));
     // российские сайты — через российскую группу (T15 Q6): только когда группа выбрана; не действует — так и сказано
     var ro = ruOf(d.id), rgn = ro && ro.group ? S.idx.node['rug:' + ro.via] : null;
@@ -1217,23 +1336,38 @@ el.appendChild(h('div', { cls: 'kg-nd__foot' }, [L.state, L.cand, isXrayKind(e.k
     S.view.nodes.forEach(function (n) { var p = S.pos[n.id]; if (p) out.push({ x1: p.x - 1, y1: p.y - 1, x2: p.x + nodeW(n.id) + 1, y2: p.y + nodeH(n.id) + 1 }); });
     return out;
   }
-  function labelSpot(lab, a, b, boxes, taken) {
-    var TS = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82];
+  /* LV6 (FIND-scheme 14.11): подпись — в промежутке между колонками, на своей линии, не на блоке и не у чужого блока.
+     Промежуток уже подписи — она встаёт в две строки (части), затем в три («4 из 5» / «на связи» / «781 кбит/с»);
+     колонки при раскладке разведены на GAP_X — подпись пучка в две строки там помещается. Места нет нигде (раскладка,
+     сохранённая до этого, блоки сдвинуты вручную) — её нет, пока линию не навели или не выбрали (тогда — посередине,
+     поверх). Блоки — с запасом LAB_GAP. */
+  var LAB_GAP = 6;
+  var LAB_TS = [0.5, 0.46, 0.54, 0.42, 0.58, 0.38, 0.62, 0.34, 0.66, 0.3, 0.7, 0.26, 0.74, 0.22, 0.78, 0.18, 0.82, 0.14, 0.86];
+  function labelSpot(lab, a, b, boxes, taken, keep) {
+    lab.classList.remove('is-nospot');
+    lab.__kept = false;
     if (lab.hidden) return mid(a, b);
     var free = function (c, w, hh) {
       var r = { x1: c.x - w / 2, y1: c.y - hh / 2, x2: c.x + w / 2, y2: c.y + hh / 2 };
-      var hit = function (q) { return r.x1 < q.x2 && q.x1 < r.x2 && r.y1 < q.y2 && q.y1 < r.y2; };
-      return !boxes.some(hit) && !taken.some(hit) ? r : null;
+      var hit = function (q) { return r.x1 < q.x2 + LAB_GAP && q.x1 - LAB_GAP < r.x2 && r.y1 < q.y2 + LAB_GAP && q.y1 - LAB_GAP < r.y2; };
+      var hit0 = function (q) { return r.x1 < q.x2 + 2 && q.x1 - 2 < r.x2 && r.y1 < q.y2 + 2 && q.y1 - 2 < r.y2; };
+      return !boxes.some(hit) && !taken.some(hit0) ? r : null;
     };
-    for (var pass = 0; pass < 2; pass++) {
+    var lastW = Infinity;
+    for (var pass = 0; pass < 3; pass++) {
       lab.classList.toggle('is-2l', pass === 1);
+      lab.classList.toggle('is-3l', pass === 2);
       var w = lab.offsetWidth, hh = lab.offsetHeight;
-      for (var i = 0; i < TS.length; i++) {
-        var c = bez(a, b, TS[i]), r = free(c, w, hh);
+      if (w >= lastW) continue;                            // уже не стала (одна часть, одно слово) — те же места
+      lastW = w;
+      for (var i = 0; i < LAB_TS.length; i++) {
+        var c = bez(a, b, LAB_TS[i]), r = free(c, w, hh);
         if (r) { taken.push(r); return c; }
       }
     }
     lab.classList.remove('is-2l');
+    lab.classList.remove('is-3l');
+    if (keep) lab.__kept = true; else lab.classList.add('is-nospot');
     return mid(a, b);
   }
   function mid(a, b) {
@@ -1255,7 +1389,7 @@ el.appendChild(h('div', { cls: 'kg-nd__foot' }, [L.state, L.cand, isXrayKind(e.k
     var g = S.dom.gEdges;
     clear(g); clear(S.dom.labels);
     S.edgeEl = {}; S.labelEl = {};
-    var order = { member: 0, rule: 1, ru: 1, fail: 2, route: 3, pass: 4, flow: 5, conn: 6 };
+    var order = { member: 0, rule: 1, ru: 1, rudirect: 1, fail: 2, route: 3, pass: 4, flow: 5, conn: 6 };
     S.view.edges.slice().sort(function (a, b) { return (order[a.type] || 0) - (order[b.type] || 0); }).forEach(function (e) {
       var base = svgEl('path', { 'class': 'kg-e__base' }), hit = svgEl('path', { 'class': 'kg-e__hit', 'data-k': e.k });
       var dot = svgEl('circle', { 'class': 'kg-e__dot', r: 3.2 });
@@ -1263,8 +1397,8 @@ el.appendChild(h('div', { cls: 'kg-nd__foot' }, [L.state, L.cand, isXrayKind(e.k
       el.appendChild(hit); el.appendChild(base); el.appendChild(dot);
       g.appendChild(el);
       S.edgeEl[e.k] = { g: el, base: base, hit: hit, dot: dot };
-      if (e.type !== 'rule') {
-        var lab = h('div', { cls: 'kg-elab', hidden: true });
+      if (e.type !== 'rule' || e.cat === 'ru') {
+        var lab = h('div', { cls: 'kg-elab', hidden: true, 'data-k': e.k });
         S.dom.labels.appendChild(lab);
         S.labelEl[e.k] = lab;
       }
@@ -1313,9 +1447,15 @@ if (!edgeLive(e)) c += ' is-idle';
       var r = S.edgeEl[o.e.k], d = curve(o.a, o.b);
       r.base.setAttribute('d', d); r.hit.setAttribute('d', d);
       r.dot.setAttribute('cx', o.b.x.toFixed(1)); r.dot.setAttribute('cy', o.b.y.toFixed(1));
-      var lab = S.labelEl[o.e.k];
-      if (lab) { var m = labelSpot(lab, o.a, o.b, boxes, taken); lab.style.left = m.x.toFixed(1) + 'px'; lab.style.top = m.y.toFixed(1) + 'px'; }
     });
+    // места подписям: наведённой и выбранной — первыми, затем пучкам (их подпись видна всегда), затем остальным
+    var keepOf = function (o) { return S.hover === o.e.k || !!(S.sel && S.sel.t === 'edge' && S.sel.id === o.e.k); };
+    var rank = function (o) { return keepOf(o) ? 0 : o.e.devs && o.e.devs.length > 1 ? 1 : 2; };
+    list.filter(function (o) { return S.labelEl[o.e.k]; }).map(function (o, i) { return { o: o, i: i, r: rank(o) }; })
+      .sort(function (x, y) { return x.r - y.r || x.i - y.i; }).forEach(function (q) {
+        var o = q.o, lab = S.labelEl[o.e.k], m = labelSpot(lab, o.a, o.b, boxes, taken, q.r === 0);
+        lab.style.left = m.x.toFixed(1) + 'px'; lab.style.top = m.y.toFixed(1) + 'px';
+      });
     if (S.gesture && S.gesture.type === 'connect') drawTemp();
   }
   function scheduleEdges() {
@@ -1361,7 +1501,7 @@ if (!edgeLive(e)) c += ' is-idle';
      а не «0 на связи» по старому снимку. */
   function mergeLive(p, full) {
     var L = S.live, ts = typeof p.ts === 'number' ? p.ts : null, seen = {};
-    ['devices', 'exits', 'inbounds', 'groups'].forEach(function (sec) {
+    ['devices', 'exits', 'inbounds', 'groups', 'metrics'].forEach(function (sec) {
       if (!OWN.call(p, sec) && !full) return;
       var src = p[sec];
       if (full || src === null) L[sec] = {};
@@ -1369,7 +1509,7 @@ if (!edgeLive(e)) c += ' is-idle';
       L[sec] = mergePatch(L[sec], src);
       if (sec === 'devices') Object.keys(src).forEach(function (id) { if (src[id] !== null) seen[id] = 1; });
     });
-    if (full && ts == null) { L.ts = null; S.rates = {}; S.prev = {}; S.liveAt = 0; return; }
+    if (full && ts == null) { L.ts = null; S.rates = {}; S.prev = {}; S.xrates = {}; S.xprev = null; S.liveAt = 0; return; }
     if (ts == null) ts = L.ts;                           // патч без ts: часы прежние
     if (ts == null) return;                              // патчу не на что лечь (полного события ещё не было)
     var advanced = L.ts == null || ts > L.ts;
@@ -1379,14 +1519,183 @@ if (!edgeLive(e)) c += ' is-idle';
       if (b == null) { S.rates[id] = null; delete S.prev[id]; return; }
       if (!pr) { S.prev[id] = { b: b, t: ts }; if (!(id in S.rates)) S.rates[id] = v.online ? null : 0; return; }
       if (seen[id] || full) {
-        if (b < pr.b || ts <= pr.t) { S.prev[id] = { b: b, t: ts }; return; }
+        // тот же снимок ещё раз (схему перечитали) — скорость прежняя; счётчик пошёл назад (пир добавлен заново,
+        // интерфейс перезапущен) или часы назад — скорость не известна, а не прежняя (F7)
+        if (b === pr.b && ts === pr.t) return;
+        if (b < pr.b || ts <= pr.t) { S.prev[id] = { b: b, t: ts }; S.rates[id] = v.online ? null : 0; return; }
         S.rates[id] = (b - pr.b) * 8 / (ts - pr.t);
         S.prev[id] = { b: b, t: ts };
       } else if (advanced) S.rates[id] = 0;
       if (!v.online) S.rates[id] = 0;
     });
+    exitRates(L.metrics);
     if (advanced) L.ts = ts;
     S.liveAt = Date.now();
+  }
+  /* Скорость выхода — по его счётчикам (live.json → metrics, 3.3.7.11: cur — байты выхода [rx, tx] после точки минуты ts,
+     at — когда их прочли): разница двух прочтений одной минуты. Новая минута считает с нуля — прежняя скорость стоит до
+     следующего прочтения. Выход без счётчика — скорость не известна (не 0). */
+  function bytePair(c) { return Array.isArray(c) && typeof c[0] === 'number' && typeof c[1] === 'number'; }
+  function exitRates(m) {
+    if (!m || typeof m !== 'object' || !m.cur || typeof m.cur !== 'object' || typeof m.ts !== 'number' || typeof m.at !== 'number') {
+      S.xrates = {}; S.xprev = null; return;
+    }
+    var pv = S.xprev, old = S.xrates || {}, next = {}, cur = {};
+    if (pv && pv.ts === m.ts && pv.at === m.at) return;          // те же счётчики: событие без нового прочтения выходов
+    Object.keys(m.cur).forEach(function (id) {
+      var c = m.cur[id], p = pv ? pv.cur[id] : null;
+      if (!bytePair(c)) return;
+      cur[id] = [c[0], c[1]];
+      if (pv && pv.ts === m.ts && m.at > pv.at && bytePair(p)) {
+        var d = c[0] + c[1] - p[0] - p[1];
+        if (d >= 0) next[id] = d * 8 / (m.at - pv.at);
+      } else if (pv && pv.ts !== m.ts && OWN.call(old, id)) next[id] = old[id];
+    });
+    S.xrates = next;
+    S.xprev = { ts: m.ts, at: m.at, cur: cur };
+  }
+  // счётчики выходов прочитаны давно (сборщик их больше не обновляет) — скорость выхода не известна
+  var XRATE_STALE = 30;
+  function exitRate(eid) {
+    var m = S.live.metrics, r = S.xrates ? S.xrates[eid] : null;
+    if (!liveFresh() || !m || typeof m.at !== 'number' || S.live.ts == null || S.live.ts - m.at > XRATE_STALE) return null;
+    return typeof r === 'number' && isFinite(r) ? r : null;
+  }
+  /* ── Куда идёт трафик (LV1, FIND-scheme 14.11; обобщает долю группы 3.3.7.22) ─────────────────────────────────────
+     Счётчик у устройства один (что оно прислало и скачало), а путей после правил у него до двух: «остальное» — по
+     маршруту (выход, группа, «Напрямую» или «Блок») и российские сайты — через внутреннюю группу или с сервера напрямую.
+     Цифра у линии после правил и у карточки цели — доля счётчиков выходов, а не вся скорость закреплённых устройств:
+     выход — по своим счётчикам (live.json → metrics); «Напрямую» — трафик устройств с путём туда без того, что ушло через
+     их выходы; в «Блок» не идёт ничего — цифры нет. Счётчик выхода сначала делят пути, у которых только этот выход
+     (закреплённые устройства: больше, чем через него прошло, им не достаётся), остаток выходов — пути на несколько выходов
+     (пул, группа); внутри — сначала тем, у кого другого пути нет (их трафик весь там), остаток — остальным по их
+     скорости, не больше, чем они шлют. Где путей у устройства два, доля — оценка.
+     Счётчика у работающего выхода нет — у линий его устройств и у их доли «Напрямую» цифры нет: числа не придумываются.
+     Выход не работает, выключен или удалён и счётчика нет — через него ничего не идёт (0). Устройство на связи, а его
+     скорость ещё не известна (первый снимок) — у линии без других устройств цифры нет, а не 0. */
+  /* Пути устройств — по линиям вида (как их рисует computeView): {did: {route, ru}}; путь — {x: [выходы]} | 'direct' |
+     'block' | null. Закреплённый выход важнее группы (member после route). */
+  function flowSinks() {
+    var out = {};
+    function of(d) { return out[d] || (out[d] = { route: null, pin: false, ru: null }); }
+    ((S.view && S.view.edges) || []).forEach(function (e) {
+      (e.devs || []).forEach(function (d) {
+        var o = of(d), gn;
+        if (e.type === 'member' || (e.type === 'route' && /^exit:/.test(e.t))) { o.route = { x: [e.type === 'member' ? e.exit : e.t.slice(5)] }; o.pin = true; }
+        else if (e.type === 'route' && (e.t === 'direct' || e.t === 'block')) o.route = e.t;
+        else if (e.type === 'fail') o.route = e.fall;
+        else if (e.type === 'route' && !o.pin && (gn = S.idx.node[e.t])) o.route = { x: (gn.data.exits || []).filter(function (x) { return !dupExit(x); }) };
+        else if (e.type === 'rule' && e.cat === 'ru') o.ru = 'direct';
+        else if (e.type === 'ru' && o.ru == null) o.ru = ruSink(e.group, d);
+        else if (e.type === 'rudirect') o.ru = 'direct';
+      });
+    });
+    return out;
+  }
+  // российские сайты устройства во внутренней группе: последний шаг — «Напрямую» или «Блок», иначе ключ, которым его ведёт
+  // сервер (ru.now.exit), а нет его — ключи группы
+  function ruSink(gid, did) {
+    var n = S.idx.node['rug:' + gid]; if (!n) return null;
+    var w = ruNowOf(n);
+    if (w.step === 'last_direct') return 'direct';
+    if (w.step === 'last_block') return 'block';
+    var b = S.idx.dev[did], rn = b && b.ru && b.ru.now;
+    if (rn && rn.step === 'exit' && rn.exit) return { x: [rn.exit] };
+    return { x: (n.data.exits || []).filter(function (r) { return r && !r.missing; }).map(function (r) { return r.id; }) };
+  }
+  // скорость выхода для дележа: выключенный или удалённый — 0 (через него не идёт); счётчик; нет его — 0 у неработающего,
+  // null — не известна
+  function exitFlow(eid) {
+    var n = S.idx.node['exit:' + eid], x = n ? n.data : ruRowOf(eid);
+    if (!x || x.missing || x.enabled === false) return 0;
+    var r = exitRate(eid); if (r != null) return r;
+    var st = exitSt(eid, x.state);
+    return st === 'alive' || st === 'nodata' ? null : 0;
+  }
+  function ruRowOf(eid) {
+    var hit = null;
+    ((S.idx && S.idx.ruGroups) || []).forEach(function (n) { (n.data.exits || []).forEach(function (r) { if (r && r.id === eid) hit = r; }); });
+    return hit;
+  }
+  /* -> {dev: {did: {r, got: {route, ru}, dir: {route, ru}}}, direct} — got — доля счётчиков выходов, dir — «Напрямую»;
+     null — не известно. */
+  function flowModel() {
+    var sinks = flowSinks(), dev = {}, root = {}, sets = [], dirOn = false;
+    if (!liveFresh()) return { dev: dev, direct: null };
+    function find(x) { while (root[x] !== x) x = root[x] = root[root[x]]; return x; }
+    function join(a, b) { a = find(a); b = find(b); if (a !== b) root[b] = a; }
+    Object.keys(sinks).forEach(function (d) {
+      var o = sinks[d], on = devOnline(d), r = on ? devRate(d) : null;
+      if (on && (o.route === 'direct' || o.ru === 'direct')) dirOn = true;
+      if (r == null) return;
+      var a = dev[d] = { r: r, o: o, got: { route: 0, ru: 0 }, dir: { route: 0, ru: 0 } };
+      ['route', 'ru'].forEach(function (k) {
+        var s = o[k]; if (!s || typeof s !== 'object' || !s.x.length) return;
+        sets.push({ d: d, k: k, s: s });
+      });
+      a.n = sets.filter(function (q) { return q.d === d; }).length + (o.route === 'direct' || o.ru === 'direct' ? 1 : 0);
+    });
+    // поделить R между путями: сначала тем, у кого другого пути нет, остаток — остальным по скорости; -> что осталось
+    function share(us, R) {
+      var sole = us.filter(function (q) { return dev[q.d].n === 1; }), flex = us.filter(function (q) { return dev[q.d].n !== 1; });
+      var ss = sole.reduce(function (s, q) { return s + dev[q.d].r; }, 0), rem = R;
+      sole.forEach(function (q) { var v = ss > R ? R * dev[q.d].r / ss : dev[q.d].r; dev[q.d].got[q.k] += v; rem -= v; });
+      rem = Math.max(0, rem);
+      var fs = flex.reduce(function (s, q) { return s + dev[q.d].r; }, 0), used = 0;
+      flex.forEach(function (q) { var v = fs > 0 ? Math.min(dev[q.d].r, rem * dev[q.d].r / fs) : 0; dev[q.d].got[q.k] += v; used += v; });
+      return Math.max(0, rem - used);
+    }
+    var left = {};
+    function flowOf(x) { if (!OWN.call(left, x)) left[x] = exitFlow(x); return left[x]; }
+    // N1: пути на один выход (закреплённые устройства) — из его счётчика, не больше, чем через него прошло
+    var one = {};
+    sets.forEach(function (q) { if (q.s.x.length === 1) (one[q.s.x[0]] = one[q.s.x[0]] || []).push(q); });
+    Object.keys(one).forEach(function (x) {
+      var R = flowOf(x);
+      if (R == null) { one[x].forEach(function (q) { dev[q.d].got[q.k] = null; }); return; }
+      left[x] = share(one[x], R);
+    });
+    // пути на несколько выходов (пул, группа): кластеры выходов — пути, что делят выход, делят и остаток его счётчика
+    var multi = sets.filter(function (q) { return q.s.x.length > 1; }), cl = {};
+    multi.forEach(function (q) { q.s.x.forEach(function (x) { if (!OWN.call(root, x)) root[x] = x; join(q.s.x[0], x); }); });
+    Object.keys(root).forEach(function (x) { var c = find(x); (cl[c] = cl[c] || { x: [], u: [] }).x.push(x); });
+    multi.forEach(function (q) { cl[find(q.s.x[0])].u.push(q); });
+    Object.keys(cl).forEach(function (c) {
+      var C = cl[c], R = 0;
+      C.x.forEach(function (x) { var v = flowOf(x); R = R == null || v == null ? null : R + v; });
+      if (R == null) { C.u.forEach(function (q) { dev[q.d].got[q.k] = null; }); return; }
+      share(C.u, R);
+    });
+    var direct = 0, dirKnown = false;
+    Object.keys(dev).forEach(function (d) {
+      var a = dev[d], o = a.o, unk = a.got.route == null || a.got.ru == null, tot = (a.got.route || 0) + (a.got.ru || 0);
+      if (tot > a.r && tot > 0) { if (a.got.route != null) a.got.route *= a.r / tot; if (a.got.ru != null) a.got.ru *= a.r / tot; tot = a.r; }
+      if (o.route !== 'direct' && o.ru !== 'direct') return;
+      var rest = unk ? null : Math.max(0, a.r - tot);
+      // оба пути «Напрямую» (маршрут «напрямую» и последний шаг группы) — весь остаток на линии маршрута
+      if (o.route === 'direct') a.dir.route = rest; else a.dir.ru = rest;
+      dirKnown = true;
+      direct = direct == null || rest == null ? null : direct + rest;
+    });
+    // N2: на связи есть, а скорость ни одного из них ещё не известна — «—», а не 0
+    return { dev: dev, direct: dirOn && !dirKnown ? null : direct };
+  }
+  /* Скорость линии: до правил (вход, фильтр) — весь трафик её устройств; после — что идёт через её цель (flowModel). */
+  function edgeRate(e, fm) {
+    var dids = e.devs || [];
+    if (e.type === 'conn' || e.type === 'flow' || e.type === 'pass') return sumRates(dids);
+    var k = e.type === 'ru' || e.type === 'rudirect' || (e.type === 'rule' && e.cat === 'ru') ? 'ru' : 'route';
+    var tgt = e.type === 'fail' ? e.fall : e.type === 'rudirect' ? 'direct' : e.type === 'ru' ? null : e.t;
+    if (tgt === 'block') return null;                   // в «Блок» не идёт ничего
+    var sum = 0, anyOn = false, unk = false, known = false;
+    dids.forEach(function (d) {
+      var a = fm.dev[d]; if (!a) { if (devOnline(d)) anyOn = true; return; }
+      anyOn = true;
+      var dir = a.o[k] === 'direct', v = dir ? a.dir[k] : a.o[k] === 'block' ? 0 : a.got[k];
+      if (v == null) unk = true; else { sum += v; known = true; }
+    });
+    if (!anyOn) return liveFresh() ? 0 : null;
+    return unk || !known ? null : sum;                   // N2: на связи, а скорости ещё нет ни у кого — не 0
   }
   function liveFresh() { return S.live.ts != null && (Date.now() - S.liveAt) / 1000 < LIVE_STALE; }
   // live.json пишет состояние выхода «ok|dead|unknown», /api/scheme — «alive|dead|unknown»: схема говорит словами /api/scheme
@@ -1396,14 +1705,15 @@ if (!edgeLive(e)) c += ' is-idle';
   function exitsNoData() { return !liveFresh() && !!(S.base && S.base.gateway && S.base.gateway.enabled); }
   function exitSt(id, st) { return exitsNoData() ? 'nodata' : (liveExitSt(S.live.exits[id]) || st); }
   function devRate(did) { if (!liveFresh()) return null; var r = S.rates[did]; return r == null ? null : r; }
-  /* Сумма скоростей устройств на связи; никого нет на связи — 0 (если данные свежие), скорость ещё не известна — null. */
-  function sumRates(dids) {
+  /* Сумма скоростей устройств на связи; никого нет на связи — 0 (если данные свежие), скорость ещё не известна — null.
+     part(did) — какая доля трафика устройства идёт этой линией (restPart; без него — весь). */
+  function sumRates(dids, part) {
     var sum = 0, known = false, anyOn = false;
     dids.forEach(function (d) {
       if (!devOnline(d)) return;
       anyOn = true;
       var r = devRate(d);
-      if (r != null) { sum += r; known = true; }
+      if (r != null) { sum += part ? r * part(d) : r; known = true; }
     });
     if (!anyOn) return liveFresh() ? 0 : null;
     return known ? sum : null;
@@ -1438,9 +1748,7 @@ if (!edgeLive(e)) c += ' is-idle';
     });
     // «сейчас» — по серверу: выход, через который устройство идёт, или балансировщик VLESS (тогда выхода не назвать)
     var nowExit = function (eid) { return I.devList.filter(function (d) { return d.active && d.now && d.now.exit === eid; }).map(function (d) { return d.id; }); };
-    // строка балансировщика VLESS — только устройства ядра, которых hash отдал VLESS («vless»); SOCKS5 и вход VLESS («any») выбирает
-    // xray среди всех живых — ни за одним выходом и ни за балансировщиком VLESS не закреплён (Н-1)
-    var balanced = I.devList.filter(function (d) { return d.active && d.now && (d.now.balancer === 'xray' || d.now.balancer === 'vless' || d.now.balancer === true); }).map(function (d) { return d.id; });
+    var fm = flowModel();                                  // «Напрямую» — что уходит с сервера напрямую (LV1)
     S.view.nodes.forEach(function (n) {
       var L = S.liveEl[n.id]; if (!L) return;
       if (n.type === 'inbound') {
@@ -1451,35 +1759,35 @@ if (!edgeLive(e)) c += ' is-idle';
         setChip(L.state, inboundChip(n.data.enabled, li));
       } else if (n.type === 'exit') {
         var e = n.data, st = e.missing ? 'missing' : !e.enabled ? 'off' : exitSt(e.id, e.state);
-        // VLESS в балансировщике: те же числа, что у его строки в пуле (подпись «в балансировщике»), а не «—» (Н-8)
-        var devs = nowExit(e.id), vl = isXrayKind(e.kind) && !devs.length;
-        if (vl) devs = balanced;
-        setText(L.rate, fresh ? fmtRate(sumRates(devs)) : '—');
+        // скорость — по счётчикам самого выхода (LV1): что через него идёт сейчас; счётчика нет — «—», не сумма устройств
+        var devs = nowExit(e.id), qx = st === 'alive' ? quiet(e.id) : null;
+        setText(L.rate, fresh ? fmtRate(exitRate(e.id)) : '—');
         setText(L.cnt, String(devs.length));
         setText(L.on, !fresh ? '—' : String(onNow(devs)));
-        setChip(L.state, e.problem ? ['bad', e.problem] : st === 'alive' ? ['ok', t('graph.exit.alive')] : st === 'dead' ? ['bad', t('graph.exit.dead')]
+        setChip(L.state, e.problem ? ['bad', e.problem] : qx ? ['warn', t('graph.exit.noAnswer', { n: qx.n, m: qx.m })] : st === 'alive' ? ['ok', t('graph.exit.alive')] : st === 'dead' ? ['bad', t('graph.exit.dead')]
           : st === 'missing' ? ['bad', t('graph.exit.missing')] : st === 'off' ? ['', t('graph.exit.off')] : st === 'nodata' ? ['', t('graph.nodata')] : ['', t('graph.exit.unknown')]);
         S.nodeEl[n.id] && S.nodeEl[n.id].classList.toggle('is-down', st === 'dead' || st === 'missing' || !!e.problem);
-      } else if (n.type === 'pool') {
-        var alive = 0, ids = n.data.exits || [];
+      } else if (n.type === 'pool' || n.type === 'group') {
+        var alive = 0, ids = (n.data.exits || []).filter(function (x) { return !dupExit(x); });
         var okOf = function (eid) { var en = I.node['exit:' + eid], s2 = en ? exitSt(eid, en.data.state) : 'missing'; return { ok: s2 === 'alive' && en && en.data.enabled && !en.data.problem, st: s2, en: en }; };
         ids.forEach(function (eid) { if (okOf(eid).ok) alive++; });
-        poolRows().forEach(function (r) {
-          var v = L['m:' + r.id]; if (!v) return;
-          var row = v.parentNode.parentNode;   // .kg-nd__mem: CSS подсвечивает строку целиком (R-333 повтор №2)
-          if (r.group) {
-            var nOk = r.exits.filter(function (eid) { return okOf(eid).ok; }).length;
-            setText(v, (exitsNoData() ? t('graph.nodata') : t('graph.pool.vlessAlive', { n: nOk, m: r.exits.length })) + pinText(balanced, fresh));
-            row.classList.toggle('is-active', nOk > 0); row.classList.toggle('is-down', !exitsNoData() && !nOk);
+        groupRows(n).forEach(function (r) {
+          if (r.level) {
+            var lv = L['lv:' + r.tier.id]; if (!lv) return;
+            var cur = tierNow(n, r.tier.id) && !exitsNoData();
+            setText(lv, cur ? t('graph.group.nowLevel') : '');
+            lv.parentNode.parentNode.classList.toggle('is-cur', cur);
             return;
           }
+          var v = L['m:' + r.id]; if (!v) return;
+          var row = v.parentNode.parentNode;   // .kg-nd__mem: CSS подсвечивает строку целиком (R-333 повтор №2)
           if (r.dup) { setText(v, t('graph.pool.dupRow')); row.classList.add('is-off'); return; }
-        var o = okOf(r.id);
-          setText(v, (o.ok ? t('graph.exit.alive') : o.st === 'dead' ? t('graph.exit.dead') : o.en && !o.en.data.enabled ? t('graph.exit.off') : o.st === 'nodata' ? t('graph.nodata') : t('graph.exit.unknown'))
+          var o = okOf(r.id), q = o.ok ? quiet(r.id) : null;
+          setText(v, (q ? t('graph.exit.noAnswer', { n: q.n, m: q.m }) : o.ok ? t('graph.exit.alive') : o.st === 'dead' ? t('graph.exit.dead') : o.en && !o.en.data.enabled ? t('graph.exit.off') : o.st === 'nodata' ? t('graph.nodata') : t('graph.exit.unknown'))
             + pinText(nowExit(r.id), fresh));
-          row.classList.toggle('is-active', !!o.ok); row.classList.toggle('is-down', o.st === 'dead');
+          row.classList.toggle('is-active', !!o.ok && !q); row.classList.toggle('is-warn', !!q); row.classList.toggle('is-down', o.st === 'dead');
         });
-        setText(L.sub, !ids.length ? t('graph.pool.empty') : exitsNoData() ? t('graph.nodata') : t('graph.pool.alive', { n: alive, m: ids.length }));
+        setText(L.sub, !ids.length ? t(n.type === 'pool' ? 'graph.pool.empty' : 'graph.group.empty') : exitsNoData() ? t('graph.nodata') : t('graph.pool.alive', { n: alive, m: ids.length }));
       } else if (n.type === 'ru_group') {
         var rw = ruNowOf(n);
         (n.data.exits || []).forEach(function (r) {
@@ -1498,7 +1806,7 @@ if (!edgeLive(e)) c += ' is-idle';
         if (L.foot.hidden !== !last) L.foot.hidden = !last;
       } else if (n.type === 'direct' || n.type === 'block') {
         var ds2 =I.devList.filter(function (d) { return d.active && d.now && d.now.target === n.id; }).map(function (d) { return d.id; });
-        setText(L.rate, fresh ? fmtRate(sumRates(ds2)) : '—');
+        setText(L.rate, fresh ? fmtRate(fm.direct) : '—');
         setText(L.cnt, String(ds2.length));
         setText(L.on, fresh ? String(onNow(ds2)) : '—');
       }
@@ -1514,16 +1822,16 @@ if (!edgeLive(e)) c += ' is-idle';
    закреплено. */
 function onNow(ids) { return ids.filter(function (d) { return devOnline(d); }).length; }
 function pinText(ids, fresh) { return ids.length ? ' · ' + (fresh ? t('graph.pin.both', { n: ids.length, m: onNow(ids) }) : t('graph.pin.only', { n: ids.length })) : ''; }
-function setChip(el, v) { var c = 'kg-chip' + (v[0] === 'ok' ? ' kg-chip--ok' : v[0] === 'bad' ? ' kg-chip--bad' : ''); if (el.className !== c) el.className = c; setText(el, v[1]); }
+function setChip(el, v) { var c = 'kg-chip' + (v[0] === 'ok' ? ' kg-chip--ok' : v[0] === 'bad' ? ' kg-chip--bad' : v[0] === 'warn' ? ' kg-chip--warn' : ''); if (el.className !== c) el.className = c; setText(el, v[1]); }
   function setText(el, s) { s = String(s); if (el.textContent !== s) el.textContent = s; }
 
   function updateEdgesLive() {
-    var fresh = liveFresh(), far = S.V.k < 0.62, moved = false;
+    var fresh = liveFresh(), far = S.V.k < 0.62, moved = false, fm = flowModel();
     S.view.edges.forEach(function (e) {
       var r = S.edgeEl[e.k]; if (!r) return;
       var rate = null, active = false, lab = S.labelEl[e.k], text = '';
       if (e.devs && e.devs.length) {
-        rate = sumRates(e.devs);
+        rate = edgeRate(e, fm);
         active = e.devs.some(function (d) { return devOnline(d); });
       }
       if (e.type === 'member') {
@@ -1540,24 +1848,45 @@ function setChip(el, v) { var c = 'kg-chip' + (v[0] === 'ok' ? ' kg-chip--ok' : 
       // у пучка всегда видно, сколько в нём устройств (а не только при наведении): веер читается без подсказок
       var many = e.devs && e.devs.length > 1 && e.type !== 'conn';
       var show = !far && (text || many || (active && rate != null && rate > 0) || S.hover === e.k || (S.sel && S.sel.t === 'edge' && S.sel.id === e.k));
+      var parts = text ? [[text, 1]] : [];
       if (!text) {
-        var parts = [];
-        if (many || S.hover === e.k || (S.sel && S.sel.id === e.k)) parts.push(edgeShort(e));
-        if (fresh && active && rate != null && rate > 0) parts.push(fmtRate(rate));
-        text = parts.filter(Boolean).map(function (x) { return String(x).replace(/ /g, '\u00a0'); }).join('\u00a0· ');
+        if (many || S.hover === e.k || (S.sel && S.sel.id === e.k)) parts.push([edgeShort(e), 0]);
+        if (fresh && active && rate != null && rate > 0) parts.push([fmtRate(rate), 0]);
+        parts = parts.filter(function (p) { return !!p[0]; });
+        text = parts.map(function (p) { return String(p[0]).replace(/ /g, '\u00a0'); }).join('\u00a0· ');
       }
       var hide = !show || !text;
       if (lab.hidden !== hide) { lab.hidden = hide; moved = true; }
-      if (!hide && lab.textContent !== text) { if (lab.textContent.length !== text.length) moved = true; lab.textContent = text; }
-      var lc = 'kg-elab' + ((e.type === 'member' && text === t('graph.exit.dead')) || e.type === 'fail' ? ' kg-elab--down' : '') + (lab.classList.contains('is-2l') ? ' is-2l' : '');
+      if (!hide && lab.__k !== text) { if (String(lab.__k || '').length !== text.length) moved = true; labPut(lab, text, parts); }
+      var lc = 'kg-elab' + ((e.type === 'member' && text === t('graph.exit.dead')) || e.type === 'fail' ? ' kg-elab--down' : '') + (lab.classList.contains('is-2l') ? ' is-2l' : '') + (lab.classList.contains('is-3l') ? ' is-3l' : '') + (lab.classList.contains('is-nospot') ? ' is-nospot' : '');
       if (lab.className !== lc) lab.className = lc;
     });
     if (moved) scheduleEdges();                          // подпись появилась или стала другой длины — найти ей место
   }
+  /* Подпись линии (LV6): части («4 из 5 на связи», «781 кбит/с») — в строку через « · »; в узком промежутке — каждая
+     своей строкой без точки (is-2l), ещё уже — и «4 из 5» / «на связи» (is-3l). Внутри куска переноса нет: единицы
+     («кбит/с») и числа не рвутся. parts — [[текст, слова переносятся]]; key — текст для сравнения. */
+  function labPut(lab, key, parts) {
+    lab.__k = key;
+    if (!lab.nodeType) { lab.textContent = key; return; }      // не элемент страницы (функции схемы в node)
+    clear(lab);
+    parts.forEach(function (p, i) {
+      if (i) lab.appendChild(h('span', { cls: 'kg-elab__s', text: ' · ' }));
+      var s = String(p[0]), m = !p[1] && /^(\d+ \S+ \d+) (\S.*)$/.exec(s);   // «4 из 5 на связи» → «4 из 5» + «на связи»
+      var ws = p[1] ? s.split(' ') : m ? [m[1], m[2]] : [s];
+      var el = h('span', { cls: 'kg-elab__p' });
+      ws.forEach(function (w, j) { if (j) el.appendChild(document.createTextNode(' ')); el.appendChild(h('span', { cls: 'kg-elab__w', text: w })); });
+      lab.appendChild(el);
+    });
+  }
   function edgeShort(e) {
     if (e.type === 'conn') return kindTitle(e.kind);
     if (e.type === 'fail') return t('graph.edge.failShort', { n: (e.devs || []).length });
-    if (e.devs && e.devs.length) return tn('graph.devices', e.devs.length);
+    if (e.devs && e.devs.length) {
+      // пучок: сколько его устройств на связи — скорость идёт только от них (LV2: «5 устройств · 18 Мбит/с» при 3 на связи)
+      var on = liveFresh() ? onNow(e.devs) : null;
+      return on != null && on > 0 && on < e.devs.length ? t('graph.edge.devsOn', { n: on, m: e.devs.length }) : tn('graph.devices', e.devs.length);
+    }
     return '';
   }
 
@@ -1568,10 +1897,17 @@ function setChip(el, v) { var c = 'kg-chip' + (v[0] === 'ok' ? ' kg-chip--ok' : 
     d.kOn.className = 'kg-chip' + (fresh && on ? ' kg-chip--ok' : '');
     var total = sumRates(I.devList.map(function (x) { return x.id; }));
     setText(d.kRate, t('graph.kpi.rate', { v: fresh ? fmtRate(total) : '—' }));
-    var ex = I.exits.filter(function (n) { return !n.data.missing; }), alive = ex.filter(function (n) { return exitSt(n.data.id, n.data.state) === 'alive' && n.data.enabled; }).length;
-    var nodata = ex.length && exitsNoData();
-    setText(d.kExit, !ex.length ? t('graph.kpi.noExits') : nodata ? t('graph.kpi.exitsNoData') : t('graph.kpi.exits', { n: alive, m: ex.length }));
-    d.kExit.className = 'kg-chip' + (nodata ? '' : (!ex.length || !alive ? ' kg-chip--bad' : ' kg-chip--accent'));
+    var ex = I.exits.filter(function (n) { return !n.data.missing && !dupExit(n.id); }), alive = ex.filter(function (n) { return exitSt(n.data.id, n.data.state) === 'alive' && n.data.enabled; }).length;
+    // ключи внутренних групп — тоже выходы (LV13): умер единственный — это видно и в шапке
+    var rx = [], ra = 0;
+    (I.ruGroups || []).forEach(function (n) { (n.data.exits || []).forEach(function (r) { if (r && !r.missing && rx.indexOf(r.id) < 0) { rx.push(r.id); if (r.enabled && exitSt(r.id, r.state) === 'alive') ra += 1; } }); });
+    var nodata = (ex.length || rx.length) && exitsNoData();
+    // только внутренние выходы — не «работают 0 из 0 · внутренние…», а сколько из них работает (зарубежных нет — жёлтая)
+    setText(d.kExit, !ex.length && !rx.length ? t('graph.kpi.noExits') : nodata ? t('graph.kpi.exitsNoData')
+      : !ex.length ? t('graph.kpi.exitsRuOnly', { n: ra, m: rx.length })
+      : t('graph.kpi.exits', { n: alive, m: ex.length }) + (rx.length ? t('graph.kpi.exitsRu', { n: ra, m: rx.length }) : ''));
+    d.kExit.className = 'kg-chip' + (nodata ? '' : !ex.length ? (rx.length && ra ? ' kg-chip--warn' : ' kg-chip--bad')
+      : !alive ? ' kg-chip--bad' : rx.length && ra < rx.length ? ' kg-chip--warn' : ' kg-chip--accent');
   }
 
   /* ── Вид холста ─────────────────────────────────────────────────────── */
@@ -1601,19 +1937,32 @@ function setChip(el, v) { var c = 'kg-chip' + (v[0] === 'ok' ? ' kg-chip--ok' : 
      zlo). Иначе (первый вид, новый размер окна, «Разложить») — не мельче READABLE: большая схема по ширине, если так
      читается, иначе в READABLE; видно её начало — люди слева сверху, остальное — прокруткой (на 30 % подписи не
      читались, T-G1b N10). */
-  function fitView(b, w, hh, all, zlo) {
+  function fitView(b, w, hh, all, zlo, act) {
     var pad = 28, bw = Math.max(1, b.x2 - b.x1), bh = Math.max(1, b.y2 - b.y1), aw = w - pad * 2, ah = hh - pad * 2 - 40;
     var k = clamp(Math.min(aw / bw, ah / bh), zlo, 1.1);
     if (all || k >= READABLE) return { k: k, x: (w - bw * k) / 2 - b.x1 * k, y: pad + (ah - bh * k) / 2 - b.y1 * k };
+    // LV4: не влезает читаемо — по ширине, но не мельче READABLE; шире холста — посередине активной части (act — блоки путей
+    // устройств на связи; она сама шире холста — с её начала: путь читается слева), сверху — её начало; остальное — прокруткой
+    var c = act || b;
     k = Math.max(READABLE, Math.min(aw / bw, 1));
-    return { k: k, x: bw * k <= aw ? (w - bw * k) / 2 - b.x1 * k : pad - b.x1 * k, y: pad - b.y1 * k };
+    var cx = (c.x2 - c.x1) * k > aw ? pad - c.x1 * k : w / 2 - (c.x1 + c.x2) / 2 * k;
+    var x = bw * k <= aw ? (w - bw * k) / 2 - b.x1 * k : clamp(cx, w - pad - b.x2 * k, pad - b.x1 * k);
+    return { k: k, x: x, y: pad - Math.max(b.y1, c.y1 - 40) * k };
+  }
+  /* Границы активной части схемы (LV4): блоки, через которые идут пути устройств на связи; никого нет — null. */
+  function activeBounds() {
+    var ids = {};
+    if (liveFresh()) (S.view.edges || []).forEach(function (e) { if ((e.devs || []).some(function (d) { return devOnline(d); })) { ids[e.s] = 1; ids[e.t] = 1; } });
+    var x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+    Object.keys(ids).forEach(function (id) { var p = S.pos[id]; if (!p) return; x1 = Math.min(x1, p.x); y1 = Math.min(y1, p.y); x2 = Math.max(x2, p.x + nodeW(id)); y2 = Math.max(y2, p.y + nodeH(id)); });
+    return isFinite(x1) ? { x1: x1, y1: y1, x2: x2, y2: y2 } : null;
   }
   function fit(all) {
     if (S.mode !== 'canvas') return;
     var b = bounds(), w = S.dom.stage.clientWidth, hh = S.dom.stage.clientHeight;
     if (!w || !hh || !isFinite(b.x1)) { applyView(); return; }
     if (w < NARROW && !all) { S.V = { k: PHONE_K, x: 12 - b.x1 * PHONE_K, y: 12 - b.y1 * PHONE_K }; applyView(); return; }   // телефон: начало схемы крупно, без пустоты сверху
-    S.V = fitView(b, w, hh, !!all, w < NARROW && all ? zmin() : zmin());
+    S.V = fitView(b, w, hh, !!all, w < NARROW && all ? zmin() : zmin(), all ? null : activeBounds());
     applyView();
   }
   function toWorld(cx, cy) { var r = S.dom.stage.getBoundingClientRect(), V = S.V; return { x: (cx - r.left - V.x) / V.k, y: (cy - r.top - V.y) / V.k }; }
@@ -1688,7 +2037,15 @@ function setChip(el, v) { var c = 'kg-chip' + (v[0] === 'ok' ? ' kg-chip--ok' : 
     var hEl = e.target.closest && e.target.closest('.kg-e__hit'), k = hEl ? hEl.getAttribute('data-k') : null;
     if (k !== S.hover) setHover(k);
   }
-  function setHover(k) { S.hover = k; updateEdgesLive(); }
+  /* Наведение: подпись, сменившая текст или видимость, сама просит раскладку (updateEdgesLive); кроме неё — только подпись
+     без места (скрытую — показать поверх, показанную поверх — снова спрятать), а не вся раскладка на каждую линию. */
+  function setHover(k) {
+    var was = S.hover;
+    S.hover = k;
+    updateEdgesLive();
+    if (noSpot(was) || noSpot(k)) scheduleEdges();
+  }
+  function noSpot(k) { var l = k ? S.labelEl[k] : null; return !!(l && (l.classList.contains('is-nospot') || l.__kept)); }
   function flashHint(text) { var el = S.dom.hint; el.textContent = text; el.hidden = false; later('hint', 2600, function () { S.dom.hint.hidden = true; }); }
 
   function moveDrag(e) {
@@ -1805,6 +2162,7 @@ function setChip(el, v) { var c = 'kg-chip' + (v[0] === 'ok' ? ' kg-chip--ok' : 
     markSelection();
     if (S.onlyActive) structureChanged(true);
     else { updateEdgeClasses(); updateEdgesLive(); }
+    scheduleEdges();                                     // LV6: выбранная линия (касание, без наведения) — подпись поверх
     renderInspector();
   }
   function refreshSelection() {
@@ -2376,9 +2734,10 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
   }
   function targetsList() {
     var out = [{ id: 'pool', label: t('graph.pool') }];
+    S.idx.groups.forEach(function (n) { out.push({ id: n.id, label: t('graph.groupNamed', { name: nodeTitle(n.id) }) }); });   // F1
     S.idx.exits.forEach(function (n) {
       var dup = dupExit(n.id);
-      out.push({ id: n.id, label: t('graph.exitNamed', { name: n.data.name || n.data.id }) + (n.data.missing ? ' — ' + t('graph.exit.missing') : dup ? ' — ' + t('graph.exit.dup') : n.data.state === 'dead' ? ' — ' + t('graph.exit.dead') : ''),
+      out.push({ id: n.id, label: (exitNoName(n.data) ? t('graph.exitGone') : t('graph.exitNamed', { name: exitTitle(n.data) })) + (n.data.missing ? ' — ' + t('graph.exit.missing') : dup ? ' — ' + t('graph.exit.dup') : n.data.state === 'dead' ? ' — ' + t('graph.exit.dead') : ''),
         disabled: n.data.missing || dup });
     });
     out.push({ id: 'direct', label: t('graph.direct') }, { id: 'block', label: t('graph.block') });
@@ -2431,8 +2790,9 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
 
   function renderInspector() {
     var box = S.dom.insp, s = S.sel;
-    if (S.sim || (S.trace && !S.trace.focus)) { renderTraceInsp(); return; }
-    if (!s) { box.hidden = true; clear(box); return; }
+    if (S.sim || (S.trace && !S.trace.focus)) { box.__key = null; renderTraceInsp(); return; }
+    if (!s) { box.hidden = true; box.__key = null; clear(box); return; }
+    var key = s.t + ' ' + s.id, keep = box.__key === key && !box.hidden ? inspState(box) : null;
     clear(box);
     var body = h('div', { cls: 'kg-insp__body' });
     if (s.t === 'dev') devInsp(box, body, s.id);
@@ -2440,6 +2800,22 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
     else nodeInsp(box, body, s.id);
     box.appendChild(body);
     box.hidden = false;
+    box.__key = key;
+    if (keep) inspRestore(box, keep);
+  }
+  /* S2: перечитанные данные перерисовывают карточку того же выбора — прокрутка и фокус остаются, где были. */
+  var FOCUS_ATTRS = ['data-act', 'data-id', 'data-kind', 'data-dev', 'name'];
+  function focusKey(el) { return el.tagName + '|' + FOCUS_ATTRS.map(function (n) { return el.getAttribute(n) || ''; }).join('|'); }
+  function inspState(box) {
+    var b = box.querySelector('.kg-insp__body'), a = document.activeElement;
+    return { top: box.scrollTop, btop: b ? b.scrollTop : 0, f: a && a !== box && box.contains(a) ? focusKey(a) : null };
+  }
+  function inspRestore(box, st) {
+    var b = box.querySelector('.kg-insp__body');
+    box.scrollTop = st.top; if (b) b.scrollTop = st.btop;
+    if (!st.f) return;
+    var els = box.querySelectorAll('button, select, input, textarea, a[href], [tabindex]');
+    for (var i = 0; i < els.length; i++) if (focusKey(els[i]) === st.f) { try { els[i].focus({ preventScroll: true }); } catch (_) { els[i].focus(); } break; }
   }
   function devInsp(box, body, did) {
     var d = S.idx.dev[did], D = S.draft.devices[did]; if (!d) return;
@@ -2592,14 +2968,14 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
       body.appendChild(h('div', { cls: 'kg-btns' }, h('a', { cls: 'kg-btn kg-btn--tertiary kg-btn--sm', href: '#rules', text: t('graph.filter.toRulesPage') })));
     } else {
       var title = nodeTitle(id), isDef = S.draft.def.via === id;
-      box.appendChild(inspHead(icon(n.type === 'exit' ? 'globe' : n.type === 'pool' ? 'pool' : n.type === 'direct' ? 'house' : 'ban', 20),
-        n.type === 'exit' ? (dupExit(id) ? t('graph.exit.kind.dup') : t('graph.exit.kind.' + (dt.kind || 'bad'))) : n.type === 'pool' ? t('graph.pool.eyebrow') : t('graph.target'), title));
+      box.appendChild(inspHead(icon(n.type === 'exit' ? 'globe' : n.type === 'pool' || n.type === 'group' ? 'pool' : n.type === 'direct' ? 'house' : 'ban', 20),
+        n.type === 'exit' ? exitKindText(dt) : n.type === 'pool' ? t('graph.pool.eyebrow') : n.type === 'group' ? t('graph.group.eyebrow') : t('graph.target'), title));
       if (n.type === 'exit') {
         body.appendChild(h('div', { cls: 'kg-kvs' }, [kv(t('graph.insp.host'), dt.host || '—'), kv(t('graph.insp.state'), dt.problem || dt.detail || '—'),
           kv(t('graph.insp.enabled'), dt.enabled ? t('graph.yes') : t('graph.no'))]));
-      } else if (n.type === 'pool') {
+      } else if (n.type === 'pool' || n.type === 'group') {
         var pl = h('div', { cls: 'kg-mlist' });
-        (dt.exits || []).forEach(function (eid, i) {
+        (dt.exits || []).filter(function (x) { return !dupExit(x); }).forEach(function (eid, i) {
           var en = S.idx.node['exit:' + eid];
           pl.appendChild(h('button', { type: 'button', cls: 'kg-mlist__i', 'data-act': 'go-node', 'data-id': 'exit:' + eid }, [h('span', { cls: 'kg-nd__idx', text: String(i + 1) }),
             h('span', { cls: 'kg-mlist__t' }, [h('b', { text: nodeTitle('exit:' + eid) }), h('span', { cls: 'kg-muted', text: en ? (en.data.problem || en.data.detail || '') : '' })])]));
@@ -2607,12 +2983,12 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
         // пустой пул: где добавить ключ (путь SSH-меню с номером от сервера) и — если маршрут при отказе блокирует — что
         // устройства шлюза сейчас без интернета (exits.add_hint, offline_empty)
         if (dt.offline) body.appendChild(h('div', { cls: 'kg-alert kg-alert--bad', role: 'alert', text: t('graph.pool.offline') }));
-        body.appendChild(pl.childNodes.length ? pl : h('p', { cls: 'kg-muted', text: poolEmptyHelp(dt) }));
-        body.appendChild(h('p', { cls: 'kg-muted', text: t('graph.pool.help') }));
+        body.appendChild(pl.childNodes.length ? pl : h('p', { cls: 'kg-muted', text: n.type === 'pool' ? poolEmptyHelp(dt) : t('graph.group.empty') }));
+        body.appendChild(h('p', { cls: 'kg-muted', text: t(n.type === 'pool' ? 'graph.pool.help' : 'graph.group.help') }));
       } else body.appendChild(h('p', { cls: 'kg-muted', text: n.type === 'direct' ? t('graph.direct.help') : t('graph.block.help') }));
       var followers = S.idx.devList.filter(function (d) { var r = effRoute(d.id); return r && r.via === id; }).length;
       body.appendChild(kv(t('graph.insp.routedHere'), String(followers)));
-      if (n.type === 'pool' || n.type === 'exit') {
+      if (n.type === 'pool' || n.type === 'group' || n.type === 'exit') {
         var fc = failCounts(id);
         if (fc.block || fc.direct) body.appendChild(kv(t('graph.insp.failHere'), t('graph.insp.failCounts', { b: fc.block, d: fc.direct })));
       }
@@ -2639,7 +3015,7 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
       });
       body.appendChild(field(t('graph.insp.devices'), ml));
     }
-    var rate = sumRates(e.devs || []);
+    var rate = edgeRate(e, flowModel());
     if (e.devs && e.devs.length) body.appendChild(kv(t('graph.now'), liveFresh() ? fmtRate(rate) : '—'));
     body.appendChild(h('p', { cls: 'kg-muted', text: t('graph.edge.help.' + e.type) }));
     if (e.type === 'conn') body.appendChild(h('div', { cls: 'kg-btns' }, btn('kg-btn--tertiary kg-btn--sm', 'go-dev', t('graph.edge.openDev'), 'link', { 'data-id': e.dev })));
@@ -2836,7 +3212,7 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
     lst.appendChild(h('div', { cls: 'kg-lst__u kg-lst__u--x' }, h('b', { text: t('graph.list.exits') })));
     I.exits.forEach(function (n) {
       lst.appendChild(h('div', { cls: 'kg-lr kg-lr--x' }, [h('span', { cls: 'kg-nd__ico' }, icon('globe', 16)),
-        h('span', { cls: 'kg-lr__t' }, [h('b', { text: n.data.name || n.data.id }), h('span', { cls: 'kg-muted', text: n.data.host || '' })]),
+        h('span', { cls: 'kg-lr__t' }, [h('b', { text: exitTitle(n.data) }), h('span', { cls: 'kg-muted', text: n.data.host || '' })]),
         h('span', { cls: 'kg-chip', 'data-live': 'lexit-' + n.data.id, text: '' })]));
     });
     if (I.ruGroups.length) lst.appendChild(h('div', { cls: 'kg-lst__u kg-lst__u--x' }, h('b', { text: t('graph.list.ruGroups') })));

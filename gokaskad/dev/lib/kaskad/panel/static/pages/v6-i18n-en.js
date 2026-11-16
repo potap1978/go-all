@@ -39,7 +39,7 @@ window.KASKAD_I18N_ADD_EN.v6 = {
   "v6.restart": "{what} restarts — its devices reconnect",
   "v6.noDrop": "No drop: {what} — devices get IPv6 after reconnecting",
   "v6.noDropOff": "No drop: {what} — IPv6 of the devices closes",
-  "v6.soft": "For IPv6, reissuing is suggested — old settings keep working over IPv4",
+  "v6.soft": "For IPv6, better to issue again — old settings keep working over IPv4",
   "v6.exitNo": "No IPv6 through exit “{exit}”: the exit has none. IPv6 stays closed, nothing leaks",
   "v6.loadFail": "Could not read IPv6 for devices",
   "v6.busyT": "Still applying",

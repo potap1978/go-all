@@ -93,7 +93,7 @@ window.KASKAD_GIVE_I18N = {
   inApp: 'в {app}:',
   s3plain: 'Добавьте ключ в приложение и включите подключение.',
 
-  footAdmin: 'Здесь ключ — показывайте только самому пользователю. Панель его не хранит.',
+  footAdmin: 'Здесь ключ — показывайте только самому пользователю: с ним подключится любой.',
   footPerson: 'Ссылка личная — не пересылайте её.',
   pTitle: 'Настройки подключения',
   pDevs: 'Устройства',
@@ -149,6 +149,14 @@ window.KASKAD_GIVE_I18N = {
   pathFile: {
     amneziawg: '+ › Импорт из файла или архива',
     wireguard: '+ › Импорт из файла или архива'
+  },
+  pathOs: {
+    windows: { wireguard: 'Импорт туннелей из файла', amneziawg: 'Импорт туннелей из файла' },
+    macos: { wireguard: '+ › Импорт туннелей из файла…', amneziawg: '+ › Импорт туннелей из файла…' },
+    linux: {
+      wireguard: 'Откройте терминал в папке с файлом и выполните: sudo wg-quick up ./{file} (выключить — sudo wg-quick down ./{file}). Ошибка «resolvconf: command not found» — сначала: sudo apt install openresolv',
+      'amneziawg-tools': 'Откройте терминал в папке с файлом и выполните: sudo awg-quick up ./{file} (выключить — sudo awg-quick down ./{file}). Ошибка «resolvconf: command not found» — сначала: sudo apt install openresolv'
+    }
   },
 
   rt: {

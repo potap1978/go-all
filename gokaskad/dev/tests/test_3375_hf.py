@@ -111,11 +111,21 @@ class OpenModeSecretPathTest(_Base):
                                 cookie=tok)["ok"])
         # the same session outside the prefix — nothing
         self.assert_empty_site(self.get("/api/overview", cookie=tok), "cookie outside")
-        # a one-time link redeems under the prefix and brings back under it
+        # a one-time link under the prefix: the page of the button (its files load under the prefix too), the POST of
+        # the button opens a session under the prefix (HUNT-security 2026-11-15 S-1); a spent one brings back under it
         tl = auth.issue_link(by="test")
+        page = self.get(self.pb + "/login?t=" + tl)
+        self.assertEqual(page.status, 200, page)
+        for ref in ("boot.js", "tokens.css", "components.css", "linkin.css", "linkin.js"):
+            self.assertIn('="%s?v=' % ref, page.text)
+            self.assertEqual(self.get(self.pb + "/" + ref).status, 200, ref)
+        r = self.link_login(self.pb + "/login?t=" + tl, call=lambda m, p, b=None, **k: self.get(p, m, body=b, **k))
+        self.assertEqual(r.status, 200, r)
+        self.assertIn("Path=%s/" % self.pb, r.cookies[0])
+        self.assertTrue(self.ok("GET", self.pb + "/api/overview", port=self.pport, https=True, tunnel=False,
+                                cookie=self.cookie_of(r))["ok"])
         r = self.get(self.pb + "/login?t=" + tl)
-        self.assertIn(r.status, (302, 303))
-        self.assertTrue(r.headers["location"].startswith(self.pb + "/"), r.headers)
+        self.assertEqual((r.status, r.headers["location"]), (303, self.pb + "/?link=expired"))
 
     def test_every_given_address_carries_the_prefix(self):
         cfg = conf.load()

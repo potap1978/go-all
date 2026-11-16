@@ -179,7 +179,7 @@ class MiscEnglishTest(IpCase):
             self.assertIsNone(CYR.search(aptlock.BUSY_LINE))
         with use_lang("ru"):
             self.assertEqual(aptlock.WAIT_LINE, "Система ставит обновления (apt занят) — жду до 10 минут…")
-            self.assertEqual(aptlock.BUSY_LINE, "Kaskad уже ставит пакеты (другое окно или бот) — жду…")
+            self.assertEqual(aptlock.BUSY_LINE, "goKaskad K-3 уже ставит пакеты (другое окно или бот) — жду…")
             self.assertEqual(aptlock.busy_text(None, 30), "apt занят дольше 30 с — система ставит обновления. "
                                                           "Повторите позже.")
         self.assertIn("службы пакетов не запускать", aptlock.POLICY_RC_D)      # the marker of the file stays

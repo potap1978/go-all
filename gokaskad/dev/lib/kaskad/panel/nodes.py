@@ -115,8 +115,14 @@ def _session(req, b):
     return st
 
 
-def _state(st):
-    return json_response({"ok": True, "state": web.public(st)})
+def _place(req):
+    """Where the window is (web.public): the panel's offers «Удалить ноду» of a record that refused; the wizard's — the
+    same routes under its secret path (``req.setup``) — has no such dialog: None."""
+    return "panel" if getattr(req, "setup", None) is None else None
+
+
+def _state(req, st):
+    return json_response({"ok": True, "state": web.public(st, _place(req))})
 
 
 @route("POST", r"/api/gw/nodes/add")
@@ -135,7 +141,7 @@ def nodes_add(req):
     except KaskadError as e:
         raise routes.core_error(e)
     st = web.wait_change(sid, 0, 2.0)
-    return json_response({"ok": True, "sid": sid, "state": web.public(st) if st else None})
+    return json_response({"ok": True, "sid": sid, "state": web.public(st, _place(req)) if st else None})
 
 
 @route("POST", r"/api/gw/nodes/add/state")
@@ -145,7 +151,7 @@ def nodes_add_state(req):
     since = b.get("since")
     if isinstance(since, int) and not isinstance(since, bool) and st.get("step") not in web.FINAL:
         st = web.wait_change(b["sid"], since, 4.0) or st
-    return _state(st)
+    return _state(req, st)
 
 
 def _refusal(doc):
@@ -180,7 +186,7 @@ def nodes_add_answer(req):
     doc = web.send({"op": "answer", "sid": b["sid"], "step": step, "value": value})
     if not doc.get("ok"):
         _refusal(doc)
-    return _state(web.wait_change(b["sid"], st.get("updated") or 0, 2.0) or st)
+    return _state(req, web.wait_change(b["sid"], st.get("updated") or 0, 2.0) or st)
 
 
 def _read_body(req):
@@ -224,7 +230,7 @@ def nodes_add_password(req):
             _refusal(doc)
     finally:
         web._zero(buf)
-    return _state(web.wait_change(sid, st.get("updated") or 0, 2.0) or st)
+    return _state(req, web.wait_change(sid, st.get("updated") or 0, 2.0) or st)
 
 
 @route("POST", r"/api/gw/nodes/add/cancel")
@@ -239,12 +245,12 @@ def nodes_add_cancel(req):
     else:
         st = _session(req, b)
         if st.get("step") in web.FINAL:
-            return _state(st)
+            return _state(req, st)
         doc = web.send({"op": "cancel", "sid": b.get("sid")})
     if not doc.get("ok") and doc.get("code") != "gone":
         _refusal(doc)
     end = web.wait_end(10.0) or st                  # the undo of flow.add (_abort) — usually seconds
-    return json_response({"ok": True, "state": web.public(end) if not other else None})
+    return json_response({"ok": True, "state": web.public(end, _place(req)) if not other else None})
 
 
 def _node(req):

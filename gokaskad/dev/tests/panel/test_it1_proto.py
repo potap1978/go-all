@@ -65,11 +65,11 @@ class PortOfferTest(PanelCase):
         for port, word in ((12345, "TPROXY"), (1980, "панель"), (5354, "dnsmasq"), (12450, "выходов")):
             chk = self.offer(q="?port=%d" % port)["check"]
             self.assertFalse(chk["free"], port)                          # без правки: 127.0.0.1 — «свободен»
-            self.assertIn("служебный порт Kaskad", chk["why"])
+            self.assertIn("служебный порт goKaskad K-3", chk["why"])
             self.assertIn(word, chk["why"])
         # и установка сама откажет на нём (общая проверка ops.port_conflicts), а не только окно
         doc = self.err(409, "POST", "/api/gw/inbounds/openvpn/install", {"port": 12345})
-        self.assertIn("служебный порт Kaskad", doc["error"])
+        self.assertIn("служебный порт goKaskad K-3", doc["error"])
 
     def test_random_gives_a_free_port(self):
         self.w.ss = udp(1194)

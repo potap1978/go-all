@@ -53,7 +53,7 @@ class Release33713Test(unittest.TestCase):
         self.assertTrue(kaskad.__version__.startswith("3.3.7."), kaskad.__version__)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## Kaskad 3 \(версии [^)]*, 3\.3\.7\.11, 3\.3\.7\.12, 3\.3\.7\.13[ ,]")
+        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.11, 3\.3\.7\.12, 3\.3\.7\.13[ ,]")
         self.assertLess(self.readme.index("**3.3.7.14 — "), self.readme.index("**3.3.7.13 — "))
         self.assertLess(self.readme.index("**3.3.7.13 — "), self.readme.index("**3.3.7.12 — "))
 

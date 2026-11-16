@@ -122,7 +122,7 @@ class ClockAdviceTest(unittest.TestCase):
                 t = i18n.tr("gw_collect.log.clock_unsynced")
                 self.assertEqual(t.count("синхронизир" if lang == "ru" else "synchronis"), 1, t)
                 self.assertIn("chrony", t)
-        self.assertIn("сборщика Kaskad", i18n.tr("gw_live.event.node_online_restart", since="1", until="2",
+        self.assertIn("сборщика goKaskad K-3", i18n.tr("gw_live.event.node_online_restart", since="1", until="2",
                                                   minutes="3"))
 
 

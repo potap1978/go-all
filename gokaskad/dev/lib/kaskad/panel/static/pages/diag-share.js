@@ -4,7 +4,7 @@
    window.KaskadShare: кадр и кодировщики (чистые, тесты в node: tests/test_panel_share_gif.py) и окно open(K, opt).
 
    Кадр — список фигур (rect, text, clip) по времени t (0…15 с; владелец 24.10: движение с прежней скоростью, готовые
-   результаты стоят дольше — моменты в AT): 0–1,5 заставка «Мой сервер · Kaskad Pro» без движения · 1,5–2,6 перекат
+   результаты стоят дольше — моменты в AT): 0–1,5 заставка «Мой сервер · goKaskad K-3» без движения · 1,5–2,6 перекат
    сырых цифр звеньев, стоят до 5,0 · 5,0–5,9 «в целом N от обычного», стоит до 8,5 · 8,5–9,7 полоса 30 дней по дню ·
    9,7–15 удержание (он же PNG и превью). Строки кадра готовит clipOf из ответа GET /api/host/share (слова и числа —
    на языке ролика), frame — только геометрия. Рисует одна функция draw (превью, PNG и кадры GIF — один и тот же холст), цвета — токены
@@ -391,7 +391,7 @@
   const UNIT = { down: "dg.u.mbps", up: "dg.u.mbps", rtt: "dg.u.ms" };
   const PARTW = { night: "dg.part.night", morning: "dg.part.morning", day: "dg.part.day", evening: "dg.part.evening", mixed: "dg.part.mixed" };
   const DAYC = ["green", "yellow", "red", "grey"];
-  const BRAND = "Kaskad Pro · anten-ka";                        // подпись кадра — имя продукта и канала, не перевод
+  const BRAND = "goKaskad K-3 · anten-ka";                        // подпись кадра — имя продукта и канала, не перевод
   const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const isNum = (v) => typeof v === "number" && isFinite(v);
 

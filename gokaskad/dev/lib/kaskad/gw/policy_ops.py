@@ -691,6 +691,7 @@ def groups(st=None, lang=None):
     fresh = live.fresh(age)
     ne = ((lv or {}).get("no_exit") or {}) if fresh and isinstance(lv, dict) else None
     ne_ru = ((lv or {}).get("no_exit_ru") or {}) if ne is not None else {}   # T15 Q6: the Russian groups apart
+    active = set(d.get("id") for d in model.devices(st) if model.device_active(st, d))
     out = []
     for g in doc.get("groups") or []:
         if not isinstance(g, dict) or not g.get("id"):
@@ -703,6 +704,10 @@ def groups(st=None, lang=None):
         src = ne_ru if g.get("role") == "ru" else ne
         steps = [v for v in (src or {}).values() if isinstance(v, dict) and v.get("group") == gid]
         since = [v["since"] for v in steps if isinstance(v.get("since"), (int, float)) and not isinstance(v.get("since"), bool)]
+        # LV9 (stand 2g): a foreign group is «now» where its devices are pinned, as on «Схема» (``P.now_tiers``); a
+        # Russian one — its working tier, as there (scheme._ru_now)
+        now = (P.now_tiers(tiers, hp, active) if g.get("role", "abroad") != "ru"
+               else ([at] if ti is not None else []))
         out.append({
             "id": gid, "name": g.get("name", ""), "label": P.label(g, lang), "role": g.get("role", "abroad"),
             "preset": P.preset_of(g), "fail": g.get("fail") if g.get("fail") in model.FAILS else "block",
@@ -716,6 +721,8 @@ def groups(st=None, lang=None):
                       for i, t in enumerate(tiers)],
             "active_tier": at if ti is not None else None,
             "active_tier_label": P.tier_label(g, ti, lang) if ti is not None else None,
+            "now_tiers": now,
+            "now_label": ", ".join(P.tier_label(g, i, lang) for i, t in enumerate(tiers) if t.get("id") in now) or None,
             "last_step": hp.get("last_step") if hp.get("last_step") in model.FAILS else None,
             "no_exit": len(steps) if ne is not None else None, "no_exit_since": min(since) if since else None,
             "tg_proxy": doc.get("tg_proxy_group", P.MAIN) == gid, "new_exits": doc.get("new_exits_group", P.MAIN) == gid})
@@ -2371,9 +2378,12 @@ def exit_fields(st, rows, snap=None, now=None):
     kinds = P.pool_kinds(pool)
     pins_doc = PN.read()
     on = {}
+    # the pins of the ACTIVE devices, as «Схема» and ``gw groups`` count them (review of 2g): a device paused since the
+    # last round is not «on» its exit — the card of «Группы» names its level by these counts (``nowLine``)
+    active = set(d.get("id") for d in model.devices(st) if model.device_active(st, d))
     for g in (pins_doc.get("groups") or {}).values():
-        for p in ((g or {}).get("pins") or {}).values():
-            if isinstance(p, dict) and p.get("exit"):
+        for did, p in ((g or {}).get("pins") or {}).items():
+            if isinstance(p, dict) and p.get("exit") and did in active:
                 on[p["exit"]] = on.get(p["exit"], 0) + 1
     ids = [r.get("id") for r in rows if r.get("id")]
     pts, speed = _last_metrics(ids, now, keep=dict((eid, rtt_keep_s(P.tier_of(pol, eid)[0])) for eid in ids))

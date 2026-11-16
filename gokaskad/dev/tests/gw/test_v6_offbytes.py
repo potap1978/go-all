@@ -130,9 +130,12 @@ class OffBytesTest(V6Case):
             self.w.conntrack.dns_flows = {("10.77.1.10", "udp"): 1}
             live = nft.read_live(self.w.runner)
             runs = []
+            cut = []
             for mod in (net, OLD):
                 calls, patch = self.record()
-                with patch:
+                # LV8 (14.11): the cut of a way taken is new on purpose — compared without it, its own calls below
+                lv8 = mock.patch.object(net, "cut_lost", side_effect=lambda r, s, lost: cut.append(lost) or 0)
+                with patch, lv8:
                     changed = mod.update_map(self.w.runner, st, live=copy.deepcopy(live))
                     mod.flush_marks(self.w.runner, [0x102, 0x301])
                     mod.flush_devices(self.w.runner, ["10.77.1.10", "10.77.1.11"], 0x102)
@@ -143,6 +146,12 @@ class OffBytesTest(V6Case):
             self.assertTrue(runs[0][0], name)
             self.assertEqual(runs[0], runs[1], name)
             self.assertFalse([c for c, _ in runs[0][1] if "ipv6" in c], name)
+            self.assertEqual(cut, [{"10.77.1.11": frozenset(), "10.77.3.10": frozenset()}], name)   # d2 to «block»
+            calls, patch = self.record()
+            with patch:
+                net.cut_lost(self.w.runner, st, cut[0])
+            self.assertTrue(calls, name)
+            self.assertFalse([c for c, _ in calls if "ipv6" in c], name)              # IPv6 off: no twin
 
 
 ROUTING_BASE = "5ccb0da0"                       # V1 accepted: «выключено — как сейчас» for the routing of V2

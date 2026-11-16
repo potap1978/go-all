@@ -82,7 +82,7 @@ class GroupsTest(T10Case):
         self.assertEqual(rc, 0, err)
         g = doc["groups"][0]
         self.assertEqual((g["last_step"], g["no_exit"], doc["no_exit"]), ("block", 1, 1))
-        self.assertIn("последний шаг с %s" % live._clock(int(now) - 60), doc["lines"][1])
+        self.assertIn("последний шаг с %s" % live._clock_day(int(now) - 60, now), doc["lines"][1])   # 2h: a date past midnight
         self.assertIn("Нет выхода в интернет: 1 устройство.", doc["lines"])
 
     def test_policy_view_one_group_and_no_raw_json(self):

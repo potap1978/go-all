@@ -130,6 +130,16 @@ const GHEAD = `{ title: d.querySelector('.gx-sheet__title').textContent, sub: (d
   plats: [...d.querySelectorAll('.kk-iss__plats > [role=radio]')].map((b) => b.textContent + (b.getAttribute('aria-checked') === 'true' ? '*' : '')).join('|'),
   apps: [...d.querySelectorAll('.kk-iss__apps .gs-app')].map((a) => a.querySelector('.gs-app__n b').textContent + (a.querySelector('.gs-rec') ? '+rec' : '') + (a.querySelector('.gs-app__f') ? ':' + a.querySelector('.gs-app__f').textContent : '')).join('|'),
   fakes: (d.querySelector('.kk-iss__apps .gs-fakes') || {}).textContent || '',
+  // подпись владельца «Другие приложения — …» (координатор 15.11): текст, место в списке, обрезана ли
+  cap: [...d.querySelectorAll('.kk-iss__apps .gs-apps__cap')].map((c) => c.textContent + ' @' + [...c.parentNode.children].indexOf(c) + (c.scrollHeight > c.clientHeight + 1 || c.scrollWidth > c.clientWidth + 1 ? ' cut' : '') + (c.getClientRects().length && c.clientHeight ? '' : ' hidden')),
+  // REV-26-sub-2 F1: what the eye sees of the note of the row selected by default (one line on a PC): the characters of
+  // the first line that fit before the ellipsis (measured by Range, not guessed)
+  lead: ((n) => { const t = n && n.firstChild; if (!t) return '';
+    const box = n.getBoundingClientRect(), cs = getComputedStyle(n), lh = parseFloat(cs.lineHeight) || 16, r = document.createRange();
+    const cx = document.createElement('canvas').getContext('2d'); cx.font = cs.font; const ell = cx.measureText('…').width, cut = n.scrollHeight > n.clientHeight + 1;
+    let s = ''; for (let i = 0; i < t.length; i++) { r.setStart(t, i); r.setEnd(t, i + 1); const q = [...r.getClientRects()].pop(); if (!q) continue;
+      if (q.top >= box.top + lh - 1 || (cut && q.right + ell > box.right + 0.5)) break; s += t.data[i]; }
+    return s.trim() + (cut ? '…' : ''); })(d.querySelector('.kk-iss__apps .gs-app.is-on .gs-app__nt-t')),
   rowH: Math.max(0, ...[...d.querySelectorAll('.kk-iss__apps .gs-app:not(.is-on)')].map((a) => Math.round(a.getBoundingClientRect().height))),
   rowOnH: Math.max(0, ...[...d.querySelectorAll('.kk-iss__apps .gs-app.is-on')].map((a) => Math.round(a.getBoundingClientRect().height))),
   rows: [...d.querySelectorAll('.kk-iss__apps .gs-app')].map((a) => Math.round(a.getBoundingClientRect().height) + ':' + Math.round(a.getBoundingClientRect().width) + ':' + Math.round(a.querySelector('.gs-app__n').getBoundingClientRect().width) + ':' + Math.round((a.querySelector('.gs-app__acts') || a).getBoundingClientRect().width)).join(' '),
@@ -165,6 +175,7 @@ const GHEAD = `{ title: d.querySelector('.gx-sheet__title').textContent, sub: (d
   await js(`(document.querySelector('[data-qr-pick="sub"]').click(), true)`); await appsUp(); await sleep(300); g.sBack = await js(gst);
   await js(`(document.querySelector('.kk-iss__plats [aria-checked="true"]').focus(), true)`); await key("ArrowRight", "ArrowRight"); await sleep(300);
   g.sArrow = await js(`(() => { const d = document.querySelector('.kk-iss'), a = document.activeElement; return [(${GHEAD}).plats, a && a.getAttribute('data-plat')]; })()`);
+  await plat("windows"); await sleep(400); g.sWin = await js(gst);
   await js(`([...document.querySelectorAll('.kk-iss__kb > .ga-btn')].pop().click(), true)`); await until(`!!document.querySelector('.kk-iss .kk-subu')`, 6000).catch(() => false); g.s4 = await js(gst);
   await key("Escape", "Escape"); await sleep(400);
   // REV-it1-b С-1: подписка уже включена и адрес известен (панель открыта в интернет) — при новом открытии окна адрес
@@ -191,6 +202,8 @@ const GHEAD = `{ title: d.querySelector('.gx-sheet__title').textContent, sub: (d
   const sbSt = `(() => { const d = [...document.querySelectorAll('.gx-dlg')].filter((x) => x.getClientRects().length).pop(); if (!d) return null;
     return { title: (d.querySelector('.gx-sheet__title') || {}).textContent, apps: d.querySelectorAll('.kk-sb__apps .gs-app').length,
       plat: (d.querySelector('.kk-iss__plats [aria-checked=true]') || {}).textContent || '', tri: d.querySelectorAll('.gs-tri').length,
+      // REV-26-sub-2 F4: the owner's caption in this window too — text, place, cut, shown
+      cap: [...d.querySelectorAll('.kk-sb__apps .gs-apps__cap')].map((c) => c.textContent + ' @' + [...c.parentNode.children].indexOf(c) + (c.scrollHeight > c.clientHeight + 1 || c.scrollWidth > c.clientWidth + 1 ? ' cut' : '') + (c.getClientRects().length && c.clientHeight ? '' : ' hidden')),
       oldList: d.textContent.indexOf('v2RayTun, Hiddify') >= 0, hidden: !!d.querySelector('.kk-subk'), url: !!d.querySelector('.gx-code, .kk-code, code'),
       token: new RegExp('/p/[A-Za-z0-9_-]{16,}').test(d.outerHTML + [...d.querySelectorAll('input,textarea')].map((x) => x.value).join(' ')),
       qr: !!d.querySelector('.gx-qrcard'), btns: [...d.querySelectorAll('.ga-btn')].map((b) => b.textContent.trim()).filter(Boolean),

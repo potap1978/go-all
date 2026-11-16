@@ -22,7 +22,7 @@
  "cli_backup.help.undo": "restore the settings as they were before the last import",
  "cli_backup.help.without": "parts not to save",
  "cli_backup.preview.apply": "To apply: the same command with --yes.",
- "cli_backup.preview.head": "Backup of {created} (Kaskad {version}). What happens:",
+ "cli_backup.preview.head": "Backup of {created} (version {version}). What happens:",
  "cli_backup.prompt.again": "Once more: ",
  "cli_backup.prompt.password": "Backup password: ",
  "cli_backup.saved": "Backup saved: {file} ({size}). Keep it like a password: it holds keys and tokens and opens only with the password.",

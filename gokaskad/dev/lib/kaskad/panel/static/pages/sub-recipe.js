@@ -8,7 +8,8 @@
      app(o) — «Как увидит приложение»: название и строки подписки устройства по порядку (GET …/sub/plan: имена — как у
        приложения, ключей нет; справа — адрес строки моноширинным), пропущенные — пунктиром с причиной сервера
        («совпадает со строкой N», «адрес N не выдаётся…»), строки IPv6 — в конце («двойник строки N»); сворачивается;
-       с черновиком рецепта — в его порядке;
+       с черновиком рецепта — в его порядке; all — вкладка «Подписка» окна «Как подключить…»: строки всех устройств
+       пользователя в порядке тела подписки, строки устройства окна отмечены «это устройство» (A5-1);
      openUser(uid, o) — окно «Подписка: <пользователь>» (С1): свой рецепт пользователя, запись PUT /api/gw/cfg/user/<id>
        {section: "sub", value: {own: рецепт}, ver}; 409 object_changed — сообщение и «Обновить».
    3.3.7.17 Ш7б (SPEC-R4 §4.1, §4.5; доска kaskad-mip r2, кадры Р1, Р2): адрес строки — main (как выдача пользователя),
@@ -330,16 +331,32 @@
     });
     return { out, notes, own: draft && lv === "device" ? d.tpl : null };
   }
+  // вкладка «Подписка» окна «Как подключить…» (A5-1): ссылка одна на все устройства пользователя — приложение получит
+  // строки каждого в порядке тела подписки (plan.lines); строки устройства окна (d) отмечены, число — всех строк.
+  // Пропущенные строки рецепта этого устройства — после строк тела, с причиной сервера (как в С4). Как в appLines:
+  // вид двойника — только у двойника (lineHow; строка IPv6-адреса — своя строка), строки устройства без рецепта —
+  // с «строки как без рецепта» (двойник — без неё)
+  function allLines(plan, d) {
+    const fb = new Set(arr(plan && plan.devices).filter((x) => isObj(x) && x.fallback).map((x) => x.id));
+    const out = arr(plan && plan.lines).filter(isObj).map((x) => {
+      const tw = lineHow(x) === "twin", off = fb.has(x.device);
+      return { name: str(x.name) || title(x.kind), kind: x.kind, a: addrText(x), v6: tw, dot: off ? "mute" : "on",
+        why: off && !tw ? t("sr.asNoRecipe") : "", mine: !!d && x.device === d.id };
+    });
+    const own = d ? appLines(plan, d, null) : { out: [], notes: [] };
+    own.out.filter((x) => x.skip).forEach((x) => out.push(Object.assign({}, x, { mine: true })));
+    return { out, notes: own.notes, own: null };
+  }
   // o: {plan, dev — id устройства, pick — выбор устройства (С1), closed — свёрнуто (телефон), draft() — черновик
-  // {title, rows, upTitle} (С1: строки в его порядке), onDev(id)}
+  // {title, rows, upTitle} (С1: строки в его порядке), onDev(id), all — строки всех устройств (вкладка «Подписка»)}
   function app(o = {}) {
-    const st = { plan: o.plan, dev: o.dev, closed: !!o.closed };
+    const st = { plan: o.plan, dev: o.dev, closed: !!o.closed, all: !!o.all };
     const root = el("div", { class: "lv-app" + (st.closed ? " is-closed" : "") });
     function draw() {
       const devs = arr(st.plan && st.plan.devices).filter(isObj);
-      const d = devs.find((x) => x.id === st.dev) || devs[0] || null;
+      const d = devs.find((x) => x.id === st.dev) || (st.all ? null : devs[0]) || null;
       const draft = o.draft ? o.draft() : null;
-      const res = d ? appLines(st.plan, d, draft) : { out: [], notes: [] };
+      const res = st.all ? allLines(st.plan, d) : d ? appLines(st.plan, d, draft) : { out: [], notes: [] };
       const n = res.out.filter((x) => !x.skip).length;
       root.classList.toggle("is-closed", st.closed);
       const head = el("button", { type: "button", class: "lv-app__h", "aria-expanded": String(!st.closed), onclick: () => { st.closed = !st.closed; st.manual = true; root.classList.toggle("is-closed", st.closed); head.setAttribute("aria-expanded", String(!st.closed)); } },
@@ -355,10 +372,10 @@
         document.createTextNode(str(d.name) + (isObj(res.own) ? " · " + t("sr.devTpl", { name: str(res.own.name || res.own.id) }) : ""))));
       if (res.own) res.notes.unshift(t("sr.devOwn"));
       res.notes.forEach((x) => kids.push(el("p", { class: "lv-app__note", text: x })));
-      if (!d) kids.push(el("p", { class: "lv-app__note", text: t("sr.noDevs") }));
-      else kids.push(el("ol", { class: "lv-app__ls" }, res.out.map((x) => el("li", { class: "lv-app__l" + (x.skip ? " is-skip" : "") + (x.v6 ? " lv-app__l--v6" : "") },
+      if (st.all ? !devs.length : !d) kids.push(el("p", { class: "lv-app__note", text: t("sr.noDevs") }));
+      else kids.push(el("ol", { class: "lv-app__ls" }, res.out.map((x) => el("li", { class: "lv-app__l" + (x.skip ? " is-skip" : "") + (x.v6 ? " lv-app__l--v6" : "") + (x.mine ? " is-mine" : "") },
         el("i", { class: dotCls(x.dot) }), el("span", { class: "lv-app__n", text: x.name }), x.a ? el("span", { class: "lv-app__a", text: x.a }) : null,
-        x.why ? el("span", { class: "lv-app__why", text: x.why }) : null))));
+        x.why ? el("span", { class: "lv-app__why", text: x.why }) : null, x.mine ? el("span", { class: "lv-app__why lv-app__me", text: t("sr.thisDev") }) : null))));
       kids.push(el("p", { class: "lv-app__note", text: t("sr.appNote") }));
       root.replaceChildren(...kids);
     }

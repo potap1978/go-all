@@ -139,7 +139,7 @@ class ScreenTest(unittest.TestCase):
         for want in ("  Telegram API proxy (bot)", "Status: ● working", "Traffic loss: 30s 0.5% · 5m",
                      " F2  Add key   F3  Delete key", "F10  Back", "Navigation: ↑/↓ · F4 Pause · F5 Refresh",
                      "Navigation: ↑/↓ · F4 Resume", "    subscription       — an http(s):// link",
-                     "Paste the key/config and press Enter.", "Key #1: AmneziaWG 3.x key added by an old Kaskad",
+                     "Paste the key/config and press Enter.", "Key #1: AmneziaWG 3.x key added by an old Kaskad version",
                      "Key #2: AmneziaWG 3.1 won’t connect", "loses ≈7 % of packets", "  Empty — canceled."):
             self.assertIn(want, out)
 

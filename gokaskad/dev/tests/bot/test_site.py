@@ -236,7 +236,7 @@ class IssueTest(SiteBotCase):
         text = self.refused()
         self.assertIn("❌ Сертификат не выпущен: порт 80 занят.", text)
         self.assertIn("nginx", text)
-        self.assertIn("Kaskad чужие службы не останавливает", text)
+        self.assertIn("goKaskad K-3 чужие службы не останавливает", text)
         self.assertNotIn("подключения к нему снаружи", text)
 
     def test_apt(self):

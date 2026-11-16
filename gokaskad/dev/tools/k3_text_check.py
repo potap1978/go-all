@@ -321,12 +321,12 @@ def _ip_is_example_or_service(s):
 
 def _own_versions(root=ROOT):
     """Выпуски самого Kaskad из 4 чисел («3.3.5.1») — номер версии, а не адрес, в любом окружении («исправление
-    безопасности 3.3.5.1», «до 3.3.5.1»). Берутся из заголовка «## Kaskad 3 (версии …)» README.md и KASKAD_VERSION
+    безопасности 3.3.5.1», «до 3.3.5.1»). Берутся из заголовка «## goKaskad K-3 (версии …)» README.md и KASKAD_VERSION
     install.sh: новый выпуск из 4 чисел попадает сюда сам, когда его вписали в README."""
     out = set()
     try:
         with open(os.path.join(root, "README.md"), encoding="utf-8") as f:
-            head = re.search(r"(?m)^## Kaskad 3 \(версии ([^)]*)\)", f.read())
+            head = re.search(r"(?m)^## (?:goKaskad K-3|Kaskad 3) \(версии ([^)]*)\)", f.read())
         if head:
             out.update(re.findall(r"\b\d+(?:\.\d+){3}\b", head.group(1)))
         with open(os.path.join(root, "install.sh"), encoding="utf-8") as f:

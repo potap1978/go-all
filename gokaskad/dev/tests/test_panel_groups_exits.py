@@ -277,12 +277,22 @@ APP = r"""
 const P = { exits: { f: "all", ip: [] } };
 const EX_F = ["all", "ok", "bad"];
 const exRowSt = (r) => ({ k: r.st });
-const XT = () => ({ ccOn: () => false });
+// REV-26 B: ccFit1 builds the grid of the collapsed columns (t.cc px freed for the name) — the name is measured after it
+const XT = () => ({ ccOn: () => false, ccFit1: (t) => { t.fitted = (t.fitted || 0) + 1; return true; } });
 const exQ = () => "", exTagNow = () => "", exRowHit = () => true, exTagOn = () => true;   // NODE-W5: поиск и теги нод — tests/test_node_w5_tree.py
-const tb = (w, dn, addr) => { const at = {}, cl = new Set(), ccx = ["type", "grp", "rtt", "act"].map((k) => ({ k, hidden: false, getAttribute: () => k }));
-  return { clientWidth: w, at, cl, ccx, style: { getPropertyValue: () => String(addr || 153) }, closest: (s) => (s === ".kk-dn--" + dn ? {} : null),
-    setAttribute(k, v) { at[k] = v; }, classList: { toggle(c, on) { if (on) cl.add(c); else cl.delete(c); } }, querySelector: () => null, querySelectorAll: () => ccx }; };
-const fit = (w, dn, addr, tree) => { const t = tb(w, dn, addr); if (tree) t.querySelector = (s) => (s === ".gx-xt__g.gx-xt--tree" ? {} : null);
+// HUNT-design D-2: ширины «Состояния», «Типа», «Группы», «Отклика» — замер (exColW); здесь — числа стилей до замера
+// (CW — свои), имя — exNameW (NEED), ширина столбца «Выход» на сетке data-exl — NAMECOL
+let CW = null, NEED = 0, NAMECOL = null;
+const document = { documentElement: {} }, getComputedStyle = () => ({ fontSize: "16px" });
+const exColW = (t) => CW || { st: 108, ty: 96, gr: t.closest(".kk-dn--lg") ? 84 : 68, rt: 48 };
+const exNameW = (t, cap) => (NEED > cap ? 0 : NEED);         // a name over the cap does not count (the real one: test below)
+const tb = (w, dn, addr, cc) => { const at = {}, cl = new Set(), ccx = ["type", "grp", "rtt", "act"].map((k) => ({ k, hidden: false, getAttribute: () => k }));
+  const hd = { getBoundingClientRect: () => ({ width: NAMECOL ? NAMECOL[at["data-exl"]] + (cc && o.fitted ? cc : 0) : 1000 }) };
+  const o = { clientWidth: w, at, cl, ccx, __xtCc: cc ? {} : undefined, style: { getPropertyValue: (p) => (p === "--exa-a" ? String(addr || 153) : ""), setProperty() {} }, closest: (s) => (s === ".kk-dn--" + dn ? {} : null),
+    setAttribute(k, v) { at[k] = v; }, classList: { toggle(c, on) { if (on) cl.add(c); else cl.delete(c); } },
+    querySelector: (s) => (NAMECOL && s === ":scope > .gx-xt__hw .gx-xt__h > .gx-xt__hf" ? hd : null), querySelectorAll: (s) => (s === "[data-ccx]" ? ccx : []) };
+  return o; };
+const fit = (w, dn, addr, tree, cc) => { const t = tb(w, dn, addr, cc); const q0 = t.querySelector; if (tree) t.querySelector = (s) => (s === ".gx-xt__g.gx-xt--tree" ? {} : q0(s));
   exFit(t); return [t.at["data-exl"], t.at["data-exh"], t.cl.has("kk-ex-one"), t.ccx.filter((x) => !x.hidden).map((x) => x.k).join(",")]; };
 """
 
@@ -291,7 +301,8 @@ const fit = (w, dn, addr, tree) => { const t = tb(w, dn, addr); if (tree) t.quer
 class AllExitsTest(unittest.TestCase):
     def scope(self):
         js = read("app.js")
-        return [APP] + [jsparts.const(js, n) for n in ("EXF", "EX_IND", "exIpOk")] + [jsparts.function(js, n) for n in ("exFiltered", "exFit")]
+        return [APP] + [jsparts.const(js, n) for n in ("EXF", "EX_IND", "EXC", "EXC_LG_GR", "exIpOk")] + [jsparts.function(js, n) for n in ("exFiltered", "exFit")] + [
+            jsparts.function(js, "exNameW").replace("function exNameW(", "function exNameWReal(", 1)]
 
     def test_columns_hide_one_by_one_and_address_goes_under_the_name(self):
         out = run(self.scope(), r"""
@@ -310,6 +321,35 @@ console.log(JSON.stringify({ md: [1400, 1000, 900, 800, 700, 600, 524].map((w) =
         self.assertEqual(out["lg"][0][1], "rtt act")
         # «Строка» — одной колонкой, пока в половину не помещается основа с адресом (436 + 156 = 592; две — от 1185)
         self.assertEqual([x[2] for x in out["row"]], [True, False, True])
+
+    def test_columns_by_their_values_and_the_name_first(self):
+        """HUNT-design D-2: the optional columns are as wide as their longest value (exColW), the thresholds follow; then
+        the name first — while the column «Выход» is narrower than the longest visible name, one more column hides."""
+        out = run(self.scope(), r"""
+const res = {};
+CW = { st: 91, ty: 113, gr: 64, rt: 58 };
+res.measured = fit(914, "md", 178, true);                    // 436 − 108 + 91 + 52 + 178 = 649: +type 121, +grp 72, +rtt 66
+res.wide = fit(1400, "md", 178, true);
+NAMECOL = { "0": 150, "1": 198, "2": 268, "3": 344, "4": 470 }; NEED = 284;
+res.name = fit(1150, "md", 178, true);                       // by the values — all; the name needs 284 → act, rtt, grp go
+NEED = 9999; res.cap = fit(1150, "md", 178, true);            // REV-26 C: a name over 20rem (320) — the columns stay
+// REV-26 C: the name does not fit even with no optional column (299 < 300) — they all stay
+NAMECOL = { "0": 150, "1": 198, "2": 268, "3": 290, "4": 299 }; NEED = 300; res.none = fit(1150, "md", 178, true);
+// REV-26 B: «Тип» collapsed by the person frees 89 px — measured on that grid (ccFit1), not on the grid of the styles
+NAMECOL = { "0": 150, "1": 198, "2": 268, "3": 344, "4": 470 }; NEED = 284; res.cc = fit(1150, "md", 178, true, 89);
+const cut = (o) => ({ getBoundingClientRect: () => ({ left: 0 }), querySelector: () => ({ getClientRects: () => [1], getBoundingClientRect: () => ({ left: o[0] }), scrollWidth: o[1] }) });
+const T = { querySelectorAll: () => [[52, 147], [52, 343], [20, 100]].map(cut) };
+res.nw = [exNameWReal(T, 320), exNameWReal(T, 9999), exNameWReal(T, 100)];
+console.log(JSON.stringify(res));
+""")
+        self.assertEqual(out["measured"][:2], ["1", "act"])          # with the fixed 96 / 68 / 48 — the same; act 80 does not fit
+        self.assertEqual(out["wide"][0], "0")
+        self.assertEqual(out["name"][:2], ["3", "grp rtt act"])
+        self.assertEqual(out["cap"][:2], ["0", ""])
+        self.assertEqual(out["none"][:2], ["0", ""])
+        self.assertEqual(out["cc"][:2], ["1", "act"])               # 198 + 89 ≥ 284: only «Активность» goes
+        # the longest name within the cap: 52 + 147 + 2; over the cap (397 > 320) — not counted; none within — 0
+        self.assertEqual(out["nw"], [201, 397, 0])
 
     def test_tree_takes_its_indent_from_the_columns(self):
         # NODE-W5: есть группа ноды (дерево) — имя выхода сдвинуто на --xt-ind (52 · 70 · 48), столбцы прячутся раньше

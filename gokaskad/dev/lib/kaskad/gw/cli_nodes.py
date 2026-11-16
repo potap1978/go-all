@@ -139,6 +139,8 @@ def _ask_domain(ui, ga_dom, gv_dom, ga_mode, gv_mode, tries=3):
 
 def _opts(args, ui):
     """The options of ``add`` -> ``opts`` of flow.add; what is missing and a terminal is here — asked."""
+    from . import cli_policy
+    cli_policy.resolve_groups(args, "group")              # U-20: the group of its exits — the id or the name
     host = args.host
     if not host:
         host = ui.ask(tr("gw_nodes.ui.host_q"))

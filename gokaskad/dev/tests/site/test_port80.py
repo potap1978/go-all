@@ -360,7 +360,7 @@ class OwnedNginxTest(Port80Case):
         f443 = conflicts.check("tcp", 443, self.w.runner, st=st)
         self.assertEqual([c["kind"] for c in f443], ["site"])
         self.assertEqual(conflicts.message("tcp", 443, f443),
-                         "Порт 443/tcp занят: на нём открыт сайт Kaskad — сайт перестанет открываться. "
+                         "Порт 443/tcp занят: на нём открыт сайт goKaskad K-3 — сайт перестанет открываться. "
                          "Добавить всё равно — с --force.")
         f80 = conflicts.check("tcp", 80, self.w.runner, st=st)
         self.assertEqual([c["kind"] for c in f80], ["site"])

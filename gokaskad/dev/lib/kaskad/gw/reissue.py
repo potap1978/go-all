@@ -11,6 +11,7 @@
      "why": {kind: {id: {"what": ["port", "mtu"], "hard": true, "at": {"port": ts, "mtu": ts},
                          "inst": ["udp"],                         ← OpenVPN: экземпляры, чей порт сменили
                          "by": "a-3f2c…",                         ← id применения F3 («Вернуть прежние»)
+                         "had": {"port": 34738, "mtu": 1420},     ← 3.3.7.25: что в файле устройства (ниже)
                          "was": {…}}}}}                           ← пометка до этого применения (без своего «was»)
 
 Чтение мягкое: незнакомое отбрасывается. Прежний файл (только WG-виды, без ``why``) — жёсткие ``mtu``, так его
@@ -31,6 +32,16 @@
 не снимает: со старым MTU устройство подключается, рукопожатие не доказывает новый Address.
 ``v6`` (V6T) ставится только тем, у кого в выданном файле IPv6 нет (``issued.without6``), и снимается, когда IPv6
 устройствам протокола больше не выдаётся (``drop_what``: WireGuard/AmneziaWG — ушёл ADDR6, OpenVPN — ушёл push IPv6).
+
+``had`` (3.3.7.25, стенд 3.3.7.23 E-a): the port fields (``port``, ``udp_port``, ``tcp_port``) and ``mtu`` the device's
+file carries — the values before the change that first marked ``port``/``mtu`` (a device without that mark carries the
+values of the inbound). ``mark`` with ``values`` (the settings application and its undo, gw/ops.py) skips a device whose
+file carries the values of now again — the port or the MTU set back by hand — and takes ``port``/``mtu`` off its mark.
+A mark without ``had`` for its ``port``/``mtu`` (written before 3.3.7.25 or by another path) — the value unknown: kept
+until an issue, as before. Older versions drop ``had`` at their write (unknown key) — then unknown too. «Показать» on
+/p/ and the subscription (``ops.issue`` with ``mark=False``) give the values of now without «выдали»: ``fetched`` drops
+``had`` — the device may carry either, unknown (REV-25-ui С-1: a QR scanned on the new port, then the port set back by
+hand, must still name the device).
 
 Удалённые устройства и устройства без доступа к виду отбрасываются при показе и при каждой записи.
 """
@@ -53,6 +64,8 @@ HARD_WHAT = ("port", "s4", "net", "link")    # без новых настрое�
 HANDSHAKE_KINDS = ("wg", "awg1", "awg2", "awg3")
 NO_SESSION_KINDS = ("socks5", "tt")          # сессий по устройствам нет: снимает только выдача
 PORT_BY_ISSUE_KINDS = ("wg",) + NO_SESSION_KINDS  # «сменился порт» снимает только выдача (WG — роуминг, П4/П5 З-1)
+VALUE_WHAT = ("port", "mtu")                 # 3.3.7.25 E-a: what the device's file carries as a value (``had``)
+HAD_FIELDS = ("port", "udp_port", "tcp_port", "mtu")
 GROWTH_KINDS = ("vless", "hy2")              # сессия xray — по росту счётчиков: доказывает только рост (``last``)
 PORT_GRACE = 30                              # с: сессия круга позже смены порта + столько — уже на новом порту
 OVPN_POOLS = {"udp": "ovpn_u", "tcp": "ovpn_t"}
@@ -103,8 +116,13 @@ def _int(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+def _what_of(field):
+    """The reason a value field of ``had`` belongs to: ``mtu`` or ``port`` (every port field)."""
+    return "mtu" if field == "mtu" else "port"
+
+
 def _clean_mark(m, nested=True):
-    """Пометка из файла -> {"what", "hard", "at", ["inst"], ["by"], ["was"]} или None (мусор)."""
+    """Пометка из файла -> {"what", "hard", "at", ["inst"], ["by"], ["had"], ["was"]} или None (мусор)."""
     if not isinstance(m, dict):
         return None
     what = [w for w in WHATS if w in (m.get("what") if isinstance(m.get("what"), list) else [])]
@@ -118,6 +136,10 @@ def _clean_mark(m, nested=True):
         out["inst"] = inst
     if isinstance(m.get("by"), str) and m["by"]:
         out["by"] = m["by"]
+    had = m.get("had") if isinstance(m.get("had"), dict) else {}
+    had = dict((f, had[f]) for f in HAD_FIELDS if _what_of(f) in what and _int(had.get(f)) is not None)
+    if had:
+        out["had"] = had
     if nested and m.get("was") is not None:
         was = _clean_mark(m.get("was"), nested=False)
         if was is not None:
@@ -198,10 +220,11 @@ def _hard_of(what):
     return any(w in HARD_WHAT for w in what)
 
 
-def _merge(old, what, hard, by, now, inst):
+def _merge(old, what, hard, by, now, inst, new_had=None):
     """Новая пометка поверх прежней: устройства и ``what`` — объединение, ``hard`` не понижается, ``at`` того, что
     сменили сейчас, — сейчас. С ``by`` прежняя пометка (без своего «was») запоминается для «Вернуть прежние»; без
-    ``by`` пометка больше не «чистая» одного применения — ``by`` и ``was`` снимаются."""
+    ``by`` пометка больше не «чистая» одного применения — ``by`` и ``was`` снимаются. ``new_had`` — the values the
+    device's file carries (``carried``) for the reasons marked now."""
     base = old or {"what": [], "hard": False, "at": {}}
     out = {"what": [w for w in WHATS if w in base["what"] or w in what],
            "hard": bool(base["hard"] or hard), "at": dict(base.get("at") or {})}
@@ -210,6 +233,10 @@ def _merge(old, what, hard, by, now, inst):
     ins = [i for i in OVPN_POOLS if i in (base.get("inst") or []) or i in (inst or [])]
     if ins:
         out["inst"] = ins
+    had = dict((f, v) for f, v in (base.get("had") or {}).items() if _what_of(f) in out["what"])
+    had.update(dict((f, v) for f, v in (new_had or {}).items() if _what_of(f) in out["what"]))
+    if had:
+        out["had"] = had
     if by:
         out["by"] = by
         if old is not None:
@@ -217,25 +244,147 @@ def _merge(old, what, hard, by, now, inst):
     return out
 
 
-def mark(kind, ids, what, hard, by=None, now=None, inst=None, st=None):
+def carried(m, w, before):
+    """The values of ``w`` (``port``/``mtu``) the device's file carries: {field: value}; None — unknown. ``m`` — its
+    mark now (None — none), ``before`` — {field: value} of the fields the change sets, before it. Without the reason
+    ``w`` the file carries the values of the inbound (an issue, a session on the new port took it off or it never was);
+    with it — ``had`` (a field not changed since — the value before this change); ``w`` without ``had`` — unknown."""
+    now = dict((f, v) for f, v in (before or {}).items() if _what_of(f) == w)
+    if m is None or w not in m["what"]:
+        return now
+    had = dict((f, v) for f, v in (m.get("had") or {}).items() if _what_of(f) == w)
+    if not had:
+        return None
+    for f, v in now.items():
+        had.setdefault(f, v)
+    return had
+
+
+def _needs(m, what, values):
+    """-> (the reasons the device needs, the values its file carries for them). ``values`` — (before, after):
+    {field: value} of the changed fields before the change and of every port field and the MTU after it. A reason of
+    ``VALUE_WHAT`` whose carried values are all those of after is not needed (E-a)."""
+    if values is None:
+        return list(what), {}
+    before, after = values
+    need, had = [], {}
+    for w in what:
+        c = carried(m, w, before) if w in VALUE_WHAT else None
+        if c and all(after.get(f) == v for f, v in c.items()):
+            continue
+        need.append(w)
+        had.update(c or {})
+    return need, had
+
+
+def _hard_need(need, what, hard):
+    """Whether a change (``what``, ``hard``) leaves a device that needs ``need`` of it without a connection: all of it
+    — ``hard`` of the change; a part (the rest its file carries again, E-a) — only with a hard reason left (REV-25-ui
+    З-2: the port set back and a new MTU in one application — «желательно», not «не подключится»)."""
+    return bool(hard) if len(need) == len(what) else bool(hard and _hard_of(need))
+
+
+def _mark_one(m, what, hard, by, now, inst, values):
+    """The mark of one device after a change (``mark``) -> (the mark or None, the reasons marked now). Without
+    ``values`` — the merge of 3.3.7.15. With them a reason its file carries the values of again (E-a) is taken off
+    (``hard`` — from what stays, ``inst`` with ``port``); with ``by`` the mark before is kept for «Вернуть прежние»."""
+    need, had = _needs(m, what, values)
+    gone = [w for w in what if w not in need and m is not None and w in m["what"]]
+    base = m
+    for w in gone:
+        base = _without(base, w) if base is not None else None
+    if gone and base is not None:
+        base = dict((k, v) for k, v in base.items() if k not in ("by", "was"))
+        base["hard"] = bool(m["hard"] and _hard_of(base["what"]))
+        if "port" in gone:
+            base.pop("inst", None)
+    if not need:
+        new = base
+    else:
+        new = _merge(base, need, _hard_need(need, what, hard), None if gone else by, now, inst, had)
+    if new is not None and by and gone:
+        new["by"] = by
+        if m is not None:
+            new["was"] = dict((k, v) for k, v in m.items() if k != "was")
+    return new, need
+
+
+def mark(kind, ids, what, hard, by=None, now=None, inst=None, st=None, values=None):
     """Устройствам ``ids`` нужны новые настройки ``kind``: ``what`` — что сменилось, ``hard`` — без них не
     подключится, ``by`` — id применения F3, ``inst`` — экземпляры OpenVPN, чей порт сменили. -> отмеченные id.
     ``host`` («адрес в настройках сменился», 3.3.7.17) не хранится — его считает ``issued.host_marks`` при чтении
-    (Р-20, REV С-2): ValueError."""
+    (Р-20, REV С-2): ValueError. ``values`` (3.3.7.25 E-a) — (before, after) of ``_needs``: a device whose file carries
+    the port/MTU of now again is not marked for it, and that reason leaves its mark (not in the ids returned)."""
+    return list(mark_each(kind, ids, what, hard, by=by, now=now, inst=inst, st=st, values=values))
+
+
+def mark_each(kind, ids, what, hard, by=None, now=None, inst=None, st=None, values=None):
+    """``mark`` -> {id: hard} of the devices marked now, in the order of ``ids``: whether this change leaves each without
+    a connection (``_hard_need`` — the words of the answer per device, REV-25-ui З-2)."""
     if "host" in (what or []):
         raise ValueError("reissue: the mark «host» is counted at every read (issued.host_marks), never stored")
     what = [w for w in WHATS if w in (what or [])]
     ids = [i for i in ids or [] if isinstance(i, str) and i]
     if not what or not ids:
-        return []
+        return {}
     now = _now() if now is None else int(now)
+    got = {}
     with _locked():
         marks = load()
         recs = marks.setdefault(kind, {})
         for i in ids:
-            recs[i] = _merge(recs.get(i), what, hard, by, now, inst)
+            new, need = _mark_one(recs.get(i), what, hard, by, now, inst, values)
+            if new is None:
+                recs.pop(i, None)
+            else:
+                recs[i] = new
+            if need:
+                got[i] = _hard_need(need, what, hard)
         _save(marks, st)
-    return ids
+    return got
+
+
+def would_mark(kind, ids, what, values, hard):
+    """{id: hard} ``mark_each`` with these ``values`` would give — for «Что изменится» (nothing written)."""
+    what = [w for w in WHATS if w in (what or [])]
+    if not what:
+        return {}
+    recs = load().get(kind, {})
+    out = {}
+    for i in ids or []:
+        need = _needs(recs.get(i), what, values)[0]
+        if need:
+            out[i] = _hard_need(need, what, hard)
+    return out
+
+
+def fetched(kind, dev_id, st=None):
+    """The settings of ``kind`` left the server for ``dev_id`` with no «выдали» (``ops.issue`` with ``mark=False``:
+    «Показать» on /p/, the subscription — REV-25-ui С-1): the device may have taken the values of now or still carry
+    those of ``had`` — unknown, so ``had`` goes (from the mark and its ``was``) and the mark stays until an issue, as a
+    mark of an older version. Written only while there is a ``had`` (the refresh of a subscription writes at most once).
+    -> True when written. OSError/ValueError — to the caller (a fetch never fails on it)."""
+    if not _with_had(load().get(kind, {}).get(dev_id)):  # every item of a subscription asks: the lock only when needed
+        return False
+    with _locked():
+        marks = load()
+        m = marks.get(kind, {}).get(dev_id)
+        if not _with_had(m):
+            return False
+        marks[kind][dev_id] = _no_had(m)
+        _save(marks, st)
+    return True
+
+
+def _with_had(m):
+    return m is not None and bool(m.get("had") or (m.get("was") or {}).get("had"))
+
+
+def _no_had(m):
+    out = dict((k, v) for k, v in m.items() if k != "had")
+    if out.get("was") is not None:
+        out["was"] = _no_had(out["was"])
+    return out
 
 
 def issued(kind, dev_id, st=None):
@@ -276,6 +425,11 @@ def _without(m, what):
     if not rest:
         return None
     out = dict(m, what=rest, at=dict((w, t) for w, t in (m.get("at") or {}).items() if w != what))
+    had = dict((f, v) for f, v in (m.get("had") or {}).items() if _what_of(f) != what)
+    if had:
+        out["had"] = had
+    else:
+        out.pop("had", None)
     if m.get("was") is not None:
         was = _without(m["was"], what)
         if was is None:
@@ -388,6 +542,9 @@ def seen(sessions, now=None, st=None):
                 # подключился на новом порту — у него новые настройки: пометка больше не «чистая» одного применения
                 marks[kind][dev] = {"what": rest, "hard": _hard_of(rest),
                                     "at": dict((w, t) for w, t in (m.get("at") or {}).items() if w in rest)}
+                had = dict((f, v) for f, v in (m.get("had") or {}).items() if _what_of(f) in rest)
+                if had:
+                    marks[kind][dev]["had"] = had
             if got:
                 _save(marks, st)
             _SEEN["sig"] = _sig()

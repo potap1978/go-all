@@ -15,7 +15,7 @@ class AccessTest(BotCase):
     def test_owner_gets_the_menu(self):
         self.make_app()
         self.say("/start")
-        self.assertIn("<b>Kaskad PRO v", self.last_text())
+        self.assertIn("<b>goKaskad K-3 v", self.last_text())
         self.assertIn("IP: <code>203.0.113.10</code>", self.last_text())
         self.assertEqual(self.buttons()[0], ("🔀 AWG", "a_u"))
 

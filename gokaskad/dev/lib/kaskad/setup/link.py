@@ -3,11 +3,12 @@
     * the secret path — 32 characters of base64url (192 bits); any other path under /setup- answers the very 404 of
       an unknown path (nothing to tell a scanner);
     * the token — one-time (SHA-256 kept), alive while the link is: until the end of the setup, at most TTL (24 h)
-      from the last ``kaskadctl setup link``; the first browser that opens it gets a session, the same link again —
-      «used» (the page says «запросите новую: kaskadctl setup link»);
+      from the last ``kaskadctl setup link``; the first browser that presses «Войти» on its page gets a session (the
+      GET spends nothing: a link-preview robot neither spends nor binds it — kaskad.panel.linkpage), the same link
+      again — «used» (the page says «запросите новую: kaskadctl setup link»);
     * after the stage «Пароль» every unused token is revoked and new links carry none: only the panel password opens
       the wizard (``password_set``);
-    * optionally bound to the address of the first browser (``bind``): another address gets the 404;
+    * optionally bound to the address of the first browser that pressed «Войти» (``bind``): another address — 404;
     * the move to the domain (stage 4, T-M6-qs330 №2): the cookie of the wizard belongs to the host it was set on, so
       a browser with a session asks for a one-time token of the move (``issue_move``: MOVE_TTL, also after the
       password) and opens ``https://<домен>:<port>/setup-<secret>/?t=<token>`` — a session there, no second login.
@@ -135,13 +136,17 @@ def allowed_ip(doc, ip):
     return not (link.get("bind") and link.get("bound_ip") and link["bound_ip"] != str(ip or ""))
 
 
-def redeem(doc, token, ip, now=None, info=None):
-    """One use of a token (the caller saves ``doc``): "ok" | "used" | "revoked" | "expired" | "unknown". ``info`` (a
-    dict) gets «by» of the token found and «via» of the session it opens: «password» for the move of a password
-    session, else «link»."""
-    now = _now() if now is None else now
+def check(doc, token, now=None, info=None):
+    """What ``redeem`` would answer, nothing changed (the GET of the link: the page with the button only for a live
+    one — HUNT-security 2026-11-15 S-1): "ok" | "used" | "revoked" | "expired" | "unknown"; ``info`` gets «by» of the
+    token found."""
+    verdict, _ = _find(doc, token, _now() if now is None else now, info)
+    return verdict
+
+
+def _find(doc, token, now, info):
     if not token or not TOKEN_RE.match(str(token)):
-        return "unknown"
+        return "unknown", None
     h = _hash(token)
     for t in doc["tokens"]:
         if not hmac.compare_digest(str(t["hash"]), h):
@@ -149,18 +154,30 @@ def redeem(doc, token, ip, now=None, info=None):
         if info is not None:
             info["by"] = t.get("by")
         if t.get("revoked"):
-            return "revoked"
+            return "revoked", t
         if t.get("used"):
-            return "used"
+            return "used", t
         if float(t.get("expires") or 0) <= now or not model.active(doc, now):
-            return "expired"
-        t["used"] = int(now)
-        if info is not None:
-            info["via"] = "password" if t.get("by") == "move" and t.get("via") == "password" else "link"
-        if doc["link"].get("bind") and not doc["link"].get("bound_ip"):
-            doc["link"]["bound_ip"] = str(ip or "")
-        return "ok"
-    return "unknown"
+            return "expired", t
+        return "ok", t
+    return "unknown", None
+
+
+def redeem(doc, token, ip, now=None, info=None):
+    """One use of a token (the caller saves ``doc``): "ok" | "used" | "revoked" | "expired" | "unknown". ``info`` (a
+    dict) gets «by» of the token found and «via» of the session it opens: «password» for the move of a password
+    session, else «link». Only the POST of the link's page calls it (kaskad.setup.web): the binding to the address
+    (``bind``) is the address of that POST — never of a robot that fetched the link."""
+    now = _now() if now is None else now
+    verdict, t = _find(doc, token, now, info)
+    if verdict != "ok":
+        return verdict
+    t["used"] = int(now)
+    if info is not None:
+        info["via"] = "password" if t.get("by") == "move" and t.get("via") == "password" else "link"
+    if doc["link"].get("bind") and not doc["link"].get("bound_ip"):
+        doc["link"]["bound_ip"] = str(ip or "")
+    return "ok"
 
 
 def revoke_all(doc):

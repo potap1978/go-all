@@ -215,19 +215,19 @@ class AwgIssueTest(GwCase):
         self.assertGreater(seen["awg3"][1], qr.max_version(qr.frame_px(390), qr.MIN_MODULE_PX_PHONE), seen)
 
     def test_the_name_has_no_platform(self):
-        """Owner, 3.3.3: «goKaskad PRO · <протокол> · <имя устройства>» — the wizard names a device «<кто> · <платформа>»
+        """Owner, 3.3.3: «goKaskad K-3 · <протокол> · <имя устройства>» — the wizard names a device «<кто> · <платформа>»
         (d.devName), the platform is not a part of the key's name (vpn:// description, vless:// after #)."""
         from kaskad.gw import issue_os
         for name, want in (("Мой телефон · Android TV", "Мой телефон"), ("Мама · iPhone и iPad", "Мама"),
                            ("Mom · iPhone / iPad", "Mom"), ("Папа · Другое", "Папа"), ("iPhone Маши", "iPhone Маши"),
                            ("Android TV", "Android TV"), ("Дача · Кухня", "Дача · Кухня")):
-            self.assertEqual(issue_os.app_label("AmneziaWG 3.1", name), "goKaskad PRO · AmneziaWG 3.1 · " + want)
+            self.assertEqual(issue_os.app_label("AmneziaWG 3.1", name), "goKaskad K-3 · AmneziaWG 3.1 · " + want)
         port = 40443
         st = gw_state({"awg3": {"enabled": True, "port": port}}, [device("d-tv", "Мой телефон · Android TV", "androidtv", ["awg3"])])
         ad = self.adapter("awg3")
         ad.prepare(st, self.sec)
         vpn = [it for it in ad.issue(st, self.sec, "d-tv", "androidtv")["items"] if it["format"] == "vpn"][0]["body"]
-        self.assertEqual(awgkeys.vpn_decode(vpn)["description"], "goKaskad PRO · AmneziaWG 3.1 · Мой телефон")
+        self.assertEqual(awgkeys.vpn_decode(vpn)["description"], "goKaskad K-3 · AmneziaWG 3.1 · Мой телефон")
 
     def test_the_conf_name_has_no_platform(self):
         """R-333-qr ≤2 №4: the .conf's name is the tunnel's name in WireGuard / AmneziaWG / incy — the same rule, and
@@ -255,7 +255,7 @@ class AwgIssueTest(GwCase):
         for lang, word in (("ru", "Устройство"), ("en", "Device")):
             self.assertIn('"d.anyDevice": "%s"' % word, text("setup-i18n-%s.js" % lang))
         from kaskad.gw import issue_os
-        self.assertEqual(issue_os.app_label("AmneziaWG 3.1", "Устройство · iPhone и iPad"), "goKaskad PRO · AmneziaWG 3.1 · Устройство")
+        self.assertEqual(issue_os.app_label("AmneziaWG 3.1", "Устройство · iPhone и iPad"), "goKaskad K-3 · AmneziaWG 3.1 · Устройство")
 
     def test_every_platform_title_is_cut_in_give_js(self):
         """give.js keyName («Появится как …») cuts the same titles as issue_os.device_title."""
@@ -284,7 +284,7 @@ def real_awg_items(line="3.1", big=False):
     if big:
         conf += "\n# " + "x" * 200 + "\n"
     vpn = awgkeys.vpn_encode({"container": "amnezia-awg2", "line": line, "params": params, "conf_text": conf,
-                              "description": "goKaskad PRO · AmneziaWG %s · iPhone" % line, "hostName": host,
+                              "description": "goKaskad K-3 · AmneziaWG %s · iPhone" % line, "hostName": host,
                               "port": 40443, "dns": ["10.8.1.1"], "subnet": "10.8.1.0/24"})
     raw = awgkeys.b64url_decode(vpn[6:])
     parts = awgkeys.qr_chunks_from_bytes(raw, chunk_size=qr.part_size(len(raw)))

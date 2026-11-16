@@ -1,7 +1,7 @@
 # Kaskad SSH menu texts: area rules (item 5 «Forwards» and item 9 «Delete forward»). English.
 # Format — as in core.en.sh. Same keys and printf placeholders as rules.ru.sh.
 M_en_RULES_TITLE='━━━ Active forwards ━━━'
-M_en_RULES_NODE='Kaskad server:'
+M_en_RULES_NODE='goKaskad K-3 server:'
 M_en_RULES_ENGINE='Forwarding engine:'
 M_en_RULES_NONE='No active forwards.'
 M_en_RULES_TRAFFIC='traffic: %s'

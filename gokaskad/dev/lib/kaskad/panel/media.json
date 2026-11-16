@@ -2,7 +2,7 @@
  "schema": 1,
  "ref": "media",
  "clips": [
-  {"id": "q1", "stage": "welcome", "title": {"ru": "Что такое Kaskad", "en": "What Kaskad is"}},
+  {"id": "q1", "stage": "welcome", "title": {"ru": "Что такое goKaskad K-3", "en": "What goKaskad K-3 is"}},
   {"id": "q2", "stage": "protocols", "title": {"ru": "Узел или пробросы", "en": "Protocol translator or forwards"}},
   {"id": "q3", "stage": "protocols", "title": {"ru": "Свой домен вместо Reality", "en": "Your own domain instead of Reality"}},
   {"id": "q4", "stage": "domain", "title": {"ru": "Свой домен: A‑запись и сертификат", "en": "Your domain: A record and certificate"}},

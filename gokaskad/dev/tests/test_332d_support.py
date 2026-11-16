@@ -231,10 +231,10 @@ class ConfNameTest(unittest.TestCase):
                         self.assertTrue(name.endswith("-" + issue_os.conf_code(kind)), name)
 
     def test_brand_in_apps_stays(self):
-        self.assertEqual(issue_os.app_label("VLESS"), "goKaskad PRO · VLESS")
+        self.assertEqual(issue_os.app_label("VLESS"), "goKaskad K-3 · VLESS")
         # owner, T-M6-332c №9: the device's name after the protocol (vless «#…», the subscription, vpn:// description)
-        self.assertEqual(issue_os.app_label("VLESS", "iPhone  Маши "), "goKaskad PRO · VLESS · iPhone Маши")
-        self.assertEqual(issue_os.app_label("AmneziaWG 3.1", "Ноутбук"), "goKaskad PRO · AmneziaWG 3.1 · Ноутбук")
+        self.assertEqual(issue_os.app_label("VLESS", "iPhone  Маши "), "goKaskad K-3 · VLESS · iPhone Маши")
+        self.assertEqual(issue_os.app_label("AmneziaWG 3.1", "Ноутбук"), "goKaskad K-3 · AmneziaWG 3.1 · Ноутбук")
         self.assertIn('issue_os.app_label("VLESS", device.get("name")', _read("lib/kaskad/gw/inbounds/vless.py"))
         self.assertIn('issue_os.app_label("AmneziaWG %s" % line, dev.get("name"))', _read("lib/kaskad/gw/inbounds/awg.py"))
 

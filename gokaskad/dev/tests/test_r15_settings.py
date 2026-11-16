@@ -147,7 +147,7 @@ class SettingsTest(SettingsWorld, CliGwCase):
         res = ops.inbound_settings(self.w.runner, "awg2", mtu=1290)
         self.assertEqual(model.inbound(state.load(), "awg2")["params"]["MTU"], "1290")
         self.assertFalse(any(m["hard"] for m in reissue.load()["awg2"].values()))
-        self.assertIn("желательно", res["text"])
+        self.assertIn("лучше выдать", res["text"])
 
     def test_undo_brings_back_and_marks_who_got_the_new_settings(self):
         self.world()

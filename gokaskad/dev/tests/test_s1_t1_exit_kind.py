@@ -136,6 +136,8 @@ class ExitKindTest(GwCase):
         self.assertEqual(p.pop("xray_ports"), xray.guarded_ports(cfg))     # stage 1 (§5.2): gw_xports, by the render
         # PLAN-multi-ip Ш3/Ш4: the plan of the addresses — nothing chosen, nothing drawn (REV-mip-s34 Б-1: no Н4 either)
         self.assertEqual(p.pop("mip"), {"in": None, "snat": None, "legs": [], "xsrc": {}, "gone_src": {}})
+        # 3.3.7.26 (REV-26 U-1, U1-b): the private servers of its exits the fence of xray's user keeps — none here
+        self.assertEqual((p.pop("xkeep"), p.pop("xkeep6")), ([], []))
         got["plan"] = dict((k, p[k]) for k in sorted(p) if k != "uid")
         register_dummies(("socks5", {"proto": "tcp", "default_port": 1080, "ifaces": [], "xray_inbound": {
             "tag": "socks-in", "listen": "0.0.0.0", "port": 1080, "protocol": "socks"}}))
@@ -251,7 +253,10 @@ console.log(JSON.stringify({ text: rows.map(app.exitKindText), proto: rows.map((
 
     def test_graph_balancer_of_the_api(self):
         graph = read("graph.js")
-        self.assertIn("d.now.balancer === 'xray'", graph)          # exits.now_of says «xray» since T1
+        # stage 1: exits.now_of gives «any» («по соединениям» of «Основная»); an older «xray» is read the same way.
+        # The pool has no VLESS balancer row any more (FIND-scheme LV3: rows by level, a VLESS exit pins devices too)
+        self.assertIn("P.balancer = now.balancer === 'any' ? 'any' : 'xray';", graph)
+        self.assertNotIn("graph.pool.vless", graph)
 
 
 class SchemeTraceTest(GwCase):

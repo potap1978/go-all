@@ -38,7 +38,7 @@ def keys():
     return {"vpn": vpn, "parts": awgkeys.qr_chunks_from_bytes(raw, chunk_size=qrfit.part_size(len(raw))),
             "awgconf": "[Interface]\nPrivateKey = k\nAddress = 10.66.0.2/32\nJc = 4\nJmin = 40\nH1 = 1\n",
             "wgconf": "[Interface]\nPrivateKey = k\nAddress = 10.66.0.2/32\n\n[Peer]\nPublicKey = p\n",
-            "vless": "vless://uuid@203.0.113.10:443?security=reality#goKaskad%20PRO"}
+            "vless": "vless://uuid@203.0.113.10:443?security=reality#goKaskad%20K-3"}
 
 
 def items(kind, p):
@@ -188,7 +188,7 @@ class ModelTest(unittest.TestCase):
         self.assertEqual((vm["key"]["bundle"], vm["key"]["parts"], vm["key"]["ext"]), ("amnezia", len(keys()["parts"]), "vpn://"))
         self.assertEqual(vm["key"]["copy"], keys()["vpn"])
         self.assertTrue(vm["key"]["file"]["name"].endswith(".conf"))
-        self.assertEqual(vm["keyName"], "goKaskad PRO · AmneziaWG 3.1 · Телефон мамы")
+        self.assertEqual(vm["keyName"], "goKaskad K-3 · AmneziaWG 3.1 · Телефон мамы")
         self.assertEqual(vm["path"], ["+", "Вставить из буфера", "Продолжить"])
         # AmneziaWG takes the .conf: its own QR (one code) — the window never shows two
         vm2 = self.model(r, app="amneziawg")
@@ -392,7 +392,7 @@ class WiringTest(unittest.TestCase):
                         ("qrOther", "QR for another device"), ("footPerson", "This link is personal — don’t share it."),
                         ("fits", "These will work:"), ("ask", "Ask your admin to enable {protocol}".replace("{protocol}", "{proto}"))):
             self.assertEqual(en[k], want, k)
-        self.assertEqual(ru["footAdmin"], "Здесь ключ — показывайте только самому пользователю. Панель его не хранит.")
+        self.assertEqual(ru["footAdmin"], "Здесь ключ — показывайте только самому пользователю: с ним подключится любой.")
 
 
 if __name__ == "__main__":

@@ -138,7 +138,7 @@ class LifeTest(Hy2Case):
                                                                                        "203.0.113.10", 443, "/"))
         self.assertEqual(q, {"sni": "203.0.113.10", "obfs": "salamander", "obfs-password": sec[hin.OBFS_KEY],
                              "insecure": "1", "pinSHA256": rec["pin"]})
-        self.assertEqual(unquote(u.fragment), "goKaskad PRO · Hysteria2 · Телефон")
+        self.assertEqual(unquote(u.fragment), "goKaskad K-3 · Hysteria2 · Телефон")
         self.assertEqual(qr.qr_for(url), "hy2")
         red = util.redact("issued " + url)                      # the journal: neither the auth nor the Salamander password
         self.assertNotIn(auth, red)

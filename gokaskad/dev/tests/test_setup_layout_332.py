@@ -304,6 +304,24 @@ class MockOffers(unittest.TestCase):
             for r, es in words.items():
                 self.assertIn(mp.get(r), es, r)
 
+    def test_protocol_cards_have_english(self):
+        """HUNT-design D-6: the EN demo showed the TrustTunnel card of «Режим и протоколы» in Russian — every text of a
+        protocol card of the wizard mock (description, tags) has its English pair; the description is the server's
+        (setup.product.why*) in both languages."""
+        import sys
+        sys.path.insert(0, os.path.join(ROOT, "lib"))
+        from kaskad import i18n
+        from kaskad.setup import product
+        mp, cards = self.en_map(), self.table("setup/dev-mock-setup.js", "CARDS")
+        self.assertEqual(sorted(cards), sorted(product.PROTOCOLS))
+        for kind, card in cards.items():
+            for text in [card[1]] + list(card[2]):
+                self.assertRegex(mp.get(text) or "", r"^[^А-Яа-яЁё]+$", (kind, text))
+            why = product.PROTOCOLS[kind]["why"]
+            ru, en = i18n.lookup(why, "ru"), i18n.lookup(why, "en")
+            if card[1] == ru:
+                self.assertEqual(mp[ru], en, kind)
+
     def test_no_node_in_the_english_demo(self):
         for ru, en in self.en_map().items():
             if ru.startswith("Режим — node"):

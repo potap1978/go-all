@@ -6,7 +6,7 @@
   "amneziavpn": {
    "name": "AmneziaVPN",
    "from_vendor": "amneziavpn",
-   "note": {"ios": {"ru": "Нет в российском App Store — нужен Apple ID другой страны", "en": "Not in the Russian App Store — an Apple ID of another country is needed"}},
+   "note": {"ios": {"ru": "Нужен Apple ID другой страны — в российском App Store нет", "en": "Needs a foreign Apple ID — not in the Russian App Store"}},
    "icon": "apps/amneziavpn.png"
   },
   "amneziawg": {"name": "AmneziaWG", "from_vendor": "amneziawg", "icon": "apps/amneziawg.png"},
@@ -29,6 +29,7 @@
     "linux": [{"kind": "github", "url": "https://github.com/INCY-DEV/incy-platforms/releases/latest"}]
    },
    "note": {
+    "ios": {"ru": "Нужен Apple ID другой страны — в российском App Store нет", "en": "Needs a foreign Apple ID — not in the Russian App Store"},
     "windows": {"ru": "Предварительная версия (pre-alpha) с GitHub разработчика: установщик .exe; ссылка, подписка, QR", "en": "Preview build (pre-alpha) from the developer's GitHub: the .exe installer; link, subscription, QR"},
     "linux": {"ru": "Предварительная версия (pre-alpha) с GitHub разработчика: deb, rpm, Arch; x64 и ARM64", "en": "Preview build (pre-alpha) from the developer's GitHub: deb, rpm, Arch; x64 and ARM64"}
    },
@@ -113,7 +114,7 @@
    "name": "Streisand",
    "links": {"ios": [{"kind": "appstore", "url": "https://apps.apple.com/app/id6450534064"}], "macos": [{"kind": "appstore", "url": "https://apps.apple.com/app/id6450534064"}]},
    "note": {
-    "ios": {"ru": "Нет в российском App Store — нужен Apple ID другой страны", "en": "Not in the Russian App Store — an Apple ID of another country is needed"},
+    "ios": {"ru": "Нужен Apple ID другой страны — в российском App Store нет", "en": "Needs a foreign Apple ID — not in the Russian App Store"},
     "macos": {"ru": "Нет в российском App Store; на Mac — только Apple M1+", "en": "Not in the Russian App Store; on a Mac — Apple M1+ only"}
    },
    "icon": "apps/streisand.png"
@@ -250,7 +251,7 @@
     "linux": [{"kind": "github", "url": "https://github.com/Happ-proxy/happ-desktop/releases/latest"}]
    },
    "note": {
-    "ios": {"ru": "Нет в российском App Store — нужен Apple ID другой страны", "en": "Not in the Russian App Store — an Apple ID of another country is needed"},
+    "ios": {"ru": "Нужен Apple ID другой страны — в российском App Store нет", "en": "Needs a foreign Apple ID — not in the Russian App Store"},
     "android": {"ru": "Закрытый код; держите приложение обновлённым", "en": "Closed source; keep the app updated"},
     "windows": {"ru": "Закрытый код; держите приложение обновлённым", "en": "Closed source; keep the app updated"},
     "linux": {"ru": "deb, rpm или pkg", "en": "deb, rpm or pkg"}
@@ -511,7 +512,7 @@
    "linux": ["trusttunnel-cli", "freetunnel"]
   }
  },
- "_subscription_comment": "subscription[платформа] — приложения, которые берут подписку Kaskad (/p/<токен>/sub): protocols.vless той же платформы в том же порядке (первое — рекомендуемое, как в шагах gw/issue_os.py), без DefaultVPN («vless:// без XHTTP и без подписки» — его заметка выше и k3/research/ios-apps-ru-2026-10.md) и без роутеров (keenetic, openwrt, asus); новых приложений нет. Решение координатора 28.10 (владелец отдал ему), вкладка «Подписка» окна «Выдать настройки».",
+ "_subscription_comment": "subscription[платформа] — приложения, которые берут подписку Kaskad (/p/<токен>/sub): protocols.vless той же платформы в том же порядке (первое — рекомендуемое, как в шагах gw/issue_os.py), без DefaultVPN («vless:// без XHTTP и без подписки» — его заметка выше и k3/research/ios-apps-ru-2026-10.md) и без роутеров (keenetic, openwrt, asus); новых приложений нет. Решение координатора 28.10 (владелец отдал ему), вкладка «Подписка» окна «Выдать настройки». 15.11: the tab puts subscription_first ahead of this order (below).",
  "subscription": {
   "ios": ["karing", "incy", "shadowrocket", "v2box-pro", "streisand", "happ"],
   "android": ["v2raytun", "happ", "v2rayng", "hiddify", "incy", "karing"],
@@ -521,6 +522,10 @@
   "linux": ["v2rayn", "happ", "hiddify", "incy", "karing"],
   "other": ["hiddify", "v2rayn"]
  },
+ "_subscription_conf_comment": "subscription_conf — the apps of subscription[platform] that read the amneziawg:// lines of the subscription (AmneziaWG and WireGuard; the format of incy, docs.incy.cc «subscription format»). The others take only vless:// and hysteria2:// from it: Happ lists vmess/vless/socks/trojan/ss/hysteria2 links only (happ.su FAQ «Adding Configuration/Subscription»), Karing takes AmneziaWG only from a .conf or Clash YAML (release 1.2.26.2916). A person whose subscription holds only these lines sees only these apps in the tab «Подписка» (fix-26-sub, owner 15.11: «Happ и Karing не сканируют подписки, а incy ок»).",
+ "subscription_conf": ["incy"],
+ "_subscription_first_comment": "subscription_first — the apps that open the list of the tab «Подписка» on every platform whose subscription[platform] has them, in this order; the rest follow in the order of subscription[platform]. Owner 15.11: «для подписки всегда первым incy, раз он самый универсальный» (it reads every line of the subscription, so it is the recommended one), Karing always second. The apps of subscription_conf go ahead of the others; one grey caption «Другие приложения — некоторые выходы могут не работать из-за приложения» (gw_issue.sub.mayFail) above the first other app (install_apps.sub_block caption; coordinator 15.11: not in every row), for every kind of subscription; with no such app above it (the list starts with it) — «Некоторые выходы могут не работать из-за приложения» (gw_issue.sub.mayFailAll).",
+ "subscription_first": ["incy", "karing"],
  "builtin_note": {
   "wg": {
    "keenetic": {
@@ -916,7 +921,7 @@
     }
    },
    {"proto": "l2tp", "level": "native", "guide": {"ru": "https://anten-ka.com/guides/no6/", "en": "https://support.keenetic.com/titan/kn-1811/en/16933-vpn-types.html"}},
-   {"proto": "ikev2", "level": "native", "note": {"ru": "Нужен сертификат центра Kaskad в IKE-клиенте; если роутер его не принимает — L2TP/IPsec или AmneziaWG", "en": "Needs the Kaskad CA certificate in the IKE client; if the router doesn’t accept it — L2TP/IPsec or AmneziaWG"}, "unverified": true},
+   {"proto": "ikev2", "level": "native", "note": {"ru": "Нужен сертификат центра goKaskad K-3 в IKE-клиенте; если роутер его не принимает — L2TP/IPsec или AmneziaWG", "en": "Needs the goKaskad K-3 CA certificate in the IKE client; if the router doesn’t accept it — L2TP/IPsec or AmneziaWG"}, "unverified": true},
    {"proto": "sstp", "level": "native"},
    {"proto": "ocserv", "level": "native"},
    {

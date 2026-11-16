@@ -628,7 +628,7 @@
   }
   function subPlan(u) {                                 // как userpage.sub_plan: строки по адресам, повторы — до имён
     var on = u.enabled !== false, devs = on ? (db().devices || []).filter(function (d) { return d.user === u.id; }) : [];
-    var body = [], twins = [], out = [], top = subOf('user', u), brand = 'goKaskad PRO';
+    var body = [], twins = [], out = [], top = subOf('user', u), brand = 'goKaskad K-3';
     devs.forEach(function (d) {
       var eff = subOf('device', d), rec = isObj(eff.value) && Array.isArray(eff.value.rows) ? eff.value.rows : [], seen = [], rows = [];
       rec.forEach(function (r) {

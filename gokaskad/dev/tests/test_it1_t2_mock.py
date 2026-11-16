@@ -32,7 +32,7 @@ process.exit(0);
         # проверка (test_it1_t2_settings.test_wipe_done падал случайно)
         with open(os.path.join(STATIC, "dev-mock.js"), encoding="utf-8") as f:
             src = f.read()
-        i = src.index('(пример сообщения alert)", ts: nowS()')
+        i = src.index('(пример уведомления)", ts: nowS()')
         self.assertIn("!STILL && Math.random()", src[i - 200:i])
 
     def test_the_last_russian_group_with_its_keys(self):

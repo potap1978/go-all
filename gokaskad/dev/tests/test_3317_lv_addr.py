@@ -43,9 +43,9 @@ class StreamTokensTest(unittest.TestCase):
     (lines[].addr.ip / .host) и имя адреса для устройств — под маской."""
 
     def test_recipe_tokens_are_words_addresses_are_masked(self):
-        plan = {"lines": [{"device": "d-00000001", "kind": "vless", "name": "goKaskad PRO · VLESS · Phone",
+        plan = {"lines": [{"device": "d-00000001", "kind": "vless", "name": "goKaskad K-3 · VLESS · Phone",
                            "addr": {"how": "main", "n": 2, "fam": 4, "ip": "192.0.2.20", "host": None, "by": "mix"}},
-                          {"device": "d-00000001", "kind": "wg", "name": "goKaskad PRO · WireGuard · Phone",
+                          {"device": "d-00000001", "kind": "wg", "name": "goKaskad K-3 · WireGuard · Phone",
                            "addr": {"how": "host", "n": None, "fam": 4, "ip": None, "host": "vpn.example.com", "by": "host"}}],
                 "devices": [{"id": "d-00000001", "rows": [{"n": 1, "kind": "vless", "addr": "main"}, {"n": 2, "kind": "wg", "addr": "host"},
                                                           {"n": 3, "kind": "hy2", "addr": "all"}, {"n": 4, "kind": "awg3", "addr": "v6"},
@@ -303,7 +303,7 @@ const rows = a.el.querySelectorAll(".lv-app__l").map((l) => [l.querySelector(".l
   (l.querySelector(".lv-app__why") || { textContent: "" }).textContent, l.className.indexOf("is-skip") >= 0]);
 console.log(JSON.stringify({ rows }));
 """)
-        P, D = "goKaskad PRO · ", " · Телефон Мамы"
+        P, D = "goKaskad K-3 · ", " · Телефон Мамы"
         self.assertEqual(out["rows"], [
             [P + "VLESS" + D, "192.0.2.20", "", False],
             ["VLESS · адрес 2", "", "совпадает со строкой 1", True],

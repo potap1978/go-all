@@ -157,19 +157,29 @@ class GroupWordsTest(unittest.TestCase):
 class NowLineTest(unittest.TestCase):
     def test_all_exits_down_since_shows_the_date_when_not_today(self):
         """REV-s1-t8m П-3: «сейчас: все выходы недоступны с …» — время через K.fmtTs (сегодня — ЧЧ:ММ, раньше — с датой)."""
+        # REV-26-user З-2/П-1: the time is the panel's one rule (app.js groupDownSince, K.groupDownSince) — the latest
+        # of the group's exits, or the collector's step time (live.groups.<gid>.since) when later
         src = read("pages/exits-groups.js")
-        code = "\n".join([jsparts.function(src, "nowLine")]) + r"""
+        code = "\n".join([jsparts.function(src, "nowLine"), jsparts.function(read("app.js"), "groupDownSince")]) + r"""
 const t = (k, a) => k + (a && a.t !== undefined ? "|" + a.t : "");
 const U = { chip: (text, tone) => [text, tone] };
-const K = { fmtTs: (ts) => "TS" + ts };
-const ROWS = { a: { enabled: true, pstate: "dead", since: 1700000000 }, b: { enabled: true, pstate: "dead", since: 1700000500 } };
+const arr = (x) => (Array.isArray(x) ? x : []);
+const ROWS = { a: { id: "a", enabled: true, pstate: "dead", since: 1700000000 }, b: { id: "b", enabled: true, pstate: "dead", since: 1700000500 } };
+const G1 = { id: "g1", fail: "block", tiers: [{ exits: ["a", "b"] }] }, G2 = { id: "g2", fail: "direct", tiers: [{ exits: ["a"] }] };
+const R = { policy: { loaded: true, data: { policy: { groups: [G1, G2] } } }, exits: { loaded: true, data: { rows: Object.values(ROWS) } } };
+let LG = null;
+const K = { fmtTs: (ts) => "TS" + ts, groupDownSince, liveMark: () => LG };
 const rowOf = (id) => ROWS[id] || null;
 const tierLabel = (tr, i) => String(i + 1);
-console.log(JSON.stringify({ block: nowLine({ fail: "block", tiers: [{ exits: ["a", "b"] }] }), direct: nowLine({ fail: "direct", tiers: [{ exits: ["a"] }] }) }));
+const out = { block: nowLine(G1), direct: nowLine(G2) };
+LG = { g1: { active_tier: null, last_step: "block", since: 1700000900 } };
+out.later = nowLine(G1);
+console.log(JSON.stringify(out));
 """
         out = run_node(code)
         self.assertEqual(out["block"], ["ep.nowBlockSince|TS1700000500", "danger"])
         self.assertEqual(out["direct"], ["ep.nowDirectSince|TS1700000000", "danger"])
+        self.assertEqual(out["later"], ["ep.nowBlockSince|TS1700000900", "danger"])
 
 
 
@@ -197,8 +207,12 @@ console.log(JSON.stringify(out));
         self.assertEqual(out, {"mainBlock": "ep.dnsMainBlock", "mainDirect": "", "ru": "ep.dnsRuGroup|Основная",
                                "abroad": "", "ruMainDirect": ""})
         ru, en = read("pages/exits-groups-i18n-ru.js"), read("pages/exits-groups-i18n-en.js")
-        self.assertIn("даже у пользователей с «Россия напрямую»", ru)
-        self.assertIn("even for users with “Russian sites direct”", en)
+        # T-25 (С-1 of the stand): on VLESS and the like the sites of the list open, after ≈ 15 s — never «even for
+        # users with “Russian sites direct”» they do not
+        self.assertIn("На VLESS и похожих протоколах они открываются с задержкой — 15–20 секунд", ru)
+        self.assertIn("On VLESS and similar protocols they open with a delay of 15–20 seconds", en)
+        self.assertNotIn("даже у пользователей с «Россия напрямую»", ru)
+        self.assertNotIn("even for users with “Russian sites direct”", en)
         # REV-s1-t8m-3 З-1: gw-all берёт выход следующей зарубежной группы (assign.gw_all) — строка говорит о них; у
         # xray-устройств российской группы с прокси-выходом имя разрешает роутер (§4.4) — оговорка в обеих строках
         lines = {lang: dict((k, json.loads('"%s"' % v)) for k, v in re.findall(r'^  "(ep\.dns\w+)": "((?:[^"\\]|\\.)*)"', src, re.M))

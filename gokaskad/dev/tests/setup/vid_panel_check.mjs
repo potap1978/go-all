@@ -49,8 +49,17 @@ const mouse = (type, x, y, buttons) => cdp("Input.dispatchMouseEvent", { type, x
 await cdp("Page.enable"); await cdp("Runtime.enable"); await cdp("Network.enable"); await cdp("Log.enable");
 await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 await cdp("Page.navigate", { url: URL0 });
+// The GET of the link is the page of the button «Войти» (lib/kaskad/panel/linkpage.py, HUNT-security S-1): a click made
+// by a script opens nothing (isTrusted), a real press (CDP input) spends the link and opens the wizard.
+await until(`!!document.querySelector("#kk-link button")`, 30000);
+const linkPage = await js(`({ address: location.pathname + location.search, field: !!document.querySelector("#kk-link input[name=t]"), title: document.querySelector(".kk-lk__t").textContent })`);
+await js(`document.querySelector("#kk-link button").click(), true`);
+await sleep(600);                                       // a negative check: nothing may happen in this time
+linkPage.scriptClick = await js(`document.querySelector("#kk-link button") && !document.querySelector(".qs-h1") ? "stayed" : "went"`);
+const lp = await js(`(() => { const r = document.querySelector("#kk-link button").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+await mouse("mouseMoved", lp[0], lp[1], 0); await mouse("mousePressed", lp[0], lp[1], 1); await mouse("mouseReleased", lp[0], lp[1], 0);
 await until(`!!document.querySelector(".qs-h1")`, 30000);
-const out = { errors, media, outside, csp };
+const out = { errors, media, outside, csp, linkPage };
 out.address = await js(`location.pathname + location.search`);
 await until(`!!document.querySelector("[data-k=vid-q1]")`, 20000).catch(() => {});
 out.button = await js(`(() => { const b = document.querySelector("[data-k=vid-q1]"); return b ? b.textContent.trim() : null; })()`);

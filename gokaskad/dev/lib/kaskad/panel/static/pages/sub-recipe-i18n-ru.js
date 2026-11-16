@@ -38,6 +38,7 @@ window.KASKAD_I18N_ADD["sub-recipe"] = {
   "sr.app": "Как увидит приложение",
   "sr.appN": "{n} строка|{n} строки|{n} строк",
   "sr.appDev": "Устройство для предпросмотра",
+  "sr.thisDev": "это устройство",
   "sr.ttl": "название",
   "sr.rowN": "строка {n}",
   "sr.twin": "двойник строки {n}",
@@ -53,5 +54,5 @@ window.KASKAD_I18N_ADD["sub-recipe"] = {
   "sr.dirty": "Изменений: {n}",
   "sr.stale": "Подписку уже изменили в другом окне. Обновите и сделайте правку снова.",
   "sr.saveFail": "Не удалось сохранить подписку.",
-  "fmt.srDefTitle": "goKaskad PRO · {name}"
+  "fmt.srDefTitle": "goKaskad K-3 · {name}"
 };

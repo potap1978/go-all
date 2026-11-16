@@ -221,7 +221,7 @@ class FirstPasswordTest(PanelCase):
 
     def _link_session(self):
         self.assertFalse(auth.password_set())
-        r = self.call("GET", "/login?t=" + auth.issue_link("cli"), tunnel=False)
+        r = self.link_login("/login?t=" + auth.issue_link("cli"))
         tok = self.cookie_of(r)
         self.assertTrue(self.ok("GET", "/api/overview", tunnel=False, cookie=tok)["ok"])
         return tok

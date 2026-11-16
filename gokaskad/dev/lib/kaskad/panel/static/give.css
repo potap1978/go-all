@@ -331,7 +331,13 @@
 
 /* FIX-332g: тело окна — без своей разметки; область «Скопировано» — только для экранного диктора */
 .gs-body { display: contents; }
-.gs-live { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* 3.3.7.25: the one visually hidden rule of the panel, the wizard and the user page (give.css is the only sheet all
+   three load). Pinned to the corner of its containing block: at its own static place (the end of a long stage or page) a
+   box whose containing block lies outside the scroller (#qs-scroll, .gx-main) grew the page or .gx-app past the
+   screen (3.3.7.24 .gs-live: 2742 px of 928 at 390). tools/k3_vh_check.mjs, tests/test_3725_vh.py. */
+.gx-vh, .ux-vh, .qs-vh, .ks-sr, .up-vh, .gs-live, .gx-hint[role="status"]:empty, .gx-hint[role="alert"]:empty {
+  position: absolute; top: 0; left: 0; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 /* состояние А (SPEC п. 2): строка о других протоколах этой системы под баннером; готовый — нажимается */
 .gs-also { margin: -8px 0 20px; font-size: .84375rem; color: var(--text-2); }
 .gs-also__a { border: 0; background: none; padding: 0; color: var(--accent-text); font-weight: 500; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
@@ -351,10 +357,18 @@
 .gs-app__nt { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: var(--text-2); font-size: .8125rem; line-height: 1.125rem; }
 .gs-app__nt-t { flex: 0 1 auto; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .gs-app.is-on .gs-app__nt-t { display: block; -webkit-line-clamp: none; overflow: visible; }
-/* вкладка «Подписка» окна выдачи на ПК — окно без прокрутки (T-it1b п.4): у невыбранных одна строка */
+/* вкладка «Подписка» окна выдачи на ПК — окно без прокрутки на 1440×900 (T-it1b п.4): пометка одной строкой у всех
+   строк, кроме выбранной нажатием (is-picked, give.js) — у неё целиком. Выбранный первым по умолчанию (incy, владелец
+   15.11; его пометка на Android — шесть строк) — тоже одной: с подписью «Другие приложения — …» (координатор 15.11) две
+   строки iPhone и Android уже не входили (+44 px). Ради того же — строки по своей min-height 48, «подделки» от списка —
+   на шаг сетки, подпись плотнее (строка 1rem; 6 px до incy, 2 px до строк под ней — она про них). Главное — в начале
+   строки: у рекомендуемого «не проверено» первым (give.js), пометка iPhone — «Нужен Apple ID…» (REV-26-sub-2 F1) */
 @media (min-width: 768px) {
-  .kk-iss__body--sub .gs-app:not(.is-on) .gs-app__nt-t { -webkit-line-clamp: 1; }
+  .kk-iss__body--sub .gs-app:not(.is-picked) .gs-app__nt-t { display: -webkit-box; -webkit-line-clamp: 1; overflow: hidden; }
   .kk-iss__body--sub .gs-app__nt { line-height: 1rem; }
+  .kk-iss__body--sub .gs-app--line { padding-top: 5px; padding-bottom: 5px; }
+  .kk-iss__body--sub .gs-fakes + .gs-apps { margin-top: 8px; }
+  .kk-iss__body--sub .gs-apps__cap { line-height: 1rem; margin: -2px 0 -6px; }
 }
 .gs-app__nt-a { flex: none; color: var(--text-2); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
 .gs-app__nt-a:hover { color: var(--foreground); }
@@ -365,3 +379,8 @@
 .gs-col .gs-pair + .gs-fakes { margin-top: 12px; }
 .gs-fakes { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; font-size: .8125rem; line-height: 1.1875rem; color: var(--text-2); }
 .gs-fakes svg { flex: none; margin-top: 1px; }
+/* подпись владельца вкладки «Подписка» (give.js appList, vm.caption): один раз над приложениями после incy (без incy —
+   над списком), серым, как «есть подделки»; не радио, переносится целиком, без многоточия (координатор 15.11); строки
+   выровнены (balance), иначе русская рвалась на «из-» / «за приложения» */
+.gs-apps__cap { margin: 4px 0 0; font-size: .8125rem; line-height: 1.1875rem; color: var(--text-2); overflow-wrap: anywhere; text-wrap: balance; }
+.gs-apps__cap:first-child { margin-top: 0; }

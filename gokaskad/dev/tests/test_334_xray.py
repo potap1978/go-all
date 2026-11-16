@@ -370,9 +370,9 @@ class KeeneticCatalogTest(unittest.TestCase):
         ike = rows[order.index("ikev2")]
         self.assertEqual(ike["level"], "native")
         self.assertIs(ike.get("unverified"), True)
-        self.assertIn("сертификат центра Kaskad", ike["note"]["ru"])
+        self.assertIn("сертификат центра goKaskad K-3", ike["note"]["ru"])
         self.assertIn("L2TP/IPsec или AmneziaWG", ike["note"]["ru"])
-        self.assertIn("Kaskad CA certificate", ike["note"]["en"])
+        self.assertIn("goKaskad K-3 CA certificate", ike["note"]["en"])
         self.assertIn("L2TP/IPsec or AmneziaWG", ike["note"]["en"])
 
 

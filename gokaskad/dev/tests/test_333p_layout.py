@@ -176,12 +176,18 @@ class SchemeTest(unittest.TestCase):
 
     def test_edge_label_free_spot(self):
         js = read("graph.js")
-        self.assertIn("if (lab) { var m = labelSpot(lab, o.a, o.b, boxes, taken);", js)
+        # FIND-scheme LV6: no free spot — hidden unless its line is hovered or selected (keep); review 14.11: two lines,
+        # then three (the words of a bundle), the hovered/selected label and the bundles get their spot first
+        self.assertIn("m = labelSpot(lab, o.a, o.b, boxes, taken, q.r === 0);", js)
         self.assertIn("lab.classList.toggle('is-2l', pass === 1);", js)
+        self.assertIn("lab.classList.toggle('is-3l', pass === 2);", js)
+        self.assertIn("scheduleEdges();                                     // LV6: выбранная линия", js)
         self.assertIn("join('\\u00a0· ')", js)
         self.assertIn("if (moved) scheduleEdges();", js)
         self.assertIn("setTimeout(run, 150);", js)          # no frame in a hidden window — the labels still move
-        self.assertIn(".kg-elab.is-2l { white-space: normal; width: min-content;", read("graph.css"))
+        css = read("graph.css")
+        self.assertIn(".kg-elab.is-2l, .kg-elab.is-3l { width: max-content;", css)
+        self.assertIn(".kg-elab__w { white-space: nowrap; }", css)               # «кбит/с» never breaks
 
     def test_node_texts_wrap(self):
         css = read("graph.css")
@@ -218,7 +224,8 @@ class SchemeTest(unittest.TestCase):
         js, css = read("graph.js"), read("graph.css")
         self.assertIn("var row = v.parentNode.parentNode;", js)
         self.assertNotIn("v.parentNode.classList", js)
-        self.assertIn("row.classList.toggle('is-active', !!o.ok); row.classList.toggle('is-down', o.st === 'dead');", js)
+        self.assertIn("row.classList.toggle('is-active', !!o.ok && !q); row.classList.toggle('is-warn', !!q); "
+                      "row.classList.toggle('is-down', o.st === 'dead');", js)           # LV7: a quiet exit — yellow
         self.assertIn("el.querySelectorAll('.kg-nd__mem.is-down').length", js)
         self.assertEqual(rule(css, ".kg-nd__mem.is-down")["background"], "var(--kg-bad-soft)")
         self.assertEqual(rule(css, ".kg-nd__mem.is-active")["background"], "var(--kg-ok-soft)")

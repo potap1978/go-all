@@ -323,7 +323,7 @@ window.KASKAD_I18N_ADD["diag"] = {
   "dg.sh.dl": "Скачать",
   "dg.sh.sendHint": "Откроет «Поделиться» телефона: Telegram, сообщения, почта.",
   "dg.sh.sendNo": "Здесь нельзя отправить файл — скачайте его и отправьте сами.",
-  "dg.sh.fTitle": "Мой сервер · Kaskad Pro",
+  "dg.sh.fTitle": "Мой сервер · goKaskad K-3",
   "dg.sh.fCond": "проверено {part} · {ppl}",
   "dg.sh.fPplYes": "учтена связь с вашими пользователями",
   "dg.sh.fPplNo": "связь с вашими пользователями не измерена",

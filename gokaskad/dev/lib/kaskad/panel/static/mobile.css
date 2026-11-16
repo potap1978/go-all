@@ -93,6 +93,11 @@
 .gx-mrow__t--mono { font: 400 .875rem/1.25rem var(--mono); }
 .gx-mrow__s { min-width: 0; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gx-mrow__s--bad { color: var(--danger-text); }
+/* текст беды или предупреждения в строке («не обновлялась 986 ч: Сервер подписки ответил…») — целиком, переносом
+   (HUNT-design D-9); REV-26 E: у строки, что открывается нажатием, — не выше трёх строк (длинная ошибка сервера растила
+   её на пол-экрана), дальше многоточие; целиком — в листе строки и в подсказке (title). Строка без нажатия — целиком */
+.gx-mrow__s--bad, .gx-mrow__s--warn { white-space: normal; overflow-wrap: anywhere; }
+.gx-mrow:not(.gx-mrow--static) .gx-mrow__s--bad, .gx-mrow:not(.gx-mrow--static) .gx-mrow__s--warn { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
 /* UI-3 круг 2 (З3): «Можно установить» — описание до двух строк (целиком — в окне установки по нажатию), недоступные — причина целиком */
 .kk-mrow2 .gx-mrow__s { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .kk-mrow-full .gx-mrow__s { white-space: normal; overflow: visible; }
@@ -127,7 +132,7 @@
 /* Аватар (avatar() в app.js красит фон и букву через CSSOM по имени): размеры для строк и героя */
 .kk-av--40 { width: 40px; height: 40px; flex: none; font-size: .875rem; }
 .kk-av--56 { width: 56px; height: 56px; flex: none; font-size: 1.125rem; }
-.kk-av.is-off { filter: saturate(.2); opacity: .8; }
+.kk-av.is-off { filter: grayscale(1); }          /* пауза — без цвета, буквы читаемы (без прозрачности: D-14) */
 
 /* ── KpiTile: плитка показателя 2 в ряд, нажатие ведёт в раздел ────────────────────────────────────────── */
 .kk-mkpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -214,9 +219,10 @@
 .kk-more__foot b { font-weight: 500; color: var(--foreground); overflow-wrap: anywhere; }
 .kk-more__foot > .ga-btn { flex: none; }
 
-/* Одна строка пояснения и «Подробнее» (полный текст — в листе снизу) */
-.gx-more-line { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 4px; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); }
-.gx-more-line > span { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Пояснение до трёх строк и «Подробнее» (полный текст — в листе снизу). Было одной строкой — короткие пояснения
+   «Правил» резались на полуслове (HUNT-design D-9) */
+.gx-more-line { display: flex; align-items: flex-end; gap: 6px; min-width: 0; padding: 0 4px; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); }
+.gx-more-line > span { flex: 0 1 auto; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
 .gx-more-line > .ga-btn.gx-link { flex: none; }
 
 /* Поиск в списке телефона */

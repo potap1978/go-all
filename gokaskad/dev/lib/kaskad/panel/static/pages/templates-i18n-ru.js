@@ -113,5 +113,5 @@ window.KASKAD_I18N_ADD["templates"] = {
   "tp.gone": "Шаблона больше нет",
   "tp.backList": "К шаблонам",
   "tp.notYetT": "Шаблоны — в следующем обновлении узла",
-  "tp.notYet": "Узел ещё не отдаёт шаблоны — обновите Kaskad."
+  "tp.notYet": "Узел ещё не отдаёт шаблоны — обновите goKaskad K-3."
 };

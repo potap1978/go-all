@@ -42,14 +42,15 @@ module matrix and sent as compact path data (``{"n", "d"}``) — the page draws 
 No qrencode — no QR, the page says so and the other items (link, file) stay; ``qr_status()`` tells the panel how to
 install it.
 
-The subscription for apps (v2RayTun, Hiddify, v2rayN, Streisand, incy; docs/k3/SPEC-vless-inbound.md §8): a token of
+The subscription for apps (incy, Karing, v2RayTun, Hiddify, v2rayN; docs/k3/SPEC-vless-inbound.md §8): a token of
 its own per person (``user.<id>.sub`` in ``secrets.json``, the same strength, never the page's), on/rotate/off apart
 from the page. ``GET /p/<subtoken>/sub`` -> 200 ``text/plain``, base64 (standard, padded) of the ``vless://`` and
 ``hysteria2://`` links of the user's active devices, one per line (``SUB_KINDS``: only links the apps understand; SOCKS5
 gives ``socks5://``, not the ``socks://`` of v2rayN — left out), then the .conf of their AmneziaWG and WireGuard as
 ``amneziawg://<base64url .conf>#<name>`` (``SUB_CONF_KINDS``: the line of incy, as goAmnezia Pro all.txt; the apps that
-do not know it skip the line); 3.3.7.15 F13: then the same lines on the IPv6 of «принимать и выдавать» (the twins of
-``_sub_plan``, name + « · IPv6»); 3.3.7.17: every line on the address the giving gives the user (``gw/give``,
+do not know it get nothing from the line — Happ and Karing among them: a body of these lines alone gives them no server,
+so the tab «Подписка» offers only the ``subscription_conf`` apps then, fix-26-sub); 3.3.7.15 F13: then the same lines
+on the IPv6 of «принимать и выдавать» (the twins of ``_sub_plan``, name + « · IPv6»); 3.3.7.17: every line on the address the giving gives the user (``gw/give``,
 handoff/SPEC-R4-mip-2026-11-02.md §4.2–4.5), the addresses of a fetch in ``gw/subseen``; ``profile-title`` and ``profile-update-interval`` for the apps. The deliberate exception to «no keys by GET»: the token is a secret of its own and opens nothing else. A
 paused user or no device with these protocols — 200 with an empty body (the app says «empty»; not a miss); an unknown,
 replaced or revoked token, a robot of link previews — the 404 and the miss of the page (one ban).
@@ -615,6 +616,15 @@ def _sub_devices(st, uid):
             if model.device_active(st, d) and (_sub_kinds_of(st, d) or _sub_conf_kinds_of(st, d))]
 
 
+def _sub_carries(st, devices):
+    """What the subscription of ``devices`` holds, for the apps of the tab «Подписка» (fix-26-sub): ``links`` —
+    vless:// or hysteria2:// lines, ``confs`` — amneziawg:// lines (only incy reads them; Happ and Karing take nothing
+    from a subscription of these lines alone). By the protocols of the devices: a recipe only leaves rows out
+    (``_usable``), so a False here is exact; a True may find no line in the body."""
+    return {"links": any(_sub_kinds_of(st, d) for d in devices),
+            "confs": any(_sub_conf_kinds_of(st, d) for d in devices)}
+
+
 def _sub_link(token, st=None):
     path, link = _link(None, token, st)
     return path + "/sub", (link + "/sub" if link else None)
@@ -622,28 +632,34 @@ def _sub_link(token, st=None):
 
 def sub_status(ref):
     """What the admin sees of the subscription: ``{"user", "enabled", "path", "url", "public", "note", "devices",
-    "empty_note", "qr", "qr_note"}``. Like ``status`` — the link carries the token. The same for the panel, CLI
-    (``page sub … --json``) and MCP (``page_sub_*``); the apps of the subscription — only in ``admin_sub_doc``."""
+    "empty_note", "qr", "qr_note", "carries"}`` (``carries`` — ``_sub_carries``: which kinds of lines the body holds).
+    Like ``status`` — the link carries the token. The same for the panel, CLI (``page sub … --json``) and MCP
+    (``page_sub_*``); the apps of the subscription — only in ``admin_sub_doc``."""
     st = state.load()
     u = model.get_user(st, ref)
     token = _stored_sub_tokens().get(u["id"])
     acc = panel_access()
     path, link = _sub_link(token, st) if token else (None, None)
     person_on = u.get("enabled", True) is not False
-    count = len(_sub_devices(st, u["id"])) if person_on else 0
+    devices = _sub_devices(st, u["id"]) if person_on else []
+    count = len(devices)
     empty = "" if count else tr("panel.userpage.noteSubPaused" if not person_on else "panel.userpage.noteSubEmpty")
     qr = qr_status()
     return {"user": {"id": u["id"], "name": u["name"], "enabled": person_on},
             "enabled": bool(token), "path": path, "url": link, "public": acc["public"],
             "note": access_note(st) if token else "", "devices": count, "empty_note": empty,
-            "interval": SUB_INTERVAL, "qr": qr["available"], "qr_note": qr["note"]}
+            "interval": SUB_INTERVAL, "qr": qr["available"], "qr_note": qr["note"],
+            "carries": _sub_carries(st, devices)}
 
 
 def admin_sub_doc(ref):
     """``sub_status`` + ``apps`` for the panel (GET/POST ``/api/gw/users/<id>/sub``): the apps that take the
     subscription, ``{platform: block}`` of the catalog (``install_apps.sub_blocks``) — the tab «Подписка» of «Выдать
-    настройки» lists them as «Установите приложение» of a key. Not in CLI/MCP: ~11 KB of catalog on every call."""
-    return dict(sub_status(ref), apps=install_apps.sub_blocks())
+    настройки» lists them as «Установите приложение» of a key; by what this subscription holds (``carries``: only
+    AmneziaWG and WireGuard — only the apps that read amneziawg://, fix-26-sub). Not in CLI/MCP: ~11 KB of catalog on
+    every call."""
+    doc = sub_status(ref)
+    return dict(doc, apps=install_apps.sub_blocks(doc["carries"]))
 
 
 def sub_url(ref):
@@ -1900,7 +1916,7 @@ def subscription(req):
     _seen(fresh, data.get("seen"))
     body = _b64("\n".join(links)).encode("ascii")
     # 3.3.7.16 Ф9: the name of the subscription in the app — the title of the recipe (the user's, else his group's);
-    # none — «goKaskad PRO · <name>» as before
+    # none — «goKaskad K-3 · <name>» as before
     title = data.get("title") or "%s · %s" % (issue_os.BRAND, fresh.get("name") or "")
     return Response(200, body, {
         "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store",

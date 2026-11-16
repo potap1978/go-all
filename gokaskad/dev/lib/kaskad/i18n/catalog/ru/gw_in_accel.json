@@ -21,7 +21,7 @@
  "gw_in_accel.why.build_now": "; собрать сейчас (с пакетами и загрузкой): kaskadctl gw inbound install {kind}",
  "gw_in_accel.log.not_rebuilt": "accel-ppp {version} не пересобран, работает прежняя сборка: {why}",
  "gw_in_accel.log.rebuilt": "accel-ppp {version} пересобран (патчи: {patches}) — служба перезапускается, сессии L2TP, PPTP и SSTP переподключатся",
- "gw_in_accel.err.kernel": "Ядро этого сервера собрано без PPP (нет модулей: {modules}): {kinds} здесь не заработает. Так бывает с облачными ядрами — нужно обычное ядро дистрибутива (linux-image-amd64 на Debian, linux-generic на Ubuntu). Kaskad ядро сам не меняет.",
+ "gw_in_accel.err.kernel": "Ядро этого сервера собрано без PPP (нет модулей: {modules}): {kinds} здесь не заработает. Так бывает с облачными ядрами — нужно обычное ядро дистрибутива (linux-image-amd64 на Debian, linux-generic на Ubuntu). goKaskad K-3 ядро сам не меняет.",
  "gw_in_accel.fix.ubuntu": "apt-get install {packages} && systemctl restart {unit} (метапакет — чтобы модули были и у следующих ядер)",
  "gw_in_accel.fix.cloud": "у облачного ядра Debian нет PPP: apt-get install linux-image-amd64 и перезагрузка в него",
  "gw_in_accel.fix.distro": "нужно ядро дистрибутива с PPP (linux-image-amd64 на Debian, linux-generic на Ubuntu) и перезагрузка",

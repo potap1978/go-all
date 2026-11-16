@@ -366,7 +366,8 @@ class EndToEnd(FlowCase):
         self.assertEqual(len(store.load()["nodes"]), 1)
         # Н-37: «уже добавлена» with its own code, as the other refusals
         self.assertEqual(getattr(cm.exception, "ncode", None), "E_NODE_PRESENT")
-        self.assertEqual(cm.exception.data["detail"], {"host": nw.HOST, "node": res["node"]})
+        # backlog 3.3.7.24: named as the panel names it (no name — its address); the id only in the CLI's command
+        self.assertEqual(cm.exception.data["detail"], {"host": nw.HOST, "node": res["node"], "name": nw.HOST})
 
     def test_refused_node_added_again(self):
         self.w.facts(mem_kb=976 * 1024)
