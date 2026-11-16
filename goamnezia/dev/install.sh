@@ -9,7 +9,8 @@
 # Lite: IP:порт без домена   ·   Pro: домен, сайт-маскировка, панель на домене, мини-апп
 #
 # Install (main — стабильная; экспериментальная dev — то же с `export GOAMNEZIA_BRANCH=dev` перед командой):
-#   export GOAMNEZIA_PAT="YOUR_READ_ONLY_GITHUB_TOKEN"; bash <(printf 'Authorization: token %s\n' "$GOAMNEZIA_PAT" | curl -fsSL -H @- https://raw.githubusercontent.com/potap1978/go-all/main/bootstrap.sh)
+#   bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/goamnezia/bootstrap.sh)
+#   # Для приватного зеркала можно передать PAT: export GOAMNEZIA_PAT="..."; bash <(printf 'Authorization: token %s\n' "$GOAMNEZIA_PAT" | curl -fsSL -H @- https://raw.githubusercontent.com/potap1978/go-all/main/goamnezia/bootstrap.sh)
 # ══════════════════════════════════════════════════════════════════════════════
 
 # -e НЕ включаем сознательно: интерактивное меню обязано пережить любую неудачу

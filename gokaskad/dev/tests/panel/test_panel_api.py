@@ -444,9 +444,9 @@ class ExitKeysTest(PanelCase):
         R, N = "\x1b[0;31m", "\x1b[0m"
         self.w.script.add_result = (1, "".join(R + ln + N + "\n" for ln in (
             "Не удалось подготовить ядро AmneziaWG (amneziawg-go + awg) для amd64.",
-            "Нужны bin/amneziawg-go-linux-amd64 и bin/awg-linux-amd64 из репозитория anten-ka/kaskad-pro.",
-            "Репозиторий приватный: без ключа GitHub он отдаёт 404. Что сделать (любое из):",
-            "  1) ключ GitHub — меню 8 → 6 (или переменная GH_TOKEN при запуске gokaskad);",
+            "Нужны bin/amneziawg-go-linux-amd64 и bin/awg-linux-amd64 из репозитория potap1978/go-all.",
+            "Скачать не удалось: сеть, приватное зеркало или ключ. Что сделать (любое из):",
+            "  1) повторите при рабочей сети: репозиторий публичный, ключ не нужен;",
             "  2) клон kaskad-pro с bin/ в /opt/kaskad-pro;",
             "  3) положить файлы вручную: /etc/kaskad/egress/awg/amneziawg-go и /etc/kaskad/egress/awg/awg.",
             "В пуле только AWG, но ядро AmneziaWG не загрузилось.",

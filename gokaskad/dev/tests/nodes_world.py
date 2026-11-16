@@ -143,13 +143,20 @@ class FakeNet(object):
                                                    "asset": "x-ui-linux-{arch}.tar.gz",
                                                    "sha256": {"amd64": hashlib.sha256(self.xui).hexdigest()}}]})
               .encode()}
-        self.repos = {}
-        for name, files, listed in (("anten-ka/goInstaller", gi, gi), ("anten-ka/goamnezia_pro", ga, ga),
-                                    ("anten-ka/goVLESS", gv, gv)):
-            files = dict(files)
-            files["gopack.sha256"] = _sums(listed)
+        # монорепозиторий серии: продукт — подкаталог, ветка продукта — вложенный
+        # подкаталог (goamnezia/dev). gopack.sha256 и gopack.json — внутри продукта.
+        self.files = {}
+        plain = {"goinstaller": gi, "goamnezia": ga, "govless": gv}
+        listed = {"goinstaller": gi, "goamnezia": ga, "govless": gv}
+        for sub in ("", "goamnezia", "govless", "goamnezia/dev", "goamnezia/test", "govless/dev", "govless/test"):
+            name = sub.split("/")[0] or "goinstaller"
+            files = dict(plain[name])
+            files["gopack.sha256"] = _sums(listed[name])
             files["README.md"] = b"not in the component\n"              # not listed: never in the package
-            self.repos[name] = files
+            pre = sub + "/" if sub else ""
+            for p, data in files.items():
+                self.files[pre + p] = data
+        self.repos = {pkg.REPO: self.files}
         self.site = tgz({"index.html": SITE_HTML, "css/style.css": b"body{}", "README.md": b"readme",
                          "package.json": b"{}"}, "site-HEAD", comment="ab" * 20)
         self.urls = []
@@ -157,9 +164,13 @@ class FakeNet(object):
 
     def get(self, url, key=None, limit=pkg.REPO_MAX, accept=None):
         self.urls.append((url, bool(key)))
-        if url.startswith("https://api.github.com/repos/anten-ka/"):
-            if not key or not self.key_ok:
-                raise pkg.PkgError("E_GH_KEY", {"http": 404})
+        if url.startswith("https://api.github.com/repos/%s/" % pkg.REPO):
+            if key and not self.key_ok:                                # ключ, если он есть, публичному репо не нужен
+                raise pkg.PkgError("E_GH_KEY", {"http": 401})
+            if "/commits/" in url:
+                return hashlib.sha1(url.encode()).hexdigest().encode()
+            if "/tarball/" in url:
+                return tgz(self.files, pkg.REPO.replace("/", "-") + "-abc1234")
         elif key:
             raise AssertionError("the GitHub key went to a foreign repository: %s" % url)
         for repo, files in self.repos.items():

@@ -68,12 +68,11 @@ class Components(PkgCase):
                 self.assertIn("gopack.sha256", files)
         self.assertEqual(nw.mode_of(out), 0o700)
         self.assertEqual(nw.mode_of(out + "/manifest.json"), 0o600)
-        # the GitHub key went to the repositories of the series only (FakeNet refuses any other with it)
-        self.assertTrue(all(url.startswith("https://api.github.com/repos/anten-ka/") for url, k in self.net.urls if k))
-        self.assertTrue(any(k for _u, k in self.net.urls))
+        # ключ, если он есть, идёт только в публичный монорепозиторий (FakeNet ругается на любой другой адрес)
+        self.assertTrue(all(url.startswith("https://api.github.com/repos/%s/" % pkg.REPO) for url, k in self.net.urls if k))
 
     def test_tampered_file_refused(self):
-        self.net.repos["anten-ka/goamnezia_pro"]["lib/a.sh"] = b"echo evil\n"
+        self.net.repos[pkg.REPO]["goamnezia/lib/a.sh"] = b"echo evil\n"
         pl, refs = self.plan()                                         # the sums are checked on the build
         with self.assertRaises(pkg.PkgError) as cm:
             pkg.sums_files(pl["trees"]["goamnezia"], "goamnezia")
@@ -93,15 +92,26 @@ class Components(PkgCase):
             pkg.build(pl, prods, {"scan": False, "vk": False, "allow": []}, IID, 1, refs, self.base + "/o", self.net)
         self.assertEqual(cm.exception.code, "E_PKG_CHECKSUM")
 
+    def test_public_repo_needs_no_key(self):
+        """Ключ не нужен: монорепозиторий публичный, plan собирает пакет анонимно."""
+        pl = pkg.plan(["goamnezia"], {"goamnezia": "main"}, "", self.net)
+        self.assertEqual(pl["versions"]["goamnezia"], "1.0.14")
+        self.assertTrue(all(not k for _u, k in self.net.urls))        # ни одного запроса с ключом
+        self.assertIn("bootstrap.sh", pl["trees"]["goamnezia"])       # дерево взято из подкаталога продукта
+
     def test_refused_github_key_before_any_download(self):
         self.net.key_ok = False
         with self.assertRaises(pkg.PkgError) as cm:
             self.plan()
         self.assertEqual(cm.exception.code, "E_GH_KEY")
         self.assertEqual(len(self.net.urls), 1)
+
+    def test_ref_without_gopack_is_unsupported(self):
+        """Срез без gopack.json (пакета для узла нет) — E_UNSUPPORTED, а не отказ ключа."""
+        del self.net.repos[pkg.REPO]["goamnezia/gopack.json"]
         with self.assertRaises(pkg.PkgError) as cm:
-            pkg.plan(["goamnezia"], {}, "", self.net)
-        self.assertEqual(cm.exception.code, "E_GH_KEY")
+            self.plan()
+        self.assertEqual((cm.exception.code, cm.exception.detail.get("what")), ("E_UNSUPPORTED", "gopack"))
 
     def test_supports(self):
         pl, _r = self.plan()

@@ -1,11 +1,14 @@
 """Ш2 — the package for a node (SPEC-exit-node-install-key К5, К0 п. 1 и 5, 7.2 п. 4): the gateway downloads
-everything the node needs with ITS GitHub key, checks every file and builds the archives the node gets over SSH (Р4:
-the node never goes to GitHub during the installation; the key never leaves the gateway).
+everything the node needs from the public monorepo of the series (no GitHub key: the repository is public; a key, if
+the operator has one, is only used to raise the API limit) and builds the archives the node gets over SSH (Р4: the node
+never goes to GitHub during the installation; the key never leaves the gateway).
 
-    plan(products, gh_key, net)   -> the components: the commit of each branch first, for every repository at once
-                                     (a refused key — E_GH_KEY before anything is downloaded), then the archive of the
-                                     commit, every file checked by its ``gopack.sha256``; gopack.json: the version, the
-                                     contract 1, the modes and features of the key (else PkgError E_UNSUPPORTED)
+    plan(products, refs, gh_key, net)   -> the components: the commit of each ref first (a refused key — E_GH_KEY
+                                     before anything is downloaded), then the tree of that commit, the subdirectory of
+                                     the component (goinstaller — the root, goamnezia — goamnezia/, goamnezia/dev/ for
+                                     the dev ref), every file checked by its ``gopack.sha256``; gopack.json: the
+                                     version, the contract 1, the modes and features of the key (else PkgError
+                                     E_UNSUPPORTED)
     build(…)                      -> the files ``<name>.tar.gz`` and ``manifest.json`` (К5.2) in the package directory,
                                      with the SHA-256 of the manifest for the key
 
@@ -31,7 +34,7 @@ import urllib.request
 from ... import ghkey
 from . import kik
 
-REPOS = {"goinstaller": "anten-ka/goInstaller", "goamnezia": "anten-ka/goamnezia_pro", "govless": "anten-ka/goVLESS"}
+REPO = "potap1978/go-all"           # публичный монорепозиторий серии (продукты — в подкаталогах)
 ENTRY = {"goinstaller": "go-installer.sh", "goamnezia": "bootstrap.sh", "govless": "bootstrap.sh"}
 SHIELD_DEP = "shield-lists"
 XUI_DEP = "govless-xui"
@@ -44,6 +47,7 @@ SITE_TOTAL_MAX = 60 << 20
 SITE_TRIES = 5
 TIMEOUT = 120
 _REPO = re.compile(r"\A[A-Za-z0-9_.-]{1,64}/[A-Za-z0-9_.-]{1,100}\Z")
+_REF = re.compile(r"\A[A-Za-z0-9._-]{1,64}\Z")
 _NAME = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
 _COMP_VER = re.compile(r"\A[A-Za-z0-9._-]{1,32}\Z")
 _SHA_LINE = re.compile(r"\A([0-9a-f]{64})  ([A-Za-z0-9._/+-]{1,255})\Z")
@@ -64,8 +68,9 @@ class PkgError(Exception):
 
 
 class Net(object):
-    """HTTP of the package: ``get(url, key, limit)`` -> bytes. ``key`` — the GitHub key (only for the repositories
-    of the series, through ``ghkey.open_github``: a redirect to another host goes without it); None — no key."""
+    """HTTP of the package: ``get(url, key, limit)`` -> bytes. ``key`` — the GitHub key, if the operator has one (the
+    monorepo is public: a request without it is the normal case; with it — through ``ghkey.open_github``, and a
+    redirect to another host goes without it); None — no key."""
 
     def get(self, url, key=None, limit=REPO_MAX, accept=None):
         headers = {"User-Agent": "kaskad"}
@@ -125,6 +130,22 @@ def _members(blob, limit_files=20000):
     return out, comment if isinstance(comment, str) and re.match(r"\A[0-9a-f]{40}\Z", comment) else None
 
 
+def _subdir(name, ref):
+    """The subdirectory of the monorepo that holds a component at ``ref``: goInstaller lives in the root, a product in
+    its own directory, the branches of a product — nested (``goamnezia/dev`` on the branch ``dev``)."""
+    if name == "goinstaller":
+        return ""
+    return name if ref in ("", "main") else name + "/" + ref
+
+
+def _subtree(tree, prefix):
+    """{relative path: (bytes, mode)} of one subdirectory (``prefix`` without the trailing slash; "" — the whole tree)."""
+    if not prefix:
+        return tree
+    pre = prefix.rstrip("/") + "/"
+    return dict((p[len(pre):], v) for p, v in tree.items() if p.startswith(pre))
+
+
 def _tar(files):
     """{relative path: (bytes, mode)} -> tar.gz bytes: regular files only, owner root, sorted."""
     buf = io.BytesIO()
@@ -168,8 +189,11 @@ def sums_files(tree, name):
 
 def gopack(tree, name):
     raw = tree.get("gopack.json")
+    if raw is None:
+        # Срез серии собран без контракта install-key: пакета для узла нет.
+        raise PkgError("E_UNSUPPORTED", {"name": name, "what": "gopack"})
     try:
-        g = json.loads(raw[0].decode("utf-8")) if raw else None
+        g = json.loads(raw[0].decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         g = None
     if not isinstance(g, dict) or g.get("gopack") != 1 or g.get("id") != name:
@@ -364,23 +388,29 @@ def site_template(net, cat, want):
 # ── the whole package ─────────────────────────────────────────────────────
 
 def plan(products, refs, gh_key, net=None):
-    """The repositories of the series at their commits (``refs`` {id: "main"|"dev"|"test"}) -> {"commits", "trees",
-    "gopacks", "versions", "terms"}. Every commit is asked first — a refused key is E_GH_KEY before any download."""
+    """The components at their refs (``refs`` {id: "main"|"dev"|"test"}) -> {"commits", "trees", "gopacks",
+    "versions", "terms"}. A commit is asked before its tree: a refused key is E_GH_KEY before any download, and
+    without a key the public monorepo answers anonymously."""
     net = net or Net()
-    if not gh_key:
-        raise PkgError("E_GH_KEY", {})
-    names = ["goinstaller"] + [p for p in products]
-    commits = {}
+    names = ["goinstaller"] + list(products)
+    commits, trees, gopacks, fetched = {}, {}, {}, {}
     for n in names:
-        commits[n] = _commit(net, REPOS[n], refs.get(n, "main"), gh_key)
-    trees, gopacks = {}, {}
-    for n in names:
-        blob = net.get("https://api.github.com/repos/%s/tarball/%s" % (REPOS[n], commits[n]), gh_key, REPO_MAX)
-        tree, _c = _members(blob)
+        ref = refs.get(n, "main")
+        if not isinstance(ref, str) or not _REF.match(ref):
+            raise PkgError("E_PKG_FETCH", {"name": n})
+        try:
+            commit = _commit(net, REPO, ref, gh_key)
+        except PkgError as e:
+            e.detail.setdefault("name", n)
+            raise
+        if commit not in fetched:                 # один коммит — один архив, сколько бы компонентов в нём ни было
+            blob = net.get("https://api.github.com/repos/%s/tarball/%s" % (REPO, commit), gh_key, REPO_MAX)
+            fetched[commit] = _members(blob)[0]
+        tree = _subtree(fetched[commit], _subdir(n, ref))
         g = gopack(tree, n)
         if ENTRY[n] not in tree:
             raise PkgError("E_PKG_CHECKSUM", {"name": n, "file": ENTRY[n]})
-        trees[n], gopacks[n] = tree, g
+        commits[n], trees[n], gopacks[n] = commit, tree, g
     terms = {}
     for n in products:
         t = gopacks[n].get("terms")

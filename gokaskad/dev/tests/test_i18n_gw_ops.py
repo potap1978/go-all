@@ -65,9 +65,9 @@ class InboundWordsTest(unittest.TestCase):
 # what install.sh 3.3.2 (F, k3-332f) prints in --egress-add with K3_MARKS=1 — here in English
 EN_AWG_CORE = [
     "Couldn’t prepare the AmneziaWG core (amneziawg-go + awg) for amd64.",
-    "It needs bin/amneziawg-go-linux-amd64 and bin/awg-linux-amd64 from the anten-ka/kaskad-pro repository.",
-    "The repository is private: without a GitHub key it returns 404. What to do (any of):",
-    "1) a GitHub key — menu 8 → 6 (or the GH_TOKEN variable when starting gokaskad);",
+    "It needs bin/amneziawg-go-linux-amd64 and bin/awg-linux-amd64 from the potap1978/go-all repository.",
+    "Couldn’t download it: the network, a private mirror or a key. What to do (any of):",
+    "1) try again with the network up: the repository is public, no key is needed;",
     "2) a kaskad-pro clone with bin/ in /opt/kaskad-pro;",
     "3) put the files in place by hand: /etc/kaskad/egress/awg/amneziawg-go and /etc/kaskad/egress/awg/awg.",
     "@K3:egress_fail:awg_core",

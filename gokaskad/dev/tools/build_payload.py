@@ -224,6 +224,7 @@ def i18n_entries(lib_dir):
             else:
                 with open(path, "r", encoding="utf-8", newline="") as f:
                     for n, line in enumerate(f.read().split("\n"), 1):
+                        line = line.rstrip("\r")
                         if not line.strip() or line.lstrip().startswith("#"):
                             continue
                         m = _I18N_LINE.match(line)
@@ -301,6 +302,7 @@ def find_i18n(lines):
 def read_lines(path):
     with open(path, "r", encoding="utf-8", newline="") as f:
         text = f.read()
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     return text.split("\n")
 
 

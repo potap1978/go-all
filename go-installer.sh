@@ -259,13 +259,16 @@ prod_installed() {
 }
 
 # ── бесплатный Lite из инструкции на месте goVLESS pro ──────────────────
-# goVLESS Lite из бесплатной инструкции (potap1978/go-all)
-# ставится туда же, куда goVLESS pro: код — клоном в /opt/govless-installer,
-# настройки — в /opt/govless/config.json, команда — govless. По признакам
-# установки он неотличим от pro, и goInstaller показывал его как «goVLESS pro
-# установлен 1.3.6», а пункт «Открыть меню продукта» запускал меню Lite.
-# Отличает их только то, откуда взят код: клон Lite смотрит в репозиторий Lite.
-GOVLESS_LITE_REPO="potap1978/go-all"
+# goVLESS Lite из бесплатной инструкции ставится туда же, куда goVLESS pro:
+# код — клоном в /opt/govless-installer, настройки — в /opt/govless/config.json,
+# команда — govless. По признакам установки он неотличим от pro, и goInstaller
+# показывал его как «goVLESS pro установлен 1.3.6», а пункт «Открыть меню
+# продукта» запускал меню Lite. Отличает их сам код в каталоге: у pro в корне
+# клона есть bootstrap.sh (отдельный репозиторий) или govless/bootstrap.sh
+# и go-installer.sh (монорепозиторий); у Lite в корне только install.sh,
+# govless.sh и lib. Признак — файлы, а не имя репозитория: имя `go-all`
+# у монорепозитория pro и у Lite совпадало, и pro принимался за Lite.
+GOVLESS_LITE_REPOS="anten-ka/govless-lite-version"
 
 # git_origin <каталог> — адрес origin клона. Читается прямо из .git/config:
 # git на машине может не стоять, а в тестах дерево подложено. Без awk:
@@ -303,14 +306,21 @@ repo_slug() {
 # Установленным продукт при этом остаётся: Lite держит те же порты и юниты,
 # и соседям он мешает ровно так же, как goVLESS pro в режиме Lite.
 prod_free_lite() {
-    local url
+    local dir="${GOINST_FS_ROOT:-}/opt/govless-installer" url r
     [ "$1" = govless ] || return 1
-    url=$(git_origin "${GOINST_FS_ROOT:-}/opt/govless-installer") || return 1
-    # По имени репозитория, а не по владельцу: форк и зеркало Lite имя берегут.
-    case "/$(repo_slug "$url")" in
-        */"${GOVLESS_LITE_REPO##*/}") return 0 ;;
-    esac
-    return 1
+    [ -d "$dir" ] || return 1
+    # Клон известного репозитория Lite — Lite, даже если в нём появится файл pro.
+    if url=$(git_origin "$dir"); then
+        for r in $GOVLESS_LITE_REPOS; do
+            [ "$(repo_slug "$url")" = "$r" ] && return 0
+        done
+    fi
+    # Дальше решает код: bootstrap.sh — отдельный репозиторий pro,
+    # govless/bootstrap.sh и go-installer.sh — монорепозиторий pro.
+    [ -f "$dir/bootstrap.sh" ] && return 1
+    [ -f "$dir/govless/bootstrap.sh" ] && return 1
+    [ -f "$dir/go-installer.sh" ] && return 1
+    return 0
 }
 
 # Бесплатный Kaskad (potap1978/go-all) копирует себя в ту же

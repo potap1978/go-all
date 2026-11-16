@@ -2,8 +2,6 @@
 
 **Каскадный менеджер VPN / Proxy с Telegram-ботом, мониторингом, GeoIP и live ping.**
 
-> Канал: [YouTube @antenkaru](https://www.youtube.com/@antenkaru)
-
 **Не разбираетесь в серверах и терминале?** → [ИНСТРУКЦИЯ_ДЛЯ_ПОЛЬЗОВАТЕЛЯ.md](ИНСТРУКЦИЯ_ДЛЯ_ПОЛЬЗОВАТЕЛЯ.md) — пошагово простыми словами.
 
 ---
@@ -2514,11 +2512,11 @@ When the choice arrives:
 - **Бесплатный Kaskad и Kaskad PRO 2.x:** обновление 2.x из меню берёт только `main` (там 2.13), поэтому 3.x ставится командой с веткой `test`:
 
   ```bash
-  export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/test/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+  curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/test/install.sh -o install.sh && chmod +x install.sh && ./install.sh
   ```
 
-  Репозиторий закрытый: нужен ключ GitHub из клуба (тот же, что для «Варианта B» ниже, или goInstaller с выбором
-  ветки `test`). При первом запуске Kaskad покажет, что перенесёт на nftables, и спросит согласие.
+  Репозиторий публичный: ключ GitHub не нужен. При первом запуске Kaskad покажет, что перенесёт на nftables, и
+  спросит согласие.
 - **Вернуться на 2.13:** меню 16 → 4 «Вернуться на Kaskad 2.13».
 
 ### Как откатить
@@ -2554,12 +2552,12 @@ xray шлюза перезапускается не больше одного р
 IPv4»), 3.3.7.19 снова ставит на уровни — как новые выходы, обычно в последний уровень группы. После нового
 обновления шаблон группы на месте; чтобы снова убрать эти выходы из уровней — «Применить» его в группе.
 
-Сам откат — 3.3.7.19 поверх: скачайте её `install.sh` по коммиту выпуска и запустите (нужен ключ GitHub из клуба).
+Сам откат — 3.3.7.19 поверх: скачайте её `install.sh` по коммиту выпуска и запустите (репозиторий публичный, ключ GitHub не нужен).
 Пользователи, устройства, выходы, записи нод и настройки остаются. Ветку обновлений не меняйте: без `KASKAD_BRANCH` в
 команде записанная ветка та же, и меню 11 потом снова предложит 3.3.7.21.
 
 ```bash
-export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/gokaskad/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 **Откат с 3.3.7.19 на 3.3.7.18** — без нод выхода шагов нет. Если ноды выхода добавлены:
@@ -2733,12 +2731,12 @@ last level of the group. After the next update the template of the group is in p
 levels again — "Apply" it in the group.
 
 The rollback itself is 3.3.7.19 installed over it: download its `install.sh` by the commit of the release and run it
-(the GitHub key of the club is needed). The users, devices, exits, records of the exit nodes and settings stay. Do not
+(no GitHub key is needed (the repository is public)). The users, devices, exits, records of the exit nodes and settings stay. Do not
 change the update branch: without `KASKAD_BRANCH` in the command the written branch stays, and menu 11 offers
 3.3.7.21 again later.
 
 ```bash
-export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/gokaskad/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 **Rolling back from 3.3.7.19 to 3.3.7.18** — no steps without exit nodes. When exit nodes were added:
@@ -2917,17 +2915,16 @@ addresses the watchdog took out of the hand-out are handed out again.
 ### Вариант A: репозиторий публичный
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/install.sh)
 ```
 
-Или файлом: `curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh -o install.sh && bash install.sh`.
+Или файлом: `curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/install.sh -o install.sh && bash install.sh`.
 Однострочник сам сохраняет программу во временный файл, проверяет, что она скачана целиком, и продолжает с него —
 результат тот же, что при запуске файлом. `curl … | bash` тоже работает, если открыт терминал (вопросы читаются с него).
 
 ### Вариант B: репозиторий приватный (с GitHub PAT)
 
 ```bash
-bash <(curl -fsSL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh)
 ```
 
 Далее скрипт установит зависимости, включит IP forwarding/BBR и создаст глобальную команду `gokaskad`.

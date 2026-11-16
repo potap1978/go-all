@@ -337,11 +337,9 @@ if [ "$DRY" != "1" ] && [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-if [ -z "$PAT" ] && [ -z "$LOCAL_TREE" ]; then
-    echo -e "  ${RED}✗${NC} $(bs need_pat)"
-    echo -e "  ${YELLOW}$(bs need_pat_how)${NC}"
-    exit 1
-fi
+# Ключ GitHub не обязателен: репозиторий potap1978/go-all публичный, и
+# github_curl без PAT идёт анонимно. PAT (GOAMNEZIA_PAT) нужен только для
+# приватного зеркала или чтобы поднять лимит GitHub API.
 if [ -n "$LOCAL_TREE" ]; then
     if [ ! -f "$LOCAL_TREE/install.sh" ] || [ ! -f "$LOCAL_TREE/lib/common.sh" ]; then
         echo -e "  ${RED}✗${NC} $(bs no_tree): ${LOCAL_TREE//[^A-Za-z0-9._\/-]/?}"

@@ -23,7 +23,7 @@ def _sub(parser):
     return next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
 
 
-REPOS = ("anten-ka/goInstaller", "anten-ka/goamnezia_pro", "anten-ka/goVLESS")
+REPOS = ("potap1978/go-all",)
 
 
 def _write_config(text):
@@ -100,7 +100,7 @@ class AddRef(FlowCase):
 
     def _check(self, want, ui, res):
         got = self._commits()
-        self.assertEqual(sorted(set(r for r, _b in got)), ["anten-ka/goInstaller", "anten-ka/goamnezia_pro"])
+        self.assertEqual(sorted(set(r for r, _b in got)), ["potap1978/go-all"])
         self.assertEqual(set(b for _r, b in got), {want})
         self.assertIn(tr("gw_nodes.ui.pkg", ref=want), ui.said)
         jr = self._journal()

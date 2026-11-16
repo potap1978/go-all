@@ -1,11 +1,10 @@
 """Video hints (3.3.7.21, owner 13–14.11): the clips live on GitHub, never on the disk of the node.
 
-Where they lie. The branch ``media`` of the repository the node already reads with its GitHub key
-(``kaskad.ghkey``: anten-ka/kaskad-pro — the installer, the AmneziaWG core and the catalog of site templates come the
-same way, raw.githubusercontent.com with ``Authorization``). The key of the club is a fine-grained one, read-only,
-for a fixed list of repositories: a repository of its own for the media would be invisible to it, so the clips go
-beside what it reads already — no new secret, no new host. The branch is an orphan one: nothing of it is in the
-history of main, test or dev, and a node never clones the repository.
+Where they lie. The branch ``media`` of the public monorepo potap1978/go-all (``kaskad.ghkey``: the installer, the
+AmneziaWG core and the catalog of site templates come the same way, raw.githubusercontent.com — with a key if the
+operator has one, anonymously otherwise). A repository of its own for the media would mean one more place to fetch
+from; the clips go beside what the node reads already — no new host. The branch is an orphan one: nothing of it is in
+the history of main, test or dev, and a node never clones the repository.
 
 What is played. ``media.json`` beside this file travels in the payload: every file is named there with its size and
 SHA-256, so a release plays exactly what it was built with — a file changed on GitHub is refused, not shown. A new
