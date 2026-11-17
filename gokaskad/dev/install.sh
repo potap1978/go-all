@@ -6009,31 +6009,52 @@ _k3_su_branch_line() {
     fi
 }
 
-# install.sh ветки $1 → файл $2: с ключом $3 (если есть), потом анонимно. 0 — похоже на скрипт. Перенаправление —
+# install.sh ветки $1 → файл $2: с ключом $3 (если есть), потом анонимно. 0 — целый скрипт. Перенаправление —
 # только на https в обоих случаях (HUNT-security 2026-11-15 U-2).
+# Обрыв загрузки коварен: curl оставляет файл нужной длины, но с NUL-хвостом (RC=28), а первая строка цела.
+# Поэтому смотрим код возврата и целостность, и повторяем и ключевую, и анонимную попытку (REV-28).
 _k3_su_fetch() {
-    local url out="$2" hdr="$4" tok
+    local url out="$2" hdr="$4" tok attempt rc plain bytes
     url=$(k3_upd_url "$1")
     local -a toks=("")
     [ -n "$3" ] && toks=("$3" "")
-    for tok in "${toks[@]}"; do
-        : > "$out"
-        if [ -n "$tok" ]; then
-            printf 'header = "Authorization: token %s"\n' "$tok" > "$hdr"
-            curl -fsSL --connect-timeout 15 --max-time 180 --proto-redir =https --config "$hdr" "$url" -o "$out" 2>/dev/null
-        else
-            curl -fsSL --connect-timeout 15 --max-time 180 --proto-redir =https "$url" -o "$out" 2>/dev/null
-        fi
-        head -1 "$out" 2>/dev/null | grep -q "#!/bin/bash" && return 0
+    for attempt in 1 2; do
+        for tok in "${toks[@]}"; do
+            : > "$out"
+            if [ -n "$tok" ]; then
+                printf 'header = "Authorization: token %s"\n' "$tok" > "$hdr"
+                curl -fsSL --connect-timeout 15 --max-time 120 --proto-redir =https --config "$hdr" "$url" -o "$out" 2>/dev/null
+            else
+                curl -fsSL --connect-timeout 15 --max-time 120 --proto-redir =https "$url" -o "$out" 2>/dev/null
+            fi
+            rc=$?
+            [ "$rc" -eq 0 ] || continue
+            [ -s "$out" ] || continue
+            head -1 "$out" 2>/dev/null | grep -q "#!/bin/bash" || continue
+            grep -q '^KASKAD_VERSION="' "$out" || continue
+            tail -5 "$out" | grep -q '^esac' || continue
+            tail -5 "$out" | grep -q '^# K3_EOF:' || continue
+            # NUL нельзя передать аргументом grep: сравниваем длину потока до и после удаления NUL.
+            plain=$(LC_ALL=C tr -d '\000' < "$out" | wc -c)
+            bytes=$(wc -c < "$out")
+            [ "$plain" -eq "$bytes" ] || continue
+            return 0
+        done
     done
     return 1
 }
-# Скачанный файл целый: синтаксис и esac в хвосте. Нет — сообщение и 1.
+# Скачанный файл целый: без NUL, с синтаксисом, версией и хвостом esac/K3_EOF. Нет — сообщение и 1.
 _k3_su_valid() {
-    if ! bash -n "$1" 2>/dev/null; then
+    local f="$1" plain bytes
+    plain=$(LC_ALL=C tr -d '\000' < "$f" | wc -c)
+    bytes=$(wc -c < "$f")
+    if [ "$plain" -ne "$bytes" ] || ! grep -q '^KASKAD_VERSION="' "$f"; then
+        echo -e "${RED}[ERROR] $(t UP_PARTIAL)${NC}"; return 1
+    fi
+    if ! bash -n "$f" 2>/dev/null; then
         echo -e "${RED}[ERROR] $(t UP_BADSYN)${NC}"; return 1
     fi
-    if ! tail -3 "$1" | grep -q '^esac'; then
+    if ! tail -5 "$f" | grep -q '^esac' || ! tail -5 "$f" | grep -q '^# K3_EOF:'; then
         echo -e "${RED}[ERROR] $(t UP_PARTIAL)${NC}"; return 1
     fi
 }
