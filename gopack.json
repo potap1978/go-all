@@ -1,0 +1,1 @@
+{"gopack":1,"id":"goinstaller","version":"1.3.4","contract":[1],"entry":"go-installer.sh","modes":[],"features":[],"terms":null,"deps":[{"name":"shield-lists","repo":"C24Be/AS_Network_List","ref":"main","path":"blacklists","files":["blacklist-v4.txt","blacklist-v6.txt","blacklist-vk-v4.txt","blacklist-vk-v6.txt","blacklist_with_comments.txt"]}]}

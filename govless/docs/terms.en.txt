@@ -1,0 +1,25 @@
+DISCLAIMER / LEGAL NOTICE
+
+All materials in this script and accompanying documentation are provided FOR INFORMATIONAL PURPOSES ONLY and describe the technical side of deploying a private lawful-use VPN server.
+
+The information is intended exclusively for lawful use, including:
+• secure remote access to your own resources (files, NAS, servers);
+• faster connections to legitimate foreign websites and services (cloud storage, work CRMs);
+• software updates for hardware and devices sourced from abroad;
+• privacy and digital hygiene when connecting via public networks;
+• access to corporate and educational resources that are not blocked.
+
+Legality and responsibility
+• VPN technology is not banned per se in most jurisdictions, but accessing resources that have been blocked by local authorities (including content classified as extremist or otherwise unlawful) may constitute a violation of law.
+• The act of installing and using a VPN is not in itself a crime, but using it for unlawful purposes (distributing prohibited content, extremism, defamation, etc.) may carry administrative or criminal liability.
+• The author does not publish methods to bypass blocks, does not encourage breaking the law, and does not advertise VPN services.
+• Responsibility for complying with the laws of the country where this information is used lies entirely with the user.
+• If you do not agree with these terms, or intend to use these materials in ways that violate applicable law — stop using this script immediately.
+
+It is strictly prohibited to use these materials:
+• to bypass restrictions on extremist or otherwise prohibited resources;
+• for anonymous access to destructive, pirated, fake, or malicious content;
+• for incitement to unlawful activity, rallies, cybercrime, or other unlawful actions;
+• to distribute instructions or links that fall under applicable laws against extremism or disinformation.
+
+📌 No VPN guarantees full anonymity. Many jurisdictions operate traffic-inspection systems (DPI, lawful-intercept) and provide administrative or criminal penalties for unlawful actions, even when performed via VPN.

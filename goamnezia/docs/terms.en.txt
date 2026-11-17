@@ -1,0 +1,22 @@
+Terms of use
+
+Read this before installing. The server owner is responsible for how it is used.
+
+What this tool is for
+• personal access to your own services from untrusted networks
+• protecting traffic on public Wi-Fi
+• reaching your own infrastructure while travelling
+• research and development of network protocols
+
+Legal
+• laws on VPNs and censorship circumvention differ by country
+• check your jurisdiction and your hosting provider's terms
+• the authors take no responsibility for how this is used
+• by installing you confirm that you act within the law
+
+Prohibited
+• any unlawful activity
+• spam, attacks, scanning of networks you do not own
+• reselling access against your hosting provider's terms
+
+This is not an anonymity tool: the server's hosting provider sees your IP and connection times.

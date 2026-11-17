@@ -1,0 +1,41 @@
+#!/bin/bash
+# goAmnezia pro — EN dictionary for lib/keyinstall.sh and lib/keytask.py: install and rollback by a goInstaller key
+# (key-install and key-rollback actions, the K9.1 message field and warnings). tf strings use only %s.
+# keytask.py reads this file line by line: no quotes, dollar signs or backslashes inside values.
+# shellcheck disable=SC2034,SC2148
+declare -gA I18N
+I18N[gk_ok]="goAmnezia pro installed: profiles: %s, keys: %s."
+I18N[gk_replayed]="goAmnezia pro is already installed by this task — keys issued again, nothing restarted."
+I18N[gk_rb_done]="goAmnezia pro removed from the server."
+I18N[gk_rb_nothing]="Nothing to remove: goAmnezia pro is not on this server."
+I18N[gk_e_usage]="Wrong call: exactly one --action=key-install, key-rollback, key-user-add or key-user-del argument and the --json argument are expected."
+I18N[gk_e_key_format]="Task not read: the input is not a UTF-8 JSON object up to 64 KB."
+I18N[gk_e_contract]="Task version %s is not supported: the product understands version 1."
+I18N[gk_e_field_unknown]="Unknown field in the task: %s."
+I18N[gk_e_field_missing]="Missing field in the task: %s."
+I18N[gk_e_field_value]="Invalid field value: %s."
+I18N[gk_e_combination]="Task fields contradict each other: %s."
+I18N[gk_e_terms]="The goAmnezia pro terms of use were not accepted — installation not started."
+I18N[gk_e_iid_conflict]="Installation %s does not match what is on the server: nothing touched."
+I18N[gk_e_not_root]="Root privileges are required."
+I18N[gk_e_os]="This system is not supported: %s."
+I18N[gk_e_unsupported]="Not supported yet: %s."
+I18N[gk_e_pkg_missing]="The %s component is missing from the package or unusable — installation not started."
+I18N[gk_e_present]="goAmnezia pro is already on this server — key installation not started."
+I18N[gk_e_port_busy]="Port %s/%s is already in use: %s."
+I18N[gk_e_rollback_pending]="Installation %s is unfinished: roll it back first."
+I18N[gk_e_busy]="goAmnezia pro is busy with another operation — try again later."
+I18N[gk_e_install_failed]="Installation stopped at step %s; everything it set up was removed."
+I18N[gk_e_install_failed_left]="Installation stopped at step %s; not everything was removed — a rollback is needed."
+I18N[gk_e_rollback_failed]="Not everything was removed: %s."
+I18N[gk_e_internal]="goAmnezia pro internal error."
+I18N[gk_w_left]="Left on the server: %s."
+# Issuing and removing exits on the installed product (key-user-add, key-user-del)
+I18N[gk_u_add_ok]="Keys issued: %s, of them already existed: %s."
+I18N[gk_u_del_ok]="Users removed: %s, not found: %s."
+I18N[gk_u_add_failed]="Issuing keys stopped at step %s; the users created by this call were removed."
+I18N[gk_u_add_failed_left]="Issuing keys stopped at step %s; not all users created by this call were removed."
+I18N[gk_u_del_failed]="Removal stopped at step %s; the user may have been left disabled."
+I18N[gk_u_e_not_allowed]="Only users issued by key (name k-…) can be removed: %s is not one."
+I18N[gk_u_e_disabled]="User %s is disabled — no key issued. Enable the user and try again."
+I18N[gk_u_e_format]="Task not read: the input is not a UTF-8 JSON object up to 4 KB."

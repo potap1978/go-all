@@ -25,7 +25,7 @@
 
 set -uo pipefail
 
-GOINST_VERSION="1.2.8"
+GOINST_VERSION="1.3.4"
 GOINST_DIR="${GOINST_DIR:-/opt/go-installer}"
 GOINST_BIN="${GOINST_BIN:-/usr/local/bin/goinstall}"
 GOINST_BIN_ALIAS="${GOINST_BIN_ALIAS:-/usr/local/bin/go-installer}"
@@ -529,26 +529,41 @@ prod_version() {
 # Порядок осмысленный, а не алфавитный: сначала стабильная, потом
 # отладочная, потом остальные. Человек читает первую строку как
 # «обычный выбор».
-# Оставляем только два уровня: стабильный и отладочный. Остальное в
+# Оставляем три уровня: стабильный, предвыпускной (test, с 1.3.1 — решение
+# владельца 11.11) и отладочный. Остальное в
 # репозиториях — рабочие ветки авторов (`rc1`, `alfa-v2`, `v2.4-menu`,
 # `backup/pre-v2.5`, `claude/*`), и предлагать их оператору незачем: он
 # выбирает не место разработки, а зрелость кода. Динамика здесь в том,
 # СУЩЕСТВУЕТ ли ветка: у goDNS `main` появилась, у goWARP `dev` нет.
 # Кому нужна своя — задаёт GOINST_REFS_<id>.
 refs_sort() {
-    local b stable="" dev="" out
+    local b stable="" tst="" dev="" out
     while read -r b; do
         [ -n "$b" ] || continue
         case "$b" in
             main|master) stable="$b" ;;
+            test)        tst="$b" ;;
             dev|develop) dev="$b" ;;
         esac
     done
-    out="${stable:+$stable }${dev:+$dev}"
+    out="${stable:+$stable }${tst:+$tst }${dev:+$dev}"
     printf '%s' "${out% }"
 }
+# Список в прежнем виде, без test: его читают серверы на 1.2.6 — и из сводки
+# клуба, и из кеша после возврата на прежнюю версию. У них вторая ветка —
+# это «отладочная», а своё обновление — «самое новое из всех веток»: test в
+# этом списке увёл бы весь клуб на предвыпускную ветку.
+refs_legacy() {
+    local r out=""
+    for r in $1; do [ "$r" = test ] || out="${out:+$out }$r"; done
+    printf '%s' "$out"
+}
+# Стабильная ли ветка: с неё ставят без лишнего вопроса.
+ref_stable() { case "$1" in main|master) return 0 ;; esac; return 1; }
 
-# Список веток кладём в тот же кеш, что и версии: ключ «<id>.@refs».
+# Список веток кладём в тот же кеш, что и версии. Ключей два: «<id>.@refs» —
+# прежний вид (стабильная и отладочная), по его сроку решается, пора ли
+# спрашивать; «<id>.@branches» — полный список с test, его читает prod_refs.
 refs_fetch_one() {
     # B+ монорепо: набор веток статический (см. prod_refs).
     return 0
@@ -571,25 +586,47 @@ refs_fetch_one_real() {
         rm -f "$tmp"
     fi
     names=$(printf '%s\n' "$names" | refs_sort)
-    ver_cache_write "$id" "@refs" "$names"
+    ver_cache_write "$id" "@branches" "$names"
+    ver_cache_write "$id" "@refs" "$(refs_legacy "$names")"
     return 0
 }
 
 # prod_refs <id> — что спрашивать и что показывать. Порядок источников:
 # заданное человеком, узнанное у GitHub, и лишь потом запасной список для
 # случая «сети нет, ключа нет».
+# Запасной список — стабильная ветка и та, с которой продукт стоит: до 1.3.1
+# здесь было «main dev», то есть ветка, которой у продукта может и не быть
+# (у goWARP pro её нет). Ветку стоящего берём у него самого; goKaskad pro 3
+# свою сверяет со списком веток — на время этой сверки список полный
+# (_REFS_FALLBACK), иначе вызов ушёл бы сам в себя.
 prod_refs() {
-    local v="GOINST_REFS_$1" cached
+    local v="GOINST_REFS_$1" cached inst
     if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return 0; fi
-    # B+ монорепо: main всегда, dev — только у продуктов, у кого каталог dev/ есть.
+    # B+ монорепо: набор веток статический — main всегда, dev — только у продуктов,
+    # у кого каталог dev/ есть. refs_fetch_one() в монорепо не опрашивает GitHub.
     case "$1" in
         gotelegram|godns|gokaskad|goamnezia) printf 'main dev'; return 0 ;;
         govless|gowarp)                    printf 'main';     return 0 ;;
     esac
+    if cached=$(ver_cache_get "$1" "@branches") && [ -n "$cached" ]; then
+        printf '%s' "$cached"; return 0
+    fi
     if cached=$(ver_cache_get "$1" "@refs") && [ -n "$cached" ]; then
         printf '%s' "$cached"; return 0
     fi
-    printf 'main'
+    [ -z "${_REFS_FALLBACK:-}" ] || { printf 'main test dev'; return 0; }
+    inst=$(_REFS_FALLBACK=1; prod_installed_ref "$1" 2>/dev/null) || inst=""
+    case "$inst" in
+        ''|main|-*|*[!A-Za-z0-9._/-]*) printf 'main' ;;
+        *) printf 'main %s' "$inst" ;;
+    esac
+}
+# Список веток узнан (задан человеком или получен от GitHub), а не запасной.
+prod_refs_known() {
+    local v="GOINST_REFS_$1" cached
+    [ -n "${!v:-}" ] && return 0
+    cached=$(ver_cache_get "$1" "@branches") && [ -n "$cached" ] && return 0
+    cached=$(ver_cache_get "$1" "@refs") && [ -n "$cached" ]
 }
 
 # Сколько веток опрашиваем на версию. Репозиторий с десятком веток иначе
@@ -907,9 +944,14 @@ port_holders() {
     fi
     [ "$found" -eq 1 ] && return 0
     # Слушателя нет — порт всё ещё может держать контейнер через DNAT.
-    name=$(_docker_holder "$proto" "$port") || return 0
-    [ -n "$name" ] || return 0
-    printf 'docker:%s||%s|0.0.0.0\n' "$name" "$(container_product "$name")"
+    if name=$(_docker_holder "$proto" "$port") && [ -n "$name" ]; then
+        printf 'docker:%s||%s|0.0.0.0\n' "$name" "$(container_product "$name")"
+        return 0
+    fi
+    # …или он записан в реестре портов (К11.2): хозяин выбрал его, а
+    # слушателя пока не видно (перенаправления SSH, служба лежит).
+    name=$(reg_owner "$proto" "$port") || return 0
+    printf 'registry:%s||%s|0.0.0.0\n' "$name" "$name"
 }
 
 _docker_holder() {
@@ -2422,10 +2464,114 @@ prod_installed_ref() {
 ref_kind() {
     case "$1" in
         main|master) bi "стабильная" "stable" ;;
-        dev)         bi "экспериментальная" "experimental" ;;
+        test)        bi "предвыпускная проверка" "pre-release check" ;;
+        dev|develop) bi "разработка" "development" ;;
         rc*)         bi "предрелизная" "release candidate" ;;
         *)           printf '' ;;
     esac
+}
+
+# Ветка по умолчанию: та, с которой продукт стоит (если она есть в списке),
+# иначе первая в списке — стабильная. На неё ставится курсор выбора, в ней
+# идёт обновление стоящего, её версию показывает меню.
+prod_default_ref() {
+    local id="$1" inst r first=""
+    inst=$(prod_installed_ref "$id" 2>/dev/null) || inst=""
+    for r in $(prod_refs "$id"); do
+        [ -n "$first" ] || first="$r"
+        if [ -n "$inst" ] && [ "$r" = "$inst" ]; then printf '%s' "$r"; return 0; fi
+    done
+    [ -n "$first" ] || return 1
+    printf '%s' "$first"
+}
+
+# ref_risky <id> <ветка> — нужен ли вопрос с ответом «Нет» по умолчанию
+# (решение владельца 11.11: test штатным пунктом, но со сниженным риском).
+# Да — когда ставят с нестабильной ветки или переходят на неё. Нет — у
+# стабильной и у обновления в той же ветке, с которой продукт уже стоит
+# (goKaskad pro 3 живёт в dev: вопрос с «Нет» на каждом обновлении приучил бы
+# жать «Да» не глядя). Стабильной ветки у продукта нет вовсе — выбирать не из
+# чего, и лишний вопрос ничего не бережёт.
+ref_risky() {
+    local inst=""
+    if prod_installed "$1" && ! prod_free_edition "$1" >/dev/null 2>&1; then
+        inst=$(prod_installed_ref "$1" 2>/dev/null) || inst=""
+    fi
+    _ref_risky "$2" "$(prod_refs "$1")" "$inst"
+}
+# Само правило — без обращений к системе: «Аркада» зовёт его со своей модели
+# (экран только показывает, второй копии правила нет).
+_ref_risky() {  # _ref_risky <ветка> "<список веток>" <ветка стоящего или пусто>
+    local r has=""
+    ref_stable "$1" && return 1
+    for r in $2; do ref_stable "$r" && has=1; done
+    [ -n "$has" ] || return 1
+    [ -n "$3" ] && [ "$3" = "$1" ] && return 1
+    return 0
+}
+
+# ref_change_note <id> <ветка> → REF_NOTE: «сейчас: … → станет: …» для
+# стоящего продукта, пусто — если он не стоит (или стоит бесплатная версия:
+# её ветка и номер — не pro). REF_DOWN=1 — версия станет ниже. Пишет в
+# переменные, а не в stdout: из $(…) признак понижения не вернулся бы.
+REF_NOTE=""; REF_DOWN=""
+ref_change_note() {
+    local id="$1" ref="$2" cur curv newv
+    REF_NOTE=""; REF_DOWN=""
+    prod_installed "$id" || return 0
+    prod_free_edition "$id" >/dev/null 2>&1 && return 0
+    cur=$(prod_installed_ref "$id" 2>/dev/null) || cur=""
+    curv=$(prod_version "$id" 2>/dev/null) || curv=""
+    newv=$(ver_cache_get "$id" "$ref") || newv=""
+    _ref_change "$ref" "$newv" "$cur" "$curv"
+}
+# Сама строка — по готовым данным (её же зовёт «Аркада» со своей модели).
+_ref_change() {  # _ref_change <ветка> <её версия> <ветка стоящего или пусто> <версия стоящего>
+    local ref="$1" newv="$2" cur="$3" curv="$4"
+    REF_NOTE=""; REF_DOWN=""
+    case "$newv" in '?'|'—') newv="" ;; esac
+    case "$curv" in '?'|'—') curv="" ;; esac
+    if [ -n "$curv" ] && [ -n "$newv" ] && ver_newer "$newv" "$curv"; then REF_DOWN=1; fi
+    # Обновление в той же ветке без понижения — не переход: ветку и версию
+    # называет сам вопрос, вторая строка о том же только шумела бы.
+    [ "$cur" = "$ref" ] && [ -z "$REF_DOWN" ] && return 0
+    [ -n "$cur" ] || cur=$(bi "ветка не записана" "branch not recorded")
+    REF_NOTE="$(bi "сейчас" "now"): ${cur}${curv:+ ${curv}} → $(bi "станет" "after"): ${ref}${newv:+ ${newv}}"
+    return 0
+}
+# Напечатать её перед запуском: понижение версии — отдельным словом и как
+# замечание, а не как справка.
+ref_change_say() {
+    ref_change_note "$1" "$2"
+    [ -n "$REF_NOTE" ] || return 0
+    if [ -n "$REF_DOWN" ]; then warn "${REF_NOTE} — $(bi "понижение версии" "version downgrade")"
+    else say "$REF_NOTE"; fi
+}
+# Слова о нестабильной ветке перед вопросом с «Нет» по умолчанию.
+ref_risk_say() {
+    local kind; kind=$(ref_kind "$1")
+    warn "$(bi "Ветка ${1}${kind:+ — ${kind}}: не стабильная. Enter — отказ, для согласия нажмите 1." "Branch ${1}${kind:+ — ${kind}}: not the stable one. Enter declines, press 1 to agree.")"
+}
+# ref_headless <id> → REF. Без терминала ветку не спрашивают и не угадывают:
+# та, с которой продукт стоит (это не переход), иначе стабильная. На
+# нестабильную без терминала — только явным словом в команде.
+ref_headless() {
+    local id="$1" inst="" r why
+    REF=""
+    if prod_installed "$id" && inst=$(prod_installed_ref "$id" 2>/dev/null); then
+        for r in $(prod_refs "$id"); do [ "$r" = "$inst" ] && REF="$r"; done
+    fi
+    why=$(bi "с неё продукт стоит" "the product is installed from it")
+    if [ -z "$REF" ]; then
+        for r in $(prod_refs "$id"); do if ref_stable "$r"; then REF="$r"; break; fi; done
+        why=$(bi "стабильная" "stable")
+    fi
+    if [ -z "$REF" ]; then
+        err "$(bi "Терминала нет, а стабильной ветки у $(prod_name "$id") не видно (есть: $(prod_refs "$id")). Назовите ветку в команде: goinstall --install ${id} [режим] <ветка>." "No terminal, and $(prod_name "$id") shows no stable branch (available: $(prod_refs "$id")). Name the branch in the command: goinstall --install ${id} [mode] <branch>.")"
+        return 1
+    fi
+    say "$(bi "Ветка" "Branch"): ${BOLD}${REF}${NC} — ${why}; $(bi "терминала нет, вопроса не будет. Другая — словом в команде." "no terminal, not asking. Another one — as a word in the command.")"
+    return 0
 }
 
 # Опрос «удался» не тогда, когда curl вернул 0, а тогда, когда на руках есть
@@ -2434,9 +2580,16 @@ _ver_mark_ok() {
     local id
     VER_NET_OK="no"
     for id in "$@"; do
-        if prod_best_remote "$id" >/dev/null 2>&1; then VER_NET_OK="yes"; return 0; fi
+        if _ver_any "$id"; then VER_NET_OK="yes"; return 0; fi
     done
     return 0
+}
+_ver_any() {
+    local ref v
+    for ref in $(prod_refs "$1"); do
+        v=$(ver_cache_get "$1" "$ref") && [ -n "$v" ] && return 0
+    done
+    return 1
 }
 
 # versions_fetch [id…] — опросить всё, чего нет в свежем кеше. Запросы идут
@@ -2558,18 +2711,15 @@ ver_newer() {
     [ "$top" = "$b" ]
 }
 
-# Лучшее, что нашли по веткам: печатает "ветка версия". При равных версиях
-# на разных ветках побеждает первая в списке — он идёт от стабильной к
-# отладочной.
+# Что даст выбор по умолчанию: печатает "ветка версия". У стоящего продукта
+# это его ветка, у не стоящего — стабильная. До 1.3.1 бралась самая новая из
+# всех веток: с test в списке меню обещало бы «↑ test …» серверу на main, а
+# Enter в выборе ветки давал main — обещание и дело расходились.
 prod_best_remote() {
-    local id="$1" ref v best_v="" best_ref=""
-    for ref in $(prod_refs "$id"); do
-        v=$(ver_cache_get "$id" "$ref") || continue
-        [ -n "$v" ] || continue
-        if [ -z "$best_v" ] || ver_newer "$best_v" "$v"; then best_v="$v"; best_ref="$ref"; fi
-    done
-    [ -n "$best_v" ] || return 1
-    printf '%s %s' "$best_ref" "$best_v"
+    local id="$1" ref v
+    ref=$(prod_default_ref "$id") || return 1
+    v=$(ver_cache_get "$id" "$ref") && [ -n "$v" ] || return 1
+    printf '%s %s' "$ref" "$v"
 }
 
 # ── своя версия и обновление самого себя ────────────────────────────────
@@ -2579,20 +2729,29 @@ prod_best_remote() {
 SELF_ID="@self"
 
 self_refs() {
-    local cached saved
+    local cached="" saved
     if [ -n "${GOINST_SELF_REFS:-}" ]; then printf '%s' "$GOINST_SELF_REFS"; return 0; fi
-    cached=$(ver_cache_get "$SELF_ID" "@refs") && [ -n "$cached" ] || cached="$GOINST_SELF_REF"
-    # Ветка, из которой ставился goinstall (self_ref_remember), — к main и dev.
-    if saved=$(self_ref_saved) && ! grep -qxF -- "$saved" <<<"$cached"; then cached="${cached}"$'\n'"${saved}"; fi
+    cached=$(ver_cache_get "$SELF_ID" "@branches") || cached=""
+    [ -n "$cached" ] || cached=$(ver_cache_get "$SELF_ID" "@refs") || cached=""
+    [ -n "$cached" ] || cached="$GOINST_SELF_REF"
+    # Своя ветка (self_ref_remember) — к main, test и dev, если она не из них.
+    if saved=$(self_ref_saved); then
+        case " ${cached} " in *" ${saved} "*) ;; *) cached="${cached}"$'\n'"${saved}" ;; esac
+    fi
     printf '%s' "$cached"
 }
+# Своя ветка: запомненная, иначе GOINST_SELF_REF (main). Обновление идёт
+# ТОЛЬКО в ней (решение владельца 11.11): до 1.3.1 бралась самая новая из
+# всех веток, и с test в списке весь клуб уехал бы на предвыпускную.
+self_own_ref() { self_ref_saved || printf '%s' "$GOINST_SELF_REF"; }
 
 # ── своя ветка ──────────────────────────────────────────────────────────
 # Из `bash <(curl …/test-shield/go-installer.sh)` скрипт не знает, из какой
 # ветки его скачали, а self_install ставил в goinstall GOINST_SELF_REF
 # (main) — другую версию, и защите нечего было дать таймеру (живой сервер,
 # 03.11.2026). Теперь ветку этой версии ищут (self_ref_find), а найденную
-# запоминают: self_refs предлагает её обновлениям наравне с main и dev.
+# запоминают: с 1.3.1 обновление идёт только в ней (self_own_ref), а выбор
+# другой ветки — отдельный пункт «Ветка goInstaller» (self_refs — его список).
 SELF_REF_FILE="${GOINST_SELF_REF_FILE:-${GOINST_DIR}/.self-ref}"
 SELF_REF_HIT=""                                  # ветка этой версии, найденная в этом запуске
 SELF_FIND_MAX="${GOINST_SELF_FIND_MAX:-30}"      # веток в поиске, не больше
@@ -2611,20 +2770,22 @@ self_ref_saved() {
     _self_ref_ok "$r" || return 1
     printf '%s' "$r"
 }
-# main и dev опрашиваются и так: их не запоминаем, прежняя запись стирается.
+# Ветка по умолчанию (main) — это отсутствие записи: прежняя стирается.
+# Любая другая, и dev с test тоже, запоминается: с 1.3.1 обновление идёт
+# только в своей ветке, и «не запомнили dev» значило бы «вернулись на main».
 self_ref_remember() {
-    case "$1" in
-        main|dev|"$GOINST_SELF_REF") rm -f "$SELF_REF_FILE" 2>/dev/null ;;
-        *) _self_ref_ok "$1" || return 0
-           mkdir -p "$(dirname "$SELF_REF_FILE")" 2>/dev/null
-           printf '%s\n' "$1" > "$SELF_REF_FILE" 2>/dev/null ;;
-    esac
+    if [ "$1" = "$GOINST_SELF_REF" ]; then rm -f "$SELF_REF_FILE" 2>/dev/null; return 0; fi
+    _self_ref_ok "$1" || return 0
+    mkdir -p "$(dirname "$SELF_REF_FILE")" 2>/dev/null
+    printf '%s\n' "$1" > "$SELF_REF_FILE" 2>/dev/null
     return 0
 }
 # main догнал ветку, из которой ставился goinstall (решение владельца 04.11:
 # апрув → тест-ветка → main): версия main не ниже и стоящей, и лежащей в
-# запомненной ветке — запись стирается, дальше обновления идут из main и dev,
-# сервер не остаётся на тестовой ветке. Стоящая или ветка новее main — запись
+# запомненной ветке — запись стирается, дальше обновления идут из main,
+# сервер не остаётся на тестовой ветке. С 1.3.1 так же возвращается и ветка,
+# выбранная человеком в пункте «Ветка goInstaller» (test, dev): об этом ему
+# сказано при выборе. Стоящая или ветка новее main — запись
 # остаётся (REVIEW-8 №1: main принял 1.2.5, а в ветке уже 1.2.6). Версии
 # ветки нет (сбой пробы пишет пустую) — запись тоже остаётся: сбой ветку не
 # отменяет, а удалённую ветку забывает self_fetch_versions по списку веток.
@@ -2668,7 +2829,11 @@ self_fetch_versions() {
             fi
             [ "$rc" -eq 2 ] && ver_cache_touch "$SELF_ID" "@refs"
         fi
-        [ "${rc:-0}" -eq 2 ] || ver_cache_write "$SELF_ID" "@refs" "$(printf '%s\n' "$names" | refs_sort)"
+        if [ "${rc:-0}" -ne 2 ]; then
+            local sorted; sorted=$(printf '%s\n' "$names" | refs_sort)
+            ver_cache_write "$SELF_ID" "@branches" "$sorted"
+            ver_cache_write "$SELF_ID" "@refs" "$(refs_legacy "$sorted")"
+        fi
         # Запомненной ветки в репозитории больше нет — и опрашивать нечего.
         local saved
         if [ -n "$names" ] && saved=$(self_ref_saved) && ! grep -qxF -- "$saved" <<<"$names"; then rm -f "$SELF_REF_FILE" 2>/dev/null; fi
@@ -2699,16 +2864,15 @@ self_fetch_versions() {
     return 0
 }
 
-# Лучшее, что лежит в ветках самого установщика: "ветка версия".
+# Что лежит в СВОЕЙ ветке установщика: "ветка версия". Из неё строится всё
+# «есть новее»: пункт «u», экран «Аркады», сводка при входе. Чужие ветки
+# сюда не заглядывают — на другую переходят только выбором человека
+# (пункт «Ветка goInstaller») или словом в `--self-update <ветка>`.
 self_best() {
-    local ref v best_v="" best_ref=""
-    for ref in $(self_refs); do
-        v=$(ver_cache_get "$SELF_ID" "$ref") || continue
-        [ -n "$v" ] || continue
-        if [ -z "$best_v" ] || ver_newer "$best_v" "$v"; then best_v="$v"; best_ref="$ref"; fi
-    done
-    [ -n "$best_v" ] || return 1
-    printf '%s %s' "$best_ref" "$best_v"
+    local ref v
+    ref=$(self_own_ref)
+    v=$(ver_cache_get "$SELF_ID" "$ref") && [ -n "$v" ] || return 1
+    printf '%s %s' "$ref" "$v"
 }
 
 # ── сводка версий для всего клуба ──────────────────────────────────────
@@ -2727,6 +2891,11 @@ self_best() {
 #   generated=<unix-время сборки>
 #   <id> @refs <ветки через пробел>
 #   <id> <ветка> <версия или -> <хеш коммита или ->
+# Строка @refs — в прежнем виде, без test (refs_legacy): сводку читают и
+# серверы на 1.2.6, а у них вторая ветка из @refs встаёт слотом «dev», и
+# своё обновление они берут «самое новое из @refs». Версии test идут
+# обычными строками — прежний код их принимает и только кладёт в кеш, а
+# новый по такой строке (версия не «-») узнаёт, что ветка test есть.
 DIGEST_REF="${GOINST_DIGEST_REF:-versions}"
 DIGEST_PATH="versions.txt"
 # Actions публикует сводку при изменениях, а без них — если прошлой больше
@@ -2738,7 +2907,7 @@ DIGEST_MAX_AGE="${GOINST_DIGEST_MAX_AGE:-43200}"
 # если хоть у одного продукта не видно веток: полсводки хуже старой, и
 # Actions тогда не публикует ничего.
 digest_build() {
-    local id ref v sha rest refs bad=0
+    local id ref v sha rest refs all bad=0
     if [ -z "${TOKEN:-}" ]; then err "$(bi "Нет ключа: сводку собрать нечем (GH_TOKEN)." "No key: nothing to build the digest with (GH_TOKEN).")"; return 1; fi
     VER_TTL=0
     versions_fetch >/dev/null
@@ -2750,8 +2919,10 @@ digest_build() {
             err "$(bi "${id}: веток не видно — у ключа нет доступа или GitHub не ответил." "${id}: no branches visible — the key has no access or GitHub did not answer.")"
             bad=1; continue
         fi
-        printf '%s @refs %s\n' "$id" "$refs"
-        for ref in $refs; do
+        printf '%s @refs %s\n' "$id" "$(refs_legacy "$refs")"
+        all=$(ver_cache_get "$id" "@branches") || all=""
+        [ -n "$all" ] || all="$refs"
+        for ref in $all; do
             v=$(ver_cache_get "$id" "$ref") || v=""
             sha=""; read -r sha rest < "$(_ver_cache_file "$id" "$ref").sha" 2>/dev/null || sha=""
             printf '%s %s %s %s\n' "$id" "$ref" "${v:--}" "${sha:--}"
@@ -2802,17 +2973,39 @@ digest_apply() {
         case "$seen" in *" $id "*) ;; *) return 1 ;; esac
     done
     mkdir -p "$VER_CACHE" 2>/dev/null || return 1
+    # Полный список веток (@branches) собирается из строки @refs и строки
+    # версии test: ветка test есть, когда у неё названа версия.
+    local -A dg_refs=() dg_test=()
     for l in "${mine[@]}"; do
         read -r id ref rest <<<"$l"
-        if [ "$ref" = "@refs" ]; then ver_cache_write "$id" "@refs" "$rest"; continue; fi
+        if [ "$ref" = "@refs" ]; then
+            dg_refs[$id]=$(refs_legacy "$rest")
+            ver_cache_write "$id" "@refs" "${dg_refs[$id]}"; continue
+        fi
         read -r v sha <<<"$rest"
         [ "$v" = - ] && v=""
+        [ "$ref" = test ] && [ -n "$v" ] && dg_test[$id]=1
         ver_cache_write "$id" "$ref" "$v"
         # Хеш с версией — тот же кеш, что у прямого опроса: следующий прямой
         # вопрос по этому коммиту файл из ветки уже не качает.
         if [ "$sha" != - ] && [ -n "$v" ]; then printf '%s %s\n' "$sha" "$v" > "$(_ver_cache_file "$id" "$ref").sha" 2>/dev/null || true; fi
     done
+    for id in "${!dg_refs[@]}"; do
+        if [ -n "${dg_test[$id]:-}" ]; then ver_cache_write "$id" "@branches" "$(_refs_with_test "${dg_refs[$id]}")"
+        else ver_cache_write "$id" "@branches" "${dg_refs[$id]}"; fi
+    done
     return 0
+}
+# "main dev" → "main test dev": test — сразу за стабильной.
+_refs_with_test() {
+    local r out="" put=""
+    for r in $1; do
+        [ "$r" = test ] && continue
+        if [ -z "$put" ] && ! ref_stable "$r"; then out="${out:+$out }test"; put=1; fi
+        out="${out:+$out }$r"
+    done
+    [ -n "$put" ] || out="${out:+$out }test"
+    printf '%s' "$out"
 }
 
 # digest_fetch → 0 — кеш версий обновлён из сводки; 2 — лимит исчерпан;
@@ -2843,11 +3036,15 @@ digest_fetch() {
 self_update() {
     local ref="${1:-}" rv v tmp dest="$GOINST_BIN"
     osup_busy_refuse && return 1
+    # Имя ветки уходит в URL и в файл: чужой ввод — только простые знаки.
+    if [ -n "$ref" ] && ! _self_ref_ok "$ref"; then
+        err "$(bi "Имя ветки не годится: допустимы буквы, цифры, точка, дефис, подчёркивание и косая черта." "Bad branch name: letters, digits, dot, hyphen, underscore and slash only.")"
+        return 64
+    fi
     ensure_token || return 1
     self_fetch_versions
-    if [ -z "$ref" ]; then
-        if rv=$(self_best); then ref="${rv%% *}"; else ref="$GOINST_SELF_REF"; fi
-    fi
+    # Ветка не названа — своя: запомненная, иначе main. Не «самая новая».
+    [ -n "$ref" ] || ref=$(self_own_ref)
     v=$(ver_cache_get "$SELF_ID" "$ref") || v=""
     say "$(bi "Обновляю goInstaller из ветки" "Updating goInstaller from branch") ${ref}${v:+ (${v})}…"
     tmp=$(mktemp "${TMPDIR:-/tmp}/goinst-new.XXXXXX") || return 1
@@ -2862,6 +3059,66 @@ self_update() {
     self_ref_remember "$ref"
     ok "$(bi "Обновлено. Запустите goinstall заново." "Updated. Start goinstall again.")"
     shield_self_update_note "$dest"
+    return 0
+}
+
+# self_branch_flow — пункт «Ветка goInstaller» нумерованного меню: выбрать
+# ветку, в которой goInstaller живёт дальше. rc 0 — скрипт на диске заменён
+# (меню пора закрыть), 1 — ничего не менялось.
+self_branch_flow() {
+    local refs=() own r i=0 c v kind kw=0 kl mark pick pv def=y
+    ensure_token || return 1
+    self_fetch_versions
+    own=$(self_own_ref)
+    read -r -a refs <<<"$(self_refs | tr '\n' ' ')"
+    echo "" >&2
+    if [ "${#refs[@]}" -le 1 ]; then
+        say "$(bi "Ветка goInstaller" "goInstaller branch"): ${BOLD}${own}${NC} — $(bi "другие GitHub не назвал, выбирать не из чего" "GitHub named no others, nothing to choose from")"
+        echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true
+        return 1
+    fi
+    echo -e "  $(bi "В какой ветке жить goInstaller? Обновления идут только в ней." "Which branch should goInstaller follow? Updates come only from it.")" >&2
+    for r in "${refs[@]}"; do kl=$(str_len "$(ref_kind "$r")"); [ "$kl" -gt "$kw" ] && kw="$kl"; done
+    for r in "${refs[@]}"; do
+        i=$((i+1))
+        v=$(ver_cache_get "$SELF_ID" "$r") || v=""
+        kind=$(pad_to "$(ref_kind "$r")" "$kw")
+        mark=""
+        [ "$r" = "$own" ] && mark=" ${DIM}· $(bi "сейчас на ней" "current"), ${GOINST_VERSION}${NC}"
+        [ -n "$v" ] || v="${DIM}$(bi "версия не получена" "version unknown")${NC}"
+        printf "  ${CYAN}%d)${NC} %-7s ${DIM}%s${NC}  %b%b\n" "$i" "$r" "$kind" "$v" "$mark" >&2
+    done
+    echo -e "  ${DIM}$(bi "Enter — оставить" "Enter keeps"): ${own}${NC}" >&2
+    read_line c || return 1
+    [ -n "$c" ] || return 1
+    case "$c" in
+        [0-9]*) [ "$c" -ge 1 ] && [ "$c" -le "${#refs[@]}" ] || { warn "$(bi "Неверный ввод." "Invalid input.")"; return 1; } ;;
+        *) warn "$(bi "Неверный ввод." "Invalid input.")"; return 1 ;;
+    esac
+    pick="${refs[$((c-1))]}"
+    pv=$(ver_cache_get "$SELF_ID" "$pick") || pv=""
+    if [ -z "$pv" ]; then
+        warn "$(bi "Версия ветки ${pick} не получена (GitHub не ответил) — переход отменён." "The version on branch ${pick} is unknown (GitHub did not answer) — not switching.")"
+        echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true
+        return 1
+    fi
+    if [ "$pick" = "$own" ] && ! ver_newer "$GOINST_VERSION" "$pv"; then
+        say "$(bi "goInstaller уже на ветке ${pick}, новее в ней нет." "goInstaller is already on branch ${pick}, nothing newer there.")"
+        echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true
+        return 1
+    fi
+    echo "" >&2
+    if ver_newer "$pv" "$GOINST_VERSION"; then
+        warn "$(bi "сейчас" "now"): ${own} ${GOINST_VERSION} → $(bi "станет" "after"): ${pick} ${pv} — $(bi "понижение версии" "version downgrade")"
+    else
+        say "$(bi "сейчас" "now"): ${own} ${GOINST_VERSION} → $(bi "станет" "after"): ${pick} ${pv}"
+    fi
+    if _ref_risky "$pick" "${refs[*]}" "$own"; then
+        def=n; ref_risk_say "$pick"
+        say "$(bi "Когда ${GOINST_SELF_REF} догонит эту ветку по версии, обновления вернутся на ${GOINST_SELF_REF}." "Once ${GOINST_SELF_REF} catches up with this branch, updates return to ${GOINST_SELF_REF}.")"
+    fi
+    confirm "$(bi "Перевести goInstaller на ветку" "Switch goInstaller to branch") ${pick}, ${pv}?" "$def" || return 1
+    self_update "$pick" || true
     return 0
 }
 
@@ -3486,7 +3743,7 @@ _menu_restore() { printf '\033[?25h\n'; }
 _menu_ru_key() {
     case "$KEY" in
         з|З) KEY=p ;; к|К) KEY=r ;; д|Д) KEY=l ;; г|Г) KEY=u ;; й|Й) KEY=quit ;;
-        с|С) KEY=c ;; ф|Ф) KEY=a ;; щ|Щ) KEY=o ;; ы|Ы) KEY=s ;;
+        с|С) KEY=c ;; ф|Ф) KEY=a ;; щ|Щ) KEY=o ;; ы|Ы) KEY=s ;; л|Л) KEY=k ;; у|У) KEY=e ;;
     esac
 }
 
@@ -3676,10 +3933,16 @@ ask_ref() {
     read -r -a refs <<<"$(prod_refs "$id")"
     if [ "${#refs[@]}" -eq 0 ]; then REF=$(prod_ref "$id"); return 0; fi
     # Одна ветка — выбирать не из чего, но сказать какая всё равно надо.
+    # Список веток GitHub не назвал — так и сказать: «другой нет» было бы
+    # утверждением о продукте, а известно только, что ответа нет.
     if [ "${#refs[@]}" -eq 1 ]; then
         REF="${refs[0]}"
         v=$(ver_cache_get "$id" "$REF") || v=""
-        say "$(bi "Ветка" "Branch"): ${BOLD}${REF}${NC}${v:+ ${v}} $(kind=$(ref_kind "$REF"); [ -n "$kind" ] && printf '(%s)' "$kind") — $(bi "другой у этого продукта нет" "the product has no other")"
+        if prod_refs_known "$id"; then
+            say "$(bi "Ветка" "Branch"): ${BOLD}${REF}${NC}${v:+ ${v}} $(kind=$(ref_kind "$REF"); [ -n "$kind" ] && printf '(%s)' "$kind") — $(bi "другой у этого продукта нет" "the product has no other")"
+        else
+            say "$(bi "Ветка" "Branch"): ${BOLD}${REF}${NC}${v:+ ${v}} $(kind=$(ref_kind "$REF"); [ -n "$kind" ] && printf '(%s)' "$kind") — $(bi "список веток GitHub не назвал, другие не предлагаю" "GitHub did not name the branches, not offering others")"
+        fi
         return 0
     fi
 
@@ -3698,11 +3961,15 @@ ask_ref() {
 
     echo ""
     echo -e "  $(bi "С какой ветки ставить?" "Which branch to install from?")"
+    # Пометки разной длины («стабильная», «предвыпускная проверка»): колонку
+    # версий ровняем по самой длинной, в символах.
+    local kw=0 kl
+    for r in "${refs[@]}"; do kl=$(str_len "$(ref_kind "$r")"); [ "$kl" -gt "$kw" ] && kw="$kl"; done
     i=0
     for r in "${refs[@]}"; do
         i=$((i+1))
         v=$(ver_cache_get "$id" "$r") || v=""
-        kind=$(ref_kind "$r")
+        kind=$(pad_to "$(ref_kind "$r")" "$kw")
         mark=""
         if [ -n "$v" ] && [ -n "$inst" ] && ver_newer "$inst" "$v"; then
             mark=" ${GREEN}$(bi "новее установленной" "newer than installed") ${inst}${NC}"
@@ -3715,9 +3982,11 @@ ask_ref() {
             if [ "$VER_NET_OK" = "yes" ]; then v="${DIM}$(bi "не ответила" "no answer")${NC}"
             else v="${DIM}$(bi "версия не спрошена" "version not fetched")${NC}"; fi
         fi
-        printf "  ${CYAN}%d)${NC} %-6s ${DIM}%s${NC}  %b%b\n" "$i" "$r" "$kind" "$v" "$mark"
+        [ -n "$def" ] && [ "$r" = "$def" ] && mark="${mark} ${DIM}· $(bi "сейчас стоит с неё" "installed from it now")${NC}"
+        printf "  ${CYAN}%d)${NC} %-7s ${DIM}%s${NC}  %b%b\n" "$i" "$r" "$kind" "$v" "$mark"
     done
-    [ -n "$def" ] && echo -e "  ${DIM}$(bi "Enter — оставить ту, с которой стоит" "Enter keeps the branch it is installed from"): ${refs[$((defidx-1))]}${NC}"
+    if [ -n "$def" ]; then echo -e "  ${DIM}$(bi "Enter — оставить ту, с которой стоит" "Enter keeps the branch it is installed from"): ${refs[$((defidx-1))]}${NC}"
+    else echo -e "  ${DIM}Enter — ${refs[0]}${NC}"; fi
     read_line c || return 1
     [ -z "$c" ] && c="$defidx"
     case "$c" in
@@ -3785,14 +4054,19 @@ install_flow() {
     ask_ref "$id" || return 0
     echo ""
     local vsel; vsel=$(ver_cache_get "$id" "$REF") || vsel=""
+    # Что изменится — до вопроса: «сейчас → станет», понижение версии словом.
+    ref_change_say "$id" "$REF"
+    # Нестабильная ветка — тот же вопрос, но Enter отвечает «Нет».
+    local cdef=y
+    if ref_risky "$id" "$REF"; then cdef=n; ref_risk_say "$REF"; fi
     # Без цветов: приглашение печатает `read -p`, а он escape-последовательности
     # НЕ разворачивает — в проекте это литеральные строки для `echo -e`, и
     # человек увидел бы «\033[1mmain\033[0m» вместо жирного «main».
     local free; free=$(prod_installed "$id" && prod_free_edition "$id") || free=""
     if [ -n "$free" ]; then
-        confirm "$(bi "Поставить" "Install") $(prod_name "$id") $(bi "поверх" "over") ${free} — $(bi "ветка" "branch") ${REF}${vsel:+, ${vsel}}?" y || return 0
+        confirm "$(bi "Поставить" "Install") $(prod_name "$id") $(bi "поверх" "over") ${free} — $(bi "ветка" "branch") ${REF}${vsel:+, ${vsel}}?" "$cdef" || return 0
     else
-        confirm "$(bi "Запустить установщик" "Launch the installer") $(prod_name "$id") — $(bi "ветка" "branch") ${REF}${vsel:+, ${vsel}}?" y || return 0
+        confirm "$(bi "Запустить установщик" "Launch the installer") $(prod_name "$id") — $(bi "ветка" "branch") ${REF}${vsel:+, ${vsel}}?" "$cdef" || return 0
     fi
     run_product_installer "$id"; rc=$?
     echo ""
@@ -3960,7 +4234,7 @@ menu_items_main() {
     if [ "$VER_NET_TRIED" = "yes" ] || [ -n "$TOKEN" ]; then
         MENU_ITEMS+=("r|$(bi "Обновить сведения о версиях" "Refresh version info")|d:||$(bi "спросить GitHub заново" "ask GitHub again")")
     fi
-    # Своя версия — из ветки, как у продуктов. Пункт показываем, только
+    # Своя версия — из СВОЕЙ ветки, как у продуктов. Пункт показываем, только
     # когда в ветке действительно новее: предлагать обновление до того же
     # самого значит тратить время человека.
     local srv sref sver
@@ -3970,6 +4244,10 @@ menu_items_main() {
             MENU_ITEMS+=("u|$(bi "Обновить goInstaller" "Update goInstaller")|g:${sver} ↑||$(bi "ветка" "branch") ${sref}, $(bi "сейчас" "now") ${GOINST_VERSION}")
         fi
     fi
+    # Ветка самого goInstaller — выбор человека; обновления идут только в ней.
+    sref=$(self_own_ref)
+    if ref_stable "$sref"; then srv="d:${sref}"; else srv="y:${sref}"; fi
+    MENU_ITEMS+=("b|$(bi "Ветка goInstaller" "goInstaller branch")|${srv}||$(bi "main, test или dev — обновления идут в выбранной" "main, test or dev — updates follow the chosen one")")
     MENU_ITEMS+=("l|$(bi "Язык" "Language")|d:$(bi "русский" "English")||$(bi "сменить язык установщика" "change the installer language")")
     local cst="d:—"
     if comp_apt_ok && comp_apt_load >/dev/null 2>&1; then
@@ -4035,6 +4313,7 @@ main_menu() {
             p) show_ports; echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") "; read -r || true ;;
             r) versions_forget; ensure_token && { versions_fetch; self_fetch_versions; } ;;
             u) self_update; echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") "; read -r || true; return 0 ;;
+            b) if self_branch_flow; then echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") "; read -r || true; return 0; fi ;;
             l) lang_pick "$LANG_CODE" && lang_persist ;;
             c) components_menu ;;
             s) shield_menu ;;
@@ -4419,6 +4698,19 @@ goInstaller ${GOINST_VERSION}
                                   $(bi "защита от сканеров и ботов (списки AS_Network_List); код: 0 работает, 1 не работает, 3 не стоит; off и remove без терминала — только с --yes, иначе 64" "scanner and bot protection (AS_Network_List lists); rc: 0 working, 1 not working, 3 not installed; off and remove without a terminal need --yes, otherwise 64")
   goinstall --shield stats [24h|7d|30d|all] | stats top [24h|7d|30d|all] | stats size | stats reset [--yes]
                                   $(bi "статистика защиты: сканеры на входе и соединения к ВК на выходе; код 3 — статистики нет; reset без терминала — только с --yes, иначе 64" "protection statistics: scanners on the way in and connections to VK on the way out; rc 3 — no statistics; reset without a terminal needs --yes, otherwise 64")
+  goinstall --shield exclude add <$(bi "адрес|сеть" "address|network")> … | exclude del <$(bi "адрес|сеть|номер" "address|network|number")> … | exclude list
+                                  $(bi "исключения защиты (не блокируются никогда): проверка — как в меню, правила пересобираются сразу; адрес в сетях ВК — предупреждение о риске утечки IP; код: 0 сделано или уже так, 1 отказ, 2 не стоит, 3 ошибка, 64 неверный вызов" "protection exclusions (never blocked): checked as in the menu, the rules are rebuilt at once; an address in VK networks gets an IP leak risk warning; rc: 0 done or already so, 1 refused, 2 not installed, 3 error, 64 wrong call")
+  goinstall --shield vk casc all|direct
+                                  $(bi "узел goKaskad pro: ВК закрыт для клиентов каскада (all, по умолчанию) или только для прямого выхода (direct: ВК клиентов уйдёт через выходы AmneziaWG — риск утечки IP, если на выходе нет защиты goInstaller)" "a goKaskad pro node: VK closed for the cascade clients (all, default) or for the direct exit only (direct: the clients' VK goes through the AmneziaWG exits — an IP leak risk if an exit has no goInstaller protection)")
+  goinstall --shield check <$(bi "адрес" "address")> … | check --json <$(bi "адрес" "address")> …
+                                  $(bi "есть ли адрес в списке сканеров, в сетях ВК, в исключениях; --json — одной строкой JSON; код: 0 нигде, 1 найден, 2 защиты нет или выключена, 3 ошибка, 64 неверный вызов — подробно в README" "whether an address is in the scanner list, in VK networks, in the exclusions; --json — one JSON line; rc: 0 nowhere, 1 found, 2 no protection or it is off, 3 error, 64 wrong call — details in README")
+  goinstall --list --json | --ports --json
+                                  $(bi "то же одной строкой JSON (порты — с хозяином owner)" "the same as one JSON line (ports with their owner)")
+  goinstall --install-key check [--key-file <$(bi "файл" "file")>] [--pkg-dir <$(bi "каталог" "dir")>] --json
+  goinstall --install-key apply [--key-file <$(bi "файл" "file")>] --pkg-dir <$(bi "каталог" "dir")> [--result-file <$(bi "файл" "file")>] --json
+  goinstall --install-key rollback --iid <iid> --json
+  goinstall --install-key caps --json | user-add|user-del --product goamnezia|govless --json
+                                  $(bi "установка по ключу установки от узла Kaskad: без вопросов и без GitHub; ключ — из файла или первой строкой stdin; код: 0 ок, 2 отказ по ключу, 3 отказ по серверу или пакету, 4 сбой с откатом, 5 откат неполный, 64 неверный вызов, 75 занято" "install by an install key from a Kaskad node: no questions, no GitHub; the key comes from a file or the first stdin line; rc: 0 ok, 2 key refused, 3 server or package refused, 4 failed and rolled back, 5 rollback incomplete, 64 wrong call, 75 busy")
   goinstall --version
 
   id: ${PRODUCTS[*]}
@@ -5247,6 +5539,10 @@ SHIELD_REPO="C24Be/AS_Network_List"
 SHIELD_REF="main"
 SHIELD_PATH="blacklists"
 SHIELD_FILES=(blacklist-v4.txt blacklist-v6.txt blacklist-vk-v4.txt blacklist-vk-v6.txt blacklist_with_comments.txt)
+# Каталог со списками из пакета (установка по ключу установки): списки берутся
+# оттуда, а не с GitHub. Ставит только ik_step_shield, окружением не задаётся.
+_IK_SHIELD_LISTS=""
+_IK_NO_STATS_NOTE=""
 SHIELD_TABLE="goinstall_shield"
 SHIELD_TVK="TVK-AS"
 # Что не работает при закрытом ВК — по пункту на строку (решение владельца
@@ -5288,7 +5584,7 @@ SHIELD_MAX4=16384
 SHIELD_MAX6=16777216
 SHIELD_FLOOR4=1024
 SHIELD_FLOOR6=1048576
-SHIELD_SAID=""; SHIELD_ERR=""; SHIELD_LOCKN=0; SHIELD_LOCKFD=""; SHIELD_PROBS=(); SHS_ST=none; SHS_TEXT=""; SHS_WHY=""
+SHIELD_SAID=""; SHIELD_ERR=""; SHIELD_LOCKN=0; SHIELD_LOCKFD=""; SHIELD_PROBS=(); SHS_ST=none; SHS_TEXT=""; SHS_WHY=""; SHIELD_PEER=()
 SHIELD_VKERR=""; SHIELD_VKNONE=""; SHIELD_GH=(); SHIELD_GHMISS=""; SHIELD_GHNET=""; SHIELD_GHADDR=""
 
 _shield_paths() {
@@ -5328,6 +5624,9 @@ _shield_have_nft() {
 #       адресов; содержит — код 7 «hit <сеть> <адрес>» (адреса GitHub в
 #       списке ВК). Адрес внутри своего исключения не в счёт: исключения
 #       пропускает и цепочка ВК (@allow4/@allow6 раньше reject).
+#   casc <каталог> <scan 0|1> <vk 0|1> <адреса> <адрес…> — узлы каскада
+#       против наборов включённых частей, как их собирает render; печатает
+#       все попадания «scan|vk <сеть> <адрес>».
 #   tvk <файл> <имя> <scan4> <scan6> <куда4> <куда6> — сети блоков AS с этим
 #       именем (исключения по умолчанию), только пересекающие принятый список.
 #   addr <allow|block> <строка> <адреса> — ввод человека; печатает сеть.
@@ -5339,7 +5638,7 @@ _shield_have_nft() {
 _shield_py() {
     # umask 077: и shield.nft, и списки, и dropped — только для root.
     ( umask 077; exec python3 -I - "$@" ) <<'PY'
-import sys, re, ipaddress
+import sys, re, ipaddress, json
 RX = re.compile(r'^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$')
 TOK = re.compile(r'(?<![0-9A-Za-z:./])([0-9A-Fa-f:.]+/[0-9]{1,3})(?![0-9A-Za-z])')
 WIDE = {4: 8, 6: 16}
@@ -5481,6 +5780,151 @@ def cmd_hits(l4, l6, exf, *addrs):
                 fail(7, 'hit %s %s' % (n, a))
     print('ok')
 
+def cmd_casc(d, scan, vk, addrf, *addrs):
+    # Узлы каскада против наборов — как их собирает render: пропуск (служебные,
+    # адреса сервера, tvk, исключения) главнее; сети с адресом сервера и
+    # служебные render выкидывает (clean) — здесь тоже. Печатает все
+    # попадания: «scan|vk <сеть> <адрес>». Поиск — по длинам префиксов.
+    own = own_load(addrf)
+    L = {k: load(d + '/lists/' + k) for k in ('scan4', 'scan6', 'vk4', 'vk6', 'tvk4', 'tvk6')}
+    def idx(nets):
+        t = {}
+        for n in nets:
+            t.setdefault((n.version, n.prefixlen), set()).add(int(n.network_address))
+        return sorted(t.items(), key=lambda x: -x[0][1])
+    def find(t, a):
+        bits = a.max_prefixlen
+        for (ver, p), s in t:
+            if ver == a.version:
+                m = int(a) >> (bits - p) << (bits - p)
+                if m in s:
+                    return (ipaddress.IPv4Network if ver == 4 else ipaddress.IPv6Network)((m, p))
+        return None
+    allow = idx(SPECIAL[4] + SPECIAL[6] + [ipaddress.ip_network(a) for f in (4, 6) for a in own[f]]
+                + L['tvk4'] + L['tvk6'] + load(d + '/exclude'))
+    sets = []
+    if scan == '1':
+        sets.append(('scan', idx([n for n in L['scan4'] + L['scan6'] + load(d + '/block') if not why_bad(n, own)])))
+    if vk == '1':
+        sets.append(('vk', idx([n for n in L['vk4'] + L['vk6'] if not why_bad(n, own)])))
+    for s in addrs:
+        try:
+            a = ipaddress.ip_address(s.strip())
+        except ValueError:
+            continue
+        if find(allow, a) is not None:
+            continue
+        for name, t in sets:
+            n = find(t, a)
+            if n is not None:
+                print('%s %s %s' % (name, n, a))
+
+def cmd_check(d, scan, vk, addrf, ver, *addrs):
+    # goinstall --shield check --json (договор с goKaskad pro, README): какие
+    # наборы включённых частей режут адрес сейчас — как их собирает render
+    # (пропуск главнее, сети с адресом сервера и служебные выброшены), и
+    # покрыт ли он исключением. Код 1 — найден хотя бы в одном наборе, 64 —
+    # не адрес (JSON с ошибкой).
+    own = own_load(addrf)
+    L = {k: load(d + '/lists/' + k) for k in ('scan4', 'scan6', 'vk4', 'vk6', 'tvk4', 'tvk6')}
+    ex = load(d + '/exclude')
+    def idx(nets):
+        t = {}
+        for n in nets:
+            t.setdefault((n.version, n.prefixlen), set()).add(int(n.network_address))
+        return sorted(t.items(), key=lambda x: -x[0][1])
+    def find(t, a):
+        bits = a.max_prefixlen
+        for (v, p), st in t:
+            if v == a.version and int(a) >> (bits - p) << (bits - p) in st:
+                return True
+        return False
+    allow = idx(SPECIAL[4] + SPECIAL[6] + [ipaddress.ip_network(a) for f in (4, 6) for a in own[f]]
+                + L['tvk4'] + L['tvk6'] + ex)
+    exi = idx(ex)
+    sets = []
+    if scan == '1':
+        sets.append(('scan', idx([n for n in L['scan4'] + L['scan6'] + load(d + '/block') if not why_bad(n, own)])))
+    if vk == '1':
+        sets.append(('vk', idx([n for n in L['vk4'] + L['vk6'] if not why_bad(n, own)])))
+    res = []
+    hit = False
+    for s in addrs:
+        a = None
+        if re.fullmatch(r'[0-9A-Fa-f:.]{2,45}', s):
+            try:
+                a = ipaddress.ip_address(s)
+            except ValueError:
+                a = None
+        if a is None:
+            print(json.dumps({'ok': False, 'version': ver, 'error': 'bad_address', 'results': []}))
+            sys.exit(64)
+        if a.version == 6 and a.ipv4_mapped is not None:
+            a = a.ipv4_mapped
+        got = [] if find(allow, a) else ['%s%d' % (name, a.version) for name, t in sets if find(t, a)]
+        hit = hit or bool(got)
+        res.append({'addr': str(a), 'family': 'v%d' % a.version, 'sets': got, 'excluded': find(exi, a)})
+    print(json.dumps({'ok': True, 'version': ver, 'results': res}))
+    sys.exit(1 if hit else 0)
+
+def cmd_memb(d, addrf, scan, vk, mode, *items):
+    # check текстом и предупреждения при исключении: «элемент s v e c» —
+    # пересекается со списком сканеров, с сетями ВК (сырые списки, без учёта
+    # исключений), покрыт исключением целиком, и (у адреса) режет ли его
+    # защита сейчас — как собирает render: пропуск главнее, сети с адресом
+    # сервера и служебные выброшены; у сети c — «-». mode a — только адреса,
+    # n — и сети (с битами хоста — сеть адреса). Не то — «bad <вход>».
+    import bisect
+    L = {k: load(d + '/lists/' + k) for k in ('scan4', 'scan6', 'vk4', 'vk6', 'tvk4', 'tvk6')}
+    ex = load(d + '/exclude')
+    own = own_load(addrf)
+    def rng(nets):
+        r = {}
+        for f in (4, 6):
+            c = collapse([n for n in nets if n.version == f])
+            r[f] = ([int(n.network_address) for n in c], [int(n.broadcast_address) for n in c])
+        return r
+    def over(r, n):
+        st, en = r[n.version]
+        i = bisect.bisect_right(st, int(n.broadcast_address)) - 1
+        return int(i >= 0 and en[i] >= int(n.network_address))
+    def cover(r, n):
+        st, en = r[n.version]
+        i = bisect.bisect_right(st, int(n.network_address)) - 1
+        return int(i >= 0 and en[i] >= int(n.broadcast_address))
+    rs, rv, rx = rng(L['scan4'] + L['scan6']), rng(L['vk4'] + L['vk6']), rng(ex)
+    allow = rng(SPECIAL[4] + SPECIAL[6] + [ipaddress.ip_network(a) for f in (4, 6) for a in own[f]]
+                + L['tvk4'] + L['tvk6'] + ex)
+    cut = []
+    if scan == '1':
+        cut.append(rng([n for n in L['scan4'] + L['scan6'] + load(d + '/block') if not why_bad(n, own)]))
+    if vk == '1':
+        cut.append(rng([n for n in L['vk4'] + L['vk6'] if not why_bad(n, own)]))
+    for s in items:
+        n, a = None, None
+        if len(s) <= 49 and RX.match(s):
+            try:
+                a = ipaddress.ip_address(s)
+            except ValueError:
+                a = None
+            if a is not None:
+                if a.version == 6 and a.ipv4_mapped is not None:
+                    a = a.ipv4_mapped
+                n = ipaddress.ip_network(a)
+            elif mode == 'n' and '/' in s:
+                try:
+                    n = ipaddress.ip_network(s, strict=False)
+                except ValueError:
+                    n = None
+        if n is None:
+            print('bad %s' % (safe(s) or '?'))
+            continue
+        c = '-'
+        if a is not None:
+            c = '0' if cover(allow, n) else str(int(any(cover(t, n) for t in cut)))
+        name = n.network_address if n.prefixlen == n.max_prefixlen else n
+        print('%s %d %d %d %s' % (name, over(rs, n), over(rv, n), cover(rx, n), c))
+
 def cmd_tvk(path, name, l4, l6, d4, d6):
     # Формат файла (02.11.2026): блок «---» / «# Networks announced by ASn» /
     # «# AS-Name (ORG): ИМЯ (ORG)», под ним голые сети до следующего блока;
@@ -5520,7 +5964,18 @@ def cmd_tvk(path, name, l4, l6, d4, d6):
     print(len(r4) + len(r6))
 
 def cmd_addr(kind, s, addrf):
-    n = net(s.strip())
+    # Ввод человека (только он, чужие списки — строгий net()): «адрес/длина»
+    # с битами хоста — сеть этого адреса, 5.188.140.17/24 → 5.188.140.0/24
+    # (просьба владельца 04.11). Ширина, служебные и адреса сервера — после
+    # приведения. Привели — второй строкой «host <адрес>».
+    s = s.strip()
+    n, host = net(s), None
+    if n is None and '/' in s and len(s) <= 49 and RX.match(s):
+        try:
+            n = ipaddress.ip_network(s, strict=False)
+            host = s.split('/', 1)[0]
+        except ValueError:
+            n = None
     if n is None:
         fail(2, 'garbage')
     if n.prefixlen < WIDE[n.version]:
@@ -5535,6 +5990,8 @@ def cmd_addr(kind, s, addrf):
         # Частные и служебные выкидываются из любого списка: исключать незачем.
         fail(5, 'special')
     print(n)
+    if host is not None:
+        print('host %s' % ipaddress.ip_address(host))
 
 def cmd_own(addrf):
     # Адреса сервера для отпечатка: только те, что влияют на правила.
@@ -5560,7 +6017,11 @@ def setdef(name, nets):
     r.append('\t}')
     return r
 
-def vkchain(name, hook, lvl, prx=()):
+def vkchain(name, hook, lvl, prx=(), leg=False):
+    # leg — режим vkc=direct (узел РФ goKaskad pro, решение владельца
+    # 04.11.2026): трафик в ноги выходов AmneziaWG (kawg*) — мимо счёта и
+    # запрета, его закроет защита самого выхода; российские ноги kawg201…
+    # kawg232 цепочка vk_leg возвращает сюда — к ним запрет тот же.
     # Счёт выхода (статистика, уровень ≥ 1) — после @allow и до reject: то,
     # что пропускают исключения, не считается. Выход сервера со службами-
     # прокси (prx) считает цепочка vk_count (prxchain): выход прокси — это
@@ -5577,7 +6038,7 @@ def vkchain(name, hook, lvl, prx=()):
     return ['\tchain %s {' % name,
             '\t\ttype filter hook %s priority 0; policy accept;' % hook,
             '\t\tip daddr @allow4 accept',
-            '\t\tip6 daddr @allow6 accept'] + st + [
+            '\t\tip6 daddr @allow6 accept'] + (['\t\toifname "kawg*" jump vk_leg'] if leg else []) + st + [
             '\t\tip daddr @vk4 meta l4proto tcp counter reject with tcp reset',
             '\t\tip daddr @vk4 counter reject with icmpx type admin-prohibited',
             '\t\tip6 daddr @vk6 meta l4proto tcp counter reject with tcp reset',
@@ -5646,7 +6107,16 @@ def statchain(f, lvl):
               '\t\tmeta l4proto { tcp, udp } update @pair%d { %s . meta l4proto . th dport }' % (f, src)]
     return r + ['\t}']
 
-def cmd_render(d, scan, vk, ports, addrf, dst, lvl='0', prx=''):
+def legchain():
+    # Российские выходы goKaskad pro — kawg201…kawg232 (REPLY2): назад в
+    # vk_forward/vk_output, под запрет; остальные ноги kawg* — accept.
+    ru = ', '.join('"kawg%d"' % i for i in range(201, 233))
+    return ['\tchain vk_leg {',
+            '\t\toifname { %s } return' % ru,
+            '\t\taccept',
+            '\t}']
+
+def cmd_render(d, scan, vk, ports, addrf, dst, lvl='0', prx='', vkc=''):
     lvl = int(lvl) if lvl in ('0', '1', '2', '3') else 0
     prx = prxlist(prx) if lvl >= 1 and vk == '1' else []
     own = own_load(addrf)
@@ -5723,7 +6193,10 @@ def cmd_render(d, scan, vk, ports, addrf, dst, lvl='0', prx=''):
         if vk == '1':
             if prx:
                 o += prxchain(prx)
-            o += vkchain('vk_forward', 'forward', lvl) + vkchain('vk_output', 'output', lvl, prx)
+            leg = vkc == 'direct'
+            if leg:
+                o += legchain()
+            o += vkchain('vk_forward', 'forward', lvl, (), leg) + vkchain('vk_output', 'output', lvl, prx, leg)
         o.append('}')
     with open(dst, 'w') as fh:
         fh.write('\n'.join(o) + '\n')
@@ -5741,13 +6214,19 @@ try:
         cmd_within(*args)
     elif cmd == 'hits' and len(args) >= 3:
         cmd_hits(*args)
+    elif cmd == 'casc' and len(args) >= 4:
+        cmd_casc(*args)
+    elif cmd == 'check' and 6 <= len(args) <= 261:
+        cmd_check(*args)
+    elif cmd == 'memb' and 6 <= len(args) <= 261 and args[4] in ('a', 'n'):
+        cmd_memb(*args)
     elif cmd == 'tvk' and len(args) == 6:
         cmd_tvk(*args)
     elif cmd == 'addr' and len(args) == 3:
         cmd_addr(*args)
     elif cmd == 'own' and len(args) == 1:
         cmd_own(*args)
-    elif cmd == 'render' and len(args) in (6, 7, 8):
+    elif cmd == 'render' and len(args) in (6, 7, 8, 9):
         cmd_render(*args)
     else:
         fail(64, 'usage')
@@ -5772,6 +6251,7 @@ PY
 #   top <stats> <24h|7d|30d|all> <колонок> <ru|en> <сведения> <сейчас>
 #   size <stats> <ru|en>
 #   ui <stats> <сведения> <сейчас> — числа для экранов «Аркады», только чтение.
+#   peers <stats> <сейчас> [порт/proto…] — «похоже на узел каскада» (выход).
 _shield_spy() {
     ( umask 077; exec python3 -I - "$@" ) <<'SPY'
 import sys, os, io, re, time, ipaddress, unicodedata, bisect, hashlib
@@ -6223,7 +6703,7 @@ def wtmp(path, rows):
 # доводит их по журналу (recover); упали до журнала — .tmp выбрасываются,
 # остаётся прежнее. Дельта не считается дважды и не теряется.
 FILES = ('hours', 'days', 'ports', 'ports_all', 'pprev', 'addrs', 'own_h', 'own_d', 'own_all', 'owners',
-         'gone', 'summary', 'meta')
+         'gone', 'peer', 'summary', 'meta')
 
 class St:
     def __init__(self, sd):
@@ -6343,6 +6823,128 @@ class Gone:
         self.dirty = True
 
 MASK = (1 << 36) - 1
+
+# Подсказка на выходе (решение владельца 04.11.2026): на выходе адресов узла
+# каскада нет — подсказка идёт по статистике. Файл peer: «адрес первый_час
+# последний_час часов попыток владелец порты» — адрес из списка сканеров,
+# что бил в порты сервера; портов больше 3 — «*» (для строки навсегда). Час
+# считается раз, сколько бы снимков в нём ни было. Без попаданий 2 суток —
+# строка уходит; больше PEERMAX — уходят сначала «*», потом с меньшими
+# попытками в час (узел бьёт сотни раз в час, давний редкий сканер не
+# вытеснит новый узел).
+PEERMAX = 4096
+# В наборе — меньший предел, чтобы проверить вытеснение (REVIEW-9 З4).
+if os.environ.get('GOINST_TEST') and (os.environ.get('GOINST_SHIELD_PEERMAX') or '').isdigit():
+    PEERMAX = max(1, int(os.environ['GOINST_SHIELD_PEERMAX']))
+PEERH = 6
+PEERATT = 100
+RXPP = re.compile(r'[0-9]{1,5}/(?:tcp|udp)')
+RXPEER = re.compile(r'[0-9]{1,12} [0-9]{1,12} [0-9]{1,6} [0-9]{1,12} [0-9]{1,12} '
+                    r'(?:\*|-|[0-9]{1,5}/(?:tcp|udp)(?:,[0-9]{1,5}/(?:tcp|udp)){0,2})')
+
+def peer_snap(S, pad, pval, ppl, pw, pdel, lastp, now):
+    # Пишет peer.tmp, → владельцы его строк. Память — по PEERMAX, а не по
+    # числу адресов такта (в pair4/pair6 их до 49 тыс.): из новых адресов —
+    # не больше PEERMAX лучших (не больше 3 портов в такте, больше попыток),
+    # порты и время — вторым проходом только по отобранным; прежние строки
+    # держатся строкой и разбираются, только если адрес есть в такте.
+    # pw — адрес → [вес, пар такта], pdel — попытки такта, lastp — адрес →
+    # ~владелец (после прохода по базе — у всех адресов пар).
+    import heapq
+    lo = hb(now) - 2 * 86400
+    R = {}
+    for l in lines(S.p('peer')):
+        p = l.split(' ', 1)
+        if len(p) == 2 and addr_ok(p[0]) and RXPEER.fullmatch(p[1]) and int(p[1].split(' ', 2)[1]) >= lo:
+            R[p[0]] = p[1]
+    hp = []
+    for ad, x in pw.items():
+        if ad in R:
+            continue
+        att = pdel.get(ad, 0)
+        if att <= 0:
+            continue
+        k = (x[1] <= 3, att, ad)
+        if len(hp) < PEERMAX:
+            heapq.heappush(hp, k)
+        elif k > hp[0]:
+            heapq.heapreplace(hp, k)
+    # T: адрес → [последний раз, номера портов (не больше 4: 4 — это «*»)].
+    T = {ad: [0] for ad in R if ad in pw}
+    for _, _, ad in hp:
+        T[ad] = [0]
+    hp = None
+    for ad, v in zip(pad, pval):
+        t = T.get(ad)
+        if t is not None:
+            t[0] = max(t[0], v & MASK)
+            k = v >> 36
+            if len(t) <= 4 and k not in t[1:]:
+                t.append(k)
+    for ad, t in T.items():
+        h = hb(t[0])
+        ps = {ppl[k] for k in t[1:]}
+        x = R.get(ad)
+        if x is None:
+            r = [h, h, 1, 0, 0, set()]
+        else:
+            q = x.split(' ')
+            r = [int(q[0]), int(q[1]), int(q[2]), int(q[3]), 0,
+                 None if q[5] == '*' else set() if q[5] == '-' else set(q[5].split(','))]
+            if h > r[1]:
+                r[1] = h; r[2] += 1
+        r[3] += pdel.get(ad, 0); r[4] = ~lastp[ad]
+        if r[5] is not None:
+            r[5] |= ps
+            if len(r[5]) > 3 or not all(RXPP.fullmatch(y) for y in r[5]):
+                r[5] = None
+        R[ad] = '%d %d %d %d %d %s' % (r[0], r[1], r[2], r[3], r[4],
+                                       '*' if r[5] is None else ','.join(sorted(r[5])) or '-')
+    T = None
+    rows = R.items()
+    if len(R) > PEERMAX:
+        def cut(it):
+            q = it[1].split(' ')
+            return (q[5] == '*', -(int(q[3]) // max(int(q[2]), 1)))
+        rows = sorted(rows, key=cut)[:PEERMAX]
+    oids = set()
+    with topen(S.p('peer')) as fh:
+        for ad, x in sorted(rows):
+            oids.add(int(x.split(' ', 5)[4]))
+            fh.write(ad + ' ' + x + '\n')
+    return oids
+
+def cmd_peers(sd, now, *vp):
+    # Кандидаты «похоже на ваш узел каскада»: попадания не меньше PEERH
+    # разных часов, последнее — не старше 2 суток, попыток не меньше PEERATT
+    # и не меньше 20 в час (сканер, что раз в час стучит в один порт, — нет),
+    # все порты (1–3) — порты VPN этого сервера (vp: «3438/udp»). Строки
+    # «адрес порты подпись», по убыванию попыток, не больше 8; v6 — сеть /64
+    # (так её считает статистика). Только чтение.
+    now = ii(now)
+    if not 0 < now <= MASK:
+        now = int(time.time())
+    V = {x for x in vp if RXPP.fullmatch(x)}
+    S = St(sd)
+    O = S.owners()
+    lo = hb(now) - 2 * 86400
+    res = []
+    for p in ld_rows(S.p('peer'), 7):
+        ad = p[0]
+        if not addr_ok(ad) or p[6] in ('*', '-'):
+            continue
+        lh, hrs, att = ii(p[2]), ii(p[3]), ii(p[4])
+        ps = p[6].split(',')
+        if lh < lo or hrs < PEERH or att < max(PEERATT, 20 * hrs) or not all(x in V for x in ps):
+            continue
+        a, l = O.get(ii(p[5]), (0, ''))
+        lab = ('AS%d %s' % (a, l) if a else l).strip()
+        res.append((-att, ad, ps, lab))
+    res.sort()
+    for _, ad, ps, lab in res[:8]:
+        if ':' in ad:
+            ad = str(ipaddress.ip_network(ad + '/64', strict=False))
+        print('%s %s %s' % (ad, ','.join(ps), lab or '-'))
 
 def cmd_snap(sd, live, ownf, boot, now):
     now = ii(now)
@@ -6527,6 +7129,7 @@ def cmd_snap(sd, live, ownf, boot, now):
             hr = hrow(h); hr[1] += 1; hr[2 if isnew else 3] += 1; row[6] = h; x[1] += 1
         if row[7] != dd:
             dr = drow(dd); dr[1] += 1; dr[2 if isnew else 3] += 1; row[7] = dd; y[1] += 1
+        return d
     def hv(v):
         c = (v >> 36) - 1
         return v & MASK, (None if c < 0 else c)
@@ -6537,6 +7140,8 @@ def cmd_snap(sd, live, ownf, boot, now):
         x = lastp.get(ad)
         if x is None or v & MASK >= x & MASK:
             lastp[ad] = v
+    # Попытки за такт у адресов с парами — вес их портов у владельца.
+    pdel = {}
     # Проход по базе: строки без перемен — как есть, адреса из листинга — с
     # новыми числами, затем новые адреса. По ходу — числа для сводки и
     # «последний раз» каждой строки (предел базы).
@@ -6574,7 +7179,9 @@ def cmd_snap(sd, live, ownf, boot, now):
                 if h is not None:
                     if reown:
                         row[3] = owner(ad)
-                    hit(row, False, *hv(h))
+                    d = hit(row, False, *hv(h))
+                    if lp is not None:
+                        pdel[ad] = d
                 if lp is not None:
                     row[8] = ppl[lp >> 36]
                     lastp[ad] = ~row[3]
@@ -6595,9 +7202,10 @@ def cmd_snap(sd, live, ownf, boot, now):
             row = [min(last, evt) if back else last, last, 0, o, 0, gen, 0, 0, '-']
             if not back:
                 naddr += 1
-            hit(row, not back, last, cnt)
+            d = hit(row, not back, last, cnt)
             lp = lastp.get(ad)
             if lp is not None:
+                pdel[ad] = d
                 row[8] = ppl[lp >> 36]
                 lastp[ad] = ~o
             out.write(fmt_row(ad, row))
@@ -6611,7 +7219,27 @@ def cmd_snap(sd, live, ownf, boot, now):
     meta['naddr'] = naddr
     if reown:
         meta['ownv'] = ownv
-    # Адрес + порт: чей порт у владельца.
+    # Порты: попытки по порту за такт (счётчики набора ports).
+    pv = {}
+    for p in ld_rows(S.p('pprev'), 3):
+        pv[p[0]] = (ii(p[1]), ii(p[2]))
+    dpc = {}
+    for pp, cnt in pc.items():
+        q = pv.get(pp)
+        d = cnt - q[0] if q and q[1] == gen and 0 <= q[0] <= cnt else cnt
+        if d > 0:
+            dpc[pp] = d
+    pv = None
+    # Адрес + порт: чей порт у владельца. Вес порта — попытки, а не пары
+    # (К8-ЗАМ1: +1 за пару в такте ставило 3389 с 8 попытками выше 18080 с
+    # 70): попытки адреса за такт делятся между его портами такта по
+    # попыткам этих портов; счётчиков нет — поровну; не меньше 1 на пару.
+    pw = {}
+    for ad, v in zip(pad, pval):
+        x = pw.get(ad)
+        if x is None:
+            x = pw[ad] = [0, 0]
+        x[0] += dpc.get(ppl[v >> 36], 0); x[1] += 1
     for ad, v in zip(pad, pval):
         x = lastp[ad]
         if x < 0:
@@ -6619,13 +7247,16 @@ def cmd_snap(sd, live, ownf, boot, now):
         else:
             o = owner(ad); lastp[ad] = ~o
         pp = ppl[v >> 36]; last = v & MASK
+        d = pdel.get(ad, 0); x = pw[ad]
+        w = max(1, d * dpc.get(pp, 0) // x[0] if x[0] > 0 else d // x[1])
         for R, k in ((dOH, (hb(last), o)), (dOD, (dkx(last), o))):
             x = oagg(R, k)
             if x[3] is None:
                 x[3] = {}
-            x[3][pp] = x[3].get(pp, 0) + 1
-        c = oall(o)[3]; c[pp] = c.get(pp, 0) + 1
-    pad = pval = lastp = None
+            x[3][pp] = x[3].get(pp, 0) + w
+        c = oall(o)[3]; c[pp] = c.get(pp, 0) + w
+    poid = peer_snap(S, pad, pval, ppl, pw, pdel, lastp, now)
+    pad = pval = lastp = pdel = pw = None
     # Предел базы: лишние — по давности последнего раза, вытесненные — в
     # фильтр Gone. С запасом 5 %: иначе каждый такт на пределе переписывал
     # бы базу второй раз.
@@ -6664,10 +7295,6 @@ def cmd_snap(sd, live, ownf, boot, now):
         meta['gone_t'] = evt
         meta['gone_n'] = gone.n
     lasts = None
-    # Порты: попытки по порту за такт.
-    pv = {}
-    for p in ld_rows(S.p('pprev'), 3):
-        pv[p[0]] = (ii(p[1]), ii(p[2]))
     PH = {}
     for p in ld_rows(S.p('ports'), 3):
         PH.setdefault(ii(p[0]), {})[p[1]] = ii(p[2])
@@ -6675,12 +7302,9 @@ def cmd_snap(sd, live, ownf, boot, now):
     for p in ld_rows(S.p('ports_all'), 2):
         PA[p[0]] = ii(p[1])
     mid = hb((a + now) // 2)
-    for pp, cnt in pc.items():
-        q = pv.get(pp)
-        d = cnt - q[0] if q and q[1] == gen and 0 <= q[0] <= cnt else cnt
-        if d > 0:
-            c = PH.setdefault(mid, {}); c[pp] = c.get(pp, 0) + d
-            PA[pp] = PA.get(pp, 0) + d
+    for pp, d in dpc.items():
+        c = PH.setdefault(mid, {}); c[pp] = c.get(pp, 0) + d
+        PA[pp] = PA.get(pp, 0) + d
     names = ['addrs']
     if 'ports' in L['sets']:
         wtmp(S.p('pprev'), ['%s %d %d' % (pp, cnt, gen) for pp, cnt in pc.items()])
@@ -6743,7 +7367,12 @@ def cmd_snap(sd, live, ownf, boot, now):
     merge('own_d', dOD, dk(now - KEEP), None)
     dOH = dOD = None
     used |= set(OA)
-    wtmp(S.p('own_all'), ['%d %d %d %d %s' % (k, v[0], v[1], v[2], ports_str(v[3])) for k, v in sorted(OA.items())])
+    used |= poid
+    poid = None
+    names.append('peer')
+    # «За всё время» копится с каждого такта: 3 порта отрезали бы навсегда
+    # порт с малой прибавкой (К8-ЗАМ1); на экране — один, первый.
+    wtmp(S.p('own_all'), ['%d %d %d %d %s' % (k, v[0], v[1], v[2], ports_str(v[3], 8)) for k, v in sorted(OA.items())])
     wtmp(S.p('owners'), ['%d %d %s' % (k, v[0], v[1]) for k, v in sorted(O.items()) if k and k in used])
     names += ['own_h', 'own_d', 'own_all', 'owners']
     if gone.dirty:
@@ -6767,16 +7396,19 @@ def spike(hs, vin, started):
     # с начала счёта (часы до него — не нули, а «нет данных»; первая дельта
     # ложится на час до started, и тот час неполный) и только когда таких
     # часов не меньше 6: иначе на свежем сервере любой час был бы всплеском.
+    # Четвёртое — сама медиана: при 0 кратность не говорит ничего («в 37,0
+    # раза» при обычном 0 — К7-ЗАМ1), показывать «обычно 0».
     if not vin:
         return None
     ok = [v for h, v in zip(hs, vin) if h >= hb(started)]
     if len(ok) < 6:
         return None
-    md = max(1, median(ok))
+    md0 = median(ok)
+    md = max(1, md0)
     mx = max(vin)
     if mx < 20 or mx < 2 * md:
         return None
-    return vin.index(mx), (mx * 20 + md) // (2 * md), mx
+    return vin.index(mx), (mx * 20 + md) // (2 * md), mx, md0
 
 def top(S, A, aggs, since, n, O=None, na=None):
     # aggs: {oid: [att, addrs, last, ports]}; адресов за период — из базы
@@ -6838,7 +7470,7 @@ def summary(S, meta, now, H=None, pre=None):
         sm['t24_%d' % i] = '%d|%s|%d|%d' % (x[3], x[4], x[0], x[1])
     sp = spike(hs, vin, ii(str(meta.get('started', '')), 0) or T)
     if sp:
-        sm.update(spike_h=hs[sp[0]], spike_x10=sp[1], spike_n=sp[2])
+        sm.update(spike_h=hs[sp[0]], spike_x10=sp[1], spike_n=sp[2], spike_md=sp[3])
     sm['away_ref'] = upto
     sm['away_n'] = away
     return sm
@@ -7092,7 +7724,9 @@ def cmd_report(sd, per, cols, lang, infof, now):
         i = vin.index(mx)
         kv(t('пик', 'peak'), fmt(hs[i], '%H:%M') + '–' + fmt(hs[i] + 3600, '%H:%M') + ' · ' + str(mx) if mx else '—')
         sp = spike(hs, vin, st)
-        if sp:
+        if sp and not sp[3]:
+            kv(t('всплеск', 'spike'), str(sp[2]) + t(' за час, медиана часа 0', ' in an hour, hourly median 0'))
+        elif sp:
             x10 = sp[1]
             kv(t('всплеск', 'spike'), '×%d%s%d' % (x10 // 10, t(',', '.'), x10 % 10) + t(' к медиане часа', ' vs hourly median'))
         else:
@@ -7225,15 +7859,18 @@ def cmd_ui(sd, infof, now):
     # Правило всплеска одно для всех периодов: пик ≥ 2× медианы (точно, не
     # по округлённому ×) и не меньше 20. Нет всплеска — и × не показывает 2,0
     # (×1,97 округлилось бы в «всплеска нет · пик ×2,0»): тогда ×1,9.
+    # Медиана 0 — кратности нет: × −2, экран пишет «обычно 0» (К7-ЗАМ1).
     sp = spike(hs, vin, st)
     if sp:
-        x10, s = sp[1], 1
+        x10, s = (sp[1] if sp[3] else -2), 1
     else:
         ok = [v for h, v in zip(hs, vin) if h >= hb(st)]
         md = max(1, median(ok)) if len(ok) >= 6 else 0
         x10, s = ((mx * 20 + md) // (2 * md) if md else -1), 0
         if md and mx < 2 * md and x10 >= 20:
             x10 = 19
+        if md and not median(ok):
+            x10 = -2
     P('pk', '24h', mx, x10, s, fmt(hs[i], '%H'))
     dd = []
     for k in range(29, -1, -1):
@@ -7252,6 +7889,8 @@ def cmd_ui(sd, infof, now):
         s = 1 if md and m >= 2 * md and m >= 20 else 0
         if md and m < 2 * md and x10 >= 20:
             x10 = 19
+        if md and not median(ok):
+            x10 = -2
         lt = g[j][0]
         P('pk', p, m, x10, s,
           time.strftime('%d|%m', lt), (lt.tm_wday + 1) % 7)
@@ -7287,6 +7926,8 @@ try:
         cmd_top(*args)
     elif cmd == 'size' and len(args) == 2:
         cmd_size(*args)
+    elif cmd == 'peers' and 2 <= len(args) <= 66:
+        cmd_peers(*args)
     elif cmd == 'ui' and len(args) == 3:
         cmd_ui(*args)
     else:
@@ -7569,10 +8210,17 @@ _shield_unlock() {
 shield_installed() { _shield_paths; [ -f "$SHIELD_DIR/settings" ]; }
 
 # Адреса самого сервера и его DNS: сети с ними из списка выкидываются,
-# сами адреса — в исключения.
-shield_addrs() {
+# сами адреса — в исключения. shield_if_addrs — только адреса интерфейсов
+# (подсказка узлу goKaskad pro; в наборе — GOINST_SHIELD_ADDRS, DNS набора —
+# GOINST_SHIELD_NS).
+shield_if_addrs() {
     if [ -n "${GOINST_TEST:-}" ]; then printf '%s\n' ${GOINST_SHIELD_ADDRS:-}; return 0; fi
     ip -o addr show 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "inet" || $i == "inet6") { a = $(i + 1); sub(/\/.*/, "", a); print a } }'
+    return 0
+}
+shield_addrs() {
+    shield_if_addrs
+    if [ -n "${GOINST_TEST:-}" ]; then printf '%s\n' ${GOINST_SHIELD_NS:-}; return 0; fi
     sed -n -E 's/^[[:space:]]*nameserver[[:space:]]+([0-9A-Fa-f:.]+).*/\1/p' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null
     return 0
 }
@@ -7609,10 +8257,21 @@ shield_ssh_ports() {
 # частных и fe80, по числу), и службы-прокси с номерами их cgroup. Без
 # python — все адреса, но в C-локали: порядок sort -u иначе зависит от языка
 # (К3-11), и отпечаток прыгал бы между запуском из меню и таймером.
+# Режим vkc=direct — хвостом «|d»: без него отпечаток прежний, и стоящие
+# установки не пересобираются зря.
 _shield_fp() {
-    local a
+    local a d=""
     a=$(_shield_py own "$2" 2>/dev/null) || a=$(LC_ALL=C sort -u "$2" 2>/dev/null)
-    printf '%s|%s|r%s|%s' "$1" "$(printf '%s\n' "$a" | cksum)" "$SHIELD_RULES_REV" "$(printf '%s' "${3:-}" | cksum)"
+    [ "$(_shield_vkc)" = direct ] && d="|d"
+    printf '%s|%s|r%s|%s%s' "$1" "$(printf '%s\n' "$a" | cksum)" "$SHIELD_RULES_REV" "$(printf '%s' "${3:-}" | cksum)" "$d"
+}
+# Режим ВК для клиентов каскада (решение владельца 04.11.2026): all — закрыт
+# для всех (по умолчанию), direct — только для прямого выхода: трафик в ноги
+# выходов AmneziaWG goKaskad pro (kawg*, кроме российских kawg201…kawg232)
+# не режем. direct — только пока стоит goKaskad pro (не бесплатный Kaskad);
+# в settings — строка vkc=direct, у all строки нет (файл как в 1.2.6).
+_shield_vkc() {
+    if [ "$(_shield_get "$SHIELD_DIR/settings" vkc 2>/dev/null)" = direct ] && _shield_kaskad_pro 3; then printf direct; else printf all; fi
 }
 # Службы-прокси, что работают сейчас: «system.slice/<юнит>.service:<номер>»
 # через пробел. nft узнаёт службу по номеру каталога cgroup v2, взятому при
@@ -7647,6 +8306,20 @@ shield_fetch() {
     local d="$1" prev="${2:-}" cfg sha="" ref f code rc
     local GH_SAY="${SHIELD_SAY:-}" GH_DOWN_FILE="" GH_WHAT=""
     SHIELD_SHA=""; SHIELD_ERR=""
+    # Ключ установки: нода к GitHub не ходит, списки положил узел в пакет.
+    # Разбор — тот же shield_accept, что и у скачанных.
+    if [ -n "${_IK_SHIELD_LISTS:-}" ]; then
+        for f in "${SHIELD_FILES[@]}"; do
+            if [ -L "$_IK_SHIELD_LISTS/$f" ] || [ ! -f "$_IK_SHIELD_LISTS/$f" ]; then
+                SHIELD_ERR=$(bi "в пакете нет ${f}" "the package lacks ${f}"); return 1
+            fi
+            if [ "$(wc -c < "$_IK_SHIELD_LISTS/$f")" -gt 8000000 ]; then
+                SHIELD_ERR=$(bi "${f} больше 8 МБ" "${f} is larger than 8 MB"); return 1
+            fi
+            cp -f -- "$_IK_SHIELD_LISTS/$f" "$d/$f" || { SHIELD_ERR=$(bi "нет места для временных файлов" "no room for temporary files"); return 1; }
+        done
+        return 0
+    fi
     cfg="$d/.curl"
     : > "$cfg" && chmod 600 "$cfg" || { SHIELD_ERR=$(bi "нет места для временных файлов" "no room for temporary files"); return 1; }
     {
@@ -7887,8 +8560,8 @@ _shield_nft_load() {  # _shield_nft_load <файл> [checked — проверк�
 # 0. Уровень 0 не принят — ошибка, как до 1.2.4. Перед пересборкой — снимок:
 # счётчики таблицы обнулятся.
 shield_apply() {
-    local scan vk ports out rc new="$SHIELD_DIR/shield.nft.new" n x l lv ck okc="" stl0 prx pp="" up pn=""
-    local -a tries
+    local scan vk ports out rc new="$SHIELD_DIR/shield.nft.new" n x l lv ck okc="" stl0 prx pp="" up pn="" vkc vm
+    local -a tries vms
     SHIELD_ERR=""
     scan=$(_shield_get "$SHIELD_DIR/settings" scan) || scan=0; [ "$scan" = 1 ] || scan=0
     vk=$(_shield_get "$SHIELD_DIR/settings" vk) || vk=0; [ "$vk" = 1 ] || vk=0
@@ -7901,19 +8574,24 @@ shield_apply() {
     pp="${pp% }"
     # Каждый уровень — со службами-прокси, не принял nft (старые nft или ядро,
     # служба перезапустилась) — тот же уровень без них: выход прокси тогда
-    # считается сервером, подпись в отчёте об этом говорит.
+    # считается сервером, подпись в отчёте об этом говорит. Режим direct
+    # (ноги выходов) не принял nft ни на одном уровне — те же уровни с «all»:
+    # ВК закрыт для всех, как по умолчанию, в status — замечание (vkcbad).
+    vkc=$(_shield_vkc); vms=("$vkc"); [ "$vkc" = direct ] && vms+=(all)
+    for vm in "${vms[@]}"; do
     for lv in 3 2 1 0; do
         tries=("")
         [ -n "$pp" ] && [ "$vk" = 1 ] && [ "$lv" != 0 ] && tries=("$pp" "")
         for up in "${tries[@]}"; do
-            out=$(_shield_py render "$SHIELD_DIR" "$scan" "$vk" "$ports" "$SHIELD_DIR/addrs" "$new" "$lv" "$up" 2>/dev/null); rc=$?
+            out=$(_shield_py render "$SHIELD_DIR" "$scan" "$vk" "$ports" "$SHIELD_DIR/addrs" "$new" "$lv" "$up" "$vm" 2>/dev/null); rc=$?
             if [ "$rc" -ne 0 ]; then
                 if [ "$rc" = 127 ]; then SHIELD_ERR=$(bi "нет python3" "python3 is missing"); else SHIELD_ERR=$(bi "правила не собрались (код ${rc})" "the rules were not built (code ${rc})"); fi
                 rm -f "$new"; return 1
             fi
             chmod 600 "$new" 2>/dev/null
-            if ck=$(_shield_nft -c -f "$new" 2>&1); then okc=1; break 2; fi
+            if ck=$(_shield_nft -c -f "$new" 2>&1); then okc=1; break 3; fi
         done
+    done
     done
     if [ -z "$okc" ]; then
         SHIELD_ERR="$(bi "nft не принял правила" "nft rejected the rules"): $(_shield_clean "${ck:-?}")"
@@ -7924,11 +8602,11 @@ shield_apply() {
         # уровень без них (служба остановилась между проверкой и загрузкой);
         # иначе (скажем, ядру не хватило памяти на наборы счёта) статистика не
         # стоит защиты — ещё раз без неё.
-        if [ -n "$up" ] && out=$(_shield_py render "$SHIELD_DIR" "$scan" "$vk" "$ports" "$SHIELD_DIR/addrs" "$new" "$lv" "" 2>/dev/null) \
+        if [ -n "$up" ] && out=$(_shield_py render "$SHIELD_DIR" "$scan" "$vk" "$ports" "$SHIELD_DIR/addrs" "$new" "$lv" "" "$vm" 2>/dev/null) \
             && chmod 600 "$new" && _shield_nft_load "$new"; then
             up=""; SHIELD_ERR=""
         else
-            [ "$lv" != 0 ] && out=$(_shield_py render "$SHIELD_DIR" "$scan" "$vk" "$ports" "$SHIELD_DIR/addrs" "$new" 0 2>/dev/null) \
+            [ "$lv" != 0 ] && out=$(_shield_py render "$SHIELD_DIR" "$scan" "$vk" "$ports" "$SHIELD_DIR/addrs" "$new" 0 "" "$vm" 2>/dev/null) \
                 && chmod 600 "$new" && _shield_nft_load "$new" || { rm -f "$new"; return 1; }
             lv=0; up=""; SHIELD_ERR=""
         fi
@@ -7940,6 +8618,10 @@ shield_apply() {
     case "$n" in ''|*[!0-9]*) n=0 ;; esac; case "$x" in ''|*[!0-9]*) x=0 ;; esac
     stl0=$(_shield_get "$SHIELD_DIR/status" stl) || stl0=""
     _shield_set "$SHIELD_DIR/status" "nets=$n" "nx=$x" "ports=$ports" "fp=$(_shield_fp "$ports" "$SHIELD_DIR/addrs" "$prx")" "applied=$(_shield_now)" "stl=$lv" "prx=${pn%,}"
+    if [ "$vm" != "$vkc" ]; then
+        [ "$(_shield_get "$SHIELD_DIR/status" vkcbad)" = 1 ] || shield_log "$(bi "режим «ВК закрыт только для прямого выхода» nft не принял — ВК закрыт для всех клиентов каскада" "nft rejected the “VK closed for the direct exit only” mode — VK is closed for all cascade clients")"
+        _shield_set "$SHIELD_DIR/status" "vkcbad=1"
+    elif [ -n "$(_shield_get "$SHIELD_DIR/status" vkcbad)" ]; then _shield_set "$SHIELD_DIR/status" "vkcbad="; fi
     if [ "$stl0" != "$lv" ]; then
         case "$lv" in
             3) shield_log "$(bi "статистика: полная" "statistics: full")" ;;
@@ -8236,6 +8918,9 @@ shield_tick() {
         shield_check --quiet
     fi
     _shield_unlock
+    # Узлы каскада — без вопросов: запись для сводки при входе и журнал.
+    shield_casc_scan tick
+    _shield_peer_scan
     return 0
 }
 # Такт при включённом ВК: принятый ВК против адресов GitHub (REVIEW-3 №2б).
@@ -8540,12 +9225,14 @@ shield_install() {
         else
             _shield_mask_vk
             case "$?" in
-                7) vk=0; mwhy=$(bi "${SHIELD_MASKWHY}. С закрытым ВК VLESS этого сервера перестал бы работать — «ВК: не выпускать» оставляю выключенным; включить — пункт 2 в меню «Защита от сканеров», сменив домен маскировки (команда govless) на сайт вне ВК." "${SHIELD_MASKWHY}. With VK closed, this server's VLESS would stop working — “VK: block outbound” stays off; to turn it on, change the masking domain (the govless command) to a site outside VK, then use item 2 in the “Scanner protection” menu.") ;;
-                2) vk=0; mwhy=$(bi "${SHIELD_MASKWHY}. Если это сайт из сетей ВК, закрытый ВК остановил бы VLESS — «ВК: не выпускать» оставляю выключенным; включить — пункт 2 в меню «Защита от сканеров», если сайт не из ВК." "${SHIELD_MASKWHY}. If it is a site in VK networks, closing VK would stop VLESS — “VK: block outbound” stays off; turn it on with item 2 in the “Scanner protection” menu if the site is not VK.") ;;
+                7) vk=0; mwhy="$(bi "${SHIELD_MASKWHY}. С закрытым ВК VLESS этого сервера перестал бы работать — «ВК: не выпускать» оставляю выключенным." "${SHIELD_MASKWHY}. With VK closed, this server's VLESS would stop working — “VK: block outbound” stays off.") $(_shield_mask_leak) $(bi "Затем — пункт 2 в меню «Защита от сканеров»." "Then use item 2 in the “Scanner protection” menu.")" ;;
+                2) vk=0; mwhy=$(bi "${SHIELD_MASKWHY}. Если это сайт из сетей ВК, закрытый ВК остановил бы VLESS — «ВК: не выпускать» оставляю выключенным. ВК не закрыт — сервер ходит в сети ВК, адрес сервера им виден (риск утечки IP). Включить — пункт 2 в меню «Защита от сканеров», если сайт не из ВК." "${SHIELD_MASKWHY}. If it is a site in VK networks, closing VK would stop VLESS — “VK: block outbound” stays off. VK is not closed — the server talks to VK networks and they see its address (IP leak risk). Turn it on with item 2 in the “Scanner protection” menu if the site is not VK.") ;;
             esac
         fi
     fi
-    printf 'scan=1\nvk=%s\n' "$vk" > "$SHIELD_DIR/settings"; chmod 600 "$SHIELD_DIR/settings"
+    # По ключам, а не целиком: режим ВК для клиентов каскада (vkc) из
+    # оставшегося файла не теряется (REVIEW-9 П1).
+    _shield_set "$SHIELD_DIR/settings" "scan=1" "vk=$vk"
     if ! shield_apply; then
         err "$(bi "Сервер не принял правила nft: ${SHIELD_ERR}. Защиту не ставлю." "The server did not accept the nft rules: ${SHIELD_ERR}. Not setting up the protection.")"
         rm -f "$SHIELD_DIR/settings"; shield_teardown
@@ -8572,6 +9259,9 @@ shield_install() {
     # списком: что не будет работать (решение владельца 03.11.2026).
     [ "$vk" = 1 ] && _shield_vk_say on
     say "$(bi "Списки обновляются сами раз в сутки. «ВК: не выпускать» и исключения — в меню «Защита от сканеров»." "The lists update themselves daily. “VK: block outbound” and exclusions are in the “Scanner protection” menu.")"
+    _shield_casc_offer
+    [ "$vk" = 1 ] && _shield_tty && _shield_vkc_ask
+    _shield_node_say
     return 0
 }
 
@@ -8679,8 +9369,11 @@ _shield_why_short() {  # _shield_why_short <stale|gh|ports|rules|…>
 # Замечание для меню и сводки при входе (как у компонентов) → SHIELD_PROBS.
 shield_probs() {
     SHIELD_PROBS=()
-    [ "${SHS_ST:-}" = bad ] || return 0
-    SHIELD_PROBS+=("$(bi "Защита от сканеров" "Scanner protection")|$(bi "не работает" "not working"): ${SHS_WHY:-?}|$(bi "Защита от сканеров" "Scanner protection"): ${SHS_WHYS:-$(bi "не работает" "not working")}|goinstall --shield check|err")
+    [ "${SHS_ST:-}" = bad ] && SHIELD_PROBS+=("$(bi "Защита от сканеров" "Scanner protection")|$(bi "не работает" "not working"): ${SHS_WHY:-?}|$(bi "Защита от сканеров" "Scanner protection"): ${SHS_WHYS:-$(bi "не работает" "not working")}|goinstall --shield check|err")
+    # Узлы каскада в списках (решение владельца 04.11.2026).
+    _shield_casc_probs
+    _shield_peer_probs
+    return 0
 }
 
 # Заметка «список ВК отклонён» — продолжение после «отклонён»: прежнего нет —
@@ -8707,7 +9400,9 @@ shield_status_print() {
     say "$(bi "Защита (вход)" "Protection (inbound)"): $w"
     if [ "$SHS_VK" = 1 ]; then w="$(bi "вкл" "on")${SHS_REJS:+ · $(bi "отклонено" "rejected") ${SHS_REJS}}"; else w=$(bi "выкл" "off"); fi
     say "$(bi "«ВК: не выпускать»" "“VK: block outbound”"): $w"
-    say "$(bi "Исключено" "Excluded"): $(_shield_nets "$SHS_NX") ($(bi "свои" "yours"): ${SHS_NEX}; $(bi "свои добавки" "your additions"): ${SHS_NBL})"
+    say "$(bi "Исключено" "Excluded"): $(_shield_nets "$SHS_NX") ($(bi "свои" "yours"): ${SHS_NEX})"
+    # Добавки блокируются — своей строкой, а не в скобках у «Исключено» (К7-ЗАМ2).
+    say "$(bi "Свои добавки (блокируются)" "Your additions (blocked)"): ${SHS_NBL}"
     say "$(bi "Список от" "List from"): ${SHS_DATE:-—} · $(bi "проверено" "checked"): ${SHS_CHECK:-—}"
     [ -n "$SHS_REJ" ] && warn "$(bi "Последний список отклонён:" "The last list was rejected:") ${SHS_REJ}"
     [ -n "$SHS_UPDERR" ] && warn "$(bi "Последнее обновление не скачалось:" "The last update did not download:") ${SHS_UPDERR}"
@@ -8715,6 +9410,11 @@ shield_status_print() {
         w="$(bi "Последний список ВК отклонён" "The last VK list was rejected")$(_shield_vkrej_tail): ${SHS_VKREJ}"
         if [ "$SHS_VK" = 1 ]; then warn "$w"; else say "$w"; fi
     fi
+    _shield_vkc_status
+    _shield_mask_status
+    _shield_casc_status
+    _shield_peer_status
+    _shield_node_say status
     say "$(bi "Журнал" "Log"): ${SHIELD_LOG}"
     case "$SHS_ST" in ok) return 0 ;; bad) return 1 ;; *) return 3 ;; esac
 }
@@ -8754,9 +9454,38 @@ _shield_vk_gh_refuse() {
 # (в списке goVLESS для серверов в РФ есть vk.com, ok.ru, dzen.ru) — цепочка
 # vk_output отклонит этот набор, и VLESS сервера встанет у всех (REVIEW-5 №1).
 # config.json — чужой ввод: читается JSON-разбором, домен — строго имя хоста.
-# Печатает домен. rc 0 — Reality, домен прочитан; 1 — goVLESS нет или режим
-# не Reality; 2 — Reality, а домен не прочитать.
+# goKaskad pro 3.x — то же с входом VLESS Reality шлюза: сайт маски — из
+# kaskadctl gw vless show --json (кеш _shield_kctl), внутренних файлов не
+# читаем. Маски у продуктов свои, проверяются обе (REVIEW-9 С2).
+# _shield_mask_domain <govless|gokaskad> печатает домен маски продукта.
+# rc 0 — Reality, домен прочитан; 1 — у продукта нет Reality; 2 — Reality,
+# а домен не прочитать.
 _shield_mask_domain() {
+    case "${1:-}" in
+        govless) _shield_mask_govless ;;
+        gokaskad) _shield_mask_kaskad ;;
+        *) return 1 ;;
+    esac
+}
+# Сайт маски входа VLESS Reality шлюза goKaskad pro 3.x. kaskadctl нет
+# (2.x, meta «none») или VLESS на узле не установлен («vless:absent») —
+# маски нет: rc 1. kaskadctl есть, а годного ответа
+# gw vless show нет (не дождались, ответ негодный) — маска «не прочитана»:
+# rc 2, ВК по умолчанию не включается (REVIEW-9 С1).
+_shield_mask_kaskad() {
+    local rc r
+    _shield_kaskad_pro || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    _shield_kctl ui
+    _shield_casc_py kmask "$SHIELD_DIR/kctl/vless.json" 2>/dev/null; rc=$?
+    if [ "$rc" = 3 ]; then
+        r=$(_shield_get "$SHIELD_DIR/kctl/meta" res 2>/dev/null) || r=""
+        case "$r" in ''|none) rc=1 ;; *) rc=2 ;; esac
+    fi
+    case "$rc" in 0|2) return "$rc" ;; esac
+    return 1
+}
+_shield_mask_govless() {
     local f
     prod_installed govless || return 1
     f=$(prod_config_file govless) || return 1
@@ -8817,48 +9546,224 @@ _shield_mask_vk() {
     return "$rc"
 }
 _shield_mask_vk_() {
-    local rc a n out
+    local rc a n out w p m r why rk best=0
     local -a ad=()
-    SHIELD_MASKWHY=""
-    SHIELD_MASK=$(_shield_mask_domain); rc=$?
-    [ "$rc" = 1 ] && { SHIELD_MASK=""; return 0; }
-    if [ "$rc" != 0 ] || [ -z "$SHIELD_MASK" ]; then
-        SHIELD_MASK=""
-        SHIELD_MASKWHY=$(bi "Не прочитать, под какой сайт маскируется VLESS Reality ($(prod_config_file govless))" "Cannot read which site VLESS Reality masquerades as ($(prod_config_file govless))")
-        return 2
-    fi
-    while IFS= read -r a; do
-        case "$a" in *[!0-9A-Fa-f:.]*|'') ;; *) ad+=("$a") ;; esac
-    done < <(_shield_mask_addrs "$SHIELD_MASK")
-    if [ "${#ad[@]}" -gt 0 ]; then
-        out=$(_shield_py hits "$SHIELD_DIR/lists/vk4" "$SHIELD_DIR/lists/vk6" "$SHIELD_DIR/exclude" "${ad[@]}" 2>/dev/null); rc=$?
-        case "$rc" in
-            0) return 0 ;;
-            7) read -r _ n a <<<"$out"
-               SHIELD_MASKWHY=$(bi "VLESS Reality маскируется под ${SHIELD_MASK}: адрес ${a} — в сети ВК ${n}" "VLESS Reality masquerades as ${SHIELD_MASK}: address ${a} is in the VK network ${n}")
-               return 7 ;;
-        esac
-    fi
-    _shield_mask_known "$SHIELD_MASK" || return 0
-    SHIELD_MASKWHY=$(bi "VLESS Reality маскируется под ${SHIELD_MASK}: это домен ВК" "VLESS Reality masquerades as ${SHIELD_MASK}: a VK domain")
-    return 7
+    SHIELD_MASKWHY=""; SHIELD_MASKPROD=""; SHIELD_MASK=""
+    # Маска goVLESS pro и маска шлюза goKaskad pro 3.x — каждая своей
+    # проверкой; итог — худший: 7, затем 2, затем 0; при равных — первый
+    # (REVIEW-9 С2). SHIELD_MASK, SHIELD_MASKPROD, SHIELD_MASKWHY — от него.
+    for p in govless gokaskad; do
+        m=$(_shield_mask_domain "$p"); rc=$?
+        [ "$rc" = 1 ] && continue
+        r=0; why=""
+        if [ "$rc" != 0 ] || [ -z "$m" ]; then
+            m=""; r=2
+            if [ "$p" = gokaskad ]; then w="kaskadctl gw vless show"; else w=$(prod_config_file govless); fi
+            why=$(bi "Не прочитать, под какой сайт маскируется VLESS Reality (${w})" "Cannot read which site VLESS Reality masquerades as (${w})")
+        else
+            ad=(); rc=1
+            while IFS= read -r a; do
+                case "$a" in *[!0-9A-Fa-f:.]*|'') ;; *) ad+=("$a") ;; esac
+            done < <(_shield_mask_addrs "$m")
+            if [ "${#ad[@]}" -gt 0 ]; then
+                out=$(_shield_py hits "$SHIELD_DIR/lists/vk4" "$SHIELD_DIR/lists/vk6" "$SHIELD_DIR/exclude" "${ad[@]}" 2>/dev/null); rc=$?
+            fi
+            case "$rc" in
+                0) ;;
+                7) read -r _ n a <<<"$out"; r=7
+                   why=$(bi "VLESS Reality маскируется под ${m}: адрес ${a} — в сети ВК ${n}" "VLESS Reality masquerades as ${m}: address ${a} is in the VK network ${n}") ;;
+                *) if _shield_mask_known "$m"; then
+                       r=7; why=$(bi "VLESS Reality маскируется под ${m}: это домен ВК" "VLESS Reality masquerades as ${m}: a VK domain")
+                   fi ;;
+            esac
+        fi
+        case "$r" in 7) rk=3 ;; 2) rk=2 ;; *) rk=1 ;; esac
+        if [ "$rk" -gt "$best" ]; then best=$rk; SHIELD_MASK="$m"; SHIELD_MASKPROD="$p"; SHIELD_MASKWHY="$why"; fi
+    done
+    case "$best" in 3) return 7 ;; 2) return 2 ;; esac
+    return 0
+}
+# Чем сменить маску — у продукта, чья она (SHIELD_MASKPROD).
+_shield_mask_how() {
+    if [ "${SHIELD_MASKPROD:-}" = gokaskad ]; then bi "меню $(prod_name gokaskad) или kaskadctl gw vless mask" "the $(prod_name gokaskad) menu or kaskadctl gw vless mask"
+    else bi "команда govless" "the govless command"; fi
+}
+# Риск утечки, пока ВК открыт из-за маски (решение владельца 04.11.2026).
+_shield_mask_leak() {
+    bi "ВК не закрыт — сервер ходит в сети ВК, адрес сервера им виден (риск утечки IP). Чтобы закрыть — смените маску на сайт не из сетей ВК ($(_shield_mask_how))." "VK is not closed — the server talks to VK networks and they see its address (IP leak risk). To close it, change the mask to a site outside VK networks ($(_shield_mask_how))."
 }
 # Перед «vk on»: домен маскировки в ВК — отказ словами; не прочитан —
 # включаем (просит человек), но предупреждаем. rc 1 — отказ, сказано.
 _shield_mask_refuse() {
     _shield_mask_vk
     case "$?" in
-        7) err "$(bi "ВК не включаю: ${SHIELD_MASKWHY}. С закрытым ВК VLESS этого сервера перестал бы работать. Смените домен маскировки (команда govless) на сайт вне ВК." "Not turning VK on: ${SHIELD_MASKWHY}. With VK closed, this server's VLESS would stop working. Change the masking domain (the govless command) to a site outside VK.")"
+        7) err "$(bi "ВК не включаю: ${SHIELD_MASKWHY}. С закрытым ВК VLESS этого сервера перестал бы работать." "Not turning VK on: ${SHIELD_MASKWHY}. With VK closed, this server's VLESS would stop working.") $(_shield_mask_leak)"
            shield_log "$(bi "ВК не включён: домен маскировки VLESS Reality ${SHIELD_MASK} — в ВК" "VK not turned on: the VLESS Reality masking domain ${SHIELD_MASK} is in VK")"
            return 1 ;;
         2) warn "$(bi "${SHIELD_MASKWHY}. Если это сайт из сетей ВК, VLESS перестанет работать. Выключить: goinstall --shield vk off." "${SHIELD_MASKWHY}. If it is a site in VK networks, VLESS will stop working. To turn it off: goinstall --shield vk off.")" ;;
     esac
     return 0
 }
+# --shield status: маска VLESS Reality в сетях ВК. ВК выключен — открыт
+# из-за неё: риск утечки словами; включён — VLESS этого сервера не работает.
+_shield_mask_status() {
+    local rc
+    [ "${SHS_ST:-none}" != none ] || return 0
+    _shield_mask_vk; rc=$?
+    # Маска не прочитана, ВК открыт — риск утечки словами (REVIEW-9 С1).
+    if [ "$rc" = 2 ] && [ "${SHS_VK:-0}" != 1 ]; then
+        warn "$(bi "${SHIELD_MASKWHY}. ВК не закрыт — сервер ходит в сети ВК, адрес сервера им виден (риск утечки IP). Если сайт маски не из сетей ВК, включите: goinstall --shield vk on." "${SHIELD_MASKWHY}. VK is not closed — the server talks to VK networks and they see its address (IP leak risk). If the mask site is not in VK networks, turn it on: goinstall --shield vk on.")"
+        return 0
+    fi
+    [ "$rc" = 7 ] || return 0
+    if [ "${SHS_VK:-0}" = 1 ]; then
+        warn "$(bi "${SHIELD_MASKWHY}, а ВК закрыт — VLESS Reality этого сервера не работает. Смените маску на сайт не из сетей ВК ($(_shield_mask_how)) или выключите ВК: goinstall --shield vk off." "${SHIELD_MASKWHY}, and VK is closed — this server's VLESS Reality does not work. Change the mask to a site outside VK networks ($(_shield_mask_how)) or turn VK off: goinstall --shield vk off.")"
+    else
+        warn "${SHIELD_MASKWHY}. $(_shield_mask_leak)"
+    fi
+    return 0
+}
+# Терминал для вопроса: свой или «как будто» в наборе (GOINST_SHIELD_TTY=1).
+_shield_tty() { [ -t 0 ] || { [ -n "${GOINST_TEST:-}" ] && [ "${GOINST_SHIELD_TTY:-}" = 1 ]; }; }
+# Режим ВК для клиентов каскада словами и риск режима direct (решение
+# владельца 04.11.2026: «предупреждай о рисках утечек»).
+_shield_vkc_name() {
+    if [ "$1" = direct ]; then bi "закрыт только для прямого выхода" "closed for the direct exit only"
+    else bi "закрыт для клиентов каскада" "closed for the cascade clients"; fi
+}
+_shield_vkc_leak() {
+    bi "ВК клиентов уйдёт через выходы AmneziaWG. Если на выходе нет защиты goInstaller, ВК увидит адрес выхода — риск утечки IP." \
+       "The clients' VK traffic will leave through the AmneziaWG exits. If an exit has no goInstaller protection, VK will see the exit's address — a risk of an IP leak."
+}
+# goinstall --shield vk casc all|direct, пункт «k» и ответ на вопрос:
+# записать режим и пересобрать таблицу. Не применилось — режим прежний.
+# rc 0 — сделано или уже так, 1 — отказ или не применилось, 3 — защиты нет.
+shield_set_vkc() {  # <all|direct>
+    local old f
+    shield_installed || return 3
+    f="$SHIELD_DIR/settings"
+    if ! _shield_kaskad_pro 3; then
+        err "$(bi "Режим ВК для клиентов каскада — только на узле $(prod_name gokaskad) 3.x, а его здесь нет." "The VK mode for cascade clients is only for a $(prod_name gokaskad) 3.x node, and there is none here.")"
+        return 1
+    fi
+    _shield_lock_say || return 1
+    old=$(_shield_get "$f" vkc) || old=""; [ "$old" = direct ] || old=all
+    if [ "$old" != "$1" ]; then
+        _shield_vkc_put "$1"
+        if ! shield_apply; then
+            _shield_vkc_put "$old"
+            err "$(bi "Не применилось: ${SHIELD_ERR}" "Did not apply: ${SHIELD_ERR}")"
+            _shield_unlock; return 1
+        fi
+        shield_log "$(bi "настройки: ВК для клиентов каскада — $(_shield_vkc_name "$1")" "settings: VK for the cascade clients — $(_shield_vkc_name "$1")")"
+        ok "$(bi "ВК для клиентов каскада:" "VK for the cascade clients:") $(_shield_vkc_name "$1")."
+    else ok "$(bi "Уже так: ВК для клиентов каскада" "Already so: VK for the cascade clients") $(_shield_vkc_name "$1")."; fi
+    _shield_unlock
+    [ "$1" = direct ] && warn "$(_shield_vkc_leak)"
+    [ "$1" = direct ] && [ "$(_shield_get "$SHIELD_DIR/status" vkcbad)" = 1 ] && warn "$(_shield_vkcbad_text)"
+    [ "$(_shield_get "$f" vk)" = 1 ] || say "$(bi "Действует, когда включено «ВК: не выпускать»." "It takes effect while “VK: block outbound” is on.")"
+    return 0
+}
+# В settings: direct — строка vkc=direct, all — строки нет (файл как в 1.2.6).
+_shield_vkc_put() {  # <all|direct>
+    local f="$SHIELD_DIR/settings"
+    if [ "$1" = direct ]; then _shield_set "$f" "vkc=direct"; return; fi
+    { grep -v '^vkc=' "$f" || true; } > "$f.tmp" 2>/dev/null && chmod 600 "$f.tmp" && mv -f "$f.tmp" "$f"
+}
+_shield_vkcbad_text() {
+    bi "nft не принял режим «закрыт только для прямого выхода» — ВК закрыт для клиентов каскада, как по умолчанию." \
+       "nft rejected the “closed for the direct exit only” mode — VK is closed for the cascade clients, as by default."
+}
+# Вопрос о режиме — при «vk on» и установке с терминалом и пунктом «k»
+# (только goKaskad pro). Ответ цифрой, Enter — оставить как есть.
+_shield_vkc_ask() {
+    local cur ans tries=0 want=""
+    _shield_paths
+    _shield_kaskad_pro 3 || return 1
+    cur=$(_shield_vkc)
+    echo "" >&2
+    say "$(bi "ВК для клиентов каскада $(prod_name gokaskad). Во втором случае: $(_shield_vkc_leak)" "VK for the $(prod_name gokaskad) cascade clients. In the second case: $(_shield_vkc_leak)")"
+    echo -e "  ${CYAN}1)${NC} $(_shield_vkc_name all)${DIM}$(bi " — по умолчанию" " — default")$( [ "$cur" = all ] && bi ", сейчас" ", now")${NC}" >&2
+    echo -e "  ${CYAN}2)${NC} $(_shield_vkc_name direct)${DIM}$( [ "$cur" = direct ] && bi " — сейчас" " — now")${NC}" >&2
+    [ -t 0 ] && ui_flush_input
+    while [ "$tries" -lt 3 ] && [ -z "$want" ]; do
+        tries=$((tries+1))
+        read_line ans "  $(bi "Enter — оставить как есть" "Enter — keep as is"): " || { say "$(bi "Оставил как есть." "Left as is.")"; return 1; }
+        case "$ans" in
+            '') want="$cur" ;;
+            1) want=all ;;
+            2) want=direct ;;
+            *) warn "$(bi "Ответьте цифрой: 1 или 2." "Answer with a digit: 1 or 2.")" ;;
+        esac
+    done
+    [ -n "$want" ] || return 1
+    if [ "$want" = "$cur" ]; then say "$(bi "Оставил как есть:" "Left as is:") $(_shield_vkc_name "$cur")."; return 0; fi
+    shield_set_vkc "$want"
+}
+shield_do_vkc() { _shield_vkc_ask; }
+# Строка status (только goKaskad pro).
+_shield_vkc_status() {
+    local m
+    _shield_kaskad_pro 3 || return 0
+    m=$(_shield_vkc)
+    if [ "${SHS_VK:-0}" = 1 ]; then say "$(bi "ВК для клиентов каскада" "VK for the cascade clients"): $(_shield_vkc_name "$m")"
+    else say "$(bi "ВК для клиентов каскада" "VK for the cascade clients"): $(_shield_vkc_name "$m") ($(bi "действует, когда ВК включён" "takes effect while VK is on"))"; fi
+    [ "$m" = direct ] && warn "$(_shield_vkc_leak)"
+    [ "$m" = direct ] && [ "$(_shield_get "$SHIELD_DIR/status" vkcbad)" = 1 ] && warn "$(_shield_vkcbad_text)"
+    return 0
+}
+# Подсказка узлу goKaskad pro (решение владельца 04.11.2026: «код продуктов
+# менять не будем, а у нас будем объяснять»): узел сам не скажет человеку,
+# что делать на выходах, — скажем мы. Только когда хотя бы один глобальный
+# адрес интерфейсов сервера есть в списке сканеров или ВК (режим hits по
+# сырым спискам): иначе выход с нашей защитой узел не режет, и строка —
+# лишний шум. SHIELD_NODE_CMD — готовая строка exclude add с глобальными
+# IPv4 и IPv6 сервера (до 8; DNS из resolv.conf не берём); SHIELD_NODE_NAT=1
+# — глобального IPv4 на интерфейсах нет (NAT, как в VK Cloud).
+_shield_node_hint() {
+    local a v4="" rc
+    local -a g=()
+    SHIELD_NODE_CMD=""; SHIELD_NODE_NAT=""
+    { _shield_kaskad_pro && shield_installed && command -v python3 >/dev/null 2>&1; } || return 1
+    mapfile -t g < <(_shield_casc_py filter $(shield_if_addrs) 2>/dev/null | awk '!s[$0]++ && ++n <= 8')
+    for a in ${g[@]+"${g[@]}"}; do case "$a" in *:*) ;; *) v4=1 ;; esac; done
+    [ -n "$v4" ] || SHIELD_NODE_NAT=1
+    [ "${#g[@]}" -gt 0 ] || return 1
+    rc=0; _shield_py hits "$SHIELD_DIR/lists/scan4" "$SHIELD_DIR/lists/scan6" /dev/null "${g[@]}" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" != 7 ]; then rc=0; _shield_py hits "$SHIELD_DIR/lists/vk4" "$SHIELD_DIR/lists/vk6" /dev/null "${g[@]}" >/dev/null 2>&1 || rc=$?; fi
+    [ "$rc" = 7 ] || return 1
+    SHIELD_NODE_CMD="goinstall --shield exclude add ${g[*]}"
+    return 0
+}
+# Подсказка словами: при включении защиты и ВК, пунктом «e», в status.
+# status — и про NAT: внешний адрес на интерфейсах не виден, сверить нечем.
+_shield_node_say() {  # [status]
+    _shield_node_hint
+    if [ -n "$SHIELD_NODE_CMD" ]; then
+        say "$(bi "Адрес этого узла $(prod_name gokaskad) — в списках защиты. Если на ваших серверах-выходах тоже стоит защита goInstaller, добавьте там этот узел в исключения, иначе выход может его отбрасывать (например, если узел в VK Cloud). На выходе это откроет связь только с этим узлом. Риск — только если узел сам в сетях ВК (VK Cloud): тогда ВК увидит адрес выхода." "This $(prod_name gokaskad) node's address is in the protection lists. If your exit servers also run goInstaller protection, add this node to the exclusions there, otherwise the exit may drop it (for example, if the node is in VK Cloud). On the exit this opens the link to this node only. The risk is only if the node itself is in VK networks (VK Cloud): then VK will see the exit's address.")"
+        say "  $(bi "На выходах" "On the exits"): ${SHIELD_NODE_CMD}"
+    elif [ "${1:-}" = status ] && [ -n "$SHIELD_NODE_NAT" ]; then
+        say "$(bi "Внешнего IPv4 на интерфейсах нет (NAT, как в VK Cloud) — не сверить, есть ли узел в списках. Проверить: goinstall --shield check <внешний IPv4>; если «да» — на выходах с защитой goInstaller: goinstall --shield exclude add <внешний IPv4>." "No public IPv4 on the interfaces (NAT, as in VK Cloud) — cannot match the node against the lists. To check: goinstall --shield check <public IPv4>; if “yes”, on the exits with goInstaller protection: goinstall --shield exclude add <public IPv4>.")"
+    fi
+    return 0
+}
+# Экран «Защита» (меню и «Аркада»): goKaskad pro и подсказка — один раз на
+# вход и после действия, а не на каждую перерисовку (hits читает списки).
+_shield_ui_kaskad() {
+    SHIELD_KPRO=""; SHIELD_NODE_CMD=""
+    _shield_kaskad_pro || return 0
+    _shield_kaskad_pro 3 && SHIELD_KPRO=1
+    _shield_node_hint
+    return 0
+}
 # Узел РФ goKaskad pro: ВК закрыт и для клиентов каскада (решение владельца
 # 03.11.2026 — без исключения, одной строкой при включении).
 _shield_kaskad_note() {
     prod_installed gokaskad || return 0
+    if [ "$(_shield_vkc)" = direct ]; then
+        say "$(bi "$(prod_name gokaskad): ВК закрыт только для прямого выхода клиентов каскада." "$(prod_name gokaskad): VK is closed for the cascade clients' direct exit only.") $(_shield_vkc_leak)"
+        return 0
+    fi
     say "$(bi "$(prod_name gokaskad): ВК закрыт и для клиентов каскада — у них всё это тоже не откроется." "$(prod_name gokaskad): VK is closed to the cascade clients too — none of this will open for them either.")"
 }
 # Что не будет работать при закрытом ВК — списком, по строке на пункт
@@ -8880,6 +9785,1321 @@ _shield_vk_after() {
     _shield_kaskad_note
     say "$(bi "Выключить ВК: goinstall --shield vk off или пункт 2 в меню «Защита от сканеров»." "To turn VK off: goinstall --shield vk off or item 2 in the “Scanner protection” menu.")"
 }
+# ── узлы каскада на этом сервере (решение владельца 04.11.2026) ─────────
+# Каскад ходит к своим узлам: перенаправления (DNAT) goKaskad pro и чужие,
+# выходы и пул «Прокси для API Telegram» goKaskad pro и goVLESS pro, выходы
+# шлюза goKaskad pro 3.x, исходящие 3X-UI, туннели WireGuard/AmneziaWG, которые
+# сервер поднимает сам. Узел из списка сканеров защита отрежет на входе, из
+# списка ВК — на выходе (жалоба: VK Cloud есть в обоих). Узлы ищем ТОЛЬКО
+# чтением; конфиги — чужой ввод: из них берутся адреса и имена по строгому
+# образцу, ничего не исполняется, ключи, пароли и UUID не печатаются. Адреса
+# клиентов VPN (awg show, пиры сервера) не берём: у них нет Endpoint.
+#
+# Сборщик: python3 -I, на входе — дамп таблиц nat (fd 3) и тройки «вид
+# источник файл». Печатает «ip <адрес> <источник>» (только глобальные адреса,
+# канонический вид) и «host <имя> <источник>». Режим filter <адрес…> —
+# канонические глобальные адреса из ответа DNS.
+_shield_casc_py() {
+    python3 -I - "$@" <<'PY'
+import sys, os, re, json, stat, ipaddress, time, select, signal, subprocess
+MAXF = 4 * 1048576
+MAXOUT = 256
+RXA = re.compile(r'[0-9A-Fa-f:.]{2,45}')
+RXH = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})')
+RXIF = re.compile(r'[a-z0-9-]{1,15}')
+RXSRC = re.compile(r'[a-z0-9.-]{1,40}')
+RXPR = re.compile(r'[a-z0-9]{1,12}')
+RXKEY = re.compile(r'(?<![A-Za-z0-9+.-])(?:vless|trojan|hy2|hysteria2|tuic)://[^@\s]{1,2048}@'
+                   r'(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9.-]{1,253}):[0-9]{1,5}(?=[/?#\s]|$)')
+OUT = {}
+
+def ip(s):
+    if not isinstance(s, str):
+        return None
+    s = s.strip()
+    if s.startswith('[') and s.endswith(']'):
+        s = s[1:-1]
+    if not RXA.fullmatch(s):
+        return None
+    try:
+        a = ipaddress.ip_address(s)
+    except ValueError:
+        return None
+    if a.version == 6 and a.ipv4_mapped is not None:
+        a = a.ipv4_mapped
+    return a if a.is_global else None
+
+def add(kind, v, src):
+    k = kind + ' ' + v
+    if k not in OUT and len(OUT) < MAXOUT:
+        OUT[k] = src
+
+def node(s, src, hk='host'):
+    # Адрес или имя без порта. Похожее на адрес, но не глобальное (частное,
+    # служебное, 127.0.0.1 у socks шлюза) — не узел и не имя. hk — вид
+    # имени: host — все адреса, host4 — только IPv4, hostp4 — IPv4, если
+    # есть, иначе IPv6 (так их берут выходы xray и AmneziaWG goKaskad pro).
+    if not isinstance(s, str) or len(s) > 300:
+        return
+    a = ip(s)
+    if a is not None:
+        add('ip', str(a), src)
+        return
+    t = s.strip()
+    if RXA.fullmatch(t.strip('[]')):
+        return
+    h = t.lower()
+    if h.endswith('.'):
+        h = h[:-1]
+    if len(h) <= 253 and RXH.fullmatch(h):
+        add(hk, h, src)
+
+def hostport(s, src):
+    # host:port, v4:port, [v6]:port; голый IPv6 — тоже.
+    if not isinstance(s, str) or len(s) > 300:
+        return
+    s = s.strip()
+    m = re.fullmatch(r'\[([0-9A-Fa-f:.]{2,45})\](?::[0-9]{1,5})?', s)
+    if m:
+        node(m.group(1), src)
+        return
+    if s.count(':') > 1:
+        node(s, src)
+        return
+    m = re.fullmatch(r'([^:\s]{1,253}):[0-9]{1,5}', s)
+    node(m.group(1) if m else s, src)
+
+def addr_port(t):
+    # Цель DNAT: «1.2.3.4», «1.2.3.4:443», «[v6]:443», голый v6.
+    if t.startswith('['):
+        return t[1:t.find(']')] if ']' in t else ''
+    if t.count(':') == 1:
+        return t.split(':', 1)[0]
+    return t
+
+def read(path, limit=MAXF):
+    # Только обычный файл (не FIFO и не устройство), не больше limit.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOCTTY', 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = b''
+        while len(data) <= limit:
+            b = os.read(fd, 65536)
+            if not b:
+                break
+            data += b
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        return None
+    t = data.decode('utf-8', 'replace')
+    return t[1:] if t.startswith('﻿') else t
+
+def port(p):
+    return p if p.isdigit() and 0 < int(p) < 65536 else ''
+
+def tag(src, p, proto):
+    p = port(p or '')
+    return '%s.%s.%s' % (src, p, proto) if p and proto in ('tcp', 'udp') else src
+
+def src_nat(t):
+    n = 0
+    for l in t.splitlines():
+        n += 1
+        if n > 200000:
+            break
+        if len(l) > 4096:
+            continue
+        m = re.search(r'--to-destination[ \t]+(\[[0-9A-Fa-f:.]{2,45}\]|[0-9A-Fa-f:.]{2,45})', l)
+        if m and re.search(r'(?:^|[ \t])-j[ \t]+DNAT(?:[ \t]|$)', l):
+            c = re.search(r'--comment[ \t]+"?kaskad:([0-9]{1,5}):(tcp|udp)"?(?:[ \t]|$)', l)
+            if c:
+                s = tag('kaskad.dnat', c.group(1), c.group(2))
+            else:
+                p = re.search(r'--dport[ \t]+([0-9]{1,5})(?:[ \t]|$)', l)
+                q = re.search(r'(?:^|[ \t])-p[ \t]+(tcp|udp)(?:[ \t]|$)', l)
+                s = tag('dnat', p.group(1) if p else '', q.group(1) if q else '')
+            node(addr_port(m.group(1)), s)
+            continue
+        m = re.search(r'(?:^|[ \t])dnat(?:[ \t]+ip6?)?[ \t]+to[ \t]+(\[[0-9A-Fa-f:.]{2,45}\]|[0-9A-Fa-f:.]{2,45})(?:[ \t]|$)', l)
+        if m:
+            c = re.search(r'comment[ \t]+"kaskad:([0-9]{1,5}):(tcp|udp)"', l)
+            if c:
+                s = tag('kaskad.dnat', c.group(1), c.group(2))
+            else:
+                p = re.search(r'(?:^|[ \t])(tcp|udp)[ \t]+dport[ \t]+([0-9]{1,5})(?:[ \t]|$)', l)
+                s = tag('dnat', p.group(2) if p else '', p.group(1) if p else '')
+            node(addr_port(m.group(1)), s)
+
+def src_wg(path, src):
+    # Endpoint бывает только у той стороны, что подключается сама.
+    t = read(path, 1048576)
+    if t is None or not re.search(r'(?mi)^[ \t]*\[Peer\][ \t]*$', t):
+        return
+    b = os.path.basename(path).lower()
+    b = b[1:] if b.startswith('.') else b
+    b = b[:-5] if b.endswith('.conf') else b
+    s = src + '.' + b if RXIF.fullmatch(b) else src
+    for m in re.finditer(r'(?mi)^[ \t]*Endpoint[ \t]*=[ \t]*([^\s#;]{1,300})[ \t]*(?:[#;].*)?$', t):
+        hostport(m.group(1), s)
+
+def jload(path):
+    t = read(path)
+    if t is None:
+        return None
+    try:
+        return json.loads(t)
+    except ValueError:
+        return None
+
+def src_xray(path, src):
+    c = jload(path)
+    obs = c.get('outbounds') if isinstance(c, dict) else None
+    if not isinstance(obs, list):
+        return
+    for ob in obs[:2000]:
+        if not isinstance(ob, dict) or ob.get('protocol') in ('freedom', 'blackhole', 'dns', 'loopback'):
+            continue
+        st = ob.get('settings')
+        if not isinstance(st, dict):
+            continue
+        for k in ('vnext', 'servers'):
+            v = st.get(k)
+            if isinstance(v, list):
+                for x in v[:100]:
+                    if isinstance(x, dict):
+                        node(x.get('address'), src)
+        node(st.get('address'), src)
+        pe = st.get('peers')
+        if isinstance(pe, list):
+            for x in pe[:100]:
+                if isinstance(x, dict):
+                    hostport(x.get('endpoint'), src)
+
+def src_pool(path, src):
+    # Ключ в строке — vless:// и подобные; берём только хост после «@».
+    t = read(path)
+    if t is None:
+        return
+    for l in t.splitlines()[:20000]:
+        if len(l) > 8192:
+            continue
+        for m in RXKEY.finditer(l):
+            node(m.group(1), src)
+
+# ── goKaskad pro 3.x: kaskadctl ──────────────────────────────────────────
+# Решения владельца 04.11.2026 по ответу разработчика (REPLY2, В1, В2):
+# kaskadctl — только /opt/kaskad/bin/kaskadctl (sh-обёртка над python3 -I из
+# /opt/kaskad/lib/current). Запускаем, только если это обычный файл, не
+# ссылка, и он, каталоги на пути к нему, /opt/kaskad/lib и цель ссылки
+# lib/current (с каталогами над ней) принадлежат root и никто, кроме root,
+# не может их писать: подменить их может только root. Окружение — PATH без
+# /usr/local и язык, без KASKAD_ROOT; stdin — /dev/null, stderr — в никуда,
+# тайм-аут — на всю группу процессов, вывод — не больше MAXF. Ответ годен,
+# только если код 0 и строгий JSON-объект с "ok": true; иначе «данных нет»,
+# а не «выходов нет»: прежний ответ этого вызова стирается (REVIEW-9 З3).
+# Не дождались — прежний ответ остаётся. vless — первым: без него маска шлюза
+# «не прочитана», и ВК по умолчанию не включается (REVIEW-9 С1).
+KCTL = '/opt/kaskad/bin/kaskadctl'
+KLIB = '/opt/kaskad/lib'
+KENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8'}
+KCALLS = (('vless', ['gw', 'vless', 'show', '--json']), ('exits', ['gw', 'exits', '--json']),
+          ('fwd', ['fwd', 'list', '--json']))
+
+def kmine(p, uid, isfile):
+    try:
+        st = os.lstat(p)
+    except (OSError, ValueError):
+        return False
+    good = (stat.S_ISREG(st.st_mode) and st.st_mode & 0o100) if isfile else stat.S_ISDIR(st.st_mode)
+    return bool(good) and st.st_uid == uid and not st.st_mode & 0o022
+
+def kchain(d, root, uid):
+    # Каталог d и все над ним — до корня (в наборе — до GOINST_FS_ROOT).
+    top = root or '/'
+    while True:
+        if not kmine(d, uid, False):
+            return False
+        if d == top:
+            return True
+        n = os.path.dirname(d)
+        if n == d or (root and not n.startswith(root + '/') and n != root):
+            return False
+        d = n
+
+def kfind(root, uid):
+    f = root + KCTL
+    try:
+        if os.path.realpath(f) != f:
+            return None
+        cur = os.path.realpath(root + KLIB + '/current')
+    except (OSError, ValueError):
+        return None
+    if not kmine(f, uid, True) or not kchain(os.path.dirname(f), root, uid) or not kchain(root + KLIB, root, uid):
+        return None
+    if not cur.startswith(root + '/') or not kchain(cur, root, uid):
+        return None
+    return f
+
+def krun(path, args, tmo):
+    # → (вывод, вышел ли срок, код выхода); вывод None — больше MAXF или
+    # срок вышел.
+    try:
+        p = subprocess.Popen([path] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, env=KENV, cwd='/', close_fds=True, start_new_session=True)
+    except (OSError, ValueError):
+        return None, False, None
+    end = time.monotonic() + tmo
+    data = b''
+    late = big = False
+    rc = None
+    fd = p.stdout.fileno()
+    try:
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                late = True
+                break
+            r = select.select([fd], [], [], left)[0]
+            if not r:
+                late = True
+                break
+            b = os.read(fd, 65536)
+            if not b:
+                break
+            data += b
+            if len(data) > MAXF:
+                big = True
+                break
+        if not late and not big:
+            try:
+                rc = p.wait(max(0.05, end - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                late = True
+    except (OSError, ValueError):
+        big = True
+    finally:
+        if p.returncode is None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            p.wait()
+        p.stdout.close()
+    if late or big:
+        return None, late, None
+    return data, False, rc
+
+def kbad(x):
+    raise ValueError(x)
+
+def kgood(raw):
+    # Строго: UTF-8 без замен, JSON без NaN и Infinity, объект с ok: true.
+    if raw is None or len(raw) > MAXF:
+        return None
+    try:
+        d = json.loads(raw.decode('utf-8'), parse_constant=kbad)
+    except (ValueError, RecursionError):
+        return None
+    return d if isinstance(d, dict) and d.get('ok') is True else None
+
+# gw vless show на узле без входа VLESS: rc 1, {"ok": false, "code": 1,
+# "data": {}, "error": "Протокол VLESS не установлен: kaskadctl gw inbound
+# install vless (…)"} — маски нет, как у узла без VLESS (S-1 gi-134-live).
+# Своего кода у kaskadctl нет (code 1 — любая ошибка), признак — текст:
+# команда установки входа (в каждой версии 3.x и на обоих языках) или слова
+# RU/EN. Иная ошибка — не он: маска «не прочитана» (REVIEW-9 С1).
+RXNOVL = re.compile(r"gw inbound install vless|vless не установлен|vless (protocol )?(isn[’']t|is not) installed")
+
+def kvabsent(raw):
+    if raw is None or len(raw) > MAXF:
+        return False
+    try:
+        d = json.loads(raw.decode('utf-8'), parse_constant=kbad)
+    except (ValueError, RecursionError):
+        return False
+    e = d.get('error') if isinstance(d, dict) and d.get('ok') is False else None
+    return isinstance(e, str) and RXNOVL.search(' '.join(e.lower().split())) is not None
+
+def kjson(path):
+    try:
+        with open(path, 'rb') as fh:
+            raw = fh.read(MAXF + 1)
+    except OSError:
+        return None
+    return kgood(raw)
+
+# В кеш — только поля, которые читаем (REPLY2: kind, proto, iface, addr,
+# host; port, proto, to; enabled, security, dest, sni): ключи, пароли и UUID,
+# если kaskadctl их выдаст, вторым местом на диск не ложатся. Не список там,
+# где ждём список, — null: разбор отбросит ответ, как и раньше.
+KKEEP = {'exits': ('kind', 'proto', 'iface', 'addr', 'host'), 'fwd': ('port', 'proto', 'to'),
+         'vless': ('enabled', 'security', 'dest', 'sni')}
+
+def kslim(name, d):
+    keep = KKEEP[name]
+    def row(x):
+        return {k: x[k] for k in keep if k in x}
+    if name == 'vless':
+        o = row(d)
+    else:
+        o = {}
+        for k in (('exits', 'ru_exits') if name == 'exits' else ('forwards',)):
+            if k in d:
+                v = d[k]
+                o[k] = [row(x) for x in v[:1000] if isinstance(x, dict)] if isinstance(v, list) else None
+    o['ok'] = True
+    return json.dumps(o).encode('ascii')
+
+def kput(dst, name, data):
+    t = os.path.join(dst, name + '.json.tmp')
+    try:
+        os.unlink(t)
+    except OSError:
+        pass
+    fd = os.open(t, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as fh:
+        fh.write(data)
+    os.replace(t, os.path.join(dst, name + '.json'))
+
+def kdrop(dst, name):
+    try:
+        os.unlink(os.path.join(dst, name + '.json'))
+    except OSError:
+        pass
+
+def kctl(root, uid, tmo, dst, mode):
+    # Кеш ответов — dst (каталог 0700 владельца, его делает bash): exits.json,
+    # fwd.json, vless.json (0600, замена целиком, только нужные поля — kslim).
+    # Срок: такт (tick) — tmo на каждый вызов; меню и вопросы (ui) — tmo на
+    # все вызовы вместе (REVIEW-9 З2): срок кончился — «имя:late».
+    # Печатает итог для журнала:
+    # «none» — kaskadctl нет или он не годится (кеш стёрт), иначе «имя:итог».
+    if root and not root.startswith('/'):
+        return
+    try:
+        st = os.lstat(dst)
+    except OSError:
+        return
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or st.st_mode & 0o077:
+        return
+    path = kfind(os.path.realpath(root) if root else '', uid)
+    if path is None:
+        for n, _ in KCALLS:
+            kdrop(dst, n)
+        print('none')
+        return
+    res = []
+    end = time.monotonic() + tmo
+    for n, args in KCALLS:
+        left = tmo if mode == 'tick' else end - time.monotonic()
+        out, late, rc = krun(path, args, left) if left > 0 else (None, True, None)
+        if late:
+            # Не ждать ещё раз: первый вызов после обновления goKaskad pro
+            # собирает разборщик (до минуты) или шлюз завис.
+            res.append(n + ':late')
+            break
+        if n == 'fwd' and rc == 5:
+            # Узел на iptables (обновлён с 2.x): пересылки — из таблиц nat.
+            kdrop(dst, n)
+            res.append(n + ':legacy')
+            continue
+        d = kgood(out) if rc == 0 else None
+        if d is None and n == 'vless' and kvabsent(out):
+            # VLESS не установлен — в кеш «выключен»: kmask скажет «маски нет».
+            kput(dst, n, kslim(n, {'enabled': False}))
+            res.append(n + ':absent')
+            continue
+        if d is None:
+            kdrop(dst, n)
+            res.append(n + ':bad')
+            continue
+        kput(dst, n, kslim(n, d))
+        res.append(n + ':ok')
+    print(' '.join(res))
+
+def khost(x):
+    # addr (3.3.7.16+): «[v6]:порт», «v4:порт», «имя:порт»; "" — адрес
+    # неизвестен, узла нет. Ключа addr нет (3.3.x раньше) — host, как
+    # записано в ключе: IPv6 бывает без скобок, последняя группа — порт.
+    old = 'addr' not in x
+    s = x.get('host') if old else x.get('addr')
+    if not isinstance(s, str) or not s or len(s) > 300:
+        return None
+    s = s.strip()
+    if s.startswith('['):
+        return s[1:s.find(']')] if ']' in s else None
+    if s.count(':') == 1:
+        return s.split(':', 1)[0]
+    if s.count(':') > 1 and old:
+        h = s.rsplit(':', 1)[0]
+        try:
+            ipaddress.ip_address(h)
+            return h
+        except ValueError:
+            pass
+    return s
+
+def kname(p):
+    return {'vless': 'vless', 'hysteria2': 'hy2', 'shadowsocks': 'ss', 'trojan': 'trojan', 'trusttunnel': 'tt',
+            'tt': 'tt', 'vmess': 'vmess'}.get(p, '')
+
+def src_kexits(path, src):
+    # Все строки exits и ru_exits, и выключенные, и резервные: человек включит
+    # их без нас. AmneziaWG — по kind (proto у него пустой), xray — VLESS,
+    # Hysteria2, Shadowsocks, Trojan, VMess и TrustTunnel.
+    d = kjson(path)
+    if d is None:
+        return
+    rows = []
+    for k in ('exits', 'ru_exits'):
+        v = d.get(k, [])
+        if not isinstance(v, list):
+            return
+        rows += [(k, x) for x in v[:1000] if isinstance(x, dict)]
+    for k, x in rows:
+        kind = x.get('kind')
+        if kind not in ('awg', 'xray'):
+            continue
+        pr = x.get('proto') if isinstance(x.get('proto'), str) else ''
+        pr = 'awg' if kind == 'awg' else (kname(pr) if RXPR.fullmatch(pr) else '')
+        ifc = x.get('iface') if kind == 'awg' else None
+        ifc = ifc if isinstance(ifc, str) and RXIF.fullmatch(ifc) else ''
+        s = src + ('.ruexit' if k == 'ru_exits' else '.exit') + ('.' + pr if pr else '')
+        if ifc and len(s) + 1 + len(ifc) <= 40:
+            s += '.' + ifc
+        h = khost(x)
+        if h is not None:
+            node(h, s, 'host4' if kind == 'xray' else 'hostp4')
+
+def kmask(path):
+    # gw vless show --json: Reality и VLESS включён — сайт маски (dest, иначе
+    # sni) именем или адресом; код 1 — маски нет (TLS, VLESS выключен, не
+    # настроен, не установлен — kvabsent), 2 — Reality, а сайт не прочитать,
+    # 3 — данных нет.
+    d = kjson(path)
+    if d is None:
+        sys.exit(3)
+    if d.get('security') != 'reality' or d.get('enabled') is not True:
+        sys.exit(1)
+    got = False
+    for k in ('dest', 'sni'):
+        v = d.get(k)
+        if not isinstance(v, str) or not v.strip():
+            continue
+        got = True
+        v = v.strip()
+        if len(v) > 300:
+            continue
+        if v.startswith('['):
+            v = v[1:v.find(']')] if ']' in v else ''
+        elif v.count(':') == 1:
+            v = v.split(':', 1)[0]
+        a = ip(v)
+        if a is not None:
+            print(a)
+            return
+        h = v.lower().rstrip('.')
+        if len(h) <= 253 and RXH.fullmatch(h):
+            print(h)
+            return
+    sys.exit(2 if got else 1)
+
+def src_kfwd(path, src):
+    d = kjson(path)
+    fw = d.get('forwards') if d is not None else None
+    if not isinstance(fw, list):
+        return
+    for f in fw[:1000]:
+        if not isinstance(f, dict):
+            continue
+        p = f.get('port')
+        p = str(p) if isinstance(p, int) and not isinstance(p, bool) else ''
+        q = f.get('proto') if isinstance(f.get('proto'), str) else ''
+        a = ip(f.get('to'))
+        if a is not None:
+            add('ip', str(a), tag(src + '.fwd', p, q))
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ['filter']:
+        for s in a[1:]:
+            x = ip(s)
+            if x is not None:
+                print(x)
+        return
+    if a[:1] == ['kctl'] and len(a) == 6 and a[2].isdigit() and a[3].isdigit() and a[5] in ('tick', 'ui'):
+        kctl(a[1], int(a[2]), max(1, min(int(a[3]), 120)), a[4], a[5])
+        return
+    if a[:1] == ['kmask'] and len(a) == 2:
+        kmask(a[1])
+        return
+    if a[:1] != ['scan']:
+        sys.exit(64)
+    # Дамп nat — на fd 3 (stdin занят текстом программы); дочитываем до
+    # конца, чтобы iptables-save и nft не получили SIGPIPE.
+    raw = b''
+    try:
+        with os.fdopen(3, 'rb') as fh:
+            raw = fh.read(MAXF + 1)
+            while fh.read(65536):
+                pass
+    except (OSError, ValueError):
+        pass
+    if len(raw) <= MAXF:
+        src_nat(raw.decode('utf-8', 'replace'))
+    fn = {'wg': src_wg, 'xray': src_xray, 'pool': src_pool, 'kexits': src_kexits, 'kfwd': src_kfwd}
+    a = a[1:]
+    for i in range(0, len(a) - 2, 3):
+        k, s, p = a[i], a[i + 1], a[i + 2]
+        if k in fn and RXSRC.fullmatch(s):
+            try:
+                fn[k](p, s)
+            except (RecursionError, MemoryError, ValueError, TypeError, AttributeError):
+                pass
+    for k, s in OUT.items():
+        print('%s %s' % (k, s))
+
+main()
+PY
+}
+# Источники goKaskad pro — в одном месте (CASC_ARGS += вид источник файл).
+# Решения владельца 04.11.2026 по ответам разработчика (REPLY, REPLY2):
+#   3.x — только kaskadctl gw exits --json (exits и ru_exits: addr, у 3.3.x
+#     до 3.3.7.16 — host; kind; iface) и kaskadctl fwd list --json, из кеша
+#     _shield_kctl; внутренние файлы 3.x (upstream*.txt, state.json,
+#     .kawgN.conf, gw/*) не читаем;
+#   2.x и пересылки узла на iptables (fwd list с кодом 5) — цели DNAT из
+#     таблиц nat (_shield_casc_nat), и чужие тоже.
+_shield_casc_kaskad() {
+    _shield_paths
+    CASC_ARGS+=(kexits kaskad "$SHIELD_DIR/kctl/exits.json" kfwd kaskad "$SHIELD_DIR/kctl/fwd.json")
+    return 0
+}
+# goKaskad pro — не бесплатный Kaskad (у 2.x нет kaskadctl: kfind его не
+# найдёт, и кеш просто не появится). С аргументом 3 — только 3.x: по номеру
+# версии, а не прочитан — по kaskadctl. Режим ВК для клиентов каскада и
+# пункт «k» — только у 3.x: у 2.x ног kawg нет (REVIEW-9 З1).
+_shield_kaskad_pro() {
+    prod_installed gokaskad && ! _gokaskad_free || return 1
+    [ "${1:-}" = 3 ] || return 0
+    case "$(prod_version gokaskad 2>/dev/null)" in
+        [3-9].*|[1-9][0-9]*.*) return 0 ;;
+        '') [ -x "${GOINST_FS_ROOT:-}/opt/kaskad/bin/kaskadctl" ] ;;
+        *) return 1 ;;
+    esac
+}
+# Ответы kaskadctl — в кеше $SHIELD_DIR/kctl (exits.json, fwd.json,
+# vless.json, 0600; meta — когда звали и что вышло). Такт таймера зовёт его
+# с тайм-аутом 90 с на вызов: первый вызов после обновления goKaskad pro
+# собирает разборщик, до минуты. Меню и вопросы берут кеш моложе 15 минут,
+# иначе зовут — 8 с на все вызовы вместе (REVIEW-9 З2), а не дождались —
+# остаются на прежнем ответе.
+# Запуск и проверки — _shield_casc_py kctl. goKaskad pro нет — кеш стёрт. В
+# наборе владелец файлов — тот, кто гоняет тесты, и только под GOINST_FS_ROOT.
+_shield_kctl() {  # _shield_kctl <tick|ui>
+    local uid=0 tmo=8 d at now out r0 m=ui
+    _shield_paths; d="$SHIELD_DIR/kctl"
+    [ -d "$SHIELD_DIR" ] || return 0
+    if ! _shield_kaskad_pro; then [ -e "$d" ] && rm -rf -- "$d"; return 0; fi
+    command -v python3 >/dev/null 2>&1 || return 0
+    if [ -n "${GOINST_TEST:-}" ]; then
+        [ -n "${GOINST_FS_ROOT:-}" ] || return 0
+        uid=$(id -u)
+    fi
+    [ "${1:-ui}" = tick ] && { tmo=90; m=tick; }
+    [ -n "${GOINST_TEST:-}" ] && [[ "${GOINST_SHIELD_KCTL_TMO:-}" =~ ^[0-9]{1,3}$ ]] && tmo="$GOINST_SHIELD_KCTL_TMO"
+    now=$(_shield_now)
+    if [ "${1:-ui}" != tick ]; then
+        at=$(_shield_num "$d/meta" at)
+        [ "$at" -gt 0 ] && [ "$now" -ge "$at" ] && [ $(( now - at )) -lt 900 ] && return 0
+    fi
+    if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then rm -f -- "$d"; fi
+    [ -d "$d" ] || mkdir -m 700 "$d" 2>/dev/null || return 0
+    chmod 700 "$d" 2>/dev/null
+    out=$(_shield_casc_py kctl "${GOINST_FS_ROOT:-}" "$uid" "$tmo" "$d" "$m" 2>/dev/null) || out=""
+    out=$(_shield_clean "$out")
+    r0=$(_shield_get "$d/meta" res) || r0=""
+    _shield_set "$d/meta" "at=$now" "res=$out"
+    [ "$out" = "$r0" ] || shield_log "kaskadctl: ${out:-$(bi "нет ответа" "no answer")}"
+    return 0
+}
+# Все источники, кроме таблиц nat.
+_shield_casc_files() {
+    local r="${GOINST_FS_ROOT:-}" f n=0
+    CASC_ARGS=()
+    _shield_casc_kaskad
+    # «Прокси для API Telegram» goVLESS pro — тот же пул и те же ноги.
+    CASC_ARGS+=(pool govless.pool "$r/etc/govless/egress/upstream.txt" xray govless.egress "$r/etc/govless/egress/config.json")
+    for f in "$r"/etc/govless/egress/awg/.kawg*.conf; do [ -f "$f" ] && [ "$n" -lt 64 ] && { CASC_ARGS+=(wg govless.awg "$f"); n=$(( n + 1 )); }; done
+    CASC_ARGS+=(xray xui "$r/usr/local/x-ui/bin/config.json")
+    n=0
+    for f in "$r"/etc/wireguard/*.conf; do [ -f "$f" ] && [ "$n" -lt 64 ] && { CASC_ARGS+=(wg wg "$f"); n=$(( n + 1 )); }; done
+    n=0
+    for f in "$r"/etc/amnezia/amneziawg/*.conf; do [ -f "$f" ] && [ "$n" -lt 64 ] && { CASC_ARGS+=(wg awgc "$f"); n=$(( n + 1 )); }; done
+    return 0
+}
+# Таблицы nat — только чтение. iptables-save без -t: с «-t nat» legacy
+# подгрузил бы модуль таблицы, которой нет. В наборе — файл
+# GOINST_SHIELD_CASC_NAT, настоящие команды набор не зовёт.
+_shield_casc_nat() {
+    if [ -n "${GOINST_TEST:-}" ]; then
+        [ -n "${GOINST_SHIELD_CASC_NAT:-}" ] && cat -- "$GOINST_SHIELD_CASC_NAT" 2>/dev/null
+        return 0
+    fi
+    command -v timeout >/dev/null 2>&1 || return 0
+    command -v iptables-save >/dev/null 2>&1 && timeout 10 iptables-save 2>/dev/null
+    command -v ip6tables-save >/dev/null 2>&1 && timeout 10 ip6tables-save 2>/dev/null
+    # -t — без элементов наборов: своя таблица защиты — это тысячи сетей.
+    _shield_have_nft && { _shield_nft -t list ruleset 2>/dev/null || _shield_nft list ruleset 2>/dev/null; }
+    return 0
+}
+# Адреса имени узла, с тайм-аутом; в наборе — GOINST_SHIELD_CASC_DNS
+# («имя=адрес,адрес имя2=адрес»).
+_shield_casc_addrs() {
+    local p v
+    if [ -n "${GOINST_TEST:-}" ]; then
+        for p in ${GOINST_SHIELD_CASC_DNS:-}; do
+            [ "${p%%=*}" = "$1" ] || continue
+            v="${p#*=}"; printf '%s\n' ${v//,/ }
+        done
+        return 0
+    fi
+    command -v getent >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 || return 0
+    timeout 3 getent ahosts "$1" 2>/dev/null | awk '!s[$1]++ { print $1 }'
+}
+# CASC_A/CASC_SRC/CASC_NAME против наборов включённых частей → SHIELD_CASC
+# («адрес|scan|vk|scan+vk|сеть|источник|имя»). Правила те же, что у сборки
+# таблицы (_shield_py casc): исключения, сети Telegram из ВК (tvk) и адреса
+# сервера пропускаются. rc 1 — сверить не вышло.
+_shield_casc_check() {
+    local scan vk tmp out l n a i ls
+    local -A HS=() HV=() NT=()
+    SHIELD_CASC=()
+    [ "${#CASC_A[@]}" -gt 0 ] || return 0
+    scan=$(_shield_get "$SHIELD_DIR/settings" scan) || scan=0
+    vk=$(_shield_get "$SHIELD_DIR/settings" vk) || vk=0
+    [ "$scan" = 1 ] || [ "$vk" = 1 ] || return 0
+    tmp=$(mktemp "${TMPDIR:-/tmp}/goinst-casc.XXXXXX") || return 1
+    shield_addrs > "$tmp" 2>/dev/null
+    out=$(_shield_py casc "$SHIELD_DIR" "$scan" "$vk" "$tmp" "${CASC_A[@]}" 2>/dev/null) || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+    while read -r l n a; do
+        [ -n "$a" ] || continue
+        case "$l" in scan) HS[$a]=1 ;; vk) HV[$a]=1 ;; *) continue ;; esac
+        NT[$a]="${NT[$a]:-$n}"
+    done <<<"$out"
+    for ((i = 0; i < ${#CASC_A[@]}; i++)); do
+        a="${CASC_A[$i]}"; ls=""
+        [ -n "${HS[$a]:-}" ] && ls=scan
+        [ -n "${HV[$a]:-}" ] && ls="${ls:+$ls+}vk"
+        [ -n "$ls" ] && SHIELD_CASC+=("$a|$ls|${NT[$a]}|${CASC_SRC[$i]}|${CASC_NAME[$i]}")
+    done
+    return 0
+}
+# Строка файла casc — по строгому образцу: его читает и вход по SSH.
+_shield_casc_ok() {
+    [[ "$1" =~ ^[0-9a-f:.]{2,45}\|(scan|vk|scan\+vk)\|[0-9a-f:./]{2,49}\|[a-z0-9.-]{1,40}\|[a-z0-9.-]{0,253}$ ]]
+}
+_shield_casc_save() {
+    local e f="$SHIELD_DIR/casc"
+    [ -d "$SHIELD_DIR" ] || return 0
+    [ "${#SHIELD_CASC[@]}" -gt 0 ] || { rm -f "$f"; return 0; }
+    { for e in ${SHIELD_CASC[@]+"${SHIELD_CASC[@]}"}; do _shield_casc_ok "$e" && printf '%s\n' "$e"; done; } > "$f.tmp" 2>/dev/null \
+        && chmod 600 "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" 2>/dev/null
+    return 0
+}
+_shield_casc_load() {
+    local l
+    SHIELD_CASC=()
+    [ -f "$SHIELD_DIR/casc" ] && [ ! -L "$SHIELD_DIR/casc" ] || return 0
+    while IFS= read -r l; do _shield_casc_ok "$l" && SHIELD_CASC+=("$l"); done < "$SHIELD_DIR/casc"
+    return 0
+}
+_shield_casc_declined() { grep -qxF -- "$1" "$SHIELD_DIR/casc-no" 2>/dev/null; }
+_shield_casc_no() {
+    local f="$SHIELD_DIR/casc-no" n
+    _shield_casc_declined "$1" && return 0
+    n=$(grep -c . "$f" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    [ "$n" -lt 1000 ] || return 0
+    # Новый файл — сразу 0600, без окна с umask (REVIEW-9 П2).
+    ( umask 077; printf '%s\n' "$1" >> "$f" ) 2>/dev/null; chmod 600 "$f" 2>/dev/null
+    return 0
+}
+# Узлы каскада: собрать, разрешить имена, сверить со списками включённых
+# частей → SHIELD_CASC и файл casc; новые попадания — в журнал. tick — такт
+# таймера (kaskadctl с долгим тайм-аутом), иначе меню и вопросы. rc 1 —
+# сверять нечем (защиты нет, нет python3).
+shield_casc_scan() {  # shield_casc_scan [tick]
+    local out kind v src a t0 nn=0 e old="" f4 i
+    local -a fa
+    local -A seen=()
+    _shield_paths
+    SHIELD_CASC=(); CASC_A=(); CASC_SRC=(); CASC_NAME=()
+    shield_installed || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    if [ "${1:-}" = tick ]; then _shield_kctl tick; else _shield_kctl ui; fi
+    _shield_casc_files
+    out=$(_shield_casc_py scan "${CASC_ARGS[@]}" 3< <(_shield_casc_nat) 2>/dev/null) || out=""
+    while read -r kind v src; do
+        [[ "$src" =~ ^[a-z0-9.-]{1,40}$ ]] || continue
+        case "$kind" in
+            ip)   [[ "$v" =~ ^[0-9a-f:.]{2,45}$ ]] && [ -z "${seen[$v]:-}" ] || continue
+                  seen[$v]=1; CASC_A+=("$v"); CASC_SRC+=("$src"); CASC_NAME+=("") ;;
+        esac
+    done <<<"$out"
+    # Имена — после адресов: адрес, записанный как есть, главнее. Не больше
+    # 8 имён и около 10 секунд на все (меню и «Аркада» ждут). Выходы xray
+    # goKaskad pro берут у имени только IPv4, AmneziaWG — IPv4, если есть.
+    t0=$SECONDS
+    while read -r kind v src; do
+        case "$kind" in host|host4|hostp4) ;; *) continue ;; esac
+        [[ "$v" =~ ^[a-z0-9.-]{1,253}$ ]] && [[ "$src" =~ ^[a-z0-9.-]{1,40}$ ]] || continue
+        [ "$nn" -lt 8 ] && [ $(( SECONDS - t0 )) -lt 10 ] || break
+        nn=$(( nn + 1 ))
+        fa=(); f4=""
+        while IFS= read -r a; do
+            [[ "$a" =~ ^[0-9A-Fa-f:.]{2,45}$ ]] || continue
+            case "$a" in *:*) [ "$kind" = host4 ] && continue ;; *) f4=1 ;; esac
+            fa+=("$a")
+        done < <(_shield_casc_addrs "$v")
+        if [ "$kind" = hostp4 ] && [ -n "$f4" ]; then
+            for i in "${!fa[@]}"; do case "${fa[$i]}" in *:*) unset "fa[$i]" ;; esac; done
+            fa=("${fa[@]}")
+        fi
+        [ "${#fa[@]}" -gt 0 ] || continue
+        while IFS= read -r a; do
+            [[ "$a" =~ ^[0-9a-f:.]{2,45}$ ]] && [ -z "${seen[$a]:-}" ] || continue
+            seen[$a]=1; CASC_A+=("$a"); CASC_SRC+=("$src"); CASC_NAME+=("$v")
+        done < <(_shield_casc_py filter "${fa[@]:0:16}" 2>/dev/null)
+    done <<<"$out"
+    _shield_casc_check || return 1
+    [ -f "$SHIELD_DIR/casc" ] && old=$(cat "$SHIELD_DIR/casc" 2>/dev/null)
+    for e in ${SHIELD_CASC[@]+"${SHIELD_CASC[@]}"}; do
+        a="${e%%|*}"
+        _shield_casc_vk "$e" || continue
+        case $'\n'"$old" in *$'\n'"$a|"*) continue ;; esac
+        _shield_casc_declined "$a" && continue
+        shield_log "$(_shield_casc_text "$e") — $(bi "исключить" "to exclude"): goinstall --shield exclude add ${a}"
+    done
+    _shield_casc_save
+    return 0
+}
+# После правки исключений: записанные находки — заново против списков, без
+# сбора и DNS (сводка при входе не должна звать уже исключённый узел).
+_shield_casc_prune() {
+    local e a ls n src name
+    _shield_paths
+    command -v python3 >/dev/null 2>&1 || return 0
+    _shield_peer_prune
+    _shield_casc_load
+    [ "${#SHIELD_CASC[@]}" -gt 0 ] || return 0
+    CASC_A=(); CASC_SRC=(); CASC_NAME=()
+    for e in "${SHIELD_CASC[@]}"; do
+        IFS='|' read -r a ls n src name <<<"$e"
+        CASC_A+=("$a"); CASC_SRC+=("$src"); CASC_NAME+=("$name")
+    done
+    _shield_casc_check && _shield_casc_save
+    return 0
+}
+# Откуда узел — словами. Источник — из набора сборщика (строгий образец).
+_shield_casc_src() {
+    local a b c d k
+    IFS=. read -r a b c d <<<"$1"
+    k=$(prod_name gokaskad)
+    case "$a.$b" in
+        kaskad.dnat|kaskad.fwd)
+            if [ -n "$c" ]; then bi "${k}, перенаправление ${c}/${d}" "${k}, forward ${c}/${d}"; else bi "${k}, перенаправление" "${k}, forward"; fi ;;
+        kaskad.exit|kaskad.ruexit)
+            case "$c" in
+                awg) c=AmneziaWG ;; vless) c=VLESS ;; hy2) c=Hysteria2 ;; ss) c=Shadowsocks ;;
+                trojan) c=Trojan ;; tt) c=TrustTunnel ;; vmess) c=VMess ;; *) c="" ;;
+            esac
+            if [ "$b" = ruexit ]; then bi "${k}, российский выход${c:+ ${c}}${d:+ ${d}}" "${k}, Russian ${c:+${c} }exit${d:+ ${d}}"
+            else bi "${k}, выход${c:+ ${c}}${d:+ ${d}}" "${k}, ${c:+${c} }exit${d:+ ${d}}"; fi ;;
+        govless.awg)   bi "$(prod_name govless), Прокси для API Telegram, AmneziaWG${c:+ ${c}}" "$(prod_name govless), Telegram API proxy, AmneziaWG${c:+ ${c}}" ;;
+        govless.*)     bi "$(prod_name govless), Прокси для API Telegram" "$(prod_name govless), Telegram API proxy" ;;
+        xui.*)         bi "3X-UI, исходящее подключение" "3X-UI, outbound" ;;
+        wg.*)          printf 'WireGuard%s' "${b:+ ${b}}" ;;
+        awgc.*)        printf 'AmneziaWG%s' "${b:+ ${b}}" ;;
+        dnat.*)        if [ -n "$b" ]; then bi "перенаправление ${b}/${c} (DNAT)" "forward ${b}/${c} (DNAT)"; else bi "перенаправление (DNAT)" "forward (DNAT)"; fi ;;
+        *)             bi "каскад" "cascade" ;;
+    esac
+}
+_shield_casc_lists() {
+    case "$1" in
+        scan)    bi "в списке сканеров" "in the scanner list" ;;
+        vk)      bi "в списке сетей ВК" "in the VK networks list" ;;
+        *)       bi "в списках сканеров и ВК" "in the scanner and VK lists" ;;
+    esac
+}
+# Находка в наборах ВК (vk, scan+vk): только она рвёт каскад на узле РФ.
+_shield_casc_vk() { case "$1" in *"|vk|"*|*"|scan+vk|"*) return 0 ;; *) return 1 ;; esac; }
+# Чем грозит. ВК: «ВК: не выпускать» отклоняет соединения к узлу (и
+# пересланные через сервер) — каскад рвётся. Только сканеры (решение
+# владельца 04.11.2026, ответ разработчика §2): все связи с узлами открывает
+# этот сервер, цепочка входа режет только соединения, открытые узлом
+# (direction original), ответы проходят — каскад не рвётся; вопроса и
+# замечания нет, только строка в --shield status.
+_shield_casc_risk() {
+    if _shield_casc_vk "$1"; then
+        bi "без исключения каскад порвётся: «ВК: не выпускать» не пустит к нему соединения" "without an exclusion the cascade breaks: “VK: block outbound” stops connections to it"
+    else
+        bi "связи с ним открывает этот сервер — каскад не рвётся, исключать не нужно" "this server opens the connections to it — the cascade does not break, no exclusion needed"
+    fi
+}
+# «Узел каскада 5.188.140.17 (goKaskad pro, перенаправление 443/tcp) в списке сетей ВК 5.188.140.0/22»
+_shield_casc_text() {
+    local a ls n src name
+    IFS='|' read -r a ls n src name <<<"$1"
+    printf '%s' "$(bi "Узел каскада" "Cascade node") ${a} (${name:+${name}; }$(_shield_casc_src "$src")) $(_shield_casc_lists "$ls") ${n}"
+}
+# Вопрос: rc 0 — да (и Enter), 1 — нет, 2 — ответа нет (конец ввода,
+# три неверных ответа): «Нет» запоминается только сказанное.
+_shield_casc_ask() {
+    local ans tries=0
+    while [ "$tries" -lt 3 ]; do
+        tries=$((tries+1))
+        echo "" >&2
+        echo -e "  $1" >&2
+        echo -e "  ${CYAN}1)${NC} $(bi "Да" "Yes") ${DIM}— $(bi "по умолчанию" "default")${NC}" >&2
+        echo -e "  ${CYAN}2)${NC} $(bi "Нет" "No")" >&2
+        read_line ans || return 2
+        case "$ans" in
+            ''|1) return 0 ;;
+            2) return 1 ;;
+            *) warn "$(bi "Ответьте цифрой: 1 — да, 2 — нет." "Answer with a digit: 1 for yes, 2 for no.")" ;;
+        esac
+    done
+    return 2
+}
+# Добавить исключения и пересобрать таблицу — как «+» в меню: все записи под
+# одним замком и одной пересборкой. Адрес в сетях ВК или в списке сканеров —
+# предупреждение (_shield_excl_warn). Код — худший по записям: 0 — добавлено
+# или уже было (SHIELD_DUP), 1 — отказ (сказан), 3 — не применилось или
+# защита занята.
+_shield_exclude_add() {  # <адрес|сеть>…
+    local rc=0 v i
+    local -a nets=() hosts=()
+    _shield_lock_say || return 3
+    for v in "$@"; do
+        if shield_list_add exclude "$v"; then nets+=("$SHIELD_ADDED"); hosts+=("${SHIELD_ADDED_HOST:-}")
+        elif [ -n "${SHIELD_DUP:-}" ]; then ok "$(bi "Уже в исключениях:" "Already in the exclusions:") ${SHIELD_DUP}"
+        else err "$(bi "Не добавлено:" "Not added:") $(_shield_clean "$v") — ${SHIELD_ERR}"; rc=1; fi
+    done
+    if [ "${#nets[@]}" -gt 0 ]; then
+        if shield_apply; then
+            for ((i = 0; i < ${#nets[@]}; i++)); do
+                ok "$(bi "Добавлено в исключения:" "Added to the exclusions:") ${nets[i]}${hosts[i]:+ ($(bi "сеть адреса" "the network of") ${hosts[i]})}"
+                shield_log "$(bi "исключение добавлено: ${nets[i]}" "exclusion added: ${nets[i]}")"
+            done
+            _shield_excl_warn "${nets[@]}"
+        else err "$(bi "Добавлено, но не применилось:" "Added, but did not apply:") ${SHIELD_ERR}"; rc=3; fi
+    fi
+    _shield_unlock
+    _shield_casc_prune
+    return "$rc"
+}
+# Исключение ослабляет защиту — сказать прямо (решение владельца 04.11.2026:
+# «предупреждай о рисках утечек»). Пересекается с сетями ВК — риск утечки IP;
+# только со списком сканеров — без проверки защиты. Принадлежность — по сырым
+# спискам, без учёта исключений (_shield_py memb). Перед вопросом «1) Да /
+# 2) Нет» и в выводе команды; после «Да» на вопрос — не повторяем, сказано
+# прямо перед ним (SHIELD_WARNED=1 у вызова _shield_exclude_add).
+_shield_leak_vk() {  # <адрес|сеть>
+    bi "${1} — в сетях ВК (например, VK Cloud). С исключением этот сервер будет с ним связываться, и ВК увидит адрес сервера — риск утечки IP. Исключайте только свой сервер." \
+       "${1} is in VK networks (for example, VK Cloud). With the exclusion this server will talk to it, and VK will see the server's address — a risk of an IP leak. Exclude only your own server."
+}
+_shield_leak_scan() { bi "${1} будет подключаться без проверки защиты." "${1} will connect without the protection's check."; }
+_shield_excl_warn() {  # <адрес|сеть>…
+    local x s v rest
+    [ "$#" -gt 0 ] && [ -z "${SHIELD_WARNED:-}" ] && command -v python3 >/dev/null 2>&1 || return 0
+    while read -r x s v rest; do
+        [ "$x" = bad ] && continue
+        if [ "$v" = 1 ]; then warn "$(_shield_leak_vk "$x")"
+        elif [ "$s" = 1 ]; then say "$(_shield_leak_scan "$x")"; fi
+    done < <(_shield_py memb "$SHIELD_DIR" /dev/null 0 0 n "$@" 2>/dev/null)
+    return 0
+}
+# Находки SHIELD_CASC в ВК человеку: с терминалом — вопрос по каждому узлу,
+# на который ещё не ответили «Нет»; без терминала — замечание с командой.
+_shield_casc_ask_all() {
+    local e a tty=""
+    [ -t 0 ] && tty=1
+    [ -n "${GOINST_TEST:-}" ] && [ "${GOINST_SHIELD_TTY:-}" = 1 ] && tty=1
+    for e in ${SHIELD_CASC[@]+"${SHIELD_CASC[@]}"}; do
+        a="${e%%|*}"
+        _shield_casc_vk "$e" || continue
+        _shield_casc_declined "$a" && continue
+        if [ -z "$tty" ]; then
+            warn "$(_shield_casc_text "$e") — $(_shield_casc_risk "$e"). $(bi "Исключить (ВК увидит адрес сервера): goinstall --shield exclude add ${a}" "To exclude (VK will see the server's address): goinstall --shield exclude add ${a}")"
+            continue
+        fi
+        warn "$(_shield_leak_vk "$a")"
+        [ -t 0 ] && ui_flush_input
+        _shield_casc_ask "$(_shield_casc_text "$e") — $(_shield_casc_risk "$e"). $(bi "Добавить ${a} в исключения?" "Add ${a} to the exclusions?")"
+        case "$?" in
+            0) SHIELD_WARNED=1 _shield_exclude_add "$a" ;;
+            1) _shield_casc_no "$a"
+               shield_log "$(bi "узел каскада ${a}: исключать не стали" "cascade node ${a}: not excluded")"
+               say "$(bi "Не добавляю и больше не спрошу. Добавить потом: goinstall --shield exclude add ${a}" "Not adding it and will not ask again. To add later: goinstall --shield exclude add ${a}")" ;;
+            *) say "$(bi "Ответа нет — спрошу в следующий раз." "No answer — I will ask next time.")" ;;
+        esac
+    done
+    return 0
+}
+# После включения защиты или ВК и на экране «Защита».
+_shield_casc_offer() {
+    shield_casc_scan && _shield_casc_ask_all
+    _shield_peer_ask_all
+    return 0
+}
+# Есть ли находка в ВК, на которую ещё не ответили «Нет» (SHIELD_CASC).
+_shield_casc_pending() {
+    local e
+    for e in ${SHIELD_CASC[@]+"${SHIELD_CASC[@]}"}; do _shield_casc_vk "$e" && ! _shield_casc_declined "${e%%|*}" && return 0; done
+    return 1
+}
+# Замечание под меню и в сводке при входе — из записанных находок (только
+# файлы, без nft и DNS): узлы в наборах ВК (ВК включён), на которые не
+# ответили «Нет». Один — с командой исключения, несколько — числом.
+_shield_casc_probs() {
+    local e a n=0 one=""
+    [ "${SHS_ST:-none}" != none ] || return 0
+    _shield_casc_load
+    [ "${SHS_VK:-0}" = 1 ] || return 0
+    for e in ${SHIELD_CASC[@]+"${SHIELD_CASC[@]}"}; do
+        a="${e%%|*}"
+        _shield_casc_vk "$e" || continue
+        _shield_casc_declined "$a" && continue
+        n=$(( n + 1 )); one="$a"
+    done
+    if [ "$n" = 1 ]; then
+        SHIELD_PROBS+=("$(bi "Узел каскада" "Cascade node")|$(bi "в списках" "listed")|$(bi "Узел каскада ${one} в списках" "Cascade node ${one} is listed")|goinstall --shield exclude add ${one}|warn")
+    elif [ "$n" -gt 1 ]; then
+        SHIELD_PROBS+=("$(bi "Узлы каскада" "Cascade nodes")|$(bi "в списках:" "listed:") ${n}|$(bi "Узлов каскада в списках:" "Cascade nodes listed:") ${n}|goinstall --shield status|warn")
+    fi
+    return 0
+}
+# --shield status: свежий поиск; ожидающие (ВК) — замечание с командой; на
+# которые ответили «Нет», и узлы только в списке сканеров — простой строкой.
+_shield_casc_status() {
+    local e a
+    [ "${SHS_ST:-none}" != none ] || return 0
+    shield_casc_scan || return 0
+    for e in ${SHIELD_CASC[@]+"${SHIELD_CASC[@]}"}; do
+        a="${e%%|*}"
+        if ! _shield_casc_vk "$e"; then
+            say "$(_shield_casc_text "$e") — $(_shield_casc_risk "$e")."
+        elif _shield_casc_declined "$a"; then
+            say "$(_shield_casc_text "$e") — $(bi "вы ответили «Нет». Исключить (ВК увидит адрес сервера): goinstall --shield exclude add ${a}" "you answered “No”. To exclude (VK will see the server's address): goinstall --shield exclude add ${a}")"
+        else
+            warn "$(_shield_casc_text "$e") — $(_shield_casc_risk "$e"). $(bi "Исключить (ВК увидит адрес сервера): goinstall --shield exclude add ${a}" "To exclude (VK will see the server's address): goinstall --shield exclude add ${a}")"
+        fi
+    done
+    return 0
+}
+# ── подсказка на выходе (решение владельца 04.11.2026) ──────────────────
+# На выходе адресов узла каскада нет — подсказка идёт по статистике
+# (_shield_spy peers): адрес из списков часами бьёт только в порты VPN этого
+# сервера → «похоже на ваш узел каскада — добавить в исключения?». Порты
+# VPN — слушатели и порты контейнеров служб VPN и прокси серии и 3X-UI.
+# Ядерные WireGuard/AmneziaWG (сокет без процесса) не опознаются. Находки —
+# в файле casc-peer («адрес|порт/proto:id,…|в ВК 0/1|подпись сети»), их
+# пишет такт; вопрос — в _shield_casc_offer, «Нет» — в casc-no, как у
+# узлов каскада.
+_shield_vpn_id() { case "$1" in goamnezia|govless|gokaskad|xui|gotelegram|mtproxy) return 0 ;; *) return 1 ;; esac; }
+_shield_vpn_ports() {  # → строки «порт/proto id»
+    local pr ad po pc pi l who id name
+    local -A seen=()
+    scan_listeners
+    while IFS='|' read -r pr ad po pc pi; do
+        case "$pr" in tcp|udp) ;; *) continue ;; esac
+        case "$po" in ''|*[!0-9]*) continue ;; esac
+        case "$ad" in 127.*|::1|::ffff:127.*) continue ;; esac
+        [ -z "${seen[$po/$pr]:-}" ] || continue
+        seen["$po/$pr"]=1
+        l=$(port_holders "$pr" "$po"); l="${l%%$'\n'*}"
+        IFS='|' read -r who _ id _ <<<"$l"
+        _shield_vpn_id "$id" && printf '%s/%s %s\n' "$po" "$pr" "$id"
+    done <<<"${LISTENERS:-}"
+    scan_docker
+    while IFS='|' read -r pr po name; do
+        case "$pr" in tcp|udp) ;; *) continue ;; esac
+        case "$po" in ''|*[!0-9]*) continue ;; esac
+        [ -z "${seen[$po/$pr]:-}" ] || continue
+        seen["$po/$pr"]=1
+        id=$(container_product "$name")
+        _shield_vpn_id "$id" && printf '%s/%s %s\n' "$po" "$pr" "$id"
+    done <<<"${DOCKER_PORTS:-}"
+    return 0
+}
+_shield_peer_ok() {
+    local re='^[0-9a-f:.]{2,45}(/64)?[|][0-9]{1,5}/(tcp|udp):[a-z]{1,12}(,[0-9]{1,5}/(tcp|udp):[a-z]{1,12}){0,2}[|][01][|][^|[:cntrl:]\\]{1,240}$'
+    [[ "$1" =~ $re ]]
+}
+_shield_peer_load() {
+    local l
+    SHIELD_PEER=()
+    [ -f "$SHIELD_DIR/casc-peer" ] && [ ! -L "$SHIELD_DIR/casc-peer" ] || return 0
+    while IFS= read -r l; do _shield_peer_ok "$l" && SHIELD_PEER+=("$l"); done < "$SHIELD_DIR/casc-peer"
+    return 0
+}
+_shield_peer_save() {
+    local e f="$SHIELD_DIR/casc-peer"
+    [ -d "$SHIELD_DIR" ] || return 0
+    [ "${#SHIELD_PEER[@]}" -gt 0 ] || { rm -f "$f"; return 0; }
+    { for e in "${SHIELD_PEER[@]}"; do _shield_peer_ok "$e" && printf '%s\n' "$e"; done; } > "$f.tmp" 2>/dev/null \
+        && chmod 600 "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" 2>/dev/null
+    return 0
+}
+# Кого из адресов защита режет сейчас (пропуск главнее) → «адрес в_ВК».
+_shield_peer_cut() {  # <адрес>…
+    local tmp scan vk x s v e c rest
+    tmp=$(mktemp "${TMPDIR:-/tmp}/goinst-peer.XXXXXX") || return 1
+    shield_addrs > "$tmp" 2>/dev/null
+    scan=$(_shield_get "$SHIELD_DIR/settings" scan) || scan=0
+    vk=$(_shield_get "$SHIELD_DIR/settings" vk) || vk=0
+    while read -r x s v e c rest; do
+        if [ "$c" = 1 ]; then printf '%s %s\n' "$x" "$v"; fi
+    done < <(_shield_py memb "$SHIELD_DIR" "$tmp" "$scan" "$vk" a "$@" 2>/dev/null)
+    rm -f "$tmp"
+    return 0
+}
+# Такт и --shield status: найти заново → SHIELD_PEER и casc-peer; новые
+# находки — в журнал. rc 1 — защиты нет или нет python3.
+_shield_peer_scan() {
+    local f out a ps lab x v pl p e old=""
+    local -a vp=() items=() res=()
+    local -A VP=() PS=() LB=() AD=()
+    _shield_paths; _shield_stats_paths
+    f="$SHIELD_DIR/casc-peer"
+    SHIELD_PEER=()
+    shield_installed || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    # Порты VPN (ss и docker ps) — только когда в статистике есть кандидаты.
+    if [ -s "$SHIELD_STATS/peer" ]; then
+        while read -r p x; do
+            [[ "$p" =~ ^[0-9]{1,5}/(tcp|udp)$ ]] && [[ "$x" =~ ^[a-z]{1,12}$ ]] || continue
+            VP[$p]="$x"; vp+=("$p")
+        done < <(with_scan_cache _shield_vpn_ports 2>/dev/null)
+        if [ "${#vp[@]}" -gt 0 ]; then
+            out=$(_shield_spy peers "$SHIELD_STATS" "$(_shield_now)" "${vp[@]:0:64}" 2>/dev/null) || out=""
+            while read -r a ps lab; do
+                [[ "$a" =~ ^[0-9a-f:.]{2,45}(/64)?$ ]] && [[ "$ps" =~ ^[0-9]{1,5}/(tcp|udp)(,[0-9]{1,5}/(tcp|udp)){0,2}$ ]] || continue
+                x="${a%/64}"; items+=("$x"); AD[$x]="$a"; PS[$x]="$ps"; LB[$x]="${lab:--}"
+            done <<<"$out"
+        fi
+        if [ "${#items[@]}" -gt 0 ]; then
+            while read -r x v; do
+                [ -n "${AD[$x]:-}" ] || continue
+                pl=""
+                for p in ${PS[$x]//,/ }; do pl="${pl:+${pl},}${p}:${VP[$p]:-}"; done
+                e="${AD[$x]}|${pl}|${v}|${LB[$x]}"
+                _shield_peer_ok "$e" && res+=("$e")
+            done < <(_shield_peer_cut "${items[@]}")
+        fi
+    fi
+    [ -f "$f" ] && old=$(cat "$f" 2>/dev/null)
+    SHIELD_PEER=(${res[@]+"${res[@]}"})
+    _shield_peer_save
+    for e in ${res[@]+"${res[@]}"}; do
+        a="${e%%|*}"
+        case $'\n'"$old" in *$'\n'"$a|"*) continue ;; esac
+        _shield_casc_declined "$a" && continue
+        shield_log "$(_shield_peer_text "$e") $(bi "Если это он — исключить: goinstall --shield exclude add ${a}" "If it is — to exclude: goinstall --shield exclude add ${a}")"
+    done
+    return 0
+}
+# После правки исключений и перед вопросом: записанные находки — заново
+# против списков (без статистики и портов): исключённые и уже не режущиеся
+# уходят, пометка ВК — по текущим спискам.
+_shield_peer_prune() {
+    local e x v a ps lab
+    local -a items=() keep=()
+    local -A E=()
+    _shield_peer_load
+    [ "${#SHIELD_PEER[@]}" -gt 0 ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    for e in "${SHIELD_PEER[@]}"; do x="${e%%|*}"; x="${x%/64}"; items+=("$x"); E[$x]="$e"; done
+    while read -r x v; do
+        [ -n "${E[$x]:-}" ] || continue
+        IFS='|' read -r a ps _ lab <<<"${E[$x]}"
+        keep+=("${a}|${ps}|${v}|${lab}")
+    done < <(_shield_peer_cut "${items[@]}")
+    SHIELD_PEER=(${keep[@]+"${keep[@]}"})
+    _shield_peer_save
+    return 0
+}
+# «Похоже на ваш узел каскада: 203.0.113.7 (AS12345 Сеть) постоянно
+# подключается к 3438/udp (goAmnezia pro).»
+_shield_peer_text() {
+    local a ps v lab p id t=""
+    IFS='|' read -r a ps v lab <<<"$1"
+    for p in ${ps//,/ }; do
+        id="${p#*:}"; p="${p%%:*}"
+        t="${t:+${t}, }${p} ($(prod_name "$id"))"
+    done
+    [ "$lab" = "-" ] && lab=""
+    bi "Похоже на ваш узел каскада: ${a}${lab:+ (${lab})} постоянно подключается к ${t}." \
+       "Looks like your cascade node: ${a}${lab:+ (${lab})} keeps connecting to ${t}."
+}
+# Риск исключения — перед вопросом и в замечании: в сетях ВК — утечка IP,
+# только в списке сканеров — без проверки защиты.
+_shield_peer_leak() {  # <запись>
+    local a v
+    IFS='|' read -r a _ v _ <<<"$1"
+    if [ "$v" = 1 ]; then warn "$(_shield_leak_vk "$a")"; else say "$(_shield_leak_scan "$a")"; fi
+}
+# С терминалом — вопрос по каждой находке, на которую не ответили «Нет»;
+# без терминала — замечание с командой.
+_shield_peer_ask_all() {
+    local e a
+    _shield_paths
+    _shield_peer_prune
+    for e in ${SHIELD_PEER[@]+"${SHIELD_PEER[@]}"}; do
+        a="${e%%|*}"
+        _shield_casc_declined "$a" && continue
+        if ! _shield_tty; then
+            warn "$(_shield_peer_text "$e") $(bi "Если это он — исключить: goinstall --shield exclude add ${a}" "If it is — to exclude: goinstall --shield exclude add ${a}")"
+            _shield_peer_leak "$e"
+            continue
+        fi
+        _shield_peer_leak "$e"
+        [ -t 0 ] && ui_flush_input
+        _shield_casc_ask "$(_shield_peer_text "$e") $(bi "Если это он — добавить в исключения?" "If it is — add it to the exclusions?")"
+        case "$?" in
+            0) SHIELD_WARNED=1 _shield_exclude_add "$a" ;;
+            1) _shield_casc_no "$a"
+               shield_log "$(bi "похоже на узел каскада ${a}: исключать не стали" "looks like cascade node ${a}: not excluded")"
+               say "$(bi "Не добавляю и больше не спрошу. Добавить потом: goinstall --shield exclude add ${a}" "Not adding it and will not ask again. To add later: goinstall --shield exclude add ${a}")" ;;
+            *) say "$(bi "Ответа нет — спрошу в следующий раз." "No answer — I will ask next time.")" ;;
+        esac
+    done
+    return 0
+}
+# Замечание под меню и в сводке при входе — из файла такта.
+_shield_peer_probs() {
+    local e a n=0 one=""
+    [ "${SHS_ST:-none}" != none ] || return 0
+    _shield_peer_load
+    for e in ${SHIELD_PEER[@]+"${SHIELD_PEER[@]}"}; do
+        a="${e%%|*}"
+        _shield_casc_declined "$a" && continue
+        n=$(( n + 1 )); one="$a"
+    done
+    if [ "$n" = 1 ]; then
+        SHIELD_PROBS+=("$(bi "Узел каскада?" "Cascade node?")|$(bi "похоже" "likely")|$(bi "Похоже на узел каскада: ${one}" "Likely your cascade node: ${one}")|goinstall --shield exclude add ${one}|warn")
+    elif [ "$n" -gt 1 ]; then
+        SHIELD_PROBS+=("$(bi "Узлы каскада?" "Cascade nodes?")|$(bi "похоже:" "likely:") ${n}|$(bi "Похоже на ваши узлы каскада:" "Look like your cascade nodes:") ${n}|goinstall --shield status|warn")
+    fi
+    return 0
+}
+# --shield status: свежий поиск.
+_shield_peer_status() {
+    local e a
+    [ "${SHS_ST:-none}" != none ] || return 0
+    _shield_peer_scan || return 0
+    for e in ${SHIELD_PEER[@]+"${SHIELD_PEER[@]}"}; do
+        a="${e%%|*}"
+        if _shield_casc_declined "$a"; then
+            say "$(_shield_peer_text "$e") $(bi "Вы ответили «Нет». Исключить: goinstall --shield exclude add ${a}" "You answered “No”. To exclude: goinstall --shield exclude add ${a}")"
+        else
+            warn "$(_shield_peer_text "$e") $(bi "Если это он — исключить: goinstall --shield exclude add ${a}" "If it is — to exclude: goinstall --shield exclude add ${a}")"
+            _shield_peer_leak "$e"
+        fi
+    done
+    return 0
+}
+# goinstall --shield exclude add <адрес|сеть>… | del <адрес|сеть|номер>… |
+# list (решения владельца 04.11.2026). Проверка и приведение — те же, что у
+# «+» в меню; все записи — под одним замком и одной пересборкой; терминал не
+# нужен. Адрес в сетях ВК или в списке сканеров — предупреждение. Коды —
+# худший по записям: 0 — сделано или уже так, 1 — отказ (не адрес и не сеть,
+# служебная, своя, слишком широкая; у del — такой записи нет), 2 — защиты
+# нет, 3 — ошибка (не применилось, защита занята, нет python3), 64 — неверный
+# вызов. Список — в stdout (номера — те же, что принимает del).
+shield_exclude_cli() {  # shield_exclude_cli <add|del|list> [значение…]
+    local op="${1:-}" f l n=0 out="" x r rc=0
+    local -a v=() recs=() gone=()
+    [ "$#" -gt 0 ] && shift
+    for x in "$@"; do
+        x="${x//[[:space:]]/}"
+        case "$x" in ''|-*) usage; return 64 ;; esac
+        v+=("$x")
+    done
+    case "$op:${#v[@]}" in list:0|add:[1-9]*|del:[1-9]*) ;; *) usage; return 64 ;; esac
+    [ "${#v[@]}" -le 256 ] || { usage; return 64; }
+    _shield_paths; f="$SHIELD_DIR/exclude"
+    shield_installed || { say "$(bi "Защита от сканеров не стоит. Сначала: goinstall --shield on" "Scanner protection is not installed. First: goinstall --shield on")"; return 2; }
+    if [ "$op" = list ]; then
+        if [ -f "$f" ]; then
+            while IFS= read -r l || [ -n "$l" ]; do
+                n=$(( n + 1 )); [ -n "$l" ] && { printf '%3d) %s\n' "$n" "$l"; out=1; }
+            done < "$f"
+        fi
+        [ -n "$out" ] || say "$(bi "Исключений нет." "No exclusions.")"
+        return 0
+    fi
+    command -v python3 >/dev/null 2>&1 || { err "$(bi "Нет python3." "python3 is missing.")"; return 3; }
+    if [ "$op" = add ]; then _shield_exclude_add "${v[@]}"; return $?; fi
+    _shield_lock_say || return 3
+    shield_addrs > "$SHIELD_DIR/addrs" 2>/dev/null
+    # Сначала каждое значение — в запись файла: номер — как в list, до
+    # удаления (после него номера сдвинутся); иначе строка как записана,
+    # потом — после приведения (5.188.140.17 → 5.188.140.17/32).
+    for x in "${v[@]}"; do
+        r=""
+        if [[ "$x" =~ ^[0-9]{1,6}$ ]]; then r=$(sed -n "${x}p" "$f" 2>/dev/null)
+        elif grep -qxF -- "$x" "$f" 2>/dev/null; then r="$x"
+        elif out=$(_shield_py addr allow "$x" "$SHIELD_DIR/addrs" 2>/dev/null); then
+            out="${out%%$'\n'*}"; grep -qxF -- "$out" "$f" 2>/dev/null && r="$out"
+        fi
+        if [ -n "$r" ]; then recs+=("$r")
+        else err "$(bi "Нет в исключениях:" "Not in the exclusions:") $(_shield_clean "$x"). $(bi "Список: goinstall --shield exclude list" "The list: goinstall --shield exclude list")"; rc=1; fi
+    done
+    for r in ${recs[@]+"${recs[@]}"}; do
+        # Та же запись дважды в вызове — уже убрана.
+        case " ${gone[*]-} " in *" $r "*) continue ;; esac
+        n=$(grep -nxF -- "$r" "$f" 2>/dev/null); n="${n%%:*}"
+        if [ -n "$n" ] && shield_list_del exclude "$n"; then gone+=("$SHIELD_ADDED")
+        else err "$(bi "Не убрано:" "Not removed:") ${r}"; rc=3; fi
+    done
+    if [ "${#gone[@]}" -gt 0 ]; then
+        if shield_apply; then
+            for r in "${gone[@]}"; do
+                ok "$(bi "Убрано из исключений:" "Removed from the exclusions:") ${r}"
+                shield_log "$(bi "исключение убрано: ${r}" "exclusion removed: ${r}")"
+            done
+        else err "$(bi "Убрано, но не применилось:" "Removed, but did not apply:") ${SHIELD_ERR}"; rc=3; fi
+    fi
+    _shield_unlock
+    return "$rc"
+}
+# «Аркада», экран «Защита»: узлы каскада в списках и «похоже на узел
+# каскада» (выход) — вопрос в обычном терминале, как у действий пунктов.
+ui_shield_casc() {
+    local c=""
+    shield_installed || return 0
+    shield_casc_scan && _shield_casc_pending && c=1
+    _shield_peer_prune
+    [ -n "$c" ] || _shield_peer_pending || return 0
+    ui_shield_run _shield_ui_ask
+}
+_shield_ui_ask() { _shield_casc_ask_all; _shield_peer_ask_all; }
+# Есть ли «похоже на узел каскада», на которое ещё не ответили «Нет».
+_shield_peer_pending() {
+    local e
+    for e in ${SHIELD_PEER[@]+"${SHIELD_PEER[@]}"}; do _shield_casc_declined "${e%%|*}" || return 0; done
+    return 1
+}
+
 # Включить/выключить часть: scan|vk 0|1. Выключено всё — таблица остаётся
 # ради счёта статистики (1.2.4); без счёта (stl=0) — снимается.
 shield_toggle() {  # shield_toggle <scan|vk> <0|1>
@@ -8894,7 +11114,7 @@ shield_toggle() {  # shield_toggle <scan|vk> <0|1>
         { _shield_vk_empty_refuse && _shield_vk_gh_refuse && _shield_mask_refuse; } || { _shield_unlock; return 1; }
     fi
     if [ "$1" = scan ]; then scan="$2"; else vk="$2"; fi
-    printf 'scan=%s\nvk=%s\n' "$scan" "$vk" > "$SHIELD_DIR/settings"; chmod 600 "$SHIELD_DIR/settings"
+    _shield_set "$SHIELD_DIR/settings" "scan=$scan" "vk=$vk"
     if ! shield_apply; then
         err "$(bi "Не применилось: ${SHIELD_ERR}" "Did not apply: ${SHIELD_ERR}")"
         shield_log "$(bi "переключение $1=$2 не применилось: ${SHIELD_ERR}" "switching $1=$2 did not apply: ${SHIELD_ERR}")"
@@ -8922,6 +11142,11 @@ shield_toggle() {  # shield_toggle <scan|vk> <0|1>
                 if [ -n "${SHIELD_VKLISTED:-}" ]; then _shield_vk_after; else _shield_vk_say on "${SHIELD_MASKITEM:-}"; fi ;;
         vk:0)   ok "$(bi "«ВК: не выпускать»: выключено." "“VK: block outbound”: off.")" ;;
     esac
+    # Включили часть — узлы каскада из её списков (решение владельца 04.11.2026).
+    case "$1:$2" in scan:1|vk:1) _shield_casc_offer ;; esac
+    # Узел goKaskad pro: режим ВК для клиентов каскада и подсказка о выходах.
+    [ "$1:$2" = vk:1 ] && _shield_tty && _shield_vkc_ask
+    case "$1:$2" in scan:1|vk:1) _shield_node_say ;; esac
     return 0
 }
 
@@ -8940,15 +11165,18 @@ shield_remove() {
     printf 'removed\n' > "$SHIELD_DIR/declined" 2>/dev/null; chmod 600 "$SHIELD_DIR/declined" 2>/dev/null
     _shield_unlock
     ok "$(bi "Защита от сканеров удалена: таблица, таймер и списки сняты." "Scanner protection is removed: the table, the timer and the lists are gone.")"
-    if _shield_has_stats; then
+    if [ -z "${_IK_NO_STATS_NOTE:-}" ] && _shield_has_stats; then
         say "$(bi "Статистика осталась: ${SHIELD_STATS}. Удалить: goinstall --shield stats reset" "The statistics stay: ${SHIELD_STATS}. To delete: goinstall --shield stats reset")"
     fi
     return 0
 }
 
 # Свои исключения и добавки: ввод проверяется так же строго, как список.
+# «Адрес/длина» с битами хоста — сеть этого адреса (`_shield_py addr`):
+# тогда SHIELD_ADDED_HOST — введённый адрес, иначе пусто.
 shield_list_add() {  # shield_list_add <exclude|block> <адрес/сеть>
-    local kind="$1" v out rc f n
+    local kind="$1" v h out rc f n
+    SHIELD_ADDED_HOST=""; SHIELD_DUP=""
     _shield_paths; f="$SHIELD_DIR/$kind"
     shield_addrs > "$SHIELD_DIR/addrs" 2>/dev/null
     if [ "$kind" = block ]; then out=$(_shield_py addr block "$2" "$SHIELD_DIR/addrs" 2>/dev/null); rc=$?
@@ -8960,16 +11188,20 @@ shield_list_add() {  # shield_list_add <exclude|block> <адрес/сеть>
         3) SHIELD_ERR=$(bi "слишком широкая сеть: не шире /8 для IPv4 и /16 для IPv6" "too wide a network: no wider than /8 for IPv4 and /16 for IPv6"); return 1 ;;
         6) SHIELD_ERR=$(bi "в этой сети адрес самого сервера (${out#own })" "this network holds the server's own address (${out#own })"); return 1 ;;
         127) SHIELD_ERR=$(bi "нет python3" "python3 is missing"); return 1 ;;
-        *) SHIELD_ERR=$(bi "не адрес и не сеть: нужно вида 203.0.113.7 или 203.0.113.0/24 (без лишних битов)" "not an address or network: use 203.0.113.7 or 203.0.113.0/24 (no host bits)"); return 1 ;;
+        *) SHIELD_ERR=$(bi "не адрес и не сеть: нужно вида 203.0.113.7, 203.0.113.0/24 или 203.0.113.7/24" "not an address or network: use 203.0.113.7, 203.0.113.0/24 or 203.0.113.7/24"); return 1 ;;
     esac
     v="${out%%$'\n'*}"
-    if grep -qxF "$v" "$f" 2>/dev/null; then SHIELD_ERR=$(bi "уже в списке" "already listed"); return 1; fi
+    case "$out" in *$'\n'"host "*) h="${out##*$'\n'host }" ;; *) h="" ;; esac
+    # Повтор — после приведения: 5.188.140.17/24 после 5.188.140.0/24.
+    if grep -qxF "$v" "$f" 2>/dev/null; then
+        SHIELD_ERR=$(bi "уже в списке" "already listed")${h:+": ${v}"}; SHIELD_DUP="$v"; return 1
+    fi
     # grep -c на пустом файле печатает «0» и выходит с 1: «|| echo 0» дал бы
     # «0\n0», и [ упал бы — «уже 1000 строк» после удаления последней.
     n=$(grep -c . "$f" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0 ;; esac
     [ "$n" -lt 1000 ] || { SHIELD_ERR=$(bi "в списке уже 1000 строк" "the list already has 1000 lines"); return 1; }
     printf '%s\n' "$v" >> "$f"; chmod 600 "$f"
-    SHIELD_ADDED="$v"
+    SHIELD_ADDED="$v"; SHIELD_ADDED_HOST="$h"
     return 0
 }
 shield_list_del() {  # shield_list_del <exclude|block> <номер строки>
@@ -9036,7 +11268,7 @@ shield_postcheck() {  # shield_postcheck [id продукта]
             case "$?" in
                 7) warn "$(bi "${SHIELD_MASKWHY}. «ВК: не выпускать» включено — VLESS этого сервера не будет работать." "${SHIELD_MASKWHY}. “VK: block outbound” is on — this server's VLESS will not work.")"
                    _shield_vk_say on "$SHIELD_MASKITEM"
-                   say "$(bi "Или смените домен маскировки (команда govless) на сайт вне ВК." "Or change the masking domain (the govless command) to a site outside VK.")" ;;
+                   say "$(bi "Или смените домен маскировки ($(_shield_mask_how)) на сайт вне ВК." "Or change the masking domain ($(_shield_mask_how)) to a site outside VK.")" ;;
                 2) warn "$(bi "${SHIELD_MASKWHY}. «ВК: не выпускать» включено — если это сайт из сетей ВК, VLESS не будет работать." "${SHIELD_MASKWHY}. “VK: block outbound” is on — if it is a site in VK networks, VLESS will not work.")"
                    _shield_vk_say on "$SHIELD_MASKITEM" ;;
             esac ;;
@@ -9048,13 +11280,19 @@ shield_postcheck() {  # shield_postcheck [id продукта]
 # goinstall --shield … Коды: 0 — работает, 1 — не работает (или не вышло),
 # 3 — не стоит (или выключена), 64 — неверная команда.
 shield_cli() {
-    local a="${1:-status}" b="${2:-}" yes="" x rc
-    for x in "$@"; do case "$x" in --yes|-y) yes=1 ;; esac; done
+    local a="${1:-status}" b="${2:-}" yes="" x rc js=""
+    for x in "$@"; do case "$x" in --yes|-y) yes=1 ;; --json) js=1 ;; esac; done
     _shield_paths
-    case "$a" in tick|remove|stats) ;; *) shield_sync ;; esac
+    # С --json в stdout — только ответ: сверку копии и юнитов не слышно.
+    case "$a" in tick|remove|stats) ;; *) if [ -n "$js" ]; then shield_sync >/dev/null 2>&1; else shield_sync; fi ;; esac
     case "$a" in
         status) shield_status_print; return $? ;;
-        check)  shield_installed || { say "$(bi "Защита от сканеров не стоит." "Scanner protection is not installed.")"; return 3; }
+        check)  case "$b" in
+                    --json) shift 2; shield_check_json "$@"; return $? ;;
+                    ''|-*) ;;
+                    *) shift; shield_check_text "$@"; return $? ;;
+                esac
+                shield_installed || { say "$(bi "Защита от сканеров не стоит." "Scanner protection is not installed.")"; return 3; }
                 _shield_lock_say || return 1
                 shield_check; rc=$?; _shield_unlock
                 if [ "$rc" -eq 0 ]; then
@@ -9086,10 +11324,78 @@ shield_cli() {
                 case "$b" in
                     on)  shield_toggle vk 1; return $? ;;
                     off) shield_toggle vk 0; return $? ;;
+                    casc) case "${3:-}" in all|direct) shield_set_vkc "$3"; return $? ;; esac
+                          usage; return 64 ;;
                     *)   usage; return 64 ;;
                 esac ;;
+        exclude) shift; shield_exclude_cli "$@"; return $? ;;
         *) usage; return 64 ;;
     esac
+}
+
+# goinstall --shield check <адрес>… — человеку и поддержке (решение владельца
+# 04.11.2026): по каждому адресу «в списке сканеров: да/нет, в сетях ВК:
+# да/нет, в исключениях: да/нет» — по сырым спискам, без учёта исключений, —
+# и пропускает ли его защита сейчас (как собирает render). Коды: 0 — ни в
+# одном списке, 1 — хотя бы один в списке сканеров или ВК, 2 — защиты нет
+# или выключена (строки по спискам всё равно печатаются), 3 — ошибка, 64 —
+# неверный вызов (не адрес). Строки — в stdout. Замок не берём: только
+# читает, а списки меняются атомарно.
+shield_check_text() {  # <адрес>…
+    local t out rc x s v e c hit=0 bad="" sc vk now
+    [ "$#" -ge 1 ] && [ "$#" -le 256 ] || { usage; return 64; }
+    _shield_paths
+    shield_installed || { say "$(bi "Защита от сканеров не стоит. Сначала: goinstall --shield on" "Scanner protection is not installed. First: goinstall --shield on")"; return 2; }
+    command -v python3 >/dev/null 2>&1 || { err "$(bi "Нет python3." "python3 is missing.")"; return 3; }
+    sc=$(_shield_get "$SHIELD_DIR/settings" scan); vk=$(_shield_get "$SHIELD_DIR/settings" vk)
+    t=$(mktemp "${TMPDIR:-/tmp}/goinst-chk.XXXXXX") || { err "$(bi "Не проверить: нет временного файла." "Cannot check: no temporary file.")"; return 3; }
+    shield_addrs > "$t" 2>/dev/null
+    out=$(_shield_py memb "$SHIELD_DIR" "$t" "${sc:-0}" "${vk:-0}" a "$@" 2>/dev/null); rc=$?
+    rm -f "$t"
+    [ "$rc" = 0 ] || { err "$(bi "Не проверить: разбор списков упал (код ${rc})." "Cannot check: reading the lists failed (code ${rc}).")"; return 3; }
+    while read -r x s v e c; do
+        [ -n "$x" ] || continue
+        if [ "$x" = bad ]; then err "$(bi "Не адрес:" "Not an address:") ${s}"; bad=1; continue; fi
+        [ "$s$v" = 00 ] || hit=1
+        if [ "$c" = 1 ]; then now=$(bi "Сейчас защита его не пропускает." "The protection blocks it now.")
+        else now=$(bi "Сейчас защита его пропускает." "The protection lets it through now."); fi
+        printf '%s — %s: %s, %s: %s, %s: %s. %s\n' "$x" \
+            "$(bi "в списке сканеров" "in the scanner list")" "$(_shield_yn "$s")" \
+            "$(bi "в сетях ВК" "in VK networks")" "$(_shield_yn "$v")" \
+            "$(bi "в исключениях" "in the exclusions")" "$(_shield_yn "$e")" "$now"
+    done <<< "$out"
+    [ -z "$bad" ] || return 64
+    _shield_enabled || { say "$(bi "Защита выключена." "The protection is off.")"; return 2; }
+    return "$hit"
+}
+_shield_yn() { if [ "$1" = 1 ]; then bi "да" "yes"; else bi "нет" "no"; fi; }
+# goinstall --shield check --json <адрес>… — для программ и поддержки
+# (README): в каких наборах адрес сейчас (как их собирает render: пропуск
+# главнее) и покрыт ли исключением. Коды: 0 — ни в
+# одном наборе, 1 — найден хотя бы в одном, 2 — защиты нет или выключена,
+# 3 — ошибка, 64 — неверный вызов. В stdout — одна строка JSON. Замок не
+# берём: только читает, а списки меняются атомарно.
+shield_check_json() {  # shield_check_json <адрес>…
+    local out rc t
+    [ "$#" -ge 1 ] && [ "$#" -le 256 ] || { _shield_cj_err usage; return 64; }
+    _shield_paths
+    shield_installed || { _shield_cj_err not_installed; return 2; }
+    _shield_enabled || { _shield_cj_err off; return 2; }
+    command -v python3 >/dev/null 2>&1 || { _shield_cj_err no_python; return 3; }
+    t=$(mktemp "${TMPDIR:-/tmp}/goinst-chk.XXXXXX") || { _shield_cj_err error; return 3; }
+    shield_addrs > "$t" 2>/dev/null
+    out=$(_shield_py check "$SHIELD_DIR" "$(_shield_get "$SHIELD_DIR/settings" scan)" "$(_shield_get "$SHIELD_DIR/settings" vk)" \
+        "$t" "$GOINST_VERSION" "$@" 2>/dev/null); rc=$?
+    rm -f "$t"
+    # Код 1 — и «найден», и падение python: верим только своему ответу.
+    case "$rc:$out" in
+        0:'{"ok": true,'*|1:'{"ok": true,'*|64:'{"ok": false,'*)
+            [[ "$out" != *$'\n'* ]] && { printf '%s\n' "$out"; return "$rc"; } ;;
+    esac
+    _shield_cj_err error; return 3
+}
+_shield_cj_err() {
+    printf '{"ok": false, "version": "%s", "error": "%s", "results": []}\n' "$GOINST_VERSION" "$1"
 }
 
 # ── нумерованное меню «Защита от сканеров» ─────────────────────────────
@@ -9100,6 +11406,7 @@ menu_items_shield() {
     MENU_SUB="$(bi "сети госорганов и ВК не видят портов сервера" "government and VK networks do not see the server's ports")"
     MENU_ITEMS=(); MENU_W_STATUS=8; MENU_W_EXTRA=0
     shield_state --live
+    _shield_ui_kaskad
     if [ "$SHS_ST" = none ]; then
         _comp_menu_note "$(bi "Новые соединения из сетей, которые сканируют серверы, отбрасываются. Ещё закрывает сети ВК для клиентов VPN и самого сервера. Списки — AS_Network_List, обновляются каждый день. SSH открыт всегда." "New connections from networks that scan servers are dropped. It also closes VK networks to VPN clients and the server itself. Lists: AS_Network_List, updated daily. SSH always stays open.")"
         [ -n "$SHS_UNSUP" ] && _comp_menu_note "✗ $(bi "раньше не поставилась:" "did not install earlier:") ${SHS_UNSUP}" r
@@ -9155,6 +11462,8 @@ shield_do_remove() {
     confirm "$(bi "Удалить защиту от сканеров: правила, таймер, списки?" "Remove scanner protection: the rules, the timer, the lists?")" n && shield_remove
 }
 shield_menu() {
+    # Узлы каскада в списках — вопрос при входе (решение владельца 04.11.2026).
+    _shield_casc_offer
     while true; do
         menu_items_shield
         pick_menu || return 0
@@ -9164,6 +11473,8 @@ shield_menu() {
             none:*) ;;
             *:1) shield_do_scan; _shield_pause ;;
             *:2) shield_do_vk; _shield_pause ;;
+            *:k) shield_do_vkc; _shield_pause ;;
+            *:e) _shield_node_say; _shield_pause ;;
             *:3) shield_do_update; _shield_pause ;;
             *:4) shield_list_menu exclude ;;
             *:5) shield_list_menu block ;;
@@ -9191,14 +11502,22 @@ shield_list_menu() {  # shield_list_menu <exclude|block>
         read_line a || return 0
         case "$a" in
             0|'') return 0 ;;
-            +) read_line l "  $(bi "Адрес или сеть (203.0.113.7, 203.0.113.0/24, 2001:db8::/48)" "Address or network (203.0.113.7, 203.0.113.0/24, 2001:db8::/48)"): " || continue
+            +) say "$(bi "Адрес: 203.0.113.7 · сеть: 203.0.113.0/24 · IPv6: 2001:db8::/48" "Address: 203.0.113.7 · network: 203.0.113.0/24 · IPv6: 2001:db8::/48")"
+               say "$(bi "Адрес с длиной сети: 203.0.113.7/24 запишется как сеть 203.0.113.0/24." "Address/length: 203.0.113.7/24 is saved as the network 203.0.113.0/24.")"
+               read_line l "  $(bi "Адрес или сеть" "Address or network"): " || continue
                l="${l//[[:space:]]/}"; [ -n "$l" ] || continue
                _shield_lock_say || continue
                if shield_list_add "$kind" "$l"; then
-                   if shield_apply; then ok "$(bi "Добавлено:" "Added:") ${SHIELD_ADDED}"
+                   if shield_apply; then ok "$(bi "Добавлено:" "Added:") ${SHIELD_ADDED}${SHIELD_ADDED_HOST:+ ($(bi "сеть адреса" "the network of") ${SHIELD_ADDED_HOST})}"
+                       # Ослабление защиты — в журнал, как у CLI (REVIEW-9 П9).
+                       if [ "$kind" = exclude ]; then
+                           shield_log "$(bi "исключение добавлено: ${SHIELD_ADDED}" "exclusion added: ${SHIELD_ADDED}")"
+                           _shield_excl_warn "$SHIELD_ADDED"
+                       fi
                    else err "$(bi "Добавлено, но не применилось:" "Added, but did not apply:") ${SHIELD_ERR}"; fi
                else err "$(bi "Не добавлено:" "Not added:") ${SHIELD_ERR}"; fi
-               _shield_unlock ;;
+               _shield_unlock
+               [ "$kind" = exclude ] && _shield_casc_prune ;;
             -) read_line l "  $(bi "Номер" "Number"): " || continue
                _shield_lock_say || continue
                if shield_list_del "$kind" "$l"; then
@@ -11043,6 +13362,13 @@ UD_NAME=(); UD_CMD=(); UD_DESC=(); UD_INST=(); UD_SRV=(); UD_MAIN=(); UD_DEV=();
 # UD_UPDV — версия, до которой обновится стоящий, с его же ветки. Пусто —
 # dev и UD_MAIN, как в данных примера.
 UD_DEVREF=(); UD_UPDV=()
+# UD_REFS / UD_VERS — все ветки продукта и их версии («?» — не узнали), по
+# строке на продукт: «main test dev» и «1.3.7 1.3.8 1.3.9». В данных примера
+# из пакета макета их нет — тогда ветки собираются из UD_MAIN и UD_DEV
+# (ui_branches). UD_BRK — ветка стоящего записана (1) или за неё взята первая
+# из списка (0). UD_SELFOWN — своя ветка goInstaller, UD_SELFREFS и
+# UD_SELFVERS — его ветки и их версии.
+UD_REFS=(); UD_VERS=(); UD_BRK=(); UD_SELFOWN=""; UD_SELFREFS=""; UD_SELFVERS=""
 UD_UPD=(); UD_NEW=(); UD_ST=(); UD_STTXT=(); UD_MODES=(); UD_DEFMODE=(); UD_SVC=(); UD_SVCOK=(); UD_HELD=()
 UD_NEED=(); UD_VBAD=(); UD_VNOTES=(); UD_VWHY=()
 UD_PROB=()          # замечания: «имя|что|коротко|шаг[|err]»; err — ✗, иначе !
@@ -11199,7 +13525,13 @@ ui_menu_items() {
         off) ut "выключена: сканеры и ВК видят порты сервера" "off: scanners and VK see the server's ports"; _mi s s "" "$a" "$UI_TX" ;;
         *)   ut "сети госорганов и ВК, которые сканируют серверы, не увидят портов" "government and VK networks that scan servers will not see the ports"; _mi s s "" "$a" "$UI_TX" ;;
     esac
-    if [ -n "$UD_VERNEW" ]; then ut "Обновить goInstaller" "Update goInstaller"; _mi s u "" "$UI_TX" "$UD_VER → $UD_VERNEW" update update; fi
+    # Пункт «u» — всегда. Есть новее в своей ветке — обновляет (на его экране
+    # есть «Другая ветка»), нет — открывает выбор ветки goInstaller.
+    if [ -n "$UD_VERNEW" ]; then ut "Обновить goInstaller" "Update goInstaller"; _mi s u "" "$UI_TX" "$UD_VER → $UD_VERNEW" update update
+    else
+        ut "Ветка goInstaller" "goInstaller branch"; a="$UI_TX"
+        ut "обновления идут только в ней" "updates come only from it"; _mi s u "" "$a" "${UD_SELFOWN:-main} · $UI_TX"
+    fi
     ut "Удалить goInstaller" "Remove goInstaller"; _mi s x "" "$UI_TX" ""
     ut "Выход" "Quit"; _mi s 0 q "$UI_TX" ""
 }
@@ -11265,24 +13597,39 @@ ui_arcade_card() {  # ui_arcade_card <пункт> <IW> <H> [в меню прод
         _P ""
         ut "ВЕТКА" "BRANCH"; ui_padr "$UI_TX" 8; l="$UI_P"; ut "СЕРВЕР" "SERVER"; ui_padr "$UI_TX" 10; _P "muted${UI_US}$l${UI_P}GITHUB${UI_RS}"
         local inst="${UD_INST[$p]:-0}" br="${UD_BRANCH[$p]:-main}" upd="${UD_UPD[$p]:-0}" new="${UD_NEW[$p]:-0}" dr="${UD_DEVREF[$p]:-dev}"
+        # Строка на каждую ветку продукта: main, test, dev — сколько есть.
         # Обновление — на строке той ветки, с которой стоит.
-        local upm=0 upd2=0; [ "$upd" = 1 ] && { if [ "$br" = "$dr" ] && [ -n "${UD_DEV[$p]:-}" ]; then upd2=1; else upm=1; fi; }
-        UI_SEG=""
-        ui_padr main 8; if [ "$inst" = 1 ] && [ "$br" = main ]; then _s title "$UI_P"; else _s text "$UI_P"; fi
-        if [ "$inst" = 1 ] && [ "$br" = main ]; then ui_padr "${UD_SRV[$p]}" 10; else ui_padr "—" 10; fi
-        if [ "$upm" = 1 ]; then _s update "$UI_P"; else _s text "$UI_P"; fi
-        ui_padr "${UD_MAIN[$p]:-—}" 9
-        if [ "$upm" = 1 ]; then _s update "$UI_P"; ut "новее" "newer"; _s update "↑ $UI_TX"
-        elif [ "$new" = 1 ]; then _s new "$UI_P"; ut "новое" "new"; _s new "✚ $UI_TX"
-        else _s text "$UI_P"; fi
-        _P "$UI_SEG"
-        UI_SEG=""
-        ui_padr "$dr" 8; if [ "$inst" = 1 ] && [ "$br" = "$dr" ]; then _s title "$UI_P"; else _s text "$UI_P"; fi
-        if [ "$inst" = 1 ] && [ "$br" = "$dr" ]; then ui_padr "${UD_SRV[$p]}" 10; else ui_padr "—" 10; fi
-        _s text "$UI_P"
-        if [ "$upd2" = 1 ]; then ui_padr "${UD_DEV[$p]}" 9; _s update "$UI_P"; ut "новее" "newer"; _s update "↑ $UI_TX"
-        elif [ -n "${UD_DEV[$p]:-}" ]; then _s muted "${UD_DEV[$p]}"; else ut "нет ветки" "no branch"; _s muted "$UI_TX"; fi
-        _P "$UI_SEG"
+        local k r v on urow=0
+        ui_branches "$p"
+        if [ "$upd" = 1 ]; then for ((k = 1; k < ${#UI_BR[@]}; k++)); do [ "${UI_BR[$k]}" = "$br" ] && urow=$k; done; fi
+        for ((k = 0; k < ${#UI_BR[@]}; k++)); do
+            r="${UI_BR[$k]}"; v="${UI_BV[$k]:-}"; on=0
+            [ "$inst" = 1 ] && [ "$br" = "$r" ] && on=1
+            UI_SEG=""
+            ui_padr "$r" 8; if [ "$on" = 1 ]; then _s title "$UI_P"; else _s text "$UI_P"; fi
+            if [ "$on" = 1 ]; then ui_padr "${UD_SRV[$p]}" 10; else ui_padr "—" 10; fi
+            if [ "$k" = 0 ]; then
+                [ "$v" = "?" ] && v=""
+                if [ "$upd" = 1 ] && [ "$urow" = 0 ]; then _s update "$UI_P"; else _s text "$UI_P"; fi
+                ui_padr "${v:-—}" 9
+                if [ "$upd" = 1 ] && [ "$urow" = 0 ]; then _s update "$UI_P"; ut "новее" "newer"; _s update "↑ $UI_TX"
+                elif [ "$new" = 1 ]; then _s new "$UI_P"; ut "новое" "new"; _s new "✚ $UI_TX"
+                else _s text "$UI_P"; fi
+            else
+                _s text "$UI_P"
+                if [ "$upd" = 1 ] && [ "$urow" = "$k" ]; then ui_padr "$v" 9; _s update "$UI_P"; ut "новее" "newer"; _s update "↑ $UI_TX"
+                else _s muted "${v:-—}"; fi
+            fi
+            _P "$UI_SEG"
+        done
+        # Ветка одна — строкой ниже сказано, что второй нет.
+        if [ "${#UI_BR[@]}" -lt 2 ] && [ "$dr" != "${UI_BR[0]:-}" ]; then
+            UI_SEG=""
+            ui_padr "$dr" 8; if [ "$inst" = 1 ] && [ "$br" = "$dr" ]; then _s title "$UI_P"; else _s text "$UI_P"; fi
+            if [ "$inst" = 1 ] && [ "$br" = "$dr" ]; then ui_padr "${UD_SRV[$p]}" 10; else ui_padr "—" 10; fi
+            _s text "$UI_P"; ut "нет ветки" "no branch"; _s muted "$UI_TX"
+            _P "$UI_SEG"
+        fi
         _P ""
         if [ "$inst" = 1 ]; then
             ui_wrap "${UD_HELD[$p]:-—}" $(( IW - 10 ))
@@ -11353,7 +13700,7 @@ ui_arcade_card() {  # ui_arcade_card <пункт> <IW> <H> [в меню прод
                done ;;
             8) _P "muted${UI_US}${TOKEN_FILE:-/opt/go-installer/token}${UI_RS}"; ut "режим 0600, только root" "mode 0600, root only"; _P "muted${UI_US}$UI_TX${UI_RS}" ;;
             9) _P "key${UI_US}1${UI_RS}text${UI_US} Русский   ${UI_RS}key${UI_US}2${UI_RS}text${UI_US} English${UI_RS}" ;;
-            u) ut "ветка main · " "branch main · "; _P "muted${UI_US}$UI_TX${UI_RS}text${UI_US}go-installer.sh${UI_RS}" ;;
+            u) ut "ветка ${UD_SELFOWN:-main} · " "branch ${UD_SELFOWN:-main} · "; _P "muted${UI_US}$UI_TX${UI_RS}text${UI_US}go-installer.sh${UI_RS}" ;;
             c) ui_comps_cardlines $(( IW - 2 )); for l in ${UI_CCL[@]+"${UI_CCL[@]}"}; do _P "$l"; done ;;
             s) ui_sh_inst || { ui_shield_cardlines; for l in ${UI_SCL[@]+"${UI_SCL[@]}"}; do _P "$l"; done; } ;;
             0) ut "вернуться в консоль" "back to the shell"; _P "muted${UI_US}$UI_TX${UI_RS}" ;;
@@ -11405,7 +13752,9 @@ ui_scr_menu() {  # ui_scr_menu <cur>
                 elif [ "${UD_INST[$p]:-0}" = 1 ]; then _s "$UI_GT" "$UI_G"; _s text " "; _s text "$UI_SW ${UD_SRV[$p]}"
                 else _s "$UI_GT" "$UI_G"; _s text " "; if [ "${UD_ST[$p]}" = ready ]; then _s text "$UI_SW"; else _s warn "$UI_SW"; fi; fi
             else
-                if [ "${MI_KEY[$i]}" = 9 ]; then ui_padr "${MI_LABEL[$i]} · ${MI_NOTE[$i]}" 34; else ui_padr "${MI_LABEL[$i]}" 34; fi
+                if [ "${MI_KEY[$i]}" = 9 ]; then ui_padr "${MI_LABEL[$i]} · ${MI_NOTE[$i]}" 34
+                elif [ "${MI_KEY[$i]}" = u ] && [ -z "${UD_VERNEW:-}" ]; then ui_padr "${MI_LABEL[$i]} · ${UD_SELFOWN:-main}" 34
+                else ui_padr "${MI_LABEL[$i]}" 34; fi
                 if [ "$i" = "$cur" ]; then _s title "$UI_P"; else _s "${MI_TOK[$i]:-name}" "$UI_P"; fi
                 if [ "${MI_KEY[$i]}" = c ] && [ "${UD_COMPUP:-0}" -gt 0 ]; then _s update "↑${UD_COMPUP}"
                 elif [ "${MI_KEY[$i]}" = s ] && [ "${SHS_ST:-}" = bad ]; then _s err "✗"
@@ -11510,15 +13859,70 @@ ui_keys_nav() {
     ui_keys_fit "↑↓|$a|" "Enter|$b|" "$c|$d|" "0|$UI_TX|$UI_TX"
 }
 
+# ── ветки продукта для экранов ─────────────────────────────────────────
+# UI_BR — имена, UI_BV — версии («?» — не узнали). Боевая модель кладёт
+# список в UD_REFS/UD_VERS; данные примера из пакета макета знают две ветки
+# (UD_MAIN, UD_DEV) — из них и собираем.
+UI_BR=(); UI_BV=()
+ui_branches() {  # ui_branches <продукт> → UI_BR, UI_BV
+    local p="$1"
+    UI_BR=(); UI_BV=()
+    if [ -n "${UD_REFS[$p]:-}" ]; then
+        read -r -a UI_BR <<<"${UD_REFS[$p]}"; read -r -a UI_BV <<<"${UD_VERS[$p]:-}"
+    else
+        UI_BR=(main); UI_BV=("${UD_MAIN[$p]:-}")
+        if [ -n "${UD_DEV[$p]:-}" ]; then UI_BR+=("${UD_DEVREF[$p]:-dev}"); UI_BV+=("${UD_DEV[$p]}"); fi
+    fi
+    return 0
+}
+ui_branch_idx() {  # ui_branch_idx <ветка> → UI_I по свежим UI_BR, иначе rc 1
+    local i
+    for ((i = 0; i < ${#UI_BR[@]}; i++)); do [ "${UI_BR[$i]}" = "$1" ] && { UI_I=$i; return 0; }; done
+    return 1
+}
+# Где стоять курсору выбора ветки: на той, с которой продукт стоит, иначе на
+# первой — стабильной. Enter не уводит goKaskad pro 3.x с dev на 2.x с main.
+ui_branch_default() {  # ui_branch_default <продукт> → UI_I (нужен свежий ui_branches)
+    UI_I=0
+    [ "${UD_INST[$1]:-0}" = 1 ] || return 0
+    ui_branch_idx "${UD_BRANCH[$1]:-}" || UI_I=0
+    return 0
+}
+# Ветка, с которой стоит pro-версия, — по модели. Пусто, если продукт не
+# стоит, стоит бесплатная версия или ветка не записана.
+_ui_inst_ref() {  # _ui_inst_ref <продукт> → UI_P
+    UI_P=""
+    if [ "${UD_INST[$1]:-0}" = 1 ] && [ "${UD_ST[$1]:-}" != free ] && [ "${UD_BRK[$1]:-1}" = 1 ]; then UI_P="${UD_BRANCH[$1]:-}"; fi
+    return 0
+}
+# Правила — те же, что у нумерованного меню (_ref_risky, _ref_change): экран
+# подставляет свои данные, своей копии правил не держит.
+ui_branch_risky() {  # ui_branch_risky <продукт> <ветка> — подтверждение с «Нет» по умолчанию
+    local r list=""
+    ui_branches "$1"; _ui_inst_ref "$1"
+    for r in "${UI_BR[@]}"; do list+="${list:+ }$r"; done
+    _ref_risky "$2" "$list" "$UI_P"
+}
+ui_branch_change() {  # ui_branch_change <продукт> <ветка> → REF_NOTE, REF_DOWN
+    local v=""
+    REF_NOTE=""; REF_DOWN=""
+    [ "${UD_INST[$1]:-0}" = 1 ] && [ "${UD_ST[$1]:-}" != free ] || return 0
+    ui_branches "$1"; ui_branch_idx "$2" && v="${UI_BV[$UI_I]:-}"
+    _ui_inst_ref "$1"
+    _ref_change "$2" "$v" "$UI_P" "${UD_SRV[$1]:-}"
+}
+# На подтверждение: у нестабильной ветки курсор — на «Нет», Enter — отказ.
+ui_confirm_go() { if ui_branch_risky "$UI_WP" "${UI_PBRANCH:-}"; then ui_go confirm 1; else ui_go confirm 0; fi; }
+
 # ── мастер: ступени ────────────────────────────────────────────────────
 # Ступени строятся по продукту: Режим (если есть) → Проверка → Ветка (если
-# есть dev) → Установка → Сверка.
+# веток больше одной) → Установка → Сверка.
 ui_wiz_steps() {  # ui_wiz_steps <продукт> → UI_STEPS
     local p="$1"
     UI_STEPS=()
     [ -n "${UD_MODES[$p]:-}" ] && { ut "Режим" "Mode"; UI_STEPS+=("$UI_TX"); }
     ut "Проверка" "Check"; UI_STEPS+=("$UI_TX")
-    [ -n "${UD_DEV[$p]:-}" ] && { ut "Ветка" "Branch"; UI_STEPS+=("$UI_TX"); }
+    ui_branches "$p"; [ "${#UI_BR[@]}" -gt 1 ] && { ut "Ветка" "Branch"; UI_STEPS+=("$UI_TX"); }
     ut "Установка" "Install"; UI_STEPS+=("$UI_TX"); ut "Сверка" "Verify"; UI_STEPS+=("$UI_TX")
 }
 ui_step_idx() {  # ui_step_idx <ru> <en> → UI_I — номер ступени
@@ -11727,56 +14131,81 @@ ui_scr_mode() {  # ui_scr_mode <продукт> <cur> [только провер
     UI_DEFCUR=$di
 }
 ui_scr_branch() {  # ui_scr_branch <продукт> <cur>
-    local p="$1" note a
+    local p="$1" note a i di r v
     UI_WP="$p"; UI_CUR="$2"; UI_PBRANCH=""
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
-    # Стоит с dev — пометки «сейчас стоит» и «новее» у неё, и курсор на ней:
-    # Enter не уводит goKaskad pro 3.x с dev на 2.x с main.
-    local dr="${UD_DEVREF[$p]:-dev}" on2=0 di=1
-    [ "${UD_INST[$p]:-0}" = 1 ] && [ "${UD_BRANCH[$p]:-main}" = "$dr" ] && { on2=1; di=2; }
-    ut "стабильная" "stable"; note="$UI_TX"
-    if [ "$on2" = 0 ] && [ "${UD_INST[$p]:-0}" = 1 ]; then ut "; сейчас стоит " "; installed now "; note+="$UI_TX${UD_SRV[$p]}"; fi
-    if [ "$on2" = 0 ] && [ "${UD_UPD[$p]:-0}" = 1 ]; then ut "; ↑ новее" "; ↑ newer"; note+="$UI_TX"; fi
+    # Ветки — сколько есть у продукта: main, test, dev. Пометки «сейчас стоит»
+    # и «новее» — у ветки, с которой продукт стоит, и курсор на ней: Enter не
+    # уводит goKaskad pro 3.x с dev на 2.x с main.
+    ui_branches "$p"; ui_branch_default "$p"; di=$UI_I
     ui_items_clear
-    ui_item 1 "main ${UD_MAIN[$p]}" branch:main "$note"
-    a=$(ref_kind "$dr"); [ -n "$a" ] || { ut "экспериментальная" "experimental"; a="$UI_TX"; }
-    if [ "$on2" = 1 ]; then ut "; сейчас стоит " "; installed now "; a+="$UI_TX${UD_SRV[$p]}"
-        if [ "${UD_UPD[$p]:-0}" = 1 ]; then ut "; ↑ новее" "; ↑ newer"; a+="$UI_TX"; fi; fi
-    ui_item 2 "$dr ${UD_DEV[$p]}" "branch:$dr" "$a"
+    for ((i = 0; i < ${#UI_BR[@]}; i++)); do
+        r="${UI_BR[$i]}"; v="${UI_BV[$i]:-}"
+        note=$(ref_kind "$r")
+        if [ "${UD_INST[$p]:-0}" = 1 ] && [ "$i" = "$di" ]; then
+            ut "сейчас стоит " "installed now "; note+="${note:+; }$UI_TX${UD_SRV[$p]}"
+            if [ "${UD_UPD[$p]:-0}" = 1 ]; then ut "; ↑ новее" "; ↑ newer"; note+="$UI_TX"; fi
+        fi
+        ui_item $(( i + 1 )) "$r${v:+ $v}" "branch:$r" "$note"
+    done
     ui_item_back
     ui_wiz_steps "$p"; ui_step_idx "Ветка" "Branch"; UI_WIDX=$UI_I
     ut "УСТАНОВКА" "INSTALL"; SH_LW=26; SH_LTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_LBUILD=_ui_b_steps
     ui_steps_row "$UI_I"; SH_STEPS46="$UI_P"
-    local hint="muted${UI_US}Enter — 1, main${UI_RS}"
-    [ "$di" = 2 ] && hint="muted${UI_US}Enter — 2, ${dr}${UI_RS}"
+    local hint="muted${UI_US}Enter — $(( di + 1 )), ${UI_BR[$di]:-main}${UI_RS}"
     ut "ВЕТКА" "BRANCH"; SH_RTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_RRIGHT="$hint"; SH_RRIGHT46="$hint"; SH_RBUILD=_ui_b_opts_below
     ui_shell2
     ui_keys_nav
 }
 _ui_b_confirm() {
-    local W="$1" l
+    local W="$1" l n=0
     ui_lclear
     ui_wrap "$UI_Q" $(( W - 2 )); for l in "${UI_WRAP[@]}"; do ui_lpush "title${UI_US} ${l}${UI_RS}" 0; done
     ui_lpush "" 0
+    # Переход между ветками и нестабильная ветка — словами до пунктов ответа.
+    if [ -n "${UI_QCHG:-}" ]; then
+        ui_wrap "$UI_QCHG" $(( W - 2 )); for l in "${UI_WRAP[@]}"; do ui_lpush "${UI_QCHGT:-muted}${UI_US} ${l}${UI_RS}" 0; done; n=1
+    fi
+    if [ -n "${UI_QRISK:-}" ]; then
+        ui_wrap "$UI_QRISK" $(( W - 2 )); for l in "${UI_WRAP[@]}"; do ui_lpush "warn${UI_US} ${l}${UI_RS}" 0; done; n=1
+    fi
+    [ "$n" = 1 ] && ui_lpush "" 0
     ui_optlines "$UI_CUR" "$W" 0
     ui_lpush "" 0
     ut "проверка портов пройдена" "port check passed"; ui_lpush "ok${UI_US} ✓ ${UI_RS}muted${UI_US}${UI_TX}${UI_RS}" 0
 }
 ui_scr_confirm() {  # ui_scr_confirm <продукт> <cur>  (UI_PBRANCH — выбранная ветка)
-    local p="$1" ver a b
+    local p="$1" ver="" a b risky=0 kind
     UI_WP="$p"; UI_CUR="$2"
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
-    if [ "$UI_PBRANCH" = "${UD_DEVREF[$p]:-dev}" ]; then ver="${UD_DEV[$p]}"; else ver="${UD_MAIN[$p]}"; fi
+    ui_branches "$p"; ui_branch_idx "$UI_PBRANCH" && ver="${UI_BV[$UI_I]:-}"
+    [ "$ver" = "?" ] && ver=""
     ut "Запустить установщик " "Run the installer of "; a="$UI_TX"; ut "ветка " "branch "
     UI_Q="$a${UD_NAME[$p]} — $UI_TX$UI_PBRANCH${ver:+, $ver}?"
+    # «сейчас → станет» — когда это переход (или понижение версии), слова о
+    # нестабильной ветке — когда на неё ставят или переходят; у обновления в
+    # своей ветке и у main ни того, ни другого, и Enter — «Да».
+    UI_QCHG=""; UI_QCHGT=muted; UI_QRISK=""
+    ui_branch_change "$p" "$UI_PBRANCH"
+    if [ -n "$REF_NOTE" ]; then
+        UI_QCHG="$REF_NOTE"
+        if [ -n "$REF_DOWN" ]; then ut "понижение версии" "version downgrade"; UI_QCHG+=" — $UI_TX"; UI_QCHGT=warn; fi
+    fi
+    if ui_branch_risky "$p" "$UI_PBRANCH"; then
+        risky=1; kind=$(ref_kind "$UI_PBRANCH")
+        ut "не стабильная ветка" "not the stable branch"; UI_QRISK="${UI_PBRANCH}${kind:+ — ${kind}}: $UI_TX"
+    fi
     ui_items_clear; ut "Да" "Yes"; ui_item 1 "$UI_TX" yes; ut "Нет" "No"; ui_item 2 "$UI_TX" no
     ui_wiz_steps "$p"; ui_step_idx "Установка" "Install"; UI_WIDX=$UI_I
     ut "УСТАНОВКА" "INSTALL"; SH_LW=26; SH_LTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_LBUILD=_ui_b_steps
     ui_steps_row "$UI_I"; SH_STEPS46="$UI_P"
-    ut "Да" "Yes"; local hint="muted${UI_US}Enter — 1, ${UI_TX}${UI_RS}"
+    local hint
+    if [ "$risky" = 1 ]; then ut "Нет" "No"; hint="muted${UI_US}Enter — 2, ${UI_TX}${UI_RS}"
+    else ut "Да" "Yes"; hint="muted${UI_US}Enter — 1, ${UI_TX}${UI_RS}"; fi
     ut "ПОДТВЕРЖДЕНИЕ" "CONFIRM"; SH_RTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_RRIGHT="$hint"; SH_RRIGHT46="$hint"; SH_RBUILD=_ui_b_confirm
     ui_shell2
-    ut "да" "yes"; a="$UI_TX"; ut "нет" "no"; ui_keys_fit "1|$a|" "2|$UI_TX|" "Enter|1|1"
+    ut "да" "yes"; a="$UI_TX"; ut "нет" "no"
+    if [ "$risky" = 1 ]; then ui_keys_fit "1|$a|" "2|$UI_TX|" "Enter|2|2"; else ui_keys_fit "1|$a|" "2|$UI_TX|" "Enter|1|1"; fi
 }
 _ui_b_lang_list() { ui_lclear; ui_optlines "$UI_CUR" "$1" 0; }
 _ui_b_lang_info() {
@@ -11857,7 +14286,8 @@ ui_scr_check() {  # ui_scr_check <продукт> <cur> <мастер 0|1>  (UI_
         if [ "${UI_PF_BAD:-0}" -gt 0 ]; then
             if [ -n "${UD_MODES[$p]:-}" ]; then ut "Выбрать другой режим" "Pick another mode"; ui_item 1 "$UI_TX" back; fi
         else
-            if [ -n "${UD_DEV[$p]:-}" ]; then ut "дальше — выбор ветки" "next: branch"; else ut "дальше — подтверждение" "next: confirm"; fi
+            ui_branches "$p"
+            if [ "${#UI_BR[@]}" -gt 1 ]; then ut "дальше — выбор ветки" "next: branch"; else ut "дальше — подтверждение" "next: confirm"; fi
             a="$UI_TX"; ut "Продолжить" "Continue"; ui_item 1 "$UI_TX" continue "$a"
         fi
     else
@@ -12407,7 +14837,7 @@ cert_scan() {
 # ui_model_load — модель экрана из системы: продукты, версии, готовность,
 # порты, службы, сертификаты, ключ.
 ui_model_load() {
-    local i id v inst free st rv refs m rest u us ok k c
+    local i id v inst free st rv refs m rest u us ok k c bv
     # Один скан портов и контейнеров на всю пересборку: без этого каждая
     # проверка каждого продукта снова звала ss и docker ps, и на сервере с
     # Docker меню замирало на секунды.
@@ -12415,16 +14845,21 @@ ui_model_load() {
     if [ -z "${GOINST_SCAN_CACHE:-}" ]; then scan_cache_begin; own_cache=1; fi
     UD_HOST=$(hostname -s 2>/dev/null) || UD_HOST=""; [ -n "$UD_HOST" ] || UD_HOST=server
     UD_OS="${OS_PRETTY:-}"; UD_VER="$GOINST_VERSION"
-    # Своя версия — из той же лучшей ветки, что у нумерованного меню (main,
-    # dev и запомненная): обновления между ветками обязаны проходить и в
-    # «Аркаде» (решение владельца 04.11, REVIEW-8 №3). Ветку экран называет.
-    UD_VERNEW=""; UD_SELFREF=""
+    # Своя версия — из своей ветки, той же, что у нумерованного меню
+    # (self_best): запомненная, иначе main. На другую ветку — только выбором
+    # человека на экране «Ветка goInstaller» (решение владельца 11.11); до
+    # 1.3.1 бралась самая новая из всех веток.
+    UD_VERNEW=""; UD_SELFREF=""; UD_SELFOWN=$(self_own_ref); UD_SELFREFS=""; UD_SELFVERS=""
     if v=$(self_best 2>/dev/null) && ver_newer "$GOINST_VERSION" "${v#* }"; then UD_VERNEW="${v#* }"; UD_SELFREF="${v%% *}"; fi
+    for id in $(self_refs); do
+        v=$(ver_cache_get "$SELF_ID" "$id" 2>/dev/null) || v=""
+        UD_SELFREFS+="${UD_SELFREFS:+ }$id"; UD_SELFVERS+="${UD_SELFVERS:+ }${v:-?}"
+    done
     UD_SVED="${UI_SVED:-$(date +%H:%M)}"
     ui_sysload
     scan_listeners; scan_docker
     UD_NAME=(); UD_CMD=(); UD_DESC=(); UD_INST=(); UD_SRV=(); UD_MAIN=(); UD_DEV=(); UD_BRANCH=(); UD_UPD=(); UD_NEW=()
-    UD_DEVREF=(); UD_UPDV=()
+    UD_DEVREF=(); UD_UPDV=(); UD_REFS=(); UD_VERS=(); UD_BRK=()
     UD_ST=(); UD_STTXT=(); UD_MODES=(); UD_DEFMODE=(); UD_SVC=(); UD_SVCOK=(); UD_HELD=(); UD_HELDP=(); UD_NEED=(); UD_VBAD=(); UD_VNOTES=(); UD_VWHY=()
     UD_NEWS=(); UD_PROB=(); UD_NINST=0
     ui_seen_init
@@ -12437,10 +14872,17 @@ ui_model_load() {
         UD_INST[i]=$inst
         read -r -a refs <<<"$(prod_refs "$id")"
         UD_MAIN[i]=$(ver_cache_get "$id" "${refs[0]:-main}" 2>/dev/null) || UD_MAIN[i]=""
-        UD_DEV[i]=""; UD_DEVREF[i]="${refs[1]:-}"; UD_UPDV[i]=""
-        if [ -n "${refs[1]:-}" ]; then UD_DEV[i]=$(ver_cache_get "$id" "${refs[1]}" 2>/dev/null) || UD_DEV[i]="?"; [ -n "${UD_DEV[i]}" ] || UD_DEV[i]="?"; fi
+        # Все ветки и версии — списком (экран ветки, карточка). UD_DEVREF и
+        # UD_DEV остаются «второй веткой»: первая не стабильная и не test.
+        UD_REFS[i]=""; UD_VERS[i]=""; UD_DEV[i]=""; UD_DEVREF[i]=""; UD_UPDV[i]=""
+        for rv in ${refs[@]+"${refs[@]}"}; do
+            bv=$(ver_cache_get "$id" "$rv" 2>/dev/null) || bv=""
+            UD_REFS[i]+="${UD_REFS[i]:+ }$rv"; UD_VERS[i]+="${UD_VERS[i]:+ }${bv:-?}"
+            if [ -z "${UD_DEVREF[i]}" ] && [ "$rv" != "${refs[0]}" ] && [ "$rv" != test ]; then UD_DEVREF[i]="$rv"; UD_DEV[i]="${bv:-?}"; fi
+        done
         UD_BRANCH[i]=$(prod_installed_ref "$id" 2>/dev/null) || UD_BRANCH[i]=""
-        [ -n "${UD_BRANCH[i]}" ] || UD_BRANCH[i]="${refs[0]:-main}"
+        UD_BRK[i]=1
+        [ -n "${UD_BRANCH[i]}" ] || { UD_BRK[i]=0; UD_BRANCH[i]="${refs[0]:-main}"; }
         UD_UPD[i]=0; UD_NEW[i]=0; UD_STTXT[i]=""
         if [ "$inst" = 1 ]; then
             UD_NINST=$(( UD_NINST + 1 ))
@@ -12627,17 +15069,26 @@ ui_poll_start() {
     # Без ключа опрос не делается вовсе (решение владельца 6): он шёл бы с
     # пустым заголовком, сдвигал «сведения от» и писал промахи в кеш.
     [ -n "${TOKEN:-}" ] || return 1
+    [ -n "${UI_POLLSWEPT:-}" ] || { UI_POLLSWEPT=1; ui_poll_sweep; }
     UI_POLLDIR=$(mktemp -d "${TMPDIR:-/tmp}/goinst-poll.XXXXXX") || return 1
     UI_POLLT0=$SECONDS
     (
-        cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-pollc.XXXXXX") || exit 0
-        chmod 600 "$cfg"
+        # Конфиг curl с ключом — внутри UI_POLLDIR (0700): меню при выходе и
+        # при падении стирает каталог целиком. Подоболочку меню гасит TERM-ом —
+        # без ловушки она умирала до `rm -f "$cfg"`, и ключ GitHub оставался в
+        # /tmp/goinst-pollc.* (стенд Kaskad, Н-93). Фоновые запросы опроса не
+        # гасим, но и их временные файлы (конфиги с ключом goinst-tok.*,
+        # goinst-self.*) — в том же каталоге: TMPDIR опроса указывает туда.
+        cfg="$UI_POLLDIR/cfg"; export TMPDIR="$UI_POLLDIR"
+        trap 'rm -f "$cfg"' EXIT
+        trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
+        ( umask 077; : > "$cfg" ) 2>/dev/null || exit 0
         { echo 'silent'; echo 'location'; echo 'fail'; gh_cfg_net
           printf 'header = "Authorization: token %s"\n' "$TOKEN"; } > "$cfg"
         # Повторы и «сети нет» — общие на весь опрос: заставка их показывает.
         GH_RETRY_LOG="$UI_POLLDIR/retries"; GH_DOWN_FILE="$UI_POLLDIR/down"; GH_SAY=""
         ( token_check >/dev/null 2>&1; printf '%s|%s|%s\n' "${TOKEN_STATUS:-}" "${TOKEN_DENIED:-}" "${TOKEN_NETRC:-}" > "$UI_POLLDIR/key" ) &
-        ( rm -f "$(_ver_cache_file "$SELF_ID" main)"; self_fetch_versions >/dev/null 2>&1; : > "$UI_POLLDIR/self" ) &
+        ( rm -f "$(_ver_cache_file "$SELF_ID" "$(self_own_ref)")"; self_fetch_versions >/dev/null 2>&1; : > "$UI_POLLDIR/self" ) &
         for id in "${PRODUCTS[@]}"; do
             (
                 refs_fetch_one "$id" "$cfg" >/dev/null 2>&1
@@ -12650,6 +15101,17 @@ ui_poll_start() {
         : > "$UI_POLLDIR/all"
     ) </dev/null >/dev/null 2>&1 &
     UI_POLLPID=$!
+    return 0
+}
+# Остатки прежних запусков: до 1.3.3 конфиг с ключом лежал отдельно
+# (/tmp/goinst-pollc.*), каталог опроса оставался после kill -9 или обрыва
+# связи. Своё и старше 30 минут: живой опрос столько не идёт, а каталог
+# каждого опроса меню стирает на следующем.
+ui_poll_sweep() {
+    local d="${TMPDIR:-/tmp}"
+    [ -d "$d" ] || return 0
+    find "$d" -maxdepth 1 -user "$EUID" -mmin +30 \( \( -name 'goinst-pollc.*' -type f \) -o \( -name 'goinst-poll.*' -type d \) \) \
+        -exec rm -rf -- {} + 2>/dev/null
     return 0
 }
 # Состояние опроса → строки заставки UI_PI_* и счётчик UI_POLL.
@@ -12665,7 +15127,7 @@ ui_poll_state() {
     for id in "${PRODUCTS[@]}"; do UI_PI_NAME+=("$(prod_name "$id")"); done
     UI_PI_ST=(); UI_PI_RES=(); UI_PI_TOK=()
     if [ -e "$UI_POLLDIR/self" ]; then
-        local sv; sv=$(ver_cache_get "$SELF_ID" main 2>/dev/null) || sv=""
+        local sv; sv=$(ver_cache_get "$SELF_ID" "$(self_own_ref)" 2>/dev/null) || sv=""
         UI_PI_ST+=(done); UI_PI_RES+=("${sv:-$GOINST_VERSION}"); if [ -n "$sv" ] && ver_newer "$GOINST_VERSION" "$sv"; then UI_PI_TOK+=(update); else UI_PI_TOK+=(text); fi
     else UI_PI_ST+=(run); UI_PI_RES+=(""); UI_PI_TOK+=(text); fi
     if [ -e "$UI_POLLDIR/key" ]; then
@@ -12681,9 +15143,21 @@ ui_poll_state() {
         id="${PRODUCTS[$i]}"
         if [ -e "$UI_POLLDIR/p_$id" ]; then
             if [ -s "$UI_POLLDIR/p_$id" ]; then UI_PI_ST+=(fail); UI_PI_RES+=(""); UI_PI_TOK+=(err); continue; fi
-            local refs mv dv; read -r -a refs <<<"$(prod_refs "$id")"
-            mv=$(ver_cache_get "$id" "${refs[0]:-main}" 2>/dev/null) || mv=""; res="${refs[0]:-main} ${mv:-—}"
-            if [ -n "${refs[1]:-}" ]; then dv=$(ver_cache_get "$id" "${refs[1]}" 2>/dev/null) || dv=""; res+=" · ${refs[1]} ${dv:-—}"; fi
+            # Ветки — сколько встанет в строку: в окне 46 это две, в 80 — все
+            # три. Не вставшие — числом: обрезанный номер версии врал бы.
+            local refs mv dv room=60 cand shown=0 left; read -r -a refs <<<"$(prod_refs "$id")"
+            [ "${UI_C:-80}" -lt 60 ] && room=26
+            res=""
+            for dv in ${refs[@]+"${refs[@]}"}; do
+                mv=$(ver_cache_get "$id" "$dv" 2>/dev/null) || mv=""
+                cand="${res:+$res · }${dv} ${mv:-—}"; left=$(( ${#refs[@]} - shown - 1 ))
+                if [ -n "$res" ] && [ $(( $(str_len "$cand") + (left > 0 ? 3 : 0) )) -gt "$room" ]; then break; fi
+                res="$cand"; shown=$(( shown + 1 ))
+            done
+            [ "$shown" -lt "${#refs[@]}" ] && res+=" +$(( ${#refs[@]} - shown ))"
+            [ -n "$res" ] || res="main —"
+            # «Есть новее» — в ветке по умолчанию: у стоящего это его ветка.
+            mv=$(prod_best_remote "$id" 2>/dev/null) || mv=""; mv="${mv#* }"
             tok=text
             if prod_installed "$id"; then local lv; lv=$(prod_version "$id" 2>/dev/null) || lv=""; [ -n "$lv" ] && [ -n "$mv" ] && ver_newer "$lv" "$mv" && tok=update
             elif ui_is_new "$id"; then tok=new; fi
@@ -12776,7 +15250,7 @@ ui_read_key() {
         burst="${burst//$'\r'/}"; burst="${burst//"$k"/}"
         if [ -n "$burst" ]; then UI_KEY=paste; return 0; fi
     fi
-    [ "${UI_INPUT:-0}" = 0 ] && case "$k" in з|З) k=p ;; к|К) k=r ;; д|Д) k=l ;; г|Г) k=u ;; й|Й) k=q ;; с|С) k=c ;; ф|Ф) k=a ;; щ|Щ) k=o ;; ы|Ы) k=s ;; esac
+    [ "${UI_INPUT:-0}" = 0 ] && case "$k" in з|З) k=p ;; к|К) k=r ;; д|Д) k=l ;; г|Г) k=u ;; й|Й) k=q ;; с|С) k=c ;; ф|Ф) k=a ;; щ|Щ) k=o ;; ы|Ы) k=s ;; л|Л) k=k ;; у|У) k=e ;; esac
     UI_KEY="$k"
 }
 
@@ -12842,6 +15316,7 @@ ui_draw() {
         lang)    ui_scr_lang "$UI_CUR" ;;
         err)     ui_scr_err "${UI_POLLERR:-github}" "$UI_CUR" ;;
         selfupd) ui_scr_selfupd "$UI_CUR" ;;
+        selfref) ui_scr_selfref "$UI_CUR" ;;
         uninstall) ui_scr_uninstall "$UI_CUR" ;;
         sumask)  ui_scr_sumask "$UI_CUR" ;;
         comps)   ui_scr_comps "$UI_CUR" ;;
@@ -12889,26 +15364,120 @@ ui_scr_uninstall() {
     ui_choicerows "$UI_CUR"
     local a; ut "выбрать" "choose"; a="$UI_TX"; ut "назад" "back"; ui_keys_fit "1–2|$a|" "0|$UI_TX|"
 }
-# Обновить goInstaller: подтверждение цифрой.
+# Ветки самого goInstaller — из модели, тем же видом, что у продукта.
+ui_self_branches() {  # → UI_BR, UI_BV
+    UI_BR=(); UI_BV=()
+    read -r -a UI_BR <<<"${UD_SELFREFS:-${UD_SELFOWN:-main}}"; read -r -a UI_BV <<<"${UD_SELFVERS:-}"
+    return 0
+}
+# Переход goInstaller на нестабильную ветку — с «Нет» по умолчанию.
+ui_self_risky() {  # ui_self_risky <ветка>
+    _ref_risky "$1" "${UD_SELFREFS:-${UD_SELFOWN:-main}}" "${UD_SELFOWN:-main}"
+}
+# Обновить goInstaller или перевести его на другую ветку: подтверждение
+# цифрой. UI_SELFPICK — ветка, выбранная на экране «Ветка goInstaller»,
+# UI_SELFPICKV — её версия; пусто — обновление в своей ветке.
+UI_SELFPICK=""; UI_SELFPICKV=""
 ui_scr_selfupd() {
     UI_CUR="$1"
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
-    ut "Обновить goInstaller" "Update goInstaller"; ui_hdr "title${UI_US}${UI_TX}${UI_RS}" ""; ui_body ""
-    local r="${UD_SELFREF:-main}" t
+    local own="${UD_SELFOWN:-main}" r nv t l sw=0 risky=0 q
+    r="${UI_SELFPICK:-${UD_SELFREF:-$own}}"; nv="${UI_SELFPICKV:-${UD_VERNEW:-?}}"
+    [ "$r" != "$own" ] && sw=1
+    if [ "$sw" = 1 ]; then ut "Ветка goInstaller" "goInstaller branch"; else ut "Обновить goInstaller" "Update goInstaller"; fi
+    ui_hdr "title${UI_US}${UI_TX}${UI_RS}" ""; ui_body ""
     ut " · ветка ${r}" " · branch ${r}"
-    t="title${UI_US}  goInstaller ${UI_RS}text${UI_US}${UD_VER}${UI_RS}muted${UI_US} → ${UI_RS}update${UI_US}${UD_VERNEW:-?}${UI_RS}"
+    t="title${UI_US}  goInstaller ${UI_RS}text${UI_US}${UD_VER}${UI_RS}muted${UI_US} → ${UI_RS}update${UI_US}${nv}${UI_RS}"
     # Длинное имя ветки в 46 не встаёт за номером — тогда строкой ниже.
-    if [ $(( $(str_len "  goInstaller ${UD_VER} → ${UD_VERNEW:-?}${UI_TX}") )) -lt "$UI_C" ]; then
+    if [ $(( $(str_len "  goInstaller ${UD_VER} → ${nv}${UI_TX}") )) -lt "$UI_C" ]; then
         ui_body "${t}muted${UI_US}${UI_TX}${UI_RS}"
     else
         ui_body "$t"; ui_fit "muted${UI_US}  ${UI_TX# · }${UI_RS}" $(( UI_C - 1 )); ui_body "$UI_FIT"
     fi
+    if [ "$sw" = 1 ]; then
+        # Переход: откуда и куда, понижение версии — своим словом, о
+        # нестабильной ветке — до вопроса.
+        _ref_change "$r" "$nv" "$own" "$UD_VER"
+        if [ -n "$REF_NOTE" ]; then
+            t=muted; q="$REF_NOTE"
+            if [ -n "$REF_DOWN" ]; then ut "понижение версии" "version downgrade"; q+=" — $UI_TX"; t=warn; fi
+            ui_wrap "$q" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "${t}${UI_US}  ${l}${UI_RS}"; done
+        fi
+        if ui_self_risky "$r"; then
+            risky=1; q=$(ref_kind "$r")
+            ut "не стабильная ветка" "not the stable branch"
+            ui_wrap "${r}${q:+ — ${q}}: $UI_TX" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "warn${UI_US}  ${l}${UI_RS}"; done
+            ut "Когда ${GOINST_SELF_REF} догонит эту ветку по версии, обновления вернутся на ${GOINST_SELF_REF}." "Once ${GOINST_SELF_REF} catches up with this branch, updates return to ${GOINST_SELF_REF}."
+            ui_wrap "$UI_TX" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  ${l}${UI_RS}"; done
+        fi
+    fi
     ui_body ""
-    ut "Запустить обновление?" "Run the update?"; ui_body "title${UI_US}  ${UI_TX}${UI_RS}"
-    ut "Да" "Yes"; ui_body "muted${UI_US}  Enter — 1, ${UI_TX}${UI_RS}"; ui_body ""
+    if [ "$sw" = 1 ]; then ut "Перевести goInstaller на ветку ${r}?" "Switch goInstaller to branch ${r}?"; else ut "Запустить обновление?" "Run the update?"; fi
+    ui_body "title${UI_US}  ${UI_TX}${UI_RS}"
+    if [ "$risky" = 1 ]; then ut "Нет" "No"; ui_body "muted${UI_US}  Enter — 2, ${UI_TX}${UI_RS}"
+    else ut "Да" "Yes"; ui_body "muted${UI_US}  Enter — 1, ${UI_TX}${UI_RS}"; fi
+    ui_body ""
     ui_items_clear; ut "Да" "Yes"; ui_item 1 "$UI_TX" selfyes; ut "Нет" "No"; ui_item 2 "$UI_TX" back
+    # С экрана обновления — к выбору ветки: пункт один на оба пути.
+    ui_self_branches
+    if [ -z "${UI_SELFPICK:-}" ] && [ "${#UI_BR[@]}" -gt 1 ]; then ut "Другая ветка" "Another branch"; ui_item 3 "$UI_TX" selfref; fi
     ui_choicerows "$UI_CUR"
-    local a; ut "да" "yes"; a="$UI_TX"; ut "нет" "no"; local b="$UI_TX"; ut "назад" "back"; ui_keys_fit "1|$a|" "2|$b|" "0|$UI_TX|"
+    local a b; ut "да" "yes"; a="$UI_TX"; ut "нет" "no"; b="$UI_TX"; ut "назад" "back"; ui_keys_fit "1|$a|" "2|$b|" "0|$UI_TX|"
+}
+# Ветка goInstaller: в какой ветке он живёт дальше. Обновления идут только в
+# ней; переход — через то же подтверждение, что и обновление.
+ui_scr_selfref() {
+    UI_CUR="$1"
+    UI_BODY=(); UI_INFO=""; UI_KEYS=""
+    local own="${UD_SELFOWN:-main}" i r v note lab l
+    ut "Ветка goInstaller" "goInstaller branch"; ui_hdr "title${UI_US}${UI_TX}${UI_RS}" ""; ui_body ""
+    ut "ветка" "branch"
+    ui_body "title${UI_US}  goInstaller ${UI_RS}text${UI_US}${UD_VER}${UI_RS}muted${UI_US} · ${UI_TX} ${own}${UI_RS}"
+    ut "Обновления идут только в выбранной ветке." "Updates come only from the chosen branch."
+    ui_wrap "$UI_TX" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  ${l}${UI_RS}"; done
+    ui_body ""
+    ui_self_branches
+    ui_items_clear
+    for ((i = 0; i < ${#UI_BR[@]}; i++)); do
+        r="${UI_BR[$i]}"; v="${UI_BV[$i]:-?}"
+        note=$(ref_kind "$r")
+        if [ "$r" = "$own" ]; then ut "сейчас на ней" "current"; note+="${note:+; }$UI_TX"; fi
+        lab="$r $v"
+        # В узком окне пояснение справа не рисуется — оно едет в подпись.
+        [ "$UI_C" -lt 60 ] && [ -n "$note" ] && lab+=" · $note"
+        ui_item $(( i + 1 )) "$lab" "selfref:$r" "$note"
+    done
+    ui_item_back
+    ui_choicerows "$UI_CUR"
+    if [ "${#UI_BR[@]}" -le 1 ]; then
+        ui_body ""; ut "Других веток GitHub не назвал — выбирать не из чего." "GitHub named no other branches — nothing to choose from."
+        ui_wrap "$UI_TX" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  ${l}${UI_RS}"; done
+    fi
+    ui_keys_nav
+}
+# Открыть экран «Ветка goInstaller»: курсор — на своей ветке.
+ui_selfref_open() {
+    UI_SELFPICK=""; UI_SELFPICKV=""
+    ui_self_branches; ui_branch_idx "${UD_SELFOWN:-main}" || UI_I=0
+    ui_go selfref "$UI_I"
+}
+# Выбрана ветка goInstaller. Версию ветки не узнали — вслепую не переводим;
+# та же ветка без нового — говорим и остаёмся; иначе — подтверждение, у
+# нестабильной ветки курсор на «Нет».
+ui_self_pick() {  # ui_self_pick <ветка>
+    local r="$1" v=""
+    _self_ref_ok "$r" || return 0
+    ui_self_branches; ui_branch_idx "$r" && v="${UI_BV[$UI_I]:-}"
+    if [ -z "$v" ] || [ "$v" = "?" ]; then
+        ut "Версия ветки ${r} не получена (GitHub не ответил) — не перевожу" "The version on branch ${r} is unknown (GitHub did not answer) — not switching"
+        UI_NOTE="$UI_TX"; UI_NOTE_T=$(( SECONDS + 6 )); return 0
+    fi
+    if [ "$r" = "${UD_SELFOWN:-main}" ] && ! ver_newer "$UD_VER" "$v"; then
+        ut "goInstaller уже на ветке ${r}, новее в ней нет" "goInstaller is already on branch ${r}, nothing newer there"
+        UI_NOTE="$UI_TX"; UI_NOTE_T=$(( SECONDS + 6 )); return 0
+    fi
+    UI_SELFPICK="$r"; UI_SELFPICKV="$v"
+    if [ "$r" != "${UD_SELFOWN:-main}" ] && ui_self_risky "$r"; then ui_go selfupd 1; else ui_go selfupd 0; fi
 }
 
 # ── Компоненты ─────────────────────────────────────────────────────────
@@ -13370,7 +15939,8 @@ ui_sh_model() {
                 SM_MM+=("$a"); SM_MY+=("$b"); _smn "$c"; SM_MI+=("$UI_P"); _smn "$d"; SM_MO+=("$UI_P") ;;
             pk) _smp "$a"; [ -n "$p" ] || continue
                 _smn "$b"; SM_PKV[p]=$UI_P
-                if [ "$c" = -1 ]; then SM_PKX[p]=-1; else _smn "$c"; SM_PKX[p]=$UI_P; fi
+                # −1 — медианы нет (мало часов), −2 — медиана 0: кратности нет.
+                case "$c" in -1|-2) SM_PKX[p]="$c" ;; *) _smn "$c"; SM_PKX[p]=$UI_P ;; esac
                 [ "$d" = 1 ] && SM_PKS[p]=1
                 case "$p" in
                     0) [[ "$e" =~ ^[0-9]{2}$ ]] && SM_PKA[p]="$e" ;;
@@ -13685,6 +16255,16 @@ shield_items() {
     fi
     ut "ВК: не выпускать" "VK: block outbound"; a="$UI_TX"; ut "Защита от утечки IP к сетям ВК." "IP leak protection towards VK."; b="$UI_TX"
     if [ "${SHS_VK:-0}" = 1 ]; then ut "✓ вкл" "✓ on"; _shi 2 "$a" sh:vk "$UI_TX" ok "$b"; else ut "! выкл" "! off"; _shi 2 "$a" sh:vk "$UI_TX" warn "$b"; fi
+    # Узел goKaskad pro (_shield_ui_kaskad — на входе в экран и после действия).
+    if [ -n "${SHIELD_KPRO:-}" ]; then
+        ut "ВК у клиентов каскада" "VK for cascade clients"; a="$UI_TX"; ut "Закрыт для клиентов каскада или только для прямого выхода." "Closed for cascade clients or for the direct exit only."; b="$UI_TX"
+        if [ "$(_shield_vkc)" = direct ]; then ut "! прямой" "! direct"; _shi k "$a" sh:vkc "$UI_TX" warn "$b"
+        else ut "✓ все" "✓ all"; _shi k "$a" sh:vkc "$UI_TX" ok "$b"; fi
+    fi
+    if [ -n "${SHIELD_NODE_CMD:-}" ]; then
+        ut "Узел на выходах" "This node on exits"; a="$UI_TX"; ut "Строка исключения для ваших серверов-выходов." "The exclusion line for your exit servers."; b="$UI_TX"
+        ut "! в списках" "! listed"; _shi e "$a" sh:node "$UI_TX" warn "$b"
+    fi
     d=""
     if [[ "${SHS_DATE:-}" =~ ^([0-9]{2})\.([0-9]{2})$ ]]; then
         if [ "${LANG_CODE:-ru}" = en ]; then ui_sh_mon $(( 10#${BASH_REMATCH[2]} )); d="$(( 10#${BASH_REMATCH[1]} )) $UI_P"
@@ -13841,6 +16421,16 @@ ui_scr_shield() {  # ui_scr_shield <cur>
             sel=0; [ "$i" = "$UI_CUR" ] && sel=1
             ui_sh_itemrow "$i" "$sel" 29; ui_lpush "$UI_P" "$sel"
         done
+        # Пункты goKaskad pro («k», «e») не влезли бы в рамку из 14 строк —
+        # верхний блок теряет строки: тревоги — третью, потом вторую (первая
+        # остаётся); без тревог — «за сутки», потом вход: строка выхода (утечка
+        # IP) остаётся (REVIEW-9 П7).
+        local -a dr=(2 1)
+        [ "${#UI_SHA[@]}" -gt 0 ] || dr=(2 0)
+        for l in "${dr[@]}"; do
+            [ "${#UI_LS[@]}" -gt 14 ] || break
+            UI_LS=("${UI_LS[@]:0:l}" "${UI_LS[@]:l+1}"); UI_LSEL=("${UI_LSEL[@]:0:l}" "${UI_LSEL[@]:l+1}")
+        done
         ui_frame2 45 14 "$UI_SCT" "$UI_SCRT"
         for ((i = 0; i < 16; i++)); do
             if [ "$i" = 0 ]; then ui_rep ' ' $(( UI_C - 45 )); ui_body "${UI_FR[$i]}text${UI_US}$UI_P${UI_RS}"
@@ -13861,7 +16451,9 @@ ui_sh_extras() {  # ui_sh_extras <вид> <w>
     ut "ПИК" "PEAK"; _ex "muted${UI_US}$UI_TX${UI_RS}"
     ui_sh_peak "$v"; _ex "text${UI_US}$UI_P${UI_RS}"
     if [ "$v" != 3 ]; then
-        if [ "${SM_PKX[v]}" -lt 0 ]; then ut "всплеска нет" "no spike"; _ex "muted${UI_US}· ${UI_RS}muted${UI_US}$UI_TX${UI_RS}"
+        if [ "${SM_PKX[v]}" = -2 ] && [ "${SM_PKS[v]}" = 1 ]; then ut "всплеск · обычно 0" "spike · usually 0"; _ex "warn${UI_US}▲ ${UI_RS}text${UI_US}$UI_TX${UI_RS}"
+        elif [ "${SM_PKX[v]}" = -2 ]; then ut "всплеска нет · обычно 0" "no spike · usually 0"; _ex "muted${UI_US}· ${UI_RS}muted${UI_US}$UI_TX${UI_RS}"
+        elif [ "${SM_PKX[v]}" -lt 0 ]; then ut "всплеска нет" "no spike"; _ex "muted${UI_US}· ${UI_RS}muted${UI_US}$UI_TX${UI_RS}"
         else
             ui_dec "${SM_PKX[v]}"; a="$UI_P"
             if [ "${SM_PKS[v]}" = 1 ]; then ut "всплеск ×$a к обычному" "spike ×$a the usual"; _ex "warn${UI_US}▲ ${UI_RS}text${UI_US}$UI_TX${UI_RS}"
@@ -13925,7 +16517,8 @@ ui_scr_shstats() {
             ui_sh_info "${SR_L[sel]}" "${SR_I[sel]}" "${SR_O[sel]}"; ui_body "text${UI_US} ${UI_RS}$UI_P"
             ui_sh_peak "$v"; pk="$UI_P"; ut " пик " " peak "
             l="muted${UI_US}$UI_TX$pk${UI_RS}"
-            if [ "$v" != 3 ] && [ "${SM_PKS[v]}" = 1 ] && [ "${SM_PKX[v]}" -ge 0 ]; then ui_dec "${SM_PKX[v]}"; l+="muted${UI_US} · ${UI_RS}warn${UI_US}▲ ×$UI_P${UI_RS}"; fi
+            if [ "$v" != 3 ] && [ "${SM_PKS[v]}" = 1 ] && [ "${SM_PKX[v]}" -ge 0 ]; then ui_dec "${SM_PKX[v]}"; l+="muted${UI_US} · ${UI_RS}warn${UI_US}▲ ×$UI_P${UI_RS}"
+            elif [ "$v" != 3 ] && [ "${SM_PKS[v]}" = 1 ] && [ "${SM_PKX[v]}" = -2 ]; then ut "▲ обычно 0" "▲ usually 0"; l+="muted${UI_US} · ${UI_RS}warn${UI_US}$UI_TX${UI_RS}"; fi
             E+=("$l")
             if [ "${SM_NW[v]}" != - ] && [ "$SM_LV" -ge 2 ]; then
                 ui_nfs "${SM_NW[v]}"; a="$UI_P"; ui_nfs "${SM_RP[v]}"; ut " адреса: новые $a · повторные $UI_P" " addresses: new $a · repeat $UI_P"
@@ -14192,7 +16785,7 @@ ui_sh_reset() {
     ui_flush_input
     return 0
 }
-ui_shield_open() { shield_state --live; ui_sh_model; ui_go shield 0; }
+ui_shield_open() { ui_shield_casc; shield_state --live; _shield_ui_kaskad; ui_sh_model; ui_go shield 0; }
 # Карточка пункта s в главном меню, пока защиты нет → UI_SCL.
 ui_shield_cardlines() {
     UI_SCL=()
@@ -14213,6 +16806,7 @@ ui_shield_run() {  # ui_shield_run <функция> [аргументы]
     ui_flush_input
     ui_enter_screen
     ui_model_load
+    _shield_ui_kaskad
 }
 # apt-get update в фоне: экран живёт, справа — «проверяю обновления».
 ui_comp_refresh_start() {
@@ -14563,7 +17157,7 @@ ui_item_act() {  # ui_item_act <номер пункта>
     if [ "$UI_SCR" = menu ]; then
         case "${MI_KIND[$i]}" in
             p) UI_WP="${MI_P[$i]}"; ui_mark_seen "${PRODUCTS[${MI_P[$i]}]}"; ui_go product 0 ;;
-            *) case "${MI_KEY[$i]}" in 7) ui_ports_load; ui_go ports 0 ;; 8) ui_go key 0 ;; 9) ui_go lang "$([ "${LANG_CODE:-ru}" = en ] && echo 1 || echo 0)" ;; u) ui_go selfupd 0 ;; c) ui_comps_open ;; s) ui_shield_open ;; o) ui_osupg_open ;; x) ui_osup_guard || ui_go uninstall 0 ;; 0) UI_SCR=quit ;; esac ;;
+            *) case "${MI_KEY[$i]}" in 7) ui_ports_load; ui_go ports 0 ;; 8) ui_go key 0 ;; 9) ui_go lang "$([ "${LANG_CODE:-ru}" = en ] && echo 1 || echo 0)" ;; u) if [ -n "${UD_VERNEW:-}" ]; then UI_SELFPICK=""; UI_SELFPICKV=""; ui_go selfupd 0; else ui_selfref_open; fi ;; c) ui_comps_open ;; s) ui_shield_open ;; o) ui_osupg_open ;; x) ui_osup_guard || ui_go uninstall 0 ;; 0) UI_SCR=quit ;; esac ;;
         esac
         return 0
     fi
@@ -14664,10 +17258,12 @@ ui_act() {  # ui_act <действие пункта>
         othermode) UI_ONLY=1; ui_modes_load "$UI_WP"; ui_go mode 0 ;;
         mode:*) UI_PMODE="${a#mode:}"; ui_pf_load "${PRODUCTS[$UI_WP]}" "$UI_PMODE"; ui_go check 0 ;;
         continue) ui_need_key || return 0
-                  if [ -n "${UD_DEV[$UI_WP]:-}" ]; then
-                      if [ "${UD_INST[$UI_WP]:-0}" = 1 ] && [ "${UD_BRANCH[$UI_WP]:-main}" = "${UD_DEVREF[$UI_WP]:-dev}" ]; then ui_go branch 1; else ui_go branch 0; fi
-                  else UI_PBRANCH="main"; ui_go confirm 0; fi ;;
-        branch:*) UI_PBRANCH="${a#branch:}"; ui_go confirm 0 ;;
+                  # Веток несколько — экран выбора, курсор на ветке стоящего
+                  # (иначе на стабильной). Одна — её и берём, без экрана.
+                  ui_branches "$UI_WP"
+                  if [ "${#UI_BR[@]}" -gt 1 ]; then ui_branch_default "$UI_WP"; ui_go branch "$UI_I"
+                  else UI_PBRANCH="${UI_BR[0]:-main}"; ui_confirm_go; fi ;;
+        branch:*) UI_PBRANCH="${a#branch:}"; ui_confirm_go ;;
         yes) ui_osup_guard || { ui_need_key && ui_run_installer; } ;;
         nokeygo) ui_root menu
                  ut "Продолжаю без ключа: доступны проверка портов и карта портов" "Continuing without a key: the port check and the port map still work"
@@ -14704,6 +17300,8 @@ ui_act() {  # ui_act <действие пункта>
         sh:on) ui_shield_run shield_do_on ;;
         sh:scan) ui_shield_run shield_do_scan ;;
         sh:vk) ui_shield_run shield_do_vk ;;
+        sh:vkc) ui_shield_run shield_do_vkc ;;
+        sh:node) ui_shield_run _shield_node_say ;;
         sh:update) ui_shield_run shield_do_update ;;
         sh:exclude) ui_shield_run shield_list_menu exclude ;;
         sh:block) ui_shield_run shield_list_menu block ;;
@@ -14711,8 +17309,11 @@ ui_act() {  # ui_act <действие пункта>
         sh:stats) UI_SHV=0; UI_SHR=-1; ui_go shstats 0 ;;
         sh:top) UI_SHV=0; UI_SHT=0; ui_go shtop 0 ;;
         sh:set) UI_SHH=main; UI_SHC=0; ui_go shset 0 ;;
+        selfref) ui_selfref_open ;;
+        selfref:*) ui_self_pick "${a#selfref:}" ;;
+        # Ветка — выбранная на экране «Ветка goInstaller», иначе своя.
         selfyes) ui_osup_guard && return 0; ui_comp_refresh_stop
-                 ui_leave_screen; clear 2>/dev/null || true; self_update "${UD_SELFREF:-$GOINST_SELF_REF}"; echo -ne "  $(bi "Нажмите Enter" "Press Enter") "; read -r || true
+                 ui_leave_screen; clear 2>/dev/null || true; self_update "${UI_SELFPICK:-${UD_SELFREF:-$(self_own_ref)}}"; echo -ne "  $(bi "Нажмите Enter" "Press Enter") "; read -r || true
                  if [ -x "$GOINST_BIN" ]; then exec "$GOINST_BIN"; fi; UI_SCR=quit ;;
     esac
 }
@@ -14852,7 +17453,7 @@ ui_main() {
                         UI_NOTE="$UI_TX"; UI_NOTE_T=$(( SECONDS + 4 )) ;;
                     r) [ "$UI_SCR" = key ] || ui_go key 0 ;;
                     l|f4) [ "$UI_SCR" = lang ] || ui_go lang "$([ "${LANG_CODE:-ru}" = en ] && echo 1 || echo 0)" ;;
-                    u) [ -n "${UD_VERNEW:-}" ] && ui_go selfupd 0 ;;
+                    u) [ -n "${UD_VERNEW:-}" ] && { UI_SELFPICK=""; UI_SELFPICKV=""; ui_go selfupd 0; } ;;
                     o) [ -n "${UD_OSUP:-}" ] && [ "$UI_SCR" != osupg ] && ui_osupg_open ;;
                 esac; fi ;;
         esac
@@ -14879,10 +17480,11 @@ ui_crash_exit() {
     # и сведения портов ui_sh_model (Ctrl+C, пока считал python).
     ui_comp_refresh_stop
     [ -n "${UI_SHTMP:-}" ] && rm -f "$UI_SHTMP"
-    [ "${UI_ALT:-0}" = 1 ] || return 0
-    ui_leave_screen
+    # Опрос — до проверки экрана: в его каталоге конфиг curl с ключом.
     [ -n "${UI_POLLPID:-}" ] && kill "$UI_POLLPID" 2>/dev/null
     [ -n "${UI_POLLDIR:-}" ] && rm -rf "$UI_POLLDIR"
+    [ "${UI_ALT:-0}" = 1 ] || return 0
+    ui_leave_screen
     printf '\n  %s\n' "$(bi "Меню goInstaller упало. Прежнее меню: GOINST_PLAIN_MENU=1 goinstall" "The goInstaller menu crashed. The previous menu: GOINST_PLAIN_MENU=1 goinstall")" >&2
     return 0
 }
@@ -14903,7 +17505,7 @@ SUM_HOOK="${GOINST_PROFILE_HOOK:-/etc/profile.d/goinstall-summary.sh}"
 # продукты и себя, без проверки ключа. Ничего не вышло — время сведений
 # остаётся прежним: «сведения от» не должно врать о свежести.
 summary_watch() {
-    local tmp n p id ok=0 v prev rc=0
+    local tmp n p q id ok=0 v prev rc=0
     local -a ids=()
     summary_enabled && summary_hook_write
     token_load || true
@@ -14915,7 +17517,13 @@ summary_watch() {
         for id in "${PRODUCTS[@]}"; do prod_installed "$id" && ids+=("$id"); done
         [ "${#ids[@]}" -gt 0 ] && versions_fetch "${ids[@]}" >/dev/null 2>&1
         self_fetch_versions >/dev/null 2>&1
-        if v=$(VER_TTL=600 ver_cache_read "$SELF_ID" main) && [ -n "$v" ]; then ok=1; fi
+        if v=$(VER_TTL=600 ver_cache_read "$SELF_ID" "$(self_own_ref)") && [ -n "$v" ]; then ok=1; fi
+    fi
+    # Своей ветки в сводке может не быть (её собирает main: ветку вне списка
+    # он не знает, а до выпуска 1.3.1 в main — и test): тогда про себя
+    # спросить самому. Уже свежее из сводки (VER_TTL=600) заново не берётся.
+    if [ "$rc" -eq 0 ] && ! VER_TTL=600 ver_cache_read "$SELF_ID" "$(self_own_ref)" >/dev/null; then
+        VER_TTL=600 self_fetch_versions >/dev/null 2>&1
     fi
     if [ "$ok" = 1 ]; then UI_SVED=$(date +%H:%M)
     else prev=$(sed -n 's/^sved=//p' "$SUM_FILE" 2>/dev/null) || prev=""; UI_SVED="${prev%%$'\n'*}"; UI_SVED="${UI_SVED:-—}"; fi
@@ -14926,7 +17534,8 @@ summary_watch() {
         printf 'sved=%s\nninst=%s\nhost=%s\n' "$UI_SVED" "$UD_NINST" "$UD_HOST"
         for n in ${UD_NEWS[@]+"${UD_NEWS[@]}"}; do printf 'news=%s\n' "$n"; done
         for p in ${UD_PROB[@]+"${UD_PROB[@]:${UD_OSUPN:-0}}"}; do
-            [ -n "${SHIELD_PROBS[0]:-}" ] && [ "$p" = "${SHIELD_PROBS[0]}" ] && continue
+            # Замечания защиты — вживую из её файлов, не из сводки.
+            for q in ${SHIELD_PROBS[@]+"${SHIELD_PROBS[@]}"}; do [ "$p" = "$q" ] && continue 2; done
             printf 'prob=%s\n' "$p"
         done
     } > "$tmp" 2>/dev/null && mv -f "$tmp" "$SUM_FILE"
@@ -14989,6 +17598,9 @@ _shield_sum_load() {
     case "${SHS_ST:-none}" in ok|off) ;; *) return 0 ;; esac
     for k in snap lvl started tin tfw tsr d24_in d24_fw d24_sr spike_h spike_x10 spike_n away_ref away_n; do printf -v "UD_SS_$k" '%s' 0; done
     UD_SS_t24_1=""; UD_SS_t24_2=""; UD_SS_t24_3=""
+    # Медиана часа у всплеска (с 1.2.7); нет строки (сводка прежней версии) —
+    # пусто, кратность как прежде.
+    UD_SS_spike_md=""
     while IFS= read -r l || [ -n "$l" ]; do
         k="${l%%=*}"; v="${l#*=}"
         case "$k" in
@@ -14996,6 +17608,7 @@ _shield_sum_load() {
                 case "$v" in ''|*[!0-9]*) v=0 ;; esac
                 [ "${#v}" -le 15 ] || v=0
                 printf -v "UD_SS_$k" '%s' "$((10#$v))" ;;
+            spike_md) case "$v" in ''|*[!0-9]*) ;; *) [ "${#v}" -le 15 ] && UD_SS_spike_md="$((10#$v))" ;; esac ;;
             t24_1|t24_2|t24_3) printf -v "UD_SS_$k" '%s' "$v" ;;
         esac
     done < "$f"
@@ -15065,7 +17678,7 @@ _shield_sum_old() {  # _shield_sum_old <отступ>
 }
 # Блок «А» (сканеры вкл) или «Б» (выкл) — в рамку сводки, строки UI_BX.
 _shield_sum_box() {
-    local n=0 x w i e asn nm att ad tok ind pl
+    local n=0 x w i e asn nm att ad tok ind pl d sn sa
     [ "$UI_C" -lt 60 ] && n=1
     if [ "$UD_SH" = B ]; then
         if [ "$n" = 0 ]; then
@@ -15107,7 +17720,25 @@ _shield_sum_box() {
         e=1
         x="$(( UD_SS_spike_x10 / 10 ))$(bi , .)$(( UD_SS_spike_x10 % 10 ))"
         printf -v w '%(%H:%M)T' "$UD_SS_spike_h"
-        if [ "$n" = 0 ]; then ut " Всплеск в ${w}: попыток в ${x} раза больше обычного ($(_shield_nf "$UD_SS_spike_n") за час)" " Spike at ${w}: ${x}× the usual attempts ($(_shield_nf "$UD_SS_spike_n") in an hour)"
+        sn=$(_shield_nf "$UD_SS_spike_n")
+        # К7-ЗАМ1: всплеск раньше отметки «с …» — не «пока вас не было»: с
+        # датой и «за сутки»; медиана часа 0 — «обычно 0», а не «в 37,0 раза».
+        d=""; [ "$UD_SS_spike_h" -lt "$UD_SH_AT" ] && d=$(_shield_when "$UD_SS_spike_h")
+        if [ "$n" = 0 ]; then
+            if [ "$UD_SS_spike_md" = 0 ]; then
+                _shield_pl "$UD_SS_spike_n" попытка попытки попыток attempt attempts; sa="$UI_TX"
+                if [ -n "$d" ]; then ut " Всплеск за сутки: ${d} — ${sa} за час, обычно 0" " Spike over 24 h: ${d} — ${sa} in an hour, usually 0"
+                else ut " Всплеск в ${w}: ${sa} за час, обычно 0" " Spike at ${w}: ${sa} in an hour, usually 0"; fi
+            elif [ -n "$d" ]; then ut " Всплеск за сутки: ${d} — ×${x} к обычному (${sn} за час)" " Spike over 24 h: ${d} — ×${x} the usual (${sn} in an hour)"
+            else ut " Всплеск в ${w}: попыток в ${x} раза больше обычного (${sn} за час)" " Spike at ${w}: ${x}× the usual attempts (${sn} in an hour)"; fi
+        elif [ "$UD_SS_spike_md" = 0 ]; then
+            # Узко (46): число коротко («123 тыс.»), чтобы строка не ушла за край;
+            # с датой и числом длиннее 6 знаков (от 100 тыс.) места на «обычно 0» нет.
+            ui_nfs "$UD_SS_spike_n"; sn="$UI_P"
+            if [ -n "$d" ] && [ "${#sn}" -gt 6 ]; then ut " всплеск ${d}: ${sn} за час" " spike ${d}: ${sn}/h"
+            elif [ -n "$d" ]; then ut " всплеск ${d}: ${sn}, обычно 0" " spike ${d}: ${sn}, usually 0"
+            else ut " всплеск в ${w}: ${sn}, обычно 0" " spike at ${w}: ${sn}/h, usually 0"; fi
+        elif [ -n "$d" ]; then ut " всплеск ${d}: ×${x} к обычному" " spike ${d}: ×${x} the usual"
         else ut " всплеск в ${w}: ×${x} к обычному" " spike at ${w}: ×${x} the usual"; fi
         UI_BX+=("warn${UI_US}${ind}▲${UI_RS}text${UI_US}${UI_TX}${UI_RS}")
         [ "$n" = 1 ] && return 0
@@ -15326,6 +17957,2431 @@ ui_can_run() {
     [ -z "${GOINST_PLAIN_MENU:-}" ] && [ -t 0 ] && [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]
 }
 
+# ══ Установка по ключу установки (контракт К1–К16, версия 1) ═══════════
+# Узел Kaskad ставит продукты на ноду выхода без вопросов в терминале: всё,
+# что спросил бы терминал, — в одной строке «ключ установки» (KIK1.….…).
+# Нормативный текст — ТЗ SPEC-exit-node-install-key-2026-11-10 (раздел 2 —
+# общий контракт, раздел 4 — goInstaller); имена полей, коды, порядок проверок
+# и detail — буква в букву по нему, менять формат можно только новой версией
+# контракта (К16).
+#   goinstall --install-key check    [--key-file f] [--pkg-dir d] --json
+#   goinstall --install-key apply    [--key-file f]  --pkg-dir d [--result-file f] --json
+#   goinstall --install-key rollback  --iid <iid> --json
+#   goinstall --install-key caps --json; user-add|user-del --product <id> --json — ik_umain
+# Ключ и пакет — чужой ввод: строгий разбор (python3 -I), из ключа в командную
+# строку не попадает ничего, продуктам — только stdin (задание К8) и пути,
+# которые строим сами. Окружение не читается (ik_env_reset), к GitHub — ни
+# одного обращения: списки защиты и продукты берутся из пакета.
+IK_WD=""; IK_LOCK=""; IK_LOCKED=""; IK_DIR=""; IK_RF="-"; IK_PD=""
+IK_IID=""; IK_TAG=""; IK_LANG=""; IK_ERR=""; IK_KEYSHA=""; IK_EXP=0; IK_SCAN=0; IK_VK=0
+IK_PIDS=(); IK_PMODE=(); IK_PREF=(); IK_PVER=(); IK_PORTS=(); IK_ALLOW=()
+IK_GIREF=""   # ветка goInstaller из манифеста пакета (main|dev|test) или пусто
+IK_REPLAY=""; IK_FC=""; IK_FD=(); IK_LEFT=(); IK_RBLEFT=(); IK_PROD_RC5=""
+IK_OS=""; IK_ARCH=""; IK_MEM=0; IK_DISK=0
+# Журнал установки (journal.json): что сделано — для отката.
+J_SELF_E=0; J_SELF_P=0; J_SH_B=0; J_SH_D=0; J_SH_X=0; J_ADDED=(); J_PRODS=()
+# Порты продуктов «id/proto/port»: К11.1 по ключу и то, что продукт сказал
+# в итоге. После отката по ним сверяется, что продукт действительно снят.
+J_PORTS=()
+# Деревья продуктов в пакете «id/ref/sha256 списка gopack.sha256» и сам
+# пакет: из них повторный откат зовёт key-rollback, когда команды продукта
+# уже нет, а его откат не подтверждён (Н-28).
+J_TREES=(); IK_JPKG=""; IK_JTREES=()
+IK_MIN_MEM=1800; IK_MIN_DISK=2048
+
+# Окружение в этом режиме не читается (К7.1): ни GH_TOKEN, ни GOINST_SRC_*,
+# ни пути вида GOINST_DIR. Набор (GOINST_TEST=1) подкладывает фикстуры через
+# окружение — только он и только не от root (К0 п. 10, Н-31): от root на
+# настоящей системе GOINST_TEST из окружения вызывающего подмен (uid, пути,
+# фикстуры) не возвращает. EUID bash берёт у ядра, из окружения его не
+# задать; IK_EUID_SIM — только для набора, подключающего файл ради функций
+# (обнуляется при загрузке, окружением не задаётся).
+IK_EUID_SIM=""
+ik_env_reset() {
+    [ -n "${GOINST_TEST:-}" ] && [ "${IK_EUID_SIM:-$EUID}" != 0 ] && return 0
+    local v ver="$GOINST_VERSION" sp="$GOINST_SELF_PATH"
+    for v in $(compgen -e); do
+        case "$v" in
+            GOINST_*|GH_TOKEN|GOTELEGRAM_PAT|GITHUB_PAT|GOAMNEZIA_*|GOVLESS_*|GOWARP_*|KASKAD_*|DOCKER_*|PYTHON*|TMPDIR|BASH_ENV|ENV)
+                unset "$v" ;;
+        esac
+    done
+    GOINST_VERSION="$ver"; GOINST_SELF_PATH="$sp"
+    GOINST_DIR=/opt/go-installer; GOINST_BIN=/usr/local/bin/goinstall; GOINST_BIN_ALIAS=/usr/local/bin/go-installer
+    GOINST_SELF_REPO=potap1978/go-all; GOINST_SELF_REF=main
+    SELF_REF_FILE="${GOINST_DIR}/.self-ref"
+    TOKEN=""
+}
+
+ik_cleanup() {
+    [ -n "$IK_LOCKED" ] && [ -n "$IK_LOCK" ] && rm -rf -- "$IK_LOCK" 2>/dev/null
+    IK_LOCKED=""
+    case "$IK_WD" in */goinst-ik.*) rm -rf -- "$IK_WD" ;; esac
+}
+
+# Без python3 разобрать ключ нечем: E_INTERNAL, JSON собран руками.
+ik_nopy() {
+    printf '{"contract":1,"iid":null,"status":"failed","code":"E_INTERNAL","message":"%s","detail":{},"changed":false,"rolled_back":false,"replayed":false,"bind":null,"installer":{"id":"goinstaller","version":"%s"},"node":null,"shield":null,"products":[],"warnings":[]}\n' \
+        "$1" "$GOINST_VERSION"
+}
+
+# ik_emit <code> <changed> <rolled_back> <replayed> [detail: k=строка k#число k@json]…
+ik_emit() {
+    local rc=0
+    [ -n "$IK_DIR" ] && ik_log "result $1"
+    _ik_py emit "$IK_WD" "$GOINST_VERSION" "$1" "$2" "$3" "$4" "$IK_RF" "${@:5}" || rc=$?
+    if [ "$rc" -eq 70 ]; then ik_nopy "python3 failed"; return 1; fi
+    return "$rc"
+}
+ik_fail() { IK_FC="$1"; shift; IK_FD=("$@"); return 1; }
+
+# Путь от вызывающего: абсолютный, без «..», только безопасные знаки.
+ik_path_ok() {
+    [ "${#1}" -le 4000 ] && [[ "$1" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
+    case "/$1/" in *"/../"*|*"/./"*) return 1 ;; esac
+    return 0
+}
+ik_tok() {  # ik_tok <строка> — годится для detail и JSON как есть, иначе пусто
+    [[ "$1" =~ ^[A-Za-z0-9._-]{1,32}$ ]] && printf '%s' "$1"
+}
+ik_now() {
+    if [ -n "${GOINST_TEST:-}" ] && [[ "${GOINST_IK_NOW:-}" =~ ^[0-9]{1,12}$ ]]; then printf '%s' "$GOINST_IK_NOW"; return 0; fi
+    printf '%(%s)T' -1
+}
+ik_bindir() { if [ -n "${GOINST_TEST:-}" ] && [ -n "${GOINST_IK_BIN_DIR:-}" ]; then printf '%s' "$GOINST_IK_BIN_DIR"; else printf '/usr/local/bin'; fi; }
+
+# ── замок: одна установка за раз (E_BUSY) ───────────────────────────────
+# В /run, а не в /opt: отказ не должен оставлять следов, а установка всё
+# равно не переживает перезагрузку.
+ik_lock_path() { IK_LOCK="${GOINST_IK_RUN:-/run}/goinstall-install-key.lock"; }
+ik_lock_pid() { local p=""; IFS= read -r p < "$IK_LOCK/pid" 2>/dev/null || true; printf '%s' "$p"; }
+ik_busy() {
+    local p
+    [ -d "$IK_LOCK" ] || return 1
+    [ -n "$IK_LOCKED" ] && return 1
+    p=$(ik_lock_pid)
+    [[ "$p" =~ ^[0-9]+$ ]] || return 0
+    kill -0 "$p" 2>/dev/null
+}
+ik_lock_take() {
+    local p
+    if mkdir -m 700 "$IK_LOCK" 2>/dev/null; then printf '%s\n' "$$" > "$IK_LOCK/pid"; IK_LOCKED=1; return 0; fi
+    p=$(ik_lock_pid)
+    # Хозяин замка умер — замок ничей.
+    if [[ "$p" =~ ^[0-9]+$ ]] && ! kill -0 "$p" 2>/dev/null; then
+        rm -rf -- "$IK_LOCK"
+        mkdir -m 700 "$IK_LOCK" 2>/dev/null && { printf '%s\n' "$$" > "$IK_LOCK/pid"; IK_LOCKED=1; return 0; }
+    fi
+    return 1
+}
+
+# ── журнал, ход, итог на диске ──────────────────────────────────────────
+ik_log() {
+    [ -n "$IK_DIR" ] || return 0
+    printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$IK_IID" "$*" >> "$IK_DIR/log" 2>/dev/null
+    chmod 600 "$IK_DIR/log" 2>/dev/null
+    return 0
+}
+ik_put() {  # ik_put <файл> <содержимое> — через временный файл и переименование
+    local t="$1.tmp.$$"
+    ( umask 077; printf '%s\n' "$2" > "$t" ) && mv -f "$t" "$1"
+}
+IK_STARTED=0
+ik_progress() {  # ik_progress <state> <step> <index> <total>
+    [ -n "$IK_DIR" ] || return 0
+    ik_put "$IK_DIR/progress.json" "$(printf '{"contract":1,"iid":"%s","state":"%s","step":"%s","index":%d,"total":%d,"started":%d,"updated":%d}' \
+        "$IK_IID" "$1" "$2" "$3" "$4" "$IK_STARTED" "$(printf '%(%s)T' -1)")"
+}
+_ik_jarr() { local x o="" ; for x in "$@"; do o="${o:+$o,}\"$x\""; done; printf '[%s]' "$o"; }
+ik_journal() {
+    ik_put "$IK_DIR/journal.json" "$(printf '{"contract":1,"iid":"%s","lang":"%s","key_sha256":"%s","self":{"existed":%s,"put":%s},"shield":{"before":%s,"done":%s,"dir_existed":%s,"added":%s},"products":%s,"ports":%s,"pkg":"%s","trees":%s}' \
+        "$IK_IID" "$IK_LANG" "$IK_KEYSHA" "$(_ik_b "$J_SELF_E")" "$(_ik_b "$J_SELF_P")" \
+        "$(_ik_b "$J_SH_B")" "$(_ik_b "$J_SH_D")" "$(_ik_b "$J_SH_X")" \
+        "$(_ik_jarr ${J_ADDED[@]+"${J_ADDED[@]}"})" "$(_ik_jarr ${J_PRODS[@]+"${J_PRODS[@]}"})" \
+        "$(_ik_jarr ${J_PORTS[@]+"${J_PORTS[@]}"})" "$IK_PD" "$(_ik_jarr ${J_TREES[@]+"${J_TREES[@]}"})")"
+}
+_ik_b() { if [ "$1" = 1 ]; then printf true; else printf false; fi; }
+ik_done() {  # ik_done <status> <code> <rolled_back 0|1>
+    ik_put "$IK_DIR/done.json" "$(printf '{"contract":1,"iid":"%s","key_sha256":"%s","status":"%s","code":"%s","rolled_back":%s,"finished":%d}' \
+        "$IK_IID" "$IK_KEYSHA" "$1" "$2" "$(_ik_b "$3")" "$(printf '%(%s)T' -1)")"
+}
+
+# ── разбор ключа (К4 п. 1–11) ───────────────────────────────────────────
+ik_parse() {
+    local out k a b c d e
+    IK_PIDS=(); IK_PMODE=(); IK_PREF=(); IK_PVER=(); IK_PORTS=(); IK_ALLOW=()
+    out=$(_ik_py parse "$IK_WD/key" "$IK_WD") || { IK_ERR=E_INTERNAL; return 1; }
+    while read -r k a b c d e; do
+        case "$k" in
+            iid) IK_IID="$a" ;; tag) IK_TAG="$a" ;; lang) IK_LANG="$a" ;;
+            error) IK_ERR="$a" ;; keysha) IK_KEYSHA="$a" ;; expires) IK_EXP="$a" ;;
+            shield) IK_SCAN="$a"; IK_VK="$b" ;;
+            prod) IK_PIDS+=("$b"); IK_PMODE+=("$c"); IK_PREF+=("$d"); IK_PVER+=("$e") ;;
+            port) IK_PORTS+=("$a $b $c $d") ;;
+            allow) IK_ALLOW+=("$a") ;;
+        esac
+    done <<< "$out"
+    [ -n "$IK_LANG" ] && LANG_CODE="$IK_LANG"
+    [ -z "$IK_ERR" ]
+}
+
+# ── факты ноды (п. 15) ──────────────────────────────────────────────────
+ik_node_facts() {
+    local a m d
+    os_detect
+    IK_OS=$(printf '%s-%s' "$OS_ID" "$OS_VER" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9._\n-' '_')
+    IK_OS=$(ik_tok "$IK_OS"); [ -n "$IK_OS" ] || IK_OS=unknown
+    a="$OS_ARCH"
+    if [ -z "${GOINST_TEST:-}" ] && command -v dpkg >/dev/null 2>&1; then a=$(dpkg --print-architecture 2>/dev/null) || a="$OS_ARCH"; fi
+    case "$a" in x86_64) a=amd64 ;; aarch64) a=arm64 ;; esac
+    IK_ARCH=$(ik_tok "$a"); [ -n "$IK_ARCH" ] || IK_ARCH=unknown
+    m=$(sed -n -E 's/^MemTotal:[[:space:]]+([0-9]+)[[:space:]]+kB.*/\1/p' "${GOINST_IK_MEMINFO:-/proc/meminfo}" 2>/dev/null | head -1) || m=""
+    case "$m" in ''|*[!0-9]*) m=0 ;; esac
+    IK_MEM=$(( m / 1024 ))
+    if [ -n "${GOINST_TEST:-}" ] && [[ "${GOINST_IK_DISK_MB:-}" =~ ^[0-9]+$ ]]; then d="$GOINST_IK_DISK_MB"
+    else d=$(df -Pk / 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }') || d=""; fi
+    case "$d" in ''|*[!0-9]*) d=0 ;; esac
+    IK_DISK="$d"
+    ik_put "$IK_WD/node.json" "$(printf '{"os":"%s","arch":"%s","mem_mb":%d}' "$IK_OS" "$IK_ARCH" "$IK_MEM")"
+}
+ik_uid() { if [ -n "${GOINST_TEST:-}" ] && [[ "${GOINST_IK_UID:-}" =~ ^[0-9]+$ ]]; then printf '%s' "$GOINST_IK_UID"; else id -u; fi; }
+
+# ── реестр портов К11.2 ─────────────────────────────────────────────────
+# /etc/go-ports.d/<хозяин>.json: порт из реестра занят, даже если слушателя
+# не видно. Строки «proto port bind owner role note».
+ik_reg_dir() { printf '%s/etc/go-ports.d' "${GOINST_FS_ROOT:-}"; }
+REG_PORTS=""; _REG_STAMP=""
+scan_registry() {
+    local d
+    if [ -n "${GOINST_SCAN_CACHE:-}" ] && [ -n "$_REG_STAMP" ]; then return 0; fi
+    _REG_STAMP=done; REG_PORTS=""
+    d=$(ik_reg_dir)
+    [ -d "$d" ] || return 0
+    compgen -G "$d/*.json" >/dev/null || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    REG_PORTS=$(_ik_py reg "$d" 2>/dev/null) || REG_PORTS=""
+    return 0
+}
+reg_owner() {  # reg_owner <proto> <port> → хозяин из реестра
+    local p po b o r n
+    scan_registry
+    [ -n "$REG_PORTS" ] || return 1
+    while read -r p po b o r n; do
+        [ "$p" = "$1" ] && [ "$po" = "$2" ] && { printf '%s' "$o"; return 0; }
+    done <<< "$REG_PORTS"
+    return 1
+}
+
+# ── проверки К4 п. 12–19 ────────────────────────────────────────────────
+ik_checks() {  # ik_checks <каталог пакета или пусто>
+    local pd="$1" out k a st="fresh" pend="" now id i e proto port bind h ver mode
+    out=$(_ik_py state "$GOINST_DIR/install-key" "$IK_IID" "$IK_KEYSHA") || { ik_fail E_INTERNAL; return 1; }
+    while read -r k a; do case "$k" in state) st="$a" ;; pending) pend="$a" ;; esac; done <<< "$out"
+    # п. 12
+    case "$st" in
+        conflict) ik_fail E_IID_CONFLICT "iid=$IK_IID"; return 1 ;;
+        replay) IK_REPLAY=1 ;;
+    esac
+    # п. 13
+    ik_busy && { ik_fail E_BUSY; return 1; }
+    # Повтор успешной установки: срок метки и остальное не проверяются (К14.1).
+    if [ -n "$IK_REPLAY" ]; then ik_node_facts; return 0; fi
+    [ -n "$pend" ] && { ik_fail E_ROLLBACK_PENDING "iid=$pend"; return 1; }
+    # п. 14
+    now=$(ik_now)
+    [ "$now" -gt "$IK_EXP" ] && { ik_fail E_TAG_EXPIRED "expires#$IK_EXP"; return 1; }
+    # п. 15
+    ik_node_facts
+    [ "$(ik_uid)" = 0 ] || { ik_fail E_NOT_ROOT; return 1; }
+    if ! { [ "$OS_ID" = ubuntu ] && [ "$OS_MAJ" -ge 24 ]; } && ! { [ "$OS_ID" = debian ] && [ "$OS_MAJ" -ge 12 ]; }; then
+        ik_fail E_OS_UNSUPPORTED "os=$IK_OS"; return 1
+    fi
+    [ "$IK_ARCH" = amd64 ] || { ik_fail E_ARCH_UNSUPPORTED "arch=$IK_ARCH"; return 1; }
+    [ "$IK_MEM" -ge "$IK_MIN_MEM" ] || { ik_fail E_MEM_LOW "mem_mb#$IK_MEM" "min_mb#$IK_MIN_MEM"; return 1; }
+    [ "$IK_DISK" -ge "$IK_MIN_DISK" ] || { ik_fail E_DISK_LOW "free_mb#$IK_DISK" "min_mb#$IK_MIN_DISK"; return 1; }
+    # п. 16
+    if [ -n "$pd" ]; then
+        out=$(_ik_py pkg "$IK_WD" "$pd" "$IK_ARCH" "${SHIELD_FILES[@]}") || { ik_fail E_INTERNAL; return 1; }
+        read -r k a <<< "$out"
+        [ "$k" = error ] && { ik_fail "$a"; return 1; }
+        [ "$k" = ok ] || { ik_fail E_INTERNAL; return 1; }
+        case "$a" in main|dev|test) IK_GIREF="$a" ;; *) IK_GIREF="" ;; esac
+    fi
+    # п. 17: любой версии и режима, бесплатный Lite тоже.
+    for id in "${IK_PIDS[@]}"; do
+        prod_installed "$id" || continue
+        ver=$(ik_tok "$(prod_version "$id" 2>/dev/null)")
+        mode=$(ik_tok "$(prod_installed_mode "$id" 2>/dev/null)")
+        ik_fail E_PRODUCT_PRESENT "product=$id" "$( [ -n "$ver" ] && printf 'version=%s' "$ver" || printf 'version@null')" \
+            "$( [ -n "$mode" ] && printf 'mode=%s' "$mode" || printf 'mode@null')"
+        return 1
+    done
+    # п. 18: TCP и UDP — разные порты; занят «не тем, кто просит».
+    scan_cache_begin; scan_listeners
+    for e in "${IK_PORTS[@]}"; do
+        read -r id proto port bind <<< "$e"
+        h=""
+        if a=$(reg_owner "$proto" "$port") && [ "$a" != "$id" ]; then h="$a"
+        else
+            while IFS='|' read -r k a st i; do
+                [ -n "$k$st" ] || continue
+                [ "$st" = "$id" ] && continue
+                case "$k" in docker:*) h="${k#docker:}" ;; *) h="$k" ;; esac
+                h=$(ik_tok "$h"); [ -n "$h" ] || h=unknown
+                break
+            done < <(port_holders "$proto" "$port")
+        fi
+        if [ -n "$h" ]; then
+            scan_cache_end
+            ik_fail E_PORT_BUSY "product=$id" "proto=$proto" "port#$port" "holder=$h"; return 1
+        fi
+    done
+    scan_cache_end
+    # п. 19
+    out=$(_ik_py dns "$IK_WD" "${GOINST_IK_DNS:-}") || { ik_fail E_INTERNAL; return 1; }
+    read -r k a <<< "$out"
+    [ "$k" = error ] && { ik_fail "$a"; return 1; }
+    [ "$k" = ok ] || { ik_fail E_INTERNAL; return 1; }
+    return 0
+}
+
+# ── шаг self: команда goinstall из пакета ───────────────────────────────
+ik_step_self() {
+    local hv=""
+    J_SELF_E=0; J_SELF_P=0
+    [ -e "$GOINST_BIN" ] && J_SELF_E=1
+    ik_journal
+    if [ "$J_SELF_E" = 1 ] && looks_like_script "$GOINST_BIN"; then
+        hv=$(ver_extract "$GOINST_BIN" GOINST_VERSION) || hv=""
+        if [ -n "$hv" ] && ver_newer "$GOINST_VERSION" "$hv"; then
+            _ik_py warn "$IK_WD" W_INSTALLER_KEPT "version=$(ik_tok "$hv")" || true
+            ik_log "self kept $(ik_tok "$hv")"
+            return 0
+        fi
+        cmp -s "$GOINST_SELF_PATH" "$GOINST_BIN" && { ik_log "self same"; return 0; }
+    fi
+    [ -f "$GOINST_SELF_PATH" ] || return 1
+    _self_put "$GOINST_SELF_PATH" || return 1
+    J_SELF_P=1; ik_journal
+    ik_log "self put"
+    # Поставили сами — и ветку из манифеста (main стирает запись).
+    if [ -n "$IK_GIREF" ]; then self_ref_remember "$IK_GIREF"; ik_log "self ref $IK_GIREF"; fi
+    return 0
+}
+
+# ── шаг shield: защита по К3.3, списки — из пакета ──────────────────────
+ik_shield_json() {
+    local sc vk
+    _shield_paths
+    if shield_installed; then
+        sc=$(_shield_get "$SHIELD_DIR/settings" scan) || sc=0
+        vk=$(_shield_get "$SHIELD_DIR/settings" vk) || vk=0
+    else sc=0; vk=0; fi
+    ik_put "$IK_WD/shield.json" "$(printf '{"scan":%s,"vk":%s,"allow":%s}' "$(_ik_b "$sc")" "$(_ik_b "$vk")" \
+        "$(_ik_jarr ${IK_ALLOW[@]+"${IK_ALLOW[@]}"})")"
+}
+ik_step_shield() {
+    local a vk rc=0
+    _shield_paths
+    J_SH_B=0; J_SH_D=0; J_SH_X=0; J_ADDED=()
+    shield_installed && J_SH_B=1
+    [ -d "$SHIELD_DIR" ] && J_SH_X=1
+    ik_journal
+    # Оба выключены — защита не ставится; стоящая не трогается.
+    if [ "$IK_SCAN$IK_VK" = 00 ]; then ik_log "shield skip"; return 0; fi
+    if [ "$J_SH_B" = 1 ]; then
+        _ik_py warn "$IK_WD" W_SHIELD_KEPT || true
+        ik_log "shield kept"
+    else
+        _IK_SHIELD_LISTS="$IK_PD/shield-lists"
+        J_SH_D=1; ik_journal
+        shield_install </dev/null >&2 || { _IK_SHIELD_LISTS=""; ik_log "shield install failed"; return 1; }
+        _IK_SHIELD_LISTS=""
+        if [ "$IK_SCAN" = 0 ]; then shield_toggle scan 0 </dev/null >&2 || return 1; fi
+        vk=$(_shield_get "$SHIELD_DIR/settings" vk) || vk=0
+        if [ "$IK_VK" = 0 ] && [ "$vk" = 1 ]; then shield_toggle vk 0 </dev/null >&2 || return 1; fi
+        ik_log "shield on"
+    fi
+    if [ "${#IK_ALLOW[@]}" -gt 0 ]; then
+        _shield_lock_say || return 1
+        shield_addrs > "$SHIELD_DIR/addrs" 2>/dev/null
+        for a in "${IK_ALLOW[@]}"; do
+            # Частную или служебную сеть защита не блокирует никогда — исключение
+            # уже действует, записывать нечего (адреса для документации из
+            # примеров К15 — такие).
+            _shield_py addr allow "$a" "$SHIELD_DIR/addrs" >/dev/null 2>&1
+            [ "$?" = 5 ] && continue
+            if shield_list_add exclude "$a"; then
+                [[ "$SHIELD_ADDED" =~ ^[0-9a-f.:/]{3,49}$ ]] && J_ADDED+=("$SHIELD_ADDED")
+                ik_journal
+            elif [ -z "${SHIELD_DUP:-}" ]; then
+                err "$(bi "Исключение не добавлено:" "The exclusion is not added:") ${a} — ${SHIELD_ERR}"; rc=1; break
+            fi
+        done
+        if [ "$rc" = 0 ] && [ "${#J_ADDED[@]}" -gt 0 ]; then shield_apply || rc=1; fi
+        _shield_unlock
+        [ "$rc" = 0 ] || { ik_log "shield exclude failed"; return 1; }
+        ik_log "shield allow ${#J_ADDED[@]}"
+    fi
+    return 0
+}
+
+# ── шаг product:<id> — стык К13.1 ───────────────────────────────────────
+# ik_run_product <срок> <stdin> <stdout> [ПЕРЕМЕННАЯ=значение…] -- <команда…>
+# Окружение продукта — только PATH, HOME, LANG и переменные стыка К7.2.
+ik_run_product() {
+    local tmo="$1" in="$2" out="$3" path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    local -a envs=() to=()
+    shift 3
+    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+    shift
+    [ -n "${GOINST_TEST:-}" ] && path="$PATH"
+    command -v timeout >/dev/null 2>&1 && to=(timeout -k 30 "$tmo")
+    ( umask 077; : > "$out" )
+    ${to[@]+"${to[@]}"} env -i PATH="$path" HOME=/root LANG=C.UTF-8 ${envs[@]+"${envs[@]}"} "$@" < "$in" > "$out"
+}
+# → 0 ok; 1 отказ продукта; 2 сбой; 3 вышел срок. Код и detail — IK_FC/IK_FD.
+ik_step_product() {
+    local i="$1" id="${IK_PIDS[$1]}" ref="${IK_PREF[$1]}" rc=0 out st code tmo=900 bd e a b c d t0 sha
+    local -a envs=() cmd=() keep=()
+    _ik_py task "$IK_WD" "$i" "$IK_PD" > "$IK_WD/task$i.json" || { ik_fail E_INTERNAL; return 2; }
+    # Повтор журнал не трогает: в нём — то, что сделала первая установка.
+    if [ -z "$IK_REPLAY" ]; then
+        J_PRODS+=("$id")
+        sha=$(_ik_py treesha "$IK_PD/$id") || sha=""
+        [[ "$sha" =~ ^[0-9a-f]{64}$ ]] && J_TREES+=("$id/$ref/$sha")
+        for e in "${IK_PORTS[@]}"; do
+            read -r a b c d <<< "$e"; [ "$a" = "$id" ] && J_PORTS+=("$id/$b/$c")
+        done
+        ik_journal
+    fi
+    [ "$id" = govless ] && tmo=1800
+    if [ -n "$IK_REPLAY" ]; then
+        bd=$(ik_bindir); cmd=("$bd/$id" --action=key-install --json)
+    else
+        case "$id" in
+            goamnezia) envs=("GOAMNEZIA_LOCAL_TREE=$IK_PD/goamnezia" "GOAMNEZIA_BRANCH=$ref" "GOAMNEZIA_LANG=$IK_LANG")
+                       cmd=(bash "$IK_PD/goamnezia/bootstrap.sh" --action=key-install --json) ;;
+            govless)   envs=("GOVLESS_LOCAL_TREE=$IK_PD/govless" "GOVLESS_BRANCH=$ref")
+                       cmd=(bash "$IK_PD/govless/bootstrap.sh" --action=key-install --json) ;;
+        esac
+    fi
+    ik_log "product $id start"
+    rm -f "$IK_WD/prod$i.json" "$IK_WD/prod$i.json.detail"
+    t0=$SECONDS
+    ik_run_product "$tmo" "$IK_WD/task$i.json" "$IK_WD/out$i" ${envs[@]+"${envs[@]}"} -- "${cmd[@]}" || rc=$?
+    out=$(_ik_py prodres "$IK_WD/out$i" "$IK_WD/task$i.json" "$IK_WD/prod$i.json") || out="invalid -"
+    rm -f "$IK_WD/out$i"
+    read -r st code <<< "$out"
+    ik_log "product $id rc=$rc $st $code"
+    # Срок К13.1 сработал — timeout отвечает 124, а если пришлось добить KILL —
+    # 137. Код ≥ 128 раньше срока — процесс убит сигналом снаружи (К0 п. 8).
+    if [ "$rc" = 124 ] || { [ "$rc" -ge 128 ] && [ $(( SECONDS - t0 )) -ge "$tmo" ]; }; then
+        ik_fail E_TIMEOUT "product=$id"; return 3
+    fi
+    if [ "$rc" -ge 128 ]; then ik_fail E_INSTALL_FAILED "product=$id" "step=signal"; return 2; fi
+    case "$st:$rc" in
+        ok:0)
+            if [ -z "$IK_REPLAY" ]; then
+                while read -r a b; do [ -n "$a" ] && J_PORTS+=("$id/$a/$b"); done < <(_ik_py pports "$IK_WD/prod$i.json")
+                ik_journal
+            fi
+            return 0 ;;
+        refused:2|refused:3|refused:75)
+            IK_FC="$code"; IK_FD=(); cp -f "$IK_WD/prod$i.json.detail" "$IK_WD/detail.json" 2>/dev/null
+            # Отказ — продукт ничего не менял: откатывать у него нечего, а его
+            # «не моя установка» на key-rollback не должна считаться сбоем отката.
+            if [ -z "$IK_REPLAY" ]; then
+                unset 'J_PRODS[${#J_PRODS[@]}-1]'
+                for e in ${J_PORTS[@]+"${J_PORTS[@]}"}; do [ "${e%%/*}" = "$id" ] || keep+=("$e"); done
+                J_PORTS=(${keep[@]+"${keep[@]}"}); keep=()
+                for e in ${J_TREES[@]+"${J_TREES[@]}"}; do [ "${e%%/*}" = "$id" ] || keep+=("$e"); done
+                J_TREES=(${keep[@]+"${keep[@]}"})
+                ik_journal
+            fi
+            return 1 ;;
+    esac
+    # rc 5 — продукт сам снял своё не полностью (К0 п. 6): откат неполный,
+    # даже если key-rollback потом ответит «ок». Его откат не подтверждён:
+    # команды может уже не быть, key-rollback — из дерева в пакете (Н-28).
+    if [ "$rc" = 5 ]; then IK_PROD_RC5=1; IK_RBLEFT=(); ik_pend_set "$IK_DIR" "$id"; fi
+    ik_fail E_INSTALL_FAILED "product=$id" "step=$(ik_pstep "$i")"; return 2
+}
+# Шаг из результата продукта (К0 п. 11): нет или не по выражению — install.
+ik_pstep() {
+    local s
+    s=$(_ik_py pstep "$IK_WD/prod$1.json.detail") || s=""
+    [[ "$s" =~ ^[a-z0-9:_-]{1,32}$ ]] || s=install
+    printf '%s' "$s"
+}
+# Откат продукта не подтверждён (Н-28): отметка pending.<id> в каталоге
+# установки, в ней — строки left его последнего ответа. Пока она есть,
+# «ок» без ответа продукта не бывает.
+ik_pend_set() {  # ik_pend_set <каталог установки> <id> — строки из IK_RBLEFT
+    ( umask 077
+      if [ "${#IK_RBLEFT[@]}" -gt 0 ]; then printf '%s\n' "${IK_RBLEFT[@]}"; fi > "$1/pending.$2" )
+}
+
+# ── откат К14.2 по журналу ──────────────────────────────────────────────
+ik_rollback_product() {  # ik_rollback_product <id> <каталог установки> → 0 откатано или нечего
+    local id="$1" jd="$2" bd out ch rc=0 e t r h
+    local -a cmd=() envs=()
+    bd=$(ik_bindir)
+    IK_RBLEFT=()
+    if [ -x "$bd/$id" ]; then
+        cmd=("$bd/$id" --action=key-rollback --json)
+    elif [ -f "$jd/pending.$id" ]; then
+        # Откат продукта не подтверждён, а его команды уже нет (Н-28): «нечего
+        # откатывать» здесь неправда — key-rollback из его дерева в пакете,
+        # того же, что сверено при установке. Нет дерева — прежний left.
+        for e in ${IK_JTREES[@]+"${IK_JTREES[@]}"}; do
+            read -r t r h <<< "$e"
+            [ "$t" = "$id" ] && [ -n "$IK_JPKG" ] && _ik_py treeok "$IK_JPKG/$id" "$id" "$h" && break
+            t=""
+        done
+        if [ "${t:-}" != "$id" ]; then
+            mapfile -t IK_RBLEFT < "$jd/pending.$id"
+            ik_log "rollback $id: no command, no package tree"
+            return 1
+        fi
+        case "$id" in
+            goamnezia) envs=("GOAMNEZIA_LOCAL_TREE=$IK_JPKG/goamnezia" "GOAMNEZIA_BRANCH=$r" "GOAMNEZIA_LANG=$IK_LANG") ;;
+            govless)   envs=("GOVLESS_LOCAL_TREE=$IK_JPKG/govless" "GOVLESS_BRANCH=$r") ;;
+        esac
+        cmd=(bash "$IK_JPKG/$id/bootstrap.sh" --action=key-rollback --json)
+        ik_log "rollback $id from the package tree"
+    else
+        return 0
+    fi
+    printf '{"contract":1,"iid":"%s","id":"%s"}\n' "$IK_IID" "$id" > "$IK_WD/rb.json"
+    ik_run_product 600 "$IK_WD/rb.json" "$IK_WD/rbout" ${envs[@]+"${envs[@]}"} -- "${cmd[@]}" || rc=$?
+    rm -f "$IK_WD/rbleft"
+    read -r out ch < <(_ik_py rbres "$IK_WD/rbout" "$IK_IID" "$id" "$IK_WD" "$rc" || echo "fail 1")
+    rm -f "$IK_WD/rbout"
+    # Строки left отказа продукта (К0 п. 10) — как есть: goInstaller их не разбирает.
+    [ -f "$IK_WD/rbleft" ] && mapfile -t IK_RBLEFT < "$IK_WD/rbleft"
+    rm -f "$IK_WD/rbleft"
+    # changed продукта (К9.1); ответа не разобрать — неизвестно, считаем «менял».
+    [ "${ch:-1}" = 0 ] || IK_UNDO_CHANGED=1
+    ik_log "rollback $id $out rc=$rc changed=${ch:-1}"
+    # Продукт из журнала этой установки, отказавший в откате («не моя
+    # установка» или ошибка), — не снят: откат неполный.
+    [ "$out" = ok ] && return 0
+    return 1
+}
+# Хозяин порта — этот продукт (Н-32)? Его юнит или контейнер (третье поле
+# port_holders); x-ui у goVLESS pro — port_holders зовёт её «xui», когда
+# самого goVLESS pro уже нет; безымянный docker-proxy у продукта с
+# контейнерами; хозяин, которого не узнать (сокет ядра, процесс без имени).
+# Чужим считается только узнанный чужой: ошибка в другую сторону сняла бы
+# защиту с недоснятого продукта.
+ik_holder_ours() {  # ik_holder_ours <id> <процесс> <хозяин>
+    local id="$1" pr="$2" ow="$3"
+    [ "$ow" = "$id" ] && return 0
+    case "$ow" in ''|'?') return 0 ;; esac
+    [ "$id" = govless ] && [ "$ow" = xui ] && return 0
+    prod_uses_docker "$id" && [ "$pr" = docker-proxy ] && return 0
+    return 1
+}
+# Сверка после отката: продукт не стоит (его команда, config.json), нет его
+# файла в реестре К11.2 и его слушателей на его портах. Ответ «ок» от продукта
+# сам по себе не доказательство. Порт продукта держит чужой (занял его между
+# проверкой и шагом продукта) — не след продукта: только строка в журнале,
+# откат полный (Н-32). → 0 что-то осталось; занятые порты — IK_PLEFT.
+IK_PLEFT=()
+ik_prod_left() {  # ik_prod_left <id> <id/proto/port>…
+    local id="$1" e pr po l hp hpi ho ha ours left=1
+    local -a busy
+    shift; IK_PLEFT=()
+    [ -e "$(ik_reg_dir)/$id.json" ] && { ik_log "left $id registry"; left=0; }
+    [ -e "$(ik_bindir)/$id" ] && { ik_log "left $id command"; left=0; }
+    prod_installed "$id" && { ik_log "left $id installed"; left=0; }
+    scan_listeners
+    for e in "$@"; do
+        [ "${e%%/*}" = "$id" ] || continue
+        pr="${e#*/}"; po="${pr#*/}"; pr="${pr%%/*}"
+        case " ${IK_PLEFT[*]-} " in *" port:$pr/$po "*) continue ;; esac
+        ours=""; busy=()
+        while IFS= read -r l; do
+            # Пустая строка — порт свободен. Имени процесса может не быть
+            # (сокет ядра) — такой хозяин не узнан, он «свой».
+            [ -n "$l" ] || continue
+            IFS='|' read -r hp hpi ho ha <<<"$l"
+            # Запись в реестре чужого хозяина — не наш след (свой файл
+            # реестра проверен выше).
+            case "$hp" in registry:*) continue ;; esac
+            if ik_holder_ours "$id" "$hp" "$ho"; then ours=1; break; fi
+            case " ${busy[*]-} " in *" $hp($ho) "*) ;; *) busy+=("$hp($ho)") ;; esac
+        done < <(port_holders "$pr" "$po")
+        if [ -n "$ours" ]; then
+            ik_log "left $id $pr/$po"; IK_PLEFT+=("port:$pr/$po"); left=0
+        elif [ "${#busy[@]}" -gt 0 ]; then
+            ik_log "busy $id $pr/$po by ${busy[*]}: not $id, not left"
+        fi
+    done
+    return "$left"
+}
+# Нода чиста по журналу: ни один продукт из него не остался (повтор отката).
+ik_node_clean() {  # ik_node_clean <journal.json>
+    local k a id
+    local -a prods=() ports=()
+    # Откат какого-то продукта не подтверждён — нода не чиста (Н-28).
+    compgen -G "$(dirname -- "$1")/pending.*" >/dev/null && return 1
+    while read -r k a; do
+        case "$k" in product) prods+=("$a") ;; port) ports+=("$a") ;; esac
+    done < <(_ik_py jread "$1")
+    for id in ${prods[@]+"${prods[@]}"}; do
+        ik_prod_left "$id" ${ports[@]+"${ports[@]}"} && return 1
+    done
+    return 0
+}
+# IK_UNDO_CHANGED — снял ли этот вызов что-то на ноде (К9.1 changed).
+IK_UNDO_CHANGED=0
+ik_undo() {  # ik_undo <journal.json> → 0 полностью; что осталось — IK_LEFT
+    local k a b c i n e=0 p=0 sb=0 sd=0 sx=0 jd
+    local -a prods=() added=() ports=()
+    IK_LEFT=(); IK_UNDO_CHANGED=0; IK_JPKG=""; IK_JTREES=()
+    jd=$(dirname -- "$1")
+    while read -r k a b c; do
+        case "$k" in
+            pkg) IK_JPKG="$a" ;;
+            tree) IK_JTREES+=("$a $b $c") ;;
+            self) e="$a"; p="$b" ;;
+            shield) sb="$a"; sd="$b"; sx="$c" ;;
+            added) added+=("$a") ;;
+            product) prods+=("$a") ;;
+            port) ports+=("$a") ;;
+            lang) LANG_CODE="$a"; IK_LANG="$a" ;;
+        esac
+    done < <(_ik_py jread "$1")
+    local pl=0 ok rb
+    for (( i = ${#prods[@]} - 1; i >= 0; i-- )); do
+        rb=1
+        ik_rollback_product "${prods[i]}" "$jd" || rb=0
+        ok="$rb"
+        ik_prod_left "${prods[i]}" ${ports[@]+"${ports[@]}"} && ok=0
+        if [ "$ok" = 0 ]; then
+            IK_LEFT+=("product:${prods[i]}" ${IK_RBLEFT[@]+"${IK_RBLEFT[@]}"} ${IK_PLEFT[@]+"${IK_PLEFT[@]}"}); pl=1
+        fi
+        # Продукт не подтвердил откат — отметка (Н-28); подтвердил — снята.
+        if [ "$rb" = 0 ]; then ik_pend_set "$jd" "${prods[i]}"; else rm -f -- "$jd/pending.${prods[i]}"; fi
+    done
+    _ik_py wleft "$jd/w_left.json" "$IK_WD" "${GOINST_FS_ROOT:-}" || true
+    # Продукт не снят — защиту и goinstall не трогаем (К0 п. 8): работающий
+    # продукт не должен остаться без защиты. Следующий откат повторит всё.
+    if [ "$pl" = 1 ]; then
+        ik_log "undo left=${IK_LEFT[*]-}; shield and goinstall kept"
+        return 1
+    fi
+    _shield_paths
+    if [ "$sb" = 0 ]; then
+        if [ "$sd" = 1 ] && [ -d "$SHIELD_DIR" ]; then
+            # Каталога не было — удалится целиком, вместе со статистикой:
+            # фраза «статистика осталась» была бы неправдой.
+            if [ "$sx" = 0 ]; then _IK_NO_STATS_NOTE=1; fi
+            { shield_installed || [ "$sx" = 0 ]; } && IK_UNDO_CHANGED=1
+            shield_remove </dev/null >&2 || IK_LEFT+=(shield)
+            _IK_NO_STATS_NOTE=""
+            # Каталога не было — не оставляем и отметку «удалено».
+            if [ "$sx" = 0 ]; then case "$SHIELD_DIR" in /*/*) rm -rf -- "$SHIELD_DIR" ;; esac; fi
+        fi
+    elif [ "${#added[@]}" -gt 0 ]; then
+        if _shield_lock_say; then
+            for a in "${added[@]}"; do
+                n=$(grep -nxF -- "$a" "$SHIELD_DIR/exclude" 2>/dev/null); n="${n%%:*}"
+                [ -n "$n" ] || continue
+                if shield_list_del exclude "$n"; then IK_UNDO_CHANGED=1; else IK_LEFT+=("shield:$a"); fi
+            done
+            shield_apply || IK_LEFT+=(shield)
+            _shield_unlock
+        else IK_LEFT+=(shield); fi
+    fi
+    if [ "$e" = 0 ] && [ "$p" = 1 ]; then
+        [ -L "$GOINST_BIN_ALIAS" ] && [ "$(readlink "$GOINST_BIN_ALIAS")" = "$GOINST_BIN" ] && { rm -f -- "$GOINST_BIN_ALIAS"; IK_UNDO_CHANGED=1; }
+        if [ -e "$GOINST_BIN" ] || [ -L "$GOINST_BIN" ]; then
+            if rm -f -- "$GOINST_BIN"; then IK_UNDO_CHANGED=1; else IK_LEFT+=(self); fi
+        fi
+        # goinstall до установки не было — запись его ветки тоже наша.
+        rm -f -- "$SELF_REF_FILE" 2>/dev/null
+    fi
+    ik_log "undo left=${IK_LEFT[*]-}"
+    [ "${#IK_LEFT[@]}" -eq 0 ]
+}
+# detail E_ROLLBACK_FAILED — в wd/detail.json: строки продуктов чужие, их
+# кодирует python, а не printf (кавычки, обратная косая черта).
+ik_left_detail() {
+    : > "$IK_WD/left.txt"
+    [ "${#IK_LEFT[@]}" -gt 0 ] && printf '%s\n' "${IK_LEFT[@]}" > "$IK_WD/left.txt"
+    _ik_py leftdetail "$IK_WD/left.txt" "$IK_WD/detail.json"
+}
+
+# ── apply ───────────────────────────────────────────────────────────────
+ik_apply() {
+    local i n total rc changed=0 rolled=0 code
+    ik_lock_take || true
+    if ! ik_checks "$IK_PD"; then ik_emit "$IK_FC" 0 0 0 ${IK_FD[@]+"${IK_FD[@]}"}; return $?; fi
+    [ -n "$IK_LOCKED" ] || { ik_emit E_BUSY 0 0 0; return $?; }
+    IK_DIR="$GOINST_DIR/install-key/$IK_IID"
+    ( umask 077; mkdir -p "$IK_DIR" ) && chmod 700 "$GOINST_DIR/install-key" "$IK_DIR" 2>/dev/null \
+        || { ik_emit E_INTERNAL 0 0 0; return $?; }
+    IK_STARTED=$(printf '%(%s)T' -1)
+    n="${#IK_PIDS[@]}"; total=$(( n + 4 ))
+    if [ -n "$IK_REPLAY" ]; then
+        ik_log "replay"
+        ik_progress running check 1 "$total"
+        for (( i = 0; i < n; i++ )); do
+            ik_progress running "product:${IK_PIDS[i]}" $(( i + 4 )) "$total"
+            if ! ik_step_product "$i"; then
+                ik_progress done finish "$total" "$total"
+                # Итог прежней установки не отдан — это не повтор (replayed:false).
+                ik_emit "$IK_FC" 0 0 0 ${IK_FD[@]+"${IK_FD[@]}"}; return $?
+            fi
+        done
+        ik_shield_json
+        ik_progress done finish "$total" "$total"
+        ik_emit OK 0 0 1; return $?
+    fi
+    ik_log "start"
+    # Итог прошлого отката к новой установке не относится. W_LEFT прошлых
+    # попыток этого iid — относится: их пакеты на ноде (Н-22).
+    rm -f "$IK_DIR/rollback.json"
+    J_SELF_E=0; J_SELF_P=0; J_SH_B=0; J_SH_D=0; J_SH_X=0; J_ADDED=(); J_PRODS=(); J_PORTS=(); J_TREES=()
+    ik_progress running check 1 "$total"
+    ik_journal
+    ik_progress running self 2 "$total"
+    if ! ik_step_self; then ik_fail E_INSTALL_FAILED "product=goinstaller" "step=self"; rc=2
+    else
+        ik_progress running shield 3 "$total"
+        if ! ik_step_shield; then ik_fail E_SHIELD_FAILED "step=shield"; rc=2
+        else
+            rc=0
+            for (( i = 0; i < n; i++ )); do
+                ik_progress running "product:${IK_PIDS[i]}" $(( i + 4 )) "$total"
+                ik_step_product "$i" || { rc=$?; break; }
+            done
+        fi
+    fi
+    if [ "$rc" = 0 ]; then
+        ik_shield_json
+        ik_progress running finish "$total" "$total"
+        ik_done ok OK 0
+        ik_progress done finish "$total" "$total"
+        ik_emit OK 1 0 0; return $?
+    fi
+    # Отказ продукта goInstaller передаёт без изменений (К0 п. 6): сначала
+    # снимает сделанное до него, и если снято всё — на ноде ничего не
+    # изменилось, итог — отказ продукта как есть. Не снялось — сбой.
+    if [ "$rc" = 1 ]; then
+        code="$IK_FC"
+        ik_progress running rollback "$total" "$total"
+        if ik_undo "$IK_DIR/journal.json"; then
+            rm -f "$IK_WD/shield.json" "$IK_WD/warnings.json"
+            ik_done failed "$code" 1
+            ik_progress done finish "$total" "$total"
+            ik_emit "$code" 0 0 0; return $?
+        fi
+        rm -f "$IK_WD/detail.json"
+        ik_fail E_INSTALL_FAILED "product=${IK_PIDS[i]}" "step=$(ik_pstep "$i")"
+        ik_done failed E_INSTALL_FAILED 0
+        ik_progress done finish "$total" "$total"
+        ik_emit E_INSTALL_FAILED 1 0 0 ${IK_FD[@]+"${IK_FD[@]}"}; return $?
+    fi
+    rm -f "$IK_WD/detail.json"
+    code="$IK_FC"; changed=1
+    # W_LEFT продукта, снявшего себя сам при сбое (К0 п. 10), — в общий
+    # W_LEFT и в w_left.json: команды продукта может уже не быть.
+    _ik_py prodwleft "$IK_WD" || true
+    ik_progress running rollback "$total" "$total"
+    if ik_undo "$IK_DIR/journal.json" && [ -z "$IK_PROD_RC5" ]; then rolled=1; fi
+    ik_done failed "$code" "$rolled"
+    ik_progress done finish "$total" "$total"
+    ik_emit "$code" "$changed" "$rolled" 0 ${IK_FD[@]+"${IK_FD[@]}"}
+}
+
+# ── rollback ────────────────────────────────────────────────────────────
+ik_rollback() {
+    local iid="$1" out k a
+    IK_IID="$iid"; printf '%s\n' "$iid" > "$IK_WD/iid"
+    ik_lock_take || { ik_emit E_BUSY 0 0 0; return $?; }
+    IK_DIR="$GOINST_DIR/install-key/$iid"
+    # Записи нет (чужая или неизвестная установка) — откатывать нечего.
+    [ -f "$IK_DIR/journal.json" ] || { IK_DIR=""; ik_emit OK 0 0 0; return $?; }
+    # Откат уже был (К0 п. 8): прежний итог с changed:false — но только если
+    # нода и сейчас чиста. Не чиста (откат прежней версии ответил ложным «ок»,
+    # продукт поставили снова) — откат заново.
+    if [ -f "$IK_DIR/rollback.json" ] || ik_done_rolled; then
+        if ik_node_clean "$IK_DIR/journal.json"; then
+            if [ -f "$IK_DIR/rollback.json" ]; then
+                _ik_py rbagain "$IK_DIR/rollback.json" "${GOINST_FS_ROOT:-}" && return 0
+            fi
+            _ik_py wleft "$IK_DIR/w_left.json" "$IK_WD" "${GOINST_FS_ROOT:-}" || true
+            ik_emit OK 0 0 0; return $?
+        fi
+        ik_log "rollback again: the node is not clean"
+        rm -f "$IK_DIR/rollback.json"
+    fi
+    IK_KEYSHA=$(sed -n -E 's/.*"key_sha256":"([0-9a-f]{64})".*/\1/p' "$IK_DIR/journal.json" | head -1)
+    while read -r k a; do [ "$k" = lang ] && { IK_LANG="$a"; LANG_CODE="$a"; printf '%s\n' "$a" > "$IK_WD/lang"; }; done < <(_ik_py jread "$IK_DIR/journal.json")
+    ik_log "rollback"
+    ik_progress running rollback 1 1
+    if ik_undo "$IK_DIR/journal.json"; then
+        ik_done failed ROLLED_BACK 1
+        ik_progress done finish 1 1
+        ik_emit OK "$IK_UNDO_CHANGED" 1 0; k=$?
+        cp -f "$IK_WD/emitted.json" "$IK_DIR/rollback.json" 2>/dev/null; chmod 600 "$IK_DIR/rollback.json" 2>/dev/null
+        return "$k"
+    fi
+    ik_done failed E_ROLLBACK_FAILED 0
+    ik_progress done finish 1 1
+    ik_left_detail || { ik_emit E_INTERNAL 0 0 0; return $?; }
+    ik_emit E_ROLLBACK_FAILED "$IK_UNDO_CHANGED" 0 0
+}
+
+ik_done_rolled() { grep -q '"rolled_back":true' "$IK_DIR/done.json" 2>/dev/null; }
+
+# ── вход ────────────────────────────────────────────────────────────────
+ik_main() {
+    local act="${1:-}" kf="" pd="" rf="" riid="" js="" bad="" line=""
+    [ "$#" -gt 0 ] && shift
+    ik_env_reset
+    LANG_CODE=ru
+    case "$act" in caps|user-add|user-del) ik_umain "$act" "$@"; return $? ;; esac
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --key-file|--pkg-dir|--result-file|--iid)
+                [ "$#" -ge 2 ] || { bad=1; break; }
+                case "$1" in
+                    --key-file) [ -z "$kf" ] || bad=1; kf="$2" ;;
+                    --pkg-dir) [ -z "$pd" ] || bad=1; pd="$2" ;;
+                    --result-file) [ -z "$rf" ] || bad=1; rf="$2" ;;
+                    --iid) [ -z "$riid" ] || bad=1; riid="$2" ;;
+                esac
+                shift 2 ;;
+            --json) js=1; shift ;;
+            *) bad=1; break ;;
+        esac
+    done
+    command -v python3 >/dev/null 2>&1 || { ik_nopy "python3 is missing"; return 1; }
+    IK_WD=$(mktemp -d "${TMPDIR:-/tmp}/goinst-ik.XXXXXX") || { ik_nopy "no temporary directory"; return 1; }
+    chmod 700 "$IK_WD"
+    trap 'ik_cleanup' EXIT
+    ik_lock_path
+    case "$act" in
+        check)    [ -z "$rf$riid" ] || bad=1 ;;
+        apply)    [ -n "$pd" ] && [ -z "$riid" ] || bad=1 ;;
+        rollback) [ -n "$riid" ] && [ -z "$kf$pd$rf" ] || bad=1
+                  [[ "$riid" =~ ^[0-9a-f]{16}$ ]] || bad=1 ;;
+        *) bad=1 ;;
+    esac
+    [ -n "$js" ] || bad=1
+    [ -z "$pd" ] || ik_path_ok "$pd" || bad=1
+    [ -z "$rf" ] || ik_path_ok "$rf" || bad=1
+    [ -n "$bad" ] && { ik_emit E_USAGE 0 0 0; return $?; }
+    IK_PD="$pd"; [ -n "$rf" ] && IK_RF="$rf"
+    [ "$act" = rollback ] && { ik_rollback "$riid"; return $?; }
+    # Ключ — из файла или первой строкой stdin; в аргументы не передаётся.
+    if [ -n "$kf" ]; then
+        [ -f "$kf" ] && [ -r "$kf" ] || { ik_emit E_USAGE 0 0 0; return $?; }
+        ( umask 077; head -c 65537 -- "$kf" > "$IK_WD/key" ) 2>/dev/null || { ik_emit E_USAGE 0 0 0; return $?; }
+    else
+        IFS= read -r -n 65536 line || true
+        ( umask 077; printf '%s' "$line" > "$IK_WD/key" )
+    fi
+    ik_parse || { ik_emit "$IK_ERR" 0 0 0; return $?; }
+    if [ "$act" = check ]; then
+        if ik_checks "$IK_PD"; then ik_emit OK 0 0 0; else ik_emit "$IK_FC" 0 0 0 ${IK_FD[@]+"${IK_FD[@]}"}; fi
+        return $?
+    fi
+    ik_apply
+}
+
+# ── выходы на стоящем продукте (ТЗ SPEC-exit-node-web-manual, U1, U1.1) ──
+#   goinstall --install-key caps --json
+#   goinstall --install-key user-add|user-del --product goamnezia|govless --json   (задание — stdin)
+# Журнал установки и iid не нужны: продукт мог быть поставлен вручную. Ответ
+# формой U1 (ok, code, message, detail); stdin и ответ продукта — секреты:
+# только временные файлы 0600 в каталоге 0700, в журнал — действие, продукт,
+# код, rc.
+IK_UACT=""; IK_UPID=""
+ik_umain() {
+    local act="$1" id="" js="" bad=""
+    shift
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --json) [ -z "$js" ] || bad=1; js=1; shift ;;
+            --product) [ "$#" -ge 2 ] && [ -z "$id" ] || { bad=1; break; }
+                       id="$2"; shift 2 ;;
+            *) bad=1; break ;;
+        esac
+    done
+    command -v python3 >/dev/null 2>&1 || { ik_unopy "python3 is missing"; return 1; }
+    IK_WD=$(mktemp -d "${TMPDIR:-/tmp}/goinst-ik.XXXXXX") || { ik_unopy "no temporary directory"; return 1; }
+    chmod 700 "$IK_WD"
+    trap 'ik_cleanup' EXIT
+    ik_lock_path
+    [ -n "$js" ] || bad=1
+    if [ "$act" = caps ]; then [ -z "$id" ] || bad=1
+    else [[ "$id" =~ ^(goamnezia|govless)$ ]] || bad=1; fi
+    [ -n "$bad" ] && { ik_uemit E_USAGE; return $?; }
+    [ "$act" = caps ] && { ik_caps; return $?; }
+    ik_user "$act" "$id"
+}
+ik_unopy() { printf '{"ok":false,"code":"E_INTERNAL","message":"%s","detail":{}}\n' "$1"; }
+ik_uemit() {  # ik_uemit <code> [detail k=строка…] — отказ формой U1
+    local rc=0
+    _ik_py uemit "$IK_WD" "$@" || rc=$?
+    if [ "$rc" -eq 70 ]; then ik_unopy "python3 failed"; rc=1; fi
+    ik_ulog "$1" "$rc"
+    return "$rc"
+}
+ik_ulog() {  # ik_ulog <код> <rc> — общий журнал режима ключа: install-key/log
+    [ -n "$IK_UACT" ] || return 0
+    ( umask 077; mkdir -p "$GOINST_DIR/install-key" ) 2>/dev/null && chmod 700 "$GOINST_DIR/install-key" 2>/dev/null || return 0
+    printf '%s %s %s %s rc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$IK_UACT" "$IK_UPID" "$1" "$2" >> "$GOINST_DIR/install-key/log" 2>/dev/null
+    chmod 600 "$GOINST_DIR/install-key/log" 2>/dev/null
+    return 0
+}
+# Стоящие goAmnezia pro и goVLESS pro (бесплатный Lite — не pro), их caps из
+# gopack.json и публичные адреса сервера.
+ik_caps() {
+    local p d v m rc=0
+    local -a toks=()
+    while IFS= read -r d; do [ -n "$d" ] && toks+=("a=$d"); done < <(shield_if_addrs)
+    for p in goamnezia govless; do
+        prod_installed "$p" || continue
+        prod_free_lite "$p" && continue
+        v=$(ik_tok "$(prod_version "$p" 2>/dev/null)")
+        m=$(ik_tok "$(prod_installed_mode "$p" 2>/dev/null)")
+        toks+=("p=$p|$v|$m")
+        while IFS= read -r d; do [ -n "$d" ] && toks+=("d=$d"); done < <(prod_local_dirs "$p")
+    done
+    _ik_py ucaps "$GOINST_VERSION" ${toks[@]+"${toks[@]}"} || rc=$?
+    if [ "$rc" -eq 70 ]; then ik_unopy "python3 failed"; rc=1; fi
+    return "$rc"
+}
+ik_user() {  # ik_user <user-add|user-del> <id>
+    local id="$2" bd n rc=0 t0 tmo=100 code=""
+    [ "$(ik_uid)" = 0 ] || { ik_uemit E_NOT_ROOT; return $?; }
+    IK_UACT="$1"; IK_UPID="$id"
+    if [ -n "${GOINST_TEST:-}" ] && [[ "${GOINST_IK_USER_TMO:-}" =~ ^[0-9]{1,3}$ ]]; then tmo="$GOINST_IK_USER_TMO"; fi
+    ( umask 077; : > "$IK_WD/in"; [ -t 0 ] || head -c 4097 > "$IK_WD/in" ) 2>/dev/null
+    n=$(wc -c < "$IK_WD/in" 2>/dev/null | tr -d ' ')
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    if [ "$n" -eq 0 ] || [ "$n" -gt 4096 ]; then rm -f "$IK_WD/in"; ik_uemit E_USAGE "reason=stdin"; return $?; fi
+    ik_lock_take || { rm -f "$IK_WD/in"; ik_uemit E_BUSY; return $?; }
+    bd=$(ik_bindir)
+    if ! prod_installed "$id" || prod_free_lite "$id" || [ ! -f "$bd/$id" ] || [ ! -x "$bd/$id" ]; then
+        rm -f "$IK_WD/in"; ik_uemit E_PRODUCT_MISSING "product=$id"; return $?
+    fi
+    t0=$SECONDS
+    ik_run_product "$tmo" "$IK_WD/in" "$IK_WD/out" -- "$bd/$id" "--action=key-$1" --json || rc=$?
+    rm -f "$IK_WD/in"
+    # Срок: timeout отвечает 124, добитый KILL — 137 (как у шага установки).
+    if [ "$rc" = 124 ] || { [ "$rc" -ge 128 ] && [ $(( SECONDS - t0 )) -ge "$tmo" ]; }; then
+        rm -f "$IK_WD/out"; ik_uemit E_TIMEOUT "product=$id"; return $?
+    fi
+    if _ik_py uout "$IK_WD/out" "$IK_WD/ucode"; then
+        rm -f "$IK_WD/out"
+        IFS= read -r code < "$IK_WD/ucode" 2>/dev/null || code=-
+        ik_ulog "${code:--}" "$rc"
+        return "$rc"
+    fi
+    rm -f "$IK_WD/out"
+    ik_uemit E_INTERNAL "product=$id"
+}
+
+# ── машинный вывод К7.3 ─────────────────────────────────────────────────
+list_json() {
+    local p inst v r m
+    local -a rows=()
+    for p in "${PRODUCTS[@]}"; do
+        inst=0; v=""; r=""; m=""
+        if prod_installed "$p"; then
+            inst=1
+            v=$(ik_tok "$(prod_version "$p" 2>/dev/null)")
+            r=$(ik_tok "$(prod_installed_ref "$p" 2>/dev/null)")
+            m=$(ik_tok "$(prod_installed_mode "$p" 2>/dev/null)")
+        fi
+        rows+=("$p|$inst|$v|$r|$m")
+    done
+    _ik_py listjson "${rows[@]}"
+}
+_ik_owner() {  # продукт серии, kaskad-node или other
+    case " ${PRODUCTS[*]} kaskad-node " in *" $1 "*) printf '%s' "$1" ;; *) printf other ;; esac
+}
+ports_json() {
+    local t l p a po pr pi bind o h role note name rc=0 rp rpo rb ro rr rn seen
+    t=$(mktemp "${TMPDIR:-/tmp}/goinst-pj.XXXXXX") || return 1
+    scan_cache_begin; scan_listeners; scan_docker; scan_registry
+    while IFS='|' read -r p a po pr pi; do
+        [ -n "$p" ] || continue
+        case "$a" in 127.*|::1) bind=loopback ;; *) bind=public ;; esac
+        o=""; role=-; note=-
+        while read -r rp rpo rb ro rr rn; do
+            [ "$rp" = "$p" ] && [ "$rpo" = "$po" ] && { o="$ro"; role="$rr"; note="$rn"; break; }
+        done <<< "$REG_PORTS"
+        if [ -z "$o" ]; then
+            if [ "$pr" = docker-proxy ] && name=$(_docker_holder "$p" "$po"); then o=$(container_product "$name")
+            else o=$(holder_product "$pr" "$pi"); fi
+        fi
+        h=$(ik_tok "$pr"); [ -n "$h" ] || h=unknown
+        printf '%s|%s|%s|%s|%s|%s|%s\n' "$p" "$po" "$bind" "$(_ik_owner "$o")" "$h" "$role" "$note" >> "$t"
+    done <<< "$LISTENERS"
+    # Порт контейнера без слушателя (DNAT) и порт из реестра без слушателя — тоже заняты.
+    while IFS='|' read -r p po name; do
+        [ -n "$p" ] || continue
+        grep -q "^${p}|${po}|" "$t" 2>/dev/null && continue
+        printf '%s|%s|public|%s|%s|-|-\n' "$p" "$po" "$(_ik_owner "$(container_product "$name")")" "$(ik_tok "$name" || true)" >> "$t"
+    done <<< "$DOCKER_PORTS"
+    while read -r rp rpo rb ro rr rn; do
+        [ -n "$rp" ] || continue
+        grep -q "^${rp}|${rpo}|" "$t" 2>/dev/null && continue
+        printf '%s|%s|%s|%s|unknown|%s|%s\n' "$rp" "$rpo" "$rb" "$(_ik_owner "$ro")" "$rr" "$rn" >> "$t"
+    done <<< "$REG_PORTS"
+    scan_cache_end
+    _ik_py portsjson "$t" || rc=$?
+    rm -f "$t"
+    return "$rc"
+}
+
+# Разбор и проверки — python3 -I (без site и чужого PYTHONPATH): JSON, base64,
+# SHA-256 и адреса строго разбирает стандартная библиотека, а не grep.
+_ik_py() {
+    ( umask 077; exec python3 -I - "$@" ) <<'IKPY'
+import sys, os, re, json, hashlib, base64, ipaddress, socket, signal, time
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+MAXLEN = 3072
+SUPPORTED = [1]
+SHAPE = re.compile(r"\AKIK([1-9][0-9]{0,2})\.([A-Za-z0-9_-]+)\.([0-9a-f]{16})\Z")
+TOK = re.compile(r"\A[A-Za-z0-9._:/@+-]{1,64}\Z")
+
+
+def jdump(o):
+    return json.dumps(o, ensure_ascii=False, separators=(",", ":"))
+
+
+def say(*a):
+    sys.stdout.write(" ".join(str(x) for x in a) + "\n")
+
+
+class Fail(Exception):
+    pass
+
+
+def strict_load(raw, maxdepth=None):
+    def nodup(pairs):
+        d = {}
+        for k, v in pairs:
+            if k in d:
+                raise Fail()
+            d[k] = v
+        return d
+
+    def nofloat(_x):
+        raise Fail()
+
+    obj = json.loads(raw, object_pairs_hook=nodup, parse_float=nofloat, parse_constant=nofloat)
+    if maxdepth is not None:
+        def depth(o):
+            if isinstance(o, dict):
+                return 1 + max([depth(v) for v in o.values()] or [0])
+            if isinstance(o, list):
+                return 1 + max([depth(v) for v in o] or [0])
+            return 0
+        if depth(obj) > maxdepth:
+            raise Fail()
+    return obj
+
+
+# ── значения К3 ─────────────────────────────────────────────────────────
+def is_int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def is_bool(x):
+    return isinstance(x, bool)
+
+
+def rx(p):
+    c = re.compile(r"\A(?:" + p + r")\Z")
+    return lambda x: isinstance(x, str) and c.match(x) is not None
+
+
+def enum(*vals):
+    return lambda x: isinstance(x, str) and x in vals
+
+
+def irange(a, b):
+    return lambda x: is_int(x) and a <= x <= b
+
+
+V4RE = re.compile(r"\A(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}\Z")
+V4_DENY = [ipaddress.ip_network(n) for n in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+                                             "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3")]
+V6_GLOBAL = ipaddress.ip_network("2000::/3")
+
+
+def v4_any(x):
+    return isinstance(x, str) and V4RE.match(x) is not None
+
+
+def v4_pub(x):
+    if not v4_any(x):
+        return False
+    a = ipaddress.IPv4Address(x)
+    return not any(a in n for n in V4_DENY)
+
+
+def v6_pub(x):
+    if not isinstance(x, str) or not re.match(r"\A[0-9a-f:]{2,39}\Z", x):
+        return False
+    try:
+        a = ipaddress.IPv6Address(x)
+    except ValueError:
+        return False
+    return str(a) == x and a in V6_GLOBAL
+
+
+def allow_item(x):
+    if not isinstance(x, str):
+        return False
+    if "/" not in x:
+        return v4_pub(x) or v6_pub(x)
+    a, _, ln = x.partition("/")
+    if not re.match(r"\A(0|[1-9][0-9]{0,2})\Z", ln):
+        return False
+    ln = int(ln)
+    if v4_pub(a):
+        return 24 <= ln <= 32
+    if v6_pub(a):
+        return 48 <= ln <= 128
+    return False
+
+
+DOMAIN = rx(r"([a-z0-9](-*[a-z0-9])*)(\.([a-z0-9](-*[a-z0-9])*))+")
+
+
+def domain(x):
+    return DOMAIN(x) and len(x) <= 253
+
+
+NAME = rx(r"[A-Za-z0-9_-]{1,32}")
+VERSION = rx(r"[0-9]{1,4}(\.[0-9]{1,4}){1,3}")
+NONNEG = lambda x: is_int(x) and 0 <= x <= 2 ** 53
+
+
+# Схема: ("obj", {поле: схема}, можно_null) · ("arr", схема_элемента, мин, макс, без_повторов) ·
+# ("val", проверка, можно_null) · ("prod",) — поля продукта зависят от id.
+def O(fields, null=False):
+    return ("obj", fields, null)
+
+
+def A(item, lo, hi, uniq=False):
+    return ("arr", item, lo, hi, uniq)
+
+
+def V(check, null=False):
+    return ("val", check, null)
+
+
+PROD_COMMON = {
+    "id": V(enum("goamnezia", "govless")),
+    "ref": V(enum("main", "dev", "test")),
+    "version": V(VERSION),
+    "mode": V(lambda x: isinstance(x, str)),  # уточняется по id ниже
+    "domain": V(domain, True),
+    "site": O({"template": V(lambda x: x == "random" or rx(r"[a-z0-9][a-z0-9_-]{0,63}")(x))}, True),
+    "terms": O({"accepted": V(is_bool), "at": V(NONNEG)}),
+}
+PROD_GA = {
+    "mode": V(enum("lite", "lite_site", "pro")),
+    "profiles": A(O({"profile": V(enum("awg1", "awg2", "awg3")),
+                     "line": V(enum("1.0", "1.5", "2.0", "3.1")),
+                     "port": V(irange(1, 65535)),
+                     "preset": V(enum("default", "quic", "router"))}), 1, 3),
+    "dns": A(V(v4_any), 1, 2),
+    "users": A(O({"name": V(NAME), "profile": V(enum("awg1", "awg2", "awg3")), "family": V(lambda x: is_int(x) and x in (4, 6))}), 0, 10),
+}
+PROD_GV = {
+    "mode": V(enum("pro", "lite")),
+    "sni": V(lambda x: x == "auto" or domain(x), True),
+    "transport": V(enum("tcp", "xhttp", "grpc")),
+    "fp": V(enum("chrome", "firefox", "safari", "ios", "android", "edge", "random", "randomized")),
+    "panel_port": V(irange(1024, 65535)),
+    "sub_port": V(irange(1024, 65535)),
+    "users": A(O({"name": V(NAME), "family": V(lambda x: is_int(x) and x in (4, 6))}), 0, 10),
+}
+ROOT = O({
+    "v": V(lambda x: x == 1 and is_int(x)),
+    "iid": V(rx(r"[0-9a-f]{16}")),
+    "created": V(NONNEG),
+    "lang": V(enum("ru", "en")),
+    "node": O({"addr4": V(v4_pub), "addr6": V(v6_pub, True)}),
+    "kaskad": O({"pubkey": V(rx(r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}"))}),
+    "bind": O({"tag": V(rx(r"[0-9a-f]{32}")), "expires": V(NONNEG)}),
+    "pkg": O({"manifest_sha256": V(rx(r"[0-9a-f]{64}"))}, True),
+    "shield": O({"scan": V(is_bool), "vk": V(is_bool), "allow": A(V(allow_item), 0, 16, True)}),
+    "products": A(("prod",), 1, 2),
+})
+
+
+def prod_fields(obj, for_unknown):
+    pid = obj.get("id") if isinstance(obj, dict) else None
+    f = dict(PROD_COMMON)
+    if pid == "goamnezia":
+        f.update(PROD_GA)
+    elif pid == "govless":
+        f.update(PROD_GV)
+    elif for_unknown:
+        f.update(PROD_GA)
+        f.update(PROD_GV)
+    return f
+
+
+def fields_of(spec, val, for_unknown=False):
+    if spec[0] == "prod":
+        return prod_fields(val, for_unknown)
+    return spec[1]
+
+
+def is_objspec(spec):
+    return spec[0] in ("obj", "prod")
+
+
+def walk_unknown(val, spec, path):
+    if is_objspec(spec) and isinstance(val, dict):
+        fl = fields_of(spec, val, True)
+        for k in sorted(val):
+            p = (path + "." + k) if path else k
+            if k not in fl:
+                return p
+            r = walk_unknown(val[k], fl[k], p)
+            if r:
+                return r
+    elif spec[0] == "arr" and isinstance(val, list):
+        for i, it in enumerate(val):
+            r = walk_unknown(it, spec[1], "%s[%d]" % (path, i))
+            if r:
+                return r
+    return None
+
+
+def walk_missing(val, spec, path):
+    if is_objspec(spec) and isinstance(val, dict):
+        fl = fields_of(spec, val)
+        for k in sorted(fl):
+            p = (path + "." + k) if path else k
+            if k not in val:
+                return p
+            r = walk_missing(val[k], fl[k], p)
+            if r:
+                return r
+    elif spec[0] == "arr" and isinstance(val, list):
+        for i, it in enumerate(val):
+            r = walk_missing(it, spec[1], "%s[%d]" % (path, i))
+            if r:
+                return r
+    return None
+
+
+def walk_value(val, spec, path):
+    kind = spec[0]
+    if kind == "val":
+        if val is None:
+            return None if spec[2] else path
+        return None if spec[1](val) else path
+    if kind in ("obj", "prod"):
+        if val is None and kind == "obj" and spec[2]:
+            return None
+        if not isinstance(val, dict):
+            return path
+        fl = fields_of(spec, val)
+        for k in sorted(fl):
+            r = walk_value(val[k], fl[k], (path + "." + k) if path else k)
+            if r:
+                return r
+        return None
+    if kind == "arr":
+        if not isinstance(val, list) or not (spec[2] <= len(val) <= spec[3]):
+            return path
+        for i, it in enumerate(val):
+            r = walk_value(it, spec[1], "%s[%d]" % (path, i))
+            if r:
+                return r
+        if spec[4] and len(set(json.dumps(x, sort_keys=True) for x in val)) != len(val):
+            return path
+        return None
+    return path
+
+
+# ── порты К11.1 ─────────────────────────────────────────────────────────
+DOMAIN_MODES = {"goamnezia": ("lite_site", "pro"), "govless": ("pro",)}
+
+
+def prod_ports(p):
+    """[(proto, port, bind)] в порядке таблицы К11.1: публичные, затем петля."""
+    out = []
+    if p["id"] == "goamnezia":
+        if p["mode"] in ("lite_site", "pro"):
+            out += [("tcp", 443, "public"), ("tcp", 80, "public")]
+        out += [("udp", x["port"], "public") for x in p["profiles"]]
+        if p["mode"] in ("lite_site", "pro"):
+            out += [("tcp", n, "loopback") for n in (1985, 1986, 1987)]
+    else:
+        out += [("tcp", 443, "public"), ("tcp", 80, "public"),
+                ("tcp", p["panel_port"], "public"), ("tcp", p["sub_port"], "public")]
+        # К0 п. 3: по ключу goVLESS не ставит Mini App, cloudflared и выход для
+        # Telegram — на петле один порт, API xray.
+        out += [("tcp", 62789, "loopback")]
+    return out
+
+
+def rules(o):
+    ps = o["products"]
+    if not (o["bind"]["expires"] > o["created"] and o["bind"]["expires"] - o["created"] <= 86400):
+        return "bind_window"
+    ids = [p["id"] for p in ps]
+    if len(set(ids)) != len(ids):
+        return "dup_product"
+    for p in ps:
+        if (p["domain"] is not None) != (p["mode"] in DOMAIN_MODES[p["id"]]):
+            return "mode_domain"
+    for p in ps:
+        if (p["site"] is not None) != (p["mode"] in DOMAIN_MODES[p["id"]]):
+            return "mode_site"
+    for p in ps:
+        if p["id"] == "govless" and (p["sni"] is not None) != (p["mode"] == "lite"):
+            return "mode_sni"
+    for p in ps:
+        if p["id"] == "govless" and p["mode"] == "pro" and p["transport"] != "tcp":
+            return "pro_transport"
+    for p in ps:
+        if p["id"] == "goamnezia":
+            prs = [x["profile"] for x in p["profiles"]]
+            pts = [x["port"] for x in p["profiles"]]
+            if len(set(prs)) != len(prs) or len(set(pts)) != len(pts):
+                return "profile_dup"
+    for p in ps:
+        if p["id"] == "goamnezia":
+            lines = {}
+            for x in p["profiles"]:
+                ok = x["line"] in (("1.0", "1.5") if x["profile"] == "awg1" else ("2.0", "3.1"))
+                if not ok:
+                    return "line_pair"
+                lines[x["profile"]] = x["line"]
+            if "awg2" in lines and "awg3" in lines and lines["awg2"] == lines["awg3"]:
+                return "line_pair"
+    for p in ps:
+        if p["id"] == "goamnezia" and p["mode"] == "pro" and sum(1 for x in p["profiles"] if x["port"] == 443) != 1:
+            return "pro_udp443"
+    for p in ps:
+        names = [u["name"] for u in p["users"]]
+        if len(set(names)) != len(names):
+            return "user_dup"
+    for p in ps:
+        if p["id"] == "goamnezia":
+            have = set(x["profile"] for x in p["profiles"])
+            if any(u["profile"] not in have for u in p["users"]):
+                return "user_profile"
+    for p in ps:
+        if any(u["family"] == 6 for u in p["users"]) and o["node"]["addr6"] is None:
+            return "family_addr"
+    seen = {}
+    for p in ps:
+        for proto, port, _b in prod_ports(p):
+            k = (proto, port)
+            if k in seen and seen[k] != p["id"]:
+                return "port_clash"
+            seen.setdefault(k, p["id"])
+    fixed_tcp = set()
+    for p in ps:
+        for proto, port, _b in prod_ports(p):
+            if proto == "tcp" and not (p["id"] == "govless" and port in (p["panel_port"], p["sub_port"])):
+                fixed_tcp.add(port)
+    for p in ps:
+        if p["id"] == "govless":
+            if p["panel_port"] == p["sub_port"] or p["panel_port"] in fixed_tcp or p["sub_port"] in fixed_tcp:
+                return "port_clash"
+    return None
+
+
+def phase_a(raw):
+    """→ (payload|None, (code, detail)|None)"""
+    s = raw.strip(b" \t\r\n")
+    if len(s) > MAXLEN:
+        return None, ("E_KEY_TOO_LONG", {"length": len(s), "max": MAXLEN})
+    try:
+        s = s.decode("ascii")
+    except UnicodeDecodeError:
+        return None, ("E_KEY_FORMAT", {"reason": "shape"})
+    m = SHAPE.match(s)
+    if not m:
+        return None, ("E_KEY_FORMAT", {"reason": "shape"})
+    ver = int(m.group(1))
+    if ver not in SUPPORTED:
+        return None, ("E_KEY_VERSION", {"got": ver, "supported": list(SUPPORTED)})
+    head = s.rsplit(".", 1)[0]
+    if hashlib.sha256(head.encode()).hexdigest()[:16] != m.group(3):
+        return None, ("E_KEY_CHECKSUM", {})
+    try:
+        b = m.group(2)
+        if len(b) % 4 == 1:
+            raise Fail()
+        data = base64.urlsafe_b64decode(b + "=" * (-len(b) % 4))
+        if any(c < 0x20 or c > 0x7E for c in data):
+            raise Fail()
+        obj = strict_load(data.decode("ascii"), 6)
+        if not isinstance(obj, dict):
+            raise Fail()
+    except Exception:
+        return None, ("E_KEY_FORMAT", {"reason": "payload"})
+    if obj.get("v") != ver or isinstance(obj.get("v"), bool):
+        return None, ("E_KEY_FORMAT", {"reason": "version_mismatch"})
+    return obj, None
+
+
+def phase_a_rest(o):
+    p = walk_unknown(o, ROOT, "")
+    if p:
+        return ("E_KEY_FIELD_UNKNOWN", {"path": p})
+    p = walk_missing(o, ROOT, "")
+    if p:
+        return ("E_KEY_FIELD_MISSING", {"path": p})
+    p = walk_value(o, ROOT, "")
+    if p:
+        return ("E_KEY_FIELD_VALUE", {"path": p})
+    r = rules(o)
+    if r:
+        return ("E_KEY_COMBINATION", {"rule": r})
+    for pr in o["products"]:
+        if pr["terms"]["accepted"] is not True:
+            return ("E_TERMS_REQUIRED", {"product": pr["id"]})
+    return None
+
+
+def cmd_parse(keyfile, wd):
+    """Фаза А (п. 1–11). Пишет wd/parsed.json; в stdout — строки для оболочки."""
+    with open(keyfile, "rb") as f:
+        raw = f.read(65537)
+    obj, e = phase_a(raw)
+    info = {"iid": None, "tag": None, "lang": None}
+    if obj is not None:
+        if isinstance(obj.get("iid"), str) and re.match(r"\A[0-9a-f]{16}\Z", obj["iid"]):
+            info["iid"] = obj["iid"]
+        b = obj.get("bind")
+        if isinstance(b, dict) and isinstance(b.get("tag"), str) and re.match(r"\A[0-9a-f]{32}\Z", b["tag"]):
+            info["tag"] = b["tag"]
+        if obj.get("lang") in ("ru", "en"):
+            info["lang"] = obj["lang"]
+        e = phase_a_rest(obj)
+    info["key_sha256"] = hashlib.sha256(raw.strip(b" \t\r\n")).hexdigest()
+    if e:
+        info["error"] = {"code": e[0], "detail": e[1]}
+        with open(os.path.join(wd, "detail.json"), "w") as f:
+            f.write(jdump(e[1]))
+    else:
+        info["payload"] = obj
+    with open(os.path.join(wd, "parsed.json"), "w") as f:
+        f.write(jdump(info))
+    for k in ("iid", "tag", "lang"):
+        if info[k]:
+            say(k, info[k])
+    if e:
+        say("error", e[0])
+        return 0
+    say("keysha", info["key_sha256"])
+    say("expires", obj["bind"]["expires"])
+    say("shield", int(obj["shield"]["scan"]), int(obj["shield"]["vk"]))
+    for i, pr in enumerate(obj["products"]):
+        say("prod", i, pr["id"], pr["mode"], pr["ref"], pr["version"])
+        for proto, port, bnd in prod_ports(pr):
+            say("port", pr["id"], proto, port, bnd)
+    for a in obj["shield"]["allow"]:
+        say("allow", a)
+    return 0
+
+
+def load_parsed(wd):
+    with open(os.path.join(wd, "parsed.json")) as f:
+        return json.load(f)
+
+
+# ── состояние установок (п. 12–13) ──────────────────────────────────────
+def read_small_json(path, limit=65536):
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(limit + 1)
+        if len(raw) > limit:
+            return None
+        o = strict_load(raw.decode("utf-8"))
+        return o if isinstance(o, dict) else None
+    except Exception:
+        return None
+
+
+def cmd_state(base, iid, keysha):
+    """replay | conflict | fresh, и pending <iid> — незавершённый откат где угодно."""
+    verdict = "fresh"
+    d = read_small_json(os.path.join(base, iid, "done.json"))
+    if d is not None:
+        if d.get("key_sha256") != keysha:
+            verdict = "conflict"
+        elif d.get("status") == "ok":
+            verdict = "replay"
+    say("state", verdict)
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        names = []
+    for n in names:
+        if not re.match(r"\A[0-9a-f]{16}\Z", n):
+            continue
+        d = read_small_json(os.path.join(base, n, "done.json"))
+        if d is not None and d.get("status") == "failed" and d.get("rolled_back") is False:
+            say("pending", n)
+            break
+    return 0
+
+
+# ── пакет (п. 16) ───────────────────────────────────────────────────────
+COMP_RE = re.compile(r"\A[A-Za-z0-9._-]{1,32}\Z")
+
+
+def sha_file(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for ch in iter(lambda: f.read(1 << 20), b""):
+            h.update(ch)
+    return h.hexdigest()
+
+
+def manifest_ok(m, iid):
+    if not isinstance(m, dict) or set(m) != {"arch", "components", "contract", "created", "iid"}:
+        return False
+    if m["contract"] != 1 or not is_int(m["contract"]) or m["iid"] != iid or not NONNEG(m["created"]):
+        return False
+    if not isinstance(m["arch"], str) or not isinstance(m["components"], list) or not m["components"]:
+        return False
+    names = set()
+    for c in m["components"]:
+        if not isinstance(c, dict) or set(c) != {"commit", "file", "name", "ref", "sha256", "size", "version"}:
+            return False
+        if c["name"] not in ("goinstaller", "goamnezia", "govless", "govless-xui", "shield-lists", "site-template") or c["name"] in names:
+            return False
+        names.add(c["name"])
+        if not (isinstance(c["version"], str) and COMP_RE.match(c["version"])):
+            return False
+        if not (isinstance(c["ref"], str) and COMP_RE.match(c["ref"])):
+            return False
+        if not rx(r"[0-9a-f]{40}")(c["commit"]) or not rx(r"[0-9a-f]{64}")(c["sha256"]):
+            return False
+        if c["file"] != c["name"] + ".tar.gz" or not irange(0, 200 * 1024 * 1024)(c["size"]):
+            return False
+    return True
+
+
+def tree_files(root):
+    """Обычные файлы дерева (относительные пути); ссылка или устройство — None."""
+    out = []
+    for dp, dns, fns in os.walk(root, followlinks=False):
+        for n in list(dns):
+            if os.path.islink(os.path.join(dp, n)):
+                return None
+        for n in fns:
+            p = os.path.join(dp, n)
+            if os.path.islink(p) or not os.path.isfile(p):
+                return None
+            out.append(os.path.relpath(p, root))
+    return sorted(out)
+
+
+def gopack_sums_ok(cdir):
+    """Сверка дерева компонента с его gopack.sha256: файлы — ровно эти, суммы — те."""
+    lst = os.path.join(cdir, "gopack.sha256")
+    if os.path.islink(lst) or not os.path.isfile(lst):
+        return False
+    want = {}
+    with open(lst, "rb") as f:
+        raw = f.read(4 * 1024 * 1024)
+    for line in raw.decode("ascii", "strict").splitlines():
+        m = re.match(r"\A([0-9a-f]{64})  ([A-Za-z0-9._/+-]{1,255})\Z", line)
+        if not m:
+            return False
+        p = m.group(2)
+        if p.startswith("/") or any(x in ("", ".", "..") for x in p.split("/")) or p in want or p == "gopack.sha256":
+            return False
+        want[p] = m.group(1)
+    have = tree_files(cdir)
+    if have is None or sorted(set(have) - {"gopack.sha256"}) != sorted(want):
+        return False
+    return all(sha_file(os.path.join(cdir, p)) == h for p, h in want.items())
+
+
+def gopack_json(cdir):
+    o = read_small_json(os.path.join(cdir, "gopack.json"))
+    if o is None or o.get("gopack") != 1:
+        return None
+    return o
+
+
+TPL_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,63}\Z")
+
+
+def template_id(d):
+    """`.template-id` (К0 п. 5, 10): обычный файл, одна строка — id по К3.4
+    (перевод строки в конце допустим). Иначе None. Те же правила, что у продукта."""
+    fn = os.path.join(d, ".template-id")
+    if os.path.islink(fn) or not os.path.isfile(fn):
+        return None
+    try:
+        fd = os.open(fn, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as f:
+            text = f.read(129).decode("ascii")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if text.endswith("\n"):
+        text = text[:-1]
+    return text if TPL_RE.match(text) else None
+
+
+def cmd_treesha(cdir):
+    """SHA-256 списка gopack.sha256 дерева: по нему откат узнаёт то же дерево."""
+    say(sha_file(os.path.join(cdir, "gopack.sha256")))
+    return 0
+
+
+def cmd_treeok(cdir, pid, want):
+    """Дерево продукта в пакете для повторного key-rollback (Н-28): то же, что
+    сверено при установке (сумма списка), и сходится со своим списком."""
+    if pid not in ("goamnezia", "govless") or not re.match(r"\A[0-9a-f]{64}\Z", want):
+        return 1
+    if os.path.islink(cdir) or not os.path.isdir(cdir):
+        return 1
+    lst = os.path.join(cdir, "gopack.sha256")
+    if os.path.islink(lst) or not os.path.isfile(lst) or sha_file(lst) != want:
+        return 1
+    if not gopack_sums_ok(cdir):
+        return 1
+    g = gopack_json(cdir)
+    b = os.path.join(cdir, "bootstrap.sh")
+    if g is None or g.get("id") != pid or os.path.islink(b) or not os.path.isfile(b):
+        return 1
+    return 0
+
+
+def cmd_pkg(wd, pd, arch, shield_files):
+    info = load_parsed(wd)
+    o = info["payload"]
+    def fail(code, detail):
+        say("error", code)
+        with open(os.path.join(wd, "detail.json"), "w") as f:
+            f.write(jdump(detail))
+        return 0
+    mpath = os.path.join(pd, "manifest.json")
+    if o["pkg"] is None or os.path.islink(mpath) or not os.path.isfile(mpath):
+        return fail("E_PKG_MISSING", {"name": "manifest.json"})
+    if sha_file(mpath) != o["pkg"]["manifest_sha256"]:
+        return fail("E_PKG_CHECKSUM", {"name": "manifest.json"})
+    man = read_small_json(mpath, 1 << 20)
+    if not manifest_ok(man, o["iid"]):
+        return fail("E_PKG_CHECKSUM", {"name": "manifest.json"})
+    comps = {c["name"]: c for c in man["components"]}
+    need = ["goinstaller"]
+    for pr in o["products"]:
+        need.append(pr["id"])
+        if pr["id"] == "govless":
+            need.append("govless-xui")
+    if o["shield"]["scan"] or o["shield"]["vk"]:
+        need.append("shield-lists")
+    # К0 п. 1, 5: сайт маскировки выбирает и кладёт в пакет узел.
+    if any(pr["site"] is not None for pr in o["products"]):
+        need.append("site-template")
+    def cdir(n):
+        return os.path.join(pd, n)
+    for n in need:
+        if n not in comps or os.path.islink(cdir(n)) or not os.path.isdir(cdir(n)):
+            return fail("E_PKG_MISSING", {"name": n})
+    for n in need:
+        if n in ("goinstaller", "goamnezia", "govless"):
+            if not gopack_sums_ok(cdir(n)):
+                return fail("E_PKG_CHECKSUM", {"name": n})
+            g = gopack_json(cdir(n))
+            if g is None or g.get("id") != n:
+                return fail("E_PKG_CHECKSUM", {"name": n})
+            if n in ("goamnezia", "govless") and not os.path.isfile(os.path.join(cdir(n), "bootstrap.sh")):
+                return fail("E_PKG_MISSING", {"name": n})
+        elif n == "site-template":
+            p = os.path.join(cdir(n), "index.html")
+            if os.path.islink(p) or not os.path.isfile(p):
+                return fail("E_PKG_MISSING", {"name": n})
+            # К0 п. 10, 11 (Н-25): id рядом с сайтом — заказанный (при random —
+            # любой по К3.4); иначе компонент не тот, отказ до изменений.
+            tid = template_id(cdir(n))
+            for pr in o["products"]:
+                if pr["site"] is not None and (tid is None or (pr["site"]["template"] != "random" and tid != pr["site"]["template"])):
+                    return fail("E_PKG_MISSING", {"name": n})
+        elif n == "shield-lists":
+            for fn in shield_files:
+                p = os.path.join(cdir(n), fn)
+                if os.path.islink(p) or not os.path.isfile(p):
+                    return fail("E_PKG_MISSING", {"name": n})
+        elif n == "govless-xui":
+            g = gopack_json(cdir("govless")) or {}
+            dep = None
+            for d in g.get("deps") or []:
+                if isinstance(d, dict) and d.get("name") == "govless-xui":
+                    dep = d
+            if dep is None or not isinstance(dep.get("asset"), str) or not isinstance(dep.get("sha256"), dict):
+                return fail("E_PKG_CHECKSUM", {"name": n})
+            asset = dep["asset"].replace("{arch}", arch)
+            want = dep["sha256"].get(arch)
+            if not re.match(r"\A[A-Za-z0-9._-]{1,128}\Z", asset):
+                return fail("E_PKG_CHECKSUM", {"name": n})
+            p = os.path.join(cdir(n), asset)
+            if os.path.islink(p) or not os.path.isfile(p):
+                return fail("E_PKG_MISSING", {"name": n})
+            if not isinstance(want, str) or sha_file(p) != want:
+                return fail("E_PKG_CHECKSUM", {"name": n})
+    for pr in o["products"]:
+        n = pr["id"]
+        got = comps[n]["version"]
+        if got != pr["version"]:
+            return fail("E_PKG_VERSION", {"name": n, "want": pr["version"], "got": got})
+        g = gopack_json(cdir(n))
+        if g.get("version") != pr["version"]:
+            gv = g.get("version") if isinstance(g.get("version"), str) and COMP_RE.match(g.get("version")) else None
+            return fail("E_PKG_VERSION", {"name": n, "want": pr["version"], "got": gv})
+    g = gopack_json(cdir("goinstaller"))
+    if g.get("version") != comps["goinstaller"]["version"]:
+        gv = g.get("version") if isinstance(g.get("version"), str) and COMP_RE.match(g.get("version")) else None
+        return fail("E_PKG_VERSION", {"name": "goinstaller", "want": comps["goinstaller"]["version"], "got": gv})
+    for pr in o["products"]:
+        g = gopack_json(cdir(pr["id"]))
+        if not isinstance(g.get("contract"), list) or 1 not in g["contract"]:
+            return fail("E_UNSUPPORTED", {"product": pr["id"], "what": "contract"})
+        if not isinstance(g.get("modes"), list) or pr["mode"] not in g["modes"]:
+            return fail("E_UNSUPPORTED", {"product": pr["id"], "what": "mode:" + pr["mode"]})
+        if any(u["family"] == 6 for u in pr["users"]) and "family6" not in (g.get("features") or []):
+            return fail("E_UNSUPPORTED", {"product": pr["id"], "what": "feature:family6"})
+    # Ветка goInstaller из манифеста — запомнит шаг self (1.3.1): ручной
+    # `goinstall --self-update` на ноде останется в ней. Только три имени.
+    r = comps["goinstaller"]["ref"]
+    say("ok", r if r in ("main", "dev", "test") else "-")
+    return 0
+
+
+# ── DNS (п. 19) ─────────────────────────────────────────────────────────
+def resolve(name, fam, fx):
+    if fx is not None:
+        r = fx.get(name, {}).get("A" if fam == socket.AF_INET else "AAAA", [])
+        return sorted(set(r))
+    def alarm(*_a):
+        raise TimeoutError()
+    signal.signal(signal.SIGALRM, alarm)
+    signal.alarm(20)
+    try:
+        # Полное имя с точкой: без неё resolver дописывает поиск (search из
+        # resolv.conf или хвост hostname вида «node.com») и на «нет AAAA»
+        # отвечает чужим domain.com.com — ложный E_DNS_MISMATCH (17.11).
+        res = socket.getaddrinfo(name.rstrip(".") + ".", None, fam, socket.SOCK_STREAM)
+    except (socket.gaierror, TimeoutError, OSError):
+        return []
+    finally:
+        signal.alarm(0)
+    out = set()
+    for r in res:
+        a = r[4][0].split("%")[0]
+        if fam == socket.AF_INET6:
+            a = str(ipaddress.IPv6Address(a))
+        out.add(a)
+    return sorted(out)
+
+
+def cmd_dns(wd, fixture):
+    o = load_parsed(wd)["payload"]
+    fx = None
+    if fixture:
+        fx = read_small_json(fixture) or {}
+    for pr in o["products"]:
+        d = pr["domain"]
+        if d is None:
+            continue
+        a = resolve(d, socket.AF_INET, fx)
+        if not a:
+            return dns_fail(wd, "E_DNS_NO_RECORD", {"domain": d, "type": "A"})
+        if a != [o["node"]["addr4"]]:
+            return dns_fail(wd, "E_DNS_MISMATCH", {"domain": d, "type": "A", "got": a, "want": o["node"]["addr4"]})
+        aaaa = resolve(d, socket.AF_INET6, fx)
+        if aaaa and aaaa != [o["node"]["addr6"]]:
+            return dns_fail(wd, "E_DNS_MISMATCH", {"domain": d, "type": "AAAA", "got": aaaa, "want": o["node"]["addr6"]})
+    say("ok")
+    return 0
+
+
+def dns_fail(wd, code, detail):
+    with open(os.path.join(wd, "detail.json"), "w") as f:
+        f.write(jdump(detail))
+    say("error", code)
+    return 0
+
+
+# ── реестр портов К11.2 ─────────────────────────────────────────────────
+ROLES = ("awg", "vless", "site", "acme", "panel", "sub", "pages", "mcp", "api", "ssh-hop")
+
+
+def cmd_reg(d):
+    """Строки «proto port bind owner role note» из /etc/go-ports.d/*.json; кривой файл пропускается."""
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return 0
+    for n in names:
+        m = re.match(r"\A([a-z0-9][a-z0-9-]{0,31})\.json\Z", n)
+        if not m:
+            continue
+        o = read_small_json(os.path.join(d, n), 1 << 18)
+        if o is None or o.get("owner") != m.group(1) or not isinstance(o.get("ports"), list):
+            continue
+        for p in o["ports"]:
+            if not isinstance(p, dict) or p.get("proto") not in ("tcp", "udp") or not irange(1, 65535)(p.get("port")):
+                continue
+            b = p.get("bind") if p.get("bind") in ("public", "loopback") else "public"
+            role = p.get("role") if p.get("role") in ROLES else "-"
+            note = p.get("note") if isinstance(p.get("note"), str) and re.match(r"\A[A-Za-z0-9._-]{1,32}\Z", p["note"]) else "-"
+            say(p["proto"], p["port"], b, o["owner"], role, note)
+    return 0
+
+
+# ── задание продукту К8 и его результат К9.1 ────────────────────────────
+def cmd_task(wd, i, pd):
+    o = load_parsed(wd)["payload"]
+    t = {"contract": o["v"], "iid": o["iid"], "lang": o["lang"], "node": o["node"], "pkg_dir": pd,
+         "product": o["products"][int(i)]}
+    sys.stdout.write(jdump(t) + "\n")
+    return 0
+
+
+def last_line(path, limit=256 * 1024):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 4 * limit))
+            raw = f.read()
+    except OSError:
+        return None
+    lines = [l for l in raw.split(b"\n") if l.strip()]
+    if not lines or len(lines[-1]) > limit:
+        return None
+    try:
+        return lines[-1].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+CODE_RE = re.compile(r"\A(OK|[EW]_[A-Z0-9_]{1,40})\Z")
+
+
+def prod_result_ok(r, task):
+    want = {"contract", "iid", "id", "status", "code", "message", "detail", "changed", "replayed", "version", "ref",
+            "mode", "domain", "ports", "exits", "access", "warnings"}
+    if not isinstance(r, dict) or set(r) != want:
+        return False
+    p = task["product"]
+    if r["contract"] != 1 or not is_int(r["contract"]) or r["iid"] != task["iid"] or r["id"] != p["id"]:
+        return False
+    if r["status"] not in ("ok", "refused", "failed") or not (isinstance(r["code"], str) and CODE_RE.match(r["code"])):
+        return False
+    if (r["status"] == "ok") != (r["code"] == "OK"):
+        return False
+    if not isinstance(r["message"], str) or not isinstance(r["detail"], dict):
+        return False
+    if not is_bool(r["changed"]) or not is_bool(r["replayed"]):
+        return False
+    for k in ("ports", "exits", "access", "warnings"):
+        if not isinstance(r[k], list):
+            return False
+    for pt in r["ports"]:
+        if not isinstance(pt, dict) or set(pt) != {"proto", "port", "bind", "role", "note"}:
+            return False
+        if pt["proto"] not in ("tcp", "udp") or not irange(1, 65535)(pt["port"]) or pt["bind"] not in ("public", "loopback"):
+            return False
+        if pt["role"] not in ROLES or not rx(r"[A-Za-z0-9._-]{0,32}")(pt["note"]):
+            return False
+    for w in r["warnings"]:
+        if not isinstance(w, dict) or not (isinstance(w.get("code"), str) and w["code"].startswith("W_")):
+            return False
+    if r["status"] == "ok":
+        us = p["users"]
+        if len(r["exits"]) != len(us):
+            return False
+        for e, u in zip(r["exits"], us):
+            if not isinstance(e, dict) or e.get("name") != u["name"] or e.get("family") != u["family"]:
+                return False
+            if not isinstance(e.get("key"), str) or not e["key"]:
+                return False
+    elif r["exits"]:
+        return False
+    return True
+
+
+def cmd_prodres(outfile, taskfile, dest):
+    """Последняя строка stdout продукта → проверенный результат К9.1 в dest. stdout: status code."""
+    with open(taskfile) as f:
+        task = json.load(f)
+    line = last_line(outfile)
+    try:
+        r = strict_load(line) if line else None
+    except Exception:
+        r = None
+    if not prod_result_ok(r, task):
+        say("invalid", "-")
+        return 0
+    with open(dest, "w") as f:
+        f.write(jdump(r))
+    say(r["status"], r["code"])
+    with open(dest + ".detail", "w") as f:
+        f.write(jdump(r["detail"]))
+    return 0
+
+
+def cmd_pstep(path):
+    """Шаг из detail результата продукта для E_INSTALL_FAILED (К0 п. 11):
+    строка ^[a-z0-9:_-]{1,32}$ (как у продукта: profile:awg2), иначе install."""
+    d = opt_json(path)
+    st = d.get("step") if isinstance(d, dict) else None
+    say(st if isinstance(st, str) and re.match(r"\A[a-z0-9:_-]{1,32}\Z", st) else "install")
+    return 0
+
+
+def cmd_rbagain(path, root=""):
+    """Сохранённый итог отката — заново, с changed:false (повтор ничего не меняет);
+    из W_LEFT — без каталогов и файлов, которых уже нет (Н-42)."""
+    r = read_small_json(path, 262144)
+    if r is None or r.get("status") != "ok":
+        return 1
+    r["changed"] = False
+    ws = []
+    for w in r.get("warnings") if isinstance(r.get("warnings"), list) else []:
+        if isinstance(w, dict) and w.get("code") == "W_LEFT" and isinstance(w.get("detail"), dict):
+            left = w["detail"].get("left")
+            if isinstance(left, list):
+                left = left_live(left, root)
+                if not left:
+                    continue
+                w["detail"]["left"] = left
+        ws.append(w)
+    if isinstance(r.get("warnings"), list):
+        r["warnings"] = ws
+    sys.stdout.write(jdump(r) + "\n")
+    return 0
+
+
+def cmd_pports(path):
+    """Порты из проверенного результата продукта: «proto port»."""
+    r = opt_json(path) or {}
+    for p in r.get("ports") or []:
+        if isinstance(p, dict) and p.get("proto") in ("tcp", "udp") and irange(1, 65535)(p.get("port")):
+            say(p["proto"], p["port"])
+    return 0
+
+
+def left_strs(v):
+    """Строки left продукта как есть (К0 п. 10): вид не разбирается, только
+    строка без управляющих знаков разумной длины."""
+    out = []
+    if isinstance(v, list):
+        for x in v:
+            if (isinstance(x, str) and 0 < len(x) <= 1024
+                    and not any(ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 or c in "\u2028\u2029" for c in x)):
+                out.append(x)
+    return out[:512]
+
+
+def cmd_rbres(outfile, iid, pid, wd, rc="0"):
+    """Ответ key-rollback: «ok|notours|fail <changed 0|1>»; W_LEFT — в wd/warnings.json,
+    строки left отказа — в wd/rbleft по одной. ok — только status ok и rc 0: rc 5 —
+    откат неполный. Ответа не разобрать — changed 1: продукт мог успеть что-то снять."""
+    line = last_line(outfile)
+    try:
+        r = strict_load(line) if line else None
+    except Exception:
+        r = None
+    if not isinstance(r, dict) or r.get("contract") != 1 or r.get("iid") != iid or r.get("id") != pid:
+        say("fail", 1)
+        return 0
+    ch = 0 if r.get("changed") is False else 1
+    if r.get("status") == "refused":
+        say("notours" if r.get("code") == "E_IID_CONFLICT" else "fail", ch)
+        return 0
+    for w in r.get("warnings") or []:
+        if isinstance(w, dict) and w.get("code") == "W_LEFT":
+            add_warning(wd, w)
+    if r.get("status") == "ok" and rc == "0":
+        say("ok", ch)
+        return 0
+    if isinstance(r.get("detail"), dict):
+        left = left_strs(r["detail"].get("left"))
+        if left:
+            with open(os.path.join(wd, "rbleft"), "w") as f:
+                f.write("".join(x + "\n" for x in left))
+    say("fail", ch)
+    return 0
+
+
+def cmd_prodwleft(wd):
+    """W_LEFT из итогов key-install продуктов (сбой, продукт снял себя сам) — в общий."""
+    i = 0
+    while os.path.exists(os.path.join(wd, "prod%d.json" % i)):
+        r = opt_json(os.path.join(wd, "prod%d.json" % i)) or {}
+        for w in r.get("warnings") or []:
+            if isinstance(w, dict) and w.get("code") == "W_LEFT":
+                add_warning(wd, w)
+        i += 1
+    return 0
+
+
+def cmd_leftdetail(src, dest):
+    """Строки left (по одной) → {"left": [...]} без повторов, в порядке появления."""
+    left, seen = [], set()
+    with open(src, encoding="utf-8", errors="replace") as f:
+        for x in f.read().split("\n"):
+            if x and x not in seen and len(left) < 1024:
+                seen.add(x); left.append(x)
+    with open(dest, "w") as f:
+        f.write(jdump({"left": left}))
+    return 0
+
+
+def wleft_items(w):
+    """Строки left записи W_LEFT продукта; в w_left.json — сами строки."""
+    if isinstance(w, str):
+        return [w]
+    if isinstance(w, dict) and w.get("code") == "W_LEFT" and isinstance(w.get("detail"), dict):
+        v = w["detail"].get("left")
+        return v if isinstance(v, list) else []
+    return []
+
+
+def left_live(left, root):
+    """Строки left без dir:/file:, которых на диске уже нет (Н-42): W_LEFT —
+    то, что осталось сейчас. Путь не абсолютный или не проверить — строка
+    остаётся как есть. root — корень ФС набора, на ноде пусто."""
+    out = []
+    for x in left:
+        if isinstance(x, str):
+            k, _, p = x.partition(":")
+            if k in ("dir", "file") and p.startswith("/"):
+                try:
+                    if not os.path.lexists(root + p):
+                        continue
+                except Exception:
+                    pass
+        out.append(x)
+    return out
+
+
+def cmd_wleft(store, wd, root=""):
+    """W_LEFT продуктов — одной записью, строки без повторов (Н-23). Строки
+    копятся в w_left.json каталога установки за все попытки этого iid (Н-18,
+    Н-22): список знает только продукт, а на повторном откате он уже снят.
+    Каталоги и файлы, которых на диске уже нет, отбрасываются (Н-42)."""
+    p = os.path.join(wd, "warnings.json")
+    cur = read_small_json_list(p)
+    try:
+        with open(store, "rb") as f:
+            raw = f.read(65537)
+        old = strict_load(raw.decode("utf-8")) if len(raw) <= 65536 else []
+    except Exception:
+        old = []
+    if not isinstance(old, list):
+        old = []
+    left, seen, size = [], set(), 0
+    for w in old + [w for w in cur if isinstance(w, dict) and w.get("code") == "W_LEFT"]:
+        for x in wleft_items(w):
+            if (not left_strs([x]) or x in seen
+                    or len(left) >= 512 or size + len(jdump(x)) + 1 > 32768):
+                continue
+            seen.add(x); left.append(x); size += len(jdump(x)) + 1
+    left = left_live(left, root)
+    if left or os.path.exists(store):
+        tmp = store + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(jdump(left))
+        os.replace(tmp, store)
+    rest = [w for w in cur if not (isinstance(w, dict) and w.get("code") == "W_LEFT")]
+    if left:
+        rest.append({"code": "W_LEFT", "message": WMSG["W_LEFT"][0 if cur_lang(wd) == "ru" else 1],
+                     "detail": {"left": left}})
+    if rest or os.path.exists(p):
+        with open(p, "w") as f:
+            f.write(jdump(rest))
+    return 0
+
+
+def add_warning(wd, w):
+    p = os.path.join(wd, "warnings.json")
+    cur = read_small_json_list(p)
+    clean = {"code": w["code"], "message": w.get("message") if isinstance(w.get("message"), str) else "",
+             "detail": w.get("detail") if isinstance(w.get("detail"), dict) else {}}
+    cur.append(clean)
+    with open(p, "w") as f:
+        f.write(jdump(cur))
+
+
+def read_small_json_list(p):
+    try:
+        with open(p) as f:
+            o = json.load(f)
+        return o if isinstance(o, list) else []
+    except Exception:
+        return []
+
+
+def cmd_warn(wd, code, *detail):
+    lang = cur_lang(wd)
+    add_warning(wd, {"code": code, "message": WMSG.get(code, ("", ""))[0 if lang == "ru" else 1],
+                     "detail": parse_detail(detail)})
+    return 0
+
+
+# ── журнал установки ────────────────────────────────────────────────────
+def cmd_jread(path):
+    j = read_small_json(path)
+    if j is None:
+        say("none")
+        return 0
+    s = j.get("self") or {}
+    say("self", int(s.get("existed") is True), int(s.get("put") is True))
+    sh = j.get("shield") or {}
+    say("shield", int(sh.get("before") is True), int(sh.get("done") is True), int(sh.get("dir_existed") is True))
+    for a in sh.get("added") or []:
+        if isinstance(a, str) and re.match(r"\A[0-9a-f.:/]{3,49}\Z", a):
+            say("added", a)
+    for p in j.get("products") or []:
+        if p in ("goamnezia", "govless"):
+            say("product", p)
+    for x in j.get("ports") or []:
+        if isinstance(x, str) and re.match(r"\A(goamnezia|govless)/(tcp|udp)/[0-9]{1,5}\Z", x):
+            say("port", x)
+    if j.get("lang") in ("ru", "en"):
+        say("lang", j["lang"])
+    pk = j.get("pkg")
+    if (isinstance(pk, str) and len(pk) <= 4000 and re.match(r"\A/[A-Za-z0-9._/-]+\Z", pk)
+            and not any(x in (".", "..") for x in pk.split("/"))):
+        say("pkg", pk)
+    for x in j.get("trees") or []:
+        m = re.match(r"\A(goamnezia|govless)/([A-Za-z0-9._-]{1,32})/([0-9a-f]{64})\Z", x) if isinstance(x, str) else None
+        if m:
+            say("tree", m.group(1), m.group(2), m.group(3))
+    return 0
+
+
+# ── итог К9.2 ───────────────────────────────────────────────────────────
+MSG = {
+    "OK": ("Готово.", "Done."),
+    "E_USAGE": ("Неверный вызов.", "Wrong call."),
+    "E_KEY_TOO_LONG": ("Ключ установки длиннее {max} знаков.", "The install key is longer than {max} characters."),
+    "E_KEY_FORMAT": ("Это не ключ установки.", "This is not an install key."),
+    "E_KEY_VERSION": ("Версия ключа установки {got} не поддерживается: обновите goInstaller.", "Install key version {got} is not supported: update goInstaller."),
+    "E_KEY_CHECKSUM": ("Ключ установки повреждён: сумма не сходится.", "The install key is damaged: the checksum does not match."),
+    "E_KEY_FIELD_UNKNOWN": ("В ключе установки неизвестное поле {path}.", "The install key has an unknown field {path}."),
+    "E_KEY_FIELD_MISSING": ("В ключе установки нет поля {path}.", "The install key lacks the field {path}."),
+    "E_KEY_FIELD_VALUE": ("В ключе установки недопустимое значение {path}.", "The install key has an invalid value at {path}."),
+    "E_KEY_COMBINATION": ("Поля ключа установки не сочетаются ({rule}).", "The install key fields do not fit together ({rule})."),
+    "E_TERMS_REQUIRED": ("Условия {product} не приняты.", "The terms of {product} are not accepted."),
+    "E_TAG_EXPIRED": ("Срок ключа установки истёк — соберите новый.", "The install key has expired — build a new one."),
+    "E_IID_CONFLICT": ("Установка {iid} уже была с другим ключом.", "Install {iid} already ran with another key."),
+    "E_NOT_ROOT": ("Нужен root.", "Root is required."),
+    "E_OS_UNSUPPORTED": ("Система {os} не поддерживается: нужна Ubuntu 24.04+ или Debian 12+.", "{os} is not supported: Ubuntu 24.04+ or Debian 12+ is required."),
+    "E_ARCH_UNSUPPORTED": ("Архитектура {arch} не поддерживается: нужна amd64.", "Architecture {arch} is not supported: amd64 is required."),
+    "E_MEM_LOW": ("Памяти {mem_mb} МБ, нужно не меньше 2 ГБ.", "{mem_mb} MB of memory, at least 2 GB is required."),
+    "E_DISK_LOW": ("Свободно {free_mb} МБ, нужно не меньше {min_mb} МБ.", "{free_mb} MB free, at least {min_mb} MB is required."),
+    "E_PKG_MISSING": ("В пакете нет {name}.", "The package lacks {name}."),
+    "E_PKG_CHECKSUM": ("Сумма {name} в пакете не сходится.", "The checksum of {name} in the package does not match."),
+    "E_PKG_VERSION": ("В пакете {name} версии {got}, а нужна {want}.", "The package has {name} {got}, {want} is required."),
+    "E_UNSUPPORTED": ("Эта версия {product} не умеет {what}.", "This version of {product} cannot do {what}."),
+    "E_PRODUCT_PRESENT": ("{product} уже стоит на сервере — не трогаю.", "{product} is already installed — leaving it alone."),
+    "E_PRODUCT_MISSING": ("{product} не установлен на сервере.", "{product} is not installed on the server."),
+    "E_PORT_BUSY": ("Порт {proto} {port} занят ({holder}) — {product} не встанет.", "Port {proto} {port} is busy ({holder}) — {product} cannot install."),
+    "E_DNS_NO_RECORD": ("У {domain} нет записи A.", "{domain} has no A record."),
+    "E_DNS_MISMATCH": ("Запись {type} у {domain} ведёт не на этот сервер.", "The {type} record of {domain} does not point to this server."),
+    "E_ROLLBACK_PENDING": ("Сначала завершите откат установки {iid}.", "Finish the rollback of install {iid} first."),
+    "E_BUSY": ("Идёт другая установка — повторите позже.", "Another install is running — try again later."),
+    "E_SHIELD_FAILED": ("Защита от сканеров не включилась.", "Scanner protection did not turn on."),
+    "E_INSTALL_FAILED": ("{product} не встал.", "{product} did not install."),
+    "E_TIMEOUT": ("{product} не уложился в срок.", "{product} did not finish in time."),
+    "E_ROLLBACK_FAILED": ("Откат не довёл сервер до исходного состояния.", "The rollback did not bring the server back to its original state."),
+    "E_INTERNAL": ("Внутренняя ошибка goInstaller.", "goInstaller internal error."),
+}
+WMSG = {
+    "W_SHIELD_KEPT": ("Защита уже стояла: её настройки не менялись, добавлены только исключения.", "The protection was already there: its settings are unchanged, only the exclusions are added."),
+    "W_LEFT": ("После отката остались пакеты и образы: ими могут пользоваться другие программы.",
+               "Packages and images were left after the rollback: other programs may use them."),
+    "W_INSTALLER_KEPT": ("На сервере goinstall новее, чем в пакете, — оставлен он.", "The server's goinstall is newer than the package's — it is kept."),
+}
+RC = {"OK": 0, "E_USAGE": 64, "E_BUSY": 75, "E_INTERNAL": 1}
+RC2 = ("E_KEY_TOO_LONG", "E_KEY_FORMAT", "E_KEY_VERSION", "E_KEY_CHECKSUM", "E_KEY_FIELD_UNKNOWN",
+       "E_KEY_FIELD_MISSING", "E_KEY_FIELD_VALUE", "E_KEY_COMBINATION", "E_TERMS_REQUIRED", "E_TAG_EXPIRED",
+       "E_IID_CONFLICT", "E_CONTRACT_VERSION")
+FAILED = ("E_SHIELD_FAILED", "E_INSTALL_FAILED", "E_TIMEOUT", "E_ROLLBACK_FAILED")
+
+
+def parse_detail(toks):
+    d = {}
+    for t in toks:
+        m = re.match(r"\A([a-z_]{1,16})([=#@])(.*)\Z", t, re.S)
+        if not m:
+            continue
+        k, op, v = m.groups()
+        if op == "=":
+            d[k] = v
+        elif op == "#":
+            d[k] = int(v)
+        else:
+            d[k] = json.loads(v)
+    return d
+
+
+def cur_lang(wd):
+    p = os.path.join(wd, "parsed.json")
+    try:
+        with open(p) as f:
+            l = json.load(f).get("lang")
+        if l in ("ru", "en"):
+            return l
+    except Exception:
+        pass
+    try:
+        with open(os.path.join(wd, "lang")) as f:
+            l = f.read().strip()
+        if l in ("ru", "en"):
+            return l
+    except Exception:
+        pass
+    return "ru"
+
+
+def opt_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def cmd_emit(wd, version, code, changed, rolled, replayed, rfile, *detail):
+    lang = cur_lang(wd)
+    det = parse_detail(detail)
+    df = os.path.join(wd, "detail.json")
+    if not det and os.path.exists(df):
+        det = opt_json(df) or {}
+    if code in RC:
+        rc = RC[code]
+    elif code in RC2:
+        rc = 2
+    elif code in FAILED:
+        rc = 4 if rolled == "1" else 5
+    else:
+        rc = 3
+    status = "ok" if code == "OK" else ("failed" if code in FAILED or code == "E_INTERNAL" else "refused")
+    parsed = opt_json(os.path.join(wd, "parsed.json")) or {}
+    iid = parsed.get("iid")
+    tag = parsed.get("tag")
+    if iid is None:
+        try:
+            with open(os.path.join(wd, "iid")) as f:
+                x = f.read().strip()
+            if re.match(r"\A[0-9a-f]{16}\Z", x):
+                iid = x
+        except OSError:
+            pass
+    tmpl = MSG.get(code, MSG["E_INTERNAL"])[0 if lang == "ru" else 1]
+    try:
+        msg = tmpl.format(**{k: (", ".join(map(str, v)) if isinstance(v, list) else ("?" if v is None else v)) for k, v in det.items()})
+    except (KeyError, IndexError, ValueError):
+        msg = tmpl.split("{")[0].rstrip(" ,(") or tmpl
+    prods = []
+    i = 0
+    while os.path.exists(os.path.join(wd, "prod%d.json" % i)):
+        prods.append(opt_json(os.path.join(wd, "prod%d.json" % i)))
+        i += 1
+    res = {"contract": 1, "iid": iid, "status": status, "code": code, "message": msg, "detail": det,
+           "changed": changed == "1", "rolled_back": rolled == "1", "replayed": replayed == "1",
+           "bind": {"tag": tag} if tag else None,
+           "installer": {"id": "goinstaller", "version": version},
+           "node": opt_json(os.path.join(wd, "node.json")),
+           "shield": opt_json(os.path.join(wd, "shield.json")) if status == "ok" else None,
+           "products": [p for p in prods if p is not None],
+           "warnings": read_small_json_list(os.path.join(wd, "warnings.json"))}
+    line = jdump(res)
+    if rfile != "-":
+        brief = {"contract": 1, "iid": iid, "status": status, "code": code}
+        try:
+            d = os.path.dirname(rfile) or "."
+            tmp = os.path.join(d, ".%s.%d.tmp" % (os.path.basename(rfile), os.getpid()))
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(line + "\n")
+            os.replace(tmp, rfile)
+        except OSError:
+            brief["status"], brief["code"] = "failed", "E_INTERNAL"
+            sys.stdout.write(jdump(brief) + "\n")
+            return 1
+        sys.stdout.write(jdump(brief) + "\n")
+    else:
+        sys.stdout.write(line + "\n")
+    with open(os.path.join(wd, "emitted.json"), "w") as f:
+        f.write(line)
+    return rc
+
+
+# ── машинный вывод К7.3 ─────────────────────────────────────────────────
+def cmd_listjson(*rows):
+    out = []
+    for r in rows:
+        pid, inst, ver, ref, mode = r.split("|")
+        out.append({"id": pid, "installed": inst == "1", "version": ver or None, "ref": ref or None, "mode": mode or None})
+    sys.stdout.write(jdump({"contract": 1, "products": out}) + "\n")
+    return 0
+
+
+def cmd_portsjson(path):
+    out, seen = [], set()
+    with open(path) as f:
+        for l in f:
+            p = l.rstrip("\n").split("|")
+            if len(p) != 7:
+                continue
+            proto, port, bnd, owner, holder, role, note = p
+            k = (proto, port, bnd, owner, holder)
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append({"proto": proto, "port": int(port), "bind": bnd, "owner": owner, "holder": holder,
+                        "role": None if role == "-" else role, "note": None if note == "-" else note})
+    sys.stdout.write(jdump({"contract": 1, "ports": out}) + "\n")
+    return 0
+
+
+# ── выходы на стоящем продукте (U1, U1.1) ───────────────────────────────
+def u_rc(code):
+    if code in RC:
+        return RC[code]
+    if code in RC2:
+        return 2
+    return 5 if code in FAILED else 3
+
+
+def cmd_uemit(wd, code, *detail):
+    det = parse_detail(detail)
+    tmpl = MSG.get(code, MSG["E_INTERNAL"])[0 if cur_lang(wd) == "ru" else 1]
+    try:
+        msg = tmpl.format(**det)
+    except (KeyError, IndexError, ValueError):
+        msg = tmpl.split("{")[0].rstrip(" ,(") or tmpl
+    sys.stdout.write(jdump({"ok": False, "code": code, "message": msg, "detail": det}) + "\n")
+    return u_rc(code)
+
+
+CAP_RE = re.compile(r"\A[a-z0-9-]{1,32}\Z")
+
+
+def caps_of(pid, dirs):
+    """caps из gopack.json первого каталога, где он есть; чужая форма — []."""
+    for d in dirs:
+        o = read_small_json(os.path.join(d, "gopack.json"))
+        if o is None:
+            continue
+        c = o.get("caps")
+        if (o.get("gopack") != 1 or o.get("id") != pid or not isinstance(c, list) or len(c) > 16
+                or not all(isinstance(x, str) and CAP_RE.match(x) for x in c)):
+            return []
+        return c
+    return []
+
+
+def pub_addrs(lst):
+    """Публичные адреса: без повторов, сначала IPv4, потом IPv6, не больше 32."""
+    v4, v6, seen = [], [], set()
+    for a in lst:
+        try:
+            ip = ipaddress.ip_address(a)
+        except ValueError:
+            continue
+        if not ip.is_global or ip in seen:
+            continue
+        seen.add(ip)
+        (v4 if ip.version == 4 else v6).append({"family": ip.version, "addr": str(ip)})
+    return (v4 + v6)[:32]
+
+
+def cmd_ucaps(version, *toks):
+    addrs, prods, dirs, cur = [], {}, {}, None
+    for t in toks:
+        k, _, v = t.partition("=")
+        if k == "a":
+            addrs.append(v)
+        elif k == "p":
+            cur, ver, mode = v.split("|")
+            prods[cur] = {"version": ver or None, "mode": mode or None}
+            dirs[cur] = []
+        elif k == "d" and cur:
+            dirs[cur].append(v)
+    for pid in prods:
+        prods[pid]["caps"] = caps_of(pid, dirs[pid])
+    sys.stdout.write(jdump({"ok": True, "goinstaller": version, "addrs": pub_addrs(addrs), "products": prods}) + "\n")
+    return 0
+
+
+def cmd_uout(path, codefile):
+    """Ответ продукта: одна строка JSON-объекта до 64 КиБ — в stdout как есть."""
+    def bad(_x):
+        raise Fail()
+    with open(path, "rb") as f:
+        raw = f.read(65536 + 2)
+    if raw.endswith(b"\n"):
+        raw = raw[:-1]
+    if not raw or len(raw) > 65536 or b"\n" in raw:
+        return 1
+    s = raw.decode("utf-8")
+    o = json.loads(s, parse_constant=bad)
+    if not isinstance(o, dict):
+        return 1
+    c = o.get("code")
+    if not (isinstance(c, str) and CODE_RE.match(c)):
+        c = "OK" if o.get("ok") is True else "-"
+    with open(codefile, "w") as f:
+        f.write(c + "\n")
+    sys.stdout.write(s + "\n")
+    return 0
+
+
+def main(argv):
+    cmd, a = argv[0], argv[1:]
+    fn = {"parse": cmd_parse, "state": cmd_state, "pkg": lambda wd, pd, arch, *sf: cmd_pkg(wd, pd, arch, sf),
+          "dns": cmd_dns, "reg": cmd_reg, "task": cmd_task, "prodres": cmd_prodres, "rbres": cmd_rbres, "pports": cmd_pports, "rbagain": cmd_rbagain, "wleft": cmd_wleft,
+          "prodwleft": cmd_prodwleft, "leftdetail": cmd_leftdetail, "pstep": cmd_pstep,
+          "treesha": cmd_treesha, "treeok": cmd_treeok,
+          "warn": cmd_warn, "jread": cmd_jread, "emit": cmd_emit, "listjson": cmd_listjson,
+          "portsjson": cmd_portsjson, "uemit": cmd_uemit, "ucaps": cmd_ucaps, "uout": cmd_uout}[cmd]
+    return fn(*a)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except SystemExit:
+        raise
+    except Exception:
+        sys.exit(70)
+IKPY
+}
+
 main() {
     case "${1:-}" in
         -v|--version) echo "goInstaller ${GOINST_VERSION}"; exit 0 ;;
@@ -15358,6 +20414,10 @@ main() {
         # Ход обновления при входе по SSH (временный скрипт входа): из
         # состояния, без сети и без проверок, как --motd.
         --os-upgrade) if [ "${2:-}" = status ] && [ "${3:-}" = --short ]; then osup_short; exit 0; fi ;;
+        # Установка по ключу установки (узел Kaskad, без терминала): до языка,
+        # проверок ОС и root, ключа GitHub и self_install — всё это идёт по
+        # порядку К4 внутри и отвечает JSON, а не текстом.
+        --install-key) shift; ik_main "$@"; exit $? ;;
     esac
 
     # Язык — первым экраном, до любых проверок: всё дальнейшее, включая
@@ -15395,9 +20455,11 @@ main() {
     token_load || true
 
     case "${1:-}" in
-        --list) list_products; exit 0 ;;
-        --ports) show_ports; exit 0 ;;
+        --list) if [ "${2:-}" = --json ]; then list_json; exit $?; fi; list_products; exit 0 ;;
+        --ports) if [ "${2:-}" = --json ]; then ports_json; exit $?; fi; show_ports; exit 0 ;;
         --versions) show_versions; exit 0 ;;
+        # Без слова — в своей ветке (запомненной, иначе main); со словом —
+        # переход на названную ветку, она и запоминается.
         --self-update) self_update "${2:-}"; exit $? ;;
         --watch) os_detect; shield_sync; summary_watch; exit 0 ;;
         --net) reattach_tty; net_mtu_offer force; exit $? ;;
@@ -15448,10 +20510,10 @@ main() {
             # Имя ветки (main, dev…) — ветка, прочее остаётся прежним «режимом»
             # без смысла: `--install gokaskad pro` работал и раньше. Сверка
             # ветки — после опроса GitHub: в кеше сервера мог остаться список
-            # без dev, а запасной `main dev` есть не у всех.
+            # без dev, а запасной список — только main и ветка стоящего.
             local im="${3:-}" ir="${4:-}"
             if ! prod_has_modes "$2" && [ -n "$im" ] && [ -z "$ir" ]; then
-                if [[ "$im" =~ ^(main|master|dev|develop)$ ]] || ref_arg_known "$2" "$im"; then ir="$im"; im=""; fi
+                if [[ "$im" =~ ^(main|master|test|dev|develop)$ ]] || ref_arg_known "$2" "$im"; then ir="$im"; im=""; fi
             fi
             mode_arg "$2" "$im" || exit 64
             osup_busy_refuse && exit 1
@@ -15462,7 +20524,25 @@ main() {
             free_takeover_note "$2"
             if [ -n "$im" ]; then MODE="$im"
             elif ! mode_resolve "$2"; then ask_mode "$2" || exit 1; fi
-            [ -n "$REF" ] || ask_ref "$2" || exit 1
+            # Ветка: названная в команде — согласие, вопроса нет. Не названа и
+            # терминала нет — стоящая или стабильная (ref_headless), молча на
+            # нестабильную не уходим. С терминалом — выбор человека, а на
+            # нестабильную ещё и вопрос с «Нет» по умолчанию.
+            if [ -z "$REF" ]; then
+                if [ -t 0 ]; then
+                    ask_ref "$2" || exit 1
+                    ref_change_say "$2" "$REF"
+                    if ref_risky "$2" "$REF"; then
+                        ref_risk_say "$REF"
+                        confirm "$(bi "Запустить установщик" "Launch the installer") $(prod_name "$2") — $(bi "ветка" "branch") ${REF}?" n || exit 1
+                    fi
+                else
+                    ref_headless "$2" || exit 64
+                    ref_change_say "$2" "$REF"
+                fi
+            else
+                ref_change_say "$2" "$REF"
+            fi
             preflight "$2" "$MODE"; local rc=$?
             if [ "$rc" -eq 1 ] && [ -z "${GOINST_FORCE:-}" ]; then exit 1; fi
             run_product_installer "$2"; rc=$?

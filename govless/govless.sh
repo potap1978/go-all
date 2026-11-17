@@ -16,6 +16,19 @@ set -euo pipefail
 
 # ── Resolve script directory ────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+# Install by install key: paths come from the environment in the tests only
+# The key install and its rollback remove files by these paths (rm -rf). Outside
+# the test mode — GOVLESS_KI_TEST=1 and not root — they are dropped before any
+# module reads them, so a stray variable cannot point a run at another place.
+for _ki_arg in "$@"; do
+    case "$_ki_arg" in --action=*)
+        if [ "${GOVLESS_KI_TEST:-}" != 1 ] || [ "${EUID:-0}" -eq 0 ]; then
+            unset GOVLESS_DIR GOVLESS_CONFIG GOVLESS_BACKUP_DIR GOVLESS_KI_STATE_DIR GOVLESS_PORTS_DIR \
+                  GOVLESS_KI_LOCK GOVLESS_INSTALL_DIR GOVLESS_SHORTCUT GOVLESS_KI_RUN GOVLESS_KI_LE_DIR \
+                  GOVLESS_KI_ACME_DIR GOVLESS_KI_LELOG_DIR GOVLESS_KI_LELIB_DIR GOVLESS_KI_NGINX_DEFAULT
+        fi ;;
+    esac
+done
 
 # ── Source modules ──────────────────────────────────────────────────────
 source "${SCRIPT_DIR}/lib/common.sh"
@@ -28,9 +41,17 @@ source "${SCRIPT_DIR}/lib/templates_catalog.sh"
 source "${SCRIPT_DIR}/lib/mode_switch.sh"
 source "${SCRIPT_DIR}/lib/egress.sh"
 source "${SCRIPT_DIR}/lib/migrate.sh"
+source "${SCRIPT_DIR}/lib/keyinstall.sh"
 
 # ── Cleanup trap ────────────────────────────────────────────────────────
 trap cleanup_temp_files EXIT
+# Install by install key (Kaskad exit node, contract v1)
+# Machine mode: task JSON on stdin, one result line on stdout, no terminal and
+# no menu. Before the root check — a non-root call gets E_NOT_ROOT as JSON.
+for _ki_arg in "$@"; do
+    case "$_ki_arg" in --action=*) keyinstall_main "$@"; exit $? ;; esac
+done
+unset _ki_arg
 
 # ── Root check ──────────────────────────────────────────────────────────
 if [ "$(id -u)" -ne 0 ]; then

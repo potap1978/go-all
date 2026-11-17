@@ -126,6 +126,9 @@ source "$LIB_DIR/website.sh"
 # Откат неудачного обновления (OPS-02): прежний код рядом кладёт bootstrap.sh, откатывает миграция.
 # shellcheck source=/dev/null
 [ -f "$LIB_DIR/update.sh" ]     && source "$LIB_DIR/update.sh"
+# Установка и откат по ключу goInstaller (key-install, key-rollback): задание — stdin, ответ — строка К9.1.
+# shellcheck source=/dev/null
+[ -f "$LIB_DIR/keyinstall.sh" ] && source "$LIB_DIR/keyinstall.sh"
 
 # ── Аварийный минимум ────────────────────────────────────────────────────────
 # `source` несуществующего файла при `set -uo pipefail` (без -e) НЕ прерывает
@@ -320,6 +323,14 @@ _server_ip() {
         [ "$ip" = "0.0.0.0" ] && ip=""
     fi
     printf '%s' "$ip"
+}
+# server_ip6 в status: публичный IPv6 этого сервера (2000::/3, не ULA и не link-local) — в JSON,
+# иначе null. По нему goInstaller и владелец видят, можно ли выдать ключ по IPv6 (user-key --endpoint=[IPv6]).
+_server_ip6_json() {
+    local a
+    type ga_site_own_ips6 >/dev/null 2>&1 || { printf 'null'; return 0; }
+    a=$(ga_site_own_ips6 2>/dev/null | grep -E '^[23][0-9a-f]{3}:[0-9a-f:]{1,34}$' | head -n 1)
+    if [ -n "$a" ]; then printf '"%s"' "$a"; else printf 'null'; fi
 }
 
 # Адрес, на который пришло SSH-подключение владельца: входящие на него доходят наверняка. На
@@ -9837,6 +9848,21 @@ _wipe_everything() {
     # сеть нового контейнера профиля сама (WRP-06: без этого warp-socks оставался в сети удалённого amnezia-awg2).
     if type docker_netdeps_stash >/dev/null 2>&1 && ! docker_netdeps_stash; then
         log_warning "$(_ui_w "$(tf se_wipe_netdeps_stash_failed "$(docker_netdeps_stash_dir)")")"
+    # Файл sites-enabled/default, который создала установка по ключу (Q13), — в архив, чтобы не осталось следов;
+    # только если он ещё не перенесён в архив при scalars (인터нет позволяет восстановить исходный файл).
+    local ndf ndc
+    if type ga_key_nginx_default_restore >/dev/null 2>&1 && ! ndf=$(ga_key_nginx_default_restore); then
+        ndc="$home/goamnezia-nginx-default-${ts}"
+        ( umask 077; cp -- "$GOAMNEZIA_DIR/.key-install.nginx-default" "$ndc" ) 2>/dev/null || ndc="$archive"
+        log_warning "$(_ui_w "$(tf se_wipe_nginx_default_left "$ndf" "$ndc" \
+            "${GOAMNEZIA_DIR#/}/.key-install.nginx-default")")"
+    fi
+    # Следы установки по ключу (R14-1, п11.2): два файла реестра /etc/go-ports.d, созданные ключом, удаляются.
+    local ktl
+    if type ga_key_wipe_traces >/dev/null 2>&1 && ! ktl=$(ga_key_wipe_traces); then
+        ktl=$(printf '%s\n' "$ktl" | paste -sd, - | sed 's/,/, /g')
+        log_warning "$(_ui_w "$(tf se_wipe_key_traces_left "$ktl")")"
+    fi
     fi
     # Стенд (GOAMNEZIA_WIPE_HOME): копии и контейнеры пройдены, остальное трогает машину — отрезано.
     if ga_dry; then
@@ -13477,6 +13503,7 @@ _action_dispatch_locked() {
                 "endpoint_host_gone=@json:${eh_gone}" "server_ip_change=@json:$(_server_ip_change_json)" \
                 "upstream=@json:$(_upstream_summary_json)")
             [ "$brief" = 1 ] || sf+=("endpoint_effective=$(_endpoint_effective "$sip")" "endpoint_auto=$(_endpoint_auto "$sip")")
+            [ "$brief" = 1 ] || sf+=("server_ip6=@json:$(_server_ip6_json)")
             sf+=("users=@json:$(_users_count)" "profiles=@json:$(_profiles_status_json)")
             # Линии на сервере (DUP-LINE-01) — и в brief: только config.json. lines_check — нет 2.0 (старые приложения
             # и Keenetic не подключатся), две одинаковые линии, «Переставить на 2.0»; free_lines — какая линия встанет
@@ -13698,6 +13725,13 @@ _action_dispatch_locked() {
         kmod-status|kmod-check|kmod-install|kmod-engine|kmod-remove)
             _require_fn ga_kmod_bridge || return 1
             ga_kmod_bridge "$name" || return $?
+            ;;
+
+        # Установка по ключу goInstaller, выдача и удаление выходов (key-user-add, key-user-del) идут мимо
+        # диспетчера: main() отдаёт их ga_key_main (lib/keyinstall.sh) до общего пути моста. Сюда вызов попадает,
+        # только если ga_key_main нет.
+        key-install|key-rollback|key-user-add|key-user-del)
+            _require_fn ga_key_main || return 1
             ;;
 
         # Починка пропавшего контейнера из копии состояния. Функция жила в
@@ -15237,6 +15271,17 @@ main() {
     # должны получить чистый JSON без баннера, меню и вопросов.
     for a in "$@"; do
         case "$a" in --action=*) has_action=1; action_name="${a#--action=}"; break ;; esac
+    # Установка по ключу goInstaller (lib/keyinstall.sh): свой договор — задание в stdin, ответ К9.1 одной строкой,
+    # код — К10. Исполняем сразу, до общих путей: опции и флаги —那些, что нужны early; общие шаги (preflight,
+    # init_dirs, мост) для ключа не нужны, а часть из них — интерактивна.
+    case "$action_name" in
+        key-install|key-rollback|key-user-add|key-user-del)
+            if type ga_key_main >/dev/null 2>&1; then
+                ga_key_main "$@"
+                exit $?
+            fi
+            ;;
+    esac
     done
     if [ "$has_action" = "1" ]; then
         # Мост обязан ответить JSON-ом даже на отказ окружения: вызывающий

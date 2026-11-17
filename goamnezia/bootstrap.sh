@@ -115,6 +115,7 @@ bs() {
             lay_failed)   echo "The new files did not fit (disk space?)." ;;
             lay_broken)   echo "The files broke off halfway — the previous version is back:" ;;
             lay_lost)     echo "The files broke off halfway and the previous version could not be put back. Repeat the install command." ;;
+            key_no_pkg)   echo "The goAmnezia pro package is incomplete: install.sh or lib next to bootstrap.sh is missing." ;;
             *)            echo "$key" ;;
         esac
     else
@@ -171,6 +172,7 @@ bs() {
             lay_failed)   echo "Файлы новой версии не легли (место на диске?)." ;;
             lay_broken)   echo "Раскладка оборвалась на полпути — возвращена прежняя версия:" ;;
             lay_lost)     echo "Раскладка оборвалась на полпути, и прежнюю версию вернуть не вышло. Повторите команду установки." ;;
+            key_no_pkg)   echo "Пакет goAmnezia pro неполный: рядом с bootstrap.sh нет install.sh или lib." ;;
             *)            echo "$key" ;;
         esac
     fi
@@ -191,6 +193,31 @@ bs_files() {
     fi
     printf '%s %s' "$n" "$(bs "$form")"
 }
+# ── Установка и откат по ключу goInstaller (К7.2) ───────────────────────────
+# goInstaller зовёт загрузчик из своего пакета: `GOAMNEZIA_LOCAL_TREE=<pkg_dir>/goamnezia … bash bootstrap.sh
+# --action=key-install --json`, задание — в stdin, ответ — строка К9.1 в stdout. Здесь нет ни GitHub, ни баннера,
+# ни перецепки stdin на терминал (она съела бы задание): код продукта — рядом, install.sh сам разложит его в
+# /opt/goamnezia (lib/keyinstall.sh). GOAMNEZIA_BS_LAYOUT_ONLY=1 — это keyinstall.sh зовёт загрузчик ради раскладки:
+# тогда путь обычный, а после раскладки — выход без запуска install.sh (ниже).
+_bs_key=""
+for _a in "$@"; do
+    case "$_a" in --action=key-install|--action=key-rollback) _bs_key=1 ;; esac
+done
+if [ -n "$_bs_key" ] && [ "${GOAMNEZIA_BS_LAYOUT_ONLY:-0}" != 1 ]; then
+    _tree="$LOCAL_TREE"
+    if [ -z "$_tree" ] && [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+        _tree=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || _tree=""
+    fi
+    if [ -n "$_tree" ] && [ -f "$_tree/install.sh" ] && [ -f "$_tree/lib/common.sh" ] \
+       && [ -f "$_tree/lib/keyinstall.sh" ]; then
+        unset GOAMNEZIA_REF GOAMNEZIA_EXPECT_VERSION GOAMNEZIA_LOCAL_TREE GOAMNEZIA_BOOTSTRAP_CHECK
+        exec "${BASH:-bash}" "$_tree/install.sh" "$@"
+    fi
+    printf '{"contract":1,"iid":null,"id":"goamnezia","status":"refused","code":"E_PKG_MISSING","message":"%s","detail":{"name":"goamnezia"},"changed":false,"replayed":false,"version":null,"ref":null,"mode":null,"domain":null,"ports":[],"exits":[],"access":[],"warnings":[]}\n' \
+        "$(bs key_no_pkg)"
+    exit 3
+fi
+unset _bs_key _a
 
 # ── Ветка и коммит ───────────────────────────────────────────────────────────
 # Имя ветки уходит в адреса GitHub и построчно в .install-source: перевод строки дописал бы туда свою строку
@@ -594,6 +621,11 @@ FILES=(
     "lib/lang/en.d/kmod.sh"
     "lib/upstream/kmod/awg-kmod-218.patch"
     "lib/upstream/kmod/awg-kmod-31.patch"
+    # ── установка и откат по ключу goInstaller (key-install, key-rollback) ──
+    "lib/keyinstall.sh"
+    "lib/keytask.py"
+    "lib/lang/ru.d/keyinstall.sh"
+    "lib/lang/en.d/keyinstall.sh"
     # lib/upstream/xray/* в этот список НЕ входит: ядра Xray в продукте нет
     # (решение владельца 09.09.2026), каталог остаётся только в репозитории как
     # провенанс официальных скриптов Amnezia — см. lib/upstream/README.md.
@@ -623,6 +655,9 @@ FILES_OPTIONAL=(
     "admin-web/static/index.html"
     "admin-web/static/styles.css"
     "admin-web/static/app.js"
+    # ── манифест компонента goInstaller (tools/gopack.py) ──
+    "gopack.json"
+    "gopack.sha256"
 )
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1120,6 +1155,8 @@ fi
 # сессию меню, и следующее «Обновить goAmnezia» без ответа API приколотило бы загрузчик к старому коммиту.
 # Каталог вместо GitHub (стенд) — тоже: следующее обновление из меню взяло бы файлы не из выбранной ветки.
 unset GOAMNEZIA_REF GOAMNEZIA_EXPECT_VERSION GOAMNEZIA_LOCAL_TREE GOAMNEZIA_BOOTSTRAP_CHECK
+# Раскладка для установки по ключу (lib/keyinstall.sh, шаг files): файлы легли, ссылки есть — install.sh уже идёт.
+[ "${GOAMNEZIA_BS_LAYOUT_ONLY:-0}" = 1 ] && exit 0
 
 # curl|bash кладёт ЭТОТ скрипт в stdin; перецепляем stdin дочернего install.sh на
 # управляющий терминал (если он есть), чтобы промпты читали ввод человека.
