@@ -154,7 +154,7 @@ const ANCH = (page, tab) => `(() => {
   return { out, want: want.length, have: have.length };
 })()`;
 const SECS = ["overview", "forwards", "inbounds", "people", "exits", "rules", "scheme", "settings"];
-const TABS = ["look", "access", "gateway", "bot", "site", "github", "backup", "about"];
+const TABS = ["look", "access", "gateway", "bot", "site", "backup", "about"];
 for (const lang of LANGS) {
   let total = 0;
   for (const page of SECS) {

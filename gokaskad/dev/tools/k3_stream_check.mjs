@@ -195,7 +195,7 @@ const setVal = (sel, v) => js(`(() => { const f = document.querySelector(${JSON.
 // ── Места ──
 const ROUTES = ["overview", "overview?tab=now", "overview?tab=history", "forwards", "inbounds", "people", "exits?tab=keys", "exits?tab=default", "exits?tab=list",
   "exits?tab=groups", "exits?tab=ru", "rules?tab=profile", "rules?tab=block", "rules?tab=lists", "rules?tab=trace", "scheme",
-  ...["look", "access", "gateway", "bot", "notify", "site", "github", "backup", "about", "time", "storage", "health"].map((x) => "settings?tab=" + x)];
+  ...["look", "access", "gateway", "bot", "notify", "site", "backup", "about", "time", "storage", "health"].map((x) => "settings?tab=" + x)];
 const OPENS = ["settings?open=host", "settings?open=bot", "settings?open=mcp", "settings?open=password", "settings?open=link", "settings?open=export", "settings?open=import"];
 const ISSUE_DEV = "d-7ae67ae0", L2TP_DEV = "d-f5a6b7c8";
 // окно выдачи: компьютер — значок протокола в строке устройства; телефон — человек → устройство → «Подключить»

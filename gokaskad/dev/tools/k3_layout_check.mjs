@@ -1264,7 +1264,7 @@ const MVIEWS = [
   ["exits", "exits-form", MCLICK("#head .ga-btn--primary")], ["forwards", "forwards-row", MCLICK("button.gx-mrow")],
   ["scheme", "scheme-graph", MCLICK("button.gx-mrow")],
   ["more", "look-sheet", MCLICK("[data-look-open]")],                    // «Внешний вид» — лист снизу (3.3.6, BACKLOG п. 4)
-  ...["look", "access", "gateway", "addresses", "bot", "site", "github", "backup", "about"].map((x) => ["settings", "settings?tab=" + x]),
+  ...["look", "access", "gateway", "addresses", "bot", "site", "backup", "about"].map((x) => ["settings", "settings?tab=" + x]),
   // 3.3.7.15: «Адреса сервера» — адрес во весь экран (М3); «Разложить заново» — подтверждение листом снизу (Р2т:
   // российская группа «Дом», rug=tier; зарубежных «Групп» на телефоне нет)
   ["settings?tab=addresses", "addresses-detail", MCLICK(".kk-adr-ph button.gx-mrow")],
