@@ -95,7 +95,7 @@
  "cli.update.check_failed": "Проверка обновления не удалась.",
  "cli.update.check_no_answer": "Проверка обновления не ответила (код {rc}).",
  "cli.update.failed": "Обновление не удалось (код {rc}).",
- "cli.update.fetch": "Не удалось скачать install.sh ветки {branch}: нет сети или нужен ключ GitHub (SSH-меню gokaskad → 8 → 6). Ничего не изменено.",
+ "cli.update.fetch": "Не удалось скачать install.sh ветки {branch}: проверьте соединение с GitHub. Ничего не изменено.",
  "cli.update.files.rewritten": "Файлы мониторов переписаны проверенными: {files}.",
  "cli.update.files.dropped": "Удалены файлы, которые не являются мониторами: {files} (подробности — в журнале).",
  "cli.update.files.aliases": "Файл имён серверов очищен.",

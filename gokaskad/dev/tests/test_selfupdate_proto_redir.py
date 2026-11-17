@@ -158,3 +158,15 @@ class SelfUpdateNeverAsksForGitHubKeyTest(unittest.TestCase):
                 line = next(ln for ln in f if ln.startswith("M_%s_UP_FETCHFAIL=" % lang))
             self.assertNotIn("private", line.lower())
             self.assertNotIn("приватн", line.lower())
+
+    def test_update_messages_do_not_mention_a_key(self):
+        checks = (("lib/kaskad/i18n/catalog/ru/cli.json", '"cli.update.fetch":'),
+                  ("lib/kaskad/i18n/catalog/en/cli.json", '"cli.update.fetch":'),
+                  ("lib/kaskad/i18n/sh/menu.ru.sh", "M_ru_UP_CHK_FETCH="),
+                  ("lib/kaskad/i18n/sh/menu.en.sh", "M_en_UP_CHK_FETCH="))
+        for rel, prefix in checks:
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+                line = next(ln for ln in f if prefix in ln)
+            low = line.lower()
+            for marker in ("github key", "ключ github", "меню 8", "menu 8"):
+                self.assertNotIn(marker, low, "%s: %s" % (rel, marker))

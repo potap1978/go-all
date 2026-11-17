@@ -95,7 +95,7 @@
  "cli.update.check_failed": "The update check failed.",
  "cli.update.check_no_answer": "The update check gave no answer (code {rc}).",
  "cli.update.failed": "The update failed (code {rc}).",
- "cli.update.fetch": "Couldn’t download install.sh of the {branch} branch: no network, or a GitHub key is needed (SSH menu gokaskad → 8 → 6). Nothing was changed.",
+ "cli.update.fetch": "Couldn’t download install.sh of the {branch} branch: check your connection to GitHub. Nothing was changed.",
  "cli.update.files.rewritten": "Monitor files rewritten checked: {files}.",
  "cli.update.files.dropped": "Removed files that are not monitors: {files} (details in the log).",
  "cli.update.files.aliases": "The file of server names was cleaned.",

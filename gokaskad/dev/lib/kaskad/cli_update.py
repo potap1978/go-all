@@ -111,7 +111,7 @@ def _lines(res):
 
 
 def check(runner):
-    # the refusal text («no network or a GitHub key») comes from the script — in the language of the request (stand T-334)
+    # the refusal text (a network error, no key talk on update) comes from the script — in the language of the request (stand T-334)
     res = _run(runner, [script(), "--update-check"], CHECK_TIMEOUT, env={"KASKAD_LANG": i18n.get_lang()})
     doc = None
     for line in reversed((res.out or "").splitlines()):
@@ -239,7 +239,7 @@ def _legacy(res, lines, before, after):
             text += " " + tr("cli.update.branch_note")
         return {"ok": True, "updated": False, "from": before, "to": after or before, "text": text}
     if any(ln.startswith("Не удалось скачать") or "Токен не подошёл" in ln for ln in lines):  # i18n: skip — install.sh
-        # меню 11 после отказа GitHub спрашивает ключ, и его последние строки — подсказка о ключе, а не причина
+        # последние строки сценария — описание отказа загрузки; причина и ветка берутся из маркера ниже
         m = [re.search(r"\(ветка ([^)]+)\)", ln) for ln in lines]  # i18n: skip — разбор вывода install.sh
         branch = next((x.group(1) for x in m if x), "main")
         raise KaskadError(tr("cli.update.fetch", branch=branch), data={"from": before, "reason": "fetch"})
