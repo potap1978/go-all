@@ -9,6 +9,7 @@ still ``#!/bin/bash``. ``_k3_su_fetch`` must check the exit code and the integri
 reject such a file instead of calling it a syntax error."""
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -133,3 +134,27 @@ class XrayReleaseRedirectOnlyToHttpsTest(unittest.TestCase):
         self.assertTrue(calls)
         for c in calls:
             self.assertIn("--proto-redir =https", c, c)
+
+
+class SelfUpdateNeverAsksForGitHubKeyTest(unittest.TestCase):
+    """«Обновить» не задаёт вопросов о ключе: репозиторий публичный, повторы делает _k3_su_fetch."""
+
+    def test_failure_branch_has_no_key_prompt_or_key_storage(self):
+        with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as f:
+            body = sh_function(f.read(), "self_update").replace("\r\n", "\n")
+        m = re.search(r'    if \[ "\$ok" -eq 0 \]; then\n.*?\n    fi\n', body, re.S)
+        self.assertIsNotNone(m, "the update-failure branch of self_update() is missing")
+        fail = m.group(0)
+        self.assertIn("k3_mark update_fetch_failed", fail)
+        self.assertIn("UP_FETCHFAIL", fail)
+        for marker in ("UP_PAT_ASK", "UP_PAT_HOW", "UP_PAT_SAVED", "UP_PAT_BAD",
+                       "new_token", "read -", "UPDATE_TOKEN", "GITHUB_PAT"):
+            self.assertNotIn(marker, fail, marker)
+
+    def test_fetchfail_message_does_not_claim_private_repository(self):
+        for lang in ("ru", "en"):
+            path = os.path.join(ROOT, "lib", "kaskad", "i18n", "sh", "menu.%s.sh" % lang)
+            with open(path, encoding="utf-8") as f:
+                line = next(ln for ln in f if ln.startswith("M_%s_UP_FETCHFAIL=" % lang))
+            self.assertNotIn("private", line.lower())
+            self.assertNotIn("приватн", line.lower())
