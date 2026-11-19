@@ -9,7 +9,7 @@
  "gw_nodes.help.fingerprint": "ожидаемый отпечаток ключа ноды SHA256:… (вместо вопроса)",
  "gw_nodes.help.ga_profile": "профиль goAmnezia: профиль:линия:порт[:пресет], например awg2:2.0:443:default",
  "gw_nodes.help.accept_terms": "условия продуктов прочитаны и приняты",
- "gw_nodes.help.ref": "ветка goInstaller и продуктов на GitHub; без флага — по ветке обновлений goKaskad K-3: main → main (только записанная), test, dev или не записана → test",
+ "gw_nodes.help.ref": "ветка goInstaller и продуктов в potap1978/go-all; без флага — main (ветка обновлений goKaskad на продукты не влияет); другую задаёт --ref",
  "gw_nodes.err.bad_id": "Нет такой ноды выхода: нужен номер из списка, n-xxxxxxxx или адрес.",
  "gw_nodes.err.bad_iid": "Неверный номер установки.",
  "gw_nodes.err.file_broken": "Файл нод выхода повреждён: {path}.",

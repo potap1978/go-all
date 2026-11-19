@@ -9,7 +9,7 @@
  "gw_nodes.help.fingerprint": "the expected fingerprint of the exit node key SHA256:… (instead of the question)",
  "gw_nodes.help.ga_profile": "a goAmnezia profile: profile:line:port[:preset], e.g. awg2:2.0:443:default",
  "gw_nodes.help.accept_terms": "the terms of the products are read and accepted",
- "gw_nodes.help.ref": "the branch of goInstaller and the products on GitHub; without the flag — by the update branch of goKaskad K-3: main → main (only when written), test, dev or none → test",
+ "gw_nodes.help.ref": "the branch of goInstaller and the products in potap1978/go-all; without the flag — main (the update branch of goKaskad does not affect the products); --ref sets another one",
  "gw_nodes.err.bad_id": "No such exit node: give its number in the list, n-xxxxxxxx or its address.",
  "gw_nodes.err.bad_iid": "Wrong installation id.",
  "gw_nodes.err.file_broken": "The file of exit nodes is damaged: {path}.",

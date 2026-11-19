@@ -338,9 +338,10 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
   аргументы команд, ни в журнал, ни на диск. Вместо пароля можно добавить на ноде строку ключа для root: она действует
   60 минут, Kaskad уберёт её сам. Дальше Kaskad ходит на ноду под своим пользователем kaskad с узким списком команд.
 - Установка. Условия продуктов показываются и принимаются до установки (`--accept-terms` — для скриптов).
-  Установочные файлы собираются на этом сервере по ключу GitHub из настроек — ключ на ноду не уходит. Ветка
-  goInstaller и продуктов — по ветке обновлений Kaskad: сервер на `main` берёт `main`, на `test` или `dev` — `test`;
-  другую задаёт `--ref`. С какой ветки собраны файлы, видно на экране и в журнале. Вход в панели продуктов
+  Установочные файлы собираются на этом сервере из публичного монорепозитория `potap1978/go-all`; ключ GitHub из
+  настроек опционален и на ноду не уходит. goInstaller, goAmnezia и goVLESS всегда берутся из ветки `main` — ветка
+  обновлений Kaskad (в том числе `dev`) на продукты не влияет; другую задаёт `--ref`. С какой ветки собраны файлы,
+  видно на экране и в журнале. Вход в панели продуктов
   показывается один раз и только в терминале. Выходы ноды попадают в группу на выбор (`--group`).
 - Управление нодами: `kaskadctl gw exit-node list` — ноды и их состояние, `gw exit-node show <нода>` — подробно,
   `gw exit-node retry <нода>` — «Проверить снова» (продолжить прерванную установку, добавить выходы, проверить ноги;
@@ -378,10 +379,11 @@ Kaskad 3 выходит в ветке `dev` (до 3.3.3 — `k3`, она зам�
   add a key line for root on the exit node: it is valid 60 minutes, Kaskad removes it itself. After that Kaskad signs
   in to the exit node as its own user kaskad with a narrow list of commands.
 - The installation. The terms of the products are shown and accepted before the installation (`--accept-terms` — for
-  scripts). The installation files are built on this server with the GitHub key of the settings — the key does not go
-  to the exit node. The branch of goInstaller and the products follows the update branch of Kaskad: a server on `main`
-  takes `main`, on `test` or `dev` — `test`; `--ref` sets another one. The branch the files came from is shown on the
-  screen and in the journal. The sign-in of the product panels is shown once and only in the terminal. The exits of
+  scripts). The installation files are built on this server from the public monorepo `potap1978/go-all`; the GitHub
+  key of the settings is optional and does not go to the exit node. goInstaller, goAmnezia and goVLESS always come
+  from `main` — the update branch of Kaskad (including `dev`) does not affect the products; `--ref` sets another one.
+  The branch the files came from is shown on the screen and in the journal. The sign-in of the product panels is shown
+  once and only in the terminal. The exits of
   the exit node go to the group you choose (`--group`).
 - Managing exit nodes: `kaskadctl gw exit-node list` — the exit nodes and their state, `gw exit-node show <node>` — in
   detail, `gw exit-node retry <node>` — "Check again" (continue a stopped installation, add the exits, check the legs;

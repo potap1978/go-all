@@ -1,6 +1,6 @@
 """Kaskad 3.3.7.19 — one release: the exit nodes (NODE-K1, NODE-K2 — goAmnezia Pro / goVLESS on a server abroad over
-SSH from Kaskad, CLI and the SSH menu, no panel window yet; the default branch of the products by the node's update
-branch, REL-3.3.7.19), IPv6 closed for the AmneziaWG exits (Н-36) and the panel fixes of dev-19 (R-3319-backlog,
+SSH from Kaskad, CLI and the SSH menu, no panel window yet; the products come from the monorepo's main, REL-3.3.7.19),
+IPv6 closed for the AmneziaWG exits (Н-36) and the panel fixes of dev-19 (R-3319-backlog,
 REV-3319). One version (3.3.7.19 newer than 3.3.7.18 for the update) and «Что нового» RU / *In English.* tied to what
 the code, the catalogs, the menu and MCP say; «Как откатить» 3.3.7.19 → 3.3.7.18 (the nodes, the copy, the IPv6 rules).
 The 3.3.7.18 entry keeps its own words (dev-19 had widened them — the widening is 3.3.7.19's)."""
@@ -156,21 +156,24 @@ class Release3319Test(unittest.TestCase):
             self.assertIn("kaskad", part)
 
     def test_the_branch_of_the_products(self):
-        """«сервер на main берёт main, на test или dev — test; другую задаёт --ref» — flow.default_ref says the same,
-        the help of --ref and the line on the screen too."""
+        """The fork takes all products from the monorepo's main regardless of the Kaskad update branch;
+        --ref still sets another one. flow.default_ref, the help and the line on the screen say the same."""
         base = tempfile.mkdtemp(prefix="k3319-")
         self.addCleanup(shutil.rmtree, base, True)
         with mock.patch.dict(os.environ, {"KASKAD_ROOT": base}):
             os.makedirs(os.path.dirname(paths.config()))
-            for branch, want in (("main", "main"), ("test", "test"), ("dev", "test"), ("", "test")):   # 3.3.7.21 Н-98: not written — test
+            for branch in ("main", "test", "dev", "", "k3"):
                 with open(paths.config(), "w") as f:
                     f.write('KASKAD_BRANCH="%s"\n' % branch)
-                self.assertEqual(flow.default_ref(), want, branch)
-        for lang, rule in (("ru", "сервер на `main` берёт `main`, на `test` или `dev` — `test`; другую задаёт `--ref`"),
-                           ("en", "a server on `main` takes `main`, on `test` or `dev` — `test`; `--ref` sets another one")):
+                self.assertEqual(flow.default_ref(), "main", branch)
+        for lang, rule in (("ru", "goInstaller, goAmnezia и goVLESS всегда берутся из ветки `main` — ветка "
+                                 "обновлений Kaskad (в том числе `dev`) на продукты не влияет; другую задаёт `--ref`"),
+                           ("en", "goInstaller, goAmnezia and goVLESS always come from `main` — the update branch "
+                                  "of Kaskad (including `dev`) does not affect the products; `--ref` sets another one")):
             self.assertIn(rule, self.flat[lang])
             cat = _cat(lang, "gw_nodes")
-            self.assertIn("main → main", cat["gw_nodes.help.ref"])
+            self.assertIn("potap1978/go-all", cat["gw_nodes.help.ref"])
+            self.assertIn("main", cat["gw_nodes.help.ref"])
             self.assertIn("{ref}", cat["gw_nodes.ui.pkg"])
         self.assertIn('ui.say(tr("gw_nodes.ui.pkg", ref=opts["ref"]))', text("lib/kaskad/gw/nodes/flow.py"))
         self.assertIn('log("pkg", node=nid, iid=iid, ref=opts["ref"])', text("lib/kaskad/gw/nodes/flow.py"))

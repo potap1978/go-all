@@ -971,16 +971,15 @@ def gh_key():
 
 
 def default_ref():
-    """The branch of goInstaller and the products when ``add`` has no ``--ref`` (the owner 11.11: the series is
-    published to the branches test; Kaskad takes the products from test). By the update branch of this node —
-    KASKAD_BRANCH of /etc/kaskad/config, as the self-update and the site templates read it: «main» written → main,
-    any other (test, dev, k3 …) and none → test. 3.3.7.21 (Н-98): none was main — a node installed from test before
-    install.sh wrote the branch (k3_remember_branch, k3_branch_heal) took goInstaller of main (2.x: no gopack.sha256)
-    and was refused E_PKG_CHECKSUM; Kaskad 3 is never on main without that line (main has 2.13), so a node of this
-    code is never built from main unless main is written."""
-    from ...bot import config as bconf
-    branch = (bconf.parse(util.read_text(paths.config()) or "").get("KASKAD_BRANCH") or "").strip()
-    return "main" if branch == "main" else "test"
+    """The branch of goInstaller and the products when ``add`` has no ``--ref`` — the web button sends no ref too.
+    The fork publishes the whole series in one public monorepo ``potap1978/go-all``: the gopack contracts of
+    goInstaller, goAmnezia and goVLESS live in its ``main`` (the root, goamnezia/, govless/); there is no ``test``
+    branch and no ``*/test`` subdirectory. So the products always come from ``main`` here, independently of the
+    update branch of Kaskad (``KASKAD_BRANCH=dev`` only selects ``gokaskad/dev/install.sh`` for the self-update).
+    Upstream's original rule «dev → test» belonged to three private product repositories, where the new series was
+    published in ``test``; in the monorepo it would ask for a branch that does not exist (E_PKG_FETCH).
+    An explicit ``--ref`` still wins."""
+    return "main"
 
 
 def wanted_products(opts, info, iid, families):
