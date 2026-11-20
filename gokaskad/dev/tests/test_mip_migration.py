@@ -192,7 +192,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(sorted(r["src"] for r in g["exits"].values() if "src" in r), ["85.143.0.30"] * 2)
         with open(os.path.join(marked, "etc", "kaskad", "net", "kaskad.nft"), encoding="utf-8") as f:
             boot = f.read()
-        self.assertIn("fib daddr type local meta l4proto . th dport", boot)    # the files hold the new rules
+        self.assertIn("fib daddr type local ip protocol . th dport", boot)    # the files hold the new rules
         self.assertIn("snat to 85.143.0.30", boot)
         clean = marked + "-clean"                       # the same node without the new keys (ops._change of this
         shutil.copytree(marked, clean, symlinks=True)   # version also wrote gateway.mtu — 3.3.7.12 reads that one)

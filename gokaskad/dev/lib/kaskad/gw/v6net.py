@@ -49,9 +49,9 @@ The table ``ip6 kaskad6`` while IPv6 is on (§4; besides gw_fwd6, gw_out6, gw_pr
         ct state established,related meta mark set ct mark and 0xffff return
         meta mark set 0x2ff
         meta mark set ip6 saddr map @gw_route6
-        ip6 saddr @gw_rd6 ip6 daddr . meta l4proto @gw_ru6 ip6 daddr != @gw_force6 meta mark set 0x201
+        ip6 saddr @gw_rd6 ip6 daddr . ip6 nexthdr @gw_ru6 ip6 daddr != @gw_force6 meta mark set 0x201
         ip6 saddr @gw_rd6 ip6 daddr @gw_ru_dns6 ip6 daddr != @gw_force6 meta mark set 0x201
-        ip6 daddr . meta l4proto @gw_ru6 ip6 daddr != @gw_force6 meta mark set ip6 saddr map @gw_rx6   (Russian group)
+        ip6 daddr . ip6 nexthdr @gw_ru6 ip6 daddr != @gw_force6 meta mark set ip6 saddr map @gw_rx6   (Russian group)
         ip6 daddr @gw_ru_dns6 ip6 daddr != @gw_force6 meta mark set ip6 saddr map @gw_rx6               (the same)
         meta mark != @gw_open6 meta mark != 0x2ff meta mark set 0x2fc      a path without IPv6 — closed
         ct mark set meta mark or 0x4b000000
@@ -683,10 +683,10 @@ def tun_rules(p6):
     out += ["ct state established,related meta mark set ct mark %s 0xffff return" % A,
             "meta mark set %s" % _hex(exits.MARK_BLOCK), "meta mark set ip6 saddr map @%s" % ROUTE6]
     tail = "ip6 daddr != @%s meta mark set" % FORCE6
-    out += ["ip6 saddr @%s ip6 daddr . meta l4proto @%s %s %s" % (RD6, RU6, tail, _hex(exits.MARK_DIRECT)),
+    out += ["ip6 saddr @%s ip6 daddr . ip6 nexthdr @%s %s %s" % (RD6, RU6, tail, _hex(exits.MARK_DIRECT)),
             "ip6 saddr @%s ip6 daddr @%s %s %s" % (RD6, RU_DNS6, tail, _hex(exits.MARK_DIRECT))]
     if p6.get("rx6") is not None:
-        out += ["ip6 daddr . meta l4proto @%s %s ip6 saddr map @%s" % (RU6, tail, RX6),
+        out += ["ip6 daddr . ip6 nexthdr @%s %s ip6 saddr map @%s" % (RU6, tail, RX6),
                 "ip6 daddr @%s %s ip6 saddr map @%s" % (RU_DNS6, tail, RX6)]
     out += ["meta mark != @%s meta mark != %s meta mark set %s" % (OPEN6, _hex(exits.MARK_BLOCK), _hex(MARK_CLOSED)),
             "ct mark set meta mark %s %s" % (O, nft.MARK)]

@@ -53,10 +53,10 @@ as they are; the others close leaks and isolate clients (``rules()``, the notes 
         meta mark set ip saddr map @gw_route                                                          V
         meta mark 0x2fe meta mark set numgen random mod 3 map { 0 : 0x101, ... }    «по соединениям» only (§4.5)
         meta mark 0x2fe meta mark set 0x2ff                  always (B1, SEC-s1-t45 С-1): 0x2fe never goes on
-        ip saddr @gw_rd ip daddr . meta l4proto @gw_ru ip daddr != @gw_force meta mark set 0x201
+        ip saddr @gw_rd ip daddr . ip protocol @gw_ru ip daddr != @gw_force meta mark set 0x201
                                                                              wave 3: Russia directly
         ip saddr @gw_rd ip daddr @gw_ru_dns ip daddr != @gw_force meta mark set 0x201
-        ip daddr . meta l4proto @gw_ru ip daddr != @gw_force meta mark set ip saddr map @gw_rx
+        ip daddr . ip protocol @gw_ru ip daddr != @gw_force meta mark set ip saddr map @gw_rx
                                      T15 Q2: Russia through the Russian group (a miss keeps the mark of the route)
         ip daddr @gw_ru_dns ip daddr != @gw_force meta mark set ip saddr map @gw_rx
         ct mark set meta mark or 0x4b000000                                                           V
@@ -98,7 +98,7 @@ as they are; the others close leaks and isolate clients (``rules()``, the notes 
                 th dport != 53 drop }                                                                         U-1
         chain gw_pre6 { type filter hook prerouting priority -150; policy accept;      only with addresses.in6 (F11)
             iifname != "lo" iifname != "kgw-*" ct direction original fib daddr type local
-                meta l4proto . th dport { … } ip6 daddr != { chosen IPv6 } drop }
+                ip6 nexthdr . th dport { … } ip6 daddr != { chosen IPv6 } drop }
         chain gw_cap6 { type filter hook input priority -4; policy accept;    only while OpenConnect/IKEv2 capture IPv6
             iifname "lo" return                                               (V0, gw/v6cap.py; cap6_rules)
             iifname != "kgw-oc*" ip6 saddr != fdXX:XXXX:XXXX::/48 return      not the capture: as before
@@ -703,7 +703,7 @@ def ru_rules(form=None):
     «direct» domain goes directly, unless the address is of an «always through the exit» domain. No ``meta mark !=
     0x2ff`` since stage 1 (§2.3, Б1): a device blocked by choice is never in gw_rd (``rules.apply.rd``), and the
     fallback block of a group (exits unfit) must not close Russia — on the kernel's inbounds as on xray's."""
-    match = ("ip daddr . meta l4proto @%s" if (form or ru_form()) == "concat" else "ip daddr @%s") % RU
+    match = ("ip daddr . ip protocol @%s" if (form or ru_form()) == "concat" else "ip daddr @%s") % RU
     tail = "ip daddr != @%s meta mark set %s" % (FORCE, _hex(exits.MARK_DIRECT))
     return ["ip saddr @%s %s %s" % (RD, match, tail), "ip saddr @%s ip daddr @%s %s" % (RD, RU_DNS, tail)]
 
@@ -715,7 +715,7 @@ def rx_rules(p, form=None):
     ``meta mark != 0x2ff`` on purpose (Б1, D-039). [] without gw_rx in the plan (no Russian group)."""
     if (p or {}).get("rx") is None:
         return []
-    match = ("ip daddr . meta l4proto @%s" if (form or ru_form()) == "concat" else "ip daddr @%s") % RU
+    match = ("ip daddr . ip protocol @%s" if (form or ru_form()) == "concat" else "ip daddr @%s") % RU
     tail = "ip daddr != @%s meta mark set ip saddr map @%s" % (FORCE, RX)
     return ["%s %s" % (match, tail), "ip daddr @%s %s" % (RU_DNS, tail)]
 

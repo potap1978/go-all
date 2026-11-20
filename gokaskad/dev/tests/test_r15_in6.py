@@ -33,7 +33,7 @@ from tests.test_mip_s34 import A_IP, B_IP, leg_conf, two_addresses
 from tests.test_r15_addr6 import doc6, with_ipv6
 
 X6, Y6, OLD6, STATIC6 = "2001:db8:10::5", "2001:db8:10::7", "2001:db8:20::5", "2001:db8:30::a3f"
-PRE6 = 'iifname != "lo" iifname != "kgw-*" ct direction original fib daddr type local meta l4proto . th dport'
+PRE6 = 'iifname != "lo" iifname != "kgw-*" ct direction original fib daddr type local ip6 nexthdr . th dport'
 
 
 def boot6():

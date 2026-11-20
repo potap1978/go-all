@@ -76,7 +76,7 @@ class KernelTest(RulesGwCase):
         i = pre.index("meta mark set ip saddr map @gw_route")
         self.assertEqual(pre[i + 1:i + 5], [
             "meta mark 0x2fe meta mark set 0x2ff",       # B1 (SEC-s1-t45 С-1): the guard of 0x2fe, always, before Russia
-            "ip saddr @gw_rd ip daddr . meta l4proto @gw_ru ip daddr != @gw_force meta mark set 0x201",
+            "ip saddr @gw_rd ip daddr . ip protocol @gw_ru ip daddr != @gw_force meta mark set 0x201",
             "ip saddr @gw_rd ip daddr @gw_ru_dns ip daddr != @gw_force meta mark set 0x201",
             "ct mark set meta mark or 0x4b000000"])          # stage 1 (§2.3, Б1): no «meta mark != 0x2ff»
         self.assertIn("elements = { 10.77.1.10, 10.77.1.12 }", lines)          # gw_rd: the devices of «Мама»

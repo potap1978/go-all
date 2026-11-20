@@ -31,7 +31,7 @@ IO = os.environ.get("R15_IO", "")
 OUT = os.environ.get("R15_OUT", "")
 RULE = os.environ.get("R15_RULE", "")
 X6 = "2001:db8:10::5"
-PRE6_RX = (r'^iifname != "lo" iifname != "([\w*.-]+)" ct direction original fib daddr type local meta l4proto \. th '
+PRE6_RX = (r'^iifname != "lo" iifname != "([\w*.-]+)" ct direction original fib daddr type local (?:meta l4proto|ip6 nexthdr) \. th '
            r'dport \{ ((?:(?:tcp|udp) \. \d+(?:-\d+)?(?:, )?)+) \}(?: ip6 daddr != \{ ((?:[0-9a-f:]+(?:, )?)+) \})? '
            r'drop$')
 

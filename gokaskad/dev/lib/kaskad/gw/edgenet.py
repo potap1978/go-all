@@ -12,9 +12,9 @@
         set gw_edge    { type ipv4_addr . inet_proto . inet_service; flags interval; counter; }
         set gw_edge_ru { type ipv4_addr . inet_proto . inet_service; flags interval; counter; }
         chain gw_edge  { type filter hook prerouting priority -149; policy accept;
-            iifname != "kgw-*" ct direction original ct state established ip daddr . meta l4proto . th dport @gw_edge
-            iifname != "kgw-*" ct direction original ct state established ip saddr . meta l4proto @gw_ru \
-                ip daddr . meta l4proto . th dport @gw_edge_ru        # только при списках России (Р-26, REV П-1)
+            iifname != "kgw-*" ct direction original ct state established ip daddr . ip protocol . th dport @gw_edge
+            iifname != "kgw-*" ct direction original ct state established ip saddr . ip protocol @gw_ru \
+                ip daddr . ip protocol . th dport @gw_edge_ru        # только при списках России (Р-26, REV П-1)
         }
     }
     table ip6 kaskad6 { set gw_edge6 { type ipv6_addr . …; }  chain gw_edge6 { … ip6 daddr … @gw_edge6 } }
@@ -86,6 +86,9 @@ SPECS = dict((f, "type %s; flags interval; counter;" % " . ".join(t)) for f, t i
 HEAD = 'iifname != "%s" ct direction original ct state established' % net.CLIENT_IFACES
 FAMS = {4: {"key": "v4", "table": TABLE, "chain": CHAIN, "sets": (SET, SET_RU), "daddr": "ip daddr"},
         6: {"key": "v6", "table": TABLE6, "chain": CHAIN6, "sets": (SET6,), "daddr": "ip6 daddr"}}
+# A set key cannot use ``meta l4proto`` on every kernel (6.8.0-151 refuses it in a concatenation);
+# the payload expression of the family is accepted everywhere and means the same here.
+PROTOS = {4: "ip protocol", 6: "ip6 nexthdr"}
 EVERY = 120                             # s: one round of the accounting (= edge.TICK, collect.EDGE_EVERY)
 GAP_TICKS = 3                           # a round later than 3 × EVERY after the last one — a break of the observation
 KEEP_DAYS = 15                          # = edge.RETENTION_DAYS
@@ -204,11 +207,11 @@ def rules(f, ru=False, form=None):
     ends with the comment of its form (``form_of``)."""
     d = FAMS[f]
     main = d["sets"][0]
-    out = [(_with_form("%s %s . meta l4proto . th dport @%s" % (HEAD, d["daddr"], main)), ((main, "concat"),))]
+    out = [(_with_form("%s %s . %s . th dport @%s" % (HEAD, d["daddr"], PROTOS[f], main)), ((main, "concat"),))]
     if f == 4 and ru:
         plain = (form or net.ru_form()) == "plain"
-        src = ("ip saddr @%s" if plain else "ip saddr . meta l4proto @%s") % net.RU
-        out.append((_with_form("%s %s ip daddr . meta l4proto . th dport @%s" % (HEAD, src, SET_RU)),
+        src = ("ip saddr @%s" % net.RU) if plain else ("ip saddr . %s @%s" % (PROTOS[4], net.RU))
+        out.append((_with_form("%s %s ip daddr . %s . th dport @%s" % (HEAD, src, PROTOS[4], SET_RU)),
                     ((net.RU, "plain" if plain else "concat"), (SET_RU, "concat"))))
     return out
 

@@ -63,7 +63,7 @@ SSH_SOCKET_DIR = "/etc/systemd/system/ssh.socket.d"
 SITE_PORT = 443
 BACK = "kaskadctl gw addresses in --all"     # the way back, printed by every refusal and the menu (§3 «Защита доступа» п. 4)
 LEG_CONF = ".kawg%d.conf"               # install.sh: $AWG_DIR/.kawgN.conf (awg setconf; Endpoint = the checked IP)
-MARKERS = ("fib daddr type local meta l4proto . th dport", "snat to ")      # in kaskad.nft: rules of this module
+MARKERS = ("fib daddr type local ip protocol . th dport", "fib daddr type local meta l4proto . th dport", "snat to ")  # in kaskad.nft: rules of this module; both forms (3.3.7.26 compatibility)
 
 
 # ── the state ──────────────────────────────────────────────────────────────
@@ -359,7 +359,7 @@ def in_rule(mp):
     p = (mp or {}).get("in")
     if not p or not p.get("addrs") or not p.get("ports"):
         return None
-    return ('iifname != "%s" ct direction original fib daddr type local meta l4proto . th dport { %s } '
+    return ('iifname != "%s" ct direction original fib daddr type local ip protocol . th dport { %s } '
             'ip daddr != { %s } drop' % ("kgw-*", ", ".join(_port_elem(*x) for x in p["ports"]), ", ".join(p["addrs"])))
 
 
@@ -386,7 +386,7 @@ def pre6_rules(st, env=None):
     ports = inbound_ports(st, env)
     if not ports:
         return []
-    head = ('iifname != "lo" iifname != "%s" ct direction original fib daddr type local meta l4proto . th dport { %s }'
+    head = ('iifname != "lo" iifname != "%s" ct direction original fib daddr type local ip6 nexthdr . th dport { %s }'
             % ("kgw-*", ", ".join(_port_elem(*x) for x in ports)))
     if want:
         return [head + " ip6 daddr != { %s } drop" % ", ".join(sorted(want, key=_ip6key))]

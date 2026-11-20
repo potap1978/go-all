@@ -24,7 +24,7 @@ from tests.test_egress_parse_s1 import FIX
 from tests.test_gw_ops import CliGwCase
 
 A_IP, B_IP = "85.143.0.20", "85.143.0.10"          # A — the route's (primary), B — the second address of eth0
-IN_MARK = "fib daddr type local meta l4proto . th dport"
+IN_MARK = "fib daddr type local ip protocol . th dport"
 LEG_EP = ("198.51.100.31", 51820)                  # awg_conf's Endpoint (tests/fakes_gw.py)
 
 

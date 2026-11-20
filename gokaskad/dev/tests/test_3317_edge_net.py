@@ -62,8 +62,8 @@ class NftError(Exception):
 
 
 _EL = re.compile(r"^(\S+) \. (tcp|udp) \. (\d+)(?:-(\d+))?$")
-_LOOKUP = re.compile(r"((?:ip6? (?:saddr|daddr)|meta l4proto|th dport)(?: \. (?:ip6? (?:saddr|daddr)|meta l4proto|"
-                     r"th dport))*) @(\w+)")
+_LOOKUP = re.compile(r"((?:ip6? (?:saddr|daddr)|meta l4proto|ip protocol|ip6 nexthdr|th dport)(?: \. "
+                     r"(?:ip6? (?:saddr|daddr)|meta l4proto|ip protocol|ip6 nexthdr|th dport))*) @(\w+)")
 
 
 class EdgeNft(object):
@@ -461,7 +461,7 @@ class FamiliesTest(EdgeCase):
         self.assertIn("add set ip6 kaskad6 gw_edge6 { type ipv6_addr . inet_proto . inet_service; flags interval; "
                       "counter; }", text)
         self.assertEqual(RuRuleTest.bodies((r, None) for r in self.nft.chain_rules("ip6 kaskad6", "gw_edge6")),
-                         ['iifname != "kgw-*" ct direction original ct state established ip6 daddr . meta l4proto . '
+                         ['iifname != "kgw-*" ct direction original ct state established ip6 daddr . ip6 nexthdr . '
                           'th dport @gw_edge6'])
         self.assertEqual(sorted(self.nft.elems("ip6 kaskad6", "gw_edge6")), els_of((X6, Y6)))
         self.assertNotIn("ip kaskad", self.nft.t)
@@ -1107,12 +1107,12 @@ class RuRuleTest(unittest.TestCase):
 
     def test_the_text_of_both_forms_and_without_lists(self):
         self.assertEqual(self.bodies(edgenet.rules(4)),
-                         [self.HEAD + " ip daddr . meta l4proto . th dport @gw_edge"])
+                         [self.HEAD + " ip daddr . ip protocol . th dport @gw_edge"])
         concat = self.bodies(edgenet.rules(4, ru=True, form="concat"))
         plain = self.bodies(edgenet.rules(4, ru=True, form="plain"))
-        self.assertEqual(concat[1], self.HEAD + " ip saddr . meta l4proto @gw_ru ip daddr . meta l4proto . th dport "
+        self.assertEqual(concat[1], self.HEAD + " ip saddr . ip protocol @gw_ru ip daddr . ip protocol . th dport "
                                                 "@gw_edge_ru")
-        self.assertEqual(plain[1], self.HEAD + " ip saddr @gw_ru ip daddr . meta l4proto . th dport @gw_edge_ru")
+        self.assertEqual(plain[1], self.HEAD + " ip saddr @gw_ru ip daddr . ip protocol . th dport @gw_edge_ru")
         for text in (concat[1], plain[1]):                   # REV П-1: the source first — the element counts at lookup
             self.assertLess(text.index("@gw_ru"), text.index("@gw_edge_ru"))
         self.assertEqual(len(edgenet.rules(6, ru=True)), 1)  # IPv6: gw_ru is of IPv4
@@ -1123,7 +1123,7 @@ class RuRuleTest(unittest.TestCase):
             self.assertIn("@gw_edge", edgenet.script(st, m, live, ru=False))
             self.assertNotIn("@gw_ru", edgenet.script(st, m, live, ru=False))
             self.assertIn("ip saddr @gw_ru ip daddr", edgenet.script(st, m, live, ru=True, form="plain"))
-            self.assertIn("ip saddr . meta l4proto @gw_ru ip daddr", edgenet.script(st, m, live, ru=True,
+            self.assertIn("ip saddr . ip protocol @gw_ru ip daddr", edgenet.script(st, m, live, ru=True,
                                                                                      form="concat"))
 
 

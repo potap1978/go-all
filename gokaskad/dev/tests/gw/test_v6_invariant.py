@@ -94,7 +94,7 @@ def _sock(pk, w):
         raise Break
 
 
-@form(r'ip6 daddr \. meta l4proto @(\w+)')
+@form(r'ip6 daddr (?:\. meta l4proto|\. ip6 nexthdr) @(\w+)')
 def _concat(pk, w, name):
     a = ipaddress.IPv6Address(pk["daddr"])
     proto = {"tcp": 6, "udp": 17, "icmpv6": 58}[pk["l4"]]
