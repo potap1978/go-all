@@ -208,6 +208,10 @@ ga_export_key_host_check() {
     local raw="${1:-}" host allowed list
     host=$(printf '%s' "$raw" | tr 'A-Z' 'a-z')
     host="${host%.}"
+    if [[ "$host" == *:* ]]; then
+        _ga_export_key_host6 "$raw" "$host"
+        return $?
+    fi
     if [[ "$host" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
         if ! _valid_ip "$host" || [ "$host" = "0.0.0.0" ]; then
             ga_err invalid_ip "$(tf export_err_key_host_invalid "$raw")" 2
@@ -217,7 +221,10 @@ ga_export_key_host_check() {
         ga_err invalid_ip "$(tf export_err_key_host_invalid "$raw")" 2
         return 2
     fi
-    allowed=$(ga_export_key_hosts)
+    # Доверенный на один вызов IPv4 — основной адрес из задания выдачи выходов (key-user-add): его сверил
+    # goInstaller, а за NAT на интерфейсе его может не быть (ТЗ U1.2). По умолчанию список пуст.
+    # shellcheck disable=SC2086  # список доверенных — слова через пробел
+    allowed=$(ga_export_key_hosts; printf '%s\n' ${GA_EXPORT_TRUSTED_HOSTS:-})
     if grep -qxF "$host" <<<"$allowed"; then
         printf '%s\n' "$host"
         return 0
@@ -228,6 +235,52 @@ ga_export_key_host_check() {
         return 2
     fi
     ga_err address_not_here "$(tf export_err_key_host_not_here "$host" "${list:-—}")" 2
+    return 2
+}
+
+# Разовый IPv6 (ключ по IPv6 — установка по ключу goInstaller, К9.1 exits[].family 6; user-key --endpoint=[IPv6]).
+# Вид — в скобках или без; годится только глобальный адрес (2000::/3) и только свой: адрес машины (ga_site_own_ips6)
+# или доверенный на один вызов — GA_EXPORT_TRUSTED_HOSTS (адрес ноды из задания: его goInstaller сверил с нодой, а
+# машина за NAT своего IPv6 может не видеть). В stdout — без скобок и в каноническом виде: скобки в Endpoint ставит
+# сборка ключа (awgkeys.py, _fmt_endpoint), key_endpoint — export_bundle. Список доверенных пуст по умолчанию.
+GA_EXPORT_TRUSTED_HOSTS=""
+_ga_export_key_host6() {
+    local raw="$1" h="$2" out rc=0 list
+    h="${h#[}"
+    h="${h%]}"
+    if ! [[ "$h" =~ ^[0-9a-f:.]{2,45}$ ]]; then
+        ga_err invalid_ip "$(tf export_err_key_host_invalid "$raw")" 2
+        return 2
+    fi
+    # shellcheck disable=SC2086  # список доверенных — слова через пробел
+    out=$({ ga_site_own_ips6 2>/dev/null; printf '%s\n' ${GA_EXPORT_TRUSTED_HOSTS:-}; } | python3 -I -c '
+import ipaddress, sys
+try:
+    a = ipaddress.IPv6Address(sys.argv[1])
+except ValueError:
+    sys.exit(3)
+if a not in ipaddress.IPv6Network("2000::/3"):
+    sys.exit(3)
+own = set()
+for ln in sys.stdin:
+    for w in ln.split():
+        try:
+            own.add(ipaddress.IPv6Address(w.strip("[]").split("/")[0]))
+        except ValueError:
+            pass
+print(a.compressed)
+sys.exit(0 if a in own else 4)
+' "$h" 2>/dev/null) || rc=$?
+    if [ "$rc" = 0 ] && [ -n "$out" ]; then
+        printf '%s\n' "$out"
+        return 0
+    fi
+    if [ "$rc" != 4 ]; then
+        ga_err invalid_ip "$(tf export_err_key_host_invalid "$raw")" 2
+        return 2
+    fi
+    list=$({ ga_export_key_hosts; ga_site_own_ips6 2>/dev/null; } | awk 'NF && !seen[$0]++' | paste -sd, - | sed 's/,/, /g')
+    ga_err address_not_here "$(tf export_err_key_host_not_here "$out" "${list:-—}")" 2
     return 2
 }
 
@@ -556,7 +609,8 @@ export_bundle() {
         '$ENV.GA_S_CONF as $conf | $ENV.GA_S_VPN as $vpn | $ENV.GA_S_QRC as $qrc | ($ENV.GA_S_QRV | fromjson) as $qrv
          | {conf: $conf, vpn: $vpn, qr_conf_png_b64: $qrc, qr_vpn_png_b64: $qrv, line: $line,
           min_client: $min, disabled: $disabled, key_host: $khost,
-          key_endpoint: (if $khost != "" and $kport != "" then "\($khost):\($kport)" else "" end),
+          key_endpoint: (if $khost != "" and $kport != "" then
+            (if ($khost | contains(":")) then "[\($khost)]:\($kport)" else "\($khost):\($kport)" end) else "" end),
           key_host_override: $override, file_name: $fname}'
 }
 
