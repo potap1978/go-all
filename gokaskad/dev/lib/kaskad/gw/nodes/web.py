@@ -39,7 +39,7 @@ import time
 from ... import i18n, paths, sysrun, util
 from ...errors import CONFLICT, USAGE, KaskadError
 from ...i18n import tr
-from . import flow, kik, result, store
+from . import flow, kik, result, sshc, store
 
 UNIT = "kaskad-exit-node-add"
 IDLE = 30 * 60                      # W3: a session without an answer of the person lives 30 minutes
@@ -795,6 +795,8 @@ def session_main(runner=None):
             end = {"step": "cancelled", "reason": sess.cancel}
         else:
             end = {"step": "refused", "code": "E_USAGE", "message": util.redact(str(e))[:300]}
+    except sshc.SshError as e:                      # scan() runs before flow.add()'s own SshError handler
+        end = {"step": "refused", "code": result.clean(e.code, 40)}
     except Exception as e:                          # noqa: BLE001 — a bug: the type only (never a value) to the journal
         flow.log("web-failed", why=type(e).__name__)
         end = {"step": "failed", "code": "E_INTERNAL"}

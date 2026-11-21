@@ -241,6 +241,13 @@ class AddTest(NodesWebCase):
         self.assertEqual(self.nw.leftovers(), [])
         self.assertEqual([n["state"] for n in self.nodes()["nodes"]], ["refused"])     # as the CLI keeps it
 
+    def test_a_dead_host_says_its_ssh_code_not_E_INTERNAL(self):
+        """sshc.scan() runs before flow.add()'s own SshError handler: the window must not mask the code."""
+        sid = self.post("/api/gw/nodes/add", {"host": "192.0.2.9", "port": 22, "auth": "password"})["sid"]
+        st = self.wait_step(sid, "refused")
+        self.assertEqual(st["code"], "E_SSH_CONNECT")
+        self.assertNotIn("E_INTERNAL", self.child_err())
+
     def test_the_address_of_a_record_is_refused_by_it_with_its_id(self):
         """Stand 3.3.7.23 §5e: the address is already a node of Kaskad (a reinstalled server): refused by that record
         before any key — its own words, ``record`` (the id) for «Удалить ноду»; a refusal of the probe has no record."""
