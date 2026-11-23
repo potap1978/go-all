@@ -65,6 +65,14 @@ def http_error(url, code):
     return urllib.error.HTTPError(url, code, "x", {}, io.BytesIO(b""))
 
 
+def url_ref(u):
+    """The ref a catalog URL was built for: dev/test live under main/gokaskad/<ref>/ in the monorepo."""
+    for r in ("dev", "test"):
+        if "/gokaskad/%s/" % r in u:
+            return r
+    return u.split("/")[5]
+
+
 # ── the catalog: fetch_catalog ──────────────────────────────────────────────
 
 class TestFetchCatalog(Base):
@@ -76,6 +84,8 @@ class TestFetchCatalog(Base):
         self.opener.assert_not_called()
 
     def test_no_key_is_a_clear_error(self):
+        # The repository is public, but when even the anonymous ask finds no catalog the hint still explains the key.
+        self.opener.side_effect = lambda req, timeout: (_ for _ in ()).throw(http_error(req.full_url, 404))
         with self.assertRaises(KaskadError) as cm:
             T.fetch_catalog(None)
         self.assertEqual(cm.exception.data["reason"], "nokey")
@@ -83,17 +93,59 @@ class TestFetchCatalog(Base):
         self.assertIn("gokaskad → 8 → 6", str(cm.exception))
         self.assertFalse(os.path.exists(T.catalog_path()))
 
+    def test_public_catalog_needs_no_key_and_uses_the_monorepo_path(self):
+        seen = []
+
+        def opener(req, timeout):
+            seen.append((req.full_url, req.get_header("Authorization")))
+            if "/gokaskad/dev/" not in req.full_url:
+                raise http_error(req.full_url, 404)
+            return FakeResponse(fx.gz(fx.catalog_bytes()))
+        self.opener.side_effect = opener
+        res = T.fetch_catalog(None)
+        self.assertEqual((res["from"], res["ref"]), ("github", "dev"))
+        base = "https://raw.githubusercontent.com/%s/main/gokaskad" % ghkey.REPO
+        self.assertEqual(seen, [(base + "/assets/templates_catalog.json.gz", None),
+                                (base + "/test/assets/templates_catalog.json.gz", None),
+                                (base + "/dev/assets/templates_catalog.json.gz", None)])
+
+    def test_anonymous_refusal_then_keyed_404_is_missing_not_nokey(self):
+        os.environ["GH_TOKEN"] = "ghp_" + "a" * 36
+
+        def opener(req, timeout):
+            raise http_error(req.full_url, 401 if not req.get_header("Authorization") else 404)
+        self.opener.side_effect = opener
+        with self.assertRaises(KaskadError) as cm:
+            T.fetch_catalog(None)
+        self.assertEqual(cm.exception.data["reason"], "missing")
+
+    def test_stale_key_does_not_block_the_public_catalog(self):
+        os.environ["GH_TOKEN"] = "ghp_" + "a" * 36
+
+        def opener(req, timeout):
+            if req.get_header("Authorization"):
+                raise http_error(req.full_url, 401)      # raw.github refuses a stale key even for a public file
+            if "/gokaskad/dev/" not in req.full_url:
+                raise http_error(req.full_url, 404)
+            return FakeResponse(fx.gz(fx.catalog_bytes()))
+        self.opener.side_effect = opener
+        self.assertEqual(T.fetch_catalog(None)["ref"], "dev")
+
     def test_from_github_with_the_key_checked_and_atomic(self):
         os.environ["GH_TOKEN"] = "ghp_" + "a" * 36
         seen = []
 
         def opener(req, timeout):
             seen.append((req.full_url, req.get_header("Authorization")))
+            if not req.get_header("Authorization"):
+                raise http_error(req.full_url, 401)      # anonymous not allowed: the keyed retry must be used
             return FakeResponse(fx.gz(fx.catalog_bytes()))
         self.opener.side_effect = opener
         res = T.fetch_catalog(None)
         self.assertEqual((res["downloaded"], res["from"], res["ref"]), (True, "github", "main"))
-        self.assertEqual(seen, [("https://raw.githubusercontent.com/%s/main/assets/templates_catalog.json.gz"
+        self.assertEqual(seen, [("https://raw.githubusercontent.com/%s/main/gokaskad/assets/templates_catalog.json.gz"
+                                 % ghkey.REPO, None),
+                                ("https://raw.githubusercontent.com/%s/main/gokaskad/assets/templates_catalog.json.gz"
                                  % ghkey.REPO, "token ghp_" + "a" * 36)])
         with open(T.catalog_path(), "rb") as f:
             self.assertEqual(hashlib.sha256(f.read()).hexdigest(), fx.catalog_sha())
@@ -113,7 +165,7 @@ class TestFetchCatalog(Base):
         self.opener.side_effect = opener
         res = T.fetch_catalog(None)
         self.assertEqual(res["ref"], "test")
-        self.assertEqual([u.split("/")[5] for u in urls], ["dev3", "main", "test"])
+        self.assertEqual([url_ref(u) for u in urls], ["dev3", "main", "test"])
 
     def test_without_the_branch_the_catalog_comes_from_dev(self):
         """O, 2026-10-08: installed from dev without KASKAD_BRANCH — main and test have no catalog (404), dev has it (k3 before 3.3.4)."""
@@ -128,7 +180,7 @@ class TestFetchCatalog(Base):
         self.opener.side_effect = opener
         res = T.fetch_catalog(None)
         self.assertEqual((res["from"], res["ref"]), ("github", "dev"))
-        self.assertEqual([u.split("/")[5] for u in urls], ["main", "test", "dev"])
+        self.assertEqual([url_ref(u) for u in urls], ["main", "test", "dev"])
         self.assertEqual(T.catalog()["total"], 17)
 
     def test_the_branch_of_the_node_is_tried_first_and_once(self):
@@ -141,7 +193,7 @@ class TestFetchCatalog(Base):
             return FakeResponse(fx.gz(fx.catalog_bytes()))
         self.opener.side_effect = opener
         self.assertEqual(T.fetch_catalog(None)["ref"], "k3")
-        self.assertEqual([u.split("/")[5] for u in urls], ["k3"])
+        self.assertEqual([url_ref(u) for u in urls], ["k3"])
         self.assertEqual(T._refs(), ["k3", "main", "test", "dev"])    # 3.3.4: узел ещё на k3 (до перехода) — k3 первой
 
     def test_damaged_download_is_not_written(self):
@@ -195,7 +247,7 @@ class TestFetchCatalog(Base):
         urls = []
 
         def opener(req, timeout):
-            urls.append(req.full_url)
+            urls.append(req.get_header("Authorization"))
             raise http_error(req.full_url, 404)
         self.opener.side_effect = opener
         with self.assertRaises(KaskadError) as cm:
@@ -203,7 +255,7 @@ class TestFetchCatalog(Base):
         e = cm.exception
         self.assertEqual(e.data["reason"], "missing")
         self.assertEqual(e.data["refs"], ["main", "test", "dev"])
-        self.assertEqual([u.split("/")[5] for u in urls], ["main", "test", "dev"])
+        self.assertEqual(urls, [None, None, None] + ["token ghp_" + "a" * 36] * 3)
         text = str(e)
         self.assertIn("(ветки main, test, dev)", text)
         self.assertIn("KASKAD_BRANCH=", text)

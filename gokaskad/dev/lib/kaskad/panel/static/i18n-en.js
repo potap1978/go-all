@@ -1890,7 +1890,7 @@ window.KASKAD_I18N_EN = {
   "site.tplTotal": "{n} template|{n} templates",
   "site.catLoading": "Opening the template catalog… The first time, the server downloads it from GitHub — up to a couple of minutes.",
   "site.catKeyT": "A GitHub key is needed.",
-  "site.catKeyX": "The template catalog is in a private Kaskad repository — it can’t be downloaded without a GitHub key.",
+  "site.catKeyX": "The template catalog is in the public repository potap1978/go-all — check the connection or set a GitHub key if the repository is private.",
   "site.catNetT": "GitHub didn’t respond.",
   "site.catUpdateT": "The template catalog is unavailable.",
   "site.panelT": "Panel address",

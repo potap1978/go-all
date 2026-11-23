@@ -17,9 +17,10 @@ The reads (catalog, search, get, by_short_key, pick_random) never parse the 14 M
 (see «the index on disk» below) — the panel lives in a MemoryMax (200M then; T-M6-qs330 №3: OOM on «Выбрать вручную»).
 
 The catalog lives in the repository as ``assets/templates_catalog.json.gz`` (not in the payload of install.sh) and
-comes to a node only when the site is wanted: from a checkout of the repository on disk, else from GitHub with the
-key of the node (``ghkey.open_github``; the repository is private), from the branch the self-update uses. Whatever
-the way, the content must have CATALOG_SHA256 — nothing else is ever written to the node.
+comes to a node only when the site is wanted: from a checkout of the repository on disk, else from GitHub
+(``ghkey.open_github``) — the fork's repository is public, so the download is anonymous; the node's key is only a
+fallback for a private one. The URL goes through ``ghkey.core_path()``: dev of the monorepo is main/gokaskad/dev/.
+Whatever the way, the content must have CATALOG_SHA256 — nothing else is ever written to the node.
 
 The page rules are those of goAmnezia ``lib/templates_lib.sh`` (``_tpl_pick_index_dir``, ``_tpl_page_ok``,
 ``download_template``) one to one — they are what keeps the base good. Changes against goAmnezia (§5):
@@ -72,7 +73,7 @@ from . import tplhealth
 
 CATALOG_SHA256 = "ca31e8d0d6a58687a73cef43fc3c13efe0b2d9f9afa1d257dbe85951a03028e1"   # goAmnezia, 14 266 581 bytes
 CATALOG_NAME = "templates_catalog.json"
-CATALOG_ASSET = "assets/templates_catalog.json.gz"      # in the repository kaskad-pro
+CATALOG_ASSET = "assets/templates_catalog.json.gz"      # under gokaskad/dev/ of the monorepo (ghkey.core_path)
 CATALOG_MAX = 64 * 1024 * 1024                          # bigger (packed or not) is not our catalog
 FETCH_TIMEOUT = 120                                     # s for the download of the packed catalog (~1.4 MB)
 # after KASKAD_BRANCH. dev last (k3 before 3.3.4, frozen now): a node installed from it without KASKAD_BRANCH found the
@@ -224,36 +225,59 @@ def _refs():
     return out
 
 
-def _download(key):
-    """The packed catalog from GitHub -> (raw, ref). KaskadError (reason nokey | bad | net | missing | sha)."""
+def _catalog_url(ref):
+    """The packed catalog of ``ref``. The fork keeps dev/test under main/ (ghkey.core_path), as awg.fetch_core does."""
+    branch, subdir = ghkey.core_path(ref)
+    return "https://raw.githubusercontent.com/%s/%s/%s%s" % (ghkey.REPO, branch, subdir, CATALOG_ASSET)
+
+
+def _download(key=""):
+    """The packed catalog from GitHub -> (raw, ref). KaskadError (reason nokey | bad | net | missing | sha).
+
+    The fork's repository is public: ask anonymously first (a stale key in the node makes even a public raw file
+    answer 401), and send the node's key only if no branch gave the catalog. ``key`` may be empty — then no keyed
+    retry is made at all. Never put the key anywhere but this one request's header.
+    """
     last = None
-    for ref in _refs():
-        url = "https://raw.githubusercontent.com/%s/%s/%s" % (ghkey.REPO, ref, CATALOG_ASSET)
-        req = urllib.request.Request(url, headers={"Authorization": "token " + key, "User-Agent": "kaskad"})
-        try:
-            with ghkey.open_github(req, FETCH_TIMEOUT) as r:          # the key stays with GitHub
-                packed = r.read(CATALOG_MAX + 1)
-        except urllib.error.HTTPError as e:
-            code = e.code
-            e.close()
-            if code == 404:
-                last = last or "missing"
+    for use_key in ([False, True] if key else [False]):
+        last = None                                     # a refusal of the anonymous ask must not label the keyed one
+        for ref in _refs():
+            headers = {"User-Agent": "kaskad"}
+            if use_key:
+                headers["Authorization"] = "token " + key
+            req = urllib.request.Request(_catalog_url(ref), headers=headers)
+            try:
+                with ghkey.open_github(req, FETCH_TIMEOUT) as r:      # the key stays with GitHub
+                    packed = r.read(CATALOG_MAX + 1)
+            except urllib.error.HTTPError as e:
+                code = e.code
+                e.close()
+                if code == 404:
+                    last = last or "missing"
+                    continue
+                if code in (401, 403):
+                    if use_key:
+                        raise KaskadError(tr("site_tpl.fetch.bad_key", code=code, hint=KEY_HINT),
+                                          data={"reason": "bad", "needs_key": True})
+                    last = "nokey"
+                    break
+                last = "net"
                 continue
-            if code in (401, 403):
-                raise KaskadError(tr("site_tpl.fetch.bad_key", code=code, hint=KEY_HINT),
-                                  data={"reason": "bad", "needs_key": True})
-            last = "net"
-            continue
-        except (urllib.error.URLError, OSError, ValueError):
-            raise KaskadError(tr("site_tpl.fetch.no_net"), data={"reason": "net"})
-        raw = _gunzip(packed) if len(packed) <= CATALOG_MAX else None
-        if raw is not None and _sha(raw) == CATALOG_SHA256:
-            return raw, ref
-        last = "sha"
+            except (urllib.error.URLError, OSError, ValueError):
+                raise KaskadError(tr("site_tpl.fetch.no_net"), data={"reason": "net"})
+            raw = _gunzip(packed) if len(packed) <= CATALOG_MAX else None
+            if raw is not None and _sha(raw) == CATALOG_SHA256:
+                return raw, ref
+            last = "sha"
+        if last in ("sha", "net"):
+            break
     if last == "sha":
         raise KaskadError(tr("site_tpl.fetch.sha"), data={"reason": "sha"})
     if last == "net":
         raise KaskadError(tr("site_tpl.fetch.net"), data={"reason": "net"})
+    if last == "nokey" or not key:
+        raise KaskadError(tr("site_tpl.fetch.no_key", hint=KEY_HINT),
+                          data={"reason": "nokey", "needs_key": True})
     # the key works (else 401/403 above): GitHub has no catalog in any branch tried — which ones, and what to do
     raise KaskadError(tr("site_tpl.fetch.missing", refs=", ".join(_refs()), hint=UPDATE_HINT),
                       data={"reason": "missing", "refs": _refs()})
@@ -261,7 +285,8 @@ def _download(key):
 
 def fetch_catalog(runner=None):
     """Make sure /opt/kaskad/assets/templates_catalog.json is the catalog (sha256 = CATALOG_SHA256): there and right
-    — nothing to do; else from a checkout of the repository on disk; else from GitHub with the key of the node.
+    — nothing to do; else from a checkout of the repository on disk; else from the public repository of the fork
+    (anonymously; a key of the node is only a fallback for a private one).
     -> {"ok": True, "path", "downloaded": bool, "from": "disk" | "repo" | "github", "ref", "sha256"}.
     KaskadError with data["reason"] nokey | bad | net | missing | sha and a text that says what to do.
     ``runner`` is not used (the contract keeps it for the callers)."""
@@ -282,10 +307,7 @@ def fetch_catalog(runner=None):
             util.log_tr("site_tpl.log.catalog_repo", src=src)
             out.update({"downloaded": True, "from": "repo"})
             return out
-    key = ghkey.current()[0]
-    if not key:
-        raise KaskadError(tr("site_tpl.fetch.no_key", hint=KEY_HINT),
-                          data={"reason": "nokey", "needs_key": True})
+    key = ghkey.current()[0]        # a public catalog needs no key — do not make one a prerequisite (2026-11-23)
     raw, ref = _download(key)
     _install_catalog(raw)
     util.log_tr("site_tpl.log.catalog_github", ref=ref)
