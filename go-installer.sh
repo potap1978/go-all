@@ -3327,13 +3327,54 @@ _self_put() {
     return 1
 }
 
+# _self_valid_exact <файл> — годится ли файл как копия запущенной версии.
+# ver_extract читает присваивание GOINST_VERSION, а не упоминание в тексте.
+_self_valid_exact() {
+    local f="$1" v
+    looks_like_script "$f" || return 1
+    v=$(ver_extract "$f" GOINST_VERSION) || return 1
+    [ "$v" = "$GOINST_VERSION" ] || return 1
+    return 0
+}
+
+# _self_fetch_exact <назначение> — скачать скрипт ровно ЭТОЙ версии.
+# Публичный монорепо часто живёт вперёд релиза: stale asset v1.2.8 при main
+# 1.3.4 ставил в goinstall чужую версию, и shield_offer не находил источник
+# своей версии. Поэтому сначала берём ассет v${GOINST_VERSION}, а ветку
+# GOINST_SELF_REF принимаем только после сверки версии. Ни один источник не
+# должен молча заменить goinstall другой версией.
+_self_fetch_exact() {
+    local dst="$1" cfg url rc
+    [ -n "$dst" ] || return 1
+    cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-selfcfg.XXXXXX") || return 1
+    chmod 600 "$cfg"
+    {
+        echo 'silent'; echo 'location'; echo 'fail'
+        gh_cfg_net; echo 'max-time = 180'
+    } > "$cfg"
+    rm -f "$dst"
+    url="https://github.com/${GOINST_SELF_REPO}/releases/download/v${GOINST_VERSION}/go-installer.sh"
+    gh_curl --config "$cfg" -o "$dst" "$url" >/dev/null 2>&1; rc=$?
+    if [ "$rc" -eq 0 ] && _self_valid_exact "$dst"; then
+        rm -f "$cfg"
+        return 0
+    fi
+    rm -f "$dst"
+    if fetch_raw "$GOINST_SELF_REPO" "$GOINST_SELF_REF" "go-installer.sh" "$dst" >/dev/null 2>&1 &&
+       _self_valid_exact "$dst"; then
+        rm -f "$cfg"
+        return 0
+    fi
+    rm -f "$dst" "$cfg"
+    return 1
+}
+
 # Чтобы после первого запуска была команда goinstall. При `bash <(curl…)`
-# $0 — не файл; тогда качаем свою копию из репозитория (ключ уже есть):
-# ветку ровно этой версии. Не нашлась: goinstall нет — ставим
-# GOINST_SELF_REF, как раньше; goinstall есть — другой версией его молча не
-# заменяем, а говорим, как быть. Сеть не отвечает или версия в нескольких
-# ветках с разным содержимым — не ставим и GOINST_SELF_REF: в первом случае
-# ждали бы второй круг повторов, во втором таймер защиты получил бы чужой код.
+# $0 — не файл; тогда качаем копию ровно запущенной версии (_self_fetch_exact):
+# сначала ассет релиза, потом ветку GOINST_SELF_REF, но только если её файл
+# содержит ту же GOINST_VERSION. Чужую версию не ставим ни при ключе, ни без
+# него: иначе goinstall уходит вперёд запущенного скрипта, а таймер защиты
+# остаётся без источника своей версии.
 # Запись .self-ref — ветка того, что стоит в goinstall: поставили не из
 # найденной ветки — запись стирается (self_ref_remember GOINST_SELF_REF),
 # иначе обновления без ветки уводили бы на прежнюю.
@@ -3366,14 +3407,20 @@ self_install() {
         fi
         return 0
     fi
-    # Репозиторий публичный: без токена ставим goinstall из GOINST_SELF_REF.
+    # Репозиторий публичный: без токена ставим goinstall только файлом ЭТОЙ
+    # версии. main другой версии не годится — он ломает привязку таймера
+    # защиты к версии запущенного скрипта.
     if [ -z "$TOKEN" ]; then
         local tmp_nt
         tmp_nt=$(mktemp "${TMPDIR:-/tmp}/goinst-self.XXXXXX") || return 0
-        if fetch_raw "$GOINST_SELF_REPO" "$GOINST_SELF_REF" "go-installer.sh" "$tmp_nt" 2>/dev/null; then
+        if _self_fetch_exact "$tmp_nt"; then
             if _self_put "$tmp_nt"; then
                 ok "$(bi "Команда goinstall установлена." "The goinstall command is installed.")"
             fi
+        elif [ -f "$GOINST_BIN" ]; then
+            warn "$(bi "Команда goinstall оставлена прежней: файл версии ${GOINST_VERSION} не найден. $(self_fix_hint)" "The goinstall command is left unchanged: no ${GOINST_VERSION} script was found. $(self_fix_hint)")"
+        else
+            warn "$(bi "Команда goinstall не установлена: файл версии ${GOINST_VERSION} не найден. $(self_fix_hint)" "The goinstall command is not installed: no ${GOINST_VERSION} script was found. $(self_fix_hint)")"
         fi
         rm -f "$tmp_nt"
         return 0
@@ -3398,12 +3445,14 @@ self_install() {
             warn "$(bi "Команда goinstall оставлена прежней (версия ${hv}): ${why}. Другой версией её не заменяю. Чтобы goinstall стал версией ${GOINST_VERSION}, $(self_fix_hint)" "The goinstall command is left as it was (version ${hv}): ${why}. I do not replace it with another version. To make goinstall version ${GOINST_VERSION}, $(self_fix_hint)")"
         elif [ "$rc" -eq 2 ] && { [ "$ref" = net ] || [ -n "$SELF_REF_MANY" ]; }; then
             warn "$(bi "Команда goinstall не установлена: ${why}. Чтобы она появилась, $(self_fix_hint)" "The goinstall command is not installed: ${why}. To get it, $(self_fix_hint)")"
-        elif fetch_raw "$GOINST_SELF_REPO" "$GOINST_SELF_REF" "go-installer.sh" "$tmp" 2>/dev/null; then
+        elif _self_fetch_exact "$tmp"; then
             if _self_put "$tmp"; then
                 self_ref_remember "$GOINST_SELF_REF"
                 ok "$(bi "Команда goinstall установлена." "The goinstall command is installed.")"
                 shield_self_update_note "$GOINST_BIN"
             fi
+        else
+            warn "$(bi "Команда goinstall оставлена прежней: файл версии ${GOINST_VERSION} не найден. $(self_fix_hint)" "The goinstall command is left unchanged: no ${GOINST_VERSION} script was found. $(self_fix_hint)")"
         fi
     fi
     rm -f "$tmp"
