@@ -414,9 +414,11 @@ export_conf() {
     fi
     # Пир с приватным ключом и PSK — через stdin, а не аргументом jq: argv виден каждому локальному
     # пользователю в /proc/*/cmdline (находка SR-17).
-    input=$(printf '%s' "$peer" | jq -c --argjson params "$params" --arg pub "$pub" \
+    # Параметры профиля (HeaderProtectionKey 3.1) — тоже через stdin, первым документом (HPK-ARGV-01).
+    input=$(printf '%s\n%s' "$params" "$peer" | jq -cs --arg pub "$pub" \
         --arg host "$host" --argjson port "$port" --argjson dns "$dns" --argjson mtu "$mtu" \
-        '. as $peer | {params: $params, client: {ip: $peer.ip, privkey: $peer.privkey, psk: $peer.psk},
+        'if length == 2 then . else error("input") end
+         | .[0] as $params | .[1] as $peer | {params: $params, client: {ip: $peer.ip, privkey: $peer.privkey, psk: $peer.psk},
           server: {pubkey: $pub, endpoint_host: $host, port: $port}, dns: $dns, mtu: $mtu}') || return 1
     local conf
     conf=$(printf '%s' "$input" | ga_awgkeys conf --line "$line") || {
@@ -451,10 +453,11 @@ export_vpn() {
         desc=$(tf export_vpn_description "$label" "$line")
     fi
     # Текст .conf с приватным ключом — окружением, не аргументом jq (SR-17).
-    input=$(GA_S_CONF="$conf" jq -cn --arg container "$container" --arg line "$line" --argjson params "$params" \
+    # Параметры профиля (HeaderProtectionKey 3.1) — через stdin, не аргументом jq: argv виден в /proc/*/cmdline (HPK-ARGV-01).
+    input=$(printf '%s' "$params" | GA_S_CONF="$conf" jq -ce --arg container "$container" --arg line "$line" \
         --arg desc "$desc" --arg host "$host" --argjson port "$port" \
         --argjson dns "$dns" --arg subnet "$subnet" \
-        '{container: $container, line: $line, params: $params, conf_text: $ENV.GA_S_CONF, description: $desc,
+        '. as $params | {container: $container, line: $line, params: $params, conf_text: $ENV.GA_S_CONF, description: $desc,
           hostName: $host, port: $port, dns: $dns, subnet: $subnet}') || return 1
     local vpn
     vpn=$(printf '%s' "$input" | ga_awgkeys vpn-encode | tr -d '[:space:]') || {

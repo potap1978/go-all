@@ -48,14 +48,19 @@ generate_random_name() {
 # ── CSRF token (3X-UI v3.x) ────────────────────────────────────────────
 API_CSRF_TOKEN=""
 
-# Build curl args array with CSRF header if token is set
-# Usage: local csrf_args=(); _csrf_args csrf_args; curl ... "${csrf_args[@]}"
-_csrf_args() {
-    local _varname=$1
-    if [ -n "$API_CSRF_TOKEN" ]; then
-        eval "$_varname=(-H \"X-CSRF-Token: \${API_CSRF_TOKEN}\")"
-    else
-        eval "$_varname=()"
+# Panel URLs carry the secret webBasePath and POSTs the session's CSRF token:
+# both reach curl as a config on stdin (`_api_cfg URL [csrf] | curl -K - …`),
+# never as arguments — a command line is visible to every user of the node in
+# `ps` (stand Н-17). Same requests as before: the header only where `csrf`.
+_curl_q() {   # a double-quoted value for a curl config file
+    local s="${1//$'\n'/}"; s="${s//$'\r'/}"
+    s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+    printf '"%s"' "$s"
+}
+_api_cfg() {  # _api_cfg <url> [csrf]
+    printf 'url = %s\n' "$(_curl_q "$1")"
+    if [ "${2:-}" = csrf ] && [ -n "$API_CSRF_TOKEN" ]; then
+        printf 'header = %s\n' "$(_curl_q "X-CSRF-Token: ${API_CSRF_TOKEN}")"
     fi
 }
 
@@ -65,8 +70,7 @@ setup_api_base() {
     # 3X-UI panel runs HTTP by default (no built-in TLS unless configured)
     # Try HTTPS first (in case panel has TLS enabled), fall back to HTTP
     local code
-    code=$(curl -sk -o /dev/null -w '%{http_code}' \
-        "https://127.0.0.1:${XUI_PORT}${base_path}/" 2>/dev/null) || true
+    code=$(_api_cfg "https://127.0.0.1:${XUI_PORT}${base_path}/" | curl -sk -K - -o /dev/null -w '%{http_code}' 2>/dev/null) || true
     if [ "$code" != "000" ] && [ "$code" != "" ]; then
         API_BASE="https://127.0.0.1:${XUI_PORT}${base_path}"
     else
@@ -82,10 +86,11 @@ wait_for_api() {
 
     while [ "$elapsed" -lt "$timeout" ]; do
         # Try both HTTPS and HTTP — panel protocol depends on config
+        local proto
         for proto in https http; do
             local code
-            code=$(curl -sk -o /dev/null -w '%{http_code}' \
-                "${proto}://127.0.0.1:${XUI_PORT}${base_path}/" 2>/dev/null) || true
+            code=$(_api_cfg "${proto}://127.0.0.1:${XUI_PORT}${base_path}/" \
+                | curl -sk -K - -o /dev/null -w '%{http_code}' 2>/dev/null) || true
             if [ "$code" = "200" ]; then
                 API_BASE="${proto}://127.0.0.1:${XUI_PORT}${base_path}"
                 return 0
@@ -107,18 +112,17 @@ api_login() {
     # 3X-UI v3.x requires CSRF token from the HTML page for POST requests
     # Step 1: GET the panel page to obtain session cookie and CSRF token
     local html
-    html=$(curl -sk -c "$cookie_file" "${API_BASE}/" 2>/dev/null) || true
+    html=$(_api_cfg "${API_BASE}/" | curl -sk -K - -c "$cookie_file" 2>/dev/null) || true
     API_CSRF_TOKEN=$(echo "$html" | grep -o 'csrf-token" content="[^"]*' | sed 's/csrf-token" content="//' 2>/dev/null) || true
 
-    # Step 2: POST login with session cookie and CSRF token
+    # Step 2: POST login with session cookie and CSRF token. The login and
+    # password reach curl through pipes (name@/dev/fd/N), never as arguments:
+    # a command line is visible to every user of the node in `ps` (stand Н-10).
     local http_code
-    local csrf_args=(); _csrf_args csrf_args
-    http_code=$(curl -sk -w '%{http_code}' -o /tmp/govless_login_resp.json \
+    http_code=$(_api_cfg "${API_BASE}/login" csrf | curl -sk -K - -w '%{http_code}' -o /tmp/govless_login_resp.json \
         -b "$cookie_file" -c "$cookie_file" \
-        "${csrf_args[@]}" \
-        "${API_BASE}/login" \
-        --data-urlencode "username=${XUI_USER}" \
-        --data-urlencode "password=${XUI_PASS}" 2>/dev/null)
+        --data-urlencode "username@"<(printf '%s' "$XUI_USER") \
+        --data-urlencode "password@"<(printf '%s' "$XUI_PASS") 2>/dev/null)
 
     if [ "$http_code" = "200" ]; then
         # 3X-UI returns 200 even on wrong creds — check JSON success field
@@ -127,7 +131,7 @@ api_login() {
         if [ "$success" = "True" ]; then
             # Refresh CSRF token from the login response cookies (may have rotated)
             local post_html
-            post_html=$(curl -sk -b "$cookie_file" "${API_BASE}/" 2>/dev/null)
+            post_html=$(_api_cfg "${API_BASE}/" | curl -sk -K - -b "$cookie_file" 2>/dev/null)
             local new_token
             new_token=$(echo "$post_html" | grep -o 'csrf-token" content="[^"]*' | sed 's/csrf-token" content="//' 2>/dev/null) || true
             [ -n "$new_token" ] && API_CSRF_TOKEN="$new_token"
@@ -146,7 +150,7 @@ api_login() {
 # ── API login with retry ───────────────────────────────────────────────
 api_login_with_retry() {
     local cookie_file="${1:-/tmp/govless_cookie.txt}"
-    local attempts="${2:-3}"
+    local attempts="${2:-3}" i
 
     for i in $(seq 1 "$attempts"); do
         if api_login "$cookie_file"; then
@@ -187,15 +191,18 @@ api_create_reality_inbound() {
         return 1
     fi
 
-    # Build the payload using Python (injection-safe)
-    if ! python3 - "$mask_domain" "$REALITY_PRIVATE_KEY" "$REALITY_PUBLIC_KEY" "$transport" "${XUI_FP:-safari}" << 'PYEOF'
-import json, sys
+    # Build the payload using Python (injection-safe). The private key comes on
+    # fd 3, not as an argument — `ps` shows arguments to every user (stand Н-10).
+    if ! python3 - "$mask_domain" "$REALITY_PUBLIC_KEY" "$transport" "${XUI_FP:-safari}" \
+            3<<<"$REALITY_PRIVATE_KEY" << 'PYEOF'
+import json, os, sys
 
 mask_domain = sys.argv[1]
-private_key = sys.argv[2]
-public_key = sys.argv[3]
-transport = sys.argv[4]
-fp = sys.argv[5] if len(sys.argv) > 5 else "safari"
+with os.fdopen(3) as _f:
+    private_key = _f.read().strip()
+public_key = sys.argv[2]
+transport = sys.argv[3]
+fp = sys.argv[4] if len(sys.argv) > 4 else "safari"
 
 with open('/tmp/govless_clients.json') as f:
     clients = json.load(f)
@@ -290,11 +297,9 @@ PYEOF
 
     # Send the request
     local http_code
-    local csrf_args=(); _csrf_args csrf_args
-    http_code=$(curl -sk -w '%{http_code}' -o /tmp/govless_api_resp.json \
+    http_code=$(_api_cfg "${API_BASE}/panel/api/inbounds/add" csrf | curl -sk -K - -w '%{http_code}' -o /tmp/govless_api_resp.json \
         -b "$cookie_file" \
-        "${csrf_args[@]}" \
-        -X POST "${API_BASE}/panel/api/inbounds/add" \
+        -X POST \
         -H "Content-Type: application/json" \
         -d @/tmp/govless_payload.json 2>/dev/null)
 
@@ -415,11 +420,9 @@ PYEOF
     fi
 
     local http_code
-    local csrf_args=(); _csrf_args csrf_args
-    http_code=$(curl -sk -w '%{http_code}' -o /tmp/govless_api_resp.json \
+    http_code=$(_api_cfg "${API_BASE}/panel/api/inbounds/add" csrf | curl -sk -K - -w '%{http_code}' -o /tmp/govless_api_resp.json \
         -b "$cookie_file" \
-        "${csrf_args[@]}" \
-        -X POST "${API_BASE}/panel/api/inbounds/add" \
+        -X POST \
         -H "Content-Type: application/json" \
         -d @/tmp/govless_payload.json 2>/dev/null)
 
@@ -1070,12 +1073,9 @@ check_client_online() {
     local cookie_file="${2:-/tmp/govless_cookie.txt}"
 
     # ── Layer 1: live online set ────────────────────────────────────────
-    local csrf_args=(); _csrf_args csrf_args
     local resp http_code
-    http_code=$(curl -sk -b "$cookie_file" -o /tmp/govless_onlines.json \
-        -w '%{http_code}' \
-        "${csrf_args[@]}" \
-        -X POST "${API_BASE}/panel/api/inbounds/onlines" 2>/dev/null)
+    http_code=$(_api_cfg "${API_BASE}/panel/api/inbounds/onlines" csrf | curl -sk -K - -b "$cookie_file" \
+        -o /tmp/govless_onlines.json -w '%{http_code}' -X POST 2>/dev/null)
     resp=$(cat /tmp/govless_onlines.json 2>/dev/null)
 
     # ── Layer 2: cookie expired? re-login and retry once ───────────────
@@ -1084,12 +1084,9 @@ check_client_online() {
     # case would spam the panel up to N times per wait window.
     if [ "$http_code" = "401" ] || [ "$http_code" = "403" ]; then
         api_login "$cookie_file" >/dev/null 2>&1 || true
-        # Rebuild csrf_args — api_login may have rotated API_CSRF_TOKEN
-        csrf_args=(); _csrf_args csrf_args
-        http_code=$(curl -sk -b "$cookie_file" -o /tmp/govless_onlines.json \
-            -w '%{http_code}' \
-            "${csrf_args[@]}" \
-            -X POST "${API_BASE}/panel/api/inbounds/onlines" 2>/dev/null)
+        # _api_cfg reads API_CSRF_TOKEN anew — api_login may have rotated it
+        http_code=$(_api_cfg "${API_BASE}/panel/api/inbounds/onlines" csrf | curl -sk -K - -b "$cookie_file" \
+            -o /tmp/govless_onlines.json -w '%{http_code}' -X POST 2>/dev/null)
         resp=$(cat /tmp/govless_onlines.json 2>/dev/null)
     fi
 

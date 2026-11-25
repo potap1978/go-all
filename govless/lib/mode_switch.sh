@@ -83,12 +83,9 @@ api_delete_inbound() {
     local inbound_id="$1"
     local cookie_file="${2:-/tmp/govless_cookie.txt}"
 
-    local csrf_args=(); _csrf_args csrf_args
-    local http_code
-    http_code=$(curl -sk -w '%{http_code}' -o /tmp/govless_api_resp.json \
-        -b "$cookie_file" \
-        "${csrf_args[@]}" \
-        -X POST "${API_BASE}/panel/api/inbounds/del/${inbound_id}" \
+    local http_code     # URL and CSRF header on stdin, not in `ps` (stand Н-17)
+    http_code=$(_api_cfg "${API_BASE}/panel/api/inbounds/del/${inbound_id}" csrf | curl -sk -K - -w '%{http_code}' \
+        -o /tmp/govless_api_resp.json -b "$cookie_file" -X POST \
         -H "Content-Type: application/json" 2>/dev/null)
 
     if [ "$http_code" != "200" ]; then

@@ -462,7 +462,16 @@ install_3xui() {
     local tarball="/tmp/x-ui-linux-${arch}.tar.gz"
 
     local download_ok=false
+    # Install by install key: the release archive came in the Kaskad package and
+    # its checksum was verified against gopack.json — no GitHub at all (K5.3).
+    if [ -n "${XUI_LOCAL_TARBALL:-}" ]; then
+        rm -f "$tarball" 2>/dev/null
+        if cp "$XUI_LOCAL_TARBALL" "$tarball" 2>/dev/null && _is_gzip "$tarball"; then
+            download_ok=true
+        fi
+    fi
     for attempt in 1 2 3; do
+        [ -n "${XUI_LOCAL_TARBALL:-}" ] && break
         rm -f "$tarball" 2>/dev/null
         if gv_step "$(tf xui_downloading "$version" "$arch")" gv_fetch "$tarball_url" "$tarball" 300; then
             # Verify the tarball is a valid gzip. Do NOT depend on the `file`
@@ -521,6 +530,9 @@ install_3xui() {
     rand_user=$(tr -dc 'a-zA-Z0-9' < /dev/urandom 2>/dev/null | head -c 10)
     rand_pass=$(tr -dc 'a-zA-Z0-9' < /dev/urandom 2>/dev/null | head -c 10)
     rand_port=$(shuf -i 10000-65000 -n 1)
+    # Install by install key: the panel port is the one from the task, already
+    # checked free against `ss` and /etc/go-ports.d (contract K11).
+    [[ "${XUI_PANEL_PORT:-}" =~ ^[0-9]{4,5}$ ]] && rand_port="$XUI_PANEL_PORT"
     rand_webpath="/$(tr -dc 'a-zA-Z0-9' < /dev/urandom 2>/dev/null | head -c 18)"
 
     # ── 5. Configure via x-ui CLI ─────────────────────────────────────
@@ -532,9 +544,20 @@ install_3xui() {
     log_dim "$(t xui_creds_cfg)"
 
     # Run setting commands — the binary initializes its DB on first run
-    "$XUI_BIN" setting -username "$rand_user" -password "$rand_pass" >>"$install_log" 2>&1
-    "$XUI_BIN" setting -port "$rand_port" >>"$install_log" 2>&1
-    "$XUI_BIN" setting -webBasePath "$rand_webpath" >>"$install_log" 2>&1
+    if [ "${KI_ACTIVE:-0}" = 1 ]; then
+        # Install by install key (K0 п. 8, stand Н-10): the login, password and
+        # panel path never go on a command line (`ps` shows it to every user of
+        # the node) — they are written into x-ui.db through stdin.
+        "$XUI_BIN" setting -port "$rand_port" >>"$install_log" 2>&1
+        ki_xui_login "$rand_user" "$rand_pass" "$rand_webpath" || {
+            log_error "$(t xui_install_failed) — panel login"
+            return 1
+        }
+    else
+        "$XUI_BIN" setting -username "$rand_user" -password "$rand_pass" >>"$install_log" 2>&1
+        "$XUI_BIN" setting -port "$rand_port" >>"$install_log" 2>&1
+        "$XUI_BIN" setting -webBasePath "$rand_webpath" >>"$install_log" 2>&1
+    fi
 
     # Write credentials to install log in the same format as the official installer
     # (extract_credentials will parse this)
@@ -754,7 +777,11 @@ recover_panel_login() {
     p=$(tr -dc 'a-zA-Z0-9' < /dev/urandom 2>/dev/null | head -c 12)
     [ -n "$u" ] && [ -n "$p" ] || return 1
     log_info "$(t creds_resetting)"
-    "$bin" setting -username "$u" -password "$p" >/dev/null 2>&1 || return 1
+    if [ "${KI_ACTIVE:-0}" = 1 ]; then
+        ki_xui_login "$u" "$p" || return 1     # stdin, not argv (stand Н-10)
+    else
+        "$bin" setting -username "$u" -password "$p" >/dev/null 2>&1 || return 1
+    fi
     systemctl restart x-ui 2>/dev/null || true
     XUI_USER="$u"; XUI_PASS="$p"
     save_credentials
@@ -1377,6 +1404,11 @@ remove_panel_only() {
 remove_everything() {
     log_step "$(t remove_all_step)"
     : > "$_REMOVE_FAIL_LOG"  # reset failure log for this run
+    # A rollback of an install by install key (lib/keyinstall.sh) keeps our
+    # command, its code and the key-install state: it removes them itself,
+    # last, only once nothing else is left (K0 п. 11) — an incomplete rollback
+    # is then run again by that same command. The menu removes everything.
+    local keep_self="${KI_RM_KEEP_SELF:-0}"
 
     # 1a. «Прокси для API Telegram»: отдельный xray (govless-egress), ноги
     # AmneziaWG (govless-awg@kawgN + govless-awg-reconcile.timer) и пробник
@@ -1447,7 +1479,7 @@ remove_everything() {
     # keep the previous owner's Telegram id (admin_claimed) and the audit log, so
     # the new owner got "Admin is already claimed" (QA BUG-15, P1).
     rm -rf /var/lib/govless
-    rm -rf /opt/govless-installer  # bootstrap.sh clone path
+    [ "$keep_self" = 1 ] || rm -rf /opt/govless-installer  # bootstrap.sh clone path
     rm -rf /etc/govless            # bot.env, tunnel.url
     rm -f "$CREDENTIALS_FILE" 2>/dev/null   # /root/.govless_credentials — иначе следующая установка возьмёт старый порт/путь
     # install.sh uses ${HOME}/goVLESS (typically /root/goVLESS under sudo) —
@@ -1466,7 +1498,13 @@ remove_everything() {
     fi
 
     # 7. CLI symlinks
-    rm -f /usr/local/bin/govless /usr/local/bin/govlessctl
+    rm -f /usr/local/bin/govlessctl
+    [ "$keep_self" = 1 ] || rm -f /usr/local/bin/govless
+
+    # 7b. Install by install key: the port registry entry (K11.2 — the owner
+    # removes it on removal) and the key-install state. Absent on menu installs.
+    rm -f "${KI_PORTS_DIR:-/etc/go-ports.d}/govless.json" 2>/dev/null
+    [ "$keep_self" = 1 ] || rm -rf "${KI_STATE_DIR:-/var/lib/govless-keyinstall}" 2>/dev/null
 
     # 8. nginx WebApp config (Phase A)
     rm -f /etc/nginx/sites-enabled/govless-webapp.conf           /etc/nginx/sites-available/govless-webapp.conf
@@ -1549,6 +1587,18 @@ configure_panel_tls() {
             fi
         fi
 
+        # Install by install key: no acme.sh (it comes from GitHub) — straight
+        # to the self-signed cert, the same one the fallback below makes (K0 п. 2).
+        if $need_issue && [ "${GOVLESS_PANEL_CERT_SELFSIGNED:-0}" = "1" ]; then
+            openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
+                -keyout "$key" -out "$crt" \
+                -subj "/CN=goVLESS-panel" \
+                -addext "subjectAltName=IP:${server_ip},IP:127.0.0.1,DNS:localhost" \
+                2>/dev/null || { log_error "$(t panel_cert_failed_all)"; return 1; }
+            chmod 600 "$key"
+            chmod 644 "$crt"
+            need_issue=false
+        fi
         if $need_issue; then
             # Try the Let's Encrypt shortlived IP cert (the same browser-valid
             # ~6-day auto-renewing cert 3X-UI issues via ssl_cert_issue_for_ip) up

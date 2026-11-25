@@ -2338,10 +2338,11 @@ _amnezia_profile_install_locked() {
     # параметры и порт оттуда (единый источник правды).
     local now entry
     now=$(ga_now)
-    entry=$(jq -cn --arg line "$line" --arg c "$container" --argjson port "$port" \
+    # Параметры профиля (HeaderProtectionKey 3.1) — через stdin, не аргументом jq: argv виден в /proc/*/cmdline (HPK-ARGV-01).
+    entry=$(printf '%s' "$params" | jq -ce --arg line "$line" --arg c "$container" --argjson port "$port" \
         --arg subnet "$subnet" --arg image "$repo" --arg tag "$tag" --arg digest "$digest" \
-        --arg preset "$preset" --argjson params "$params" --arg pub "$pub" --arg now "$now" \
-        '{line: $line, container: $c, port: $port, subnet: $subnet, iface: "awg0",
+        --arg preset "$preset" --arg pub "$pub" --arg now "$now" \
+        '. as $params | {line: $line, container: $c, port: $port, subnet: $subnet, iface: "awg0",
           image: $image, image_tag: $tag, image_digest: $digest, preset: $preset,
           params: $params, server_pubkey: $pub, installed_at: $now, enabled: true}') || return 1
     ga_config_set ".profiles.$profile" "$entry" || { ga_err config_write_failed "$(t amnezia_err_config)"; return 1; }
@@ -2669,8 +2670,9 @@ _amnezia_profile_regen_locked() {
     # перевыпущены, а контейнер со старыми — и мост отвечал безликим «не выполнено» (SR-33).
     ga_capture state docker_container_state "$container"
     ga_amn_docker_up "$state" || return 1
-    patch=$(jq -cn --arg p "$profile" --argjson params "$params" --arg line "$line" --arg preset "$preset" \
-        '{profiles: {($p): {params: $params, line: $line, preset: $preset}}}') || return 1
+    # Параметры профиля (HeaderProtectionKey 3.1) — через stdin, не аргументом jq: argv виден в /proc/*/cmdline (HPK-ARGV-01).
+    patch=$(printf '%s' "$params" | jq -ce --arg p "$profile" --arg line "$line" --arg preset "$preset" \
+        '. as $params | {profiles: {($p): {params: $params, line: $line, preset: $preset}}}') || return 1
     ga_config_merge "$patch" || { ga_err config_write_failed "$(t amnezia_err_config)"; return 1; }
     GA_AMN_SYNC_RESTARTED=""
     if declare -F users_reissue_profile >/dev/null; then
@@ -2704,9 +2706,10 @@ amnezia_profile_param_list() {
     line_base=$(ga_profile_line_base "$profile")
     params=$(ga_config_get ".profiles.$profile.params" | jq -c . 2>/dev/null)
     [ -n "$params" ] || params='{}'
-    jq -cn --argjson p "$params" --arg keys "$(ga_amn_param_keys "$line_base")" \
+    # Параметры профиля (HeaderProtectionKey 3.1) — через stdin, не аргументом jq: argv виден в /proc/*/cmdline (HPK-ARGV-01).
+    printf '%s' "$params" | jq -ce --arg keys "$(ga_amn_param_keys "$line_base")" \
         --arg srv "$GA_AMN_SERVER_PARAMS" '
-        ($srv | split(" ")) as $s
+        . as $p | ($srv | split(" ")) as $s
         | [ $keys | split(" ")[]
             | . as $k
             | {key: $k, value: (($p[$k] // "") | tostring),
@@ -2843,8 +2846,9 @@ _amnezia_profile_set_param_locked() {
     local prof_old conf_old fail=""
     prof_old=$(ga_config_get ".profiles.$profile" 2>/dev/null | jq -c 'if type == "object" then . else empty end' 2>/dev/null)
     conf_old=$(cat "$(ga_amn_state_conf "$profile")" 2>/dev/null) || conf_old=""
-    patch=$(jq -cn --arg p "$profile" --argjson params "$new" --arg line "$line" \
-        '{profiles: {($p): {params: $params, line: $line}}}') || return 1
+    # Параметры профиля (HeaderProtectionKey 3.1) — через stdin, не аргументом jq: argv виден в /proc/*/cmdline (HPK-ARGV-01).
+    patch=$(printf '%s' "$new" | jq -ce --arg p "$profile" --arg line "$line" \
+        '. as $params | {profiles: {($p): {params: $params, line: $line}}}') || return 1
     ga_config_merge "$patch" || { ga_err config_write_failed "$(t amnezia_err_config)"; return 1; }
     # Конфиг контейнера держим в согласии с config.json всегда: из него читают
     # параметры приложение Amnezia и import-scan. Серверный параметр требует
@@ -4085,9 +4089,11 @@ amnezia_write_server_conf() {
     # Приватный ключ сервера — окружением, пиры с PSK — через stdin, а не аргументами jq: argv любого
     # процесса виден каждому локальному пользователю в /proc/*/cmdline (находка SR-17). Через stdin пиры
     # не упираются и в предел 128 КБ на один аргумент (как в SR-09).
-    input=$(printf '%s' "$peers" | GA_S_PRIV="$priv" jq -c --argjson params "$params" --arg subnet "$subnet" \
+    # Параметры профиля (HeaderProtectionKey 3.1) — тоже через stdin, первым документом (HPK-ARGV-01).
+    input=$(printf '%s\n%s' "$params" "$peers" | GA_S_PRIV="$priv" jq -cs --arg subnet "$subnet" \
         --argjson port "$port" \
-        '{params: $params, server: {privkey: $ENV.GA_S_PRIV, subnet: $subnet, port: $port}, peers: .}') || return 1
+        'if length == 2 then . else error("input") end
+         | {params: .[0], server: {privkey: $ENV.GA_S_PRIV, subnet: $subnet, port: $port}, peers: .[1]}') || return 1
     conf=$(printf '%s' "$input" | ga_awgkeys server-conf --line "$line") || {
         ga_err conf_failed "$(tf amnezia_err_server_conf "$profile")"; return 1; }
     if [ -z "$conf" ]; then

@@ -242,7 +242,7 @@ MIRROR = {
 RECORDED = {
     "user-list": "0fcc50f2de8cf169",
     "user-show": "9d35b172a3ddc1e4",
-    "user-key": "81178b7be6dbe69c",
+    "user-key": "9c6dee5b5e77f78e",
     "share-list": "df23e3984710e155",
     "sub-list": "01e62367207db1ba",
     "sub-show": "43f497142116fd9f",
@@ -278,7 +278,7 @@ PLACES = {
     "lib/actions.json|action|user-list": "34d22d34450ac25f",
     "lib/actions.json|action|user-show": "8aa9832fee0fc622",
     "lib/actions.json|param|format": "0f2dc16f566faadc",
-    "lib/actions.json|param|key_endpoint": "0cd893ddf59f4b9d",
+    "lib/actions.json|param|key_endpoint": "5593b0b580f06fdc",
     "lib/actions.json|param|name": "0def7c51f5016216",
     "lib/actions.json|param|profile": "991d4a9330926b19",
     "lib/amnezia.sh|fn|ga_awgkeys": "e11fe0540d8d5159",
@@ -325,10 +325,10 @@ PLACES = {
     "lib/docker.sh|fn|ga_dry": "1da746b4f455f04c",
     "lib/edgeips.sh|fn|ga_edge_list": "684424049a481de5",
     "lib/export.sh|fn|_ga_export_host_for": "82ce0354cca21161",
-    "lib/export.sh|fn|export_bundle": "c01a0492eded8902",
-    "lib/export.sh|fn|export_conf": "ea0f87eb0f45db6d",
+    "lib/export.sh|fn|export_bundle": "c7bf7f6a477bfc3a",
+    "lib/export.sh|fn|export_conf": "8265c09e930a0598",
     "lib/export.sh|fn|export_qr_png": "ebdbe1caf83e53ff",
-    "lib/export.sh|fn|export_vpn": "e3766d73f49ea72f",
+    "lib/export.sh|fn|export_vpn": "898ddcd233f24613",
     "lib/export.sh|fn|ga_export_audit_key": "865e18fea1cd0b97",
     "lib/export.sh|fn|ga_export_dns_json": "f5ced9b32a3f6c52",
     "lib/export.sh|fn|ga_export_endpoint_host": "cc47eb45f942f2a9",
@@ -1539,11 +1539,13 @@ class CoreRead(object):
             if fmt != "qr-conf" and km["vpn"]:
                 qrv = [self._qr(c) for c in km["chunks"]]
         khost, kport = km["khost"], km["kport"]
+        # IPv6 в key_endpoint — в скобках, как у моста (export_bundle); без разового адреса khost — не IPv6.
+        kend = ("[%s]:%s" if ":" in khost else "%s:%s") % (khost, kport) if khost and kport else ""
         resp = self._emit(lang, [
             ("name", name), ("profile", profile),
             ("conf", km["conf"]), ("vpn", km["vpn"]), ("qr_conf_png_b64", qrc), ("qr_vpn_png_b64", qrv),
             ("line", km["line"]), ("min_client", _MIN_CLIENT.get(km["line"], "")), ("disabled", km["disabled"]),
-            ("key_host", khost), ("key_endpoint", "%s:%s" % (khost, kport) if khost and kport else ""),
+            ("key_host", khost), ("key_endpoint", kend),
             ("key_host_override", False), ("file_name", km["fname"])])
         # Выдача ключа — событие журнала действий, как у ядра (ga_export_audit_key): строка — после того, как ответ
         # собран, иначе отказ после неё дал бы вторую строку уже от моста.
