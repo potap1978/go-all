@@ -1,6 +1,6 @@
 Kaskad 3: the set of fixes for line 3.1 in amneziawg-linux-kernel-module v3.1.20261113-02
-(archive sha256 e32fa46f1b6f9e319c5261f0b0765c3a9261e40cb7c4616fd73500da961a2932,
-commit 4569c4c67f3a57414969260cafbbd04694fbaae0). Set id: kaskad-k31.1.
+(archive sha256 92cadd8fc7e885a2d34b439e3844f2394ebfc9908a42e11dd993163f3e18d405,
+commit 63ed35de3d3f135b17e8eae0b84949e7700303be). Set id: kaskad-k31.1.
 
 Why: with HeaderProtectionKey (line 3.1) the tag guards the key with an rw_semaphore that the
 receive path takes in softirq; "awg syncconf" under traffic hung a 1 vCPU node within seconds
