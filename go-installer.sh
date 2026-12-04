@@ -25,7 +25,7 @@
 
 set -uo pipefail
 
-GOINST_VERSION="1.3.4"
+GOINST_VERSION="1.3.5"
 GOINST_DIR="${GOINST_DIR:-/opt/go-installer}"
 GOINST_BIN="${GOINST_BIN:-/usr/local/bin/goinstall}"
 GOINST_BIN_ALIAS="${GOINST_BIN_ALIAS:-/usr/local/bin/go-installer}"
@@ -87,6 +87,14 @@ have_cmd() {
         case " ${GOINST_FAKE_CMDS} " in *" $1 "*) return 0 ;; *) return 1 ;; esac
     fi
     command -v "$1" >/dev/null 2>&1
+}
+
+# Ensure /usr/sbin and /sbin are in PATH outside test doubles (Debian non-login shells / su / cron).
+_ensure_sbin_path() {
+    [ -z "${GOINST_TEST:-}" ] || return 0
+    case ":$PATH:" in *:/usr/sbin:*) ;; *) PATH="${PATH:+$PATH:}/usr/sbin" ;; esac
+    case ":$PATH:" in *:/sbin:*) ;; *) PATH="${PATH:+$PATH:}/sbin" ;; esac
+    export PATH
 }
 
 # PF_CAPTURE — проверка портов идёт для экрана «Аркады»: сообщения правил
@@ -1508,7 +1516,7 @@ GH_PINS=""; GH_PIN_DONE=""
 # проверки), GH_SAY=1 — сразу на экран (одиночное скачивание). GH_DOWN_FILE —
 # метка «сети нет»: запрос, исчерпавший все попытки, ставит её, и следующие
 # запросы того же запуска не ждут по кругу, а сразу отвечают тем же.
-GH_RETRY_LOG=""; GH_SAY=""; GH_DOWN_FILE=""
+GH_RETRY_LOG=""; GH_SAY=""; GH_DOWN_FILE=""; GH_FORCE_V4=""
 GH_GET_CODE=""   # код последнего ответа gh_get (в этой оболочке)
 GH_WHAT=""   # что сейчас качаем — в сообщении о повторе, чтобы строки различались
 
@@ -1516,18 +1524,31 @@ GH_WHAT=""   # что сейчас качаем — в сообщении о п�
 # опроса. Если адрес GitHub узнаётся дольше секунды, он узнаётся один раз и
 # закрепляется в конфиге curl (resolve) до конца запуска. Только при живом
 # IPv4-маршруте: на сервере без IPv4 закреплённый адрес отрезал бы GitHub.
+_gh_has_v4() {
+    if [ -n "${GOINST_TEST:-}" ] && [ -z "${GOINST_NET_V4_TEST:-}" ]; then
+        [ "${GOINST_GH_V4:-1}" = 1 ]; return $?
+    fi
+    [ -n "$(ip -4 route show default 2>/dev/null)" ]
+}
+_gh_has_v6() {
+    if [ -n "${GOINST_TEST:-}" ] && [ -z "${GOINST_NET_V4_TEST:-}" ]; then
+        [ "${GOINST_GH_V6:-1}" = 1 ]; return $?
+    fi
+    [ -n "$(ip -6 route show default 2>/dev/null)" ]
+}
 gh_pin_slow_dns() {
     [ -n "$GH_PIN_DONE" ] && return 0
     GH_PIN_DONE=1
     [ -n "${GOINST_TEST:-}" ] && [ -z "${GOINST_PIN_TEST:-}" ] && return 0
     [ -n "${GOINST_HTTP_FIXTURE:-}" ] && return 0
-    [ -n "$(ip -4 route show default 2>/dev/null)" ] || [ -n "${GOINST_PIN_TEST:-}" ] || return 0
+    [ -n "${GOINST_PIN_TEST:-}" ] || _gh_has_v4 || return 0
     local h a t0
     for h in api.github.com raw.githubusercontent.com; do
         _ui_now_ms; t0="$UI_NOW"
         a=$(_net_resolve "$h")
         _ui_now_ms
-        case "$a" in *.*.*.*) ;; *) continue ;; esac
+        a=$(printf '%s\n' "$a" | awk '/^([0-9]{1,3}\.){3}[0-9]{1,3}$/ { s = s (s ? "," : "") $0 } END { print s }')
+        [ -n "$a" ] || continue
         [ $(( UI_NOW - t0 )) -ge 1000 ] && GH_PINS+="resolve = \"${h}:443:${a}\""$'\n'
     done
     return 0
@@ -1537,6 +1558,9 @@ gh_pin_slow_dns() {
 gh_cfg_net() {
     gh_pin_slow_dns
     printf 'connect-timeout = %s\n' "$GH_CT"
+    if { [ -z "${GOINST_TEST:-}" ] || [ -n "${GOINST_NET_V4_TEST:-}" ]; } && _gh_has_v4 && ! _gh_has_v6; then
+        printf 'ipv4\n'
+    fi
     printf '%s' "$GH_PINS"
 }
 # Код выхода curl без ответа GitHub → причина словами.
@@ -1594,23 +1618,39 @@ gh_wait_report() {  # gh_wait_report <pid…>
 # последней попытки (код из -w), отдаёт её код выхода. Временный ответ
 # самого GitHub (5xx, 429, 408), видный по -w, тоже повторяется.
 gh_curl() {
-    local try=1 out rc delay="$GH_DELAY" again
+    local try=1 out rc delay="$GH_DELAY" again v4=0 used_v4=0 can_v4=0
+    local -a extra=()
     if [ -n "$GH_DOWN_FILE" ] && [ -s "$GH_DOWN_FILE" ]; then
         printf '000'; return "$(head -1 "$GH_DOWN_FILE" 2>/dev/null || echo 28)"
     fi
+    _gh_has_v4 && can_v4=1
+    if [ "$can_v4" = 1 ] && { [ "${GH_FORCE_V4:-}" = 1 ] || { [ -n "$GH_DOWN_FILE" ] && [ -s "${GH_DOWN_FILE}.v4" ]; }; }; then
+        v4=1
+    fi
     while :; do
+        extra=(); used_v4=0
+        if [ "$v4" = 1 ]; then extra=(-4); used_v4=1; fi
         # Сообщения самого curl — в никуда: причину мы говорим словами сами.
-        out=$(curl "$@" 2>/dev/null); rc=$?
+        out=$(curl "$@" ${extra[@]+"${extra[@]}"} 2>/dev/null); rc=$?
         again=0
         _gh_net_rc "$rc" && again=1
         case "$out" in 5[0-9][0-9]|429|408) again=1 ;; esac
-        [ "$again" = 1 ] || break
+        if [ "$again" != 1 ]; then
+            if [ "$used_v4" = 1 ] && [ "$try" -gt 1 ]; then
+                GH_FORCE_V4=1
+                [ -n "$GH_DOWN_FILE" ] && printf '1\n' > "${GH_DOWN_FILE}.v4" 2>/dev/null || true
+            fi
+            break
+        fi
         if [ "$try" -ge "$GH_TRIES" ]; then
             # Все попытки — сетевой сбой: сети нет, остальным не ждать.
             _gh_net_rc "$rc" && [ -n "$GH_DOWN_FILE" ] && printf '%s\n' "$rc" > "$GH_DOWN_FILE" 2>/dev/null
             break
         fi
         gh_retry_note "$rc" "$try" "$delay"
+        if [ "$can_v4" = 1 ] && _gh_net_rc "$rc"; then
+            if [ "$used_v4" = 0 ]; then v4=1; else v4=0; fi
+        fi
         sleep "$delay"; delay=$(( delay * 2 )); try=$(( try + 1 ))
     done
     printf '%s' "$out"
@@ -1951,7 +1991,7 @@ fetch_raw() {
             [ "$rc" -eq 0 ] && [ -s "$ftmp" ] && break
         done
     fi
-    rm -f "$cfg" "${GH_DOWN_FILE:-}"
+    rm -f "$cfg" "${GH_DOWN_FILE:-}" "${GH_DOWN_FILE:+${GH_DOWN_FILE}.v4}"
     if [ "$rc" -ne 0 ] || [ ! -s "$ftmp" ]; then
         rm -f "$ftmp"
         err "$(bi "Не скачалось: ${repo}@${ref}/${path} (curl ${rc}). Проверьте сеть: curl -I https://raw.githubusercontent.com" "Download failed: ${repo}@${ref}/${path} (curl ${rc}). Check the network: curl -I https://raw.githubusercontent.com")"
@@ -3058,6 +3098,7 @@ self_update() {
     rm -f "$tmp"
     self_ref_remember "$ref"
     ok "$(bi "Обновлено. Запустите goinstall заново." "Updated. Start goinstall again.")"
+    shield_self_update_refresh "$dest"
     shield_self_update_note "$dest"
     return 0
 }
@@ -3190,8 +3231,8 @@ self_ref_find() {
       printf 'header = "Authorization: token %s"\n' "$TOKEN"; } > "$cfg"
     # Сети нет — первый исчерпавший попытки запрос ставит метку, прочие не ждут.
     GH_DOWN_FILE=$(mktemp "${TMPDIR:-/tmp}/goinst-down.XXXXXX") || GH_DOWN_FILE=""
-    list=$(mktemp "${TMPDIR:-/tmp}/goinst-selfr.XXXXXX") || { rm -f "$cfg" ${GH_DOWN_FILE:+"$GH_DOWN_FILE"}; echo fail; return 2; }
-    res=$(mktemp -d "${TMPDIR:-/tmp}/goinst-selfv.XXXXXX") || { rm -f "$cfg" "$list" ${GH_DOWN_FILE:+"$GH_DOWN_FILE"}; echo fail; return 2; }
+    list=$(mktemp "${TMPDIR:-/tmp}/goinst-selfr.XXXXXX") || { rm -f "$cfg" ${GH_DOWN_FILE:+"$GH_DOWN_FILE" "${GH_DOWN_FILE}.v4"}; echo fail; return 2; }
+    res=$(mktemp -d "${TMPDIR:-/tmp}/goinst-selfv.XXXXXX") || { rm -f "$cfg" "$list" ${GH_DOWN_FILE:+"$GH_DOWN_FILE" "${GH_DOWN_FILE}.v4"}; echo fail; return 2; }
     # Поиск идёт на глазах: без строки до ответа на мёртвой сети было бы
     # минуты тишины. Повторы списка — на экран (GH_SAY=1), проб — нет: они
     # параллельные, строки перемешались бы.
@@ -3273,7 +3314,7 @@ self_ref_find() {
         elif [ "$lrc" -ne 0 ] || [ -z "$pairs" ] || [ "$fail" -eq 1 ] || [ "${#hits[@]}" -gt 0 ]; then n=fail
         fi
     fi
-    rm -rf "$cfg" "$list" "$res" ${GH_DOWN_FILE:+"$GH_DOWN_FILE"}
+    rm -rf "$cfg" "$list" "$res" ${GH_DOWN_FILE:+"$GH_DOWN_FILE" "${GH_DOWN_FILE}.v4"}
     case "$n" in
         ok) printf '%s' "${hits[0]}"; return 0 ;;
         "") return 1 ;;
@@ -3383,10 +3424,11 @@ _self_fetch_exact() {
 # человек, а копия таймера идёт за goinstall (shield_runner_src). Из канала
 # сверить не с чем — goinstall остаётся, копия таймера — тоже его.
 self_install() {
-    local same=""
+    local same="" had=""
     [ -n "${GOINST_NO_SELF_INSTALL:-}" ] && return 0
     # Пока идёт обновление Ubuntu, свой файл не переписываем.
     osup_busy && return 0
+    [ -f "$GOINST_BIN" ] && had=1
     if [ -x "$GOINST_BIN" ] && grep -q "GOINST_VERSION=\"${GOINST_VERSION}\"" "$GOINST_BIN" 2>/dev/null; then
         { [ -f "$0" ] && looks_like_script "$0" && ! cmp -s "$0" "$GOINST_BIN"; } || return 0
         same=1
@@ -3404,6 +3446,7 @@ self_install() {
             else
                 ok "$(bi "Команда goinstall установлена." "The goinstall command is installed.")"
             fi
+            [ -n "$had" ] && shield_self_update_refresh "$GOINST_BIN"
         fi
         return 0
     fi
@@ -3433,6 +3476,7 @@ self_install() {
             self_ref_remember "$ref"
             ok "$(bi "Команда goinstall установлена: версия ${GOINST_VERSION} из ветки ${ref}." "The goinstall command is installed: version ${GOINST_VERSION} from branch ${ref}.")"
             shield_self_update_note "$GOINST_BIN"
+            [ -n "$had" ] && shield_self_update_refresh "$GOINST_BIN"
         else
             warn "$(bi "Не удалось записать ${GOINST_BIN} — команда goinstall не обновлена." "Could not write ${GOINST_BIN} — the goinstall command is not updated.")"
         fi
@@ -3450,6 +3494,7 @@ self_install() {
                 self_ref_remember "$GOINST_SELF_REF"
                 ok "$(bi "Команда goinstall установлена." "The goinstall command is installed.")"
                 shield_self_update_note "$GOINST_BIN"
+                [ -n "$had" ] && shield_self_update_refresh "$GOINST_BIN"
             fi
         else
             warn "$(bi "Команда goinstall оставлена прежней: файл версии ${GOINST_VERSION} не найден. $(self_fix_hint)" "The goinstall command is left unchanged: no ${GOINST_VERSION} script was found. $(self_fix_hint)")"
@@ -4743,7 +4788,7 @@ goInstaller ${GOINST_VERSION}
   goinstall --os-upgrade status   $(bi "ход и итог; код: 0 нет или готово, 1 прервано, 3 идёт" "progress and result; rc: 0 none or done, 1 interrupted, 3 running")
   goinstall --os-upgrade dismiss  $(bi "снять отметку «прервано» — обновлять не буду (журнал остаётся)" "clear the “interrupted” mark — not upgrading (the log stays)")
   goinstall --summary on|off       $(bi "сводка при входе по SSH и опрос раз в 30 минут" "login summary over SSH and polling every 30 minutes")
-  goinstall --shield [status|check|update|on|off|vk on|vk off|remove] [--yes]
+  goinstall --shield [status|check|update [--force]|on|off|vk on|vk off|remove] [--yes]
                                   $(bi "защита от сканеров и ботов (списки AS_Network_List); код: 0 работает, 1 не работает, 3 не стоит; off и remove без терминала — только с --yes, иначе 64" "scanner and bot protection (AS_Network_List lists); rc: 0 working, 1 not working, 3 not installed; off and remove without a terminal need --yes, otherwise 64")
   goinstall --shield stats [24h|7d|30d|all] | stats top [24h|7d|30d|all] | stats size | stats reset [--yes]
                                   $(bi "статистика защиты: сканеры на входе и соединения к ВК на выходе; код 3 — статистики нет; reset без терминала — только с --yes, иначе 64" "protection statistics: scanners on the way in and connections to VK on the way out; rc 3 — no statistics; reset without a terminal needs --yes, otherwise 64")
@@ -5633,6 +5678,13 @@ SHIELD_MAX4=16384
 SHIELD_MAX6=16777216
 SHIELD_FLOOR4=1024
 SHIELD_FLOOR6=1048576
+# VK v4 can contain valid prefixes outside blacklist-v4.txt (e.g. AS47764 BGP prefixes like 31.177.104.0/22).
+# Enforce dedicated VK v4 bounds instead of subset-within-scan4: max single prefix /14, ceiling 8192 /24s,
+# growth floor 512 /24s, and >3x shrink guard once established (>=100 /24s).
+SHIELD_WIDE_VK4=14
+SHIELD_MAX_VK4=8192
+SHIELD_FLOOR_VK4=512
+SHIELD_SHRINK_VK4=100
 SHIELD_SAID=""; SHIELD_ERR=""; SHIELD_LOCKN=0; SHIELD_LOCKFD=""; SHIELD_PROBS=(); SHS_ST=none; SHS_TEXT=""; SHS_WHY=""; SHIELD_PEER=()
 SHIELD_VKERR=""; SHIELD_VKNONE=""; SHIELD_GH=(); SHIELD_GHMISS=""; SHIELD_GHNET=""; SHIELD_GHADDR=""
 
@@ -5651,23 +5703,38 @@ _shield_now() {
 
 # Все вызовы nft — только здесь (страж в наборе). В наборе — только
 # заглушка GOINST_SHIELD_NFT: настоящий nft тесты не трогают никогда.
+_shield_nft_bin() {
+    local b d dirs="/usr/sbin /sbin /usr/local/sbin"
+    b=$(command -v nft 2>/dev/null) && [ -x "$b" ] && { printf '%s' "$b"; return 0; }
+    if [ -n "${GOINST_TEST:-}" ]; then
+        [ -n "${GOINST_SHIELD_SBIN:-}" ] || return 1
+        dirs="$GOINST_SHIELD_SBIN"
+    fi
+    for d in $dirs; do
+        [ -x "$d/nft" ] && { printf '%s' "$d/nft"; return 0; }
+    done
+    return 1
+}
 _shield_nft() {
     if [ -n "${GOINST_TEST:-}" ]; then
         [ -n "${GOINST_SHIELD_NFT:-}" ] && [ -x "$GOINST_SHIELD_NFT" ] || return 127
         "$GOINST_SHIELD_NFT" "$@"; return $?
     fi
-    nft "$@"
+    local b
+    b=$(_shield_nft_bin) || return 127
+    "$b" "$@"
 }
 _shield_have_nft() {
     if [ -n "${GOINST_TEST:-}" ]; then [ -n "${GOINST_SHIELD_NFT:-}" ] && [ -x "$GOINST_SHIELD_NFT" ]
-    else command -v nft >/dev/null 2>&1; fi
+    else _shield_nft_bin >/dev/null 2>&1; fi
 }
 
 # Разбор и сборка — python3 -I (без site, без чужого PYTHONPATH) с модулем
 # ipaddress. Режимы:
-#   list <файл> <4|6> <куда>   — строгий разбор списка; печатает число сетей.
-#       Код 2 — мусор (строка не сеть), 3 — сеть шире /8 (v6: /16),
-#       4 — слишком большой; печатает причину. Отказ — всему списку.
+#   list <файл> <4|6> <куда> [мин_префикс] [pub] — строгий разбор списка;
+#       печатает число сетей и охват. Код 2 — мусор (строка не сеть),
+#       3 — сеть шире порога (/8, /16 или мин_префикс), 4 — слишком большой,
+#       5 — при pub в списке только частные или служебные сети; печатает причину.
 #   within <sub> <sup> — каждая сеть sub внутри sup; нет — код 7 «out <сеть>».
 #   hits <vk4> <vk6> <исключения> <адрес…> — ни одна сеть не содержит
 #       адресов; содержит — код 7 «hit <сеть> <адрес>» (адреса GitHub в
@@ -5779,8 +5846,11 @@ def units(nets, fam):
     a = sum(n.num_addresses for n in collapse(nets))
     return (a + (1 << host) - 1) >> host
 
-def cmd_list(path, fam, dst):
+def cmd_list(path, fam, dst, wide=None, chk_pub=None):
     fam = int(fam)
+    w = int(wide) if wide else WIDE[fam]
+    if w < WIDE[fam] or w > (32 if fam == 4 else 128):
+        fail(64, 'usage')
     seen = set()
     try:
         src = lines(path)
@@ -5793,12 +5863,14 @@ def cmd_list(path, fam, dst):
         n = net(s, fam)
         if n is None:
             fail(2, 'garbage %d %s' % (no, safe(s)))
-        if n.prefixlen < WIDE[fam]:
+        if n.prefixlen < w:
             fail(3, 'wide %s' % n)
         seen.add(n)
         if len(seen) > MAXN:
             fail(4, 'many %d' % MAXN)
     res = sorted(seen)
+    if chk_pub == 'pub' and res and all(any(n.overlaps(m) for m in SPECIAL[fam]) for n in res):
+        fail(5, 'special')
     write(dst, res)
     print('%d %d' % (len(res), units(res, fam)))
 
@@ -6257,7 +6329,7 @@ def cmd_render(d, scan, vk, ports, addrf, dst, lvl='0', prx='', vkc=''):
 cmd = sys.argv[1] if len(sys.argv) > 1 else ''
 args = sys.argv[2:]
 try:
-    if cmd == 'list' and len(args) == 3:
+    if cmd == 'list' and len(args) in (3, 4, 5):
         cmd_list(*args)
     elif cmd == 'within' and len(args) == 2:
         cmd_within(*args)
@@ -8271,6 +8343,8 @@ shield_addrs() {
     shield_if_addrs
     if [ -n "${GOINST_TEST:-}" ]; then printf '%s\n' ${GOINST_SHIELD_NS:-}; return 0; fi
     sed -n -E 's/^[[:space:]]*nameserver[[:space:]]+([0-9A-Fa-f:.]+).*/\1/p' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null
+    ip -4 route show default 2>/dev/null | awk '{ for (i=1;i<NF;i++) if ($i=="via") { print $(i+1); exit } }'
+    ip -6 route show default 2>/dev/null | awk '{ for (i=1;i<NF;i++) if ($i=="via") { print $(i+1); exit } }'
     return 0
 }
 # Порты ssh.socket (сокет-активация, Ubuntu 22.10+): порт переносят
@@ -8386,7 +8460,7 @@ shield_fetch() {
         [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || sha=""
         rm -f "$d/.sha"
     fi
-    if [ -n "$sha" ] && [ "$sha" = "$prev" ]; then SHIELD_SHA="$sha"; rm -f "$cfg" "$GH_DOWN_FILE"; return 2; fi
+    if [ -n "$sha" ] && [ "$sha" = "$prev" ]; then SHIELD_SHA="$sha"; rm -f "$cfg" "$GH_DOWN_FILE" "${GH_DOWN_FILE}.v4"; return 2; fi
     ref="${sha:-$SHIELD_REF}"
     for f in "${SHIELD_FILES[@]}"; do
         GH_WHAT="$f"
@@ -8396,10 +8470,10 @@ shield_fetch() {
             if _gh_net_rc "$rc"; then SHIELD_ERR="$(bi "GitHub не ответил" "GitHub did not answer"): $(gh_net_reason "$rc")"
             elif [ "$rc" = 63 ]; then SHIELD_ERR=$(bi "${f} больше 8 МБ" "${f} is larger than 8 MB")
             else SHIELD_ERR=$(bi "GitHub ответил ${code:-?} на ${f}" "GitHub answered ${code:-?} for ${f}"); fi
-            rm -f "$cfg" "$GH_DOWN_FILE"; return 1
+            rm -f "$cfg" "$GH_DOWN_FILE" "${GH_DOWN_FILE}.v4"; return 1
         fi
     done
-    rm -f "$cfg" "$GH_DOWN_FILE"
+    rm -f "$cfg" "$GH_DOWN_FILE" "${GH_DOWN_FILE}.v4"
     SHIELD_SHA="$sha"
     return 0
 }
@@ -8412,6 +8486,7 @@ _shield_rej_text() {  # _shield_rej_text <файл> <код> <вывод раз�
         2) bi "${f}: строка ${a:-?} — не сеть (${b:-?})" "${f}: line ${a:-?} is not a network (${b:-?})" ;;
         3) bi "${f}: слишком широкая сеть ${a:-?} — похоже на порчу источника" "${f}: too wide a network ${a:-?} — looks like a corrupted source" ;;
         4) bi "${f}: слишком большой файл" "${f}: the file is too large" ;;
+        5) bi "${f}: в списке только частные или служебные сети" "${f}: the list has only private or special networks" ;;
         127) bi "нет python3 — разобрать список нечем" "python3 is missing — nothing to parse the list with" ;;
         *) bi "${f}: не прочитан (код ${rc})" "${f}: could not be read (code ${rc})" ;;
     esac
@@ -8474,18 +8549,22 @@ _shield_vk_empty() {  # _shield_vk_empty [каталог списков]
 # (SHIELD_VKERR непуст — список ВК не прошёл, работает прежний ВК; прежнего
 # нет — SHIELD_VKNONE=1, ВК пуст), 1 — отказ
 # общего списка (SHIELD_ERR): работает прежний принятый целиком.
-# Общий и ВК проверяются раздельно: ошибка источника в ВК (сеть вне общего,
-# рост, GitHub) не должна замораживать защиту от сканеров у всех.
+# Общий и ВК проверяются раздельно: ошибка источника в ВК (широкая сеть,
+# охват, только частные, GitHub) не должна замораживать защиту от сканеров у всех.
 shield_accept() {
-    local d="$1" new="$SHIELD_DIR/lists.new" om="$SHIELD_DIR/lists/meta" out rc s f fam dst n4 prev tvk k a pa lim nm u fl base e
+    local d="$1" new="$SHIELD_DIR/lists.new" om="$SHIELD_DIR/lists/meta" out rc s f fam dst n4 prev tvk k a pa lim nm u fl sh base e wl pub
     local -A cnt=() cov=()
     SHIELD_ERR=""; SHIELD_VKERR=""; SHIELD_VKNONE=""
     rm -rf "$new"; mkdir -p "$new" && chmod 700 "$new" || { SHIELD_ERR=$(bi "не создать ${new}" "cannot create ${new}"); return 1; }
     for s in "blacklist-v4.txt 4 scan4" "blacklist-v6.txt 6 scan6" "blacklist-vk-v4.txt 4 vk4" "blacklist-vk-v6.txt 6 vk6"; do
         read -r f fam dst <<<"$s"
         case "$dst" in vk*) [ -z "$SHIELD_VKERR" ] || continue ;; esac
-        e=""
-        out=$(_shield_py list "$d/$f" "$fam" "$new/$dst" 2>/dev/null); rc=$?
+        e=""; wl=""; pub=""
+        case "$dst" in
+            vk4) wl="$SHIELD_WIDE_VK4"; pub="pub" ;;
+            vk6) pub="pub" ;;
+        esac
+        out=$(_shield_py list "$d/$f" "$fam" "$new/$dst" "$wl" "$pub" 2>/dev/null); rc=$?
         if [ "$rc" -ne 0 ]; then e=$(_shield_rej_text "$f" "$rc" "$out")
         else
             read -r k a <<<"$out"
@@ -8513,35 +8592,28 @@ shield_accept() {
     if [ -z "$SHIELD_ERR" ]; then
         for k in scan4 scan6 vk4 vk6; do
             case "$k" in
-                scan4) nm=$(bi "общий v4" "general v4"); lim="$SHIELD_MAX4"; fl="$SHIELD_FLOOR4"; u=/24; f=u4 ;;
-                scan6) nm=$(bi "общий v6" "general v6"); lim="$SHIELD_MAX6"; fl="$SHIELD_FLOOR6"; u=/48; f=u6 ;;
-                vk4)   nm=$(bi "ВК v4" "VK v4"); lim="$SHIELD_MAX4"; fl="$SHIELD_FLOOR4"; u=/24; f=uvk4 ;;
-                vk6)   nm=$(bi "ВК v6" "VK v6"); lim="$SHIELD_MAX6"; fl="$SHIELD_FLOOR6"; u=/48; f=uvk6 ;;
+                scan4) nm=$(bi "общий v4" "general v4"); lim="$SHIELD_MAX4"; fl="$SHIELD_FLOOR4"; sh=""; u=/24; f=u4 ;;
+                scan6) nm=$(bi "общий v6" "general v6"); lim="$SHIELD_MAX6"; fl="$SHIELD_FLOOR6"; sh=""; u=/48; f=u6 ;;
+                vk4)   nm=$(bi "ВК v4" "VK v4"); lim="$SHIELD_MAX_VK4"; fl="$SHIELD_FLOOR_VK4"; sh="$SHIELD_SHRINK_VK4"; u=/24; f=uvk4 ;;
+                vk6)   nm=$(bi "ВК v6" "VK v6"); lim="$SHIELD_MAX6"; fl="$SHIELD_FLOOR6"; sh="$SHIELD_FLOOR6"; u=/48; f=uvk6 ;;
             esac
             case "$k" in vk*) [ -z "$SHIELD_VKERR" ] || break ;; esac
             a="${cov[$k]:-0}"; pa=""; e=""
             _shield_get "$om" "$f" >/dev/null && pa=$(_shield_num "$om" "$f")
+            [ "${pa:-0}" -gt 0 ] || pa=""
             base="$pa"; [ -n "$base" ] && [ "$base" -lt "$fl" ] && base="$fl"
             if [ "$a" -gt "$lim" ]; then
                 e=$(bi "список ${nm} накрывает ${a} сетей ${u}, больше потолка ${lim} — похоже на порчу источника" "the ${nm} list covers ${a} ${u} networks, over the ceiling of ${lim} — looks like a corrupted source")
             elif [ -n "$base" ] && [ "$a" -gt $(( base * 3 )) ]; then
                 e=$(bi "охват списка ${nm} вырос больше чем втрое: ${a} против ${pa} сетей ${u}" "the ${nm} list coverage grew more than threefold: ${a} against ${pa} ${u} networks")
+            elif [ -n "$sh" ] && [ -n "$pa" ] && [ "$pa" -ge "$sh" ] && [ $(( a * 3 )) -lt "$pa" ]; then
+                e=$(bi "охват списка ${nm} сжался больше чем втрое: ${a} против ${pa} сетей ${u}" "the ${nm} list coverage shrank more than threefold: ${a} against ${pa} ${u} networks")
             fi
             [ -n "$e" ] || continue
             case "$k" in vk*) SHIELD_VKERR="$e" ;; *) SHIELD_ERR="$e"; break ;; esac
         done
     fi
     if [ -n "$SHIELD_ERR" ]; then rm -rf "$new"; return 1; fi
-    # ВК v4 — часть общего (так у проекта: ВК среди госорганов). v6 так не
-    # проверить: у проекта ВК v6 шире.
-    if [ -z "$SHIELD_VKERR" ] && [ -s "$new/vk4" ]; then
-        out=$(_shield_py within "$new/vk4" "$new/scan4" 2>/dev/null); rc=$?
-        case "$rc" in
-            0) ;;
-            7) SHIELD_VKERR=$(bi "в списке ВК v4 сеть ${out#out } вне общего списка — похоже на порчу источника" "the VK v4 list has ${out#out } outside the general list — looks like a corrupted source") ;;
-            *) SHIELD_VKERR=$(bi "список ВК v4 не сверить с общим (код ${rc})" "cannot match the VK v4 list against the general one (code ${rc})") ;;
-        esac
-    fi
     # Сеть ВК с адресом GitHub отрезала бы сервер от обновлений (vk_output).
     # Не разрешились адреса — строка в журнал (REVIEW-3 №2а).
     if [ -z "$SHIELD_VKERR" ] && ! _shield_vk_empty "$new"; then
@@ -8858,16 +8930,35 @@ _shield_stale_why() {  # _shield_stale_why <дата списка, с>
     printf '%s' "$w"
 }
 
-# shield_update [--quiet] — скачать списки и, если сменились и прошли
-# проверку, применить. rc 0 — обновлено или без изменений, 1 — нет.
+# True when cached vkwhy came from the obsolete VK-within-general rejection so update/tick re-fetches even at same SHA.
+_shield_vk_within_stale() {
+    local w
+    w=$(_shield_get "$SHIELD_DIR/status" vkwhy) || return 1
+    case "$w" in
+        *"вне общего"*|*"outside the general"*) return 0 ;;
+    esac
+    return 1
+}
+
+# shield_update [--quiet] [--force] — скачать списки и, если сменились и
+# прошли проверку, применить. rc 0 — обновлено или без изменений, 1 — нет.
 shield_update() {
-    local q="${1:-}" d prev rc
+    local q="" force="" a d prev="" rc
+    for a in "$@"; do
+        case "$a" in
+            --quiet) q=1 ;;
+            --force) force=1 ;;
+        esac
+    done
     shield_installed || return 3
     d=$(mktemp -d "${TMPDIR:-/tmp}/goinst-shield.XXXXXX") || return 1
-    prev=$(_shield_get "$SHIELD_DIR/lists/meta" sha) || prev=""
-    [ -s "$SHIELD_DIR/lists/scan4" ] || prev=""
-    # Подписей сетей нет (список принят до 1.2.4) — скачать и при том же хеше.
-    [ -e "$SHIELD_DIR/lists/owners" ] || prev=""
+    if [ -z "$force" ]; then
+        prev=$(_shield_get "$SHIELD_DIR/lists/meta" sha) || prev=""
+        [ -s "$SHIELD_DIR/lists/scan4" ] || prev=""
+        # Подписей сетей нет (список принят до 1.2.4) — скачать и при том же хеше.
+        [ -e "$SHIELD_DIR/lists/owners" ] || prev=""
+        _shield_vk_within_stale && prev=""
+    fi
     [ -n "$q" ] || say "$(bi "Скачиваю списки AS_Network_List…" "Downloading the AS_Network_List lists…")"
     SHIELD_SAY=""; [ -n "$q" ] || SHIELD_SAY=1
     shield_fetch "$d" "$prev"; rc=$?
@@ -8952,7 +9043,7 @@ shield_tick() {
         else
             # Список старше суток — обновить; подписей сетей нет (принят до
             # 1.2.4, REVIEW-6 №7и) — тоже, не дожидаясь суток.
-            { [ "$age" -ge 86400 ] || [ ! -e "$SHIELD_DIR/lists/owners" ]; } && shield_update --quiet
+            { [ "$age" -ge 86400 ] || [ ! -e "$SHIELD_DIR/lists/owners" ] || _shield_vk_within_stale; } && shield_update --quiet
             _shield_tick_gh
         fi
     fi
@@ -9012,9 +9103,14 @@ _shield_uptime() {
 # рекомендованных; служба nftables не включается и не трогается (её
 # /etc/nftables.conf начинается с flush ruleset и снёс бы чужие правила).
 shield_apt_nft() {
-    DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 install --no-install-recommends nftables >/dev/null 2>&1 && return 0
-    DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 update >/dev/null 2>&1 || true
-    DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 install --no-install-recommends nftables >/dev/null 2>&1
+    local p="$PATH"
+    if [ -z "${GOINST_TEST:-}" ]; then
+        case ":$p:" in *:/usr/sbin:*) ;; *) p="${p:+$p:}/usr/sbin" ;; esac
+        case ":$p:" in *:/sbin:*) ;; *) p="${p:+$p:}/sbin" ;; esac
+    fi
+    PATH="$p" DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 install --no-install-recommends nftables >/dev/null 2>&1 && return 0
+    PATH="$p" DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 update >/dev/null 2>&1 || true
+    PATH="$p" DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 install --no-install-recommends nftables >/dev/null 2>&1
 }
 # Можно ли здесь вообще: python3, systemd, nft работает или его можно
 # поставить (не в контейнере). rc 1 — нельзя, SHIELD_ERR словами.
@@ -9060,8 +9156,9 @@ shield_runner_src() {
 # 2 — оставлена прежняя рабочая (новее этой или источника нет): юниты тогда
 # не переписываем; 1 — нет ни источника, ни прежней копии (SHIELD_ERR).
 shield_runner_put() {
-    local src rv
+    local src rv had_r=""
     _shield_paths
+    [ -f "$SHIELD_RUNNER" ] && had_r=1
     if ! src=$(shield_runner_src); then
         [ -f "$SHIELD_RUNNER" ] && grep -q '^shield_cli()' "$SHIELD_RUNNER" 2>/dev/null && return 2
         SHIELD_ERR="$(bi "нет файла скрипта версии ${GOINST_VERSION} для таймера" "no ${GOINST_VERSION} script file for the timer"): $(self_fix_hint)"
@@ -9080,6 +9177,7 @@ shield_runner_put() {
         SHIELD_ERR=$(bi "не записать ${SHIELD_RUNNER}" "cannot write ${SHIELD_RUNNER}"); return 1
     fi
     shield_log "$(bi "копия скрипта для таймера: версия ${GOINST_VERSION}" "the script copy for the timer: version ${GOINST_VERSION}")"
+    [ -n "$had_r" ] && SHIELD_RUNNER_UPDATED=1
     return 0
 }
 
@@ -9106,6 +9204,7 @@ ConditionPathExists=${SHIELD_RUNNER}
 Type=oneshot
 Nice=10
 TimeoutStartSec=15min
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/bin/bash ${SHIELD_RUNNER} --shield tick
 
 [Install]
@@ -9175,6 +9274,21 @@ shield_sync() {
     _shield_lock 0 || return 0
     if shield_runner_put; then shield_units_write sync; fi
     _shield_unlock
+    return 0
+}
+# После обновления самого goInstaller при стоящей защите: принудительно
+# обновить списки и синхронизировать копию таймера через новый скрипт.
+shield_self_update_refresh() {  # shield_self_update_refresh <новый скрипт>
+    local f="$1" arg=""
+    _shield_paths
+    shield_installed || return 0
+    [ -z "${GOINST_NO_NET:-}" ] || return 0
+    [ -z "${_IK_SHIELD_LISTS:-}" ] || return 0
+    grep -q '^shield_cli()' "$f" 2>/dev/null || return 0
+    grep -q '^shield_self_update_refresh()' "$f" 2>/dev/null && arg="--force"
+    GOINST_SOURCE_ONLY=1 GOINST_LANG="$LANG_CODE" "${BASH:-bash}" -c \
+        '. "$1"; GOINST_SELF_PATH="$1"; [ -z "${GOINST_TEST:-}" ] && declare -F _ensure_sbin_path >/dev/null && _ensure_sbin_path; shield_cli update ${2:+"$2"}' \
+        "$f" "$f" "$arg" || true
     return 0
 }
 # Самообновление или self_install поставили goinstall без защиты: правила и
@@ -11270,8 +11384,17 @@ shield_offer() {
     _shield_paths
     osup_busy && return 0
     if [ -n "${GOINST_TEST:-}" ] && [ -z "${GOINST_SHIELD_TEST:-}" ]; then return 0; fi
-    # Стоит — только привести копию для таймера и юниты к этой версии.
-    if shield_installed; then shield_sync; return 0; fi
+    # Стоит — только привести копию для таймера и юниты к этой версии;
+    # если копия обновилась (переход со старой версии без refresh), заодно
+    # принудительно обновить списки.
+    if shield_installed; then
+        SHIELD_RUNNER_UPDATED=""
+        shield_sync
+        if [ -n "$SHIELD_RUNNER_UPDATED" ] && [ -z "${GOINST_NO_NET:-}" ] && [ -z "${_IK_SHIELD_LISTS:-}" ]; then
+            if _shield_lock_say; then shield_update --force || true; _shield_unlock; fi
+        fi
+        return 0
+    fi
     [ -n "${GOINST_NO_NET:-}" ] && return 0
     [ -e "$SHIELD_DIR/declined" ] && return 0
     [ -t 0 ] || [ "${GOINST_SHIELD_TTY:-}" = 1 ] || return 0
@@ -11351,9 +11474,17 @@ shield_cli() {
                     else ok "$(bi "«ВК: не выпускать» работает (защита входа выключена)." "“VK: block outbound” is working (inbound protection is off).")"; fi
                 fi
                 return "$rc" ;;
-        update) shield_installed || { say "$(bi "Защита от сканеров не стоит." "Scanner protection is not installed.")"; return 3; }
+        update) shift; local uf=""
+                while [ "$#" -gt 0 ]; do
+                    case "$1" in
+                        --force) uf="--force" ;;
+                        *) usage; return 64 ;;
+                    esac
+                    shift
+                done
+                shield_installed || { say "$(bi "Защита от сканеров не стоит." "Scanner protection is not installed.")"; return 3; }
                 _shield_lock_say || return 1
-                shield_update; rc=$?; _shield_unlock
+                shield_update ${uf:+"$uf"}; rc=$?; _shield_unlock
                 return "$rc" ;;
         tick)   shield_tick; return 0 ;;
         stats)  shift; shield_stats_cli "$@"; return $? ;;
@@ -18060,6 +18191,7 @@ ik_env_reset() {
     GOINST_SELF_REPO=potap1978/go-all; GOINST_SELF_REF=main
     SELF_REF_FILE="${GOINST_DIR}/.self-ref"
     TOKEN=""
+    _ensure_sbin_path
 }
 
 ik_cleanup() {
@@ -20486,6 +20618,7 @@ main() {
     os_gate_common
     # GOINST_TEST=1 — тесты: без root, без ss (фикстура), без установки curl.
     if [ -z "${GOINST_TEST:-}" ]; then
+    _ensure_sbin_path
     [ "$(id -u)" -eq 0 ] || die "$(bi "Запустите от root: sudo bash …" "Run as root: sudo bash …")"
     command -v ss >/dev/null 2>&1 || die "$(bi "Нет ss (пакет iproute2) — без него порты не проверить." "ss is missing (package iproute2) — ports cannot be checked without it.")"
     command -v curl >/dev/null 2>&1 || {
