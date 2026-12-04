@@ -10488,7 +10488,7 @@ egress_awg_stage_disk() {
 # Сеть: bin/ репозитория $AWG_REPO (ветки main → test) в каталог $4. $2 — ключ GitHub ("" = анонимно), $3 = 3 — нужно ядро 3.1.
 egress_awg_fetch() {
     local arch="$1" tok="$2" need="${3:-}" d="$4" ref base
-    for ref in main test; do
+    for ref in dev main test; do
         base="https://raw.githubusercontent.com/${AWG_REPO}/$(k3_mono_path "$ref")/bin"
         rm -f "$d/amneziawg-go" "$d/awg" 2>/dev/null
         kaskad_gh_curl "$tok" "$base/amneziawg-go-linux-$arch" "$d/amneziawg-go" 90 || continue
