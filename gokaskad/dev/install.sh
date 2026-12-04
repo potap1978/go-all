@@ -4,14 +4,14 @@ if [ -n "$k3_g_how" ]; then k3_g_dir=$(mktemp -d "${TMPDIR:-/tmp}/kaskad-install
     chmod 700 "$k3_g_dir"; k3_g_f=$k3_g_dir/install.sh; { printf "#!/bin/bash\nK3_G=\047%s\047; eval \"\$K3_G\"\n" "$K3_G"; if [ "$k3_g_how" = stdin ]; then cat; else cat -- "$k3_g_src"; fi; } > "$k3_g_f"
     if [ "$(tail -n 1 "$k3_g_f")" != "# K3_EOF: конец install.sh (по этой строке установщик проверяет, что файл скачан целиком)" ] || [ -n "$(tail -c 1 "$k3_g_f")" ]; then rm -rf "$k3_g_dir"; printf "%s\n" "goKaskad K-3: install.sh скачан не целиком — система не менялась," "повторите команду установки." "goKaskad K-3: install.sh downloaded incompletely — nothing changed," "run the install command again." >&2; exit 1; fi
     chmod 700 "$k3_g_f"; export K3_BOOT_TMP=$k3_g_dir; [ "$k3_g_how" = fd ] && exec "${BASH:-bash}" "$k3_g_f" "$@"; k3_g_tty=${K3_BOOT_TTY:-/dev/tty}; if (exec < "$k3_g_tty") 2>/dev/null; then exec "${BASH:-bash}" "$k3_g_f" "$@" < "$k3_g_tty"; fi
-    [ $# -gt 0 ] && exec "${BASH:-bash}" "$k3_g_f" "$@" < /dev/null; rm -rf "$k3_g_dir"; printf "%s\n" "goKaskad K-3: при «curl … | bash» нет терминала для ответов. Запустите так:" "goKaskad K-3: «curl … | bash» has no terminal for answers. Run it like this:" "  bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/<branch>/install.sh)" "  curl -fsSL …/install.sh -o install.sh && bash install.sh" >&2; exit 1
+    [ $# -gt 0 ] && exec "${BASH:-bash}" "$k3_g_f" "$@" < /dev/null; rm -rf "$k3_g_dir"; printf "%s\n" "goKaskad K-3: при «curl … | bash» нет терминала для ответов. Запустите так:" "goKaskad K-3: «curl … | bash» has no terminal for answers. Run it like this:" "  bash <(curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/<branch>/install.sh)" "  curl -fsSL …/install.sh -o install.sh && bash install.sh" >&2; exit 1
 fi; unset k3_g_src k3_g_how'; eval "$K3_G"
 set -o pipefail
 
 # ══════════════════════════════════════════════════════════════
 #  KASKAD PRO 3 — Cascading VPN / Proxy Manager
 #  Пробросы на nftables · Telegram Bot · Live Ping · Monitoring · Alerts · GeoIP
-#  Channel: https://www.youtube.com/@
+#  Channel: https://www.youtube.com/@antenkaru
 # ══════════════════════════════════════════════════════════════
 
 KASKAD_VERSION="3.3.7.28"
@@ -36,7 +36,7 @@ K3_OPT="${K3_OPT:-${KASKAD_ROOT:-}/opt/kaskad}"
 K3_CMD="${K3_CMD:-${KASKAD_ROOT:-}/usr/local/bin/gokaskad}"
 K3_UNIT_DIR="${K3_UNIT_DIR:-${KASKAD_ROOT:-}/etc/systemd/system}"
 K3_BACKUPS="${K3_BACKUPS:-${KASKAD_ROOT:-}/var/backups/kaskad}"
-K3_REPO="${K3_REPO:-potap1978/go-all}"
+K3_REPO="${K3_REPO:-anten-ka/kaskad-pro}"
 K3_SELF="${BASH_SOURCE[0]:-$0}"; case "$K3_SELF" in /*) ;; *) K3_SELF="$PWD/$K3_SELF" ;; esac
 # K3_G — вторая строка файла (там без комментариев: версия должна остаться в первых 20 строках — её ищут
 # cli_update.file_version и старые версии). Запуск не из файла: bash <(curl …) читает скрипт из канала /dev/fd/N,
@@ -4952,34 +4952,8 @@ k3_write_file() {
 # Версия install.sh ветки $1 по началу файла (16 КБ): ключ $2 — заголовком через --config (не в argv), без ответа —
 # ещё раз без ключа; таймауты короткие, без повторов. Нет сети (адрес не найден, нет соединения, время вышло) —
 # сразу код 1. Печатает версию.
-k3_dl_with_mirrors() {
-    local url="$1" out="$2" mt="${3:-120}" mir
-    curl -fsSL --retry 2 --connect-timeout 15 --max-time "$mt" -o "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
-    case "$url" in
-        https://github.com/*|https://raw.githubusercontent.com/*) ;;
-        *) return 1 ;;
-    esac
-    for mir in https://ghproxy.net/ https://gh-proxy.com/ https://mirror.ghproxy.com/ https://ghfast.top/; do
-        : > "$out"
-        curl -fsSL --retry 1 --connect-timeout 10 --max-time "$mt" -o "$out" "${mir}${url}" 2>/dev/null
-        [ -s "$out" ] && return 0
-    done
-    return 1
-}
-
-k3_upd_url() {
-    local ref="${1:-main}" branch subdir
-    case "$ref" in
-        dev)  branch=main; subdir="gokaskad/dev/" ;;
-        main) branch=main; subdir="gokaskad/" ;;
-        test) branch=main; subdir="gokaskad/test/" ;;
-        *)    branch="$ref"; subdir="" ;;
-    esac
-    echo "https://raw.githubusercontent.com/${K3_REPO}/${branch}/${subdir}install.sh"
-}
 k3_branch_version() {
-    local url tk cfg head rc v
-    url=$(k3_upd_url "$1")
+    local url="https://raw.githubusercontent.com/${K3_REPO}/$1/install.sh" tk cfg head rc v
     local -a toks=("")
     [ -n "${2:-}" ] && toks=("$2" "")
     for tk in "${toks[@]}"; do
@@ -4991,7 +4965,7 @@ k3_branch_version() {
         else
             head=$(curl -fsSL -r 0-16383 --connect-timeout 5 --max-time 10 --proto-redir =https "$url" 2>/dev/null); rc=$?
         fi
-        v=$(printf '%s\n' "$head" | sed -n 's/^KASKAD_VERSION="\([^"]*\)".*/\1/p' | head -1)
+        v=$(printf '%s\n' "$head" | sed -n 's/^KASKAD_VERSION="3.3.7.28"]*\)".*/\1/p' | head -1)
         [[ "$v" =~ ^[0-9]+\.[0-9A-Za-z.-]+$ ]] && { printf '%s' "$v"; return 0; }
         case "$rc" in 5|6|7|28) return 1 ;; esac
     done
@@ -5711,7 +5685,7 @@ migrate_dnat_comments() {
 }
 
 # ─── Правила бесплатного Kaskad ──────────────────────────────
-# Комментарий: бесплатная версия из оригинальной инструкции ставит ту же конфигурацию, но в
+# Бесплатный Kaskad (github.com/anten-ka/kaskad) ставит те же правила, что и
 # pro, но без меток «kaskad:», а pro видит только помеченные. Поставленный
 # поверх бесплатного, pro показывал «Нет активных правил», старые каскады
 # работали мимо его меню, а правило pro на том же порту вставало ПОСЛЕ старого
@@ -6054,51 +6028,30 @@ _k3_su_branch_line() {
     fi
 }
 
-# install.sh ветки $1 → файл $2: с ключом $3 (если есть), потом анонимно. 0 — целый скрипт. Перенаправление —
+# install.sh ветки $1 → файл $2: с ключом $3 (если есть), потом анонимно. 0 — похоже на скрипт. Перенаправление —
 # только на https в обоих случаях (HUNT-security 2026-11-15 U-2).
-# Обрыв загрузки коварен: curl оставляет файл нужной длины, но с NUL-хвостом (RC=28), а первая строка цела.
-# Поэтому смотрим код возврата и целостность, и повторяем и ключевую, и анонимную попытку (REV-28).
 _k3_su_fetch() {
-    local url out="$2" hdr="$4" tok attempt rc plain bytes
-    url=$(k3_upd_url "$1")
+    local url="https://raw.githubusercontent.com/${K3_REPO}/$1/install.sh" out="$2" hdr="$4" tok
     local -a toks=("")
     [ -n "$3" ] && toks=("$3" "")
-    for attempt in 1 2; do
-        for tok in "${toks[@]}"; do
-            : > "$out"
-            if [ -n "$tok" ]; then
-                printf 'header = "Authorization: token %s"\n' "$(k3_curl_escape "$tok")" > "$hdr"
-                curl -fsSL --connect-timeout 15 --max-time 180 --proto-redir =https --config "$hdr" "$url" -o "$out" 2>/dev/null
-            else
-                curl -fsSL --connect-timeout 15 --max-time 180 --proto-redir =https "$url" -o "$out" 2>/dev/null
-            fi
-            rc=$?
-            [ "$rc" -eq 0 ] || continue
-            [ -s "$out" ] || continue
-            head -1 "$out" 2>/dev/null | grep -q "#!/bin/bash" || continue
-            grep -q '^KASKAD_VERSION="' "$out" || continue
-            tail -5 "$out" | grep -q '^esac' || continue
-            tail -5 "$out" | grep -q '^# K3_EOF:' || continue
-            plain=$(LC_ALL=C tr -d '\000' < "$out" | wc -c)
-            bytes=$(wc -c < "$out")
-            [ "$plain" -eq "$bytes" ] || continue
-            return 0
-        done
+    for tok in "${toks[@]}"; do
+        : > "$out"
+        if [ -n "$tok" ]; then
+            printf 'header = "Authorization: token %s"\n' "$(k3_curl_escape "$tok")" > "$hdr"
+            curl -fsSL --connect-timeout 15 --max-time 180 --proto-redir =https --config "$hdr" "$url" -o "$out" 2>/dev/null
+        else
+            curl -fsSL --connect-timeout 15 --max-time 180 --proto-redir =https "$url" -o "$out" 2>/dev/null
+        fi
+        head -1 "$out" 2>/dev/null | grep -q "#!/bin/bash" && return 0
     done
     return 1
 }
-# Скачанный файл целый: без NUL, с синтаксисом, версией и хвостом esac/K3_EOF. Нет — сообщение и 1.
+# Скачанный файл целый: синтаксис и esac в хвосте. Нет — сообщение и 1.
 _k3_su_valid() {
-    local f="$1" plain bytes
-    plain=$(LC_ALL=C tr -d '\000' < "$f" | wc -c)
-    bytes=$(wc -c < "$f")
-    if [ "$plain" -ne "$bytes" ] || ! grep -q '^KASKAD_VERSION="' "$f"; then
-        echo -e "${RED}[ERROR] $(t UP_PARTIAL)${NC}"; return 1
-    fi
-    if ! bash -n "$f" 2>/dev/null; then
+    if ! bash -n "$1" 2>/dev/null; then
         echo -e "${RED}[ERROR] $(t UP_BADSYN)${NC}"; return 1
     fi
-    if ! tail -5 "$f" | grep -q '^esac' || ! tail -5 "$f" | grep -q '^# K3_EOF:'; then
+    if ! tail -3 "$1" | grep -q '^esac'; then
         echo -e "${RED}[ERROR] $(t UP_PARTIAL)${NC}"; return 1
     fi
 }
@@ -6108,7 +6061,7 @@ self_update() {
     # переход k3 → dev: человеку в меню 11 — строкой сразу; kaskadctl update run (K3_MARKS) — тихо, строку покажет меню
     if [ "${K3_MARKS:-}" = 1 ]; then k3_branch_to_dev quiet; else k3_branch_to_dev; fi
     [ -n "$K3_BRANCH_DEV_LINE" ] && k3_fold_tty "  " "${WHITE}${K3_BRANCH_DEV_LINE}.${NC}"
-    local branch="${KASKAD_BRANCH:-}" auto=0
+    local branch="${KASKAD_BRANCH:-}" auto=0 new_token
     [ -n "$branch" ] || { branch="main"; auto=1; }
     if ! k3_branch_ok "$branch"; then
         echo -e "${RED}[ERROR] $(tf UP_BADBR "$KASKAD_CONF")${NC}"; k3_mark update_error bad_branch; read -p "$(t C_ENTER)"; return
@@ -6127,15 +6080,13 @@ self_update() {
     if [ "$ok" -eq 1 ] && [ -n "$update_token" ] && [ -z "${GITHUB_PAT:-}" ]; then
         save_config_val "GITHUB_PAT" "$update_token"; GITHUB_PAT="$update_token"
     fi
-    # При сбое загрузки ключ не спрашиваем и не сохраняем: обновление — не место для управления ключами.
-    # Репозиторий публичный, повторные попытки (в том числе анонимные) уже делает _k3_su_fetch.
     if [ "$ok" -eq 0 ]; then
         k3_mark update_fetch_failed "$branch"
         echo -e "${RED}$(t UP_FETCHFAIL)${NC}"
         echo -e "${WHITE}$(t UP_PAT_ASK)${NC}"
         echo -e "${CYAN}$(t UP_PAT_HOW)${NC}"
-        read -rs -p "> " new_token; echo      # ��>�?�� �?�� ���?������<�?����? �?�� �?��?���?��
-        if [ -n "$new_token ]; then
+        read -rs -p "> " new_token; echo      # ключ не показываем на экране
+        if [ -n "$new_token" ]; then
             if _k3_su_fetch "$branch" "$upd" "$new_token" "$hdr"; then
                 ok=1; update_token="$new_token"
                 mkdir -p "$BOT_STATE_DIR" && chmod 700 "$BOT_STATE_DIR" 2>/dev/null
@@ -6387,8 +6338,7 @@ K3_UPDATE_PEEK_BYTES=16384
 # Начало install.sh ветки $1 → файл $2 ($3 — ключ GitHub или пусто, $4 — файл для заголовка с ключом). 0 — это
 # install.sh (первая строка #!/bin/bash) и в нём есть KASKAD_VERSION.
 _k3_su_peek() {
-    local url out="$2" hdr="$4" tok
-    url=$(k3_upd_url "$1")
+    local url="https://raw.githubusercontent.com/${K3_REPO}/$1/install.sh" out="$2" hdr="$4" tok
     local -a toks=("")
     [ -n "$3" ] && toks=("$3" "")
     for tok in "${toks[@]}"; do
@@ -6402,7 +6352,7 @@ _k3_su_peek() {
             curl -fsS --connect-timeout 15 --max-time 60 -r "0-$((K3_UPDATE_PEEK_BYTES - 1))" --proto-redir =https "$url" 2>/dev/null \
                 | head -c "$K3_UPDATE_PEEK_BYTES" > "$out"
         fi
-        head -1 "$out" 2>/dev/null | grep -q "#!/bin/bash" && grep -q '^KASKAD_VERSION="' "$out" && return 0
+        head -1 "$out" 2>/dev/null | grep -q "#!/bin/bash" && grep -q '^KASKAD_VERSION="3.3.7.28"$out" && return 0
     done
     return 1
 }
@@ -7471,7 +7421,7 @@ AWG_GO="$AWG_DIR/amneziawg-go"
 AWG_TOOL="$AWG_DIR/awg"
 # Репозиторий с ядром AmneziaWG (bin/). ПРИВАТНЫЙ: без ключа GitHub raw.githubusercontent
 # отдаёт 404. Переопределяется окружением (selftest подставляет несуществующий).
-AWG_REPO="${AWG_REPO:-potap1978/go-all}"
+AWG_REPO="${AWG_REPO:-anten-ka/kaskad-pro}"
 # Observatory health-probe MUST be plain HTTP: xray's internal HTTPS probe can
 # fail with "tls: CurvePreferences includes unsupported curve" on go1.26+ builds,
 # which would mark every (working) upstream dead. A plain-HTTP 204 avoids it.
@@ -10527,35 +10477,14 @@ egress_awg_stage_disk() {
     return 1
 }
 # Сеть: bin/ репозитория $AWG_REPO (ветки main → test) в каталог $4. $2 — ключ GitHub ("" = анонимно), $3 = 3 — нужно ядро 3.1.
-k3_awg_bin_url() {
-    local ref="${1:-dev}" arch="$2" name="$3" branch subdir
-    case "$ref" in
-        dev)  branch=main; subdir="gokaskad/dev/" ;;
-        main) branch=main; subdir="gokaskad/" ;;
-        test) branch=main; subdir="gokaskad/test/" ;;
-        *)    branch="$ref"; subdir="" ;;
-    esac
-    echo "https://raw.githubusercontent.com/${AWG_REPO}/${branch}/${subdir}bin/${name}-linux-${arch}"
-}
-
 egress_awg_fetch() {
-    local arch="$1" tok="$2" need="${3:-}" d="$4" ref use url f okf
-    for use in tok anon; do
-        [ "$use" = "tok" ] && [ -z "$tok" ] && continue
-        for ref in dev main; do
-            rm -f "$d/amneziawg-go" "$d/awg" 2>/dev/null
-            okf=1
-            for f in amneziawg-go awg; do
-                url=$(k3_awg_bin_url "$ref" "$arch" "$f")
-                if [ "$use" = "tok" ]; then
-                    kaskad_gh_curl "$tok" "$url" "$d/$f" 90 || { okf=0; break; }
-                else
-                    kaskad_gh_curl "" "$url" "$d/$f" 90 || { okf=0; break; }
-                fi
-            done
-            [ "$okf" = 1 ] || continue
-            egress_awg_try_stage "$d" "$need" && return 0
-        done
+    local arch="$1" tok="$2" need="${3:-}" d="$4" ref base
+    for ref in main test; do
+        base="https://raw.githubusercontent.com/${AWG_REPO}/${ref}/bin"
+        rm -f "$d/amneziawg-go" "$d/awg" 2>/dev/null
+        kaskad_gh_curl "$tok" "$base/amneziawg-go-linux-$arch" "$d/amneziawg-go" 90 || continue
+        kaskad_gh_curl "$tok" "$base/awg-linux-$arch" "$d/awg" 60 || continue
+        egress_awg_try_stage "$d" "$need" && return 0
     done
     rm -f "$d/amneziawg-go" "$d/awg" 2>/dev/null
     return 1
@@ -10594,16 +10523,14 @@ egress_ensure_awg() {
         egress_awg_put "$st" || { rm -rf "$st" "$fb"; echo -e "${RED}$(tf EGRESS_AWG_PUT_FAIL "$AWG_DIR")${NC}"; return 1; }
         rm -rf "$st" "$fb"; echo -e "  ${GREEN}✓${NC} $(t EGRESS_AWG_FROM_DISK)"; return 0
     fi
-    # 2) Сеть — сначала анонимно: монорепозиторий серии публичный, и ключ не нужен.
-    #    Сохранённый ключ (меню 8 → 6, /etc/kaskad/config, GH_TOKEN, ключ goInstaller)
-    #    нужен только приватному зеркалу (AWG_REPO).
+    # 2) Сеть — с ключом GitHub (тем же, что для обновления: меню 8 → 6, /etc/kaskad/config,
+    #    GH_TOKEN в окружении или ключ goInstaller). Анонимно приватный репозиторий отдаёт 404.
     if [ -z "${EGRESS_AWG_NO_NET:-}" ]; then
         tok=$(kaskad_gh_token)
         egress_awg_fetch "$arch" "$tok" "$need" "$st" && ok=1
-        # Анонимно не вышло, ключа нигде нет, а человек у терминала — предложить ключ
-        # для приватного зеркала, а не отправлять в другое меню и «повторите». Только
-        # при живом stdin И stdout: egress_menu вызывает rebuild с выводом в /dev/null,
-        # там приглашение никто не увидит.
+        # Ключа нигде нет, а человек у терминала — спросить здесь же, как делает обновление,
+        # а не отправлять в другое меню и «повторите». Только при живом stdin И stdout:
+        # egress_menu вызывает rebuild с выводом в /dev/null, там приглашение никто не увидит.
         if [ "$ok" != "1" ] && [ -z "$tok" ] && [ -t 0 ] && [ -t 1 ]; then
             k3_fold_tty "  " "${YELLOW}$(tf EGRESS_AWG_PRIVATE "$AWG_REPO")${NC}"
             k3_fold_tty "  " "${WHITE}$(t EGRESS_AWG_ASK_PAT)${NC}"
@@ -13303,18 +13230,18 @@ k3_engine_label() { [ "$(k3_engine)" = "nft" ] && echo "nftables" || echo "iptab
 k3_is_k3_script() {
     [ -f "$1" ] && [ -r "$1" ] || return 1
     head -1 "$1" 2>/dev/null | grep -q '^#!/bin/bash' || return 1
-    grep -qE '^KASKAD_VERSION="([3-9]|[1-9][0-9]+)\.' "$1" 2>/dev/null || return 1
+    grep -qE '^KASKAD_VERSION="3.3.7.28"$1" 2>/dev/null || return 1
     tail -3 "$1" 2>/dev/null | grep -q '^esac'
 }
 # Целая программа Kaskad PRO 2.x (для возврата на 2.x).
 k3_is_2x_script() {
     [ -f "$1" ] && [ -r "$1" ] || return 1
     head -1 "$1" 2>/dev/null | grep -q '^#!/bin/bash' || return 1
-    grep -q '^KASKAD_VERSION="2\.' "$1" 2>/dev/null || return 1
+    grep -q '^KASKAD_VERSION="3.3.7.28"$1" 2>/dev/null || return 1
     tail -3 "$1" 2>/dev/null | grep -q '^esac' || return 1
     bash -n "$1" 2>/dev/null
 }
-k3_file_version() { sed -n 's/^KASKAD_VERSION="\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1; }
+k3_file_version() { sed -n 's/^KASKAD_VERSION="3.3.7.28"]*\)".*/\1/p' "$1" 2>/dev/null | head -1; }
 # $1 < $2 по правилам sort -V (строго меньше).
 k3_ver_lt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }
 
@@ -14531,14 +14458,18 @@ k3_find_2x_program() {
 
 # Kaskad PRO 2.13 с GitHub (тег v2.13, ключ тот же, что для обновления) в файл $1.
 k3_download_213() {
-    local out="$1" tok url="https://raw.githubusercontent.com/${K3_REPO}/v2.13/gokaskad/install.sh"
+    local out="$1" tok url="https://raw.githubusercontent.com/${K3_REPO}/v2.13/install.sh"
     tok=$(kaskad_gh_token)
-    kaskad_gh_curl "" "$url" "$out" 120 && k3_is_2x_script "$out" && return 0
-    [ -n "$tok" ] && kaskad_gh_curl "$tok" "$url" "$out" 120 && k3_is_2x_script "$out" && return 0
-    # Отдельный репозиторий kaskad-pro держал установщик в корне ветки: старое
-    # имя файла остаётся запасным путём, если монорепозиторий переименуют.
-    url="https://raw.githubusercontent.com/${K3_REPO}/v2.13/install.sh"
-    kaskad_gh_curl "" "$url" "$out" 120 && k3_is_2x_script "$out" && return 0
+    kaskad_gh_curl "$tok" "$url" "$out" 120 && k3_is_2x_script "$out" && return 0
+    # Ключа нет или сохранённый не подошёл (истёк) — спросить у человека у терминала.
+    if k3_can_ask; then
+        k3_gw_fold "  " "${WHITE}$(tf MIG_PAT_ASK "${tok:+$(t MIG_PAT_BADKEY)}")${NC}"
+        read -rs -p "> " tok || tok=""; echo      # ключ не показываем на экране
+        if [ -n "$tok" ] && kaskad_gh_curl "$tok" "$url" "$out" 120 && k3_is_2x_script "$out"; then
+            mkdir -p "$BOT_STATE_DIR"; bot_set_state "system" "UPDATE_TOKEN=$tok"; save_config_val "GITHUB_PAT" "$tok"
+            return 0
+        fi
+    fi
     return 1
 }
 
@@ -111465,7 +111396,7 @@ K3_RUNDIR="${K3_RUNDIR:-${KASKAD_ROOT:-}/run/kaskad}"            # live.json, п
 K3_LOGROTATE="${K3_LOGROTATE:-${KASKAD_ROOT:-}/etc/logrotate.d/kaskad}"
 K3_PANEL_UNIT="kaskad-panel.service"
 # Ускорение AmneziaWG (lib/kaskad/gw/awgkmod.py): версия модуля в DKMS и имя хуков ядра — тест сверяет с кодом.
-K3_AWG_KMOD_VER="3.1.20261113-02"
+K3_AWG_KMOD_VER="3.1.20260906"
 K3_AWG_KMOD_HOOK="zz-kaskad-amneziawg"
 # Средства сборки accel-ppp (gw/inbounds/accel.py BUILD_DEPS без curl и ca-certificates: они нужны и самой системе).
 K3_BUILD_PKGS="build-essential cmake libpcre2-dev libssl-dev liblua5.1-0-dev pkg-config"
@@ -113927,7 +113858,19 @@ k3_gw_fallback_ndp() {
 # ═══════════════════════════════════════════════════════════════
 
 show_promo() {
-    return 0
+    local ttl pad
+    ttl=$(t I_PROMO_TITLE); k3_gw_vis "$ttl"; pad=$(( 61 - K3_GW_VIS )); [ "$pad" -ge 0 ] || pad=0
+    clear; echo ""
+    echo -e "${MAGENTA}╔══════════════════════════════════════════════════════════════╗${NC}"
+    printf "${MAGENTA}║ %s%*s║${NC}\n" "$ttl" "$pad" ""
+    echo -e "${MAGENTA}╚══════════════════════════════════════════════════════════════╝${NC}"
+    echo -e "\n${CYAN}🌍 $(t I_PROMO_RUEU)${NC}\n${WHITE} >>> ${K3_HOST_URL_ADMINVPS}${NC}"
+    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "$(t I_PROMO_OFF60)" "antenka20" "$(t I_PROMO_3M)" "antenka6" "$(t I_PROMO_6M)" "antenka12" "$(t I_PROMO_12M)"
+    echo -e "\n${CYAN}🇧🇾 $(t I_PROMO_BY)${NC}\n${WHITE} >>> ${K3_HOST_URL_CLOUDVPS}${NC}"
+    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "$(t I_PROMO_OFF60)"
+    echo -e "\n${YELLOW}$(t I_PROMO_QR)${NC}"; for i in 3 2 1; do echo -ne "$i..."; sleep 1; done; echo ""
+    echo -e "\n${WHITE}"; command -v qrencode &>/dev/null && qrencode -t ANSIUTF8 "$K3_HOST_URL_ADMINVPS" || t I_PROMO_LINKS; echo -e "${NC}"
+    read -p "$(t C_ENTER)"
 }
 
 # Меню 13. Страница — до 16 строк (с названием) и до 78 столбцов: с рамкой, подсказкой и приглашением она
@@ -114076,7 +114019,7 @@ k3_head_lines() {
     local w="$1" ip="${MY_IP:-—}" line fwd eng branch upd="" i n st name m legend="" inb rest run=0 bad="" all=""
     local mk_run mk_down mk_off mk_unk dev pl hint left nd no nu awg
     K3_HL=(); K3_HLP=()
-    k3_hl 0 "${MAGENTA}goKaskad K-3 v${KASKAD_VERSION}${NC}"
+    k3_hl 0 "${MAGENTA}━━━ anten-ka · goKaskad K-3 v${KASKAD_VERSION} · youtube.com/@antenkaru ━━━${NC}"
     # IP · пробросы (движок) · ветка обновлений · есть новая версия
     eng="$K3_H_ENGINE"; [ -n "$eng" ] || eng=$(k3_engine)
     fwd="$K3_H_FWD"
