@@ -18,6 +18,7 @@ login (sshd takes the first matching line: a restricted copy below it would neve
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -33,11 +34,12 @@ OPTIONS = ('restrict,command="%s",no-pty,no-port-forwarding,no-agent-forwarding,
            'no-user-rc' % paths.mcp_command())
 TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa",
          "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com")
-LABEL_RE = re.compile(r"^[A-Za-z0-9._@-]{1,32}$")
+LABEL_RE = re.compile(r"^[A-Za-z0-9._@-]{1,32}\Z")
 KEY_MAX = 16 * 1024
 RSA_MIN_BITS = 2048
 _LINE = re.compile(r"^(\S+)\s+([A-Za-z0-9+/]+={0,3})(?:\s+(.*))?$")
-FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
+FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}\Z")
+_HOST_DNS_RE = re.compile(r"[A-Za-z0-9.-]{1,253}\Z")
 
 
 def _string(blob, at):
@@ -149,12 +151,43 @@ def _blob_of_any(line):
     return None
 
 
+def _clean_host(raw):
+    """A safe SSH target host (canonical IPv4, IPv6, or DNS name; never options, spaces, shell chars or «N/A»)."""
+    if not isinstance(raw, str):
+        return ""
+    v = raw.strip()
+    if not v or len(v) > 255 or v.startswith("-") or "%" in v:
+        return ""
+    if v.startswith("[") and v.endswith("]"):
+        v = v[1:-1]
+    if ":" in v:
+        try:
+            return str(ipaddress.IPv6Address(v))
+        except ValueError:
+            return ""
+    h = v[:-1] if v.endswith(".") and not v.endswith("..") else v
+    if not _HOST_DNS_RE.fullmatch(h):
+        return ""
+    labels = h.split(".")
+    if any(not lb or len(lb) > 63 or lb.startswith("-") or lb.endswith("-") for lb in labels):
+        return ""
+    if labels[-1].isdigit():
+        if v.endswith(".") or len(labels) != 4 or not all(lb.isdigit() for lb in labels):
+            return ""
+        try:
+            return str(ipaddress.IPv4Address(h)) if str(ipaddress.IPv4Address(h)) == h else ""
+        except ValueError:
+            return ""
+    return h
+
+
 def host_guess(host=None):
     """The address of the command for the agent: the domain of the node when Let's Encrypt issued its certificate (the
     domain then surely leads here), else the address of the gateway (IP). One rule before and after a key is added —
     the wizard showed the domain first and the IP after (T-M6-qs330 №13)."""
-    if host:
-        return host
+    clean = _clean_host(host)
+    if clean:
+        return clean
     try:
         st = state.load()
         from ..site import model as smodel
@@ -191,7 +224,7 @@ def listing(host=None):
 
 
 def add(text, label=None, host=None, dry_run=False):
-    if label is not None and not LABEL_RE.match(label):
+    if label is not None and not LABEL_RE.fullmatch(label):
         raise KaskadError(tr("mcp.err.label"), code=errors.USAGE)
     ktype, blob, b64 = parse_public(text)
     text = None
@@ -243,7 +276,7 @@ def delete(fp, runner=None, end=True):
     """Remove the key and end the sessions it opened (kaskad.mcp.sessions): «удалён» means the agent is cut off now,
     not when its connection drops some day. ``end=False`` — the caller ends them itself, once for several keys
     (``end_sessions``: the rollback of an import, kaskad.backup)."""
-    if not FP_RE.match(str(fp or "")):
+    if not FP_RE.fullmatch(str(fp or "")):
         raise KaskadError(tr("mcp.err.fp"), code=errors.USAGE)
     with state.locked():
         lines = _read_lines()

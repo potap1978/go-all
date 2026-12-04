@@ -1629,6 +1629,7 @@ def _steps(runner, st, sec, up, names, prev=None, done=None, errors=None, warns=
             raise KaskadError(str(res["error"]))
 
     def s_dns():
+        from . import net as gnet
         pe = pool()
         if not up and prev is not None and on(prev) and conf(prev)["dns6"]:
             mid = copy.deepcopy(prev)                       # the DNAT of gw_aaaa away while both still run
@@ -1638,6 +1639,10 @@ def _steps(runner, st, sec, up, names, prev=None, done=None, errors=None, warns=
         res = dns.apply(st, runner, via_pool=xray.dns_via_pool(st, pe),
                         direct=exits.direct_needed(st, (dec or {}).get("policy")))
         if not on(st):
+            try:
+                gnet.sync_dnsru_gate(runner, st, res)
+            except KaskadError:
+                pass
             return
         err = (res.get("aaaa") or {}).get("error")
         if err:
@@ -1646,6 +1651,10 @@ def _steps(runner, st, sec, up, names, prev=None, done=None, errors=None, warns=
             raise KaskadError(tr("gw_v6.err.dns6"))
         rec(st)["dns6"] = True                              # Зм-8: only now the DNAT of gw_aaaa
         knft.apply(st, runner)
+        try:
+            gnet.sync_dnsru_gate(runner, st, res)
+        except KaskadError:
+            pass
 
     fns = {"sys": s_sys, "nft": s_nft, "inbounds": s_inbounds, "xray": s_xray, "dns": s_dns}
     for name in (STEPS if up else tuple(reversed(STEPS))):

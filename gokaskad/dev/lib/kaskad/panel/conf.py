@@ -62,8 +62,8 @@ RELOAD_WAIT = 15.0
 RELOAD_POLL = 0.2
 # the secret prefix of the panel behind nginx: «app-» + 86 characters of base64url (512 bits), as goAmnezia; by hand
 # any 6–160 characters of [A-Za-z0-9_-]
-PROXY_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{5,159}$")
-DOMAIN_RE = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$")
+PROXY_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{5,159}\Z")
+DOMAIN_RE = re.compile(r"^(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\Z")
 
 _rng = random.SystemRandom()
 _sleep = time.sleep
@@ -257,7 +257,7 @@ def load():
     out["public"]["port"] = _port(pub.get("port"))
     for k in ("bind", "host", "cert_host"):
         v = pub.get(k)
-        out["public"][k] = v if isinstance(v, str) and re.match(r"^[A-Za-z0-9.:-]{0,253}$", v) else ""
+        out["public"][k] = v if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9.:-]{0,253}", v) else ""
     if out["public"]["on"] and not (out["public"]["port"] and out["public"]["bind"]):
         out["public"]["on"] = False                 # an open mode without an address is no open mode
     prx = doc.get("proxy") if isinstance(doc.get("proxy"), dict) else {}

@@ -408,7 +408,7 @@ def xray_private_servers(pool_exits, resolve=False):
     of the node's resolver now (bounded: ``XKEEP_RESOLVE_S`` a name, ``XKEEP_BUDGET_S`` all). A name that does not
     resolve keeps nothing open (the fence as before) and is said once in the journal. The rebinding risk of a kept
     answer is limited to the names put into the pool; the devices' networks stay closed (their rule has no keep)."""
-    out, names = set(), set()
+    out, names, abroad = set(), set(), set()
     for e in pool_exits or ():
         if not exits.is_xray(e):
             continue
@@ -418,16 +418,19 @@ def xray_private_servers(pool_exits, resolve=False):
             ip = ipaddress.ip_address(host.strip("[]"))
         except ValueError:
             if resolve and _HOSTNAME.match(host):
-                names.add(host.rstrip(".").lower())
+                nm = host.rstrip(".").lower()
+                names.add(nm)
+                if exits.role_of(e) == "abroad" and e.get("proto") != exits.TT_PROTO:
+                    abroad.add(nm)
             continue
         if ip.version == 4 and _private4(ip):
             out.add(str(ip))
     if names:
-        out.update(_resolve_private(sorted(names)))
+        out.update(_resolve_private(sorted(names), v6_ok=abroad))
     return sorted(out, key=_ip_sort)
 
 
-def _resolve_private(names):
+def _resolve_private(names, v6_ok=None):
     from . import trace
     end = time.monotonic() + XKEEP_BUDGET_S
     got = set()
@@ -438,6 +441,11 @@ def _resolve_private(names):
         left = end - now
         ips = trace.resolve(name, timeout=min(XKEEP_RESOLVE_S, left))[0] if left > 0 else []
         if not ips:
+            rem = end - time.monotonic()
+            if rem > 0 and (v6_ok is None or name in v6_ok) \
+                    and exits.server_family(name, timeout=min(XKEEP_RESOLVE_S, rem)) == 6:
+                _XKEEP_FAIL.pop(name, None)
+                continue
             _XKEEP_FAIL[name] = now + XKEEP_FAIL_TTL
             if name not in _XKEEP_TOLD:
                 _XKEEP_TOLD.add(name)
@@ -3540,6 +3548,29 @@ def dnsru_open(runner):
     except Exception:                                  # noqa: BLE001 — not known: nothing is flushed
         return False
     return bool(set_elems(live, DNSRU))
+
+
+def sync_dnsru_gate(runner, st, dns_res=None):
+    """Sync ``gw_dnsru`` and flush query flows immediately after ``dns.apply`` starts or fails ``kaskad-gw-dnsru``
+    (or its IPv6 twin) during a full apply (BACKLOG #14 / M4). No-op when ``have == want``."""
+    from . import dns as dnsd
+    from . import peek
+    if not dnsd.ru_wanted(st):
+        return False
+    live = peek.read(runner, sets=(DNSRU,), counters=False)
+    if DNSRU not in ((live or {}).get("set_info") or {}):
+        return False
+    six = bool(v6net.on(st) and v6net.conf(st)["dns6"])
+    active = gsys.unit_active(runner, dnsd.UNIT_RU) and (not six or gsys.unit_active(runner, dnsd.UNIT_RU6))
+    open_now = (not dnsd.ru_error(dns_res)) and (dnsd.live_ru(six) or active)
+    want = [str(DNS_PORT)] if open_now else []
+    if set_elems(live, DNSRU) == set(want):
+        return False
+    res = runner.run([nft.NFT, "-f", "-"], input="\n".join(_dnsru_refill(nft.TABLE, want)) + "\n")
+    if not res.ok:
+        return False
+    flush_dnsru_gate(runner, st, open_now)
+    return True
 
 
 def ru_sides(live):

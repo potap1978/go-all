@@ -124,8 +124,19 @@ class SetupStepAfterTheWizardTest(N.NoDeviceCase):
                 self.assertEqual(out["error"]["text"], NODE_TEXT)
                 self.assertEqual(self.frozen(), before, (status, name))
         self.assertNotIn("маршрут узла по умолчанию ведёт мимо выходов", self.journal())
+        # 3.3.7.28 UI-3: CfgCase already has 2 client devices on the hub, so even an active re-run wizard asks for
+        # explicit direct_ok before switching; on a fresh hub with zero devices, active wizard screen auto-consents.
         out = self.step("active", "route", {"via": "direct"})
+        self.assertEqual((out["state"], out["error"]["code"]), ("error", "direct_ok"), out)
+        out = self.step("active", "route", {"via": "direct", "direct_ok": True})
         self.assertEqual(out["state"], "ok", out)
+        self.assertEqual(state.load()["gateway"]["routes"]["default"]["via"], "direct")
+        st = state.load()
+        st["gateway"]["devices"] = []
+        st["gateway"]["routes"]["default"] = {"via": "pool", "fail": "block"}
+        state.save(st)
+        out0 = self.step("active", "route", {"via": "direct"})
+        self.assertEqual(out0["state"], "ok", out0)
         self.assertEqual(state.load()["gateway"]["routes"]["default"]["via"], "direct")
 
 

@@ -1220,7 +1220,7 @@ def keys(req):
     h = req.headers
     ctype = h.get("content-type", "").split(";")[0].strip().lower()
     if is_bot(h.get("user-agent", "")) or ctype != "application/json" \
-            or h.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+            or (h.get("sec-fetch-site") or "same-origin").strip().lower() not in ("same-origin", "none"):
         return not_found()                                      # a robot, a form post, another site
     try:
         body = req.json()

@@ -6,6 +6,7 @@ import errno
 import json
 import os
 import re
+import stat
 import tempfile
 import threading
 import time
@@ -241,13 +242,22 @@ def log_action(text):
     p = paths.log()
     try:
         d = os.path.dirname(p)
-        if not os.path.isdir(d):
-            os.makedirs(d, 0o755)
-        new = not os.path.exists(p)
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(line)
-        if new:
-            os.chmod(p, 0o600)
+        if d and not os.path.isdir(d):
+            os.makedirs(d, 0o755, exist_ok=True)
+        flags = (os.O_WRONLY | os.O_APPEND | os.O_CREAT
+                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(p, flags, 0o600)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return
+            if os.geteuid() == 0 and st.st_uid != 0:
+                return
+            if (st.st_mode & 0o777) != 0o600:
+                os.fchmod(fd, 0o600)
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
     except OSError:
         pass
 

@@ -2656,7 +2656,8 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
   /* Вернулись в список с карты: строка человека или устройства — в виду, коротко подсвечена, фокус на её кнопке. */
   function flashListItem(id) {
     var f = focusRef(id); if (!f) return;
-    var el = S.dom.list.querySelector(f.t === 'user' ? '[data-user="' + f.id + '"]' : '[data-dev="' + f.id + '"]');
+    var esc = function (v) { return typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&'); };
+    var el = S.dom.list.querySelector(f.t === 'user' ? '[data-user="' + esc(f.id) + '"]' : '[data-dev="' + esc(f.id) + '"]');
     if (!el) return;
     el.classList.add('is-flash');
     try { el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' }); } catch (_) { el.scrollIntoView(); }
@@ -3225,13 +3226,14 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
   }
   function updateListLive() {
     var box = S.dom.list;
-    S.idx.ruGroups.forEach(function (n) { var el = box.querySelector('[data-live="lru-' + n.data.group + '"]'); if (el) setText(el, ruNowText(n)); });
+    var esc = function (v) { return typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&'); };
+    S.idx.ruGroups.forEach(function (n) { var el = box.querySelector('[data-live="lru-' + esc(n.data.group) + '"]'); if (el) setText(el, ruNowText(n)); });
     S.idx.devList.forEach(function (d) {
-      var el = box.querySelector('[data-live="lrate-' + d.id + '"]'), ld = S.live.devices[d.id];
+      var el = box.querySelector('[data-live="lrate-' + esc(d.id) + '"]'), ld = S.live.devices[d.id];
       if (el) { setText(el, ld && ld.online ? fmtRate(devRate(d.id)) : t('graph.dev.offline')); el.className = 'kg-chip' + (ld && ld.online ? ' kg-chip--ok' : ''); }
     });
     S.idx.exits.forEach(function (n) {
-      var el = box.querySelector('[data-live="lexit-' + n.data.id + '"]'); if (!el) return;
+      var el = box.querySelector('[data-live="lexit-' + esc(n.data.id) + '"]'); if (!el) return;
       var st = n.data.missing ? 'missing' : exitSt(n.data.id, n.data.state);
       setChip(el, st === 'alive' ? ['ok', t('graph.exit.alive')] : st === 'dead' || st === 'missing' ? ['bad', st === 'dead' ? t('graph.exit.dead') : t('graph.exit.missing')] : st === 'nodata' ? ['', t('graph.nodata')] : ['', t('graph.exit.unknown')]);
     });

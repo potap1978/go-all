@@ -142,7 +142,8 @@ def rail(doc):
 
 def set_stage(doc, kind, action):
     """``action``: "open" (make it current; only a stage that is done, skipped, current or the next one), "done"
-    (mark and go on), "skip" (mark skipped and go on). Returns the new current kind; ValueError when not allowed."""
+    (mark and go on), "skip" (mark skipped and go on: to the first later stage not passed yet, else to the next one).
+    Returns the new current kind; ValueError when not allowed."""
     kinds = product.RAIL[mode(doc)]
     if kind == "welcome":
         if action != "open":
@@ -165,7 +166,10 @@ def set_stage(doc, kind, action):
     if kind == "done" and action == "skip":
         raise ValueError(tr("setup.model.lastNoSkip"))
     doc["stages"][kind] = "done" if action == "done" else "skipped"
-    nxt = _next(kinds, doc, after=kind)
+    # On a re-run wizard every later stage may already be marked done/skipped from the first run: step forward on the
+    # rail instead of staying stuck on ``kind`` (3.3.7.28 F1); on the last stage ``current`` stays ``done``.
+    i = kinds.index(kind)
+    nxt = _next(kinds, doc, after=kind) or (kinds[i + 1] if i + 1 < len(kinds) else None)
     doc["current"] = nxt or kind
     return doc["current"]
 

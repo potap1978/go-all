@@ -176,7 +176,7 @@ def put_mode(req):
                  via="panel", who=who())
 
 
-@route("GET", r"/api/site/categories")
+@route("GET", r"/api/site/categories", runs=True)
 def get_categories(req):
     try:
         from . import templates
@@ -186,7 +186,7 @@ def get_categories(req):
         raise _http_error(e)
 
 
-@route("GET", r"/api/site/templates")
+@route("GET", r"/api/site/templates", runs=True)
 def get_templates(req):
     try:
         from . import templates

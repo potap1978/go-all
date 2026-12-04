@@ -32,6 +32,7 @@ class AgentCase(unittest.TestCase):
         self.w = nw.NodeWorld(self.base)
         self.R = self.w.R
         for name, value in (("ROOT", self.R), ("OWNER_UID", os.getuid()), ("_is_root", lambda: True),
+                            ("_disk_free_mb", self.w.disk_free_mb),
                             ("ENV", {"PATH": self.w.path, "HOME": "/root", "LANG": "C.UTF-8"})):
             p = mock.patch.object(agent, name, value)
             p.start()

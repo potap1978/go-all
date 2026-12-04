@@ -604,7 +604,7 @@ class PageBehaviourTest(unittest.TestCase):
     outdated answer is dropped, F5 keeps the tab, ?focus=<record> finds and highlights its element (З-2, З-1, С-1, П-1)."""
 
     def scope(self, mock=True):
-        consts = ["qs", "FOCUS_ID", "TRACE_REF", "SECTIONS", "SECTION_BY", "secOf", "isItem", "navOk", "pageLoads",
+        consts = ["cssEsc", "qs", "FOCUS_ID", "TRACE_REF", "SECTIONS", "SECTION_BY", "secOf", "isItem", "navOk", "pageLoads",
                   "scripts", "reducedMotion", "pageView", "stDeskTab", "stHash", "pageDirty", "pageSave", "tabOfHash",
                   "KS", "SM"]                                          # «Режим стрима»: setPage прячет показанное (в node — null)
         parts = [jsparts.const(APP, n) for n in consts]

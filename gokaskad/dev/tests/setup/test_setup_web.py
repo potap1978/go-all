@@ -481,3 +481,57 @@ class UxRoutesTest(SetupWebCase):
         self.assertEqual([(x["id"], x["url"]) for x in doc["hosting"]], [(x["id"], x["url"]) for x in product.HOSTING])
         self.assertIsNone(doc["guide"])
         self.assertEqual(self.call("GET", "/api/hosting", tunnel=False).status, 401)
+
+
+class PrePasswordAndRerunWebTest(SetupWebCase):
+    """3.3.7.28 UI-1, UI-2, UI-4 (+ Verifier Guardrail #1 on /api/setup/lang)."""
+
+    def test_ui2_and_ui4_pre_password_link_session_cannot_mint_panel_session_or_touch_ux_routes(self):
+        tok, _, _ = self.enter()
+        self.assertFalse(auth.password_set())
+        # UI-2: POST /api/setup/finish before password_set must return 409 and mint zero panel sessions.
+        fin = self.scall("POST", "/api/setup/finish", {}, cookie=tok)
+        self.assertEqual((fin.status, fin.json()["data"]["reason"]), (409, "password_first"))
+        self.assertIsNone(self.cookie_of(fin))
+        self.assertEqual(fin.cookies, [])
+        self.assertEqual(self.call("GET", "/api/overview", tunnel=False).status, 401)
+        # Wizard session remains usable after the refused finish call.
+        self.assertEqual(self.scall("GET", "/api/setup/state", cookie=tok).status, 200)
+        # UI-4: all post-welcome ux/* and move* endpoints return 409 password_first before step/password.
+        fp = "SHA256:" + "x" * 43
+        enc_fp = fp.replace(":", "%3A")
+        for method, path, body in (
+            ("GET", "/api/setup/ux/bot", None),
+            ("POST", "/api/setup/ux/bot/check", {"token": "nope"}),
+            ("POST", "/api/setup/ux/bot/test", {"token": "nope", "chat_id": "1"}),
+            ("GET", "/api/setup/ux/mcp", None),
+            ("POST", "/api/setup/ux/mcp/keys", {"key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI test"}),
+            ("POST", "/api/setup/ux/mcp/keys/%s/del" % enc_fp, {}),
+            ("GET", "/api/setup/ux/nodes", None),
+            ("POST", "/api/setup/move", {}),
+            ("GET", "/api/setup/move-ready", None),
+        ):
+            r = self.scall(method, path, body, cookie=tok)
+            self.assertEqual((r.status, r.json()["data"]["reason"]), (409, "password_first"), (method, path))
+        # Verifier Guardrail #1: Stage 0 welcome language switch MUST still work before password creation!
+        lang_en = self.scall("POST", "/api/setup/lang", {"lang": "en"}, cookie=tok)
+        self.assertEqual(lang_en.status, 200, lang_en)
+        lang_ru = self.scall("POST", "/api/setup/lang", {"lang": "ru"}, cookie=tok)
+        self.assertEqual(lang_ru.status, 200, lang_ru)
+        # Defense-in-depth: even if setup.json had password_set=True while password.json is absent, api_finish refuses.
+        model.update(lambda d: d.__setitem__("password_set", True))
+        fin2 = self.scall("POST", "/api/setup/finish", {}, cookie=tok)
+        self.assertEqual((fin2.status, fin2.json()["data"]["reason"]), (409, "password_first"))
+        self.assertIsNone(self.cookie_of(fin2))
+
+    def test_ui1_stage_route_advances_on_wizard_rerun(self):
+        tok, _, _ = self.enter()
+        pw = self.scall("POST", "/api/setup/step/password", {"password": PW}, cookie=tok)
+        cookie, _ = self.setup_cookie(pw)
+        stages = ["import", "protocols", "exits", "domain", "extras", "done"]
+        model.update(lambda d: d.update(mode="node", current="import",
+                                        stages=dict((k, "done") for k in stages)))
+        for cur, nxt in zip(stages[:-1], stages[1:]):
+            r = self.scall("POST", "/api/setup/stage", {"kind": cur, "action": "done"}, cookie=cookie)
+            self.assertEqual((r.status, r.json()["current"]), (200, nxt), cur)
+

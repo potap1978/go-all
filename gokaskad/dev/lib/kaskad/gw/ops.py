@@ -319,6 +319,10 @@ def _apply(st, sec, runner, probe=True, pre=None, owner=True):
                 _warn(res, dns.ru_error(res["dns"]))
         except KaskadError as e:
             _warn(res, str(e))
+    try:
+        net.sync_dnsru_gate(runner, st, res.get("dns"))
+    except KaskadError:
+        pass
     gsys.ensure_unit(runner, collect.UNIT, collect.unit_text())
     try:                                       # stage 1 (T6): the unit of probes — speed, services, country (§5.7)
         res["probe_unit"] = probe_unit.ensure(runner)
@@ -4788,11 +4792,11 @@ def _pool_peers(parser=None, role="abroad"):
     return out
 
 
-def _found(runner, text):
+def _found(runner, text, subscription=False):
     """The keys of the text as the script will write them (the same parser), or None: a subscription, no parser.
     A key the OTHER file of the pool holds (upstream-ru.txt, by its text or its server: ``peer_key``) — refused before
     the script (T15, SPEC-groups §2.2 «Один ключ — в одном файле»): ``key_in_other_role``."""
-    if exits.is_subscription(text):
+    if subscription or exits.is_subscription(text):
         return None                                     # its keys: install.sh egress_drop_ru_keys (REV-s1-q4 З3)
     try:
         parser = exits.load_parser(runner)
@@ -4939,11 +4943,15 @@ def exit_add(runner, text, group=None, pin_tofu=None, by="panel"):
     (``_exit_add_ru``: the hint before the line, the bot and its proxy untouched)."""
     if _group_role(group) == "ru":
         return _exit_add_ru(runner, text, _hint_group(group, "ru"), pin_tofu, by)
+    from . import subfetch
     gid = _hint_group(group)
     text = key_text(text)
+    was_sub = any(subfetch._is_link(ln) for ln in text.splitlines())
+    if was_sub:
+        text = key_text(subfetch.expand(text))
     if pin_tofu:
         _pin_tofu(runner, text, pin_tofu, by)
-    found = _found(runner, text)
+    found = _found(runner, text, subscription=was_sub)
     before = set(i for i, _ in exits.line_ids())
     coming = [x["id"] for x in found or [] if x.get("id") and x["id"] not in before]
     _hints(coming, gid)
@@ -5026,8 +5034,9 @@ def _exit_add_ru(runner, text, gid, pin_tofu=None, by="panel"):
     ``exit_pref.group`` is written BEFORE the line (step 1, as ``exit_add``), the line placed after (step 3). A key the
     foreign file holds — ConflictError ``key_in_other_role``; a key upstream-ru.txt has — «in_pool»; more than RU_MAX —
     ConflictError. A subscription — USAGE (it is added under «Подписки» with its group). -> as ``exit_add``."""
+    from . import subfetch
     text = key_text(text)
-    if exits.is_subscription(text):
+    if exits.is_subscription(text) or any(subfetch._is_link(ln) for ln in text.splitlines()):
         raise KaskadError(tr("gw_ops.exit.ru_no_sub"), code=USAGE)
     if pin_tofu:
         _pin_tofu(runner, text, pin_tofu, by)
@@ -5955,7 +5964,7 @@ def check(st, runner, repair=False, log=None, ndp_cached=None, ndp_probe=None):
     units = [(dns.UNIT, tr("gw_ops.unit.dns")), (collect.UNIT, tr("gw_ops.unit.collect"))]
     if os.path.exists(gsys.unit_path(dns.UNIT_DIRECT)):     # 3.3.7.2: the DNS of the devices going out directly
         units.append((dns.UNIT_DIRECT, tr("gw_ops.unit.dns_direct")))
-    if os.path.exists(gsys.unit_path(dns.UNIT_RU)):         # 3.3.7.25: the DNS of «Россия напрямую» by person
+    if dns.ru_wanted(st) and os.path.exists(gsys.unit_path(dns.UNIT_RU)):    # 3.3.7.25: the DNS of «Россия напрямую» by person
         units.append((dns.UNIT_RU, tr("gw_ops.unit.dns_ru")))
     if xray.needed(st, sec, pool_exits):
         units.append((xray.UNIT, tr("gw_ops.unit.xray")))

@@ -166,6 +166,12 @@ def load(path=None):
         st.setdefault(k, v)
     if st["engine"] not in ENGINES:
         raise StateError(tr("state.bad_engine", path=path, engine=repr(st["engine"])))
+    if not isinstance(st["forwards"], list):
+        raise StateError(tr("state.broken", path=path, error="forwards"))
+    if not isinstance(st["migrations"], list):
+        raise StateError(tr("state.broken", path=path, error="migrations"))
+    if not isinstance(st["gateway"], dict):
+        raise StateError(tr("state.broken", path=path, error="gateway"))
     seen = set()
     fwds = []
     for f in st["forwards"]:
@@ -182,7 +188,8 @@ def load(path=None):
 def save(st, path=None):
     path = path or paths.state()
     st["updated"] = util.now_iso()
-    st["forwards"] = sort_forwards(st.get("forwards", []))
+    fwds = st.get("forwards")
+    st["forwards"] = sort_forwards(fwds if isinstance(fwds, list) else [])
     util.atomic_write(path, util.json_text(st), 0o600)
 
 
@@ -288,6 +295,9 @@ def remove_forward(st, proto, port):
 
 
 def add_migration(st, record):
-    st.setdefault("migrations", []).append(record)
+    migs = st.get("migrations")
+    if not isinstance(migs, list):
+        migs = st["migrations"] = []
+    migs.append(record)
     # keep the history short: the backups themselves are pruned to the last few
-    st["migrations"] = st["migrations"][-20:]
+    st["migrations"] = migs[-20:]

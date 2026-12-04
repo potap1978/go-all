@@ -155,7 +155,7 @@ while [ $# -gt 0 ]; do
     -o) out="$2"; shift 2 ;;
     -d|--data) data="$2"; shift 2 ;;
     --config|-K) cfg="$2"; shift 2 ;;
-    -w|-X|-H|--max-time|--connect-timeout|--proxy|--retry|--socks5-hostname|-m) shift 2 ;;
+    -w|-X|-H|--max-time|--connect-timeout|--proxy|--retry|--socks5-hostname|-m|--proto|--proto-redir|--max-filesize) shift 2 ;;
     http://*|https://*) url="$1"; shift ;;
     *) shift ;;
   esac
@@ -1806,7 +1806,7 @@ echo "── 12. старый движок: пакеты, сохранение �
 t_deps() { k3_legacy_deps "$@"; echo "RC=$?"; }
 use_root deps1; os_release ubuntu 22.04; touch "$FAKE_DIR/pkg.ufw"
 o=$(lib t_deps full 2>&1 | strip)
-grep -q 'install -y --no-remove iptables-persistent netfilter-persistent' "$CALLS/apt.log" && grep -q 'DPkg::Lock::Timeout=600' "$CALLS/apt.log" \
+grep -q 'install -y --no-remove iptables-persistent netfilter-persistent' "$CALLS/apt.log" && grep -q 'DPkg::Lock::Timeout=1200' "$CALLS/apt.log" \
   && ok "Ubuntu 22.04 (без нового движка): iptables-persistent ставится, как 2.13 — с --no-remove и ожиданием блокировки apt" || bad "22.04 full" "$(cat "$CALLS/apt.log")"
 use_root deps2; os_release ubuntu 24.04
 o=$(lib t_deps full 2>&1 | strip)
@@ -2878,12 +2878,12 @@ PY
     mkdir -p "$KASKAD_ROOT/proc/$APT_HOLDER"
     printf '/usr/bin/python3\0/usr/bin/unattended-upgrade\0' > "$KASKAD_ROOT/proc/$APT_HOLDER/cmdline"
 }
-WAITLINE='Система ставит обновления (apt занят) — жду до 10 минут…'
+WAITLINE='Система ставит обновления (apt занят) — жду до 20 минут…'
 t_aptget() { k3_apt_get install -y --no-remove nftables; echo "RC=$?"; }
 use_root apt1
 o=$(lib t_aptget 2>&1 | strip)
-! printf '%s' "$o" | grep -q 'apt занят' && grep -qx -- '-o DPkg::Lock::Timeout=600 install -y --no-remove nftables' "$CALLS/apt.log" \
-  && ok "apt свободен — без ожидания и без строки; apt-get с DPkg::Lock::Timeout=600" || bad "свободный apt" "$o | $(cat "$CALLS/apt.log")"
+! printf '%s' "$o" | grep -q 'apt занят' && grep -qx -- '-o DPkg::Lock::Timeout=1200 install -y --no-remove nftables' "$CALLS/apt.log" \
+  && ok "apt свободен — без ожидания и без строки; apt-get с DPkg::Lock::Timeout=1200" || bad "свободный apt" "$o | $(cat "$CALLS/apt.log")"
 use_root apt2; hold_apt 1.5
 o=$(K3_APT_POLL=0.2 lib t_aptget 2>&1 | strip); wait "$APT_HOLDER" 2>/dev/null
 [ "$(printf '%s\n' "$o" | grep -cxF "$WAITLINE")" = 1 ] && printf '%s' "$o" | grep -q 'RC=0' && grep -q 'install -y --no-remove nftables' "$CALLS/apt.log" \
@@ -2898,7 +2898,7 @@ printf '%s' "$o" | grep -q "apt занят дольше 1 с: блокировк
   && ok "не дождались — честная строка с именем процесса (unattended-upgrade, pid), apt-get не запускался, второй вызов — сразу отказ" \
   || bad "apt занят дольше срока" "$o | $(cat "$CALLS/apt.log")"
 left=$(grep -v '^[[:space:]]*#' "$S" | grep -n 'apt-get' | grep -v 'apt-get -s install' | grep -vE 'command -v apt-get|apt-get -o "DPkg::Lock::Timeout=\$\{K3_APT_WAIT\}"|runner|"apt-get"|apt-get нет')
-[ -z "$left" ] && ok "все apt-get install.sh — через k3_apt_get (ожидание блокировки 600 с)" || bad "apt-get в обход k3_apt_get" "$left"
+[ -z "$left" ] && ok "все apt-get install.sh — через k3_apt_get (ожидание блокировки 1200 с)" || bad "apt-get в обход k3_apt_get" "$left"
 # ── шлюз (WP7): ответы поддельного kaskadctl — файлы $FAKE_DIR/gw/<ключ>.{json,rc,err,state} ──
 # state.json со шлюзом: gw_st <включён> '<входы JSON>' <устройств> <пользователей> [файл]
 gw_st() {

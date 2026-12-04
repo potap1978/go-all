@@ -34,6 +34,7 @@ import re
 import signal
 import sys
 import threading
+import time
 
 from .. import aptlock, paths, util
 from ..errors import KaskadError
@@ -161,29 +162,63 @@ def mask_unit(runner, unit):
     """``disable --now`` + ``mask`` a packaged unit we do not use (only if it exists)."""
     if not _UNIT.match(unit):
         raise KaskadError(tr("gw_sys.bad.unit", name=repr(unit)))
-    st = runner.run(["systemctl", "is-enabled", unit]).out.strip()
+    st = _run_systemctl(runner, ["systemctl", "is-enabled", unit]).out.strip()
     if st in ("", "masked") and not unit_active(runner, unit):
         return False
-    runner.run(["systemctl", "disable", "--now", unit])
-    runner.run(["systemctl", "mask", unit])
+    _run_systemctl(runner, ["systemctl", "disable", "--now", unit])
+    _run_systemctl(runner, ["systemctl", "mask", unit])
     return True
 
 
 # ── systemd ────────────────────────────────────────────────────────────────
+
+_BUS_TRANSIENT = re.compile(
+    r"Failed to connect to (?:system scope )?bus\b"
+    r"|Failed to get D-Bus connection\b"
+    r"|Transport endpoint is not connected\b"
+    r"|Connection reset by peer\b"
+    r"|Disconnected from bus\b"
+    r"|Connection terminated during operation\b",
+    re.I,
+)
+BUS_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.2)
+_sleep = time.sleep
+
+
+def is_bus_transient(res_or_text):
+    """Did ``systemctl`` fail only because PID 1's local D-Bus/private socket was mid-``daemon-reexec``?"""
+    if hasattr(res_or_text, "ok"):
+        if res_or_text.ok:
+            return False
+        text = "%s\n%s" % (getattr(res_or_text, "err", "") or "", getattr(res_or_text, "out", "") or "")
+    else:
+        text = str(res_or_text or "")
+    return _BUS_TRANSIENT.search(text) is not None
+
+
+def _run_systemctl(runner, argv):
+    res = runner.run(argv)
+    for delay in BUS_RETRY_DELAYS:
+        if not is_bus_transient(res):
+            return res
+        _sleep(delay)
+        res = runner.run(argv)
+    return res
+
 
 def systemd(runner, verb, unit=None, check=True, no_block=False):
     """``systemctl <verb> [--no-block] [unit]``; ``no_block`` only queues the job (never waits on ordering)."""
     argv = ["systemctl", verb] + (["--no-block"] if no_block else []) + ([unit] if unit else [])
     if unit and not _UNIT.match(unit):
         raise KaskadError(tr("gw_sys.bad.unit", name=repr(unit)))
-    res = runner.run(argv)
+    res = _run_systemctl(runner, argv)
     if check and not res.ok:
         raise KaskadError("systemctl %s%s: %s" % (verb, (" " + unit) if unit else "", _short(res)))
     return res
 
 
 def unit_active(runner, unit):
-    return runner.run(["systemctl", "is-active", unit]).out.strip() == "active"
+    return _run_systemctl(runner, ["systemctl", "is-active", unit]).out.strip() == "active"
 
 
 STOPPED_STATES = ("inactive", "failed")
@@ -193,12 +228,12 @@ def unit_stopped(runner, unit):
     """The unit is KNOWN to be stopped: ``systemctl show -p ActiveState --value`` answered ``inactive`` or ``failed``
     (REV-s1-b6-sec Н-1). Anything else — ``activating``, ``deactivating``, ``reloading``, an empty answer of an
     unreachable bus, a timeout — is NOT «stopped»: the caller that closes something must not say it closed."""
-    res = runner.run(["systemctl", "show", "-p", "ActiveState", "--value", unit])
+    res = _run_systemctl(runner, ["systemctl", "show", "-p", "ActiveState", "--value", unit])
     return res.ok and (res.out or "").strip() in STOPPED_STATES
 
 
 def unit_enabled(runner, unit):
-    res = runner.run(["systemctl", "is-enabled", unit])
+    res = _run_systemctl(runner, ["systemctl", "is-enabled", unit])
     return res.ok and res.out.strip() not in ("", "disabled", "masked")
 
 
@@ -234,12 +269,12 @@ def enable(runner, unit, now=False, check=True, reload=True):
     a reload; a CHANGED unit file is reloaded by its writer (``write_unit`` -> True). -> (Result, links changed)."""
     if not _UNIT.match(unit):
         raise KaskadError(tr("gw_sys.bad.unit", name=repr(unit)))
-    res = runner.run(["systemctl", "enable", "--no-reload"] + (["--now"] if now else []) + [unit])
+    res = _run_systemctl(runner, ["systemctl", "enable", "--no-reload"] + (["--now"] if now else []) + [unit])
     if check and not res.ok:
         raise KaskadError("systemctl enable %s: %s" % (unit, _short(res)))
     changed = res.ok and links_changed(res)
     if changed and reload:
-        runner.run(["systemctl", "daemon-reload"])
+        _run_systemctl(runner, ["systemctl", "daemon-reload"])
     return res, changed
 
 
@@ -290,14 +325,14 @@ def ensure_unit(runner, name, text, restart=False):
 
 def remove_unit(runner, name):
     """disable --now, delete the file, daemon-reload. Never fails if absent. True if a file was removed."""
-    runner.run(["systemctl", "disable", "--now", name])
+    _run_systemctl(runner, ["systemctl", "disable", "--now", name])
     p = unit_path(name)
     if os.path.lexists(p):
         try:
             os.unlink(p)
         except OSError:
             return False
-        runner.run(["systemctl", "daemon-reload"])
+        _run_systemctl(runner, ["systemctl", "daemon-reload"])
         return True
     return False
 
@@ -598,7 +633,7 @@ def main_pids(runner, units):
     """{unit: MainPID} — one ``systemctl show -p MainPID --value`` for all of them (0: not running)."""
     if not units:
         return {}
-    res = runner.run(["systemctl", "show", "-p", "MainPID", "--value"] + list(units))
+    res = _run_systemctl(runner, ["systemctl", "show", "-p", "MainPID", "--value"] + list(units))
     vals = [ln.strip() for ln in (res.out or "").splitlines() if ln.strip()] if res.ok else []
     if len(vals) != len(units):
         return {}
@@ -656,7 +691,7 @@ def stale_check(runner, repair=False, log=None):
             continue
         stamp[unit] = key
         dirty = True
-        res = runner.run(["systemctl", "try-restart", "--no-block", unit])
+        res = _run_systemctl(runner, ["systemctl", "try-restart", "--no-block", unit])
         if res.ok:
             p["repaired"] = True
             with util.journal_lang():                    # the journal speaks the language of the server

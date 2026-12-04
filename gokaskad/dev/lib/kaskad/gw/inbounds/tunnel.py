@@ -387,19 +387,54 @@ def which(runner, name, fallback):
     return runner.which(name) or fallback
 
 
+_BUS_TRANSIENT_RE = re.compile(
+    r"Failed to connect to (?:system scope )?bus|"
+    r"Failed to get D-Bus connection|"
+    r"Transport endpoint is not connected|"
+    r"Connection reset by peer|"
+    r"Disconnected from bus",
+    re.I,
+)
+BUS_BACKOFF = (0.2, 0.4, 0.8, 1.2)
+_sleep = time.sleep
+
+
+def is_bus_transient(text):
+    """True when ``systemctl`` failed because PID 1 / system D-Bus was momentarily unreachable (e.g. ``daemon-reexec``
+    during an Ubuntu 26.04 ``systemd`` / ``libc6`` unattended-upgrade), rather than a unit start/config failure."""
+    return bool(_BUS_TRANSIENT_RE.search(str(text or "")))
+
+
+def _res_bus_transient(res):
+    return (not res.ok) and (is_bus_transient(res.err) or is_bus_transient(res.out))
+
+
+def _run_systemctl(runner, argv):
+    res = runner.run(argv)
+    for wait in BUS_BACKOFF:
+        if not _res_bus_transient(res):
+            break
+        _sleep(wait)
+        res = runner.run(argv)
+    return res
+
+
 def systemctl(runner, *args):
-    res = runner.run(["systemctl"] + list(args))
+    res = _run_systemctl(runner, ["systemctl"] + list(args))
     if not res.ok:
         raise InboundError("systemctl %s: %s" % (" ".join(args), cmd_error(res)))
     return res
 
 
-def is_active(runner, unit):
-    return runner.run(["systemctl", "is-active", unit]).out.strip() == "active"
+def is_active(runner, unit, raise_on_bus=False):
+    res = _run_systemctl(runner, ["systemctl", "is-active", unit])
+    if raise_on_bus and _res_bus_transient(res):
+        raise InboundError("systemctl is-active %s: %s" % (unit, cmd_error(res)))
+    return res.out.strip() == "active"
 
 
 def is_enabled(runner, unit):
-    res = runner.run(["systemctl", "is-enabled", unit])
+    res = _run_systemctl(runner, ["systemctl", "is-enabled", unit])
     return res.ok and res.out.strip() == "enabled"
 
 

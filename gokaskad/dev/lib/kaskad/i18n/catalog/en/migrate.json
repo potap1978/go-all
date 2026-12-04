@@ -18,6 +18,7 @@
  "migrate.attention": "Warning: {text}",
  "migrate.back.earlier_dnat": "{proto} :{port}: {where} comes before the Kaskad rule — after the return it is the one that applies.",
  "migrate.back.failed": "Could not return to iptables: {why}. The forwards still work through nftables.",
+ "migrate.back.gateway_on": "The gateway is on, and it works only with nftables. Turn off the gateway first (kaskadctl gw disable).",
  "migrate.back.no_iface": "could not detect the network interface (ip route get 8.8.8.8)",
  "migrate.back.no_iptables": "iptables is not installed — the forwards can’t be returned to iptables.",
  "migrate.back.not_saved": "The iptables rules are not saved: there is no netfilter-persistent. The forwards will be gone after a reboot — the switch to nftables brings them back (menu 16 → 1).",

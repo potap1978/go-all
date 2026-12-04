@@ -131,7 +131,7 @@ def _label(v):
     return v if v and mkeys.LABEL_RE.match(v) else None
 
 
-@route("GET", r"/api/mcp")
+@route("GET", r"/api/mcp", runs=True)
 def mcp_get(req):
     mkeys = _mcp()
     from ..mcp import seen
@@ -178,7 +178,7 @@ def mcp_key_add(req):
 def mcp_key_del(req):
     mkeys = _mcp()
     fp = urllib.parse.unquote(req.match.group("fp"))
-    if not mkeys.FP_RE.match(fp):
+    if not mkeys.FP_RE.fullmatch(fp):
         raise HttpError(400, tr("mcp.err.fp"), data={"reason": "bad_fp"})
     try:
         r = mkeys.delete(fp, runner())

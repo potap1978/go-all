@@ -2,9 +2,9 @@
 apt-get with a short ``DPkg::Lock::Timeout`` failed with a cryptic message.
 
     holder()              who holds an apt/dpkg lock now: {"path", "pid", "name"} or None
-    wait()                block until no lock is held, up to WAIT (600 s). Before waiting one line WAIT_LINE
+    wait()                block until no lock is held, up to WAIT (1200 s). Before waiting one line WAIT_LINE
                           to stderr — only when a lock is actually held. KaskadError after WAIT naming the holder
-    OPTS                  ``-o DPkg::Lock::Timeout=600`` for every apt-get: a lock taken again between wait()
+    OPTS                  ``-o DPkg::Lock::Timeout=1200`` for every apt-get: a lock taken again between wait()
                           and the start of apt-get is waited for by apt itself
     RUN_TIMEOUT           runner timeout of one apt-get: apt's own lock wait plus the work
     failure_text(res)     the clear text of an apt-get that failed on the lock anyway, else None
@@ -38,10 +38,10 @@ from . import paths, util
 from .errors import KaskadError
 from .i18n import tr
 
-WAIT = 600
+WAIT = 1200
 POLL = 2.0
 RUN_TIMEOUT = WAIT + 1200
-INSTALL_WAIT = RUN_TIMEOUT          # another install of Kaskad: its apt may wait 10 min and work 20
+INSTALL_WAIT = RUN_TIMEOUT          # another install of Kaskad: its apt may wait 20 min and work 20
 OPTS = ["-o", "DPkg::Lock::Timeout=%d" % WAIT]
 # WAIT_LINE, BUSY_LINE (module attributes, see __getattr__): install.sh k3_gw_wait_lines shows them by their start
 _LAZY = {"WAIT_LINE": "aptlock.wait_line", "BUSY_LINE": "aptlock.busy_line"}
@@ -132,7 +132,7 @@ def busy_text(h, timeout=None):
     """The error when apt stays busy: who holds it, if known. ``timeout`` — how long we waited (seconds)."""
     if timeout is None:
         lim = ""
-    elif timeout == 600:
+    elif timeout == WAIT:
         lim = tr("aptlock.lim.ten_min")
     else:
         lim = tr("aptlock.lim.sec", sec=int(timeout))

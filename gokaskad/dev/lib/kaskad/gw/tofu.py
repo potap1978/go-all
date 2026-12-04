@@ -74,13 +74,25 @@ def _addresses(host):
     return sorted(out, key=lambda a: ":" in a)
 
 
+_NAT64 = (ipaddress.IPv6Network("64:ff9b::/96"), ipaddress.IPv6Network("64:ff9b:1::/48"))
+
+
 def _allowed(a, node=()):
     """A global address that is not one of the node (``node`` — ip_network-s): what may be probed."""
+    if "%" in str(a or ""):
+        return False
     try:
         ip = ipaddress.ip_address(a)
     except ValueError:
         return False
-    return ip.is_global and not any(ip.version == n.version and ip in n for n in node)
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if not ip.is_global or ip.is_multicast:
+        return False
+    if ip.version == 6 and any(ip in n for n in _NAT64):
+        return False
+    return not any(ip.version == n.version and ip in n for n in node)
 
 
 def _node(runner):
@@ -140,15 +152,18 @@ class _Locked(object):
         os.makedirs(os.path.dirname(p), mode=0o711, exist_ok=True)
         self.fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         end = _now() + LOCK_WAIT
-        while True:
-            try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except OSError:
-                if _now() >= end:
-                    os.close(self.fd)
-                    raise KaskadError(tr("gw_tofu.busy"))
-                time.sleep(0.2)
+        try:
+            while True:
+                try:
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return self
+                except OSError:
+                    if _now() >= end:
+                        raise KaskadError(tr("gw_tofu.busy"))
+                    time.sleep(0.2)
+        except BaseException:
+            os.close(self.fd)
+            raise
 
     def __exit__(self, *exc):
         fcntl.flock(self.fd, fcntl.LOCK_UN)

@@ -133,7 +133,7 @@
  "gw_nodes.code.E_IID_CONFLICT": "Эта установка уже была на ноде с другим ключом.",
  "gw_nodes.code.E_CONTRACT_VERSION": "Продукт на ноде не понимает версию задания. Обновите продукты и повторите.",
  "gw_nodes.code.E_NOT_ROOT": "Установщику на ноде нужен root.",
- "gw_nodes.code.E_OS_UNSUPPORTED": "Система ноды {os} не поддерживается: нужна Ubuntu 24.04 или новее, Debian 12 или новее.",
+ "gw_nodes.code.E_OS_UNSUPPORTED": "Система ноды {os} не поддерживается: нужна Ubuntu 24.04 / 26.04 или новее, Debian 12 / 13 или новее.",
  "gw_nodes.code.E_ARCH_UNSUPPORTED": "Архитектура ноды {arch} не поддерживается: нужна amd64.",
  "gw_nodes.code.E_MEM_LOW": "Серверы меньше 2 ГБ goKaskad K-3 не поддерживает — рекомендуем от 2 ГБ",
  "gw_nodes.code.E_DISK_LOW": "На ноде свободно {free_mb} МБ — нужно от {min_mb} МБ.",

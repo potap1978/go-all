@@ -203,13 +203,68 @@ def outbound(ob, e):
     return ob
 
 
+def _v4_addr(v):
+    try:
+        return bool(v) and ipaddress.ip_address(str(v).strip("[]")).version == 4
+    except ValueError:
+        return False
+
+
+_SEND_CACHE = {}
+
+
+def _config_v4_send():
+    """Exit IDs whose outbound in the active ``xray.json`` on disk carries an IPv4 ``sendThrough``."""
+    from . import xray
+    p = xray.config_path()
+    try:
+        s = os.stat(p)
+        key = (s.st_ino, s.st_mtime_ns, s.st_size)
+    except OSError:
+        _SEND_CACHE.pop(p, None)
+        return frozenset()
+    got = _SEND_CACHE.get(p)
+    if got is None or got[0] != key:
+        cfg = xray._read_config(p)
+        obs = cfg.get("outbounds") if isinstance(cfg, dict) else None
+        ids = set()
+        for ob in obs if isinstance(obs, list) else []:
+            if isinstance(ob, dict) and _v4_addr(ob.get("sendThrough")):
+                eid = _id_of_tag(ob.get("tag"))
+                if eid:
+                    ids.add(eid)
+        got = _SEND_CACHE[p] = (key, frozenset(ids))
+    return got[1]
+
+
+def _has_v4_send_through(e):
+    ob = (e or {}).get("outbound")
+    if isinstance(ob, dict) and _v4_addr(ob.get("sendThrough")):
+        return True
+    eid = (e or {}).get("id")
+    if not isinstance(eid, str) or not eid:
+        return False
+    if eid in _config_v4_send():
+        return True
+    from .. import state
+    from . import mip
+    if not state.exists():
+        return False
+    try:
+        return _v4_addr((mip.plan(state.load(), [e]).get("xsrc") or {}).get(eid))
+    except Exception:                                       # noqa: BLE001 — never fail counter planning on state read
+        return False
+
+
 def family_of(e):
-    """4 | 6 — the family of the connections of the exit: 6 for an IPv6 literal or an AAAA-only foreign exit server."""
+    """4 | 6 — the family of the connections of the exit: 6 for an IPv6 literal or an AAAA-only foreign exit server
+    without TrustTunnel or IPv4 ``sendThrough`` (matching ``xray._outbound_for``)."""
     host, _ = exits.outbound_server((e or {}).get("outbound") if isinstance(e, dict) else None)
     try:
         return 6 if ipaddress.ip_address(str(host or "").strip("[]")).version == 6 else 4
     except ValueError:
-        if isinstance(e, dict) and exits.role_of(e) == "abroad" and exits.is_xray(e):
+        if isinstance(e, dict) and exits.role_of(e) == "abroad" and exits.is_xray(e) \
+                and e.get("proto") != exits.TT_PROTO and not _has_v4_send_through(e):
             if exits.server_family(host) == 6:
                 return 6
         return 4                                        # dual-stack, A-only, or offline/unresolvable: stays ForceIPv4

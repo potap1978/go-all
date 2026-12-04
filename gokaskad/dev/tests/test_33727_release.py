@@ -128,15 +128,16 @@ class Release33727Test(unittest.TestCase):
     # ── the version ────────────────────────────────────────────────────────────
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.3.7.27")
+        self.assertEqual(kaskad.__version__, "3.3.7.28")  # 3.3.7.28 on top (tests/test_33728_release.py)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
         self.assertRegex(
             self.readme,
-            r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26 и 3\.3\.7\.27\)",
+            r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27 и 3\.3\.7\.28\)",
         )
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){2,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.3.7.27")
+        self.assertEqual(first.group(1), "3.3.7.28")
+        self.assertLess(self.readme.index("*In English.* **3.3.7.28 — "), self.readme.index("**3.3.7.27 — "))
         self.assertLess(self.readme.index("**3.3.7.27 — "), self.readme.index("*In English.* **3.3.7.27 — "))
         self.assertLess(self.readme.index("*In English.* **3.3.7.27 — "), self.readme.index("**3.3.7.26 — "))
         self.assertEqual(self.readme.count("**3.3.7.27 — "), 2)                  # one entry: RU and its *In English.*
@@ -355,9 +356,11 @@ class Release33727Test(unittest.TestCase):
         part = self.readme[self.readme.index("### Как откатить"):]
         part = part[:part.index("\n### ", 1)]
         ru, en = part.split("*In English.*", 1)
-        self.assertTrue(ru[len("### Как откатить"):].lstrip().startswith("**Откат с 3.3.7.27 на 3.3.7.26**"))   # first
+        # 3.3.7.28 on top (tests/test_33728_release.py): 3.3.7.28 -> 3.3.7.27 first, then this one
+        self.assertLess(ru.index("**Откат с 3.3.7.28 на 3.3.7.27**"), ru.index("**Откат с 3.3.7.27 на 3.3.7.26**"))
         self.assertLess(ru.index("**Откат с 3.3.7.27 на 3.3.7.26**"), ru.index("**Откат с 3.3.7.26 на 3.3.7.25**"))
-        self.assertTrue(en.startswith(" **Rolling back from 3.3.7.27 to 3.3.7.26**"))
+        self.assertLess(en.index("**Rolling back from 3.3.7.28 to 3.3.7.27**"),
+                        en.index("**Rolling back from 3.3.7.27 to 3.3.7.26**"))
         self.assertLess(en.index("**Rolling back from 3.3.7.27 to 3.3.7.26**"),
                         en.index("**Rolling back from 3.3.7.26 to 3.3.7.25**"))
 
@@ -399,7 +402,7 @@ class Release33727Test(unittest.TestCase):
             self.assertIn(tok, CLEANUP, tok)
         self.assertNotIn("nft flush chain", CLEANUP)
         self.assertNotIn("sysctl -w", CLEANUP)
-        self.assertIsNone(re.search(r"[А-Яа-яЁё]", en[:en.index("**Rolling back from 3.3.7.26")]))
+        self.assertIsNone(re.search(r"[А-Яа-яЁё]", en[en.index("**Rolling back from 3.3.7.27"):en.index("**Rolling back from 3.3.7.26")]))
 
     def test_rollback_cleanup_deletes_edge_sets_and_restores_orig_sysctls(self):
         """REV-27-release #1 & #4: executing CLEANUP deletes non-interval gw_edge/gw_edge_ru/gw_edge6 + plain gw_ru6

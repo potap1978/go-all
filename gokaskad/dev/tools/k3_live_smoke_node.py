@@ -292,6 +292,26 @@ def parse_failed(text):
     return out
 
 
+_PRODUCT_FAILED_RE = re.compile(
+    r"^(kaskad|xray|nginx|wg-quick|strongswan|charon|ipsec|ocserv|openvpn|dnsmasq|accel-ppp|nftables|ufw|certbot)"
+    r"($|[.@_-])",
+    re.I,
+)
+
+
+def failed_verdict(units):
+    """``parse_failed`` units → (status, detail): any Kaskad/gateway/network dependency unit failed → FAIL;
+    unrelated OS/cloud-image units (e.g. Ubuntu 26.04 ``grub2-common.service``, ``systemd-networkd-wait-online.service``)
+    → WARN."""
+    if not units:
+        return PASS, "0 failed"
+    ours = [u for u in units if _PRODUCT_FAILED_RE.search(u)]
+    other = [u for u in units if not _PRODUCT_FAILED_RE.search(u)]
+    if ours:
+        return FAIL, "%d failed: %s" % (len(units), ", ".join(units))
+    return WARN, "%d OS unit(s) failed (non-Kaskad): %s" % (len(other), ", ".join(other))
+
+
 def journal_verdict(boot_warn, hour_warn, hour_err, top):
     """Counts of warning+ lines of the Kaskad units since boot and in the last hour: errors in the last hour — WARN."""
     detail = "since boot %d warn+, last hour %d warn+ (%d err+)" % (boot_warn, hour_warn, hour_err)
@@ -659,8 +679,8 @@ def node_checks(ctx):
     out.append(check("node.units", "Node", "Key units active", status, detail, units=units))
     _, failed, _ = sh(["systemctl", "--failed", "--no-legend", "--plain", "--no-pager"])
     fl = parse_failed(failed)
-    out.append(check("node.failed", "Node", "systemctl --failed", FAIL if fl else PASS,
-                     ("%d failed: %s" % (len(fl), ", ".join(fl))) if fl else "0 failed"))
+    f_status, f_detail = failed_verdict(fl)
+    out.append(check("node.failed", "Node", "systemctl --failed", f_status, f_detail))
     for cid, name, argv in (("node.netcheck", "kaskadctl net check", ["kaskadctl", "net", "check", "--json"]),
                             ("node.gwcheck", "kaskadctl gw check", ["kaskadctl", "gw", "check", "--json"])):
         rc, doc, err = sh_json(argv, timeout=90)

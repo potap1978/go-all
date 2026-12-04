@@ -133,7 +133,7 @@
  "gw_nodes.code.E_IID_CONFLICT": "This installation was already on the exit node with another key.",
  "gw_nodes.code.E_CONTRACT_VERSION": "The product on the exit node does not understand the task version. Update the products and try again.",
  "gw_nodes.code.E_NOT_ROOT": "The installer on the exit node needs root.",
- "gw_nodes.code.E_OS_UNSUPPORTED": "The exit node system {os} is not supported: Ubuntu 24.04 or newer, Debian 12 or newer is needed.",
+ "gw_nodes.code.E_OS_UNSUPPORTED": "The exit node system {os} is not supported: Ubuntu 24.04 / 26.04 or newer, Debian 12 / 13 or newer is needed.",
  "gw_nodes.code.E_ARCH_UNSUPPORTED": "The exit node architecture {arch} is not supported: amd64 is needed.",
  "gw_nodes.code.E_MEM_LOW": "goKaskad K-3 doesn’t support servers under 2 GB — we recommend 2 GB or more",
  "gw_nodes.code.E_DISK_LOW": "The exit node has {free_mb} MB free — {min_mb} MB or more is needed.",

@@ -75,6 +75,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import shutil
 
 from kaskad import paths, util, vendor
@@ -782,13 +783,23 @@ EXTRA_META = {"aws": "linux-modules-extra-aws", "azure": "linux-modules-extra-az
 GENERIC_METAS = ("linux-generic", "linux-image-generic", "linux-generic-hwe-24.04", "linux-image-generic-hwe-24.04")
 VIRTUAL_HWE = "linux-image-virtual-hwe-24.04"
 EXTRA_PREFIX = "linux-modules-extra-"
+_HWE_VER_RE = re.compile(r"^\d+\.\d+$")
+
+
+def _os_field(key):
+    prefix = key + "="
+    for line in (util.read_text(paths.P("/etc/os-release")) or "").splitlines():
+        if line.startswith(prefix):
+            return line.split("=", 1)[1].strip().strip("\"'")
+    return ""
 
 
 def _os_id():
-    for line in (util.read_text(paths.P("/etc/os-release")) or "").splitlines():
-        if line.startswith("ID="):
-            return line.split("=", 1)[1].strip().strip("\"'").lower()
-    return ""
+    return _os_field("ID").lower()
+
+
+def _os_version_id():
+    return _os_field("VERSION_ID")
 
 
 def kernel_release(runner):
@@ -801,14 +812,68 @@ def flavor(release):
     return release.rsplit("-", 1)[-1] if "-" in release else ""
 
 
+def _dpkg_paths(path):
+    """Candidate paths for ``dpkg-query -S``: as ``modinfo -n`` gave it, and its usr-merged ``/usr/lib/...`` twin
+    (Ubuntu 24.04+/26.04: ``/lib -> usr/lib``, dpkg's database holds ``/usr/lib/modules/...``)."""
+    out = [path]
+    real = os.path.realpath(paths.P(path))
+    root = os.path.realpath(paths.root()) if paths.root() else ""
+    if root and real.startswith(root + "/"):
+        real = real[len(root):]
+    if real.startswith("/") and real not in out:
+        out.append(real)
+    if path.startswith("/lib/") and ("/usr" + path) not in out:
+        out.append("/usr" + path)
+    return out
+
+
 def _from_extra(runner, module):
     """The module of the running kernel is a file of linux-modules-extra-* (``dpkg-query -S``)."""
     res = runner.run(["modinfo", "-n", module])
     path = res.out.strip() if res.ok else ""
     if not path.startswith("/"):
         return False
-    q = runner.run(["dpkg-query", "-S", path])
-    return q.ok and q.out.startswith(EXTRA_PREFIX)
+    for cand in _dpkg_paths(path):
+        q = runner.run(["dpkg-query", "-S", cand])
+        if q.ok:
+            return q.out.startswith(EXTRA_PREFIX)
+    return False
+
+
+def _hwe_versions():
+    ver = _os_version_id()
+    out = [ver] if _HWE_VER_RE.match(ver) else []
+    for base in ("24.04", "26.04"):
+        if base not in out:
+            out.append(base)
+    return out
+
+
+def _generic_metas():
+    out = list(GENERIC_METAS)
+    for ver in _hwe_versions():
+        for suf in ("", "-edge"):
+            for stem in ("linux-generic-hwe-", "linux-image-generic-hwe-"):
+                pkg = "%s%s%s" % (stem, ver, suf)
+                if pkg not in out:
+                    out.append(pkg)
+    return out
+
+
+def _pkg_available(runner, pkg):
+    """False when APT explicitly has no installation candidate for ``pkg`` (Ubuntu 26.04 ``7.0+`` folded PPP/L2TP/PPTP
+    into ``linux-modules-<release>`` and dropped ``linux-modules-extra-<release>``)."""
+    if not runner.which("apt-cache"):
+        return True
+    res = runner.run(["apt-cache", "policy", pkg])
+    txt = (res.out or "") + "\n" + (res.err or "")
+    if "Unable to locate package" in txt:
+        return False
+    for line in (res.out or "").splitlines():
+        s = line.strip()
+        if s.startswith("Candidate:"):
+            return s.split(":", 1)[1].strip() not in ("", "(none)")
+    return True
 
 
 def extra_meta(runner, release):
@@ -817,17 +882,20 @@ def extra_meta(runner, release):
     fl = flavor(release)
     if fl in EXTRA_META:
         return EXTRA_META[fl]
-    if fl != "generic" or any(tunnel.pkg_installed(runner, p) for p in GENERIC_METAS):
+    if fl != "generic" or any(tunnel.pkg_installed(runner, p) for p in _generic_metas()):
         return None
-    if tunnel.pkg_installed(runner, VIRTUAL_HWE):
-        return "linux-image-extra-virtual-hwe-24.04"
+    for ver in _hwe_versions():
+        for suf in ("-edge", ""):
+            if tunnel.pkg_installed(runner, "linux-image-virtual-hwe-%s%s" % (ver, suf)):
+                return "linux-image-extra-virtual-hwe-%s%s" % (ver, suf)
     return "linux-image-extra-virtual"
 
 
 def extra_packages(runner, kinds):
     """Ubuntu: what to install so that the modules of ``kinds`` are there for this kernel AND the next ones —
-    linux-modules-extra-<release> when one is missing, the meta package of the flavor when one is missing or comes
-    from the extras. [] elsewhere (Debian) or when nothing is needed."""
+    linux-modules-extra-<release> when one is missing (and that package exists in APT), the meta package of the flavor
+    when one is missing or comes from the extras. [] elsewhere (Debian, or Ubuntu 26.04+ where PPP lives in
+    linux-modules-<release>) or when nothing is needed."""
     if _os_id() != "ubuntu":
         return []
     release = kernel_release(runner)
@@ -836,19 +904,25 @@ def extra_packages(runner, kinds):
     missing = missing_modules(runner, kinds)
     if not missing and not any(_from_extra(runner, m) for m in wanted_modules(kinds)):
         return []
-    pkgs = [EXTRA_PREFIX + release] if missing else []
+    ex_pkg = EXTRA_PREFIX + release
+    if missing:
+        if not _pkg_available(runner, ex_pkg):
+            return []
+        pkgs = [ex_pkg]
+    else:
+        pkgs = []
     meta = extra_meta(runner, release)
-    if meta:
+    if meta and _pkg_available(runner, meta):
         pkgs.append(meta)
     return [p for p in pkgs if not tunnel.pkg_installed(runner, p)]
 
 
 def fix_text(runner, release):
     """What the owner runs to get the PPP modules of the running kernel back."""
-    if _os_id() == "ubuntu" and release:
+    if _os_id() == "ubuntu" and release and _pkg_available(runner, EXTRA_PREFIX + release):
         pkgs = [EXTRA_PREFIX + release]
         meta = extra_meta(runner, release)
-        if meta:
+        if meta and _pkg_available(runner, meta):
             pkgs.append(meta)
         return tr("gw_in_accel.fix.ubuntu", packages=" ".join(pkgs), unit=UNIT)
     if "-cloud-" in release:

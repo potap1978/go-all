@@ -827,7 +827,7 @@ def _gw_view(fresh):
     return out
 
 
-@route("GET", r"/api/gw")
+@route("GET", r"/api/gw", runs=True)
 def gw_status(req):
     doc, age, fresh = _live_now()
     core = snapshot.derived(("gw", fresh, weblang.current()), _view_files(), lambda: _gw_view(fresh))
@@ -1309,7 +1309,7 @@ def gw_route(req):
     return ok(route=res["route"], ver=res["ver"], moves=res.get("moves"), warnings=_warnings(res))
 
 
-@route("GET", r"/api/gw/inbounds")
+@route("GET", r"/api/gw/inbounds", runs=True)
 def gw_inbounds(req):
     doc, age, fresh = _live_now()
 
@@ -1529,7 +1529,7 @@ def _vless_masks(check):
         raise routes.core_error(e)
 
 
-@route("GET", r"/api/gw/vless/masks")
+@route("GET", r"/api/gw/vless/masks", runs=True)
 def gw_vless_masks(req):
     return _vless_masks(False)
 
@@ -2714,7 +2714,8 @@ def gw_policy_check_url(req):
     times an hour per node; the answer has only ``host/path`` of the final address."""
     from ..gw.probe import fetch
     url = _str(req.json(), "url", True, 2000)
-    sid = (req.session or {}).get("id") or (req.session or {}).get("sid") or req.client_ip or "-"
+    tok = (req.session or {}).get("token") if isinstance(req.session, dict) else None
+    sid = auth._hash(tok) if isinstance(tok, str) and tok else (req.client_ip or "-")
     allowed, code, wait = fetch.LinkLimiter().allow(sid)
     if not allowed:
         raise HttpError(429, fetch.why_text(code, {"s": wait}), code=code, data={"wait": wait})
@@ -3899,9 +3900,18 @@ def panel_link(req):
     base = conf.public_url(_cfg())          # the open mode: the address people type (as the links of the bot, menu)
     public = base is not None
     if req.listener == "proxy":             # behind nginx: the domain and the secret prefix this page came by
-        base, public = "%s://%s%s/" % (req.scheme, req.headers.get("host"), req.base), True
+        host = server.canonical_host(req.headers.get("host"))
+        if not host:
+            raise HttpError(403, tr("panel.server.badHost"))
+        base, public = "%s://%s%s/" % (req.scheme, host, req.base), True
     elif base is None:                      # only this way in: the SSH tunnel (or whatever the browser came by)
-        host = req.headers.get("host") or "%s:%d" % (conf.LOCAL_HOST, conf.LOCAL_PORT)
+        raw_host = req.headers.get("host")
+        if raw_host is not None and raw_host.strip() != "":
+            host = server.canonical_host(raw_host)
+            if not host:
+                raise HttpError(403, tr("panel.server.badHost"))
+        else:
+            host = "%s:%d" % (conf.LOCAL_HOST, conf.LOCAL_PORT)
         base = "%s://%s/" % (req.scheme, host)
     return json_response({"ok": True, "url": base + "login?t=" + token, "expires_in": max(60, min(ttl, 86400)),
                           "public": public}, headers={"Cache-Control": "no-store, max-age=0"})

@@ -142,6 +142,9 @@ def _host_name(host):
     return name
 
 
+_NAT64 = (ipaddress.IPv6Network("64:ff9b::/96"), ipaddress.IPv6Network("64:ff9b:1::/48"))
+
+
 def _addr(text, v6):
     try:
         a = ipaddress.IPv6Address(text) if v6 else ipaddress.IPv4Address(text)
@@ -149,7 +152,7 @@ def _addr(text, v6):
         return None
     if not a.is_global or a.is_multicast or a.is_reserved or a.is_loopback or a.is_link_local or a.is_private:
         return None
-    if v6 and a.ipv4_mapped is not None:
+    if v6 and (a.ipv4_mapped is not None or any(a in n for n in _NAT64)):
         return None
     return a
 

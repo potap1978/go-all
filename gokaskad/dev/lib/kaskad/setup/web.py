@@ -70,7 +70,7 @@ def cookie_token(headers):
         k, sep, v = part.strip().partition("=")
         if sep and k.strip() == COOKIE:
             v = v.strip().strip('"')
-            if re.match(r"^[A-Za-z0-9_-]{20,128}$", v):
+            if re.fullmatch(r"^[A-Za-z0-9_-]{20,128}$", v):
                 return v
     return ""
 
@@ -117,6 +117,14 @@ def need(req):
         raise HttpError(401, tr("setup.web.signInNeeded") if doc["password_set"] else
                         tr("setup.web.openByLink", cmd=product.CMD),
                         data={"auth": "required", "reason": "password" if doc["password_set"] else "link"})
+    return s
+
+
+def need_password(req):
+    """A session of the wizard after stage 0 («Пароль») is set: 409 ``password_first`` before that (3.3.7.28 UI-4)."""
+    s = need(req)
+    if not model.load()["password_set"]:
+        raise HttpError(409, tr("setup.web.passwordFirst"), data={"reason": "password_first"})
     return s
 
 
@@ -255,7 +263,7 @@ def api_move(req):
     """The move of this session to the domain (stage 4): a one-time token and the address of the wizard on the domain
     — asked before the certificate of the domain is issued (afterwards https://<IP>:<порт>/ may not open any more:
     without a certificate on the IP the domain's one is served to it). -> {"url", "clean", "host", "expires_in"}."""
-    s = need(req)
+    s = need_password(req)
     from .. import state
     from ..site import model as smodel
     try:
@@ -295,7 +303,7 @@ def api_move_ready(req):
     shakes hands with itself under the domain's name — «ready» only when the domain's certificate answers there.
     The page asks again a few times; without «ready» it stays and offers «Перейти сейчас».
     -> {"ok", "ready", "reason", "host"} (conf.domain_served)."""
-    need(req)
+    need_password(req)
     from ..panel import conf, server
     if server.PANEL is not None:
         server.PANEL.tls_refresh()
@@ -465,38 +473,38 @@ def _ux():
 
 @route("GET", r"/api/setup/ux/bot", auth="public")
 def api_ux_bot(req):
-    need(req)
+    need_password(req)
     return _ux().bot_get(req)
 
 
 @route("POST", r"/api/setup/ux/bot/check", auth="public", csrf=True)
 def api_ux_bot_check(req):
-    need(req)
+    need_password(req)
     return _ux().bot_check(req)
 
 
 @route("POST", r"/api/setup/ux/bot/test", auth="public", csrf=True)
 def api_ux_bot_test(req):
-    need(req)
+    need_password(req)
     return _ux().bot_test(req, journal="journal.setup.bot")
 
 
 @route("GET", r"/api/setup/ux/mcp", auth="public")
 def api_ux_mcp(req):
-    need(req)
+    need_password(req)
     return _ux().mcp_get(req)
 
 
 @route("POST", r"/api/setup/ux/mcp/keys", auth="public", csrf=True)
 def api_ux_mcp_add(req):
-    need(req)
+    need_password(req)
     return _ux().mcp_key_add(req)
 
 
 # the page of the wizard sends GET and POST only: the removal is a POST with the fingerprint in the path, as the panel's DELETE
 @route("POST", r"/api/setup/ux/mcp/keys/(?P<fp>[A-Za-z0-9%:+/=._-]{8,200})/del", auth="public", csrf=True)
 def api_ux_mcp_del(req):
-    need(req)
+    need_password(req)
     return _ux().mcp_key_del(req)
 
 
@@ -530,7 +538,7 @@ _NODE_PW_MAX = 64 + 1 + 512                          # = kaskad.panel.nodes.PW_B
 
 @route("GET", r"/api/setup/ux/nodes", auth="public")
 def api_ux_nodes(req):
-    need(req)
+    need_password(req)
     return _pn().nodes_list(req)
 
 
@@ -574,9 +582,13 @@ def api_ux_nodes_retry(req):
 
 @route("POST", r"/api/setup/finish", auth="public", csrf=True)
 def api_finish(req):
-    need(req)
+    need_password(req)
+    if not auth.password_set():
+        raise HttpError(409, tr("setup.web.passwordFirst"), data={"reason": "password_first"})
     from ..panel import conf
     out = steps.run("finish", {}, None, None, by="web")
+    if not out.get("ok"):
+        return json_response(out)
     media.clear("finish")                                       # the video hints leave the memory with the wizard
     tok = auth.SESSIONS.create("password", req.client_ip)       # «Открыть панель» without a second login
     cfg = conf.load()

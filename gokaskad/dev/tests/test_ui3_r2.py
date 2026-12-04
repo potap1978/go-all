@@ -318,7 +318,7 @@ console.log(JSON.stringify(r));
         # подсветка объекта из поиска на телефоне — как на компьютере (buildPage: view !== "phone" || p.findPhone)
         self.assertIn("PAGES.inbounds.findPhone = true;", APP)
         self.assertIn('(view !== "phone" || p.findPhone) && p.findObj', APP)
-        self.assertIn("findObj: (kind) => $('section[data-page=\"inbounds\"] [data-kind=\"' + kind + '\"]')", APP)
+        self.assertIn("findObj: (kind) => $('section[data-page=\"inbounds\"] [data-kind=\"' + cssEsc(kind) + '\"]')", APP)
         build = APP[APP.index("PAGES.inbounds = {"):]
         self.assertIn('if (n && n.focus === "inbounds.awg") ibWantAwg = true;', build[:1500])
 

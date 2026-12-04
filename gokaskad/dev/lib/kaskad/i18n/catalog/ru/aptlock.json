@@ -4,9 +4,9 @@
  "aptlock.busy_line": "goKaskad K-3 уже ставит пакеты (другое окно или бот) — жду…",
  "aptlock.install_busy": "goKaskad K-3 ставит пакеты в другом окне или из бота дольше {minutes} минут — повторите позже.",
  "aptlock.lim.sec": " дольше {sec} с",
- "aptlock.lim.ten_min": " дольше 10 минут",
+ "aptlock.lim.ten_min": " дольше 20 минут",
  "aptlock.log.gave_up": "APT: не дождался — блокировку держит {who}",
  "aptlock.log.unknown": "неизвестный процесс",
  "aptlock.log.waited": "APT: ждал {sec} с, пока система ставила обновления ({who})",
- "aptlock.wait_line": "Система ставит обновления (apt занят) — жду до 10 минут…"
+ "aptlock.wait_line": "Система ставит обновления (apt занят) — жду до 20 минут…"
 }

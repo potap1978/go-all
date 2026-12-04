@@ -32,6 +32,7 @@ import re
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .. import __version__, util
@@ -61,10 +62,68 @@ class AcmeError(KaskadError):
         self.detail = detail                        # the CA's own words (redacted) for the journal
 
 
-def http_request(method, url, body=None, headers=None, timeout=TIMEOUT):
-    req = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}, **{"User-Agent": UA}))
+_ORIG_URLOPEN = urllib.request.urlopen
+
+
+def _is_loopback_http(url):
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        u = urllib.parse.urlsplit(str(url or "").strip())
+    except ValueError:
+        return False
+    return u.scheme.lower() == "http" and (u.hostname or "").lower() in ("127.0.0.1", "::1", "localhost")
+
+
+def _check_acme_url(url, allow_loopback_http=False):
+    if not isinstance(url, str) or not url or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
+        raise ValueError("invalid ACME URL")
+    u = urllib.parse.urlsplit(url)
+    scheme = u.scheme.lower()
+    host = (u.hostname or "").lower()
+    if not host or "%" in host or u.username is not None or u.password is not None:
+        raise ValueError("invalid ACME URL authority")
+    if scheme == "https":
+        return url
+    if scheme == "http" and allow_loopback_http and host in ("127.0.0.1", "::1", "localhost"):
+        return url
+    raise ValueError("unsupported ACME URL scheme: %s" % (scheme or "none"))
+
+
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allow_loopback_http=False):
+        self.allow_loopback_http = allow_loopback_http
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        loc = headers.get("location") if headers else None
+        if loc is not None:
+            newurl = urllib.parse.urljoin(req.full_url, loc)
+            try:
+                _check_acme_url(newurl, allow_loopback_http=self.allow_loopback_http)
+                if req.type.lower() == "https" and urllib.parse.urlsplit(newurl).scheme.lower() != "https":
+                    raise ValueError("ACME redirect from https to non-https")
+            except ValueError:
+                try:
+                    fp.close()
+                except OSError:
+                    pass
+                raise
+        return urllib.request.HTTPRedirectHandler.http_error_302(self, req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def http_request(method, url, body=None, headers=None, timeout=TIMEOUT, allow_loopback_http=None):
+    if allow_loopback_http is None:
+        allow_loopback_http = _is_loopback_http(url)
+    try:
+        _check_acme_url(url, allow_loopback_http=allow_loopback_http)
+        req = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}, **{"User-Agent": UA}))
+        if urllib.request.urlopen is not _ORIG_URLOPEN:
+            ctx = urllib.request.urlopen(req, timeout=timeout)
+        else:
+            opener = urllib.request.build_opener(urllib.request.HTTPSHandler, urllib.request.HTTPHandler,
+                                                 _SafeRedirect(allow_loopback_http))
+            ctx = opener.open(req, timeout=timeout)
+        with ctx as r:
             return r.status, dict((k.lower(), v) for k, v in r.headers.items()), r.read(1 << 20)
     except urllib.error.HTTPError as e:
         try:
@@ -156,7 +215,16 @@ class Client(object):
 
     # ── plumbing ──
     def _request(self, method, url, body=None, headers=None):
-        status, hdrs, data = self.transport(method, url, body, headers or {}, TIMEOUT)
+        allow_loop = _is_loopback_http(self.directory_url)
+        try:
+            _check_acme_url(url, allow_loopback_http=allow_loop)
+        except ValueError as e:
+            raise AcmeError("net", tr("ipcert.acme.net", why=_why(e)))
+        if self.transport is http_request:
+            status, hdrs, data = http_request(method, url, body, headers or {}, TIMEOUT,
+                                              allow_loopback_http=allow_loop)
+        else:
+            status, hdrs, data = self.transport(method, url, body, headers or {}, TIMEOUT)
         n = hdrs.get("replay-nonce")
         if n:
             self._nonces.append(n)
@@ -266,7 +334,7 @@ class Client(object):
         for ch in authz.get("challenges") or []:
             if isinstance(ch, dict) and ch.get("type") == "http-01":
                 token = str(ch.get("token") or "")
-                if not re.match(r"^[A-Za-z0-9_-]{16,256}$", token):
+                if not re.fullmatch(r"[A-Za-z0-9_-]{16,256}", token):
                     raise AcmeError("server", tr("ipcert.acme.bad_token"))
                 return ch, token, "%s.%s" % (token, self.thumbprint())
         raise AcmeError("unsupported", tr("ipcert.acme.no_http01"))

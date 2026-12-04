@@ -133,7 +133,7 @@ class ApplyTest(RootCase):
         env = Env(self, "free_v10", nft_installed=False, supported=False).start()
         res = apply_mod.run(env.runner)
         self.assertEqual(res["result"], "ok")
-        self.assertEqual(env.apt_calls, [["apt-get", "-o", "DPkg::Lock::Timeout=600", "install", "-y", "nftables"]])
+        self.assertEqual(env.apt_calls, [["apt-get", "-o", "DPkg::Lock::Timeout=1200", "install", "-y", "nftables"]])
         # no hidden prompt can hang a CLI run: no debconf dialog, needrestart decides itself, stdin closed
         self.assertEqual(env.apt_env, [({"DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "a"}, "")])
 
@@ -146,7 +146,7 @@ class ApplyTest(RootCase):
         self.assertEqual(cm.exception.code, errors.UNSUPPORTED)
         self.assertEqual(env.snapshot_state(), before)
         self.assertFalse(state.exists())
-        self.assertIn(["apt-get", "-o", "DPkg::Lock::Timeout=600", "update"], env.apt_calls)
+        self.assertIn(["apt-get", "-o", "DPkg::Lock::Timeout=1200", "update"], env.apt_calls)
         self.assertEqual(len(env.apt_env), 3)                     # install, update, install — all without prompts
         for envs, stdin in env.apt_env:
             self.assertEqual((envs.get("DEBIAN_FRONTEND"), envs.get("NEEDRESTART_MODE"), stdin),
@@ -180,7 +180,7 @@ class ApplyTest(RootCase):
         with patches[0], patches[1], patches[2], contextlib.redirect_stderr(err):
             res = apply_mod.run(env.runner)
         self.assertEqual(res["result"], "ok")
-        self.assertEqual(err.getvalue(), "Система ставит обновления (apt занят) — жду до 10 минут…\n")
+        self.assertEqual(err.getvalue(), "Система ставит обновления (apt занят) — жду до 20 минут…\n")
         self.assertEqual(clock[0], 6.0)                                   # three polls of 2 s
         self.assertEqual(env.apt_calls, [["apt-get"] + aptlock.OPTS + ["install", "-y", "nftables"]])
         self.assertTrue(timeouts and all(t > aptlock.WAIT for t in timeouts), timeouts)
@@ -196,9 +196,9 @@ class ApplyTest(RootCase):
             with self.assertRaises(KaskadError) as cm:
                 apply_mod.run(env.runner)
         self.assertEqual(cm.exception.code, errors.ERROR)                # not «unsupported»: try again later
-        self.assertEqual(str(cm.exception), "nftables не установлен: apt занят дольше 10 минут: блокировку держит "
+        self.assertEqual(str(cm.exception), "nftables не установлен: apt занят дольше 20 минут: блокировку держит "
                          "unattended-upgrade (pid 4321) — система ставит обновления. Повторите, когда закончит.")
-        self.assertEqual(clock[0], 600.0)
+        self.assertEqual(clock[0], 1200.0)
         self.assertEqual(env.apt_calls, [])                               # apt-get never started
         self.assertEqual(env.snapshot_state(), before)
         self.assertFalse(state.exists())

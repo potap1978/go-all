@@ -30,6 +30,12 @@ test("patterns: keys, tokens, /p/, login links, public IPs", () => {
   const K = load();
   eq(K.scrub("ключ vless://0b3c6a1e-7f6d@vpn.example.net:443?security=tls#x — готово"), "ключ " + M + " — готово");
   eq(K.scrub("vpn://AAAAB3NzaC1yc2EAAAADAQABAAAB"), M);
+  eq(K.scrub("tt://user:pass@vpn.example.net:443?sni=example.net#fi"), M);
+  eq(K.scrub("amneziawg://AAAAB3NzaC1yc2EAAAADAQABAAAB"), M);
+  ok(K.looks("tt://user:pass@vpn.example.net:443#fi") && K.looks("amneziawg://AAAAB3NzaC1yc2EAAAADAQABAAAB"), "tt & amneziawg looks");
+  eq(K.scrub("мастер https://203.0.113.5:43125/setup-AbCdEf0123456789AbCdEf0123456789/?t=secret открыт"), "мастер " + M + " открыт");
+  eq(K.scrub("путь /setup-AbCdEf0123456789AbCdEf0123456789/?t=secret"), "путь " + M);
+  eq(K.scrub("скрипт /setup.js и setup-i18n-ru.js"), "скрипт /setup.js и setup-i18n-ru.js");
   eq(K.scrub("ссылка vpn:// и vless://… в подсказке"), "ссылка vpn:// и vless://… в подсказке");     // пример без тела — не ключ
   eq(K.scrub("страница https://203.0.113.5:43125/p/AbCdEf123456 открыта"), "страница " + M + " открыта");
   eq(K.scrub("путь /p/AbCdEf123456/sub"), "путь " + M);

@@ -17,7 +17,9 @@ MAX_BYTES, TIMEOUT seconds per request. Lines of the downloaded text that are li
 script would download them again without these checks.
 """
 
+import http.client
 import ipaddress
+import re
 import socket
 import ssl
 import urllib.parse
@@ -29,6 +31,9 @@ MAX_REDIRECTS = 3
 MAX_BYTES = 64 * 1024
 SUB_MAX_BYTES = 1024 * 1024         # a subscription of the exits: up to 100 keys of vpn:// with long I1–I5
 TIMEOUT = 20
+_NAT64 = (ipaddress.IPv6Network("64:ff9b::/96"), ipaddress.IPv6Network("64:ff9b:1::/48"))
+_GA_PATH = re.compile(r"^/s-[A-Za-z0-9_-]{43}(?:/(?P<suffix>[A-Za-z0-9._-]*))?$")
+_GA_CLASH = ("", "all.yaml", "mihomo.yaml")
 # INTERNAL_TEXT, CERT_CHANGED_TEXT, CERT_NAME_TEXT — read through the module's __getattr__ (the template of the language of
 # the moment: «{addr}», «{old}»/«{new}», «{domain}»)
 _WORDS = {"INTERNAL_TEXT": "gw_subfetch.internal", "CERT_CHANGED_TEXT": "gw_subfetch.cert_changed",
@@ -74,8 +79,10 @@ def check_url(url, resolve=None):
     if u.username is not None or u.password is not None or "@" in u.netloc:
         _refuse(tr("gw_subfetch.userinfo"))
     host = u.hostname
-    if not host:
+    if not host or "%" in host:
         _refuse(tr("gw_subfetch.no_host"))
+    if ":" in host and not _is_ip(host):
+        _refuse(tr("gw_subfetch.unparsed"))
     port = port or (443 if u.scheme == "https" else 80)
     try:
         addrs = [host] if _is_ip(host) else resolve(host)
@@ -88,7 +95,7 @@ def check_url(url, resolve=None):
         mapped = getattr(ip, "ipv4_mapped", None)
         if mapped is not None:
             ip = mapped
-        if not ip.is_global or ip.is_multicast:
+        if not ip.is_global or ip.is_multicast or (ip.version == 6 and any(ip in n for n in _NAT64)):
             _refuse(internal_text(host, ip), host=host)
     path = (u.path or "/") + (("?" + u.query) if u.query else "")
     return u.scheme, host, port, path, str(addrs[0]).split("%")[0]
@@ -102,10 +109,32 @@ def _is_ip(host):
         return False
 
 
+def normalize_goamnezia(url):
+    """goAmnezia Pro bare or Clash subscription URL (``/s-<43>[/|/all.yaml|/mihomo.yaml]``) -> ``/all.vpn``."""
+    s = str(url or "").strip()
+    try:
+        u = urllib.parse.urlsplit(s)
+        u.port
+    except ValueError:
+        return s
+    if u.scheme.lower() not in ("http", "https") or not u.hostname:
+        return s
+    m = _GA_PATH.match(u.path or "")
+    if not m:
+        return s
+    suffix = m.group("suffix") or ""
+    if suffix not in _GA_CLASH:
+        return s
+    base = u.path if suffix == "" else u.path[:-len(suffix)]
+    base = base if base.endswith("/") else base + "/"
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, base + "all.vpn", u.query, ""))
+
+
 def _open(scheme, host, port, path, ip):
     """GET to the checked ``ip`` (Host/SNI — the name) -> (status, location, body bytes)."""
-    import http.client
     raw = socket.create_connection((ip, port), timeout=TIMEOUT)
+    sock = None
+    conn = None
     try:
         if scheme == "https":
             ctx = _ctx()
@@ -121,12 +150,17 @@ def _open(scheme, host, port, path, ip):
         body = resp.read(MAX_BYTES + 1)
         return resp.status, resp.getheader("Location"), body
     finally:
+        if conn is not None:
+            conn.close()
+        if sock is not None:
+            sock.close()
         raw.close()
 
 
 def fetch(url, resolve=None, opener=None):
     """The text of a subscription: checks, a pinned address, redirects by hand. KaskadError with the reason in words."""
     opener = opener or _open
+    url = normalize_goamnezia(url)
     for _ in range(MAX_REDIRECTS + 1):
         scheme, host, port, path, ip = check_url(url, resolve)
         try:
@@ -136,10 +170,10 @@ def fetch(url, resolve=None, opener=None):
             if names is not None:
                 raise cert_name_error(names, ip, resolve)
             raise KaskadError(tr("gw_subfetch.paste.cert", err=type(e).__name__))
-        except (OSError, ssl.SSLError, ValueError) as e:
+        except (OSError, ssl.SSLError, http.client.HTTPException, ValueError) as e:
             raise KaskadError(tr("gw_subfetch.paste.failed", err=type(e).__name__))
         if status in (301, 302, 303, 307, 308) and location:
-            url = urllib.parse.urljoin(url, location)
+            url = normalize_goamnezia(urllib.parse.urljoin(url, location))
             continue
         if status != 200:
             raise KaskadError(tr("gw_subfetch.paste.status", status=status))
@@ -187,10 +221,13 @@ def _ca_names(ip, port):
         ctx = _ctx()
         ctx.check_hostname = False
         raw = socket.create_connection((ip, port), timeout=TIMEOUT)
+        sock = None
         try:
             sock = ctx.wrap_socket(raw)
             cert = sock.getpeercert() or {}
         finally:
+            if sock is not None:
+                sock.close()
             raw.close()
     except (OSError, ssl.SSLError, ValueError):
         return None
@@ -241,9 +278,10 @@ def _get(scheme, host, port, path, ip, pin=None, limit=SUB_MAX_BYTES, new_pin=Fa
     """GET to the checked ``ip``. https: the CAs first; a host that is an IP address with a certificate no CA vouches
     for — its fingerprint must equal ``pin`` (or, with ``new_pin``, is taken). -> SubAnswer."""
     import hashlib
-    import http.client
     took = None
     raw = socket.create_connection((ip, port), timeout=TIMEOUT)
+    sock = None
+    conn = None
     try:
         if scheme == "https":
             try:
@@ -280,6 +318,10 @@ def _get(scheme, host, port, path, ip, pin=None, limit=SUB_MAX_BYTES, new_pin=Fa
         body = resp.read(limit + 1)
         return SubAnswer(resp.status, resp.getheader("Location"), body, took)
     finally:
+        if conn is not None:
+            conn.close()
+        if sock is not None:
+            sock.close()
         raw.close()
 
 
@@ -329,7 +371,7 @@ def fetch_sub(url, pin=None, new_pin=False, resolve=None, getter=None, limit=SUB
             raise KaskadError(tr("gw_subfetch.timeout", s=TIMEOUT))
         except ConnectionRefusedError:
             raise KaskadError(tr("gw_subfetch.refused"))
-        except (OSError, ssl.SSLError, ValueError) as e:
+        except (OSError, ssl.SSLError, http.client.HTTPException, ValueError) as e:
             raise KaskadError(tr("gw_subfetch.failed", err=type(e).__name__))
         if ans.status in (301, 302, 303, 307, 308) and ans.location:
             url = urllib.parse.urljoin(url, ans.location)

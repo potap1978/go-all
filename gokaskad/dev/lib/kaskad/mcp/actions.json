@@ -106,6 +106,7 @@
   },
   "inbounds": {
    "type": "string",
+   "maxLength": 256,
    "pattern": "^(wg|awg1|awg2|awg3|l2tp|pptp|sstp|ikev2|openvpn|ocserv|socks5|vless|hy2|tt)(,(wg|awg1|awg2|awg3|l2tp|pptp|sstp|ikev2|openvpn|ocserv|socks5|vless|hy2|tt))*$",
    "description": {
     "ru": "Протоколы через запятую: wg,awg2",
@@ -668,6 +669,7 @@
   },
   "backup_parts": {
    "type": "string",
+   "maxLength": 256,
    "pattern": "^(gateway|exits|forwards|site|bot|mcp|panel|github)(,(gateway|exits|forwards|site|bot|mcp|panel|github))*$",
    "description": {
     "ru": "Части через запятую: gateway, exits, forwards, site, bot, mcp, panel, github",
@@ -1248,6 +1250,8 @@
   },
   "addr_rotate": {
    "type": "string",
+   "maxLength": 8,
+   "pattern": "^(off|[1-9]|[1-8][0-9]|90)$",
    "description": {
     "ru": "Дней: 1–90 или off",
     "en": "Days: 1–90 or off"
@@ -3056,7 +3060,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "params": {
     "base": {
      "ref": "base",
@@ -3467,7 +3471,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "params": {
     "key": {
      "ref": "exit_key",
@@ -3525,7 +3529,7 @@
    "readonly": false,
    "destructive": true,
    "confirm": "pin_tofu",
-   "timeout": 4000,
+   "timeout": 5200,
    "open_world": true,
    "params": {
     "key": {
@@ -3556,7 +3560,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "open_world": true,
    "params": {
     "url": {
@@ -3582,7 +3586,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "open_world": true,
    "params": {
     "sub": {
@@ -3603,7 +3607,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "open_world": true,
    "params": {
     "sub": {
@@ -3939,7 +3943,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "params": {
     "kind": {
      "ref": "inbound",
@@ -4218,7 +4222,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "open_world": true,
    "params": {
     "force": {
@@ -4283,7 +4287,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "params": {
     "name": {
      "ref": "domain",
@@ -4324,7 +4328,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "open_world": true,
    "params": {
     "staging": {
@@ -4344,7 +4348,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "params": {
     "mode": {
      "ref": "site_mode",
@@ -4392,7 +4396,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "params": {
     "id": {
      "ref": "template_id",
@@ -4451,7 +4455,7 @@
    ],
    "readonly": false,
    "destructive": false,
-   "timeout": 4000,
+   "timeout": 5200,
    "open_world": true,
    "params": {
     "engine": {
@@ -4641,7 +4645,7 @@
    ],
    "readonly": false,
    "destructive": true,
-   "timeout": 4000,
+   "timeout": 5200,
    "params": {
     "kind": {
      "ref": "inbound",

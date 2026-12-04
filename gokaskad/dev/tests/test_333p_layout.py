@@ -303,7 +303,7 @@ class TourTest(unittest.TestCase):
         """R-333 №4: step 2 says «exit keys» — the ring is on the card «Exits», not on «Default route» (the first card)."""
         js = read("app.js")
         self.assertIn('["exits", "tour.s2", "tour.s2D", "ex.listTitle"]', js)
-        self.assertIn("""const own = $('[data-tour="' + id + '"]', sec);""", js)
+        self.assertIn("""const own = $('[data-tour="' + eid + '"]', sec);""", js)
         self.assertIn("tourcard", read_tool("k3_layout_check.mjs"))
 
     def test_settings_step_rings_domain_and_site(self):

@@ -15,8 +15,12 @@ Rows follow the design (handoff §5): state wait | ok | warn | err | idle, ``sin
 page counts the timer from it).
 """
 
+import contextlib
+import errno
+import fcntl
 import json
 import os
+import re
 import secrets as _random
 import subprocess
 import sys
@@ -29,6 +33,7 @@ from ..i18n import tr
 
 STARTING_MAX = 60.0            # s: a job that never reported its process is failed then
 LAUNCH = None                  # tests: callable(job_id, step) instead of a process
+_JOB_ID = re.compile(r"^[0-9a-f]{12}$")
 
 _now = time.time
 
@@ -41,7 +46,32 @@ def job_path():
     return os.path.join(run_dir(), "job.json")
 
 
+def lock_path():
+    return os.path.join(run_dir(), "job.lock")
+
+
+@contextlib.contextmanager
+def _locked():
+    util.ensure_dir(run_dir(), 0o700)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(lock_path(), flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def valid_job_id(job_id):
+    return isinstance(job_id, str) and bool(_JOB_ID.fullmatch(job_id))
+
+
 def input_path(job_id):
+    if not valid_job_id(job_id):
+        raise ValueError("bad setup job id")
     return os.path.join(run_dir(), "in-%s.json" % job_id)
 
 
@@ -62,9 +92,14 @@ def write(doc):
 
 def _alive(pid):
     try:
-        os.kill(int(pid), 0)
+        p = int(pid)
+        if p <= 0:
+            return False
+        os.kill(p, 0)
         return True
-    except (OSError, ValueError, TypeError):
+    except OSError as e:
+        return e.errno == errno.EPERM
+    except (ValueError, TypeError):
         return False
 
 
@@ -113,16 +148,17 @@ def busy():
 
 def start(step, body, runner=None):
     """Start ``step`` with ``body`` (dict). ConflictError when another job runs. -> the job document."""
-    cur = busy()
-    if cur is not None:
-        raise ConflictError(busy_text(cur.get("step")),
-                            data={"job": cur.get("id"), "step": cur.get("step")})
-    job_id = _random.token_hex(6)
+    with _locked():
+        cur = busy()
+        if cur is not None:
+            raise ConflictError(busy_text(cur.get("step")),
+                                data={"job": cur.get("id"), "step": cur.get("step")})
+        job_id = _random.token_hex(6)
+        doc = {"id": job_id, "step": step, "state": "starting", "started": _now(), "items": [], "result": None,
+               "pid": None}
+        write(doc)
     util.ensure_dir(run_dir(), 0o700)
     util.atomic_write(input_path(job_id), json.dumps(body or {}, ensure_ascii=False), 0o600)
-    doc = {"id": job_id, "step": step, "state": "starting", "started": _now(), "items": [], "result": None,
-           "pid": None}
-    write(doc)
     try:
         _launch(job_id, step, runner)
     except Exception as e:                      # noqa: BLE001 — the job must not stay «starting»
@@ -130,10 +166,11 @@ def start(step, body, runner=None):
             os.unlink(input_path(job_id))
         except OSError:
             pass
-        doc.update(state="failed", result={"ok": False, "state": "error",
-                                           "text": tr("setup.jobs.launchFailed", error=e),
-                                           "error": {"code": "launch"}})
-        write(doc)
+        with _locked():
+            doc.update(state="failed", result={"ok": False, "state": "error",
+                                               "text": tr("setup.jobs.launchFailed", error=e),
+                                               "error": {"code": "launch"}})
+            write(doc)
         raise KaskadError(tr("setup.jobs.launchFailed", error=e))
     return doc
 
@@ -159,6 +196,8 @@ def _launch(job_id, step, runner):
 
 def take_input(job_id):
     """The child: the body of its job, the file deleted at once."""
+    if not valid_job_id(job_id):
+        return {}
     p = input_path(job_id)
     raw = util.read_text(p)
     try:
@@ -178,14 +217,14 @@ class Progress(object):
     MARKS = {"ok": "✓", "wait": "…", "warn": "!", "err": "✗", "idle": "·"}
 
     def __init__(self, job_id=None, step=None, echo=None):
-        self.job_id = job_id
+        self.job_id = job_id if valid_job_id(job_id) else None
         self.step = step
         self.echo = echo
         self.rows = []
         self._lock = threading.Lock()
-        if job_id:
+        if self.job_id:
             doc = read() or {}
-            if doc.get("id") == job_id:
+            if doc.get("id") == self.job_id:
                 doc.update(state="running", pid=os.getpid())
                 write(doc)
 

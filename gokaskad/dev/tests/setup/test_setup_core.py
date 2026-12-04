@@ -589,5 +589,144 @@ class CliTest(RootCase):
         self.assertEqual(jobs.status()["result"]["error"]["code"], "internal")
 
 
+class Swarm28UiCoreTest(RootCase):
+    """3.3.7.28 UI-1, UI-5, UI-6, UI-10 regression coverage."""
+
+    def setUp(self):
+        RootCase.setUp(self)
+        open_panel()
+        new_link()
+        self.runner = sysrun.FakeRunner()
+        self._p = mock.patch.object(steps, "online", lambda force=False: True)
+        self._p.start()
+        self.addCleanup(self._p.stop)
+        model.update(lambda d: d.update(status="active", password_set=True, mode="node", current="import"))
+
+    def test_ui1_rerun_advances_when_all_later_stages_already_done_or_skipped(self):
+        for mode_name, expected in (("node", ["import", "protocols", "exits", "domain", "extras", "done"]),
+                                    ("classic", ["import", "forward", "domain", "done"])):
+            doc = model.load()
+            doc["mode"] = mode_name
+            doc["current"] = "import"
+            doc["stages"] = dict((k, "skipped" if k == "extras" else "done") for k in expected)
+            for idx, kind in enumerate(expected[:-1]):
+                action = "skip" if idx % 2 else "done"
+                nxt = model.set_stage(doc, kind, action)
+                self.assertEqual(nxt, expected[idx + 1], (mode_name, kind, action))
+            self.assertEqual(model.set_stage(doc, "done", "done"), "done")
+
+    def test_ui5_import_file_creates_missing_run_dir(self):
+        import shutil
+        shutil.rmtree(jobs.run_dir(), ignore_errors=True)
+        self.assertFalse(os.path.exists(jobs.run_dir()))
+        with mock.patch("kaskad.gw.awgengine.import_",
+                        lambda r, p, name: {"imported": 1, "skipped": 0, "inbound": {"port": 51820}}):
+            out = steps.run("import-file", {"kind": "awg", "doc": {"version": 1}}, self.runner)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(os.path.isdir(jobs.run_dir()))
+
+    def test_ui6_jobs_alive_validation_and_concurrent_start(self):
+        import errno
+        import threading
+        self.assertFalse(jobs._alive(0))
+        self.assertFalse(jobs._alive(-1))
+        self.assertFalse(jobs._alive("bad"))
+        with mock.patch("os.kill", side_effect=PermissionError(errno.EPERM, "Operation not permitted")):
+            self.assertTrue(jobs._alive(4242))
+        for bad in ("", "short", "../etc/passwd", "0123456789ab\n", "0123456789AB", None):
+            self.assertFalse(jobs.valid_job_id(bad), bad)
+            self.assertEqual(jobs.take_input(bad), {})
+            if isinstance(bad, str):
+                with self.assertRaises(ValueError):
+                    jobs.input_path(bad)
+        bar = threading.Barrier(4)
+        wins, errs = [], []
+
+        def worker():
+            bar.wait()
+            try:
+                with mock.patch.object(jobs, "LAUNCH", lambda j, s: None):
+                    wins.append(jobs.start("import", {"x": 1})["id"])
+            except ConflictError as e:
+                errs.append(e)
+        ts = [threading.Thread(target=worker) for _ in range(4)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(5)
+        self.assertEqual((len(wins), len(errs)), (1, 3))
+
+    def test_ui10_forward_check_blocks_non_target_ips_and_optional_to_port(self):
+        calls = []
+        with mock.patch.object(steps, "_tcp_ms", lambda h, p, timeout=3.0: calls.append((h, p)) or 7):
+            for bad in ("127.0.0.1", "169.254.169.254", "0.0.0.0", "224.0.0.1", "::1", "2001:db8::1", "bad-host"):
+                r = steps.run("forward-check", {"to": bad, "port": "443", "proto": "tcp"}, self.runner)
+                self.assertEqual((r["ok"], r["error"]["code"], r["error"]["field"]), (False, "bad_input", "to"), bad)
+            self.assertEqual(calls, [])
+            ok = steps.run("forward-check", {"to": "198.51.100.10", "port": "8443", "proto": "tcp"}, self.runner)
+            self.assertEqual((ok["ok"], ok["data"]["ms"], calls), (True, 7, [("198.51.100.10", 8443)]))
+        with mock.patch("kaskad.forwards.add_forward",
+                        lambda proto, port, to, to_port, name="", force=False:
+                        {"forward": {"proto": proto, "port": int(port), "to": to, "to_port": int(to_port)}}):
+            fw = steps.run("forward", {"proto": "tcp", "port": "8443", "to": "198.51.100.10"}, self.runner)
+        self.assertTrue(fw["ok"], fw)
+        self.assertEqual(fw["data"]["forward"]["to_port"], 8443)
+
+
+class Swarm28DirectConsentTest(unittest.TestCase):
+    """3.3.7.28 UI-3: wizard direct route consent with 0 devices vs existing client devices."""
+
+    def test_ui3_direct_route_requires_confirmation_only_when_devices_exist(self):
+        from kaskad import state
+        from kaskad.gw import ops as gops
+        from tests.gwcase import GwCase
+
+        class Case(GwCase):
+            def runTest(self):
+                pass
+        case = Case()
+        case.setUp()
+        try:
+            open_panel()
+            new_link()
+            model.update(lambda d: d.update(status="active", password_set=True, mode="node",
+                                            current="exits", stages={"import": "done", "protocols": "done"}))
+            with mock.patch.object(steps, "online", lambda force=False: True):
+                case.scenario()  # has exits + users + devices, default route pool/block
+                # With existing devices: unconfirmed direct / fail=direct / later must refuse with direct_ok.
+                r1 = steps.run("route", {"via": "direct", "fail": "block"}, case.w.runner)
+                self.assertEqual((r1["ok"], r1["error"]["code"]), (False, "direct_ok"))
+                self.assertTrue(r1["data"]["direct"])
+                r2 = steps.run("route", {"via": "pool", "fail": "direct"}, case.w.runner)
+                self.assertEqual((r2["ok"], r2["error"]["code"]), (False, "direct_ok"))
+                r3 = steps.run("exits-choice", {"choice": "direct"}, case.w.runner)
+                self.assertEqual((r3["ok"], r3["error"]["code"]), (False, "direct_ok"))
+                self.assertIsNone(model.load()["answers"].get("exits"))
+                with mock.patch("kaskad.gw.ops.exits_view", lambda r: []):
+                    r4 = steps.run("exits-choice", {"choice": "later"}, case.w.runner)
+                self.assertEqual((r4["ok"], r4["error"]["code"]), (False, "direct_ok"))
+                self.assertNotEqual(model.load()["stages"].get("exits"), "skipped")
+                # Explicit direct_ok=True succeeds.
+                ok1 = steps.run("exits-choice", {"choice": "direct", "direct_ok": True}, case.w.runner)
+                self.assertTrue(ok1["ok"], ok1)
+                self.assertEqual(model.load()["answers"].get("exits"), "direct")
+                # _route_after_add records a warning row rather than crashing if switching block -> fail=direct needs consent.
+                gops.default_route(case.w.runner, "pool", "direct", direct_ok=True)
+                gops.default_route(case.w.runner, "block")
+                model.update(lambda d: d["answers"].update({"route_pool_on_add": True}))
+                prog = jobs.Progress(None, "exits-add")
+                steps._route_after_add(steps.Ctx(case.w.runner, {}, prog, "job"))
+                self.assertEqual(prog.rows[-1]["state"], "warn")
+                # With 0 devices: wizard auto-consents without modal.
+                st = state.load()
+                st["gateway"]["devices"] = []
+                state.save(st)
+                gops.default_route(case.w.runner, "pool", "block")
+                ok0 = steps.run("route", {"via": "direct", "fail": "block"}, case.w.runner)
+                self.assertTrue(ok0["ok"], ok0)
+        finally:
+            case.tearDown()
+
+
 if __name__ == "__main__":
     unittest.main()

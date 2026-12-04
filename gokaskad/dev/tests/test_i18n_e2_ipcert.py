@@ -169,16 +169,16 @@ class MiscEnglishTest(IpCase):
     def test_aptlock(self):
         h = {"pid": 4321, "name": "unattended-upgrade"}
         with use_lang("en"):
-            self.assertEqual(aptlock.WAIT_LINE, "The system is installing updates (apt is busy) — waiting up to 10 "
+            self.assertEqual(aptlock.WAIT_LINE, "The system is installing updates (apt is busy) — waiting up to 20 "
                                                 "minutes…")
-            self.assertEqual(aptlock.busy_text(h, 600), "apt is busy for more than 10 minutes: the lock is held by "
-                                                        "unattended-upgrade (pid 4321) — the system is installing "
-                                                        "updates. Try again when it’s done.")
+            self.assertEqual(aptlock.busy_text(h, 1200), "apt is busy for more than 20 minutes: the lock is held by "
+                                                         "unattended-upgrade (pid 4321) — the system is installing "
+                                                         "updates. Try again when it’s done.")
             self.assertEqual(aptlock.busy_text(None, 30), "apt is busy for more than 30 s — the system is installing "
                                                           "updates. Try again later.")
             self.assertIsNone(CYR.search(aptlock.BUSY_LINE))
         with use_lang("ru"):
-            self.assertEqual(aptlock.WAIT_LINE, "Система ставит обновления (apt занят) — жду до 10 минут…")
+            self.assertEqual(aptlock.WAIT_LINE, "Система ставит обновления (apt занят) — жду до 20 минут…")
             self.assertEqual(aptlock.BUSY_LINE, "goKaskad K-3 уже ставит пакеты (другое окно или бот) — жду…")
             self.assertEqual(aptlock.busy_text(None, 30), "apt занят дольше 30 с — система ставит обновления. "
                                                           "Повторите позже.")

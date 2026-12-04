@@ -142,7 +142,8 @@
       draw();
     }
     // кнопка в строке id (id — «r» и число: в селекторе только буквы и цифры)
-    const inRow = (id, sel) => { const r = ul.querySelector('[data-ord-row="' + id + '"]'); return r ? r.querySelector(sel) : null; };
+    const esc = (v) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, "\\$&"));
+    const inRow = (id, sel) => { const r = ul.querySelector('[data-ord-row="' + esc(id) + '"]'); return r ? r.querySelector(sel) : null; };
     const rowOf = (id) => st.rows.find((r) => r.id === id) || null;
     function addKind(k) {
       const a = freeAddr(k);

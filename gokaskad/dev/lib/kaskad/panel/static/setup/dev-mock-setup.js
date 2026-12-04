@@ -388,9 +388,16 @@
         { forward: { proto: b.proto || "tcp", port: +b.port, to: b.to, to_port: +b.to_port } });
     },
     "exits-choice": function (b) {
-      S.answers.exits = b.choice;
       var text = "";
       var off = S.route.via === "direct" || S.route.via === "block";
+      var needDirect = (b.choice === "direct" || (b.choice === "later" && !(S.exits.length && !off))) && S.route.via !== "direct";
+      if (needDirect && S.devices.length && b.direct_ok !== true) {
+        var dn = S.devices.length, dw = dn % 10 === 1 && dn % 100 !== 11 ? " устройство пойдёт" : (dn % 10 >= 2 && dn % 10 <= 4 && (dn % 100 < 10 || dn % 100 >= 20) ? " устройства пойдут" : " устройств пойдут");
+        var df = fail(dn + dw + " мимо выходов — подтвердите.", "direct_ok");
+        df.data = { need: "direct_ok", direct: S.devices.map(function (d) { return { device: { id: d.id, name: d.name }, user: { id: "u-1", name: d.user || "" } }; }), "default": true };
+        return df;
+      }
+      S.answers.exits = b.choice;
       S.answers.route_pool_on_add = false;
       if (b.choice === "direct") { S.route.via = "direct"; text = "Интернет у устройств пойдёт с IP этого сервера. Выходы можно добавить позже в панели."; }
       if (b.choice === "exits" && off) { if (S.exits.length) S.route.via = "pool"; else S.answers.route_pool_on_add = true; }   // как steps.s_exits_choice
@@ -437,6 +444,13 @@
     },
     route: function (b) {
       var f = b.fail || "block";
+      var leaksMore = (b.via === "direct" && S.route.via !== "direct") || (b.via !== "direct" && b.via !== "block" && f === "direct" && (S.route.via === "block" || S.route.fail !== "direct"));
+      if (leaksMore && S.devices.length && b.direct_ok !== true) {
+        var dn = S.devices.length, dw = dn % 10 === 1 && dn % 100 !== 11 ? " устройство пойдёт" : (dn % 10 >= 2 && dn % 10 <= 4 && (dn % 100 < 10 || dn % 100 >= 20) ? " устройства пойдут" : " устройств пойдут");
+        var df = fail(dn + dw + " мимо выходов — подтвердите.", "direct_ok");
+        df.data = { need: "direct_ok", direct: S.devices.map(function (d) { return { device: { id: d.id, name: d.name }, user: { id: "u-1", name: d.user || "" } }; }), "default": true };
+        return df;
+      }
       S.answers.route_pool_on_add = false;
       S.route = { via: b.via, fail: f };
       return res("ok", f === "direct" ? "Если выходы упадут, интернет пойдёт с IP этого сервера." : "", { route: { via: b.via, fail: f } });
@@ -986,8 +1000,9 @@
       if (body.action === "open" && S.stages[body.kind] === undefined && body.kind !== S.current) return [409, { ok: false, error: "этап ещё впереди: сначала пройдите предыдущие", data: { reason: "stage" } }];
       if (body.action === "done" || body.action === "skip") {
         S.stages[body.kind] = body.action === "done" ? "done" : "skipped";
-        var next = kinds.filter(function (k, i) { return i > kinds.indexOf(body.kind) && !S.stages[k]; })[0];
-        S.current = next || body.kind;
+        var idx = kinds.indexOf(body.kind);
+        var next = kinds.filter(function (k, i) { return i > idx && !S.stages[k]; })[0];
+        S.current = next || (idx >= 0 && idx + 1 < kinds.length ? kinds[idx + 1] : null) || body.kind;
       } else { S.current = body.kind; }
       emit("state", { updated: new Date().toISOString() });
       return [200, { ok: true, current: S.current, rail: rail() }];

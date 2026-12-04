@@ -125,7 +125,7 @@ M_en_GWX_SUBS_M_RENAME='Rename a subscription'
 # NODE-K1 — exit nodes (SPEC-exit-node-install-key 7.2 п. 7)
 M_en_GWX_M_NODES='Exit nodes — your own server abroad, goKaskad K-3 sets up the exit'
 M_en_GWN_TITLE='Exit nodes'
-M_en_GWN_HINT='An exit node is your server abroad (2 GB of memory or more, Ubuntu 24.04 or Debian 12). goKaskad K-3 signs in over SSH, installs goAmnezia Pro and goVLESS (or one of them) and puts their exits into the pool.'
+M_en_GWN_HINT='An exit node is your server abroad (2 GB of memory or more, Ubuntu 24.04 / 26.04 or Debian 12 / 13 or newer). goKaskad K-3 signs in over SSH, installs goAmnezia Pro and goVLESS (or one of them) and puts their exits into the pool.'
 M_en_GWN_NONE='No exit nodes yet.'
 M_en_GWN_UNREAD='The list of exit nodes is not read: %s'
 M_en_GWN_M_ADD='Add an exit node'

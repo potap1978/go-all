@@ -16,6 +16,7 @@ the rule we added.
 import errno
 import http.server
 import os
+import socket
 import socketserver
 import threading
 
@@ -26,6 +27,8 @@ from ..i18n import tr
 PORT = 80
 UFW_COMMENT = "kaskad-ipcert"
 PREFIX = "/.well-known/acme-challenge/"
+SOCKET_TIMEOUT = 10
+MAX_CONN = 32
 
 
 class Refusal(KaskadError):
@@ -48,6 +51,7 @@ class Refusal(KaskadError):
 class _Handler(http.server.BaseHTTPRequestHandler):
     server_version = "kaskad"
     sys_version = ""
+    timeout = SOCKET_TIMEOUT
 
     def log_message(self, fmt, *args):
         pass
@@ -75,6 +79,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 32
+
+    def __init__(self, server_address, RequestHandlerClass):
+        self._lock = threading.Lock()
+        self._socks = set()
+        http.server.ThreadingHTTPServer.__init__(self, server_address, RequestHandlerClass)
 
     def server_bind(self):
         # without getfqdn() of HTTPServer (a DNS lookup), as the panel's Listener — but WITH SO_REUSEADDR of TCPServer
@@ -83,6 +93,43 @@ class _Server(http.server.ThreadingHTTPServer):
         # issue`` (its own SO_REUSEADDR does not help: Linux wants the flag on both) — «порт 80 занят», nobody on it.
         # A program that LISTENS on 80 still refuses the bind (SO_REUSEADDR is not SO_REUSEPORT)
         socketserver.TCPServer.server_bind(self)
+
+    def process_request(self, request, client_address):
+        with self._lock:
+            busy = len(self._socks) >= MAX_CONN
+            if not busy:
+                self._socks.add(request)
+        if busy:
+            self.shutdown_request(request)
+            return
+        try:
+            request.settimeout(SOCKET_TIMEOUT)
+            http.server.ThreadingHTTPServer.process_request(self, request, client_address)
+        except Exception:                             # noqa: BLE001 — give the slot back if thread creation failed
+            with self._lock:
+                self._socks.discard(request)
+            self.shutdown_request(request)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            http.server.ThreadingHTTPServer.process_request_thread(self, request, client_address)
+        finally:
+            with self._lock:
+                self._socks.discard(request)
+
+    def close_connections(self):
+        with self._lock:
+            socks = list(self._socks)
+            self._socks.clear()
+        for s in socks:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                s.close()
+            except OSError:
+                pass
 
 
 class Standalone(object):
@@ -117,7 +164,11 @@ class Standalone(object):
     def stop(self):
         if self.srv is not None:
             self.srv.shutdown()
+            self.srv.close_connections()
             self.srv.server_close()
+            if self.thread is not None:
+                self.thread.join(2.0)
+                self.thread = None
             self.srv = None
         if self.ufw:
             _ufw_close(self.runner)

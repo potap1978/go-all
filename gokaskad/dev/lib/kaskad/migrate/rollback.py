@@ -101,6 +101,9 @@ def _run(runner):
     if st["engine"] != "nft":
         return {"ok": True, "result": "nothing", "engine": st["engine"],
                 "message": tr("migrate.back.nothing")}
+    from ..gw import model as gw_model
+    if gw_model.enabled(st):
+        raise errors.ConflictError(tr("migrate.back.gateway_on"))
     inv = scan_mod.collect(runner)
     be = inv.backend.get("backend", "none")
     if be == "none":

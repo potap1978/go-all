@@ -20,9 +20,12 @@ is tried. Timeouts: 20 s per socket operation, 120 s per file; sizes are capped 
 
 import hashlib
 import http.client
+import ipaddress
 import re
+import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .. import __version__, util
@@ -69,14 +72,61 @@ class FetchError(Exception):
     pass
 
 
+_NAT64 = (ipaddress.IPv6Network("64:ff9b::/96"), ipaddress.IPv6Network("64:ff9b:1::/48"))
+
+
+def _resolve_host(host):
+    return sorted(set(ai[4][0] for ai in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)))
+
+
+def _check_target(url, resolve=None):
+    resolve = resolve or _resolve_host
+    try:
+        u = urllib.parse.urlsplit(str(url or "").strip())
+        u.port
+    except ValueError:
+        raise util.err(FetchError, "rules.fetch.no_connection", reason="invalid URL")
+    if u.scheme.lower() != "https":
+        raise util.err(FetchError, "rules.trackers.not_https")
+    if u.username is not None or u.password is not None or "@" in u.netloc or not u.hostname:
+        raise util.err(FetchError, "rules.fetch.no_connection", reason="invalid URL")
+    host = u.hostname
+    if "%" in host:
+        raise util.err(FetchError, "rules.fetch.no_connection", reason="invalid URL")
+    try:
+        addrs = [str(ipaddress.ip_address(host))]
+    except ValueError:
+        if ":" in host:
+            raise util.err(FetchError, "rules.fetch.no_connection", reason="invalid URL")
+        try:
+            addrs = resolve(host)
+        except (OSError, UnicodeError, ValueError) as e:
+            raise util.err(FetchError, "rules.fetch.no_connection", reason=str(e)[:120])
+    if not addrs:
+        raise util.err(FetchError, "rules.fetch.no_connection", reason="unresolved host")
+    for a in addrs:
+        try:
+            ip = ipaddress.ip_address(str(a).split("%")[0])
+        except ValueError:
+            raise util.err(FetchError, "rules.fetch.no_connection", reason="invalid address")
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None:
+            ip = mapped
+        if not ip.is_global or ip.is_multicast or (ip.version == 6 and any(ip in n for n in _NAT64)):
+            raise util.err(FetchError, "rules.fetch.no_connection", reason="non-global address")
+
+
 class _Redirects(urllib.request.HTTPRedirectHandler):
-    def __init__(self, chain):
+    def __init__(self, chain, resolve=None):
         self.chain = chain
+        self.resolve = resolve
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        self.chain.append(newurl)
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        self.chain.append(target)
         if len(self.chain) > 10:
             raise util.err(FetchError, "rules.fetch.redirects")
+        _check_target(target, self.resolve)
         return urllib.request.HTTPRedirectHandler.redirect_request(self, req, fp, code, msg, headers, newurl)
 
 
@@ -123,6 +173,7 @@ class Http(object):
     def get(self, url, max_bytes):
         """{"data": bytes, "url": final url, "chain": [redirects], "last_modified": header or None}.
         Raises FetchError (with a short reason)."""
+        _check_target(url)
         chain = []
         opener = urllib.request.build_opener(_Redirects(chain))
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})

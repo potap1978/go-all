@@ -125,7 +125,7 @@ M_ru_GWX_SUBS_M_RENAME='Переименовать подписку'
 # NODE-K1 — ноды выхода (SPEC-exit-node-install-key 7.2 п. 7)
 M_ru_GWX_M_NODES='Ноды выхода — свой сервер за рубежом, выход ставит goKaskad K-3'
 M_ru_GWN_TITLE='Ноды выхода'
-M_ru_GWN_HINT='Нода выхода — ваш сервер за рубежом (от 2 ГБ памяти, Ubuntu 24.04 или Debian 12). goKaskad K-3 входит на него по SSH, ставит goAmnezia Pro и goVLESS (или один из них) и кладёт их выходы в пул.'
+M_ru_GWN_HINT='Нода выхода — ваш сервер за рубежом (от 2 ГБ памяти, Ubuntu 24.04 / 26.04 или Debian 12 / 13 и новее). goKaskad K-3 входит на него по SSH, ставит goAmnezia Pro и goVLESS (или один из них) и кладёт их выходы в пул.'
 M_ru_GWN_NONE='Нод выхода пока нет.'
 M_ru_GWN_UNREAD='Список нод не прочитан: %s'
 M_ru_GWN_M_ADD='Добавить ноду выхода'

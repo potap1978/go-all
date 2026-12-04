@@ -110,7 +110,7 @@ class WaitTest(RootCase):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.assertEqual(aptlock.wait(), 8)
-        self.assertEqual(err.getvalue(), "Система ставит обновления (apt занят) — жду до 10 минут…\n")
+        self.assertEqual(err.getvalue(), "Система ставит обновления (apt занят) — жду до 20 минут…\n")
         self.assertIn("APT: ждал 8 с, пока система ставила обновления (unattended-upgrade (pid 4321))",
                       self.read("/var/log/kaskad.log"))
 
@@ -119,13 +119,13 @@ class WaitTest(RootCase):
         said = []
         with self.assertRaises(KaskadError) as cm:
             aptlock.wait(say=said.append)
-        self.assertEqual(str(cm.exception), "apt занят дольше 10 минут: блокировку держит unattended-upgrade (pid 4321) "
+        self.assertEqual(str(cm.exception), "apt занят дольше 20 минут: блокировку держит unattended-upgrade (pid 4321) "
                                             "— система ставит обновления. Повторите, когда закончит.")
-        self.assertEqual((said, self.clock[0]), ([aptlock.WAIT_LINE], 600.0))
+        self.assertEqual((said, self.clock[0]), ([aptlock.WAIT_LINE], 1200.0))
         self.held = [{"path": "/var/lib/dpkg/lock", "pid": 0, "name": ""}] * 1000
         with self.assertRaises(KaskadError) as cm:
             aptlock.wait(say=said.append)
-        self.assertEqual(str(cm.exception), "apt занят дольше 10 минут — система ставит обновления. Повторите позже.")
+        self.assertEqual(str(cm.exception), "apt занят дольше 20 минут — система ставит обновления. Повторите позже.")
 
     def test_the_holder_may_change_while_waiting(self):
         apt = {"path": "/var/lib/apt/lists/lock", "pid": 99, "name": "apt-get"}
@@ -170,7 +170,7 @@ class AptInstallTest(GwCase):
         self.assertEqual(err.getvalue(), aptlock.WAIT_LINE + "\n")
         installs = [c for c in self.w.runner.commands(["env"]) if "install" in c]
         self.assertEqual(len(installs), 1)
-        self.assertIn("DPkg::Lock::Timeout=600", installs[0])
+        self.assertIn("DPkg::Lock::Timeout=1200", installs[0])
         self.assertTrue(timeouts and all(t > aptlock.WAIT for t in timeouts), timeouts)
         self.assertFalse(os.path.exists(paths.policy_rc_d()))
 
@@ -183,7 +183,7 @@ class AptInstallTest(GwCase):
                 mock.patch.object(aptlock, "_now", lambda: clock[0]), mock.patch("sys.stderr"):
             with self.assertRaises(KaskadError) as cm:
                 gsys.apt_install(self.w.runner, ["strongswan"])
-        self.assertIn("apt занят дольше 10 минут: блокировку держит unattended-upgrade (pid 4321)", str(cm.exception))
+        self.assertIn("apt занят дольше 20 минут: блокировку держит unattended-upgrade (pid 4321)", str(cm.exception))
         self.assertEqual([c for c in self.w.runner.commands(["env"]) if "install" in c], [])
         self.assertFalse(os.path.exists(paths.policy_rc_d()))                 # policy-rc.d is ours to remove
 
@@ -222,7 +222,7 @@ class AptInstallTest(GwCase):
                 mock.patch("sys.stderr"):
             with self.assertRaises(KaskadError) as cm:
                 gsys.apt_install(self.w.runner, ["strongswan"])
-        self.assertIn("goKaskad K-3 ставит пакеты в другом окне или из бота дольше 30 минут", str(cm.exception))
+        self.assertIn("goKaskad K-3 ставит пакеты в другом окне или из бота дольше 40 минут", str(cm.exception))
         self.assertEqual([c for c in self.w.runner.commands(["env"]) if "install" in c], [])
 
     def test_sighup_during_apt_never_leaves_policy_rc_d(self):

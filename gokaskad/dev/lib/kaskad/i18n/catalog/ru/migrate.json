@@ -18,6 +18,7 @@
  "migrate.attention": "Внимание: {text}",
  "migrate.back.earlier_dnat": "{proto} :{port}: раньше правила Kaskad стоит {where} — после возврата сработает оно.",
  "migrate.back.failed": "Вернуть iptables не вышло: {why}. Пробросы по-прежнему работают через nftables.",
+ "migrate.back.gateway_on": "Шлюз включён, а работает он только с nftables. Сначала выключите шлюз (kaskadctl gw disable).",
  "migrate.back.no_iface": "не удалось определить сетевой интерфейс (ip route get 8.8.8.8)",
  "migrate.back.no_iptables": "iptables не установлен — вернуть пробросы в iptables нельзя.",
  "migrate.back.not_saved": "Правила iptables не сохранены: нет netfilter-persistent. После перезагрузки пробросов не будет — их вернёт переезд на nftables (меню 16 → 1).",

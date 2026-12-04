@@ -393,20 +393,80 @@ class _Done(Exception):
     """The answer is sent (or the connection is gone): nothing more to do with this request."""
 
 
-def _host_name(raw):
-    v = (raw or "").strip().lower()
+_IPV6_HOST_RE = re.compile(r"\[([0-9A-Fa-f:.]+)\](?::([1-9][0-9]{0,4}))?\Z")
+_PORT_RE = re.compile(r"[1-9][0-9]{0,4}\Z")
+_REG_NAME_RE = re.compile(r"[a-z0-9.-]{1,253}\Z")
+
+
+def _parse_host(raw):
+    """RFC 9110 §7.2 ``Host`` -> ``(name, port)`` or ``None`` (malformed, userinfo, path, zone id, bad port).
+    REV-26-rest F7: a single trailing dot on a DNS name («name.» or «name.:port») canonicalizes to «name»."""
+    if not isinstance(raw, str):
+        return None
+    v = raw.strip()
+    if not v or len(v) > 262:
+        return None
     if v.startswith("["):
-        end = v.find("]")
-        return v[1:end] if end > 0 else v
-    if v.count(":") == 1:
-        v = v.split(":", 1)[0]                          # REV-26-rest F7: «name.:port» is the name, as «name.»
-    return v.rstrip(".")
+        m = _IPV6_HOST_RE.fullmatch(v)
+        if not m:
+            return None
+        port = int(m.group(2)) if m.group(2) else None
+        if port is not None and port > 65535:
+            return None
+        try:
+            ip = ipaddress.IPv6Address(m.group(1))
+        except ValueError:
+            return None
+        return str(ip), port
+    if v.count(":") > 1:
+        return None
+    if ":" in v:
+        host_s, port_s = v.split(":", 1)
+        if not _PORT_RE.fullmatch(port_s):
+            return None
+        port = int(port_s)
+        if port > 65535:
+            return None
+    else:
+        host_s, port = v, None
+    h = host_s.lower()
+    had_dot = h.endswith(".")
+    if had_dot:
+        h = h[:-1]
+    if not _REG_NAME_RE.fullmatch(h):
+        return None
+    labels = h.split(".")
+    if any(not lb or len(lb) > 63 or lb.startswith("-") or lb.endswith("-") for lb in labels):
+        return None
+    if labels[-1].isdigit():
+        if had_dot or len(labels) != 4 or not all(lb.isdigit() for lb in labels):
+            return None
+        try:
+            if str(ipaddress.IPv4Address(h)) != h:
+                return None
+        except ValueError:
+            return None
+    return h, port
+
+
+def _host_name(raw):
+    got = _parse_host(raw)
+    return got[0] if got is not None else ""
+
+
+def canonical_host(raw):
+    got = _parse_host(raw)
+    if got is None:
+        return ""
+    name, port = got
+    host = "[%s]" % name if ":" in name else name
+    return "%s:%d" % (host, port) if port is not None else host
 
 
 # ── behind nginx: the listener "proxy" (docs/k3/SPEC-wave4.md §3) ───────────
 
-PREFIX_RE = re.compile(r"^(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]{0,159}){1,4}$")
-_HOST_RE = re.compile(r"^[A-Za-z0-9.:\[\]-]{1,262}$")
+PREFIX_RE = re.compile(r"^(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]{0,159}){1,4}\Z")
+_HOST_RE = re.compile(r"^[A-Za-z0-9.:\[\]-]{1,262}\Z")
 PAGE_PATH = re.compile(r"^/p(?:/|$)")
 SERVER_ADDR_HEADER = "x-kaskad-server-addr"     # REV-mip-s34 С-2: written by our nginx only (site/nginx.py)
 
@@ -467,7 +527,7 @@ def proxy_view(cfg, path, headers):
         if fwd and PREFIX_RE.match(fwd) and (not prefix or _secret_eq(fwd, prefix)):
             base = fwd
     host = (headers.get("x-forwarded-host") or "").split(",", 1)[0].strip() or (headers.get("host") or "").strip()
-    if not _HOST_RE.match(host):
+    if _parse_host(host) is None:
         host = ""
     proto = (headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
     ip = _header_ip(headers.get("x-real-ip"))
@@ -783,10 +843,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._cut_if_closed()
         u = urllib.parse.urlsplit(self.path)
         headers = dict((k.lower(), v) for k, v in self.headers.items())
+        cookies = self.headers.get_all("Cookie")
+        if cookies and len(cookies) > 1:
+            headers["cookie"] = "; ".join(cookies)
         public = srv.kind == "public"
         if public and (u.scheme or u.netloc or not u.path.startswith("/")):
             self._send_plain(not_found(), head=method == "HEAD")
             raise _Done()
+        if len(self.headers.get_all("Host") or ()) > 1:
+            self.close_connection = True              # two Host headers (RFC 9112 §3.2): 400, never "the last one"
+            if public:
+                self.send_error(400)
+                raise _Done()
+            self._fail(400, tr("panel.server.badHost"))
         if len(self.headers.get_all("Content-Length") or ()) > 1:
             self.close_connection = True              # two lengths (RFC 9112 §6.3): an error, never "the last one"
             if public:
@@ -899,9 +968,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # a change, or a GET that runs commands (Route.runs, REV-3377-stand-fix 1): not for a foreign page
         if method in ("POST", "PUT", "PATCH", "DELETE") or r.runs:
             origin = (headers.get("origin") or "").strip()
-            if origin and (origin != "null" or r.runs) and origin.lower() != "%s://%s" % (scheme, (headers.get("host") or "").lower()):
+            if origin and (origin != "null" or r.runs) and origin.lower() != "%s://%s" % (scheme, (headers.get("host") or "").strip().lower()):
                 self._fail(403, tr("panel.server.foreignOrigin"))
-            if (headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
+            sfs = (headers.get("sec-fetch-site") or "").strip().lower()
+            if sfs == "cross-site" or (r.runs and sfs not in ("", "same-origin", "none")):
                 self._fail(403, tr("panel.server.foreignOrigin"))
             if r.csrf and (headers.get("x-kaskad-admin") or "").strip() != "1":
                 if getattr(r.handler, "nojs_page", False):
@@ -979,7 +1049,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return ()
         headers = getattr(self, "headers", None)          # None: an error before the request line was read
         hsts = getattr(panel, "hsts", None) or HSTS_HOST
-        return (hsts,) if headers is not None and _host_name(headers.get("host")) == name else ()
+        return (hsts,) if headers is not None and name and _host_name(headers.get("host")) == name else ()
 
     def _headers(self, extra):
         for k, v in SECURITY_HEADERS + self._hsts():
@@ -1115,7 +1185,7 @@ class Listener(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.kind = kind
         self.tls = tls                                 # callable -> ssl.SSLContext, or None (plain HTTP)
         self.scheme = "https" if tls is not None else "http"
-        self.names = set(n.lower() for n in names)
+        self.names = set(n.lower() for n in names if n)
         self._conn = 0
         self._conn_lock = threading.Lock()
         self._socks = set()                            # the accepted connections (F19b: closed with the listener)

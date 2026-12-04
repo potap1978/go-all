@@ -1056,6 +1056,13 @@ def install_boot_unit(runner):
     gsys.enable(runner, BOOT_UNIT, check=False)
 
 
+def start_boot_unit(runner):
+    """Start kaskad-gw-awgkmod.service once awg-kmod.json exists (ConditionPathExists=) and _Lock is released, so the
+    enabled oneshot unit is active (exited) right after ``gw accel on`` without waiting for a reboot."""
+    if os.path.isfile(state_path()) and enabled() and not gsys.unit_active(runner, BOOT_UNIT):
+        gsys.systemd(runner, "start", BOOT_UNIT, check=False)
+
+
 # ── the self-test ──────────────────────────────────────────────────────────
 
 def _test_conf(priv, port, params, peer_pub, psk, allowed, endpoint):
@@ -1425,6 +1432,7 @@ def install(runner, progress=None, force=False):
         _log("gw_awgkmod.log.enabled", version=VERSION, kernel=kernel,
              set=tr("gw_awgkmod.log.with_set", set=SET_ID) if k31 else tr("gw_awgkmod.log.without_set"))
     out = switch(runner, say)
+    start_boot_unit(runner)
     out["set"] = k31
     if mixed:
         out["warnings"].append(tr("gw_awgkmod.warn.forced", mix=" ".join(mixed)))

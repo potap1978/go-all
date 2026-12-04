@@ -57,7 +57,7 @@ from ..errors import USAGE, KaskadError
 from ..i18n import tr
 
 LOGIN_DEFAULT = "admin"
-LOGIN_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
+LOGIN_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}\Z")
 PASSWORD_MIN = 10
 PASSWORD_MAX = 200
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 1 << 14, 8, 1
@@ -171,7 +171,7 @@ def record():
     salt, digest = str(rec.get("salt") or ""), str(rec.get("hash") or "")
     if not LOGIN_RE.match(login) or algo not in ("scrypt", "pbkdf2"):
         return {}
-    if not re.match(r"^(?:[0-9a-f]{2}){8,64}$", salt) or not re.match(r"^(?:[0-9a-f]{2}){16,64}$", digest):
+    if not re.fullmatch(r"(?:[0-9a-f]{2}){8,64}", salt) or not re.fullmatch(r"(?:[0-9a-f]{2}){16,64}", digest):
         return {}
     out = {"login": login, "algo": algo, "salt": salt, "hash": digest, "updated": str(rec.get("updated") or "")}
     try:
@@ -500,7 +500,7 @@ def cookie_token(headers):
         k, sep, v = part.strip().partition("=")
         if sep and k.strip() == COOKIE:
             v = v.strip().strip('"')
-            if re.match(r"^[A-Za-z0-9_-]{20,128}$", v):
+            if re.fullmatch(r"[A-Za-z0-9_-]{20,128}", v):
                 return v
     return ""
 
@@ -555,7 +555,7 @@ def _links_load(now):
     rows = doc.get("links") if isinstance(doc, dict) else None
     out = []
     for r in rows if isinstance(rows, list) else []:
-        if isinstance(r, dict) and re.match(r"^[0-9a-f]{64}$", str(r.get("hash") or "")) \
+        if isinstance(r, dict) and re.fullmatch(r"[0-9a-f]{64}", str(r.get("hash") or "")) \
                 and isinstance(r.get("expires"), (int, float)) and r["expires"] > now:
             out.append(r)
     return out
@@ -592,7 +592,7 @@ def login_link(ttl=LINK_TTL, by="bot"):
 def link_alive(token):
     """True while the token is a live one-time link — nothing spent (the GET of ``/login?t=`` shows the page with the
     button only for a live link; HUNT-security 2026-11-15 S-1). A read under the same lock as ``redeem_link``."""
-    if not token or not re.match(r"^[A-Za-z0-9_-]{20,128}$", str(token)):
+    if not token or not re.fullmatch(r"[A-Za-z0-9_-]{20,128}", str(token)):
         return False
     h = _hash(token)
     with _links_lock():
@@ -602,7 +602,7 @@ def link_alive(token):
 
 def redeem_link(token):
     """True once for a valid token (it burns at once, under the lock: two requests with one link — one login)."""
-    if not token or not re.match(r"^[A-Za-z0-9_-]{20,128}$", str(token)):
+    if not token or not re.fullmatch(r"[A-Za-z0-9_-]{20,128}", str(token)):
         return False
     h = _hash(token)
     now = _now()

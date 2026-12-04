@@ -46,6 +46,8 @@ WITH_PROTOCOL = {r"/api/gw/vless/ask", r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8}
 WITH_PROTOCOL |= {r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/net"}   # 3.3.7.18 Г: ip — только когда протокол стоит
 WITH_PROTOCOL |= {r"/api/gw/nodes/(?P<id>n-[0-9a-f]{8})/caps"}       # NODE-U1: ssh — только когда нода есть
 WITH_PROTOCOL |= {r"/api/gw/nodes"}     # REV-NODE-HDR: systemctl show — only for a node whose task went quiet (stalled)
+WITH_PROTOCOL |= {r"/api/mcp", r"/api/site/categories", r"/api/site/templates",
+                  r"/api/gw", r"/api/gw/inbounds", r"/api/gw/vless/masks"}
 STREAMS = {"/api/events"}          # a stream (SSE): reads files of the node, no commands
 # the GETs of the browser test (SPEC-browser-channel §4.2): without a lease of this session — 403 «lease», with the
 # header of a foreign page or without it; they run nothing (the lease comes from POST start, refused to a foreign page)
@@ -104,7 +106,9 @@ class GetRunsTest(PanelCase):
                                   r"/api/gw/net",                            # 3.3.7.15 F6: busy networks of the node
                                   r"/api/gw/tt",                             # 3.3.7.17 TT В4а: is-active сервера
                                   r"/api/gw/nodes/(?P<id>n-[0-9a-f]{8})/caps",    # NODE-U1: ssh к ноде (caps)
-                                  r"/api/gw/nodes"})        # REV-NODE-HDR: systemctl show of a task gone quiet
+                                  r"/api/gw/nodes",                          # REV-NODE-HDR: systemctl show of a task gone quiet
+                                  r"/api/mcp", r"/api/site/categories", r"/api/site/templates",
+                                  r"/api/gw", r"/api/gw/inbounds", r"/api/gw/vless/masks"})
 
     def test_a_foreign_page_gets_403_from_the_marked_ones_only(self):
         for r in admin_gets():
@@ -113,6 +117,8 @@ class GetRunsTest(PanelCase):
             if r.runs:
                 self.assertEqual(resp.status, 403, (r.pattern, resp))
                 self.assertEqual(self.w.runner.calls[n:], [], r.pattern)      # refused before the handler
+                self.assertEqual(self.call("GET", path_of(r), headers={"Sec-Fetch-Site": "same-site"}).status, 403)
+                self.assertEqual(self.w.runner.calls[n:], [], r.pattern)
                 self.assertEqual(self.call("GET", path_of(r), headers={"Origin": "https://evil.example"}).status, 403)
             elif r.pattern in LEASE_GETS:
                 plain = self.call("GET", path_of(r))

@@ -216,7 +216,7 @@ async function main() {
     }
     await sleep(800);
     consoleErr = [];
-    const READY = `(() => { const p = document.querySelector('.gx-page:not([hidden])'); return !!p && p.children.length > 0 && !document.querySelector('.gx-page:not([hidden]) .gx-skel'); })()`;
+    const READY = `(() => { const p = document.querySelector('.gx-page:not([hidden])'); return !!p && p.children.length > 0 && !p.querySelector('.gx-skel, .gx-loader, #schemeBox:empty, .kg-loading:not([hidden])'); })()`;
     // the screen text (with the values of the fields) judged by leakReasons in the page itself
     const LEAK = (host) => `(${leakReasons.toString()})(document.body.innerText + " " + [...document.querySelectorAll("input,textarea")].map((e) => e.value).join(" "), ${JSON.stringify(host)}, window.__k3allow || [], ${JSON.stringify([...KEEP, result.version].filter(Boolean))})`;
     // the domains written in the panel's own scripts (same origin, static files) → window.__k3allow; new scripts only
@@ -246,7 +246,11 @@ async function main() {
         const phone = window.innerWidth < 768;   // the phone list is dense by design: the RTT is in the exit's sheet
         return { ok: work > 0 && (rtt > 0 || phone), detail: work + " «работает», " + (phone ? "list rows" : rtt + " RTT values") }; })()`,
       rules: `(() => { const t = ${PAGE_TXT}; const ok = /Россия напрямую|Russia direct/i.test(t); return { ok, detail: ok ? "«Россия напрямую» shown" : "no profile «Россия напрямую» on the page" }; })()`,
-      scheme: `(() => { const p = document.querySelector('.gx-page:not([hidden])'); const g = p && p.querySelector('svg, canvas'); const n = p ? p.querySelectorAll('svg *').length : 0; return { ok: !!g && n > 20, detail: g ? "scheme drawn (" + n + " svg nodes)" : "no scheme graphic" }; })()`,
+      scheme: `(() => { const p = document.querySelector('.gx-page:not([hidden])'); if (!p) return { ok: false, detail: "no page" };
+        const phone = window.innerWidth < 768;
+        const mlist = phone && p.querySelector('#schemeBox .gx-mlist, #schemeBox .gx-empty');
+        if (mlist) return { ok: true, detail: "scheme phone list (" + p.querySelectorAll('#schemeBox .gx-mlist__i').length + " chains)" };
+        const g = p.querySelector('svg, canvas'); const n = p.querySelectorAll('svg *').length; return { ok: !!g && n > 20, detail: g ? "scheme drawn (" + n + " svg nodes)" : "no scheme graphic" }; })()`,
       settings: `(() => { const t = ${PAGE_TXT}; const ok = t.length > 200; return { ok, detail: ok ? "settings drawn" : "settings nearly empty" }; })()`,
     };
     const PAGES = [["overview", "Обзор", "#overview"], ["people", "Пользователи", "#people"], ["exits", "Выходы › Все выходы", "#exits?tab=list"],
@@ -316,8 +320,10 @@ async function main() {
         pick.click(); return ""; })()`);
       if (opened) { rec.key = { ok: false, detail: opened }; }
       else {
+        const SUB_READY = `!document.querySelector('.kk-iss .gx-skel, .kk-iss .gx-skel__r, .kk-iss .gx-loader')`;
         const dlg = await until(`!!document.querySelector('.kk-iss [data-qr-pick="sub"][aria-selected="true"]')`, 15000);
-        await sleep(900);
+        if (dlg) await until(SUB_READY, 15000);
+        await sleep(300);
         const SUBQ = `(() => { const d = document.querySelector('.kk-iss'); if (!d) return { ok: false, detail: "no dialog" };
           const sel = d.querySelector('[data-qr-pick="sub"][aria-selected="true"]');
           const panel = d.querySelector('.kk-iss__tb') || d;
@@ -335,7 +341,8 @@ async function main() {
         result.pages.push(rec);
         consoleErr = [];
         const rec2 = { id: "give-sub", title: "Выдать настройки › Подписка", width: 390 };
-        await setWidth(390, rec2, false); await sleep(900);      // the dialog stays open: no reload here
+        await setWidth(390, rec2, false);                        // the dialog stays open: no reload here
+        await until(SUB_READY, 15000); await sleep(300);
         rec2.key = await js(SUBQ);
         rec2.hscroll = await js(HSCROLL);
         await shot("give-sub-390", rec2);

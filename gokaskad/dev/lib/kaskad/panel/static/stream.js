@@ -210,9 +210,11 @@
     return true;
   }
   var VER_CTX = /(?:\bv|верси[яиюейё]?|version|выпуск[а-я]*|release|обновлени[а-я]*|update[ds]?|kaskad)\s*:?\s*$/i;
-  var P_KEY = /\b(?:vless|vmess|trojan|ssr?|hy2|hysteria2?|tuic|vpn|wireguard|awg|wg|socks5?|amnezia|anytls|naive\+https)\:\/\/[A-Za-z0-9][^\s"'<>]{7,}/gi;   // пример «vless://…» в подсказке — не ключ
+  var P_KEY = /\b(?:vless|vmess|trojan|ssr?|hy2|hysteria2?|tt|tuic|vpn|wireguard|amneziawg|awg|wg|socks5?|amnezia|anytls|naive\+https)\:\/\/[A-Za-z0-9][^\s"'<>]{7,}/gi;   // пример «vless://…» в подсказке — не ключ
   var P_PAGE = /\bhttps?:\/\/[^\s"'<>]*?\/p\/[^\s"'<>]*/gi;
   var P_PREL = /(^|[^\w/.:])(\/p\/[A-Za-z0-9_-]{8,}[^\s"'<>]*)/g;
+  var P_SETUP = /\bhttps?:\/\/[^\s"'<>]*?\/setup-[A-Za-z0-9_-]{16,}[^\s"'<>]*/gi;
+  var P_SREL = /(^|[^\w/.:])(\/setup-[A-Za-z0-9_-]{16,}[^\s"'<>]*)/g;
   var P_LOGIN = /(?:\bhttps?:\/\/[^\s"'<>]*)?\blogin\?t=[^\s"'<>]+/gi;
   var P_BOT = /\b\d{6,12}:[A-Za-z0-9_-]{30,}/g;
   var P_GH = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g;
@@ -236,6 +238,7 @@
     }
     if (o && o.known) return s;
     s = s.replace(P_KEY, MASK).replace(P_PAGE, MASK).replace(P_PREL, function (m, a) { return a + MASK; })
+      .replace(P_SETUP, MASK).replace(P_SREL, function (m, a) { return a + MASK; })
       .replace(P_LOGIN, MASK).replace(P_BOT, MASK).replace(P_GH, MASK)
       .replace(P_WG, function (m, a) { return a + MASK; })
       .replace(P_B64, function (m, a) { return a + MASK; });

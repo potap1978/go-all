@@ -316,21 +316,25 @@ class OtherFileRefusedEverywhereTest(RuCase):
     preview that fails (no way round the refusal); the id of the Russian exit never goes to another line."""
 
     def test_a_subscription_link_whose_keys_are_russian(self):
+        from unittest import mock
         write_ru_pool([ROUTER])
         rid = exits.exit_id(ROUTER)
         self.w.script.add_result = (4, "Не добавлено ключей: 1 — они уже во внутренних выходах.\n@K3:egress_in_ru:1\n"
                                        "Новых ключей не добавлено (дубликаты или пусто).\n", "")
-        with self.assertRaises(ConflictError) as c:
-            ops.exit_add(self.w.runner, IP_URL)
+        with mock.patch("kaskad.gw.subfetch.fetch", lambda *_a, **_kw: b64([ROUTER]) + "\n"):
+            with self.assertRaises(ConflictError) as c:
+                ops.exit_add(self.w.runner, "https://93.184.216.34/sub")
         self.assertEqual(c.exception.data["code"], "key_in_other_role")
         self.assertIn("внутренних", str(c.exception))
         self.assertEqual(self.ru_ids(), [rid])
 
     def test_partly_russian_is_a_warning(self):
+        from unittest import mock
         write_ru_pool([ROUTER])
         self.w.script.add_result = (0, "Не добавлено ключей: 1 — они уже во внутренних выходах.\n@K3:egress_in_ru:1\n"
                                        "Добавлено ключей: 1.\n", "")
-        res = ops.exit_add(self.w.runner, IP_URL)
+        with mock.patch("kaskad.gw.subfetch.fetch", lambda *_a, **_kw: b64([ROUTER, VLESS_B]) + "\n"):
+            res = ops.exit_add(self.w.runner, "https://93.184.216.34/sub")
         self.assertTrue([w for w in res["warnings"] if "внутренних" in str(w)])
 
     def test_a_failed_preview_is_no_way_round(self):

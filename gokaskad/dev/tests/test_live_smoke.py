@@ -841,6 +841,55 @@ class MacPartTest(unittest.TestCase):
         self.assertEqual(M.exit_code(rows + [N.check("c", "E2E", "y", N.FAIL)]), 1)
         self.assertEqual(M.last_json('noise\n{"a": 1}\n{bad\n'), {"a": 1})
 
+    def test_ui11_smoke_mjs_ready_scheme_and_sub_ready_guards(self):
+        src_path = os.path.join(ROOT, "tools", "k3_live_smoke_ui.mjs")
+        with open(src_path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("!p.querySelector('.gx-skel, .gx-loader, #schemeBox:empty, .kg-loading:not([hidden])')", src)
+        self.assertIn("#schemeBox .gx-mlist, #schemeBox .gx-empty", src)
+        self.assertIn("!document.querySelector('.kk-iss .gx-skel, .kk-iss .gx-skel__r, .kk-iss .gx-loader')", src)
+        import shutil
+        if not shutil.which("node"):
+            return
+        script = r"""
+const fs = require("fs");
+const src = fs.readFileSync(%r, "utf8");
+const readyExpr = src.match(/const READY = `([^`]+)`;/)[1];
+const schemeExpr = src.match(/scheme: `([^`]+)`,/)[1];
+const subReadyExpr = src.match(/const SUB_READY = `([^`]+)`;/)[1];
+const evalWith = (winWidth, pageSel, docSel) => {
+  const p = pageSel ? { children: [1], querySelector: (q) => pageSel(q), querySelectorAll: (q) => pageSel(q, true) || [] } : null;
+  const document = { querySelector: (q) => q === '.gx-page:not([hidden])' ? p : (docSel ? docSel(q) : null) };
+  const window = { innerWidth: winWidth };
+  return {
+    ready: Function("document", "window", "return " + readyExpr)(document, window),
+    scheme: Function("document", "window", "return " + schemeExpr)(document, window),
+    subReady: Function("document", "window", "return " + subReadyExpr)(document, window),
+  };
+};
+// 1. Desktop #scheme while .kg-loading is visible -> READY is false
+const loading = evalWith(1440, (q) => q.includes(".kg-loading") ? {} : null, () => ({}));
+if (loading.ready) process.exit(11);
+if (loading.subReady) process.exit(12);
+// 2. Phone #scheme (390) with .gx-mlist and only 12 svg nodes -> READY true AND KEYS.scheme.ok true
+const phone = evalWith(390, (q, all) => {
+  if (all) return q === '#schemeBox .gx-mlist__i' ? [1, 2] : new Array(12).fill(1);
+  if (q.includes(".gx-mlist")) return {};
+  if (q === "svg, canvas") return {};
+  return null;
+}, () => null);
+if (!phone.ready || !phone.scheme.ok || !phone.subReady) process.exit(13);
+// 3. Desktop #scheme (1440) with 25 svg nodes -> READY true AND KEYS.scheme.ok true
+const desk = evalWith(1440, (q, all) => {
+  if (all) return new Array(25).fill(1);
+  if (q === "svg, canvas") return {};
+  return null;
+}, () => null);
+if (!desk.ready || !desk.scheme.ok) process.exit(14);
+""" % src_path
+        r = subprocess.run(["node", "-e", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+
 
 if __name__ == "__main__":
     unittest.main()

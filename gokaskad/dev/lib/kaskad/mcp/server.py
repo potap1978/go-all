@@ -42,11 +42,13 @@ import argparse
 import base64
 import copy
 import datetime
+import errno
 import json
 import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -64,6 +66,7 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_TIMEOUT = 300.0                    # секунд на одну команду, если у инструмента нет своего timeout
 KILL_GRACE = 3.0                           # секунд между SIGTERM и SIGKILL по таймауту
 AUDIT_LINE_MAX = 4096
+MAX_RPC_LINE = 256 * 1024
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -1302,13 +1305,30 @@ class Audit(object):
         # порт клиента: по паре адрес+порт панель находит в журнале sshd отпечаток ключа агента (kaskad.mcp.seen)
         self.port = ssh[1] if len(ssh) > 1 and ssh[1].isdigit() else ""
 
-    def writable(self):
-        """Можно ли дописать аудит (файл или его каталог доступны на запись)."""
+    def _open_safe(self):
+        d = os.path.dirname(self.path)
+        if d and not os.path.isdir(d):
+            os.makedirs(d, 0o755, exist_ok=True)
+        flags = (os.O_WRONLY | os.O_APPEND | os.O_CREAT
+                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(self.path, flags, 0o600)
         try:
-            d = os.path.dirname(self.path)
-            if d and not os.path.isdir(d):
-                os.makedirs(d, 0o755)
-            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(errno.EINVAL, "audit log is not a regular file")
+            if os.geteuid() == 0 and st.st_uid != 0:
+                raise OSError(errno.EPERM, "audit log is not owned by root")
+            if (st.st_mode & 0o777) != 0o600:
+                os.fchmod(fd, 0o600)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def writable(self):
+        """Можно ли дописать аудит (обычный файл владельца root, без символьных ссылок)."""
+        try:
+            fd = self._open_safe()
             os.close(fd)
             return True
         except OSError:
@@ -1333,10 +1353,7 @@ class Audit(object):
             rec["params"] = {"_truncated": True, "_len": len(line)}
             line = json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n"
         try:
-            d = os.path.dirname(self.path)
-            if d and not os.path.isdir(d):
-                os.makedirs(d, 0o755)
-            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            fd = self._open_safe()
             try:
                 os.write(fd, line.encode("utf-8"))
             finally:
@@ -1744,10 +1761,22 @@ def serve(server, stdin, stdout, log):
 
     server.notify = write
     while True:
-        raw = stdin.readline()
+        raw = stdin.readline(MAX_RPC_LINE + 1)
         if not raw:
             log.info("stdin закрыт, завершение")
             return 0
+        nl = b"\n" if isinstance(raw, bytes) else "\n"
+        if len(raw) > MAX_RPC_LINE:
+            if not raw.endswith(nl):
+                while True:
+                    chunk = stdin.readline(65536)
+                    if not chunk or chunk.endswith(nl):
+                        break
+            write(Server._error_response(None, PARSE_ERROR, "Parse error: request line too long"))
+            if closed:
+                log.info("stdout закрыт клиентом, завершение")
+                return 0
+            continue
         raw = raw.strip()
         if not raw:
             continue

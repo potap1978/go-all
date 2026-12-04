@@ -281,7 +281,7 @@ def apply_system(runner=None, lock_timeout=APPLY_LOCK_TIMEOUT):
     with a timeout, never ``nft -c``), xray (files and rules of SOCKS5), dnsmasq (its lines). Nothing when the
     gateway is off. Failures are warnings: the lists are stored; a load that failed is tried again by
     kaskad-gw-rules-load.timer after its pause."""
-    from ..gw import dns, exits, xray
+    from ..gw import dns, exits, net, xray
     from ..gw import sys as gsys
     runner = _runner(runner)
     with state.locked(timeout=lock_timeout):
@@ -323,6 +323,10 @@ def apply_system(runner=None, lock_timeout=APPLY_LOCK_TIMEOUT):
                     res["warnings"].append(tr("rules.apply.dns", error=dns.ru_error(res["dns"])))
             except KaskadError as e:
                 res["warnings"].append(tr("rules.apply.dns", error=e))
+            try:
+                net.sync_dnsru_gate(runner, st, res.get("dns"))
+            except KaskadError:
+                pass
         return res
 
 

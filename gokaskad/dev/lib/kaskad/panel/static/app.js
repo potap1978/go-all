@@ -116,6 +116,7 @@
 
   // ── 2. DOM ───────────────────────────────────────────────────────────────
   // Только createElement/textContent: данные сервера (имена людей, подписи) попадают в разметку текстом.
+  const cssEsc = (v) => String(v).replace(/["\\\r\n\f]/g, "\\$&");
   function append(n, kids) {
     for (const c of kids) {
       if (Array.isArray(c)) append(n, c);
@@ -3123,7 +3124,7 @@
       ev.preventDefault();
       const v = FONT_STEPS[Math.max(0, Math.min(2, FONT_STEPS.indexOf(fontStep()) + d))];
       setFont(v);
-      const b = g.querySelector('[data-fz="' + v + '"]');
+      const b = g.querySelector('[data-fz="' + cssEsc(v) + '"]');
       if (b) b.focus();
     });
     return g;
@@ -3164,7 +3165,7 @@
   try { matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (look.theme === "system") { applyLook(); headBits(true); } }); } catch (e) { /* старый браузер */ }
   let lastLayout = "";
   const layoutKey = () => (mq(PHONE_MQ) ? "p" : "d") + (mq(NARROW_MQ) ? "n" : "w") + (mq(MID_MQ) ? "m" : "");
-  window.addEventListener("resize", () => {
+  const onLayout = () => {
     if (!lastLayout) return;                                       // Н-89: до boot() (словари EN ещё грузятся) — не рисуем
     const k = layoutKey();
     if (k === lastLayout) return;
@@ -3173,6 +3174,13 @@
     if (!secOf(S.page)) { setPage("overview"); return; }          // «Ещё» — только на телефоне
     renderShell();
     rebuildPage();
+  };
+  window.addEventListener("resize", () => {
+    if (!lastLayout) return;                                       // Н-89: до boot() (словари EN ещё грузятся) — не рисуем
+    onLayout();
+  });
+  [PHONE_MQ, NARROW_MQ, MID_MQ].forEach((q) => {
+    try { matchMedia(q).addEventListener("change", onLayout); } catch (e) { /* старый браузер */ }
   });
 
   // Блоки «Вида»: готовые темы, акцент, оттенок, подробность… (используются и в шторке, и в «Настройках»)
@@ -3519,17 +3527,18 @@
   }
   // Где пункт меню раздела: боковое меню, верхнее, вкладки телефона; на телефоне раздела нет во вкладках — «Ещё»
   function tourMenuNode(id) {
-    const n = $('#side [data-goto="' + id + '"]') || $('#head [data-goto="' + id + '"]') || $('#tabs [data-goto="' + id + '"]');
+    const eid = cssEsc(id);
+    const n = $('#side [data-goto="' + eid + '"]') || $('#head [data-goto="' + eid + '"]') || $('#tabs [data-goto="' + eid + '"]');
     if (n) return n;
     const tabs = $("#tabs");
     return tabs && !tabs.hidden ? tabs.lastElementChild : null;
   }
   function tourBlockNode(id) {
-    const sec = $('section[data-page="' + id + '"]');
+    const eid = cssEsc(id), sec = $('section[data-page="' + eid + '"]');
     if (!sec || sec.hidden) return null;
     const st = TOUR.find((x) => x[0] === id), want = st && st[3] ? t(st[3]) : null;
     const byTitle = want ? Array.from(sec.querySelectorAll(".gx-card")).find((c) => { const h = c.querySelector(".gx-card__tt .gx-h2"); return !!h && h.textContent.trim() === want; }) : null;
-    const own = $('[data-tour="' + id + '"]', sec);              // пустая (раздела нет на узле) — обычный выбор
+    const own = $('[data-tour="' + eid + '"]', sec);              // пустая (раздела нет на узле) — обычный выбор
     return (own && own.offsetHeight ? own : null) || byTitle || $("#schemeBox", sec) || $(".gx-card, .gx-xt, .gx-kpis", sec) || sec;
   }
   // Панель раздела над блоком («Добавить человека»): на телефоне её не закрывает ни прокрутка тура, ни карточка (R-333 круг 3 №1)
@@ -3559,8 +3568,8 @@
     // 3.3.3 (R-333 №3, №4): начало подсвеченного за краем — один раз за шаг прокрутить область так, чтобы блок начинался
     // под шапкой (дальше человек прокручивает сам, тур не тянет обратно). Блок на экране не трогаем, даже если его угол под
     // карточкой тура: иначе то, что выше блока («Добавить человека»), уезжает под шапку (R-333 повтор №3)
-    const blk = tourBlockNode(id), sec = $('section[data-page="' + id + '"]'), main = $("#main");
-    const want = TOUR[tour.i][3], exact = !!blk && (!want || blk.matches('[data-tour="' + id + '"]') || !!$(".gx-card__tt .gx-h2", blk) && $(".gx-card__tt .gx-h2", blk).textContent.trim() === t(want));
+    const blk = tourBlockNode(id), sec = $('section[data-page="' + cssEsc(id) + '"]'), main = $("#main");
+    const want = TOUR[tour.i][3], exact = !!blk && (!want || blk.matches('[data-tour="' + cssEsc(id) + '"]') || !!$(".gx-card__tt .gx-h2", blk) && $(".gx-card__tt .gx-h2", blk).textContent.trim() === t(want));
     if (blk && blk !== sec && exact && !$(".gx-skel", sec) && main && tour.scrolled !== tour.i) {
       const b0 = blk.getBoundingClientRect(), m0 = main.getBoundingClientRect();
       if (b0.height) {
@@ -4073,13 +4082,13 @@
     return n;
   }
   function renderShell() {
+    if (document.documentElement.dataset.device !== (mq(PHONE_MQ) ? "phone" : "desktop")) applyLook();
     const mode = navMode();
     $("#app").classList.toggle("has-side", mode === "full" || mode === "icons");
     renderSide(mode);
     renderHead(mode);
     renderTabs(mode);
     streamBar(mode);
-    lastLayout = layoutKey();
   }
   // Лёгкая часть: цифры на значках разделов, метка связи, версия — без пересборки меню
   function headBits(full) {
@@ -4758,7 +4767,7 @@
   const goNav = (page, o) => { location.hash = "#" + page + qs(o); };
   // <section data-page> раздела: есть в index.html — она, нет (раздел из pages/) — новая в #main
   function pageSection(id) {
-    const have = $('section[data-page="' + id + '"]');
+    const have = $('section[data-page="' + cssEsc(id) + '"]');
     if (have || !secOf(id)) return have;
     const main = $("#main");
     if (!main) return null;
@@ -4863,7 +4872,7 @@
   let navSeq = 0;                                        // номер перехода (setPage)
   function focusFind(page, id, seq, pick) {
     let tries = 0;
-    const find = () => (pick ? pick(id) : $('section[data-page="' + page + '"] [data-find="' + id + '"]'));
+    const find = () => (pick ? pick(id) : $('section[data-page="' + cssEsc(page) + '"] [data-find="' + cssEsc(id) + '"]'));
     // блок раздела перерисовался по свежим данным (вход с другого раздела: данные приходят по частям) — подсветка
     // переходит на новый узел того же объекта до конца своих 2 с (REV-336-search З-2: не таймером вдогонку — тогда
     // она мигала и терялась, — а в том же такте, что перерисовка: MutationObserver срабатывает до отрисовки)
@@ -4939,7 +4948,7 @@
       // (с несохранёнными правками лист сам спросит «Сохранить / Не сохранять»)
       layerStack.slice().reverse().forEach((l) => { if (l.kind === "sheet" && l.close) l.close(null); });
       if (PAGES[prev] && PAGES[prev].leave) PAGES[prev].leave();
-      const old = $('section[data-page="' + prev + '"]');
+      const old = $('section[data-page="' + cssEsc(prev) + '"]');
       if (old) old.replaceChildren();
     }
     S.page = id;
@@ -6041,7 +6050,7 @@
     const ids = spec.groups.flatMap((g) => g.items.filter(Boolean).map((it) => it.id)).join(",");
     if ($$(".gx-subnav__i[data-part]", nav).map((a) => a.dataset.part).join(",") !== ids) { nav.replaceWith(subnav(spec)); return; }
     spec.groups.forEach((g) => g.items.forEach((it) => {
-      const a = it.soon ? null : nav.querySelector('.gx-subnav__i[data-part="' + it.id + '"]');
+      const a = it.soon ? null : nav.querySelector('.gx-subnav__i[data-part="' + cssEsc(it.id) + '"]');
       if (!a) return;
       a.setAttribute("aria-current", it.id === spec.cur ? "page" : "false");
       let n = a.querySelector(".gx-subnav__n");
@@ -7964,7 +7973,7 @@
   function psRowPaint(kind) {
     const r = R.inbounds.loaded ? R.inbounds.data.find((x) => x.kind === kind) : null;
     if (!r) return;
-    $$('.kb2-cfg[data-pscfg="' + kind + '"]').forEach((n) => {
+    $$('.kb2-cfg[data-pscfg="' + cssEsc(kind) + '"]').forEach((n) => {
       const was = n.nextElementSibling && n.nextElementSibling.classList.contains("gx-plast") ? n.nextElementSibling : null;
       const cfg = psCfgNode(r), last = psLastNode(r, PS_LAST[kind], () => psPeek(kind));
       if (was) was.remove();
@@ -8903,7 +8912,7 @@
   }
   PAGES.inbounds = {
     res: ["inbounds", "gw", "awg", "site", "reissue", "tt"],
-    findObj: (kind) => $('section[data-page="inbounds"] [data-kind="' + kind + '"]'),       // протокол из поиска («Протоколы» Б r3 — и на телефоне: строка)
+    findObj: (kind) => $('section[data-page="inbounds"] [data-kind="' + cssEsc(kind) + '"]'),       // протокол из поиска («Протоколы» Б r3 — и на телефоне: строка)
     build(root, n) {
       if (n && n.focus === "inbounds.awg") ibWantAwg = true;
       const note = blk(() => ({ off: gwEnabled() === false }), (v) => (v.off ? U.al("accent", t("ib.gwOffTitle"), t("ib.gwOffText"), { card: true, btns: [U.btn(t("ov.gwEnable"), "primary", enableGateway, { md: true, icon: "play" })] }) : null));
@@ -10353,7 +10362,7 @@
       if (S.page !== "people" || !R.people.loaded) return;
       const dev = n.focus.indexOf("d-") === 0 ? findDevice(n.focus) : null, uid = dev ? dev.user : n.focus;
       if (!findUser(uid)) { toast(t("pp.focusGone"), "", "warning"); return; }
-      const row = $('.kk-prow[data-uid="' + uid + '"]');
+      const row = $('.kk-prow[data-uid="' + cssEsc(uid) + '"]');
       if (row) { flashNode(row); scrollKeep(row); }
       if (n.open === "route" && !dev) openUserRoute(uid);
       else if (n.open === "settings" && dev) openDevice(dev.id);
@@ -10419,14 +10428,14 @@
     P.people.nav = null;
     const dev = nav.focus.indexOf("d-") === 0 ? findDevice(nav.focus) : null;
     const uid = dev ? dev.user : nav.focus;
-    const grp = findUser(uid) ? $('.gx-xt__g[data-uid="' + uid + '"]') : null;
+    const grp = findUser(uid) ? $('.gx-xt__g[data-uid="' + cssEsc(uid) + '"]') : null;
     // человек есть, а строку прячет фильтр из адреса — фильтр «Все» и ещё раз (список дособран — снова сюда), без
     // ложного «уже нет»: фильтр не прячет того, к кому пришли (REV-3377-ui №1)
     if (!grp && findUser(uid) && P.people.filter !== "all") { P.people.nav = nav; ppShow("all"); return; }
     const card = grp ? $(".gx-xt__r", grp) : null;
     if (!card) { toast(t("pp.focusGone"), "", "warning"); return; }
     if (dev && !XT().isOpen(grp)) XT().toggle(grp, true, (o) => ppToggled(uid, o, ""));      // устройство — раскрыть его человека
-    const row = dev ? $('.gx-xt__r[data-did="' + dev.id + '"]', grp) : null;
+    const row = dev ? $('.gx-xt__r[data-did="' + cssEsc(dev.id) + '"]', grp) : null;
     const target = row || card;
     flashNode(card);
     if (row) flashNode(row);
@@ -10786,7 +10795,7 @@
   }
   // «Изменить здесь» — к выбору этого листа: прокрутить к разделу и поставить фокус на его первое поле
   function lvGoEdit(root, key) {
-    const sec = root.querySelector('[data-lv-edit="' + key + '"]');
+    const sec = root.querySelector('[data-lv-edit="' + cssEsc(key) + '"]');
     if (!sec) return;
     try { sec.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); } catch (e) { sec.scrollIntoView(); }
     const f = sec.querySelector("select, input, button:not([disabled])");
@@ -11619,7 +11628,7 @@
       const lid = "kd-l-" + Math.random().toString(36).slice(2, 8);
       box.replaceChildren(el("span", { class: "gx-field__l", id: lid, text: t("ex.dest.l") }),
         el("div", { class: "gx-radio kk-dest", role: "radiogroup", "aria-labelledby": lid }, opt("abroad"), opt("ru")));
-      if (focusRole) { const n = box.querySelector('[data-role="' + focusRole + '"]'); if (n) n.focus({ preventScroll: true }); }
+      if (focusRole) { const n = box.querySelector('[data-role="' + cssEsc(focusRole) + '"]'); if (n) n.focus({ preventScroll: true }); }
       if (onRole) onRole(st.role);
     }
     draw();
@@ -13896,7 +13905,7 @@
     opens: { add: () => addExitDialog(), sub: () => addExitDialog({ tab: "sub" }) },          // из поиска (?open=)
     // строка выхода из поиска на компьютере; выход свёрнутой ноды — нода раскрывается (NODE-W5: ноды по умолчанию свёрнуты)
     findObj: (id) => {
-      const r = $('section[data-page="exits"] [data-hold-row="exit:' + id + '"] > .gx-xt__r'), g = r && r.closest(".gx-xt__g.gx-xt--tree[data-node]");
+      const r = $('section[data-page="exits"] [data-hold-row="exit:' + cssEsc(id) + '"] > .gx-xt__r'), g = r && r.closest(".gx-xt__g.gx-xt--tree[data-node]");
       if (g && !XT().isOpen(g)) XT().toggle(g, true, (o) => exNodeOpenSet(g.getAttribute("data-node"), o));
       return r;
     },
