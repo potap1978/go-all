@@ -975,6 +975,35 @@ gw_state true; ln -sfn "oldlib000000" "$K3_OPT/lib/current"; : > "$KASKAD_ROOT/v
 GW_APPLY_RC=1 NEWLIB=newlib000000 lib t_post_gw >/dev/null 2>&1
 grep -q 'шлюз после обновления не применён' "$KASKAD_ROOT/var/log/kaskad.log" \
   && ok "gw apply не удался — строка в журнале" || bad "нет строки о неудачном gw apply" "$(cat "$KASKAD_ROOT/var/log/kaskad.log")"
+# REV-27-release #2: на ядрах 6.8.0-151 / 7.0.0-44+ старый /etc/kaskad/net/kaskad.nft от 3.3.7.26 мешает первому
+# kaskadctl net install-units до gw apply; после gw apply повтор net install-units проходит без ложного LOG_NET_UNITS_FAIL.
+t_post_net_retry() {
+    local n=0
+    k3_ensure_lib() { mkdir -p "$K3_OPT/lib" && ln -sfn "$NEWLIB" "$K3_OPT/lib/current"; }
+    k3_lib_ok() { return 0; }
+    k3_units_rewrite() { return 1; }
+    k3ctl() {
+        printf '%s\n' "$*" >> "$CALLS/kaskadctl.log"
+        if [ "$1 $2" = "net install-units" ]; then
+            n=$(( n + 1 ))
+            [ "$n" -ge "${NET_OK_ON:-2}" ]
+            return $?
+        fi
+        [ "$1 $2" != "gw apply" ] || return "${GW_APPLY_RC:-0}"
+    }
+    k3_post_update
+}
+gw_state true; ln -sfn "oldlib000000" "$K3_OPT/lib/current"; : > "$CALLS/kaskadctl.log"; : > "$KASKAD_ROOT/var/log/kaskad.log"
+NET_OK_ON=2 NEWLIB=newlib000000 lib t_post_net_retry >/dev/null 2>&1
+[ "$(grep -E '^(net install-units|gw apply)$' "$CALLS/kaskadctl.log" | tr '\n' ';')" = "net install-units;gw apply;net install-units;" ] \
+  && ! grep -q 'службы движка nftables не обновлены' "$KASKAD_ROOT/var/log/kaskad.log" \
+  && ok "post-update: первый net install-units упал на старом kaskad.nft → повтор после gw apply без ложной тревоги" \
+  || bad "повтор net install-units после gw apply" "$(ctl_log) | $(cat "$KASKAD_ROOT/var/log/kaskad.log")"
+gw_state true; ln -sfn "oldlib000000" "$K3_OPT/lib/current"; : > "$CALLS/kaskadctl.log"; : > "$KASKAD_ROOT/var/log/kaskad.log"
+NET_OK_ON=99 NEWLIB=newlib000000 lib t_post_net_retry >/dev/null 2>&1
+grep -q 'службы движка nftables не обновлены' "$KASKAD_ROOT/var/log/kaskad.log" \
+  && ok "post-update: повтор net install-units тоже не удался → строка LOG_NET_UNITS_FAIL в журнале" \
+  || bad "нет LOG_NET_UNITS_FAIL после повторного отказа" "$(cat "$KASKAD_ROOT/var/log/kaskad.log")"
 # Пул «Прокси для API Telegram» сменился (egress_rebuild, egress_disable): шлюз включён — сразу gw apply
 # (выходы шлюза привязаны к номерам строк пула); выключен, движок iptables, ядра нет — ничего.
 t_pool() {

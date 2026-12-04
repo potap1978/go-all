@@ -33,7 +33,7 @@ from tests.test_mip_s34 import A_IP, B_IP, leg_conf, two_addresses
 from tests.test_r15_addr6 import doc6, with_ipv6
 
 X6, Y6, OLD6, STATIC6 = "2001:db8:10::5", "2001:db8:10::7", "2001:db8:20::5", "2001:db8:30::a3f"
-PRE6 = 'iifname != "lo" iifname != "kgw-*" ct direction original fib daddr type local ip6 nexthdr . th dport'
+PRE6 = 'iifname != "lo" iifname != "kgw-*" ct direction original fib daddr type local'
 
 
 def boot6():
@@ -95,7 +95,7 @@ class ChainTest(Node6):
         self.assertEqual(rc, 0, doc)
         self.assertEqual(state.load()["gateway"]["addresses"]["in6"], {"*": [X6]})
         st = state.load()
-        rule = PRE6 + " { udp . 41023, udp . 51820 } ip6 daddr != { %s } drop" % X6
+        rule = PRE6 + " udp dport { 41023, 51820 } ip6 daddr != { %s } drop" % X6
         self.assertEqual(net.pre6_rules(st), [rule])
         self.assertEqual(chain6(boot6()), [rule])                               # the boot file (render_full)
         self.assertEqual(chain6(nft.render_full(st)[nft.render_full(st).find("table ip6 kaskad6 {"):]), [rule])
@@ -125,7 +125,7 @@ class ChainTest(Node6):
         self.assertEqual(len(self.live6()), 1)
         self.assertEqual(net.ip6_problems(st, self.w.runner), [])
         # another list in the live chain (a rule by hand): a problem too
-        self.w.nft.run_script("flush chain ip6 kaskad6 gw_pre6\nadd rule ip6 kaskad6 gw_pre6 %s { tcp . 443 } ip6 daddr != "
+        self.w.nft.run_script("flush chain ip6 kaskad6 gw_pre6\nadd rule ip6 kaskad6 gw_pre6 %s tcp dport { 443 } ip6 daddr != "
                               "{ %s } drop\n" % (PRE6, Y6), True)
         self.assertEqual(len(net.ip6_problems(st, self.w.runner)), 1)
 
@@ -138,7 +138,7 @@ class ChainTest(Node6):
         self.assertIsNone(self.live6())                                        # update_lines: flush + delete chain
         self.assertNotIn("gw_pre6", open(paths.nft_file(), encoding="utf-8").read())
         # a chain left at null (a rollback did it) — the watchdog sees it and the repair takes it off
-        self.w.nft.run_script("add chain ip6 kaskad6 gw_pre6 { %s }\nadd rule ip6 kaskad6 gw_pre6 %s { tcp . 443 } drop\n"
+        self.w.nft.run_script("add chain ip6 kaskad6 gw_pre6 { %s }\nadd rule ip6 kaskad6 gw_pre6 %s tcp dport { 443 } drop\n"
                               % (net.HOOK6_PRE, PRE6), True)
         st = state.load()
         self.assertEqual(len(net.ip6_problems(st, self.w.runner)), 1)
@@ -148,7 +148,7 @@ class ChainTest(Node6):
     def test_none_gone_new_deprecated(self):
         rc, doc, _ = self.in6("--none")
         self.assertEqual((rc, state.load()["gateway"]["addresses"]["in6"]), (0, {"*": []}), doc)
-        self.assertEqual(self.live6(), [PRE6 + " { udp . 41023, udp . 51820 } drop"])   # no list: none takes
+        self.assertEqual(self.live6(), [PRE6 + " udp dport { 41023, 51820 } drop"])   # no list: none takes
         self.assertIn("ни на одном адресе", doc["text"])
         self.in6(OLD6)                                                         # deprecated: may be chosen, in the set
         self.assertTrue(self.live6()[0].endswith("ip6 daddr != { %s } drop" % OLD6))
@@ -165,10 +165,31 @@ class ChainTest(Node6):
             with mock.patch.dict(os.environ, {"SSH_CONNECTION": "2001:db8:99::1 50000 %s 2222" % X6}):
                 self.in6(Y6)
             rule = self.live6()[0]
-        ports = re.search(r"th dport \{ (.*?) \}", rule).group(1).split(", ")
+        m = re.search(r"(tcp|udp) dport \{ (.*?) \}", rule)
+        ports = ["%s . %s" % (m.group(1), p) for p in m.group(2).split(", ")]
         self.assertEqual(ports, ["udp . 41023", "udp . 51820"])    # the inbounds only (443 — the forward)
         self.assertFalse({"tcp . 22", "tcp . 2222", "tcp . 80"} & set(ports))   # SSH (its port), 80 — never
         self.assertNotIn("icmp", rule)                                         # tcp/udp ports only: ICMPv6 passes
+        self.assertNotIn("meta l4proto . th dport", rule)
+
+    def test_multi_proto_and_hop_range_in6_verified(self):
+        """TCP + UDP + port range emit separate per-protocol rules and _pre6_problem checks every rule."""
+        self.in6(X6)
+        with mock.patch.object(mip, "inbound_ports", lambda st, env=None: [
+                ("tcp", 443, 443), ("udp", 20000, 20099), ("udp", 51820, 51820)]):
+            st = state.load()
+            want = net.pre6_rules(st)
+            self.assertEqual(want, [
+                PRE6 + " tcp dport { 443 } ip6 daddr != { %s } drop" % X6,
+                PRE6 + " udp dport { 20000-20099, 51820 } ip6 daddr != { %s } drop" % X6,
+            ])
+            net.apply_ip6(self.w.runner, st)
+            self.assertEqual(net.ip6_problems(st, self.w.runner), [])
+            self.w.nft.run_script("flush chain ip6 kaskad6 gw_pre6\n"
+                                  "add rule ip6 kaskad6 gw_pre6 %s tcp dport { 443 } ip6 daddr != { %s } drop\n"
+                                  "add rule ip6 kaskad6 gw_pre6 %s udp dport { 20000-20099, 51820 } ip6 daddr != { %s } drop\n"
+                                  % (PRE6, X6, PRE6, Y6), True)
+            self.assertEqual(len(net.ip6_problems(st, self.w.runner)), 1)
 
     def test_ipv6_off_no_table_no_rule(self):
         self.in6(X6)

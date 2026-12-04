@@ -1,0 +1,19 @@
+{
+ "gw_ndp.status.ok": "Gateway IPv6 NDP ({iface} -> {gw}): OK",
+ "gw_ndp.status.workaround_on": "Gateway IPv6 NDP ({iface} -> {gw}): unicast NDP blocked upstream, built-in keepalive workaround active (IPv6 exits protected)",
+ "gw_ndp.status.workaround_down": "Gateway IPv6 NDP ({iface} -> {gw}): unicast NDP blocked upstream, built-in keepalive workaround stopped",
+ "gw_ndp.status.upstream_down": "Gateway IPv6 NDP ({iface} -> {gw}): upstream IPv6 unreachable, workaround off",
+ "gw_ndp.status.absent": "Gateway IPv6 NDP: no outer IPv6 (not applicable)",
+ "gw_ndp.status.error": "Gateway IPv6 NDP: probe failed ({reason})",
+ "gw_ndp.status.unknown": "Gateway IPv6 NDP: not checked yet",
+ "gw_ndp.panel.warning": "Gateway IPv6 NDP — upstream filter blocks unicast NDP ({iface} -> {gw}), built-in keepalive workaround is active",
+ "gw_ndp.check.broken_off": "IPv6 unicast NDP on {iface} -> {gw} is blocked, but kaskad-gw-ndp workaround service is not active",
+ "gw_ndp.check.down_generic": "IPv6 NDP workaround service ({unit}) is not active",
+ "gw_ndp.check.stale_on": "IPv6 NDP workaround is still active even though unicast NDP is healthy or outer IPv6 is absent",
+ "gw_ndp.log.enabled": "GW IPv6 NDP: unicast NDP filtered ({iface} -> {gw}) — built-in keepalive workaround enabled",
+ "gw_ndp.log.disabled_ok": "GW IPv6 NDP: unicast NDP healthy again — built-in workaround disabled and sysctl restored",
+ "gw_ndp.log.disabled_upstream": "GW IPv6 NDP: upstream IPv6 unreachable — built-in workaround disabled and sysctl restored",
+ "gw_ndp.log.disabled_away": "GW IPv6 NDP: outer IPv6 or gateway gone ({reason}) — built-in workaround disabled and sysctl restored",
+ "gw_ndp.log.restarted": "GW IPv6 NDP: restarted {unit}",
+ "gw_ndp.purge": "IPv6 NDP workaround"
+}

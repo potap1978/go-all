@@ -82,7 +82,7 @@ SET6 = "gw_edge6"
 HOOK = "type filter hook prerouting priority -149; policy accept;"
 HOOK_KEY = ("filter", "prerouting", -149)      # as ``nft -j`` prints the chain (type, hook, prio)
 TYPES = {4: ["ipv4_addr", "inet_proto", "inet_service"], 6: ["ipv6_addr", "inet_proto", "inet_service"]}
-SPECS = dict((f, "type %s; flags interval; counter;" % " . ".join(t)) for f, t in TYPES.items())
+SPECS = dict((f, "type %s; counter;" % " . ".join(t)) for f, t in TYPES.items())
 HEAD = 'iifname != "%s" ct direction original ct state established' % net.CLIENT_IFACES
 FAMS = {4: {"key": "v4", "table": TABLE, "chain": CHAIN, "sets": (SET, SET_RU), "daddr": "ip daddr"},
         6: {"key": "v6", "table": TABLE6, "chain": CHAIN6, "sets": (SET6,), "daddr": "ip6 daddr"}}
@@ -200,19 +200,24 @@ def form_of(text):
     return m.group(1) if m else None
 
 
-def rules(f, ru=False, form=None):
-    """[(text, signature)] of the chain of family ``f``: the count of every packet; with the lists of Russia (IPv4 only)
-    the count «из России» — the source looked up in gw_ru FIRST (an element counts at the lookup, REV П-1). The
-    signature — the sets the rule looks up, in order, with the form of the left side (``_sig`` of ``nft -j``); the text
-    ends with the comment of its form (``form_of``)."""
+def rules(f, ru=False, form=None, ranges=()):
+    """[(text, signature)] of the chain of family ``f``: the count of every packet (exact ports via set lookup, port
+    ranges via scalar counter rules — avoiding concat+interval ``nft_set_pipapo``); with the lists of Russia (IPv4 only)
+    the count «из России» — the source looked up in gw_ru FIRST (an element counts at the lookup, REV П-1)."""
     d = FAMS[f]
     main = d["sets"][0]
     out = [(_with_form("%s %s . %s . th dport @%s" % (HEAD, d["daddr"], PROTOS[f], main)), ((main, "concat"),))]
+    plain = (form or net.ru_form()) == "plain"
+    src = ("ip saddr @%s" % net.RU) if plain else ("ip saddr . %s @%s" % (PROTOS[4], net.RU))
     if f == 4 and ru:
-        plain = (form or net.ru_form()) == "plain"
-        src = ("ip saddr @%s" % net.RU) if plain else ("ip saddr . %s @%s" % (PROTOS[4], net.RU))
         out.append((_with_form("%s %s ip daddr . %s . th dport @%s" % (HEAD, src, PROTOS[4], SET_RU)),
                     ((net.RU, "plain" if plain else "concat"), (SET_RU, "concat"))))
+    for ip, proto, lo, hi in sorted(ranges):
+        out.append((_with_form("%s %s %s %s dport %d-%d counter" % (HEAD, d["daddr"], ip, proto, lo, hi)),
+                    (("range", ip, proto, lo, hi),)))
+        if f == 4 and ru:
+            out.append((_with_form("%s %s %s %s %s dport %d-%d counter" % (HEAD, src, d["daddr"], ip, proto, lo, hi)),
+                        ((net.RU, "plain" if plain else "concat"), ("range_ru", ip, proto, lo, hi))))
     return out
 
 
@@ -227,6 +232,60 @@ def _items(doc):
     return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
 
 
+def _range_from_expr(exprs, f=None):
+    """Extract (ip, proto, lo, hi), (packets, bytes), ru_sig_or_None from a scalar port-range counter rule."""
+    if not isinstance(exprs, list):
+        return None
+    ip, proto, lo, hi, pk, by, ru_ref = None, None, None, None, None, None, None
+    has_cnt = False
+    for e in exprs:
+        if not isinstance(e, dict):
+            continue
+        cnt = e.get("counter")
+        if isinstance(cnt, dict):
+            has_cnt = True
+            pk, by = _cnt(cnt.get("packets")), _cnt(cnt.get("bytes"))
+            continue
+        mt = e.get("match")
+        if not isinstance(mt, dict):
+            continue
+        left, right, op = mt.get("left"), mt.get("right"), mt.get("op")
+        if isinstance(right, str) and right.startswith("@"):
+            if right[1:] == net.RU:
+                ru_ref = (net.RU, "concat" if isinstance(left, dict) and "concat" in left else "plain")
+            else:
+                return None
+            continue
+        if isinstance(left, dict) and (left.get("meta") or {}).get("key") == "l4proto" and right in ("tcp", "udp"):
+            proto = right
+            continue
+        pl = left.get("payload") if isinstance(left, dict) else None
+        if not isinstance(pl, dict):
+            continue
+        fld, ppl = pl.get("field"), pl.get("protocol")
+        if fld == "daddr" and op == "==" and ppl in ("ip", "ip6"):
+            fam = f or (4 if ppl == "ip" else 6)
+            if (fam == 4 and ppl == "ip") or (fam == 6 and ppl == "ip6"):
+                ip = _addr(right, fam)
+        elif fld == "dport" and ppl in ("tcp", "udp", "th"):
+            p_name = ppl if ppl in ("tcp", "udp") else proto
+            if op == "==" and isinstance(right, dict) and isinstance(right.get("range"), list) and len(right["range"]) == 2:
+                lo = _port1(right["range"][0], p_name)
+                hi = _port1(right["range"][1], p_name)
+                proto = p_name
+            elif op == ">=":
+                lo = _port1(right, p_name)
+                proto = p_name
+            elif op == "<=":
+                hi = _port1(right, p_name)
+                proto = p_name
+    if ip is None or proto not in ("tcp", "udp") or lo is None or hi is None or lo >= hi:
+        return None
+    if not has_cnt or pk is None or by is None:
+        return (ip, proto, lo, hi), (None, None), ru_ref
+    return (ip, proto, lo, hi), (pk, by), ru_ref
+
+
 def _sig(exprs):
     out = []
     for e in exprs if isinstance(exprs, list) else []:
@@ -235,7 +294,31 @@ def _sig(exprs):
         if isinstance(right, str) and right.startswith("@"):
             left = mt.get("left")
             out.append((right[1:], "concat" if isinstance(left, dict) and "concat" in left else "plain"))
+    if any(n in (SET, SET_RU, SET6) for n, _ in out):
+        return tuple(out)
+    rng = _range_from_expr(exprs)
+    if rng is not None:
+        key, _, ru_ref = rng
+        return (ru_ref, ("range_ru",) + key) if ru_ref else (("range",) + key,)
     return tuple(out)
+
+
+def _chain_ranges(doc, name, f):
+    main, ru, counted = {}, {}, True
+    for it in _items(doc):
+        r = it.get("rule")
+        if isinstance(r, dict) and r.get("chain") == name:
+            got = _range_from_expr(r.get("expr"), f)
+            if got is None:
+                continue
+            key, (pk, by), ru_ref = got
+            if pk is None or by is None:
+                counted = False
+            if ru_ref:
+                ru[key] = (pk, by)
+            else:
+                main[key] = (pk, by)
+    return {"main": main, "ru": ru, "counted": counted}
 
 
 def chain_of(doc, name):
@@ -361,6 +444,10 @@ def read(runner, fams=(4, 6)):
             out["err"] = err
             return out
         live = {"chain": chain_of(doc, d["chain"]) if doc is not None else None, "sets": {}}
+        if doc is not None:
+            rng = _chain_ranges(doc, d["chain"], f)
+            if rng["main"] or rng["ru"]:
+                live["ranges"] = rng
         for name in d["sets"]:
             doc, err = _json(runner, [nft.NFT, "-j", "list", "set", fam, tname, name])
             if err:
@@ -380,10 +467,14 @@ def rows(got):
         if not live:
             continue
         sets = live["sets"]
-        main = sets.get(FAMS[f]["sets"][0]) or {"elems": {}}
-        rus = (sets.get(SET_RU) or {"elems": {}})["elems"] if f == 4 else {}
-        for k in sorted(main["elems"]):
-            pk, by = main["elems"][k]
+        rng = live.get("ranges") or {}
+        main = dict((sets.get(FAMS[f]["sets"][0]) or {"elems": {}})["elems"])
+        main.update(rng.get("main") or {})
+        rus = dict(((sets.get(SET_RU) or {"elems": {}})["elems"]) if f == 4 else {})
+        if f == 4:
+            rus.update(rng.get("ru") or {})
+        for k in sorted(main):
+            pk, by = main[k]
             out.append({"local": k[0], "fam": f, "proto": k[1], "lo": k[2], "hi": k[3], "pk": pk, "by": by,
                         "ru": rus[k][0] if k in rus else None})
     return out
@@ -402,7 +493,7 @@ def _type_ok(info, f):
 
 def _flags_ok(info):
     fl = (info or {}).get("flags")
-    return "interval" in fl if isinstance(fl, list) else True
+    return "interval" not in fl if isinstance(fl, list) else True
 
 
 def _fam_plan(f, want, live, els, rs):
@@ -425,7 +516,7 @@ def _fam_plan(f, want, live, els, rs):
     if ch is None or any(sets.get(n) is None for n in d["sets"]):
         out += ["add table %s" % T, "add chain %s %s { %s }" % (T, C, HOOK)]
         out += ["add set %s %s { %s }" % (T, n, SPECS[f]) for n in d["sets"]]
-    keys = [k for k in els]
+    keys = [k for k in els if k[2] == k[3]]
     wantset = set(keys)
     for n in d["sets"]:
         cur = (sets.get(n) or {}).get("elems") or {}
@@ -462,7 +553,7 @@ def plan(st, m, live, form=None, ru=None):
         if f not in live or (f == 6 and net.ipv6_off()):
             continue
         els = elements(st, mip.view(m)) if f == 4 else elements6(st, m)
-        rs = rules(f, ru=ru, form=form)
+        rs = rules(f, ru=ru, form=form, ranges=[k for k in els if k[2] != k[3]])
         lines, fresh = _fam_plan(f, want[FAMS[f]["key"]], live[f], els, rs)
         res["lines"] += lines
         res["by"][f] = lines
@@ -507,8 +598,11 @@ def _main_live(f, live):
 
 def _ru_live(live):
     ch = (live or {}).get("chain")
-    return bool(ch and any(sig and sig[-1] == (SET_RU, "concat") for sig in ch["rules"])
-                and ((live or {}).get("sets") or {}).get(SET_RU) is not None)
+    if not (ch and any(sig and sig[-1] == (SET_RU, "concat") for sig in ch["rules"])
+            and ((live or {}).get("sets") or {}).get(SET_RU) is not None):
+        return False
+    rng = live.get("ranges") or {}
+    return set(rng.get("main") or ()) <= set(rng.get("ru") or ())
 
 
 def _delta(cur, prev):
@@ -557,17 +651,25 @@ def measure(mem, st, m, got, want, mono):
             continue
         live = got[f]
         main = live["sets"].get(FAMS[f]["sets"][0])
-        rus = ((live["sets"].get(SET_RU) or {}).get("elems") or {}) if f == 4 else {}
+        rus = dict(((live["sets"].get(SET_RU) or {"elems": {}})["elems"]) if f == 4 else {})
+        rng = live.get("ranges") or {}
+        if f == 4:
+            rus.update(rng.get("ru") or {})
         cur = {}
         for k, (pk, by) in ((main or {}).get("elems") or {}).items():
             cur[k] = (pk, by, rus[k][0] if k in rus else None)
-        counted = main is not None and main["counted"]
+        for k, (pk, by) in (rng.get("main") or {}).items():
+            cur[k] = (pk, by, rus[k][0] if k in rus else None)
+        counted = main is not None and main["counted"] and rng.get("counted", True)
         if want[FAMS[f]["key"]]:                        # REV З-2: no counters read — said, not silence
             for name in FAMS[f]["sets"]:
                 s = live["sets"].get(name)
                 if s is not None and not s["counted"]:
                     mem.tell("count", mono, "gw_edge.log.count", set="%s %s" % (FAMS[f]["table"], name))
                     break
+            else:
+                if not rng.get("counted", True):
+                    mem.tell("count", mono, "gw_edge.log.count", set="%s %s" % (FAMS[f]["table"], FAMS[f]["chain"]))
         ok = want[FAMS[f]["key"]] and counted and _main_live(f, live) and mem.prev[f] is not None
         if ok:
             gap = mem.gap[f] or mem.at[f] is None or mono - mem.at[f] > GAP_TICKS * EVERY
@@ -599,11 +701,17 @@ def measure(mem, st, m, got, want, mono):
 
 
 def _after(mem, res, got):
-    """A set made by the transaction of its family counts from 0; a refused one changed nothing (what was read
+    """A set made by the transaction of its family counts from 0; a flushed chain resets scalar port-range rule
+    counters to 0 while keeping exact-port set counters; a refused transaction changed nothing (what was read
     stands)."""
     for f in (4, 6):
-        if f in got and res["done"].get(f) and res["fresh"].get(f):
+        if f not in got or not res["done"].get(f):
+            continue
+        if res["fresh"].get(f):
             mem.prev[f] = {}
+        elif isinstance(mem.prev[f], dict) and \
+                ("flush chain %s %s" % (FAMS[f]["table"], FAMS[f]["chain"])) in res["by"].get(f, ()):
+            mem.prev[f] = dict((k, v) for k, v in mem.prev[f].items() if k[2] == k[3])
 
 
 def _mark(f, on):

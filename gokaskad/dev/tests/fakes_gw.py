@@ -223,6 +223,43 @@ def _rank_handles(items):
     return out
 
 
+def norm_ru_plain(obj):
+    """Normalize plain ``gw_ru`` and ``gw_ru6`` back to legacy concat in scripts, boot files, and ``nft -j`` JSON for
+    byte-for-byte comparison against releases prior to the kernel -151 fix (``RU_FORM = "plain"``)."""
+    def text(s):
+        return (s
+                .replace("type ipv4_addr; flags interval; auto-merge;", "type ipv4_addr . inet_proto; flags interval;")
+                .replace("type ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n",
+                         "type ipv4_addr . inet_proto\n\t\tflags interval\n")
+                .replace("ip daddr @gw_ru ", "ip daddr . meta l4proto @gw_ru ")
+                .replace("type ipv6_addr; flags interval; auto-merge;", "type ipv6_addr . inet_proto; flags interval;")
+                .replace("type ipv6_addr\n\t\tflags interval\n\t\tauto-merge\n",
+                         "type ipv6_addr . inet_proto\n\t\tflags interval\n")
+                .replace("ip6 daddr @gw_ru6 ", "ip6 daddr . meta l4proto @gw_ru6 "))
+
+    def walk(o):
+        if isinstance(o, str):
+            return text(o)
+        if isinstance(o, tuple):
+            return tuple(walk(x) for x in o)
+        if isinstance(o, list):
+            return [walk(x) for x in o]
+        if isinstance(o, dict):
+            d = dict((k, walk(v)) for k, v in o.items())
+            if d.get("name") == "gw_ru" and d.get("type") == "ipv4_addr" and "flags" in d:
+                d["type"] = ["ipv4_addr", "inet_proto"]
+                d.pop("auto-merge", None)
+            if d.get("name") == "gw_ru6" and d.get("type") == "ipv6_addr" and "flags" in d:
+                d["type"] = ["ipv6_addr", "inet_proto"]
+                d.pop("auto-merge", None)
+            if d.get("op") == "==" and d.get("right") in ("@gw_ru", "@gw_ru6") \
+                    and isinstance(d.get("left"), dict) and "payload" in d["left"]:
+                d["left"] = {"concat": [d["left"], {"meta": {"key": "l4proto"}}]}
+            return d
+        return o
+    return walk(obj)
+
+
 def write_pool(lines):
     p = paths.egress_up()
     os.makedirs(os.path.dirname(p), exist_ok=True)

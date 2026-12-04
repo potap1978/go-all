@@ -61,7 +61,8 @@ class RollbackReadmeTest(unittest.TestCase):
             self.assertTrue(_order(s, "kaskadctl gw v6 off --yes", "kaskadctl site shared443 off",
                                    "kaskadctl gw tt-down", ver, edge_off), lang)
             self.assertIn("kaskadctl site shared443 status", s, lang)
-        self.assertTrue(_order(self.ru, "kaskadctl gw tt-down", "откат версии", "nft flush chain"))
+        self.assertTrue(_order(self.ru[self.ru.index("Откат с 3.3.7.16 на 3.3.7.15"):],
+                               "kaskadctl gw tt-down", "откат версии", "nft flush chain"))
         # П-4: the IPv6 step 1 sends to the steps of TrustTunnel and 443 before the version, not «straight to it»
         self.assertNotIn("обычный откат версии", self.ru)
         for s, w in ((self.ru, "Потом — шаги ниже про TrustTunnel и общий порт 443"),
@@ -121,7 +122,8 @@ class RollbackReadmeTest(unittest.TestCase):
                 '"%s"' % tr("gw_v6.cli.ovpn", "en", who="").split(" (")[0], "menu 15"]
         need += [u[:-len(".service")] for u in v6net.DNS6_UNITS] + list(v6net.DNS6_UNITS)
         self.assertEqual([n for n in need if n not in self.en], [])
-        self.assertLess(self.en.index("gw v6 off --yes"), self.en.index("sysctl -w"))
+        v6_en = self.en[self.en.index("**IPv6 for devices"):]
+        self.assertLess(v6_en.index("gw v6 off --yes"), v6_en.index("sysctl -w"))
         self.assertIn("«%s»" % tr("gw_v6.cli.ovpn", "ru", who="").split(" (")[0], self.ru)
 
     def test_the_hand_out_groups_and_templates(self):

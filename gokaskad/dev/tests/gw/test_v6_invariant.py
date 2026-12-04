@@ -295,6 +295,7 @@ def world_of(text, aaaa_lines, listen, routes, local):
             w["marks"][name] = set(int(x, 16) for x in els)
         elif name != "gw_ru6":
             w["sets"][name] = [ipaddress.IPv6Network(x) if "/" in x else ipaddress.IPv6Address(x) for x in els]
+    w["sets"]["gw_ru6"] = [n for n, _, _ in RU6]
     w["maps"].setdefault("gw_rx6", {})
     w["sets"]["gw_ru_dns6"] = [ipaddress.IPv6Address(x) for x in RU_DNS6]
     w["sets"]["gw_force6"] = [ipaddress.IPv6Address(x) for x in FORCE6]

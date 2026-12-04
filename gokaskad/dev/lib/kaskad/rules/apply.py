@@ -362,7 +362,7 @@ def _geoip6(data):
 
 def ru6_version(sha, pfx):
     """The version gw_ru6 holds for the geoip ``sha`` and the prefix ``pfx`` of V6T: never 0 (0 — nothing loaded)."""
-    return int(hashlib.sha256(("v6:%s:%s" % (sha, pfx)).encode("ascii")).hexdigest()[:8], 16) or 1
+    return int(hashlib.sha256(("v6:plain:%s:%s" % (sha, pfx)).encode("ascii")).hexdigest()[:8], 16) or 1
 
 
 def ru6_wanted(st, v=None):
@@ -442,17 +442,17 @@ def read_ru6(runner):
 
 
 def ru6_lines(plan):
-    """gw_ru6 emptied, filled (chunks of RU6_CHUNK, every protocol) and its own element of the version — one
+    """gw_ru6 emptied, filled (chunks of RU6_CHUNK, plain IPv6 CIDRs) and its own element of the version — one
     transaction."""
     from ..gw import net
     T = net.TABLE6
     out = ["flush set %s %s" % (T, SET_RU6)]
-    els = ["%s . 0-255" % n for n in plan.get("nets") or []]
+    els = [str(n) for n in plan.get("nets") or []]
     out += ["add element %s %s { %s }" % (T, SET_RU6, ", ".join(els[i:i + RU6_CHUNK]))
             for i in range(0, len(els), RU6_CHUNK)]
     if plan.get("ver"):
-        out.append("add element %s %s { %s . 0 }" % (T, SET_RU6, ipaddress.IPv6Address(int(_MAPPED.network_address)
-                                                                                         | plan["ver"])))
+        out.append("add element %s %s { %s }" % (T, SET_RU6, ipaddress.IPv6Address(int(_MAPPED.network_address)
+                                                                                 | plan["ver"])))
     return out
 
 

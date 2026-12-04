@@ -72,7 +72,7 @@ class NodeCli(CliGwCase):
         rc, doc, err = self.run_json("gw", "exit-node", "list")
         self.assertEqual([x["id"] for x in doc["nodes"]], [n["id"]])
         rc, out, err = self.cli("gw", "exit-node", "list")
-        self.assertIn("k-%s-awg2-v4" % n["iid"][:8], out)
+        self.assertIn("k-%s-awg3-v4" % n["iid"][:8], out)              # owner 17.11: AmneziaWG 3.1 by default
         hay = out + err + json.dumps(doc) + self.log() + self.nw.calls_text()
         for secret in [nw.PASSWORD, nw.GH_KEY] + [t for t, _g in self.nw.hooks.added]:
             self.assertNotIn(secret, hay)
@@ -283,18 +283,20 @@ class NodeCli(CliGwCase):
     def test_exit_add_with_a_profile(self):
         """Н-92: ``--profile`` — the exit of that profile of goAmnezia Pro, named by it; a profile off at the node — the
         product's refusal by its words; in a terminal with two profiles known — asked which."""
+        # owner 17.11: the node is installed with awg3 (3.1) — the exits of the installation are of awg3
         n = self.ready_node(extra_addrs=["192.0.2.20"], profiles=["awg3", "awg2"])
-        rc, doc, err = self.run_json("gw", "exit-node", "exit-add", n["id"], "--addr", "192.0.2.20", "--profile", "awg3")
+        self.assertEqual(set(e["name"].split("-")[2] for e in n["exits"]), {"awg3"})
+        rc, doc, err = self.run_json("gw", "exit-node", "exit-add", n["id"], "--addr", "192.0.2.20", "--profile", "awg2")
         self.assertEqual(rc, 0, doc)
-        self.assertEqual((doc["exit"]["profile"], doc["exit"]["name"].split("-")[2]), ("awg3", "awg3"))
+        self.assertEqual((doc["exit"]["profile"], doc["exit"]["name"].split("-")[2]), ("awg2", "awg2"))
         rc, out, err = self.cli("gw", "exit-node", "exit-add", n["id"], "--addr", "192.0.2.20", "--profile", "awg1")
         self.assertNotEqual(rc, 0)
         self.assertIn("Профиль awg1 у goAmnezia Pro на ноде выключен", out + err)
         with mock.patch.object(cli_nodes, "_tty", lambda: True):             # 3.1 and 2.0 known: «Какой профиль?»
-            rc, out, err = self.cli("gw", "exit-node", "exit-add", n["id"], stdin="2\n3\n")
+            rc, out, err = self.cli("gw", "exit-node", "exit-add", n["id"], stdin="1\n3\n")
         self.assertEqual(rc, 0, out + err)
         self.assertIn(tr("gw_nodes.ui.exit_profile_q"), out + err)
-        self.assertEqual(store.load()["nodes"][0]["exits"][-1]["name"].split("-")[2], "awg2")
+        self.assertEqual(store.load()["nodes"][0]["exits"][-1]["name"].split("-")[2], "awg3")
 
     def test_del_purge(self):
         n = self.ready_node(kept=["pkg:docker.io", "pkg:nginx", "img:amnezia-awg2", "image:amneziavpn/amneziawg-go"])

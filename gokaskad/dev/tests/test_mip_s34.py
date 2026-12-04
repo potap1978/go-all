@@ -24,7 +24,7 @@ from tests.test_egress_parse_s1 import FIX
 from tests.test_gw_ops import CliGwCase
 
 A_IP, B_IP = "85.143.0.20", "85.143.0.10"          # A — the route's (primary), B — the second address of eth0
-IN_MARK = "fib daddr type local ip protocol . th dport"
+IN_MARK = 'iifname != "kgw-*" ct direction original fib daddr type local'
 LEG_EP = ("198.51.100.31", 51820)                  # awg_conf's Endpoint (tests/fakes_gw.py)
 
 
@@ -90,11 +90,13 @@ class InRuleTest(Node):
         mine = [r for r in pre if IN_MARK in r]
         self.assertEqual(len(mine), 1)
         self.assertEqual(pre.index(mine[0]), pre.index('iifname "lo" return') + 1)
-        self.assertTrue(mine[0].startswith('iifname != "kgw-*" ct direction original ' + IN_MARK + " { "), mine[0])
+        self.assertTrue(mine[0].startswith(IN_MARK + " "), mine[0])
         self.assertTrue(mine[0].endswith(" } ip daddr != { %s } drop" % A_IP), mine[0])
-        self.assertIn("{ udp . 41023, udp . 51820 }", mine[0])                  # wg, awg2
-        self.assertNotIn("tcp . 443", mine[0])                                  # the forward of 443: never
-        self.assertNotIn("tcp . 22", mine[0])
+        self.assertIn("udp dport { 41023, 51820 }", mine[0])                  # wg, awg2
+        self.assertNotIn("meta l4proto . th dport", mine[0])                    # 151-safe: no concat+range
+        self.assertNotIn("443", mine[0])                                        # the forward of 443: never
+        self.assertNotIn(" 22 ", mine[0])
+        self.assertNotIn("{ 22", mine[0])
         self.assertEqual([r for r in pre if r != mine[0]], old)                 # nothing else moved
         self.assertIn(mip.BACK, doc["text"])
         self.ok("gw", "addresses", "in", "--all")
@@ -154,7 +156,13 @@ class InPortsTest(unittest.TestCase):
         got = self.ports({}, pairs)
         self.assertEqual(got, [("udp", 8443, 8443), ("udp", 20000, 20099)])
         rule = mip.in_rule({"in": {"addrs": [A_IP], "ports": got}})
-        self.assertIn("{ udp . 8443, udp . 20000-20099 }", rule)
+        self.assertIn("udp dport { 8443, 20000-20099 }", rule)
+        self.assertNotIn("meta l4proto . th dport", rule)
+        both = mip.in_rules({"in": {"addrs": [A_IP], "ports": [("tcp", 443, 443)] + got}})
+        self.assertEqual(len(both), 2)
+        self.assertIn("tcp dport { 443 }", both[0])
+        self.assertIn("udp dport { 8443, 20000-20099 }", both[1])
+        self.assertTrue(all("meta l4proto . th dport" not in r for r in both))
 
     def test_the_real_hy2_adapter_gives_its_range(self):
         st = {"gateway": {"inbounds": {"hy2": {"enabled": True, "port": 8443, "hop": "20000-20099"}}}}

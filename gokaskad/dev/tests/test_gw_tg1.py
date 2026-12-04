@@ -402,6 +402,20 @@ class RulesAfterRestoreTest(RulesGwCase):
         self.assertEqual(self.started(), [])
         self.assertIs(rops._table_status(None)["loaded"], True)   # the state file of the last load is untouched
 
+    def test_ru_concat_migration_kicks_load_and_clears_failure(self):
+        """Upgrading concat gw_ru -> plain via nft.apply empties gw_ru/gw_ru_ver and starts rules-load at once."""
+        from kaskad.gw import net
+        self.w.nft.run_script("flush chain ip kaskad gw_pre\n"
+                              "delete set ip kaskad gw_ru\n"
+                              "add set ip kaskad gw_ru { type ipv4_addr . inet_proto; flags interval; }\n", True)
+        rapply._save_load_state({"ver": net.ru_wanted(), "ok": False, "error": "Operation not supported",
+                                "fails": 3, "next": 1e18, "at": "2026-12-03T12:00:00Z"})
+        nft.apply(self.st, self.w.runner)
+        self.assertEqual(len(self.started()), 1)
+        self.assertIs(rops._table_status(None)["loaded"], False)
+        self.assertEqual(rapply.ensure_kernel(self.w.runner, self.st)["action"], "loaded")
+        self.assertIs(rops._table_status(None)["loaded"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

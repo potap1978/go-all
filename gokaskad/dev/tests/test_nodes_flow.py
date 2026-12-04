@@ -165,8 +165,10 @@ class EndToEnd(FlowCase):
         self.assertEqual(t["plan"], 2)              # round 16 Н-128: the task knows how many exits it sets up (v4 + v6)
         n = self.node(res["node"])
         self.assertEqual((n["state"], n["code"], n["enrolled"], n["bound"]), ("ready", None, True, True))
+        # owner 17.11: a new node without a profile named gets AmneziaWG 3.1 (awg3), not 2.0
         self.assertEqual([e["name"] for e in n["exits"]],
-                         ["k-%s-awg2-v4" % res["iid"][:8], "k-%s-awg2-v6" % res["iid"][:8]])
+                         ["k-%s-awg3-v4" % res["iid"][:8], "k-%s-awg3-v6" % res["iid"][:8]])
+        self.assertEqual([e["where"].split(" · ")[0] for e in n["exits"]], ["AmneziaWG 3.1", "AmneziaWG 3.1"])
         self.assertTrue(all(e["id"] for e in n["exits"]))
         self.assertEqual(len(self.w.hooks.added), 2)
         self.assertIn("Endpoint = [%s]:443" % nw.ADDR6, self.w.hooks.added[1][0])
@@ -293,7 +295,7 @@ class EndToEnd(FlowCase):
         self.assertEqual(sorted(p["id"] for p in n["products"]), ["goamnezia", "govless"])
         self.assertEqual(sorted((e["kind"], e["family"]) for e in n["exits"]),
                          [("awg", 4), ("awg", 6), ("vless", 4), ("vless", 6)])
-        self.assertEqual(sorted(e["name"].split("-", 2)[2] for e in n["exits"]), ["awg2-v4", "awg2-v6", "vless-v4", "vless-v6"])
+        self.assertEqual(sorted(e["name"].split("-", 2)[2] for e in n["exits"]), ["awg3-v4", "awg3-v6", "vless-v4", "vless-v6"])
         self.assertEqual(len(self.w.hooks.added), 4)
         self.assertEqual(store.load_task(res["iid"])["plan"], 4)             # «Ставим 4 выхода»
         self.assertNoSecrets(ui)

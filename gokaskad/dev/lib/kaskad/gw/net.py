@@ -248,7 +248,7 @@ DNSRU_SPEC = "type inet_service;"
 LIVE = "gw_live"
 PRIV = "gw_priv"
 RU_FORMS = ("concat", "plain")
-RU_FORM = "concat"                  # the stand (module notes): concat keeps dnsmasq's add element at 5 ms
+RU_FORM = "plain"                   # Ubuntu 6.8.0-151 / 7.0.0-44 reject concat+interval sets (nft_set_pipapo)
 RU_SPECS = {"concat": "type ipv4_addr . inet_proto; flags interval;",
             "plain": "type ipv4_addr; flags interval; auto-merge;"}
 RU_TYPES = {"concat": ["ipv4_addr", "inet_proto"], "plain": "ipv4_addr"}       # as ``nft -j`` prints them
@@ -1123,9 +1123,7 @@ def rules(st, p=None, spoof=None):
     pre = ["ct direction reply ct mark %s 0xffff != 0x0 meta mark set meta mark %s %s"
            % (nft.AND, nft.OR, _hex(REPLY_MARK)),
            'iifname "lo" return']
-    in_rule = mip.in_rule(p.get("mip"))                # Ш3: the inbounds only on the chosen addresses (PLAN §3)
-    if in_rule:
-        pre.append(in_rule)
+    pre.extend(mip.in_rules(p.get("mip")))             # Ш3: the inbounds only on the chosen addresses (PLAN §3)
     pre += ['iifname "%s" ip saddr != @gw_nets drop' % C,
            'iifname "%s" fib saddr . iif oif missing drop' % C]
     pre += spoof_rules(st) if spoof is None else list(spoof)
@@ -1727,6 +1725,8 @@ def update_lines(st, live, p=None, pre6_live=False, cap6_live=False, v6_live=Non
         out.append("add chain %s %s { %s }" % (T, chain, HOOKS[chain]))
     for chain in CHAINS:
         out.append("flush chain %s %s" % (T, chain))
+    if migrate and "gw_edge" in ((live or {}).get("chains") or ()):
+        out.append("flush chain %s gw_edge" % T)       # gw_edge's 2nd rule references @gw_ru: flush before delete set
     if p.get("rx") is None and RX in info:             # the last Russian group gone: its map after its rules
         out.append("delete map %s %s" % (T, RX))
     if "dnsru" not in p and DNSRU in info:             # 3.3.7.25: nobody «Россия напрямую» any more: the gate after its rules
@@ -1759,7 +1759,7 @@ def update_lines(st, live, p=None, pre6_live=False, cap6_live=False, v6_live=Non
     out += ["add table " + TABLE6, "add chain %s %s { %s }" % (TABLE6, CHAIN6, HOOK6),
             "add chain %s %s { %s }" % (TABLE6, CHAIN6_OUT, HOOK6_OUT),
             "flush chain %s %s" % (TABLE6, CHAIN6), "flush chain %s %s" % (TABLE6, CHAIN6_OUT)]
-    out.extend(v6net.ip6_head(st, p))                  # V6T: its sets before the rules that use them
+    out.extend(v6net.ip6_head(st, p, v6_live))         # V6T: its sets before the rules (migrates old concat gw_ru6)
     out.extend("add rule %s %s %s" % (TABLE6, CHAIN6, r) for r in v6net.fwd_head(st, p) + rules6(st))
     out.extend("add rule %s %s %s" % (TABLE6, CHAIN6_OUT, r)
                for r in rules6_out(_uid(p), st, p.get("xkeep6")) + v6net.out_tail(st, p))
@@ -2061,7 +2061,7 @@ class _Section(object):
         return update_lines(st, live, plan(st, ctx=ctx), pre6_live=False if ipv6_off() or pre6_rules(st)
                             else _pre6_live(ctx),
                             cap6_live=False if ipv6_off() or cap6_rules(st) else _cap6_live(ctx),
-                            v6_live=None if ipv6_off() else v6net.live_left(st, live, ctx))
+                            v6_live=None if ipv6_off() else v6net.live_state(st, live, ctx))
 
     def verify(self, st, live, ctx=None):
         return verify(st, live, ctx=ctx)
@@ -2069,7 +2069,15 @@ class _Section(object):
     def applied(self, st, runner, before, after, later=None):
         """``nft.apply``, the new table verified (LV8): the open connections of the addresses whose way out it took
         (a route «block», a pause, a device off — every path that applies the table) -> {"cut": n} when some went.
-        ``later`` (a dict, the collector) — not now: what to cut goes into it (``merge_lost``), cut after the lock."""
+        ``later`` (a dict, the collector) — not now: what to cut goes into it (``merge_lost``), cut after the lock.
+        When an existing gw_ru was migrated (concat -> plain) or recreated empty, clear any stale rules-load failure
+        backoff and kick immediate load (``rules.timer.after_restore``)."""
+        info_before = (before or {}).get("set_info") or {}
+        migrated_ru = RU in info_before and not _ru_type_ok(info_before[RU], ru_form())
+        if before is not None and (migrated_ru or live_ru_version(before) not in (None, 0)) \
+                and live_ru_version(after) == 0:
+            from ..rules import timer as rules_timer
+            rules_timer.after_restore(runner)
         lost = lost_way(way_sides(before), way_sides(after))
         if later is not None:
             merge_lost(later, lost)
@@ -2514,7 +2522,7 @@ def _pre6_problem(st, live):
     in6 = addresses.in6_list(st) if want else None
     exp = sorted(in6, key=lambda a: int(ipaddress.IPv6Address(a))) if in6 else None   # None: the rule with no list
     got = live.get("pre_rules") or []
-    if want and live.get("pre_hook") == _hook_of(HOOK6_PRE) and len(got) == len(want) and got[0] == exp:
+    if want and live.get("pre_hook") == _hook_of(HOOK6_PRE) and len(got) == len(want) and all(g == exp for g in got):
         return None
 
     def said(ips):
@@ -2558,7 +2566,12 @@ def probe(runner, st=None):
     text = "\n".join(["table " + t, "delete table " + t, "table %s {" % t] + _table_lines(st, sample, spoof=spoof, check=False)
                      + ["}"] + ru_load_lines(t, ru) + ["add element %s %s { 203.0.113.1 }" % (t, FORCE)])
     if not ipv6_off():
+        from . import mip
+        pre6 = ['iifname != "lo" iifname != "%s" ct direction original fib daddr type local %s dport { %s } '
+                'ip6 daddr != { 2001:db8::1 } drop' % (CLIENT_IFACES, pr, ps)
+                for pr, ps in mip._port_groups(sample["mip"]["in"]["ports"])]
         text += "\n" + _table6_text(PROBE_TABLE6, ['iifname "kgw-probe" drop', IPSEC6_DROP], rules6_out(1),
+                                     pre6=pre6,
                                      cap6=['iifname "lo" return', 'iifname != "kgw-prob*" ip6 saddr != fd00::/48 return']
                                      + list(CAP6_ALLOW) + ["drop"])            # V0: the constructs of gw_cap6
     return nft.check(text, runner)

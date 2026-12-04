@@ -86,9 +86,9 @@ class LoadTest(Case):
         self.assertEqual(out["v6"]["action"], "loaded")
         self.assertEqual((out["v6"]["kept"], out["v6"]["dropped"]), (2, 5))
         els = self.ru6()
-        self.assertIn("2a00:1450::/32 . 0-255", els)
-        self.assertIn("2a02:6b8::/29 . 0-255", els)
-        mine = [e for e in els if ipaddress.IPv6Address(e.split(" . ")[0].split("/")[0]) in rapply._MAPPED]
+        self.assertIn("2a00:1450::/32", els)
+        self.assertIn("2a02:6b8::/29", els)
+        mine = [e for e in els if ipaddress.IPv6Address(e.split("/")[0]) in rapply._MAPPED]
         self.assertEqual(len(mine), 1)
         self.assertFalse([e for e in els if e.startswith(("::/0", "2000::", "fd00", "2001:db8", "2002:"))])
         self.assertEqual(rapply.read_ru6(self.w.runner), (rapply.ru6_wanted(st), 2))
@@ -103,7 +103,7 @@ class LoadTest(Case):
         net.apply_ip6(self.w.runner, st)                                              # the repair draws it anew
         self.assertEqual(self.ru6(), [])
         self.assertEqual(rapply.ensure_ru6(self.w.runner, st)["action"], "loaded")
-        self.assertIn("2a00:1450::/32 . 0-255", self.ru6())
+        self.assertIn("2a00:1450::/32", self.ru6())
 
     def test_another_prefix_loads_again(self):
         st = self.st()
@@ -128,10 +128,44 @@ class LoadTest(Case):
     def test_stray_elements_without_its_mark_go(self):
         st = self.st(ru=False)
         nft.apply(st, self.w.runner)
-        self.w.runner.run(["nft", "-f", "-"], input="add element ip6 kaskad6 gw_ru6 { 2a00:1450::/32 . 0-255 }\n")
+        self.w.runner.run(["nft", "-f", "-"], input="add element ip6 kaskad6 gw_ru6 { 2a00:1450::/32 }\n")
         self.assertEqual(rapply.read_ru6(self.w.runner), (0, 1))
         self.assertEqual(rapply.ensure_ru6(self.w.runner, st)["action"], "loaded")
         self.assertEqual(self.ru6(), [])
+
+    def test_migration_from_concat_gw_ru6_of_33726(self):
+        """An upgraded V6T node holding old ``type ipv6_addr . inet_proto; flags interval;`` gw_ru6 is flagged by
+        problems6 and cleanly migrated by nft.apply without EBUSY/EEXIST, then reloaded by ensure_ru6."""
+        st = self.st()
+        nft.apply(st, self.w.runner)
+        self.w.nft.run_script("flush chain ip6 kaskad6 gw_tun6\n"
+                              "delete set ip6 kaskad6 gw_ru6\n"
+                              "add set ip6 kaskad6 gw_ru6 { type ipv6_addr . inet_proto; flags interval; }\n"
+                              "add element ip6 kaskad6 gw_ru6 { 2a00:1450::/32 . 0-255 }\n"
+                              "add rule ip6 kaskad6 gw_tun6 ip6 saddr @gw_rd6 ip6 daddr . meta l4proto @gw_ru6 "
+                              "ip6 daddr != @gw_force6 meta mark set 0x201\n", True)
+        self.assertTrue(any("gw_ru6" in p for p in net.ip6_problems(st, self.w.runner)))
+        nft.apply(st, self.w.runner)
+        self.assertEqual(self.w.nft.table("kaskad6", "ip6")["sets"]["gw_ru6"]["type"], "ipv6_addr")
+        self.assertEqual(self.ru6(), [])
+        self.assertEqual(net.ip6_problems(st, self.w.runner), [])
+        self.assertEqual(rapply.ensure_ru6(self.w.runner, st)["action"], "loaded")
+        self.assertIn("2a00:1450::/32", self.ru6())
+
+    def test_migration_from_concat_gw_ru6_without_gw_aaaa(self):
+        """Even if ip kaskad lacked gw_aaaa (e.g. table recreated) while V6T is on, nft.apply still migrates concat gw_ru6."""
+        st = self.st()
+        nft.apply(st, self.w.runner)
+        self.w.nft.run_script("flush chain ip6 kaskad6 gw_tun6\n"
+                              "delete set ip6 kaskad6 gw_ru6\n"
+                              "add set ip6 kaskad6 gw_ru6 { type ipv6_addr . inet_proto; flags interval; }\n"
+                              "add element ip6 kaskad6 gw_ru6 { 2a00:1450::/32 . 0-255 }\n"
+                              "add rule ip6 kaskad6 gw_tun6 ip6 saddr @gw_rd6 ip6 daddr . meta l4proto @gw_ru6 "
+                              "ip6 daddr != @gw_force6 meta mark set 0x201\n", True)
+        self.w.nft.run_script("delete table ip kaskad\n", True)
+        nft.apply(st, self.w.runner)
+        self.assertEqual(self.w.nft.table("kaskad6", "ip6")["sets"]["gw_ru6"]["type"], "ipv6_addr")
+        self.assertEqual(net.ip6_problems(st, self.w.runner), [])
 
     def test_only_a_protocol_with_ipv6(self):
         st = self.st(off=["wg"])

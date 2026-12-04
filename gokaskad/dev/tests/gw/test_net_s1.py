@@ -57,9 +57,10 @@ class NetS1Test(GwCase):
         self.assertEqual(added, ["ip daddr 10.77.0.1 meta l4proto { tcp, udp } th dport { 5354, 5364 } drop",  # SEC-3372 З-1
                                  "ip saddr @gw_ruonly fib daddr type local drop",
                                  "meta mark 0x2fe meta mark set 0x2ff",          # С-1: always, the mode on or off
-                                 "ip saddr @gw_rd ip daddr . ip protocol @gw_ru ip daddr != @gw_force meta mark set 0x201",
+                                 "ip saddr @gw_rd ip daddr @gw_ru ip daddr != @gw_force meta mark set 0x201",
                                  "ip saddr @gw_rd ip daddr @gw_ru_dns ip daddr != @gw_force meta mark set 0x201"])
-        self.assertEqual([r.replace(" meta mark != 0x2ff", "") for r in gone], added[3:])
+        self.assertEqual([r.replace(" meta mark != 0x2ff", "").replace("ip daddr . meta l4proto @gw_ru", "ip daddr @gw_ru")
+                          for r in gone], added[3:])
         self.assertEqual(got["gw_pre"][got["gw_pre"].index("meta mark set ip saddr map @gw_route") + 1],
                          "meta mark 0x2fe meta mark set 0x2ff")                  # right after the route
         i = got["gw_pre"].index("ip saddr != @gw_live drop")
@@ -67,6 +68,7 @@ class NetS1Test(GwCase):
         self.assertEqual(list(net.SETS), fx["sets"] + ["gw_ruonly", "gw_xports"])
         self.assertEqual(net.SET_SPECS["gw_ruonly"], "type ipv4_addr;")
         self.assertEqual(net.SET_SPECS["gw_xports"], "type inet_service;")
+        self.assertEqual(net.SET_SPECS["gw_ru"], "type ipv4_addr; flags interval; auto-merge;")
 
     def test_gw_out_root_only_exactly_the_drawn_ports(self):
         st = self.scenario(save=False)

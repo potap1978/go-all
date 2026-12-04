@@ -16,7 +16,7 @@ D1_IP, D3_IP = "10.77.1.10", "10.77.1.12"
 
 
 def rx_lines():
-    return ["ip daddr . ip protocol @gw_ru ip daddr != @gw_force meta mark set ip saddr map @gw_rx",
+    return ["ip daddr @gw_ru ip daddr != @gw_force meta mark set ip saddr map @gw_rx",
             "ip daddr @gw_ru_dns ip daddr != @gw_force meta mark set ip saddr map @gw_rx"]
 
 

@@ -18,6 +18,7 @@ from kaskad import nft, paths, state
 from kaskad.gw import dns, exits, net, ops, v6net
 from kaskad.gw import sys as gsys
 from kaskad.rules import apply as rapply
+from tests.fakes_gw import norm_ru_plain
 from tests.fakes_nft import F443
 from tests.gw import oldcode
 from tests.gw.v6t_case import V6Case
@@ -156,12 +157,12 @@ class TableTest(RulesGwCase):
         st = self.scenario(forwards=[F443])
         self.assertFalse(dns.ru_wanted(st))
         self.assertNotIn("dnsru", net.plan(st))
-        self.assertEqual(net.rules(st), OLD_NET.rules(st))
+        self.assertEqual(norm_ru_plain(net.rules(st)), OLD_NET.rules(st))
         orig = nft.sections
         new_full = nft.render_full(st)
         with mock.patch.object(nft, "sections", lambda: [OLD_NET.SECTION if s is net.SECTION else s for s in orig()]):
             old_full = nft.render_full(st)
-        self.assertEqual(new_full, old_full)
+        self.assertEqual(norm_ru_plain(new_full), old_full)
         self.assertNotIn("gw_dnsru", new_full)
         nft.apply(st, self.w.runner)
         self.assertEqual(nft.verify(st, nft.read_live(self.w.runner)), [])
@@ -740,7 +741,7 @@ class V6BytesTest(V6Case):
         with mock.patch.object(OLD_NET, "v6net", old_v6), \
                 mock.patch.object(nft, "sections", lambda: [OLD_NET.SECTION if s is net.SECTION else s for s in orig()]):
             old_full = nft.render_full(st)
-        self.assertEqual(new_full, old_full)
+        self.assertEqual(norm_ru_plain(new_full), old_full)
         self.assertIn("@gw_aaaa", new_full)
 
 

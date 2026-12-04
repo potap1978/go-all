@@ -31,8 +31,8 @@ IO = os.environ.get("R15_IO", "")
 OUT = os.environ.get("R15_OUT", "")
 RULE = os.environ.get("R15_RULE", "")
 X6 = "2001:db8:10::5"
-PRE6_RX = (r'^iifname != "lo" iifname != "([\w*.-]+)" ct direction original fib daddr type local (?:meta l4proto|ip6 nexthdr) \. th '
-           r'dport \{ ((?:(?:tcp|udp) \. \d+(?:-\d+)?(?:, )?)+) \}(?: ip6 daddr != \{ ((?:[0-9a-f:]+(?:, )?)+) \})? '
+PRE6_RX = (r'^iifname != "lo" iifname != "([\w*.-]+)" ct direction original fib daddr type local (tcp|udp) '
+           r'dport \{ ((?:\d+(?:-\d+)?(?:, )?)+) \}(?: ip6 daddr != \{ ((?:[0-9a-f:]+(?:, )?)+) \})? '
            r'drop$')
 
 
@@ -41,16 +41,16 @@ def _teach_the_fake():
     version is taught to it here, as tests/fakes_nft.py of this tree has it."""
     if any(rx.pattern == PRE6_RX for rx, _ in fakes_nft._GW_RULES):
         return
-    m, iif, l4 = fakes_nft._m, fakes_nft._IIF, fakes_nft._L4
+    m, iif = fakes_nft._m, fakes_nft._IIF
 
     def fn(g):
-        ports = [{"concat": [pr, ({"range": [int(lo), int(hi or lo)]} if hi else int(lo))]}
-                 for pr, lo, hi in re.findall(r"(tcp|udp) \. (\d+)(?:-(\d+))?", g[1])]
+        ports = [({"range": [int(lo), int(hi)]} if hi else int(lo))
+                 for lo, hi in re.findall(r"(\d+)(?:-(\d+))?", g[2])]
         return ([m(iif, "lo", "!="), m(iif, g[0], "!="), m({"ct": {"key": "direction"}}, "original"),
                  m({"fib": {"result": "type", "flags": ["daddr"]}}, "local"),
-                 m({"concat": [l4, {"payload": {"protocol": "th", "field": "dport"}}]}, {"set": ports})]
-                + ([m({"payload": {"protocol": "ip6", "field": "daddr"}}, {"set": g[2].split(", ")}, "!=")]
-                   if g[2] else []) + [{"drop": None}], [])
+                 m({"payload": {"protocol": g[1], "field": "dport"}}, {"set": ports})]
+                + ([m({"payload": {"protocol": "ip6", "field": "daddr"}}, {"set": g[3].split(", ")}, "!=")]
+                   if g[3] else []) + [{"drop": None}], [])
     fakes_nft._GW_RULES.append((re.compile(PRE6_RX), fn))
 
 

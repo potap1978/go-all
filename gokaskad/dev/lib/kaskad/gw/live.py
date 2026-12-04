@@ -695,6 +695,9 @@ def localize(doc, lang=None):
             probs[i] = text
         if i < len(issues) and isinstance(issues[i], dict):
             issues[i]["detail"] = text
+    m_ndp = loc.get("ndp")
+    if isinstance(gw.get("ndp"), dict) and isinstance(m_ndp, dict) and m_ndp.get("key"):
+        gw["ndp"] = dict(gw["ndp"], detail=render(m_ndp, lang))
     gw.update(problems=probs, issues=issues)
     out["gateway"] = gw
     whys = loc.get("why") if isinstance(loc.get("why"), dict) else {}
@@ -1931,17 +1934,22 @@ class Live(object):
         host = self.host.sample()
         if hr:
             host.update(dict((k, v) for k, v in hr.items() if k != "alarms"))
+        from . import ndp
+        ndp_doc = ndp.status_doc(runner)
+        ndp_key, ndp_args = ndp.message_for(ndp_doc)
         self._prune(now)
         self.seq += 1
         doc = {"v": V, "ts": round(now, 3), "seq": self.seq,
-               "gateway": {"enabled": gw_on, "problems": problems, "issues": issues, "services": services},
+               "gateway": {"enabled": gw_on, "problems": problems, "issues": issues, "services": services,
+                           "ndp": ndp_doc},
                "inbounds": inbounds, "exits": ex, "devices": self._since(devices_of(st, sess), now),
                "no_exit": no_exit(dec), "no_exit_ru": no_exit(dec, ru=True), "groups": groups_now(dec),
                "policy": {"node_offline": bool(round_res.get("node_offline")),
                           "node_ru_offline": bool(round_res.get("node_ru_offline"))},
                "forwards": forwards_of(st, round_res.get("counters")),
                "host": host, "events": self._said(),
-               "i18n": {"lang": get_lang(), "problems": msgs, "why": whys}}
+               "i18n": {"lang": get_lang(), "problems": msgs, "why": whys,
+                        "ndp": {"key": ndp_key, "args": ndp_args}}}
         self._marks(doc)
         self.doc, self.st, self.sessions = doc, st, sess
         return doc

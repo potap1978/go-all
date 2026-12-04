@@ -58,7 +58,7 @@ from .. import boot, paths, secrets, state, tz, util
 from ..errors import KaskadError, LockedError, NestedLockError
 from ..i18n import tr
 from ..rules import timer as rules_timer
-from . import addr, exits, ifwatch, live, model, net, peek
+from . import addr, exits, ifwatch, live, model, ndp, net, peek
 from . import sys as gsys
 
 UNIT = "kaskad-gw-collect.service"
@@ -78,6 +78,7 @@ _live_errors = {}           # kind of error -> when it was last logged (live.jso
 EGRESS_API_PORT = 10851     # the API of the xray of «Прокси для API Telegram» (install.sh EGRESS_API_PORT; §2.9)
 TOFU_EVERY = 3600           # s: how often the round looks for the pins put off on the update (egress_parse «tofu»)
 EDGE_EVERY = 120            # s: the accounting by address (3.3.7.17 Ш8, gw/edgenet.py) and the guard (Ш9) — = edge.TICK
+NDP_CHECK_EVERY = ndp.RECHECK_EVERY     # s: periodic WAN IPv6 unicast-NDP check (~12 min)
 _tofu_at = [0.0]
 
 
@@ -241,6 +242,7 @@ class Mem(object):
         self.edge_at = None         # 3.3.7.17 Ш8: mono of the last round of the accounting by address (EDGE_EVERY)
         self.edge = None            # … edgenet.Mem of the process: the counters read last, per family
         self.xc = None              # 3.3.7.23: xcount.Mem — the counters of the node for the VLESS exits with Vision
+        self.ndp_at = None          # mono of the last WAN IPv6 unicast-NDP check (NDP_CHECK_EVERY)
         self.host_reset()
 
     def host_reset(self):
@@ -3029,6 +3031,12 @@ def tick(runner, log=None):
         _note_error("reissue", e)
     _host_round(st, res, pr)
     _edge_round(st, runner, res)
+    if MEM.ndp_at is None or _mono() - MEM.ndp_at >= NDP_CHECK_EVERY:
+        MEM.ndp_at = _mono()
+        try:
+            ndp.reconcile(runner, log=log)
+        except Exception as e:                           # noqa: BLE001 — NDP check never stops a collector round
+            _note_error("ndp", e)
     pev, pfiles = _pending_events()                    # F7: «настройки возвращены» of the timer's process (spool)
     if pev:
         res["events"] = list(res.get("events") or []) + pev

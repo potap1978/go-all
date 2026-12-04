@@ -120,7 +120,7 @@ import time
 
 from .. import __version__, backup, errors, forwards, ghkey, paths, snapshot, state, sysrun, util
 from ..errors import KaskadError
-from ..gw import addr, awgengine, cfg, exits, exitsubs, inlog, live, model, ops, registry, ugroups
+from ..gw import addr, awgengine, cfg, exits, exitsubs, inlog, live, model, ndp, ops, registry, ugroups
 from ..gw import policy_ops as pops
 from ..gw import rev as grev
 from ..i18n import tr
@@ -289,7 +289,7 @@ def _live_info(doc, age, fresh):
 
 def _view_files():
     return [paths.state(), paths.live_json(), exits.snapshot_path(), paths.egress_up(), paths.egress_parser(),
-            inlog.seen_path()]                     # 3.3.3: «closed» of the inbounds (gw.inlog)
+            inlog.seen_path(), ndp.record_path(), ndp.runtime_path()]   # 3.3.3: «closed» of the inbounds + NDP state
 
 
 def _title(kind):
@@ -468,18 +468,23 @@ def _overview_core(fresh):
     links = conf.links_cert_warning()                   # R-3318a п. 2: «Требует внимания» of the overview, a row
     if links:
         warnings.append(links)
+    ndp_doc = ndp.status_doc(None, live_doc=lv)
     if g["enabled"]:                                    # REV-3318-post-stand З-2: a write said «готово», xray did not
         from ..gw import xray                           # follow (its restart after the answer failed) — a row too
         failed = xray.after_failed_text()
         if failed:
             warnings.append(failed)
+        ndp_warn = ndp.overview_warning(ndp_doc)
+        if ndp_warn:
+            warnings.append(ndp_warn)
     return {"ok": True, "version": __version__, "engine": st.get("engine"),
             "gateway": {"enabled": bool(g["enabled"]), "host": model.public_host(st), "users": len(g["users"]),
                         "devices": len(g["devices"]),
                         "online": sum(1 for d in devs.values() if isinstance(d, dict) and d.get("online"))
                         if lv is not None else None,
                         "problems": list(((lv or {}).get("gateway") or {}).get("problems") or [])
-                        if g["enabled"] else []},
+                        if g["enabled"] else [],
+                        "ndp": ndp_doc},
             "inbounds": inb,
             "exits": {"total": len(rows), "alive": _alive_count(rows), "items": items},
             # the devices of live.json (every device: online or not) — the page without SSE (and its scheme) knows
@@ -810,7 +815,8 @@ def _gw_view(fresh):
            "users": len(g["users"]), "devices": len(g["devices"]),
            "inbounds": _inbound_rows(st, lv), "exits": rows,
            "services": {"dns": services.get("dns"), "xray": services.get("xray")},
-           "problems": list(((lv or {}).get("gateway") or {}).get("problems") or []) if g["enabled"] else []}
+           "problems": list(((lv or {}).get("gateway") or {}).get("problems") or []) if g["enabled"] else [],
+           "ndp": ndp.status_doc(None, live_doc=lv)}
     if err:
         out["exits_error"] = err
     out["clients"] = _client_addresses(st)

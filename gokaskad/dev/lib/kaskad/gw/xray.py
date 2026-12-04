@@ -87,6 +87,7 @@ comes alive). The node's ISP sees only the tunnel either way.
 import contextlib
 import copy
 import hashlib
+import ipaddress
 import os
 import re
 import shutil
@@ -424,9 +425,62 @@ def local_names(usable):
     return sorted(names)
 
 
-def dns_config(usable):
+def _v4_addr(v):
+    try:
+        return bool(v) and ipaddress.ip_address(str(v).strip("[]")).version == 4
+    except ValueError:
+        return False
+
+
+def _aaaa_only_names(usable, mp=None):
+    out = set()
+    xsrc = (mp or {}).get("xsrc") or {}
+    for e in usable or ():
+        if exits.role_of(e) != "abroad" or not exits.is_xray(e) or e.get("proto") == mip.TT_PROTO:
+            continue
+        ob = e.get("outbound")
+        src = xsrc.get(e.get("id")) or (ob.get("sendThrough") if isinstance(ob, dict) else None)
+        if _v4_addr(src):
+            continue
+        name = _server_name(e)
+        if name and exits.server_family(name) == 6:
+            out.add(name)
+    return sorted(out)
+
+
+def _outbound_for(e, mp):
+    ob = copy.deepcopy(xcount.outbound(mip.xray_outbound(e, mp), e))
+    if not isinstance(ob, dict) or exits.role_of(e) != "abroad" or not exits.is_xray(e) or e.get("proto") == mip.TT_PROTO:
+        return ob
+    if _v4_addr(ob.get("sendThrough")):
+        return ob
+    host, _ = exits.outbound_server(ob)
+    if exits.server_family(host) == 6:
+        ss = ob.get("streamSettings")
+        if isinstance(ss, dict):
+            opt = ss.get("sockopt")
+            if isinstance(opt, dict) and opt.get("domainStrategy") in ("ForceIPv4", "UseIPv4", None):
+                opt["domainStrategy"] = "ForceIPv6"
+            elif opt is None:
+                ss["sockopt"] = {"domainStrategy": "ForceIPv6"}
+    return ob
+
+
+def dns_config(usable, mp=None):
     servers = []
     names = local_names(usable) if usable else []
+    v6_names = _aaaa_only_names(usable, mp=mp)
+    if v6_names:
+        v6_set = set(v6_names)
+        v4_names = [n for n in names if n not in v6_set]
+        servers.append({"address": "localhost", "domains": ["full:" + n for n in v6_names],
+                        "skipFallback": True, "queryStrategy": "UseIPv6"})
+        if v4_names:
+            servers.append({"address": "localhost", "domains": ["full:" + n for n in v4_names],
+                            "skipFallback": True, "queryStrategy": "UseIPv4"})
+        for a in INT_DNS_SERVERS:
+            servers.append({"address": a, "queryStrategy": "UseIPv4"})
+        return {"tag": INT_DNS_TAG, "queryStrategy": "UseIP", "disableFallbackIfMatch": True, "servers": servers}
     if names:
         servers.append({"address": "localhost", "domains": ["full:" + n for n in names], "skipFallback": True})
     servers.extend(INT_DNS_SERVERS)
@@ -804,7 +858,7 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
     mp = _mip(st, pool_exits)                # Ш4: the address of each xray exit (sendThrough), Н4 — of «direct»
     # 3.3.7.23: a VLESS with Vision — SO_MARK of its slot (``e["xmark"]``, by its id), the node counts its bytes
     # (gw/xcount.py; xray's own counter of a spliced connection moves only when it ends)
-    outbounds = [copy.deepcopy(xcount.outbound(mip.xray_outbound(e, mp), e)) for e in drawn]
+    outbounds = [_outbound_for(e, mp) for e in drawn]
     direct = {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIPv4"}}
     if mip.direct_send(mp):
         direct["sendThrough"] = mip.direct_send(mp)
@@ -939,7 +993,10 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
         routing["balancers"] = [balancers[k] for k in sorted(balancers)]
     # the names of every usable exit, the ones off by the quota too: their return must not change the DNS of xray (a
     # restart) — a name resolved locally for an exit not drawn costs nothing
-    cfg = {"log": {"loglevel": "warning", "access": "none"}, "dns": dns_config(_usable(st, pool_exits)),
+    usable_all = _usable(st, pool_exits)
+    xsrc = (mp or {}).get("xsrc") or {}
+    usable_dns = [dict(e, outbound=mip.xray_outbound(e, mp)) if xsrc.get(e.get("id")) else e for e in usable_all]
+    cfg = {"log": {"loglevel": "warning", "access": "none"}, "dns": dns_config(usable_dns),
            "inbounds": inbounds,
            "outbounds": outbounds, "routing": routing,
            "policy": {"levels": {"0": {"connIdle": 300, "handshake": 4, "uplinkOnly": 2, "downlinkOnly": 5}}}}

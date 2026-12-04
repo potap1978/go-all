@@ -140,9 +140,10 @@ class ExitNamesServerTest(unittest.TestCase):
                 with mock.patch.object(hooks, "exit_add", spy):
                     res, _ui = self.add(families=[4, 6])
                 n = self.node(res["node"])
-                wh = ["AmneziaWG 2.0 · %s:443" % nw.ADDR4 if hasattr(nw, "ADDR4") else None, "AmneziaWG 2.0 · [%s]:443" % nw.ADDR6]
+                # owner 17.11: a new node is installed with AmneziaWG 3.1 — its exits are named so from the start
+                wh = ["AmneziaWG 3.1 · %s:443" % nw.ADDR4 if hasattr(nw, "ADDR4") else None, "AmneziaWG 3.1 · [%s]:443" % nw.ADDR6]
                 self.assertEqual(seen[0][-1:], [e["where"] for e in n["exits"]][:1])           # named before the pool add
-                self.assertTrue(all(re.match(r"^AmneziaWG 2\.0 · ", e["where"]) for e in n["exits"]), n["exits"])
+                self.assertTrue(all(re.match(r"^AmneziaWG 3\.1 · ", e["where"]) for e in n["exits"]), n["exits"])
                 self.assertEqual(n["exits"][1]["where"], wh[1])
                 pub = flow.public(n, {})
                 self.assertEqual([e["where"] for e in pub["exits"]], [e["where"] for e in n["exits"]])

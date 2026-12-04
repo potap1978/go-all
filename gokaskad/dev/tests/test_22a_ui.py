@@ -452,7 +452,10 @@ class NodeDefaultServerTest(unittest.TestCase):
         self.assertEqual([(p["mode"], p["domain"]) for p in prods], [("lite", None), ("lite", None)])
         self.assertEqual(prods[1]["sni"], "auto")                               # Reality: its site — the product's choice
         names = [u["name"] for p in prods for u in p["users"]]
-        self.assertEqual(names, ["k-7f3a9c21-awg2-v4", "k-7f3a9c21-awg2-v6", "k-7f3a9c21-vless-v4", "k-7f3a9c21-vless-v6"])
+        # owner 17.11: goAmnezia Pro of a new node — AmneziaWG 3.1 (awg3), one profile
+        self.assertEqual([p["profiles"] for p in prods if p["id"] == "goamnezia"],
+                         [[{"profile": "awg3", "line": "3.1", "port": 443, "preset": "default"}]])
+        self.assertEqual(names, ["k-7f3a9c21-awg3-v4", "k-7f3a9c21-awg3-v6", "k-7f3a9c21-vless-v4", "k-7f3a9c21-vless-v6"])
         # TLS with the node's own domain: the same four, goVLESS «pro» with the domain, goAmnezia Pro stays Lite
         o = self.opts(gv_mode="pro", domain="vpn.example.com")
         self.assertEqual((o["ga_mode"], o["gv_mode"], o["domain"]), ("lite", "pro", "vpn.example.com"))

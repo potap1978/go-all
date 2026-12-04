@@ -138,7 +138,7 @@ HOOK_POST = "type nat hook postrouting priority 100; policy accept;"
 SETS6 = ((NETS6, "set", "type ipv6_addr; flags interval;"), (LIVE6, "set", "type ipv6_addr;"),
          (PRIV6, "set", "type ipv6_addr; flags interval;"), (OPEN6, "set", "type mark;"),
          (ROUTE6, "map", "type ipv6_addr : mark;"), (RD6, "set", "type ipv6_addr;"),
-         (RU6, "set", "type ipv6_addr . inet_proto; flags interval;"),
+         (RU6, "set", "type ipv6_addr; flags interval; auto-merge;"),
          (RU_DNS6, "set", "type ipv6_addr; flags timeout; timeout 6h;"),
          (FORCE6, "set", "type ipv6_addr; flags timeout; timeout 6h;"), (RX6, "map", "type ipv6_addr : mark;"))
 DYNAMIC6 = (LIVE6, OPEN6, ROUTE6, RD6, RX6)         # refilled with gw_route; gw_ru6 — its loader, the two timeout sets —
@@ -803,13 +803,31 @@ def ip_lines(st, p, info):
     return ["delete set %s %s" % (nft.TABLE, AAAA)] if AAAA in (info or {}) else []
 
 
-def ip6_head(st, p):
-    """``update_lines`` of ip6 kaskad6 before the rules of gw_fwd6/gw_out6: the sets made, refilled (static too)."""
+def _ru6_type_ok(info):
+    """Live gw_ru6 uses plain ``ipv6_addr`` (Ubuntu 6.8.0-151 / 7.0.0-44 reject concat+interval); unknown shape keeps
+    it intact."""
+    t = (info or {}).get("type")
+    if isinstance(t, list):
+        t = " . ".join(str(x) for x in t)
+    return not isinstance(t, str) or " ".join(t.split()) == "ipv6_addr"
+
+
+def ip6_head(st, p, live6=None):
+    """``update_lines`` of ip6 kaskad6 before the rules of gw_fwd6/gw_out6: the sets made, refilled (static too).
+    Migrates an old concat ``gw_ru6`` after flushing ``gw_tun6``."""
     from . import net as gnet
     p6 = plan6(st, p)
     if p6 is None:
         return []
-    out = ["add %s %s %s { %s }" % (kind, gnet.TABLE6, name, spec) for name, kind, spec in SETS6]
+    info = (live6 or {}).get("set_info6") or {}
+    chains = (live6 or {}).get("chains6") or {}
+    migrate = RU6 in info and not _ru6_type_ok(info[RU6])
+    out = []
+    if migrate:
+        if CHAIN_TUN in chains:
+            out.append("flush chain %s %s" % (gnet.TABLE6, CHAIN_TUN))
+        out.append("delete set %s %s" % (gnet.TABLE6, RU6))
+    out += ["add %s %s %s { %s }" % (kind, gnet.TABLE6, name, spec) for name, kind, spec in SETS6]
     return out + refill6(p6, static=True)
 
 
@@ -920,7 +938,7 @@ def probe_text(table="kaskad6_gwprobe"):
                              v6={"sets": sets, "fwd": fwd, "out": out_rules(p6),
                                  "chains": [(CHAIN_TUN, HOOK_TUN, tun_rules(p6)),
                                             (CHAIN_POST, HOOK_POST, post_rules(p6))]})
-    return text + "add element ip6 %s %s { 2a00:1450::/32 . 0-255 }\n" % (table, RU6) + \
+    return text + "add element ip6 %s %s { 2a00:1450::/32 }\n" % (table, RU6) + \
         "add element ip6 %s %s { 2a00:1450::1 }\n" % (table, RU_DNS6)
 
 
@@ -992,7 +1010,10 @@ def problems6(st, live6, p):
     if CHAIN_POST in chains and got != ([p6["out6"]] if p6["out6"] else []):        # Р-11: the address, not the number
         probs.append(tr("gw_v6.ip6.snat", got=", ".join(got) or "—", want=p6["out6"] or "—"))
     have = (live6 or {}).get("sets6") or {}
+    info6 = (live6 or {}).get("set_info6") or {}
     missing = [n for n, _, _ in SETS6 if n not in have]
+    if RU6 in info6 and not _ru6_type_ok(info6[RU6]) and RU6 not in missing:
+        missing.append(RU6)
     if missing:
         probs.append(tr("gw_v6.ip6.sets", sets=", ".join(missing)))
     for name, want in ((ROUTE6, p6["elems6"]), (LIVE6, dict((a, None) for a in p6["live6"])),
@@ -1076,10 +1097,10 @@ def forget():
     _LAST["lines"] = _LAST["open6"] = _LAST["out6"] = _LAST["err"] = None
 
 
-def live_left(st, live, ctx):
-    """``update_lines`` while IPv6 is off: what ip6 kaskad6 still has of V6T (``net.read_ip6``, read once per apply
-    through ``ctx``) — only when gw_aaaa is still in ip kaskad (both are written in one transaction), None otherwise."""
-    if on(st) or AAAA not in ((live or {}).get("set_info") or {}) or not isinstance(ctx, dict):
+def live_state(st, live, ctx):
+    """What ``ip6 kaskad6`` holds when ``gw_aaaa`` is already in ``ip kaskad`` or V6T is on (read once per apply via
+    ``ctx``): used both to tear down V6T when off and to migrate ``gw_ru6`` when on."""
+    if (not on(st) and AAAA not in ((live or {}).get("set_info") or {})) or not isinstance(ctx, dict):
         return None
     from . import net as gnet
     if "ip6_live" not in ctx:

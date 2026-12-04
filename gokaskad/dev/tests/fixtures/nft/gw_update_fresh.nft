@@ -13,7 +13,7 @@ add rule ip kaskad fwd_dnat tcp dport 443 ct mark set ct mark or 0x4b000000 dnat
 add rule ip kaskad fwd_count meta l4proto tcp ct original proto-dst 443 ct status dnat ct mark set ct mark or 0x4b000000 counter name "fwd_tcp_443" return
 add rule ip kaskad fwd_post ct status dnat ct mark and 0xff000000 == 0x4b000000 masquerade
 add set ip kaskad gw_nets { type ipv4_addr; flags interval; }
-add set ip kaskad gw_ru { type ipv4_addr . inet_proto; flags interval; }
+add set ip kaskad gw_ru { type ipv4_addr; flags interval; auto-merge; }
 add set ip kaskad gw_live { type ipv4_addr; }
 add set ip kaskad gw_priv { type ipv4_addr; flags interval; }
 add set ip kaskad gw_ru_dns { type ipv4_addr; flags timeout; timeout 6h; }
@@ -65,7 +65,7 @@ add rule ip kaskad gw_pre ct state established,related meta mark set ct mark and
 add rule ip kaskad gw_pre meta mark set 0x2ff
 add rule ip kaskad gw_pre meta mark set ip saddr map @gw_route
 add rule ip kaskad gw_pre meta mark 0x2fe meta mark set 0x2ff
-add rule ip kaskad gw_pre ip saddr @gw_rd ip daddr . meta l4proto @gw_ru ip daddr != @gw_force meta mark set 0x201
+add rule ip kaskad gw_pre ip saddr @gw_rd ip daddr @gw_ru ip daddr != @gw_force meta mark set 0x201
 add rule ip kaskad gw_pre ip saddr @gw_rd ip daddr @gw_ru_dns ip daddr != @gw_force meta mark set 0x201
 add rule ip kaskad gw_pre ct mark set meta mark or 0x4b000000
 add rule ip kaskad gw_pre meta mark 0x200 meta l4proto { tcp, udp } tproxy to 127.0.0.1:12345

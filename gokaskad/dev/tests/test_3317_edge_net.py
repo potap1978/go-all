@@ -43,6 +43,7 @@ from kaskad.gw import addresses as A
 from kaskad.gw import collect, edge, edgenet, mip, net, registry
 from kaskad.gw.inbounds.base import DummyInbound
 from tests import test_mip_s34 as s34
+from tests.fakes_gw import norm_ru_plain
 from tests.fakes_nft import make_state
 from tests.helpers import RootCase
 from tests.test_3317_give import HA, HB, HC, X6, Y6, Z6, cache, doc_public
@@ -62,8 +63,9 @@ class NftError(Exception):
 
 
 _EL = re.compile(r"^(\S+) \. (tcp|udp) \. (\d+)(?:-(\d+))?$")
-_LOOKUP = re.compile(r"((?:ip6? (?:saddr|daddr)|meta l4proto|ip protocol|ip6 nexthdr|th dport)(?: \. "
-                     r"(?:ip6? (?:saddr|daddr)|meta l4proto|ip protocol|ip6 nexthdr|th dport))*) @(\w+)")
+_LOOKUP = re.compile(r"((?:ip6? (?:saddr|daddr)|meta l4proto|th dport)(?: \. (?:ip6? (?:saddr|daddr)|meta l4proto|"
+                     r"th dport))*) @(\w+)")
+_RNG_RULE = re.compile(r"(ip6?) daddr (\S+) (tcp|udp) dport (\d+)-(\d+) counter")
 
 
 class EdgeNft(object):
@@ -82,6 +84,7 @@ class EdgeNft(object):
         self.fail = None                             # the error of the next ``nft -f`` (it changes nothing)
         self.late = None                             # the error of the next ``nft -f`` that DID apply (killed late)
         self.refuse = None                           # every ``nft -f`` holding this text is refused (REV П-3)
+        self.forbid_pipapo = False                   # True simulates Ubuntu 6.8.0-151 / 7.0.0-44 (no concat+interval)
         self._h = 0
 
     def __call__(self, argv, input):
@@ -153,10 +156,12 @@ class EdgeNft(object):
             if c is not None and c["hook"] != m.group(4):
                 raise NftError("File exists: chain %s" % m.group(3))
             if c is None:
-                t["chains"][m.group(3)] = {"hook": m.group(4), "rules": [], "handle": self._hid()}
+                t["chains"][m.group(3)] = {"hook": m.group(4), "rules": [], "rcounters": {}, "handle": self._hid()}
             return
         m = re.match(r"^add set (ip6?) (\w+) (\w+) \{ (.+) \}$", line)
         if m:
+            if self.forbid_pipapo and " . " in m.group(4) and "flags interval" in m.group(4):
+                raise NftError("Could not process rule: Operation not supported")
             t = self._table(work, "%s %s" % m.groups()[:2])
             s = t["sets"].get(m.group(3))
             if s is not None and s["spec"] != m.group(4):
@@ -171,6 +176,7 @@ class EdgeNft(object):
                 raise NftError("No such file or directory: chain %s" % m.group(4))
             if m.group(1) == "flush":
                 t["chains"][m.group(4)]["rules"] = []
+                t["chains"][m.group(4)]["rcounters"] = {}
             elif t["chains"][m.group(4)]["rules"]:
                 raise NftError("Device or resource busy: chain %s has rules" % m.group(4))
             else:
@@ -212,7 +218,10 @@ class EdgeNft(object):
             for _, name in _LOOKUP.findall(m.group(4)):
                 if name not in t["sets"]:
                     raise NftError("No such file or directory: set %s" % name)
+            idx = len(c["rules"])
             c["rules"].append(m.group(4))
+            if _RNG_RULE.search(m.group(4)):
+                c.setdefault("rcounters", {})[idx] = [0, 0]
             return
         raise NftError("syntax error, unexpected %r" % line)
 
@@ -225,7 +234,8 @@ class EdgeNft(object):
                                       "type": mh.group(1), "hook": mh.group(2), "prio": int(mh.group(3)),
                                       "policy": mh.group(4)}}]
             for i, r in enumerate(obj["rules"]):
-                rule = {"family": fam, "table": table, "chain": name, "handle": 100 + i, "expr": self._expr(r)}
+                cnt = (obj.get("rcounters") or {}).get(i)
+                rule = {"family": fam, "table": table, "chain": name, "handle": 100 + i, "expr": self._expr(r, cnt)}
                 mc = re.search(r' comment "([^"]*)"$', r)
                 if mc:
                     rule["comment"] = mc.group(1)          # libnftables-json(5): RULE … "comment": STRING
@@ -246,7 +256,7 @@ class EdgeNft(object):
         return {"nftables": [meta, {"set": d}]}
 
     @staticmethod
-    def _expr(text):
+    def _expr(text, cnt=None):
         out = []
         if 'iifname != "kgw-*"' in text:
             out.append({"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": "kgw-*"}})
@@ -259,12 +269,34 @@ class EdgeNft(object):
                      else {"meta": {"key": "l4proto"}} for p in left.split(" . ")]
             out.append({"match": {"op": "==", "left": {"concat": parts} if len(parts) > 1 else parts[0],
                                   "right": "@" + name}})
+        rm = _RNG_RULE.search(text)
+        if rm:
+            fam_p, ip, proto, lo, hi = rm.groups()
+            out.append({"match": {"op": "==", "left": {"payload": {"protocol": fam_p, "field": "daddr"}}, "right": ip}})
+            out.append({"match": {"op": "==", "left": {"meta": {"key": "l4proto"}}, "right": proto}})
+            out.append({"match": {"op": "==", "left": {"payload": {"protocol": proto, "field": "dport"}},
+                                  "right": {"range": [int(lo), int(hi)]}}})
+            if cnt is not None:
+                out.append({"counter": {"packets": cnt[0], "bytes": cnt[1]}})
         return out
 
     # what a test does to the kernel
     def bump(self, ft, name, ip, proto, lo, pk, by=None, hi=None):
+        hi_v = lo if hi is None else hi
+        if hi_v != lo:
+            ch_name = "gw_edge6" if ft == "ip6 kaskad6" else "gw_edge"
+            ch = self.t[ft]["chains"][ch_name]
+            is_ru = name == edgenet.SET_RU
+            needle = " %s %s dport %d-%d counter" % (ip, proto, lo, hi_v)
+            for idx, r in enumerate(ch["rules"]):
+                if needle in r and (("@gw_ru" in r) == is_ru):
+                    c = ch["rcounters"][idx]
+                    c[0] += pk
+                    c[1] += pk * 100 if by is None else by
+                    return
+            raise AssertionError("no range rule for %r in %s" % ((name, ip, proto, lo, hi_v), ft))
         s = self.t[ft]["sets"][name]
-        k = (ip, proto, lo, lo if hi is None else hi)
+        k = (ip, proto, lo, lo)
         s["elems"][k][0] += pk
         s["elems"][k][1] += pk * 100 if by is None else by
 
@@ -274,7 +306,7 @@ class EdgeNft(object):
     def elems(self, ft, name):
         return dict(self.t[ft]["sets"][name]["elems"])
 
-    def with_ru(self, form="concat"):
+    def with_ru(self, form="plain"):
         """gw_ru of the main table (net.set_spec of ``form``) — the rule «из России» looks it up."""
         t = self._table(self.t, "ip kaskad", True)
         t["sets"]["gw_ru"] = {"spec": net.RU_SPECS[form], "elems": collections.OrderedDict(), "handle": self._hid()}
@@ -403,14 +435,14 @@ def _side(where):
 class MainScriptTest(unittest.TestCase):
     def test_the_main_script_and_the_boot_file_are_those_of_1b0a4f6d(self):
         """Тест 1 (Р-36, REV С-3, П-6): one IPv4, one IPv4 + one IPv6 given, two IPv4 — the script of an apply and
-        kaskad.nft of this tree are those of 1b0a4f6d byte for byte (and hold nothing of the accounting)."""
+        kaskad.nft of this tree are those of 1b0a4f6d byte for byte (and hold nothing of the accounting, modulo plain gw_ru)."""
         old, new = _side(_tree(REV)), _side(REPO)
         self.assertEqual(sorted(new), ["one4", "one4_one6_give6", "two4"])
         for case in sorted(new):
             for part in ("update", "full"):
                 self.assertIn("table ip6 kaskad6", new[case][part])            # really rendered, both tables
                 self.assertNotIn("gw_edge", new[case][part], (case, part))
-                self.assertEqual(new[case][part], old[case][part], (case, part))
+                self.assertEqual(norm_ru_plain(new[case][part]), old[case][part], (case, part))
 
 
 class OneOfEachTest(EdgeCase):
@@ -444,9 +476,11 @@ class FamiliesTest(EdgeCase):
         text = self.nft.scripts[0]
         self.assertIn("add chain ip kaskad gw_edge { type filter hook prerouting priority -149; policy accept; }", text)
         for name in ("gw_edge", "gw_edge_ru"):
-            self.assertIn("add set ip kaskad %s { type ipv4_addr . inet_proto . inet_service; flags interval; "
+            self.assertIn("add set ip kaskad %s { type ipv4_addr . inet_proto . inet_service; "
                           "counter; }" % name, text)
-            self.assertEqual(sorted(self.nft.elems("ip kaskad", name)), els_of((HA, HB)))
+            self.assertNotIn("flags interval", text)
+            self.assertEqual(sorted(self.nft.elems("ip kaskad", name)), els_of((HA, HB), hop=False))
+        self.assertEqual(len(self.nft.chain_rules("ip kaskad", "gw_edge")), 3)
         self.assertNotIn("kaskad6", text)
         self.assertNotIn("ip6 kaskad6", self.nft.t)
 
@@ -458,12 +492,17 @@ class FamiliesTest(EdgeCase):
         text = self.nft.scripts[0]
         self.assertIn("add chain ip6 kaskad6 gw_edge6 { type filter hook prerouting priority -149; policy accept; }",
                       text)
-        self.assertIn("add set ip6 kaskad6 gw_edge6 { type ipv6_addr . inet_proto . inet_service; flags interval; "
+        self.assertIn("add set ip6 kaskad6 gw_edge6 { type ipv6_addr . inet_proto . inet_service; "
                       "counter; }", text)
+        self.assertNotIn("flags interval", text)
         self.assertEqual(RuRuleTest.bodies((r, None) for r in self.nft.chain_rules("ip6 kaskad6", "gw_edge6")),
-                         ['iifname != "kgw-*" ct direction original ct state established ip6 daddr . ip6 nexthdr . '
-                          'th dport @gw_edge6'])
-        self.assertEqual(sorted(self.nft.elems("ip6 kaskad6", "gw_edge6")), els_of((X6, Y6)))
+                         ['iifname != "kgw-*" ct direction original ct state established ip6 daddr . meta l4proto . '
+                          'th dport @gw_edge6',
+                          'iifname != "kgw-*" ct direction original ct state established ip6 daddr %s udp dport %d-%d counter'
+                          % (X6, HOP[0], HOP[1]),
+                          'iifname != "kgw-*" ct direction original ct state established ip6 daddr %s udp dport %d-%d counter'
+                          % (Y6, HOP[0], HOP[1])])
+        self.assertEqual(sorted(self.nft.elems("ip6 kaskad6", "gw_edge6")), els_of((X6, Y6), hop=False))
         self.assertNotIn("ip kaskad", self.nft.t)
         self.assertNotIn("gw_edge_ru", text)
 
@@ -473,7 +512,8 @@ class FamiliesTest(EdgeCase):
         hop = [e for e in els if e[0] == HA and e[1] == "udp" and e[2] != e[3]]
         self.assertEqual(hop, [(HA, "udp", HOP[0], HOP[1])])
         self.tick()
-        self.assertIn("%s . udp . %d-%d" % (HA, HOP[0], HOP[1]), self.nft.scripts[0])
+        self.assertIn("ip daddr %s udp dport %d-%d counter" % (HA, HOP[0], HOP[1]), self.nft.scripts[0])
+        self.assertNotIn("flags interval", self.nft.scripts[0])
 
     def test_never_port_80_ssh_or_a_forward(self):
         for kind, port in (("ocserv", 80), ("sstp", 22), ("socks5", 2222)):
@@ -580,7 +620,34 @@ class ScriptTest(EdgeCase):
         self.assertEqual(self.nft.scripts[-1].splitlines(), ["delete set ip kaskad gw_edge"])
         self.tick()
         self.assertEqual(self.nft.t["ip kaskad"]["chains"]["gw_edge"]["hook"], edgenet.HOOK)
-        self.assertEqual(sorted(self.nft.elems("ip kaskad", "gw_edge")), els_of((HA, HB)))
+        self.assertEqual(sorted(self.nft.elems("ip kaskad", "gw_edge")), els_of((HA, HB), hop=False))
+
+    def test_migration_from_interval_edge_sets_and_151_safe(self):
+        """An upgraded node holding old ``flags interval`` gw_edge* sets drops them cleanly via _flags_ok and
+        recreates non-interval hash-concat sets + range rules acceptable to a -151 kernel (forbid_pipapo=True)."""
+        st, m = node(v4=(HA, HB), v6=(X6, Y6))
+        self.nft("nft -f -".split(),
+                 "add table ip kaskad\n"
+                 "add chain ip kaskad gw_edge { type filter hook prerouting priority -149; policy accept; }\n"
+                 "add set ip kaskad gw_edge { type ipv4_addr . inet_proto . inet_service; flags interval; counter; }\n"
+                 "add set ip kaskad gw_edge_ru { type ipv4_addr . inet_proto . inet_service; flags interval; counter; }\n"
+                 "add rule ip kaskad gw_edge iifname != \"kgw-*\" ip daddr . meta l4proto . th dport @gw_edge\n"
+                 "add table ip6 kaskad6\n"
+                 "add chain ip6 kaskad6 gw_edge6 { type filter hook prerouting priority -149; policy accept; }\n"
+                 "add set ip6 kaskad6 gw_edge6 { type ipv6_addr . inet_proto . inet_service; flags interval; counter; }\n"
+                 "add rule ip6 kaskad6 gw_edge6 iifname != \"kgw-*\" ip6 daddr . meta l4proto . th dport @gw_edge6\n")
+        self.nft.forbid_pipapo = True
+        self.tick()
+        self.assertNotIn("gw_edge", self.nft.t["ip kaskad"]["sets"])
+        self.assertNotIn("gw_edge_ru", self.nft.t["ip kaskad"]["sets"])
+        self.assertNotIn("gw_edge6", self.nft.t["ip6 kaskad6"]["sets"])
+        self.tick()
+        self.assertEqual(sorted(self.nft.elems("ip kaskad", "gw_edge")), els_of((HA, HB), hop=False))
+        self.assertEqual(sorted(self.nft.elems("ip6 kaskad6", "gw_edge6")), els_of((X6, Y6), hop=False))
+        self.nft.bump("ip kaskad", "gw_edge", HA, "udp", HOP[0], 3, hi=HOP[1])
+        self.nft.bump("ip6 kaskad6", "gw_edge6", X6, "udp", HOP[0], 5, hi=HOP[1])
+        sums = self.tick()["sums"]
+        self.assertEqual((sums[HA]["pk"], sums[X6]["pk"]), (3, 5))
 
     def test_p2_a_rule_of_another_head_is_written_anew(self):
         """REV П-2: a rule left by a version with another HEAD (here another mask of the client interfaces) looks up
@@ -594,7 +661,8 @@ class ScriptTest(EdgeCase):
         self.tick()
         lines = self.nft.scripts[-1].splitlines()
         self.assertEqual(lines[0], "flush chain ip kaskad gw_edge")
-        self.assertEqual(lines[1:], ["add rule ip kaskad gw_edge %s" % t for t, _ in edgenet.rules(4)])
+        want_rules = edgenet.rules(4, ranges=[(HA, "udp", HOP[0], HOP[1]), (HB, "udp", HOP[0], HOP[1])])
+        self.assertEqual(lines[1:], ["add rule ip kaskad gw_edge %s" % t for t, _ in want_rules])
         self.assertIn(edgenet.HEAD + " ip daddr", self.nft.chain_rules("ip kaskad", "gw_edge")[0])
         self.assertEqual(self.nft.elems("ip kaskad", "gw_edge")[(HA, "tcp", 443, 443)], [5, 500])
         n = len(self.nft.scripts)
@@ -772,7 +840,7 @@ class GrowthTest(EdgeCase):
         self.tick()
         self.nft.t.pop("ip kaskad")
         self.assertEqual(self.tick()["sums"], {})
-        self.assertEqual(sorted(self.nft.elems("ip kaskad", "gw_edge")), els_of((HA, HB)))
+        self.assertEqual(sorted(self.nft.elems("ip kaskad", "gw_edge")), els_of((HA, HB), hop=False))
         self.nft.bump("ip kaskad", "gw_edge", HA, "tcp", 443, 9)
         got = self.tick()["sums"]
         self.assertEqual((got[HA]["pk"], got[HA]["gap"]), (9, True))
@@ -785,7 +853,7 @@ class GrowthTest(EdgeCase):
         self.tick()
         self.nft("nft -f -".split(), "flush chain ip kaskad gw_edge\n")
         self.assertEqual(self.tick()["sums"], {})
-        self.assertEqual(len(self.nft.chain_rules("ip kaskad", "gw_edge")), 1)
+        self.assertEqual(len(self.nft.chain_rules("ip kaskad", "gw_edge")), 3)
         self.assertTrue(self.tick()["sums"][HA]["gap"])
 
     def test_z1_the_key_is_the_public_the_pair_took(self):
@@ -838,14 +906,16 @@ class GrowthTest(EdgeCase):
         self.ru = 7                                             # the lists loaded: the rule comes this round
         got = self.tick()["sums"]
         self.assertIsNone(got[HA]["pk_ru"])
-        self.assertEqual(len(self.nft.chain_rules("ip kaskad", "gw_edge")), 2)
+        self.assertEqual(len(self.nft.chain_rules("ip kaskad", "gw_edge")), 6)
         self.nft.bump("ip kaskad", "gw_edge", HA, "tcp", 443, 10)
         self.nft.bump("ip kaskad", "gw_edge_ru", HA, "tcp", 443, 3)
+        self.nft.bump("ip kaskad", "gw_edge", HA, "udp", HOP[0], 4, hi=HOP[1])
+        self.nft.bump("ip kaskad", "gw_edge_ru", HA, "udp", HOP[0], 2, hi=HOP[1])
         got = self.tick()["sums"]
-        self.assertEqual((got[HA]["pk"], got[HA]["pk_ru"], got[HB]["pk_ru"]), (10, 3, 0))
+        self.assertEqual((got[HA]["pk"], got[HA]["pk_ru"], got[HB]["pk_ru"]), (14, 5, 0))
         self.ru = 0                                             # the lists gone: the rule goes
         self.tick()
-        self.assertEqual(len(self.nft.chain_rules("ip kaskad", "gw_edge")), 1)
+        self.assertEqual(len(self.nft.chain_rules("ip kaskad", "gw_edge")), 3)
         self.assertIsNone(self.tick()["sums"][HA]["pk_ru"])
 
     def test_ipv6_counted_as_ipv4(self):
@@ -855,6 +925,43 @@ class GrowthTest(EdgeCase):
         got = self.tick()["sums"]
         self.assertEqual(got, {X6: {"fam": 6, "pk": 0, "by": 0, "pk_ru": None, "gap": True},
                                Y6: {"fam": 6, "pk": 8, "by": 800, "pk_ru": None, "gap": True}})
+
+    def test_chain_flush_without_fresh_set_resets_range_baseline_only(self):
+        """Flushing gw_edge (RU toggle or 3rd IP added) resets scalar range counters to 0 while keeping set counters;
+        _after clears only range baselines in mem.prev so growth is never undercounted or pk_ru > pk."""
+        node()
+        self.nft.with_ru()
+        self.tick()
+        self.nft.bump("ip kaskad", "gw_edge", HA, "tcp", 443, 5)
+        self.nft.bump("ip kaskad", "gw_edge", HA, "udp", HOP[0], 10, hi=HOP[1])
+        self.tick()
+        self.ru = 7                                             # flush chain (fresh=False) resets range rule to 0
+        self.tick()
+        self.nft.bump("ip kaskad", "gw_edge", HA, "tcp", 443, 3)            # set counter preserved: +3 -> 8 total
+        self.nft.bump("ip kaskad", "gw_edge", HA, "udp", HOP[0], 25, hi=HOP[1])
+        self.nft.bump("ip kaskad", "gw_edge_ru", HA, "udp", HOP[0], 25, hi=HOP[1])
+        got = self.tick()["sums"]
+        self.assertEqual((got[HA]["pk"], got[HA]["by"], got[HA]["pk_ru"], got[HA]["gap"]), (28, 2800, 25, False))
+        # Now RU is already on: adding a 3rd address flushes chain again (fresh=False), resetting both main & RU ranges
+        node(v4=(HA, HB, HC))
+        self.tick()
+        self.nft.bump("ip kaskad", "gw_edge", HA, "udp", HOP[0], 30, hi=HOP[1])
+        self.nft.bump("ip kaskad", "gw_edge_ru", HA, "udp", HOP[0], 30, hi=HOP[1])
+        got2 = self.tick()["sums"]
+        self.assertEqual((got2[HA]["pk"], got2[HA]["by"], got2[HA]["pk_ru"]), (30, 3000, 30))
+
+    def test_range_rule_without_counter_logs_journal(self):
+        node()
+        self.tick()
+        self.tick()
+        real = edgenet._chain_ranges
+
+        def bare(doc, name, f):
+            s = real(doc, name, f)
+            return dict(s, counted=False)
+        with mock.patch.object(edgenet, "_chain_ranges", bare):
+            self.assertEqual(self.tick()["sums"], {})
+        self.assertEqual(self.log().count("Учёт по адресам: набор ip kaskad gw_edge читается без счётчиков"), 1)
 
 
 # ── 6. the files ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -1107,12 +1214,12 @@ class RuRuleTest(unittest.TestCase):
 
     def test_the_text_of_both_forms_and_without_lists(self):
         self.assertEqual(self.bodies(edgenet.rules(4)),
-                         [self.HEAD + " ip daddr . ip protocol . th dport @gw_edge"])
+                         [self.HEAD + " ip daddr . meta l4proto . th dport @gw_edge"])
         concat = self.bodies(edgenet.rules(4, ru=True, form="concat"))
         plain = self.bodies(edgenet.rules(4, ru=True, form="plain"))
-        self.assertEqual(concat[1], self.HEAD + " ip saddr . ip protocol @gw_ru ip daddr . ip protocol . th dport "
+        self.assertEqual(concat[1], self.HEAD + " ip saddr . meta l4proto @gw_ru ip daddr . meta l4proto . th dport "
                                                 "@gw_edge_ru")
-        self.assertEqual(plain[1], self.HEAD + " ip saddr @gw_ru ip daddr . ip protocol . th dport @gw_edge_ru")
+        self.assertEqual(plain[1], self.HEAD + " ip saddr @gw_ru ip daddr . meta l4proto . th dport @gw_edge_ru")
         for text in (concat[1], plain[1]):                   # REV П-1: the source first — the element counts at lookup
             self.assertLess(text.index("@gw_ru"), text.index("@gw_edge_ru"))
         self.assertEqual(len(edgenet.rules(6, ru=True)), 1)  # IPv6: gw_ru is of IPv4
@@ -1123,7 +1230,7 @@ class RuRuleTest(unittest.TestCase):
             self.assertIn("@gw_edge", edgenet.script(st, m, live, ru=False))
             self.assertNotIn("@gw_ru", edgenet.script(st, m, live, ru=False))
             self.assertIn("ip saddr @gw_ru ip daddr", edgenet.script(st, m, live, ru=True, form="plain"))
-            self.assertIn("ip saddr . ip protocol @gw_ru ip daddr", edgenet.script(st, m, live, ru=True,
+            self.assertIn("ip saddr . meta l4proto @gw_ru ip daddr", edgenet.script(st, m, live, ru=True,
                                                                                      form="concat"))
 
 
@@ -1196,7 +1303,7 @@ class RefusalTest(EdgeCase):
         node(v4=(HA, HB), v6=(X6, Y6))
         self.nft.refuse = "ip6 kaskad6"
         self.assertEqual(self.tick()["sums"], {})
-        self.assertEqual(sorted(self.nft.elems("ip kaskad", "gw_edge")), els_of((HA, HB)))
+        self.assertEqual(sorted(self.nft.elems("ip kaskad", "gw_edge")), els_of((HA, HB), hop=False))
         self.assertNotIn("ip6 kaskad6", self.nft.t)
         self.assertIn("Учёт по адресам: nft — /dev/stdin: Error: Could not process rule", self.log())
         self.nft.bump("ip kaskad", "gw_edge", HA, "tcp", 443, 2)
@@ -1205,7 +1312,7 @@ class RefusalTest(EdgeCase):
         self.assertTrue(os.path.exists(edgenet.marker(4)) and os.path.exists(edgenet.marker(6)))
         self.nft.refuse = None
         self.tick()
-        self.assertEqual(sorted(self.nft.elems("ip6 kaskad6", "gw_edge6")), els_of((X6, Y6)))
+        self.assertEqual(sorted(self.nft.elems("ip6 kaskad6", "gw_edge6")), els_of((X6, Y6), hop=False))
 
     def test_reading_refused_nothing_written(self):
         node()

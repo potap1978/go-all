@@ -195,19 +195,19 @@ class UCase(FlowCase):
 class ExitAdd(UCase):
 
     def test_more_exits_v6_and_second_v4(self):
-        n, ui = self.ready(extra_addrs=[V4B])
+        n, ui = self.ready(extra_addrs=[V4B])                # installed with awg3 (owner 17.11): its exits are awg3
         i8 = n["iid"][:8]
         r6 = manage.exit_add(n["id"], "goamnezia", nw.ADDR6)                # the main IPv6: no tail
-        self.assertEqual((r6["exit"]["name"], r6["exit"]["addr"], r6["existed"]), ("k-%s-awg2-v6" % i8, nw.ADDR6, False))
+        self.assertEqual((r6["exit"]["name"], r6["exit"]["addr"], r6["existed"]), ("k-%s-awg3-v6" % i8, nw.ADDR6, False))
         r4 = manage.exit_add(n["id"], "goamnezia", V4B)                     # another IPv4: the tail of its hash
-        self.assertEqual(r4["exit"]["name"], "k-%s-awg2-v4-%s" % (i8, tail(V4B)))
+        self.assertEqual(r4["exit"]["name"], "k-%s-awg3-v4-%s" % (i8, tail(V4B)))
         self.assertTrue(r4["exit"]["id"] and r4["legs"])
         self.assertIn("Endpoint = %s:443" % V4B, self.w.hooks.added[-1][0])
         n = self.node(n["id"])
         self.assertEqual([(e["name"][-7:], e.get("addr")) for e in n["exits"]][1:],
-                         [("awg2-v6", nw.ADDR6), ("v4-" + tail(V4B), V4B)])
-        self.assertEqual(sorted(self.w.users()["goamnezia"]), sorted(["k-%s-awg2-v6" % i8,
-                                                                      "k-%s-awg2-v4-%s" % (i8, tail(V4B))]))
+                         [("awg3-v6", nw.ADDR6), ("v4-" + tail(V4B), V4B)])
+        self.assertEqual(sorted(self.w.users()["goamnezia"]), sorted(["k-%s-awg3-v6" % i8,
+                                                                      "k-%s-awg3-v4-%s" % (i8, tail(V4B))]))
         pub = flow.public(n)
         self.assertEqual(pub["exits"][2]["addr"], V4B)
         self.assertNotIn("PrivateKey", json.dumps(pub))

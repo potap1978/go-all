@@ -43,6 +43,8 @@ WATCH_SERVICE = "kaskad-net-watch.service"
 WATCH_TIMER = "kaskad-net-watch.timer"
 UNITS = (NET_UNIT, WATCH_SERVICE, WATCH_TIMER)
 NFT_FALLBACK = "/usr/sbin/nft"
+MODPROBE_FALLBACK = "/sbin/modprobe"
+BOOT_MODULES = ("nft_fib_ipv4", "nft_fib_ipv6", "nft_fib_inet", "nft_tproxy", "nf_tproxy_ipv4", "nf_tproxy_ipv6")
 
 _WANTS = {NET_UNIT: "multi-user.target.wants", WATCH_TIMER: "timers.target.wants"}
 
@@ -50,6 +52,7 @@ _WANTS = {NET_UNIT: "multi-user.target.wants", WATCH_TIMER: "timers.target.wants
 def unit_texts(runner):
     """{file_name: text} for the three units."""
     nft = runner.which("nft") or NFT_FALLBACK
+    modprobe = runner.which("modprobe") or MODPROBE_FALLBACK
     ctl = paths.kaskadctl()
     nft_file = paths.nft_file()
     net = "\n".join([
@@ -65,6 +68,7 @@ def unit_texts(runner):
         "[Service]",
         "Type=oneshot",
         "RemainAfterExit=yes",
+        "ExecStartPre=-%s -a -q %s" % (modprobe, " ".join(BOOT_MODULES)),
         "ExecStart=%s -f %s" % (nft, nft_file),
         "ExecStartPost=-%s net check --repair --quiet" % ctl,
         "ExecStop=-%s net save-counters --quiet" % ctl,

@@ -630,6 +630,7 @@ class TextsTest(Case):
             text = f.read()
         part = text[text.index("### Как откатить"):]
         part = part[:part.index("\n### ", 1)]
+        part = part[part.index("**IPv6 для устройств"):]
         need = ["kaskadctl gw v6 off --yes", "kaskadctl gw v6 show", "/etc/kaskad/gw/" + v6sys.RECORD, v6sys.SYSCTL_FILE,
                 "%s/*.network.d/%s" % (v6sys.NETWORK_DIR, v6sys.DROPIN), v6sys.FORWARDING, "accept_ra",
                 "Не ставьте вслепую `forwarding=0`", "--comment " + compat.COMMENT + " ", compat.COMMENT_IN,

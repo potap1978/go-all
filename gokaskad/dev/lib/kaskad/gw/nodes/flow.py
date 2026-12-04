@@ -43,6 +43,15 @@ TIMEOUTS = {"version": 30, "info": 30, "pkg-begin": 30, "pkg-put": 60, "pkg-veri
             "caps": 130, "user-add": 130, "user-del": 130}     # kaskad-node 1.1.0 waits for goInstaller ≤ 120 s
 # (install-rollback: the mediator gives the rollback ≤ 900 s, then — 1.2.0, Н-122 — the images ≤ 60 s more)
 DEFAULT_DNS = ["1.1.1.1", "1.0.0.1"]   # the default of goAmnezia (lib/export.sh GA_EXPORT_DNS_DEFAULT)
+# Owner 17.11: a new goAmnezia Pro exit node gets AmneziaWG 3.1 (was awg2 / 2.0) — the panel window, the wizard and
+# ``gw exit-node add`` without --ga-profile. Only the choice of a new installation: nodes that stand keep their profiles
+# (their exits are in the pool already; «Добавить выход» / «Взять выходы» ask the node what it has, manage.PROFILES).
+DEFAULT_GA_PROFILE = ("awg3", "3.1")
+
+
+def default_ga_profile(port):
+    """The one profile of goAmnezia Pro a new node gets when the person named none (К3.4a: awg3 with line 3.1)."""
+    return {"profile": DEFAULT_GA_PROFILE[0], "line": DEFAULT_GA_PROFILE[1], "port": port, "preset": "default"}
 OS_OK = {"ubuntu": (24, 4), "debian": (12, 0)}
 
 OPS = ("user-add", "user-del")      # Н-75: the actions on a product that stands (``detail.op`` of their refusals)
@@ -994,7 +1003,7 @@ def wanted_products(opts, info, iid, families):
             profiles = opts.get("ga_profiles") or []
             if not profiles:
                 port = 443 if ("udp", 443) not in busy_ports(info) else free_port(info, taken, proto="udp")
-                profiles = [{"profile": "awg2", "line": "2.0", "port": port, "preset": "default"}]
+                profiles = [default_ga_profile(port)]
             for pr in profiles:
                 taken.add(("udp", pr["port"]))
             p = dict(common, mode=mode, profiles=profiles, dns=opts.get("ga_dns") or list(DEFAULT_DNS))

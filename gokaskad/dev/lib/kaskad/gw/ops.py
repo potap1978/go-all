@@ -47,7 +47,7 @@ from ..i18n import get_lang, retr, saved_lang, tr, trn
 from ..rules import rfgate
 from ..rules import store as rules_store
 from ..rules import timer as rules_timer
-from . import addr, awgengine, collect, dns, exits, exitsubs, gate, hooks, live, model, net, policy, registry, rev, xray
+from . import addr, awgengine, collect, dns, exits, exitsubs, gate, hooks, live, model, ndp, net, policy, registry, rev, xray
 from . import cfg, ugroups
 from . import templates as tpls
 from ..vendor import awgkeys
@@ -55,7 +55,7 @@ from . import mtu as gwmtu
 from . import sys as gsys
 from .probe import unit as probe_unit
 
-GW_MODULES = ("nft_tproxy", "nf_tproxy_ipv4", "dummy")
+GW_MODULES = ("nft_tproxy", "nf_tproxy_ipv4", "nft_fib_ipv4", "nft_fib_ipv6", "nft_fib_inet", "dummy")
 CONNTRACK_PACKAGE = "conntrack"         # conntrack(8): the watchdog forgets connections made without the gw part
 RANDOM_PORTS = (20000, 60000)
 NET_UNIT = "kaskad-net.service"
@@ -329,6 +329,10 @@ def _apply(st, sec, runner, probe=True, pre=None, owner=True):
         rules_timer.kick(runner)
     except KaskadError as e:
         _warn(res, tr("gw_ops.warn.rules_timer", err=e))
+    try:
+        res["ndp"] = ndp.reconcile(runner)
+    except (KaskadError, OSError, ValueError) as e:
+        _warn(res, str(e))
     return res
 
 
@@ -641,6 +645,7 @@ def _stop_services(runner):
         runner.run(["systemctl", "disable", "--now", collect.UNIT])
         out["collect"] = True
     out["rules_timer"] = rules_timer.stop(runner)         # the lists stay in /var/lib/kaskad/rules
+    out["ndp"] = ndp.ensure_off(runner, restore_sysctl=True, drop_runtime=True)
     return out
 
 
@@ -5699,6 +5704,7 @@ def status(runner):
     if failed:
         doc["problems"].append({"kind": "xray_after", "detail": failed, "repaired": False})
     doc["mtu"] = gwmtu.view(st, gwmtu.read_nic())
+    doc["ndp"] = ndp.status_doc(runner)
     return doc
 
 
@@ -5881,7 +5887,7 @@ def _rules_kernel(st, live, repair):
     return [{"kind": "gw_rules", "detail": text, "repaired": False}] if text else []
 
 
-def check(st, runner, repair=False, log=None):
+def check(st, runner, repair=False, log=None, ndp_cached=None, ndp_probe=None):
     """The gateway part of the watchdog (``net check`` calls it when the gateway is on): routing (the kill
     switch first), ip6 table, compat-in, then — not during boot — services, inbounds and the exits (only if
     the collector is not running). Returns problems ``{"kind", "detail", "repaired", "error"?}``. The table
@@ -5985,6 +5991,8 @@ def check(st, runner, repair=False, log=None):
     from .inbounds import accel as ppp_engine               # F2: PPP modules of the running kernel (no repair)
     probs.extend(ppp_engine.module_problems(st, runner, repair, log))
     probs.extend(gsys.stale_check(runner, repair, log))      # F2: our daemons on a binary apt replaced
+    use_ndp_cache = bool(repair) if ndp_cached is None else bool(ndp_cached)
+    probs.extend(ndp.check(st, runner, repair=repair, log=log, cached=use_ndp_cache, probe_res=ndp_probe))
     for kind in model.enabled_kinds(st):
         ad = registry.get(kind)
         if ad is None:
@@ -6418,7 +6426,7 @@ def hy2_show(runner, st=None):
     return out
 
 
-CORE_UNITS = (xray.UNIT, dns.UNIT, collect.UNIT) + rules_timer.UNITS
+CORE_UNITS = (xray.UNIT, dns.UNIT, collect.UNIT, ndp.UNIT) + rules_timer.UNITS
 _KEEP_SECRET = "dev.%s.password"
 
 
@@ -6542,6 +6550,7 @@ def purge(runner, users=False):
     _, got = _step(res, tr("gw_ops.purge.masks"), lambda: _unmask_packages(runner))   # packages.json is in gw_dir
     res["unmasked"] = got or []
     _, probe_gone = _step(res, tr("gw_probe.purge.units"), lambda: probe_unit.remove(runner))   # T6 (§5.7)
+    _step(res, tr("gw_ndp.purge"), lambda: ndp.ensure_off(runner, restore_sysctl=True, drop_runtime=True))
     _, got = _step(res, tr("gw_ops.purge.services"), lambda: _remove_units(runner))
     res["units"] = (probe_gone or []) + (got or [])
     _, got = _step(res, tr("gw_ops.purge.gates"), lambda: gate.remove_all(runner))

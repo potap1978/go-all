@@ -34,6 +34,8 @@ class UnitsTest(RootCase):
         net = directives(texts["kaskad-net.service"])
         nft_file = paths.nft_file()
         ctl = paths.kaskadctl()
+        self.assertEqual(net["ExecStartPre"],
+                         ["-/sbin/modprobe -a -q %s" % " ".join(units.BOOT_MODULES)])
         self.assertEqual(net["ExecStart"], ["/usr/sbin/nft -f %s" % nft_file])        # nft from runner.which
         self.assertEqual(net["ExecStartPost"], ["-%s net check --repair --quiet" % ctl])
         self.assertEqual(net["ExecStop"], ["-%s net save-counters --quiet" % ctl])
@@ -54,6 +56,8 @@ class UnitsTest(RootCase):
         self.assertEqual((timer["OnBootSec"], timer["OnUnitActiveSec"]), (["2min"], ["1min"]))
         self.assertEqual(timer["WantedBy"], ["timers.target"])
         self.assertIn("ExecStart=/usr/sbin/nft", units.unit_texts(FakeRunner())[units.NET_UNIT])   # fallback path
+        self.assertIn("ExecStartPre=-/usr/sbin/modprobe -a -q ",
+                      units.unit_texts(FakeRunner(binaries=["modprobe"]))[units.NET_UNIT])
 
     def test_install_writes_enables_and_is_idempotent(self):
         res = units.install(self.w.runner)

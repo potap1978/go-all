@@ -108,8 +108,9 @@ def progress(root, o, step, index, state="running"):
 # The scenario: "installed": {id: {"version", "mode", "caps": [...]}} (what stands; goInstaller 1.3.2), "gi_old": true
 # (goInstaller 1.3.1: no caps), "extra_addrs": [...] (more public addresses of the node), "docker_old": true (goAmnezia
 # Pro: no second IPv6), "uadd": "<code>" / "udel": "<code>" (the product refuses; "detail": {...}), "profiles": [...]
-# (the profiles of goAmnezia Pro switched on; ["awg2"] if not said: a user may name one, none — the first of awg1, awg2,
-# awg3; one off — E_UNSUPPORTED feature:profile-<p> before any change, as goAmnezia 1.0.14), "disabled": [names or
+# (the profiles of goAmnezia Pro switched on; if not said — those its installation by key put (<root>/.gi-profiles.json,
+# as the product: the profiles it installed are on), else ["awg2"] (a product put by hand): a user may name one, none —
+# the first of awg1, awg2, awg3; one off — E_UNSUPPORTED feature:profile-<p> before any change, as goAmnezia 1.0.14), "disabled": [names or
 # profiles] (those users are off in the product — E_NOT_ALLOWED disabled). The users the products hold — <root>/.gi-users.json {id: {name:
 # {"family", "addr"}}}; a rollback takes the products away.
 
@@ -129,6 +130,17 @@ def _state(sc):
 def _save(path, st):
     with open(path, "w") as f:
         json.dump(st, f)
+
+
+def _profiles_on(sc):
+    """The profiles of goAmnezia Pro switched on: the scenario's, else those of its installation by key, else awg2."""
+    if sc.get("profiles"):
+        return list(sc["profiles"])
+    try:
+        with open(sc.get("root", "") + "/.gi-profiles.json") as f:
+            return list(json.load(f)) or ["awg2"]
+    except (OSError, ValueError):
+        return ["awg2"]
 
 
 def _installed(sc):
@@ -206,7 +218,7 @@ def user(sc, verb, pid):
             return _urefuse("E_UNSUPPORTED", {"product": pid, "what": "feature:addr6"}, {"exits": []})
         pr = None
         if pid == "goamnezia":
-            on = list(sc.get("profiles") or ["awg2"])
+            on = _profiles_on(sc)
             pr = u.get("profile") or next((x for x in ("awg1", "awg2", "awg3") if x in on), None)
             if pr not in on:
                 return _urefuse("E_UNSUPPORTED", {"product": pid, "what": "feature:profile" + ("-" + pr if pr else "")},
@@ -307,6 +319,9 @@ def main():
         sh = {"scan": o["shield"]["scan"], "vk": o["shield"]["vk"], "allow": o["shield"]["allow"]}
         res = top(o, "ok", "OK", {}, not rep, prods, sh, replayed=rep)
         rc = 0
+        for p in o["products"]:
+            if p["id"] == "goamnezia" and root:                # the profiles it installed are on (user-add)
+                _save(root + "/.gi-profiles.json", [x["profile"] for x in p["profiles"]])
     progress(root, o, "finish", 5, "done")
     tmp = rf + ".tmp"
     with open(tmp, "w") as f:

@@ -204,12 +204,15 @@ def outbound(ob, e):
 
 
 def family_of(e):
-    """4 | 6 — the family of the connections of the exit: 6 when the address of its server is IPv6."""
+    """4 | 6 — the family of the connections of the exit: 6 for an IPv6 literal or an AAAA-only foreign exit server."""
     host, _ = exits.outbound_server((e or {}).get("outbound") if isinstance(e, dict) else None)
     try:
         return 6 if ipaddress.ip_address(str(host or "").strip("[]")).version == 6 else 4
     except ValueError:
-        return 4                                        # a name: the parser resolves it with ForceIPv4
+        if isinstance(e, dict) and exits.role_of(e) == "abroad" and exits.is_xray(e):
+            if exits.server_family(host) == 6:
+                return 6
+        return 4                                        # dual-stack, A-only, or offline/unresolvable: stays ForceIPv4
 
 
 def key_of(e):

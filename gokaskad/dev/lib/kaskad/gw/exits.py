@@ -411,6 +411,67 @@ def outbound_server(ob):
     return None, None
 
 
+_HOST_FAM_TTL = 120
+_HOST_FAM_NEG_TTL = 20
+_HOST_FAM_MAX = 256
+_HOST_FAM_LOCK = threading.Lock()
+_HOST_FAM = {}          # host.lower() -> (monotonic_at, resolve_fn, addrinfo_fn, fam)
+
+
+def _resolve_host(host):
+    return socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+
+
+def server_family(host, timeout=0.35):
+    """4 | 6 | None — IP family of an exit's server: IP literal version directly, or bounded DNS probe returning 6 only
+    for AAAA-only hostnames (dual-stack and A-only return 4; invalid IDNA/unresolvable/timeout return None)."""
+    h = str(host or "").strip().strip("[]").rstrip(".")
+    if not h:
+        return None
+    try:
+        return ipaddress.ip_address(h).version
+    except ValueError:
+        pass
+    try:
+        h.encode("idna")
+    except (UnicodeError, ValueError):
+        return None
+    key = h.lower()
+    now = time.monotonic()
+    fn = _resolve_host
+    ga = socket.getaddrinfo
+    with _HOST_FAM_LOCK:
+        cached = _HOST_FAM.get(key)
+        if cached and cached[1] is fn and cached[2] is ga:
+            ttl = _HOST_FAM_TTL if cached[3] in (4, 6) else _HOST_FAM_NEG_TTL
+            if now - cached[0] < ttl:
+                return cached[3]
+    out = [None]
+    done = threading.Event()
+
+    def run():
+        try:
+            rows = fn(h)
+            fams = set(r[0] for r in rows if r and r[0] in (socket.AF_INET, socket.AF_INET6))
+            if socket.AF_INET in fams:
+                out[0] = 4
+            elif socket.AF_INET6 in fams:
+                out[0] = 6
+        except (OSError, UnicodeError, ValueError):
+            pass
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    done.wait(timeout)
+    fam = out[0]
+    with _HOST_FAM_LOCK:
+        if len(_HOST_FAM) >= _HOST_FAM_MAX:
+            _HOST_FAM.clear()
+        _HOST_FAM[key] = (time.monotonic(), fn, ga, fam)
+    return fam
+
+
 def tproxy_tag(eid):
     """Tag of the xray inbound of one VLESS exit (its own TPROXY port)."""
     return "tproxy-" + eid

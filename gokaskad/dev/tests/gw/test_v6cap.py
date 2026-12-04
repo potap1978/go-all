@@ -24,6 +24,7 @@ import unittest
 import unittest.mock
 
 from kaskad import i18n, paths
+from tests.fakes_gw import norm_ru_plain
 from tests.gw.ppp_case import INBOUNDS, PppCase, ike_sa
 from tests.gw.tunnel_case import GwCase, device, gw_state
 from tests.helpers import RootCase
@@ -679,8 +680,8 @@ class Cap6Test(NetCase):
         if old is None:
             self.skipTest("no git history: %s is not here" % REL_3_3_7_15)
         for st in (self.scenario(save=False), self.with_kinds(ocserv=False, ikev2=False)):
-            self.assertEqual(net._Section().full_extra(st), old._Section().full_extra(st))
-            self.assertEqual(net._Section().update_lines(st, None), old._Section().update_lines(st, None))
+            self.assertEqual(norm_ru_plain(net._Section().full_extra(st)), old._Section().full_extra(st))
+            self.assertEqual(norm_ru_plain(net._Section().update_lines(st, None)), old._Section().update_lines(st, None))
         st = self.with_kinds(ocserv=True, ikev2=True)
         no_ipv6("default")
         self.assertEqual(net._Section().full_extra(st), old._Section().full_extra(st))

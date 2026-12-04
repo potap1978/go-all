@@ -522,14 +522,15 @@ class PartUTest(NodesWebCase):
         self.assertEqual(r.status, 200, r)
         doc = r.json()
         # Н-92: «have» — по продукту (профиль по умолчанию) и по «goamnezia:<профиль>»; профили — те, что включены на ноде
+        # (владелец 17.11: окно ставит AmneziaWG 3.1 — awg3)
         self.assertEqual([(a["addr"], a["have"]) for a in doc["addrs"]],
-                         [(nw.HOST, {"goamnezia": True, "goamnezia:awg2": True}),
-                          (nw.ADDR6, {"goamnezia": False, "goamnezia:awg2": False}),
-                          (self.V4B, {"goamnezia": False, "goamnezia:awg2": False})])
-        self.assertEqual(doc["products"], [{"id": "goamnezia", "version": "1.0.14", "can": True, "profiles": ["awg2"]}])
-        r = self.call("POST", u + "/exits", {"product": "goamnezia", "addr": self.V4B, "profile": "awg3"})
-        self.assertEqual((r.status, r.json()["code"]), (409, "E_UNSUPPORTED"))      # 3.1 не включён на ноде
-        self.assertIn("Профиль awg3", r.json()["error"])
+                         [(nw.HOST, {"goamnezia": True, "goamnezia:awg3": True}),
+                          (nw.ADDR6, {"goamnezia": False, "goamnezia:awg3": False}),
+                          (self.V4B, {"goamnezia": False, "goamnezia:awg3": False})])
+        self.assertEqual(doc["products"], [{"id": "goamnezia", "version": "1.0.14", "can": True, "profiles": ["awg3"]}])
+        r = self.call("POST", u + "/exits", {"product": "goamnezia", "addr": self.V4B, "profile": "awg2"})
+        self.assertEqual((r.status, r.json()["code"]), (409, "E_UNSUPPORTED"))      # 2.0 не включён на ноде
+        self.assertIn("Профиль awg2", r.json()["error"])
         r = self.call("POST", u + "/exits", {"product": "goamnezia", "addr": self.V4B})
         self.assertEqual(r.status, 200, r)
         doc = r.json()

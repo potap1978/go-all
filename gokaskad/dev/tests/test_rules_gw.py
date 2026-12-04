@@ -69,27 +69,27 @@ class KernelTest(RulesGwCase):
         st = self.ru_state(forwards=[F443])
         self.w.users.uids[net.XRAY_USER] = 990
         text = nft.render_full(st)
-        self.golden("gw_rules_concat.nft", text)
+        self.golden("gw_rules_plain.nft", text)
         lines = [ln.strip() for ln in text.splitlines()]
         pre = dict(net.rules(st))["gw_pre"]
         # after the route mark, before the ct mark and TPROXY — exactly where the 3.1 placeholder stood
         i = pre.index("meta mark set ip saddr map @gw_route")
         self.assertEqual(pre[i + 1:i + 5], [
             "meta mark 0x2fe meta mark set 0x2ff",       # B1 (SEC-s1-t45 С-1): the guard of 0x2fe, always, before Russia
-            "ip saddr @gw_rd ip daddr . ip protocol @gw_ru ip daddr != @gw_force meta mark set 0x201",
+            "ip saddr @gw_rd ip daddr @gw_ru ip daddr != @gw_force meta mark set 0x201",
             "ip saddr @gw_rd ip daddr @gw_ru_dns ip daddr != @gw_force meta mark set 0x201",
             "ct mark set meta mark or 0x4b000000"])          # stage 1 (§2.3, Б1): no «meta mark != 0x2ff»
         self.assertIn("elements = { 10.77.1.10, 10.77.1.12 }", lines)          # gw_rd: the devices of «Мама»
+        self.assertIn("\t\tauto-merge\n", text)
         # the boot file never carries the ranges nor their version: load_ru fills them on its own
         self.assertNotIn(self.RANGES_IN, text)
         self.assertNotIn("add element ip kaskad gw_ru_ver", text)
         self.assertEqual(self.w.nft.run_script(text, False)[0], 0)
-        with mock.patch.object(net, "RU_FORM", "plain"):
+        with mock.patch.object(net, "RU_FORM", "concat"):
             text = nft.render_full(st)
-            self.golden("gw_rules_plain.nft", text)
-            self.assertIn("ip saddr @gw_rd ip daddr @gw_ru ip daddr != @gw_force meta mark set 0x201",
+            self.golden("gw_rules_concat.nft", text)
+            self.assertIn("ip saddr @gw_rd ip daddr . meta l4proto @gw_ru ip daddr != @gw_force meta mark set 0x201",
                           [ln.strip() for ln in text.splitlines()])
-            self.assertIn("\t\tauto-merge\n", text)
             self.assertEqual(self.w.nft.run_script(text, False)[0], 0)
 
     def test_no_apply_ever_sends_or_dry_runs_the_ranges(self):
@@ -126,7 +126,7 @@ class KernelTest(RulesGwCase):
         # new lists: loaded again (by the update or the load timer), the old version is replaced
         seed_small(ranges=("2.26.8.0/24", "93.158.0.0/16"))
         self.assertEqual(rapply.ensure_kernel(self.w.runner, state.load())["action"], "loaded")
-        self.assertEqual(sorted(self.w.nft.elements("gw_ru")), ["2.26.8.0/24 . 0-255", "93.158.0.0/16 . 0-255"])
+        self.assertEqual(sorted(self.w.nft.elements("gw_ru")), ["2.26.8.0/24", "93.158.0.0/16"])
         self.assertNotEqual(self.w.nft.elements("gw_ru_ver"), ver)
 
     def test_a_failed_load_waits_logs_once_and_the_gateway_lives(self):
@@ -215,28 +215,35 @@ class KernelTest(RulesGwCase):
 
     def test_migration_from_the_plain_gw_ru_of_31_and_back(self):
         st = self.scenario()
-        with mock.patch.object(net, "RU_FORM", "plain"):
-            nft.apply(st, self.w.runner)                         # a 3.1-like table: plain gw_ru, no lists
-        self.assertEqual(self.w.nft.table()["sets"]["gw_ru"]["type"], "ipv4_addr")
+        with mock.patch.object(net, "RU_FORM", "concat"):
+            nft.apply(st, self.w.runner)                         # a 3.3.7.x-like table: concat gw_ru
+        self.assertEqual(self.w.nft.table()["sets"]["gw_ru"]["type"], "ipv4_addr . inet_proto")
+        # Also simulate a live gw_edge chain referencing @gw_ru (multi-IP node upgrade: gw_edge must flush before delete set)
+        rc, _, err = self.w.nft.run_script(
+            'add chain ip kaskad gw_edge { type filter hook prerouting priority -149; policy accept; }\n'
+            'add rule ip kaskad gw_edge iifname != "kgw-*" ct direction original ip saddr . meta l4proto @gw_ru\n',
+            True)
+        self.assertEqual(rc, 0, err)
         seed_small()
         nft.apply(state.load(), self.w.runner)
         script = self.w.nft.applied[-1]
-        self.assertIn("delete set ip kaskad gw_ru\nadd set ip kaskad gw_ru { type ipv4_addr . inet_proto; "
-                      "flags interval; }\nflush set ip kaskad gw_ru_ver", script)
+        self.assertIn("delete set ip kaskad gw_ru\nadd set ip kaskad gw_ru { type ipv4_addr; "
+                      "flags interval; auto-merge; }\nflush set ip kaskad gw_ru_ver", script)
         self.assertLess(script.index("flush chain ip kaskad gw_pre"), script.index("delete set ip kaskad gw_ru"))
+        self.assertLess(script.index("flush chain ip kaskad gw_edge"), script.index("delete set ip kaskad gw_ru"))
         self.assertNotIn(self.RANGES_IN, script)
-        self.assertEqual(self.w.nft.table()["sets"]["gw_ru"]["type"], "ipv4_addr . inet_proto")
+        self.assertEqual(self.w.nft.table()["sets"]["gw_ru"]["type"], "ipv4_addr")
         self.assertEqual(nft.verify(state.load(), nft.read_live(self.w.runner)), [])
         self.assertEqual(rapply.ensure_kernel(self.w.runner, state.load())["action"], "loaded")
-        self.assertEqual(len(self.w.nft.elements("gw_ru")), 3)
-        with mock.patch.object(net, "RU_FORM", "plain"):
+        self.assertEqual(self.w.nft.elements("gw_ru"), ["2.26.8.0/24", "5.8.0.0-5.8.2.255", "77.88.0.0/23"])
+        with mock.patch.object(net, "RU_FORM", "concat"):
             probs = nft.verify(state.load(), nft.read_live(self.w.runner))
             self.assertTrue(any("другого вида" in p for p in probs), probs)
             nft.apply(state.load(), self.w.runner)                  # the type changes, the version goes with it
             self.assertEqual(self.w.nft.elements("gw_ru"), [])
             self.assertEqual(self.w.nft.elements("gw_ru_ver"), [])
             self.assertEqual(rapply.ensure_kernel(self.w.runner, state.load())["action"], "loaded")
-            self.assertEqual(self.w.nft.elements("gw_ru"), ["2.26.8.0/24", "5.8.0.0-5.8.2.255", "77.88.0.0/23"])
+            self.assertEqual(len(self.w.nft.elements("gw_ru")), 3)
             self.assertEqual(nft.verify(state.load(), nft.read_live(self.w.runner)), [])
 
     def test_type_and_version_are_read_without_guessing(self):
@@ -338,9 +345,30 @@ class KernelTest(RulesGwCase):
         ok, err = net.probe(self.w.runner)
         self.assertTrue(ok, err)
         script = self.w.nft.checked[-1]
-        self.assertIn("add element ip kaskad_gwprobe gw_ru { 192.0.2.0/24 . 0-255, 198.51.100.0-198.51.100.99 . 0-255 }",
+        self.assertIn("add element ip kaskad_gwprobe gw_ru { 192.0.2.0/24, 198.51.100.0-198.51.100.99 }",
                       script)
         self.assertIn("add element ip kaskad_gwprobe gw_force { 203.0.113.1 }", script)
+
+    def test_151_forbid_pipapo_full_stack(self):
+        """With forbid_pipapo=True (Ubuntu 6.8.0-151 / 7.0.0-44), net.probe, gw/mip rules with port ranges, nft.apply,
+        ensure_kernel, and v6net.probe_text all succeed without Operation not supported."""
+        from kaskad.gw import mip, v6net
+        self.w.nft.forbid_pipapo = True
+        ok, err = net.probe(self.w.runner)
+        self.assertTrue(ok, err)
+        ok6, err6 = v6net.probe6(self.w.runner)
+        self.assertTrue(ok6, err6)
+        st = self.ru_state(forwards=[F443])
+        st["gateway"]["addresses"] = {"in": {"*": ["203.0.113.10"]}, "in6": {"*": ["2001:db8:10::5"]}}
+        state.save(st)
+        with mock.patch.object(mip, "in_plan", lambda s: {"addrs": ["203.0.113.10"],
+                                                          "ports": [("tcp", 443, 443), ("udp", 20000, 20099)]}), \
+                mock.patch.object(mip, "inbound_ports", lambda s, env=None: [
+                    ("tcp", 443, 443), ("udp", 20000, 20099), ("udp", 51820, 51820)]):
+            nft.apply(state.load(), self.w.runner)
+        res = rapply.ensure_kernel(self.w.runner, state.load())
+        self.assertEqual(res["action"], "loaded")
+        self.assertEqual(len(self.w.nft.elements("gw_ru")), 3)
 
 
 class DnsTest(RulesGwCase):

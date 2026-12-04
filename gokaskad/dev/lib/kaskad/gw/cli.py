@@ -100,7 +100,7 @@ import time
 from .. import errors, qr, state, sysrun, util
 from ..cli import add_json_flag, emit
 from ..i18n import fmt_datetime, fmt_num, lower_first, tr, trn
-from . import awgengine, awgkmod, collect, exits, exitsubs, hooks, model, ops, pending, rename
+from . import awgengine, awgkmod, collect, exits, exitsubs, hooks, model, ndp, ops, pending, rename
 from . import mtu as gwmtu
 
 _now = time.time                    # tests patch it
@@ -261,6 +261,8 @@ def cmd_status(args):
         lines.append("  %s" % doc["dns"]["note"])
     lines.append("xray: %s" % (tr("gw_cli.state.not_needed") if doc["xray"].get("needed") is False
                                else _active_text(doc["xray"]["active"])))
+    if isinstance(doc.get("ndp"), dict) and doc["ndp"].get("detail"):
+        lines.append(doc["ndp"]["detail"])
     if doc.get("rules"):
         lines.append(tr("gw_cli.status.rules", line=doc["rules"].get("line", "")))
     for p in doc.get("problems") or []:
@@ -404,13 +406,15 @@ def cmd_apply(args):
 
 def cmd_check(args):
     runner = _r()
+    pre_probe = None
     if args.repair:
+        pre_probe = ndp.probe()
         with state.locked():
             st = state.load()
-            probs = ops.check(st, runner, repair=True)
+            probs = ops.check(st, runner, repair=True, ndp_probe=pre_probe)
     else:
         st = state.load()
-        probs = ops.check(st, runner, repair=False)
+        probs = ops.check(st, runner, repair=False, ndp_cached=False)
         # «нет интернета у устройств» — то же правило, что красная строка меню 17; не чинится само, поэтому только
         # в проверке без --repair (сторож с --repair не будет каждую минуту писать «не исправлено»)
         try:
@@ -420,7 +424,11 @@ def cmd_check(args):
         if dead:
             probs.append(dead)
     ok = all(p["repaired"] for p in probs) if args.repair else not probs
-    doc = {"ok": ok, "problems": probs}
+    if model.enabled(st) and st.get("engine") == "nft":
+        ndp_doc = ndp.status_doc(runner)
+    else:
+        ndp_doc = ndp.probe_status(runner, probe_fn=(lambda: pre_probe) if pre_probe is not None else None)
+    doc = {"ok": ok, "problems": probs, "ndp": ndp_doc}
     if args.json:
         emit(args, doc)
     elif args.quiet:
@@ -439,6 +447,9 @@ def cmd_check(args):
                     mark = tr("gw_cli.check.repaired") if p["repaired"] else tr(
                         "gw_cli.check.not_repaired", error=(": %s" % p["error"]) if p.get("error") else "")
                 lines.append("  • %s%s" % (p["detail"], mark))
+        if isinstance(ndp_doc, dict) and ndp_doc.get("state") not in (None, "absent", "unknown") \
+                and ndp_doc.get("detail"):
+            lines.append(ndp_doc["detail"])
         emit(args, doc, lines)
     return errors.OK if ok else errors.ERROR
 

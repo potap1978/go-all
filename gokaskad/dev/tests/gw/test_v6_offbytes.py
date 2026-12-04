@@ -83,26 +83,27 @@ class OffBytesTest(V6Case):
         from kaskad.gw import v6net
         self.ext_off(name)
         self.assertFalse(v6net.on(st), name)
-        new_full = nft.render_full(st)
-        with self.old_sections():
-            old_full = nft.render_full(st)
-        if capture:
-            self.assertEqual(new_full.count(OLD_DNS), 0, name)
-            self.assertEqual(old_full.count(OLD_DNS), 1, name)
-            old_full = old_full.replace("\t\t%s\n" % OLD_DNS, "")
-        self.assertEqual(new_full, old_full, name)
-        nft.apply(st, self.w.runner)
-        live = nft.read_live(self.w.runner)
-        new_up = nft.render_update(st, copy.deepcopy(live), {"runner": self.w.runner})
-        with self.old_sections():
-            old_up = nft.render_update(st, copy.deepcopy(live), {"runner": self.w.runner})
-        if capture:
-            old_up = old_up.replace("add rule ip6 kaskad6 gw_cap6 %s\n" % OLD_DNS, "")
-        self.assertEqual(new_up, old_up, name)
-        self.assertNotIn("gw_aaaa", new_up + new_full)
-        self.assertNotIn("gw_tun6", new_up + new_full)
-        # the rules of ip kaskad, gw_dns, the capture, the script of the map
-        self.assertEqual(net.rules(st), OLD.rules(st), name)
+        with mock.patch.object(net, "RU_FORM", "concat"):
+            new_full = nft.render_full(st)
+            with self.old_sections():
+                old_full = nft.render_full(st)
+            if capture:
+                self.assertEqual(new_full.count(OLD_DNS), 0, name)
+                self.assertEqual(old_full.count(OLD_DNS), 1, name)
+                old_full = old_full.replace("\t\t%s\n" % OLD_DNS, "")
+            self.assertEqual(new_full, old_full, name)
+            nft.apply(st, self.w.runner)
+            live = nft.read_live(self.w.runner)
+            new_up = nft.render_update(st, copy.deepcopy(live), {"runner": self.w.runner})
+            with self.old_sections():
+                old_up = nft.render_update(st, copy.deepcopy(live), {"runner": self.w.runner})
+            if capture:
+                old_up = old_up.replace("add rule ip6 kaskad6 gw_cap6 %s\n" % OLD_DNS, "")
+            self.assertEqual(new_up, old_up, name)
+            self.assertNotIn("gw_aaaa", new_up + new_full)
+            self.assertNotIn("gw_tun6", new_up + new_full)
+            # the rules of ip kaskad, gw_dns, the capture, the script of the map
+            self.assertEqual(net.rules(st), OLD.rules(st), name)
         self.assertEqual(net.dns_dnat_rules(st), OLD.dns_dnat_rules(st), name)
         self.assertEqual(net.cap6_from(st), OLD.cap6_from(st), name)
         self.assertEqual(net.cap6_rules(st), [r for r in OLD.cap6_rules(st) if r != OLD_DNS], name)

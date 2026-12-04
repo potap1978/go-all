@@ -147,7 +147,7 @@ _GW_RULES = [
     (r"^meta mark 0 meta mark set %s$" % _HEX,
      lambda g: ([_m(_MMARK, 0), {"mangle": {"key": _MMARK, "value": _hx(g[0])}}], [])),
     # wave 3, Russia directly (kaskad/gw/net.py ru_rules): concatenated and plain gw_ru, and gw_ru_dns
-    (r"^ip saddr @(\w+) ip daddr (?:\. meta l4proto|\. ip protocol) @(\w+) ip daddr != @(\w+) meta mark != %s meta mark set %s$"
+    (r"^ip saddr @(\w+) ip daddr \. meta l4proto @(\w+) ip daddr != @(\w+) meta mark != %s meta mark set %s$"
      % (_HEX, _HEX),
      lambda g: ([_m(_SADDR, "@" + g[0]), _m({"concat": [_DADDR, _L4]}, "@" + g[1]), _m(_DADDR, "@" + g[2], "!="),
                  _m(_MMARK, _hx(g[3]), "!="), {"mangle": {"key": _MMARK, "value": _hx(g[4])}}], [g[0], g[1], g[2]])),
@@ -155,14 +155,14 @@ _GW_RULES = [
      lambda g: ([_m(_SADDR, "@" + g[0]), _m(_DADDR, "@" + g[1]), _m(_DADDR, "@" + g[2], "!="),
                  _m(_MMARK, _hx(g[3]), "!="), {"mangle": {"key": _MMARK, "value": _hx(g[4])}}], [g[0], g[1], g[2]])),
     # stage 1 (§2.3, Б1): no ``meta mark != 0x2ff`` — a device blocked by choice is never in gw_rd
-    (r"^ip saddr @(\w+) ip daddr (?:\. meta l4proto|\. ip protocol) @(\w+) ip daddr != @(\w+) meta mark set %s$" % _HEX,
+    (r"^ip saddr @(\w+) ip daddr \. meta l4proto @(\w+) ip daddr != @(\w+) meta mark set %s$" % _HEX,
      lambda g: ([_m(_SADDR, "@" + g[0]), _m({"concat": [_DADDR, _L4]}, "@" + g[1]), _m(_DADDR, "@" + g[2], "!="),
                  {"mangle": {"key": _MMARK, "value": _hx(g[3])}}], [g[0], g[1], g[2]])),
     (r"^ip saddr @(\w+) ip daddr @(\w+) ip daddr != @(\w+) meta mark set %s$" % _HEX,
      lambda g: ([_m(_SADDR, "@" + g[0]), _m(_DADDR, "@" + g[1]), _m(_DADDR, "@" + g[2], "!="),
                  {"mangle": {"key": _MMARK, "value": _hx(g[3])}}], [g[0], g[1], g[2]])),
     # T15 Q2 (SPEC-groups §3): Russia through the Russian group — the mark of gw_rx (kaskad/gw/net.py rx_rules)
-    (r"^ip daddr (?:\. meta l4proto|\. ip protocol) @(\w+) ip daddr != @(\w+) meta mark set ip saddr map @(\w+)$",
+    (r"^ip daddr \. meta l4proto @(\w+) ip daddr != @(\w+) meta mark set ip saddr map @(\w+)$",
      lambda g: ([_m({"concat": [_DADDR, _L4]}, "@" + g[0]), _m(_DADDR, "@" + g[1], "!="),
                  {"mangle": {"key": _MMARK, "value": {"map": {"key": _SADDR, "data": "@" + g[2]}}}}],
                 [g[0], g[1], g[2]])),
@@ -221,8 +221,16 @@ _GW_RULES = [
     (r'^ip saddr @(\w+) oifname != "lo" ip daddr != @(\w+) masquerade$',
      lambda g: ([_m(_SADDR, "@" + g[0]), _m({"meta": {"key": "oifname"}}, "lo", "!="),
                  _m(_DADDR, "@" + g[1], "!="), {"masquerade": None}], [g[0], g[1]])),
-    # PLAN-multi-ip Ш3 (kaskad/gw/mip.py in_rule): the inbounds only on the chosen addresses — one rule of gw_pre
-    (r'^iifname != "([\w*.-]+)" ct direction original fib daddr type local (?:meta l4proto|ip protocol) \. th dport \{ ((?:(?:tcp|udp) \. \d+(?:-\d+)?(?:, )?)+) \}'
+    # PLAN-multi-ip Ш3 (kaskad/gw/mip.py in_rules / in_rule): per-protocol rules (151-safe) + legacy concat form
+    (r'^iifname != "([\w*.-]+)" ct direction original fib daddr type local (tcp|udp) dport \{ ((?:\d+(?:-\d+)?(?:, )?)+) \}'
+     r' ip daddr != \{ ((?:\d+\.\d+\.\d+\.\d+(?:, )?)+) \} drop$',
+     lambda g: ([_m(_IIF, g[0], "!="), _m({"ct": {"key": "direction"}}, "original"),
+                 _m({"fib": {"result": "type", "flags": ["daddr"]}}, "local"),
+                 _m({"payload": {"protocol": g[1], "field": "dport"}},
+                    {"set": [({"range": [int(lo), int(hi)]} if hi else int(lo))
+                             for lo, hi in re.findall(r"(\d+)(?:-(\d+))?", g[2])]}),
+                 _m(_DADDR, {"set": g[3].split(", ")}, "!="), {"drop": None}], [])),
+    (r'^iifname != "([\w*.-]+)" ct direction original fib daddr type local meta l4proto \. th dport \{ ((?:(?:tcp|udp) \. \d+(?:-\d+)?(?:, )?)+) \}'
      r' ip daddr != \{ ((?:\d+\.\d+\.\d+\.\d+(?:, )?)+) \} drop$',
      lambda g: ([_m(_IIF, g[0], "!="), _m({"ct": {"key": "direction"}}, "original"),
                  _m({"fib": {"result": "type", "flags": ["daddr"]}}, "local"),
@@ -230,10 +238,18 @@ _GW_RULES = [
                     {"set": [{"concat": [pr, ({"range": [int(lo), int(hi or lo)]} if hi else int(lo))]}
                              for pr, lo, hi in re.findall(r"(tcp|udp) \. (\d+)(?:-(\d+))?", g[1])]}),
                  _m(_DADDR, {"set": g[2].split(", ")}, "!="), {"drop": None}], [])),
-    # 3.3.7.15 F11 (mip.pre6_rules): «Приём» by IPv6 — the one rule of gw_pre6 of ip6 kaskad6, with the chosen IPv6 or
-    # without a list (no IPv6 takes connections); one address — a plain value in ``right``, as nft -j prints a set of
-    # one element (REV-3315-b1 П-5: net._daddr6_of reads both)
-    (r'^iifname != "lo" iifname != "([\w*.-]+)" ct direction original fib daddr type local (?:meta l4proto|ip6 nexthdr) \. th dport '
+    # 3.3.7.15 F11 (mip.pre6_rules): «Приём» by IPv6 — per-protocol rules (151-safe) + legacy concat form
+    (r'^iifname != "lo" iifname != "([\w*.-]+)" ct direction original fib daddr type local (tcp|udp) dport '
+     r'\{ ((?:\d+(?:-\d+)?(?:, )?)+) \}(?: ip6 daddr != \{ ((?:[0-9a-f:]+(?:, )?)+) \})? drop$',
+     lambda g: ([_m(_IIF, "lo", "!="), _m(_IIF, g[0], "!="), _m({"ct": {"key": "direction"}}, "original"),
+                 _m({"fib": {"result": "type", "flags": ["daddr"]}}, "local"),
+                 _m({"payload": {"protocol": g[1], "field": "dport"}},
+                    {"set": [({"range": [int(lo), int(hi)]} if hi else int(lo))
+                             for lo, hi in re.findall(r"(\d+)(?:-(\d+))?", g[2])]})]
+                + ([_m({"payload": {"protocol": "ip6", "field": "daddr"}},
+                       g[3] if ", " not in g[3] else {"set": g[3].split(", ")}, "!=")]
+                   if g[3] else []) + [{"drop": None}], [])),
+    (r'^iifname != "lo" iifname != "([\w*.-]+)" ct direction original fib daddr type local meta l4proto \. th dport '
      r'\{ ((?:(?:tcp|udp) \. \d+(?:-\d+)?(?:, )?)+) \}(?: ip6 daddr != \{ ((?:[0-9a-f:]+(?:, )?)+) \})? drop$',
      lambda g: ([_m(_IIF, "lo", "!="), _m(_IIF, g[0], "!="), _m({"ct": {"key": "direction"}}, "original"),
                  _m({"fib": {"result": "type", "flags": ["daddr"]}}, "local"),
@@ -468,13 +484,13 @@ _GW_RULES += [
                  {"tproxy": {"family": "ip6", "addr": g[3], "port": _port(g[4])}}, {"accept": None}], [])),
     (r"^meta mark set ip6 saddr map @(\w+)$",
      lambda g: ([{"mangle": {"key": _MMARK, "value": {"map": {"key": _S6, "data": "@" + g[0]}}}}], [g[0]])),
-    (r"^ip6 saddr @(\w+) ip6 daddr (?:\. meta l4proto|\. ip6 nexthdr) @(\w+) ip6 daddr != @(\w+) meta mark set %s$" % _HEX,
+    (r"^ip6 saddr @(\w+) ip6 daddr \. meta l4proto @(\w+) ip6 daddr != @(\w+) meta mark set %s$" % _HEX,
      lambda g: ([_m(_S6, "@" + g[0]), _m({"concat": [_D6, _L4]}, "@" + g[1]), _m(_D6, "@" + g[2], "!="),
                  {"mangle": {"key": _MMARK, "value": _hx(g[3])}}], [g[0], g[1], g[2]])),
     (r"^ip6 saddr @(\w+) ip6 daddr @(\w+) ip6 daddr != @(\w+) meta mark set %s$" % _HEX,
      lambda g: ([_m(_S6, "@" + g[0]), _m(_D6, "@" + g[1]), _m(_D6, "@" + g[2], "!="),
                  {"mangle": {"key": _MMARK, "value": _hx(g[3])}}], [g[0], g[1], g[2]])),
-    (r"^ip6 daddr (?:\. meta l4proto|\. ip6 nexthdr) @(\w+) ip6 daddr != @(\w+) meta mark set ip6 saddr map @(\w+)$",
+    (r"^ip6 daddr \. meta l4proto @(\w+) ip6 daddr != @(\w+) meta mark set ip6 saddr map @(\w+)$",
      lambda g: ([_m({"concat": [_D6, _L4]}, "@" + g[0]), _m(_D6, "@" + g[1], "!="),
                  {"mangle": {"key": _MMARK, "value": {"map": {"key": _S6, "data": "@" + g[2]}}}}], [g[0], g[1], g[2]])),
     (r"^ip6 daddr @(\w+) ip6 daddr != @(\w+) meta mark set ip6 saddr map @(\w+)$",
@@ -630,6 +646,11 @@ _GW_RULES += [
          _m(_MMARK, _hx(g[2])), _m({"payload": {"protocol": g[3], "field": "dport"}}, "@" + g[4]),
          {"mangle": {"key": _MMARK, "value": _hx(g[5])}}, {"dnat": {"addr": g[6], "port": _port(g[7])}}],
          _saddrs(g[0])[1] + [g[4]])),
+    # gw_edge rule referencing @gw_ru (migration test verifying flush chain gw_edge before delete set gw_ru)
+    (r'^iifname != "([\w*.-]+)" ct direction original(?: ct state established)? ip saddr(?: \. meta l4proto)? @(\w+)'
+     r'(?: ip daddr \. meta l4proto \. th dport @(\w+))?$',
+     lambda g: ([_m(_IIF, g[0], "!="), _m({"ct": {"key": "direction"}}, "original"),
+                 _m(_SADDR, "@" + g[1])], [g[1]] + ([g[2]] if g[2] else []))),
 ]
 
 _GW_RULES = [(re.compile(rx), fn) for rx, fn in _GW_RULES]
@@ -775,6 +796,7 @@ class FakeNft(object):
         self.checked = []
         self.applied = []
         self.set_listings = []                           # ``nft -j list set``: which sets were read alone
+        self.forbid_pipapo = False                       # True simulates Ubuntu 6.8.0-151 / 7.0.0-44 kernel
         self._h = 0
 
     def _fam(self, family, work=None):
@@ -886,6 +908,8 @@ class FakeNft(object):
 
     def _set(self, t, name, kind, spec):
         """spec: {"type", "map", "flags"}; existing with the same spec -> no-op, else EEXIST."""
+        if self.forbid_pipapo and " . " in (spec.get("type") or "") and "interval" in (spec.get("flags") or ()):
+            raise NftError("Could not process rule: Operation not supported")
         s = t["sets"].get(name)
         if s is not None:
             if (s["kind"], s["type"], s["map"], s["flags"]) != (kind, spec["type"], spec["map"], spec["flags"]):
@@ -1013,6 +1037,8 @@ class FakeNft(object):
             del s["elems"][key]
 
     def _add_rule(self, t, ch, text):
+        if self.forbid_pipapo and re.search(r"meta l4proto \. th dport \{[^}]*\d+-\d+", text):
+            raise NftError("Could not process rule: Operation not supported")
         expr, comment, refs = compile_rule(text)
         if refs.get("counter") and refs["counter"] not in t["counters"]:
             raise NftError(ENOENT)

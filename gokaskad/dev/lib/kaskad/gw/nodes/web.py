@@ -444,8 +444,7 @@ def what_opts(v, facts):
     out = {"products": prods, "ga_mode": ga_mode, "gv_mode": gv_mode, "domain": domain if need else None,
            "families": fams, "group": group or None, "shield": dict(sh),
            "gv_panel_port": pp if "govless" in prods else None, "gv_sub_port": sp if "govless" in prods else None,
-           "ga_profiles": [{"profile": "awg2", "line": "2.0", "port": gp, "preset": "default"}]
-           if gp is not None and "goamnezia" in prods else None,
+           "ga_profiles": [flow.default_ga_profile(gp)] if gp is not None and "goamnezia" in prods else None,
            "ga_dns": dns if "goamnezia" in prods else None, "addr4": addr4, "addr6": addr6,
            # «Поставить N выходов» is the answer to «Поставить?» and the terms are ticked (W2.0): flow.add asks neither
            "accept_terms": True, "yes": True}

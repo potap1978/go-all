@@ -21,7 +21,7 @@ import sys
 import tempfile
 import unittest
 
-from tests.fakes_gw import strip_xcount_marks, strip_xray_fence, unseal_legs, unseal_legs_text
+from tests.fakes_gw import norm_ru_plain, strip_xcount_marks, strip_xray_fence, unseal_legs, unseal_legs_text
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REV = "8582b624"                                   # 3.3.7.12 = dev = test
@@ -110,12 +110,12 @@ FENCE = 3 + 2
 
 
 def fenced(new, old):
-    """3.3.7.26 (REV-26 U-1): the fence of xray's user — the one change of nft against 3.3.7.12; the rest byte for byte.
+    """3.3.7.26 (REV-26 U-1): the fence of xray's user and plain gw_ru (-151 fix) aside; the rest byte for byte.
     -> (new, old) without it, the handles of the tables numbered by their order on both sides."""
     new, n = strip_xray_fence(new)
     old, n_old = strip_xray_fence(old)
     assert (n, n_old) == (3 * FENCE, 0), (n, n_old)
-    return new, old
+    return norm_ru_plain(new), old
 
 
 class MigrationTest(unittest.TestCase):
@@ -192,7 +192,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(sorted(r["src"] for r in g["exits"].values() if "src" in r), ["85.143.0.30"] * 2)
         with open(os.path.join(marked, "etc", "kaskad", "net", "kaskad.nft"), encoding="utf-8") as f:
             boot = f.read()
-        self.assertIn("fib daddr type local ip protocol . th dport", boot)    # the files hold the new rules
+        self.assertIn('iifname != "kgw-*" ct direction original fib daddr type local', boot)    # the files hold the new rules
         self.assertIn("snat to 85.143.0.30", boot)
         clean = marked + "-clean"                       # the same node without the new keys (ops._change of this
         shutil.copytree(marked, clean, symlinks=True)   # version also wrote gateway.mtu — 3.3.7.12 reads that one)
