@@ -10,7 +10,7 @@
 # Единственная константа версии продукта. Всё остальное (config.json, баннер,
 # metadata бэкапа, MCP serverInfo) берёт значение отсюда — в goTelegram версия
 # была продублирована в четырёх местах и трижды разъезжалась.
-GOAMNEZIA_VERSION="1.0.13"
+GOAMNEZIA_VERSION="1.0.14"
 GOAMNEZIA_NAME="goAmnezia pro"
 
 # ── Пути (контракт §1) ────────────────────────────────────────────────────────
@@ -540,7 +540,7 @@ ga_step() {
     # mktemp, а не предсказуемый /tmp/.goamnezia_spinner_err_$$: иначе локальный
     # непривилегированный пользователь подкладывает симлинк, и root пишет по нему.
     local err_file
-    err_file=$(mktemp "${TMPDIR:-/tmp}/.goamnezia_spinner_err.XXXXXXXX" 2>/dev/null) || err_file="/dev/null"
+    err_file=$(mktemp "${TMPDIR:-/tmp}/goamnezia-spinner.$$.XXXXXX" 2>/dev/null) || err_file="/dev/null"
     spinner_start "$shown" "$eta"
     "$@" >/dev/null 2>"$err_file"
     local rc=$?
@@ -957,7 +957,7 @@ apt_install() {
     apt_lock_wait || return 1
     export DEBIAN_FRONTEND=noninteractive
     local -a dpkg_opts=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
-    local err_file; err_file=$(mktemp "${TMPDIR:-/tmp}/goamnezia_apt.XXXXXXXX" 2>/dev/null) || err_file="/dev/null"
+    local err_file; err_file=$(mktemp "${TMPDIR:-/tmp}/goamnezia-apt.$$.XXXXXX" 2>/dev/null) || err_file="/dev/null"
     if ! apt-get -o DPkg::Lock::Timeout=120 install -y -qq "${dpkg_opts[@]}" "$@" >"$err_file" 2>&1 </dev/null; then
         log_dim "$(t deps_install_retry)"
         apt-get -o DPkg::Lock::Timeout=120 update -qq >/dev/null 2>&1 </dev/null || true
@@ -1653,11 +1653,23 @@ ga_secret_tmpdir() {
     printf '%s' "${TMPDIR:-/tmp}"
 }
 
-# ga_mktemp_secret [префикс] → путь нового временного файла 0600 в памяти.
+# ga_mktemp [-d] [метка] → новый временный файл (с -d — каталог) в ${TMPDIR:-/tmp}: в имени признак продукта и pid
+# процесса-хозяина — goamnezia-<метка>.<pid>.<6 знаков>. Убитая установка (kill -9) оставляет его; откат по ключу
+# находит такие по имени и снимает, когда хозяина уже нет (_gk_tmp_sweep, Н-20). Секреты — ga_mktemp_secret.
+ga_mktemp() {
+    local d="" tag
+    if [ "${1:-}" = -d ]; then d=-d; shift; fi
+    tag="${1:-tmp}"
+    [[ "$tag" =~ ^[a-z0-9_-]{1,32}$ ]] || tag=tmp
+    mktemp $d "${TMPDIR:-/tmp}/goamnezia-${tag}.$$.XXXXXX"
+}
+
+# ga_mktemp_secret [префикс] → путь нового временного файла 0600 в памяти. В имени — pid процесса-хозяина
+# (.<префикс>.<pid>.<8 знаков>): после убитой установки откат по ключу снимает такие файлы (_gk_tmp_sweep, Н-20).
 ga_mktemp_secret() {
     local dir f
     dir=$(ga_secret_tmpdir)
-    f=$(TMPDIR="$dir" mktemp "$dir/.${1:-goamnezia}.XXXXXXXX" 2>/dev/null) || return 1
+    f=$(TMPDIR="$dir" mktemp "$dir/.${1:-goamnezia}.$$.XXXXXXXX" 2>/dev/null) || return 1
     chmod 600 "$f" 2>/dev/null || true
     printf '%s' "$f"
 }
@@ -1671,7 +1683,7 @@ ga_mktemp_secret() {
 ga_mktemp_secret_dir() {
     local dir d
     dir=$(ga_secret_tmpdir)
-    d=$(TMPDIR="$dir" mktemp -d "$dir/.${1:-goamnezia}.XXXXXXXX" 2>/dev/null) || return 1
+    d=$(TMPDIR="$dir" mktemp -d "$dir/.${1:-goamnezia}.$$.XXXXXXXX" 2>/dev/null) || return 1
     chmod 700 "$d" 2>/dev/null || true
     printf '%s' "$d"
 }
@@ -2099,8 +2111,9 @@ _ga_config_merge_locked() {
     local out
     # `*` в jq — рекурсивное слияние объектов: правая часть побеждает по листьям,
     # но не сносит соседние ветки. Именно эта разница спасает profiles.awg3,
-    # когда пишут только profiles.awg2.
-    out=$(printf '%s' "$old" | jq --argjson new "$patch" '. * $new' 2>/dev/null)
+    # когда пишут только profiles.awg2. Патч — окружением, как у ga_config_set: в нём бывают секреты (полный набор
+    # params профиля 3.1 с HeaderProtectionKey), а аргументы jq видит в /proc/<pid>/cmdline любой пользователь машины.
+    out=$(printf '%s' "$old" | GA_CFG_P="$patch" jq '. * ($ENV.GA_CFG_P | fromjson)' 2>/dev/null)
     [ -n "$out" ] || { ga_set_error config_merge_failed; return 1; }
     printf '%s' "$out" | _ga_write_json "$CONFIG_FILE"
 }

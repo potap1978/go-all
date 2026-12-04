@@ -59,6 +59,8 @@ dumps/
 *.tar.gz
 *.tar.gz.enc
 *.sha256
+# Суммы компонента для goInstaller (К5.3, tools/gopack.py) — часть репозитория, не мусор.
+!/gopack.sha256
 *.zip
 
 # ── Мусор ОС и редакторов ──

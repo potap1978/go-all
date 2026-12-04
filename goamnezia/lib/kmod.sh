@@ -923,12 +923,13 @@ EOF
         spriv=$(ga_awgkeys genkey) && spub=$(ga_awgkeys_pubkey "$spriv") && cpriv=$(ga_awgkeys genkey) \
             && cpub=$(ga_awgkeys_pubkey "$cpriv") && psk=$(ga_awgkeys genpsk) || return 1
         port=$((51000 + 2 * n))
-        sconf=$(jq -cn --argjson pa "$params" --arg k "$spriv" --arg s "10.199.$n.0/24" --argjson port "$port" \
+        # Параметры профиля (HeaderProtectionKey 3.1) — через stdin, не аргументом jq (HPK-ARGV-01).
+        sconf=$(printf '%s' "$params" | jq -ce --arg k "$spriv" --arg s "10.199.$n.0/24" --argjson port "$port" \
             --arg c "$cpub" --arg psk "$psk" --arg ip "10.199.$n.2" \
-            '{params: $pa, server: {privkey: $k, subnet: $s, port: $port}, peers: [{pubkey: $c, psk: $psk, ip: $ip}]}' \
+            '. as $pa | {params: $pa, server: {privkey: $k, subnet: $s, port: $port}, peers: [{pubkey: $c, psk: $psk, ip: $ip}]}' \
             | ga_awgkeys server-conf --line "$line") || return 1
-        cconf=$(jq -cn --argjson pa "$params" --arg k "$cpriv" --arg s "$spub" --argjson port "$port" --arg psk "$psk" \
-            --arg n "$n" '{params: $pa, client: {ip: ("10.199." + $n + ".2/32"), privkey: $k, psk: $psk,
+        cconf=$(printf '%s' "$params" | jq -ce --arg k "$cpriv" --arg s "$spub" --argjson port "$port" --arg psk "$psk" \
+            --arg n "$n" '. as $pa | {params: $pa, client: {ip: ("10.199." + $n + ".2/32"), privkey: $k, psk: $psk,
               allowed_ips: ("10.199." + $n + ".0/24")}, server: {pubkey: $s, endpoint_host: "127.0.0.1", port: $port},
               dns: [], mtu: "1280"}' | ga_awgkeys conf --line "$line") || return 1
         # Конфиги — в каталог одноразового контейнера; ключи одноразовые, наружу не выходят.

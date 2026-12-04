@@ -748,7 +748,7 @@ ga_amn_build_dir() {
     local container="$1" root="${GOAMNEZIA_BUILD_ROOT:-}"
     if [ -z "$root" ]; then
         if ga_dry; then
-            root=$(mktemp -d) || return 1
+            root=$(ga_mktemp -d build) || return 1
         else
             root="/opt/amnezia"
         fi
@@ -760,6 +760,8 @@ ga_amn_build_dir() {
 # Контекст сборки: официальный Dockerfile, но FROM закреплён на repo@digest.
 # Без --pull docker всё равно скачает отсутствующий тег latest из реестра, а он
 # у Amnezia переезжает без предупреждения — только дайджест воспроизводим.
+# Сразу после FROM — метка продукта goamnezia.build=1: её несут все слои сборки, и висячие слои прерванной сборки
+# (<none>:<none>) откат по ключу снимает по ней, не трогая чужих (docker_prune_build_layers, Н-21).
 ga_amn_build_context() {
     local container="$1" ref="$2" dir src
     src="$UPSTREAM_DIR/awg/Dockerfile"
@@ -768,7 +770,9 @@ ga_amn_build_context() {
         return 3
     fi
     dir=$(ga_amn_build_dir "$container") || return 1
-    sed -e "s|^FROM .*|FROM $ref|" "$src" >"$dir/Dockerfile" || return 1
+    sed -e "s|^FROM .*|FROM $ref|" "$src" \
+        | awk '{ print } /^FROM / && !done { print "LABEL goamnezia.build=\"1\""; done = 1 }' >"$dir/Dockerfile" \
+        || return 1
     echo "$dir"
 }
 
@@ -825,15 +829,20 @@ ga_amn_docker_build() {
 }
 
 # ga_amn_dockerfile_mirror <Dockerfile> <зеркало> — вписать строку зеркала сразу
-# после FROM. Прежняя строка зеркала (если была) убирается: зеркала не наслаиваются.
+# после FROM (и метки продукта за ним, если она есть: слой зеркала тоже несёт её, Н-21). Прежняя строка зеркала
+# (если была) убирается: зеркала не наслаиваются.
 # Пустое зеркало — только убрать строку зеркала: сборка через основной CDN (SR-36). Строка зеркала не роняет
 # сборку на образе без /etc/apk/repositories.
 ga_amn_dockerfile_mirror() {
     local f="$1" m="$2" tmp
-    tmp=$(mktemp) || return 1
+    tmp=$(ga_mktemp dockerfile) || return 1
     grep -v 'goamnezia-apk-mirror' "$f" | awk -v m="$m" '
-        /^FROM / && !done && m != "" { print; printf "RUN [ ! -f /etc/apk/repositories ] || sed -i -E \"s#https?://[^/]+/alpine#%s#\" /etc/apk/repositories # goamnezia-apk-mirror\n", m; done = 1; next }
-        { print }' >"$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+        function run() { printf "RUN [ ! -f /etc/apk/repositories ] || sed -i -E \"s#https?://[^/]+/alpine#%s#\" /etc/apk/repositories # goamnezia-apk-mirror\n", m; pend = 0 }
+        pend && /^LABEL goamnezia\.build=/ { print; run(); next }
+        pend { run() }
+        /^FROM / && !done && m != "" { print; done = 1; pend = 1; next }
+        { print }
+        END { if (pend) run() }' >"$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
 }
 
 # Наш start.sh (lib/upstream/awg/start.sh) с подстановкой переменных приложения.
@@ -1619,7 +1628,7 @@ ga_amn_limits_reason() {
     val=$(jq -r --arg k "$3" '.[$k] // ""' <<<"$2" 2>/dev/null) || val=""
     # stderr jq и awgkeys.py (текст исключения может нести значения набора) — секретным файлом в памяти и затиранием, как
     # у ga_capture (R2-6), а не обычным mktemp в общем каталоге.
-    if type ga_mktemp_secret >/dev/null 2>&1; then errf=$(ga_mktemp_secret galim); else errf=$(mktemp); fi \
+    if type ga_mktemp_secret >/dev/null 2>&1; then errf=$(ga_mktemp_secret galim); else errf=$(mktemp "${TMPDIR:-/tmp}/goamnezia-galim.$$.XXXXXX"); fi \
         || { tf amnezia_err_limits_check "$3" "${val:--}" "mktemp"; return 1; }
     # Строка 1 — набор (jq -c, одной строкой), остальное — прежнее значение.
     rows=$(printf '%s\n%s' "$2" "$4" \
@@ -2794,7 +2803,7 @@ _amnezia_profile_set_param_locked() {
     local errf
     # stderr валидатора (в нём могут быть значения набора) — секретным файлом в памяти и затиранием, как у
     # ga_amn_limits_reason (R2-6), а не обычным mktemp в общем каталоге.
-    if type ga_mktemp_secret >/dev/null 2>&1; then errf=$(ga_mktemp_secret gaval); else errf=$(mktemp); fi || return 1
+    if type ga_mktemp_secret >/dev/null 2>&1; then errf=$(ga_mktemp_secret gaval); else errf=$(mktemp "${TMPDIR:-/tmp}/goamnezia-gaval.$$.XXXXXX"); fi || return 1
     if ! ga_amn_validate_params "$line_base" "$new" adopt >/dev/null 2>"$errf"; then
         [ -s "$errf" ] && sed 's/^/    /' "$errf" >&2
         detail=$(sed -n 's/^awgkeys: validate: //p' "$errf" | head -n 1)
@@ -3382,7 +3391,7 @@ ga_amn_i1_universal() {
         3) _ga_amn_i1u_skip "$profile" "$container" taken_peer "$new"; return 0 ;;
         *) _ga_amn_i1u_skip "$profile" "$container" conf_unreadable "$new"; return 0 ;;
     esac
-    if type ga_mktemp_secret >/dev/null 2>&1; then errf=$(ga_mktemp_secret gai1); else errf=$(mktemp); fi \
+    if type ga_mktemp_secret >/dev/null 2>&1; then errf=$(ga_mktemp_secret gai1); else errf=$(mktemp "${TMPDIR:-/tmp}/goamnezia-gai1.$$.XXXXXX"); fi \
         || { _ga_amn_i1u_skip "$profile" "$container" apply_failed "$new" tmp_failed; return 0; }
     if ! GA_AMN_PARAM_QUIET=1 ga_capture out _amnezia_profile_set_param_locked "$profile" I1 "$new" 2>"$errf"; then
         # Сообщения неудачной смены (в них и прежнее, и новое значение) стираются вместе с файлом; строка о пропуске —

@@ -43,7 +43,7 @@ backup_state() {
     [ -f "$GOVLESS_CONFIG" ] && cp -a "$GOVLESS_CONFIG" "$dir/config.json" 2>/dev/null
     # WAL-checkpoint перед копией: без него -wal с последними записями остаётся
     # за бортом и «страховочный» бэкап отстаёт от живой БД (QA S-14)
-    [ -f "$XUI_DB" ] && sqlite3 "$XUI_DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1
+    [ -f "$XUI_DB" ] && sqlite3 -init /dev/null -batch "$XUI_DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1
     [ -f "$XUI_DB" ] && cp -a "$XUI_DB" "$dir/x-ui.db" 2>/dev/null
     echo "$dir"
 }
@@ -153,9 +153,9 @@ run_migrations() {
     systemctl restart x-ui >/dev/null 2>&1 || true
     sleep 1
 
-    # Record new schema + version
+    # Record new schema (leave `version` for maybe_sync_version so Phase-A and
+    # Pro nginx vhost still redeploy on the same startup).
     config_set_int "schema" "$to_schema" || log_warning "$(t mig_schema_save_warn)"
-    config_set "version" "$GOVLESS_VERSION"
 
     print_upgrade_summary
 }

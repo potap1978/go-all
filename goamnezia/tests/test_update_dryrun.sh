@@ -646,6 +646,59 @@ fi
 fi   # HAVE_GIT
 
 # ══════════════════════════════════════════════════════════════════════════════
+# Н-73. gopack.json и gopack.sha256 — в каталоге установки: goinstall --install-key caps читает оттуда caps
+# ══════════════════════════════════════════════════════════════════════════════
+# Выпуск 39f9170 (1.0.14 в ветке test) их не раскладывал — caps:[]. Стоящая 1.0.14 получает их обновлением на новый
+# коммит той же версии; откат неудачного обновления снимает их вместе с кодом (строки «new» манифеста .prev_code).
+N73_REF=39f9170
+N73_VER=$(git -C "$ROOT" show "$N73_REF:lib/common.sh" 2>/dev/null | sed -n 's/^GOAMNEZIA_VERSION="\([^"]*\)".*/\1/p' | head -n 1)
+gopack_here() { [ -e "$GOAMNEZIA_DIR/gopack.json" ] || [ -e "$GOAMNEZIA_DIR/gopack.sha256" ]; }
+gopack_same() { cmp -s "$1/gopack.json" "$GOAMNEZIA_DIR/gopack.json" && cmp -s "$1/gopack.sha256" "$GOAMNEZIA_DIR/gopack.sha256"; }
+gopack_new() { grep -qx "new gopack.json" "$GOAMNEZIA_DIR/.prev_code/manifest" && grep -qx "new gopack.sha256" "$GOAMNEZIA_DIR/.prev_code/manifest"; }
+if [ -z "$N73_VER" ]; then
+    section "Н-73: gopack.json и gopack.sha256 при обновлении"
+    skipped "обновление 1.0.14 ($N73_REF) → новый коммит и откат" "нет коммита $N73_REF в истории репозитория"
+else
+section "Н-73: стоящая $N73_VER ($N73_REF) без gopack.json и gopack.sha256 → новый коммит, версия $GA_VER"
+stand n73
+if ! old_install "$N73_VER" "$N73_REF"; then
+    bad "Н-73: $N73_VER не встала" "$last $(errs)"
+else
+    check "до обновления gopack.json и gopack.sha256 в каталоге установки нет (загрузчик $N73_REF их не клал)" '! gopack_here'
+    new_bootstrap "$ROOT"
+    check "обновление $N73_VER → $GA_VER: оба файла легли байт в байт, в снимке прежнего кода — «new»" \
+        '[ "$rc" = 0 ] && gopack_same "$ROOT" && gopack_new && [ "$(prev_kv meta from)" = "$N73_VER" ] && [ "$(prev_kv meta to)" = "$GA_VER" ]' \
+        "rc=$rc $(tail -n 4 "$OUT") $(cat "$GOAMNEZIA_DIR/.prev_code/manifest" 2>/dev/null | grep gopack)"
+    check "jq -c .caps gopack.json → [\"key-user-add\",\"key-user-del\"]" \
+        '[ "$(jq -c .caps "$GOAMNEZIA_DIR/gopack.json")" = "[\"key-user-add\",\"key-user-del\"]" ]' \
+        "$(jq -c .caps "$GOAMNEZIA_DIR/gopack.json" 2>&1)"
+    act lang-set --lang=ru
+    expect "первый пишущий вызов нового кода — success" success
+    check "обновление завершено: копии прежнего кода и отметки неудачи нет, оба файла на месте" \
+        '[ ! -e "$GOAMNEZIA_DIR/.prev_code" ] && [ ! -e "$GOAMNEZIA_DIR/.update_failed.json" ] && gopack_same "$ROOT"' "$(upd_traces)"
+fi
+stand n73-rb
+export GA_T_FLAGS="$S/flags"; mkdir -p "$GA_T_FLAGS"
+if ! old_install "$N73_VER" "$N73_REF"; then
+    bad "Н-73 откат: $N73_VER не встала" "$last $(errs)"
+else
+    # Юниты не сверяем: при той же версии миграция — повтор шагов (reapply) без снимка юнитов, и таймеры, которых
+    # на стенде не было (их ставит меню), новый код успевает поставить; прежний код той же версии ставит те же.
+    before=$(rb_state nounits)
+    candidate "$S/cand" "$GA_VER"; inject_status_crash "$S/cand/install.sh"
+    touch "$GA_T_FLAGS/status_crash"
+    new_bootstrap "$S/cand"
+    check "кандидат той же версии разложен: оба файла легли, в снимке — «new»" \
+        '[ "$rc" = 0 ] && gopack_same "$S/cand" && gopack_new' "rc=$rc $(tail -n 4 "$OUT")"
+    act lang-set --lang=ru
+    expect "новый код не ответил на status — откат, тот же вызов ответил прежний код" success
+    check "откат снял gopack.json и gopack.sha256 вместе с кодом; код, данные и .install-source — как до обновления" \
+        '! gopack_here && [ "$(rb_state nounits)" = "$before" ] && [ ! -e "$GOAMNEZIA_DIR/.prev_code" ] && jq -e ".code_restored == true" "$GOAMNEZIA_DIR/.update_failed.json"' \
+        "$(ls "$GOAMNEZIA_DIR" | grep gopack) $(diff <(printf '%s\n' "$before") <(rb_state nounits) | head -n 8) $(cat "$GOAMNEZIA_DIR/.update_failed.json" 2>/dev/null)"
+fi
+fi   # N73_VER
+
+# ══════════════════════════════════════════════════════════════════════════════
 # OPS-05. Подхваченный контейнер после старта — сразу с правилом изоляции, не дожидаясь тика сторожа
 # ══════════════════════════════════════════════════════════════════════════════
 # Стенд: профиль awg1 подхвачен у приложения (контейнер amnezia-awg, wg0, imported — его start.sh мы не трогаем) и

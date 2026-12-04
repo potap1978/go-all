@@ -2541,6 +2541,50 @@
         "ru": "Удалить модуль ядра AmneziaWG (рецепт: порядок важен): профили на программу (по одному, с ожиданием людей), modprobe -r, dkms remove --all, исходники /usr/src/amneziawg-3.1.20260906, хуки нового ядра, /etc/modules-load.d/amneziawg.conf (если ставили мы). Модулем пользуется сосед Kaskad (enabled в /etc/kaskad/gw/awg-kmod.json или интерфейсы kgw-awg*, kawg*) — модуль, DKMS и исходники остаются, убирается только своё. Пакеты сборки не удаляются — называются. Ответ: removed, kept_for_neighbour, packages, command (apt remove …); отказы: kmod_in_use, kmod_busy, коды kmod-engine",
         "en": "Remove the AmneziaWG kernel module (recipe: the order matters): profiles to the program (one by one, waiting for people), modprobe -r, dkms remove --all, the /usr/src/amneziawg-3.1.20260906 sources, the new-kernel hooks, /etc/modules-load.d/amneziawg.conf (if we created it). The Kaskad neighbour uses the module (enabled in /etc/kaskad/gw/awg-kmod.json or interfaces kgw-awg*, kawg*) — the module, DKMS and sources stay, only ours is removed. The build packages are not removed — they are named. Reply: removed, kept_for_neighbour, packages, command (apt remove …); refusals: kmod_in_use, kmod_busy, the kmod-engine codes"
       }
+    },
+    "key-install": {
+      "mcp": null,
+      "readonly": false,
+      "secret": true,
+      "destructive": true,
+      "params": {},
+      "description": {
+        "ru": "Установка по ключу goInstaller (ТЗ установки выходного узла, К7.2): задание К8 — JSON в stdin, ответ — одна строка К9.1 (не ga_emit_json), коды выхода К10. Ставит Lite: профили, DNS, язык и пользователей из задания, отметка /opt/goamnezia/.key-install.json, реестр портов /etc/go-ports.d/goamnezia.json. Повтор того же задания — тот же ответ без перезапусков. ВНИМАНИЕ: в ответе — приватные ключи пользователей (exits[].key). Зовёт goInstaller, не панель и не бот",
+        "en": "Install by a goInstaller key (exit node install spec, K7.2): the K8 task is JSON on stdin, the answer is one K9.1 line (not ga_emit_json), exit codes per K10. Installs Lite: profiles, DNS, language and users from the task, the /opt/goamnezia/.key-install.json mark, the /etc/go-ports.d/goamnezia.json port registry. The same task again gives the same answer without restarts. WARNING: the answer contains the users' private keys (exits[].key). Called by goInstaller, not by the panel or the bot"
+      }
+    },
+    "key-rollback": {
+      "mcp": null,
+      "readonly": false,
+      "secret": false,
+      "destructive": true,
+      "params": {},
+      "description": {
+        "ru": "Откат установки по ключу goInstaller (К14.2): задание {contract, iid, id} в stdin, ответ — строка К9.1. Снимает всё, что поставила установка с этим iid; другой iid — отказ E_IID_CONFLICT, ничего не тронуто. Пакеты и образы остаются и называются в W_LEFT. Зовёт goInstaller, не панель и не бот",
+        "en": "Roll back a goInstaller key install (K14.2): the {contract, iid, id} task on stdin, the answer is one K9.1 line. Removes everything the install with this iid set up; another iid is refused with E_IID_CONFLICT and nothing is touched. Packages and images stay and are named in W_LEFT. Called by goInstaller, not by the panel or the bot"
+      }
+    },
+    "key-user-add": {
+      "mcp": null,
+      "readonly": false,
+      "secret": true,
+      "destructive": false,
+      "params": {},
+      "description": {
+        "ru": "Выдать выходы на стоящем продукте (goInstaller, ТЗ U1–U1.2): задание {contract, users[{name, family, profile?, addr?}], addr4, addr6} в stdin до 4 КиБ, ответ — одна строка {ok, code, message, detail, exits}. Имена К15 (k-…); пользователь с таким именем уже есть — его же ключ, existed true. Пользователей заводит тот же users_add, что у панели и бота. ВНИМАНИЕ: в ответе — приватные ключи (exits[].key). Зовёт goInstaller, не панель и не бот",
+        "en": "Issue exits on the installed product (goInstaller, spec U1–U1.2): the {contract, users[{name, family, profile?, addr?}], addr4, addr6} task on stdin up to 4 KiB, the answer is one {ok, code, message, detail, exits} line. K15 names (k-…); a user with that name already exists — the same key, existed true. Users are created by the same users_add as the panel and the bot. WARNING: the answer contains private keys (exits[].key). Called by goInstaller, not by the panel or the bot"
+      }
+    },
+    "key-user-del": {
+      "mcp": null,
+      "readonly": false,
+      "secret": false,
+      "destructive": true,
+      "params": {},
+      "description": {
+        "ru": "Удалить выходы, выданные по ключу (goInstaller, ТЗ U1): задание {contract, names} в stdin до 4 КиБ, ответ — одна строка {ok, code, message, detail, removed, missing}. Только имена К15 (k-…); другое имя — отказ E_NOT_ALLOWED, ничего не тронуто. Снимает тот же users_del, что у панели и бота. Зовёт goInstaller, не панель и не бот",
+        "en": "Remove exits issued by key (goInstaller, spec U1): the {contract, names} task on stdin up to 4 KiB, the answer is one {ok, code, message, detail, removed, missing} line. Only K15 names (k-…); any other name is refused with E_NOT_ALLOWED and nothing is touched. Removed by the same users_del as the panel and the bot. Called by goInstaller, not by the panel or the bot"
+      }
     }
   },
   "resources": [

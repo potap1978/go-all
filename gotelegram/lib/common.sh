@@ -3,23 +3,23 @@
 # Colors, logging, spinner, system helpers, v1 compat, i18n-aware
 
 # ── Version ───────────────────────────────────────────────────────────────────
-GOTELEGRAM_VERSION="2.10.61"
+GOTELEGRAM_VERSION="2.10.62"
 GOTELEGRAM_NAME="goTelegram Pro"
 
 # ── Пути ──────────────────────────────────────────────────────────────────────
 GOTELEGRAM_DIR="${GOTELEGRAM_DIR:-/opt/gotelegram}"
 GOTELEGRAM_CONFIG="${GOTELEGRAM_CONFIG:-$GOTELEGRAM_DIR/config.json}"
 TELEMT_CONFIG="${TELEMT_CONFIG:-/etc/telemt/config.toml}"
-TELEMT_BIN="/usr/local/bin/telemt"
+TELEMT_BIN="${TELEMT_BIN:-/usr/local/bin/telemt}"
 TELEMT_PINNED_VERSION="3.4.18"   # протестированная стабильная версия ядра (дефолт)
-TELEMT_SERVICE="telemt"
-NGINX_SITE_CONF="/etc/nginx/sites-available/gotelegram"
-NGINX_SITE_LINK="/etc/nginx/sites-enabled/gotelegram"
-WEBSITE_ROOT="/var/www/gotelegram-site"
+TELEMT_SERVICE="${TELEMT_SERVICE:-telemt}"
+NGINX_SITE_CONF="${NGINX_SITE_CONF:-/etc/nginx/sites-available/gotelegram}"
+NGINX_SITE_LINK="${NGINX_SITE_LINK:-/etc/nginx/sites-enabled/gotelegram}"
+WEBSITE_ROOT="${WEBSITE_ROOT:-/var/www/gotelegram-site}"
 # webroot certbot (ACME http-01): nginx отдаёт /.well-known/acme-challenge/ отсюда
-ACME_WEBROOT="/var/www/certbot"
+ACME_WEBROOT="${ACME_WEBROOT:-/var/www/certbot}"
 BACKUP_DIR="$GOTELEGRAM_DIR/backups"
-LOG_FILE="/var/log/gotelegram.log"
+LOG_FILE="${LOG_FILE:-/var/log/gotelegram.log}"
 BOT_DIR="/opt/gotelegram-bot"
 ADMIN_WEB_DIR="/opt/gotelegram-admin"
 ADMIN_WEB_SERVICE="gotelegram-admin"

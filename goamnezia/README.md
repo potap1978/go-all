@@ -11,6 +11,10 @@ AmneziaWG и AmneziaVPN. Дальше сервером управляют из S
 модулем ядра — по выбору. Что менялось от версии к версии — [DOCS_HUMAN.md, «Changelog»](DOCS_HUMAN.md#changelog);
 итог работы для человека и ИИ — [docs/RELEASE_1.0.13.md](docs/RELEASE_1.0.13.md).
 
+Кандидат **`1.0.14`** (11.11.2026) — ветка `test` (`export GOAMNEZIA_BRANCH=test` перед командой установки), в `main`
+— только по слову владельца. Новое: установка по ключу goInstaller на узел выхода Kaskad (Lite, Semi-Pro, Pro) и откат
+по ключу; сайт и панель на домене отвечают и по IPv6. Итог — [docs/RELEASE_1.0.14.md](docs/RELEASE_1.0.14.md).
+
 ## Установка за 5 минут
 
 **Что нужно:**
@@ -102,6 +106,7 @@ export GOAMNEZIA_PAT="YOUR_READ_ONLY_GITHUB_TOKEN"; export GOAMNEZIA_BRANCH=dev;
 |---|---|---|
 | [DOCS_HUMAN.md](DOCS_HUMAN.md) | владельцу и пользователю | требования к VPS, установка, выбор режима, домен, ключи и клиенты, страница подключения, несколько адресов, меню, бот, панель, бэкап, частые вопросы, changelog |
 | **[docs/MAP.md](docs/MAP.md)** | всем, кто правит | функции по интерфейсам, экраны SSH, бота и панели, правила владельца, открытые вопросы |
+| [docs/RELEASE_1.0.14.md](docs/RELEASE_1.0.14.md) | человеку и ИИ | кандидат 1.0.14 (ветка `test`, 11.11): установка и откат по ключу goInstaller, IPv6 сайта, как проверялось, бэклог |
 | [docs/RELEASE_1.0.13.md](docs/RELEASE_1.0.13.md) | человеку и ИИ | итог работы 15–17.10: что изменилось, мост и код, тесты, проверки, решения владельца, что осталось |
 | [DOCS_AI.md](DOCS_AI.md) | ИИ-агенту, который правит код | проверки перед пушем, инварианты, история решений и граблей, рецепты «добавить действие / профиль», чек-лист выкладки, где НЕ копаться |
 | [docs/CONTRACT.md](docs/CONTRACT.md) | разработчику | контракт модулей: раскладка, схемы данных, сигнатуры функций, правила диспетчера |
@@ -110,7 +115,7 @@ export GOAMNEZIA_PAT="YOUR_READ_ONLY_GITHUB_TOKEN"; export GOAMNEZIA_BRANCH=dev;
 | [tests/README.md](tests/README.md) | всем | что и чем проверяется, как запускать, чем подменяется система, чего проверки не ловят |
 | [NEIGHBOURS.md](NEIGHBOURS.md) | всем | что продукт занимает на сервере и что обещает соседям по серии |
 | [goamnezia-mcp/README.md](goamnezia-mcp/README.md) · [AGENT_GUIDE.md](goamnezia-mcp/AGENT_GUIDE.md) | агенту и его владельцу | подключение MCP и гайд для агента |
-| [lib/actions.json](lib/actions.json) | всем | единое описание действий моста `--action=` (на 1.0.13 — 121) |
+| [lib/actions.json](lib/actions.json) | всем | единое описание действий моста `--action=` (на 1.0.14 — 123) |
 | [PLAN.md](PLAN.md) · [SPRINTS.md](SPRINTS.md) | истории | план продукта, спринты и записи живых проверок (верх `SPRINTS.md`) |
 | [docs/archive/](docs/archive/README.md) — `AUDIT.md`, `AUDIT_TASK.md`, `STAND.md`, `MENU_REVIEW.md` и др. | истории | снимок состояния на 0.1.2, задание внешнему аудитору, план первой приёмки, обход экранов тех версий, прежние сверки дизайна и переписка Codex; числа и статусы там устарели |
 

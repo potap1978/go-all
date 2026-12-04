@@ -2319,7 +2319,7 @@ _WEB_HOST_RE = re.compile(r'^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)
 _WEB_HOST_TIMEOUT = 420
 # Имя бесполезно без Pro-домена и его сертификата, без ядра с WEB и без
 # публичного IPv4: web_set_host откажет или выпустит сертификат впустую.
-_WEB_HOST_BLOCKERS = ("need_pro", "need_cert", "need_core", "need_addr")
+_WEB_HOST_BLOCKERS = ("need_pro", "need_cert", "need_core", "need_addr", "need_no_shared443")
 
 
 def _web_host_is_sub(host: str, domain: str) -> bool:
@@ -2921,8 +2921,11 @@ def save_toml_int_table(table: str, values: Dict[str, int]) -> bool:
         tmp = f"{TELEMT_CONFIG}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write("\n".join(out).rstrip() + "\n")
+            f.flush()
+            os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, TELEMT_CONFIG)
+        _fsync_dir(os.path.dirname(TELEMT_CONFIG))
         return True
     except Exception as e:
         logger.error(f"Failed to save telemt int table {table}: {e}")
@@ -2948,6 +2951,49 @@ def normalize_max_unique_ips(value: Any) -> int:
     return number
 
 
+def _parse_toml_key(raw: str) -> str:
+    key = raw.strip()
+    if len(key) >= 2 and key[0] == key[-1] == '"':
+        try:
+            return json.loads(key)
+        except json.JSONDecodeError:
+            return key[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    if len(key) >= 2 and key[0] == key[-1] == "'":
+        return key[1:-1]
+    return key
+
+
+def _fsync_dir(path: str) -> None:
+    if not path:
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _foreign_section_lines(lines: List[str], header: str, known_keys: Dict[str, Any]) -> List[str]:
+    preserved: List[str] = []
+    in_section = False
+    for raw in lines:
+        stripped = raw.strip()
+        if stripped == header:
+            in_section = True
+            continue
+        if in_section and stripped.startswith("["):
+            in_section = False
+        if not in_section or not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        k = _parse_toml_key(stripped.split("=", 1)[0])
+        if k not in known_keys and not _USER_NAME_RE.match(k):
+            preserved.append(raw)
+    return preserved
+
+
 WEB_SECRET_MODE = "dd"
 
 
@@ -2960,7 +3006,7 @@ def _web_profile_lines(user_lines: List[str]) -> List[str]:
     """
     out: List[str] = []
     for raw in user_lines:
-        m = re.match(r'^\s*"?([A-Za-z0-9_.-]+)"?\s*=', raw)
+        m = re.match(r'^\s*"((?:[^"\\]|\\.)+)"\s*=', raw) or re.match(r'^\s*([A-Za-z0-9_.-]+)\s*=', raw)
         if m:
             out += ["", "[[web.vhosts.profiles]]", f'user = "{m.group(1)}"', f'secret_mode = "{WEB_SECRET_MODE}"']
     return out
@@ -3012,7 +3058,7 @@ def save_telemt_users(users: Dict[str, str]) -> bool:
                 lines = f.read().splitlines()
         else:
             lines = []
-        rendered = ordered_user_lines(users)
+        rendered = ordered_user_lines(users) + _foreign_section_lines(lines, "[access.users]", users)
         out: List[str] = []
         in_users = False
         found = False
@@ -3045,8 +3091,11 @@ def save_telemt_users(users: Dict[str, str]) -> bool:
         tmp = f"{TELEMT_CONFIG}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write("\n".join(out).rstrip() + "\n")
+            f.flush()
+            os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, TELEMT_CONFIG)
+        _fsync_dir(os.path.dirname(TELEMT_CONFIG))
         return True
     except Exception as e:
         logger.error(f"Failed to save telemt users: {e}")
@@ -4395,8 +4444,11 @@ async def _render_antidpi_menu(update: Update, context: ContextTypes.DEFAULT_TYP
     ver = str(fix.get("version") or "")
     limited = bool(fix.get("limited"))
     on = str(fix.get("state")) == "on"
+    v4_detail = ""
     if on and ver == "v4":
         cur, sel = _t(user_id, "adpi_v4"), "v4"
+        if fix.get("limits"):
+            v4_detail = f"\n<code>{html.escape(str(fix.get('limits'))[:120])}</code>"
     elif on and ver in ("v3", "v2"):
         cur = _t(user_id, "adpi_v3_lim" if limited else "adpi_v3_free")
         sel = "v3lim" if limited else "v3free"
@@ -4415,7 +4467,7 @@ async def _render_antidpi_menu(update: Update, context: ContextTypes.DEFAULT_TYP
 
     text = (
         f"<b>{_t(user_id, 'adpi_title')}</b>\n\n"
-        f"{_t(user_id, 'adpi_now')}: <b>{html.escape(cur)}</b>\n\n"
+        f"{_t(user_id, 'adpi_now')}: <b>{html.escape(cur)}</b>{v4_detail}\n\n"
         f"<i>{_t(user_id, 'adpi_order')}</i>\n\n"
         f"📉 {_t(user_id, 'adpi_loss')}: {html.escape(losses)}"
     )
@@ -4423,6 +4475,7 @@ async def _render_antidpi_menu(update: Update, context: ContextTypes.DEFAULT_TYP
         [InlineKeyboardButton(mark("v3free", _t(user_id, "adpi_v3_free")), callback_data="adpi_set~v3free")],
         [InlineKeyboardButton(mark("v3lim", _t(user_id, "adpi_v3_lim")), callback_data="adpi_set~v3lim")],
         [InlineKeyboardButton(mark("v4", _t(user_id, "adpi_v4")), callback_data="adpi_set~v4")],
+        [InlineKeyboardButton(_t(user_id, "adpi_v4_cfg"), callback_data="menu_adpi_v4")],
         [InlineKeyboardButton(mark("p1", _t(user_id, "adpi_p1")), callback_data="adpi_set~p1"),
          InlineKeyboardButton(mark("p2", _t(user_id, "adpi_p2")), callback_data="adpi_set~p2")],
         [InlineKeyboardButton(mark("p4", _t(user_id, "adpi_p4")), callback_data="adpi_set~p4")],
@@ -4430,6 +4483,83 @@ async def _render_antidpi_menu(update: Update, context: ContextTypes.DEFAULT_TYP
          InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_main")],
     ]
     await safe_edit_message(query, text, reply_markup=InlineKeyboardMarkup(rows), parse_mode="HTML")
+
+
+async def _render_adpi_v4_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Подменю настроек MEKO V4 (zapret2): выбор профиля (v3/v2/v1), iOS и other_fragment."""
+    query = update.callback_query
+    user_id = _uid(update)
+    fix = await run_bot_action("mekofix-status")
+    v4_on = bool(fix.get("v4"))
+    prof = str(fix.get("v4_profile") or "v3")
+    ios = str(fix.get("v4_ios") or "split")
+    ofrag = str(fix.get("v4_other_fragment") or "on")
+    st_lbl = _t(user_id, "adpi_v4_state_on" if v4_on else "adpi_v4_state_off")
+
+    def pm(active: bool, label: str) -> str:
+        return ("✅ " if active else "") + label
+
+    ofrag_next = "off" if ofrag == "on" else "on"
+    ofrag_lbl = _t(user_id, "adpi_v4_ofrag_on" if ofrag == "on" else "adpi_v4_ofrag_off")
+    ofrag_note = f" · other:<code>{html.escape(ofrag)}</code>" if prof == "v3" else ""
+    text = (
+        f"<b>{_t(user_id, 'adpi_v4_title')}</b>\n\n"
+        f"{_t(user_id, 'adpi_now')}: <b>{html.escape(st_lbl)}</b>\n"
+        f"{_t(user_id, 'adpi_v4_prof')}: <code>{html.escape(prof)}</code> · "
+        f"{_t(user_id, 'adpi_v4_ios')}: <code>{html.escape(ios)}</code>{ofrag_note}\n\n"
+        f"<i>{_t(user_id, 'adpi_v4_hint')}</i>"
+    )
+    rows = [
+        [InlineKeyboardButton(pm(prof == "v3", _t(user_id, "adpi_v4_p3")), callback_data="adpi_v4_set~prof:v3")],
+        [InlineKeyboardButton(pm(prof == "v2", _t(user_id, "adpi_v4_p2")), callback_data="adpi_v4_set~prof:v2"),
+         InlineKeyboardButton(pm(prof == "v1", _t(user_id, "adpi_v4_p1")), callback_data="adpi_v4_set~prof:v1")],
+        [InlineKeyboardButton(pm(ios == "split", _t(user_id, "adpi_v4_ios_split")), callback_data="adpi_v4_set~ios:split"),
+         InlineKeyboardButton(pm(ios == "exclude", _t(user_id, "adpi_v4_ios_exclude")), callback_data="adpi_v4_set~ios:exclude"),
+         InlineKeyboardButton(pm(ios == "normal", _t(user_id, "adpi_v4_ios_normal")), callback_data="adpi_v4_set~ios:normal")],
+    ]
+    if prof == "v3":
+        rows.append([InlineKeyboardButton(ofrag_lbl, callback_data=f"adpi_v4_set~ofrag:{ofrag_next}")])
+    rows.append([
+        InlineKeyboardButton(_t(user_id, "btn_refresh"), callback_data="menu_adpi_v4"),
+        InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_antidpi"),
+    ])
+    await safe_edit_message(query, text, reply_markup=InlineKeyboardMarkup(rows), parse_mode="HTML")
+
+
+async def cb_menu_adpi_v4(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Открытие подменю настроек MEKO V4."""
+    await update.callback_query.answer()
+    await _render_adpi_v4_menu(update, context)
+
+
+async def cb_adpi_v4_set(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Применение профиля, режима iOS или other_fragment для V4."""
+    query = update.callback_query
+    user_id = _uid(update)
+    raw = (query.data or "").split("~", 1)[-1]
+    if ":" not in raw:
+        await query.answer("Bad choice")
+        return
+    kind, val = raw.split(":", 1)
+    await query.answer(_t(user_id, "adpi_applying"))
+    if await _action_busy(query, user_id):
+        return
+    await safe_edit_message(query, "⏳ " + _t(user_id, "adpi_applying"))
+    async with _BOT_ACTION_LOCK:
+        if kind == "prof":
+            r = await run_bot_action("v4-config", timeout=180, profile=val)
+        elif kind == "ios":
+            r = await run_bot_action("v4-config", timeout=180, ios=val)
+        elif kind == "ofrag":
+            r = await run_bot_action("v4-config", timeout=180, other_fragment=val)
+        else:
+            r = {"status": "error", "message": "unknown choice"}
+    ok = r.get("status") == "ok"
+    try:
+        await query.message.reply_text(("✅ " if ok else "⚠️ ") + str(r.get("message", ""))[:300])
+    except Exception as e:
+        logger.debug("adpi v4 set notify: %s", e)
+    await _render_adpi_v4_menu(update, context)
 
 
 async def cb_antidpi_set(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5739,6 +5869,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         "menu_admins": cb_menu_admins,
         "menu_users": cb_menu_users,
         "menu_antidpi": cb_menu_antidpi,
+        "menu_adpi_v4": cb_menu_adpi_v4,
         "sec_state": cb_sec_state,
         "edgeips": cb_edgeips,
         "sec_service": cb_sec_service,
@@ -5828,6 +5959,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await cb_menu_users(update, context)
     elif data.startswith("adpi_set~"):
         await cb_antidpi_set(update, context)
+    elif data.startswith("adpi_v4_set~"):
+        await cb_adpi_v4_set(update, context)
     elif data == "noop":
         # кнопка-счётчик страниц: просто гасим «часики» у клиента
         await query.answer()

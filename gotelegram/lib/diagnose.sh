@@ -133,6 +133,12 @@ _apply_preset_locked() {
     if [ -n "$users_block" ] && type replace_telemt_users_block >/dev/null 2>&1; then
         replace_telemt_users_block "$users_block" "$TELEMT_CONFIG" >&2 2>/dev/null || true
     fi
+    if type shared443_sync_telemt_if_active >/dev/null 2>&1; then
+        if ! shared443_sync_telemt_if_active >&2; then
+            log_error "Не удалось синхронизировать shared-443 конфиг telemt" >&2
+            return 1
+        fi
+    fi
     diagnose_set_cc "$cc"
     restart_telemt >&2 || { log_error "$(tf diag_restart_failed "$id")" >&2; return 1; }
     return 0

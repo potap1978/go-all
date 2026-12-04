@@ -899,3 +899,7 @@ I18N[version_update_nginx_fail]="Could not update the nginx config — kept the 
 I18N[ms_nginx_rolled_back]="nginx config rolled back to the previous mode."
 I18N[ms_notify_switched]="VPN mode switched to %s."
 I18N[site_check_loopback]="The domain did not answer from outside — checking the site locally (normal when the host cannot reach its own address)."
+I18N[pro_dns_aaaa_mismatch]="Domain %s has an IPv6 record (AAAA → %s) pointing to another server — Let's Encrypt prefers IPv6 and will fail certificate validation (404)."
+I18N[dns_remove_aaaa_hint]="Remove the foreign AAAA record (%s) at your registrar (or point it to this server's IPv6)."
+I18N[bot_venv_broken]="Bot Python venv is broken or outdated after an OS upgrade — choose '4) Restart' to rebuild it."
+I18N[bot_venv_rebuilding]="Rebuilding the bot Python environment for the current OS Python…"

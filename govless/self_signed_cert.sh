@@ -87,10 +87,10 @@ DB_PATH="/etc/x-ui/x-ui.db"
 
 # Сначала пробуем достать из базы данных
 if [ -f "$DB_PATH" ]; then
-    USER_EXT=$(sqlite3 "$DB_PATH" "SELECT value FROM settings WHERE key='username';" 2>/dev/null)
-    PASS_EXT=$(sqlite3 "$DB_PATH" "SELECT value FROM settings WHERE key='password';" 2>/dev/null)
-    PORT_EXT=$(sqlite3 "$DB_PATH" "SELECT value FROM settings WHERE key='port';" 2>/dev/null)
-    PATH_EXT=$(sqlite3 "$DB_PATH" "SELECT value FROM settings WHERE key='webBasePath';" 2>/dev/null)
+    USER_EXT=$(sqlite3 -init /dev/null -batch -noheader -list "$DB_PATH" "SELECT value FROM settings WHERE key='username';" 2>/dev/null | head -1 | tr -d '\r\n')
+    PASS_EXT=$(sqlite3 -init /dev/null -batch -noheader -list "$DB_PATH" "SELECT value FROM settings WHERE key='password';" 2>/dev/null | head -1 | tr -d '\r\n')
+    PORT_EXT=$(sqlite3 -init /dev/null -batch -noheader -list "$DB_PATH" "SELECT value FROM settings WHERE key='port';" 2>/dev/null | head -1 | tr -d '[:space:]')
+    PATH_EXT=$(sqlite3 -init /dev/null -batch -noheader -list "$DB_PATH" "SELECT value FROM settings WHERE key='webBasePath';" 2>/dev/null | head -1 | tr -d '\r\n')
 fi
 
 # Если в базе пусто (например, файл еще не создался), вытаскиваем из лога установки

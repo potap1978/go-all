@@ -548,7 +548,7 @@ class WebHostTests(unittest.TestCase):
         self.assertIn("err.code = String(data.data.code)", app_js)
         self.assertIn('needHost = code === "need_web_host"', app_js)
         # поле имени не показываем там, где имя бесполезно
-        self.assertIn('const WEB_HOST_BLOCKERS = ["need_pro", "need_cert", "need_core", "need_addr"];', app_js)
+        self.assertIn('const WEB_HOST_BLOCKERS = ["need_pro", "need_cert", "need_core", "need_addr", "need_no_shared443"];', app_js)
         # после успеха поле перестаёт держать набранный текст
         self.assertIn("delete inp.dataset.dirty", app_js)
         self.assertIn("(?![0-9]+$)", app_js)

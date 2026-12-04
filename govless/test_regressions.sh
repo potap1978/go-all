@@ -15,7 +15,7 @@ fail() { printf '[FAIL] %s\n' "$1" >&2; exit 1; }
 
 for script in bootstrap.sh install.sh govless.sh lib/common.sh lib/i18n.sh \
     lib/xui.sh lib/xui_api.sh lib/website.sh lib/mode_switch.sh \
-    lib/reality_domains.sh lib/templates_catalog.sh; do
+    lib/reality_domains.sh lib/templates_catalog.sh lib/keyinstall.sh; do
     bash -n "$script" || fail "syntax: $script"
 done
 pass "bash syntax for critical shell files"
@@ -1902,3 +1902,359 @@ rm -rf "$_xv_dir"
 grep -q 'xui_ver=$(xui_saved_version)' govless.sh || \
     fail "the status screen must read the 3X-UI version through xui_saved_version"
 pass "«Pro — авто»: версия 3X-UI сохраняется; статус берёт её у панели"
+
+# ── 3X-UI v3.12.0 CSRF rotation + sqlite3 .sqliterc + Python 3.14 venv + AAAA DNS (03.12.2026) ──
+_v312_dir=$(mktemp -d)
+python3 - "$_v312_dir" <<'PY' || fail "3X-UI v3.12.0 post-login s.Clear() CSRF rotation failed"
+import http.cookies
+import http.server
+import json
+import os
+import secrets
+import subprocess
+import sys
+import threading
+import types
+
+work = sys.argv[1]
+BASE = "/secPath9"
+SESSIONS = {}  # sid -> {"authed": bool, "csrf": str}
+
+
+class V312Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def _sid(self):
+        c = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        m = c.get("3x-ui")
+        return m.value if m and m.value in SESSIONS else None
+
+    def _send_json(self, code, obj, new_sid=None):
+        raw = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        if new_sid is not None:
+            self.send_header("Set-Cookie", f"3x-ui={new_sid}; Path={BASE}/; HttpOnly")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        sid = self._sid()
+        if self.path == f"{BASE}/":
+            if sid and SESSIONS[sid]["authed"]:
+                # Exact v3.12.0 IndexController.index: 307 redirect, NO EnsureCSRFToken!
+                self.send_response(307)
+                self.send_header("Location", f"{BASE}/panel/")
+                self.end_headers()
+                return
+            raw = b"<html><head></head><body>login</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if self.path == f"{BASE}/csrf-token":
+            set_sid = None
+            if not sid:
+                sid = secrets.token_hex(8)
+                SESSIONS[sid] = {"authed": False, "csrf": ""}
+                set_sid = sid
+            if not SESSIONS[sid]["csrf"]:
+                SESSIONS[sid]["csrf"] = "csrf_" + secrets.token_hex(8)
+                set_sid = sid
+            self._send_json(200, {"success": True, "obj": SESSIONS[sid]["csrf"]}, new_sid=set_sid)
+            return
+        if self.path == f"{BASE}/panel/":
+            raw = b"<html><body>spa</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        sid = self._sid()
+        ln = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(ln) if ln else b""
+        got_csrf = self.headers.get("X-CSRF-Token", "")
+        exp_csrf = SESSIONS[sid]["csrf"] if sid else ""
+        if not exp_csrf or got_csrf != exp_csrf:
+            self._send_json(403, {"success": False, "msg": "CSRF validation failed"})
+            return
+        if self.path == f"{BASE}/login":
+            # Exact v3.12.0 SetLoginUser: s.Clear() wipes CSRF_TOKEN into a fresh session cookie!
+            auth_sid = secrets.token_hex(8)
+            SESSIONS[auth_sid] = {"authed": True, "csrf": ""}
+            self._send_json(200, {"success": True, "msg": "ok"}, new_sid=auth_sid)
+            return
+        if not (sid and SESSIONS[sid]["authed"]):
+            self._send_json(401, {"success": False, "msg": "unauthed"})
+            return
+        if self.path == f"{BASE}/panel/api/inbounds/add":
+            self._send_json(200, {"success": True, "obj": {"id": 1}})
+            return
+        self.send_response(404)
+        self.end_headers()
+
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), V312Handler)
+port = srv.server_address[1]
+t = threading.Thread(target=srv.serve_forever, daemon=True)
+t.start()
+
+try:
+    clients_path = "/tmp/govless_clients.json"
+    with open(clients_path, "w") as f:
+        json.dump([{"id": "11111111-2222-4333-8444-555555555555", "email": "u1", "flow": "xtls-rprx-vision", "enable": True}], f)
+    cmd = f"""
+        set -euo pipefail
+        source lib/common.sh; source lib/i18n.sh; load_language ru
+        source lib/xui.sh; source lib/xui_api.sh
+        API_BASE="http://127.0.0.1:{port}{BASE}"
+        XUI_USER="adm"; XUI_PASS="pw"
+        REALITY_PRIVATE_KEY="privKey1"; REALITY_PUBLIC_KEY="pubKey1"; XUI_TRANSPORT="tcp"; XUI_FP="safari"
+        api_login "{work}/cookie.txt"
+        api_create_reality_inbound "www.microsoft.com" "{work}/cookie.txt"
+    """
+    r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
+    assert r.returncode == 0, f"bash v3.12 flow failed (rc={r.returncode}): {r.stdout}\n{r.stderr}"
+finally:
+    srv.shutdown()
+    for tmp_f in ("/tmp/govless_clients.json", "/tmp/govless_inbound.json", "/tmp/govless_settings.json", "/tmp/govless_stream.json"):
+        try:
+            os.remove(tmp_f)
+        except OSError:
+            pass
+
+# Also verify Phase-A XuiClient._login rotates CSRF after POST /login and update_client uses old_email
+sys.path.insert(0, os.path.abspath("phase-a"))
+import asyncio
+
+class _Resp:
+    def __init__(self, status, body):
+        self.status = status
+        self._body = body
+    async def text(self):
+        return self._body
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *a):
+        return False
+
+class _Sess:
+    def __init__(self):
+        self.authed = False
+        self.csrf = ""
+        self.closed = False
+        self.seen_post_csrf = None
+        self.seen_urls = []
+    def get(self, url):
+        if url.endswith("/csrf-token"):
+            self.csrf = "post_tok" if self.authed else "pre_tok"
+            return _Resp(200, json.dumps({"success": True, "obj": self.csrf}))
+        return _Resp(307 if self.authed else 200, "")
+    def post(self, url, data=None, headers=None):
+        assert (headers or {}).get("X-CSRF-Token") == "pre_tok"
+        self.authed = True
+        self.csrf = ""  # s.Clear()
+        return _Resp(200, json.dumps({"success": True}))
+    def request(self, method, url, json=None, data=None, headers=None, **kw):
+        assert (headers or {}).get("X-Requested-With") == "XMLHttpRequest"
+        assert kw.get("allow_redirects") is False
+        self.seen_urls.append(url)
+        self.seen_post_csrf = (headers or {}).get("X-CSRF-Token")
+        if self.seen_post_csrf != "post_tok":
+            return _Resp(403, '{"success":false}')
+        return _Resp(200, '{"success":true,"obj":[]}')
+
+sys.modules["aiohttp"] = types.SimpleNamespace(
+    ClientSession=_Sess, CookieJar=lambda **kw: [], TCPConnector=lambda **kw: None,
+    ClientTimeout=lambda **kw: None, ClientConnectionError=Exception,
+)
+from govlessctl.xui_client import XuiClient
+xc = XuiClient({"PANEL_URL": "http://127.0.0.1:2053/p", "PANEL_USER": "u", "PANEL_PASS": "p"})
+sess = _Sess()
+xc._session = sess
+asyncio.run(xc._request("POST", "/panel/api/clients/add", data={"id": 1}))
+assert sess.seen_post_csrf == "post_tok", f"expected post_tok, got {sess.seen_post_csrf}"
+asyncio.run(xc.update_client(1, "11111111-2222-4333-8444-555555555555", {"email": "bob", "enable": True}, old_email="alice"))
+assert sess.seen_urls[-1].endswith("/panel/api/clients/update/alice"), f"rename must address old_email, got {sess.seen_urls[-1]}"
+PY
+rm -rf "$_v312_dir"
+pass "3X-UI v3.12.0: post-login CSRF rotation + client rename old_email work in bash and Phase-A"
+
+# Hostile /root/.sqliterc (.headers on / .mode column) must never poison creds or stdout
+if { grep -rn --include='*.sh' -E '(^|[[:space:]$\(])sqlite3[[:space:]]+[^,;)]' lib/ self_signed_cert.sh; \
+     grep -Hn -E '(^|[[:space:]$\(])sqlite3[[:space:]]+[^,;)]' phase-a/systemd/bin/govless-audit-prune; } | \
+   grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' | \
+   grep -vE 'CRITICAL_DEPS|KI_PKG_WATCH|I18N\[|for cmd2 in|command -v sqlite3|sqlite3 not installed|sqlite3 -init /dev/null' | grep -q .; then
+    fail "every sqlite3 CLI call in lib/*.sh, self_signed_cert.sh, and govless-audit-prune must pass -init /dev/null"
+fi
+_sq_dir=$(mktemp -d)
+mkdir -p "$_sq_dir/bin"
+REAL_SQ_BIN="$(command -v sqlite3)"
+cat > "$_sq_dir/bin/sqlite3" <<EOF
+#!/bin/bash
+has_init=0
+for a in "\$@"; do [ "\$a" = "-init" ] && has_init=1; done
+if [ "\$has_init" = 0 ]; then
+    exec "$REAL_SQ_BIN" -cmd ".headers on" -cmd ".mode column" "\$@"
+fi
+exec "$REAL_SQ_BIN" "\$@"
+EOF
+chmod +x "$_sq_dir/bin/sqlite3"
+"$REAL_SQ_BIN" "$_sq_dir/x-ui.db" "CREATE TABLE users(username TEXT, password TEXT); INSERT INTO users VALUES('admin1','\$2a\$10\$hashvalue'); CREATE TABLE settings(key TEXT, value TEXT); INSERT INTO settings VALUES('webPort','24567'),('webBasePath','/cleanPath/');"
+_sq_out=$(PATH="$_sq_dir/bin:$PATH" bash -c '
+    set -euo pipefail
+    source lib/common.sh; source lib/i18n.sh; load_language en; source lib/xui.sh
+    XUI_DB="$1/x-ui.db"; CREDENTIALS_FILE="$1/creds"; GOVLESS_CONFIG="$1/cfg.json"
+    printf "USERNAME=admin1\nPASSWORD=plainPass\n" > "$CREDENTIALS_FILE"
+    extract_credentials /dev/null
+    configure_sub_server lite "" >/dev/null 2>&1 || true
+    printf "%s|%s|%s|%s" "$XUI_USER" "$XUI_PASS" "$XUI_PORT" "$XUI_WEB_PATH"
+' _ "$_sq_dir")
+[ "$_sq_out" = "admin1|plainPass|24567|/cleanPath/" ] || \
+    fail "sqlite3 with .headers on/.mode column corrupted credentials: '$_sq_out'"
+rm -rf "$_sq_dir"
+pass "sqlite3 CLI immune to /root/.sqliterc (.headers on / .mode column)"
+
+# Foreign IPv6 AAAA pre-flight check + temporary ACME nginx cleanup
+_dns_out=$(bash -c '
+    source lib/common.sh
+    resolve_domain_a() { echo "64.188.63.242"; }
+    resolve_domain_aaaa() { return 1; }
+    check_dns "umbrella.org.ru" "64.188.63.242" && r1=ok || r1=fail
+    resolve_domain_aaaa() { echo "2001:0db8:0000:0000::1"; }
+    GOVLESS_LOCAL_IPV6="2001:db8::1" check_dns "umbrella.org.ru" "64.188.63.242" && r2=ok || r2=fail
+    resolve_domain_aaaa() { echo "2a03:6f00:1::5c35:6091"; }
+    GOVLESS_LOCAL_IPV6="" check_dns "umbrella.org.ru" "64.188.63.242" && r3=ok || r3="fail:$DNS_BAD_AAAA"
+    printf "%s|%s|%s" "$r1" "$r2" "$r3"
+')
+[ "$_dns_out" = "ok|ok|fail:2a03:6f00:1::5c35:6091" ] || \
+    fail "check_dns AAAA validation unexpected result: '$_dns_out'"
+grep -q 'temporary config for SSL certificate' lib/website.sh && \
+    awk '/^obtain_ssl_certificate\(\)/,/^}/' lib/website.sh | grep -q 'rm -f "\$NGINX_SITE_CONF" "\$NGINX_SITE_LINK"' || \
+    fail "obtain_ssl_certificate must clean up temporary ACME nginx config on failure"
+pass "Pro DNS pre-flight catches foreign IPv6 AAAA records and cleans up temp ACME nginx"
+
+# Ubuntu 26.04 / Python 3.14 broken venv detection + restore_govless bot.env 0640 + Xray 26.11 x25519 Password:
+grep -q 'python3\.14' phase-a/systemd/install/install_phase_a.sh || \
+    fail "install_phase_a.sh must include python3.14 in interpreter search"
+grep -q 'rebuilding /opt/govless/venv' phase-a/systemd/install/install_phase_a.sh || \
+    fail "install_phase_a.sh must rebuild mismatched/broken /opt/govless/venv across OS upgrades"
+grep -q 'reset-failed.*govless-bot\.service' phase-a/systemd/install/install_phase_a.sh || \
+    fail "install_phase_a.sh must reset-failed and start govless-bot.service when BOT_TOKEN is set"
+grep -q '^_bot_venv_healthy()' govless.sh && grep -q '! _bot_venv_healthy' govless.sh || \
+    fail "govless.sh must detect and auto-heal broken bot Python venvs"
+awk '/^restore_govless\(\)/,/^}/' lib/xui.sh | grep -q '/var/lib/govless/state.db-wal' || \
+    fail "restore_govless must clean /var/lib/govless/state.db-wal before unpacking"
+awk '/^restore_govless\(\)/,/^}/' lib/xui.sh | grep -q 'chmod 640 /etc/govless/bot.env' || \
+    fail "restore_govless must preserve 0640 on /etc/govless/bot.env when group govless exists"
+_x25519_dir=$(mktemp -d)
+mkdir -p "$_x25519_dir/xui"
+cat > "$_x25519_dir/xui/xray" <<'EOF'
+#!/bin/bash
+if [ "${GOVLESS_TEST_XRAY_OLD:-0}" = "1" ]; then
+    printf "Private key: oldPrivKey123\nPublic key: oldPubKey456\n"
+else
+    printf "PrivateKey: newPrivKey789\nPassword: newPubKey012\nHash32: deadbeef\n"
+fi
+EOF
+chmod +x "$_x25519_dir/xui/xray"
+_x25519_out=$(bash -c '
+    set -euo pipefail
+    source lib/common.sh; source lib/i18n.sh; load_language en; source lib/xui.sh
+    XRAY_BIN="/nonexistent/xray"
+    if generate_reality_keypair >/dev/null 2>&1; then exit 1; fi
+    XRAY_BIN="$1/xui/xray"
+    GOVLESS_TEST_XRAY_OLD=1 generate_reality_keypair
+    r1="${REALITY_PRIVATE_KEY}:${REALITY_PUBLIC_KEY}"
+    GOVLESS_TEST_XRAY_OLD=0 generate_reality_keypair
+    r2="${REALITY_PRIVATE_KEY}:${REALITY_PUBLIC_KEY}"
+    printf "%s|%s" "$r1" "$r2"
+' _ "$_x25519_dir")
+rm -rf "$_x25519_dir"
+[ "$_x25519_out" = "oldPrivKey123:oldPubKey456|newPrivKey789:newPubKey012" ] || \
+    fail "generate_reality_keypair failed on legacy or Xray 26.11 Password: output ('$_x25519_out')"
+awk '/^configure_panel_tls\(\)/,/^}/' lib/xui.sh | grep -q 'domain="\${3-' || \
+    fail "configure_panel_tls must use unset-only default \${3-...} so Pro->Lite clears domain"
+awk '/^configure_panel_tls\(\)/,/^}/' lib/xui.sh | grep -q 'reset-failed x-ui' && \
+    awk '/^switch_mode\(\)/,/^}/' lib/mode_switch.sh | grep -q 'reset-failed x-ui' || \
+    fail "configure_panel_tls and switch_mode must reset-failed x-ui before restart to avoid StartLimitBurst HTTP 000"
+grep -q '^RuntimeDirectoryPreserve=yes$' phase-a/systemd/govlessctl.service || \
+    fail "govlessctl.service must set RuntimeDirectoryPreserve=yes"
+grep -q 'CREATE TABLE IF NOT EXISTS govless_meta' phase-a/govlessctl/state_db.py || \
+    fail "state_db.py must create govless_meta table"
+grep -q 'notify-admins --arg severity=critical' phase-a/systemd/bin/govless-tunnel-escalation-check || \
+    fail "govless-tunnel-escalation-check must pass --arg key=val to govlessctl"
+awk '/location = \/api\/healthz/,/^}/' phase-a/systemd/nginx/govless-webapp.conf | grep -q 'proxy_set_header X-Govless-Relay webapp;' || \
+    fail "govless-webapp.conf /api/healthz must set X-Govless-Relay webapp so healthz floods cannot starve local RPCs"
+awk '/^restore_govless\(\)/,/^}/' lib/xui.sh | grep -q 'GOVLESS_FROM_DAEMON' && \
+    grep -q 'GOVLESS_FROM_DAEMON=1 restore_govless' phase-a/govlessctl/methods.py && \
+    grep -q 'def reopen(' phase-a/govlessctl/state_db.py || \
+    fail "backup.restore must pass GOVLESS_FROM_DAEMON=1 and reopen state.db instead of self-stopping govlessctl"
+python3 - <<'PY' || fail "rate_limit_mw external /healthz or spoofed caller=local flood starved real local callers"
+import asyncio, os, sys, tempfile, types
+sys.path.insert(0, os.path.abspath("phase-a"))
+
+# Minimal aiohttp.web test of rate_limit_mw isolation
+class _FakeResp:
+    def __init__(self, status=200, payload=None, headers=None):
+        self.status = status
+        self.payload = payload
+        self.headers = headers or {}
+
+fake_web = types.SimpleNamespace(
+    middleware=lambda fn: fn,
+    json_response=lambda payload, status=200, headers=None: _FakeResp(status=status, payload=payload, headers=headers),
+    Response=lambda **kw: _FakeResp(status=200),
+    Application=object,
+    Request=object,
+)
+sys.modules["aiohttp"] = types.SimpleNamespace(
+    web=fake_web, ClientSession=object, CookieJar=object, TCPConnector=object,
+    ClientTimeout=object, ClientConnectionError=Exception,
+)
+from govlessctl import daemon as d
+
+d._RL_BUCKETS.clear()
+d._RL_BUCKETS_LOCAL.clear()
+
+class _Req:
+    def __init__(self, method, headers, body=b""):
+        self.method = method
+        self.headers = headers
+        self._body = body
+    async def read(self):
+        return self._body
+
+async def _ok_handler(_req):
+    return _FakeResp(status=200)
+
+async def _run():
+    # 1) 650 external GET /healthz with X-Govless-Relay: webapp -> throttled at 60, local untouched
+    for i in range(650):
+        r = await d.rate_limit_mw(_Req("GET", {"X-Govless-Relay": "webapp", "X-Real-IP": "203.0.113.10"}), _ok_handler)
+        if i >= 60:
+            assert r.status == 429, f"expected 429 at i={i}, got {r.status}"
+    # 2) Spoofed caller="local" behind nginx X-Real-IP -> still routed to webapp bucket (429), NOT local!
+    r_spoof = await d.rate_limit_mw(
+        _Req("POST", {"X-Real-IP": "203.0.113.10"}, b'{"caller":"local","method":"system.status"}'),
+        _ok_handler,
+    )
+    assert r_spoof.status == 429, f"spoofed caller=local behind proxy must hit webapp bucket, got {r_spoof.status}"
+    # 3) Real local bot/CLI (no proxy headers) -> 200 OK!
+    r_local = await d.rate_limit_mw(
+        _Req("POST", {}, b'{"caller":"local","method":"system.status"}'),
+        _ok_handler,
+    )
+    assert r_local.status == 200, f"local caller was starved: {r_local.status}"
+
+asyncio.run(_run())
+PY
+pass "Ubuntu 26.04 venv auto-heal + Xray 26.11 x25519 Password: + control-plane hardening"

@@ -19,6 +19,7 @@ import logging
 import os
 import signal
 import socket
+import sqlite3
 import sys
 from typing import Any
 
@@ -92,11 +93,16 @@ async def handle_rpc(request: web.Request) -> web.Response:
 
     # Authenticate
     try:
+        admin_ids = set(state.get_admin_ids())
+    except sqlite3.Error as e:
+        log.warning("state.db busy/error during auth: %s", e)
+        return web.json_response(_err(req_id, 503, f"state database temporarily unavailable: {e}"), status=503)
+    try:
         ctx = authenticate_request(
             body,
             peer_sock,
             bot_env,
-            state_admin_ids=set(state.get_admin_ids()),
+            state_admin_ids=admin_ids,
         )
     except AuthError as e:
         return web.json_response(_err(req_id, e.code, e.message), status=e.code if e.code in (401, 403) else 400)
@@ -113,6 +119,12 @@ async def handle_rpc(request: web.Request) -> web.Response:
         return web.json_response(_err(req_id, e.code, e.message, e.data), status=e.code if 400 <= e.code < 600 else 400)
     except XuiError as e:
         return web.json_response(_err(req_id, e.code, e.message), status=e.code if 400 <= e.code < 600 else 503)
+    except sqlite3.Error as e:
+        log.warning("sqlite3 error in %s: %s", method_name, e)
+        return web.json_response(_err(req_id, 503, f"database temporarily unavailable: {e}"), status=503)
+    except Exception as e:  # noqa: BLE001 — return valid JSON-RPC instead of aiohttp plain-text 500
+        log.exception("unhandled error in %s", method_name)
+        return web.json_response(_err(req_id, -32603, f"internal error: {e}"), status=500)
 
     return web.json_response(_ok(req_id, result), status=200)
 
@@ -140,8 +152,15 @@ async def rate_limit_mw(request: web.Request, handler):
     # /api/rpc from the internet took the bot and the Mini App down for a
     # minute (QA S-02). Key internet traffic by the client IP that nginx / the
     # relay forward, and keep local callers (bot, CLI) on a separate bucket.
+    # Never trust an unauthenticated `caller:"local"` body if proxy headers are
+    # present (nginx / Lite relay always stamp X-Govless-Relay / X-Real-IP).
+    has_proxy_hdr = bool(
+        request.headers.get("X-Govless-Relay")
+        or request.headers.get("X-Real-IP")
+        or request.headers.get("X-Forwarded-For")
+    )
     caller = ""
-    if request.method == "POST":
+    if request.method == "POST" and not has_proxy_hdr:
         try:
             raw = await request.read()          # cached; the handler re-reads it
             doc = json.loads(raw.decode("utf-8")) if raw else {}
@@ -149,7 +168,7 @@ async def rate_limit_mw(request: web.Request, handler):
         except (ValueError, UnicodeDecodeError):
             caller = ""
     now = _time.monotonic()
-    if caller == "webapp":
+    if has_proxy_hdr or caller == "webapp":
         ip = (request.headers.get("X-Real-IP")
               or request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
               or "unknown")

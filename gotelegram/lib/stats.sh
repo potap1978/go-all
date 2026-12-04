@@ -12,18 +12,18 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-STATS_DIR="/run/gotelegram"
-HISTORY_FILE="/opt/gotelegram/stats_history.csv"
-USER_HISTORY_FILE="/opt/gotelegram/user_stats_history.csv"
-SNAPSHOTS_DIR="$STATS_DIR/snapshots"
-CURRENT_SNAPSHOT="$STATS_DIR/stats_current.json"
-CONFIG_FILE="/opt/gotelegram/config.json"
-TELEMT_CONFIG_FILE="/etc/telemt/config.toml"
+STATS_DIR="${STATS_DIR:-/run/gotelegram}"
+HISTORY_FILE="${HISTORY_FILE:-/opt/gotelegram/stats_history.csv}"
+USER_HISTORY_FILE="${USER_HISTORY_FILE:-/opt/gotelegram/user_stats_history.csv}"
+SNAPSHOTS_DIR="${SNAPSHOTS_DIR:-$STATS_DIR/snapshots}"
+CURRENT_SNAPSHOT="${CURRENT_SNAPSHOT:-$STATS_DIR/stats_current.json}"
+CONFIG_FILE="${CONFIG_FILE:-/opt/gotelegram/config.json}"
+TELEMT_CONFIG_FILE="${TELEMT_CONFIG_FILE:-/etc/telemt/config.toml}"
 STATS_RETENTION_DAYS="${STATS_RETENTION_DAYS:-365}"
 STATS_MINUTE_RETENTION_DAYS="${STATS_MINUTE_RETENTION_DAYS:-31}"
 STATS_CLEANUP_INTERVAL="${STATS_CLEANUP_INTERVAL:-3600}"
-STATS_CLEANUP_STAMP="$STATS_DIR/last_history_cleanup"
-USER_STATS_COLLECT_STAMP="$STATS_DIR/last_user_stats_minute"
+STATS_CLEANUP_STAMP="${STATS_CLEANUP_STAMP:-$STATS_DIR/last_history_cleanup}"
+USER_STATS_COLLECT_STAMP="${USER_STATS_COLLECT_STAMP:-$STATS_DIR/last_user_stats_minute}"
 
 # Порт прокси берём из config.json: установщик позволяет выбрать нестандартный
 # порт, а правило, прибитое к 443, на нём не поймает ни байта — статистика нулевая.
@@ -59,7 +59,7 @@ _stats_purge_own_runtime() {
 # Initialize stats infrastructure
 # Порт, на котором сейчас живёт сайт: 8444 при собранном WEB, иначе 8443.
 _stats_site_port() {
-    local c="${TELEMT_CONFIG:-/etc/telemt/config.toml}"
+    local c="${TELEMT_CONFIG:-${TELEMT_CONFIG_FILE:-/etc/telemt/config.toml}}"
     # WEB на основном домене: сайт — это decoy на 8444. WEB на отдельном имени
     # (главный listener ждёт PROXY-заголовок от nginx stream): сайт основного
     # домена снова на 8443, а WEB-туннель — на своём порту и сайтом не считается.
@@ -93,9 +93,10 @@ stats_init() {
         return 1
     fi
 
-    # Create runtime directory
-    mkdir -p "$STATS_DIR" "$SNAPSHOTS_DIR" 2>/dev/null
-    chmod 755 "$STATS_DIR" "$SNAPSHOTS_DIR" 2>/dev/null
+    # Create runtime directory (and remove any legacy snapshots backlog from tmpfs)
+    mkdir -p "$STATS_DIR" 2>/dev/null
+    chmod 755 "$STATS_DIR" 2>/dev/null
+    [ -d "$SNAPSHOTS_DIR" ] && rm -rf "$SNAPSHOTS_DIR" 2>/dev/null || true
 
     # Create iptables chain if not exists
     if ! iptables -L GOTELEGRAM_STATS -n >/dev/null 2>&1; then
@@ -127,6 +128,7 @@ stats_init() {
     _stats_ensure_site_rule "$(_stats_site_port)"
 
     # Initialize CSV header if file doesn't exist
+    mkdir -p "$(dirname "$HISTORY_FILE")" "$(dirname "$USER_HISTORY_FILE")" 2>/dev/null || true
     if [[ ! -f "$HISTORY_FILE" ]]; then
         echo "epoch,proxy_bytes,site_bytes" > "$HISTORY_FILE" 2>/dev/null
     fi
@@ -138,6 +140,20 @@ stats_init() {
     stats_collect
 }
 
+_stats_write_current_json() {
+    local json="$1" tmp
+    mkdir -p "$STATS_DIR" 2>/dev/null || true
+    tmp=$(mktemp "${CURRENT_SNAPSHOT}.XXXXXX" 2>/dev/null) || {
+        printf '%s\n' "$json" > "$CURRENT_SNAPSHOT" 2>/dev/null || true
+        chmod 644 "$CURRENT_SNAPSHOT" 2>/dev/null || true
+        return 0
+    }
+    chmod 644 "$tmp" 2>/dev/null || true
+    printf '%s\n' "$json" > "$tmp" 2>/dev/null \
+        && mv -f "$tmp" "$CURRENT_SNAPSHOT" 2>/dev/null \
+        || { rm -f "$tmp" 2>/dev/null; printf '%s\n' "$json" > "$CURRENT_SNAPSHOT" 2>/dev/null || true; chmod 644 "$CURRENT_SNAPSHOT" 2>/dev/null || true; }
+}
+
 # Collect current traffic statistics from iptables
 stats_collect() {
     # Сторож запасного входа по SSH — раньше проверки stats_is_enabled: он про
@@ -145,26 +161,28 @@ stats_collect() {
     # оставлять администратора без присмотра за запасными адресами.
     type edgeips_ssh_guard >/dev/null 2>&1 && edgeips_ssh_guard >/dev/null 2>&1 || true
 
+    # Удаляем устаревший каталог $SNAPSHOTS_DIR, если остался после старой версии
+    [ -d "$SNAPSHOTS_DIR" ] && rm -rf "$SNAPSHOTS_DIR" 2>/dev/null || true
+
     # Подсчёт выключен пользователем — тик коллектора не должен его «оживлять».
     stats_is_enabled || return 0
 
     local proxy_bytes=0 proxy_pkts=0 site_bytes=0 site_pkts=0
-    local ts=$(date +%s)
-    local temp_file=$(mktemp)
+    local ts
+    ts=$(date +%s)
     local proxy_port site_port
     proxy_port=$(_stats_proxy_port)
     site_port=$(_stats_site_port)
 
     if ! command -v iptables &>/dev/null; then
-        mkdir -p "$STATS_DIR" 2>/dev/null
-        echo "{\"ts\":$ts,\"proxy_bytes\":0,\"proxy_pkts\":0,\"site_bytes\":0,\"site_pkts\":0,\"error\":\"iptables_missing\"}" > "$CURRENT_SNAPSHOT" 2>/dev/null
-        rm -f "$temp_file" 2>/dev/null
+        _stats_write_current_json "{\"ts\":$ts,\"proxy_bytes\":0,\"proxy_pkts\":0,\"site_bytes\":0,\"site_pkts\":0,\"error\":\"iptables_missing\"}"
         return 1
     fi
 
     # Parse iptables output: format is "pkts bytes target"
     # We need to extract bytes (2nd column) for each rule
-    local iptables_output=$(iptables -L GOTELEGRAM_STATS -v -n -x 2>/dev/null)
+    local iptables_output
+    iptables_output=$(iptables -L GOTELEGRAM_STATS -v -n -x 2>/dev/null)
 
     # Extract counters for proxy port (тот же порт, что и в правиле — иначе нули)
     proxy_bytes=$(echo "$iptables_output" | grep "dpt:$proxy_port" | grep -v "lo" | awk '{print $2}' | head -1)
@@ -185,29 +203,8 @@ stats_collect() {
     site_bytes=${site_bytes:-0}
     site_pkts=${site_pkts:-0}
 
-    # Write current snapshot as JSON
-    if command -v jq &>/dev/null; then
-        echo "{\"ts\":$ts,\"proxy_bytes\":$proxy_bytes,\"proxy_pkts\":$proxy_pkts,\"site_bytes\":$site_bytes,\"site_pkts\":$site_pkts}" > "$CURRENT_SNAPSHOT" 2>/dev/null
-    else
-        cat > "$CURRENT_SNAPSHOT" 2>/dev/null <<EOF
-{"ts":$ts,"proxy_bytes":$proxy_bytes,"proxy_pkts":$proxy_pkts,"site_bytes":$site_bytes,"site_pkts":$site_pkts}
-EOF
-    fi
-
-    # Save snapshot for rate calculation (one per minute)
-    local minute_key
-    minute_key=$(date +%Y%m%d%H%M 2>/dev/null)
-    local snapshot_file="$SNAPSHOTS_DIR/snap_${minute_key}.json"
-    local snapshot_is_new=1
-    [[ -f "$snapshot_file" ]] && snapshot_is_new=0
-    cp "$CURRENT_SNAPSHOT" "$snapshot_file" 2>/dev/null
-
-    # $SNAPSHOTS_DIR лежит в tmpfs (/run = ОЗУ): без чистки снимки за сутки
-    # съедают мегабайты, а забитый /run ломает создание lock-файлов. Чистим раз
-    # в минуту — при появлении нового файла, а не каждую секунду.
-    if [[ "$snapshot_is_new" == "1" ]]; then
-        find "$SNAPSHOTS_DIR" -maxdepth 1 -name 'snap_*.json' -mmin +60 -delete 2>/dev/null || true
-    fi
+    # Write current snapshot atomically (no snap_*.json backlog in tmpfs)
+    _stats_write_current_json "{\"ts\":$ts,\"proxy_bytes\":$proxy_bytes,\"proxy_pkts\":$proxy_pkts,\"site_bytes\":$site_bytes,\"site_pkts\":$site_pkts}"
 
     # Append to history CSV (once per minute, check if last entry is fresh)
     # Auto-recreate the file with header if it was deleted — otherwise the
@@ -237,8 +234,6 @@ EOF
     # EDGEIPS_INTERVAL — модуль отсекает лишние вызовы сам. Отдельный юнит ради
     # этого заводить незачем, а писать раз в секунду нельзя.
     type edgeips_sample >/dev/null 2>&1 && edgeips_sample >/dev/null 2>&1 || true
-
-    rm -f "$temp_file" 2>/dev/null
 }
 
 # Print active telemt usernames from [access.users]. Usernames are restricted by
@@ -811,4 +806,4 @@ export -f stats_cleanup_history stats_cleanup_user_history stats_should_cleanup 
 export -f json_get
 # Панель и бот дёргают stats_init/stats_collect в отдельном bash — им нужны и
 # новые помощники, иначе функции окажутся неопределёнными в дочернем шелле.
-export -f stats_is_enabled _stats_proxy_port _stats_purge_own_runtime _stats_t _stats_pad_var
+export -f stats_is_enabled _stats_proxy_port _stats_purge_own_runtime _stats_t _stats_pad_var _stats_write_current_json _stats_site_port _stats_ensure_site_rule

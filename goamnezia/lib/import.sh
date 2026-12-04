@@ -601,10 +601,11 @@ _import_adopt_locked() {
 
     # 2. Профиль в config.json: контейнер как есть, линейка по конфигу,
     # пресет imported, образ приложения (тег latest).
-    entry_json=$(jq -cn --arg line "$line" --arg c "$container" --argjson port "$port" --arg subnet "$subnet" \
-        --arg iface "$iface" --arg image "$repo" --arg tag "$tag" --arg digest "$digest" --argjson params "$params" \
+    # Параметры профиля (HeaderProtectionKey 3.1) — через stdin, не аргументом jq: argv виден в /proc/*/cmdline (HPK-ARGV-01).
+    entry_json=$(printf '%s' "$params" | jq -ce --arg line "$line" --arg c "$container" --argjson port "$port" \
+        --arg subnet "$subnet" --arg iface "$iface" --arg image "$repo" --arg tag "$tag" --arg digest "$digest" \
         --arg pub "$pub" --arg now "$(ga_now)" --arg built "$image" '
-        {line: $line, container: $c, port: $port, subnet: $subnet, iface: $iface, image: $image, image_tag: $tag,
+        . as $params | {line: $line, container: $c, port: $port, subnet: $subnet, iface: $iface, image: $image, image_tag: $tag,
          image_digest: $digest, preset: "imported", params: $params, server_pubkey: $pub, installed_at: $now,
          enabled: true, imported: true, imported_at: $now, built_image: $built}') || return 1
     ga_config_set ".profiles.$profile" "$entry_json" || { ga_err config_write_failed "$(t amnezia_err_config)"; return 1; }

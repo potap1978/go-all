@@ -143,11 +143,6 @@ install_lite() {
 
     # 8. Install 3X-UI (critical — must succeed)
     install_3xui || return 1
-    # Свежая установка панели останавливает govlessctl/govless-bot (чтобы не
-    # подхватить старые креды) и не поднимала их обратно (QA S-13).
-    for _u in govlessctl govless-bot; do
-        systemctl cat "$_u" >/dev/null 2>&1 && systemctl start "$_u" >/dev/null 2>&1 || true
-    done
 
     # B1/B2/B3 fix: enable panel TLS + bind sub server + lang via sqlite
     configure_panel_tls "${LANG_CODE:-en}" || log_warning "$(t panel_tls_warn)"
@@ -172,6 +167,12 @@ install_lite() {
         log_warning "$(t api_login_fail_manual)"
         auto_ok=false
     fi
+    # Restart govlessctl/govless-bot AFTER panel TLS + credentials are finalized
+    # so XuiClient loads the real HTTPS URL and fresh credentials (QA S-13+).
+    systemctl cat govlessctl.service >/dev/null 2>&1 && systemctl restart govlessctl >/dev/null 2>&1 || true
+    if systemctl cat govless-bot.service >/dev/null 2>&1 && grep -qE '^BOT_TOKEN=[^[:space:]]+' /etc/govless/bot.env 2>/dev/null; then
+        systemctl start govless-bot >/dev/null 2>&1 || true
+    fi
 
     # 11. Generate Reality keypair + users + inbound
     if $auto_ok; then
@@ -190,6 +191,7 @@ install_lite() {
             # xray is actually serving Reality on :443 (retry — v2 can be slow).
             local _serve=false _try
             for _try in 1 2 3; do
+                systemctl reset-failed x-ui 2>/dev/null || true
                 systemctl restart x-ui 2>/dev/null || true
                 sleep 3
                 if reality_inbound_serving; then _serve=true; break; fi
@@ -278,11 +280,15 @@ install_pro() {
     done
 
     # 2. DNS check — interactive menu with wait+countdown option.
-    # Lazy: do not block on a prompt; warn and continue (operator pointed the
-    # A-record just before; cert step will report clearly if it isn't ready).
+    # Lazy: do not block on a missing A-record yet (operator pointed the
+    # A-record just before; cert step will report clearly if it isn't ready),
+    # EXCEPT when an AAAA record points to a foreign server — Let's Encrypt
+    # always prefers AAAA over A and is guaranteed to fail HTTP-01 with 404.
     if ! check_dns "$domain" "$server_ip"; then
-        if [ "${GOVLESS_LAZY:-0}" = "1" ]; then
+        if [ "${GOVLESS_LAZY:-0}" = "1" ] && [ -z "${DNS_BAD_AAAA:-}" ]; then
             log_warning "$(tf lazy_dns_warn "$domain" "$server_ip")"
+        elif [ "${GOVLESS_LAZY:-0}" = "1" ] && [ ! -t 0 ]; then
+            log_warning "$(tf pro_dns_aaaa_mismatch "$domain" "$DNS_BAD_AAAA")"
         else
             dns_wait_or_choose "$domain" "$server_ip" || return 0
         fi
@@ -435,11 +441,6 @@ install_pro() {
 
     # 10. Install 3X-UI (critical — must succeed)
     install_3xui || return 1
-    # Свежая установка панели останавливает govlessctl/govless-bot (чтобы не
-    # подхватить старые креды) и не поднимала их обратно (QA S-13).
-    for _u in govlessctl govless-bot; do
-        systemctl cat "$_u" >/dev/null 2>&1 && systemctl start "$_u" >/dev/null 2>&1 || true
-    done
 
     # Panel TLS is configured AFTER the domain is written to config (below), so
     # configure_panel_tls uses the domain LE cert directly and skips issuing a
@@ -474,6 +475,12 @@ install_pro() {
         log_warning "$(t api_login_fail_manual)"
         auto_ok=false
     fi
+    # Restart govlessctl/govless-bot AFTER panel TLS + credentials are finalized
+    # so XuiClient loads the real HTTPS URL and fresh credentials (QA S-13+).
+    systemctl cat govlessctl.service >/dev/null 2>&1 && systemctl restart govlessctl >/dev/null 2>&1 || true
+    if systemctl cat govless-bot.service >/dev/null 2>&1 && grep -qE '^BOT_TOKEN=[^[:space:]]+' /etc/govless/bot.env 2>/dev/null; then
+        systemctl start govless-bot >/dev/null 2>&1 || true
+    fi
 
     # 13. Generate users + TLS inbound
     if $auto_ok; then
@@ -486,10 +493,12 @@ install_pro() {
                 # увидит пугающую красную ошибку) — переиспользуем существующий.
                 log_dim "$(t auto_config_reuse)"
                 log_info "$(tf users_creating "$users_count")"
+                systemctl reset-failed x-ui 2>/dev/null || true
                 systemctl restart x-ui 2>/dev/null || true
                 sleep 2
             elif api_create_tls_inbound "$domain" "$cert_file" "$key_file"; then
                 log_info "$(tf users_creating "$users_count")"
+                systemctl reset-failed x-ui 2>/dev/null || true
                 systemctl restart x-ui 2>/dev/null || true
                 sleep 2
             else
@@ -728,8 +737,13 @@ BOT_ENV_FILE="/etc/govless/bot.env"
 # а systemctl enable/restart молча падал на несуществующем юните → бот не работал.
 _bot_installed() {
     [ -d /opt/govless/govlessctl ] && [ -d /opt/govless/bot ] \
-        && [ -x /opt/govless/venv/bin/python ] \
+        && { [ -x /opt/govless/venv/bin/python ] || [ -L /opt/govless/venv/bin/python ] || [ -d /opt/govless/venv ]; } \
         && systemctl cat govless-bot >/dev/null 2>&1
+}
+
+_bot_venv_healthy() {
+    [ -x /opt/govless/venv/bin/python ] \
+        && /opt/govless/venv/bin/python -c 'import aiohttp, aiogram, aiohttp_socks' >/dev/null 2>&1
 }
 
 _bot_env_get() {  # $1=key -> value on stdout
@@ -792,6 +806,10 @@ bot_set_token() {
     fi
     _bot_env_set BOT_TOKEN "$tok"
     log_success "$(t bot_token_saved)"
+    if _bot_installed && ! _bot_venv_healthy; then
+        log_info "$(t bot_venv_rebuilding)"
+        bot_install_phasea || true
+    fi
     if systemctl restart govless-bot 2>/dev/null; then log_success "$(t bot_restarted)"
     else log_info "$(t bot_reload_note)"; fi
 }
@@ -818,6 +836,9 @@ bot_show_status() {
     tok="$(_bot_env_get BOT_TOKEN)"; ids="$(_bot_env_get ADMIN_IDS)"
     if [ -n "$tok" ]; then echo -e "  ${GREEN}✓${NC} $(t bot_token_current_set)"; else echo -e "  ${YELLOW}—${NC} $(t bot_token_current_empty)"; fi
     if [ -n "$ids" ]; then echo -e "  $(tf bot_admins_current "$ids")"; else echo -e "  ${DIM}$(t bot_admins_none)${NC}"; fi
+    if ! _bot_venv_healthy; then
+        log_warning "$(t bot_venv_broken)"
+    fi
     # In Pro the WebApp is served by nginx (proxying /api/rpc to the daemon), so the
     # standalone webapp-frontend service is intentionally unused; listing it here would
     # show a misleading red ✗. Show it only in Lite (its real home); in Pro show a note.
@@ -839,6 +860,10 @@ bot_show_status() {
 
 bot_restart() {
     if ! _bot_installed; then log_warning "$(t bot_not_installed)"; return 1; fi
+    if ! _bot_venv_healthy; then
+        log_info "$(t bot_venv_rebuilding)"
+        bot_install_phasea || return 1
+    fi
     log_info "$(t bot_restarting)"
     local ok=1 svc
     for svc in govlessctl govless-bot; do systemctl restart "$svc" 2>/dev/null || ok=0; done
@@ -1003,7 +1028,7 @@ bot_setup_wizard() {
     # Step 4 — start the bot + final instructions (incl. web menu / Mini App).
     # Если компонент почему-то не развёрнут (например bot.env был создан egress-ом
     # до установки) — ставим его сейчас, иначе enable/restart молча ничего не сделают.
-    if ! _bot_installed; then
+    if ! _bot_installed || ! _bot_venv_healthy; then
         bot_install_phasea || { log_error "$(t bot_phasea_fail)"; return 1; }
     fi
     systemctl enable govless-bot >/dev/null 2>&1
@@ -1616,6 +1641,12 @@ main() {
         set +e
         maybe_run_migrations
         maybe_sync_version
+        # Heal broken Python venv even when GOVLESS_VERSION did not change (e.g.
+        # Ubuntu 24.04 -> 26.04 upgrade replaced python3.12 with python3.14).
+        if _bot_installed && ! _bot_venv_healthy; then
+            log_info "$(t bot_venv_rebuilding)"
+            bot_install_phasea || log_warning "$(t version_update_phasea_fail)"
+        fi
         maybe_offer_fingerprint_change
         # Templates catalog for the bot / Mini App follows the installer's copy
         sync_templates_catalog

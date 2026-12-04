@@ -1,1 +1,1 @@
-{"gopack":1,"id":"goamnezia","version":"1.0.13","contract":[1],"entry":"bootstrap.sh","modes":["lite","lite_site","pro"],"features":["family6"],"caps":["key-user-add","key-user-del"],"terms":{"ru":"docs/terms.ru.txt","en":"docs/terms.en.txt"},"deps":[]}
+{"gopack":1,"id":"goamnezia","version":"1.0.14","contract":[1],"entry":"bootstrap.sh","modes":["lite","lite_site","pro"],"features":["family6"],"caps":["key-user-add","key-user-del"],"terms":{"ru":"docs/terms.ru.txt","en":"docs/terms.en.txt"},"deps":[]}

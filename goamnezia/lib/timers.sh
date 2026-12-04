@@ -219,12 +219,15 @@ timers_install() {
     jq -cn --argjson c "$changed" --argjson e "$enabled" '{changed: $c, enabled: $e}'
 }
 
-# timers_remove — выключить и удалить таймеры продукта (снос установки).
+# timers_remove — выключить и удалить таймеры продукта (снос установки). Н-24: тик мог уже идти — после таймера
+# останавливается и его служба; после daemon-reload — reset-failed своих юнитов (снятые не висят в failed). Зовут
+# откат по ключу и «Удалить всё»; изнутри службы таймера — никто (stop убил бы вызывающего).
 timers_remove() {
     local name dir
     dir=$(ga_timers_systemd_dir)
     for name in $GA_TIMERS; do
         ga_timers_run_quiet systemctl disable --now "goamnezia-${name}.timer" || true
+        ga_timers_run_quiet systemctl stop "goamnezia-${name}.service" || true
         if ga_timers_fs_ok; then
             rm -f "$dir/goamnezia-${name}.timer" "$dir/goamnezia-${name}.service" 2>/dev/null || true
         else
@@ -238,6 +241,7 @@ timers_remove() {
         ga_dry_echo "rm -f $dir/$GA_ISOLATION_UNIT"
     fi
     ga_timers_run_quiet systemctl daemon-reload || true
+    ga_timers_run_quiet systemctl reset-failed 'goamnezia-*' || true
     log_success "$(t timers_removed)"
     return 0
 }

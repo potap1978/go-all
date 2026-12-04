@@ -79,7 +79,13 @@ show_qr() {
 users_link() {
     local secret="$1" mode domain port host mask_host
     mode=$(config_get mode 2>/dev/null || echo lite)
-    port=$(config_get port 2>/dev/null || echo 443)
+    if type _gt_public_proxy_port >/dev/null 2>&1; then
+        port=$(_gt_public_proxy_port 2>/dev/null || echo 443)
+    elif type _telemt_public_port >/dev/null 2>&1; then
+        port=$(_telemt_public_port "$TELEMT_CONFIG" 2>/dev/null || echo 443)
+    else
+        port=$(config_get port 2>/dev/null || echo 443)
+    fi
     domain=$(config_get domain 2>/dev/null || echo "")
     mask_host=$(config_get mask_host 2>/dev/null || echo "")
     # Пустой mask_host в config.json — ссылка без ee, ядро в fake-TLS её не

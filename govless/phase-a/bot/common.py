@@ -39,7 +39,10 @@ class Config:
         self.bot_token: str = os.environ.get("BOT_TOKEN", "").strip()
         self.bot_proxy: str = os.environ.get("BOT_PROXY", "").strip()
         self.admin_claim_token: str = os.environ.get("ADMIN_CLAIM_TOKEN", "").strip()
-        self.webapp_auth_ttl: int = int(os.environ.get("WEBAPP_AUTH_TTL", "86400"))
+        try:
+            self.webapp_auth_ttl: int = int(os.environ.get("WEBAPP_AUTH_TTL", "86400") or 86400)
+        except ValueError:
+            self.webapp_auth_ttl = 86400
         raw_admins = os.environ.get("ADMIN_IDS", "").strip()
         self.admin_ids: Set[int] = set()
         if raw_admins:

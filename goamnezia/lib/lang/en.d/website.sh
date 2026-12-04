@@ -53,6 +53,7 @@ I18N[website_cert_hint_net]="The server could not reach Let's Encrypt: the outgo
 I18N[website_cert_hint_limit]="Let's Encrypt is not issuing certificates for this domain for now (rate limit): after failed validations — about an hour, after five certificates in a week — up to a week. The exact time is in /var/log/letsencrypt/letsencrypt.log (the «retry after» line)"
 I18N[website_cert_hint_limit_until]="Let's Encrypt is not issuing certificates for this domain for now (rate limit). You can retry %s"
 I18N[website_err_cert_missing]="certbot succeeded, but no certificate files for %s exist under %s/live/"
+I18N[website_err_cert_mark]="No certificate issued for %s: the key install marker was not written (disk full or read-only) — certbot was not run"
 I18N[website_cert_issued]="Let's Encrypt certificate for %s issued"
 I18N[website_warn_hook]="Failed to write the deploy hook %s — after renewal nginx will need a manual reload"
 I18N[website_renew_timer_certbot]="Auto-renewal: system certbot.timer + deploy hook, nginx re-reads the certificate by itself"

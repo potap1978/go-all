@@ -56,7 +56,7 @@ DEFAULT_SOCK = "/run/govlessctl.sock"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8443
 MAX_BODY = 64 * 1024  # 64 KiB, mirrors nginx client_max_body_size
-RPC_TIMEOUT = 30.0    # seconds, mirrors nginx proxy_read_timeout
+RPC_TIMEOUT = 190.0   # seconds, mirrors nginx proxy_read_timeout (backup/restore/repair)
 HEALTH_TIMEOUT = 5.0  # seconds, mirrors nginx proxy_read_timeout for healthz
 WEBAPP_CSP = (
     "default-src 'self' https://telegram.org https://*.telegram.org; "
@@ -108,6 +108,7 @@ def _proxy_to_daemon(
     sock_path: str,
     timeout: float,
     content_type: Optional[str],
+    extra_headers: Optional[dict[str, str]] = None,
 ) -> tuple[int, bytes, str]:
     """Forward a request to the daemon over its UNIX socket.
 
@@ -115,7 +116,9 @@ def _proxy_to_daemon(
     failures surface as a synthetic ``503`` with a short JSON-RPC error
     body — the Mini-App already treats 503 as "daemon temporarily down".
     """
-    headers: dict[str, str] = {"Host": "localhost"}
+    headers: dict[str, str] = {"Host": "localhost", "X-Govless-Relay": "webapp"}
+    if extra_headers:
+        headers.update(extra_headers)
     if content_type:
         headers["Content-Type"] = content_type
     if body:
@@ -177,6 +180,13 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
         super().do_HEAD()
 
     # ── proxies ──
+    def _client_ip(self) -> str:
+        return (
+            self.headers.get("CF-Connecting-IP")
+            or self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+            or (self.client_address[0] if self.client_address else "unknown")
+        )
+
     def _proxy_rpc(self) -> None:
         length_hdr = self.headers.get("Content-Length")
         try:
@@ -216,6 +226,7 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
             sock_path=self.daemon_sock_path,
             timeout=RPC_TIMEOUT,
             content_type=ctype,
+            extra_headers={"X-Real-IP": self._client_ip()},
         )
         self._write_response(status, resp_body, resp_ctype)
 
@@ -227,6 +238,7 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
             sock_path=self.daemon_sock_path,
             timeout=HEALTH_TIMEOUT,
             content_type=None,
+            extra_headers={"X-Real-IP": self._client_ip()},
         )
         self._write_response(status, resp_body, resp_ctype)
 

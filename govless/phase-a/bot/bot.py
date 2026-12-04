@@ -185,7 +185,10 @@ async def _async_main() -> int:
         return 2
 
     if Bot is None or Dispatcher is None:
-        sys.stderr.write("aiogram is not installed. `pip install aiogram>=3`\n")
+        sys.stderr.write(
+            f"aiogram is not installed in {sys.executable} (broken or mismatched venv after OS Python upgrade). "
+            "Run `govless` in SSH to rebuild /opt/govless/venv automatically.\n"
+        )
         return 3
 
     default_props = (

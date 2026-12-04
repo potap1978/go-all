@@ -45,7 +45,7 @@ TUNNEL_URL_NAMED_FILE = "/run/govless/tunnel.url.named"
 GOVLESS_CONFIG = "/opt/govless/config.json"  # mode + server_ip + domain
 PANEL_ACCESS_FILE = "/etc/govless/panel.access"  # "public" or "ssh-only"
 NOTIFY_QUEUE = "/run/govless/notify.queue"  # daemon writes, bot delivers
-VERSION = "1.4.0"
+VERSION = "1.5.1"
 WEBAPP_CACHE_BUST = "20260525-042"
 GIB = 1024**3
 TRAFFIC_BYTES_COMPAT_THRESHOLD = 1024 * 1024
@@ -325,7 +325,7 @@ def _xui_panel_version() -> str | None:
     written at install time is the next best thing.
     """
     import subprocess, re as _re
-    for cmd in (["x-ui", "-v"], ["/usr/local/x-ui/x-ui", "-v"]):
+    for cmd in (["/usr/local/x-ui/x-ui", "-v"], ["x-ui", "-v"]):
         try:
             r = subprocess.run(cmd, capture_output=True, timeout=5, text=True)
             out = f"{r.stdout} {r.stderr}"
@@ -906,14 +906,29 @@ class Methods:
                     return self._issue_confirm("UPDATE-EXPIRY", uid, f"UPDATE-EXPIRY {(cli.get('email') or f'user-{uid[:8]}')}")
             updated["expiryTime"] = new_ts * 1000 if new_ts else 0
         if "name" in fields:
-            updated["email"] = _require_name(fields["name"])
+            new_name = _require_name(fields["name"])
+            old_name = str(cli.get("email") or "").strip().lower()
+            if new_name.strip().lower() != old_name:
+                _existing = {
+                    str(c.get("email", "")).strip().lower()
+                    for ib2 in inbounds
+                    for c in (ib2.get("settings_obj") or {}).get("clients", []) or []
+                    if str(c.get("id", "")).lower() != uid.lower()
+                }
+                if new_name.strip().lower() in _existing:
+                    raise MethodError(409, f"client name already exists: {new_name}")
+            updated["email"] = new_name
         if "label" in fields:
             label = fields["label"]
             if not isinstance(label, str) or len(label) > 256:
                 raise MethodError(400, "label must be string ≤256 chars")
             updated["comment"] = label
 
-        await self.xui.update_client(ib["id"], uid, updated)
+        old_email = str(before.get("email") or "")
+        if old_email and old_email != str(updated.get("email") or ""):
+            await self.xui.update_client(ib["id"], uid, updated, old_email=old_email)
+        else:
+            await self.xui.update_client(ib["id"], uid, updated)
         self.state.audit(ctx.get("tg_id"), "client.update", uid, before, updated)
         return {"ok": True}
 
@@ -1118,6 +1133,7 @@ class Methods:
         # Prove the new pair works BEFORE anything is persisted or shown: the
         # panel re-reads users after a restart, so restart, log in over loopback,
         # and roll back to the previous pair if the login fails.
+        subprocess.run(["systemctl", "reset-failed", "x-ui"], check=False, timeout=10)
         subprocess.run(["systemctl", "restart", "x-ui"], check=False, timeout=30)
         await asyncio.sleep(3)
         self.xui.username, self.xui.password = new_user, new_pass
@@ -1133,6 +1149,7 @@ class Methods:
             await self.xui.close()
             subprocess.run([xui_bin, "setting", "-username", old_user, "-password", old_pass],
                            capture_output=True, text=True, timeout=60)
+            subprocess.run(["systemctl", "reset-failed", "x-ui"], check=False, timeout=10)
             subprocess.run(["systemctl", "restart", "x-ui"], check=False, timeout=30)
             raise MethodError(500, f"new panel credentials did not work ({exc}); the previous ones were restored")
 
@@ -1162,8 +1179,12 @@ class Methods:
         except OSError as exc:
             log.warning("panel.creds_rotate: could not update %s: %s", CREDENTIALS_FILE, exc)
 
-
-        subprocess.run(["systemctl", "restart", "x-ui"], check=False, timeout=30)
+        # x-ui was already restarted and verified over loopback above; updating
+        # CREDENTIALS_FILE does not require a second x-ui restart (which would
+        # bounce active VLESS connections a second time).
+        if getattr(self.xui, "_creds_from_disk", False):
+            from .xui_client import _creds_file_sig
+            self.xui._creds_sig = _creds_file_sig()
         self.state.audit(ctx.get("tg_id"), "panel.creds_rotate", "panel", None, {"username": new_user})
         await self._notify("panel_creds_rotated",
                            f"🔐 Панель: выданы новые логин и пароль (логин {new_user}). "
@@ -1332,7 +1353,7 @@ class Methods:
         return {"backups": out}
 
     async def backup_restore(self, params, ctx):
-        import subprocess
+        from .xui_client import _creds_file_sig, load_credentials
         path = params.get("path")
         if not isinstance(path, str) or not path.startswith("/root/govless-backups/") or ".." in path:
             raise MethodError(400, "invalid backup path")
@@ -1342,15 +1363,52 @@ class Methods:
         if not self._check_confirm(params, "RESTORE", path):
             return self._issue_confirm("RESTORE", path, "RESTORE " + name,
                 description="Восстановить из «" + name + "»? Текущее состояние будет перезаписано.")
+        # Release open state.db + XuiClient handles BEFORE unpacking so tar does
+        # not race an open WAL, and pass GOVLESS_FROM_DAEMON=1 so restore_govless
+        # does not `systemctl stop govlessctl` inside our own cgroup (deadlock/SIGKILL).
+        self.state.close()
+        await self.xui.close()
+        proc = None
+        rc = 1
+        out_s = ""
+        err_s = ""
         try:
-            res = subprocess.run(_lib_bash("restore_govless " + shlex.quote(path)),
-                capture_output=True, text=True, timeout=180)
-            if res.returncode != 0:
-                raise MethodError(500, "restore failed: " + (res.stderr[-200:] or res.stdout[-200:] or "rc!=0"))
-            self.state.audit(ctx.get("tg_id"), "backup.restore", path, None, {"path": path})
-            return {"ok": True, "stdout": res.stdout[-500:]}
-        except subprocess.TimeoutExpired:
+            proc = await asyncio.create_subprocess_exec(
+                *_lib_bash("GOVLESS_FROM_DAEMON=1 restore_govless " + shlex.quote(path)),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=180)
+            rc = proc.returncode if proc.returncode is not None else 1
+            out_s = stdout_b.decode("utf-8", errors="replace")
+            err_s = stderr_b.decode("utf-8", errors="replace")
+        except asyncio.TimeoutError:
+            if proc is not None:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
             raise MethodError(504, "restore timed out after 180s")
+        finally:
+            try:
+                self.state.reopen()
+            except Exception as exc:
+                log.error("backup.restore: state.reopen failed: %s", exc)
+            try:
+                self.xui._logged_in_at = 0.0
+                if getattr(self.xui, "_creds_from_disk", False):
+                    self.xui._creds_sig = _creds_file_sig()
+                fresh = load_credentials()
+                if fresh:
+                    self.xui._apply_creds(fresh)
+            except Exception as exc:
+                log.warning("backup.restore: xui reload warning: %s", exc)
+        if rc != 0:
+            raise MethodError(500, "restore failed: " + (err_s[-200:] or out_s[-200:] or "rc!=0"))
+        self.state.audit(ctx.get("tg_id"), "backup.restore", path, None, {"path": path})
+        return {"ok": True, "stdout": out_s[-500:]}
 
     async def repair_run(self, params, ctx):
         import subprocess
@@ -1367,7 +1425,7 @@ class Methods:
         if not self._check_confirm(params, "RESTART", "system"):
             return self._issue_confirm("RESTART", "system", "RESTART",
                 description="Перезапустить x-ui, govlessctl и govless-bot? Mini App станет недоступен ~10 секунд.")
-        subprocess.Popen(["bash","-c", "sleep 2 && systemctl restart x-ui govlessctl govless-bot"],
+        subprocess.Popen(["bash","-c", "sleep 2 && systemctl reset-failed x-ui govlessctl govless-bot 2>/dev/null; systemctl restart x-ui govlessctl govless-bot"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self.state.audit(ctx.get("tg_id"), "system.restart", None, None, {"scheduled": True})
         return {"ok": True, "delay_s": 2}
@@ -1585,7 +1643,9 @@ class Methods:
         available, cfg = self._site_available()
         if not available:
             raise MethodError(409, "cover site is available in Pro mode only (own domain + TLS)")
-        if self._site_job and self._site_job.get("state") == "running":
+        if self._site_job and self._site_job.get("state") == "running" and (
+            self._site_task is None or not self._site_task.done()
+        ):
             raise MethodError(409, "a template change is already running", {"job": self._site_job_public()})
         installer = _installer_script()
         if not installer:
@@ -1652,6 +1712,7 @@ class Methods:
         return {"job": self._site_job_public()}
 
     async def _site_job_run(self, job: dict, installer: str, args: list[str]) -> None:
+        import signal as _signal
         cmd = ["/bin/bash", installer, *args, "--json"]
         env = dict(os.environ)
         env.update({
@@ -1664,78 +1725,99 @@ class Methods:
         stdout = b""
         stderr = b""
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=env,
-                cwd=os.path.dirname(installer),
-            )
             try:
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=SITE_JOB_TIMEOUT)
-            except asyncio.TimeoutError:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=env,
+                    cwd=os.path.dirname(installer),
+                    start_new_session=True,
+                )
                 try:
-                    proc.kill()
-                    await proc.wait()
-                except Exception:
-                    pass
-                job.update(state="failed", ok=False, error_code="timeout",
-                           error=f"template job timed out after {SITE_JOB_TIMEOUT}s")
+                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=SITE_JOB_TIMEOUT)
+                except asyncio.TimeoutError:
+                    try:
+                        os.killpg(proc.pid, _signal.SIGKILL)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    try:
+                        await proc.wait()
+                    except Exception:
+                        pass
+                    job.update(state="failed", ok=False, error_code="timeout",
+                               error=f"template job timed out after {SITE_JOB_TIMEOUT}s")
+                    job["finished_ts"] = int(time.time())
+                    try:
+                        self.state.audit(job.get("admin_tg"), "site.template_result", job["target"], None,
+                                         {"ok": False, "error_code": "timeout", "job_id": job["id"]})
+                    except Exception:
+                        pass
+                    return
+            except Exception as exc:  # noqa: BLE001 — spawn failure
+                job.update(state="failed", ok=False, error_code="spawn", error=str(exc)[:300])
                 job["finished_ts"] = int(time.time())
-                self.state.audit(job.get("admin_tg"), "site.template_result", job["target"], None,
-                                 {"ok": False, "error_code": "timeout", "job_id": job["id"]})
                 return
-        except Exception as exc:  # noqa: BLE001 — spawn failure
-            job.update(state="failed", ok=False, error_code="spawn", error=str(exc)[:300])
-            job["finished_ts"] = int(time.time())
-            return
 
-        import json as _json
-        result: dict | None = None
-        for line in reversed(stdout.decode("utf-8", errors="replace").splitlines()):
-            line = line.strip()
-            if line.startswith("{") and line.endswith("}"):
-                try:
-                    parsed = _json.loads(line)
-                    if isinstance(parsed, dict):
-                        result = parsed
-                        break
-                except ValueError:
-                    continue
-        log_tail = _ANSI_RE.sub("", stderr.decode("utf-8", errors="replace")).strip()[-1500:]
-        job["log"] = log_tail
-        if result is None:
-            job.update(state="failed", ok=False, error_code="no_result",
-                       error=(log_tail.splitlines()[-1] if log_tail else f"installer exited with code {proc.returncode}")[:300])
-        else:
-            ok = bool(result.get("ok"))
-            name = result.get("name") or job.get("name")
-            if job.get("action") == "stub":
-                # The installer localizes this name; pin it to the caller's
-                # language here so an English screen can't show a Russian one
-                # (QA BUG-06 leftover) regardless of the server's saved locale.
-                name = "стандартная заглушка" if job.get("lang") == "ru" else "built-in stub page"
-            job.update(
-                state="done" if ok else "failed",
-                ok=ok,
-                template_id=result.get("template_id") or result.get("current_id") or None,
-                name=name,
-                error_code=(result.get("error_code") or None) if not ok else None,
-                error=(result.get("error") or None) if not ok else None,
-                http_code=result.get("http_code") or None,
-                backup=result.get("backup") or None,
-            )
-        job["finished_ts"] = int(time.time())
-        self.state.audit(job.get("admin_tg"), "site.template_result", job.get("template_id") or job["target"], None,
-                         {"ok": job["ok"], "error_code": job["error_code"], "job_id": job["id"]})
-        if job["ok"]:
-            await self._notify("site_template_changed",
-                               f"🌐 Сайт-маскировка обновлена: {job.get('name') or job.get('template_id')}")
-        else:
-            await self._notify("site_template_changed",
-                               f"🌐 Не удалось сменить сайт-маскировку ({job.get('error_code') or 'ошибка'}): "
-                               f"{job.get('error') or ''}", severity="warning")
+            import json as _json
+            result: dict | None = None
+            for line in reversed(stdout.decode("utf-8", errors="replace").splitlines()):
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    try:
+                        parsed = _json.loads(line)
+                        if isinstance(parsed, dict):
+                            result = parsed
+                            break
+                    except ValueError:
+                        continue
+            log_tail = _ANSI_RE.sub("", stderr.decode("utf-8", errors="replace")).strip()[-1500:]
+            job["log"] = log_tail
+            if result is None:
+                job.update(state="failed", ok=False, error_code="no_result",
+                           error=(log_tail.splitlines()[-1] if log_tail else f"installer exited with code {proc.returncode}")[:300])
+            else:
+                ok = bool(result.get("ok"))
+                name = result.get("name") or job.get("name")
+                if job.get("action") == "stub":
+                    # The installer localizes this name; pin it to the caller's
+                    # language here so an English screen can't show a Russian one
+                    # (QA BUG-06 leftover) regardless of the server's saved locale.
+                    name = "стандартная заглушка" if job.get("lang") == "ru" else "built-in stub page"
+                job.update(
+                    state="done" if ok else "failed",
+                    ok=ok,
+                    template_id=result.get("template_id") or result.get("current_id") or None,
+                    name=name,
+                    error_code=(result.get("error_code") or None) if not ok else None,
+                    error=(result.get("error") or None) if not ok else None,
+                    http_code=result.get("http_code") or None,
+                    backup=result.get("backup") or None,
+                )
+            job["finished_ts"] = int(time.time())
+            self.state.audit(job.get("admin_tg"), "site.template_result", job.get("template_id") or job["target"], None,
+                             {"ok": job["ok"], "error_code": job["error_code"], "job_id": job["id"]})
+            if job["ok"]:
+                await self._notify("site_template_changed",
+                                   f"🌐 Сайт-маскировка обновлена: {job.get('name') or job.get('template_id')}")
+            else:
+                await self._notify("site_template_changed",
+                                   f"🌐 Не удалось сменить сайт-маскировку ({job.get('error_code') or 'ошибка'}): "
+                                   f"{job.get('error') or ''}", severity="warning")
+        except Exception as exc:  # noqa: BLE001 — never leave job stuck in "running"
+            log.warning("site_job_run unexpected error: %s", exc)
+            if job.get("state") == "running":
+                job.update(state="failed", ok=False, error_code="internal", error=str(exc)[:300])
+            if not job.get("finished_ts"):
+                job["finished_ts"] = int(time.time())
+        finally:
+            if job.get("state") == "running":
+                job.update(state="failed", ok=False, error_code="internal", error="job exited unexpectedly")
+                job["finished_ts"] = int(time.time())
 
     async def site_template_job(self, params: dict, ctx: dict) -> dict:
         return {"job": self._site_job_public()}

@@ -60,7 +60,7 @@ ADMIN_TOKEN_FILE = Path(os.getenv("GOTELEGRAM_ADMIN_TOKEN_FILE", str(ADMIN_DIR /
 
 HOST = os.getenv("GOTELEGRAM_ADMIN_HOST", "127.0.0.1")
 PORT = int(os.getenv("GOTELEGRAM_ADMIN_PORT", "1984"))
-VERSION = "2.10.61"  # запасное значение: живое берётся из config.json / lib/common.sh
+VERSION = "2.10.62"  # запасное значение: живое берётся из config.json / lib/common.sh
 ADMIN_TOKEN_HEADER = "X-GoTelegram-Token"
 ADMIN_TOKEN_PARAM = "token"
 ADMIN_TOKEN_ENV = "GOTELEGRAM_ADMIN_TOKEN"
@@ -2668,6 +2668,33 @@ def detect_version(config: dict[str, Any] | None = None) -> str:
     return VERSION
 
 
+def mekofix_status_summary(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    config = config if isinstance(config, dict) else {}
+    configured = str(config.get("mekofix") or "").strip().lower()
+    preset = str(config.get("preset_id") or "4").strip()
+    v4_root = Path(os.getenv("V4_ROOT", "/opt/gotelegram-mekofix/v4"))
+    state_file = v4_root / "etc" / "state.conf"
+    v4_meta: dict[str, str] = {}
+    try:
+        for line in state_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            m = re.match(r"^(V4_[A-Z0-9_]+)='([^']*)'$", line.strip())
+            if m:
+                v4_meta[m.group(1)] = m.group(2)
+    except OSError:
+        pass
+    v4_service = service_status("gotelegram-mekofix-v4")
+    v4_active = v4_service == "active"
+    return {
+        "configured": configured,
+        "preset_id": preset,
+        "v4_active": v4_active,
+        "v4_service": v4_service,
+        "v4_profile": v4_meta.get("V4_PROFILE", "v3"),
+        "v4_ios": v4_meta.get("V4_IOS", "split"),
+        "v4_other_fragment": v4_meta.get("V4_V3_OTHER_FRAGMENT", "on"),
+    }
+
+
 def overview_payload() -> dict[str, Any]:
     config = load_json(GOTELEGRAM_CONFIG, {}) or {}
     language = read_language(config)
@@ -2684,6 +2711,7 @@ def overview_payload() -> dict[str, Any]:
     }
     return {
         "version": detect_version(config),
+        "mekofix": mekofix_status_summary(config),
         "time": utc_now(),
         "language": language,
         # Сокет — не единственный путь внутрь, и показывать только его значит

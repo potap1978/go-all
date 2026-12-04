@@ -590,7 +590,9 @@ deps_install_missing() {
     # не вернётся, а без него от root встаёт половина системы. Отсюда правило
     # (образец — lib/website.sh, выпуск сертификата): запасной путь ставится
     # отдельным `|| err=/dev/null`, а каждое удаление спрашивает, не он ли это.
-    err=$(mktemp "${TMPDIR:-/tmp}/goamnezia_deps.XXXXXXXX" 2>/dev/null) || err=/dev/null
+    # Имя — как у ga_mktemp (lib/common.sh; deps.sh грузится и без него): по признаку продукта и pid хозяина откат
+    # по ключу снимает файл, брошенный убитой установкой (_gk_tmp_sweep, Н-20).
+    err=$(mktemp "${TMPDIR:-/tmp}/goamnezia-deps.$$.XXXXXX" 2>/dev/null) || err=/dev/null
     # Вывод apt и dpkg — в тот же файл, а не на экран: «Selecting previously unselected package…», «Setting up…» и
     # отчёт needrestart по-английски шли посреди мастера (находка NC-03 критика-новичка, 28.09.2026); на экран он
     # попадает хвостом, только если установка не удалась. Раз вывода не видно, вопросов быть не должно: dpkg

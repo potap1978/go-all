@@ -166,6 +166,20 @@ check "timers_status: 9 записей — свои пять плюс чужие
     '[ "$rc" = 0 ] && [ "$(jget length)" = 9 ] && [ "$(jget "[.[] | select(.name == \"quota\" or .name == \"watch\" or .name == \"stats\" or .name == \"upstream\" or .name == \"cert\") | .installed] | all")" = true ] && [ "$(jget "[.[].state] | unique | join(\",\")")" = dry ] && [ "$(jget ".[] | select(.name == \"watch\") | .action")" = watch-tick ] && [ -n "$(jget ".[] | select(.name == \"backup\") | .timer")" ]' "$out"
 run timers_remove
 check "timers_remove: файлов нет, DRY disable --now × 5 таймеров и служба изоляции" '[ "$rc" = 0 ] && [ -z "$(ls "$SD" 2>/dev/null)" ] && [ "$(grep -c "DRY: systemctl disable --now goamnezia-.*\.timer" "$ERR")" = 5 ] && grep -q "DRY: systemctl disable --now goamnezia-isolation.service" "$ERR"' "$(ls "$SD") $(errs)"
+# Н-24: тик мог уже идти — stop службы после disable её таймера; reset-failed своих юнитов — после daemon-reload.
+timers_order_ok() {
+    local n t sv dr rf
+    for n in quota watch stats upstream cert; do
+        t=$(grep -n "^DRY: systemctl disable --now goamnezia-$n\.timer$" "$ERR" | head -n 1 | cut -d: -f1)
+        sv=$(grep -n "^DRY: systemctl stop goamnezia-$n\.service$" "$ERR" | head -n 1 | cut -d: -f1)
+        [ -n "$t" ] && [ -n "$sv" ] && [ "$sv" -gt "$t" ] || return 1
+    done
+    dr=$(grep -n "^DRY: systemctl daemon-reload$" "$ERR" | tail -n 1 | cut -d: -f1)
+    rf=$(grep -n "^DRY: systemctl reset-failed goamnezia-\*$" "$ERR" | tail -n 1 | cut -d: -f1)
+    [ -n "$dr" ] && [ -n "$rf" ] && [ "$rf" -gt "$dr" ]
+}
+check "Н-24: stop goamnezia-<имя>.service — после disable её таймера; reset-failed goamnezia-* — после daemon-reload" \
+    'timers_order_ok' "$(grep "DRY: systemctl" "$ERR" | tr '\n' ' ' | head -c 700)"
 run timers_install
 check "timers_install после удаления снова пишет 11 файлов" '[ "$(ls "$SD" | wc -l | tr -d " ")" = 11 ]'
 GOAMNEZIA_SYSTEMD_DIR="" run timers_install

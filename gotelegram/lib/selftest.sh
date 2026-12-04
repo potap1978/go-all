@@ -994,8 +994,10 @@ _st_acme_tests() {
       done
       _st_eq "expand: TERM сразу после удаления снимка → файлы nginx на месте (выпуск и откат)" \
           "$out2" "143:server_name d.example www.d.example;|143:ORIG|"
-      _reset; r=$( trap 'echo outer' TERM; _ST_CB1=perm web_cert_expand d.example www.d.example; trap -p TERM INT HUP )
-      _st_eq "expand: прежние ловушки вызывающего после вызова — как были" "$r" "trap -- 'echo outer' SIGTERM"
+      _reset; local _exp_traps
+      _exp_traps=$( trap 'echo outer' TERM; trap -p TERM INT HUP )
+      r=$( trap 'echo outer' TERM; _ST_CB1=perm web_cert_expand d.example www.d.example; trap -p TERM INT HUP )
+      _st_eq "expand: прежние ловушки вызывающего после вызова — как были" "$r" "$_exp_traps"
       eval "$(declare -f _nginx_tls_snap | sed '1s/^_nginx_tls_snap/_st_orig_snap/')"
       # shellcheck disable=SC2329
       _nginx_tls_snap() { [ "$1" = restore ] && return 1; _st_orig_snap "$@"; }
@@ -1296,6 +1298,73 @@ JEOF
     if type acme_webroot_prepare >/dev/null 2>&1 && type web_cert_expand >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
         _st_acme_tests "$tmp"
     else _st_skip "ACME" "нет website.sh, install.sh или jq"; fi
+
+    # ── 16. WEB-прокси профили, /run snapshots, V4 loopback и shared443 ───
+    _st_head "16. WEB-прокси, статистика /run и MEKO V4/shared443"
+    if type generate_telemt_toml >/dev/null 2>&1 && type validate_telemt_config >/dev/null 2>&1; then
+        ( local b16="$tmp/b16"; mkdir -p "$b16/bin"
+          printf '#!/usr/bin/env bash\necho "telemt 3.5.17"\n' > "$b16/bin/telemt"
+          chmod +x "$b16/bin/telemt"
+          TELEMT_BIN="$b16/bin/telemt"
+          GOTELEGRAM_CONFIG="$b16/cfg.json"
+          printf '{"mode":"pro","domain":"example.com","web_enabled":true,"web_host":"w.example.com","web_carrier":"https"}' > "$GOTELEGRAM_CONFIG"
+          get_server_ip() { echo "203.0.113.10"; }
+          local toml="$b16/config.toml"
+          printf '[access.users]\nmain = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\nbob = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"\n' > "$toml"
+          generate_telemt_toml "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" 443 pro example.com 8443 "$toml" >/dev/null 2>&1
+          _st_rc "WEB TOML: generate_telemt_toml сразу с профилями и валидацией" validate_telemt_config "$toml"
+          _st_eq "WEB TOML: оба профиля в файле" "$(grep -c '^\[\[web\.vhosts\.profiles\]\]' "$toml" 2>/dev/null)" "2"
+          local bad_toml="$b16/bad.toml"
+          sed '/^\[\[web\.vhosts\.profiles\]\]/,$d' "$toml" > "$bad_toml"
+          _st_nrc "WEB validate: отказ без profiles" validate_telemt_config "$bad_toml" )
+    else _st_skip "WEB TOML" "telemt_config.sh не загружен"; fi
+    if type stats_collect >/dev/null 2>&1; then
+        ( local s16="$tmp/s16"; mkdir -p "$s16/run/snapshots" "$s16/bin" "$s16/opt"
+          printf '{}' > "$s16/run/snapshots/snap_202611010000.json"
+          printf '{"port":443,"stats_enabled":true}' > "$s16/opt/config.json"
+          printf '[server]\nport = 443\n' > "$s16/config.toml"
+          printf '#!/usr/bin/env bash\nexit 0\n' > "$s16/bin/iptables"; chmod +x "$s16/bin/iptables"
+          PATH="$s16/bin:$PATH" STATS_DIR="$s16/run" SNAPSHOTS_DIR="$s16/run/snapshots" \
+              CURRENT_SNAPSHOT="$s16/run/stats_current.json" HISTORY_FILE="$s16/opt/h.csv" \
+              USER_HISTORY_FILE="$s16/opt/u.csv" CONFIG_FILE="$s16/opt/config.json" \
+              TELEMT_CONFIG_FILE="$s16/config.toml" TELEMT_CONFIG="$s16/config.toml" stats_collect >/dev/null 2>&1
+          [ ! -d "$s16/run/snapshots" ] && _st_ok "stats_collect: удалил старые snapshots и не создаёт snap_*.json" \
+              || _st_bad "stats_collect: snapshots" "удалён" "существует" )
+    else _st_skip "stats_collect" "stats.sh не загружен"; fi
+    if type _v4_write_rules_script >/dev/null 2>&1; then
+        ( export V4_ROOT="$tmp/v4_16"; V4_BACKEND=nft
+          _v4_paths; _v4_state_load
+          V4_PROFILE=v3; V4_IOS=split; V4_QNUM=215
+          _v4_write_conf 443
+          _v4_write_lua
+          _v4_write_rules_script 443
+          local nr conf lua
+          nr=$("$V4_RULES" show 2>/dev/null)
+          conf=$(cat "$V4_CONF" 2>/dev/null)
+          lua=$(cat "$V4_LUA" 2>/dev/null)
+          _st_eq "V4 nft: исключает loopback lo" "$(printf '%s\n' "$nr" | grep -cE '(oifname|iifname) "lo" return')" "4"
+          printf '%s\n' "$nr" | grep -q 'kgw-\*' && printf '%s\n' "$nr" | grep -q 'awg\*' \
+              && _st_ok "V4 nft: исключает туннельные интерфейсы" \
+              || _st_bad "V4 nft: туннели" "awg*/kgw-*" "не найдены"
+          printf '%s\n' "$nr" | grep -q 'tcp flags & (fin | syn | rst | ack) == ack' \
+              && _st_ok "V4 nft: bypass только на чистом ACK (FIN/RST доходят до nfqws2)" \
+              || _st_bad "V4 nft: flags" "pure-ACK only" "не найден"
+          printf '%s\n' "$conf" | grep -q -- '--uid=65534:65534' \
+              && _st_ok "V4 conf: задан --uid=65534:65534" \
+              || _st_bad "V4 conf: uid" "--uid=65534:65534" "не найден"
+          local syn_chk=""
+          syn_chk=$(printf '%s\n' "$lua" | awk '/bitand\(flags, TH_SYN \+ TH_ACK\) == TH_SYN/,/end/{print}')
+          printf '%s\n' "$lua" | grep -q 'n == 8 and o\[8\] and o\[8\].kind == 0' \
+              && [ -n "$syn_chk" ] \
+              && ! printf '%s\n' "$syn_chk" | grep -q 'rawsend_dissect_segmented' \
+              && _st_ok "V4 Lua: фикс 7/8 опций iOS SYN без отбрасывания входящего SYN" \
+              || _st_bad "V4 Lua: iOS SYN" "7/8 options safe" "ошибка"
+          V4_PROFILE=v2; _v4_write_lua
+          grep -q 'WIN, LEN, RELEASE_AT = 768, 256, 1400' "$V4_LUA" && _st_ok "V4 Lua: профиль v2" || _st_bad "V4 v2" "768, 256, 1400" "нет"
+          V4_PROFILE=v1; _v4_write_lua
+          grep -q 'SPLIT_LEN[[:space:]]*= 400' "$V4_LUA" && _st_ok "V4 Lua: профиль v1" || _st_bad "V4 v1" "400" "нет"
+          _st_eq "V4 sha256 v1.0.7 x86_64" "$(_v4_pinned_sha v1.0.7 linux-x86_64)" "4bb2634f0266bcc3cbe5988f4fc8c5e824649dd11edc418e71a415096c2505b0" )
+    else _st_skip "MEKO V4" "mekofix_v4.sh не загружен"; fi
 
     # ── итог ──────────────────────────────────────────────────────────────
     local p f k w; p=$(_st_count PASS); f=$(_st_count FAIL); k=$(_st_count SKIP); w=$(_st_count WARN)

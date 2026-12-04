@@ -230,10 +230,23 @@ obtain_ssl_certificate() {
 
     log_info "$(tf site_ssl_obtaining "$domain")"
 
+    _cleanup_temp_acme_nginx() {
+        if [ "${KI_ACTIVE:-0}" != 1 ] && [ -f "$NGINX_SITE_CONF" ] \
+           && grep -q '^# goVLESS — temporary config for SSL certificate' "$NGINX_SITE_CONF" 2>/dev/null; then
+            rm -f "$NGINX_SITE_CONF" "$NGINX_SITE_LINK" 2>/dev/null
+            if [ -z "$(ls -A /etc/nginx/sites-enabled/ 2>/dev/null)" ]; then
+                systemctl stop nginx 2>/dev/null || true
+            else
+                systemctl reload nginx 2>/dev/null || true
+            fi
+        fi
+    }
+
     # Temp config for ACME
     generate_nginx_temp_config "$domain"
     if ! systemctl restart nginx 2>/dev/null; then
         log_error "$(t site_acme_restart_fail)"
+        _cleanup_temp_acme_nginx
         return 1
     fi
 
@@ -273,6 +286,9 @@ obtain_ssl_certificate() {
     [ -s /tmp/govless_certbot.log ] && grep -v '^\s*$' /tmp/govless_certbot.log | tail -n 6 | sed 's/^/    /' >&2
     log_dim "$(tf site_ssl_fail_dns "$domain")"
     log_dim "$(t site_ssl_fail_port)"
+    # Clean up our temporary ACME nginx vhost so an aborted fresh Pro install
+    # does not leave nginx holding TCP :80 (keyinstall handles its own rollback).
+    _cleanup_temp_acme_nginx
     return 1
 }
 

@@ -105,15 +105,48 @@ wait_for_api() {
     return 1
 }
 
+# Fetch a session CSRF token from 3X-UI v3.x and persist the updated session
+# cookie. Since 3X-UI v3.12.0, SetLoginUser() calls s.Clear() on POST /login,
+# wiping the pre-login CSRF token from the session cookie and returning 307 on
+# GET / without minting a new token. GET /csrf-token calls EnsureCSRFToken(c)
+# + s.Save(), returning {"success":true,"obj":"<token>"} and updating Set-Cookie.
+# Falls back to GET / (<meta name="csrf-token">) for older builds or test shims;
+# 3X-UI v2.x yields an empty string cleanly.
+_xui_fetch_csrf() {
+    local cookie_file="$1" use_cookie="${2:-0}"
+    local b_args=() resp tok=""
+    [ "$use_cookie" = "1" ] && [ -f "$cookie_file" ] && b_args=(-b "$cookie_file")
+
+    resp=$(_api_cfg "${API_BASE}/csrf-token" | curl -sk -K - ${b_args[@]+"${b_args[@]}"} -c "$cookie_file" 2>/dev/null) || resp=""
+    if [ -n "$resp" ]; then
+        tok=$(printf '%s' "$resp" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    t = d.get("obj") if isinstance(d, dict) and d.get("success") else ""
+    if isinstance(t, str) and t:
+        print(t)
+except Exception:
+    pass
+' 2>/dev/null) || tok=""
+    fi
+    if [ -z "$tok" ]; then
+        [ -f "$cookie_file" ] && b_args=(-b "$cookie_file")
+        resp=$(_api_cfg "${API_BASE}/" | curl -skL -K - ${b_args[@]+"${b_args[@]}"} -c "$cookie_file" 2>/dev/null) || resp=""
+        tok=$(printf '%s\n' "$resp" | grep -o 'csrf-token" content="[^"]*' | head -1 | sed 's/csrf-token" content="//' 2>/dev/null) || tok=""
+    fi
+    printf '%s' "$tok"
+}
+
 # ── API login (cookie-based) ────────────────────────────────────────────
 api_login() {
     local cookie_file="${1:-/tmp/govless_cookie.txt}"
 
-    # 3X-UI v3.x requires CSRF token from the HTML page for POST requests
-    # Step 1: GET the panel page to obtain session cookie and CSRF token
-    local html
-    html=$(_api_cfg "${API_BASE}/" | curl -sk -K - -c "$cookie_file" 2>/dev/null) || true
-    API_CSRF_TOKEN=$(echo "$html" | grep -o 'csrf-token" content="[^"]*' | sed 's/csrf-token" content="//' 2>/dev/null) || true
+    # Start clean so an expired/corrupt cookie file never poisons the handshake.
+    rm -f "$cookie_file" 2>/dev/null || true
+
+    # Step 1: Obtain anonymous session cookie + pre-login CSRF token (v3.x)
+    API_CSRF_TOKEN="$(_xui_fetch_csrf "$cookie_file" 0)"
 
     # Step 2: POST login with session cookie and CSRF token. The login and
     # password reach curl through pipes (name@/dev/fd/N), never as arguments:
@@ -129,12 +162,11 @@ api_login() {
         local success
         success=$(python3 -c "import json; d=json.load(open('/tmp/govless_login_resp.json')); print(d.get('success', False))" 2>/dev/null || echo "False")
         if [ "$success" = "True" ]; then
-            # Refresh CSRF token from the login response cookies (may have rotated)
-            local post_html
-            post_html=$(_api_cfg "${API_BASE}/" | curl -sk -K - -b "$cookie_file" 2>/dev/null)
-            local new_token
-            new_token=$(echo "$post_html" | grep -o 'csrf-token" content="[^"]*' | sed 's/csrf-token" content="//' 2>/dev/null) || true
-            [ -n "$new_token" ] && API_CSRF_TOKEN="$new_token"
+            # Refresh CSRF token AND persist the updated session cookie (-c):
+            # 3X-UI v3.12+ clears the pre-login CSRF token on SetLoginUser(),
+            # so omitting -c or keeping the pre-login token causes HTTP 403 on
+            # every subsequent POST (/panel/api/inbounds/add, client ops, etc.).
+            API_CSRF_TOKEN="$(_xui_fetch_csrf "$cookie_file" 1)"
             log_success "$(t api_login_ok)"
             return 0
         else
@@ -867,7 +899,7 @@ init_state_db() {
     local state_db="${GOVLESS_DIR}/state.db"
     mkdir -p "${GOVLESS_DIR}"
     command -v sqlite3 >/dev/null 2>&1 || return 1
-    sqlite3 "$state_db" >/dev/null <<SQL
+    sqlite3 -init /dev/null -batch "$state_db" >/dev/null <<SQL
 PRAGMA journal_mode = WAL;
 PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
@@ -1082,7 +1114,7 @@ check_client_online() {
     # Gated to auth-failure codes only (Codex 022 P2): empty body alone
     # can mean "no online clients", not auth failure — re-logging in that
     # case would spam the panel up to N times per wait window.
-    if [ "$http_code" = "401" ] || [ "$http_code" = "403" ]; then
+    if [ "$http_code" = "401" ] || [ "$http_code" = "403" ] || [ "$http_code" = "307" ] || [ "$http_code" = "302" ]; then
         api_login "$cookie_file" >/dev/null 2>&1 || true
         # _api_cfg reads API_CSRF_TOKEN anew — api_login may have rotated it
         http_code=$(_api_cfg "${API_BASE}/panel/api/inbounds/onlines" csrf | curl -sk -K - -b "$cookie_file" \

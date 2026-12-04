@@ -59,6 +59,8 @@ def read_array(name):
 
 FILES = read_array('FILES')
 FILES_OPTIONAL = read_array('FILES_OPTIONAL')
+# Манифест компонента goInstaller (Н-73): загрузчик кладёт его в каталог установки.
+GOPACK = ('gopack.json', 'gopack.sha256')
 
 
 class BootstrapArchive(unittest.TestCase):
@@ -340,6 +342,62 @@ exit 0
         self.assertIn('сухой прогон, пакет не ставим', r.stdout)
         self.assertNotIn('apt-get install -y tar', r.stdout)
         self.assertIn('путь: одним архивом', r.stdout)
+
+    # ── Н-73: манифест компонента goInstaller — в каталоге установки ─────────
+    # goinstall --install-key caps читает caps из <каталог установки>/gopack.json; нет файла — caps:[] и Kaskad
+    # отказывает («версия не выдаёт выходы»). Загрузчик кладёт gopack.json и gopack.sha256 (FILES_OPTIONAL).
+    def copy_tree(self, dst, skip=()):
+        """Дерево из файлов репозитория, перечисленных в списках загрузчика (кроме skip), — как у ветки."""
+        for rel in list(FILES) + list(FILES_OPTIONAL):
+            if rel in skip:
+                continue
+            p = dst / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(ROOT / rel), str(p))
+        return dst
+
+    def caps(self):
+        jq = shutil.which('jq')
+        if not jq:
+            self.skipTest('нет jq')
+        r = subprocess.run([jq, '-c', '.caps', str(self.install / 'gopack.json')], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True)
+        return r.stdout.strip()
+
+    def test_local_tree_lays_gopack_manifest(self):
+        """Установка из дерева: gopack.json и gopack.sha256 — в каталоге установки, байт в байт, caps на месте."""
+        self.fake_curl(tarball=None, tarball_code='500', raw_ok=False)
+        r = self.run_bootstrap({'GOAMNEZIA_LOCAL_TREE': str(ROOT)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for rel in GOPACK:
+            self.assertTrue((self.install / rel).is_file(), 'не разложен: %s' % rel)
+            self.assertEqual((self.install / rel).read_bytes(), (ROOT / rel).read_bytes(), rel)
+            # Права — как у других файлов без секретов (lib/actions.json): не исполняемый, не 0600.
+            self.assertEqual(os.stat(str(self.install / rel)).st_mode & 0o7777,
+                             os.stat(str(self.install / 'lib/actions.json')).st_mode & 0o7777, rel)
+        self.assertEqual(self.caps(), '["key-user-add","key-user-del"]')
+        self.assert_state_untouched()
+
+    def test_tree_without_gopack_installs_and_update_brings_it(self):
+        """Дерево без gopack.json и gopack.sha256 (как main и dev) ставится; обновление деревом с ними — файлы
+        появились, в снимке прежнего кода они — «new» (откат неудачного обновления их снимет)."""
+        self.fake_curl(tarball=None, tarball_code='500', raw_ok=False)
+        old = self.copy_tree(self.tmp / 'old-tree', skip=GOPACK)
+        r = self.run_bootstrap({'GOAMNEZIA_LOCAL_TREE': str(old)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.install / 'install.sh').is_file())
+        for rel in GOPACK:
+            self.assertFalse((self.install / rel).exists(), 'откуда-то взялся %s' % rel)
+        r = self.run_bootstrap({'GOAMNEZIA_LOCAL_TREE': str(ROOT)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for rel in GOPACK:
+            self.assertTrue((self.install / rel).is_file(), 'обновление не принесло %s' % rel)
+            self.assertEqual((self.install / rel).read_bytes(), (ROOT / rel).read_bytes(), rel)
+        manifest = (self.install / '.prev_code' / 'manifest').read_text(encoding='utf-8').splitlines()
+        for rel in GOPACK:
+            self.assertIn('new %s' % rel, manifest)
+        self.assertEqual(self.caps(), '["key-user-add","key-user-del"]')
+        self.assert_state_untouched()
 
     def test_missing_required_file_everywhere_is_an_error(self):
         """Ни архива, ни raw — установка обязана упасть, а не «завершиться»."""

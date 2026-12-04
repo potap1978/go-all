@@ -94,10 +94,12 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-# Install git if missing
+# Install git if missing (wait up to 300s for boot-time unattended-upgrades dpkg lock)
 if ! command -v git &>/dev/null; then
     echo -e "  ${CYAN}ℹ${NC}  Installing git..."
-    timeout 180 apt-get update -qq >/dev/null 2>&1 && timeout 180 apt-get install -y -qq git >/dev/null 2>&1
+    DEBIAN_FRONTEND=noninteractive timeout 360 apt-get -o DPkg::Lock::Timeout=300 -o APT::Update::Error-Mode=any update -qq >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive timeout 360 apt-get -o DPkg::Lock::Timeout=300 install -y -qq git >/dev/null 2>&1 || true
+    command -v git &>/dev/null || die "Failed to install git via apt-get." "Wait for system package updates to finish or run: apt-get update && apt-get install -y git"
 fi
 
 # Clone or update.

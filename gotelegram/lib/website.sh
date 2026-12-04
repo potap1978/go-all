@@ -40,24 +40,119 @@ WEB_FRONT_STREAM_CONF="${WEB_FRONT_STREAM_CONF:-/etc/nginx/stream-conf.d/goteleg
 # два слота (клиент + ядро). Дефолт Ubuntu — 768 слотов на воркер, на одном
 # ядре это ~380 одновременных соединений против 5000 у telemt.
 web_front_tune_nginx_limits() {
-    local conf=/etc/nginx/nginx.conf cur
+    local conf="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}" cur tmp
     [ -f "$conf" ] || return 0
-    cur=$(awk '/^[[:space:]]*worker_connections[[:space:]]+[0-9]+/ { gsub(/[^0-9]/, "", $2); print $2; exit }' "$conf")
+    cur=$(awk '
+        {
+            line = $0; sub(/#.*/, "", line)
+            if (match(line, /(^|[[:space:]{;])worker_connections[[:space:]]+[0-9]+[[:space:]]*;/)) {
+                s = substr(line, RSTART, RLENGTH)
+                gsub(/[^0-9]/, "", s)
+                if (s != "") { print s; exit }
+            }
+        }
+    ' "$conf")
     if [ -z "$cur" ] || [ "$cur" -lt 16384 ] 2>/dev/null; then
-        [ -f "${conf}.gotelegram.orig" ] || cp -p "$conf" "${conf}.gotelegram.orig" 2>/dev/null
+        [ -f "${conf}.gotelegram.orig" ] || cp -p "$conf" "${conf}.gotelegram.orig" 2>/dev/null || true
+        tmp=$(mktemp "${conf}.XXXXXX") || return 1
         if [ -n "$cur" ]; then
-            sed -i -E 's/^([[:space:]]*worker_connections[[:space:]]+)[0-9]+;/\116384;/' "$conf"
+            awk '
+                {
+                    code = $0; cmt = ""
+                    idx = index($0, "#")
+                    if (idx > 0) { code = substr($0, 1, idx - 1); cmt = substr($0, idx) }
+                    if (!done && code ~ /(^|[[:space:]{;])worker_connections[[:space:]]+[0-9]+[[:space:]]*;/) {
+                        sub(/worker_connections[[:space:]]+[0-9]+[[:space:]]*;/, "worker_connections 16384;", code)
+                        done = 1
+                    }
+                    print code cmt
+                }
+            ' "$conf" > "$tmp" || { rm -f "$tmp"; return 1; }
         else
-            sed -i -E 's/^([[:space:]]*events[[:space:]]*\{)/\1\n    worker_connections 16384;/' "$conf"
+            awk '
+                {
+                    code = $0; cmt = ""
+                    idx = index($0, "#")
+                    if (idx > 0) { code = substr($0, 1, idx - 1); cmt = substr($0, idx) }
+                    if (!done && code ~ /^[[:space:]]*events[[:space:]]*\{/) {
+                        sub(/events[[:space:]]*\{/, "&\n    worker_connections 16384;", code)
+                        done = 1
+                    }
+                    print code cmt
+                }
+            ' "$conf" > "$tmp" || { rm -f "$tmp"; return 1; }
         fi
+        chmod --reference="$conf" "$tmp" 2>/dev/null || chmod 644 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$conf" || { rm -f "$tmp"; return 1; }
     fi
-    grep -qE '^[[:space:]]*worker_rlimit_nofile' "$conf" \
-        || sed -i -E '0,/^[[:space:]]*worker_processes[^;]*;/s//&\nworker_rlimit_nofile 65535;/' "$conf"
+    if ! awk '{ line=$0; sub(/#.*/, "", line); if (line ~ /(^|[[:space:]{;])worker_rlimit_nofile[[:space:]]+[0-9]+/) { f=1; exit } } END { exit !f }' "$conf"; then
+        tmp=$(mktemp "${conf}.XXXXXX") || return 1
+        awk '
+            {
+                code = $0; sub(/#.*/, "", code)
+                print $0
+                if (!done && code ~ /^[[:space:]]*worker_processes[^;]*;/) {
+                    print "worker_rlimit_nofile 65535;"
+                    done = 1
+                }
+            }
+        ' "$conf" > "$tmp" || { rm -f "$tmp"; return 1; }
+        chmod --reference="$conf" "$tmp" 2>/dev/null || chmod 644 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$conf" || { rm -f "$tmp"; return 1; }
+    fi
+}
+
+_web_front_stream_has_map_bucket() {
+    local req="${1:-128}"
+    local main_conf="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}"
+    local stream_dir; stream_dir=$(dirname "$WEB_FRONT_STREAM_CONF")
+    local f
+    if [ -f "$main_conf" ] && awk -v req="$req" '
+        {
+            line = $0; sub(/#.*/, "", line)
+            if (!in_stream && line ~ /(^|[[:space:];}])stream[[:space:]]*\{/) {
+                in_stream = 1
+                depth = 0
+            }
+            if (in_stream) {
+                if (match(line, /(^|[[:space:];}])map_hash_bucket_size[[:space:]]+[0-9]+/)) {
+                    val = substr(line, RSTART, RLENGTH)
+                    sub(/^.*map_hash_bucket_size[[:space:]]+/, "", val)
+                    if ((val + 0) >= (req + 0)) { found = 1; exit }
+                }
+                depth += gsub(/\{/, "{", line) - gsub(/\}/, "}", line)
+                if (depth <= 0) in_stream = 0
+            }
+        }
+        END { exit !found }
+    ' "$main_conf"; then
+        return 0
+    fi
+    for f in "$stream_dir"/*.conf; do
+        [ -f "$f" ] || continue
+        [ "$f" = "$WEB_FRONT_STREAM_CONF" ] && continue
+        awk -v req="$req" '
+            {
+                line = $0; sub(/#.*/, "", line)
+                if (match(line, /(^|[[:space:];}])map_hash_bucket_size[[:space:]]+[0-9]+/)) {
+                    val = substr(line, RSTART, RLENGTH)
+                    sub(/^.*map_hash_bucket_size[[:space:]]+/, "", val)
+                    if ((val + 0) >= (req + 0)) { f=1; exit }
+                }
+            }
+            END { exit !f }
+        ' "$f" && return 0
+    done
+    return 1
 }
 
 web_front_write_stream_config() {
     local web_host="$1"
     [ -n "$web_host" ] || return 1
+    if type validate_domain >/dev/null 2>&1 && ! validate_domain "$web_host"; then
+        log_error "Некорректное имя WEB для nginx stream: $web_host"
+        return 1
+    fi
     type shared443_install_stream_module >/dev/null 2>&1 \
         || source "$(dirname "${BASH_SOURCE[0]}")/shared443.sh" 2>/dev/null
     # Общий 443 с 3x-ui держит свой stream-сервер на том же порту — двух быть не может
@@ -68,14 +163,26 @@ web_front_write_stream_config() {
     shared443_install_stream_module || { log_error "nginx stream (ssl_preread) недоступен"; return 1; }
     # include уже есть в файлах — nginx -T не нужен: он падает на любом битом
     # конфиге, и вывод «include нет» отказывал в разводке на ровном месте
-    grep -rqs 'stream-conf.d/\*.conf' /etc/nginx/nginx.conf /etc/nginx/conf.d/ 2>/dev/null \
-        || shared443_ensure_nginx_include || return 1
-    web_front_tune_nginx_limits
+    local _ng_main="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}"
+    local _stream_dir; _stream_dir=$(dirname "$WEB_FRONT_STREAM_CONF")
+    sed 's/#.*//' "$_ng_main" 2>/dev/null | grep -qsF "${_stream_dir}/*.conf" \
+        || { [ -d /etc/nginx/conf.d ] && grep -rh '' /etc/nginx/conf.d/ 2>/dev/null | sed 's/#.*//' | grep -qsF "${_stream_dir}/*.conf"; } \
+        || SHARED443_STREAM_CONF="${WEB_FRONT_STREAM_CONF}" shared443_ensure_nginx_include || return 1
+    web_front_tune_nginx_limits || return 1
     mkdir -p "$(dirname "$WEB_FRONT_STREAM_CONF")"
-    cat > "$WEB_FRONT_STREAM_CONF" << EOSTREAM
+    local _bsize=128
+    [ "${#web_host}" -gt 96 ] && _bsize=256
+    [ "${#web_host}" -gt 200 ] && _bsize=512
+    local _bucket_line=""
+    if ! _web_front_stream_has_map_bucket "$_bsize"; then
+        _bucket_line="map_hash_bucket_size ${_bsize};"$'\n'
+    fi
+    local _tmp_stream
+    _tmp_stream=$(mktemp "${WEB_FRONT_STREAM_CONF}.XXXXXX") || return 1
+    cat > "$_tmp_stream" << EOSTREAM
 # goTelegram Pro: разводка 443 по имени. Имя WEB (${web_host}) — в nginx мимо ядра,
 # всё остальное (обычные ссылки, сайт, сканеры) — в telemt с PROXY-заголовком.
-map \$ssl_preread_server_name \$gotelegram_web_front {
+${_bucket_line}map \$ssl_preread_server_name \$gotelegram_web_front {
     hostnames;
     ${web_host} 127.0.0.1:${WEB_FRONT_TLS_PORT:-8445};
     default 127.0.0.1:${WEB_FRONT_TELEMT_PORT:-7443};
@@ -97,6 +204,8 @@ server {
     proxy_socket_keepalive on;
 }
 EOSTREAM
+    chmod 644 "$_tmp_stream" 2>/dev/null || true
+    mv -f "$_tmp_stream" "$WEB_FRONT_STREAM_CONF" || { rm -f "$_tmp_stream"; return 1; }
 }
 
 web_front_remove_stream_config() {
@@ -113,13 +222,16 @@ _web_front_nginx_on_443() { ss -ltnpH '( sport = :443 )' 2>/dev/null | grep -q n
 # вкл/выкл, имя WEB, переход в Lite, смена ядра, восстановление бекапа).
 web_front_sync_before_restart() {
     type web_front_in_core >/dev/null 2>&1 || return 0
-    local svc="${TELEMT_SERVICE:-telemt}"
+    local svc="${TELEMT_SERVICE:-telemt}" _nt_err=""
     if web_front_in_core; then
         [ -f "$WEB_FRONT_STREAM_CONF" ] || web_front_write_stream_config "$(web_vhost_host)" || return 1
         _web_front_nginx_on_443 && return 0
         # Старое ядро ещё на 0.0.0.0:443 — отпускаем порт до перезагрузки nginx
         ss -ltnpH '( sport = :443 )' 2>/dev/null | grep -q telemt && systemctl stop "$svc" 2>/dev/null
-        nginx -t >/dev/null 2>&1 || { log_error "nginx -t не прошёл — разводка 443 не применена"; return 1; }
+        if ! _nt_err=$(nginx -t 2>&1); then
+            log_error "nginx -t не прошёл — разводка 443 не применена: $(printf '%s' "$_nt_err" | tail -n 3 | tr '\n' ' ')"
+            return 1
+        fi
         systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null
         local i; for i in 1 2 3 4 5 6 7 8 9 10; do _web_front_nginx_on_443 && return 0; sleep 0.5; done
         log_error "nginx не занял порт 443 для разводки по имени"
@@ -531,11 +643,11 @@ generate_nginx_config() {
     # Источник правды — уже сгенерированный конфиг ядра: если в нём есть
     # WEB-listener, telemt шлёт PROXY-заголовок, и nginx обязан его ждать; если
     # нет — не обязан. Два генератора с разными условиями расходились.
+    local tcfg="${TELEMT_CONFIG_READ:-${TELEMT_CONFIG:-/etc/telemt/config.toml}}"
     local web_on=0
-    if [ -f "${TELEMT_CONFIG:-/etc/telemt/config.toml}" ] \
-       && grep -q '^transport = "web"' "${TELEMT_CONFIG:-/etc/telemt/config.toml}" 2>/dev/null; then
+    if [ -f "$tcfg" ] && grep -q '^transport = "web"' "$tcfg" 2>/dev/null; then
         web_on=1
-    elif [ ! -f "${TELEMT_CONFIG:-/etc/telemt/config.toml}" ] \
+    elif [ ! -f "$tcfg" ] \
          && type telemt_web_active >/dev/null 2>&1 && telemt_web_active 2>/dev/null \
          && [ "$(config_get mode 2>/dev/null || echo lite)" = "pro" ]; then
         web_on=1
@@ -544,8 +656,8 @@ generate_nginx_config() {
     # nginx stream. Тогда WEB-блок слушает свой порт под своим именем, а
     # основной домен становится обычным сайтом (см. «Отдельное имя для WEB»).
     local front=0 web_host="" acme_names="$domain" cfg_wh=""
-    if [ "$web_on" = "1" ] && type web_front_in_core >/dev/null 2>&1 && web_front_in_core; then
-        web_host=$(web_vhost_host 2>/dev/null)
+    if [ "$web_on" = "1" ] && type web_front_in_core >/dev/null 2>&1 && web_front_in_core "$tcfg"; then
+        web_host=$(web_vhost_host "$tcfg" 2>/dev/null)
         [ -n "$web_host" ] && [ "$web_host" != "$domain" ] && front=1
     fi
     # Имя WEB слушает и порт 80 (ACME для сертификата с двумя именами) — ещё до
@@ -810,18 +922,20 @@ EONGINX
     fi
 
     # Подставляем значения (используем | как разделитель, чтобы / в домене не ломал sed)
+    local _sed_i_flag=("-i")
+    sed --version >/dev/null 2>&1 || _sed_i_flag=("-i" "")
     local escaped_domain
     escaped_domain=$(printf '%s\n' "$domain" | sed 's/[&/\]/\\&/g')
-    sed -i "s|DOMAIN_PLACEHOLDER|${escaped_domain}|g" "$NGINX_SITE_CONF"
-    sed -i "s|SSL_PORT_PLACEHOLDER|${proxy_port}|g" "$NGINX_SITE_CONF"
-    sed -i "s|WEB_LISTEN_PLACEHOLDER|${WEB_LISTEN_PORT:-18080}|g; s|WEB_DECOY_PLACEHOLDER|${WEB_DECOY_PORT:-8444}|g" "$NGINX_SITE_CONF"
-    sed -i "s|ACME_NAMES_PLACEHOLDER|${acme_names}|g" "$NGINX_SITE_CONF"
+    sed "${_sed_i_flag[@]}" "s|DOMAIN_PLACEHOLDER|${escaped_domain}|g" "$NGINX_SITE_CONF"
+    sed "${_sed_i_flag[@]}" "s|SSL_PORT_PLACEHOLDER|${proxy_port}|g" "$NGINX_SITE_CONF"
+    sed "${_sed_i_flag[@]}" "s|WEB_LISTEN_PLACEHOLDER|${WEB_LISTEN_PORT:-18080}|g; s|WEB_DECOY_PLACEHOLDER|${WEB_DECOY_PORT:-8444}|g" "$NGINX_SITE_CONF"
+    sed "${_sed_i_flag[@]}" "s|ACME_NAMES_PLACEHOLDER|${acme_names}|g" "$NGINX_SITE_CONF"
     # tls_protocols — один из двух литералов nginx_tls_protocols, не сырой ввод
-    sed -i "s|TLS_PROTOCOLS_PLACEHOLDER|${tls_protocols}|g" "$NGINX_SITE_CONF"
+    sed "${_sed_i_flag[@]}" "s|TLS_PROTOCOLS_PLACEHOLDER|${tls_protocols}|g" "$NGINX_SITE_CONF"
     if [ "$front" = "1" ]; then
-        sed -i "s|WEBVH_PLACEHOLDER|${web_host}|g; s|WEBLISTEN_PLACEHOLDER|${WEB_FRONT_TLS_PORT:-8445}|g" "$NGINX_SITE_CONF"
+        sed "${_sed_i_flag[@]}" "s|WEBVH_PLACEHOLDER|${web_host}|g; s|WEBLISTEN_PLACEHOLDER|${WEB_FRONT_TLS_PORT:-8445}|g" "$NGINX_SITE_CONF"
     else
-        sed -i "s|WEBVH_PLACEHOLDER|${escaped_domain}|g; s|WEBLISTEN_PLACEHOLDER|${proxy_port}|g" "$NGINX_SITE_CONF"
+        sed "${_sed_i_flag[@]}" "s|WEBVH_PLACEHOLDER|${escaped_domain}|g; s|WEBLISTEN_PLACEHOLDER|${proxy_port}|g" "$NGINX_SITE_CONF"
     fi
 
     # Мини-апп: путь берём из config.json. Пусто = блок не создаётся вовсе,

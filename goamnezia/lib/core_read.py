@@ -240,13 +240,13 @@ MIRROR = {
 }
 # >>> отпечатки: пишет `python3 lib/core_read.py --fingerprint --write` после сверки (tests/test_core_read.py)
 RECORDED = {
-    "user-list": "0fcc50f2de8cf169",
-    "user-show": "9d35b172a3ddc1e4",
-    "user-key": "9c6dee5b5e77f78e",
-    "share-list": "df23e3984710e155",
-    "sub-list": "01e62367207db1ba",
-    "sub-show": "43f497142116fd9f",
-    "page-list": "234ff21f7586aa70",
+    "user-list": "95645272875a1224",
+    "user-show": "55b96e209da4524f",
+    "user-key": "ec1d670d1239fc8f",
+    "share-list": "f05abc6719806aa0",
+    "sub-list": "63b21bbc27ab2bd8",
+    "sub-show": "9ff39230b2d478c4",
+    "page-list": "f9fd4dbbec4b0434",
 }
 PLACES = {
     "install.sh|case|page-list": "9b70bc7643af9326",
@@ -321,7 +321,7 @@ PLACES = {
     "lib/common.sh|var|LOCK_DIR": "5082a5c6f2c371b8",
     "lib/common.sh|var|LOCK_FILE": "68eac87c69b94b02",
     "lib/common.sh|var|USERS_FILE": "b1f6199741d6935d",
-    "lib/docker.sh|fn|ga_capture": "a3baa75e0601aad4",
+    "lib/docker.sh|fn|ga_capture": "0966a635f35826d0",
     "lib/docker.sh|fn|ga_dry": "1da746b4f455f04c",
     "lib/edgeips.sh|fn|ga_edge_list": "684424049a481de5",
     "lib/export.sh|fn|_ga_export_host_for": "82ce0354cca21161",

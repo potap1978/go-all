@@ -11,6 +11,7 @@ User=root
 Group=govless
 RuntimeDirectory=govless
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 ExecStart=/opt/govless/bin/govlessctl-daemon
 Restart=on-failure
 RestartSec=5

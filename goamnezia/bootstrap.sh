@@ -219,6 +219,33 @@ if [ -n "$_bs_key" ] && [ "${GOAMNEZIA_BS_LAYOUT_ONLY:-0}" != 1 ]; then
 fi
 unset _bs_key _a
 
+# ── Установка и откат по ключу goInstaller (К7.2) ───────────────────────────
+# goInstaller зовёт загрузчик из своего пакета: `GOAMNEZIA_LOCAL_TREE=<pkg_dir>/goamnezia … bash bootstrap.sh
+# --action=key-install --json`, задание — в stdin, ответ — строка К9.1 в stdout. Здесь нет ни GitHub, ни баннера,
+# ни перецепки stdin на терминал (она съела бы задание): код продукта — рядом, install.sh сам разложит его в
+# /opt/goamnezia (lib/keyinstall.sh). GOAMNEZIA_BS_LAYOUT_ONLY=1 — это keyinstall.sh зовёт загрузчик ради раскладки:
+# тогда путь обычный, а после раскладки — выход без запуска install.sh (ниже).
+_bs_key=""
+for _a in "$@"; do
+    case "$_a" in --action=key-install|--action=key-rollback) _bs_key=1 ;; esac
+done
+if [ -n "$_bs_key" ] && [ "${GOAMNEZIA_BS_LAYOUT_ONLY:-0}" != 1 ]; then
+    _tree="$LOCAL_TREE"
+    if [ -z "$_tree" ] && [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+        _tree=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || _tree=""
+    fi
+    if [ -n "$_tree" ] && [ -f "$_tree/install.sh" ] && [ -f "$_tree/lib/common.sh" ] \
+       && [ -f "$_tree/lib/keyinstall.sh" ]; then
+        unset GOAMNEZIA_REF GOAMNEZIA_EXPECT_VERSION GOAMNEZIA_LOCAL_TREE GOAMNEZIA_BOOTSTRAP_CHECK
+        exec "${BASH:-bash}" "$_tree/install.sh" "$@"
+    fi
+    # Пакет неполный: ответ К9.1 без python и без кода продукта (К10: E_PKG_MISSING — нет пакета или компонента).
+    printf '{"contract":1,"iid":null,"id":"goamnezia","status":"refused","code":"E_PKG_MISSING","message":"%s","detail":{"name":"goamnezia"},"changed":false,"replayed":false,"version":null,"ref":null,"mode":null,"domain":null,"ports":[],"exits":[],"access":[],"warnings":[]}\n' \
+        "$(bs key_no_pkg)"
+    exit 3
+fi
+unset _bs_key _a
+
 # ── Ветка и коммит ───────────────────────────────────────────────────────────
 # Имя ветки уходит в адреса GitHub и построчно в .install-source: перевод строки дописал бы туда свою строку
 # `repo=…`, и следующее «Обновить goAmnezia» пошло бы в чужой репозиторий с ключом владельца. Поэтому — только
@@ -621,7 +648,7 @@ FILES=(
     "lib/lang/en.d/kmod.sh"
     "lib/upstream/kmod/awg-kmod-218.patch"
     "lib/upstream/kmod/awg-kmod-31.patch"
-    # ── установка и откат по ключу goInstaller (key-install, key-rollback) ──
+    # ── установка и откат по ключу goInstaller (key-install, key-rollback): шаги, разбор задания, словари ──
     "lib/keyinstall.sh"
     "lib/keytask.py"
     "lib/lang/ru.d/keyinstall.sh"
@@ -655,7 +682,8 @@ FILES_OPTIONAL=(
     "admin-web/static/index.html"
     "admin-web/static/styles.css"
     "admin-web/static/app.js"
-    # ── манифест компонента goInstaller (tools/gopack.py) ──
+    # ── манифест компонента goInstaller (tools/gopack.py): goinstall --install-key caps читает caps из gopack.json
+    # в каталоге установки (Н-73). Необязательные: в main и dev до этого выпуска их нет, и дерево без них ставится. ──
     "gopack.json"
     "gopack.sha256"
 )

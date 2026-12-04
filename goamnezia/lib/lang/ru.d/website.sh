@@ -53,6 +53,7 @@ I18N[website_cert_hint_net]="Сервер не достучался до Let's E
 I18N[website_cert_hint_limit]="Let's Encrypt временно не выдаёт сертификаты этому домену (лимит): после неудачных проверок — около часа, после пяти выпусков за неделю — до недели. Точный срок — в /var/log/letsencrypt/letsencrypt.log (строка «retry after»)"
 I18N[website_cert_hint_limit_until]="Let's Encrypt временно не выдаёт сертификаты этому домену (лимит). Повторить можно %s"
 I18N[website_err_cert_missing]="certbot завершился успешно, но файлов сертификата для %s нет в %s/live/"
+I18N[website_err_cert_mark]="Сертификат для %s не выпускали: не записана отметка установки по ключу (диск заполнен или только для чтения) — certbot не запускался"
 I18N[website_cert_issued]="Сертификат Let's Encrypt для %s выпущен"
 I18N[website_warn_hook]="Не удалось записать deploy-hook %s — после продления nginx придётся перечитать вручную"
 I18N[website_renew_timer_certbot]="Автопродление: системный certbot.timer + deploy-hook, nginx перечитает сертификат сам"

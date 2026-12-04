@@ -63,6 +63,7 @@ const TG_LANG = (() => {
   } catch (e) {}
   return TG && TG.initDataUnsafe && TG.initDataUnsafe.user && TG.initDataUnsafe.user.language_code === "en" ? "en" : "ru";
 })();
+const LONG_RPC_METHODS = new Set(["backup.create", "backup.restore", "repair.run", "panel.creds_rotate", "cert.force_renew"]);
 let rpcSeq = 0;
 async function rpc(method, params) {
   rpcSeq += 1;
@@ -74,13 +75,13 @@ async function rpc(method, params) {
     caller: "webapp",
     initData: INIT_DATA
   };
-  // Abort a hung request after ~15s so callers reject instead of spinning forever.
+  const timeoutMs = LONG_RPC_METHODS.has(method) ? 190000 : 25000;
   const ctrl = new AbortController();
   const timer = setTimeout(() => {
     try {
       ctrl.abort();
     } catch (e) {}
-  }, 15000);
+  }, timeoutMs);
   try {
     const resp = await fetch("/api/rpc", {
       method: "POST",
@@ -96,6 +97,13 @@ async function rpc(method, params) {
       const e = new Error(friendly);
       e.code = j.error.code;
       e.detail = j.error.data;
+      throw e;
+    }
+    if (!resp.ok) {
+      const code = resp.status >= 500 ? 503 : resp.status;
+      const friendly = code === 503 ? STR[TG_LANG] && STR[TG_LANG].server_down || "HTTP " + resp.status : "HTTP " + resp.status;
+      const e = new Error(friendly);
+      e.code = code;
       throw e;
     }
     return j.result;
@@ -3848,8 +3856,8 @@ function EditFieldModal({
   const [busy, setBusy] = useState(false);
   const submit = async () => {
     setBusy(true);
+    const fields = {};
     try {
-      const fields = {};
       if (kind === "name") {
         if (!val.trim() || !/^[A-Za-z0-9_.\-]{1,32}$/.test(val.trim())) {
           toast(L.name_rules, "err");
@@ -3881,13 +3889,7 @@ function EditFieldModal({
         try {
           await rpc("client.update", {
             uuid: client.uuid,
-            fields: kind === "name" ? {
-              name: val.trim()
-            } : kind === "limit" ? {
-              traffic_limit: val ? Math.floor(parseFloat(val) * 1024 * 1024 * 1024) : 0
-            } : {
-              expiry_ts: val ? Math.floor(new Date(val).getTime() / 1000) : 0
-            },
+            fields: fields,
             confirm: e.detail.confirm,
             confirm_token: e.detail.confirm_token
           });

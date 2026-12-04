@@ -42,7 +42,7 @@ fi
 
 # govlessctl notify
 if [ -x "$GOVLESSCTL" ]; then
-    "$GOVLESSCTL" notify-admins --severity critical --message "$MSG" >/dev/null 2>&1 || true
+    "$GOVLESSCTL" notify-admins --arg severity=critical --arg "message=$MSG" >/dev/null 2>&1 || true
 fi
 
 # Reset window so repeated restart cycles do not spam admins.

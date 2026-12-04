@@ -127,6 +127,7 @@ source "$LIB_DIR/website.sh"
 # shellcheck source=/dev/null
 [ -f "$LIB_DIR/update.sh" ]     && source "$LIB_DIR/update.sh"
 # Установка и откат по ключу goInstaller (key-install, key-rollback): задание — stdin, ответ — строка К9.1.
+# Зовёт модули выше (amnezia, users, export, timers, website…), поэтому идёт последним.
 # shellcheck source=/dev/null
 [ -f "$LIB_DIR/keyinstall.sh" ] && source "$LIB_DIR/keyinstall.sh"
 
@@ -9864,6 +9865,25 @@ _wipe_everything() {
         log_warning "$(_ui_w "$(tf se_wipe_key_traces_left "$ktl")")"
     fi
     fi
+    # Обычный файл sites-enabled/default, который сняла установка по ключу (Q13), — на место из копии рядом с её
+    # отметкой (ниже снос сотрёт каталог продукта, а с ним и копию). Не вышло — копию в «домашний» каталог и назвать
+    # человеку и файл, и копию (не сохранилась — архив сноса, в нём весь каталог продукта).
+    local ndf ndc
+    if type ga_key_nginx_default_restore >/dev/null 2>&1 && ! ndf=$(ga_key_nginx_default_restore); then
+        ndc="$home/goamnezia-nginx-default-${ts}"
+        ( umask 077; cp -- "$GOAMNEZIA_DIR/.key-install.nginx-default" "$ndc" ) 2>/dev/null || ndc="$archive"
+        log_warning "$(_ui_w "$(tf se_wipe_nginx_default_left "$ndf" "$ndc" \
+            "${GOAMNEZIA_DIR#/}/.key-install.nginx-default")")"
+    fi
+    # Следы установки по ключу вне каталога продукта (R14-1, К11.2): свой файл реестра портов /etc/go-ports.d, каталог
+    # реестра — если его создала установка и он пуст, снимки неудачных попыток /var/lib/goamnezia-key. До сноса
+    # каталога продукта: кто создал каталог реестра — в отметке установки. Иначе новая установка по ключу упиралась бы
+    # в E_PRODUCT_PRESENT, а откат — в E_IID_CONFLICT. Не снялось — назвать человеку.
+    local ktl
+    if type ga_key_wipe_traces >/dev/null 2>&1 && ! ktl=$(ga_key_wipe_traces); then
+        ktl=$(printf '%s\n' "$ktl" | paste -sd, - | sed 's/,/, /g')
+        log_warning "$(_ui_w "$(tf se_wipe_key_traces_left "$ktl")")"
+    fi
     # Стенд (GOAMNEZIA_WIPE_HOME): копии и контейнеры пройдены, остальное трогает машину — отрезано.
     if ga_dry; then
         ga_dry_echo "wipe: images, firewall rules, units, site, $GOAMNEZIA_DIR"
@@ -13727,9 +13747,9 @@ _action_dispatch_locked() {
             ga_kmod_bridge "$name" || return $?
             ;;
 
-        # Установка по ключу goInstaller, выдача и удаление выходов (key-user-add, key-user-del) идут мимо
+        # Установка и откат по ключу goInstaller, выдача и удаление выходов (key-user-add, key-user-del) идут мимо
         # диспетчера: main() отдаёт их ga_key_main (lib/keyinstall.sh) до общего пути моста. Сюда вызов попадает,
-        # только если ga_key_main нет.
+        # только если модуля нет.
         key-install|key-rollback|key-user-add|key-user-del)
             _require_fn ga_key_main || return 1
             ;;
@@ -15273,8 +15293,8 @@ main() {
         case "$a" in --action=*) has_action=1; action_name="${a#--action=}"; break ;; esac
     done
     # Установка по ключу goInstaller (lib/keyinstall.sh): свой договор — задание в stdin, ответ К9.1 одной строкой,
-    # код — К10. Исполняем сразу, до общих путей: опции и флаги —那些, что нужны early; общие шаги (preflight,
-    # init_dirs, мост) для ключа не нужны, а часть из них — интерактивна.
+    # коды выхода К10. Проверки окружения, зависимости и замок — внутри, после разбора задания: отказ не оставляет
+    # на ноде следов (даже журнала), поэтому общий путь моста (preflight, init_dirs, миграция) сюда не идёт.
     case "$action_name" in
         key-install|key-rollback|key-user-add|key-user-del)
             if type ga_key_main >/dev/null 2>&1; then

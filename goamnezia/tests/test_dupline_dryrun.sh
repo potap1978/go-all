@@ -516,28 +516,43 @@ chg 1.0.10
 check "с 1.0.10: «Из 1.0.11:» и «Из 1.0.12:» показаны" 'grep -qF "Из 1.0.11: СТАРОЕ" <<<"$out" && grep -qF "Из 1.0.12: СРЕДНЕЕ" <<<"$out"' "$out"
 chg "?"
 check "прежняя версия неизвестна — показано всё" 'grep -qF "СТАРОЕ" <<<"$out" && grep -qF "СРЕДНЕЕ" <<<"$out"' "$out"
-# Настоящий словарь (DOCS-1018): переход с main 1.0.11 называет главное этих дней — «нет 2.0», отзыв страницы с
+# Настоящий словарь (DOCS-1018): переход с 1.0.11 называет главное 1.0.13 — «нет 2.0», отзыв страницы с
 # подпиской и ключами, имена файлов и временную ссылку выключенного, срок подписки FlClash и поиск — на ru и en;
-# пунктов «Из 1.0.11:» нет, «Из 1.0.12:» есть; строк не больше двенадцати (столько читает show_upgrade_changelog).
+# с 1.0.14 это пункты «Из 1.0.13:». Пунктов «Из 1.0.11:» нет, «Из 1.0.12:» есть; строк не больше двенадцати (столько
+# читает show_upgrade_changelog).
 sh_fn "show_upgrade_changelog 1.0.11"
 out=$(tr -s ' \n' ' ' <<<"$out")
 check "ru, с 1.0.11: «нет AmneziaWG 2.0», отзыв страницы, anna-2_0.conf, временная ссылка, FlClash, поиск; без «Из 1.0.11:»" \
-    'grep -qF "нет AmneziaWG 2.0" <<<"$out" && grep -qF "Отзыв страницы подключения" <<<"$out" && grep -qF "anna-2_0.conf" <<<"$out" && grep -qF "временная ссылка выключенного" <<<"$out" && grep -qF "FlClash" <<<"$out" && grep -qF "Ctrl+K" <<<"$out" && grep -qF "Из 1.0.12:" <<<"$out" && ! grep -qF "Из 1.0.11:" <<<"$out"' "$out"
+    'grep -qF "нет AmneziaWG 2.0" <<<"$out" && grep -qF "Из 1.0.13: отзыв страницы подключения" <<<"$out" && grep -qF "anna-2_0.conf" <<<"$out" && grep -qF "временная ссылка выключенного" <<<"$out" && grep -qF "FlClash" <<<"$out" && grep -qF "Ctrl+K" <<<"$out" && grep -qF "Из 1.0.12:" <<<"$out" && ! grep -qF "Из 1.0.11:" <<<"$out"' "$out"
 # K3-1 (живой стенд 29.10): пункт про Keenetic, приклеенный к TCP MSS через «;», легко пропустить — он своей строкой
-# «• Keenetic 5.1 …», а строка про TCP MSS о нём не говорит. Место — за счёт двух строк «Из 1.0.11:», слитых в одну.
-check "ru: ключи для Keenetic 5.1 (KEENETIC-I1) — своим пунктом «• Keenetic 5.1 …», не хвостом строки про TCP MSS" \
-    'grep -qF "• Keenetic 5.1 принимает ключи 1.5 и 2.0: I1 по умолчанию теперь начинается с <b>" <<<"$out" && grep -q "^I18N\[upd_l[0-9]*\]=\"• Keenetic 5.1 " "$ROOT/lib/lang/ru.d/menu.sh" && ! grep "^I18N\[upd_l[0-9]*\]=" "$ROOT/lib/lang/ru.d/menu.sh" | grep "TCP MSS" | grep -qF "Keenetic 5.1"' "$out"
+# («• Из 1.0.13: Keenetic 5.1 …» с 1.0.14), а строка про TCP MSS о нём не говорит.
+check "ru: ключи для Keenetic 5.1 (KEENETIC-I1) — своим пунктом «• Из 1.0.13: Keenetic 5.1 …», не хвостом строки про TCP MSS" \
+    'grep -qF "• Из 1.0.13: Keenetic 5.1 принимает ключи 1.5 и 2.0 — I1 по умолчанию начинается с <b>" <<<"$out" && grep -q "^I18N\[upd_l[0-9]*\]=\"• Из 1.0.13: Keenetic 5.1 " "$ROOT/lib/lang/ru.d/menu.sh" && ! grep "^I18N\[upd_l[0-9]*\]=" "$ROOT/lib/lang/ru.d/menu.sh" | grep "TCP MSS" | grep -qF "Keenetic 5.1"' "$out"
 sh_fn "load_language en >/dev/null 2>&1; show_upgrade_changelog 1.0.11"
 out=$(tr -s ' \n' ' ' <<<"$out")
 check "en, с 1.0.11: те же пункты по-английски; без «From 1.0.11:»" \
-    'grep -qF "no AmneziaWG 2.0" <<<"$out" && grep -qF "Revoking a connection page" <<<"$out" && grep -qF "anna-2_0.conf" <<<"$out" && grep -qF "temporary link" <<<"$out" && grep -qF "FlClash" <<<"$out" && grep -qF "From 1.0.12:" <<<"$out" && ! grep -qF "From 1.0.11:" <<<"$out"' "$out"
+    'grep -qF "no AmneziaWG 2.0" <<<"$out" && grep -qF "From 1.0.13: revoking a connection page" <<<"$out" && grep -qF "anna-2_0.conf" <<<"$out" && grep -qF "temporary link" <<<"$out" && grep -qF "FlClash" <<<"$out" && grep -qF "From 1.0.12:" <<<"$out" && ! grep -qF "From 1.0.11:" <<<"$out"' "$out"
 check "en: Keenetic 5.1 accepts 1.5 and 2.0 keys (KEENETIC-I1) — своим пунктом, не хвостом строки про TCP MSS" \
-    'grep -qF "• Keenetic 5.1 accepts 1.5 and 2.0 keys: the default I1 now starts with <b>" <<<"$out" && ! grep "^I18N\[upd_l[0-9]*\]=" "$ROOT/lib/lang/en.d/menu.sh" | grep "TCP MSS" | grep -qF "Keenetic 5.1"' "$out"
+    'grep -qF "• From 1.0.13: Keenetic 5.1 accepts 1.5 and 2.0 keys — the default I1 starts with <b>" <<<"$out" && ! grep "^I18N\[upd_l[0-9]*\]=" "$ROOT/lib/lang/en.d/menu.sh" | grep "TCP MSS" | grep -qF "Keenetic 5.1"' "$out"
 # Две строки «Из 1.0.11:» слиты в одну (K3-1): тому, кто пришёл с 1.0.10, видно обе половины, и префикс — один раз.
 sh_fn "show_upgrade_changelog 1.0.10"
 out=$(tr -s ' \n' ' ' <<<"$out")
 check "ru, с 1.0.10: «Из 1.0.11:» одной строкой — подписка на пользователя и панель на слабом сервере, префикс один" \
     'grep -qF "Из 1.0.11: подписка на пользователя" <<<"$out" && grep -qF "панель на слабом сервере — за доли секунды" <<<"$out" && [ "$(grep -o "Из 1.0.11:" <<<"$out" | wc -l | tr -d " ")" = 1 ]' "$out"
+# 1.0.14: тому, кто обновляется с main 1.0.13, — только новое 1.0.14 (установка по ключу goInstaller, откат, IPv6 сайта
+# и панели), ровно три пункта; всё прошлое помечено «Из <версии>:» и не показывается. С 1.0.11 пункты «Из 1.0.13:» есть.
+sh_fn "show_upgrade_changelog 1.0.13"
+out=$(tr -s ' \n' ' ' <<<"$out")
+check "ru, с 1.0.13: три пункта 1.0.14 — ключ goInstaller на узел выхода Kaskad, откат, IPv6; без «Из …:»" \
+    'grep -qF "Обновление 1.0.13 → " <<<"$out" && grep -qF "goAmnezia pro 1.0.14 — установка по ключу goInstaller на узел выхода Kaskad" <<<"$out" && grep -qF "Откат по ключу" <<<"$out" && grep -qF "IPv6" <<<"$out" && ! grep -qE "Из 1\.0\.1[0-9]:" <<<"$out" && [ "$(grep -o "•" <<<"$out" | wc -l | tr -d " ")" = 3 ]' "$out"
+sh_fn "load_language en >/dev/null 2>&1; show_upgrade_changelog 1.0.13"
+out=$(tr -s ' \n' ' ' <<<"$out")
+check "en, с 1.0.13: те же три пункта 1.0.14; без «From …:»" \
+    'grep -qF "goAmnezia pro 1.0.14 — install by a goInstaller key on a Kaskad exit node" <<<"$out" && grep -qF "Rollback by key" <<<"$out" && grep -qF "IPv6" <<<"$out" && ! grep -qE "From 1\.0\.1[0-9]:" <<<"$out" && [ "$(grep -o "•" <<<"$out" | wc -l | tr -d " ")" = 3 ]' "$out"
+sh_fn "show_upgrade_changelog 1.0.11"
+out=$(tr -s ' \n' ' ' <<<"$out")
+check "ru, с 1.0.11: пункты 1.0.14 и «Из 1.0.13:» (модуль ядра, TCP MSS) показаны" \
+    'grep -qF "goAmnezia pro 1.0.14 —" <<<"$out" && grep -qF "Из 1.0.13: ускорение AmneziaWG модулем ядра" <<<"$out" && grep -qF "Из 1.0.13: подгонка TCP MSS" <<<"$out"' "$out"
 check "строк «Что нового» в словарях не больше двенадцати" \
     '[ "$(grep -c "^I18N\[upd_l[0-9]*\]=" "$ROOT/lib/lang/ru.d/menu.sh")" -le 12 ] && [ "$(grep -c "^I18N\[upd_l[0-9]*\]=" "$ROOT/lib/lang/en.d/menu.sh")" -le 12 ]'
 

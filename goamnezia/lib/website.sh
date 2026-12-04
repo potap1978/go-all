@@ -121,6 +121,10 @@ ga_site_acme_link_path() { printf '%s-acme' "$(ga_site_link_path)"; }
 ga_site_root()        { printf '%s' "${GOAMNEZIA_SITE_ROOT:-${SITE_ROOT:-/var/www/goamnezia-site}}"; }
 ga_site_acme_root()   { printf '%s' "${GOAMNEZIA_ACME_ROOT:-/var/www/goamnezia-acme}"; }
 ga_site_le_dir()      { printf '%s' "${GOAMNEZIA_LE_DIR:-/etc/letsencrypt}"; }
+# Журналы и рабочий каталог certbot (Н-27): на ноде — системные; пути стенда — только в сухом прогоне, без них пусто
+# (откат такие не трогает).
+ga_site_le_log_dir()  { if ga_dry; then printf '%s' "${GOAMNEZIA_LE_LOG_DIR:-}"; else printf '/var/log/letsencrypt'; fi; }
+ga_site_le_work_dir() { if ga_dry; then printf '%s' "${GOAMNEZIA_LE_WORK_DIR:-}"; else printf '/var/lib/letsencrypt'; fi; }
 ga_site_systemd_dir() { printf '%s' "${GOAMNEZIA_SYSTEMD_DIR:-/etc/systemd/system}"; }
 ga_site_tpl_path()    { printf '%s' "${GOAMNEZIA_NGINX_TPL:-$_GA_WEBSITE_DIR/nginx/goamnezia.conf.tpl}"; }
 ga_site_catalog()     { printf '%s' "${GOAMNEZIA_CATALOG:-$_GA_WEBSITE_DIR/../templates_catalog.json}"; }
@@ -702,7 +706,7 @@ ga_site_nginx_test() {
     if ga_dry; then ga_dry_echo "nginx -t"; return 0; fi
     command -v nginx >/dev/null 2>&1 || return 1
     local err
-    err=$(mktemp "${TMPDIR:-/tmp}/goamnezia_nginx_t.XXXXXXXX" 2>/dev/null) || err=/dev/null
+    err=$(ga_mktemp nginx_t 2>/dev/null) || err=/dev/null
     if nginx -t >"$err" 2>&1; then
         [ "$err" = /dev/null ] || rm -f "$err"
         return 0
@@ -735,10 +739,20 @@ ga_site_nginx_active() {
 
 # IPv6-слушатели только там, где стек включён: на VPS с disable_ipv6=1 nginx
 # не поднимается вовсе («Address family not supported» на [::]:80). В dry-run
-# (macOS, /proc нет) — без них, чтобы конфиг в тестах был воспроизводимым.
+# (macOS, /proc нет) — без них, чтобы конфиг в тестах был воспроизводимым; стенд
+# с фикстурой /proc (GOAMNEZIA_PROC_ROOT) — по ней. Вне сухого прогона — только
+# настоящий /proc: переменная окружения не решает, что пишется в vhost на ноде.
+# Размер файлов procfs всегда 0: прежняя проверка «[ -s /proc/net/if_inet6 ]» не
+# проходила никогда, и [::]:80/[::]:443 не попадали в vhost даже на машине с IPv6
+# (EXIT-NODE-KEY-2 п. 2). Читаем содержимое: адреса есть и стек не выключен.
 _ga_site_ipv6() {
-    ga_dry && return 1
-    [ -s /proc/net/if_inet6 ]
+    local proc=/proc
+    if ga_dry; then
+        [ -n "${GOAMNEZIA_PROC_ROOT:-}" ] || return 1
+        proc=$GOAMNEZIA_PROC_ROOT
+    fi
+    [ "$(cat "$proc/sys/net/ipv6/conf/all/disable_ipv6" 2>/dev/null)" != 1 ] || return 1
+    grep -q . "$proc/net/if_inet6" 2>/dev/null
 }
 
 # nginx ≥ 1.25.1 хочет отдельную директиву «http2 on;» и ругается на параметр
@@ -1309,7 +1323,7 @@ _website_write_conf_locked() {
     # несравнимо лучше снесённого сайта.
     if [ -f "$conf" ]; then
         bak=$(mktemp "${conf}.prev.XXXXXX" 2>/dev/null) \
-            || bak=$(mktemp "${TMPDIR:-/tmp}/goamnezia_nginx_prev.XXXXXXXX" 2>/dev/null) \
+            || bak=$(ga_mktemp nginx_prev 2>/dev/null) \
             || bak=""
         if [ -n "$bak" ] && ! cp "$conf" "$bak" 2>/dev/null; then rm -f "$bak"; bak=""; fi
         if [ -z "$bak" ]; then
@@ -1685,8 +1699,10 @@ _ga_site_panel_autoenable_locked() {
     # «панель включена сама: https://…» говорили одно и то же (TAIL-2). Итог — строкой ниже, с адресом целиком.
     local GA_SITE_QUIET_CONF=1 GA_SITE_QUIET_PANEL=1
     _website_panel_path_set_locked "$path" || return 1
-    # Адрес — секрет: печатаем человеку с root и никуда больше (в аудите — только «path set»).
-    log_success "$(tf website_panel_auto_enabled "https://${domain}/${path}/")"
+    # Адрес — секрет: печатаем человеку с root и никуда больше (в аудите — только «path set»). Установка по ключу
+    # (lib/keyinstall.sh, GA_SITE_SECRET_QUIET=1) отдаёт его только ответом (access К9.1): поток ошибок у неё уходит
+    # в журнал goInstaller.
+    [ "${GA_SITE_SECRET_QUIET:-0}" = 1 ] || log_success "$(tf website_panel_auto_enabled "https://${domain}/${path}/")"
 }
 
 website_panel_path_set() { ga_with_config_lock _website_panel_path_set_locked "$@"; }
@@ -2130,13 +2146,25 @@ _website_issue_cert_locked() {
     else
         args+=(--standalone --preferred-challenges http)
     fi
+    # Установка по ключу (lib/keyinstall.sh, Р5-3) отмечает до вызова certbot, что его звала она; не вышло — не зовём
+    # и говорим почему (Р5б-3): иначе отказ выглядел бы как отказ Let's Encrypt (DNS, порт 80), а дело в диске.
+    if declare -F ga_key_certbot_mark >/dev/null; then
+        ga_key_certbot_mark || { ga_err cert_failed "$(tf website_err_cert_mark "$domain")"; return 1; }
+    fi
     if ga_dry; then
         ga_dry_echo "certbot ${args[*]}"
+        # Подстановка certbot для сухих проверок (tests/test_key_install_dryrun.sh): fail — отказ выпуска, issue —
+        # сертификат в каталоге Let's Encrypt стенда, как его оставил бы certbot (live, archive, renewal). Учётную
+        # запись (accounts), журнал и рабочий каталог certbot заводит в обоих случаях — до проверки домена.
+        case "${GOAMNEZIA_DRY_CERTBOT:-}" in
+            fail) _ga_site_dry_logs; _ga_site_dry_account; ga_err cert_failed "$(tf website_err_cert "$domain")"; return 1 ;;
+            issue) { _ga_site_dry_logs; _ga_site_dry_account && _ga_site_dry_cert "$domain"; } || { ga_err cert_missing "$(tf website_err_cert_missing "$domain" "$(ga_site_le_dir)")"; return 1; } ;;
+        esac
         website_setup_auto_renew
         return 0
     fi
     log_info "$(tf website_cert_issuing "$domain")"
-    err=$(mktemp "${TMPDIR:-/tmp}/goamnezia_certbot.XXXXXXXX" 2>/dev/null) || err=/dev/null
+    err=$(ga_mktemp certbot 2>/dev/null) || err=/dev/null
     if ! certbot "${args[@]}" >"$err" 2>&1; then
         hint=$(_ga_site_cert_hint "$err")
         GA_CERT_CAUSE=$(_ga_site_cert_cause "$err")
@@ -2161,6 +2189,44 @@ _website_issue_cert_locked() {
     return 0
 }
 
+# _ga_site_dry_logs — только сухой прогон: журнал и рабочий каталог certbot (как их заводит certbot), если стенд их
+# задал (GOAMNEZIA_LE_LOG_DIR, GOAMNEZIA_LE_WORK_DIR).
+_ga_site_dry_logs() {
+    local l w
+    ga_dry || return 0
+    l=$(ga_site_le_log_dir); w=$(ga_site_le_work_dir)
+    [ -n "$l" ] && ( umask 077; mkdir -p "$l" && printf 'certbot\n' >>"$l/letsencrypt.log" ) 2>/dev/null
+    [ -n "$w" ] && ( umask 077; mkdir -p "$w/backups" && : >"$w/.certbot.lock" ) 2>/dev/null
+    return 0
+}
+
+# _ga_site_dry_account — только сухой прогон со стендом Let's Encrypt: учётная запись certbot (accounts/<сервер>/<id>,
+# 0700), как её заводит certbot при первом выпуске; учётная запись уже есть — certbot берёт её, новой нет.
+_ga_site_dry_account() {
+    local a
+    ga_dry && ga_site_fs_le_ok || return 0
+    a="$(ga_site_le_dir)/accounts"
+    [ -n "$(ls -A "$a" 2>/dev/null)" ] && return 0
+    a="$a/acme-v02.api.letsencrypt.org/directory/0123456789abcdef0123456789abcdef"
+    ( umask 077; mkdir -p "$a" && printf '{}\n' >"$a/regr.json" && printf '{}\n' >"$a/meta.json" \
+        && printf '{}\n' >"$a/private_key.json" ) 2>/dev/null
+}
+
+# _ga_site_dry_cert <домен> — только сухой прогон со стендом Let's Encrypt (GOAMNEZIA_LE_DIR): самоподписанный
+# сертификат на 90 дней тем же расположением, что у certbot.
+_ga_site_dry_cert() {
+    local d="$1" le
+    ga_dry && ga_site_fs_le_ok || return 0
+    le=$(ga_site_le_dir)
+    mkdir -p "$le/live/$d" "$le/archive/$d" "$le/renewal" 2>/dev/null || return 1
+    ( umask 077; openssl req -x509 -newkey rsa:2048 -nodes -days 90 -subj "/CN=$d" \
+        -keyout "$le/archive/$d/privkey1.pem" -out "$le/archive/$d/fullchain1.pem" >/dev/null 2>&1 ) || return 1
+    ln -sfn "../../archive/$d/fullchain1.pem" "$le/live/$d/fullchain.pem" \
+        && ln -sfn "../../archive/$d/privkey1.pem" "$le/live/$d/privkey.pem" || return 1
+    printf '[renewalparams]\nauthenticator = webroot\nwebroot_path = %s,\n' "$(ga_site_acme_root)" \
+        2>/dev/null >"$le/renewal/$d.conf"
+}
+
 # website_renew_cert — продление по сроку (certbot сам решает, пора ли);
 # принудительного перевыпуска нет из-за лимитов Let's Encrypt.
 # shellcheck disable=SC2120  # аргументов у продления нет; "$@" здесь — общая
@@ -2174,7 +2240,7 @@ _website_renew_cert_locked() {
     fi
     command -v certbot >/dev/null 2>&1 || { ga_err certbot_missing "$(t website_err_certbot_missing)"; return 1; }
     log_info "$(t website_renew_running)"
-    err=$(mktemp "${TMPDIR:-/tmp}/goamnezia_renew.XXXXXXXX" 2>/dev/null) || err=/dev/null
+    err=$(ga_mktemp renew 2>/dev/null) || err=/dev/null
     if certbot renew --quiet --deploy-hook "systemctl reload nginx" >"$err" 2>&1; then
         [ "$err" = /dev/null ] || rm -f "$err"
         log_success "$(t website_renew_done)"
@@ -2245,7 +2311,7 @@ _website_selfsigned_ensure_locked() {
     # Расширения — конфигом, а не -addext: так одинаково работают OpenSSL 1.1/3.x
     # на сервере и LibreSSL на macOS-стенде. Ключ EC P-256: короче RSA, и именно
     # такие ключи у большинства современных сайтов — сертификат не выделяется.
-    cfg=$(mktemp "${TMPDIR:-/tmp}/goamnezia_ss_cnf.XXXXXXXX" 2>/dev/null) || { ga_err tmp_failed "$(t website_err_tmp)"; return 1; }
+    cfg=$(ga_mktemp ss_cnf 2>/dev/null) || { ga_err tmp_failed "$(t website_err_tmp)"; return 1; }
     # Временные файлы — в том же каталоге (0700): готовые ключ и сертификат
     # появляются атомарно через mv, полузаписанного site.key не бывает.
     tmpk=$(mktemp "$dir/.site.key.XXXXXX" 2>/dev/null) || { rm -f "$cfg"; ga_err tmp_failed "$(t website_err_tmp)"; return 1; }
@@ -2433,7 +2499,7 @@ website_deploy_template() {
         # Кэш — свой и известный заранее: download_template зовётся через $(…),
         # переменная TEMPLATE_DL_ERROR из подоболочки не возвращается, и код
         # причины библиотека дублирует в <кэш>/.last_error.
-        cache=$(mktemp -d "${TMPDIR:-/tmp}/goamnezia_templates.XXXXXXXX" 2>/dev/null) || { ga_err tmp_failed "$(t website_err_tmp)"; return 1; }
+        cache=$(ga_mktemp -d templates 2>/dev/null) || { ga_err tmp_failed "$(t website_err_tmp)"; return 1; }
         chmod 700 "$cache" 2>/dev/null || true
         TEMPLATES_CACHE="$cache"
         if ! dir=$(download_template "$id"); then
@@ -2459,7 +2525,7 @@ website_change_template_interactive() {
     ga_site_require_lib || return 1
     ga_site_tpl_env
     [ -f "$CATALOG_FILE" ] || { ga_err catalog_missing "$(tf website_err_catalog "$CATALOG_FILE")"; return 1; }
-    cache=$(mktemp -d "${TMPDIR:-/tmp}/goamnezia_templates.XXXXXXXX" 2>/dev/null) || { ga_err tmp_failed "$(t website_err_tmp)"; return 1; }
+    cache=$(ga_mktemp -d templates 2>/dev/null) || { ga_err tmp_failed "$(t website_err_tmp)"; return 1; }
     chmod 700 "$cache" 2>/dev/null || true
     TEMPLATES_CACHE="$cache"
     if ! dir=$(interactive_template_selection); then

@@ -73,7 +73,7 @@ ga_capture() {
     if type ga_mktemp_secret >/dev/null 2>&1; then
         __tmp=$(ga_mktemp_secret gacap) || return 1
     else
-        __tmp=$(mktemp) || return 1
+        __tmp=$(mktemp "${TMPDIR:-/tmp}/goamnezia-cap.$$.XXXXXX") || return 1
     fi
     "$@" >"$__tmp" || __rc=$?
     printf -v "$__var" '%s' "$(<"$__tmp")"
@@ -818,7 +818,7 @@ docker_build() {
     fi
     [ -f "$dir/Dockerfile" ] || { ga_err build_failed "$(tf docker_err_dockerfile "$dir")" 3; return 3; }
     local out
-    out=$(mktemp) || return 1
+    out=$(ga_mktemp build) || return 1
     if ! ga_docker build -t "$image" "$dir" >"$out" 2>&1; then
         # Сначала строки с причиной: шаг мастера показывает только первые три
         # строки ошибки, и хвост сборки из «Running in …» и пустых строк ничего
@@ -831,6 +831,14 @@ docker_build() {
     fi
     rm -f "$out"
     return 0
+}
+
+# docker_prune_build_layers — висячие слои сборок профилей продукта (<none>:<none> с меткой goamnezia.build=1,
+# ga_amn_build_context): их оставляет прерванная сборка (kill -9). Образы с именем prune не трогает, слои без
+# метки (чужие сборки) — тоже (Н-21).
+docker_prune_build_layers() {
+    if ga_dry; then ga_dry_echo "docker image prune -f --filter label=goamnezia.build=1"; return 0; fi
+    ga_docker image prune -f --filter label=goamnezia.build=1 >/dev/null 2>&1
 }
 
 docker_image_exists() {
@@ -894,7 +902,7 @@ docker_container_state() {
         return 0
     fi
     docker_api_pin
-    errf=$(mktemp 2>/dev/null) || errf=""
+    errf=$(ga_mktemp dkst 2>/dev/null) || errf=""
     if st=$(command docker inspect -f '{{.State.Status}}' "$name" 2>"${errf:-/dev/null}"); then
         [ -n "$errf" ] && rm -f "$errf"
         case "$st" in
@@ -1575,7 +1583,7 @@ docker_api() {
     local method="$1" path="$2" body="${3:-}" sock code resp
     sock=$(ga_docker_socket) && [ -S "$sock" ] || return 2
     command -v curl >/dev/null 2>&1 || return 2
-    resp=$(mktemp 2>/dev/null) || return 1
+    resp=$(ga_mktemp dkapi 2>/dev/null) || return 1
     if [ -n "$body" ]; then
         code=$(printf '%s' "$body" | curl -s --max-time 60 --unix-socket "$sock" -X "$method" \
             -H 'Content-Type: application/json' --data-binary @- -o "$resp" -w '%{http_code}' "http://localhost$path" 2>/dev/null)

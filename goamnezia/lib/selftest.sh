@@ -314,7 +314,7 @@ _st_sprint4() {
     # Патч идемпотентных iptables обязан воспроизводить наш awg/start.sh байт в
     # байт из дословного upstream — иначе upstream-update молча подменит правку.
     if [ -f "$root/lib/upstream/awg/start.sh.upstream" ]; then
-        tmp=$(mktemp) || return 0
+        tmp=$(ga_mktemp selftest) || return 0
         ga_up_patch_start_sh "$root/lib/upstream/awg/start.sh.upstream" 2>/dev/null >"$tmp"
         if cmp -s "$tmp" "$root/lib/upstream/awg/start.sh"; then
             _st_ok "$(t selftest_sprint4_patch)"

@@ -1,6 +1,6 @@
 #!/bin/bash
 # ══════════════════════════════════════════════════════════════════════════════
-# goTelegram Pro v2.10.61 — MTProxy powered by telemt (Rust + Tokio)
+# goTelegram Pro v2.10.62 — MTProxy powered by telemt (Rust + Tokio)
 # Anti-DPI • Fake TLS • TCP Splice • JA3/JA4 Resistance • i18n (EN/RU)
 #
 # Install:
@@ -74,7 +74,7 @@ show_main_menu() {
     mode=$(config_get mode 2>/dev/null || echo "—")
     domain=$(config_get domain 2>/dev/null || echo "")
     secret=$(get_config_value secret 2>/dev/null || echo "")
-    port=$(get_config_value port 2>/dev/null || echo "443")
+    port=$(_gt_public_proxy_port 2>/dev/null || get_config_value port 2>/dev/null || echo "443")
     # get_server_ip при отказе печатает 0.0.0.0: «|| echo» внутри $(…) давал
     # две строки, «0.0.0.0» и «N/A». Подставляем N/A вместо, а не вслед.
     # Пауза после отказа (300 с) — только здесь: за NAT без ответа сервисов
@@ -320,6 +320,28 @@ submenu_manage() {
 # режима» в главном меню и профили сети подменю внутри подменю. Человек не мог
 # понять, что на что влияет, и выбор в одном месте молча менял поведение другого.
 # Теперь один экран: выбрал строку — применилось. Сверху то, что рекомендуется.
+# Публичный клиентский порт прокси (при shared-443 берём public_port, а не внутренний listen 7443).
+_gt_public_proxy_port() {
+    local p="" s443_cfg=""
+    type _shared443_cfg_path >/dev/null 2>&1 && s443_cfg=$(_shared443_cfg_path 2>/dev/null || echo "")
+    if { type shared443_is_active >/dev/null 2>&1 && shared443_is_active; } \
+       || [ -n "$s443_cfg" -a -f "$s443_cfg" ]; then
+        if [ -n "$s443_cfg" ] && [ -f "$s443_cfg" ] && command -v jq >/dev/null 2>&1; then
+            p=$(jq -r '.public_port // empty' "$s443_cfg" 2>/dev/null || echo "")
+        fi
+        if ! [[ "$p" =~ ^[0-9]+$ ]] && [ -f "${TELEMT_CONFIG:-/etc/telemt/config.toml}" ]; then
+            p=$(awk '/^\[general\.links\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*public_port[[:space:]]*=/{sub(/^[^=]*=[[:space:]]*/,""); sub(/#.*/,""); gsub(/[^0-9]/,""); print; exit}' "${TELEMT_CONFIG:-/etc/telemt/config.toml}" 2>/dev/null || echo "")
+        fi
+        [[ "$p" =~ ^[0-9]+$ ]] || p="${SHARED443_PUBLIC_PORT:-443}"
+        printf '%s\n' "$p"
+        return 0
+    fi
+    p=$(config_get port 2>/dev/null || echo "")
+    [[ "$p" =~ ^[0-9]+$ ]] || p=$(get_config_value port "${TELEMT_CONFIG:-}" 2>/dev/null || echo "")
+    [[ "$p" =~ ^[0-9]+$ ]] || p=443
+    printf '%s\n' "$p"
+}
+
 mode_menu() {
     local src ch p
     src="/dev/stdin"; { : < /dev/tty; } 2>/dev/null && [ ! -t 0 ] && src=/dev/tty
@@ -342,11 +364,13 @@ mode_menu() {
         echo -e "  ${CYAN}4${NC}) $(t mode_p1)  ${DIM}$(t mode_p1_d)${NC}"
         echo -e "  ${CYAN}5${NC}) $(t mode_p2)  ${DIM}$(t mode_p2_d)${NC}"
         echo -e "  ${CYAN}6${NC}) $(t mode_p4)  ${DIM}$(t mode_p4_d)${NC}"
+        echo ""
+        echo -e "  ${CYAN}7${NC}) $(t mode_v4_cfg)"
         echo -e "  ${CYAN}0${NC}) $(t back)"
         echo -e "  ${DIM}$(printf '─%.0s' {1..54})${NC}"
         echo -ne "  ${WHITE}$(t choose):${NC} "
         read -r ch < "$src" || ch=0
-        p=$(config_get port 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] || p=443
+        p=$(_gt_public_proxy_port)
         case "$ch" in
             1) mode_apply_fix v3 0 "$p" ;;
             2) mode_apply_fix v3 1 "$p" ;;
@@ -354,6 +378,87 @@ mode_menu() {
             4) mode_apply_preset 1 ;;
             5) mode_apply_preset 2 ;;
             6) mode_apply_preset 4 ;;
+            7) v4_config_menu "$p" ;;
+            0) break ;;
+            *) log_error "$(t invalid_choice)" ;;
+        esac
+    done
+}
+
+# Подменю настроек экспериментального MEKO V4 (zapret2): профили v3/v2/v1 и iOS.
+v4_config_menu() {
+    local port="${1:-$(_gt_public_proxy_port)}" src ch st_label prof ios ofrag cur_desc _v4_p _ios_sz
+    if ! type v4_profile_set >/dev/null 2>&1; then
+        log_error "Модуль V4 (lib/mekofix_v4.sh) не загружен."
+        return 1
+    fi
+    src="/dev/stdin"; { : < /dev/tty; } 2>/dev/null && [ ! -t 0 ] && src=/dev/tty
+    while true; do
+        _v4_paths; _v4_state_load
+        prof="${V4_PROFILE:-v3}"
+        ios="${V4_IOS:-split}"
+        ofrag="${V4_V3_OTHER_FRAGMENT:-on}"
+        if [ "$prof" = "v3" ]; then
+            _ios_sz="${V4_V3_CHOP:-${V4_IOS_MSS:-92}}"
+        else
+            _ios_sz="${V4_IOS_MSS:-92}"
+        fi
+        cur_desc=$(v4_mode_desc 2>/dev/null || echo "zapret2")
+        if v4_is_active 2>/dev/null; then
+            st_label="${GREEN}$(t v4_cfg_state_on)${NC}"
+        else
+            st_label="${YELLOW}$(t v4_cfg_state_off)${NC}"
+        fi
+        _v4_p() { [ "$1" = "$2" ] && printf '%s' "${GREEN}[✓]${NC} " || printf '    '; }
+        echo ""
+        echo -e "  ${BOLD}${WHITE}$(t v4_cfg_title)${NC}"
+        echo -e "  ${DIM}$(printf '─%.0s' {1..54})${NC}"
+        echo -e "  $(t v4_cfg_now): ${st_label} · ${BOLD}${cur_desc}${NC}"
+        echo ""
+        echo -e "  ${DIM}── $(t v4_cfg_sec_prof) ──${NC}"
+        echo -e "  $(_v4_p "$prof" v3)${CYAN}1${NC}) $(t v4_cfg_p3)"
+        echo -e "  $(_v4_p "$prof" v2)${CYAN}2${NC}) $(t v4_cfg_p2)"
+        echo -e "  $(_v4_p "$prof" v1)${CYAN}3${NC}) $(t v4_cfg_p1)"
+        echo ""
+        echo -e "  ${DIM}── $(t v4_cfg_sec_ios) ──${NC}"
+        echo -e "  $(_v4_p "$ios" split)${CYAN}4${NC}) $(tf v4_cfg_ios_split "$_ios_sz")"
+        echo -e "  $(_v4_p "$ios" exclude)${CYAN}5${NC}) $(t v4_cfg_ios_exclude)"
+        echo -e "  $(_v4_p "$ios" normal)${CYAN}6${NC}) $(t v4_cfg_ios_normal)"
+        echo ""
+        if [ "$prof" = "v3" ]; then
+            echo -e "      ${CYAN}7${NC}) $(tf v4_cfg_ofrag "$ofrag")"
+        fi
+        echo -e "      ${CYAN}8${NC}) $(t v4_cfg_diag)"
+        echo -e "      ${CYAN}0${NC}) $(t back)"
+        echo -e "  ${DIM}$(printf '─%.0s' {1..54})${NC}"
+        echo -ne "  ${WHITE}$(t choose):${NC} "
+        read -r ch < "$src" || ch=0
+        case "$ch" in
+            1) V4_PORT="$port"; v4_profile_set v3 ;;
+            2) V4_PORT="$port"; v4_profile_set v2 ;;
+            3) V4_PORT="$port"; v4_profile_set v1 ;;
+            4) V4_PORT="$port"; v4_ios_set split "${V4_IOS_MSS:-92}" ;;
+            5) V4_PORT="$port"; v4_ios_set exclude ;;
+            6) V4_PORT="$port"; v4_ios_set normal ;;
+            7)
+                if [ "$prof" = "v3" ]; then
+                    V4_PORT="$port"
+                    [ "$ofrag" = "on" ] && v4_profile_set "$prof" "" off || v4_profile_set "$prof" "" on
+                else
+                    log_error "$(t invalid_choice)"
+                fi
+                ;;
+            8)
+                echo ""
+                v4_status
+                if v4_is_active 2>/dev/null; then
+                    echo ""
+                    v4_counters | sed 's/^/  /' || true
+                fi
+                echo ""
+                echo -ne "  ${DIM}$(t press_enter_to_return)${NC}"
+                read -r _ < "$src" || true
+                ;;
             0) break ;;
             *) log_error "$(t invalid_choice)" ;;
         esac
@@ -363,7 +468,13 @@ mode_menu() {
 # Что показывать в строке «Сейчас».
 mode_current_label() {
     if type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null; then
-        t mode_v4; return
+        local _d; _d=$(type v4_mode_desc >/dev/null 2>&1 && v4_mode_desc 2>/dev/null || echo "")
+        if [ -n "$_d" ]; then
+            printf '%s · %s\n' "$(t mode_v4)" "$_d"
+        else
+            t mode_v4
+        fi
+        return
     fi
     if type mekofix_is_active >/dev/null 2>&1 && mekofix_is_active 2>/dev/null; then
         if [ "$(mekofix_state_get nolimit 2>/dev/null)" = "1" ]; then t mode_v3_free; else t mode_v3_lim; fi
@@ -454,14 +565,20 @@ gt_ensure_synfix() {
     type mekofix_apply >/dev/null 2>&1 || { log_dim "Модуль SYN-фикса недоступен — пропускаю."; return 0; }
     # Порт можно передать явно: на чистой установке config.json ещё может не быть,
     # и тогда фикс вешался на 443 вместо реального порта Lite (8443/произвольный).
-    [[ "$port" =~ ^[0-9]+$ ]] || port=$(config_get port 2>/dev/null)
+    [[ "$port" =~ ^[0-9]+$ ]] || port=$(_gt_public_proxy_port 2>/dev/null)
     [[ "$port" =~ ^[0-9]+$ ]] || port=443
     cur=$(config_get mekofix 2>/dev/null || echo "")
     # Уже активна нужная версия? Для V4 состояние спрашиваем у ЕГО модуля:
     # mekofix_is_active знает только про nft-правила V2/V3 и про V4 всегда врёт «нет».
     if [ "$cur" = "$want" ]; then
         if [ "$want" = "v4" ]; then
-            type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null && { log_dim "SYN-фикс v4 уже активен."; return 0; }
+            if type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null; then
+                if [ "${V4_FORCE_UPGRADE:-0}" = "1" ] && type v4_upgrade_if_needed >/dev/null 2>&1; then
+                    v4_upgrade_if_needed "$port" >&2
+                    return $?
+                fi
+                log_dim "SYN-фикс v4 уже активен."; return 0
+            fi
         elif mekofix_is_active 2>/dev/null; then
             # Версия та же (v3), но пункты 1 и 2 меню различаются НАЛИЧИЕМ лимита.
             # Ранний выход сверял только версию — переключение «без ограничения»
@@ -478,8 +595,12 @@ gt_ensure_synfix() {
             fi
         fi
     fi
-    # снимаем чужую версию, чтобы механизмы не наслаивались
-    type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null && { type v4_uninstall >/dev/null 2>&1 && v4_uninstall >/dev/null 2>&1; }
+    # снимаем чужую (или неактивную/недоснятую) версию, чтобы механизмы не наслаивались
+    if { type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null; } \
+       || { type v4_is_installed >/dev/null 2>&1 && v4_is_installed 2>/dev/null; } \
+       || { type _v4_rules_present >/dev/null 2>&1 && _v4_rules_present 2>/dev/null; }; then
+        type v4_uninstall >/dev/null 2>&1 && v4_uninstall >/dev/null 2>&1
+    fi
     mekofix_is_active 2>/dev/null && mekofix_remove >/dev/null 2>&1
 
     # V4 — ОТДЕЛЬНЫЙ модуль (zapret2/nfqws2), не nft-правила. Раньше сюда уходил
@@ -1533,8 +1654,13 @@ gt_migrate_normalize_mode() {
     # Человек сознательно выбрал V4 — апгрейд не имеет права молча снести его
     # и поставить V3. Ченджлог обещает «настройки SYN-фикса сохранятся», и это
     # должно быть правдой.
-    if type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null; then
-        log_dim "Активен SYN-фикс V4 — оставляю как есть."
+    if { type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null; } \
+       || { type v4_is_installed >/dev/null 2>&1 && v4_is_installed 2>/dev/null && [ "$(config_get mekofix 2>/dev/null || echo "")" = "v4" ]; }; then
+        if type v4_upgrade_if_needed >/dev/null 2>&1; then
+            v4_upgrade_if_needed "${1:-}" >&2 || log_warning "Не удалось обновить параметры MEKO V4 — прежняя конфигурация сохранена."
+        else
+            log_dim "Активен SYN-фикс V4 — оставляю как есть."
+        fi
         return 0
     fi
     local _keep_nl
@@ -1650,6 +1776,19 @@ _auto_migrate_legacy_state_locked() {
     port=$(get_config_value port "$TELEMT_CONFIG" 2>/dev/null || echo "")
     [ -z "$port" ] && port=$(read_config_or_default port "443")
     [[ "$port" =~ ^[0-9]+$ ]] || port=443
+    local _mig_shared443=0 _mig_pub_port="" _mig_s443_cfg=""
+    type _shared443_cfg_path >/dev/null 2>&1 && _mig_s443_cfg=$(_shared443_cfg_path 2>/dev/null || echo "")
+    if { type shared443_is_active >/dev/null 2>&1 && shared443_is_active; } \
+       || [ -f "${SHARED443_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-shared443.conf}" ] \
+       || { [ -n "$_mig_s443_cfg" ] && [ -f "$_mig_s443_cfg" ]; } \
+       || [ -f "${SHARED443_CONFIG:-/opt/gotelegram/shared-443.json}" ]; then
+        _mig_shared443=1
+        _mig_pub_port=$(awk '/^\[general\.links\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*public_port[[:space:]]*=/{sub(/^[^=]*=[[:space:]]*/,""); sub(/#.*/,""); gsub(/[^0-9]/,""); print; exit}' "$TELEMT_CONFIG" 2>/dev/null || echo "")
+        if ! [[ "$_mig_pub_port" =~ ^[0-9]+$ ]] && [ -n "$_mig_s443_cfg" ] && [ -f "$_mig_s443_cfg" ] && command -v jq >/dev/null 2>&1; then
+            _mig_pub_port=$(jq -r '.public_port // empty' "$_mig_s443_cfg" 2>/dev/null || echo "")
+        fi
+        [[ "$_mig_pub_port" =~ ^[0-9]+$ ]] || _mig_pub_port="${SHARED443_PUBLIC_PORT:-443}"
+    fi
 
     mask_host=$(get_config_value mask_host "$TELEMT_CONFIG" 2>/dev/null || echo "")
     [ -z "$mask_host" ] && mask_host=$(read_config_or_default mask_host "google.com")
@@ -1691,8 +1830,8 @@ _auto_migrate_legacy_state_locked() {
     gt_migrate_rescue_warp_middleproxy
     # Лимит в один адрес был разрешён до 2.10.3 — поднимаем до минимально рабочего.
     gt_migrate_bump_ip_limit_one
-    # Любой апгрейд: режим привести к живому списку {1,2,4} и поднять V3.
-    [ -n "${MIGRATED_FROM:-}" ] && gt_migrate_normalize_mode
+    # Любой апгрейд: режим привести к живому списку {1,2,4} и поднять/обновить SYN-фикс.
+    [ -n "${MIGRATED_FROM:-}" ] && gt_migrate_normalize_mode "${_mig_pub_port:-$port}"
     # Версии до 2.8 писали в telemt_version ЛИТЕРАЛЬНЫЙ тег автоматически, без
     # участия человека. Резолвер трактует любой тег как осознанный пин — и ядро
     # оставалось на 3.4.18 навсегда, причём вопрос о версии больше не задавался.
@@ -1753,6 +1892,16 @@ _auto_migrate_legacy_state_locked() {
            ! grep -q "goTelegram Pro v${GOTELEGRAM_VERSION}" "$TELEMT_CONFIG" 2>/dev/null || \
            [ "${REANIM_PRESET_CHANGED:-0}" = "1" ]; then
             generate_telemt_toml "$secret" "$port" "$mode" "$mask_host" "$mask_port" "$TELEMT_CONFIG" >&2
+            if [ "$_mig_shared443" = "1" ]; then
+                type shared443_sync_telemt_if_active >/dev/null 2>&1 \
+                    || { [ -f "$LIB_DIR/shared443.sh" ] && source "$LIB_DIR/shared443.sh" 2>/dev/null || true; }
+                if type shared443_sync_telemt_if_active >/dev/null 2>&1; then
+                    shared443_sync_telemt_if_active >&2 || log_warning "shared-443: не удалось синхронизировать telemt при миграции"
+                elif type shared443_rewrite_telemt_bind >/dev/null 2>&1; then
+                    shared443_rewrite_telemt_bind "$port" "${_mig_pub_port:-443}" "127.0.0.1" >&2 || log_warning "shared-443: не удалось обновить bind telemt при миграции"
+                fi
+                _mig_pub_port=$(_gt_public_proxy_port 2>/dev/null || echo "${_mig_pub_port:-443}")
+            fi
             # Схема nginx зависит от WEB-прокси: обновляем и её, иначе после
             # обновления шаблон nginx и конфиг ядра разошлись бы.
             # Не только по флагу: если флаг уже снят, а конфиги остались от WEB
@@ -1784,7 +1933,9 @@ _auto_migrate_legacy_state_locked() {
         fi
     fi
 
-    write_normalized_gotelegram_config "$mode" "$port" "$secret" "$mask_host" "$domain" "$tpl_id" "$tpl_source" || \
+    local _norm_port="$port"
+    [ "$_mig_shared443" = "1" ] && [ -n "${_mig_pub_port:-}" ] && _norm_port="$_mig_pub_port"
+    write_normalized_gotelegram_config "$mode" "$_norm_port" "$secret" "$mask_host" "$domain" "$tpl_id" "$tpl_source" || \
         log_warning "Не удалось нормализовать config.json"
     # 2.10.61: разовый перевод TLS сайта и WEB на 1.2 (пометка tls12_forced) —
     # после нормализации: она переносит пометку и выбор, но ничего не применяет
@@ -1810,6 +1961,12 @@ _auto_migrate_legacy_state_locked() {
     dns_resolver_tune
     apply_log_hygiene
     metrics_install_timer
+    # Чистим возможный старый завал snap_*.json в /run/gotelegram/snapshots и
+    # перезапускаем демон статистики, чтобы подхватил обновлённый lib/stats.sh.
+    rm -rf "${STATS_DIR:-/run/gotelegram}/snapshots" 2>/dev/null || true
+    if systemctl is-active --quiet gotelegram-stats.service 2>/dev/null; then
+        systemctl restart gotelegram-stats.service >/dev/null 2>&1 || true
+    fi
     # Каталог ACME, созданный при umask 077/027 (700/750), давал nginx 403 —
     # продление сертификата и имя WEB падали. Чиним на каждом обновлении Pro.
     # Не тронули (например, владелец www-data), но nginx проходит — молчим.
@@ -1853,6 +2010,7 @@ show_upgrade_changelog() {
     echo -e "  $(t upd_l8)"
     echo -e "  $(t upd_l9)"
     echo -e "  $(t upd_l10)"
+    echo -e "  $(t upd_l11)"
     echo ""
     # Итог разового перевода TLS на 1.2 (tls12_force_on_upgrade): строки миграции
     # к этому экрану уже уехали вверх — повторяем здесь, рядом с Enter
@@ -1928,7 +2086,12 @@ port_occupant_is_ours() {
     local name="${1%% *}"    # port_occupant печатает "имя (pid N)"
     case "$name" in
         telemt) systemctl is-active --quiet "$TELEMT_SERVICE" 2>/dev/null && return 0 ;;
-        nginx)  systemctl is-active --quiet nginx 2>/dev/null && return 0 ;;
+        nginx)
+            systemctl is-active --quiet nginx 2>/dev/null || return 1
+            [ -f "${NGINX_SITE_CONF:-/etc/nginx/sites-available/gotelegram}" ] \
+                || [ -f "${WEB_FRONT_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-web-front.conf}" ] \
+                || [ -f "${SHARED443_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-shared443.conf}" ]
+            return $? ;;
     esac
     return 1
 }
@@ -2033,6 +2196,7 @@ _install_lite_apply_locked() {
     [ -n "${GT_PRESERVED_SECRET:-}" ] && secret="$GT_PRESERVED_SECRET"
     generate_telemt_toml "$secret" "$port" "lite" "$domain" "443"
     gt_restore_users
+    type shared443_sync_telemt_if_active >/dev/null 2>&1 && { shared443_sync_telemt_if_active || return; }
 
     # Validate
     validate_telemt_config || return
@@ -2155,6 +2319,7 @@ key${i} = \"$(generate_hex 32)\""
         replace_telemt_users_block "$ub" "$TELEMT_CONFIG" 2>/dev/null || true
         log_info "$(tf lazy_keys_created 5)"
     fi
+    type shared443_sync_telemt_if_active >/dev/null 2>&1 && { shared443_sync_telemt_if_active || return; }
 
     # Сайт (nginx + certbot + шаблон)
     setup_pro_mode "$user_domain" "$template_dir" "$nginx_internal_port" "$ssl_email" || return
@@ -2298,7 +2463,11 @@ menu_status() {
     # Счётчики SYN-фикса раньше жили отдельным пунктом в меню фикса. Пункт убран,
     # но сами цифры полезны, когда человек жалуется на подключение — показываем их
     # здесь, вместе с остальным состоянием.
-    if type mekofix_is_active >/dev/null 2>&1 && mekofix_is_active 2>/dev/null; then
+    if type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null; then
+        echo ""
+        echo -e "  ${DIM}$(t mode_v4): $(v4_mode_desc 2>/dev/null || echo 'zapret2')${NC}"
+        v4_counters 2>/dev/null | sed 's/^/  /' || true
+    elif type mekofix_is_active >/dev/null 2>&1 && mekofix_is_active 2>/dev/null; then
         echo ""
         echo -e "  ${DIM}$(t mode_counters)${NC}"
         mekofix_counters 2>/dev/null | sed 's/^/  /' || true
@@ -2337,7 +2506,7 @@ menu_status() {
 menu_link() {
     local secret port ip link mode domain mask_host
     secret=$(get_config_value secret)
-    port=$(get_config_value port)
+    port=$(_gt_public_proxy_port 2>/dev/null || get_config_value port)
     ip=$(get_server_ip)
     mode=$(config_get mode 2>/dev/null || echo "lite")
     domain=$(config_get domain 2>/dev/null || echo "")
@@ -2365,7 +2534,7 @@ menu_link() {
 menu_share() {
     local secret port ip link mode domain mask_host server_display
     secret=$(get_config_value secret)
-    port=$(get_config_value port)
+    port=$(_gt_public_proxy_port 2>/dev/null || get_config_value port)
     ip=$(get_server_ip)
     mode=$(config_get mode 2>/dev/null || echo "lite")
     domain=$(config_get domain 2>/dev/null || echo "")
@@ -2551,6 +2720,10 @@ web_blocker() {
     mode=$(config_get mode 2>/dev/null || echo lite)
     domain=$(config_get domain 2>/dev/null || echo "")
     if [ "$mode" != "pro" ] || [ -z "$domain" ]; then echo "need_pro"; return 0; fi
+    if { type shared443_is_active >/dev/null 2>&1 && shared443_is_active; } \
+       || [ -f "${SHARED443_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-shared443.conf}" ]; then
+        echo "need_no_shared443"; return 0
+    fi
     if ! type telemt_web_supported >/dev/null 2>&1 || ! telemt_web_supported; then echo "need_core"; return 0; fi
     [ -f "/etc/letsencrypt/live/${domain}/fullchain.pem" ] || { echo "need_cert"; return 0; }
     # Без публичного IPv4 (IPv6-only VPS) генератор молча писал конфиг без [web],
@@ -2561,7 +2734,6 @@ web_blocker() {
     # Установки, где WEB включили до 2.10.50, работают по-старому, пока имя не
     # задано, — блокер показывает им, чего не хватает.
     [ -n "$(telemt_web_host)" ] || { echo "need_web_host"; return 0; }
-    [ -f "${SHARED443_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-shared443.conf}" ] && { echo "need_no_shared443"; return 0; }
     echo ""
 }
 
@@ -2764,6 +2936,10 @@ web_set_host() {
     if [ -z "$host" ] || ! validate_domain "$host"; then log_error "$(tf web_host_bad "${host:-<empty>}")"; return 1; fi
     [ "$host" != "$domain" ] || { log_error "$(t web_host_same)"; return 1; }
     web_host_is_sub "$host" "$domain" || { log_error "$(tf web_host_not_sub "$host" "$domain" "$domain")"; return 1; }
+    if { type shared443_is_active >/dev/null 2>&1 && shared443_is_active; } \
+       || [ -f "${SHARED443_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-shared443.conf}" ]; then
+        log_error "$(t web_need_no_shared443)"; return 1
+    fi
     [ -f "/etc/letsencrypt/live/${domain}/fullchain.pem" ] || { log_error "$(t web_need_cert)"; return 1; }
     # До выпуска сертификата: на ядре без WEB или без публичного IPv4 имя всё
     # равно не включится, а выпуск тратит лимит Let's Encrypt
@@ -2821,30 +2997,188 @@ web_reconcile_after_core_change() {
 }
 
 # Перегенерация telemt и nginx по текущему config.json с сохранением ключей —
-# тот же порядок, что у смены пресета.
+# со стейджем конфига ядра, проверкой nginx -t и полным снимком для отката.
+_web_snap_take() {
+    local d="$1" ng_main="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}" pair key src
+    mkdir -p "$d" || return 1
+    for pair in \
+        "telemt:${TELEMT_CONFIG}" \
+        "ngmain:${ng_main}" \
+        "site:${NGINX_SITE_CONF}" \
+        "stream:${WEB_FRONT_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-web-front.conf}"; do
+        key="${pair%%:*}"; src="${pair#*:}"
+        if [ -f "$src" ]; then
+            cp -p "$src" "$d/$key" 2>/dev/null || return 1
+        else
+            : > "$d/${key}.absent"
+        fi
+    done
+    if [ -L "$NGINX_SITE_LINK" ]; then
+        readlink "$NGINX_SITE_LINK" > "$d/sitelink.target" 2>/dev/null || true
+    elif [ -e "$NGINX_SITE_LINK" ]; then
+        cp -p "$NGINX_SITE_LINK" "$d/sitelink.file" 2>/dev/null || true
+    else
+        : > "$d/sitelink.absent"
+    fi
+}
+
+_web_snap_restore() {
+    local d="$1" ng_main="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}" pair key dst
+    [ -d "$d" ] || return 0
+    for pair in \
+        "telemt:${TELEMT_CONFIG}" \
+        "ngmain:${ng_main}" \
+        "site:${NGINX_SITE_CONF}" \
+        "stream:${WEB_FRONT_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-web-front.conf}"; do
+        key="${pair%%:*}"; dst="${pair#*:}"
+        if [ -f "$d/$key" ]; then
+            mkdir -p "$(dirname "$dst")" 2>/dev/null || true
+            rm -f "$dst" 2>/dev/null || true
+            cp -p "$d/$key" "$dst" 2>/dev/null || true
+        elif [ -f "$d/${key}.absent" ]; then
+            rm -f "$dst" 2>/dev/null || true
+        fi
+    done
+    if [ -f "$d/sitelink.target" ]; then
+        mkdir -p "$(dirname "$NGINX_SITE_LINK")" 2>/dev/null || true
+        rm -f "$NGINX_SITE_LINK" 2>/dev/null || true
+        ln -sf "$(cat "$d/sitelink.target")" "$NGINX_SITE_LINK" 2>/dev/null || true
+    elif [ -f "$d/sitelink.file" ]; then
+        rm -f "$NGINX_SITE_LINK" 2>/dev/null || true
+        cp -p "$d/sitelink.file" "$NGINX_SITE_LINK" 2>/dev/null || true
+    elif [ -f "$d/sitelink.absent" ]; then
+        rm -f "$NGINX_SITE_LINK" 2>/dev/null || true
+    fi
+}
+
 _web_apply_locked() {
-    local secret domain users_block
+    local secret domain stage_toml="" snap="" _nt_err="" _svc="${TELEMT_SERVICE:-telemt}" _need_stop=0 _was_active=0
+    local _prev_traps _w
     secret=$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null || echo "")
     [ -z "$secret" ] && secret=$(config_get secret 2>/dev/null || echo "")
     domain=$(config_get domain 2>/dev/null || echo "")
     [ -n "$secret" ] && [ -n "$domain" ] || return 1
-    users_block=$(get_telemt_users_block "$TELEMT_CONFIG" 2>/dev/null || true)
-    generate_telemt_toml "$secret" "443" "pro" "$domain" "8443" "$TELEMT_CONFIG" >&2 || return 1
-    [ -n "$users_block" ] && replace_telemt_users_block "$users_block" "$TELEMT_CONFIG" >/dev/null 2>&1
-    generate_nginx_config "$domain" 8443 >/dev/null 2>&1
-    nginx -t >/dev/null 2>&1 || return 2
-    # Порядок: сначала nginx начинает ждать PROXY-заголовок, потом telemt
-    # начинает его слать. Рестарт ядра закрывает listener 443 примерно на
-    # десять секунд для всех клиентов — это цена включения/выключения (состав
-    # listeners ядро меняет только рестартом); смена carrier сюда не ходит.
-    # Переход на разводку по имени: nginx может занять 443 только после того,
-    # как его отпустит ядро, — это сделает restart_telemt. Перезагрузка здесь
-    # упала бы на занятом порту, а запасной restart уронил бы nginx целиком.
-    if ! { web_front_in_core 2>/dev/null && ! _web_front_nginx_on_443; }; then
-        systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1
+
+    systemctl is-active --quiet "$_svc" 2>/dev/null && _was_active=1
+
+    _gt_web_stage=""; _gt_web_snap=""; _gt_web_reloaded=0
+    _prev_traps=$(trap -p INT TERM HUP 2>/dev/null || true)
+    _web_cleanup_leave() {
+        [ -n "${_gt_web_stage:-}" ] && rm -f "$_gt_web_stage" 2>/dev/null || true
+        [ -n "${_gt_web_snap:-}" ] && rm -rf "$_gt_web_snap" 2>/dev/null || true
+        _gt_web_stage=""; _gt_web_snap=""; _gt_web_reloaded=0
+        trap - INT TERM HUP
+        eval "$_prev_traps" 2>/dev/null || true
+    }
+    _web_on_sig() {
+        local sig="$1"
+        [ -d "${_gt_web_snap:-}" ] && _web_snap_restore "$_gt_web_snap"
+        if [ "${_gt_web_reloaded:-0}" = "1" ]; then
+            systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1 || true
+        fi
+        _web_cleanup_leave
+        kill -s "$sig" "$BASHPID"
+    }
+    trap '_web_on_sig INT' INT
+    trap '_web_on_sig TERM' TERM
+    trap '_web_on_sig HUP' HUP
+
+    stage_toml=$(mktemp "${TELEMT_CONFIG}.stage.XXXXXX") || { _web_cleanup_leave; return 1; }
+    _gt_web_stage="$stage_toml"
+    chmod 600 "$stage_toml" 2>/dev/null || true
+    [ -f "$TELEMT_CONFIG" ] && cp -p "$TELEMT_CONFIG" "$stage_toml" 2>/dev/null || true
+
+    if ! generate_telemt_toml "$secret" "443" "pro" "$domain" "8443" "$stage_toml" >&2; then
+        _web_cleanup_leave
+        return 1
+    fi
+    if type shared443_sync_telemt_if_active >/dev/null 2>&1; then
+        if ! TELEMT_CONFIG="$stage_toml" shared443_sync_telemt_if_active >&2; then
+            _web_cleanup_leave
+            return 1
+        fi
+    fi
+    if ! validate_telemt_config "$stage_toml" >&2; then
+        _web_cleanup_leave
+        return 1
+    fi
+
+    snap=$(mktemp -d "${TMPDIR:-/tmp}/gt-web-snap.XXXXXX") || { _web_cleanup_leave; return 1; }
+    _gt_web_snap="$snap"
+    if ! _web_snap_take "$snap"; then
+        _web_cleanup_leave
+        return 1
+    fi
+
+    # Генерируем nginx-конфиг по стейджу — боевой $TELEMT_CONFIG ещё не тронут.
+    if ! TELEMT_CONFIG_READ="$stage_toml" generate_nginx_config "$domain" 8443 >&2; then
+        _web_snap_restore "$snap"
+        _web_cleanup_leave
+        return 2
+    fi
+    if ! _nt_err=$(nginx -t 2>&1); then
+        log_error "nginx -t failed: $(printf '%s' "$_nt_err" | tail -n 5 | tr '\n' ' ')"
+        type log_to_file >/dev/null 2>&1 && log_to_file "web_apply nginx -t failed: $_nt_err"
+        _web_snap_restore "$snap"
+        _web_cleanup_leave
+        return 2
+    fi
+
+    # Если изменились listeners (вкл/выкл WEB или разводка 443), останавливаем ядро
+    # ДО подмены config.toml: inotify не ругается на несовместимый listeners и
+    # порт 443 освобождается для nginx stream вовремя.
+    if [ "$_was_active" = "1" ]; then
+        if [ ! -f "$TELEMT_CONFIG" ] \
+           || [ "$(grep -c '^transport = "web"' "$TELEMT_CONFIG" 2>/dev/null || echo 0)" != "$(grep -c '^transport = "web"' "$stage_toml" 2>/dev/null || echo 0)" ] \
+           || [ "$(grep -c '^proxy_protocol = true' "$TELEMT_CONFIG" 2>/dev/null || echo 0)" != "$(grep -c '^proxy_protocol = true' "$stage_toml" 2>/dev/null || echo 0)" ]; then
+            _need_stop=1
+            systemctl stop "$_svc" 2>/dev/null || true
+        fi
+    fi
+
+    if ! mv -f "$stage_toml" "$TELEMT_CONFIG" 2>/dev/null; then
+        _web_snap_restore "$snap"
+        [ "$_need_stop" = "1" ] && { start_telemt >&2 || true; }
+        _web_cleanup_leave
+        return 1
+    fi
+    _gt_web_stage=""
+    chmod 600 "$TELEMT_CONFIG" 2>/dev/null || true
+
+    if [ "$_need_stop" = "1" ] || ! { web_front_in_core "$TELEMT_CONFIG" 2>/dev/null && ! _web_front_nginx_on_443; }; then
+        _gt_web_reloaded=1
+        if ! systemctl reload nginx >/dev/null 2>&1 && ! systemctl restart nginx >/dev/null 2>&1; then
+            _web_snap_restore "$snap"
+            systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1 || true
+            if type web_front_in_core >/dev/null 2>&1 && ! web_front_in_core "$TELEMT_CONFIG" 2>/dev/null; then
+                _w=0
+                while _web_front_nginx_on_443 2>/dev/null && [ $_w -lt 50 ]; do
+                    sleep 0.1
+                    _w=$((_w + 1))
+                done
+            fi
+            [ "$_need_stop" = "1" ] && { start_telemt >&2 || true; }
+            _web_cleanup_leave
+            return 2
+        fi
     fi
     rm -f /run/gotelegram/web.bridge 2>/dev/null
-    restart_telemt >&2 || return 3
+    if ! restart_telemt >&2; then
+        _web_snap_restore "$snap"
+        systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1 || true
+        # Ждём освобождения :443 от nginx ТОЛЬКО если восстановленный конфиг требует direct telemt:443 (! web_front_in_core).
+        if type web_front_in_core >/dev/null 2>&1 && ! web_front_in_core "$TELEMT_CONFIG" 2>/dev/null; then
+            _w=0
+            while _web_front_nginx_on_443 2>/dev/null && [ $_w -lt 50 ]; do
+                sleep 0.1
+                _w=$((_w + 1))
+            done
+        fi
+        [ "$_was_active" = "1" ] && { restart_telemt >&2 || true; }
+        _web_cleanup_leave
+        return 3
+    fi
+    _web_cleanup_leave
     return 0
 }
 
@@ -2862,7 +3196,6 @@ web_enable() {
     if [ "$rc" -ne 0 ]; then
         log_error "$(t web_apply_failed) (rc=$rc)"
         bot_update_config_field web_enabled "$prev" >/dev/null 2>&1
-        gt_with_config_lock _web_apply_locked >/dev/null 2>&1 || true
         return 1
     fi
     log_success "$(t web_enabled)"
@@ -2873,9 +3206,16 @@ web_enable() {
 }
 
 web_disable() {
+    local prev rc
+    prev=$(config_get web_enabled 2>/dev/null || echo "false")
     bot_update_config_field web_enabled "false" >/dev/null 2>&1
     if [ "$(config_get mode 2>/dev/null || echo lite)" = "pro" ]; then
-        gt_with_config_lock _web_apply_locked || { log_error "$(t web_apply_failed)"; return 1; }
+        gt_with_config_lock _web_apply_locked; rc=$?
+        if [ "$rc" -ne 0 ]; then
+            bot_update_config_field web_enabled "$prev" >/dev/null 2>&1
+            log_error "$(t web_apply_failed) (rc=$rc)"
+            return 1
+        fi
     fi
     log_success "$(t web_disabled)"
 }
@@ -2926,7 +3266,7 @@ web_bridge_check() {
     # и показывала «мост не отдаётся» на полностью рабочем WEB.
     if [ -r "$cache" ]; then
         cached=$(cat "$cache" 2>/dev/null)
-        age=$(( $(date +%s) - $(stat -c %Y "$cache" 2>/dev/null || echo 0) ))
+        age=$(( $(date +%s) - $(stat -c %Y "$cache" 2>/dev/null || stat -f %m "$cache" 2>/dev/null || echo 0) ))
         ttl=300; [ "$cached" != "ok" ] && ttl=20
         if [ "$age" -ge 0 ] && [ "$age" -lt "$ttl" ]; then printf '%s' "$cached"; echo; return 0; fi
     fi
@@ -4245,7 +4585,7 @@ bot_action_change_lite_domain() {
 
     local secret port
     secret=$(get_config_value secret 2>/dev/null || echo "")
-    port=$(get_config_value port 2>/dev/null || echo "443")
+    port=$(_gt_public_proxy_port 2>/dev/null || get_config_value port 2>/dev/null || echo "443")
 
     if [ -z "$secret" ]; then
         [ "$json_out" = "1" ] && bot_emit_json "error" "no secret in config" "code=no_secret"
@@ -4267,6 +4607,12 @@ bot_action_change_lite_domain() {
     }
     if [ -n "$ub" ] && type replace_telemt_users_block >/dev/null 2>&1; then
         replace_telemt_users_block "$ub" "$TELEMT_CONFIG" >&2 2>/dev/null || true
+    fi
+    if type shared443_sync_telemt_if_active >/dev/null 2>&1; then
+        shared443_sync_telemt_if_active >&2 || {
+            [ "$json_out" = "1" ] && bot_emit_json "error" "shared-443 sync failed" "code=shared443_sync_failed"
+            return 6
+        }
     fi
 
     validate_telemt_config >&2 || {
@@ -4362,13 +4708,17 @@ bot_action_dispatch() {
 # Судим по ФАКТУ (правил больше нет), а не по кодам возврата, и чистим поле
 # только после подтверждения.
 _gt_drop_external_fix() {
-    if type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null; then
+    if { type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null; } \
+       || { type v4_is_installed >/dev/null 2>&1 && v4_is_installed 2>/dev/null; } \
+       || { type _v4_rules_present >/dev/null 2>&1 && _v4_rules_present 2>/dev/null; }; then
         type v4_uninstall >/dev/null 2>&1 && v4_uninstall >/dev/null 2>&1
     fi
     if type mekofix_is_active >/dev/null 2>&1 && mekofix_is_active 2>/dev/null; then
         mekofix_remove >/dev/null 2>&1
     fi
-    if type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null; then
+    if { type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null; } \
+       || { type v4_is_installed >/dev/null 2>&1 && v4_is_installed 2>/dev/null; } \
+       || { type _v4_rules_present >/dev/null 2>&1 && _v4_rules_present 2>/dev/null; }; then
         return 1
     fi
     if type mekofix_is_active >/dev/null 2>&1 && mekofix_is_active 2>/dev/null; then
@@ -4378,21 +4728,32 @@ _gt_drop_external_fix() {
     return 0
 }
 
+_gt_json_str() {
+    local v="${1:-}"
+    v=$(printf '%s' "$v" | tr -d '\000-\037\177')
+    v="${v//\\/\\\\}"
+    v="${v//\"/\\\"}"
+    printf '%s' "$v"
+}
+
 _bot_action_dispatch_locked() {
-    local action="" tpl_id="" domain="" key="" version="" preset="" limited="" carrier="" host="" value="" has_value=0 json_out=0 arg
+    local action="" tpl_id="" domain="" key="" version="" preset="" limited="" carrier="" host="" value="" v4_profile="" v4_ios="" v4_ofrag="" has_value=0 json_out=0 arg
     for arg in "$@"; do
         case "$arg" in
-            --action=*)   action="${arg#--action=}" ;;
-            --template=*) tpl_id="${arg#--template=}" ;;
-            --domain=*)   domain="${arg#--domain=}" ;;
-            --key=*)      key="${arg#--key=}" ;;
-            --version=*)  version="${arg#--version=}" ;;
-            --limited=*)  limited="${arg#--limited=}" ;;
-            --preset=*)   preset="${arg#--preset=}" ;;
-            --carrier=*)  carrier="${arg#--carrier=}" ;;
-            --host=*)     host="${arg#--host=}" ;;
-            --value=*)    value="${arg#--value=}"; has_value=1 ;;
-            --json)       json_out=1 ;;
+            --action=*)         action="${arg#--action=}" ;;
+            --template=*)       tpl_id="${arg#--template=}" ;;
+            --domain=*)         domain="${arg#--domain=}" ;;
+            --key=*)            key="${arg#--key=}" ;;
+            --version=*)        version="${arg#--version=}" ;;
+            --limited=*)        limited="${arg#--limited=}" ;;
+            --preset=*)         preset="${arg#--preset=}" ;;
+            --carrier=*)        carrier="${arg#--carrier=}" ;;
+            --host=*)           host="${arg#--host=}" ;;
+            --profile=*)        v4_profile="${arg#--profile=}" ;;
+            --ios=*)            v4_ios="${arg#--ios=}" ;;
+            --other-fragment=*) v4_ofrag="${arg#--other-fragment=}" ;;
+            --value=*)          value="${arg#--value=}"; has_value=1 ;;
+            --json)             json_out=1 ;;
         esac
     done
 
@@ -4402,7 +4763,7 @@ _bot_action_dispatch_locked() {
         # состояние фикса, ни переключить версию, ни увидеть потери до Telegram —
         # то есть именно то, ради чего продукт и нужен.
         mekofix-status)
-            local mf_cur mf_state mf_ver mf_rate v4on mf_limited="false"
+            local mf_cur mf_state mf_ver mf_rate v4on mf_limited="false" _v4p="v3" _v4i="split" _v4of="on"
             mf_cur=$(config_get mekofix 2>/dev/null || echo "")
             mf_state="off"; mf_ver=""; mf_rate=""
             if type mekofix_is_active >/dev/null 2>&1 && mekofix_is_active 2>/dev/null; then
@@ -4414,18 +4775,65 @@ _bot_action_dispatch_locked() {
                     mf_rate="$(mekofix_state_get rate 2>/dev/null) burst $(mekofix_state_get burst 2>/dev/null)"; mf_limited="true"
                 fi
             fi
+            if type _v4_state_load >/dev/null 2>&1; then
+                _v4_paths 2>/dev/null; _v4_state_load 2>/dev/null
+                _v4p="${V4_PROFILE:-v3}"
+                _v4i="${V4_IOS:-split}"
+                _v4of="${V4_V3_OTHER_FRAGMENT:-on}"
+            fi
             v4on="false"
             if type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null; then
                 v4on="true"; mf_state="on"; mf_ver="v4"
                 mf_rate="$(type v4_mode_desc >/dev/null 2>&1 && v4_mode_desc 2>/dev/null || echo 'zapret2')"
             fi
             if [ "$json_out" = "1" ]; then
-                printf '{"status":"ok","state":"%s","version":"%s","limits":"%s","limited":%s,"v4":%s,"configured":"%s"}\n' \
-                    "$mf_state" "${mf_ver:-}" "${mf_rate:-}" "$mf_limited" "$v4on" "${mf_cur:-}"
+                printf '{"status":"ok","state":"%s","version":"%s","limits":"%s","limited":%s,"v4":%s,"v4_profile":"%s","v4_ios":"%s","v4_other_fragment":"%s","configured":"%s"}\n' \
+                    "$(_gt_json_str "$mf_state")" "$(_gt_json_str "$mf_ver")" "$(_gt_json_str "$mf_rate")" \
+                    "$mf_limited" "$v4on" "$(_gt_json_str "$_v4p")" "$(_gt_json_str "$_v4i")" \
+                    "$(_gt_json_str "$_v4of")" "$(_gt_json_str "$mf_cur")"
             else
                 echo "SYN-фикс: ${mf_state} ${mf_ver:-} ${mf_rate:-}"
             fi
             return 0 ;;
+        v4-config)
+            if ! type v4_profile_set >/dev/null 2>&1; then
+                [ "$json_out" = "1" ] && bot_emit_json "error" "модуль V4 недоступен" "code=no_v4"
+                return 1
+            fi
+            _v4_paths; _v4_state_load
+            V4_PORT="${V4_PORT:-$(_gt_public_proxy_port 2>/dev/null || echo 443)}"
+            local _tprof="${V4_PROFILE:-v3}" _tios="${V4_IOS:-split}" _tofrag="${V4_V3_OTHER_FRAGMENT:-on}" _v4ch=0
+            if [ -n "$v4_profile" ]; then
+                _tprof=$(_v4_norm_profile "$v4_profile") || {
+                    [ "$json_out" = "1" ] && bot_emit_json "error" "допустимые профили V4: v3, v2, v1" "code=bad_profile"
+                    return 2
+                }
+                _v4ch=1
+            fi
+            if [ -n "$v4_ios" ]; then
+                _tios=$(_v4_norm_ios "$v4_ios") || {
+                    [ "$json_out" = "1" ] && bot_emit_json "error" "допустимые режимы iOS: split, exclude, normal" "code=bad_ios"
+                    return 2
+                }
+                _v4ch=1
+            fi
+            if [ -n "$v4_ofrag" ]; then
+                case "$v4_ofrag" in
+                    on|off) _tofrag="$v4_ofrag"; _v4ch=1 ;;
+                    *) [ "$json_out" = "1" ] && bot_emit_json "error" "other-fragment: только on или off" "code=bad_flag"; return 2 ;;
+                esac
+            fi
+            if [ "$_v4ch" = "0" ]; then
+                [ "$json_out" = "1" ] && bot_emit_json "error" "не указаны параметры V4 (--profile / --ios / --other-fragment)" "code=no_params"
+                return 2
+            fi
+            if v4_profile_set "$_tprof" "$_tios" "$_tofrag" >&2; then
+                [ "$json_out" = "1" ] && bot_emit_json "ok" "$(v4_mode_desc 2>/dev/null || echo 'zapret2 updated')" \
+                    "profile=${V4_PROFILE:-$_tprof}" "ios=${V4_IOS:-$_tios}" "other_fragment=${V4_V3_OTHER_FRAGMENT:-$_tofrag}"
+                return 0
+            fi
+            [ "$json_out" = "1" ] && bot_emit_json "error" "не удалось обновить настройки V4" "code=v4_config_failed"
+            return 1 ;;
         mekofix-apply)
             case "$version" in
                 v2|v3|v4) ;;
@@ -4553,11 +4961,13 @@ _bot_action_dispatch_locked() {
             if [ "$json_out" = "1" ]; then web_status_json; else web_status_text; fi
             return 0 ;;
         web-on)
-            if web_enable >/dev/null 2>&1; then
+            local _we_out=""
+            if _we_out=$(web_enable 2>&1); then
                 local _wl; _wl=$(web_link_for_secret "$(get_config_value secret "$TELEMT_CONFIG" 2>/dev/null)" 2>/dev/null || echo "")
                 [ "$json_out" = "1" ] && bot_emit_json "ok" "$(t web_enabled)" "link=$_wl" || log_success "$(t web_enabled)"
                 return 0
             fi
+            [ -n "$_we_out" ] && type log_to_file >/dev/null 2>&1 && log_to_file "action web-on failed: $_we_out"
             local _wb _wmsg
             _wb=$(web_blocker 2>/dev/null || echo ""); [ -n "$_wb" ] || _wb="apply_failed"
             case "$_wb" in need_core) _wmsg=$(tf web_need_core "$WEB_MIN_TELEMT") ;; *) _wmsg=$(t "web_$_wb") ;; esac

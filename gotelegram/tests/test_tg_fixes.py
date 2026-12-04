@@ -1,0 +1,1640 @@
+import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import textwrap
+import tomllib
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run_bash(script: str, env_extra: dict[str, str] | None = None, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    if env_extra:
+        env.update(env_extra)
+    return subprocess.run(
+        ["bash", "-u", "-c", script],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=timeout,
+    )
+
+
+def install_sh_sourcer(tmp_dir: Path) -> Path:
+    """Create a sourceable copy of install.sh with the trailing main invocation stripped."""
+    src = (ROOT / "install.sh").read_text(encoding="utf-8")
+    lines = src.splitlines()
+    assert lines[-1].strip() == 'main "$@"', lines[-5:]
+    # Symlink repo lib/ next to install_funcs.sh so SCRIPT_DIR resolves lib/*.sh.
+    lib_link = tmp_dir / "lib"
+    if not lib_link.exists():
+        lib_link.symlink_to(ROOT / "lib")
+    # Strip trailing `--selftest` / `main "$@"` tail so bash can safely `source` all functions.
+    cut = src.rindex("# --selftest:")
+    helper_path = tmp_dir / "install_funcs.sh"
+    helper_path.write_text(src[:cut], encoding="utf-8")
+    return helper_path
+
+
+class WebProxyConfigFixesTests(unittest.TestCase):
+    def test_generate_telemt_toml_writes_complete_web_config_atomically(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            etc = tmp / "etc" / "telemt"
+            etc.mkdir(parents=True)
+            cfg_toml = etc / "config.toml"
+            gt_cfg = tmp / "opt" / "gotelegram" / "config.json"
+            gt_cfg.parent.mkdir(parents=True)
+            gt_cfg.write_text(
+                json.dumps({
+                    "mode": "pro",
+                    "domain": "example.com",
+                    "web_enabled": True,
+                    "web_host": "web.example.com",
+                    "web_carrier": "https",
+                }),
+                encoding="utf-8",
+            )
+            cfg_toml.write_text(
+                textwrap.dedent("""\
+                    [access.users]
+                    main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    bob = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+                    [access.user_max_unique_ips]
+                    bob = 3
+                """),
+                encoding="utf-8",
+            )
+
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            mv_log = tmp / "mv.log"
+            # Wrap mv to capture EVERY atomic intermediate file written onto cfg_toml.
+            mv_bin = bin_dir / "mv"
+            mv_bin.write_text(
+                textwrap.dedent(f"""\
+                    #!/usr/bin/env bash
+                    src="${{@: -2:1}}"
+                    dst="${{@: -1:1}}"
+                    if [ "$dst" = "{cfg_toml}" ] && [ -f "$src" ]; then
+                        cp "$src" "{tmp}/captured_$(wc -l < "{mv_log}" 2>/dev/null || echo 0).toml"
+                        echo "$src -> $dst" >> "{mv_log}"
+                    fi
+                    exec /bin/mv "$@"
+                """),
+                encoding="utf-8",
+            )
+            mv_bin.chmod(0o755)
+            ip_bin = bin_dir / "ip"
+            ip_bin.write_text("#!/usr/bin/env bash\necho '1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.10 uid 0'\n", encoding="utf-8")
+            ip_bin.chmod(0o755)
+            telemt_bin = bin_dir / "telemt"
+            telemt_bin.write_text("#!/usr/bin/env bash\necho 'telemt 3.5.17'\n", encoding="utf-8")
+            telemt_bin.chmod(0o755)
+
+            script = textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export TELEMT_BIN="{telemt_bin}"
+                export GOTELEGRAM_CONFIG="{gt_cfg}"
+                export TELEMT_CONFIG="{cfg_toml}"
+                source "{ROOT}/lib/common.sh"
+                source "{ROOT}/lib/telemt_config.sh"
+                get_server_ip() {{ echo "203.0.113.10"; }}
+                generate_telemt_toml "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" 443 pro example.com 8443 "{cfg_toml}"
+                validate_telemt_config "{cfg_toml}"
+            """)
+            res = run_bash(script)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            # Exactly ONE atomic mv touched config.toml (no incomplete multi-step writes).
+            mv_entries = mv_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(mv_entries), 1, mv_entries)
+
+            parsed = tomllib.loads(cfg_toml.read_text(encoding="utf-8"))
+            self.assertEqual(set(parsed["access"]["users"].keys()), {"main", "bob"})
+            self.assertEqual(parsed["access"]["user_max_unique_ips"]["bob"], 3)
+            self.assertTrue(parsed["web"]["enabled"])
+            self.assertEqual(parsed["web"]["limits"]["max_profiles"], 4096)
+            web_listeners = [l for l in parsed["server"]["listeners"] if l.get("transport") == "web"]
+            self.assertEqual(len(web_listeners), 1)
+            profiles = parsed["web"]["vhosts"][0]["profiles"]
+            self.assertEqual([p["user"] for p in profiles], ["main", "bob"])
+
+    def test_replace_telemt_users_block_syncs_profiles_before_mv_and_rejects_empty_web(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            cfg_toml = tmp / "config.toml"
+            cfg_toml.write_text(
+                textwrap.dedent("""\
+                    [general]
+                    use_middle_proxy = true
+
+                    [server]
+                    port = 443
+
+                    [[server.listeners]]
+                    ip = "0.0.0.0"
+                    port = 443
+
+                    [[server.listeners]]
+                    ip = "127.0.0.1"
+                    port = 18080
+                    transport = "web"
+                    web_trusted_proxy_cidrs = ["127.0.0.1/32"]
+
+                    [censorship]
+                    tls_domain = "example.com"
+
+                    [access.users]
+                    main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    alice = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+                    [web]
+                    enabled = true
+                    carrier = "https"
+
+                    [web.limits]
+                    max_profiles = 4096
+
+                    [[web.vhosts]]
+                    host = "web.example.com"
+                    public_addr = "203.0.113.10:443"
+
+                    [[web.vhosts.profiles]]
+                    user = "main"
+                    secret_mode = "dd"
+
+                    [[web.vhosts.profiles]]
+                    user = "alice"
+                    secret_mode = "dd"
+                """),
+                encoding="utf-8",
+            )
+            res = run_bash(textwrap.dedent(f"""\
+                export TELEMT_CONFIG="{cfg_toml}"
+                source "{ROOT}/lib/common.sh"
+                source "{ROOT}/lib/telemt_config.sh"
+                new_users=$'main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\ncarol = "cccccccccccccccccccccccccccccccc"'
+                replace_telemt_users_block "$new_users" "{cfg_toml}"
+                validate_telemt_config "{cfg_toml}"
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            parsed = tomllib.loads(cfg_toml.read_text(encoding="utf-8"))
+            self.assertEqual(
+                [p["user"] for p in parsed["web"]["vhosts"][0]["profiles"]],
+                ["main", "carol"],
+            )
+
+            # Empty users while [[web.vhosts]] exists must fail and leave existing config intact.
+            before = cfg_toml.read_text(encoding="utf-8")
+            bad = run_bash(textwrap.dedent(f"""\
+                export TELEMT_CONFIG="{cfg_toml}"
+                source "{ROOT}/lib/common.sh"
+                source "{ROOT}/lib/telemt_config.sh"
+                replace_telemt_users_block "# comment only" "{cfg_toml}"
+            """))
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertEqual(cfg_toml.read_text(encoding="utf-8"), before)
+
+    def test_validate_telemt_config_rejects_broken_web_invariants(self):
+        base = textwrap.dedent("""\
+            [server]
+            port = 443
+
+            [[server.listeners]]
+            ip = "0.0.0.0"
+            port = 443
+
+            [[server.listeners]]
+            ip = "127.0.0.1"
+            port = 18080
+            transport = "web"
+            web_trusted_proxy_cidrs = ["127.0.0.1/32"]
+
+            [censorship]
+            tls_domain = "example.com"
+
+            [access.users]
+            main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+            [web]
+            enabled = true
+            carrier = "https"
+
+            [[web.vhosts]]
+            host = "example.com"
+            public_addr = "203.0.113.10:443"
+
+            [[web.vhosts.profiles]]
+            user = "main"
+            secret_mode = "dd"
+        """)
+        with tempfile.TemporaryDirectory() as raw:
+            p = Path(raw) / "config.toml"
+
+            def check(txt: str) -> subprocess.CompletedProcess[str]:
+                p.write_text(txt, encoding="utf-8")
+                return run_bash(
+                    f'source "{ROOT}/lib/common.sh"; source "{ROOT}/lib/telemt_config.sh"; validate_telemt_config "{p}"'
+                )
+
+            self.assertEqual(check(base).returncode, 0)
+            # 1) Empty profiles
+            no_prof = base.replace('[[web.vhosts.profiles]]\nuser = "main"\nsecret_mode = "dd"\n', "")
+            self.assertNotEqual(check(no_prof).returncode, 0)
+            # 2) Missing transport = "web"
+            no_tr = base.replace('transport = "web"\n', "")
+            self.assertNotEqual(check(no_tr).returncode, 0)
+            # 3) Profile references missing user
+            ghost = base.replace('user = "main"', 'user = "ghost"')
+            self.assertNotEqual(check(ghost).returncode, 0)
+            # 4) Exceeds default 32 max_profiles when [web.limits] absent
+            many = base + '\n'.join(
+                '[[web.vhosts.profiles]]\nuser = "main"\nsecret_mode = "dd"' for _ in range(33)
+            )
+            self.assertNotEqual(check(many).returncode, 0)
+
+    def test_nginx_limits_single_line_events_and_stream_map_bucket(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            stream_dir = tmp / "stream-conf.d"
+            stream_dir.mkdir()
+            ng_main = tmp / "nginx.conf"
+            ng_main.write_text(
+                textwrap.dedent(f"""\
+                    user www-data;
+                    worker_processes auto;
+                    events {{ worker_connections 768; }}
+                    http {{
+                        map_hash_bucket_size 64;
+                    }}
+                    stream {{
+                        include {stream_dir}/*.conf;
+                    }}
+                """),
+                encoding="utf-8",
+            )
+            stream_conf = stream_dir / "gotelegram-web-front.conf"
+            s443_conf = stream_dir / "gotelegram-shared443.conf"
+
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            nginx_bin = bin_dir / "nginx"
+            nginx_bin.write_text('#!/usr/bin/env bash\necho "nginx version: nginx/1.24.0 --with-stream" >&2\n', encoding="utf-8")
+            nginx_bin.chmod(0o755)
+
+            long_host = "very-long-web-subdomain-name." + ("a" * 50) + "." + ("b" * 50) + ".example.com"
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export NGINX_MAIN_CONF="{ng_main}"
+                export WEB_FRONT_STREAM_CONF="{stream_conf}"
+                export SHARED443_STREAM_CONF="{s443_conf}"
+                source "{ROOT}/lib/common.sh"
+                source "{ROOT}/lib/shared443.sh"
+                source "{ROOT}/lib/website.sh"
+                shared443_install_stream_module() {{ return 0; }}
+                web_front_write_stream_config "{long_host}"
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            ng_text = ng_main.read_text(encoding="utf-8")
+            # Must NOT duplicate worker_connections directive inside single-line events { ... }
+            self.assertEqual(ng_text.count("worker_connections"), 1, ng_text)
+            self.assertIn("worker_connections 16384;", ng_text)
+            self.assertIn("worker_rlimit_nofile 65535;", ng_text)
+            # map_hash_bucket_size inside http {} must NOT suppress stream map_hash_bucket_size!
+            sc_text = stream_conf.read_text(encoding="utf-8")
+            self.assertIn("map_hash_bucket_size 256;", sc_text)
+
+            # Adding map_hash_bucket_size directly inside stream {} must suppress duplicate in stream_conf.
+            ng_main.write_text(ng_text.replace("stream {\n", "stream {\n    map_hash_bucket_size 128;\n"), encoding="utf-8")
+            res2 = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export NGINX_MAIN_CONF="{ng_main}"
+                export WEB_FRONT_STREAM_CONF="{stream_conf}"
+                export SHARED443_STREAM_CONF="{s443_conf}"
+                source "{ROOT}/lib/common.sh"
+                source "{ROOT}/lib/shared443.sh"
+                source "{ROOT}/lib/website.sh"
+                shared443_install_stream_module() {{ return 0; }}
+                web_front_write_stream_config "web.example.com"
+            """))
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            self.assertNotIn("map_hash_bucket_size", stream_conf.read_text(encoding="utf-8"))
+
+    def test_shared443_detect_nginx_stream_checks_module_load(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            ng_main = tmp / "nginx.conf"
+            ng_main.write_text("events {}\nhttp {}\n", encoding="utf-8")
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "nginx").write_text(
+                textwrap.dedent("""\
+                    #!/usr/bin/env bash
+                    if [ "${1:-}" = "-V" ]; then
+                        echo "configure arguments: --with-stream=dynamic" >&2
+                    fi
+                """),
+                encoding="utf-8",
+            )
+            (bin_dir / "nginx").chmod(0o755)
+            # Even with --with-stream=dynamic and no ngx_stream_module in nginx -T or load_module, detect must return 1.
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export NGINX_MAIN_CONF="{ng_main}"
+                source "{ROOT}/lib/common.sh"
+                source "{ROOT}/lib/shared443.sh"
+                shared443_detect_nginx_stream
+            """))
+            self.assertNotEqual(res.returncode, 0)
+
+    def test_web_apply_locked_rc2_restores_nginx_snapshot_without_touching_telemt(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            inst_funcs = install_sh_sourcer(tmp)
+            etc = tmp / "etc" / "telemt"
+            etc.mkdir(parents=True)
+            telemt_cfg = etc / "config.toml"
+            orig_toml = textwrap.dedent("""\
+                [server]
+                port = 443
+
+                [censorship]
+                tls_domain = "example.com"
+
+                [access.users]
+                main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            """)
+            telemt_cfg.write_text(orig_toml, encoding="utf-8")
+
+            gt_cfg = tmp / "opt" / "gotelegram" / "config.json"
+            gt_cfg.parent.mkdir(parents=True)
+            gt_cfg.write_text(
+                json.dumps({
+                    "mode": "pro",
+                    "domain": "example.com",
+                    "web_enabled": True,
+                    "web_host": "web.example.com",
+                    "web_carrier": "https",
+                }),
+                encoding="utf-8",
+            )
+
+            ng_dir = tmp / "nginx"
+            (ng_dir / "sites-available").mkdir(parents=True)
+            (ng_dir / "sites-enabled").mkdir(parents=True)
+            (ng_dir / "stream-conf.d").mkdir(parents=True)
+            ng_main = ng_dir / "nginx.conf"
+            orig_ng_main = "worker_processes 1;\nevents { worker_connections 512; }\n"
+            ng_main.write_text(orig_ng_main, encoding="utf-8")
+            site_conf = ng_dir / "sites-available" / "gotelegram"
+            orig_site = "# original working site config\n"
+            site_conf.write_text(orig_site, encoding="utf-8")
+            site_link = ng_dir / "sites-enabled" / "gotelegram"
+            site_link.symlink_to(site_conf)
+            stream_conf = ng_dir / "stream-conf.d" / "gotelegram-web-front.conf"
+
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            calls = tmp / "calls.log"
+            (bin_dir / "nginx").write_text(
+                textwrap.dedent(f"""\
+                    #!/usr/bin/env bash
+                    if [ "${{1:-}}" = "-t" ]; then
+                        echo "nginx: [emerg] simulated syntax failure" >&2
+                        exit 1
+                    fi
+                    echo "nginx version: nginx/1.24.0 --with-stream" >&2
+                """),
+                encoding="utf-8",
+            )
+            (bin_dir / "nginx").chmod(0o755)
+            (bin_dir / "systemctl").write_text(
+                f'#!/usr/bin/env bash\necho "systemctl $*" >> "{calls}"\nexit 0\n',
+                encoding="utf-8",
+            )
+            (bin_dir / "systemctl").chmod(0o755)
+            telemt_bin = bin_dir / "telemt"
+            telemt_bin.write_text("#!/usr/bin/env bash\necho 'telemt 3.5.17'\n", encoding="utf-8")
+            telemt_bin.chmod(0o755)
+
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export TELEMT_BIN="{telemt_bin}"
+                export GOTELEGRAM_DIR="{gt_cfg.parent}"
+                export GOTELEGRAM_CONFIG="{gt_cfg}"
+                export TELEMT_CONFIG="{telemt_cfg}"
+                export NGINX_MAIN_CONF="{ng_main}"
+                export NGINX_SITE_CONF="{site_conf}"
+                export NGINX_SITE_LINK="{site_link}"
+                export WEB_FRONT_STREAM_CONF="{stream_conf}"
+                export SHARED443_STREAM_CONF="{ng_dir}/stream-conf.d/gotelegram-shared443.conf"
+                export LOG_FILE="{tmp}/install.log"
+                source "{inst_funcs}"
+                get_server_ip() {{ echo "203.0.113.10"; }}
+                shared443_install_stream_module() {{ return 0; }}
+                shared443_ensure_nginx_include() {{ printf '\nstream {{\n    include {ng_dir}/stream-conf.d/*.conf;\n}}\n' >> "{ng_main}"; }}
+                restart_telemt() {{ echo "restart_telemt" >> "{calls}"; return 0; }}
+                _web_apply_locked
+                echo "RC=$?"
+            """))
+            self.assertIn("RC=2", res.stdout, res.stdout + res.stderr)
+            self.assertIn("simulated syntax failure", res.stderr)
+            # telemt config must NEVER have been mutated and restart/stop must NOT have fired!
+            self.assertEqual(telemt_cfg.read_text(encoding="utf-8"), orig_toml)
+            call_log = calls.read_text(encoding="utf-8") if calls.exists() else ""
+            self.assertNotIn("restart_telemt", call_log)
+            self.assertNotIn("systemctl stop", call_log)
+            # nginx main conf, site conf, symlink, and absent stream conf must all be rolled back!
+            self.assertEqual(ng_main.read_text(encoding="utf-8"), orig_ng_main)
+            self.assertEqual(site_conf.read_text(encoding="utf-8"), orig_site)
+            self.assertFalse(stream_conf.exists())
+
+    def test_web_apply_locked_stops_active_telemt_before_listener_change(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            inst_funcs = install_sh_sourcer(tmp)
+            etc = tmp / "etc" / "telemt"
+            etc.mkdir(parents=True)
+            telemt_cfg = etc / "config.toml"
+            telemt_cfg.write_text(
+                textwrap.dedent("""\
+                    [server]
+                    port = 443
+
+                    [[server.listeners]]
+                    ip = "0.0.0.0"
+                    port = 443
+
+                    [censorship]
+                    tls_domain = "example.com"
+
+                    [access.users]
+                    main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                """),
+                encoding="utf-8",
+            )
+            gt_cfg = tmp / "opt" / "gotelegram" / "config.json"
+            gt_cfg.parent.mkdir(parents=True)
+            gt_cfg.write_text(
+                json.dumps({
+                    "mode": "pro",
+                    "domain": "example.com",
+                    "web_enabled": True,
+                    "web_host": "web.example.com",
+                    "web_carrier": "https",
+                }),
+                encoding="utf-8",
+            )
+
+            ng_dir = tmp / "nginx"
+            (ng_dir / "sites-available").mkdir(parents=True)
+            (ng_dir / "sites-enabled").mkdir(parents=True)
+            (ng_dir / "stream-conf.d").mkdir(parents=True)
+            ng_main = ng_dir / "nginx.conf"
+            ng_main.write_text("worker_processes 1;\nevents { worker_connections 512; }\n", encoding="utf-8")
+            site_conf = ng_dir / "sites-available" / "gotelegram"
+            site_link = ng_dir / "sites-enabled" / "gotelegram"
+            stream_conf = ng_dir / "stream-conf.d" / "gotelegram-web-front.conf"
+
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            calls = tmp / "calls.log"
+            (bin_dir / "nginx").write_text(
+                '#!/usr/bin/env bash\n[ "${1:-}" = "-V" ] && echo "--with-stream" >&2\nexit 0\n',
+                encoding="utf-8",
+            )
+            (bin_dir / "nginx").chmod(0o755)
+            # Fail if stop happens AFTER transport = "web" is already written into config.toml
+            (bin_dir / "systemctl").write_text(
+                textwrap.dedent(f"""\
+                    #!/usr/bin/env bash
+                    echo "systemctl $*" >> "{calls}"
+                    if [ "${{1:-}}" = "stop" ] && [ "${{2:-}}" = "telemt" ]; then
+                        if grep -q '^transport = "web"' "{telemt_cfg}" 2>/dev/null; then
+                            echo "STOP_AFTER_TOML_WRITE" >> "{calls}"
+                        else
+                            echo "STOP_BEFORE_TOML_WRITE" >> "{calls}"
+                        fi
+                    fi
+                    exit 0
+                """),
+                encoding="utf-8",
+            )
+            (bin_dir / "systemctl").chmod(0o755)
+            telemt_bin = bin_dir / "telemt"
+            telemt_bin.write_text("#!/usr/bin/env bash\necho 'telemt 3.5.17'\n", encoding="utf-8")
+            telemt_bin.chmod(0o755)
+
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export TELEMT_BIN="{telemt_bin}"
+                export GOTELEGRAM_DIR="{gt_cfg.parent}"
+                export GOTELEGRAM_CONFIG="{gt_cfg}"
+                export TELEMT_CONFIG="{telemt_cfg}"
+                export NGINX_MAIN_CONF="{ng_main}"
+                export NGINX_SITE_CONF="{site_conf}"
+                export NGINX_SITE_LINK="{site_link}"
+                export WEB_FRONT_STREAM_CONF="{stream_conf}"
+                export SHARED443_STREAM_CONF="{ng_dir}/stream-conf.d/gotelegram-shared443.conf"
+                export LOG_FILE="{tmp}/install.log"
+                source "{inst_funcs}"
+                get_server_ip() {{ echo "203.0.113.10"; }}
+                shared443_install_stream_module() {{ return 0; }}
+                shared443_ensure_nginx_include() {{ printf '\nstream {{\n    include {ng_dir}/stream-conf.d/*.conf;\n}}\n' >> "{ng_main}"; }}
+                _web_front_nginx_on_443() {{ return 0; }}
+                restart_telemt() {{ echo "restart_telemt" >> "{calls}"; return 0; }}
+                _web_apply_locked
+                echo "RC=$?"
+            """))
+            self.assertIn("RC=0", res.stdout, res.stdout + res.stderr)
+            call_log = calls.read_text(encoding="utf-8")
+            self.assertIn("STOP_BEFORE_TOML_WRITE", call_log)
+            self.assertNotIn("STOP_AFTER_TOML_WRITE", call_log)
+            self.assertIn("restart_telemt", call_log)
+            parsed = tomllib.loads(telemt_cfg.read_text(encoding="utf-8"))
+            self.assertTrue(parsed["web"]["enabled"])
+            self.assertEqual([p["user"] for p in parsed["web"]["vhosts"][0]["profiles"]], ["main"])
+
+
+class StatsSnapshotFixesTests(unittest.TestCase):
+    def test_stats_collect_purges_legacy_snapshots_and_leaves_no_tmp_or_snap_files(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            stats_dir = tmp / "run_gt"
+            snap_dir = stats_dir / "snapshots"
+            snap_dir.mkdir(parents=True)
+            for i in range(10):
+                (snap_dir / f"snap_20261101000{i}.json").write_text('{"ts":1}', encoding="utf-8")
+
+            opt_dir = tmp / "opt_gt"
+            opt_dir.mkdir()
+            cfg = opt_dir / "config.json"
+            cfg.write_text(json.dumps({"port": 443, "stats_enabled": True}), encoding="utf-8")
+            telemt_cfg = tmp / "config.toml"
+            telemt_cfg.write_text('[server]\nport = 443\n[access.users]\nmain = "aa"\n', encoding="utf-8")
+
+            work_tmp = tmp / "work_tmp"
+            work_tmp.mkdir()
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "iptables").write_text(
+                textwrap.dedent("""\
+                    #!/usr/bin/env bash
+                    case "${1:-}" in
+                        -S) echo "-A GOTELEGRAM_STATS -p tcp -m tcp --dport 443"; echo "-A GOTELEGRAM_STATS -i lo -p tcp -m tcp --dport 8443" ;;
+                        -L)
+                            if [ "${2:-}" = "GOTELEGRAM_STATS" ] && [ "${3:-}" = "-v" ]; then
+                                echo "10 12345 tcp dpt:443"
+                                echo "2 456 all lo tcp dpt:8443"
+                            fi ;;
+                    esac
+                    exit 0
+                """),
+                encoding="utf-8",
+            )
+            (bin_dir / "iptables").chmod(0o755)
+
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export TMPDIR="{work_tmp}"
+                export STATS_DIR="{stats_dir}"
+                export SNAPSHOTS_DIR="{snap_dir}"
+                export CURRENT_SNAPSHOT="{stats_dir}/stats_current.json"
+                export HISTORY_FILE="{opt_dir}/stats_history.csv"
+                export USER_HISTORY_FILE="{opt_dir}/user_stats_history.csv"
+                export CONFIG_FILE="{cfg}"
+                export TELEMT_CONFIG_FILE="{telemt_cfg}"
+                export TELEMT_CONFIG="{telemt_cfg}"
+                source "{ROOT}/lib/stats.sh"
+                stats_init
+                stats_collect
+                stats_collect
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertFalse(snap_dir.exists())
+            self.assertEqual(list(stats_dir.rglob("snap_*.json")), [])
+            self.assertEqual(list(work_tmp.iterdir()), [])
+            cur = json.loads((stats_dir / "stats_current.json").read_text(encoding="utf-8"))
+            self.assertEqual(cur["proxy_bytes"], 12345)
+            self.assertEqual(cur["site_bytes"], 456)
+
+
+class MeInitShared443AndMekoV4FixesTests(unittest.TestCase):
+    def test_generate_telemt_toml_sets_nat_ip_only_behind_nat(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            ip_bin = bin_dir / "ip"
+
+            # 1) Behind NAT: private src 10.0.1.5 + public IP 203.0.113.55
+            ip_bin.write_text("#!/usr/bin/env bash\necho '1.1.1.1 via 10.0.1.1 dev eth0 src 10.0.1.5 uid 0'\n", encoding="utf-8")
+            ip_bin.chmod(0o755)
+            out1 = tmp / "nat.toml"
+            res1 = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                source "{ROOT}/lib/common.sh"
+                source "{ROOT}/lib/telemt_config.sh"
+                get_server_ip() {{ echo "203.0.113.55"; }}
+                generate_telemt_toml "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" 443 lite google.com 443 "{out1}"
+            """))
+            self.assertEqual(res1.returncode, 0, res1.stdout + res1.stderr)
+            parsed1 = tomllib.loads(out1.read_text(encoding="utf-8"))
+            self.assertEqual(parsed1["general"].get("middle_proxy_nat_ip"), "203.0.113.55")
+
+            # 2) Direct public IP: no middle_proxy_nat_ip emitted
+            ip_bin.write_text("#!/usr/bin/env bash\necho '1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.55 uid 0'\n", encoding="utf-8")
+            out2 = tmp / "direct.toml"
+            res2 = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                source "{ROOT}/lib/common.sh"
+                source "{ROOT}/lib/telemt_config.sh"
+                get_server_ip() {{ echo "203.0.113.55"; }}
+                generate_telemt_toml "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" 443 lite google.com 443 "{out2}"
+            """))
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            parsed2 = tomllib.loads(out2.read_text(encoding="utf-8"))
+            self.assertNotIn("middle_proxy_nat_ip", parsed2["general"])
+
+    def test_shared443_sync_telemt_if_active_preserves_bind_and_public_port(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            cfg_toml = tmp / "config.toml"
+            s443_cfg = tmp / "shared443.json"
+            s443_cfg.write_text(
+                json.dumps({"enabled": True, "public_port": 443, "telemt_target": "127.0.0.1:7443"}),
+                encoding="utf-8",
+            )
+            res = run_bash(textwrap.dedent(f"""\
+                export TELEMT_CONFIG="{cfg_toml}"
+                export SHARED443_CONFIG="{s443_cfg}"
+                export SHARED443_STREAM_CONF="{tmp}/shared443.conf"
+                source "{ROOT}/lib/common.sh"
+                source "{ROOT}/lib/telemt_config.sh"
+                source "{ROOT}/lib/shared443.sh"
+                generate_telemt_toml "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" 7443 pro example.com 8443 "{cfg_toml}"
+                shared443_sync_telemt_if_active
+                validate_telemt_config "{cfg_toml}"
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            parsed = tomllib.loads(cfg_toml.read_text(encoding="utf-8"))
+            self.assertEqual(parsed["server"]["port"], 7443)
+            self.assertEqual(parsed["general"]["links"]["public_port"], 443)
+            self.assertEqual(parsed["server"]["listeners"][0]["ip"], "127.0.0.1")
+            self.assertEqual(parsed["server"]["listeners"][0]["port"], 7443)
+
+    def test_telemt_check_me_init_hint_warns_on_degraded_me(self):
+        with tempfile.TemporaryDirectory() as raw:
+            bin_dir = Path(raw) / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "curl").write_text(
+                '#!/usr/bin/env bash\necho \'{"ok":true,"data":{"degraded":true,"me":{"status":"failed","last_error":"All ME servers for DC failed at init: ME NAT source observation is unavailable or expired"}}}\'\n',
+                encoding="utf-8",
+            )
+            (bin_dir / "curl").chmod(0o755)
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                source "{ROOT}/lib/common.sh"
+                source "{ROOT}/lib/telemt.sh"
+                _telemt_check_me_init_hint
+            """))
+            self.assertEqual(res.returncode, 0)
+            self.assertIn("ME-пул деградирован", res.stderr)
+            self.assertIn("middle_proxy_nat_ip", res.stderr)
+
+    def test_mekofix_v4_excludes_loopback_pins_v107_and_fixes_lua(self):
+        with tempfile.TemporaryDirectory() as raw:
+            v4_root = Path(raw) / "v4"
+            v4_root.mkdir()
+            res = run_bash(textwrap.dedent(f"""\
+                export V4_ROOT="{v4_root}"
+                source "{ROOT}/lib/mekofix_v4.sh"
+                echo "VER=$V4_ZAPRET_VER"
+                echo "SHA_X86=$(_v4_pinned_sha v1.0.7 linux-x86_64)"
+                echo "SHA_ARM=$(_v4_pinned_sha v1.0.7 linux-arm64)"
+                _v4_write_conf 443
+                V4_PROFILE=v3 _v4_write_lua
+                cp "$V4_LUA" "{v4_root}/lua/mtproto_v3.lua"
+                V4_PROFILE=v1 _v4_write_lua
+                V4_BACKEND=nft _v4_write_rules_script 443
+                echo "===NFT==="
+                "$V4_RULES" show
+                V4_BACKEND=iptables _v4_write_rules_script 443
+                echo "===IPT==="
+                "$V4_RULES" show
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            out = res.stdout
+            self.assertIn("VER=v1.0.7", out)
+            self.assertIn("SHA_X86=4bb2634f0266bcc3cbe5988f4fc8c5e824649dd11edc418e71a415096c2505b0", out)
+            self.assertIn("SHA_ARM=ca522241267acc290259bce7ef8c99a2f37c5665d63c9f37226f9d14b9805243", out)
+
+            nft_part = out.split("===NFT===")[1].split("===IPT===")[0]
+            ipt_part = out.split("===IPT===")[1]
+            self.assertEqual(nft_part.count('oifname "lo" return'), 3, nft_part)
+            self.assertEqual(nft_part.count('iifname "lo" return'), 1, nft_part)
+            self.assertIn("iptables -t raw -A OUTPUT ! -o lo -p tcp --dport 443", ipt_part)
+            self.assertIn("iptables -t mangle -A PREROUTING ! -i lo -p tcp --dport 443", ipt_part)
+            self.assertIn("iptables -t mangle -A POSTROUTING ! -o lo -p tcp --sport 443", ipt_part)
+
+            conf_txt = (v4_root / "etc" / "mtproto.conf").read_text(encoding="utf-8")
+            self.assertFalse(conf_txt.strip().endswith("--new"), conf_txt)
+
+            v3_lua = (v4_root / "lua" / "mtproto_v3.lua").read_text(encoding="utf-8")
+            self.assertIn("if n == 8 and o[8] and o[8].kind == 0 then n = 7 end", v3_lua)
+            self.assertIn("function paws(ctx, desync)", v3_lua)
+
+            lua_txt = (v4_root / "lua" / "mtproto.lua").read_text(encoding="utf-8")
+            self.assertIn("if flags == TH_SYN and not desync.outgoing then", lua_txt)
+            self.assertIn("local saved_badsum = desync.arg[\"badsum\"]", lua_txt)
+            self.assertIn("desync.arg[\"badsum\"] = saved_badsum", lua_txt)
+            self.assertIn("if not rawsend_payload_segmented(desync, first) then", lua_txt)
+
+    def test_auto_migrate_preserves_shared443_cleans_snapshots_and_restarts_stats(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            inst_funcs = install_sh_sourcer(tmp)
+            gt_dir = tmp / "opt" / "gotelegram"
+            gt_dir.mkdir(parents=True)
+            gt_cfg = gt_dir / "config.json"
+            gt_cfg.write_text(
+                json.dumps({
+                    "version": "2.7.16",
+                    "mode": "pro",
+                    "domain": "example.com",
+                    "port": 443,
+                    "secret": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "telemt_version": "recommended",
+                    "preset_id": 4,
+                    "tls_protocols": "TLSv1.2",
+                    "tls12_forced": True,
+                }),
+                encoding="utf-8",
+            )
+            etc = tmp / "etc" / "telemt"
+            etc.mkdir(parents=True)
+            telemt_cfg = etc / "config.toml"
+            telemt_cfg.write_text(
+                textwrap.dedent("""\
+                    [general]
+                    use_middle_proxy = true
+
+                    [general.links]
+                    public_port = 443
+
+                    [server]
+                    port = 7443
+
+                    [[server.listeners]]
+                    ip = "127.0.0.1"
+                    port = 7443
+
+                    [censorship]
+                    tls_domain = "example.com"
+                    mask_port = 8443
+
+                    [access.users]
+                    main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    bob = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                """),
+                encoding="utf-8",
+            )
+            s443_cfg = gt_dir / "shared443.json"
+            s443_cfg.write_text(
+                json.dumps({"enabled": True, "public_port": 443, "telemt_target": "127.0.0.1:7443"}),
+                encoding="utf-8",
+            )
+            stats_dir = tmp / "run_gt"
+            snap_dir = stats_dir / "snapshots"
+            snap_dir.mkdir(parents=True)
+            (snap_dir / "snap_202611010000.json").write_text("{}", encoding="utf-8")
+
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            calls = tmp / "sys.log"
+            (bin_dir / "systemctl").write_text(
+                textwrap.dedent(f"""\
+                    #!/usr/bin/env bash
+                    echo "$*" >> "{calls}"
+                    exit 0
+                """),
+                encoding="utf-8",
+            )
+            (bin_dir / "systemctl").chmod(0o755)
+            (bin_dir / "nginx").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_dir / "nginx").chmod(0o755)
+            (bin_dir / "ip").write_text("#!/usr/bin/env bash\necho '1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.10'\n", encoding="utf-8")
+            (bin_dir / "ip").chmod(0o755)
+
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export GOTELEGRAM_DIR="{gt_dir}"
+                export GOTELEGRAM_CONFIG="{gt_cfg}"
+                export TELEMT_CONFIG="{telemt_cfg}"
+                export SHARED443_CONFIG="{s443_cfg}"
+                export SHARED443_STREAM_CONF="{tmp}/shared443.conf"
+                export WEBSITE_ROOT="{tmp}/www"
+                export STATS_DIR="{stats_dir}"
+                export LOG_FILE="{tmp}/install.log"
+                source "{inst_funcs}"
+                confirm() {{ return 0; }}
+                snapshot_preupgrade_state() {{ return 0; }}
+                detect_deployed_template_id() {{ echo ""; }}
+                detect_template_source() {{ echo ""; }}
+                gt_migrate_rescue_warp_middleproxy() {{ return 0; }}
+                gt_migrate_bump_ip_limit_one() {{ return 0; }}
+                gt_migrate_normalize_mode() {{ return 0; }}
+                tls12_force_on_upgrade() {{ return 0; }}
+                apply_network_sysctl() {{ return 0; }}
+                dns_resolver_tune() {{ return 0; }}
+                apply_log_hygiene() {{ return 0; }}
+                metrics_install_timer() {{ return 0; }}
+                acme_webroot_prepare() {{ return 0; }}
+                edgeips_ssh_notify() {{ return 0; }}
+                restart_telemt() {{ echo "restart_telemt" >> "{calls}"; return 0; }}
+                _auto_migrate_legacy_state_locked
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertFalse(snap_dir.exists())
+            sys_log = calls.read_text(encoding="utf-8")
+            self.assertIn("restart gotelegram-stats.service", sys_log)
+            parsed = tomllib.loads(telemt_cfg.read_text(encoding="utf-8"))
+            self.assertEqual(parsed["server"]["port"], 7443)
+            self.assertEqual(parsed["general"]["links"]["public_port"], 443)
+            self.assertEqual(parsed["server"]["listeners"][0]["ip"], "127.0.0.1")
+            self.assertEqual(parsed["server"]["listeners"][0]["port"], 7443)
+            self.assertEqual(set(parsed["access"]["users"].keys()), {"main", "bob"})
+            cfg_after = json.loads(gt_cfg.read_text(encoding="utf-8"))
+            self.assertEqual(cfg_after["port"], 443)
+
+
+class TestZapret2V4Experimental(unittest.TestCase):
+    def test_v4_profiles_ios_syntax_and_iptables_conversion(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            v4_root = tmp / "v4"
+            res = run_bash(textwrap.dedent(f"""\
+                export V4_ROOT="{v4_root}"
+                export V4_BACKEND="iptables"
+                export V4_QNUM="215"
+                source "{ROOT / 'lib' / 'mekofix_v4.sh'}"
+                v4_profile_set v3 split on >/dev/null
+                _v4_paths; _v4_state_load
+                _v4_write_conf 443
+                _v4_write_lua
+                _v4_write_rules_script 443
+                echo "===DESC==="
+                v4_mode_desc
+                echo "===LUA==="
+                cat "$V4_LUA"
+                echo "===CONF==="
+                cat "$V4_CONF"
+                echo "===RULES==="
+                "$V4_RULES" show
+                v4_profile_set v2 exclude >/dev/null
+                echo "===DESC2==="
+                v4_mode_desc
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            out = res.stdout
+            self.assertIn("zapret2 v3 (paws hold=500 sh=92 · iOS:split)", out)
+            self.assertIn("if n == 8 and o[8] and o[8].kind == 0 then n = 7 end", out)
+            self.assertIn("local DEF_TSBACK = 120000", out)
+            self.assertIn("--uid=65534:65534", out)
+            # iptables interface wildcard must use '+' instead of '*'
+            self.assertIn("-o kgw-+ -j RETURN", out)
+            self.assertIn("-i awg+ -j RETURN", out)
+            self.assertNotIn("kgw-*", out)
+            self.assertIn("--tcp-flags FIN,SYN,RST,ACK ACK -m connmark --mark 0x00040000/0x00040000 -j RETURN", out)
+            self.assertIn("zapret2 v2 (win=768 len=256 · iOS:exclude)", out)
+            # Saved pre-install state persists in state.conf
+            state_txt = (v4_root / "etc" / "state.conf").read_text(encoding="utf-8")
+            self.assertIn("V4_PROFILE='v2'", state_txt)
+            self.assertIn("V4_IOS='exclude'", state_txt)
+
+    def test_v4_kernel_sysctl_save_and_restore(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            v4_root = tmp / "v4"
+            sysctl_d = tmp / "sysctl.d"
+            modules_d = tmp / "modules-load.d"
+            state_sys = tmp / "sys_vals"
+            sysctl_d.mkdir(); modules_d.mkdir()
+            state_sys.write_text(
+                "net.ipv4.tcp_tw_reuse=2\n"
+                "net.netfilter.nf_conntrack_acct=0\n"
+                "net.core.rmem_max=33554432\n"
+                "net.core.wmem_max=33554432\n"
+                "net.ipv4.tcp_rmem=4096 131072 33554432\n"
+                "net.ipv4.tcp_wmem=4096 16384 33554432\n",
+                encoding="utf-8",
+            )
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "modprobe").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_dir / "modprobe").chmod(0o755)
+            sysctl_mock = bin_dir / "sysctl"
+            sysctl_mock.write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env python3
+                import sys
+                from pathlib import Path
+                p = Path({str(state_sys)!r})
+                data = {{}}
+                for ln in p.read_text().splitlines():
+                    if "=" in ln:
+                        k, v = ln.split("=", 1)
+                        data[k.strip()] = v.strip()
+                args = sys.argv[1:]
+                if not args: sys.exit(0)
+                if args[0] == "--system": sys.exit(0)
+                if args[0] == "-n" and len(args) >= 2:
+                    print(data.get(args[1], ""))
+                    sys.exit(0 if args[1] in data else 1)
+                if args[0] == "-w" and len(args) >= 2 and "=" in args[1]:
+                    k, v = args[1].split("=", 1)
+                    data[k] = v
+                    p.write_text("\\n".join(f"{{kk}}={{vv}}" for kk, vv in data.items()) + "\\n")
+                    sys.exit(0)
+            """), encoding="utf-8")
+            sysctl_mock.chmod(0o755)
+
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export V4_ROOT="{v4_root}"
+                export V4_SYSCTL_FILE_OVERRIDE="{sysctl_d}/99-gotelegram-zapret2.conf"
+                export V4_MODULES_FILE_OVERRIDE="{modules_d}/gotelegram-zapret2.conf"
+                source "{ROOT / 'lib' / 'mekofix_v4.sh'}"
+                _v4_paths
+                _v4_kernel_apply
+                cat "$V4_SYSCTL_FILE"
+                echo "===APPLIED==="
+                cat "{state_sys}"
+                _v4_kernel_restore
+                echo "===RESTORED==="
+                cat "{state_sys}"
+                test ! -f "$V4_SYSCTL_FILE" && echo "SYSCTL_RM_OK"
+                test ! -f "$V4_MODULES_FILE" && echo "MOD_RM_OK"
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            out = res.stdout
+            self.assertIn("net.ipv4.tcp_tw_reuse = 1", out)
+            self.assertIn("net.core.rmem_max = 16777216", out)
+            self.assertIn("net.ipv4.tcp_rmem = 4096 131072 16777216", out)
+            self.assertIn("SYSCTL_RM_OK", out)
+            self.assertIn("MOD_RM_OK", out)
+            restored = state_sys.read_text(encoding="utf-8")
+            self.assertIn("net.ipv4.tcp_tw_reuse=2", restored)
+            self.assertIn("net.netfilter.nf_conntrack_acct=0", restored)
+            self.assertIn("net.core.rmem_max=33554432", restored)
+            self.assertIn("net.ipv4.tcp_rmem=4096 131072 33554432", restored)
+
+    def test_migration_detects_hyphenated_shared443_and_triggers_v4_upgrade(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            inst_funcs = install_sh_sourcer(tmp)
+            gt_dir = tmp / "gt"
+            gt_dir.mkdir()
+            etc = tmp / "etc"
+            etc.mkdir()
+            gt_cfg = gt_dir / "config.json"
+            gt_cfg.write_text(json.dumps({
+                "version": "2.10.61", "mode": "pro", "port": 7443,
+                "secret": "a" * 32, "domain": "example.com", "mask_host": "example.com",
+                "telemt_version": "recommended",
+                "mekofix": "v4", "preset_id": "4", "tls_protocols": "TLSv1.2",
+            }), encoding="utf-8")
+            telemt_cfg = etc / "config.toml"
+            telemt_cfg.write_text(textwrap.dedent("""\
+                [general]
+                use_middle_proxy = true
+                [general.links]
+                public_port = 443 # comment
+                [server]
+                port = 7443
+                [[server.listeners]]
+                ip = "127.0.0.1"
+                port = 7443
+                [censorship]
+                tls_domain = "example.com"
+                mask_port = 8443
+                [access.users]
+                main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            """), encoding="utf-8")
+            # Default hyphenated filename shared-443.json WITHOUT setting SHARED443_CONFIG
+            (gt_dir / "shared-443.json").write_text(
+                json.dumps({"enabled": True, "public_port": 443, "telemt_target": "127.0.0.1:7443"}),
+                encoding="utf-8",
+            )
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            calls = tmp / "calls.log"
+            (bin_dir / "systemctl").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_dir / "systemctl").chmod(0o755)
+            (bin_dir / "ip").write_text("#!/usr/bin/env bash\necho '1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.10'\n", encoding="utf-8")
+            (bin_dir / "ip").chmod(0o755)
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export GOTELEGRAM_DIR="{gt_dir}"
+                export GOTELEGRAM_CONFIG="{gt_cfg}"
+                export TELEMT_CONFIG="{telemt_cfg}"
+                export SHARED443_STREAM_CONF="{tmp}/absent.conf"
+                export WEBSITE_ROOT="{tmp}/www"
+                export STATS_DIR="{tmp}/run_gt"
+                export LOG_FILE="{tmp}/install.log"
+                source "{inst_funcs}"
+                confirm() {{ return 0; }}
+                snapshot_preupgrade_state() {{ return 0; }}
+                detect_deployed_template_id() {{ echo ""; }}
+                detect_template_source() {{ echo ""; }}
+                gt_migrate_rescue_warp_middleproxy() {{ return 0; }}
+                gt_migrate_bump_ip_limit_one() {{ return 0; }}
+                choose_telemt_version() {{ return 0; }}
+                v4_is_active() {{ return 0; }}
+                v4_upgrade_if_needed() {{ echo "V4_UPG=$*" >> "{calls}"; return 0; }}
+                tls12_force_on_upgrade() {{ return 0; }}
+                apply_network_sysctl() {{ return 0; }}
+                dns_resolver_tune() {{ return 0; }}
+                apply_log_hygiene() {{ return 0; }}
+                metrics_install_timer() {{ return 0; }}
+                acme_webroot_prepare() {{ return 0; }}
+                edgeips_ssh_notify() {{ return 0; }}
+                restart_telemt() {{ return 0; }}
+                _auto_migrate_legacy_state_locked
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("V4_UPG=443", calls.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(gt_cfg.read_text(encoding="utf-8"))["port"], 443)
+            self.assertEqual(tomllib.loads(telemt_cfg.read_text(encoding="utf-8"))["server"]["port"], 7443)
+
+    def test_web_apply_locked_rc3_waits_for_nginx_release_before_restart(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            inst_funcs = install_sh_sourcer(tmp)
+            gt_dir = tmp / "gt"; gt_dir.mkdir()
+            etc = tmp / "etc"; etc.mkdir()
+            ng_dir = tmp / "nginx"; ng_dir.mkdir()
+            sdir = ng_dir / "stream-conf.d"; sdir.mkdir()
+            gt_cfg = gt_dir / "config.json"
+            gt_cfg.write_text(json.dumps({
+                "version": "2.10.62", "mode": "pro", "port": 443,
+                "secret": "a" * 32, "domain": "example.com", "mask_host": "example.com",
+                "web_enabled": "true", "web_host": "web.example.com", "preset_id": "4",
+            }), encoding="utf-8")
+            telemt_cfg = etc / "config.toml"
+            telemt_cfg.write_text("[general]\nuse_middle_proxy = true\n[[server.listeners]]\nip = \"0.0.0.0\"\nport = 443\n[access.users]\nmain = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n", encoding="utf-8")
+            site_conf = ng_dir / "site.conf"; site_conf.write_text("server {}\n", encoding="utf-8")
+            ng_main = ng_dir / "nginx.conf"; ng_main.write_text(f"events {{}}\nstream {{ include {sdir}/*.conf; }}\n", encoding="utf-8")
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            log = tmp / "seq.log"
+            cnt_file = tmp / "nginx_poll_cnt"; cnt_file.write_text("0")
+            (bin_dir / "nginx").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_dir / "nginx").chmod(0o755)
+            (bin_dir / "systemctl").write_text(f"#!/usr/bin/env bash\necho \"systemctl $*\" >> \"{log}\"\nexit 0\n", encoding="utf-8")
+            (bin_dir / "systemctl").chmod(0o755)
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export GOTELEGRAM_DIR="{gt_dir}" GOTELEGRAM_CONFIG="{gt_cfg}" TELEMT_CONFIG="{telemt_cfg}"
+                export NGINX_MAIN_CONF="{ng_main}" NGINX_SITE_CONF="{site_conf}" NGINX_SITE_LINK="{ng_dir}/site.link"
+                export WEB_FRONT_STREAM_CONF="{sdir}/gotelegram-web-front.conf"
+                source "{inst_funcs}"
+                generate_telemt_toml() {{ printf '[[server.listeners]]\nip = "127.0.0.1"\nport = 7443\n[[server.listeners]]\nip = "127.0.0.1"\nport = 18080\ntransport = "web"\n[[web.vhosts]]\nhost = "web.example.com"\n[[web.vhosts.profiles]]\nuser = "main"\n' > "$6"; }}
+                validate_telemt_config() {{ return 0; }}
+                generate_nginx_config() {{ return 0; }}
+                _web_front_nginx_on_443() {{
+                    local c=$(cat "{cnt_file}")
+                    c=$((c + 1)); echo "$c" > "{cnt_file}"
+                    echo "poll443=$c" >> "{log}"
+                    [ "$c" -le 2 ] && return 0 || return 1
+                }}
+                _rt_calls=0
+                restart_telemt() {{
+                    _rt_calls=$((_rt_calls + 1))
+                    echo "restart_telemt=$_rt_calls" >> "{log}"
+                    [ "$_rt_calls" -eq 1 ] && return 1 || return 0
+                }}
+                _web_apply_locked
+                echo "RC=$?"
+            """))
+            self.assertIn("RC=3", res.stdout)
+            seq = log.read_text(encoding="utf-8").splitlines()
+            # Rollback must poll443 until cleared (poll443=1, 2, 3) BEFORE restart_telemt=2
+            self.assertLess(seq.index("poll443=3"), seq.index("restart_telemt=2"), seq)
+            self.assertIn("0.0.0.0", telemt_cfg.read_text(encoding="utf-8"))
+
+    def test_web_apply_locked_sigterm_restores_snapshot_and_exits_143(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            inst_funcs = install_sh_sourcer(tmp)
+            gt_dir = tmp / "gt"; gt_dir.mkdir()
+            etc = tmp / "etc"; etc.mkdir()
+            ng_dir = tmp / "nginx"; ng_dir.mkdir()
+            sdir = ng_dir / "stream-conf.d"; sdir.mkdir()
+            gt_cfg = gt_dir / "config.json"
+            gt_cfg.write_text(json.dumps({"version": "2.10.62", "mode": "pro", "port": 443, "secret": "a" * 32, "domain": "example.com"}), encoding="utf-8")
+            telemt_cfg = etc / "config.toml"; telemt_cfg.write_text("ORIG_TOML\n", encoding="utf-8")
+            site_conf = ng_dir / "site.conf"; site_conf.write_text("ORIG_SITE\n", encoding="utf-8")
+            ng_main = ng_dir / "nginx.conf"; ng_main.write_text("ORIG_NGINX\n", encoding="utf-8")
+            tdir = tmp / "tmp"; tdir.mkdir()
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            (bin_dir / "systemctl").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            (bin_dir / "systemctl").chmod(0o755)
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH" TMPDIR="{tdir}"
+                export GOTELEGRAM_DIR="{gt_dir}" GOTELEGRAM_CONFIG="{gt_cfg}" TELEMT_CONFIG="{telemt_cfg}"
+                export NGINX_MAIN_CONF="{ng_main}" NGINX_SITE_CONF="{site_conf}" NGINX_SITE_LINK="{ng_dir}/site.link"
+                export WEB_FRONT_STREAM_CONF="{sdir}/front.conf"
+                source "{inst_funcs}"
+                generate_telemt_toml() {{ echo "STAGE_TOML" > "$6"; }}
+                validate_telemt_config() {{ return 0; }}
+                generate_nginx_config() {{ echo "MUTATED_SITE" > "$NGINX_SITE_CONF"; kill -TERM $BASHPID; }}
+                _web_apply_locked
+            """))
+            self.assertEqual(res.returncode, -15, res.stdout + res.stderr)
+            self.assertEqual(site_conf.read_text(encoding="utf-8"), "ORIG_SITE\n")
+            self.assertEqual(telemt_cfg.read_text(encoding="utf-8"), "ORIG_TOML\n")
+            self.assertEqual(list(tdir.iterdir()), [])
+            self.assertEqual(list(etc.glob("*.stage.*")), [])
+
+    def test_v4_ipt_up_failure_cwd_noglob_and_stopped_cleanup(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            inst_funcs = install_sh_sourcer(tmp)
+            v4_root = tmp / "v4"
+            cwd_glob = tmp / "cwd_wg"; cwd_glob.mkdir()
+            (cwd_glob / "wg0.conf").write_text("x", encoding="utf-8")
+            (cwd_glob / "kgw-test").write_text("x", encoding="utf-8")
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            ipt_log = tmp / "ipt.log"
+            # Mock iptables that succeeds on everything EXCEPT -j NFQUEUE (-C always misses)
+            (bin_dir / "iptables").write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env bash
+                echo "$*" >> "{ipt_log}"
+                for a in "$@"; do
+                    [ "$a" = "-C" ] && exit 1
+                    [ "$a" = "NFQUEUE" ] && exit 1
+                done
+                exit 0
+            """), encoding="utf-8")
+            (bin_dir / "iptables").chmod(0o755)
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH" V4_ROOT="{v4_root}" V4_BACKEND="iptables" V4_QNUM="215"
+                cd "{cwd_glob}"
+                source "{ROOT / 'lib' / 'mekofix_v4.sh'}"
+                _v4_validate_ifaces "$V4_EXCLUDE_IFACES_DEFAULT" || exit 11
+                _v4_write_rules_script 443
+                echo "===IPT_SHOW==="
+                "$V4_RULES" show
+                echo "===NFT_SHOW==="
+                V4_BACKEND=nft _v4_write_rules_script 443
+                "$V4_RULES" show
+                V4_BACKEND=iptables _v4_write_rules_script 443
+                "$V4_RULES" up && echo "UNEXPECTED_UP_OK" || echo "IPT_UP_FAILED_OK"
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("IPT_UP_FAILED_OK", res.stdout)
+            self.assertNotIn("wg0.conf", res.stdout)
+            self.assertNotIn("kgw-test", res.stdout)
+            self.assertIn('oifname "wg*" return', res.stdout)
+            self.assertIn("-o wg+ -j RETURN", res.stdout)
+            # Failed ipt_up must have triggered ipt_down cleanup (-X GT_MEKOFIX_V4_PRE)
+            self.assertIn("-t mangle -X GT_MEKOFIX_V4_PRE", ipt_log.read_text(encoding="utf-8"))
+
+            # Stopped/leftover V4 must be uninstalled by _gt_drop_external_fix and state reset
+            gt_dir = tmp / "gt"; gt_dir.mkdir()
+            gt_cfg = gt_dir / "config.json"
+            gt_cfg.write_text(json.dumps({"version": "2.10.62", "mekofix": "v4"}), encoding="utf-8")
+            v4_bin = v4_root / "bin" / "nfqws2"; v4_bin.parent.mkdir(parents=True, exist_ok=True)
+            v4_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"); v4_bin.chmod(0o755)
+            (v4_root / "etc").mkdir(parents=True, exist_ok=True)
+            (v4_root / "etc" / "mtproto.conf").write_text("--qnum=215\n", encoding="utf-8")
+            (v4_root / "lua").mkdir(parents=True, exist_ok=True)
+            (v4_root / "lua" / "mtproto.lua").write_text("function paws() end\n", encoding="utf-8")
+            (bin_dir / "systemctl").write_text("#!/usr/bin/env bash\nexit 3\n", encoding="utf-8")
+            (bin_dir / "systemctl").chmod(0o755)
+            res2 = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH" V4_ROOT="{v4_root}"
+                export GOTELEGRAM_DIR="{gt_dir}" GOTELEGRAM_CONFIG="{gt_cfg}"
+                source "{inst_funcs}"
+                _v4_require_root() {{ return 0; }}
+                v4_profile_set v2 exclude >/dev/null
+                _gt_drop_external_fix || exit 2
+                echo "UNINST=$(v4_is_installed && echo YES || echo NO)"
+                echo "DESC_AFTER=$(v4_mode_desc)"
+            """))
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            self.assertIn("UNINST=NO", res2.stdout)
+            self.assertIn("DESC_AFTER=zapret2 v3 (paws hold=500 sh=92 · iOS:split)", res2.stdout)
+
+    def test_v4_json_escaping_sysctl_zz_and_upgrade_order(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            inst_funcs = install_sh_sourcer(tmp)
+            v4_root = tmp / "v4"
+            gt_dir = tmp / "gt"; gt_dir.mkdir()
+            gt_cfg = gt_dir / "config.json"
+            gt_cfg.write_text(json.dumps({"version": "2.10.62", "mekofix": 'v4"\\bad'}), encoding="utf-8")
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            sc_log = tmp / "sc.log"
+            (bin_dir / "systemctl").write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env bash
+                echo "$*" >> "{sc_log}"
+                [ "$1" = "is-active" ] && exit 0
+                exit 0
+            """), encoding="utf-8")
+            (bin_dir / "systemctl").chmod(0o755)
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH" V4_ROOT="{v4_root}"
+                export GOTELEGRAM_DIR="{gt_dir}" GOTELEGRAM_CONFIG="{gt_cfg}"
+                source "{inst_funcs}"
+                _v4_paths
+                echo "DEFAULT_SYSCTL=$V4_SYSCTL_FILE"
+                V4_ZAPRET_VER='v1.0.7\\evil"x'
+                v4_status_json
+                _bot_action_dispatch_locked --action=mekofix-status --json
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            lines = [ln for ln in res.stdout.splitlines() if ln.strip()]
+            self.assertIn("DEFAULT_SYSCTL=/etc/sysctl.d/99-zz-gotelegram-zapret2.conf", lines[0])
+            j1 = json.loads(lines[1])
+            self.assertEqual(j1["version"], 'v1.0.7\\evil"x')
+            j2 = json.loads(lines[2])
+            self.assertEqual(j2["configured"], 'v4"\\bad')
+
+            # Verify v4_upgrade_if_needed calls daemon-reload BEFORE restart and tcp_rmem small value isn't raised
+            (v4_root / "bin").mkdir(parents=True, exist_ok=True)
+            v4_bin = v4_root / "bin" / "nfqws2"
+            v4_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"); v4_bin.chmod(0o755)
+            (v4_root / "etc").mkdir(parents=True, exist_ok=True)
+            (v4_root / "etc" / "zapret2.version").write_text("zapret2 v1.0.7\n", encoding="utf-8")
+            (v4_root / "etc" / "mtproto.conf").write_text("--qnum=201\n", encoding="utf-8")
+            (v4_root / "lua").mkdir(parents=True, exist_ok=True)
+            (v4_root / "lua" / "zapret-lib.lua").write_text("-- lib\n", encoding="utf-8")
+            (v4_root / "lua" / "zapret-antidpi.lua").write_text("-- adpi\n", encoding="utf-8")
+            (v4_root / "lua" / "mtproto.lua").write_text("-- lua\n", encoding="utf-8")
+            unit_dir = tmp / "unit"; unit_dir.mkdir()
+            sysctl_f = tmp / "zz-sys.conf"
+            mod_f = tmp / "mod.conf"
+            res3 = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH" V4_ROOT="{v4_root}"
+                export V4_SYSCTL_FILE_OVERRIDE="{sysctl_f}" V4_MODULES_FILE_OVERRIDE="{mod_f}"
+                export V4_DISABLE_VERIFY=1
+                source "{ROOT / 'lib' / 'mekofix_v4.sh'}"
+                _v4_require_root() {{ return 0; }}
+                _v4_paths() {{
+                    V4_BIN_DIR="{v4_root}/bin"; V4_BIN="{v4_root}/bin/nfqws2"; V4_RULES="{v4_root}/bin/v4-rules.sh"
+                    V4_LUA_DIR="{v4_root}/lua"; V4_LUA="{v4_root}/lua/mtproto.lua"
+                    V4_ETC_DIR="{v4_root}/etc"; V4_CONF="{v4_root}/etc/mtproto.conf"; V4_STATE="{v4_root}/etc/state.conf"
+                    V4_UNIT_DIR="{unit_dir}"; V4_UNIT="{unit_dir}/gotelegram-mekofix-v4.service"
+                    V4_LOG="{tmp}/v4.log"; V4_SYSCTL_FILE="{sysctl_f}"; V4_MODULES_FILE="{mod_f}"
+                }}
+                _v4_pinned_sha() {{ echo ""; }}
+                _v4_sha256() {{ echo ""; }}
+                _v4_pids() {{ echo "99999"; }}
+                _v4_validate_staged() {{ return 0; }}
+                _v4_rules_present() {{ return 0; }}
+                _v4_kernel_apply() {{ return 0; }}
+                v4_upgrade_if_needed 443
+            """))
+            self.assertEqual(res3.returncode, 0, res3.stdout + res3.stderr)
+            sc_lines = sc_log.read_text(encoding="utf-8").splitlines()
+            dr_idx = next(i for i, l in enumerate(sc_lines) if l == "daemon-reload")
+            rs_idx = next(i for i, l in enumerate(sc_lines) if l.startswith("restart "))
+            self.assertLess(dr_idx, rs_idx, sc_lines)
+
+            # Verify _v4_kernel_apply does NOT raise a 6MB tcp_rmem when only rmem_max > 16MB,
+            # and v4-rules.sh up caps tcp_rmem > 16MB
+            (bin_dir / "modprobe").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_dir / "modprobe").chmod(0o755)
+            (bin_dir / "nft").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_dir / "nft").chmod(0o755)
+            sys_kv = tmp / "sys_kv"
+            sys_kv.write_text(
+                "net.ipv4.tcp_tw_reuse=2\n"
+                "net.netfilter.nf_conntrack_acct=0\n"
+                "net.core.rmem_max=33554432\n"
+                "net.core.wmem_max=212992\n"
+                "net.ipv4.tcp_rmem=4096 131072 6291456\n"
+                "net.ipv4.tcp_wmem=4096 16384 4194304\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "sysctl").write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env python3
+                import sys
+                from pathlib import Path
+                p = Path({str(sys_kv)!r})
+                data = dict(l.split("=", 1) for l in p.read_text().splitlines() if "=" in l)
+                a = sys.argv[1:]
+                if a and a[0] == "-n":
+                    print(data.get(a[1], "")); sys.exit(0)
+                if a and a[0] == "-w" and "=" in a[1]:
+                    k, v = a[1].split("=", 1); data[k] = v
+                    p.write_text("\\n".join(f"{{kk}}={{vv}}" for kk, vv in data.items()) + "\\n")
+            """), encoding="utf-8")
+            (bin_dir / "sysctl").chmod(0o755)
+            sysctl_f2 = tmp / "zz2.conf"
+            mod_f2 = tmp / "mod2.conf"
+            res4 = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH" V4_ROOT="{tmp}/v4_k"
+                export V4_SYSCTL_FILE_OVERRIDE="{sysctl_f2}" V4_MODULES_FILE_OVERRIDE="{mod_f2}"
+                source "{ROOT / 'lib' / 'mekofix_v4.sh'}"
+                _v4_paths
+                _v4_kernel_apply
+                cat "{sysctl_f2}"
+                echo "===AFTER_CAP==="
+                cat "{sys_kv}"
+                sysctl -w "net.ipv4.tcp_rmem=4096 131072 33554432"
+                V4_BACKEND=nft _v4_write_rules_script 443
+                "$V4_RULES" up >/dev/null
+                echo "===AFTER_RULES_UP==="
+                cat "{sys_kv}"
+            """))
+            self.assertEqual(res4.returncode, 0, res4.stdout + res4.stderr)
+            self.assertNotIn("net.ipv4.tcp_rmem = 4096 131072 16777216", res4.stdout.split("===AFTER_CAP===")[0])
+            self.assertIn("net.ipv4.tcp_rmem=4096 131072 6291456", res4.stdout.split("===AFTER_CAP===")[1].split("===AFTER_RULES_UP===")[0])
+            self.assertIn("net.ipv4.tcp_rmem=4096 131072 16777216", res4.stdout.split("===AFTER_RULES_UP===")[1])
+
+    def test_v4_upgrade_from_v103_updates_to_v107_merges_excludes_and_rolls_back_on_fail(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            v4_root = tmp / "v4"
+            for sub in ("bin", "etc", "lua"):
+                (v4_root / sub).mkdir(parents=True)
+            unit_dir = tmp / "unit"
+            unit_dir.mkdir()
+            sysctl_f = tmp / "zz-sys.conf"
+            mod_f = tmp / "mod.conf"
+
+            bin_f = v4_root / "bin" / "nfqws2"
+            bin_f.write_text("OLD_V103_BIN", encoding="utf-8")
+            bin_f.chmod(0o755)
+            (v4_root / "etc" / "zapret2.version").write_text("zapret2 v1.0.3\n", encoding="utf-8")
+            (v4_root / "etc" / "mtproto.conf").write_text("--qnum=201\n", encoding="utf-8")
+            (v4_root / "lua" / "mtproto.lua").write_text("-- old\n", encoding="utf-8")
+            (v4_root / "lua" / "zapret-lib.lua").write_text("-- old-lib\n", encoding="utf-8")
+            (unit_dir / "gotelegram-mekofix-v4.service").write_text("[Unit]\nDescription=old\n", encoding="utf-8")
+            state_f = v4_root / "etc" / "state.conf"
+            state_f.write_text(textwrap.dedent("""\
+                V4_PORT='443'
+                V4_QNUM='201'
+                V4_BACKEND='nft'
+                V4_ZAPRET_VER='v1.0.3'
+                V4_EXCLUDE_IFACES='awg* wg* tun*'
+                V4_MODULE_VERSION='1.0'
+            """), encoding="utf-8")
+
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            sc_log = tmp / "sc.log"
+            (bin_dir / "systemctl").write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env bash
+                echo "$*" >> "{sc_log}"
+                exit 0
+            """), encoding="utf-8")
+            (bin_dir / "systemctl").chmod(0o755)
+
+            # Case 1: upgrade succeeds -> V4_ZAPRET_VER becomes v1.0.7, excludes merged, service restarted & verified
+            res_ok = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH" V4_ROOT="{v4_root}"
+                export V4_SYSCTL_FILE_OVERRIDE="{sysctl_f}" V4_MODULES_FILE_OVERRIDE="{mod_f}"
+                source "{ROOT / 'lib' / 'mekofix_v4.sh'}"
+                _v4_require_root() {{ return 0; }}
+                _v4_paths() {{
+                    V4_BIN_DIR="{v4_root}/bin"; V4_BIN="{v4_root}/bin/nfqws2"; V4_RULES="{v4_root}/bin/v4-rules.sh"
+                    V4_LUA_DIR="{v4_root}/lua"; V4_LUA="{v4_root}/lua/mtproto.lua"
+                    V4_ETC_DIR="{v4_root}/etc"; V4_CONF="{v4_root}/etc/mtproto.conf"; V4_STATE="{v4_root}/etc/state.conf"
+                    V4_UNIT_DIR="{unit_dir}"; V4_UNIT="{unit_dir}/gotelegram-mekofix-v4.service"
+                    V4_LOG="{tmp}/v4.log"; V4_SYSCTL_FILE="{sysctl_f}"; V4_MODULES_FILE="{mod_f}"
+                }}
+                _v4_download_bundle() {{
+                    printf 'NEW_V107_BIN' > "$V4_BIN"; chmod 755 "$V4_BIN"
+                    printf 'zapret2 %s\\n' "$V4_ZAPRET_VER" > "$V4_ETC_DIR/zapret2.version"
+                    V4_BIN_SHA="4bb2634f"
+                    return 0
+                }}
+                _v4_pids() {{ echo "88888"; }}
+                _v4_validate_staged() {{ return 0; }}
+                _v4_rules_present() {{ return 0; }}
+                _v4_kernel_apply() {{ return 0; }}
+                v4_upgrade_if_needed 443
+            """))
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            self.assertEqual(bin_f.read_text(encoding="utf-8"), "NEW_V107_BIN")
+            self.assertIn("zapret2 v1.0.7", (v4_root / "etc" / "zapret2.version").read_text(encoding="utf-8"))
+            new_state = state_f.read_text(encoding="utf-8")
+            self.assertIn("V4_ZAPRET_VER='v1.0.7'", new_state)
+            self.assertIn("V4_PROFILE='v3'", new_state)
+            self.assertIn("kawg*", new_state)
+            self.assertIn("kgw-*", new_state)
+            self.assertIn("ppp*", new_state)
+            rules_txt = (v4_root / "bin" / "v4-rules.sh").read_text(encoding="utf-8")
+            self.assertIn("fib daddr type != local return", rules_txt)
+            self.assertIn("fib saddr type != local return", rules_txt)
+
+            # Case 2: upgrade from v1.0.3 where new v1.0.7 fails post-restart active check -> must fail & rollback
+            bin_f.write_text("OLD_V103_BIN", encoding="utf-8")
+            (v4_root / "etc" / "zapret2.version").write_text("zapret2 v1.0.3\n", encoding="utf-8")
+            (unit_dir / "gotelegram-mekofix-v4.service").write_text("[Unit]\nDescription=old\n", encoding="utf-8")
+            state_f.write_text(textwrap.dedent("""\
+                V4_PORT='443'
+                V4_QNUM='201'
+                V4_BACKEND='nft'
+                V4_ZAPRET_VER='v1.0.3'
+                V4_EXCLUDE_IFACES='awg* wg* tun*'
+                V4_MODULE_VERSION='1.0'
+            """), encoding="utf-8")
+            res_fail = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH" V4_ROOT="{v4_root}"
+                export V4_SYSCTL_FILE_OVERRIDE="{sysctl_f}" V4_MODULES_FILE_OVERRIDE="{mod_f}"
+                source "{ROOT / 'lib' / 'mekofix_v4.sh'}"
+                _v4_require_root() {{ return 0; }}
+                _v4_paths() {{
+                    V4_BIN_DIR="{v4_root}/bin"; V4_BIN="{v4_root}/bin/nfqws2"; V4_RULES="{v4_root}/bin/v4-rules.sh"
+                    V4_LUA_DIR="{v4_root}/lua"; V4_LUA="{v4_root}/lua/mtproto.lua"
+                    V4_ETC_DIR="{v4_root}/etc"; V4_CONF="{v4_root}/etc/mtproto.conf"; V4_STATE="{v4_root}/etc/state.conf"
+                    V4_UNIT_DIR="{unit_dir}"; V4_UNIT="{unit_dir}/gotelegram-mekofix-v4.service"
+                    V4_LOG="{tmp}/v4.log"; V4_SYSCTL_FILE="{sysctl_f}"; V4_MODULES_FILE="{mod_f}"
+                }}
+                _v4_download_bundle() {{
+                    printf 'BROKEN_V107_BIN' > "$V4_BIN"; chmod 755 "$V4_BIN"
+                    printf 'zapret2 %s\\n' "$V4_ZAPRET_VER" > "$V4_ETC_DIR/zapret2.version"
+                    return 0
+                }}
+                _v4_pids() {{
+                    if [ "$(cat "$V4_BIN" 2>/dev/null)" = "BROKEN_V107_BIN" ]; then
+                        echo ""
+                    else
+                        echo "77777"
+                    fi
+                }}
+                _v4_validate_staged() {{ return 0; }}
+                _v4_rules_present() {{ return 0; }}
+                _v4_kernel_apply() {{ return 0; }}
+                v4_upgrade_if_needed 443
+            """))
+            self.assertNotEqual(res_fail.returncode, 0, res_fail.stdout + res_fail.stderr)
+            self.assertEqual(bin_f.read_text(encoding="utf-8"), "OLD_V103_BIN")
+            self.assertIn("zapret2 v1.0.3", (v4_root / "etc" / "zapret2.version").read_text(encoding="utf-8"))
+            self.assertIn("V4_ZAPRET_VER='v1.0.3'", state_f.read_text(encoding="utf-8"))
+            self.assertIn("Description=old", (unit_dir / "gotelegram-mekofix-v4.service").read_text(encoding="utf-8"))
+
+    def test_shared443_public_port_links_and_web_guards(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            inst_funcs = install_sh_sourcer(tmp)
+            gt_dir = tmp / "opt" / "gotelegram"
+            gt_dir.mkdir(parents=True)
+            gt_cfg = gt_dir / "config.json"
+            gt_cfg.write_text(
+                json.dumps({
+                    "mode": "pro",
+                    "domain": "example.com",
+                    "port": 443,
+                    "secret": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "web_enabled": False,
+                }),
+                encoding="utf-8",
+            )
+            etc = tmp / "etc" / "telemt"
+            etc.mkdir(parents=True)
+            telemt_cfg = etc / "config.toml"
+            telemt_cfg.write_text(textwrap.dedent("""\
+                [general.links]
+                public_port = 443
+
+                [server]
+                port = 7443
+
+                [[server.listeners]]
+                ip = "127.0.0.1"
+                port = 7443
+
+                [censorship]
+                tls_domain = "example.com"
+                mask_port = 8443
+
+                [access.users]
+                main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            """), encoding="utf-8")
+            s443_cfg = gt_dir / "shared-443.json"
+            s443_cfg.write_text(json.dumps({"enabled": True, "public_port": 443, "telemt_target": "127.0.0.1:7443"}), encoding="utf-8")
+            s443_stream = tmp / "shared443.conf"
+            s443_stream.write_text("# stream\n", encoding="utf-8")
+            le_dir = tmp / "le" / "example.com"
+            le_dir.mkdir(parents=True)
+            (le_dir / "fullchain.pem").write_text("cert\n", encoding="utf-8")
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "telemt").write_text("#!/usr/bin/env bash\necho 'telemt 3.5.17'\n", encoding="utf-8")
+            (bin_dir / "telemt").chmod(0o755)
+            (bin_dir / "qrencode").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_dir / "qrencode").chmod(0o755)
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export GOTELEGRAM_DIR="{gt_dir}" GOTELEGRAM_CONFIG="{gt_cfg}"
+                export TELEMT_CONFIG="{telemt_cfg}" TELEMT_BIN="{bin_dir}/telemt"
+                export SHARED443_CONFIG="{s443_cfg}" SHARED443_STREAM_CONF="{s443_stream}"
+                source "{inst_funcs}"
+                get_server_ip() {{ echo "203.0.113.10"; }}
+                telemt_status() {{ echo "running"; }}
+                echo "===LINK==="; menu_link
+                echo "===SHARE==="; menu_share
+                echo "===INFO==="; show_proxy_info "$TELEMT_CONFIG"
+                echo "===USERS==="; users_link "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                echo "===BLOCKER==="; web_blocker
+                echo "===HOST==="
+                if web_set_host "www.example.com" 2>&1; then echo "UNEXPECTED_OK"; else echo "HOST_BLOCKED"; fi
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertNotIn("port=7443", res.stdout)
+            self.assertIn("port=443", res.stdout)
+            self.assertIn("===BLOCKER===\nneed_no_shared443", res.stdout)
+            self.assertIn("HOST_BLOCKED", res.stdout)
+
+    def test_bot_save_telemt_users_preserves_foreign_keys_and_fsyncs(self):
+        bot_src = (ROOT / "gotelegram-bot" / "bot.py").read_text(encoding="utf-8")
+        self.assertIn('"need_no_shared443"', bot_src[bot_src.index("_WEB_HOST_BLOCKERS"):bot_src.index("_WEB_HOST_BLOCKERS") + 150])
+        self.assertIn("os.fsync(f.fileno())", bot_src[bot_src.index("def save_telemt_users("):bot_src.index("def save_telemt_users(") + 2500])
+        app_src = (ROOT / "admin-web" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('"need_no_shared443"', app_src[app_src.index("WEB_HOST_BLOCKERS"):app_src.index("WEB_HOST_BLOCKERS") + 150])
+
+        with tempfile.TemporaryDirectory() as raw:
+            cfg = Path(raw) / "config.toml"
+            cfg.write_text(textwrap.dedent("""\
+                [access.users]
+                main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                "manual+1" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+                [[web.vhosts]]
+                host = "web.example.com"
+            """), encoding="utf-8")
+            errs: list[str] = []
+            ns: dict[str, object] = {
+                "os": os,
+                "re": re,
+                "json": json,
+                "TELEMT_CONFIG": str(cfg),
+                "_TELEMT_RESTART_REQUIRED": False,
+                "_USER_NAME_RE": re.compile(r"^(?=.*[A-Za-z0-9])[A-Za-z0-9_.-]{1,48}$"),
+                "logger": type("L", (), {"error": lambda self, *a: errs.append(str(a))})(),
+            }
+            from typing import Any, Dict, List
+            ns.update({"Any": Any, "Dict": Dict, "List": List})
+            exec(
+                bot_src[bot_src.index("def quote_toml_key("):bot_src.index("def save_toml_int_table(")],
+                ns,
+            )
+            exec(
+                bot_src[bot_src.index("def _parse_toml_key("):bot_src.index("async def _telemt_deferred_restart(")],
+                ns,
+            )
+            users = {"main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bob": "cccccccccccccccccccccccccccccccc"}
+            self.assertTrue(ns["save_telemt_users"](users), errs)
+            written = cfg.read_text(encoding="utf-8")
+            self.assertEqual(written.count('"manual+1"'), 2, written)
+            self.assertIn('user = "manual+1"', written)
+            self.assertIn('user = "bob"', written)
+
+    def test_no_forbidden_wording_in_user_strings_and_v4_code(self):
+        # Enforce feedback_no_bypass_wording.md on all touched files & translations
+        forbidden = re.compile(
+            r"(\u043e\u0431\u0445\u043e\u0434\s+\u0431\u043b\u043e\u043a\u0438\u0440\u043e\u0432"
+            r"|\u043e\u0431\u043e\u0439\u0442\u0438\s+\u0431\u043b\u043e\u043a\u0438\u0440\u043e\u0432"
+            r"|\u0440\u0430\u0437\u0431\u043b\u043e\u043a\u0438\u0440"
+            r"|bypass\s+censorship"
+            r"|\u0442\u0441\u043f\u0443"
+            r"|\b\u0440\u043a\u043d\b)",
+            re.IGNORECASE | re.UNICODE,
+        )
+        targets = [
+            ROOT / "install.sh",
+            ROOT / "lib" / "mekofix_v4.sh",
+            ROOT / "lib" / "telemt_config.sh",
+            ROOT / "lib" / "website.sh",
+            ROOT / "lib" / "lang" / "ru.sh",
+            ROOT / "lib" / "lang" / "en.sh",
+            ROOT / "gotelegram-bot" / "bot.py",
+            ROOT / "gotelegram-bot" / "lang" / "ru.json",
+            ROOT / "gotelegram-bot" / "lang" / "en.json",
+            ROOT / "admin-web" / "server.py",
+            ROOT / "admin-web" / "static" / "app.js",
+        ]
+        hits = []
+        for path in targets:
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if forbidden.search(line):
+                    hits.append(f"{path.name}:{lineno}: {line.strip()[:120]}")
+        self.assertEqual(hits, [], "\n".join(hits))
+
+
+if __name__ == "__main__":
+    unittest.main()

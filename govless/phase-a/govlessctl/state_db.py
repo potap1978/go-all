@@ -60,6 +60,10 @@ SCHEMA = [
         expected_string TEXT NOT NULL,
         expires_at INTEGER NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS govless_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT
+    )""",
 ]
 
 
@@ -296,3 +300,24 @@ class StateDB:
             self.conn.close()
         except Exception:
             pass
+
+    def reopen(self) -> None:
+        self.close()
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        try:
+            import grp
+            gid = grp.getgrnam("govless").gr_gid
+            for f in (self.path, self.path + "-wal", self.path + "-shm"):
+                if os.path.exists(f):
+                    try:
+                        os.chown(f, -1, gid)
+                    except (PermissionError, OSError):
+                        pass
+                    try:
+                        os.chmod(f, 0o660)
+                    except (PermissionError, OSError):
+                        pass
+        except (KeyError, ImportError):
+            pass
+        self.conn = _connect(self.path)
+        self._init_schema()

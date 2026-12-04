@@ -274,6 +274,7 @@ const i18n = {
     lightTheme: "Light",
     darkTheme: "Dark",
     configMode: "Mode",
+    configProtection: "Stability mode",
     configDomain: "Domain",
     configSiteStatus: "Site check",
     configTemplate: "Template",
@@ -568,6 +569,7 @@ const i18n = {
     lightTheme: "Светлая",
     darkTheme: "Тёмная",
     configMode: "Режим",
+    configProtection: "Режим стабильности",
     configDomain: "Домен",
     configSiteStatus: "Проверка сайта",
     configTemplate: "Шаблон",
@@ -1204,7 +1206,7 @@ const WEB_CARRIERS = ["https", "websocket", "https-lanes", "websocket-lanes"];
 const WEB_HOST_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+(?![0-9]+$)[a-z0-9-]{2,63}$/;
 // Имя бесполезно без Pro-домена и сертификата, без ядра с WEB и без публичного
 // IPv4: install.sh откажет или выпустит сертификат впустую
-const WEB_HOST_BLOCKERS = ["need_pro", "need_cert", "need_core", "need_addr"];
+const WEB_HOST_BLOCKERS = ["need_pro", "need_cert", "need_core", "need_addr", "need_no_shared443"];
 // web-host на сервере ждёт до 420 с (два certbot, перестройка, откат) — браузер дольше
 const WEB_HOST_CLIENT_TIMEOUT_MS = 450000;
 
@@ -2280,11 +2282,28 @@ function renderEvents() {
   `).join("");
 }
 
+function protectionSummaryText(overview) {
+  const mk = overview?.mekofix || {};
+  const cfg = overview?.config || {};
+  const conf = String(mk.configured || cfg.mekofix || "").toLowerCase();
+  if (mk.v4_active || conf === "v4") {
+    const prof = mk.v4_profile || "v3";
+    const ios = mk.v4_ios || "split";
+    const st = mk.v4_active ? "" : (state.lang === "ru" ? " (остановлен)" : " (stopped)");
+    return `MEKO V4 (zapret2 · ${prof} · iOS:${ios})${st}`;
+  }
+  if (conf === "v3" || conf === "v2") return `MEKO ${conf.toUpperCase()}`;
+  const pid = String(mk.preset_id || cfg.preset_id || "4");
+  const names = { "1": "reanim·firefox", "2": "reanim·chrome", "4": "MEKO style" };
+  return names[pid] || `Preset #${pid}`;
+}
+
 function renderConfig() {
   const cfg = state.overview?.config || {};
   const site = state.overview?.site_status || {};
   const items = [
     [t("configMode"), cfg.mode || "--"],
+    [t("configProtection"), protectionSummaryText(state.overview)],
     [t("configDomain"), cfg.domain || cfg.mask_host || "--"],
     [t("configSiteStatus"), siteStatusText(site)],
     [t("configTemplate"), cfg.template_id || cfg.template || "--"],

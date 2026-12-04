@@ -235,7 +235,9 @@ _logb_docker_trim() {
 
 # ── Слой 1: объявленные потолки ──────────────────────────────────────────────
 logb_apply_journald() {
-    local jd="/etc/systemd/journald.conf.d/99-goamnezia.conf"
+    # Каталог — GOAMNEZIA_JOURNALD_DIR (проверки); откат по ключу убирает его, если создала установка (Н-19).
+    local jdir="${GOAMNEZIA_JOURNALD_DIR:-/etc/systemd/journald.conf.d}"
+    local jd="$jdir/99-goamnezia.conf"
     # SystemMaxUse — жёсткий потолок на активные+архивные вместе.
     # SystemMaxFileSize — ротация по размеру, не по дате: всплеск режется сразу.
     # SystemKeepFree — главная защита: journald отступает, не добивая раздел.
@@ -250,7 +252,7 @@ MaxFileSec=1day
 RateLimitIntervalSec=30s
 RateLimitBurst=5000"
     if [ ! -f "$jd" ] || [ "$(cat "$jd" 2>/dev/null)" != "$want" ]; then
-        mkdir -p /etc/systemd/journald.conf.d 2>/dev/null
+        mkdir -p "$jdir" 2>/dev/null
         { printf '%s\n' "$want" > "$jd"; } 2>/dev/null || return 1
         systemctl restart systemd-journald 2>/dev/null || true
         journalctl --vacuum-size="${LOGB_COMPONENT_MB}M" >/dev/null 2>&1 || true

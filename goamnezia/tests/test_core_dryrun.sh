@@ -192,6 +192,25 @@ run amnezia_profile_install awg3 40001
 check "profile-install awg3 (3.1): rc=0, line=3.1" '[ "$rc" = 0 ] && [ "$(jq -r .line <<<"$out")" = 3.1 ]' "$(errs)"
 check "awg3: HeaderProtectionKey в серверном конфиге" 'grep -q "^HeaderProtectionKey = " "$STATE_DIR/amnezia-awg3/awg0.conf"'
 
+# G6 (HPK-ARGV-01, класс): HeaderProtectionKey профиля 3.1 не уходит в argv jq (/proc/<pid>/cmdline видит любой
+# пользователь машины) — ни при смене параметра, ни при перевыпуске: оба пишут полный набор params через
+# ga_config_merge. Подставной jq впереди PATH пишет свои аргументы в журнал; ключи — до и после каждого шага.
+G6BIN="$TMP/g6bin"; G6LOG="$TMP/g6-jq.log"; mkdir -p "$G6BIN"; : >"$G6LOG"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexec "%s" "$@"\n' "$G6LOG" "$(command -v jq)" >"$G6BIN/jq"
+chmod +x "$G6BIN/jq"
+G6_HPK=()
+g6_hpk() { local v; v=$(ga_config_get .profiles.awg3.params.HeaderProtectionKey); [ -n "$v" ] && G6_HPK+=("$v"); }
+g6_clean() { local v; [ -s "$G6LOG" ] && [ "${#G6_HPK[@]}" -ge 3 ] || return 1
+    for v in "${G6_HPK[@]}"; do grep -qF -- "$v" "$G6LOG" && return 1; done; return 0; }
+g6_hpk
+PATH="$G6BIN:$PATH" run amnezia_profile_set_param awg3 Jc 5
+g6_rc1=$rc; g6_hpk
+PATH="$G6BIN:$PATH" run amnezia_profile_regen awg3
+g6_rc2=$rc; g6_hpk
+check "G6: смена параметра и перевыпуск awg3 — rc 0, HeaderProtectionKey (прежний и новый) не в аргументах jq" \
+    '[ "$g6_rc1" = 0 ] && [ "$g6_rc2" = 0 ] && g6_clean' \
+    "rc=$g6_rc1/$g6_rc2 ключей=${#G6_HPK[@]} вызовов jq=$(wc -l <"$G6LOG") с ключом=$(for v in "${G6_HPK[@]}"; do grep -cF -- "$v" "$G6LOG"; done | tr '\n' ' ') $(errs | tail -n 2)"
+
 run amnezia_profile_install awg1 40001
 check "порт 40001 занят профилем awg3 → ошибка port_busy, stdout пуст" '[ "$rc" != 0 ] && [ "$GA_ERR_CODE" = port_busy ] && [ -z "$out" ]' "rc=$rc code=$GA_ERR_CODE"
 check "код ошибки продублирован в GA_LAST_ERROR_CODE (common.sh)" '[ "$GA_LAST_ERROR_CODE" = port_busy ]' "last=$GA_LAST_ERROR_CODE"
@@ -2394,6 +2413,17 @@ check "SR-36 запомненное зеркало не сработало → �
     "log=$(tr '\n' ' ' <"$sr36_log") rc=$rc code=$GA_LAST_ERROR_CODE"
 eval "$_sr36_build"
 rm -rf "$sr36_dir" "$sr36_log"
+# Н-21: метка продукта после FROM — строка зеркала встаёт за ней (слой зеркала тоже несёт метку).
+n21_df="$TMP/n21.Dockerfile"
+printf 'FROM alpine:3.19\nLABEL goamnezia.build="1"\nRUN apk add --no-cache iptables\n' >"$n21_df"
+ga_amn_dockerfile_mirror "$n21_df" https://mirror.example.org/alpine
+check "Н-21: строка зеркала Alpine — после метки продукта, до первого RUN" \
+    '[ "$(sed -n 2p "$n21_df")" = "LABEL goamnezia.build=\"1\"" ] && sed -n 3p "$n21_df" | grep -q goamnezia-apk-mirror && sed -n 4p "$n21_df" | grep -q "^RUN apk"' \
+    "$(tr '\n' '|' <"$n21_df")"
+ga_amn_dockerfile_mirror "$n21_df" ""
+check "Н-21: пустое зеркало — строки зеркала нет, метка на месте" \
+    '! grep -q goamnezia-apk-mirror "$n21_df" && [ "$(sed -n 2p "$n21_df")" = "LABEL goamnezia.build=\"1\"" ]' "$(tr '\n' '|' <"$n21_df")"
+rm -f "$n21_df"
 
 # ── SR-45: вписанный адрес после переезда и после восстановления ──────────────────────────────────
 section "SR-45: вписанный IP — свой снимается при переезде, намеренно чужой остаётся"

@@ -150,6 +150,7 @@ try:
 finally:
     conn.close()
 PYEOF
+    systemctl reset-failed x-ui 2>/dev/null || true
     systemctl restart x-ui 2>/dev/null || true
 }
 
@@ -161,9 +162,9 @@ mode_switch_ensure_sub_server() {
     # Idempotent — preserves existing port/path if already set in config.
     configure_sub_server "$mode" "$domain" 2>/dev/null || {
         # Minimal fallback if helper unavailable
-        sqlite3 /etc/x-ui/x-ui.db \
+        sqlite3 -init /dev/null -batch /etc/x-ui/x-ui.db \
             "DELETE FROM settings WHERE key='subEnable'; INSERT INTO settings(key, value) VALUES ('subEnable', 'true');" \
-            2>/dev/null || true
+            >/dev/null 2>&1 || true
     }
 }
 
@@ -248,6 +249,7 @@ switch_mode() {
         fi
         if [ -z "$target_domain" ] || ! valid_domain "$target_domain"; then
             log_error "$(tf ms_bad_domain "$target_domain")"
+            [ -n "$nginx_snapshot" ] && rm -f "$nginx_snapshot" 2>/dev/null
             return 1
         fi
 
@@ -255,6 +257,7 @@ switch_mode() {
         check_dns "$target_domain" "$server_ip" || {
             dns_wait_or_choose "$target_domain" "$server_ip" || {
                 log_info "$(t ms_cancelled)"
+                [ -n "$nginx_snapshot" ] && rm -f "$nginx_snapshot" 2>/dev/null
                 return 0
             }
         }
@@ -264,10 +267,19 @@ switch_mode() {
 
         if [ ! -f "$cert_file" ]; then
             log_info "$(t ms_cert_obtaining)"
-            install_nginx          || return 1
-            install_certbot        || return 1
+            install_nginx          || { [ -n "$nginx_snapshot" ] && rm -f "$nginx_snapshot" 2>/dev/null; return 1; }
+            install_certbot        || { [ -n "$nginx_snapshot" ] && rm -f "$nginx_snapshot" 2>/dev/null; return 1; }
             deploy_stub_site
-            obtain_ssl_certificate "$target_domain" "$target_email" || return 1
+            if ! obtain_ssl_certificate "$target_domain" "$target_email"; then
+                if [ -n "$nginx_snapshot" ] && [ -s "$nginx_snapshot" ]; then
+                    cp -a "$nginx_snapshot" "$NGINX_SITE_CONF" 2>/dev/null || true
+                    ln -sf "$NGINX_SITE_CONF" "$NGINX_SITE_LINK" 2>/dev/null || true
+                    rm -f "$nginx_snapshot"
+                    nginx -t >/dev/null 2>&1 && { systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true; }
+                fi
+                [ -n "$nginx_snapshot" ] && rm -f "$nginx_snapshot" 2>/dev/null
+                return 1
+            fi
             generate_nginx_pro_config "$target_domain"
             setup_ssl_auto_renewal
         else
@@ -289,7 +301,7 @@ switch_mode() {
         export REALITY_PRIVATE_KEY REALITY_PUBLIC_KEY
         if [ -z "$REALITY_PRIVATE_KEY" ] || [ -z "$REALITY_PUBLIC_KEY" ]; then
             log_info "$(t ms_reality_keys_gen)"
-            generate_reality_keypair || return 1
+            generate_reality_keypair || { [ -n "$nginx_snapshot" ] && rm -f "$nginx_snapshot" 2>/dev/null; return 1; }
             config_set "reality_private_key" "$REALITY_PRIVATE_KEY"
             config_set "reality_public_key"  "$REALITY_PUBLIC_KEY"
         fi
@@ -299,7 +311,7 @@ switch_mode() {
 
     # ── 4. Tear down old inbound ────────────────────────────────────────
     log_info "$(tf ms_delete_inbound "${inbound_id}")"
-    api_delete_inbound "$inbound_id" || return 1
+    api_delete_inbound "$inbound_id" || { [ -n "$nginx_snapshot" ] && rm -f "$nginx_snapshot" 2>/dev/null; return 1; }
 
     # ── 5. Create new inbound with the SAME clients ─────────────────────
     log_info "$(tf ms_create_inbound "${target_mode}" "${XUI_TRANSPORT}")"
@@ -338,6 +350,7 @@ switch_mode() {
             # Agent smoke 2026-05-25: rollback restores DB but xray runtime
             # config can briefly drift until next x-ui restart. Belt-and-
             # braces — explicit restart so the served config matches DB.
+            systemctl reset-failed x-ui 2>/dev/null || true
             systemctl restart x-ui 2>/dev/null || log_warning "$(t ms_rollback_restart_fail)"
             sleep 2
             log_warning "$(t ms_rollback_ok)"
@@ -348,33 +361,50 @@ switch_mode() {
     fi
 
     [ -n "$nginx_snapshot" ] && rm -f "$nginx_snapshot" 2>/dev/null
+    # Pro -> Lite: replace the Pro nginx vhost (which wired govless-webapp.conf
+    # /api/rpc behind Xray's :443 fallback) with the plain Lite stub so /api/rpc
+    # is never left exposed over cleartext HTTP :80.
+    if [ "$target_mode" = "lite" ] && [ -f "$NGINX_SITE_CONF" ] && command -v nginx >/dev/null 2>&1; then
+        generate_nginx_lite_config >/dev/null 2>&1 || true
+        nginx -t >/dev/null 2>&1 && { systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true; }
+    fi
 
-    # ── 6. Enable subscription server (idempotent) ──────────────────────
-    mode_switch_ensure_sub_server "$target_mode" "$target_domain"
-
-    # ── 7. Restart x-ui to load fresh inbound ───────────────────────────
-    systemctl restart x-ui
-    sleep 3
-
-    # ── 8. Persist new state ────────────────────────────────────────────
+    # ── 6. Persist new state + subscription server + panel TLS ──────────
+    # Persist mode/domain BEFORE configure_panel_tls so configure_sub_server
+    # sees the target mode/domain, and restart x-ui ONCE (with reset-failed so
+    # rapid install -> switch -> switch never trips systemd StartLimitBurst).
     config_set "mode" "$target_mode"
     config_set "transport" "$XUI_TRANSPORT"
     config_set "fingerprint" "$XUI_FP"
+    local _tls_restarted=false
     if [ "$target_mode" = "pro" ]; then
         config_set "domain" "$target_domain"
         [ -n "$target_email" ] && config_set "email" "$target_email"
+        mode_switch_ensure_sub_server "$target_mode" "$target_domain"
         # Re-point the panel at the domain LE cert so it is reachable at
         # https://<domain>:<port> with a valid certificate (was: IP self-signed).
-        configure_panel_tls "${LANG_CODE:-en}" "$server_ip" "$target_domain" \
-            || log_warning "$(t panel_tls_domain_warn)"
+        if configure_panel_tls "${LANG_CODE:-en}" "$server_ip" "$target_domain"; then
+            _tls_restarted=true
+        else
+            log_warning "$(t panel_tls_domain_warn)"
+        fi
     else
+        mode_switch_ensure_sub_server "$target_mode" ""
         # pro -> lite: reset the panel back to the IP self-signed cert so the
         # shown https://<IP>:<port> URL matches the cert (empty domain arg forces
         # the IP branch); otherwise the panel keeps the domain cert and a browser
         # shows a name-mismatch on the IP URL.
-        configure_panel_tls "${LANG_CODE:-en}" "$server_ip" "" \
-            || log_warning "$(t panel_tls_ip_warn)"
+        if configure_panel_tls "${LANG_CODE:-en}" "$server_ip" ""; then
+            _tls_restarted=true
+        else
+            log_warning "$(t panel_tls_ip_warn)"
+        fi
     fi
+    if ! $_tls_restarted; then
+        systemctl reset-failed x-ui 2>/dev/null || true
+        systemctl restart x-ui
+    fi
+    sleep 2
     # Rebuild /root/.govless_credentials so MODE= and the panel URL host
     # (domain for pro, IP for lite) match the new mode.
     if declare -F save_credentials >/dev/null 2>&1; then
@@ -385,6 +415,17 @@ switch_mode() {
         else
             echo "MODE=${target_mode}" >> /root/.govless_credentials
         fi
+    fi
+
+    # Reconcile Phase-A control-plane units & nginx snippet for the new mode
+    # (Lite uses cloudflared + webapp-frontend; Pro uses nginx snippet).
+    if declare -F _bot_installed >/dev/null 2>&1 && _bot_installed; then
+        if [ "$target_mode" = "pro" ]; then
+            systemctl disable --now cloudflared-quick.service cloudflared-url.path tunnel-health.timer webapp-frontend.service >/dev/null 2>&1 || true
+        fi
+        declare -F bot_install_phasea >/dev/null 2>&1 && bot_install_phasea >/dev/null 2>&1 || true
+    else
+        systemctl try-restart govlessctl 2>/dev/null || true
     fi
 
     # ── 9. Regenerate VLESS links file (for showing to the user) ────────

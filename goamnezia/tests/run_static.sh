@@ -298,6 +298,7 @@ job_weight() {
         e2e:tests/test_kmodb_dryrun.sh)      echo 60 ;;
         e2e:tests/test_params_dryrun.sh)     echo 40 ;;
         e2e:tests/test_update_dryrun.sh)    echo 75 ;;
+        e2e:tests/test_key_install_dryrun.sh) echo 45 ;;
         unit:test_mcp|unit:test_mcp_http|unit:test_awgkeys) echo 3 ;;
         unit:*|check:*|selftest)            echo 1 ;;
         *)                                  echo 20 ;;
@@ -483,7 +484,8 @@ E2E="tests/test_core_dryrun.sh tests/test_actions_dryrun.sh tests/test_website_d
      tests/test_pages_dryrun.sh tests/test_mirror_dryrun.sh tests/test_update_dryrun.sh tests/test_lazy_dryrun.sh
      tests/test_panel_key_dryrun.sh tests/test_neighbours_dryrun.sh tests/test_subs_dryrun.sh tests/test_short_dryrun.sh
      tests/test_kmod_dryrun.sh tests/test_s4fix_dryrun.sh tests/test_kmodb_dryrun.sh tests/test_params_dryrun.sh
-     tests/test_dupline_dryrun.sh tests/test_critics_fix_dryrun.sh"
+     tests/test_dupline_dryrun.sh tests/test_critics_fix_dryrun.sh tests/test_key_install_dryrun.sh
+     tests/test_key_user_dryrun.sh"
 
 [ "$HAVE_SC" = 1 ] && job_add shellcheck
 UNIT=()

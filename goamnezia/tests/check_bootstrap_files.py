@@ -98,6 +98,8 @@ listed = set(files) | set(optional)
 # ── 2. каждый файл репозитория перечислен ────────────────────────────────────
 # Каталоги продукта: их содержимое едет на сервер целиком.
 PRODUCT_DIRS = ['lib', 'goamnezia-bot', 'goamnezia-mcp', 'admin-web']
+# gopack.json и gopack.sha256 (манифест компонента goInstaller, tools/gopack.py) здесь не пропускаются: загрузчик
+# кладёт их в каталог установки (FILES_OPTIONAL), goinstall --install-key caps читает оттуда caps (Н-73).
 SKIP_NAMES = {'bootstrap.sh'}
 SKIP_DIR_PARTS = {'__pycache__', 'venv', '.venv', 'node_modules'}
 # Каталоги, которые живут ТОЛЬКО в репозитории и на сервер не возятся.

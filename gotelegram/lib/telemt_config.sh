@@ -120,19 +120,61 @@ web_vhost_host() {
         "${1:-${TELEMT_CONFIG:-/etc/telemt/config.toml}}" 2>/dev/null
 }
 
+# Проверка, что строка — публичный IPv4 (не приватный/CGNAT/loopback/link-local)
+_telemt_is_public_ipv4() {
+    local ip="${1:-}"
+    if type _ip_is_public4 >/dev/null 2>&1; then
+        _ip_is_public4 "$ip"
+        return $?
+    fi
+    local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' a b c
+    [[ "$ip" =~ ^${o}\.${o}\.${o}\.${o}$ ]] || return 1
+    a="${BASH_REMATCH[1]}"; b="${BASH_REMATCH[2]}"; c="${BASH_REMATCH[3]}"
+    case "$a" in 0|10|127) return 1 ;; esac
+    [ "$a" -ge 224 ] && return 1
+    [ "$a" = 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ] && return 1
+    [ "$a" = 169 ] && [ "$b" = 254 ] && return 1
+    [ "$a" = 172 ] && [ "$b" -ge 16 ] && [ "$b" -le 31 ] && return 1
+    [ "$a" = 192 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && return 1
+    [ "$a" = 192 ] && [ "$b" = 168 ] && return 1
+    [ "$a" = 198 ] && { [ "$b" = 18 ] || [ "$b" = 19 ]; } && return 1
+    return 0
+}
+
+# Для VPS за 1:1 NAT (AWS/Oracle/VK/Yandex): если исходящий локальный адрес
+# серый/CGNAT, а публичный IPv4 известен, задаём general.middle_proxy_nat_ip,
+# чтобы ME handshake не падал с "ME NAT source observation is unavailable or expired"
+# при блокировке STUN. На серверах с белым IP на интерфейсе возвращает 1 (не нужно).
+_telemt_detect_nat_ip() {
+    if [ -n "${TELEMT_NAT_IP:-}" ]; then
+        _telemt_is_public_ipv4 "$TELEMT_NAT_IP" && { printf '%s\n' "$TELEMT_NAT_IP"; return 0; }
+        return 1
+    fi
+    local local_src="" pub_ip=""
+    local_src=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oE 'src [0-9.]+' | awk '{print $2}' | head -1)
+    [ -n "$local_src" ] || return 1
+    _telemt_is_public_ipv4 "$local_src" && return 1
+    case "$local_src" in
+        10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) ;;
+        *) return 1 ;;
+    esac
+    type get_server_ip >/dev/null 2>&1 || return 1
+    pub_ip=$(get_server_ip 2>/dev/null || echo "")
+    _telemt_is_public_ipv4 "$pub_ip" || return 1
+    [ "$pub_ip" != "$local_src" ] || return 1
+    printf '%s\n' "$pub_ip"
+}
+
 # Публичный адрес vhost: ядро использует его как ключ внутреннего tuple relay и
 # требует конкретный IP с портом 443. Берём адрес, с которого машина ходит
 # наружу, — без обращения к внешним сервисам.
 telemt_web_public_addr() {
     local ip
-    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oE 'src [0-9.]+' | awk '{print $2}')
-    # За NAT (облака с приватным адресом на интерфейсе) src — приватный; ядру
-    # нужен публичный адрес hostname — спрашиваем снаружи.
-    case "$ip" in
-        10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*|169.254.*|127.*|"")
-            ip=$(get_server_ip 2>/dev/null || echo "") ;;
-    esac
-    [ -n "$ip" ] && [ "$ip" != "0.0.0.0" ] || return 1
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oE 'src [0-9.]+' | awk '{print $2}' | head -1)
+    if ! _telemt_is_public_ipv4 "$ip"; then
+        ip=$(get_server_ip 2>/dev/null || echo "")
+    fi
+    _telemt_is_public_ipv4 "$ip" || return 1
     printf '%s:443\n' "$ip"
 }
 
@@ -142,6 +184,7 @@ telemt_web_public_addr() {
 telemt_web_render_profiles() {
     local users_block="$1" line name
     while IFS= read -r line; do
+        [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
         name=$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"?([A-Za-z0-9_.-]+)"?[[:space:]]*=.*/\1/')
         [ -n "$name" ] && [ "$name" != "$line" ] || continue
         printf '\n[[web.vhosts.profiles]]\nuser = "%s"\nsecret_mode = "dd"\n' "$name"
@@ -167,16 +210,27 @@ telemt_web_sync_profiles() {
         /^\[\[web\.vhosts\.profiles\]\]/ { skip=1; next }
         /^\[/ && skip { skip=0 }
         skip { next }
-        { print }
-    ' "$config" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > "$tmp" || { rm -f "$tmp"; return 1; }
+        /^[[:space:]]*$/ { blank = blank $0 "\n"; next }
+        { if (blank != "") { printf "%s", blank; blank="" } print }
+    ' "$config" > "$tmp" || { rm -f "$tmp"; return 1; }
     [ -n "$profiles" ] && printf '%s\n' "$profiles" >> "$tmp"
     # Конфиг, собранный до 2.10.46, без [web.limits]: с 33-м профилем ядро не
     # стартует. Дописываем лимит перед первым [[web.vhosts]] — так безопасно и
     # при добавлении ключа из бота/панели, не дожидаясь перегенерации.
     if grep -q '^\[\[web\.vhosts\]\]' "$tmp" && ! grep -q '^\[web\.limits\]' "$tmp"; then
-        awk -v n="${WEB_MAX_PROFILES:-4096}" '!done && /^\[\[web\.vhosts\]\]/ { print "[web.limits]"; print "max_profiles = " n; print ""; done=1 } { print }' "$tmp" > "$tmp.lim" && mv -f "$tmp.lim" "$tmp"
+        local tmp_lim
+        tmp_lim=$(mktemp "${tmp}.lim.XXXXXX") || { rm -f "$tmp" 2>/dev/null; return 1; }
+        chmod 600 "$tmp_lim" 2>/dev/null || true
+        if awk -v n="${WEB_MAX_PROFILES:-4096}" '!done && /^\[\[web\.vhosts\]\]/ { print "[web.limits]"; print "max_profiles = " n; print ""; done=1 } { print }' "$tmp" > "$tmp_lim"; then
+            mv -f "$tmp_lim" "$tmp" || { rm -f "$tmp_lim" "$tmp" 2>/dev/null; return 1; }
+            chmod 600 "$tmp" 2>/dev/null || true
+        else
+            rm -f "$tmp_lim" "$tmp" 2>/dev/null
+            return 1
+        fi
     fi
     if [ ! -s "$tmp" ] || ! grep -q '^\[access\.users\]' "$tmp"; then rm -f "$tmp" 2>/dev/null; return 1; fi
+    if cmp -s "$tmp" "$config" 2>/dev/null; then rm -f "$tmp" 2>/dev/null; return 0; fi
     sync "$tmp" 2>/dev/null || true
     mv -f "$tmp" "$config" || { rm -f "$tmp" 2>/dev/null; return 1; }
     chmod 600 "$config"
@@ -230,13 +284,41 @@ generate_telemt_toml() {
 
     mkdir -p "$(dirname "$output")"
 
-    # Пер-юзерные лимиты уникальных IP ([access.user_max_unique_ips]) пишут бот и
-    # вебка. Раньше они стирались при ЛЮБОЙ перегенерации конфига (апгрейд, смена
-    # пресета, смена домена) — снимаем слепок ДО перезаписи и вернём в конце.
-    local preserved_ip_limits=""
+    # Пер-юзерные лимиты уникальных IP ([access.user_max_unique_ips]) и ключи
+    # [access.users] пишут бот и вебка. Готовим их ДО записи, чтобы целевой
+    # config.toml обновлялся одним атомарным mv — без промежуточных состояний
+    # (например, WEB без профилей, который telemt 3.5.17 откатывает по inotify).
+    local preserved_ip_limits="" users_toml=""
+    if [ -f "$output" ]; then
+        users_toml=$(get_telemt_users_block "$output" 2>/dev/null || true)
+    fi
+    if [ -z "$users_toml" ]; then
+        users_toml=$(printf 'main = "%s"' "$secret")
+    else
+        local other_users
+        other_users=$(printf '%s\n' "$users_toml" | awk -F= '
+            /^[[:space:]]*#/ || ! /=/ { next }
+            {
+                k=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+                if (k == "main" || k == "\"main\"" || k == "\047main\047") next
+                print
+            }
+        ')
+        users_toml=$(printf 'main = "%s"' "$secret")
+        [ -n "$other_users" ] && users_toml=$(printf '%s\n%s' "$users_toml" "$other_users")
+    fi
+
     if [ -f "$output" ]; then
         preserved_ip_limits=$(get_telemt_ip_limits_block "$output" 2>/dev/null || true)
     fi
+    local ip_limits_block=""
+    if [ -n "$preserved_ip_limits" ]; then
+        ip_limits_block=$(printf '\n[access.user_max_unique_ips]\n%s\n' "$preserved_ip_limits")
+    fi
+
+    local nat_ip="" nat_ip_line=""
+    nat_ip=$(_telemt_detect_nat_ip 2>/dev/null || true)
+    [ -n "$nat_ip" ] && nat_ip_line=$(printf '\nmiddle_proxy_nat_ip = "%s"' "$nat_ip")
 
     # DNS override для pro: домен резолвится в 127.0.0.1
     # чтобы mask-трафик шёл на локальный nginx, а не в интернет
@@ -364,7 +446,7 @@ generate_telemt_toml() {
         # SYN-лимит и MSS ядра на loopback-listener'е бессмысленны и вредны:
         # лимит пришёлся бы на одно соединение nginx, MSS резал бы трафик между
         # nginx и ядром. Внешний SYN-фикс (MEKO) работает на порту 443 и так.
-        [ -n "$reanim_synlimit_block" ] && log_warning "WEB на отдельном имени: встроенный SYN-лимит ядра за nginx не работает — для защиты от ТСПУ включите SYN-фикс MEKO V3"
+        [ -n "$reanim_synlimit_block" ] && log_warning "WEB на отдельном имени: встроенный SYN-лимит ядра за nginx не работает — для устойчивости подключения включите SYN-фикс MEKO V3"
         [ -n "$client_mss" ] && log_warning "WEB на отдельном имени: MSS ядра (${client_mss}) за nginx не действует — для фрагментации рукопожатия включите SYN-фикс MEKO"
         reanim_synlimit_block=""
         client_mss_toml='""'
@@ -397,27 +479,30 @@ generate_telemt_toml() {
         # («WEB profiles exceed web.limits.max_profiles»), и включение WEB
         # откатывалось, а добавление ключа из бота роняло прокси. Ядро принимает
         # до 65536; ставим запас, которого хватит любой установке.
-        web_block=$(printf '\n# ── WEB-прокси (Telegram Desktop 7.1+): MTProxy внутри обычного HTTPS ──\n[web]\nenabled = true\ncarrier = "%s"\n\n[web.limits]\nmax_profiles = %s\n\n[[web.vhosts]]\nhost = "%s"\npublic_addr = "%s"\n\n[web.vhosts.decoy]\nmode = "http_upstream"\nupstream = "http://127.0.0.1:%s"\n' \
-            "$(telemt_web_carrier)" "$WEB_MAX_PROFILES" "$vhost_host" "$web_pub" "$WEB_DECOY_PORT")
+        local web_profiles_block=""
+        web_profiles_block=$(telemt_web_render_profiles "$users_toml")
+        if [ -z "$web_profiles_block" ]; then
+            log_error "Не удалось сформировать профили WEB (пустой [access.users])"
+            return 1
+        fi
+        web_block=$(printf '\n# ── WEB-прокси (Telegram Desktop 7.1+): MTProxy внутри обычного HTTPS ──\n[web]\nenabled = true\ncarrier = "%s"\n\n[web.limits]\nmax_profiles = %s\n\n[[web.vhosts]]\nhost = "%s"\npublic_addr = "%s"\n\n[web.vhosts.decoy]\nmode = "http_upstream"\nupstream = "http://127.0.0.1:%s"\n%s\n' \
+            "$(telemt_web_carrier)" "$WEB_MAX_PROFILES" "$vhost_host" "$web_pub" "$WEB_DECOY_PORT" "$web_profiles_block")
     fi
 
-    # Пишем во временный файл рядом и подменяем через mv (атомарно в пределах ФС).
-    # Раньше здесь стоял `cat > "$output"`, который СНАЧАЛА обнуляет боевой конфиг:
-    # при ENOSPC или отключении питания в этот момент оставался обрезанный файл,
-    # telemt не стартовал, и откатываться было не с чего. Все остальные пути записи
-    # (ключи, лимиты, config.json, бот, панель) давно атомарны — этот отставал.
+    # Пишем ВСЕ секции ([access.users], [access.user_max_unique_ips], [[web.vhosts.profiles]])
+    # во временный файл рядом и подменяем одним mv (атомарно в пределах ФС).
     local _tmp_out
     _tmp_out=$(mktemp "${output}.XXXXXX") || { log_error "Не удалось создать временный файл рядом с $output"; return 1; }
     chmod 600 "$_tmp_out" 2>/dev/null
 
     cat > "$_tmp_out" << EOTOML
 # goTelegram Pro v${GOTELEGRAM_VERSION} — telemt v3 configuration
-# Сгенерировано: $(date -Iseconds)
+# Сгенерировано: $(date -Iseconds 2>/dev/null || date '+%Y-%m-%dT%H:%M:%S')
 # Режим: ${mask_mode}
 
 [general]
 use_middle_proxy = true
-log_level = "normal"
+log_level = "normal"${nat_ip_line}
 
 # Реаниматор (ME-recovery): авто-восстановление аплинка к Telegram.
 # Встроено в ядро telemt (single-endpoint outage mode + async refill). Пишем явно,
@@ -481,8 +566,8 @@ ${listeners_block}${reanim_timeouts_block}
 user_max_unique_ips_global_each = 13
 
 [access.users]
-main = "${secret}"
-
+${users_toml}
+${ip_limits_block}
 [network]
 # Только IPv4: и приём клиентов, и соединения с Telegram (см. «Listener'ы»)
 ipv4 = true
@@ -492,9 +577,14 @@ ${dns_line}
 ${web_block}
 EOTOML
 
-    # Проверяем, что успели дописать до конца: пустой/обрезанный файл боевым не делаем.
-    if [ ! -s "$_tmp_out" ] || ! grep -q '^\[access.users\]' "$_tmp_out"; then
+    # Проверяем, что успели дописать до конца и WEB-конфиг консистентен до подмены боевого файла.
+    if [ ! -s "$_tmp_out" ] || ! grep -q '^\[access\.users\]' "$_tmp_out"; then
         log_error "Конфиг записался не полностью (нет места на диске?) — прежний файл НЕ тронут."
+        rm -f "$_tmp_out" 2>/dev/null
+        return 1
+    fi
+    if [ "$web_on" = "1" ] && { ! grep -q '^\[\[web\.vhosts\.profiles\]\]' "$_tmp_out" || ! grep -q '^transport = "web"' "$_tmp_out"; }; then
+        log_error "WEB-конфиг неконсистентен (нет профилей или transport=web) — прежний файл НЕ тронут."
         rm -f "$_tmp_out" 2>/dev/null
         return 1
     fi
@@ -502,18 +592,7 @@ EOTOML
     mv -f "$_tmp_out" "$output" || { log_error "Не удалось заменить $output"; rm -f "$_tmp_out"; return 1; }
     chmod 600 "$output"
 
-    # Возвращаем пер-юзерные лимиты IP, снятые перед перезаписью
-    if [ -n "$preserved_ip_limits" ]; then
-        if replace_telemt_ip_limits_block "$preserved_ip_limits" "$output"; then
-            log_dim "Пер-юзерные лимиты IP сохранены: $(printf '%s\n' "$preserved_ip_limits" | grep -c '=') шт."
-        else
-            log_warning "Не удалось вернуть [access.user_max_unique_ips] в $output"
-        fi
-    fi
-
-    # Профили WEB — из [access.users] (пока там только main; остальные ключи
-    # вернёт gt_restore_users, и их писатель пересоберёт профили заново).
-    telemt_web_sync_profiles "$output" >/dev/null 2>&1 || true
+    [ -n "$preserved_ip_limits" ] && log_dim "Пер-юзерные лимиты IP сохранены: $(printf '%s\n' "$preserved_ip_limits" | grep -c '=') шт."
     [ "$web_on" = "1" ] && log_dim "WEB-прокси: listener 127.0.0.1:${WEB_LISTEN_PORT}, decoy 127.0.0.1:${WEB_DECOY_PORT}, carrier $(telemt_web_carrier)"
 
     log_success "Конфиг telemt записан: $output"
@@ -680,14 +759,14 @@ replace_telemt_users_block() {
     local users_block="$1"
     local config="${2:-$TELEMT_CONFIG}"
     [ -f "$config" ] || return 1
-    [ -n "$users_block" ] || return 0
+    [ -n "$users_block" ] || return 1
 
     local tmp
     # mktemp рядом с целью: mv из $TMPDIR через границу ФС — это копирование, обрыв на нём оставляет битый конфиг
     tmp=$(mktemp "${config}.XXXXXX") || return 1
     chmod 600 "$tmp" 2>/dev/null
-    awk -v users="$users_block" '
-        BEGIN { split(users, lines, "\n") }
+    _GT_USERS="$users_block" awk '
+        BEGIN { split(ENVIRON["_GT_USERS"], lines, "\n") }
         /^\[access\.users\]/ {
             found=1
             print
@@ -712,12 +791,23 @@ replace_telemt_users_block() {
     ' "$config" > "$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
     # обрезанный вывод (ENOSPC) боевым не делаем: в целом файле секция обязана присутствовать
     if [ ! -s "$tmp" ] || ! grep -q '^\[access\.users\]' "$tmp"; then rm -f "$tmp" 2>/dev/null; return 1; fi
+    # Пересобираем профили WEB и [web.limits] ДО подмены боевого файла — иначе
+    # telemt 3.5.17 по inotify успевает увидеть старые профили с новым списком
+    # пользователей и откатывает конфиг.
+    if grep -q '^\[\[web\.vhosts\]\]' "$tmp" || grep -q '^\[\[web\.vhosts\.profiles\]\]' "$tmp"; then
+        if ! telemt_web_sync_profiles "$tmp" >/dev/null 2>&1; then
+            rm -f "$tmp" "${tmp}".* 2>/dev/null
+            return 1
+        fi
+    fi
+    if cmp -s "$tmp" "$config" 2>/dev/null; then
+        rm -f "$tmp" 2>/dev/null
+        return 0
+    fi
     sync "$tmp" 2>/dev/null || true
     # раньше кодом возврата функции был код chmod (под root всегда 0) — провал записи глотался, `|| return 1` вызывающих были мертвы
     mv -f "$tmp" "$config" || { rm -f "$tmp" 2>/dev/null; return 1; }
     chmod 600 "$config"
-    # Ключи изменились — профили WEB обязаны им соответствовать
-    telemt_web_sync_profiles "$config" >/dev/null 2>&1 || true
     return 0
 }
 
@@ -744,8 +834,8 @@ replace_telemt_ip_limits_block() {
     # mktemp рядом с целью: mv из $TMPDIR через границу ФС — это копирование, обрыв на нём оставляет битый конфиг
     tmp=$(mktemp "${config}.XXXXXX") || return 1
     chmod 600 "$tmp" 2>/dev/null
-    awk -v limits="$limits_block" '
-        BEGIN { split(limits, lines, "\n") }
+    _GT_LIMITS="$limits_block" awk '
+        BEGIN { split(ENVIRON["_GT_LIMITS"], lines, "\n") }
         /^\[access\.user_max_unique_ips\]/ {
             found=1
             print
@@ -782,18 +872,170 @@ toml_bool_value() {
     local key="$2"
     local config="${3:-$TELEMT_CONFIG}"
     awk -v table="$table" -v key="$key" '
-        $0 == "[" table "]" { in_table=1; next }
-        /^\[/ && in_table { exit }
-        in_table && $1 == key {
-            sub(/^[^=]*=[[:space:]]*/, "")
-            gsub(/[[:space:]]/, "")
-            print
-            exit
+        {
+            raw = $0; sub(/[[:space:]]*#.*/, "", raw)
+            trimmed = raw; gsub(/^[[:space:]]+|[[:space:]]+$/, "", trimmed)
+            if (trimmed ~ /^\[/ && trimmed ~ /\]$/) {
+                inner = trimmed; gsub(/^\[+[[:space:]]*|[[:space:]]*\]+$/, "", inner)
+                if (inner == table) { in_table=1; next }
+                if (in_table) exit
+                next
+            }
+            if (in_table && trimmed ~ "^" key "[[:space:]]*=") {
+                sub(/^[^=]*=[[:space:]]*/, "", trimmed)
+                gsub(/[[:space:]]/, "", trimmed)
+                print trimmed
+                exit
+            }
         }
     ' "$config"
 }
 
 # ── Валидация конфига ────────────────────────────────────────────────────────
+_validate_telemt_web_rules() {
+    local config="$1" web_enabled
+    web_enabled=$(toml_bool_value "web" "enabled" "$config" 2>/dev/null || echo "")
+
+    if command -v python3 >/dev/null 2>&1 && python3 -c 'import tomllib' >/dev/null 2>&1; then
+        local _py_err
+        _py_err=$(python3 - "$config" <<'PYEOF' 2>&1
+import sys
+import tomllib
+
+try:
+    with open(sys.argv[1], "rb") as f:
+        cfg = tomllib.load(f)
+except Exception as e:
+    sys.exit(f"TOML syntax error: {e}")
+
+web = cfg.get("web") or {}
+if web.get("enabled"):
+    listeners = (cfg.get("server") or {}).get("listeners") or []
+    web_listeners = [
+        l for l in listeners
+        if isinstance(l, dict) and l.get("transport") == "web"
+    ]
+    if not web_listeners:
+        sys.exit('web.enabled requires at least one server.listeners entry with transport = "web"')
+    if not any(l.get("ip") and int(l.get("port") or 0) > 0 for l in web_listeners):
+        sys.exit('web transport listener must specify ip and port > 0')
+    if not any(l.get("web_trusted_proxy_cidrs") for l in web_listeners):
+        sys.exit('web listener requires non-empty web_trusted_proxy_cidrs')
+    vhosts = web.get("vhosts") or []
+    if not vhosts:
+        sys.exit('web.enabled requires at least one [[web.vhosts]]')
+    users = set(((cfg.get("access") or {}).get("users") or {}).keys())
+    total_profiles = 0
+    for idx, vh in enumerate(vhosts):
+        profs = vh.get("profiles") or []
+        if not profs:
+            sys.exit(f"web.vhosts[{idx}].profiles must be non-empty")
+        for prof in profs:
+            u = prof.get("user")
+            if not u or u not in users:
+                sys.exit(f"web.vhosts[{idx}] profile references missing user: {u!r}")
+        total_profiles += len(profs)
+    max_profiles = (web.get("limits") or {}).get("max_profiles")
+    if max_profiles is None:
+        max_profiles = 32
+    if total_profiles > int(max_profiles):
+        sys.exit(f"WEB profiles ({total_profiles}) exceed web.limits.max_profiles ({max_profiles})")
+PYEOF
+        ) || {
+            log_error "$_py_err"
+            return 1
+        }
+        return 0
+    fi
+
+    # Fallback для окружений без Python 3.11+ (Debian 11 / Ubuntu 22.04)
+    [ "$web_enabled" = "true" ] || return 0
+    local _p_err
+    _p_err=$(awk '
+        {
+            line = $0
+            sub(/[[:space:]]*#.*/, "", line)
+            st = line; gsub(/^[[:space:]]+|[[:space:]]+$/, "", st)
+            if (st == "") next
+        }
+        st ~ /^\[\[web\.vhosts\.profiles\]\]$/ {
+            sec = "prof"
+            if (vhost_cnt > 0) vhost_profs[vhost_cnt]++
+            next
+        }
+        st ~ /^\[\[web\.vhosts\]\]$/ {
+            sec = "vhost"
+            vhost_cnt++
+            vhost_profs[vhost_cnt] = 0
+            next
+        }
+        st ~ /^\[\[server\.listeners\]\]$/ {
+            sec = "listener"
+            lst_idx++
+            lst_web[lst_idx] = 0; lst_ip[lst_idx] = ""; lst_port[lst_idx] = 0; lst_cidrs[lst_idx] = 0
+            next
+        }
+        st ~ /^\[access\.users\]$/ { sec = "users"; next }
+        st ~ /^\[web\.limits\]$/ { sec = "limits"; next }
+        st ~ /^\[/ { sec = ""; next }
+        sec == "listener" && st ~ /^transport[[:space:]]*=[[:space:]]*"web"/ { lst_web[lst_idx] = 1; next }
+        sec == "listener" && st ~ /^ip[[:space:]]*=[[:space:]]*"[^"]+"/ {
+            v = st; sub(/^[^=]*=[[:space:]]*"/, "", v); sub(/".*$/, "", v)
+            lst_ip[lst_idx] = v; next
+        }
+        sec == "listener" && st ~ /^port[[:space:]]*=/ {
+            v = st; sub(/^[^=]*=[[:space:]]*/, "", v); gsub(/[^0-9]/, "", v)
+            if (v != "") lst_port[lst_idx] = v + 0
+            next
+        }
+        sec == "listener" && st ~ /^web_trusted_proxy_cidrs[[:space:]]*=[[:space:]]*\[.*"[^"]+".*\]/ {
+            lst_cidrs[lst_idx] = 1; next
+        }
+        sec == "users" && st ~ /^"?[A-Za-z0-9_.-]+"?[[:space:]]*=/ {
+            k = st; sub(/[[:space:]]*=.*$/, "", k); gsub(/^"?|"?$/, "", k)
+            users[k] = 1; next
+        }
+        sec == "limits" && st ~ /^max_profiles[[:space:]]*=/ {
+            v = st; sub(/^[^=]*=[[:space:]]*/, "", v); gsub(/[[:space:]]/, "", v)
+            if (v ~ /^[0-9]+$/) { has_maxp = 1; maxp = v + 0 }
+            next
+        }
+        sec == "prof" && st ~ /^user[[:space:]]*=/ {
+            u = st; sub(/^[^=]*=[[:space:]]*"/, "", u); sub(/".*$/, "", u)
+            prof[++n] = u; next
+        }
+        END {
+            web_l = 0; web_ip_port = 0; web_cidrs = 0
+            for (i = 1; i <= lst_idx; i++) {
+                if (lst_web[i]) {
+                    web_l++
+                    if (lst_ip[i] != "" && lst_port[i] > 0) web_ip_port = 1
+                    if (lst_cidrs[i]) web_cidrs = 1
+                }
+            }
+            if (web_l < 1) { print "web.enabled requires at least one server.listeners entry with transport = \"web\""; exit 1 }
+            if (!web_ip_port) { print "web transport listener must specify ip and port > 0"; exit 1 }
+            if (!web_cidrs) { print "web listener requires non-empty web_trusted_proxy_cidrs"; exit 1 }
+            if (vhost_cnt < 1) { print "web.enabled requires at least one [[web.vhosts]]"; exit 1 }
+            for (v = 1; v <= vhost_cnt; v++) {
+                if (vhost_profs[v] < 1) { printf("web.vhosts[%d].profiles must be non-empty\n", v - 1); exit 1 }
+            }
+            if (!has_maxp) maxp = 32
+            if (n > maxp) { printf("WEB profiles (%d) exceed max_profiles (%d)\n", n, maxp); exit 1 }
+            for (i = 1; i <= n; i++) {
+                if (!(prof[i] in users)) {
+                    printf("web.vhosts profile user %s missing from [access.users]\n", prof[i])
+                    exit 1
+                }
+            }
+        }
+    ' "$config") || {
+        log_error "$_p_err"
+        return 1
+    }
+    return 0
+}
+
 validate_telemt_config() {
     local config="${1:-$TELEMT_CONFIG}"
 
@@ -827,6 +1069,10 @@ validate_telemt_config() {
 
     if [ -z "$host" ]; then
         log_error "Не задан маскировочный хост (censorship.tls_domain)"
+        ((errors++))
+    fi
+
+    if ! _validate_telemt_web_rules "$config"; then
         ((errors++))
     fi
 
@@ -929,13 +1175,39 @@ generate_proxy_link() {
     echo "tg://proxy?server=${server}&port=${port}&secret=${secret}"
 }
 
+_telemt_public_port() {
+    local cfg="${1:-${TELEMT_CONFIG:-/etc/telemt/config.toml}}" p=""
+    if type _gt_public_proxy_port >/dev/null 2>&1 && [ "$cfg" = "${TELEMT_CONFIG:-/etc/telemt/config.toml}" ]; then
+        p=$(_gt_public_proxy_port 2>/dev/null || echo "")
+        [[ "$p" =~ ^[0-9]+$ ]] && { printf '%s\n' "$p"; return 0; }
+    fi
+    local s443_cfg=""
+    type _shared443_cfg_path >/dev/null 2>&1 && s443_cfg=$(_shared443_cfg_path 2>/dev/null || echo "")
+    if { type shared443_is_active >/dev/null 2>&1 && shared443_is_active; } \
+       || [ -n "$s443_cfg" -a -f "$s443_cfg" ]; then
+        if [ -n "$s443_cfg" ] && [ -f "$s443_cfg" ] && command -v jq >/dev/null 2>&1; then
+            p=$(jq -r '.public_port // empty' "$s443_cfg" 2>/dev/null || echo "")
+        fi
+        if ! [[ "$p" =~ ^[0-9]+$ ]] && [ -f "$cfg" ]; then
+            p=$(awk '/^\[general\.links\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*public_port[[:space:]]*=/{sub(/^[^=]*=[[:space:]]*/,""); sub(/#.*/,""); gsub(/[^0-9]/,""); print; exit}' "$cfg" 2>/dev/null || echo "")
+        fi
+        [[ "$p" =~ ^[0-9]+$ ]] || p="${SHARED443_PUBLIC_PORT:-443}"
+        printf '%s\n' "$p"
+        return 0
+    fi
+    p=$(config_get port 2>/dev/null || echo "")
+    [[ "$p" =~ ^[0-9]+$ ]] || p=$(get_config_value port "$cfg" 2>/dev/null || echo "")
+    [[ "$p" =~ ^[0-9]+$ ]] || p=443
+    printf '%s\n' "$p"
+}
+
 # ── Вывод информации о прокси ────────────────────────────────────────────────
 show_proxy_info() {
     local config="${1:-$TELEMT_CONFIG}"
     local secret port mask_host ip link status
 
     secret=$(get_config_value secret "$config")
-    port=$(get_config_value port "$config")
+    port=$(_telemt_public_port "$config")
     mask_host=$(get_config_value mask_host "$config")
     ip=$(get_server_ip)
     status=$(telemt_status)

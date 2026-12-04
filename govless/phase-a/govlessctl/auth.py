@@ -221,7 +221,10 @@ def authenticate_request(
     if not init_data:
         raise AuthError(401, "initData required for webapp caller")
     bot_token = bot_env.get("BOT_TOKEN", "")
-    ttl = int(bot_env.get("WEBAPP_AUTH_TTL", "86400") or 86400)
+    try:
+        ttl = int(bot_env.get("WEBAPP_AUTH_TTL", "86400") or 86400)
+    except ValueError:
+        ttl = 86400
     payload = verify_webapp_init_data(init_data, bot_token, max_age=ttl)
 
     user = payload.get("user") or {}

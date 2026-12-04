@@ -8,7 +8,7 @@
 # Colors, logging, spinner, apt handling, IP/geo detection, JSON config
 
 # ── Version & paths ─────────────────────────────────────────────────────
-GOVLESS_VERSION="1.4.8"
+GOVLESS_VERSION="1.5.1"
 GOVLESS_SCHEMA="1"
 GOVLESS_DIR="${GOVLESS_DIR:-/opt/govless}"
 GOVLESS_CONFIG="${GOVLESS_CONFIG:-${GOVLESS_DIR}/config.json}"
@@ -619,13 +619,94 @@ resolve_domain_a() {
     return 1
 }
 
-# True if expected_ip is in the A record set for domain (handles multi-A).
+DNS_BAD_AAAA=""
+
+# Resolve real IPv6 AAAA records for a domain (never IPv4-mapped ::ffff:).
+resolve_domain_aaaa() {
+    local domain="$1" out=""
+    if command -v dig >/dev/null 2>&1; then
+        out=$(dig +short "$domain" AAAA 2>/dev/null | grep -E '^[0-9a-fA-F:]+$' | grep -F ':' | grep -vi '^::ffff:' | sort -u) || out=""
+        if [ -n "$out" ]; then
+            echo "$out"
+            return 0
+        fi
+        # dig ran and returned no AAAA — authoritative answer, do not fall back
+        # to getent ahostsv6 (glibc AI_V4MAPPED synthesizes ::ffff: records).
+        return 1
+    fi
+    if command -v host >/dev/null 2>&1; then
+        out=$(host -t AAAA "$domain" 2>/dev/null | awk '/has IPv6 address/ {print $NF}' | grep -F ':' | grep -vi '^::ffff:' | sort -u) || out=""
+        if [ -n "$out" ]; then
+            echo "$out"
+            return 0
+        fi
+        return 1
+    fi
+    if command -v getent >/dev/null 2>&1; then
+        out=$(getent ahostsv6 "$domain" 2>/dev/null | awk '{print $1}' | grep -F ':' | grep -vi '^::ffff:' | sort -u) || out=""
+        if [ -n "$out" ]; then
+            echo "$out"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# True (0) if the domain has NO AAAA record OR every AAAA record belongs to one
+# of this machine's own IPv6 addresses. When an AAAA record points elsewhere
+# (e.g. registrar parking IPv6), Let's Encrypt prefers IPv6 and fails HTTP-01
+# with 404 — record the offending address in DNS_BAD_AAAA and return 1.
+check_dns_aaaa_ok() {
+    local domain="$1" aaaa local6 bad=""
+    DNS_BAD_AAAA=""
+    aaaa=$(resolve_domain_aaaa "$domain") || return 0
+    [ -z "$aaaa" ] && return 0
+    if [ -n "${GOVLESS_LOCAL_IPV6+x}" ]; then
+        local6="$GOVLESS_LOCAL_IPV6"
+    else
+        local6=$({ ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/,"",$4); print $4}'; hostname -I 2>/dev/null | tr ' ' '\n' | grep -F ':'; } 2>/dev/null || true)
+    fi
+    bad=$(python3 - "$aaaa" "$local6" <<'PYEOF' 2>/dev/null
+import ipaddress, sys
+aaaa_raw = [x.strip() for x in sys.argv[1].splitlines() if x.strip()]
+local_raw = [x.strip() for x in sys.argv[2].splitlines() if x.strip()]
+local_set = set()
+for x in local_raw:
+    try:
+        local_set.add(ipaddress.ip_address(x.split("%")[0]))
+    except ValueError:
+        pass
+for x in aaaa_raw:
+    try:
+        ip = ipaddress.ip_address(x)
+    except ValueError:
+        continue
+    if getattr(ip, "ipv4_mapped", None) is not None:
+        continue
+    if ip not in local_set:
+        print(str(ip))
+        break
+PYEOF
+    ) || bad=""
+    if [ -n "$bad" ]; then
+        DNS_BAD_AAAA="$bad"
+        return 1
+    fi
+    return 0
+}
+
+# True if expected_ip is in the A record set for domain (handles multi-A) AND
+# no AAAA record points to a foreign host.
 check_dns() {
     local domain="$1"
     local expected_ip="$2"
-    local all
-    all=$(resolve_domain_a "$domain") || return 1
-    echo "$all" | grep -qFx "$expected_ip"
+    local all a_ok=0
+    DNS_BAD_AAAA=""
+    if all=$(resolve_domain_a "$domain") && echo "$all" | grep -qFx "$expected_ip"; then
+        a_ok=1
+    fi
+    check_dns_aaaa_ok "$domain" || return 1
+    [ "$a_ok" -eq 1 ]
 }
 
 # ── JSON config management ──────────────────────────────────────────────
@@ -832,13 +913,23 @@ dns_wait_or_choose() {
     resolved=$(resolve_domain_a "$domain" 2>/dev/null | head -1)
 
     while true; do
-        log_warning "$(tf pro_dns_mismatch "$domain" "${resolved:-N/A}" "$expected_ip")"
+        if [ -n "${DNS_BAD_AAAA:-}" ]; then
+            log_warning "$(tf pro_dns_aaaa_mismatch "$domain" "$DNS_BAD_AAAA")"
+        fi
+        if [ -z "$resolved" ] || ! resolve_domain_a "$domain" 2>/dev/null | grep -qFx "$expected_ip"; then
+            log_warning "$(tf pro_dns_mismatch "$domain" "${resolved:-N/A}" "$expected_ip")"
+        fi
         echo ""
         echo -e "  $(t dns_menu_title)"
         echo -e "    ${CYAN}1)${NC} $(tf dns_menu_wait "$wait_minutes")"
         echo -e "    ${CYAN}2)${NC} $(t dns_menu_exit)"
-        echo -e "    ${DIM}$(t dns_set_record_hint)${NC}"
-        echo -e "    ${DIM}A  ${domain}  →  ${expected_ip}${NC}"
+        if [ -z "$resolved" ] || ! resolve_domain_a "$domain" 2>/dev/null | grep -qFx "$expected_ip"; then
+            echo -e "    ${DIM}$(t dns_set_record_hint)${NC}"
+            echo -e "    ${DIM}A  ${domain}  →  ${expected_ip}${NC}"
+        fi
+        if [ -n "${DNS_BAD_AAAA:-}" ]; then
+            echo -e "    ${DIM}$(tf dns_remove_aaaa_hint "$DNS_BAD_AAAA")${NC}"
+        fi
         echo ""
         local choice
         read -rp "  ▸ " choice
@@ -868,7 +959,12 @@ dns_wait_or_choose() {
                 done
                 if [ "$elapsed" -ge "$total_sec" ]; then
                     echo ""
-                    log_warning "$(tf dns_timeout_still_mismatch "$domain" "${resolved:-N/A}" "$expected_ip")"
+                    if [ -n "${DNS_BAD_AAAA:-}" ]; then
+                        log_warning "$(tf pro_dns_aaaa_mismatch "$domain" "$DNS_BAD_AAAA")"
+                    fi
+                    if [ -z "$resolved" ] || ! resolve_domain_a "$domain" 2>/dev/null | grep -qFx "$expected_ip"; then
+                        log_warning "$(tf dns_timeout_still_mismatch "$domain" "${resolved:-N/A}" "$expected_ip")"
+                    fi
                 fi
                 # Loop back to show menu — user can wait again or exit
                 ;;
@@ -955,7 +1051,7 @@ show_disclaimer() {
     # the controlling terminal when stdin isn't one (e.g. run via curl|bash) so
     # the prompt sees the user's keystrokes; fall back to stdin for automated runs.
     local _src=/dev/stdin
-    if [ ! -t 0 ] && [ -r /dev/tty ]; then _src=/dev/tty; fi
+    if [ ! -t 0 ] && { : < /dev/tty; } 2>/dev/null; then _src=/dev/tty; fi
     echo ""
     echo -e "  ${BOLD}$(t disclaimer_accept_prompt)${NC}"
     echo -e "  ${CYAN}1)${NC} $(t disclaimer_agree)"

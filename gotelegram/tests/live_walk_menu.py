@@ -51,6 +51,7 @@ FORBIDDEN_PREFIX = {
     "user_delok~":   "удаляет ключ",
     "user_toggle~":  "выключает ключ у живого клиента",
     "adpi_set~":     "меняет анти-DPI профиль и перезапускает telemt",
+    "adpi_v4_set~":  "меняет профиль zapret2 v4 и перезапускает nfqws2",
     "backup_schedule_": "пишет cron",
     "backup_create": "создаёт бекап (проверяется отдельно, вручную)",
 }

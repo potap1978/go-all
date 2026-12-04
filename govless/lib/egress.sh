@@ -459,7 +459,7 @@ egress_ensure_awg() {
 # Bring up kawg<i> for each awg key (amneziawg-go + awg setconf + fwmark route table);
 # tear down kawg interfaces no longer in the pool. Idempotent.
 egress_install_awg_unit() {
-    local go tool; go=$(awg_go_bin); tool=$(awg_tool_bin); [ -n "$go" ] || return 0
+    local go tool; go=$(awg_go_bin || true); tool=$(awg_tool_bin || true); [ -n "$go" ] || return 0
     mkdir -p "$AWG_DIR" 2>/dev/null
     cat > "$AWG_DIR/awg-cfg.sh" <<CFG
 #!/bin/bash
@@ -534,7 +534,7 @@ egress_awg_sync() {
     done < <(python3 "$EGRESS_PARSE_PY" awglist < "$EGRESS_UP" 2>/dev/null)
     local i
     for i in $(ip -o link show 2>/dev/null | grep -oE 'kawg[0-9]+' | sort -u); do
-        case " $want " in *" $i "*) : ;; *) systemctl disable --now "govless-awg@$i" 2>/dev/null; ip link del "$i" 2>/dev/null;; esac
+        case " $want " in *" $i "*) : ;; *) systemctl disable --now "govless-awg@$i" 2>/dev/null || true; ip link del "$i" 2>/dev/null || true;; esac
     done
 }
 
@@ -542,7 +542,7 @@ egress_awg_up()   { egress_awg_sync; }
 egress_awg_teardown() {
     local i
     for i in $(ip -o link show 2>/dev/null | grep -oE 'kawg[0-9]+' | sort -u); do
-        systemctl disable --now "govless-awg@$i" 2>/dev/null; ip link del "$i" 2>/dev/null; pkill -f "amneziawg-go $i" 2>/dev/null
+        systemctl disable --now "govless-awg@$i" 2>/dev/null || true; ip link del "$i" 2>/dev/null || true; pkill -f "amneziawg-go $i" 2>/dev/null || true
     done
 }
 
@@ -901,19 +901,25 @@ egress_probe_sample() {
     #  AWG   -> the tunnelled TCP to Telegram egresses via the kawg interface, so
     #           its source IP is the kawg address -> measure retrans on (src kawg-ip).
     local idx key filter
-    idx=$(egress_active_index 2>/dev/null); [[ "$idx" =~ ^[0-9]+$ ]] || idx=1
-    key=$(sed -n "${idx}p" "$EGRESS_UP" 2>/dev/null)
+    idx=$(egress_active_index 2>/dev/null || true); [[ "$idx" =~ ^[0-9]+$ ]] || idx=1
+    key=$(sed -n "${idx}p" "$EGRESS_UP" 2>/dev/null || true)
     if [ "${key:0:6}" = "awg://" ]; then
-        local sip; sip=$(python3 "$EGRESS_PARSE_PY" awglist < "$EGRESS_UP" 2>/dev/null | awk -v i="$idx" '$1==i{split($5,a,"/");print a[1];exit}')
+        local sip; sip=$(python3 "$EGRESS_PARSE_PY" awglist < "$EGRESS_UP" 2>/dev/null | awk -v i="$idx" '$1==i{split($5,a,"/");print a[1];exit}') || sip=""
         [ -z "$sip" ] && return 0
         filter="src $sip"
     else
-        local hp; hp="${key#*@}"; hp="${hp%%\?*}"; [ -z "$hp" ] && return 0
-        filter="dst ${hp%%:*}"
+        local hp host_ip; hp="${key#*@}"; hp="${hp%%\?*}"; hp="${hp%%#*}"; [ -z "$hp" ] && return 0
+        case "$hp" in
+            '['*']:'*) host_ip="${hp#\[}"; host_ip="${host_ip%%\]*}" ;;
+            '['*']')   host_ip="${hp#\[}"; host_ip="${host_ip%\]}" ;;
+            *)         host_ip="${hp%%:*}" ;;
+        esac
+        [ -z "$host_ip" ] && return 0
+        filter="dst $host_ip"
     fi
     local snap="$EGRESS_DIR/.lossnap" now; now=$(date +%s)
     # Real traffic loss = retrans/sent over the interval, measured passively.
-    ss -tinO "$filter" 2>/dev/null | awk -v snap="$snap" -v now="$now" -v lf="$EGRESS_LOSS" '
+    { ss -tinO "$filter" 2>/dev/null || true; } | awk -v snap="$snap" -v now="$now" -v lf="$EGRESS_LOSS" '
       BEGIN{ while((getline l < snap)>0){ split(l,a," "); ps[a[1]]=a[2]; pr[a[1]]=a[3] } close(snap) }
       {
         laddr=$4; np=split(laddr,b,":"); port=b[np]

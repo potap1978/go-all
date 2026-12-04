@@ -332,6 +332,67 @@ section "listen 443"
 check "vhost: публичный listen 443 (и только он), порт 80 на месте" \
     'has "^\s*listen 443 ssl http2;" && hasnt "127\.0\.0\.1:8443" && has "^\s*listen 80;"' "$(grep -n listen "$CONF")"
 
+# EXIT-NODE-KEY-2 п. 2: IPv6-слушатели — по стеку машины. Размер файлов procfs всегда 0, и прежняя проверка
+# «[ -s /proc/net/if_inet6 ]» не пускала [::]:80/[::]:443 в vhost никогда. Стек — фикстура /proc
+# (GOAMNEZIA_PROC_ROOT): файл нулевой длины по размеру, как в procfs, читается — по содержимому.
+P6="$TMP/proc6"; mkdir -p "$P6/net" "$P6/sys/net/ipv6/conf/all"
+printf '00000000000000000000000000000001 01 80 10 80       lo\n' >"$P6/net/if_inet6"
+echo 0 >"$P6/sys/net/ipv6/conf/all/disable_ipv6"
+# conf_ok — vhost в целом: фигурные скобки сходятся (вне кавычек и комментариев), каждая listen — внутри server.
+conf_ok() {
+    python3 -I - "$1" <<'PY'
+import re, sys
+s = open(sys.argv[1], encoding="utf-8").read()
+s = re.sub(r'"[^"\n]*"|\'[^\'\n]*\'', '""', s)
+s = re.sub(r"#[^\n]*", "", s)
+depth, server, ok = 0, [], True
+for tok in re.finditer(r"[{}]|\bserver\s*\{|\blisten\b", s):
+    t = tok.group(0)
+    if t.startswith("server"):
+        server.append(depth); depth += 1
+    elif t == "{":
+        depth += 1
+    elif t == "}":
+        depth -= 1
+        if server and server[-1] == depth:
+            server.pop()
+        ok = ok and depth >= 0
+    elif t == "listen":
+        ok = ok and bool(server)
+sys.exit(0 if ok and depth == 0 else 1)
+PY
+}
+export GOAMNEZIA_PROC_ROOT="$P6"
+run website_write_conf example.com
+check "IPv6 включён (if_inet6 с адресом, disable_ipv6=0): listen [::]:443 ssl рядом с 443 и [::]:80 рядом с 80" \
+    '[ "$rc" = 0 ] && has "^\s*listen \[::\]:443 ssl( http2)?;" && has "^\s*listen \[::\]:80;" && [ "$(grep -cE "^\s*listen \[::\]:443 " "$CONF")" = "$(grep -cE "^\s*listen 443 " "$CONF")" ] && [ "$(grep -cE "^\s*listen \[::\]:80;" "$CONF")" = "$(grep -cE "^\s*listen 80;" "$CONF")" ]' \
+    "$(grep -n listen "$CONF")"
+check "IPv6 включён: конфиг проходит проверку (скобки сходятся, listen — внутри server)" 'conf_ok "$CONF"' "$(grep -n listen "$CONF")"
+run website_write_conf example.com http
+check "IPv6 включён: временный vhost проверки ACME — listen 80 и [::]:80" \
+    '[ "$rc" = 0 ] && has "^\s*listen 80;" && has "^\s*listen \[::\]:80;" && hasnt "listen \[::\]:443" && conf_ok "$CONF"' "$(grep -n listen "$CONF")"
+echo 1 >"$P6/sys/net/ipv6/conf/all/disable_ipv6"
+run website_write_conf example.com
+check "disable_ipv6=1: строк [::] нет, конфиг проходит проверку" \
+    '[ "$rc" = 0 ] && hasnt "listen \[::\]" && has "^\s*listen 443 ssl" && conf_ok "$CONF"' "$(grep -n listen "$CONF")"
+echo 0 >"$P6/sys/net/ipv6/conf/all/disable_ipv6"; : >"$P6/net/if_inet6"
+run website_write_conf example.com
+check "IPv6-адресов нет (if_inet6 пуст): строк [::] нет" '[ "$rc" = 0 ] && hasnt "listen \[::\]"' "$(grep -n listen "$CONF")"
+# P-c: вне сухого прогона решение — только по настоящему /proc: переменная окружения его не меняет. Фикстуры «стек
+# включён» и «выключен» дают одно и то же (на macOS /proc нет — оба «нет», на Linux — как у машины).
+p6_real() { ( GOAMNEZIA_DRY_RUN=0; _ga_site_ipv6 ) && echo on || echo off; }
+printf '00000000000000000000000000000001 01 80 10 80       lo\n' >"$P6/net/if_inet6"
+p6_on=$(p6_real)
+echo 1 >"$P6/sys/net/ipv6/conf/all/disable_ipv6"; : >"$P6/net/if_inet6"
+p6_off=$(p6_real)
+p6_none=$(unset GOAMNEZIA_PROC_ROOT; p6_real)
+check "P-c: вне сухого прогона GOAMNEZIA_PROC_ROOT не меняет решение [::] (только /proc машины)" \
+    '[ "$p6_on" = "$p6_none" ] && [ "$p6_off" = "$p6_none" ]' "фикстура вкл=$p6_on выкл=$p6_off без неё=$p6_none"
+unset GOAMNEZIA_PROC_ROOT
+rm -rf "$P6"
+run website_write_conf example.com
+check "dry-run без фикстуры /proc — как прежде, без [::]" '[ "$rc" = 0 ] && hasnt "listen \[::\]" && conf_ok "$CONF"' "$(grep -n listen "$CONF")"
+
 # ── 7. Шаблон сайта из локальной фикстуры ────────────────────────────────────
 section "website_deploy_template (GOAMNEZIA_TEMPLATE_LOCAL_DIR, без сети)"
 export GOAMNEZIA_TEMPLATE_LOCAL_DIR="$ROOT/tests/fixtures/site_min"

@@ -23,7 +23,7 @@ SAFE=(show_main_menu submenu_proxy submenu_manage submenu_about menu_version
       menu_status menu_link menu_share menu_logs menu_bot menu_language
       menu_promo submenu_stats
       # второй круг: то, что вызывается пунктами подменю
-      mode_menu menu_users warp_egress_menu miniapp_menu bot_show_logs
+      mode_menu v4_config_menu menu_users warp_egress_menu miniapp_menu bot_show_logs
       interactive_restore telemt_version_change admin_web_screen)
 # Что не трогаем и почему
 declare -A SKIP=(
@@ -59,7 +59,7 @@ for fn in "${SAFE[@]}"; do
     printf '%s' "$clean" | grep -qiE 'unbound variable|command not found|syntax error|: line [0-9]+:' \
         && notes+=("ошибка bash: $(printf '%s' "$clean" | grep -m1 -iE 'unbound variable|command not found|syntax error|: line [0-9]+:' | cut -c1-60)")
     # непереведённый ключ: t() печатает сам ключ вида menu_foo/svc_bar
-    key=$(printf '%s' "$clean" | grep -oE '(^|[[:space:]])(menu|svc|net|stats|btn|msg|err|warn|opt|bot|site|ssl|warp)_[a-z0-9_]{3,}' | head -1 | tr -d ' ')
+    key=$(printf '%s' "$clean" | grep -oE '(^|[[:space:]])(menu|svc|net|stats|btn|msg|err|warn|opt|bot|site|ssl|warp|mode|v4)_[a-z0-9_]{3,}' | head -1 | tr -d ' ')
     [ -n "$key" ] && notes+=("непереведён: $key")
     [ -z "$(printf '%s' "$clean" | tr -d '[:space:]')" ] && notes+=("пустой экран")
 
