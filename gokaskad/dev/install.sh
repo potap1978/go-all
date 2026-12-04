@@ -4965,7 +4965,7 @@ k3_branch_version() {
         else
             head=$(curl -fsSL -r 0-16383 --connect-timeout 5 --max-time 10 --proto-redir =https "$url" 2>/dev/null); rc=$?
         fi
-        v=$(printf '%s\n' "$head" | sed -n 's/^KASKAD_VERSION="3.3.7.28"]*\)".*/\1/p' | head -1)
+        v=$(printf '%s\n' "$head" | sed -n 's/^KASKAD_VERSION="\([^"]*\)".*/\1/p' | head -1)
         [[ "$v" =~ ^[0-9]+\.[0-9A-Za-z.-]+$ ]] && { printf '%s' "$v"; return 0; }
         case "$rc" in 5|6|7|28) return 1 ;; esac
     done
@@ -6352,7 +6352,7 @@ _k3_su_peek() {
             curl -fsS --connect-timeout 15 --max-time 60 -r "0-$((K3_UPDATE_PEEK_BYTES - 1))" --proto-redir =https "$url" 2>/dev/null \
                 | head -c "$K3_UPDATE_PEEK_BYTES" > "$out"
         fi
-        head -1 "$out" 2>/dev/null | grep -q "#!/bin/bash" && grep -q '^KASKAD_VERSION="3.3.7.28"$out" && return 0
+        head -1 "$out" 2>/dev/null | grep -q "#!/bin/bash" && grep -q '^KASKAD_VERSION="' "$out" && return 0
     done
     return 1
 }
@@ -13230,18 +13230,18 @@ k3_engine_label() { [ "$(k3_engine)" = "nft" ] && echo "nftables" || echo "iptab
 k3_is_k3_script() {
     [ -f "$1" ] && [ -r "$1" ] || return 1
     head -1 "$1" 2>/dev/null | grep -q '^#!/bin/bash' || return 1
-    grep -qE '^KASKAD_VERSION="3.3.7.28"$1" 2>/dev/null || return 1
+    grep -qE '^KASKAD_VERSION="([3-9]|[1-9][0-9]+)\.' "$1" 2>/dev/null || return 1
     tail -3 "$1" 2>/dev/null | grep -q '^esac'
 }
 # Целая программа Kaskad PRO 2.x (для возврата на 2.x).
 k3_is_2x_script() {
     [ -f "$1" ] && [ -r "$1" ] || return 1
     head -1 "$1" 2>/dev/null | grep -q '^#!/bin/bash' || return 1
-    grep -q '^KASKAD_VERSION="3.3.7.28"$1" 2>/dev/null || return 1
+    grep -q '^KASKAD_VERSION="2\.' "$1" 2>/dev/null || return 1
     tail -3 "$1" 2>/dev/null | grep -q '^esac' || return 1
     bash -n "$1" 2>/dev/null
 }
-k3_file_version() { sed -n 's/^KASKAD_VERSION="3.3.7.28"]*\)".*/\1/p' "$1" 2>/dev/null | head -1; }
+k3_file_version() { sed -n 's/^KASKAD_VERSION="\\([^"]*\\)".*/\1/p' "$1" 2>/dev/null | head -1; }
 # $1 < $2 по правилам sort -V (строго меньше).
 k3_ver_lt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }
 
