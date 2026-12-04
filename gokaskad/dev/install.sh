@@ -6086,8 +6086,6 @@ _k3_su_fetch() {
         done
     done
     return 1
-    done
-    return 1
 }
 # Скачанный файл целый: без NUL, с синтаксисом, версией и хвостом esac/K3_EOF. Нет — сообщение и 1.
 _k3_su_valid() {
