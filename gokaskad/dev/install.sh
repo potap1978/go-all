@@ -4,14 +4,14 @@ if [ -n "$k3_g_how" ]; then k3_g_dir=$(mktemp -d "${TMPDIR:-/tmp}/kaskad-install
     chmod 700 "$k3_g_dir"; k3_g_f=$k3_g_dir/install.sh; { printf "#!/bin/bash\nK3_G=\047%s\047; eval \"\$K3_G\"\n" "$K3_G"; if [ "$k3_g_how" = stdin ]; then cat; else cat -- "$k3_g_src"; fi; } > "$k3_g_f"
     if [ "$(tail -n 1 "$k3_g_f")" != "# K3_EOF: конец install.sh (по этой строке установщик проверяет, что файл скачан целиком)" ] || [ -n "$(tail -c 1 "$k3_g_f")" ]; then rm -rf "$k3_g_dir"; printf "%s\n" "goKaskad K-3: install.sh скачан не целиком — система не менялась," "повторите команду установки." "goKaskad K-3: install.sh downloaded incompletely — nothing changed," "run the install command again." >&2; exit 1; fi
     chmod 700 "$k3_g_f"; export K3_BOOT_TMP=$k3_g_dir; [ "$k3_g_how" = fd ] && exec "${BASH:-bash}" "$k3_g_f" "$@"; k3_g_tty=${K3_BOOT_TTY:-/dev/tty}; if (exec < "$k3_g_tty") 2>/dev/null; then exec "${BASH:-bash}" "$k3_g_f" "$@" < "$k3_g_tty"; fi
-    [ $# -gt 0 ] && exec "${BASH:-bash}" "$k3_g_f" "$@" < /dev/null; rm -rf "$k3_g_dir"; printf "%s\n" "goKaskad K-3: при «curl … | bash» нет терминала для ответов. Запустите так:" "goKaskad K-3: «curl … | bash» has no terminal for answers. Run it like this:" "  bash <(curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/<branch>/install.sh)" "  curl -fsSL …/install.sh -o install.sh && bash install.sh" >&2; exit 1
+    [ $# -gt 0 ] && exec "${BASH:-bash}" "$k3_g_f" "$@" < /dev/null; rm -rf "$k3_g_dir"; printf "%s\n" "goKaskad K-3: при «curl … | bash» нет терминала для ответов. Запустите так:" "goKaskad K-3: «curl … | bash» has no terminal for answers. Run it like this:" "  bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/<branch>/install.sh)" "  curl -fsSL …/install.sh -o install.sh && bash install.sh" >&2; exit 1
 fi; unset k3_g_src k3_g_how'; eval "$K3_G"
 set -o pipefail
 
 # ══════════════════════════════════════════════════════════════
 #  KASKAD PRO 3 — Cascading VPN / Proxy Manager
 #  Пробросы на nftables · Telegram Bot · Live Ping · Monitoring · Alerts · GeoIP
-#  Channel: https://www.youtube.com/@antenkaru
+#  Kaskad PRO 3 (community fork)
 # ══════════════════════════════════════════════════════════════
 
 KASKAD_VERSION="3.3.7.28"
@@ -36,7 +36,16 @@ K3_OPT="${K3_OPT:-${KASKAD_ROOT:-}/opt/kaskad}"
 K3_CMD="${K3_CMD:-${KASKAD_ROOT:-}/usr/local/bin/gokaskad}"
 K3_UNIT_DIR="${K3_UNIT_DIR:-${KASKAD_ROOT:-}/etc/systemd/system}"
 K3_BACKUPS="${K3_BACKUPS:-${KASKAD_ROOT:-}/var/backups/kaskad}"
-K3_REPO="${K3_REPO:-anten-ka/kaskad-pro}"
+K3_REPO="${K3_REPO:-potap1978/go-all}"
+# go-all monorepo: kaskad lives under gokaskad/<branch>/. Map a ref to its path in the repo.
+k3_mono_path() {
+    case "$1" in
+        dev)  echo "main/gokaskad/dev" ;;
+        main) echo "main/gokaskad" ;;
+        test) echo "main/gokaskad/test" ;;
+        *)    echo "$1" ;;
+    esac
+}
 K3_SELF="${BASH_SOURCE[0]:-$0}"; case "$K3_SELF" in /*) ;; *) K3_SELF="$PWD/$K3_SELF" ;; esac
 # K3_G — вторая строка файла (там без комментариев: версия должна остаться в первых 20 строках — её ищут
 # cli_update.file_version и старые версии). Запуск не из файла: bash <(curl …) читает скрипт из канала /dev/fd/N,
@@ -4953,7 +4962,7 @@ k3_write_file() {
 # ещё раз без ключа; таймауты короткие, без повторов. Нет сети (адрес не найден, нет соединения, время вышло) —
 # сразу код 1. Печатает версию.
 k3_branch_version() {
-    local url="https://raw.githubusercontent.com/${K3_REPO}/$1/install.sh" tk cfg head rc v
+    local url="https://raw.githubusercontent.com/${K3_REPO}/$(k3_mono_path "$1")/install.sh" tk cfg head rc v
     local -a toks=("")
     [ -n "${2:-}" ] && toks=("$2" "")
     for tk in "${toks[@]}"; do
@@ -6031,7 +6040,7 @@ _k3_su_branch_line() {
 # install.sh ветки $1 → файл $2: с ключом $3 (если есть), потом анонимно. 0 — похоже на скрипт. Перенаправление —
 # только на https в обоих случаях (HUNT-security 2026-11-15 U-2).
 _k3_su_fetch() {
-    local url="https://raw.githubusercontent.com/${K3_REPO}/$1/install.sh" out="$2" hdr="$4" tok
+    local url="https://raw.githubusercontent.com/${K3_REPO}/$(k3_mono_path "$1")/install.sh" out="$2" hdr="$4" tok
     local -a toks=("")
     [ -n "$3" ] && toks=("$3" "")
     for tok in "${toks[@]}"; do
@@ -6338,7 +6347,7 @@ K3_UPDATE_PEEK_BYTES=16384
 # Начало install.sh ветки $1 → файл $2 ($3 — ключ GitHub или пусто, $4 — файл для заголовка с ключом). 0 — это
 # install.sh (первая строка #!/bin/bash) и в нём есть KASKAD_VERSION.
 _k3_su_peek() {
-    local url="https://raw.githubusercontent.com/${K3_REPO}/$1/install.sh" out="$2" hdr="$4" tok
+    local url="https://raw.githubusercontent.com/${K3_REPO}/$(k3_mono_path "$1")/install.sh" out="$2" hdr="$4" tok
     local -a toks=("")
     [ -n "$3" ] && toks=("$3" "")
     for tok in "${toks[@]}"; do
@@ -7421,7 +7430,7 @@ AWG_GO="$AWG_DIR/amneziawg-go"
 AWG_TOOL="$AWG_DIR/awg"
 # Репозиторий с ядром AmneziaWG (bin/). ПРИВАТНЫЙ: без ключа GitHub raw.githubusercontent
 # отдаёт 404. Переопределяется окружением (selftest подставляет несуществующий).
-AWG_REPO="${AWG_REPO:-anten-ka/kaskad-pro}"
+AWG_REPO="${AWG_REPO:-potap1978/go-all}"
 # Observatory health-probe MUST be plain HTTP: xray's internal HTTPS probe can
 # fail with "tls: CurvePreferences includes unsupported curve" on go1.26+ builds,
 # which would mark every (working) upstream dead. A plain-HTTP 204 avoids it.
@@ -10480,7 +10489,7 @@ egress_awg_stage_disk() {
 egress_awg_fetch() {
     local arch="$1" tok="$2" need="${3:-}" d="$4" ref base
     for ref in main test; do
-        base="https://raw.githubusercontent.com/${AWG_REPO}/${ref}/bin"
+        base="https://raw.githubusercontent.com/${AWG_REPO}/$(k3_mono_path "$ref")/bin"
         rm -f "$d/amneziawg-go" "$d/awg" 2>/dev/null
         kaskad_gh_curl "$tok" "$base/amneziawg-go-linux-$arch" "$d/amneziawg-go" 90 || continue
         kaskad_gh_curl "$tok" "$base/awg-linux-$arch" "$d/awg" 60 || continue
@@ -113857,21 +113866,7 @@ k3_gw_fallback_ndp() {
 #  PROMO & INSTRUCTIONS
 # ═══════════════════════════════════════════════════════════════
 
-show_promo() {
-    local ttl pad
-    ttl=$(t I_PROMO_TITLE); k3_gw_vis "$ttl"; pad=$(( 61 - K3_GW_VIS )); [ "$pad" -ge 0 ] || pad=0
-    clear; echo ""
-    echo -e "${MAGENTA}╔══════════════════════════════════════════════════════════════╗${NC}"
-    printf "${MAGENTA}║ %s%*s║${NC}\n" "$ttl" "$pad" ""
-    echo -e "${MAGENTA}╚══════════════════════════════════════════════════════════════╝${NC}"
-    echo -e "\n${CYAN}🌍 $(t I_PROMO_RUEU)${NC}\n${WHITE} >>> ${K3_HOST_URL_ADMINVPS}${NC}"
-    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "$(t I_PROMO_OFF60)" "antenka20" "$(t I_PROMO_3M)" "antenka6" "$(t I_PROMO_6M)" "antenka12" "$(t I_PROMO_12M)"
-    echo -e "\n${CYAN}🇧🇾 $(t I_PROMO_BY)${NC}\n${WHITE} >>> ${K3_HOST_URL_CLOUDVPS}${NC}"
-    printf " ${YELLOW}%-12s${NC} : ${WHITE}%s${NC}\n" "OFF60" "$(t I_PROMO_OFF60)"
-    echo -e "\n${YELLOW}$(t I_PROMO_QR)${NC}"; for i in 3 2 1; do echo -ne "$i..."; sleep 1; done; echo ""
-    echo -e "\n${WHITE}"; command -v qrencode &>/dev/null && qrencode -t ANSIUTF8 "$K3_HOST_URL_ADMINVPS" || t I_PROMO_LINKS; echo -e "${NC}"
-    read -p "$(t C_ENTER)"
-}
+show_promo() { :; }
 
 # Меню 13. Страница — до 16 строк (с названием) и до 78 столбцов: с рамкой, подсказкой и приглашением она
 # влезает в окно 80×24 (проверка — tools/k3_install_test.sh, раздел 19). Новая страница: ещё ветка case и tp+1.
@@ -114019,7 +114014,7 @@ k3_head_lines() {
     local w="$1" ip="${MY_IP:-—}" line fwd eng branch upd="" i n st name m legend="" inb rest run=0 bad="" all=""
     local mk_run mk_down mk_off mk_unk dev pl hint left nd no nu awg
     K3_HL=(); K3_HLP=()
-    k3_hl 0 "${MAGENTA}━━━ anten-ka · goKaskad K-3 v${KASKAD_VERSION} · youtube.com/@antenkaru ━━━${NC}"
+    k3_hl 0 "${MAGENTA}━━━ Kaskad PRO 3 · goKaskad K-3 v${KASKAD_VERSION} · Kaskad ━━━${NC}"
     # IP · пробросы (движок) · ветка обновлений · есть новая версия
     eng="$K3_H_ENGINE"; [ -n "$eng" ] || eng=$(k3_engine)
     fwd="$K3_H_FWD"
@@ -114718,7 +114713,7 @@ k3_menu_run() {
         1) configure_rule "udp" "AmneziaWG";; 2) configure_rule "tcp" "VLESS";;
         3) configure_rule "tcp" "MTProto/TProxy";; 4) configure_custom_rule;;
         5) list_active_rules;; 6) ping_menu;; 7) monitoring_menu;; 8) bot_menu;;
-        9) delete_single_rule;; 10) flush_rules;; 11) k3_update_menu;; 12) show_promo;;
+        9) delete_single_rule;; 10) flush_rules;; 11) k3_update_menu;; 12) :;;
         13) show_instructions;; 14) manage_aliases_menu;; 15) full_uninstall;; 16) k3_engine_menu;;
         17) k3_gw_menu;; 18) k3_panel_menu;; 19) k3_site_menu;; 20) k3_setup_menu;; 21) k3_check_screen;;
         22) k3_host_menu;;
@@ -115015,7 +115010,7 @@ run_startup() {
     echo ""
     sleep 2
 
-    show_promo
+
     k3_setup_offer_fresh      # первая установка: «1) Квик-старт в браузере 2) Классически, в SSH» (1 — ссылка и QR)
     k3_gw_offer_fresh         # первая установка (или оборванная на вопросе): предложить мастер шлюза; обновление — никогда
     show_menu
