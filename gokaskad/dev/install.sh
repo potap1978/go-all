@@ -111246,7 +111246,7 @@ K3_RUNDIR="${K3_RUNDIR:-${KASKAD_ROOT:-}/run/kaskad}"            # live.json, п
 K3_LOGROTATE="${K3_LOGROTATE:-${KASKAD_ROOT:-}/etc/logrotate.d/kaskad}"
 K3_PANEL_UNIT="kaskad-panel.service"
 # Ускорение AmneziaWG (lib/kaskad/gw/awgkmod.py): версия модуля в DKMS и имя хуков ядра — тест сверяет с кодом.
-K3_AWG_KMOD_VER="3.1.20260906"
+K3_AWG_KMOD_VER="3.1.20261113-02"
 K3_AWG_KMOD_HOOK="zz-kaskad-amneziawg"
 # Средства сборки accel-ppp (gw/inbounds/accel.py BUILD_DEPS без curl и ca-certificates: они нужны и самой системе).
 K3_BUILD_PKGS="build-essential cmake libpcre2-dev libssl-dev liblua5.1-0-dev pkg-config"

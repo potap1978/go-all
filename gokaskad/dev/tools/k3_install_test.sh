@@ -2270,7 +2270,7 @@ EOF
     chmod 755 "$d/amneziawg-go" "$d/awg" "$K3_OPT/bin/kaskadctl"
     U="$KASKAD_ROOT/etc/systemd/system"; T="$U/kaskad-leg@.service"; A="$KASKAD_DIR/egress/awg"
 }
-accel_state() { mkdir -p "$KASKAD_DIR/gw"; printf '{\n  "enabled": %s,\n  "tag": "v3.1.20260906"\n}\n' "$1" > "$KASKAD_DIR/gw/awg-kmod.json"; }
+accel_state() { mkdir -p "$KASKAD_DIR/gw"; printf '{\n  "enabled": %s,\n  "tag": "v3.1.20261113-02"\n}\n' "$1" > "$KASKAD_DIR/gw/awg-kmod.json"; }
 live() {
     if ip -d -o link show dev "$1" 2>/dev/null | grep -qw amneziawg; then echo kernel
     elif ip link show dev "$1" >/dev/null 2>&1; then echo userspace
@@ -4340,7 +4340,7 @@ uninst_fixture() {
     local u; u=$(U3)
     mkdir -p "$u/multi-user.target.wants" "$u/kaskad-leg@kawg1.service.d" "$u/kaskad-gw-wg.service.d" \
              "$KASKAD_DIR/panel" "$KASKAD_DIR/gw" "$KASKAD_ROOT/etc/kernel/postinst.d" "$KASKAD_ROOT/etc/kernel/header_postinst.d" \
-             "$KASKAD_ROOT/usr/src/amneziawg-3.1.20260906" "$KASKAD_ROOT/var/lib/kaskad/rules" "$KASKAD_ROOT/etc/sysctl.d" \
+             "$KASKAD_ROOT/usr/src/amneziawg-3.1.20261113-02" "$KASKAD_ROOT/var/lib/kaskad/rules" "$KASKAD_ROOT/etc/sysctl.d" \
              "$KASKAD_ROOT/etc/logrotate.d" "$KASKAD_ROOT/run/kaskad/panel" "$KASKAD_ROOT/sys/module/amneziawg"
     printf '[Service]\nExecStart=%s panel serve\n' "$K3_OPT/bin/kaskadctl" > "$u/kaskad-panel.service"
     printf '[Service]\nExecStart=%s bot run\nRestart=always\n' "$K3_OPT/bin/kaskadctl" > "$u/kaskad-bot.service"
@@ -4356,7 +4356,7 @@ uninst_fixture() {
         > "$KASKAD_DIR/gw/packages.json"
     touch "$FAKE_DIR/pkg.build-essential" "$FAKE_DIR/pkg.cmake" "$FAKE_DIR/pkg.libssl-dev" "$FAKE_DIR/pkg.openvpn"
     for x in postinst.d header_postinst.d; do printf '#!/bin/sh\n' > "$KASKAD_ROOT/etc/kernel/$x/zz-kaskad-amneziawg"; done
-    printf 'PACKAGE_VERSION="3.1.20260906"\n' > "$KASKAD_ROOT/usr/src/amneziawg-3.1.20260906/dkms.conf"
+    printf 'PACKAGE_VERSION="3.1.20261113-02"\n' > "$KASKAD_ROOT/usr/src/amneziawg-3.1.20261113-02/dkms.conf"
     printf 'x\n' > "$KASKAD_ROOT/var/lib/kaskad/rules/current"
     for x in 90-kaskad.conf 90-kaskad-gw.conf 90-kaskad-tuning.conf 99-mine.conf; do printf 'x=1\n' > "$KASKAD_ROOT/etc/sysctl.d/$x"; done
     printf '/var/log/kaskad.log {\n}\n' > "$KASKAD_ROOT/etc/logrotate.d/kaskad"
@@ -4373,7 +4373,7 @@ uninst_left() {   # что осталось из списка 3.2 (пусто �
     local u; u=$(U3)
     ls "$u" "$u/multi-user.target.wants" 2>/dev/null | grep -E '^kaskad-' | tr '\n' ' '
     for p in "$KASKAD_ROOT/etc/kernel/postinst.d/zz-kaskad-amneziawg" "$KASKAD_ROOT/etc/kernel/header_postinst.d/zz-kaskad-amneziawg" \
-             "$KASKAD_ROOT/usr/src/amneziawg-3.1.20260906" "$KASKAD_ROOT/var/lib/kaskad" "$KASKAD_ROOT/etc/sysctl.d/90-kaskad.conf" \
+             "$KASKAD_ROOT/usr/src/amneziawg-3.1.20261113-02" "$KASKAD_ROOT/var/lib/kaskad" "$KASKAD_ROOT/etc/sysctl.d/90-kaskad.conf" \
              "$KASKAD_ROOT/etc/sysctl.d/90-kaskad-gw.conf" "$KASKAD_ROOT/etc/sysctl.d/90-kaskad-tuning.conf" \
              "$KASKAD_ROOT/etc/logrotate.d/kaskad" "$KASKAD_ROOT/run/kaskad" "$KASKAD_DIR" "$K3_OPT" \
              "$KASKAD_ROOT/usr/local/bin/kaskadctl" "$KASKAD_ROOT/usr/local/bin/kaskad-mcp" "$KASKAD_ROOT/var/log/kaskad-mcp.log"; do

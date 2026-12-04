@@ -3,7 +3,7 @@
 Обновлено: 2026-10-05, готово (основа k3 d76cf83). `bash tools/k3_test.sh` — ALL GREEN (770 Python, 343 bash).
 
 Сделано:
-- lib/kaskad/gw/awgkmod.py — модуль amneziawg-linux-kernel-module v3.1.20260906 через DKMS: проверки хоста (x86_64/
+- lib/kaskad/gw/awgkmod.py — модуль amneziawg-linux-kernel-module v3.1.20261113-02 через DKMS: проверки хоста (x86_64/
   aarch64, не контейнер, Secure Boot выкл.), apt dkms gcc make patch (+gcc-NN ядра) и заголовки + метапакет флейвора,
   архив тега с sha256 e32fa46f1b6f9e319c5261f0b0765c3a9261e40cb7c4616fd73500da961a2932 (посчитан с настоящего архива),
   dkms.conf (тег, AUTOINSTALL="no"), патч #218 только при новой сигнатуре setup_udp_tunnel_sock, сборка и под

@@ -1,6 +1,6 @@
 # Исследование: модуль ядра AmneziaWG и DKMS (2026-10-05)
 
-- Репозиторий `amnezia-vpn/amneziawg-linux-kernel-module`, только теги: v3.1.20260906 (= master), v3.1.20260828,
+- Репозиторий `amnezia-vpn/amneziawg-linux-kernel-module`, только теги: v3.1.20261113-02 (= master), v3.1.20260828,
   v3.1.20260812 («awg 3.1 features»), v3.0.20260805, v3.0.20260730 («AmneziaWG 3.0»), v1.0.20251004 (H-диапазоны,
   S3/S4, I1–I5 = 1.5 и 2.0). `modinfo version` у всех 3.1.* — «3.1.20260812».
 - UAPI (`src/uapi/wireguard.h`): `WG_GENL_NAME "amneziawg"`, атрибуты S3/S4, I1..I5, HEADER_PROTECTION_KEY,

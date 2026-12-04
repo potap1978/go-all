@@ -1,4 +1,4 @@
-Kaskad 3 (WP-K): build fix for amneziawg-linux-kernel-module v3.1.20260906
+Kaskad 3 (WP-K): build fix for amneziawg-linux-kernel-module v3.1.20261113-02
 (archive sha256 e32fa46f1b6f9e319c5261f0b0765c3a9261e40cb7c4616fd73500da961a2932,
 commit 4569c4c67f3a57414969260cafbbd04694fbaae0).
 
@@ -15,7 +15,7 @@ KERNEL_VERSION(7, 1, 5) and does not build there; the patch detects each signatu
 compile time instead (Ubuntu changed only setup_udp_tunnel_sock, the patch checks both).
 
 How Kaskad uses it: lib/kaskad/gw/awgkmod.py applies it with "patch -p2" inside
-/usr/src/amneziawg-3.1.20260906 (that directory holds src/ of the archive), and only when the
+/usr/src/amneziawg-3.1.20261113-02 (that directory holds src/ of the archive), and only when the
 kernel headers declare the new signature (include/net/udp_tunnel.h); the kernel hook
 /etc/kernel/postinst.d/zz-kaskad-amneziawg does the same for a newly installed kernel.
 

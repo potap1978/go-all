@@ -97,9 +97,9 @@ from . import exits
 from . import sys as gsys
 
 NAME = "amneziawg"
-TAG = "v3.1.20260906"
-VERSION = "3.1.20260906"                 # PACKAGE_VERSION in dkms.conf, /usr/src/amneziawg-<VERSION>
-COMMIT = "4569c4c67f3a57414969260cafbbd04694fbaae0"
+TAG = "v3.1.20261113-02"
+VERSION = "3.1.20261113-02"                 # PACKAGE_VERSION in dkms.conf, /usr/src/amneziawg-<VERSION>
+COMMIT = "63ed35de3d3f135b17e8eae0b84949e7700303be"
 URL = "https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/archive/refs/tags/%s.tar.gz" % TAG
 # sha256 of the archive above, computed 2026-10-05 from the real download (two downloads, the same bytes;
 # GitHub keeps tag archives stable). Another value -> another archive -> nothing is built.

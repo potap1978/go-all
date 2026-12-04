@@ -12,7 +12,7 @@
 - `full_uninstall`: панель (`k3_panel_uninstall`: `kaskadctl panel remove --purge`, без ядра — юнит, настройки,
   правило UFW с пометкой kaskad-panel), бот любой реализации (`disable --now kaskad-bot`), ноги, шлюз (gw purge
   убирает и таймер, и списки правил), ускорение после шлюза (`k3_accel_uninstall`: `gw accel off`, затем по файлам
-  что осталось — dkms remove, modprobe -r, /usr/src/amneziawg-3.1.20260906, хуки zz-kaskad-amneziawg, служба
+  что осталось — dkms remove, modprobe -r, /usr/src/amneziawg-3.1.20261113-02, хуки zz-kaskad-amneziawg, служба
   kaskad-gw-awgkmod), движок, `k3_units_sweep` (все `kaskad-*` юниты, *.wants-ссылки, drop-in), `k3_host_files_remove`
   (sysctl.d/90-kaskad.conf, 90-kaskad-gw.conf, 90-kaskad-tuning.conf, logrotate), /var/lib/kaskad, /run/kaskad.
 - Средства сборки accel-ppp — отдельный вопрос, только те, что поставил Kaskad (`packages.json` шлюза, by_kaskad;
