@@ -1,14 +1,14 @@
 Ядро AmneziaWG для «Прокси для API Telegram» (Kaskad PRO 2.13). Пара из одного выпуска — как в
-Dockerfile amneziawg-go: amneziawg-go v3.1.20260828 + amneziawg-tools v3.1.20260812. Понимает линии
+Dockerfile amneziawg-go: amneziawg-go v3.1.20261116 + amneziawg-tools v3.1.20260812. Понимает линии
 1.0, 1.5, 2.0 и 3.1 (HeaderProtectionKey, ContentPaddingAddition, Rekey*/RejectAfterTime,
 KeepaliveTimeout, MaxHandshakeAttempts, RandomTrailers, DisableCookies, PersistentKeepalive «N-M»).
 
-amneziawg-go-linux-amd64  sha256 75975c2965f158700d465736683ee2548cf0aa19a65040923e9f333b207e8de6
-amneziawg-go-linux-arm64  sha256 f325bd17eda77d11e6413981534010d3c3f49a23ad416d5dd63076c251a2a3c2
-  github.com/amnezia-vpn/amneziawg-go, тег v3.1.20260828, коммит b5928efb6ca19f0153958460c3d141f04abc5c2e.
-  Готовых сборок у апстрима нет — собрано Go 1.25.12 (go.dev, sha256 сверен), как в его Dockerfile:
+amneziawg-go-linux-amd64  sha256 53afbf0de761b4d99730ae652ee7d1e4860771040555afc51bd6b933b692684d
+amneziawg-go-linux-arm64  sha256 3e4666d05b456aac76e631a821ea43c062c452525b8c1da0ab7ed16b07c4529c
+  github.com/amnezia-vpn/amneziawg-go, тег v3.1.20261116, коммит 08fe3d33bbb116be09a6183d02609311b8b0c9e8.
+  Готовых сборок у апстрима нет — собрано Go 1.25.0, как на сервере:
   version.go = тег (так делает его Makefile), CGO_ENABLED=0 GOOS=linux GOARCH=<arch>
-  go build -trimpath -ldflags '-s -w'. «amneziawg-go --version» → «amneziawg-go v3.1.20260828».
+  go build -trimpath -ldflags '-s -w'. «amneziawg-go --version» → «amneziawg-go v3.1.20261116».
 
 awg-linux-amd64           sha256 23d29323258166183eeeb288c1f9f08b879f3707e54591b1bfb2402413f6d8d8
   github.com/amnezia-vpn/amneziawg-tools, релиз v3.1.20260812 (коммит ee0f0a9aa34ff0a0da4b3433b9512781cfe02843),
