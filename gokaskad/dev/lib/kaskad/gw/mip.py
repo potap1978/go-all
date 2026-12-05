@@ -365,9 +365,10 @@ def in_rules(mp):
     inbound at all), no inbound port."""
     p = (mp or {}).get("in")
     if not p or not p.get("addrs") or not p.get("ports"):
-        return None
-    return ('iifname != "%s" ct direction original fib daddr type local ip protocol . th dport { %s } '
-            'ip daddr != { %s } drop' % ("kgw-*", ", ".join(_port_elem(*x) for x in p["ports"]), ", ".join(p["addrs"])))
+        return []
+    addrs = ", ".join(p["addrs"])
+    return ['iifname != "%s" ct direction original fib daddr type local %s dport { %s } ip daddr != { %s } drop'
+            % ("kgw-*", proto, plist, addrs) for proto, plist in _port_groups(p["ports"])]
 
 
 def in_locals(st, v=None):
