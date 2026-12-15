@@ -550,6 +550,46 @@ const cmpOf = async (i, j) => {
 
 @unittest.skipUnless(HAS_NODE, "no node")
 class HistoryTest(unittest.TestCase):
+    def test_history_day_states_and_late_response(self):
+        r = run("""
+let resolve;
+const docs = { "01": {color:"green",partial:true}, "02":{color:"yellow",reason:{code:"warn",msg:"Предупреждения 18 мин"}},
+  "03": {color:"red",reason:{code:"offline",msg:"Без сети 10 мин",window:{from:"15:00",to:"15:10"}}},
+  "04": {color:"grey"}, "05": {color:"green"} };
+window.KaskadPanel.API.host.day = day => day.endsWith("07") ? new Promise((r)=>{resolve=r;})
+  : day.endsWith("06") ? Promise.reject(new Error("busy")) : Promise.resolve({day,...docs[day.slice(-2)]});
+await mount([], {tab:"history",focus:"2026-12-07"});
+const out = [];
+for (const n of ["01","02","03","04","05","06"]) {
+  PAGE.nav({tab:"history",focus:"2026-12-"+n}); await wait(); out.push(SEC.textContent);
+}
+resolve({day:"2026-12-07",color:"red",reason:{msg:"stale"}}); await wait();
+out.push(SEC.textContent); console.log(JSON.stringify(out));
+""")
+        for i, term in enumerate(["Менее 12 часов", "В архиве нет записи", "15:00 до 15:10", "Нет данных",
+                                  "Весь день ровно", "не загрузились", "не загрузились"]):
+            self.assertIn(term, r[i])
+            self.assertNotIn("stale", r[i])
+
+    def test_selected_day_monitoring_without_runs_and_with_runs(self):
+        r = run("""
+window.KaskadPanel.API.host.day = day => Promise.resolve({day, charts:true, color:"yellow",
+  reason:{code:"warn",msg:"Предупреждения по серверу 23 мин"},metrics:{warn_min:23,alarm_min:11,offline_min:0,loss:0.022},
+  monitor:{events:[{kind:"raise", label:"Ожидание процессора", at:"17:44", text:"Программы ждут процессора 24% времени"}],
+    windows:[{from:"17:44",to:"17:49",min:5}]}});
+await mount([], { tab:"history",focus:"2026-12-13" });
+const day = SEC.textContent;
+RUNS = [{id:"r",mode:"full",status:"partial",ts:1796948953,by:"panel",why_text:"Нет точки отдачи"}];
+PAGE.nav({tab:"history",focus:"2026-12-11"}); await wait();
+console.log(JSON.stringify({day,withRun:SEC.textContent,rows:SEC.querySelectorAll(".gx-hrow").length}));
+""")
+        for text in [r["day"], r["withRun"]]:
+            for term in ["Ожидание процессора", "17:44–17:49", "24%", "23 мин", "11 мин", "0,022%"]:
+                self.assertIn(term, text)
+        self.assertNotIn("История проверок", r["day"])
+        self.assertIn("Нет точки отдачи", r["withRun"])
+        self.assertEqual(1, r["rows"])
+
     def test_labels_and_the_detail_without_a_score(self):
         """З-5: ``auto`` — «повтор после резкого падения», ``panel`` — «из панели», ``cli`` — своей подписью (карта BY).
         NS-D34, UI-C: в строке и детали проверки нет балла и звезды; справа в строке — «N от обычного» (runs[].rel

@@ -9,7 +9,7 @@ from .. import __version__
 from ..i18n import tr
 
 ID = "kaskad"
-NAME = "Kaskad PRO"
+NAME = "goKaskad K-3"
 CMD = "kaskadctl setup link"
 SSH = "setup.product.ssh"                       # a key of the catalog: ssh() gives the words
 
@@ -84,8 +84,9 @@ LINKS = {"exit_guide": None}
 # ``region`` is a key of the catalog (hosting() gives the words); ``exit`` — a server there can be an exit (not in
 # Russia): AdminVPS sells Russia too, the page says «choose a country other than Russia».
 HOSTING = (
-    {"id": "adminvps", "name": "AdminVPS", "url": "", "region": "setup.product.hostRuEu"},
-    {"id": "cloudvps", "name": "Cloud VPS", "url": "", "region": "setup.product.hostBy"},
+    {"id": "adminvps", "name": "AdminVPS", "url": "https://vk.cc/ct29NQ", "region": "setup.product.hostRuEu"},
+    {"id": "cloudvps", "name": "Cloud VPS", "url": "https://vk.cc/cUxAhj", "region": "setup.product.hostBy"},
+    {"id": "aeza", "name": "Aeza", "url": "https://vk.cc/cO0UaZ", "region": "setup.product.hostRuEu"},
 )
 
 DEVICES = ("iphone", "android", "windows", "mac", "router")       # the quick buttons; the full list — platforms

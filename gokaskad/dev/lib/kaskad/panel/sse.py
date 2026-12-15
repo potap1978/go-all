@@ -39,11 +39,13 @@ of a page without SSE re-reads its sections when it changes.
 
 import hashlib
 import json
+import os
 import threading
 import time
 
 from .. import paths, snapshot
 from ..gw import live
+from ..notify import feed
 from . import auth, conf
 
 HEARTBEAT = 15.0
@@ -57,14 +59,19 @@ DROP = ("events", "seq", "i18n")    # not in ``live``: events go as ``alert``, s
 
 
 def _watched():
+    from ..gw import ripe
     from ..gw import exits
     from ..gw.nodes import store as nodes_store
     return (("state", paths.state()), ("exits", exits.snapshot_path()), ("pool", paths.egress_up()),
             ("appearance", conf.appearance_path()), ("layout", conf.layout_path()),
+            ("notify", os.path.join(paths.panel_dir(), "notify_ext.json")),
+            ("events", feed.extra_path()),
+            ("events", feed.host_path()),
             ("events", paths.events_cleared()),          # 3.3.7.18 В2: «Очистить» событий — «Обзор» во всех вкладках
             # NODE-HDR: the records of the exit nodes — a node added, installing, being deleted in another tab, the CLI
             # or the bot: the header mark of every page and tab shows it (the panel then polls only while it goes)
             ("nodes", nodes_store.nodes_file()),
+            ("nodes", ripe.labels_path()), ("nodes", ripe.cache_path()),
             # F3 (FIND-scheme 14.11): the decision of the collector — a device re-pinned (the return to the first level,
             # «Лучший отклик», a new device) changes neither state.json nor exits.json; «Схема» draws who goes where by
             # it. Its DECISION only (``_pins_key``): the slow fields written once a minute are no change
@@ -144,6 +151,18 @@ def merge_patch(old, new):
         if k not in new:
             patch[k] = None
     return patch
+
+
+def notification_view(doc, cleared=None):
+    """One settings model for the HTTP snapshot and the event stream, also without a configured bot."""
+    from . import api
+    now = time.time()
+    events = feed.source(doc, now)
+    if not events:
+        return [], set(), set()
+    cfg = snapshot.derived("panel-notification-settings", [paths.state(), api._notify_ext_path()], api._notify_merged)
+    visible, pending = feed.select(doc, events, cfg, now, cleared)
+    return visible, pending, {e.get("id") for e in events}
 
 
 def _view(doc):
@@ -352,7 +371,7 @@ class Stream(object):
                 version, doc, raw, gen, kicks = hub.version, hub.live, hub.raw, hub.gen, hub.kicks
             sent = _view(doc)
             # events already in the file (fresh or not) are history, not news: only newer ids become alerts
-            last_id = max([e.get("id") or 0 for e in (raw or {}).get("events") or [] if isinstance(e, dict)] + [0])
+            _, pending, seen = notification_view(raw)
             first = dict(sent or {})
             first["full"] = True
             if not self.allowed():          # the session went between the request's check and here (F19b, finding 3)
@@ -379,17 +398,25 @@ class Stream(object):
                     if patch:
                         out.append(event("live", patch))
                     sent = view
-                evs = [e for e in (raw or {}).get("events") or [] if isinstance(e, dict) and isinstance(e.get("id"), int)]
-                if evs and last_id > max(e["id"] for e in evs):
-                    last_id = 0                     # the ids went back (the clock): take the file as it is
-                # В2: what «Очистить» hid is no news either; an outage going on is (З-2: by the whole file — its end
-                # after it in the file makes it over)
-                vis = set(e["id"] for e in live.shown(evs)) if evs else set()
-                for ev in evs:
-                    if ev["id"] > last_id:
-                        if ev["id"] in vis:
-                            out.append(event("alert", ev))
-                        last_id = ev["id"]
+                visible, waiting, ids = notification_view(raw)
+                # Re-evaluate held incidents, even if a newer alert overtook them. A switch change
+                # can restore history via the snapshot, but must never replay it as new toasts.
+                released = [e for e in visible if e.get("id") in pending]
+                if len(released) > 1:
+                    # Quiet hours ending must not open a stack of delayed toasts.
+                    out.append(event("state", {"gen": new_gen, "parts": ["events"]}))
+                for ev in visible:
+                    eid = ev.get("id")
+                    if eid is not None and (eid not in seen or (eid in pending and len(released) == 1)):
+                        out.append(event("alert", ev))
+                # Functional callbacks must still complete when their notification is muted.
+                notified = {e.get("id") for e in visible}
+                for ev in (raw or {}).get("events") or []:
+                    if isinstance(ev, dict) and ev.get("kind") in ("group_regrouped", "ip6_prefix_changed",
+                                                                 "settings_reverted", "settings_revert_failed"):
+                        if ev.get("id") not in seen and ev.get("id") not in notified:
+                            out.append(event("action", ev))
+                pending, seen = waiting & (pending | (ids - seen)), ids
                 if new_gen != gen:
                     out.append(event("state", {"gen": new_gen, "parts": hub.parts_since(gen)}))
                     gen = new_gen

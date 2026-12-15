@@ -258,7 +258,8 @@ class GitWorld(object):
         if url in self.ls:
             return self.ls[url]
         if url in URLS:
-            return 0, "0123456789abcdef0123456789abcdef01234567\trefs/heads/main\n", ""
+            sha = _git(["rev-parse", "HEAD"], cwd=os.path.join(self.base, URLS[url])).stdout.strip()
+            return 0, sha + "\trefs/heads/main\n", ""
         return 128, "", "remote: Repository not found.\nfatal: repository '%s/' not found\n" % url
 
     def _timeout(self, argv, inp):
@@ -279,6 +280,9 @@ class GitWorld(object):
         assert "protocol.file.allow=never" in rules and "protocol.https.allow=always" in rules, rules
         if args and args[0] == "clone":
             return self._clone(args, limit)
+        if args[:1] == ["-C"] and args[2:] == ["rev-parse", "--verify", "HEAD^{commit}"]:
+            r = _git(args)
+            return r.returncode, r.stdout, r.stderr
         if args[:1] == ["-C"] and args[2:4] == ["sparse-checkout", "set"]:
             r = _git(["-c", "protocol.file.allow=always", "-C", args[1], "sparse-checkout", "set"] + args[4:])
             return r.returncode, r.stdout, r.stderr

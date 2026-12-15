@@ -35,12 +35,12 @@
 .qs-layout { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "main"; padding: 40px 40px 32px 48px; }
 .qs-main { grid-area: main; width: 100%; max-width: 760px; justify-self: center; display: flex; flex-direction: column; gap: var(--sp-5); min-width: 0; }
 .qs-layout[data-wide] .qs-main { max-width: 1120px; }
-.qs[hidden], .qs-sys[hidden] { display: none; }
+[hidden], .qs[hidden], .qs-sys[hidden] { display: none !important; }
 
 /* ── Рельс этапов ───────────────────────────────────────────────────────── */
 .qs-rail { width: 256px; flex: none; display: flex; flex-direction: column; gap: var(--sp-5); padding: 24px 12px; border-right: 1px solid var(--border); background: var(--surface); overflow: auto; }
 .qs-brand { display: flex; align-items: center; gap: 12px; padding: 0 8px; min-width: 0; }
-.qs-logo { width: 40px; height: 40px; flex: none; border-radius: 11px; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, #2dd4bf, #2563eb); }
+.qs-logo { width: 40px; height: 40px; flex: none; display: block; }
 .qs-brand__t { min-width: 0; display: grid; }
 .qs-brand__name { font: 600 17px/1.2 var(--font-head); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .qs-brand__ip { font: 400 12.5px/1.4 var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -285,3 +285,20 @@
 
 /* Знакомство с панелью на телефоне: запас прокрутки под карточкой тура (короткий список встаёт над ней) */
 [data-device="phone"].kk-touring .gx-main { padding-bottom: 60vh; }
+
+/* ── Kaskad 3.4: Компактные описания карточек на телефоне и планшете (<= 960px), без обрезки ⚠РФ и активных ошибок ── */
+@media (max-width: 960px) {
+  .gx-card .gx-card__tt > .gx-desc:not(.sg-desc-full):not(.sg-desc-short),
+  .kk-mpage > .kk-phead__s,
+  .kk-part > .kk-phead__s {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  [data-rf], [data-rf] *, .kk-rf, .kk-rf *, .gx-al, .gx-al *, .gx-pnote--danger, .gx-pnote--warning, [role="alert"], [role="alert"] * {
+    -webkit-line-clamp: unset;
+    line-clamp: unset;
+  }
+}

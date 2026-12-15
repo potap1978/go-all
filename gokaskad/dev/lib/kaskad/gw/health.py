@@ -13,7 +13,7 @@ no command, no file, no clock — the time comes as a parameter. The collector c
 
 Obs of an exit (every field optional)::
 
-    {"kind": "awg"|"xray", "probes": [{"ok": bool, "rtt": ms|None, "id": last_try_time|None, "at": mono s}],
+    {"kind": "awg"|"xray", "latency": {"target", "tcp_ms", "tcp_ts"}, "probes": [{"ok": bool, "rtt": ms|None, "id": last_try_time|None, "at": mono s}],
      "silent": bool (xray of the node silent / the leg does not come up — «упал» at once, no window; of an xray
                exit — not a fall of its own: no «нестабилен», 3.3.7.16),
      "enabled": bool, "manual": None|"standby"|"maintenance", "manual_why": None|"sub_confirm",
@@ -28,7 +28,8 @@ ExitHealth (a dict; ``snapshot``/``from_snapshot`` — the part kept in ``exits.
      "falls": [wall], "unstable_until": wall|None, "unstable": bool, "recovering": bool, "shown": state of «unknown»,
      "tries": [[mono, 1|0]] (the window of «упал», in /run), "oks": n, "last_try_id": …,
      "rules": {rid: {"active", "then", "info", "leave": {...}, "back": {...}}}, "samples": [[mono, 1|0, rtt]],
-     "norm_rtt": [24 hourly medians], "rtt_hour": [wall, [rtt]], "geo": {"loc", "ip", "pending", "told_all"},
+     "tcp": {"samples", "ts", "ms", "hour"}, "tcp_target": fingerprint, "norm_tcp": [24 hourly medians],
+     "norm_rtt": [route medians], "rtt_hour": [wall, [rtt]], "geo": {"loc", "ip", "pending", "told_all"},
      "speed": mbps, "services": {sid: bool}, "quota": {"period", "warned", "full", "restored", "action"}}
 
 Reasons -> state: dead, disabled, maintenance, quota (action remove), rule:<id> (then remove) -> off; manual_standby,
@@ -50,7 +51,7 @@ import datetime
 import math
 import statistics
 
-from . import exits, policy as P
+from . import exits, latency, policy as P
 from .probe import geo as probe_geo
 from ..i18n import tr, trn
 
@@ -64,6 +65,9 @@ UNSTABLE_S = P.UNSTABLE_S
 FLAP_FALLS = P.FLAP_FALLS
 GEO_CONFIRM_S = 300
 PUSH_EVERY_S = 3600                    # exit_rule_push of one rule: once an hour at the most
+STARTUP_GRACE_S = 300                  # #121586: show recent persisted state smoothly on restart instead of flashing unknown
+MUTE_EVENT_KINDS = ("exit_dead", "exit_alive", "exit_degraded", "exit_recovered", "exit_standby", "exit_removed",
+                    "exit_rule_push")
 DAY = 86400
 SEVERITY = {"ok": 0, "degraded": 1, "standby": 2, "off": 3}
 USABLE = ("ok", "degraded")            # «годен» (§4.2); standby — only as a reserve (B2)
@@ -80,11 +84,11 @@ def fresh(now):
             "unstable_until": None, "unstable": False, "recovering": False, "shown": None, "tries": [], "oks": 0,
             "last_try_id": None, "rules": {}, "samples": [], "norm_rtt": [], "rtt_hour": None,
             "geo": {"loc": None, "ip": None, "pending": None, "told_all": None}, "speed": None, "services": {},
-            "quota": {}}
+            "quota": {}, "last_ok": None, "last_rtt": None, "tcp": {}, "tcp_target": None, "norm_tcp": []}
 
 
 SNAPSHOT_KEYS = ("state", "reasons", "since", "off_until", "falls", "unstable_until", "unstable", "recovering",
-                 "norm_rtt", "geo", "shown", "rules", "quota")
+                 "norm_rtt", "geo", "shown", "rules", "quota", "tcp_target", "norm_tcp")
 RULE_KEPT = ("active", "then", "info", "since", "pushed_at")   # a rule in the snapshot: its state, not its windows
 MANUAL = ("disabled", "maintenance", "manual_standby")         # the owner's own states (3.3.5 had «disabled» too)
 
@@ -96,6 +100,10 @@ def snapshot(h):
     full, restored — the owner's «Вернуть» survives it, action) — the window of «упал» lives in /run, not here."""
     out = dict((k, copy.deepcopy(h.get(k))) for k in SNAPSHOT_KEYS)
     out["state_since"] = out.pop("since")
+    if _num(h.get("last_ok")) is not None:
+        out["last_ok"] = h["last_ok"]
+    if _num(h.get("last_rtt")) is not None:
+        out["last_rtt"] = h["last_rtt"]
     rules = out.get("rules") if isinstance(out.get("rules"), dict) else {}
     out["rules"] = dict((rid, dict((k, rh[k]) for k in RULE_KEPT if k in rh)) for rid, rh in sorted(rules.items())
                         if isinstance(rh, dict) and (rh.get("active") or _num(rh.get("pushed_at")) is not None))
@@ -118,10 +126,11 @@ def _legacy(rec):
     return out
 
 
-def from_snapshot(rec, now, policy=None):
+def from_snapshot(rec, now, policy=None, snap_at=None):
     """ExitHealth from a record of the snapshot (a restart of the collector; a record of 3.3.5 — ``_legacy``): the
     windows are empty (soft rules wait for their samples, «упал» — for MIN_TRIES checks), the times clamped
-    (``clamp``)."""
+    (``clamp``). Recent valid persisted state (#121586) is restored smoothly during startup grace so restarts never
+    falsely flash «unknown» / «ждёт первой проверки»."""
     h = fresh(now)
     rec = rec if isinstance(rec, dict) else {}
     if "state" not in rec and "alive" in rec:
@@ -131,10 +140,32 @@ def from_snapshot(rec, now, policy=None):
             h[k] = copy.deepcopy(rec[k])
     if "state_since" in rec:
         h["since"] = rec["state_since"]
+    if _num(rec.get("last_ok")) is not None:
+        h["last_ok"] = min(rec["last_ok"], now)
+    lr = _num(rec.get("last_rtt"))
+    if lr is not None and math.isfinite(lr) and 0 < lr < 60000:
+        h["last_rtt"] = lr
     if not isinstance(h.get("reasons"), list):
         h["reasons"] = []
     if h.get("state") not in ("ok", "degraded", "standby", "off", "unknown"):
         h["state"] = "unknown"
+    if h["state"] != "unknown":
+        if "reasons" not in rec and not h.get("legacy"):
+            h["reasons"] = []
+        else:
+            h["reasons"] = [r for r in h["reasons"] if r != "unknown"]
+    elif not rec.get("new") and not rec.get("restore_pending"):
+        # #121586: persisted snapshot carried a recent known state (via ``shown`` or ``alive``) before restart —
+        # restore it smoothly during startup grace instead of flashing "waiting for first check".
+        shown = h.get("shown") if h.get("shown") in ("ok", "degraded", "standby", "off") else (
+            "ok" if rec.get("alive") is True else None)
+        ref_candidates = [v for v in (rec.get("last_ok"), snap_at, rec.get("state_since"), rec.get("since"))
+                          if _num(v) is not None and v <= now + 60]
+        ref_ts = max(ref_candidates) if ref_candidates else None
+        if shown is not None and ref_ts is not None and -60 <= now - ref_ts <= STARTUP_GRACE_S:
+            h["state"] = shown
+            h["reasons"] = [r for r in h["reasons"] if r != "unknown"]
+            h["shown"] = None
     if not isinstance(h.get("geo"), dict):
         h["geo"] = fresh(now)["geo"]
     if not isinstance(h.get("quota"), dict):
@@ -166,6 +197,7 @@ def node_online(prev, policy=None, role=None):
             h["tries"] = []
             h["oks"] = 0
             h["samples"] = []
+            h["tcp"] = {}
             for rh in (h.get("rules") or {}).values():
                 if isinstance(rh, dict):
                     rh["leave"] = {}
@@ -248,9 +280,12 @@ class _Ctx(object):
         self.pool = self.node.get("pool")
         self.events = []
         self.expected = {}
+        self.muted = set(P.muted_exits(doc))
 
     def ev(self, kind, eid, grp, **kw):
         e = dict(kw, kind=kind, exit=eid, group=(grp or {}).get("id"), role=(grp or {}).get("role", "abroad"))
+        if kind in MUTE_EVENT_KINDS and eid in self.muted:
+            e["push"] = False
         self.events.append(e)
         return e
 
@@ -298,6 +333,10 @@ def _probe(h, reasons, pr, p, lazy, ctx):
     at = ctx.mono if at is None else at
     ok = bool(pr.get("ok"))
     _sample(h, at, ok, pr.get("rtt"), ctx)
+    if ok:
+        h["last_ok"] = ctx.now
+        if _num(pr.get("rtt")) is not None:
+            h["last_rtt"] = _num(pr.get("rtt"))
     if "dead" in reasons:
         h["oks"] = h.get("oks", 0) + 1 if ok else 0
         return True
@@ -336,12 +375,16 @@ def _cond(c, h, o, grp, at, hold, ctx):
     m, op, v = c.get("metric"), c.get("op"), c.get("value")
     checks = (grp or {}).get("checks") or {}
     if m == "rtt":
-        s = next((x for x in reversed(h.get("samples") or []) if x[0] <= at), None)
-        val = s[2] if s else None
+        if "latency" in o:
+            val = (h.get("tcp") or {}).get("ms")
+        else:
+            # Legacy callers explicitly supplying their own series (no collector latency channel).
+            s = next((x for x in reversed(h.get("samples") or []) if x[0] <= at), None)
+            val = s[2] if s else None
         if val is None:
             return None, None
         if c.get("unit") == "x_norm":
-            norm = statistics.median(h["norm_rtt"]) if h.get("norm_rtt") else None
+            norm = latency.norm(h) if "latency" in o else (statistics.median(h["norm_rtt"]) if h.get("norm_rtt") else None)
             if not norm:
                 return None, None              # less than an hour of data: unknown
             val = val / float(norm)
@@ -402,6 +445,8 @@ def _side(side, h, o, grp, at, ctx):
         vals.append(r)
         if r is True and info is None:
             info = {"metric": c.get("metric"), "value": val, "threshold": c.get("value"), "unit": c.get("unit")}
+            if c.get("metric") == "rtt" and "latency" in o:
+                info["rtt_kind"] = "tcp"
     if not vals:
         return False, None
     if side.get("match", "all") == "any":
@@ -439,7 +484,7 @@ def _applies(rule, eid, kind, grp):
     return False
 
 
-def _rules(h, o, eid, kind, grp, points, p, ctx):
+def _rules(h, o, eid, kind, grp, points, p, ctx, tcp_new=False):
     """Advance the rules of the group over the new samples ``points``; -> the rules that fired now."""
     rules = [r for r in (grp or {}).get("rules") or [] if isinstance(r, dict) and r.get("id")]
     have = dict((r["id"], r) for r in rules if r.get("enabled", True) and _applies(r, eid, kind, grp))
@@ -452,24 +497,52 @@ def _rules(h, o, eid, kind, grp, points, p, ctx):
     for rid, r in sorted(have.items()):
         rh = hits.setdefault(rid, {"active": False, "leave": {}, "back": {}})
         rh["then"] = r.get("then")
-        for at in points:
-            if not rh["active"]:
-                val, info = _side(r.get("when") or {}, h, o, grp, at, ctx)
-                if _hold(rh["leave"], (r.get("when") or {}).get("hold"), val, at, period):
+        if "latency" in o and rh["active"] and not (r.get("back") or {}).get("manual"):
+            # Before 3.4 RTT hits were based on route probes. Their recovery threshold cannot
+            # be applied to a TCP series (and UDP exits never get one). Keep the push cooldown.
+            info = rh.get("info")
+            if isinstance(info, dict) and info.get("metric") == "rtt" and info.get("rtt_kind") in (None, "route"):
+                rh.update(active=False, leave={}, back={})
+        side = (r.get("back") if rh["active"] and r.get("back") is not None else r.get("when")) or {}
+        has_tcp = "latency" in o and any(c.get("metric") == "rtt" for c in side.get("conds") or [])
+        checks, pace = points, period
+        if has_tcp:
+            # Do not advance RTT holds on repeated observatory reads, quota ticks, or cached TCP values.
+            if tcp_new:
+                checks, pace = [ctx.mono], latency.PERIOD
+            else:
+                other = [c for c in side["conds"] if c.get("metric") != "rtt"]
+                if not points or not other:
+                    continue
+                reduced = dict(side, conds=other)
+                if side.get("match") == "any":
+                    # If TCP alone still holds, a failed unrelated check is not a false sample.
+                    tcp_side = dict(side, conds=[c for c in side["conds"] if c.get("metric") == "rtt"])
+                    if _side(tcp_side, h, o, grp, points[-1], ctx)[0] and not _side(
+                            reduced, h, o, grp, points[-1], ctx)[0]:
+                        continue
+                elif _side(reduced, h, o, grp, points[-1], ctx)[0]:
+                    # All other conditions hold. Wait for a new TCP reading before counting.
+                    continue
+                side, checks = reduced, [points[-1]]
+        for at in checks:
+            current = side if has_tcp else (r.get("back") if rh["active"] and r.get("back") is not None
+                                              else r.get("when")) or {}
+            if not has_tcp and "latency" in o and any(c.get("metric") == "rtt" for c in current.get("conds") or []):
+                break                          # the previous point switched to a side awaiting a fresh TCP sample
+            if rh["active"] and current.get("manual"):
+                continue
+            val, info = _side(current, h, o, grp, at, ctx)
+            if rh["active"] and r.get("back") is None:
+                if not val:                    # notify only, re-arm after a real false sample
+                    rh.update(active=False, leave={}, back={})
+                continue
+            if _hold(rh["back" if rh["active"] else "leave"], current.get("hold"), val, at, pace):
+                if rh["active"]:
+                    rh.update(active=False, leave={}, back={})
+                else:
                     rh.update(active=True, leave={}, back={}, info=info, since=ctx.now)
                     fired.append(r)
-            else:
-                back = r.get("back")
-                if back is None:                 # «only notify» without a return: re-armed when «when» is false
-                    val, _ = _side(r.get("when") or {}, h, o, grp, at, ctx)
-                    if not val:
-                        rh.update(active=False, leave={}, back={})
-                    continue
-                if back.get("manual"):
-                    continue                     # back only by hand («Вернуть»)
-                val, _ = _side(back, h, o, grp, at, ctx)
-                if _hold(rh["back"], back.get("hold"), val, at, period):
-                    rh.update(active=False, leave={}, back={})
     return fired
 
 
@@ -660,6 +733,11 @@ def evaluate(prev, obs, policy, node, now):
     work = {}
     for eid, o in obs.items():
         ctx.expected[eid] = _expected(P.group_of(doc, eid), o or {})
+        if isinstance(o, dict) and isinstance(o.get("mute_notify"), bool):
+            if o["mute_notify"]:
+                ctx.muted.add(eid)
+            else:
+                ctx.muted.discard(eid)
     for eid, o in sorted(obs.items()):
         o = o or {}
         grp, ti = P.tier_of(doc, eid)
@@ -720,8 +798,22 @@ def evaluate(prev, obs, policy, node, now):
         if not points and any(o.get(k) is not None for k in ("speed_mbps", "services", "geo", "traffic")):
             points = [ctx.mono]
         fired = []
+        tcp_new = False
+        if "latency" in o:
+            win = o.get("latency") if kind == "xray" and isinstance(o.get("latency"), dict) else {}
+            old_ts = (h.get("tcp") or {}).get("ts") if (h.get("tcp") or {}).get("ms") else None
+            changed = h.get("tcp_target") != win.get("target")
+            tcp_new = latency.observe(h, win if judged else {"target": win.get("target")}, now)
+            if changed or old_ts is not None and (not h["tcp"].get("ms") or not latency.fresh(old_ts, now)):
+                # A missing attempt breaks a streak, not a manual hold or an active rule.
+                for r in (grp or {}).get("rules") or []:
+                    rh = h.get("rules", {}).get(r["id"])
+                    if rh:
+                        for k, dest in (("when", "leave"), ("back", "back")):
+                            if any(c.get("metric") == "rtt" for c in (r.get(k) or {}).get("conds") or []):
+                                rh[dest] = {}
         if grp is not None and not paused:
-            fired = _rules(h, o, eid, kind, grp, points, p, ctx)
+            fired = _rules(h, o, eid, kind, grp, points, p, ctx, tcp_new)
         reasons = set(r for r in reasons if not r.startswith("rule:"))
         for rid, rh in (h.get("rules") or {}).items():
             if rh.get("active") and rh.get("then") in ("degraded", "standby", "remove"):
@@ -732,7 +824,7 @@ def evaluate(prev, obs, policy, node, now):
                 rh["pushed_at"] = now                  # «только уведомить»: not more often than once an hour (§4.3)
                 info = rh.get("info") or {}
                 ctx.ev("exit_rule_push", eid, grp, rule=r["id"], metric=info.get("metric"), value=info.get("value"),
-                       threshold=info.get("threshold"))
+                       threshold=info.get("threshold"), unit=info.get("unit"), rtt_kind=info.get("rtt_kind"))
         if "dead" in reasons and h.get("oks", 0) >= RISE:
             if grp is None or not pauses(grp) or _num(h.get("off_until")) is None or now >= h["off_until"]:
                 _back(h, reasons)
@@ -895,7 +987,7 @@ def _degraded_event(eid, h, grp, ctx):
                 and (h["rules"].get(r[5:]) or {}).get("then") == "degraded"), None)
     info = ((h.get("rules") or {}).get(rid) or {}).get("info") or {}
     ctx.ev("exit_degraded", eid, grp, rule=rid, metric=info.get("metric"), value=info.get("value"),
-           threshold=info.get("threshold"))
+           threshold=info.get("threshold"), unit=info.get("unit"), rtt_kind=info.get("rtt_kind"))
 
 
 def _standby_event(eid, h, o, grp, ctx, why):

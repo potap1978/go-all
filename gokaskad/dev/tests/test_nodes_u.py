@@ -105,9 +105,10 @@ class Door(AgentCase):
         self.assertIsNone(result.info(dict(self.call("probe", ssh=False, env={}), caps={"goinstaller": "x"}))["caps"])
 
     def test_policy_of_new_nodes(self):
-        self.assertEqual(agent.AGENT_VERSION, "1.2.0")       # 1.2.0 (Н-122): the same actions and policy as 1.1.0
+        self.assertEqual(agent.AGENT_VERSION, "1.7.0")
         acts = json.loads(scripts.policy_json())["actions"]
-        self.assertTrue({"caps", "user-add", "user-del"} <= set(acts))
+        self.assertTrue({"caps", "user-add", "user-del", "docker-user-lock", "docker-user-restore", "protection",
+                         "diagnostics", "journal-rotate", "swap-enable"} <= set(acts))
 
 
 class Answers(unittest.TestCase):

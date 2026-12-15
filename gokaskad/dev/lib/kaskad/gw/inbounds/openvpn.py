@@ -147,6 +147,7 @@ def management(sock_path, commands, timeout=3.0):
 
 def parse_status(text):
     """status-version 2 file -> [{"device", "ip", "since", "rx", "tx"}] (columns by the HEADER line)."""
+    limited = tunnel.ip_limited_devices()
     cols = None
     out = []
     for line in (text or "").splitlines():
@@ -162,6 +163,8 @@ def parse_status(text):
             out.append({"device": row.get("Common Name"), "ip": row.get("Virtual Address") or None,
                         "since": num("Connected Since (time_t)") or None,
                         "rx": num("Bytes Received"), "tx": num("Bytes Sent")})
+            if out[-1]["device"] in limited and row.get("Real Address"):
+                out[-1]["remote"] = row["Real Address"]
     return out
 
 

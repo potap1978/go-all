@@ -262,7 +262,7 @@
   var db;
   function freshDb() {
     var d = {
-      gen: 1, seq: 100, version: "3.3.0-mock",
+      gen: 1, seq: 100, version: "3.4.3",
       gw: { enabled: !EMPTY && !GW_OFF && !LEGACY, host: EMPTY || Q.get("host") === "none" ? "" : SRV, host_auto: true, net: { base: "10.77.0.0/16", dns: "10.77.0.1" }, route: { via: "pool", fail: "direct" } },   // как на сервере владельца O: пул, при отказе — напрямую
       inbounds: {}, users: [], devices: [], forwards: [], exits: [], events: [], subs: [], subNext: 1, snapshot: false,
       // как kaskad.rules.ops.status(): devices, users, ru_direct, default_applied досчитывает GET /api/rules
@@ -292,7 +292,7 @@
       d.rules.last = { at: new Date(Date.now() - 600e3).toISOString().replace(/\.\d+Z$/, "Z"), ok: false, changed: false, error: "geoip: GitHub не ответил за 30 с", kept: null };
     }
     var inst = NO_KEY ? { wg: 1, l2tp: 1, pptp: 1, ikev2: 1, socks5: 1, vless: 1, hy2: 1 } : { wg: 1, awg1: 1, awg2: 1, awg3: 1, l2tp: 1, pptp: 1, ikev2: 1, socks5: 1, vless: 1, hy2: 1 };
-    // inst=sstp,ocserv — ещё и эти входы установлены (снимки карточек протоколов с переключателем сертификата)
+    // inst=sstp,ocserv — ещё и эти входы установлены
     (Q.get("inst") || "").split(",").forEach(function (k) { if (k) inst[k] = 1; });
     if (TT) inst.tt = 1;
     INBOUND_DEFS.forEach(function (x) {
@@ -309,7 +309,7 @@
     // security "reality" | "tls", mask_list и country — по стране сервера; domain и tls_block — только когда есть (vless=…)
     // vless=vk — сайт маскировки из группы ВК, поставленный до v3.3.7.18 (ядро его не меняет, карточка предупреждает)
     var vru = VLESS_MODE === "ru" || VLESS_MODE === "vk", vsni = VLESS_MODE === "vk" ? "vk.com" : vru ? "www.ozon.ru" : "www.microsoft.com";
-    d.inbounds.vless._record = { enabled: true, port: 4443, sni: vsni, dest: vsni + ":443", mask: "list", fp: "chrome",
+    d.inbounds.vless._record = { enabled: true, port: 4443, sni: vsni, dest: vsni + ":443", mask: "list", fp: "safari", alpn: "h2,http/1.1",
       mask_check: { ok: true, tls: "TLSv1.3", alpn: "h2", h2: true, why: "", at: new Date(Date.now() - 3 * 86400e3).toISOString().replace(/\.\d+Z$/, "Z") },
       short_id: "6ba85179e30d4fc2", pub: "Gh7Kq2mVx0bQp5LrT9sWnE3yJcA8dUfZ1iHoXkM4vR0",
       security: "reality", mask_list: vru ? "ru" : "int", country: { code: vru ? "RU" : "DE", source: "ipinfo" } };
@@ -334,14 +334,16 @@
         exit("e-0f0f0f0f0f", 4, "vless", "", "new.example.net", "Новый ключ", "unknown", "ещё не проверялся", null)
       ];
       if (GE) d.exits = geExits();
-      if (ORD) d.exits.push(exit(ORD_X[0], 5, "awg", "1.0", "k1.example.net", "Ключ 1", "alive", "отвечает", nowS() - 86400),
-        exit(ORD_X[1], 6, "awg", "2.0", "k2.example.net", "Ключ 2", "alive", "отвечает", nowS() - 86400),
-        exit(ORD_X[2], 7, "awg", "2.0", "k3.example.net", "Ключ 3", "alive", "отвечает", nowS() - 86400),
-        Object.assign(exit(ORD_X[3], 8, "awg", "", "k4.example.net", "Ключ 4", "alive", "отвечает", nowS() - 86400), { wg: true }));
+      if (ORD) d.exits.push(exit(ORD_X[0], 5, "vless", "", "k1.example.net", "Ключ 1", "alive", "отвечает", nowS() - 86400),
+        exit(ORD_X[1], 6, "vmess", "", "k2.example.net", "Ключ 2", "alive", "отвечает", nowS() - 86400),
+        exit(ORD_X[2], 7, "trojan", "", "k3.example.net", "Ключ 3", "alive", "отвечает", nowS() - 86400),
+        exit(ORD_X[3], 8, "shadowsocks", "", "k4.example.net", "Ключ 4", "alive", "отвечает", nowS() - 86400));
       if (FIVE_EXITS) d.exits.push(Object.assign(exit("e-c6a51e0023", 5, "awg", "3.1", "198.51.100.23", "AmneziaWG 3.1 · 198.51.100.23", "alive", "отвечает", nowS() - 7200), { _hs: 25 }));
       if (RUG && RUG !== "empty") {           // российские выходы (T15): свой файл, тег «gr-», роль ru
         var down = RUG === "last", n0 = d.exits.length;
-        d.exits.push(ruExit(exit(RU_X[0], n0 + 1, "awg", "2.0", "home.example.com", "Роутер", down ? "dead" : "alive", down ? "нет ответа" : "отвечает", nowS() - (down ? 2040 : 86400))),
+        // The equal-rank example requires two measured TCP exits. Other examples retain the UDP router.
+        var ranked = RUG === "tier";
+        d.exits.push(ruExit(exit(RU_X[0], n0 + 1, ranked ? "vless" : "awg", ranked ? "" : "2.0", "home.example.com", "Роутер", down ? "dead" : "alive", down ? "нет ответа" : "отвечает", nowS() - (down ? 2040 : 86400))),
           ruExit(exit(RU_X[1], n0 + 2, "vless", "", "dacha.example.com", "Дача", down ? "dead" : "alive", down ? "нет ответа" : "xray: выход работает", nowS() - (down ? 2160 : 7200))));
         if (RUG !== "one" && RUG !== "tier") d.exits.push(Object.assign(ruExit(exit(RU_X[2], n0 + 3, "awg", "", "office.example.com", "Офисный роутер", "alive", "отвечает", nowS() - 3 * 86400)), { wg: true }));
       }
@@ -360,7 +362,7 @@
         { id: "u-1a2b3c4d", name: "Мама", route: null, enabled: true, added: "2026-09-01T10:00:00Z" },
         { id: "u-5e6f7a8b", name: "Папа", route: { via: "exit:e-41a19b9cbe", fail: "block" }, enabled: true, added: "2026-09-02T10:00:00Z" },
         { id: "u-9c0d1e2f", name: "Гости", route: { via: "block", fail: "block" }, enabled: false, added: "2026-09-03T10:00:00Z" },
-        // сценарии владельца (этап 2 схемы): устройство с одним входом и с тремя — от каждого одна линия
+        // сценарии владельца (схема): устройство с одним входом и с тремя — от каждого одна линия
         { id: "u-3c3c3c3c", name: "Тест G3", route: null, enabled: true, added: "2026-10-07T10:00:00Z" }
       ];
       if (RUG && RUG !== "free") { d.users[0].ru_via = RU_HOME; d.users[1].ru_via = RU_HOME; }   // free — группы есть, никому не выбраны
@@ -393,7 +395,8 @@
       d.forwards = [
         { proto: "tcp", port: 443, to: "203.0.113.50", to_port: 443, name: "Сайт", origin: "k3", added: "2026-09-10T10:00:00Z" },
         { proto: "udp", port: 51821, to: "198.51.100.7", to_port: 51820, name: "AWG на Вену", origin: "k3", added: "2026-09-11T10:00:00Z" },
-        { proto: "tcp", port: 8443, to: "203.0.113.51", to_port: 8443, name: "", origin: "imported", added: "2026-09-12T10:00:00Z" }
+        { proto: "tcp", port: 8443, to: "203.0.113.51", to_port: 8443, name: "", origin: "imported", added: "2026-09-12T10:00:00Z" },
+        { proto: "tcp", port: 9443, to: "2001:db8::50", to_port: 443, name: ML("IPv6 шлюз", "IPv6 relay"), origin: "k3", added: "2026-09-12T12:00:00Z" }
       ];
       // как у live.py: id — миллисекунды часов события, у событий выходов — exit, у событий входов — inbound
       d.events = [
@@ -475,6 +478,10 @@
       r.label = r.label || ""; r.shown = r.label ? r.title + " — " + r.label : r.title;      // T13: подпись — только показ
       r.record = clone(r._record || r.options);
       delete r._record;
+      if (r.kind === "sstp" || r.kind === "ocserv") {
+        delete r.options.ipcert;
+        delete r.record.ipcert;
+      }
       if (x[0] === "vless" && r.record && r.record._vl) Object.assign(r.record, vlView(r.record, r.devices));
       r.options = Object.keys(r.options).map(function (k) { return { key: k, title: k, value: !!r.options[k] }; });
       if (!live) { r.running = false; r.sessions = 0; r.warnings = []; r.why = null; }
@@ -491,9 +498,27 @@
     var r = db.inbounds[kind];
     return /^awg\d$/.test(kind) && !!r && r.available && !r.installed && !db.awgCore && !db.github.set;
   }
+  function githubSshDoc() {
+    if (!db.githubSsh) {
+      db.githubSsh = {
+        preferred_tier: "auto",
+        active_tier: "goinstaller",
+        custom_repo: "",
+        state: "ok",
+        checked: new Date(Date.now() - 3600e3).toISOString().replace(/\.\d+Z$/, "Z"),
+        error: "",
+        candidates: [
+          { id: "goinstaller", present: true, fp: "SHA256:goInst9xK3m2P7vQ", repo: "anten-ka/go-installer", ours: false },
+          { id: "gokaskad", present: true, fp: "SHA256:goKsk7mP2a9Lw4Tz", repo: "potap1978/go-all/gokaskad", ours: true },
+          { id: "custom", present: false, fp: "", repo: "", ours: false }
+        ]
+      };
+    }
+    return clone(db.githubSsh);
+  }
   function githubDoc() {
     var g = db.github;
-    return { ok: true, set: g.set, source: g.source, ours: g.source === "bot" || g.source === "config", state: g.state, checked: g.checked, error: g.error, repo: "anten-ka/kaskad-pro" };
+    return { ok: true, set: g.set, source: g.source, ours: g.source === "bot" || g.source === "config", state: g.state, checked: g.checked, error: g.error, repo: "potap1978/go-all/gokaskad", ssh: githubSshDoc() };
   }
   // как userpage.status: ссылка полная, только когда панель открыта из интернета
   function pageDoc(u) {
@@ -545,14 +570,14 @@
     linux: [["wg", "wg-quick up ./gKP-….conf"], ["awg3", "amneziawg-tools 3.1: awg-quick up ./gKP-….conf"], ["awg2", "amneziawg-tools: awg-quick up ./gKP-….conf"], ["awg1", "amneziawg-tools: awg-quick up ./gKP-….conf"], ["vless", "Hiddify или v2rayN: ссылка vless://"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["tt", "ссылка tt:// или файл .toml — консольная программа AdGuard или FreeTunnel (сторонняя)"], ["openvpn", "openvpn --config kaskad-openvpn.ovpn"], ["ocserv", "команда openconnect с отпечатком сертификата"], ["socks5", "прокси SOCKS5 для отдельных программ"]],
     keenetic: [["awg2", "KeeneticOS 5.1.1 и новее: импорт из файла"], ["awg1", "линия 1.5 — KeeneticOS 5.1.1+, линия 1.0 — с 4.2"], ["wg", "файл .conf: импорт из файла"], ["l2tp", "«Другие подключения» → VPN-подключения"]],
     mikrotik: [["wg", "RouterOS 7: скрипт настройки WireGuard"], ["l2tp", "скрипт RouterOS 7: /interface l2tp-client"], ["sstp", "скрипт RouterOS 7: /interface sstp-client"], ["openvpn", "RouterOS 7: /interface ovpn-client, сертификаты из .ovpn"]],
-    openwrt: [["awg2", "пакеты awg-openwrt: LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["awg3", "3.1 — только OpenWrt 24.10/25.12 со сборками AWG 3.1"], ["awg1", "пакеты awg-openwrt: LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["wg", "LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["openvpn", "пакет openvpn-openssl, файл .ovpn"]],
+    openwrt: [["awg2", "пакеты awg-openwrt: LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["awg3", "3.1 — OpenWrt 24.10/25.12 со сборками amneziawg (AWG 3.1)"], ["awg1", "пакеты awg-openwrt: LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["wg", "LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["openvpn", "пакет openvpn-openssl, файл .ovpn"], ["hy2", "пакет Podkop (sing-box) на OpenWrt 24.10+: ссылка hysteria2://"]],
     tplink: [["l2tp", "у старых моделей только L2TP без IPsec"], ["pptp", "только если протокол включён"]],
     huawei: [["l2tp", "у старых моделей только L2TP без IPsec"], ["pptp", "только если протокол включён"]],
     xiaomi: [["l2tp", "у старых моделей только L2TP без IPsec"], ["pptp", "только если протокол включён"]],
     asus: [["l2tp", "у старых моделей только L2TP без IPsec"], ["openvpn", "VPN-клиент роутера: импорт файла .ovpn"], ["pptp", "только если протокол включён"]],
     other: [["wg", "файл .conf для любого клиента WireGuard"], ["awg3", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg2", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg1", "файл .conf AmneziaWG"], ["vless", "любой клиент VLESS (Hiddify, v2RayTun, v2rayN): ссылка vless://"], ["hy2", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["tt", "ссылка tt:// — приложение с TrustTunnel"], ["openvpn", "файл .ovpn"], ["socks5", "прокси SOCKS5"]]
   };
-  var OFFER_NOTES = { ios: ["В российском App Store AmneziaVPN скрыт — подойдут AmneziaWG или DefaultVPN."], androidtv: ["На ТВ нет камеры: ссылку vpn:// вставьте из буфера или загрузите файл .conf."], keenetic: ["AmneziaWG 3.1 — только с KeeneticOS 5.2 Alpha 11 (тестовый канал); на прошивках до 5.1.1 — линия 1.0 или WireGuard."], mikrotik: ["AmneziaWG в RouterOS нет — только в контейнере; проще WireGuard."], openwrt: ["Официальных пакетов AmneziaWG у OpenWrt нет — только сборки сообщества."], tplink: ["Посмотрите в меню роутера раздел «VPN-клиент»; если его нет — роутер не подойдёт. Обычно у TP-Link только L2TP и PPTP."], huawei: ["У этих роутеров обычно только L2TP и PPTP."], xiaomi: ["У этих роутеров обычно только L2TP и PPTP."] };
+  var OFFER_NOTES = { ios: ["В российском App Store AmneziaVPN скрыт — подойдут AmneziaWG или DefaultVPN."], androidtv: ["На ТВ нет камеры: ссылку vpn:// вставьте из буфера или загрузите файл .conf."], keenetic: ["AmneziaWG 3.1 поддерживается штатно в KeeneticOS 5.2+ (начиная с 5.2 Alpha 11); на прошивках 5.1 — AmneziaWG 2.0, до 5.1.1 — линия 1.0 или WireGuard.", "PPPoE: задайте MTU 1412 (AmneziaWG) или 1420 (Ethernet/WireGuard), при обрывах снизьте до 1280; укажите DNS туннеля или отключите DNS провайдера на WAN."], mikrotik: ["AmneziaWG в RouterOS нет — только в контейнере; проще WireGuard.", "PPPoE: задайте MTU 1412 (AmneziaWG) или 1420 (Ethernet/WireGuard), при обрывах снизьте до 1280; укажите DNS туннеля или отключите DNS провайдера на WAN."], openwrt: ["Официальных пакетов AmneziaWG у OpenWrt нет — только сборки сообщества.", "PPPoE: задайте MTU 1412 (AmneziaWG) или 1420 (Ethernet/WireGuard), при обрывах снизьте до 1280; укажите DNS туннеля или отключите DNS провайдера на WAN."], tplink: ["Посмотрите в меню роутера раздел «VPN-клиент»; если его нет — роутер не подойдёт. Обычно у TP-Link только L2TP и PPTP."], huawei: ["У этих роутеров обычно только L2TP и PPTP."], xiaomi: ["У этих роутеров обычно только L2TP и PPTP."] };
   function offersDoc(p) {
     var rows = OFFERS[p] || OFFERS.other;
     return { ok: true, platform: OFFERS[p] ? p : "other", notes: OFFER_NOTES[p] || [], offers: rows.map(function (x) {
@@ -665,9 +690,9 @@
     LONG[I.ams] = "ɴʟPRO ❯ Голландия#124 · VLESS Reality · Амстердам-2";
     var named = function (e) { if (GE === "long" && LONG[e.id]) e.name = LONG[e.id]; return e; };
     return [
-      x(I.hel, 1, "awg", "2.0", "2001:db8::2", "Хельсинки", "alive", "отвечает", d, { _port: 2430, _hs: 30, node: nFi }),
+      x(I.hel, 1, "vless", "", "2001:db8::2", "Хельсинки", "alive", "xray: выход работает", d, { _port: 2430, node: nFi }),
       x(I.sto, 2, "vless", "", "2001:db8:5::7", "Стокгольм", "alive", "xray: выход работает", d, { node: nSe }),
-      x(I.fra, 3, "awg", "3.1", "2001:db8:9::3", "Франкфурт", "alive", "отвечает", d, { _hs: 40, node: nDe }),
+      x(I.fra, 3, "trojan", "", "2001:db8:9::3", "Франкфурт", "alive", "xray: выход работает", d, { node: nDe }),
       x(I.tok, 4, "awg", "3.1", "2001:db8:7::1", "Токио", "dead", "нет ответа", nowS() - 3 * 600, { _port: 443, _hs: 1900, _silent: 3 * 600, fails: 3 }),
       x(I.hel4, 5, "awg", "2.0", "192.0.2.10", "Хельсинки · IPv4", "alive", "отвечает", d, { _port: 443, _hs: 30, node: nFi }),
       x(I.sto4, 6, "vless", "", "192.0.2.20", "Стокгольм · IPv4", "alive", "xray: выход работает", d, { node: nSe }),
@@ -794,15 +819,34 @@
   }
   // как exits.route_view: у маршрута в группу — имя группы (group_name), а не её id (FIND-scheme LV10: список путей)
   function rview(o) {
-    var r = o && o.route;
-    if (r && String(r.via || "").indexOf("group:") === 0) { var g = polGroup(r.via.slice(6)); o.route = Object.assign({}, r, { group_name: g ? grpLabel(g) : r.via.slice(6) }); }
+    ["route", "route_effective"].forEach(function (key) {
+      var r = o && o[key], via = String(r && r.via || "");
+      if (via !== "all_ru_group" && via.indexOf("group:") !== 0) return;
+      var g = via === "all_ru_group" ? domesticRoute() : polGroup(via.slice(6));
+      if (g) o[key] = Object.assign({}, r, { group_name: grpLabel(g) });
+    });
     return o;
   }
   function peopleDoc() {
     var lv = db.stale ? null : liveDoc().devices;
     return {
       ok: true,
-      users: db.users.map(function (u) { return rview(Object.assign(clone(u), { route_ver: ver12(u.route || null), devices: db.devices.filter(function (d) { return d.user === u.id; }).length, page: !!db.pages[u.id], sub: !!db.subs[u.id] }, ruFields(u, true))); }),
+      users: db.users.map(function (u, idx) {
+        var lim = w2UserLimitDoc(u, idx, w2State());
+        return rview(Object.assign(clone(u), {
+          route_ver: ver12(u.route || null),
+          devices: db.devices.filter(function (d) { return d.user === u.id; }).length,
+          page: !!db.pages[u.id],
+          sub: !!db.subs[u.id],
+          quota_bytes: lim.quota_bytes,
+          used_bytes: lim.used_bytes,
+          pct: lim.pct,
+          expires_at: lim.expires_at,
+          expires_date: lim.expires_date,
+          days_left: lim.days_left,
+          expired: lim.expired
+        }, ruFields(u, true)));
+      }),
       devices: db.devices.map(function (d) { var u = db.users.filter(function (x) { return x.id === d.user; })[0]; return rview(Object.assign(clone(d), { route_effective: routeOf(d), route_ver: ver12(d.route || null), net: netOf(d), user_name: u ? u.name : "", live: lv ? clone(lv[d.id]) : null }, ruFields(d, false))); }),
       routes: { default: Object.assign({ from: "default" }, db.gw.route) },
       inbounds: INBOUND_DEFS.filter(function (x) { return db.inbounds[x[0]].installed; }).map(function (x) { return { kind: x[0], title: x[1], enabled: db.inbounds[x[0]].enabled }; }),
@@ -933,7 +977,7 @@
     return { need: "rf_consent", orgs: orgs, names: names, block: "⚠ Данная организация признана экстремистской на территории Российской Федерации (" + names + ")", consent: "Обязуюсь не посещать экстремистские и террористические сайты, в том числе сайты компании Meta" };
   }
   function rfDoc() {
-    var vals = ["meta.com", "facebook.com", "instagram.com", "fbcdn.net", "oculus.com"];
+    var vals = ["meta.com", "facebook.com", "threads.net", "fbcdn.net", "oculus.com"];
     return { required: !db.rf.consent, mode: rfMode(), consent: db.rf.consent ? clone(db.rf.consent) : null, legacy: db.rf.legacy && !db.rf.consent ? { at: null, from: "gen1" } : null,
       orgs: [{ id: "meta", name: "Meta", since: "2022-03-21" }].concat(db.rf.uncovered.length ? [{ id: "fbk", name: "ФБК", since: "2021-06-09" }] : []),
       marked: { force: vals.map(function (v) { return { code: "category-geoblock-ru", type: "domain", value: v, org: "meta" }; }), direct: [], block: [] }, marked_n: { force: vals.length, direct: 0, block: 0 },
@@ -1014,27 +1058,37 @@
     return { profile: db.rules["default"], from: "default" };
   }
   // Куда идёт трафик устройства СЕЙЧАС — как kaskad.gw.exits.now_of: один ответ для «Куда пойдёт трафик?», схемы и
-  // счётчиков (Н-1). socks — путь через SOCKS5: решает xray, пул — любой живой выход («any»), ни за одним не закреплено.
+  // счётчиков (Н-1). У ядра и xray одно закрепление. Исключение — группа «по соединениям».
   // российские ключи (rug) — не выходы пула: зарубежные устройства через них не идут (как exits.usable сервера, роль abroad)
   function liveExits() { return db.exits.filter(function (e) { return e.role !== "ru" && (e.kind === "awg" || isXray(e)) && e.enabled && e.state === "alive"; }); }
-  function nowFor(dev, route, socks) {
+  function domesticRoute() { return pol().groups.find(function (g) { return g.role === "ru"; }); }
+  function nowFor(dev, route) {
     var via = route.via, out = { target: via, exit: null, balancer: false, exits: [], dead: [], pool_live: [] };
     if (via === "block" || via === "direct") return out;
     var live = liveExits(), fall = route.fail === "direct" ? "direct" : "block";
+    if (via === "all_ru_group") {
+      var home = domesticRoute(), step = home && ruStep(home);
+      out.group = home && home.id;
+      if (step && step.exit) { out.exit = step.exit; out.exits = [step.exit]; out.target = "exit:" + step.exit; }
+      else out.target = step && step.last === "direct" ? "direct" : fall;
+      return out;
+    }
+    var gid = via === "pool" ? "main" : via.slice(6);
     if (via.indexOf("exit:") === 0) {
       var eid = via.slice(5);
-      if (live.some(function (e) { return e.id === eid; })) { out.exit = eid; out.exits = [eid]; } else { out.target = fall; out.dead = [eid]; }
-      return out;
+      gid = polGroupOf(eid) || "main";
+      if (live.some(function (e) { return e.id === eid; })) { out.exit = eid; out.exits = [eid]; out.group = gid; return out; }
+      out.dead = [eid];
     }
     // этап 1 (exits.target): группа маршрута — «pool» = «Основная», group:<gid> — та группа; выход — закрепление
     // устройства в первом уровне группы, где есть живые (db.pins — закрепления, переставленные сборщиком мока)
-    var g = polGroup(via === "pool" ? "main" : via.slice(6)) || polGroup("main"), all = live.map(function (e) { return e.id; });
+    var g = polGroup(gid) || polGroup("main"), all = live.map(function (e) { return e.id; });
     var tier = null, ids = [];
     ((g && g.tiers) || []).some(function (t) { var x = t.exits.filter(function (id) { return all.indexOf(id) >= 0; }); if (x.length) { tier = t.id; ids = x; return true; } return false; });
     if (!g) ids = all;
     out.group = g ? g.id : "main";
-    if (!ids.length) { out.target = fall; return out; }
-    if (socks || (g && g.id === "main" && g.per_connection)) { out.target = via; out.balancer = "any"; out.exits = ids; return out; }
+    if (!ids.length) { out.target = g && g.fail === "direct" ? "direct" : fall; return out; }
+    if (via === "pool" && g && g.per_connection) { out.target = via; out.balancer = "any"; out.exits = ids; return out; }
     if (!dev || !dev.id) {
       out.target = via; out.pool_live = ids;
       if (ids.length === 1) { out.exit = ids[0]; out.target = "exit:" + ids[0]; out.exits = [ids[0]]; }
@@ -1059,14 +1113,16 @@
     var pex = db.exits.filter(function (e) { return e.role !== "ru"; });
     var usable = pex.filter(function (e) { return (e.kind === "awg" || isXray(e)) && e.enabled && alive[e.id]; });
     var rug = RUG ? pol().groups.filter(function (g) { return g.role === "ru"; }) : [], ruDevs = {}, ruChosen = {};
+    var targetId = function (via) { return via === "all_ru_group" && rug.length ? "rug:" + rug[0].id : via; };
     var installed = INBOUND_DEFS.filter(function (x) { return db.inbounds[x[0]].installed; }).map(function (x) { return x[0]; });
     // как scheme._now: путь через первый выданный вход, ответ — nowFor (exits.now_of)
     var gname = function (via) { var g = polGroup(via.slice(6)); return g ? grpLabel(g) : via.slice(6); };
     var nowOf = function (eff, active, d) {
       if (!active) return { target: null, exit: null, balancer: false, exits: [], inbound: null, why: "устройство выключено — трафика нет" };
-      var inbound = firstInbound(d), n = nowFor(d, eff, XRAY_KINDS.indexOf(inbound) >= 0);
-      var fallText = eff.fail === "direct" ? "напрямую" : "блок", name = function (id) { var e = find(db.exits, id); return e ? e.name : id; };
-      var why = n.balancer === "any" ? (inbound === "vless" ? "VLESS" : "SOCKS5") + ": любой живой выход пула — выберет автоматически"
+      var inbound = firstInbound(d), n = nowFor(d, eff);
+      var fallText = n.target === "direct" ? "напрямую" : "блок", name = function (id) { var e = find(db.exits, id); return e ? e.name : id; };
+      var why = n.balancer === "any" ? "пул: любой живой выход — выберет автоматически"
+        : n.dead.length && n.exit ? "Вместо выхода «" + name(n.dead[0]) + "» используется «" + name(n.exit) + "»"
         : n.balancer === "xray" ? "пул: один из VLESS-выходов — выберет автоматически"
         : n.exit ? (eff.via === "pool" ? "пул: выход «" + name(n.exit) + "»" : eff.via.indexOf("group:") === 0 ? "группа «" + gname(eff.via) + "»: выход «" + name(n.exit) + "»" : "выход «" + name(n.exit) + "»")
         : eff.via === "direct" || eff.via === "block" ? "маршрут «" + (eff.via === "direct" ? "напрямую" : "блок") + "»"
@@ -1080,7 +1136,10 @@
         var eff = routeOf(d);
         var pof = profileOf(db, d), prof = pof.profile;
         var active = d.enabled !== false && u.enabled !== false;
-        var now = nowOf(eff, active, d);
+        var now = nowOf(eff, active, d), by = {};
+        if (active) d.access.forEach(function (k) {
+          if (installed.indexOf(k) >= 0 && db.inbounds[k].enabled) by[k] = Object.assign({}, now, { inbound: k });
+        });
         profCount[prof] = (profCount[prof] || 0) + 1;
         if (active) { counts[eff.via] = (counts[eff.via] || 0) + 1; if (now.target) nowCounts[now.target] = (nowCounts[now.target] || 0) + 1; }
         // «Российские сайты» (как scheme.build): линия к российской группе — только при действующем выборе
@@ -1095,7 +1154,7 @@
         }
         rows.push({ id: d.id, name: d.name, kind: d.kind, platform: d.platform, enabled: d.enabled !== false, active: active, login: d.login, access: d.access.slice(),
           missing: d.access.filter(function (k) { return installed.indexOf(k) < 0; }), ips: clone(d.ips), route: d.route ? clone(d.route) : null, rules: d.rules || null,
-          effective: { via: eff.via, fail: eff.fail, from: eff.from }, profile: prof, profile_from: pof.from, now: now, suits: null,
+          effective: { via: eff.via, fail: eff.fail, from: eff.from }, profile: prof, profile_from: pof.from, now: now, now_by: by, suits: null,
           ru_via: ruOwn(d), ru: ruRow });
         if (rt) edges.push({ id: "ruvia:" + d.id, type: "ru_via", source: u.id, sourceHandle: d.id, target: "rug:" + rv.via, targetHandle: "in",
           data: { device: d.id, user: u.id, group: rv.via, from: rv.from, rules: "rules:ru_direct", step: rt.step, exit: rt.exit } });
@@ -1104,7 +1163,7 @@
           edges.push({ id: "access:" + d.id + ":" + k, type: "access", source: u.id, sourceHandle: d.id, target: "in:" + k, targetHandle: "in",
             data: { device: d.id, kind: k, ip: ipOf(d, k), enabled: db.gw.enabled && db.inbounds[k].enabled } });
         });
-        edges.push({ id: "route:" + d.id, type: "route", source: u.id, sourceHandle: d.id, target: eff.via, targetHandle: "in",
+        edges.push({ id: "route:" + d.id, type: "route", source: u.id, sourceHandle: d.id, target: targetId(eff.via), targetHandle: "in",
           data: { device: d.id, user: u.id, via: eff.via, fail: eff.fail, from: eff.from, inherited: eff.from !== "device", rules: "rules:" + prof, active: active } });
       });
       if (db.layout.orders[u.id]) {                // порядок строк из раскладки (новые — после)
@@ -1113,7 +1172,7 @@
       }
       nodes.push({ id: u.id, type: "user", position: pos(u.id), data: { name: u.name, enabled: u.enabled !== false, route: u.route ? clone(u.route) : null, rules: u.rules || null,
         profile: u.rules || db.rules["default"], profile_from: u.rules ? "user" : "default", devices: rows, ru_via: ruOwn(u) } });
-      if (u.route) edges.push({ id: "uroute:" + u.id, type: "user_route", source: u.id, sourceHandle: "user", target: u.route.via, targetHandle: "in",
+      if (u.route) edges.push({ id: "uroute:" + u.id, type: "user_route", source: u.id, sourceHandle: "user", target: targetId(u.route.via), targetHandle: "in",
         data: { user: u.id, via: u.route.via, fail: u.route.fail, rules: "rules:" + (u.rules || db.rules["default"]) } });
     });
     installed.forEach(function (k) {
@@ -1140,7 +1199,7 @@
     // в каждом — только её выходы по уровням; «сейчас» — уровни, где закреплены устройства (LV9)
     var owner = {}, place = {}, gIds = [];
     var pinTier = {};
-    db.devices.forEach(function (d) { var eff = routeOf(d); if (eff.via === "direct" || eff.via === "block") return; var nn = nowFor(d, eff, false); if (nn.exit && nn.tier) pinTier[nn.group + " " + nn.tier] = (pinTier[nn.group + " " + nn.tier] || 0) + 1; });
+    db.devices.forEach(function (d) { var eff = routeOf(d); if (eff.via === "direct" || eff.via === "block") return; var nn = nowFor(d, eff); if (nn.exit && nn.tier) pinTier[nn.group + " " + nn.tier] = (pinTier[nn.group + " " + nn.tier] || 0) + 1; });
     pol().groups.filter(function (g) { return g.role !== "ru"; }).forEach(function (g, gi) {
       var nid = g.id === "main" ? "pool" : "group:" + g.id, ids = [], tiers = [];
       g.tiers.forEach(function (t, ti) {
@@ -1179,13 +1238,15 @@
       nodes.push({ id: "rug:" + g.id, type: "ru_group", position: pos("rug:" + g.id), data: { group: g.id, name: grpLabel(g), fail: g.fail === "block" ? "block" : "direct", exits: rows,
         now: st.exit ? { step: "exit", exit: st.exit, since: null, empty: false } : { step: "last_" + st.last, exit: null, since: st.since, empty: !ids.length },
         devices: ruDevs[g.id] || 0, chosen: ruChosen[g.id] || 0 } });
+      edges.push({ id: "rudirect:" + g.id, type: "rudirect", source: "rug:" + g.id, sourceHandle: "out", target: "direct", targetHandle: "in", data: { group: g.id } });
       edges.push({ id: "rulink:" + g.id, type: "ru_link", source: "rules:ru_direct", sourceHandle: "ru", target: "rug:" + g.id, targetHandle: "in", data: { group: g.id } });
     });
     // последние звенья пути: строка «остальное» профиля → цель маршрута или → цель отказа (все возможные)
     var vias = ["pool"].concat(gIds, pex.map(function (e) { return "exit:" + e.id; }), ["direct", "block"]);
+    if (rug.length) vias.push("all_ru_group");
     ["all_exit", "ru_direct"].forEach(function (p) {
       vias.forEach(function (via) {
-        edges.push({ id: "route:" + p + ":" + via, type: "route_link", source: "rules:" + p, sourceHandle: "rest", target: via, targetHandle: "in", data: { profile: p, via: via } });
+        edges.push({ id: "route:" + p + ":" + via, type: "route_link", source: "rules:" + p, sourceHandle: "rest", target: targetId(via), targetHandle: "in", data: { profile: p, via: via } });
         if (via !== "direct" && via !== "block") ["direct", "block"].forEach(function (f) {
           edges.push({ id: "fail:" + p + ":" + via + ":" + f, type: "fail", source: "rules:" + p, sourceHandle: "rest", target: f, targetHandle: "in", data: { profile: p, via: via, fail: f } });
         });
@@ -1194,7 +1255,7 @@
     var l = liveDoc();
     var kinds = {};
     INBOUND_DEFS.forEach(function (x) { kinds[x[0]] = x[1]; });
-    return { ok: true, version: "mock" + db.gen, layout_version: db.layout.version, gateway: { enabled: db.gw.enabled, engine: "nft", host: db.gw.host }, default_route: clone(droute),
+    return { ok: true, version: "mock" + db.gen, layout_version: db.layout.version, all_ru_group: rug.length ? rug[0].id : null, gateway: { enabled: db.gw.enabled, engine: "nft", host: db.gw.host }, default_route: clone(droute),
       profiles: { supported: true, names: ["all_exit", "ru_direct"], titles: titles, "default": db.rules["default"], lists: !!db.rules.lists, ru: ru, soon: "",
         rf: { mode: rfMode(), required: !db.rf.consent, uncovered: db.rf.consent ? db.rf.uncovered.slice() : [], need: rfNeedData() } }, kinds: kinds, orphans: [], nodes: nodes, edges: edges,
       // как scheme.live_part(): без свежих данных сборщика — null
@@ -1206,10 +1267,19 @@
   // ── «Применить» схемы (kaskad.panel.scheme.apply): намерения по порядку, сухой прогон — без изменений ──────────
   var VIA_TEXT = { pool: "пул", direct: "напрямую", block: "блок" };
   function routeText(r) { var x = viaText(r.via); return r.via === "direct" || r.via === "block" ? x : x + " (при отказе — " + (r.fail === "direct" ? "напрямую, мимо выхода" : "блок") + ")"; }
-  function viaText(via) { if (VIA_TEXT[via]) return VIA_TEXT[via]; var e = find(db.exits, String(via).slice(5)); return "выход «" + (e ? e.name : via) + "»"; }
+  function viaText(via) {
+    if (VIA_TEXT[via]) return VIA_TEXT[via];
+    if (via === "all_ru_group" || /^group:/.test(via)) {
+      var g = via === "all_ru_group" ? domesticRoute() : polGroup(via.slice(6));
+      return g ? "группа «" + grpLabel(g) + "»" : "группа удалена";
+    }
+    var e = find(db.exits, String(via).slice(5)); return "выход «" + (e ? e.name : via) + "»";
+  }
   function devLabel(d) { var u = find(db.users, d.user) || {}; return "«" + d.name + "» (" + (u.name || "без пользователя") + ")"; }
   function checkVia(via) {
-    if (VIA_TEXT[via]) return;
+    if (VIA_TEXT[via] || via === "all_ru_group") return;
+    var g = /^group:/.test(via) && polGroup(via.slice(6));
+    if (g && g.role !== "ru") return;
     var m = /^exit:(e-[0-9a-f]{10})$/.exec(String(via));
     if (!m) throw httpErr(400, "маршрут должен быть pool, direct, block или exit:<id выхода>, а не '" + via + "'", 2);
     if (!find(db.exits, m[1])) throw httpErr(409, "Выхода " + m[1] + " нет в пуле «Прокси для API Telegram» — выберите другой.", 3);
@@ -1462,6 +1532,11 @@
     return out;
   }
   function issueDoc(d, body) {
+    body = body || {};
+    var addrMode = body.addr_mode === "domain" || body.addr_mode === "ip" ? body.addr_mode : "auto";
+    var ruBypass = body.ru_bypass === true;
+    var endpoints = { domain: "gw.example.net", ip: "198.51.100.10" };
+    var effHost = addrMode === "domain" ? endpoints.domain : (addrMode === "ip" ? endpoints.ip : db.gw.host);
     var avail = d.access.filter(function (k) { var r = db.inbounds[k]; return r && r.installed && r.enabled; });
     if (!avail.length) throw httpErr(400, "У устройства нет рабочих протоколов: выдайте протокол и установите его.", 1);
     var kind = body.inbound && avail.indexOf(body.inbound) >= 0 ? body.inbound : avail[0];
@@ -1474,9 +1549,13 @@
       var tail = multi ? "-" + sfx : "", room = lim - base.length - tail.length;
       return base + (slug.slice(0, room).replace(/-+$/, "") || sfx) + tail + ".conf";
     };
-    var conf = "[Interface]\nPrivateKey = MOCK+private+key+not+real+" + d.id + "=\nAddress = " + (d.ips.wg || d.ips[Object.keys(d.ips)[0]] || "10.77.1.10") + "/32\nDNS = 10.77.0.1\n\n[Peer]\nPublicKey = MOCK+server+public+key+not+real=\nEndpoint = " + db.gw.host + ":51820\nAllowedIPs = 0.0.0.0/0\n";
+    var conf = "[Interface]\nPrivateKey = MOCK+private+key+not+real+" + d.id + "=\nAddress = " + (d.ips.wg || d.ips[Object.keys(d.ips)[0]] || "10.77.1.10") + "/32\nDNS = 10.77.0.1\n\n[Peer]\nPublicKey = MOCK+server+public+key+not+real=\nEndpoint = " + effHost + ":51820\nAllowedIPs = 0.0.0.0/0\n";
     var items;
-    if (kind === "wg" && os === "mikrotik") items = [rec("conf", "WireGuard — скрипт RouterOS 7", "/interface wireguard add name=kaskad-wg listen-port=13231 private-key=\"MOCK+private+key+not+real=\"\n/interface wireguard peers add interface=kaskad-wg public-key=\"MOCK+server+public+key+not+real=\" endpoint-address=" + db.gw.host + " endpoint-port=51820 allowed-address=0.0.0.0/0 persistent-keepalive=25s\n/ip address add address=10.77.1.20/32 interface=kaskad-wg\n/ip route add dst-address=0.0.0.0/0 gateway=kaskad-wg distance=1\n/ip firewall nat add chain=srcnat out-interface=kaskad-wg action=masquerade", "kaskad-wg.rsc", ["New Terminal → вставить; 192.168.88.0/24 замените на свою сеть."]), rec("conf", "WireGuard — файл .conf", conf, fname("wg"), ["RouterOS 7: файл .conf можно не загружать — выше скрипт для терминала."])];
+    if (kind === "wg" && os === "mikrotik") {
+      var rscTxt = "/interface wireguard add name=kaskad-wg listen-port=13231 private-key=\"MOCK+private+key+not+real=\"\n/interface wireguard peers add interface=kaskad-wg public-key=\"MOCK+server+public+key+not+real=\" endpoint-address=" + effHost + " endpoint-port=51820 allowed-address=0.0.0.0/0 persistent-keepalive=25s\n/ip address add address=10.77.1.20/32 interface=kaskad-wg\n/ip route add dst-address=0.0.0.0/0 gateway=kaskad-wg distance=1\n/ip firewall nat add chain=srcnat out-interface=kaskad-wg action=masquerade";
+      if (ruBypass) rscTxt += "\n# Kaskad RU bypass\n/ip firewall address-list add list=kaskad-ru address=192.0.2.0/24 comment=\"Kaskad RU bypass\"\n/routing rule add dst-address=192.0.2.0/24 action=lookup-only-in-table table=main comment=\"Kaskad RU bypass\"";
+      items = [rec("conf", "WireGuard — скрипт RouterOS 7", rscTxt, "kaskad-wg.rsc", ["New Terminal → вставить; 192.168.88.0/24 замените на свою сеть."]), rec("conf", "WireGuard — файл .conf", conf, fname("wg"), ["RouterOS 7: файл .conf можно не загружать — выше скрипт для терминала."])];
+    }
     else if (kind === "wg") items = [rec("qr", "WireGuard — QR-код", [conf], null, ["Для приложения WireGuard на телефоне."]), rec("conf", "WireGuard — файл .conf", conf, fname("wg"), ["Приложение WireGuard: «+» → «Создать из QR-кода»."])];
     else if (kind.indexOf("awg") === 0 && ROUTER) {
       var line = { awg1: "1.5", awg2: "2.0", awg3: "3.1" }[kind], rconf = conf.replace("DNS = ", "Jc = 4\nJmin = 40\nJmax = 70\nS1 = 0\nS2 = 0\nH1 = 1\nDNS = ");
@@ -1486,22 +1565,23 @@
     }
     else if (kind.indexOf("awg") === 0) {
       var aline = { awg1: "1.5", awg2: "2.0", awg3: "3.1" }[kind], pf = partsFor(aline);
-      var vpn = "vpn://" + fakeB64(Math.ceil(VPN_BYTES[aline] * 4 / 3)), awgConf = awgConfText(aline, d.ips[kind] || "10.77.1.10", db.gw.host, 40443);
+      var vpn = "vpn://" + fakeB64(Math.ceil(VPN_BYTES[aline] * 4 / 3)), awgConf = awgConfText(aline, d.ips[kind] || "10.77.1.10", effHost, 40443);
       var aw = "AmneziaWG " + aline;     // как gw_in_awg.rec.*: «AmneziaWG {line} — …»
       items = [rec("vpn", aw + " — ссылка vpn://", vpn, null, ["AmneziaVPN: «+» → «Вставить» (ключ из буфера) → «Продолжить»."]), rec("qr", aw + " — QR для AmneziaVPN", qrParts(pf.n, pf.len), null, ["Кодов: " + pf.n + ", сканируйте в любом порядке."]), rec("qr", aw + " — QR файла .conf", [awgConf], null, []), rec("conf", aw + " — файл .conf", awgConf, fname("awg" + { awg1: "15", awg2: "20", awg3: "31" }[kind]), ["Приложение Amnezia теряет поля 3.x при импорте .conf — в нём только vpn:// или его QR."])];
-    } else if (kind === "openvpn") items = [rec("ovpn", "OpenVPN — файл .ovpn", "client\ndev tun\nproto udp\nremote " + db.gw.host + " 1194\n<ca>\nMOCK-NOT-A-REAL-CERT\n</ca>\n", "kaskad-openvpn.ovpn", ["OpenVPN Connect: «Import profile»."])];
+    } else if (kind === "openvpn") items = [rec("ovpn", "OpenVPN — файл .ovpn", "client\ndev tun\nproto udp\nremote " + effHost + " 1194\n<ca>\nMOCK-NOT-A-REAL-CERT\n</ca>\n", "kaskad-openvpn.ovpn", ["OpenVPN Connect: «Import profile»."])];
     else if (kind === "vless") {
       var vr = db.inbounds.vless._record, vtls = vr.security === "tls";
-      var link = "vless://3f1c2a9e-7b4d-4e2a-9c1f-mock" + d.id.slice(2) + "@" + (vtls ? vr.domain : db.gw.host) + ":" + vr.port + "?encryption=none&flow=xtls-rprx-vision"
-        + (vtls ? "&security=tls&sni=" + vr.domain + "&fp=chrome" : "&security=reality&sni=" + vr.sni + "&fp=chrome&pbk=" + vr.pub + "&sid=" + vr.short_id) + "&type=tcp&headerType=none#goKaskad K-3%20%C2%B7%20" + encodeURIComponent(d.name);
+      var link = "vless://3f1c2a9e-7b4d-4e2a-9c1f-mock" + d.id.slice(2) + "@" + (vtls && addrMode === "auto" ? vr.domain : effHost) + ":" + vr.port + "?encryption=none&flow=xtls-rprx-vision"
+        + (vtls ? "&security=tls&sni=" + vr.domain + "&fp=" + (vr.fp || "chrome") : "&security=reality&sni=" + vr.sni + "&fp=" + (vr.fp || "chrome") + "&pbk=" + vr.pub + "&sid=" + vr.short_id) + "&type=tcp&headerType=none#goKaskad K-3%20%C2%B7%20" + encodeURIComponent(d.name);
       items = [rec("qr", "VLESS — QR-код", [link], null, ["v2RayTun или Hiddify: «+» → «Сканировать QR»."]), rec("link", "VLESS — ссылка vless://", link, null, ["v2RayTun: «+» → «Импорт из буфера»."]),
-        rec("fields", "VLESS — поля для ручной настройки", [["Адрес", db.gw.host], ["Порт", String(vr.port)], ["UUID", "3f1c2a9e-7b4d-4e2a-9c1f-mock" + d.id.slice(2)], ["flow", "xtls-rprx-vision"], ["SNI", vr.sni], ["fingerprint", "chrome"], ["pbk", vr.pub], ["sid", vr.short_id]], null, [])];
+        rec("fields", "VLESS — поля для ручной настройки", [["Адрес", effHost], ["Порт", String(vr.port)], ["UUID", "3f1c2a9e-7b4d-4e2a-9c1f-mock" + d.id.slice(2)], ["flow", "xtls-rprx-vision"], ["SNI", vr.sni], ["fingerprint", "chrome"], ["pbk", vr.pub], ["sid", vr.short_id]], null, [])];
     } else if (kind === "tt") items = ttItems(d, os);
-    else if (kind === "socks5") items = [rec("link", "SOCKS5 — адрес", "socks5://" + d.login + ":MockPass1234@" + db.gw.host + ":1080", null, ["Пароль учётки SOCKS5 уходит открытым текстом — своя учётка, не общий пароль."])];
-    else items = [rec("fields", d.platform === "windows" ? "Windows — поля для ручного ввода" : "Поля для ручного ввода", [["Сервер", db.gw.host], ["Логин", d.login], ["Пароль", "MockPass1234"], ["Общий ключ IPsec (PSK)", "mock-psk-not-real"]], null, ["Параметры «Другие подключения» → VPN."]), rec("guide", "Инструкция", "1. Откройте «Параметры» → «VPN».\n2. Нажмите «Добавить VPN».\n3. Введите сервер, логин и пароль из полей выше.", null, [])];
+    else if (kind === "socks5") items = [rec("link", "SOCKS5 — адрес", "socks5://" + d.login + ":MockPass1234@" + effHost + ":1080", null, ["Пароль учётки SOCKS5 уходит открытым текстом — своя учётка, не общий пароль."])];
+    else items = [rec("fields", d.platform === "windows" ? "Windows — поля для ручного ввода" : "Поля для ручного ввода", [["Сервер", effHost], ["Логин", d.login], ["Пароль", "MockPass1234"], ["Общий ключ IPsec (PSK)", "mock-psk-not-real"]], null, ["Параметры «Другие подключения» → VPN."]), rec("guide", "Инструкция", "1. Откройте «Параметры» → «VPN».\n2. Нажмите «Добавить VPN».\n3. Введите сервер, логин и пароль из полей выше.", null, [])];
     var onSrv = Object.keys(db.inbounds).filter(function (k) { var r = db.inbounds[k]; return r && r.installed && r.enabled; });
     var sup = window.KaskadMockSupport ? window.KaskadMockSupport(kind, os, document.documentElement.lang, onSrv, d.access) : null;
     return { ok: true, device: d.id, name: d.name, kind: kind, os: os, items: items, available: avail, howto: HOWTO[kind + ":" + os] || [],
+      endpoints: endpoints, addr_mode: addrMode, ru_bypass: ruBypass,
       // «Установите приложение» — из настоящих каталогов (dev-mock-install.js, tools/gen_mock_install.py)
       install: window.KaskadMockInstall ? window.KaskadMockInstall(kind, os, document.documentElement.lang) : null,
       // таблица поддержки и другие протоколы — из настоящего каталога (KaskadMockSupport), состояние — по макету
@@ -1551,7 +1631,7 @@
     "l2tp:windows": ["Скачайте скрипт kaskad-l2tp.ps1 кнопкой «Скачать» ниже.", "Правой кнопкой по «Пуск» откройте Терминал (в Windows 10 — Windows PowerShell) от имени администратора и перейдите в папку со скриптом командой cd <путь к папке>.", "Выполните: powershell -ExecutionPolicy Bypass -File .\\kaskad-l2tp.ps1", "Параметры → Сеть и Интернет → VPN → «Kaskad L2TP» → «Подключиться». Логин и пароль Windows спросит — они ниже, в блоке «Данные для подключения»."],
     "sstp:windows": ["Скачайте скрипт kaskad-sstp.ps1 кнопкой «Скачать» ниже.", "Правой кнопкой по «Пуск» откройте Терминал (в Windows 10 — Windows PowerShell) от имени администратора и перейдите в папку со скриптом командой cd <путь к папке>.", "Выполните: powershell -ExecutionPolicy Bypass -File .\\kaskad-sstp.ps1", "Параметры → Сеть и Интернет → VPN → «Kaskad SSTP» → «Подключиться». Логин и пароль Windows спросит — они ниже, в блоке «Данные для подключения»."],
     "vless:linux": ["Поставьте приложение v2rayN с сайта github.com/2dust/v2rayN/releases.", "Скопируйте ссылку vless:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "В v2rayN: нажмите «+» и импортируйте ссылку из буфера обмена (в v2rayN — Ctrl+V в списке серверов), затем подключитесь."],
-    "awg3:keenetic": ["Скачайте файл кнопкой «Скачать» ниже.", "Откройте веб-интерфейс Keenetic: Интернет → Другие подключения → WireGuard → импорт из файла и выберите этот файл.", "Включите подключение и проверьте, что сайты открываются."],
+    "awg3:keenetic": ["Скачайте файл кнопкой «Скачать» ниже.", "Откройте веб-интерфейс Keenetic (KeeneticOS 5.2+): Интернет → Другие подключения → WireGuard / AmneziaWG → импорт из файла и выберите этот файл.", "Включите подключение и проверьте, что сайты открываются."],
     "awg2:keenetic": ["Скачайте файл кнопкой «Скачать» ниже.", "Откройте веб-интерфейс Keenetic: Интернет → Другие подключения → WireGuard → импорт из файла и выберите этот файл.", "Включите подключение и проверьте, что сайты открываются."],
     "awg1:keenetic": ["Скачайте файл кнопкой «Скачать» ниже.", "Откройте веб-интерфейс Keenetic: Интернет → Другие подключения → WireGuard → импорт из файла и выберите этот файл.", "Включите подключение и проверьте, что сайты открываются."],
     "wg:mikrotik": ["Скопируйте скрипт кнопкой «Скопировать» ниже. Если сеть роутера не 192.168.88.0/24 (так у MikroTik по умолчанию), замените её в скрипте на свою.", "Winbox → New Terminal (в WebFig — Terminal; подписи RouterOS на английском) → вставьте скрипт. Длинный удобнее файлом: «Скачать» ниже, загрузите kaskad-wg.rsc в Files и выполните /import file-name=kaskad-wg.rsc", "Interfaces → kaskad-wg: флаг «R» — подключено, устройства сети идут через VPN."],
@@ -1591,6 +1671,7 @@
     var s = String(raw || "").trim();
     if (!s) throw httpErr(400, "Введите домен или адрес IPv4, например youtube.com или 8.8.8.8.", 2);
     s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[\/?#\s]/)[0].split("@").pop();
+    if (s.startsWith("[") || s.split(":").length > 2) throw httpErr(400, VL_EN ? "The route check currently supports only domains and IPv4 addresses. The IPv6 route was not checked." : "Проверка пути пока поддерживает только домены и адреса IPv4. Маршрут IPv6 не проверен.", 2);
     if (s.split(":").length === 2) s = s.split(":")[0];
     s = s.replace(/\.$/, "").toLowerCase();
     if (trIp(s) != null) return { input: raw, kind: "ip", value: s };
@@ -1627,10 +1708,13 @@
     out.rows[rules] = "rest";
     var via = o.via || "pool", tgt = o.target || via;
     if (tgt !== via && (tgt === "direct" || tgt === "block")) { e("fail:" + p + ":" + via + ":" + tgt); n(tgt); return out; }
-    e("route:" + p + ":" + via); n(via);
+    if (/^exit:/.test(via)) via = tgt;
+    e("route:" + p + ":" + via);
+    if (via === "all_ru_group") { n(tgt); if (o.exit) out.rows[tgt] = o.exit; return out; }
+    n(via);
     // выбирает xray: ствол до пула, ветви к кандидатам — только в конце (alts), как kaskad.gw.trace.chain
-    if (via === "pool") { if (o.balancer) { if (o.balancer === "xray" || o.balancer === "vless") out.rows.pool = "vless"; (o.exits || []).forEach(function (x) { out.alts.push("member:" + x); }); }
-      else if (o.exit) { out.rows.pool = o.exit; e("member:" + o.exit); n("exit:" + o.exit); } }
+    if (via === "pool" || /^group:/.test(via)) { if (o.balancer) { if (o.balancer === "xray" || o.balancer === "vless") out.rows.pool = "vless"; (o.exits || []).forEach(function (x) { out.alts.push("member:" + x); }); }
+      else if (o.exit) { out.rows[via] = o.exit; e("member:" + o.exit); n("exit:" + o.exit); } }
     return out;
   }
   function traceDoc(body) {
@@ -1708,23 +1792,22 @@
       return finish("block", "ads", "Заблокировано: реклама и телеметрия", "ads", "block");
     }
     // куда сейчас — nowFor (как _route_now поверх exits.now_of): один ответ со схемой (Н-1)
-    var fall = route.fail === "direct" ? "напрямую" : "блок", n = nowFor(dev, route, socks), t;
+    var n = nowFor(dev, route), fall = n.target === "direct" || route.fail === "direct" ? "напрямую" : "блок", t;
     if (route.via === "block") t = { mark: "block", exits: [], why: "маршрут «блок»" };
     else if (route.via === "direct") t = { mark: "direct", exits: [], why: "маршрут «напрямую»" };
-    else if (n.dead.length) t = { mark: n.target, exits: n.dead.slice(), dead: true, why: "выход «" + exitName(n.dead[0]) + "» не работает" };
+    else if (n.dead.length && !n.exit) t = { mark: n.target, exits: n.dead.slice(), dead: true, why: "выход «" + exitName(n.dead[0]) + "» не работает" };
     else if (n.target === "direct" || n.target === "block") t = { mark: n.target, exits: [], why: "в пуле нет живых выходов" };
     else if (n.balancer) t = { mark: "exit", exits: n.exits.slice(), balancer: n.balancer, why: "" };
     else if (n.pool_live.length && !n.exit) t = { mark: "exit", exits: [], live: n.pool_live.slice(), why: "" };
     else t = { mark: "exit", exits: [n.exit], why: "" };
     if (t.dead) extra = t.exits.map(function (x) { return "exit:" + x; });
-    var rtext = "Маршрут: " + (route.via === "pool" ? "пул выходов" : route.via === "direct" ? "напрямую" : route.via === "block" ? "блок" : "выход «" + exitName(route.via.slice(5)) + "»") + " (" + FROM[route.from] + ")";
+    var rtext = "Маршрут: " + (route.via === "pool" ? "пул выходов" : viaText(route.via)) + " (" + FROM[route.from] + ")";
     var rnote = route.via === "direct" || route.via === "block" ? "" : "при отказе выхода — " + fall;
     var cap = function (s) { return s.charAt(0).toUpperCase() + s.slice(1); };
-    if (t.mark === "block") {
+    if (route.via === "block") {
       step(rtext, rnote);
-      if (route.via === "block") { step("Маршрут «блок» закрывает всё", "и сайты России тоже", "bad"); return finish("block", "route_block", "Заблокировано: маршрут «блок»", "rest", "block"); }
-      step(cap(t.why) + " — блок", "политика отказа «блок»: закрыто всё, и сайты России тоже", "bad");
-      return finish("block", "fail_block", "Заблокировано: " + t.why, "rest", "block");
+      step("Маршрут «блок» закрывает всё", "и сайты России тоже", "bad");
+      return finish("block", "route_block", "Заблокировано: маршрут «блок»", "rest", "block");
     }
     if (applied === "ru_direct" && t.mark !== "direct") {
       if (m && m.group === "direct") return finish("direct", "ru_domain", direct(), "ru", "direct");
@@ -1742,6 +1825,10 @@
       }
     }
     step(rtext, rnote);
+    if (t.mark === "block") {
+      step(cap(t.why) + " — блок", "политика отказа «блок» для основного маршрута", "bad");
+      return finish("block", "fail_block", "Заблокировано: " + t.why, "rest", "block");
+    }
     if (t.mark === "direct") {
       if (route.via === "direct") return finish("direct", "route_direct", direct(), "rest", "direct");
       step(cap(t.why) + " — напрямую", "политика отказа «напрямую»: всё идёт мимо выходов", "warn");
@@ -1749,10 +1836,11 @@
     }
     var rows = t.exits.map(function (id) { var e = db.exits.filter(function (x) { return x.id === id; })[0]; return { id: id, name: exitName(id), state: e ? e.state : "missing", text: e ? exitRow(e).text : "нет в пуле", kind: e ? e.kind : null }; });
     res.exits = rows; res.exit = rows.length === 1 ? rows[0] : null;
-    if (route.via !== "pool" || (!t.balancer && rows.length === 1)) {
+    if (!t.balancer && rows.length === 1) {
       step("Сейчас выход «" + rows[0].name + "» — " + rows[0].text, "", "ok");
       res.origin = "Сайт откроется с адреса выхода «" + rows[0].name + "»";
-      return finish("exit", "route", "Через выход «" + rows[0].name + "»", "rest", null, route.via === "pool" ? rows[0].id : null);
+      var pin = /^exit:/.test(route.via), tgt = route.via === "all_ru_group" ? "rug:" + n.group : pin ? n.target : route.via;
+      return finish("exit", "route", "Через выход «" + rows[0].name + "»", "rest", tgt, pin ? null : rows[0].id);
     }
     var names = rows.map(function (r) { return "«" + r.name + "»"; }).join(", ");
     if (t.balancer === "any") {
@@ -1957,13 +2045,17 @@
     var s = siteDb();
     var act = siteActive(s);
     var on = s.mode === "site";
-    return { ok: true, domain: s.domain || null, domain_unicode: s.domain ? s.uni : null, mode: s.domain ? (on ? "site" : "domain") : "off", cert: siteCert(s), dns: s.domain ? s.dns : null,
+    return { ok: true, domain: s.domain || null, domain_unicode: s.domain ? s.uni : null,
+      www_redirect: s.www_redirect !== undefined ? !!s.www_redirect : !!s.domain,
+      secondary_domain: s.secondary_domain || "",
+      mode: s.domain ? (on ? "site" : "domain") : "off", cert: siteCert(s), dns: s.domain ? s.dns : null,
       port80: CERT_FAIL === "port80" ? { free: false, who: "проброс tcp/80 → 203.0.113.50:80 («Сайт»)" } : { free: true, who: null },
       site: { template: s.tpl ? clone(s.tpl) : null, root: "/var/www/kaskad-site",
         panel_url_masked: on && s.domain && s.path ? "https://" + s.domain + "/" + siteMask(s.path) + "/" : null,
         nginx: { installed: !!s.nginx, active: on, version: s.nginx ? "1.24.0" : null, ours: on, owned: !!s.nginx, acme: false, default_page: CHECK_WARN && on },
         port443: MASK_FAIL === "port443" && !on ? { free: false, who: "проброс tcp/443 → 10.77.1.20:443 («Игровой сервер»)" } : { free: true, who: null },
-        check: s.check ? clone(s.check) : null },
+        check: s.check ? clone(s.check) : null,
+        guard: { backup: !!s.domain && (on || !!s.has_backup), tampered: false, staging: s.staging ? clone(s.staging) : null } },
       use: Object.assign({ panel: act && (db.panel.public || on), pages: act && (db.panel.public || on), sstp: act && s.use.sstp, ocserv: act && s.use.ocserv },
         ttRec() ? { tt: ttRec().cert_mode === "domain" } : {}),   // стык: строка TrustTunnel в «Кто пользуется» (кадр t5)
       use_impact: { sstp: siteAffected("sstp").length, ocserv: siteAffected("ocserv").length },
@@ -2149,6 +2241,115 @@
       }
       return later(1500, function () { s.use[kind] = on; bump(); return { ok: true, use: { sstp: s.use.sstp, ocserv: s.use.ocserv }, affected: rows, text: text, warnings: warnings }; });
     }
+    if (method === "PUT" && path === "/api/site/www") {
+      s.www_redirect = !!body.enabled;
+      bump();
+      return siteStatus();
+    }
+    if (method === "PUT" && path === "/api/site/secondary-domain") {
+      s.secondary_domain = String(body.domain || "").trim().toLowerCase();
+      bump();
+      return siteStatus();
+    }
+    if (method === "GET" && path.indexOf("/api/site/staging/preview") === 0) {
+      return new Response("<!doctype html><meta charset=\"utf-8\"><title>Preview</title><h1>Staged Cover Site</h1>", {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }
+      });
+    }
+    if (method === "GET" && path === "/api/site/staging") {
+      return { ok: true, staging: s.staging ? clone(s.staging) : null };
+    }
+    if (method === "DELETE" && path === "/api/site/staging") {
+      s.staging = null;
+      return { ok: true, staging: null };
+    }
+    if (method === "POST" && (path === "/api/site/staging/github" || path === "/api/site/staging/zip")) {
+      var isZip = path.indexOf("/zip") >= 0;
+      var qName = query && query.get ? (query.get("name") || "cover-site.zip") : "cover-site.zip";
+      var docLg = (typeof document !== "undefined" && document.documentElement && (typeof document.documentElement.getAttribute === "function" ? document.documentElement.getAttribute("lang") : document.documentElement.lang)) || "";
+      var enPrev = ((query && query.get("lang")) || Q.get("lang") || docLg || "").toLowerCase().indexOf("en") === 0;
+      var repoStr = isZip ? qName : String(body.url || "https://github.com/html5up/dimension");
+      var shaStr = String(body.commit_sha || "4f91a2c8e7b10d34f5a6b7c8d9e0f1a2b3c4d5e6");
+      var safeRepo = repoStr.replace(/[<>&"]/g, "").slice(0, 44);
+      var safeSha = shaStr.slice(0, 12).replace(/[<>&"]/g, "");
+      var mockHtml = "<!doctype html><html lang=\"" + (enPrev ? "en" : "ru") + "\"><head><meta charset=\"utf-8\"><title>Dimension Studio</title></head>" +
+        "<body bgcolor=\"#0d121c\" text=\"#e8edf5\" leftmargin=\"0\" topmargin=\"0\" marginwidth=\"0\" marginheight=\"0\">" +
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 960 540\" width=\"100%\" role=\"img\" aria-label=\"Dimension Studio\">" +
+        "<rect width=\"960\" height=\"540\" fill=\"#0d121c\"/>" +
+        "<circle cx=\"780\" cy=\"90\" r=\"220\" fill=\"#13293d\" fill-opacity=\"0.45\"/>" +
+        "<circle cx=\"160\" cy=\"460\" r=\"190\" fill=\"#122338\" fill-opacity=\"0.4\"/>" +
+        "<rect x=\"36\" y=\"22\" width=\"888\" height=\"48\" rx=\"12\" fill=\"#141b29\" stroke=\"#232f46\"/>" +
+        "<rect x=\"54\" y=\"34\" width=\"24\" height=\"24\" rx=\"6\" fill=\"#2dd4bf\"/>" +
+        "<text x=\"90\" y=\"51\" fill=\"#f1f5f9\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"15\" font-weight=\"700\">Dimension Studio</text>" +
+        "<text x=\"620\" y=\"50\" fill=\"#94a3b8\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"13\">" + (enPrev ? "Architecture   Platform   Docs   Contact" : "Архитектура   Платформа   Документация   Контакты") + "</text>" +
+        "<rect x=\"60\" y=\"106\" width=\"236\" height=\"28\" rx=\"14\" fill=\"#0f2e2e\" stroke=\"#1f6f68\"/>" +
+        "<circle cx=\"77\" cy=\"120\" r=\"4\" fill=\"#2dd4bf\"/>" +
+        "<text x=\"90\" y=\"124\" fill=\"#5eead4\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"12\" font-weight=\"600\">" + (enPrev ? "Verified Cover Site · 200 OK" : "Сайт-маскировка · 200 OK") + "</text>" +
+        "<text x=\"60\" y=\"182\" fill=\"#f8fafc\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"34\" font-weight=\"700\">" + (enPrev ? "Cloud &amp; Edge Infrastructure" : "Облачная инфраструктура и сети") + "</text>" +
+        "<text x=\"60\" y=\"218\" fill=\"#94a3b8\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"15\">" + (enPrev ? "Static multi-page portfolio &amp; engineering portal rendered inside isolated sandbox." : "Многостраничный статический портал в изолированной песочнице без внешних скриптов.") + "</text>" +
+        "<rect x=\"60\" y=\"246\" width=\"164\" height=\"38\" rx=\"10\" fill=\"#2dd4bf\"/>" +
+        "<text x=\"142\" y=\"270\" text-anchor=\"middle\" fill=\"#06201d\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"13\" font-weight=\"700\">" + (enPrev ? "Explore Projects" : "Открыть проекты") + "</text>" +
+        "<rect x=\"238\" y=\"246\" width=\"168\" height=\"38\" rx=\"10\" fill=\"#161f30\" stroke=\"#2b3954\"/>" +
+        "<text x=\"322\" y=\"270\" text-anchor=\"middle\" fill=\"#e2e8f0\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"13\" font-weight=\"600\">" + (enPrev ? "Technical Specs" : "Спецификация") + "</text>" +
+        "<rect x=\"60\" y=\"322\" width=\"268\" height=\"164\" rx=\"14\" fill=\"#141b29\" stroke=\"#232f46\"/>" +
+        "<text x=\"82\" y=\"356\" fill=\"#5eead4\" font-family=\"ui-monospace,Menlo,monospace\" font-size=\"11\" font-weight=\"600\">" + (enPrev ? "REPOSITORY SOURCE" : "ИСТОЧНИК РЕПОЗИТОРИЯ") + "</text>" +
+        "<text x=\"82\" y=\"384\" fill=\"#f1f5f9\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"16\" font-weight=\"700\">html5up / dimension</text>" +
+        "<text x=\"82\" y=\"412\" fill=\"#94a3b8\" font-family=\"ui-monospace,Menlo,monospace\" font-size=\"11\">" + safeRepo + "</text>" +
+        "<text x=\"82\" y=\"458\" fill=\"#64748b\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"12\">" + (enPrev ? "MIT License · Responsive HTML5" : "Лицензия MIT · Адаптивный HTML5") + "</text>" +
+        "<rect x=\"346\" y=\"322\" width=\"268\" height=\"164\" rx=\"14\" fill=\"#141b29\" stroke=\"#232f46\"/>" +
+        "<text x=\"368\" y=\"356\" fill=\"#60a5fa\" font-family=\"ui-monospace,Menlo,monospace\" font-size=\"11\" font-weight=\"600\">" + (enPrev ? "PINNED COMMIT SHA" : "ЗАКРЕПЛЁННЫЙ КОММИТ") + "</text>" +
+        "<text x=\"368\" y=\"384\" fill=\"#f1f5f9\" font-family=\"ui-monospace,Menlo,monospace\" font-size=\"17\" font-weight=\"700\">" + safeSha + "</text>" +
+        "<text x=\"368\" y=\"412\" fill=\"#94a3b8\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"12\">" + (enPrev ? "14 static files · 403 KB bundle" : "14 статических файлов · 403 КБ") + "</text>" +
+        "<text x=\"368\" y=\"458\" fill=\"#64748b\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"12\">" + (enPrev ? "Immutable SHA-256 tree verified" : "Целостность дерева проверена") + "</text>" +
+        "<rect x=\"632\" y=\"322\" width=\"268\" height=\"164\" rx=\"14\" fill=\"#141b29\" stroke=\"#232f46\"/>" +
+        "<text x=\"654\" y=\"356\" fill=\"#34d399\" font-family=\"ui-monospace,Menlo,monospace\" font-size=\"11\" font-weight=\"600\">" + (enPrev ? "3-LAYER SANDBOX SCAN" : "ПРОВЕРКА ПЕСОЧНИЦЫ") + "</text>" +
+        "<text x=\"654\" y=\"384\" fill=\"#f1f5f9\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"16\" font-weight=\"700\">" + (enPrev ? "0 external requests" : "0 внешних запросов") + "</text>" +
+        "<text x=\"654\" y=\"412\" fill=\"#94a3b8\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"12\">" + (enPrev ? "0 inline JS · 0 symlinks · clean" : "0 скриптов · 0 симлинков · чисто") + "</text>" +
+        "<text x=\"654\" y=\"458\" fill=\"#64748b\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"12\">" + (enPrev ? "Ready for atomic nginx switch" : "Готов к переключению в nginx") + "</text>" +
+        "</svg></body></html>";
+      s.staging = {
+        present: true,
+        mock_preview: true,
+        mock_html: mockHtml,
+        ptok: "6755f0a1b2_" + "A".repeat(43),
+        preview_token: "ptok_mock_34",
+        source: isZip ? "zip" : "github",
+        zip_name: isZip ? qName : "",
+        repo: repoStr.replace(/^https?:\/\/github\.com\//, ""),
+        repo_url: isZip ? "" : repoStr,
+        commit_sha: shaStr,
+        template_id: String(body.template_id || "gh_html5up_landing_1"),
+        files_count: 14,
+        size_bytes: 412800,
+        staged_at: new Date().toISOString(),
+        scan: { ok: true, safe: true, clean: true, blocked: 0, stripped: 0, external_assets: 0, findings: [], issues: [], checks: ["symlinks", "size", "index_html", "csp_scripts", "external_urls"] }
+      };
+      return { ok: true, staging: clone(s.staging) };
+    }
+    if (method === "POST" && path === "/api/site/staging/apply") {
+      var tp0 = MOCK_TPLS[0];
+      s.has_backup = !!s.tpl;
+      s.mode = "site";
+      s.nginx = true;
+      s.path = s.path || sitePath();
+      s.tpl = {
+        id: (s.staging && s.staging.template_id) || tp0.id,
+        name: (s.staging && s.staging.zip_name) || tp0.name,
+        source: (s.staging && s.staging.source) || "github",
+        deployed_at: new Date().toISOString()
+      };
+      s.staging = null;
+      bump();
+      return Object.assign({ applied: true }, siteStatus());
+    }
+    if (method === "POST" && path === "/api/site/rollback") {
+      var tpPrev = MOCK_TPLS[7] || MOCK_TPLS[0];
+      s.tpl = { id: tpPrev.id, name: tpPrev.name, source: tpPrev.source, deployed_at: siteIso(-1) };
+      s.has_backup = false;
+      bump();
+      return Object.assign({ rolled_back: true }, siteStatus());
+    }
     var mask = maskRoute(s, method, path, body, query);
     if (mask !== undefined) return mask;
     throw httpErr(404, "Нет такого пути: " + path, null);
@@ -2233,8 +2434,8 @@
     if (!CATALOG_FAIL) return null;
     var keyFixed = !!db.ghSaved;
     if ((CATALOG_FAIL === "nokey" || CATALOG_FAIL === "bad") && keyFixed) return null;
-    if (CATALOG_FAIL === "nokey") return httpErr(500, "Каталог шаблонов сайта лежит в закрытом репозитории goKaskad K-3, и без ключа GitHub его не скачать. Задайте ключ (SSH: gokaskad → 8 → 6) и повторите.", 1, { reason: "nokey", needs_key: true });
-    if (CATALOG_FAIL === "bad") return httpErr(500, "GitHub не принял ключ (ответ 401) — каталог шаблонов сайта не скачан. Проверьте ключ GitHub (SSH: gokaskad → 8 → 6) и повторите.", 1, { reason: "bad", needs_key: true });
+    if (CATALOG_FAIL === "nokey") return httpErr(409, "Каталог шаблонов сайта лежит в закрытом репозитории goKaskad K-3, и без ключа GitHub его не скачать. Задайте ключ (SSH: gokaskad → 8 → 6) и повторите.", 5, { reason: "nokey", needs_key: true });
+    if (CATALOG_FAIL === "bad") return httpErr(409, "GitHub не принял ключ (ответ 401) — каталог шаблонов сайта не скачан. Проверьте ключ GitHub (SSH: gokaskad → 8 → 6) и повторите.", 5, { reason: "bad", needs_key: true });
     if (CATALOG_FAIL === "net") return httpErr(500, "Нет связи с GitHub (raw.githubusercontent.com) — каталог шаблонов сайта не скачан. Проверьте интернет на сервере и повторите.", 1, { reason: "net" });
     return httpErr(500, "В репозитории goKaskad K-3 (ветки main, test) нет каталога шаблонов сайта — обновите goKaskad K-3 и повторите.", 1, { reason: "missing" });
   }
@@ -2454,11 +2655,14 @@
   function backupDoc(body) {
     var text = typeof body.file === "string" ? body.file : "";
     if (!text.trim()) throw httpErr(400, "Выберите файл копии (.kbk).", 2);
-    if (typeof body.password !== "string" || !body.password) throw httpErr(400, "Введите пароль копии.", 2);
-    if (text.indexOf("KASKAD-BACKUP 1") !== 0) throw httpErr(400, "Это не файл копии goKaskad K-3 (его делает «Скачать копию» в панели или меню 16).", 2);
-    if (body.password === "wrong") throw httpErr(400, "Неверный пароль копии.", 2);
+    if (text.indexOf("KASKAD-BACKUP 1") !== 0 && text.indexOf("KASKAD-BACKUP 2") !== 0) throw httpErr(400, "Это не файл копии goKaskad K-3 (его делает «Скачать копию» в панели или меню 16).", 2);
     var head = {};
     try { head = JSON.parse(text.split("\n")[1] || "{}"); } catch (e) { throw httpErr(400, "Файл копии повреждён (не сходится контрольная сумма) — скачайте или скопируйте его заново.", 2); }
+    var isPlain = head.cipher === "none";
+    if (!isPlain) {
+      if (typeof body.password !== "string" || !body.password) throw httpErr(400, "Введите пароль копии.", 2);
+      if (body.password === "wrong") throw httpErr(400, "Неверный пароль копии.", 2);
+    }
     return { parts: backupParts(head.parts), blocker: text.indexOf("blocker") >= 0, created: head.created || "", version: head.version || "" };
   }
   function backupPreview(doc, agents) {
@@ -2493,12 +2697,13 @@
         undo: { available: !!db.snapshot, created: "", path: db.snapshot ? "/var/backups/kaskad/backup-import-20261009T120000Z" : "", agent_keys_gone: 0 } };
     }
     if (method === "POST" && path === "/api/backup/export") {
-      if (typeof body.password !== "string") throw httpErr(400, "Задайте пароль копии.", null);
-      if (body.password.length < 8) throw httpErr(400, "Пароль копии — не короче 8 знаков.", 2);
+      var pw = body.password === undefined || body.password === null ? "" : body.password;
+      if (typeof pw !== "string") throw httpErr(400, "Задайте пароль копии.", null);
+      if (pw.length > 0 && pw.length < 8) throw httpErr(400, "Пароль копии — не короче 8 знаков.", 2);
       var parts = backupParts(body.parts).filter(function (p) { return (body.without || []).indexOf(p) < 0; });
       if (!parts.length) throw httpErr(400, "Нечего сохранять: все части исключены.", null);
       var created = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-      var head = JSON.stringify({ format: "kaskad-backup", v: 1, created: created, version: db.version, parts: parts });
+      var head = JSON.stringify({ format: "kaskad-backup", v: 1, cipher: pw ? "aes-256-cbc" : "none", created: created, version: db.version, parts: parts });
       var bodyText = "";
       for (var i = 0; i < 40; i++) bodyText += rid("", 76) + "\n";                   // не шифр — заполнитель вида base64
       var file = "KASKAD-BACKUP 1\n" + head + "\n" + bodyText + "MAC " + rid("", 64) + "\n";
@@ -2675,6 +2880,7 @@
       reason_text: v.why || "", fix: fx ? { do: fx, text: VL_FIX_T[fx] } : null, consent: v.consent || null, pending: v.pending || null,
       recommend: ["ready", "legacy", "consent_bad"].indexOf(reason) >= 0 ? { mode: "tls", devices: n, reissue: vlessReissue(), text: n ? ML("TLS уже можно — нужна перевыдача ключей (" + n + vlPl(n) + "): gw vless mode tls.", "TLS is possible now — keys have to be given out again (" + n + vlPl(n) + "): gw vless mode tls.") : ML("TLS уже можно: gw vless mode tls.", "TLS is possible now: gw vless mode tls.") } : null,
       reality_risks: v.dom ? vlRisks(rec, site, n) : null, tls_error: v.tls_error || undefined,
+      alpn: tls ? (rec.alpn || "http/1.1") : null,
       mask_vk: !tls && VLESS_MODE === "vk" ? { site: rec.sni, group: "vk.com", text: ML("Сайт маскировки " + rec.sni + " — из группы ВК. «Защита от сканеров» goInstaller закрывает узлу связь с сетями ВК: когда она включена, VLESS Reality с этой маской не работает. Сайты ВК для маскировки больше не предлагаем — смените сайт маскировки.",
         "The masking site " + rec.sni + " belongs to the VK group. goInstaller’s “Scanner protection” cuts the server off from VK networks: with it on, VLESS Reality with this masking site doesn’t work. VK sites are no longer offered for masking — change the masking site.") } : null,
       mask_kept: tls ? true : null };
@@ -2900,7 +3106,7 @@
       // здоровье узла (SPEC-node-score §3.5, A6): виды hostmon.HOST_KINDS — в NOTIFY_PUSH сервера, по умолчанию включены
       host_cpu: true, host_steal: true, host_io: true, host_mem: true, host_disk: true, host_net: true, host_conntrack: true,
       host_clock: true, host_cert: true, host_loss: true, bench_done: true, bench_skipped_day: true, coalesce: true,
-      cfg_broken: true }, flap_summary: true };          // Ф14: «Путь трафика сломан»
+      cfg_broken: true, rules_list_fail: true, rules_rf: true, user_quota: true, user_expire: true }, flap_summary: true, hold_delay_min: 30 };          // Ф14 + 3.4: все 7 карточек живые
     return db.policy;
   }
   function polGroup(gid) { return pol().groups.filter(function (g) { return g.id === gid; })[0] || null; }
@@ -3002,6 +3208,9 @@
     var ps = e._manual ? (e._manual === "maintenance" ? "off" : "standby") : !e.enabled ? "off" : e.state === "dead" ? "off" : x.pstate || (e.state === "alive" ? "ok" : "unknown");
     return e._quotaHit ? "off" : ps;
   }
+  function mockTcp(e, ms) {
+    return isXray(e) && e.proto !== "hysteria2" && e.proto !== "trusttunnel" ? ms : null;
+  }
   function mockRanks(g) {
     var out = {};
     if (GE === "flip") { var fl = Math.floor((Date.now() - GE_T0) / 10000) % 2; EXIT_MOCK[GE_IDS.fra].rtt = fl ? 41 : 184; EXIT_MOCK[GE_IDS.sto].rtt = fl ? 120 : 44; }
@@ -3016,11 +3225,13 @@
       if (g.id === "main" && g.per_connection) { r.by = "per_connection"; r.order = "auto"; r.rows = [cands.map(even)]; return; }
       if (t.order === "manual") { r.by = "manual"; r.queue = true; r.rows = cands.map(function (id, i) { return [{ id: id, v: i + 1, share: i ? 0 : 1 }]; }); return; }
       if (t.method === "best_rtt") {
-        var v = {}; cands.forEach(function (id) { var x = EXIT_MOCK[id] || {}; if (typeof x.rtt === "number") v[id] = x.rtt; });
+        var v = {}; cands.forEach(function (id) {
+          var x = EXIT_MOCK[id] || {}, ms = mockTcp(find(db.exits, id), x.rtt === undefined ? 50 : x.rtt);
+          if (typeof ms === "number") v[id] = ms;
+        });
         var rest = cands.filter(function (id) { return v[id] !== undefined; }).sort(function (a, b) { return v[a] - v[b] || cands.indexOf(a) - cands.indexOf(b); });
-        r.by = "rtt"; r.queue = true;
-        if (!rest.length) { r.nodata = true; r.rows = [cands.map(even)]; return; }
-        r.out = r.out.concat(cands.filter(function (id) { return v[id] === undefined; }).map(function (id) { return { id: id, why: "nometric" }; }));
+        r.by = "rtt"; r.rtt_kind = "tcp"; r.queue = true;
+        if (rest.length !== cands.length) { r.nodata = true; r.rows = [cands.map(even)]; return; }
         while (rest.length) {
           var best = v[rest[0]], tol = Math.max(t.tolerance_ms === undefined ? 30 : t.tolerance_ms, best * (t.tolerance_pct === undefined ? 20 : t.tolerance_pct) / 100);
           var row = rest.filter(function (id, i) { return !i || v[id] <= best + tol; });
@@ -3190,8 +3401,13 @@
     var ps = e._manual ? (e._manual === "maintenance" ? "off" : "standby") : !e.enabled ? "off" : e.state === "dead" ? "off" : x.pstate || (alive ? "ok" : "unknown");
     if (e._quotaHit) ps = "off";
     var q = e._quota !== undefined ? e._quota : (x.quota || null);
+    var ms = alive && e.enabled ? x.rtt === undefined ? 50 : x.rtt : null;
+    var tcp = mockTcp(e, ms);
+    var http = e.role !== "ru" && ms !== null ? ms + 80 : null;
     return Object.assign(r, { health: ps, alive: alive, reasons: e._manual ? [{ code: e._manual === "standby" ? "manual_standby" : "maintenance", args: {} }] : e._quotaHit ? [{ code: "quota", args: {} }] : (x.reasons || []),
-      group: p ? p.group : null, tier: p ? p.tier : null, devices: devOn(e.id), rtt_ms: alive ? x.rtt === undefined ? 50 : x.rtt : null,
+      group: p ? p.group : null, tier: p ? p.tier : null, devices: devOn(e.id),
+      tcp_ms: tcp, http_ms: http, rtt_ms: tcp ?? http ?? ms, rtt_kind: tcp ? "tcp" : http ? "http" : ms ? "route" : null,
+      rtt_rank_ms: tcp, rank_loss_pct: x.loss ?? null, rtt_norm: tcp ? x.rtt_norm || null : null,
       loss_pct: x.loss === undefined ? null : x.loss, jitter_ms: alive ? x.jit || null : null,
       country: x.country || null, country_expected: e._countryOk ? x.country || null : x.expected || x.country || null, speed: x.speed || null,
       quota: q ? Object.assign({}, q, e._quotaHit ? { pct: 100, used_gb: q.limit_gb, paused_until: "2026-11-01" } : {}) : null,
@@ -3713,16 +3929,70 @@
       bump(); return tzDoc();
     }
     if (path === "/api/notify") {
-      if (method === "GET") return { ok: true, push: clone(db.notify.push), flap_summary: db.notify.flap_summary, ver: ver12(db.notify) };
+      const specs = {"cpu":{"kind":"host_cpu","crit":98,"std":90,"all":80,"min":1,"max":100,"step":1,"down":false},
+        "steal":{"kind":"host_steal","crit":35,"std":15,"all":10,"min":1,"max":100,"step":1,"down":false},
+        "iowait":{"kind":"host_io","crit":60,"std":40,"all":25,"min":1,"max":100,"step":1,"down":false},
+        "mem":{"kind":"host_mem","crit":3,"std":10,"all":15,"min":1,"max":100,"step":1,"down":true},
+        "swap":{"kind":"host_mem","crit":99,"std":95,"all":90,"min":1,"max":100,"step":1,"down":false},
+        "disk":{"kind":"host_disk","crit":0.5,"std":2,"all":5,"min":0.1,"max":1000000,"step":0.1,"down":true},
+        "inodes":{"kind":"host_disk","crit":99,"std":95,"all":90,"min":1,"max":100,"step":1,"down":false},
+        "disk_eta":{"kind":"host_disk","crit":1,"std":4,"all":8,"min":1,"max":720,"step":1,"down":true},
+        "port":{"kind":"host_net","crit":99,"std":95,"all":90,"min":1,"max":100,"step":1,"down":false},
+        "drops":{"kind":"host_net","crit":5,"std":1,"all":0.1,"min":0.01,"max":100,"step":0.01,"down":false},
+        "nic_err":{"kind":"host_net","crit":5,"std":2,"all":1,"min":0.01,"max":100,"step":0.01,"down":false},
+        "listen":{"kind":"host_net","crit":20,"std":5,"all":1,"min":1,"max":1000000,"step":1,"down":false},
+        "conntrack":{"kind":"host_conntrack","crit":99,"std":95,"all":90,"min":1,"max":100,"step":1,"down":false},
+        "fd":{"kind":"host_conntrack","crit":98,"std":90,"all":80,"min":1,"max":100,"step":1,"down":false},
+        "clock":{"kind":"host_clock","crit":60,"std":5,"all":1,"min":0.1,"max":86400,"step":0.1,"down":false},
+        "cert":{"kind":"host_cert","crit":2,"std":7,"all":14,"min":1,"max":365,"step":1,"down":true},
+        "loss":{"kind":"host_loss","crit":25,"std":5,"all":2,"min":0.1,"max":100,"step":0.1,"down":false},
+        "rtt":{"kind":"host_loss","crit":1000,"std":300,"all":150,"min":1,"max":60000,"step":1,"down":false},
+        "node_offline":{"kind":"node_offline","crit":15,"std":5,"all":1,"min":1,"max":1440,"step":1,"down":false},
+        "bench_skipped_day":{"kind":"bench_skipped_day","crit":8,"std":3,"all":2,"min":2,"max":100,"step":1,"down":false},
+        "node_ru_offline":{"kind":"node_ru_offline","crit":60,"std":15,"all":5,"min":1,"max":1440,"step":1,"down":false},
+        "user_quota":{"kind":"user_quota","crit":100,"std":90,"all":80,"min":1,"max":100,"step":1,"down":false},
+        "user_remaining":{"kind":"user_quota","crit":null,"std":null,"all":null,"min":0.1,"max":1000000,"step":0.1,"down":true},
+        "exit_remaining":{"kind":"exit_quota","crit":null,"std":null,"all":null,"min":0.1,"max":1000000,"step":0.1,"down":true},
+        "user_expire":{"kind":"user_expire","crit":0,"std":3,"all":7,"min":0,"max":365,"step":1,"down":true},
+        "exit_quota":{"kind":"exit_quota","crit":100,"std":90,"all":80,"min":1,"max":100,"step":1,"down":false}};
+      if (!db.notify.thresholds) db.notify.thresholds = {};
+      Object.keys(specs).forEach((key) => { if (!(key in db.notify.thresholds)) db.notify.thresholds[key] = null; });
+      if (typeof db.notify.hold_delay_min !== "number") db.notify.hold_delay_min = 30;
+      if (!db.notify.quiet_hours || typeof db.notify.quiet_hours !== "object") {
+        db.notify.quiet_hours = { enabled: false, start: "23:00", end: "08:00", critical_bypass: true };
+      }
+      ["rules_list_fail", "rules_rf", "user_quota", "user_expire"].forEach(function (ek) {
+        if (typeof db.notify.push[ek] !== "boolean") db.notify.push[ek] = true;
+      });
+      if (method === "GET") return { ok: true, push: clone(db.notify.push), flap_summary: db.notify.flap_summary, hold_delay_min: db.notify.hold_delay_min, quiet_hours: clone(db.notify.quiet_hours), thresholds: clone(db.notify.thresholds), threshold_specs: specs, ver: ver12(db.notify) };
       needVer(b, ver12(db.notify));
       if (b.push !== undefined && (!b.push || typeof b.push !== "object")) throw httpErr(400, "Неверное поле «push»", 2, { field: "push" });
       Object.keys(b.push || {}).forEach(function (k) {               // как policy_ops.notify_set: чужой вид или не bool — 400
         if (!(k in db.notify.push) || typeof b.push[k] !== "boolean") throw httpErr(400, "Неверное поле «push." + k + "»", 2, { field: "push." + k });
       });
       if (b.flap_summary !== undefined && typeof b.flap_summary !== "boolean") throw httpErr(400, "Неверное поле «flap_summary»", 2, { field: "flap_summary" });
+      if (b.hold_delay_min !== undefined && (typeof b.hold_delay_min !== "number" || !Number.isInteger(b.hold_delay_min) || b.hold_delay_min < 0 || b.hold_delay_min > 1440)) {
+        throw httpErr(400, "Неверное поле «hold_delay_min»", 2, { field: "hold_delay_min" });
+      }
+      if (b.thresholds !== undefined) {
+        if (!b.thresholds || typeof b.thresholds !== "object" || Array.isArray(b.thresholds)) throw httpErr(400, "thresholds");
+        Object.keys(b.thresholds).forEach((k) => {
+          const x = b.thresholds[k], spec = specs[k];
+          if (!Object.prototype.hasOwnProperty.call(specs, k) || (x !== null && (!Number.isFinite(x) || x < spec.min || x > spec.max || Math.abs(x / spec.step - Math.round(x / spec.step)) > 1e-8))) throw httpErr(400, "thresholds." + k);
+        });
+        Object.assign(db.notify.thresholds, b.thresholds);
+      }
+      if (b.quiet_hours !== undefined) {
+        if (!b.quiet_hours || typeof b.quiet_hours !== "object") throw httpErr(400, "Неверное поле «quiet_hours»", 2, { field: "quiet_hours" });
+        if (b.quiet_hours.enabled !== undefined) db.notify.quiet_hours.enabled = !!b.quiet_hours.enabled;
+        if (b.quiet_hours.start && /^\d{2}:\d{2}$/.test(b.quiet_hours.start)) db.notify.quiet_hours.start = b.quiet_hours.start;
+        if (b.quiet_hours.end && /^\d{2}:\d{2}$/.test(b.quiet_hours.end)) db.notify.quiet_hours.end = b.quiet_hours.end;
+        if (b.quiet_hours.critical_bypass !== undefined) db.notify.quiet_hours.critical_bypass = b.quiet_hours.critical_bypass !== false;
+      }
       if (b.push) Object.keys(b.push).forEach(function (k) { db.notify.push[k] = b.push[k]; });
       if (typeof b.flap_summary === "boolean") db.notify.flap_summary = b.flap_summary;
-      bump(); return { ok: true, push: clone(db.notify.push), flap_summary: db.notify.flap_summary, ver: ver12(db.notify) };
+      if (typeof b.hold_delay_min === "number") db.notify.hold_delay_min = b.hold_delay_min;
+      bump(); return { ok: true, push: clone(db.notify.push), flap_summary: db.notify.flap_summary, hold_delay_min: db.notify.hold_delay_min, quiet_hours: clone(db.notify.quiet_hours), thresholds: clone(db.notify.thresholds), threshold_specs: specs, ver: ver12(db.notify) };
     }
     return undefined;
   }
@@ -3889,6 +4159,8 @@
     if (c.net) out.push(ML("сеть ", "network ") + c.net.old + " → " + c.net.new);
     if (c.h3) out.push("HTTP/3 " + (c.h3.new ? ML("включён", "on") : ML("выключен", "off")));
     if (c.on443) out.push(ML("на 443 ", "on 443 ") + (c.on443.new ? ML("включён", "on") : ML("выключен", "off")));
+    if (c.fp) out.push("uTLS " + c.fp.old + " → " + c.fp.new);
+    if (c.alpn) out.push("ALPN " + c.alpn.old + " → " + c.alpn.new);
     return out.join(", ");
   }
   function psView(k) {
@@ -3898,11 +4170,21 @@
     var fields = [].concat(fixed ? [] : ["port"], mtu ? ["mtu"] : [], tls ? ["tls"] : []);
     var last = p.last[k], netV = psNetView(k);
     var lastView = last ? (function () { var ch = {}; Object.keys(last.old).forEach(function (f) { ch[f] = { old: last.old[f], new: last.new[f] }; }); return { at: last.at, id: last.id, changed: ch, text: psChangedText(ch) }; })() : null;
-    return { ok: true, kind: k, title: psT(k), port: { kind: k, fixed: fixed, protos: fixed ? [] : psProto(k).split("+"), port: fixed ? null : psPortOf(k), recommended: [], kept: null, kept_busy: "", check: null },
+    var outV = { ok: true, kind: k, title: psT(k), port: { kind: k, fixed: fixed, protos: fixed ? [] : psProto(k).split("+"), port: fixed ? null : psPortOf(k), recommended: [], kept: null, kept_busy: "", check: null },
       mtu: mtu ? psMtuView(k) : null, tls: tls ? psTlsView(k) : null, restart: psRestart(k, fields), devices: psDevs(k).map(function (d) { return { id: d.id, name: d.name }; }),
       reissue: psMarksView(k), last: lastView, closed: k === "wg" && psOn("closed"), pending: psPendView(), ver: psVer(k), net: netV };
+    if (k === "vless") {
+      var vrec = r._record || {};
+      outV.fp = vrec.fp || "chrome";
+      outV.fp_choices = ["safari", "chrome", "firefox", "ios", "android", "edge", "360", "qq", "random", "randomized", "randomizednoalpn"];
+      outV.fp_default = "safari";
+      outV.fp_random = ["random", "randomized", "randomizednoalpn"];
+      outV.alpn = vrec.alpn || "h2,http/1.1";
+      outV.alpn_choices = ["h2,http/1.1", "h2", "http/1.1"];
+    }
+    return outV;
   }
-  var PS_FORM = ["port", "proto", "mtu", "tls", "h3", "on443", "dry", "yes", "force", "safe", "ver", "net", "net_proto"];
+  var PS_FORM = ["port", "proto", "mtu", "tls", "h3", "on443", "fp", "alpn", "dry", "yes", "force", "safe", "ver", "net", "net_proto"];
   // v3.3.7.18 Г: «Сеть» протокола — /24 внутри сети шлюза 10.77.0.0/16 (ops.net_view_of / net_offer); третье число пула
   var PS_NET = { wg: [["wg", null, 1]], awg1: [["awg1", null, 2]], awg2: [["awg2", null, 3]], awg3: [["awg3", null, 4]], l2tp: [["ppp", null, 5]], pptp: [["ppp", null, 5]],
     sstp: [["ppp", null, 5]], ikev2: [["ikev2", null, 8]], openvpn: [["ovpn_u", "udp", 9], ["ovpn_t", "tcp", 10]], ocserv: [["ocserv", null, 11]] };
@@ -3927,6 +4209,8 @@
     if (req.tls !== undefined) changed.tls = { old: psDb().tls[k] || "1.2-1.3", new: req.tls };
     if (req.h3 !== undefined) changed.h3 = { old: !req.h3, new: req.h3 };
     if (req.on443 !== undefined) changed.on443 = { old: !req.on443, new: req.on443 };
+    if (req.fp !== undefined) changed.fp = { old: (r._record && r._record.fp) || "chrome", new: req.fp };
+    if (req.alpn !== undefined) changed.alpn = { old: (r._record && r._record.alpn) || "h2,http/1.1", new: req.alpn };
     if (req.net !== undefined) changed.net = { old: "10.77." + psOct(req.pool, req.std) + ".0/24", new: req.net, pool: req.pool, proto: req.netProto || null };
     var netKeys = !!changed.net && /^(wg|awg1|awg2|awg3)$/.test(k);
     var devs = psDevs(k).map(psRow), hard = changed.port || changed.on443 || netKeys ? devs : [], soft = !changed.port && !netKeys && changed.mtu ? devs : [];
@@ -3956,7 +4240,6 @@
     return plan;
   }
   function psReq(k, body) {
-    Object.keys(body).forEach(function (f) { if (PS_FORM.indexOf(f) < 0) throw httpErr(400, ML("Поле «" + f + "» здесь не принимается.", "The field “" + f + "” is not accepted here."), 2); });
     var req = {};
     if (body.port !== undefined && body.port !== null) {
       var pn = Number(body.port);
@@ -3995,6 +4278,20 @@
       if (f === "on443" && body[f] && !TT_SHARED) throw httpErr(409, ML("TrustTunnel на 443: сначала включите «Общий порт 443» в «Домен и сайт».", "TrustTunnel on 443: turn on “Shared port 443” in “Domain and site” first."), 3);
       if (body[f] !== curV) req[f] = body[f];
     });
+    if (body.fp !== undefined && body.fp !== null) {
+      if (k !== "vless") throw httpErr(400, ML("Поле «fp» здесь не принимается.", "The field “fp” is not accepted here."), 2);
+      var fps = ["chrome", "firefox", "safari", "ios", "android", "edge", "random"];
+      if (fps.indexOf(body.fp) < 0) throw httpErr(400, ML("Неверный отпечаток uTLS.", "Invalid uTLS fingerprint."), 2);
+      var curFp = (db.inbounds.vless._record && db.inbounds.vless._record.fp) || "chrome";
+      if (body.fp !== curFp) req.fp = body.fp;
+    }
+    if (body.alpn !== undefined && body.alpn !== null) {
+      if (k !== "vless") throw httpErr(400, ML("Поле «alpn» здесь не принимается.", "The field “alpn” is not accepted here."), 2);
+      var alpns = ["h2,http/1.1", "h2", "http/1.1"];
+      if (alpns.indexOf(body.alpn) < 0) throw httpErr(400, ML("Неверный ALPN.", "Invalid ALPN."), 2);
+      var curAlpn = (db.inbounds.vless._record && db.inbounds.vless._record.alpn) || "h2,http/1.1";
+      if (body.alpn !== curAlpn) req.alpn = body.alpn;
+    }
     return req;
   }
   function psBusy(scope) {
@@ -4022,6 +4319,9 @@
     }
     if ((m = /^\/api\/gw\/inbounds\/(\w+)\/settings$/.exec(path)) && method === "GET") return psView(m[1]);
     if ((m = /^\/api\/gw\/inbounds\/(\w+)\/settings$/.exec(path)) && method === "PUT") {
+      Object.keys(body).forEach(function (f) {
+        if (PS_FORM.indexOf(f) < 0) throw httpErr(400, ML("Неверное поле «" + f + "».", "Invalid field “" + f + "”."), "field", { field: f });
+      });
       var k = m[1], p = psDb(), r = db.inbounds[k];
       if (!r || !r.installed) throw httpErr(400, ML(psT(k) + " не установлен.", psT(k) + " is not installed."), 1);
       var dry = !!body.dry || (query && query.get("dry") === "1");
@@ -4045,6 +4345,7 @@
       if (req.tls) p.tls[k] = req.tls;
       if (req.net) { psOct(req.pool, req.std); p.pools[req.pool] = req.oct; }
       if (k === "tt") { if (req.port) ttRec().port = req.port; if (req.h3 !== undefined) ttRec().h3 = req.h3; if (req.on443 !== undefined) ttRec().on443 = req.on443; ttPorts(); }
+      if (k === "vless" && r._record) { if (req.fp) r._record.fp = req.fp; if (req.alpn) r._record.alpn = req.alpn; }
       var rows = plan.reissue.hard.concat(plan.reissue.soft);
       if (rows.length) p.marks[k] = rows.map(function (x) { return { id: x.id, what: Object.keys(plan.changed).filter(function (f) { return f !== "tls"; }), hard: plan.reissue.hard.length > 0 }; });
       var old = {}, nw = {};
@@ -4257,12 +4558,19 @@
     var parts = { exits: mockHash(rows), policy: mockHash([db.policyRev]), ranks: mockHash(liveGroups()), speedq: mockHash(q ? [q.id, q.state, q.counts] : null) };
     return { ok: true, fp: mockHash(parts), parts: parts };
   }
+  var displayCountries = Object.create(null);
   function route(method, path, body, query) {
     var m;
     var psr = psRoute(method, path, body, query);                 // №13 r2: настройки протокола, ожидание, сеть шлюза
     if (psr !== undefined) return psr;
     if (method !== "GET" && FAIL && path !== "/api/login") throw httpErr(500, "Не удалось применить изменения: nft вернул ошибку (пример текста сервера).", 1);
-    if (method === "GET" && path === "/api/overview") return overviewDoc();
+    if (method === "GET" && path === "/api/overview") return Object.assign(overviewDoc(), {server_countries:displayCountries});
+    if (method === "PATCH" && path === "/api/gw/display-country") {
+      if (!body || !body.target || !(body.code === "" || /^[A-Z]{2}$/.test(body.code))) throw httpErr(400, "country");
+      if (body.code) displayCountries[body.target] = {code:body.code,source:"manual"};
+      else delete displayCountries[body.target];
+      return {ok:true, target:body.target, server_countries:displayCountries};
+    }
     if (isPolicyPath(path)) { var pr = policyRoute(method, path, body, query || new URLSearchParams()); if (pr !== undefined) return pr; }
     if (method === "GET" && path === "/api/host/health") return t1Limits(hostHealthAnswer());
     if (method === "GET" && path === "/api/host/history") return hostHistDoc((query && query.get("range")) || "1d");   // круг 1 Т1: трафик и здоровье за сутки
@@ -4289,12 +4597,52 @@
     if (method === "GET" && path === "/api/forwards") return { ok: true, engine: "nft", managed: true, forwards: db.forwards.map(function (f) { return { proto: f.proto, port: f.port, to: f.to, to_port: f.to_port, name: f.name, origin: f.origin, added: f.added, packets: f._c ? f._c.packets : null, bytes: f._c ? f._c.bytes : null }; }), live: { ts: nowS(), age: 1.2, fresh: true } };
     if (method === "POST" && path === "/api/forwards" && LEGACY) throw httpErr(409, "Пробросы ведёт старый движок (iptables); эта команда — для движка nftables.", 5);
     if (method === "POST" && path === "/api/forwards") {
-      if (!db.gw.enabled && false) throw httpErr(409, "x", 3);
+      var oldForward = db.forwards.find(function (x) { return x.proto === body.proto && x.port === Number(body.port); });
+      if (oldForward) throw httpErr(409, ML("Проброс уже существует.", "Forward already exists."), 3, { exists: oldForward });
       if (!body.force && (body.port === 22 || body.port === 51820)) throw httpErr(409, "Порт " + body.port + "/" + body.proto + " занят: его слушает служба sshd (пример конфликта).", 3, { kind: "listener", conflicts: [{ kind: "listener", detail: "sshd" }] });
       var f = { proto: body.proto, port: body.port, to: body.to, to_port: body.to_port, name: body.name || "", origin: "k3", added: new Date().toISOString() };
-      db.forwards = db.forwards.filter(function (x) { return !(x.proto === f.proto && x.port === f.port); }).concat([f]).sort(function (a, b) { return a.port - b.port; });
+      db.forwards = db.forwards.concat([f]).sort(function (a, b) { return a.port - b.port; });
       bump();
       return { ok: true, forward: f, replaced: null, apply: { warnings: [] } };
+    }
+    if (method === "PUT" && (m = /^\/api\/forwards\/(tcp|udp)\/([0-9]{1,5})$/.exec(path))) {
+      if (LEGACY) throw httpErr(409, ML("Пробросы ведёт старый движок (iptables); эта команда — для движка nftables.", "Forwards use the legacy iptables engine; this action requires nftables."), 5);
+      var ef = db.forwards.filter(function (x) { return x.proto === m[1] && String(x.port) === m[2]; })[0];
+      if (!ef) throw httpErr(404, ML("Проброса " + m[1] + " :" + m[2] + " нет.", "Forward " + m[1] + " :" + m[2] + " not found."), 1, { gone: true });
+      var prev = body && body.expected;
+      if (prev && (prev.to !== ef.to || prev.to_port !== Number(ef.to_port) || prev.name !== (ef.name || "")))
+        throw httpErr(409, ML("Проброс изменился. Откройте его ещё раз и проверьте адрес назначения.", "The forward has changed. Reopen it and check the destination."), 3, { stale: true });
+      var eto = String((body && body.to) || "").trim();
+      var etp = parseInt(body && body.to_port, 10);
+      var ev4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+      var eValidIp = function (s) {
+        if (ev4.test(s)) return true;
+        if (!s || s.length > 45 || s.indexOf(":") < 0 || /[^0-9a-fA-F:.]/.test(s)) return false;
+        var ps = s.split("::"); if (ps.length > 2) return false;
+        var side = function (part, allow4) {
+          if (!part) return 0;
+          var sg = part.split(":"), cnt = 0;
+          for (var ii = 0; ii < sg.length; ii++) {
+            if (!sg[ii]) return -1;
+            if (allow4 && ii === sg.length - 1 && sg[ii].indexOf(".") >= 0) { if (!ev4.test(sg[ii])) return -1; cnt += 2; }
+            else if (/^[0-9a-fA-F]{1,4}$/.test(sg[ii])) cnt += 1;
+            else return -1;
+          }
+          return cnt;
+        };
+        if (ps.length === 1) return side(ps[0], true) === 8;
+        var l = side(ps[0], false), r = side(ps[1], true);
+        return l >= 0 && r >= 0 && l + r < 8;
+      };
+      if (!eto || !eValidIp(eto)) throw httpErr(400, ML("Нужен адрес IPv4 или IPv6.", "Enter an IPv4 or IPv6 address."), 2);
+      if (!etp || etp < 1 || etp > 65535) throw httpErr(400, ML("Порт назначения — от 1 до 65535.", "Destination port must be 1–65535."), 2);
+      var prev = { proto: ef.proto, port: ef.port, to: ef.to, to_port: ef.to_port, name: ef.name, origin: ef.origin, added: ef.added };
+      ef.to = eto;
+      ef.to_port = etp;
+      if (body && body.name !== undefined) ef.name = String(body.name || "").trim().slice(0, 40);
+      var changed = prev.to !== ef.to || prev.to_port !== ef.to_port || String(prev.name || "") !== String(ef.name || "");
+      bump();
+      return { ok: true, forward: { proto: ef.proto, port: ef.port, to: ef.to, to_port: ef.to_port, name: ef.name, origin: ef.origin, added: ef.added }, previous: prev, changed: changed, warnings: [] };
     }
     if (method === "DELETE" && (m = /^\/api\/forwards\/(tcp|udp)\/(\d+)$/.exec(path))) {
       db.forwards = db.forwards.filter(function (x) { return !(x.proto === m[1] && String(x.port) === m[2]); });
@@ -4391,7 +4739,17 @@
       bump();
       return { ok: true, kind: m[1], port: body.port };
     }
-    if ((m = /^\/api\/gw\/inbounds\/(\w+)\/option$/.exec(path)) && method === "PUT") { db.inbounds[m[1]].options[body.key] = !!body.value; bump(); return { ok: true, kind: m[1], key: body.key, value: !!body.value }; }
+    if ((m = /^\/api\/gw\/inbounds\/(\w+)\/option$/.exec(path)) && method === "PUT") {
+      if (m[1] === "vless" && (body.key === "fp" || body.key === "alpn")) {
+        db.inbounds.vless._record[body.key] = String(body.value);
+        bump();
+        return { ok: true, kind: "vless", key: body.key, value: String(body.value), fp: db.inbounds.vless._record.fp, alpn: db.inbounds.vless._record.alpn, changed: true, reissue: [] };
+      }
+      if (body.key === "ipcert") throw httpErr(400, ML("У входа " + m[1] + " нет настройки ipcert.", "The " + m[1] + " inbound has no ipcert setting."), 2);
+      db.inbounds[m[1]].options[body.key] = !!body.value;
+      bump();
+      return { ok: true, kind: m[1], key: body.key, value: !!body.value };
+    }
     if (method === "GET" && path === "/api/gw/people") return peopleDoc();
     if (method === "POST" && path === "/api/gw/users") {
       var u = { id: rid("u-", 8), name: body.name, route: body.via ? { via: body.via, fail: body.fail || keptFail("user") } : null, enabled: true, added: new Date().toISOString() };
@@ -4500,7 +4858,7 @@
       sa.auto = body.auto; bump(); return { ok: true, sub: subPublic(sa) };
     }
     if ((m = /^\/api\/gw\/exit-subs\/(s-[0-9a-f]{6})$/.exec(path)) && method === "DELETE") return subDel(m[1], ["1", "true", "yes"].indexOf((query && query.get("keep_keys")) || "") >= 0);
-    if (path.indexOf("/api/backup/") === 0) return backupRoute(method, path, body || {});
+    if (path.indexOf("/api/backup/") === 0 && path.indexOf("/api/backup/ssh-migrate/") !== 0) return backupRoute(method, path, body || {});
     if (method === "GET" && path === "/api/scheme") return schemeDoc();
     if (method === "PUT" && path === "/api/scheme/layout") return saveLayout(body);
     if (method === "POST" && path === "/api/scheme/apply") return schemeApply(body);
@@ -4540,6 +4898,41 @@
       if (body.name !== undefined && body.quota === undefined && body.speed_skip === undefined) return { ok: true, id: m[1], rev: db.policy ? db.policyRev : undefined, name: body.name, old: exOld, shown: e.name, duplicates: [], note: RN_NOTE.same };
       return { ok: true, id: m[1], rev: db.policy ? db.policyRev : undefined };
     }
+    if ((m = /^\/api\/gw\/exits\/(e-[0-9a-f]{10})\/edit$/.exec(path)) && method === "PUT") {
+      var ee = find(db.exits, m[1]);
+      if (!ee) goneExit(m[1]);
+      var edry = query && query.get("dry") === "1";
+      if (edry) return dryAnswer(db.policyRev, movesOf([]), []);
+      needRev(body, query);
+      if (body && body.host) ee.host = String(body.host).trim();
+      if (body && body.port) ee.port = Number(body.port) || ee.port;
+      db.policyRev += 1;
+      bump();
+      return { ok: true, id: ee.id, rev: db.policy ? db.policyRev : undefined, exit: ee };
+    }
+    if (method === "GET" && path === "/api/gw/media") {
+      return { ok: true, stage: (query && query.get("stage")) || "exits", items: [] };
+    }
+    if ((m = /^\/api\/gw\/media\/([a-z0-9]{1,16}-[a-z]{2}-[a-z0-9]{1,8})$/.exec(path)) && method === "GET") {
+      return { ok: true, key: m[1] };
+    }
+    if ((m = /^\/api\/gw\/devices\/(d-[0-9a-f]{8})\/sub\/plan$/.exec(path)) && method === "GET") {
+      var dp = find(db.devices, m[1]);
+      if (!dp) throw httpErr(404, ML("Устройства нет.", "Device not found."), 1);
+      return { ok: true, device: dp.id, rows: [], warnings: [] };
+    }
+    if ((m = /^\/api\/gw\/devices\/(d-[0-9a-f]{8})\/sub$/.exec(path)) && (method === "GET" || method === "POST")) {
+      var ds = find(db.devices, m[1]);
+      if (!ds) throw httpErr(404, ML("Устройства нет.", "Device not found."), 1);
+      if (method === "POST") {
+        var sa = String((body && body.action) || "");
+        if (sa === "enable" || sa === "rotate") ds._devSub = "https://" + SRV + "/s/d/" + fakeB64(24);
+        else if (sa === "disable") ds._devSub = "";
+        else throw httpErr(400, ML("Неизвестное действие.", "Unknown action."), 2);
+        bump();
+      }
+      return { ok: true, device: ds.id, enabled: !!ds._devSub, url: ds._devSub || "" };
+    }
     if (method === "GET" && path === "/api/gw/offers") return offersDoc((query && query.get("platform")) || "other");
     if (method === "PUT" && path === "/api/panel/password") {
       if (typeof body.password !== "string" || body.password.length < 10 || body.password.length > 200) throw httpErr(400, "пароль: от 10 до 200 символов", 2);
@@ -4566,6 +4959,37 @@
     }
     if (path === "/api/github" && method === "GET") return githubDoc();
     if (path === "/api/github" && method === "PUT") {
+      if (body.ssh_tier !== undefined || body.custom_repo !== undefined || body.ssh_key !== undefined) {
+        githubSshDoc();
+        var sh = db.githubSsh;
+        if (body.ssh_tier) sh.preferred_tier = String(body.ssh_tier);
+        if (typeof body.custom_repo === "string") {
+          var cr = body.custom_repo.trim();
+          if (cr && !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/.test(cr)) {
+            throw httpErr(400, "Укажите репозиторий в виде owner/repo.", null, { reason: "format" });
+          }
+          sh.custom_repo = cr;
+          sh.candidates[2].repo = cr;
+        }
+        if (typeof body.ssh_key === "string" && body.ssh_key.trim()) {
+          var pk = body.ssh_key.trim();
+          if (pk.indexOf("PRIVATE KEY-----") < 0) throw httpErr(400, "Ожидается приватный ключ OpenSSH PEM.", null, { reason: "format" });
+          var kt = sh.preferred_tier === "gokaskad" ? 1 : 2;
+          sh.candidates[kt].present = true;
+          sh.candidates[kt].ours = true;
+          sh.candidates[kt].fp = "SHA256:usrKey" + rid("", 10);
+        }
+        var order = sh.preferred_tier !== "auto" ? [sh.preferred_tier, "goinstaller", "gokaskad", "custom"] : ["goinstaller", "gokaskad", "custom"];
+        sh.active_tier = null;
+        for (var oi = 0; oi < order.length; oi++) {
+          var cand = sh.candidates.filter(function (c) { return c.id === order[oi] && c.present; })[0];
+          if (cand) { sh.active_tier = cand.id; break; }
+        }
+        sh.state = sh.active_tier ? "ok" : "none";
+        sh.checked = sh.active_tier ? new Date().toISOString().replace(/\.\d+Z$/, "Z") : null;
+        sh.error = "";
+        bump(); return githubDoc();
+      }
       var tok = typeof body.token === "string" ? body.token.trim() : "";
       if (!/^(ghp_|github_pat_)[A-Za-z0-9_]{20,240}$/.test(tok)) throw httpErr(400, "Это не похоже на ключ GitHub: он начинается с ghp_ или github_pat_ и состоит только из латинских букв, цифр и знака «_».", null, { reason: "format" });
       if (/bad/i.test(tok)) throw httpErr(400, "GitHub не принял ключ (ответ 401): он неверный, отозван или истёк.", null, { reason: "bad" });
@@ -4581,6 +5005,14 @@
       bump(); return Object.assign(githubDoc(), { removed: had });
     }
     if (path === "/api/github/check" && method === "POST") {
+      if (body && (body.mode === "ssh" || body.ssh_tier)) {
+        githubSshDoc();
+        db.githubSsh.state = "ok";
+        db.githubSsh.error = "";
+        db.githubSsh.checked = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+        bump();
+        return Object.assign(githubDoc(), { ssh_result: { ok: true, tier: db.githubSsh.active_tier || "goinstaller", repo: db.githubSsh.custom_repo || "anten-ka/go-installer" } });
+      }
       if (!db.github.set) throw httpErr(400, "Ключ GitHub не задан.", null);
       db.github.state = "ok"; db.github.error = ""; db.github.checked = new Date().toISOString().replace(/\.\d+Z$/, "Z");
       bump(); return githubDoc();
@@ -4638,7 +5070,7 @@
     if (method === "GET" && path === "/api/intro") return { ok: true, due: INTRO_DUE && !db.introDone, done: !INTRO_DUE || !!db.introDone, setup_finished: true, device: db.devices.length ? db.devices[0].id : null };
     if (method === "PUT" && path === "/api/intro") { if (typeof body.done !== "boolean") throw httpErr(400, "Нужно «done»: true или false.", 2); db.introDone = body.done; return { ok: true, done: body.done }; }
     if (method === "GET" && path === "/api/appearance") return { ok: true, appearance: db.look || clone(LOOK_DEFAULTS), saved: !!db.look, defaults: clone(LOOK_DEFAULTS), fields: LOOK_FIELDS };
-    if (method === "PUT" && path === "/api/appearance") { db.look = body.appearance || body; return { ok: true, appearance: db.look }; }
+    if (method === "PUT" && path === "/api/appearance") { db.look = Object.assign({}, db.look || LOOK_DEFAULTS, body.appearance || body); return { ok: true, appearance: db.look }; }
     // язык сервера (3.3.2): без сервера язык страницы — из ?lang=…, его и меняем перед перезагрузкой
     if (method === "POST" && path === "/api/lang") {
       if (body.lang !== "ru" && body.lang !== "en") throw httpErr(400, "Язык: ru или en.", 2);
@@ -4647,7 +5079,1275 @@
     }
     if (method === "POST" && path === "/api/login") { if (body.password === db.panel.pw && (!body.login || body.login === db.panel.login)) { via = "password"; return { ok: true, via: "password" }; } throw httpErr(401, "Неверный логин или пароль.", null, { left: 4, auth: "failed" }); }
     if (method === "POST" && path === "/api/logout") { via = NEED_LOGIN || db.panel.public || db.panel.require ? null : "tunnel"; return { ok: true }; }
+    var w2 = w2Route(method, path, body, query || new URLSearchParams());
+    if (w2 !== undefined) return w2;
     throw httpErr(404, "Нет такого пути: " + path, null);
+  }
+
+  // ── Wave 2 (3.4) Mock Handlers: 2A Rules/Lists/DoH, 2C Limits/Webhooks/Tokens, 2D SSH Migrate, 2E AI & MCP ──
+  function w2State() {
+    if (db._w2) return db._w2;
+    var docLang = (typeof document !== "undefined" && document.documentElement && (typeof document.documentElement.getAttribute === "function" ? document.documentElement.getAttribute("lang") : document.documentElement.lang)) || "";
+    var isEn = (Q.get("lang") || docLang || "").toLowerCase().indexOf("en") === 0;
+    var now = nowS();
+    db._w2 = {
+      rulesVer: 1,
+      lists: [
+        {
+          id: "cl-1a2b3c4d",
+          name: isEn ? "Work & Cloud Tools" : "Работа и облака",
+          kind: "inline",
+          url: "",
+          pin_sha256: "",
+          auto_update: false,
+          count: 6,
+          domains_count: 4,
+          cidrs_count: 2,
+          domains_preview: ["figma.com", "notion.so", "linear.app", "slack.com"],
+          cidrs_preview: ["198.18.0.0/15", "2001:db8:10::/48"],
+          raw_text: "figma.com\nnotion.so\nlinear.app\nslack.com\n198.18.0.0/15\n2001:db8:10::/48",
+          rf_marked: false,
+          rf_orgs: [],
+          updated_at: now - 3600,
+          has_previous: true
+        }
+      ],
+      prioItems: [
+        {
+          id: "pr-1a2b3c4d",
+          builtin: false,
+          deletable: true,
+          name: isEn ? "Work & Cloud Tools" : "Работа и облака",
+          raw_name: isEn ? "Work & Cloud Tools" : "Работа и облака",
+          enabled: true,
+          effective: true,
+          source: "custom:cl-1a2b3c4d",
+          source_label: isEn ? "List: Work & Cloud Tools" : "Список: Работа и облака",
+          list_id: "cl-1a2b3c4d",
+          count: 6,
+          cidrs_count: 2,
+          domains_count: 4,
+          domains_preview: ["figma.com", "notion.so", "linear.app", "slack.com"],
+          excluded: [],
+          sha256_ok: true,
+          action: "group:main",
+          action_label: isEn ? "Group “Main”" : "Группа «Основная»",
+          who: "all",
+          rf_marked: false,
+          rf_orgs: [],
+          rf_consent_ok: true,
+          rf_pending: false,
+          rf_pending_orgs: []
+        },
+        {
+          id: "ads",
+          builtin: true,
+          deletable: true,
+          name: isEn ? "Ad & telemetry blocking" : "Блокировка рекламы и телеметрии",
+          raw_name: "",
+          enabled: true,
+          effective: true,
+          source: "builtin:ads",
+          source_label: "RoscomVPN",
+          list_id: null,
+          count: 42810,
+          cidrs_count: 0,
+          domains_count: 42810,
+          domains_preview: ["category-ads", "win-spy"],
+          excluded: ["rutracker.org"],
+          sha256_ok: true,
+          action: "block",
+          action_label: isEn ? "Block" : "Блокировать",
+          who: "all",
+          rf_marked: false,
+          rf_orgs: [],
+          rf_consent_ok: true,
+          rf_pending: false,
+          rf_pending_orgs: []
+        },
+        {
+          id: "force",
+          builtin: true,
+          deletable: true,
+          name: isEn ? "Always via foreign exit (FORCE)" : "Всегда через зарубежный выход (FORCE)",
+          raw_name: "",
+          enabled: true,
+          effective: true,
+          source: "builtin:force",
+          source_label: isEn ? "Services" : "Сервисы",
+          list_id: null,
+          count: 53,
+          cidrs_count: 0,
+          domains_count: 53,
+          domains_preview: ["youtube", "telegram", "github", "google-play", "google-deepmind"],
+          excluded: [],
+          sha256_ok: true,
+          action: "group:main",
+          action_label: isEn ? "Group “Main”" : "Группа «Основная»",
+          who: "all",
+          rf_marked: false,
+          rf_orgs: [],
+          rf_consent_ok: true,
+          rf_pending: false,
+          rf_pending_orgs: []
+        },
+        {
+          id: "ru",
+          builtin: true,
+          deletable: true,
+          name: isEn ? "Domestic direct (RU_DIRECT)" : "Россия напрямую (RU_DIRECT)",
+          raw_name: "",
+          enabled: true,
+          effective: true,
+          source: "geoip:ru",
+          source_label: "geoip:ru",
+          list_id: null,
+          count: 18400,
+          cidrs_count: 14200,
+          domains_count: 4200,
+          domains_preview: ["geoip:direct", "category-ru", "apple", "microsoft", "steam"],
+          excluded: [],
+          sha256_ok: true,
+          action: "direct",
+          action_label: isEn ? "Direct" : "Напрямую",
+          who: "all",
+          rf_marked: false,
+          rf_orgs: [],
+          rf_consent_ok: true,
+          rf_pending: false,
+          rf_pending_orgs: []
+        }
+      ],
+      doh: {
+        enabled: true,
+        block_public: true,
+        server_enabled: true
+      },
+      limitsByUid: {},
+      deviceQuotas: {},
+      webhooks: [
+        {
+          id: "wh-1a2b3c4d",
+          name: isEn ? "Ops Alert Hook" : "Оповещения дежурного",
+          url: "https://example.org/hook",
+          display_url: "example.org/hook",
+          events: ["quota.warn80", "quota.exceeded", "exit.down", "exit.up"],
+          enabled: true,
+          created_at: now - 86400 * 12,
+          last_status: 200,
+          last_sent_at: now - 1800,
+          last_error: ""
+        }
+      ],
+      tokens: [
+        {
+          id: "tok-1a2b3c4d",
+          name: "monitoring-prometheus",
+          prefix: "ksk_v1_",
+          last4: "9f2a",
+          masked: "ksk_v1_••••9f2a",
+          scopes: ["health:read", "metrics:read", "users:read"],
+          created_at: now - 86400 * 20,
+          last_used_at: now - 240,
+          expires_at: null,
+          expired: false
+        },
+        {
+          id: "tok-5e6f7a8b",
+          name: "claude-code-mcp",
+          prefix: "ksk_v1_",
+          last4: "4c8e",
+          masked: "ksk_v1_••••4c8e",
+          scopes: ["mcp:read", "mcp:operator"],
+          created_at: now - 86400 * 5,
+          last_used_at: now - 90,
+          expires_at: null,
+          expired: false
+        }
+      ],
+      mig: {
+        job: null,
+        logs: []
+      },
+      xray: {
+        current_version: "26.3.27",
+        sha256_verified: true,
+        pinned_version: "26.3.27",
+        custom_active: false,
+        can_rollback: false,
+        arch: "x86_64",
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        binary_present: true,
+        updated_at: null
+      },
+      probeTargets: [
+        "https://cp.cloudflare.com/generate_204",
+        "https://connectivitycheck.gstatic.com/generate_204"
+      ],
+      nodeHealed: {},
+      ai: {
+        configured: true,
+        config: {
+          provider: "openrouter",
+          model: "anthropic/claude-3.7-sonnet",
+          base_url: "https://openrouter.ai/api/v1",
+          effective_base_url: "https://openrouter.ai/api/v1",
+          proxy_url: "",
+          ollama_use_proxy: false,
+          cloud_use_proxy: true,
+          stt_provider: "groq",
+          stt_model: "whisper-large-v3-turbo",
+          stt_url: "",
+          mode: "operator",
+          voice_scope: "operator",
+          daily_token_limit: 2000000, monthly_token_limit: 0, memory_enabled: true
+        },
+        has_key: { openrouter: true, openai: false, anthropic: false, gemini: false, deepseek: false, groq: true, ollama: false, custom: false },
+        masked_keys: { openrouter: "sk-or-••••7f3a", openai: "", anthropic: "", gemini: "", deepseek: "", groq: "gsk_••••2b9c", ollama: "", custom: "" },
+        oauth: {
+          openrouter: { supported: true, connected: false, method: "pkce", label: "OpenRouter OAuth 2.0 PKCE", client_id: "" },
+          openai: { supported: true, connected: false, method: "pkce", label: "OpenAI Codex OAuth", client_id: "" },
+          gemini: { supported: true, connected: false, method: "pkce", label: "Google Gemini OAuth", client_id: "" }
+        },
+        history: [
+          {
+            role: "assistant",
+            text: isEn
+              ? "AI Operator is online (197 MCP tools ready). Ask about exit latency, traffic quotas, or routing rules."
+              : "ИИ-оператор на связи (доступно 197 инструментов MCP). Спросите про отклик выходов, лимиты трафика или правила маршрутизации.",
+            ts: now - 300
+          }
+        ],
+        budgetUsed: 120680,
+        episodes: 14,
+        facts: 6
+      }
+    };
+    return db._w2;
+  }
+
+  function w2UserLimitDoc(u, idx, w2) {
+    var GB = 1024 * 1024 * 1024;
+    var now = nowS();
+    var devs = db.devices.filter(function (d) { return d.user === u.id; });
+    var rec = w2.limitsByUid[u.id];
+    if (!rec) {
+      var dfltQuota = idx === 0 ? 100 * GB : (idx === 1 ? 100 * GB : (idx === 2 ? 25 * GB : null));
+      var dfltUsed = idx === 0 ? Math.round(92.0 * GB) : (idx === 1 ? Math.round(32.0 * GB) : (idx === 2 ? Math.round(12.0 * GB) : Math.round(19.2 * GB)));
+      var dfltExp = idx === 0 ? now + 86400 * 2 : (idx === 1 ? now + 86400 * 45 : (idx === 2 ? now + 86400 * 5 : null));
+      rec = w2.limitsByUid[u.id] = {
+        quota_bytes: dfltQuota,
+        period: "month",
+        reset_day: 1,
+        offset_bytes: 0,
+        used_bytes: dfltUsed,
+        used_rx: Math.round(dfltUsed * 0.18),
+        used_tx: Math.round(dfltUsed * 0.82),
+        expires_at: dfltExp,
+        max_ips: idx === 0 ? 5 : (idx === 1 ? 3 : null),
+        ip_action: "warn",
+        note: "",
+        hwid_limit: idx === 0 ? 2 : null,
+        hwids: idx === 0 ? [{ id: "a1b2456789123456789abcdf", hint: "Happ · iOS", masked: "A1B2…9F", first_at: now - 172800, last_at: now - 1200 }] : []
+      };
+    }
+    var pStart = now - 86400 * 14;
+    var pEnd = now + 86400 * 16;
+    var q = rec.quota_bytes;
+    var used = rec.used_bytes + (rec.offset_bytes || 0);
+    var pct = q ? Math.min(100, Math.round((used / q) * 1000) / 10) : null;
+    var rem = q ? Math.max(0, q - used) : null;
+    var exp = rec.expires_at;
+    var daysLeft = exp ? Math.max(0, Math.ceil((exp - now) / 86400)) : null;
+    var isoDate = exp ? new Date(exp * 1000).toISOString().slice(0, 10) : null;
+    var activeIps = Math.min(devs.length || 1, 2);
+    var ipList = activeIps === 2 ? ["192.0.2.14", "192.0.2.19"] : ["192.0.2.14"];
+    return {
+      user: { id: u.id, name: u.name, enabled: u.enabled !== false, devices: devs.length },
+      quota_bytes: q,
+      period: rec.period || "month",
+      reset_day: rec.reset_day || 1,
+      period_start: pStart,
+      period_end: pEnd,
+      offset_bytes: rec.offset_bytes || 0,
+      raw_bytes: rec.used_bytes,
+      used_bytes: used,
+      used_rx: rec.used_rx,
+      used_tx: rec.used_tx,
+      remaining_bytes: rem,
+      pct: pct,
+      expires_at: exp,
+      expires_date: isoDate,
+      days_left: daysLeft,
+      expired: !!(exp && exp <= now),
+      max_ips: rec.max_ips,
+      ip_action: rec.ip_action || "warn",
+      active_ips: activeIps,
+      active_ip_list: ipList,
+      ip_exceeded: !!(rec.max_ips && activeIps > rec.max_ips),
+      quota_warn80: !!(pct !== null && pct >= 80 && pct < 100),
+      quota_exceeded: !!(pct !== null && pct >= 100),
+      note: rec.note || "",
+      hwid_limit: rec.hwid_limit || null,
+      hwids: clone(rec.hwids || []),
+      hwid_count: (rec.hwids || []).length,
+      paused_by: null,
+      device_limits: devs.reduce(function (out, d) {
+        if (w2.deviceQuotas[d.id]) out[d.id] = { quota_bytes: w2.deviceQuotas[d.id], used_bytes: Math.floor(used / devs.length) };
+        return out;
+      }, {}),
+      metrics_db: true
+    };
+  }
+
+  function w2UserStatsDoc(uid, rng) {
+    var GB = 1024 * 1024 * 1024, MB = 1024 * 1024;
+    var r = ["1d", "7d", "30d", "90d"].indexOf(rng) >= 0 ? rng : "90d";
+    var n = r === "1d" ? 48 : (r === "7d" ? 84 : (r === "30d" ? 30 : 90));
+    var step = r === "1d" ? 1800 : (r === "7d" ? 7200 : 86400);
+    var now = Math.floor(nowS() / step) * step;
+    var t0 = now - n * step;
+    var seed = 1;
+    for (var c = 0; c < uid.length; c++) seed = (seed * 31 + uid.charCodeAt(c)) % 997;
+    var vals = [], rxArr = [], txArr = [], pts = [];
+    var totRx = 0, totTx = 0, peak = 0;
+    var scale = r === "1d" ? 95 * MB : (r === "7d" ? 340 * MB : 1.85 * GB);
+    for (var i = 0; i < n; i++) {
+      var wave = 0.55 + 0.35 * Math.sin((i + seed) * 0.27) + 0.22 * Math.cos((i * 0.13) + (seed % 7));
+      var spike = (i % 17 === (seed % 11)) ? 1.55 : 1.0;
+      var tot = Math.max(12 * MB, Math.round(scale * Math.max(0.18, wave) * spike));
+      var rx = Math.round(tot * 0.21);
+      var tx = tot - rx;
+      vals.push(tot);
+      rxArr.push(rx);
+      txArr.push(tx);
+      pts.push({ ts: t0 + i * step, rx: rx, tx: tx, total: tot });
+      totRx += rx;
+      totTx += tx;
+      if (tot > peak) peak = tot;
+    }
+    var days = Math.max(1, (n * step) / 86400);
+    return {
+      ok: true,
+      user_id: uid,
+      range: r,
+      charts: true,
+      step: step,
+      now: now,
+      t0: t0,
+      t1: now,
+      n: n,
+      pre: 0,
+      since: t0,
+      vals: vals,
+      rx: rxArr,
+      tx: txArr,
+      points: pts,
+      total_rx: totRx,
+      total_tx: totTx,
+      total_bytes: totRx + totTx,
+      avg_day_bytes: Math.round((totRx + totTx) / days),
+      peak_bytes: peak
+    };
+  }
+
+  function w2Route(method, path, body, query) {
+    var w2 = w2State();
+    var m = null;
+    var docLang = (typeof document !== "undefined" && document.documentElement && (typeof document.documentElement.getAttribute === "function" ? document.documentElement.getAttribute("lang") : document.documentElement.lang)) || "";
+    var isEn = ((query && query.get("lang")) || Q.get("lang") || docLang || "").toLowerCase().indexOf("en") === 0;
+    var SCOPES = ["health:read", "metrics:read", "users:read", "users:write", "limits:write", "exits:read", "exits:write", "mcp:read", "mcp:operator"];
+    var WH_EVENTS = ["quota.warn80", "quota.exceeded", "access.expired", "ip_limit.exceeded", "exit.down", "exit.up", "host.nic_drops", "migration.done", "tls.renewed", "*"];
+
+    // ── 2A: Priority Rules, Custom Lists, DoH & Dry-Run ──
+    if (method === "GET" && path === "/api/rules/priority") {
+      var items = w2.prioItems.map(function (it, i) { return Object.assign({}, clone(it), { rank: i + 1 }); });
+      var srcOpts = w2.lists.map(function (l) {
+        return { value: "custom:" + l.id, label: (isEn ? "List: " : "Список: ") + l.name, kind: "custom" };
+      }).concat([
+        { value: "category:youtube", label: "geosite:youtube", kind: "category" },
+        { value: "category:telegram", label: "geosite:telegram", kind: "category" },
+        { value: "category:github", label: "geosite:github", kind: "category" },
+        { value: "builtin:torrent", label: isEn ? "BitTorrent trackers" : "Торрент-трекеры и раздачи", kind: "builtin" },
+        { value: "geoip:ru", label: "geoip:ru", kind: "geoip" }
+      ]);
+      var actOpts = [
+        { value: "group:main", label: isEn ? "Group “Main”" : "Группа «Основная»", tone: "accent" },
+        { value: "block", label: isEn ? "Block" : "Блокировать", tone: "danger" },
+        { value: "direct", label: isEn ? "Direct" : "Напрямую", tone: "success" },
+        { value: "all_ru_group", label: isEn ? "Through domestic group" : "Всё через внутреннюю группу", tone: "group" }
+      ];
+      var whoOpts = [{ value: "all", label: isEn ? "All users and devices" : "Все пользователи и устройства" }].concat(
+        db.users.map(function (u) { return { value: "user:" + u.id, label: u.name }; })
+      );
+      return {
+        ok: true,
+        ver: "w2v" + w2.rulesVer,
+        customized: true,
+        items: items,
+        removed_builtins: Object.keys(w2.removedBuiltins || {}).sort(),
+        available_sources: srcOpts,
+        available_actions: actOpts,
+        available_who: whoOpts,
+        rf: { allowed: true, mode: "confirmed", need: null }
+      };
+    }
+    if (method === "PUT" && (path === "/api/rules/priority" || path === "/api/rules/order")) {
+      var ord = Array.isArray(body.order) ? body.order : [];
+      var byId = {};
+      w2.prioItems.forEach(function (it) { byId[it.id] = it; });
+      var next = [];
+      ord.forEach(function (id) { if (byId[id]) { next.push(byId[id]); delete byId[id]; } });
+      w2.prioItems.forEach(function (it) { if (byId[it.id]) next.push(it); });
+      w2.prioItems = next;
+      w2.rulesVer += 1;
+      return w2Route("GET", "/api/rules/priority", {}, query);
+    }
+    if (method === "POST" && path === "/api/rules/priority/items") {
+      var nid = "pr-" + Math.random().toString(16).slice(2, 10);
+      var nitem = {
+        id: nid,
+        builtin: false,
+        deletable: true,
+        name: String(body.name || (isEn ? "Custom rule" : "Своё правило")),
+        raw_name: String(body.name || ""),
+        enabled: body.enabled !== false,
+        effective: body.enabled !== false,
+        source: String(body.source || "category:github"),
+        source_label: String(body.source || "geosite:github"),
+        list_id: String(body.source || "").indexOf("custom:") === 0 ? String(body.source).slice(7) : null,
+        count: 12,
+        cidrs_count: 0,
+        domains_count: 12,
+        domains_preview: ["github.com", "api.github.com"],
+        excluded: [],
+        sha256_ok: true,
+        action: String(body.action || "group:main"),
+        action_label: body.action === "block" ? (isEn ? "Block" : "Блокировать") : (body.action === "direct" ? (isEn ? "Direct" : "Напрямую") : (body.action === "all_ru_group" ? (isEn ? "Through domestic group" : "Всё через внутреннюю группу") : (isEn ? "Group “Main”" : "Группа «Основная»"))),
+        who: String(body.who || "all"),
+        schedule: body.schedule && typeof body.schedule === "object" ? clone(body.schedule) : null,
+        schedule_active: true,
+        rf_marked: false,
+        rf_orgs: [],
+        rf_consent_ok: true,
+        rf_pending: false,
+        rf_pending_orgs: []
+      };
+      w2.prioItems.unshift(nitem);
+      w2.rulesVer += 1;
+      return Object.assign({ item: clone(nitem) }, w2Route("GET", "/api/rules/priority", {}, query));
+    }
+    if ((m = /^\/api\/rules\/priority\/items\/([A-Za-z0-9_-]+)$/.exec(path))) {
+      var rid = m[1];
+      var hit = w2.prioItems.find(function (x) { return x.id === rid; });
+      w2.removedBuiltins = w2.removedBuiltins || {};
+      if (!hit && method === "PUT" && rid === "torrent" && !w2.removedBuiltins.torrent) {
+        w2.removedBuiltins.torrent = {
+          id: "torrent", builtin: true, deletable: true, name: isEn ? "Block torrents" : "Блокировка торрентов",
+          raw_name: "", source: "builtin:torrent", source_label: isEn ? "BitTorrent trackers" : "Торрент-трекеры и раздачи",
+          list_id: null, count: 0, cidrs_count: 0, domains_count: 0, domains_preview: [], excluded: [], sha256_ok: true,
+          action: "block", action_label: isEn ? "Block" : "Блокировать", who: "all", schedule: null, schedule_active: true,
+          rf_marked: false, rf_orgs: [], rf_consent_ok: true, rf_pending: false, rf_pending_orgs: []
+        };
+      }
+      if (!hit && method === "PUT" && w2.removedBuiltins[rid]) {
+        // a deleted built-in back from the presets of «Добавить правило»: original settings, no duplicate
+        hit = Object.assign(w2.removedBuiltins[rid], { enabled: true, effective: true });
+        delete w2.removedBuiltins[rid];
+        var ruAt = w2.prioItems.findIndex(function (x) { return x.id === "ru"; });
+        if (rid === "ads") w2.prioItems.unshift(hit);
+        else if (rid === "force" && ruAt >= 0) w2.prioItems.splice(ruAt, 0, hit);
+        else w2.prioItems.push(hit);
+      }
+      if (!hit) throw httpErr(404, "Rule not found", 2);
+      if (method === "PUT") {
+        if (body.name !== undefined && !hit.builtin) { hit.name = String(body.name); hit.raw_name = String(body.name); }
+        if (body.enabled !== undefined) { hit.enabled = !!body.enabled; hit.effective = !!body.enabled; }
+        if (body.action !== undefined) {
+          hit.action = String(body.action);
+          hit.action_label = hit.action === "block" ? (isEn ? "Block" : "Блокировать") : (hit.action === "direct" ? (isEn ? "Direct" : "Напрямую") : (hit.action === "all_ru_group" ? (isEn ? "Through domestic group" : "Всё через внутреннюю группу") : (isEn ? "Group “Main”" : "Группа «Основная»")));
+        }
+        if (body.source !== undefined && !hit.builtin) hit.source = String(body.source);
+        if (body.who !== undefined && !hit.builtin) hit.who = String(body.who);
+        if (body.schedule !== undefined) hit.schedule = body.schedule && typeof body.schedule === "object" ? clone(body.schedule) : null;
+        w2.rulesVer += 1;
+        return Object.assign({ item: clone(hit) }, w2Route("GET", "/api/rules/priority", {}, query));
+      }
+      if (method === "DELETE") {
+        if (hit.builtin) w2.removedBuiltins[rid] = clone(hit);
+        w2.prioItems = w2.prioItems.filter(function (x) { return x.id !== rid; });
+        w2.rulesVer += 1;
+        return Object.assign({ deleted: rid }, w2Route("GET", "/api/rules/priority", {}, query));
+      }
+    }
+    if (method === "GET" && (path === "/api/rules/custom-lists" || path === "/api/rules/lists")) {
+      return { ok: true, lists: clone(w2.lists), items: clone(w2.lists) };
+    }
+    if (method === "POST" && (path === "/api/rules/custom-lists" || path === "/api/rules/lists")) {
+      var lid = "cl-" + Math.random().toString(16).slice(2, 10);
+      var rawSrc = String(body.entries !== undefined ? body.entries : (body.text || body.raw_text || "example.org"));
+      var lines = rawSrc.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+      var isRem = body.kind === "remote" || !!body.url;
+      var rec = {
+        id: lid,
+        name: String(body.name || (isEn ? "Custom list" : "Свой список")),
+        kind: isRem ? "remote" : "manual",
+        url: String(body.url || ""),
+        pin_sha256: String(body.pin_sha256 || ""),
+        sha256_ok: true,
+        auto_update: body.auto_update !== undefined ? !!body.auto_update : isRem,
+        count: lines.length || 1,
+        entries_count: lines.length || 1,
+        domains_count: lines.length || 1,
+        cidrs_count: 0,
+        domains_preview: lines.slice(0, 5),
+        cidrs_preview: [],
+        entries: lines.join("\n"),
+        raw_text: lines.join("\n"),
+        rf_marked: false,
+        rf_orgs: [],
+        updated_at: nowS(),
+        has_previous: false
+      };
+      w2.lists.push(rec);
+      w2.rulesVer += 1;
+      return { ok: true, item: clone(rec), items: clone(w2.lists), list: clone(rec), lists: clone(w2.lists) };
+    }
+    if ((m = /^\/api\/rules\/(?:custom-lists|lists)\/(cl-[0-9a-f]{8})(?:\/(refresh|rollback))?$/.exec(path))) {
+      var clId = m[1], subAct = m[2] || "";
+      var cl = w2.lists.find(function (x) { return x.id === clId; });
+      if (!cl) throw httpErr(404, "List not found", 2);
+      if (method === "GET") return { ok: true, item: clone(cl), list: clone(cl) };
+      if (method === "POST" && (subAct === "refresh" || subAct === "rollback")) {
+        cl.updated_at = nowS();
+        return { ok: true, item: clone(cl), items: clone(w2.lists), list: clone(cl), lists: clone(w2.lists) };
+      }
+      if (method === "PUT") {
+        if (body.name) cl.name = String(body.name);
+        if (body.kind) cl.kind = body.kind === "remote" ? "remote" : "manual";
+        if (body.url !== undefined) cl.url = String(body.url || "");
+        if (body.auto_update !== undefined) cl.auto_update = !!body.auto_update;
+        var rawUpd = body.entries !== undefined ? body.entries : (body.text !== undefined ? body.text : body.raw_text);
+        if (rawUpd !== undefined) {
+          var ls2 = String(rawUpd).split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+          cl.raw_text = ls2.join("\n");
+          cl.entries = cl.raw_text;
+          cl.count = ls2.length;
+          cl.entries_count = ls2.length;
+          cl.domains_count = ls2.length;
+          cl.domains_preview = ls2.slice(0, 5);
+        }
+        cl.updated_at = nowS();
+        return { ok: true, item: clone(cl), items: clone(w2.lists), list: clone(cl), lists: clone(w2.lists) };
+      }
+      if (method === "DELETE") {
+        w2.lists = w2.lists.filter(function (x) { return x.id !== clId; });
+        return { ok: true, deleted: clId, items: clone(w2.lists), lists: clone(w2.lists) };
+      }
+    }
+    if (path === "/api/rules/doh") {
+      if (method === "PUT") {
+        if (body.enabled !== undefined) w2.doh.enabled = !!body.enabled;
+        if (body.block_public !== undefined) w2.doh.block_public = !!body.block_public;
+      }
+      var sDom = (siteDb() && siteDb().domain) || "";
+      var dispDom = sDom || "example.org";
+      return {
+        ok: true,
+        enabled: w2.doh.enabled,
+        block_public: w2.doh.block_public,
+        server_enabled: w2.doh.server_enabled,
+        has_domain: !!sDom,
+        domain: dispDom,
+        doh_url: "https://" + dispDom + "/dns-query",
+        doh_display: dispDom + "/dns-query",
+        dot_url: "tls://" + dispDom + ":853",
+        dot_display: dispDom + ":853",
+        tls_version: "TLS 1.3",
+        ports: [443, 853],
+        dns_filter: { block_ads: true, code: "BLOCK_ADS", excluded: ["rutracker.org"], blocked_domains_count: 42810, logs: false },
+        public_resolvers: {
+          ipv4_count: 24,
+          ipv6_count: 21,
+          domains_count: 18,
+          domains: ["dns.google", "cloudflare-dns.com", "one.one.one.one", "dns.quad9.net", "dns.adguard-dns.com", "doh.opendns.com", "dns.nextdns.io", "doh.mullvad.net"],
+          dot_port: 853
+        }
+      };
+    }
+    if (method === "GET" && (path === "/api/rules/opencck-sites" || path === "/api/opencck-sites")) {
+      var rfSet = {
+        "meta.com": 1, "meta.ai": 1, "facebook.com": 1, "fb.com": 1, "fbcdn.net": 1,
+        "messenger.com": 1, "threads.net": 1, "threads.com": 1, "oculus.com": 1,
+        "workplace.com": 1, "llama.com": 1, "navalny.com": 1
+      };
+      var opencckIds = [
+        "10minutemail.com", "1password.com", "4pda.to", "9gag.com", "adobe.com", "adguard.com", "airbnb.com", "airtable.com", "aistudio.google.com", "akamai.com",
+        "algolia.com", "aliexpress.com", "amazon.com", "amazonaws.com", "amd.com", "anthropic.com", "anydesk.com", "apple.com", "archive.org", "archiveofourown.org",
+        "archlinux.org", "arduino.cc", "arxiv.org", "asana.com", "atlassian.com", "audible.com", "auth0.com", "autodesk.com", "automattic.com", "aws.amazon.com",
+        "azure.com", "backblaze.com", "bandcamp.com", "basecamp.com", "battle.net", "bbc.com", "behance.net", "binance.com", "bing.com", "bitbucket.org",
+        "bitly.com", "bitwarden.com", "blender.org", "blogger.com", "bluesky.social", "booking.com", "box.com", "brave.com", "bsky.app", "bun.sh",
+        "buymeacoffee.com", "bybit.com", "calendly.com", "canva.com", "capcut.com", "character.ai", "chatgpt.com", "chess.com", "chrome.google.com", "circleci.com",
+        "cisco.com", "claude.ai", "clickup.com", "cloudflare.com", "cloudlinux.com", "coda.io", "codeforces.com", "codepen.io", "codesandbox.io", "cohere.com",
+        "coinbase.com", "connect.garmin.com", "contabo.com", "copilot", "coursera.org", "crates.io", "creativefabrica.com", "crowdstrike.com", "crunchyroll.com", "curseforge.com",
+        "cursor.com", "dailymotion.com", "datadoghq.com", "debian.org", "deepl.com", "deepseek.com", "deezer.com", "deno.com", "deviantart.com", "digitalocean.com",
+        "discord.com", "discord.gg", "discord.media", "discourse.org", "disneyplus.com", "docker.com", "docker.io", "docs.google.com", "docs.rs", "dribbble.com",
+        "drive.google.com", "dropbox.com", "duckduckgo.com", "duolingo.com", "dw.com", "ea.com", "ebay.com", "edx.org", "elastic.co", "element.io",
+        "elevenlabs.io", "envato.com", "epicgames.com", "etsy.com", "euronews.com", "evernote.com", "facebook.com", "faceit.com", "fastly.com", "fastmail.com",
+        "fb.com", "fbcdn.net", "fedora.org", "figma.com", "firebase.google.com", "firefox.com", "flickr.com", "flutter.dev", "fly.io", "framer.com",
+        "freecodecamp.org", "garmin.com", "gcore.com", "gemini.google.com", "ghost.org", "gimp.org", "giphy.com", "gitbook.com", "github.com", "github.io",
+        "githubusercontent.com", "gitlab.com", "glitch.com", "gmail.com", "godaddy.com", "godotengine.org", "gog.com", "golang.org", "goodreads.com", "google.com",
+        "googleapis.com", "googlevideo.com", "grafana.com", "grammarly.com", "gravatar.com", "grok.com", "groq.com", "gumroad.com", "hackerrank.com", "hashicorp.com",
+        "hetzner.com", "homebrew.sh", "hoyoverse.com", "huggingface.co", "hulu.com", "ibm.com", "icloud.com", "ieee.org", "imdb.com", "imgur.com",
+        "indiegogo.com", "intel.com", "itch.io", "jetbrains.com", "jetbrains@cdn", "jetbrains@grazie.ai", "jsdelivr.net", "kaggle.com", "kagi.com", "khanacademy.org",
+        "kickstarter.com", "ko-fi.com", "kraken.com", "kubernetes.io", "last.fm", "leetcode.com", "letsencrypt.org", "letterboxd.com", "lichess.org", "line.me",
+        "linear.app", "linkedin.com", "linode.com", "llama.com", "mastodon.social", "matrix.org", "maven.org", "medium.com", "meet.google.com", "messenger.com",
+        "meta.ai", "meta.com", "microsoft.com", "midjourney.com", "minecraft.net", "miro.com", "mistral.ai", "modrinth.com", "monday.com", "mongodb.com",
+        "mozilla.org", "myanimelist.net", "navalny.com", "neon.tech", "netflix.com", "netlify.com", "newrelic.com", "nexusmods.com", "nintendo.com", "nixos.org",
+        "npmjs.com", "notion.so", "nuget.org", "obsidian.md", "oculus.com", "office.com", "okx.com", "onedrive.live.com", "openai.com", "opera.com",
+        "oracle.com", "ovhcloud.com", "packagist.org", "pagerduty.com", "pandora.com", "patreon.com", "paypal.com", "perplexity.ai", "pexels.com", "pinterest.com",
+        "planetscale.com", "playstation.com", "plex.tv", "poe.com", "postman.com", "primevideo.com", "proton.me", "protonmail.com", "protonvpn.com", "pypi.org",
+        "quora.com", "railway.app", "reddit.com", "render.com", "replicate.com", "researchgate.net", "revolut.com", "riotgames.com", "roblox.com", "rottentomatoes.com",
+        "rubygems.org", "runwayml.com", "scaleway.com", "scholar.google.com", "scribd.com", "sentry.io", "shutterstock.com", "signal.org", "skyscanner.net", "skype.com",
+        "slack.com", "snapchat.com", "soundcloud.com", "spotify.com", " stability.ai".trim(), "stackoverflow.com", "startpage.com", "steam", "steampowered.com", "stripe.com",
+        "substack.com", "suno.com", "supabase.com", "supercell.com", "teams.microsoft.com", "telegram.org", "threads.com", "threads.net", "thunderbird.net", "tidal.com",
+        "tiktok.com", "torproject.org", "tradingview.com", "trello.com", "tripadvisor.com", "tumblr.com", "tuta.com", "twitch.tv", "twitter.com", "uber.com",
+        "ubisoft.com", "ubuntu.com", "udemy.com", "udio.com", "unity.com", "unrealengine.com", "unsplash.com", "upstash.com", "vercel.com", "viber.com",
+        "vivaldi.com", "vrchat.com", "vultr.com", "wattpad.com", "webflow.com", "whatsapp.com", "wikimedia.org", "wikipedia.org", "wise.com", "wordpress.com",
+        "workplace.com", "x.com", "xbox.com", "youtube.com", "zoho.com", "zoom.us"
+      ];
+      var sites = opencckIds.map(function (sid) {
+        return { id: sid, rf_restricted: !!rfSet[sid] };
+      });
+      return { ok: true, count: sites.length, sites: sites, source: "builtin" };
+    }
+    if (method === "POST" && path === "/api/rules/dry-run") {
+      var tgt = String(body.target || "youtube.com").trim().toLowerCase();
+      var atTime = typeof body.at_time === "string" && /^\d{2}:\d{2}$/.test(body.at_time) ? body.at_time : null;
+      var matched = w2.prioItems[0] || { id: "force", name: "FORCE", source: "builtin:force", action: "group:main", action_label: "Group Main" };
+      var rank = 1;
+      for (var pi = 0; pi < w2.prioItems.length; pi++) {
+        var pit = w2.prioItems[pi];
+        if (!pit.enabled) continue;
+        if (pit.schedule && pit.schedule.start && pit.schedule.end) {
+          var chkHm = atTime || new Date().toTimeString().slice(0, 5);
+          var sm0 = Number(pit.schedule.start.slice(0, 2)) * 60 + Number(pit.schedule.start.slice(3, 5));
+          var em0 = Number(pit.schedule.end.slice(0, 2)) * 60 + Number(pit.schedule.end.slice(3, 5));
+          var cm0 = Number(chkHm.slice(0, 2)) * 60 + Number(chkHm.slice(3, 5));
+          var inWin = sm0 < em0 ? (cm0 >= sm0 && cm0 < em0) : (cm0 >= sm0 || cm0 < em0);
+          if (!inWin) continue;
+        }
+        if (pit.id === "ads" && /ads|doubleclick|telemetry/.test(tgt)) { matched = pit; rank = pi + 1; break; }
+        if (pit.list_id && /figma|notion|linear|slack|198\.18/.test(tgt)) { matched = pit; rank = pi + 1; break; }
+        if (pit.id === "ru" && /\.ru$|^77\.88\./.test(tgt)) { matched = pit; rank = pi + 1; break; }
+        if (pit.id === "force") { matched = pit; rank = pi + 1; break; }
+      }
+      return {
+        ok: true,
+        target: tgt,
+        kind: /^[0-9.:]+$/.test(tgt) ? "ip" : "domain",
+        device_id: body.device_id || null,
+        at_time: atTime,
+        matched_rule: { id: matched.id, rank: rank, code: matched.id.toUpperCase(), name: matched.name, source: matched.source, schedule: matched.schedule || null },
+        action: matched.action,
+        configured_action: matched.action,
+        destination: matched.action_label,
+        dns_path: isEn ? "DNS: via exit · dnsmasq + xray" : "DNS: через выход · dnsmasq + xray",
+        dataplane: { kernel_l3: matched.action, xray: matched.action, l3_mode: "steered", l3_steered: true, consistent: true },
+        rf_consent: { marked: false, orgs: [], mode: "confirmed", allowed: true }
+      };
+    }
+
+    // ── 2C: Limits, 90d User Stats, Webhooks & API v1 Tokens ──
+    if ((method === "GET" || method === "PUT") && (m = /^\/api\/gw\/devices\/(d-[0-9a-f]{6,12})\/limits$/.exec(path))) {
+      var device = db.devices.find(function (d) { return d.id === m[1]; });
+      if (!device) throw httpErr(404, "Device not found", 2);
+      var idx = db.users.findIndex(function (u) { return u.id === device.user; });
+      var owner = w2UserLimitDoc(db.users[idx], idx, w2);
+      if (method === "PUT") w2.deviceQuotas[device.id] = body.quota_bytes || null;
+      var limit = w2.deviceQuotas[device.id] || null;
+      var used = Math.floor(owner.used_bytes / owner.user.devices);
+      return { ok: true, quota_bytes: limit, used_bytes: used, quota_exceeded: !!limit && used >= limit };
+    }
+    if (method === "GET" && path === "/api/gw/limits") {
+      return {
+        ok: true,
+        users: db.users.map(function (u, i) { return w2UserLimitDoc(u, i, w2); }),
+        webhooks: clone(w2.webhooks),
+        tokens: clone(w2.tokens),
+        scopes: SCOPES,
+        webhook_events: WH_EVENTS
+      };
+    }
+    if (method === "POST" && path === "/api/gw/limits/evaluate") {
+      return { ok: true, evaluated: db.users.length, paused: [], resumed: [], warned: [] };
+    }
+    if ((m = /^\/api\/(?:gw|v1)\/(?:users\/(u-[0-9a-f]{8})\/limits|limits\/(u-[0-9a-f]{8}))(?:\/(reset|extend)|-(quota))?$/.exec(path)) ||
+        (m = /^\/api\/v1\/users\/(u-[0-9a-f]{8})\/(reset-quota|extend)$/.exec(path))) {
+      var uid0 = m[1] || m[2];
+      var subL = m[3] || m[2] || "";
+      var uIdx = db.users.findIndex(function (x) { return x.id === uid0; });
+      if (uIdx < 0) throw httpErr(404, "User not found", 2);
+      var uObj = db.users[uIdx];
+      w2UserLimitDoc(uObj, uIdx, w2);
+      var lrec = w2.limitsByUid[uid0];
+      if (method === "PUT") {
+        if (body.quota_bytes !== undefined) lrec.quota_bytes = body.quota_bytes ? Number(body.quota_bytes) : null;
+        if (body.period) lrec.period = String(body.period);
+        if (body.reset_day) lrec.reset_day = Number(body.reset_day);
+        if (body.expires_at !== undefined) {
+          lrec.expires_at = body.expires_at ? (typeof body.expires_at === "number" ? body.expires_at : Math.floor(new Date(body.expires_at).getTime() / 1000)) : null;
+        }
+        if (body.max_ips !== undefined) lrec.max_ips = body.max_ips ? Number(body.max_ips) : null;
+        if (body.hwid_limit !== undefined) lrec.hwid_limit = body.hwid_limit || null;
+        if (body.ip_action) lrec.ip_action = String(body.ip_action);
+        if (body.note !== undefined) lrec.note = String(body.note);
+      } else if (method === "POST" && (subL === "reset" || subL === "reset-quota")) {
+        lrec.used_bytes = 0; lrec.used_rx = 0; lrec.used_tx = 0; lrec.offset_bytes = 0;
+      } else if (method === "POST" && subL === "extend") {
+        var daysAdd = Number(body.days || 30);
+        lrec.expires_at = Math.max(nowS(), lrec.expires_at || nowS()) + daysAdd * 86400;
+      }
+      return Object.assign({ ok: true }, w2UserLimitDoc(uObj, uIdx, w2));
+    }
+    if (method === "GET" && (m = /^\/api\/gw\/users\/(u-[0-9a-f]{8})\/stats(\.csv)?$/.exec(path))) {
+      var sUid = m[1], isCsv = !!m[2] || (query && query.get("format") === "csv");
+      var rng = (query && query.get("range")) || "90d";
+      var stDoc = w2UserStatsDoc(sUid, rng);
+      if (isCsv) {
+        var csvLines = ["timestamp,iso_utc,rx_bytes,tx_bytes,total_bytes"];
+        stDoc.points.forEach(function (pt) {
+          csvLines.push([pt.ts, new Date(pt.ts * 1000).toISOString(), pt.rx, pt.tx, pt.total].join(","));
+        });
+        return new Response(csvLines.join("\n") + "\n", {
+          status: 200,
+          headers: { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "no-store" }
+        });
+      }
+      return stDoc;
+    }
+    if (path === "/api/gw/webhooks") {
+      if (method === "GET") return { ok: true, items: clone(w2.webhooks), events: WH_EVENTS };
+      if (method === "POST") {
+        var wid = "wh-" + Math.random().toString(16).slice(2, 10);
+        var wUrl = String(body.url || "https://example.org/hook");
+        var wh = {
+          id: wid,
+          name: String(body.name || "Webhook"),
+          url: wUrl,
+          display_url: wUrl.replace(/^https?:\/\//, ""),
+          events: Array.isArray(body.events) && body.events.length ? body.events.slice() : ["exit.down", "exit.up"],
+          enabled: body.enabled !== false,
+          created_at: nowS(),
+          last_status: null,
+          last_sent_at: null,
+          last_error: ""
+        };
+        w2.webhooks.push(wh);
+        return { ok: true, webhook: clone(wh), secret_once: "whsec_mock_" + wid.slice(3) };
+      }
+    }
+    if ((m = /^\/api\/gw\/webhooks\/(wh-[0-9a-f]{8})(?:\/(test))?$/.exec(path))) {
+      var whId = m[1], isWhTest = m[2] === "test";
+      var whHit = w2.webhooks.find(function (x) { return x.id === whId; });
+      if (!whHit) throw httpErr(404, "Webhook not found", 2);
+      if (method === "POST" && isWhTest) {
+        whHit.last_status = 200;
+        whHit.last_sent_at = nowS();
+        return { ok: true, delivered: true, status_code: 200, latency_ms: 84 };
+      }
+      if (method === "PUT") {
+        if (body.name !== undefined) whHit.name = String(body.name);
+        if (body.url !== undefined) { whHit.url = String(body.url); whHit.display_url = whHit.url.replace(/^https?:\/\//, ""); }
+        if (Array.isArray(body.events)) whHit.events = body.events.slice();
+        if (body.enabled !== undefined) whHit.enabled = !!body.enabled;
+        return { ok: true, webhook: clone(whHit) };
+      }
+      if (method === "DELETE") {
+        w2.webhooks = w2.webhooks.filter(function (x) { return x.id !== whId; });
+        return { ok: true, deleted: whId };
+      }
+    }
+    if (path === "/api/gw/tokens") {
+      if (method === "GET") return { ok: true, items: clone(w2.tokens), scopes: SCOPES };
+      if (method === "POST") {
+        var tid = "tok-" + Math.random().toString(16).slice(2, 10);
+        var l4 = tid.slice(-4);
+        var rawTok = "ksk_v1_mock_" + tid.slice(4) + "_" + l4;
+        var tItem = {
+          id: tid,
+          name: String(body.name || "api-client"),
+          prefix: "ksk_v1_",
+          last4: l4,
+          masked: "ksk_v1_••••" + l4,
+          scopes: Array.isArray(body.scopes) && body.scopes.length ? body.scopes.slice() : ["health:read"],
+          created_at: nowS(),
+          last_used_at: null,
+          expires_at: null,
+          expired: false
+        };
+        w2.tokens.push(tItem);
+        return { ok: true, token: rawTok, item: clone(tItem) };
+      }
+    }
+    if (method === "DELETE" && (m = /^\/api\/gw\/tokens\/(tok-[0-9a-f]{8})$/.exec(path))) {
+      w2.tokens = w2.tokens.filter(function (x) { return x.id !== m[1]; });
+      return { ok: true, revoked: m[1] };
+    }
+
+    // ── 2D: SSH Auto-Migration (/api/backup/ssh-migrate/*) ──
+    if (method === "GET" && path === "/api/backup/ssh-migrate/status") {
+      return { ok: true, job: w2.mig.job ? clone(w2.mig.job) : null };
+    }
+    if (method === "GET" && path === "/api/backup/ssh-migrate/logs") {
+      var since = Number((query && query.get("since")) || 0);
+      return { ok: true, lines: w2.mig.logs.slice(since), next_seq: w2.mig.logs.length };
+    }
+    if (method === "POST" && path === "/api/backup/ssh-migrate/preflight") {
+      return {
+        ok: true,
+        host: String(body.host || "198.18.0.25"),
+        port: Number(body.port || 22),
+        os_pretty: "Ubuntu 24.04.1 LTS",
+        arch: "x86_64",
+        mem_mb: 4096,
+        disk_free_gb: 38.4,
+        kaskad_installed: false,
+        summary: isEn ? "Ubuntu 24.04 LTS · x86_64 · 4 GB RAM · 38 GB free — ready" : "Ubuntu 24.04 LTS · x86_64 · 4 ГБ ОЗУ · 38 ГБ свободно — готов к переезду"
+      };
+    }
+    if (method === "POST" && path === "/api/backup/ssh-migrate/start") {
+      w2.mig.logs = [
+        "[1/4] SSH handshake & host fingerprint verified",
+        "[1/4] Installed goKaskad " + db.version + " (--migrate-target)",
+        "[2/4] Encrypted .kbk snapshot transferred and imported",
+        "[3/4] Public IP & TLS check completed",
+        "[4/4] Exit nodes re-bound — awaiting cutover confirmation"
+      ];
+      w2.mig.job = {
+        id: "mig-34mock01",
+        state: "awaiting_finalize",
+        target_host: String(body.host || "198.18.0.25"),
+        target_port: Number(body.port || 22),
+        started_at: nowS() - 42,
+        updated_at: nowS(),
+        steps: [
+          { id: "install", num: 1, state: "done", detail: "goKaskad " + db.version + " ready" },
+          { id: "transfer", num: 2, state: "done", detail: ".kbk snapshot imported" },
+          { id: "ipcert", num: 3, state: "done", detail: "IP & TLS verified" },
+          { id: "nodes", num: 4, state: "done", detail: "Ready to finalize" }
+        ]
+      };
+      return { ok: true, job: clone(w2.mig.job) };
+    }
+    if (method === "POST" && path === "/api/backup/ssh-migrate/cancel") {
+      w2.mig.job = null;
+      return { ok: true, job: null };
+    }
+    if (method === "POST" && path === "/api/backup/ssh-migrate/finalize") {
+      if (w2.mig.job) w2.mig.job.state = "done";
+      return { ok: true, job: w2.mig.job ? clone(w2.mig.job) : null };
+    }
+
+    // ── 2E: AI Operator, OAuth 2.0, Voice, MCP HTTP & Public API v1 ──
+    if (method === "GET" && path === "/api/gw/exit-providers") {
+      var read = { actions: ["session_check", "balance", "services", "invoices"], visual: true, login: true };
+      return { ok: true, browser: { available: true, chromium: true, capabilities: { adminvps: read, cloudvps: read, aeza: { actions: ["session_check", "services", "balance"], mode: "api", visual: false, order_terms: ["hour", "day", "week", "month", "year"] } } },
+        partners: [
+          { id: "adminvps", name: "AdminVPS", families: [4], promos: ["code", "code", "code", "code"], url: "https://example.com/adminvps" },
+          { id: "cloudvps", name: "Cloud VPS", families: [4], promos: ["code"], url: "https://example.com/cloudvps" },
+          { id: "aeza", name: "Aeza", families: [4, 6], promos: [], url: "https://example.com/aeza" }
+        ], sessions: [{ provider: "adminvps", account_id: "default", status: "active", checked_at: w2.lastXP || (w2.lastXP = nowS()), enabled: w2.xpEnabled !== false }],
+        jobs: clone(w2.providerJobs || []) };
+    }
+    if (method === "POST" && path === "/api/gw/exit-providers/billing") {
+      if (body.provider !== "adminvps" || body.account_id !== "default") return { ok: false, code: "login_required" };
+      return { ok: true, card: "none", sbp: "none", offers: ["card", "sbp"], topup: true,
+        subscription: true, balance: "120.00", currency: "RUB" };
+    }
+    if (method === "POST" && path === "/api/gw/exit-providers/view") {
+      return { ok: true, active: false, frames: [] };
+    }
+    if (method === "POST" && path === "/api/gw/exit-providers/pilot") {
+      var pilotJob = w2.pilotJob, pilotTime = nowS();
+      var pilotActive = pilotJob && ["choose", "running", "awaiting", "trust"].includes(pilotJob.state);
+      if (body.op === "start" && !pilotActive) {
+        pilotJob = w2.pilotJob = { job_id: "demo-" + pilotTime, provider: body.provider, account_id: body.account_id,
+          mode: body.mode || "lite", domain: body.domain, product: body.product || "goamnezia",
+          name: "demo-vps", created_at: pilotTime, events: [], step: "catalog", state: "choose", suggested: "m",
+          plans: [{ id: "m", label: "Demo · 2 CPU · 4 GB", term: "month", price: "7.90", currency: "EUR" },
+            { id: "h", label: "Demo · 2 CPU · 4 GB", term: "hour", price: "0.02", currency: "EUR" }] };
+      } else if (body.job_id && (!pilotJob || body.job_id !== pilotJob.job_id)) return { ok: false, code: "stale" };
+      else if (body.op === "select" && pilotJob && pilotJob.state === "choose") {
+        var pilotPlan = pilotJob.plans.find(function (p) { return p.id === body.plan_id; });
+        if (!pilotPlan) return { ok: false, code: "invalid" };
+        pilotJob.quote = Object.assign({ os: "Ubuntu 24.04", name: "demo-vps" }, pilotPlan);
+        pilotJob.state = "awaiting"; pilotJob.step = "cart"; pilotJob.expires_at = pilotTime + 300;
+        pilotJob.approval_id = "demo-quote";
+      } else if (body.op === "approve" && pilotJob && pilotJob.state === "awaiting" && body.accept_terms === true &&
+                 (pilotJob.mode !== "pro" || body.dns_consent === true) && body.approval_id === "demo-quote" && pilotTime < pilotJob.expires_at) {
+        pilotJob.paid_risk = true; pilotJob.state = "running"; pilotJob.step = "order";
+        delete pilotJob.approval_id; delete pilotJob.expires_at;
+      } else if (body.op === "cancel" && pilotActive && !pilotJob.paid_risk) pilotJob.state = "cancelled";
+      else if (body.op === "status" && pilotJob && pilotJob.state === "running" && pilotTime > pilotJob.updated_at) {
+        var pilotSteps = ["order", "provision", "access", "ssh", "install", "bind", "check"];
+        if (pilotJob.mode === "pro") pilotSteps.splice(3, 0, "dns");
+        pilotJob.step = pilotSteps[pilotSteps.indexOf(pilotJob.step) + 1] || "check";
+        if (pilotJob.step === "check") Object.assign(pilotJob, { state: "done", code: "linked",
+          exits_count: 1, goinstall_ok: true, shield_ok: true, traffic_ok: true });
+      } else if (!["start", "status"].includes(body.op)) return { ok: false, code: "stale" };
+      if (pilotJob && (!pilotJob.events.length || pilotJob.events[pilotJob.events.length - 1].step !== pilotJob.step)) {
+        pilotJob.updated_at = pilotTime;
+        pilotJob.events.push({ step: pilotJob.step, ts: pilotTime });
+      }
+      return { ok: true, job: pilotJob ? clone(pilotJob) : null };
+    }
+    // Mock panels never accept real partner credentials or emulate a successful sign-in.
+    if (method === "POST" && ["/api/gw/exit-providers/browser", "/api/gw/exit-providers/aeza-key"].includes(path)) {
+      return { ok: false, code: "unavailable" };
+    }
+    if (method === "POST" && path === "/api/gw/exit-providers/watch") return { ok: true };
+    if (method === "POST" && path === "/api/gw/exit-providers/options") {
+      if (body.action === "guide") return { ok: true, code: "manual", manual: true, steps: "Demo", url: "https://example.com/" };
+      if (body.action === "browser") return { ok: true, code: "reachable" };
+      if (body.action === "domain_check") return { ok: true, domain: body.target, available: true, price: "12.00", currency: "EUR" };
+      if (body.action === "resolve") return { ok: true, domain: body.domain, addresses: ["203.0.113.1"] };
+      var items = { ipv4_choices: { id: "42", name: "Demo VPS" }, domain_choices: { id: "example.org", name: "example.org" },
+        records: { id: "11", name: "vpn.example.org → 203.0.113.1" } };
+      return { ok: true, items: items[body.action] ? [items[body.action]] : [] };
+    }
+    if (method === "POST" && path === "/api/gw/exit-providers/tickets") {
+      var ticket = { id: "777", subject: "Demo • VPS", status: "open", unread: 1 };
+      var msgs = w2.xpThread || (w2.xpThread = [
+        { id: "1", text: "Demo VPS", created_at: nowS() - 120, author: "customer" },
+        { id: "2", text: "IPv4 · 203.0.113.1", created_at: nowS(), author: "support" }]);
+      var revisionToken = String(msgs.length).padStart(64, "0");
+      if (body.step === "list") return { ok: true, items: [ticket], total: 1, page: 1 };
+      if (body.step === "read") return { ok: true, ticket: ticket, messages: clone(msgs), revision: revisionToken, can_reply: true };
+      if (body.revision !== revisionToken || body.ticket_id !== ticket.id) return { ok: false, code: "stale" };
+      if (body.step === "prepare") {
+        w2.xpReply = Object.assign({}, body, { ok: true, draft_id: Date.now().toString(16).padStart(16, "0"),
+          approval_id: revisionToken, subject: ticket.subject });
+        return clone(w2.xpReply);
+      }
+      if (body.step === "confirm" && w2.xpReply &&
+          ["provider", "account_id", "text", "ticket_id", "draft_id", "approval_id"].every(function (key) {
+            return body[key] === w2.xpReply[key]; })) {
+        w2.xpReply = null;
+        msgs.push({ id: String(msgs.length + 1), text: body.text, author: "customer", created_at: nowS() });
+        return { ok: true, code: "sent" };
+      }
+      return { ok: false, code: "stale" };
+    }
+    if (method === "POST" && path === "/api/gw/exit-providers/estimate") {
+      var monthly = body.action === "order";
+      if (body.step === "choices") return { ok: true, code: "ok", items: [{ id: monthly ? 1 : 42, name: "Demo VPS" }], truncated: false };
+      var unit = monthly ? ({ hour: 0.02, day: 0.5, week: 2, year: 45 }[body.term] || 4.75) : 1;
+      return { ok: true, code: "estimate", action: body.action, count: body.count, term: monthly ? (body.term || "month") : "once",
+        term_count: 1, unit_price: unit.toFixed(2), price: (unit * body.count).toFixed(2), currency: "EUR" };
+    }
+    if (method === "POST" && path === "/api/gw/exit-providers/session") {
+      w2.xpEnabled = body.enabled;
+      return { ok: true };
+    }
+    if (method === "GET" && path === "/api/gw/exit-providers/live") {
+      var currentJob = (w2.providerJobs || []).find(function (j) { return j.job_id === query.get("job_id"); });
+      if (!currentJob) return { ok: false };
+      return { ok: true, job: currentJob, events: currentJob.events, frames: [] };
+    }
+    if (method === "POST" && path === "/api/gw/exit-providers/decision") {
+      var draft = (w2.providerJobs || []).find(function (j) { return j.job_id === body.job_id && j.state === "awaiting"; });
+      if (!draft || typeof body.approve !== "boolean" || draft.expires_at <= nowS()) return { ok: false, code: "stale" };
+      if (body.approve && (!draft.can_approve || !draft.approval_id || draft.approval_id !== body.approval_id)) return { ok: false, code: "stale" };
+      draft.state = body.approve ? "done" : "cancelled";
+      draft.code = body.approve ? ({ add_ipv4: "ipv4_added", dns_a: "dns_updated" }[draft.action] || "ordered") : "cancelled";
+      delete draft.approval_id; delete draft.can_approve;
+      return { ok: true, job: clone(draft) };
+    }
+    if (method === "POST" && path === "/api/gw/exit-providers/request") {
+      var caps = w2Route("GET", "/api/gw/exit-providers", {}, query).browser.capabilities[body.provider];
+      if (caps && caps.mode === "api" && ((body.action === "order" && body.target === "vps-1") ||
+          ["dns_a", "add_ipv4"].includes(body.action))) {
+        var draftId = Date.now().toString(16).padStart(16, "0");
+        var estimate = { job_id: draftId, provider: body.provider, source: "panel", state: "awaiting", code: "confirmation",
+          account_id: body.account_id, action: "order", label: "Demo VPS", term: body.term, count: body.count,
+          target: body.target, created_at: nowS(), expires_at: nowS() + 600, can_approve: true, approval_id: draftId.repeat(4),
+          price: (({ hour: 0.02, day: 0.5, week: 2, year: 45 }[body.term] || 4.75) * body.count).toFixed(2), currency: "EUR" };
+        if (body.action !== "order") Object.assign(estimate, { action: body.action, count: 1, domain: body.domain, ipv4: body.ipv4,
+          price: body.ipv4 ? "0.00" : "2.00", label: body.ipv4 ? "A · 203.0.113.1 → " + body.ipv4 : "IPv4 · 2 EUR" });
+        w2.providerJobs = [estimate].concat(w2.providerJobs || []);
+        return { ok: true, job: clone(estimate) };
+      }
+      if (["order", "change_ip", "delete"].includes(body.action)) return { ok: false, code: "adapter_required" };
+      var entry = Object.assign({}, body, { created_at: nowS(), state: "done", source: "panel",
+        job_id: String(Date.now()), code: body.action === "promo" ? "applied" : "ok",
+        events: ["queued", "started", "session", "request", "inspect", "finished"].map(function (step) {
+          return { step: step, view: "dashboard", ts: Date.now(), engine: body.visual ? "chromium" : "html" };
+        }), result: {
+        balance: { balance: "125.00", currency: "RUB" }, services: { services_count: 2 },
+        invoices: { invoices_count: 3, unpaid_count: 1 }, session_check: { authenticated: true }
+      }[body.action] });
+      w2.providerJobs = [entry].concat(w2.providerJobs || []);
+      return { ok: true, job: entry };
+    }
+    if (method === "GET" && path === "/api/gw/ai/status") {
+      var ai = w2.ai;
+      var prov = ai.config.provider;
+      var mcpTokens = w2.tokens.filter(function (t) {
+        return (t.scopes || []).some(function (s) { return s.indexOf("mcp:") === 0; });
+      });
+      var chips = isEn ? [
+        { kind: "normal", label: "Check exit health & ping", prompt: "Check all exits, ping, packet loss, and current routing health." },
+        { kind: "normal", label: "Create user + key", prompt: "Show active users and help me create a new user with a device key." },
+        { kind: "normal", label: "Check routing & rules", prompt: "Check current routing rules, DoH status, and active exit groups." }
+      ] : [
+        { kind: "normal", label: "Проверить пинг выходов", prompt: "Проверь состояние всех выходов, пинг и потери пакетов." },
+        { kind: "normal", label: "Создать пользователя", prompt: "Покажи список пользователей и помоги создать нового с ключом." },
+        { kind: "normal", label: "Проверить маршруты", prompt: "Проверь текущие правила маршрутизации, DoH и активные группы выходов." }
+      ];
+      return {
+        ok: true,
+        configured: ai.configured,
+        config: clone(ai.config),
+        has_key: clone(ai.has_key),
+        masked_key: ai.masked_keys[prov] || "",
+        masked_keys: clone(ai.masked_keys),
+        oauth: clone(ai.oauth),
+        oauth_providers: ["openrouter", "openai", "gemini"],
+        curated_models: {
+          openrouter: ["anthropic/claude-3.7-sonnet", "openai/gpt-4.1", "google/gemini-2.5-pro", "deepseek/deepseek-r1"],
+          openai: ["gpt-4.1", "gpt-4o", "o4-mini"],
+          anthropic: ["claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
+          gemini: ["gemini-2.5-pro", "gemini-2.5-flash"],
+          deepseek: ["deepseek-chat", "deepseek-reasoner"],
+          groq: ["llama-3.3-70b-versatile", "qwen-qwq-32b"],
+          ollama: ["qwen2.5:14b", "llama3.2:8b"],
+          custom: ["gpt-4o-mini"]
+        },
+        default_base_urls: {
+          openrouter: "https://openrouter.ai/api/v1",
+          openai: "https://api.openai.com/v1",
+          anthropic: "https://api.anthropic.com",
+          gemini: "https://generativelanguage.googleapis.com/v1beta",
+          deepseek: "https://api.deepseek.com/v1",
+          groq: "https://api.groq.com/openai/v1",
+          ollama: "http://127.0.0.1:11434/v1",
+          custom: ""
+        },
+        route: { via: "exit", exit_id: "e-1001aabbcc", exit_label: isEn ? "Frankfurt · VLESS" : "Франкфурт · VLESS", proxy_url: "socks5://127.0.0.1:40801" },
+        budget: { used: ai.budgetUsed, limit: ai.config.daily_token_limit, month: { used: 875120, limit: ai.config.monthly_token_limit }, percent: Math.round((ai.budgetUsed / Math.max(1, ai.config.daily_token_limit)) * 1000) / 10 },
+        memory: { size_bytes: 65536, episodes: ai.episodes, facts: ai.facts, context_tokens: 1280 },
+        history: clone(ai.history),
+        last_step: { ts: nowS() - 600, summary: isEn ? "Verified all exits healthy (avg 28 ms)" : "Проверены все выходы — потерь нет (средний пинг 28 мс)" },
+        last_voice: null,
+        rollback: null,
+        voice: { available: true, provider: ai.config.stt_provider, model: ai.config.stt_model, web_mic: true },
+        mcp: { tools_count: 197, ssh_keys_count: 1, tokens: clone(mcpTokens), audit_7d: 42, endpoint_path: "/api/v1/mcp" },
+        bot: { configured: false, admins: [], admins_count: 0, has_proxy: false },
+        smart_chips: chips
+      };
+    }
+    if (method === "PUT" && path === "/api/gw/ai/config") {
+      Object.keys(body || {}).forEach(function (k) {
+        if (k === "api_key" && body.api_key && String(body.api_key).indexOf("••") < 0) {
+          var pv = body.provider || w2.ai.config.provider;
+          w2.ai.has_key[pv] = true;
+          w2.ai.masked_keys[pv] = "sk-••••" + String(body.api_key).slice(-4);
+          w2.ai.configured = true;
+        } else if (k in w2.ai.config) {
+          w2.ai.config[k] = body[k];
+        }
+      });
+      return w2Route("GET", "/api/gw/ai/status", {}, query);
+    }
+    if ((method === "GET" || method === "POST") && path === "/api/gw/ai/models") {
+      var mp = (body && body.provider) || (query && query.get("provider")) || w2.ai.config.provider;
+      var st0 = w2Route("GET", "/api/gw/ai/status", {}, query);
+      return { ok: true, provider: mp, models: (st0.curated_models && st0.curated_models[mp]) || ["gpt-4.1"] };
+    }
+    if (method === "POST" && path === "/api/gw/ai/test") {
+      return { ok: true, provider: body.provider || w2.ai.config.provider, model: body.model || w2.ai.config.model, latency_ms: 142, via: "exit" };
+    }
+    if (method === "GET" && path === "/api/gw/ai/activity") {
+      return { ok: true, steps: [], briefs: [], events: [], runs: [], grants: [], terminal: [], ssh_targets: [{ id: "k3" }] };
+    }
+    if (method === "POST" && path === "/api/gw/ai/activity") {
+      return { ok: false, error: isEn ? "No active operations" : "Нет активных операций" };
+    }
+    if (method === "POST" && path === "/api/gw/ai/terminal") {
+      return { ok: false, reason: "unavailable" };
+    }
+    if (method === "POST" && path === "/api/gw/ai/chat") {
+      var promptTxt = String(body.message || body.prompt || "").trim();
+      var replyTxt = isEn
+        ? "Checked gateway status via MCP: all active exits are online (24–38 ms, 0% packet loss), DoH protection is enabled, and user quotas are within threshold."
+        : "Проверил состояние шлюза через MCP: активные выходы на связи (24–38 мс, потери 0%), защита DoH включена, превышений квот у пользователей нет.";
+      w2.ai.history.push({ role: "user", text: promptTxt, ts: nowS() });
+      w2.ai.history.push({ role: "assistant", text: replyTxt, ts: nowS() });
+      w2.ai.budgetUsed += 420;
+      return { ok: true, reply: replyTxt, tool_calls: [{ name: "gw_status", ok: true }], pending_confirm: null, budget: { used: w2.ai.budgetUsed, limit: w2.ai.config.daily_token_limit } };
+    }
+    if (method === "POST" && path === "/api/gw/ai/confirm") {
+      return { ok: true, executed: true, reply: isEn ? "Action confirmed and applied." : "Действие подтверждено и выполнено." };
+    }
+    if (method === "POST" && path === "/api/gw/ai/rollback") {
+      return { ok: true, rolled_back: true };
+    }
+    if (method === "POST" && path === "/api/gw/ai/transcribe") {
+      return { ok: true, text: isEn ? "Check exit latency and packet loss" : "Проверь отклик выходов и потери пакетов" };
+    }
+    if (method === "POST" && path === "/api/gw/ai/memory/clear") {
+      w2.ai.history = [];
+      w2.ai.episodes = 0;
+      w2.ai.facts = 0;
+      return { ok: true, cleared: true };
+    }
+    if (method === "POST" && path === "/api/gw/ai/reset") {
+      w2.ai.configured = false;
+      return w2Route("GET", "/api/gw/ai/status", {}, query);
+    }
+    if (method === "POST" && path === "/api/gw/ai/tokens") {
+      if (body.action === "revoke" && body.id) {
+        w2.tokens = w2.tokens.filter(function (x) { return x.id !== body.id; });
+        return { ok: true, revoked: body.id };
+      }
+      var cr = w2Route("POST", "/api/gw/tokens", { name: body.name || "mcp-http", scopes: body.scopes || ["mcp:read"] }, query);
+      return { ok: true, created: { token: cr.token, item: cr.item } };
+    }
+    if (method === "POST" && path === "/api/gw/ai/oauth/start") {
+      var oProv = String(body.provider || w2.ai.config.provider || "openrouter");
+      if (oProv === "openai" && body.flow === "device") {
+        // OpenAI device code (default in the wizard): the panel polls /oauth/complete every `interval` s by itself
+        return {
+          ok: true,
+          provider: "openai",
+          flow: "device",
+          state: "st_mock_34_openai_device",
+          user_code: "ABCD-12345",
+          auth_url: "https://auth.openai.com/codex/device",
+          verification_url: "https://auth.openai.com/codex/device",
+          interval: 3,
+          expires_in: 900,
+          manual_paste: false
+        };
+      }
+      return {
+        ok: true,
+        provider: oProv,
+        state: "st_mock_34_" + oProv,
+        auth_url: "https://example.org/oauth?provider=" + encodeURIComponent(oProv) + "&state=st_mock_34",
+        callback_url: "http://127.0.0.1/api/gw/ai/oauth/callback",
+        manual_paste_supported: true
+      };
+    }
+    if (method === "POST" && path === "/api/gw/ai/oauth/complete") {
+      var cProv = String(body.provider || w2.ai.config.provider || "openrouter");
+      if (!w2.ai.oauth[cProv]) w2.ai.oauth[cProv] = { supported: true, method: "pkce" };
+      w2.ai.oauth[cProv].connected = true;
+      w2.ai.has_key[cProv] = true;
+      w2.ai.masked_keys[cProv] = "oauth-••••34ok";
+      w2.ai.configured = true;
+      return w2Route("GET", "/api/gw/ai/status", {}, query);
+    }
+    if (method === "POST" && path === "/api/gw/ai/oauth/disconnect") {
+      var dProv = String(body.provider || w2.ai.config.provider || "openrouter");
+      if (w2.ai.oauth[dProv]) w2.ai.oauth[dProv].connected = false;
+      return w2Route("GET", "/api/gw/ai/status", {}, query);
+    }
+    if (method === "POST" && (m = /^\/api\/gw\/users\/(u-[0-9a-f]{8})\/(hwid-reset|hwid-unbind)$/.exec(path))) {
+      var hUid = m[1];
+      var huIdx = db.users.findIndex(function (x) { return x.id === hUid; });
+      if (huIdx < 0) throw httpErr(404, "User not found", 2);
+      w2UserLimitDoc(db.users[huIdx], huIdx, w2);
+      var entries = w2.limitsByUid[hUid].hwids;
+      if (m[2] === "hwid-unbind") {
+        var pos = entries.findIndex(function (e) { return e.id === body.id && e.first_at === body.first_at; });
+        if (pos < 0) throw httpErr(409, "Refresh", 2);
+        entries.splice(pos, 1);
+      } else w2.limitsByUid[hUid].hwids = [];
+      return Object.assign({ ok: true }, w2UserLimitDoc(db.users[huIdx], huIdx, w2));
+    }
+    if (path === "/api/gw/xray/status" && method === "GET") {
+      return Object.assign({ ok: true }, clone(w2.xray));
+    }
+    if (path === "/api/gw/xray/check" && method === "POST") {
+      var upAvail = w2.xray.current_version !== "26.11.9";
+      return {
+        ok: true,
+        current_version: w2.xray.current_version,
+        pinned_version: w2.xray.pinned_version,
+        latest_version: "26.11.9",
+        update_available: upAvail,
+        arch: w2.xray.arch,
+        releases: [{ version: "26.11.9", published_at: "2026-11-09T00:00:00Z" }, { version: "26.10.2", published_at: "2026-10-02T00:00:00Z" },
+          { version: "26.8.14", published_at: "2026-08-14T00:00:00Z" }, { version: "26.6.1", published_at: "2026-06-01T00:00:00Z" },
+          { version: "26.3.27", published_at: "2026-03-27T00:00:00Z" }]
+      };
+    }
+    if (path === "/api/gw/xray/prefs" && method === "PUT") {
+      w2.xray.auto_check = !!(body && body.auto_check);
+      return { ok: true, auto_check: w2.xray.auto_check, latest_seen: "", last_check: 0 };
+    }
+    if (path === "/api/gw/xray/update" && method === "POST") {
+      var nextVer = String((body && body.version) || "26.11.9");
+      w2.xray.rollback_version = w2.xray.current_version;
+      w2.xray.current_version = nextVer;
+      w2.xray.custom_active = nextVer !== w2.xray.pinned_version;
+      w2.xray.can_rollback = nextVer !== w2.xray.rollback_version;
+      w2.xray.updated_at = new Date().toISOString();
+      return Object.assign({ ok: true, version: nextVer }, clone(w2.xray));
+    }
+    if (path === "/api/gw/xray/rollback" && method === "POST") {
+      w2.xray.current_version = w2.xray.rollback_version || w2.xray.pinned_version;
+      w2.xray.rollback_version = "";
+      w2.xray.custom_active = w2.xray.current_version !== w2.xray.pinned_version;
+      w2.xray.can_rollback = false;
+      w2.xray.updated_at = null;
+      return Object.assign({ ok: true }, clone(w2.xray));
+    }
+    if (path === "/api/gw/exits/probe-targets") {
+      if (method === "GET") {
+        return {
+          ok: true,
+          targets: clone(w2.probeTargets),
+          defaults: ["https://cp.cloudflare.com/generate_204", "https://connectivitycheck.gstatic.com/generate_204"]
+        };
+      }
+      if (method === "POST") {
+        var nextTargets = Array.isArray(body && body.targets) ? body.targets : (Array.isArray(body) ? body : []);
+        if (!nextTargets.length) throw httpErr(400, "Invalid probe targets", 2);
+        w2.probeTargets = nextTargets.map(String);
+        return { ok: true, targets: clone(w2.probeTargets) };
+      }
+    }
+    if (method === "POST" && (m = /^\/api\/gw\/nodes\/(n-[0-9a-f]{8})\/heal-compat$/.exec(path))) {
+      var healNid = m[1];
+      w2.nodeHealed[healNid] = true;
+      if (Array.isArray(db.nodes)) {
+        db.nodes.forEach(function (nd) {
+          if (nd && nd.id === healNid) {
+            nd.warnings = [];
+            nd.warning_texts = [];
+            nd.compat_healed = true;
+          }
+        });
+      }
+      return {
+        ok: true,
+        id: healNid,
+        compat_healed: true,
+        warnings: [],
+        warning_texts: [],
+        fixed: ["ipv6_forwarding", "docker_user", "ufw_ports"]
+      };
+    }
+    if (path === "/api/v1/health" && method === "GET") {
+      return { ok: true, version: db.version, gw_enabled: !!db.gw.enabled, ts: nowS() };
+    }
+    if (path === "/api/v1/mcp") {
+      return { jsonrpc: "2.0", id: body && body.id ? body.id : 1, result: { protocolVersion: "2025-03-26", serverInfo: { name: "kaskad-mcp", version: db.version }, tools_count: 197 } };
+    }
+    return undefined;
   }
 
   var LOOK_DEFAULTS = { theme: "dark", accent: "auto", hue: 200, tint: "neutral", density: "detailed", radius: 8, btn: "pill", cards: "shadow", nav: "full", fs: "m", vibrant: false, motion: true };
@@ -4670,15 +6370,19 @@
     if (method === "DELETE" && u.searchParams.get("force")) body.force = true;
     return new Promise(function (resolve) {
       setTimeout(function () {
-        if (!authed() && path !== "/api/login" && path !== "/api/session") { resolve(respond(401, { ok: false, error: "Нужен вход в панель.", data: { auth: "required" } })); return; }
-        if (method !== "GET" && (init.headers || {})["X-Kaskad-Admin"] !== "1" && path !== "/api/login") { resolve(respond(403, { ok: false, error: "Нет заголовка X-Kaskad-Admin" })); return; }
+        var isPubV1 = path.indexOf("/api/v1/") === 0;
+        var hdrs = init.headers || {};
+        var xAdm = typeof hdrs.get === "function" ? hdrs.get("X-Kaskad-Admin") : (hdrs["X-Kaskad-Admin"] || hdrs["x-kaskad-admin"]);
+        if (!authed() && path !== "/api/login" && path !== "/api/session" && !isPubV1) { resolve(respond(401, { ok: false, error: "Нужен вход в панель.", data: { auth: "required" } })); return; }
+        if (method !== "GET" && xAdm !== "1" && path !== "/api/login" && !isPubV1) { resolve(respond(403, { ok: false, error: "Нет заголовка X-Kaskad-Admin" })); return; }
         db.calls += 1;
         // ошибка — {ok: false, error, code, data}, а у отказа со своим телом (e.body: выпуск сертификата) — оно само;
         // долгий ответ (выпуск сертификата, ожидание DNS) — обещание
         var fail = function (e) { resolve(respond(e.http || 500, e.body || { ok: false, error: e.message, code: e.code === undefined ? null : e.code, data: e.data })); };
         try {
           var out = route(method, path.replace(/\/+$/, ""), body, u.searchParams);
-          if (out && typeof out.then === "function") out.then(function (v) { resolve(respond(200, v)); }, fail);
+          if (out instanceof Response) { resolve(out); return; }
+          if (out && typeof out.then === "function") out.then(function (v) { resolve(v instanceof Response ? v : respond(200, v)); }, fail);
           else resolve(respond(200, out));
         } catch (e) { fail(e); }
       }, LAT);
@@ -4725,7 +6429,7 @@
           else if (profileOf(db, d).profile === "ru_direct" && !(rn && rn.step !== "direct" && rn.step !== "none")) ru = 0.25;
           // остальное — выходом, за которым устройство закреплено (как его ведёт сервер, nowFor); «напрямую» и «блок» —
           // ни одним выходом (LV1: у «Напрямую» — то, что не прошло через выходы)
-          var nf = nowFor(d, routeOf(d), XRAY_KINDS.indexOf(firstInbound(d)) >= 0), nx = nf.exit || (nf.exits && nf.exits.length ? nf.exits[i % nf.exits.length] : null);
+          var nf = nowFor(d, routeOf(d)), nx = nf.exit || (nf.exits && nf.exits.length ? nf.exits[i % nf.exits.length] : null);
           if (nx && pex.some(function (e) { return e.id === nx; })) xadd(nx, drx - Math.floor(drx * ru), dtx - Math.floor(dtx * ru));
           if (db._actW === actAnchor()) { var c = d._cur || (d._cur = [0, 0, 0, 0]); c[0] += 2; c[1] += drx + dtx > 4096 ? 2 : 0; c[2] += drx; c[3] += dtx; }   // открытое окно (actOpen)
         }
@@ -4776,4 +6480,14 @@
     // F3 (FIND-scheme 14.11): сборщик переставил закрепление устройства (возврат на первый уровень, «Лучший отклик») —
     // state.json не меняется, сервер говорит об этом частью «pins» события state; quiet — без события (как до правки)
     repin: function (did, eid, quiet) { db.pins = db.pins || {}; db.pins[did] = eid; if (!quiet) Sse.emit("state", { gen: db.gen, parts: ["pins"] }); } };
+  var realFetch = typeof g.fetch === "function" ? g.fetch.bind(g) : null;
+  if (realFetch) {
+    g.fetch = function (url, init) {
+      var uStr = typeof url === "string" ? url : ((url && url.url) || "");
+      if (g.KASKAD_MOCK && typeof g.KASKAD_MOCK.fetch === "function" && /(?:^|\/)api\//.test(uStr)) {
+        return g.KASKAD_MOCK.fetch(url, init);
+      }
+      return realFetch(url, init);
+    };
+  }
 })(window);

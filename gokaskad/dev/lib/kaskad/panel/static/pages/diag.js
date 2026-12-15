@@ -19,6 +19,7 @@
   if (!K) return;
   const { el, t, tn, U } = K;
   const ID = "diag";
+  const readOnly = !!window.KaskadTelegram;
   // «Расписание» с круга 1 Т1 — не вкладка «Проверки сервера», а часть «Настройки › Проверка сервера» (schedule(box) ниже)
   const TABS = ["now", "history"];
   let SCHED = false;                                             // модуль собран в «Настройках» — только расписание
@@ -142,7 +143,7 @@
     "Мбит/с": "dg.u.mbps", "МБ/с": "dg.u.mbs", "МиБ/с": "dg.u.mibs", "мс": "dg.u.ms", "ГБ": "dg.u.gb", "событий/с": "dg.u.evs" };
   const FLAG = { drop: "dg.flag.drop", retry: "dg.flag.retry", load: "dg.flag.load", skip: "dg.flag.skip", failed: "dg.flag.failed",
     cancelled: "dg.flag.cancelled", partial: "dg.flag.partial" };
-  const FLAG_TONE = { drop: "danger", retry: "", load: "warning", skip: "warning", failed: "danger", cancelled: "", partial: "warning" };
+  const FLAG_TONE = { drop: "danger", retry: "", load: "warning", skip: "warning", failed: "danger", cancelled: "", partial: "success" };
   const FILTERS = [["all", "dg.fAll"], ["quick", "dg.fQuick"], ["full", "dg.fFull"], ["issues", "dg.fIssues"]];
   const ARMED = { no_manual: "dg.armed.no_manual", other_machine: "dg.armed.other_machine", no_machine_id: "dg.armed.no_machine_id", no_pkgs: "dg.armed.no_pkgs" };
   const OFF_WHY = { time: "dg.offBad", mode: "dg.offBad", days: "dg.offBad", monthly_days: "dg.offBad", monthly: "dg.offBad", id: "dg.offBad",
@@ -230,7 +231,7 @@
     propNo: false,                                       // «Не нужно» на предложении (этот браузер)
     busy: false,
   };
-  const H = { rows: null, more: false, err: null, loading: false, filter: "all", by: "", skips: true, day: null,
+  const H = { rows: null, more: false, err: null, loading: false, filter: "all", by: "", skips: true, day: null, dayInfo: null, dayError: false, daySeq: 0,
     cmp: false, picked: [], detail: null, det: null, detErr: null, cv: null, cvErr: null, seq: 0 };
   const PROP_KEY = "kaskad-diag-propose-no";
   try { S.propNo = localStorage.getItem(PROP_KEY) === "1"; } catch (e) { S.propNo = false; }
@@ -241,14 +242,14 @@
     // «Повторить») при переносе теряется — вернуть его тому же элементу
     const keep = spdNode && spdNode.contains(document.activeElement) ? document.activeElement : null;
     try {
-      head.replaceChildren(...headNodes());
+      head.replaceChildren(...headNodes().filter(Boolean));
       if (tab === "now") body.dataset.find = "diag.now";            // расписание — без якоря: его ищут как «settings.health»
       else if (tab === "history") body.dataset.find = "diag.history";
-      body.replaceChildren(tab === "schedule" ? schedView() : tab === "now" ? nowView() : histView());
+      body.replaceChildren(...[tab === "schedule" ? schedView() : tab === "now" ? nowView() : histView()].filter(Boolean));
       if (keep && keep.isConnected && document.activeElement !== keep) { try { keep.focus({ preventScroll: true }); } catch (e) { /* не в документе */ } }
     } catch (e) {
       try { console.error(e); } catch (x) { /* консоли нет */ }
-      body.replaceChildren(U.al("danger", t("dg.renderFailed"), String((e && e.message) || "")));
+      body.replaceChildren(...[U.al("danger", t("dg.renderFailed"), String((e && e.message) || ""))].filter(Boolean));
     }
   }
   // под заголовком раздела (его рисует ядро): время сервера слева, вкладки справа (на телефоне — во всю ширину)
@@ -286,7 +287,7 @@
     const lines = [t(ARMED[why])];
     if (why === "other_machine") lines.push(t("dg.armed.copy"));
     // «Проверить сейчас» / «Установить» — то же окно цены, что и «Проверить сервер» (6C)
-    const act = why === "no_manual" || why === "other_machine" ? U.btn(t("dg.armed.runNow"), "tertiary", () => openCost(), { md: true })
+    const act = readOnly ? null : why === "no_manual" || why === "other_machine" ? U.btn(t("dg.armed.runNow"), "tertiary", () => openCost(), { md: true })
       : why === "no_pkgs" ? U.btn(t("dg.armed.install"), "tertiary", () => openCost(), { md: true }) : null;   // «Установить и проверить»: программы ставит проверка (П-2)
     return U.al("warning", lines[0], lines.slice(1).concat([t(why === "no_pkgs" ? "dg.armed.howPkgs" : "dg.armed.how")]).join(" "), { btns: [act] });
   }
@@ -306,13 +307,14 @@
   }
   function schedRow(e, i) {
     const tm = e.time || "—";                            // битая сохранённая запись приходит с time: null (З-2)
-    const sw = U.sw("", "", !!e.on, (v) => toggleEntry(i, v), { dis: S.busy });
+    const sw = U.sw("", "", !!e.on, (v) => toggleEntry(i, v), { dis: S.busy || readOnly });
     sw.classList.add("gx-sched__sw");
     sw.setAttribute("aria-label", t("dg.swAria", { time: tm }));
     const open = el("button", { type: "button", class: "gx-sched__open", "aria-label": t("dg.editAria", { time: tm }) },
       el("span", { class: "gx-sched__time" + (e.on ? "" : " is-off"), text: tm }),
       el("span", { class: "gx-sched__sub", text: entrySub(e) }));
-    open.addEventListener("click", () => openSheet(i));
+    if (readOnly) open.disabled = true;
+    else open.addEventListener("click", () => openSheet(i));
     const row = el("div", { class: "gx-sched__row" }, el("div", { class: "gx-sched__line" }, open, sw));
     const msg = S.rowMsg[e.id || ""];
     if (msg) row.append(el("div", { class: "gx-sched__err", role: "alert", text: t("dg.rowOff", { why: msg }) }));
@@ -344,23 +346,24 @@
       return K.Tpl.state("loading", { rows: 3 });
     }
     const list = doc.schedule || [];
-    const add = U.btn("", "tertiary", () => openSheet(-1), { icon: "plus", tip: t("dg.add"), dis: S.busy });
+    const add = readOnly ? null : U.btn("", "tertiary", () => openSheet(-1), { icon: "plus", tip: t("dg.add"), dis: S.busy });
     const titleRow = el("div", { class: "gx-sched__head" }, el("h3", { class: "gx-sched__title", text: t("dg.sTitle") }), add);
     const out = [titleRow, armedNode(doc)];
+    if (readOnly) out.push(el("p", { class: "gx-hint", text: t("tg.scheduleWeb") }));
     if (doc.timer && doc.timer.applied === false && doc.armed) out.push(U.al("warning", t("dg.timerT"), t("dg.timerX")));
     if (!list.length) {
-      const prop = proposeNode(doc);
+      const prop = readOnly ? null : proposeNode(doc);
       const empty = el("div", { class: "gx-card gx-sched__empty" },
         el("span", { class: "gx-sched__emptyic" }, K.icon("clock", 24)), el("div", { class: "gx-sched__emptyt", text: t("dg.emptyT") }),
-        prop || U.btn(t("dg.add"), "tertiary", () => openSheet(-1), { md: true, icon: "plus" }));
+        readOnly ? null : prop || U.btn(t("dg.add"), "tertiary", () => openSheet(-1), { md: true, icon: "plus" }));
       out.push(empty);
     } else {
       out.push(nextLine(doc), sumNode(doc));
       out.push(el("div", { class: "gx-card gx-sched__list" }, list.map(schedRow)));
     }
-    const retry = U.sw(t("dg.retryT"), t("dg.retryS"), doc.retry !== false, (v) => saveRetry(v), { dis: S.busy });
+    const retry = U.sw(t("dg.retryT"), t("dg.retryS"), doc.retry !== false, (v) => saveRetry(v), { dis: S.busy || readOnly });
     retry.classList.add("gx-retry");
-    out.push(retry);
+    out.push(retry, nicDropsCard());
     return el("div", { class: "gx-sched" }, out.filter(Boolean));
   }
 
@@ -525,7 +528,7 @@
       if (b) b.focus();
     });
     const errType = el("div", { class: "gx-sheet-err", role: "alert" });
-    const daysBox = el("div", { class: "gx-days", role: "group", "aria-label": t("dg.days") });
+    const daysBox = el("div", { class: "gx-days gx-days--pick", role: "group", "aria-label": t("dg.days") });
     const errDays = el("div", { class: "gx-sheet-err", role: "alert" });
     const repBox = el("div");
     const errRep = el("div", { class: "gx-sheet-err", role: "alert" });
@@ -534,7 +537,7 @@
     const errForm = el("div", { class: "gx-sheet-err", role: "alert" });
     const save = U.btn(t("dg.save"), "primary", () => doSave(), { md: true });
     const block = (label, kids) => el("div", { class: "gx-sched__blk" }, el("span", { class: "gx-sched__lbl", text: label }), kids);
-    function fill(n, arr) { n.replaceChildren(...arr.map((x) => el("span", { text: x }))); n.hidden = !arr.length; }
+    function fill(n, arr) { n.replaceChildren(...arr.filter(Boolean).map((x) => el("span", { text: x }))); n.hidden = !arr.length; }
     function paint() {
       const back = focusIn([typeBox, daysBox, repBox, quietBox]);
       const run = pv.cost && pv.cost.per_run ? pv.cost.per_run : null;
@@ -555,10 +558,10 @@
         });
         return b;
       }));
-      repBox.replaceChildren(U.seg([{ label: t("dg.repWeek"), on: !d.monthly, pick: () => { d.monthly = false; edit("monthly"); } },
+      repBox.replaceChildren(...[U.seg([{ label: t("dg.repWeek"), on: !d.monthly, pick: () => { d.monthly = false; edit("monthly"); } },
         { label: t("dg.repMonth"), on: d.monthly, pick: () => { d.monthly = true; if (d.days.length > 1) { d.days = [d.days[0]]; dirty.add("days"); } edit("monthly"); } }], { full: true, aria: t("dg.repeat") }),
-      d.monthly ? el("span", { class: "gx-sched__hint", text: t("dg.monthHint") }) : null);
-      quietBox.replaceChildren(U.sw(t("dg.quiet"), t("dg.quietHint"), d.quiet, (v) => { d.quiet = v; edit("quiet"); }, { last: true }));
+      d.monthly ? el("span", { class: "gx-sched__hint", text: t("dg.monthHint") }) : null].filter(Boolean));
+      quietBox.replaceChildren(...[U.sw(t("dg.quiet"), t("dg.quietHint"), d.quiet, (v) => { d.quiet = v; edit("quiet"); }, { last: true })].filter(Boolean));
       const c = pv.cost;
       costLine.textContent = c ? t("dg.draftCost", { pre: pre(c), gb: gbOf(mbOf(c.month)), cpu: cpuText(c.month && c.month.cpu_min) }) : "";
       const er = sheetErrs(pv.errors, idx() + 1, d);
@@ -656,6 +659,18 @@
     H.loading = true;
     if (!more) { H.rows = null; H.err = null; }
     draw();
+    if (!more && H.day && !H.dayInfo) {
+      const day = H.day, seq = ++H.daySeq;
+      H.dayError = false;
+      const finish = (d) => {
+        if (H.day !== day || seq !== H.daySeq) return;
+        H.dayInfo = d && d.day === day ? d : null;
+        H.dayError = !H.dayInfo;
+        if (tab === "history") draw();
+      };
+      if (typeof K.API.host.day === "function") K.API.host.day(day).then(finish, () => finish(null));
+      else finish(null);
+    }
     return API().runs(histQuery(more)).then((d) => {
       if (mine !== H.seq) return;
       H.rows = (more ? H.rows || [] : []).concat(Array.isArray(d.runs) ? d.runs : []);
@@ -728,6 +743,58 @@
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     }, (e) => K.toast(t("dg.exportFailed"), (e && e.message) || "", "danger"));
   }
+  function monitorCard() {
+    const day = H.day;
+    const d = H.dayInfo || (N.doc && Array.isArray(N.doc.days) && N.doc.days.find((x) => x && x.day === day));
+    const title = t("dg.mon.title", { day: dateWord(day) });
+    const parts = [el("div", { class: "gx-hist2__head" }, el("h3", { class: "gx-sched__title", text: title }),
+      U.btn(t("dg.dayAll"), "ghost", () => K.goNav(ID, { tab: "history" })))];
+    const note = (text) => el("p", { class: "gx-mon__note", text });
+    if (d) {
+      const m = d.metrics || {}, mon = d.monitor || {}, r = d.reason || {};
+      const events = Array.isArray(mon.events) ? mon.events : [];
+      const policy = Array.isArray(mon.observations);
+      const names = [...new Set(events.filter((e) => e.kind === "raise" || e.kind === "lower").map((e) => e.label).filter(Boolean))];
+      const line = r.msg || (d.color === "grey" ? t("dg.tip.none") : d.partial ? t("dg.tip.short")
+        : d.incomplete ? t("dg.mon.partial") : t("dg.tip.even"));
+      parts.push(el("div", { class: "gx-mon__status" }, U.chip(line, d.color === "red" ? "danger" : d.color === "yellow" ? "warning" : d.color === "green" ? "success" : ""),
+        names.length ? el("b", { text: names.join(" · ") }) : null));
+      if (d.partial && line !== t("dg.tip.short")) parts.push(note(t("dg.tip.short")));
+      if (d.incomplete && line !== t("dg.mon.partial")) parts.push(note(t("dg.mon.partial")));
+      if (r.window) parts.push(note(t(r.code === "loss" ? "dg.mon.peak" : "dg.mon.longest", { from: r.window.from, to: r.window.to })));
+      if (d.charts && d.color !== "grey") {
+        const facts = [];
+        if (!policy && isNum(m.warn_min) && m.warn_min > 0 && r.code !== "warn") facts.push(t("dg.mon.warn", { n: m.warn_min }));
+        if (!policy && isNum(m.alarm_min) && m.alarm_min > 0 && r.code !== "alarm") facts.push(t("dg.mon.alarm", { n: m.alarm_min }));
+        if (isNum(m.offline_min)) facts.push(t("dg.mon.off", { n: m.offline_min }));
+        if (isNum(m.loss)) facts.push(t("dg.mon.loss", { v: new Intl.NumberFormat(LOC(), { maximumFractionDigits: 3 }).format(m.loss) }));
+        if (facts.length) parts.push(note(facts.join(" · ")));
+      }
+      if (Array.isArray(mon.windows) && mon.windows.length) {
+        parts.push(note(t("dg.mon.periods") + " " + mon.windows.map((w) => w.from + "–" + w.to + " (" + t("dg.min", { n: w.min }) + ")").join(" · ")));
+      }
+      const timeline = (items) => el("ol", { class: "gx-mon__events" },
+        items.map((e) => el("li", null, el("time", { text: e.at }), el("span", { text: e.text }))));
+      if (policy && mon.policy_from) parts.push(note(t("dg.mon.since", { at: mon.policy_from })));
+      if (events.length) {
+        parts.push(el("b", { text: t(policy ? "dg.mon.rules" : "dg.mon.log") }), timeline(events));
+        if (mon.more) parts.push(note(t("dg.mon.more")));
+        parts.push(note(t(policy ? "dg.mon.delivery" : "dg.mon.delay")));
+      }
+      if (policy && (mon.observations.length || m.warn_min || m.alarm_min)) {
+        const windows = (mon.observed_windows || []).map((w) => w.from + "–" + w.to + " (" + t("dg.min", { n: w.min }) + ")");
+        parts.push(el("details", { class: "gx-mon__raw" }, el("summary", { text: t("dg.mon.raw") }),
+          note(t("dg.mon.rawNote")), isNum(m.warn_min) ? note(t("dg.mon.rawMinutes", { n: m.warn_min, a: m.alarm_min || 0 })) : null,
+          windows.length ? note(windows.join(" · ")) : null,
+          mon.observations.length ? timeline(mon.observations) : null,
+          mon.observed_more ? note(t("dg.mon.more")) : null));
+      }
+      if (!policy && H.dayInfo && !names.length && (r.code === "warn" || r.code === "alarm")) parts.push(note(t("dg.mon.unknown")));
+    }
+    if (!H.dayInfo) parts.push(H.dayError ? el("div", { class: "gx-hist2__day" }, note(t("dg.mon.error")),
+      U.btn(t("dg.mon.retry"), "ghost", () => loadRuns(false))) : K.Tpl.state("loading", { rows: 2 }));
+    return el("section", { class: "gx-card gx-mon", "aria-label": title }, parts);
+  }
   function listCard() {
     const filters = U.seg(FILTERS.map((f) => ({ label: t(f[1]), on: H.filter === f[0], pick: () => { const was = H.filter; H.filter = f[0]; if ((was === "quick" || was === "full" || f[0] === "quick" || f[0] === "full") && was !== f[0]) loadRuns(false); else draw(); } })),
       { full: true, aria: t("dg.filterAria") });
@@ -736,11 +803,16 @@
     const skips = U.sw(t("dg.skips"), "", H.skips, (v) => { H.skips = v; draw(); }, { last: true });
     const acts = el("div", { class: "gx-hist2__acts" },
       U.btn(t(H.cmp ? "dg.cmpCancel" : "dg.compare"), "tertiary", () => { H.cmp = !H.cmp; H.picked = []; draw(); }, { icon: "arrow-right-arrow-left" }),
-      U.menu([{ label: t("dg.toCsv"), on: () => exportFile("csv") }, { label: t("dg.toJson"), on: () => exportFile("json") }], { label: t("dg.export"), tip: t("dg.export") }));
+      readOnly ? null : U.menu([{ label: t("dg.toCsv"), on: () => exportFile("csv") }, { label: t("dg.toJson"), on: () => exportFile("json") }], { label: t("dg.export"), tip: t("dg.export") }));
     const top = [el("div", { class: "gx-hist2__head" }, el("h3", { class: "gx-sched__title", text: t("dg.hTitle") }), acts), filters,
       el("div", { class: "gx-hist2__more" }, U.field(t("dg.byLabel"), by), skips)];
-    if (H.day) top.push(el("div", { class: "gx-hist2__day" }, U.chip(t("dg.dayOnly", { day: dayWord(H.day) }), "accent"),
-      U.btn(t("dg.dayAll"), "ghost", () => K.goNav(ID, { tab: "history" }))));          // день уходит из адреса — nav перечитает
+    if (H.day) {
+      const monitor = monitorCard();
+      if (H.rows && !H.rows.length && !H.err && !H.by && H.filter === "all") {
+        return el("div", { class: "gx-hist2__list" }, monitor);
+      }
+      top.unshift(monitor);
+    }
     if (H.cmp) top.push(el("p", { class: "gx-hist2__pick", text: t("dg.cmpPick", { n: K.fmtInt(H.picked.length) }) }));
     let list;
     if (H.err) list = K.Tpl.state("error", { text: H.err.message || "", onRetry: () => loadRuns(false) });
@@ -751,7 +823,7 @@
       rows.forEach((r) => { const d = dayOf(r.ts); const g = groups[groups.length - 1]; if (g && g.day === d) g.rows.push(r); else groups.push({ day: d, rows: [r] }); });
       list = groups.length ? el("div", { class: "gx-hist2__groups" }, groups.map((g) => el("div", { class: "gx-hist2__g" },
         el("span", { class: "gx-hist2__gl", text: dayWord(g.day) }), el("div", { class: "gx-card gx-hist2__rows" }, g.rows.map(histRow)))))
-        : U.empty("clock", t(H.rows.length ? "dg.noRows" : "dg.noRuns"), H.rows.length ? "" : t("dg.noRunsX"));
+        : U.empty("clock", t(H.rows.length || H.day ? "dg.noRows" : "dg.noRuns"), H.rows.length || H.day ? "" : t("dg.noRunsX"));
       if (H.more) list = el("div", { class: "gx-hist2__groups" }, list, U.btn(t("dg.moreRuns"), "tertiary", () => loadRuns(true), { md: true, dis: H.loading }));
     }
     return el("div", { class: "gx-hist2__list" }, top.concat([list]));
@@ -849,14 +921,88 @@
   // days[].m / checks); экран их только показывает. Балла 0–1000, поясов и вердиктов нет (NS-D34)
   const PART = { night: "dg.part.night", morning: "dg.part.morning", day: "dg.part.day", evening: "dg.part.evening", mixed: "dg.part.mixed" };
   const BASE = { cpu: "dg.base.cpu", mem: "dg.base.mem", tariff: "dg.base.tariff", engines: "dg.base.engines", openssl: "dg.base.openssl" };
-  const DCOL = { green: "dg.c.ok", yellow: "dg.c.warn", red: "dg.c.fail", grey: "dg.c.none" };
-  const DCLS = { green: "", yellow: " gx-day--warn", red: " gx-day--fail", grey: " gx-day--none" };
-  const DICO = { green: "is-ok", yellow: "is-warn", red: "is-fail", grey: "is-none" };
+  // Monitoring coverage (partial) and test completeness (incomplete) are independent.
+  // A warning or incident always takes precedence. checks also supports older API responses.
+  function displayDay(d) {
+    const checks = Array.isArray(d.checks) ? d.checks : [];
+    const incomplete = d.incomplete === true || checks.some((c) => c && c.by !== "auto" && c.status === "partial");
+    return d.color === "green" && (d.partial || incomplete) ? { ...d, color: "partial", incomplete } : d;
+  }
+  const DCOL = { partial: "dg.c.partial", green: "dg.c.ok", yellow: "dg.c.warn", red: "dg.c.fail", grey: "dg.c.none" };
+  const DCLS = { partial: " gx-day--partial", green: "", yellow: " gx-day--warn", red: " gx-day--fail", grey: " gx-day--none" };
+  const DICO = { partial: "is-partial", green: "is-ok", yellow: "is-warn", red: "is-fail", grey: "is-none" };
   const POP_MS = 220;                                            // уход курсора со дня -> закрыть подсказку (HANDOFF)
-  const N = { doc: null, err: null, lastOn: false, last: null, lastErr: null, seq: 0 };
+  const N = { doc: null, err: null, lastOn: false, last: null, lastErr: null, seq: 0, prog: null, progTmr: null };
+  const NIC_PRESETS = ["5", "10", "15", "off"];
+  const ND = { preset: "15", value: null, loaded: false, saving: false };
   const isNum = (v) => typeof v === "number" && isFinite(v);
   const num = (v) => (isNum(v) ? v : null);
   const phone = () => !!(K.isPhone && K.isPhone());
+
+  function loadNicDrops() {
+    const api = K.API && K.API.host;
+    if (!api || typeof api.health !== "function") return Promise.resolve();
+    return api.health().then((d) => {
+      if (d && NIC_PRESETS.indexOf(d.nic_drops) >= 0) ND.preset = d.nic_drops;
+      const chk = d && d.health && d.health.checks && d.health.checks.drops;
+      ND.value = chk && isNum(chk.value) ? chk.value : null;
+      ND.loaded = true;
+      if (body && tab === "schedule") draw();
+    }, () => null);
+  }
+  function saveNicDrops(preset) {
+    if (NIC_PRESETS.indexOf(preset) < 0 || ND.saving || preset === ND.preset) return null;
+    const api = K.API && K.API.host;
+    if (api && typeof api.nicDrops === "function") {
+      ND.saving = true;
+      draw();
+      return api.nicDrops({ preset }).then((r) => {
+        ND.preset = r && NIC_PRESETS.indexOf(r.preset) >= 0 ? r.preset : preset;
+        ND.saving = false;
+        if (K.toast) K.toast(t("dg.nicSaved"), "", "success");
+        draw();
+      }, (e) => {
+        ND.saving = false;
+        if (K.toast) K.toast(t("dg.nicFailed"), (e && e.message) || "", "danger");
+        draw();
+      });
+    }
+    if (typeof K.mock === "function" && K.mock()) {
+      ND.preset = preset;
+      draw();
+      return Promise.resolve({ ok: true, preset });
+    }
+    if (K.toast) K.toast(t("dg.nicFailed"), "", "danger");
+    return null;
+  }
+  function nicDropsCard() {
+    const items = NIC_PRESETS.map((p) => ({
+      label: p === "off" ? t("dg.nicOff") : p + "%",
+      on: ND.preset === p,
+      pick: () => !ND.saving && saveNicDrops(p),
+    }));
+    const ctl = typeof U.slide === "function"
+      ? U.slide(items, { aria: t("dg.nicAria") })
+      : el("div", { class: "gx-slide", role: "group", "aria-label": t("dg.nicAria") }, items.map((it) => {
+        const b = el("button", { type: "button", "aria-pressed": String(!!it.on), disabled: ND.saving ? true : null, text: it.label });
+        b.addEventListener("click", () => { if (!ND.saving && it.pick) it.pick(); });
+        return b;
+      }));
+    if (ND.saving) {
+      ctl.setAttribute("aria-busy", "true");
+      if (typeof ctl.querySelectorAll === "function") {
+        ctl.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+      }
+    }
+    const nowTxt = ND.value !== null ? t("dg.nicNow", { pct: fv(ND.value) }) : "";
+    return el("section", { class: "gx-card gx-nicd", "data-find": "settings.drops", "data-nic-drops": ND.preset, "aria-label": t("dg.nicT") },
+      el("div", { class: "gx-nicd__t" },
+        el("div", { class: "gx-nicd__h" },
+          el("h3", { class: "kb-t", text: t("dg.nicT") }),
+          nowTxt ? el("span", { class: "kb-mut", text: nowTxt }) : null),
+        el("p", { class: "gx-hint", text: t("dg.nicS") })),
+      el("div", { class: "gx-nicd__c" }, readOnly ? items.find((p) => p.on)?.label : ctl));
+  }
 
   function loadScore() {
     const api = K.API.host;
@@ -902,13 +1048,12 @@
   // «Сейчас» без значения: короткая причина в ячейке вместо «—», полный текст сервера — подсказкой строки
   const WHY = { probes: "dg.why.probes", never: "dg.why.never", not_run: "dg.why.never", failed: "dg.why.failed", load: "dg.why.load", stale: "dg.why.stale",
     // Л3 №8: причина раннера (hostscore.RUN_WHY) — точнее «ошибки замера»; настройки точки отдачи из России в панели нет
-    no_upload_ru: "dg.why.inRu", excluded: "dg.why.off", no_target: "dg.why.nopt", no_iperf3: "dg.why.nopt", upload_off: "dg.why.upOff",
+    no_upload_ru: "dg.why.inRu", excluded: "dg.why.off", no_target: "dg.why.nopt", no_iperf3: "dg.why.iperf", upload_off: "dg.why.upOff",
+    points_busy: "dg.why.busy",
     // Т-3312 «Мелочь 2»: пробы идут, окно ещё набирается — «ещё измеряется: N ч из 12», как «Почему итог не выше»
     young: "dg.why.young" };
-  // тест проверки без значения в «Истории»: не измеряли по плану (выключили при запуске, не входит в проверку, в России не
-  // меряется) — причина словами (владелец 29.10, D-144); сбой замера — «не измерено», как было
-  const PLANNED = ["upload_off", "excluded", "no_upload_ru"];
-  const nmText = (x) => (x && PLANNED.indexOf(x.why) >= 0 ? t(WHY[x.why]) : t("dg.nm"));
+  // В истории показываем причину именно этого замера, даже если следующая проверка уже прошла.
+  const nmText = (x) => (x && Object.prototype.hasOwnProperty.call(WHY, x.why) ? t(WHY[x.why]) : t("dg.nm"));
   const whyShort = (r) => (r.cur === null && r.why
     ? (r.young ? t("dg.why.youngH", { have: String(r.young.have), need: String(r.young.need) }) : t(WHY[r.why])) : "");
   const rowTitle = (r, m, sm, need) => (r.cur === null && r.whyText ? r.whyText + ". " : "") + markText(r, m, sm, need);
@@ -1115,7 +1260,8 @@
     const share = U.btn(t("dg.share"), "tertiary", () => openShare(), { md: true, icon: "arrow-up-from-line", tip: t("dg.shareTip"), cls: phone() ? "kk-mbtn" : "" });
     const lastBtn = sm.last_id ? el("button", { type: "button", class: "gx-chk__last", "aria-expanded": String(N.lastOn) }, t("dg.lastBtn"), K.icon("chevron-down", 14)) : null;
     if (lastBtn) lastBtn.addEventListener("click", () => toggleLast(sm));
-    bottom.push(el("div", { class: "gx-chk__btns" }, go, share, lastBtn), N.lastOn && sm.last_id ? lastBox(sm) : null);
+    if (readOnly) bottom.push(el("span", { class: "gx-hint", text: t("tg.benchWeb") }));
+    bottom.push(el("div", { class: "gx-chk__btns" }, readOnly ? null : go, readOnly ? null : share, lastBtn), N.lastOn && sm.last_id ? lastBox(sm) : null);
     // следующая проверка · расписание — ссылкой в «Настройки › Проверка сервера» (круг 1 Т1: своего адреса у него больше нет)
     const nx = nextText(sm), off = nx === t("dg.schedOff");
     bottom.push(el("span", { class: "gx-chk__u kb-ck__next" }, nx && !off ? nx + " · " : "",
@@ -1126,6 +1272,7 @@
   // pages/diag-share.js, грузится при первом нажатии; данные окна — только GET /api/host/share. «Проверить сейчас» из
   // окна (годной проверки нет) — то же окно цены, что у кнопки
   function openShare() {
+    if (readOnly) return K.toast(t("tg.benchWeb"), "", "info");
     return K.loadScript("pages/diag-share.js").then(() => {
       if (window.KaskadShare && window.KaskadShare.open) window.KaskadShare.open(K, { onCheck: () => openCost() });
     }, (e) => K.toast(t("dg.sh.loadFailed"), (e && e.message) || "", "danger"));
@@ -1194,12 +1341,14 @@
     if (isNum(m.rtt)) out.push([t("dg.tip.rtt"), fv(m.rtt) + ms + (isNum(m.rtt_p90) ? " · " + t("dg.tip.p90", { v: fv(m.rtt_p90) + ms }) : "")]);
     if (isNum(m.loss)) out.push([t("dg.tip.loss"), fv(m.loss) + "%" + (isNum(m.loss_peak) ? " · " + t("dg.tip.peak", { v: fv(m.loss_peak) + "%" }) : "")]);
     if (isNum(m.jit)) out.push([t("dg.tip.jit"), fv(m.jit) + ms]);
-    if (isNum(m.off)) out.push([t("dg.tip.off"), t("dg.min", { n: K.fmtInt(m.off) })]);
+    if (isNum(m.off) && m.off > 0) out.push([t("dg.tip.off"), t("dg.min", { n: K.fmtInt(m.off) })]);
     (Array.isArray(d.checks) ? d.checks : []).forEach((c) => {
       if (!c) return;
       const k = t(MODE[c.mode] || "dg.quick") + " " + (c.hhmm || "");
+      if (c.status === "cancelled") return out.push([k, t("dg.flag.cancelled")]);
       if (c.status === "skipped") return out.push([k, t("dg.tip.skip")]);
       if (c.status !== "ok" && c.status !== "partial") return out.push([k, t("dg.tip.fail")]);
+      if (c.status === "partial") out.push([k, c.why_text || t("dg.flag.partial")]);
       const bits = [isNum(c.down) ? t("dg.tip.down", { v: fv(c.down) }) : "", isNum(c.up) ? t("dg.tip.up", { v: fv(c.up) }) : ""].filter(Boolean);
       out.push([k, bits.length ? [bits.join(" · ") + "\u00a0", el("span", { class: "gx-nw", text: t("dg.u.mbps") })] : "—"]);
     });
@@ -1209,20 +1358,36 @@
     let wd = "";
     try { wd = new Intl.DateTimeFormat(LOC(), { timeZone: "UTC", weekday: "long" }).format(new Date(d.day + "T12:00:00Z")); } catch (e) { wd = ""; }
     const kids = [el("div", { class: "gx-daytip__d" }, el("i", { class: DICO[d.color] || "is-none", "aria-hidden": "true" }), el("span", { text: dateWord(d.day) + (wd ? ", " + wd : "") }),
+      o && o.close && K.apeButton ? K.apeButton("history") : null,
       o && o.close ? U.btn("", "ghost", o.close, { icon: "xmark", tip: t("dg.close"), cls: "gx-daytip__x" }) : null),
-      el("div", { class: "gx-daytip__r", text: d.reason && d.reason.msg ? String(d.reason.msg) : t(d.color === "grey" ? "dg.tip.none" : "dg.tip.even") })];
+      el("div", { class: "gx-daytip__r", text: d.reason && d.reason.msg ? String(d.reason.msg) : t(d.color === "grey" ? "dg.tip.none" : d.partial ? "dg.tip.short" : d.incomplete ? "dg.c.partial" : "dg.tip.even") })];
     const rows = tipRows(d);
     if (rows.length) kids.push(el("div", { class: "gx-daytip__m" }, rows.map((x) => [el("span", { class: "gx-daytip__k", text: x[0] }), el("span", null, x[1])]).flat()));
-    if (o && o.close && d.test) kids.push(el("div", { class: "gx-daytip__a" }, U.btn(t("dg.dayHist"), "link", () => { o.close(); K.goNav(ID, { tab: "history", focus: d.day }); })));
+    // Monitoring can raise an alert on a day without a scheduled benchmark.
+    const details = d.test || d.color === "yellow" || d.color === "red" || (d.checks || []).length;
+    if (o && o.close && details) kids.push(el("div", { class: "gx-daytip__a" }, U.btn(t("dg.dayHist"), "link", () => { o.close(); K.goNav(ID, { tab: "history", focus: d.day }); })));
     return kids;
   }
   function stripCard(doc) {
-    const days = (doc.days || []).filter((d) => d && /^\d{4}-\d{2}-\d{2}$/.test(String(d.day))).slice(-30);
+    const days = (doc.days || []).filter((d) => d && /^\d{4}-\d{2}-\d{2}$/.test(String(d.day))).slice(-30).map(displayDay);
     const ph = phone();
     const tip = el("div", { class: "gx-daytip", role: "dialog", hidden: true });
     let pinned = -1, timer = 0, cur = -1, from = null, quiet = false;
     const btns = [];
-    const hide = () => { clearTimeout(timer); pinned = -1; cur = -1; tip.hidden = true; tip.replaceChildren(); btns.forEach((b) => b.setAttribute("aria-pressed", "false")); };
+    const hide = () => {
+      clearTimeout(timer);
+      pinned = cur = -1;
+      if (tip.popover) {
+        if (tip.matches(":popover-open")) tip.hidePopover();
+        tip.popover = null;
+      }
+      tip.hidden = true;
+      tip.replaceChildren();
+      btns.forEach((b) => b.setAttribute("aria-pressed", "false"));
+    };
+    tip.addEventListener("toggle", (ev) => {
+      if (tip.popover && ev.newState === "closed" && !tip.matches(":popover-open")) hide();
+    });
     // Esc и «×» закрывают подсказку (и закреплённую); фокус из неё — обратно на её день (REV-ns-p4b П-1); он вернётся
     // без новой подсказки: quiet глушит показ по фокусу дня
     const shut = () => {
@@ -1245,10 +1410,22 @@
       const d = days[i];
       tip.setAttribute("aria-label", dateWord(d.day));
       tip.className = "gx-daytip" + (pinned >= 0 ? " is-pin" : "") + (ph ? "" : i < 5 ? " gx-daytip--l" : i > days.length - 6 ? " gx-daytip--r" : "");
-      tip.replaceChildren(...tipKids(d, { close: pinned >= 0 ? shut : null }));
+      tip.replaceChildren(...tipKids(d, { close: pinned >= 0 ? shut : null }).filter(Boolean));
       if (!ph) tip.style.setProperty("left", String(Math.round(((i + 0.5) / Math.max(1, days.length)) * 10000) / 100) + "%");
       btns.forEach((b, j) => b.setAttribute("aria-pressed", String(j === pinned)));
       tip.hidden = false;
+      if (pin && tip.isConnected) {
+        tip.scrollTop = 0;
+        const rect = tip.getBoundingClientRect();
+        if (ph || rect.top < (document.getElementById("head")?.getBoundingClientRect().bottom || 0) + 8 ||
+            rect.left < 8 || rect.right > window.innerWidth - 8) {
+          tip.classList.add("is-floating");
+          if (tip.showPopover) {
+            tip.popover = "auto";
+            tip.showPopover();
+          }
+        }
+      }
     }
     tip.addEventListener("mouseenter", () => clearTimeout(timer));
     tip.addEventListener("mouseleave", later);
@@ -1274,11 +1451,11 @@
       });
       btns.push(b);
     });
-    const cnt = { green: 0, yellow: 0, red: 0, grey: 0 };
+    const cnt = { green: 0, partial: 0, yellow: 0, red: 0, grey: 0 };
     days.forEach((d) => { cnt[DCLS[d.color] !== undefined ? d.color : "grey"] += 1; });
-    const sum = t("dg.dSum", { ok: K.fmtInt(cnt.green), warn: K.fmtInt(cnt.yellow), fail: K.fmtInt(cnt.red) }) + (cnt.grey ? " · " + t("dg.dSumNone", { n: K.fmtInt(cnt.grey) }) : "");
+    const sum = t("dg.dSum", { ok: K.fmtInt(cnt.green), partial: K.fmtInt(cnt.partial), warn: K.fmtInt(cnt.yellow), fail: K.fmtInt(cnt.red) }) + (cnt.grey ? " · " + t("dg.dSumNone", { n: K.fmtInt(cnt.grey) }) : "");
     const sw = (cls, key) => el("span", null, el("i", { class: cls || null, "aria-hidden": "true" }), t(key));
-    const legend = ph ? null : el("div", { class: "gx-legend" }, sw("", "dg.c.ok"), sw("is-warn", "dg.c.warn"), sw("is-bad", "dg.c.fail"), sw("is-off", "dg.c.none"),
+    const legend = ph ? null : el("div", { class: "gx-legend" }, sw("", "dg.c.ok"), sw("is-partial", "dg.c.partial"), sw("is-warn", "dg.c.warn"), sw("is-bad", "dg.c.fail"), sw("is-off", "dg.c.none"),
       el("span", { title: t("dg.c.dotTip") }, t("dg.c.dot")));
     const short = (day) => { try { return new Intl.DateTimeFormat(LOC(), { timeZone: "UTC", day: "numeric", month: "short" }).format(new Date(day + "T12:00:00Z")); } catch (e) { return day; } };
     const ax = !days.length ? [] : ph ? [short(days[0].day), t("dg.axToday")]
@@ -1293,6 +1470,7 @@
   // раздел без неё, следующая перерисовка попробует снова
   let spdNode = null, spdLoad = null;
   function speedCard() {
+    if (readOnly) return null;
     if (spdNode) return spdNode;
     if (!spdLoad) {
       spdLoad = K.loadPart("speed").then((pt) => { spdNode = pt.card(); if (tab === "now") draw(); }, (e) => {
@@ -1317,18 +1495,62 @@
     // радар и итог перерисовываются, когда пришёл балл (метка части в compute); колонка — заново из того же ответа
     return K.blk(() => ({ v: OVB.ver(), ph: phone(), on: N.lastOn }), () => { const sp = scoreParts(doc, rows, ms); return OVB.scoreCard({ top: sp.top, bottom: sp.bottom }); }, { cls: "kb-ck-wrap" });
   }
+  function stopLiveProg() {
+    if (N.progTmr) { clearTimeout(N.progTmr); N.progTmr = null; }
+    N.prog = null;
+  }
+  function startLiveProg(mode) {
+    stopLiveProg();
+    N.prog = { mode: mode === "full" ? "full" : "quick", stage: 1 };
+    const step = () => {
+      if (!N.prog || !body) { stopLiveProg(); return; }
+      if (N.prog.stage < 3) {
+        N.prog.stage += 1;
+        if (tab === "now") draw();
+        N.progTmr = setTimeout(step, 1350);
+        if (N.progTmr && typeof N.progTmr.unref === "function") N.progTmr.unref();
+      } else {
+        stopLiveProg();
+        loadScore();
+        if (tab === "now") draw();
+      }
+    };
+    N.progTmr = setTimeout(step, 1100);
+    if (N.progTmr && typeof N.progTmr.unref === "function") N.progTmr.unref();
+  }
+  function benchProgBlock(stage, mode, compact) {
+    const pct = stage <= 1 ? 28 : stage === 2 ? 66 : 94;
+    const stages = [
+      [1, t("dg.progS1")],
+      [2, t("dg.progS2")],
+      [3, t("dg.progS3")],
+    ];
+    const bar = el("progress", { class: "gx-prog", max: "100", value: String(pct) });
+    const steps = el("div", { class: "gx-bench-steps" }, stages.map((st) => {
+      const cls = "gx-bench-step" + (st[0] < stage ? " is-done" : st[0] === stage ? " is-cur" : "");
+      return el("div", { class: cls },
+        el("span", { class: "gx-bench-step__n", text: st[0] < stage ? "✓" : String(st[0]) }),
+        el("span", { class: "gx-bench-step__l", text: st[1] }));
+    }));
+    const headRow = el("div", { class: "gx-bench-live__h" },
+      el("span", { class: "gx-bench-live__t", text: t("dg.progT") + " · " + t(MODE[mode] || "dg.quick") }),
+      compact ? null : U.btn(t("dg.close"), "ghost", () => { stopLiveProg(); draw(); }));
+    return el(compact ? "div" : "section", { class: (compact ? "" : "gx-card ") + "gx-bench-live", role: "status", "aria-live": "polite" },
+      headRow, bar, steps);
+  }
   function nowView() {
     wantOvb();
+    const prog = N.prog ? benchProgBlock(N.prog.stage, N.prog.mode, false) : null;
     if (!N.doc) {
       const st = N.err ? K.Tpl.state("error", { text: N.err.message || "", onRetry: () => loadScore() }) : K.Tpl.state("loading", { rows: 4 });
-      return el("div", { class: "gx-now" }, st, speedCard());
+      return el("div", { class: "gx-now" }, prog, st, speedCard());
     }
     const doc = N.doc, sm = doc.summary || {}, need = needOf(sm);
     const rows = rowsOf(doc), ms = rows.map((r) => markOf(r, need));
     const days = (doc.days || []).filter((d) => d && /^\d{4}-\d{2}-\d{2}$/.test(String(d.day))).slice(-30);
     const links = rows.length ? linkCard(doc, rows, ms, need, days) : null;
     if (links && K0S && K0S.watch) K0S.watch(links);
-    return el("div", { class: "gx-now kb" }, scoreBox(doc, rows, ms), links, el("section", { class: "gx-card", "aria-label": t("dg.ln30") }, stripCard(doc)), speedCard());
+    return el("div", { class: "gx-now kb" }, prog, scoreBox(doc, rows, ms), links, el("section", { class: "gx-card", "aria-label": t("dg.ln30") }, stripCard(doc)), speedCard());
   }
 
   // ── окно цены «Проверить сервер» (gx-cost): цена каждого вида с ключом — чтением GET /api/host/bench/price (ответ 200:
@@ -1346,6 +1568,7 @@
     return bits.join(" · ");
   }
   function openCost(mode0) {
+    if (readOnly) return K.toast(t("tg.benchWeb"), "", "info");
     const C = { mode: mode0 === "full" ? "full" : "quick", price: {}, err: {}, pkgs: null, consent: false, busy: false, msg: null, loading: true, done: false,
       upq: false, up: true, pk3: null, cset: "" };
     const box = el("div", { class: "gx-cost" });
@@ -1372,10 +1595,9 @@
       const ready = !C.loading && !C.busy && !!C.price[C.mode] && !C.err[C.mode] && !C.stop;
       if (C.consent && C.cset !== setOf(cur())) C.consent = false;
       const need = willInstall(cur());
-      if (C.loading) kids.push(K.Tpl.state("loading", { rows: 2 }));
-      else {
-        kids.push(U.radio(TYPES.map((m) => ({ title: t(m === "quick" ? "dg.costQ" : "dg.costF"), desc: t(m === "quick" ? "dg.costQd" : "dg.costFd"),
-          note: C.err[m] || priceText(C.price[m]), on: C.mode === m, dis: !C.price[m] || C.busy, pick: () => { C.mode = m; C.msg = null; paint(); } })), { aria: t("dg.costMode") }));
+      kids.push(U.radio(TYPES.map((m) => ({ title: t(m === "quick" ? "dg.costQ" : "dg.costF"), desc: t(m === "quick" ? "dg.costQd" : "dg.costFd"),
+        note: C.err[m] || priceText(C.price[m]), on: C.mode === m, dis: (!C.loading && !C.price[m]) || C.busy, pick: () => { C.mode = m; C.msg = null; paint(); } })), { aria: t("dg.costMode") }));
+      if (!C.loading) {
         if (C.upq && C.mode === "full") kids.push(U.check([{ title: t("dg.upRu"), desc: t("dg.upRuX"), on: C.up, dis: C.busy, pick: (v) => { C.up = !!v; paint(); } }]));
         const p = cur();
         if (willInstall(p)) {
@@ -1393,9 +1615,10 @@
           kids.push(U.al("", t("dg.pkgNone", { pkgs: p.missing.join(", ") }), ""));
         }
       }
+      if (C.busy) kids.push(benchProgBlock(1, C.mode, true));
       if (C.msg) kids.push(U.al(C.msg.tone, C.msg.title, C.msg.text));
       if (need && !C.consent && ready) kids.push(el("p", { class: "gx-cost__why", text: t("dg.consentWhy") }));   // почему «Проверить» выключена
-      box.replaceChildren(...kids);
+      box.replaceChildren(...kids.filter(Boolean));
       const go = U.btn(t("dg.costGo"), "primary", () => run(need ? true : null), { md: true, dis: !ready || (need && !C.consent) });
       const foot = [U.btn(t("dg.costNo"), "ghost", () => dlg.close(null), { md: true }), go];
       dlg.setFoot(foot);
@@ -1453,6 +1676,8 @@
       return start(b).then((r) => {
         C.busy = false;
         dlg.close(true);
+        startLiveProg(m);
+        if (tab === "now") draw();
         K.toast(t("dg.costStarted"), t("dg.costStartedX", { n: K.fmtInt((r && r.price && r.price.max_min) || C.price[m].max_min || 0) }), "success");
         loadScore();
         loadDoc();
@@ -1479,7 +1704,9 @@
     const day = n.focus && /^\d{4}-\d{2}-\d{2}$/.test(n.focus) ? n.focus : null;
     if (day) tab = "history";
     if (day === H.day || (!day && tab !== "history")) return false;
-    H.day = day;
+    H.day = day; H.dayInfo = null; H.dayError = false; H.daySeq += 1;
+    H.detail = H.det = H.cv = null; H.cmp = false; H.picked = [];
+    if (day) { H.filter = "all"; H.by = ""; H.skips = true; }
     return true;
   }
   K.page(ID, {
@@ -1515,8 +1742,9 @@
       box.append(el("div", { class: "gx-diag gx-diag--sched" }, head, body));
       draw();
       loadDoc();
+      loadNicDrops();
     },
     // «Последняя проверка» раскрыта только пока раздел открыт
-    leave() { SCHED = false; root = null; head = null; body = null; N.lastOn = false; N.last = null; N.lastErr = null; N.seq += 1; },
+    leave() { stopLiveProg(); H.daySeq += 1; H.dayInfo = null; H.dayError = false; H.day = null; SCHED = false; root = null; head = null; body = null; N.lastOn = false; N.last = null; N.lastErr = null; N.seq += 1; },
   });
 })();

@@ -64,6 +64,50 @@ class VlessCase(RealAdapterCase):
 
 
 class LifeTest(VlessCase):
+    def test_ip_limit_enables_online_stats_only_while_configured(self):
+        from kaskad.gw import collect, limits
+        self.enabled_world()
+        self.ok("gw", "inbound", "install", "vless")
+        self.ok("gw", "user", "add", "Мама")
+        self.add_device()
+        self.assertNotIn("statsUserOnline", self.cfg()["policy"]["levels"]["0"])
+        old = collect.fingerprint(state.load(), {}, [])
+        limits.set_user_limits("Мама", {"max_ips": 1})
+        self.assertNotEqual(old, collect.fingerprint(state.load(), {}, []))
+        self.ok("gw", "apply")
+        self.assertTrue(self.cfg()["policy"]["levels"]["0"]["statsUserOnline"])
+        self.assertEqual(self.cfg()["log"]["access"], "none")
+        limits.set_user_limits("Мама", {"max_ips": None})
+        self.assertEqual(old, collect.fingerprint(state.load(), {}, []))
+        self.ok("gw", "apply")
+        self.assertNotIn("statsUserOnline", self.cfg()["policy"]["levels"]["0"])
+
+    def test_new_install_issues_safari(self):
+        self.enabled_world()
+        self.ok("gw", "inbound", "install", "vless")
+        self.ok("gw", "user", "add", "Мама")
+        device = self.add_device()
+        self.assertEqual(self.rec()["fp"], "safari")
+        self.assertEqual(self._issued_fp(device), "safari")
+
+    def test_reinstall_legacy_inbound_keeps_chrome(self):
+        self.enabled_world()
+        self.ok("gw", "inbound", "install", "vless")
+        self.ok("gw", "user", "add", "Мама")
+        device = self.add_device()
+        with state.transaction() as st:
+            st["gateway"]["inbounds"]["vless"].pop("fp")  # older installations implicitly used Chrome
+        self.assertEqual(self._issued_fp(device), "chrome")
+        self.ok("gw", "inbound", "uninstall", "vless")
+        self.ok("gw", "inbound", "install", "vless")
+        self.assertEqual(self.rec()["fp"], "chrome")
+        self.assertEqual(self._issued_fp(device), "chrome")
+
+    def _issued_fp(self, device):
+        doc = ops.issue(self.w.runner, device["id"], inbound="vless", mark=False)
+        link = next(item["body"] for item in doc["items"] if item["format"] == "link")
+        return parse_qs(urlsplit(link).query)["fp"][0]
+
     def test_the_whole_life_of_a_vless_device(self):
         self.assertNotIsInstance(registry.get("vless"), base.DummyInbound)
         self.enabled_world()                                   # pool VLESS + AWG; the forward F443 holds 443/tcp
@@ -74,7 +118,7 @@ class LifeTest(VlessCase):
         self.assertTrue(any("443/tcp занят" in n and "взял 8443" in n for n in doc["notes"]), doc["notes"])
         self.assertTrue(any("маскировка — www.microsoft.com" in n for n in doc["notes"]), doc["notes"])
         self.assertEqual((rec["sni"], rec["dest"], rec["mask"], rec["fp"]),
-                         ("www.microsoft.com", "www.microsoft.com:443", "list", "chrome"))
+                         ("www.microsoft.com", "www.microsoft.com:443", "list", "safari"))
         self.assertTrue(rec["mask_check"]["ok"])
         sec = secrets.load()
         self.assertEqual(rec["pub"], vin.public_of(sec["vless.server.private"]))

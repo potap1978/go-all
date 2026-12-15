@@ -99,8 +99,10 @@ class ChromeServerTest(unittest.TestCase):
             try:
                 with socket.create_connection(srv.server_address, timeout=10) as s:
                     s.sendall(b"GET / HTTP/1.0\r\n\r\n")
-                    if b" 200 " not in s.recv(100):
-                        bad.append("no 200")
+                    # Read through the body: closing after only the headers can break the server's last write.
+                    with s.makefile("rb") as reply:
+                        if b" 200 " not in reply.readline() or not reply.read().endswith(b"\r\n\r\nok"):
+                            bad.append("incomplete reply")
             except OSError as e:
                 bad.append(type(e).__name__)
         try:
@@ -237,6 +239,7 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(len(short), 12)
         for r in short:
             self.assertTrue(r.get("frame"), self.tag(r))                          # 2 × v19 shown at 4 px, not folded
+            self.assertEqual(r["addrVisible"], ["amode:auto", "amode:domain", "amode:ip"], self.tag(r))
             self.assertRegex(r["parts"] or "", r"Часть [12] из 2", self.tag(r))
             self.assertTrue(r["partsSeen"] and r["frameTop"], self.tag(r))
             self.assertTrue(r["seen"] or r["whole"], self.tag(r))

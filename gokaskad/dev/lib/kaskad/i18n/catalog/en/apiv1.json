@@ -1,0 +1,12 @@
+{
+  "apiv1.err.unauthorized": "A valid Bearer API token is required.",
+  "apiv1.err.insufficient_scope": "Token lacks required scope \"{scope}\".",
+  "apiv1.err.rate_limited": "Too many failed authentication attempts. Try again later.",
+  "apiv1.err.bad_name": "API token name must be 1 to 80 characters long.",
+  "apiv1.err.bad_scopes": "Select at least one valid scope for the API token.",
+  "apiv1.err.bad_expires": "Invalid API token expiration timestamp.",
+  "apiv1.err.token_not_found": "API token \"{id}\" was not found.",
+  "apiv1.err.token_max": "At most {max} API tokens can be issued.",
+  "apiv1.log.token_created": "API v1: created token \"{name}\" ({id}, scopes: {scopes}).",
+  "apiv1.log.token_revoked": "API v1: revoked token \"{name}\" ({id})."
+}

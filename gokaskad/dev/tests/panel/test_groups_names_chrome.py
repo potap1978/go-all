@@ -2,7 +2,7 @@
 owner 14.11, 3.3.7.22 on a 4K screen: «K3_FI_itgar_3_1 · AmneziaWG …» cut, the table 850 px of 2000, browser zoom-out
 and the panel «A A A» gave the names no room — the exit and node columns were capped at 24rem since 1237cfef).
 Scene ?ge=long: names without spaces, Cyrillic with signs and a flag, ~100 chars. The name column is as wide as the
-longest name (no holes), the table grows up to the whole block; when it is still too narrow a name wraps to two lines
+longest name (no holes). Since 3.4 the table fills the block and the node column takes the spare space; when it is still too narrow a name wraps to two lines
 and keeps its full text in the title; zoom-out and a smaller text give the names more room."""
 
 import functools
@@ -62,7 +62,9 @@ class GroupsNamesChromeTest(unittest.TestCase):
                 m = self.r[v]
                 self.assertEqual(self.cut(v), [])
                 self.assertLessEqual(m["col"], m["need"] + 3, m)
-        self.assertLess(self.r["ge1"]["table"], 0.5 * self.r["ge1"]["avail"])
+        # 3.4, решение владельца 11.12. Таблица до правой границы даже при коротких именах.
+        for k in ("ge1", "ru"):
+            self.assertAlmostEqual(self.r[k]["table"], self.r[k]["avail"], delta=1, msg=k)
 
     def test_the_table_takes_the_whole_block_before_a_name_is_cut(self):
         """The name column holds the longest name up to 30rem (review 3.3.7.23), or the table is as wide as the block."""
@@ -114,15 +116,20 @@ class GroupsNamesChromeTest(unittest.TestCase):
         self.assertGreater(b["col"] / b["rem"], a["col"] / a["rem"] + 1.5, (a["col"], a["rem"], b["col"], b["rem"]))
         self.assertLessEqual(len(self.cut("w1600s")), len(self.cut("w1600")))
 
-    def test_stream_reveal_widens_the_node_column_and_hiding_shrinks_it(self):
-        """Stream mode: the «Нода» column is as wide as the mask; the eye shows the IPv6 of a node — the column grows
-        to hold it with the eye, hidden again — back to the mask (no hole)."""
+    def test_stream_reveal_fits_and_keeps_the_actions_in_place(self):
+        """На 2560 у «Ноды» есть запас. Адрес и глаз помещаются без сдвига правых колонок,
+        при повторном скрытии размер содержимого возвращается к исходному."""
         v = self.r["reveal"]
         self.assertEqual(v["shown"]["value"], "2001:db8:9::3")
-        self.assertLessEqual(v["before"]["col"], v["before"]["need"] + 3, v)
-        self.assertGreaterEqual(v["shown"]["col"], v["shown"]["text"] - 1, v)
-        self.assertGreater(v["shown"]["col"], v["before"]["col"], v)
-        self.assertLessEqual(v["after"]["col"], v["after"]["need"] + 3, v)
+        self.assertGreater(v["shown"]["need"], v["before"]["need"], v)
+        self.assertGreaterEqual(v["shown"]["cell"], v["shown"]["text"] - 1, v)
+        self.assertAlmostEqual(v["after"]["need"], v["before"]["need"], delta=1, msg=v)
+        self.assertGreater(v["before"]["col"], v["shown"]["need"], v)
+        for state in v.values():
+            self.assertGreaterEqual(state["col"], state["need"] - 1, v)
+            self.assertAlmostEqual(state["col"], v["before"]["col"], delta=1, msg=v)
+            self.assertAlmostEqual(state["actions"], v["before"]["actions"], delta=1, msg=v)
+            self.assertLessEqual(abs(state["rightGap"]), 1, v)
 
     def test_no_page_scroll_no_errors(self):
         for v in ("w3840", "w2560", "w1440", "w1280", "w1100", "w390"):

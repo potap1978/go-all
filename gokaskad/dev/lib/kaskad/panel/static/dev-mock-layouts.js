@@ -45,7 +45,12 @@
   var NODE_OF = { 'e-41a19b9cbe': { id: 'n-4a5b6c7d', name: 'Австрия', host: '192.0.2.40', tags: ['AT'] },
     'e-7c2d8e0f13': { id: 'n-5b6c7d8e', name: '', host: '192.0.2.41', tags: [] }, 'e-9aa1b2c3d4': { id: 'n-6c7d8e9f', name: '', host: '2001:db8:7::1', tags: [] } };
   function withNodes(doc) {
-    if ((scene === 'v6x' || scene === 'v6p') && doc && Array.isArray(doc.exits)) doc.exits.forEach(function (e) { if (NODE_OF[e.id] && !e.node) e.node = NODE_OF[e.id]; });
+    if ((scene === 'v6x' || scene === 'v6p') && doc && Array.isArray(doc.exits)) {
+      doc.exits.forEach(function (e) {
+        if (NODE_OF[e.id] && !e.node) e.node = NODE_OF[e.id];
+        if (!e.ip || e.ip === 'name') e.ip = V6X[e.id] ? 'v6' : 'v4';
+      });
+    }
     return doc;
   }
   function read(path) { return base(path, { method: 'GET', headers: { Accept: 'application/json' } }).then(function (r) { return r.json(); }).then(withNodes); }
@@ -150,9 +155,65 @@
     return scene === 'own' || scene === 'v6' || scene === 'v6x' || scene === 'v6p' || scene === 'empty' || scene === 'notes';
   }
   M.fetch = function (url, init) {
-    var u = new URL(url, location.href), path = u.pathname, method = ((init && init.method) || 'GET').toUpperCase();
-    if (method === 'GET' && path === '/api/gw/exits' && (scene === 'v6x' || scene === 'v6p')) {
-      return base(url, init).then(function (r) { return r.json().then(function (doc) { return json(r.status, withNodes(doc)); }); });
+    var u = new URL(url, location.href), path = u.pathname.replace(/^.*?\/api\//, '/api/'), method = ((init && init.method) || 'GET').toUpperCase();
+    if (method === 'GET' && path === '/api/gw/media') {
+      return json(200, { ok: true, stage: u.searchParams.get('stage') || 'exits',
+        schemes: [{ id: 'tiers', stage: 'exits' }, { id: 'balancer', stage: 'exits' }], clips: [] });
+    }
+    var me = /^\/api\/gw\/exits\/(e-[0-9a-f]{10})\/edit$/.exec(path);
+    if (me && method === 'PUT') {
+      var eb0 = body(init), dry0 = u.searchParams.get('dry') === '1', eid0 = me[1];
+      if (!eb0.host && !eb0.port && !eb0.raw_key) return fail(400, EN() ? 'Specify host, port or raw_key.' : 'Укажите адрес, порт или ключ.', 'field', { field: 'host' });
+      var newHost = eb0.host ? (eb0.port ? eb0.host + ':' + eb0.port : eb0.host + ':443') : (eb0.port ? '203.0.113.10:' + eb0.port : 'edited.example.com:443');
+      if (dry0) return json(200, { ok: true, dry: true, id: eid0, old_id: eid0, changed: true, host: newHost, group: 'main', tier: 't1', rev: db().policyRev, moves: { total: 0, by_group: {}, devices: [] }, warnings: [] });
+      db().policyRev += 1;
+      return json(200, { ok: true, id: eid0, old_id: eid0, changed: true, host: newHost, group: 'main', tier: 't1', rev: db().policyRev, moves: { total: 0, by_group: {}, devices: [] }, warnings: [] });
+    }
+    var mm = /^\/api\/gw\/exits\/(e-[0-9a-f]{10})\/move$/.exec(path);
+    if (mm && method === 'POST') {
+      var mb0 = body(init), dryM = u.searchParams.get('dry') === '1';
+      if (!mb0.group && mb0.tier) {
+        var eidM = mm[1], pdM = polDb();
+        var grpM = pdM ? pdM.groups.filter(function (gg) { return gg.tiers.some(function (t) { return t.exits.indexOf(eidM) >= 0; }); })[0] : null;
+        if (!grpM) return fail(404, EN() ? 'Exit not found.' : 'Выход не найден.', 'gone', { gone: true, exit: eidM });
+        var targetTid = mb0.tier === 'new' ? 't' + (grpM.tiers.length + 1) : String(mb0.tier);
+        if (dryM) return json(200, { ok: true, dry: true, group: grpM.id, tier: targetTid, rev: db().policyRev, moves: { total: 0, by_group: {}, devices: [] }, warnings: [] });
+        grpM.tiers.forEach(function (t) { t.exits = t.exits.filter(function (x) { return x !== eidM; }); });
+        var dstT = grpM.tiers.filter(function (t) { return t.id === targetTid; })[0];
+        if (!dstT) { dstT = { id: targetTid, name: '', exits: [], method: 'even', weights: {}, tolerance_ms: 30, tolerance_pct: 20 }; grpM.tiers.push(dstT); }
+        dstT.exits.push(eidM);
+        db().policyRev += 1;
+        return json(200, { ok: true, group: grpM.id, tier: dstT.id, rev: db().policyRev, moves: { total: 0, by_group: {}, devices: [] }, warnings: [] });
+      }
+    }
+    var ms = /^\/api\/gw\/exits\/(e-[0-9a-f]{10})$/.exec(path);
+    if (ms && method === 'PUT') {
+      var sb0 = body(init);
+      if (typeof sb0.mute_notify === 'boolean') {
+        var dryS = u.searchParams.get('dry') === '1', eidS = ms[1], pdS = polDb();
+        if (dryS) return json(200, { ok: true, dry: true, id: eidS, pref: { mute_notify: sb0.mute_notify }, rev: db().policyRev, moves: { total: 0, by_group: {}, devices: [] }, warnings: [] });
+        if (pdS) { pdS.exit_prefs = pdS.exit_prefs || {}; pdS.exit_prefs[eidS] = Object.assign({}, pdS.exit_prefs[eidS] || {}, { mute_notify: sb0.mute_notify }); }
+        db().policyRev += 1;
+        return json(200, { ok: true, id: eidS, pref: { mute_notify: sb0.mute_notify }, rev: db().policyRev, moves: { total: 0, by_group: {}, devices: [] }, warnings: [] });
+      }
+    }
+    if (method === 'GET' && path === '/api/gw/exits') {
+      return base(url, init).then(function (r) { return r.json().then(function (doc) {
+        if (scene === 'v6x' || scene === 'v6p') doc = withNodes(doc);
+        var pdE = polDb(), epE = (pdE && pdE.exit_prefs) || {}, gsE = (pdE && pdE.groups) || [];
+        if (doc && Array.isArray(doc.exits)) {
+          doc.exits.forEach(function (e) {
+            if (e.family === undefined) e.family = e.ip === 'v6' ? 6 : e.ip === 'v4' ? 4 : null;
+            if (e.mute_notify === undefined) e.mute_notify = !!(epE[e.id] && epE[e.id].mute_notify);
+            var gg = gsE.filter(function (x) { return x.id === e.group; })[0];
+            var tt = gg ? gg.tiers.filter(function (x) { return x.id === e.tier; })[0] : null;
+            if (e.checks === undefined) e.checks = gg ? { pace: (gg.checks && gg.checks.pace) || 'smart' } : null;
+            if (e.preset === undefined) e.preset = gg ? gg.preset || 'standard' : null;
+            if (e.balance === undefined) e.balance = tt ? tt.method || 'even' : null;
+          });
+        }
+        return json(r.status, doc);
+      }); });
     }
     if (method === 'GET' && path === '/api/gw/policy') {
       return read('/api/gw/exits').then(function (ex) {
@@ -162,7 +223,10 @@
           if (!doc || !doc.policy) return json(r.status, doc);
           doc.layouts_builtin = builtins(); doc.layouts_max = 12;
           doc.policy.layouts = JSON.parse(JSON.stringify(own()));
-          (doc.policy.groups || []).forEach(function (x) { if (x.layout === undefined) x.layout = null; });
+          (doc.policy.groups || []).forEach(function (x) {
+            if (x.layout === undefined) x.layout = null;
+            if (x.checks && x.checks.pace === undefined) x.checks.pace = 'smart';
+          });
           return json(r.status, doc);
         });
       });

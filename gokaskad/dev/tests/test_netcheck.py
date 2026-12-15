@@ -237,6 +237,30 @@ class NetcheckTest(RootCase):
         self.assertIn("net.ipv4.ip_forward=1", self.read("/etc/sysctl.d/90-kaskad.conf"))
         self.assertIn("NET repair: net.ipv4.ip_forward был 0 — включил", self.log())
 
+    def test_ip6_forward_checked_and_repaired_when_v6_forwards_exist(self):
+        st = self.healthy()
+        st["forwards"].append(state.normalize_forward({
+            "proto": "tcp", "port": 28080, "to": "2001:db8::10", "to_port": 28080, "family": 6,
+        }))
+        state.save(st)
+        self.w.sysctl.values["net.ipv6.conf.all.forwarding"] = "0"
+        with mock.patch.object(nft, "read_live6", return_value={"forwards": {("tcp", 28080): ("2001:db8::10", 28080)},
+                                                                "counters": {"fwd_tcp_28080": {"packets": 0, "bytes": 0}},
+                                                                "chains": ["fwd_pre", "fwd_dnat", "fwd_post", "fwd_filter"],
+                                                                "rules": {"fwd_pre": ["ok"], "fwd_post": ["ok"]}}), \
+             mock.patch.object(nft, "verify", return_value=[]), \
+             mock.patch.object(compat, "available6", return_value=False), \
+             mock.patch.object(nft, "ensure_ip6_forward",
+                               side_effect=lambda _r: (self.w.sysctl.values.__setitem__("net.ipv6.conf.all.forwarding", "1") or True, "")) as m_ens:
+            rep = self.check(False)
+            self.assertIn("ip6_forward", self.kinds(rep))
+            m_ens.assert_not_called()
+            fixed = self.check(True)
+            self.assertIn("ip6_forward", self.kinds(fixed))
+            self.assertTrue([p for p in fixed["problems"] if p["kind"] == "ip6_forward"][0]["repaired"])
+            m_ens.assert_called_once()
+            self.assertEqual(self.w.sysctl.values["net.ipv6.conf.all.forwarding"], "1")
+
     # ── 5. the command ──
     def command_case(self, content, detail):
         self.healthy()

@@ -159,12 +159,12 @@ console.log(JSON.stringify({ t1: shape(box, "t1"), t2: shape(box, "t2"), shown: 
   rowCls: find(box, (x) => cls(x, "kk-eg-exit")).map((x) => x.a.class.split(" ").filter((c) => /^ko-/.test(c)).join(" ")) }));
 """)
         self.assertEqual(out["t1"], [
-            {"h": 'ko-rk=ep.ord.R{"n":1} | ko-why__t=ep.ord.rw.rtt{"ms":"30"}', "n": 2, "ul": "ul.ko-grp__l", "rows": ["k1", "k3", "k4"], "ca": 0, "other": 0},
-            {"h": 'ko-rk ko-rk--2=ep.ord.R{"n":2} | ko-why__t=ep.ord.rw.queue{"n":1}', "n": 2, "ul": "ul.ko-grp__l", "rows": ["k2"], "ca": 0, "other": 0},
+            {"h": 'ko-rk=ep.ord.st.active | ko-why__t=ep.ord.rw.rtt{"ms":"30"}', "n": 2, "ul": "ul.ko-grp__l", "rows": ["k1", "k3", "k4"], "ca": 0, "other": 0},
+            {"h": 'ko-rk ko-rk--2=ep.ord.st.standby | ko-why__t=ep.ord.rw.queue{"n":1}', "n": 2, "ul": "ul.ko-grp__l", "rows": ["k2"], "ca": 0, "other": 0},
             {"h": 'kk-eg-outh=ep.ord.taken{"n":"1"}', "n": 2, "ul": "ul.ko-grp__l", "rows": ["k5"], "ca": 1, "other": 0}])
         self.assertEqual(out["t2"], ["r2"])                                       # рядов у сервера нет — строки уровня
         self.assertEqual(out["shown"], [])
-        self.assertEqual(out["tags"], ['ep.ord.R{"n":1}'] * 3 + ['ep.ord.R{"n":2}', "—"])   # экранному диктору — как было
+        self.assertEqual(out["tags"], ["ep.ord.st.active"] * 3 + ["ep.ord.st.standby", "—"])   # экранному диктору — как было
         self.assertEqual(set(out["rowCls"]), {"", "ko-chip"})                    # ни ko-lab, ни линий ko-in в строках
 
     def test_one_rank_rows_in_the_level_list_out_groups_after_them(self):
@@ -195,7 +195,7 @@ const box = tiersBlock("main");
 console.log(JSON.stringify({ t1: shape(box, "t1"), shown: shown(box) }));
 """)
         self.assertEqual([x if isinstance(x, str) else (x["h"], x["rows"]) for x in out["t1"]], [
-            ('ko-rk=ep.ord.R{"n":1} | ko-why__t=ep.ord.rw.shares', ["k1"]), ('ko-rk ko-rk--2=ep.ord.R{"n":2}', ["k3", "k4"])])
+            ('ko-rk=ep.ord.st.active | ko-why__t=ep.ord.rw.shares', ["k1"]), ('ko-rk ko-rk--2=ep.ord.st.standby', ["k3", "k4"])])
         self.assertEqual(out["shown"], [])
 
     def test_manual_order_has_no_groups_the_place_stays_in_the_row(self):
@@ -222,7 +222,7 @@ const box = tiersBlock("g-0a0b0c");
 console.log(JSON.stringify({ t1: shape(box, "t1"), t2: shape(box, "t2") }));
 """)
         self.assertEqual([x if isinstance(x, str) else (x["h"], x["rows"]) for x in out["t1"]], [
-            ('ko-rk=ep.ord.R{"n":1} | ko-why__t=ep.ord.rw.rtt{"ms":"30"}', ["k1"]), ('ko-rk ko-rk--2=ep.ord.R{"n":2} | ko-why__t=ep.ord.rw.queue{"n":1}', ["k3"]),
+            ('ko-rk=ep.ord.st.active | ko-why__t=ep.ord.rw.rtt{"ms":"30"}', ["k1"]), ('ko-rk ko-rk--2=ep.ord.st.standby | ko-why__t=ep.ord.rw.queue{"n":1}', ["k3"]),
             ('kk-eg-outh=ep.ord.out{"n":"1"}', ["k5"])])
         self.assertEqual(out["t2"], ["k4"])
 
@@ -321,8 +321,8 @@ console.log(JSON.stringify({ sel, arr, menu, one }));
 """)
         self.assertEqual(out["sel"], ['ep.methodName{"n":"ep.tierN{\\"n\\":1}"}', 'ep.methodName{"n":"ep.tierN{\\"n\\":2}"}'])
         self.assertEqual(out["arr"], {"k1": [True, False], "k3": [False, False], "k5": [False, True], "r2": [True, True]})
-        self.assertEqual(out["menu"], ["ep.details", "ep.tierMove", "ep.moveTo", "ep.removeFrom"])
-        self.assertEqual(out["one"], ["ep.details", "ep.moveTo", "ep.removeFrom"])
+        self.assertEqual(out["menu"], ["ep.details", "ep.editExit", "ep.tierMove", "ep.moveTo", "ep.removeFrom"])
+        self.assertEqual(out["one"], ["ep.details", "ep.editExit", "ep.tierMove", "ep.moveTo", "ep.removeFrom"])
 
     def test_move_to_a_level_from_the_row_menu(self):
         """«Перенести в уровень…»: the levels of the group as a list, the current one disabled «сейчас здесь»; «Перенести»
@@ -359,9 +359,9 @@ console.log(JSON.stringify(res));
 """)
         self.assertEqual(out["title"], 'ep.tierMoveTitle{"name":"Ключ 1"}')
         self.assertEqual(out["aria"], "ep.tierMove")
-        self.assertEqual(out["items"], [['ep.tierN{"n":1}', "ep.tierMoveHere", True], ['ep.tierHead{"n":2,"name":"Резерв"}', "ep.exitsN#1", False]])
+        self.assertEqual(out["items"], [['ep.tierN{"n":1}', "ep.tierMoveHere", True], ['ep.tierHead{"n":2,"name":"Резерв"}', "ep.exitsN#1", False], ["ep.tierMoveNew", "ep.tierMoveNewD", False]])
         self.assertEqual((out["off0"], out["stillOff"]), (True, True))     # текущий уровень не выбирается
-        self.assertEqual(out["checked"], ["false", "true"])
+        self.assertEqual(out["checked"], ["false", "true", "false"])
         self.assertEqual((out["on"], out["closed"]), (False, 1))
         self.assertEqual(out["tiers"], [["k3"], ["k2", "k1"]])
         self.assertEqual(out["base"], [["k1", "k3"], ["k2"]])                  # до «Сохранить» — только правка

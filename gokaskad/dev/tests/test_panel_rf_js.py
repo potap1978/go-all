@@ -499,7 +499,7 @@ o.noPlaque = { plaques: plaques(r), meta: t2.split('Meta').length - 1 };
 console.log(JSON.stringify(o));
 """, data)
         self.assertEqual((out["profilePlaques"], out["link"]), (0, True))
-        self.assertEqual(out["go"], [["rules", {"tab": "lists"}]])
+        self.assertEqual(out["go"], [["rules", {"tab": "rules-lists"}]])
         self.assertEqual(out["lists"], {"plaques": 1, "meta": 0, "quiet": True})     # имена — в блоке сервера (BLOCK)
         self.assertEqual(out["noPlaque"], {"plaques": 0, "meta": 1})
 

@@ -197,6 +197,7 @@
   var root = document.documentElement;
   var ap = {};
   try { ap = JSON.parse(localStorage.getItem("kaskad-appearance-v1") || "{}") || {}; } catch (e) { ap = {}; }
+  if (window.KaskadTelegram && window.KaskadTelegram.look) ap = Object.assign({v:3}, window.KaskadTelegram.look);
   var pick = function (v, list, d) { return list.indexOf(v) !== -1 ? v : d; };
   // Тема по умолчанию — тёмная (решение владельца 3.3.2), не из системы. «Вид» до 3.3.2 (v меньше 3) записывал
   // «как в системе» вместе с любой другой правкой — это прежнее умолчание, а не выбор: он становится тёмной (как
@@ -233,4 +234,12 @@
   var sm = null;
   try { sm = localStorage.getItem("kaskad.stream"); } catch (e) { sm = null; }
   if (sm === "1") root.setAttribute("data-stream", "on");
+  // Show a way back even if the main bundle fails before the panel can render an error.
+  if (document.querySelector && typeof window.setTimeout === "function") {
+    root.setAttribute("data-boot", "pending");
+    window.setTimeout(function () {
+      var retry = document.querySelector("#k3Splash a");
+      if (retry) retry.hidden = false;
+    }, 15000);
+  }
 }());

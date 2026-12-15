@@ -28,7 +28,7 @@ def read(rel):
 
 
 def run_node(script):
-    res = subprocess.run(["node", "-e", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    res = subprocess.run(["node", "-"], input=script.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
     if res.returncode != 0:
         raise AssertionError(res.stderr.decode("utf-8", "replace")[-3000:])
     return json.loads(res.stdout.decode("utf-8").strip().splitlines()[-1])
@@ -322,7 +322,7 @@ class NodeRowCodeTest(unittest.TestCase):
         (the add window's codeOf, the panel's row, the wizard's row)."""
         from tests.test_r14_nodes_ui import APP_STUBS, app_parts
         out = run_node(APP_STUBS + app_parts(("c", "ND_DELETING"), ("c", "ndDeleting"), ("c", "ndLabelable"), ("c", "ndWord"),
-                                             ("c", "ndWhy"), ("c", "ndCodeShown"), ("f", "ndSub")) + """
+                                             ("c", "ndWhy"), ("c", "ndCodeShown"), ("c", "ndCanProbe"), ("c", "ND_COMPAT_HEALED"), ("f", "ndSub")) + """
 let CODE = null;
 const U = { al: (k, a, b, o) => { if (k === "danger") CODE = o.code; return {}; }, p: (x) => ({ p: x }), list: () => ({}), chip: (x) => x, kv: () => ({}), btn: () => null, btns: () => ({}) };
 const ndLive = () => ({ rows: [] }), ndBad = () => true, exRowSt = () => ({}), exNameOf = (r) => r.name, exTypeText = () => "", exIpWord = () => "", ndCanAdd = () => false;

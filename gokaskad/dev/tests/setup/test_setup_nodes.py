@@ -258,13 +258,21 @@ class SourceTest(unittest.TestCase):
         used = set(re.findall(r"\bH\.(\w+)\b", win))
         # onRefused — round 16 (Н-138): the panel puts out its header mark of the refused node; the wizard has none (a no-op).
         # delNode — stand r23 §5e: the panel deletes the node record a refusal names; the wizard has none (no button)
-        self.assertEqual(used, {"openDialog", "onClosed", "icon", "isPhone", "groups", "tn", "exits", "fmtDur", "loadExits", "onRefused",
-                                "delNode"})
+        # Only the panel can offer the provider chooser. The installer starts straight on the SSH form.
+        panel_only = {"delNode", "providers", "login", "viewer", "billing", "confirm", "openSsh", "connectAeza",
+                      "ipTerms", "ipReport", "pilotViewed"}
+        common = {"openDialog", "onClosed", "icon", "isPhone", "groups", "tn", "exits", "fmtDur", "loadExits", "onRefused"}
+        self.assertEqual(used, common | panel_only)
+        panel = win[win.index("  const panelHost = "):win.index("  window.KaskadNodeAdd = ")]
+        for k in used:
+            self.assertRegex(panel, r"\b%s:" % k)
+        self.assertIn("W.methods = !!(H.providers && H.login &&", win)
         self.assertIn('typeof H.delNode === "function"', win)    # optional: a host without it gets no button
         wiz = self.read("setup/setup.js")
         host_of = wiz[wiz.index("  function nodeHostOf() {"):wiz.index("  function openNodeWin(")]
-        self.assertNotRegex(host_of, r"\bdelNode:")
-        for k in used - {"openDialog", "icon", "isPhone", "fmtDur", "delNode"}:  # these four — from the kit
+        for k in panel_only:
+            self.assertNotRegex(host_of, r"\b%s:" % k)
+        for k in common - {"openDialog", "icon", "isPhone", "fmtDur"}:  # these four — from the kit
             self.assertRegex(host_of, r"\b%s:" % k)
         api = wiz[wiz.index("  const NODE_API = {"):wiz.index("  let nodeHost = null")]
         self.assertEqual(set(re.findall(r"\n    (\w+):", api)), {"list", "add", "state", "answer", "password", "cancel", "retry"})

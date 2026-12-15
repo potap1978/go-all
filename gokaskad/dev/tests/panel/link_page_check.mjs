@@ -47,6 +47,9 @@ const out = { errors, loads };
 out.page = await js(`({ address: location.pathname + location.search, title: document.querySelector(".kk-lk__t").textContent,
   button: document.querySelector("#kk-link button").textContent, styled: getComputedStyle(document.querySelector(".kk-lk__box")).borderRadius !== "0px",
   errorShown: !document.getElementById("kk-link-err").hidden })`);
+out.options = await js(`Array.from(document.querySelectorAll("select[name=session_ttl] option"), o => o.value)`);
+out.initial = await js(`document.querySelector("select[name=session_ttl]").value`);
+await js(`document.querySelector("select[name=session_ttl]").value = "604800"`);
 if (SHOT) { const s = await cdp("Page.captureScreenshot", { format: "png" }); writeFileSync(SHOT, Buffer.from(s.data, "base64")); }
 await js(`document.querySelector("#kk-link button").click(), true`);
 await sleep(600);                                       // a negative check: nothing may happen in this time
@@ -56,5 +59,6 @@ await mouse("mouseMoved", p[0], p[1], 0); await mouse("mousePressed", p[0], p[1]
 await until(`!document.querySelector("#kk-link") && document.readyState === "complete"`);
 out.after = await js(`location.pathname + location.search`);
 out.session = await js(`fetch("api/session", { credentials: "same-origin" }).then((r) => r.json()).then((j) => ({ auth: j.auth, via: j.via }))`);
+out.remaining = await js(`fetch("api/session").then((r) => r.json()).then((j) => j.expires_in)`);
 console.log(JSON.stringify(out));
 process.exit(0);

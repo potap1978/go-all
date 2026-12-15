@@ -78,4 +78,4 @@ def find_callback(data):
 
 def load():
     """Import the handler modules (they register themselves)."""
-    from . import gateway, handlers_fwd, handlers_main, handlers_tools, share, site    # noqa: F401
+    from . import gateway, handlers_ai, handlers_fwd, handlers_main, handlers_tools, share, site    # noqa: F401

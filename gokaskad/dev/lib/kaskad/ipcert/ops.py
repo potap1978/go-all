@@ -48,23 +48,128 @@ def directory_url(staging):
     return acme.LE_STAGING if staging else acme.LE_PROD
 
 
+def _is_global(ip):
+    try:
+        return bool(ip and ipaddress.ip_address(ip).is_global)
+    except ValueError:
+        return False
+
+
+def _live_public_ip(runner, local, model_ip, stored_ip=None):
+    """Resolve the server's live public IP when ``stored_ip`` (or ``model_ip``) is absent from local interfaces.
+    Returns a normalized global IP string, or None when live detection is unavailable / inconclusive."""
+    if runner is None:
+        return None
+    from ..panel import conf
+    try:
+        bind, det_host = conf.detect_addresses(runner)
+    except KaskadError:
+        bind, det_host = None, None
+    bind_ip = store.norm_ip(bind)
+    det_ip = store.norm_ip(det_host)
+    if _is_global(bind_ip):
+        if local is not None:
+            if model_ip and model_ip in local and _is_global(model_ip):
+                return model_ip
+            if det_ip and det_ip in local and _is_global(det_ip):
+                return det_ip
+        return bind_ip
+    if model_ip and _is_global(model_ip) and model_ip != stored_ip:
+        return model_ip
+    try:
+        from ..gw import net
+        echo_ip, _how = net.detect_host(runner)
+        echo_ip = store.norm_ip(echo_ip)
+        if _is_global(echo_ip):
+            return echo_ip
+    except (KaskadError, OSError, ValueError):
+        pass
+    if det_ip and _is_global(det_ip) and det_ip != stored_ip:
+        return det_ip
+    return None
+
+
 def public_ip(runner):
-    """The address the certificate is for: the host of the open mode / gateway (when it is an IP), else detected."""
+    """The address the certificate is for: the host of the open mode / gateway (when it is a valid current IP),
+    else detected. If ``panel/config.json`` holds a stale IP no longer present on the host while live detection or
+    ``gateway.host`` provides a different global public IP, returns the live IP (read-only; use
+    ``sync_public_ip(runner)`` to persist the update to ``panel/config.json``)."""
     from ..panel import conf
     cfg = conf.load()
+    stored_ip = None
     for v in (cfg["public"].get("cert_host"), cfg["public"].get("host")):
         ip = store.norm_ip(v)
         if ip:
-            return ip
+            stored_ip = ip
+            break
+    model_ip = None
     try:
         from ..gw import model
-        ip = store.norm_ip(model.public_host(state.load()))
-        if ip:
-            return ip
+        model_ip = store.norm_ip(model.public_host(state.load()))
     except KaskadError:
         pass
-    _, host = conf.detect_addresses(runner)
-    return store.norm_ip(host)
+    local = conf.local_ips(runner) if runner is not None else None
+    if stored_ip:
+        if local is not None and stored_ip in local:
+            return stored_ip                                # primary or valid secondary IP still on this host
+        if local is not None or not _is_global(stored_ip) or (model_ip and model_ip != stored_ip):
+            live = _live_public_ip(runner, local, model_ip, stored_ip=stored_ip)
+            if live and live != stored_ip:
+                return live
+        return stored_ip
+    if model_ip:
+        if local is not None and model_ip not in local:
+            live = _live_public_ip(runner, local, model_ip, stored_ip=model_ip)
+            if live and live != model_ip:
+                return live
+        return model_ip
+    bind_cfg = store.norm_ip(conf.public_bind(cfg))
+    if _is_global(bind_cfg) and local is not None and bind_cfg in local:
+        return bind_cfg
+    if runner is None:
+        return bind_cfg if _is_global(bind_cfg) else None
+    try:
+        bind, host = conf.detect_addresses(runner)
+    except KaskadError:
+        if _is_global(bind_cfg):
+            return bind_cfg
+        raise
+    host_ip = store.norm_ip(host)
+    if _is_global(host_ip) and (local is None or host_ip in local):
+        return host_ip
+    det_bind = store.norm_ip(bind)
+    if _is_global(det_bind):
+        return det_bind
+    try:
+        from ..gw import net
+        det, _ = net.detect_host(runner)
+        det = store.norm_ip(det)
+        if _is_global(det):
+            return det
+    except (KaskadError, OSError, ValueError):
+        pass
+    if _is_global(host_ip):
+        return host_ip
+    if _is_global(bind_cfg):
+        return bind_cfg
+    return host_ip or det_bind
+
+
+def sync_public_ip(runner=None):
+    """Detect the current public IP and update stale IP fields in ``panel/config.json`` without clobbering domain
+    hostnames or valid secondary server IPs. Reusable by ``tick()``, ``issue()`` and SSH migration.
+    -> {"ip": str | None, "old_ip": str | None, "changed": bool, "updated": [field, ...]}."""
+    runner = runner or sysrun.default_runner()
+    ip = public_ip(runner)
+    res = {"ip": ip, "old_ip": None, "changed": False, "updated": []}
+    if not _is_global(ip):
+        return res
+    from ..panel import conf
+    local = conf.local_ips(runner)
+    got = conf.sync_public_ip(runner, ip, local=local)
+    if got["changed"]:
+        util.log_tr("ipcert.log.ip_synced", old=got["old_ip"] or "?", ip=ip)
+    return got
 
 
 def check_ip(ip):
@@ -95,7 +200,7 @@ def issue(runner=None, ip=None, staging=False, force=False, progress=None, crypt
     runner = runner or sysrun.default_runner()
     crypto = crypto or kcrypto.Openssl(runner)
     try:
-        ip = check_ip(store.norm_ip(ip) if ip else public_ip(runner))
+        ip = check_ip(store.norm_ip(ip) if ip else sync_public_ip(runner)["ip"])
     except Refusal as e:
         store.note_try(False, e.reason, e.text)
         raise
@@ -228,7 +333,7 @@ def tick(runner=None):
     if not needed():
         return {"ok": True, "action": "none", "why": "not_needed"}
     try:
-        ip = public_ip(runner)
+        ip = sync_public_ip(runner)["ip"]
     except Refusal as e:                            # R-3318a п. 5: the card says why, not «продление не идёт»
         store.note_try(False, e.reason, e.text)
         return {"ok": False, "action": "none", "why": e.text}
@@ -241,6 +346,9 @@ def tick(runner=None):
         return {"ok": True, "action": "none", "why": "valid", "cert": st}
     try:
         res = issue(runner, ip=ip)                  # not «valid»: issued; a pending limit is respected
+        if res.get("issued"):
+            from ..notify import webhooks
+            webhooks.emit_lifecycle("tls.renewed", {"kind": "ip", "not_after": (res.get("cert") or {}).get("not_after")}, wait=True)
         return dict(res, action="renewed")
     except Refusal as e:
         return dict(e.doc, action="failed")
@@ -330,14 +438,17 @@ def heal_timer(runner=None):
 
 def status(runner=None):
     from ..gw import sys as gsys
+    from ..panel import conf
     ip = None
     try:
         ip = public_ip(runner or sysrun.default_runner())
     except KaskadError:
         pass
     doc = store.status(ip)
-    doc.update(ok=True, for_ip=ip, needed=needed(), timer=os.path.exists(gsys.unit_path(TIMER)), timer_state=timer_state(),
-               serving=store.serving_pair(ip) is not None if ip else False, **_panel_view())
+    need = needed()
+    serving = bool(need and ip and store.serving_pair(ip) is not None and conf.ip_cert() is not None)
+    doc.update(ok=True, for_ip=ip, needed=need, timer=os.path.exists(gsys.unit_path(TIMER)), timer_state=timer_state(),
+               serving=serving, **_panel_view())
     return doc
 
 

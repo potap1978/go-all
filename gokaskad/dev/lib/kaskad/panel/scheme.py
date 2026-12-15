@@ -20,9 +20,9 @@ and /etc/kaskad/panel/layout.json (positions — apart from the model, with a ve
            in:<kind>        an installed inbound
            rules:<profile>  rules profile («всё через выход», «Россия напрямую» — WP-R2; until the model has
                             profiles everybody is «всё через выход»)
-           pool, exit:<id>, direct, block   — route targets: the id of a target IS the route's ``via``
-           rug:<gid>        a Russian group (T15 Q6, SPEC-groups §8.4): its keys inside, never a route target;
-                            only on a node that has Russian groups
+           pool, group:<gid>, exit:<id>, direct, block   — route targets whose id is the route's ``via``
+           rug:<gid>        a domestic group. Its keys are rows. The first such group is also the destination
+                            of the main route ``all_ru_group``, independent of the Russian sites rule.
     edges  access      device -> inbound (grant / revoke)
            route       device -> its effective route target through the rules node of its profile;
                        ``data.from`` device | user | default (inherited routes are drawn dashed / dotted)
@@ -32,6 +32,7 @@ and /etc/kaskad/panel/layout.json (positions — apart from the model, with a ve
            ru_via      device -> rug:<gid> — ONLY where the choice acts (``exits.ru_target``: «Россия напрямую»
                        applies to the device and its «Российские сайты» resolve to that group)
            ru_link     rules:ru_direct (row «ru») -> rug:<gid>: the last link of those lines
+           rudirect    rug:<gid> -> direct: if that group has to use its last step, «напрямую»
 
 «Применить» takes intents ``grant {device, kind}``, ``revoke {device, kind}``, ``route {device|user|default,
 via, fail?}``, ``rules {device|user, profile}``, ``ru_via {device|user, via: inherit|direct|<gid>}`` and runs them IN ORDER on one copy of the state with the core's
@@ -522,8 +523,7 @@ def _exit_name(st, eid, pool):
 def _now(st, device, pool, alive, enabled=None, inbound=None, decision=None):
     """Where the traffic of a device goes NOW — ``exits.now_of``, the same answer as «Куда пойдёт трафик?» (Н-1): the
     path goes through ``inbound`` (one of the device's enabled ones — «Через» of trace), else through its first enabled
-    inbound (as trace does without a choice); through SOCKS5 or VLESS xray picks among every live exit («any» — pinned
-    to none), through the kernel the pool is the hash of the device (an exit, or the balancer of the VLESS exits).
+    inbound (as trace does without a choice). Kernel and xray share the pin unless the group balances by connection.
     ``decision`` — the decision of the collector, one per request (``exits.decision``: «в запасе», «ухудшен», the quota —
     as gw_route and trace see them, REV-s1-t4 С2); None — the form before stage 1 (``alive``).
     -> {"target", "exit", "balancer": False|"xray"|"any", "exits", "inbound", "why"}."""
@@ -538,9 +538,9 @@ def _now(st, device, pool, alive, enabled=None, inbound=None, decision=None):
     else:
         n = exits.now_of(st, device, pool, alive, socks=inbound in trace.XRAY_IN)
     route = n["route"]
-    fall = tr("panel.scheme.direct") if route.get("fail") == "direct" else tr("panel.scheme.block")
-    # F1 (FIND-scheme 14.11): the foreign group of a route «group:<gid>» — the scheme draws the device through its card
-    gname = _group_name(st, decision, n.get("group")) if str(route.get("via") or "").startswith(GROUP_NODE) else None
+    fall = tr("panel.scheme.direct") if n["target"] == "direct" else tr("panel.scheme.block")
+    grouped = route["via"] == model.ALL_RU_GROUP or route["via"].startswith(GROUP_NODE)
+    gname = _group_name(st, decision, n.get("group")) if grouped else None
     out = {"target": n["target"], "exit": n["exit"], "balancer": n["balancer"], "exits": list(n["exits"]),
            "inbound": inbound, "group": n.get("group")}
     if n["balancer"] == "any":
@@ -559,6 +559,8 @@ def _now(st, device, pool, alive, enabled=None, inbound=None, decision=None):
         out["why"] = tr("panel.scheme.whyRoute", via=tr("panel.scheme." + route["via"]))
     elif n["dead"]:
         out["why"] = tr("panel.scheme.whyDead", name=_exit_name(st, n["dead"][0], pool), fall=fall)
+    elif route["via"] == model.ALL_RU_GROUP and not gname:
+        out["why"] = tr("panel.scheme.noDomestic")
     elif gname:                              # not «в пуле»: the device is on another group (F1, G4)
         out["why"] = tr("panel.scheme.whyNoAliveGroup", name=gname, fall=fall)
     else:
@@ -574,9 +576,7 @@ def _group_name(st, dec, gid):
 
 
 def _now_by(st, device, pool, alive, enabled=None, decision=None):
-    """``_now`` for EVERY enabled inbound of the device: {kind: now}. The path through the kernel and through xray differ
-    (an exit by the hash of the device / any live exit), so the scheme takes the answer of the inbound it draws — the
-    one chosen in «Через», or the one the device is online through — from here, never computing the hash itself."""
+    """The server answer for each enabled inbound, including the choice in «Через»."""
     kinds = set(model.enabled_kinds(st)) if enabled is None else enabled
     if not model.device_active(st, device):
         return {}
@@ -640,7 +640,7 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
     """The graph of ``st`` (no commands). ``pool`` — ``pool_exits()``, ``snap`` — the exits
     snapshot, ``layout`` — ``load_layout()``, ``lists_ready`` — the lists are stored, ``ru`` — ``ru_state()`` (what
     «Россия напрямую» does now; without it: «ok» when the lists are stored), ``decision`` — ``exits.decision(st,
-    snap, pool)`` (stage 1, §2.2: «сейчас» of every device by the decision of the collector, as gw_route and trace;
+    snap, pool + ru_pool)`` (stage 1, §2.2: «сейчас» of every device by the decision of the collector, as gw_route and trace;
     None — read here: pins.json). ``ru_pool`` — ``ru_pool_exits()`` (None — read here when there are Russian groups).
 
     The Russian groups (T15 Q6, SPEC-groups §8.4): a node «rug:<gid>» each (its keys inside: they are never a route
@@ -652,7 +652,6 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
     installed = model.installed_kinds(st)
     enabled = set(model.enabled_kinds(st))
     alive = exits.alive_ids(snap)
-    dec = exits.decision(st, snap, pool) if decision is None else decision
     rec_of = snap.get("exits") or {}
     pool_ids = [e["id"] for e in pool]
     supported = profiles_supported()
@@ -671,11 +670,15 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
     rug = ru_groups(st)
     if rug and ru_pool is None:
         ru_pool = ru_pool_exits()
-    # the decision with the Russian keys too (as the collector takes it): where the Russian sites go now
-    ru_dec = exits.decision(st, snap, list(pool) + list(ru_pool or [])) if rug else None
+    # Both route decisions need the domestic keys. They remain inside their group on the canvas.
+    all_exits = list(pool) + list(ru_pool or [])
+    dec = exits.decision(st, snap, all_exits) if decision is None else decision
+    all_ru = model.resolve_all_ru_group(st)
     ru_devices, ru_chosen = {}, {}
 
     def target_id(via):
+        if via == model.ALL_RU_GROUP and all_ru:
+            return RU_NODE + all_ru
         if via.startswith("exit:") and via[5:] not in pool_ids and via[5:] not in ghosts:
             ghosts.append(via[5:])
         return via
@@ -695,7 +698,7 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
             prof, pfrom = profile_of(st, d, u)
             prof_count[prof] = prof_count.get(prof, 0) + 1
             active = model.device_active(st, d)
-            now = _now(st, d, pool, alive, enabled, decision=dec)
+            now = _now(st, d, all_exits, alive, enabled, decision=dec)
             access = [k for k in d.get("access") or [] if isinstance(k, str)]
             via = target_id(eff["via"])
             if active:
@@ -711,7 +714,7 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
                 ru_row["acts"] = _ru_acts(st, d, lists_ready)
                 if rv["via"] != model.RU_VIA_DIRECT:
                     ru_chosen[rv["via"]] = ru_chosen.get(rv["via"], 0) + 1
-                    rt = exits.ru_target(st, d, ru_dec, is_ready=lists_ready) if ru_row["acts"] else None
+                    rt = exits.ru_target(st, d, dec, is_ready=lists_ready) if ru_row["acts"] else None
                     if not (rt and rt.get("group") == rv["via"]):
                         rt = None
                 if rt:
@@ -726,7 +729,7 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
                 "route": _route_or_none(d.get("route")), "rules": _own_profile(d),
                 "effective": {"via": eff["via"], "fail": eff["fail"], "from": eff["from"]},
                 "profile": prof, "profile_from": pfrom, "now": now,
-                "now_by": _now_by(st, d, pool, alive, enabled, dec),
+                "now_by": _now_by(st, d, all_exits, alive, enabled, dec),
                 "suits": _suits(d.get("platform")),
                 "ru_via": _own_ru_via(d), "ru": ru_row,
             })
@@ -882,15 +885,17 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
                                "now_devices": now_counts.get(nid, 0)}})
     ru_by_id = dict((e["id"], e) for e in ru_pool or [])
     for grp in rug:
-        nodes.append(_ru_node(st, grp, ru_by_id, snap, ru_dec, layout, ru_devices, ru_chosen))
+        nodes.append(_ru_node(st, grp, ru_by_id, snap, dec, layout, ru_devices, ru_chosen))
     # the last links of a path: the «rest» row of a profile -> the route's target, or -> the fail policy's
     # target while the exits of the route are dead (every possible one: the client draws those with devices)
     vias = ["pool"] + [n["id"] for n in nodes if n["type"] == "group"] + ["exit:" + i for i in pool_ids] + \
         ["exit:" + i for i in ghosts] + ["direct", "block"]
+    if all_ru or model.ALL_RU_GROUP in counts or droute["via"] == model.ALL_RU_GROUP:
+        vias.append(model.ALL_RU_GROUP)
     for p in [n["data"]["profile"] for n in nodes if n["type"] == "rules"]:
         for via in vias:
             edges.append({"id": "route:%s:%s" % (p, via), "type": "route_link", "source": "rules:" + p,
-                          "sourceHandle": "rest", "target": via, "targetHandle": "in",
+                          "sourceHandle": "rest", "target": target_id(via), "targetHandle": "in",
                           "data": {"profile": p, "via": via}})
             if via not in ("direct", "block"):
                 for fall in ("direct", "block"):
@@ -904,6 +909,9 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
             edges.append({"id": "rulink:" + grp["id"], "type": "ru_link", "source": "rules:" + PROFILE_RU,
                           "sourceHandle": "ru", "target": RU_NODE + grp["id"], "targetHandle": "in",
                           "data": {"group": grp["id"]}})
+            edges.append({"id": "rudirect:" + grp["id"], "type": "rudirect", "source": RU_NODE + grp["id"],
+                          "sourceHandle": "out", "target": "direct", "targetHandle": "in",
+                          "data": {"group": grp["id"]}})
     # every line ends on a card (F1: «group:<gid>» of a person whose own route names a group gone meanwhile — the core
     # falls through, ``model.route_of``; no card, so no line)
     ids = set(n["id"] for n in nodes)
@@ -914,6 +922,7 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
         "layout_version": layout["version"],
         "gateway": {"enabled": model.enabled(st), "engine": st.get("engine") or "", "host": model.public_host(st)},
         "default_route": droute,
+        "all_ru_group": all_ru,
         "profiles": {"supported": supported, "names": names, "titles": dict((p, profile_title(p)) for p in names),
                      "default": dprof, "lists": lists_ready, "ru": dict(ru), "rf": rf,
                      "soon": "" if supported else tr(RULES_SOON)},
@@ -1074,6 +1083,10 @@ def _dev_label(st, d):
 
 
 def _via_text(st, via, pool):
+    if via == model.ALL_RU_GROUP:
+        from ..gw import policy as P
+        group = model.first_ru_group(st)
+        return tr("panel.scheme.domesticNamed", name=P.label(group)) if group else tr("panel.scheme.noDomestic")
     if via in ("pool", "direct", "block"):
         return tr("panel.scheme." + via)
     eid = model.exit_of({"via": via})
@@ -1967,7 +1980,7 @@ def trace_doc(body):
         raise HttpError(400, tr("panel.scheme.traceTooLong"), USAGE)
     st = read_state()
     try:
-        # both files, as ``exits.current`` of the CLI and ``ru_dec`` of the scheme (stand it1 Н-3): without
+        # both files, as ``exits.current`` of the CLI and ``build`` of the scheme (stand it1 Н-3): without
         # upstream-ru.txt the decision saw no live exit of a Russian group and said «с сервера напрямую»
         ctx = trace.context(st, pool=list(pool_exits()) + list(ru_pool_exits()), snap=exits_snapshot())
         return trace.trace(st, who, target, ctx=ctx, inbound=inbound)

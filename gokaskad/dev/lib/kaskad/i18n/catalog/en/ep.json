@@ -89,7 +89,7 @@
  "ep.show.standby_unstable": "on standby: unstable ({n} drop in 15 min), back at {time}|on standby: unstable ({n} drops in 15 min), back at {time}",
  "ep.show.unstable": "unstable · until {time}",
  "ep.warn.group_dup": "A group named «{name}» already exists ({ids})",
- "ep.warn.rtt_mixed": "AWG and xray response times are measured differently — use «× of normal»",
+ "ep.warn.rtt_mixed": "Latency rules require TCP measurements. UDP exits have no TCP measurement.",
  "ep.warn.speed_off": "The speed condition never fires: the speed test of the group is off",
  "ep.warn.tier_dup": "Two levels of the group have the same name: «{name}» (level {other})",
  "ep.warn.weights_unused": "Weights apply only to the «by weight» method"

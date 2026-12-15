@@ -755,6 +755,8 @@ class IperfTest(unittest.TestCase):
                 return procs[-1]
             r = C.iperf_try("up", self.POINT, 10 ** 9, quick, popen=popen, drop=[])
             self.assertEqual((r["value"], r["why"], r.get("end")), (None, why, end), text)
+            if end:
+                self.assertEqual(r["detail"], "first_timeout")
             self.assertTrue(procs[0].terminated)
 
     def test_a_busy_point_that_falls_silent_is_not_the_end(self):
@@ -779,6 +781,13 @@ class IperfTest(unittest.TestCase):
         text = "iperf3: error - the server is busy running a test. try again later\n"
         r = C.iperf_try("up", self.POINT, 10 ** 9, quick, popen=lambda argv, **kw: Silent(text, argv), drop=[])
         self.assertEqual((r["value"], r["why"], r.get("end")), (None, "points_busy", None))
+
+        # The endpoint explicitly refused the control connection, but the process
+        # has not closed its output yet. This is safe to retry, unlike a silent peer.
+        text = "iperf3: error - unable to connect to server: Connection refused\n"
+        r = C.iperf_try("up", self.POINT, 10 ** 9, quick, popen=lambda argv, **kw: Silent(text, argv), drop=[])
+        self.assertEqual((r["value"], r["why"], r.get("end")), (None, "no_target", None))
+        self.assertEqual(r["detail"], "refused")
 
     def test_the_background_is_never_negative(self):
         """REV-ns-b3-3 П-2 (R6): the counters went DOWN between the two samples (an interface came back, a counter
@@ -1473,13 +1482,24 @@ class SideTest(unittest.TestCase):
         self.assertEqual(rows["net_up"]["value"], 100.0)
         self.assertEqual(self.slept, [])
 
+    def test_refused_point_uses_next_inside_original_cap(self):
+        net = Net({("iperf3", "up", "hostkey-msk"): ["no_target"]})
+        rows = by(C.measure("full", self.env(ru=True, iperf=True, have_iperf=True), net))
+        calls = [c for c in net.calls if c[0] == "iperf3"]
+        self.assertEqual([c[2] for c in calls], ["hostkey-msk", "mts-msk"])
+        self.assertEqual(calls[1][3], calls[0][3] - net.nbytes)
+        self.assertEqual(rows["net_up"]["value"], net.default)
+
     def test_a_silent_point_ends_the_direction(self):
         """REV-ns-b3-2 П-3: the point took the connection and is silent — no next point, «точки не ответили»."""
         class Silent(Net):
             def iperf(self, side, t, cap):
-                return dict(Net.iperf(self, side, t, cap), value=None, why="no_target", end=True)
+                return dict(Net.iperf(self, side, t, cap), value=None, why="no_target", end=True, detail="first_timeout")
         net = Silent()
-        rows = by(C.measure("full", self.env(ru=True, iperf=True, have_iperf=True), net))
+        log = []
+        rows = by(C.measure("full", self.env(ru=True, iperf=True, have_iperf=True,
+                                             log=lambda k, **a: log.append((k, a))), net))
+        self.assertIn(("bench_run.log.iperf_first_timeout", dict(attempt=1, test="net_up", target="hostkey-msk")), log)
         self.assertEqual([c[2] for c in net.calls if c[0] == "iperf3"], ["hostkey-msk"])
         self.assertEqual(net.reached, ["hostkey-msk"])
         self.assertEqual(rows["net_up"]["why"], "no_target")

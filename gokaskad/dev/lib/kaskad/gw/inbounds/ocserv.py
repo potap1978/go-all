@@ -105,6 +105,8 @@ def parse_users(text):
             return 0
         out.append({"login": r.get("Username"), "ip": r.get("IPv4") or None,
                     "since": num("raw_connected_at") or None, "rx": num("RX", "raw_rx"), "tx": num("TX", "raw_tx")})
+        if r.get("Remote IP"):
+            out[-1]["remote"] = r["Remote IP"]
     return out
 
 
@@ -481,9 +483,12 @@ class OcservInbound(Inbound):
                 first = (util.read_text(os.path.join(d, n)) or "").split("\n", 1)[0]
                 if first.startswith("# device "):
                     owners[n] = first[len("# device "):].strip()
+            limited = tunnel.ip_limited_devices()
             for u in parse_users(res.out if res.ok else ""):
                 sessions.append({"device": owners.get(u["login"]), "login": u["login"], "ip": u["ip"],
                                  "since": u["since"], "rx": u["rx"], "tx": u["tx"]})
+                if sessions[-1]["device"] in limited and u.get("remote"):
+                    sessions[-1]["remote"] = u["remote"]
         return {"kind": self.kind, "installed": installed, "running": running, "port": port,
                 "sessions": sessions, "units": [UNIT]}
 

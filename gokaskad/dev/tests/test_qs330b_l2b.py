@@ -309,8 +309,8 @@ class ReloadTest(CliGwCase):
                     self.assertIn("--no-reload", ln, "%s: %s" % (fn, ln.strip()))
         ws = body("egress_write_service")
         self.assertNotIn("cat >", ws)                                    # the file only when its text differs
-        self.assertRegex(ws, r'if \[ "\$\(cat "\$f" 2>/dev/null\)" != "\$text" \]; then\n\s+printf .*\n\s+systemctl '
-                             r'daemon-reload\n\s+fi')
+        self.assertRegex(ws, r'if \[ "\$\(cat "\$f" 2>/dev/null\)" != "\$text" \]; then\n\s+k3_write_file .*\n\s+systemctl '
+                             r'daemon-reload \|\| return 1\n\s+fi')
 
 
 def paths_static():

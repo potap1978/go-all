@@ -49,9 +49,10 @@ def _gw(st):
 
 
 def _points(st):
-    """Where ``ru_direct`` is chosen explicitly: {("default",), ("user", id), ("device", id)}. The default of the node
-    counts as chosen when the effective value (``rules_conf``) is ``ru_direct`` — on an updated node that is the
-    default of 3.3.x even without a key."""
+    """Where ``ru_direct`` (or an explicit custom ``action == "direct"`` priority rule) is chosen:
+    {("default",), ("user", id), ("device", id), ("priority", id)}. The default of the node counts as chosen when
+    the effective value (``rules_conf``) is ``ru_direct`` — on an updated node that is the default of 3.3.x even
+    without a key."""
     out = set()
     if model.rules_conf(st)["default"] == RU:
         out.add(("default",))
@@ -60,6 +61,22 @@ def _points(st):
         for o in objs:
             if isinstance(o, dict) and o.get("rules") == RU:
                 out.add((kind, o.get("id")))
+    pbox = _gw(st).get("rules_priority")
+    items = pbox.get("items") if isinstance(pbox, dict) else None
+    if isinstance(items, list):
+        seen_force = False
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            rid = it.get("id")
+            if rid == "force" and it.get("enabled") is not False:
+                seen_force = True
+            if it.get("enabled") is False or it.get("action") != "direct":
+                continue
+            if not it.get("builtin"):
+                out.add(("priority", str(rid or "")))
+            elif rid == "ru" and (it.get("who") not in (None, "", "all") or not seen_force):
+                out.add(("priority", "ru"))
     return out
 
 

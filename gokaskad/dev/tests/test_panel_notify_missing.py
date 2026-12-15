@@ -26,7 +26,7 @@ def read(name):
 def scope():
     js = read("app.js")
     parts = [jsparts.const(js, n) for n in ("isObj", "FIND_NEED", "NOTIFY_KEY", "NOTIFY_KINDS", "nf", "nfKinds", "nfPick",
-                                            "ST_ROWS", "ST_GROUPS", "stRow")]
+                                            "TELEGRAM", "ST_ROWS", "ST_GROUPS", "stRow", "stAccessible")]
     parts += [jsparts.function(js, n) for n in ("notifyLoad", "notifyReset", "stRows")]
     return r"""
 const t = (k) => k, location = { host: "panel" };
@@ -87,7 +87,7 @@ console.log(JSON.stringify(o));
 """)
         self.assertEqual((out["find0"], out["row0"]), (True, True))      # не знаем — показываем
         self.assertEqual((out["find1"], out["row1"], out["refreshed"]), (False, False, True))
-        self.assertEqual(out["others"], 12)                                # остальные строки на месте (UI-A1: + Время, Хранение, Проверка; 3.3.7.15: + Адреса)
+        self.assertEqual(out["others"], 13)                                # остальные строки на месте (3.4: + Интеграции в группе «Связь»)
         self.assertEqual((out["find2"], out["row2"]), (False, False))
         self.assertEqual((out["find3"], out["row3"]), (True, True))
 

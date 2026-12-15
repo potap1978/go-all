@@ -240,10 +240,11 @@ class OrderTest(RecipeCase):
                          (["ugroup"], "Сначала AWG", "no_rows"))
 
     def test_an_own_recipe_of_a_device_of_a_later_version_leaves_the_users(self):
+        # Сн7 (V=2): device own recipe overrides user's recipe
         self.own(rec("hy2"))
         self.edit_state(lambda st: model.get_device(st, self.dev).setdefault("cfg", {}).update(
             sub={"own": rec("wg")}))
-        self.assertEqual(schemes(self.sub())[:1], ["hysteria2"])
+        self.assertEqual(schemes(self.sub())[:1], ["amneziawg"])
 
     def test_the_device_template_over_the_user(self):
         self.own(rec("hy2", "vless"))

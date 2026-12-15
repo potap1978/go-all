@@ -128,15 +128,15 @@ class Release33727Test(unittest.TestCase):
     # ── the version ────────────────────────────────────────────────────────────
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.3.7.28")  # 3.3.7.28 on top (tests/test_33728_release.py)
+        self.assertEqual(kaskad.__version__, "3.4.3")
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
         self.assertRegex(
             self.readme,
-            r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27 и 3\.3\.7\.28\)",
+            r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2 и 3\.4\.3\)",
         )
-        first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){2,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.3.7.28")
+        first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){1,3}) — ").search(self.readme, self.readme.index("### Что нового"))
+        self.assertEqual(first.group(1), "3.4.3")
         self.assertLess(self.readme.index("*In English.* **3.3.7.28 — "), self.readme.index("**3.3.7.27 — "))
         self.assertLess(self.readme.index("**3.3.7.27 — "), self.readme.index("*In English.* **3.3.7.27 — "))
         self.assertLess(self.readme.index("*In English.* **3.3.7.27 — "), self.readme.index("**3.3.7.26 — "))

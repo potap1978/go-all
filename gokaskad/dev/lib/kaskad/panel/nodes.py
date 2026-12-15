@@ -16,8 +16,10 @@
                                                (body="stream"), the password goes to the session through its socket
                                                and the buffer is zeroed — never JSON, never a str in this process
     POST   /api/gw/nodes/add/cancel {sid} | {other: true}   «Отмена» (or the session of another window)
+    POST   /api/gw/nodes/<id>/ip-check {consent:true}  iwtsy TCP probe of the managed node, plus local exit health
     POST   /api/gw/nodes/<id>/retry            «Проверить снова» (flow.retry, the service)
-    POST   /api/gw/nodes/<id>/access           the entries of the panels of the products — once (no-store)
+    POST   /api/gw/nodes/<id>/access           the entries of the panels of the products — once (no-store), and [q18]
+                                               stored 3X-UI access card from 0600 secrets (admin-only, CSRF, no-store)
     DELETE /api/gw/nodes/<id>[?keep_exits=1 | ?mode=purge]   flow.delete: «Убрать из Kaskad» (its exits out of the pool
                                                and off the products unless keep_exits) | «Удалить всё с ноды» (the
                                                rollback by the service; the row says «удаляется», then goes)
@@ -27,15 +29,14 @@
                                                      the pool (profile: goAmnezia Pro awg3|awg2|awg1, Н-92)
     DELETE /api/gw/nodes/<id>/exits/<exit>[?rev=N][&local=1]   manage.exit_del — on the node, then out of the pool;
                                                ``local`` — the person agreed the node is not asked
-    PATCH  /api/gw/nodes/<id> {name?, tags?}   NODE-W5: the name (≤ 40; null or "" — the address) and the tags (≤ 5 of
-                                               ≤ 20) of the node — store.set_label; nothing on the node, nothing applied
+    PATCH  /api/gw/nodes/<id> {name?, tags?, docker_user_lock?}   NODE-W5 labels + [q41] opt-in DOCKER-USER UDP lock
 
 The id of a session never goes into a URL; a foreign or a finished one — 403 ``sid``. The password is refused (409
 ``not_now``) until the session waits for it — after «Совпадает»; the session process checks the same itself."""
 
 from .. import util
 from ..errors import KaskadError
-from ..gw.nodes import flow, manage, sshc, store, web
+from ..gw.nodes import flow, iwtsy, manage, sshc, store, web
 from ..i18n import tr
 from . import api, routes
 from . import lang as weblang
@@ -260,6 +261,31 @@ def _node(req):
         raise HttpError(404, str(e), code="gone", data={"gone": True})
 
 
+def _ip_target(n):
+    if (not n.get("bound") or not n.get("addr4") or not manage.managed(n)
+            or n.get("state") in flow.RUNNING or n.get("state") in ("failed", "refused") or flow.deleting(n)):
+        raise HttpError(409, tr("gw_nodes.web.err.not_now"), code="not_now")
+    return n["addr4"], n["port"], n["id"], n.get("iid")
+
+
+@route("POST", r"/api/gw/nodes/%s/ip-check" % _NID)
+def node_ip_check(req):
+    """Only the stored address and port. No credentials, no change to routes or billing."""
+    data = req.json()
+    if not isinstance(data, dict) or set(data) != {"consent"} or data["consent"] is not True:
+        raise HttpError(400, tr("gw_nodes.web.err.bad_field", field="consent"), code="bad")
+    target = _ip_target(_node(req))
+    host, port, nid, iid = target
+    result = iwtsy.check(host, port, consent=True, node_id=(nid, iid))
+    n = _node(req)
+    if _ip_target(n) != target:
+        raise HttpError(409, tr("gw_nodes.web.err.not_now"), code="not_now")
+    # Other IPv4s and IPv6 on the same VPS must not affect the recommendation.
+    exits = [e for e in n.get("exits") or [] if e.get("addr") == host or
+             (not e.get("addr") and e.get("family") == 4)]
+    return json_response({"ok": True, "result": result, "live": flow.live_of(dict(n, exits=exits))})
+
+
 @route("POST", r"/api/gw/nodes/%s/retry" % _NID)
 def node_retry(req):
     _node(req)
@@ -379,10 +405,9 @@ TAGS_IN_MAX = 32                                    # a list longer than this is
 
 @route("PATCH", r"/api/gw/nodes/%s" % _NID)
 def node_label(req):
-    """NODE-W5 «Переименовать» / «Теги» of the menu «⋯»: a label of the person — written under the lock of the nodes
-    file, the node is not asked, the gateway is not applied (MCP has no such write: only the panel and kaskadctl)."""
+    """NODE-W5 «Переименовать» / «Теги» + [q41] opt-in DOCKER-USER UDP port protection toggle."""
     b = req.json()
-    extra = sorted(k for k in b if k not in ("name", "tags"))
+    extra = sorted(k for k in b if k not in ("name", "tags", "docker_user_lock"))
     if extra or not b:
         raise HttpError(400, tr("gw_nodes.web.err.bad_field", field=util.redact(str(extra[0]))[:24] if extra else "name"),
                         code="bad")
@@ -397,16 +422,31 @@ def node_label(req):
                                  or not all(isinstance(x, str) for x in tags)):
             raise HttpError(400, tr("gw_nodes.web.err.bad_field", field="tags"), code="bad")
         kw["tags"] = tags
-    _node(req)
-    try:
-        n = store.set_label(req.match.group("id"), **kw)          # the refusals in the language of the page (tr)
-    except KaskadError as e:
-        raise routes.core_error(e)
-    finally:
-        api._changed()
-    if n is None:
-        raise HttpError(404, tr("gw_nodes.err.no_node", ref=req.match.group("id")), code="gone", data={"gone": True})
-    return json_response({"ok": True, "node": _row(n)})
+    has_lock = "docker_user_lock" in b
+    if has_lock and not isinstance(b["docker_user_lock"], bool):
+        raise HttpError(400, tr("gw_nodes.web.err.bad_field", field="docker_user_lock"), code="bad")
+    nid = req.match.group("id")
+    n = _node(req)
+    if kw:
+        try:
+            n = store.set_label(nid, **kw)          # the refusals in the language of the page (tr)
+        except KaskadError as e:
+            raise routes.core_error(e)
+        finally:
+            if not has_lock:
+                api._changed()
+        if n is None:
+            raise HttpError(404, tr("gw_nodes.err.no_node", ref=nid), code="gone", data={"gone": True})
+    lock_res = None
+    if has_lock:
+        lock_res = _do(manage.set_docker_user_lock, nid, b["docker_user_lock"])
+        n = store.get(store.load(), nid)
+        if n is None:
+            raise HttpError(404, tr("gw_nodes.err.no_node", ref=nid), code="gone", data={"gone": True})
+    out = {"ok": True, "node": _row(n)}
+    if lock_res is not None:
+        out["docker_user"] = lock_res
+    return json_response(out)
 
 
 class _Shown(flow.Ui):
@@ -417,13 +457,34 @@ class _Shown(flow.Ui):
         self.lines.extend(lines)
 
 
+def _xui_line(xui):
+    return tr("gw_nodes.ui.access", product="3X-UI", url=xui["url"], login=xui["username"], password=xui["password"])
+
+
 @route("POST", r"/api/gw/nodes/%s/access" % _NID)
 def node_access(req):
-    """«Показать доступ» — once (flow.show_access: then install-ack); no-store, never journaled."""
+    """«Показать доступ» — once (flow.show_access: then install-ack) + [q18] stored 3X-UI access card;
+    admin-only, CSRF-protected, Cache-Control: no-store, never journaled."""
+    b = req.json()
+    extra = sorted(k for k in b if k not in ("kind",))
+    if extra:
+        raise HttpError(400, tr("gw_nodes.web.err.bad_field", field=util.redact(str(extra[0]))[:24]), code="bad")
+    kind = b.get("kind")
+    if kind not in (None, "xui", "all"):
+        raise HttpError(400, tr("gw_nodes.web.err.bad_field", field="kind"), code="bad")
     n = _node(req)
+    if kind == "xui":
+        xui = store.get_xui_access(n["id"])
+        return json_response({"ok": True, "shown": bool(xui), "has_xui": bool(xui), "xui": xui,
+                              "lines": [_xui_line(xui)] if xui else [], "lost": False})
     t = _task(n)
     if t is None or t.get("step") != "access":
-        return json_response({"ok": True, "shown": False, "lines": [], "lost": bool(t and t.get("access_lost"))})
+        xui = store.get_xui_access(n["id"])
+        if xui is not None:
+            return json_response({"ok": True, "shown": True, "has_xui": True, "xui": xui,
+                                  "lines": [_xui_line(xui)], "lost": False})
+        return json_response({"ok": True, "shown": False, "has_xui": False, "xui": None, "lines": [],
+                              "lost": bool(t and t.get("access_lost"))})
     ui = _Shown()
     try:
         shown = flow.show_access(t["iid"], ui)
@@ -433,4 +494,5 @@ def node_access(req):
         raise HttpError(409, flow.text(e.code), code=e.code)
     except KaskadError as e:
         raise routes.core_error(e)
-    return json_response({"ok": True, "shown": bool(shown), "lines": ui.lines})
+    xui = store.get_xui_access(n["id"])
+    return json_response({"ok": True, "shown": bool(shown), "has_xui": bool(xui), "xui": xui, "lines": ui.lines})

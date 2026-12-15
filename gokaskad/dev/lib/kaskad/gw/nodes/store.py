@@ -21,7 +21,7 @@ import shutil
 import time
 
 from ... import paths, util
-from ...errors import KaskadError, USAGE
+from ...errors import ConflictError, KaskadError, USAGE
 from ...i18n import tr
 
 SCHEMA = 1
@@ -283,9 +283,14 @@ def node_op(nid, busy):
         os.close(fd)
 
 
-def add_node(node):
+def add_node(node, *, new_only=False):
     with locked():
         doc = load()
+        if new_only and (os.path.lexists(node_dir(node["id"])) or load_task(node["iid"]) is not None
+                         or any(n["id"] == node["id"] or n.get("iid") == node["iid"]
+                                or node["host"] in (n.get("host"), n.get("addr4")) or node["fp"] == n.get("fp")
+                                for n in doc["nodes"])):
+            raise ConflictError(tr("gw_nodes.code.E_NODE_PRESENT", name=node["host"]))
         if len(doc["nodes"]) >= NODES_MAX:
             raise KaskadError(tr("gw_nodes.err.too_many", max=NODES_MAX), code=USAGE)
         doc["nodes"] = [x for x in doc["nodes"] if x["id"] != node["id"]] + [node]
@@ -299,6 +304,7 @@ def drop_node(nid):
         save(doc)
         shutil.rmtree(node_dir(nid), ignore_errors=True)
         shutil.rmtree(ctl_dir(nid), ignore_errors=True)
+    _drop_xui_best_effort(nid)
 
 
 PURGED_MAX = 8                      # Н-78: the last «Удалить всё с ноды» that ended — what went and what stayed on the node
@@ -389,3 +395,141 @@ def owners():
             if isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"]:
                 out.setdefault(e["id"], {"kind": "node", "id": n["id"]})
     return out
+
+
+# ── [q18] 3X-UI access credentials in 0600 secrets.json (never in nodes.json plaintext) ──
+
+def xui_secret_key(nid):
+    if not NID.match(nid or ""):
+        raise KaskadError(tr("gw_nodes.err.bad_id"), code=USAGE)
+    return "node.%s.xui" % nid
+
+
+def _valid_xui(creds):
+    """Validate and normalize a 3X-UI access dict before storing or returning."""
+    if not isinstance(creds, dict):
+        return None
+    url = creds.get("url")
+    username = creds.get("username")
+    password = creds.get("password")
+    panel_port = creds.get("panel_port")
+    web_base_path = creds.get("web_base_path")
+    if not (isinstance(url, str) and 1 <= len(url) <= 512 and "\x00" not in url and "\n" not in url and "\r" not in url):
+        return None
+    if not (url.startswith("https://") or url.startswith("http://")):
+        return None
+    if not (isinstance(username, str) and 1 <= len(username) <= 128 and "\x00" not in username and "\n" not in username and "\r" not in username):
+        return None
+    if not (isinstance(password, str) and 1 <= len(password) <= 512 and "\x00" not in password and "\n" not in password and "\r" not in password):
+        return None
+    if panel_port is not None and (isinstance(panel_port, bool) or not isinstance(panel_port, int) or not 1 <= panel_port <= 65535):
+        return None
+    if web_base_path is not None and (not isinstance(web_base_path, str) or len(web_base_path) > 256
+                                      or "\x00" in web_base_path or "\n" in web_base_path or "\r" in web_base_path):
+        return None
+    return {
+        "url": url,
+        "username": username,
+        "password": password,
+        "panel_port": panel_port,
+        "web_base_path": web_base_path or "/",
+    }
+
+
+@contextlib.contextmanager
+def _secrets_lock():
+    """Serialize writes to /etc/kaskad/secrets.json with kaskad.state.locked() (safe if already held)."""
+    from ... import state
+    if state.held():
+        yield
+        return
+    with state.locked():
+        yield
+
+
+_XUI_CACHE = {"key": None, "ids": frozenset()}
+
+
+def _invalidate_xui_cache():
+    _XUI_CACHE["key"] = None
+    _XUI_CACHE["ids"] = frozenset()
+
+
+def xui_node_ids():
+    """Return frozenset of node IDs that have valid 3X-UI credentials in secrets.json, cached by (path, ino, mtime_ns, size)."""
+    path = paths.secrets_file()
+    try:
+        st = os.stat(path)
+    except OSError:
+        _invalidate_xui_cache()
+        return frozenset()
+    ckey = (path, st.st_ino, st.st_mtime_ns, st.st_size)
+    if _XUI_CACHE["key"] == ckey:
+        return _XUI_CACHE["ids"]
+    from ... import secrets
+    try:
+        vals = secrets.load(path)
+    except Exception:                                # noqa: BLE001 — broken secrets never breaks node reads
+        return frozenset()
+    found = set()
+    for k, v in vals.items():
+        if isinstance(k, str) and k.startswith("node.") and k.endswith(".xui"):
+            nid = k[5:-4]
+            if NID.match(nid) and _valid_xui(v) is not None:
+                found.add(nid)
+    ids = frozenset(found)
+    _XUI_CACHE["key"] = ckey
+    _XUI_CACHE["ids"] = ids
+    return ids
+
+
+def set_xui_access(nid, creds):
+    """Store auto-installed 3X-UI access credentials for ``nid`` in 0600 secrets.json (never in nodes.json)."""
+    key = xui_secret_key(nid)
+    clean = _valid_xui(creds)
+    if clean is None:
+        raise KaskadError(tr("gw_nodes.err.bad_xui_creds"), code=USAGE)
+    from ... import secrets
+    with _secrets_lock():
+        secrets.set(key, clean)
+    _invalidate_xui_cache()
+    return dict(clean)
+
+
+def get_xui_access(nid):
+    """Fetch stored 3X-UI access credentials for ``nid`` from 0600 secrets.json -> dict or None."""
+    key = xui_secret_key(nid)
+    if not os.path.isfile(paths.secrets_file()):
+        return None
+    from ... import secrets
+    try:
+        raw = secrets.get(key)
+    except Exception:                                # noqa: BLE001 — broken/missing secrets never breaks node reads
+        return None
+    return _valid_xui(raw)
+
+
+def has_xui_access(nid):
+    """True when 3X-UI credentials for ``nid`` are present in 0600 secrets.json (stat-cached)."""
+    if not NID.match(nid or ""):
+        return False
+    return nid in xui_node_ids()
+
+
+def _drop_xui_best_effort(nid):
+    if not NID.match(nid or "") or not os.path.isfile(paths.secrets_file()):
+        return False
+    from ... import secrets
+    try:
+        with _secrets_lock():
+            gone = secrets.delete("node.%s.xui" % nid)
+        _invalidate_xui_cache()
+        return gone
+    except Exception:                                # noqa: BLE001 — best effort cleanup on node deletion
+        return False
+
+
+def drop_xui_access(nid):
+    """Remove stored 3X-UI credentials for ``nid`` from secrets.json (no-op if absent)."""
+    xui_secret_key(nid)
+    return _drop_xui_best_effort(nid)

@@ -12,7 +12,7 @@ from unittest import mock
 
 from kaskad import cli, conflicts, i18n, paths, state, sysrun, util
 from kaskad.errors import CONFLICT
-from kaskad.panel import conf, routes
+from kaskad.panel import conf, mini_paths, routes
 from kaskad.site import acme, consumers, model, nginx, ops, panel as site_panel  # routes register on import
 from tests.helpers import RootCase
 from tests.site.sitecase import DOMAIN, SiteCase
@@ -50,6 +50,27 @@ class NginxCase(RootCase):
         self.assertIn(model.fullchain_path(), text)
         self.assertIn(model.privkey_path(), text)
         self.assertNotIn("[::]", text)
+
+    def test_only_static_telegram_assets_have_their_own_request_limit(self):
+        for behind in (None, "/run/kaskad-vless/site.sock"):
+            text = nginx.render(DOMAIN, "app-" + "A" * 86, version="1.24.0", behind=behind)
+            self.assertIn("zone=kaskad_mini_assets:2m rate=20r/s;", text)
+            self.assertEqual(text.count("limit_req zone=kaskad_mini_assets"), 1)
+            root = text.split("location ^~ /p/ {", 1)[1]
+            parent, child = root.split('location ~ "%s" {' % mini_paths.STATIC, 1)
+            self.assertIn("limit_req zone=kaskad_pages burst=40 nodelay;", parent)
+            child = child.split("}", 1)[0]
+            for line in ("limit_req zone=kaskad_mini_assets burst=100 nodelay;", "add_header Strict-Transport-Security",
+                         "proxy_set_header X-Forwarded-Prefix /;", "access_log off;", "error_log /dev/null crit;"):
+                self.assertIn(line, child)
+            self.assertNotIn("X-Frame-Options", child)
+            self.assertIn("add_header X-Frame-Options SAMEORIGIN always;", text)
+        for suffix in ("", "app.js", "ai-dictation.js", "panel/", "panel/k3.css",
+                       "panel/pages/ovb.js", "panel/fonts/onest.woff2", "panel/static/apps/app.png"):
+            self.assertRegex("/p/k3-ai/" + suffix, mini_paths.STATIC)
+        for path in ("/p/k3-ai/api", "/p/k3-ai/panel/api/session", "/p/k3-ai/panel/api/overview",
+                     "/p/k3-ai/panel/api/new.js", "/p/k3-ai/panel/dev-mock.js", "/p/user/app.css", "/api/login"):
+            self.assertNotRegex(path, mini_paths.STATIC)
 
     def test_vhost_listens_on_ipv6_and_rejects_unknown_sni_by_default(self):
         text = nginx.render(DOMAIN, "app-" + "A" * 86,
@@ -601,6 +622,8 @@ class VhostRefreshTest(NginxCase):
             for path in ("api/host/speed/up", "api/host/speed/down"):
                 self.assertIn("location = /%s/%s {" % (self.SECRET, path), added)
             self.assertIn(nginx.SPEED_ZONES, added)
+            self.assertIn("zone=kaskad_mini_assets:2m", added)
+            self.assertIn('location ~ "%s" {' % mini_paths.STATIC, added)
             self.assertNotIn("location ^~", added)                                # ни одного нового общего входа
             self.assertEqual(stat.S_IMODE(os.stat(nginx.vhost_path()).st_mode), 0o600)
 

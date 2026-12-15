@@ -88,6 +88,8 @@ SECRET_KEY = "user.%s.page"                          # secrets.json: the token o
 SECRET_KEY_RE = re.compile(r"^user\.(u-[0-9a-f]{8})\.page$")
 SUB_KEY = "user.%s.sub"                              # secrets.json: the token of the person's subscription for apps
 SUB_KEY_RE = re.compile(r"^user\.(u-[0-9a-f]{8})\.sub$")
+DEV_SUB_KEY = "dev.%s.sub"                           # secrets.json: per-device standalone subscription token (Ф9б / q15)
+DEV_SUB_KEY_RE = re.compile(r"^dev\.(d-[0-9a-f]{8})\.sub$")
 RANDOM_RE = re.compile(r"^[A-Za-z0-9_-]{32}$")       # nonce and grant: 24 random bytes in base64url
 FILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -322,20 +324,18 @@ def page_key(token):
     return hashlib.sha256(token.encode("ascii", "replace")).hexdigest()
 
 
-_tokens_cache = (None, {}, {})      # (the parsed secrets file it was made from, {user id: page}, {user id: sub})
+_tokens_cache = (None, {}, {}, {})  # (parsed secrets doc, {uid: page}, {uid: sub}, {did: dev_sub})
 
 
-def _all_tokens():
-    """({user id: token of the page}, {user id: token of the subscription}) of those that are on. Made from the
-    secrets file the snapshot cache holds and kept until that file changes (a scanner's thousand misses do not parse
-    a thousand secrets each). Read-only."""
+def _load_tokens():
+    """({uid: page}, {uid: sub}, {did: dev_sub}) of those that are on, cached per secrets file snapshot. Read-only."""
     global _tokens_cache
     doc = snapshot.read_json(paths.secrets_file())
     cached = _tokens_cache
     if doc is not None and cached[0] is doc:
-        return cached[1], cached[2]
+        return cached[1], cached[2], cached[3]
     values = doc.get("values") if isinstance(doc, dict) else None
-    pages, subs = {}, {}
+    pages, subs, dev_subs = {}, {}, {}
     if isinstance(values, dict):
         for key, val in values.items():
             if not isinstance(key, str) or not valid_token(val):
@@ -347,18 +347,33 @@ def _all_tokens():
             m = SUB_KEY_RE.match(key)
             if m:
                 subs[m.group(1)] = val
-    _tokens_cache = (doc, pages, subs)
+                continue
+            m = DEV_SUB_KEY_RE.match(key)
+            if m:
+                dev_subs[m.group(1)] = val
+    _tokens_cache = (doc, pages, subs, dev_subs)
+    return pages, subs, dev_subs
+
+
+def _all_tokens():
+    """({user id: token of the page}, {user id: token of the subscription}) of those that are on."""
+    pages, subs, _dev_subs = _load_tokens()
     return pages, subs
 
 
 def _stored_tokens():
     """{user id: token} of the pages that are on."""
-    return _all_tokens()[0]
+    return _load_tokens()[0]
 
 
 def _stored_sub_tokens():
     """{user id: token} of the subscriptions that are on."""
-    return _all_tokens()[1]
+    return _load_tokens()[1]
+
+
+def _stored_dev_sub_tokens():
+    """{device id: token} of the per-device subscriptions that are on."""
+    return _load_tokens()[2]
 
 
 def find_token(token, sub=False):
@@ -375,12 +390,37 @@ def find_token(token, sub=False):
     return found
 
 
+def find_dev_sub_token(token):
+    """Device id of a per-device standalone subscription token (never matches user page/sub tokens), else None.
+    Compares with every stored device subscription token in constant time without early exit."""
+    if not valid_token(token):
+        return None
+    cand = token.encode("ascii")
+    found = None
+    for did, stored in _stored_dev_sub_tokens().items():
+        if hmac.compare_digest(stored.encode("ascii"), cand):
+            found = did
+    return found
+
+
 def _user_by_id(uid):
     st = snapshot.read_json(paths.state())
     for u in model.users(st if isinstance(st, dict) else {}):
         if u.get("id") == uid:
             return u
     return None
+
+
+def _device_and_user(did):
+    st = snapshot.read_json(paths.state())
+    st = st if isinstance(st, dict) else {}
+    dev = model.find_device(st, did)
+    if dev is None:
+        return None, None
+    user = model.find_user(st, dev.get("user"))
+    if user is None:
+        return None, None
+    return dev, user
 
 
 def authorize(req, token=None, sub=False):
@@ -400,6 +440,24 @@ def authorize(req, token=None, sub=False):
     if getattr(req, "listener", None) == "public":
         portoff.mark_port_link()        # someone opens a link of people on the port (one given before 3.3.7.5 too)
     return user
+
+
+def authorize_device_sub(req, token=None):
+    """(device, user) of a per-device subscription token, or (None, None) -> caller returns ``not_found()``.
+    Uses the same IP ban table and constant-time comparison as user subscriptions."""
+    ip = req.client_ip or "-"
+    if GUARDS.banned(ip):
+        return None, None
+    token = token if token is not None else req.match.group("token")
+    did = find_dev_sub_token(token)
+    dev, user = _device_and_user(did) if did else (None, None)
+    if dev is None or user is None:
+        if GUARDS.miss(ip) and GUARDS.ban_log_due():
+            util.log_tr("journal.page.banned", ip=ip, min=int(BAN_SECONDS // 60), n=int(BAN_FAILURES))
+        return None, None
+    if getattr(req, "listener", None) == "public":
+        portoff.mark_port_link()
+    return dev, user
 
 
 # ── the link: panel access, qrencode, the admin functions ───────────────────
@@ -513,11 +571,16 @@ def url(ref):
 
 
 def _prune(sec, st):
-    """Tokens (of pages and subscriptions) of users that are gone leave the file (``gw user del`` removes them too)."""
-    alive = set(u.get("id") for u in model.users(st))
+    """Tokens (of pages, user subscriptions and device subscriptions) of removed users/devices leave the file."""
+    alive_u = set(u.get("id") for u in model.users(st))
+    alive_d = set(d.get("id") for d in model.devices(st))
     for key in list(sec):
         m = SECRET_KEY_RE.match(key) or SUB_KEY_RE.match(key)
-        if m and m.group(1) not in alive:
+        if m and m.group(1) not in alive_u:
+            sec.delete(key)
+            continue
+        m = DEV_SUB_KEY_RE.match(key)
+        if m and m.group(1) not in alive_d:
             sec.delete(key)
 
 
@@ -659,6 +722,9 @@ def admin_sub_doc(ref):
     AmneziaWG and WireGuard — only the apps that read amneziawg://, fix-26-sub). Not in CLI/MCP: ~11 KB of catalog on
     every call."""
     doc = sub_status(ref)
+    # Check whether a public URL is possible before the UI creates a token.
+    # Do not call _link here: it marks a port as used when issuing a link.
+    doc["link_ready"] = bool(doc["public"] and (panel_access()["host"] or model.public_host(state.load())))
     return dict(doc, apps=install_apps.sub_blocks(doc["carries"]))
 
 
@@ -723,6 +789,144 @@ def subs():
         out.append({"user": u["id"], "name": u.get("name", ""), "enabled": on,
                     "devices": len(_sub_devices(st, u["id"])) if on else 0})
     out.sort(key=lambda r: (str(r["name"]).casefold(), r["user"]))
+    return out
+
+
+# ── per-device standalone subscription (Ф9б / q15): admin side ──────────────
+
+def _dev_sub_link(token, st=None):
+    path = "/p/d/%s/sub" % token
+    acc = panel_access()
+    if not acc["public"]:
+        return path, None
+    host = acc["host"] or model.public_host(st if st is not None else (snapshot.read_json(paths.state()) or {}))
+    if not host:
+        return path, None
+    if acc.get("port") not in (None, {"https": 443, "http": 80}.get(acc.get("scheme"), 443)):
+        portoff.mark_port_link()
+    return path, _format_url(acc, host, "d/" + token) + "/sub"
+
+
+def _dev_change(ref, fn):
+    """Under the state lock: ``fn(sec, device)`` mutates secrets; saved; snapshot cache bumped."""
+    with state.locked():
+        st = state.load()
+        d = model.get_device(st, ref)
+        sec = ksecrets.load()
+        out = fn(sec, d)
+        _prune(sec, st)
+        sec.save()
+    snapshot.bump()
+    return d, out
+
+
+def dev_sub_status(ref):
+    """Admin status of a single device's standalone subscription (carries token only when enabled)."""
+    st = state.load()
+    d = model.get_device(st, ref)
+    u = model.find_user(st, d.get("user")) or {"id": d.get("user"), "name": "", "enabled": False}
+    token = _stored_dev_sub_tokens().get(d["id"])
+    acc = panel_access()
+    path, link = _dev_sub_link(token, st) if token else (None, None)
+    user_on = u.get("enabled", True) is not False
+    dev_on = d.get("enabled", True) is not False
+    active = user_on and dev_on
+    devs = [d] if active and (_sub_kinds_of(st, d) or _sub_conf_kinds_of(st, d)) else []
+    empty = "" if devs else tr("panel.userpage.noteSubPaused" if not active else "panel.userpage.noteSubEmpty")
+    qr = qr_status()
+    return {"device": {"id": d["id"], "name": d.get("name") or "", "user": u.get("id"), "enabled": dev_on},
+            "user": {"id": u.get("id"), "name": u.get("name") or "", "enabled": user_on},
+            "enabled": bool(token), "path": path, "url": link, "public": acc["public"],
+            "note": access_note(st) if token else "", "devices": len(devs), "empty_note": empty,
+            "interval": SUB_INTERVAL, "qr": qr["available"], "qr_note": qr["note"],
+            "carries": _sub_carries(st, devs)}
+
+
+def admin_dev_sub_doc(ref):
+    """``dev_sub_status`` + ``apps`` catalog for the panel (GET/POST ``/api/gw/devices/<id>/sub``)."""
+    doc = dev_sub_status(ref)
+    return dict(doc, apps=install_apps.sub_blocks(doc["carries"]))
+
+
+def dev_sub_url(ref):
+    """Standalone subscription link for one device (absolute if public, else path), or None if off."""
+    d = model.get_device(state.load(), ref)
+    token = _stored_dev_sub_tokens().get(d["id"])
+    if not token:
+        return None
+    path, link = _dev_sub_link(token)
+    return link or path
+
+
+def dev_sub_enable(ref):
+    """Enable per-device subscription (idempotent: keeps existing token if valid). Returns ``dev_sub_url``."""
+    def fn(sec, d):
+        key = DEV_SUB_KEY % d["id"]
+        if valid_token(sec.get(key)):
+            return False
+        sec.set(key, new_token())
+        return True
+    d, made = _dev_change(ref, fn)
+    if made:
+        util.log_tr("gw_sub.log.dev_on", dev=d["id"], name=d.get("name") or "")
+    return dev_sub_url(d["id"])
+
+
+def dev_sub_rotate(ref):
+    """Rotate per-device subscription token: old link returns 404 immediately. Enables if off."""
+    def fn(sec, d):
+        sec.set(DEV_SUB_KEY % d["id"], new_token())
+    d, _ = _dev_change(ref, fn)
+    util.log_tr("gw_sub.log.dev_rotated", dev=d["id"], name=d.get("name") or "")
+    return dev_sub_url(d["id"])
+
+
+def dev_sub_disable(ref):
+    """Revoke per-device subscription token: link dies immediately. Returns True if it was on."""
+    def fn(sec, d):
+        return sec.delete(DEV_SUB_KEY % d["id"])
+    d, was = _dev_change(ref, fn)
+    if was:
+        util.log_tr("gw_sub.log.dev_off", dev=d["id"], name=d.get("name") or "")
+    return bool(was)
+
+
+def dev_sub_prune_device(did):
+    """Best-effort removal of a deleted device's standalone subscription token."""
+    if not isinstance(did, str) or not re.match(r"^d-[0-9a-f]{8}$", did):
+        return False
+    try:
+        with state.locked(timeout=LOCK_WAIT):
+            st = state.load()
+            sec = ksecrets.load()
+            was = sec.delete(DEV_SUB_KEY % did)
+            _prune(sec, st)
+            if was:
+                sec.save()
+    except (KaskadError, OSError):
+        return False
+    if was:
+        snapshot.bump()
+    return bool(was)
+
+
+def dev_sub_devices():
+    """{device id: True} for devices with an active per-device subscription token."""
+    return dict((did, True) for did in _stored_dev_sub_tokens())
+
+
+def dev_subs():
+    """Devices with a standalone subscription (no tokens exposed)."""
+    st = snapshot.read_json(paths.state())
+    st = st if isinstance(st, dict) else {}
+    tokens = _stored_dev_sub_tokens()
+    out = []
+    for d in model.devices(st):
+        if not tokens.get(d.get("id")):
+            continue
+        out.append({"device": d["id"], "name": d.get("name") or "", "user": d.get("user"),
+                    "enabled": model.device_active(st, d)})
+    out.sort(key=lambda r: (str(r["name"]).casefold(), r["device"]))
     return out
 
 
@@ -918,6 +1122,8 @@ def _item_out(runner, token, grant, item, qr_ok):
                          if isinstance(r, (list, tuple)) and len(r) >= 2]
     else:
         out["body"] = body if isinstance(body, str) else ""
+        if isinstance(item.get("body_ru_bypass"), str) and item["body_ru_bypass"]:
+            out["body_ru_bypass"] = item["body_ru_bypass"]
         name = _file_name(item)
         if name and fmt in FILE_FORMATS and out["body"]:
             out["filename"] = name
@@ -1008,13 +1214,128 @@ def _inbound_shown(st, kind):
     return tr("gw_rename.inbound_shown", title=title, label=lab) if lab else title
 
 
-def build_keys(user, token, runner=None):
+def _exit_choice_groups(st, lang=None):
+    """Non-internal (``role != 'ru'``) exit groups available for optional client exit choice on ``/p/``."""
+    from ..gw import policy
+    source = policy.load(st).get("groups") or []
+    out = []
+    seen = set()
+    for g in source:
+        if not isinstance(g, dict):
+            continue
+        gid = g.get("id")
+        if not isinstance(gid, str) or not re.fullmatch(r"main|g-[0-9a-f]{6}", gid) or gid in seen:
+            continue
+        if g.get("role") == "ru" or g.get("enabled", True) is False:
+            continue
+        seen.add(gid)
+        title = str(g.get("title") or g.get("name") or "").strip()
+        if not title:
+            title = policy.label(g, lang) if gid == policy.MAIN else gid
+        out.append({"id": gid, "title": title})
+    return out
+
+
+def _user_exit_choice_enabled(st, user, single_device=None):
+    """Return True if ``client_exit_choice`` is active on the user's (or single device's) subscription recipe."""
+    if not isinstance(user, dict):
+        return False
+    try:
+        if single_device is not None:
+            return subrecipe.client_exit_choice(st, user=user, device=single_device)
+        if subrecipe.client_exit_choice(st, user=user):
+            return True
+        starts, ug_of = subrecipe._starts(st, None, user)
+        _got, r_u, _sk = subrecipe._walk(st, starts, ug_of, lambda x: "client_exit_choice" in x)
+        if r_u is not None and r_u.get("client_exit_choice") is False:
+            return False
+        for d in model.devices(st, user=user.get("id")):
+            if model.device_active(st, d) and subrecipe.client_exit_choice(st, user=user, device=d):
+                return True
+    except Exception:                                                # noqa: BLE001 — never fail /p/ or /sub
+        return False
+    return False
+
+
+def _user_own_exit_target(user, allowed_ids):
+    src = user.get("cfg_src") if isinstance(user, dict) else None
+    if isinstance(src, dict) and src.get("route") is not None:
+        return "inherit"
+    r = user.get("route") if isinstance(user, dict) else None
+    gid = model.group_of_route(r)
+    if gid is None and isinstance(r, dict):
+        via = str(r.get("via") or "")
+        if via.startswith("group:"):
+            gid = via[len("group:"):]
+    return gid if gid in allowed_ids else "inherit"
+
+
+def _user_active_exit_title(st, user, lang=None):
+    groups = _exit_choice_groups(st, lang=lang)
+    by_id = dict((g["id"], g["title"]) for g in groups)
+    r = user.get("route") if isinstance(user, dict) else None
+    gid = model.group_of_route(r)
+    if gid is None and isinstance(r, dict):
+        via = str(r.get("via") or "")
+        if via.startswith("group:"):
+            gid = via[len("group:"):]
+    if gid and gid in by_id:
+        return by_id[gid]
+    def_r = (model.peek(st).get("routes") or {}).get("default")
+    def_gid = model.group_of_route(def_r)
+    if def_gid and def_gid in by_id:
+        return by_id[def_gid]
+    return None
+
+
+def _user_exit_choice_doc(st, user, page, lang=None):
+    groups = _exit_choice_groups(st, lang=lang)
+    allowed_ids = set(g["id"] for g in groups)
+    cur_target = _user_own_exit_target(user, allowed_ids)
+    auto_title = "Auto" if (lang or "ru") == "en" else tr("gw_cfg.how.inherit", lang).capitalize()
+    options = [{"id": "inherit", "title": auto_title}] + groups
+    return {
+        "enabled": True,
+        "current": cur_target,
+        "route_nonce": GUARDS.nonce_issue("route:" + page),
+        "options": options,
+    }
+
+
+def _inbound_endpoints(st, d, kind, addr_ctx):
+    try:
+        from ..gw import addresses, give
+        if addr_ctx[0] is False:
+            addr_ctx[0] = addresses.load_cache()
+            addr_ctx[1] = give.pool(st, addr_ctx[0])
+        m, p = addr_ctx[0], addr_ctx[1]
+        if give._kind_host(st, m, kind, p) is not None:
+            return None
+        dom_el = give.lines(st, m, d, "domain", kind, pool=p)[0][0]
+        ip_el = give.lines(st, m, d, "ip", kind, pool=p)[0][0]
+        dom = str(dom_el.get("name") or "").strip()
+        ip4 = str(ip_el.get("ip") or "").strip()
+        if not ip4:
+            gw = st.get("gateway") or {}
+            cand = str(gw.get("public_ip") or gw.get("ip") or "").strip()
+            if cand and addresses._v4(cand) is not None:
+                ip4 = cand
+        if dom and ip4 and dom != ip4:
+            return {"domain": dom, "ip": ip4}
+    except Exception:                                                # noqa: BLE001 — optional hint for give.js
+        return None
+    return None
+
+
+def build_keys(user, token, runner=None, lang=None):
     """The settings of every device of ``user`` for the page. Under the state lock (one consistent state and secrets,
     and ``kaskad.gw.addr`` is not safe for two threads at once). Raises LockedError when a change holds the lock."""
     runner = runner or sysrun.default_runner()
     page = page_key(token)
     qr_ok = bool(runner.which(QRENCODE))
     devices = []
+    quota = None
+    addr_ctx = [False, None]
     with state.locked(timeout=LOCK_WAIT):
         st = state.load()
         fresh = model.find_user(st, user["id"])
@@ -1054,10 +1375,25 @@ def build_keys(user, token, runner=None):
                 inb["howto"] = [str(x) for x in got.get("howto") or [] if isinstance(x, str) and x]
                 inb["install"] = _install_out(runner, got.get("install"), qr_ok)
                 inb["support"] = _support_out(got.get("support"), got.get("alternatives"))
+                eps = _inbound_endpoints(st, d, kind, addr_ctx)
+                if eps is not None:
+                    inb["endpoints"] = eps
         gateway_on = model.enabled(st)
         host = model.public_host(st)
-    return {"ok": True, "user": {"id": fresh["id"], "name": str(fresh.get("name") or "")},
-            "gateway": {"enabled": gateway_on, "host": host}, "qr": qr_ok, "devices": devices}
+        exit_choice = _user_exit_choice_doc(st, fresh, page, lang=lang) \
+            if _user_exit_choice_enabled(st, fresh) else None
+        try:
+            from ..gw import limits
+            quota = limits.public_quota_summary(fresh["id"], st=st, lang=lang)
+        except Exception:                                            # noqa: BLE001 — quota display never fails /p/
+            quota = None
+    out = {"ok": True, "user": {"id": fresh["id"], "name": str(fresh.get("name") or "")},
+           "gateway": {"enabled": gateway_on, "host": host}, "qr": qr_ok, "devices": devices}
+    if quota is not None:
+        out["quota"] = quota
+    if exit_choice is not None:
+        out["exit_choice"] = exit_choice
+    return out
 
 
 def file_for(grant_rec, name, runner=None):
@@ -1238,7 +1574,8 @@ def keys(req):
         if not got:
             return _fail(503, "busy", tr("panel.userpage.busy"), retry_after=RETRY_AFTER,
                          nonce=GUARDS.nonce_issue(page))
-        data = build_keys(user, token)
+        req_lang = weblang.norm(h.get("x-kaskad-lang")) or weblang.cookie_lang(h)
+        data = build_keys(user, token, lang=req_lang)
     except LockedError:
         return _fail(503, "busy", tr("panel.userpage.locked"),
                      retry_after=RETRY_AFTER, nonce=GUARDS.nonce_issue(page))
@@ -1252,6 +1589,68 @@ def keys(req):
     data["nonce"] = GUARDS.nonce_issue(page)
     util.log_tr("journal.page.shown", name=user.get("name"), id=user.get("id"), n=len(data["devices"]))
     return _json(200, data)
+
+
+@route("POST", r"/p/%s/route" % TOKEN_PAT, auth="page")
+def user_route_choice(req):
+    """Self-service exit group switch on ``/p/<token>/route`` when ``client_exit_choice`` is enabled."""
+    user = authorize(req)
+    if user is None:
+        return not_found()
+    h = req.headers
+    ctype = h.get("content-type", "").split(";")[0].strip().lower()
+    if is_bot(h.get("user-agent", "")) or ctype != "application/json" \
+            or (h.get("sec-fetch-site") or "same-origin").strip().lower() not in ("same-origin", "none"):
+        return not_found()
+    try:
+        body = req.json()
+    except HttpError:
+        body = {}
+    token = req.match.group("token")
+    route_page = "route:" + page_key(token)
+    rnonce = str(body.get("route_nonce") or body.get("nonce") or "")
+    if not GUARDS.nonce_take(route_page, rnonce):
+        return _fail(409, "reveal", tr("panel.userpage.stale"))
+    if user.get("enabled", True) is False:
+        return _fail(403, "paused", tr("panel.userpage.paused"))
+    target = str(body.get("target") if body.get("target") is not None else (body.get("route") or "")).strip()
+    try:
+        with state.locked(timeout=LOCK_WAIT):
+            st = state.load()
+            fresh = model.find_user(st, user["id"])
+            if fresh is None:
+                return not_found()
+            if fresh.get("enabled", True) is False:
+                return _fail(403, "paused", tr("panel.userpage.paused"))
+            if not _user_exit_choice_enabled(st, fresh):
+                return _fail(403, "disabled", tr("panel.userpage.paused"))
+            groups = _exit_choice_groups(st)
+            allowed_ids = set(g["id"] for g in groups)
+            if target != "inherit" and target not in allowed_ids:
+                return _fail(400, "bad_target", tr("panel.api.badExitTarget"),
+                             route_nonce=GUARDS.nonce_issue(route_page))
+            kept_fail = model.kept_fail(st, "user", fresh)
+            via = "inherit" if target == "inherit" else "group:" + target
+            model.set_route(fresh, via, kept_fail, st=st)
+            from ..gw import cfg
+            cfg.compile(st)
+            gateway_on = model.enabled(st)
+            state.save(st)
+    except LockedError:
+        return _fail(503, "busy", tr("panel.userpage.locked"),
+                     retry_after=RETRY_AFTER, route_nonce=GUARDS.nonce_issue(route_page))
+    except KaskadError as e:
+        return _fail(400, "error", util.redact(str(e)),
+                     route_nonce=GUARDS.nonce_issue(route_page))
+    snapshot.bump()
+    if gateway_on and hasattr(req, "after") and isinstance(req.after, list):
+        def _soft_apply():
+            fn = getattr(ops, "apply", None)
+            if callable(fn):
+                fn(sysrun.default_runner(), probe=False)
+        req.after.append(_soft_apply)
+    new_nonce = GUARDS.nonce_issue(route_page)
+    return _json(200, {"ok": True, "current": target, "route_nonce": new_nonce})
 
 
 @route("GET", r"/p/%s/file/(?P<grant>[A-Za-z0-9_-]{32})/(?P<fname>[A-Za-z0-9][A-Za-z0-9._-]{0,63})" % TOKEN_PAT,
@@ -1305,7 +1704,34 @@ def build_sub_doc(user, runner=None):
             return {"user": fresh, "links": [], "title": None, "seen": None}
         plan = _sub_plan(runner, st, fresh, _sub_devices(st, fresh["id"]), say=True)
         seen = dict(plan["seen"], users=[u.get("id") for u in model.users(st)])
-    return {"user": fresh, "links": [e["line"] for e in plan["lines"]], "title": plan["title"], "seen": seen}
+        exit_title = _user_active_exit_title(st, fresh) if _user_exit_choice_enabled(st, fresh) else None
+    return {"user": fresh, "links": [e["line"] for e in plan["lines"]], "title": plan["title"], "seen": seen,
+            "clean_names": plan.get("clean_names", False), "prefix": plan.get("prefix"),
+            "support_url": plan.get("support_url"), "exit_title": exit_title}
+
+
+def build_device_sub_doc(device, runner=None):
+    """Per-device standalone subscription (Ф9б / q15): serves ONLY ``device``'s keys (never sibling devices).
+    Disabled device or paused user -> empty links list (200 empty body). Gone device/user -> None."""
+    runner = runner or sysrun.default_runner()
+    with state.locked(timeout=LOCK_WAIT):
+        st = state.load()
+        fresh_d = model.find_device(st, device["id"])
+        if fresh_d is None:
+            return None
+        fresh_u = model.find_user(st, fresh_d.get("user"))
+        if fresh_u is None:
+            return None
+        if not model.device_active(st, fresh_d):
+            return {"device": fresh_d, "user": fresh_u, "links": [], "title": None, "clean_names": False,
+                    "prefix": None, "support_url": None, "exit_title": None}
+        devs = [fresh_d] if (_sub_kinds_of(st, fresh_d) or _sub_conf_kinds_of(st, fresh_d)) else []
+        plan = _sub_plan(runner, st, fresh_u, devs, say=True, single_device=fresh_d)
+        exit_title = _user_active_exit_title(st, fresh_u) \
+            if _user_exit_choice_enabled(st, fresh_u, single_device=fresh_d) else None
+    return {"device": fresh_d, "user": fresh_u, "links": [e["line"] for e in plan["lines"]],
+            "title": plan["title"], "clean_names": plan.get("clean_names", False),
+            "prefix": plan.get("prefix"), "support_url": plan.get("support_url"), "exit_title": exit_title}
 
 
 # ── 3.3.7.16 Ф9: the recipe of the subscription (handoff/SPEC-R2-3316-2026-10-30.md §4 Ф9, §2 п. 8, 9) ──
@@ -1366,7 +1792,7 @@ ADDR_FALLBACK_EVERY = 86400            # s: «the row went on the given address�
 _FALLBACK_SAID = {}
 _PROTO_WHY = ("tls_name", "hy2_domain", "route_only", "cert_host", "v6_kind")     # the protocol does not take it
 _N_WHY = ("addr_off", "addr_gone", "addr_none", "tls_name", "pin_off")             # the words name an address N
-_HOW = {"main": "main", "host": "host", "all": "all", "v6": "v6"}                  # else «n:<N>» — "n"
+_HOW = {"main": "main", "host": "host", "domain": "host", "ip": "ip", "all": "all", "v6": "v6"}  # else «n:<N>» — "n"
 
 
 class _Build:
@@ -1550,6 +1976,23 @@ def _rows(st, d, e):
     return [(i, k, subrecipe.ADDR_MAIN) for i, k in enumerate(_default_kinds(st, d), 1)]
 
 
+def _row_items(st, d, e):
+    """[(row number, kind, addr, name | None)] of ``d``: pairs with optional custom row name (Сн6)."""
+    r = (e or {}).get("read") or {}
+    if r.get("ordered"):
+        return [(p["n"], p["kind"], p.get("addr") or subrecipe.ADDR_MAIN, p.get("name")) for p in r.get("pairs") or []]
+    return [(i, k, subrecipe.ADDR_MAIN, None) for i, k in enumerate(_default_kinds(st, d), 1)]
+
+
+def _options_for(st, d, user=None):
+    """Safe wrapper around ``subrecipe.options`` — a broken recipe never fails a subscription."""
+    try:
+        return subrecipe.options(st, d, user)
+    except Exception as e:                                     # noqa: BLE001
+        util.log_tr("gw_sub.log.recipe_failed", err=type(e).__name__)
+        return {"clean_names": False, "prefix": None, "addr_mode": None}
+
+
 def _plan_set(b, devices, eff):
     """The addresses the subscription of these devices carries now -> {"n": [numbers], "host": bool} — by the rows and
     their twins as the giving unfolds them, whatever the keys (``sub_seen.json``, SPEC-R4 §4.7): one rule for the
@@ -1560,12 +2003,15 @@ def _plan_set(b, devices, eff):
     ns, host = set(), False
     for d in devices:
         e = eff.get(d["id"])
+        opts = _options_for(b.st, d)
         rows = [(n, kind, tok) for n, kind, tok in _rows(b.st, d, e) if _usable(b.st, d, kind) is None]
         if not rows and ((e or {}).get("read") or {}).get("ordered"):
             rows = [(n, kind, subrecipe.ADDR_MAIN) for n, kind in enumerate(_default_kinds(b.st, d), 1)]
         for _n, kind, tok in rows:
-            els = [el for el, _w in b.lines(d, kind, tok)]
-            if _twinned(tok, els):
+            eff_tok = opts["addr_mode"] if tok == subrecipe.ADDR_MAIN and opts.get("addr_mode") in ("domain", "ip") \
+                else tok
+            els = [el for el, _w in b.lines(d, kind, eff_tok)]
+            if _twinned(eff_tok, els):
                 el6, _w = b.twin(d, kind)
                 if el6 is not None:
                     els.append(el6)
@@ -1673,7 +2119,50 @@ def _base_name(st, dr):
     return urllib.parse.unquote(frag) if mark else ""
 
 
-def _sub_plan(runner, st, user, devices, say=False):
+def _strip_brand(text):
+    pref = issue_os.BRAND + " · "
+    return text[len(pref):] if text.startswith(pref) else text
+
+
+def _clamp_name(base, suffix):
+    if len(base) + len(suffix) <= subrecipe.NAME_MAX:
+        return base + suffix
+    room = max(1, subrecipe.NAME_MAX - len(suffix))
+    return base[:room].rstrip() + suffix
+
+
+def _with_name(st, dr, name):
+    if dr["conf"] is not None:
+        return amneziawg_link(dr["conf"], name)
+    head, mark, _frag = dr["line"].rpartition("#")
+    if not mark:
+        head = dr["line"]
+    return "%s#%s" % (head, urllib.parse.quote(name, safe=""))
+
+
+def _custom_base_name(st, user, dr, opts):
+    """(base_name, is_custom) for Сн6 row.name and q14 clean_names/prefix.
+    Returns (default_base, False) when no v2 naming applies so v1 output stays byte-for-byte identical."""
+    row_name = (dr.get("row") or {}).get("name")
+    if row_name:
+        proto = _conf_title(st, dr["kind"]) if dr["conf"] is not None else subrecipe.kind_title(dr["kind"])
+        brand = opts.get("prefix") or issue_os.BRAND
+        rendered = subrecipe.render_row_name(row_name, device=dr["d"].get("name") or "",
+                                             user=(user or {}).get("name") or "", protocol=proto, brand=brand)
+        if rendered:
+            return rendered, True
+    prefix = opts.get("prefix")
+    if prefix:
+        clean = _strip_brand(_base_name(st, dr))
+        return ("%s · %s" % (prefix, clean)) if clean else prefix, True
+    if opts.get("clean_names"):
+        clean = _strip_brand(_base_name(st, dr))
+        if clean:
+            return clean, True
+    return _base_name(st, dr), False
+
+
+def _sub_plan(runner, st, user, devices, say=False, single_device=None):
     """The subscription of ``user`` line by line: ``{"title", "recipe": bool, "lines": [{"device", "kind", "line",
     "v6", "addr"}], "devices": [{"device", "eff", "rows": [{"n", "kind", "addr", "why", "same", "notes"}],
     "fallback"}], "seen": {"n", "host"}}`` (``why`` None — the row gave a line; ``notes`` — [(why, n)] of its lines and
@@ -1689,38 +2178,46 @@ def _sub_plan(runner, st, user, devices, say=False):
     most ``LINES_MAX`` lines a device, then named. No new field — the body of 3.3.7.16 byte for byte."""
     eff, ok = _effective(st, devices)
     try:
-        title = subrecipe.title(st, user) if ok else None
+        if ok and single_device is not None and hasattr(subrecipe, "title_for_device"):
+            title = subrecipe.title_for_device(st, single_device, user)
+        else:
+            title = subrecipe.title(st, user) if ok else None
     except Exception as e:                                     # noqa: BLE001
         util.log_tr("gw_sub.log.recipe_failed", err=type(e).__name__)
         title = None
+    dev_opts = dict((d["id"], _options_for(st, d, user)) for d in devices) if ok else {}
+    top_opts = _options_for(st, single_device, user) if ok else {"clean_names": False, "prefix": None, "addr_mode": None}
     ordered = any((e["read"] or {}).get("ordered") for e in eff.values())
     b = _Build(runner, st)
     drafts, twins, info = [], [], []
 
     def unfold(d, row):
         """The drafts of one row; its twin is queued. -> the number of drafts."""
-        pairs = b.lines(d, row["kind"], row["addr"])
-        got, how = 0, _how(row["addr"])
+        opts = dev_opts.get(d["id"]) or {}
+        eff_addr = opts["addr_mode"] if row["addr"] == subrecipe.ADDR_MAIN \
+            and opts.get("addr_mode") in ("domain", "ip") else row["addr"]
+        pairs = b.lines(d, row["kind"], eff_addr)
+        got, how = 0, _how(eff_addr)
         # a row «адрес N» / «IPv6» whose address is not taken went on the given address (§4.4): named as «как выдача»
         named = "main" if how in ("n", "v6") and any(w is not None for _el, w in pairs) else how
         for el, why in pairs:
-            why, n = _reason(b, d, row["kind"], row["addr"], why)
+            why, n = _reason(b, d, row["kind"], eff_addr, why)
             if why is not None:
                 row["notes"].append((why, n))
                 # Ш9 (REV З-4): an address the guard took out — not here, its push ``addr_dark`` tells it once
-                if say and why != "dark" and (_how(row["addr"]) in ("n", "all", "v6") or why == "pin_off"):
+                if say and why != "dark" and (_how(eff_addr) in ("n", "all", "v6") or why == "pin_off"):
                     _say_fallback(d, row, why, n)
             for dr in _drafts(b, d, row["kind"], el):
                 drafts.append(dict(dr, d=d, kind=row["kind"], el=el, how=how, named=named, why=why, row=row,
                                    twin=False))
                 got += 1
-        if _twinned(row["addr"], [el for el, _w in pairs]):
+        if _twinned(eff_addr, [el for el, _w in pairs]):
             twins.append((d, row))
         return got
 
     def rows_of(d):
-        return [{"n": n, "kind": k, "addr": tok, "why": None, "same": None, "notes": []}
-                for n, k, tok in _rows(st, d, eff[d["id"]])]
+        return [{"n": n, "kind": k, "addr": tok, "name": rname, "why": None, "same": None, "notes": []}
+                for n, k, tok, rname in _row_items(st, d, eff[d["id"]])]
 
     if not ordered:
         per = [(d, rows_of(d)) for d in devices]
@@ -1796,19 +2293,29 @@ def _sub_plan(runner, st, user, devices, say=False):
     from .. import i18n
     lang = i18n.server_lang()
     six = set(dr["el"]["id"] for dr in kept if _v6_named(dr))
-    lines, names = [], {}
+    lines, names, used_all = [], {}, set()
     for dr in kept:
+        opts = dev_opts.get(dr["d"]["id"]) or {}
         suffix = _suffix(dr, len(six) > 1, lang)
-        name = _base_name(st, dr) + suffix
+        base, is_custom = _custom_base_name(st, user, dr, opts)
+        name = _clamp_name(base, suffix) if is_custom else (base + suffix)
         seen_as = names.setdefault(dr["d"]["id"], {})
         if name in seen_as and seen_as[name] != dr["el"]["id"]:
             more = _addr_word(dr["el"], lang)                  # §4.2: the later of two equal names
             if more and more not in suffix:
                 suffix += more
-                name += more
+                name = _clamp_name(base, suffix) if is_custom else (base + suffix)
+        if is_custom and name in used_all:
+            k = 2
+            while _clamp_name(base, suffix + (" · %d" % k)) in used_all:
+                k += 1
+            suffix = suffix + (" · %d" % k)
+            name = _clamp_name(base, suffix)
         seen_as.setdefault(name, dr["el"]["id"])
+        used_all.add(name)
         el = dr["el"]
-        lines.append({"device": dr["d"]["id"], "kind": dr["kind"], "line": _named(st, dr, suffix),
+        line = _with_name(st, dr, name) if is_custom else _named(st, dr, suffix)
+        lines.append({"device": dr["d"]["id"], "kind": dr["kind"], "line": line,
                       "v6": el["fam"] == 6,
                       "addr": {"how": dr["how"], "n": el["n"], "fam": el["fam"], "ip": el["ip"], "host": el["name"],
                                "by": el.get("by"), "why": dr["why"], "same": None}})
@@ -1816,7 +2323,8 @@ def _sub_plan(runner, st, user, devices, say=False):
     body = [dr["el"] for dr in kept]
     seen = {"n": sorted(set(seen["n"]) | set(el["n"] for el in body if el["n"])),
             "host": seen["host"] or any(el["host"] for el in body)}
-    return {"title": title, "recipe": ordered, "lines": lines, "devices": info, "seen": seen}
+    return {"title": title, "recipe": ordered, "lines": lines, "devices": info, "seen": seen,
+            "clean_names": top_opts["clean_names"], "prefix": top_opts["prefix"]}
 
 
 def sub_plan(ref, runner=None):
@@ -1863,6 +2371,43 @@ def sub_plan(ref, runner=None):
             "recipe": plan["recipe"], "lines": lines, "devices": devs}
 
 
+def dev_sub_plan(ref, runner=None):
+    """Preview of one device's standalone subscription without secrets (Ф9б / q15)."""
+    runner = runner or sysrun.default_runner()
+    with state.locked(timeout=LOCK_WAIT):
+        st = state.load()
+        d = model.get_device(st, ref)
+        u = model.find_user(st, d.get("user")) or {"id": d.get("user"), "name": "", "enabled": False}
+        active = model.device_active(st, d)
+        devices = [d] if active and (_sub_kinds_of(st, d) or _sub_conf_kinds_of(st, d)) else []
+        plan = _sub_plan(runner, st, u, devices, single_device=d)
+    lines = [{"device": e["device"], "kind": e["kind"], "inbound": registry.title(e["kind"]),
+              "name": urllib.parse.unquote(e["line"].rpartition("#")[2]) if "#" in e["line"] else "", "ipv6": e["v6"],
+              "addr": dict(e["addr"])}
+             for e in plan["lines"]]
+    devs = []
+    for x in plan["devices"]:
+        eff = x["eff"]
+        skipped = [dict(s, text=_why_text(s["why"]))
+                   for s in ((eff["read"] or {}).get("skipped") or []) + (eff.get("skipped") or [])]
+        rows = []
+        for r in x["rows"]:
+            notes, said = [], set()
+            for why, n in r["notes"]:
+                if (why, n) not in said:
+                    said.add((why, n))
+                    notes.append({"why": why, "n": n, "text": _why_text(why, n=n)})
+            rows.append({"n": r["n"], "kind": r["kind"], "inbound": registry.title(r["kind"]), "addr": r["addr"],
+                         "ok": r["why"] is None, "why": r["why"],
+                         "text": _why_text(r["why"], same=r["same"]) if r["why"] else "", "same": r["same"],
+                         "notes": notes})
+        devs.append({"id": d["id"], "name": d.get("name") or "", "src": eff["src"], "tpl": eff["tpl"],
+                     "from": eff["from"], "fallback": x["fallback"], "skipped": skipped, "rows": rows})
+    return {"device": {"id": d["id"], "name": d.get("name") or "", "user": u.get("id"), "enabled": active},
+            "user": {"id": u.get("id"), "name": u.get("name") or "", "enabled": u.get("enabled", True) is not False},
+            "title": plan["title"], "recipe": plan["recipe"], "lines": lines, "devices": devs}
+
+
 SUB6_MARK = " · IPv6"                                          # the name of an IPv6 line: the name before + the mark
 
 
@@ -1891,12 +2436,104 @@ def _b64(text):
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
+def _clean_header_val(text):
+    """Strip CR/LF/NUL control characters so no HTTP header injection is possible."""
+    return "".join(ch for ch in str(text or "") if ord(ch) >= 32 and ord(ch) != 127).strip()
+
+
+def _safe_https_url(url):
+    """Accept only a clean https:// URL (<= 256 chars, no whitespace/control chars), else None."""
+    if not isinstance(url, str):
+        return None
+    s = url.strip()
+    if not s.startswith("https://") or len(s) > 256:
+        return None
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in s):
+        return None
+    parsed = urllib.parse.urlsplit(s)
+    return s if parsed.scheme == "https" and parsed.netloc else None
+
+
+def _sub_profile_title(data, fallback_name):
+    if data.get("title"):
+        base = data["title"]
+    elif data.get("prefix"):
+        prefix = data["prefix"]
+        base = "%s · %s" % (prefix, fallback_name) if fallback_name else prefix
+    elif data.get("clean_names"):
+        base = fallback_name or issue_os.BRAND
+    else:
+        base = "%s · %s" % (issue_os.BRAND, fallback_name)
+    exit_title = data.get("exit_title")
+    if exit_title and exit_title not in base:
+        return "%s · %s" % (base, exit_title)
+    return base
+
+
+def _sub_userinfo_for(uid, dev_id=None):
+    if not uid:
+        return "upload=0; download=0; total=0; expire=0"
+    try:
+        from ..gw import limits
+        return _clean_header_val(limits.subscription_userinfo(uid, dev_id=dev_id))
+    except Exception:                                                # noqa: BLE001 — never fail a subscription fetch
+        return "upload=0; download=0; total=0; expire=0"
+
+
+def _check_sub_hwid(req, uid, dev_id=None):
+    raw_hwid = req.headers.get("x-hwid") or req.headers.get("x-device-id") or ""
+    raw_ua = req.headers.get("user-agent") or ""
+    try:
+        from ..gw import limits
+        res = limits.check_and_bind_hwid(uid, raw_hwid, raw_ua=raw_ua, dev_id=dev_id)
+    except Exception:                                                # noqa: BLE001 — fail open only on unexpected error
+        return None
+    if res.get("allowed", True):
+        return None
+    lim = int(res.get("limit") or 0)
+    return Response(403, b"", {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+        "x-hwid-limit": str(lim),
+        "announce": "base64:" + _b64(tr("panel.api.hwidLimitReached")),
+        "subscription-userinfo": _sub_userinfo_for(uid, dev_id=dev_id),
+        "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow",
+        "Referrer-Policy": "no-referrer",
+    })
+
+
+def _sub_headers(title, interval=SUB_INTERVAL, support_url=None, userinfo=None):
+    """Standard subscription HTTP headers for Happ, Karing, v2rayN, Hiddify, v2RayTun, and Incy (q09).
+    Emits UTF-8 base64 profile-title, profile-update-interval, subscription-userinfo, optional safe https support-url,
+    and strict security headers. Omits Content-Disposition (preserved by test_usersub)."""
+    clean_title = _clean_header_val(title)
+    uinfo = _clean_header_val(userinfo) if userinfo else "upload=0; download=0; total=0; expire=0"
+    headers = {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+        "profile-title": "base64:" + _b64(clean_title),
+        "profile-update-interval": str(interval),
+        "subscription-userinfo": uinfo,
+        "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow",
+        "Referrer-Policy": "no-referrer",
+    }
+    sup = _safe_https_url(support_url)
+    if sup:
+        headers["support-url"] = sup
+    return headers
+
+
 @route("GET", r"/p/%s/sub" % TOKEN_PAT, auth="page")
 def subscription(req):
     """The subscription for apps: 200 text/plain, base64 of the links (an empty body — nothing to give now)."""
     user = authorize(req, sub=True)
     if user is None or is_bot(req.headers.get("user-agent", "")):
         return not_found()                                  # a robot of link previews gets no keys either
+    hwid_resp = _check_sub_hwid(req, user.get("id"))
+    if hwid_resp is not None:
+        return hwid_resp
     got = False
     try:
         got = _BUILD.acquire(timeout=BUILD_WAIT)
@@ -1915,14 +2552,41 @@ def subscription(req):
     util.log_tr("journal.sub.served", name=fresh.get("name"), id=fresh.get("id"), n=len(links))
     _seen(fresh, data.get("seen"))
     body = _b64("\n".join(links)).encode("ascii")
-    # 3.3.7.16 Ф9: the name of the subscription in the app — the title of the recipe (the user's, else his group's);
-    # none — «goKaskad K-3 · <name>» as before
-    title = data.get("title") or "%s · %s" % (issue_os.BRAND, fresh.get("name") or "")
-    return Response(200, body, {
-        "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store",
-        "profile-title": "base64:" + _b64(title),
-        "profile-update-interval": str(SUB_INTERVAL),
-        "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer"})
+    # 3.3.7.16 Ф9 + q14: the name of the subscription in the app — the title of the recipe (the user's, else his
+    # group's); none — «goKaskad K-3 · <name>» as before (or clean name / custom prefix in v2)
+    title = _sub_profile_title(data, fresh.get("name") or "")
+    uinfo = _sub_userinfo_for(fresh.get("id"))
+    return Response(200, body, _sub_headers(title, support_url=data.get("support_url"), userinfo=uinfo))
+
+
+@route("GET", r"/p/d/%s/sub" % TOKEN_PAT, auth="page")
+def device_subscription(req):
+    """Per-device standalone subscription (Ф9б / q15): 200 text/plain, base64 of ONLY this device's links."""
+    dev, user = authorize_device_sub(req)
+    if dev is None or user is None or is_bot(req.headers.get("user-agent", "")):
+        return not_found()
+    hwid_resp = _check_sub_hwid(req, user.get("id"), dev_id=dev.get("id"))
+    if hwid_resp is not None:
+        return hwid_resp
+    got = False
+    try:
+        got = _BUILD.acquire(timeout=BUILD_WAIT)
+        if not got:
+            return _fail(503, "busy", tr("panel.userpage.busy"), retry_after=RETRY_AFTER)
+        data = build_device_sub_doc(dev)
+    except LockedError:
+        return _fail(503, "busy", tr("panel.userpage.locked"), retry_after=RETRY_AFTER)
+    finally:
+        if got:
+            _BUILD.release()
+    if data is None:
+        return not_found()
+    fresh_d, links = data["device"], data["links"]
+    util.log_tr("gw_sub.log.dev_served", dev=fresh_d.get("id"), name=fresh_d.get("name") or "", n=len(links))
+    body = _b64("\n".join(links)).encode("ascii")
+    title = _sub_profile_title(data, fresh_d.get("name") or data["user"].get("name") or "")
+    uinfo = _sub_userinfo_for((data.get("user") or {}).get("id"), dev_id=fresh_d.get("id"))
+    return Response(200, body, _sub_headers(title, support_url=data.get("support_url"), userinfo=uinfo))
 
 
 def _seen(user, seen):
@@ -1947,9 +2611,15 @@ def _anything_else(req):
     m = re.match(r"^/p/([A-Za-z0-9_-]{43})(?:/|$)", req.path)
     if m and find_token(m.group(1)) is not None:
         return not_found()
+    m2 = re.match(r"^/p/d/([A-Za-z0-9_-]{43})(?:/|$)", req.path)
+    if m2 and find_dev_sub_token(m2.group(1)) is not None:
+        return not_found()
     GUARDS.miss(ip)
     return refused(req.method, req.path, req.base)
 
+
+# Register the exact Mini App paths before the catch-all for unknown personal links.
+from . import miniapp  # noqa: E402,F401
 
 for _method in ("GET", "POST", "PUT", "DELETE"):
     route(_method, r"/p(?:/.*)?", auth="page")(_anything_else)
@@ -2008,4 +2678,28 @@ def admin_sub_change(req):
         out = admin_sub_doc(uid)
     except KaskadError as e:
         raise _http(e, uid)
+    return json_response(dict(out, ok=True))
+
+
+@route("GET", r"/api/gw/devices/(?P<did>d-[0-9a-f]{8})/sub")
+def admin_dev_sub_status(req):
+    did = req.match.group("did")
+    try:
+        out = admin_dev_sub_doc(did)
+    except KaskadError as e:
+        raise _http(e, did)
+    return json_response(dict(out, ok=True))
+
+
+@route("POST", r"/api/gw/devices/(?P<did>d-[0-9a-f]{8})/sub")
+def admin_dev_sub_change(req):
+    did = req.match.group("did")
+    action = str(req.json().get("action") or "")
+    if action not in ("enable", "rotate", "disable"):
+        raise HttpError(400, tr("panel.userpage.badAction"))
+    try:
+        {"enable": dev_sub_enable, "rotate": dev_sub_rotate, "disable": dev_sub_disable}[action](did)
+        out = admin_dev_sub_doc(did)
+    except KaskadError as e:
+        raise _http(e, did)
     return json_response(dict(out, ok=True))

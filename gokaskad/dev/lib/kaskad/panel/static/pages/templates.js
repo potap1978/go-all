@@ -17,6 +17,7 @@
   const K = window.KaskadPanel;
   if (!K) return;
   const ID = "templates";
+  const readOnly = !!window.KaskadTelegram;
   const Tpl = K.Tpl, U = K.U, el = K.el, t = K.t, tn = K.tn, icon = K.icon;
   const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
   const arr = (x) => (Array.isArray(x) ? x : []);
@@ -183,16 +184,19 @@
       const b = el("button", { type: "button", class: "gx-mrow", "data-tpl": x.id, "aria-label": [x.name, issuedText(x)].join(", ") }, el("span", { class: "gx-mrow__ic" }, icon("file-text", 20)),
         el("span", { class: "gx-mrow__b" }, el("span", { class: "gx-mrow__t", text: x.name }), el("span", { class: "kk-prow__sp" }, isb, el("span", { class: "gx-mrow__s", text: sub }))),
         el("span", { class: "gx-mrow__end" }, el("span", { class: "gx-mrow__chev" }, icon("chevron-right", 16))));
-      b.addEventListener("click", () => openEditor(x.id));
+      if (readOnly) {
+        b.disabled = true;
+        b.querySelector(".gx-mrow__end").remove();
+      } else b.addEventListener("click", () => openEditor(x.id));
       return b;
     });
     const biRows = bs.map((x) => el("div", { class: "gx-mrow gx-mrow--static", "data-tpl": x.id }, el("span", { class: "gx-mrow__ic" }, icon(bIcon(x), 20)),
       el("span", { class: "gx-mrow__b" }, el("span", { class: "gx-mrow__t", text: x.name }), el("span", { class: "gx-mrow__s", text: secNames(x) + " · " + t("tp.builtin"), title: secNames(x) + " · " + t("tp.builtin") })),
-      el("span", { class: "gx-mrow__end" }, U.btn(t("tp.issue"), "tertiary", () => issueDialog(x.id)),
+      readOnly ? null : el("span", { class: "gx-mrow__end" }, U.btn(t("tp.issue"), "tertiary", () => issueDialog(x.id)),
         U.menu([{ label: t("tp.copy"), icon: "copy", on: () => copyBuiltin(x.id) }], { aria: t("c.moreOf", { title: x.name }) }))));
     const out = [];
     if (items.length) out.push(el("div", { class: "gx-msec" }, el("div", { class: "gx-msec__h" }, el("p", { class: "gx-msec__t", text: t("tp.count", { n: items.length, max: tdata().max }) })), el("div", { class: "gx-mlist" }, ownRows)));
-    else out.push(el("div", { class: "lv-phead" }, el("div", { class: "lv-phead__b" }, el("h2", { class: "lv-phead__t", text: t("tp.emptyT") }), el("p", { class: "lv-phead__s", text: t("tp.emptyS") }))));
+    else if (!readOnly) out.push(el("div", { class: "lv-phead" }, el("div", { class: "lv-phead__b" }, el("h2", { class: "lv-phead__t", text: t("tp.emptyT") }), el("p", { class: "lv-phead__s", text: t("tp.emptyS") }))));
     if (bs.length) out.push(el("div", { class: "gx-msec" }, el("div", { class: "gx-msec__h" }, el("p", { class: "gx-msec__t", text: t("tp.hBuiltinS") })), el("div", { class: "gx-mlist" }, biRows)));
     return out;
   }
@@ -200,7 +204,8 @@
     if (v.st === "loading") return Tpl.state("loading", { rows: 3, card: true });
     if (v.st === "missing") return Tpl.state("empty", { icon: "clock", title: t("tp.notYetT"), text: t("tp.notYet") });
     if (v.st === "error") return Tpl.state("error", { text: v.err || t("tp.err"), onRetry: () => K.loadAll(["templates"]) });
-    return el("div", { class: "kk-stack" }, ...(v.ph ? listPhone() : listDesk()).filter(Boolean));
+    return el("div", { class: "kk-stack" }, readOnly ? el("p", { class: "gx-hint", text: t("tg.templatesWeb") }) : null,
+      ...(v.ph || readOnly ? listPhone() : listDesk()).filter(Boolean));
   }
 
   // ── Т3: редактор ───────────────────────────────────────────────────────
@@ -350,6 +355,7 @@
   // ── В1: «Выдать шаблон …» ──────────────────────────────────────────────
   // pre — цели заранее («ugroup:ug-…» из «⋯» группы); у встроенного — копия «… (копия)» и выдача ей (договор §7.1)
   function issueDialog(tid, pre) {
+    if (readOnly) return K.toast(t("tg.templatesWeb"), "", "info");
     const x = findT(tid);
     if (!x) { K.toast(t("tp.gone"), "", "danger"); return null; }
     const bi = isBuiltin(x.id), phone = K.isPhone();
@@ -453,6 +459,7 @@
   }
   // «Выдать шаблон» из «⋯» группы: сначала какой шаблон, затем окно выдачи с этой группой
   function issuePick(pre) {
+    if (readOnly) return K.toast(t("tg.templatesWeb"), "", "info");
     const all = own().concat(builtins());
     if (!all.length) { K.toast(t("tp.noneToGive"), "", "info"); return null; }
     let pick = all[0].id;
@@ -464,6 +471,7 @@
 
   // ── Р2: «Удалить шаблон …?» ────────────────────────────────────────────
   function delDialog(tid) {
+    if (readOnly) return K.toast(t("tg.templatesWeb"), "", "info");
     const x = findT(tid);
     if (!x || isBuiltin(tid)) return null;
     let n = issuedBy(x).all.length;           // список мог устареть: сервер скажет 409 need: outcome — тогда n из ответа
@@ -522,6 +530,7 @@
 
   // ── новый, переименовать, «Сделать свой» ───────────────────────────────
   function nameDialog(o) {
+    if (readOnly) return K.toast(t("tg.templatesWeb"), "", "info");
     const input = U.input({ aria: t("tp.name"), value: o.value || "", max: 40, onEnter: () => go() });
     const hint = el("span", { class: "gx-hint", text: t("tp.nameHint") });
     const err = slot();
@@ -561,7 +570,7 @@
 
   // ── часть ──────────────────────────────────────────────────────────────
   function build(box, n, phone) {
-    if (n && n.focus && TID.test(n.focus)) { loadEditor(n.focus, box, phone); return; }
+    if (!readOnly && n && n.focus && TID.test(n.focus)) { loadEditor(n.focus, box, phone); return; }
     ++seq;
     E.id = null; E.box = null;
     box.replaceChildren(K.blk(listCompute, listRender, { cls: "kk-stack" }));
@@ -572,7 +581,7 @@
     head: (n) => { const x = n && n.focus ? findT(n.focus) || (E.tpl && E.tpl.id === n.focus ? E.tpl : null) : null; return x ? { crumb: [t("n2.ppTpl")], title: x.name } : null; },
     phoneHead: (n) => {
       if (n && n.focus) { const x = findT(n.focus); return { back: { label: t("n2.ppTpl"), go: () => K.goNav("people", { tab: "templates" }) }, title: x ? x.name : t("n2.ppTpl") }; }
-      return { back: { label: t("nav.people"), go: () => K.goNav("people", {}) }, title: t("n2.ppTpl"), act: { label: t("tp.add"), icon: "plus", on: () => newDialog(), tip: t("tp.newT") } };
+      return { back: { label: t("nav.people"), go: () => K.goNav("people", {}) }, title: t("n2.ppTpl"), act: readOnly ? null : { label: t("tp.add"), icon: "plus", on: () => newDialog(), tip: t("tp.newT") } };
     },
     issue: (tid, pre) => issueDialog(tid, pre),
     issuePick: (pre) => issuePick(pre),

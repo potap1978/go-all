@@ -4,7 +4,7 @@ time per chat, the menu keeps answering meanwhile."""
 
 from . import aliases, data, menus, monitors
 from .lang import tr
-from .probe import fmt_ms
+from .probe import by_method, fmt_ms, manual_mode
 from .registry import callback, reply, reply_key, state
 from .telegram import h, inline
 
@@ -78,12 +78,12 @@ def cb_ping_once(ctx, d):
     app = ctx.app
 
     def run():
-        r = app.prober.smart(ip, 3, port, proto)
+        r = app.prober.manual(ip, 3, port, proto)
         if r:
             ctx.send("🏓 <b>%s</b>\n<code>%s ms</code> [%s]" % (label, fmt_ms(r[1]), h(r[0])), menus.back())
         else:
-            ctx.send("🏓 <b>%s</b>\n<code>timeout</code>\n\n<i>%s</i>\n%s"
-                     % (label, tr("bot.ping.no_answer"), menus.PING_HINT), menus.back())
+            ctx.send("🏓 <b>%s</b>\n<code>timeout</code> [%s]\n\n<i>%s</i>\n%s"
+                     % (label, manual_mode(port, proto), tr("bot.ping.no_answer"), menus.PING_HINT), menus.back())
 
     ctx.job("ping %s" % ip, run)
 
@@ -110,17 +110,17 @@ def cb_ping_10(ctx, d):
         for n in range(1, 11):
             if app.stop_event.is_set():
                 return
-            r = app.prober.smart(ip, 3, port, proto)
+            r = app.prober.manual(ip, 3, port, proto)
             if r:
-                res.append(r[1])
+                res.append(r)
                 lines.append("#%d: %sms [%s]" % (n, fmt_ms(r[1]), h(r[0])))
             else:
-                lines.append("#%d: timeout" % n)
+                lines.append("#%d: timeout [%s]" % (n, manual_mode(port, proto)))
             if n < 10:
                 app.sleep(1)
         text = "🏓 <b>%s (10x)</b>\n%s" % (label, "\n".join(lines))
-        if res:
-            text += "\n\n" + tr("bot.ping.avg", ms=fmt_ms(sum(res) / len(res)))
+        for method, values in by_method(res).items():
+            text += "\n[%s] %s" % (h(method), tr("bot.ping.avg", ms=fmt_ms(sum(values) / len(values))))
         text += "\n" + tr("bot.ping.lost", lost=10 - len(res), total=10)
         if not res:
             text += "\n\n<i>%s</i>\n<code>sysctl -w net.ipv4.icmp_echo_ignore_all=0</code>" % tr("bot.fwd.enable_ping")
@@ -144,23 +144,25 @@ def cb_ping_60(ctx, d):
         for n in range(1, 61):
             if app.stop_event.is_set():
                 return
-            r = app.prober.smart(ip, 3, port, proto)
+            r = app.prober.manual(ip, 3, port, proto)
             if r:
-                res.append(r[1])
+                res.append(r)
             else:
                 lost += 1
             if n % 10 == 0 and n < 60 and mid:
-                p = "%s\n%s | Lost: %d" % (tr("bot.ping.minute_progress", label=label, n=n), tr("bot.ping.ok", ok=len(res)),
-                                           lost)
-                if res:
-                    p += "\n" + tr("bot.ping.avg_short", ms=fmt_ms(sum(res) / len(res)))
+                p = "%s\n%s | %s" % (tr("bot.ping.minute_progress", label=label, n=n), tr("bot.ping.ok", ok=len(res)),
+                                      tr("bot.ping.lost", lost=lost, total=n))
+                for method, values in by_method(res).items():
+                    p += "\n[%s] %s" % (h(method), tr("bot.ping.avg_short", ms=fmt_ms(sum(values) / len(values))))
                 app.safe(app.api.edit_message, ctx.chat_id, mid, p)     # progress: no new message if it fails
             if n < 60:
                 app.sleep(1)
         text = tr("bot.ping.minute_done", label=label) + "\n"
-        if res:
-            text += tr("bot.ping.min_max_avg", min=fmt_ms(min(res)), max=fmt_ms(max(res)),
-                       avg=fmt_ms(sum(res) / len(res))) + "\n"
+        for method, values in by_method(res).items():
+            text += "[%s]\n" % h(method) + tr("bot.ping.min_max_avg", min=fmt_ms(min(values)), max=fmt_ms(max(values)),
+                                              avg=fmt_ms(sum(values) / len(values))) + "\n"
+        if not res:
+            text += "[%s]\n" % manual_mode(port, proto)
         text += tr("bot.ping.lost", lost=lost, total=60)
         if not res:
             text += "\n\n<i>%s</i>\n<code>sysctl -w net.ipv4.icmp_echo_ignore_all=0</code>" % tr("bot.fwd.enable_ping")
@@ -239,7 +241,7 @@ def st_threshold(ctx, text, d):
 
 @callback("mc:", prefix=True)
 def cb_monitor_cooldown(ctx, d):
-    parts = d[3:].split(":")
+    parts = d[3:].rsplit(":", 3)
     ok = len(parts) == 4 and data.valid_ip(parts[0]) and all(p.isdigit() for p in parts[1:])
     if ok:
         ip, interval, threshold, cooldown = parts[0], int(parts[1]), int(parts[2]), int(parts[3])

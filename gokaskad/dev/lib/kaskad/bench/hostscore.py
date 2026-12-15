@@ -381,7 +381,7 @@ def people_row(rows):
 # ── wiring ─────────────────────────────────────────────────────────────────
 
 PING_SEL = ("anchor", "ts", "n", "lost", "runs", "rtt_med", "rtt_p90", "jit", "jit_n")
-HOST_SEL = ("ts", "n", "busy", "busy_max", "steal", "mem_avail_min", "disk", "disk_free", "warn_min", "alarm_min")
+HOST_SEL = ("ts", "n", "busy", "busy_max", "steal", "mem_avail_min", "disk", "disk_free", "warn_min", "alarm_min", "level")
 
 
 EVENT_KINDS = ("node_offline", "node_online", "group_last_step", "group_restored")
@@ -422,9 +422,9 @@ def read(lo, hi):
                                              "canary_ms IS NOT NULL) AND ts >= ? AND ts < ?", lo, hi)]
         # the collector stores a published event under the key of its words («gw_live.event.node_offline», collect.
         # _published) — read both: by the bare kind no outage of a node was ever counted (HUNT-user U-4)
-        keys = EVENT_KINDS + tuple(_FEED + k for k in EVENT_KINDS)
+        keys = EVENT_KINDS + tuple(_FEED + k for k in EVENT_KINDS) + ("host_decision_v1",)
         out["events"] = [(ts, _kind(k), _json(a)) for ts, k, a in q(
-            "SELECT ts, key, args FROM events WHERE key IN (%s) AND ts >= ? AND ts < ? ORDER BY ts"
+            "SELECT ts, key, args FROM events WHERE key IN (%s) AND ts >= ? AND ts < ? ORDER BY ts, rowid"
             % ", ".join("?" * len(keys)), *(keys + (lo - 7 * DAY, hi)))]
         old = [r[0] for t in ("host_h1", "host_m10") for r in q("SELECT MIN(ts) FROM %s" % t) if r[0] is not None]
         out["first"] = min(old) if old else None
@@ -489,6 +489,10 @@ class Ctx(object):
         smp = history.sample(self.now)
         self.runs, self.epochs, self.events = smp["runs"], smp["epochs"], smp["events"]
         self.rows = read(self.now - SPAN, self.now + 1)
+        self.decisions = {}
+        for ts, key, args in self.rows["events"]:
+            if key == "host_decision_v1" and isinstance(args.get("active"), dict):
+                self.decisions.setdefault(self.day_of(ts), []).append((ts, args))
         self.spans = offline_spans(self.rows["events"])
         self.noexit = noexit_spans(self.rows["events"])
         down = main_down_now()
@@ -509,9 +513,11 @@ class Ctx(object):
         self._pdays = probe_inputs(self.rows["ping"], self.rows["steal"], self.now, self.day_of,
                                    canary=self.canary)[1]
 
-    def view(self, t):
+    def view(self, t, rule=None):
         """score.view at ``t`` (the end of a day or now) with the probes of the rows."""
-        if t not in self._views:
+        rule = self.rule if rule is None else rule
+        key = (t, rule["pct"], rule["use_spread"])
+        if key not in self._views:
             last_whole = self.day_of(t) if self.day_of(t + 1) != self.day_of(t) else self.day_of(t - DAY)
             lo = t - 3 * DAY
             ping = self.rows["ping"][bisect.bisect_left(self._pts, lo):bisect.bisect_left(self._pts, t)]
@@ -520,12 +526,12 @@ class Ctx(object):
             wins = probe_inputs(ping, steal, t, self.day_of, upto="", canary=canary)[0]     # the windows only
             self._wins[t] = wins
             pdays = {tid: [x for x in recs if x["day"] <= last_whole] for tid, recs in self._pdays.items()}
-            self._views[t] = S.view(self.spec, self.runs, t, day_of=self.day_of, hhmm_of=self.hhmm_of,
+            self._views[key] = S.view(self.spec, self.runs, t, day_of=self.day_of, hhmm_of=self.hhmm_of,
                                     probes=wins if self.rows["ok"] else None,
                                     probe_days=pdays if self.rows["ok"] else None,
-                                    epochs=self.epochs, events=self.events, rule=self.rule,
+                                    epochs=self.epochs, events=self.events, rule=rule,
                                     steal_7d=self.steal_7d(t))
-        return self._views[t]
+        return self._views[key]
 
     def probe_hours(self, t):
         """The most hours of probes in one of the 3 windows of ``score.view`` at ``t`` (a window counts from
@@ -563,42 +569,95 @@ class Ctx(object):
                                                                                                     x["start"])]
         return list(x["node"]) + [r for r in ping if r.get("anchor") == NODE], 60
 
+    def day_view(self, t, rules):
+        """Links and their explanations for the strip and the day card. The rule changes only
+        deviations, so score.view gives the same ordered links and source check ids under any rule."""
+        if rules is None:                          # legacy day without decision records
+            return self.view(t)
+        base = self.view(t, next(iter(rules.values()), S.DEV_RULE))
+        links, args = [], {}
+        for i, link in enumerate(base["links"]):
+            rule = rules.get(link["now_id"])       # the check that supplied this link, including its repeat
+            if rule is None:
+                links.append(dict(link, dev=None))
+                continue
+            v = self.view(t, rule)                 # cached once per distinct rule
+            links.append(v["links"][i])
+            if link["id"] in v["dev_args"]:
+                args[link["id"]] = v["dev_args"][link["id"]]
+        return {"links": links, "dev_args": args}
+
     def day(self, day, window=False):
         """(entry of days[], extra of the day page) of a day of the strip."""
         start, end, t = self.end(day)
         host = [r for r in self.rows["host"] if start <= r["ts"] < end]
         node = [r for r in self.rows["ping"] if r.get("anchor") == NODE and start <= r["ts"] < end]
         off = S.offline_minutes(self.spans, start, end, now=self.now)
-        test = any(r["status"] in S.GOOD_STATUS and self.day_of(r["ts"]) == day for r in self.runs)
-        # «• — день с полным тестом» легенды полосы (6C, QUEUE 19.10 18:48; HANDOFF: точка — полный тест дня);
-        # автоповтор (by == "auto") мерит только упавшие звенья — не полный тест (REV-ns-p4a П-1, как day_score)
-        full = any(r["status"] in S.GOOD_STATUS and r.get("mode") == "full" and r.get("by") != "auto"
-                   and self.day_of(r["ts"]) == day for r in self.runs)
+        good = [r for r in self.runs if r["status"] in S.GOOD_STATUS and self.day_of(r["ts"]) == day]
+        test = bool(good)
+        # A full-mode run may only have measured some tests. An automatic retry is never a full check.
+        full = any(r["status"] == "ok" and r.get("mode") == "full" and r.get("by") != "auto" for r in good)
+        incomplete = any(r["status"] == "partial" and r.get("by") != "auto" for r in good)
         d = {"hours": len([r for r in host if (_num(r.get("n")) or 0) > 0]), "test": test, "offline_min": off,
              "noexit_min": int(S.offline_minutes(self.noexit, start, end, now=self.now)),
              "lost": sum(_num(r.get("lost")) or 0 for r in node), "n": sum(_num(r.get("n")) or 0 for r in node),
+             # alarm_min also includes warning-level rules. level is the maximum in that hour,
+             # so we can establish criticality but cannot infer the duration of a critical incident.
+             "critical": any(r.get("level") == 2 and r.get("alarm_min") for r in host),
              "alarm_min": sum(_num(r.get("alarm_min")) or 0 for r in host),
              "warn_min": sum(_num(r.get("warn_min")) or 0 for r in host)}
         drops = [e for e in self.events if e.get("day") == day]
+        decisions = self.decisions.get(day, ())
+        rules = None
+        if decisions:
+            # The first sample on an upgraded node froze the previous part of that day. Never
+            # consult today's settings for an archived day, including the day of the upgrade.
+            before = decisions[0][1].get("before") or {}
+            for k in ("critical", "warn_min", "alarm_min", "n", "lost"):
+                d[k] = before.get(k, 0)
+            levels = [item.get("level") for _, mark in decisions for item in mark["active"].values()
+                      if isinstance(item, dict)]
+            d["notice"] = "crit" if "crit" in levels else "warn" if "warn" in levels else None
+
+            def policy_at(ts, marks=decisions):
+                return next((m for at, m in reversed(marks) if at <= ts), {})
+            drops = [e for e in drops if e.get("link") not in S.PROBE_LINKS
+                     and policy_at(e.get("ts", t)).get("bench", True)]
+            # A later partial check must not change the threshold of an unrelated link.
+            # A repeat after midnight belongs to the original day but has its own measurement time.
+            rules = {}
+            by_id = {r["id"]: r for r in good}
+            late = [r for r in self.runs if r["ts"] >= end and S.is_repeat(r, by_id)]
+            for r in good + late:
+                mark = policy_at(r["ts"], self.decisions.get(self.day_of(r["ts"]), ()))
+                if mark.get("bench", True):
+                    try:
+                        rules[r["id"]] = S.valid_dev_rule(mark.get("dev_rule"))
+                    except ValueError:
+                        pass                       # older v1 marks retain only recorded decisions and drops
         key = None
-        if end + DAY <= self.now:                    # a closed day (its late repeat too): the same inputs, the same entry
+        if not decisions and end + DAY <= self.now:                    # a closed day (its late repeat too): the same inputs, the same entry
             rs = [(r["id"], r["ts"], r["status"]) for r in self.runs if r["ts"] < end + DAY]
-            key = (day, self.spec.get("version"), len(rs), rs[-1] if rs else None,
+            key = (day, full, incomplete, self.spec.get("version"), len(rs), rs[-1] if rs else None,
                    sum(1 for e in self.events if e.get("ts", 0) < end + DAY),
                    sum(1 for e in self.epochs if e["ts"] < end), tuple(sorted(d.items())), len(drops), self.z.name
                    if hasattr(self.z, "name") else None, tuple(sorted(self.rule.items())))   # REV-ns-b6 П-3: the rule
             if key in _DAYS:
                 return _DAYS[key], {"start": start, "end": end, "t": t, "host": host, "node": node, "off": off}
         color, partial, reason = S.day_color(d, [], drops)
-        if color == "green":                         # ▼ of a link only decides a day nothing else coloured
-            devs = S.day_devs(self.view(t), S.tested_links(self.spec, self.runs, day, day_of=self.day_of))
+        if color == "green" and (rules is None or rules):
+            devs = S.day_devs(self.day_view(t, rules), S.tested_links(self.spec, self.runs, day, day_of=self.day_of))
+            if decisions:
+                devs = [dv for dv in devs if dv["link"] not in S.PROBE_LINKS]
             color, partial, reason = S.day_color(d, devs, drops)
-        entry = {"day": day, "color": color, "reason": reason, "test": test, "full": full, "partial": partial}
+        entry = {"day": day, "color": color, "reason": reason, "test": test, "full": full, "partial": partial,
+                 "incomplete": incomplete}
         if key is not None:
             if len(_DAYS) >= _DAYS_MAX:
                 _DAYS.clear()
             _DAYS[key] = entry
-        return entry, {"start": start, "end": end, "t": t, "host": host, "node": node, "off": off}
+        return entry, {"start": start, "end": end, "t": t, "host": host, "node": node, "off": off,
+                       "rules": rules}
 
 
 def _said(entry):
@@ -637,7 +696,7 @@ def _links(v, fields):
 # young — the first hours of a new node (Т-3312 «Мелочь 2»): a test of YOUNG_TESTS with no value while the probes have
 # not filled a window yet (``_young``, D-141: S.WINDOW_HOURS_MIN) — «ещё измеряется: N ч из 12», not «ждём проб»;
 # its text — ``score.link.why.young`` with the hours of ``provisional`` (as ``synth_doc``).
-RUN_WHY = ("no_upload_ru", "excluded", "no_target", "no_iperf3", "upload_off")
+RUN_WHY = ("no_upload_ru", "excluded", "no_target", "no_iperf3", "upload_off", "points_busy")
 WHY_CODES = ("probes", "never", "not_run", "failed", "load", "stale", "young") + RUN_WHY
 
 
@@ -775,10 +834,15 @@ def day_checks(cx, runs):
     [{"hhmm", "mode", "by", "status", "down", "up"}]; down/up — the raw net_down / net_up of the check (None — not
     measured or failed)."""
     out = []
+    from .donepush import partial_why
     for r in list(runs)[-DAY_CHECKS_MAX:]:
         vals = r.get("vals") or {}
         out.append({"hhmm": cx.hhmm_of(r["ts"]), "mode": r.get("mode"), "by": r.get("by"), "status": r.get("status"),
                     "down": _r(_val(vals.get("net_down"))), "up": _r(_val(vals.get("net_up")))})
+        if r.get("status") == "partial":
+            why = partial_why(vals.values())
+            if why:
+                out[-1]["why_text"] = tr("bench_run.why." + why)
     return out
 
 
@@ -815,6 +879,107 @@ def node_doc(now=None):
     return score_doc(S.load_spec(), now=now, rule=model.dev_rule(st), probing=probes_run(st))
 
 
+def decision_events(cx, marks):
+    """The rule that actually crossed, using the value and limit saved then. No bot delivery implied."""
+    from ..gw import hostmon
+    from ..notify import thresholds
+    previous, out = {}, []
+    for ts, args in marks:
+        active = args["active"]
+        for name, item in active.items():
+            old = previous.get(name) or {}
+            if not isinstance(item, dict) or item.get("level") not in ("warn", "crit"):
+                continue
+            if old.get("level") == item["level"] and old.get("limit") == item.get("limit"):
+                continue
+            custom = name.startswith("limit.")
+            key = name[6:] if custom else name
+            if key not in hostmon.RULES:
+                continue
+            label = tr("gw_host.check." + key)
+            if custom:
+                if key not in thresholds.SPECS or any(_num(item.get(k)) is None for k in ("value", "limit")):
+                    continue
+                text = thresholds.threshold_text(key, item["value"], item["limit"])
+            else:
+                text = hostmon.say(item["find"]) if hostmon._our_msg(item.get("find")) else label
+            out.append({"at": cx.hhmm_of(ts), "check": key, "label": label, "kind": "raise",
+                        "text": text, "level": item["level"]})
+            if len(out) > 100:
+                return out
+        previous = active
+    return out
+
+
+def day_monitor(cx, x):
+    """Only on opening a day. Events identify the rule, counters give minutes independently
+    of push settings and anti-spam. Never assign a whole bucket to one event."""
+    from ..gw import hostmon, metrics
+    start, end = x["start"], x["end"]
+    upper = min(cx.now + 1, end)
+    hours = [(r["ts"], int(r["warn_min"])) for r in x["host"] if r.get("warn_min")]
+    expected = sum(n for _, n in hours)
+    detail = {"events": [], "windows": [], "step_min": 60}
+    points = sorted(hours)
+    conn = metrics.reader()
+    if conn is not None:
+        try:
+            # A retained tail of a fine-grained table may contain only half the incident.
+            for table, step in (("host_m1", 1), ("host_m10", 10)):
+                if not expected:
+                    break
+                rows = conn.execute("SELECT ts, warn_min FROM " + table +
+                                    " WHERE ts>=? AND ts<? AND warn_min>0 ORDER BY ts", (start, upper)).fetchall()
+                if sum(n for _, n in rows) == expected:
+                    points, detail["step_min"] = rows, step
+                    break
+            for ts, key, raw in conn.execute(
+                    "SELECT ts, key, args FROM events WHERE ts>=? AND ts<? AND key IN "
+                    "('gw_host.event.raise','gw_host.event.lower','gw_host.event.clear','gw_host.event.na') "
+                    "ORDER BY ts LIMIT 101", (start, upper)):
+                a = _json(raw)
+                check = a.get("check")
+                if not isinstance(check, str) or check not in hostmon.RULES:
+                    continue
+                field = "find" if key.endswith((".raise", ".lower")) else "what"
+                if not hostmon._our_msg(a.get(field)) or not lookup(a[field]["key"]):
+                    continue
+                if key.endswith(".na") and not hostmon._our_msg(a.get("why")):
+                    continue
+                if len(detail["events"]) >= 100:
+                    detail["more"] = True
+                    break
+                detail["events"].append({"at": cx.hhmm_of(ts), "check": check, "label": tr("gw_host.check." + check),
+                                         "kind": key.rsplit(".", 1)[1],
+                                         "text": hostmon.event_text({"key": key, "args": a})})
+        except Exception:  # old schema, busy or damaged event: the hourly counts remain available
+            pass
+        finally:
+            conn.close()
+    # Adjacent buckets form a window, not necessarily a continuous incident.
+    ranges = []
+    for ts, n in points:
+        until = min(end, ts + detail["step_min"] * 60, upper)
+        if ranges and ts == ranges[-1][1]:
+            ranges[-1][1] = until
+            ranges[-1][2] += n
+        else:
+            ranges.append([ts, until, n])
+    detail["windows"] = [{"from": cx.hhmm_of(a), "to": "24:00" if b >= end else cx.hhmm_of(b), "min": n}
+                         for a, b, n in ranges]
+    marks = cx.decisions.get(cx.day_of(start))
+    if marks:
+        detail["observations"] = detail["events"]
+        detail["observed_windows"] = detail.pop("windows")
+        detail["observed_more"] = detail.pop("more", False)
+        notices = decision_events(cx, marks)
+        detail["events"] = notices[:100]
+        if len(notices) > 100:
+            detail["more"] = True
+        detail["policy_from"] = cx.hhmm_of(marks[0][0]) if marks[0][1].get("before") else None
+    return detail
+
+
 def day_doc(spec, day, now=None, z=None, rule=None):
     """The answer of GET /api/host/day/<day> (NS §6.2 «Данные одного дня»); None — not a day of the strip."""
     now = int(time.time() if now is None else now)
@@ -825,7 +990,7 @@ def day_doc(spec, day, now=None, z=None, rule=None):
         return {"ok": True, "charts": False}
     entry, x = cx.day(day)
     entry = _said(entry)
-    v = cx.view(x["t"])
+    v = cx.day_view(x["t"], x.get("rules"))
     rows, length = cx.day_rows(x)
     series = day_series(rows, day, length, cx.z)
     steal = [s for ts, s in cx.rows["steal"] if x["start"] <= ts < x["end"]]
@@ -845,7 +1010,8 @@ def day_doc(spec, day, now=None, z=None, rule=None):
             e = h * 60 + mi + 15
             win = {"from": m["loss_peak_at"], "to": "%02d:%02d" % divmod(e, 60) if e < 1440 else "24:00"}
         reason = dict(reason, window=win)
-    return dict(entry, ok=True, charts=cx.rows["ok"], reason=reason, links=_links(v, DAY_LINK_FIELDS),
+    return dict(entry, ok=True, charts=cx.rows["ok"], reason=reason, monitor=day_monitor(cx, x),
+                links=_links(v, DAY_LINK_FIELDS),
                 series=series, metrics=day_metrics(x["host"], x["node"], steal, series, x["off"]))
 
 

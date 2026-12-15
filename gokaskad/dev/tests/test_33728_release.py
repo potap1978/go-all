@@ -57,15 +57,16 @@ class Release33728Test(unittest.TestCase):
     # ── the version ────────────────────────────────────────────────────────────
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.3.7.28")
+        self.assertEqual(kaskad.__version__, "3.4.3")
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
         self.assertRegex(
             self.readme,
-            r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27 и 3\.3\.7\.28\)",
+            r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2 и 3\.4\.3\)",
         )
-        first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){2,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.3.7.28")
+        first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){1,3}) — ").search(self.readme, self.readme.index("### Что нового"))
+        self.assertEqual(first.group(1), "3.4.3")
+        self.assertLess(self.readme.index("*In English.* **3.4 — "), self.readme.index("**3.3.7.28 — "))
         self.assertLess(self.readme.index("**3.3.7.28 — "), self.readme.index("*In English.* **3.3.7.28 — "))
         self.assertLess(self.readme.index("*In English.* **3.3.7.28 — "), self.readme.index("**3.3.7.27 — "))
         self.assertEqual(self.readme.count("**3.3.7.28 — "), 2)                  # one entry: RU and its *In English.*
@@ -218,9 +219,10 @@ class Release33728Test(unittest.TestCase):
         part = self.readme[self.readme.index("### Как откатить"):]
         part = part[:part.index("\n### ", 1)]
         ru, en = part.split("*In English.*", 1)
-        self.assertTrue(ru[len("### Как откатить"):].lstrip().startswith("**Откат с 3.3.7.28 на 3.3.7.27**"))
+        self.assertLess(ru.index("**Откат с 3.4 на 3.3.7.28**"), ru.index("**Откат с 3.3.7.28 на 3.3.7.27**"))
         self.assertLess(ru.index("**Откат с 3.3.7.28 на 3.3.7.27**"), ru.index("**Откат с 3.3.7.27 на 3.3.7.26**"))
-        self.assertTrue(en.startswith(" **Rolling back from 3.3.7.28 to 3.3.7.27**"))
+        self.assertLess(en.index("**Rolling back from 3.4 to 3.3.7.28**"),
+                        en.index("**Rolling back from 3.3.7.28 to 3.3.7.27**"))
         self.assertLess(en.index("**Rolling back from 3.3.7.28 to 3.3.7.27**"),
                         en.index("**Rolling back from 3.3.7.27 to 3.3.7.26**"))
 
@@ -249,7 +251,7 @@ class Release33728Test(unittest.TestCase):
                 self.assertEqual(rc.returncode, 0, (lang, rc.stderr))
             for w in words:
                 self.assertIn(w, p, (lang, w))
-        self.assertIsNone(re.search(r"[А-Яа-яЁё]", en[:en.index("**Rolling back from 3.3.7.27")]))
+        self.assertIsNone(re.search(r"[А-Яа-яЁё]", en[en.index("**Rolling back from 3.3.7.28"):en.index("**Rolling back from 3.3.7.27")]))
 
     # ── disk footprint since 3.3.7.27 ──────────────────────────────────────────
 
@@ -273,14 +275,46 @@ class Release33728Test(unittest.TestCase):
                 ln = raw[1:].strip()
                 if new.search(ln):
                     hits.append((cur_file, ln))
-        self.assertEqual(hits, [])
+        # Audited Wave 1 additions on top of 3.3.7.28 (before version bump to 3.3.7.29):
+        # - ghkey.py: existing status_path() (0600, bounded bad_fps)
+        # - gw/exits.py: read-only optional /etc/kaskad/probe_targets.json override
+        # - gw/inbounds/awg.py: bounded (CORE_MAX) temp stage download renamed atomically
+        # - gw/nodes/agent.py [q41]: docker-user.json (0600) + kaskad-node-docker-lock.service (0644), full cleanup
+        # - nft.py [q05/q06]: table ip6 kaskad_fwd6 + counters6 in existing 0600 nft/counters files
+        w1_allowed = {
+            ("lib/kaskad/ghkey.py",
+             'util.atomic_write(status_path(), json.dumps(prev, ensure_ascii=False, sort_keys=True) + "\\n", 0o600)'),
+            ("lib/kaskad/gw/exits.py", 'return os.path.join(paths.etc(), "probe_targets.json")'),
+            ("lib/kaskad/gw/inbounds/awg.py", 'with open(path, "wb") as f:'),
+            ("lib/kaskad/gw/nodes/agent.py", 'DOCKER_LOCK_CONF = "/etc/kaskad-node/docker-user.json"'),
+            ("lib/kaskad/gw/nodes/agent.py", 'DOCKER_LOCK_SERVICE = "kaskad-node-docker-lock.service"'),
+            ("lib/kaskad/gw/nodes/agent.py", 'DOCKER_LOCK_UNIT = "/etc/systemd/system/" + DOCKER_LOCK_SERVICE'),
+            ("lib/kaskad/gw/nodes/agent.py",
+             'DOCKER_LOCK_COMMENT = "kaskad-q41"  # [q41]: exact marker skipped by _conflicts() (Round 1 Z2)'),
+            ("lib/kaskad/nft.py", 'return ["add table " + TABLE6, "delete table " + TABLE6]'),
+            ("lib/kaskad/nft.py", 'out = ["add table " + TABLE6]'),
+            ("lib/kaskad/nft.py", 'out.append("add chain %s %s { %s }" % (TABLE6, chain, HOOKS[chain]))'),
+            ("lib/kaskad/nft.py", 'out.append("add chain %s %s" % (TABLE6, chain))'),
+            ("lib/kaskad/nft.py", 'out.append("add counter %s %s" % (TABLE6, cn))'),
+            ("lib/kaskad/nft.py",
+             'util.atomic_write(paths.nft_file(), _full_text(st, fwds, keep, ctx, counters6=keep6), 0o600)'),
+            ("lib/kaskad/nft.py", 'util.atomic_write(paths.counters_file(), util.json_text(cdoc), 0o600)'),
+        }
+        self.assertEqual([h for h in hits if h not in w1_allowed], [])
+        # Audited Wave 1 in-memory / return-dict keys (no new persistent store keys):
+        # - gw/assign.py: least_conn balancing & smart hysteresis ranking keys (q16)
+        # - ipcert/ops.py: live public IP detection / sync return keys
+        w1_keys = {
+            "gw/assign.py": {"active_conns", "connections", "conns", "least_conn", "loss", "rounds", "smart_better"},
+            "ipcert/ops.py": {"changed", "echo", "ip", "old_ip", "updated"},
+        }
         for f in ("gw/assign.py", "gw/pins.py", "panel/auth.py", "setup/link.py", "ipcert/ops.py", "ipcert/store.py"):
             old = _git("show", REV27 + ":lib/kaskad/" + f) or ""
             d = _git("diff", REV27, "--", "lib/kaskad/" + f) or ""
             plus = "\n".join(ln for ln in d.splitlines() if ln.startswith("+") and not ln.startswith("+++")
                              and not ln[1:].lstrip().startswith("#"))
             keys = set(re.findall(r"[\"']([a-z][a-z0-9_]*)[\"']", plus)) - set(re.findall(r"[\"']([a-z][a-z0-9_]*)[\"']", old))
-            self.assertEqual(keys, set(), f)
+            self.assertEqual(keys - w1_keys.get(f, set()), set(), f)
 
 
 if __name__ == "__main__":

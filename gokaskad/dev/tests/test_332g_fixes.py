@@ -257,7 +257,7 @@ console.log(JSON.stringify(out));
         self.assertFalse(got["threw"])
 
     def test_guide_label_and_file_url(self):
-        """№18: «наша инструкция» only for anten-ka.com itself; file.url only of /p/…/file/…"""
+        """№18: «наша инструкция» only for github.com/potap1978/go-all itself; file.url only of /p/…/file/…"""
         js = prelude() + r"""
 const base = { kind: "awg3", os: "keenetic", items: [{ format: "conf", filename: "a.conf", body: "", file: "", notes: [] }], support: { level: "native" } };
 const f = (file) => { const r = JSON.parse(JSON.stringify(base)); r.items[0].file = file; return G.model(r, {}).rt.file; };
@@ -268,8 +268,8 @@ const g = G.mount({ viewer: "admin", lang: "ru", onProto: () => {} });
 document.body.appendChild(g.el);
 const lab = (url) => { g.set({ kind: "vless", os: "mikrotik", items: [], support: { level: "workaround", guide: url } }); 
   const a = g.el.all((n) => n.tagName === "A" && n.getAttribute("href") === url)[0]; return a ? a.textContent : null; };
-out.ours = lab("https://anten-ka.com/guides/no30/"); out.www = lab("https://www.anten-ka.com/x");
-out.fake = lab("https://x.example/?anten-ka.com"); out.fake2 = lab("https://anten-ka.com.evil.example/");
+out.ours = lab("https://github.com/potap1978/go-all/guides/no30/"); out.www = lab("https://www.github.com/potap1978/go-all/x");
+out.fake = lab("https://x.example/?github.com/potap1978/go-all"); out.fake2 = lab("https://github.com/potap1978/go-all.evil.example/");
 console.log(JSON.stringify(out));
 """
         got = run_node(js)
@@ -416,6 +416,9 @@ class BranchNameTest(unittest.TestCase):
         fn = re.search(r"^k3_branch_ok\(\) \{\n.*?^\}\n", src, re.M | re.S).group(0)
         su = src[src.index("self_update() {"):]
         self.assertIn('if ! k3_branch_ok "$branch"; then', su[:600])
+        for action in ("k3_update_check", "k3_update_peek"):
+            check = src[src.index(action + "() {"):]
+            self.assertIn('k3_branch_ok "$branch"', check[:600])
         good = ["main", "test", "k3", "k3-332", "release/3.3.2", "v2.13", "a_b"]
         bad = ["-x", "/etc/passwd", ".", "a//b", "k3/", "x.lock", "a b", "a;b", "$(id)", "a..b", "", "é", "a\nb",
                "x.", "a/.b", "a/-b", "..", "a/b.lock"]

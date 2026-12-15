@@ -161,6 +161,19 @@ def _said(h):
     return out
 
 
+def _conntrack_max(c=None):
+    """Host nf_conntrack_max (from check dict or /proc/sys/net/netfilter/nf_conntrack_max), else None."""
+    if isinstance(c, dict) and c.get("max") is not None:
+        return c.get("max")
+    from .. import paths
+    try:
+        with open(paths.P("/proc/sys/net/netfilter/nf_conntrack_max"), encoding="utf-8", errors="replace") as f:
+            v = int(f.read().strip())
+            return v if v > 0 else None
+    except (OSError, ValueError):
+        return None
+
+
 def _limits(rid, c):
     """A check of the health with the thresholds of its rule (круг 1, Т1: the dashed line «внимание» of «Здоровье
     сервера»): ``warn_at`` / ``crit_at`` — where the level turns on (``hostmon.HOST_RULES``: warn / crit, a draft crit
@@ -170,8 +183,11 @@ def _limits(rid, c):
     if not isinstance(c, dict) or rule is None:
         return c
     out = dict(c)
-    w = rule.get("warn")
-    cr = rule.get("crit") or rule.get("crit_draft")
+    w = hostmon.nic_drops_warn() if rid == "drops" else rule.get("warn")
+    if rid == "conntrack":
+        cr = [hostmon.conntrack_crit_at(_conntrack_max(c))]
+    else:
+        cr = rule.get("crit") or rule.get("crit_draft")
     out["warn_at"] = w[0] if isinstance(w, (list, tuple)) and w else None
     out["crit_at"] = cr[0] if isinstance(cr, (list, tuple)) and cr else None
     out["crit_draft"] = not rule.get("crit") and bool(rule.get("crit_draft"))
@@ -189,6 +205,7 @@ def host_health(req):
         age = None
     h = _said(h)
     return json_response({"ok": True, "health": h, "by": by,
+                          "nic_drops": hostmon.nic_drops_preset(),
                           "instant": bool(h.get("instant")) if isinstance(h, dict) else True,
                           "live": {"age": round(age, 1) if age is not None else None, "fresh": live.fresh(age)}})
 
@@ -285,6 +302,40 @@ def host_dev_rule(req):
     rule = doc["dev_rule"]
     return json_response({"ok": True, "dev_rule": {"pct": rule["pct"], "use_spread": rule["use_spread"]},
                           "changed": "dev" in doc["changed"]})
+
+
+NIC_DROPS_MAX = 256             # bytes of the body of PUT /api/host/nic-drops
+
+
+def _nic_drops_preset(body):
+    """Body of PUT /api/host/nic-drops -> preset ('5'|'10'|'15'|'off'); any other shape/value -> 400."""
+    import json
+    bad = HttpError(400, tr("gw_host.nic_drops.bad"), data={"field": "preset"})
+    try:
+        b = json.loads(body.decode("utf-8")) if body else None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise bad
+    if not isinstance(b, dict) or set(b) != {"preset"}:
+        raise bad
+    try:
+        return hostmon.valid_nic_drops(b["preset"])
+    except ValueError:
+        raise bad
+
+
+@route("PUT", r"/api/host/nic-drops")
+def host_nic_drops(req):
+    """q28: set NIC drops threshold preset ('5'|'10'|'15'|'off') in gateway.hostmon.nic_drops."""
+    if len(req.body or b"") > NIC_DROPS_MAX:
+        return _refused(413, "too_big", tr("gw_host.nic_drops.too_big"))
+    preset = _nic_drops_preset(req.body)
+    try:
+        result = hostmon.set_nic_drops(preset)
+    except KaskadError as e:
+        raise core_error(e)
+    with _LOCK:
+        _SNAP["mono"], _SNAP["health"] = None, None
+    return json_response(result)
 
 
 def _tariff_body(b):

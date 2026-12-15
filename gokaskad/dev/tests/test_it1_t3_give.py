@@ -99,7 +99,7 @@ class HeadFootPlatformTest(unittest.TestCase):
         self.ru, self.en = read("i18n-ru.js"), read("i18n-en.js")
 
     def test_title_follows_the_device(self):
-        self.assertIn('openDialog({ title: giveTitle(st.dev), sub: giveSub(u, st.dev), icon: "qr-code"', self.body)
+        self.assertIn('openDialog({ ape: "share", title: giveTitle(st.dev), sub: giveSub(u, st.dev), icon: "qr-code"', self.body)
         self.assertNotIn('t("pp.k1.giveOf"', self.body)                      # «Выдать настройки — …» — только у кнопки
         self.assertIn('const giveTitle = (dev) => t("qp.title", { name: dev.name });', self.app)
         g = self.app[self.app.index("function giveSub(u, dev)"):]
@@ -729,7 +729,7 @@ console.log(JSON.stringify(out));
                          ["В магазинах есть подделки с похожими названиями — ставьте приложения только по ссылкам отсюда"])
         got = self.run_pair("awg3", "ios")
         self.assertEqual((got["tips"], got["tri"]), (0, 0), got)
-        self.assertEqual(got["pair"], [[[], [["https://anten-ka.com/guides/no37/", "_blank", "noopener noreferrer",
+        self.assertEqual(got["pair"], [[[], [["https://github.com/potap1978/go-all/guides/no37/", "_blank", "noopener noreferrer",
                                              "Наша инструкция ↗"]]]], got)
 
     def test_a_note_still_needed_is_grey_under_the_heading(self):

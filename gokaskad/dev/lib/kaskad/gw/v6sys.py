@@ -134,7 +134,7 @@ def _get(runner, k):
 def _set(runner, k, value):
     res = runner.run(["sysctl", "-w", "%s=%s" % (k, value)])
     if not res.ok:
-        raise KaskadError(tr("gw_v6sys.refused", key=k, value=value,
+        raise KaskadError(tr("gw_v6sys.refused", name=k, value=value,
                              error=(res.err or res.out or "").strip()[:200] or "rc %s" % res.rc))
     return "%s=%s" % (k, value)
 
@@ -210,7 +210,7 @@ def record(runner, prefix=None):
     else:
         v = _get(runner, FORWARDING)
         if v not in ("0", "1"):                     # unknown before us: a later read would take our own 1 for it
-            raise KaskadError(tr("gw_v6sys.unread", key=FORWARDING))
+            raise KaskadError(tr("gw_v6sys.unread", name=FORWARDING))
         rec["forwarding"] = v
     good, bad = ra_ifaces(runner)
     if bad:

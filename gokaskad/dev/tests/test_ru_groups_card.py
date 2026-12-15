@@ -155,6 +155,20 @@ class RuCardTest(unittest.TestCase):
                 + [jsparts.function(js, n) for n in ("countExits", "laterHint", "tiersBlock", "newTierId", "newTierRow", "behaviourBlock",
                                                      "ruNow", "ruNowText")] + order_scope())
 
+    def test_old_tcp_order_is_discarded_when_target_changes(self):
+        out = run(self.scope(), r"""
+const tr = tier("t1", ["r2"], "best_rtt"), g = grp("g-a", "ru", [tr]);
+form(g);
+const r = { by: "rtt", rtt_kind: "tcp", rows: [[{ id: "r2", v: 30 }]] };
+const fits = () => ranksFit("g-a", g, tr, r);
+const fresh = fits();
+ROWS.r2.rttMs = null;
+const stale = fits();
+r.rows[0][0].v = null;
+console.log(JSON.stringify([fresh, stale, fits()]));
+""")
+        self.assertEqual(out, [True, False, True])
+
     def test_tier_rows_have_devices_and_ru_adds_its_own_key(self):
         out = run(self.scope(), r"""
 const home = grp("g-home", "ru", [tier("t1", ["r1", "r2"])]), office = grp("g-office", "ru", [tier("t1", [])]), main = grp("main", "abroad", [tier("t1", ["r2"])]);
@@ -195,10 +209,10 @@ console.log(JSON.stringify(res));
 """)
         # «По порядку (вручную)» (PLAN-order Ш5) — последним, у всех уровней, кроме «по соединениям» и шага внутренней
         # группы из одного ключа (порядка там нет, REV-order П-3)
-        self.assertEqual(out["g-a"], ["even", "best_rtt", "weights", "manual"])
-        self.assertEqual(out["g-b"], ["even", "best_rtt", "weights", "capacity"])
-        self.assertEqual(out["g-c"], ["even", "best_rtt", "weights", "capacity"])   # сохранённый «По скорости» — как есть
-        self.assertEqual(out["main"], ["even", "best_rtt", "weights", "capacity", "manual"])
+        self.assertEqual(out["g-a"], ["even", "best_rtt", "weights", "least_conn", "manual"])
+        self.assertEqual(out["g-b"], ["even", "best_rtt", "weights", "capacity", "least_conn"])
+        self.assertEqual(out["g-c"], ["even", "best_rtt", "weights", "capacity", "least_conn"])   # сохранённый «По скорости» — как есть
+        self.assertEqual(out["main"], ["even", "best_rtt", "weights", "capacity", "least_conn", "manual"])
         self.assertEqual(out["after"], {"method": "best_rtt", "preset": "ru_home"})  # способ — не поле набора
 
     def test_dropping_the_chosen_tier_resets_where_new_keys_go(self):

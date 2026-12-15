@@ -720,7 +720,9 @@ def register(s):
     for f in ("tariff", "country", "cpu"):                                  # C9: off by default
         sh.add_argument("--" + f, action="store_true", help=tr("host_bench.help.share_" + f))
     sh.set_defaults(func=cmd_share)
-    b = add_json_flag(s.add_parser("bench", help=tr("host_bench.help.bench")))
+    # Python 3.12 would otherwise claim the history subcommand's --by as
+    # an ambiguous abbreviation of this parser's --by-ssh and --by-mcp.
+    b = add_json_flag(s.add_parser("bench", allow_abbrev=False, help=tr("host_bench.help.bench")))
     b.add_argument("--quick", action="store_true", help=tr("host_bench.help.quick"))
     b.add_argument("--full", action="store_true", help=tr("host_bench.help.full"))
     b.add_argument("--dry", action="store_true", help=tr("host_bench.help.dry"))

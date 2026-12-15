@@ -51,6 +51,7 @@ LOCAL_HOST = "127.0.0.1"
 LOCAL_PORT = 1980
 PUBLIC_PORTS = (30000, 60999)
 UNIT = "kaskad-panel.service"
+MEMORY_MAX = "384M"
 UFW_COMMENT = "kaskad-panel"
 DEFAULTS = {"schema": 1, "require_password": False,
             "public": {"on": False, "port": 0, "bind": "", "host": "", "cert_host": ""},
@@ -213,6 +214,26 @@ def service_state(runner):
     return state if state else ("active" if res.ok else "inactive")
 
 
+def unit_text():
+    """Systemd unit file contents for ``kaskad-panel.service``."""
+    from . import cli as pcli
+    return pcli.unit_text()
+
+
+def install(runner):
+    """Install, enable, and start ``kaskad-panel.service`` without clobbering existing ``config.json`` or
+    ``password.json``. When ``public.on`` is already enabled in ``config.json``, ensures UFW allows ``public.port``
+    and refreshes ``access.json``."""
+    from ..gw import sys as gsys
+    res = gsys.ensure_unit(runner, UNIT, unit_text())
+    if os.path.exists(config_path()):
+        cfg = load()
+        if cfg["public"].get("on") and cfg["public"].get("port"):
+            _ufw(runner, "allow", cfg["public"]["port"])
+        write_access(cfg)
+    return res
+
+
 def reload_service(runner, wait=RELOAD_WAIT):
     """Reload a ready panel, but never HUP its Python process while it is starting.
 
@@ -295,6 +316,10 @@ def host_for_url(host):
 
 def local_url(port=LOCAL_PORT):
     return "http://%s:%d/" % (LOCAL_HOST, port)
+
+
+def public_bind(cfg):
+    return ((cfg or {}).get("public") or {}).get("bind") or ""
 
 
 def public_host(cfg):
@@ -484,9 +509,16 @@ def ip_cert(cfg=None):
     try:
         from ..ipcert import store as ipstore
         pub = (cfg if cfg is not None else load())["public"]
-        ip = ipstore.norm_ip(pub.get("cert_host") or pub.get("host") or pub.get("bind"))
+        ip = ipstore.norm_ip(pub.get("cert_host")) or ipstore.norm_ip(pub.get("host"))
+        if not ip:
+            bind_ip = ipstore.norm_ip(pub.get("bind"))
+            if bind_ip and ipaddress.ip_address(bind_ip).is_global:
+                ip = bind_ip
+            else:
+                m_ip = ipstore.norm_ip(ipstore.meta().get("ip"))
+                ip = m_ip if (m_ip and ipaddress.ip_address(m_ip).is_global) else bind_ip
         return ipstore.serving_pair(ip) if ip else None
-    except (KaskadError, ImportError, OSError, KeyError):
+    except (KaskadError, ImportError, OSError, KeyError, ValueError):
         return None
 
 
@@ -772,6 +804,99 @@ def _all_inet(runner):
         if a and len(tok) >= 2:
             out.append((tok[1].rstrip(":").split("@", 1)[0], a.group(1)))
     return out
+
+
+def local_ips(runner):
+    """Set of non-loopback IPv4 and global IPv6 addresses currently assigned to this host's interfaces,
+    or None when interface probing is unavailable (``runner`` is None or ``ip`` fails)."""
+    if runner is None:
+        return None
+    every4 = _all_inet(runner)
+    if every4 is None:
+        return None
+    out = set()
+    for _dev, ip in every4:
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if not (a.is_loopback or a.is_link_local or a.is_multicast):
+            out.add(str(a))
+    try:
+        res6 = runner.run(["ip", "-6", "-o", "addr", "show", "scope", "global"])
+        if res6.ok:
+            for ln in res6.out.splitlines():
+                m = re.search(r"\binet6 ([0-9a-fA-F:]+)/\d+", ln)
+                if not m or "temporary" in ln or "deprecated" in ln:
+                    continue
+                try:
+                    a = ipaddress.ip_address(m.group(1))
+                except ValueError:
+                    continue
+                if not (a.is_loopback or a.is_link_local or a.is_multicast):
+                    out.add(str(a))
+    except (OSError, KaskadError):
+        pass
+    return out
+
+
+def _norm_ip(v):
+    try:
+        return str(ipaddress.ip_address(str(v or "").strip().strip("[]")))
+    except ValueError:
+        return None
+
+
+def _route_src(runner):
+    """Default-route source IPv4 (``ip -4 route get 1.1.1.1``), or '' if unavailable."""
+    if runner is None:
+        return ""
+    try:
+        res = runner.run(["ip", "-4", "route", "get", "1.1.1.1"])
+    except (OSError, KaskadError):
+        return ""
+    m = re.search(r"\bsrc (\d+\.\d+\.\d+\.\d+)", res.out if res.ok else "")
+    return m.group(1) if m else ""
+
+
+def sync_public_ip(runner, new_ip, local=None):
+    """Update stale IP fields in ``/etc/kaskad/panel/config.json`` ``public`` (``cert_host``, ``host``, ``bind``)
+    to ``new_ip`` (and current route source when ``bind`` disappeared from the host).
+    Never clobbers domain hostnames, never overwrites a valid secondary server IP still assigned on this host,
+    and never creates ``config.json`` if it does not exist.
+    -> {"changed": bool, "updated": [field, ...], "old_ip": str | None, "ip": str | None}."""
+    new_ip = _norm_ip(new_ip)
+    if not new_ip or not os.path.exists(config_path()):
+        return {"changed": False, "updated": [], "old_ip": None, "ip": new_ip}
+    cfg = load()
+    pub = cfg["public"]
+    if local is None:
+        local = local_ips(runner)
+    updated = []
+    old_ip = None
+    for field in ("cert_host", "host"):
+        cur = _norm_ip(pub.get(field))
+        if not cur or cur == new_ip:
+            continue
+        if local is not None and cur in local:
+            continue
+        if old_ip is None:
+            old_ip = cur
+        pub[field] = new_ip
+        updated.append(field)
+    cur_bind = _norm_ip(pub.get("bind"))
+    if cur_bind and local is not None and cur_bind not in local:
+        src = _norm_ip(_route_src(runner))
+        if src and src != cur_bind:
+            if old_ip is None:
+                old_ip = cur_bind
+            pub["bind"] = src
+            updated.append("bind")
+    if not updated:
+        return {"changed": False, "updated": [], "old_ip": None, "ip": new_ip}
+    save(cfg)
+    write_access(cfg)
+    return {"changed": True, "updated": updated, "old_ip": old_ip, "ip": new_ip}
 
 
 def _manual_listen(every, runner=None):

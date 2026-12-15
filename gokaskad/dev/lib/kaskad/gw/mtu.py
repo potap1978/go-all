@@ -369,11 +369,17 @@ def mss_rules(st, names):
             for d in ("iifname", "oifname"):
                 out.append(_clamp('%s "%s"' % (d, name), mss))
     legs = leg_mtus(st)
-    for iface in sorted(legs, key=lambda n: int(n[4:])):
+    known = sorted(legs, key=lambda n: int(n[4:]))
+    for iface in known:
         for d in ("iifname", "oifname"):
             out.append(_clamp('%s "%s"' % (d, iface), legs[iface] - 40))
+    # Каждое отдельное != добавляет две операции. При 59 интерфейсах получается
+    # 129 выражений при лимите ядра 128. Одно множество исключает все известные имена.
+    excluded = ", ".join('"%s"' % name for name in known)
     for d in ("iifname", "oifname"):
-        cond = " ".join(['%s "kawg*"' % d] + ['%s != "%s"' % (d, n) for n in sorted(legs, key=lambda n: int(n[4:]))])
+        cond = '%s "kawg*"' % d
+        if excluded:
+            cond += " %s != { %s }" % (d, excluded)
         out.append(_clamp(cond, MTU_MIN - 40))
     return out
 

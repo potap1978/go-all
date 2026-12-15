@@ -1,0 +1,1339 @@
+{
+ "version": "3.4.3",
+ "sources": [
+  {
+   "chapter": "Download / Скачивание",
+   "refs": [
+    "README.md (one-liner, main)",
+    "install.sh (K3_G bootstrap: temp copy + exec, prints nothing)"
+   ]
+  },
+  {
+   "chapter": "Language and time zone / Язык и часовой пояс",
+   "refs": [
+    "install.sh k3_lang_first (bilingual screen, default by locale)",
+    "install.sh k3_tz_first",
+    "install.sh k3_choose",
+    "install.sh k3_gw_fold1",
+    "GWTZ_FIRST_Q",
+    "GWTZ_FIRST_MOSCOW",
+    "GWTZ_OTHER",
+    "C_CHOICE_DEF"
+   ]
+  },
+  {
+   "chapter": "Checks and packages / Проверки и пакеты",
+   "refs": [
+    "install.sh run_startup (banner, steps 1-5)",
+    "I_LOADING",
+    "I_S1_OK",
+    "I_S2_OK",
+    "I_S3_OK",
+    "I_S4_OK",
+    "I_S5",
+    "I_S5_OK"
+   ]
+  },
+  {
+   "chapter": "goKaskad K-3 core and network / Ядро goKaskad K-3 и сеть",
+   "refs": [
+    "install.sh run_startup (steps 6-8, 100% bar, ready)",
+    "install.sh k3_startup_engine (fresh: silent switch to nftables)",
+    "I_S6",
+    "I_S6_OK",
+    "I_S7_OK",
+    "I_ENG_ON",
+    "I_ENG_OK",
+    "I_READY"
+   ]
+  },
+  {
+   "chapter": "Hosting promo / Промо хостинга",
+   "refs": [
+    "install.sh show_promo",
+    "install.sh K3_HOST_URL_* (read from install.sh: the owner's public partner links)",
+    "I_PROMO_TITLE",
+    "I_PROMO_RUEU",
+    "I_PROMO_BY",
+    "I_PROMO_OFF60",
+    "I_PROMO_3M",
+    "I_PROMO_6M",
+    "I_PROMO_12M",
+    "I_PROMO_AEZA",
+    "I_PROMO_QR",
+    "C_ENTER"
+   ]
+  },
+  {
+   "chapter": "Quick Start in the browser / Квик-старт в браузере",
+   "refs": [
+    "install.sh k3_setup_offer_fresh",
+    "install.sh k3_setup_show start",
+    "install.sh k3_gw_offer_fresh (silent after Quick Start)",
+    "install.sh k3_gw_pause",
+    "lib/kaskad/setup/link.py (https://<IP>:<port>/setup-<32>/?t=<token>)",
+    "lib/kaskad/panel/conf.py PUBLIC_PORTS 30000-60999",
+    "I_QS_Q",
+    "I_QS_WEB",
+    "I_QS_SSH",
+    "I_QS_WAIT",
+    "I_QS_OPEN",
+    "I_QS_UNTIL_PORT",
+    "C_ENTER"
+   ]
+  },
+  {
+   "chapter": "Main menu / Главное меню",
+   "refs": [
+    "install.sh show_menu",
+    "install.sh k3_head_lines",
+    "install.sh k3_menu_items",
+    "install.sh k3_menu_draw",
+    "lib/kaskad/summary.py _panel (masked URL)",
+    "lib/kaskad/panel/conf.py mask_path",
+    "MM_H_NOFWD",
+    "MM_H_PANEL",
+    "MM_H_REVEAL",
+    "MM_H_GW",
+    "MM_ST_NOTSET",
+    "MM_H_GW_HINT",
+    "MM_H_ALLOK",
+    "MM_I4..MM_I22",
+    "MM_I0",
+    "C_CHOICE"
+   ]
+  }
+ ],
+ "ru": [
+  {
+   "k": "chapter",
+   "s": "Скачивание"
+  },
+  {
+   "k": "cmd",
+   "s": "KASKAD_BRANCH=main bash \\\n  <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/gokaskad/main/install.sh)"
+  },
+  {
+   "k": "wait",
+   "ms": 1200
+  },
+  {
+   "k": "chapter",
+   "s": "Язык и часовой пояс"
+  },
+  {
+   "k": "clear"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{magenta}━━━ goKaskad K-3 v3.4.3 ━━━{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "  Язык / Language"
+  },
+  {
+   "k": "out",
+   "s": "    1) Русский"
+  },
+  {
+   "k": "out",
+   "s": "    2) English"
+  },
+  {
+   "k": "ask",
+   "s": "Выбор / Choice [1]: ",
+   "a": "1"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "Часовой пояс goKaskad K-3 (по нему — сброс квот и время в уведомлениях; пояс"
+  },
+  {
+   "k": "out",
+   "s": "  системы не меняется):"
+  },
+  {
+   "k": "out",
+   "s": " 1) Москва (по умолчанию)"
+  },
+  {
+   "k": "out",
+   "s": " 2) Другой…"
+  },
+  {
+   "k": "out",
+   "s": " 3) UTC"
+  },
+  {
+   "k": "ask",
+   "s": "Выбор [1]: ",
+   "a": ""
+  },
+  {
+   "k": "chapter",
+   "s": "Проверки и пакеты"
+  },
+  {
+   "k": "clear"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{magenta}╔══════════════════════════════════════════════════════════════╗{/}"
+  },
+  {
+   "k": "out",
+   "s": "{magenta}║              goKaskad K-3 v3.4.3 — Загрузка                  ║{/}"
+  },
+  {
+   "k": "out",
+   "s": "{magenta}╚══════════════════════════════════════════════════════════════╝{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "wait",
+   "ms": 400
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[1/8]{/}  {green}✓{/}   Права root подтверждены"
+  },
+  {
+   "k": "wait",
+   "ms": 300
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[2/8]{/}  {green}✓{/}   Конфигурация загружена"
+  },
+  {
+   "k": "wait",
+   "ms": 300
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[3/8]{/}  {green}✓{/}   Команда gokaskad"
+  },
+  {
+   "k": "wait",
+   "ms": 300
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[4/8]{/}  {green}✓{/}   IP Forwarding + BBR Turbo"
+  },
+  {
+   "k": "bar",
+   "s": "Установка пакетов",
+   "ms": 4000
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[5/8]{/}  {green}✓{/}   Пакеты установлены"
+  },
+  {
+   "k": "chapter",
+   "s": "Ядро goKaskad K-3 и сеть"
+  },
+  {
+   "k": "bar",
+   "s": "Ядро goKaskad K-3...",
+   "ms": 2500
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[6/8]{/}  {green}✓{/}   Ядро goKaskad K-3"
+  },
+  {
+   "k": "wait",
+   "ms": 300
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[7/8]{/}  {green}✓{/}   Интерфейс: eth0"
+  },
+  {
+   "k": "wait",
+   "ms": 500
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[8/8]{/}  {green}✓{/}   IP: 203.0.113.10"
+  },
+  {
+   "k": "out",
+   "s": "{yellow}[*] Включаю движок пробросов nftables...{/}"
+  },
+  {
+   "k": "wait",
+   "ms": 1500
+  },
+  {
+   "k": "out",
+   "s": "{green}✓ Пробросы работают через nftables (таблица kaskad).{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[{/}{green}████████████████████████████████████████{/}{cyan}]{/} {green}100%{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "  {green}✅  goKaskad K-3 v3.4.3 готов к работе!{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "wait",
+   "ms": 2000
+  },
+  {
+   "k": "chapter",
+   "s": "Промо хостинга"
+  },
+  {
+   "k": "clear"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{magenta}╔══════════════════════════════════════════════════════════════╗{/}"
+  },
+  {
+   "k": "out",
+   "s": "{magenta}║ ХОСТИНГ СО СКИДКОЙ ДО -60%                                   ║{/}"
+  },
+  {
+   "k": "out",
+   "s": "{magenta}╚══════════════════════════════════════════════════════════════╝{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{cyan}🌍 РФ И ЕВРОПА{/}"
+  },
+  {
+   "k": "out",
+   "s": "{bold} >>> https://vk.cc/ct29NQ{/}"
+  },
+  {
+   "k": "out",
+   "s": " {yellow}OFF60       {/} : {bold}60% на первый месяц{/}"
+  },
+  {
+   "k": "out",
+   "s": " {yellow}antenka20   {/} : {bold}20% + 3% за 3 месяца{/}"
+  },
+  {
+   "k": "out",
+   "s": " {yellow}antenka6    {/} : {bold}15% + 5% за 6 месяцев{/}"
+  },
+  {
+   "k": "out",
+   "s": " {yellow}antenka12   {/} : {bold}5% + 10% за 12 месяцев{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{cyan}🇧🇾 БЕЛАРУСЬ{/}"
+  },
+  {
+   "k": "out",
+   "s": "{bold} >>> https://vk.cc/cUxAhj{/}"
+  },
+  {
+   "k": "out",
+   "s": " {yellow}OFF60       {/} : {bold}60% на первый месяц{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{cyan}Aeza · IPv4 и IPv6 · +15% к пополнению в первые 24 часа после регистрации по ссылке{/}"
+  },
+  {
+   "k": "out",
+   "s": "{bold} >>> https://vk.cc/cO0UaZ{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{yellow}QR-код... (3с){/}"
+  },
+  {
+   "k": "wait",
+   "ms": 900
+  },
+  {
+   "k": "out",
+   "s": "3...2...1..."
+  },
+  {
+   "k": "wait",
+   "ms": 2100
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "█████████████████████████████████"
+  },
+  {
+   "k": "out",
+   "s": "█████████████████████████████████"
+  },
+  {
+   "k": "out",
+   "s": "████ ▄▄▄▄▄ █▀▀ ██▄█  █ ▄▄▄▄▄ ████"
+  },
+  {
+   "k": "out",
+   "s": "████ █   █ █▄▀██▀▀   █ █   █ ████"
+  },
+  {
+   "k": "out",
+   "s": "████ █▄▄▄█ █ ▄ █ █▄ ██ █▄▄▄█ ████"
+  },
+  {
+   "k": "out",
+   "s": "████▄▄▄▄▄▄▄█ █ ▀▄█▄▀▄█▄▄▄▄▄▄▄████"
+  },
+  {
+   "k": "out",
+   "s": "████ ▄▀ █▀▄▄▀▀█  ▀ █▀▀ ▄▄█▄▄▀████"
+  },
+  {
+   "k": "out",
+   "s": "████▄▄█▀▄ ▄█▄▀▀   ▄█▄▀▀▄▀██▄▄████"
+  },
+  {
+   "k": "out",
+   "s": "█████▄▄▄▀ ▄▀█▀▄ █▀▄█▄▀  █ ▀▄ ████"
+  },
+  {
+   "k": "out",
+   "s": "████▄▀▄▀▀ ▄  █▄ █▄▄█▀▀▀▄ █▄▀▄████"
+  },
+  {
+   "k": "out",
+   "s": "████▄▄▄█▄█▄█ ▄██  ▀  ▄▄▄  ▄█▀████"
+  },
+  {
+   "k": "out",
+   "s": "████ ▄▄▄▄▄ █▄▄▄▄ █   █▄█  ▀ ▄████"
+  },
+  {
+   "k": "out",
+   "s": "████ █   █ █▀▀▄▀██▀█ ▄▄   ▀█▄████"
+  },
+  {
+   "k": "out",
+   "s": "████ █▄▄▄█ █▀█████▀▀▀██▄▄▀▄█▄████"
+  },
+  {
+   "k": "out",
+   "s": "████▄▄▄▄▄▄▄█▄▄██▄██▄▄▄█▄███▄▄████"
+  },
+  {
+   "k": "out",
+   "s": "█████████████████████████████████"
+  },
+  {
+   "k": "out",
+   "s": "█████████████████████████████████"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "wait",
+   "ms": 7000
+  },
+  {
+   "k": "ask",
+   "s": "Нажмите Enter",
+   "a": ""
+  },
+  {
+   "k": "chapter",
+   "s": "Квик-старт в браузере"
+  },
+  {
+   "k": "clear"
+  },
+  {
+   "k": "out",
+   "s": "{cyan}━━━ goKaskad K-3 v3.4.3 ━━━{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "Как настроить goKaskad K-3?"
+  },
+  {
+   "k": "out",
+   "s": " 1) Квик-старт в браузере — пошагово, с видео (рекомендуется)"
+  },
+  {
+   "k": "out",
+   "s": " 2) Классически, здесь в SSH"
+  },
+  {
+   "k": "ask",
+   "s": "Выбор [1]: ",
+   "a": "1"
+  },
+  {
+   "k": "out",
+   "s": "{yellow}[*] Готовлю ссылку (до минуты)...{/}"
+  },
+  {
+   "k": "wait",
+   "ms": 3500
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "Откройте в браузере (ссылка одноразовая — как пароль):"
+  },
+  {
+   "k": "out",
+   "s": "{bold}https://203.0.113.10:43210/setup-DEMO0000000000000000000000000000/?t=DEMO0000000000000000{/}"
+  },
+  {
+   "k": "out",
+   "s": "█ ▄▄▄▄▄ ██▀▄██▀▄▀▄▀▄▀▄ ▀▀▀█ ▄▄▄▄▄ █"
+  },
+  {
+   "k": "out",
+   "s": "█ █   █ █▄▀█▄▀▀▄▀▄▀▄▀▄▀▄█▀█ █   █ █"
+  },
+  {
+   "k": "out",
+   "s": "█ █▄▄▄█ ██▄▀▀ ▀▄▀ ▀▄▀▄ ▄▀ █ █▄▄▄█ █"
+  },
+  {
+   "k": "out",
+   "s": "█▄▄▄▄▄▄▄█ █▄▀▄▀▄▀▄▀▄▀▄▀▄▀ █▄▄▄▄▄▄▄█"
+  },
+  {
+   "k": "out",
+   "s": "█  ▄█▄ ▄▄ ▀█▀ ▀▄▀ ▀▄▀▄█▄ ▀▄▄█▀▀▄█▀█"
+  },
+  {
+   "k": "out",
+   "s": "█▀█▄▀██▄ ▀▀ ▄ ▀▄▀▄▀▄▀▄▄ ▀█▀█ ▄ █ ▄█"
+  },
+  {
+   "k": "out",
+   "s": "█▀▀█ ▄█▄██▀  █▀▄ ▀▀▄▀▄▀▀ ▀ ███▀██ █"
+  },
+  {
+   "k": "out",
+   "s": "█▄▀▄█ ▄▄ █▄▀▀█▀▄▄▀█▄▀▄█▄  █▄▀▄▀  ▄█"
+  },
+  {
+   "k": "out",
+   "s": "█▄██ █▀▄▀ ▀▄▀ ▀▄▄ ▀▄▀▄▀  ▀   █▄█▄ █"
+  },
+  {
+   "k": "out",
+   "s": "███  ▄▄▄▄█ █▄ ▀▄▄▄█▄▀▄▀█▀█▀▄██▄▀ ▄█"
+  },
+  {
+   "k": "out",
+   "s": "██▀██▄ ▄ ▄█▀ █▀▄  ▀▄▀▄ █▀▄█▀▄███▄ █"
+  },
+  {
+   "k": "out",
+   "s": "█▄▀  ▄ ▄▄▀▄▀▀█▀▄▀ █▀▀▄  ▀▀▄  ▄▄▀ ▄█"
+  },
+  {
+   "k": "out",
+   "s": "█▄█▄█▄█▄█ █▄▀ ▀▄▀▄ █▀▄▀▄  ▄▄▄  █▀▀█"
+  },
+  {
+   "k": "out",
+   "s": "█ ▄▄▄▄▄ █ ▀ ▄ ▀▄▀ ▄▀▀▄ ▄  █▄█ ▀█▄▄█"
+  },
+  {
+   "k": "out",
+   "s": "█ █   █ █▄▄  ██▄█▄▄█▀▄█▄ ▄ ▄▄ ▀█ ▄█"
+  },
+  {
+   "k": "out",
+   "s": "█ █▄▄▄█ █ ▄▄▀█▄█▄▀▄█▀▄ █▀ ▀ █▀▀▄▀▄█"
+  },
+  {
+   "k": "out",
+   "s": "█▄▄▄▄▄▄▄█▄▄██▄███▄█▄█▄█▄▄▄▄█▄██▄▄▄█"
+  },
+  {
+   "k": "out",
+   "s": "Действует до 15.11, 18:42 · порт 43210/tcp должен быть открыт у хостера"
+  },
+  {
+   "k": "ask",
+   "s": "Нажмите Enter",
+   "a": ""
+  },
+  {
+   "k": "chapter",
+   "s": "Главное меню"
+  },
+  {
+   "k": "clear"
+  },
+  {
+   "k": "out",
+   "s": "{magenta}━━━ anten-ka · goKaskad K-3 v3.4.3 · github.com/potap1978/go-all ━━━{/}"
+  },
+  {
+   "k": "out",
+   "s": "{bold}IP:{/} {green}203.0.113.10{/} · пробросов нет (nftables)"
+  },
+  {
+   "k": "out",
+   "s": "{bold}Панель:{/} {cyan}https://203.0.113.10:43210/app-DEMO••••0000/{/} {dim}F1 или «п» — показать{/}"
+  },
+  {
+   "k": "out",
+   "s": "{bold}Шлюз:{/} не настроен {dim}— телефоны и роутеры через этот сервер: 17{/}"
+  },
+  {
+   "k": "out",
+   "s": "{green}✓{/} {dim}Неполадок не видно · подробная проверка — 21{/}"
+  },
+  {
+   "k": "out",
+   "s": "{dim}────────────────────────────────────────────────────────────────────────────{/}"
+  },
+  {
+   "k": "out",
+   "s": " 1) AmneziaWG / WireGuard (UDP)       12) PROMO"
+  },
+  {
+   "k": "out",
+   "s": " 2) VLESS / XRay (TCP)                13) Инструкция"
+  },
+  {
+   "k": "out",
+   "s": " 3) TProxy / MTProto (TCP)            14) Имена серверов"
+  },
+  {
+   "k": "out",
+   "s": " 4) Кастомное правило                 15) {red}Удалить goKaskad K-3{/}"
+  },
+  {
+   "k": "out",
+   "s": " 5) Правила                           16) Движок и перенос"
+  },
+  {
+   "k": "out",
+   "s": " 6) Ping (live)                       17) Шлюз: телефоны и роутеры"
+  },
+  {
+   "k": "out",
+   "s": " 7) Мониторинг                        18) Веб-панель"
+  },
+  {
+   "k": "out",
+   "s": " 8) Telegram Bot                      19) Домен и сайт"
+  },
+  {
+   "k": "out",
+   "s": " 9) {red}Удалить правило{/}                   20) Быстрая настройка (в браузере)"
+  },
+  {
+   "k": "out",
+   "s": "10) {red}Сбросить всё{/}                      21) Поиск неполадок"
+  },
+  {
+   "k": "out",
+   "s": "11) {yellow}Обновить · Язык/Language{/}          22) Нагрузка и сеть сервера"
+  },
+  {
+   "k": "out",
+   "s": "                                       0) {dim}Выход{/}"
+  },
+  {
+   "k": "out",
+   "s": "Выбор: "
+  },
+  {
+   "k": "wait",
+   "ms": 4000
+  }
+ ],
+ "en": [
+  {
+   "k": "chapter",
+   "s": "Download"
+  },
+  {
+   "k": "cmd",
+   "s": "KASKAD_BRANCH=main bash \\\n  <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/gokaskad/main/install.sh)"
+  },
+  {
+   "k": "wait",
+   "ms": 1200
+  },
+  {
+   "k": "chapter",
+   "s": "Language and time zone"
+  },
+  {
+   "k": "clear"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{magenta}━━━ goKaskad K-3 v3.4.3 ━━━{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "  Язык / Language"
+  },
+  {
+   "k": "out",
+   "s": "    1) Русский"
+  },
+  {
+   "k": "out",
+   "s": "    2) English"
+  },
+  {
+   "k": "ask",
+   "s": "Выбор / Choice [2]: ",
+   "a": "2"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "goKaskad K-3 time zone (quotas reset and notifications use it; the system zone"
+  },
+  {
+   "k": "out",
+   "s": "  stays):"
+  },
+  {
+   "k": "out",
+   "s": " 1) Moscow (default)"
+  },
+  {
+   "k": "out",
+   "s": " 2) Other…"
+  },
+  {
+   "k": "out",
+   "s": " 3) UTC"
+  },
+  {
+   "k": "ask",
+   "s": "Choice [1]: ",
+   "a": ""
+  },
+  {
+   "k": "chapter",
+   "s": "Checks and packages"
+  },
+  {
+   "k": "clear"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{magenta}╔══════════════════════════════════════════════════════════════╗{/}"
+  },
+  {
+   "k": "out",
+   "s": "{magenta}║              goKaskad K-3 v3.4.3 — Loading                   ║{/}"
+  },
+  {
+   "k": "out",
+   "s": "{magenta}╚══════════════════════════════════════════════════════════════╝{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "wait",
+   "ms": 400
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[1/8]{/}  {green}✓{/}   Root rights confirmed"
+  },
+  {
+   "k": "wait",
+   "ms": 300
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[2/8]{/}  {green}✓{/}   Settings loaded"
+  },
+  {
+   "k": "wait",
+   "ms": 300
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[3/8]{/}  {green}✓{/}   gokaskad command"
+  },
+  {
+   "k": "wait",
+   "ms": 300
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[4/8]{/}  {green}✓{/}   IP forwarding + BBR Turbo"
+  },
+  {
+   "k": "bar",
+   "s": "Installing packages",
+   "ms": 4000
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[5/8]{/}  {green}✓{/}   Packages installed"
+  },
+  {
+   "k": "chapter",
+   "s": "goKaskad K-3 core and network"
+  },
+  {
+   "k": "bar",
+   "s": "goKaskad K-3 core…",
+   "ms": 2500
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[6/8]{/}  {green}✓{/}   goKaskad K-3 core"
+  },
+  {
+   "k": "wait",
+   "ms": 300
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[7/8]{/}  {green}✓{/}   Interface: eth0"
+  },
+  {
+   "k": "wait",
+   "ms": 500
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[8/8]{/}  {green}✓{/}   IP: 203.0.113.10"
+  },
+  {
+   "k": "out",
+   "s": "{yellow}[*] Turning on the nftables forwarding engine…{/}"
+  },
+  {
+   "k": "wait",
+   "ms": 1500
+  },
+  {
+   "k": "out",
+   "s": "{green}✓ Forwarding works through nftables (table kaskad).{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "  {cyan}[{/}{green}████████████████████████████████████████{/}{cyan}]{/} {green}100%{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "  {green}✅  goKaskad K-3 v3.4.3 is ready.{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "wait",
+   "ms": 2000
+  },
+  {
+   "k": "chapter",
+   "s": "Hosting promo"
+  },
+  {
+   "k": "clear"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{magenta}╔══════════════════════════════════════════════════════════════╗{/}"
+  },
+  {
+   "k": "out",
+   "s": "{magenta}║ HOSTING UP TO 60% OFF                                        ║{/}"
+  },
+  {
+   "k": "out",
+   "s": "{magenta}╚══════════════════════════════════════════════════════════════╝{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{cyan}🌍 RUSSIA AND EUROPE{/}"
+  },
+  {
+   "k": "out",
+   "s": "{bold} >>> https://vk.cc/ct29NQ{/}"
+  },
+  {
+   "k": "out",
+   "s": " {yellow}OFF60       {/} : {bold}60% off the first month{/}"
+  },
+  {
+   "k": "out",
+   "s": " {yellow}antenka20   {/} : {bold}20% + 3% for 3 months{/}"
+  },
+  {
+   "k": "out",
+   "s": " {yellow}antenka6    {/} : {bold}15% + 5% for 6 months{/}"
+  },
+  {
+   "k": "out",
+   "s": " {yellow}antenka12   {/} : {bold}5% + 10% for 12 months{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{cyan}🇧🇾 BELARUS{/}"
+  },
+  {
+   "k": "out",
+   "s": "{bold} >>> https://vk.cc/cUxAhj{/}"
+  },
+  {
+   "k": "out",
+   "s": " {yellow}OFF60       {/} : {bold}60% off the first month{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{cyan}Aeza · IPv4 and IPv6 · 15% bonus on top-ups within 24 hours of referral sign-up{/}"
+  },
+  {
+   "k": "out",
+   "s": "{bold} >>> https://vk.cc/cO0UaZ{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "{yellow}QR code… (3 s){/}"
+  },
+  {
+   "k": "wait",
+   "ms": 900
+  },
+  {
+   "k": "out",
+   "s": "3...2...1..."
+  },
+  {
+   "k": "wait",
+   "ms": 2100
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "█████████████████████████████████"
+  },
+  {
+   "k": "out",
+   "s": "█████████████████████████████████"
+  },
+  {
+   "k": "out",
+   "s": "████ ▄▄▄▄▄ █▀▀ ██▄█  █ ▄▄▄▄▄ ████"
+  },
+  {
+   "k": "out",
+   "s": "████ █   █ █▄▀██▀▀   █ █   █ ████"
+  },
+  {
+   "k": "out",
+   "s": "████ █▄▄▄█ █ ▄ █ █▄ ██ █▄▄▄█ ████"
+  },
+  {
+   "k": "out",
+   "s": "████▄▄▄▄▄▄▄█ █ ▀▄█▄▀▄█▄▄▄▄▄▄▄████"
+  },
+  {
+   "k": "out",
+   "s": "████ ▄▀ █▀▄▄▀▀█  ▀ █▀▀ ▄▄█▄▄▀████"
+  },
+  {
+   "k": "out",
+   "s": "████▄▄█▀▄ ▄█▄▀▀   ▄█▄▀▀▄▀██▄▄████"
+  },
+  {
+   "k": "out",
+   "s": "█████▄▄▄▀ ▄▀█▀▄ █▀▄█▄▀  █ ▀▄ ████"
+  },
+  {
+   "k": "out",
+   "s": "████▄▀▄▀▀ ▄  █▄ █▄▄█▀▀▀▄ █▄▀▄████"
+  },
+  {
+   "k": "out",
+   "s": "████▄▄▄█▄█▄█ ▄██  ▀  ▄▄▄  ▄█▀████"
+  },
+  {
+   "k": "out",
+   "s": "████ ▄▄▄▄▄ █▄▄▄▄ █   █▄█  ▀ ▄████"
+  },
+  {
+   "k": "out",
+   "s": "████ █   █ █▀▀▄▀██▀█ ▄▄   ▀█▄████"
+  },
+  {
+   "k": "out",
+   "s": "████ █▄▄▄█ █▀█████▀▀▀██▄▄▀▄█▄████"
+  },
+  {
+   "k": "out",
+   "s": "████▄▄▄▄▄▄▄█▄▄██▄██▄▄▄█▄███▄▄████"
+  },
+  {
+   "k": "out",
+   "s": "█████████████████████████████████"
+  },
+  {
+   "k": "out",
+   "s": "█████████████████████████████████"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "wait",
+   "ms": 7000
+  },
+  {
+   "k": "ask",
+   "s": "Press Enter to continue",
+   "a": ""
+  },
+  {
+   "k": "chapter",
+   "s": "Quick Start in the browser"
+  },
+  {
+   "k": "clear"
+  },
+  {
+   "k": "out",
+   "s": "{cyan}━━━ goKaskad K-3 v3.4.3 ━━━{/}"
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "How do you want to set up goKaskad K-3?"
+  },
+  {
+   "k": "out",
+   "s": " 1) Quick Start in the browser — step by step, with videos (recommended)"
+  },
+  {
+   "k": "out",
+   "s": " 2) Classic, here in SSH"
+  },
+  {
+   "k": "ask",
+   "s": "Choice [1]: ",
+   "a": "1"
+  },
+  {
+   "k": "out",
+   "s": "{yellow}[*] Preparing the link (up to a minute)…{/}"
+  },
+  {
+   "k": "wait",
+   "ms": 3500
+  },
+  {
+   "k": "out",
+   "s": ""
+  },
+  {
+   "k": "out",
+   "s": "Open in a browser (one-time link — keep it like a password):"
+  },
+  {
+   "k": "out",
+   "s": "{bold}https://203.0.113.10:43210/setup-DEMO0000000000000000000000000000/?t=DEMO0000000000000000{/}"
+  },
+  {
+   "k": "out",
+   "s": "█ ▄▄▄▄▄ ██▀▄██▀▄▀▄▀▄▀▄ ▀▀▀█ ▄▄▄▄▄ █"
+  },
+  {
+   "k": "out",
+   "s": "█ █   █ █▄▀█▄▀▀▄▀▄▀▄▀▄▀▄█▀█ █   █ █"
+  },
+  {
+   "k": "out",
+   "s": "█ █▄▄▄█ ██▄▀▀ ▀▄▀ ▀▄▀▄ ▄▀ █ █▄▄▄█ █"
+  },
+  {
+   "k": "out",
+   "s": "█▄▄▄▄▄▄▄█ █▄▀▄▀▄▀▄▀▄▀▄▀▄▀ █▄▄▄▄▄▄▄█"
+  },
+  {
+   "k": "out",
+   "s": "█  ▄█▄ ▄▄ ▀█▀ ▀▄▀ ▀▄▀▄█▄ ▀▄▄█▀▀▄█▀█"
+  },
+  {
+   "k": "out",
+   "s": "█▀█▄▀██▄ ▀▀ ▄ ▀▄▀▄▀▄▀▄▄ ▀█▀█ ▄ █ ▄█"
+  },
+  {
+   "k": "out",
+   "s": "█▀▀█ ▄█▄██▀  █▀▄ ▀▀▄▀▄▀▀ ▀ ███▀██ █"
+  },
+  {
+   "k": "out",
+   "s": "█▄▀▄█ ▄▄ █▄▀▀█▀▄▄▀█▄▀▄█▄  █▄▀▄▀  ▄█"
+  },
+  {
+   "k": "out",
+   "s": "█▄██ █▀▄▀ ▀▄▀ ▀▄▄ ▀▄▀▄▀  ▀   █▄█▄ █"
+  },
+  {
+   "k": "out",
+   "s": "███  ▄▄▄▄█ █▄ ▀▄▄▄█▄▀▄▀█▀█▀▄██▄▀ ▄█"
+  },
+  {
+   "k": "out",
+   "s": "██▀██▄ ▄ ▄█▀ █▀▄  ▀▄▀▄ █▀▄█▀▄███▄ █"
+  },
+  {
+   "k": "out",
+   "s": "█▄▀  ▄ ▄▄▀▄▀▀█▀▄▀ █▀▀▄  ▀▀▄  ▄▄▀ ▄█"
+  },
+  {
+   "k": "out",
+   "s": "█▄█▄█▄█▄█ █▄▀ ▀▄▀▄ █▀▄▀▄  ▄▄▄  █▀▀█"
+  },
+  {
+   "k": "out",
+   "s": "█ ▄▄▄▄▄ █ ▀ ▄ ▀▄▀ ▄▀▀▄ ▄  █▄█ ▀█▄▄█"
+  },
+  {
+   "k": "out",
+   "s": "█ █   █ █▄▄  ██▄█▄▄█▀▄█▄ ▄ ▄▄ ▀█ ▄█"
+  },
+  {
+   "k": "out",
+   "s": "█ █▄▄▄█ █ ▄▄▀█▄█▄▀▄█▀▄ █▀ ▀ █▀▀▄▀▄█"
+  },
+  {
+   "k": "out",
+   "s": "█▄▄▄▄▄▄▄█▄▄██▄███▄█▄█▄█▄▄▄▄█▄██▄▄▄█"
+  },
+  {
+   "k": "out",
+   "s": "Valid until Nov 15, 18:42 · port 43210/tcp must be open in the hosting provider’s firewall"
+  },
+  {
+   "k": "ask",
+   "s": "Press Enter to continue",
+   "a": ""
+  },
+  {
+   "k": "chapter",
+   "s": "Main menu"
+  },
+  {
+   "k": "clear"
+  },
+  {
+   "k": "out",
+   "s": "{magenta}━━━ anten-ka · goKaskad K-3 v3.4.3 · github.com/potap1978/go-all ━━━{/}"
+  },
+  {
+   "k": "out",
+   "s": "{bold}IP:{/} {green}203.0.113.10{/} · no forwards (nftables)"
+  },
+  {
+   "k": "out",
+   "s": "{bold}Panel:{/} {cyan}https://203.0.113.10:43210/app-DEMO••••0000/{/} {dim}F1 or p — show{/}"
+  },
+  {
+   "k": "out",
+   "s": "{bold}Gateway:{/} not set up {dim}— phones and routers through this server: 17{/}"
+  },
+  {
+   "k": "out",
+   "s": "{green}✓{/} {dim}No problems seen · full check — 21{/}"
+  },
+  {
+   "k": "out",
+   "s": "{dim}────────────────────────────────────────────────────────────────────────────{/}"
+  },
+  {
+   "k": "out",
+   "s": " 1) AmneziaWG / WireGuard (UDP)       12) PROMO"
+  },
+  {
+   "k": "out",
+   "s": " 2) VLESS / XRay (TCP)                13) Guide"
+  },
+  {
+   "k": "out",
+   "s": " 3) TProxy / MTProto (TCP)            14) Server names"
+  },
+  {
+   "k": "out",
+   "s": " 4) Custom forward                    15) {red}Uninstall goKaskad K-3{/}"
+  },
+  {
+   "k": "out",
+   "s": " 5) Forwards                          16) Forwarding engine and migration"
+  },
+  {
+   "k": "out",
+   "s": " 6) Ping (live)                       17) Gateway: phones and routers"
+  },
+  {
+   "k": "out",
+   "s": " 7) Monitoring                        18) Web panel"
+  },
+  {
+   "k": "out",
+   "s": " 8) Telegram Bot                      19) Domain and site"
+  },
+  {
+   "k": "out",
+   "s": " 9) {red}Delete forward{/}                    20) Quick Start (in the browser)"
+  },
+  {
+   "k": "out",
+   "s": "10) {red}Reset all{/}                         21) Troubleshooting"
+  },
+  {
+   "k": "out",
+   "s": "11) {yellow}Update · Language{/}                 22) Server load & network"
+  },
+  {
+   "k": "out",
+   "s": "                                       0) {dim}Quit{/}"
+  },
+  {
+   "k": "out",
+   "s": "Choice: "
+  },
+  {
+   "k": "wait",
+   "ms": 4000
+  }
+ ]
+}

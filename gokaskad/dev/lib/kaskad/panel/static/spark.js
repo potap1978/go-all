@@ -316,6 +316,34 @@
   var GRID = { K: kOf, scale: scale, bytes: bytes, labels: labels, cw: cw, yw: yw, ticks: ticks, pick: pick, lab: lab, fit: fit, box: box };
 
 
+  // У скрытой ячейки размеры нулевые. При раскрытии строки её снова измерит ResizeObserver.
+  function measureSpark(s) {
+    if (!s.__sp || !s.isConnected) { return null; }
+    var b = s.getBoundingClientRect(), W = Math.round(b.width * 2) / 2, H = Math.round(b.height * 2) / 2;
+    if (!W || !H || (s.__w === W && s.__h === H && s.firstChild)) { return null; }
+    return { s: s, W: W, H: H };
+  }
+
+  function paintSpark(size) {
+    var s = size.s, o = s.__sp, W = size.W, H = size.H;
+    s.__w = W; s.__h = H;
+    var v = svg("svg", { viewBox: "0 0 " + W + " " + H, width: W, height: H, preserveAspectRatio: "none", "aria-hidden": "true", focusable: "false" });
+    if (o.paint) {
+      // своя линия (UI-C, «Проверка сервера»: звено за 30 дней к «обычно»): o.paint(v, W, H, svg) кладёт элементы в
+      // готовый <svg> того же размера; размер, перерисовка при смене размера и CSP — общие
+      s.__sx = 0;
+      o.paint(v, W, H, svg);
+    } else {
+      var p = line(o, W, H);
+      s.__sx = p.sx;
+      v.appendChild(svg("path", { class: "gx-spark__nd", d: p.nd || "M0 0" }));
+      v.appendChild(svg("path", { class: "gx-spark__l" + (o.any ? "" : " gx-spark__l--mute"), d: p.l || "M0 0" }));
+      if (o.dot !== null && o.dot !== undefined) { v.appendChild(svg("circle", { class: "gx-spark__dot" + (o.dot ? " gx-spark__dot--" + o.dot : ""), cx: W, cy: p.cy, r: 2 })); }
+    }
+    Array.prototype.forEach.call(s.querySelectorAll("svg"), function (x) { x.remove(); });
+    s.insertBefore(v, s.firstChild);
+  }
+
   var S = {
     NW: NW,
     SCALE: SCALE,
@@ -345,36 +373,22 @@
       }
       return s;
     },
-    // нарисовать линию по размеру ячейки (без размера — скрыта: пропустить; тот же размер — не перерисовывать)
     draw: function (s) {
-      var o = s.__sp;
-      if (!o || !s.isConnected || !s.getClientRects().length) { return false; }
-      var b = s.getBoundingClientRect(), W = Math.round(b.width * 2) / 2, H = Math.round(b.height * 2) / 2;
-      if (!W || !H || (s.__w === W && s.__h === H && s.firstChild)) { return false; }
-      s.__w = W; s.__h = H;
-      var v = svg("svg", { viewBox: "0 0 " + W + " " + H, width: W, height: H, preserveAspectRatio: "none", "aria-hidden": "true", focusable: "false" });
-      if (o.paint) {
-        // своя линия (UI-C, «Проверка сервера»: звено за 30 дней к «обычно»): o.paint(v, W, H, svg) кладёт элементы в
-        // готовый <svg> того же размера; размер, перерисовка при смене размера и CSP — общие
-        s.__sx = 0;
-        o.paint(v, W, H, svg);
-      } else {
-        var p = line(o, W, H);
-        s.__sx = p.sx;
-        v.appendChild(svg("path", { class: "gx-spark__nd", d: p.nd || "M0 0" }));
-        v.appendChild(svg("path", { class: "gx-spark__l" + (o.any ? "" : " gx-spark__l--mute"), d: p.l || "M0 0" }));
-        if (o.dot !== null && o.dot !== undefined) { v.appendChild(svg("circle", { class: "gx-spark__dot" + (o.dot ? " gx-spark__dot--" + o.dot : ""), cx: W, cy: p.cy, r: 2 })); }
-      }
-      Array.prototype.forEach.call(s.querySelectorAll("svg"), function (x) { x.remove(); });
-      s.insertBefore(v, s.firstChild);
+      var size = measureSpark(s);
+      if (!size) { return false; }
+      paintSpark(size);
       return true;
     },
-    // все видимые линии внутри root
+    // Сначала все размеры, затем вставка SVG. Иначе каждая следующая строка заново запускает вёрстку всей таблицы.
     fit: function (root) {
-      if (!root || !root.querySelectorAll) { return 0; }
-      var n = 0;
-      Array.prototype.forEach.call(root.querySelectorAll(".gx-spark"), function (s) { if (S.draw(s)) { n += 1; } });
-      return n;
+      if (!root || !root.querySelectorAll || root.isConnected === false) { return 0; }
+      var pending = [];
+      Array.prototype.forEach.call(root.querySelectorAll(".gx-spark"), function (s) {
+        var size = measureSpark(s);
+        if (size) { pending.push(size); }
+      });
+      pending.forEach(paintSpark);
+      return pending.length;
     },
     // рисовать сразу и при каждой смене размера root (окно, плотность, раскрытие строки, боковая панель) или линии
     // Again on a watched root (STILL of the panel, 3.3.7.25: rows or lines put into a table that stayed on screen) — the
@@ -386,7 +400,10 @@
         if (root.isConnected) { S.fit(root); if (root.__spWatch !== true) { each(root.__spWatch); } }
         return root;
       }
-      var ro = g.ResizeObserver ? new g.ResizeObserver(function () { if (!root.isConnected) { ro.disconnect(); return; } S.fit(root); }) : null;
+      var ro = g.ResizeObserver ? new g.ResizeObserver(function (entries) {
+        if (!root.isConnected) { ro.disconnect(); return; }
+        if (entries.some(function (e) { return e.contentRect.width && e.contentRect.height; })) { S.fit(root); }
+      }) : null;
       root.__spWatch = ro || true;
       g.requestAnimationFrame(function () {
         S.fit(root);

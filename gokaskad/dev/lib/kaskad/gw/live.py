@@ -165,6 +165,9 @@ def bench_key(a):
     if a.get("status") == "failed":
         return "gw_live.event.bench_failed"
     if a.get("status") == "partial":
+        from ..bench.donepush import PARTIAL_WHY
+        if a.get("why") in PARTIAL_WHY:
+            return "gw_live.event.bench_partial_why"
         return "gw_live.event.bench_partial"
     w = _worse(a)
     if w is not None:                                # a confirmed ▼ after the check (the design r1, «Сверка 24.10» п. 6)
@@ -212,6 +215,100 @@ def bench_args(a, lang=None):
         if w["test"]:
             out["now"], out["usual"] = _num_unit(w["now"], w["test"], lang), _num_unit(w["usual"], w["test"], lang)
     return out
+
+
+WATCH_MAX = 42              # chars without leading status emoji (~45 chars total on smartwatches)
+
+
+def _trim_watch(text, limit=WATCH_MAX):
+    s = " ".join(str(text or "").split())
+    if len(s) <= limit:
+        return s
+    if limit <= 1:
+        return s[:limit]
+    cut = s[:limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:-—–(")
+    if len(cut) < max(4, limit // 2):
+        cut = s[:limit - 1].rstrip(" ,;:-—–(")
+    return cut + "…"
+
+
+def _watch_named(key, lang, field, val, max_len=WATCH_MAX, **extra):
+    raw_val = " ".join(str(val or "").split())
+    full = tr(key, lang, **dict(extra, **{field: raw_val}))
+    if len(full) <= max_len:
+        return full
+    overhead = len(tr(key, lang, **dict(extra, **{field: ""})))
+    room = max_len - overhead
+    if room >= 4:
+        short = raw_val[:room - 1].rstrip(" ,;:-—–") + "…"
+        return tr(key, lang, **dict(extra, **{field: short}))
+    return _trim_watch(full, max_len)
+
+
+def watch_header(ev, lang=None, max_len=WATCH_MAX):
+    """Concise smartwatch-friendly header (plain text, <= ``max_len`` chars) naming event + exit/server."""
+    if not isinstance(ev, dict):
+        return _trim_watch(str(ev or ""), max_len)
+    kind = str(ev.get("kind") or "")
+    a = ev.get("args") if isinstance(ev.get("args"), dict) else {}
+    name = _txt(a.get("name"), lang)
+    if kind in hostmon.HOST_KINDS:
+        what = _txt(a.get("what"), lang)
+        if not what and a.get("check") and has("gw_host.check." + str(a["check"])):
+            what = tr("gw_host.check." + str(a["check"]), lang)
+        if what:
+            k = "gw_live.watch.host_ok" if a.get("level") == "ok" else "gw_live.watch.host"
+            return _watch_named(k, lang, "what", what, max_len)
+        return _trim_watch(event_text(ev, lang), max_len)
+    if unstable_summary(ev) and name:
+        return _watch_named("gw_live.watch.unstable", lang, "name", name, max_len)
+    if kind == "exit_dead" and name:
+        return _watch_named("gw_live.watch.down", lang, "name", name, max_len)
+    if kind in ("exit_alive", "exit_recovered") and name:
+        return _watch_named("gw_live.watch.up", lang, "name", name, max_len)
+    if kind == "exit_degraded" and name:
+        return _watch_named("gw_live.watch.degraded", lang, "name", name, max_len)
+    if kind == "exit_standby" and name:
+        return _watch_named("gw_live.watch.standby", lang, "name", name, max_len)
+    if kind == "exit_removed" and name:
+        k = "gw_live.watch.down" if a.get("why") == "dead" else "gw_live.watch.removed"
+        return _watch_named(k, lang, "name", name, max_len)
+    if kind == "exit_rule_push" and name:
+        return _watch_named("gw_live.watch.rule", lang, "name", name, max_len)
+    if kind == "exit_quota" and name:
+        pct = _count(a.get("pct"))
+        if pct is not None:
+            return _watch_named("gw_live.watch.quota_pct", lang, "name", name, max_len, pct=pct)
+        return _watch_named("gw_live.watch.quota", lang, "name", name, max_len)
+    if kind == "exit_country_changed" and name:
+        new_c = _txt(a.get("new"), lang) or "—"
+        return _watch_named("gw_live.watch.country", lang, "name", name, max_len, new=new_c)
+    if kind == "exit_failover":
+        to = _tier_word(a, "to_", lang, True)
+        if to:
+            k = "gw_live.watch.failover_back" if a.get("back") is True else "gw_live.watch.failover"
+            return _watch_named(k, lang, "to", to, max_len)
+    if kind == "speedtest_budget" and name:
+        return _watch_named("gw_live.watch.speed_limit", lang, "name", name, max_len)
+    if kind in ("inbound_down", "inbound_up"):
+        title = _txt(a.get("title"), lang)
+        if title:
+            k = "gw_live.watch.down" if kind == "inbound_down" else "gw_live.watch.up"
+            return _watch_named(k, lang, "name", title, max_len)
+    if kind in ("group_last_step", "group_restored", "group_regrouped"):
+        grp = _group_label(a, lang)
+        if grp:
+            k = ("gw_live.watch.no_exit" if kind == "group_last_step"
+                 else "gw_live.watch.up" if kind == "group_restored"
+                 else "gw_live.watch.regrouped")
+            return _watch_named(k, lang, "name", grp, max_len)
+    if kind in ("node_offline", "node_online", "node_ru_offline", "node_ru_online"):
+        return _trim_watch(tr("gw_live.watch." + kind, lang), max_len)
+    if kind == "bench_done":
+        return _trim_watch(tr("gw_live.watch.bench", lang), max_len)
+    if kind == "bench_skipped_day":
+        return _trim_watch(tr("gw_live.watch.bench_skip", lang), max_len)
+    return _trim_watch(event_text(ev, lang), max_len)
 
 
 def event_text(ev, lang=None):
@@ -411,6 +508,8 @@ def _metric(a, lang):
     if metric in ("country", "country_changed"):
         return tr("gw_live.metric." + metric, lang, value=val, threshold=thr)
     unit = str(a.get("unit") or _UNIT_OF.get(metric, ""))
+    if metric == "rtt" and a.get("rtt_kind") == "tcp" and unit in ("ms", "x_norm"):
+        return tr("gw_live.metric.tcp_" + unit, lang, value=val, threshold=thr)
     key = "gw_live.metric.%s_%s" % (metric, unit)
     if metric and has(key, lang):
         return tr(key, lang, value=val, threshold=thr)
@@ -1221,6 +1320,42 @@ def forwards_of(st, counters):
     return out
 
 
+def _muted_exits(st=None, decision=None):
+    """Exit IDs with ``mute_notify`` enabled (q27): delegates to ``policy.muted_exits``, plus dict fallback."""
+    out = set()
+    try:
+        from . import policy as gwpol
+        fn = getattr(gwpol, "muted_exits", None)
+        if callable(fn):
+            if isinstance(st, dict):
+                out.update(fn(st) or ())
+            dec_pol = decision.get("policy") if isinstance(decision, dict) else None
+            if isinstance(dec_pol, dict):
+                out.update(fn(dec_pol) or ())
+    except Exception:  # noqa: BLE001 — never breaks live feed on policy inspection error
+        pass
+    gw = st.get("gateway") if isinstance(st, dict) and isinstance(st.get("gateway"), dict) else None
+    for pol in (
+        gw.get("exit_policy") if isinstance(gw, dict) else None,
+        gw.get("policy") if isinstance(gw, dict) else None,
+        decision.get("policy") if isinstance(decision, dict) else None,
+        st if isinstance(st, dict) else None,
+    ):
+        if not isinstance(pol, dict):
+            continue
+        for key in ("exit_prefs", "exits"):
+            bucket = pol.get(key)
+            if isinstance(bucket, dict):
+                for eid, rec in bucket.items():
+                    if isinstance(rec, dict) and rec.get("mute_notify") is True:
+                        out.add(eid)
+    if isinstance(gw, dict) and isinstance(gw.get("exits"), dict):
+        for eid, rec in gw["exits"].items():
+            if isinstance(rec, dict) and rec.get("mute_notify") is True:
+                out.add(eid)
+    return out
+
+
 class Live(object):
     """What the collector keeps between rounds: the last full snapshot, the sessions of the round, the CPU
     sample, the running states of the inbounds (transitions), the events."""
@@ -1247,6 +1382,7 @@ class Live(object):
         self.failover = {}          # (group, back) -> {"at", "args"}: exit_failover being summed (FAILOVER_COALESCE_S)
         self.published = []         # events published since ``take_published`` (metrics.db.events)
         self._texts = {}            # event id -> (lang, text): told once an event, again only in another language
+        self._muted = set()         # q27: exit IDs with mute_notify (push suppressed in bot, kept in feed)
         self.host = Host()
         self.doc = None
         self.st = None
@@ -1434,7 +1570,7 @@ class Live(object):
         last = self.told.get((key, kind))
         return last is None or not 0 <= m - last < EVENT_QUIET
 
-    def _exit_event(self, eid, kind, names, snap, now, args=None, manual=False):
+    def _exit_event(self, eid, kind, names, snap, now, args=None, manual=False, muted=None):
         """A change of an exit for the feed and the bot: a repeat of its kind within EVENT_QUIET s is held back
         (counted), the first of another kind is told at once; ``manual`` (an action of the owner) — at once always."""
         m = _m(now)
@@ -1446,9 +1582,9 @@ class Live(object):
             if args is not None:
                 self.last_args[eid] = (kind, args)
             return None
-        return self._publish(eid, kind, names, snap, now, args=args)
+        return self._publish(eid, kind, names, snap, now, args=args, muted=muted)
 
-    def _publish(self, eid, kind, names, snap, now, forced=False, args=None, flaps=None):
+    def _publish(self, eid, kind, names, snap, now, forced=False, args=None, flaps=None, muted=None):
         """Tell ``kind`` of ``eid`` now. ``forced`` — not a change of this round: the state told when the window ended
         or after a start (the feed said the opposite). ``args`` — of the event (stage 1); ``flaps`` — the summary
         «нестабилен»."""
@@ -1471,6 +1607,9 @@ class Live(object):
             detail = exits.detail_text(drec) if drec and kind == "exit_dead" else ""
             a = dict(args or {})
             a["name"] = name
+            mset = self._muted if muted is None else set(muted)
+            if eid in mset:
+                a["push"] = False
             tkey = "gw_live.event." + kind
             if detail:
                 a.update(detail=detail, detail_rec=drec)
@@ -1544,13 +1683,14 @@ class Live(object):
                 ev["dns_via"] = via if via != "main" else "none"
         return self._ev_args(ev, names or {}, glabels or {})
 
-    def _window_end(self, names, snap, now, decision=None, flaps=None, glabels=None):
+    def _window_end(self, names, snap, now, decision=None, flaps=None, glabels=None, muted=None):
         """The window of a key (EVENT_QUIET s from its last published event) is over and changes were held back: the
         feed must not stay wrong — the state now is told (with the drops of the window) when it is not the one the feed
         says; else the window starts again quietly. With ``flaps`` ({eid: falls of 15 min} — ``flap_summary``) an exit
         with 3 or more is told «нестабилен» even when the state is the one told (never one gone «в запас» as unstable:
         its ``exit_standby`` said it). Only with a known pool (``names``)."""
         m = _m(now)
+        mset = (self._muted | _muted_exits(None, decision)) if muted is None else set(muted)
         for eid in list(self.held):
             if not eid.startswith(GROUP_KEY) and eid not in names:
                 continue                                    # the exit left the pool: ``_forget``
@@ -1568,22 +1708,22 @@ class Live(object):
             unstable = "unstable" in (((snap.get("exits") or {}).get(eid) or {}).get("reasons") or [])
             if kind and not self._same(told_kind(kind, args), said):
                 self._publish(eid, kind, names, snap, now, forced=True, args=args,
-                              flaps=f if f is not None and f >= 3 and not unstable else None)
+                              flaps=f if f is not None and f >= 3 and not unstable else None, muted=mset)
             elif kind and f is not None and f >= 3 and not unstable and kind != "exit_standby":
-                self._publish(eid, kind, names, snap, now, forced=True, args=args, flaps=f)
+                self._publish(eid, kind, names, snap, now, forced=True, args=args, flaps=f, muted=mset)
             else:
                 self.held.pop(eid, None)
                 self.last_args.pop(eid, None)
                 self.window[eid] = m
 
-    def _settle_feed(self, names, snap, now):
+    def _settle_feed(self, names, snap, now, muted=None):
         """The first round after a start (a restart of the collector, a reboot, an update): what the feed said last of
         each exit against its state — when they differ, the state is told once (REV-335 №1)."""
         for eid in names:
             said = self.said.get(eid)
             kind = self._cat_now(snap, eid)
             if said and kind and not self._same(said[1], kind):
-                self._publish(eid, kind, names, snap, now, forced=True)
+                self._publish(eid, kind, names, snap, now, forced=True, muted=muted)
 
     def _forget(self, names, now):
         """Exits that left the pool are forgotten (told, said, the window, the held back and the drops); old drops
@@ -1640,12 +1780,13 @@ class Live(object):
                     a[side + "names"] = [str(names.get(e, e)) for e in ids]
         return a
 
-    def publish(self, events, names, glabels, snap, now, notify=None):
+    def publish(self, events, names, glabels, snap, now, notify=None, muted=None):
         """The events of a tick (``collect.exits_tick``: health, assign, the network of the node, xray) through the layer:
         ``node_online`` first (З2), the changes of the exits and groups by the antispam, ``exit_failover`` of one group
         within FAILOVER_COALESCE_S summed (``notify.push.coalesce``), the rest as they come. ``transition`` is no
         published event (metrics.db only)."""
         notify = notify or {}
+        mset = self._muted if muted is None else set(muted)
         coalesce = ((notify.get("push") or {}).get("coalesce", True)) is not False
         order = sorted(events or [], key=lambda e: 0 if e.get("kind") == "node_online" else 1)
         m = _m(now)
@@ -1694,7 +1835,7 @@ class Live(object):
             a = self._ev_args(ev, names, glabels)
             if kind in EXIT_STATE_KINDS and ev.get("exit"):
                 eid = ev["exit"]
-                self._exit_event(eid, kind, names, snap, now, args=a, manual=self._manual(eid, kind, a))
+                self._exit_event(eid, kind, names, snap, now, args=a, manual=self._manual(eid, kind, a), muted=mset)
             elif kind in ("group_last_step", "group_restored") and ev.get("group"):
                 key = GROUP_KEY + ev["group"]
                 # «при отказе» changed by the owner on the last step (KT3-3): an action of the owner — at once
@@ -1718,6 +1859,8 @@ class Live(object):
                         if k in a:
                             pend["args"][k] = a[k]
             else:
+                if ev.get("exit") and ev["exit"] in mset:
+                    a["push"] = False
                 self._event(kind, "gw_live.event." + kind, a, now, **({"exit": ev["exit"]} if ev.get("exit") else {}))
         for k in sorted(self.failover):
             pend = self.failover[k]
@@ -1811,16 +1954,21 @@ class Live(object):
         dec = round_res.get("decision")
         glabels = _group_labels(dec, st)
         notify = model.notify(st) if isinstance(st, dict) else {}
+        self._muted = _muted_exits(st, dec)
+        for eid in self._muted:
+            if eid in ex:
+                ex[eid]["mute_notify"] = True
         if pool_known:
             self._forget(names, now)
             if self._settle:
                 self._settle = False
-                self._settle_feed(names, snap, now)
-        self.publish(round_res.get("events") or [], names, glabels, snap, now, notify)
+                self._settle_feed(names, snap, now, muted=self._muted)
+        self.publish(round_res.get("events") or [], names, glabels, snap, now, notify, muted=self._muted)
         if pool_known and not round_res.get("node_offline"):
             # Н9 (T-KT1): the node without a network — the states are frozen (§4.6): the summary of a window is not told
             # now («снова работает (обрывов: 2)» during the outage); the held changes wait for the network
-            self._window_end(names, snap, now, dec, _flaps(snap, now) if notify.get("flap_summary") else None, glabels)
+            self._window_end(names, snap, now, dec, _flaps(snap, now) if notify.get("flap_summary") else None, glabels,
+                             muted=self._muted)
         self._save_feed()
         for what in round_res.get("repaired") or []:
             if what in (round_res.get("hushed") or []):
@@ -2073,7 +2221,7 @@ def _ru_gids(dec):
 
 RANK_TIERS = 10                     # policy.MAX_TIERS: the rows of at most so many tiers of a group in live.json
 RANK_EXITS = 120                    # exits of one tier (rows + out): exitsubs.POOL_MAX and some — never a bigger file
-RANK_BY = ("even", "rtt", "x_norm", "weights", "capacity", "manual", "per_connection")
+RANK_BY = ("even", "rtt", "x_norm", "weights", "capacity", "least_conn", "manual", "per_connection")
 
 
 def _fin(v):
@@ -2121,6 +2269,8 @@ def ranks_view(ranks):
         out[tid] = {"by": by, "queue": bool(r.get("queue")), "order": "manual" if r.get("order") == "manual" else "auto",
                     "klass": r.get("klass") if r.get("klass") in ("ok", "degraded", "standby") else None,
                     "nodata": bool(r.get("nodata")), "rows": rows, "out": gone}
+        if by == "rtt" and r.get("rtt_kind") == "tcp":
+            out[tid]["rtt_kind"] = "tcp"
     return out
 
 

@@ -40,6 +40,7 @@ _TMP = {}
 def tearDownModule():
     if _TMP.get("dir"):
         shutil.rmtree(_TMP["dir"], ignore_errors=True)
+    _TMP.clear()  # load_tests may run this module again in the same process
 
 
 def _tmp():
@@ -59,10 +60,10 @@ def tree(rev):
         raise unittest.SkipTest("no git")
     if ok.returncode != 0:
         raise unittest.SkipTest("no commit %s" % rev)
-    os.makedirs(d + ".part")
     arc = subprocess.run(["git", "-C", REPO, "archive", rev, "lib", "tests", "install.sh"], capture_output=True, timeout=120)
     if arc.returncode != 0:
         raise unittest.SkipTest("git archive %s: %s" % (rev, arc.stderr[-300:]))
+    os.makedirs(d + ".part")
     subprocess.run(["tar", "-x", "-C", d + ".part"], input=arc.stdout, check=True, timeout=120)
     shutil.copyfile(os.path.join(REPO, "tests", "q67_old_side.py"), os.path.join(d + ".part", "tests", "q67_old_side.py"))
     os.rename(d + ".part", d)
@@ -88,8 +89,7 @@ def old(rev, mode, io):
 def made(rev):
     key = "made-" + rev
     if key not in _TMP:
-        io = os.path.join(_tmp(), key)
-        os.makedirs(io)
+        io = tempfile.mkdtemp(dir=_tmp(), prefix=key + "-")
         old(rev, "make", io)
         _TMP[key] = io
     return _TMP[key]

@@ -466,14 +466,14 @@ class NodeDefaultServerTest(unittest.TestCase):
                 self.opts(**bad)
 
     def test_two_products_fit_the_2gb_rule(self):
-        """«2 ГБ» of a hoster is ~1.9 GiB (1968 MiB): the memory rule is one number for the node — 1800 MiB in Kaskad
-        (flow.MEM_MIN) as in goInstaller (IK_MIN_MEM) — not a sum per product: both products pass on it."""
+        """«2 ГБ» of a hoster is ~1.9 GiB (1720-1968 MiB): the memory rule is one number for the node — 1700 MiB in Kaskad
+        (flow.MEM_MIN) — not a sum per product: both products pass on it."""
         from kaskad.gw.nodes import flow
-        self.assertEqual(flow.MEM_MIN, 1800)
+        self.assertEqual(flow.MEM_MIN, 1700)
         info = {"time": 1000, "node": {"os": "debian-12", "arch": "amd64", "mem_mb": 1968, "disk_free_mb": 18000}}
         flow.check_facts(info, 1000)                                            # no product in the rule at all
         with self.assertRaises(flow.NodeError) as cm:
-            flow.check_facts(dict(info, node=dict(info["node"], mem_mb=1799)), 1000)
+            flow.check_facts(dict(info, node=dict(info["node"], mem_mb=1699)), 1000)
         self.assertEqual(cm.exception.ncode, "E_MEM_LOW")
         import inspect
         self.assertNotIn("products", inspect.getsource(flow.check_facts))

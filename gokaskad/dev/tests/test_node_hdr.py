@@ -39,7 +39,7 @@ def i18n(rel):
 
 
 def run_node(script):
-    res = subprocess.run(["node", "-e", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    res = subprocess.run(["node", "-"], input=script.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
     if res.returncode != 0:
         raise AssertionError(res.stderr.decode("utf-8", "replace")[-3000:])
     return json.loads(res.stdout.decode("utf-8").strip().splitlines()[-1])
@@ -412,7 +412,7 @@ console.log(JSON.stringify(r));
         """The node's window opened from the mark (its row's content, ndSub) — a node being deleted (the server's mark or
         this tab's click) offers no «Добавить выход», «Проверить снова», «Удалить ноду», as its row in «Все выходы»."""
         src = "\n".join(jsparts.const(APP, n) if n != "ndSub" else jsparts.function(APP, n)
-                        for n in ("ND_PURGE", "ND_DELETING", "ndDeleting", "ndLabelable", "ndWord", "ndWhy", "ndCodeShown", "ndSub"))
+                        for n in ("ND_PURGE", "ND_DELETING", "ndDeleting", "ndLabelable", "ndCanProbe", "ndWord", "ndWhy", "ndCodeShown", "ND_COMPAT_HEALED", "ndSub"))
         out = run_node(r"""
 const t = (k) => k;
 const arr = (v) => (Array.isArray(v) ? v : []);

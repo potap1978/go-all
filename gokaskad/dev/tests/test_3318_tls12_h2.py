@@ -90,7 +90,7 @@ class NewInboundTlsTest(TlsWorld, CliGwCase):
     def test_the_constants(self):
         self.assertEqual((tunnel.TLS_DEFAULT, tunnel.TLS_NEW), ("1.2-1.3", "1.2"))
         self.assertEqual(tunnel.tls_versions({}), "1.2-1.3")                     # no field ≠ a new inbound
-        self.assertEqual(ops.fresh_fields("vless"), {"tls": {"alpn": "h2,http/1.1"}})
+        self.assertEqual(ops.fresh_fields("vless"), {"tls": {"alpn": "h2,http/1.1"}, "fp": "safari"})
         self.assertEqual((ops.fresh_fields("wg"), ops.fresh_fields("hy2")), ({}, {}))
 
 
@@ -109,7 +109,7 @@ class NewVlessAlpnTest(FrontCase):
         self.assertNotIn("ALPN", self.ok("gw", "vless", "show")[0])
         self.tls_mode()
         u, q, doc = self.link(self.dev["id"])
-        self.assertEqual((q["security"], q["alpn"], q["fp"]), ("tls", "h2,http/1.1", "chrome"))
+        self.assertEqual((q["security"], q["alpn"], q["fp"]), ("tls", "h2,http/1.1", "safari"))
         body = [i for i in doc["items"] if i["format"] == "link"][0]["body"]
         self.assertIn("&alpn=h2%2Chttp%2F1.1&", body)                         # the comma and the slash escaped
         rows = [i for i in doc["items"] if i["format"] == "fields"][0]["body"]
@@ -144,7 +144,7 @@ class NewVlessAlpnTest(FrontCase):
         rows = [i for i in doc["items"] if i["format"] == "fields"][0]["body"]
         self.assertIn(["ALPN", "http/1.1"], rows)
         # a value this version does not know — as before
-        for bad in ("h3", ["h2"], 5, "h2"):
+        for bad in ("h3", ["h2"], 5):
             self.assertEqual(vin.alpn_of({"tls": {"alpn": bad}}), "http/1.1", bad)
         self.assertEqual(vin.alpn_of({"tls": "x"}), "http/1.1")
 

@@ -65,9 +65,8 @@
 /* ── Поля уровня: «Куда · Если выходы недоступны · Российские сайты» и «Подписка». Подпись — значение с «откуда» —
    действия. Уже 560 (лист, телефон) — подпись над значением ── */
 .lv-fw { container: lvf / inline-size; min-width: 0; }
-/* r3 п.17 (на решение владельца): поля уровня не шире 880, как формы части (kk-part__form основы) — на 2560 действия там же,
-   где на 1440; карта пути и списки растут до правого края */
-.lv-flds { display: grid; grid-template-columns: minmax(8.5rem, 12.5rem) minmax(0, 1fr) auto; min-width: 0; max-width: 880px; }
+/* 3.4 (владелец 11.12, отмена r3 п.17): поля уровня — на всю ширину карточки, действия — у её правого края */
+.lv-flds { display: grid; grid-template-columns: minmax(8.5rem, 12.5rem) minmax(0, 1fr) auto; min-width: 0; }
 .lv-fld { display: contents; }
 .lv-fld > * { min-width: 0; padding: 10px 0; border-top: 1px solid var(--separator); }
 .lv-fld:first-child > * { border-top: 0; }
@@ -270,6 +269,15 @@
 .lv-subw { container: lvsub / inline-size; min-width: 0; }
 .lv-sub { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 16px 28px; align-items: start; min-width: 0; }
 .lv-sub__main { display: grid; gap: 14px; min-width: 0; }
+/* Протокол и адрес занимают 6.5 + 13.5rem. На кнопки, отступы и предпросмотр
+   нужно 216 + 28 + 380 px, после уплотнения — минимум 192 + 16 + 300 px. */
+@container lvsub (calc(20rem + 508px) <= width < calc(20rem + 624px)) {
+  .lv-sub:has(.lv-rcp) { grid-template-columns: minmax(0, 1fr) clamp(300px, 100% - 20rem - 232px, 380px); column-gap: 16px; }
+  .lv-sub .lv-rcp__r, .lv-sub .lv-rcp__h { column-gap: 4px; }
+}
+@container lvsub (760px <= width < calc(20rem + 508px)) {
+  .lv-sub:has(.lv-rcp) { grid-template-columns: minmax(0, 1fr); }
+}
 @container lvsub (max-width: 759.98px) {
   .lv-sub { grid-template-columns: minmax(0, 1fr); }
   .lv-sub > .lv-app { order: -1; }

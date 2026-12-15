@@ -59,7 +59,7 @@ class SafeStdoutTest(unittest.TestCase):
             out[flag] = r.stdout.decode("utf-8")
         self.assertEqual(out[""], "goKaskad K-3 %s\n" % __version__)
         self.assertEqual(out[""].split()[-1], __version__)
-        self.assertEqual(re.findall(r"\b\d+\.\d+\.\d+(?:\.\d+)?\b", out[""]), [__version__])
+        self.assertEqual(re.findall(r"\b\d+\.\d+(?:\.\d+){0,2}\b", out[""]), [__version__])
         self.assertEqual(json.loads(out["--json"]), {"version": __version__})
 
 if __name__ == "__main__":

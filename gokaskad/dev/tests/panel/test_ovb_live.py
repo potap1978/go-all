@@ -371,7 +371,7 @@ const o = {};
 let box = null;
 for (const lv of ["ok", "warn", "crit", "wait", "off"]) {
   HV = { view: { level: lv, since: 1791180000, noHistory: lv === "crit" }, raw: { level: lv, top: lv === "crit" ? [DATA.disk] : [],
-    checks: lv === "crit" ? { disk: { shown: "crit", value: 98 } } : {} }, host: null };
+    checks: lv === "crit" ? { disk: { shown: "crit", value: 98 } } : lv === "ok" ? { disk: { shown: "ok", value: 25 } } : {} }, host: null };
   if (!box) box = await health(); else scheduleRefresh();
   o[lv] = { st: txtOf(box, ".kk-hh__st"), al: box.querySelector(".kk-hh__al").className, note: txtOf(box, ".kk-hh__note"),
     disk: box.querySelectorAll(".kk-hh__r")[2].querySelector(".kk-hh__do").textContent };
@@ -386,6 +386,8 @@ console.log(JSON.stringify(o));
         self.assertEqual(out["crit"]["note"], "ovb.hh.instant")            # мгновенный ответ — «без истории»
         self.assertIsNone(out["ok"]["note"])
         self.assertEqual(out["crit"]["disk"], "ovb.hh.do" + DISK["text"] + ". " + DISK["advice"])
+        self.assertEqual(out["wait"]["disk"], "ovb.lv.wait")
+        self.assertEqual(out["off"]["disk"], "ovb.hh.off")
         self.assertEqual(out["ok"]["disk"], "ovb.hh.normovb.hh.okDisk")
         for lv in out:                                                     # без числа замечаний (владелец 28.10)
             self.assertNotIn("healthMore", json.dumps(out[lv]))

@@ -18,6 +18,7 @@ schema and size before anything is taken from it; strings shown to a person — 
 import ipaddress
 import json
 import re
+import urllib.parse
 
 from ... import util
 from . import agent, kik
@@ -409,3 +410,60 @@ def udel(obj, names):
     if not isinstance(rm, list) or not isinstance(ms, list) or any(x not in names for x in rm + ms):
         return None
     return dict(head, detail={}, removed=[x for x in names if x in rm], missing=[x for x in names if x in ms])
+
+
+_SECRET_CTL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def xui_access(res):
+    """[q18] Extract and strictly validate auto-installed 3X-UI panel access from a goVLESS onboarding result.
+    Returns {"url", "username", "password", "panel_port", "web_base_path"} or None (foreign input validated)."""
+    if not isinstance(res, dict) or res.get("status") != "ok":
+        return None
+    prods = res.get("products")
+    if not isinstance(prods, list):
+        return None
+    for p in prods:
+        if not isinstance(p, dict) or p.get("id") != "govless" or p.get("status") != "ok":
+            continue
+        panel_port = None
+        for pt in p.get("ports") if isinstance(p.get("ports"), list) else []:
+            if isinstance(pt, dict) and pt.get("role") == "panel" and _is_int(pt.get("port")) and 0 < pt["port"] < 65536:
+                panel_port = pt["port"]
+                break
+        for a in p.get("access") if isinstance(p.get("access"), list) else []:
+            if not isinstance(a, dict) or a.get("kind") != "panel":
+                continue
+            url = a.get("url")
+            login = a.get("login")
+            password = a.get("password")
+            if not (isinstance(url, str) and isinstance(login, str) and isinstance(password, str)):
+                continue
+            url = url.strip()
+            login = login.strip()
+            if not (1 <= len(url) <= 512 and 1 <= len(login) <= 128 and 1 <= len(password) <= 512):
+                continue
+            if _CTL.search(url) or any(c in url for c in (" ", "\t", "<", ">")) or _CTL.search(login) or _SECRET_CTL.search(password):
+                continue
+            try:
+                u = urllib.parse.urlsplit(url)
+                u_port = u.port
+            except ValueError:
+                continue
+            scheme = (u.scheme or "").lower()
+            if scheme not in ("https", "http") or not u.hostname or "@" in u.netloc:
+                continue
+            if u_port is not None and not (1 <= u_port <= 65535):
+                continue
+            port = u_port if u_port is not None else (panel_port if panel_port is not None else (443 if scheme == "https" else 80))
+            path = u.path or "/"
+            if not path.startswith("/") or len(path) > 256:
+                continue
+            return {
+                "url": url,
+                "username": login,
+                "password": password,
+                "panel_port": port,
+                "web_base_path": path,
+            }
+    return None

@@ -94,7 +94,7 @@ class LinkWhyTest(ScoreCase):
         self.assertEqual(ls["up"]["fresh_raw"], None)
         # Л3 №8: код раннера, не общее «failed» («ошибка замера» на узле в России, где отдача просто не меряется)
         self.assertEqual((ls["up"]["why"], ls["up"]["why_text"]),
-                         ("no_upload_ru", "Не измерено: сервер в России, а точки для замера отдачи нет"))
+                         ("no_upload_ru", "Для отдачи нет настроенной точки. Запустите полную проверку вручную с включённым замером отдачи через iperf3"))
 
     def test_the_reasons_of_the_runner_pass_as_codes(self):
         """Л3 №8: excluded / no_target / no_iperf3 — своим кодом (панель: «выключено в настройках», «нет точки
@@ -117,7 +117,7 @@ class LinkWhyTest(ScoreCase):
         links = dict((x["id"], x) for x in self.ok("GET", "/api/host/synth")["links"])
         self.assertIsNone(links["up"]["fresh"])
         self.assertEqual((links["up"]["why"], links["up"]["why_text"]),
-                         ("no_upload_ru", "Не измерено: сервер в России, а точки для замера отдачи нет"))
+                         ("no_upload_ru", "Для отдачи нет настроенной точки. Запустите полную проверку вручную с включённым замером отдачи через iperf3"))
         self.assertIsNotNone(links["down"]["fresh"])
         self.assertEqual((links["down"]["why"], links["down"]["why_text"]), (None, None))
 

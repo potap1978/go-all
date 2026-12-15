@@ -208,7 +208,9 @@ class PartsInChromeTest(unittest.TestCase):
         self.assertEqual(profiles(d), [])
 
 
-HEAD_STATIC = sel.static_blobs_at("HEAD")
+# A source archive has no HEAD. Use the unpacked files as the fixture's base in that case only.
+SOURCE_ARCHIVE = not os.path.exists(os.path.join(ROOT, ".git"))
+HEAD_STATIC = sel.static_blobs(STATIC) if SOURCE_ARCHIVE else sel.static_blobs_at("HEAD")
 
 
 def lmap(groups, rules, full=True, files=None):
@@ -239,6 +241,10 @@ class SelectByMapTest(unittest.TestCase):
         p = mock.patch.dict(os.environ, {"K3_LAYOUT_MAP": self.map})
         p.start()
         self.addCleanup(p.stop)
+        if SOURCE_ARCHIVE:
+            ref = mock.patch.object(sel, "static_blobs_at", return_value=HEAD_STATIC)
+            ref.start()
+            self.addCleanup(ref.stop)
 
     def write(self, doc):
         with open(self.map, "w", encoding="utf-8") as f:
@@ -307,6 +313,12 @@ class SelectByMapTest(unittest.TestCase):
         del doc["repos"][sel.unit_par().repo_key(ROOT)]["files"]
         self.write(doc)
         self.assertIsNone(self.pick(*change)[1])
+
+    def test_unreadable_base_the_whole_layout(self):
+        with mock.patch.object(sel, "static_blobs_at", return_value=None):
+            s, pages = self.pick("lib/kaskad/panel/static/pset.css", PSET, PSET.replace("gap: 8px", "gap: 12px"))
+        self.assertIsNone(pages)
+        self.assertTrue(any("не прочесть из git" in r for r in s.parts["layout"]), s.parts["layout"])
 
     def test_js_by_the_groups_loading_it(self):
         s, pages = self.pick("lib/kaskad/panel/static/pages/addresses.js", "a", "b")
@@ -453,7 +465,7 @@ class K3TestShLayoutTest(unittest.TestCase):
         seen, lm = os.path.join(d, "seen"), os.path.join(d, "layout-map.json")
         base = dict(os.environ, PATH=os.path.join(d, "bin") + os.pathsep + os.environ["PATH"], XDG_CACHE_HOME=d,
                     K3_PAR_LOCKS=d, K3_FAKE_SEEN=seen, K3_LAYOUT_MAP=lm)
-        for k in ("K3_LAYOUT", "K3_LAYOUT_JOBS", "K3_LAYOUT_PAGES", "K3_PAGES", "K3_TR_STRICT_LOG"):
+        for k in ("K3_LAYOUT", "K3_LAYOUT_JOBS", "K3_INSTALL_JOBS", "K3_LAYOUT_PAGES", "K3_PAGES", "K3_TR_STRICT_LOG"):
             base.pop(k, None)
 
         def run(*args, **env):

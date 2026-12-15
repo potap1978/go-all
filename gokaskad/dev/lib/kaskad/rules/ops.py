@@ -38,7 +38,7 @@ from .. import nft, secrets, state, sysrun, util
 from ..errors import CONFLICT, USAGE, KaskadError
 from ..gw import model
 from ..i18n import fmt_datetime, tr
-from . import attribution, dat, lists, rfgate, source, store, trackers
+from . import attribution, custom, dat, lists, priority, rfgate, source, store, trackers
 from . import apply as rapply
 
 APPLY_LOCK_TIMEOUT = 120.0           # s: the timer's update waits for a long ``gw apply`` of the menu
@@ -228,10 +228,85 @@ def last_status():
     return doc
 
 
-def update(runner=None, force=False, http=None, apply_live=True, lock_timeout=APPLY_LOCK_TIMEOUT, log=None):
+def _auto_refresh_custom_lists(resolve=None, opener=None, log=None):
+    """Refresh ``auto_update == True`` remote HTTPS custom lists with bounded timeout, keeping previous pinned version
+    on any fetch/SHA/parse error and enforcing ``rf_pending`` withholding on new unconsented ``rf_orgs`` (`S1`)."""
+    log = log or util.log_action
+    st_init = state.load()
+    targets = [c for c in custom.stored_lists(st_init) if c["kind"] == "remote" and c.get("auto_update")]
+    if not targets:
+        return None
+
+    summary = {"checked": len(targets), "changed": 0, "rf_pending": [], "errors": []}
+    for rec in targets:
+        lid = rec["id"]
+        if not rec.get("url"):
+            continue
+        try:
+            prepared = custom.prepare_payload(
+                "remote",
+                url=rec["url"],
+                pin_sha256=rec["pin_sha256"],
+                resolve=resolve,
+                opener=opener,
+                timeout=5,
+                deadline=10,
+            )
+        except (KaskadError, OSError, ValueError) as e:
+            err_txt = util.redact(str(e))[:200]
+            summary["errors"].append({"id": lid, "error": err_txt})
+            with state.locked():
+                st_err = state.load()
+                cur_err = custom.stored_lists(st_err)
+                for item in cur_err:
+                    if item["id"] == lid:
+                        item["last_error"] = err_txt
+                st_err.setdefault("gateway", {})[custom.STATE_KEY] = cur_err
+                state.save(st_err)
+            log("RULES custom-list auto-update failed: %s (%s)" % (lid, err_txt))
+            continue
+
+        prev_data = custom.load_list_data(lid)
+        prev_sha = (prev_data["meta"].get("payload_sha256") if prev_data else None) or rec.get("sha256")
+        did_change = prepared["parsed"]["sha256"] != prev_sha
+        with state.locked():
+            st_cur = state.load()
+            cur = custom.stored_lists(st_cur)
+            idx = next((i for i, x in enumerate(cur) if x["id"] == lid), None)
+            if idx is None:
+                continue
+            uncov = (
+                priority.uncovered_rf_orgs(st_cur, prepared["parsed"]["rf_orgs"])
+                if priority.list_has_active_nonblock_rule(st_cur, lid)
+                else []
+            )
+            custom.commit_list_version(lid, prepared["parsed"])
+            new_rec = custom.build_record(
+                lid,
+                cur[idx]["name"],
+                prepared,
+                auto_update=cur[idx]["auto_update"],
+                rf_pending=bool(uncov),
+                rf_pending_orgs=uncov,
+            )
+            cur[idx] = new_rec
+            st_cur.setdefault("gateway", {})[custom.STATE_KEY] = cur
+            state.save(st_cur)
+        if uncov:
+            summary["rf_pending"].append({"id": lid, "orgs": uncov})
+        if did_change:
+            summary["changed"] += 1
+            log("RULES custom-list auto-update: %s sha256=%s rf_pending=%s" % (
+                lid, prepared["parsed"]["sha256"][:12], bool(uncov)))
+    return summary
+
+
+def update(runner=None, force=False, http=None, apply_live=True, lock_timeout=APPLY_LOCK_TIMEOUT, log=None,
+           custom_resolve=None, custom_opener=None):
     """``kaskadctl rules update [--force]`` / the timer. Returns {"ok", "changed", "warnings", "version", "lists",
     "trackers", "apply"?} (``trackers`` — TORRENT-2, rules/trackers.py: the public tracker list, downloaded every time,
-    its own last good copy; a new one is applied while «Торрент-трекеры и раздачи» is on). Raises KaskadError when
+    its own last good copy; a new one is applied while «Торрент-трекеры и раздачи» is on). Also refreshes remote HTTPS
+    custom lists with ``auto_update == True`` (`S1`). Raises KaskadError when
     nothing could be downloaded (the stored lists stay) and LockedError when an update is already running."""
     log = log or util.log_action
     with store.update_lock():
@@ -262,6 +337,13 @@ def update(runner=None, force=False, http=None, apply_live=True, lock_timeout=AP
         store.save_status({"at": at, "ok": True, "changed": res["changed"], "warnings": res["warnings"],
                            "warnings_msg": kept, "version": v.id if v else None})
     res["lists"] = label(v)
+    auto_custom = _auto_refresh_custom_lists(resolve=custom_resolve, opener=custom_opener, log=log)
+    custom_changed = False
+    if auto_custom is not None:
+        res["custom_lists"] = auto_custom
+        custom_changed = auto_custom["changed"] > 0
+        for err_rec in auto_custom["errors"]:
+            res["warnings"].append("%s: %s" % (err_rec["id"], err_rec["error"]))
     with util.journal_lang():                   # the journal: the language of the server, words of the codes too
         said = "; ".join(util.redact(util.said(w)) for w in kept)
         if res["changed"]:
@@ -270,7 +352,7 @@ def update(runner=None, force=False, http=None, apply_live=True, lock_timeout=AP
                    warnings=("; " + said) if kept else ""))
         elif kept:
             log(tr("rules.log.unchanged", warnings=said))
-    if apply_live and (res["changed"] or (trk["changed"] and torrent)):
+    if apply_live and (res["changed"] or (trk["changed"] and torrent) or custom_changed):
         res["apply"] = apply_system(runner, lock_timeout)
     return res
 
@@ -327,7 +409,13 @@ def apply_system(runner=None, lock_timeout=APPLY_LOCK_TIMEOUT):
                 net.sync_dnsru_gate(runner, st, res.get("dns"))
             except KaskadError:
                 pass
+        priority.write_schedule_sig(priority.schedule_sig(st))
         return res
+
+
+def apply(runner=None, probe=False, lock_timeout=APPLY_LOCK_TIMEOUT):
+    """Apply active rules & scheduled priority rules into running ``nftables`` / ``xray`` / ``dnsmasq``."""
+    return apply_system(runner=runner, lock_timeout=lock_timeout)
 
 
 def load(runner=None, force=False, lock_timeout=APPLY_LOCK_TIMEOUT):
@@ -490,10 +578,30 @@ def consent(runner, rf):
 
     def mutate(new, sec):
         got["selected"] = rfgate.selected(new)
+        prio_orgs = []
+        for it in priority.stored_priority_items(new):
+            if it["enabled"] and it["action"] != "block" and not it["builtin"]:
+                det = priority.source_details(new, it["source"])
+                prio_orgs.extend(det["rf_orgs"])
+        if prio_orgs:
+            priority.enforce_priority_rf_gate(state.load(), new, prio_orgs, rf=rf)
+            cur_lists = custom.stored_lists(new)
+            if cur_lists:
+                for rec in cur_lists:
+                    unc = (
+                        priority.uncovered_rf_orgs(new, rec["rf_orgs"])
+                        if priority.list_has_active_nonblock_rule(new, rec["id"])
+                        else []
+                    )
+                    rec["rf_pending_orgs"] = unc
+                    rec["rf_pending"] = bool(unc)
+                new.setdefault("gateway", {})[custom.STATE_KEY] = cur_lists
+            got["prio_granted"] = True
         return None
     _, res = _change(runner, mutate, rf=rf)
     st = state.load()
-    return {"ok": True, "granted": bool(got.get("selected")), "rf": rfgate.state(st), "apply": res}
+    return {"ok": True, "granted": bool(got.get("selected") or got.get("prio_granted")), "rf": rfgate.state(st),
+            "apply": res}
 
 
 def set_blocks(runner, ads=None, torrent=None):
@@ -502,7 +610,13 @@ def set_blocks(runner, ads=None, torrent=None):
         raise KaskadError(tr("rules.blocks_nothing"), code=USAGE)
 
     def mutate(new, sec):
-        return model.set_rules_conf(new, block_ads=ads, block_torrent=torrent)
+        conf = model.set_rules_conf(new, block_ads=ads, block_torrent=torrent)
+        box = new["gateway"].get(priority.PRIORITY_KEY)
+        if ads and isinstance(box, dict) and "ads" in _removed_list(box):
+            # Persist the restoration so a later switch-off only disables it.
+            box["items"] = priority.stored_priority_items(new)
+            box[priority.REMOVED_KEY] = [rid for rid in _removed_list(box) if rid != "ads"]
+        return conf
     conf, res = _change(runner, mutate)
     with util.journal_lang():
         util.log_action(tr("rules.log.block", ads=_yes_no(conf["block_ads"]), torrent=_yes_no(conf["block_torrent"])))
@@ -561,6 +675,9 @@ def status(st=None, runner=None):
     doc["ru_direct"] = sum(1 for d in devices if d["applied"] == "ru_direct" and d["active"])
     doc["dns"] = _dns_features(runner)
     doc["table"] = _table_status(runner)
+    doc["doh"] = priority.doh_status(st, v)
+    doc["custom_lists"] = custom.view_lists(st, include_entries=False)
+    doc["priority"] = priority.view_priority(st, v)
     if runner is not None:
         from . import timer
         ts = timer.status(runner)
@@ -654,3 +771,505 @@ def summary(doc):
     if lst.get("fallback"):
         parts.append(tr("rules.summary.fallback"))
     return "; ".join(parts)
+
+
+# ── Wave 2 Stream 2A: Priority Rules, Dry-Run, Custom Lists & DoH/DoT ─────
+
+_UNSET = object()
+
+
+def get_priority(st=None):
+    st = state.load() if st is None else st
+    return priority.view_priority(st)
+
+
+def reorder_priority(runner, order, ver=None, rf=None):
+    """Reorder top-down priority rules (``PUT /api/rules/priority`` or ``/api/rules/order``)."""
+    if not isinstance(order, list) or not order or not all(isinstance(x, str) for x in order):
+        raise KaskadError(tr("rules.priority.bad_order"), code=USAGE)
+    if len(set(order)) != len(order):
+        raise KaskadError(tr("rules.priority.bad_order"), code=USAGE)
+
+    def mutate(new, sec):
+        old_st = state.load()
+        if ver is not None and str(ver) != priority.priority_ver(new):
+            raise KaskadError(tr("rules.ver_changed"), code=CONFLICT,
+                              data={"code": "object_changed", "ver": priority.priority_ver(new)})
+        cur_items = priority.stored_priority_items(new)
+        by_id = dict((it["id"], it) for it in cur_items)
+        if set(order) != set(by_id):
+            raise KaskadError(tr("rules.priority.bad_order"), code=USAGE)
+        reordered = [copy.deepcopy(by_id[rid]) for rid in order]
+
+        needed_orgs = []
+        need_direct_gate = False
+        seen_ru_direct = False
+        for it in reordered:
+            if not it["enabled"] or it["action"] == "block":
+                continue
+            det = priority.source_details(new, it["source"])
+            if not it["builtin"] and det["rf_orgs"]:
+                needed_orgs.extend(det["rf_orgs"])
+            if it["action"] == "direct":
+                if not it["builtin"] or it["who"] != "all":
+                    need_direct_gate = True
+                if it["id"] == "ru" or it["source"] in ("geoip:ru", "category:category-ru") or det["rf_orgs"] or not it["builtin"]:
+                    seen_ru_direct = True
+            if it["id"] == "force" and seen_ru_direct:
+                need_direct_gate = True
+                needed_orgs.extend(det["rf_orgs"])
+
+        if needed_orgs or need_direct_gate:
+            priority.enforce_priority_rf_gate(old_st, new, needed_orgs, rf=rf,
+                                              require_direct_gate=need_direct_gate)
+
+        pbox = new.setdefault("gateway", {}).setdefault(priority.PRIORITY_KEY, {})
+        pbox["items"] = reordered
+        return reordered
+
+    import copy
+    done, res = _change(runner, mutate)
+    util.log_action("RULES priority: order=%s" % ",".join(it["id"] for it in done))
+    st_now = state.load()
+    return {"ok": True, "priority": priority.view_priority(st_now), "ver": priority.priority_ver(st_now), "apply": res}
+
+
+def add_priority_item(runner, name, source_val, action, who="all", enabled=True, position=None, rf=None,
+                      schedule=_UNSET):
+    """Add a new custom priority rule (``POST /api/rules/priority/items``)."""
+    clean_nm = state.clean_name(name if isinstance(name, str) else "")
+    if not clean_nm or len(clean_nm) > priority.MAX_RULE_NAME:
+        raise KaskadError(tr("rules.priority.bad_name", max=priority.MAX_RULE_NAME), code=USAGE)
+    if not isinstance(enabled, bool):
+        raise KaskadError(tr("rules.panel.bool", field="enabled"), code=USAGE)
+    clean_sched = priority.validate_schedule(schedule) if schedule is not _UNSET else None
+
+    def mutate(new, sec):
+        import copy
+        old_st = state.load()
+        cur_items = [copy.deepcopy(x) for x in priority.stored_priority_items(new)]
+        if len(cur_items) >= priority.MAX_PRIORITY_RULES:
+            raise KaskadError(tr("rules.priority.too_many", max=priority.MAX_PRIORITY_RULES), code=USAGE)
+        src_ok = priority.validate_source(new, source_val)
+        act_ok = priority.validate_action(new, action)
+        who_ok = priority.validate_who(new, who)
+
+        det = priority.source_details(new, src_ok)
+        req_direct = (act_ok == "direct" or src_ok == "geoip:ru")
+        if enabled and act_ok != "block" and (det["rf_orgs"] or req_direct):
+            priority.enforce_priority_rf_gate(old_st, new, det["rf_orgs"], rf=rf,
+                                              require_direct_gate=req_direct)
+
+        existing_ids = set(x["id"] for x in cur_items)
+        rid = None
+        for _ in range(32):
+            cand = "pr-" + os.urandom(4).hex()
+            if cand not in existing_ids:
+                rid = cand
+                break
+        if not rid:
+            raise KaskadError("priority rule id collision")
+
+        rec = {
+            "id": rid,
+            "builtin": False,
+            "name": clean_nm,
+            "enabled": bool(enabled),
+            "source": src_ok,
+            "action": act_ok,
+            "who": who_ok,
+            "schedule": clean_sched,
+        }
+        if isinstance(position, int) and 0 <= position <= len(cur_items):
+            cur_items.insert(position, rec)
+        elif cur_items and cur_items[-1]["id"] == "ru":
+            cur_items.insert(len(cur_items) - 1, rec)
+        else:
+            cur_items.append(rec)
+        pbox = new.setdefault("gateway", {}).setdefault(priority.PRIORITY_KEY, {})
+        pbox["items"] = cur_items
+        return rec
+
+    rec, res = _change(runner, mutate)
+    util.log_action("RULES priority add: %s (%s -> %s)" % (rec["id"], rec["source"], rec["action"]))
+    st_now = state.load()
+    priority.write_schedule_sig(priority.schedule_sig(st_now))
+    view = priority.view_priority(st_now)
+    created = next((r for r in view["items"] if r["id"] == rec["id"]), rec)
+    return {"ok": True, "item": created, "priority": view, "ver": view["ver"], "apply": res}
+
+
+def update_priority_item(runner, item_id, name=None, source_val=None, action=None, who=None, enabled=None, rf=None,
+                         schedule=_UNSET):
+    """Toggle or edit a priority rule (``PUT /api/rules/priority/items`` or ``/items/<id>``)."""
+    if not isinstance(item_id, str) or not priority._RULE_ID.match(item_id):
+        raise KaskadError(tr("rules.priority.not_found", id=repr(item_id)), code=USAGE)
+    if enabled is not None and not isinstance(enabled, bool):
+        raise KaskadError(tr("rules.panel.bool", field="enabled"), code=USAGE)
+    clean_sched = priority.validate_schedule(schedule) if schedule is not _UNSET else _UNSET
+
+    def mutate(new, sec):
+        import copy
+        old_st = state.load()
+        cur_items = [copy.deepcopy(x) for x in priority.stored_priority_items(new)]
+        target_item = next((x for x in cur_items if x["id"] == item_id), None)
+        if target_item is None and item_id == "torrent":
+            target_item = {
+                "id": "torrent",
+                "builtin": True,
+                "name": "",
+                "enabled": False,
+                "source": "builtin:torrent",
+                "action": "block",
+                "who": "all",
+            }
+            ins_idx = 1 if cur_items and cur_items[0]["id"] == "ads" else 0
+            cur_items.insert(ins_idx, target_item)
+        restored = target_item is None and item_id in priority.removed_builtins(new)
+        if restored:                                    # a deleted built-in back from the presets, original settings
+            target_item = priority.default_builtin_item(new, item_id)
+            cur_items.insert(_builtin_slot(cur_items, item_id), target_item)
+        if target_item is None:
+            raise KaskadError(tr("rules.priority.not_found", id=item_id), data={"not_found": True})
+
+        if target_item["builtin"]:
+            if source_val is not None and source_val != target_item["source"]:
+                raise KaskadError(tr("rules.priority.builtin_fixed"), code=USAGE)
+            if item_id in ("ads", "torrent") and action is not None and action != "block":
+                raise KaskadError(tr("rules.priority.builtin_fixed"), code=USAGE)
+            if item_id == "ru" and action is not None and action != "direct":
+                raise KaskadError(tr("rules.priority.builtin_fixed"), code=USAGE)
+            if item_id == "force" and action is not None:
+                act_chk = priority.validate_action(new, action)
+                if act_chk == "direct":
+                    raise KaskadError(tr("rules.priority.builtin_fixed"), code=USAGE)
+                target_item["action"] = act_chk
+            if enabled is not None:
+                target_item["enabled"] = bool(enabled)
+            if enabled is not None or restored:
+                if item_id == "ads":
+                    model.set_rules_conf(new, block_ads=bool(target_item["enabled"]))
+                elif item_id == "torrent":
+                    model.set_rules_conf(new, block_torrent=bool(target_item["enabled"]))
+        else:
+            if name is not None:
+                clean_nm = state.clean_name(name if isinstance(name, str) else "")
+                if not clean_nm or len(clean_nm) > priority.MAX_RULE_NAME:
+                    raise KaskadError(tr("rules.priority.bad_name", max=priority.MAX_RULE_NAME), code=USAGE)
+                target_item["name"] = clean_nm
+            if source_val is not None:
+                target_item["source"] = priority.validate_source(new, source_val)
+            if action is not None:
+                target_item["action"] = priority.validate_action(new, action)
+            if who is not None:
+                target_item["who"] = priority.validate_who(new, who)
+            if enabled is not None:
+                target_item["enabled"] = bool(enabled)
+        if clean_sched is not _UNSET:
+            target_item["schedule"] = clean_sched
+
+        det = priority.source_details(new, target_item["source"])
+        req_direct = (
+            target_item["action"] == "direct"
+            or target_item["id"] == "ru"
+            or target_item["source"] == "geoip:ru"
+        )
+        if target_item["enabled"] and target_item["action"] != "block" and (
+            (not target_item["builtin"] and det["rf_orgs"])
+            or req_direct
+        ):
+            priority.enforce_priority_rf_gate(
+                old_st, new, det["rf_orgs"], rf=rf,
+                require_direct_gate=req_direct,
+            )
+        if item_id == "force" and enabled is False and rapply.ru_ok(new):
+            priority.enforce_priority_rf_gate(old_st, new, det["rf_orgs"], rf=rf, require_direct_gate=True)
+
+        pbox = new.setdefault("gateway", {}).setdefault(priority.PRIORITY_KEY, {})
+        pbox["items"] = cur_items
+        if restored:
+            pbox[priority.REMOVED_KEY] = [x for x in _removed_list(pbox) if x != item_id]
+        return dict(target_item)
+
+    updated, res = _change(runner, mutate)
+    util.log_action("RULES priority update: %s enabled=%s action=%s" % (
+        updated["id"], updated["enabled"], updated["action"]))
+    st_now = state.load()
+    priority.write_schedule_sig(priority.schedule_sig(st_now))
+    view = priority.view_priority(st_now)
+    row = next((r for r in view["items"] if r["id"] == updated["id"]), updated)
+    return {"ok": True, "item": row, "priority": view, "ver": view["ver"], "apply": res}
+
+
+def _removed_list(pbox):
+    got = pbox.get(priority.REMOVED_KEY)
+    return [x for x in got if x in priority.CORE_BUILTIN_IDS] if isinstance(got, list) else []
+
+
+def _builtin_slot(items, rid):
+    """Where a restored built-in goes: ``ads`` on top, ``force`` right above «Россия напрямую», ``ru`` last."""
+    ids = [x["id"] for x in items]
+    if rid == "ads":
+        return 0
+    if rid == "force" and "ru" in ids:
+        return ids.index("ru")
+    return len(ids)
+
+
+def delete_priority_item(runner, item_id, rf=None):
+    """Delete a priority rule (``DELETE /api/rules/priority/items`` or ``/items/<id>``). A core built-in (``ads``,
+    ``force``, ``ru``) leaves the list too and is kept in ``rules_priority.removed`` — never appended back by itself;
+    the preset of «Добавить правило» returns it (``update_priority_item``). Deleting ``force`` on a node with
+    «Россия напрямую» asks the ⚠РФ consent as turning it off does."""
+    if not isinstance(item_id, str) or not priority._RULE_ID.match(item_id):
+        raise KaskadError(tr("rules.priority.not_found", id=repr(item_id)), code=USAGE)
+
+    def mutate(new, sec):
+        import copy
+        old_st = state.load()
+        cur_items = [copy.deepcopy(x) for x in priority.stored_priority_items(new)]
+        if item_id == "torrent":
+            model.set_rules_conf(new, block_torrent=False)
+            cur_items = [x for x in cur_items if x["id"] != "torrent"]
+        else:
+            if not any(x["id"] == item_id for x in cur_items):
+                raise KaskadError(tr("rules.priority.not_found", id=item_id), data={"not_found": True})
+            cur_items = [x for x in cur_items if x["id"] != item_id]
+        pbox = new.setdefault("gateway", {}).setdefault(priority.PRIORITY_KEY, {})
+        pbox["items"] = cur_items
+        if item_id in priority.CORE_BUILTIN_IDS:
+            pbox[priority.REMOVED_KEY] = [x for x in _removed_list(pbox) if x != item_id] + [item_id]
+            if item_id == "ads":
+                model.set_rules_conf(new, block_ads=False)
+            elif item_id == "force" and rapply.ru_ok(new):
+                det = priority.source_details(new, "builtin:force")
+                priority.enforce_priority_rf_gate(old_st, new, det["rf_orgs"], rf=rf, require_direct_gate=True)
+        return item_id
+
+    gone_id, res = _change(runner, mutate)
+    util.log_action("RULES priority delete: %s" % gone_id)
+    st_now = state.load()
+    priority.write_schedule_sig(priority.schedule_sig(st_now))
+    view = priority.view_priority(st_now)
+    return {"ok": True, "deleted": gone_id, "priority": view, "ver": view["ver"], "apply": res}
+
+
+def dry_run(target, device_id=None, st=None, at_time=None, now_dt=None):
+    """Evaluate top-down rules + device route without mutating state (``POST /api/rules/dry-run``)."""
+    st = state.load() if st is None else st
+    return priority.dry_run(st, target, device_id=device_id, at_time=at_time, now_dt=now_dt)
+
+
+# ── Custom Domain Lists Operations ─────────────────────────────────────────
+
+def list_custom_lists(st=None, include_entries=False):
+    st = state.load() if st is None else st
+    return {"ok": True, "items": custom.view_lists(st, include_entries=include_entries)}
+
+
+def get_custom_list(lid, st=None):
+    st = state.load() if st is None else st
+    rec = custom.get_list(st, lid, include_entries=True)
+    if rec is None:
+        raise KaskadError(tr("rules.custom.not_found", id=lid), data={"not_found": True})
+    return {"ok": True, "item": rec}
+
+
+def create_custom_list(runner, name, kind="manual", entries=None, url=None, pin_sha256=None, auto_update=None,
+                       resolve=None, opener=None):
+    """Create a manual or remote HTTPS custom domain/CIDR list (network fetch happens outside the state lock)."""
+    clean_nm = custom.clean_list_name(name)
+    prepared = custom.prepare_payload(kind, entries=entries, url=url, pin_sha256=pin_sha256,
+                                      resolve=resolve, opener=opener)
+
+    def mutate(new, sec):
+        cur = custom.stored_lists(new)
+        if len(cur) >= custom.MAX_LISTS:
+            raise KaskadError(tr("rules.custom.too_many", max=custom.MAX_LISTS), code=USAGE)
+        lid = custom.new_list_id(set(x["id"] for x in cur))
+        custom.commit_list_version(lid, prepared["parsed"])
+        rec = custom.build_record(lid, clean_nm, prepared, auto_update=auto_update)
+        cur.append(rec)
+        new.setdefault("gateway", {})[custom.STATE_KEY] = cur
+        return rec
+
+    rec, res = _change(runner, mutate)
+    util.log_action("RULES custom-list add: %s (%s, %d domains, %d cidrs)" % (
+        rec["id"], rec["kind"], rec["domains_count"], rec["cidrs_count"]))
+    st_now = state.load()
+    return {"ok": True, "item": custom.get_list(st_now, rec["id"], include_entries=True),
+            "items": custom.view_lists(st_now), "apply": res}
+
+
+def update_custom_list(runner, lid, name=None, kind=None, entries=None, url=None, pin_sha256=_UNSET, auto_update=None,
+                       resolve=None, opener=None, rf=None):
+    """Edit an existing custom list (atomic ``current -> previous`` swap on payload changes). Enforces ``rfgate`` when
+    the list is referenced by an enabled non-``block`` priority rule and ``rf_orgs`` entries are present (`S1`)."""
+    custom._require_id(lid)
+    st_pre = state.load()
+    existing = next((x for x in custom.stored_lists(st_pre) if x["id"] == lid), None)
+    if existing is None:
+        raise KaskadError(tr("rules.custom.not_found", id=lid), data={"not_found": True})
+
+    raw_kind = existing["kind"] if kind is None else ("remote" if kind == "https" else kind)
+    eff_kind = raw_kind
+    if eff_kind not in ("manual", "remote"):
+        raise KaskadError(tr("rules.custom.bad_kind"), code=USAGE)
+    eff_pin = existing["pin_sha256"] if pin_sha256 is _UNSET else custom.normalize_pin_sha256(pin_sha256)
+    clean_nm = existing["name"] if name is None else custom.clean_list_name(name)
+
+    payload_changed = (
+        (kind is not None and eff_kind != existing["kind"])
+        or entries is not None
+        or (url is not None and url.strip() != (existing["url"] or ""))
+        or (pin_sha256 is not _UNSET and eff_pin != existing["pin_sha256"])
+    )
+    prepared = None
+    if payload_changed:
+        if eff_kind == "manual":
+            cur_data = custom.load_list_data(lid)
+            eff_entries = entries if entries is not None else (cur_data["raw"] if cur_data else "")
+            prepared = custom.prepare_payload("manual", entries=eff_entries, pin_sha256=eff_pin)
+        else:
+            eff_url = url if url is not None else existing["url"]
+            prepared = custom.prepare_payload("remote", url=eff_url, pin_sha256=eff_pin,
+                                              resolve=resolve, opener=opener)
+
+    def mutate(new, sec):
+        old_st = state.load()
+        cur = custom.stored_lists(new)
+        idx = next((i for i, x in enumerate(cur) if x["id"] == lid), None)
+        if idx is None:
+            raise KaskadError(tr("rules.custom.not_found", id=lid), data={"not_found": True})
+        eff_orgs = prepared["parsed"]["rf_orgs"] if prepared is not None else cur[idx]["rf_orgs"]
+        active_nonblock = priority.list_has_active_nonblock_rule(new, lid)
+        active_direct = priority.list_has_active_direct_rule(new, lid)
+        if active_direct or (eff_orgs and (active_nonblock or (rf and rf.get("confirm")))):
+            priority.enforce_priority_rf_gate(old_st, new, eff_orgs, rf=rf, require_direct_gate=active_direct)
+        uncov = priority.uncovered_rf_orgs(new, eff_orgs) if active_nonblock else []
+        if prepared is not None:
+            custom.commit_list_version(lid, prepared["parsed"])
+            rec = custom.build_record(
+                lid, clean_nm, prepared,
+                auto_update=cur[idx]["auto_update"] if auto_update is None else auto_update,
+                rf_pending=bool(uncov),
+                rf_pending_orgs=uncov,
+            )
+        else:
+            rec = dict(cur[idx])
+            rec["name"] = clean_nm
+            if auto_update is not None:
+                rec["auto_update"] = bool(auto_update)
+            rec["rf_pending"] = bool(uncov)
+            rec["rf_pending_orgs"] = uncov
+            rec["updated_at"] = util.now_iso()
+        cur[idx] = rec
+        new.setdefault("gateway", {})[custom.STATE_KEY] = cur
+        return rec
+
+    rec, res = _change(runner, mutate)
+    util.log_action("RULES custom-list update: %s (%s)" % (rec["id"], rec["kind"]))
+    st_now = state.load()
+    return {"ok": True, "item": custom.get_list(st_now, lid, include_entries=True),
+            "items": custom.view_lists(st_now), "apply": res}
+
+
+def refresh_custom_list(runner, lid, resolve=None, opener=None, rf=None):
+    """Refresh a remote HTTPS custom list with SSRF + SHA-256 + syntax verification and atomic ``current -> previous``
+    swap. On fetch/validation failure ``current`` remains untouched. When referenced by an enabled non-``block`` rule
+    and new unconsented ``rf_orgs`` appear, marks ``rf_pending: True`` and withholds ``rf_orgs`` domains (`S1`)."""
+    custom._require_id(lid)
+    st_pre = state.load()
+    existing = next((x for x in custom.stored_lists(st_pre) if x["id"] == lid), None)
+    if existing is None:
+        raise KaskadError(tr("rules.custom.not_found", id=lid), data={"not_found": True})
+
+    if existing["kind"] == "manual":
+        return {"ok": True, "changed": False, "item": custom.get_list(st_pre, lid, include_entries=True),
+                "items": custom.view_lists(st_pre)}
+
+    prepared = custom.prepare_payload("remote", url=existing["url"], pin_sha256=existing["pin_sha256"],
+                                      resolve=resolve, opener=opener)
+    prev_data = custom.load_list_data(lid)
+    prev_sha = (prev_data["meta"].get("payload_sha256") if prev_data else None) or existing.get("sha256")
+    changed = prepared["parsed"]["sha256"] != prev_sha
+
+    def mutate(new, sec):
+        old_st = state.load()
+        cur = custom.stored_lists(new)
+        idx = next((i for i, x in enumerate(cur) if x["id"] == lid), None)
+        if idx is None:
+            raise KaskadError(tr("rules.custom.not_found", id=lid), data={"not_found": True})
+        if rf and rf.get("confirm") and prepared["parsed"]["rf_orgs"]:
+            priority.enforce_priority_rf_gate(old_st, new, prepared["parsed"]["rf_orgs"], rf=rf)
+        uncov = (
+            priority.uncovered_rf_orgs(new, prepared["parsed"]["rf_orgs"])
+            if priority.list_has_active_nonblock_rule(new, lid)
+            else []
+        )
+        custom.commit_list_version(lid, prepared["parsed"])
+        rec = custom.build_record(
+            lid,
+            cur[idx]["name"],
+            prepared,
+            auto_update=cur[idx]["auto_update"],
+            rf_pending=bool(uncov),
+            rf_pending_orgs=uncov,
+        )
+        cur[idx] = rec
+        new.setdefault("gateway", {})[custom.STATE_KEY] = cur
+        return rec
+
+    rec, res = _change(runner, mutate)
+    util.log_action("RULES custom-list refresh: %s sha256=%s changed=%s rf_pending=%s" % (
+        lid, rec["sha256"][:12], changed, rec.get("rf_pending", False)))
+    st_now = state.load()
+    return {"ok": True, "changed": changed, "rf_pending": bool(rec.get("rf_pending")),
+            "item": custom.get_list(st_now, lid, include_entries=True),
+            "items": custom.view_lists(st_now), "apply": res}
+
+
+def delete_custom_list(runner, lid):
+    """Delete a custom domain list and remove any custom priority rules referencing it."""
+    custom._require_id(lid)
+
+    def mutate(new, sec):
+        import copy
+        cur = custom.stored_lists(new)
+        if not any(x["id"] == lid for x in cur):
+            raise KaskadError(tr("rules.custom.not_found", id=lid), data={"not_found": True})
+        new.setdefault("gateway", {})[custom.STATE_KEY] = [x for x in cur if x["id"] != lid]
+        gw = new.get("gateway") or {}
+        if priority.PRIORITY_KEY in gw and isinstance(gw[priority.PRIORITY_KEY], dict):
+            pitems = [copy.deepcopy(x) for x in priority.stored_priority_items(new)]
+            gw[priority.PRIORITY_KEY]["items"] = [
+                x for x in pitems if not (not x["builtin"] and x["source"] == "custom:" + lid)
+            ]
+        return lid
+
+    gone_id, res = _change(runner, mutate)
+    custom.remove_list_store(gone_id)
+    util.log_action("RULES custom-list delete: %s" % gone_id)
+    st_now = state.load()
+    return {"ok": True, "deleted": gone_id, "items": custom.view_lists(st_now), "apply": res}
+
+
+# ── Public DoH / DoT Control ([q24], Ф3б/Ф6) ───────────────────────────────
+
+def get_doh(st=None):
+    st = state.load() if st is None else st
+    return priority.doh_status(st)
+
+
+def set_doh(runner, block_public=None, server_enabled=None):
+    """Toggle independent public DoH/DoT blocker without touching ``block_ads``, ``rutracker.org``, or custom lists."""
+    if block_public is None and server_enabled is None:
+        raise KaskadError(tr("rules.doh.nothing"), code=USAGE)
+
+    def mutate(new, sec):
+        return priority.mutate_doh(new, block_public=block_public, server_enabled=server_enabled)
+
+    conf, res = _change(runner, mutate)
+    util.log_action("RULES doh: block_public=%s server_enabled=%s" % (conf["block_public"], conf["server_enabled"]))
+    st_now = state.load()
+    return {"ok": True, "doh": priority.doh_status(st_now), "apply": res}

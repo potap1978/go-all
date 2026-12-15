@@ -1,0 +1,12 @@
+{
+  "apiv1.err.unauthorized": "Требуется действительный Bearer API-токен.",
+  "apiv1.err.insufficient_scope": "Токену не хватает области прав «{scope}».",
+  "apiv1.err.rate_limited": "Слишком много неуспешных попыток авторизации. Повторите позже.",
+  "apiv1.err.bad_name": "Название API-токена должно быть от 1 до 80 символов.",
+  "apiv1.err.bad_scopes": "Выберите хотя бы одну допустимую область прав для API-токена.",
+  "apiv1.err.bad_expires": "Некорректный срок действия API-токена.",
+  "apiv1.err.token_not_found": "API-токен «{id}» не найден.",
+  "apiv1.err.token_max": "Можно выпустить не больше {max} API-токенов.",
+  "apiv1.log.token_created": "API v1: создан токен «{name}» ({id}, права: {scopes}).",
+  "apiv1.log.token_revoked": "API v1: отозван токен «{name}» ({id})."
+}

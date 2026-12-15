@@ -317,6 +317,7 @@ def cert_installed(runner, lineage=None, force=False):
         return {"ok": True, "consumers": [], "changed": False, "skipped": "no_domain"}
     if not lineage_ours(domain, lineage):
         return {"ok": True, "consumers": [], "changed": False, "skipped": "lineage"}
+    replacing = os.path.isfile(model.fullchain_path())
     changed, info = install_copy(domain)
     consumers = reload(runner, st) if (changed or force) else []
     if not (changed or force) and _hy2_due(st):
@@ -329,4 +330,7 @@ def cert_installed(runner, lineage=None, force=False):
         names = ", ".join(c["name"] for c in consumers)
         util.log_tr("site.consumers.log_handed" if names else "site.consumers.log_handed_panel", domain=domain,
                     until=info["not_after"][:10], names=names)
+        if replacing:
+            from ..notify import webhooks
+            webhooks.emit_lifecycle("tls.renewed", {"kind": "domain", "not_after": info["not_after"]}, wait=True)
     return {"ok": True, "consumers": consumers, "changed": changed}

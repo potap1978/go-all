@@ -360,6 +360,7 @@ const U = { skel: () => ({}), state: () => ({}), empty: (...a) => ({ empty: a[1]
 const findAt = (k, x) => x, routeIcon = () => "", routeText = () => "";
 const exitWord = () => ({ text: "работает", tone: "success" }), exitKindText = () => "AWG 2.0", exAddrNode = () => null, exIpChip = () => null, exNameOf = (r) => r.name, exIpWord = () => "";
 const exNodeSt = () => ({ dot: "on", w: "работает", full: "работает" });
+const countryBadge = id => ({ countryFor: id });
 const ndShown = (n) => n.name || n.host, ndTagsShown = () => [], ndTitle = (x) => x;
 const exHeldShown = (rows) => exHeld(rows);
 const ndOp = (n) => (ndGoing(n) ? "inst" : "");
@@ -383,10 +384,12 @@ const heldRow = both.find((r) => r.key === "node:n-2");
 heldRow.onClick();
 POOL = [];
 const onlyHeld = exitsMlist("list");
-console.log(JSON.stringify({ keys: both.map((r) => r.key), held: [heldRow.title, heldRow.sub, heldRow.end.mst], opened: OPENED,
+console.log(JSON.stringify({ keys: both.map((r) => r.key), leads: both.map(r => r.lead.countryFor),
+  held: [heldRow.title, heldRow.sub, heldRow.end.mst], opened: OPENED,
   only: rows(onlyHeld) ? rows(onlyHeld).map((r) => r.key) : onlyHeld.map((x) => x && x.empty) }));
 """)
         self.assertEqual(out["keys"], ["exit:e1", "node:n-2"])
+        self.assertEqual(out["leads"], ["e1", "n-2"])
         self.assertEqual(out["held"], ["192.0.2.20", 'nd.goingN{"n":"3"}', "nd.goingW"])
         self.assertEqual(out["opened"], [["n-2", "inst"]])
         self.assertEqual(out["only"], ["node:n-2"])

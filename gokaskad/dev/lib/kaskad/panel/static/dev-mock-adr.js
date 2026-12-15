@@ -74,8 +74,8 @@
   }
   if (scene === 'c7') { st.v6[0].echo6 = '2001:db8:77::1'; st.give6 = null; }
 
-  // ── v3.3.7.17: выдача по адресам (give, nums, пользователи, файлы, «Забрали новое») ───────────────────────────────────
-  var MIP = /^give/.test(scene), DOMH = scene === 'givedom' || scene === 'givedns' ? DOM : '', AREC = scene === 'givedom' ? ['192.0.2.10'] : [];
+  // ── v3.3.7.17: выдача по адресам (give, nums, пользователи, файлы, «Забрали новое», Ш9 drop_dark/back, Ш10 rotate) ──────
+  var MIP = /^(give|dark)/.test(scene), DOMH = scene === 'givedom' || scene === 'givedns' ? DOM : '', AREC = scene === 'givedom' ? ['192.0.2.10'] : [];
   if (MIP) {
     SRV = '192.0.2.10'; IP2 = '192.0.2.20';
     st.v4 = [{ ip: SRV, iface: 'eth0', origin: 'iface', found: true, primary: true, client: !DOMH, route_ok: true, route: 'default', in_dns: true },
@@ -94,6 +94,9 @@
   if (scene === 'givedom') st.give4 = [IP2, '192.0.2.30'];
   if (scene === 'give1') st.give6 = null;
   st.mode = null; st.v6s = null;                     // «Строки IPv6» сервера (st.v6 — адреса IPv6)
+  st.dropDark = true;
+  st.rotate = scene === 'dark' ? { every_d: 14, since: now() - 3 * 86400, base: 1 } : null;
+  st.dark = scene === 'dark' ? { '192.0.2.20': { since: now() - 1800 } } : {};
   st.nums = MIP ? { next: 6, items: [{ ip: SRV, n: 1 }, { ip: IP2, n: 2 }, { ip: '192.0.2.30', n: 3 }, { ip: R5, n: 4 }, { ip: '192.0.2.40', n: 5 }] }
     : st.give6 ? { next: 2, items: [{ ip: st.give6, n: 1 }] } : { next: 1, items: [] };
   st.pins = MIP ? { '192.0.2.10': 1, '192.0.2.20': 3, '192.0.2.40': 1 } : {};
@@ -135,7 +138,7 @@
       if (a.client) c.push('lock_host');
       if (a.primary && !acts) c.push('route_src');
       if (a.ip === st.direct) c.push('direct');
-      v4.push({ ip: a.ip, iface: a.iface || '', codes: c, out: st.out === null || st.out.indexOf(a.ip) >= 0, n: numOf(a.ip) });
+      v4.push({ ip: a.ip, iface: a.iface || '', codes: c, out: acc4(a.ip) && a.found !== false && (st.out === null || st.out.indexOf(a.ip) >= 0), n: numOf(a.ip) });
     });
     st.v6.forEach(function (a) {
       here6[a.ip] = 1;
@@ -154,7 +157,7 @@
     return { v4: v4, v6: v6, codes: ['accept', 'accept_give', 'reserve', 'off', 'deprecated', 'dynamic', 'no_route6', 'echo_other', 'gone', 'lock_panel', 'lock_host', 'lock_aaaa', 'route_src', 'direct'] };
   }
   function ver() {
-    var s = JSON.stringify([st.in4, st.in6, st.give6, st.out, st.direct, st.src, st.give4, st.mode, st.v6s, st.nums]), h = 5381;
+    var s = JSON.stringify([st.in4, st.in6, st.give6, st.out, st.direct, st.src, st.give4, st.mode, st.v6s, st.nums, st.dropDark, st.rotate, st.dark]), h = 5381;
     for (var i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) >>> 0;
     return ('00000000' + h.toString(16)).slice(-8);
   }
@@ -172,29 +175,40 @@
   // элементы выдачи на state s: адрес для клиентов (id h) + записанные IPv4, которые действуют, по номерам
   function pool4(s) {
     var host = DOMH ? 'h' : SRV, out = [host];
-    s.give4.forEach(function (ip) { if (ip !== host && !isHost(ip) && why4(ip) === null && out.indexOf(ip) < 0) out.push(ip); });
+    var dOn = s.dropDark !== undefined ? s.dropDark !== false : st.dropDark !== false;
+    var dMap = s.dark || st.dark || {};
+    s.give4.forEach(function (ip) {
+      if (ip !== host && !isHost(ip) && why4(ip) === null && !(dOn && dMap[ip]) && out.indexOf(ip) < 0) out.push(ip);
+    });
     return out;
   }
   // адрес файла, QR и «как выдача» пользователя i: one / all — адрес для клиентов, mix — HRW по пользователю
   function endpoint(s, i) { var p = pool4(s); return (s.mode || 'mix') !== 'mix' || p.length < 2 ? p[0] : hrw(USERS[i], p); }
   function el4(id) { return id === 'h' ? { n: null, fam: 4 } : { n: numOf(id), fam: 4 }; }
-  function snap() { return { give4: st.give4.slice(), mode: st.mode, in4: st.in4 ? st.in4.slice() : null }; }
+  function snap() { return { give4: st.give4.slice(), mode: st.mode, in4: st.in4 ? st.in4.slice() : null, dropDark: st.dropDark, dark: Object.assign({}, st.dark) }; }
   function changesOf(before, after) {
     var addr = [], re = [];
-    var hold = { give4: st.give4, mode: st.mode, in4: st.in4 };
-    var at = function (s, i) { st.give4 = s.give4; st.mode = s.mode; st.in4 = s.in4; return endpoint(s, i); };
+    var hold = { give4: st.give4, mode: st.mode, in4: st.in4, dropDark: st.dropDark, dark: st.dark };
+    var at = function (s, i) { st.give4 = s.give4; st.mode = s.mode; st.in4 = s.in4; st.dropDark = s.dropDark; st.dark = s.dark; return endpoint(s, i); };
     for (var i = 0; i < USERS.length; i++) {
       var b = at(before, i), a = at(after, i);
       if (a !== b) addr.push({ device: { id: 'd-u' + i, name: L('Телефон · ', 'Phone · ') + uname(i) }, user: { id: USERS[i], name: uname(i) }, before: el4(b), after: el4(a) });
     }
     st.files.forEach(function (f) {
       var a = at(after, f.user), b = at(before, f.user), fileAt = DOMH && isHost(f.ip) ? 'h' : f.ip;
-      st.give4 = after.give4; st.mode = after.mode; st.in4 = after.in4;
+      st.give4 = after.give4; st.mode = after.mode; st.in4 = after.in4; st.dropDark = after.dropDark; st.dark = after.dark;
       var hard = !acc4(f.ip);
       if (a !== fileAt && (b === fileAt || hard)) re.push({ device: f.device, user: { id: USERS[f.user], name: uname(f.user) }, kinds: f.kinds, hard: hard });
     });
-    st.give4 = hold.give4; st.mode = hold.mode; st.in4 = hold.in4;
+    st.give4 = hold.give4; st.mode = hold.mode; st.in4 = hold.in4; st.dropDark = hold.dropDark; st.dark = hold.dark;
     return { addr: addr, reissue: re };
+  }
+  function rotateDoc(poolLen) {
+    if (!st.rotate) return null;
+    var per = st.rotate.every_d * 86400, cur = now();
+    var k = Math.max(0, Math.floor((cur - st.rotate.since) / per));
+    return { every_d: st.rotate.every_d, epoch: (st.rotate.base || 0) + k, next_at: st.rotate.since + (k + 1) * per,
+      acts: poolLen > 1, why: poolLen > 1 ? null : 'single', done: null };
   }
   function giveDoc() {
     if (scene === 'givenull') return null;
@@ -208,12 +222,15 @@
     st.give4.forEach(function (ip) {
       if (!DOMH && ip === SRV) return;
       var w = isHost(ip) ? 'host_dns' : why4(ip);
+      if (w === null && st.dropDark !== false && st.dark[ip]) w = 'dark';
       items.push({ n: numOf(ip), fam: 4, ip: ip, acts: w === null, why: w, users: w === null ? users[ip] || 0 : 0, pinned: st.pins[ip] || 0, files: files(ip) });
     });
     if (st.give6) items.push({ n: numOf(st.give6), fam: 6, ip: st.give6, acts: g6.on, why: g6.why === 'off' ? 'off' : g6.why, users: g6.on ? USERS.length : 0, pinned: 0, files: 0 });
     items.sort(function (x, y) { return x.client ? -1 : y.client ? 1 : x.fam - y.fam || (x.n || 99) - (y.n || 99); });
+    var darkRows = Object.keys(st.dark).filter(function (ip) { return !isHost(ip); }).map(function (ip) { return { n: numOf(ip), since: st.dark[ip].since }; });
     return { mode: md, mode_src: st.mode ? 'own' : 'default', v6: st.v6s || (st.give6 ? 'on' : 'off'), v6_src: st.v6s ? 'own' : 'auto', host: host,
-      warn: scene === 'givedns' && p.length > 1 ? ['dns_unknown'] : [], items: items, seen: st.seen };
+      warn: scene === 'givedns' && p.length > 1 ? ['dns_unknown'] : [], items: items, seen: st.seen,
+      drop_dark: st.dropDark !== false, dark: darkRows, quiet: [], learn: {}, noise: false, rotate: rotateDoc(p.length), next: null };
   }
   function mipDoc() {
     var gone = (st.in4 || []).filter(function (ip) { return !found4(ip); }), dw = directWhy();
@@ -287,8 +304,9 @@
       st.in6 = list;
       return json(200, { ok: true, in6: mipDoc().in6, text: list === null ? L('IPv6: подключения принимаются на всех адресах.', 'IPv6: connections are taken on every address.') : !list.length ? L('IPv6: подключения не принимаются.', 'IPv6: no connections are taken.') : L('IPv6: подключения принимаются только на: ' + list.join(', ') + '.', 'IPv6: connections are taken only on: ' + list.join(', ') + '.'), warnings: [], ver: ver() });
     }
-    // v3.3.7.17: роль адреса (mip.set_role) и выдача сервера (mip.set_give); ?dry=1 — {dry, ver, changes, confirm}
+    // v3.3.7.17: роль адреса (mip.set_role), выдача сервера (mip.set_give, Ш9 drop_dark, Ш10 rotate) и Ш9 «Вернуть» (/back)
     if (path === '/api/gw/addresses/role') return role(body, yes, dryQ);
+    if (path === '/api/gw/addresses/back') return backDark(body, yes, dryQ);
     if (path === '/api/gw/addresses/give' && !('ip6' in body)) return giveSet(body, yes, dryQ);
     if (path === '/api/gw/addresses/give') {
       ip = body.ip6;
@@ -383,6 +401,9 @@
     if (['give', 'reserve', 'off'].indexOf(r) < 0) return json(400, { ok: false, error: L('Неверное поле «role».', 'Invalid field “role”.'), code: 2, data: { reason: 'field', field: 'role' } });
     var a = v6 ? a6(ip) : a4(ip), here = v6 ? !!a : !!a && a.found;
     if (r !== 'give' && isHost(ip)) return refuse(L('Это адрес для клиентов — сначала выберите другой в «Шлюзе».', 'This is the client address — pick another one in “Gateway” first.'), 'host_role');
+    if (r === 'off' && (v6 ? st.panel6 : st.panel4).indexOf(ip) >= 0) {
+      return refuse(L('Через ' + ip + ' сейчас открыта панель управления — выключить приём на нём нельзя.', 'The control panel is currently open on ' + ip + ' — listening on it cannot be turned off.'), 'panel_lock');
+    }
     var accepted = v6 ? st.in6 === null || st.in6.indexOf(ip) >= 0 : acc4(ip);
     if ((r === 'give' || (r === 'reserve' && !accepted)) && !here) return refuse(L('Адреса ' + ip + ' нет на сервере. Есть: ', ip + ' is not on this server. There are: ') + st.v4.filter(function (x) { return x.found; }).map(function (x) { return x.ip; }).join(', ') + '.', 'address_not_here');
     if (r === 'give' && !v6 && a.route_ok !== true && !isHost(ip)) return refuse(L('Ответы с ' + ip + ' уходят другим путём — выдавать его нельзя.', 'Replies from ' + ip + ' leave another way — it can’t be given.'), 'no_route');
@@ -406,6 +427,12 @@
         else { if (st.give6 === ip) st.give6 = null; if (r === 'off') st.in6 = (st.in6 || st.v6.map(function (x) { return x.ip; })).filter(function (x) { return x !== ip; }); }
       } else {
         st.give4 = after.give4; st.in4 = after.in4;
+        if (r === 'off') {
+          var curOut = st.out === null ? st.v4.filter(function (x) { return x.found; }).map(function (x) { return x.ip; }) : st.out.slice();
+          st.out = curOut.filter(function (x) { return x !== ip; });
+          var fb = st.out.filter(function (x) { var ax = a4(x); return ax && ax.found && ax.route_ok && acc4(x); })[0] || null;
+          if (st.direct === ip) st.direct = fb;
+        }
         if (r === 'give') { if (!DOMH && st.give4.indexOf(SRV) < 0) st.give4.unshift(SRV); if (!DOMH) giveNum(SRV); giveNum(ip); }
       }
     }, d, conf, yes, dryQ, data);
@@ -413,20 +440,56 @@
     var word = { give: L('«принимать и выдавать»', '“accept and give”'), reserve: L('«только принимать» (резерв)', '“accept only” (reserve)'), off: L('«не принимать»', '“do not accept”') }[r];
     return json(200, { ok: true, ip: ip, role: r, n: numOf(ip), warnings: [], text: L('Готово: ' + ip + ' — ' + word + '.', 'Done: ' + ip + ' — ' + word + '.'), changes: d, ver: ver(), xray_after: false });
   }
+  function backDark(body, yes, dryQ) {
+    var ip = String(body.ip || '');
+    if (!ip || ip.length > 64) return json(400, { ok: false, error: L('Неверное поле «ip».', 'Invalid field “ip”.'), code: 2, data: { reason: 'field', field: 'ip' } });
+    if (!st.dark[ip]) return no(L('Адрес ' + ip + ' не убран сторожем «замолчал».', 'Address ' + ip + ' is not hidden by the watchdog.'), 3, { reason: 'not_dark', ip: ip });
+    var before = snap(), after = snap();
+    delete after.dark[ip];
+    var d = changesOf(before, after), conf = [];
+    if (d.reissue.length) conf.push(L('Выдача сменится: ', 'The give changes: ') + L(d.reissue.length + ' устр. с файлами ждут новых настроек', d.reissue.length + ' device(s) with files wait for new settings'));
+    var refused = done(function () { delete st.dark[ip]; }, d, conf, yes, dryQ, null);
+    if (refused) return refused;
+    return json(200, { ok: true, ip: ip, n: numOf(ip), warnings: [], text: L('Готово: адрес ' + ip + ' возвращён в выдачу (48 ч без снятия сторожем).', 'Done: address ' + ip + ' restored to issuance (48 h watchdog grace).'), changes: d, ver: ver() });
+  }
   function giveSet(body, yes, dryQ) {
-    var m = body.mode, v = body.v6, MODES = ['one', 'mix', 'all'];
-    if (m === undefined && v === undefined) return json(400, { ok: false, error: L('Укажите режим или «Строки IPv6».', 'Give a mode or “IPv6 rows”.'), code: 2, data: { reason: 'field', field: 'mode' } });
+    if ('drop_dark' in body) {
+      if ('mode' in body || 'v6' in body || 'ip6' in body || 'rotate' in body || typeof body.drop_dark !== 'boolean') {
+        return json(400, { ok: false, error: L('Неверное поле «drop_dark».', 'Invalid field “drop_dark”.'), code: 2, data: { reason: 'field', field: 'drop_dark' } });
+      }
+      var ddBefore = snap(), ddAfter = snap();
+      ddAfter.dropDark = body.drop_dark;
+      var ddCh = changesOf(ddBefore, ddAfter), ddConf = [];
+      if (ddCh.reissue.length) ddConf.push(L('Выдача сменится: ', 'The give changes: ') + L(ddCh.reissue.length + ' устр. с файлами ждут новых настроек', ddCh.reissue.length + ' device(s) with files wait for new settings'));
+      var ddRef = done(function () { st.dropDark = body.drop_dark; }, ddCh, ddConf, yes, dryQ, null);
+      if (ddRef) return ddRef;
+      return json(200, { ok: true, drop_dark: st.dropDark, warnings: [], text: st.dropDark ? L('Готово: замолчавшие адреса убираются из выдачи.', 'Done: silent addresses are hidden from issuance.') : L('Готово: замолчавшие адреса остаются в выдаче.', 'Done: silent addresses stay in issuance.'), changes: ddCh, ver: ver(), xray_after: false });
+    }
+    var m = body.mode, v = body.v6, hasRot = Object.prototype.hasOwnProperty.call(body, 'rotate'), rot = body.rotate, MODES = ['one', 'mix', 'all'];
+    if (m === undefined && v === undefined && !hasRot) return json(400, { ok: false, error: L('Укажите режим или «Строки IPv6».', 'Give a mode or “IPv6 rows”.'), code: 2, data: { reason: 'field', field: 'mode' } });
     if (m !== undefined && MODES.indexOf(m) < 0) return json(400, { ok: false, error: L('Неверное поле «mode».', 'Invalid field “mode”.'), code: 2, data: { reason: 'field', field: 'mode' } });
+    if (hasRot && rot !== null && !(typeof rot === 'number' && Math.floor(rot) === rot && rot >= 1 && rot <= 90)) {
+      return json(400, { ok: false, error: L('Неверное поле «rotate» (1..90 или null).', 'Invalid field “rotate” (1..90 or null).'), code: 2, data: { reason: 'field', field: 'rotate' } });
+    }
     var before = snap(), after = snap();
     if (m !== undefined) after.mode = m;
     var d = changesOf(before, after), conf = [];
     if (d.reissue.length) conf.push(L('Выдача сменится: ', 'The give changes: ') + L('подписки ' + d.addr.length + ' пользователей переедут на другой адрес при обновлении (до 12 ч); ', 'subscriptions of ' + d.addr.length + ' users move to another address on refresh (up to 12 h); ') + L(d.reissue.length + ' устр. с файлами ждут новых настроек', d.reissue.length + ' device(s) with files wait for new settings'));
-    var refused = done(function () { if (m !== undefined) st.mode = m; if (v === 'auto') st.v6s = null; else if (v !== undefined) st.v6s = v; }, d, conf, yes, dryQ, null);
+    if (hasRot && rot === null && st.rotate && (st.rotate.base || 0) >= 1) {
+      conf.push(L('Смена адреса подписки сейчас активна: часть подписок ещё переезжает на текущий адрес.', 'Subscription address rotation is active: some subscriptions are still moving to the current address.'));
+    }
+    var refused = done(function () {
+      if (m !== undefined) st.mode = m;
+      if (v === 'auto') st.v6s = null; else if (v !== undefined) st.v6s = v;
+      if (hasRot) st.rotate = rot === null ? null : { every_d: rot, since: now(), base: st.rotate ? (st.rotate.base || 0) : 0 };
+    }, d, conf, yes, dryQ, null);
     if (refused) return refused;
     // словами, как ядро (gw_give.mode.*), а не кодами: мок идёт в снимки (REV-3317-Sh7a П-6)
     var mw = { one: L('один адрес', 'one address'), mix: L('микс по пользователям', 'mix by users'), all: L('все списком', 'all listed') }[st.mode || 'mix'];
     var vw = (st.v6s || (st.give6 ? 'on' : 'off')) === 'on' ? L('у всех', 'for everyone') : L('только где включено', 'only where enabled');
-    return json(200, { ok: true, mode: st.mode || 'mix', v6: st.v6s || (st.give6 ? 'on' : 'off'), warnings: [], text: L('Готово: выдача — ' + mw + ' · строки IPv6 — ' + vw + '.', 'Done: the give is ' + mw + ' · IPv6 rows — ' + vw + '.'), changes: d, ver: ver(), xray_after: false });
+    var resDoc = { ok: true, mode: st.mode || 'mix', v6: st.v6s || (st.give6 ? 'on' : 'off'), warnings: [], text: L('Готово: выдача — ' + mw + ' · строки IPv6 — ' + vw + '.', 'Done: the give is ' + mw + ' · IPv6 rows — ' + vw + '.'), changes: d, ver: ver(), xray_after: false };
+    if (hasRot) resDoc.rotate = rotateDoc(pool4(st).length);
+    return json(200, resDoc);
   }
 
   // обрыв: fetch отклоняется, как у браузера при разорванном соединении (app.js: ApiError «нет связи», code "net")
@@ -445,8 +508,81 @@
     return cut();
   }
 
+  // q07: VLESS uTLS fingerprint + ALPN mock state (merges into base /api/gw/inbounds/vless/settings)
+  var VLESS_FPS = ['safari', 'chrome', 'firefox', 'ios', 'android', 'edge', '360', 'qq', 'random', 'randomized', 'randomizednoalpn'];
+  var VLESS_ALPNS = ['http/1.1', 'h2', 'h2,http/1.1'];
+  var VLESS_PROTO_FIELDS = ['port', 'proto', 'mtu', 'tls', 'net', 'net_proto', 'h3', 'on443', 'force', 'safe'];
+  var vlessSt = { fp: 'chrome', alpn: 'http/1.1', ver: 1, baseVer: null, verStr: null };
+  function vlessCurVer() { return vlessSt.verStr || ('vl-' + vlessSt.ver); }
+  function vlessDoc() {
+    return { ok: true, kind: 'vless', port: 443, fp: vlessSt.fp, fp_choices: VLESS_FPS.slice(), fp_default: 'safari', fp_random: ['random', 'randomized', 'randomizednoalpn'],
+      alpn: vlessSt.alpn, alpn_choices: VLESS_ALPNS.slice(), ver: vlessCurVer(), warnings: [] };
+  }
+  function vlessPut(body, dry) {
+    if (!dry && !body.ver) return json(400, { ok: false, error: L('Нужна версия настроек (ver).', 'Settings version (ver) is required.'), code: 'ver_required' });
+    if (!dry && body.ver !== vlessCurVer()) return no(L('Настройки VLESS изменились в другом месте — перечитайте страницу.', 'VLESS settings changed elsewhere — reload the page.'), 'object_changed');
+    if (body.fp !== undefined && VLESS_FPS.indexOf(body.fp) < 0) return json(400, { ok: false, error: L('Неверный отпечаток uTLS.', 'Invalid uTLS fingerprint.'), code: 2, data: { field: 'fp' } });
+    if (body.alpn !== undefined && VLESS_ALPNS.indexOf(body.alpn) < 0) return json(400, { ok: false, error: L('Неверное значение ALPN.', 'Invalid ALPN value.'), code: 2, data: { field: 'alpn' } });
+    if (dry) {
+      var changed = {}, fp = body.fp || vlessSt.fp, alpn = body.alpn || vlessSt.alpn;
+      if (fp !== vlessSt.fp) changed.fp = { old: vlessSt.fp, new: fp };
+      if (alpn !== vlessSt.alpn) changed.alpn = { old: vlessSt.alpn, new: alpn };
+      var plan = { kind: 'vless', title: 'VLESS', changed: changed, need_yes: false, warnings: [],
+        reissue: { hard: [], soft: Object.keys(changed).length ? vlessSt.devices || [] : [] } };
+      return json(200, Object.assign({ ok: true, dry: true, ver: vlessCurVer(), fp: fp, alpn: alpn, plan: plan }, plan));
+    }
+    if (body.fp !== undefined) vlessSt.fp = body.fp;
+    if (body.alpn !== undefined) vlessSt.alpn = body.alpn;
+    vlessSt.ver += 1;
+    vlessSt.verStr = 'vl-' + vlessSt.ver;
+    return json(200, Object.assign(vlessDoc(), { changed: true, reissue: true,
+      text: L('Готово: uTLS — ' + vlessSt.fp + ', ALPN — ' + vlessSt.alpn + '.', 'Done: uTLS — ' + vlessSt.fp + ', ALPN — ' + vlessSt.alpn + '.') }));
+  }
+
   M.fetch = function (url, init) {
     var u = new URL(String(url), location.href), path = u.pathname.replace(/^.*?\/api\//, '/api/'), method = ((init && init.method) || 'GET').toUpperCase();
+    if (path === '/api/gw/inbounds/vless/settings') {
+      if (method === 'GET') {
+        return Promise.resolve(base(url, init)).then(function (r) {
+          if (!r || !r.ok) return json(200, vlessDoc());
+          return r.json().then(function (d) {
+            if (d && Array.isArray(d.devices)) vlessSt.devices = d.devices;
+            if (d && d.ver) {
+              if (vlessSt.baseVer !== d.ver) { vlessSt.baseVer = d.ver; vlessSt.verStr = d.ver; }
+              else if (vlessSt.verStr) d.ver = vlessSt.verStr;
+            }
+            return json(r.status, Object.assign({}, d, {
+              fp: vlessSt.fp, fp_choices: VLESS_FPS.slice(), fp_default: 'safari', fp_random: ['random', 'randomized', 'randomizednoalpn'],
+              alpn: vlessSt.alpn, alpn_choices: VLESS_ALPNS.slice()
+            }));
+          });
+        }, function () { return json(200, vlessDoc()); });
+      }
+      if (method === 'PUT') {
+        var vb = {};
+        try { vb = init && init.body ? JSON.parse(init.body) : {}; } catch (e) { vb = {}; }
+        var hasFpAlpn = vb.fp !== undefined || vb.alpn !== undefined;
+        var hasProto = VLESS_PROTO_FIELDS.some(function (k) { return vb[k] !== undefined; });
+        if (hasFpAlpn && !hasProto) return vlessPut(vb, vb.dry === true || /^(1|true|yes|on)$/i.test(u.searchParams.get('dry')));
+        var fwdInit = init;
+        if (vlessSt.baseVer && vb.ver && vb.ver === vlessSt.verStr && vb.ver !== vlessSt.baseVer) {
+          fwdInit = Object.assign({}, init, { body: JSON.stringify(Object.assign({}, vb, { ver: vlessSt.baseVer })) });
+        }
+        return Promise.resolve(base(url, fwdInit)).then(function (r) {
+          if (!r || !r.ok) return r;
+          return r.json().then(function (d) {
+            var isDry = !!vb.dry || u.searchParams.get('dry') === '1';
+            if (!isDry && vb.fp !== undefined && VLESS_FPS.indexOf(vb.fp) >= 0) vlessSt.fp = vb.fp;
+            if (!isDry && vb.alpn !== undefined && VLESS_ALPNS.indexOf(vb.alpn) >= 0) vlessSt.alpn = vb.alpn;
+            if (!isDry && d && d.ver) { vlessSt.baseVer = d.ver; vlessSt.verStr = d.ver; }
+            return json(r.status, Object.assign({}, d, {
+              fp: isDry && vb.fp !== undefined ? vb.fp : vlessSt.fp,
+              alpn: isDry && vb.alpn !== undefined ? vb.alpn : vlessSt.alpn
+            }));
+          });
+        });
+      }
+    }
     if (scene === 'c10' && method === 'GET' && path === '/api/gw') {
       return base(url, init).then(function (r) { return r.json().then(function (d) { d.enabled = false; return new Response(JSON.stringify(d), { status: r.status, headers: { 'Content-Type': 'application/json' } }); }); });
     }

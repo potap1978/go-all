@@ -248,11 +248,12 @@ class StepsTest(RootCase):
     def test_forward_keeps_where_it_goes_for_the_summary(self):
         self.password()
         f = {"proto": "tcp", "port": 8443, "to": "192.0.2.4", "to_port": 443}
-        with mock.patch("kaskad.forwards.add_forward", lambda *a, **kw: {"forward": f}):
+        with mock.patch("kaskad.forwards.add_forward", return_value={"forward": f}) as add:
             out = steps.run("forward", {"proto": "tcp", "port": "8443", "to": "192.0.2.4", "to_port": "443"},
                             self.runner)
         self.assertEqual(out["state"], "ok")
         self.assertEqual(model.load()["answers"]["forward"], f)
+        self.assertTrue(add.call_args[1]["new_only"])
 
     def test_templates_give_the_categories_of_the_catalog(self):
         self.password()
@@ -293,7 +294,7 @@ class StepsTest(RootCase):
         model.update(lambda d: d.update(current="exits"))
         got = []
         with mock.patch("kaskad.gw.ops.exits_view", lambda r: []), \
-                mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None, direct_ok=False: got.append(via) or {}):
+                mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None, direct_ok=False, nobody_ok=False: got.append(via) or {}):
             out = steps.run("exits-choice", {"choice": "later"}, self.runner)
         self.assertEqual(got, ["direct"])
         self.assertIn("напрямую", out["text"])
@@ -303,7 +304,7 @@ class StepsTest(RootCase):
         got[:] = []
         model.update(lambda d: d.update(current="exits"))
         with mock.patch("kaskad.gw.ops.exits_view", lambda r: [{"id": "e-1", "usable": True}]), \
-                mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None, direct_ok=False: got.append(via) or {}):
+                mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None, direct_ok=False, nobody_ok=False: got.append(via) or {}):
             out = steps.run("exits-choice", {"choice": "later"}, self.runner)
         self.assertEqual(got, [])                                 # exits are there: the route is not touched
         self.assertIn("не меняли", out["text"])
@@ -311,7 +312,7 @@ class StepsTest(RootCase):
     def test_route_is_fail_closed_by_default(self):
         self.password()
         got = []
-        with mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None, direct_ok=False: got.append((via, fail)) or
+        with mock.patch("kaskad.gw.ops.default_route", lambda r, via, fail=None, direct_ok=False, nobody_ok=False: got.append((via, fail)) or
                         {"route": {"via": via, "fail": fail}}):
             out = steps.run("route", {"via": "pool"}, self.runner)
         self.assertEqual(got, [("pool", "block")])
@@ -659,14 +660,23 @@ class Swarm28UiCoreTest(RootCase):
     def test_ui10_forward_check_blocks_non_target_ips_and_optional_to_port(self):
         calls = []
         with mock.patch.object(steps, "_tcp_ms", lambda h, p, timeout=3.0: calls.append((h, p)) or 7):
-            for bad in ("127.0.0.1", "169.254.169.254", "0.0.0.0", "224.0.0.1", "::1", "2001:db8::1", "bad-host"):
+            for bad in ("127.0.0.1", "169.254.169.254", "0.0.0.0", "224.0.0.1", "::1", "fe80::1", "64:ff9b::1.1.1.1", "bad-host"):
                 r = steps.run("forward-check", {"to": bad, "port": "443", "proto": "tcp"}, self.runner)
                 self.assertEqual((r["ok"], r["error"]["code"], r["error"]["field"]), (False, "bad_input", "to"), bad)
             self.assertEqual(calls, [])
             ok = steps.run("forward-check", {"to": "198.51.100.10", "port": "8443", "proto": "tcp"}, self.runner)
             self.assertEqual((ok["ok"], ok["data"]["ms"], calls), (True, 7, [("198.51.100.10", 8443)]))
+            with mock.patch("kaskad.gw.addresses.source6_now", return_value="2001:db8::67"):
+                ok6 = steps.run("forward-check", {"to": "2001:db8::1", "port": "8443", "proto": "tcp"}, self.runner)
+                udp6 = steps.run("forward-check", {"to": "2001:db8::1", "port": "8443", "proto": "udp"}, self.runner)
+            self.assertEqual(udp6["data"], {"ip6": "2001:db8::67", "checked": False})
+            self.assertEqual(ok6["data"]["ip6"], "2001:db8::67")
+            with mock.patch("kaskad.gw.addresses.source6_now", return_value=None):
+                unknown = steps.run("forward-check", {"to": "2001:db8::1", "port": "8443", "proto": "udp"}, self.runner)
+            self.assertEqual(unknown["data"]["ip6"], "")
+            self.assertEqual((ok6["ok"], ok6["data"]["ms"], calls[-1]), (True, 7, ("2001:db8::1", 8443)))
         with mock.patch("kaskad.forwards.add_forward",
-                        lambda proto, port, to, to_port, name="", force=False:
+                        lambda proto, port, to, to_port, name="", force=False, new_only=False:
                         {"forward": {"proto": proto, "port": int(port), "to": to, "to_port": int(to_port)}}):
             fw = steps.run("forward", {"proto": "tcp", "port": "8443", "to": "198.51.100.10"}, self.runner)
         self.assertTrue(fw["ok"], fw)

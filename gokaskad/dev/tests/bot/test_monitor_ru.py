@@ -152,10 +152,11 @@ class RuOutagePushTest(S1PushCase):
         down = [ev("node_ru_offline", t, since=t), ev("exit_dead", t + 5, name="Вена")]
         self.live(down)
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n🔴 Выход «Вена» не работает"])   # the rest goes as usual
+        self.assertEqual(self.gw_texts(), ["🔴 <b>Вена — не работает</b>\n🛡 <b>Шлюз</b>\n🔴 Выход «Вена» не работает"])   # the rest goes as usual
         self.live(down + [ev("node_ru_online", t + 300, since=t, until=t + 300, minutes=5)])
         self.tick()
-        self.assertEqual(self.gw_texts()[-1], "🛡 <b>Шлюз</b>\n📶 Сервер не доставал до российских адресов с %s до %s "
+        self.assertEqual(self.gw_texts()[-1], "📶 <b>Связь с РФ вернулась</b>\n🛡 <b>Шлюз</b>\n"
+                                              "📶 Сервер не доставал до российских адресов с %s до %s "
                                               "(5 мин)" % (hhmm(t), hhmm(t + 300)))
         self.now += 3600
         self.tick()
@@ -186,7 +187,8 @@ class RuOutagePushTest(S1PushCase):
         self.assertEqual(self.gw_texts(), [])                             # under 15 min: nothing yet
         self.now = t + 15 * 60 + 5
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n🚧 Сервер не достаёт до российских адресов с %s; внутренние "
+        self.assertEqual(self.gw_texts(), ["🚧 <b>Нет связи с РФ</b>\n🛡 <b>Шлюз</b>\n"
+                                           "🚧 Сервер не достаёт до российских адресов с %s; внутренние "
                                            "выходы не переключаются, пока связь не вернётся" % hhmm(t)])
         self.tick()
         self.make_app(monitor=True)                                       # a restart of the bot: said already

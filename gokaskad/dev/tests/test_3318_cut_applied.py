@@ -96,9 +96,10 @@ class WiredTest(unittest.TestCase):
     def test_the_places(self):
         app, eg, ux = read("app.js"), read("pages/exits-groups.js"), read("ux.js")
         self.assertRegex(app, r"run: \(rev\) => API\.exits\.del\(r\.id, rev\),\s+applied: exitGone\(r\.id\)")
-        self.assertEqual(len(re.findall(r"K\.API\.exits\.move\(", eg)), 6)                       # 3 dry + 3 run
-        self.assertEqual(len(re.findall(r"\n\s+applied: (?:movedTo\(|\(\) => movedTo\()", eg)), 3)
-        self.assertEqual(len(re.findall(r'how === "ok" \|\| how === "applied"', eg)), 3)
+        self.assertEqual(len(re.findall(r"K\.API\.exits\.move\(", eg)), 8)                       # 4 dry + 4 run
+        self.assertEqual(len(re.findall(r"\n\s+applied: (?:movedTo\(|\(\) => movedTo\()", eg)), 4)
+        self.assertRegex(eg, r"exitEditReq\(id, Object\.assign\(\{\}, bodyOf\(\), \{ rev \}\), false\);\s*\},\s*\n\s+applied: \(\) => K\.load\(\"exits\"\)")
+        self.assertEqual(len(re.findall(r'how === "ok" \|\| how === "applied"', eg)), 5)         # 4 moves + editExitDialog
         self.assertIn('if (!r && failed && failed.code === "net") {', app)                     # the dialog «Добавить»
         self.assertIn("if (await keysAdded(key)) {", app)
         self.assertIn('applied: (kind, text) => (kind === "key" ? keysAdded(text) : kind === "sub" ? subAdded(subsBefore, text) : Promise.resolve(false)),', app)

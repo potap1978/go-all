@@ -40,10 +40,33 @@ class ChromeOrderTest(unittest.TestCase):
     def test_no_page_errors(self):
         self.assertEqual(self.r["errors"], [])
 
+    def test_phone_rules_are_interactive(self):
+        rules = self.r["rules390"]
+        self.assertFalse(rules["invalid"] or rules["overflow"], rules)
+        self.assertCountEqual(rules["presets"], ["ads", "ru", "force", "torrent"])
+
+    def test_single_description_for_each_screen_size(self):
+        sizes = (390, 820, 1024, 1440)
+        self.assertEqual(len(self.r["siteDescriptions"]), len(sizes))
+        for width, state in zip(sizes, self.r["siteDescriptions"]):
+            self.assertTrue(state["visible"], width)
+            self.assertEqual(state["brief"], width < 1100, width)
+            for labels in state["visible"]:
+                self.assertEqual(labels, ["short" if width < 1100 else "full"], width)
+
+    def test_forward_columns_survive_reload_and_keep_the_destination(self):
+        cols = self.r["forwardColumns"]
+        self.assertEqual([c["collapsed"] for c in cols], [[], ["name", "traffic"], ["name", "traffic"], []])
+        for c in cols + [self.r["forwardNarrow"]]:
+            self.assertTrue(c["aligned"], c)
+            self.assertEqual(c["hidden"], len(c["collapsed"]), c)
+            self.assertGreaterEqual(c["actions"], 3, c)
+            self.assertGreaterEqual(c["dest"], 129, c)
+
     def test_rows_follow_the_server(self):
         t = self.r["rows"]
         self.assertEqual(t["rows"], SERVER_ORDER)
-        self.assertEqual(t["tags"], ["Р1", "Р1", "Р1", "Р2"])
+        self.assertEqual(t["tags"], ["в работе", "в работе", "в работе", "в запасе"])
         self.assertEqual(t["ms"], ["11 мс", "12 мс", "12 мс", "95 мс"])
         self.assertEqual(t["grips"], ["on"] * 4)
         self.assertEqual(t["arrows"], 8)                                   # ↑ и ↓ у каждой строки (некуда — скрыта, место держит)
@@ -175,10 +198,10 @@ class ChromeOrderTest(unittest.TestCase):
         """Н-2 стенда 3.3.7.13: во внутренней группе ход внутри шага с несколькими ключами (ряды Р1/Р2) — как в обычной
         группе: шаг «По порядку (вручную)», номера мест, у ключей «было: Р1» и подложка правки (макет П3)."""
         sw = self.r["stepWas"]
-        self.assertEqual((sw["before"]["rows"], sw["before"]["tags"], sw["before"]["was"]), (["Роутер", "Дача"], ["Р1", "Р1"], []))
+        self.assertEqual((sw["before"]["rows"], sw["before"]["tags"], sw["before"]["was"]), (["Роутер", "Дача"], ["в работе", "в работе"], []))
         self.assertTrue(sw["clicked"])
         a = sw["after"]
-        self.assertEqual((a["rows"], a["tags"], a["was"], a["dirty"]), (["Дача", "Роутер"], ["1", "2"], ["было: Р1", "было: Р1"], 2))
+        self.assertEqual((a["rows"], a["tags"], a["was"], a["dirty"]), (["Дача", "Роутер"], ["1", "2"], ["было: в работе", "было: в работе"], 2))
 
     def test_phone_save_bar_lines_above_the_buttons(self):
         """М-2 стенда 3.3.7.13: на 390 полоса правок — «Изменений: 1 · Что изменится» строкой, под ней что изменится,

@@ -44,8 +44,10 @@ from . import certinfo
 MODES = ("off", "domain", "site")
 USE_KINDS = ("sstp", "ocserv")
 DEFAULT = {"domain": "", "mode": "off", "cert": "", "staging": False, "acme_email": "",
+           "www_redirect": False, "secondary_domain": "",
            "use": {"sstp": False, "ocserv": False}, "dns": None, "ufw80": False, "ufw443": False,
-           "renew_by": "", "template_id": "", "template_source": "", "deployed_at": "", "check": None, "prev": None}
+           "renew_by": "", "template_id": "", "template_source": "", "deployed_at": "", "commit_sha": "",
+           "check": None, "prev": None}
 _LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _EMAIL = re.compile(r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$")
 
@@ -136,6 +138,42 @@ def parse_email(value):
     return s
 
 
+def www_domain_of(domain):
+    """``www.<domain>`` in ASCII when ``domain`` is set, does not start with ``www.``, and fits 253 chars; else ''."""
+    d = str(domain or "").strip().lower().rstrip(".")
+    if not d or d.startswith("www."):
+        return ""
+    w = "www." + d
+    return w if len(w) <= 253 else ""
+
+
+def parse_secondary_domain(value, primary=""):
+    """Optional secondary domain: ''/None clears it; otherwise parsed as a domain distinct from ``primary`` and ``www.<primary>``."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    sec = parse_domain(raw)
+    p = str(primary or "").strip().lower()
+    if p and (sec == p or sec == www_domain_of(p)):
+        raise KaskadError(tr("site.model.secondary_same", name=unicode(sec)), code=USAGE)
+    return sec
+
+
+def extra_domains(s):
+    """Additional hostnames (``www.<domain>`` when ``www_redirect`` is on, plus ``secondary_domain`` when set)."""
+    d = (s or {}).get("domain") or ""
+    if not d:
+        return []
+    out = []
+    w = www_domain_of(d) if (s or {}).get("www_redirect") else ""
+    if w:
+        out.append(w)
+    sec = (s or {}).get("secondary_domain") or ""
+    if sec and sec != d and sec not in out:
+        out.append(sec)
+    return out
+
+
 # ── state ──────────────────────────────────────────────────────────────────
 
 def peek(st):
@@ -153,6 +191,10 @@ def peek(st):
     out["staging"] = raw.get("staging") is True
     e = raw.get("acme_email")
     out["acme_email"] = e if isinstance(e, str) else ""
+    out["www_redirect"] = raw.get("www_redirect") is True and bool(out["domain"])
+    sec = raw.get("secondary_domain")
+    out["secondary_domain"] = (sec if isinstance(sec, str) and sec and out["domain"]
+                               and sec != out["domain"] and sec != www_domain_of(out["domain"]) else "")
     use = raw.get("use") if isinstance(raw.get("use"), dict) else {}
     for k in USE_KINDS:
         out["use"][k] = use.get(k) is True and bool(out["domain"])
@@ -161,7 +203,7 @@ def peek(st):
     out["ufw443"] = raw.get("ufw443") is True
     rb = raw.get("renew_by")
     out["renew_by"] = rb if rb in ("certbot.timer", "kaskad-cert-renew.timer") else ""
-    for k in ("template_id", "template_source", "deployed_at"):
+    for k in ("template_id", "template_source", "deployed_at", "commit_sha"):
         v = raw.get(k)
         out[k] = v if isinstance(v, str) else ""
     out["check"] = raw.get("check") if isinstance(raw.get("check"), dict) else None

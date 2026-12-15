@@ -135,6 +135,71 @@ class PasswordTest(RootCase):
             self.assertIsNone(ss.get("x" * 43))
             self.assertEqual(ss.count(), 0)
 
+    def test_timed_storage_scope_revocation_and_invalid_records(self):
+        auth.set_password("первый-пароль")
+        ss = auth.Sessions()
+        base = "/app-example"
+        local = ss.create("password", "127.0.0.1", 3600)
+        remote = ss.create("link", "192.0.2.5", 7776000, base)
+        legacy = ss.create("password", "192.0.2.5")
+        path = auth.session_path()
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        raw = auth.util.read_text(path)
+        for value in (local, remote, legacy, auth._hash(legacy), "192.0.2.5", base, "первый-пароль"):
+            self.assertNotIn(value, raw)
+        self.assertIn(auth._hash(remote), raw)
+        restored = auth.Sessions()
+        restored.restore("/app-new")
+        self.assertTrue(restored.alive(local))
+        self.assertFalse(restored.alive(remote))
+        restored = auth.Sessions()
+        restored.restore(base)
+        self.assertEqual(restored.count(), 2)
+        self.assertEqual(restored.drop_remote(), 1)
+        after = auth.Sessions()
+        after.restore(base)
+        self.assertTrue(after.alive(local))
+        self.assertFalse(after.alive(remote))
+        auth.set_password("второй-пароль")
+        after = auth.Sessions()
+        after.restore(base)
+        self.assertEqual(after.count(), 0)
+        for invalid in ("broken", '{"schema":1,"sessions":[]}', '{"schema":1,"sessions":{"bad":23}}'):
+            auth.util.atomic_write(path, invalid)
+            after.restore(base)
+            self.assertEqual(after.count(), 0)
+
+    def test_timed_session_cannot_be_extended_by_invalid_store_or_early_clock(self):
+        now = [1800000000.0]
+        with mock.patch.object(auth, "_now", lambda: now[0]):
+            ss = auth.Sessions()
+            tok = ss.create("link", "192.0.2.9", 3600)
+            now[0] -= 1
+            restored = auth.Sessions()
+            restored.restore("")
+            self.assertFalse(restored.alive(tok))
+            now[0] += 2
+            path = auth.session_path()
+            doc = json.loads(auth.util.read_text(path))
+            doc["sessions"][auth._hash(tok)]["ttl"] = 7776001
+            auth.util.atomic_write(path, json.dumps(doc))
+            restored.restore("")
+            self.assertFalse(restored.alive(tok))
+
+    def test_timed_session_write_failure_does_not_leave_a_reusable_login(self):
+        ss = auth.Sessions()
+        with mock.patch.object(auth.util, "atomic_write", side_effect=OSError("full")):
+            with self.assertRaises(OSError):
+                ss.create("link", ttl=3600)
+            self.assertEqual(ss.count(), 0)
+        tok = ss.create("link", ttl=3600)
+        ss.create("password", ttl=86400)
+        with mock.patch.object(auth.util, "atomic_write", side_effect=OSError("full")):
+            self.assertTrue(ss.drop(tok))
+        restored = auth.Sessions()
+        restored.restore("")
+        self.assertFalse(restored.alive(tok))
+
     def test_cookie_header_parsing(self):
         tok = "A" * 43
         self.assertEqual(auth.cookie_token({"cookie": "a=b; %s=%s; c=d" % (auth.COOKIE, tok)}), tok)
@@ -165,6 +230,70 @@ class LoginHttpTest(PanelCase):
         self.assertEqual(r.status, 200)
         self.assertIn("Max-Age=0", r.cookies[0])
         self.err(401, "GET", "/api/overview", tunnel=False, cookie=tok)
+
+    def test_every_duration_expires_at_the_fixed_deadline_even_for_active_tabs(self):
+        now = [1800000000.0]
+        with mock.patch.object(auth, "_now", lambda: now[0]):
+            for seconds in (3600, 86400, 604800, 2592000, 7776000):
+                with self.subTest(seconds=seconds):
+                    r = self.call("POST", "/api/login", {"password": "правильный-пароль", "session_ttl": seconds},
+                                  tunnel=False)
+                    self.assertEqual(r.status, 200)
+                    c, = r.cookies
+                    self.assertIn("Max-Age=%d" % seconds, c)
+                    self.assertIn("HttpOnly; SameSite=Strict", c)
+                    self.assertIn("Max-Age=%d; Path=/app-example/; Secure" % seconds,
+                                  auth.cookie_for(c, True, "/app-example/"))
+                    tok = self.cookie_of(r)
+                    now[0] += seconds - 1
+                    restored = auth.Sessions()
+                    restored.restore("")
+                    self.assertTrue(restored.alive(tok))
+                    self.assertEqual(restored.get(tok)["expires_in"], 1)
+                    session = self.ok("GET", "/api/session", tunnel=False, cookie=tok)
+                    self.assertEqual(session["expires_in"], 1)
+                    now[0] += 1
+                    self.assertFalse(auth.SESSIONS.alive(tok))
+                    self.assertFalse(restored.alive(tok))
+                    self.err(401, "GET", "/api/overview", tunnel=False, cookie=tok)
+                    self.assertFalse(os.path.exists(auth.session_path()))
+
+    def test_timed_logout_and_password_change_survive_restart(self):
+        now = [1800000000.0]
+        with mock.patch.object(auth, "_now", lambda: now[0]):
+            def signin():
+                return self.cookie_of(self.call("POST", "/api/login",
+                                                {"password": "правильный-пароль", "session_ttl": 86400}, tunnel=False))
+            first, other = signin(), signin()
+            now[0] += 120
+            r = self.call("PUT", "/api/panel/password", {"current": "правильный-пароль", "password": "новый-пароль-123"},
+                          tunnel=False, cookie=first)
+            self.assertEqual(r.status, 200)
+            self.assertIn("Max-Age=86280", r.cookies[0])
+            current = self.cookie_of(r)
+            restored = auth.Sessions()
+            restored.restore("")
+            self.assertFalse(restored.alive(first))
+            self.assertFalse(restored.alive(other))
+            self.assertEqual(restored.get(current)["expires_in"], 86280)
+            self.ok("POST", "/api/logout", tunnel=False, cookie=current)
+            after = auth.Sessions()
+            after.restore("")
+            self.assertFalse(after.alive(current))
+
+    def test_invalid_duration_issues_no_cookie_and_does_not_spend_link(self):
+        token = auth.issue_link("cli")
+        for value in (None, True, False, 3600.0, -1, 0, 7200, 7776001, "3600", [], {}):
+            with self.subTest(value=value):
+                self.err(400, "POST", "/api/login", {"password": "правильный-пароль", "session_ttl": value},
+                         tunnel=False)
+                self.err(400, "POST", "/login", {"t": token, "session_ttl": value}, tunnel=False)
+        self.assertTrue(auth.link_alive(token))
+        self.assertEqual(auth.SESSIONS.count(), 0)
+        r = self.call("POST", "/login", {"t": token, "session_ttl": 2592000}, tunnel=False)
+        self.assertIn("Max-Age=2592000", r.cookies[0])
+        self.assertFalse(auth.link_alive(token))
+        self.assertTrue(auth.SESSIONS.alive(self.cookie_of(r)))
 
     def test_the_session_says_what_the_server_has_only_to_the_admin(self):
         """T-3377 Н-2: «has» of /api/session — what the panel may ask for of its optional parts; activity is true only

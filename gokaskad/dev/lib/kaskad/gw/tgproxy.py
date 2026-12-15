@@ -22,7 +22,9 @@ prints «direct»: install.sh takes the bot's xray off, BOT_PROXY empty). Only w
                           "keys": the enabled lines in it}] — the foreign groups, «main» first} (the panel's choice)
 """
 
-from .. import state
+import os
+
+from .. import paths, state
 from . import exits, model, policy
 
 
@@ -34,14 +36,59 @@ def _subs():
         return None
 
 
+def _lines():
+    """Keep the original pool numbering. TrustTunnel has a sidecar only on the gateway."""
+    lines = exits.pool_lines()
+    ids = exits.line_ids(lines)
+    usable = {n for n, line in enumerate(lines, 1)
+              if line.startswith("awg://") or exits.link_proto(line) not in ("", exits.TT_PROTO)}
+    return ids, usable
+
+
+def _selected(numbers, usable):
+    # An empty selection tells install.sh to disable the proxy and go direct. A group
+    # containing ONLY unsupported keys must instead fail the build and keep its old config.
+    return [n for n in numbers if n in usable] or numbers
+
+
+_CONFIG_CACHE = None
+
+
+def configured_indexes():
+    """The out_N actually built for kaskad-egress, after vetting, AWG availability and the pool limit.
+    Before the first config is written the caller only has the parsed pool. Cache no key material."""
+    global _CONFIG_CACHE
+    from . import xray
+    path = os.path.join(paths.egress_dir(), "config.json")
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return frozenset()
+    key = (path, st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _CONFIG_CACHE
+    if cached and cached[0] == key:
+        return cached[1]
+    obs = (xray._read_config(path) or {}).get("outbounds")
+    indexes = set()
+    for ob in obs if isinstance(obs, list) else ():
+        tag = ob.get("tag") if isinstance(ob, dict) else None
+        if isinstance(tag, str) and tag.startswith("out_") and tag[4:].isdecimal() and len(tag) <= 8:
+            indexes.add(int(tag[4:]))
+    result = frozenset(indexes)
+    _CONFIG_CACHE = key, result
+    return result
+
+
 def indexes(st=None):
     st = state.load() if st is None else st
-    ids = exits.line_ids()                              # [(exit id, N)] — the ids of pool() without the parser
+    ids, usable = _lines()
     total = len(ids)
     if policy.stored(st) is None:
         doc = policy.load(st)
         main = policy.group(doc, policy.MAIN)
-        return {"indexes": [n for _, n in ids], "group": policy.MAIN, "label": policy.label(main), "total": total,
+        return {"indexes": _selected([n for _, n in ids], usable), "group": policy.MAIN, "label": policy.label(main), "total": total,
                 "policy": False}
     doc = policy.load(st, pool=[eid for eid, _ in ids], subs=_subs())
     gid = doc.get("tg_proxy_group") or policy.MAIN
@@ -55,16 +102,16 @@ def indexes(st=None):
     got = of(gid)
     if not got and gid != policy.MAIN:                  # the group has no keys: «main» (D-042) — and its name is said
         gid, got = policy.MAIN, of(policy.MAIN)
-    return {"indexes": got, "group": gid, "label": policy.label(policy.group(doc, gid)), "total": total,
+    return {"indexes": _selected(got, usable), "group": gid, "label": policy.label(policy.group(doc, gid)), "total": total,
             "policy": True}
 
 
 def choices(st=None, lang=None):
     """What the panel offers (SPEC-tg-proxy Р5): the stored choice and the foreign groups with their enabled lines."""
     st = state.load() if st is None else st
-    ids = exits.line_ids()
+    ids, usable = _lines()
     doc = policy.load(st, pool=[eid for eid, _ in ids], subs=_subs())
-    enabled = set(eid for eid, _ in ids if model.exit_pref(st, eid)["enabled"])
+    enabled = {eid for eid, n in ids if n in usable and model.exit_pref(st, eid)["enabled"]}
     out = []
     for g in doc.get("groups") or []:
         if not isinstance(g, dict) or g.get("role", "abroad") != "abroad":

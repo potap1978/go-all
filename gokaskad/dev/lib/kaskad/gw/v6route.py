@@ -42,7 +42,7 @@ import ipaddress
 import os
 import re
 
-from .. import compat, util
+from .. import compat, nft, util
 from ..errors import KaskadError
 from ..i18n import tr
 from . import exits, model, net, v6cap, v6net, v6sys
@@ -270,11 +270,21 @@ def _tell(e):
     util.log_action(line)
 
 
+def _keep_fwd6(st):
+    return isinstance(st, dict) and st.get("engine") == "nft" and nft.has_v6_forwards(st)
+
+
 def ensure(runner, st, raising=False):
     """IPv6 of the devices on: the routing, the twins, the system (the order — see the top). Off: nothing without the
-    record, what is left with it. Returns the list of changes. Raises KaskadError only with ``raising``."""
+    record, what is left with it (preserving v6sys and compat6 when standalone IPv6 port forwards exist). Returns the
+    list of changes. Raises KaskadError only with ``raising``."""
     if not v6net.on(st):
-        return _off(runner) if v6sys.recorded() else []
+        if not v6sys.recorded():
+            return []
+        keep = _keep_fwd6(st)
+        if keep and not (v6sys.load().get("prefixes") or []):
+            return []
+        return _off(runner, keep_fwd6=keep)
     try:
         done, warn = _ensure(runner, st, raising)
     except KaskadError as e:
@@ -328,36 +338,60 @@ def _ensure(runner, st, raising):
     return done, warn
 
 
-def remove(runner):
+def remove(runner, keep_fwd6=False):
     """Undo ``ensure`` (``net.remove_routing``: gw disable, net teardown, purge; the watchdog after a switch-off): the
-    services of IPv6 DNS stop (V4 makes them), forwarding and accept_ra back BEFORE the kill switch goes, our ip -6
-    rules of every prefix used, the two routes, the ip6tables twins. Nothing without the record (И-5); the record
-    itself stays for ``v6sys.restore``. Never raises."""
+    services of IPv6 DNS stop (V4 makes them), forwarding and accept_ra back BEFORE the kill switch goes (unless
+    ``keep_fwd6`` preserves IPv6 forwarding and compat6 for standalone IPv6 port forwards), our ip -6 rules of every
+    prefix used, the two routes, the ip6tables twins. Nothing without the record (И-5); the record itself stays for
+    ``v6sys.restore``. Never raises."""
     if not v6sys.recorded():
         return []
     rec = v6sys.load()
+    if keep_fwd6 and not (rec.get("prefixes") or []):
+        return []
     done = []
     for u in v6net.DNS6_UNITS:
         if os.path.exists(gsys.unit_path(u)):
             runner.run(["systemctl", "disable", "--now", u])
             done.append(u)
-    done.extend(v6sys.unforward(runner, rec)[0])
+    if not keep_fwd6:
+        done.extend(v6sys.unforward(runner, rec)[0])
+    all_clean = True
     for r in view(runner, None, rec.get("prefixes") or [])["ours"]:
         if runner.run(["ip", "-6", "rule", "del", "pref", str(r["pref"])] + r["args"]).ok:
             done.append(tr("gw_v6route.removed", pref=r["pref"], text=r["text"]))
+        else:
+            all_clean = False
     r = routes(runner)
-    if r["local"] and runner.run(["ip", "-6", "route", "del", "local", "::/0", "dev", "lo", "table",
-                                  str(net.ROUTE_TABLE)]).ok:
-        done.append("-ip -6 route local ::/0 table %d" % net.ROUTE_TABLE)
-    if r["kill_route"] and runner.run(["ip", "-6", "route", "del", "unreachable", "default", "table",
-                                       str(net.KILL_TABLE)]).ok:
-        done.append("-ip -6 route unreachable default table %d" % net.KILL_TABLE)
-    if compat.remove6(runner) + compat.remove_in6(runner):
-        done.append("-ip6tables %s" % compat.COMMENT)
+    if r["local"]:
+        if runner.run(["ip", "-6", "route", "del", "local", "::/0", "dev", "lo", "table",
+                       str(net.ROUTE_TABLE)]).ok:
+            done.append("-ip -6 route local ::/0 table %d" % net.ROUTE_TABLE)
+        else:
+            all_clean = False
+    if r["kill_route"]:
+        if runner.run(["ip", "-6", "route", "del", "unreachable", "default", "table",
+                       str(net.KILL_TABLE)]).ok:
+            done.append("-ip -6 route unreachable default table %d" % net.KILL_TABLE)
+        else:
+            all_clean = False
+    removed_ipt = compat.remove_in6(runner) if keep_fwd6 else (compat.remove6(runner) + compat.remove_in6(runner))
+    if removed_ipt:
+        done.append("-ip6tables %s" % (compat.COMMENT_IN if keep_fwd6 else compat.COMMENT))
+    if keep_fwd6 and compat.available6(runner) and compat.present_in6(runner):
+        all_clean = False
+    if keep_fwd6 and all_clean and rec.get("prefixes"):
+        rec["prefixes"] = []
+        try:
+            v6sys._save(rec)
+        except KaskadError:
+            pass
     return done
 
 
-def _off(runner, log=None):
+def _off(runner, log=None, keep_fwd6=False):
+    if keep_fwd6:
+        return remove(runner, keep_fwd6=True)
     return remove(runner) + v6sys.restore(runner, log)
 
 
@@ -422,10 +456,13 @@ def check(st, runner, repair=False, log=None):
     if not (model.enabled(st) and st.get("engine") == "nft" and v6net.on(st)):
         if not v6sys.recorded():
             return []
+        keep = _keep_fwd6(st)
+        if keep and not (v6sys.load().get("prefixes") or []):
+            return []
         p = {"kind": LEFT, "detail": tr("gw_v6route.left"), "repaired": False}
         if repair:
-            _off(runner, log=lambda text: log(LEFT + "_failed", text))
-            p["repaired"] = not v6sys.recorded()
+            _off(runner, log=lambda text: log(LEFT + "_failed", text), keep_fwd6=keep)
+            p["repaired"] = (not bool(v6sys.load().get("prefixes"))) if keep else (not v6sys.recorded())
             if p["repaired"]:
                 with util.journal_lang():
                     log(LEFT, tr("gw_ops.log.repaired", detail=tr("gw_v6route.left")))

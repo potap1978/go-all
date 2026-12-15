@@ -186,8 +186,10 @@ class RenewalTest(IpCase):
             iss.return_value = {"ok": True, "issued": True}
             self.assertEqual(ops.tick(self.runner)["action"], "none")       # 160 h left: nothing
             iss.assert_not_called()
-            with mock.patch.object(store, "_now", return_value=time.time() + 100 * 3600):
+            with mock.patch.object(store, "_now", return_value=time.time() + 100 * 3600), \
+                    mock.patch("kaskad.notify.webhooks.emit", side_effect=OSError("test")) as emit:
                 res = ops.tick(self.runner)                                 # 60 h left: renew
+                emit.assert_called_once_with("tls.renewed", {"kind": "ip", "not_after": None})
             self.assertEqual(res["action"], "renewed")
             iss.assert_called_once()
 

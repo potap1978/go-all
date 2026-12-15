@@ -355,9 +355,10 @@ def _say(notes):
         util.log_tr(key, **kw)
 
 
-def _change(runner, mutate, rf=None, check=None):
+def _change(runner, mutate, rf=None, check=None, after_save=None):
     """Load -> mutate(copy, sec) -> the model steps -> ``check`` -> the check ⚠РФ -> apply the copy if the gateway is
     on -> save state, then the secrets (with deletions). Returns (mutate result, apply result or None).
+    ``after_save(out)`` runs under the same lock only after the state change succeeds.
 
     ``rules.rfgate.check`` (SPEC-stage1-rf-mark-builtin §3.5) runs right after ``mutate``, before anything is applied
     or saved, whatever the state of the gateway: a new «Россия напрямую» without the consent is refused here with the
@@ -387,6 +388,8 @@ def _change(runner, mutate, rf=None, check=None):
         else:
             sec.save(keep_deleted=True)
         state.save(new)
+        if after_save is not None:
+            after_save(out)
         rfgate.said(said)                               # ⚠РФ lines only of a write that is made
         _say(notes)
         sec.save()
@@ -565,6 +568,10 @@ def enable(runner, base=None, host=None, known_only=False, host_auto=False, reba
         for kind in model.installed_kinds(new):
             if kind in addr.KIND_SUBNET:
                 g["inbounds"][kind]["subnet"] = addr.subnet(kind, new)
+        if state.born_new(st) and not cur and not g.get("enabled_at") and "notify" not in g:
+            from ..notify import thresholds
+            g["notify"] = model.initial_notifications()
+            g["notify"]["push"].update(thresholds.legacy_push(thresholds.panel_settings()))
         g["enabled"] = True
         model.pin_default(new)                          # SEC-s1-r2 П3: «всё через выход» of a new node in the file
         # when: the panel tells «сборщик запускается» from «сборщик молчит» by it — files only, no command
@@ -1597,8 +1604,8 @@ def fresh_fields(kind):
     from .inbounds import vless as vin
     if kind in tunnel.TLS_NEW_KINDS:
         return {"tls": {"versions": tunnel.TLS_NEW}}
-    if kind == VLESS:
-        return {"tls": {"alpn": vin.ALPN_NEW}}
+    if kind == VLESS:                                   # + uTLS Safari (решение владельца 11.12)
+        return {"tls": {"alpn": vin.ALPN_NEW}, "fp": vin.FINGERPRINT_NEW}
     return {}
 
 
@@ -1864,15 +1871,31 @@ def net_offer(runner, kind, net=None, proto=None, shuffle=False):
     return out
 
 
-def _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls=None, flags=None, net=None, net_proto=None):
+def _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls=None, flags=None, net=None, net_proto=None,
+                      vless_opts=None):
     """The checks of the fields before any lock (§3 «Общее»): the port as ``inbound_port`` checked it (VLESS TLS — 443
     only, 443 next to the site — ``site.front``, the hops of Hysteria2, ``port_conflicts`` unless ``force``), the MTU —
     ``gwmtu.manual_check`` (F2), the TLS versions — ``_tls_check`` (F4). A field equal to the current value is no
     change. 3.3.7.18 Г: ``net`` — the /24 of the protocol (``_net_target``; OpenVPN — of ``net_proto``). -> {"field",
-    "protos", "port", "mtu", "tls", "front", "net", "pool"} (None — not changed)."""
+    "protos", "port", "mtu", "tls", "front", "net", "pool", "fp", "alpn"} (None — not changed)."""
     rec = model.inbound(st0, kind) or {}
     out = {"field": None, "protos": [], "port": None, "mtu": None, "tls": None, "front": False, "net": None,
-           "pool": None}
+           "pool": None, "fp": None, "alpn": None}
+    if vless_opts:
+        if kind != VLESS:
+            for f in ("fp", "alpn"):
+                if vless_opts.get(f) is not None:
+                    raise KaskadError(tr("gw_ops.settings.flag_kind", field=f, title=registry.title(kind)), code=USAGE)
+        else:
+            from .inbounds import vless as vin
+            if vless_opts.get("fp") is not None:
+                fp_val = vin.validate_fp(vless_opts["fp"])
+                if fp_val != vin.fp_of(rec):
+                    out["fp"] = fp_val
+            if vless_opts.get("alpn") is not None:
+                alpn_val = vin.validate_alpn(vless_opts["alpn"])
+                if alpn_val != vin.alpn_of(rec):
+                    out["alpn"] = alpn_val
     if net is not None:
         pool = _net_pool(st0, kind, net_proto)
         n = _net_target(runner, st0, kind, pool, net)
@@ -1983,6 +2006,18 @@ def _settings_mutate(new, kind, req):
         if cur != n:
             _pool_mutate(new, req["pool"], cur, n)
             old["net"] = str(cur)
+    if kind == VLESS and (req.get("fp") is not None or req.get("alpn") is not None):
+        from .inbounds import vless as vin
+        if req.get("fp") is not None and vin.fp_of(rec) != req["fp"]:
+            old["fp"] = vin.fp_of(rec)
+            rec["fp"] = req["fp"]
+        if req.get("alpn") is not None and vin.alpn_of(rec) != req["alpn"]:
+            old["alpn"] = vin.alpn_of(rec)
+            t = rec.get("tls")
+            if not isinstance(t, dict):
+                t = {}
+                rec["tls"] = t
+            t["alpn"] = req["alpn"]
     return old
 
 
@@ -2057,6 +2092,8 @@ def _settings_marks(st, kind, req):
         hard = True
     elif req.get("h3") is True:
         what.append("link")                             # a second link comes: the first one keeps working
+    if kind == VLESS and (req.get("fp") is not None or req.get("alpn") is not None) and "link" not in what:
+        what.append("link")
     devs = _reissue_devices(st, kind) if what else []
     return {"ids": [d["id"] for d in devs], "rows": devs, "what": what, "hard": hard, "inst": inst}
 
@@ -2140,6 +2177,12 @@ def _settings_plan(st0, kind, req, who=None, keep=None, safe=False):
     for f in SETTINGS_FLAGS.get(kind, ()):
         if req.get(f) is not None:
             changed[f] = {"old": not req[f], "new": req[f]}
+    if kind == VLESS and (req.get("fp") is not None or req.get("alpn") is not None):
+        from .inbounds import vless as vin
+        if req.get("fp") is not None:
+            changed["fp"] = {"old": vin.fp_of(rec0), "new": req["fp"]}
+        if req.get("alpn") is not None:
+            changed["alpn"] = {"old": vin.alpn_of(rec0), "new": req["alpn"]}
     net_warn = []
     if req.get("net") is not None:                      # 3.3.7.18 Г
         import ipaddress
@@ -2234,6 +2277,10 @@ def settings_changed_text(changed):
         elif c:
             old, new = (tls_text(c.get("old")), tls_text(c.get("new"))) if f == "tls" else (c.get("old"), c.get("new"))
             parts.append(tr("gw_ops.settings.change." + f, old=old, new=new))
+    for f in ("fp", "alpn"):
+        c = changed.get(f)
+        if c:
+            parts.append("%s: %s → %s" % ("ALPN" if f == "alpn" else "uTLS", c.get("old"), c.get("new")))
     return ", ".join(parts)
 
 
@@ -2251,30 +2298,33 @@ def plan_lines(plan):
 
 
 def inbound_settings(runner, kind, port=None, proto=None, mtu=None, tls=None, net=None, dry=False, yes=False,
-                     force=False, safe=False, who=None, ver=None, h3=None, on443=None, net_proto=None):
+                     force=False, safe=False, who=None, ver=None, h3=None, on443=None, net_proto=None,
+                     fp=None, alpn=None):
     """«Настройки протокола» одним действием (3.3.7.15 F3): порт, MTU (F2, WireGuard/AmneziaWG), TLS (F4) — проверки
     до блокировки, план «Что изменится» (``dry`` — только он, ничего не пишется), подтверждение (``need_yes`` без
     ``yes`` — ConflictError с планом), одна запись ``_change`` (один ``_apply``, не больше одного перезапуска службы),
     пометки «ждут новых настроек» (F1) с id применения, «порт закрыт?» (``inlog.mark_issued``), запись «последнего
     применения» для «Вернуть прежние». ``ver`` — версия записи протокола из ``GET …/settings`` (панель; CLI — без
     неё): другая — 409 ``object_changed``. Запись идёт через ``pending.guard`` (F7: безопасное применение)."""
+    vless_opts = {"fp": fp, "alpn": alpn} if (fp is not None or alpn is not None) else None
     if kind == VLESS and not dry:                       # a port of VLESS: under the lock of a transition (§3.5 Н1)
         from ..site import front
         with front.vless_guard(runner):
             return _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver,
-                                     net_proto=net_proto)
+                                     net_proto=net_proto, vless_opts=vless_opts)
     return _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver,
-                             {"h3": h3, "on443": on443}, net_proto)
+                             {"h3": h3, "on443": on443}, net_proto, vless_opts=vless_opts)
 
 
 def _inbound_settings(runner, kind, port, proto, mtu, tls, net, dry, yes, force, safe, who, ver, flags=None,
-                      net_proto=None):
+                      net_proto=None, vless_opts=None):
     from . import pending
     ad = adapter(kind)
     st0 = state.load()
     if model.inbound(st0, kind) is None:
         raise KaskadError(tr("gw_ops.err.not_installed", kind=registry.title(kind)))
-    req = _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls, flags, net, net_proto)
+    req = _settings_request(runner, st0, kind, ad, port, proto, mtu, force, tls, flags, net, net_proto,
+                            vless_opts=vless_opts)
     keep = {}
     plan = _settings_plan(st0, kind, req, who, keep, safe)
     _accel_cut(runner, plan)
@@ -2424,18 +2474,21 @@ def _settings_apply(runner, kind, req, plan, rec0, ver, base, aid, lastw=(None, 
 
     with gsys.hold():                   # REV-3315-g3 Г3-2: Ctrl+C after the write never cuts the steps after it
         old, res = _change(runner, mutate)
-        new_vals = dict((f, req[f]) for f in ("port", "mtu", "tls", "net") + SETTINGS_FLAGS.get(kind, ()) if f in old)
+        new_vals = dict((f, req[f]) for f in ("port", "mtu", "tls", "net", "fp", "alpn") + SETTINGS_FLAGS.get(kind, ())
+                        if f in old)
         if "on443" in old:                              # R-3317-TT-C3 §4 п. 3: the map of the shared 443 follows
             _sni443_refresh(runner)
         changed = dict((f, {"old": old[f], "new": new_vals[f]}) for f in old)
         util.log_action("GW inbound settings: %s %s (%s)" % (kind, ", ".join("%s %s -> %s" % (f, old[f], new_vals[f])
                                                                               for f in sorted(old)), aid))
         try:
-            if pid and (old != last["old"] or new_vals != last["new"]):
+            undo_old = dict((f, old[f]) for f in ("port", "mtu", "tls", "net") if f in old)
+            undo_new = dict((f, new_vals[f]) for f in ("port", "mtu", "tls", "net") if f in new_vals)
+            if pid and (undo_old != last["old"] or undo_new != last["new"]):
                 # another write came between the plan and the lock (CLI has no ``ver``): the record says what was done
-                if old:
+                if undo_old:
                     try:
-                        _last_write(kind, dict(last, old=old, new=new_vals))
+                        _last_write(kind, dict(last, old=undo_old, new=undo_new))
                     except OSError as e:
                         util.log_tr("gw_ops.log.last_failed", err=e)
                 else:
@@ -2874,19 +2927,23 @@ def _pause_word(on, was):
 def user_enable(runner, ref, on=True):
     """Pause (``on`` false) or resume a person: every device of his goes off or on. Logged here, in the core — the
     menu, the panel and the bot all come through (stand T-G1b, N6)."""
+    from . import limits
+
     def mutate(new, sec):
         u = model.get_user(new, ref)
+        if on:
+            limits.check_manual_resume(new, u["id"])
         was = u.get("enabled", True) is not False
         u["enabled"] = bool(on)
         return u, was, len(model.devices(new, user=u["id"]))
-    (u, was, devs), res = _change(runner, mutate)
+    (u, was, devs), res = _change(runner, mutate, after_save=lambda out: limits.clear_auto_pause(out[0]["id"]))
     with util.journal_lang():
         util.log_action(tr("gw_ops.log.user_pause", what="resume" if on else "pause", name=u["name"], id=u["id"],
                            n=devs, word=_pause_word(on, was)))
     return {"ok": True, "user": u, "apply": res}
 
 
-def default_route(runner, via, fail=None, direct_ok=False):
+def default_route(runner, via, fail=None, direct_ok=False, *, nobody_ok=False):
     """The node's default route (CLI ``gw route``, MCP ``default_route_set``, the wizard). Past the exits more than
     before (``direct``, ``--fail direct`` over the exits or a block) — only with ``direct_ok``: 409 ``direct_ok`` with
     the devices that take it (``cfg.default_direct``; none — ``data.direct`` = [], ``data.default``), nothing written;
@@ -2898,7 +2955,10 @@ def default_route(runner, via, fail=None, direct_ok=False):
 
     def check(old, new):
         box["direct"] = cfg.default_direct(old, new)
-        cfg.need_direct_ok_default(box["direct"], direct_ok)
+        # Do not grant blanket consent based on the wizard's earlier view.
+        # A device may have been created between opening the step and taking the state lock.
+        empty_wizard = nobody_ok is True and old.get("gateway", {}).get("devices", []) == []
+        cfg.need_direct_ok_default(box["direct"], direct_ok is True or (empty_wizard and box["direct"] == []))
     r, res = _change(runner, mutate, check=check)
     if box.get("direct") is not None:
         util.log_tr("gw_cfg.log.direct_ok_default", n=len(box["direct"]))
@@ -3299,6 +3359,8 @@ def device_del(runner, ref, missing_ok=False):
     """The device away. ``missing_ok`` (the panel, by id): a device already deleted -> {"gone": True}, not an error."""
     def mutate(new, sec):
         _gone(ref, missing_ok, model.find_device, new)
+        from . import limits
+        limits.retire_device(new, model.get_device(new, ref))
         d = model.del_device(new, ref)
         sec.delete_prefix("dev.%s." % d["id"])
         return d
@@ -3345,13 +3407,17 @@ def device_route(runner, ref, via, fail=None, direct_ok=False):
 
 def device_enable(runner, ref, on=True):
     """Pause or resume one device (its keys stay). Logged in the core, whoever asked (stand T-G1b, N6)."""
+    from . import limits
+
     def mutate(new, sec):
         d = model.get_device(new, ref)
+        if on:
+            limits.check_manual_resume(new, d["id"], device=True)
         was = d.get("enabled", True) is not False
         d["enabled"] = bool(on)
         u = model.find_user(new, d.get("user")) or {}
         return d, was, u.get("name") or ""
-    (d, was, owner), res = _change(runner, mutate)
+    (d, was, owner), res = _change(runner, mutate, after_save=lambda out: limits.clear_auto_pause(out[0]["id"], device=True))
     with util.journal_lang():
         util.log_action("GW device %s: %s (%s)%s — %s" % ("resume" if on else "pause", d["name"], d["id"],
                                                           (", %s" % owner) if owner else "", _pause_word(on, was)))
@@ -3387,6 +3453,8 @@ def device_reset(runner, ref, inbound=None):
         kinds = [inbound] if inbound is not None else access
         if not kinds:
             raise KaskadError(tr("gw_ops.err.no_access"))
+        sub_key = "dev.%s.sub" % d["id"]
+        keep_sub = sec.get(sub_key) if inbound is None else None
         drop = set() if inbound is not None else {"dev.%s." % d["id"]}      # all inbounds: every secret of it
         for k in kinds:
             drop.update(_reset_secrets(k, d["id"]))
@@ -3395,6 +3463,8 @@ def device_reset(runner, ref, inbound=None):
                 sec.delete_prefix(p)
             else:
                 sec.delete(p)
+        if keep_sub is not None:
+            sec.set(sub_key, keep_sub)                                      # Z5: keep standalone device sub URL alive
         shared = SHARED_KEY % d["id"]
         also = []
         if shared in drop or "dev.%s." % d["id"] in drop:
@@ -3598,7 +3668,7 @@ def vless_show(runner, st=None):
            "mask_check": rec.get("mask_check"), "mask_list": rec.get("mask_list") or "",
            "country": rec.get("country") if isinstance(rec.get("country"), dict) else None,
            "pub": rec.get("pub") or "", "short_id": rec.get("short_id") or "",
-           "fp": rec.get("fp") or vin.FINGERPRINT, "flow": vin.FLOW, "own": vin.own_domain(st),
+           "fp": vin.fp_of(rec), "flow": vin.FLOW, "own": vin.own_domain(st),
            "devices": len(model.devices_for(st, VLESS)), "host": model.public_host(st)}
     out.update(vless_view(st, runner))
     return out
@@ -4271,9 +4341,13 @@ def exits_view(runner, st=None, roles=("abroad",)):
     for k, v in nodes_store.owners().items():           # the panel's mark «из подписки» needs one — not for a node)
         src.setdefault(k, v)
     gw_off = not model.enabled(st)                      # the collector checks the exits only while the gateway is on
+    from . import latency, policy_ops
     rows = []
     for e in pool_exits:
         row = exits.public(e, st, snap)
+        rec = (snap.get("exits") or {}).get(e["id"]) or {}
+        measured = row["enabled"] and not gw_off and live.fresh(age)
+        row.update(latency.view(rec if measured else {}, now, policy_ops.LAST_POINT_S, None, e))
         row["gw_off"] = gw_off
         row["source"] = src.get(e["id"])                # the subscription the key came from (None — by hand)
         row["usable"] = bool(exits.parsed(e) and row["enabled"] and e["id"] in alive)
@@ -4765,9 +4839,9 @@ def module_build(items):
 
 
 def _pool_peers(parser=None, role="abroad"):
-    """{``exits.peer_key``: (id of the exit, its line, its name)} of the pool: the keys it already has (the first line of
-    each) — a key of the text with the same ``peer_key`` is not added again, and the words say which exit has it.
-    ``role`` — the file (T15: upstream-ru.txt for «ru»)."""
+    """{``exits.peer_key``: [(id of the exit, its line, its name), ...]} of the pool: all lines per ``peer_key`` so
+    ``2+ AWG`` exits on the same domain with distinct ports (Z3 / q19) are all checked without false duplicate
+    collision. ``role`` — the file (T15: upstream-ru.txt for «ru»)."""
     out = {}
     lines = exits.pool_lines(role)
     if not lines:
@@ -4778,8 +4852,6 @@ def _pool_peers(parser=None, role="abroad"):
         st = {}
     for (eid, _), line in zip(exits.line_ids(lines, role), lines):
         k = exits.peer_key(line, parser)
-        if k in out:
-            continue
         name = model.exit_pref(st, eid)["name"]
         if not name and parser is not None:
             try:
@@ -4788,7 +4860,7 @@ def _pool_peers(parser=None, role="abroad"):
                 name = exits.own_name({"name": lab.get("name"), "host": lab.get("host")})
             except Exception:                           # noqa: BLE001 — the id alone is said then
                 name = ""
-        out[k] = (eid, line, name)
+        out.setdefault(k, []).append((eid, line, name))
     return out
 
 
@@ -4827,7 +4899,13 @@ def _other_role_refuse(parser, text, role):
     except Exception:                                   # noqa: BLE001 — the preview said why already
         return
     for line in lines:
-        hit = ids.get(exits.exit_id(line)) or (peers.get(exits.peer_key(line, parser)) or (None,))[0]
+        hit = ids.get(exits.exit_id(line))
+        if not hit:
+            cands = peers.get(exits.peer_key(line, parser)) or []
+            if not isinstance(cands, list):
+                cands = [cands]
+            m = next((h for h in cands if not exits._distinct_awg_domain_port(line, h[1], parser)), None)
+            hit = m[0] if m else None
         if hit:
             raise ConflictError(tr("gw_ops.err.key_in_other_role", where=tr("gw_ops.where." + other), id=hit),
                                 data={"code": "key_in_other_role", "exit": hit, "role": other})
@@ -6608,6 +6686,7 @@ def purge(runner, users=False):
             keep = set(_KEEP_SECRET % d.get("id") for d in g["devices"])
             keep.update("user.%s.page" % u.get("id") for u in g["users"])      # links given to the people we keep
             keep.update("user.%s.sub" % u.get("id") for u in g["users"])       # and their subscriptions for apps
+            keep.update("dev.%s.sub" % d.get("id") for d in g["devices"])      # per-device subscriptions we keep
         for k in list(sec):
             if k not in keep:
                 sec.delete(k)

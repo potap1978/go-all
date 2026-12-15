@@ -2,6 +2,8 @@
  "journal.fwd.add": "ADD forward: {proto} :{port} -> {to}:{to_port}",
  "journal.fwd.add_named": "ADD forward: {proto} :{port} -> {to}:{to_port} ({name})",
  "journal.fwd.delete": "DELETE forward: {proto} :{port} -> {to}:{to_port}",
+ "journal.fwd.edit": "EDIT forward: {proto} :{port} -> {to}:{to_port}",
+ "journal.fwd.edit_named": "EDIT forward: {proto} :{port} -> {to}:{to_port} ({name})",
  "journal.fwd.flush": "FLUSH all kaskad forwards",
  "journal.mcp.key_added": "MCP: agent key added {fp}",
  "journal.mcp.key_added_label": "MCP: agent key added {fp} ({label})",

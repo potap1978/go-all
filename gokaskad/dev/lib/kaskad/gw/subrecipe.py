@@ -39,18 +39,26 @@ from ..errors import USAGE
 from ..i18n import tr
 from . import model
 
-V = 1                                   # the version of the recipe this release writes
+V = 2                                   # the version of the recipe this release writes for v2 fields (v1 stays compatible)
+VERSIONS = (1, 2)
 MAX_ROWS = 12
 TITLE_MAX = 64
+ROW_NAME_MAX = 64                       # Сн6: raw row name / template pattern limit
+NAME_MAX = 96                           # Сн6: rendered key name hard limit
+PREFIX_MAX = 32                         # q14: custom key prefix limit
 ADDR_MAIN = "main"
 ADDR_HOST, ADDR_ALL, ADDR_V6 = "host", "all", "v6"
-ADDRS = (ADDR_MAIN, ADDR_HOST, ADDR_ALL, ADDR_V6)     # and «n:<N>» (SPEC-R4 §4.1)
+ADDRS = (ADDR_MAIN, ADDR_HOST, ADDR_ALL, ADDR_V6)     # kept exact (4 items) for v1 compatibility
+ADDR_DOMAIN, ADDR_IP = "domain", "ip"                 # q14: explicit domain vs raw IP row choice
+ADDR_V2 = (ADDR_DOMAIN, ADDR_IP)
+ADDR_MODES = ("auto", "domain", "ip")                 # q14: recipe-level domain/IP preference for main rows
 ADDR_N = re.compile(r"n:[1-9][0-9]{0,3}")     # fullmatch only: «$» also takes «n:2\n»; the numbers only grow (Р-3)
 KINDS = tuple(model.SUB_KINDS) + tuple(model.SUB_CONF_KINDS)   # vless, hy2, awg3, awg2, awg1, wg
 LEVELS = ("template", "user", "ugroup", "device")
-OWN_LEVELS = ("template", "user")       # an own recipe; a group and a device — only {"tpl"} (Сн7)
-_RECIPE_KEYS = ("v", "title", "rows")
-_ROW_KEYS = ("kind", "addr")
+OWN_LEVELS = ("template", "user", "ugroup", "device")  # Сн7: own recipe at every level
+_RECIPE_KEYS = ("v", "title", "rows", "clean_names", "prefix", "addr_mode", "client_exit_choice")
+_ROW_KEYS = ("kind", "addr", "name")
+_VAR_RE = re.compile(r"\{(device|user|protocol|brand)\}")
 
 # why a row of a stored recipe does not act (``read``; the words — gw_sub.why.<why>)
 WHY_NEXT = "next_version"               # an unknown kind or an addr not of ADDRS: a later version wrote it
@@ -78,9 +86,9 @@ def _kinds_text():
 # ── the address of a row (3.3.7.17, SPEC-R4 §4.1) ──────────────────────────
 
 def addr_token(value):
-    """``value`` if it is an address of a row this release knows (``ADDRS`` or ``n:<N>`` by ``fullmatch``), else
-    None. A row without ``addr`` is ``main`` (the caller says so)."""
-    if isinstance(value, str) and (value in ADDRS or ADDR_N.fullmatch(value)):
+    """``value`` if it is an address of a row this release knows (``ADDRS``, ``ADDR_V2``, or ``n:<N>`` by
+    ``fullmatch``), else None. A row without ``addr`` is ``main`` (the caller says so)."""
+    if isinstance(value, str) and (value in ADDRS or value in ADDR_V2 or ADDR_N.fullmatch(value)):
         return value
     return None
 
@@ -100,11 +108,11 @@ def numbers(st):
 
 def addr_label(token, lang=None):
     """The words of the address of a row (``gw_sub.addr.*``): «как выдача пользователя», «адрес для клиентов»,
-    «адрес 2», «все адреса», «IPv6»; a token of a later version — itself, cut."""
+    «адрес 2», «все адреса», «IPv6», «домен», «IP-адрес»; a token of a later version — itself, cut."""
     n = addr_n(token)
     if n is not None:
         return tr("gw_sub.addr.n", lang, n=n)
-    if token in ADDRS:
+    if token in ADDRS or token in ADDR_V2:
         return tr("gw_sub.addr." + token, lang)
     return _echo(token)
 
@@ -115,11 +123,11 @@ def _echo(value):
     return "".join(ch if ch.isprintable() else "?" for ch in str(value)[:40])
 
 
-# ── the title ──────────────────────────────────────────────────────────────
+# ── sanitized text fields (title, row name, prefix) & template rendering ──
 
-def _clean_title(value):
-    """(clean title | None, why | None): NFC, runs of spaces collapsed, ≤ TITLE_MAX; a character ``names.check``
-    refuses (control, bidi, invisible, private, unassigned, «|») — a refusal, never a replacement. "" — no title."""
+def _clean_text(value, limit):
+    """(clean str | None, why | None): NFC, runs of spaces collapsed, <= limit; any character ``names.check`` refuses
+    (control, bidi, invisible, private, unassigned, «|») -> refusal, never silent replacement. "" -> None."""
     if value is None:
         return None, None
     if not isinstance(value, str):
@@ -133,20 +141,53 @@ def _clean_title(value):
         return None, None
     if all(names._invisible(ch) for ch in s):
         return None, ("char", {"char": "U+%04X" % ord(s[0])})
-    if len(s) > TITLE_MAX:
-        return None, ("long", {"n": len(s), "max": TITLE_MAX})
+    if len(s) > limit:
+        return None, ("long", {"n": len(s), "count": len(s), "max": limit})
     return s, None
+
+
+def _clean_title(value):
+    return _clean_text(value, TITLE_MAX)
+
+
+def _clean_row_name(value):
+    return _clean_text(value, ROW_NAME_MAX)
+
+
+def _clean_prefix(value):
+    return _clean_text(value, PREFIX_MAX)
+
+
+def render_row_name(pattern, device="", user="", protocol="", brand=""):
+    """Safe single-pass rendering of Сн6 row name templates: replaces ONLY literal ``{device}``, ``{user}``,
+    ``{protocol}``, ``{brand}`` tokens (never Python str.format), normalizes NFC, strips control/bidi chars, and
+    clamps to ``NAME_MAX`` (96)."""
+    vals = {
+        "device": str(device or ""),
+        "user": str(user or ""),
+        "protocol": str(protocol or ""),
+        "brand": str(brand or ""),
+    }
+    raw = _VAR_RE.sub(lambda m: vals[m.group(1)], str(pattern or ""))
+    s = unicodedata.normalize("NFC", raw)
+    # Defensively strip any disallowed characters that could have come from legacy state names
+    out = []
+    for ch in s:
+        if names._bad_at(ch) is None:
+            out.append(ch)
+    s = " ".join("".join(out).split())
+    if len(s) > NAME_MAX:
+        s = s[:NAME_MAX].rstrip()
+    return s
 
 
 # ── the write: strict ──────────────────────────────────────────────────────
 
 def validate(recipe, level, st=None):
-    """The clean recipe ``{"v": 1, "title"?, "rows": [{"kind", "addr"}]}`` of ``recipe`` written at ``level``
-    (``template`` | ``user`` | ``ugroup`` | ``device``) or ``policy_ops.Refused`` 400 ``field`` (``data.field`` —
-    ``sub``, ``sub.title``, ``sub.rows``; ``data.row`` — the number of the row from 1). ``{"own": recipe}`` is taken as
-    ``recipe``. A group and a device have no own recipe in this release — refused whatever it holds. ``st`` — the state
-    of the server the recipe is written on: a row ``n:<N>`` needs N in its register (``numbers``; no ``st`` — no
-    number, a template too is checked by the server where it is written, SPEC-R4 §4.1)."""
+    """The clean recipe ``{"v": 1|2, "title"?, "clean_names"?, "prefix"?, "addr_mode"?, "rows": [{"kind", "addr",
+    "name"?}]}`` of ``recipe`` written at ``level`` (``template`` | ``user`` | ``ugroup`` | ``device``) or
+    ``policy_ops.Refused`` 400 ``field``. Pure v1 recipes on template/user keep ``v: 1`` byte-for-byte (even when
+    submitted with ``v: 2``); any v2 field or group/device level writes ``v: 2``."""
     if level not in LEVELS:
         raise ValueError("level %r" % (level,))
     if isinstance(recipe, dict) and list(recipe) == ["own"]:
@@ -158,12 +199,34 @@ def validate(recipe, level, st=None):
     for k in recipe:
         if k not in _RECIPE_KEYS:
             raise _refuse(tr("gw_sub.err.field", name=str(k)[:40]), "sub", reason="next", key=str(k)[:40])
-    v = recipe.get("v", V)
-    if isinstance(v, bool) or v != V:
-        raise _refuse(tr("gw_sub.err.version", v=str(v)[:12]), "sub", reason="version")
+    raw_v = recipe.get("v")
+    if raw_v is not None and (isinstance(raw_v, bool) or raw_v not in VERSIONS):
+        raise _refuse(tr("gw_sub.err.version", v=str(raw_v)[:12]), "sub", reason="version")
     title, why = _clean_title(recipe.get("title"))
     if why is not None:
         raise _refuse(tr("gw_sub.err.title_" + why[0], **dict(why[1], max=TITLE_MAX)), "sub.title", reason=why[0])
+    clean_names = None
+    if "clean_names" in recipe and recipe["clean_names"] is not None:
+        if not isinstance(recipe["clean_names"], bool):
+            raise _refuse(tr("gw_sub.err.clean_names_type"), "sub.clean_names", reason="type")
+        clean_names = recipe["clean_names"]
+    prefix = None
+    if "prefix" in recipe and recipe["prefix"] is not None:
+        prefix, pwhy = _clean_prefix(recipe["prefix"])
+        if pwhy is not None:
+            raise _refuse(tr("gw_sub.err.prefix_" + pwhy[0], **dict(pwhy[1], max=PREFIX_MAX)), "sub.prefix",
+                          reason=pwhy[0])
+    addr_mode = None
+    if "addr_mode" in recipe and recipe["addr_mode"] is not None:
+        am = recipe["addr_mode"]
+        if not isinstance(am, str) or am not in ADDR_MODES:
+            raise _refuse(tr("gw_sub.err.addr_mode", value=_echo(am)), "sub.addr_mode", reason="addr_mode")
+        addr_mode = am
+    client_exit_choice = None
+    if "client_exit_choice" in recipe and recipe["client_exit_choice"] is not None:
+        if not isinstance(recipe["client_exit_choice"], bool):
+            raise _refuse(tr("gw_sub.err.clean_names_type"), "client_exit_choice", reason="type")
+        client_exit_choice = recipe["client_exit_choice"]
     rows = recipe.get("rows")
     rows = [] if rows is None else rows
     if not isinstance(rows, list):
@@ -174,8 +237,6 @@ def validate(recipe, level, st=None):
     for n, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise _refuse(tr("gw_sub.err.row", n=n), "sub.rows", row=n, reason="type")
-        if "name" in row:
-            raise _refuse(tr("gw_sub.err.name", n=n), "sub.rows", row=n, reason="name")
         for k in row:
             if k not in _ROW_KEYS:
                 raise _refuse(tr("gw_sub.err.row_field", n=n, name=str(k)[:40]), "sub.rows", row=n, reason="next")
@@ -193,25 +254,45 @@ def validate(recipe, level, st=None):
             text = tr("gw_sub.err.dup", n=n, inbound=kind_title(kind)) if addr == ADDR_MAIN else \
                 tr("gw_sub.err.dup_addr", n=n, inbound=kind_title(kind), addr=addr_label(addr))
             raise _refuse(text, "sub.rows", row=n, reason="dup")
+        rname = None
+        if "name" in row and row["name"] is not None:
+            rname, nwhy = _clean_row_name(row["name"])
+            if nwhy is not None:
+                raise _refuse(tr("gw_sub.err.row_name_" + nwhy[0], **dict(nwhy[1], n=n, max=ROW_NAME_MAX)),
+                              "sub.rows", row=n, reason="name_" + nwhy[0])
         seen.add((kind, addr))
-        out.append({"kind": kind, "addr": addr})
-    if not out and title is None:
+        item = {"kind": kind, "addr": addr}
+        if rname is not None:
+            item["name"] = rname
+        out.append(item)
+    if not out and title is None and clean_names is None and prefix is None and addr_mode is None \
+            and client_exit_choice is None:
         raise _refuse(tr("gw_sub.err.empty"), "sub", reason="empty")
-    clean = {"v": V, "rows": out}
+    uses_v2 = (level in ("ugroup", "device")) or (clean_names is not None) or (prefix is not None) \
+        or (addr_mode is not None) or bool(client_exit_choice) \
+        or (client_exit_choice is False and not out and title is None) \
+        or any(("name" in r) or (r["addr"] in ADDR_V2) for r in out)
+    clean = {"v": 2 if uses_v2 else 1, "rows": out}
     if title is not None:
         clean["title"] = title
+    if clean_names is not None:
+        clean["clean_names"] = clean_names
+    if prefix is not None:
+        clean["prefix"] = prefix
+    if addr_mode is not None:
+        clean["addr_mode"] = addr_mode
+    if client_exit_choice is True or (client_exit_choice is False and uses_v2):
+        clean["client_exit_choice"] = client_exit_choice
     return clean
 
 
 # ── the read: soft ─────────────────────────────────────────────────────────
 
 def read(recipe):
-    """A stored recipe as it acts: ``{"title": str | None, "rows": [kind, …], "pairs": [{"n", "kind", "addr"}, …],
-    "ordered": bool, "skipped": [{"n", "kind", "why"}]}``; None — not a recipe (not a dict). ``pairs`` — the rows that
-    act in their order (``n`` — the number of the row in the recipe from 1; one protocol may come on several
-    addresses, SPEC-R4 §4.1); ``rows`` — their protocols, each once, in the order it first comes (the readers of
-    3.3.7.16 that know no address). ``ordered`` — the recipe has rows that act: a recipe of a title only, or whose every
-    row is of a later version, leaves the order as it is (REV-3316-b2 З-1). Never raises."""
+    """A stored recipe as it acts: ``{"title": str | None, "rows": [kind, …], "pairs": [{"n", "kind", "addr", "name"?},
+    …], "ordered": bool, "skipped": [{"n", "kind", "why"}], "clean_names"?: bool, "prefix"?: str, "addr_mode"?: str}``;
+    None — not a recipe (not a dict). When no v2 fields are present, the returned dict is byte-for-byte identical to v1.
+    Never raises."""
     if not isinstance(recipe, dict):
         return None
     title, why = _clean_title(recipe.get("title"))
@@ -231,11 +312,28 @@ def read(recipe):
             skipped.append({"n": n, "kind": kind, "why": WHY_LIMIT})
         else:
             seen.add((kind, addr))
-            pairs.append({"n": n, "kind": kind, "addr": addr})
+            pair = {"n": n, "kind": kind, "addr": addr}
+            if "name" in row:
+                rname, nwhy = _clean_row_name(row.get("name"))
+                if nwhy is None and rname is not None:
+                    pair["name"] = rname
+            pairs.append(pair)
             if kind not in rows:
                 rows.append(kind)
-    return {"title": title if why is None else None, "rows": rows, "pairs": pairs, "ordered": bool(pairs),
-            "skipped": skipped}
+    out = {"title": title if why is None else None, "rows": rows, "pairs": pairs, "ordered": bool(pairs),
+           "skipped": skipped}
+    if isinstance(recipe.get("clean_names"), bool):
+        out["clean_names"] = recipe["clean_names"]
+    if "prefix" in recipe:
+        prefix, pwhy = _clean_prefix(recipe.get("prefix"))
+        if pwhy is None and prefix is not None:
+            out["prefix"] = prefix
+    am = recipe.get("addr_mode")
+    if isinstance(am, str) and am in ADDR_MODES:
+        out["addr_mode"] = am
+    if isinstance(recipe.get("client_exit_choice"), bool):
+        out["client_exit_choice"] = recipe["client_exit_choice"]
+    return out
 
 
 # ── the chain (one with ``cfg.effective``: the levels are read by ``cfg._sub_of``, lane А) ─────────────
@@ -335,11 +433,46 @@ def effective(st, device):
 
 def title(st, user):
     """The name of the subscription of ``user`` in the app, by the field: the title of the user's recipe (own or
-    template), else of the template of his group; None — none (``subscription`` keeps «goKaskad K-3 · <name>»). A link
-    the chain stops at (``_walk``) — no title above it either."""
+    template), else of his group (own or template); None — none (``subscription`` keeps «goKaskad K-3 · <name>»).
+    A link the chain stops at (``_walk``) — no title above it either."""
     starts, ug_of = _starts(st, None, user)
     _got, r, _skipped = _walk(st, starts, ug_of, lambda x: x["title"] is not None)
     return r["title"] if r else None
+
+
+def title_for_device(st, device, user=None):
+    """Subscription title for a single device (Ф9б / q15): device -> user -> ugroup."""
+    if user is None and isinstance(device, dict):
+        user = model.find_user(st, device.get("user"))
+    starts, ug_of = _starts(st, device, user)
+    _got, r, _skipped = _walk(st, starts, ug_of, lambda x: x["title"] is not None)
+    return r["title"] if r else None
+
+
+def options(st, device, user=None):
+    """Effective v2 recipe display/address options for ``device`` (or ``user`` when device is None), walking
+    ``device -> user -> ugroup``: ``(clean_names, prefix)`` are resolved together from the nearest recipe setting
+    either field so child ``clean_names: True`` overrides an inherited parent ``prefix``; ``addr_mode`` walks
+    independently (explicit ``"auto"`` overrides a parent ``"ip"``/``"domain"``)."""
+    if user is None and isinstance(device, dict):
+        user = model.find_user(st, device.get("user"))
+    starts, ug_of = _starts(st, device, user)
+    _g1, r_nm, _s1 = _walk(st, starts, ug_of, lambda x: ("clean_names" in x) or ("prefix" in x))
+    _g2, r_am, _s2 = _walk(st, starts, ug_of, lambda x: "addr_mode" in x)
+    return {
+        "clean_names": bool(r_nm.get("clean_names")) if r_nm else False,
+        "prefix": r_nm.get("prefix") if r_nm else None,
+        "addr_mode": r_am["addr_mode"] if r_am else None,
+    }
+
+
+def client_exit_choice(st, user=None, device=None):
+    """Whether ``client_exit_choice`` is enabled on the effective recipe chain (``device -> user -> ugroup``)."""
+    if user is None and isinstance(device, dict):
+        user = model.find_user(st, device.get("user"))
+    starts, ug_of = _starts(st, device, user)
+    _got, r, _skipped = _walk(st, starts, ug_of, lambda x: "client_exit_choice" in x)
+    return bool(r["client_exit_choice"]) if r else False
 
 
 def devices_naming(st, n):

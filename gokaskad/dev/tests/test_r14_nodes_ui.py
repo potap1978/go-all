@@ -33,7 +33,7 @@ def read(rel):
 
 
 def run_node(script):
-    res = subprocess.run(["node", "-e", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    res = subprocess.run(["node", "-"], input=script.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
     if res.returncode != 0:
         raise AssertionError(res.stderr.decode("utf-8", "replace")[-2000:])
     return json.loads(res.stdout.decode("utf-8").strip().splitlines()[-1])
@@ -294,12 +294,13 @@ console.log(JSON.stringify({ held, before, during, mark: ndState(NODES.nodes[5],
         task goes («ставится», «подключается») or it is deleted («удаляется»); a node «check» with no task — its exits'
         state, not «ставится»."""
         out = run_node(APP_STUBS + """
-const el = (tag, a, ...kids) => ({ tag, a: a || {}, kids });
+const el = (tag, a, ...kids) => ({ tag, a: a || {}, kids, querySelector: (sel) => sel === ".kk-xwt > .gx-xt__t" ? {dataset:{}} : null });
+const countryBadge = (id) => el("span", {"data-server-country": id});
 const icon = () => null, hitText = (s) => [s], ndTagSlots = () => null, ndTagsShown = () => [], ndTitle = (x) => x, exAddrNode = () => null;
 const exNodeSt = () => ({ dot: "ok", w: "XS", full: "XS" }), DASH = "—";
 const U = { menu: (acts) => ({ menu: acts.map((x) => x.label) }) };
 const ndCanAdd = () => true, ndRename = () => {}, ndTags = () => {}, ndExitAdd = () => {}, ndRetry = () => {}, ndDel = () => {};
-""" + app_parts(*self.ROW_PARTS, ("c", "ndNamed"), ("c", "ndShown"), ("c", "ndLabelable"), ("f", "exNodeXRow")) + """
+""" + app_parts(*self.ROW_PARTS, ("c", "ndNamed"), ("c", "ndShown"), ("c", "ndLabelable"), ("c", "ndCanProbe"), ("f", "exNodeXRow")) + """
 const cell = (r) => r.kids.find((k) => k && k.a && /kk-exst/.test(k.a.class || ""));
 const st = (n) => { NODES = { nodes: [n] }; const c = cell(exNodeXRow({ id: n.id, host: n.host, name: "", tags: [] }, [{ id: "e1" }], null, "")); return c.kids[1].a.text; };
 const base = { id: "n-1", host: "192.0.2.10", state: "ready", step: "", running: false, halted: false, ring: null, text: "", exits: [{ id: "e1" }], products: [] };
@@ -366,6 +367,7 @@ class Node {
 const document = { createElement: (t) => new Node(t), createTextNode: (s) => ({ nodeType: 3, data: s }), documentElement: { dataset: {} }, activeElement: null };
 const window = {};
 const LAYERS = new Node("div");
+const apeLayer = (o) => { const btn = new Node("button"); btn.dataset.apeStage = o.ape; return btn; };
 const $ = (q) => (q === "#layers" ? LAYERS : null);
 const pushLayer = () => {}, dropLayer = () => {}, restoreFocus = () => {};
 const exitPinned = () => [];

@@ -440,13 +440,17 @@ class RenewTickTest(SiteCase):
         self.na = certinfo.parse(fixture("le.pem"))["not_after_ts"]
 
     def test_renew_not_due(self):
-        res = ops.renew(self.w.runner)
+        with mock.patch("kaskad.notify.webhooks.emit") as emit:
+            res = ops.renew(self.w.runner)
+            emit.assert_not_called()
         self.assertEqual(self.certbot.calls, [["certbot", "renew", "--cert-name", DOMAIN, "--non-interactive", "--quiet"]])
         self.assertEqual((res["ok"], res["renewed"]), (True, False))
 
     def test_renew_due(self):
         self.certbot.renew_pem = "le2"
-        res = ops.renew(self.w.runner)
+        with mock.patch("kaskad.notify.webhooks.emit", return_value=[]) as emit:
+            res = ops.renew(self.w.runner)
+            emit.assert_called_once_with("tls.renewed", {"kind": "domain", "not_after": "2027-03-01T10:00:00Z"})
         self.assertTrue(res["renewed"])
         self.assertEqual(res["cert"]["not_after"], "2027-03-01T10:00:00Z")
         with open(model.fullchain_path()) as f:

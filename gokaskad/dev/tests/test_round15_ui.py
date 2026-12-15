@@ -176,7 +176,8 @@ class ExitNamesClientTest(unittest.TestCase):
     def test_h123_a_node_exit_without_a_pool_row_has_its_pool_name(self):
         """Н-123: «Удалить всё с ноды» takes the pool rows away first — the node's window listed its exits by «k-…-v4»;
         now by the name the pool gave them (where)."""
-        out = run_node(APP_STUBS + app_parts(("c", "ND_DELETING"), ("c", "ndDeleting"), ("c", "ndLabelable"), ("c", "ndWord"), ("c", "ndWhy"), ("f", "ndSub")) + """
+        out = run_node(APP_STUBS + app_parts(("c", "ND_DELETING"), ("c", "ndDeleting"), ("c", "ndLabelable"), ("c", "ndWord"),
+                                             ("c", "ndWhy"), ("c", "ndCanProbe"), ("c", "ND_COMPAT_HEALED"), ("f", "ndSub")) + """
 const U = { al: () => ({}), p: (x) => ({ p: x }), list: (items) => ({ list: items }), chip: (x) => x, kv: () => ({}), btn: () => null, btns: () => ({}) };
 const ndLive = () => ({ rows: [null] }), ndBad = () => false, exRowSt = () => ({}), exNameOf = (r) => r.name, exTypeText = () => "", exIpWord = () => "", ndCanAdd = () => false;
 const n = { id: "n-1", state: "purging", running: true, exits: [{ id: "e-1", name: "k-e5e86dda-awg2-v4", where: "AmneziaWG 2.0 · 192.0.2.10:443" }], left: [], kept: [], reachText: "" };

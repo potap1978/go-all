@@ -68,6 +68,14 @@ _now = time.time            # the clock of ufw_check (tests patch it)
 
 # ── state ──────────────────────────────────────────────────────────────────
 
+def ip_limited_devices():
+    """Keep the adapters independent of the policy engine on nodes without limits."""
+    if not os.path.isfile(paths.P("/etc/kaskad/limits.json")):
+        return set()
+    from kaskad.gw import limits
+    return limits.ip_limited_devices()
+
+
 def gateway(st):
     g = st.get("gateway") if isinstance(st, dict) else None
     return g if isinstance(g, dict) else {}

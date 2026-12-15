@@ -552,8 +552,38 @@ def lines(st, m, device, addr, kind, pool=None):
 
     if addr in (None, "main"):
         return main()
-    if addr == "host":
+    if addr in ("host", "domain"):
         return [(_with(p["host"], "host", None), None)]
+    if addr == "ip":
+        code = _kind_host(st, m, kind, p)
+        if code is not None:
+            return [(_with(p["host"], "host", code), code)]
+        ep = endpoint(st, m, device, kind, p)
+        if ep["ip"] is not None and ep["fam"] == 4:
+            return [(ep, ep["why"])]
+        ip_v4 = [e for e in _by_num(p["v4"]) if e["ip"] is not None and takes(st, m, kind, e, p) is None]
+        if ip_v4:
+            chosen = user4({"v4": ip_v4, "host": ip_v4[0], "salt": p.get("salt", "")}, mode(st),
+                           (device or {}).get("user"))
+            return [(_with(chosen, "ip", ep["why"]), ep["why"])]
+        dns = sorted(_host_dns(st) or ())
+        if dns:
+            reg = nums(st)
+            ip0 = dns[0]
+            el = _el(num_of(st, ip0, reg), 4, ip0, None, ip0, False)
+            if takes(st, m, kind, el, p) is None:
+                return [(_with(el, "ip", None), None)]
+        if m is not None:
+            from . import mip
+            v = mip.view(m)
+            pub = (v or {}).get("pub") or {}
+            for ip0 in sorted(pub):
+                if fam(ip0) == 4 and mip.route_ok(v, pub[ip0]) is True:
+                    reg = nums(st)
+                    el = _el(num_of(st, ip0, reg), 4, ip0, None, ip0, False)
+                    if takes(st, m, kind, el, p) is None:
+                        return [(_with(el, "ip", None), None)]
+        return main()
     if isinstance(addr, str) and re.fullmatch(r"n:[1-9][0-9]{0,3}", addr):
         n = int(addr[2:])
         el = _member(p, n)

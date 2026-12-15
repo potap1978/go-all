@@ -448,7 +448,7 @@ def check(n):
     exits = [e for e in n.get("exits") or [] if e.get("id")]
     with store.node_op(n["id"], _busy):
         legs = legs_each(exits) if exits else {}
-        reach, missing, facts = None, [], None
+        reach, missing, facts, conflicts = None, [], None, None
         if not managed(n):
             reach = "E_NOT_MANAGED"
         else:
@@ -458,6 +458,8 @@ def check(n):
                 facts = result.info(doc) if doc.get("ok") else None
                 if facts is None:
                     reach = "E_RESULT_INVALID"
+                else:
+                    conflicts = flow.parse_conflicts(doc.get("conflicts"))
             except sshc.SshError as err:
                 reach = err.code
             except flow.NodeError as err:
@@ -471,6 +473,14 @@ def check(n):
                    if (kik.v4_pub(a["addr"]) if a["family"] == 4 else kik.v6_pub(a["addr"]))]
             if pub:
                 upd["addrs"] = pub
+            has_v6 = bool(
+                n.get("addr6")
+                or any(isinstance(e, dict) and e.get("family") == 6 for e in n.get("exits") or [])
+            )
+            warns = flow.conflict_warnings(conflicts, has_v6=has_v6)
+            upd["warnings"] = warns
+            if warns:
+                flow.log("check_conflicts", node=n["id"], kinds=",".join(warns))
         down = [i for i, v in legs.items() if v is not True]
         if not down and not missing and not reach:
             upd.update(state="ready", code=None, detail={}, reach=None)
@@ -603,3 +613,330 @@ def take(root, node, products, fams, iid, ui):
     for prof, err in skipped:                        # Н-92: what could not be taken — named, with the reason
         ui.say(tr("gw_nodes.ui.take_skipped", profile=ptitle(prof), text=flow.text(err.ncode, err.detail)))
     return out
+
+
+# ── [q41] Opt-in DOCKER-USER UDP port protection + Wave 2 2Г Auto-Migration API ──
+
+_WHERE_PORT = re.compile(r":([0-9]{1,5})\Z")
+_DOCKER_LOCK_MAX = 32
+
+
+def _norm_gw_item(item):
+    """Validate one gateway IP or CIDR against public/prefix rules -> (family, canonical_str)."""
+    if not isinstance(item, str):
+        raise KaskadError(tr("gw_nodes.err.bad_gw_ip", value=result.clean(item, 48)), code=USAGE)
+    s = item.strip()
+    if not s or len(s) > 49 or s.startswith("-") or any(c.isspace() for c in s):
+        raise KaskadError(tr("gw_nodes.err.bad_gw_ip", value=result.clean(item, 48)), code=USAGE)
+    try:
+        net = ipaddress.ip_network(s, strict=False)
+    except ValueError:
+        raise KaskadError(tr("gw_nodes.err.bad_gw_ip", value=result.clean(item, 48)), code=USAGE)
+    if net.version == 4:
+        if not (24 <= net.prefixlen <= 32) or not kik.v4_pub(str(net.network_address)):
+            raise KaskadError(tr("gw_nodes.err.bad_gw_ip", value=result.clean(item, 48)), code=USAGE)
+        return 4, str(net.network_address) if net.prefixlen == 32 else str(net)
+    if not (48 <= net.prefixlen <= 128) or not kik.v6_pub(str(net.network_address)):
+        raise KaskadError(tr("gw_nodes.err.bad_gw_ip", value=result.clean(item, 48)), code=USAGE)
+    return 6, str(net.network_address) if net.prefixlen == 128 else str(net)
+
+
+def parse_gw_ips(gw_ips):
+    """Parse and strictly validate RU gateway IPv4/IPv6 addresses or CIDRs -> (v4_list, v6_list).
+    Accepts a list/tuple/set of IP/CIDR strings or a dict {"v4": [...], "v6": [...]} (or addr4/addr6)."""
+    items = []
+    if isinstance(gw_ips, dict):
+        allowed_keys = {"v4", "v6", "addr4", "addr6"}
+        extra = sorted(str(k) for k in gw_ips if k not in allowed_keys)
+        if extra:
+            raise KaskadError(tr("gw_nodes.err.bad_gw_ip", value=result.clean(extra[0], 32)), code=USAGE)
+        for k in ("v4", "v6", "addr4", "addr6"):
+            val = gw_ips.get(k)
+            if val is None or val == "":
+                continue
+            if isinstance(val, str):
+                items.append(val)
+            elif isinstance(val, (list, tuple, set)):
+                items.extend(val)
+            else:
+                raise KaskadError(tr("gw_nodes.err.bad_gw_ip", value=result.clean(val, 32)), code=USAGE)
+    elif isinstance(gw_ips, (list, tuple, set)):
+        items = list(gw_ips)
+    else:
+        raise KaskadError(tr("gw_nodes.err.bad_gw_ip", value=result.clean(gw_ips, 32)), code=USAGE)
+    v4, v6 = [], []
+    for item in items:
+        fam, norm = _norm_gw_item(item)
+        dst = v4 if fam == 4 else v6
+        if norm not in dst:
+            if len(dst) >= _DOCKER_LOCK_MAX:
+                raise KaskadError(tr("gw_nodes.err.bad_gw_ip", value=norm), code=USAGE)
+            dst.append(norm)
+    return v4, v6
+
+
+def gw_ips_default():
+    """Current RU gateway public IPv4/IPv6 addresses for DOCKER-USER allowlist -> (v4_list, v6_list)."""
+    raw = list(flow.own_allow())
+    try:
+        from ... import state
+        if state.exists():
+            gh = (state.load().get("gateway") or {}).get("host")
+            if isinstance(gh, str) and (kik.v4_pub(gh) or kik.v6_pub(gh)) and gh not in raw:
+                raw.append(gh)
+    except Exception:                                # noqa: BLE001 — fallback only
+        pass
+    if not raw:
+        return [], []
+    return parse_gw_ips(raw)
+
+
+def node_udp_ports(n, info_doc=None):
+    """Public VPN UDP ports on exit node ``n`` (sorted unique ints, <= 32)."""
+    ports = []
+
+    def add_port(p):
+        if isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 and p not in ports and len(ports) < _DOCKER_LOCK_MAX:
+            ports.append(p)
+
+    for prod in n.get("products") or []:
+        if not isinstance(prod, dict):
+            continue
+        for pt in prod.get("ports") or []:
+            if isinstance(pt, dict) and pt.get("proto") == "udp" and pt.get("bind") == "public":
+                add_port(pt.get("port"))
+    for ex in n.get("exits") or []:
+        if not isinstance(ex, dict) or ex.get("kind") != "awg":
+            continue
+        add_port(ex.get("port"))
+        wh = ex.get("where")
+        if isinstance(wh, str):
+            m = _WHERE_PORT.search(wh.strip())
+            if m:
+                add_port(int(m.group(1)))
+    if not ports and isinstance(info_doc, dict):
+        for pt in info_doc.get("reserved") or []:
+            if isinstance(pt, dict) and pt.get("proto") == "udp" and str(pt.get("owner") or "").lower() in ("goamnezia", "amnezia", "awg"):
+                add_port(pt.get("port"))
+    return sorted(ports)
+
+
+def node_tcp_ports(n, info_doc=None):
+    """Public VPN/TLS TCP ports on exit node ``n`` (sorted unique ints, <= 32)."""
+    ports = []
+
+    def add_port(p):
+        if isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 and p not in ports and len(ports) < _DOCKER_LOCK_MAX:
+            ports.append(p)
+
+    for prod in n.get("products") or []:
+        if not isinstance(prod, dict):
+            continue
+        if prod.get("domain"):
+            add_port(80)
+            add_port(443)
+        for pt in prod.get("ports") or []:
+            if isinstance(pt, dict) and pt.get("proto") == "tcp" and pt.get("bind") == "public":
+                add_port(pt.get("port"))
+    for ex in n.get("exits") or []:
+        if not isinstance(ex, dict) or ex.get("kind") == "awg":
+            continue
+        add_port(ex.get("port"))
+        wh = ex.get("where")
+        if isinstance(wh, str):
+            m = _WHERE_PORT.search(wh.strip())
+            if m:
+                add_port(int(m.group(1)))
+    if not ports and isinstance(info_doc, dict):
+        for pt in info_doc.get("reserved") or []:
+            if isinstance(pt, dict) and pt.get("proto") == "tcp" and str(pt.get("owner") or "").lower() in ("govless", "xray", "vless"):
+                add_port(pt.get("port"))
+    return sorted(ports)
+
+
+def _run_heal_compat(n, sess, gw_ips=None, ufw_enable=False, domain_tls=None, need_v6=None, extra_tcp=None, extra_udp=None):
+    v4, v6 = parse_gw_ips(gw_ips) if gw_ips is not None else gw_ips_default()
+    udp_ports = sorted(set(node_udp_ports(n)) | {p for p in (extra_udp or ()) if isinstance(p, int) and 1 <= p <= 65535})[:_DOCKER_LOCK_MAX]
+    tcp_ports = sorted(set(node_tcp_ports(n)) | {p for p in (extra_tcp or ()) if isinstance(p, int) and 1 <= p <= 65535})[:_DOCKER_LOCK_MAX]
+    raw_ssh = n.get("port")
+    ssh_port = raw_ssh if isinstance(raw_ssh, int) and not isinstance(raw_ssh, bool) and 1 <= raw_ssh <= 65535 else 22
+    if domain_tls is None:
+        domain_tls = any(isinstance(p, dict) and p.get("domain") for p in (n.get("products") or []))
+    if need_v6 is None:
+        need_v6 = bool(n.get("addr6") or any(isinstance(e, dict) and e.get("family") == 6 for e in (n.get("exits") or [])))
+    req_doc = {
+        "contract": 1,
+        "ru_v4": v4,
+        "ru_v6": v6,
+        "udp_ports": udp_ports,
+        "tcp_ports": tcp_ports,
+        "need_v6": bool(need_v6),
+        "ssh_port": ssh_port,
+        "ufw_enable": bool(ufw_enable),
+        "domain_tls": bool(domain_tls),
+    }
+    doc = _call(sess, "heal-compat", [], json.dumps(req_doc, separators=(",", ":")).encode("ascii"))
+    if not doc.get("ok"):
+        raise flow._agent_fail(doc)
+    return doc
+
+
+def heal_node_compat(node_id, gw_ips=None, ufw_enable=False, domain_tls=None, need_v6=None,
+                     sess=None, strict_clear=True, extra_tcp=None, extra_udp=None):
+    """[q47 / q41(B)] Automatically remediate WhiteVPN v0.8/v0.9, HostGuard, DOCKER-USER, IPv6-forwarding,
+    and UFW conflicts on managed exit node ``node_id``."""
+    n = store.must(store.load(), node_id)
+    if not managed(n):
+        raise flow.NodeError("E_NOT_MANAGED")
+
+    def _do(active_sess):
+        doc = _run_heal_compat(
+            n, active_sess, gw_ips=gw_ips, ufw_enable=ufw_enable,
+            domain_tls=domain_tls, need_v6=need_v6, extra_tcp=extra_tcp, extra_udp=extra_udp,
+        )
+        fixed = [str(x) for x in (doc.get("fixed") or []) if isinstance(x, str)]
+        if strict_clear or doc.get("all_healed") is True:
+            new_warns = []
+        else:
+            hf = doc.get("healed_flags") if isinstance(doc.get("healed_flags"), dict) else {}
+            new_warns = []
+            for w in (n.get("warnings") or []):
+                flag_key = "whitevpn_hostguard" if w in ("whitevpn", "hostguard", "whitevpn_hostguard") else w
+                if not hf.get(flag_key):
+                    new_warns.append(w)
+        upd = {"warnings": new_warns, "compat_healed": bool(doc.get("all_healed") or strict_clear)}
+        if ufw_enable:
+            upd["ufw_enabled"] = True
+        store.update_node(n["id"], **upd)
+        flow.log("heal-compat", node=n["id"], fixed=",".join(fixed) or "none")
+        return {
+            "ok": True,
+            "node": n["id"],
+            "fixed": fixed,
+            "sysctl": doc.get("sysctl"),
+            "ufw": doc.get("ufw"),
+            "timer": bool(doc.get("timer")),
+            "all_healed": bool(doc.get("all_healed")),
+        }
+
+    if sess is not None:
+        return _do(sess)
+    with store.node_op(n["id"], _busy):
+        own_sess = flow.kaskad_session(n)
+        try:
+            return _do(own_sess)
+        finally:
+            own_sess.close()
+
+
+def _apply_docker_user(n, enabled, gw_ips=None):
+    """Apply or remove ``--comment kaskad-q41`` DOCKER-USER rules on exit node ``n`` (caller holds node_op)."""
+    if not managed(n):
+        raise flow.NodeError("E_NOT_MANAGED")
+    if not enabled:
+        sess = flow.kaskad_session(n)
+        try:
+            doc = _call(sess, "docker-user-lock", [], json.dumps({"contract": 1, "enabled": False},
+                                                                 separators=(",", ":")).encode("ascii"))
+        except flow.NodeError as err:
+            if err.ncode == "E_NODE_OLD":
+                raise flow.NodeError("E_DOCKER_LOCK_OLD")
+            raise
+        finally:
+            sess.close()
+        if not doc["ok"]:
+            raise flow._agent_fail(doc)
+        store.update_node(n["id"], docker_user_lock=False, docker_user_ports=[], docker_user_ips=None)
+        removed = int(doc.get("removed") or 0)
+        flow.log("docker-user", node=n["id"], enabled="false", removed=removed)
+        return {"node": n["id"], "enabled": False, "ports": [], "v4": [], "v6": [],
+                "applied_v4": 0, "applied_v6": 0, "removed": removed}
+    v4, v6 = parse_gw_ips(gw_ips) if gw_ips is not None else gw_ips_default()
+    if not v4 and not v6:
+        raise flow.NodeError("E_NO_GW_IPS", {})
+    ports = node_udp_ports(n)
+    sess = flow.kaskad_session(n)
+    try:
+        if not ports:
+            try:
+                info_doc = flow.agent_call(sess, "info")
+                facts = result.info(info_doc) if info_doc.get("ok") else None
+            except (sshc.SshError, flow.NodeError):
+                facts = None
+            ports = node_udp_ports(n, facts)
+        if not ports:
+            raise flow.NodeError("E_NO_UDP_PORTS", {})
+        has_v6_exits = any(isinstance(e, dict) and e.get("family") == 6 for e in (n.get("exits") or []))
+        req_doc = {"contract": 1, "enabled": True, "ports": ports, "allow_v4": v4, "allow_v6": v6,
+                   "lock_v6_empty": (not v6) and (not has_v6_exits)}
+        try:
+            doc = _call(sess, "docker-user-lock", [], json.dumps(req_doc, separators=(",", ":")).encode("ascii"))
+        except flow.NodeError as err:
+            if err.ncode == "E_NODE_OLD":
+                raise flow.NodeError("E_DOCKER_LOCK_OLD")
+            raise
+    finally:
+        sess.close()
+    if not doc["ok"]:
+        raise flow._agent_fail(doc)
+    store.update_node(n["id"], docker_user_lock=True, docker_user_ports=ports,
+                      docker_user_ips={"v4": v4, "v6": v6})
+    applied_v4 = int(doc.get("applied_v4") or 0)
+    applied_v6 = int(doc.get("applied_v6") or 0)
+    removed = int(doc.get("removed") or 0)
+    flow.log("docker-user", node=n["id"], enabled="true", v4=len(v4), v6=len(v6), ports=len(ports))
+    return {"node": n["id"], "enabled": True, "ports": ports, "v4": v4, "v6": v6,
+            "applied_v4": applied_v4, "applied_v6": applied_v6, "removed": removed}
+
+
+def set_docker_user_lock(node_id, enabled, gw_ips=None):
+    """[q41] Enable or disable opt-in DOCKER-USER UDP port protection on exit node ``node_id``."""
+    if not isinstance(enabled, bool):
+        raise KaskadError(tr("gw_nodes.err.bad_bool"), code=USAGE)
+    n = store.must(store.load(), node_id)
+    _ready(n)
+    with store.node_op(n["id"], _busy):
+        return _apply_docker_user(n, enabled, gw_ips=gw_ips)
+
+
+def sync_docker_user(node_id, gw_ips=None):
+    """[q41] Sync DOCKER-USER rules on exit node ``node_id`` to its current ``docker_user_lock`` state and ``gw_ips``."""
+    n = store.must(store.load(), node_id)
+    _ready(n)
+    enabled = n.get("docker_user_lock") is True
+    with store.node_op(n["id"], _busy):
+        return _apply_docker_user(n, enabled, gw_ips=gw_ips)
+
+
+def sync_all_docker_user(gw_ips):
+    """[q41] Reusable Wave 2 2Г Auto-Migration API: update DOCKER-USER allowlists across all opted-in exit nodes
+    after the RU gateway IP changes. Skips disabled/unmanaged/busy nodes; continues past per-node failures."""
+    v4, v6 = parse_gw_ips(gw_ips)
+    if not v4 and not v6:
+        raise flow.NodeError("E_NO_GW_IPS", {})
+    if not store.exists():
+        return {"ok": True, "synced": [], "skipped": [], "failed": []}
+    synced, skipped, failed = [], [], []
+    norm_ips = {"v4": v4, "v6": v6}
+    for n in store.load()["nodes"]:
+        nid, host = n["id"], n.get("host")
+        if n.get("docker_user_lock") is not True:
+            skipped.append({"id": nid, "host": host, "reason": "disabled"})
+            continue
+        if n.get("state") in flow.RUNNING:
+            skipped.append({"id": nid, "host": host, "reason": "busy"})
+            continue
+        if n.get("state") in ("refused", "failed") or not n.get("bound"):
+            skipped.append({"id": nid, "host": host, "reason": "not_ready"})
+            continue
+        if not managed(n):
+            skipped.append({"id": nid, "host": host, "reason": "unmanaged"})
+            continue
+        try:
+            res = sync_docker_user(nid, norm_ips)
+            synced.append(res)
+        except (flow.NodeError, sshc.SshError, KaskadError) as err:
+            failed.append({"id": nid, "host": host,
+                           "code": getattr(err, "ncode", None) or getattr(err, "code", "E_INTERNAL"),
+                           "error": str(err)})
+    return {"ok": not failed, "synced": synced, "skipped": skipped, "failed": failed}

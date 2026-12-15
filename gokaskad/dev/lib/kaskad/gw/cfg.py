@@ -643,7 +643,7 @@ def _sub_at(tpls, lv, o):
         t = tpls.get(tid) if tid else None
         secs = t.get("sections") if isinstance(t, dict) else None
         return "tpl", (secs.get("sub") if isinstance(secs, dict) else None), tid
-    if "own" in s and lv == "user":
+    if "own" in s and lv in ("user", "ugroup", "device"):
         return "own", s.get("own"), None
     return None
 
@@ -1258,12 +1258,11 @@ def _later(field):
 
 
 def later(level, section, value=None, unlink=False):
-    """A write the levels do not have in this release (Сн7): ``sub`` of a group of users or a device — its own recipe
-    (``value``) or «Отвязать» (``unlink``) — 400 ``field`` «в следующих выпусках». By the level and the section alone,
-    so ``ops.cfg_set``/``template_unlink`` ask it before the lock of the state: the refusal at once, not after the
-    wait for a write or a restart that holds the state (стенд T-3316: 10 с). -> the error to raise or None."""
-    if section == "sub" and level != "user" and (unlink or value is not None):
-        return _later("section" if unlink else "value")
+    """A write the levels do not have in this release: ``sub`` template ``unlink`` of a group or device — 400 ``field``
+    «в следующих выпусках» (own recipes via ``value`` are supported at all levels, Сн7). Checked before the state lock
+    (стенд T-3316). -> the error to raise or None."""
+    if section == "sub" and level != "user" and unlink:
+        return _later("section")
     return None
 
 
@@ -1463,7 +1462,7 @@ def put(st, level, ref, section, value=None, tpl=None, inherit=False, pool=None,
         if not isinstance(value, dict) or sorted(value) != ["own"]:
             raise pops.bad_field("value")
         from . import subrecipe
-        _cfg_set(obj, "sub", {"own": subrecipe.validate(value["own"], "user", st)})
+        _cfg_set(obj, "sub", {"own": subrecipe.validate(value["own"], level, st)})
     elif tpl is not None:
         _cfg_set(obj, "sub", {"tpl": _tpl_arg(st, tpl, "sub")})
     else:
@@ -1681,17 +1680,22 @@ def _sub_sigs(st):
         uid = user.get("id") if isinstance(user, dict) else None
         chain = _sub_chain("device", d, user, ug_of.get(uid) if uid else None)
         hit, _skip = _sub_field(tpls, chain, _rows_of)
-        acting = tuple((p["kind"], p["addr"]) for p in hit[3]["pairs"]) if hit is not None and hit[3] is not None \
+        acting = tuple((p["kind"], p["addr"], p.get("name")) for p in hit[3]["pairs"]) if hit is not None and hit[3] is not None \
             else None
         if uid not in titles:
             hit, _skip = _sub_field(tpls, chain[1:], _title_of)
             titles[uid] = hit[3]["title"] if hit is not None and hit[3] is not None else None
-        per_user.setdefault(uid or ("?", str(d.get("user"))), []).append((d["id"], acting, titles[uid]))
+        h_nm, _ = _sub_field(tpls, chain, lambda r: ("clean_names" in r) or ("prefix" in r))
+        h_am, _ = _sub_field(tpls, chain, lambda r: "addr_mode" in r)
+        opts = (bool(h_nm[3].get("clean_names")) if h_nm and h_nm[3] else False,
+                h_nm[3].get("prefix") if h_nm and h_nm[3] else None,
+                h_am[3]["addr_mode"] if h_am and h_am[3] else None)
+        per_user.setdefault(uid or ("?", str(d.get("user"))), []).append((d["id"], acting, titles[uid], opts))
     out = {}
     for items in per_user.values():
-        mode = any(r for _did, r, _t in items)
-        for did, r, t in items:
-            out[did] = (mode, r if mode else None, t)
+        mode = any(r for _did, r, _t, _o in items)
+        for did, r, t, o in items:
+            out[did] = (mode, r if mode else None, t, o)
     return out
 
 

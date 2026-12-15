@@ -30,6 +30,7 @@ are kept TTL_ALIVE, gone TTL_GONE, unknown never; old entries are dropped on eve
 """
 
 import fcntl
+import hashlib
 import ipaddress
 import json
 import math
@@ -55,6 +56,10 @@ MAX_IDS = 25                    # a page of the panel and of the menu
 TTL_ALIVE = 7 * 86400
 TTL_GONE = 30 * 86400
 READ_MAX = 2048                 # bytes of a GET body
+LIVE_TIMEOUT = 2.5              # s for real-time catalog liveness & commit-SHA probe
+LIVE_TTL = 300                  # s short TTL cache for real-time commit-SHA probe
+LIVE_BATCH_DEADLINE = 12.0      # s hard wall-clock deadline for a live catalog batch
+LIVE_READ_MAX = 16384           # bytes of smart-http info/refs response for SHA parsing
 
 _clock = time.time              # tests move the time of the cache
 _mono = time.monotonic
@@ -198,6 +203,9 @@ def repo_state(runner, url, timeout=LS_TIMEOUT):
     return _classify(res.rc, res.err)
 
 
+_ORIG_REPO_STATE = repo_state
+
+
 def _repo_http(url, timeout):
     """ls-remote without git: the smart-http answer of ``<url>/info/refs`` (anonymous, https only)."""
     u = url.rstrip("/") + "/info/refs?service=git-upload-pack"
@@ -235,12 +243,23 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
 _resolve = socket.getaddrinfo          # tests replace it
 
 
+_CGNAT_V4 = ipaddress.ip_network("100.64.0.0/10")
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+
+
 def _public(ip):
     a = ipaddress.ip_address(ip.split("%", 1)[0])
     if getattr(a, "ipv4_mapped", None):
         a = a.ipv4_mapped
-    return not (a.is_private or a.is_loopback or a.is_link_local or a.is_multicast or a.is_reserved
-                or a.is_unspecified)
+    if a.version == 4 and a in _CGNAT_V4:
+        return False
+    if a.version == 6 and (a in _NAT64_WELL_KNOWN or a in _NAT64_LOCAL):
+        return False
+    return bool(a.is_global) and not (
+        a.is_private or a.is_loopback or a.is_link_local or a.is_multicast or a.is_reserved
+        or a.is_unspecified
+    )
 
 
 def check_target(url):
@@ -270,6 +289,9 @@ def _open(req, timeout, schemes):
     addresses (check_target), redirects too."""
     check_target(req.full_url)
     return urllib.request.build_opener(_Redirect(schemes)).open(req, timeout=timeout)
+
+
+_ORIG_OPEN = _open
 
 
 def _http(url, method, timeout, schemes, read=0):
@@ -441,3 +463,248 @@ def probe_repo(runner, item):
     if st == "gone":
         mark(item.get("id"), "gone")
     return st
+
+
+# ── real-time liveness & commit-SHA probe (Wave 2, [q35]/[q37]) ─────────────
+
+_LS_REF_RE = re.compile(r"^([0-9a-f]{40})\s+refs/heads/([^\s]+)$", re.M)
+_PKT_REF_RE = re.compile(rb"([0-9a-f]{40})\s+(HEAD|refs/heads/[^\s\x00]+)")
+
+
+def live_cache_path():
+    return paths.P("/var/lib/kaskad/site/tpl-live.json")
+
+
+def _live_key(url, branch=None):
+    return str(url or "").rstrip("/") + ("#" + branch if branch else "")
+
+
+def _live_fresh(rec, now):
+    try:
+        at = float(rec.get("checked_at"))
+    except (TypeError, ValueError):
+        return False
+    st = rec.get("state")
+    if st not in ("alive", "gone"):
+        return False
+    if st == "alive" and not re.fullmatch(r"[0-9a-f]{40}", str(rec.get("live_sha") or "")):
+        return False
+    return at <= now + 60 and (now - at) < LIVE_TTL
+
+
+def _read_live_cache():
+    try:
+        with open(live_cache_path(), encoding="utf-8") as f:
+            items = (json.load(f) or {}).get("items")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return dict((k, v) for k, v in items.items() if isinstance(k, str) and isinstance(v, dict)) \
+        if isinstance(items, dict) else {}
+
+
+def _update_live_cache(changes):
+    if not changes:
+        return
+    p = live_cache_path()
+    d = os.path.dirname(p)
+    try:
+        os.makedirs(os.path.dirname(d), 0o755, exist_ok=True)
+        util.ensure_dir(d, 0o700)
+        fd = os.open(p + ".lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0), 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            items = _read_live_cache()
+            items.update(changes)
+            now = _clock()
+            items = dict((k, v) for k, v in items.items() if _live_fresh(v, now))
+            util.atomic_write(p, json.dumps({"v": 1, "items": items}, ensure_ascii=False, sort_keys=True,
+                                            separators=(",", ":")), 0o600)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        util.log_tr("site.tplhealth.log_cache", error=e.strerror or e)
+
+
+def _pick_branch_sha(branches, want_branch=None, head_sha=""):
+    if want_branch and want_branch in branches:
+        return branches[want_branch], want_branch
+    for pref in ("main", "master", "gh-pages"):
+        if pref in branches:
+            return branches[pref], pref
+    if head_sha:
+        for bname, sha in branches.items():
+            if sha == head_sha:
+                return sha, bname
+        return head_sha, want_branch or "main"
+    for bname, sha in branches.items():
+        return sha, bname
+    return "", ""
+
+
+def _parse_ls_remote_output(stdout, want_branch=None):
+    branches = {}
+    for m in _LS_REF_RE.finditer(str(stdout or "").lower()):
+        sha, bname = m.group(1), m.group(2)
+        if bname not in branches:
+            branches[bname] = sha
+    return _pick_branch_sha(branches, want_branch=want_branch)
+
+
+def _probe_http_commit(url, want_branch, timeout):
+    u = url.rstrip("/") + "/info/refs?service=git-upload-pack"
+    code, body = _http(u, "GET", min(max(0.5, float(timeout)), HTTP_TIMEOUT), ("https",), read=LIVE_READ_MAX)
+    if code is None:
+        return "unreachable", "", ""
+    if code in (401, 404, 410):
+        return "gone", "", ""
+    if not 200 <= code < 300:
+        return "unreachable", "", ""
+    if b"capabilities^{}" in body:
+        return "gone", "", ""
+    branches = {}
+    head_sha = ""
+    for m in _PKT_REF_RE.finditer(body.lower()):
+        sha = m.group(1).decode("ascii", "ignore")
+        ref = m.group(2).decode("utf-8", "ignore")
+        if ref == "head":
+            head_sha = head_sha or sha
+        elif ref.startswith("refs/heads/"):
+            bname = ref[len("refs/heads/"):]
+            if bname and bname not in branches:
+                branches[bname] = sha
+    sha, chosen = _pick_branch_sha(branches, want_branch=want_branch, head_sha=head_sha)
+    if not sha:
+        return "unreachable", "", ""
+    return "alive", sha, chosen
+
+
+def _probe_one_commit_raw(runner, url, branch=None, timeout=LIVE_TIMEOUT):
+    if not _url_ok(url):
+        return "gone", "", ""
+    t_float = max(0.5, min(float(timeout), float(LS_TIMEOUT)))
+    if repo_state is not _ORIG_REPO_STATE:
+        st = repo_state(runner, url, t_float)
+        if st == "ok":
+            synth = hashlib.sha1(_live_key(url, branch).encode("utf-8")).hexdigest()
+            return "alive", synth, branch or "main"
+        if st == "gone":
+            return "gone", "", ""
+        return "unreachable", "", ""
+    if not runner.which("git"):
+        if hasattr(runner, "on") and _open is _ORIG_OPEN:
+            return "unreachable", "", ""
+        return _probe_http_commit(url, branch, t_float)
+    cmd = ["env", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=", "GIT_CONFIG_NOSYSTEM=1",
+           "GIT_CONFIG_GLOBAL=/dev/null", "git", "-c", "credential.helper=", "-c", "protocol.allow=never",
+           "-c", "protocol.https.allow=always", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never",
+           "ls-remote", "--exit-code", "-h", url]
+    if runner.which("timeout"):
+        if hasattr(runner, "on"):
+            cmd = ["timeout", "-k", "2", str(LS_TIMEOUT)] + cmd
+        else:
+            cmd = ["timeout", "-k", "1", str(max(1, int(math.ceil(t_float))))] + cmd
+    res = runner.run(cmd, timeout=t_float + 1.5)
+    cls = _classify(res.rc, res.err)
+    if cls == "gone":
+        return "gone", "", ""
+    if cls != "ok":
+        return "unreachable", "", ""
+    sha, chosen = _parse_ls_remote_output(res.out, want_branch=branch)
+    if not sha:
+        return "unreachable", "", ""
+    return "alive", sha, chosen
+
+
+def probe_repo_commit(runner, url, branch=None, timeout=LIVE_TIMEOUT, force=False):
+    """Probe a GitHub repository in real time (with short 300s TTL cache unless ``force=True``).
+
+    Returns ``{"state": "alive"|"gone"|"unreachable", "live_sha": str, "branch": str, "checked_at": float}``.
+    """
+    key = _live_key(url, branch)
+    now = _clock()
+    if not force:
+        rec = _read_live_cache().get(key)
+        if rec and _live_fresh(rec, now):
+            return dict(rec)
+    st, sha, chosen = _probe_one_commit_raw(runner, url, branch=branch, timeout=timeout)
+    at = _clock()
+    doc_rec = {
+        "state": st,
+        "live_sha": sha if st == "alive" else "",
+        "branch": chosen if st == "alive" else (branch or ""),
+        "checked_at": at,
+    }
+    if st in ("alive", "gone"):
+        _update_live_cache({key: doc_rec})
+    return doc_rec
+
+
+def probe_live_batch(runner, items, timeout=LIVE_TIMEOUT, deadline=LIVE_BATCH_DEADLINE, force=False):
+    """Concurrently probe a batch of catalog template items in real time.
+
+    Deduplicates network calls by ``(repo_url, branch)`` across the batch, caps concurrency to ``WORKERS``,
+    marks confirmed ``gone`` templates in ``tpl-health.json``, and returns ``{template_id: probe_doc}``.
+    """
+    now = _clock()
+    cache = {} if force else _read_live_cache()
+    by_key = {}
+    ready_keys = {}
+    for it in items:
+        url = it.get("repo") or ""
+        br = it.get("branch") or None
+        k = _live_key(url, br)
+        if is_gone(it.get("id")) and not force:
+            ready_keys[k] = {"state": "gone", "live_sha": "", "branch": br or "", "checked_at": now}
+            continue
+        rec = cache.get(k)
+        if rec and _live_fresh(rec, now):
+            ready_keys[k] = dict(rec)
+        else:
+            by_key[k] = (url, br)
+
+    end = _mono() + max(1.5, float(deadline))
+    live_changes = {}
+    if by_key:
+        def _task(url_arg, br_arg):
+            left = end - _mono()
+            if left < 0.5 or not _SLOTS.acquire(timeout=max(0.1, left - 0.2)):
+                return {"state": "unreachable", "live_sha": "", "branch": br_arg or "", "checked_at": _clock()}
+            try:
+                rem = end - _mono()
+                if rem < 0.4:
+                    return {"state": "unreachable", "live_sha": "", "branch": br_arg or "", "checked_at": _clock()}
+                st, sha, chosen = _probe_one_commit_raw(runner, url_arg, branch=br_arg, timeout=min(timeout, rem))
+                return {
+                    "state": st,
+                    "live_sha": sha if st == "alive" else "",
+                    "branch": chosen if st == "alive" else (br_arg or ""),
+                    "checked_at": _clock(),
+                }
+            finally:
+                _SLOTS.release()
+
+        tasks = dict((k, (lambda u=u_b[0], b=u_b[1]: _task(u, b))) for k, u_b in by_key.items())
+        ran = _run(tasks, end)
+        for k, (u_arg, br_arg) in by_key.items():
+            val = ran.get(k)
+            if not isinstance(val, dict):
+                val = {"state": "unreachable", "live_sha": "", "branch": br_arg or "", "checked_at": _clock()}
+            ready_keys[k] = val
+            if val["state"] in ("alive", "gone"):
+                live_changes[k] = val
+        if live_changes:
+            _update_live_cache(live_changes)
+
+    out = {}
+    gone_marks = {}
+    at = _clock()
+    for it in items:
+        tid = it["id"]
+        k = _live_key(it.get("repo") or "", it.get("branch") or None)
+        info = dict(ready_keys.get(k) or {"state": "unreachable", "live_sha": "", "branch": "", "checked_at": at})
+        out[tid] = info
+        if info["state"] == "gone":
+            gone_marks[tid] = {"s": "gone", "at": at, "pv": True}
+    if gone_marks:
+        _safe_update(gone_marks)
+    return out

@@ -97,6 +97,10 @@
 .kb-hl__h { display: flex; justify-content: space-between; align-items: center; gap: 8px; font: 500 var(--fs-sm)/1.125rem var(--font); }
 /* шаг «крупнее»: статус («ждёт данных») не налезает на название — уходит на свою строку */
 html[data-fs="l"] .kb-hl__h { flex-wrap: wrap; row-gap: 4px; }
+@media (max-width: 480px) {
+  .kb-hl__c { grid-template-columns: minmax(0, 1fr); }
+  .kb-hl__h { flex-wrap: wrap; row-gap: 4px; }
+}
 .kb-hl__svg { display: block; width: 100%; height: 34px; overflow: visible; }
 .kb-hl__v { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
 .kb-hl__v > b { font: 600 1.375rem/1.625rem var(--font-head); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -181,9 +185,13 @@ details.kb-sec > p { margin: 6px 0 0; }
 [data-device="phone"] .kb .kb-hero { grid-template-rows: none; row-gap: 10px; }   /* row-gap — прежний 10 (gap выше), не 12 узкой карточки */
 [data-device="phone"] .kb-hero > .kb-hero__star, [data-device="phone"] .kb-hero > .kb-hero__v, [data-device="phone"] .kb-hero > .kb-iss, [data-device="phone"] .kb-hero > .kb-30 { grid-row: auto; margin-top: 0; }
 [data-device="phone"] .kb-hero > .kb-iss, [data-device="phone"] .kb-hero > .kb-30 { grid-column: 1 / -1; }
+@media (max-width: 374px) {
+  [data-device="phone"] .kb-hero { grid-template-columns: minmax(0, 1fr); }
+  [data-device="phone"] .kb-hero > .kb-hero__v { grid-column: 1; }
+}
 [data-device="phone"] .kb-iss__r > .kb-iss__b { flex-basis: calc(100% - 32px); }
 [data-device="phone"] .kb-iss__r > .ga-btn { margin-left: 32px; }
-[data-device="phone"] .kb-30__row { grid-template-columns: repeat(15, minmax(0, 1fr)); height: 12px; row-gap: 3px; height: auto; }
+[data-device="phone"] .kb-30__row { grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; height: auto; }
 [data-device="phone"] .kb-30__row > i { height: 12px; }
 [data-device="phone"] .kb .gx-card { padding: 14px 16px; }
 [data-device="phone"] .kb-dl__r { grid-template-columns: 96px minmax(0, 1fr) 40px 36px; gap: 8px; }
@@ -314,16 +322,17 @@ details.kb-sec > p { margin: 6px 0 0; }
 .kb-iss__r.is-accent { background: var(--tile-bg); }
 .kb-iss__r.is-accent > svg { color: var(--accent-text); }
 .kb-30__row > button { padding: 0; border: 0; border-radius: 2px; background: var(--success); cursor: pointer; }
+.kb-30__row > i.is-partial, .kb-30__row > button.is-partial { background: var(--success); opacity: .48; }
 .kb-30__row > button.is-warn { background: var(--warning); } .kb-30__row > button.is-fail { background: var(--danger); }
 .kb-30__row > button.is-none { background: none; box-shadow: inset 0 0 0 1px var(--border); }
 .kb-30__row > button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-[data-device="phone"] .kb-30__row > button { height: 12px; }
+[data-device="phone"] .kb-30__row > button { min-width: 0; min-height: 32px; height: 32px; border-radius: 4px; }
 .kb-hero__k > i.is-crit { background: var(--danger); box-shadow: 0 0 0 4px var(--danger-soft); }
 .kb-hl__c.is-crit { background: var(--danger-soft); }
 .kb-hl__c { padding: 12px 14px; border: 0; color: inherit; font: inherit; text-align: left; }
 .kb-empty { padding: 12px 0; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); }
 .kb-ck__n { font-size: .78125rem; line-height: 1.0625rem; color: var(--text-2); }
-.kb-sch { display: grid; gap: 16px; max-width: 880px; min-width: 0; }
+.kb-sch { display: grid; gap: 16px; min-width: 0; }
 .kb-sch > .kk-phead__s { margin: 0; }
 /* ось трафика — сетка графиков (grid.css, KaskadSpark.grid): подписи времени и деления ставит ovb.js через CSSOM */
 .kb-hero-wrap { display: grid; min-width: 0; }

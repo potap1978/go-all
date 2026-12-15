@@ -65,7 +65,8 @@ async function size(w, h, phone) {
 }
 // открыть вкладку и раскрыть карточку группы gid (карточки по умолчанию свёрнуты)
 async function open(qs, hash, gid) {
-  await cdp("Page.navigate", { url: "about:blank" }); await sleep(80);
+  await cdp("Page.navigate", { url: "about:blank" });
+  await until(`location.href === "about:blank" && document.readyState === "complete"`);
   await cdp("Page.navigate", { url: `${BASE}/index.html?mock=1&still=1${qs || ""}#${hash}` });
   await until(`!!window.KASKAD_MOCK && !!window.KaskadPanel`, 20000);
   await until(`!!${CARD(gid)}`, 20000);
@@ -368,6 +369,61 @@ out.bar390.closed = await js(BAR("g-d0d0d0"));
 out.bar390.lines = await js(IMPACT("g-d0d0d0"));                 // ждёт строк «Что изменится»
 out.bar390.open = await js(BAR("g-d0d0d0"));
 await shot("bar-390");
+// A list of two nodes passed as one argument to append() becomes "[object HTMLDivElement]" on phones.
+step("rules390");
+await cdp("Page.navigate", { url: "about:blank" });
+  await until(`location.href === "about:blank" && document.readyState === "complete"`);
+await cdp("Page.navigate", { url: `${BASE}/index.html?mock=1&still=1#rules?tab=rules-lists` });
+await until('!!document.querySelector("#rlAddRuleBtn")', 15000);
+await js('document.querySelector("#rlAddRuleBtn").click()');
+await until('!!document.querySelector("[data-rule-preset]")');
+out.rules390 = await js(`({ invalid: document.body.innerText.includes("[object HTML"),
+  presets: Array.from(document.querySelectorAll("[data-rule-preset]"), n => n.dataset.rulePreset),
+  overflow: document.documentElement.scrollWidth > innerWidth + 1 })`);
+// Check both CSS visibility and the actual wording when changing layout on the same page.
+step("siteDescriptions");
+await cdp("Page.navigate", { url: "about:blank" });
+  await until(`location.href === "about:blank" && document.readyState === "complete"`);
+await cdp("Page.navigate", { url: `${BASE}/index.html?mock=1&still=1#settings?tab=site` });
+out.siteDescriptions = [];
+for (const width of [390, 820, 1024, 1440]) {
+  await size(width, 940, width === 390);
+  await until('!!document.querySelector(".sg-desc-short")');
+  await sleep(240);
+  out.siteDescriptions.push(await js(`({
+    visible: [...document.querySelectorAll(".sg-desc-full")].map(n => {
+      const visible = [...n.parentElement.querySelectorAll(".sg-desc-full,.sg-desc-short")].filter(e => e.getClientRects().length);
+      return visible.map(e => e.classList.contains("sg-desc-short") ? "short" : "full");
+    }).filter(a => a.length),
+    brief: window.KaskadPanel.t("site.lead") === window.KASKAD_I18N["site.lead.brief"]
+  })`));
+}
+step("forwardColumns");
+await cdp("Page.navigate", { url: "about:blank" });
+  await until(`location.href === "about:blank" && document.readyState === "complete"`);
+await cdp("Page.navigate", { url: `${BASE}/index.html?mock=1&still=1&fw=long#forwards` });
+const fwReady = '!!document.querySelector(".gx-xt--grid .gx-tbl__r")';
+const columns = () => js(`(() => {
+  const table = document.querySelector(".gx-xt--grid");
+  const row = table.querySelector(".gx-tbl__r");
+  const tracks = n => getComputedStyle(table.querySelector(n)).gridTemplateColumns;
+  return {
+    collapsed: [...table.querySelectorAll('button.gx-xt__hc[aria-expanded="false"]')].map(n => n.dataset.ck),
+    aligned: tracks(".gx-xt__h") === tracks(".gx-tbl__g"),
+    hidden: row.querySelectorAll(".gx-xt__c--cc").length,
+    actions: row.querySelectorAll("button").length,
+    dest: row.querySelector('[data-ck="dest"]').getBoundingClientRect().width
+  };
+})()`);
+const toggleFw = () => js('document.querySelectorAll(".gx-xt--grid button.gx-xt__hc").forEach(b => b.click())');
+await until(fwReady); await sleep(220);
+out.forwardColumns = [await columns()];
+await toggleFw(); await sleep(160); out.forwardColumns.push(await columns());
+await cdp("Page.reload"); await sleep(330); await until(fwReady); await sleep(200);
+out.forwardColumns.push(await columns());
+await toggleFw(); await sleep(180); out.forwardColumns.push(await columns());
+await size(1100, 900, false); await sleep(380);
+out.forwardNarrow = await columns();
 out.errors = ERR;
 console.log(JSON.stringify(out));
 process.exit(0);

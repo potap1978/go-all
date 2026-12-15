@@ -102,5 +102,10 @@
  "gw_in_vless.err.vk_cli": "Выберите другой сайт: kaskadctl gw vless masks --check — список, kaskadctl gw vless mask auto — подобрать автоматически.",
  "gw_in_vless.vk.warn": "Сайт маскировки {site} — из группы ВК. «Защита от сканеров» goInstaller закрывает узлу связь с сетями ВК: когда она включена, VLESS Reality с этой маской не работает. Сайты ВК для маскировки больше не предлагаем — смените сайт маскировки.",
  "gw_in_vless.vk.fix_cli": "Сменить: kaskadctl gw vless masks --check — список, затем kaskadctl gw vless mask <сайт> (ссылки VLESS устройствам нужно будет выдать заново).",
- "gw_in_vless.log.vk_update": "VLESS: сайт маскировки {site} — из группы ВК; с «Защитой от сканеров» goInstaller Reality с ним не работает. Узел не переключён — смените сайт сами: «Маскировка VLESS» в панели или меню SSH, kaskadctl gw vless mask <сайт>"
+ "gw_in_vless.log.vk_update": "VLESS: сайт маскировки {site} — из группы ВК; с «Защитой от сканеров» goInstaller Reality с ним не работает. Узел не переключён — смените сайт сами: «Маскировка VLESS» в панели или меню SSH, kaskadctl gw vless mask <сайт>",
+ "gw_in_vless.err.bad_fp": "Отпечаток VLESS «{value}» не поддерживается. Доступны: {values}.",
+ "gw_in_vless.err.bad_alpn": "ALPN VLESS «{value}» не поддерживается. Доступны: {values}.",
+ "gw_in_vless.err.no_option": "Укажите параметр VLESS для изменения: fp или alpn.",
+ "gw_in_vless.option_changed": "Параметры VLESS обновлены ({changes}).",
+ "gw_in_vless.log.option": "VLESS: параметры обновлены ({changes})"
 }

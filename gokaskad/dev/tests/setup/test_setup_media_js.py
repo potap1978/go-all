@@ -519,7 +519,7 @@ class VidAskTest(unittest.TestCase):
         js = read("setup.js")
         parts = [jsparts.const(js, n) for n in ("VID", "VID_EVERY", "VID_PICS", "vidDur")] + \
             [jsparts.function(js, n) for n in ("vidAsk", "vidPic", "videoPlaques")]
-        p = subprocess.run(["node", "-e", NODE_ASK % "\n".join(parts)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        p = subprocess.run(["node", "--input-type=module", "-e", NODE_ASK % "\n".join(parts)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True, timeout=60)
         if p.returncode != 0:
             raise AssertionError(p.stderr)

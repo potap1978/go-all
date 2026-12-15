@@ -81,8 +81,12 @@ class Base(ProxyCase):
 
     def pok(self, method, path, body):
         """A write over the listener of nginx (the domain) with the admin's session."""
+        previous = len(self.done)
         r = self.pcall(method, path, body, cookie=self.tok)
         self.assertEqual(r.status, 200, "%s %s -> %r" % (method, path, r))
+        # The client can read the complete body before the handler records _send.
+        # Repeated writes to the same path must wait for their own dispatch.
+        self.assertTrue(self.wait(lambda: len(self.done) > previous and self.done[-1][0] == path), path)
         return r.json()
 
     def perr(self, status, method, path, body):

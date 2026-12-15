@@ -66,7 +66,8 @@ MUST = [
     ("POST", r"^/api/gw/templates/.*/issue$"), ("PUT", r"^/api/gw/route$"), ("PUT", r"^/api/gw/policy$"),
     ("POST", r"^/api/gw/policy/reset$"), ("POST", r"^/api/gw/groups$"), ("DELETE", r"^/api/gw/groups/"),
     ("POST", r"^/api/gw/groups/.*/regroup$"), ("POST", r"^/api/gw/exits$"), ("DELETE", r"^/api/gw/exits/"),
-    ("PUT", r"^/api/gw/exits/\(\?P<id>"), ("POST", r"^/api/gw/exits/.*/(manual|country|enabled|move)$"),
+    ("PUT", r"^/api/gw/exits/\(\?P<id>"), ("PUT", r"^/api/gw/exits/.*/edit$"),
+    ("POST", r"^/api/gw/exits/.*/(manual|country|enabled|move)$"),
     ("POST", r"^/api/gw/exit-subs$"), ("DELETE", r"^/api/gw/exit-subs/"), ("POST", r"^/api/scheme/apply$"),
     ("PUT", r"^/api/rules/(profile|blocks|consent|ru-via)$"), ("POST", r"^/api/rules/update$"),
     ("POST", r"^/api/bot/proxy$"),
@@ -79,6 +80,21 @@ MUST = [
     ("POST", r"^/api/gw/exit-subs/(refresh|.*/refresh|.*/restore)$"), ("PUT", r"^/api/gw/exit-subs/"),
     ("PUT", r"^/api/gw/cfg/"), ("POST", r"^/api/gw/cfg/.*/unlink$"), ("PUT", r"^/api/gw/groups/"),
     ("POST", r"^/api/gw/groups/.*/layout$"),    # 3.3.7.21 «Расстановка выходов»: the tiers of the group, then the apply
+    # 3.4 Wave 2 (2A & 2C): priority rules, custom lists, DoH/DoT, and user quota/limit writes apply nftables/xray after answer
+    ("PUT", r"^/api/rules/(priority|order|doh)$"),
+    ("POST", r"^/api/rules/priority/items$"),
+    ("PUT", r"^/api/rules/priority/items(/|$)"),
+    ("DELETE", r"^/api/rules/priority/items(/|$)"),
+    ("POST", r"^/api/rules/(custom-lists|lists)(/.*/refresh|$)"),
+    ("PUT", r"^/api/rules/(custom-lists|lists)(/|$)"),
+    ("DELETE", r"^/api/rules/(custom-lists|lists)(/|$)"),
+    ("POST", r"^/api/gw/limits/evaluate$"),
+    ("PUT", r"^/api/gw/(limits/.*|users/.*/limits|devices/.*/limits)$"),
+    ("POST", r"^/api/gw/(limits/.*/(reset|extend)|users/.*/limits/(reset|extend))$"),
+    ("PUT", r"^/api/v1/users/.*/limits$"),
+    ("POST", r"^/api/v1/users/.*/(reset|reset-quota|extend)$"),
+    ("POST", r"^/api/gw/users/.*/hwid-(reset|unbind)$"),
+    ("POST", r"^/api/gw/exits/probe-targets$"),
 ]
 # the writes whose answer reads what xray runs after the apply (front.xray_fronts, xray.applied_ok, «restarted»):
 # the restart stays inside the request — a deferred one would read the old file and undo TLS, or lose the refusal
@@ -93,12 +109,13 @@ KEEP = [
     ("PUT", r"^/api/gw/vless/mask$"), ("PUT", r"^/api/gw/net/base$"), ("POST", r"^/api/gw/net/undo$"),
     ("POST", r"^/api/gw/mtu$"), ("POST", r"^/api/gw/awg/(engine|import)$"), ("POST", r"^/api/backup/(import|undo)$"),
     ("DELETE", r"^/api/site/domain$"), ("POST", r"^/api/setup/(step/|finish$)"),
+    ("POST", r"^/api/gw/xray/(update|rollback)$"),
 ]
 # the writes that never apply the gateway (``applies`` finds no apply in them — checked below): sign-in, the panel
 # itself, names, previews, checks, speed tests, the bot and MCP keys, the health of the node, the wizard's own pages
 NONE = [
     ("POST", r"^/api/(login|logout|lang|events/clear)$"), ("PUT", r"^/api/(appearance|intro|notify|settings/time)$"),
-    ("POST", r"^/api/forwards$"), ("DELETE", r"^/api/forwards/"), ("PUT", r"^/api/forwards/.*/name$"),
+    ("POST", r"^/api/forwards$"), ("DELETE", r"^/api/forwards/"), ("PUT", r"^/api/forwards/"),
     ("PUT", r"^/api/gw/addresses/back$"), ("POST", r"^/api/gw/vless/masks/check$"),
     ("PUT", r"^/api/gw/inbounds/.*/label$"), ("POST", r"^/api/gw/inbounds/.*/settings/issue$"),
     ("POST", r"^/api/gw/exits/preview$"), ("POST", r"^/api/gw/exits/.*/speedtest$"),
@@ -109,7 +126,8 @@ NONE = [
     ("PUT", r"^/api/panel/(password|public|settings)$"), ("POST", r"^/api/panel/link$"),
     ("PUT", r"^/api/github$"), ("DELETE", r"^/api/github$"), ("POST", r"^/api/github/check$"),
     ("POST", r"^/p(/|\(|$)"), ("PUT", r"^/p(/|\(|$)"), ("DELETE", r"^/p(/|\(|$)"),
-    ("POST", r"^/api/gw/users/.*/(page|sub)$"), ("PUT", r"^/api/scheme/layout$"), ("POST", r"^/api/gw/trace$"),
+    ("POST", r"^/api/gw/users/.*/(page|sub)$"), ("POST", r"^/api/gw/devices/.*/sub$"),
+    ("PUT", r"^/api/scheme/layout$"), ("POST", r"^/api/gw/trace$"),
     ("POST", r"^/api/setup/(login|logout|move|lang|stage|ux/)"), ("POST", r"^/api/bot/(check|test)$"),
     ("POST", r"^/api/mcp/keys$"), ("DELETE", r"^/api/mcp/keys/"), ("POST", r"^/api/host/"), ("PUT", r"^/api/host/"),
     # NODE-W1: the window «Добавить ноду выхода» talks to its session process (the exits come into the pool later, from
@@ -120,6 +138,23 @@ NONE = [
     ("POST", r"^/api/gw/layouts$"), ("PUT", r"^/api/gw/layouts/"), ("DELETE", r"^/api/gw/layouts/"),
     # 3.3.7.26 (HUNT-security S-1): the button of the page of a one-time link spends it — a session, nothing applied
     ("POST", r"^/login$"), ("POST", r"^/api/setup/link$"),
+    # 3.4 Wave 2: dry-run, staging cleanup, webhooks, API tokens, SSH auto-migrate session, AI/OAuth/MCP endpoints
+    ("POST", r"^/api/rules/dry-run$"),
+    ("DELETE", r"^/api/site/staging$"),
+    ("POST", r"^/api/gw/webhooks(/|$)"), ("PUT", r"^/api/gw/webhooks/"), ("DELETE", r"^/api/gw/webhooks/"),
+    ("POST", r"^/api/gw/tokens$"), ("DELETE", r"^/api/gw/tokens/"),
+    ("POST", r"^/api/backup/ssh-migrate/(preflight|start|cancel|finalize)$"),
+    ("POST", r"^/api/v1/mcp$"),
+    ("POST", r"^/api/gw/exit-providers/(request|decision|session|watch|estimate|options|tickets|browser|aeza-key|billing|pilot|view)$"),
+    ("PATCH", r"^/api/gw/display-country$"), ("POST", r"^/api/gw/nodes/.*/ip-check$"),
+    # Telegram forwards authorised calls to the panel's own handlers. Those are classified separately above.
+    ("PATCH", r"^/p/k3-ai/panel/api/"),
+    ("PUT", r"^/api/gw/ai/config$"),
+    ("POST", r"^/api/gw/ai/(models|test|chat|confirm|rollback|transcribe|terminal|activity|memory/clear|reset|tokens|oauth/(start|complete|disconnect))$"),
+    ("POST", r"^/api/gw/xray/check$"),
+    ("PUT", r"^/api/gw/xray/prefs$"),                    # the weekly-check switch: a 0600 file, no apply
+    ("POST", r"^/api/gw/nodes/.*/heal-compat$"),
+    ("POST", r"^/api/(backup/ssh-migrate|migrate)/dns-check$"),
 ]
 
 
@@ -228,7 +263,7 @@ def reaches(fn, needle, depth=4, seen=None):
 # REV-3318-recheck-fix №4: the writes the walk must find reaching the script of the pool (MUST: the child gets the token)
 THROUGH_A_CHILD = [("POST", r"^/api/gw/exits$"), ("DELETE", r"^/api/gw/exits/"), ("POST", r"^/api/gw/exit-subs$"),
                    ("DELETE", r"^/api/gw/exit-subs/"), ("POST", r"^/api/gw/exits/.*/move$"),
-                   ("DELETE", r"^/api/gw/groups/")]
+                   ("PUT", r"^/api/gw/exits/.*/edit$"), ("DELETE", r"^/api/gw/groups/")]
 # …and the ones that reach it through a TABLE the walk cannot follow: (method, route, the function of the table that runs
 # the script) — they keep the restart inside the request (KEEP)
 THROUGH_A_TABLE = [("POST", r"^/api/backup/import$", "kaskad.backup", "_apply_exits"),
@@ -515,12 +550,15 @@ class ThroughTheDomainTest(ProxyCase):
         through the tunnel — the restart inside the request, nothing owed; ``restart`` False — live through the API
         of xray (``adu``): no restart at all, nothing owed."""
         before = self.restarts()
+        # A previous POST can have the same path. Wait for this dispatch to
+        # finish recording its counters even when the client has already read the answer.
+        previous = len(self.done)
         if tunnel:
             r = self.call(method, path, body, tunnel=True)
         else:
             r = self.pcall(method, path, body, cookie=self.tok)
         self.assertEqual(r.status, 200, "%s %s -> %r" % (method, path, r))
-        self.assertTrue(self.wait(lambda: self.done and self.done[-1][0] == path), path)
+        self.assertTrue(self.wait(lambda: len(self.done) > previous and self.done[-1][0] == path), path)
         if not restart:
             self.assertEqual((self.sent[-1], self.done[-1], self.restarts()), ((path, before), (path, 0), before))
             self.assertIsNone(xray.after_token())

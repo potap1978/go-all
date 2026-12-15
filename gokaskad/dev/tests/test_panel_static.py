@@ -32,13 +32,13 @@ def pages_files(suffix):
 
 
 def panel_code():
-    """The code of the panel (F0): kit.js, templates.js, app.js and the lazy sections pages/<id>.js."""
-    return ["kit.js", "templates.js", "app.js"] + [n for n in pages_files(".js") if "-i18n-" not in n]
+    """The code of the panel (F0): kit.js, templates.js, app.js, ai-popup.js and the lazy sections pages/<id>.js."""
+    return ["kit.js", "templates.js", "app.js", "ai-dictation.js", "ai-popup.js"] + [n for n in pages_files(".js") if "-i18n-" not in n]
 
 
 def panel_dicts():
-    """The Russian dictionaries of the panel's code: the core, Kit and the lazy sections."""
-    return ["i18n-ru.js", "kit-i18n-ru.js"] + pages_files("-i18n-ru.js")
+    """The Russian dictionaries of the panel's code: the core, Kit, AI Dock and the lazy sections."""
+    return ["i18n-ru.js", "kit-i18n-ru.js", "ai-popup-i18n-ru.js"] + pages_files("-i18n-ru.js")
 
 
 def sections_of(app):
@@ -72,14 +72,23 @@ def parse_index():
 
 
 class IndexHtmlTest(unittest.TestCase):
+    def test_splash_before_main_styles_and_scripts(self):
+        html = read("index.html")
+        self.assertLess(html.index('id="k3Splash"'), html.index('href="components.css'))
+        self.assertLess(html.index('id="k3Splash"'), html.index('src="app.js'))
+        for name in ("strizh-40b-motion.svg", "strizh-40b.svg"):
+            self.assertIn('src="%s?v=__KASKAD_V__"' % name, html)
+            self.assertTrue(os.path.isfile(os.path.join(STATIC, name)))
+        self.assertIn('repeatCount="indefinite"', read("strizh-40b-motion.svg"))
+        self.assertNotIn("<animate", read("strizh-40b.svg"))
+        self.assertIn('[data-motion="off"] #k3Splash', read("tokens.css"))
+
     def test_loads_only_its_own_files_with_the_version_placeholder(self):
         refs = []
         for tag, a in parse_index():
             if tag == "script" and a.get("src"):
                 refs.append(a["src"])
             if tag == "link" and a.get("href"):
-                if a["href"] == "data:,":                      # an empty icon: no request for /favicon.ico
-                    continue
                 refs.append(a["href"])
         self.assertTrue(refs)
         for ref in refs:
@@ -87,12 +96,12 @@ class IndexHtmlTest(unittest.TestCase):
             self.assertIsNotNone(m, "внешний или без версии: %r" % ref)
             self.assertTrue(os.path.isfile(os.path.join(STATIC, m.group(1))), "нет файла %s" % m.group(1))
         names = [re.match(r"^([^?]+)", r).group(1) for r in refs]
-        for need in ("boot.js", "styles.css", "icons.js", "i18n-ru.js", "app.js", "kit.js", "templates.js", "kit-i18n-ru.js"):
+        for need in ("favicon-32.png", "favicon.svg", "apple-touch-icon.png", "boot.js", "styles.css", "icons.js", "i18n-ru.js", "app.js", "kit.js", "templates.js", "kit-i18n-ru.js"):
             self.assertIn(need, names)
         # F0 (UX-FOUNDATION §3.3): русские словари → ux.js → kit.js → templates.js → app.js — по порядку (defer)
         order = [n for n in names if n.endswith(".js") and n != "boot.js"]
-        self.assertEqual(order, ["icons.js", "stream.js", "i18n-ru.js", "ux-i18n-ru.js", "kit-i18n-ru.js", "ux.js", "kit.js", "templates.js",
-                                 "find.js", "xt.js", "spark.js", "app.js"])   # find.js — модель поиска по панели (3.3.6), xt.js — строка списка с раскрытием (UI-4), spark.js — линия активности (UI-B)
+        self.assertEqual(order, ["icons.js", "stream.js", "i18n-ru.js", "ux-i18n-ru.js", "kit-i18n-ru.js", "ai-popup-i18n-ru.js",
+                                 "ux.js", "kit.js", "templates.js", "find.js", "xt.js", "spark.js", "app.js", "ai-dictation.js", "ai-popup.js"])   # find.js — модель поиска по панели (3.3.6), xt.js — строка списка с раскрытием (UI-4), spark.js — линия активности (UI-B), ai-popup.js — шторка ИИ-оператора (3.4)
         self.assertFalse([n for n in names if n.startswith("pages/")])     # разделы из pages/ app.js грузит сам
         self.assertNotIn("dev-mock.js", names)                  # данные для проверки подгружает app.js сам и только при ?mock=1
 
@@ -241,7 +250,18 @@ class I18nTest(unittest.TestCase):
         out.update("ovb.ln." + k for k in lk)
         out.update("ovb.lns." + k for k in ("stab", "loss", "crypto"))
         out.update("ovb.band.%d" % i for i in range(5))
-        out.update("ovb.dc." + k for k in ("green", "yellow", "red", "grey"))
+        out.update("ovb.dc." + k for k in ("green", "yellow", "red", "grey", "partial"))
+        commands = re.search(r"const COMMANDS = \{([^}]+)\}", read("ai-popup.js"))
+        self.assertIsNotNone(commands)
+        for cmd in re.findall(r'(\w+):\s*""', commands[1]):
+            out.add("aip.cmd." + cmd)
+            if cmd not in ("k3", "ssh", "terminal"):
+                out.add("aip.cmd." + cmd + "P")
+        out.update("aip.state." + k for k in ("error", "info", "ok", "pending", "start", "stopped"))
+        out.update("aip.pty." + k for k in ("confirm", "objective", "pass", "running", "thinking", "user"))
+        out.update("aip.pty.err." + k for k in ("budget", "busy", "changed", "disconnect", "input", "login",
+                                                "model", "overflow", "pin", "role", "timeout", "unavailable"))
+        out.update("aip." + k for k in ("stop", "stopOk", "revoke", "revokeOk", "undoOk"))
         out.update("ovb.m." + k for k in re.findall(r'\{ id: "(\w+)", chk:', ov))
         out.update("ovb.lv." + k for k in ("ok", "warn", "crit", "wait"))
         out.update("ovb.v." + k for k in ("ok", "warn", "bad", "wait", "off", "nohc"))    # verdictOf: состояние словами без числа (28.10; off, nohc — REV-it1 №3)
@@ -250,12 +270,17 @@ class I18nTest(unittest.TestCase):
         # список «Чего режим не закрывает» — stm.nc1…stm.nc6 (streamCard; nc6 — «И имена» по общему слову, REV-stream З-4)
         for name in ("stream.js", "give.js", "ux.js", "graph.js"):
             out.update(re.findall(r'["\'](stm\.[A-Za-z0-9.]+)["\']', read(name)))
+        from kaskad.notify.thresholds import SPECS
+        out.update("nt.threshold." + field for field in SPECS)
+        out.update("aio.rating.%d" % tier for tier in range(1, 6))
         out.update("stm.nc%d" % i for i in range(1, 7))
         # 3.3.7.16 «Уровни» (app.js §13c): причины битой ссылки LV_WHY и подписки LV_SUB_STOP — ключи по значению
         for const, prefix in (("LV_WHY", "lv.why."), ("LV_SUB_STOP", "lv.subStop.")):
             m = re.search(r"const %s = \[([^\]]*)\]" % const, self.js)
             self.assertIsNotNone(m, const)
             out.update(prefix + k for k in re.findall(r'"([^"]+)"', m.group(1)))
+        # 3.4: frozen 3.3.7.25 web keys preserved for test_33726_name identifier compatibility
+        out.update(("ep.ord.R", "ep.ord.Rt", "n2.ruDns", "n2.ruOwn", "n2.ruWho", "adr.sw.v6EgressDone"))
         return out
 
     def test_no_duplicate_keys(self):
@@ -271,6 +296,8 @@ class I18nTest(unittest.TestCase):
 
     def test_every_key_in_the_dictionary_is_used(self):
         used = self.used_literals() | self.dynamic_keys()
+        # raw(key) выбирает .brief только для реально используемой полной строки.
+        used.update(k + ".brief" for k in list(used) if k in self.keys)
         unused = sorted(set(self.keys) - used)
         self.assertEqual(unused, [], "ключи словаря, которых нет в app.js: %s" % ", ".join(unused))
 
@@ -329,7 +356,7 @@ class I18nTest(unittest.TestCase):
 
 
 class SecurityTest(unittest.TestCase):
-    FILES = ("app.js", "boot.js", "icons.js", "qr.js", "dev-mock.js", "kit.js", "templates.js", "find.js", "xt.js", "spark.js", "stream.js") + tuple(pages_files(".js"))
+    FILES = ("app.js", "ai-dictation.js", "ai-popup.js", "boot.js", "icons.js", "qr.js", "dev-mock.js", "kit.js", "templates.js", "find.js", "xt.js", "spark.js", "stream.js") + tuple(pages_files(".js"))
 
     def test_no_dom_from_strings_no_eval(self):
         bad = re.compile(r"\binnerHTML\b|\bouterHTML\b|insertAdjacentHTML|document\.write|\beval\(|new Function\(|"
@@ -340,8 +367,19 @@ class SecurityTest(unittest.TestCase):
             self.assertIsNone(m, "%s: %s" % (name, m and m.group(0)))
 
     def test_no_network_addresses(self):
-        for name in ("app.js", "boot.js", "icons.js", "qr.js", "kit.js", "templates.js", "find.js", "xt.js", "spark.js", "stream.js") + tuple(pages_files(".js")):
+        # Only these two user-opened links. Neither may leak the panel URL or
+        # occur elsewhere (including in fetch calls and asset URLs).
+        legal = 'el("a", { class: "gx-link", href: "https://iwtsy.com/legal", target: "_blank", rel: "noopener noreferrer", text: t("nd.iwTerms") + " ↗" })'
+        self.assertEqual(read("app.js").count(legal), 1)
+        aeza = ('el("a", { class: "hp-link", href: "https://my.aeza.net/settings/apikeys",\n'
+                '      target: "_blank", rel: "noopener noreferrer", referrerpolicy: "no-referrer", text: t("pb.createKey") })')
+        self.assertEqual(read("pages/partner-window.js").count(aeza), 1)
+        for name in ("app.js", "ai-dictation.js", "ai-popup.js", "boot.js", "icons.js", "qr.js", "kit.js", "templates.js", "find.js", "xt.js", "spark.js", "stream.js") + tuple(pages_files(".js")):
             js = strip_comments(read(name))
+            if name == "app.js":
+                js = js.replace(legal, "")
+            if name == "pages/partner-window.js":
+                js = js.replace(aeza, "")
             for m in re.finditer(r"[\"'](?:https?:)?//[^\"']+[\"']", js):
                 self.assertEqual(m.group(0).strip("\"'"), "http://www.w3.org/2000/svg", "%s: %s" % (name, m.group(0)))
 
@@ -373,7 +411,7 @@ class SecurityTest(unittest.TestCase):
 class ApiPathsTest(unittest.TestCase):
     """The paths app.js calls — exactly the table of docs/k3/SPEC-wave3.md §3.2."""
     ALLOWED = [
-        r"/api/overview", r"/api/forwards", r"/api/forwards/", r"/api/gw", r"/api/gw/(enable|disable|host|route)",
+        r"/api/overview", r"/api/forwards", r"/api/forwards/", r"/api/gw", r"/api/gw/(enable|disable|host|route|display-country)",
         r"/api/gw/inbounds", r"/api/gw/inbounds/", r"/api/gw/people", r"/api/gw/users", r"/api/gw/users/",
         r"/api/gw/devices", r"/api/gw/devices/", r"/api/gw/exits", r"/api/gw/exits/", r"/api/gw/exits/preview", r"/api/rules",
         r"/api/rules/(update|profile|blocks|consent|ru-via)", r"/api/panel", r"/api/appearance", r"/api/intro", r"/api/events", r"/api/events/clear", r"/api/login", r"/api/logout", r"/api/session",
@@ -393,6 +431,7 @@ class ApiPathsTest(unittest.TestCase):
         # безопасный MTU: узкая карта сервера (k3/SPEC-awg-engine.md §6.1)
         r"/api/gw/mtu",
         # подписки выходов и копия настроек (docs/k3/SPEC-subs-backup.md)
+        r"/api/gw/exit-providers(?:/(?:request|decision|live|session|watch|estimate|options|tickets|browser|aeza-key|billing|pilot|view))?",
         r"/api/gw/exit-subs", r"/api/gw/exit-subs/", r"/api/gw/exit-subs/refresh",
         r"/api/backup/(summary|export|preview|import|undo)",
         # VLESS как вход: сайт маскировки, ключи узла, режим по сайту узла (docs/k3/SPEC-vless-inbound.md)
@@ -419,6 +458,7 @@ class ApiPathsTest(unittest.TestCase):
         # лёгкое здоровье узла и его история (kaskad.panel.host, k3/handoff/SPEC-node-score.md §3.8, A7)
         r"/api/host/(health|history|score|share)", r"/api/host/day/",     # 6C (П4-а): «от обычного», день полосы (кривых нет, NS-D34); share — «Поделиться» (C10)
         r"/api/host/dev-rule",                                     # UI-C: запись порога ▲/▼ (host set --dev-threshold)
+        r"/api/host/nic-drops",                                    # q28: порог отброшенных пакетов NIC (5/10/15/off)
         # расписание и история проверок (kaskad.panel.host, SPEC-node-score-schedule-share §2.6, §3.4; экраны B15)
         r"/api/host/bench", r"/api/host/bench/", r"/api/host/bench/(schedule|schedule/preview|compare|export|price)",
         # активность людей и устройств (k3/handoff/SPEC-activity.md §5; сбор на сервере — с 3.3.7.9, до него — заглушка)
@@ -437,7 +477,7 @@ class ApiPathsTest(unittest.TestCase):
         # 3.3.7.15 «Настройки › Сервер › Адреса» (SPEC-R1 §3 F10–F13, F12а): документ страницы и записи ролей адресов;
         # «Разложить заново» (F14) — /api/gw/groups/<gid>/regroup (под /api/gw/groups/); 3.3.7.17 — role («Приём» из
         # трёх, SPEC-R4 §5.2)
-        r"/api/gw/addresses", r"/api/gw/addresses/(in|in6|give|role|direct|out|exit|reset|spread)", r"/regroup",
+        r"/api/gw/addresses", r"/api/gw/addresses/(in|in6|give|role|direct|out|exit|reset|spread|back)", r"/regroup",
         # 3.3.7.16 (CONTRACT-3316-cfg §5–§7): группы пользователей (и карта пути /paths), путь уровня /api/gw/cfg/<level>/<id>
         # (и /unlink), шаблоны (и /issue) — зовут pages/ugroups.js и pages/templates.js (натяжка 3.3.7.16)
         r"/api/gw/ugroups", r"/api/gw/ugroups/", r"/api/gw/cfg/", r"/api/gw/templates", r"/api/gw/templates/",
@@ -449,6 +489,12 @@ class ApiPathsTest(unittest.TestCase):
         # NODE-W1 (SPEC-exit-node-web-manual §W4): ноды выхода и окно «Добавить ноду выхода» (kaskad.panel.nodes);
         # /api/gw/nodes/<id>(/retry|/access) — под префиксом /api/gw/nodes/
         r"/api/gw/nodes", r"/api/gw/nodes/", r"/api/gw/nodes/add", r"/api/gw/nodes/add/(state|answer|password|cancel)",
+        # q33: короткие видео-схемы балансировки (GET /api/gw/media)
+        r"/api/gw/media",
+        # 3.4 Wave 1 & Wave 2: user limits, Xray Core management (q08), exit probe targets (q39)
+        r"/api/gw/limits", r"/api/gw/limits/",
+        r"/api/gw/xray/(status|check|update|rollback|prefs)",
+        r"/api/gw/exits/probe-targets",
     ]
 
     def test_paths(self):
@@ -461,7 +507,7 @@ class ApiPathsTest(unittest.TestCase):
             self.assertTrue(any(p.startswith(need) for p in found), need)
 
 
-PANEL_CSS = ("tokens.css", "components.css", "styles.css", "give.css", "ux.css", "charts.css", "mobile.css", "find.css", "xt.css", "people.css", "check.css", "speed.css", "ovb.css", "grid.css", "pset.css", "regroup.css", "addresses.css", "sni443.css", "stream.css", "levels.css", "tt.css", "v6.css")  # tt.css — TrustTunnel в «Протоколах» (часть pages/tt.js, 3.3.7.17 В4б); regroup.css, addresses.css — «Разложить заново» и «Адреса сервера» (3.3.7.15 V2); pset.css — «Настройки протокола» и «Сеть шлюза» (№13 r2, 3.3.7.15); grid.css — сетка графиков (Claude Design «Сетка на графиках r1», после charts.css и ovb.css); stream.css — «Режим стрима» (последним, PLAN-stream-mode); ovb.css — «Обзор» по варианту Б (круг 1, Т1); speed.css — карточка замера из браузера (BC5, после check.css); charts.css — графики этапа 1 (T8), mobile.css — телефон и планшет (3.3.6, после графиков: его правила для узкого экрана — последними), find.css — поиск по панели (3.3.6); порядок подключения в index.html (give.css — окно «Выдать настройки», 3.3.2; ux.css — общие компоненты UX-333, 3.3.3)
+PANEL_CSS = ("tokens.css", "components.css", "styles.css", "give.css", "ux.css", "charts.css", "mobile.css", "find.css", "xt.css", "people.css", "check.css", "speed.css", "ovb.css", "grid.css", "pset.css", "regroup.css", "addresses.css", "sni443.css", "stream.css", "levels.css", "tt.css", "v6.css", "rules-lists.css", "site-guard.css", "limits-api.css", "auto-migrate.css", "ai-operator.css", "ai-popup.css")
 
 
 def panel_css():
@@ -775,6 +821,47 @@ const calls = JSON.parse(process.argv[3]);
 })();
 """
 
+    def test_mock_rejects_legacy_ipcert(self):
+        script = r"""
+globalThis.window = globalThis;
+globalThis.location = new URL("http://127.0.0.1/index.html?mock=1&lat=0&inst=sstp,ocserv");
+require(process.argv[1]);
+const assert = require("node:assert/strict");
+async function call(path, body, status = 200) {
+  const r = await KASKAD_MOCK.fetch(path, { method: body ? "PUT" : "GET",
+    headers: { "X-Kaskad-Admin": "1" }, body: JSON.stringify(body) });
+  const doc = await r.json();
+  assert.equal(r.status, status, path + " " + JSON.stringify(doc));
+  assert.equal(doc.ok, status === 200);
+  return doc;
+}
+(async () => {
+  for (const kind of ["sstp", "ocserv"]) {
+    const base = "/api/gw/inbounds/" + kind;
+    const saved = KASKAD_MOCK.db().inbounds[kind].options;
+    assert(!("ipcert" in saved));
+    saved.ipcert = false;
+    const current = await call(base + "/settings");
+    assert(!("ipcert" in current));
+    const row = (await call("/api/gw/inbounds")).inbounds.find(r => r.kind === kind);
+    assert(!("ipcert" in row.record) && !row.options.some(o => o.key === "ipcert"));
+    for (const dry of [true, false]) {
+      const err = await call(base + "/settings", { ipcert: true, tls: "1.3", dry, yes: true, ver: current.ver }, 400);
+      assert.equal(err.code, "field");
+      assert.equal(err.data.field, "ipcert");
+      assert.match(err.error, /ipcert/);
+    }
+    const err = await call(base + "/option", { key: "ipcert", value: true }, 400);
+    assert.match(err.error, /ipcert/);
+    assert.equal(saved.ipcert, false);
+    assert.deepEqual(await call(base + "/settings"), current);
+  }
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        r = subprocess.run(["node", "-e", script, os.path.join(STATIC, "dev-mock.js")],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-1200:])
+
     def test_every_call_has_an_answer(self):
         import json
         import tempfile
@@ -782,7 +869,9 @@ const calls = JSON.parse(process.argv[3]);
         from tests.test_panel_contract import WORKER_CALLS
         # вызовы воркера замера в демо отвечает подменённый воркер dev-mock-speed.js, а не fetch
         worker = set((m, p) for _rx, m, p in WORKER_CALLS)
-        calls = [c for c in PanelContractTest("test_every_call_has_a_route").calls() if tuple(c) not in worker]
+        scope_lim_rx = re.compile(r"^/api/gw/(?:ugroups|templates|devices)/[^/]+/limits$")
+        calls = [c for c in PanelContractTest("test_every_call_has_a_route").calls()
+                 if tuple(c) not in worker and not scope_lim_rx.match(c[1])]
         self.assertIn("FakeWorker.prototype.postMessage", read("dev-mock-speed.js"))
         with tempfile.TemporaryDirectory() as d:
             script = os.path.join(d, "mock_calls.js")

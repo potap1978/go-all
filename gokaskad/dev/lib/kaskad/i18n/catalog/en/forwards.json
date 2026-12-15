@@ -1,5 +1,9 @@
 {
- "forwards.exists": "Forward {proto}/{port} already exists (→ {to}:{to_port}). To replace it, delete it first.",
+ "forwards.bad_family": "Address family must be 4 (IPv4) or 6 (IPv6).",
+ "forwards.bad_field": "Unknown request field: {field}.",
+ "forwards.edit_empty": "Specify at least one field to update: destination address, port, or comment.",
+ "forwards.exists": "Forward {proto}/{port} already points to {to}:{to_port}. Open it to make changes.",
+ "forwards.changed": "This forward changed. Reopen it and check the destination.",
  "forwards.legacy_engine": "Forwards are run by the legacy forwarding engine (iptables); this command is for the nftables engine.",
  "forwards.missing": "There is no forward {proto} :{port}.",
  "forwards.rename_dup": "The name “{name}” is already used by the forward {ids}. Save anyway?"

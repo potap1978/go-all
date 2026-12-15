@@ -86,6 +86,77 @@ class AgentCase(unittest.TestCase):
 
 class Words(AgentCase):
 
+    def test_package_transaction_rechecks_exact_plan_before_commit(self):
+        import hashlib
+        import contextlib
+        import types
+        version = types.SimpleNamespace(version="2.1.1", architecture="amd64", downloadable=True,
+                                        origins=[types.SimpleNamespace(trusted=True)], record={"SHA256":"a"*64})
+        pkg = types.SimpleNamespace(name="tree", is_installed=False, marked_install=True, marked_delete=False,
+                                    marked_upgrade=True, candidate=version, installed=version, mark_install=mock.Mock())
+        cache = mock.MagicMock(broken_count=0)
+        cache.__contains__.return_value = True
+        cache.__getitem__.return_value = pkg
+        cache.get_changes.return_value = [pkg]
+        cache.commit.return_value = True
+        modules = {"apt": types.SimpleNamespace(Cache=lambda **kw: cache),
+                   "apt_pkg": types.SimpleNamespace(SystemLock=contextlib.nullcontext)}
+
+        def run_plan(**req):
+            out = io.StringIO()
+            with mock.patch.dict(sys.modules, modules), mock.patch.object(sys, "stdin", io.StringIO(json.dumps(req))), \
+                    contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+                exec(agent._APT_PROGRAM, {})
+            return json.loads(out.getvalue())
+
+        items = run_plan(name="tree")["packages"]
+        digest = hashlib.sha256(json.dumps(items,separators=(",",":")).encode("ascii")).hexdigest()
+        version.record["SHA256"] = "b"*64
+        self.assertEqual(run_plan(name="tree", digest=digest)["error"], "plan_changed")
+        version.record["SHA256"] = "a"*64
+        version.origins[0].trusted = False
+        self.assertEqual(run_plan(name="tree", digest=digest)["error"], "untrusted_repository")
+        version.origins[0].trusted = True
+        pkg.marked_delete = True
+        self.assertEqual(run_plan(name="tree", digest=digest)["error"], "existing_package_change")
+        cache.commit.assert_not_called()
+        pkg.marked_delete = False
+        self.assertEqual(run_plan(name="tree", digest=digest)["installed"], "2.1.1")
+        cache.commit.assert_called_once_with(allow_unauthenticated=False)
+
+    def test_tool_input_only_on_stdin_no_auto_fallback(self):
+        data = {"name": "example-tool", "argv": ["--version", "hidden-input"]}
+        with mock.patch.object(agent, "maintenance", return_value={"status": 0}) as maintenance:
+            result = self.call("tool-run", json.dumps(data).encode())
+            self.assertEqual(result["answer"], {"status": 0})
+            maintenance.assert_called_once_with("tool-run", data)
+            self.assertNotIn(b"hidden-input", self.journal())
+            for cmd, args in (("package-install", {"name": "tree"}), ("package-plan", {"name": "../tree"}),
+                              ("tool-run", dict(data, argv=["a\x00"])), ("tool-run", dict(data, name="/bin/x"))):
+                self.assertEqual(self.code(cmd, json.dumps(args).encode()), "E_BAD_REQUEST")
+            self.assertEqual(self.code("tool-run", b"x" * 8193), "E_BAD_REQUEST")
+            self.assertEqual(maintenance.call_count, 1)
+        tmp = tempfile.TemporaryDirectory
+        with mock.patch.object(agent, "ROOT", ""), mock.patch.object(agent, "run", return_value=(1,"","")) as run, \
+                mock.patch.object(tempfile, "TemporaryDirectory", side_effect=lambda **kw: tmp(dir=self.R)):
+            self.assertEqual(agent.maintenance("tool-run", data), {"error":"sandbox_unavailable"})
+            run.assert_called_once()
+            self.assertNotIn("hidden-input", str(run.call_args.args))
+
+    def test_fixed_maintenance_policy_and_no_arguments(self):
+        with mock.patch.object(agent, "diagnostics", return_value={"cpus": 2}) as probe, \
+                mock.patch.object(agent, "rotate_journal", return_value=True) as rotate:
+            self.assertEqual(self.call("diagnostics")["snapshot"], {"cpus": 2})
+            self.assertEqual(self.code("diagnostics more"), "E_BAD_REQUEST")
+            self.assertEqual(self.code("journal-rotate more"), "E_BAD_REQUEST")
+            self.assertTrue(self.call("journal-rotate")["rotated"])
+            with mock.patch.object(agent, "_policy", return_value={"info"}):
+                self.assertEqual(self.code("journal-rotate"), "E_NOT_ALLOWED")
+                self.assertEqual(self.code("diagnostics"), "E_NOT_ALLOWED")
+            rotate.assert_called_once_with()
+            probe.assert_called_once_with()
+            self.assertIn(b"journal-rotate", self.journal())
+
     def test_version_and_info(self):
         v = self.call("version")
         self.assertEqual((v["ok"], v["contract"], v["root_setup"]), (True, [1], False))

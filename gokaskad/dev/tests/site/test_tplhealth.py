@@ -557,14 +557,15 @@ class TestCliCheck(HealthDeployBase):
         web = Web({"https://example.org/gh_cafe/": 404})
         self.world.ls[fx.GH + "dist"] = (128, "", "remote: Repository not found.\n")
         with mock.patch.object(H, "_open", web):
-            rc, out = self.run_cli("site", "templates", "--category", "business", "--json")
-            self.assertEqual(self.world.probes, [])                      # без --check — без сети
+            rc, out = self.run_cli("site", "templates", "--category", "business", "--no-live", "--json")
+            self.assertEqual(self.world.probes, [])                      # без --check и с --no-live — без сети
             self.assertEqual([i["health"] for i in json.loads(out)["items"]], [None, None, None])
-            rc, out = self.run_cli("site", "templates", "--category", "business", "--check", "--json")
+            rc, out = self.run_cli("site", "templates", "--category", "business", "--no-live", "--check", "--json")
             doc = json.loads(out)
-            self.assertEqual((rc, [i["health"]["state"] for i in doc["items"]]), (0, ["alive", "gone", "no_preview"]))
-            rc, out = self.run_cli("site", "templates", "--category", "business")       # кэш: те же пометки
-        self.assertIn("удалён автором — выбрать нельзя", out)
+            self.assertEqual((rc, [i["health"]["state"] for i in doc["items"]], doc["hidden_count"]),
+                             (0, ["alive", "no_preview"], 1))
+            rc, out = self.run_cli("site", "templates", "--category", "business", "--no-live")       # кэш: удалённый скрыт
+        self.assertNotIn("gh_dist", out)
         self.assertIn("образец снят, шаблон ставится", out)
         self.assertIn("превью: https://example.org/gh_good/", out)
         self.assertNotIn("https://example.org/gh_dist/", out)

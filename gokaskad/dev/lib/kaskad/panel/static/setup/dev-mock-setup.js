@@ -99,14 +99,14 @@
     linux: [["wg", "conf", "wg-quick up ./gKP-….conf"], ["awg3", "conf", "amneziawg-tools 3.1: awg-quick up ./gKP-….conf"], ["awg2", "conf", "amneziawg-tools: awg-quick up ./gKP-….conf"], ["awg1", "conf", "amneziawg-tools: awg-quick up ./gKP-….conf"], ["vless", "link", "Hiddify или v2rayN: ссылка vless://"], ["hy2", "link", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["tt", "link", "ссылка tt:// или файл .toml — консольная программа AdGuard или FreeTunnel (сторонняя)"], ["openvpn", "ovpn", "openvpn --config kaskad-openvpn.ovpn"], ["ocserv", "guide", "команда openconnect с отпечатком сертификата"], ["socks5", "link", "прокси SOCKS5 для отдельных программ"]],
     keenetic: [["awg2", "conf", "KeeneticOS 5.1.1 и новее: импорт из файла"], ["awg1", "conf", "линия 1.5 — KeeneticOS 5.1.1+, линия 1.0 — с 4.2"], ["wg", "conf", "файл .conf: импорт из файла"], ["l2tp", "guide", "«Другие подключения» → VPN-подключения"]],
     mikrotik: [["wg", "conf", "RouterOS 7: скрипт настройки WireGuard"], ["l2tp", "guide", "скрипт RouterOS 7: /interface l2tp-client"], ["sstp", "guide", "скрипт RouterOS 7: /interface sstp-client"], ["openvpn", "ovpn", "RouterOS 7: /interface ovpn-client, сертификаты из .ovpn"]],
-    openwrt: [["awg2", "conf", "пакеты awg-openwrt: LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["awg3", "conf", "3.1 — только OpenWrt 24.10/25.12 со сборками AWG 3.1"], ["awg1", "conf", "пакеты awg-openwrt: LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["wg", "conf", "LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["openvpn", "ovpn", "пакет openvpn-openssl, файл .ovpn"]],
+    openwrt: [["awg2", "conf", "пакеты awg-openwrt: LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["awg3", "conf", "3.1 — OpenWrt 24.10/25.12 со сборками amneziawg (AWG 3.1)"], ["awg1", "conf", "пакеты awg-openwrt: LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["wg", "conf", "LuCI → «Load configuration…» («Загрузка конфигурации…»)"], ["openvpn", "ovpn", "пакет openvpn-openssl, файл .ovpn"], ["hy2", "link", "пакет Podkop (sing-box) на OpenWrt 24.10+: ссылка hysteria2://"]],
     tplink: [["l2tp", "guide", "у старых моделей только L2TP без IPsec"], ["pptp", "guide", "только если протокол включён"]],
     huawei: [["l2tp", "guide", "у старых моделей только L2TP без IPsec"], ["pptp", "guide", "только если протокол включён"]],
     xiaomi: [["l2tp", "guide", "у старых моделей только L2TP без IPsec"], ["pptp", "guide", "только если протокол включён"]],
     asus: [["l2tp", "guide", "у старых моделей только L2TP без IPsec"], ["openvpn", "ovpn", "VPN-клиент роутера: импорт файла .ovpn"], ["pptp", "guide", "только если протокол включён"]],
     other: [["wg", "conf", "файл .conf для любого клиента WireGuard"], ["awg3", "vpn", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg2", "vpn", "AmneziaVPN: ссылка vpn:// или QR; AmneziaWG: файл .conf или QR"], ["awg1", "conf", "файл .conf AmneziaWG"], ["vless", "link", "любой клиент VLESS (Hiddify, v2RayTun, v2rayN): ссылка vless://"], ["hy2", "link", "Hysteria2 (UDP): ссылка hysteria2:// или QR — v2RayTun, Hiddify, Karing, v2rayN"], ["tt", "link", "ссылка tt:// — приложение с TrustTunnel"], ["openvpn", "ovpn", "файл .ovpn"], ["socks5", "link", "прокси SOCKS5"]]
   };
-  var OFFER_NOTES = { ios: ["В российском App Store AmneziaVPN скрыт — подойдут AmneziaWG или DefaultVPN."], androidtv: ["На ТВ нет камеры: ссылку vpn:// вставьте из буфера или загрузите файл .conf."], keenetic: ["AmneziaWG 3.1 — только с KeeneticOS 5.2 Alpha 11 (тестовый канал); на прошивках до 5.1.1 — линия 1.0 или WireGuard."], mikrotik: ["AmneziaWG в RouterOS нет — только в контейнере; проще WireGuard."], openwrt: ["Официальных пакетов AmneziaWG у OpenWrt нет — только сборки сообщества."], tplink: ["Посмотрите в меню роутера раздел «VPN-клиент»; если его нет — роутер не подойдёт. Обычно у TP-Link только L2TP и PPTP."], huawei: ["У этих роутеров обычно только L2TP и PPTP."], xiaomi: ["У этих роутеров обычно только L2TP и PPTP."] };
+  var OFFER_NOTES = { ios: ["В российском App Store AmneziaVPN скрыт — подойдут AmneziaWG или DefaultVPN."], androidtv: ["На ТВ нет камеры: ссылку vpn:// вставьте из буфера или загрузите файл .conf."], keenetic: ["AmneziaWG 3.1 поддерживается штатно в KeeneticOS 5.2+ (начиная с 5.2 Alpha 11); на прошивках 5.1 — AmneziaWG 2.0, до 5.1.1 — линия 1.0 или WireGuard.", "PPPoE: задайте MTU 1412 (AmneziaWG) или 1420 (Ethernet/WireGuard), при обрывах снизьте до 1280; укажите DNS туннеля или отключите DNS провайдера на WAN."], mikrotik: ["AmneziaWG в RouterOS нет — только в контейнере; проще WireGuard.", "PPPoE: задайте MTU 1412 (AmneziaWG) или 1420 (Ethernet/WireGuard), при обрывах снизьте до 1280; укажите DNS туннеля или отключите DNS провайдера на WAN."], openwrt: ["Официальных пакетов AmneziaWG у OpenWrt нет — только сборки сообщества.", "PPPoE: задайте MTU 1412 (AmneziaWG) или 1420 (Ethernet/WireGuard), при обрывах снизьте до 1280; укажите DNS туннеля или отключите DNS провайдера на WAN."], tplink: ["Посмотрите в меню роутера раздел «VPN-клиент»; если его нет — роутер не подойдёт. Обычно у TP-Link только L2TP и PPTP."], huawei: ["У этих роутеров обычно только L2TP и PPTP."], xiaomi: ["У этих роутеров обычно только L2TP и PPTP."] };
   // шаги выдачи — issue_os.howto(платформа, вход, where="panel") на русском; английские — в dev-mock-en.js
   var HOWTO = {
     "awg3:ios": ["Поставьте приложение DefaultVPN 2.0.1 или новее из App Store (это официальная версия AmneziaVPN для российского App Store; с Apple ID другой страны подойдёт и сам AmneziaVPN).", "Скопируйте ссылку vpn:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "Отправьте её себе на телефон — например, в «Избранное» Telegram — и там скопируйте.", "В DefaultVPN: нажмите «+», вставьте ключ из буфера и подключитесь."],
@@ -143,7 +143,7 @@
     "l2tp:windows": ["Скачайте скрипт kaskad-l2tp.ps1 кнопкой «Скачать» ниже.", "Правой кнопкой по «Пуск» откройте Терминал (в Windows 10 — Windows PowerShell) от имени администратора и перейдите в папку со скриптом командой cd <путь к папке>.", "Выполните: powershell -ExecutionPolicy Bypass -File .\\kaskad-l2tp.ps1", "Параметры → Сеть и Интернет → VPN → «Kaskad L2TP» → «Подключиться». Логин и пароль Windows спросит — они ниже, в блоке «Данные для подключения»."],
     "sstp:windows": ["Скачайте скрипт kaskad-sstp.ps1 кнопкой «Скачать» ниже.", "Правой кнопкой по «Пуск» откройте Терминал (в Windows 10 — Windows PowerShell) от имени администратора и перейдите в папку со скриптом командой cd <путь к папке>.", "Выполните: powershell -ExecutionPolicy Bypass -File .\\kaskad-sstp.ps1", "Параметры → Сеть и Интернет → VPN → «Kaskad SSTP» → «Подключиться». Логин и пароль Windows спросит — они ниже, в блоке «Данные для подключения»."],
     "vless:linux": ["Поставьте приложение v2rayN с сайта github.com/2dust/v2rayN/releases.", "Скопируйте ссылку vless:// ниже кнопкой «Скопировать» — она берёт всю ссылку, до конца.", "В v2rayN: нажмите «+» и импортируйте ссылку из буфера обмена (в v2rayN — Ctrl+V в списке серверов), затем подключитесь."],
-    "awg3:keenetic": ["Скачайте файл кнопкой «Скачать» ниже.", "Откройте веб-интерфейс Keenetic: Интернет → Другие подключения → WireGuard → импорт из файла и выберите этот файл.", "Включите подключение и проверьте, что сайты открываются."],
+    "awg3:keenetic": ["Скачайте файл кнопкой «Скачать» ниже.", "Откройте веб-интерфейс Keenetic (KeeneticOS 5.2+): Интернет → Другие подключения → WireGuard / AmneziaWG → импорт из файла и выберите этот файл.", "Включите подключение и проверьте, что сайты открываются."],
     "awg2:keenetic": ["Скачайте файл кнопкой «Скачать» ниже.", "Откройте веб-интерфейс Keenetic: Интернет → Другие подключения → WireGuard → импорт из файла и выберите этот файл.", "Включите подключение и проверьте, что сайты открываются."],
     "awg1:keenetic": ["Скачайте файл кнопкой «Скачать» ниже.", "Откройте веб-интерфейс Keenetic: Интернет → Другие подключения → WireGuard → импорт из файла и выберите этот файл.", "Включите подключение и проверьте, что сайты открываются."],
     "wg:mikrotik": ["Скопируйте скрипт кнопкой «Скопировать» ниже. Если сеть роутера не 192.168.88.0/24 (так у MikroTik по умолчанию), замените её в скрипте на свою.", "Winbox → New Terminal (в WebFig — Terminal; подписи RouterOS на английском) → вставьте скрипт. Длинный удобнее файлом: «Скачать» ниже, загрузите kaskad-wg.rsc в Files и выполните /import file-name=kaskad-wg.rsc", "Interfaces → kaskad-wg: флаг «R» — подключено, устройства сети идут через VPN."],
@@ -259,7 +259,8 @@
                // партнёрские адреса живут только в product.HOSTING (сервер отдаёт их сам; domain_buy — адрес AdminVPS
                // оттуда же, №47) — в макете заглушки
                hosting: [{ id: "adminvps", name: "AdminVPS", url: "https://example.com/adminvps", region: "РФ и Европа" },
-                         { id: "cloudvps", name: "Cloud VPS", url: "https://example.com/cloudvps", region: "Беларусь" }] } };
+                         { id: "cloudvps", name: "Cloud VPS", url: "https://example.com/cloudvps", region: "Беларусь" },
+                         { id: "aeza", name: "Aeza", url: "https://example.com/aeza", region: "РФ и Европа" }] } };
   }
   function res(state, text, data, error, items) {
     var out = { ok: ["error", "offline", "unavailable"].indexOf(state) < 0, state: state, text: text || "", items: items || [],
@@ -376,15 +377,19 @@
       return res(b.force ? "partial" : "ok", b.force ? "Ключ сохранён без проверки: GitHub не ответил." : "Ключ GitHub работает и сохранён.");
     },
     "forward-check": function (b) {
-      return /^10\./.test(b.to || "") ? res("error", (b.to || "") + ":" + b.to_port + " не отвечает по TCP.", { checked: true }, { code: "unreachable", text: "не отвечает" })
-        : res("ok", (b.to || "") + ":" + (b.to_port || 443) + " отвечает · 38 мс — проброс будет работать.", { checked: true, ms: 38 });
+      var v6 = (b.to || "").includes(":"), data = { checked: b.proto !== "udp" };
+      if (v6) data.ip6 = P.get("no6") ? "" : "2001:db8::67";
+      if (!data.checked) return res("ok", "UDP заранее не проверить.", data);
+      var dest = (v6 ? "[" + b.to + "]" : b.to) + ":" + (b.to_port || 443);
+      return /^10\./.test(b.to || "") ? res("error", dest + " не отвечает по TCP.", data, { code: "unreachable", text: "не отвечает" })
+        : res("ok", dest + " отвечает по TCP за 38 мс. Подключение извне не проверялось.", Object.assign(data, { ms: 38 }));
     },
     forward: function (b) {
       if (+b.port === 443 && (b.proto || "tcp") === "tcp" && !b.force_443) {
         return res("need_input", "Проброс TCP/443 займёт порт сайта: сайт-маскировка и панель на домене тогда не поднимутся.",
           null, { code: "port443_site", text: "порт 443 нужен сайту", action: { step: "forward", force_443: true, label: "Всё равно 443" } });
       }
-      return res("ok", "Проброс " + (b.proto || "tcp") + "/" + b.port + " → " + b.to + ":" + b.to_port + " работает.",
+      return res("ok", "Создан проброс " + (b.proto || "tcp") + "/" + b.port + " → " + ((b.to || "").includes(":") ? "[" + b.to + "]" : b.to) + ":" + b.to_port + ".",
         { forward: { proto: b.proto || "tcp", port: +b.port, to: b.to, to_port: +b.to_port } });
     },
     "exits-choice": function (b) {

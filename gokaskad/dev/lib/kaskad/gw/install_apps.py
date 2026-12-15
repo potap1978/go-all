@@ -299,4 +299,6 @@ def support(kind, platform_name, alts=None, where="panel"):
     if level == "workaround" and alts:
         hints.append(tr("gw_issue.support.also", list=", ".join(a["title"] for a in alts[:4])))
     out["hints"] = hints
+    if p in issue_os.ROUTERS and level != "none":
+        out["pppoe"] = issue_os.router_pppoe_hint(p, kind)
     return out

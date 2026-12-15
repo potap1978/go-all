@@ -528,8 +528,8 @@ def shared_repos():
 
 
 def tearDownModule():
-    for d in _REPOS:
-        shutil.rmtree(d, ignore_errors=True)
+    while _REPOS:
+        shutil.rmtree(_REPOS.pop(), ignore_errors=True)
 
 
 @unittest.skipUnless(HAVE_GIT, "нужен git для локальных репозиториев-фикстур")
@@ -585,6 +585,39 @@ class DeployBase(Base):
 
 class TestDeploy(DeployBase):
 
+    def test_clone_must_match_approved_commit_before_swap(self):
+        from kaskad.site import github_src, ops
+        self.put_old_site()
+        bad = "a" * 40
+        for tid in ("gh_good", "h5up_alpha"):
+            with self.subTest(template=tid):
+                github_src.set_template_pin(tid, bad)
+                with self.assertRaises(ops.Refusal) as caught:
+                    T.deploy(self.runner, tid)
+                err = caught.exception.doc
+                self.assertEqual(err["reason"], "preview_required")
+                self.assertEqual(err["verified_sha"], bad)
+                self.assertNotEqual(err["live_sha"], bad)
+                self.assertEqual(self.site_read("index.html"), "OLD SITE")
+                self.assertEqual(self.leftovers(), [])
+                self.assertEqual(github_src.get_template_pin(tid), bad)
+        self.seq("gh_good", "gh_cafe")
+        res = T.deploy(self.runner)
+        self.assertEqual(res["id"], "gh_cafe")
+        self.assertEqual(res["errors"][0]["reason"], "preview_required")
+        actual = fx._git(["rev-parse", "HEAD"], cwd=os.path.join(self.repos, fx.URLS[res["source"]])).stdout.strip()
+        self.assertEqual(res["commit_sha"], actual)
+        self.assertEqual(github_src.get_template_pin("gh_cafe"), actual)
+        self.assertEqual(github_src.read_live_manifest()["commit_sha"], actual)
+
+    def test_probe_with_no_commit_must_not_invent_a_pin(self):
+        from kaskad.site import tplhealth
+        url = "https://github.com/fx/good"
+        self.world.ls[url] = (0, "unknown response", "")
+        self.assertEqual(tplhealth._probe_one_commit_raw(self.runner, url), ("unreachable", "", ""))
+        with mock.patch.object(tplhealth, "_http", return_value=(200, b"unknown response")):
+            self.assertEqual(tplhealth._probe_http_commit(url, None, 1), ("unreachable", "", ""))
+
     def test_good_template(self):
         res = T.deploy(self.runner, "gh_good")
         self.assertEqual((res["ok"], res["id"], res["fallback"], res["tries"], res["backup"]),
@@ -602,7 +635,7 @@ class TestDeploy(DeployBase):
         self.assertEqual(os.stat(self.site).st_mode & 0o777, 0o755)
         self.assertEqual(os.stat(os.path.join(self.site, "index.html")).st_mode & 0o777, 0o644)
         self.assertEqual(self.leftovers(), [])
-        self.assertEqual(self.world.timeouts, [90])
+        self.assertEqual(self.world.timeouts, [90, 90])
         self.assertEqual(self.runner.unmatched, [])
         st = T.status()
         self.assertEqual((st["id"], st["source"], st["root"], st["stub"], st["site"]),
@@ -681,7 +714,7 @@ class TestDeploy(DeployBase):
             return orig(argv, input, check, timeout)
         world.runner.run = run
         self.assertTrue(T.deploy(world.runner, "gh_good")["ok"])
-        self.assertEqual(calls, [("env", 105)])
+        self.assertEqual(calls, [("env", 105), ("env", 105)])
 
     def test_unknown_and_malformed_ids(self):
         with self.assertRaises(KaskadError) as cm:
@@ -903,7 +936,7 @@ class TestCli(DeployBase):
         return rc, out.getvalue(), err.getvalue()
 
     def test_templates_json(self):
-        rc, out, _ = self.run_cli("site", "templates", "--json")
+        rc, out, _ = self.run_cli("site", "templates", "--no-live", "--json")
         doc = json.loads(out)
         self.assertEqual(rc, 0)
         self.assertTrue(doc["ok"])

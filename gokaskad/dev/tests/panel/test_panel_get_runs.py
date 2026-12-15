@@ -11,6 +11,9 @@ from tests.panel.panelcase import PanelCase
 
 # a path for each admin GET with parameters (a new one — add its path here)
 SAMPLES = {
+    r"/api/gw/ugroups/(?P<gid>ug-[a-z0-9-]{1,24})/limits": "/api/gw/ugroups/ug-000001/limits",
+    r"/api/gw/templates/(?P<tid>t-[a-z0-9-]{1,24})/limits": "/api/gw/templates/t-000001/limits",
+    r"/api/gw/devices/(?P<did>d-[0-9a-f]{6,12})/limits": "/api/gw/devices/d-00000001/limits",
     r"/api/gw/users/(?P<uid>u-[0-9a-f]{8})/page": "/api/gw/users/u-00000001/page",
     r"/api/gw/users/(?P<uid>u-[0-9a-f]{8})/sub": "/api/gw/users/u-00000001/sub",
     r"/api/gw/exits/(?P<id>e-[0-9a-f]{10})(?P<dup>-[0-9]{1,4})?/history": "/api/gw/exits/e-0123456789/history",
@@ -36,8 +39,20 @@ SAMPLES = {
     # 3.3.7.16 Ф10 (А4): шаблон — state.json и записи в коде; «Как увидит приложение» — как выдача подписки (/sub)
     r"/api/gw/templates/(?P<tid>t-[0-9a-f]{6}|b-[a-z0-9-]{1,32})": "/api/gw/templates/b-exits",
     r"/api/gw/users/(?P<id>u-[0-9a-f]{8})/sub/plan": "/api/gw/users/u-00000001/sub/plan",
+    # Wave 1 R1 (Ф9б / q15): per-device standalone subscription status & preview — files only, no commands
+    r"/api/gw/devices/(?P<did>d-[0-9a-f]{8})/sub": "/api/gw/devices/d-00000001/sub",
+    r"/api/gw/devices/(?P<id>d-[0-9a-f]{8})/sub/plan": "/api/gw/devices/d-00000001/sub/plan",
     # NODE-U1: «Добавить выход» — caps ноды выхода (ssh к ноде; здесь ноды нет — 404 без команд)
     r"/api/gw/nodes/(?P<id>n-[0-9a-f]{8})/caps": "/api/gw/nodes/n-00000001/caps",
+    # Wave 1 R2 (S3 / q33): panel video clip & poster streaming from media.py cache — no commands
+    r"/api/gw/media/(?P<key>[a-z0-9]{1,16}-[a-z]{2}-[a-z0-9]{1,8})": "/api/gw/media/q6-ru-hevc",
+    # Wave 2 (2A & 2C): custom rule lists and per-user limits/traffic stats — JSON/SQLite files only, no commands
+    r"/api/rules/lists/(?P<id>cl-[0-9a-f]{8})": "/api/rules/lists/cl-00000001",
+    r"/api/rules/custom-lists/(?P<id>cl-[0-9a-f]{8})": "/api/rules/custom-lists/cl-00000001",
+    r"/api/gw/limits/(?P<uid>u-[0-9a-f]{8})": "/api/gw/limits/u-00000001",
+    r"/api/gw/users/(?P<uid>u-[0-9a-f]{8})/limits": "/api/gw/users/u-00000001/limits",
+    r"/api/gw/users/(?P<uid>u-[0-9a-f]{8})/stats\.csv": "/api/gw/users/u-00000001/stats.csv",
+    r"/api/gw/users/(?P<uid>u-[0-9a-f]{8})/stats": "/api/gw/users/u-00000001/stats",
 }
 # marked, but run commands only on a node with the protocol (the fake node here has no VLESS): T-3378 Н-2;
 # «Настройки протокола» (F3) — у установленного протокола (здесь его нет)
@@ -47,7 +62,8 @@ WITH_PROTOCOL |= {r"/api/gw/inbounds/(?P<kind>[a-z0-9]{2,8})/net"}   # 3.3.7.18 
 WITH_PROTOCOL |= {r"/api/gw/nodes/(?P<id>n-[0-9a-f]{8})/caps"}       # NODE-U1: ssh — только когда нода есть
 WITH_PROTOCOL |= {r"/api/gw/nodes"}     # REV-NODE-HDR: systemctl show — only for a node whose task went quiet (stalled)
 WITH_PROTOCOL |= {r"/api/mcp", r"/api/site/categories", r"/api/site/templates",
-                  r"/api/gw", r"/api/gw/inbounds", r"/api/gw/vless/masks"}
+                  r"/api/gw", r"/api/gw/inbounds", r"/api/gw/vless/masks",
+                  r"/api/backup/ssh-migrate/status", r"/api/backup/ssh-migrate/logs", r"/api/migrate/dns-check"}
 STREAMS = {"/api/events"}          # a stream (SSE): reads files of the node, no commands
 # the GETs of the browser test (SPEC-browser-channel §4.2): without a lease of this session — 403 «lease», with the
 # header of a foreign page or without it; they run nothing (the lease comes from POST start, refused to a foreign page)
@@ -108,7 +124,8 @@ class GetRunsTest(PanelCase):
                                   r"/api/gw/nodes/(?P<id>n-[0-9a-f]{8})/caps",    # NODE-U1: ssh к ноде (caps)
                                   r"/api/gw/nodes",                          # REV-NODE-HDR: systemctl show of a task gone quiet
                                   r"/api/mcp", r"/api/site/categories", r"/api/site/templates",
-                                  r"/api/gw", r"/api/gw/inbounds", r"/api/gw/vless/masks"})
+                                  r"/api/gw", r"/api/gw/inbounds", r"/api/gw/vless/masks",
+                                  r"/api/backup/ssh-migrate/status", r"/api/backup/ssh-migrate/logs", r"/api/migrate/dns-check"})
 
     def test_a_foreign_page_gets_403_from_the_marked_ones_only(self):
         for r in admin_gets():

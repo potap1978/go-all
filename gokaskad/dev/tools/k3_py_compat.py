@@ -19,7 +19,6 @@ DENY = [
     (re.compile(r"\bmath\.lcm\("), "math.lcm (3.9)"),
     (re.compile(r"\.is_relative_to\("), "Path.is_relative_to (3.9)"),
     (re.compile(r"\.scope_id\b"), "IPv6Address.scope_id (3.9): getattr(a, 'scope_id', None) or refuse «%» in the text"),
-    (re.compile(r"\bstrict=True\)"), "zip(strict=) (3.10)"),
     (re.compile(r"\bTypeAlias\b|\bParamSpec\b"), "typing 3.10+"),
     (re.compile(r"\btomllib\b"), "tomllib (3.11)"),
     (re.compile(r"\bdatetime\.UTC\b"), "datetime.UTC (3.11)"),
@@ -49,6 +48,15 @@ def check_file(path, problems):
                 continue
             if rx.search(code):
                 problems.append("%s:%d: %s" % (path, i, what))
+    # "strict" is a normal keyword for application validators. Only zip() gained it in 3.10.
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or not any(kw.arg == "strict" for kw in call.keywords):
+            continue
+        fn = call.func
+        if (isinstance(fn, ast.Name) and fn.id == "zip") or (
+                isinstance(fn, ast.Attribute) and fn.attr == "zip" and
+                isinstance(fn.value, ast.Name) and fn.value.id == "builtins"):
+            problems.append("%s:%d: zip(strict=) (3.10)" % (path, call.lineno))
     if not has_future:
         # annotations without the __future__ import are evaluated at definition time
         for node in ast.walk(tree):

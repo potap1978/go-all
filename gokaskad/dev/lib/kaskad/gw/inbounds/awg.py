@@ -61,7 +61,7 @@ CORE = ("amneziawg-go", "awg")
 MARKERS = {"amneziawg-go": b"disable_cookies", "awg": b"DisableCookies"}
 # Download of the core when nothing is on disk (the panel, the bot, the CLI and the menu alike): bin/ of the
 # repository, main then test, with the GitHub key — the same files and the same key as install.sh egress_awg_fetch.
-CORE_REPO = ghkey.REPO                      # AWG_REPO of the environment, else anten-ka/kaskad-pro
+CORE_REPO = ghkey.REPO                      # AWG_REPO of the environment, else potap1978/go-all/gokaskad
 CORE_REFS = ghkey.REFS
 CORE_MAX = 64 * 1024 * 1024                  # bytes per file: a bigger answer is not the core
 UAPI_DIR = "/var/run/amneziawg"

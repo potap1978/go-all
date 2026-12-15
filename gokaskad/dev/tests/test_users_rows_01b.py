@@ -100,6 +100,8 @@ class ChromeTest(unittest.TestCase):
     def common(self, g, k):
         # линия — из центра аватара; кружок скрыт (is-cc-tight, REV-it1-pol П-1) — от левого края имени (там, где был кружок),
         # а не из пустого места посреди имени; начало — на 3 px ниже кружка или блока имени
+        self.assertEqual(g["quota"]["badgeH"], 20, k)
+        self.assertEqual(g["quota"]["withBadge"], g["h"][0], k)
         self.assertEqual(g["avOn"], not g["tight"], k)
         self.assertTrue(g["tr"][0] == g["tr"][1] == g["tr"][2] == g["anc"], (k, g["tr"], g["anc"]))
         self.assertEqual(g["trTop"], 3, k)
@@ -125,7 +127,8 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual(g["tbw"], 916)                                      # ширина таблицы прежняя
         self.assertEqual(g["cols"], "32px 248px 164px 72px 104px 122px 92px")   # с метками у имени (kk-pp-mk)
         self.assertEqual(g["gap"], "10px")
-        self.assertEqual(g["h"], [32, 40, 40])
+        self.assertEqual(g["quota"]["plain"], 32)
+        self.assertEqual(g["h"], [52, 40, 40])
         self.assertEqual((g["avc"], g["nameX"]), (83, 102))
         self.assertEqual(g["sp"][0], [308, 164])                             # линия — вся колонка «Активность»
         self.assertEqual(g["vol"], [None, None, None])                       # №21: объёма рядом нет
@@ -136,7 +139,8 @@ class ChromeTest(unittest.TestCase):
         g = self.r["geo"]["lg-1440"]
         self.common(g, "lg-1440")
         self.assertEqual(g["cols"], "40px 270px 160px 72px 104px 84px 104px")
-        self.assertEqual(g["h"], [68, 64, 64])
+        self.assertEqual(g["quota"]["plain"], 68)
+        self.assertEqual(g["h"], [78, 64, 64])
         self.assertEqual((g["avc"], g["nameX"]), (102, 132))
         self.assertEqual(g["sp"][0], [338, 160])
         self.assertEqual(g["vol"], [None, None, None])
@@ -148,7 +152,8 @@ class ChromeTest(unittest.TestCase):
         self.common(g, "row-1440")
         self.assertEqual(g["cols"], "32px 171px 98px 70px 50px")             # r3: линия ≈ 98
         self.assertEqual(g["gap"], "6px")
-        self.assertEqual(g["h"], [28, 32, 32])
+        self.assertEqual(g["quota"]["plain"], 28)
+        self.assertEqual(g["h"], [52, 32, 32])
         self.assertEqual((g["avc"], g["nameX"]), (74, 90))
         self.assertEqual(g["sp"][0], [221, 98])
         self.assertEqual((g["nF"], g["dF"], g["osF"][0]), (["500", "15px", "18px"], ["400", "13.5px", "16px"], "12.5px"))
@@ -209,7 +214,8 @@ class ChromeTest(unittest.TestCase):
         o = p["open"]
         self.assertEqual((o["exp"], o["shown"], o["devs"]), ("true", True, 2))
         self.assertTrue(all(x >= 56 for x in o["h"]), o["h"])               # строка устройства 56, цель касания ≥ 44
-        self.assertEqual((o["rowH"], o["avc"], o["tu"]), (61, 34, 34))       # линия из центра аватара (x 34); вторая строка — линия активности
+        self.assertEqual(o["quota"], {"plain": 61, "badgeH": 20, "withBadge": 83})
+        self.assertEqual((o["rowH"], o["avc"], o["tu"]), (83, 34, 34))       # линия из центра аватара (x 34); вторая строка — линия активности
         self.assertEqual(o["end"], [False, True])
         self.assertEqual(o["ic"], [66, 66])                                  # плитка значка с x 66
         self.assertEqual(o["os"], ["Keenetic", "iPhone / iPad"])

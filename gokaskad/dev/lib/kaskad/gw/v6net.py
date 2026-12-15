@@ -619,6 +619,12 @@ def plan6(st, p, runner=None, now=None):
            "out6": o6, "open6": opened, "aaaa": sorted(aaaa, key=lambda x: int(ipaddress.IPv4Address(x))),
            "reach": reach, "vless": vless, "dns6": c["dns6"], "bt": rules_apply.torrent_on(st),
            "bt6": rules_apply.trackers.ip_ports("ip6") if rules_apply.torrent_on(st) else []}      # TORRENT-2
+    if rules_apply.doh_block_on(st):
+        out["doh"] = True
+    prio6 = rules_apply.nft_priority_sets_and_rules(st, "ip6", decision=p.get("prio_dec"),
+                                                    leases=p.get("prio_leases") or ())
+    if prio6["customized"]:
+        out["prio6"] = prio6
     p[KEY] = out
     return out
 
@@ -678,6 +684,8 @@ def tun_rules(p6):
     if p6.get("bt"):            # TORRENT-1 (rules.apply): the protocol; DNS — the gateway has none by IPv6, IPv4 asks it
         out += rules_apply.nft_bt_rules() + ["meta l4proto { tcp, udp } th dport 53 drop"] \
             + rules_apply.nft_dns_guard("ip6") + rules_apply.nft_tracker_ip_rules("ip6", pairs=p6.get("bt6") or ())
+    elif p6.get("doh"):
+        out += ["meta l4proto { tcp, udp } th dport 53 drop"] + rules_apply.nft_dns_guard("ip6")
     out += ["ct state established,related ct mark %s 0xffff == %s meta l4proto udp meta mark set %s tproxy to [%s]:%d "
             "accept" % (A, _hex(m), _hex(m), TPROXY6_ADDR, port) for m, port in tp]
     out += ["ct state established,related meta mark set ct mark %s 0xffff return" % A,
@@ -688,6 +696,8 @@ def tun_rules(p6):
     if p6.get("rx6") is not None:
         out += ["ip6 daddr . ip6 nexthdr @%s %s ip6 saddr map @%s" % (RU6, tail, RX6),
                 "ip6 daddr @%s %s ip6 saddr map @%s" % (RU_DNS6, tail, RX6)]
+    if (p6.get("prio6") or {}).get("jump"):
+        out.append(p6["prio6"]["jump"])
     out += ["meta mark != @%s meta mark != %s meta mark set %s" % (OPEN6, _hex(exits.MARK_BLOCK), _hex(MARK_CLOSED)),
             "ct mark set meta mark %s %s" % (O, nft.MARK)]
     out += ["meta mark %s meta l4proto { tcp, udp } tproxy to [%s]:%d accept" % (_hex(m), TPROXY6_ADDR, port)
@@ -743,6 +753,10 @@ def _elements6(p6):
             OPEN6: ", ".join(_hex(m) for m in p6["open6"]), ROUTE6: route, RD6: ", ".join(p6["rd6"]), RX6: rx}
 
 
+def _is_prio6_set(name):
+    return name in ("gw_block_cidr6", "gw_ru_custom6", "gw_ru_cdns6") or str(name).startswith("gw_pr6_")
+
+
 def table6(st, p, runner=None):
     """The pieces of IPv6 for ``net._table6_text`` (the boot file, a re-creation, the repair): {"sets": [lines],
     "fwd": [head rules of gw_fwd6], "out": [rules of gw_out6], "chains": [(name, hook, rules)]}; None while off."""
@@ -757,8 +771,12 @@ def table6(st, p, runner=None):
         if el.get(name):
             sets.append("\telements = { %s }" % el[name])
         sets.append("}")
-    return {"sets": sets, "fwd": fwd_rules(st, p6), "out": out_rules(p6),
-            "chains": [(CHAIN_TUN, HOOK_TUN, tun_rules(p6)), (CHAIN_POST, HOOK_POST, post_rules(p6))]}
+    prio6 = p6.get("prio6") or {}
+    sets += list(prio6.get("set_blocks") or [])
+    chains = [(CHAIN_TUN, HOOK_TUN, tun_rules(p6)), (CHAIN_POST, HOOK_POST, post_rules(p6))]
+    if prio6.get("rules"):
+        chains.insert(0, (prio6["chain"], "", prio6["rules"]))  # create the jump target before gw_tun6
+    return {"sets": sets, "fwd": fwd_rules(st, p6), "out": out_rules(p6), "chains": chains}
 
 
 def refill6(p6, static=False):
@@ -828,6 +846,14 @@ def ip6_head(st, p, live6=None):
             out.append("flush chain %s %s" % (gnet.TABLE6, CHAIN_TUN))
         out.append("delete set %s %s" % (gnet.TABLE6, RU6))
     out += ["add %s %s %s { %s }" % (kind, gnet.TABLE6, name, spec) for name, kind, spec in SETS6]
+    prio6 = p6.get("prio6") or {}
+    for sname in sorted(prio6.get("sets") or {}):
+        srec = prio6["sets"][sname]
+        out.append("add set %s %s { %s }" % (gnet.TABLE6, sname, srec["spec"]))
+        if not srec.get("dynamic"):
+            out.append("flush set %s %s" % (gnet.TABLE6, sname))
+            if srec.get("elements"):
+                out.append("add element %s %s { %s }" % (gnet.TABLE6, sname, ", ".join(srec["elements"])))
     return out + refill6(p6, static=True)
 
 
@@ -838,19 +864,29 @@ def ip6_tail(st, p, live6=None):
     from . import net as gnet
     T = gnet.TABLE6
     t = table6(st, p)
+    live6 = live6 or {}
     if t is not None:
         out = []
+        want_chains = set(name for name, _, _ in t["chains"])
         for name, hook, rules in t["chains"]:
-            out += ["add chain %s %s { %s }" % (T, name, hook), "flush chain %s %s" % (T, name)]
+            out += ["add chain %s %s { %s }" % (T, name, hook) if hook else "add chain %s %s" % (T, name),
+                    "flush chain %s %s" % (T, name)]
             out += ["add rule %s %s %s" % (T, name, r) for r in rules]
+        if "gw_prio6" not in want_chains and "gw_prio6" in (live6.get("chains6") or {}):
+            out += ["flush chain %s gw_prio6" % T, "delete chain %s gw_prio6" % T]
+        p6 = plan6(st, p) or {}
+        want_p6_sets = (p6.get("prio6") or {}).get("sets") or {}
+        for sname in sorted(live6.get("sets6") or {}):
+            if _is_prio6_set(sname) and sname not in want_p6_sets:
+                out.append("delete set %s %s" % (T, sname))
         return out
-    live6 = live6 or {}
     out = []
-    for name in (CHAIN_TUN, CHAIN_POST):
+    for name in (CHAIN_TUN, CHAIN_POST, "gw_prio6"):
         if name in (live6.get("chains6") or {}):
             out += ["flush chain %s %s" % (T, name), "delete chain %s %s" % (T, name)]
     have = live6.get("sets6") or {}
-    for name, kind, _ in SETS6:
+    prio6_sets = tuple((n, have[n], "") for n in sorted(have) if _is_prio6_set(n))
+    for name, kind, _ in SETS6 + prio6_sets:
         if name in have:
             out.append("delete %s %s %s" % (have[name], T, name))
     return out
@@ -959,10 +995,10 @@ def read6(out, it):
     if not isinstance(it, dict):
         return
     ch = it.get("chain")
-    if isinstance(ch, dict) and ch.get("name") in (CHAIN_TUN, CHAIN_POST):
+    if isinstance(ch, dict) and ch.get("name") in (CHAIN_TUN, CHAIN_POST, "gw_prio6"):
         out["chains6"].setdefault(ch["name"], {"n": 0})["hook"] = (ch.get("type"), ch.get("hook"), ch.get("prio"))
     r = it.get("rule")
-    if isinstance(r, dict) and r.get("chain") in (CHAIN_TUN, CHAIN_POST):
+    if isinstance(r, dict) and r.get("chain") in (CHAIN_TUN, CHAIN_POST, "gw_prio6"):
         c = out["chains6"].setdefault(r["chain"], {"n": 0, "hook": None})
         c["n"] += 1
         for e in r.get("expr") or []:
@@ -1003,7 +1039,9 @@ def problems6(st, live6, p):
     probs = []
     for name, hook, rules in t["chains"]:
         ci = chains.get(name)
-        if ci is None or tuple(ci.get("hook") or ()) != gnet._hook_of(hook) or ci.get("n") != len(rules):
+        hook_bad = (tuple(ci.get("hook") or ()) != gnet._hook_of(hook)) if (ci is not None and hook) else \
+            bool(ci is not None and ci.get("hook") not in (None, (None, None, None)))
+        if ci is None or hook_bad or ci.get("n") != len(rules):
             probs.append(tr("gw_v6.ip6.chain", chain=name, n=(ci or {}).get("n") or 0, want=len(rules)))
     p6 = plan6(st, p)
     got = (chains.get(CHAIN_POST) or {}).get("snat") or []
@@ -1011,7 +1049,8 @@ def problems6(st, live6, p):
         probs.append(tr("gw_v6.ip6.snat", got=", ".join(got) or "—", want=p6["out6"] or "—"))
     have = (live6 or {}).get("sets6") or {}
     info6 = (live6 or {}).get("set_info6") or {}
-    missing = [n for n, _, _ in SETS6 if n not in have]
+    want_p6_sets = sorted(((p6.get("prio6") or {}).get("sets") or {}).keys())
+    missing = [n for n, _, _ in SETS6 if n not in have] + [n for n in want_p6_sets if n not in have]
     if RU6 in info6 and not _ru6_type_ok(info6[RU6]) and RU6 not in missing:
         missing.append(RU6)
     if missing:
@@ -1068,7 +1107,9 @@ def run_map(runner, script, six):
     if not lines:
         return runner.run([nft.NFT, "-f", nft.STDIN], input=script)
     from . import net as gnet
-    res = runner.run([nft.NFT, "-f", nft.STDIN], input=script + "\n".join(lines) + "\n")
+    # Replacements refer to live handles and are one-shot, not part of the cached map snapshot.
+    batch = lines + (six.get("prio") or [])
+    res = runner.run([nft.NFT, "-f", nft.STDIN], input=script + "\n".join(batch) + "\n")
     if res.ok:
         was, was_out = _LAST["open6"], _LAST["out6"]
         _LAST["lines"], _LAST["open6"], _LAST["out6"], _LAST["err"] = list(lines), list(six["open6"]), six.get("out6"), \

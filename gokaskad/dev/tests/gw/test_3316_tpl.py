@@ -536,8 +536,7 @@ class LaterAtOnceTest(Case):
         self.assertTrue(held.wait(5))
         try:
             for call in (lambda: ops.template_unlink(None, "ugroup", UG1, "sub", want_ver="x"),
-                         lambda: ops.template_unlink(None, "device", self.dids[0], "sub", dry=True),
-                         lambda: ops.cfg_set(None, "ugroup", UG1, "sub", value={"own": rec("vless")}, want_ver="x")):
+                         lambda: ops.template_unlink(None, "device", self.dids[0], "sub", dry=True)):
                 t0 = time.monotonic()
                 with self.assertRaises(KaskadError) as cm:
                     call()

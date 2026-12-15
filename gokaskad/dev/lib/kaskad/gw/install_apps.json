@@ -305,14 +305,15 @@
   },
   "xkeen": {
    "name": "XKeen",
-   "links": {"keenetic": [{"kind": "github", "url": "https://github.com/jameszeroX/XKeen"}, {"kind": "site", "url": "https://anten-ka.com/guides/no8/"}]},
+   "links": {"keenetic": [{"kind": "github", "url": "https://github.com/jameszeroX/XKeen"}, {"kind": "site", "url": "https://github.com/potap1978/go-all/guides/no8/"}]},
    "note": {"keenetic": {"ru": "Xray на Entware: нужна USB-флешка и SSH — для опытных", "en": "Xray on Entware: a USB stick and SSH are needed — for the experienced"}},
    "icon": "apps/xkeen.png"
   },
   "podkop": {
    "name": "Podkop",
-   "links": {"openwrt": [{"kind": "site", "url": "https://podkop.net/docs/install/"}, {"kind": "site", "url": "https://anten-ka.com/guides/no26/"}]},
-   "note": {"openwrt": {"ru": "sing-box на OpenWrt 24.10+: ссылка vless:// или подписка", "en": "sing-box on OpenWrt 24.10+: a vless:// link or a subscription"}},
+   "links": {"openwrt": [{"kind": "site", "url": "https://podkop.net/docs/install/"}, {"kind": "site", "url": "https://github.com/potap1978/go-all/guides/no26/"}]},
+   "note": {"openwrt": {"ru": "sing-box на OpenWrt 24.10+: ссылки vless://, hysteria2:// или подписка", "en": "sing-box on OpenWrt 24.10+: vless://, hysteria2:// links or a subscription"}},
+   "unverified": {"openwrt": ["hy2"]},
    "icon": "apps/podkop.png"
   },
   "xrayui": {
@@ -501,6 +502,7 @@
    "windows": ["v2rayn", "hiddify", "karing", "incy"],
    "macos": ["karing", "hiddify", "v2rayn", "incy"],
    "linux": ["v2rayn", "hiddify", "karing", "incy"],
+   "openwrt": ["podkop"],
    "other": ["hiddify", "v2rayn"]
   },
   "tt": {
@@ -653,11 +655,11 @@
    {
     "proto": "awg3",
     "level": "app",
-    "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}
    },
    {"proto": "vless", "level": "app"},
-   {"proto": "awg2", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
-   {"proto": "awg1", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
+   {"proto": "awg2", "level": "app", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}},
+   {"proto": "awg1", "level": "app", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}},
    {"proto": "wg", "level": "app"},
    {"proto": "ikev2", "level": "native"},
    {"proto": "openvpn", "level": "app"},
@@ -686,12 +688,12 @@
    {
     "proto": "awg3",
     "level": "app",
-    "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"},
     "note": {"ru": "AmneziaWG из Mac App Store; DefaultVPN для Mac нет", "en": "AmneziaWG from the Mac App Store; there is no DefaultVPN for Mac"}
    },
    {"proto": "vless", "level": "app"},
-   {"proto": "awg2", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
-   {"proto": "awg1", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
+   {"proto": "awg2", "level": "app", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}},
+   {"proto": "awg1", "level": "app", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}},
    {"proto": "wg", "level": "app"},
    {"proto": "ikev2", "level": "native"},
    {"proto": "openvpn", "level": "app"},
@@ -723,12 +725,12 @@
    {
     "proto": "awg3",
     "level": "app",
-    "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"},
     "note": {"ru": "AmneziaVPN, AmneziaWG или WG Tunnel (5.6.0+)", "en": "AmneziaVPN, AmneziaWG or WG Tunnel (5.6.0+)"}
    },
    {"proto": "vless", "level": "app"},
-   {"proto": "awg2", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
-   {"proto": "awg1", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
+   {"proto": "awg2", "level": "app", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}},
+   {"proto": "awg1", "level": "app", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}},
    {"proto": "wg", "level": "app"},
    {"proto": "ikev2", "level": "native", "min": {"ru": "Android 11+", "en": "Android 11+"}},
    {"proto": "openvpn", "level": "app"},
@@ -807,12 +809,12 @@
    {
     "proto": "awg3",
     "level": "app",
-    "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"},
     "note": {"ru": "AmneziaWG 3.1.0+ или AmneziaVPN 5.0.1+", "en": "AmneziaWG 3.1.0+ or AmneziaVPN 5.0.1+"}
    },
    {"proto": "vless", "level": "app"},
-   {"proto": "awg2", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
-   {"proto": "awg1", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
+   {"proto": "awg2", "level": "app", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}},
+   {"proto": "awg1", "level": "app", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}},
    {"proto": "wg", "level": "app"},
    {"proto": "ikev2", "level": "native"},
    {"proto": "sstp", "level": "native"},
@@ -861,24 +863,24 @@
     "proto": "awg2",
     "level": "native",
     "min": {"ru": "KeeneticOS 5.1.1+", "en": "KeeneticOS 5.1.1+"},
-    "guide": {"ru": "https://anten-ka.com/guides/no36/", "en": "https://docs.amnezia.org/documentation/instructions/keenetic-os-awg/"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no36/", "en": "https://docs.amnezia.org/documentation/instructions/keenetic-os-awg/"},
     "note": {
      "ru": "На 5.0.8 и старше импорт падает с «invalid H1 value» — выдайте AmneziaWG 1.5 или WireGuard",
      "en": "On 5.0.8 and older the import fails with «invalid H1 value» — issue AmneziaWG 1.5 or WireGuard"
     },
     "links": [
-     {"label": {"ru": "Инструкция №5", "en": "Guide No. 5"}, "url": "https://anten-ka.com/guides/no5/"},
+     {"label": {"ru": "Инструкция №5", "en": "Guide No. 5"}, "url": "https://github.com/potap1978/go-all/guides/no5/"},
      {"label": {"ru": "Amnezia: Keenetic", "en": "Amnezia: Keenetic"}, "url": "https://docs.amnezia.org/documentation/instructions/keenetic-os-awg/"}
     ]
    },
    {
     "proto": "awg3",
     "level": "native",
-    "min": {"ru": "KeeneticOS 5.2 Alpha 11+ (канал разработчика) или AWG Manager", "en": "KeeneticOS 5.2 Alpha 11+ (developer channel) or AWG Manager"},
-    "guide": {"ru": "https://anten-ka.com/guides/no40/", "en": "https://awgm.hoaxisr.ru/install/"},
+    "min": {"ru": "KeeneticOS 5.2 Alpha 11+ (штатная поддержка в 5.2+) или AWG Manager", "en": "KeeneticOS 5.2 Alpha 11+ (native support in 5.2+) or AWG Manager"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no40/", "en": "https://awgm.hoaxisr.ru/install/"},
     "note": {
-     "ru": "AmneziaWG 3.1 на Keenetic/Netcraze — только на KeeneticOS 5.2 Alpha 11+ из канала разработчика или через AWG Manager (Entware, USB-флешка); на основном канале 5.1 выдайте AmneziaWG 2.0",
-     "en": "AmneziaWG 3.1 on Keenetic/Netcraze — only on KeeneticOS 5.2 Alpha 11+ of the developer channel or through AWG Manager (Entware, a USB stick); on the main channel 5.1 issue AmneziaWG 2.0"
+     "ru": "Штатная поддержка AmneziaWG 3.1 в KeeneticOS 5.2+ (с 5.2 Alpha 11) или через AWG Manager (Entware, USB-флешка); на 5.1 выдайте AmneziaWG 2.0. На PPPoE проверьте MTU (1412 / 1420, при обрывах 1280) и DNS роутера",
+     "en": "Native AmneziaWG 3.1 support in KeeneticOS 5.2+ (from 5.2 Alpha 11) or via AWG Manager (Entware, a USB stick); on 5.1 issue AmneziaWG 2.0. Over PPPoE, check MTU (1412 / 1420, or 1280 on drops) and router DNS"
     },
     "links": [
      {"label": {"ru": "Тестовая сборка NDMS", "en": "Test build of NDMS"}, "url": "https://support.netcraze.ru/ultra/nc-1812/ru/25158.html"},
@@ -895,14 +897,14 @@
     "proto": "vless",
     "level": "package",
     "min": {"ru": "USB-флешка и Entware", "en": "A USB stick and Entware"},
-    "guide": {"ru": "https://anten-ka.com/guides/no8/", "en": "https://github.com/jameszeroX/XKeen"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no8/", "en": "https://github.com/jameszeroX/XKeen"},
     "note": {
      "ru": "Штатно KeeneticOS VLESS не умеет: нужна USB-флешка, Entware и XKeen — для опытных. Проще поставить VLESS на телефон или ПК",
      "en": "KeeneticOS has no VLESS of its own: it takes a USB stick, Entware and XKeen — for the experienced. Simpler: VLESS on the phone or computer"
     },
     "links": [
-     {"label": {"ru": "Инструкция №27", "en": "Guide No. 27"}, "url": "https://anten-ka.com/guides/no27/"},
-     {"label": {"ru": "Инструкция №33", "en": "Guide No. 33"}, "url": "https://anten-ka.com/guides/no33/"},
+     {"label": {"ru": "Инструкция №27", "en": "Guide No. 27"}, "url": "https://github.com/potap1978/go-all/guides/no27/"},
+     {"label": {"ru": "Инструкция №33", "en": "Guide No. 33"}, "url": "https://github.com/potap1978/go-all/guides/no33/"},
      {"label": {"ru": "XKeen", "en": "XKeen"}, "url": "https://github.com/jameszeroX/XKeen"}
     ]
    },
@@ -910,7 +912,7 @@
     "proto": "awg1",
     "level": "native",
     "min": {"ru": "KeeneticOS 4.2+", "en": "KeeneticOS 4.2+"},
-    "guide": {"ru": "https://anten-ka.com/guides/no5/", "en": "https://docs.amnezia.org/documentation/instructions/keenetic-os-awg/"}
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no5/", "en": "https://docs.amnezia.org/documentation/instructions/keenetic-os-awg/"}
    },
    {
     "proto": "openvpn",
@@ -920,7 +922,7 @@
      "en": "https://support.keenetic.com/titan/kn-1811/en/17194-openvpn-client-and-server.html"
     }
    },
-   {"proto": "l2tp", "level": "native", "guide": {"ru": "https://anten-ka.com/guides/no6/", "en": "https://support.keenetic.com/titan/kn-1811/en/16933-vpn-types.html"}},
+   {"proto": "l2tp", "level": "native", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no6/", "en": "https://support.keenetic.com/titan/kn-1811/en/16933-vpn-types.html"}},
    {"proto": "ikev2", "level": "native", "note": {"ru": "Нужен сертификат центра goKaskad K-3 в IKE-клиенте; если роутер его не принимает — L2TP/IPsec или AmneziaWG", "en": "Needs the goKaskad K-3 CA certificate in the IKE client; if the router doesn’t accept it — L2TP/IPsec or AmneziaWG"}, "unverified": true},
    {"proto": "sstp", "level": "native"},
    {"proto": "ocserv", "level": "native"},
@@ -948,7 +950,7 @@
     "proto": "awg3",
     "level": "workaround",
     "min": {"ru": "RouterOS 7 с пакетом container (инструкция контейнера — под 7.20+)", "en": "RouterOS 7 with the container package (the container's guide is for 7.20+)"},
-    "guide": {"ru": "https://anten-ka.com/guides/no31/", "en": "https://github.com/wiktorbgu/amneziawg-mikrotik"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no31/", "en": "https://github.com/wiktorbgu/amneziawg-mikrotik"},
     "note": {
      "ru": "Через контейнер: RouterOS 7, пакет container, процессор ARM/ARM64/x86 (не MIPS), USB-накопитель. Примет ли контейнер наш .conf без своих PostUp/PostDown — не проверено",
      "en": "Through a container: RouterOS 7, the container package, an ARM/ARM64/x86 CPU (not MIPS), a USB drive. Whether the container takes our .conf without its own PostUp/PostDown is not verified"
@@ -965,13 +967,13 @@
     "proto": "vless",
     "level": "workaround",
     "min": {"ru": "RouterOS 7 с пакетом container (инструкция контейнера — под 7.20+)", "en": "RouterOS 7 with the container package (the container's guide is for 7.20+)"},
-    "guide": {"ru": "https://anten-ka.com/guides/no30/", "en": "https://github.com/wiktorbgu/mihomo-mikrotik"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no30/", "en": "https://github.com/wiktorbgu/mihomo-mikrotik"},
     "note": {
      "ru": "В RouterOS нет VLESS — только контейнер (Mihomo или sing-box), для опытных: пакет container, ARM/ARM64/x86 (не MIPS), USB-накопитель",
      "en": "RouterOS has no VLESS — only a container (Mihomo or sing-box), for the experienced: the container package, ARM/ARM64/x86 (not MIPS), a USB drive"
     },
     "links": [
-     {"label": {"ru": "Инструкция №32", "en": "Guide No. 32"}, "url": "https://anten-ka.com/guides/no32/"},
+     {"label": {"ru": "Инструкция №32", "en": "Guide No. 32"}, "url": "https://github.com/potap1978/go-all/guides/no32/"},
      {"label": {"ru": "wiktorbgu/mihomo-mikrotik", "en": "wiktorbgu/mihomo-mikrotik"}, "url": "https://hub.docker.com/r/wiktorbgu/mihomo-mikrotik"},
      {
       "label": {"ru": "wiktorbgu/vless-sing-box-tunnel-mikrotik", "en": "wiktorbgu/vless-sing-box-tunnel-mikrotik"},
@@ -984,7 +986,7 @@
     "proto": "awg2",
     "level": "workaround",
     "min": {"ru": "RouterOS 7 с пакетом container (инструкция контейнера — под 7.20+)", "en": "RouterOS 7 with the container package (the container's guide is for 7.20+)"},
-    "guide": {"ru": "https://anten-ka.com/guides/no31/", "en": "https://github.com/wiktorbgu/amneziawg-mikrotik"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no31/", "en": "https://github.com/wiktorbgu/amneziawg-mikrotik"},
     "note": {
      "ru": "Через контейнер: RouterOS 7, пакет container, процессор ARM/ARM64/x86 (не MIPS), USB-накопитель. Примет ли контейнер наш .conf без своих PostUp/PostDown — не проверено",
      "en": "Through a container: RouterOS 7, the container package, an ARM/ARM64/x86 CPU (not MIPS), a USB drive. Whether the container takes our .conf without its own PostUp/PostDown is not verified"
@@ -1001,7 +1003,7 @@
     "proto": "awg1",
     "level": "workaround",
     "min": {"ru": "RouterOS 7 с пакетом container (инструкция контейнера — под 7.20+)", "en": "RouterOS 7 with the container package (the container's guide is for 7.20+)"},
-    "guide": {"ru": "https://anten-ka.com/guides/no31/", "en": "https://github.com/wiktorbgu/amneziawg-mikrotik"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no31/", "en": "https://github.com/wiktorbgu/amneziawg-mikrotik"},
     "note": {
      "ru": "Через контейнер: RouterOS 7, пакет container, процессор ARM/ARM64/x86 (не MIPS), USB-накопитель. Примет ли контейнер наш .conf без своих PostUp/PostDown — не проверено",
      "en": "Through a container: RouterOS 7, the container package, an ARM/ARM64/x86 CPU (not MIPS), a USB drive. Whether the container takes our .conf without its own PostUp/PostDown is not verified"
@@ -1041,10 +1043,10 @@
     "proto": "awg3",
     "level": "package",
     "min": {"ru": "OpenWrt 24.10 или 25.12 (на 23.05 — максимум 2.0)", "en": "OpenWrt 24.10 or 25.12 (on 23.05 — 2.0 at most)"},
-    "guide": {"ru": "https://anten-ka.com/guides/no25/", "en": "https://github.com/2Grey/awg-openwrt"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no25/", "en": "https://github.com/2Grey/awg-openwrt"},
     "note": {
-     "ru": "В OpenWrt нет официального пакета AmneziaWG — ставится сборка сообщества 2Grey/awg-openwrt",
-     "en": "OpenWrt has no official AmneziaWG package — the community build 2Grey/awg-openwrt is installed"
+     "ru": "Ставится пакет amneziawg (сборка сообщества 2Grey/awg-openwrt для AWG 3.1). При PPPoE задайте MTU 1412 (или 1280 при фрагментации) и отключите DNS провайдера на WAN",
+     "en": "Install the amneziawg package (community build 2Grey/awg-openwrt for AWG 3.1). Over PPPoE, set MTU to 1412 (or 1280 on fragmentation) and disable ISP WAN DNS"
     },
     "links": [
      {"label": {"ru": "2Grey/awg-openwrt", "en": "2Grey/awg-openwrt"}, "url": "https://github.com/2Grey/awg-openwrt"},
@@ -1055,21 +1057,21 @@
     "proto": "vless",
     "level": "package",
     "min": {"ru": "OpenWrt 24.10+", "en": "OpenWrt 24.10+"},
-    "guide": {"ru": "https://anten-ka.com/guides/no26/", "en": "https://podkop.net/docs/install/"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no26/", "en": "https://podkop.net/docs/install/"},
     "note": {
      "ru": "Ссылки с XHTTP podkop понимает только со сборкой podkop-engine r11+; мало флеш-памяти — может не поместиться",
      "en": "podkop takes XHTTP links only with the podkop-engine r11+ build; little flash memory — it may not fit"
     },
     "links": [
-     {"label": {"ru": "Инструкция №9", "en": "Guide No. 9"}, "url": "https://anten-ka.com/guides/no9/"},
-     {"label": {"ru": "Инструкция №12", "en": "Guide No. 12"}, "url": "https://anten-ka.com/guides/no12/"},
-     {"label": {"ru": "Инструкция №22", "en": "Guide No. 22"}, "url": "https://anten-ka.com/guides/no22/"}
+     {"label": {"ru": "Инструкция №9", "en": "Guide No. 9"}, "url": "https://github.com/potap1978/go-all/guides/no9/"},
+     {"label": {"ru": "Инструкция №12", "en": "Guide No. 12"}, "url": "https://github.com/potap1978/go-all/guides/no12/"},
+     {"label": {"ru": "Инструкция №22", "en": "Guide No. 22"}, "url": "https://github.com/potap1978/go-all/guides/no22/"}
     ]
    },
    {
     "proto": "awg2",
     "level": "package",
-    "guide": {"ru": "https://anten-ka.com/guides/no25/", "en": "https://github.com/2Grey/awg-openwrt"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no25/", "en": "https://github.com/2Grey/awg-openwrt"},
     "note": {
      "ru": "В OpenWrt нет официального пакета AmneziaWG — ставится сборка сообщества 2Grey/awg-openwrt",
      "en": "OpenWrt has no official AmneziaWG package — the community build 2Grey/awg-openwrt is installed"
@@ -1087,7 +1089,7 @@
    {
     "proto": "awg1",
     "level": "package",
-    "guide": {"ru": "https://anten-ka.com/guides/no25/", "en": "https://github.com/2Grey/awg-openwrt"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no25/", "en": "https://github.com/2Grey/awg-openwrt"},
     "note": {
      "ru": "В OpenWrt нет официального пакета AmneziaWG — ставится сборка сообщества 2Grey/awg-openwrt",
      "en": "OpenWrt has no official AmneziaWG package — the community build 2Grey/awg-openwrt is installed"
@@ -1121,7 +1123,21 @@
    },
    {"proto": "ikev2", "level": "none", "note": {"ru": "Пакет strongSwan есть, но клиента в LuCI нет", "en": "The strongSwan package exists, but LuCI has no client"}},
    {"proto": "sstp", "level": "none", "note": {"ru": "Пакет sstp-client есть, но клиента в LuCI нет", "en": "The sstp-client package exists, but LuCI has no client"}},
-   {"proto": "hy2", "level": "none", "note": {"ru": "Выдача Hysteria2 роутерам — после стенда: кандидаты podkop, HomeProxy, Passwall2 (не проверено). Сейчас — VLESS или AmneziaWG", "en": "Hysteria2 for routers comes after the stand: candidates podkop, HomeProxy, Passwall2 (not checked). For now — VLESS or AmneziaWG"}},
+   {
+    "proto": "hy2",
+    "level": "package",
+    "min": {"ru": "OpenWrt 24.10+ (Podkop / sing-box)", "en": "OpenWrt 24.10+ (Podkop / sing-box)"},
+    "guide": {"ru": "https://podkop.net/docs/install/", "en": "https://podkop.net/docs/install/"},
+    "note": {
+     "ru": "Через Podkop (sing-box): вставьте ссылку hysteria2:// в LuCI → Services → Podkop. На PPPoE проверьте MTU (1412 / 1420 или 1280) и DNS",
+     "en": "Via Podkop (sing-box): paste the hysteria2:// link in LuCI → Services → Podkop. Over PPPoE, check MTU (1412 / 1420 or 1280) and DNS"
+    },
+    "links": [
+     {"label": {"ru": "Podkop — установка", "en": "Podkop — install"}, "url": "https://podkop.net/docs/install/"},
+     {"label": {"ru": "Инструкция №26", "en": "Guide No. 26"}, "url": "https://github.com/potap1978/go-all/guides/no26/"}
+    ],
+    "unverified": true
+   },
    {"proto": "tt", "level": "none"}
   ],
   "tplink": [
@@ -1139,7 +1155,7 @@
     "min": {"ru": "Модели с пунктом «VPN-клиент»", "en": "Models with «VPN Client»"},
     "guide": {"ru": "https://www.tp-link.com/uy/support/faq/3135/", "en": "https://www.tp-link.com/uy/support/faq/3135/"}
    },
-   {"proto": "l2tp", "level": "native", "guide": {"ru": "https://anten-ka.com/guides/no15/", "en": "https://www.tp-link.com/uy/support/faq/3135/"}},
+   {"proto": "l2tp", "level": "native", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no15/", "en": "https://www.tp-link.com/uy/support/faq/3135/"}},
    {"proto": "pptp", "level": "native", "guide": {"ru": "https://www.tp-link.com/uy/support/faq/3135/", "en": "https://www.tp-link.com/uy/support/faq/3135/"}},
    {
     "proto": "awg3",
@@ -1299,46 +1315,46 @@
    {
     "proto": "awg3",
     "level": "workaround",
-    "guide": {"ru": "https://anten-ka.com/guides/no12/", "en": "https://github.com/2Grey/awg-openwrt"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no12/", "en": "https://github.com/2Grey/awg-openwrt"},
     "note": {
      "ru": "На стоковой прошивке Xiaomi нет — после перепрошивки на OpenWrt (AX3000T, Redmi AX6000 и др.), для опытных, есть риск «окирпичить» роутер",
      "en": "The stock Xiaomi firmware has none — after reflashing to OpenWrt (AX3000T, Redmi AX6000 and others), for the experienced, the router may be bricked"
     },
     "links": [
-     {"label": {"ru": "Инструкция №9", "en": "Guide No. 9"}, "url": "https://anten-ka.com/guides/no9/"},
-     {"label": {"ru": "Инструкция №25", "en": "Guide No. 25"}, "url": "https://anten-ka.com/guides/no25/"}
+     {"label": {"ru": "Инструкция №9", "en": "Guide No. 9"}, "url": "https://github.com/potap1978/go-all/guides/no9/"},
+     {"label": {"ru": "Инструкция №25", "en": "Guide No. 25"}, "url": "https://github.com/potap1978/go-all/guides/no25/"}
     ]
    },
    {
     "proto": "vless",
     "level": "workaround",
-    "guide": {"ru": "https://anten-ka.com/guides/no12/", "en": "https://podkop.net/docs/install/"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no12/", "en": "https://podkop.net/docs/install/"},
     "note": {
      "ru": "На стоковой прошивке Xiaomi нет — после перепрошивки на OpenWrt (AX3000T, Redmi AX6000 и др.), для опытных, есть риск «окирпичить» роутер",
      "en": "The stock Xiaomi firmware has none — after reflashing to OpenWrt (AX3000T, Redmi AX6000 and others), for the experienced, the router may be bricked"
     },
     "links": [
-     {"label": {"ru": "Инструкция №9", "en": "Guide No. 9"}, "url": "https://anten-ka.com/guides/no9/"},
-     {"label": {"ru": "Инструкция №26", "en": "Guide No. 26"}, "url": "https://anten-ka.com/guides/no26/"}
+     {"label": {"ru": "Инструкция №9", "en": "Guide No. 9"}, "url": "https://github.com/potap1978/go-all/guides/no9/"},
+     {"label": {"ru": "Инструкция №26", "en": "Guide No. 26"}, "url": "https://github.com/potap1978/go-all/guides/no26/"}
     ]
    },
    {
     "proto": "awg2",
     "level": "workaround",
-    "guide": {"ru": "https://anten-ka.com/guides/no12/", "en": "https://github.com/2Grey/awg-openwrt"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no12/", "en": "https://github.com/2Grey/awg-openwrt"},
     "note": {
      "ru": "На стоковой прошивке Xiaomi нет — после перепрошивки на OpenWrt (AX3000T, Redmi AX6000 и др.), для опытных, есть риск «окирпичить» роутер",
      "en": "The stock Xiaomi firmware has none — after reflashing to OpenWrt (AX3000T, Redmi AX6000 and others), for the experienced, the router may be bricked"
     },
     "links": [
-     {"label": {"ru": "Инструкция №9", "en": "Guide No. 9"}, "url": "https://anten-ka.com/guides/no9/"},
-     {"label": {"ru": "Инструкция №25", "en": "Guide No. 25"}, "url": "https://anten-ka.com/guides/no25/"}
+     {"label": {"ru": "Инструкция №9", "en": "Guide No. 9"}, "url": "https://github.com/potap1978/go-all/guides/no9/"},
+     {"label": {"ru": "Инструкция №25", "en": "Guide No. 25"}, "url": "https://github.com/potap1978/go-all/guides/no25/"}
     ]
    },
    {
     "proto": "wg",
     "level": "workaround",
-    "guide": {"ru": "https://anten-ka.com/guides/no12/", "en": "https://openwrt.org/docs/guide-user/services/vpn/wireguard/client"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no12/", "en": "https://openwrt.org/docs/guide-user/services/vpn/wireguard/client"},
     "note": {
      "ru": "На стоковой прошивке Xiaomi нет — после перепрошивки на OpenWrt (AX3000T, Redmi AX6000 и др.), для опытных, есть риск «окирпичить» роутер",
      "en": "The stock Xiaomi firmware has none — after reflashing to OpenWrt (AX3000T, Redmi AX6000 and others), for the experienced, the router may be bricked"
@@ -1347,14 +1363,14 @@
    {
     "proto": "awg1",
     "level": "workaround",
-    "guide": {"ru": "https://anten-ka.com/guides/no12/", "en": "https://github.com/2Grey/awg-openwrt"},
+    "guide": {"ru": "https://github.com/potap1978/go-all/guides/no12/", "en": "https://github.com/2Grey/awg-openwrt"},
     "note": {
      "ru": "На стоковой прошивке Xiaomi нет — после перепрошивки на OpenWrt (AX3000T, Redmi AX6000 и др.), для опытных, есть риск «окирпичить» роутер",
      "en": "The stock Xiaomi firmware has none — after reflashing to OpenWrt (AX3000T, Redmi AX6000 and others), for the experienced, the router may be bricked"
     },
     "links": [
-     {"label": {"ru": "Инструкция №9", "en": "Guide No. 9"}, "url": "https://anten-ka.com/guides/no9/"},
-     {"label": {"ru": "Инструкция №25", "en": "Guide No. 25"}, "url": "https://anten-ka.com/guides/no25/"}
+     {"label": {"ru": "Инструкция №9", "en": "Guide No. 9"}, "url": "https://github.com/potap1978/go-all/guides/no9/"},
+     {"label": {"ru": "Инструкция №25", "en": "Guide No. 25"}, "url": "https://github.com/potap1978/go-all/guides/no25/"}
     ]
    },
    {"proto": "openvpn", "level": "none", "note": {"ru": "Стоковая прошивка Xiaomi умеет только PPTP и L2TP", "en": "The stock Xiaomi firmware has only PPTP and L2TP"}},
@@ -1434,11 +1450,11 @@
    {"proto": "tt", "level": "none"}
   ],
   "other": [
-   {"proto": "awg3", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
+   {"proto": "awg3", "level": "app", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}},
    {"proto": "vless", "level": "app"},
-   {"proto": "awg2", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
+   {"proto": "awg2", "level": "app", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}},
    {"proto": "wg", "level": "app"},
-   {"proto": "awg1", "level": "app", "guide": {"ru": "https://anten-ka.com/guides/no37/", "en": "https://anten-ka.com/guides/no37/"}},
+   {"proto": "awg1", "level": "app", "guide": {"ru": "https://github.com/potap1978/go-all/guides/no37/", "en": "https://github.com/potap1978/go-all/guides/no37/"}},
    {"proto": "openvpn", "level": "app"},
    {
     "proto": "socks5",

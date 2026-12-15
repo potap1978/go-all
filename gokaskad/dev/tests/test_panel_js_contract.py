@@ -47,7 +47,7 @@ def app_scope(pathname="/"):
     parts = [jsparts.const(js, n) for n in ("panelBase", "BASE", "apiUrl", "API_TIMEOUT_MS", "APPLY_TIMEOUT_MS", "LONG_TIMEOUT_MS",
                                             "CERT_TIMEOUT_MS", "DNS_TIMEOUT_MS", "SITE_TIMEOUT_MS", "SITE_DEPLOY_TIMEOUT_MS",
                                             "SITE_CHECK_TIMEOUT_MS", "DASH", "known",
-                                            "isObj", "firstOf", "arr", "num", "toMap", "toDate", "TIMEOUT_BY_ROUTE",
+                                            "isObj", "firstOf", "arr", "num", "toMap", "toDate", "HOSTING_TIMEOUT_MS", "TIMEOUT_BY_ROUTE",
                                             "EXIT_PROTO", "isXrayExit", "EXIT_KIND", "exitKindText", "exitOwn", "exitsUnknown", "qs", "enc",
                                             "FOCUS_ID", "TRACE_REF", "PP_SHOW", "PP_GROUP", "SECTIONS", "SECTION_BY", "secOf", "isItem", "navOk", "goNav",
                                             "KEY_FILE_MAX", "keyLine", "PSTATES", "KS", "SM")]   # KS, SM — «Режим стрима» (stream.js в node нет)
@@ -55,7 +55,7 @@ def app_scope(pathname="/"):
     parts += [jsparts.function(js, n) for n in ("timeoutOf", "request", "graphError", "normLive", "normRoute",
                                                 "normExits", "normExitPolicy", "exitStateName", "exitState", "normOverview", "fmtDay",
                                                 "listsLabel", "navState", "showOnMap", "backFromMap", "traceNav", "normMtu",
-                                                "exitsAddCode", "keyTextBad")]
+                                                "exitsAddCode", "keyTextBad", "updateCountries", "renderCountry")]
     return """
 const app = (function () {
   const t = (key, vars) => key + (vars ? " " + JSON.stringify(vars) : "");
@@ -67,6 +67,8 @@ const app = (function () {
   const showLogin = () => { out.logins += 1; };
   // what the cut functions read of the page: the live model, «сборщик молчит», «шлюз включён»
   const ST = { liveOff: false, gw: true, lv: {} };
+  let countryMap = {};
+  const document = {querySelectorAll: () => []};
   const liveOff = () => ST.liveOff;
   const gwEnabled = () => ST.gw;
   const lvExit = (id) => ST.lv[id] || null;
@@ -761,7 +763,7 @@ console.log(JSON.stringify(out));
 
     def test_russia_directly_is_open_only_where_it_works(self):
         """С2: «Россия напрямую» of a device: not while the networks are not in the table of the kernel; closed by the
-        route «блок» and by dead exits with the fail policy «блок»; «напрямую» at failure sends everything directly."""
+        route «блок». A failure of the main route does not override a separate rule for Russian sites."""
         phone = ops.device_add(self.w.runner, self.uid, "Телефон", kind="phone", platform="ios", access=["wg"],
                                via="block")["device"]["id"]
         snapshot.bump()
@@ -790,7 +792,7 @@ console.log(JSON.stringify(out));
         self.assertEqual(out["pool"], {"open": True, "why": "graph.trace.ruDirect"})
         self.assertEqual(out["block"], {"open": False, "why": "graph.trace.ruBlock"})
         self.assertEqual(out["direct"], {"open": True, "why": "graph.trace.ruRouteDirect"})
-        self.assertEqual(out["deadBlock"], {"open": False, "why": "graph.trace.ruFailBlock"})
+        self.assertEqual(out["deadBlock"], {"open": True, "why": "graph.trace.ruFailBlock"})
         self.assertEqual(out["deadDirect"], {"open": True, "why": "graph.trace.ruFailDirect"})
 
     @staticmethod
@@ -1248,14 +1250,14 @@ process.exit(0);
         for key, r in out.items():
             self.assertEqual(r["scheme"], r["trace"], key)
             self.assertTrue(r["origin"], key)
-        socks = out["d-3c3c0003|"]
-        self.assertEqual((socks["now"]["balancer"], socks["now"]["exit"]), ("any", None))
-        self.assertEqual(len(socks["scheme"]["cands"]), 2)                       # Вена и Хельсинки — живые
-        self.assertIn("выберет автоматически", socks["summary"])
-        vless = out["d-3c3c0004|"]                                               # вход VLESS — как SOCKS5: решает xray
-        self.assertEqual((vless["now"]["balancer"], vless["now"]["exit"], vless["now"]["inbound"]), ("any", None, "vless"))
-        self.assertEqual(vless["scheme"]["cands"], socks["scheme"]["cands"])
-        self.assertTrue(vless["now"]["why"].startswith("VLESS:"), vless["now"]["why"])
+        for key, proto in (("d-3c3c0003|", "socks5"), ("d-3c3c0004|", "vless")):
+            item = out[key]
+            self.assertEqual(item["now"]["inbound"], proto)
+            self.assertFalse(item["now"]["balancer"])
+            self.assertIn(item["now"]["exit"], ("e-41a19b9cbe", "e-7c2d8e0f13"))
+            self.assertEqual(item["scheme"]["nodes"], ["exit:" + item["now"]["exit"]])
+            self.assertEqual(item["scheme"]["cands"], [])
+        self.assertEqual(out["d-7ae67ae0|awg3"]["scheme"]["nodes"], out["d-7ae67ae0|vless"]["scheme"]["nodes"])
 
 
 class PrefixJsTest(ProxyCase):

@@ -89,7 +89,12 @@ def reads(mod, now):
     out = {}
     for e in EXITS:
         for rng in ("1d", "7d", "90d"):
-            out["history", e, rng] = mod.history(e, rng, now=now)
+            history = mod.history(e, rng, now=now)
+            # Before 3.4 the same route series had no source label. Compare
+            # every point, state and field and allow only that additive label.
+            if mod is metrics and history.pop("rtt_kind", None) != "route":
+                raise AssertionError("Historical route readings must stay labelled as route")
+            out["history", e, rng] = history
         out["transitions", e] = mod.transitions(e, days=7, now=now)
     for rng in ("1d", "7d", "90d"):
         out["host", rng] = mod.host_history(rng, now=now)

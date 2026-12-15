@@ -354,9 +354,14 @@ def exit_group_line(row, doc, tag=None, ms=None):
         if row.get("unstable") and "unstable" not in [(r or {}).get("code") for r in row.get("reasons") or []]:
             state_w += " · " + tr("gw_cli.reason.unstable")
     parts.append(state_w)
-    rtt = ms if _num(ms) else row.get("rtt_ms")
+    rtt = ms if _num(ms) else row.get("rtt_rank_ms", row.get("rtt_ms"))
     if _num(rtt):
-        parts.append(tr("gw_cli.groups.rtt", ms="%d" % round(rtt)))
+        parts.append(("TCP " if "rtt_rank_ms" in row else "") + tr("gw_cli.groups.rtt", ms="%d" % round(rtt)))
+    elif "rtt_rank_ms" in row:
+        from . import latency
+        timing = latency.text(row)
+        if timing:
+            parts.append(timing)
     parts.append(tr("gw_cli.groups.devices", n=int(row.get("devices") or 0)))
     return "  %s — %s" % (_cut(row.get("name") or row.get("id"), 30), " · ".join(parts))
 
@@ -366,7 +371,8 @@ def _num(v):
 
 
 # the method of a tier -> what the collector measures its rows by (assign._ranked, «by»), as the panel's BY_OF
-_BY_OF = {"best_rtt": ("rtt", "x_norm"), "weights": ("weights",), "capacity": ("capacity",), "even": ("even",)}
+_BY_OF = {"best_rtt": ("rtt", "x_norm"), "weights": ("weights",), "capacity": ("capacity",),
+          "least_conn": ("least_conn",), "even": ("even",)}
 
 
 def _ranks_fit(g, t, r):
@@ -402,6 +408,16 @@ def queue_rows(rows, pol, ranks=None):
             ex = [e for e in t.get("exits") or [] if isinstance(e, str)]
             r = granks.get(t.get("id")) if isinstance(granks, dict) else None
             order, tags = list(ex), {}
+            if isinstance(r, dict) and r.get("by") in ("rtt", "x_norm") and r.get("rtt_kind") != "tcp" and any(
+                    "rtt_rank_ms" in by_id.get(e, {}) for e in ex):
+                r = None                         # pre-update live.json contains route delays
+            if isinstance(r, dict) and r.get("rtt_kind") == "tcp" and isinstance(r.get("rows"), list):
+                # A queue read before a path change must not restore a discarded TCP measurement.
+                missing = {e for e in ex if "tcp_ms" in by_id.get(e, {}) and by_id[e].get("rtt_rank_ms") is None}
+                if missing and any(isinstance(x, dict) and _num(x.get("v")) and isinstance(x.get("id"), str)
+                                   and x["id"] in missing
+                                   for line in r["rows"] if isinstance(line, list) for x in line):
+                    r = None
             if _per_conn(g):
                 pass
             elif t.get("order") == "manual":
@@ -436,7 +452,7 @@ def queue_rows(rows, pol, ranks=None):
 def _kept_method(t):
     """The method of a tier in words («Лучший отклик»); unknown — as stored."""
     m = (t or {}).get("method", "even")
-    return tr("gw_cli.method." + m) if m in P.METHODS else str(m)
+    return tr("gw_cli.method." + m) if m in P.ALL_METHODS else str(m)
 
 
 def _per_conn(g):

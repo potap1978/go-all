@@ -431,6 +431,32 @@
       var was = RULE.pct; RULE = { pct: body.pct, use_spread: RULE.use_spread };
       return later(150, function () { return new Response(JSON.stringify({ ok: true, dev_rule: RULE, changed: was !== RULE.pct }), { status: 200, headers: { 'Content-Type': 'application/json' } }); });
     }
+    // q28: порог NIC drops (PUT /api/host/nic-drops): ровно {preset: '5'|'10'|'15'|'off'}, по умолчанию '15'
+    if (path === '/api/host/health' && method === 'GET') {
+      return Promise.resolve(base(url, init)).then(function (r) {
+        if (!r || !r.ok) return r;
+        return r.json().then(function (d) {
+          var curPreset = M._nicDrops || '15';
+          var nwMap = { '5': 5, '10': 10, '15': 15, 'off': null };
+          if (d && typeof d === 'object') {
+            d.nic_drops = curPreset;
+            if (d.health && d.health.checks && d.health.checks.drops) {
+              d.health.checks.drops.warn_at = nwMap[curPreset];
+            }
+          }
+          return resp(r.status, d);
+        });
+      });
+    }
+    if (path === '/api/host/nic-drops' && method === 'PUT') {
+      var nkeys = Object.keys(body || {});
+      var nwarn = { '5': [5, 2.5], '10': [10, 5], '15': [15, 7.5], 'off': null };
+      if (nkeys.length !== 1 || nkeys[0] !== 'preset' || typeof body.preset !== 'string' || !Object.prototype.hasOwnProperty.call(nwarn, body.preset)) {
+        return resp(400, { ok: false, error: L('Выберите 5, 10, 15 или off.', 'Choose 5, 10, 15, or off.'), field: 'preset' });
+      }
+      var nprev = M._nicDrops || '15'; M._nicDrops = body.preset;
+      return later(80, function () { return new Response(JSON.stringify({ ok: true, preset: body.preset, presets: ['5', '10', '15', 'off'], warn: nwarn[body.preset], changed: nprev !== body.preset }), { status: 200, headers: { 'Content-Type': 'application/json' } }); });
+    }
     if (path === '/api/host/bench' && method === 'POST') {
       if (body.mode !== 'quick' && body.mode !== 'full') { return resp(400, { ok: false, code: 'invalid', error: L('Параметр «mode»: такого значения нет.', 'Parameter “mode”: no such value.'), field: 'mode' }); }
       var full = body.mode === 'full';

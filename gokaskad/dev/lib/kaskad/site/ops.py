@@ -41,13 +41,16 @@ import copy
 import errno
 import fcntl
 import os
+import re
+import shutil
+import tempfile
 import time
 
 from .. import i18n, paths, state, util
 from ..errors import CONFLICT, ERROR, LOCKED, USAGE, ConflictError, KaskadError
 from ..gw import sys as gsys
 from ..i18n import fmt_date, tr, trn
-from . import acme, certinfo, consumers, dns, front, model, nginx
+from . import acme, certinfo, consumers, dns, front, github_src, model, nginx, scanner, tplhealth
 
 MIN_DAYS = 30                  # a live certificate with at least this much left is not issued again (LE limits)
 WARN_DAYS = 21                 # the watchdog renews below this (and tells the bot when it cannot)
@@ -182,17 +185,33 @@ def port443(st, runner, for_vless=False):
     443 for it are no conflict then."""
     from ..gw import ops as gops
     from ..gw import sni443
-    found = [c for c in gops.port_conflicts(st, runner, "site", "tcp", 443) if c["kind"] != "site"]
-    if nginx.ours() or nginx.owned():                   # the router of the shared 443 is nginx too: never «ours» (С-9)
-        found = [c for c in found if not (c["kind"] == "listener" and "nginx" in c["detail"].lower()
-                                          and not sni443.router_listener(c))]
+    ours_443 = bool(for_vless and front.vless_port(st) == 443)
+    vless_title = None
     if for_vless:
-        found = [c for c in found if not sni443.router_listener(c)]    # the router carries VLESS in front of the site
         from ..gw.inbounds import vless as vin
-        title = vin.VlessInbound.title
-        ours_443 = (front.vless_port(st) == 443)
-        found = [c for c in found if not (c["kind"] == "gateway" and title in c["detail"])
-                 and not (ours_443 and c["kind"] == "listener" and "xray" in c["detail"].lower())]
+        vless_title = vin.VlessInbound.title
+
+    def _filter(raw):
+        out = [c for c in raw if c["kind"] != "site"]
+        if nginx.ours() or nginx.owned():               # the router of the shared 443 is nginx too: never «ours» (С-9)
+            out = [c for c in out if not (c["kind"] == "listener" and "nginx" in c["detail"].lower()
+                                          and not sni443.router_listener(c))]
+        if for_vless:
+            out = [c for c in out if not sni443.router_listener(c)]  # the router carries VLESS in front of the site
+            out = [c for c in out if not (c["kind"] == "gateway" and vless_title in c["detail"])
+                   and not (ours_443 and c["kind"] == "listener"
+                            and ("xray" in c["detail"].lower() or "xray" in (c.get("procs") or ())))]
+        return out
+
+    found = _filter(gops.port_conflicts(st, runner, "site", "tcp", 443))
+    if ours_443 and any(c["kind"] == "listener" and not c.get("procs") for c in found):
+        is_real_runner = not hasattr(runner, "on")
+        for _ in range(3):
+            if is_real_runner:
+                time.sleep(0.2)
+            found = _filter(gops.port_conflicts(st, runner, "site", "tcp", 443))
+            if not any(c["kind"] == "listener" and not c.get("procs") for c in found):
+                break
     # the router of the shared 443 still holding 443 for a site that would hold 443 itself (З-3 REV-C3): «move that
     # service» is no advice for it — the words of the refusal ``shared443`` (sni443.site_refusal) instead
     shared = sni443.site_refusal(False) if any(sni443.router_listener(c) for c in found) else ""
@@ -325,6 +344,41 @@ def _notify(text):
 
 # ── status ─────────────────────────────────────────────────────────────────
 
+def _covers_all(info, domain, extra_domains=()):
+    if info is None or not certinfo.covers(info, domain):
+        return False
+    return all(certinfo.covers(info, ex) for ex in (extra_domains or ()) if ex and ex != domain)
+
+
+def _extra_for(s, domain=None):
+    d = domain if domain is not None else (s.get("domain") or "")
+    if not d:
+        return []
+    out = []
+    if s.get("www_redirect"):
+        w = model.www_domain_of(d)
+        if w and w != d:
+            out.append(w)
+    sec = s.get("secondary_domain") or ""
+    if sec and sec != d and sec not in out:
+        out.append(sec)
+    return out
+
+
+def _cert_needs_reissue(st):
+    s = model.peek(st)
+    d = s["domain"]
+    extra = model.extra_domains(s)
+    if not d or not extra:
+        return False
+    info = _live(d) if s["cert"] == "letsencrypt" else model.active(st)
+    if info is None:
+        info = _live(d)
+    if info is None:
+        return False
+    return not _covers_all(info, d, extra)
+
+
 def cert_doc(st):
     """CERT: the certificate of Let's Encrypt for the domain (certbot's live one), else the node's self-signed one
     (the open mode of the panel and SSTP use it), else None."""
@@ -355,10 +409,20 @@ def _template_doc(s):
         rec = templates.get(tid) if tid and tid != templates.STUB_ID and templates.index_fresh() else None
         name = (rec or {}).get("name") or (tr("site.ops.stub_name") if tid == getattr(templates, "STUB_ID", "")
                                            else tid)
-        return {"id": tid, "name": name, "source": source, "deployed_at": deployed} if tid else None
+        return {"id": tid, "name": name, "source": source, "deployed_at": deployed,
+                "commit_sha": s.get("commit_sha") or None} if tid else None
     except (ImportError, KaskadError):
         return {"id": s["template_id"], "name": s["template_id"], "source": s["template_source"],
-                "deployed_at": s["deployed_at"]} if s["template_id"] else None
+                "deployed_at": s["deployed_at"], "commit_sha": s.get("commit_sha") or None} \
+            if s["template_id"] else None
+
+
+def _has_site_backup():
+    try:
+        from . import templates
+        return bool(templates.status().get("backup"))
+    except Exception:                                   # noqa: BLE001
+        return False
 
 
 def site_now(st=None):
@@ -400,6 +464,10 @@ def status(runner, st=None):
     if s["mode"] == "site" and proxy.get("path") and d:
         panel_mask = "https://%s/%s/" % (d, conf.mask_path(proxy["path"]))
     return {"ok": True, "domain": d or None, "domain_unicode": model.unicode(d) if d else None, "mode": s["mode"],
+            "www_redirect": s["www_redirect"],
+            "secondary_domain": s["secondary_domain"] or None,
+            "secondary_domain_unicode": model.unicode(s["secondary_domain"]) if s["secondary_domain"] else None,
+            "cert_needs_reissue": _cert_needs_reissue(st),
             "cert": cert_doc(st), "dns": s["dns"] if d else None,
             "port80": {"free": p80["free"], "who": p80["who"]},
             "site": {"template": _template_doc(s), "root": paths.site_root(), "panel_url_masked": panel_mask,
@@ -409,7 +477,10 @@ def status(runner, st=None):
                                  # T-3378 Н-3: the site waits behind xray, xray holds no TCP 443 — nobody listens
                                  "orphan": not x443 and s["mode"] == "site" and front.nginx_behind()
                                  and not front.xray_fronts(runner)},
-                     "check": _check_view(s["check"])},
+                     "check": _check_view(s["check"]),
+                     "guard": {"commit_sha": s["commit_sha"] or None,
+                               "backup": _has_site_backup(),
+                               "staging": github_src.with_preview_token(github_src.read_staging())}},
             "use": {"panel": act and (pub or s["mode"] == "site"),
                     "pages": act and (pub or s["mode"] == "site"), "sstp": act and s["use"]["sstp"],
                     "ocserv": act and s["use"]["ocserv"], **_hy2_use(st), **_tt_use(st)},
@@ -491,10 +562,12 @@ def set_domain(runner, name, say=None, keep_working=True, vless_auto=True):
     if old != d:
         util.log_tr("site.ops.log_domain_set", domain=d, dns=doc["state"])
     warnings = []
-    if model.peek(_load())["mode"] == "domain":
+    cur_s = model.peek(_load())
+    if cur_s["mode"] == "domain":
         try:
             how = _http_for_domain(runner, d)
-            acme.set_renewal_mode(runner, d, how, nginx.acme_root() if how == "webroot" else None)
+            acme.set_renewal_mode(runner, d, how, nginx.acme_root() if how == "webroot" else None,
+                                  extra_domains=model.extra_domains(cur_s))
         except KaskadError as e:
             warnings.append(tr("site.ops.port80_not_ready", error=e))
     got = {"adopted": False, "warnings": []}
@@ -606,7 +679,8 @@ def _clear(runner, yes, vless_site, vless_auto=False, way_in=False):
     def reset(ns):
         ns.update(domain="", mode="off", cert="", staging=False, dns=None, renew_by="",
                   use=dict((k, False) for k in model.USE_KINDS), ufw443=False, template_id="",
-                  template_source="", deployed_at="", check=None, prev=None)
+                  template_source="", deployed_at="", check=None, prev=None,
+                  www_redirect=False, secondary_domain="", commit_sha="")
 
     if was:
         gops._change(runner, lambda new, sec: reset(model.site(new)))  # the inbounds re-rendered: self-signed again
@@ -698,9 +772,10 @@ def _new_cert(runner, d, s, st):
     answers for ``d`` too, next to what serves now) or ``--standalone`` on a free :80 (Kaskad's nginx is stopped in
     domain mode). Its deploy hook does nothing for a name that is not the domain yet. -> (certinfo, issued);
     Refusal on a failure — nothing of the working domain changed (a rule «ufw allow 80» opened here goes again)."""
+    extra = _extra_for(s, d)
     live = _live(d)
     if live is not None and not certinfo.expired(live) and certinfo.days_left(live) >= MIN_DAYS \
-            and certinfo.covers(live, d) and not live["staging"]:
+            and _covers_all(live, d, extra) and not live["staging"]:
         util.log_tr("site.ops.log_has_cert", domain=d, days=certinfo.days_left(live))
         return live, False
     try:
@@ -715,7 +790,8 @@ def _new_cert(runner, d, s, st):
     _free_owned_80(runner, s)                           # domain mode: our nginx left on :80 by 3.2.x (no site of it)
     try:
         if s["mode"] == "site" or nginx.acme_ours():
-            names = [d] if s["mode"] == "site" else [s["domain"], d]
+            raw_names = ([d] + extra) if s["mode"] == "site" else ([s["domain"]] + _extra_for(s, s["domain"]) + [d] + extra)
+            names = list(dict.fromkeys(x for x in raw_names if x))
             try:
                 undo = nginx.acme_extra(runner, names)
             except KaskadError as e:
@@ -723,14 +799,15 @@ def _new_cert(runner, d, s, st):
                               code=CONFLICT)
             webroot = nginx.acme_root()
         util.log_tr("site.ops.log_issue_change", domain=d, old=s["domain"])
-        res, text = acme.run_certbot(runner, acme.issue_argv(d, s["acme_email"], False, False, webroot=webroot))
+        res, text = acme.run_certbot(runner, acme.issue_argv(d, s["acme_email"], False, False,
+                                                             webroot=webroot, extra_domains=extra))
         if not res.ok:
             refusal = _certbot_refusal(runner, d, text)
             util.log_tr("site.ops.log_le_refused", reason=refusal.doc["reason"], domain=d, detail=util.redact(
                 " | ".join(ln.strip() for ln in (res.err or res.out or "").splitlines()[-4:] if ln.strip())))
             raise refusal
         new = _live(d)
-        if new is None or not certinfo.covers(new, d):
+        if new is None or not _covers_all(new, d, extra):
             raise Refusal("dns", tr("site.ops.no_files", domain=model.unicode(d), path=model.live_dir(d)))
     except Exception:
         if opened:
@@ -819,11 +896,14 @@ def _switch(runner, s, d, doc):
         prev = {"domain": old, "until": int(time.time()) + PREV_GRACE}
 
     def put(ns):
-        ns.update(domain=d, dns=doc, mode="domain", cert="", staging=False, renew_by="", prev=prev)
+        ns.update(domain=d, dns=doc, mode="domain", cert="", staging=False, renew_by="", prev=prev,
+                  www_redirect=s["www_redirect"], secondary_domain=s["secondary_domain"],
+                  commit_sha=s["commit_sha"])
     _save_site(put)
     util.log_tr("site.ops.log_domain_set", domain=d, dns=doc["state"])
     how = _http_for_domain(runner, d)
-    acme.set_renewal_mode(runner, d, how, nginx.acme_root() if how == "webroot" else None)
+    acme.set_renewal_mode(runner, d, how, nginx.acme_root() if how == "webroot" else None,
+                          extra_domains=_extra_for(s, d))
     got = issue(runner, vless_auto=False)                # the live certificate of ``d``: hook, renewal, consumers
     warnings += uncoded(got, NO_EMAIL)
     # «no mail» is not said on a change (since 3.3.0) — only its code goes on: the stage «Домен» of the wizard offers
@@ -873,14 +953,16 @@ def _switch_back(runner, s, d, vkey=None, notes=None):
 
     def put(ns):
         ns.update(domain=old, dns=s["dns"], mode="domain", cert="", staging=False, renew_by="", prev=None,
-                  acme_email=s["acme_email"])
+                  acme_email=s["acme_email"], www_redirect=s["www_redirect"],
+                  secondary_domain=s["secondary_domain"], commit_sha=s["commit_sha"])
     _save_site(put)
     if s["ufw80"] and attempt("UFW 80/tcp", lambda: _ufw_allow80(runner)):
         _save_site(lambda ns: ns.update(ufw80=True))
     how = attempt(tr("site.ops.rb.port80", domain=old), lambda: _http_for_domain(runner, old))
     if how:
         attempt(tr("site.ops.rb.renewal", domain=old), lambda: acme.set_renewal_mode(
-            runner, old, how, nginx.acme_root() if how == "webroot" else None))
+            runner, old, how, nginx.acme_root() if how == "webroot" else None,
+            extra_domains=_extra_for(s, old)))
     live = _live(old)
     if live is not None and certinfo.covers(live, old) and not certinfo.expired(live):
         attempt(tr("site.ops.rb.cert", domain=old), lambda: _finish(runner, old, live["staging"], []))
@@ -966,6 +1048,74 @@ def set_email(runner, email):
     return {"ok": True, "email": e, "warnings": warnings}
 
 
+def _apply_extra_vhost(runner, s, d, www_redirect, secondary_domain):
+    """Rewrite live nginx site vhost (or foreign-nginx ACME vhost) when ``www_redirect`` / ``secondary_domain`` changes."""
+    extra = _extra_for({"domain": d, "www_redirect": www_redirect, "secondary_domain": secondary_domain}, d)
+    if s["mode"] == "site":
+        from ..panel import conf
+        panel_path = conf.load()["proxy"].get("path") or ""
+        if panel_path:
+            try:
+                _write_site(runner, d, panel_path, www_redirect=www_redirect, secondary_domain=secondary_domain)
+            except nginx.NginxTestError as e:
+                raise Refusal("nginx_test", _nginx_test_text(e), code=CONFLICT)
+        acme.set_renewal_mode(runner, d, "webroot", nginx.acme_root(), extra_domains=extra)
+    elif s["mode"] == "domain" and nginx.acme_ours():
+        try:
+            nginx.write_acme(runner, ([d] + extra) if extra else d)
+        except nginx.NginxTestError as e:
+            raise Refusal("nginx_test", _nginx_test_text(e), code=CONFLICT)
+        acme.set_renewal_mode(runner, d, "webroot", nginx.acme_root(), extra_domains=extra)
+
+
+def set_www_redirect(runner, on):
+    """Toggle ``www.<domain> -> <domain>`` redirect while preserving ACME challenge, LE certs, SNI/443, and panel path."""
+    st = _load()
+    d = _need_domain(st)
+    s = model.peek(st)
+    want = bool(on)
+    wdom = model.www_domain_of(d) if want else None
+    if s["www_redirect"] == want:
+        doc = status(runner)
+        return {"ok": True, "www_redirect": want, "www_domain": wdom,
+                "cert_needs_reissue": doc["cert_needs_reissue"], "site": doc}
+    prev = s["www_redirect"]
+    _save_site(lambda ns: ns.update(www_redirect=want))
+    try:
+        _apply_extra_vhost(runner, s, d, want, s["secondary_domain"])
+    except BaseException:
+        _save_site(lambda ns: ns.update(www_redirect=prev))
+        raise
+    util.log_tr("site.guard.log_www_on" if want else "site.guard.log_www_off", domain=d)
+    doc = status(runner)
+    return {"ok": True, "www_redirect": want, "www_domain": wdom,
+            "cert_needs_reissue": doc["cert_needs_reissue"], "site": doc}
+
+
+def set_secondary_domain(runner, name):
+    """Set or clear an optional secondary domain that redirects 301 to the primary domain while preserving ACME & 443."""
+    st = _load()
+    d = _need_domain(st)
+    s = model.peek(st)
+    sec = model.parse_secondary_domain(name, primary=d)
+    if s["secondary_domain"] == sec:
+        doc = status(runner)
+        return {"ok": True, "secondary_domain": sec or None,
+                "cert_needs_reissue": doc["cert_needs_reissue"], "site": doc}
+    prev = s["secondary_domain"]
+    _save_site(lambda ns: ns.update(secondary_domain=sec))
+    try:
+        _apply_extra_vhost(runner, s, d, s["www_redirect"], sec)
+    except BaseException:
+        _save_site(lambda ns: ns.update(secondary_domain=prev))
+        raise
+    util.log_tr("site.guard.log_secondary_set" if sec else "site.guard.log_secondary_cleared",
+                domain=d, secondary=sec or "-")
+    doc = status(runner)
+    return {"ok": True, "secondary_domain": sec or None,
+            "cert_needs_reissue": doc["cert_needs_reissue"], "site": doc}
+
+
 # ── the certificate ────────────────────────────────────────────────────────
 
 def _live(d):
@@ -1037,12 +1187,12 @@ def _links_moved(before):
     return tr("site.ops.people_links_to_domain", domain=model.unicode(now[0]), ip=before[0], n=int(before[1]))
 
 
-def _adoptable(d):
+def _adoptable(d, extra_domains=()):
     """certbot's live certificate of ``d`` the node takes as its own without a new issue (R-3318a, item 4: the domain is
     set, its DNS leads here, its certificate of Let's Encrypt is valid — the copy for the panel and the links): real
     (not of the staging CA), for the domain, not expired. None otherwise (DNS: ``adopt``)."""
     live = _live(d)
-    if live is None or live.get("staging") or certinfo.expired(live) or not certinfo.covers(live, d):
+    if live is None or live.get("staging") or certinfo.expired(live) or not _covers_all(live, d, extra_domains):
         return None
     return live
 
@@ -1067,7 +1217,7 @@ def adopt(runner, doc=None, vless_auto=False):
     st = _load()
     d = model.domain_of(st)
     warnings = []
-    live = _adoptable(d) if d else None
+    live = _adoptable(d, model.extra_domains(model.peek(st))) if d else None
     if live is None or not _needs_copy(st, live):
         return {"adopted": False, "consumers": [], "warnings": warnings}
     if doc is None and model.peek(st)["cert"] != "letsencrypt":
@@ -1087,12 +1237,13 @@ def issue(runner, staging=False, vless_auto=True):
     st = _load()
     d = _need_domain(st)
     s = model.peek(st)
+    extra = model.extra_domains(s)
     staging = bool(staging)
     first = vless_auto and (s["cert"] != "letsencrypt" or bool(s["staging"]))   # §3.3: the first one of the domain
     warnings = []
     live = _live(d)
     if live is not None and not certinfo.expired(live) and certinfo.days_left(live) >= MIN_DAYS \
-            and certinfo.covers(live, d) and (not live["staging"] or staging):
+            and _covers_all(live, d, extra) and (not live["staging"] or staging):
         cons = _finish(runner, d, live["staging"], warnings, vless_auto=first and not live["staging"])
         text = tr("site.ops.still_valid", domain=model.unicode(d), days=certinfo.days_left(live))
         return {"ok": True, "issued": False, "kept": True, "cert": certinfo.doc(live, "letsencrypt"),
@@ -1128,14 +1279,15 @@ def issue(runner, staging=False, vless_auto=True):
     webroot = nginx.acme_root() if s["mode"] == "site" or nginx.acme_ours() else None
     if webroot:
         util.ensure_dir(webroot, 0o755)
-    res, text = acme.run_certbot(runner, acme.issue_argv(d, email, staging, force, webroot=webroot))
+    res, text = acme.run_certbot(runner, acme.issue_argv(d, email, staging, force,
+                                                         webroot=webroot, extra_domains=extra))
     if not res.ok:
         refusal = _certbot_refusal(runner, d, text)
         util.log_tr("site.ops.log_le_refused", reason=refusal.doc["reason"], domain=d, detail=util.redact(
             " | ".join(ln.strip() for ln in (res.err or res.out or "").splitlines()[-4:] if ln.strip())))
         raise refusal
     new = _live(d)
-    if new is None or not certinfo.covers(new, d):
+    if new is None or not _covers_all(new, d, extra):
         raise Refusal("dns", tr("site.ops.no_files", domain=model.unicode(d), path=model.live_dir(d)))
     issued = live is None or new["sha256"] != live["sha256"]
     cons = _finish(runner, d, new["staging"], warnings, vless_auto=first and not new["staging"])
@@ -1204,13 +1356,14 @@ def vhost_refresh(runner, check=False):
         path = conf.load()["proxy"].get("path") or ""
         if s["mode"] != "site" or not s["domain"] or not path or not runner.which("nginx") or not nginx.ours():
             return None
-        return s["domain"], path
+        return s["domain"], path, s["www_redirect"], s["secondary_domain"]
     no_site = {"ok": True, "changed": False, "skipped": "no_site"}
     first = where()
     if first is None:
         return no_site
     if check:
-        got = nginx.refresh(runner, *first, dry=True)     # the same read: the state may change in between (REV-bc4 П-3)
+        got = nginx.refresh(runner, first[0], first[1], dry=True,
+                            www_redirect=first[2], secondary_domain=first[3])
         out = {"ok": True, "changed": False, "current": not got.get("would")}
         if got.get("skipped"):
             out["skipped"] = got["skipped"]
@@ -1220,7 +1373,7 @@ def vhost_refresh(runner, check=False):
         if at is None:
             return no_site
         try:
-            got = nginx.refresh(runner, *at)
+            got = nginx.refresh(runner, at[0], at[1], www_redirect=at[2], secondary_domain=at[3])
         except nginx.NginxTestError as e:
             util.log_tr("site.ops.log_vhost_refused", error=e)
             raise Refusal("nginx_test", _nginx_test_text(e), code=CONFLICT)
@@ -1314,7 +1467,9 @@ def _http_for_domain(runner, d):
             util.log_tr("site.ops.log_nginx_stopped")
         return "standalone"
     if nginx.active(runner):
-        nginx.write_acme(runner, d)
+        cur_s = model.peek(_load())
+        extra = model.extra_domains(cur_s) if cur_s["domain"] == d else []
+        nginx.write_acme(runner, ([d] + extra) if extra else d)
         return "webroot"
     nginx.remove(runner)
     return "standalone"
@@ -1327,7 +1482,8 @@ def _free_owned_80(runner, s):
         return False
     try:
         how = _http_for_domain(runner, s["domain"])
-        acme.set_renewal_mode(runner, s["domain"], how, nginx.acme_root() if how == "webroot" else None)
+        acme.set_renewal_mode(runner, s["domain"], how, nginx.acme_root() if how == "webroot" else None,
+                              extra_domains=model.extra_domains(s))
         return True
     except KaskadError as e:
         util.log_tr("site.ops.log_80_not_freed", error=e)
@@ -1401,7 +1557,7 @@ def vless_price(st, runner, value, yes=False, vless_site=None, drop_domain=False
 
 
 def mode(runner, value, template_id=None, fresh=False, vless_want=None, vless=True, tx=False, yes=False,
-         vless_site=None, via=None, who=None, vless_auto=False, keep_site=False):
+         vless_site=None, via=None, who=None, vless_auto=False, keep_site=False, confirm_sha=None):
     """Switch ``domain`` <-> ``site``; under the lock of a transition of VLESS (``front.vless_guard``, Н1). ``site``
     without ``template_id`` keeps the template already in the web root (the site switched on again looks as before —
     T-M6-qs330c №5); a new random one only with ``fresh`` (``site mode site --random``) or when the root has none.
@@ -1417,13 +1573,21 @@ def mode(runner, value, template_id=None, fresh=False, vless_want=None, vless=Tr
     if value not in ("site", "domain"):
         raise KaskadError(tr("site.ops.bad_mode"), code=USAGE)
     _vk_site(vless_site)
+    gate = None
+    if value == "site" and template_id is not None:
+        gate = enforce_template_gate(runner, template_id, confirm_sha=confirm_sha)
+        if gate == "use_staging":
+            promote_staging(runner, confirm_sha=confirm_sha)
+            template_id = None
+            fresh = False
     with front.vless_guard(runner):
+        expected_sha = gate[1] if isinstance(gate, tuple) else None
         return _mode(runner, value, template_id, fresh, vless_want, vless, tx, yes, vless_site, via, who, vless_auto,
-                     keep_site)
+                     keep_site, expected_sha=expected_sha)
 
 
 def _mode(runner, value, template_id, fresh, vless_want, vless, tx, yes, vless_site, via, who, vless_auto=False,
-          keep_site=False):
+          keep_site=False, expected_sha=None):
     st = _load()
     s = model.peek(st)
     fell = None                                         # the transition to TLS refused, the site goes on all the same
@@ -1439,10 +1603,13 @@ def _mode(runner, value, template_id, fresh, vless_want, vless, tx, yes, vless_s
             try:
                 return _site_by_vless(runner, template_id, fresh, via, who)
             except KaskadError as e:
-                v = (e.data or {}).get("vless") or {}
-                if not keep_site or (e.data or {}).get("reason") != "vless_tls" or not v.get("restored"):
+                ed = e.data or {}
+                v = ed.get("vless") or {}
+                is_vless_undo = ed.get("reason") == "vless_tls" and bool(v.get("restored"))
+                is_tls_refused = ed.get("need") == "tls_impossible"
+                if not keep_site or not (is_vless_undo or is_tls_refused):
                     raise
-                fell = v                                # undone by the snapshot: the site off, VLESS as it was
+                fell = v if is_vless_undo else {"why": str(e)}  # undone / pre-tx refusal: site goes on, VLESS stays as it was
                 st = _load()
                 s = model.peek(st)
     if value == "site":
@@ -1463,7 +1630,7 @@ def _mode(runner, value, template_id, fresh, vless_want, vless, tx, yes, vless_s
         site_checks(st, runner, for_vless=behind or aside)
         # The template first: its failure leaves everything as it was (no nginx installed, renewal untouched).
         deployed = (None if template_id is not None or fresh else _kept_template()) or \
-            _deploy_template(runner, template_id)
+            _deploy_template(runner, template_id, expected_sha)
         since = dict(front._rec(st) or {}) or None
         moved_aside = None
         try:
@@ -1567,11 +1734,13 @@ def port80_site_text(p):
     return tr("site.ops.port80_site", who=p["who"])
 
 
-def _deploy_template(runner, template_id):
+def _deploy_template(runner, template_id, expected_sha=None):
     """templates.deploy for ``site mode site``; a failed template -> Refusal("template", template_reason=…)."""
     from . import templates
     try:
-        deployed = templates.deploy(runner, template_id)
+        deployed = templates.deploy(runner, template_id, **({"expected_sha": expected_sha} if expected_sha else {}))
+    except Refusal:
+        raise
     except KaskadError as e:
         if e.code in (USAGE, LOCKED):
             raise
@@ -1583,6 +1752,10 @@ def _deploy_template(runner, template_id):
                       extra={"template_reason": treason, "template_id": template_id})
     if not deployed.get("ok"):
         treason = deployed.get("reason")
+        if treason == "scan_blocked":
+            raise _guard_refusal("scan_blocked", deployed.get("text") or tr("site.guard.scan_blocked"),
+                                 extra={"template_id": deployed.get("id") or template_id,
+                                        "errors": deployed.get("errors") or []})
         treason = treason if treason in TEMPLATE_REASONS else "download_failed"
         raise Refusal("template", tr("site.ops.tpl_failed_kept",
                                      error=deployed.get("text") or templates_text(treason, template_id)),
@@ -1633,7 +1806,8 @@ def _site_on(runner, s, d, deployed, behind=False):
     from ..panel import conf
     cfg = conf.load()
     panel_path = cfg["proxy"].get("path") or conf.new_proxy_path()
-    old_renew = acme.set_renewal_mode(runner, d, "webroot", nginx.acme_root())
+    old_renew = acme.set_renewal_mode(runner, d, "webroot", nginx.acme_root(),
+                                      extra_domains=model.extra_domains(s))
     util.ensure_dir(nginx.acme_root(), 0o755)
     if behind:
         front.ensure_sock_dir(runner)
@@ -1651,6 +1825,8 @@ def _site_on(runner, s, d, deployed, behind=False):
     def put(ns):
         ns.update(mode="site", ufw443=ns["ufw443"] or opened, check=None)
         ns.update(_template_state(deployed))
+        if deployed.get("commit_sha") or deployed.get("fallback"):
+            ns["commit_sha"] = deployed.get("commit_sha") or ""
     _save_site(put)
     try:
         conf.write_access()     # 3.3.7.5: the links of people go to the domain now (the reload above may have run first)
@@ -1661,7 +1837,7 @@ def _site_on(runner, s, d, deployed, behind=False):
             "fallback": bool(deployed.get("fallback")), "warnings": list(deployed.get("warnings") or [])}
 
 
-def _write_site(runner, d, panel_path, behind=None):
+def _write_site(runner, d, panel_path, behind=None, www_redirect=None, secondary_domain=None):
     """Our site vhost.  Kaskad's own nginx: Debian's «Welcome to nginx!» goes away and unknown names on :80 get 444 —
     the IP and scanners learn neither the server nor our domain; someone else's nginx keeps its default.  The 444 and
     the TLS handshake rejection only when no foreign vhost listens there.  ``behind`` (None — as xray of the gateway
@@ -1676,11 +1852,19 @@ def _write_site(runner, d, panel_path, behind=None):
     own = nginx.owned()
     if behind is None:
         behind = front.xray_fronts(runner)
+    if www_redirect is None or secondary_domain is None:
+        cur = model.peek(_load())
+        wred = cur["www_redirect"] if www_redirect is None else bool(www_redirect)
+        secd = cur["secondary_domain"] if secondary_domain is None else (secondary_domain or "")
+    else:
+        wred = bool(www_redirect)
+        secd = secondary_domain or ""
     with _vhost_lock():     # not between a ``vhost --refresh`` read and its write (it would put the old path back)
         off443 = bool(behind) and nginx.vhost_on_443()
         nginx.write(runner, d, panel_path, reject_handshake=not behind and nginx.can_reject_handshake(runner),
                     reject80=nginx.can_reject80(runner, skip_default=own), drop_default=own,
-                    behind=front.sock_path() if behind else None, h2c=front.h2c_path() if behind else None)
+                    behind=front.sock_path() if behind else None, h2c=front.h2c_path() if behind else None,
+                    www_redirect=wred, secondary_domain=secd)
     nginx.enable(runner)
     if off443:
         try:
@@ -1704,13 +1888,15 @@ def _site_off(runner, s):
             how = _http_for_domain(runner, s["domain"])
         except nginx.NginxTestError as e:
             raise Refusal("nginx_test", tr("site.ops.acme_refused", error=e), code=CONFLICT)
-        acme.set_renewal_mode(runner, s["domain"], how, nginx.acme_root() if how == "webroot" else None)
+        acme.set_renewal_mode(runner, s["domain"], how, nginx.acme_root() if how == "webroot" else None,
+                              extra_domains=model.extra_domains(s))
         return {"ok": True, "site": status(runner), "unchanged": True}
     try:
         how = _http_for_domain(runner, s["domain"])
     except nginx.NginxTestError as e:
         raise Refusal("nginx_test", tr("site.ops.off_refused", error=e), code=CONFLICT)
-    old_renew = acme.set_renewal_mode(runner, s["domain"], how, nginx.acme_root() if how == "webroot" else None)
+    old_renew = acme.set_renewal_mode(runner, s["domain"], how, nginx.acme_root() if how == "webroot" else None,
+                                      extra_domains=model.extra_domains(s))
     try:
         from ..panel import conf
         conf.set_proxy(False, domain="")
@@ -1725,13 +1911,270 @@ def _site_off(runner, s):
     return {"ok": True, "site": status(runner)}
 
 
-def template_set(runner, template_id=None):
+def _guard_refusal(reason, text, extra=None):
+    return Refusal(reason, text, code=CONFLICT, extra=extra)
+
+
+def enforce_template_gate(runner, template_id, confirm_sha=None):
+    """Enforce dead-repo rejection and commit-SHA drift gate before deploying a catalog ``template_id``.
+
+    Returns ``"use_staging"`` when ``confirm_sha`` matches an already-staged & clean-scanned new commit for
+    ``template_id``, ``("pin", live_sha)`` when an unpinned catalog template was live-probed and its SHA should be
+    recorded once ``templates.deploy`` + ``scanner.scan_tree`` succeeds, or ``None`` otherwise.
+    Raises ``Refusal(code=CONFLICT)`` on unreachable repositories or unreviewed upstream commit changes
+    (``reason="preview_required"`` -> HTTP 409).
+    """
+    if not isinstance(template_id, str) or not template_id:
+        return None
+    if tplhealth.is_gone(template_id):
+        return None
+    verified_sha = github_src.get_template_pin(template_id)
+    from . import templates
+    has_cat = templates.index_fresh() or os.path.isfile(templates.catalog_path())
+    if not has_cat and not verified_sha and not confirm_sha:
+        return None
+    if (not verified_sha and not confirm_sha and hasattr(runner, "on") and not runner.which("git")
+            and tplhealth._open is tplhealth._ORIG_OPEN and tplhealth.repo_state is tplhealth._ORIG_REPO_STATE
+            and tplhealth._probe_one_commit_raw.__module__ == "kaskad.site.tplhealth"):
+        return None
+    if not templates.index_fresh():
+        try:
+            templates.prepare(runner)
+        except KaskadError:
+            return None
+    it = templates.get(template_id)
+    if it is None or not it.get("repo"):
+        return None
+    pr = tplhealth.probe_repo_commit(runner, it["repo"], branch=it.get("branch"))
+    if pr.get("state") == "gone":
+        tplhealth.mark(template_id, "gone")
+        return None
+    if pr.get("state") != "alive":
+        raise Refusal("template", tr("site.guard.repo_unreachable", repo=it["repo"]),
+                      code=CONFLICT, extra={"template_reason": "net", "template_id": template_id})
+    live_sha = pr.get("live_sha") or ""
+    if verified_sha and live_sha and live_sha != verified_sha:
+        staged = github_src.read_staging()
+        csha = str(confirm_sha or "").strip().lower()
+        if (github_src.is_commit_sha(csha) and csha == live_sha and staged
+                and staged.get("commit_sha") == live_sha
+                and (staged.get("template_id") == template_id or staged.get("repo_url") == it["repo"])):
+            if (staged.get("scan") or {}).get("blocked"):
+                raise _guard_refusal("scan_blocked", tr("site.guard.scan_blocked"),
+                                     extra={"scan": staged.get("scan"), "template_id": template_id})
+            return "use_staging"
+        raise _guard_refusal(
+            "preview_required",
+            tr("site.guard.preview_required", tid=template_id, old=verified_sha[:7], new=live_sha[:7]),
+            extra={
+                "template_id": template_id,
+                "verified_sha": verified_sha,
+                "live_sha": live_sha,
+                "commit_changed": True,
+            },
+        )
+    if not verified_sha and github_src.is_commit_sha(live_sha):
+        return ("pin", live_sha)
+    return None
+
+
+def template_set(runner, template_id=None, confirm_sha=None):
     """Deploy a template and mirror its markers into state while site mode is on."""
     from . import templates
-    res = templates.deploy(runner, template_id)
-    if res.get("ok") and model.peek(_load())["mode"] == "site":
-        _save_site(lambda ns: ns.update(_template_state(res)))
+    gate = None
+    if template_id is not None:
+        gate = enforce_template_gate(runner, template_id, confirm_sha=confirm_sha)
+        if gate == "use_staging":
+            return promote_staging(runner, confirm_sha=confirm_sha)
+    expected_sha = gate[1] if isinstance(gate, tuple) else None
+    res = templates.deploy(runner, template_id, **({"expected_sha": expected_sha} if expected_sha else {}))
+    if not res.get("ok") and res.get("reason") == "scan_blocked":
+        raise _guard_refusal("scan_blocked", res.get("text") or tr("site.guard.scan_blocked"),
+                             extra={"template_id": res.get("id") or template_id,
+                                    "errors": res.get("errors") or []})
+    if res.get("ok"):
+        dep_id = res.get("id") or ""
+        pin_sha = res.get("commit_sha") or github_src.get_template_pin(dep_id) or ""
+        if model.peek(_load())["mode"] == "site":
+            _save_site(lambda ns: ns.update(_template_state(res), commit_sha=pin_sha))
+        elif pin_sha:
+            _save_site(lambda ns: ns.update(commit_sha=pin_sha))
     return res
+
+
+# ── staging, sandbox scanner promotion & 1-click rollback (Wave 2, [q35]/[q37]) ──
+
+def stage_github(runner, url, commit_sha=None, template_id=None):
+    """Fetch & extract a GitHub repository (or catalog template commit) into isolated 0700 staging and run 3-layer scan."""
+    sparse = ""
+    tid = str(template_id or "").strip() or None
+    if tid:
+        from . import templates
+        if not templates.index_fresh():
+            templates.prepare(runner)
+        rec = templates._record(tid)
+        if rec is None:
+            raise KaskadError(templates._text("unknown_template", tid), code=USAGE,
+                              data={"reason": "unknown_template"})
+        url = url or rec[templates._I_REPO]
+        sparse = rec[templates._I_SPARSE] or ""
+    meta = github_src.stage_github(runner, url, commit_sha=commit_sha, template_id=tid, sparse_path=sparse)
+    util.log_tr("site.guard.log_staged", source=meta.get("repo") or "github", sha=meta["short_sha"],
+                ok="ok" if meta["scan"]["ok"] else "blocked")
+    return {"ok": True, "staging": github_src.with_preview_token(meta)}
+
+
+def stage_zip(data, filename="site.zip"):
+    """Safely extract an uploaded .zip into isolated 0700 staging and run 3-layer scan."""
+    meta = github_src.stage_zip(data, filename=filename)
+    util.log_tr("site.guard.log_staged", source=meta.get("filename") or "site.zip", sha=meta["short_sha"],
+                ok="ok" if meta["scan"]["ok"] else "blocked")
+    return {"ok": True, "staging": github_src.with_preview_token(meta)}
+
+
+def staging_status():
+    return {"ok": True, "staging": github_src.with_preview_token(github_src.read_staging()),
+            "backup": _has_site_backup()}
+
+
+def clear_staging():
+    github_src.clear_staging()
+    return {"ok": True, "staging": None}
+
+
+def promote_staging(runner, confirm_sha, activate=False, yes=False, vless_site=None, via=None, who=None):
+    """Atomically promote clean-scanned staging into ``paths.site_root()`` only when ``confirm_sha == staged_sha``.
+
+    Backs up previous site for 1-click rollback, records SHA-256 tree manifest, updates commit-SHA pins, and clears staging.
+    """
+    from . import templates
+    staged = github_src.read_staging()
+    if staged is None:
+        raise _guard_refusal("no_staging", tr("site.guard.no_staging"))
+    csha = str(confirm_sha or "").strip().lower()
+    if not github_src.is_commit_sha(csha) or csha != staged["commit_sha"]:
+        raise _guard_refusal("preview_required",
+                             tr("site.guard.confirm_mismatch", expected=staged["commit_sha"][:7]),
+                             extra={"staged_sha": staged["commit_sha"], "commit_changed": True})
+    sdir = github_src.staging_site_dir()
+    scan = scanner.scan_tree(sdir)
+    if scan.get("blocked") or not scan.get("ok"):
+        raise _guard_refusal("scan_blocked", tr("site.guard.scan_blocked"),
+                             extra={"scan": scan, "commit_sha": csha})
+
+    if staged.get("template_id"):
+        tid = staged["template_id"]
+        source = staged.get("repo_url") or staged.get("repo") or ""
+        name = (templates.get(tid) or {}).get("name") or tid if templates.index_fresh() else tid
+    elif staged.get("source_kind") == "zip":
+        tid = "custom_zip_" + csha[:12]
+        source = "zip:" + (staged.get("filename") or "site.zip")
+        name = staged.get("filename") or tid
+    else:
+        slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", staged.get("repo") or "github").strip("_")[:60] or "github"
+        tid = "gh_custom_%s_%s" % (slug, csha[:7])
+        source = "%s@%s" % (staged.get("repo_url") or staged.get("repo") or "github", csha[:12])
+        name = staged.get("repo") or tid
+
+    root = templates._check_root(paths.site_root())
+    parent = os.path.dirname(root)
+    warnings = []
+    with templates._RootLock():
+        os.makedirs(parent, 0o755, exist_ok=True)
+        if not templates._free_ok(parent):
+            raise KaskadError(tr("site_tpl.low_disk", mb=templates.MIN_FREE // (1024 * 1024)),
+                              data={"reason": "low_disk"})
+        work = tempfile.mkdtemp(prefix=".kaskad-site-promote.", dir=parent)
+        try:
+            new = os.path.join(work, "new")
+            shutil.copytree(sdir, new, symlinks=False)
+            templates.remove_symlinks(new)
+            templates.strip_service_files(new)
+            for mk in (templates.MARK_ID, templates.MARK_SOURCE, ".custom_git_source"):
+                mp = os.path.join(new, mk)
+                if os.path.lexists(mp):
+                    os.unlink(mp)
+            templates._write(os.path.join(new, templates.MARK_ID), tid + "\n")
+            if source:
+                templates._write(os.path.join(new, templates.MARK_SOURCE), source + "\n")
+            if not os.path.isfile(os.path.join(new, "index.html")):
+                raise _guard_refusal("scan_blocked", tr("site.guard.no_index"))
+            templates._finish_tree(new)
+            backup_path = templates._put(work, new, root, warnings)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        manifest = github_src.save_live_manifest(root, commit_sha=csha, source=source)
+
+    if staged.get("template_id"):
+        github_src.set_template_pin(staged["template_id"], csha)
+        tplhealth.mark(staged["template_id"], "alive")
+    if staged.get("repo") and staged.get("source_kind") != "zip":
+        github_src.set_repo_pin(staged["repo"], csha)
+
+    dep_at = templates.status(root).get("deployed_at") or util.now_iso()
+    _save_site(lambda ns: ns.update(template_id=tid, template_source=source, deployed_at=dep_at, commit_sha=csha))
+    github_src.clear_staging()
+    util.log_tr("site.guard.log_promoted", tid=tid, sha=csha[:7], root=root)
+
+    cur = model.peek(_load())
+    if activate and cur["mode"] == "domain" and cur["domain"] and model.active(_load()) is not None:
+        m_out = mode(runner, "site", yes=yes, vless_site=vless_site, via=via, who=who)
+        warnings.extend(m_out.get("warnings") or [])
+
+    return {
+        "ok": True,
+        "id": tid,
+        "name": name,
+        "source": source,
+        "commit_sha": csha,
+        "tree_sha256": manifest.get("tree_sha256"),
+        "backup": backup_path,
+        "fallback": False,
+        "warnings": warnings,
+        "root": root,
+        "site": status(runner),
+    }
+
+
+def rollback_site(runner):
+    """1-click atomic rollback from ``/var/backups/kaskad/site/previous`` into ``paths.site_root()``."""
+    from . import templates
+    root = templates._check_root(paths.site_root())
+    parent = os.path.dirname(root)
+    bdir = os.path.join(paths.site_backup_dir(), templates.BACKUP_NAME)
+    warnings = []
+    with templates._RootLock():
+        if not os.path.isdir(bdir) or not os.path.isfile(os.path.join(bdir, "index.html")):
+            raise _guard_refusal("no_backup", tr("site.guard.no_backup"))
+        os.makedirs(parent, 0o755, exist_ok=True)
+        work = tempfile.mkdtemp(prefix=".kaskad-site-rollback.", dir=parent)
+        try:
+            new = os.path.join(work, "new")
+            shutil.copytree(bdir, new, symlinks=False)
+            templates.remove_symlinks(new)
+            templates._finish_tree(new)
+            backup_path = templates._put(work, new, root, warnings)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        got = templates.status(root)
+        restored_sha = github_src.get_template_pin(got.get("id") or "") or ""
+        manifest = github_src.save_live_manifest(root, commit_sha=restored_sha, source=got.get("source") or "")
+
+    _save_site(lambda ns: ns.update(template_id=got.get("id") or "",
+                                    template_source=got.get("source") or "",
+                                    deployed_at=got.get("deployed_at") or util.now_iso(),
+                                    commit_sha=restored_sha))
+    util.log_tr("site.guard.log_rolled_back", tid=got.get("id") or "custom", root=root)
+    return {
+        "ok": True,
+        "id": got.get("id"),
+        "source": got.get("source"),
+        "commit_sha": restored_sha or None,
+        "tree_sha256": manifest.get("tree_sha256"),
+        "backup": backup_path,
+        "warnings": warnings,
+        "site": status(runner),
+    }
 
 
 def panel_url(show=False):
@@ -1811,6 +2254,16 @@ def check(runner):
     s = model.peek(st)
     if s["mode"] != "site":
         return _store_check({"ok": False, "verdict": "no_site"})
+    integrity = github_src.check_live_manifest(paths.site_root())
+    if integrity["status"] == "tampered":
+        return _store_check({
+            "ok": False,
+            "verdict": "http_error",
+            "tampered": True,
+            "integrity": integrity,
+            "why": tr("site.guard.tampered_why"),
+            "fix": tr("site.guard.tampered_fix"),
+        })
     d = s["domain"]
     cert = cert_doc(st)
     if not d or not cert or cert.get("staging"):
@@ -1838,7 +2291,10 @@ def check(runner):
     if cert.get("days_left", 0) < MIN_DAYS:
         return _store_check({"ok": False, "verdict": "cert_expiring", "days_left": cert.get("days_left")})
     codes = _check_warning_codes(runner)
-    return _store_check({"ok": True, "verdict": "ok", "warnings": [warning(c) for c in codes], "warning_codes": codes})
+    ok_doc = {"ok": True, "verdict": "ok", "warnings": [warning(c) for c in codes], "warning_codes": codes}
+    if integrity["status"] == "verified":
+        ok_doc["integrity"] = integrity
+    return _store_check(ok_doc)
 
 
 def _check_warnings(runner):
@@ -1943,13 +2399,34 @@ def tick(runner):
     st = _load()
     s = model.peek(st)
     d = s["domain"]
+    tampered_doc = None
+    if s["mode"] == "site":
+        integrity = github_src.check_live_manifest(paths.site_root())
+        if integrity["status"] == "tampered":
+            tampered_doc = integrity
+            msg = tr("site.guard.tick_tampered", domain=model.unicode(d or "?"))
+            util.log_action("SITE: " + msg)
+            _notify("⚠️ goKaskad K-3: " + msg)
+            _store_check({
+                "ok": False,
+                "verdict": "http_error",
+                "tampered": True,
+                "integrity": integrity,
+                "why": tr("site.guard.tampered_why"),
+                "fix": tr("site.guard.tampered_fix"),
+            })
+            if not d or s["cert"] != "letsencrypt":
+                return {"ok": True, "days_left": None, "action": "tampered", "tampered": True, "integrity": integrity}
     if not d or s["cert"] != "letsencrypt":
         return {"ok": True, "days_left": None, "action": "none"}
     _free_owned_80(runner, s)
     live = _live(d)
     if live is None:
         util.log_tr("site.ops.log_tick_missing", domain=d, path=model.live_dir(d))
-        return {"ok": True, "days_left": None, "action": "missing"}
+        out_missing = {"ok": True, "days_left": None, "action": "missing"}
+        if tampered_doc is not None:
+            out_missing.update(tampered=True, integrity=tampered_doc)
+        return out_missing
     action = "ok"
     copy_now = model.copy_info()
     if copy_now is None or copy_now["sha256"] != live["sha256"]:
@@ -1987,6 +2464,9 @@ def tick(runner):
         util.log_action("SITE: " + msg)
         _notify("⚠️ goKaskad K-3: " + msg)
         return {"ok": True, "days_left": days, "action": "failed", "text": msg}
+    if tampered_doc is not None:
+        return {"ok": True, "days_left": days, "action": "tampered" if action == "ok" else action,
+                "tampered": True, "integrity": tampered_doc}
     return {"ok": True, "days_left": days, "action": action}
 
 

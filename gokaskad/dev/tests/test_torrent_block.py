@@ -26,7 +26,7 @@ DHT_Q = "meta l4proto udp @th,64,96 0x64313a6164323a696432303a drop"
 DHT_R = "meta l4proto udp @th,64,96 0x64313a7264323a696432303a drop"
 UDP_TRK = "meta l4proto udp @th,64,64 0x41727101980 drop"
 HS = "0x13426974546f7272656e742070726f74"
-DOT = "meta l4proto { tcp, udp } th dport 853 drop"
+DOT = "meta l4proto { tcp, udp } th dport 853 counter drop"
 DNS_ANY = "meta l4proto { tcp, udp } th dport 53 ct mark set ct mark or 0x4b000000 return"
 DNS_OWN = "ip daddr 10.77.0.1 " + DNS_ANY
 
@@ -56,7 +56,7 @@ class SignatureTest(RulesGwCase):
         for fam, doh in (("ip", rapply.DOH4), ("ip6", rapply.DOH6)):
             g = rapply.nft_dns_guard(fam)
             self.assertEqual(g[0], DOT)
-            self.assertTrue(g[1].startswith("%s daddr { " % fam) and g[1].endswith("th dport 443 drop"))
+            self.assertTrue(g[1].startswith("%s daddr { " % fam) and g[1].endswith("th dport 443 counter drop"))
             self.assertEqual(len(doh), len(set(doh)))
         for ip in ("8.8.8.8", "1.1.1.1", "9.9.9.9", "94.140.14.14", "77.88.8.8"):
             self.assertIn(ip, rapply.DOH4)

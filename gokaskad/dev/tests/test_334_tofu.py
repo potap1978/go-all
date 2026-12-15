@@ -54,26 +54,43 @@ class TlsServer:
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(8)
+        self.sock.settimeout(0.2)
+        self.stopping = threading.Event()
         self.port = self.sock.getsockname()[1]
         self.t = threading.Thread(target=self._run, daemon=True)
         self.t.start()
 
     def _run(self):
-        while True:
+        while not self.stopping.is_set():
             try:
                 c, _ = self.sock.accept()
+            except socket.timeout:
+                continue
             except OSError:
                 return
-            try:
-                c.settimeout(5)
-                with self.ctx.wrap_socket(c, server_side=True) as t:
-                    t.recv(1)
-            except (OSError, ssl.SSLError):
-                pass
-            finally:
-                c.close()
+            self._handle(c)
+
+    def _handle(self, c):
+        try:
+            c.settimeout(5)
+            with self.ctx.wrap_socket(c, server_side=True) as t:
+                t.recv(1)
+        except (OSError, ssl.SSLError):
+            pass
+        finally:
+            c.close()
 
     def close(self):
+        # Keep the fd until accept has returned. A stale worker can otherwise
+        # accept on the next test's reused fd and present the previous certificate.
+        self.stopping.set()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:  # some platforms cannot shut down a listener, use the accept timeout
+            pass
+        self.t.join(6)
+        if self.t.is_alive():
+            raise RuntimeError("TLS test listener did not stop")
         self.sock.close()
 
 
@@ -556,24 +573,12 @@ class SlowTlsServer(TlsServer):
         self.delay = delay
         super().__init__(crt, k)
 
-    def _run(self):
-        while True:
-            try:
-                c, _ = self.sock.accept()
-            except OSError:
-                return
-            threading.Thread(target=self._one, args=(c,), daemon=True).start()
+    def _handle(self, c):
+        threading.Thread(target=self._one, args=(c,), daemon=True).start()
 
     def _one(self, c):
-        try:
-            time.sleep(self.delay)
-            c.settimeout(5)
-            with self.ctx.wrap_socket(c, server_side=True) as t:
-                t.recv(1)
-        except (OSError, ssl.SSLError):
-            pass
-        finally:
-            c.close()
+        time.sleep(self.delay)
+        super()._handle(c)
 
 
 @unittest.skipUnless(shutil.which("openssl"), "нет openssl")

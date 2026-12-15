@@ -218,7 +218,8 @@ class GraphJsTest(unittest.TestCase):
         """«блок» и «напрямую» могут хранить политику отказа (model.kept_fail) — поле её не показывает, шаг пути тоже."""
         c = self.code
         self.assertIn("if (r && (r.via === 'direct' || r.via === 'block')) { sel.appendChild(h('option', { value: '', selected: true, text: t('graph.fail.none') })); return sel; }", c)
-        self.assertIn("(P.via !== 'direct' && P.via !== 'block' ? ' · ' + t('graph.trace.fail.' + P.fail) : '')", c)
+        self.assertIn("var fail = P.target === 'direct' || P.target === 'block' ? P.target : P.fail;", c)
+        self.assertIn("(P.via !== 'direct' && P.via !== 'block' ? ' · ' + t('graph.trace.fail.' + fail) : '')", c)
 
     def test_css_has_no_endless_animation_and_respects_reduced_motion(self):
         css = strip_comments(read("graph.css"))

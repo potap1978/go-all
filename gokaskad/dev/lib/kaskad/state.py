@@ -42,6 +42,7 @@ SCHEMA = 1
 GEN = 2                        # the generation a file born on the code of stage 1 gets (SPEC-stage1-exits §1.3)
 ENGINES = ("legacy", "nft")
 PROTOS = ("tcp", "udp")
+FAMILIES = (4, 6)
 ORIGINS = ("k3", "pro", "pro-legacy", "free")
 
 # ct mark of connections DNATed by Kaskad (top byte "K"); the iptables compat rule matches it.
@@ -50,6 +51,11 @@ MARK_MASK = 0xFF000000
 
 _NAME_MAX = 64
 _CTRL = re.compile(r"[\x00-\x1f\x7f|]")
+_V6_GUA = ipaddress.IPv6Network("2000::/3")
+_V6_ULA = ipaddress.IPv6Network("fc00::/7")
+_V6_NAT64_WK = ipaddress.IPv6Network("64:ff9b::/96")
+_V6_NAT64_LOC = ipaddress.IPv6Network("64:ff9b:1::/48")
+_V6_MAPPED = ipaddress.IPv6Network("::ffff:0:0/96")
 
 
 def empty():
@@ -100,10 +106,50 @@ def parse_proto(value):
     return p
 
 
+def parse_family(value):
+    """Address family (4 or 6) for a forward record; None when unspecified."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise StateError(tr("state.bad_ip", value=repr(value)))
+    if isinstance(value, int) and value in FAMILIES:
+        return value
+    if isinstance(value, str) and value.strip() in ("4", "6"):
+        return int(value.strip())
+    raise StateError(tr("state.bad_ip", value=repr(value)))
+
+
+def forward_family(f):
+    """Effective address family (4 or 6) of a forward record; defaults to 4 when absent."""
+    if isinstance(f, dict):
+        if f.get("family") == 6:
+            return 6
+        if ":" in str(f.get("to") or ""):
+            return 6
+    return 4
+
+
 def parse_target_ip(value):
-    """IPv4 address a forward may point to. Hostnames, 0.0.0.0, loopback, multicast,
-    broadcast, link-local and 240/4 are refused: DNAT from PREROUTING cannot reach them."""
+    """IPv4 or global/ULA IPv6 address a forward may point to. Hostnames, 0.0.0.0, ::, loopback,
+    multicast, broadcast, link-local, NAT64, IPv4-mapped, zone IDs and reserved ranges are refused."""
     s = str(value or "").strip()
+    if "%" in s:
+        raise StateError(tr("state.bad_ip", value=repr(value)))
+    if ":" in s:
+        if s.startswith("[") and s.endswith("]"):
+            s = s[1:-1]
+        if "[" in s or "]" in s:
+            raise StateError(tr("state.bad_ip", value=repr(value)))
+        try:
+            ip = ipaddress.IPv6Address(s)
+        except ValueError:
+            raise StateError(tr("state.bad_ip", value=repr(value)))
+        if (ip.is_unspecified or ip.is_loopback or ip.is_link_local or ip.is_multicast
+                or ip.is_site_local or ip.is_reserved or ip.ipv4_mapped is not None
+                or ip in _V6_MAPPED or ip in _V6_NAT64_WK or ip in _V6_NAT64_LOC
+                or (ip not in _V6_GUA and ip not in _V6_ULA)):
+            raise StateError(tr("state.ip_not_allowed", ip=str(ip)))
+        return str(ip)
     try:
         ip = ipaddress.IPv4Address(s)
     except ValueError:
@@ -122,21 +168,30 @@ def clean_name(value):
 def normalize_forward(f, default_origin="k3", stamp=False):
     """Validated copy of a forward record with all fields present and canonical types. ``added``: as recorded, ""
     when it never was (a record of an old version) — a read never invents a time (it changed on every load); ``stamp``
-    — a record being written now (a new forward, an import) gets the time of now when it has none."""
+    — a record being written now (a new forward, an import) gets the time of now when it has none.
+    IPv4 records omit ``family`` (defaults to 4) for 100% backward compatibility; IPv6 records carry ``"family": 6``."""
     if not isinstance(f, dict):
         raise StateError(tr("state.fwd_not_object", value=repr(f)))
     origin = str(f.get("origin") or default_origin)
     if origin not in ORIGINS:
         raise StateError(tr("state.bad_origin", origin=repr(origin)))
-    return {
+    to = parse_target_ip(f.get("to"))
+    fam = 6 if ":" in to else 4
+    req_fam = parse_family(f.get("family"))
+    if req_fam is not None and req_fam != fam:
+        raise StateError(tr("state.ip_not_allowed", ip=to))
+    rec = {
         "proto": parse_proto(f.get("proto")),
         "port": parse_port(f.get("port"), tr("state.port_in")),
-        "to": parse_target_ip(f.get("to")),
+        "to": to,
         "to_port": parse_port(f.get("to_port"), tr("state.port_to")),
         "name": clean_name(f.get("name")),
         "origin": origin,
         "added": str(f.get("added") or (util.now_iso() if stamp else "")),
     }
+    if fam == 6:
+        rec["family"] = 6
+    return rec
 
 
 def fwd_key(proto, port):

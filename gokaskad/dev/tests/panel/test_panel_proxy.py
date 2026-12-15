@@ -321,6 +321,32 @@ class CookiePrefixTest(ProxyCase):
         r = self.call("POST", "/api/login", {"password": "правильный-пароль"}, tunnel=False)
         self.assertTrue(r.cookies[0].endswith("; Path=/"), r.cookies)
 
+    def test_timed_cookie_survives_a_panel_restart_and_is_revoked_by_logout(self):
+        self.proxy_on(path=PREFIX, domain=DOMAIN)
+        auth.set_password("правильный-пароль")
+        prefix = "/" + PREFIX + "/api/"
+        r = self.pcall("POST", prefix + "login", {"password": "правильный-пароль", "session_ttl": 7776000})
+        self.assertEqual(r.status, 200)
+        self.assertIn("Max-Age=7776000", r.cookies[0])
+        self.assertIn("Path=/%s/" % PREFIX, r.cookies[0])
+        self.assertIn("Secure", r.cookies[0])
+        tok = self.cookie_of(r)
+
+        def restart():
+            sock = self.panel.proxy_sock
+            self.panel.stop()
+            auth.SESSIONS = auth.Sessions()  # fresh process state under PanelCase's patch
+            self.panel = server.make(("127.0.0.1", 0), proxy_sock=sock)
+            self.port = self.panel.servers["local"][0].server_address[1]
+
+        restart()
+        session = self.pcall("GET", prefix + "session", cookie=tok).json()
+        self.assertTrue(session["auth"])
+        self.assertTrue(7775940 < session["expires_in"] <= 7776000)
+        self.assertEqual(self.pcall("POST", prefix + "logout", {}, cookie=tok).status, 200)
+        restart()
+        self.assertFalse(self.pcall("GET", prefix + "session", cookie=tok).json()["auth"])
+
     def test_a_link_brings_back_under_the_prefix(self):
         self.proxy_on(path=PREFIX, domain=DOMAIN)
         # the GET is the page of the button (HUNT-security 2026-11-15 S-1): its files and its POST are relative — under

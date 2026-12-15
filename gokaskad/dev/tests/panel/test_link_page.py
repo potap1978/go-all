@@ -31,6 +31,9 @@ class LinkPageBrowserTest(PanelCase):
         self.assertEqual((page["title"], page["button"]), ("Вход в панель goKaskad K-3", "Войти"))
         self.assertTrue(page["styled"])                                        # the card of the panel's look
         self.assertFalse(page["errorShown"])
+        self.assertEqual(got["options"], ["3600", "86400", "604800", "2592000", "7776000"])
+        self.assertEqual(got["initial"], "3600")
+        self.assertTrue(604740 < got["remaining"] <= 604800)
         self.assertEqual(got["scriptClick"], "stayed")                         # isTrusted: a script is not a person
         self.assertEqual(got["after"], "/")
         self.assertEqual(got["session"], {"auth": True, "via": "link"})        # the cookie of the press, not the tunnel

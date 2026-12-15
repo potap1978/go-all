@@ -231,7 +231,17 @@
     return el("div", { class: "lv-pc" + (chg ? " is-chg" : "") }, el("span", { class: "lv-vrow" }, ...kids), src);
   }
   const DEV_ICON = { phone: "smartphone", laptop: "laptop", tv: "tv", router: "router", tablet: "smartphone", pc: "laptop" };
-  function pathMap(phone) {
+  function openGroupSub(box, phone) {
+    K.loadPart("sub-recipe").then((sr) => {
+      if (sr && typeof sr.openGroup === "function") sr.openGroup(G.gid, { group: groupOf(G.gid), onSaved: () => loadGroup(G.gid, box, phone) });
+    }, (e) => K.toast(t("err.pageLoadT"), str(e && e.message), "danger"));
+  }
+  function openDevSub(did, dev, box, phone) {
+    K.loadPart("sub-recipe").then((sr) => {
+      if (sr && typeof sr.openDevice === "function") sr.openDevice(did, { device: dev, onSaved: () => loadGroup(G.gid, box, phone) });
+    }, (e) => K.toast(t("err.pageLoadT"), str(e && e.message), "danger"));
+  }
+  function pathMap(phone, box) {
     const rows = devRows();
     if (!rows.length) return U.p(t("pm.none"));
     const chg = {};
@@ -253,9 +263,18 @@
       ...srcs.map((s) => el("span", { class: "lv-pmap__lgs" }, icon(LG_ICON[s.f.src] || "server", 12), txtOf(s.f.src === "tpl" ? t("lv.src.tpl", { name: str(isObj(s.f.tpl) && s.f.tpl.name) || "—" }) : s.f.src === "ugroup" ? t("pm.lgGroup") : s.f.src === "own" ? t("lv.src.own") : t("lv.src.default")))));
     return el("div", { class: "lv-pmw" }, lg, el("div", { class: "lv-pmap", role: "table", "aria-label": t("pm.title") },
       el("div", { class: "lv-pmap__h", role: "row" }, el("span", { text: t("pm.title") + " · " + t("pm.dev") }), el("span", { text: t("pm.route") }), el("span", { text: t("pm.ru") }), el("span", { text: t("pm.fail") })),
-      rows.map((x) => el("div", { class: "lv-pmap__r", role: "row" },
-        el("div", { class: "lv-pc lv-pc--dev" }, icon(kind(isObj(x.device) ? x.device.id : ""), 20), el("span", { class: "lv-pc__n", text: str(isObj(x.device) && x.device.name) }), el("span", { class: "lv-pc__u", text: str(isObj(x.user) && x.user.name) })),
-        pcell(x.route, "via", diff(x, "via")), pcell(x.ru, "ru", diff(x, "ru")), pcell(x.route, "fail", diff(x, "fail"))))));
+      rows.map((x) => {
+        const did = isObj(x.device) ? str(x.device.id) : "";
+        const dname = isObj(x.device) ? str(x.device.name) : "";
+        const uname = isObj(x.user) ? str(x.user.name) : "";
+        const subBtn = did ? U.btn(t("ug.devSub"), "link", (ev) => { ev.stopPropagation(); openDevSub(did, x.device, box, phone); },
+          { aria: t("ug.devSubAria", { name: dname || did }) }) : null;
+        if (subBtn) subBtn.setAttribute("data-ug-devsub", did);
+        return el("div", { class: "lv-pmap__r", role: "row" },
+          el("div", { class: "lv-pc lv-pc--dev" }, icon(kind(did), 20), el("span", { class: "lv-pc__n", text: dname }),
+            el("span", { class: "lv-pc__u" }, txtOf(uname), subBtn ? txtOf(" · ") : null, subBtn)),
+          pcell(x.route, "via", diff(x, "via")), pcell(x.ru, "ru", diff(x, "ru")), pcell(x.route, "fail", diff(x, "fail")));
+      })));
   }
   function fieldRow(key, label, f, part, phone, box) {
     const editing = draft && draft.field === key;
@@ -297,7 +316,7 @@
       el("span", { class: "gx-mrow__b" }, el("span", { class: "gx-mrow__t", text: label + ": " + K.cfgValText(v, part === "route" ? "via" : "ru") }), el("span", { class: "gx-mrow__s", text: sub, title: sub })),
       el("span", { class: "gx-mrow__end" }, U.menu(items, { aria: t("c.moreOf", { title: label }) })));
   }
-  // подписка группы: «из шаблона [▾] / как выше» (своего рецепта у группы нет — Сн7); выбор — черновик
+  // подписка группы: шаблон, свой рецепт (Сн7) или «как выше»
   function subRow(phone, box) {
     const f = subF();
     const withSub = tplItems().filter((x) => isObj(x.sections) && isObj(x.sections.sub));
@@ -307,13 +326,19 @@
     opts.push({ v: "", l: t("lv.inherit") });
     const sel = U.select(opts, cur, (v) => startDraft("sub", v ? { tpl: v } : { inherit: true }, box, phone), { aria: t("ug.sub") });
     const rows = isObj(f) && isObj(f.value) ? arr(f.value.rows).filter(isObj).map((r) => inbTitle(r.kind)) : [];
+    const ownHere = isObj(f) && f.src === "own" && arr(f.from)[0] && f.from[0].level === "ugroup";
     const sum = isObj(f) && f.src === "tpl" && rows.length && !(isObj(f) && f.broken) ? el("span", { class: "lv-src" }, icon("qr-code", 14),
-      el("span", { class: "lv-src__t", text: t("ug.subSum", { name: str(isObj(f.tpl) ? f.tpl.name || f.tpl.id : ""), rows: rows.join(", ") }) })) : K.cfgFrom(f, { level: "ugroup", sub: true });
+      el("span", { class: "lv-src__t", text: t("ug.subSum", { name: str(isObj(f.tpl) ? f.tpl.name || f.tpl.id : ""), rows: rows.join(", ") }) }))
+      : ownHere && rows.length ? el("span", { class: "lv-src" }, icon("qr-code", 14),
+        el("span", { class: "lv-src__t", text: t("ug.subOwnSum", { rows: rows.join(", ") }) }))
+        : K.cfgFrom(f, { level: "ugroup", sub: true });
+    const ownBtn = !draft ? U.btn(t("ug.subOwn"), "tertiary", () => openGroupSub(box, phone), { md: true }) : null;
+    if (ownBtn) ownBtn.setAttribute("data-ug-subown", "1");
     const editing = draft && draft.field === "sub";
     if (phone && !draft) return el("div", { class: "gx-mrow gx-mrow--static lv-msub", "data-fld": "sub" }, el("span", { class: "gx-mrow__gl" }, icon("qr-code", 20)),
-      el("span", { class: "gx-mrow__b" }, el("span", { class: "gx-mrow__t", text: t("ug.sub") }), sel, sum));
+      el("span", { class: "gx-mrow__b" }, el("span", { class: "gx-mrow__t", text: t("ug.sub") }), sel, sum, ownBtn));
     return el("div", { class: "lv-fld" + (editing ? " is-dirty" : ""), "data-fld": "sub" }, el("span", { class: "lv-fld__k", text: t("ug.sub") }),
-      el("span", { class: "lv-fld__v" }, el("span", { class: "lv-pick__row" }, sel, sum)), el("span", { class: "lv-fld__a" }));
+      el("span", { class: "lv-fld__v" }, el("span", { class: "lv-pick__row" }, sel, sum)), el("span", { class: "lv-fld__a" }, ownBtn));
   }
   function unlink(section, box, phone) {
     const host = el("div");
@@ -350,7 +375,7 @@
     const flds = el("div", { class: "lv-fw" }, el("div", { class: "lv-flds" }, fieldRow("route", t("pm.route"), route, "route", phone, box), fieldRow("ru", t("pm.ru"), ru, "ru", phone, box), subRow(phone, box), ...(phone ? [] : adr)));
     const card = el("div", { class: "gx-card" }, el("div", { class: "gx-card__head" }, el("div", { class: "gx-card__lead" }, el("span", { class: "gx-card__ic" + (broken ? " gx-card__ic--danger" : "") }, icon("route", 20)),
       el("div", { class: "gx-card__tt" }, el("span", { class: "gx-card__title", text: ttl })))), flds);
-    const kids = [head, al, pathMap(phone)];
+    const kids = [head, al, pathMap(phone, box)];
     if (phone && !draft) {
       // П1m: путь группы — строками списка телефона, действия в «⋯»; правка — тем же черновиком, что на компьютере
       kids.push(el("div", { class: "gx-msec" }, el("div", { class: "gx-msec__h" }, el("p", { class: "gx-msec__t", text: t("ug.pathPh") })),

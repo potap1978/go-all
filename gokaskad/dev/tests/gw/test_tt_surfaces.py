@@ -512,6 +512,25 @@ class GiveTest(SurfaceCase):
 # ── the places of XRAY_BRIDGED (SPEC-TT §6.1) ───────────────────────────────────────────────────────────
 
 class BridgedPlacesTest(TtCase):
+    def test_tt_bridge_is_not_the_clients_xray_endpoint(self):
+        from kaskad.gw import collect, hooks, limits
+        from kaskad.gw.inbounds import vless
+
+        # TT terminates the connection itself. Even if a session is reported later,
+        # neither the bridge nor a tunnel address identifies the remote client.
+        stats = {"tt": {"sessions": [{"device": "d-a", "ip": "10.77.1.9", "rx": 17, "tx": 19}]}}
+        with mock.patch.object(limits, "ip_limited_devices", return_value={"d-a"}), \
+                mock.patch.object(hooks, "sessions", return_value=[]), \
+                mock.patch.object(vless, "online_ips") as online:
+            self.assertFalse(limits.needs_xray_online(self.st))
+            rows = collect.sessions(self.st, self.runner, stats)
+            online.assert_not_called()
+            self.assertEqual([(r["kind"], r["device"], r["rx"], r["tx"]) for r in rows], [("tt", "d-a", 17, 19)])
+            self.assertEqual(limits.session_ips(rows[0]), [])
+            self.st["gateway"]["inbounds"]["vless"] = {"enabled": True, "port": 443}
+            self.st["gateway"]["devices"][0]["access"].append("vless")
+            self.assertTrue(limits.needs_xray_online(self.st))
+
     def test_scheme_counts_tt_online_and_its_restart(self):
         from kaskad.panel import scheme
         st = self.st
@@ -563,6 +582,8 @@ DECIDED = {
     ("gw/trace.py", "", "XRAY_BRIDGED"): "tt учтён (XRAY_IN, В2)",
     ("gw/collect.py", "fingerprint", "XRAY_KINDS"): "tt учтён (В2)",
     ("gw/collect.py", "fingerprint", "XRAY_BRIDGED"): "tt учтён (В2)",
+    ("gw/collect.py", "sessions", "XRAY_KINDS"): "tt не нужен: адрес клиента принимает сам TT, за мостом его нет",
+    ("gw/limits.py", "needs_xray_online", "XRAY_KINDS"): "tt не нужен: лимит для одного TT не включает учёт IP в Xray",
     ("gw/reissue.py", "", "NO_SESSION_KINDS"): "tt учтён (стык С-5: «порт», «link» снимает только выдача)",
     ("gw/reissue.py", "fresh", "NO_SESSION_KINDS"): "tt учтён (стык С-5)",
     ("gw/pending.py", "", "XRAY_KINDS"): "tt учтён (свой список pending.XRAY_KINDS, В2)",
@@ -587,6 +608,8 @@ DECIDED = {
     ("gw/exits.py", "direct_needed", "XRAY_BRIDGED"): "tt учтён (стык С-6: DNS шлюза TT не берёт)",
     ("rules/apply.py", "", "XRAY_KINDS"): "tt учтён (SOCKS_KINDS)",
     ("rules/apply.py", "", "XRAY_BRIDGED"): "tt учтён (SOCKS_KINDS)",
+    ("rules/priority.py", "dry_run", "XRAY_KINDS"): "tt учтён (XRAY_BRIDGED)",
+    ("rules/priority.py", "dry_run", "XRAY_BRIDGED"): "tt учтён (мост gw-tt в xray_kinds)",
 }
 CONSTANTS = ("XRAY_KINDS", "XRAY_BRIDGED", "NO_SESSIONS", "XRAY_TAGS", "NO_SESSION_KINDS")
 

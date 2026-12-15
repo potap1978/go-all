@@ -58,8 +58,9 @@ PW_MAX = 512                        # bytes of a root password
 SID = re.compile(r"\A[0-9a-f]{64}\Z")
 GROUP = re.compile(r"\A(main|g-[0-9a-f]{6})\Z")
 WHAT_KEYS = ("products", "ga_mode", "gv_mode", "domain", "families", "group", "shield", "gv_panel_port",
-             "gv_sub_port", "ga_port", "ga_dns", "addr4", "addr6", "accept_terms", "take")
-TAKE_KEYS = ("take", "families", "group", "addr4", "addr6")
+             "gv_sub_port", "ga_port", "ga_dns", "addr4", "addr6", "accept_terms", "take", "docker_user_lock",
+             "ufw_enable", "auto_compat")
+TAKE_KEYS = ("take", "families", "group", "addr4", "addr6", "auto_compat", "ufw_enable")
 PRODUCTS = ("goamnezia", "govless")
 
 _now = time.time                    # tests replace these
@@ -262,6 +263,14 @@ def public(st, place=None):
               "reason", "message", "error", "was"):
         if st.get(k) is not None:
             out[k] = st[k]
+    if isinstance(out.get("facts"), dict) and isinstance(out["facts"].get("conflicts"), list):
+        fcopy = dict(out["facts"])
+        fcopy["conflicts"] = [
+            {"code": x["code"], "text": tr("gw_nodes.ui.conflict_" + x["code"])}
+            for x in fcopy["conflicts"]
+            if isinstance(x, dict) and x.get("code") in flow.CONFLICT_WARNS
+        ]
+        out["facts"] = fcopy
     # stand 3.3.7.23 §5e: a refusal by Kaskad's own record of the address (flow._same_host: NodeError.record, never a
     # detail a node wrote) — its id, so the window can offer «Удалить ноду» (the panel's dialog of that node, with its
     # own choice and confirmation); review 3.3.7.23 (b, e): its words — by that record and the place, not the detail
@@ -363,12 +372,17 @@ def facts_of(info):
     v6 = [a["addr"] for a in info["addrs"] if a["family"] == 6 and kik.v6_pub(a["addr"])]
     # Н-75: the exits of the products there cannot be taken — the reason at the choice (the option unavailable)
     why = flow.take_why(info, [p for p in PRODUCTS if info["products"].get(p)])
+    v4_uniq = [x for i, x in enumerate(v4) if x not in v4[:i]][:8]
+    v6_uniq = [x for i, x in enumerate(v6) if x not in v6[:i]][:8]
+    warns = flow.conflict_warnings(info.get("conflicts"), has_v6=bool(v6_uniq))
+    conflicts = [{"code": c, "text": tr("gw_nodes.ui.conflict_" + c)} for c in warns if c in flow.CONFLICT_WARNS]
     return {"os": result.clean(info["node"]["os"], 64), "arch": result.clean(info["node"]["arch"], 32),
             "mem_mb": info["node"]["mem_mb"], "disk_free_mb": info["node"]["disk_free_mb"],
-            "v4": [x for i, x in enumerate(v4) if x not in v4[:i]][:8],
-            "v6": [x for i, x in enumerate(v6) if x not in v6[:i]][:8],
+            "v4": v4_uniq,
+            "v6": v6_uniq,
             "products": dict((k, info["products"].get(k)) for k in ("goinstaller",) + PRODUCTS),
             "ufw": dict(info["ufw"]),
+            "conflicts": conflicts,
             "take_no": {"code": why[0], "text": flow.text(*why)} if why else None}
 
 
@@ -417,8 +431,16 @@ def what_opts(v, facts):
         raise KaskadError(tr("gw_nodes.err.bad_domain"), code=USAGE)
     fams = v.get("families")
     v6 = list((facts or {}).get("v6") or [])
+    v4_facts = list((facts or {}).get("v4") or [])
+    no_k6 = bool((facts or {}).get("kaskad_v6") is False and v4_facts)
+    addr4, addr6 = v.get("addr4") or None, v.get("addr6") or None
     if fams is None:
-        fams = [4, 6] if v6 else [4]
+        fams = [4, 6] if (v6 and addr6 != "none" and not no_k6) else [4]
+    elif addr6 == "none":
+        if fams == [6]:
+            raise KaskadError(tr("gw_nodes.web.err.families"), code=USAGE)
+        if fams == [4, 6]:
+            fams = [4]
     if fams not in ([4], [6], [4, 6]) or (6 in fams and not v6):
         raise KaskadError(tr("gw_nodes.web.err.families"), code=USAGE)
     group = v.get("group")
@@ -429,6 +451,21 @@ def what_opts(v, facts):
         sh = {"scan": True, "vk": True}
     if not isinstance(sh, dict) or set(sh) != {"scan", "vk"} or not all(isinstance(x, bool) for x in sh.values()):
         raise KaskadError(tr("gw_nodes.web.err.bad_field", field="shield"), code=USAGE)
+    dl = v.get("docker_user_lock")
+    if dl is None:
+        dl = False
+    elif not isinstance(dl, bool):
+        raise KaskadError(tr("gw_nodes.web.err.bad_field", field="docker_user_lock"), code=USAGE)
+    ufw_en = v.get("ufw_enable")
+    if ufw_en is None:
+        ufw_en = False
+    elif not isinstance(ufw_en, bool):
+        raise KaskadError(tr("gw_nodes.web.err.bad_field", field="ufw_enable"), code=USAGE)
+    ac = v.get("auto_compat")
+    if ac is None:
+        ac = True
+    elif not isinstance(ac, bool):
+        raise KaskadError(tr("gw_nodes.web.err.bad_field", field="auto_compat"), code=USAGE)
     pp, sp, gp = _int(v.get("gv_panel_port"), "gv_panel_port"), _int(v.get("gv_sub_port"), "gv_sub_port"), \
         _int(v.get("ga_port"), "ga_port")
     dns = v.get("ga_dns")
@@ -436,13 +473,13 @@ def what_opts(v, facts):
         dns = None
     elif not isinstance(dns, list) or not all(isinstance(x, str) and len(x) <= 15 for x in dns):
         raise KaskadError(tr("gw_nodes.err.bad_dns"), code=USAGE)
-    addr4, addr6 = v.get("addr4") or None, v.get("addr6") or None
     if addr4 is not None and addr4 not in ((facts or {}).get("v4") or []):
         raise KaskadError(tr("gw_nodes.web.err.bad_field", field="addr4"), code=USAGE)
     if addr6 is not None and addr6 != "none" and addr6 not in v6:
         raise KaskadError(tr("gw_nodes.web.err.bad_field", field="addr6"), code=USAGE)
     out = {"products": prods, "ga_mode": ga_mode, "gv_mode": gv_mode, "domain": domain if need else None,
-           "families": fams, "group": group or None, "shield": dict(sh),
+           "families": fams, "group": group or None, "shield": dict(sh), "docker_user_lock": dl,
+           "ufw_enable": ufw_en, "auto_compat": ac,
            "gv_panel_port": pp if "govless" in prods else None, "gv_sub_port": sp if "govless" in prods else None,
            "ga_profiles": [flow.default_ga_profile(gp)] if gp is not None and "goamnezia" in prods else None,
            "ga_dns": dns if "goamnezia" in prods else None, "addr4": addr4, "addr6": addr6,
@@ -469,11 +506,23 @@ def _take_opts(v, facts):
     if isinstance(no, dict) and isinstance(no.get("text"), str):   # Н-75: the window showed it unavailable already
         raise KaskadError(no["text"], code=USAGE)
     v6 = list((facts or {}).get("v6") or [])
+    v4_facts = list((facts or {}).get("v4") or [])
+    no_k6 = bool((facts or {}).get("kaskad_v6") is False and v4_facts)
     fams = v.get("families")
     if fams is None:
-        fams = [4, 6] if v6 else [4]
+        fams = [4, 6] if (v6 and not no_k6) else [4]
     if fams not in ([4], [6], [4, 6]) or (6 in fams and not v6):
         raise KaskadError(tr("gw_nodes.web.err.families"), code=USAGE)
+    ufw_en = v.get("ufw_enable")
+    if ufw_en is None:
+        ufw_en = False
+    elif not isinstance(ufw_en, bool):
+        raise KaskadError(tr("gw_nodes.web.err.bad_field", field="ufw_enable"), code=USAGE)
+    ac = v.get("auto_compat")
+    if ac is None:
+        ac = True
+    elif not isinstance(ac, bool):
+        raise KaskadError(tr("gw_nodes.web.err.bad_field", field="auto_compat"), code=USAGE)
     group = v.get("group")
     if group not in (None, "") and not (isinstance(group, str) and GROUP.match(group)):
         raise KaskadError(tr("gw_nodes.web.err.bad_field", field="group"), code=USAGE)
@@ -484,6 +533,7 @@ def _take_opts(v, facts):
         raise KaskadError(tr("gw_nodes.web.err.bad_field", field="addr6"), code=USAGE)
     return {"take": True, "products": prods, "families": fams, "group": group or None, "addr4": addr4,
             "addr6": addr6, "ga_mode": None, "gv_mode": None, "domain": None, "shield": {"scan": True, "vk": True},
+            "ufw_enable": ufw_en, "auto_compat": ac,
             "gv_panel_port": None, "gv_sub_port": None, "ga_profiles": None, "ga_dns": None, "accept_terms": True,
             "yes": True}
 
@@ -740,7 +790,7 @@ def _opts(o):
             "products": list(PRODUCTS), "ga_mode": None, "ga_profiles": None, "ga_dns": None, "gv_mode": None,
             "gv_transport": None, "gv_fp": None, "gv_panel_port": None, "gv_sub_port": None, "gv_sni": None,
             "domain": None, "site": None, "families": None, "addr4": None, "addr6": None,
-            "shield": {"scan": True, "vk": True}, "allow": [], "ref": None, "group": None,
+            "shield": {"scan": True, "vk": True}, "docker_user_lock": False, "allow": [], "ref": None, "group": None,
             "lang": o.get("lang") if o.get("lang") in ("ru", "en") else "ru", "accept_terms": False, "yes": False,
             "by": "panel"}
 

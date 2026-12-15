@@ -599,8 +599,10 @@ class BashHealTest(unittest.TestCase):
             text = f.read()
         # SPEC-tg-proxy Р6: метка «direct» (выбрано «Напрямую») — своя строка, пустая метка — эта (tests/gw/test_tg_direct.py)
         self.assertIn('elif [ -f "$EGRESS_BOT_OFF_STAMP" ]; then echo -e "  ${YELLOW}$(t EGRESS_TG_PROXY_OFF)', text)
-        self.assertEqual(text.count('egress_set_bot_proxy "socks5h://127.0.0.1:${EGRESS_SOCKS_PORT}"; '
-                                    'rm -f "$EGRESS_BOT_OFF_STAMP"'), 2)
+        self.assertEqual(text.count("egress_write_service && egress_bot_commit || return 1"), 2)
+        rc, out = self.run_sh('egress_set_bot_proxy() { [ "$1" = "socks5h://127.0.0.1:${EGRESS_SOCKS_PORT}" ]; }; '
+                              'egress_bot_commit && [ ! -f "$EGRESS_BOT_OFF_STAMP" ]')
+        self.assertEqual(rc, 0, out)
 
 
 INSTALL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "install.sh")

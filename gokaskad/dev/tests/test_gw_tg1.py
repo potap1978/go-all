@@ -167,7 +167,7 @@ class ExitTextsTest(CliGwCase):
         collect.tick(self.w.runner)
         out, _ = self.ok("gw", "status")
         self.assertEqual(self.exit_line(out),
-                         "Amsterdam (AmneziaWG 1.0 · 198.51.100.31:51820) — работает, рукопожатие 40 с назад")
+                         "Amsterdam (AmneziaWG 1.0 · 198.51.100.31:51820) — работает, рукопожатие 40 с назад · TCP — · HTTP 20 мс")
         self.w.leg(2, handshake=55, probe=False)
         self.now += 10                                                # (3.3.5: a recheck within 10 s replaces a check)
         collect.tick(self.w.runner)

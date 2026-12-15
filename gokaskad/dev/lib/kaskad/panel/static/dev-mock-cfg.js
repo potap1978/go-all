@@ -154,15 +154,14 @@
         out = { value: clone(t.val), src: 'tpl', from: at, tpl: t.tpl, skipped: out.skipped.concat(t.broken ? [{ level: chain[i][0], id: chain[i][1].id, why: t.broken.why === 'no_tpl' ? 'no_tpl' : 'no_section' }] : []) };
         break;
       }
-      if (s.own && chain[i][0] === 'user') { out = { value: clone(s.own), src: 'own', from: at, tpl: null, skipped: out.skipped }; break; }
-      if (s.own) out.skipped.push({ level: chain[i][0], id: chain[i][1].id, why: 'next_version' });   // своё у устройства и группы — позже (Сн7)
+      if (s.own) { out = { value: clone(s.own), src: 'own', from: at, tpl: null, skipped: out.skipped }; break; }
     }
     out.title = { value: null, src: 'default', from: SERVER(), tpl: null };
     for (var j = 0; j < chain.length; j++) {            // название — от пользователя вверх (§10 п. 1): у устройства своего нет
       var lvl = chain[j][0], c = cfgOf(lvl, chain[j][1]).sub, rec = null, ref = null, src = 'own';
       if (lvl === 'device' || !isObj(c)) continue;
       if (typeof c.tpl === 'string') { var tt = tsrc(c.tpl, 'sub'); if (tt.broken) break; rec = tt.val; ref = tt.tpl; src = 'tpl'; }
-      else if (c.own && lvl === 'user') rec = c.own;
+      else if (c.own) rec = c.own;
       if (isObj(rec) && rec.title) { out.title = { value: rec.title, src: src, from: [lv(lvl, chain[j][1])], tpl: ref }; break; }
     }
     return out;
@@ -301,8 +300,9 @@
     }
     if (b.section === 'path' && b.value !== undefined && pathBad(b.value)) return fieldBad('value');
     if (b.section === 'sub' && b.value !== undefined) {
-      if (level !== 'user') return later('value');
-      if (!isObj(b.value) || !isObj(b.value.own) || !Array.isArray(b.value.own.rows)) return fieldBad('value');
+      if (!isObj(b.value) || !isObj(b.value.own)) return fieldBad('value');
+      var rbad = subRecipeBad(b.value.own);
+      if (rbad) return rbad;
     }
     return write(devicesOf(level, o), b, dry, function () {
       if (b.section === 'path') { setPath(level, o, b.value, b.tpl); return null; }
@@ -594,7 +594,8 @@
   // строки рецепта устройства по адресам (как give.lines): [{el, why}]
   function aLines(d, tok) {
     var ep = aEndpoint(d), n = aNum(tok);
-    if (tok === 'host') return [{ el: aHost(), by: 'host', why: null }];
+    if (tok === 'host' || tok === 'domain') return [{ el: aHost(), by: 'host', why: null }];
+    if (tok === 'ip') return [{ el: ep.el, by: ep.by, why: null }];
     if (n) { var e = aGiven(n, true); return e ? [{ el: e, by: null, why: null }] : [{ el: ep.el, by: ep.by, why: AREG[n] ? 'addr_off' : 'addr_none', n: n }]; }
     if (tok === 'all') return AEL.filter(function (e) { return e.fam === 4 || AMIP; }).map(function (e) { return { el: e, by: e.host ? 'host' : null, why: null }; });
     if (tok === 'v6') { var x = aV6(); return x ? [{ el: x, by: null, why: null }] : [{ el: ep.el, by: ep.by, why: 'no_v6' }]; }
@@ -613,6 +614,42 @@
   // строки IPv6 — после всех строк. Ключей и ссылок нет.
   var SUB_ORDER = ['vless', 'hy2', 'awg3', 'awg2', 'awg1', 'wg'];
   var SUB_TITLE = { vless: 'VLESS', hy2: 'Hysteria2', awg3: 'AmneziaWG 3.1', awg2: 'AmneziaWG 2.0', awg1: 'AmneziaWG 1.5', wg: 'WireGuard' };
+  var SUB_ADDR_TOK = /^(main|host|all|v6|domain|ip|n:[1-9][0-9]{0,3})$/;
+  var SUB_ADDR_MODES = ['auto', 'domain', 'ip'];
+  function subRecipeBad(rec) {
+    if (!isObj(rec)) return fieldBad('sub');
+    var extra = extraOf(rec, ['v', 'title', 'rows', 'clean_names', 'prefix', 'addr_mode']);
+    if (extra) return fieldBad('sub');
+    if (rec.v !== undefined && rec.v !== 1 && rec.v !== 2) return fieldBad('sub');
+    var hasTitle = typeof rec.title === 'string' && rec.title.trim().length > 0;
+    if (rec.title !== undefined && rec.title !== null && (typeof rec.title !== 'string' || rec.title.trim().length > 64)) return fieldBad('sub.title');
+    if (rec.clean_names !== undefined && rec.clean_names !== null && typeof rec.clean_names !== 'boolean') return fieldBad('sub.clean_names');
+    var hasPrefix = typeof rec.prefix === 'string' && rec.prefix.trim().length > 0;
+    if (rec.prefix !== undefined && rec.prefix !== null && (typeof rec.prefix !== 'string' || rec.prefix.trim().length > 32)) return fieldBad('sub.prefix');
+    if (rec.addr_mode !== undefined && rec.addr_mode !== null && SUB_ADDR_MODES.indexOf(rec.addr_mode) < 0) return fieldBad('sub.addr_mode');
+    var rows = rec.rows === undefined ? [] : rec.rows;
+    if (!Array.isArray(rows) || rows.length > 12) return fieldBad('sub.rows');
+    var seen = {};
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (!isObj(r) || SUB_ORDER.indexOf(r.kind) < 0) return fieldBad('sub.rows');
+      var rext = extraOf(r, ['kind', 'addr', 'name']);
+      if (rext) return fieldBad('sub.rows');
+      var tok = r.addr === undefined ? 'main' : r.addr;
+      if (typeof tok !== 'string' || !SUB_ADDR_TOK.test(tok)) return fieldBad('sub.rows');
+      if (r.name !== undefined && r.name !== null && (typeof r.name !== 'string' || r.name.trim().length > 64)) return fieldBad('sub.rows');
+      var rk = r.kind + '@' + tok;
+      if (seen[rk]) return fieldBad('sub.rows');
+      seen[rk] = 1;
+    }
+    if (!rows.length && !hasTitle && rec.clean_names === undefined && !hasPrefix && !rec.addr_mode) return fieldBad('sub');
+    return null;
+  }
+  function renderMockRowName(pat, vals) {
+    var s = String(pat || '').replace(/\{(device|user|protocol|brand)\}/g, function (_, k) { return String((vals && vals[k]) || ''); });
+    s = s.replace(/\s+/g, ' ').trim();
+    return s.length > 96 ? s.slice(0, 96).trim() : s;
+  }
   function subWhy(why) {
     var w = { off: ['протокол выключен', 'protocol is off'], no_access: ['нет доступа к протоколу', 'no access to the protocol'],
       not_ready: ['ключ ещё не готов', 'key is not ready yet'], next_version: ['строка следующей версии', 'a line of a later version'],
@@ -626,27 +663,32 @@
     if (!ib || !ib.installed || ib.enabled === false) return 'off';
     return (d.access || []).indexOf(kind) < 0 ? 'no_access' : null;
   }
-  function subPlan(u) {                                 // как userpage.sub_plan: строки по адресам, повторы — до имён
-    var on = u.enabled !== false, devs = on ? (db().devices || []).filter(function (d) { return d.user === u.id; }) : [];
-    var body = [], twins = [], out = [], top = subOf('user', u), brand = 'goKaskad K-3';
+  function buildSubPlan(u, devs, top, brand) {
+    var body = [], twins = [], out = [];
     devs.forEach(function (d) {
-      var eff = subOf('device', d), rec = isObj(eff.value) && Array.isArray(eff.value.rows) ? eff.value.rows : [], seen = [], rows = [];
+      var eff = subOf('device', d), v = isObj(eff.value) ? eff.value : {}, rec = Array.isArray(v.rows) ? v.rows : [], seen = [], rows = [];
+      var cleanNames = v.clean_names === true, prefix = typeof v.prefix === 'string' && v.prefix.trim() ? v.prefix.trim() : '';
+      var addrMode = typeof v.addr_mode === 'string' && SUB_ADDR_MODES.indexOf(v.addr_mode) >= 0 ? v.addr_mode : 'auto';
       rec.forEach(function (r) {
         var tok = isObj(r) && typeof r.addr === 'string' ? r.addr : 'main', key = isObj(r) ? r.kind + '@' + tok : '';
-        if (isObj(r) && SUB_ORDER.indexOf(r.kind) >= 0 && seen.indexOf(key) < 0 && rows.length < 12) { seen.push(key); rows.push({ n: rows.length + 1, kind: r.kind, addr: tok, why: subUsable(d, r.kind), same: null, notes: [] }); }
+        var rn = isObj(r) && typeof r.name === 'string' && r.name.trim() ? r.name.trim() : '';
+        if (isObj(r) && SUB_ORDER.indexOf(r.kind) >= 0 && seen.indexOf(key) < 0 && rows.length < 12) { seen.push(key); rows.push({ n: rows.length + 1, kind: r.kind, addr: tok, name: rn, why: subUsable(d, r.kind), same: null, notes: [] }); }
       });
       var fallback = !rows.length;
-      if (fallback) rows = SUB_ORDER.filter(function (k) { return !subUsable(d, k); }).map(function (k, i) { return { n: i + 1, kind: k, addr: 'main', why: null, same: null, notes: [] }; });
+      if (fallback) rows = SUB_ORDER.filter(function (k) { return !subUsable(d, k); }).map(function (k, i) { return { n: i + 1, kind: k, addr: 'main', name: '', why: null, same: null, notes: [] }; });
       var mine = [];                                     // [{key, line, row}] — отбор повторов по протоколу и адресу
       rows.forEach(function (r) {
         if (r.why) return;
-        var got = 0, tok = r.addr, how = /^n:/.test(tok) ? 'n' : tok;
+        var got = 0, tok = r.addr === 'main' && addrMode !== 'auto' ? addrMode : r.addr, how = /^n:/.test(tok) ? 'n' : tok;
         aLines(d, tok).forEach(function (x) {
           if (x.why) r.notes.push({ why: x.why, n: x.n || null, text: aWhy(x.why, x.n) });
           var key = r.kind + '|' + x.el.ip, dup = mine.filter(function (y) { return y.key === key; })[0];
           if (dup) { if (!r.same) r.same = dup.row.n; return; }
           var add = (how === 'n' || how === 'all') && !x.why && !x.el.host && x.el.n ? ' · ' + L('адрес ', 'address ') + x.el.n : how === 'v6' && !x.why ? ' · IPv6' : '';
-          var line = { device: d.id, kind: r.kind, inbound: SUB_TITLE[r.kind], name: brand + ' · ' + SUB_TITLE[r.kind] + ' · ' + d.name + add, ipv6: x.el.fam === 6,
+          var baseName = r.name ? renderMockRowName(r.name, { device: d.name, user: u.name, protocol: SUB_TITLE[r.kind], brand: brand }) :
+            cleanNames ? (prefix ? prefix + ' · ' : '') + SUB_TITLE[r.kind] :
+            (prefix || brand) + ' · ' + SUB_TITLE[r.kind] + ' · ' + d.name;
+          var line = { device: d.id, kind: r.kind, inbound: SUB_TITLE[r.kind], name: baseName + add, ipv6: x.el.fam === 6,
             addr: { how: how, n: x.el.n, fam: x.el.fam, ip: x.el.ip, host: null, by: x.by, why: x.why, same: null } };
           mine.push({ key: key, line: line, row: r });
           body.push(line);
@@ -654,11 +696,14 @@
         });
         if (!got) { r.why = 'same_line'; }
         var v6 = aV6();
-        if (v6 && (how === 'main' || how === 'host' || (how === 'n' && aGiven(aNum(tok), true) && aGiven(aNum(tok), true).fam === 4)) && !twins.some(function (t) { return t.device === d.id && t.kind === r.kind; })) {
-          twins.push({ device: d.id, kind: r.kind, inbound: SUB_TITLE[r.kind], name: brand + ' · ' + SUB_TITLE[r.kind] + ' · ' + d.name + ' · IPv6', ipv6: true,
+        if (v6 && (how === 'main' || how === 'host' || how === 'domain' || how === 'ip' || (how === 'n' && aGiven(aNum(tok), true) && aGiven(aNum(tok), true).fam === 4)) && !twins.some(function (t) { return t.device === d.id && t.kind === r.kind; })) {
+          var twinBase = r.name ? renderMockRowName(r.name, { device: d.name, user: u.name, protocol: SUB_TITLE[r.kind], brand: brand }) :
+            cleanNames ? (prefix ? prefix + ' · ' : '') + SUB_TITLE[r.kind] :
+            (prefix || brand) + ' · ' + SUB_TITLE[r.kind] + ' · ' + d.name;
+          twins.push({ device: d.id, kind: r.kind, inbound: SUB_TITLE[r.kind], name: twinBase + ' · IPv6', ipv6: true,
             addr: { how: 'twin', n: v6.n, fam: 6, ip: v6.ip, host: null, by: null, why: null, same: null } });
         }
-        if (!AMIP && !v6) twins.push({ device: d.id, kind: r.kind, inbound: SUB_TITLE[r.kind], name: brand + ' · ' + SUB_TITLE[r.kind] + ' · ' + d.name + ' · IPv6', ipv6: true });
+        if (!AMIP && !v6) twins.push({ device: d.id, kind: r.kind, inbound: SUB_TITLE[r.kind], name: (cleanNames ? (prefix ? prefix + ' · ' : '') + SUB_TITLE[r.kind] : (prefix || brand) + ' · ' + SUB_TITLE[r.kind] + ' · ' + d.name) + ' · IPv6', ipv6: true });
       });
       out.push({ id: d.id, name: d.name, src: eff.src, tpl: eff.tpl, from: eff.from, fallback: fallback,
         skipped: (eff.skipped || []).map(function (x) { return Object.assign({}, x, { text: subWhy(x.why) }); }),
@@ -667,8 +712,56 @@
             text: r.why === 'same_line' ? aWhy('same_line', null, r.same) : r.why ? subWhy(r.why) : '', notes: r.notes };
         }) });
     });
+    return { lines: body.concat(twins), devices: out };
+  }
+  function subPlan(u) {                                 // как userpage.sub_plan: строки по адресам, повторы — до имён
+    var on = u.enabled !== false, devs = on ? (db().devices || []).filter(function (d) { return d.user === u.id; }) : [];
+    var top = subOf('user', u), brand = 'goKaskad K-3', built = buildSubPlan(u, devs, top, brand);
     return { ok: true, user: { id: u.id, name: u.name, enabled: on }, title: (top.title && top.title.value) || brand + ' · ' + u.name,
-      recipe: clone(top.value), lines: body.concat(twins), devices: out };
+      recipe: clone(top.value), lines: built.lines, devices: built.devices };
+  }
+  // q15 / Ф9б: standalone per-device subscription status & plan
+  var DEV_SUBS = {}, devSubSeq = 1;
+  function devSubDoc(d) {
+    var u = byId(db().users, d.user) || { id: d.user, name: '', enabled: false };
+    var uOn = u.enabled !== false, dOn = d.enabled !== false, active = uOn && dOn;
+    var tok = DEV_SUBS[d.id] || null;
+    var path = tok ? '/s/d/' + tok : null;
+    var url = tok ? 'https://demo.example.com' + path : null;
+    var usable = active ? SUB_ORDER.filter(function (k) { return !subUsable(d, k); }) : [];
+    return {
+      ok: true,
+      device: { id: d.id, name: d.name, user: u.id, enabled: dOn },
+      user: { id: u.id, name: u.name, enabled: uOn },
+      enabled: !!tok,
+      path: path,
+      url: url,
+      public: true,
+      note: '',
+      devices: usable.length ? 1 : 0,
+      empty_note: usable.length ? '' : L('Нет активных протоколов для этого устройства.', 'No active protocols for this device.'),
+      interval: 12,
+      qr: false,
+      qr_note: '',
+      carries: usable,
+      apps: []
+    };
+  }
+  function devSubPost(d, b) {
+    var act = b && b.action;
+    if (act !== 'enable' && act !== 'rotate' && act !== 'disable') return fieldBad('action');
+    if (act === 'disable') delete DEV_SUBS[d.id];
+    else if (act === 'rotate' || !DEV_SUBS[d.id]) DEV_SUBS[d.id] = 'dsub-' + d.id.slice(2) + '-' + (devSubSeq++);
+    return json(200, devSubDoc(d));
+  }
+  function devSubPlan(d) {
+    var u = byId(db().users, d.user) || { id: d.user, name: '', enabled: false };
+    var uOn = u.enabled !== false, dOn = d.enabled !== false, active = uOn && dOn;
+    var top = subOf('device', d), brand = 'goKaskad K-3', built = buildSubPlan(u, active ? [d] : [], top, brand);
+    return { ok: true, device: { id: d.id, name: d.name, user: u.id, enabled: active },
+      user: { id: u.id, name: u.name, enabled: uOn },
+      title: (top.title && top.title.value) || brand + ' · ' + d.name,
+      recipe: clone(top.value), lines: built.lines, devices: built.devices };
   }
   // v3.3.7.17 К2: адрес строки в ответе выдачи ({n, fam, by}) и пометка host «адрес в настройках сменился» (сцена adr=give:
   // у «Телефона Мамы» AmneziaWG 3.1 выдан на адрес для клиентов, выдача — адрес 2)
@@ -712,6 +805,14 @@
     }
     var mi = /^\/api\/gw\/devices\/(d-[0-9a-f]{8})\/issue$/.exec(path);
     if (mi && method === 'POST') return aIssue(url, init, mi[1]);
+    var mds = /^\/api\/gw\/devices\/(d-[0-9a-f]{8})\/sub(\/plan)?$/.exec(path);
+    if (mds) {
+      var sd = byId(db().devices, mds[1]);
+      if (!sd) return goneOf('device', mds[1]);
+      if (mds[2] && method === 'GET') return json(200, devSubPlan(sd));
+      if (!mds[2] && method === 'GET') return json(200, devSubDoc(sd));
+      if (!mds[2] && method === 'POST') return devSubPost(sd, bodyOf(init));
+    }
     if (path === '/api/gw/reissue' && method === 'GET') return aReissue(url, init);
     var ms = /^\/api\/gw\/users\/([A-Za-z0-9_-]{1,40})\/sub\/plan$/.exec(path);
     if (ms && method === 'GET') { var su = byId(db().users, ms[1]); return su ? json(200, subPlan(su)) : refuse(404, 'gone', L('Пользователя уже нет — обновите страницу.', 'The user is gone — reload the page.'), { user: ms[1] }); }
@@ -756,4 +857,16 @@
     }
     return base(url, init);
   };
+  try {
+    var mdb = g.KASKAD_MOCK && typeof g.KASKAD_MOCK.db === 'function' ? g.KASKAD_MOCK.db() : null;
+    if (mdb && mdb.notify && mdb.notify.push) {
+      ['rules_list_fail', 'rules_rf', 'user_quota', 'user_expire'].forEach(function (k) {
+        if (typeof mdb.notify.push[k] !== 'boolean') mdb.notify.push[k] = true;
+      });
+      if (typeof mdb.notify.hold_delay_min !== 'number') mdb.notify.hold_delay_min = 30;
+      if (!mdb.notify.quiet_hours || typeof mdb.notify.quiet_hours !== 'object') {
+        mdb.notify.quiet_hours = { enabled: false, start: '23:00', end: '08:00', critical_bypass: true };
+      }
+    }
+  } catch (e) { /* noop */ }
 })(typeof window !== 'undefined' ? window : globalThis);

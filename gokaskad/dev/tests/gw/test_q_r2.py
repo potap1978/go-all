@@ -177,7 +177,11 @@ class TraceRuViaTest(TraceCase):
         self.assertEqual((res["verdict"], res["reason"]), ("exit", "ru_domain"))
         self.assertIn("внутренний выход", res["summary"])
         self.assertNotIn("напрямую", res["summary"].lower())
-        self.assertIn("exit:" + rid, res["highlight"]["nodes"])
+        # The scheme draws domestic exits inside their group, with no separate exit node.
+        self.assertIn("rug:" + HOME, res["highlight"]["nodes"])
+        self.assertEqual(res["highlight"]["rows"]["rug:" + HOME], rid)
+        self.assertEqual(res["highlight"]["edges"][-1], "rulink:" + HOME)
+        self.assertNotIn("exit:" + rid, res["highlight"]["nodes"])
         self.assertNotIn("direct", res["highlight"]["nodes"])
         self.assertIn("Дом", self.texts(res))
         res = self.run_trace(st, D1, "8.8.8.8")                          # the foreign sites: the route, as before

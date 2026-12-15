@@ -81,7 +81,7 @@
         text: ML('отказ, на ноде ничего не менялось: Установочные файлы повреждены (goinstaller).', 'refused, nothing changed on the exit node: The installation files are damaged (goinstaller).'),
         products: [], exits: [], fp: n.fp, key_type: 'ed25519', iid: n.id.replace('n-', 'i-'), left: [], kept: [], step: null, progress: null, access: null,
         running: false, halted: false, addr4: n.addr4, addr6: null, group: null, created: n.t0, ring: null, installed_by_kaskad: true, managed: false,
-        addrs: null, reach: null, reach_text: null };
+        addrs: null, reach: null, reach_text: null, has_xui_access: false, xui_panel_port: null, docker_user_lock: false, docker_user_ports: [] };
     }
     var s = n.purging ? { step: null, state: 'purging' } : stepOf(n), r = ringOf(n), done = s.step === 'access' || s.step === 'done';
     var tx = STATE_TEXT[s.state] || ['', ''];
@@ -91,12 +91,15 @@
       var vl = /VLESS/.test(e.name), fam = /:/.test(a) ? 6 : 4;
       return { name: 'k-' + n.id.slice(2, 10) + '-' + (vl ? 'vless' : 'awg2') + '-v' + fam, where: e.name, id: e.id, family: fam, kind: vl ? 'vless' : 'awg', addr: a, profile: vl ? null : 'awg2' };
     });
+    var hasXui = !n.taken && n.products.some(function (p) { return p.id === 'govless'; });
     return { id: n.id, host: n.host, name: nameOf(n), tags: tagsOf(n), port: 22, state: s.state, code: n.fail ? 'E_TRANSFER' : null,
       text: ML(tx[0], tx[1]) + (n.fail ? ML(': файлы не дошли до ноды', ': the files did not reach the exit node') : ''),
       products: n.products, exits: ex, fp: n.fp, key_type: 'ed25519', iid: n.id.replace('n-', 'i-'),
       left: [], kept: [], step: s.step, progress: s.progress || null, access: s.step === 'access' && !n.taken ? 'pending' : null,
       running: !!n.purging || (!n.fail && !done), halted: !!n.fail, deleting: !!n.deleting, addr4: n.addr4, addr6: n.addr6 || null, group: 'main', created: n.t0, ring: n.purging ? null : r,
       installed_by_kaskad: !n.taken, managed: true, addrs: n.addrs || null,
+      has_xui_access: hasXui, xui_panel_port: hasXui ? (n.xuiPort || 2096) : null,
+      docker_user_lock: n.docker_user_lock === true, docker_user_ports: n.docker_user_lock ? [443] : [],
       reach: n.noReach ? 'E_SSH_AUTH' : null, reach_text: n.noReach ? ML('нода не пустила goKaskad K-3 по его ключу — добавьте ноду заново', 'the node refused goKaskad K-3’s key — add the node again') : null };
   }
   // выходы ноды — продукты × семейства, как flow.users_of (по выходу на продукт и семейство; IPv6 — когда у ноды он есть):
@@ -127,6 +130,11 @@
     // её установку видели (память панели «w»: вкладку закрыли во время установки) — поломку метка отметит при загрузке
     try { g.localStorage.setItem('kaskad-node-help', JSON.stringify({ w: [[bad.id, 'inst']], h: [], a: [] })); } catch (e) { /* приватное окно */ }
   }
+  if (scene === 'v4dom') {
+    NODES.push(node('192.0.2.70', '192.0.2.70', now() - 3600, { shown: true, addr6: null, fams: [4],
+      nm: ['Амстердам · IPv4', 'Amsterdam · IPv4'], tg: ['NL', 'IPv4'], docker_user_lock: false,
+      products: [{ id: 'goamnezia', version: '1.0.14', mode: 'lite', domain: null }, { id: 'govless', version: '1.5.0', mode: 'pro', domain: 'v4.example.com' }] }));
+  }
   if (scene === '12') {
     [['192.0.2.10', ['Хельсинки · основная', 'Helsinki · main'], ['FI', 'Aeza', ['стрим', 'stream']]], ['exit.example.com', null, []],
       ['192.0.2.21', ['Стокгольм', 'Stockholm'], ['SE', 'Aeza']], ['192.0.2.22', ['Варшава', 'Warsaw'], ['PL', 'AdminVPS']],
@@ -151,11 +159,11 @@
       if (scene === 'retake' && !S.retaken) set({ step: 'retake', phase: 'login', waiting: true }, ML('Нода выхода подключена к другому goKaskad K-3', 'The exit node is connected to another goKaskad K-3'));
       else if (scene === 'refuse') set({ step: 'refused', phase: 'what', waiting: false, code: 'E_PROBE_RAM', text: ML('На ноде меньше 1 ГБ памяти — рекомендуем от 2 ГБ', 'The exit node has less than 1 GB of memory — 2 GB or more is recommended') });
       else set({ step: 'what', phase: 'what', waiting: true, facts: { os: 'Debian 12', arch: 'x86_64', mem_mb: 1980, disk_free_mb: 18400, v4: [S.host.indexOf('example') >= 0 ? '192.0.2.40' : S.host],
-        v6: ['2001:db8::40'], products: { goinstaller: scene === 'take' ? '1.3.2' : null, goamnezia: scene === 'take' ? '1.0.14' : null, govless: null }, ufw: { active: scene === 'ufw', limit22: scene === 'ufw' },
+        v6: scene === 'v4dom' ? [] : ['2001:db8::40'], products: { goinstaller: scene === 'take' ? '1.3.2' : null, goamnezia: scene === 'take' ? '1.0.14' : null, govless: null }, ufw: { active: scene === 'ufw', limit22: scene === 'ufw' },
         kaskad_v6: !(scene === 'nov6' || M.nodesNoV6) } }, ML('Нода проверена', 'Exit node checked'));
     } else if (S.step === 'check' && e > 2) set({ step: 'setup', phase: 'setup', waiting: false }, ML('Настраиваю вход goKaskad K-3 на ноде', 'Setting up goKaskad K-3’s access on the exit node'));
     else if (S.step === 'setup' && e > 1.5) {
-      var n = node(S.host, S.facts.v4[0], S.taken ? now() - 30 : now(), { products: S.products, taken: !!S.taken, fams: S.fams, addr6: S.addr6 });
+      var n = node(S.host, S.facts.v4[0], S.taken ? now() - 30 : now(), { products: S.products, taken: !!S.taken, fams: S.fams, addr6: S.addr6, docker_user_lock: S.docker_user_lock === true });
       NODES.push(n);
       set({ step: 'started', phase: 'setup', waiting: false, node: n.id, iid: n.id.replace('n-', 'i-') }, ML('Установка запущена', 'The installation started'));
     }
@@ -232,6 +240,7 @@
       if (v.accept_terms !== true) return fail(400, ML('Нужно согласие с условиями', 'The terms need to be accepted'), 'bad');
       if (v.gv_mode === 'pro' && !v.domain) return fail(400, ML('Для TLS своим доменом нужен домен', 'TLS with your domain needs a domain'), 'bad');
       S.products = pr.map(function (id) { return { id: id, version: id === 'goamnezia' ? '1.0.14' : '1.4.9', mode: id === 'goamnezia' ? (v.ga_mode || 'lite') : (v.gv_mode || 'lite'), domain: id === 'govless' ? v.domain || null : null }; });
+      S.docker_user_lock = v.docker_user_lock === true;
       S.t0 = now();
     set({ step: 'check', phase: 'check', waiting: false }, ML('Проверяю, что поставится', 'Checking what will be installed'));
       return json(200, { ok: true, state: pub() });
@@ -349,10 +358,11 @@
     n.exits = n.exits.filter(function (e) { return e !== x; });
     return later(700, function () { return json(200, { ok: true, exit: x.name, id: x.id, on_node: u.searchParams.get('local') === '1' ? 'kept' : 'removed' }); });
   }
-  // NODE-W5: PATCH {name?, tags?} — правила сервера коротко (store.clean_name / clean_tags)
+  // NODE-W5 + [q41]: PATCH {name?, tags?, docker_user_lock?} — правила сервера коротко (store.clean_name / clean_tags)
   function label(n, b) {
     var bad = function (ru, en) { return fail(400, ML(ru, en), 2); }, keys = Object.keys(b);       // код USAGE сервера — число
-    if (!keys.length || keys.some(function (k) { return k !== 'name' && k !== 'tags'; })) return bad('Неизвестное поле', 'Unknown field');
+    if (!keys.length || keys.some(function (k) { return k !== 'name' && k !== 'tags' && k !== 'docker_user_lock'; })) return bad('Неизвестное поле', 'Unknown field');
+    if ('docker_user_lock' in b && typeof b.docker_user_lock !== 'boolean') return bad('Поле docker_user_lock должно быть логическим', 'docker_user_lock must be a boolean');
     if ('name' in b) {
       var v = b.name == null ? '' : String(b.name).trim().replace(/\s+/g, ' ');
       if (Array.from(v).length > 40) return bad('Название ноды: не длиннее 40 знаков (сейчас ' + Array.from(v).length + ').', 'Exit node name: 40 characters at most (now ' + Array.from(v).length + ').');
@@ -373,6 +383,7 @@
     }
     if ('name' in b) n.nm = v && v !== n.host ? v : null;
     if (tags) n.tg = tags;
+    if ('docker_user_lock' in b) n.docker_user_lock = b.docker_user_lock;
     return later(300, function () { return json(200, { ok: true, node: row(n) }); });
   }
   var GONE = function () { return fail(404, ML('Такой ноды выхода нет', 'No such exit node'), 'gone', { gone: true }); };
@@ -413,11 +424,16 @@
     if (path === '/api/gw/nodes/add/answer') return answer(b);
     if (path === '/api/gw/nodes/add/password') return password(raw);
     if (path === '/api/gw/nodes/add/cancel') return cancel(b);
-    var m = /^\/api\/gw\/nodes\/(n-[0-9a-f]{8})(\/retry|\/access)?$/.exec(path);
+    var m = /^\/api\/gw\/nodes\/(n-[0-9a-f]{8})(\/retry|\/access|\/ip-check)?$/.exec(path);
     if (!m) return base(url, init);
     var k = find(m[1]);
     if (k < 0) return GONE();
     var n = NODES[k];
+    if (method === 'POST' && m[2] === '/ip-check') {
+      if (!b || b.consent !== true) return json(400, { ok: false, code: 'bad' });
+      return json(200, { ok: true, result: { verdict: 'ok', total: 30, ok: 29, pct: 97, cached: false, ts: now() },
+        live: { alive: 1, total: 1, bad: 0 } });
+    }
     if (method === 'DELETE' && !m[2]) {
       var keep = u.searchParams.get('keep_exits') === '1', purge = u.searchParams.get('mode') === 'purge';
       if (purge && n.taken) return fail(409, ML('Продукт на этой ноде ставил не goKaskad K-3 — «Удалить всё с ноды» недоступно', 'goKaskad K-3 did not install the product on this node — «Delete everything» is not available'), 'E_USAGE');
@@ -428,9 +444,21 @@
     if (method !== 'POST') return base(url, init);
     if (m[2] === '/retry') { if (n.fail) { n.fail = false; n.t0 = now(); } return later(500, function () { return json(200, { ok: true, node: row(n) }); }); }
     if (m[2] === '/access') {
-      if (stepOf(n).step !== 'access') return json(200, { ok: true, shown: false, lines: [], lost: false });
+      var gv = n.products.filter(function (p) { return p.id === 'govless'; })[0];
+      var xp = '/panel-' + hex(6) + '/';
+      var xui = (!n.taken && gv) ? (n.xui || (n.xui = { url: 'https://' + (gv.domain || n.addr4) + ':' + (n.xuiPort || 2096) + xp,
+        username: 'admin', password: ML('пароль-пример-', 'example-password-') + hex(6), panel_port: n.xuiPort || 2096, web_base_path: xp })) : null;
+      if (b && b.kind === 'xui') {
+        return json(200, { ok: true, shown: !!xui, has_xui: !!xui, xui: xui,
+          lines: xui ? ['3X-UI: ' + xui.url + '  ' + xui.username + ' / ' + xui.password] : [], lost: false });
+      }
+      if (stepOf(n).step !== 'access') {
+        if (xui) return json(200, { ok: true, shown: true, has_xui: true, xui: xui, lines: ['3X-UI: ' + xui.url + '  ' + xui.username + ' / ' + xui.password], lost: false });
+        return json(200, { ok: true, shown: false, has_xui: false, xui: null, lines: [], lost: false });
+      }
       n.shown = true;
-      return json(200, { ok: true, shown: true, lines: n.products.map(function (p) {
+      return json(200, { ok: true, shown: true, has_xui: !!xui, xui: xui, lines: n.products.map(function (p) {
+        if (p.id === 'govless' && xui) return '3X-UI: ' + xui.url + '  ' + xui.username + ' / ' + xui.password;
         return (p.id === 'goamnezia' ? 'goAmnezia Pro' : 'goVLESS') + ': https://' + n.addr4 + ':' + (p.id === 'goamnezia' ? '8443' : '2096') + '/panel-' + hex(8) + '  admin / ' + ML('пароль-пример-', 'example-password-') + hex(6);
       }) });
     }

@@ -143,6 +143,8 @@ class McpCase(unittest.TestCase):
 
     def env(self, **extra):
         env = dict(os.environ)
+        # Model a local caller unless the scenario supplies its own SSH peer.
+        env.pop("SSH_CONNECTION", None)
         for k in list(env):
             if k.startswith(("FAKE_CTL_", "KASKAD_MCP_")):
                 env.pop(k)

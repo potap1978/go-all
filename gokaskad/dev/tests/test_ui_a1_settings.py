@@ -30,7 +30,7 @@ def read(name):
 def scope():
     js, kit = read("app.js"), read("kit.js")
     parts = [jsparts.const(js, n) for n in ("DASH", "known", "num", "arr", "isObj", "siteLe", "NOTIFY_KEY", "NOTIFY_KINDS", "nf", "nfKinds",
-                                            "tzf", "tmCount", "tmBody", "tmNow", "ST_CERT_DAYS", "NT_GROUPS", "NT_SOON", "nfOnOf", "hc", "HC_PCT", "ST_PARTS", "stHas", "FIND_NEED")]
+                                            "tzf", "tmCount", "tmBody", "tmNow", "ST_CERT_DAYS", "NT_GROUPS", "nfOnOf", "hc", "HC_PCT", "ST_PARTS", "ST_ROWS", "stRow", "TELEGRAM", "stAccessible", "stHas", "FIND_NEED")]
     parts += [jsparts.function(js, n) for n in ("tmTake", "timeLoad", "timeReset", "tmOffset", "tmOffText", "stBotSeen", "stAttData",
                                                 "stAttOf", "nfGroupsOf", "nfBotChip", "healthLoad", "healthReset",
                                                 "hcSavePct", "hcPctField")]
@@ -185,18 +185,19 @@ const draft = { push: Object.fromEntries(kinds.map((k, i) => [k, i % 2 === 0])) 
 draft.push.coalesce = true;
 console.log(JSON.stringify({ ids: g.map((x) => x.id), flat, bench: g.find((x) => x.id === "bench").keys, other: g.find((x) => x.id === "other").keys,
   how: g.find((x) => x.id === "how").keys, noCo: nfGroupsOf(kinds, false).find((x) => x.id === "how").keys, few: nfGroupsOf(["exit_dead"], false).map((x) => x.id),
-  on: nfOnOf(draft, kinds), soon: NT_SOON.map((x) => [x[0], x[3]]),
+  on: nfOnOf(draft, kinds), rules: g.find((x) => x.id === "rules").keys, people: g.find((x) => x.id === "people").keys,
   chip: [nfBotChip(null), nfBotChip({ token: false }), nfBotChip({ token: true, chat: false }), nfBotChip({ token: true, chat: true, running: false }), nfBotChip({ token: true, chat: true, running: true })] }));
 """)
-        self.assertEqual(out["ids"], ["exits", "groups", "server", "host", "bench", "other", "how"])
+        self.assertEqual(out["ids"], ["exits", "groups", "server", "host", "bench", "rules", "people", "other", "how"])
         self.assertEqual(len(out["flat"]), len(set(out["flat"])), "вид — в двух группах")
         self.assertIn("brand_new_kind", out["flat"])                   # вид, которого панель не знает, не теряется
         self.assertEqual(out["bench"], ["bench_done", "bench_skipped_day"])
         self.assertEqual(out["other"], ["brand_new_kind"])
         self.assertEqual((out["how"], out["noCo"]), (["coalesce", "flap"], ["flap"]))
         self.assertEqual(out["few"], ["exits", "how"])                 # пустых групп нет
-        self.assertEqual(out["on"], 15)                                # «Включено N из M» — без coalesce (+cfg_broken, 3.3.7.16)
-        self.assertEqual(out["soon"], [["rules", "n2.stage2"], ["people", "n2.stage3"]])
+        self.assertEqual(out["on"], 17)                                # «Включено N из M» — без coalesce
+        self.assertEqual(out["rules"], ["rules_list_fail", "rules_rf"])
+        self.assertEqual(out["people"], ["user_quota", "user_expire"])
         self.assertEqual(out["chip"], [None, ["nt.botNone", "default"], ["nt.botNoChat", "warning"], ["nt.botOff", "warning"], ["nt.botOk", "success"]])
 
     def test_every_server_kind_has_a_group(self):

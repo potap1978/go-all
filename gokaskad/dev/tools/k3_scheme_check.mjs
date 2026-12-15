@@ -22,6 +22,8 @@ import { join } from "node:path";
 const BASE = process.argv[2], CHROME = process.argv[3];
 const prof = mkdtempSync(join(tmpdir(), "k3scheme-"));
 const chrome = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--password-store=basic",
+  "--disable-background-networking", "--disable-sync", "--disable-component-update", "--disable-extensions",
+  "--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE localhost,EXCLUDE 127.0.0.1", "--proxy-server=http://127.0.0.1:1",
   "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run",
   "--hide-scrollbars", "--window-size=1440,900", "about:blank"], { stdio: "ignore", detached: true });
 const stop = () => { try { process.kill(-chrome.pid, "SIGKILL"); } catch (e) { try { chrome.kill("SIGKILL"); } catch (x) { /* нет */ } } try { rmSync(prof, { recursive: true, force: true }); } catch (e) { /* нет */ } };
@@ -158,12 +160,128 @@ out.dead = await js(`(() => {
 await open("&rug=last", "scheme", POOL);
 out.kpi = await js(`(() => { const k = document.querySelectorAll('.kg-kpis .kg-chip'); const c = k[k.length - 1]; return { text: c.textContent, cls: c.className }; })()`);
 
+// Много устройств на одном входе. Реальные mount и live, без записи раскладки на сервер.
+out.many = await js(`(async () => {
+  const doc = await (await KASKAD_MOCK.fetch('/api/scheme')).json();
+  const user = doc.nodes.find(n => n.type === 'user' && n.data.devices.some(d => d.active));
+  const d = user.data.devices.find(d => d.active);
+  const [a, b] = doc.nodes.filter(n => n.type === 'inbound' && n.data.enabled).map(n => n.data.kind);
+  const ex = doc.nodes.find(n => n.type === 'exit' && n.data.enabled && !n.data.problem);
+  ex.data.enabled = false;
+  doc.nodes = doc.nodes.filter(n => n.type !== 'user' || n === user);
+  doc.live.devices = {};
+  user.data.devices = Array.from({length: 80}, (_, i) => {
+    const id = 'd-cc' + i.toString(16).padStart(6, '0');
+    doc.live.devices[id] = {online:true, inbound:a, rx:0, tx:0};
+    return {...d, id, access:[a, b]};
+  });
+  const first = user.data.devices[0].id, box = document.createElement('div');
+  KaskadGraph.unmount(); document.body.replaceChildren(box);
+  let send, stale;
+  const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  KaskadGraph.mount(box, {api: () => new Promise(resolve => { stale = resolve; })});
+  KaskadGraph.mount(box, {api: async method => method === 'GET' ? doc : {ok:true,version:1}, onLive: fn => {send = fn;}});
+  await frame();
+  const el = box.querySelector('.kg-nd[data-id="in:' + a + '"]');
+  const dots = [...box.querySelectorAll('g[data-k^="access:"] .kg-e__dot')];
+  const outside = dots.filter(c => Math.abs(+c.getAttribute('cy') - el.offsetTop - el.offsetHeight / 2) > el.offsetHeight / 2).length;
+  box.style.width = '690px'; await frame();
+  box.style.width = '674px'; await frame();
+  const narrow = box.querySelector('.kg').dataset.view;
+  box.style.width = '690px'; await frame();
+  const wide = box.querySelector('.kg').dataset.view;
+  const push = inbound => send({ts:++doc.live.ts, devices:{[first]:{inbound}}});
+  const chips = () => [...box.querySelectorAll('.kg-dv[data-dev="' + first + '"] .kg-pc')];
+  const pathTip = chips().find(x => x.classList.contains('is-path')).title;
+  const otherTip = chips().find(x => x.dataset.kind === b).title;
+  push(b);
+  const marked = chips().every(x => x.classList.contains('is-path') === (x.dataset.kind === b) &&
+    x.classList.contains('is-on') === (x.dataset.kind === b) && x.title === (x.dataset.kind === b ? pathTip : otherTip));
+  const switched = !!box.querySelector('g[data-k="access:' + first + ':' + b + '"]');
+  box.querySelector('[data-v="list"]').click();
+  const protocol = () => box.querySelector('.kg-lr[data-dev="' + first + '"] .kg-pp--in').firstChild.textContent;
+  const before = protocol(), observer = new MutationObserver(() => {});
+  observer.observe(box.querySelector('.kg-stage'), {subtree:true,attributes:true,childList:true});
+  push(a);
+  const changed = protocol() !== before, writes = observer.takeRecords().length;
+  observer.disconnect();
+  // В скрытой вкладке события продолжают приходить. На экране нужен только итог после возврата.
+  Object.defineProperty(document, 'hidden', {value:true, configurable:true});
+  const asleep = new MutationObserver(() => {});
+  asleep.observe(box, {subtree:true,attributes:true,childList:true,characterData:true});
+  push(b);
+  send({ts:++doc.live.ts, devices:{[first]:{rx:97}}});
+  const hiddenWrites = asleep.takeRecords().length;
+  asleep.disconnect();
+  delete document.hidden;
+  document.dispatchEvent(new Event('visibilitychange'));
+  const resumed = protocol() === before;
+  const off = box.querySelector('[data-live="lexit-' + ex.data.id + '"]').textContent;
+  stale({...doc, nodes:doc.nodes.filter(n => n.type !== 'user')});
+  await frame();
+  const kept = !!box.querySelector('.kg-lr[data-dev="' + first + '"]');
+  KaskadGraph.unmount();
+  return {outside, total:dots.length, switched, marked, changed, writes, hiddenWrites, resumed, off, kept, narrow, wide};
+})()`);
+
+// Устройство, его линия, редактор и шаги используют одно и то же решение шлюза.
+await open("&rug=ok&lat=0", "scheme", POOL);
+out.routes = await js(`(async () => {
+  const db = KASKAD_MOCK.db(), d = db.devices.find(x => x.access.includes('awg2') && x.access.includes('l2tp'));
+  const box = document.getElementById('schemeBox');
+  const show = async via => {
+    d.route = {via, fail:'block'}; d.rules = 'ru_direct'; d.ru_via = 'direct';
+    const doc = await (await KASKAD_MOCK.fetch('/api/scheme')).json();
+    KaskadGraph.unmount();
+    KaskadGraph.mount(box, {api: async method => method === 'GET' ? doc : {ok:true,version:1}});
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const row = box.querySelector('.kg-dv[data-dev="' + d.id + '"]');
+    const canvas = row.innerText;
+    row.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    const sel = box.querySelector('[data-act="route-dev"]'), value = sel.value, label = sel.selectedOptions[0].text;
+    box.querySelector('[data-act="trace-dev"]').click();
+    const steps = box.querySelector('.kg-sim__out').innerText;
+    const edges = [...box.querySelectorAll('g.is-trace[data-k]')].map(e => e.dataset.k);
+    const nodes = [...box.querySelectorAll('.kg-nd.is-trace')].map(e => e.dataset.id);
+    box.querySelector('[data-v="list"]').click();
+    const list = box.querySelector('.kg-lr[data-dev="' + d.id + '"]').innerText;
+    return {canvas, value, label, steps, edges, nodes, list, home:doc.all_ru_group};
+  };
+  const domestic = await show('all_ru_group');
+  db.exits.find(e => e.id === 'e-41a19b9cbe').state = 'dead';
+  const evicted = await show('exit:e-41a19b9cbe');
+  db.exits.filter(e => e.role !== 'ru').forEach(e => { e.state = 'dead'; });
+  const blocked = await show('pool');
+  KaskadGraph.unmount();
+  return {domestic, evicted, blocked};
+})()`);
+
+await open("&ge=1", "scheme", POOL);
+out.ping = await js(`[...document.querySelectorAll('.kg-nd--exit')].map(el => ({
+  kind:el.querySelector('.kg-nd__eb').textContent, title:el.querySelector('.kg-chip').title
+})).filter(x => /Trojan|Hysteria2|VLESS/.test(x.kind))`);
+
 await size(390, 844);
 await open("&sg=1", "scheme", `!!document.querySelector('button.gx-mrow')`);
 out.phone = await js(`(() => {
   const rows = [...document.querySelectorAll('.kk-mrow2 .gx-mrow__s')];
   return { rows: rows.length, cut: rows.filter((s) => s.scrollHeight > s.clientHeight + 1 || s.scrollWidth > s.clientWidth + 1).map((s) => s.textContent),
     group: rows.filter((s) => /Стриминг/.test(s.textContent)).map((s) => s.textContent) };
+})()`);
+
+// В краткой сводке на телефоне — текущий вход, когда выдано несколько.
+out.phone.switched = await js(`(async () => {
+  const d = KASKAD_MOCK.db().devices.find(x => x.access[0] === 'awg2' && x.access.includes('l2tp'));
+  const rows = () => [...document.querySelectorAll('.kk-mrow2 .gx-mrow__s')].map(s => s.textContent);
+  const i = rows().findIndex(x => x.startsWith('AWG 2.0 →'));
+  if (!d || i === -1) return false;
+  d._live.inbound = 'l2tp';
+  KASKAD_MOCK.emit('live', {devices:{[d.id]:{inbound:'l2tp', online:true}}});
+  for (let n = 0; n < 20; n++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    if ((rows()[i] || '').startsWith('L2TP →')) return true;
+  }
+  return false;
 })()`);
 
 console.log(JSON.stringify(out));

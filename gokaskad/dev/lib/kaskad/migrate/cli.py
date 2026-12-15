@@ -64,6 +64,7 @@ def register(sub):
     a.set_defaults(func=cmd_apply)
 
     r = base.add_json_flag(msub.add_parser("rollback", help=tr("migrate.help.rollback")))
+    r.add_argument("--check", action="store_true", help=tr("backup.legacy.check"))
     r.add_argument("--to-legacy", action="store_true", help=tr("migrate.help.to_legacy"))
     r.add_argument("--yes", action="store_true", help=tr("migrate.help.yes"))
     r.set_defaults(func=cmd_rollback)
@@ -150,6 +151,11 @@ def cmd_apply(args):
 
 
 def cmd_rollback(args):
+    if args.to_legacy and args.check:
+        from .. import state
+        rollback_mod.check_forwards(state.load()["forwards"])
+        base.emit(args, {"ok": True}, [])
+        return errors.OK
     if not args.to_legacy or not args.yes:
         sys.stderr.write(tr("migrate.cli.need_legacy") + "\n")
         if args.json:

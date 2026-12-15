@@ -893,7 +893,14 @@ systemd-run() { echo "systemd-run $*" >> "$LOG"; }
                                 "%s/opt/bin/gokaskad --egress-legs-fix" % self.w], acts)
         self.assertEqual(sorted(x for x in self.rules() if x), ["257 257", "258 258"])
         # без systemd-run — здесь же, под блокировкой
-        log = self.run_sh("egress_legs_post_update_fix")
+        # A Linux runner may have the real systemd-run on PATH. Model its
+        # absence explicitly, without ever scheduling a job on the test host.
+        log = self.run_sh("egress_legs_post_update_fix", extra=r'''
+command() {
+    if [ "$1" = -v ] && [ "$2" = systemd-run ]; then return 1; fi
+    builtin command "$@"
+}
+''')
         self.assertIn("locked egress_legs_post_update_now", log)
         self.assertIn("rebuild", self.acts(log))
 

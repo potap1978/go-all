@@ -35,8 +35,8 @@ per-user traffic counters (``xray api statsquery``): a device whose counters gre
 (/run/kaskad/gw/vless-traffic.json keeps the previous counters between calls; a restart of xray zeroes the counters —
 a smaller value starts again from it).
 
-Issuance: Reality — ``vless://<uuid>@<host>:<port>?…&security=reality&pbk=…&sid=…&sni=…&fp=chrome&flow=…#name``;
-TLS — ``vless://<uuid>@<domain>:443?…&security=tls&sni=<domain>&alpn=h2,http/1.1&fp=chrome&flow=…#name`` (a new
+Issuance: Reality — ``vless://<uuid>@<host>:<port>?…&security=reality&pbk=…&sid=…&sni=…&fp=<fp>&flow=…#name``;
+TLS — ``vless://<uuid>@<domain>:443?…&security=tls&sni=<domain>&alpn=h2,http/1.1&fp=<fp>&flow=…#name`` (a new
 inbound, ``alpn_of``; an older record — ``alpn=http/1.1``); the same link as a QR code and the fields for manual entry
 (v2RayTun, Hiddify, Streisand, v2rayN, NekoBox, v2rayNG).
 """
@@ -65,7 +65,16 @@ from kaskad.vendor import awgkeys
 TAG = "gw-vless"
 XRAY_UNIT = "kaskad-gw-xray.service"
 FLOW = "xtls-rprx-vision"
+# uTLS fingerprint (``fp``) of the links. A NEW inbound gets FINGERPRINT_NEW written into its record (gw.ops.fresh_fields,
+# решение владельца 11.12: Safari by default); a record with no ``fp`` of its own reads as FINGERPRINT, as before —
+# the links already given never change on an update. FINGERPRINTS — the presets of the pinned Xray 26.3.27
+# (transport/internet/tls PresetFingerprints, ``unsafe`` left out); FP_RANDOM — the ones that change between connects
+# or client starts (the panel warns: a connect may take a second try).
 FINGERPRINT = "chrome"
+FINGERPRINT_NEW = "safari"
+FINGERPRINTS = ("safari", "chrome", "firefox", "ios", "android", "edge", "360", "qq", "random", "randomized",
+                "randomizednoalpn")
+FP_RANDOM = ("random", "randomized", "randomizednoalpn")
 SERVER_KEY = "vless.server.private"
 STATS_PORT = 10854                  # xray's StatsService of the gateway (gw/xray.py STATS_PORT — the same number)
 ACTIVE = 120                        # s: a device whose counters grew this recently is online
@@ -83,8 +92,9 @@ ALPN_TLS = "http/1.1"               # VLESS + TLS: ALPN of the inbound and of th
 # inbound — h2 first (решение владельца 06.11: HTTP/2 by default), and the visitors of the site whose TLS chose h2 go to
 # its h2c socket (the second fallback, ``fallbacks``; site/front.py, site/nginx.py); an older inbound — http/1.1 and its
 # one fallback, byte for byte. The VLESS devices are not concerned: xray tells VLESS by its header, not by the ALPN.
+ALPN_H2 = "h2"
 ALPN_NEW = "h2,http/1.1"
-ALPN_LINKS = (ALPN_TLS, ALPN_NEW)
+ALPN_LINKS = (ALPN_TLS, ALPN_H2, ALPN_NEW)
 RULE_PREFIX = "vl-"                 # ruleTag of the per-user chains (gw/xray.py hot_plan removes them by it)
 TLS_DIR = "/opt/kaskad/gw/tls"      # the copy of the domain's certificate xray of the gateway reads (its user may)
 # Cover sites («маскировка»): by the country of the server (vless_lists, as goVLESS Pro). The node checks the chosen
@@ -92,6 +102,8 @@ TLS_DIR = "/opt/kaskad/gw/tls"      # the copy of the domain's certificate xray 
 MASKS = tuple((s, s) for s in vless_lists.INT[:8])      # compatibility: the first international sites
 MASK_KINDS = ("list", "own", "custom")
 _SHORT_ID = re.compile(r"^[0-9a-f]{2,16}$")
+_MCV_KEY = 'minClientVer'
+_MCV_RE = re.compile(r"^\Z|^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$")
 _HOST = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}"
                    r"[A-Za-z0-9])?)+$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -251,9 +263,55 @@ def _listed(host):
     return host in vless_lists.RU or host in vless_lists.INT
 
 
+def _safe_echo(value):
+    return "".join(ch if ch.isprintable() else "?" for ch in str(value)[:32])
+
+
+def valid_fp(value):
+    """Normalized uTLS fingerprint of FINGERPRINTS, or "" (rejects control chars including newlines)."""
+    if not isinstance(value, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return ""
+    v = value.strip(" ").lower()
+    return v if v in FINGERPRINTS else ""
+
+
+def fp_of(cfg):
+    """uTLS fingerprint of VLESS links for record ``cfg``: ``fp`` when in FINGERPRINTS, else FINGERPRINT."""
+    v = (cfg or {}).get("fp") if isinstance(cfg, dict) else None
+    return valid_fp(v) or FINGERPRINT
+
+
+def valid_alpn(value):
+    """Normalized ALPN of ALPN_LINKS (``http/1.1``, ``h2``, ``h2,http/1.1``), or "" (rejects control chars)."""
+    if not isinstance(value, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return ""
+    v = value.strip(" ").lower()
+    return v if v in ALPN_LINKS else ""
+
+
+def validate_fp(value):
+    """Strict validation of uTLS fingerprint -> canonical value or KaskadError 400 (USAGE)."""
+    from kaskad.errors import KaskadError, USAGE
+    v = valid_fp(value)
+    if not v:
+        raise KaskadError(tr("gw_in_vless.err.bad_fp", value=_safe_echo(value), values=", ".join(FINGERPRINTS)),
+                          code=USAGE, data={"field": "fp"})
+    return v
+
+
+def validate_alpn(value):
+    """Strict validation of VLESS TLS ALPN -> canonical value or KaskadError 400 (USAGE)."""
+    from kaskad.errors import KaskadError, USAGE
+    v = valid_alpn(value)
+    if not v:
+        raise KaskadError(tr("gw_in_vless.err.bad_alpn", value=_safe_echo(value), values=", ".join(ALPN_LINKS)),
+                          code=USAGE, data={"field": "alpn"})
+    return v
+
+
 def alpn_of(cfg):
     """ALPN of the links of VLESS TLS for the record ``cfg``: ``tls.alpn`` when it is one of ALPN_LINKS, else ALPN_TLS
-    (written strictly, read softly: a record of 3.3.7.17 and older, a value by hand). -> "h2,http/1.1" | "http/1.1"."""
+    (written strictly, read softly: a record of 3.3.7.17 and older, a value by hand). -> "h2,http/1.1" | "h2" | "http/1.1"."""
     t = (cfg or {}).get("tls")
     v = t.get("alpn") if isinstance(t, dict) else None
     return v if isinstance(v, str) and v in ALPN_LINKS else ALPN_TLS
@@ -489,6 +547,35 @@ def _listens(runner, port):
     return any(s["proto"] == "tcp" and s["port"] == port for s in conflicts.parse_ss(res.out))
 
 
+def online_ips(adapter, runner, targets, deadline):
+    """Xray StatsService, keyed by exact inbound email (including .h2). One traffic row per device."""
+    info = tunnel.read_json(adapter.state_path(), {})
+    users = info.get("users") if isinstance(info, dict) else None
+    if not isinstance(users, dict):
+        return {}
+    xray = os.path.join(paths.opt(), "gw", "xray")
+    peers = {}
+    for login, did in users.items():
+        if did not in targets:
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        result = runner.run([xray, "api", "statsonlineiplist", "--server=127.0.0.1:%d" % STATS_PORT,
+                             "-timeout", "1", "-email", login], timeout=min(1.5, remaining))
+        if not result.ok:
+            continue
+        try:
+            doc = json.loads(result.out or "{}")
+        except ValueError:
+            continue
+        if not isinstance(doc, dict) or doc.get("name") != "user>>>%s>>>online" % login:
+            continue
+        if isinstance(doc.get("ips"), dict):
+            peers.setdefault(did, []).extend(doc["ips"])
+    return peers
+
+
 class VlessInbound(Inbound):
     kind = "vless"
     engine = "xray"
@@ -607,9 +694,18 @@ class VlessInbound(Inbound):
         sid = str(self.cfg(st).get("short_id") or "").lower()
         return sid if _SHORT_ID.match(sid) and len(sid) % 2 == 0 else ""
 
+    def min_client_ver(self, st):
+        raw = self.cfg(st).get("min_client_ver")
+        if isinstance(raw, str) and _MCV_RE.match(raw.strip()):
+            return raw.strip()
+        from kaskad.gw import xray as gxray
+        cp = gxray.load_custom_pin()
+        if cp and (gxray.parse_version(cp.get("version")) or (0, 0, 0)) > (26, 3, 27):
+            return ""
+        return None
+
     def fingerprint(self, st):
-        fp = str(self.cfg(st).get("fp") or "")
-        return fp if re.match(r"^[a-z0-9]{2,16}$", fp) else FINGERPRINT
+        return fp_of(self.cfg(st))
 
     def accounts(self, st, sec):
         """[(device, login, uuid)] of the devices ready to connect."""
@@ -708,16 +804,19 @@ class VlessInbound(Inbound):
         # 3.3.7.15 F13 (С-5): IPv6 — by the written «принимать и выдавать» of an IPv6 only, never by the cache of the
         # machine (its flicker would restart xray for everyone); no IPv6 given — the config of 3.3.7.14 byte for byte
         six = addresses.give6_of(st) is not None and nginx.has_ipv6()
+        rs = {"show": False, "dest": self.dest(st), "xver": 0,
+              "serverNames": [self.reality_sni(st)], "privateKey": priv,
+              "shortIds": [sid]}
+        mcv = self.min_client_ver(st)
+        if mcv is not None:
+            rs[_MCV_KEY] = mcv
         return [{
             "tag": TAG,
             "listen": "::" if six else "0.0.0.0",
             "port": self.port(st),
             "protocol": "vless",
             "settings": {"clients": clients, "decryption": "none"},
-            "streamSettings": {"network": "tcp", "security": "reality",
-                               "realitySettings": {"show": False, "dest": self.dest(st), "xver": 0,
-                                                   "serverNames": [self.reality_sni(st)], "privateKey": priv,
-                                                   "shortIds": [sid]}},
+            "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": rs},
         }]
 
     def xray_routing(self, st, sec, target=None):
@@ -943,6 +1042,90 @@ def route_target(route, device=None):
     if via.startswith("exit:") and len(via) > 5:
         return {"outboundTag": "exit-" + via[5:]}
     return {"outboundTag": "block"}
+
+
+def set_options(runner, fp=None, alpn=None, want_ver=None, dry=False):
+    """Configure VLESS uTLS ``fp`` and/or TLS ``alpn`` (q07): strict validation before lock, optimistic ``want_ver``
+    check inside the lock, atomic save + apply (updates xray TLS ALPN / h2c fallback when in TLS mode; no restart when
+    only client ``fp`` changes). Returns ``{"ok", "kind", "fp", "alpn", "changed", "reissue", "text", "ver", "apply"}``."""
+    from kaskad import state
+    from kaskad.errors import KaskadError, USAGE
+    from kaskad.gw import model, ops, policy_ops as pops
+    if fp is None and alpn is None:
+        raise KaskadError(tr("gw_in_vless.err.no_option"), code=USAGE, data={"field": "option"})
+    fp_val = validate_fp(fp) if fp is not None else None
+    alpn_val = validate_alpn(alpn) if alpn is not None else None
+    st0 = state.load()
+    rec0 = model.inbound(st0, "vless")
+    if rec0 is None:
+        raise KaskadError(tr("gw_ops.err.not_installed_hint", kind="vless"))
+    cur_ver = ops._settings_ver(st0, "vless")
+    if want_ver is not None and cur_ver != want_ver:
+        raise pops.object_changed(cur_ver)
+    old_fp, old_alpn = fp_of(rec0), alpn_of(rec0)
+    plan_changed = {}
+    if fp_val is not None and fp_val != old_fp:
+        plan_changed["fp"] = {"old": old_fp, "new": fp_val}
+    if alpn_val is not None and alpn_val != old_alpn:
+        plan_changed["alpn"] = {"old": old_alpn, "new": alpn_val}
+    if dry:
+        rows = ops._reissue_devices(st0, "vless") if plan_changed else []
+        return {"ok": True, "kind": "vless", "dry": True,
+                "fp": fp_val if fp_val is not None else old_fp,
+                "alpn": alpn_val if alpn_val is not None else old_alpn,
+                "changed": plan_changed, "reissue": rows, "text": "", "ver": cur_ver}
+
+    def mutate(new, sec):
+        rec = model.inbound(new, "vless")
+        if rec is None:
+            raise KaskadError(tr("gw_ops.err.not_installed_hint", kind="vless"))
+        if want_ver is not None and ops._settings_ver(new, "vless") != want_ver:
+            raise pops.object_changed(ops._settings_ver(new, "vless"))
+        was_fp, was_alpn = fp_of(rec), alpn_of(rec)
+        ch = {}
+        if fp_val is not None:
+            rec["fp"] = fp_val
+            if was_fp != fp_val:
+                ch["fp"] = {"old": was_fp, "new": fp_val}
+        if alpn_val is not None:
+            t = rec.get("tls")
+            if not isinstance(t, dict):
+                t = {}
+                rec["tls"] = t
+            t["alpn"] = alpn_val
+            if was_alpn != alpn_val:
+                ch["alpn"] = {"old": was_alpn, "new": alpn_val}
+        return ch, fp_of(rec), alpn_of(rec)
+
+    if not plan_changed and (fp_val is None or rec0.get("fp") == fp_val) \
+            and (alpn_val is None or (isinstance(rec0.get("tls"), dict) and rec0["tls"].get("alpn") == alpn_val)):
+        return {"ok": True, "kind": "vless", "fp": old_fp, "alpn": old_alpn, "changed": {},
+                "reissue": [], "text": "", "ver": cur_ver, "apply": None}
+
+    from kaskad.site import front
+    with front.vless_guard(runner):
+        (changed, now_fp, now_alpn), res = ops._change(runner, mutate)
+    st1 = state.load()
+    ver1 = ops._settings_ver(st1, "vless")
+    rows, text = ([], "")
+    if changed:
+        summary = ", ".join("%s: %s -> %s" % (k, v["old"], v["new"]) for k, v in sorted(changed.items()))
+        rows, text = ops._reissue(st1, "vless", tr("gw_in_vless.option_changed", changes=summary))
+        util.log_tr("gw_in_vless.log.option", changes=summary)
+    return {"ok": True, "kind": "vless", "fp": now_fp, "alpn": now_alpn, "changed": changed,
+            "reissue": rows, "text": text, "ver": ver1, "apply": res}
+
+
+def set_option(runner, key, value):
+    """Single-option wrapper for ``PUT /api/gw/inbounds/vless/option`` (``key``: ``fp`` | ``alpn``)."""
+    from kaskad.errors import KaskadError, USAGE
+    if key == "fp":
+        res = set_options(runner, fp=value)
+        return dict(res, key="fp", value=res["fp"])
+    if key == "alpn":
+        res = set_options(runner, alpn=value)
+        return dict(res, key="alpn", value=res["alpn"])
+    raise KaskadError(tr("gw_in_vless.err.no_option"), code=USAGE, data={"field": "key"})
 
 
 registry.register(VlessInbound)

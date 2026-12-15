@@ -114,6 +114,22 @@ class SetupStepAfterTheWizardTest(N.NoDeviceCase):
         with mock.patch.object(steps, "online", lambda force=False: True):
             return steps.run(name, body, sysrun.FakeRunner())
 
+    def test_new_device_while_the_route_step_is_open_requires_consent(self):
+        from kaskad.setup import steps, model as setup_model
+        setup_model.update(lambda d: d.update(status="active", password_set=True))
+        saved = state.load()
+        self.assertTrue(saved["gateway"]["devices"])
+        empty = state.load()
+        empty["gateway"]["devices"] = []
+        state.save(empty)
+        consent = steps._direct_consent()
+        state.save(saved)
+        before = self.frozen()
+        with self.assertRaises(policy_ops.Refused) as refusal:
+            ops.default_route(None, "direct", **consent)
+        self.assertEqual(refusal.exception.data["need"], "direct_ok")
+        self.assertEqual(self.frozen(), before)
+
     def test_finished_or_off_asks_open_writes(self):
         for status in ("finished", "off"):
             for name, body in (("route", {"via": "direct"}), ("route", {"via": "pool", "fail": "direct"}),
@@ -358,7 +374,7 @@ console.log(JSON.stringify({ a, b, c, ra, rb, refused, asked: ASKED }));
         self.assertEqual(out["asked"], ["direct_ok"] * 3)
         self.assertIn("onSave: () => withConsent((b) => K.API.policy.put(b), policyBody(gid)),", eg)
         self.assertIn("withConsent((q) => K.API.groups.del(gid, q), Object.assign(delParams(st.need, st), extra), 1)", eg)
-        self.assertEqual(eg.count("run: (rev) => withConsent((b) => K.API.exits.move("), 3)
+        self.assertEqual(eg.count("run: (rev) => withConsent((b) => K.API.exits.move("), 4)
         self.assertNotIn("run: (rev) => K.API.exits.move(", eg)
         self.assertIn("directAgain, directAsk, rfBox", APP)
 

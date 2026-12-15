@@ -223,14 +223,18 @@ def core_fail(e, action=None):
                 data=dict((k, v) for k, v in data.items() if k not in ("field",)))
 
 
-def _wizard_open():
-    """The wizard is open (``status`` «active»): its screen is the consent «мимо выходов» of the node's route (D1).
-    After it is finished or switched off (``kaskadctl setup step route|exits-choice`` by hand) — no such consent: the
-    core asks as for every writer (409 ``direct_ok``, REV-direct-consent-all З2)."""
+def _wizard_active():
     try:
         return model.load().get("status") == "active"
     except (OSError, ValueError):
         return False
+
+
+def _direct_consent(c=None):
+    """Only a deliberate confirmation permits bypass for existing devices.
+    The core checks for an empty gateway under the same lock as the route write.
+    """
+    return {"direct_ok": c is not None and c.body.get("direct_ok") is True, "nobody_ok": _wizard_active()}
 
 
 def online(force=False):
@@ -276,7 +280,9 @@ def run(name, body=None, runner=None, progress=None, by="cli"):
     out.setdefault("items", [])
     if progress is not None and progress.rows and not out["items"]:
         out["items"] = [dict(r) for r in progress.rows]
-    if st.record and not st.secret:
+    # a step that only read (s_rules opened with {} or the values it has): no record written (backlog 3.3.7.24)
+    quiet = out.pop("unchanged", False)
+    if st.record and not st.secret and not quiet:
         try:
             model.update(lambda d: model.record_step(d, name, out))
         except OSError:
@@ -449,6 +455,7 @@ def s_import_file(c):
     if not isinstance(body, dict):
         return fail(tr("setup.steps.awgFileNeeded"), code="bad_input", field="doc")
     c.say("awg", "wait", tr("setup.steps.awgFileWait"), tr("setup.steps.awgFileTitle"))
+    util.ensure_dir(jobs.run_dir(), 0o700)
     fd, tmp = tempfile.mkstemp(prefix="kaskad-awg-import.", dir=jobs.run_dir())
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -498,19 +505,19 @@ def github_state(runner, check=True):
     out = {"state": st["state"], "source": st["source"], "from": words.get(st["source"] or "", ""), "ask": False,
            "text": ""}
     if st["state"] == "unchecked" and check:
-        key, _ = ghkey.current()
-        r = ghkey.check(key)
-        key = None
-        if r.get("reason") != "net":
-            ghkey.remember(ghkey.current()[0], r)
-        out["state"] = "ok" if r.get("ok") else ("bad" if r.get("reason") == "bad" else "unchecked")
+        r = ghkey.check()
+        st = ghkey.status()
+        src = r.get("source") or st["source"]
+        out["source"] = src
+        out["from"] = words.get(src or "", "")
+        out["state"] = "ok" if r.get("ok") else ("bad" if r.get("reason") == "bad" else st["state"])
         out["error"] = r.get("error") or ""
     if out["state"] == "ok":
         out["text"] = tr("setup.steps.ghFound", source=out["from"]) if out["from"] else tr("setup.steps.ghOk")
     elif out["state"] == "none":
-        out.update(ask=False, text=tr("setup.steps.ghNone"))
+        out.update(ask=True, text=tr("setup.steps.ghNone"))
     elif out["state"] == "bad":
-        out.update(ask=False, text=tr("setup.steps.ghBad"))
+        out.update(ask=True, text=tr("setup.steps.ghBad"))
     else:
         out["text"] = tr("setup.steps.ghUnchecked")
     return out
@@ -683,25 +690,41 @@ def _tcp_ms(host, port, timeout=3.0):
     return int((time.monotonic() - t0) * 1000)
 
 
+def _fmt_host(host):
+    """Bracket IPv6 literals when formatting ``host:port`` for human-readable messages."""
+    s = str(host or "")
+    return "[%s]" % s if ":" in s else s
+
+
 @step("forward-check", "forward", record=False)
 def s_forward_check(c):
-    to = c.str("to", True, 64)
-    port = state.parse_port(c.str("to_port", True, 5) or c.str("port", True, 5))
-    proto = c.str("proto") or "tcp"
+    to_raw = c.str("to", True, 64)
+    port = state.parse_port(c.str("to_port", False, 5) or c.str("port", True, 5))
+    proto = state.parse_proto(c.str("proto") or "tcp")
+    raw_ip = to_raw[1:-1] if to_raw.startswith("[") and to_raw.endswith("]") else to_raw
     try:
-        ipaddress.ip_address(to)
+        ipaddress.ip_address(raw_ip)
     except ValueError:
         return fail(tr("setup.steps.fwdBadAddr"), code="bad_input", field="to")
+    try:
+        to = state.parse_target_ip(to_raw)
+    except state.StateError as e:
+        return fail(str(e), code="bad_input", field="to")
+    data = {"checked": proto == "tcp"}
+    if ":" in to:
+        from ..gw import addresses
+        data["ip6"] = addresses.source6_now(c.runner, timeout=2) or ""
     if proto == "udp":
-        return res("ok", tr("setup.steps.fwdUdp"), data={"checked": False})
+        return res("ok", tr("setup.steps.fwdUdp"), data=data)
+    shown = _fmt_host(to)
     try:
         ms = _tcp_ms(to, port)
     except OSError:
-        return res("error", tr("setup.steps.fwdUnreachable", host=to, port=port),
+        return res("error", tr("setup.steps.fwdUnreachable", host=shown, port=port),
                    error={"code": "unreachable", "text": tr("setup.steps.fwdUnreachableShort")},
-                   data={"checked": True})
-    return res("ok", tr("setup.steps.fwdReachable", host=to, port=port, ms=ms),
-               data={"checked": True, "ms": ms})
+                   data=data)
+    return res("ok", tr("setup.steps.fwdReachable", host=shown, port=port, ms=ms),
+               data=dict(data, ms=ms))
 
 
 @step("forward", "forward")
@@ -715,16 +738,16 @@ def s_forward(c):
                    error={"code": "port443_site", "text": tr("setup.steps.fwd443Short"),
                           "action": {"step": "forward", "force_443": True, "label": tr("setup.steps.fwd443Anyway")}})
     try:
-        r = forwards.add_forward(proto, port, c.str("to", True, 64), c.str("to_port", True, 5) or port,
-                                 name=c.str("name", max_len=64) or "", force=bool(c.body.get("force")))
+        r = forwards.add_forward(proto, port, c.str("to", True, 64), c.str("to_port", False, 5) or port,
+                                 name=c.str("name", max_len=64) or "", force=bool(c.body.get("force")), new_only=True)
     except KaskadError as e:
-        if getattr(e, "code", None) == errors.CONFLICT:
+        if getattr(e, "code", None) == errors.CONFLICT and (e.data or {}).get("conflicts"):
             return core_fail(e, action={"step": "forward", "force": True, "label": tr("setup.steps.addAnyway")})
         raise
     f = r["forward"]
     model.update(lambda d: d["answers"].update({"forward": {"proto": f["proto"], "port": f["port"], "to": f["to"],
                                                             "to_port": f["to_port"]}}))
-    return res("ok", tr("setup.steps.fwdWorks", proto=f["proto"], port=f["port"], to=f["to"], to_port=f["to_port"]),
+    return res("ok", tr("setup.steps.fwdWorks", proto=f["proto"], port=f["port"], to=_fmt_host(f["to"]), to_port=f["to_port"]),
                data={"forward": f})
 
 
@@ -738,12 +761,11 @@ def s_exits_choice(c):
         return fail(tr("setup.steps.exitsChoiceBad"), code="bad_input", field="choice")
     text = ""
     pending = False
-    # the wizard's own screen is the consent «мимо выходов» of the node's route (D1: «Напрямую» / «Позже» say the route
-    # is direct, the step «route» says «при отказе — напрямую»): it never asks again (``ops.default_route``, 03.11) —
-    # while it is open; the step run by hand after it asks as every writer (З2)
-    dk = _wizard_open()
+    # Consent «мимо выходов» (D1, 3.3.7.28 F2): implicit only while the wizard is open AND no client device exists yet;
+    # with devices on the hub, ``default_route`` raises 409 ``direct_ok`` before ``answers``/``stages`` are written.
+    dk = _direct_consent(c)
     if choice == "direct":
-        gops.default_route(c.runner, "direct", direct_ok=dk)
+        gops.default_route(c.runner, "direct", **dk)
         text = tr("setup.steps.exitsDirect")
     elif choice == "exits":
         # «Через выходы» after «Напрямую» (T-M6-qs330 №5): the route goes back to the pool. No key yet — the pool with
@@ -751,11 +773,10 @@ def s_exits_choice(c):
         via = _route_via()
         if via in ("direct", "block"):
             if gops.exits_view(c.runner):
-                gops.default_route(c.runner, "pool", direct_ok=dk)
+                gops.default_route(c.runner, "pool", **dk)
             else:
                 pending = True
-    model.update(lambda d: d["answers"].update({"exits": choice, "route_pool_on_add": pending}))
-    if choice == "later":
+    else:
         # owner 2026-10-09 (DECISIONS-3.3.0 D1): «Позже» — the route «напрямую» with an honest note; the exits added
         # later in the panel get «Блокировать» on failure (the step «route» and the panel are fail-closed). Keys added
         # already stay used: turning them off by «Позже» would send the devices from the IP of this server unasked —
@@ -765,8 +786,10 @@ def s_exits_choice(c):
             text = tr("setup.steps.exitsLaterKept")
         else:
             if _route_via() != "direct":
-                gops.default_route(c.runner, "direct", direct_ok=dk)
+                gops.default_route(c.runner, "direct", **dk)
             text = tr("setup.steps.exitsLaterDirect")
+    model.update(lambda d: d["answers"].update({"exits": choice, "route_pool_on_add": pending}))
+    if choice == "later":
         model.update(lambda d: model.set_stage(d, "exits", "skip"))
     return res("ok", text, data={"choice": choice, "route": _route_doc()})
 
@@ -791,8 +814,15 @@ def _route_after_add(c):
         return
     model.update(lambda d: d["answers"].update({"route_pool_on_add": False}))
     if _route_via() in ("direct", "block"):
-        # the wizard's choice «Через выходы» (s_exits_choice) — its consent while it is open (З2)
-        gops.default_route(c.runner, "pool", direct_ok=_wizard_open())
+        # Wizard «Через выходы» consent while open and no device leaks more than before (З2, 3.3.7.28 F2): if switching
+        # from ``block`` to a group with ``fail=direct`` requires explicit device consent, keep the key added and report.
+        try:
+            gops.default_route(c.runner, "pool", **_direct_consent())
+        except KaskadError as e:
+            if (getattr(e, "data", None) or {}).get("need") != "direct_ok":
+                raise
+            c.say("route", "warn", _said_err(e), tr("setup.steps.rowRoute"))
+            return
         c.say("route", "ok", tr("setup.steps.routeViaExits"), tr("setup.steps.rowRoute"))
 
 
@@ -1000,8 +1030,8 @@ def s_route(c):
     fail_ = c.str("fail") or "block"                  # Kaskad is fail-closed: «блокировать», unless chosen otherwise
     if fail_ not in ("block", "direct"):
         return fail(tr("setup.steps.routeFailBad"), code="bad_input", field="fail")
-    # chosen on the wizard's screen (s_exits_choice) — while it is open (З2: by hand after it — the core asks)
-    r = gops.default_route(c.runner, via, fail_, direct_ok=_wizard_open())
+    # Implicit wizard consent only on a hub with zero devices; with devices — 409 ``direct_ok`` until confirmed (3.3.7.28 F2)
+    r = gops.default_route(c.runner, via, fail_, **_direct_consent(c))
     model.update(lambda d: d["answers"].update({"route_pool_on_add": False}))     # chosen by hand: not changed later
     text = ""
     if fail_ == "direct":
@@ -1778,10 +1808,12 @@ def s_rules(c):
     consent covers only them, without them or with a narrower list — ``need_input`` with the block of now
     (SEC-s1-r67 №1). ``ru_direct`` only a JSON boolean (the string "false" is not true — it is ignored, like ads and
     torrent). ``{}`` changes nothing: ``data`` — what the item shows (``_rules_view``)."""
+    from ..gw import model as gmodel
     from ..rules import ops as rops
     from ..rules import rfgate
     out = {}
-    on = c.body.get("ru_direct")
+    conf = gmodel.rules_conf(state.load())
+    on = c.body.get("ru_direct")                  # always through set_default: the consent ⚠РФ is its business
     if isinstance(on, bool):
         rf = rops.rf_of(on and c.body.get("confirm_not_rf") is True, via="setup", lang=i18n.get_lang(),
                         orgs=rfgate.shown_orgs(c.body.get("orgs")), must_show=True)
@@ -1792,17 +1824,23 @@ def s_rules(c):
             if need.get("need") != "rf_consent":
                 raise
             text = tr("rules.rf.need", block=need.get("block"), consent=need.get("consent"))
-            return res("need_input", text, data=dict(_rules_view(), need=need),
-                       error={"code": "rf_consent", "text": text, "field": "confirm_not_rf"})
+            return dict(res("need_input", text, data=dict(_rules_view(), need=need),
+                            error={"code": "rf_consent", "text": text, "field": "confirm_not_rf"}), unchanged=True)
         out["ru_direct"] = on
-    ads = c.body.get("ads") if isinstance(c.body.get("ads"), bool) else None
-    tor = c.body.get("torrent") if isinstance(c.body.get("torrent"), bool) else None
+    # a switch already as asked is not written again (the page sends what it shows)
+    def asked(key, now):
+        v = c.body.get(key)
+        return v if isinstance(v, bool) and v != bool(now) else None
+    ads, tor = asked("ads", conf["block_ads"]), asked("torrent", conf["block_torrent"])
     if ads is not None or tor is not None:
         rops.set_blocks(c.runner, ads=ads, torrent=tor)
         out.update(dict((k, v) for k, v in (("ads", ads), ("torrent", tor)) if v is not None))
     changed = bool(out)
     out.update(_rules_view())
-    return res("ok", tr("setup.steps.rulesSaved") if changed else "", data=out)
+    r = res("ok", tr("setup.steps.rulesSaved") if changed else "", data=out)
+    if not changed:
+        r["unchanged"] = True                       # only read: run() writes no record of the step
+    return r
 
 
 # ── 6. Готово ──────────────────────────────────────────────────────────────

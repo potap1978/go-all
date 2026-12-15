@@ -77,6 +77,8 @@ DEVICE_KINDS = ("phone", "tablet", "laptop", "pc", "tv", "router", "other")
 PLATFORMS = ("ios", "android", "androidtv", "windows", "macos", "linux", "keenetic", "mikrotik", "openwrt",
              "tplink", "huawei", "xiaomi", "asus", "other")
 VIA_SIMPLE = ("pool", "direct", "block")
+ALL_RU_GROUP = "all_ru_group"
+ROUTE_MODES = ("pool", "direct", "block", ALL_RU_GROUP)
 GROUP_VIA = "group:"                 # route.via «group:<gid>» (stage 1, SPEC-groups §2.5)
 FAILS = ("block", "direct")
 DEFAULT_ROUTE = {"via": "pool", "fail": "block"}
@@ -224,13 +226,13 @@ def clean_name(value, what="name"):
 # ── routes ─────────────────────────────────────────────────────────────────
 
 def parse_route(via, fail=None):
-    """Validated route object {"via", "fail"}. ``via`` is pool | direct | block | exit:<id> | group:<gid>;
+    """Validated route object {"via", "fail"}. ``via`` is pool | direct | block | all_ru_group | exit:<id> | group:<gid>;
     ``group:main`` is written as ``pool`` (3.3.3 understands it after a rollback, SPEC §3.1). The form only — whether
     the group is there and foreign, ``check_route``."""
     v = str(via or "").strip()
     if v.startswith(GROUP_VIA) and _GROUP_ID.match(v[len(GROUP_VIA):]):
         v = "pool" if v == GROUP_VIA + "main" else v
-    elif v not in VIA_SIMPLE and not (v.startswith("exit:") and _EXIT_ID.match(v[5:])):
+    elif v != ALL_RU_GROUP and v not in VIA_SIMPLE and not (v.startswith("exit:") and _EXIT_ID.match(v[5:])):
         raise _err(tr("gw_model.err.bad_route", value=repr(via)))
     f = str(fail or "block").strip()
     if f not in FAILS:
@@ -268,6 +270,22 @@ def _foreign_group(st, gid):
     return False
 
 
+def first_ru_group(st):
+    """First domestic group (``role == 'ru'``) in the stored exit policy, or None when none exists."""
+    pol = peek(st).get("exit_policy")
+    pol = pol if isinstance(pol, dict) else {}
+    for grp in pol.get("groups") or []:
+        if isinstance(grp, dict) and grp.get("id") and grp.get("role", "abroad") == "ru":
+            return grp
+    return None
+
+
+def resolve_all_ru_group(st):
+    """Group id of the internal ``role == 'ru'`` exit group when present, else None (safe fallback)."""
+    grp = first_ru_group(st)
+    return str(grp["id"]) if grp else None
+
+
 def route_of(st, device, user=None):
     """The effective route of a device: {"via", "fail", "from": "device"|"user"|"default"}. A route to a group that
     is not in the policy (or not foreign) is broken, as a broken route of 3.3.3: the next level (SPEC §3.1). ``user`` —
@@ -282,6 +300,12 @@ def route_of(st, device, user=None):
             r = None                       # a broken route in state: fall through to the next level
         if r and (r["via"] or "").startswith(GROUP_VIA) and not _foreign_group(st, r["via"][len(GROUP_VIA):]):
             r = None                       # the group was deleted (an import, a hand edit) or is Russian
+        if r and r["via"] == ALL_RU_GROUP:
+            ru_gid = resolve_all_ru_group(st)
+            if ru_gid:
+                r["ru_group"] = ru_gid
+            # Keep this explicit route even if the last domestic group was deleted.
+            # The target then honors its failure policy without inheriting a foreign route.
         if r:
             r["from"] = src
             return r
@@ -946,6 +970,18 @@ NOTIFY_PUSH.update((k, True) for k in ("host_cpu", "host_steal", "host_io", "hos
 NOTIFY_PUSH["bench_done"] = True        # B7: a check of the server ended (its total) — a switch of its own, on
 NOTIFY_PUSH["bench_skipped_day"] = True     # the check of the server: skips of a day (SS §2.5 п. 7, B11)
 NOTIFY_PUSH["cfg_broken"] = True        # 3.3.7.16 Ф14: «Путь трафика сломан» — gateway.cfg_warn (bot/monitor.cfg_tick)
+NOTIFY_PUSH["rules_list_fail"] = True
+NOTIFY_PUSH["rules_rf"] = True
+NOTIFY_PUSH["user_quota"] = True
+NOTIFY_PUSH["user_expire"] = True
+
+
+def initial_notifications():
+    """Match the panel's critical profile on first enable only. Keep legacy defaults for existing gateways."""
+    critical = {"exit_dead", "group_last_step", "cfg_broken", "node_offline", "node_ru_offline",
+                "host_mem", "host_disk", "host_cert", "rules_rf", "user_quota", "user_expire"}
+    return {"push": {k: k in critical or k == "coalesce" for k in NOTIFY_PUSH}, "flap_summary": True,
+            "threshold_profile": "crit"}
 
 
 def notify_defaults(st):
@@ -964,6 +1000,9 @@ def notify(st):
             out["push"].update(dict((k, bool(v)) for k, v in n["push"].items()))
         if isinstance(n.get("flap_summary"), bool):
             out["flap_summary"] = n["flap_summary"]
+        if "hold_delay_min" in n:
+            hd = n.get("hold_delay_min")
+            out["hold_delay_min"] = hd if isinstance(hd, int) and not isinstance(hd, bool) and 0 <= hd <= 1440 else 30
         for k, v in n.items():
             if k not in out:
                 out[k] = copy.deepcopy(v)

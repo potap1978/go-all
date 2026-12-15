@@ -67,6 +67,7 @@ _TMP = {}
 def tearDownModule():
     if _TMP.get("dir"):
         shutil.rmtree(_TMP["dir"], ignore_errors=True)
+    _TMP.clear()  # load_tests may run this module again in the same process
 
 
 def _tmp():
@@ -86,10 +87,10 @@ def tree(rev):
         raise unittest.SkipTest("no git")
     if ok.returncode != 0:
         raise unittest.SkipTest("no commit %s" % rev)
-    os.makedirs(d + ".part")
     arc = subprocess.run(["git", "-C", REPO, "archive", rev, "lib", "tests", "install.sh"], capture_output=True, timeout=120)
     if arc.returncode != 0:
         raise unittest.SkipTest("git archive %s: %s" % (rev, arc.stderr[-300:]))
+    os.makedirs(d + ".part")
     subprocess.run(["tar", "-x", "-C", d + ".part"], input=arc.stdout, check=True, timeout=120)
     shutil.copyfile(os.path.join(REPO, "tests", "s3310_old_side.py"), os.path.join(d + ".part", "tests", "s3310_old_side.py"))
     os.rename(d + ".part", d)
@@ -116,8 +117,7 @@ def made(rev):
     """What ``rev`` itself wrote (``make``), once per run."""
     key = "made-" + rev
     if key not in _TMP:
-        io = os.path.join(_tmp(), key)
-        os.makedirs(io)
+        io = tempfile.mkdtemp(dir=_tmp(), prefix=key + "-")
         old(rev, "make", io)
         _TMP[key] = io
     return _TMP[key]
@@ -210,9 +210,10 @@ class RollbackTest(SubWorld):
                   mock.patch.object(collect, "sessions", self.fake_sessions)):
             p.start()
             self.addCleanup(p.stop)
+        self.addCleanup(collect.MEM.reset)
         self.online, self.ctr = set(), {}
 
-    def fake_sessions(self, st, runner, stats=None):
+    def fake_sessions(self, st, runner, stats=None, collect_ips=True):
         return [{"kind": "wg", "device": d, "ip": "10.77.1.%d" % (10 + i), "since": int(self.now) - 60,
                  "rx": self.ctr[d][0], "tx": self.ctr[d][1]} for i, d in enumerate(sorted(self.online))]
 
@@ -296,11 +297,8 @@ class BenchDataTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="k3-33710-bench-")
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
         cls.tree = share_mig.old_tree(cls.tmp)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def setUp(self):
         from kaskad.gw import metrics

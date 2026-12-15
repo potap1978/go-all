@@ -1179,7 +1179,9 @@ def _num(value):
 
 def sessions(runner):
     """Sessions of accel-ppp: [{"ifname", "login", "device", "ip", "type", "since", "rx", "tx"}]."""
-    res = cli(runner, "show", "sessions", SESSION_COLUMNS)
+    limited = tunnel.ip_limited_devices()
+    columns = SESSION_COLUMNS + (",calling-sid" if limited else "")
+    res = cli(runner, "show", "sessions", columns)
     if not res.ok:
         return []
     owners = tunnel.read_json(cpath("users.json"), {})
@@ -1195,6 +1197,8 @@ def sessions(runner):
                     "device": owners.get(r.get("username")), "ip": r.get("ip") or None, "type": r.get("type"),
                     "state": r.get("state"), "since": (now - up) if up else None,
                     "rx": _num(r.get("rx-bytes-raw")), "tx": _num(r.get("tx-bytes-raw"))})
+        if out[-1]["device"] in limited and r.get("calling-sid"):
+            out[-1]["remote"] = r["calling-sid"]
     return out
 
 
@@ -1333,6 +1337,10 @@ class PppInbound(Inbound):
         return [[tr("gw_in.label.server"), host]] + [list(x) for x in extra] + [[tr("gw_in.label.login"), login],
                                                                                  [tr("gw_in.label.password"), password]]
 
-    def routeros(self, st, dev, data):
-        return tunnel.record("conf", tr("gw_in.rec.rsc", title=self.title), native.routeros_ppp(self.kind, data),
-                             "kaskad-%s.rsc" % self.kind, issue_os.steps("mikrotik", self.kind))
+    def routeros(self, st, dev, data, ru_bypass=False):
+        rec = tunnel.record("conf", tr("gw_in.rec.rsc", title=self.title),
+                            native.routeros_ppp(self.kind, data, ru_bypass=bool(ru_bypass)),
+                            "kaskad-%s.rsc" % self.kind, issue_os.steps("mikrotik", self.kind))
+        if not ru_bypass:
+            rec["body_ru_bypass"] = native.routeros_ppp(self.kind, data, ru_bypass=True)
+        return rec

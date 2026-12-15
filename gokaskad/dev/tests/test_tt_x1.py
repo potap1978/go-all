@@ -9,6 +9,7 @@ import base64
 import os
 import random
 import ssl
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -132,6 +133,17 @@ class FixturesTest(Quiet):
                                 100, 10851, 0)
         self.assertEqual(n, 1)
         self.assertEqual([o["tag"] for o in cfg["outbounds"]], ["out_2", "direct", "block"])
+
+    def test_measure_only_unambiguous_tcp_targets(self):
+        p = parser()
+        one = link_of("up_name_dns")
+        many = ttlink.encode(dict(p.tt_fields(one), addresses=["203.0.113.10:443", "203.0.113.99:443"]))
+        h3 = "vless://00000000-0000-0000-0000-000000000000@example.org:443?type=xhttp&security=tls&alpn=h3"
+        lines = [one, many, h3, h3.replace("h3", "h2")]
+        for args, expected in [(["--measure"], ["h2", "?", "h3", "xhttp"]), ([], ["h2", "h2", "xhttp", "xhttp"])]:
+            output = subprocess.run([sys.executable, p.__file__, "list"] + args, input="\n".join(lines),
+                                    stdout=subprocess.PIPE, universal_newlines=True, check=True)
+            self.assertEqual([row.split("\t")[-1] for row in output.stdout.splitlines()], expected)
 
     def test_label_peer_endpoint(self):
         p = parser()

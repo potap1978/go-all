@@ -51,6 +51,11 @@ class AccessTest(ActApiCase):
         for r in routes.ROUTES:
             if "activity" in r.pattern:
                 self.assertEqual(r.auth, "admin", r.pattern)
+                if r.pattern == "/api/gw/ai/activity" and r.method == "POST":
+                    self.assertTrue(r.csrf)
+                    self.assertEqual(self.call("POST", r.pattern, {"action": "stop", "id": "f"*24},
+                                               csrf=False).status, 403)
+                    continue
                 self.assertIn(r.method, ("GET", "PUT", "DELETE"), r.pattern)
                 if r.method == "PUT":
                     self.assertEqual(r.pattern, r"/api/gw/activity/settings")

@@ -30,6 +30,9 @@
 пользователь → устройство → протокол (вход) → правила → маршрут → выход (VLESS / AmneziaWG) → интернет
 ```
 
+- **Сколько нужно серверов:** минимум **1 + 1** (1 RU-шлюз с goKaskad K-3 + 1 зарубежный выход), но лучше **1 + 2**
+  (1 RU-шлюз + 2 зарубежных выхода) для автоматического резерва и умного балансировщика. Выходные ноды можно
+  автоматически развернуть по SSH прямо из панели («Выходы → Добавить ноду выхода»).
 - **Пользователи** (`u-xxxxxxxx`) — владельцы устройств. У пользователя может быть свой маршрут и свой профиль правил.
   «Человек» в этом гайде — тот, с кем ты говоришь (администратор узла), а не пользователь шлюза.
 - **Устройства** (`d-xxxxxxxx`, у каждого есть логин) — то, что подключается. Устройству выдают **протоколы**
@@ -505,7 +508,9 @@ target). Когда задача совпадает — следуй их шаг
 ## EN summary
 
 You manage a goKaskad K-3 node: users → devices → protocols (inbounds) → rules → routes → exits (VLESS/AmneziaWG
-keys). Users (`u-…`) own devices; "the person" and "the human" below are whoever you talk to (the
+keys). Server sizing: minimum **1 + 1** (1 RU gateway + 1 foreign exit), but **1 + 2** (1 RU gateway + 2 foreign exits)
+is recommended for automatic failover and smart balancing; exit nodes can be deployed over SSH directly from the panel.
+Users (`u-…`) own devices; "the person" and "the human" below are whoever you talk to (the
 node admin). Start with `gateway_status` and `scheme`; say what you will change before every mutating call. Destructive
 tools need `confirm` equal to the value of their target parameter (or the tool name when there is none) — only after
 the human's explicit consent. `device_issue`, `page_url`, `page_on`, `page_rotate`, `page_sub_url`, `page_sub_on`,
@@ -588,3 +593,16 @@ after they agreed to the preview lines, with the same `code`; the server checks 
 согласия человека (`accept_risks`); неверная фраза — отказ с блоком рисков в `data.block`. Первый сертификат домена:
 устройств с VLESS нет — узел сам включает сайт и TLS; есть — только рекомендация с их именами (перескажите её,
 переход — `vless_mode tls` с ценой); идёт смена режима — «переход отложен», повторите `vless_mode tls` позже.
+
+
+---
+
+## Wave 2 (3.4) · Absolute MCP, `/api/v1/mcp`, Scopes & Built-in AI Operator
+
+- **Streamable HTTP MCP (`POST /api/v1/mcp`, `GET /api/v1/mcp`):** JSON-RPC 2.0 (`2025-06-18`) authenticated via `Authorization: Bearer <token>` (`Т1`) with token scopes:
+  - `mcp:read` (`readonly`) — read-only diagnostics without secret emission;
+  - `users:write` — read + users, devices, personal pages, subscriptions (`device_sub_manage`, `user_limits_manage`);
+  - `exits:write` — read + exits, smart balancer (`exit_balancer_manage`), mute (`exit_mute_manage`), regroup (`exit_group_regroup`), rules (`rules_custom_lists`, `rules_doh_manage`);
+  - `mcp:operator` — full operator parity (except the physical Hard Blacklist).
+- **Hard Security Blacklist (physically unreachable):** `uninstall`, changing panel admin password/sessions/cookies, and reading raw `/etc/kaskad/secrets.json` or host private keys.
+- **Wave 2 Extended Parity Tools (`wave2_actions`):** `forward_edit`, `exit_balancer_manage`, `exit_edit`, `exit_mute_manage`, `exit_group_regroup`, `device_sub_manage`, `rules_custom_lists`, `rules_doh_manage`, `site_decoy_guard`, `user_limits_manage`, `user_stats_90d`, `ai_mode_manage`, `memory_search`, `memory_pin_fact`.

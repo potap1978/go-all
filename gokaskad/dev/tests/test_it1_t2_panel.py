@@ -138,9 +138,10 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual(v["order"], ["btns", "scheme", "card", "card"])    # кнопки, схема, карточки
         self.assertEqual(v["schemeW"], v["cardW"])                          # на всю ширину части
         self.assertEqual(v["keys"], ["Роутер", "Дача"])                      # общая карточка групп: ключи уровнями (РФ-группы Ш1)
-        self.assertTrue(v["ed"] and v["ruCls"])                             # «Если все выходы недоступны» — выбором вверху
+        self.assertTrue(v["ed"])                                            # «Если все выходы недоступны» — выбором вверху
+        self.assertFalse(v["ruCls"])                                        # Ф17: 4 набора — общая сетка kk-eg-presets
         self.assertFalse(v["compat"] or v["edHead"])                        # без «Как раньше» и без второй шапки
-        self.assertEqual([x[:3] for x in v["presets"]], ["Дом", "Сво"])     # «Свой» — только отметка после правок (неактивна)
+        self.assertEqual([x[:3] for x in v["presets"]], ["Ста", "Эко", "Стр", "Сво"])  # Ф17: Стандарт, Экономно, Строго, Свой
 
     def test_last_russian_group_drop(self):
         d = self.r["drop"]

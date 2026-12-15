@@ -85,10 +85,11 @@ class InheritWordsTest(unittest.TestCase):
                  "gw_gate.comment_owner", "setup.steps.botWaitStart",
                  "gw_cli.help.apply_auto"}                     # LV8: the server's owner (kaskadctl gw apply --auto)
         en = catalog("en")
-        self.assertEqual(sorted(k for k, v in en.items() if re.search(r"\b[Oo]wner", v) and k not in allow), [])
+        # GitHub's literal owner/repo denotes the repository slug, not a device's user.
+        self.assertEqual(sorted(k for k, v in en.items() if re.search(r"\b[Oo]wner(?!/repo\b)", v) and k not in allow), [])
         web = read("lib/kaskad/panel/static/i18n-en.js") + read("lib/kaskad/panel/static/setup/setup-i18n-en.js") \
             + read("lib/kaskad/panel/static/graph-i18n-en.js") + read("lib/kaskad/panel/static/user-i18n-en.js")
-        lines = [ln for ln in web.splitlines() if re.search(r":\s*\".*\b[Oo]wner", ln) and "bk.sBot" not in ln]
+        lines = [ln for ln in web.splitlines() if re.search(r":\s*\".*\b[Oo]wner(?!/repo\b)", ln) and "bk.sBot" not in ln]
         self.assertEqual(lines, [])
 
 

@@ -12,6 +12,7 @@ write iptables); the list, ping and monitoring work.
 
 from .. import forwards as kfwd
 from .. import snapshot, util
+from ..state import forward_family, parse_target_ip
 from ..errors import ConflictError, KaskadError, UnsupportedError
 from . import aliases, data, menus, monitors
 from .lang import fmt_bytes, tr
@@ -31,8 +32,30 @@ def legacy(ctx, new=False):
         ctx.reply(text, menus.back())
 
 
-def my_ip(ctx):
-    return ctx.app.my_ip or "*"
+def _host(ip):
+    return "[%s]" % ip if ":" in ip and not ip.startswith("[") else ip
+
+
+def _entry_hosts(ctx, families):
+    """The input and destination of a DNAT rule use the same family. No probes in bot replies."""
+    from ..gw import addresses, v6net
+    host = str(ctx.app.my_ip or "").strip()
+    hosts = {}
+    if 4 in families:
+        if host and ":" not in host:
+            hosts[4] = host
+        else:
+            hosts[4] = (addresses.cached(data.state_doc()) or {}).get("show")
+    if 6 in families:
+        hosts[6] = addresses.canon6(host.strip("[]")) or v6net.out6()
+    return hosts
+
+
+def _entry(hosts, family, port):
+    host = hosts.get(family)
+    if host:
+        return h("%s:%d" % (_host(host), port))
+    return h(tr("bot.fwd.family_port", family=family, port=port))
 
 
 # ── starting a dialog ──────────────────────────────────────────────────────
@@ -99,6 +122,7 @@ def st_ip(ctx, text, d):
     if why:
         ctx.send(tr("bot.fwd.ip_refused", why=h(why)), menus.back())
         return
+    ip = parse_target_ip(ip)
     d["ip"] = ip
     if d.get("custom"):
         ctx.set_state("fwd_in_port", d)
@@ -115,7 +139,7 @@ def st_port(ctx, text, d):
         return
     port = int(text.strip())
     d["in_port"] = d["out_port"] = port
-    check_server(ctx, d, "<code>%s:%d</code>" % (h(d["ip"]), port))
+    check_server(ctx, d, "<code>%s:%d</code>" % (h(_host(d["ip"])), port))
 
 
 @state("fwd_in_port")
@@ -144,12 +168,19 @@ def probe_text(res):
     if geo:
         loc = geo["country"] + (", " + geo["city"] if geo.get("city") else "")
         out.append("🌍 <b>GeoIP:</b> %s | %s" % (h(loc), h(geo.get("isp") or "")))
-    from .probe import fmt_ms
+    from .probe import by_method, fmt_ms
     for n, p in enumerate(res["pings"], 1):
-        out.append("  #%d: %s" % (n, ("%sms [%s]" % (fmt_ms(p[1]), h(p[0]))) if p else "timeout"))
-    if res.get("avg") is not None:
-        out.append(tr("bot.ping.avg", ms=fmt_ms(res["avg"])) + " | "
-                   + tr("bot.ping.lost", lost=res["lost"], total=len(res["pings"])))
+        reading = "%sms [%s]" % (fmt_ms(p[1]), h(p[0])) if p else "timeout [%s]" % h(res["mode"])
+        out.append("  #%d: %s" % (n, reading))
+    groups = by_method(res["pings"])
+    if groups:
+        for method, values in groups.items():
+            out.append("[%s] %s" % (h(method), tr("bot.ping.avg", ms=fmt_ms(sum(values) / len(values)))))
+        lost = tr("bot.ping.lost", lost=res["lost"], total=len(res["pings"]))
+        if len(groups) == 1:
+            out[-1] += " | " + lost
+        else:
+            out.append(lost)
     else:
         out.append(tr("bot.fwd.probe_none"))
         out.append(tr("bot.fwd.enable_ping") + "\n" + menus.PING_HINT)
@@ -158,7 +189,7 @@ def probe_text(res):
 
 def check_server(ctx, d, header):
     ip, port = d["ip"], d["out_port"]
-    msg = ctx.send(tr("bot.fwd.checking", ip=h(ip), port=port))
+    msg = ctx.send(tr("bot.fwd.checking", ip=h(_host(ip)), port=port))
     res = ctx.app.prober.server(ip, port, d["proto"])
     geo = res.get("geo")
     d["geo"] = {"country": geo["country"], "isp": geo["isp"]} if geo else None
@@ -194,7 +225,7 @@ def st_note(ctx, text, d):
 
 
 def refusal(proto, in_port, ip, out_port, err):
-    t = tr("bot.fwd.not_added") + "\n<code>%s :%d → %s:%d</code>\n\n" % (proto, in_port, h(ip), out_port)
+    t = tr("bot.fwd.not_added") + "\n<code>%s :%d → %s:%d</code>\n\n" % (proto, in_port, h(_host(ip)), out_port)
     if isinstance(err, ConflictError):
         found = (err.data or {}).get("conflicts") or []
         why = "; ".join(str(c.get("detail") or "") for c in found if isinstance(c, dict)) or str(err)
@@ -230,12 +261,14 @@ def apply_forward(ctx, d):
         except (OSError, ValueError, KaskadError) as e:
             warn.append(tr("bot.fwd.name_not_saved", why=e))
     title = "Custom" if d.get("custom") else (d.get("name") or tr("bot.fwd.forward"))
+    family = forward_family(res["forward"])
+    entry = _entry(_entry_hosts(ctx, {family}), family, in_port)
     lines = ["✅ <b>%s</b>" % h(title),
-             "<code>%s %s:%d → %s:%d</code>" % (proto, h(my_ip(ctx)), in_port, h(ip), out_port),
+             "<code>%s %s → %s:%d</code>" % (proto, entry, h(_host(ip)), out_port),
              menus.ip_tg(ip, aliases.read_all())]
     old = res.get("replaced")
     if old and (old.get("to"), old.get("to_port")) != (ip, out_port):
-        lines.append(tr("bot.fwd.replaced", to=h(old.get("to")), to_port=h(old.get("to_port"))))
+        lines.append(tr("bot.fwd.replaced", to=h(_host(old["to"])), to_port=h(old.get("to_port"))))
     for w in ((res.get("apply") or {}).get("warnings") or []) + warn:
         lines.append("⚠️ %s" % h(util.redact(w)))
     ctx.send("\n".join(lines), menus.back())
@@ -258,16 +291,18 @@ def cb_list(ctx, d):
         return
     al = aliases.read_all()
     live = data.live_doc()
-    me = h(my_ip(ctx))
+    hosts = _entry_hosts(ctx, {forward_family(f) for f in rows})
     items = []
     for f in rows:
-        line = "<code>%s:%d (%s) → %s:%d</code>" % (me, f["port"], f["proto"], h(f["to"]), f["to_port"])
+        entry = _entry(hosts, forward_family(f), f["port"])
+        line = "<code>%s (%s) → %s:%d</code>" % (entry, f["proto"], h(_host(f["to"])), f["to_port"])
         t = _traffic(live, f)
         if t:
             line += " · %s" % t
         items.append(line + "\n  " + menus.ip_tg(f["to"], al))
     pg = menus.paginate(items, menus.split_page(d, "lr"), size=lambda s: len(s) + 1)
-    head = tr("bot.fwd.list_head", ip=h(ctx.app.my_ip or "N/A"),
+    shown = " / ".join(hosts[n] or "IPv%d" % n for n in sorted(hosts))
+    head = tr("bot.fwd.list_head", ip=h(shown),
               engine=tr("bot.fwd.engine_iptables") if eng != "nft" else "") + "\n\n"
     ctx.reply(head + "\n".join(pg.items), inline([pg.nav("lr"), menus.back_row()]))
 
@@ -285,7 +320,9 @@ def _key_data(f):
 
 def _parse_key(rest):
     """``proto:port:to:to_port`` -> dict or None."""
-    parts = rest.split(":")
+    parts = rest.split(":", 2)
+    if len(parts) == 3:
+        parts[2:] = parts[2].rsplit(":", 1)
     if len(parts) != 4 or parts[0] not in ("tcp", "udp") or not data.valid_port(parts[1]) \
             or not data.valid_ip(parts[2]) or not data.valid_port(parts[3]):
         return None
@@ -315,7 +352,7 @@ def cb_delete_list(ctx, d):
     kb = []
     for f in pg.items:
         name = (al.get(f["to"]) or {}).get("name")
-        label = ("❌ :%d → %s" % (f["port"], name)) if name else ("❌ :%d (%s) → %s:%d" % (f["port"], f["proto"], f["to"], f["to_port"]))
+        label = ("❌ :%d → %s" % (f["port"], name)) if name else ("❌ :%d (%s) → %s:%d" % (f["port"], f["proto"], _host(f["to"]), f["to_port"]))
         kb.append([(menus.button(label), "drk:" + _key_data(f))])
     kb.append(pg.nav("dr"))
     kb.append(menus.back_row())
@@ -343,7 +380,7 @@ def cb_delete_ask(ctx, d):
         ctx.reply(tr("bot.fwd.changed"), inline([[(tr("bot.menu.btn_delete"), "dr")], menus.back_row()]))
         return
     ctx.reply(tr("bot.fwd.delete_ask") + "\n<code>%s :%d → %s:%d</code>\n%s"
-              % (cur["proto"], cur["port"], h(cur["to"]), cur["to_port"], menus.ip_tg(cur["to"], aliases.read_all())),
+              % (cur["proto"], cur["port"], h(_host(cur["to"])), cur["to_port"], menus.ip_tg(cur["to"], aliases.read_all())),
               inline([[(tr("bot.fwd.btn_yes_delete"), "dry:" + _key_data(cur)), menus.cancel_btn("dr")]]))
 
 

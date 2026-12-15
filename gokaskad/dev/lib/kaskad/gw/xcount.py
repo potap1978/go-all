@@ -213,28 +213,45 @@ def _v4_addr(v):
 _SEND_CACHE = {}
 
 
-def _config_v4_send():
-    """Exit IDs whose outbound in the active ``xray.json`` on disk carries an IPv4 ``sendThrough``."""
-    from . import xray
+def config_dials():
+    """Active outbound DNS family and source, by exit ID. Do not cache the credentials in xray.json."""
+    return _config_paths()[0]
+
+
+def config_targets():
+    """TCP fingerprints for readers that only have a public exit ID."""
+    return _config_paths()[1]
+
+
+def _config_paths():
+    from . import latency, xray
     p = xray.config_path()
     try:
         s = os.stat(p)
         key = (s.st_ino, s.st_mtime_ns, s.st_size)
     except OSError:
         _SEND_CACHE.pop(p, None)
-        return frozenset()
+        return {}, {}
     got = _SEND_CACHE.get(p)
     if got is None or got[0] != key:
         cfg = xray._read_config(p)
         obs = cfg.get("outbounds") if isinstance(cfg, dict) else None
-        ids = set()
+        dials, targets = {}, {}
         for ob in obs if isinstance(obs, list) else []:
-            if isinstance(ob, dict) and _v4_addr(ob.get("sendThrough")):
-                eid = _id_of_tag(ob.get("tag"))
-                if eid:
-                    ids.add(eid)
-        got = _SEND_CACHE[p] = (key, frozenset(ids))
-    return got[1]
+            eid = _id_of_tag(ob.get("tag")) if isinstance(ob, dict) else None
+            if not eid:
+                continue
+            src = ob.get("sendThrough")
+            ss = ob.get("streamSettings")
+            opt = ss.get("sockopt") if isinstance(ss, dict) else None
+            strategy = opt.get("domainStrategy") if isinstance(opt, dict) else None
+            family = 4 if strategy in ("ForceIPv4", "UseIPv4") else 6 if strategy in ("ForceIPv6", "UseIPv6") else None
+            dials[eid] = (family, str(src).strip("[]") if _v4_addr(src) else None)
+            # TrustTunnel's local SOCKS outbound is not its remote TCP endpoint.
+            if ob.get("protocol") != "socks":
+                targets[eid] = latency.identity({"id": eid, "kind": "xray", "outbound": ob}, dials)
+        got = _SEND_CACHE[p] = (key, dials, targets)
+    return got[1], got[2]
 
 
 def _has_v4_send_through(e):
@@ -244,7 +261,7 @@ def _has_v4_send_through(e):
     eid = (e or {}).get("id")
     if not isinstance(eid, str) or not eid:
         return False
-    if eid in _config_v4_send():
+    if config_dials().get(eid, (None, None))[1]:
         return True
     from .. import state
     from . import mip

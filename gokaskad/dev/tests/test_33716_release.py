@@ -67,12 +67,12 @@ class Release33716Test(unittest.TestCase):
         return (_js(lang), _js(lang, "pages/exits-groups-i18n-%s.js"), _js(lang, "kit-i18n-%s.js"))
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.3.7.28")  # hotfix 3.3.7.17..3.3.7.28 on top
+        self.assertEqual(kaskad.__version__, "3.4.3")
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.16, 3\.3\.7\.17, 3\.3\.7\.18, 3\.3\.7\.19, 3\.3\.7\.21, 3\.3\.7\.22, 3\.3\.7\.23, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27 и 3\.3\.7\.28\)")
-        first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){2,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.3.7.28")   # 3.3.7.28..3.3.7.18, then the hotfix 3.3.7.17 above it
+        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.16, 3\.3\.7\.17, 3\.3\.7\.18, 3\.3\.7\.19, 3\.3\.7\.21, 3\.3\.7\.22, 3\.3\.7\.23, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2 и 3\.4\.3\)")
+        first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){1,3}) — ").search(self.readme, self.readme.index("### Что нового"))
+        self.assertEqual(first.group(1), "3.4.3")
         self.assertLess(self.readme.index("**3.3.7.19 — "), self.readme.index("**3.3.7.18 — "))
         self.assertLess(self.readme.index("**3.3.7.18 — "), self.readme.index("**3.3.7.17 — "))
         self.assertLess(self.readme.index("**3.3.7.17 — "), self.readme.index("**3.3.7.16 — "))
@@ -162,7 +162,8 @@ class Release33716Test(unittest.TestCase):
         mcp = json.loads(text("lib/kaskad/mcp/actions.json"))["actions"]
         self.assertIn("direct_ok", json.dumps(mcp["default_route_set"]))
         steps = text("lib/kaskad/setup/steps.py")
-        self.assertIn("direct_ok=_wizard_open()", steps)                 # the wizard's screen is the consent…
+        self.assertIn("**_direct_consent()", steps)
+        self.assertIn('"nobody_ok": _wizard_active()', steps)
         self.assertIn('return model.load().get("status") == "active"', steps)   # …only while it is open
         for lang, q in LANGS:
             core, _, _ = self.words(lang)
@@ -454,7 +455,7 @@ class Release33716Test(unittest.TestCase):
             self._in(part, lang, _f(eg["ep.ord.usual"]), eg["ep.method.capacity"], _f(eg["ep.ord.spd"]),
                      eg["ep.ord.spdWait"], eg["ep.ord.spdNone"], eg["ep.ord.spdOn"],
                      eg["ep.ord.newOrder"] + " " + eg["ep.ord.show"], _f(eg["ep.ord.taken"], n="N"), eg["ep.restore"])
-            rows = " → ".join(_f(eg["ep.ord.R"], n=str(i)) for i in (1, 2, 3))      # «Р1 → Р2 → Р3» / "R1 → R2 → R3"
+            rows = "R1 → R2 → R3" if lang == "en" else "Р1 → Р2 → Р3"                # historical 3.3.7.16 release note wording (ep.ord.R replaced in W1 o04)
             self._in(part, lang, rows, "10 s" if lang == "en" else "10 с", "20%", quoted=False)
 
     def test_measure_all_speeds(self):

@@ -34,8 +34,8 @@ HTTP 409 with ``{"ok": false, "reason", "text", "retry_after"?, "error", "code"}
 
 from .. import errors, snapshot
 from ..i18n import tr
-from ..panel.routes import HttpError, json_response, route
-from . import ops
+from ..panel.routes import HttpError, Response, json_response, route
+from . import github_src, ops
 
 
 def _runner():
@@ -43,10 +43,30 @@ def _runner():
     return api.runner()
 
 
+def _needs_key_response(e):
+    data = getattr(e, "data", None)
+    if not (isinstance(data, dict) and data.get("needs_key")):
+        return None
+    reason = data.get("reason") or "nokey"
+    body = dict(
+        data,
+        ok=False,
+        error=str(e),
+        code=errors.CONFLICT,
+        needs_key=True,
+        reason=reason,
+        data=dict(data),
+    )
+    return json_response(body, status=409)
+
+
 def _http_error(e):
     code = getattr(e, "code", errors.ERROR)
+    data = getattr(e, "data", None) or None
+    if isinstance(data, dict) and data.get("needs_key"):
+        return HttpError(409, str(e), code=errors.CONFLICT, data=dict(data))
     status = {errors.USAGE: 400, errors.CONFLICT: 409, errors.LOCKED: 409, errors.UNSUPPORTED: 409}.get(code, 500)
-    return HttpError(status, str(e), code=code, data=getattr(e, "data", None) or None)
+    return HttpError(status, str(e), code=code, data=data)
 
 
 def _refusal(e):
@@ -67,6 +87,9 @@ def _call(fn, *a, **kw):
     except ops.Refusal as e:
         return _refusal(e)
     except errors.KaskadError as e:
+        nk = _needs_key_response(e)
+        if nk is not None:
+            return nk
         raise _http_error(e)
     snapshot.bump()
     return json_response(res)
@@ -127,6 +150,23 @@ def put_email(req):
     return _call(ops.set_email, _runner(), (email or "").strip() or None)
 
 
+@route("PUT", r"/api/site/www")
+def put_www(req):
+    body = req.json()
+    if not isinstance(body.get("on"), bool):
+        raise HttpError(400, tr("site.panel.bool", field="on"), code=errors.USAGE)
+    return _call(ops.set_www_redirect, _runner(), body["on"])
+
+
+@route("PUT", r"/api/site/secondary-domain")
+def put_secondary_domain(req):
+    body = req.json()
+    dom = body.get("domain", "")
+    if dom is not None and not isinstance(dom, str):
+        raise HttpError(400, tr("site.panel.domain"), code=errors.USAGE)
+    return _call(ops.set_secondary_domain, _runner(), (dom or "").strip())
+
+
 @route("POST", r"/api/site/cert")
 def post_cert(req):
     body = req.json()
@@ -172,8 +212,11 @@ def put_mode(req):
     from ..rules.panel import who
     # the price of new VLESS links is decided by the core (SPEC-vless-tls-default §3.6/§3.7, З-3): 409 «vless_change»
     # with data.text — the panel shows the dialog «кому выдать заново» and sends the same request with "yes": true
+    csha = body.get("confirm_sha")
+    if csha is not None and not isinstance(csha, str):
+        raise HttpError(400, tr("site.guard.need_pinned_sha"), code=errors.USAGE)
     return _call(ops.mode, _runner(), got, template_id=tid, yes=_bool(body, "yes"), vless_site=_vless_site(body),
-                 via="panel", who=who())
+                 via="panel", who=who(), confirm_sha=csha)
 
 
 @route("GET", r"/api/site/categories", runs=True)
@@ -183,6 +226,9 @@ def get_categories(req):
         templates.prepare(_runner())
         return json_response(dict(templates.catalog(), ok=True))
     except errors.KaskadError as e:
+        nk = _needs_key_response(e)
+        if nk is not None:
+            return nk
         raise _http_error(e)
 
 
@@ -193,10 +239,19 @@ def get_templates(req):
         page = int(req.query.get("page", "1"))
     except (TypeError, ValueError):
         raise HttpError(400, tr("site.panel.page"), code=errors.USAGE)
+    raw_live = str(req.query.get("live", "1")).strip().lower()
+    live = raw_live not in ("0", "false", "no")
+    force = str(req.query.get("force", "")).lower() in ("1", "true", "yes")
     try:
         templates.prepare(_runner())
+        if live:
+            res = templates.search_live(_runner(), req.query.get("category"), req.query.get("query"), page, force=force)
+            return json_response(dict(res, ok=True))
         res = templates.search(req.query.get("category"), req.query.get("query"), page)
     except errors.KaskadError as e:
+        nk = _needs_key_response(e)
+        if nk is not None:
+            return nk
         raise _http_error(e)
     from . import tplhealth
     health = tplhealth.cached([it["id"] for it in res["items"]])
@@ -217,12 +272,22 @@ def post_templates_check(req):
         templates.prepare(_runner())
         return json_response({"ok": True, "items": tplhealth.check(_runner(), ids)})
     except errors.KaskadError as e:
+        nk = _needs_key_response(e)
+        if nk is not None:
+            return nk
         raise _http_error(e)
 
 
 @route("POST", r"/api/site/template")
 def post_template(req):
-    return _call(ops.template_set, _runner(), _template_id(req.json()))
+    body = req.json()
+    csha = body.get("confirm_sha")
+    if csha is not None and not isinstance(csha, str):
+        raise HttpError(400, tr("site.guard.need_pinned_sha"), code=errors.USAGE)
+    tid = _template_id(body)
+    if csha:
+        return _call(ops.template_set, _runner(), tid, confirm_sha=csha)
+    return _call(ops.template_set, _runner(), tid)
 
 
 @route("GET", r"/api/site/panel-url")
@@ -262,6 +327,130 @@ def _here_url(listener):
 @route("POST", r"/api/site/check")
 def post_check(req):
     return _call(ops.check, _runner())
+
+
+# ── custom decoy site staging, 3-layer scanner & sandbox preview ([q35]/[q37]) ──
+
+def _read_stream_body(req, max_bytes):
+    if req.rfile is None:
+        raw = bytes(req.body or b"")
+        if len(raw) > max_bytes:
+            raise HttpError(413, tr("site.guard.archive_too_big", mb=max_bytes // (1024 * 1024)), code=errors.USAGE)
+        return raw
+    if hasattr(req.rfile, "readinto1"):
+        buf = bytearray()
+        scratch = bytearray(65536)
+        mv = memoryview(scratch)
+        while getattr(req.rfile, "left", 1) > 0:
+            n = req.rfile.readinto1(mv, timeout=30)
+            if not n:
+                break
+            if len(buf) + n > max_bytes:
+                raise HttpError(413, tr("site.guard.archive_too_big", mb=max_bytes // (1024 * 1024)), code=errors.USAGE)
+            buf.extend(mv[:n])
+        return bytes(buf)
+    buf = bytearray()
+    while True:
+        chunk = req.rfile.read(65536)
+        if not chunk:
+            break
+        if len(buf) + len(chunk) > max_bytes:
+            raise HttpError(413, tr("site.guard.archive_too_big", mb=max_bytes // (1024 * 1024)), code=errors.USAGE)
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+@route("GET", r"/api/site/staging")
+def get_staging(req):
+    try:
+        return json_response(ops.staging_status())
+    except errors.KaskadError as e:
+        raise _http_error(e)
+
+
+@route("POST", r"/api/site/staging/github")
+def post_staging_github(req):
+    body = req.json()
+    url = body.get("url", "")
+    tid = body.get("template_id")
+    csha = body.get("commit_sha")
+    if url is not None and not isinstance(url, str):
+        raise HttpError(400, tr("site.guard.bad_url"), code=errors.USAGE)
+    if tid is not None and not isinstance(tid, str):
+        raise HttpError(400, tr("site.panel.template", field="template_id"), code=errors.USAGE)
+    if csha is not None and not isinstance(csha, str):
+        raise HttpError(400, tr("site.guard.need_pinned_sha"), code=errors.USAGE)
+    return _call(ops.stage_github, _runner(), (url or "").strip(), commit_sha=csha, template_id=tid)
+
+
+@route("POST", r"/api/site/staging/zip", body="stream", body_max=github_src.MAX_ARCHIVE_BYTES)
+def post_staging_zip(req):
+    raw = _read_stream_body(req, github_src.MAX_ARCHIVE_BYTES)
+    fname = req.query.get("name") or req.headers.get("x-file-name") or "site.zip"
+    return _call(ops.stage_zip, raw, filename=fname)
+
+
+@route("DELETE", r"/api/site/staging")
+def delete_staging(req):
+    return _call(ops.clear_staging)
+
+
+def _serve_staging_preview(rel):
+    try:
+        data, ctype = github_src.read_staged_file(rel)
+    except FileNotFoundError:
+        raise HttpError(404, tr("site.guard.preview_not_found"), code=errors.USAGE)
+    except errors.KaskadError as e:
+        raise _http_error(e)
+    return Response(200, data, headers={
+        "Content-Type": ctype,
+        "Content-Security-Policy": github_src.PREVIEW_CSP,
+        "Cross-Origin-Resource-Policy": "cross-origin",
+        "X-Frame-Options": "SAMEORIGIN",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+    })
+
+
+@route("GET", r"/api/site/staging/preview/([A-Za-z0-9_-]{16,128})/(.+)", auth="public")
+def get_staging_preview_token_file(req):
+    ptok = req.match.group(1) if req.match else ""
+    rel = req.match.group(2) if req.match else "index.html"
+    if not github_src.verify_preview_token(ptok):
+        raise HttpError(404, tr("site.guard.preview_not_found"), code=errors.USAGE)
+    return _serve_staging_preview(rel or "index.html")
+
+
+@route("GET", r"/api/site/staging/preview")
+def get_staging_preview_root(req):
+    return _serve_staging_preview("index.html")
+
+
+@route("GET", r"/api/site/staging/preview/.*")
+def get_staging_preview_file(req):
+    prefix = "/api/site/staging/preview/"
+    rel = req.path[len(prefix):] if req.path.startswith(prefix) else "index.html"
+    return _serve_staging_preview(rel or "index.html")
+
+
+@route("POST", r"/api/site/staging/apply")
+def post_staging_apply(req):
+    body = req.json()
+    csha = body.get("confirm_sha")
+    if not isinstance(csha, str) or not csha.strip():
+        raise HttpError(400, tr("site.guard.need_pinned_sha"), code=errors.USAGE)
+    from ..rules.panel import who
+    return _call(ops.promote_staging, _runner(), csha.strip(),
+                 activate=_bool(body, "activate", False),
+                 yes=_bool(body, "yes", False),
+                 vless_site=_vless_site(body),
+                 via="panel", who=who())
+
+
+@route("POST", r"/api/site/rollback")
+def post_site_rollback(req):
+    return _call(ops.rollback_site, _runner())
 
 
 # ── the shared 443 (gw/sni443.py; SPEC-TT §5.3, §6.2, step С3) ─────────────────

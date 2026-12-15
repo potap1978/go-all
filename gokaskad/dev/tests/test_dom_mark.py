@@ -99,7 +99,7 @@ class DomMarkTest(unittest.TestCase):
         g = src("graph.js")
         self.assertNotIn("kg-chip--tag", g)
         self.assertEqual(len(re.findall(r"\bruIco\(", g)), 3)   # объявление, узел, строка списка
-        self.assertRegex(src("app.js"), r"window\.KaskadPanel = Object\.freeze\(\{ el, t, tn, icon, domMark,")
+        self.assertRegex(src("app.js"), r"window\.KaskadPanel = Object\.freeze\(\{ el, t, tn, icon, countryBadge, countryText, chooseCountry, domMark,")
 
 
 if __name__ == "__main__":

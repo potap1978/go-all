@@ -88,21 +88,22 @@ const VIEWS = [
   ["ge1", { w: 2560, q: "ge=1" }], ["ru", { w: 2560, q: "rug=tier", hash: "exits?tab=ru" }]];
 const out = {};
 for (const [name, o] of VIEWS) { try { await open(o); out[name] = await js(MEASURE); } catch (e) { throw new Error(name + ": " + e.message); } }
-// режим стрима, 2560, ge=1 (у нод короткие имена — колонка по маске): адрес ноды Франкфурта (IPv6) показан
-// «глазом» — колонка «Нода» раздвинулась под него (адрес и «глаз» целиком в ячейке); скрыт — колонка снова по маске
-// (без дыры). col — ширина колонки, need — самая широкая ячейка
+// 3.4, ge=1: запас ширины у «Ноды». Показ IPv6 не сдвигает действия от правого края.
+// col — ширина колонки, need — самая широкая ячейка.
 await open({ w: 2560, q: "ge=1" });
 out.reveal = await js(`(async () => {
   const w = (ms) => new Promise((ok) => setTimeout(ok, ms)), blk = document.querySelector('.ko-blk'), R = (e) => e.getBoundingClientRect();
   const ch = [...blk.children].find((x) => x.classList.contains('ko-ch'));
   const tw = (e) => { const g = document.createRange(); g.selectNodeContents(e); return R(g).width; };
   const look = () => { const cells = [...blk.querySelectorAll('.kk-eg-exit > .ko-node')].filter((x) => x.getClientRects().length);
-    return { col: Math.round(R(ch.children[3]).left - R(ch.children[2]).left - 8), need: Math.round(Math.max(tw(ch.children[2]), ...cells.map(tw))) }; };
+    const row = blk.querySelector('.kk-eg-exit');
+    return { actions: Math.round(R(ch.children[3]).left), rightGap: Math.round(R(blk).right - R(row).right),
+      col: Math.round(R(ch.children[3]).left - R(ch.children[2]).left - 8), need: Math.round(Math.max(tw(ch.children[2]), ...cells.map(tw))) }; };
   const row = [...blk.querySelectorAll('.kk-eg-exit')].find((r) => /Франкфурт/.test(r.textContent)), nd = row.querySelector(':scope > .ko-node');
   const before = look(); nd.querySelector('.ks-eye').click(); await w(500);
   const shown = Object.assign(look(), { cell: Math.round(R(nd).width), text: Math.round(tw(nd)), value: (nd.querySelector('.ks-sv__v') || {}).textContent || '' });
   nd.querySelector('.ks-eye').click(); await w(500);
   return { before, shown, after: look() }; })()`);
 out.errs = errs;
-console.log(JSON.stringify(out));
-process.exit(0);
+// stdout — канал процесса unittest. Дожидаемся записи всего JSON, в том числе при размере больше буфера.
+process.stdout.write(JSON.stringify(out) + "\n", () => process.exit(0));

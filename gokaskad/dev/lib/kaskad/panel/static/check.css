@@ -4,6 +4,9 @@
    отметок (gx-mk--dn / --up). Линия звена — spark.js (KaskadSpark.make, своя отрисовка), SVG — атрибутами (CSP).
    Размеры --cl-w, --cl-h, --ct-row — переменные (через CSSOM можно менять). Подключается после charts.css. */
 
+/* В «Обзоре» вкладки уже в меню. Пока не пришло время сервера, шапка пуста. */
+.kk-ov__diag .gx-diag__head:has(> .gx-diag__tz:empty) { display: none; }
+
 .gx-chk { container: gxchk / inline-size; --ct-row: 30px; --cl-w: 150px; --cl-h: 20px; display: grid; gap: 18px; min-width: 0; align-content: start; }
 
 /* ── шапка: «в целом», когда проверено, повтор, следующая, отметки · справа «Проверить сейчас», «Поделиться» ── */
@@ -77,8 +80,10 @@
 .gx-cl__dot--up { fill: var(--success); }
 .gx-spark.gx-cl--ph, .gx-cl--ph { --cl-w: 100%; --cl-h: 24px; width: 100%; }
 
-/* ── полоса 30 дней: цвет — по событиям, причина словами ── */
-.gx-days { position: relative; display: grid; gap: 10px; padding: 14px 16px 12px; background: var(--card-bg); border: 1px solid var(--card-bd); box-shadow: var(--card-sh); border-radius: var(--r-tile); min-width: 0; }
+/* ── полоса 30 дней: цвет — по событиям, причина словами (не путать с кружками дней недели .gx-days--pick в листе расписания) ── */
+.gx-days:not(.gx-days--pick):not([data-rep]) { position: relative; display: grid; gap: 10px; padding: 14px 16px 12px; background: var(--card-bg); border: 1px solid var(--card-bd); box-shadow: var(--card-sh); border-radius: var(--r-tile); min-width: 0; }
+.gx-days.gx-days--pick, .gx-sched__sheet .gx-days, .gx-days[data-rep] { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); align-items: center; gap: 6px; padding: 0; margin: 0; background: none; border: 0; box-shadow: none; border-radius: 0; min-width: 0; }
+.gx-days.gx-days--pick > .gx-days__d, .gx-sched__sheet .gx-days > .gx-days__d, .gx-days[data-rep] > .gx-days__d { width: 100%; max-width: 42px; height: 38px; min-height: 38px; min-width: 0; padding: 0; justify-self: center; box-sizing: border-box; }
 .gx-days__h { display: flex; align-items: baseline; gap: 6px 16px; flex-wrap: wrap; }
 .gx-days__t { font: 600 var(--fs)/1.25rem var(--font); }
 .gx-days__s { font-size: var(--fs-sm); color: var(--text-2); font-variant-numeric: tabular-nums; }
@@ -90,6 +95,7 @@
 .gx-days__h > .gx-legend i.is-off { background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--border); }
 .gx-days__row { position: relative; display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 4px; }
 .gx-day { position: relative; height: 28px; min-width: 0; padding: 0; border: 0; border-radius: 6px; background: var(--success); cursor: pointer; }
+.gx-day--partial, .gx-daytip__d > i.is-partial, .gx-days__h > .gx-legend i.is-partial { background: var(--success); opacity: .48; }
 .gx-day--warn { background: var(--warning); }
 .gx-day--fail { background: var(--danger); }
 .gx-day--none { background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--border); }
@@ -123,6 +129,18 @@
 .gx-daytip__k { color: var(--text-2); white-space: nowrap; }
 .gx-daytip .gx-nw { white-space: nowrap; }
 .gx-daytip__a { display: flex; gap: 8px; }
+.gx-daytip.is-floating {
+  position: fixed; z-index: 30; inset: 0; margin: auto; border: 0; transform: none;
+  width: min(360px, 100vw - 40px); height: fit-content; max-height: 78vh; max-height: 78dvh;
+  overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+  grid-auto-rows: max-content; padding-block: 0;
+}
+.gx-daytip.is-floating .gx-daytip__d, .gx-daytip.is-floating .gx-daytip__a {
+  position: sticky; z-index: 1; background: var(--surface-raised); padding-block: 12px;
+}
+.gx-daytip.is-floating .gx-daytip__d { top: 0; }
+.gx-daytip.is-floating .gx-daytip__a { bottom: 0; }
+.gx-daytip.is-floating::backdrop { background: rgb(0 0 0 / 20%); }
 
 /* ── телефон: строки звеньев свёрнуты, линия — под строкой во всю ширину ── */
 .gx-mct { display: grid; border-radius: var(--r-tile); background: var(--card-bg); border: 1px solid var(--card-bd); min-width: 0; }
@@ -185,3 +203,29 @@
   .gx-share { grid-template-columns: minmax(0, 1fr); }
   .gx-share__cv { width: 326px; }
 }
+
+/* ── 3-шаговый живой ход проверки сервера («Проверить сейчас») ── */
+.gx-bench-live { display: grid; gap: 12px; min-width: 0; }
+.gx-bench-live__h { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.gx-bench-live__t { margin: 0; font: 600 var(--fs)/1.25rem var(--font-head); color: var(--foreground); }
+.gx-bench-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; min-width: 0; }
+.gx-bench-step { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--r-field); background: var(--tile-bg); border: 1px solid var(--separator); font-size: var(--fs-sm); line-height: 1.2; color: var(--text-3); min-width: 0; }
+.gx-bench-step__n { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--surface-3); color: var(--text-2); font: 600 .72rem/1 var(--mono); }
+.gx-bench-step__l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gx-bench-step.is-cur { border-color: var(--accent); background: var(--accent-soft); color: var(--foreground); font-weight: 500; }
+.gx-bench-step.is-cur .gx-bench-step__n { background: var(--accent); color: var(--accent-foreground); }
+.gx-bench-step.is-done { color: var(--foreground); }
+.gx-bench-step.is-done .gx-bench-step__n { background: var(--success-soft); color: var(--success-text); }
+@media (max-width: 640px) {
+  .gx-bench-steps { grid-template-columns: minmax(0, 1fr); }
+}
+
+.gx-mon { display: grid; gap: 10px; align-content: start; min-width: 0; overflow-wrap: anywhere; }
+.gx-mon__status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.gx-mon__note { margin: 0; color: var(--text-2); font-size: .875rem; line-height: 1.25rem; }
+.gx-mon__events { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.gx-mon__events li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; }
+.gx-mon__events time { font: 500 .8125rem/1.25rem var(--mono); color: var(--text-2); }
+.gx-mon__status .gx-chip { max-width: 100%; min-height: var(--h-chip); height: auto; white-space: normal; line-height: 1.2rem; padding-block: 4px; }
+.gx-mon__raw > summary { cursor: pointer; color: var(--text-2); font-size: .875rem; }
+.gx-mon__raw[open] > * + * { margin-top: 8px; }

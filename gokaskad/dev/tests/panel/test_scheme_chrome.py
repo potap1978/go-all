@@ -108,10 +108,50 @@ class SchemeChromeTest(unittest.TestCase):
         self.assertIn("внутренние: 1 из 3", k["text"])
         self.assertIn("kg-chip--warn", k["cls"])
 
+    def test_many_devices_and_live_switch(self):
+        r = self.r["many"]
+        self.assertEqual((r["total"], r["outside"]), (80, 0))
+        self.assertEqual((r["narrow"], r["wide"]), ("list", "canvas"))
+        self.assertTrue(r["switched"], "canvas still routes through the old inbound")
+        self.assertTrue(r["marked"], "protocol chips and tooltips did not follow the line")
+        self.assertTrue(r["changed"], "list still shows the old inbound")
+        self.assertEqual(r["writes"], 0, "list updated the hidden canvas")
+        self.assertEqual(r["hiddenWrites"], 0, "live events updated a hidden tab")
+        self.assertTrue(r["resumed"], "the first of two hidden live patches was lost")
+        self.assertEqual(r["off"], "выключен для шлюза")
+        self.assertTrue(r["kept"], "late reply replaced the new mount")
+
+    def test_domestic_route_and_failover(self):
+        home, moved, blocked = (self.r["routes"][k] for k in ("domestic", "evicted", "blocked"))
+        self.assertEqual(home["value"], "all_ru_group")
+        for key in ("canvas", "label", "list", "steps"):
+            self.assertIn("Дом", home[key])
+            self.assertNotIn("удалён", home[key])
+        self.assertIn("route:ru_direct:all_ru_group", home["edges"])
+        self.assertIn("rug:" + home["home"], home["nodes"])
+        self.assertIn("Роутер", home["steps"])
+        self.assertEqual(moved["value"], "exit:" + VIENNA)  # the editor keeps the configured exit
+        for key in ("canvas", "list", "steps"):
+            self.assertIn("Хельсинки", moved[key])
+        self.assertIn("route:ru_direct:exit:" + HELSINKI, moved["edges"])
+        self.assertNotIn("exit:" + VIENNA, moved["nodes"])
+        self.assertIn("fail:ru_direct:pool:block", blocked["edges"])
+        self.assertIn("Российские сайты открываются напрямую", blocked["steps"])
+
+    def test_ping_tooltips_name_the_actual_protocol(self):
+        for proto in ("Trojan", "Hysteria2", "VLESS"):
+            titles = [x["title"] for x in self.r["ping"] if proto in x["kind"]]
+            self.assertTrue(titles, proto)
+            for title in titles:
+                self.assertIn(proto, title)
+                if proto != "VLESS":
+                    self.assertNotIn("VLESS", title)
+
     def test_lv10_phone_group_name_whole(self):
         ph = self.r["phone"]
         self.assertGreater(ph["rows"], 0)
         self.assertEqual(ph["cut"], [])
+        self.assertTrue(ph["switched"], "phone summary kept the first issued protocol")
         self.assertEqual(ph["group"], ["AWG 3.1 → Группа «Стриминг»", "L2TP → Группа «Стриминг»"])
 
 

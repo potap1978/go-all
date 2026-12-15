@@ -4,9 +4,10 @@ legacy engine refused, the list with pagination, delete by key with confirmation
 escaping of names, UFW of 2.x forwards."""
 
 import os
+from unittest import mock
 
 from kaskad import state
-from kaskad.bot import aliases, data, monitors
+from kaskad.bot import aliases, data, handlers_fwd, monitors
 from tests.bot.botcase import BotCase
 from tests.bot.fake_tg import OWNER
 from tests.fakes_nft import DEFAULT_BINARIES, F443, F51820, SS_SSHD, World, save_state
@@ -119,6 +120,17 @@ class DialogTest(FwdCase):
         self.assertEqual((f["to"], f["to_port"], f["name"]), ("198.51.100.10", 22, "Custom"))
         self.assertIn("✅ <b>Custom</b>\n<code>tcp 203.0.113.10:2222 → 198.51.100.10:22</code>", self.last_text())
 
+    def test_ipv6_success_uses_the_ipv6_entry_or_an_explicit_family_label(self):
+        from kaskad.gw import v6net
+        dest = "2001:db8::99"
+        reply = {"forward": {"proto": "tcp", "to": dest, "family": 6}}
+        for source, label in ((None, "IPv6, порт 28080"), ("2a01:4f8::1", "[2a01:4f8::1]:28080")):
+            with mock.patch.object(v6net, "out6", return_value=source), \
+                    mock.patch.object(handlers_fwd.kfwd, "add_forward", return_value=reply):
+                self.run_dialog("a_t", dest, "28080", "-", "-")
+            self.assertIn("tcp %s → [2001:db8::99]:28080" % label, self.last_text())
+            self.assertNotIn("203.0.113.10", self.last_text())
+
     def test_bad_input_asks_again(self):
         self.press("a_t")
         self.say("999.1.1.1")
@@ -192,6 +204,23 @@ class ListDeleteTest(FwdCase):
         self.assertIn("<code>203.0.113.10:443 (tcp) → 203.0.113.5:443</code> · 2,0 КБ", text)
         self.assertIn("<b>Вена &lt;script&gt;</b> <code>203.0.113.5</code> Austria | A1\n  <i>заметка &amp; ещё</i>", text)
         self.assertIn("<code>203.0.113.10:51820 (udp) → 198.51.100.7:51820</code>\n  <code>198.51.100.7</code>", text)
+
+    def test_mixed_list_uses_each_family_and_never_assumes_an_ipv4_entry_for_ipv6(self):
+        from kaskad.gw import addresses
+        row6 = {"proto": "tcp", "port": 28080, "to": "2001:db8::99", "to_port": 80, "family": 6}
+        save_state([F443, row6])
+        self.press("lr")
+        self.assertIn("203.0.113.10:443 (tcp) → 203.0.113.5:443", self.last_text())
+        self.assertIn("IPv6, порт 28080 (tcp) → [2001:db8::99]:80", self.last_text())
+        self.assertNotIn("203.0.113.10:28080", self.last_text())
+        addresses.save_cache({"addrs": [], "route6": {"src": "2a01:4f8::1"},
+                              "addresses6": [{"ip": "2a01:4f8::1", "route_ok6": True}]})
+        self.press("lr")
+        self.assertIn("[2a01:4f8::1]:28080 (tcp) → [2001:db8::99]:80", self.last_text())
+        self.assertIn("203.0.113.10:443 (tcp) → 203.0.113.5:443", self.last_text())
+        save_state([row6])
+        self.press("lr")
+        self.assertNotIn("203.0.113.10", self.last_text())
 
     def test_delete_by_key_with_confirmation(self):
         monitors.write("203.0.113.5", 60, 100, 300)

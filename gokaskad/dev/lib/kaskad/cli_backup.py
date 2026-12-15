@@ -55,9 +55,13 @@ def _password(twice=False, stdin_free=True):
         if twice and getpass.getpass(tr("cli_backup.prompt.again")) != pw:
             raise KaskadError(tr("cli_backup.err.mismatch"), code=errors.USAGE)
         return pw
-    if sys.stdin is None:
+    try:
+        line = sys.stdin.readline() if sys.stdin is not None else ""
+    except (OSError, ValueError, EOFError):
+        line = ""
+    if not line:
         raise KaskadError(tr("cli_backup.err.no_stdin", env=backup.PASS_ENV), code=errors.USAGE)
-    return (sys.stdin.readline() or "").rstrip("\r\n")
+    return line.rstrip("\r\n")
 
 
 def _say(text):
@@ -75,7 +79,7 @@ def _summary_lines(summary):
 
 def cmd_export(args):
     parts = _parts(args)
-    pw = _password(twice=True)
+    pw = "" if args.no_password else backup.check_password(_password(twice=True))
     path = None
     if args.save:
         d = os.path.join(paths.backups(), "exports")
@@ -84,7 +88,10 @@ def cmd_export(args):
         path = d
     elif not args.stdout:
         path = args.file or paths.P("/root")
-    res = backup.export(_r(), pw, parts, path=path)
+    res = backup.export(_r(), pw, parts, path=path,
+                        include_metrics=not getattr(args, "no_metrics", False),
+                        include_ai_memory=not getattr(args, "no_ai_memory", False),
+                        include_ai=not args.no_ai, include_api_tokens=not args.no_api_tokens)
     pw = None
     text = res.pop("text")
     if args.stdout:
@@ -115,18 +122,20 @@ def _read_file(arg):
 
 def cmd_import(args):
     text, stdin_free = _read_file(args.file)
-    pw = _password(stdin_free=stdin_free)
+    plain = text.startswith(backup.MAGICS) and backup.header_of(text)[0].get("cipher") == "none"
+    pw = "" if plain else _password(stdin_free=stdin_free)
     runner = _r()
     doc = backup.unseal(runner, text, pw)
     text = pw = None
     parts = backup._parts(args.parts) if args.parts else None
     if not args.yes:
-        pv = backup.preview(runner, doc, parts, agents=args.agents)
+        pv = backup.preview(runner, doc, parts, agents=args.agents, restore_certs=args.restore_certs)
         emit(args, {"ok": pv["ok"], "applied": False, "preview": pv},
              [tr("cli_backup.preview.head", created=fmt_datetime(pv["created"]) or "—", version=pv["version"] or "—")] + pv["text"] +
              [tr("cli_backup.preview.apply")])
         return errors.OK if pv["ok"] else errors.CONFLICT
-    res = backup.apply(runner, doc, parts, say=_say, agents=args.agents)   # ход — в stderr и с --json (меню показывает его)
+    res = backup.apply(runner, doc, parts, say=_say, agents=args.agents,
+                       restore_certs=bool(getattr(args, "restore_certs", False)))   # ход — в stderr и с --json (меню показывает его)
     emit(args, dict(res, applied=True), res["text"])
     return errors.OK
 
@@ -164,12 +173,18 @@ def register(subparsers):
     g.add_argument("--stdout", action="store_true", help=tr("cli_backup.help.stdout"))
     pe.add_argument("--parts", default=None, help=tr("cli_backup.help.parts", parts=",".join(backup.PARTS)))
     pe.add_argument("--without", default=None, help=tr("cli_backup.help.without"))
+    pe.add_argument("--no-metrics", action="store_true", help=tr("backup.help.no_metrics"))
+    pe.add_argument("--no-ai-memory", action="store_true", help=tr("backup.help.no_ai_memory"))
+    pe.add_argument("--no-password", action="store_true", help=tr("backup.help.no_password"))
+    pe.add_argument("--no-ai", action="store_true", help=tr("backup.help.no_ai"))
+    pe.add_argument("--no-api-tokens", action="store_true", help=tr("backup.help.no_api_tokens"))
     pe.set_defaults(func=cmd_export)
     pi = add_json_flag(sub.add_parser("import", help=tr("cli_backup.help.import")))
     pi.add_argument("file", help=tr("cli_backup.help.import_file"))
     pi.add_argument("--parts", default=None, help=tr("cli_backup.help.import_parts"))
     pi.add_argument("--yes", action="store_true", help=tr("cli_backup.help.import_yes"))
     pi.add_argument("--agents", action="store_true", help=tr("cli_backup.help.import_agents"))   # SEC-3372 З-3
+    pi.add_argument("--restore-certs", action="store_true", help=tr("backup.help.restore_certs"))
     pi.set_defaults(func=cmd_import)
     pu = add_json_flag(sub.add_parser("undo", help=tr("cli_backup.help.undo")))
     pu.add_argument("--yes", action="store_true")

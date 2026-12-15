@@ -321,6 +321,31 @@ class ScoreTest(ScoreCase):
 
 
 class DayTest(ScoreCase):
+    def test_monitor_events_and_windows(self):
+        day = tz.day(self.now - DAY)
+        start, _ = HS.day_span(day)
+        w = metrics.open_writer()
+        try:
+            with w.conn:
+                w.conn.execute("INSERT INTO host_h1(ts,n,level,warn_min,alarm_min) VALUES (?,?,1,11,11)", (start, 60))
+                w.conn.executemany("INSERT INTO host_m10(ts,n,warn_min) VALUES (?,10,?)", [(start, 7), (start + 600, 4)])
+                w.conn.execute("INSERT INTO host_m1(ts,n,warn_min) VALUES (?,1,1)", (start,))
+            w.add_event(start + 50, "gw_host.event.raise", args={"check": "psi_cpu", "level": "warn",
+                        "find": {"key": "gw_host.find.psi_cpu.warn", "args": {"pct": 28}}})
+            w.add_event(start + 960, "gw_host.event.clear", args={"check": "psi_cpu", "level": "ok",
+                        "what": {"key": "gw_host.check.psi_cpu"}})
+            w.add_event(start + 970, "gw_host.event.raise", args={"check": "loss", "find": {"key": "other"}})
+        finally:
+            w.close()
+        doc = self.ok("GET", "/api/host/day/" + day)
+        self.assertEqual(doc["color"], "yellow")
+        m = doc["monitor"]
+        self.assertEqual(m["step_min"], 10)
+        self.assertEqual(m["windows"], [{"from": "00:00", "to": "00:20", "min": 11}])
+        self.assertEqual([(e["at"], e["kind"]) for e in m["events"]], [("00:00", "raise"), ("00:16", "clear")])
+        self.assertIn("28%", m["events"][0]["text"])
+        self.assertEqual(m["events"][0]["label"], "Ожидание процессора")
+
     def test_a_day_without_data(self):
         doc = self.ok("GET", "/api/host/day/" + tz.day(self.now - 2 * DAY))
         self.assertEqual(doc["color"], "grey")
@@ -490,6 +515,26 @@ class UiCTest(ScoreCase):
         self.assertEqual(len(days), 30)
         self.assertTrue(all(d["m"] == dict.fromkeys(HS.DAY_M, None) for d in days))
         self.assertEqual(len(days[-1]["checks"]) + len(days[-2]["checks"]), 1)
+
+    def test_partial_full_and_warning_only(self):
+        self.probes(hours=72)
+        day = tz.day(self.now - DAY)
+        start, _ = HS.day_span(day)
+        self.check(DAY, dict(S4, net_up={"v": None, "ok": False, "why": "no_target"}), status="partial")
+        def result():
+            return next(d for d in self.doc()["days"] if d["day"] == day)
+        d = result()
+        self.assertEqual((d["color"], d["partial"], d["incomplete"], d["full"]), ("green", False, True, False))
+        self.assertTrue(d["checks"][0]["why_text"])
+        w = metrics.open_writer()
+        try:
+            for level, color in [(1, "yellow"), (2, "red")]:
+                with w.conn:
+                    w.conn.execute("UPDATE host_h1 SET level=?, alarm_min=11, warn_min=18 WHERE ts=?",
+                                   (level, start + 3600))
+                self.assertEqual(result()["color"], color)
+        finally:
+            w.close()
 
     def test_days_checks(self):
         """The checks of the day of the node, oldest first, the last 8; down/up — net_down/net_up (null — failed or

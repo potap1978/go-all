@@ -77,10 +77,26 @@ def fresh(r, now=None):
     return end is not None and now - end <= MAX_AGE
 
 
+# Report the cause of missing measurements, not a dependent symptom (no_upload).
+# Only codes with argument-free translations may be copied from a stored check to a notification.
+PARTIAL_WHY = ("no_target", "no_upload_ru", "no_iperf3", "points_busy", "time", "no_pkgs", "no_openssl",
+               "no_answer", "no_resolver", "dns_failed", "disk_space", "disk_full", "disk_fs", "tool_failed",
+               "partial_series", "cap_early", "reconnect", "no_tcp_info", "upload_off", "probes_off", "excluded",
+               "no_upload")
+
+
+def partial_why(tests):
+    rows = [t for t in tests or () if isinstance(t, dict) and t.get("why") in PARTIAL_WHY]
+    if not rows:
+        return None
+    return min(rows, key=lambda t: PARTIAL_WHY.index(t["why"]))["why"]
+
+
 def args_of(r):
     """The args of the event of a check: {ts, id, mode, by, status, why} (``rel_total`` — ``with_rel``)."""
     return {"ts": r.get("ts"), "id": r.get("id"), "mode": r.get("mode"), "by": r.get("by"),
-            "status": r.get("status"), "why": r.get("why")}
+            "status": r.get("status"), "why": r.get("why") or (
+                partial_why(r.get("tests")) if r.get("status") == "partial" else None)}
 
 
 def with_rel(a):

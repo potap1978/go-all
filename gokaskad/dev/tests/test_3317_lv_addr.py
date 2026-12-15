@@ -285,7 +285,7 @@ o.changes = ed.changes();
 console.log(JSON.stringify(o));
 """)
         self.assertEqual(out["vals"], ["main", "n:2", "n:9"])                       # повтор пары — нет (как subrecipe.read)
-        self.assertEqual(out["opts"], ["Как выдача пользователя", "Адрес для клиентов", "Адрес 1", "Адрес 2", "Адрес 4 · IPv6", "Все адреса", "IPv6"])
+        self.assertEqual(out["opts"], ["Как выдача пользователя", "Адрес для клиентов", "Домен", "IP-адрес", "Адрес 1", "Адрес 2", "Адрес 4 · IPv6", "Все адреса", "IPv6"])
         self.assertIn("адрес «n:9» — нет", out["gone"])                            # значение строки остаётся в выборе
         self.assertFalse(out["head"])
         self.assertEqual(out["aria"][:2], ["Убрать строку «VLESS»", "Убрать строку «VLESS · адрес 2»"])

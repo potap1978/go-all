@@ -51,6 +51,7 @@ class FakeNginx(object):
 class FrontCase(SiteFakes, VlessCase):
     def setUp(self):
         super().setUp()
+        self.fake_xray_ownership()
         self.site_fakes()
         self.nginx = FakeNginx()
         self.w.runner.binaries.add("nginx")
@@ -145,6 +146,8 @@ class SiteModeSwitchesVlessTest(FrontCase):
         with open(key, "rb") as f, open(os.path.join(paths.P("/etc/kaskad/site/tls/current"), "privkey.pem"),
                                          "rb") as g:
             self.assertEqual(f.read(), g.read())
+        for path in (chain, key, vin.tls_dir(), front.sock_dir()):
+            self.assertIn(path, self.xray_chowns)
         self.assertEqual(os.stat(key).st_mode & 0o777, 0o640)
         self.assertEqual(os.stat(vin.tls_dir()).st_mode & 0o777, 0o750)
         # nginx: behind xray — the socket with the PROXY protocol, no TCP 443, no TLS of its own
@@ -170,7 +173,7 @@ class SiteModeSwitchesVlessTest(FrontCase):
         self.assertEqual((u.username, u.hostname, u.port), (uid, DOMAIN, 443))
         # a new inbound (3.3.7.18, решение владельца 06.11): ALPN h2 + http/1.1 in the link, as on the server
         self.assertEqual((q["security"], q["sni"], q["alpn"], q["flow"], q["fp"]),
-                         ("tls", DOMAIN, "h2,http/1.1", "xtls-rprx-vision", "chrome"))
+                         ("tls", DOMAIN, "h2,http/1.1", "xtls-rprx-vision", "safari"))
         self.assertNotIn("pbk", q)
         self.assertNotIn("sid", q)
         self.assertIn("VLESS TLS", doc["items"][0]["title"])
@@ -186,8 +189,8 @@ class SiteModeSwitchesVlessTest(FrontCase):
         # the renewal of the certificate: a new copy for xray, which re-reads it itself — no restart
         self.put_live("le2")
         consumers.cert_installed(self.w.runner)
-        with open(chain) as f:
-            self.assertEqual(f.read(), open(os.path.join(FIX, "le2.pem")).read())
+        with open(chain) as f, open(os.path.join(FIX, "le2.pem")) as expected:
+            self.assertEqual(f.read(), expected.read())
         self.assertEqual(self.xray_restarts(), restarts)
 
         # the site off: Reality again, on 443 (nginx left it), the cover by the country; nginx no longer behind
@@ -325,7 +328,8 @@ class SiteModeSwitchesVlessTest(FrontCase):
         got = consumers.reload(self.w.runner, state.load())
         self.assertIn({"name": "vless", "action": "restart"}, got)
         self.assertEqual(self.xray_restarts(), restarts + 1)
-        self.assertEqual(open(chain).read(), new_chain)
+        with open(chain) as f:
+            self.assertEqual(f.read(), new_chain)
 
     def test_ipv4_inside_ipv6_is_blocked_for_clients(self):
         """[::ffff:127.0.0.1]:10854 — the API of xray: xray unmaps an IPv4-mapped destination before routing, so

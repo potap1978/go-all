@@ -25,7 +25,7 @@ class ActWorld(S1World):
         self.addCleanup(p.stop)
         self.did = self.dev()["id"]
 
-    def fake_sessions(self, st, runner, stats=None):
+    def fake_sessions(self, st, runner, stats=None, collect_ips=True):
         return [{"kind": "wg", "device": d, "ip": "10.77.1.%d" % (10 + i), "since": int(self.now) - 60,
                  "rx": self.ctr.setdefault(d, [10 ** 9, 10 ** 9])[0], "tx": self.ctr[d][1]}
                 for i, d in enumerate(sorted(self.online))]

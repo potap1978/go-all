@@ -10,7 +10,7 @@
  "gw_layouts.cls.wg": "WireGuard",
  "gw_layouts.desc.by-node": "Each exit node is a level of its own, in order.",
  "gw_layouts.desc.even": "Devices spread evenly across the exits: IPv6, then IPv4.",
- "gw_layouts.desc.speed": "Every exit on one level, by the best response.",
+ "gw_layouts.desc.speed": "All exits share one level. K3 compares TCP when all exits have measurements.",
  "gw_layouts.desc.stealth": "The protocols that are hardest to recognise go first.",
  "gw_layouts.desc.v4-only": "One level: every IPv4 exit; IPv6 ones stay out of the levels.",
  "gw_layouts.desc.v6-first": "Two levels: every IPv6 exit first, then every IPv4 one.",

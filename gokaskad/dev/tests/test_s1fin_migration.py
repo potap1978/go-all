@@ -48,6 +48,7 @@ _TMP = {}
 def tearDownModule():
     if _TMP.get("dir"):
         shutil.rmtree(_TMP["dir"], ignore_errors=True)
+    _TMP.clear()  # load_tests may run this module again in the same process
 
 
 def _tmp():
@@ -67,10 +68,10 @@ def tree():
         raise unittest.SkipTest("no git")
     if ok.returncode != 0:
         raise unittest.SkipTest("no commit %s" % REV)
-    os.makedirs(d + ".part")
     arc = subprocess.run(["git", "-C", REPO, "archive", REV, "lib", "tests", "install.sh"], capture_output=True, timeout=120)
     if arc.returncode != 0:
         raise unittest.SkipTest("git archive %s: %s" % (REV, arc.stderr[-300:]))
+    os.makedirs(d + ".part")
     subprocess.run(["tar", "-x", "-C", d + ".part"], input=arc.stdout, check=True, timeout=120)
     for rel in COPIED:
         shutil.copyfile(os.path.join(REPO, rel), os.path.join(d + ".part", rel))
@@ -162,6 +163,7 @@ class SnapshotTest(_UndoCase):
 
 class LiveTest(_LiveWorld):
     def test_forward_and_back(self):
+        self.addCleanup(collect.MEM.reset)
         io = made()
         facts = get("live.json", io)
         load_root("live-root", io)

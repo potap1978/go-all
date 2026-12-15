@@ -40,7 +40,7 @@ import re
 import time
 
 from .. import paths, state, util
-from ..errors import CONFLICT, ERROR, USAGE, KaskadError
+from ..errors import CONFLICT, ERROR, USAGE, KaskadError, LockedError
 from ..i18n import tr, trn
 from . import cfg, exits, model, policy as P, rev as R
 
@@ -305,15 +305,16 @@ def _states(st, base, snap, now):
 
 
 def _decide(st, pool, subs, snap, pins_doc, now, node=None, health=None):
-    """The decision of ``assign`` on the files (``node`` — {} or F14 ``{"regroup": {gid}}``; ``health`` — the windows
-    of the snapshot for the methods by response, F14; none — «even» as the moves of a change always counted)."""
+    """The decision of ``assign`` on the files, with the same current TCP samples as the collector."""
     from . import assign, collect
     pol = P.load(st, pool, subs)
     dec = exits.decision(st, snap=snap, pool_exits=pool, policy=pol, pins_doc=pins_doc)
     states = _states(st, dec["states"], snap, now)
     devs = collect.devices_by_group(st, pol, states)
     try:
-        metrics = collect._metrics_of(st, health or {}, pool)
+        connections = collect._connection_counts(pol, now)
+        metrics = collect._metrics_of(st, _snap_health(snap) if health is None else health, pool, pins_doc, connections, now)
+        node = dict(node or {}, connections=connections)
     except Exception:                                   # noqa: BLE001 — «even» needs none
         metrics = {}
     return assign.assign(devs, states, pol, pins_doc, metrics, node or {}, now)
@@ -672,7 +673,9 @@ def view(st=None, lang=None):
     if _no_before(st):
         out["hint_seen"] = True             # новому узлу «как раньше» нет: первый enable даст «Стандарт» — плашки нет
     from . import layouts
-    return {"ok": True, "rev": rev, "policy": out, "presets": presets, "forecast": forecast(doc, pool),
+    ru_presets = dict((p, P.preset_fields(p, "ru")) for p in P.RU_PRESETS)
+    return {"ok": True, "rev": rev, "policy": out, "presets": presets, "ru_presets": ru_presets,
+            "forecast": forecast(doc, pool),
             "layouts_builtin": layouts.builtins(lang), "layouts_max": layouts.MAX_LAYOUTS}
 
 
@@ -716,7 +719,7 @@ def groups(st=None, lang=None):
             # ``method`` kept for the way back; «по соединениям» of «main» — neither acts (``per_connection``)
             "per_connection": bool(g.get("per_connection")) and gid == P.MAIN,
             "tiers": [{"id": t.get("id"), "label": P.tier_label(g, i, lang), "exits": list(t.get("exits") or []),
-                       "method": t.get("method") if t.get("method") in P.METHODS else "even",
+                       "method": t.get("method") if t.get("method") in P.ALL_METHODS else "even",
                        "order": "manual" if t.get("order") == "manual" else "auto"}
                       for i, t in enumerate(tiers)],
             "active_tier": at if ti is not None else None,
@@ -882,12 +885,14 @@ def reset(runner, preset=None, group=None, want_rev=None, dry=False, want_moves=
         doc = _base_w(st, pool)
         g = P.group(doc, gid)
         role = g.get("role", "abroad")
-        if preset not in P.PRESETS.get(role, ()) or preset == P.CUSTOM:
-            raise bad_field("preset", tr("gw_policy_ops.preset_bad", value=preset,
-                                         list=", ".join(p for p in P.PRESETS.get(role, ()) if p != P.CUSTOM)))
+        allowed = tuple(p for p in P.PRESETS.get(role, ()) if p != P.CUSTOM)
+        if role == "ru":
+            allowed = allowed + tuple(p for p in ("standard", "eco", "economy", "strict") if p not in allowed)
+        if preset not in allowed:
+            raise bad_field("preset", tr("gw_policy_ops.preset_bad", value=preset, list=", ".join(allowed)))
         P.apply_preset(g, preset)
         _new, warnings = _save(st, doc, P.stored(st), pool)
-        return {"group": gid, "preset": preset, "warnings": warnings}
+        return {"group": gid, "preset": P.preset_of(g), "warnings": warnings}
     return run(runner, mutate, None, dry, check=False, what="reset %s %s" % (gid, preset), want_moves=want_moves)
 
 
@@ -1029,13 +1034,14 @@ def _regroup_frozen(grp):
 
 
 def _snap_health(snap):
-    """{eid: {"samples", "norm_rtt"}} of the snapshot and its window (/run) — what ``collect._metrics_of`` reads for the
+    """{eid: {"samples", "tcp", "norm_tcp", "tcp_target"}} of the snapshot and its window (/run) — what ``collect._metrics_of`` reads for the
     methods by response; the speed is not kept there (the preview is approximate, §1 решение 4)."""
     out = {}
     for eid, rec in ((snap or {}).get("exits") or {}).items():
         if isinstance(rec, dict):
             w = rec.get("h_win") if isinstance(rec.get("h_win"), dict) else {}
-            out[eid] = {"samples": w.get("samples") or [], "norm_rtt": rec.get("norm_rtt") or []}
+            out[eid] = {"samples": w.get("samples") or [], "tcp": w.get("tcp") or {},
+                        "norm_tcp": rec.get("norm_tcp") or [], "tcp_target": rec.get("tcp_target")}
     return out
 
 
@@ -1678,6 +1684,8 @@ def _role_target(eid, group, confirm_role, want_rev):
     its line (None — the same role, an unknown group or exit: ``change`` says why). Another role without
     ``confirm_role`` — 409 ``confirm_role``. ``rev`` and «gone» are checked here first (a short transaction): the move of
     the line changes the pool, so the later write does not compare ``rev`` again."""
+    if group is None:
+        return None
     from . import ops
     with state.transaction() as st0:
         find_exit(st0, eid, want_rev)
@@ -1692,21 +1700,50 @@ def _role_target(eid, group, confirm_role, want_rev):
     return t.get("role", "abroad")
 
 
-def exit_move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, dry=False, want_moves=None,
+def _resolve_target_tier(tiers, tier):
+    """Resolve destination tier inside a group for ``exit_move`` (#137511): exact tier id (``t2``),
+    1-based tier index (``2`` or ``"2"``), or ``"new"`` (creates a new tier up to ``P.MAX_TIERS``). -> tier dict."""
+    if tier == "new":
+        if len(tiers) >= P.MAX_TIERS:
+            raise bad_field("tier")
+        ids = set(x.get("id") for x in tiers if isinstance(x, dict))
+        n = len(tiers) + 1
+        while "t%d" % n in ids:
+            n += 1
+        dst = P.default_tier("t%d" % n)
+        tiers.append(dst)
+        return dst
+    if isinstance(tier, int) and not isinstance(tier, bool):
+        if 1 <= tier <= len(tiers) and isinstance(tiers[tier - 1], dict):
+            return tiers[tier - 1]
+        raise bad_field("tier")
+    if isinstance(tier, str):
+        dst = next((x for x in tiers if isinstance(x, dict) and x.get("id") == tier), None)
+        if dst is not None:
+            return dst
+        if tier.isdigit():
+            idx = int(tier) - 1
+            if 0 <= idx < len(tiers) and isinstance(tiers[idx], dict):
+                return tiers[idx]
+    raise bad_field("tier")
+
+
+def exit_move(runner, eid, group=None, tier=None, confirm_role=False, want_rev=None, dry=False, want_moves=None,
               direct_ok=False):
     """«Перенести в группу» / «Добавить выход» (§7.9 ``/move``): out of its tier into ``tier`` of ``group`` (none —
-    the ``new_exits_tier`` of the group). Another role — 409 without ``confirm_role`` (T15). -> {ok, rev, moves,
-    warnings}. A change of role (T15 Q4, SPEC-groups §2.2): the line moves between upstream.txt and upstream-ru.txt as
-    it is — the id of the exit stays (``ops.exit_role_move``) — then the exit goes into ``group`` and its state, windows,
-    expected country and old pins are reset (``ops.role_reset``); ``dry`` moves nothing. Atomic (REV-s1-q4 С2,
-    SEC-s1-q4 З-1): the group, the tier and the check of the policy (``_save``) run dry BEFORE the line moves; the
-    write of the policy failed after the move — the line goes back (the error of the write is told; the key is where
-    it was), the way back failed too — an honest error. Into a group that goes «напрямую» when its exits fail: the
-    devices on this exit go past the exits — only with ``direct_ok`` (``run``; REV-direct-consent-all С2; another role
-    — asked by the dry run before the line moves too)."""
+    the ``new_exits_tier`` of the group; ``group=None`` with ``tier`` moves between tiers within the exit's current
+    group, #137511; ``tier="new"`` creates a new tier in the group). Another role — 409 without ``confirm_role`` (T15).
+    -> {ok, rev, moves, warnings}. A change of role (T15 Q4, SPEC-groups §2.2): the line moves between upstream.txt and
+    upstream-ru.txt as it is — the id of the exit stays (``ops.exit_role_move``) — then the exit goes into ``group``
+    and its state, windows, expected country and old pins are reset (``ops.role_reset``); ``dry`` moves nothing. Atomic
+    (REV-s1-q4 С2, SEC-s1-q4 З-1): the group, the tier and the check of the policy (``_save``) run dry BEFORE the line
+    moves; the write of the policy failed after the move — the line goes back (the error of the write is told; the key
+    is where it was), the way back failed too — an honest error. Into a group that goes «напрямую» when its exits fail:
+    the devices on this exit go past the exits — only with ``direct_ok`` (``run``; REV-direct-consent-all С2; another
+    role — asked by the dry run before the line moves too)."""
     from . import ops
     to_role = _role_target(eid, group, confirm_role, want_rev)
-    what = "exit %s move %s" % (eid, group)
+    what = "exit %s move %s" % (eid, group or ("tier:%s" % tier))
     moved = None
 
     def change(st):
@@ -1717,46 +1754,52 @@ def exit_move(runner, eid, group, tier=None, confirm_role=False, want_rev=None, 
         if to_role is not None:                         # dry: the exit as it will be (its file, so its role)
             pool = [dict(e, role=to_role) if e.get("id") == eid else e for e in pool]
         doc = _base_w(st, pool)
-        t = P.group(doc, group)
+        src, src_ti = P.tier_of(doc, eid)
+        target_gid = group if group is not None else (src.get("id") if isinstance(src, dict) else None)
+        t = P.group(doc, target_gid)
         if t is None:
-            raise bad_field("group", tr("gw_policy_ops.group_target", field="group", value=group))
-        src = P.group_of(doc, eid)
+            raise bad_field("group", tr("gw_policy_ops.group_target", field="group", value=target_gid))
         # into a Russian group — their people go to «блок» (the compile of this write); the dry run, the answer and
         # the 409 list them (``block``, when any)
         block = pre_block if t.get("role") == "ru" else []
         if src is not None and src.get("role", "abroad") != t.get("role", "abroad") and not confirm_role:
-            raise _refuse("confirm_role", 409, CONFLICT, dict({"exit": eid, "from": src.get("id"), "to": group},
+            raise _refuse("confirm_role", 409, CONFLICT, dict({"exit": eid, "from": src.get("id"), "to": target_gid},
                                                               **({"block": block} if block else {})))
         from . import layouts
-        for g in doc.get("groups") or []:
-            for x in (g.get("tiers") or []) if isinstance(g, dict) else []:
-                if isinstance(x, dict) and eid in (x.get("exits") or []):
-                    x["exits"] = [e for e in x["exits"] if e != eid]
-                    (x.get("weights") or {}).pop(eid, None)
-                    if g is not t:
-                        layouts.collapse(g)             # 3.3.7.21: a level of its template left empty goes
-        layouts.forget_out(doc, [eid])                  # moved by hand: no template keeps it out any more
         tiers = t.get("tiers") or []
         if not tiers:
             tiers = t["tiers"] = [P.default_tier("t1")]
-        if tier:
-            dst = next((x for x in tiers if isinstance(x, dict) and x.get("id") == tier), None)
-            if dst is None:
-                raise bad_field("tier")
-            if layouts.has_template(t):
-                t["layout"] = layouts.without_template(t["layout"])    # a level chosen by hand: «Своя расстановка»
-            dst.setdefault("exits", []).append(eid)
+        same_tier = False
+        if tier is not None and tier != "":
+            dst_pre = None if tier == "new" else _resolve_target_tier(tiers, tier)
+            same_tier = (src is t and src_ti is not None and dst_pre is tiers[src_ti])
+        if not same_tier:
+            for g in doc.get("groups") or []:
+                for x in (g.get("tiers") or []) if isinstance(g, dict) else []:
+                    if isinstance(x, dict) and eid in (x.get("exits") or []):
+                        x["exits"] = [e for e in x["exits"] if e != eid]
+                        (x.get("weights") or {}).pop(eid, None)
+                        if g is not t:
+                            layouts.collapse(g)             # 3.3.7.21: a level of its template left empty goes
+            layouts.forget_out(doc, [eid])                  # moved by hand: no template keeps it out any more
+            if tier is not None and tier != "":
+                dst = _resolve_target_tier(tiers, tier)
+                if layouts.has_template(t):
+                    t["layout"] = layouts.without_template(t["layout"])    # a level chosen by hand: «Своя расстановка»
+                dst.setdefault("exits", []).append(eid)
+            else:
+                # new_exits_tier; a Russian group — a tier of its own (§6.6); a group with a template — the level of its
+                # rule (3.3.7.21); the template leaves it out — moved by hand, so the template gives way («Своя
+                # расстановка») and the exit goes by new_exits_tier
+                dst = P.place_in(doc, t, eid, layouts.Facts())
+                if dst == "out":
+                    layouts.forget_out(doc, [eid])
+                    t["layout"] = layouts.without_template(t["layout"])
+                    dst = P.place_in(doc, t, eid)
         else:
-            # new_exits_tier; a Russian group — a tier of its own (§6.6); a group with a template — the level of its
-            # rule (3.3.7.21); the template leaves it out — moved by hand, so the template gives way («Своя
-            # расстановка») and the exit goes by new_exits_tier
-            dst = P.place_in(doc, t, eid, layouts.Facts())
-            if dst == "out":
-                layouts.forget_out(doc, [eid])
-                t["layout"] = layouts.without_template(t["layout"])
-                dst = P.place_in(doc, t, eid)
+            dst = tiers[src_ti]
         _new, warnings = _save(st, doc, P.stored(st), pool)
-        out = {"group": group, "tier": dst.get("id"), "warnings": warnings}
+        out = {"group": target_gid, "tier": dst.get("id"), "warnings": warnings}
         if block:                                       # the key only when somebody goes to «блок» (CONTRACT §4)
             out["block"] = block
         if moved:                                       # the files of the reset — after the save (REV-s1-q4-2 З-1)
@@ -1832,16 +1875,322 @@ def _quota_body(q):
 _KEEP = object()
 
 
+def exit_mute_notify(runner, eid, mute, want_rev=None, dry=False):
+    """Per-exit push notification mute toggle (q27): stores ``mute_notify`` in ``exit_policy.exit_prefs``.
+    Suppresses bot push alerts for this exit while keeping live status and logs intact. -> {ok, id, mute_notify, rev}."""
+    if not isinstance(mute, bool):
+        raise bad_field("mute_notify")
+
+    def change(st):
+        pool = pool_rows()
+        doc = _base_w(st, pool)
+        P.set_exit_mute_notify(doc, eid, mute)
+        _new, warnings = _save(st, doc, P.stored(st), pool)
+        return {"id": eid, "mute_notify": mute, "warnings": warnings}
+    return _exit_run(runner, eid, change, want_rev, dry, "exit %s mute %s" % (eid, "on" if mute else "off"))
+
+
+def _remap_routes(st, old_eid, new_eid, pool=None):
+    """Remap ``exit:<old_eid>`` -> ``exit:<new_eid>`` across sources (ugroups/templates), users, devices,
+    and default route via the official setters (SPEC F2 ``GuardTest`` compliant)."""
+    if not old_eid or not new_eid or old_eid == new_eid:
+        return 0
+    old_via, new_via = "exit:" + old_eid, "exit:" + new_eid
+    n = cfg.retarget_route(st, old_via, new_via)
+    gw = model.gw(st)
+    # Keep disabled and custom rules as well as built-ins. A normalized view
+    # omits some stored items and may introduce synthetic default entries.
+    rules = gw.get("rules_priority")
+    if isinstance(rules, dict) and isinstance(rules.get("items"), list):
+        for item in rules["items"]:
+            if isinstance(item, dict) and item.get("action") == old_via:
+                item["action"] = new_via
+                n += 1
+    for bucket in ("users", "devices"):
+        for obj in gw.get(bucket) or ():
+            if not isinstance(obj, dict):
+                continue
+            r = obj.get("route")
+            if isinstance(r, dict) and r.get("via") == old_via:
+                model.set_route(obj, new_via, r.get("fail"), st=st, pool=pool)
+                n += 1
+    dr = (gw.get("routes") or {}).get("default")
+    if isinstance(dr, dict) and dr.get("via") == old_via:
+        model.set_default_route(st, new_via, dr.get("fail"), pool=pool)
+        n += 1
+    return n
+
+
+def _remap_pins_file(old_eid, new_eid, role="abroad"):
+    """Remap ``old_eid`` -> ``new_eid`` in pins.json across all groups and ``gw_all`` (q19)."""
+    if not old_eid or not new_eid or old_eid == new_eid:
+        return False
+    from . import pins as PN
+    try:
+        doc = PN.read()
+    except (OSError, ValueError):
+        return False
+    changed = False
+    for gp in (doc.get("groups") or {}).values():
+        if not isinstance(gp, dict):
+            continue
+        for p in (gp.get("pins") or {}).values():
+            if isinstance(p, dict) and p.get("exit") == old_eid:
+                p["exit"] = new_eid
+                changed = True
+    old_tag = exits.tag(old_eid, role)
+    if doc.get("gw_all") == old_tag:
+        doc["gw_all"] = exits.tag(new_eid, role)
+        changed = True
+    if changed:
+        PN.Store().save(doc, force=True)
+    return changed
+
+
+def _remap_snapshot_file(old_eid, new_eid, fallback_rec=None):
+    """Carry persisted snapshot record ``old_eid`` -> ``new_eid`` in exits.json smoothly (q19 + #121586)."""
+    if not old_eid or not new_eid or old_eid == new_eid:
+        return False
+    try:
+        snap = exits.load_snapshot()
+    except (OSError, ValueError):
+        return False
+    ex = snap.get("exits")
+    if not isinstance(ex, dict):
+        return False
+    src = ex.pop(old_eid, None)
+    if src is None:
+        if not isinstance(fallback_rec, dict):
+            return False
+        src = fallback_rec
+    rec = copy.deepcopy(src)
+    rec.pop("last_try", None)
+    rec.pop("try_seen", None)
+    rec.pop("try_mono", None)
+    rec.pop("unknown_since", None)
+    ex[new_eid] = rec
+    if isinstance(snap.get("pool"), list):
+        snap["pool"] = [new_eid if x == old_eid else x for x in snap["pool"]]
+    exits.save_snapshot(snap, state=True)
+    return True
+
+
+def _extract_edit_line(raw_key, parser):
+    """Extract and validate a single pool key line from ``raw_key`` (link, vpn://, or AWG .conf) for ``exit_edit`` (q19)."""
+    text = str(raw_key or "").strip()
+    if not text or exits.is_subscription(text):
+        raise bad_field("raw_key", tr("gw_policy_ops.edit_bad_key"))
+    if parser is not None and callable(getattr(parser, "extract", None)):
+        try:
+            with exits._quiet():
+                got = parser.extract(text) or []
+        except Exception:
+            got = []
+        if len(got) != 1 or not isinstance(got[0], str) or not got[0].strip():
+            raise bad_field("raw_key", tr("gw_policy_ops.edit_bad_key"))
+        line = got[0].strip()
+    else:
+        if "\n" in text or "\r" in text:
+            raise bad_field("raw_key", tr("gw_policy_ops.edit_bad_key"))
+        line = text
+    if "\n" in line or "\r" in line or not (line.startswith("awg://") or exits.link_proto(line)):
+        raise bad_field("raw_key", tr("gw_policy_ops.edit_bad_key"))
+    if line.startswith("awg://"):
+        try:
+            rec = exits._awg_record(parser, line[6:])
+            ep = (rec.get("peer") or {}).get("endpoint")
+            h, p = exits._addr_host_port(ep)
+            if not h or not p:
+                raise ValueError("endpoint")
+            exits.valid_exit_host(h)
+        except Exception:
+            raise bad_field("raw_key", tr("gw_policy_ops.edit_bad_key"))
+    else:
+        addr = exits.key_address(line, parser)
+        h, p = exits._addr_host_port(addr)
+        if not h or not p:
+            raise bad_field("raw_key", tr("gw_policy_ops.edit_bad_key"))
+        exits.valid_exit_host(h)
+    return line
+
+
+def exit_edit(runner, eid, host=None, port=None, raw_key=None, want_rev=None, dry=False, want_moves=None):
+    """Update an exit's endpoint (``host``/``port`` or ``raw_key``) in place (q19 #138198) while preserving its
+    group/tier placement, exact position, custom label, exit_pref, and ``mute_notify`` flag, remapping
+    ``old_eid -> new_eid`` across policy, pins, traffic totals, routes and priority rules. Validate
+    before touching the pool and roll back on save failure. Never log or return key secrets."""
+    if _is_dup(eid):
+        raise KaskadError(tr("panel.api.dupExit"), code=CONFLICT, data={"exit": eid.rsplit("-", 1)[0]})
+    if host is None and port is None and raw_key is None:
+        raise bad_field("host", tr("gw_policy_ops.edit_nothing"))
+    if raw_key is not None and (host is not None or port is not None):
+        raise bad_field("raw_key", tr("gw_policy_ops.edit_bad_key"))
+
+    try:
+        parser = exits.load_parser(runner)
+    except KaskadError:
+        parser = None
+
+    def _read_pool_target():
+        ids_map = exits.kept_ids()
+        f_role, f_idx, f_lines = None, None, None
+        others = []
+        for role in P.ROLES:
+            lines = exits.pool_lines(role)
+            for idx, ln in enumerate(lines):
+                cur_id = exits.pool_id(ln, ids_map)
+                if cur_id == eid and f_role is None:
+                    f_role, f_idx, f_lines = role, idx, list(lines)
+                else:
+                    others.append((cur_id, ln))
+        return ids_map, f_role, f_idx, f_lines, others
+
+    fd = _pool_lock(KNOWN_LOCK_WAIT)
+    if fd is None:
+        raise LockedError(tr("gw_exitsubs.pool_busy"))
+    try:
+        ids_map, found_role, found_idx, old_lines, all_other = _read_pool_target()
+    finally:
+        os.close(fd)
+    if found_role is None:
+        raise gone("exit", eid)
+
+    old_line = old_lines[found_idx]
+    if raw_key is not None:
+        new_line = _extract_edit_line(raw_key, parser)
+    else:
+        try:
+            new_line = exits.rewrite_endpoint(old_line, host=host, port=port, parser=parser)
+        except KaskadError as e:
+            field = "port" if (port is not None and host is None) else "host"
+            raise Refused(str(e), "field", 400, USAGE, {"field": field})
+    new_eid = exits.pool_id(new_line, ids_map)
+    new_pk = exits.peer_key(new_line, parser)
+    for other_id, other_ln in all_other:
+        if new_eid == other_id:
+            raise _refuse("edit_dup", 409, CONFLICT, {"exit": other_id}, id=other_id)
+        if exits.peer_key(other_ln, parser) == new_pk and not exits._distinct_awg_domain_port(new_line, other_ln, parser):
+            raise _refuse("edit_dup", 409, CONFLICT, {"exit": other_id}, id=other_id)
+
+    new_addr = exits.host_port(exits.key_address(new_line, parser))
+    changed = (new_line != old_line)
+    saved_snap_rec = copy.deepcopy(((exits.load_snapshot() or {}).get("exits") or {}).get(eid))
+    undo = {}
+
+    def _mutate(st, check_old=True, commit=False):
+        if check_old:
+            find_exit(st, eid, want_rev)
+        pool = pool_rows()
+        if check_old and new_eid != eid:
+            pool_for_base = pool
+        elif not check_old and new_eid != eid:
+            # pool file already holds new_eid; build base with eid so _base_w doesn't place new_eid separately
+            pool_for_base = [dict(e, id=eid, tag=exits.tag(eid, e.get("role") or found_role))
+                             if e.get("id") == new_eid else e for e in pool]
+        else:
+            pool_for_base = pool
+        doc = _base_w(st, pool_for_base)
+        grp, ti = P.tier_of(doc, eid)
+        gid = grp.get("id") if isinstance(grp, dict) else None
+        tid = (grp.get("tiers") or [{}])[ti].get("id") if isinstance(grp, dict) and ti is not None else None
+        if new_eid != eid:
+            P.remap_exit(doc, eid, new_eid)
+            ex_map = model.gw(st)["exits"]
+            if eid in ex_map:
+                ex_map[new_eid] = copy.deepcopy(ex_map.pop(eid))
+            pool_save = [dict(e, id=new_eid, tag=exits.tag(new_eid, e.get("role") or found_role), host=new_addr)
+                         if e.get("id") == eid else e for e in pool_for_base]
+            _remap_routes(st, eid, new_eid, pool=pool_save)
+        else:
+            pool_save = pool_for_base
+        _new, warnings = _save(st, doc, P.stored(st), pool_save)
+        if new_eid != eid:
+            from . import collect
+            # Validate the existing file before replacing the pool. On commit
+            # take the freshest counters under the state lock.
+            src = collect._traffic_doc(strict=True)["exits"].get(eid)
+            if commit:
+                if src is not None:
+                    # Preserve daily/period totals and warning thresholds. The new
+                    # hardware counters (including Vision's node counter) have no
+                    # comparable baseline until the first reading of the new leg.
+                    moved = dict(src, last={"rx": None, "tx": None})
+                    undo["traffic"] = collect.replace_traffic_records({eid: None, new_eid: moved})
+                undo["pins"] = _remap_pins_file(eid, new_eid, found_role)
+                undo["snapshot"] = _remap_snapshot_file(eid, new_eid, fallback_rec=saved_snap_rec)
+        return {"id": new_eid, "old_id": eid, "changed": changed, "host": new_addr,
+                "group": gid, "tier": tid, "warnings": warnings}
+
+    # Always validate dry first (gone, rev, policy, want_moves) BEFORE touching the pool file
+    pre = run(runner, lambda st: _mutate(st, check_old=True, commit=False), None, True, check=False,
+              what="exit %s edit" % eid)
+    if dry:
+        return pre
+    if want_moves is not None and moves_sig(pre.get("moves") or []) != want_moves:
+        raise moves_changed()
+    if not changed:
+        return run(runner, lambda st: _mutate(st, check_old=True, commit=True), None, False, check=False,
+                   what="exit %s edit" % eid)
+
+    # Verify the pool line has not changed under lock, then release lock before calling exitsubs.write_pool
+    # (which locks the pool itself, rebuilds live AWG legs + bot egress, and runs gw apply).
+    fd = _pool_lock(KNOWN_LOCK_WAIT)
+    if fd is None:
+        raise LockedError(tr("gw_exitsubs.pool_busy"))
+    try:
+        _ids2, r2, i2, lines2, _ = _read_pool_target()
+    finally:
+        os.close(fd)
+    if r2 != found_role or i2 is None or lines2[i2] != old_line:
+        raise policy_changed(current_rev())
+    new_lines = list(lines2)
+    new_lines[i2] = new_line
+
+    from . import exitsubs
+    try:
+        rc, wp_warnings, _wp_notes = exitsubs.write_pool(runner, found_role, lines2, new_lines, set())
+    except Exception:
+        # The script may report failure after it has replaced the pool file.
+        if exits.pool_lines(found_role) == new_lines:
+            exitsubs.write_pool(runner, found_role, new_lines, lines2, set())
+        raise
+    if rc == exitsubs.RC_POOL_CHANGED:
+        raise policy_changed(current_rev())
+
+    try:
+        ans = run(runner, lambda st: _mutate(st, check_old=False, commit=True), None, False, check=False,
+                  what="exit %s edit" % eid)
+        if wp_warnings:
+            ans["warnings"] = list(ans.get("warnings") or []) + list(wp_warnings)
+        return ans
+    except Exception:
+        try:
+            if undo:
+                from . import collect
+                with state.locked():
+                    if undo.get("traffic"):
+                        collect.replace_traffic_records(undo["traffic"])
+                    if undo.get("pins"):
+                        _remap_pins_file(new_eid, eid, found_role)
+                    if undo.get("snapshot"):
+                        _remap_snapshot_file(new_eid, eid, fallback_rec=saved_snap_rec)
+        finally:
+            exitsubs.write_pool(runner, found_role, new_lines, lines2, set())
+        raise
+
+
 def exit_set(runner, eid, name=None, quota=_KEEP, speed_skip=None, allow_duplicate=False, want_rev=None, dry=False,
-             via="panel"):
+             via="panel", mute_notify=None):
     """The form of an exit (§7.9 ``PUT /api/gw/exits/<id>``): ``name`` (outside ``rev``), ``quota`` (only its five
-    settings; None — removed) and ``speed_skip`` (with ``rev``). The order of the checks is the HTTP layer's (the body),
-    then here: gone, the repeat of a key, ``rev``, the name. -> {ok, rev, moves?, id, pref}."""
+    settings; None — removed), ``speed_skip`` and ``mute_notify`` (with ``rev``). The order of the checks is the HTTP
+    layer's (the body), then here: gone, the repeat of a key, ``rev``, the name. -> {ok, rev, moves?, id, pref}."""
     if quota is not _KEEP:
         quota = _quota_body(quota)
     if speed_skip is not None and not isinstance(speed_skip, bool):
         raise bad_field("speed_skip")
-    pol_part = quota is not _KEEP or speed_skip is not None
+    if mute_notify is not None and not isinstance(mute_notify, bool):
+        raise bad_field("mute_notify")
+    pol_part = quota is not _KEEP or speed_skip is not None or mute_notify is not None
     if not pol_part and name is not None and not dry:
         # a name alone (T13, SPEC-stage1-rename §3.2): the light write — no config has it, no apply, ``rev`` unchanged
         from . import rename
@@ -1862,7 +2211,15 @@ def exit_set(runner, eid, name=None, quota=_KEEP, speed_skip=None, allow_duplica
         if quota is not _KEEP:
             kw["quota"] = quota
         p = _set_exit(st, eid, name=clean, speed_skip=speed_skip, **kw)
-        return {"id": eid, "pref": copy.deepcopy(p)}
+        if mute_notify is not None:
+            pool = pool_rows()
+            doc = _base_w(st, pool)
+            P.set_exit_mute_notify(doc, eid, mute_notify)
+            _save(st, doc, P.stored(st), pool)
+        pref_out = copy.deepcopy(p)
+        if mute_notify is not None:
+            pref_out["mute_notify"] = mute_notify
+        return {"id": eid, "pref": pref_out}
     out = run(runner, mutate, None, dry, check=False, what="exit %s set" % eid)
     if not pol_part:
         out.pop("moves", None)
@@ -2160,7 +2517,14 @@ def activity_wipe(dry=False, now=None):
         raise _refuse("nodb", 409, CONFLICT, text=tr("gw_policy_ops.activity.nodb"))
     if dry:
         return {"ok": True, "dry": True, "bytes": info["bytes"], "since": info["since"]}
-    res, why = metrics.wipe_dev(int(time.time() if now is None else now))
+    from . import limits
+    with limits._maybe_locked():
+        st = state.load()
+        if not model.activity_keep(st):
+            raise _refuse("activity_off", 409, CONFLICT, text=tr("gw_policy_ops.activity.off"))
+        at = int(time.time() if now is None else now)
+        periods = limits.quota_periods(st, now=at) if limits.has_active_quotas() else {}
+        res, why = metrics.wipe_dev(at, periods=periods) if periods else metrics.wipe_dev(at)
     if why in ("nosqlite", "nodb"):
         raise _refuse(why, 409, CONFLICT, text=tr("gw_policy_ops.activity." + why))
     if why:
@@ -2369,9 +2733,12 @@ def exit_fields(st, rows, snap=None, now=None):
     ``quota`` (whole) | None, ``speed_skip``, ``probe_mb_day``, ``last_check_ts``, ``recovering``, ``off_until``,
     ``unstable``, ``unstable_until``, ``manual``, ``manual_why``, ``state_since``, ``rules_on`` (``_rules_on``),
     ``rtt_norm`` (ms | None, ``_rtt_norm``). -> rows."""
-    from . import pins as PN
+    from . import latency, live, pins as PN
     now = time.time() if now is None else now
     snap = exits.load_snapshot() if snap is None else snap
+    # A sample may still be within its own TTL after the collector has stopped. Neither
+    # the snapshot nor the minute history may put a live reading back into the CLI rows.
+    collecting = live.fresh(live.read()[1])
     recs = snap.get("exits") or {}
     pool = pool_rows()
     pol = _base(st, pool)
@@ -2386,7 +2753,8 @@ def exit_fields(st, rows, snap=None, now=None):
             if isinstance(p, dict) and p.get("exit") and did in active:
                 on[p["exit"]] = on.get(p["exit"], 0) + 1
     ids = [r.get("id") for r in rows if r.get("id")]
-    pts, speed = _last_metrics(ids, now, keep=dict((eid, rtt_keep_s(P.tier_of(pol, eid)[0])) for eid in ids))
+    keep = {eid: rtt_keep_s(P.tier_of(pol, eid)[0]) for eid in ids}
+    pts, speed = _last_metrics(ids, now, keep=keep)
     for r in rows:
         eid = r.get("id")
         rec = recs.get(eid) if isinstance(recs.get(eid), dict) else {}
@@ -2399,12 +2767,16 @@ def exit_fields(st, rows, snap=None, now=None):
         if q is not None and hs == "off" and "quota" in (rec.get("reasons") or []) and q.get("action") == "remove":
             q["paused_until"] = q.get("reset")
         kind = kinds.get(eid) or ("xray" if exits.is_xray(r) else "awg")
+        checked = pref["enabled"] and not r.get("gw_off") and not r.get("problem")
+        measured = checked and collecting
+        recent = rec if measured else {}
         r.update({
             "health": hs, "reasons": [_reason(x) for x in rec.get("reasons") or []],
             "group": grp.get("id") if grp else None,
             "tier": grp["tiers"][ti].get("id") if grp is not None else None,
             "devices": on.get(eid, 0),
-            "rtt_ms": m.get("rtt_ms", rec.get("rtt")), "loss_pct": m.get("loss_pct"), "jitter_ms": m.get("jitter_ms"),
+            **latency.view(recent, now, keep.get(eid, LAST_POINT_S), m.get("rtt_ms") if measured else None, r),
+            "loss_pct": m.get("loss_pct"), "jitter_ms": m.get("jitter_ms"),
             "country": geo.get("loc"), "country_expected": (pref.get("country") or {}).get("expected"),
             "speed": speed.get(eid), "quota": q, "speed_skip": bool(pref.get("speed_skip")),
             "probe_mb_day": probe_mb_day(pol, grp, kind, pool) if grp is not None else None,
@@ -2416,17 +2788,16 @@ def exit_fields(st, rows, snap=None, now=None):
             "state_since": _ts(rec.get("state_since")), "rules_on": _rules_on(rec),
             # the norm of the response (the median of its hourly medians, as the rules «к норме» take it): «обычно
             # N мс» of «Лучший отклик» too (BRIEF-fix-groups-exits п. 3)
-            "rtt_norm": _rtt_norm(rec)})
+            "rtt_rank_ms": latency.metrics(recent, now, r)["rtt"], "rank_loss_pct": latency.loss(recent),
+            "rtt_norm": _rtt_norm(rec) if checked and latency.matches(r, rec.get("tcp_target")) else None})
     return rows
 
 
 def _rtt_norm(rec):
-    """ms — the median of ``norm_rtt`` of a record of the snapshot (``health``: 24 hourly medians, the same norm the
-    rules «к норме» compare with); None — less than an hour of data."""
-    import statistics
-    vals = [v for v in rec.get("norm_rtt") or [] if isinstance(v, (int, float)) and not isinstance(v, bool)
-            and math.isfinite(v) and v > 0]
-    return round(statistics.median(vals), 1) if vals else None
+    """TCP baseline of the current endpoint only. A previous route norm is a different series."""
+    from . import latency
+    base = latency.norm(rec)
+    return round(base, 1) if base else None
 
 
 def _ts(v):
@@ -2449,4 +2820,6 @@ def _rules_on(rec):
                     "threshold": info.get("threshold") if isinstance(info.get("threshold"), (int, float, str))
                     and not isinstance(info.get("threshold"), bool) else None,
                     "unit": info.get("unit") if isinstance(info.get("unit"), str) else None})
+        if info.get("metric") == "rtt":
+            out[-1]["rtt_kind"] = "tcp" if info.get("rtt_kind") == "tcp" else "route"
     return out[:16]

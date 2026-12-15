@@ -30,6 +30,7 @@ def rule_for(cfg, **match):
 class Hy2Case(RealAdapterCase):
     def setUp(self):
         super().setUp()
+        self.fake_xray_ownership()
         self.ssl = FakeOpenssl()
         self.w.runner.binaries.add("openssl")
         self.w.runner.on(["openssl"], self.ssl)
@@ -109,6 +110,8 @@ class LifeTest(Hy2Case):
         self.assertEqual((self.prod(crt), self.prod(key)), ("/opt/kaskad/gw/tls-hy2/self/cert.pem",
                                                            "/opt/kaskad/gw/tls-hy2/self/key.pem"))
         self.assertEqual(self.read(self.prod(crt)), sec[hin.SELF_CRT])
+        for path in (crt, key, os.path.dirname(key)):
+            self.assertIn(path, self.xray_chowns)
         self.assertEqual(oct(os.stat(key).st_mode & 0o777), "0o640")
         self.assertEqual(oct(os.stat(os.path.dirname(key)).st_mode & 0o777), "0o750")
         pol = self.cfg()["policy"]

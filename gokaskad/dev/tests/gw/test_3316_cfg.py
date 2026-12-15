@@ -710,6 +710,7 @@ class GuardTest(unittest.TestCase):
         ("panel/host.py", "speed_budget"): "«via» of the speed test of the host",
         ("panel/host.py", "speed_start"): "«via» of the speed test of the host",
         ("setup/link.py", "redeem"): "«via» of the answer of a link of the setup",
+        ("ai/providers.py", "chat_completion"): "«via» of the answer of an AI provider call",
     }
 
     def found(self):

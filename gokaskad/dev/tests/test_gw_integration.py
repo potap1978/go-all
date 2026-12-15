@@ -2,12 +2,14 @@
 ``kaskadctl gw ...``: what the adapters call (secrets, addresses, devices, routes, gateway.host, units,
 UFW) and what the core does with their results (gw_route, the ip6 table, the gateway xray, issuance)."""
 
+import grp
 import json
 import os
 import stat
+from unittest import mock
 
 from kaskad import paths, secrets, state
-from kaskad.gw import exits, model, registry, xray
+from kaskad.gw import exits, model, net, registry, xray
 from kaskad.gw.inbounds import base
 from tests.fakes_gw import FakeUfw
 from tests.fakes_nft import F443, save_state
@@ -24,6 +26,30 @@ class RealAdapterCase(CliGwCase):
         r.binaries.add("wg")
         r.on(["modinfo", "-n"], lambda a, i: (0, "/lib/modules/6.1.0/kernel/%s.ko\n" % a[-1], ""))
         r.on(["/usr/sbin/wg"], self._wg)
+
+    def fake_xray_ownership(self):
+        """Use the fake node's Xray group even on a host with Kaskad installed. Keep real writes and chmod."""
+        from kaskad.gw.inbounds import hy2, vless
+        from kaskad.site import front
+        getgrnam, chown = grp.getgrnam, os.chown
+        dirs = (hy2.tls_dir(), vless.tls_dir(), front.sock_dir())
+        self.xray_chowns = set()
+
+        def group(name):
+            if name != net.XRAY_USER:
+                return getgrnam(name)
+            return grp.struct_group((name, "x", self.w.users.getpwnam(name).pw_gid, []))
+
+        def owner(path, uid, gid, **kwargs):
+            if not isinstance(path, str) or not any(path == d or path.startswith(d + os.sep) for d in dirs):
+                return chown(path, uid, gid, **kwargs)
+            self.assertTrue(os.path.exists(path), path)
+            self.assertEqual((uid, gid), (0, self.w.users.getpwnam(net.XRAY_USER).pw_gid))
+            self.xray_chowns.add(path)
+
+        for patch in (mock.patch.object(grp, "getgrnam", group), mock.patch.object(os, "chown", owner)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def target_of(self, did):
         """Where the xray traffic of the device goes by the decision as the collector left it (§2.2)."""

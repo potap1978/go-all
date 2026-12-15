@@ -67,6 +67,41 @@ class SchemeRuCase(RuWorld):
 
 
 class NodeAndLinesTest(SchemeRuCase):
+    def test_domestic_main_route_has_its_own_line_and_keys(self):
+        st = self.world(via="direct")
+        model.set_route(self.dev(st), model.ALL_RU_GROUP, fail="block", st=st)
+        state.save(st)
+        expected = exits.target(st, self.dev(st), self.dec(st))
+        self.assertIn(expected["exit"], self.ru_ids)
+        for doc in (self.graph(), scheme.build(st, exits.pool(self.w.runner), exits.load_snapshot(),
+                                                scheme.load_layout(), True, decision=self.dec(st), ru_pool=self.ru_rows)):
+            row = self.row(doc, D1)
+            self.assertEqual(row["effective"]["via"], model.ALL_RU_GROUP)
+            self.assertEqual(row["now"]["exit"], expected["exit"])
+            self.assertEqual(row["now_by"]["wg"], row["now"])
+            self.assertIn("Дом", row["now"]["why"])
+            self.assertNotIn(expected["exit"], row["now"]["why"])
+            self.assertEqual(doc["all_ru_group"], HOME)
+            self.assertEqual(self.edges(doc, "route")["route:" + D1]["target"], RUG)
+            link = self.edges(doc, "route_link")["route:ru_direct:all_ru_group"]
+            self.assertEqual((link["sourceHandle"], link["target"]), ("rest", RUG))
+            self.assertNotIn("ruvia:" + D1, self.edges(doc, "ru_via"))
+
+    def test_domestic_route_editor_and_deleted_group(self):
+        self.world(via="direct")
+        preview = self.apply([{"type": "route", "user": "u-00000001", "via": model.ALL_RU_GROUP}], dry=True)
+        self.assertTrue(preview["valid"], preview)
+        self.assertIn("Дом", preview["results"][0]["text"])
+        self.assertNotIn(model.ALL_RU_GROUP, preview["results"][0]["text"])
+        self.edit(lambda st: model.set_route(model.get_user(st, "u-00000001"), model.ALL_RU_GROUP, fail="block", st=st))
+        self.assertEqual(self.edges(self.graph(), "user_route")["uroute:u-00000001"]["target"], RUG)
+        self.edit(lambda st: st["gateway"]["exit_policy"].update(
+            groups=[g for g in st["gateway"]["exit_policy"]["groups"] if g.get("role") != "ru"]))
+        doc = self.graph()
+        self.assertIsNone(doc["all_ru_group"])
+        self.assertEqual(self.row(doc, D1)["now"]["target"], "block")
+        self.assertIn("fail:ru_direct:all_ru_group:block", self.edges(doc, "fail"))
+
     def test_group_node_and_lines_where_the_choice_acts(self):
         self.world()                                       # «Мама» (D1, D3): ru_direct, согласие, «Дом»
         g = self.graph()
@@ -83,6 +118,8 @@ class NodeAndLinesTest(SchemeRuCase):
                          ("u-00000001", D1, RUG, "user"))
         self.assertEqual(set(self.edges(g, "ru_link")), {"rulink:" + HOME})
         self.assertEqual(self.edges(g, "ru_link")["rulink:" + HOME]["source"], "rules:ru_direct")
+        last = self.edges(g, "rudirect")["rudirect:" + HOME]
+        self.assertEqual((last["source"], last["target"]), (RUG, "direct"))
         self.assertEqual((n["data"]["devices"], n["data"]["chosen"]), (2, 2))
         r = self.row(g, D1)
         self.assertEqual((r["ru"]["via"], r["ru"]["from"], r["ru"]["acts"], r["ru"]["now"]["step"]),
@@ -337,6 +374,31 @@ load();
 
 @unittest.skipUnless(shutil.which("node"), "нет node: функции graph.js не запустить")
 class ClientTest(SchemeRuCase):
+    def test_current_path_while_configured_exit_or_all_foreign_exits_are_down(self):
+        st = self.world(via="direct")
+        d = self.dev(st)
+        for via, alive in (("exit:" + self.vid, [self.aid]), ("pool", []), (model.ALL_RU_GROUP, [])):
+            with self.subTest(via=via):
+                model.set_route(d, via, fail="block", st=st)
+                dec = self.dec(st, alive=set(alive) | set(self.ru_ids))
+                doc = scheme.build(st, exits.pool(self.w.runner), exits.load_snapshot(), scheme.load_layout(),
+                                   lists_ready=True, decision=dec, ru_pool=self.ru_rows)
+                result = run_ru(doc, """
+var did = '%s', trace = graph.traceOf(did);
+console.log(JSON.stringify({ edges: Object.keys(trace.edges), rows: trace.rows, nodes: Object.keys(trace.nodes),
+  direct: S.view.byKey['cat:ru_direct:ru'].devs.indexOf(did) >= 0 }));
+""" % D1)
+                self.assertTrue(result["direct"])
+                if via == model.ALL_RU_GROUP:
+                    self.assertIn("route:ru_direct:all_ru_group", result["edges"])
+                    self.assertIn(RUG, result["nodes"])
+                    self.assertEqual(result["rows"][RUG], self.row(doc, D1)["now"]["exit"])
+                elif via == "pool":
+                    self.assertIn("fail:ru_direct:pool:block", result["edges"])
+                else:
+                    self.assertIn("route:ru_direct:exit:" + self.aid, result["edges"])
+                    self.assertNotIn("exit:" + self.vid, result["nodes"])
+
     def test_line_and_field_where_the_choice_acts(self):
         self.world()
         self.edit(lambda st: model.get_user(st, U2).update(ru_via=HOME))     # «Дача»: выбрана, а «Всё через выход»

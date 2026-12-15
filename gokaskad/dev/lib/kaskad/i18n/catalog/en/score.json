@@ -27,6 +27,8 @@
  "score.day.no_exit": "No working exit for {min} min during the day",
  "score.day.loss": "Loss over the day {pct}% (limit {thr}%)",
  "score.day.alarm": "Server alarm for {min} min",
+ "score.day.notice": "A server health notification rule was triggered",
+ "score.day.notice_crit": "A critical server health notification rule was triggered",
  "score.day.warn": "Server warnings for {min} min",
  "score.day.drop": "The server is notably worse than usual: «{link}» {now}, usually {usual}",
  "score.day.drop_bare": "The server is notably worse than usual: «{link}»",

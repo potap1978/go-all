@@ -42,8 +42,18 @@ MAIN = "main"
 TG_DIRECT = "direct"
 ROLES = ("abroad", "ru")
 PRESETS = {"abroad": ("compat", "standard", "strict", "economy", "custom"), "ru": ("ru_home", "custom")}
+RU_PRESETS = ("standard", "eco", "strict")      # F17 internal group presets (eco/strict stored as custom for rollback)
+RU_PRESET_ALIASES = {"standard": "ru_home", "economy": "eco"}
 CUSTOM = "custom"
 METHODS = ("even", "best_rtt", "weights", "capacity")
+EXTRA_METHODS = ("least_conn",)                 # F17/SH4 per-connection (least connections) mode for Xray exits
+ALL_METHODS = METHODS + EXTRA_METHODS
+PACE_MODES = ("smart", "fast", "eco")           # q38 per-group probe traffic economy cadence
+PACE_DEFAULT = "smart"
+IDLE_AFTER_S = 300                              # 5 min zero client traffic -> idle cadence
+IDLE_SMART_S = 180                              # 3 min idle probe interval in "smart"
+IDLE_ECO_S = 300                                # 5 min idle probe interval in "eco"
+STANDBY_TIER_S = 240                            # 4 min standby tier (Tier 2+) probe interval when Tier 1 has ok exit
 # the order inside a tier (PLAN-order §3): «auto» — by its method (the field is not stored), «manual» — the first exit of
 # the list of the best class gets new devices, ``method`` kept for the way back; 3.3.7.12–13 keep the field and choose by
 # ``method`` (a rollback is safe)
@@ -141,39 +151,42 @@ def _rule(rid, conds, then, back_conds, leave_min, back_min, match="all"):
             "push": True}
 
 
-def _preset_rules(preset):
-    if preset == "standard":
+def _preset_rules(preset, role="abroad"):
+    p = RU_PRESET_ALIASES.get(preset, preset) if role == "ru" else preset
+    if p == "standard":
         return [_rule("r-rtt", [_cond("rtt", ">", 2, "x_norm")], "degraded", [_cond("rtt", "<", 1.5, "x_norm")], 5, 10)]
-    if preset == "strict":
+    if p == "strict":
         return [_rule("r-rtt", [_cond("rtt", ">", 1.5, "x_norm")], "degraded", [_cond("rtt", "<", 1.2, "x_norm")], 3, 5),
                 _rule("r-loss", [_cond("loss", ">", 10, "pct", min_fails=2)], "degraded",
                       [_cond("loss", "<", 5, "pct")], 2, 5),
                 _rule("r-loss-hard", [_cond("loss", ">", 50, "pct", min_fails=3)], "remove",
                       [_cond("loss", "<", 10, "pct")], 1, 5)]
-    if preset == "ru_home":
+    if p == "ru_home":
         return [_rule("r-loss", [_cond("loss", ">", 30, "pct", min_fails=3)], "degraded",
                       [_cond("loss", "<", 10, "pct")], 2, 5)]
     return []
 
 
 def preset_fields(preset, role="abroad"):
-    """The fields of a group a preset sets (§6; SPEC-groups §6.6): {key: value}, with ``checks`` partial
-    ({"freq", "speed": {"enabled"}, "services", "geo"})."""
+    """The fields of a group a preset sets (§6; SPEC-groups §6.6; F17): {key: value}, with ``checks`` partial
+    ({"freq", "speed": {"enabled"}, "services", "geo"}). For role ``ru``, ``standard`` maps to ``ru_home``, ``eco``
+    uses ``normal`` frequency with no rules, and ``strict`` keeps no YouTube service probe and ``geo.every_h == 24``."""
+    p = RU_PRESET_ALIASES.get(preset, preset) if role == "ru" else preset
     # T-q Н-lazy: «Дом» checks as «Стандарт» does («Часто») — a home router that died is seen in a minute, not when
     # traffic comes; a group of «Дом» stored with «Лениво» before stays «Дом» (``LEGACY_FREQ``) and lazy
-    freq = {"economy": "normal"}.get(preset, "often")
+    freq = {"economy": "normal", "eco": "normal"}.get(p, "often")
     services = []
-    if preset == "strict":
+    if p == "strict" and role != "ru":
         services = [{"id": "yt", "name": "YouTube", "url": "https://www.youtube.com/generate_204", "expect": [204],
                      "max_ms": 3000, "every_min": 30}]
-    geo = {"enabled": True, "every_h": 6 if preset == "strict" else 24, "confirm": 2, "action": "push",
+    geo = {"enabled": True, "every_h": 6 if (p == "strict" and role != "ru") else 24, "confirm": 2, "action": "push",
            "expect": "RU" if role == "ru" else None}
-    return {"flap_standby": preset != "compat",
+    return {"flap_standby": p != "compat",
             "evict_degraded": True,
             "return_to_primary": {"enabled": True, "hold_min": 10},
             "night_rebalance": {"enabled": False, "at": "04:00"},
             "drop_on_degrade": False,
-            "rules": _preset_rules(preset),
+            "rules": _preset_rules(p, role),
             "checks": {"freq": {"mode": freq, "every_s": None}, "speed": {"enabled": False},
                        "services": services, "geo": geo}}
 
@@ -202,11 +215,14 @@ def default_doc(preset="compat"):
 
 def apply_preset(grp, preset):
     """Write the fields of ``preset`` into the group ``grp`` (in place) and ``grp["preset"]``; the speed test's link
-    and period, the tiers, the name, ``fail`` stay. -> grp."""
-    f = copy.deepcopy(preset_fields(preset, grp.get("role", "abroad")))
+    and period, the tiers, the name, ``fail`` stay. For role ``ru``, ``eco`` and ``strict`` are stored with
+    ``preset = "custom"`` for rollback compatibility with older validators (F17). -> grp."""
+    role = grp.get("role", "abroad")
+    p = RU_PRESET_ALIASES.get(preset, preset) if role == "ru" else preset
+    f = copy.deepcopy(preset_fields(p, role))
     chk = f.pop("checks")
     grp.update(f)
-    c = grp.get("checks") if isinstance(grp.get("checks"), dict) else default_checks(grp.get("role", "abroad"))
+    c = grp.get("checks") if isinstance(grp.get("checks"), dict) else default_checks(role)
     c["freq"] = chk["freq"]
     sp = c.get("speed") if isinstance(c.get("speed"), dict) else {}
     sp = dict(default_checks()["speed"], **sp)
@@ -214,8 +230,16 @@ def apply_preset(grp, preset):
     c["speed"] = sp
     c["services"] = chk["services"]
     c["geo"] = chk["geo"]
+    if role == "ru":
+        if p == "eco":
+            c["pace"] = "eco"
+        elif p in ("ru_home", "strict") and c.get("pace") == "eco":
+            c.pop("pace", None)
     grp["checks"] = c
-    grp["preset"] = preset
+    if role == "ru" and p in ("eco", "strict"):
+        grp["preset"] = CUSTOM
+    else:
+        grp["preset"] = p
     return grp
 
 
@@ -231,13 +255,16 @@ LEGACY_FREQ = {"ru_home": ("lazy",)}   # the frequencies a preset had before (T-
 
 
 def matches_preset(grp, preset):
-    if preset == CUSTOM or preset not in PRESETS.get(grp.get("role", "abroad"), ()):
+    role = grp.get("role", "abroad")
+    p = RU_PRESET_ALIASES.get(preset, preset) if role == "ru" else preset
+    allowed = tuple(PRESETS.get(role, ())) + (("eco", "strict") if role == "ru" else ())
+    if p == CUSTOM or p not in allowed:
         return False
-    want = preset_fields(preset, grp.get("role", "abroad"))
+    want = preset_fields(p, role)
     view = _canon(_preset_view(grp))
     if view == _canon(want):
         return True
-    for mode in LEGACY_FREQ.get(preset, ()):            # a group of the preset stored before: still that preset
+    for mode in LEGACY_FREQ.get(p, ()):            # a group of the preset stored before: still that preset
         old = copy.deepcopy(want)
         old["checks"]["freq"] = {"mode": mode, "every_s": None}
         if view == _canon(old):
@@ -247,9 +274,16 @@ def matches_preset(grp, preset):
 
 def preset_of(grp):
     """The preset the group really follows: its ``preset`` when every field of it is as the preset sets, else
-    «custom» («Свой»: a change of any field of the preset turns it, §1.3)."""
+    «custom» («Свой»: a change of any field of the preset turns it, §1.3). For role ``ru``, ``custom`` matching
+    F17 ``eco`` or ``strict`` reports that preset name."""
     p = grp.get("preset")
-    return p if p != CUSTOM and matches_preset(grp, p) else CUSTOM
+    if p != CUSTOM and matches_preset(grp, p):
+        return p
+    if grp.get("role") == "ru" and p == CUSTOM:
+        for cand in ("eco", "strict"):
+            if matches_preset(grp, cand):
+                return cand
+    return CUSTOM
 
 
 def _canon(v):
@@ -442,6 +476,106 @@ def exits_of(grp):
     return out
 
 
+def exit_mute_notify(doc_or_st, eid):
+    """Soft-read per-exit ``mute_notify`` flag (q27, default False) from an exit policy doc or state dict."""
+    if not isinstance(eid, str) or not eid or not isinstance(doc_or_st, dict):
+        return False
+    pol = stored(doc_or_st) if "gateway" in doc_or_st else doc_or_st
+    if isinstance(pol, dict):
+        ep = pol.get("exit_prefs")
+        if isinstance(ep, dict):
+            rec = ep.get(eid)
+            if isinstance(rec, dict) and isinstance(rec.get("mute_notify"), bool):
+                return rec["mute_notify"]
+    g = doc_or_st.get("gateway") if isinstance(doc_or_st.get("gateway"), dict) else None
+    ex = (g or {}).get("exits") if isinstance(g, dict) else None
+    if isinstance(ex, dict):
+        rec = ex.get(eid)
+        if isinstance(rec, dict) and isinstance(rec.get("mute_notify"), bool):
+            return rec["mute_notify"]
+    return False
+
+
+def set_exit_mute_notify(doc, eid, mute):
+    """Set or clear per-exit ``mute_notify`` in ``doc["exit_prefs"]`` (in place). -> bool."""
+    mute = bool(mute)
+    if not isinstance(doc, dict) or not isinstance(eid, str) or not eid:
+        return False
+    ep = doc.get("exit_prefs")
+    if not isinstance(ep, dict):
+        if not mute:
+            return False
+        ep = doc["exit_prefs"] = {}
+    if mute:
+        rec = ep.get(eid)
+        if not isinstance(rec, dict):
+            rec = ep[eid] = {}
+        rec["mute_notify"] = True
+        return True
+    rec = ep.get(eid)
+    if isinstance(rec, dict):
+        rec.pop("mute_notify", None)
+        if not rec:
+            ep.pop(eid, None)
+    if not ep:
+        doc.pop("exit_prefs", None)
+    return False
+
+
+def muted_exits(doc_or_st):
+    """Set of exit ids with ``mute_notify`` enabled."""
+    if not isinstance(doc_or_st, dict):
+        return set()
+    pol = stored(doc_or_st) if "gateway" in doc_or_st else doc_or_st
+    out = set()
+    if isinstance(pol, dict) and isinstance(pol.get("exit_prefs"), dict):
+        for eid, rec in pol["exit_prefs"].items():
+            if isinstance(rec, dict) and rec.get("mute_notify") is True:
+                out.add(eid)
+    g = doc_or_st.get("gateway") if isinstance(doc_or_st.get("gateway"), dict) else None
+    ex = (g or {}).get("exits") if isinstance(g, dict) else None
+    if isinstance(ex, dict):
+        for eid, rec in ex.items():
+            if isinstance(rec, dict) and rec.get("mute_notify") is True:
+                out.add(eid)
+    return out
+
+
+def remap_exit(doc, old_eid, new_eid):
+    """Remap ``old_eid`` -> ``new_eid`` in place across tiers, weights, rules, layout.out and exit_prefs (q19).
+    Preserves exact tier index and position inside the tier. -> True if any reference changed."""
+    if not isinstance(doc, dict) or not old_eid or not new_eid or old_eid == new_eid:
+        return False
+    changed = False
+    for g in doc.get("groups") or []:
+        if not isinstance(g, dict):
+            continue
+        for t in g.get("tiers") or []:
+            if not isinstance(t, dict):
+                continue
+            exs = t.get("exits")
+            if isinstance(exs, list) and old_eid in exs:
+                t["exits"] = [new_eid if e == old_eid else e for e in exs]
+                changed = True
+            w = t.get("weights")
+            if isinstance(w, dict) and old_eid in w:
+                w[new_eid] = w.pop(old_eid)
+                changed = True
+        for r in g.get("rules") or []:
+            if isinstance(r, dict) and isinstance(r.get("exits"), list) and old_eid in r["exits"]:
+                r["exits"] = [new_eid if e == old_eid else e for e in r["exits"]]
+                changed = True
+        lay = g.get("layout")
+        if isinstance(lay, dict) and isinstance(lay.get("out"), list) and old_eid in lay["out"]:
+            lay["out"] = [new_eid if e == old_eid else e for e in lay["out"]]
+            changed = True
+    ep = doc.get("exit_prefs")
+    if isinstance(ep, dict) and old_eid in ep:
+        ep[new_eid] = ep.pop(old_eid)
+        changed = True
+    return changed
+
+
 # ── pool ───────────────────────────────────────────────────────────────────
 
 def pool_roles(pool):
@@ -631,6 +765,13 @@ def prune_gone(doc, known):
             lay["out"] = [e for e in lay["out"] if e in keep_ids]
         if len(gone) > n:
             layouts.collapse(g)                     # a template's level left empty goes (BRIEF п. 3)
+    ep = doc.get("exit_prefs")
+    if isinstance(ep, dict) and (by_role is None or all(v is not None for v in by_role.values())):
+        for eid in list(ep):
+            if eid not in keep_ids:
+                ep.pop(eid, None)
+        if not ep:
+            doc.pop("exit_prefs", None)
     return rep + gone
 
 
@@ -732,9 +873,18 @@ def is_lazy(grp):
     return (((grp or {}).get("checks") or {}).get("freq") or {}).get("mode") == "lazy"
 
 
-def observatory_s(doc, pool=None):
+def pace_of(grp):
+    """Per-group probe traffic economy cadence (q38): ``smart`` (default, including older states without checks.pace),
+    ``fast`` (legacy always-10s) or ``eco``."""
+    p = ((grp or {}).get("checks") or {}).get("pace")
+    return p if p in PACE_MODES else PACE_DEFAULT
+
+
+def observatory_s(doc, pool=None, idle_groups=None):
     """The interval of the one observatory of the node (§3.2): the most frequent P of the foreign groups that have
-    exits (in ``pool`` when given); «Лениво» counts as 120 s; no foreign exit — None (no observatory)."""
+    exits (in ``pool`` when given); «Лениво» counts as 120 s; no foreign exit — None (no observatory).
+    The shared Xray probeInterval is static. Changing it on idle/wakeup would restart Xray
+    and interrupt clients. Ignore legacy idle hints, including the optional argument."""
     roles = pool_roles(pool)
     best = None
     for g in (doc or {}).get("groups") or []:
@@ -758,6 +908,26 @@ def period(doc, grp, kind, pool=None):
     return LAZY_P if is_lazy(grp) else freq_p(grp)
 
 
+def effective_period(doc, grp, kind, pool=None, idle=False, standby_tier=False):
+    """Effective probe period of an exit applying ``checks.pace`` (q38 Options A + B):
+    ``fast`` keeps base period; ``smart``/``eco`` stretch idle groups (> IDLE_AFTER_S) to 180/300 s
+    and standby tiers (Tier 2+ / standby when Tier 1 has ok exit) to 240 s."""
+    p = period(doc, grp, kind, pool)
+    if (grp or {}).get("role", "abroad") == "abroad" and kind in ("xray", "vless"):
+        return p
+    pace = pace_of(grp)
+    if pace == "fast":
+        return p
+    if standby_tier:
+        p = max(p, STANDBY_TIER_S)
+    if idle:
+        if pace == "smart":
+            p = max(p, IDLE_SMART_S)
+        elif pace == "eco":
+            p = max(p, IDLE_ECO_S)
+    return p
+
+
 def awg_rtt_period(p, traffic=True):
     """The period of the HTTP probe of an AWG exit's response: max(3P, 30) under traffic, max(12P, 120) idle."""
     return max(3 * p, 30) if traffic else max(12 * p, 120)
@@ -772,10 +942,14 @@ def reaction_s(p, lazy=False):
     return (p - 2, 2 * p + 10)
 
 
-def p_nom(doc, grp, rule, pool=None):
+def p_nom(doc, grp, rule, pool=None, side=None):
     """P_ном of a rule (С3): the largest nominal period of a measure among the kinds of its exits — xray: the
     observatory's; AWG: the response probe under traffic max(3P, 30); a Russian group and «Лениво» — 15 s. The kinds
-    unknown (no pool) — both kinds."""
+    unknown (no pool) — both kinds. TCP has its own cadence regardless of observatory frequency."""
+    if any(c.get("metric") == "rtt" for key in ((side,) if side else ("when", "back"))
+           for c in ((rule or {}).get(key) or {}).get("conds") or [] if isinstance(c, dict)):
+        from . import latency
+        return latency.PERIOD
     if (grp or {}).get("role") == "ru" or is_lazy(grp):
         return LAZY_P
     kinds = pool_kinds(pool)
@@ -915,6 +1089,7 @@ def validate(doc, pool=None, prev=None, lang=None):
         if tg is None or tg.get("role", "abroad") != "abroad":
             out.err("ep.err." + key, key, value=repr(v))
     _validate_probes(out, doc.get("probes"))
+    _validate_exit_prefs(out, doc.get("exit_prefs"))
     from . import layouts
     layouts.validate(out, doc)                      # 3.3.7.21: the person's templates and ``layout`` of the groups
     for gi, g in enumerate(groups):
@@ -970,7 +1145,7 @@ def _validate_group(out, doc, g, gi, role, roles, where, pool):
             if roles is not None and eid in roles and roles[eid] != role:
                 out.err("ep.err.exit_role", tf + ".exits", id=eid, role=roles[eid], group_role=role)
         m = t.get("method", "even")
-        if m not in METHODS:
+        if m not in ALL_METHODS:
             out.err("ep.err.method", tf + ".method", value=repr(m))
         if t.get("order", "auto") not in ORDERS:
             out.err("ep.err.order", tf + ".order", value=repr(t.get("order")))
@@ -1040,6 +1215,9 @@ def _validate_checks(out, c, f, role):
             out.err("ep.err.freq_every", f + ".freq.every_s", value=repr(every), lo=EVERY_S[0], hi=EVERY_S[1])
     elif every is not None:
         out.err("ep.err.freq_every_custom", f + ".freq.every_s")
+    pace = c.get("pace")
+    if pace is not None and pace not in PACE_MODES:
+        out.err("gw_policy_ops.err.pace", f + ".pace", value=repr(pace), allowed=", ".join(PACE_MODES))
     sp = c.get("speed") or {}
     if not isinstance(sp.get("enabled", False), bool):
         out.err("ep.err.type", f + ".speed.enabled")
@@ -1199,8 +1377,8 @@ def _validate_rule(out, doc, g, r, f, rids, gexits, pool):
             if not good:
                 out.err("ep.err.back_side", f + ".back.conds", metric=c.get("metric"), when=c.get("value"),
                         back=b.get("value"))
-    pn = p_nom(doc, g, r, pool)
-    ls, bs = hold_s(when.get("hold"), pn), hold_s((back or {}).get("hold"), pn)
+    ls = hold_s(when.get("hold"), p_nom(doc, g, r, pool, "when"))
+    bs = hold_s((back or {}).get("hold"), p_nom(doc, g, r, pool, "back"))
     if ls is not None and bs is not None and bs < ls:
         out.err("ep.err.back_hold", f + ".back.hold", leave_min=round(ls / 60.0, 1), back_min=round(bs / 60.0, 1))
     # warnings: an absolute rtt over exits of both kinds; «speed» while the speed test of the group is off
@@ -1241,6 +1419,23 @@ def _validate_probes(out, p):
             out.err("ep.err.speed_budget", "probes.speed." + k, value=repr(sp.get(k)))
 
 
+def _validate_exit_prefs(out, ep):
+    if ep is None:
+        return
+    if not isinstance(ep, dict):
+        out.err("ep.err.type", "exit_prefs")
+        return
+    for eid, rec in ep.items():
+        if not isinstance(eid, str) or not _EID.match(eid):
+            out.err("ep.err.exit_id", "exit_prefs", value=repr(eid))
+            continue
+        if not isinstance(rec, dict):
+            out.err("ep.err.type", "exit_prefs." + eid)
+            continue
+        if "mute_notify" in rec and not isinstance(rec["mute_notify"], bool):
+            out.err("ep.err.type", "exit_prefs.%s.mute_notify" % eid)
+
+
 def validate_exit(pref, lang=None):
     """Errors of the fields of an exit's record ``exit_pref`` (§3.1): manual, manual_why, speed_skip, country, quota.
     -> [{"code", "field", "text"}]."""
@@ -1254,6 +1449,8 @@ def validate_exit(pref, lang=None):
         out.err("ep.err.manual_why", "manual_why", value=repr(p.get("manual_why")))
     if "speed_skip" in p and not isinstance(p["speed_skip"], bool):
         out.err("ep.err.type", "speed_skip")
+    if "mute_notify" in p and not isinstance(p["mute_notify"], bool):
+        out.err("ep.err.type", "mute_notify")
     if "group" in p and p["group"] is not None and not (isinstance(p["group"], str) and _GID.match(p["group"])):
         out.err("ep.err.group_id", "group", value=repr(p["group"]))
     c = p.get("country")
@@ -1321,6 +1518,9 @@ def save(st, doc, pool=None, prev=None, lang=None):
         raise KaskadError("\n".join(e["text"] for e in errors), code=USAGE,
                           data={"errors": errors, "warnings": warnings})
     new = normalize(doc)
+    new.pop("_idle_groups", None)                   # transient runtime hint, never persisted to state.json
+    if isinstance(new.get("exit_prefs"), dict) and not new["exit_prefs"]:
+        new.pop("exit_prefs", None)
     _store_names(new)
     from . import layouts
     new["layouts"] = [dict(x, name=names.check(x.get("name"), "name"), rules=layouts.norm_rules(x.get("rules") or []))

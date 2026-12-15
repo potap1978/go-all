@@ -617,15 +617,26 @@ def cb_device_reset(ctx, d):
 # ── route ──────────────────────────────────────────────────────────────────
 
 def exit_rows(ctx):
+    from ..gw import ripe
+    codes = ripe.countries()
+    rows = _exit_rows(ctx)
+    for row in rows:
+        flag = ripe.badge(codes.get(row["id"]))
+        if flag:
+            row["name"] = flag + " · " + row["name"]
+    return rows
+
+
+def _exit_rows(ctx):
     """[{"id", "name", "kind", "state", "text"}] — ops.exits_view (the pool parsed in-process + the exits
     snapshot); live.json when the pool cannot be read."""
     try:
         rows = _ops().exits_view(ctx.runner, _st())
-        from ..gw import exits as gexits
+        from ..gw import exits as gexits, latency
         return [{"id": r["id"], "name": r.get("name") or r["id"], "kind": r.get("kind") or "",
                  "version": r.get("version") or "", "title": gexits.kind_title(r), "enabled": r.get("enabled", True),
                  "state": "alive" if r.get("usable") else ("problem" if r.get("problem") else r.get("state") or "unknown"),
-                 "text": gexits.state_text(r)} for r in rows]
+                 "text": gexits.state_text(r), "timing": latency.text(r)} for r in rows]
     except KaskadError:
         pass
     from ..gw import exits as gexits
@@ -1272,7 +1283,7 @@ def cb_exits(ctx, d):
         if kind and kind.lower() in str(e["name"]).lower():
             kind = ""
         items.append("%s %s%s — %s" % (_state_icon(e), h(e["name"]), (" (%s)" % h(kind)) if kind.strip() else "",
-                                      h(e["text"])))     # К2-7: an exit off for the gateway — its text says so alone
+                                      h(e["text"] + (" · " + e["timing"] if e.get("timing") else ""))))
     pg = menus.paginate(items, menus.split_page(d, "gwx"), size=lambda s: len(s) + 1)
     alive = sum(1 for e in rows if e["state"] == "alive" and e.get("enabled", True))
     ctx.reply(tr("bot.gw.exits_title", alive=alive, total=len(rows)) + "\n" + "\n".join(pg.items),

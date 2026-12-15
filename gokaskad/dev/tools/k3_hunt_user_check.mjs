@@ -162,7 +162,13 @@ const CARD = `[...document.querySelectorAll('.gx-sheet .gx-al--danger')].map((a)
 try {
   const since = {};
   for (const [k, a, b, want] of [["exits", 7200, 300, 300], ["collector", 7200, 3600, 780]]) {
-    await open("#people?focus=d-3c3c0003&open=settings");
+    // The mock regenerates last_block from Date.now() on each read. Start the
+    // test page early in a minute so the state refresh and the fixture agree.
+    const clock = await cdp("Page.addScriptToEvaluateOnNewDocument", {
+      source: "(() => { const real = Date.now, offset = 10000 - real() % 60000; Date.now = () => real() + offset; })()"
+    });
+    try { await open("#people?focus=d-3c3c0003&open=settings"); }
+    finally { await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: clock.identifier }); }
     const now = await js(SINCE(a, b)); await js(STATE);
     const t = await js(`KaskadPanel.fmtTs(${now - want})`);
     await until(`(${CARD}).indexOf(${JSON.stringify("с " + t)}) >= 0`, 8000).catch(() => null);
@@ -218,16 +224,24 @@ try {
   out.live = { quiet, set: after - quiet, cleared: (await js("window.__pp")) - after };
 } catch (e) { out.live = { err: String(e.message || e) }; }
 
+// Match an authenticated public mock panel, with a subscription still to create.
+async function preparePublicUser() {
+  await open("#people?focus=d-7ae67ae0&open=settings");
+  const ok = await js(`(async () => {
+    const m = KASKAD_MOCK, d = m.db(), headers = { "X-Kaskad-Admin": "1", "Content-Type": "application/json" };
+    delete d.subs["u-1a2b3c4d"];
+    const a = await m.fetch("/api/panel/public", { method: "PUT", headers, body: JSON.stringify({ on: true }) });
+    const b = await m.fetch("/api/login", { method: "POST", headers, body: JSON.stringify({ password: d.panel.pw }) });
+    return a.ok && b.ok;
+  })()`);
+  if (!ok) throw new Error("public panel mock login failed");
+}
+
 // ── U-2: one press copies a new subscription link ──
 try {
   const origin = new URL(BASE).origin;
   await cdp("Browser.grantPermissions", { origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
-  await open("#people?focus=d-7ae67ae0&open=settings");
-  // the mock gives the link only to a panel open to the internet (and then asks for a password): the answer of the
-  // subscription gets an address as the server's would; the subscription of «Мама» is off — the press creates it
-  await js(`(() => { delete KASKAD_MOCK.db().subs["u-1a2b3c4d"]; const f = KASKAD_MOCK.fetch; KASKAD_MOCK.fetch = async (u, i) => { const r = await f(u, i); if (!String(u).endsWith("/api/gw/users/u-1a2b3c4d/sub")) return r;
-    const j = JSON.parse(await r.text()); if (j.enabled && !j.url) j.url = "https://198.51.100.9:43125/p/" + "k3hunt".repeat(4) + "/sub";
-    return { status: r.status, ok: r.ok, headers: r.headers, text: async () => JSON.stringify(j) }; }; return true; })()`);
+  await preparePublicUser();
   await until(`!![...document.querySelectorAll('.gx-sheet button')].find((b) => b.textContent.trim() === "Выдать настройки")`, 8000);
   await js(`([...document.querySelectorAll('.gx-sheet button')].find((b) => b.textContent.trim() === "Выдать настройки").click(), true)`);
   await until(`!!document.querySelector('[data-qr-pick="sub"]')`, 8000);
@@ -246,12 +260,12 @@ try {
   out.copy = { same: !!url && clip === url, url: !!url, clip: clip === url ? "url" : String(clip).slice(0, 60) };
 } catch (e) { out.copy = { err: String(e.message || e), key: await js(`[document.querySelector('.kk-iss__key') && document.querySelector('.kk-iss__key').textContent.slice(0, 200), [...document.querySelectorAll('[class*=toast]')].map((x) => x.textContent.slice(0, 100)).join(" | "), location.hash, [...document.querySelectorAll('[role=dialog]')].map((d) => d.className).join(";")]`).catch((x) => String(x)) }; }
 
-// ── REV-26-user П-3: the subscription cannot be read (network: ensure() throws) — the clipboard's text promise still
+// ── REV-26-user П-3: creating the subscription fails (network error on POST) — the clipboard's text promise still
 // settles ──
 try {
-  await open("#people?focus=d-7ae67ae0&open=settings");
-  await js(`(() => { delete KASKAD_MOCK.db().subs["u-1a2b3c4d"]; const f = KASKAD_MOCK.fetch; KASKAD_MOCK.fetch = async (u, i) => {
-    if (/\\/api\\/gw\\/users\\/u-1a2b3c4d\\/sub(\\/|\\?|$)/.test(String(u))) throw new TypeError("Failed to fetch"); return f(u, i); };
+  await preparePublicUser();
+  await js(`(() => { const f = KASKAD_MOCK.fetch; KASKAD_MOCK.fetch = async (u, i) => {
+    if (i && i.method === "POST" && /\\/api\\/gw\\/users\\/u-1a2b3c4d\\/sub(\\/|\\?|$)/.test(String(u))) throw new TypeError("Failed to fetch"); return f(u, i); };
     window.__cw = "none"; const w = navigator.clipboard.write.bind(navigator.clipboard);
     navigator.clipboard.write = (items) => { window.__cw = "pending"; items[0].getType("text/plain").then(() => { window.__cw = "text"; }, () => { window.__cw = "settled"; }); return w(items); }; return true; })()`);
   await until(`!![...document.querySelectorAll('.gx-sheet button')].find((b) => b.textContent.trim() === "Выдать настройки")`, 8000);

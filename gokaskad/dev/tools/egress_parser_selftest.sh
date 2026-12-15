@@ -297,6 +297,43 @@ out=$(printf '%s\n%s\n' "$l" "$vl" | PY extract 2> "$TMP/tt.err")
 [ "$out" = "$vl" ] && [ "$(cat "$TMP/tt.err")" = "K3SKIP	unsupported_scheme	TrustTunnel" ] \
     && ok "без --tt (меню bash): tt:// — unsupported_scheme «TrustTunnel», VLESS рядом взят" || no "без --tt" "$out / $(cat "$TMP/tt.err")"
 
+echo "── 8. Z3 / q19: 2+ AWG на одном домене с разными портами (peers --awg-dp) ──"
+z3=$(python3 - <<'PYZ3'
+import base64, json
+def mk(ep, name):
+    rec = {
+        "name": name,
+        "address": "10.8.0.2/32",
+        "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "peer": {
+            "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+            "endpoint": ep,
+            "allowed_ips": "0.0.0.0/0",
+        },
+        "awg": {"Jc": "4", "Jmin": "40", "Jmax": "70"},
+    }
+    return "awg://" + base64.b64encode(json.dumps(rec, separators=(",", ":")).encode()).decode()
+print(mk("vpn.example.com:51820", "A1"))
+print(mk("vpn.example.com:51821", "A2"))
+print(mk("VPN.EXAMPLE.COM:51820", "A1dup"))
+print(mk("198.51.100.10:51822", "Aip"))
+PYZ3
+)
+p_plain=$(printf '%s\n' "$z3" | PY peers)
+p_dp=$(printf '%s\n' "$z3" | PY peers --awg-dp)
+h1=$(printf '%s\n' "$p_plain" | sed -n '1p')
+h2=$(printf '%s\n' "$p_plain" | sed -n '2p')
+h4=$(printf '%s\n' "$p_plain" | sed -n '4p')
+[ -n "$h1" ] && [ "$h1" = "$h2" ] && [ "$h1" = "$h4" ] \
+    && ok "peers (без --awg-dp): один отпечаток у той же пары ключей AWG (обратная совместимость)" || no "peers plain" "$p_plain"
+d1=$(printf '%s\n' "$p_dp" | sed -n '1p')
+d2=$(printf '%s\n' "$p_dp" | sed -n '2p')
+d3=$(printf '%s\n' "$p_dp" | sed -n '3p')
+d4=$(printf '%s\n' "$p_dp" | sed -n '4p')
+[ "$d1" = "${h1}	vpn.example.com	51820" ] && [ "$d2" = "${h1}	vpn.example.com	51821" ] \
+    && [ "$d3" = "${h1}	vpn.example.com	51820" ] && [ "$d4" = "$h1" ] \
+    && ok "peers --awg-dp: домен+порт для доменных AWG (в нижнем регистре), без домена для IP" || no "peers --awg-dp" "$p_dp"
+
 echo "────────────────────────────"
 echo "  PASS=$pass  FAIL=$fail"
 [ "$fail" = 0 ]

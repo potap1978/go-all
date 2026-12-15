@@ -103,6 +103,11 @@ window.KASKAD_GIVE_I18N_EN = {
   term: 'Terminal {os}',
   vlessLink: 'vless:// link',
   fileSub: 'for the router web interface',
+  ruBypass: 'MikroTik local RU-subnet bypass in .rsc',
+  addrInKey: 'Address in key',
+  addrAuto: 'Auto',
+  addrDomain: 'Domain',
+  addrIp: 'IP',
 
   workT: '{os} has no built-in {proto}.',
   workHow: 'There is a workaround —',

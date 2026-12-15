@@ -107,7 +107,27 @@ class StreamTest(PanelCase):
         self.assertEqual(patch, {"host": {"cpu": 42.5}, "ts": doc["ts"]})
         self.assertEqual(s.next(timeout=3), ("comment", "hb"))                 # silence: a heartbeat
 
+    def test_notification_switches_apply_to_history_and_stream(self):
+        settings = self.ok("GET", "/api/notify")
+        cfg = self.ok("PUT", "/api/notify", {"ver": settings["ver"], "hold_delay_min": 0,
+                      "push": {"host_cpu": False, "exit_alive": False, "exit_dead": True}})
+        s = SseClient(self.port)
+        self.addCleanup(s.close)
+        s.until("live")
+        doc = json.loads(self.read("/run/kaskad/live.json"))
+        base = 1900000000000
+        now = int(time.time())
+        doc["events"] = [{"id": base+i, "kind": k, "ts": now, "text": k, "args": {"push": True}}
+                         for i, k in enumerate(("host_cpu", "exit_alive", "exit_dead"))]
+        write_live(doc)
+        self.assertEqual(s.until("alert")["id"], base+2)
+        self.assertEqual([e["kind"] for e in self.ok("GET", "/api/overview")["events"]], ["exit_dead"])
+        self.ok("PUT", "/api/notify", {"ver": cfg["ver"], "push": {"exit_dead": False}})
+        self.assertEqual(self.ok("GET", "/api/overview")["events"], [])
+        self.assertEqual(len(json.loads(self.read("/run/kaskad/live.json"))["events"]), 3)
+
     def test_state_after_a_change_and_alerts(self):
+        self.ok("PUT", "/api/notify", {"ver": self.ok("GET", "/api/notify")["ver"], "hold_delay_min": 0})
         s = SseClient(self.port)
         self.addCleanup(s.close)
         s.until("live")

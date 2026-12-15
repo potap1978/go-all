@@ -380,13 +380,16 @@ class VlessPingTest(TraceCase):
 
     def test_the_panel_and_the_wizard_say_it(self):
         app, i18n = read("app.js"), read("i18n-ru.js")
-        self.assertIn(': (isXrayExit(r) && exitOwn(r.id) ? { k: "default", text: t("ex.vlessPing") } : null)', app)
-        self.assertIn('"ex.vlessPing": "ping через VLESS-выход не ходит — это нормально: сайты и приложения открываются."',
-                      i18n)
+        self.assertNotIn('text: t("ex.vlessPing")', app)
+        self.assertIn('t("ex.xt.latencyTip") + (isXrayExit(r)', app)
+        self.assertIn('t("ex.vlessPing")', app)
+        self.assertIn('"ex.vlessPing": "VLESS не передаёт обычный ping (ICMP)."', i18n)
         js, si = read("setup/setup.js"), read("setup/setup-i18n-ru.js")
         self.assertIn('if (list.some((e) => e.kind === "xray" || e.kind === "vless")) kids.push(h("p", { class: "qs-small", "data-k": "ex-vless-ping", text: t("ex.vlessPing") }));', js)
         self.assertIn('"ex.vlessPing"', si)
-        self.assertIn("ping через VLESS не ходит — сайты открываются", read("graph-i18n-ru.js"))
+        self.assertIn("t('graph.exit.xrayPing', { proto: exitProto(e) })", read("graph.js"))
+        self.assertIn("{proto} не передаёт обычный ping (ICMP)", read("graph-i18n-ru.js"))
+        self.assertIn("{proto} does not carry ICMP ping", read("graph-i18n-en.js"))
 
 
 # ── №5: the template stays ──────────────────────────────────────────────────────────────────────────────────────

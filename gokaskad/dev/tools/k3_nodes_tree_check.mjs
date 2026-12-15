@@ -96,7 +96,7 @@ await open("&lang=ru&nodes=1");
     const kids = [...g.querySelectorAll(':scope > .gx-xt__sub > .gx-xt__g')];
     const plain = document.querySelector('${SEC} .gx-xt__list .gx-xt__g.kk-exit:not(.gx-xt--tree):not(.gx-xt__sub .gx-xt__g) > .gx-xt__r');
     const cls = (r) => [...r.children].map((c) => c.className.replace(/\\s*kk-exst--\\w+/, '')).join('|');
-    const ic = row.querySelector('.gx-xt__dev').getBoundingClientRect(), ln = up.getBoundingClientRect();
+    const ic = row.querySelector('.kk-country').getBoundingClientRect(), ln = up.getBoundingClientRect();
     return { isOpen: g.classList.contains('is-open'), up: getComputedStyle(up).display, exits: kids.length,
       branches: kids.map((k) => { const d = k.querySelector(':scope > .gx-xt__r .gx-xt__tr--d'); return d && getComputedStyle(d).display === 'block' ? (d.classList.contains('gx-xt__tr--end') ? 'end' : 'mid') : 'none'; }),
       sameRow: !!plain && cls(plain) === cls(kids[0].querySelector(':scope > .gx-xt__r')),

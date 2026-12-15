@@ -219,6 +219,10 @@ class EventsClearTest(PanelCase):
         self.gateway()
         self.collect()
         self.now = int(time.time())
+        # Exercise clearing independently of the critical preset and the exit hold.
+        notify = self.ok("GET", "/api/notify")
+        self.ok("PUT", "/api/notify", {"ver": notify["ver"], "hold_delay_min": 0,
+                "thresholds": {"node_ru_offline": 4}, "push": {"exit_alive": True, "exit_degraded": True}})
         self.feed([(1, self.now - 300, "exit_dead"), (2, self.now - 200, "exit_degraded"),
                    (3, self.now - 100, "exit_alive")])
 
@@ -278,13 +282,12 @@ class EventsClearTest(PanelCase):
         self.assertIn("Список событий панели очищен", out.getvalue())
 
     def test_an_outage_going_on_stays(self):
-        """REV-3318c З-2: «Очистить» hides only what is over — the line «Сервер без связи» of an outage going on (its
-        start with no end after it) stays in «Обзор», and the summary comes once it ends."""
+        """Clearing keeps an eligible Russian-address alarm. A whole-node outage gets one summary on return."""
         n = self.now
         self.feed([(1, n - 600, "node_offline"), (2, n - 500, "exit_dead"), (3, n - 450, "node_ru_offline")])
         r = self.ok("POST", "/api/events/clear", {})
         self.assertEqual(r["hidden"], 1)                                  # exit_dead only
-        self.assertEqual(self.shown()[0], [1, 3])                          # not «Событий нет» during the outage
+        self.assertEqual(self.shown()[0], [3])                             # node_offline still awaits its summary
         self.feed([(1, n - 600, "node_offline"), (2, n - 500, "exit_dead"), (3, n - 450, "node_ru_offline"),
                    (4, int(time.time()) + 5, "node_online")])
         self.assertEqual(self.shown()[0], [3, 4])                          # over: the summary; the other one goes on

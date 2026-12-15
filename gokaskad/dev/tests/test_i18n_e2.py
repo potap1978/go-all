@@ -134,8 +134,18 @@ class Catalogs(unittest.TestCase):
             self.assertIn(len(ru.split("|")), (1, 2, 3), k)
             self.assertIn(len(en.split("|")), (1, 2), k)
         for area in sorted({k.split(".", 1)[0] for k in tr_keys()}):
-            left = [k for k in _load("ru", area) if k.endswith((".few", ".many"))]
-            self.assertEqual(left, [], area)
+            for lang in ("ru", "en"):
+                cat = _load(lang, area)
+                left = [k for k in cat if k.endswith((".few", ".many"))]
+                if area == "bot":
+                    # notify/thresholds.py also uses this catalog. In bot/share.py «few» is the
+                    # standalone message about insufficient history, never a form of bot.share.
+                    self.assertEqual(left, ["bot.share.few"], lang)
+                    self.assertNotIn("bot.share.one", cat)
+                    self.assertNotIn("bot.share.few", keys)
+                    self.assertEqual(_fields(cat["bot.share.few"]), ["n", "need"])
+                else:
+                    self.assertEqual(left, [], (lang, area))
 
     def test_areas_complete(self):
         areas = sorted({k.split(".", 1)[0] for k in tr_keys()})

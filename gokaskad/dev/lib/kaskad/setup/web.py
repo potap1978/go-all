@@ -489,6 +489,12 @@ def api_ux_bot_test(req):
     return _ux().bot_test(req, journal="journal.setup.bot")
 
 
+@route("POST", r"/api/setup/ux/bot/proxy", auth="public", csrf=True)
+def api_ux_bot_proxy(req):
+    need_password(req)
+    return _ux().bot_proxy(req)
+
+
 @route("GET", r"/api/setup/ux/mcp", auth="public")
 def api_ux_mcp(req):
     need_password(req)

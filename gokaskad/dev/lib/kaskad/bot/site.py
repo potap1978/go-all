@@ -428,6 +428,9 @@ def _site_refusal_html(head, e):
                  why=tr("bot.site.tpl_why_" + (tpl if tpl in TEMPLATE_WHY else "download_failed")))
         todo = tr("bot.site.tpl_todo_" + (tpl if tpl in ("nokey", "net") else "other"))
         todo += " " + tr("bot.site.tpl_todo_kept")
+    elif reason == "preview_required":
+        why = tr("site.bot.why_preview_required")
+        todo = tr("site.bot.todo_preview_required")
     elif reason in SITE_WHY:
         why, todo = (tr("bot.site." + k) for k in SITE_WHY[reason])
     else:
@@ -792,9 +795,10 @@ def _state(health, tid):
     return ((health or {}).get(tid) or {}).get("state")
 
 
-def _list_html(head, res, health=None, checking=False):
+def _list_html(head, res, health=None, checking=False, drift_map=None):
     """A page of templates: «N. <a href=preview>Name</a> — description» (the preview is the link). Removed by the
-    author — «❌ <s>Name</s> — удалён автором», the preview taken down — the name without a link."""
+    author — «❌ <s>Name</s> — удалён автором», the preview taken down — the name without a link; upstream commit
+    drift — «⚠ Новый коммит на GitHub»."""
     lines = [head]
     if not res["items"]:
         lines.append(tr("bot.site.nothing_found"))
@@ -808,17 +812,48 @@ def _list_html(head, res, health=None, checking=False):
         title = '<a href="%s">%s</a>' % (h(url), name) if url else name
         desc = _cut(it.get("description"), 80)
         tail = tr("bot.site.item_no_preview") if st == "no_preview" else ((" — " + h(desc)) if desc else "")
+        dinfo = (drift_map or {}).get(it["id"]) or it
+        if dinfo.get("commit_changed"):
+            tail += " · ⚠️ " + tr("site.bot.commit_changed_short",
+                                  old=h((dinfo.get("verified_sha") or "")[:7]),
+                                  new=h((dinfo.get("live_sha") or "")[:7]))
         lines.append("%d. %s%s" % (i, title, tail))
     if res["items"]:
         lines.append("\n" + (tr("bot.site.list_checking") if checking else tr("bot.site.list_hint")))
     return "\n".join(lines)
 
 
-def _item_rows(T, res, health=None):
-    buttons = [("%d · %s%s" % (i, "❌ " if _state(health, it["id"]) == "gone" else "",
-                                _cut(it.get("name") or it["id"], 24)), "sdti:" + T.short_key(it["id"]))
-               for i, it in enumerate(res["items"], 1)]
+def _item_rows(T, res, health=None, drift_map=None):
+    buttons = []
+    for i, it in enumerate(res["items"], 1):
+        st = _state(health, it["id"])
+        dinfo = (drift_map or {}).get(it["id"]) or it
+        prefix = "❌ " if st == "gone" else ("⚠️ " if dinfo.get("commit_changed") else "")
+        buttons.append(("%d · %s%s" % (i, prefix, _cut(it.get("name") or it["id"], 24)),
+                        "sdti:" + T.short_key(it["id"])))
     return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+
+
+def _compute_drift_map(ctx, items, checking):
+    if checking or not items:
+        return {}
+    from ..site import github_src
+    H = _health()
+    if H.repo_state is not H._ORIG_REPO_STATE:
+        return {}
+    probes = H.probe_live_batch(ctx.runner, items)
+    seed = dict((tid, p["live_sha"]) for tid, p in probes.items()
+                if p.get("state") == "alive" and github_src.is_commit_sha(p.get("live_sha") or ""))
+    pins = github_src.ensure_template_pins(seed) if seed else github_src.read_pins().get("templates", {})
+    out = {}
+    for it in items:
+        tid = it["id"]
+        p = probes.get(tid) or {}
+        lsha = p.get("live_sha") or ""
+        vsha = pins.get(tid) or ""
+        if vsha and lsha and vsha != lsha:
+            out[tid] = {"commit_changed": True, "verified_sha": vsha, "live_sha": lsha}
+    return out
 
 
 @callback("sdtc:", prefix=True)
@@ -834,12 +869,13 @@ def cb_templates_category(ctx, d):
         res = T.search(category=cat["id"], page=int(parts[2]), per_page=PER_SCREEN)
 
         def render(health, checking):
+            drift = _compute_drift_map(ctx, res["items"], checking)
             head = tr("bot.site.category_head", title=h(cat.get("title") or cat["id"]), total=_num(res["total"]),
                       page=res["page"], pages=res["pages"])
-            rows = _item_rows(T, res, health) + _nav(res["page"], res["pages"], "sdtc:%s:%%d" % parts[1])
+            rows = _item_rows(T, res, health, drift) + _nav(res["page"], res["pages"], "sdtc:%s:%%d" % parts[1])
             rows += [[(tr("bot.site.btn_random"), "sdtr"), (tr("bot.site.btn_search"), "sdtq:%s" % parts[1])],
                      [(tr("bot.site.btn_categories"), "sdt:1")], back_site()]
-            return _list_html(head, res, health, checking), inline(rows)
+            return _list_html(head, res, health, checking, drift), inline(rows)
         _with_health(ctx, [it["id"] for it in res["items"]], render, preview=False)
     _with_catalog(ctx, show)
 
@@ -865,12 +901,13 @@ def _found(ctx, T, cat, query, page):
     ctx.set_state("site_tpl_query", {"c": cat if c else "", "q": res["query"] or ""})
 
     def render(health, checking):
+        drift = _compute_drift_map(ctx, res["items"], checking)
         where = tr("bot.site.found_where", title=h(c.get("title") or c["id"])) if c else ""
         head = tr("bot.site.found_head", query=h(res["query"] or ""), where=where, total=_num(res["total"]),
                   page=res["page"], pages=res["pages"])
-        rows = _item_rows(T, res, health) + _nav(res["page"], res["pages"], "sdts:%d")
+        rows = _item_rows(T, res, health, drift) + _nav(res["page"], res["pages"], "sdts:%d")
         rows += [[(tr("bot.site.btn_categories"), "sdt:1")], back_site()]
-        return _list_html(head + "\n" + tr("bot.site.found_more"), res, health, checking), inline(rows)
+        return _list_html(head + "\n" + tr("bot.site.found_more"), res, health, checking, drift), inline(rows)
     _with_health(ctx, [it["id"] for it in res["items"]], render, preview=False)
 
 
@@ -895,40 +932,57 @@ def cb_templates_search_page(ctx, d):
 
 
 def _card(ctx, T, tid, random=False):
+    from ..site import github_src
     it = T.get(tid) if tid else None
     if it is None:
         return _old(ctx)
+    H = _health()
+    pr = {"state": "gone", "live_sha": ""} if H.is_gone(tid) else H.probe_repo_commit(ctx.runner, it.get("repo") or "")
+    if pr.get("state") == "gone":
+        H.mark(tid, "gone")
     doc = _ops().status(ctx.runner)
     cats = dict((c["id"], c.get("title") or c["id"]) for c in T.catalog()["categories"])
+    lines = ["🎨 <b>%s</b>" % h(it.get("name") or tid),
+             tr("bot.site.card_category", category=h(cats.get(it.get("category"), "—")))]
+    if it.get("description"):
+        lines.append(h(it["description"]))
+    lines.append(tr("bot.site.card_license", license=h(it.get("license") or tr("bot.site.license_none")),
+                    author=h(it.get("author") or "?")))
+    again = [[(tr("bot.site.btn_another_random"), "sdtr")]] if random else []
+    to_list = [[(tr("bot.site.btn_to_templates"), "sdt:1")], back_site()]
+    if pr.get("state") == "gone":
+        lines.append("\n" + tr("bot.site.card_gone"))
+        return ctx.reply("\n".join(lines), inline(again + to_list))
+    if pr.get("state") != "alive":
+        lines.append("\n" + tr("site.bot.card_unreachable"))
+        return ctx.reply("\n".join(lines), inline(again + to_list))
 
-    def render(health, checking):
-        st = _state(health, tid)
-        lines = ["🎨 <b>%s</b>" % h(it.get("name") or tid),
-                 tr("bot.site.card_category", category=h(cats.get(it.get("category"), "—")))]
-        if it.get("description"):
-            lines.append(h(it["description"]))
-        lines.append(tr("bot.site.card_license", license=h(it.get("license") or tr("bot.site.license_none")),
-                        author=h(it.get("author") or "?")))
-        again = [[(tr("bot.site.btn_another_random"), "sdtr")]] if random else []
-        to_list = [[(tr("bot.site.btn_to_templates"), "sdt:1")], back_site()]
-        if st == "gone":                # removed by the author: nothing to look at, nothing to put
-            lines.append("\n" + tr("bot.site.card_gone"))
-            return "\n".join(lines), inline(again + to_list)
-        url = _preview(it.get("preview"))
-        if st == "no_preview":
-            lines.append(tr("bot.site.card_no_demo"))
-        else:
-            lines.append(tr("bot.site.card_preview", url=h(url)) if url else tr("bot.site.card_no_preview"))
-        if checking:
-            lines.append(tr("bot.site.card_checking"))
-        if doc.get("mode") == "site":
-            lines.append("\n" + tr("bot.site.card_replace",
-                                   template=h(_template_name((doc.get("site") or {}).get("template")))))
-        else:
-            lines.append("\n" + tr("bot.site.card_turn_on"))
-        rows = [[(tr("bot.site.btn_install"), "sdty:" + T.short_key(tid))]] + again + to_list
-        return "\n".join(lines), inline(rows)
-    _with_health(ctx, [tid], render)
+    lsha = pr.get("live_sha") or ""
+    if github_src.is_commit_sha(lsha):
+        pins = github_src.ensure_template_pins({tid: lsha})
+        vsha = pins.get(tid) or github_src.get_template_pin(tid) or lsha
+    else:
+        vsha = github_src.get_template_pin(tid) or ""
+    commit_changed = bool(vsha and lsha and vsha != lsha)
+
+    url = _preview(it.get("preview"))
+    if url and H.preview_state(url) == "gone":
+        lines.append(tr("bot.site.card_no_demo"))
+    else:
+        lines.append(tr("bot.site.card_preview", url=h(url)) if url else tr("bot.site.card_no_preview"))
+    if commit_changed:
+        lines.append("\n⚠️ " + tr("site.bot.card_commit_changed", old=h(vsha[:7]), new=h(lsha[:7])))
+        return ctx.reply("\n".join(lines), inline(again + to_list))
+
+    if vsha or lsha:
+        lines.append(tr("site.bot.card_commit_ok", sha=h((vsha or lsha)[:7])))
+    if doc.get("mode") == "site":
+        lines.append("\n" + tr("bot.site.card_replace",
+                               template=h(_template_name((doc.get("site") or {}).get("template")))))
+    else:
+        lines.append("\n" + tr("bot.site.card_turn_on"))
+    rows = [[(tr("bot.site.btn_install"), "sdty:" + T.short_key(tid))]] + again + to_list
+    return ctx.reply("\n".join(lines), inline(rows))
 
 
 @callback("sdti:", prefix=True)
@@ -939,7 +993,7 @@ def cb_template_card(ctx, d):
 @callback("sdtr")
 def cb_template_random(ctx, d):
     def pick(T):
-        tid = T.pick_random()
+        tid, _ = T.pick_random_live(ctx.runner)
         if not tid:
             return ctx.reply(tr("bot.site.no_template"), inline([back_site()]))
         _card(ctx, T, tid, random=True)
@@ -972,10 +1026,30 @@ def cb_template_set(ctx, d):
         return ctx.reply(_template_error(e), inline([[(tr("bot.site.btn_templates"), "sdt:1")], back_site()]))
     if not tid:
         return _old(ctx)
-    if _health().is_gone(tid):          # known as removed: no job, no clone
-        return ctx.reply(tr("bot.site.tpl_gone", name=h((T.get(tid) or {}).get("name") or tid)),
+    it = T.get(tid) or {}
+    tname = h(it.get("name") or tid)
+    H = _health()
+    if H.is_gone(tid):                  # known as removed: no job, no clone
+        return ctx.reply(tr("bot.site.tpl_gone", name=tname),
+                         inline([[(tr("bot.site.btn_templates"), "sdt:1")], back_site()]))
+    pr = H.probe_repo_commit(ctx.runner, it.get("repo") or "")
+    if pr.get("state") == "gone":
+        H.mark(tid, "gone")
+        return ctx.reply(tr("bot.site.tpl_gone", name=tname),
+                         inline([[(tr("bot.site.btn_templates"), "sdt:1")], back_site()]))
+    if pr.get("state") != "alive":
+        return ctx.reply(tr("site.bot.tpl_unreachable", name=tname),
                          inline([[(tr("bot.site.btn_templates"), "sdt:1")], back_site()]))
     ops = _ops()
+    try:
+        ops.enforce_template_gate(ctx.runner, tid)
+    except ops.Refusal as e:
+        if e.doc.get("reason") == "preview_required":
+            return ctx.reply(tr("site.bot.preview_required", name=tname,
+                                old=h((e.doc.get("verified_sha") or "")[:7]),
+                                new=h((e.doc.get("live_sha") or "")[:7])),
+                             inline([[(tr("bot.site.btn_templates"), "sdt:1")], back_site()]))
+        return ctx.reply(_template_error(e), inline([[(tr("bot.site.btn_templates"), "sdt:1")], back_site()]))
     if ops.status(ctx.runner).get("mode") != "site":
         return _mode_job(ctx, "site", template_id=tid)
 

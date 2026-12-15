@@ -74,10 +74,24 @@
     return { key: "wait", tone: "wait" };
   }
   // полоса 30 дней: цвет дня /api/host/score (green / yellow / red / grey) -> класс и счёт
-  const DAY_CLS = { green: "", yellow: "is-warn", red: "is-fail", grey: "is-none" };
+  // Monitoring coverage (partial) and test completeness (incomplete) are independent.
+  // A warning or incident always takes precedence. checks also supports older API responses.
+  function displayDay(d) {
+    const checks = Array.isArray(d.checks) ? d.checks : [];
+    const incomplete = d.incomplete === true || checks.some((c) => c && c.by !== "auto" && c.status === "partial");
+    return d.color === "green" && (d.partial || incomplete) ? { ...d, color: "partial", incomplete } : d;
+  }
+  function dayLabel(d) {
+    const reason = d.reason && d.reason.msg;
+    const label = reason || t("ovb.dc." + (DAY_CLS[d.color] !== undefined ? d.color : "grey"));
+    const check = (Array.isArray(d.checks) ? d.checks : []).find((c) => c && c.by !== "auto" && c.status === "partial");
+    return [label, d.incomplete || check ? t("ovb.dc.check") : "", check && check.why_text,
+      d.partial ? t("ovb.dc.short") : ""].filter(Boolean).join(" · ");
+  }
+  const DAY_CLS = { green: "", partial: "is-partial", yellow: "is-warn", red: "is-fail", grey: "is-none" };
   function d30Of(days) {
-    const list = arr(days).filter((d) => isObj(d) && /^\d{4}-\d{2}-\d{2}$/.test(String(d.day))).slice(-30);
-    const cnt = { green: 0, yellow: 0, red: 0, grey: 0 };
+    const list = arr(days).filter((d) => isObj(d) && /^\d{4}-\d{2}-\d{2}$/.test(String(d.day))).slice(-30).map(displayDay);
+    const cnt = { green: 0, partial: 0, yellow: 0, red: 0, grey: 0 };
     list.forEach((d) => { cnt[DAY_CLS[d.color] !== undefined ? d.color : "grey"] += 1; });
     return { list, cnt };
   }
@@ -212,8 +226,13 @@
   const refresh = () => { D.v += 1; if (K.refresh) K.refresh(); };
   function wantScore(force) {
     if (D.run || (!force && D.at && Date.now() - D.at < SCORE_EVERY)) return;
-    D.run = Promise.all([K.API.host.synth(), K.API.host.score()]).then((x) => { D.syn = isObj(x[0]) ? x[0] : null; D.sc = isObj(x[1]) ? x[1] : null; D.err = null; },
-      (e) => { D.err = e; }).then(() => { D.run = null; D.at = Date.now(); refresh(); });
+    // A failed strip request should not discard a valid score, or vice versa.
+    D.run = Promise.allSettled([K.API.host.synth(), K.API.host.score()]).then(([syn, sc]) => {
+      D.syn = isObj(syn.value) ? syn.value : null;
+      D.sc = isObj(sc.value) ? sc.value : null;
+      D.err = syn.reason || null;
+      D.run = null; D.at = Date.now(); refresh();
+    });
   }
   function wantHist(rng) {
     if (D.trRun[rng] || (D.trAt[rng] && Date.now() - D.trAt[rng] < HIST_EVERY)) return;
@@ -274,7 +293,8 @@
   // звено без балла — короткая причина сервера (hostscore.why_missing: why у звена /api/host/synth, Л3 №8) для подсказки
   // сектора и aria-label радара; подпись оси остаётся «нет данных». Код без своего слова — пусто (говорим «нет данных»)
   const NDW = { probes: "ovb.ndw.probes", never: "ovb.ndw.never", not_run: "ovb.ndw.never", failed: "ovb.ndw.failed", load: "ovb.ndw.load",
-    stale: "ovb.ndw.stale", no_upload_ru: "ovb.ndw.inRu", excluded: "ovb.ndw.off", no_target: "ovb.ndw.nopt", no_iperf3: "ovb.ndw.nopt", upload_off: "ovb.ndw.upOff",
+    stale: "ovb.ndw.stale", no_upload_ru: "ovb.ndw.inRu", excluded: "ovb.ndw.off", no_target: "ovb.ndw.nopt", no_iperf3: "ovb.ndw.iperf", upload_off: "ovb.ndw.upOff",
+    points_busy: "ovb.ndw.busy",
     young: "ovb.ndw.young" };
   const ndWhy = (l) => (l && typeof l.why === "string" && Object.prototype.hasOwnProperty.call(NDW, l.why) ? t(NDW[l.why]) : "");
 
@@ -368,21 +388,18 @@
       const starBtn = el("button", { type: "button", class: "kb-hero__star", "aria-haspopup": "dialog", "aria-label": t("ovb.scoreOpen"), onclick: openScoreFrom }, star({ mode: "tile", w: v.ph ? 112 : 200 }));
       const sc = el("button", { type: "button", class: "kb-hero__sc", "aria-haspopup": "dialog", onclick: openScoreFrom }, t("ovb.scoreChip") + " ", el("b", { text: f && isNum(f.total) ? String(f.total) : DASH }), " " + (f && isNum(f.total) ? bandWord(f.total) : t("ovb.scoreNone")));
       const meta = el("div", { class: "kb-hero__m" }, sc, provChip(syn),
-        el("span", { text: syn && isNum(syn.last_at) ? t("ovb.checkedAt", { when: whenOf(syn.last_at) }) : t("ovb.noChecks") }),
+        el("span", { text: syn && isNum(syn.last_at) ? t("ovb.checkedAt", { when: whenOf(syn.last_at) }) : D.err ? t("ovb.loadFailed") : t("ovb.noChecks") }),
         isNum(v.up) ? el("span", { text: t("ovb.uptime", { d: K.fmtDur(v.up) }) }) : null);
       const iss = rows.length ? el("div", { class: "kb-iss" }, rows.map((r) => el("div", { class: "kb-iss__r" + (r.tone === "danger" ? " is-danger" : r.tone === "accent" ? " is-accent" : ""), "data-ovs": r.key },
         K.icon(r.glyph || (r.tone === "danger" ? "circle-exclamation" : r.tone === "accent" ? "play" : "triangle-exclamation"), 20),
         el("span", { class: "kb-iss__b" }, el("b", { text: r.title }), r.sub ? el("span", { text: r.sub }) : null),
         r.btn ? U.btn(r.btn.label, r.btn.primary ? "primary" : "tertiary", r.btn.on) : null))) : null;
       const dd = d30Of(D.sc ? D.sc.days : null);
-      // на телефоне день не дорастёт до цели касания 44 px: вся полоса — одна кнопка в «Историю», дни — просто клетки
-      const strip = !dd.list.length ? null : v.ph ? el("button", { type: "button", class: "kb-30 kb-30--go", "aria-label": t("ovb.d30go", { sum: t("ovb.d30aria", { ok: dd.cnt.green, warn: dd.cnt.yellow, fail: dd.cnt.red, none: dd.cnt.grey }) }), onclick: () => K.goNav("overview", { tab: "history" }) },
-        el("span", { class: "kb-30__row", "aria-hidden": "true" }, dd.list.map((d) => el("i", { class: DAY_CLS[d.color] !== undefined ? DAY_CLS[d.color] || null : "is-none" }))),
-        el("span", { class: "kb-30__h" }, el("b", { text: t("ovb.d30") }), el("span", { text: t("ovb.d30sum", { ok: dd.cnt.green, warn: dd.cnt.yellow, fail: dd.cnt.red, none: dd.cnt.grey }) }))) : el("div", { class: "kb-30" },
-        el("div", { class: "kb-30__row", role: "group", "aria-label": t("ovb.d30aria", { ok: dd.cnt.green, warn: dd.cnt.yellow, fail: dd.cnt.red, none: dd.cnt.grey }) },
-          dd.list.map((d) => el("button", { type: "button", class: DAY_CLS[d.color] !== undefined ? DAY_CLS[d.color] || null : "is-none", title: t("ovb.d30day", { day: dayShort(d.day), what: t("ovb.dc." + (DAY_CLS[d.color] !== undefined ? d.color : "grey")) }),
-            "aria-label": t("ovb.d30day", { day: dayShort(d.day), what: t("ovb.dc." + (DAY_CLS[d.color] !== undefined ? d.color : "grey")) }), onclick: () => K.goNav("overview", { tab: "history", focus: d.day }) }))),
-        el("div", { class: "kb-30__h" }, el("b", { text: t("ovb.d30") }), el("span", { text: t("ovb.d30sum", { ok: dd.cnt.green, warn: dd.cnt.yellow, fail: dd.cnt.red, none: dd.cnt.grey }) })));
+      const strip = !dd.list.length ? null : el("div", { class: "kb-30" },
+        el("div", { class: "kb-30__row", role: "group", "aria-label": t("ovb.d30aria", { ok: dd.cnt.green, partial: dd.cnt.partial, warn: dd.cnt.yellow, fail: dd.cnt.red, none: dd.cnt.grey }) },
+          dd.list.map((d) => el("button", { type: "button", class: DAY_CLS[d.color] !== undefined ? DAY_CLS[d.color] || null : "is-none", title: t("ovb.d30day", { day: dayShort(d.day), what: dayLabel(d) }),
+            "aria-label": t("ovb.d30day", { day: dayShort(d.day), what: dayLabel(d) }), onclick: () => K.goNav("overview", { tab: "history", focus: d.day }) }))),
+        el("div", { class: "kb-30__h" }, el("b", { text: t("ovb.d30") }), el("span", { text: t("ovb.d30sum", { ok: dd.cnt.green, partial: dd.cnt.partial, warn: dd.cnt.yellow, fail: dd.cnt.red, none: dd.cnt.grey }) })));
       const dot = el("i", { class: vd.tone === "crit" ? "is-crit" : vd.tone === "warn" ? "is-warn" : vd.tone === "ok" ? "" : "is-none" });
       return el("section", { class: "gx-card kb-hero", "aria-label": t("ovb.now"), "data-find": "overview.sum" }, starBtn,
         el("div", { class: "kb-hero__v" }, el("span", { class: "kb-hero__k" }, dot, t("ovb.now") + (v.seen ? " · " + t("ovb.updated", { t: v.seen }) : "")),
@@ -477,7 +494,14 @@
   function metSub(m, checks, ser) {
     const c = isObj(checks) ? checks : {};
     if (m.id === "cpu") { let pk = null, at = null; ser.forEach((p) => { if (isNum(p.v) && (pk === null || p.v > pk)) { pk = p.v; at = p.ts; } }); return isNum(pk) ? t("ovb.s.cpuPeak", { v: pct(pk, 0), t: hmOf(at) }) : t("ovb.s.cpu"); }
-    if (m.id === "mem") { const sw = isObj(c.swap) ? num(c.swap.value) : null; return isNum(sw) ? (sw > 0.5 ? t("ovb.s.memSwap", { v: pct(sw, 0) }) : t("ovb.s.memNoSwap")) : t("ovb.s.mem"); }
+    if (m.id === "mem") {
+      const swap = isObj(c.swap) ? c.swap : {};
+      if (swap.why === "no_swap") return t("ovb.s.memNoSwap");
+      // Zero usage is a valid measurement of active swap. A missing sample says nothing about capacity.
+      const sw = num(swap.value);
+      return sw !== null && sw >= 0 && sw <= 100
+        ? t("ovb.s.memSwap", { v: pct(sw, sw > 0 && sw < 1 ? 1 : 0) }) : t("ovb.s.mem");
+    }
     if (m.id === "disk") { const h = isObj(c.disk_eta) ? num(c.disk_eta.value) : null; return isNum(h) ? t("ovb.s.diskEta", { d: K.fmtDur(h * 3600) }) : t("ovb.s.disk"); }
     const dr = isObj(c.drops) ? num(c.drops.value) : null;
     return isNum(dr) ? (dr > 0 ? t("ovb.s.netDrops", { v: pct(dr, 2) }) : t("ovb.s.netNoDrops")) : t("ovb.s.net");
@@ -497,8 +521,16 @@
     const th = lim ? lim.warn_at : null;
     // верх — правилом сетки (Claude Design «Сетка на графиках r1»: подпись верха и «0» — 1-2-5, верх ≥ максимума); сетки нет
     const max = top1(m.id === "net" ? Math.max(m.max, isNum(th) ? th * 2 : 0, ...ser.map((p) => (isNum(p.v) ? Math.ceil(p.v) : 0))) : m.max);
-    const lv = LV_OF(chk), now = metNow(m, chk, hv ? hv.host : null, ser);
+    const related = TOP_OF[m.id].map((rid) => LV_OF(checks[rid]));
+    const lv = hv && hv.view && hv.view.level === "off" ? "wait"
+      : related.includes("crit") ? "crit" : related.includes("warn") ? "warn" : LV_OF(chk);
+    const now = metNow(m, chk, hv ? hv.host : null, ser);
     return { m, chk, ser, max, lv, now, th, down: !!lim && lim.down === true, sub: metSub(m, checks, ser) };
+  }
+  function dropsAction(hv) {
+    const status = LV_OF(hv && hv.raw && hv.raw.checks && hv.raw.checks.drops);
+    if (status !== "warn" && status !== "crit") return null;
+    return U.btn(t("hc.drops"), "link", () => K.goNav("settings", { tab: "health", focus: "settings.drops" }));
   }
   function healthTiles(ctx) {
     return K.blk(() => { wantHist("1d"); wantLimits(); const hv = ctx.health ? ctx.health() : null; return { v: D.v, lv: hv && hv.view ? hv.view.level : "wait", raw: hv && hv.raw ? JSON.stringify(hv.raw.checks || {}) : "", cpu: hv && hv.host ? hv.host.cpu : null }; }, (v) => {
@@ -516,7 +548,7 @@
       });
       return el("section", { class: "gx-card", "aria-label": t("ovb.hlT"), "data-find": "overview.health" },
         el("div", { class: "kb-h" }, el("h2", { class: "kb-t", text: t("ovb.hlT") }), chip, el("span", { class: "kb-sp" }), more),
-        el("div", { class: "kb-hl" }, tiles), el("span", { class: "kb-mut", text: t("ovb.hlNote") }));
+        el("div", { class: "kb-hl" }, tiles), dropsAction(hv), el("span", { class: "kb-mut", text: t("ovb.hlNote") }));
     });
   }
   function summary(box, ctx) {
@@ -557,6 +589,7 @@
         const lvCls = x.lv === "ok" ? "gx-mst--ok" : x.lv === "warn" ? "gx-mst--warn" : x.lv === "crit" ? "gx-mst--bad" : "gx-mst--none";
         const doBox = x.lv === "warn" || x.lv === "crit"
           ? el("div", { class: "kk-hh__do" }, el("span", { class: "kk-hh__dk", text: t("ovb.hh.do") }), el("span", { text: f ? [f.text, f.advice].filter(Boolean).join(". ") : DASH }))
+          : x.lv === "wait" ? el("div", { class: "kk-hh__do", text: lv === "off" ? t("ovb.hh.off") : (x.chk && x.chk.why_text) || t("ovb.lv.wait") })
           : el("div", { class: "kk-hh__do" }, el("span", { class: "kk-hh__dk", text: t("ovb.hh.norm") }), el("span", { text: t(OK_TEXT[m.id]) }));
         return el("div", { class: "kk-hh__r" + (x.lv === "warn" ? " is-warn" : x.lv === "crit" ? " is-crit" : "") },
           el("div", { class: "kk-hh__n" }, el("span", { class: "kk-hh__t", text: t("ovb.m." + m.id) }), el("span", { class: "gx-mst " + lvCls, text: t("ovb.lv." + x.lv) })),
@@ -569,7 +602,7 @@
       const sys = el("section", { class: "gx-card kk-hh__sys", "aria-label": t("ovb.hh.sys"), "data-find": "overview.host" },
         kv("ovb.hh.up", host && isNum(host.uptime) ? K.fmtDur(host.uptime) : DASH), kv("ovb.hh.ld", host && Array.isArray(host.load) ? host.load.map((y) => K.fmtNum1(y)).join(" · ") : DASH),
         kv("ovb.hh.ram", host && isNum(host.mem_total) ? K.fmtBytes(host.mem_total) : DASH), kv("ovb.hh.ver", v.ver || DASH));
-      return [al, el("section", { class: "gx-card kk-hh__list", "aria-label": t("ovb.hlT") }, hd, rows), sys];
+      return [al, dropsAction(hv), el("section", { class: "gx-card kk-hh__list", "aria-label": t("ovb.hlT") }, hd, rows), sys].filter(Boolean);
     }, { cls: "kk-hh" }));
   }
 
@@ -684,6 +717,6 @@
     ver: () => D.v,
     reload: () => wantScore(true),
     // чистые помощники — для тестов в node
-    pure: { bandOf, mono, segs, verdictOf, d30Of, buckets, trafficOf, xnPts, xnJoin, deltaOf, dlName, whyOf, geoOf, polyOf, ndPt, provOf, calibOf },
+    pure: { bandOf, mono, segs, verdictOf, d30Of, buckets, trafficOf, xnPts, xnJoin, deltaOf, dlName, whyOf, geoOf, polyOf, ndPt, provOf, calibOf, metSub },
   });
 })();

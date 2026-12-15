@@ -187,6 +187,9 @@ def by_text(by, lang=None):
 
 
 def _row(r, lang=None):
+    if r["status"] == "partial" and not r.get("why"):
+        from .donepush import partial_why
+        r = dict(r, why=partial_why(r.get("tests")))
     return {"id": r["id"], "ts": r["ts"], "end_ts": r.get("end_ts"), "mode": r["mode"], "by": r["by"],
             "by_text": by_text(r["by"], lang),
             "sched_id": r.get("sched_id"), "retry_of": r.get("retry_of"), "status": r["status"], "why": r.get("why"), "why_text": _why_text(r, lang), "rx": r.get("rx"),

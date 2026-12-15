@@ -193,6 +193,47 @@ class ListTest(MediaCase):
         self.assertEqual(len(self.remote.calls), 2)                           # believed for a while
         self.assertEqual(media.CACHE.stats()["clips"], 0)                     # asking is not downloading a clip
 
+    def test_unpublished_preview_in_ram_is_verified_even_when_github_is_down(self):
+        data = blob(4000)
+        f = self.install(("q1", "ru", "h264", data))[0]
+        with tempfile.TemporaryDirectory() as run, mock.patch.object(paths, "run_dir", return_value=run):
+            dest = os.path.join(run, "media-preview", f["path"])
+            os.makedirs(os.path.dirname(dest))
+            with open(dest, "wb") as stream:
+                stream.write(data)
+            with mock.patch.object(media, "_down", return_value=True):
+                self.assertTrue(media.listing("ru", "welcome")[0]["ready"])
+                self.assertEqual(media.data("q1-ru-h264")[1], data)
+                media.clear()
+                with open(dest, "wb") as stream:
+                    stream.write(blob(4000, 2))
+                self.assertFalse(media.listing("ru", "welcome")[0]["ready"])
+                with self.assertRaises(media.MediaError) as bad:
+                    media.data("q1-ru-h264")
+                self.assertEqual(bad.exception.reason, "sha")
+                self.assertFalse(self.remote.calls)
+
+    def test_installed_course_survives_loss_of_preview_and_rejects_symlinks(self):
+        data = blob(4000)
+        f = self.install(("q1", "ru", "h264", data))[0]
+        with tempfile.TemporaryDirectory() as assets, mock.patch.object(paths, "assets_dir", return_value=os.path.realpath(assets)), \
+                mock.patch.object(media, "_down", return_value=True):
+            dest = os.path.join(assets, "media", f["path"])
+            os.makedirs(os.path.dirname(dest))
+            with open(dest, "wb") as stream:
+                stream.write(data)
+            self.assertTrue(media.listing("ru", "welcome")[0]["ready"])
+            self.assertEqual(media.data("q1-ru-h264")[1], data)
+            media.clear()
+            os.rename(dest, dest + ".saved")
+            os.symlink(dest + ".saved", dest)
+            self.assertIsNone(media._preview(media.manifest().files["q1-ru-h264"]))
+            os.unlink(dest)
+            with open(dest, "wb") as stream:
+                stream.write(blob(4000, 2))
+            self.assertFalse(media.listing("ru", "welcome")[0]["ready"])
+            self.assertFalse(self.remote.calls)
+
     def test_no_network_no_button_no_error(self):
         self.install(("q2", "ru", "h264", blob(3000, 1)), ("q3", "ru", "h264", blob(2000, 2)))
         self.remote.fail = "net"
@@ -231,6 +272,16 @@ class ListTest(MediaCase):
     PAYLOAD = [("q1", "welcome", ()), ("q2", "protocols", ()), ("q3", "protocols", ()), ("q4", "domain", ()),
                ("q5", "forward", ()), ("q6", "exits", ()), ("q7", "extras", ()), ("q8", "done", ("node",))]
 
+    TOPICS = (
+        "mcp webhooks summary health events check history forwards "
+        "inbounds people people-groups templates keys default exitlist groups "
+        "internal profile blocking rules trace map gateway addresses "
+        "site monitor time storage bot notifications api backup "
+        "github look access about chatgpt limits device lists "
+        "migrate xray themes assistant nodes dns restore share partners "
+    ).split()
+    SETTINGS = [("q%d" % i, stage, ()) for i, stage in enumerate(TOPICS, 9)]
+
     def test_the_q4_title_is_the_headline_of_its_poster(self):
         # review 3.3.7.22 F3: the plaque says what the poster says («Свой домен — A-запись и сертификат»), not
         # «Домен на AdminVPS»; RU with the non-breaking hyphen U+2011 (the word does not break at 390 px)
@@ -239,23 +290,31 @@ class ListTest(MediaCase):
 
     def test_the_manifest_of_the_payload(self):
         m = media.load()
-        self.assertEqual([(c.id, c.stage, c.modes) for c in m.clips], self.PAYLOAD)
+        self.assertEqual([(c.id, c.stage, c.modes) for c in m.clips], self.PAYLOAD + self.SETTINGS)
         self.assertEqual(m.ref, "media")
         with open(media.MANIFEST, encoding="utf-8") as f:
             raw = json.load(f)
         self.assertEqual(sorted(raw), ["clips", "files", "ref", "schema"])
         for c in m.clips:
-            self.assertIn(c.stage, product.STAGES)
-            self.assertLessEqual(set(c.modes), set(product.RAIL), c.id)
-            # the clip is seen somewhere: its stage is on the rail of a mode it is for («Вход» is before every rail)
-            self.assertTrue(c.stage == "welcome" or any(c.stage in product.RAIL[x] for x in c.modes or product.RAIL), c.id)
+            if (c.id, c.stage, c.modes) in self.SETTINGS:
+                self.assertNotIn(c.stage, product.STAGES)
+            else:
+                self.assertIn(c.stage, product.STAGES)
+                self.assertLessEqual(set(c.modes), set(product.RAIL), c.id)
+                # the clip is seen somewhere: its stage is on the rail of a mode it is for («Вход» is before every rail)
+                self.assertTrue(c.stage == "welcome" or any(c.stage in product.RAIL[x] for x in c.modes or product.RAIL), c.id)
             self.assertRegex(c.title["ru"], "[А-Яа-яЁё]")
             self.assertIsNone(re.search("[А-Яа-яЁё]", c.title["en"]), c.id)
             for lang in media.LANGS:                                          # both languages: HEVC, H.264 and a poster
                 got = dict((f.codec, f) for f in m.files.values() if f.id == c.id and f.lang == lang)
                 self.assertEqual(sorted(got), ["h264", "hevc", "poster"], (c.id, lang))
                 self.assertAlmostEqual(got["hevc"].duration, got["h264"].duration, delta=0.1, msg=(c.id, lang))
-                self.assertTrue(20 <= got["h264"].duration <= 120, (c.id, lang))
+                # The setup videos teach an entire stage. Panel clips address one action.
+                minimum = 20 if c.stage in product.STAGES else 7
+                self.assertTrue(minimum <= got["h264"].duration <= 120, (c.id, lang))
+                if c.stage not in product.STAGES:
+                    for codec in ("h264", "hevc"):
+                        self.assertIn("mp4a", got[codec].codecs, (c.id, lang, codec))
         media.use(None)
         for md in sorted(product.RAIL):                                       # the route: in each mode, each stage —
             model.update(lambda d, md=md: d.update(mode=md))                  # exactly the clips of the manifest for it
@@ -385,7 +444,7 @@ class FileTest(MediaCase):
         with open(media.__file__.replace(".pyc", ".py"), encoding="utf-8") as f:
             src = f.read()
         self.assertEqual([ln.strip() for ln in src.splitlines() if "open(" in ln and "open_github" not in ln],
-                         ['with open(path, "rb") as f:'])                     # the manifest is read; nothing is written
+                         ['with open(path, "rb") as f:', 'with open(local, "rb") as src:'])  # manifest and RAM preview only
         for word in ("tempfile", "shutil", "os.rename", "os.replace", "atomic_write", ".write("):
             self.assertNotIn(word, src, word)
         seen = [os.path.join(d, n) for d, _, names in os.walk(paths.P("/")) for n in names

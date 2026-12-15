@@ -148,7 +148,7 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         for want in ("  Прокси для API Telegram (бот)", "  Статус: ● работает   Telegram API: 120 ms",
                      "  Потери трафика: 30с 0.5% · 5м — · 15м — · 60м —",
-                     "  Ключи в пуле: (пинг до узла)",
+                     "  Ключи в пуле: (TCP до ноды, для AmneziaWG — ICMP, без замера — прочерк)",
                      "   F2  Добавить ключ   F3  Удалить ключ   F6  Выбрать руками   F7  Автоматический выбор   F10  Выход",
                      "  Навигация: ↑/↓ · F4 Продолжить · F5 Обновить",
                      "    vless://…          — один ключ VPN: VLESS, Hysteria2, Shadowsocks, Trojan или VMess\n"

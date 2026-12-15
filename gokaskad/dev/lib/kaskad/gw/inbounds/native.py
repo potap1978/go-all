@@ -206,10 +206,12 @@ def ros_str(value):
 ROS_CLIENTS = {"l2tp": "l2tp-client", "sstp": "sstp-client", "pptp": "pptp-client"}
 
 
-def routeros_ppp(kind, data):
+def routeros_ppp(kind, data, ru_bypass=False, ru_subnets=None):
     """RouterOS 7: the PPP client interface ``kaskad-<kind>`` and the LAN routed through it (the router's
     own traffic, the tunnel itself too, stays on main). ``data``: host, port, login, password, dns, device,
     psk (L2TP/IPsec; None = plain L2TP)."""
+    from .. import issue_os
+
     iface = "kaskad-%s" % kind
     c = 'comment="Kaskad"'
     add = ["/interface %s add name=%s connect-to=%s" % (ROS_CLIENTS[kind], iface, data["host"])]
@@ -226,7 +228,7 @@ def routeros_ppp(kind, data):
     else:
         add.append("allow=mschap2")
     add += ["profile=default-encryption add-default-route=no disabled=no", c]
-    return "\n".join([
+    base = "\n".join([
         "# Kaskad: %s client for MikroTik RouterOS 7, device %s" % (kind.upper(), ascii_only(data["device"])),
         "# Paste into New Terminal or run /import file-name=kaskad-%s.rsc" % kind,
         " ".join(add),
@@ -241,3 +243,6 @@ def routeros_ppp(kind, data):
         "/routing rule add src-address=192.168.88.0/24 action=lookup-only-in-table table=kaskad %s" % c,
         "",
     ])
+    return issue_os.mikrotik_rsc_with_options(
+        base, ru_bypass=ru_bypass, subnets=ru_subnets, pppoe_hint=True,
+    )

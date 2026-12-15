@@ -17,9 +17,10 @@ a record with absurd parameters is refused (an n of a million would eat the memo
       few typos left the owner with no way in for 15 minutes, the fresh link from the menu included (stand T-G1b,
       N5). A good link clears its count.
 
-Sessions: in memory (a restart logs everybody out): a random token in the cookie ``kaskad_session``
-(``HttpOnly; SameSite=Strict; Path=/`` and ``Secure`` over HTTPS); IDLE s without a request and it is gone,
-MAX_AGE at most. Only the SHA-256 of a token is kept. A session made with a password or a link dies when the
+Sessions: a random token in the cookie ``kaskad_session`` (``HttpOnly; SameSite=Strict; Path=/`` and ``Secure`` over
+HTTPS). An explicit duration sets a fixed deadline and cookie Max-Age. The panel restores these sessions from
+sessions.json (0600) on restart. Clients omitting the duration keep the in-memory IDLE / MAX_AGE behavior.
+Only the SHA-256 of a token is kept. A session made with a password or a link dies when the
 password changes (the signature of password.json differs from the one at login) — the first password too: a link
 session opened before any password remembers «no password» (``NO_PASSWORD``), not «nothing to check».
 
@@ -73,6 +74,7 @@ LINK_ATTEMPTS = 10                  # wrong or spent one-time links per WINDOW f
 WINDOW = 900
 IDLE = 12 * 3600
 MAX_AGE = 7 * 24 * 3600
+SESSION_TTLS = (3600, 86400, 7 * 86400, 30 * 86400, 90 * 86400)
 LINK_TTL = 3600
 LINK_MAX = 50                       # unredeemed links kept at most (the oldest go first)
 COOKIE = "kaskad_session"
@@ -385,8 +387,22 @@ def _password_mark():
     return NO_PASSWORD if sig is None else sig
 
 
+def session_path():
+    return os.path.join(paths.panel_dir(), "sessions.json")
+
+
+def valid_session_ttl(seconds):
+    return type(seconds) is int and seconds in SESSION_TTLS
+
+
+def _expired(s, now):
+    if "ttl" in s:
+        return not s["created"] <= now < s["created"] + s["ttl"]
+    return now - s["seen"] > IDLE or now - s["created"] > MAX_AGE
+
+
 class Sessions(object):
-    """Admin sessions in memory: sha256(token) -> {"via", "ip", "created", "seen", "pw"}."""
+    """One owner per panel process. The separate setup instance never restores or issues timed sessions."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -401,39 +417,97 @@ class Sessions(object):
             except Exception:           # noqa: BLE001 — a status file must not break a login
                 pass
 
-    def _gc(self, now):
-        gone = [k for k, s in self._s.items() if now - s["seen"] > IDLE or now - s["created"] > MAX_AGE]
-        for k in gone:
-            self._s.pop(k, None)
-        return bool(gone)
+    def restore(self, base):
+        """Before opening listeners. Bind remote logins to the original secret path even across a cold start."""
+        now, pw, scope = _now(), _password_mark(), _hash(base)
+        with self._lock:
+            try:
+                doc = util.json_in(util.read_text(session_path()) or "{}")
+            except (ValueError, RecursionError):
+                return
+            if not isinstance(doc, dict) or doc.get("schema") != 1 or not isinstance(doc.get("sessions"), dict):
+                return
+            for key, row in doc["sessions"].items():
+                if not re.fullmatch("[a-f0-9]{64}", key) or not isinstance(row, dict):
+                    continue
+                if (row.get("via") not in ("password", "link") or row.get("pw") != _hash(pw)
+                        or row.get("scope") not in ("local", scope) or not valid_session_ttl(row.get("ttl"))
+                        or type(row.get("created")) not in (int, float) or _expired(row, now)):
+                    continue
+                self._s[key] = {"via": row["via"], "ip": "", "scope": row["scope"], "pw": pw,
+                                "created": row["created"], "seen": now, "ttl": row["ttl"]}
 
-    def create(self, via, client_ip=""):
+    def _save(self):
+        # Caller holds _lock. Neither the cookie, secret prefix nor client IP goes to disk.
+        rows = {k: {"via": s["via"], "scope": s["scope"], "created": s["created"], "ttl": s["ttl"],
+                    "pw": _hash(s["pw"])} for k, s in self._s.items() if "ttl" in s}
+        if rows:
+            util.atomic_write(session_path(), util.json_text({"schema": 1, "sessions": rows}), 0o600)
+        else:
+            try:
+                os.unlink(session_path())
+            except FileNotFoundError:
+                pass
+
+    def _remove(self, keys):
+        save = False
+        for key in keys:
+            if "ttl" in self._s.pop(key):
+                save = True
+        if save:
+            try:
+                self._save()
+            except OSError:
+                # Even on a full filesystem, never acknowledge a logout with a restorable old cookie.
+                try:
+                    os.unlink(session_path())
+                except FileNotFoundError:
+                    pass
+        return len(keys)
+
+    def _gc(self, now):
+        return self._remove([k for k, s in self._s.items() if _expired(s, now)])
+
+    def create(self, via, client_ip="", ttl=None, base="", created=None, pw_mark=None):
         token = _random.token_urlsafe(32)
-        now = _now()
+        now, key = _now(), _hash(token)
         with self._lock:
             self._gc(now)
-            self._s[_hash(token)] = {"via": via, "ip": str(client_ip or ""), "created": now, "seen": now,
-                                     "pw": _password_mark() if via in ("password", "link") else None}
+            ip = _ip(client_ip)
+            local = ip is not None and ip.is_loopback and (ttl is None or not base)
+            s = {"via": via, "ip": str(client_ip or ""), "created": now, "seen": now,
+                 "scope": "local" if local else _hash(base),
+                 "pw": (pw_mark or _password_mark()) if via in ("password", "link") else None}
+            if ttl is not None:
+                if not valid_session_ttl(ttl) or via not in ("password", "link"):
+                    raise ValueError("session_ttl")
+                s.update(ttl=ttl, created=now if created is None else created)
+            self._s[key] = s
+            if ttl is not None:
+                try:
+                    self._save()
+                except OSError:
+                    self._s.pop(key)
+                    raise
         self._changed()
         return token
 
     def get(self, token):
-        """The session of a cookie token (its idle clock restarts) or None."""
+        """Only legacy sessions have a sliding idle timeout."""
         if not token:
             return None
-        now = _now()
-        pw = _password_mark()
-        changed = False
+        now, pw = _now(), _password_mark()
         with self._lock:
             changed = self._gc(now)
             key = _hash(token)
             s = self._s.get(key)
             if s is not None and s.get("pw") is not None and s["pw"] != pw:
-                self._s.pop(key, None)          # the password changed since this login
+                self._remove([key])
                 s, changed = None, True
             if s is not None:
                 s["seen"] = now
-                out = dict(s, expires_in=int(IDLE))
+                remaining = s["created"] + s["ttl"] - now if "ttl" in s else IDLE
+                out = dict(s, expires_in=max(0, int(remaining)))
             else:
                 out = None
         if changed:
@@ -441,21 +515,18 @@ class Sessions(object):
         return out
 
     def alive(self, token):
-        """Is the session of a cookie token still there (not dropped by «Выйти», not expired, the password the same)?
-        Unlike ``get`` its idle clock does not restart: an open event stream must not keep a session alive."""
+        """Check live streams without restarting the idle clock."""
         if not token:
             return False
-        now = _now()
-        pw = _password_mark()
+        now, pw = _now(), _password_mark()
         with self._lock:
             s = self._s.get(_hash(token))
-            if s is None or now - s["seen"] > IDLE or now - s["created"] > MAX_AGE:
-                return False
-            return s.get("pw") is None or s["pw"] == pw
+            return s is not None and not _expired(s, now) and (s.get("pw") is None or s["pw"] == pw)
 
     def drop(self, token):
+        key = _hash(token) if token else None
         with self._lock:
-            gone = self._s.pop(_hash(token), None) is not None if token else False
+            gone = key in self._s and bool(self._remove([key]))
         if gone:
             self._changed()
         return gone
@@ -463,23 +534,15 @@ class Sessions(object):
     def drop_all(self, keep=None):
         keep_key = _hash(keep) if keep else None
         with self._lock:
-            n = len(self._s)
-            self._s = dict((k, v) for k, v in self._s.items() if k == keep_key)
-            gone = n - len(self._s)
+            gone = self._remove([k for k in self._s if k != keep_key])
         if gone:
             self._changed()
         return gone
 
     def drop_remote(self):
-        """3.3.7.5: the secret path of the panel changed — every session made from outside (the domain, the port) ends
-        at once, not only the cookie of the old path; those of the SSH tunnel (a loopback address) stay. -> how many."""
-        def local(s):
-            a = _ip(s.get("ip"))
-            return a is not None and a.is_loopback
+        """The secret path changed. Only SSH loopback sessions stay."""
         with self._lock:
-            n = len(self._s)
-            self._s = dict((k, v) for k, v in self._s.items() if local(v))
-            gone = n - len(self._s)
+            gone = self._remove([k for k, s in self._s.items() if s["scope"] != "local"])
         if gone:
             self._changed()
         return gone
@@ -505,8 +568,9 @@ def cookie_token(headers):
     return ""
 
 
-def set_cookie(token, secure):
-    return "%s=%s; HttpOnly; SameSite=Strict; Path=/%s" % (COOKIE, token, "; Secure" if secure else "")
+def set_cookie(token, secure, max_age=None):
+    age = "" if max_age is None else "; Max-Age=%d" % max(0, int(max_age))
+    return "%s=%s; HttpOnly; SameSite=Strict; Path=/%s%s" % (COOKIE, token, age, "; Secure" if secure else "")
 
 
 def clear_cookie(secure):

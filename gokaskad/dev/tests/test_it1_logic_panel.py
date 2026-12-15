@@ -173,7 +173,10 @@ console.log(JSON.stringify({ up: whyShort(up), rtt: whyShort(rtt), jit: whyShort
 const one = (why) => whyShort(rowOf({ links: [{ id: "up", source: "tests", fresh_raw: null, why }] }, { id: "up", link: "up" }));
 console.log(JSON.stringify({ ru: one("no_upload_ru"), off: one("excluded"), nt: one("no_target"), ni: one("no_iperf3"), failed: one("failed") }));
 """)
-        self.assertEqual(out, {"ru": "dg.why.inRu", "off": "dg.why.off", "nt": "dg.why.nopt", "ni": "dg.why.nopt", "failed": "dg.why.failed"})
+        self.assertEqual(out, {"ru": "dg.why.inRu", "off": "dg.why.off", "nt": "dg.why.nopt", "ni": "dg.why.iperf", "failed": "dg.why.failed"})
+        history = run(STUB, [jsparts.const(js, "WHY"), jsparts.const(js, "nmText")],
+                      'console.log(JSON.stringify(["no_upload_ru","no_target","no_iperf3","points_busy","other"].map(why => nmText({why}))));')
+        self.assertEqual(history, ["dg.why.inRu", "dg.why.nopt", "dg.why.iperf", "dg.why.busy", "dg.nm"])
         from kaskad.bench import hostscore as HS
         codes = set(re.findall(r"(\w+): \"dg\.why", jsparts.const(js, "WHY")))
         self.assertEqual(sorted(set(HS.WHY_CODES) - codes), [])
@@ -243,7 +246,11 @@ console.log(JSON.stringify({ asked, noCall, calls, REISSUE }));
     def test_the_card_has_the_button_only_by_domain(self):
         # круг 1 П4 (решение 9): «Адрес для клиентов» — в «Шлюзе» (gwAddr), «Вернуть на IP» — только в виде «по домену»
         card = jsparts.function(read("app.js"), "gwAddr")
-        dom = card[card.index("if (v.byDom) {"):card.index("return box;")]
+        start = card.index("if (v.byDom) {")
+        dom = card[start:card.index("return box;", start)]
+        tg = card[card.index("if (TELEGRAM) {"):start]
+        self.assertIn("host.readOnly = true", tg)
+        self.assertIn("return box;", tg)
         self.assertIn('U.p(t("site.hostOn"', dom)
         self.assertIn('t("site.hostIpBtn"), "tertiary", siteHostIp', dom)
         self.assertEqual(card.count("siteHostIp"), 1)

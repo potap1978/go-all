@@ -1,5 +1,6 @@
 """The page of a person (WP-U): the static files (what a browser gets) and ``kaskadctl page``."""
 
+import base64
 import contextlib
 import hashlib
 import io
@@ -43,7 +44,7 @@ class StaticFilesTest(unittest.TestCase):
         for src in re.findall(r'(?:src|href)="([^"]+)"', h):
             if re.match(r"^\?lang=(ru|en)$", src):                        # RU · EN: the same page in another language
                 continue
-            if src == "data:,":                                            # the empty icon of the panel: no request
+            if src == "data:image/svg+xml;base64," + base64.b64encode(slurp("favicon.svg").encode()).decode():
                 continue
             self.assertTrue(src.startswith("{{BASE}}/p/"), src)            # own files only, under the prefix
         self.assertNotRegex(h, r"(PRIVKEY|PASSWD|vpn://|BEGIN)")
@@ -136,10 +137,11 @@ class ServedFilesTest(PageCase):
 
     def test_the_page_asks_for_no_favicon(self):
         # Т-3312 стенд У §2.6: без <link rel=icon> браузер просит /favicon.ico — 404 в консоли посетителя. Значок —
-        # как у панели (пустой data:,), и CSP страницы его пропускает (img-src 'self' data:, как у панели).
+        # встроенный SVG без обращения к корню сервера или к пути панели.
         resp = self.call("GET", "/p/%s" % self.token())
         head = resp.body.decode("utf-8").split("</head>")[0]
-        self.assertEqual(re.findall(r'<link rel="icon" href="([^"]*)">', head), ["data:,"])
+        self.assertEqual(re.findall(r'<link rel="icon" href="([^"]*)">', head),
+                         ["data:image/svg+xml;base64," + base64.b64encode(slurp("favicon.svg").encode()).decode()])
         img = [d.split()[1:] for d in resp.headers["Content-Security-Policy"].split(";") if d.split()[:1] == ["img-src"]]
         self.assertEqual(img, [["'self'", "data:"]])
 

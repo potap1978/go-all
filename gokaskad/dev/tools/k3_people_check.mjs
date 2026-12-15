@@ -66,12 +66,18 @@ const key = async (k, code, text) => {
   await sleep(150);
 };
 await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+async function reloadPeople() {
+  // Page.reload может ответить, пока в предыдущем документе ещё есть строки.
+  const previous = await js("performance.timeOrigin");
+  await cdp("Page.reload");
+  await until(`performance.timeOrigin !== ${previous} && !!window.KASKAD_MOCK && !!document.querySelector('section[data-page="people"]:not([hidden])')`, 20000);
+}
 async function open(qs, hash = "people", fresh = true) {
   await cdp("Page.navigate", { url: "about:blank" }); await sleep(80);
   // still=1: «в сети» устройств не меняется само — проверки ждут точные состояния (REV-3377-ui, нестабильный З-7)
   await cdp("Page.navigate", { url: `${BASE}/index.html?mock=1&still=1${qs || ""}#${hash}` });
   await until(`!!window.KASKAD_MOCK && !!document.querySelector('section[data-page="people"]:not([hidden])')`, 20000);
-  if (fresh) { await js(`(sessionStorage.clear(), localStorage.removeItem("kaskad-density-people"), true)`); await cdp("Page.reload"); await sleep(300); }
+  if (fresh) { await js(`(sessionStorage.clear(), localStorage.removeItem("kaskad-density-people"), true)`); await reloadPeople(); }
   await until(`!!document.querySelector('.gx-xt__g, .gx-xt__empty')`, 20000);
   await sleep(400);
 }
@@ -120,7 +126,7 @@ await open("&lang=ru");
   // перерисовка по живым данным (мок шлёт кадры) — раскрытый на месте; затем перезагрузка
   await sleep(4500);
   r.afterLive = await ST("Тест G3");
-  await cdp("Page.reload"); await until(`!!document.querySelector('.gx-xt__g')`, 20000); await sleep(500);
+  await reloadPeople(); await until(`!!document.querySelector('.gx-xt__g')`, 20000); await sleep(500);
   r.afterReload = await ST("Тест G3");
   r.othersOpen = (await ST("Мама")).open;
   out.memory = r;
@@ -176,7 +182,8 @@ const GHEAD = `{ title: d.querySelector('.gx-sheet__title').textContent, sub: (d
   await js(`(document.querySelector('.kk-iss__plats [aria-checked="true"]').focus(), true)`); await key("ArrowRight", "ArrowRight"); await sleep(300);
   g.sArrow = await js(`(() => { const d = document.querySelector('.kk-iss'), a = document.activeElement; return [(${GHEAD}).plats, a && a.getAttribute('data-plat')]; })()`);
   await plat("windows"); await sleep(400); g.sWin = await js(gst);
-  await js(`([...document.querySelectorAll('.kk-iss__kb > .ga-btn')].pop().click(), true)`); await until(`!!document.querySelector('.kk-iss .kk-subu')`, 6000).catch(() => false); g.s4 = await js(gst);
+  g.s4 = await js(gst);
+  g.s4.blocked = await js(`!document.querySelector('.kk-iss__kb') && !!document.querySelector('.kk-iss__key .gx-al')`);
   await key("Escape", "Escape"); await sleep(400);
   // REV-it1-b С-1: подписка уже включена и адрес известен (панель открыта в интернет) — при новом открытии окна адрес
   // скрыт, пока не нажали «Скопировать» / «QR-код»; закрыли и открыли снова — опять скрыт
@@ -188,9 +195,10 @@ const GHEAD = `{ title: d.querySelector('.gx-sheet__title').textContent, sub: (d
   await sleep(600);
   const giveMama = async () => { await js(`(() => { (${G("Мама")}).querySelector('.gx-xt__acts .ga-btn--xs.is-main').click(); return true; })()`);
     await until(`!!document.querySelector('.kk-iss .kk-subk, .kk-iss .kk-subu')`, 4000).catch(() => false); await sleep(700); return js(gst); };
-  const kbBtn = (i) => js(`([...document.querySelectorAll('.kk-iss__kb > .ga-btn')][${i}].click(), true)`);
+  const kbBtn = (i) => js(`([...document.querySelectorAll('.kk-iss__kb > .ga-btn')][${i}].focus(), document.activeElement.click(), true)`);
   g.s5 = await giveMama();
   await kbBtn(1); await until(`!!document.querySelector('.kk-iss .kk-subu')`, 4000).catch(() => false); g.s6 = await js(gst);
+  g.s6.focused = await js(`document.activeElement === document.querySelector('.kk-iss__kb > .ga-btn:last-child')`);
   await key("Escape", "Escape"); await sleep(400);
   g.s7 = await giveMama();
   await kbBtn(0); await until(`!!document.querySelector('.kk-iss .kk-subu')`, 4000).catch(() => false); g.s8 = await js(gst);
@@ -275,16 +283,23 @@ const BODY = (w) => [224, 208, 188, 184].map((o) => w + o).find((x) => SUBOFF(x)
   r.row = await js(`[document.querySelector('.kk-pp__body').className, localStorage.getItem('kaskad-density-people')]`);
   r.rowCols = await js(`String(getComputedStyle(document.querySelector('.gx-xt__cols')).gridTemplateColumns.split(' ').length)`);
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }); await sleep(300);
-  await cdp("Page.reload"); await until(`!!document.querySelector('.gx-xt__g')`, 20000); await sleep(400);
+  await reloadPeople(); await until(`!!document.querySelector('.gx-xt__g')`, 20000); await sleep(400);
   r.reload = await js(`[document.querySelector('.kk-pp__body').className, document.querySelector('.kk-pp__dn [aria-checked=true]').getAttribute('data-dn')]`);
   await js(`document.querySelector('.kk-pp__dn [aria-checked=true]').focus(), true`);
   await key("ArrowLeft", "ArrowLeft");
   r.arrow = await js(`[document.querySelector('.kk-pp__body').className, document.activeElement.getAttribute('data-dn')]`);
-  r.mdRow = await js(`Math.round(document.querySelector('.gx-xt__g > .gx-xt__r').getBoundingClientRect().height)`);
+  r.mdRow = await js(`Math.round((${G("Тест G3")}).querySelector('.gx-xt__r').getBoundingClientRect().height)`);
   await key("ArrowLeft", "ArrowLeft");
   await key("ArrowLeft", "ArrowLeft");
   r.back = await js(`[document.querySelector('.kk-pp__body').className, localStorage.getItem('kaskad-density-people')]`);
-  r.rowH = await js(`Math.round(document.querySelector('.gx-xt__g > .gx-xt__r').getBoundingClientRect().height)`);
+  r.rowH = await js(`Math.round((${G("Тест G3")}).querySelector('.gx-xt__r').getBoundingClientRect().height)`);
+  // A quota adds a second line. Check actual badge visibility separately from the unmetered row.
+  r.quota = await js(`(() => {
+    const row = (${G("Мама")}).querySelector('.gx-xt__r'), badge = row.querySelector('.kk-lim-badge--danger');
+    if (!badge) return false;
+    const a = row.getBoundingClientRect(), b = badge.getBoundingClientRect();
+    return b.height > 0 && b.top >= a.top && b.bottom <= a.bottom;
+  })()`);
   out.density = r;
 }
 // ── переход к устройству ──
@@ -335,11 +350,44 @@ const BODY = (w) => [224, 208, 188, 184].map((o) => w + o).find((x) => SUBOFF(x)
     await sleep(700);
     const s = await js(`(() => { const d = [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].filter((x) => x.offsetParent !== null || x.getClientRects().length).pop();
       return { dlg: d ? (d.getAttribute('aria-label') || '') : null, hash: location.hash.split('?')[0], clip: window.__clip }; })()`);
+    if (!rowSel.dev && label === "Лимиты и трафик") {
+      const dlg = 'document.querySelector(".kk-lim-dialog")';
+      await until(`!!${dlg}?.querySelector("[data-lim-tab=traffic]")`, 4500);
+      const kept = await js(`(async () => {
+        const dlg = ${dlg}, field = dlg.querySelector('[maxlength="240"]');
+        const main = document.getElementById('main');
+        const top = main.scrollTop;
+        field.value = 'проверка черновика';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.blur();
+        await window.KaskadPanel.loadAll(['limits','activity','people']);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return field.isConnected && field.value === 'проверка черновика' && main.scrollTop === top &&
+          !document.querySelector('.kk-lim-inline') && !dlg.querySelector('.w2-inline-chart').offsetHeight;
+      })()`);
+      if (!kept) throw new Error('Обновление списка затронуло окно лимитов или прокрутку');
+      if (await js(`!!${dlg}.querySelector("[data-lim-tab=scope]")`)) throw new Error('Лишняя вкладка квот');
+      await js(`${dlg}.querySelector('[data-lim-scope-open]').click(), true`);
+      await until(`!!${dlg}.querySelector('[data-scope-quota-input]:enabled')`, 3500);
+      if (!await js(`${dlg}.querySelector('.w2-inline-head').hidden && ${dlg}.querySelector('.kk-lim-usage').textContent.includes('ГБ')`))
+        throw new Error('Расход устройства должен загружаться отдельно');
+      await js(`${dlg}.querySelector('[data-lim-scope-back]').click(), ${dlg}.querySelector('[data-lim-tab=hwid]').click(), true`);
+      await until(`!!${dlg}.querySelector('[data-hwid-unbind]:enabled')`, 3500);
+      if (!await js(`${dlg}.querySelector('[data-hwid-reset]').hidden && ${dlg}.querySelector('[data-hwid-select]').options.length === 33`))
+        throw new Error('Для одной привязки нужна одна кнопка отвязки');
+      await js(`${dlg}.querySelector('[data-lim-tab=access]').click(), true`);
+      if (!await js(`${dlg}.querySelector('[maxlength="240"]').value === 'проверка черновика'`)) throw new Error('Потерян черновик');
+      await js(`${dlg}.querySelector("[data-lim-tab=traffic]").click(), true`);
+      const chart = `${dlg}.querySelector(".w2-inline-chart")`;
+      await until(`!!${chart} && ${chart}.getBoundingClientRect().height > 0`, 4500);
+      const id = await js(`(${chart})?.closest(".kk-lim-dialog")?.dataset.limitsUid || null`);
+      return label + " → график: " + id;
+    }
     return label + " → " + (s.dlg !== null ? "окно: " + s.dlg : s.clip ? "скопировано: " + s.clip : "переход: " + s.hash);
   };
   const r = { person: [], device: [] };
-  for (let i = 0; i < 10; i++) r.person.push(await sig({ user: "Мама" }, i));
-  for (let i = 0; i < 9; i++) r.device.push(await sig({ dev: "Тест G3" }, i));
+  for (let i = 0; i < out.menus.person.length; i++) r.person.push(await sig({ user: "Мама" }, i));
+  for (let i = 0; i < out.menus.device.length; i++) r.device.push(await sig({ dev: "Тест G3" }, i));
   out.actions = r;
 }
 // ── протоколы: порядок и места (С-1, владелец 20.10) ──
@@ -374,7 +422,7 @@ const BODY = (w) => [224, 208, 188, 184].map((o) => w + o).find((x) => SUBOFF(x)
     // тело той же ширины, что у UI-B без подменю (UI-A1: окно шире на подменю — BODY)
     await cdp("Emulation.setDeviceMetricsOverride", { width: BODY(w), height: 900, deviceScaleFactor: 1, mobile: false });
     await open("&lang=ru&people=40");
-    await js(`(localStorage.setItem('kaskad-density-people', '${dn}'), true)`); await cdp("Page.reload"); await until(`!!document.querySelector('.gx-xt__g')`, 20000); await sleep(500);
+    await js(`(localStorage.setItem('kaskad-density-people', '${dn}'), true)`); await reloadPeople(); await until(`!!document.querySelector('.gx-xt__g')`, 20000); await sleep(500);
     await js(`(document.querySelectorAll('.gx-xt__x[aria-expanded=false]').forEach((b) => b.click()), true)`); await sleep(500);
     out.order["w" + w + dn] = await js(`(() => { const xs = {}; let cut = 0, chips = 0;
       document.querySelectorAll('.gx-xt__slots > [data-si]:not(.is-cut)').forEach((c) => { if (!c.getClientRects().length) return; chips++; if (c.scrollWidth > c.clientWidth + 1) cut++; (xs[c.dataset.k] = xs[c.dataset.k] || []).push(c.getBoundingClientRect().left); });
@@ -405,11 +453,14 @@ const BODY = (w) => [224, 208, 188, 184].map((o) => w + o).find((x) => SUBOFF(x)
   await open("&lang=ru&people=40");
   // nav2 r1: фильтры — пункты-кнопки подменю слева (ряда gx-seg над списком нет), адрес — #people?show=…
   const btn = (re) => `[...document.querySelectorAll('nav[data-subnav="people"] button.gx-subnav__i')].find((b) => ${re}.test(b.querySelector('.gx-subnav__l').textContent.trim()))`;
+  // Подменю появляется до ответа /api/gw/people. Нулевой счётчик тоже готов.
+  await until(`["all", "on", "off", "disabled"].every((id) => /\\d/.test(document.querySelector('nav[data-subnav="people"] button[data-part="' + id + '"] .gx-subnav__n')?.textContent))`, 20000);
   const num = (re) => js(`Number((${btn(re)}).querySelector('.gx-subnav__n').textContent.replace(/\\D+/g, ''))`);
   const c = { all: await num("/^Все/"), online: await num("/^В сети/"), offline: await num("/^Не в сети/"), off: await num("/^На паузе/"), rows: {}, addr: {}, head: {},
     seg: await js(`[...document.querySelectorAll('.kk-pp__bar .gx-seg')].filter((s) => /В сети|На паузе/.test(s.textContent)).length`) };   // переключатель плотности — не фильтр
   for (const [k, re] of [["online", "/^В сети/"], ["offline", "/^Не в сети/"], ["off", "/^На паузе/"], ["all", "/^Все/"]]) {
-    await js(`(${btn(re)}).click(), true`); await sleep(400);
+    await js(`(${btn(re)}).click(), true`);
+    await until(`(${btn(re)})?.getAttribute("aria-current") === "page"`);
     c.rows[k] = await js(`document.querySelectorAll('.gx-xt__g').length`);
     c.addr[k] = await js(`location.hash`);
     c.head[k] = await js(`[(document.querySelector('#head .gx-crumb--path') || {}).textContent || '', document.querySelector('#head h1').textContent]`);

@@ -58,7 +58,7 @@ from .. import boot, paths, secrets, state, tz, util
 from ..errors import KaskadError, LockedError, NestedLockError
 from ..i18n import tr
 from ..rules import timer as rules_timer
-from . import addr, exits, ifwatch, live, model, ndp, net, peek
+from . import addr, exits, ifwatch, latency, live, model, ndp, net, peek
 from . import sys as gsys
 
 UNIT = "kaskad-gw-collect.service"
@@ -149,6 +149,7 @@ NO_BALANCER = "\0no-balancer"   # MEM.gw_all["target"] while the config has no g
 LAZY_TRAFFIC_S = 600        # «Лениво»: the active probes only while the group had traffic for the last 10 min (§3.2)
 LAZY_WAKE_S = 300           # T-q Н-lazy: … and a good AmneziaWG exit of an idle lazy group still once in 5 min — a leg
                             # that died under its clients moves no bytes («quiet»), it was never checked again
+IDLE_AFTER_S = 300          # q38 Option A: 5 min zero client traffic -> stretch probe cadence (180 s smart / 300 s eco)
 RTT_TRAFFIC_S = 60          # the response probe of AmneziaWG: max(3P, 30) with traffic for the last minute, else 12P
 TRAFFIC_MIN_BYTES = 20000   # bytes of a tick through an exit that count as its traffic (its own probes are far less)
 REJECT_TELL_S = 3600        # ``xray_rejected``: the same refusal again in the feed at most once an hour (§2.7)
@@ -186,11 +187,12 @@ class Mem(object):
                 old.close()
             except Exception:
                 pass
+        self.latency = latency.Sampler()
         self.health = None          # {eid: ExitHealth} of the last tick; None — from the snapshot at the first tick
         self.pins = None            # pins.Store, loaded at the first tick
         self.traffic = None         # pins.TrafficStore and its document
         self.tdoc = None
-        self.tsig = None            # (mtime, size) of traffic.json as written: another writer (a restore) — read again
+        self.tsig = None            # file identity of traffic.json as written: another writer — read again
         self.metrics = None         # metrics.Writer; False — none (no sqlite3, another writer)
         self.decision = None
         self.node = {"offline": False, "since": None, "ru_offline": False}
@@ -208,7 +210,13 @@ class Mem(object):
                                     # the observatory (``_rechecks``, 3.3.7.16)
         self.bytes = {}             # eid -> rx + tx (cumulative) read last tick
         self.busy_at = {}           # eid -> mono of the last tick with traffic through it
+        self.group_busy_at = {}     # q38 Option A: gid -> mono of last client traffic (exits or sessions)
+        self.group_seen_at = {}     # q38 Option A: gid -> first mono traffic telemetry was observed (T3 invariant)
+        self.sess_bytes = {}        # q38 Option A: (kind, dev/ip) -> rx + tx of last tick for session deltas
+        self.start_mono = None      # q38 Option A: mono when probe planning began (initial active window)
+        self.xray_idle = set()      # idle groups at the latest successful Xray apply or unchanged render
         self.counters = {}          # eid -> (rx, tx) of this tick (None: not read)
+        self.idle_start_probes = set()  # allow for each exit’s first positive delta after restart
         self.minute_at = None       # mono of the last minute's work
         self.samples = {}           # eid -> [(ok, rtt)] of the minute (m1)
         self.minute_bytes = {}      # eid -> (rx, tx) at the last point of m1
@@ -243,6 +251,7 @@ class Mem(object):
         self.edge = None            # … edgenet.Mem of the process: the counters read last, per family
         self.xc = None              # 3.3.7.23: xcount.Mem — the counters of the node for the VLESS exits with Vision
         self.ndp_at = None          # mono of the last WAN IPv6 unicast-NDP check (NDP_CHECK_EVERY)
+        self.sched_sig = None       # last applied priority-rule schedule signature [(id, active), ...]
         self.host_reset()
 
     def host_reset(self):
@@ -323,6 +332,88 @@ def _busy(eids, mono, within):
     return any(mono - MEM.busy_at.get(e, -1e18) <= within for e in eids)
 
 
+def _group_has_telemetry(grp):
+    """True iff traffic counters or session activity were actually observed for ``grp`` (T3: unread counter != 0 delta)."""
+    from . import policy as P
+    gid = (grp or {}).get("id")
+    if gid in MEM.group_busy_at or gid in MEM.group_seen_at:
+        return True
+    for e in P.exits_of(grp):
+        if e in MEM.bytes or e in MEM.busy_at:
+            return True
+    return False
+
+
+def _group_last_active(grp, mono):
+    """Last monotonic time client traffic was observed in ``grp`` (from exit counters or sessions, q38 Option A)."""
+    from . import policy as P
+    gid = (grp or {}).get("id")
+    times = []
+    if gid in MEM.group_busy_at:
+        times.append(MEM.group_busy_at[gid])
+    for e in P.exits_of(grp):
+        if e in MEM.busy_at:
+            times.append(MEM.busy_at[e])
+    if times:
+        return max(times)
+    if gid in MEM.group_seen_at:
+        return MEM.group_seen_at[gid]
+    if MEM.start_mono is None:
+        MEM.start_mono = mono
+    return MEM.start_mono
+
+
+def _group_idle(grp, mono, health):
+    """True iff ``grp`` has zero client traffic for > IDLE_AFTER_S (300 s) on real telemetry and its pace allows idle stretching."""
+    from . import policy as P
+    if not isinstance(grp, dict) or P.pace_of(grp) == "fast":
+        return False
+    eids = P.exits_of(grp)
+    if not eids or not any(_usable_h((health or {}).get(e)) for e in eids):
+        return False                                    # never throttle while no exit in the group is healthy
+    if not _group_has_telemetry(grp):
+        return False                                    # T3: unread counters are not zero delta — stay active
+    return (mono - _group_last_active(grp, mono)) > IDLE_AFTER_S
+
+
+def _idle_groups(pol, mono, health):
+    """Set of group ids currently in q38 Option A adaptive idle state."""
+    out = set()
+    for g in (pol or {}).get("groups") or []:
+        if isinstance(g, dict) and g.get("id") and _group_idle(g, mono, health):
+            out.add(g["id"])
+    return out
+
+
+def _tier1_ok(grp, health):
+    """True iff Tier 1 (tiers[0]) of ``grp`` has at least one healthy ('ok') exit (q38 Option B)."""
+    tiers = (grp or {}).get("tiers") or []
+    if not tiers or not isinstance(tiers[0], dict):
+        return False
+    for eid in tiers[0].get("exits") or []:
+        h = (health or {}).get(eid)
+        if isinstance(h, dict):
+            s = h.get("state")
+            if s == "unknown":
+                s = h.get("shown")
+            if s == "ok":
+                return True
+    return False
+
+
+def _is_standby_cadence(grp, ti, h, health):
+    """True iff exit at tier index ``ti`` qualifies for q38 Option B standby cadence (240 s):
+    pace is smart/eco, Tier 1 has >= 1 'ok' exit, and this exit is in Tier 2+ or in standby state."""
+    from . import policy as P
+    if not isinstance(grp, dict) or P.pace_of(grp) == "fast":
+        return False
+    if not _tier1_ok(grp, health):
+        return False
+    if ti is not None and ti > 0:
+        return True
+    return isinstance(h, dict) and h.get("state") == "standby"
+
+
 def own_check(e):
     """The exit is checked by a probe of the collector, at the period of its group (§3.2): AmneziaWG (its mark) and a
     RUSSIAN xray exit (its ``probe-<id>`` to the Russian targets — T-q круг 3, З-2: never the observatory, whose target
@@ -342,28 +433,40 @@ def _lazy_wake(eid, mono):
     return eid in MEM.awg_failed or last is None or mono - last >= LAZY_WAKE_S
 
 
+def _shared_observatory_s(pol, pool_exits, idle_groups):
+    """Xray keeps one fixed interval, including during collector standby and idle periods."""
+    from . import policy as P
+    return P.observatory_s(pol, pool_exits)
+
+
 def probe_plan(st, pol, pool_exits, mono):
-    """What this round probes (§3.2, §5.1): {"only": ids, "targets": {eid: [(host, port)]}, "http": [(eid, mark, url)],
-    "socks": {eid: (port, [(ip, port)], name)} (``exits.socks_probe``), "idle": ids of the good exits of a lazy group
-    without traffic, "off": ids off by the quota}.
+    """What this round probes (§3.2, §5.1, q38 Options A + B): {"only": ids, "targets": {eid: [(host, port)]},
+    "http": [(eid, mark, url)], "socks": {eid: (port, [(ip, port)], name)} (``exits.socks_probe``), "idle": ids of the
+    good exits of a lazy group without traffic, "off": ids off by the quota, "period": {eid: p},
+    "cadence": {eid: eff_p}, "throttled": set of stretched eids, "idle_groups": set of idle gids}.
 
     * foreign xray exits — every round (the one observatory reads them; a repeated probe counts once — ``health``);
     * AmneziaWG and a Russian xray exit (``own_check``; the latter through its ``probe-<id>`` — «socks») — once in P of
-      its group (``policy.period``; the recheck of a failed one in RECHECK s, 3.3.5);
+      its group (``policy.effective_period`` applying q38 pace: idle 180/300 s, standby tier 240 s; recheck of a
+      failed one in RECHECK s, 3.3.5);
       «Лениво» — only while the group had traffic for the last 10 min, its exits not good — always (every 15 s), a good
       one of an idle group — once in LAZY_WAKE_S and its recheck (``_lazy_wake``);
       the response probe — ``max(3P, 30)`` s with traffic through the exit for the last minute, else ``max(12P, 120)``;
     * an exit off by its quota with ``action = remove`` — nothing at all."""
     from . import policy as P
+    if MEM.start_mono is None:
+        MEM.start_mono = mono
     health = _health_now()
-    out = {"only": set(), "targets": {}, "http": [], "socks": {}, "idle": set(), "off": set(), "period": {}}
+    idle_g = _idle_groups(pol, mono, health)
+    out = {"only": set(), "targets": {}, "http": [], "socks": {}, "idle": set(), "off": set(), "period": {},
+           "cadence": {}, "throttled": set(), "idle_groups": idle_g}
     for e in pool_exits:
         eid = e["id"]
         h = health.get(eid)
         if _off_quota(h):
             out["off"].add(eid)
             continue
-        grp, _ = P.tier_of(pol, eid)
+        grp, ti = P.tier_of(pol, eid)
         lazy = P.is_lazy(grp)
         if lazy and _usable_h(h) and not _busy(P.exits_of(grp), mono, LAZY_TRAFFIC_S):
             out["idle"].add(eid)
@@ -372,8 +475,15 @@ def probe_plan(st, pol, pool_exits, mono):
         if not own_check(e):
             out["only"].add(eid)
             continue
+        idle = bool(grp and grp.get("id") in idle_g)
+        standby_tier = _is_standby_cadence(grp, ti, h, health)
         kind = "awg" if e.get("kind") == "awg" else "xray"
-        p = P.period(pol, grp, kind, pool_exits) if grp else exits.CHECK_PERIOD
+        base_p = P.period(pol, grp, kind, pool_exits) if grp else exits.CHECK_PERIOD
+        p = P.effective_period(pol, grp, kind, pool_exits, idle=idle, standby_tier=standby_tier) if grp \
+            else exits.CHECK_PERIOD
+        if p > base_p:
+            out["cadence"][eid] = p
+            out["throttled"].add(eid)
         last = MEM.awg_at.get(eid)
         due = last is None or mono - last >= p - exits.CHECK_SLACK or \
             (eid in MEM.awg_failed and mono - last >= RECHECK - 1)
@@ -468,13 +578,85 @@ def _counters(pool_exits, doc, runner=None):
     return out
 
 
-def _note_traffic(counters, mono):
+def _observatory_applied(want, result):
+    """Track startup probes only after a real restart, never a deferred apply."""
+    from . import xcount, xray
+    if "idle_xr" not in want or not xray.applied_ok(result):
+        return
+    idle = set(want["idle_xr"])
+    if result.get("restarted"):
+        # Host counters survive Xray. Starting its observatory cost 23–28 kB per
+        # Vision exit on an otherwise idle node, enough to wake it every five minutes.
+        MEM.idle_start_probes = {e["id"] for e in want.get("pool") or ()
+                                 if xcount.counted(e) and not own_check(e)}
+    MEM.xray_idle = idle
+
+
+def _note_traffic(counters, mono, pol=None):
+    from . import policy as P
+    # Counters can arrive in different rounds. Keep each allowance until that exit
+    # has a positive delta. This never affects the byte totals or session wake-up.
     for eid, (rx, tx) in counters.items():
         cur = rx + tx
         last = MEM.bytes.get(eid)
-        if last is not None and (cur - last if cur >= last else cur) >= TRAFFIC_MIN_BYTES:
+        gid = None
+        if isinstance(pol, dict):
+            grp = P.group_of(pol, eid)
+            if grp is not None and grp.get("id"):
+                gid = grp["id"]
+                MEM.group_seen_at.setdefault(gid, mono)
+        delta = 0 if last is None else (cur - last if cur >= last else cur)
+        startup = eid in MEM.idle_start_probes and gid in MEM.xray_idle
+        if delta > 0:
+            MEM.idle_start_probes.discard(eid)
+        if delta >= TRAFFIC_MIN_BYTES * (2 if startup else 1):
             MEM.busy_at[eid] = mono
+            if gid:
+                MEM.group_busy_at[gid] = mono
         MEM.bytes[eid] = cur
+
+
+def _note_sessions(st, ss, pol, mono):
+    """Update ``MEM.group_busy_at`` on real client session byte deltas so idle groups snap immediately back to 10 s (q38)."""
+    if MEM.start_mono is None:
+        MEM.start_mono = mono
+    if not ss or not isinstance(pol, dict):
+        return
+    dec = {"policy": pol}
+    devs_by_id = dict((d.get("id"), d) for d in model.devices(st) if isinstance(d, dict) and d.get("id"))
+    seen = set()
+    for s in ss:
+        if not isinstance(s, dict):
+            continue
+        did = s.get("device")
+        key = (s.get("kind"), did or s.get("ip"))
+        seen.add(key)
+        cur = int(s.get("rx") or 0) + int(s.get("tx") or 0)
+        prev = MEM.sess_bytes.get(key)
+        MEM.sess_bytes[key] = cur
+        dev = devs_by_id.get(did) if did else None
+        gid = exits.route_group(st, model.route_of(st, dev), dec)[0] if dev is not None else None
+        rv = model.ru_via_of(st, dev).get("via") if dev is not None else None
+        groups = {gid} if gid else set()
+        if rv and rv != "direct" and rv != gid:
+            from ..rules import apply as rules_apply
+            if rules_apply.device_rd(st, dev):
+                groups.add(rv)
+        for g in groups:
+            MEM.group_seen_at.setdefault(g, mono)
+        if prev is None:
+            # Brand-new active session with real client bytes after initial boot wakes idle group immediately
+            if cur <= 0 or MEM.start_mono is None or mono <= MEM.start_mono:
+                continue
+        else:
+            delta = cur - prev if cur >= prev else cur
+            if delta <= 0:
+                continue
+        for g in groups:
+            MEM.group_busy_at[g] = mono
+    for k in list(MEM.sess_bytes):
+        if k not in seen:
+            MEM.sess_bytes.pop(k, None)
 
 
 def node_check(pool_exits, probed, pol, plan):
@@ -485,7 +667,7 @@ def node_check(pool_exits, probed, pol, plan):
     this round (``_lazy_wake``: in «only») does — T-q круг 3, З-3. A Russian xray exit (its own probe, «socks») is
     fresh this round. -> {"offline", "ru_offline", "checked", "direct": {"abroad", "ru"}}."""
     from . import policy as P
-    obs_s = P.observatory_s(pol, pool_exits) or exits.CHECK_PERIOD
+    obs_s = _shared_observatory_s(pol, pool_exits, plan.get("idle_groups") or ()) or exits.CHECK_PERIOD
     sides = {"abroad": [], "ru": []}
     by_ru = {}                                      # T15 Q3: the Russian side by group — «все её выходы» (§4.6)
     skip = set(plan.get("off") or ()) | (set(plan.get("idle") or ()) - set(plan.get("only") or ()))
@@ -592,15 +774,19 @@ def _rechecks(st, pol, pool_exits, plan, doc, mono, stale, out=None):
         listed += 1 if t else 0
         if t and rec.get("last_try") == t:
             age = exits.seen_age(rec, now, mono)
-            due = eid in MEM.rechecking or (age is not None and age >= exits.UNKNOWN_MAX - RECHECK_LEAD)
+            thr = max(exits.UNKNOWN_MAX, int((plan.get("cadence") or {}).get(eid) or exits.UNKNOWN_MAX)) \
+                if eid in (plan.get("throttled") or ()) else exits.UNKNOWN_MAX
+            due = eid in MEM.rechecking or (age is not None and age >= thr - RECHECK_LEAD)
             if age is not None and age >= stale - exits.CHECK_PERIOD:
                 frozen.append(int(age))
             if due and not o.get("alive"):
                 plan["obs_dead"].add(eid)   # its last probe failed: «answers» of the own one does not overrule it
         elif obs is None or o is None:
             us = rec.get("unknown_since")
+            thr = max(exits.UNKNOWN_MAX, int((plan.get("cadence") or {}).get(eid) or exits.UNKNOWN_MAX)) \
+                if eid in (plan.get("throttled") or ()) else exits.UNKNOWN_MAX
             due = eid in MEM.rechecking or (isinstance(us, (int, float)) and not isinstance(us, bool) and
-                                            now - us >= exits.UNKNOWN_MAX - RECHECK_LEAD)
+                                            now - us >= thr - RECHECK_LEAD)
         else:
             due = False                     # a fresh probe of the observatory: it speaks for the exit again
         if not due:
@@ -867,8 +1053,7 @@ def probe_round(runner, legs=True, st=None):
     if ask:
         MEM.obs_quiet_until = 0 if doc is not None else mono + OBS_QUIET_S
     vouched = vouched_awg(runner, pool_exits, plan, doc)
-    from . import policy as P
-    out["obs_s"] = P.observatory_s(pol, pool_exits) if xr else None
+    out["obs_s"] = _shared_observatory_s(pol, pool_exits, plan.get("idle_groups") or ()) if xr else None
     rechk = _rechecks(st, pol, pool_exits, plan, doc, mono, exits.stale_s(out["obs_s"]), out) if xr else {}
     items = dict(plan["socks"])
     items.update(rechk)
@@ -898,7 +1083,7 @@ def probe_round(runner, legs=True, st=None):
                 probed[eid]["rtt"] = got[mark]
     out["probed"] = probed
     out["counters"] = _counters(pool_exits, doc, runner)
-    _note_traffic(out["counters"], mono)
+    _note_traffic(out["counters"], mono, pol)
     _note_suspect(out["counters"])
     _restore_node()
     _restore_ru_node()
@@ -981,21 +1166,51 @@ def _clock_synced(runner):
     return bool(res.ok and (res.out or "").strip() == "yes")
 
 
-def _traffic_doc():
+def _traffic_doc(strict=False):
     from . import pins as PN
+    path = paths.traffic_json()
+    if MEM.traffic is not None and MEM.traffic.path != path:
+        MEM.traffic = MEM.tdoc = MEM.tsig = None
     if MEM.traffic is None:
         MEM.traffic = PN.TrafficStore()
-    sig = _sig(paths.traffic_json())
-    if MEM.tdoc is None or (MEM.tsig is not None and sig != MEM.tsig):
-        MEM.tdoc = MEM.traffic.load()               # first, or another writer (a restore of .kbk, T7) rewrote it
-        MEM.tsig = sig
+    sig = _sig(path)
+    if MEM.tdoc is None or sig != MEM.tsig:
+        # A restore or an endpoint edit may create the very first traffic.json.
+        # An editor must reject corrupt traffic data, never silently discard it.
+        if strict:
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    doc = PN.traffic_normalize(json.load(f))
+            except FileNotFoundError:
+                doc = PN.traffic_empty()
+            except (OSError, ValueError, RecursionError) as exc:
+                raise KaskadError(tr("gw_policy_ops.edit_traffic")) from exc
+        else:
+            doc = MEM.traffic.load()
+        MEM.tdoc, MEM.tsig = doc, sig
     return MEM.tdoc
+
+
+def replace_traffic_records(records):
+    """Replace selected traffic records under the state lock. Return their old values for undo."""
+    doc = _traffic_doc(strict=True)
+    rows = dict(doc["exits"])
+    previous = {eid: rows.get(eid) for eid in records}
+    for eid, rec in records.items():
+        if rec is None:
+            rows.pop(eid, None)
+        else:
+            rows[eid] = rec
+    new = dict(doc, exits=rows)
+    MEM.traffic.save(new, force=True)
+    MEM.tdoc, MEM.tsig = new, _sig(paths.traffic_json())
+    return previous
 
 
 def _sig(path):
     try:
         s = os.stat(path)
-        return (s.st_mtime_ns, s.st_size)
+        return (s.st_dev, s.st_ino, s.st_mtime_ns, s.st_size)
     except OSError:
         return None
 
@@ -1034,7 +1249,7 @@ def _sub_owners():
         return {}
 
 
-def _obs(st, pool_exits, snap, probed, mono, now, stale=exits.UNKNOWN_MAX, rechecked=()):
+def _obs(st, pool_exits, snap, probed, mono, now, stale=exits.UNKNOWN_MAX, rechecked=(), cadence=None):
     """{eid: Obs} of every exit of the pool for ``health.evaluate`` (§4.1): its probe of this round (none — nothing new),
     the silence of xray / of a leg that does not come up (``merge``: unknown for ``exits.silence_max`` s, a frozen
     probe — while that silence goes on: a fresh probe after it ends the silence even before the exit is back, 3.3.7.16),
@@ -1042,15 +1257,17 @@ def _obs(st, pool_exits, snap, probed, mono, now, stale=exits.UNKNOWN_MAX, reche
     their own probe-<id> answered this round (``_answered``): its check has the period of the collector (``p``:
     CHECK_PERIOD), not the observatory's — failed own probes take a dead exit down in about a minute at «Редко» too
     (REV-3316-final З1: 365 s at «Редко», 1805 s at 600 s)."""
+    from . import policy as P
     out = {}
     recs = snap.get("exits") or {}
     owners = None
+    cadence = cadence or {}
     for e in pool_exits:
         eid = e["id"]
         pref = model.exit_pref(st, eid)
         o = {"kind": "xray" if exits.is_xray(e) else "awg", "enabled": bool(pref["enabled"] and exits.parsed(e)),
              "manual": pref.get("manual"), "manual_why": pref.get("manual_why"), "quota": pref.get("quota"),
-             "country": pref.get("country"), "probes": []}
+             "country": pref.get("country"), "mute_notify": P.exit_mute_notify(st, eid), "probes": []}
         if o["manual_why"] == "sub_confirm":            # D-068: the event names the subscription (health «sub_name»)
             if owners is None:
                 owners = _sub_owners()
@@ -1063,9 +1280,12 @@ def _obs(st, pool_exits, snap, probed, mono, now, stale=exits.UNKNOWN_MAX, reche
             if eid in rechecked:
                 o["probes"][-1]["p"] = exits.CHECK_PERIOD
         rec = recs.get(eid) or {}
+        # Even a missing TCP result is explicit. The route probe above judges availability and loss only.
+        o["latency"] = rec.get("latency") or {"target": latency.identity(e)}
         us = rec.get("unknown_since")
         if o["enabled"] and not rec.get("alive") and isinstance(us, (int, float)) and not isinstance(us, bool) and (
-                rec.get("detail_code") == "detail.xray_stale" or now - us >= exits.silence_max(p, stale)):
+                rec.get("detail_code") == "detail.xray_stale" or
+                now - us >= exits.silence_max(p, stale, cadence_s=cadence.get(eid))):
             o["silent"] = True
         t = _quota_obs(st, eid, pref, now)
         if t is not None:
@@ -1090,22 +1310,53 @@ def _speed_pending():
                if isinstance(it, dict) and it.get("state") in ("queued", "wait", "run"))
 
 
-def _metrics_of(st, health_now, pool_exits):
-    """{eid: {"kind", "rtt", "x_norm", "speed_mbps", "quota"}} of ``assign`` (the methods other than «even», §4.4);
-    ``speed_mbps`` None of an exit «Измерить скорость всех» has not measured yet (``_speed_pending``)."""
-    import statistics
+def _connection_counts(pol, now):
+    """Latest full round's inbound sessions per device. Neither the collector nor a policy preview
+    queries adapters under the state lock. A cold start, stale or unreadable sample falls back to pins."""
+    if not any(t.get("method") == "least_conn" for g in pol.get("groups") or () if isinstance(g, dict)
+               for t in g.get("tiers") or () if isinstance(t, dict)):
+        return None
+    try:
+        doc = json.loads(util.read_text(sessions_path()) or "{}")
+        at = live.epoch(doc.get("at")) if isinstance(doc, dict) else None
+        if not at or not 0 <= now - at <= 3 * INTERVAL or not isinstance(doc.get("sessions"), list):
+            return None
+    except (OSError, ValueError, OverflowError, RecursionError):
+        return None
+    counts = {}
+    for s in doc["sessions"]:
+        did = s.get("device") if isinstance(s, dict) else None
+        if isinstance(did, str) and did:
+            counts[did] = counts.get(did, 0) + 1
+    return counts
+
+
+def _metrics_of(st, health_now, pool_exits, pins_doc=None, connections=None, now=None):
+    """{eid: {"kind", "rtt", "x_norm", "speed_mbps", "quota", "loss"?, "conns"?}} of ``assign`` (the methods other than
+    «even», §4.4, q16, F17); ``speed_mbps`` None of an exit «Измерить скорость всех» has not measured yet.
+    A saved route RTT or normal never stands in for a missing TCP sample after restart."""
+    now = _now() if now is None else now
     out = {}
     pending = _speed_pending()
+    loads = {}
+    if isinstance(pins_doc, dict):
+        for gp in (pins_doc.get("groups") or {}).values():
+            if isinstance(gp, dict):
+                for did, p in (gp.get("pins") or {}).items():
+                    if isinstance(p, dict) and p.get("exit"):
+                        n = connections.get(did, 0) if connections is not None else 1
+                        loads[p["exit"]] = loads.get(p["exit"], 0) + n
     for e in pool_exits:
         h = health_now.get(e["id"]) or {}
-        rtts = [s[2] for s in (h.get("samples") or [])[-10:] if isinstance(s, list) and len(s) > 2 and s[2] is not None]
-        rtt = statistics.median(rtts) if rtts else None
-        norm = [x for x in h.get("norm_rtt") or [] if isinstance(x, (int, float))]
-        out[e["id"]] = {"kind": "xray" if exits.is_xray(e) else "awg", "rtt": rtt,
-                        "x_norm": (rtt / statistics.median(norm)) if rtt is not None and norm and
-                        statistics.median(norm) > 0 else None,
-                        "speed_mbps": None if e["id"] in pending else h.get("speed"),
-                        "quota": bool(model.exit_pref(st, e["id"]).get("quota"))}
+        loss = latency.loss(h)
+        m = {"kind": "xray" if exits.is_xray(e) else "awg", **latency.metrics(h, now, e),
+             "speed_mbps": None if e["id"] in pending else h.get("speed"),
+             "quota": bool(model.exit_pref(st, e["id"]).get("quota"))}
+        if loss is not None:
+            m["loss"] = loss
+        if isinstance(pins_doc, dict):
+            m["conns"] = loads.get(e["id"], 0)
+        out[e["id"]] = m
     return out
 
 
@@ -1142,11 +1393,13 @@ def _ru_devices(st, pol, out):
     if not ru:
         return
     from ..rules import apply as rules_apply
+    # An explicit all_ru_group route may already pin this device to its ru_via group.
+    assigned = {(gid, rec["id"]) for gid in ru for rec in out.get(gid, ())}
     for d in model.devices(st):
         if not d.get("id") or not rules_apply.device_rd(st, d):
             continue
         via = model.ru_via_of(st, d)["via"]
-        if via in ru and P.group(pol, via) is not None:
+        if via in ru and (via, d["id"]) not in assigned and P.group(pol, via) is not None:
             out.setdefault(via, []).append({"id": d["id"], "fail": None})
 
 
@@ -1295,7 +1548,10 @@ def _prev_decision(pins_doc):
             groups[gid] = g
             continue
         since = mine.get("last_since") if mine.get("last_since") is not None else g.get("last_since")
-        groups[gid] = dict(g, last_since=since, night_on=mine.get("night_on"))
+        ng = dict(g, last_since=since, night_on=mine.get("night_on"))
+        if isinstance(mine.get("smart_better"), dict) and mine["smart_better"]:
+            ng["smart_better"] = mine["smart_better"]
+        groups[gid] = ng
     out["groups"] = groups
     return out
 
@@ -1324,6 +1580,10 @@ def fingerprint(st, d, pool_exits):
                P.MAIN, {}).get("active_tier") if spread is not None else None}
     if ru:
         doc["ru"] = ru
+    if kinds & set(model.XRAY_KINDS):
+        from . import limits
+        if limits.needs_xray_online(st):
+            doc["statsUserOnline"] = True
     try:                                                 # Ш4: the addresses of the xray exits and of «direct» (Н4) —
         from . import mip                                # a key only when some address is drawn (no restart after the
         mp = mip.plan(st, pool_exits)                    # update of a node without them)
@@ -1334,7 +1594,7 @@ def fingerprint(st, d, pool_exits):
     return hashlib.sha1(util.json_text(doc).encode("utf-8")).hexdigest()
 
 
-H_WIN = ("tries", "oks", "last_try_id", "samples")
+H_WIN = ("tries", "oks", "last_try_id", "samples", "tcp")
 
 
 def _window_of(h):
@@ -1476,8 +1736,10 @@ def exits_tick(st, runner, log=None, legs=True, probed=None, later=None):
         # К2-7 (T-KT2): an exit off for the gateway is out of the observatory of xray — not judged by its last probe
         off = set(e["id"] for e in pool_exits if not model.exit_pref(st, e["id"])["enabled"])
         ru = exits.ru_count(pool_exits)
+        plan = pr.get("plan") or {}
         new, changes, dirty = exits.merge(snap, probed, ids, off=off, ru=ru, obs_s=pr.get("obs_s"),
-                                          rechecked=(pr.get("plan") or {}).get("rechecked") or ())
+                                          rechecked=plan.get("rechecked") or (),
+                                          periods=plan.get("cadence") or None)
         _obs_frozen_note(pr, log, mono)
         # the recheck in RECHECK s — every exit of its own probe (AmneziaWG and a Russian xray exit, REV-q-r3 П-1)
         out["failing"] = any(own_check(e) and (new["exits"].get(e["id"]) or {}).get("alive")
@@ -1517,13 +1779,18 @@ def exits_tick(st, runner, log=None, legs=True, probed=None, later=None):
         out["node_ru_offline"] = bool(MEM.node.get("ru_offline"))     # T15 Q6: live.policy.node_ru_offline (§8.9)
         prev = MEM.health
         if prev is None:
-            prev = dict((eid, _restored(health.from_snapshot(new["exits"].get(eid), now, pol), new["exits"].get(eid)))
+            prev = dict((eid, _restored(health.from_snapshot(new["exits"].get(eid), now, pol, snap_at=snap.get("at")),
+                                        new["exits"].get(eid)))
                         for eid in ids if new["exits"].get(eid) is not None)
         prev = dict((eid, h) for eid, h in prev.items() if eid in ids)
         if out.get("back"):
             prev = health.node_online(prev, pol)       # §4.6, З5: the windows anew after the outage (П2: after load)
         if out.get("ru_back"):
             prev = health.node_online(prev, pol, role="ru")    # T15 Q3: the Russian addresses back — their windows
+        reset = set(ids) if out.get("back") else set()
+        if out.get("ru_back"):
+            reset.update(eid for eid in ids if (P.group_of(pol, eid) or {}).get("role") == "ru")
+        latency.update(new["exits"], pr, off, now, reset)
         hnode = {"offline": MEM.node["offline"], "ru_offline": MEM.node["ru_offline"], "mono": mono, "pool": pool_exits,
                  "tz": tz.zone()}
         res_new, _rows, gpass = _results()          # metrics.db takes the rows by its own seq (``_probe_history``)
@@ -1532,7 +1799,7 @@ def exits_tick(st, runner, log=None, legs=True, probed=None, later=None):
         if gpass is not None:
             hnode["geo_pass"] = gpass
         obs = _obs(st, pool_exits, new, probed, mono, now, exits.stale_s(pr.get("obs_s")),
-                   (pr.get("plan") or {}).get("rechecked") or ())
+                   plan.get("rechecked") or (), cadence=plan.get("cadence"))
         rtaken = []
         if not (MEM.node["offline"] or MEM.node["ru_offline"]):    # a frozen exit would lose it: the next round
             back, rtaken = restore_take(ids)
@@ -1554,6 +1821,9 @@ def exits_tick(st, runner, log=None, legs=True, probed=None, later=None):
         if wrote:
             state.save(st)
         hev = [e for e in hev if not e.get("request")]
+        for ev in hev:                                  # q27: defense-in-depth push mute while keeping live status/logs
+            if ev.get("kind") in health.MUTE_EVENT_KINDS and P.exit_mute_notify(pol, ev.get("exit")):
+                ev["push"] = False
         _exit_lines(st, pool_exits, new, probed, hev, log, now)
         for eid, h in hnew.items():
             rec = new["exits"].get(eid)
@@ -1562,7 +1832,7 @@ def exits_tick(st, runner, log=None, legs=True, probed=None, later=None):
             rec["h_win"] = _window_of(h)                 # /run only (exits.WINDOW_KEYS)
             fields = _health_fields(h)
             if any(rec.get(k) != v for k, v in fields.items()):
-                if any(rec.get(k) != v for k, v in fields.items() if k != "norm_rtt"):
+                if any(rec.get(k) != v for k, v in fields.items() if k not in ("norm_rtt", "last_ok", "last_rtt")):
                     dirty = True
                 rec.update(fields)
         # ── the decision (§4.4) ──
@@ -1579,7 +1849,13 @@ def exits_tick(st, runner, log=None, legs=True, probed=None, later=None):
         regroup, taken = regroup_take(pol, late=late)   # F14: «Разложить заново» of the panel (usually none)
         if regroup:
             anode["regroup"] = regroup
-        d = assign.assign(dbg, hnew, pol, _prev_decision(pins_doc), _metrics_of(st, hnew, pool_exits), anode, now)
+        anode["connections"] = _connection_counts(pol, now)
+        measured = _metrics_of(st, hnew, pool_exits, pins_doc, anode["connections"], now)
+        d = assign.assign(dbg, hnew, pol, _prev_decision(pins_doc), measured, anode, now)
+        d["exit_metrics"] = measured
+        from . import xray
+        # Idle groups only affect collector-owned probes, never the Xray render.
+        idle_xr = set(plan.get("idle_groups") or ())
         d["policy"] = pol
         d["rows"] = dict((e["id"], exits._row(e)) for e in pool_exits)
         d["quota_off"] = sorted(eid for eid, h in hnew.items() if _off_quota(h))
@@ -1595,10 +1871,13 @@ def exits_tick(st, runner, log=None, legs=True, probed=None, later=None):
         # ── xray: the number of the render under the state lock; applied after it (§2.5, §2.7) ──
         fp = fingerprint(st, d, pool_exits)
         out["fp"] = fp
-        from . import xray
         if not MEM.started or out["pool_changed"] or out.get("ru_hold") or xray.render_wanted(fp):
             seq = xray.next_seq()
-            out["xray"] = {"st": copy.deepcopy(st), "pool": pool_exits, "decision": d, "seq": seq, "fp": fp}
+            want_st = copy.deepcopy(st)
+            out["xray"] = {"st": want_st, "pool": pool_exits, "decision": d, "seq": seq, "fp": fp,
+                           "idle_xr": sorted(idle_xr)}
+        else:
+            MEM.xray_idle = set(idle_xr)
         if out["pool_changed"]:
             from . import dns
             try:
@@ -1618,6 +1897,13 @@ def exits_tick(st, runner, log=None, legs=True, probed=None, later=None):
         out.pop("xray", None)                  # the table unknown: xray waits (SEC-s1-t45 З-2), the number stays wanted
         return out
     out["counters"] = dict((live or {}).get("counters") or {})        # forwards' counters for live.json
+    if nft.has_v6_forwards(st):
+        try:
+            live6 = nft.read_live6(runner)
+        except KaskadError:
+            live6 = None
+        if isinstance(live6, dict):
+            out["counters"].update(live6.get("counters") or {})
     # xray of stage 1 opens the SOCKS of the probes and of the pool only with gw_xports in the table (SEC-s1-t45 З-2,
     # REV-s1-t45 З1): a table of 3.3.5 passes part_present without it — a full apply first, as for a new pool
     xports = net.XPORTS in ((live or {}).get("set_info") or {})
@@ -1772,11 +2058,13 @@ def inbound_statuses(st, runner):
     return out
 
 
-def sessions(st, runner, stats=None):
+def sessions(st, runner, stats=None, collect_ips=True):
     """[{"kind", "device", "ip", "since", "rx", "tx", ["last"]}] of every enabled inbound (adapters' status, then
     hook records the adapter did not report; ``last`` — VLESS/Hysteria2 only). ``stats`` — ``inbound_statuses`` already
     taken this round."""
-    from . import hooks, registry
+    from . import hooks, limits, registry
+    limited = limits.ip_limited_devices(st) if collect_ips else set()
+    deadline = time.monotonic() + 2.0
     out = []
     seen = set()
     for kind in model.enabled_kinds(st):
@@ -1790,11 +2078,27 @@ def sessions(st, runner, stats=None):
                 got = (ad.status(runner) or {}).get("sessions") or []
             except KaskadError:
                 got = []
+        targets = {s.get("device") for s in got if s.get("device") in limited}
+        peers = {}
+        if targets:
+            try:
+                if kind in model.XRAY_KINDS:
+                    from .inbounds import vless
+                    peers = vless.online_ips(ad, runner, targets, deadline)
+                elif hasattr(ad, "peer_endpoints"):
+                    peers = ad.peer_endpoints(runner, targets)
+            except (OSError, ValueError, KaskadError):
+                pass  # Missing endpoint data must not lose the traffic counters.
         for s in got:
             rec = {"kind": kind, "device": s.get("device"), "ip": s.get("ip"), "since": s.get("since"),
                    "rx": int(s.get("rx") or 0), "tx": int(s.get("tx") or 0)}
             if isinstance(s.get("last"), int):          # xray: the last growth of the counters (gw/reissue.fresh)
                 rec["last"] = s["last"]
+            if rec["device"] in limited:
+                addresses = set(limits.session_ips(s))
+                addresses.update(limits.session_ips({"remote_ips": peers.get(rec["device"])}))
+                if addresses:
+                    rec["remote_ips"] = sorted(addresses)
             out.append(rec)
             seen.add((kind, rec["ip"]))
     for s in hooks.sessions():
@@ -1926,26 +2230,36 @@ def _gw_all(runner, d, pool_exits):
 
 def _bot_target(st, d, pool_exits):
     """The best fit exit of the group of «Прокси для API Telegram» (§2.9): its lines (``tgproxy.indexes``), good before
-    degraded, then the least response of the last probes -> «out_<N>»; none -> None (``bo -r``: round robin)."""
+    degraded, then the lowest comparable TCP median -> «out_<N>»; none -> None (``bo -r``: round robin)."""
     from . import tgproxy
     try:
         idx = set(tgproxy.indexes(st).get("indexes") or [])
+        built = tgproxy.configured_indexes()
+        if built is not None:
+            idx.intersection_update(built)
     except Exception:                                # noqa: BLE001 — the bot is not worth a failed round
         return None
-    health = MEM.health or {}
-    best = None
-    for e in pool_exits:
-        if e.get("index") not in idx or exits.role_of(e) != "abroad":
-            continue
-        s = (d.get("states") or {}).get(e["id"])
-        if s not in exits.USABLE:
-            continue
-        rtts = [x[2] for x in ((health.get(e["id"]) or {}).get("samples") or [])[-5:]
-                if isinstance(x, list) and len(x) > 2 and x[2] is not None]
-        key = (0 if s == "ok" else 1, sorted(rtts)[len(rtts) // 2] if rtts else 1e9, e["index"])
-        if best is None or key < best[0]:
-            best = (key, e["index"])
-    return "out_%d" % best[1] if best else None
+    states = d.get("states") or {}
+    eligible = [e for e in pool_exits if e.get("index") in idx and exits.role_of(e) == "abroad"
+                and exits.parsed(e) and not e.get("problem") and e.get("proto") != exits.TT_PROTO
+                and states.get(e["id"]) in exits.USABLE]
+    if not eligible:
+        return None
+    good = [e for e in eligible if states[e["id"]] == "ok"] or eligible
+    measured = d.get("exit_metrics") or {}
+    now = _now()
+    times = {}
+    for e in good:
+        m = measured.get(e["id"]) or latency.metrics((MEM.health or {}).get(e["id"]) or {}, now, e)
+        comparable = m.get("rtt_kind") == "tcp" and ("rtt_ts" not in m or latency.fresh(m["rtt_ts"], now))
+        times[e["index"]] = m.get("rtt") if comparable else None
+    if all(latency.valid(ms) for ms in times.values()):
+        best = min(times, key=lambda idx: (times[idx], idx))
+    else:
+        # No comparable series yet. Keep the working proxy, including an unmeasured UDP exit.
+        prev = MEM.bot.get("target")
+        best = next((idx for idx in times if "out_%d" % idx == prev), min(times))
+    return "out_%d" % best
 
 
 def _bot(runner, st, d, pool_exits):
@@ -2055,14 +2369,23 @@ def _minute(runner, st, res, pool_exits, d, now):
         _note_clock(synced, mono)
     if counters and synced:
         from . import xcount
-        doc = _traffic_doc()
-        z = tz.zone()
-        for e in pool_exits:
-            got = counters.get(e["id"])
-            rx, tx = got if got is not None else (None, None)
-            PN.traffic_add(doc, e["id"], rx, tx, now, model.exit_pref(st, e["id"]).get("quota"), z,
-                           node=xcount.counted(e))      # 3.3.7.23: the node's counters keep their own reference
-        _save_traffic()
+        # A panel/CLI endpoint edit migrates the same document. Serialize just
+        # the file update, never clock checks or metrics, and discard samples of
+        # legs retired between the probe and the minute commit.
+        with state.locked(timeout=LOCK_TIMEOUT):
+            current = {eid for eid, _idx, _role in exits.all_line_ids()}
+            doc = _traffic_doc()
+            z = tz.zone()
+            for e in pool_exits:
+                if e["id"] not in current:
+                    continue
+                got = counters.get(e["id"])
+                rx, tx = got if got is not None else (None, None)
+                PN.traffic_add(doc, e["id"], rx, tx, now, model.exit_pref(st, e["id"]).get("quota"), z,
+                               node=xcount.counted(e))
+            # The minute is already rate-limited. Even immediately after a warning
+            # persist all deltas so an editor in another process sees the same usage.
+            _save_traffic(force=True)
     w = _writer()
     if not w:
         return True
@@ -2313,6 +2636,7 @@ def _after(runner, st, res, pr, log):
             res["xray_result"] = _apply_xray(runner, res["xray"], events, log)
         except Exception as e:                       # noqa: BLE001
             _note_error("xray", e)
+        _observatory_applied(res["xray"], res.get("xray_result"))
         if res.get("ru_hold") and res.get("nft_ok"):
             try:                                     # REV-s1-q4-2 С-1: the table and xray by this pool — the legs go up
                 from . import xray
@@ -2350,7 +2674,7 @@ def _after(runner, st, res, pr, log):
         _samples(pr["pool"], pr["probed"])
         _transitions(events, _now())
         res["probe_counters"] = pr.get("counters") or {}
-        _minute(runner, st, res, pr["pool"], d, _now())
+        res["minute_ran"] = _minute(runner, st, res, pr["pool"], d, _now())
     except Exception as e:                           # noqa: BLE001
         _note_error("metrics", e)
     try:
@@ -2521,6 +2845,18 @@ def _host_eval(st, res, mono, now):
     host = dict((k, sample.get(k)) for k in HOST_FIELDS)
     host.update(health=health, alarms=lt["alarms"])
     res["host"] = host
+    # Save notification eligibility independently of the bot. Failures must not affect the live health.
+    try:
+        from ..notify import feed, thresholds
+        push, limits = thresholds.host_policy(st)
+        if not ctx["node_offline"]:
+            feed.observe_host(health, now, limits, push)
+        writer = _writer()
+        if writer:
+            active = thresholds.host_active(health, state, events, push, limits, ctx["host_level"])
+            writer.host_decision(now, active, push.get("bench_done", True), dev_rule=model.dev_rule(st))
+    except Exception as e:
+        _note_error("host_decision", e)
 
 
 def _host_round(st, res, pr=None):
@@ -2719,17 +3055,22 @@ def _act_wiped(w=None):
     return _act_int(w.meta(metrics.DEV_WIPED)) if w else None
 
 
-def _act_flush(st, m, win):
+def _act_flush(st, m, win, bytes_only=False):
     """A closed window (and those waiting) into metrics.db: only the devices of the state; the clock not synchronised
     or the base failing — they wait in the accumulator. Then the base keeps only the devices of the state (once the
-    set of ids changed). -> True all written."""
+    set of ids changed). When ``bytes_only`` is True, records only daily ``dev_d1`` byte totals without activity
+    timestamps. -> True all written."""
     from .. import activity as A
     from . import hostprobe
     acc = m["acc"]
     ids = sorted(d.get("id") for d in model.devices(st) if isinstance(d.get("id"), str) and d.get("id"))
     keep = set(ids)
     A.forget(acc, keep)
-    win["rows"] = dict((d, r) for d, r in win["rows"].items() if d in keep)
+    win["rows"] = dict(
+        (d, [0, 0, r[2], r[3]] if bytes_only else r)
+        for d, r in win["rows"].items()
+        if d in keep and (not bytes_only or r[2] > 0 or r[3] > 0)
+    )
     A.hold(acc, win)
     w = _writer()
     clock = hostprobe.clock()
@@ -2738,11 +3079,12 @@ def _act_flush(st, m, win):
     z = tz.zone()
     todo = A.take(acc)
     for i, x in enumerate(todo):
-        if not w.write_dev(x, z):
+        if not w.write_dev(x, z, bytes_only=bytes_only):
             for y in todo[i:]:
                 A.hold(acc, y)
             return False
-    LIVE.activity_ts = _act_int(w.meta("dev_flush"))
+    flushed = _act_int(w.meta("dev_flush"))
+    LIVE.activity_ts = None if bytes_only else flushed
     sig = hashlib.sha1("\n".join(ids).encode("utf-8")).hexdigest()
     if sig != m["sig"] and w.forget_dev(keep) is not None:
         m["sig"] = sig
@@ -2751,11 +3093,17 @@ def _act_flush(st, m, win):
 
 def _activity_round(st, ss, now=None):
     """AC3: the sessions ``ss`` of a full round into the activity of devices. -> the window closed by the round (None
-    — none, or the history off / no sqlite3). Never fails the round: ``tick`` logs its error hourly."""
+    — none, or the history off / no sqlite3). When ``activity_keep`` is False but active user quotas exist in
+    ``limits.json``, still accumulates & flushes per-device byte totals (``bytes_only=True`` -> ``dev_d1``) while
+    omitting online/active duration timestamps and cardiogram live views. Never fails the round."""
     from .. import activity as A
-    from . import metrics
+    from . import limits, metrics
     m = _act_mem()
-    if not model.activity_keep(st):
+    keep_history = model.activity_keep(st)
+    quota_only = (not keep_history) and limits.has_active_quotas()
+    periods = limits.quota_periods(st, now=now if now is not None else _now()) if quota_only else {}
+    if not keep_history and not periods:
+        m.pop("quota_periods", None)
         _act_off(m)
         return None
     m["off"] = False
@@ -2771,7 +3119,17 @@ def _activity_round(st, ss, now=None):
         if w:
             flushed = _act_int(w.meta("dev_flush"))
             A.after_flushed(m["acc"], flushed)      # written before the crash, saved after it: not twice
-            LIVE.activity_ts = flushed
+            LIVE.activity_ts = None if quota_only else flushed
+    privacy_changed = quota_only and m.get("quota_periods") != periods
+    if quota_only:
+        if privacy_changed:
+            w = _writer()
+            if w and w.quota_history_only(periods):
+                m["quota_periods"] = periods
+        A.forget(m["acc"], periods)
+        ss = [s for s in ss if s.get("device") in periods]
+    else:
+        m.pop("quota_periods", None)
     cut = _act_wiped()
     A.wipe(m["acc"], cut)                           # №41: before the step — the window it closes is not written
     if cut is not None and LIVE.activity_ts is not None and LIVE.activity_ts <= cut:
@@ -2780,11 +3138,27 @@ def _activity_round(st, ss, now=None):
     m["cut"] = cut
     _acc, win = A.step(m["acc"], ss, now)
     A.wipe(m["acc"], cut)                           # … and the open window of the wipe stays empty
+    if quota_only:
+        m["acc"]["secs"] = 0.0
+        for r in m["acc"]["cur"].values():
+            r[0] = 0.0
+            r[1] = 0.0
+        # The boundary round also closes a window of the preceding cycle. Do not write it
+        # back just after pruning the previous cycle.
+        for closed in m["acc"]["wait"] + ([win] if win is not None else []):
+            closed["secs"] = 0.0
+            closed["rows"] = {did: [0, 0, row[2], row[3]] for did, row in closed["rows"].items()
+                              if did in periods and closed["ts"] >= periods[did][0]}
     if win is not None:
-        _act_flush(st, m, win)
-    # 3.3.7.10: the open window into live.json — the panel adds it to the summary of the base between the windows
-    LIVE.activity_open = A.open_view(m["acc"], _act_keep(st))
-    if win is not None or fresh or m["saved"] is None or mono - m["saved"] >= ACT_SAVE_S:
+        _act_flush(st, m, win, bytes_only=quota_only)
+    if quota_only:
+        LIVE.activity_ts = None
+        LIVE.activity_open = None
+    else:
+        # 3.3.7.10: the open window into live.json — the panel adds it to the summary of the base between the windows
+        LIVE.activity_open = A.open_view(m["acc"], _act_keep(st))
+    has_cur_bytes = quota_only and any((r[2] > 0 or r[3] > 0) for r in m["acc"]["cur"].values())
+    if win is not None or fresh or privacy_changed or has_cur_bytes or m["saved"] is None or mono - m["saved"] >= ACT_SAVE_S:
         _act_save(m, mono)
     return win
 
@@ -2971,6 +3345,92 @@ def _mip_applied(runner, fp):
         _note_error("mip_forget", e)
 
 
+def _limits_minute(st, ss, runner):
+    """Evaluate user quotas, expiry, and concurrent IP limits once a minute outside ``state.locked()`` (`B4`)."""
+    from . import limits
+    if os.path.isfile(limits.limits_path()):
+        limits.evaluate_all(st=st, sessions=ss, runner=runner, now=int(_now()))
+
+
+def _dispatch_published_events(events):
+    """Forward actionable collector transitions to K1 outbound webhooks and AI Autopilot (0 overhead when healthy)."""
+    wh_jobs = []
+    ap_events = []
+    for ev in events or ():
+        if not isinstance(ev, dict) or ev.get("push") is False:
+            continue
+        kind = str(ev.get("kind") or "")
+        args = ev.get("args") if isinstance(ev.get("args"), dict) else {}
+        eid = str(ev.get("exit") or args.get("exit") or "")
+        if kind == "exit_dead" or (kind == "exit_removed" and args.get("why") == "dead") or kind in ("exit.down", "exit_down"):
+            payload = {"exit_id": eid, "name": args.get("name") or "", "group": args.get("group") or "",
+                       "text": ev.get("text") or "", "ts": ev.get("ts")}
+            wh_jobs.append(("exit.down", payload))
+            ap_events.append(dict(payload, kind="exit_down"))
+        elif kind in ("exit_alive", "exit_recovered", "exit.up"):
+            wh_jobs.append(("exit.up", {"exit_id": eid, "name": args.get("name") or "",
+                                        "group": args.get("group") or "", "text": ev.get("text") or "",
+                                        "ts": ev.get("ts")}))
+        elif (kind == "host_net" and args.get("check") == "drops" and ev.get("key") == "gw_host.event.raise") \
+                or kind == "host.nic_drops":
+            wh_jobs.append(("host.nic_drops", {"level": args.get("level") or "warn", "find": args.get("find") or "",
+                                               "text": ev.get("text") or "", "ts": ev.get("ts")}))
+        elif kind == "exit_degraded":
+            ap_events.append(dict(kind="exit_degraded", exit_id=eid, name=args.get("name") or "",
+                                  text=ev.get("text") or "", ts=ev.get("ts")))
+        elif (kind == "exit_standby" and args.get("why") not in ("manual", "sub_confirm")) \
+                or kind == "exit_flapping" or args.get("flaps"):
+            ap_events.append(dict(kind="exit_flapping", exit_id=eid, name=args.get("name") or "",
+                                  text=ev.get("text") or "", ts=ev.get("ts")))
+        elif kind == "inbound_down":
+            ap_events.append(dict(kind="inbound_down", id=str(ev.get("inbound") or ""),
+                                  text=ev.get("text") or "", ts=ev.get("ts")))
+        elif kind == "group_last_step":
+            ap_events.append(dict(kind="gateway_degraded", id=str(args.get("group") or "main"),
+                                  text=ev.get("text") or "", ts=ev.get("ts")))
+
+    if wh_jobs:
+        from ..notify import webhooks
+        if os.path.isfile(webhooks.webhooks_path()):
+            for wh_ev, wh_data in wh_jobs:
+                webhooks.emit(wh_ev, wh_data)
+
+    if ap_events:
+        from ..ai import store as ai_store
+        if os.path.isfile(ai_store.ai_config_path()):
+            cfg = ai_store.load_config()
+            if cfg.get("mode") == "autopilot" and ai_store.is_ai_configured(cfg):
+                from ..ai import autopilot
+                from ..bot import handlers_ai
+                with util.journal_lang():
+                    from ..i18n import get_lang
+                    lang = get_lang()
+                autopilot.enqueue_collector_events(ap_events, notify_fn=handlers_ai.send_autopilot_report,
+                                                   lang=lang, mode_epoch=cfg.get("mode_epoch"))
+
+
+def _priority_schedule_round(st, runner):
+    """Detect scheduled priority-rule window transitions across ``start``/``end`` and apply ``nftables``/``dnsmasq``/``xray``."""
+    from ..rules import ops as rules_ops
+    from ..rules import priority as rprio
+    now_ts = _now()
+    cur_sig = rprio.schedule_sig(st, now_dt=now_ts)
+    disk_sig = rprio.read_schedule_sig()
+    prev_sig = disk_sig if disk_sig is not None else MEM.sched_sig
+    if prev_sig is None:
+        MEM.sched_sig = cur_sig
+        if cur_sig:
+            rprio.write_schedule_sig(cur_sig)
+        return False
+    if prev_sig == cur_sig:
+        MEM.sched_sig = cur_sig
+        return False
+    rules_ops.apply(runner, probe=False)
+    MEM.sched_sig = cur_sig
+    rprio.write_schedule_sig(cur_sig)
+    return True
+
+
 def tick(runner, log=None):
     """One collector round (§2.7): probes and the network of the node without the lock, then a short locked commit
     (health, decision, pins, snapshot, gw_route), then xray and the rest after the lock. Returns {"skipped"?,
@@ -2978,12 +3438,23 @@ def tick(runner, log=None):
     log = log or util.log_action
     t0 = _mono()
     _pending_overdue(runner)                           # F7 (З-2): a wait whose timer is lost — not only at the start
+    try:
+        from ..ai import recovery
+        recovery.tick()
+    except Exception as exc:
+        util.log_action("AI rollback check: " + type(exc).__name__)
     st = state.load()
     if not model.enabled(st) or st.get("engine") != "nft":
         if MEM.host_state is not None:
             MEM.host_reset()                           # the bot is the owner now: its file at the next start (§2.1)
         return {"enabled": False}
     pr = probe_round(runner, st=st)
+    if not paths.root() and pr.get("pool"):
+        plan = pr.get("plan") or {}
+        skip = set(plan.get("off") or ()) | set(plan.get("idle") or ())
+        skip.update(e["id"] for e in pr["pool"] if not model.exit_pref(st, e["id"])["enabled"])
+        pr["tcp_targets"] = {}
+        pr["tcp"] = MEM.latency.poll(pr["pool"], skip, pr["tcp_targets"])
     lost = {}                                          # LV8 (Z2): what the table took the way out from — cut after the lock
     try:
         with state.locked(timeout=LOCK_TIMEOUT):
@@ -2999,6 +3470,11 @@ def tick(runner, log=None):
     if lost:                                           # the lock is free: a write of the panel never waits for conntrack;
         res["cut"] = net.cut_lost(runner, st, net.still_lost(runner, lost))   # a way given back meanwhile — not cut
     _after(runner, st, res, pr, log)
+    try:
+        if _priority_schedule_round(st, runner):
+            res["schedule_applied"] = True
+    except Exception as e:                           # noqa: BLE001 — schedule apply never crashes the collector loop
+        _note_error("prio_schedule", e)
     if not pr.get("error"):
         MEM.light_pool = pr["pool"]
         _xc_round(runner, pr["pool"])
@@ -3015,6 +3491,10 @@ def tick(runner, log=None):
     except Exception as e:                           # noqa: BLE001 — the watch never fails the round
         _note_error("ifwatch", e)
     ss = sessions(st, runner, stats)
+    try:                                               # q38 Option A: client session deltas snap idle groups to 10 s
+        _note_sessions(st, ss, (res.get("decision") or {}).get("policy"), _mono())
+    except Exception as e:                           # noqa: BLE001
+        _note_error("sessions_busy", e)
     try:
         util.atomic_write(sessions_path(), json.dumps({"at": util.now_iso(), "sessions": ss}, ensure_ascii=False,
                                                       sort_keys=True), 0o600)
@@ -3031,6 +3511,11 @@ def tick(runner, log=None):
         _note_error("reissue", e)
     _host_round(st, res, pr)
     _edge_round(st, runner, res)
+    if res.get("minute_ran"):
+        try:
+            _limits_minute(st, ss, runner)
+        except Exception as e:                           # noqa: BLE001 — limits never stop a collector round
+            _note_error("limits", e)
     if MEM.ndp_at is None or _mono() - MEM.ndp_at >= NDP_CHECK_EVERY:
         MEM.ndp_at = _mono()
         try:
@@ -3046,10 +3531,16 @@ def tick(runner, log=None):
         _pending_done(pfiles)
     MEM.shown_at = _mono()
     MEM.shown_lead = max(0.0, MEM.shown_at - t0)
+    pub = LIVE.take_published()
     try:
-        _published(LIVE.take_published())
+        _published(pub)
     except Exception as e:                           # noqa: BLE001
         _note_error("metrics_events", e)
+    if pub:
+        try:
+            _dispatch_published_events(pub)
+        except Exception as e:                       # noqa: BLE001
+            _note_error("events_hook", e)
     tofu_kick(runner)
     return {"enabled": True, "exits": res, "sessions": len(ss)}
 
@@ -3158,7 +3649,7 @@ def _light_round(runner):
         stats = inbound_statuses(st, runner)
         if model.activity_keep(st) and MEM.act is not None and MEM.act.get("acc") is not None:
             try:                                       # the open window only; the accumulator — full rounds (З-2)
-                _activity_light(st, sessions(st, runner, stats))
+                _activity_light(st, sessions(st, runner, stats, collect_ips=False))
             except Exception as e:                   # noqa: BLE001
                 _note_error("activity", e)
         pool = MEM.light_pool
@@ -3196,23 +3687,31 @@ def _exits_open(counters, now):
 def loop(runner, interval=INTERVAL, rounds=None):
     """The service body. ``rounds`` limits the loop (tests). While an AmneziaWG exit fails but is not dead yet the
     next round comes in RECHECK s (stand T-G1, C3-1; 3.3.5: it replaces the result of the last check — one check per 10 s)."""
+    from ..notify import worker as notify_worker
+    notify_worker.WORKER.ensure_started()
+    if rounds is None:
+        from . import ripe
+        ripe.start()
     last_err = {}
     n = 0
-    _pending_due(runner)                               # F7: a wait without its timer — reverted or timed again
-    while rounds is None or n < rounds:
-        n += 1
-        res = None
-        try:
-            res = tick(runner)
-        except Exception as e:                       # noqa: BLE001 — the daemon must survive one bad round
-            key = type(e).__name__
-            if _now() - last_err.get(key, 0) >= ERROR_LOG_EVERY:
-                util.log_tr("gw_collect.log.error", kind=key, error=e)
-                last_err[key] = _now()
-        if rounds is None or n < rounds:
-            failing = bool(((res or {}).get("exits") or {}).get("failing"))
-            pause(runner, min(RECHECK, interval) if failing else interval)
-    return n
+    try:
+        _pending_due(runner)                           # F7: a wait without its timer — reverted or timed again
+        while rounds is None or n < rounds:
+            n += 1
+            res = None
+            try:
+                res = tick(runner)
+            except Exception as e:                   # noqa: BLE001 — the daemon must survive one bad round
+                key = type(e).__name__
+                if _now() - last_err.get(key, 0) >= ERROR_LOG_EVERY:
+                    util.log_tr("gw_collect.log.error", kind=key, error=e)
+                    last_err[key] = _now()
+            if rounds is None or n < rounds:
+                failing = bool(((res or {}).get("exits") or {}).get("failing"))
+                pause(runner, min(RECHECK, interval) if failing else interval)
+        return n
+    finally:
+        notify_worker.WORKER.stop()
 
 
 def read_sessions():

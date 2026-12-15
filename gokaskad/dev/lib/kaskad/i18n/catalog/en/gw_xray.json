@@ -1,4 +1,8 @@
 {
+ "gw_xray.core.minimum": "Select Xray {v} or later.",
+ "gw_xray.core.busy": "An Xray core change is in progress. Wait for it to finish and try again.",
+ "gw_xray.core.restored": "Xray failed to start after the version change. Version {v} was restored automatically and the services are running again.",
+ "gw_xray.core.failed": "Could not confirm that Xray started after the version change. Check the gateway and bot proxy services and their logs.",
  "gw_xray.config_refused": "xray rejected the gateway config: {err}",
  "gw_xray.copy_failed": "couldn’t put xray into {path}: {err}",
  "gw_xray.cut_note": "VLESS will reconnect for everyone for a couple of seconds: the gateway’s xray was restarted so that a revoked or disabled device is cut off at once",

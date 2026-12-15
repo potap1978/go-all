@@ -26,7 +26,7 @@ STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.ab
                       "lib", "kaskad", "panel", "static")
 
 FUNCS = ("clamp", "mergePatch", "mergeLive", "bytePair", "exitRates", "liveFresh", "devRate", "devOnline", "liveExitSt",
-         "dupExit", "isXrayKind", "exitKindText", "quiet", "onNow", "edgeShort", "sameRoute", "effRoute", "fitView",
+         "dupExit", "isXrayKind", "exitProto", "exitKindText", "quiet", "onNow", "edgeShort", "sameRoute", "effRoute", "fitView",
          "bez", "mid", "labelSpot", "groupRows", "tierNow", "select", "renderKpis", "sumRates", "setText", "exitSt",
          "exitsNoData")
 VARS = ("LIVE_STALE", "READABLE", "XPROTO", "LAB_GAP", "LAB_TS")

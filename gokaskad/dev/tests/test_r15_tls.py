@@ -298,6 +298,40 @@ class TlsSettingsTest(TlsWorld, CliGwCase):
 
 
 class TlsApiTest(TlsWorld, PanelCase, CliGwCase):
+    def test_legacy_ipcert_hidden_and_refused_without_applying_other_fields(self):
+        self.world()
+        with state.transaction() as st:
+            for kind in ("sstp", "ocserv"):
+                model.inbound(st, kind)["ipcert"] = True
+        for path in ("/api/gw", "/api/gw/inbounds"):
+            rows = {r["kind"]: r for r in self.ok("GET", path)["inbounds"]}
+            for kind in ("sstp", "ocserv"):
+                self.assertNotIn("ipcert", rows[kind]["record"])
+                self.assertNotIn("ipcert", [o["key"] for o in rows[kind]["options"]])
+        for kind in ("sstp", "ocserv"):
+            base = "/api/gw/inbounds/" + kind
+            before = state.load()
+            view = self.ok("GET", base + "/settings")
+            self.assertNotIn("ipcert", view)
+            for lang, dry, flag, value in (("ru", True, True, "on"), ("en", False, False, False)):
+                headers = {"X-Kaskad-Lang": lang}
+                body = {"ipcert": flag, "tls": "1.3", "dry": dry, "yes": True, "ver": view["ver"]}
+                err = self.err(400, "PUT", base + "/settings", body, headers=headers)
+                self.assertEqual((err["code"], err["data"]), ("field", {"field": "ipcert"}))
+                self.assertEqual(err["error"], i18n.tr("gw_policy_ops.field", lang, field="ipcert"))
+                option = {"key": "ipcert", "value": value}
+                err = self.err(400, "PUT", base + "/option", option, headers=headers)
+                self.assertEqual(err["code"], errors.USAGE)
+                self.assertIn("ipcert", err["error"])
+                self.assertIn("нет настройки" if lang == "ru" else "has no", err["error"])
+            self.assertEqual(state.load(), before)
+            for dry in (True, False):
+                body = {"tls": "1.3", "dry": dry, "yes": True, "ver": view["ver"]}
+                done = self.ok("PUT", base + "/settings", body)
+                self.assertNotIn("ipcert", done)
+                self.assertEqual(set(done["changed"]), {"tls"})
+            self.assertIs(self.rec(kind)["ipcert"], True)
+
     def test_put_tls_with_ver_and_strict_body(self):
         self.world()
         v = self.ok("GET", "/api/gw/inbounds/sstp/settings")

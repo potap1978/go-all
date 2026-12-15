@@ -96,7 +96,11 @@ const MEASURE = String.raw`new Promise((ok) => requestAnimationFrame(() => reque
     const v = Object.assign({}, full); let clipX = null;
     for (let a = e; a && a !== document.documentElement; a = a.parentElement) {
       // a scroll box (auto / scroll) does not cut — it scrolls: rows below the window are measured too
-      const s = cs(a), cx = /hidden|clip/.test(s.overflowX), cy = /hidden|clip/.test(s.overflowY); if (!cx && !cy) continue;
+      const s = cs(a), cx = /hidden|clip/.test(s.overflowX), cy = /hidden|clip/.test(s.overflowY);
+      // В 3.4 открытые блоки лимитов выходят за окно по высоте. Проверяем все строки в пределах
+      // их скроллера. За ним отсечение по вертикали ограничивает область прокрутки, не текст.
+      if (/auto|scroll/.test(s.overflowY) && a.scrollHeight > a.clientHeight && a !== e) break;
+      if (!cx && !cy) continue;
       const b = a.getBoundingClientRect();
       if (cx) { if (b.right < v.R - 0.5 && !clipX) clipX = a; v.L = Math.max(v.L, b.left); v.R = Math.min(v.R, b.right); }
       if (cy) { v.T = Math.max(v.T, b.top); v.B = Math.min(v.B, b.bottom); }
@@ -233,5 +237,5 @@ for (const [w, h, dn, lang, theme] of runs) {
     problems.push(["run", v, "", String(e && e.message || e).slice(0, 300)]);
   }
 }
-console.log(JSON.stringify({ problems, stats }));
-process.exit(0);
+// stdout — канал процесса unittest. Дожидаемся записи всего JSON, в том числе при размере больше буфера.
+process.stdout.write(JSON.stringify({ problems, stats }) + "\n", () => process.exit(0));

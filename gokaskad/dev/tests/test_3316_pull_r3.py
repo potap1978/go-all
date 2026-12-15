@@ -182,8 +182,10 @@ class RecipeColumnsTest(unittest.TestCase):
         self.assertIn("minmax(0, 10rem) minmax(0, 1fr)", rule(css, ".lv-rcp__b") or "")
         self.assertIn("grid-column: 2", rule(css, ".lv-rcp__b > :not(.lv-rcp__n)") or "")
         self.assertIn("grid-column: 1", rule(css, '[data-device="phone"] .lv-rcp__b > *') or "")
-        for name in ("pages/sub-recipe.js", "pages/templates.js"):
-            self.assertRegex(read(name), r'class: "lv-rcp__b" \}, el\("span", \{ class: "lv-rcp__n"', name)
+        self.assertRegex(read("pages/templates.js"), r'class: "lv-rcp__b" \}, el\("span", \{ class: "lv-rcp__n"')
+        sr = read("pages/sub-recipe.js")
+        self.assertRegex(sr, r'const nmEl = el\("span", \{ class: "lv-rcp__n"')
+        self.assertRegex(sr, r'el\("span", \{ class: "lv-rcp__b" \}, nmEl\b')
 
 
 class PeopleColumnsTest(unittest.TestCase):

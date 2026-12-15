@@ -24,19 +24,21 @@ HAS_NODE = bool(shutil.which("node"))
 class PhoneHeadTest(unittest.TestCase):
     """The green «+» of «Выходы» on a phone: the node window (the first way); a server without nodes — the key, as before."""
 
-    def run_head(self, missing):
+    def run_head(self, missing, telegram=False):
         from tests import jsparts
-        app = open(os.path.join(STATIC, "app.js"), encoding="utf-8").read()
+        with open(os.path.join(STATIC, "app.js"), encoding="utf-8") as f:
+            app = f.read()
         src = "\n".join([
             "const PAGES = { exits: {} }, calls = [];",
+            "const TELEGRAM = %s;" % json.dumps(telegram),
             "const R = { nodes: %s };" % ("{ loaded: true, missing: true }" if missing else "{ loaded: true, missing: false, data: { nodes: [] } }"),
             "const t = (k) => k;",
             "const addExitDialog = () => calls.push('key'), openNodeAdd = () => calls.push('node');",
             jsparts.const(app, "phoneExitFocus"),
             jsparts.assign(app, "PAGES.exits.phoneHead"),
-            "const h = PAGES.exits.phoneHead({ tab: 'list' }); h.act.on();",
+            "const h = PAGES.exits.phoneHead({ tab: 'list' }); if (h.act) h.act.on();",
             "const f = PAGES.exits.phoneHead({ tab: 'list', focus: 'e-0123456789' });",
-            "console.log(JSON.stringify({ label: h.act.label, tip: h.act.tip, icon: h.act.icon, calls, focus: f }));"])
+            "console.log(JSON.stringify({ ...h.act, calls, focus: f }));"])
         r = subprocess.run(["node", "-e", src], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace")[-800:])
         return json.loads(r.stdout.decode("utf-8").strip().splitlines()[-1])
@@ -51,6 +53,14 @@ class PhoneHeadTest(unittest.TestCase):
     def test_no_nodes_on_the_server_the_key_as_before(self):
         got = self.run_head(missing=True)
         self.assertEqual((got["label"], got["tip"], got["calls"]), ("m.key", "ex.add", ["key"]))
+
+    @unittest.skipUnless(HAS_NODE, "нет node")
+    def test_telegram_cannot_open_web_only_node_or_key_editor(self):
+        for missing in (True, False):
+            got = self.run_head(missing, telegram=True)
+            self.assertNotIn("label", got)
+            self.assertEqual(got["calls"], [])
+            self.assertEqual(got["focus"], {"hide": True})
 
 
 class TextTest(unittest.TestCase):

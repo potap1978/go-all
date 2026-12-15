@@ -25,7 +25,12 @@ runs it and tells the result: the version before and after, the script's own wor
 """
 
 import json
+import os
 import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from . import errors, i18n, paths, sysrun, util
 from .cli import add_json_flag, emit
@@ -34,6 +39,15 @@ from .i18n import tr
 
 CHECK_TIMEOUT = 5 * 60
 RUN_TIMEOUT = 20 * 60
+WHATS_NEW_TIMEOUT = 5.0
+WHATS_NEW_MAX_BYTES = 262144        # 256 KiB: easily covers the top releases in README.md
+WHATS_NEW_REPO = "potap1978/go-all/gokaskad"
+WHATS_NEW_HOSTS = ("raw.githubusercontent.com", "objects.githubusercontent.com", "github.com")
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,64}$")
+_WHATS_NEW_HDR = re.compile(r"^#{2,3}\s+(?:Что нового|What['’]s new)\s*$", re.I)  # i18n: skip — README heading
+_REL_EN_RE = re.compile(r"^\*In English\.\*\s+\*\*([0-9][0-9A-Za-z._-]*)(?:\s*[—-]\s*(.+?))?\*\*\s*$")
+_REL_RU_RE = re.compile(r"^\*\*([0-9][0-9A-Za-z._-]*)(?:\s*[—-]\s*(.+?))?\*\*\s*$")
+_BRANCH_KEY_RE = re.compile(r'^\s*(?:export\s+)?KASKAD_BRANCH\s*=\s*(.+?)\s*$')
 _VERSION = re.compile(r'^KASKAD_VERSION="([^"]*)"')
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _ROLLED = "откат"                                                    # i18n: skip — разбор вывода install.sh
@@ -251,10 +265,304 @@ def branch_label(doc):
     return tr("cli.update.branch_auto", branch=doc.get("branch")) if doc.get("auto") else "%s" % doc.get("branch")
 
 
+def _valid_branch(branch):
+    if not isinstance(branch, str):
+        return None
+    b = branch.strip()
+    if not b or not _BRANCH_RE.match(b) or ".." in b or b.startswith(("/", "-")) or b.endswith("/"):
+        return None
+    return b
+
+
+def _clean_token(raw):
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    m = re.match(r'^"([^"]*)"(?:\s*#.*)?$|^\'([^\']*)\'(?:\s*#.*)?$', s)
+    if m:
+        s = (m.group(1) if m.group(1) is not None else m.group(2)).strip()
+    else:
+        s = s.split("#", 1)[0].strip()
+    if not s or any(ord(c) < 32 or ord(c) == 127 or c.isspace() for c in s):
+        return ""
+    return s
+
+
+def _configured_branch():
+    """Configured update branch (env KASKAD_BRANCH -> /etc/kaskad/config KASKAD_BRANCH -> 'main')."""
+    env_b = _valid_branch(os.environ.get("KASKAD_BRANCH", ""))
+    if env_b:
+        return env_b
+    try:
+        with open(paths.P("/etc/kaskad/config"), encoding="utf-8", errors="replace") as f:
+            for _ in range(256):
+                ln = f.readline()
+                if not ln:
+                    break
+                m = _BRANCH_KEY_RE.match(ln)
+                if m:
+                    b = _valid_branch(_clean_token(m.group(1)))
+                    if b:
+                        return b
+    except OSError:
+        pass
+    return "main"
+
+
+def _origin(parsed):
+    """Return (scheme, hostname, port) for an HTTPS URL without userinfo, or None."""
+    if parsed.scheme != "https":
+        return None
+    if "@" in (parsed.netloc or "") or parsed.username is not None or parsed.password is not None:
+        return None
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return None
+    try:
+        port = parsed.port or 443
+    except ValueError:
+        return None
+    return (parsed.scheme, host, port)
+
+
+class _SafeHttpsRedirect(urllib.request.HTTPRedirectHandler):
+    """Allow only HTTPS:443 redirects to WHATS_NEW_HOSTS (no userinfo); strip Authorization on origin change."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlparse(newurl)
+        orig = _origin(parsed)
+        if orig is None or orig[1] not in WHATS_NEW_HOSTS or orig[2] != 443:
+            raise urllib.error.URLError("disallowed redirect")
+        out = super(_SafeHttpsRedirect, self).redirect_request(req, fp, code, msg, headers, newurl)
+        if out is None:
+            return None
+        req_orig = _origin(urllib.parse.urlparse(req.full_url))
+        if req_orig is None or orig != req_orig:
+            out.remove_header("Authorization")
+            out.remove_header("authorization")
+        return out
+
+
+def _strip_md(text):
+    s = re.sub(r"`([^`]*)`", r"\1", text or "")
+    s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+    return " ".join(s.split())
+
+
+def _trim_item(text, max_chars):
+    s = _strip_md(text)
+    if max_chars and len(s) > max_chars:
+        cut = s[:max_chars - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return (cut or s[:max_chars - 1]) + "…"
+    return s
+
+
+def parse_whats_new(text, version=None, lang=None, max_items=5, max_chars=220):
+    """Parse a concise target-release block from README.md's «Что нового» section.
+
+    Returns ``{"version", "title", "items", "lang"}`` or ``None`` if unavailable.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    want_lang = (lang or i18n.get_lang() or "ru").lower()[:2]
+    want_ver = version.lstrip("vV").strip() if isinstance(version, str) and version.strip() else None
+    lines = text.splitlines()
+    start = None
+    for idx, ln in enumerate(lines):
+        if _WHATS_NEW_HDR.match(ln.strip()):
+            start = idx + 1
+            break
+    if start is None:
+        return None
+    blocks = []
+    cur = None
+    cur_item = None
+
+    def flush_item():
+        nonlocal cur_item
+        if cur is not None and cur_item is not None:
+            s = _trim_item(cur_item, max_chars)
+            if s:
+                cur["items"].append(s)
+        cur_item = None
+
+    for ln in lines[start:]:
+        s = ln.strip()
+        if s.startswith("## ") or (s.startswith("### ") and not _WHATS_NEW_HDR.match(s)):
+            break
+        m_en = _REL_EN_RE.match(s)
+        m_ru = None if m_en else _REL_RU_RE.match(s)
+        if m_en or m_ru:
+            flush_item()
+            m = m_en or m_ru
+            cur = {"version": m.group(1), "title": _strip_md(m.group(2) or ""), "items": [],
+                   "lang": "en" if m_en else "ru"}
+            blocks.append(cur)
+            continue
+        if cur is None:
+            continue
+        if re.match(r"^[-*]\s+", ln):
+            flush_item()
+            cur_item = re.sub(r"^[-*]\s+", "", ln).strip()
+        elif cur_item is not None and (ln.startswith("  ") or ln.startswith("\t")) and s:
+            cur_item += " " + s
+        elif not s:
+            flush_item()
+    flush_item()
+    if not blocks:
+        return None
+
+    def pick(ver, preferred):
+        cand = [b for b in blocks if (ver is None or b["version"] == ver)]
+        if not cand:
+            return None
+        for code in (preferred, "ru", "en"):
+            for b in cand:
+                if b["lang"] == code:
+                    return dict(b, items=b["items"][:max_items])
+        return dict(cand[0], items=cand[0]["items"][:max_items])
+
+    return pick(want_ver, want_lang)
+
+
+def _fetch_readme_http(branch, timeout=WHATS_NEW_TIMEOUT, max_bytes=WHATS_NEW_MAX_BYTES):
+    b = _valid_branch(branch)
+    if not b:
+        return None
+    from . import ghkey
+    url = "https://raw.githubusercontent.com/%s/%s/README.md" % (WHATS_NEW_REPO, urllib.parse.quote(b, safe="/._-"))
+    cands = [tok for tok, _src in ghkey.ordered_candidates()]
+    attempts = cands if cands else [None]
+    tried_404 = []
+    for idx, tok in enumerate(attempts):
+        headers = {"User-Agent": "goKaskad-K3", "Accept": "text/plain"}
+        if tok:
+            headers["Authorization"] = "token " + tok
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with ghkey.open_github(req, timeout, connect_s=timeout) as resp:
+                if getattr(resp, "status", 200) != 200:
+                    continue
+                raw = resp.read(max_bytes + 1)[:max_bytes]
+                text = raw.decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            code = e.code
+            e.close()
+            if tok and code in (401, 403):
+                try:
+                    ghkey.remember(tok, {"ok": False, "reason": "bad",
+                                         "error": tr("ghkey.refused", code=code)})
+                except OSError:
+                    pass
+                continue
+            if tok and code == 404:
+                tried_404.append(tok)
+                continue
+            return None
+        except Exception:                           # noqa: BLE001 — offline/timeout/TLS errors fall back gracefully
+            return None
+        if tok:
+            for bad_tok in tried_404:
+                try:
+                    ghkey.remember(bad_tok, {"ok": False, "reason": "bad",
+                                             "error": tr("ghkey.no_repo", repo=ghkey.REPO)})
+                except OSError:
+                    pass
+            if idx > 0 or (ghkey.valid(tok) and ghkey._bad_fps()):
+                try:
+                    ghkey.remember(tok, {"ok": True, "ref": b})
+                except OSError:
+                    pass
+        return text
+    return None
+
+
+def _read_readme_local(local_paths=None, max_bytes=WHATS_NEW_MAX_BYTES):
+    cands = local_paths if local_paths is not None else (paths.P("/etc/kaskad/README.md"),)
+    for p in cands:
+        if not p:
+            continue
+        try:
+            with open(p, "rb") as f:
+                return f.read(max_bytes).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+    return None
+
+
+def fetch_whats_new(branch=None, version=None, lang=None, local_paths=None, timeout=WHATS_NEW_TIMEOUT,
+                    max_bytes=WHATS_NEW_MAX_BYTES):
+    """Fetch and parse a concise «Что нового» preview for ``version`` on ``branch``; falls back locally or None."""
+    b = _valid_branch(branch) or _configured_branch()
+    text = _fetch_readme_http(b, timeout=timeout, max_bytes=max_bytes)
+    if text:
+        parsed = parse_whats_new(text, version=version, lang=lang)
+        if parsed is not None:
+            return parsed
+    local = _read_readme_local(local_paths=local_paths, max_bytes=max_bytes)
+    if local:
+        return parse_whats_new(local, version=version, lang=lang)
+    return None
+
+
+def format_whats_new(info, lang=None):
+    """Render a parsed changelog preview (or a calm offline fallback) as plain terminal lines."""
+    if not isinstance(info, dict) or not info.get("version"):
+        return [tr("cli.update.whats_new_unavailable", lang)]
+    lines = [tr("cli.update.whats_new_head", lang, version=info["version"])]
+    if info.get("title"):
+        lines.append("  " + info["title"])
+    for item in info.get("items") or ():
+        lines.append("  • " + item)
+    return lines
+
+
+def _is_interactive(inp=None):
+    stream = sys.stdin if inp is None else inp
+    try:
+        return bool(stream.isatty())
+    except Exception:                               # noqa: BLE001
+        return False
+
+
+def confirm_update(doc=None, whats_new=None, inp=None, out=None, lang=None):
+    """Show the changelog preview and ask for numeric confirmation (1) Yes / 2) No — never y/n."""
+    r = sys.stdin if inp is None else inp
+    w = sys.stdout if out is None else out
+    for ln in format_whats_new(whats_new, lang):
+        w.write(ln + "\n")
+    w.write("\n")
+    if isinstance(doc, dict) and doc.get("latest"):
+        w.write(tr("cli.update.confirm_version", lang, latest=doc.get("latest"),
+                   current=doc.get("current") or "?", branch=branch_label(doc)) + "\n")
+    else:
+        w.write(tr("cli.update.confirm_generic", lang) + "\n")
+    w.write("  1) %s\n" % tr("cli.update.confirm_yes", lang))
+    w.write("  2) %s\n" % tr("cli.update.confirm_no", lang))
+    for _ in range(3):
+        w.write(tr("cli.update.confirm_prompt", lang) + " ")
+        w.flush()
+        try:
+            ans = r.readline()
+        except KeyboardInterrupt:
+            return False
+        if ans == "":
+            return False
+        choice = ans.strip()
+        if choice in ("", "1"):
+            return True
+        if choice == "2":
+            return False
+        w.write(tr("cli.update.confirm_bad", lang) + "\n")
+    return False
+
+
 def cmd_check(args):
     doc = check(_r())
     br = branch_label(doc)
-    if doc.get("available") and doc.get("latest") == doc.get("current"):
+    if doc.get("available") and doc.get("same_file"):
+        text = tr("cli.update.repair", current=doc.get("current"), branch=br)
+    elif doc.get("available") and doc.get("latest") == doc.get("current"):
         text = tr("cli.update.same_version", current=doc.get("current"), branch=br)
     elif doc.get("available"):
         text = tr("cli.update.available", latest=doc.get("latest"), current=doc.get("current"), branch=br)
@@ -267,6 +575,20 @@ def cmd_check(args):
 
 
 def cmd_run(args):
+    if not getattr(args, "json", False) and not getattr(args, "yes", False) and _is_interactive():
+        doc = None
+        try:
+            doc = check(_r())
+        except KaskadError:
+            doc = None
+        if isinstance(doc, dict) and not doc.get("available"):
+            emit(args, doc, tr("cli.update.nothing", current=doc.get("current"), branch=branch_label(doc)))
+            return errors.OK
+        br = doc.get("branch") if isinstance(doc, dict) and doc.get("branch") else _configured_branch()
+        wn = fetch_whats_new(branch=br, version=doc.get("latest") if isinstance(doc, dict) else None)
+        if not confirm_update(doc=doc, whats_new=wn):
+            emit(args, {"ok": True, "updated": False, "cancelled": True}, tr("cli.update.cancelled"))
+            return errors.OK
     res = run(_r())
     emit(args, res, res["text"])
     return errors.OK
@@ -337,7 +659,9 @@ def register(subparsers):
     sub = p.add_subparsers(dest="update_cmd", metavar=tr("cli.metavar_command"))
     sub.required = True
     add_json_flag(sub.add_parser("check", help=tr("cli.update.help.check"))).set_defaults(func=cmd_check)
-    add_json_flag(sub.add_parser("run", help=tr("cli.update.help.run"))).set_defaults(func=cmd_run)
+    pr = add_json_flag(sub.add_parser("run", help=tr("cli.update.help.run")))
+    pr.add_argument("--yes", action="store_true", help=tr("cli.update.help.yes"))
+    pr.set_defaults(func=cmd_run)
     pu = add_json_flag(sub.add_parser("units", help=tr("cli.update.help.units")))
     pu.add_argument("--quiet", action="store_true", help=tr("cli.update.help.units_quiet"))
     pu.set_defaults(func=cmd_units)

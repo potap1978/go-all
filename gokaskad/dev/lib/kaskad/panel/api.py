@@ -16,12 +16,12 @@ in a view, never in an SSE event); the issue runs under the state lock (the core
 Endpoints (auth "admin" unless said; every POST/PUT/DELETE of an admin route needs ``X-Kaskad-Admin: 1``):
 
     GET  session (public)              who am I: {"auth", "via": tunnel|password|link, "password", "public", …}
-    POST login (public, X-Kaskad-Admin) {"login"?, "password"} -> cookie; 401 / 429 (Retry-After) / 503
+    POST login (public, X-Kaskad-Admin) {"login"?, "password", "session_ttl"?} -> cookie; 400 / 401 / 429 / 503
     POST logout (public, X-Kaskad-Admin)
     GET  /login?t=<token> (public)     one-time link: a live one -> the page with the button «Войти» (nothing spent,
                                        panel/linkpage.py, HUNT-security S-1), a dead one -> 303 "/?link=expired" |
                                        "/?link=limit", a preview robot -> 404
-    POST /login (public, X-Kaskad-Admin) {"t"} — the button: spends the link -> {"ok": true} + cookie; 410 / 429
+    POST /login (public, X-Kaskad-Admin) {"t", "session_ttl"?} — spends the link -> {"ok": true} + cookie; 410 / 429
                                        {"link": "expired" | "limit"}; a robot, a form post, another site -> 404
     GET  health (public)               {"ok", "version", "uptime", "commands": commands this panel ran}
     GET  overview                      gateway, inbounds, exits, devices (live, null when unknown), forwards (count,
@@ -109,9 +109,11 @@ Endpoints (auth "admin" unless said; every POST/PUT/DELETE of an admin route nee
 ids in paths: users ``u-<8 hex>``, devices ``d-<8 hex>``, exits ``e-<10 hex>`` (names are for bodies).
 """
 
+import base64
 import contextlib
 import functools
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -121,10 +123,12 @@ import time
 from .. import __version__, backup, errors, forwards, ghkey, paths, snapshot, state, sysrun, util
 from ..errors import KaskadError
 from ..gw import addr, awgengine, cfg, exits, exitsubs, inlog, live, model, ndp, ops, registry, ugroups
+from ..gw import policy as gw_policy
 from ..gw import policy_ops as pops
+from ..notify import thresholds as notify_thresholds
 from ..gw import rev as grev
 from ..i18n import tr
-from . import auth, conf, linkpage, routes, server, sse
+from . import auth, conf, linkpage, media, routes, server, sse
 from . import lang as weblang
 from .once import Once, Replay
 from .routes import HttpError, json_response, route
@@ -366,6 +370,9 @@ def _inbound_rows(st, lv):
         r["record"] = _public_record(rec) if rec is not None else None
         if r["kind"] == "vless" and rec is not None:
             r["record"].update(ops.vless_view(st))          # the mode now: TLS with the domain or Reality
+        if r["kind"] in ("sstp", "ocserv") and rec is not None:
+            # Older panels saved this flag, but neither adapter uses it. Hide it only in the public copy.
+            r["record"].pop("ipcert", None)
         if r["kind"] == "hy2" and rec is not None:
             r["record"].update(_hy2_view(st) or {})         # the range, the certificate now, its pin and warnings
         r["options"] = [{"key": k, "title": t, "value": bool((rec or {}).get(k))}
@@ -474,6 +481,9 @@ def _overview_core(fresh):
         failed = xray.after_failed_text()
         if failed:
             warnings.append(failed)
+        core_warning = xray.core_warning(xray.core_activation())
+        if core_warning:
+            warnings.append(core_warning)
         ndp_warn = ndp.overview_warning(ndp_doc)
         if ndp_warn:
             warnings.append(ndp_warn)
@@ -491,8 +501,7 @@ def _overview_core(fresh):
             # who is online from this answer too; null without fresh data
             "devices": dict(devs) if lv is not None else None,
             "forwards": {"count": len(fw), "packets": packets, "bytes": nbytes},
-            # Н9: an outage — one line; В2: «Очистить» — without those up to the mark (``events_cleared``, ts)
-            "events": live.shown(live.feed_events((doc or {}).get("events") or []), cleared)[-20:],
+
             "events_cleared": cleared,
             "warnings": warnings}
 
@@ -606,6 +615,27 @@ def health(req):
               commands=getattr(RUNNER, "count", None), streams=sse.counts()["streams"])
 
 
+def _session_ttl(body):
+    if "session_ttl" not in body:
+        return None     # backward compatible with the old, browser-only session cookie
+    if not auth.valid_session_ttl(body["session_ttl"]):
+        raise HttpError(400, tr("panel.auth.badSessionTtl"))
+    return body["session_ttl"]
+
+
+def _login_cookie(req, via, ttl, pw_mark, created=None):
+    try:
+        token = auth.SESSIONS.create(via, req.client_ip, ttl=ttl, base=req.base, created=created, pw_mark=pw_mark)
+    except OSError:
+        raise HttpError(503, tr("panel.auth.sessionStorage"))
+    old = (req.session or {}).get("token")
+    if old:
+        auth.SESSIONS.drop(old)
+    # Changing the password rotates the cookie without giving the current device extra time.
+    age = ttl if created is None or ttl is None else created + ttl - auth._now()
+    return auth.set_cookie(token, req.scheme == "https", age)
+
+
 @route("POST", r"/api/login", auth="public", csrf=True)
 def login(req):
     b = req.json()
@@ -613,6 +643,8 @@ def login(req):
     name = b.get("login") or ""
     if not isinstance(pw, str) or not isinstance(name, str) or len(pw) > auth.PASSWORD_MAX or len(name) > 64:
         raise HttpError(400, tr("panel.api.loginStrings"))
+    ttl = _session_ttl(b)
+    pw_mark = auth._password_mark()    # a concurrent reset during the KDF must invalidate this login too
     try:
         good, left = auth.login(req.client_ip, name, pw)
     except auth.LoginRefused as e:
@@ -625,13 +657,10 @@ def login(req):
         else:
             text = tr("panel.api.noPassword")
         raise HttpError(401, text, data={"left": left, "auth": "failed"})
-    old = (req.session or {}).get("token")
-    if old:
-        auth.SESSIONS.drop(old)
-    token = auth.SESSIONS.create("password", req.client_ip)
+    cookie = _login_cookie(req, "password", ttl, pw_mark)
     util.log_tr("journal.panel.login_password", ip=req.client_ip)
     return json_response({"ok": True, "via": "password"},
-                         headers={"Set-Cookie": auth.set_cookie(token, req.scheme == "https")})
+                         headers={"Set-Cookie": cookie})
 
 
 @route("POST", r"/api/logout", auth="public", csrf=True)
@@ -675,6 +704,8 @@ def login_link_post(req):
     t = linkpage.posted(req)
     if t is None:
         return linkpage.not_found()
+    ttl = _session_ttl(req.json())      # validate before consuming the one-time link
+    pw_mark = auth._password_mark()
     key = auth.bucket(req.client_ip)
     allowed, _, _ = auth.LINKS.begin(key)
     if not allowed:
@@ -682,12 +713,9 @@ def login_link_post(req):
     if not auth.redeem_link(t):
         return linkpage.answer("expired")
     auth.LINKS.clear(key)
-    old = (req.session or {}).get("token")
-    if old:
-        auth.SESSIONS.drop(old)
-    token = auth.SESSIONS.create("link", req.client_ip)
+    cookie = _login_cookie(req, "link", ttl, pw_mark)
     util.log_tr("journal.panel.login_link", ip=req.client_ip)
-    return linkpage.answer(cookie=auth.set_cookie(token, req.scheme == "https"))
+    return linkpage.answer(cookie=cookie)
 
 
 login_link_post.nojs_page = True                       # REV-26 S1-d: a form post without the script -> linkpage.nojs
@@ -701,11 +729,28 @@ def overview(req):
     doc, age, fresh = _live_now()
     from ..gw import xray
     core = snapshot.derived(("overview", fresh, weblang.current()),
-                            _view_files() + [paths.events_cleared(), xray.after_failed_path()],
+                            _view_files() + [paths.events_cleared(), xray.after_failed_path(), xray.core_activation_path()],
                             lambda: _overview_core(fresh))
     out = _with_live(core, doc, age, fresh, host=True)
+    from ..gw import ripe
+    out["server_countries"] = ripe.labels()
+    # Compute outside the cached core: a hold or quiet hours can end without a file change.
+    out["events"] = sse.notification_view(doc, out["events_cleared"])[0][-50:]
     out["gen"] = sse.state_gen()            # changes with every SSE «state»: the fallback poll re-reads on it
     return json_response(out)
+
+
+@route("PATCH", r"/api/gw/display-country")
+def display_country(req):
+    from ..gw import ripe
+    b = req.json()
+    try:
+        if not isinstance(b, dict) or set(b) != {"target", "code"}:
+            raise ValueError("country")
+        target = ripe.set_label(b["target"], b["code"])
+    except ValueError:
+        raise HttpError(400, tr("gw_nodes.web.err.bad_field", field="country"), code="bad")
+    return json_response({"ok": True, "target": target, "server_countries": ripe.labels()})
 
 
 # ── forwards ───────────────────────────────────────────────────────────────
@@ -738,9 +783,10 @@ def forwards_list(req):
 @route("POST", r"/api/forwards")
 def forwards_add(req):
     b = req.json()
+    # force acknowledges a listening service only. Replacing an existing forward requires an explicit PUT.
     res = _call(forwards.add_forward, _str(b, "proto", True, 3), _str(b, "port", True, 5), _str(b, "to", True, 64),
                 _str(b, "to_port", True, 5), name=_str(b, "name", max_len=64) or "",
-                force=bool(_bool(b, "force", False)), runner=runner())
+                force=bool(_bool(b, "force", False)), runner=runner(), new_only=True)
     return ok(forward=res["forward"], replaced=res["replaced"], warnings=_warnings(res))
 
 
@@ -1417,15 +1463,29 @@ def gw_inbound_net_offer(req):
     return ok(**dict((k, v) for k, v in res.items() if k != "ok"))
 
 
+VLESS_SETTINGS_EXTRA = ("fp", "alpn")
+
+
 @route("GET", r"/api/gw/inbounds/%s/settings" % _KIND, runs=True)      # ss — what holds the ports (port_offer)
 def gw_inbound_settings_view(req):
     """«Настройки протокола» (3.3.7.15 F3): the port, the MTU with its range (F2), whom to give the settings again (F1),
     the last application («Вернуть прежние»), «порт закрыт?», ``ver`` for the write. -> ops.inbound_settings_view."""
+    kind = req.match.group("kind")
     try:
-        res = ops.inbound_settings_view(runner(), req.match.group("kind"))
+        res = ops.inbound_settings_view(runner(), kind)
     except KaskadError as e:
         raise routes.core_error(e)
-    return ok(**dict((k, v) for k, v in res.items() if k != "ok"))
+    out = dict((k, v) for k, v in res.items() if k != "ok")
+    if kind == "vless":
+        from ..gw.inbounds import vless as vin
+        rec = model.inbound(state.load(), "vless") or {}
+        out["fp"] = vin.fp_of(rec)
+        out["fp_choices"] = list(vin.FINGERPRINTS)
+        out["fp_default"] = vin.FINGERPRINT_NEW
+        out["fp_random"] = list(vin.FP_RANDOM)
+        out["alpn"] = vin.alpn_of(rec)
+        out["alpn_choices"] = list(vin.ALPN_LINKS)
+    return ok(**out)
 
 
 @route("PUT", r"/api/gw/inbounds/%s/settings" % _KIND)
@@ -1434,25 +1494,49 @@ def gw_inbound_settings(req):
     ``?dry=1``) — «Что изменится», nothing written, no ``ver`` needed; otherwise ``ver`` of ``GET …/settings`` is
     required (400 ``ver_required``; another — 409 ``object_changed``). A change that needs a confirmation without
     ``yes`` — 409 with the plan in ``data``. A field the form does not know — 400. ``net`` (3.3.7.18 Г) — the /24 of
-    the protocol (a string; the core checks it), ``net_proto`` — udp/tcp of OpenVPN."""
+    the protocol (a string; the core checks it), ``net_proto`` — udp/tcp of OpenVPN. VLESS also accepts ``fp`` and
+    ``alpn`` (q07)."""
     b = req.json()
-    extra = sorted(k for k in b if k not in SETTINGS_FORM)
+    kind = req.match.group("kind")
+    allowed = SETTINGS_FORM + (VLESS_SETTINGS_EXTRA if kind == "vless" else ())
+    extra = sorted(k for k in b if k not in allowed)
     if extra:
         _refused(pops.bad_field(extra[0]))
+    fp = alpn = None
+    if kind == "vless" and ("fp" in b or "alpn" in b):
+        from ..gw.inbounds import vless as vin
+        try:
+            if "fp" in b:
+                fp = vin.validate_fp(b.get("fp"))
+            if "alpn" in b:
+                alpn = vin.validate_alpn(b.get("alpn"))
+        except KaskadError as e:
+            raise routes.core_error(e)
     proto = _str(b, "proto", max_len=3)
     if proto not in (None, "udp", "tcp"):
         raise HttpError(400, tr("panel.api.badProto"))
     net, net_proto = _net_fields(b)
     tls = _str(b, "tls", max_len=8)
+    port = _port(b.get("port"), "port")
+    mtu = _settings_mtu(b)
+    h3 = _bool(b, "h3", None)
+    on443 = _bool(b, "on443", None)
     dry = bool(_bool(b, "dry", False)) or _dry(req)
     want = _need_ver(req, b, dry)
-    res = _call(ops.inbound_settings, runner(), req.match.group("kind"), port=_port(b.get("port"), "port"), proto=proto,
-                mtu=_settings_mtu(b), tls=tls, net=net, net_proto=net_proto, dry=dry, yes=bool(_bool(b, "yes", False)),
+    res = _call(ops.inbound_settings, runner(), kind, port=port, proto=proto,
+                mtu=mtu, tls=tls, net=net, net_proto=net_proto, dry=dry, yes=bool(_bool(b, "yes", False)),
                 force=bool(_bool(b, "force", False)), safe=bool(_bool(b, "safe", False)),
-                who={"via": "panel", "ip": req.client_ip}, ver=want, h3=_bool(b, "h3", None),
-                on443=_bool(b, "on443", None))
+                who={"via": "panel", "ip": req.client_ip}, ver=want, h3=h3, on443=on443, fp=fp, alpn=alpn)
     out = dict((k, v) for k, v in res.items() if k not in ("ok", "apply"))
     out["warnings"] = _warnings(res)
+    if kind == "vless":
+        from ..gw.inbounds import vless as vin
+        st_now = state.load()
+        rec = model.inbound(st_now, "vless") or {}
+        out["fp"] = fp if (dry and fp is not None) else vin.fp_of(rec)
+        out["alpn"] = alpn if (dry and alpn is not None) else vin.alpn_of(rec)
+        if not dry:
+            out["ver"] = ops._settings_ver(st_now, "vless")
     return ok(**out)
 
 
@@ -1474,14 +1558,23 @@ def gw_inbound_settings_undo(req):
 @answer_first
 def gw_inbound_option(req):
     """A switch of the inbound (SOCKS5 UDP, Hysteria2 Salamander, plain L2TP; Hysteria2 hop/cert as ``PUT
-    /api/gw/hy2``). REV-3318-post-stand З-3: the answer reads the state and ``reissue``, never what xray runs — the
-    restart after the answer (``answer_first``), a refusal of ``xray -test`` still in it."""
+    /api/gw/hy2``; VLESS ``fp`` and ``alpn`` for q07). REV-3318-post-stand З-3: the answer reads the state and
+    ``reissue``, never what xray runs — the restart after the answer (``answer_first``), a refusal of ``xray -test``
+    still in it."""
     b = req.json()
+    kind = req.match.group("kind")
+    key = _str(b, "key", True, 32)
     value = b.get("value")
+    if kind == "vless" and key in VLESS_SETTINGS_EXTRA:
+        from ..gw.inbounds import vless as vin
+        val = _str({"value": value}, "value", True, 16)
+        res = _call(vin.set_option, runner(), key, val)
+        return ok(kind="vless", key=res["key"], value=res["value"], fp=res["fp"], alpn=res["alpn"],
+                  changed=res["changed"], reissue=res.get("reissue") or [], text=res.get("text") or "",
+                  warnings=_warnings(res))
     if isinstance(value, bool):
         value = "on" if value else "off"
-    res = _call(ops.inbound_option, runner(), req.match.group("kind"), _str(b, "key", True, 32),
-                _str({"value": value}, "value", True, 8))
+    res = _call(ops.inbound_option, runner(), kind, key, _str({"value": value}, "value", True, 8))
     return ok(kind=res["kind"], key=res["key"], value=res["value"], reissue=res.get("reissue") or [],
               text=res.get("text") or "", warnings=_warnings(res))
 
@@ -1705,8 +1798,10 @@ def _nets(st, lv):
     from ..gw import policy as gpol
     out = {}
     no_exit = ((lv or {}).get("no_exit") or {}) if isinstance(lv, dict) else {}
+    no_exit_ru = ((lv or {}).get("no_exit_ru") or {}) if isinstance(lv, dict) else {}
     try:
-        dec = exits.decision(st)
+        # The default decision only reads foreign exits. Include the domestic file for all_ru_group too.
+        dec = exits.decision(st, pool_exits=exits.pool_fallback(roles=exits.ROLES))
     except (KaskadError, OSError, ValueError):
         dec = {"states": {}, "policy": gpol.load(st)}
     states = dec.get("states") or {}
@@ -1726,7 +1821,15 @@ def _nets(st, lv):
         ids = _group_exits(grp) if grp is not None and read else None
         empty = ids is not None and not ids
         step = ne.get("step") if ne else "exit"
-        if step == "exit" and ids is not None and all(states.get(e, "off") == "off" for e in ids):
+        if r["via"] == model.ALL_RU_GROUP:
+            # A domestic assignment is recorded in no_exit_ru. Its absence cannot tell us whether a
+            # deleted group blocks or goes direct. Take the route's actual final step, and only a matching time.
+            step = exits.target(st, d, dec)["step"]
+            ne = no_exit_ru.get(d["id"]) if isinstance(no_exit_ru, dict) else None
+            if not gid or not isinstance(ne, dict) or ne.get("group") != gid or ne.get("step") != step:
+                ne = None
+            missing = False                             # no selected exit was deleted
+        elif step == "exit" and ids is not None and all(states.get(e, "off") == "off" for e in ids):
             step = exits._last(grp, r)                  # nothing in the group can carry it now (U-16, U-7)
         out[d["id"]] = {"step": step, "group": (ne or {}).get("group") or gid,
                         "since": (ne or {}).get("since"), "missing": bool(missing), "empty": empty}
@@ -1811,8 +1914,8 @@ def _subs():
 def gw_people(req):
     doc, age, fresh = _live_now()
     core = snapshot.derived(("people", fresh, weblang.current()), [paths.state(), paths.live_json(), paths.secrets_file(),
-                                                                   paths.egress_up(), exitsubs.path(), paths.pins_json(),
-                                                                   exits.snapshot_path()],
+                                                                   paths.egress_up(), paths.egress_up_ru(), exitsubs.path(),
+                                                                   paths.pins_json(), exits.snapshot_path()],
                             lambda: _people_view(fresh))
     out = dict(core)
     out["live"] = _live_info(doc, age, fresh)
@@ -1906,7 +2009,10 @@ def gw_device_add(req):
 def gw_device_del(req):
     # missing_ok: a repeated DELETE (the browser re-sends it when the connection broke before the answer: the change
     # restarted xray that carried the panel) — «уже удалено», 200, not «Устройства d-… нет» (T-M6-qs330b №6)
-    res = _call(ops.device_del, runner(), req.match.group("id"), missing_ok=True)
+    did = req.match.group("id")
+    res = _call(ops.device_del, runner(), did, missing_ok=True)
+    from . import userpage
+    userpage.dev_sub_prune_device(did)
     return ok(device=res["device"], gone=bool(res.get("gone")), text=res.get("text") or "", warnings=_warnings(res))
 
 
@@ -1974,14 +2080,132 @@ def gw_device_reset(req):
 def gw_device_issue(req):
     """Settings with secrets: never cached, never in a view or an event. Under the state lock: the core's
     address context (addr.using) is global to the process and a change may run in another thread."""
-    b = req.json()
+    import copy
+    import inspect
+    import ipaddress
+    b = req.json() if req.body else {}
+    raw_mode = b.get("addr_mode") if "addr_mode" in b else req.query.get("addr_mode")
+    addr_mode = "auto" if raw_mode in (None, "") else str(raw_mode).strip().lower()
+    if addr_mode not in ("auto", "domain", "ip"):
+        raise HttpError(400, tr("panel.api.badAddrMode"))
+    if "ru_bypass" in b and b.get("ru_bypass") is not None:
+        if not isinstance(b["ru_bypass"], bool):
+            raise HttpError(400, tr("panel.api.badRuBypass"))
+        ru_bypass = bool(b["ru_bypass"])
+    elif "ru_bypass" in req.query:
+        qv = str(req.query.get("ru_bypass") or "").strip().lower()
+        if qv not in ("0", "1", "true", "false"):
+            raise HttpError(400, tr("panel.api.badRuBypassQuery"))
+        ru_bypass = qv in ("1", "true")
+    else:
+        ru_bypass = False
     try:
         with state.locked(timeout=5):
-            res = ops.issue(runner(), req.match.group("id"), inbound=_str(b, "inbound", max_len=16),
-                            os_name=_str(b, "os", max_len=16), where="panel")      # «Скачать», «Скопировать»
+            st_cur = state.load()
+            addrs = _client_addresses(st_cur)
+            ep_domain = addrs.get("domain")
+            ep_ip = addrs.get("ip")
+            pub_host = model.public_host(st_cur)
+            if not ep_domain and pub_host and "." in pub_host and ":" not in pub_host:
+                try:
+                    ipaddress.ip_address(pub_host)
+                except ValueError:
+                    ep_domain = pub_host
+            if not ep_ip and pub_host:
+                try:
+                    ep_ip = str(ipaddress.IPv4Address(pub_host))
+                except ValueError:
+                    ep_ip = None
+            if not ep_ip:
+                try:
+                    from ..gw import addresses as gw_addresses
+                    cache_doc = gw_addresses.load_cache() or {}
+                    for a_row in (cache_doc.get("addrs") or cache_doc.get("items") or []):
+                        cand = a_row.get("ip") if isinstance(a_row, dict) else None
+                        if cand and ":" not in str(cand):
+                            ep_ip = str(cand)
+                            break
+                except Exception:                       # noqa: BLE001
+                    ep_ip = None
+            st_arg = None
+            mark_arg = True
+            target_host = ep_domain if (addr_mode == "domain" and ep_domain) else (ep_ip if (addr_mode == "ip" and ep_ip) else None)
+            if target_host:
+                st_arg = copy.deepcopy(st_cur)
+                g_copy = st_arg.setdefault("gateway", {})
+                g_copy["host"] = target_host
+                g_copy["host_auto"] = False
+                g_copy.pop("give", None)
+                if isinstance(g_copy.get("addresses"), dict):
+                    g_copy["addresses"].pop("give", None)
+                for coll in ("users", "devices", "ugroups"):
+                    for rec in (g_copy.get(coll) or ()):
+                        if isinstance(rec, dict) and isinstance(rec.get("cfg"), dict):
+                            rec["cfg"].pop("addr", None)
+                mark_arg = False
+            iss_kw = {
+                "inbound": _str(b, "inbound", max_len=16),
+                "os_name": _str(b, "os", max_len=16),
+                "where": "panel",
+                "mark": mark_arg,
+            }
+            if st_arg is not None:
+                iss_kw["st"] = st_arg
+            sig_params = inspect.signature(ops.issue).parameters
+            if "ru_bypass" in sig_params:
+                iss_kw["ru_bypass"] = ru_bypass
+            if "addr_mode" in sig_params:
+                iss_kw["addr_mode"] = addr_mode
+            res = ops.issue(runner(), req.match.group("id"), **iss_kw)
     except KaskadError as e:
         raise routes.core_error(e)
+    if ru_bypass and isinstance(res.get("items"), list):
+        from ..gw import issue_os
+        for it in res["items"]:
+            if isinstance(it, dict) and str(it.get("filename") or "").endswith(".rsc"):
+                if isinstance(it.get("body_ru_bypass"), str) and it["body_ru_bypass"]:
+                    it["body"] = it["body_ru_bypass"]
+                else:
+                    body_txt = it.get("body")
+                    if isinstance(body_txt, str) and "kaskad-ru" not in body_txt:
+                        it["body"] = issue_os.mikrotik_rsc_with_options(body_txt, ru_bypass=True)
+    res["endpoints"] = {"domain": ep_domain, "ip": ep_ip}
+    res["addr_mode"] = addr_mode
+    res["ru_bypass"] = ru_bypass
     return json_response(res, headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"})
+
+
+@route("POST", r"/api/gw/users/%s/hwid-unbind" % _UID)
+@answer_first
+def gw_user_hwid_unbind(req):
+    from ..gw import limits
+    body = req.json()
+    try:
+        res = limits.unbind_user_hwid(req.match.group("id"), body.get("id"), body.get("first_at"))
+    except model.NotFound as e:
+        raise HttpError(404, str(e))
+    except limits.ValidationError as e:
+        raise HttpError(400, str(e))
+    except KaskadError as e:
+        raise routes.core_error(e)
+    if res is None:
+        raise HttpError(409, tr("panel.api.changedElsewhere"), code="object_changed")
+    _changed()
+    return json_response(dict(res, ok=True))
+
+
+@route("POST", r"/api/gw/users/%s/hwid-reset" % _UID)
+@answer_first
+def gw_user_hwid_reset(req):
+    from ..gw import limits
+    try:
+        res = limits.reset_user_hwids(req.match.group("id"))
+    except model.NotFound as e:
+        raise HttpError(404, str(e))
+    except KaskadError as e:
+        raise routes.core_error(e)
+    _changed()
+    return json_response(dict(res, ok=True))
 
 
 # ── renames (T13, SPEC-stage1-rename §4.1): the name changes, the id never; a light write — no apply, no ``rev`` ──────
@@ -2057,8 +2281,10 @@ def gw_offers(req):
 
 def _exits_files():
     """The files ``GET /api/gw/exits`` is made of (its cache in the process and ``GET /api/gw/exits/fp``)."""
+    from ..gw import xray
     from ..gw.nodes import store as nodes_store
-    return [paths.state(), exits.snapshot_path(), paths.egress_up(), paths.egress_parser(), exitsubs.path(),
+    # A new sendThrough or DNS family invalidates the TCP sample before the collector writes a new snapshot.
+    return [paths.state(), xray.config_path(), exits.snapshot_path(), exits.window_path(), paths.egress_up(), paths.egress_parser(), exitsubs.path(),
             grev.ru_pool_path(), paths.pins_json(), paths.traffic_json(), paths.metrics_db(), nodes_store.nodes_file()]
 
 
@@ -2086,6 +2312,178 @@ def _node_marks(rows):
                          "tags": tags}
 
 
+def _exits_groups_meta(pol_doc):
+    """Per-group summary metadata (checks.pace, effective preset, tier balance modes) for ``GET /api/gw/exits``."""
+    out = []
+    for g in (pol_doc or {}).get("groups") or []:
+        if not isinstance(g, dict) or not g.get("id"):
+            continue
+        tiers = [t for t in g.get("tiers") or [] if isinstance(t, dict)]
+        bal0 = tiers[0].get("method") if tiers and tiers[0].get("method") in gw_policy.ALL_METHODS else "even"
+        out.append({
+            "id": g["id"],
+            "role": g.get("role", "abroad"),
+            "preset": gw_policy.preset_of(g),
+            "checks": {"pace": gw_policy.pace_of(g)},
+            "balance": bal0,
+            "tiers": [
+                {"id": t.get("id"),
+                 "balance": t.get("method") if t.get("method") in gw_policy.ALL_METHODS else "even"}
+                for t in tiers
+            ],
+        })
+    return out
+
+
+def _exits_r2_fields(pol_doc, rows):
+    """Enrich exit rows of ``GET /api/gw/exits`` with ``family`` (4|6|None), ``mute_notify``, group ``checks.pace``,
+    effective ``preset``, and tier ``balance`` (including ``least_conn``)."""
+    gmap = dict((g["id"], g) for g in (pol_doc or {}).get("groups") or [] if isinstance(g, dict) and g.get("id"))
+    for r in rows:
+        eid = r.get("id")
+        ip_tag = r.get("ip")
+        r["family"] = 6 if ip_tag == "v6" else (4 if ip_tag == "v4" else None)
+        r["mute_notify"] = bool(eid and "-" not in eid[2:] and gw_policy.exit_mute_notify(pol_doc, eid))
+        grp = gmap.get(r.get("group"))
+        tid = r.get("tier")
+        tr_obj = next((t for t in (grp.get("tiers") or []) if isinstance(t, dict) and t.get("id") == tid), None) if grp else None
+        r["checks"] = {"pace": gw_policy.pace_of(grp)} if grp else None
+        r["preset"] = gw_policy.preset_of(grp) if grp else None
+        r["balance"] = (tr_obj.get("method") if tr_obj and tr_obj.get("method") in gw_policy.ALL_METHODS else "even") if tr_obj else None
+
+
+@route("GET", r"/api/gw/exit-providers")
+def gw_provider_status(req):
+    from ..exit_providers import control
+    return json_response(control.panel_status())
+
+
+@route("GET", r"/api/gw/exit-providers/live")
+def gw_provider_live(req):
+    from ..exit_providers import control
+    return json_response(control.live(req.query.get("job_id")))
+
+
+def _partner_private(req):
+    # Browser control and the optional API key belong to the panel owner only.
+    # The normal admin session, CSRF and same-origin checks ran before this route.
+    if req.scheme != "https" and req.listener != "local":
+        raise HttpError(403, tr("panel.server.badHost"))
+    if len(req.body) > 16384 or (req.headers.get("content-type") or "").split(";")[0].strip().lower() != "application/json":
+        raise HttpError(400, tr("panel.routes.notJson"))
+    return req.json()
+
+
+@route("POST", r"/api/gw/exit-providers/browser")
+def gw_provider_browser(req):
+    from ..exit_providers import interactive
+    from . import speed
+    result = interactive.handle(speed.bind_key(req.session), _partner_private(req))
+    return json_response(result, headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"})
+
+
+@route("POST", r"/api/gw/exit-providers/aeza-key")
+def gw_provider_aeza_key(req):
+    from ..exit_providers import interactive
+    return json_response(interactive.connect_key(_partner_private(req)))
+
+
+@route("POST", r"/api/gw/exit-providers/billing")
+def gw_provider_billing(req):
+    from ..exit_providers import billing
+    return json_response(billing.status(_partner_private(req)), headers={"Cache-Control": "private, no-store"})
+
+
+@route("POST", r"/api/gw/exit-providers/pilot")
+def gw_provider_pilot(req):
+    from ..exit_providers import pilot
+    return json_response(pilot.handle(_partner_private(req)))
+
+
+@route("POST", r"/api/gw/exit-providers/view")
+def gw_provider_view(req):
+    from ..exit_providers import viewport
+    return json_response(viewport.view(_partner_private(req)), headers={"Cache-Control": "private, no-store"})
+
+
+@route("POST", r"/api/gw/exit-providers/watch")
+def gw_provider_watch(req):
+    from ..exit_providers import control
+    return json_response(control.watch())
+
+
+@route("POST", r"/api/gw/exit-providers/session")
+def gw_provider_session(req):
+    from ..exit_providers import sessions
+    data = req.json()
+    return json_response(sessions.set_enabled(data.get("provider"), data.get("account_id"), data.get("enabled")))
+
+
+@route("POST", r"/api/gw/exit-providers/estimate")
+def gw_provider_estimate(req):
+    """Panel-only, read-only preview. An estimate never creates an approval or a job."""
+    from ..exit_providers import aeza, aeza_adapter, control, sessions
+    data = req.json()
+    account, action = data.get("account_id"), data.get("action")
+    invalid = {"ok": False, "code": "invalid"}
+    if not sessions.valid_profile("aeza", account) or action not in ("order", "change_ip"):
+        return json_response(invalid)
+    fields = {"account_id", "action", "step"}
+    if data.get("step") == "choices" and set(data) == fields:
+        return json_response(aeza_adapter.choices(account, action))
+    ident, count = data.get("id"), data.get("count")
+    term = data.get("term", "month")
+    if action == "order" and "term" in data:
+        fields.add("term")
+    if (term not in aeza._TERMS or data.get("step") != "preview" or set(data) != fields | {"id", "count"}
+            or type(ident) is not int or not 0 < ident < 10**15
+            or type(count) is not int or not 1 <= count <= (control.MAX_EXACT_COUNT if action == "order" else 1)):
+        return json_response(invalid)
+    target = {"product_id" if action == "order" else "service_id": ident}
+    return json_response(aeza_adapter.preview(account, action, count=count, term=term, **target))
+
+
+@route("POST", r"/api/gw/exit-providers/options")
+def gw_provider_options(req):
+    from ..exit_providers import operations
+    return json_response(operations.options(req.json()))
+
+
+@route("POST", r"/api/gw/exit-providers/tickets")
+def gw_provider_tickets(req):
+    from ..exit_providers import operations
+    from . import speed
+    return json_response(operations.support(req.json(), speed.bind_key(req.session)))
+
+
+@route("POST", r"/api/gw/exit-providers/request")
+def gw_provider_request(req):
+    from ..exit_providers import control
+    data = req.json()
+    if set(data) - {"action", "provider", "account_id", "count", "target", "visual", "term", "domain", "ipv4"}:
+        return json_response({"ok": False, "code": "invalid"})
+    return json_response(control.ai_request(data.get("action"), data.get("provider"),
+                                            data.get("account_id", "default"), data.get("count", 1),
+                                            data.get("target", ""), source="panel", term=data.get("term"),
+                                            domain=data.get("domain", ""), ipv4=data.get("ipv4", ""),
+                                            visual=data.get("visual", False)))
+
+
+@route("POST", r"/api/gw/exit-providers/decision")
+def gw_provider_decision(req):
+    from ..exit_providers import control
+    data = req.json()
+    job, approve, ref = data.get("job_id"), data.get("approve"), data.get("approval_id")
+    fields = {"job_id", "approve"}
+    if approve is True:
+        fields.add("approval_id")
+        if not isinstance(ref, str) or not re.fullmatch("[0-9a-f]{64}", ref):
+            return json_response({"ok": False, "code": "invalid"})
+    if set(data) != fields or type(approve) is not bool:
+        return json_response({"ok": False, "code": "invalid"})
+    return json_response(control.decide(job, True, approval_id=ref) if approve else control.decide(job, False))
+
+
 @route("GET", r"/api/gw/exits")
 def gw_exits(req):
     def view():
@@ -2095,8 +2493,11 @@ def gw_exits(req):
         rows, err = _exit_rows(st, roles=exits.ROLES)
         pops.exit_fields(st, rows)
         _node_marks(rows)
+        pol_doc = pops._base(st)
+        _exits_r2_fields(pol_doc, rows)
         offline = exits.offline_empty(st)
-        out = {"ok": True, "exits": rows, "add": exits.add_hint(st), "offline": offline,
+        out = {"ok": True, "exits": rows, "groups": _exits_groups_meta(pol_doc),
+               "add": exits.add_hint(st), "offline": offline,
                "offline_text": tr(exits.NO_EXITS_OFFLINE) if offline else "", "rev": rv,
                "default_route": exits.route_view(st, exits.default_route(st), exits.local_policy(st)),
                "default_route_ver": pops.default_route_ver(st)}
@@ -2114,16 +2515,16 @@ def gw_exits(req):
 DUP_EXIT_TEXT = "panel.api.dupExit"     # a key of the catalog (3.3.2)
 
 
-EXIT_FORM = ("name", "quota", "speed_skip", "rev", "allow_duplicate")
+EXIT_FORM = ("name", "quota", "speed_skip", "mute_notify", "rev", "allow_duplicate")
 
 
 @route("PUT", r"/api/gw/exits/(?P<id>e-[0-9a-f]{10})(?P<dup>-[0-9]{1,4})?")
 @answer_first
 def gw_exit_set(req):
-    """The form of an exit (§7.9, D-080): ``name`` (no ``rev``), ``quota`` / ``speed_skip`` (with ``rev``), ``?dry=1``.
-    The order of the checks — the row of §7.9: the body (empty — 400; ``enabled`` — 400 ``rev_required`` / ``use_enabled``;
-    ``group``/``tier`` — 400 ``use_move``; ``quota``/``speed_skip`` without ``rev`` — 400 ``rev_required``), the exit
-    (gone — 404, a repeat of a key — 409), ``rev``, the name."""
+    """The form of an exit (§7.9, D-080): ``name`` (no ``rev``), ``quota`` / ``speed_skip`` / ``mute_notify`` (with
+    ``rev``), ``?dry=1``. The order of the checks — the row of §7.9: the body (empty — 400; ``enabled`` — 400
+    ``rev_required`` / ``use_enabled``; ``group``/``tier`` — 400 ``use_move``; ``quota``/``speed_skip``/``mute_notify``
+    without ``rev`` — 400 ``rev_required``), the exit (gone — 404, a repeat of a key — 409), ``rev``, the name."""
     b = req.json()
     dry = _dry(req)
     if not b:
@@ -2137,7 +2538,7 @@ def gw_exit_set(req):
     extra = sorted(k for k in b if k not in EXIT_FORM)
     if extra:
         _refused(pops.bad_field(extra[0]))
-    pol = "quota" in b or "speed_skip" in b
+    pol = "quota" in b or "speed_skip" in b or "mute_notify" in b
     want = _need_rev(req, b, dry) if pol else None
     if not pol and "name" not in b:
         raise HttpError(400, tr("panel.api.exitSetMissing"))
@@ -2152,7 +2553,8 @@ def gw_exit_set(req):
     if "quota" in b:
         kw["quota"] = b.get("quota")
     res = _pcall(pops.exit_set, runner(), req.match.group("id"), name=name,
-                 speed_skip=_bool(b, "speed_skip"), allow_duplicate=bool(_bool(b, "allow_duplicate", False)),
+                 speed_skip=_bool(b, "speed_skip"), mute_notify=_bool(b, "mute_notify"),
+                 allow_duplicate=bool(_bool(b, "allow_duplicate", False)),
                  want_rev=want, dry=dry, **kw)
     if dry:
         return ok(**dict((k, v) for k, v in res.items() if k != "ok"))
@@ -2650,6 +3052,19 @@ def gw_user_sub_plan(req):
         raise routes.core_error(e)
 
 
+@route("GET", r"/api/gw/devices/%s/sub/plan" % _DID)
+def gw_device_sub_plan(req):
+    """Per-device standalone subscription preview without secrets (Ф9б / q15)."""
+    from . import userpage
+    did = req.match.group("id")
+    try:
+        return json_response(userpage.dev_sub_plan(did, runner()))
+    except model.NotFound:
+        _refused(pops.gone("device", did))
+    except KaskadError as e:
+        raise routes.core_error(e)
+
+
 # ── the exit policy: groups, tiers, buttons over one exit (stage 1, T7; SPEC-stage1-exits §7.9) ──────────────────────
 # The writes of the list of «Версия политики» need ``rev`` (400 ``rev_required``), compare it under the lock of their
 # own write (409 ``policy_changed``) and answer the new one; ``?dry=1`` — the same ``moves`` without a write. One exit,
@@ -2669,10 +3084,42 @@ def _answer(res):
     return ok(**dict((k, v) for k, v in res.items() if k != "ok"))
 
 
+def _norm_policy_doc(doc):
+    """Normalize F17 internal (RU) group presets (standard/eco/economy/strict) on ``PUT /api/gw/policy`` into
+    rollback-compatible stored values (``ru_home`` / ``custom``) before ``policy.validate``."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("groups"), list):
+        return doc
+    out = dict(doc)
+    groups = []
+    for g in doc["groups"]:
+        if isinstance(g, dict) and g.get("role") == "ru" and g.get("preset") in ("standard", "eco", "economy", "strict"):
+            g = dict(g)
+            p = g["preset"]
+            if gw_policy.matches_preset(g, p):
+                g["preset"] = "ru_home" if p == "standard" else gw_policy.CUSTOM
+            else:
+                orig_chk = g.get("checks") if isinstance(g.get("checks"), dict) else {}
+                has_pace = "pace" in orig_chk and orig_chk.get("pace") is not None
+                orig_pace = orig_chk.get("pace")
+                gw_policy.apply_preset(g, p)
+                if has_pace and p != "eco":
+                    g.setdefault("checks", {})["pace"] = orig_pace
+        groups.append(g)
+    out["groups"] = groups
+    return out
+
+
 @route("GET", r"/api/gw/policy")
 def gw_policy_get(req):
     try:
-        return json_response(pops.view(_st()))
+        doc = pops.view(_st())
+        for g in (doc.get("policy") or {}).get("groups") or []:
+            if isinstance(g, dict):
+                g["preset"] = gw_policy.preset_of(g)
+                chk = g.get("checks")
+                if isinstance(chk, dict) and "pace" not in chk:
+                    chk["pace"] = gw_policy.pace_of(g)
+        return json_response(doc)
     except KaskadError as e:
         raise routes.core_error(e)
 
@@ -2688,6 +3135,7 @@ def gw_policy_set(req):
     dk = _bool(b, "direct_ok", False) is True
     doc = b.get("policy") if isinstance(b.get("policy"), dict) else \
         dict((k, v) for k, v in b.items() if k not in ("rev", "direct_ok"))
+    doc = _norm_policy_doc(doc)
     return _answer(_pcall(pops.set_policy, runner(), doc, want_rev=want, dry=dry, direct_ok=dk))
 
 
@@ -3024,15 +3472,107 @@ def gw_exit_enabled(req):
 @route("POST", r"/api/gw/exits/%s/move" % _EXIT_ID)
 @answer_first
 def gw_exit_move(req):
-    """``{group, tier?, confirm_role?, rev, direct_ok?}``: into a group that goes «напрямую» when its exits fail — the
+    """``{group?, tier?, confirm_role?, rev, direct_ok?}``: ``group`` omitted/null with ``tier`` moves the exit
+    between tiers within its current group (q19 #137511); into a group that goes «напрямую» when its exits fail — the
     devices on this exit past the exits, 409 ``direct_ok`` without ``direct_ok: true`` (REV-direct-consent-all С2)."""
     b = req.json()
     eid = _no_dup(req)
     dry = _dry(req)
+    group = _str(b, "group", False, 16)
+    tier = _str(b, "tier", max_len=16)
+    if group is None and tier is None:
+        raise HttpError(400, tr("panel.api.fieldMissing", field="group"))
     want = _need_rev(req, b, dry)
-    return _answer(_pcall(pops.exit_move, runner(), eid, _str(b, "group", True, 16), tier=_str(b, "tier", max_len=16),
+    return _answer(_pcall(pops.exit_move, runner(), eid, group, tier=tier,
                           confirm_role=bool(_bool(b, "confirm_role", False)), want_rev=want, dry=dry,
                           direct_ok=_bool(b, "direct_ok", False) is True))
+
+
+EDIT_FORM = ("host", "port", "raw_key", "rev")
+
+
+@route("PUT", r"/api/gw/exits/%s/edit" % _EXIT_ID)
+@answer_first
+def gw_exit_edit(req):
+    """In-place edit of an exit's endpoint or raw key (q19 #138198): ``{host?, port?, raw_key?, rev}``, ``?dry=1``.
+    Admin auth, CSRF, and Origin enforced by ``@route``; raw key secrets are cleared immediately and never returned
+    or logged."""
+    b = req.json()
+    eid = _no_dup(req)
+    dry = _dry(req)
+    if not b:
+        _refused(pops.bad_field("host", tr("gw_policy_ops.edit_nothing")))
+    extra = sorted(k for k in b if k not in EDIT_FORM)
+    if extra:
+        _refused(pops.bad_field(extra[0]))
+    host = None
+    if "host" in b and b["host"] is not None:
+        if not isinstance(b["host"], str) or not b["host"].strip() or len(b["host"].strip()) > 255:
+            _refused(pops.bad_field("host", tr("gw_policy_ops.edit_bad_host")))
+        host = b["host"].strip()
+    port = None
+    if "port" in b and b["port"] is not None:
+        if b["port"] == "":
+            raise HttpError(400, tr("panel.api.badPort", field="port"))
+        port = _port(b["port"], "port")
+    raw_key = None
+    if "raw_key" in b and b["raw_key"] is not None:
+        if not isinstance(b["raw_key"], str) or not b["raw_key"].strip():
+            _refused(pops.bad_field("raw_key", tr("gw_policy_ops.edit_bad_key")))
+        if len(b["raw_key"]) > ops.KEY_MAX:
+            raise HttpError(400, tr("panel.api.keyTooLong", kb=ops.KEY_MAX // 1024))
+        raw_key = b["raw_key"]
+    if host is None and port is None and raw_key is None:
+        _refused(pops.bad_field("host", tr("gw_policy_ops.edit_nothing")))
+    want = _need_rev(req, b, dry)
+    try:
+        res = _pcall(pops.exit_edit, runner(), eid, host=host, port=port, raw_key=raw_key, want_rev=want, dry=dry)
+    finally:
+        raw_key = None
+    safe = {
+        "id": res.get("id"),
+        "old_id": res.get("old_id"),
+        "changed": bool(res.get("changed")),
+        "host": util.redact(str(res.get("host") or "")),
+        "group": res.get("group"),
+        "tier": res.get("tier"),
+        "rev": res.get("rev"),
+        "warnings": _warnings(res),
+    }
+    if "moves" in res:
+        safe["moves"] = res["moves"]
+    if dry:
+        safe["dry"] = True
+    return ok(**safe)
+
+
+MEDIA_BASE = "api/gw/media/"
+
+
+@route("GET", r"/api/gw/media")
+def gw_media(req):
+    """Ape mode catalog is metadata only. Probe availability only for a requested lesson."""
+    from ..setup import product
+
+    stage = (req.query.get("stage") or "exits").strip()
+    lang = req.query.get("lang") or weblang.current()
+    if lang not in media.LANGS:
+        _refused(pops.bad_field("lang"))
+    topics = {c.stage for c in media.manifest().clips if c.stage not in product.STAGES}
+    if stage == "ape":
+        clips = media.listing(lang, base=MEDIA_BASE, check=False)
+        return ok(stage=stage, schemes=[], clips=[c for c in clips if c["stage"] in topics])
+    if stage != "exits" and stage not in topics:
+        _refused(pops.bad_field("stage"))
+    want_check = req.query.get("check") != "0"
+    return ok(stage=stage, schemes=media.schemes(lang, stage),
+              clips=media.listing(lang, stage, base=MEDIA_BASE, check=want_check))
+
+
+@route("GET", r"/api/gw/media/(?P<key>[a-z0-9]{1,16}-[a-z]{2}-[a-z0-9]{1,8})")
+def gw_media_file(req):
+    """Serve a panel video clip or poster by manifest key (admin session only, Range/206, strict key regex)."""
+    return media.respond(req.match.group("key"), req.headers)
 
 
 @route("POST", r"/api/gw/exits/%s/speedtest" % _EXIT_ID)
@@ -3426,16 +3966,212 @@ def settings_time_set(req):
     return _answer(_call(pops.tz_set, name, want_ver=want))
 
 
+NOTIFY_EXT_PUSH = notify_thresholds.LEGACY_PUSH
+NOTIFY_QUIET_DEFAULT = {"enabled": False, "start": "23:00", "end": "08:00", "critical_bypass": True}
+_QUIET_HHMM_RE = re.compile(r"^(\d{2}):(\d{2})$")
+
+
+def _clean_quiet_hours(raw, strict=False):
+    if not isinstance(raw, dict):
+        if strict:
+            _refused(pops.bad_field("quiet_hours"))
+        return dict(NOTIFY_QUIET_DEFAULT)
+    out = dict(NOTIFY_QUIET_DEFAULT)
+    if "enabled" in raw:
+        if not isinstance(raw["enabled"], bool):
+            if strict:
+                _refused(pops.bad_field("quiet_hours.enabled"))
+        else:
+            out["enabled"] = raw["enabled"]
+    if "critical_bypass" in raw:
+        if not isinstance(raw["critical_bypass"], bool):
+            if strict:
+                _refused(pops.bad_field("quiet_hours.critical_bypass"))
+        else:
+            out["critical_bypass"] = raw["critical_bypass"]
+    for fld in ("start", "end"):
+        if fld in raw and raw[fld] is not None:
+            v = raw[fld]
+            m = _QUIET_HHMM_RE.match(v.strip()) if isinstance(v, str) else None
+            hh = int(m.group(1)) if m else -1
+            mm = int(m.group(2)) if m else -1
+            if not m or not (0 <= hh <= 23 and 0 <= mm <= 59):
+                if strict:
+                    _refused(pops.bad_field("quiet_hours.%s" % fld))
+            else:
+                out[fld] = "%02d:%02d" % (hh, mm)
+    if out["start"] == out["end"]:
+        if strict:
+            _refused(pops.bad_field("quiet_hours"))
+        out["start"] = NOTIFY_QUIET_DEFAULT["start"]
+        out["end"] = NOTIFY_QUIET_DEFAULT["end"]
+    return out
+
+
+def _notify_ext_path():
+    return os.path.join(paths.panel_dir(), "notify_ext.json")
+
+
+def _notify_ext_read(st_cur=None):
+    raw = util.read_text(_notify_ext_path())
+    try:
+        doc = json.loads(raw) if raw else {}
+    except ValueError:
+        doc = {}
+    if not isinstance(doc, dict):
+        doc = {}
+    raw_push = notify_thresholds.legacy_push(doc)
+    values, hd = notify_thresholds.for_node(doc, st_cur)
+    qh = _clean_quiet_hours(doc.get("quiet_hours"), strict=False) if isinstance(doc.get("quiet_hours"), dict) else dict(NOTIFY_QUIET_DEFAULT)
+    rev = doc.get("_rev") if isinstance(doc.get("_rev"), int) and not isinstance(doc.get("_rev"), bool) else 0
+    return {"push": raw_push, "hold_delay_min": hd, "quiet_hours": qh, "_rev": rev,
+            "thresholds": values}
+
+
+def _notify_ext_write(ext):
+    util.ensure_dir(paths.panel_dir(), 0o700)
+    out = {
+        "hold_delay_min": ext["hold_delay_min"],
+        "quiet_hours": ext["quiet_hours"],
+        "thresholds": ext.get("thresholds"),
+        "_rev": int(ext.get("_rev") or 0),
+    }
+    if ext.get("push"):
+        out["push"] = dict(ext["push"])
+    util.atomic_write(_notify_ext_path(), json.dumps(out, ensure_ascii=False, sort_keys=True) + "\n", 0o600)
+
+
+def _notify_ver(core_ver, ext):
+    if not ext.get("_rev"):
+        return core_ver
+    meta = {
+        "hold_delay_min": ext.get("hold_delay_min"),
+        "quiet_hours": ext.get("quiet_hours"),
+        "thresholds": ext.get("thresholds"),
+        "push": ext.get("push") or {},
+        "_rev": ext.get("_rev"),
+    }
+    raw = "%s:%s" % (core_ver, json.dumps(meta, sort_keys=True))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _notify_merged(st_doc=None):
+    st_cur = _st() if st_doc is None else st_doc
+    core = pops.notify_get(st_cur)
+    ext = _notify_ext_read(st_cur)
+    stored_gw_push = (((st_cur.get("gateway") or {}).get("notify") or {}).get("push")
+                      if isinstance(st_cur, dict) and isinstance(st_cur.get("gateway"), dict)
+                      and isinstance((st_cur.get("gateway") or {}).get("notify"), dict) else None)
+    stored_gw_push = stored_gw_push if isinstance(stored_gw_push, dict) else {}
+    push = dict(core.get("push") or {})
+    for k, default_v in NOTIFY_EXT_PUSH.items():
+        if isinstance(stored_gw_push.get(k), bool):
+            push[k] = stored_gw_push[k]
+        elif isinstance(ext["push"].get(k), bool):
+            push[k] = ext["push"][k]
+        elif k not in push:
+            push[k] = default_v
+    return {
+        "push": push,
+        "flap_summary": bool(core.get("flap_summary", True)),
+        "hold_delay_min": ext["hold_delay_min"],
+        "quiet_hours": dict(ext.get("quiet_hours") or NOTIFY_QUIET_DEFAULT),
+        "thresholds": ext["thresholds"], "threshold_specs": notify_thresholds.SPECS,
+        "ver": _notify_ver(core.get("ver"), ext),
+    }
+
+
 @route("GET", r"/api/notify")
 def notify_get(req):
-    return ok(**pops.notify_get(_st()))
+    return ok(**_notify_merged())
+
+
+_notify_lock = threading.Lock()
 
 
 @route("PUT", r"/api/notify")
 def notify_set(req):
+    with _notify_lock:
+        return _notify_set_locked(req)
+
+
+def _notify_set_locked(req):
     b = req.json()
     want = _need_ver(req, b)
-    return _answer(_call(pops.notify_set, push=b.get("push"), flap_summary=b.get("flap_summary"), want_ver=want))
+    st_cur = _st()
+    core = pops.notify_get(st_cur)
+    ext = _notify_ext_read(st_cur)
+    cur_ver = _notify_ver(core.get("ver"), ext)
+    if want != cur_ver:
+        raise HttpError(409, tr("panel.api.changedElsewhere"),
+                        code="object_changed", data={"code": "object_changed", "ver": cur_ver})
+    push_in = b.get("push")
+    core_push = None
+    ext_changed = False
+    if "thresholds" in b:
+        try:
+            updates = notify_thresholds.clean(b["thresholds"], strict=True)
+        except ValueError as exc:
+            _refused(pops.bad_field(str(exc)))
+        for key, value in updates.items():
+            if ext["thresholds"][key] != value:
+                ext["thresholds"][key] = value
+                ext_changed = True
+    model_keys = set(model.NOTIFY_PUSH)
+    known_keys = model_keys | set(NOTIFY_EXT_PUSH)
+    cp = {}
+    # Transparently migrate any legacy notify_ext.json push overrides into state.json gateway.notify.push
+    if ext["push"]:
+        stored_gw_push = (((st_cur.get("gateway") or {}).get("notify") or {}).get("push")
+                          if isinstance(st_cur, dict) and isinstance(st_cur.get("gateway"), dict)
+                          and isinstance((st_cur.get("gateway") or {}).get("notify"), dict) else None)
+        stored_gw_push = stored_gw_push if isinstance(stored_gw_push, dict) else {}
+        for k in list(ext["push"]):
+            if k in model_keys:
+                if not isinstance(stored_gw_push.get(k), bool):
+                    cp[k] = ext["push"][k]
+                ext["push"].pop(k, None)
+                ext_changed = True
+    if push_in is not None:
+        if not isinstance(push_in, dict):
+            _refused(pops.bad_field("push"))
+        for k, v in push_in.items():
+            if not isinstance(v, bool) or k not in known_keys:
+                _refused(pops.bad_field("push.%s" % k))
+            if k in model_keys:
+                cp[k] = v
+                if k in ext["push"]:
+                    ext["push"].pop(k, None)
+                    ext_changed = True
+            elif ext["push"].get(k) != v:
+                ext["push"][k] = v
+                ext_changed = True
+    if cp:
+        core_push = cp
+    if "hold_delay_min" in b and b.get("hold_delay_min") is not None:
+        hd = b.get("hold_delay_min")
+        if not isinstance(hd, int) or isinstance(hd, bool) or not (0 <= hd <= 1440):
+            _refused(pops.bad_field("hold_delay_min"))
+        if ext["hold_delay_min"] != hd:
+            ext["hold_delay_min"] = hd
+            ext_changed = True
+    if "quiet_hours" in b and b.get("quiet_hours") is not None:
+        qh_in = b.get("quiet_hours")
+        if not isinstance(qh_in, dict):
+            _refused(pops.bad_field("quiet_hours"))
+        merged_qh = dict(ext.get("quiet_hours") or NOTIFY_QUIET_DEFAULT)
+        merged_qh.update(qh_in)
+        clean_qh = _clean_quiet_hours(merged_qh, strict=True)
+        if ext.get("quiet_hours") != clean_qh:
+            ext["quiet_hours"] = clean_qh
+            ext_changed = True
+    if core_push is not None or "flap_summary" in b:
+        _call(pops.notify_set, push=core_push, flap_summary=b.get("flap_summary"), want_ver=core.get("ver"))
+    if ext_changed:
+        ext["_rev"] = int(ext.get("_rev") or 0) + 1
+        _notify_ext_write(ext)
+        _changed()
+    return ok(**_notify_merged())
 
 # ── a copy of the settings (kaskad.backup) ─────────────────────────────────
 # The file and its password come in POST bodies only, are never logged, never answered back (but the file of an
@@ -3458,10 +4194,63 @@ def _backup_agents(b):
     return b.get("agents") is True
 
 
+def _try_unseal_plain_backup(text):
+    if not isinstance(text, str) or len(text) > backup.FILE_MAX:
+        return None
+    lines = [ln.strip() for ln in text.replace("\r", "\n").split("\n") if ln.strip()]
+    if len(lines) < 4 or lines[0] not in backup.MAGICS or not lines[-1].startswith("MAC "):
+        return None
+    try:
+        header = json.loads(lines[1])
+    except ValueError:
+        return None
+    if not isinstance(header, dict) or header.get("cipher") != "none":
+        return None
+    if header.get("format") != backup.FORMAT or header.get("v") != backup.VERSION:
+        raise HttpError(400, tr("backup.err.not_a_copy"))
+    body = "".join(lines[2:-1])
+    sig = lines[-1][4:].strip()
+    want = hashlib.sha256((lines[1] + "\n" + body).encode("ascii", "replace")).hexdigest()
+    if not hmac.compare_digest(want, sig):
+        raise HttpError(400, tr("backup.err.damaged"))
+    try:
+        raw = base64.b64decode(body, validate=True).decode("utf-8")
+        doc = json.loads(raw)
+        return backup.check_payload(doc)
+    except (ValueError, UnicodeDecodeError) as e:
+        raise HttpError(400, tr("backup.err.damaged")) from e
+    except KaskadError as e:
+        raise routes.core_error(e)
+
+
+def _is_plain_backup_header(text):
+    if not isinstance(text, str) or len(text) > backup.FILE_MAX:
+        return False
+    lines = [ln.strip() for ln in text.replace("\r", "\n").split("\n") if ln.strip()]
+    if len(lines) < 4 or lines[0] not in backup.MAGICS or not lines[-1].startswith("MAC "):
+        return False
+    try:
+        header = json.loads(lines[1])
+    except ValueError:
+        return False
+    return isinstance(header, dict) and header.get("cipher") == "none"
+
+
 def _backup_doc(b):
     text, pw = b.get("file"), b.get("password")
     if not isinstance(text, str) or not text.strip():
         raise HttpError(400, tr("panel.api.backupFile"))
+    is_plain = _is_plain_backup_header(text)
+    if is_plain:
+        try:
+            return backup.unseal(runner(), text, pw if isinstance(pw, str) else "")
+        except KaskadError as e:
+            if getattr(e, "data", None) and isinstance(e.data, dict) and e.data.get("reason") in ("damaged", "password"):
+                raise routes.core_error(e)
+            plain_doc = _try_unseal_plain_backup(text)
+            if plain_doc is not None:
+                return plain_doc
+            raise routes.core_error(e)
     if not isinstance(pw, str) or not pw:
         raise HttpError(400, tr("panel.api.backupPassword"))
     try:
@@ -3489,8 +4278,12 @@ def backup_export(req):
     parts = tuple(p for p in (parts or backup.PARTS) if p not in (without or ()))
     if not parts:
         raise HttpError(400, tr("panel.api.backupNothing"))
+    for flag in ("include_ai", "include_api_tokens"):
+        if not isinstance(b.get(flag, True), bool):
+            raise HttpError(400, tr("backup.mig.err.bad_field", field=flag))
     try:
-        res = backup.export(runner(), pw, parts)
+        res = backup.export(runner(), pw, parts, include_ai=b.get("include_ai", True),
+                            include_api_tokens=b.get("include_api_tokens", True))
     except KaskadError as e:
         raise routes.core_error(e)
     finally:
@@ -3624,6 +4417,238 @@ def gw_awg_import(req):
         except OSError:
             pass
     return ok(inbounds=res["inbounds"], users=res["users"], devices=res["devices"], warnings=_warnings(res))
+
+
+# ── Xray Core Management (q08), Exit Probe Targets (q39), Node Auto-Heal (q47) & Priority Schedule Bridge ──
+
+class _NoExecRunner(object):
+    """Read-only runner sentinel so ``GET /api/gw/xray/status`` never executes a child process."""
+    def run(self, *args, **kw):
+        return sysrun.Result(1, "", "")
+
+
+@route("GET", r"/api/gw/xray/status")
+def gw_xray_status(req):
+    from ..gw import xray
+    fn = getattr(xray, "core_status", None)
+    ver_pin = getattr(xray, "XRAY_VERSION", "26.3.27")
+    if fn is None:
+        return ok(current_version=ver_pin, pinned_version=ver_pin, custom_active=False, can_rollback=False)
+    try:
+        doc = fn(_NoExecRunner())
+    except KaskadError as e:
+        raise routes.core_error(e)
+    doc = dict(doc, ok=True) if isinstance(doc, dict) else {"ok": True, "current_version": ver_pin, "pinned_version": ver_pin, "custom_active": False, "can_rollback": False}
+    return json_response(dict(doc, **_xray_prefs_view(xray, doc.get("current_version") or ver_pin)))
+
+
+def _xray_prefs_view(xray, cur):
+    """The weekly-check switch and the newer version it saw last (the «есть обновление» chip without a check)."""
+    fn = getattr(xray, "load_prefs", None)
+    p = fn() if fn else {}
+    seen = p.get("latest") or ""
+    newer = bool(seen and (xray.parse_version(seen) or (0, 0, 0)) > (xray.parse_version(cur) or (0, 0, 0)))
+    return {"auto_check": bool(p.get("auto_check")), "latest_seen": seen if newer else "",
+            "last_check": int(p.get("last_check") or 0)}
+
+
+@route("POST", r"/api/gw/xray/check")
+def gw_xray_check(req):
+    from ..gw import xray
+    fn = getattr(xray, "check_latest_release", None)
+    ver_pin = getattr(xray, "XRAY_VERSION", "26.3.27")
+    if fn is None:
+        return ok(current_version=ver_pin, latest_version=ver_pin, update_available=False)
+    try:
+        doc = fn(with_releases=True)
+    except KaskadError as e:
+        raise routes.core_error(e)
+    if isinstance(doc, dict) and callable(getattr(xray, "save_prefs", None)):
+        try:                                             # the chip of the card remembers what this check saw
+            xray.save_prefs(latest=doc.get("latest_version") if doc.get("update_available") else "",
+                            last_check=int(time.time()))
+        except (OSError, KaskadError):
+            pass
+    return json_response(dict(doc, ok=True) if isinstance(doc, dict) else {"ok": True})
+
+
+@route("PUT", r"/api/gw/xray/prefs")
+def gw_xray_prefs(req):
+    """{auto_check: bool} — «Проверять обновления ядра раз в неделю и присылать уведомление» (bot/monitor.xray_tick)."""
+    from ..gw import xray
+    on = _bool(req.json(), "auto_check", required=True)
+    try:
+        xray.save_prefs(auto_check=on)
+    except (OSError, KaskadError) as e:
+        raise HttpError(500, str(e)[:200])
+    return ok(**_xray_prefs_view(xray, (xray.core_status(_NoExecRunner()) or {}).get("current_version") or xray.XRAY_VERSION))
+
+
+def _xray_core_defer(req):
+    """The panel on the domain sits behind this xray on 443: a restart inside the request cuts its own answer
+    («Нет связи с панелью» while the core was updated fine). Off the SSH tunnel the binary is swapped and tested in the
+    request, the restart of the xray units runs right after the answer has left (``req.after``)."""
+    return getattr(req, "listener", "local") != "local" and isinstance(getattr(req, "after", None), list)
+
+
+def _xray_core_restart_after(xray, restart_id):
+    try:
+        xray.finish_core_restart(runner(), restart_id)
+    except Exception as e:
+        util.log_action("xray core: deferred restart failed: %s" % type(e).__name__)
+    finally:
+        _changed()
+
+
+@route("POST", r"/api/gw/xray/update")
+def gw_xray_update(req):
+    from ..gw import xray
+    b = req.json() if req.body else {}
+    target_ver = _str(b, "version", False, 32)
+    fn = getattr(xray, "update_core", None)
+    if fn is None:
+        raise HttpError(501, "Xray core update helper is unavailable")
+    defer = _xray_core_defer(req)
+    doc = _call(fn, runner(), target_version=target_ver or None, restart=not defer)
+    if defer:
+        req.after.append(lambda: _xray_core_restart_after(xray, doc["restart_id"]))
+    return json_response(dict(doc, ok=True, restart_pending=defer) if isinstance(doc, dict) else {"ok": True})
+
+
+@route("POST", r"/api/gw/xray/rollback")
+def gw_xray_rollback(req):
+    from ..gw import xray
+    fn = getattr(xray, "rollback_core", None)
+    if fn is None:
+        raise HttpError(501, "Xray core rollback helper is unavailable")
+    defer = _xray_core_defer(req)
+    doc = _call(fn, runner(), restart=not defer)
+    if defer:
+        req.after.append(lambda: _xray_core_restart_after(xray, doc["restart_id"]))
+    return json_response(dict(doc, ok=True, restart_pending=defer) if isinstance(doc, dict) else {"ok": True})
+
+
+_DEFAULT_PROBE_TARGETS = (
+    "https://cp.cloudflare.com/generate_204",
+    "https://connectivitycheck.gstatic.com/generate_204",
+)
+_PROBE_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+(?::\d{1,5})?(?:/[^\s\"'<>]*)?$")
+
+
+def _probe_targets_fallback_path():
+    return os.path.join(paths.panel_dir(), "probe_targets.json")
+
+
+def _probe_targets_fallback_get():
+    raw = util.read_text(_probe_targets_fallback_path())
+    try:
+        doc = json.loads(raw) if raw else {}
+    except ValueError:
+        doc = {}
+    items = doc.get("targets") if isinstance(doc, dict) and isinstance(doc.get("targets"), list) else None
+    clean = [str(u).strip() for u in (items or []) if isinstance(u, str) and _PROBE_URL_RE.match(u.strip())]
+    return clean or list(_DEFAULT_PROBE_TARGETS)
+
+
+@route("GET", r"/api/gw/exits/probe-targets")
+def gw_exits_probe_targets_get(req):
+    fn = getattr(exits, "get_probe_targets", None)
+    if fn is not None:
+        try:
+            res = fn()
+        except KaskadError as e:
+            raise routes.core_error(e)
+        if isinstance(res, dict):
+            return json_response(dict(res, ok=True))
+        return ok(targets=list(res or []), defaults=list(_DEFAULT_PROBE_TARGETS))
+    return ok(targets=_probe_targets_fallback_get(), defaults=list(_DEFAULT_PROBE_TARGETS))
+
+
+def _reapply_xray_probe_targets():
+    """Re-apply Xray config when the gateway is active so ``observatory.probeURL`` updates live (S-7)."""
+    try:
+        from .. import secrets as ksecrets
+        from ..gw import xray as gw_xray
+        with state.locked():
+            st_cur = state.load()
+            if model.enabled(st_cur):
+                r = runner()
+                pool_exits = exits.pool(r, roles=exits.ROLES)
+                gw_xray.apply_now(st_cur, ksecrets.load(), r, pool_exits)
+    except Exception:                                       # noqa: BLE001 — safe in non-root / mock environments
+        pass
+
+
+@route("POST", r"/api/gw/exits/probe-targets")
+@answer_first
+def gw_exits_probe_targets_set(req):
+    b = req.json() if req.body else {}
+    fn = getattr(exits, "set_probe_targets", None)
+    if fn is not None:
+        arg = b if (isinstance(b, dict) and ("targets" in b or "reset" in b)) else b
+        try:
+            res = fn(arg)
+        except KaskadError as e:
+            raise routes.core_error(e)
+        _reapply_xray_probe_targets()
+        _changed()
+        if isinstance(res, dict):
+            return json_response(dict(res, ok=True))
+        return ok(targets=list(res or []))
+    targets = b.get("targets") if isinstance(b, dict) and "targets" in b else b
+    if not isinstance(targets, list) or not targets or len(targets) > 8:
+        raise HttpError(400, tr("panel.api.badProbeTargets"))
+    clean = []
+    for u in targets:
+        s = u.strip() if isinstance(u, str) else ""
+        if not s or len(s) > 256 or not _PROBE_URL_RE.match(s):
+            raise HttpError(400, tr("panel.api.badProbeUrl"))
+        if s not in clean:
+            clean.append(s)
+    util.ensure_dir(paths.panel_dir(), 0o700)
+    util.atomic_write(_probe_targets_fallback_path(), json.dumps({"targets": clean}, ensure_ascii=False) + "\n", 0o600)
+    _reapply_xray_probe_targets()
+    _changed()
+    return ok(targets=clean)
+
+
+@route("POST", r"/api/gw/nodes/(?P<id>n-[0-9a-f]{8})/heal-compat")
+def gw_node_heal_compat(req):
+    import inspect
+    from ..gw.nodes import manage
+    nid = req.match.group("id")
+    fn = getattr(manage, "heal_node_compat", None)
+    if fn is None:
+        raise HttpError(501, "Node compatibility auto-heal helper is unavailable")
+    try:
+        sig = inspect.signature(fn).parameters
+        res = fn(nid, runner=runner()) if "runner" in sig else fn(nid)
+    except KaskadError as e:
+        raise routes.core_error(e)
+    _changed()
+    out = {"ok": True, "id": nid, "compat_healed": True, "fixed": []}
+    if isinstance(res, dict):
+        out.update(res)
+        if not isinstance(out.get("fixed"), list):
+            out["fixed"] = []
+    return json_response(out)
+
+
+@route("POST", r"/api/rules/dry-run")
+def api_post_dry_run_with_time(req):
+    from ..rules import panel as rpanel
+    from ..rules import priority as rprio
+    body = req.json() if req.body else {}
+    try:
+        res = rprio.dry_run(
+            _st(),
+            body.get("target"),
+            device_id=body.get("device_id"),
+            at_time=body.get("at_time"),
+        )
+    except KaskadError as e:
+        raise rpanel._http_error(e)
+    return json_response(res)
 
 
 # ── events ─────────────────────────────────────────────────────────────────
@@ -3884,7 +4909,9 @@ def panel_password(req):
     gone = auth.SESSIONS.drop_all()
     headers = {}
     if old or via in ("password", "link"):
-        headers["Set-Cookie"] = auth.set_cookie(auth.SESSIONS.create("password", req.client_ip), req.scheme == "https")
+        session = req.session or {}
+        headers["Set-Cookie"] = _login_cookie(req, "password", session.get("ttl"), auth._password_mark(),
+                                              created=session.get("created"))
     util.log_tr("journal.panel.password_changed", ip=req.client_ip, n=int(max(0, gone - (1 if old else 0))))
     _changed()
     return json_response({"ok": True, "login": res["login"], "updated": res["updated"]}, headers=headers)
@@ -3962,6 +4989,23 @@ def github_get(req):
 @route("PUT", r"/api/github")
 def github_put(req):
     b = req.json()
+    if any(k in b for k in ("ssh_tier", "custom_repo", "ssh_key")):
+        tier = _str(b, "ssh_tier", max_len=24) or "auto"
+        custom_repo = b.get("custom_repo")
+        if custom_repo is not None and (not isinstance(custom_repo, str) or len(custom_repo) > 205):
+            raise HttpError(400, tr("panel.api.badRepoSlug"), data={"reason": "format"})
+        ssh_key = b.get("ssh_key")
+        if ssh_key is not None and (not isinstance(ssh_key, str) or len(ssh_key) > 16384):
+            raise HttpError(400, tr("panel.api.badSshKey"), data={"reason": "format"})
+        key_tier = _str(b, "key_tier", max_len=24)
+        try:
+            ghkey.select_ssh(tier=tier, custom_repo=custom_repo, private_key=ssh_key, key_tier=key_tier)
+        except ValueError as e:
+            raise HttpError(400, str(e), data={"reason": "format"}) from e
+        if bool(_bool(b, "check", False)):
+            ghkey.check_ssh(tier=tier if tier in ghkey.SSH_TIERS else None, repo=custom_repo or None)
+        _changed()
+        return ok(**ghkey.status())
     key = b.get("token")
     if not isinstance(key, str) or len(key) > 300:
         raise HttpError(400, tr("panel.api.githubKeyString"))
@@ -3990,9 +5034,152 @@ def github_delete(req):
 
 @route("POST", r"/api/github/check")
 def github_check(req):
+    b = req.json() if req.body else {}
+    if isinstance(b, dict) and (b.get("mode") == "ssh" or b.get("ssh_tier")):
+        tier = _str(b, "ssh_tier", max_len=24)
+        repo = _str(b, "repo", max_len=205)
+        res = ghkey.check_ssh(tier=tier if tier in ghkey.SSH_TIERS else None, repo=repo or None)
+        _changed()
+        return ok(ssh_result=res, **ghkey.status())
     key, _ = ghkey.current()
     if not key:
+        st_ssh = ghkey.ssh_status()
+        if st_ssh.get("active_tier"):
+            res = ghkey.check_ssh()
+            _changed()
+            return ok(ssh_result=res, **ghkey.status())
         raise HttpError(400, tr("panel.api.githubKeyMissing"))
-    ghkey.remember(key, ghkey.check(key))
+    res = ghkey.check()
+    if res.get("reason") == "net":
+        cur_key, _ = ghkey.current()
+        if cur_key:
+            ghkey.remember(cur_key, res)
     _changed()
     return ok(**ghkey.status())
+
+
+_OPENCCK_FALLBACK_IDS = (
+    "youtube", "discord", "telegram", "whatsapp", "signal", "viber", "skype", "zoom", "teams", "slack",
+    "openai", "chatgpt", "anthropic", "claude", "gemini", "google-deepmind", "perplexity", "midjourney", "cursor", "huggingface",
+    "stability", "elevenlabs", "runway", "suno", "udio", "poe", "mistral", "groq", "cohere", "replicate",
+    "github", "gitlab", "bitbucket", "docker", "npmjs", "pypi", "crates-io", "rubygems", "packagist", "maven",
+    "gradle", "nuget", "homebrew", "archlinux", "debian", "ubuntu", "fedora", "alpine", "nixos", "freebsd",
+    "cloudflare", "hetzner", "digitalocean", "linode", "vultr", "ovh", "scaleway", "contabo", "aws", "azure",
+    "gcp", "oracle-cloud", "vercel", "netlify", "render", "fly-io", "railway", "supabase", "firebase", "mongodb",
+    "planetscale", "neon", "upstash", "sentry", "datadog", "grafana", "newrelic", "pagerduty", "atlassian", "jira",
+    "confluence", "trello", "asana", "linear", "notion", "obsidian", "coda", "airtable", "clickup", "monday",
+    "figma", "canva", "miro", "framer", "webflow", "adobe", "behance", "dribbble", "unsplash", "pexels",
+    "shutterstock", "GettyImages", "autodesk", "blender", "unity", "unreal", "godot", "jetbrains", "vscode", "postman",
+    "google", "google-play", "gmail", "google-drive", "google-docs", "google-meet", "youtube-music", "apple", "icloud", "appstore",
+    "apple-music", "apple-tv", "microsoft", "onedrive", "office365", "bing", "linkedin", "github-copilot", "xbox", "bethesda",
+    "steam", "epicgames", "riot", "valorant", "leagueoflegends", "ea", "ubisoft", "blizzard", "battlenet", "gog",
+    "playstation", "nintendo", "roblox", "supercell", "brawlstars", "clashroyale", "genshin", "hoyoverse", "minecraft", "faceit",
+    "escapefromtarkov", "warthunder", "wargaming", "vrchat", "itch-io", "nexusmods", "curseforge", "modrinth", "chess-com", "lichess",
+    "netflix", "spotify", "twitch", "twitch-ads", "soundcloud", "deezer", "tidal", "pandora", "lastfm", "bandcamp",
+    "disneyplus", "hbo-max", "primevideo", "hulu", "crunchyroll", "funimation", "myanimelist", "plex", "emby", "letterboxd",
+    "imdb", "rottentomatoes", "goodreads", "audible", "kindle", "scribd", "wattpad", "ao3", "patreon", "ko-fi",
+    "buymeacoffee", "kickstarter", "indiegogo", "gumroad", "substack", "medium", "ghost", "wordpress", "blogger", "tumblr",
+    "x", "twitter", "tiktok", "reddit", "pinterest", "quora", "9gag", "imgur", "giphy", "flickr",
+    "mastodon", "bluesky", "snapchat", "line", "wechat", "kakaotalk", "matrix", "element", "proton", "protonmail",
+    "protonvpn", "tutanota", "fastmail", "zoho", "mozilla", "firefox", "thunderbird", "brave", "opera", "vivaldi",
+    "tor", "duckduckgo", "startpage", "kagi", "wikipedia", "wikimedia", "archive-org", "arxiv", "scholar", "researchgate",
+    "coursera", "udemy", "edx", "khanacademy", "duolingo", "leetcode", "hackerrank", "codeforces", "kaggle", "stackoverflow",
+    "meta", "facebook", "messenger", "threads", "oculus", "workplace", "meta-ai", "llama", "fbk",
+    "stripe", "paypal", "wise", "revolut", "binance", "coinbase", "kraken", "bybit", "okx", "tradingview",
+    "booking", "airbnb", "tripadvisor", "skyscanner", "uber", "bolt", "ebay", "amazon", "aliexpress", "etsy",
+)
+
+
+def _rf_mark_matcher():
+    rf_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rules", "rf_mark.json")
+    raw = util.read_text(rf_path)
+    try:
+        doc = json.loads(raw) if raw else {}
+    except ValueError:
+        doc = {}
+    domains = set()
+    excluded = set()
+    org_ids = set()
+    for org in (doc.get("orgs") or []) if isinstance(doc, dict) else ():
+        if not isinstance(org, dict):
+            continue
+        oid = str(org.get("id") or "").strip().lower()
+        if oid:
+            org_ids.add(oid)
+        for ex in org.get("exclude") or ():
+            s = str(ex or "").strip().lower().rstrip(".")
+            if s:
+                excluded.add(s)
+                excluded.add(s.split(".", 1)[0])
+        for dm in org.get("domains") or ():
+            s = str(dm or "").strip().lower().rstrip(".")
+            if s:
+                domains.add(s)
+                base = s.split(".", 1)[0]
+                if len(base) >= 3:
+                    domains.add(base)
+
+    def is_rf(site_id):
+        sid = str(site_id or "").strip().lower().rstrip(".")
+        if not sid:
+            return False
+        norm = sid.replace("-", ".")
+        parts = sid.split(".")
+        suffixes = [".".join(parts[i:]) for i in range(len(parts))]
+        if sid in excluded or norm in excluded or any(sf in excluded for sf in suffixes):
+            return False
+        if sid in org_ids or sid in domains or norm in domains or any(sf in domains for sf in suffixes):
+            return True
+        for token in sid.replace(".", "-").split("-"):
+            if token in excluded:
+                return False
+        if sid.startswith("meta-") and "whatsapp" not in sid:
+            return True
+        return False
+
+    return is_rf
+
+
+@route("GET", r"/api/rules/opencck-sites")
+@route("GET", r"/api/opencck-sites")
+def rules_opencck_sites(req):
+    is_rf = _rf_mark_matcher()
+    force = (req.query.get("force") or "").lower() in ("1", "true", "yes", "on")
+    raw_items = None
+    source_meta = {}
+    for mod_name in ("lists", "custom"):
+        try:
+            mod = __import__("kaskad.rules." + mod_name, fromlist=["fetch_opencck_sites_catalog"])
+            fn = getattr(mod, "fetch_opencck_sites_catalog", None)
+            if callable(fn):
+                got = fn(force=force) if force else fn()
+                if got:
+                    if isinstance(got, dict):
+                        raw_items = got.get("sites")
+                        source_meta = {k: got[k] for k in ("source", "cached_at") if k in got}
+                    else:
+                        raw_items = got
+                        if hasattr(got, "get"):
+                            for k in ("source", "cached_at"):
+                                v = got.get(k)
+                                if v is not None:
+                                    source_meta[k] = v
+                    break
+        except Exception:
+            continue
+    sites = []
+    seen = set()
+    source_iter = raw_items if isinstance(raw_items, (list, tuple)) and raw_items else _OPENCCK_FALLBACK_IDS
+    for item in source_iter:
+        if isinstance(item, dict):
+            sid = str(item.get("id") or item.get("name") or "").strip()
+            rf = bool(item["rf_restricted"]) if "rf_restricted" in item else is_rf(sid)
+        else:
+            sid = str(item or "").strip()
+            rf = is_rf(sid)
+        key = sid.lower()
+        if not sid or key in seen:
+            continue
+        seen.add(key)
+        sites.append({"id": sid, "rf_restricted": rf})
+    return ok(count=len(sites), sites=sites, **source_meta)

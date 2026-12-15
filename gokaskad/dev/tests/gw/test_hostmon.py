@@ -112,7 +112,8 @@ class Node(object):
 
 
 def ticks(rule):
-    return int(H.RULES[rule]["window_s"] // 10) + 3 if H.RULES[rule]["window_s"] else 4
+    r = H.RULES[rule]
+    return int(r["window_s"] // 10) + 3 if r["window_s"] else max(r["hold"] + 1, 4)
 
 
 class WindowRulesTest(unittest.TestCase):
@@ -147,8 +148,8 @@ class WindowRulesTest(unittest.TestCase):
 
     def test_ratio_rules(self):
         for rid, key, base, phases in (
-                ("drops", "drops", "pkts", [(3, "warn"), (1.5, "warn"), (0.5, "ok")]),
-                ("drops", "drops", "pkts", [(2, "warn")]),                              # «≥ 2»
+                ("drops", "drops", "pkts", [(16, "warn"), (8, "warn"), (3, "ok")]),
+                ("drops", "drops", "pkts", [(10, "ok"), (15, "warn")]),               # default preset "15"
                 ("nic_err", "errs", "pkts", [(1.4, "warn"), (0.7, "warn"), (0.2, "ok")]),
                 ("retrans", "retrans", "out_segs", [(12, "warn"), (8, "warn"), (5, "ok")])):     # ALERT-1 п. 6
             node = Node()
@@ -1092,7 +1093,7 @@ class AutomatonTest(unittest.TestCase):
 
     def test_a_lower_within_the_window_is_shown_at_once(self):
         node = Node()
-        node.run(5, conntrack_pct=97.0)
+        node.run(ticks("conntrack"), conntrack_pct=97.0)
         node.run(1, conntrack_pct=88.0)
         lt = H.light(node.st, "ru")
         self.assertEqual(node.rs("conntrack")["pending"], "warn")
@@ -1597,7 +1598,7 @@ class Round2Test(unittest.TestCase):
     # П-3
     def test_quiet_until_lives_through_a_restart(self):
         node = Node()
-        node.run(5, conntrack_pct=97.0)
+        node.run(ticks("conntrack"), conntrack_pct=97.0)
         self.assertEqual(node.said("conntrack"), "crit")
         left = node.rs("conntrack")["quiet_until"] - node.mono
         k = len(node.events)
@@ -1766,6 +1767,109 @@ class Round3Test(unittest.TestCase):
         node.tick(hour=True, certs=[{"what": "site", "failed": True},
                                     {"what": "ip", "hours_left": 20.0, "state": "expiring", "renew_left_h": 72}])
         self.assertEqual((node.level("cert"), node.rs("cert")["what"]), ("crit", "ip"))
+
+
+class NicDropsPresetTest(unittest.TestCase):
+    """q28: configurable NIC drops threshold presets (5 / 10 / 15 / off)."""
+
+    def test_presets_scale_warn_and_clear_hysteresis(self):
+        cases = (
+            ("5", [(4.0, "ok"), (5.0, "warn"), (3.0, "warn"), (2.0, "ok")]),
+            ("10", [(9.0, "ok"), (10.0, "warn"), (6.0, "warn"), (4.0, "ok")]),
+            ("15", [(14.0, "ok"), (15.0, "warn"), (9.0, "warn"), (7.0, "ok")]),
+        )
+        for preset, phases in cases:
+            with self.subTest(preset=preset):
+                node = Node(cfg={"nic_drops": preset}, host_level="warn")
+                for pct, want in phases:
+                    node.run(ticks("drops"), drops=int(pct * 10), pkts=1000)
+                    self.assertEqual(node.level("drops"), want, (preset, pct))
+
+    def test_off_suppresses_yellow_warning_and_push_while_keeping_counter(self):
+        node = Node(cfg={"nic_drops": "off"}, host_level="warn")
+        node.run(ticks("drops"), drops=250, pkts=1000)                      # 25% drops
+        self.assertEqual(node.level("drops"), "ok")
+        self.assertEqual(node.evs("drops"), [])
+        lt = H.light(node.st, "ru")
+        self.assertEqual(lt["level"], "ok")
+        self.assertEqual(lt["top"], [])
+        self.assertAlmostEqual(lt["checks"]["drops"]["value"], 25.0, places=1)
+        self.assertEqual(lt["checks"]["drops"]["level"], "ok")
+
+    def test_switching_to_off_clears_active_warning_without_push(self):
+        node = Node(cfg={"nic_drops": "5"}, host_level="warn")
+        node.run(ticks("drops"), drops=80, pkts=1000)                       # 8% -> warn + push
+        self.assertEqual(node.said("drops"), "warn")
+        self.assertTrue(any(e["args"]["push"] for e in node.evs("drops")))
+        k = len(node.events)
+        node.cfg["nic_drops"] = "off"
+        node.tick(drops=200, pkts=1000)                                     # still high drops, but preset=off
+        self.assertEqual(node.said("drops"), "ok")
+        self.assertIsNone(node.rs("drops").get("pending"))
+        self.assertFalse(any(e["args"]["push"] for e in node.events[k:] if e["args"]["check"] == "drops"))
+        lt = H.light(node.st, "ru")
+        self.assertEqual(lt["level"], "ok")
+        self.assertIsNotNone(lt["checks"]["drops"].get("value"))
+
+    def test_valid_and_invalid_presets(self):
+        for ok in ("5", "10", "15", "off", " 10 ", "OFF"):
+            self.assertIn(H.valid_nic_drops(ok), H.NIC_DROPS_PRESETS)
+        for bad in (None, True, False, 5, 10, "", "2", "20", "on", ["5"]):
+            with self.assertRaises(ValueError):
+                H.valid_nic_drops(bad)
+        self.assertEqual(H.nic_drops_preset({"nic_drops": "garbage"}), H.NIC_DROPS_DEFAULT)
+
+
+class ConntrackCalibrationTest(unittest.TestCase):
+    """q39 part 2: filter brief conntrack spikes and distinguish tiny nf_conntrack_max tables."""
+
+    def test_transient_30s_burst_does_not_trigger_crit(self):
+        node = Node()
+        node.run(3, conntrack_pct=98.0, conntrack_max=65536)                # 30 s burst
+        self.assertEqual(node.level("conntrack"), "ok")
+        self.assertEqual(node.evs("conntrack"), [])
+        node.run(2, conntrack_pct=40.0, conntrack_max=65536)                # recovers
+        self.assertEqual(node.level("conntrack"), "ok")
+
+    def test_sustained_60s_exhaustion_on_normal_table_triggers_crit(self):
+        node = Node()
+        node.run(H.CONNTRACK_HOLD, conntrack_pct=96.0, conntrack_max=65536)
+        self.assertEqual(node.level("conntrack"), "crit")
+        evs = node.evs("conntrack")
+        self.assertTrue(evs and evs[-1]["args"]["push"])
+        lt = H.light(node.st, "ru")
+        f = [x for x in lt["top"] if x["id"] == "conntrack"][0]
+        self.assertEqual(f["advice_msg"]["key"], "gw_host.advice.conntrack")
+
+    def test_tiny_table_96pct_warns_with_sysctl_advice_no_crit_panic(self):
+        node = Node()
+        node.run(H.CONNTRACK_HOLD, conntrack_pct=96.0, conntrack_max=4096)  # 60 s on tiny table: still ok
+        self.assertEqual(node.level("conntrack"), "ok")
+        node.run(H.CONNTRACK_TINY_HOLD - H.CONNTRACK_HOLD, conntrack_pct=96.0, conntrack_max=4096)
+        self.assertEqual(node.level("conntrack"), "warn")
+        self.assertFalse(any(e["args"]["push"] for e in node.evs("conntrack")))
+        lt_ru = H.light(node.st, "ru")
+        lt_en = H.light(node.st, "en")
+        f_ru = [x for x in lt_ru["top"] if x["id"] == "conntrack"][0]
+        f_en = [x for x in lt_en["top"] if x["id"] == "conntrack"][0]
+        self.assertEqual(f_ru["advice_msg"]["key"], "gw_host.advice.conntrack_small")
+        self.assertIn("4096", re.sub(r"[\u202f,\s]", "", f_ru["advice"]))
+        self.assertIn("nf_conntrack_max=65536", f_ru["advice"])
+        self.assertIn("4096", re.sub(r"[\u202f,\s]", "", f_en["advice"]))
+        self.assertIn("nf_conntrack_max=65536", f_en["advice"])
+
+    def test_tiny_table_sustained_99pct_still_detects_real_exhaustion(self):
+        node = Node()
+        node.run(H.CONNTRACK_TINY_HOLD, conntrack_pct=99.0, conntrack_max=4096)
+        self.assertEqual(node.level("conntrack"), "crit")
+        self.assertTrue(any(e["args"]["push"] for e in node.evs("conntrack")))
+
+    def test_derive_preserves_conntrack_count_and_max(self):
+        s = H.derive(None, {"mono": 10.0, "conntrack": {"count": 3900, "max": 4096}})
+        self.assertEqual(s["conntrack_count"], 3900.0)
+        self.assertEqual(s["conntrack_max"], 4096.0)
+        self.assertAlmostEqual(s["conntrack_pct"], 100.0 * 3900 / 4096, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

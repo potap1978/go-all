@@ -42,6 +42,7 @@ and ``event_text`` for the kinds ``host_*``.
 """
 
 import math
+import os
 import statistics
 
 V = 1
@@ -58,6 +59,23 @@ NORM_MIN = 6                # a norm with ≥ 6 hours
 OOM_SPAN = 30 * 60          # s: the sum of the OOM rules
 OOM_FULL = OOM_SPAN // 60   # minute deltas of our own before an OOM alarm may go lower (a restart: REV-ns-a12 С-1)
 PROBE_UNIT = "kaskad-gw-probe.service"      # NS-D24: the oneshot probe — gw/probe/unit.py (a test compares them)
+
+# q28: configurable NIC drops threshold presets (warn_on, warn_clear); "off" suppresses warn + push
+NIC_DROPS_PRESETS = {
+    "5": (5.0, 2.5),
+    "10": (10.0, 5.0),
+    "15": (15.0, 7.5),
+    "off": None,
+}
+NIC_DROPS_ORDER = ("5", "10", "15", "off")
+NIC_DROPS_DEFAULT = "15"
+_NIC_DROPS_CACHE = [None]       # (path, ino, mtime_ns, size, preset)
+
+# q39 part 2: calibrate conntrack against transient 30 s bursts and tiny VPS kernel defaults (<= 4096)
+CONNTRACK_HOLD = 6              # 60 s sustained pressure on normal tables
+CONNTRACK_TINY_MAX = 4096       # tiny VPS default nf_conntrack_max easily filled by 5-7 devices
+CONNTRACK_TINY_HOLD = 12        # 120 s sustained pressure on tiny tables
+CONNTRACK_TINY_CRIT = [98, 90]
 PROBE_MAX = 96 * 1024 ** 2                  # its MemoryMax=96M
 PROBE_GAP = 100.0           # s between two writes of probe-state.json: a run is missing (its timer: 60 s + ≤ 10 s)
 PROBE_ALIVE = 600.0         # s: probe-state.json written this recently — the probe's timer is active
@@ -131,7 +149,7 @@ HOST_RULES = (
     # C7 (NS-D6): the channel near the port of the TARIFF (C1: typed in or a catalog; ethtool and /sys speed never —
     # vmxnet3 says 10G, virtio nothing); RS §5.2: 1 min, > 90 % → < 85 %, Netdata net.conf:27, :43 (no crit there)
     _rule("port", "net", "port", 60, warn=[90, 85]),
-    _rule("drops", "net", "drops", 600, warn=[2, 1], min_n=10000, ge=True),
+    _rule("drops", "net", "drops", 600, warn=list(NIC_DROPS_PRESETS[NIC_DROPS_DEFAULT]), min_n=10000, ge=True),
     _rule("nic_err", "net", "nic_err", 120, warn=[1, 0.5]),
     _rule("softnet", "net", "softnet", 60, warn=[10, 5], unit="per_s"),
     # К2-3 (T-KT2): on a quiet node 2–3 connections of scanners (FIN-WAIT, 90 % of their bytes resent) gave 7–8 % — the
@@ -140,7 +158,7 @@ HOST_RULES = (
     _rule("retrans", "net", "retrans", 300, warn=RETRANS_WARN, crit_draft=RETRANS_CRIT_DRAFT, draft=True,
           min_n=RETRANS_MIN_OUT, min_bad=RETRANS_MIN_BAD),
     _rule("listen", "net", "listen", 60, warn=[1, 0.5], crit=[5, 2], alarm="crit", unit="per_s"),
-    _rule("conntrack", "conntrack", "conntrack_pct", warn=[90, 85], crit=[95, 90], alarm="crit", hold=3,
+    _rule("conntrack", "conntrack", "conntrack_pct", warn=[90, 80], crit=[95, 90], alarm="crit", hold=CONNTRACK_HOLD,
           instant=True, needs="conntrack"),
     _rule("fd", "conntrack", "fd", warn=[70, 65], crit=[90, 85], alarm="crit", hold=3, instant=True, every="minute"),
     _rule("clock", "clock", "clock", warn=CLOCK_WARN, crit_draft=CLOCK_CRIT_DRAFT, alarm="warn", hold=3, instant=True,
@@ -178,6 +196,108 @@ RAW_TYPES = {"cpu": list, "load": list, "mem": dict, "psi": dict, "net": dict, "
              "listen": dict, "conntrack": dict, "fd": dict, "fs": list, "clock": dict, "cg": dict, "fd_proc": list,
              "certs": list, "ifaces": list, "absent": list, "virt": str}
 RAW_NUMS = ("mono", "cores", "uptime", "oom_kill", "probe_mt")
+
+
+def valid_nic_drops(v):
+    """Validate a NIC drops threshold preset: '5' | '10' | '15' | 'off'."""
+    if isinstance(v, bool) or not isinstance(v, str):
+        raise ValueError("nic_drops")
+    s = v.strip().lower()
+    if s not in NIC_DROPS_PRESETS:
+        raise ValueError("nic_drops")
+    return s
+
+
+def set_nic_drops(preset):
+    """Persist the same validated threshold for the panel and MCP."""
+    from .. import state
+    preset = valid_nic_drops(preset)
+    with state.locked():
+        st = state.load()
+        g = st.get("gateway")
+        if not isinstance(g, dict):
+            g = {}
+            st["gateway"] = g
+        hm = dict(g["hostmon"]) if isinstance(g.get("hostmon"), dict) else {}
+        before = read_nic_drops_state(st)
+        raw_before = hm.get("nic_drops")
+        hm["nic_drops"] = preset
+        g["hostmon"] = hm
+        changed = preset != before
+        if changed or raw_before != preset:
+            state.save(st)
+    reset_nic_drops_cache()
+    return {"ok": True, "preset": preset, "presets": list(NIC_DROPS_ORDER),
+            "warn": nic_drops_warn({"nic_drops": preset}), "changed": changed}
+
+
+def reset_nic_drops_cache():
+    """Forget the stat cache of gateway.hostmon.nic_drops (called after writing state.json)."""
+    _NIC_DROPS_CACHE[0] = None
+
+
+def read_nic_drops_state(st=None):
+    """Read gateway.hostmon.nic_drops from a state dict or stat-cached state.json; invalid/missing -> default."""
+    if st is None:
+        from .. import paths, state as kstate
+        from ..errors import KaskadError
+        p = paths.state()
+        try:
+            sr = os.stat(p)
+        except OSError:
+            return NIC_DROPS_DEFAULT
+        sig = (p, sr.st_ino, sr.st_mtime_ns, sr.st_ctime_ns, sr.st_size)
+        cached = _NIC_DROPS_CACHE[0]
+        if cached is not None and cached[:5] == sig:
+            return cached[5]
+        try:
+            st = kstate.load()
+        except (OSError, ValueError, KaskadError):
+            return NIC_DROPS_DEFAULT
+        preset = read_nic_drops_state(st)
+        _NIC_DROPS_CACHE[0] = sig + (preset,)
+        return preset
+    g = st.get("gateway") if isinstance(st, dict) else None
+    hm = g.get("hostmon") if isinstance(g, dict) else None
+    raw = hm.get("nic_drops") if isinstance(hm, dict) else None
+    try:
+        return valid_nic_drops(raw)
+    except ValueError:
+        return NIC_DROPS_DEFAULT
+
+
+def nic_drops_preset(cfg=None, st=None):
+    """Active NIC drops preset: cfg['nic_drops'] when present, else persisted state, else default."""
+    if isinstance(cfg, dict) and "nic_drops" in cfg:
+        try:
+            return valid_nic_drops(cfg["nic_drops"])
+        except ValueError:
+            return NIC_DROPS_DEFAULT
+    return read_nic_drops_state(st)
+
+
+def nic_drops_warn(cfg=None, st=None):
+    """[warn_on, warn_clear] for the drops rule, or None when preset is 'off'."""
+    th = NIC_DROPS_PRESETS[nic_drops_preset(cfg, st)]
+    return list(th) if th is not None else None
+
+
+def conntrack_crit_at(ct_max=None):
+    """Effective conntrack crit threshold: 98 on tiny tables (<= CONNTRACK_TINY_MAX), else 95."""
+    m = _num(ct_max)
+    if m is not None and 0 < m <= CONNTRACK_TINY_MAX:
+        return CONNTRACK_TINY_CRIT[0]
+    return RULES["conntrack"]["crit"][0]
+
+
+def _effective_rule(rule, cfg):
+    """Apply runtime threshold overrides (nic_drops preset) without mutating HOST_RULES."""
+    if rule["id"] != "drops":
+        return rule
+    th = nic_drops_warn(cfg)
+    if th is None:
+        return dict(rule, warn=None, quiet_down=False)
+    return dict(rule, warn=th)
 
 
 def msg(key, **args):
@@ -333,6 +453,8 @@ def derive(prev_raw, raw):
     s["listen"] = (s["listen_n"] / dt) if s["listen_n"] is not None and dt else None
     ct = raw.get("conntrack") if isinstance(raw.get("conntrack"), dict) else None
     s["conntrack_pct"] = _pct(ct.get("count"), ct.get("max")) if ct else None
+    s["conntrack_count"] = _num(ct.get("count")) if ct else None
+    s["conntrack_max"] = _num(ct.get("max")) if ct else None
     fd = raw.get("fd") if isinstance(raw.get("fd"), dict) else None
     s["fd_sys"] = _pct(fd.get("alloc"), fd.get("max")) if fd else None
     return s
@@ -560,8 +682,17 @@ def _ev_conntrack(rule, st, s, rs, cfg, ctx, now, mono):
     v = s.get("conntrack_pct")
     if v is None:
         return _na("no_file")
-    lvl = _level(rs, rule, _scalar_preds(rule, v))
-    return _real(rs, rule, lvl, _r1(v), _find("conntrack", lvl, pct=int(round(v))), msg("gw_host.advice.conntrack"))
+    ct_max = _num(s.get("conntrack_max"))
+    tiny = ct_max is not None and 0 < ct_max <= CONNTRACK_TINY_MAX
+    if tiny:
+        eff = dict(rule, crit=CONNTRACK_TINY_CRIT,
+                   hold=CONNTRACK_TINY_HOLD if rule["hold"] > 1 else rule["hold"])
+        adv = msg("gw_host.advice.conntrack_small", max=int(ct_max))
+    else:
+        eff = rule
+        adv = msg("gw_host.advice.conntrack")
+    lvl = _level(rs, eff, _scalar_preds(eff, v))
+    return _real(rs, rule, lvl, _r1(v), _find("conntrack", lvl, pct=int(round(v))), adv)
 
 
 def _ev_fd(rule, st, s, rs, cfg, ctx, now, mono):
@@ -632,6 +763,7 @@ def _ev_disk(rule, st, s, rs, cfg, ctx, now, mono):
         preds = (pct > 90 and avail < 5 * GIB, pct < 85 or avail >= 6 * GIB,
                  pct > 98 or avail < 0.5 * GIB, pct < 95 and avail >= 1 * GIB)
         got.append((_sub_level(rs, mount, preds), mount, pct, avail))
+    rs["free_gb"] = min(part[3] for part in parts) / GIB
     lvl, mount, pct, avail = _worst(got)
     rs["hl"] = lvl
     return _real(rs, rule, lvl, _r1(pct), _find("disk", lvl, mount=mount, gb=_r1(avail / GIB), pct=int(round(pct))),
@@ -649,7 +781,10 @@ def _ev_inodes(rule, st, s, rs, cfg, ctx, now, mono):
         got.append((_sub_level(rs, mount, _scalar_preds(rule, pct)), mount, pct))
     if not got:
         return _na("no_inodes") if _fs_parts(s) else _na("no_file")
-    lvl, mount, pct = _worst(got)
+    # The native level has hysteresis. Custom thresholds need the maximum
+    # across all mounts, even when a different mount still has a higher level.
+    rs["max_pct"] = max(g[2] for g in got)
+    lvl, mount, pct = max(got, key=lambda g: (RANK[g[0]], g[2]))
     rs["hl"] = lvl
     return _real(rs, rule, lvl, _r1(pct), _find("inodes", lvl, mount=mount, pct=int(round(pct))),
                  msg("gw_host.advice.inodes"), mount=mount)
@@ -691,12 +826,10 @@ def _ev_disk_eta(rule, st, s, rs, cfg, ctx, now, mono):
     for m in list(st["disk"]):
         if m not in [p[0] for p in parts]:
             st["disk"].pop(m, None)
-    real = [g for g in got if g[0] != "ok"]
-    if not real and waiting:
+    rs["eta_hours"] = min((g[2] for g in got if g[2] is not None), default=None)
+    if not got or (waiting and rs["eta_hours"] is None):
         return _wait(None, None)
-    if not got:
-        return _wait(None, None)
-    lvl, mount, eta_h = _worst(got)
+    lvl, mount, eta_h = min(got, key=lambda g: (-RANK[g[0]], g[2] if g[2] is not None else math.inf))
     rs["hl"] = lvl
     find = _find("disk_eta", lvl, mount=mount, h=int(math.ceil(eta_h))) if eta_h is not None else None
     return _real(rs, rule, lvl, _r1(eta_h), find, msg("gw_host.advice.disk"), mount=mount)
@@ -840,6 +973,11 @@ def _ev_oom_svc(rule, st, s, rs, cfg, ctx, now, mono):
 def _ev_ratio(rule, st, s, rs, cfg, ctx, now, mono):
     span = rule["window_s"]
     pts, share = _window(st, rule["metric"], mono, span)
+    if rule.get("warn") is None and rule.get("crit") is None:
+        a, b = sum(p[1] for p in pts), sum(p[2] for p in pts)
+        val = _r2(100.0 * a / b) if b > 0 else None
+        _level(rs, rule, (False, True, False, True))
+        return _real(rs, rule, "ok", val)
     if share < rule["cover"]:
         have = (pts[-1][0] - pts[0][0] + STEP) if pts else 0
         return _wait(have, span)
@@ -958,6 +1096,7 @@ def _ev_cert(rule, st, s, rs, cfg, ctx, now, mono):
             got.append((lvl, "ip", find, h / 24.0))
     if not got:
         return _na("no_cert")
+    rs["site_days"] = min((g[3] for g in got if g[1] == "site"), default=None)
     lvl, what, find, days = _worst(sorted(got, key=lambda g: g[1] != "ip"))     # П-1: of the equals — the IP one
     rs["hl"] = lvl
     out = _real(rs, rule, lvl, _r1(days), find, msg("gw_host.advice.cert" if what == "site" else
@@ -1254,12 +1393,23 @@ def _publish(rs, rule, ctx, ev, level, frm, mono, why=None):
     else:
         push = sw and pushed is not None
         rs["pushed"] = None
+    if rule.get("id") == "drops" and rule.get("warn") is None:
+        push = False
+        rs["pushed"] = None
     rs["quiet_until"] = mono + EVENT_QUIET
     rs["last_ev"], rs["last_lvl"] = ev, level
     args = {"check": rule["id"], "level": level, "from": frm, "push": bool(push),
             "what": msg("gw_host.check." + rule["id"]),
             "find": rs.get("find") if ev in ("raise", "lower") else None,
             "why": msg("gw_host.why." + why) if why else None}
+    if rule["id"] == "cert":
+        # clear/na have no finding. Keep the source of the alert even if the
+        # current sample only lists the site certificate (or no certificate).
+        if ev in ("raise", "lower"):
+            if push and rs.get("what") == "ip":
+                rs["pushed_ip"] = True
+        elif rs.pop("pushed_ip", False):
+            args["cert_ip"] = True
     return {"kind": kind, "key": "gw_host.event." + ev, "args": args}
 
 
@@ -1343,6 +1493,7 @@ def evaluate(prev, sample, cfg, ctx, now, mono, only=None):
             _guard(_oom_minute, st, s, ctx, mono)
     events = []
     for rule in HOST_RULES:
+        eff = _effective_rule(rule, cfg)
         rs = st["rules"].get(rule["id"]) or {}
         if rs.get("hl") is None and rs.get("said") in REAL:
             rs["hl"] = rs["said"]                   # after a restart: the hysteresis from the level said before
@@ -1353,9 +1504,9 @@ def evaluate(prev, sample, cfg, ctx, now, mono, only=None):
         elif only is not None and rule["id"] not in only:
             cur = _na("no_gateway")
         else:
-            cur = _cur(rule, st, s, rs, cfg, ctx, now, mono)
+            cur = _cur(eff, st, s, rs, cfg, ctx, now, mono)
         rs.pop("sub_start", None)
-        rs, ev = step(rs, cur, rule, ctx, now, mono)
+        rs, ev = step(rs, cur, eff, ctx, now, mono)
         st["rules"][rule["id"]] = rs
         if ev:
             events.append(ev)
@@ -1467,6 +1618,15 @@ def light(state, lang=None):
             chk["value"] = rs["value"]
         if _shown(rs) is not None:
             chk["shown"] = _shown(rs)
+        if rs.get("level") in REAL:
+            if rid == "disk" and rs.get("free_gb") is not None:
+                chk["free_gb"] = rs["free_gb"]
+            if rid == "inodes" and rs.get("max_pct") is not None:
+                chk["max_pct"] = rs["max_pct"]
+            if rid == "disk_eta" and rs.get("eta_hours") is not None:
+                chk["eta_hours"] = rs["eta_hours"]
+            if rid == "cert" and rs.get("site_days") is not None:
+                chk["site_days"] = rs["site_days"]
         out["checks"][rid] = chk
         shown = _shown(rs)
         if shown == "ok":
@@ -1693,6 +1853,8 @@ def to_disk(state):
     rules = {}
     for rid, rs in (st.get("rules") or {}).items():
         rec = dict((k, rs.get(k)) for k in KEEP_RS)
+        if rid == "cert" and rs.get("pushed_ip"):
+            rec["pushed_ip"] = True
         rec["sub"] = dict(rs["sub"]) if isinstance(rs.get("sub"), dict) and rs["sub"] else None
         q = _num(rs.get("quiet_until"))
         rec["quiet_until_wall"] = (st["at"] + (q - st["mono"])) if q is not None and st.get("at") is not None \
@@ -1743,6 +1905,11 @@ def from_disk(doc, mono, now=None):
         for k in ("find", "advice"):                 # the words of a stale finding after a restart: a msg of ours
             if not _our_msg(rs.get(k)):
                 rs[k] = None
+        if rid == "cert" and rs.get("pushed"):
+            # Upgrades may only have the finding of the open alert.
+            key = (rs.get("find") or {}).get("key", "")
+            if rec.get("pushed_ip") is True or ".cert_ip." in key:
+                rs["pushed_ip"] = True
         for k in ("value", "eval_at", "since"):
             if _num(rs.get(k)) is None:
                 rs[k] = None

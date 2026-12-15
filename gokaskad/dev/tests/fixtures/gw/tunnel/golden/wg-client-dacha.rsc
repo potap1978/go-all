@@ -1,5 +1,6 @@
 # Kaskad: WireGuard for MikroTik RouterOS 7, device d-dacha
 # Paste into New Terminal or run /import file-name=kaskad-wg.rsc
+# PPPoE MTU: 1412 (AWG) / 1420 (WG) / 1280 (safe); DNS: disable ISP WAN DNS, use tunnel DNS
 /interface wireguard add name=kaskad-wg mtu=1280 private-key="HhIiiYb8j2f35lJ1RMBP/nIUHVQHBEef64cUuSn8E7A=" comment="Kaskad"
 /interface wireguard peers add interface=kaskad-wg public-key="eCk8b7t/oX2FkSmXUUMqo26umbqW6KwJ7O/DeK/QkxY=" preshared-key="X+j84ProK/Weggmfmq+aNAq0qcHXHpUe9nn8mZC9Wzk=" endpoint-address=203.0.113.10 endpoint-port=51820 allowed-address=0.0.0.0/0 persistent-keepalive=25s comment="Kaskad"
 /ip address add address=10.77.1.11/32 interface=kaskad-wg comment="Kaskad"

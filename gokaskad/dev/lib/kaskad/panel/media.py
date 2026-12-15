@@ -1,10 +1,12 @@
-"""Video hints (3.3.7.21, owner 13–14.11): the clips live on GitHub, never on the disk of the node.
+"""Video hints use GitHub and a RAM cache by default. The panel never downloads clips to disk.
+An operator can also preinstall a read-only course under /opt/kaskad/assets/media, with the same manifest checks.
 
-Where they lie. The branch ``media`` of the public monorepo potap1978/go-all (``kaskad.ghkey``: the installer, the
-AmneziaWG core and the catalog of site templates come the same way, raw.githubusercontent.com — with a key if the
-operator has one, anonymously otherwise). A repository of its own for the media would mean one more place to fetch
-from; the clips go beside what the node reads already — no new host. The branch is an orphan one: nothing of it is in
-the history of main, test or dev, and a node never clones the repository.
+Where they lie. The branch ``media`` of the repository the node already reads with its GitHub key
+(``kaskad.ghkey``: potap1978/go-all/gokaskad — the installer, the AmneziaWG core and the catalog of site templates come the
+same way, raw.githubusercontent.com with ``Authorization``). The key of the club is a fine-grained one, read-only,
+for a fixed list of repositories: a repository of its own for the media would be invisible to it, so the clips go
+beside what it reads already — no new secret, no new host. The branch is an orphan one: nothing of it is in the
+history of main, test or dev, and a node never clones the repository.
 
 What is played. ``media.json`` beside this file travels in the payload: every file is named there with its size and
 SHA-256, so a release plays exactly what it was built with — a file changed on GitHub is refused, not shown. A new
@@ -21,7 +23,7 @@ both rails have («Готово», «Домен и сайт») may need it: «П
 «Готово» of the classic Kaskad checks a forward and shows no device. No ``modes`` — every mode.
 
 How it reaches the browser. The page asks ``listing()`` for the clips of a stage in its language; a clip is shown
-only when GitHub answers for it now (no key, no network — no button, the wizard goes on). ``respond()`` gives a file
+when GitHub answers or a verified preview has been supplied in /run for this build. ``respond()`` gives a file
 by its key of the manifest (``q1-ru-hevc``): the panel downloads it with the key of the node into memory, checks the
 size and the SHA-256 and only then answers, with ``Range``/206 for seeking. The route asks for a session before it
 gets here; the key never leaves the node (``ghkey.open_github``: a redirect to another host goes without it).
@@ -29,7 +31,7 @@ gets here; the key never leaves the node (``ghkey.open_github``: a redirect to a
 Limits. One file ≤ 12 MiB; in memory at most 4 clips / 32 MiB (the least recently used goes first), a file not asked
 for 10 minutes is dropped, ``clear()`` drops everything (the wizard finished). At most 2 downloads and 6 answers at a
 time. A stream holds its file until it ends, so the worst case is the cache plus the files of the running streams.
-Nothing is written to the disk — there is nothing to delete afterwards.
+The player writes no files. A preinstalled course is managed separately.
 
 The memory given back (T-release-33721 F-mem). glibc keeps a freed buffer of a few MiB in the arena of its thread
 (its mmap threshold grows with the first big free), so the panel stayed at +190 MB after the wizard. Under glibc
@@ -50,7 +52,7 @@ import time
 import urllib.error
 import urllib.request
 
-from .. import ghkey, util
+from .. import ghkey, paths, util
 from ..i18n import tr
 from . import routes
 from .routes import HttpError
@@ -477,8 +479,20 @@ def _down():
     return _net_down[0] > _now()
 
 
+def _preview(f):
+    """Prefer the optional persistent course installed alongside assets.
+    Both sources are read-only. data() verifies size and SHA-256 before playback.
+    """
+    for root in (os.path.join(paths.assets_dir(), "media"),
+                 os.path.join(os.path.realpath(paths.run_dir()), "media-preview")):
+        file = os.path.join(root, f.path)
+        if os.path.isfile(file) and os.path.realpath(file) == os.path.abspath(file):
+            return file
+    return None
+
+
 def data(key):
-    """(File, bytes) of a key of the manifest — from memory, else from GitHub, checked against the manifest (size
+    """(File, bytes) of a key of the manifest — from memory, preview or GitHub, checked against the manifest (size
     and SHA-256) before anybody sees a byte. KeyError — no such key; MediaError — not now."""
     m = manifest()
     f = m.files.get(key) if isinstance(key, str) else None
@@ -498,16 +512,24 @@ def data(key):
         if bad is not None and bad[1] > _now():
             raise MediaError(bad[0])
         # F-502: GitHub has just not answered — the next <source> of the player is refused now, not after CONNECT_S
-        if _down():
+        local = _preview(f)
+        if not local and _down():
             raise MediaError("net")
         if not _downloads.acquire(timeout=FETCH_TOTAL):
             raise MediaError("busy")
-        if _down():                                  # it stopped answering while this one waited for its turn
+        if not local and _down():                    # it stopped answering while this one waited for its turn
             _downloads.release()
             raise MediaError("net")
         try:
             _tune()
-            got = _remote(f, m.ref)
+            if local:
+                try:
+                    with open(local, "rb") as src:
+                        got = src.read(f.bytes + 1)
+                except OSError:
+                    raise MediaError("missing")
+            else:
+                got = _remote(f, m.ref)
             if len(got) != f.bytes:
                 raise MediaError("size")
             if hashlib.sha256(got).hexdigest() != f.sha256:
@@ -529,7 +551,8 @@ def data(key):
             _fails.pop(key, None)
             _said.pop(key, None)
             _probes[key] = (True, _now() + PROBE_OK_S)
-            _net_down[0] = 0.0
+            if not local:
+                _net_down[0] = 0.0
         CACHE.put(key, got, f.codec == POSTER)
     _changed()
     return f, got
@@ -580,8 +603,18 @@ def listing(lang, stage=None, base="", check=True, mode=None):
             continue
         poster = m.files.get(file_key(c.id, lang, POSTER))
         ok = False
-        if check and stage is not None and not down:
-            ok, down = _ready(poster or vids[0], m.ref)
+        if check and stage is not None and all(_preview(f) for f in vids):
+            try:
+                for f in vids:
+                    data(f.key)  # a preview button requires verified video bytes, not just a poster
+                ok = True
+            except MediaError:
+                ok = False
+        elif check and stage is not None and not down:
+            if any(CACHE.has(f.key) for f in vids):
+                ok = True
+            else:
+                ok, down = _ready(poster or vids[0], m.ref)
         out.append({"id": c.id, "stage": c.stage, "title": c.title[lang], "dur": int(round(vids[0].duration)),
                     "poster": _href(base, poster) if poster is not None else None,
                     "sources": [{"src": _href(base, f), "type": 'video/mp4; codecs="%s"' % f.codecs} for f in vids],
@@ -591,6 +624,59 @@ def listing(lang, stage=None, base="", check=True, mode=None):
 
 def _href(base, f):
     return "%s%s?v=%s" % (base, f.key, f.sha256[:12])
+
+
+# ── interactive visual mini-schemes (q33): inline SVG/HTML diagrams beside Q1–Q8 clips ──
+
+SCHEMES = (
+    {
+        "id": "tiers",
+        "stage": "exits",
+        "clip": "q6",
+        "title": {"ru": "Уровни 1 → 2 → 3 и резерв", "en": "Tiers 1 → 2 → 3 and failover"},
+        "desc": {
+            "ru": "Трафик идёт через Уровень 1; при отказе переходит на Уровень 2, затем 3, и возвращается после стабилизации.",
+            "en": "Traffic uses Tier 1; on failure it moves to Tier 2, then Tier 3, and returns once Tier 1 stays healthy.",
+        },
+        "steps": ("normal", "failover", "return"),
+    },
+    {
+        "id": "balancer",
+        "stage": "exits",
+        "clip": "q6",
+        "title": {"ru": "Умный балансировщик и «По соединениям»", "en": "Smart Balancer and “By connections”"},
+        "desc": {
+            "ru": "Сравнение выходов уровня по отклику, потерям и скорости (без флаппинга), а также режим «По соединениям».",
+            "en": "Compares exits in a tier by latency, packet loss and speed (with anti-flap hold), plus “By connections”.",
+        },
+        "modes": ("best_rtt", "least_conn", "even", "capacity", "weights"),
+    },
+)
+
+
+def schemes(lang, stage="exits"):
+    """Offline-safe metadata for built-in interactive visual mini-schemes (q33) for ``stage`` in ``lang``.
+    Never performs network I/O; pairs cleanly with ``listing(..., base="api/gw/media/")`` for the Q1–Q8 player."""
+    lang = lang if lang in LANGS else LANGS[0]
+    m = manifest()
+    clip_ids = set(c.id for c in m.clips)
+    out = []
+    for sc in SCHEMES:
+        if stage is not None and sc["stage"] != stage:
+            continue
+        row = {
+            "id": sc["id"],
+            "stage": sc["stage"],
+            "title": sc["title"][lang],
+            "desc": sc["desc"][lang],
+            "clip": sc["clip"] if sc.get("clip") in clip_ids else None,
+        }
+        if "steps" in sc:
+            row["steps"] = list(sc["steps"])
+        if "modes" in sc:
+            row["modes"] = list(sc["modes"])
+        out.append(row)
+    return out
 
 
 # ── the answer ──────────────────────────────────────────────────────────────

@@ -112,6 +112,14 @@ def _hx(s):
     return int(s, 16)
 
 
+def _ifname_exclusion(key, quoted):
+    if not quoted:
+        return []
+    names = re.findall(r'"(kawg\d+)"', quoted)
+    # nft 1.0.9 simplifies a singleton set into an ordinary comparison.
+    return [_m({"meta": {"key": key}}, names[0] if len(names) == 1 else {"set": names}, "!=")]
+
+
 _GW_RULES = [
     (r"^ct direction reply ct mark %s %s != %s meta mark set meta mark %s %s$" % (_AND, _HEX, _HEX, _OR, _HEX),
      lambda g: ([_m({"ct": {"key": "direction"}}, "reply"),
@@ -211,10 +219,10 @@ _GW_RULES = [
                  _m({"tcp option": {"name": "maxseg", "field": "size"}}, int(g[2]), ">"),
                  {"mangle": {"key": {"tcp option": {"name": "maxseg", "field": "size"}}, "value": int(g[3])}}], [g[1]])),
     # §6.1: MSS by the MTU of each interface, both ways (kaskad/gw/mtu.py mss_rules)
-    (r'^(iifname|oifname) "([\w*.-]+)"((?: (?:iifname|oifname) != "[\w*.-]+")*) tcp flags syn '
+    (r'^(iifname|oifname) "([\w*.-]+)"(?: \1 != \{ ("kawg\d+"(?:, "kawg\d+")*) \})? tcp flags syn '
      r'tcp option maxseg size > (\d+) tcp option maxseg size set (\d+)$',
      lambda g: ([_m({"meta": {"key": g[0]}}, g[1])]
-                + [_m({"meta": {"key": k}}, n, "!=") for k, n in re.findall(r'(iifname|oifname) != "([\w*.-]+)"', g[2] or "")]
+                + _ifname_exclusion(g[0], g[2])
                 + [_m({"payload": {"protocol": "tcp", "field": "flags"}}, "syn", "in"),
                    _m({"tcp option": {"name": "maxseg", "field": "size"}}, int(g[3]), ">"),
                    {"mangle": {"key": {"tcp option": {"name": "maxseg", "field": "size"}}, "value": int(g[4])}}], [])),
@@ -587,14 +595,14 @@ _GW_RULES += [
      lambda g: (_uid(g[0]) + [_doff(g[1], g[2].split(",")[1])] + _pieces(g[2]) + [{"drop": None}], [])),
     (r"^(?:meta skuid (\d+) )?meta l4proto \{ tcp, udp \} (ip|ip6) daddr \. th dport \{ ([0-9a-f.:, ]+) \} drop$",
      lambda g: (_uid(g[0]) + [_m(_L4, {"set": ["tcp", "udp"]}), _addr_ports(g[1], g[2]), {"drop": None}], [])),
-    (r"^meta l4proto \{ tcp, udp \} th dport (\d+) drop$",
-     lambda g: ([_m(_L4, {"set": ["tcp", "udp"]}), _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[0])),
-                 {"drop": None}], [])),
-    (r"^(ip|ip6) daddr \{ ([0-9a-f.:, ]+) \} meta l4proto \{ tcp, udp \} th dport (\d+) drop$",
+    (r"^meta l4proto \{ tcp, udp \} th dport (\d+) (counter )?drop$",
+     lambda g: ([_m(_L4, {"set": ["tcp", "udp"]}), _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[0]))]
+                + ([{"counter": {"packets": 0, "bytes": 0}}] if g[1] else []) + [{"drop": None}], [])),
+    (r"^(ip|ip6) daddr \{ ([0-9a-f.:, ]+) \} meta l4proto \{ tcp, udp \} th dport (\d+) (counter )?drop$",
      lambda g: ([_m({"payload": {"protocol": g[0], "field": "daddr"}},
                     {"set": [str(ipaddress.ip_address(x)) for x in g[1].split(", ")]}),
-                 _m(_L4, {"set": ["tcp", "udp"]}), _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[2])),
-                 {"drop": None}], [])),
+                 _m(_L4, {"set": ["tcp", "udp"]}), _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[2]))]
+                + ([{"counter": {"packets": 0, "bytes": 0}}] if g[3] else []) + [{"drop": None}], [])),
     (r"^meta l4proto \{ tcp, udp \} th dport 53 ct mark set ct mark %s %s return$" % (_OR, _HEX),
      lambda g: ([_m(_L4, {"set": ["tcp", "udp"]}), _m({"payload": {"protocol": "th", "field": "dport"}}, 53),
                  {"mangle": {"key": _CTMARK, "value": {"|": [_CTMARK, _hx(g[0])]}}}, _RET], [])),
@@ -651,6 +659,37 @@ _GW_RULES += [
      r'(?: ip daddr \. meta l4proto \. th dport @(\w+))?$',
      lambda g: ([_m(_IIF, g[0], "!="), _m({"ct": {"key": "direction"}}, "original"),
                  _m(_SADDR, "@" + g[1])], [g[1]] + ([g[2]] if g[2] else []))),
+    # Wave 2 Stream 2A (gw_prio / gw_prio6 subchains: CIDR/nftset block & mark verdicts)
+    (r"^(?:(ip|ip6) saddr \{ ([0-9a-f.:, ]+) \} )?(ip|ip6) daddr @(\w+) drop$",
+     lambda g: (([_m({"payload": {"protocol": g[0], "field": "saddr"}}, {"set": g[1].split(", ")})] if g[0] else [])
+                + [_m({"payload": {"protocol": g[2], "field": "daddr"}}, "@" + g[3]), {"drop": None}], [g[3]])),
+    (r"^(?:(ip|ip6) saddr \{ ([0-9a-f.:, ]+) \} )?(ip|ip6) daddr @(\w+) meta mark set %s return$" % _HEX,
+     lambda g: (([_m({"payload": {"protocol": g[0], "field": "saddr"}}, {"set": g[1].split(", ")})] if g[0] else [])
+                + [_m({"payload": {"protocol": g[2], "field": "daddr"}}, "@" + g[3]),
+                   {"mangle": {"key": _MMARK, "value": _hx(g[4])}}, _RET], [g[3]])),
+    (r"^(?:(ip|ip6) saddr \{ ([0-9a-f.:, ]+) \} )?(ip|ip6) daddr @(\w+) meta mark set numgen random mod (\d+) "
+     r"map \{ ((?:\d+ : %s(?:, )?)+) \} return$" % _HEX,
+     lambda g: (([_m({"payload": {"protocol": g[0], "field": "saddr"}}, {"set": g[1].split(", ")})] if g[0] else [])
+                + [_m({"payload": {"protocol": g[2], "field": "daddr"}}, "@" + g[3]),
+                   {"mangle": {"key": _MMARK, "value": {"map": {
+                       "key": {"numgen": {"mode": "random", "mod": int(g[4]), "offset": 0}},
+                       "data": {"set": [[int(k), _hx(v)] for k, v in re.findall(r"(\d+) : (0x[0-9a-f]+)", g[5])]}}}}},
+                   _RET], [g[3]])),
+    (r"^(?:(ip|ip6) saddr \{ ([0-9a-f.:, ]+) \} )?(ip|ip6) daddr \{ ([0-9a-f.:/, ]+) \} drop$",
+     lambda g: (([_m({"payload": {"protocol": g[0], "field": "saddr"}}, {"set": g[1].split(", ")})] if g[0] else [])
+                + [_m({"payload": {"protocol": g[2], "field": "daddr"}}, {"set": g[3].split(", ")}), {"drop": None}], [])),
+    (r"^(?:(ip|ip6) saddr \{ ([0-9a-f.:, ]+) \} )?(ip|ip6) daddr \{ ([0-9a-f.:/, ]+) \} meta mark set %s return$" % _HEX,
+     lambda g: (([_m({"payload": {"protocol": g[0], "field": "saddr"}}, {"set": g[1].split(", ")})] if g[0] else [])
+                + [_m({"payload": {"protocol": g[2], "field": "daddr"}}, {"set": g[3].split(", ")}),
+                   {"mangle": {"key": _MMARK, "value": _hx(g[4])}}, _RET], [])),
+    (r"^(?:(ip|ip6) saddr \{ ([0-9a-f.:, ]+) \} )?(ip|ip6) daddr \{ ([0-9a-f.:/, ]+) \} meta mark set numgen random mod (\d+) "
+     r"map \{ ((?:\d+ : %s(?:, )?)+) \} return$" % _HEX,
+     lambda g: (([_m({"payload": {"protocol": g[0], "field": "saddr"}}, {"set": g[1].split(", ")})] if g[0] else [])
+                + [_m({"payload": {"protocol": g[2], "field": "daddr"}}, {"set": g[3].split(", ")}),
+                   {"mangle": {"key": _MMARK, "value": {"map": {
+                       "key": {"numgen": {"mode": "random", "mod": int(g[4]), "offset": 0}},
+                       "data": {"set": [[int(k), _hx(v)] for k, v in re.findall(r"(\d+) : (0x[0-9a-f]+)", g[5])]}}}}},
+                   _RET], [])),
 ]
 
 _GW_RULES = [(re.compile(rx), fn) for rx, fn in _GW_RULES]
@@ -658,6 +697,9 @@ _GW_RULES = [(re.compile(rx), fn) for rx, fn in _GW_RULES]
 
 def compile_rule(text):
     """Rule text -> (expr list as ``nft -j`` prints it, comment or None, refs dict)."""
+    m = re.match(r"^jump (\w+)$", text)
+    if m:
+        return ([{"jump": {"target": m.group(1)}}], None, {"jump": m.group(1)})
     m = _R_JUMP.match(text)
     if m:
         return ([{"match": {"op": "==", "left": {"fib": {"result": "type", "flags": ["daddr"]}}, "right": "local"}},

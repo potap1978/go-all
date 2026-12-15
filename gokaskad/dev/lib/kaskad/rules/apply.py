@@ -561,10 +561,23 @@ _groups_memo = {}
 
 
 def groups(st, v=None):
-    """The domain groups under the switches of ``st`` (``lists.groups``), None without a geosite. Kept per
-    (lists, switches): the panel asks on every page."""
+    """The domain groups under the switches of ``st`` (``lists.groups``), None without a geosite (unless custom priority
+    rules or public DoH blocking add domains offline). Kept per (lists, switches): the panel asks on every page."""
+    from . import priority
     v = store.active() if v is None else v
     cats = categories(v)
+    if priority.is_customized(st) or priority.public_doh_on(st):
+        comp = priority.compile_global_domains(st, v=v)
+        if (cats is None and not comp["block"] and not comp["force"] and not comp["direct"]
+                and not priority.has_custom_kernel_domains(st, v=v)):
+            return None
+        return {
+            "block": comp["block"],
+            "force": comp["force"],
+            "direct": comp["direct"],
+            "unblock_servers": comp["unblock_servers"],
+            "missing": [c for c in lists.CATEGORIES if c not in (cats or {})],
+        }
     if cats is None:
         return None
     conf = model.rules_conf(st)
@@ -602,18 +615,35 @@ def dnsmasq_lines(st, nftset=True, v=None, aaaa=False):
         return [head] + ["address=/%s/" % d for d in names]
     out = ["# Kaskad: правила RoscomVPN — блок %d, всегда через выход %d, напрямую %d (доменов)"  # i18n: skip — dnsmasq.conf
            % (len(g["block"]), len(g["force"]), len(g["direct"]))]
+    for d in g.get("unblock_servers") or ():
+        out.append("server=/%s/#" % d)
     out.extend("address=/%s/" % d for d in g["block"])
-    if kernel_clients(st, ready(v)):
+    has_kc = kernel_clients(st, ready(v))
+    from . import priority
+    has_prio_doms = priority.has_custom_kernel_domains(st, v=v)
+    if has_kc or has_prio_doms:
         if nftset:
-            force, direct = nftset_target(SET_FORCE), nftset_target(SET_RU_DNS)
-            if aaaa:
-                from ..gw import v6net
-                force += "," + nftset_target6(v6net.FORCE6)
-                direct += "," + nftset_target6(v6net.RU_DNS6)
             out.append("max-cache-ttl=%d" % MAX_CACHE_TTL)
-            out.extend("nftset=/%s/%s" % (d, force) for d in g["force"])
-            out.extend("nftset=/%s/%s" % (d, direct) for d in g["direct"])
-        else:
+            if has_kc:
+                force, direct = nftset_target(SET_FORCE), nftset_target(SET_RU_DNS)
+                if aaaa:
+                    from ..gw import v6net
+                    force += "," + nftset_target6(v6net.FORCE6)
+                    direct += "," + nftset_target6(v6net.RU_DNS6)
+                out.extend("nftset=/%s/%s" % (d, force) for d in g["force"])
+                out.extend("nftset=/%s/%s" % (d, direct) for d in g["direct"])
+            if has_prio_doms:
+                kp = priority.compile_kernel_priority(st, v=v)
+                for entry in kp["dnsmasq_nftsets"]:
+                    t_parts = []
+                    if entry.get("set4"):
+                        t_parts.append(nftset_target(entry["set4"]))
+                    if aaaa and entry.get("set6"):
+                        t_parts.append(nftset_target6(entry["set6"]))
+                    if t_parts:
+                        joined = ",".join(t_parts)
+                        out.extend("nftset=/%s/%s" % (d, joined) for d in entry["domains"])
+        elif has_kc:
             out.append("# dnsmasq без nftset: домены «напрямую» и «всегда через выход» не учитываются, "  # i18n: skip — dnsmasq.conf
                        "напрямую идут только сети России")
     return out
@@ -671,6 +701,64 @@ def torrent_on(st):
     return bool(model.rules_conf(st)["block_torrent"])
 
 
+def doh_on(st):
+    """The independent switch blocking public DoH/DoT resolvers ([q24], Ф3б/Ф6)."""
+    from . import priority
+    return priority.public_doh_on(st)
+
+
+def doh_block_on(st):
+    """True when independent public DoH/DoT resolver blocking is enabled ([q24], ``B5``)."""
+    return bool(doh_on(st))
+
+
+def nft_doh_only_rules(st, family="ip"):
+    """nft rules dropping public DoH/DoT resolvers (``:853`` and ``DOH4``/``DOH6`` ``:443``) ONLY when ``doh_block_on``
+    is True and ``torrent_on`` is False (avoiding duplicate rules when ``torrent_on`` already emits ``nft_dns_guard``)."""
+    if doh_block_on(st) and not torrent_on(st):
+        return nft_dns_guard(family)
+    return []
+
+
+def nft_doh_rules(st, family="ip"):
+    """nft rules dropping public DoH/DoT resolvers when either public DoH blocking or torrent blocking is enabled."""
+    return nft_dns_guard(family) if (doh_on(st) or torrent_on(st)) else []
+
+
+def nft_priority_sets_and_rules(st, family="ip", decision=None, leases=(), v=None):
+    """Render structured ``nftables`` priority sets and subchain rules for ``gw/net.py`` (``family='ip'``) and
+    ``gw/v6net.py`` (``family='ip6'``):
+        {"sets": {name: {"spec", "elements", "dynamic"}}, "chain": str, "jump": str|None, "rules": [str], "set_blocks": [str]}
+    """
+    from . import priority
+    kp = priority.compile_kernel_priority(st, decision=decision, leases=leases, v=v)
+    if family == "ip6":
+        sets = kp["sets6"]
+        chain = kp["chain6"]
+        jump = kp["jump6"]
+        rules = kp["rules6"]
+    else:
+        sets = kp["sets4"]
+        chain = kp["chain4"]
+        jump = kp["jump4"]
+        rules = kp["rules4"]
+    set_blocks = []
+    for sname in sorted(sets):
+        srec = sets[sname]
+        elems = srec.get("elements") or []
+        el_part = (" elements = { %s };" % ", ".join(elems)) if elems else ""
+        set_blocks.append("set %s { %s%s }" % (sname, srec["spec"], el_part))
+    return {
+        "customized": kp["customized"],
+        "targets": kp.get("targets6" if family == "ip6" else "targets4", {}),
+        "sets": sets,
+        "set_blocks": set_blocks,
+        "chain": chain,
+        "jump": jump,
+        "rules": rules,
+    }
+
+
 def _raw_at(bit, data):
     """``@th,<bit>,<len> 0x…`` matches of ``data`` from bit ``bit`` on, in pieces of at most 128 bits."""
     out = []
@@ -723,12 +811,12 @@ def xray_tracker_ip_rule(tags, pairs):
 
 
 def nft_dns_guard(family="ip"):
-    """DoT/DoQ of any server and DoH of the public resolvers — dropped (``family`` ip | ip6). Plain DNS is not here:
-    IPv4 is DNAT-ed to the gateway (gw/net.py ``dns_match``), IPv6 of the devices has no DNS of the gateway — its :53 is
-    dropped (``v6net.tun_rules``)."""
+    """DoT/DoQ of any server and DoH of the public resolvers — dropped with packet/byte counters (``family`` ip | ip6).
+    Plain DNS is not here: IPv4 is DNAT-ed to the gateway (gw/net.py ``dns_match``), IPv6 of the devices has no DNS of
+    the gateway — its :53 is dropped (``v6net.tun_rules``)."""
     doh = DOH4 if family == "ip" else DOH6
-    return ["meta l4proto { tcp, udp } th dport %d drop" % DOT_PORT,
-            "%s daddr { %s } meta l4proto { tcp, udp } th dport %d drop" % (family, ", ".join(doh), DOH_PORT)]
+    return ["meta l4proto { tcp, udp } th dport %d counter drop" % DOT_PORT,
+            "%s daddr { %s } meta l4proto { tcp, udp } th dport %d counter drop" % (family, ", ".join(doh), DOH_PORT)]
 
 
 def xray_sniff(st):
@@ -805,9 +893,11 @@ def socks_users(st, sec, adapters):
 
 def xray_wanted(st, sec, adapters, is_ready=None):
     """The asset files are needed: SOCKS5 or VLESS users exist and either a switch blocks or one of them is ru_direct."""
+    from . import priority
     why = _why(st, is_ready)
     conf = model.rules_conf(st)
-    if conf["block_ads"] or conf["block_torrent"]:
+    extra = priority.is_customized(st) or priority.public_doh_on(st)
+    if conf["block_ads"] or conf["block_torrent"] or extra:
         for _, ad in adapters:                      # VLESS: its block rule stands before its first user (xray_rules)
             try:
                 if getattr(ad, "xray_hot", False) and ad.xray_inbounds(st, sec):
@@ -815,7 +905,7 @@ def xray_wanted(st, sec, adapters, is_ready=None):
             except Exception:                       # noqa: BLE001 — adapters are other work packages
                 continue
     for _, users in socks_users(st, sec, adapters):
-        if conf["block_ads"] or conf["block_torrent"]:
+        if conf["block_ads"] or conf["block_torrent"] or extra:
             return True
         if not why and any(ru_ok(st, device=d, why=why) for _, d in users):
             return True
@@ -855,6 +945,43 @@ def xray_rules(st, sec, target, adapters, man=None, is_ready=None, chained=(), s
     man = manifest() if man is None else man
     ok = _why(st, is_ready) is None                 # the lists and the consent ⚠РФ (R2): else no rule «directly»
     shared = bool(getattr(target, "shared_lists", False)) if shared is None else bool(shared)
+    from . import priority
+    if priority.is_customized(st) or priority.public_doh_on(st):
+        rules = []
+        found = socks_users(st, sec, adapters)
+        tpairs = (trackers.ip_ports("ip") + trackers.ip_ports("ip6")) if torrent_on(st) else []
+        pooled = []
+        for tags, users in found:
+            if set(tags) & set(chained):
+                if tpairs:
+                    rules.append(xray_tracker_ip_rule(tags, tpairs))
+                if shared:
+                    pooled.extend(users)
+                continue
+            if tpairs:
+                rules.append(xray_tracker_ip_rule(tags, tpairs))
+            rules.extend(priority.compile_xray_priority_rules(st, target, list(tags), users, ok, man))
+        if chained:
+            c_tags = sorted(set(chained))
+            seen, c_users = set(), []
+            if shared:
+                for u, d in pooled:
+                    if u not in seen:
+                        seen.add(u)
+                        c_users.append((u, d))
+            if tpairs and not any(set(tags) & set(chained) for tags, _ in found):
+                rules.append(xray_tracker_ip_rule(c_tags, tpairs))
+            seen_tags = set()
+            for idx, rule in enumerate(priority.compile_xray_priority_rules(st, target, c_tags, c_users, ok, man)):
+                if "user" in rule:
+                    base_h = hashlib.sha256(json.dumps(rule, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+                    rtag = "ls-" + base_h
+                    if rtag in seen_tags:
+                        rtag = "ls-" + hashlib.sha256(("%d:%s" % (idx, base_h)).encode("utf-8")).hexdigest()[:12]
+                    seen_tags.add(rtag)
+                    rule["ruleTag"] = rtag
+                rules.append(rule)
+        return rules
     rules = []
     found = socks_users(st, sec, adapters)
     block, force, direct, geoip = _codes(st, man)
@@ -949,6 +1076,12 @@ def user_chain(st, target, tags, user, device, man=None, is_ready=None):
     if getattr(target, "shared_lists", False):
         return []
     man = manifest() if man is None else man
+    from . import priority
+    if priority.is_customized(st):
+        ok = _why(st, is_ready) is None
+        return priority.compile_xray_priority_rules(
+            st, target, list(tags), [(user, device)], ok, man, skip_leading_global_block=True
+        )
     why = _why(st, is_ready)
     t = target(model.route_of(st, device), device)
     if not (why is None and model.device_active(st, device) and ru_ok(st, device=device, why=why)

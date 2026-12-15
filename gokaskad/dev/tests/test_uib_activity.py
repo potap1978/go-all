@@ -158,6 +158,31 @@ class StaticTest(unittest.TestCase):
 class LineTest(unittest.TestCase):
     """KaskadSpark.line: точки — центры окон, конец — «сейчас» у правого края, шкала одна, нет данных — пунктир."""
 
+    def test_fit_measures_before_svg_writes(self):
+        """Чтение размеров после вставки SVG заставляло Chrome перевёрстывать таблицу на каждой строке."""
+        r = spark("""
+globalThis.document = { createElementNS: () => ({ setAttribute() {}, appendChild() {}, remove() {} }) };
+const log = [];
+const cells = [96, 0, 120].map((width, i) => ({
+  __sp: {}, isConnected: true, width,
+  getClientRects() { return this.width ? [1] : []; },
+  getBoundingClientRect() { log.push("read" + i); return { width: this.width, height: 16 }; },
+  querySelectorAll() { return this.firstChild ? [this.firstChild] : []; },
+  insertBefore(svg) { log.push("write" + i); this.firstChild = svg; }
+}));
+const root = { isConnected: true, querySelectorAll: () => cells };
+const initial = S.fit(root), order = log.splice(0), same = S.fit(root);
+cells[1].width = 96;
+const shown = S.fit(root);
+cells[2].width = 140;
+console.log(JSON.stringify({ initial, order, same, shown, resized: S.draw(cells[2]), again: S.draw(cells[2]),
+  writes: log.filter(s => s.startsWith("write")) }));
+""")
+        self.assertEqual(r["order"], ["read0", "read1", "read2", "write0", "write2"])
+        self.assertEqual((r["initial"], r["same"], r["shown"]), (2, 0, 1))
+        self.assertEqual((r["resized"], r["again"]), (True, False))
+        self.assertEqual(r["writes"], ["write1", "write2"])
+
     def test_scale_log_and_power(self):
         r = spark("""
 const W = 96, H = 16, lo = 20, hi = 512000, mid = Math.sqrt(lo * hi);

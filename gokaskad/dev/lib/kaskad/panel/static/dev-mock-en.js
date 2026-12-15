@@ -267,7 +267,9 @@
   " нет в пуле «Прокси для API Telegram» — выберите другой.": " isn’t in the “Telegram API proxy” pool — choose another one.",
   " нет — сначала выпустите его: kaskadctl site cert issue": " doesn’t exist — issue it first: kaskadctl site cert issue",
   " нет.": " doesn’t exist.",
-  " отвечает · 38 мс — проброс будет работать.": " responds · 38 ms — the forward will work.",
+  " отвечает по TCP за 38 мс. Подключение извне не проверялось.": " responds over TCP in 38 ms. External access has not been tested.",
+  "Создан проброс ": "Created forward ",
+  "UDP заранее не проверить.": "UDP can’t be tested in advance.",
   " отзывается: его ключи удаляются, настройки на устройстве перестанут работать": " is being revoked: its keys are deleted and the settings on the device will stop working",
   " пока не установлен — сертификат домена он возьмёт при установке.": " isn’t installed yet — it will pick up the domain certificate when installed.",
   " пока нет или он истёк — сначала kaskadctl site cert issue.": " doesn’t exist yet or has expired — first run kaskadctl site cert issue.",
@@ -378,6 +380,11 @@
   "AmneziaVPN: «+» → «Вставить» (ключ из буфера) → «Продолжить».": "AmneziaVPN: “+” → “Insert” (pastes the key from the clipboard) → “Continue”.",
   "AmneziaVPN: ссылка vpn://; AmneziaWG: файл .conf": "AmneziaVPN: vpn:// link; AmneziaWG: .conf file",
   "AmneziaWG 3.1 — только с KeeneticOS 5.2 Alpha 11 (тестовый канал); на прошивках до 5.1.1 — линия 1.0 или WireGuard.": "AmneziaWG 3.1 — only from KeeneticOS 5.2 Alpha 11 (preview channel); on firmware before 5.1.1 — line 1.0 or WireGuard.",
+  "AmneziaWG 3.1 поддерживается штатно в KeeneticOS 5.2+ (начиная с 5.2 Alpha 11); на прошивках 5.1 — AmneziaWG 2.0, до 5.1.1 — линия 1.0 или WireGuard.": "AmneziaWG 3.1 is supported natively on KeeneticOS 5.2+ (starting from 5.2 Alpha 11); on 5.1 firmware use AmneziaWG 2.0, before 5.1.1 — line 1.0 or WireGuard.",
+  "3.1 — OpenWrt 24.10/25.12 со сборками amneziawg (AWG 3.1)": "3.1 — OpenWrt 24.10/25.12 with amneziawg (AWG 3.1) builds",
+  "пакет Podkop (sing-box) на OpenWrt 24.10+: ссылка hysteria2://": "Podkop (sing-box) on OpenWrt 24.10+: a hysteria2:// link",
+  "PPPoE: задайте MTU 1412 (AmneziaWG) или 1420 (Ethernet/WireGuard), при обрывах снизьте до 1280; укажите DNS туннеля или отключите DNS провайдера на WAN.": "PPPoE: set MTU to 1412 (AmneziaWG) or 1420 (Ethernet/WireGuard), drop to 1280 on fragmentation; use tunnel DNS or disable ISP DNS on WAN.",
+  "Откройте веб-интерфейс Keenetic (KeeneticOS 5.2+): Интернет → Другие подключения → WireGuard / AmneziaWG → импорт из файла и выберите этот файл.": "Open the Keenetic web interface (KeeneticOS 5.2+): Internet → Other connections → WireGuard / AmneziaWG → “Import from a file” and choose this file.",
   "AmneziaWG — QR для AmneziaVPN": "AmneziaWG — QR code for AmneziaVPN",
   "AmneziaWG — QR файла .conf": "AmneziaWG — QR code of the .conf file",
   "AmneziaWG — ссылка vpn://": "AmneziaWG — vpn:// link",
@@ -1231,6 +1238,10 @@
   "Точка 8.8.8.8 теряет 40% — похоже, режет пинги; на здоровье не влияет": "Point 8.8.8.8 loses 40% — it seems to cut pings; health is not affected",
   "Уведомления о здоровье сервера без шлюза присылает бот на Python: пункт 8 SSH-меню": "Health alerts without the gateway come from the Python bot: item 8 of the SSH menu",
   "ждёт истории: 2 мин из 30": "waiting for history: 2 of 30 min",
+  "Укажите репозиторий в виде owner/repo.": "Enter the repository as owner/repo.",
+  "Ожидается приватный ключ OpenSSH PEM.": "Expected an OpenSSH PEM private key.",
+  "Неверное поле «hold_delay_min»": "Invalid field “hold_delay_min”",
+  "Оповещения дежурного": "Ops Alert Hook",
   };
   // имена из примера российских групп — только целой строкой: кусок «Дом» испортил бы «Домен …»
   var WHOLE = { "Дом": 1, "Офис": 1, "Роутер": 1, "Дача": 1 };

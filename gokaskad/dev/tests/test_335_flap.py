@@ -251,10 +251,10 @@ class EventsQuietTest(FlapCase):
         self.round(10)
         evs = self.events()
         self.assertEqual([e["kind"] for e in evs], ["exit_dead", "exit_alive", "exit_dead"])
-        self.assertIn("(обрывов за 15 мин: 3)", evs[2]["text"])
-        self.assertIn("не работает", evs[2]["text"])
-        self.assertIn("(drops in 15 min: 3)", live.event_text(evs[2], "en"))
-        self.assertIn("is down", live.event_text(evs[2], "en"))
+        # SE §8.2. From three drops the summary includes instability and the current state.
+        self.assertTrue(live.unstable_summary(evs[2]))
+        self.assertEqual(evs[2]["text"], "Выход «Amsterdam» нестабилен: 3 падения за 15 мин, сейчас — не работает")
+        self.assertEqual(live.event_text(evs[2], "en"), "Exit “Amsterdam” is unstable: 3 drops in 15 min, now down")
         ids = [e["id"] for e in json.loads(self.read("/run/kaskad/live.json"))["events"]]
         self.assertEqual(ids, sorted(ids))                    # born when told: the bot and SSE take it as new
         self.assertGreaterEqual(evs[2]["ts"], t_alive + live.EVENT_QUIET)

@@ -53,7 +53,7 @@ PERSIST_EVERY = 300         # s: last_poll is saved at least this often while th
 STATUS_EVERY = 30           # s between writes of /run/kaskad/bot.json
 EDITS_KEPT = 512             # messages whose edits are counted (a late redraw of a screen asks: still mine?)
 UNBOUND_WINDOW = 60         # s between the «not bound yet» answers to one chat
-COMMANDS = ("start", "menu", "help", "id", "lang", "inline")       # the menu of commands; texts — bot.cmd.<name>
+COMMANDS = ("start", "menu", "web", "ai", "help", "id", "lang", "inline")
 BASH_MONITOR = "kaskad-monitor.service"
 # «Прокси для API Telegram» не везёт — откат на прямой путь (SPEC-tg-proxy Р3): FALLBACK_FAILS опросов подряд через
 # прокси не прошли, и с первого из них прошло FALLBACK_AFTER с — getMe напрямую (FALLBACK_PROBE с); прошёл — бот ходит
@@ -180,6 +180,12 @@ class App(object):
         self.backoff = 0
         self.username = ""
         self.commands_lang = None       # the language of the menu of commands Telegram has (None — not set yet)
+        self._menu_lock = threading.Lock()
+        self._menu_bot = None
+        self._menu_retry_at = 0
+        self._default_menu_pending = False
+        self._chat_menus = {}
+        self._menu_recipients = set()
         self.commands_wanted = False    # the daemon keeps the menu of commands in the server's language
         self.started = self.clock()
         self.last_error = ""
@@ -266,6 +272,8 @@ class App(object):
             return False
         old, new = self.cfg, bcfg.load()
         self.cfg = new
+        if (new.token, new.chat_id, new.admins) != (old.token, old.chat_id, old.admins):
+            self.commands_lang = None
         if (new.token, new.proxy) != (old.token, old.proxy):
             old_bot = self.api.bot_id
             self.api = self._make_api(new)
@@ -291,11 +299,8 @@ class App(object):
         if not self.cfg.token or self.proxy_error:
             return
         self.commands_wanted = True
+        self._default_menu_pending = True
         self.sync_commands(force=True)
-        try:
-            self.api.set_chat_menu_button()
-        except (ApiError, NetworkError) as e:
-            self.note_error("Telegram (setChatMenuButton): %s" % e)
         try:
             me = self.api.get_me() or {}
             self.username = str(me.get("username") or "")
@@ -308,19 +313,87 @@ class App(object):
         return server_lang(self.cfg)
 
     def sync_commands(self, force=False):
-        """The menu of commands (setMyCommands, default scope) in the server's language — at the start and after
-        the language changed (the bot's «Язык / Language», the SSH menu, the panel). False on a failure (retried
-        after the next poll)."""
-        lang = self.lang()
-        if not force and lang == self.commands_lang:
+        """Synchronize commands and private-chat Mini App buttons independently."""
+        with self._menu_lock:
+            return self._sync_menus(force)
+
+    def _menu_limited(self, error):
+        """Pause menu writes without blocking updates or sleeping inside the menu lock."""
+        if isinstance(error, ApiError) and error.code == 429:
+            self._menu_retry_at = self.clock() + max(1, error.retry_after or 1)
             return True
-        try:
-            self.api.set_my_commands(commands(lang))
-        except (ApiError, NetworkError) as e:
-            self.note_error("Telegram (setMyCommands): %s" % e)
+        return False
+
+    def _sync_menus(self, force):
+        from .handlers_ai import mini_button
+        api, cfg, lang = self.api, self.cfg, self.lang()
+        filename = store.path("mini_menu.json")
+        if self._menu_bot != api.bot_id:
+            self._menu_bot = api.bot_id
+            self._menu_retry_at = 0
+            self.commands_lang = None
+            self._chat_menus.clear()
+            saved = store.read_json(filename, {})
+            ids = saved.get("chats") if isinstance(saved, dict) and saved.get("bot") == api.bot_id else []
+            self._menu_recipients = {i for i in ids if type(i) is int and i > 0} if isinstance(ids, list) else set()
+        if self.clock() < self._menu_retry_at:
             return False
-        self.commands_lang = lang
-        return True
+        ok = True
+        if force or lang != self.commands_lang:
+            try:
+                api.set_my_commands(commands(lang))
+            except (ApiError, NetworkError) as e:
+                self.commands_lang = None
+                self.note_error("Telegram (setMyCommands): %s" % e)
+                if self._menu_limited(e):
+                    return False
+                ok = False
+            else:
+                self.commands_lang = lang
+        if self._default_menu_pending:
+            try:
+                api.set_chat_menu_button()
+            except (ApiError, NetworkError) as e:
+                self.note_error("Telegram (setChatMenuButton): %s" % e)
+                if self._menu_limited(e):
+                    return False
+                ok = False
+            else:
+                self._default_menu_pending = False
+        button = mini_button(lang) if cfg.bound else None
+        active = {int(i) for i in [cfg.chat_id] + list(cfg.admins)
+                  if str(i).isascii() and str(i).isdigit() and int(i) > 0} if cfg.bound else set()
+        # Removing a role or turning off HTTPS leaves a per-chat override at
+        # Telegram until it is explicitly reset, including across bot restarts.
+        before = self._menu_recipients.copy()
+        for uid in sorted(active | before):
+            desired = dict(button, type="web_app") if button and uid in active else {"type": "default"}
+            if not force and self._chat_menus.get(uid) == desired:
+                continue
+            try:
+                api.call("setChatMenuButton", {"chat_id":uid, "menu_button":desired})
+            except (ApiError, NetworkError) as e:
+                self.note_error("Telegram (setChatMenuButton): %s" % e)
+                self._chat_menus.pop(uid, None)
+                ok = False
+                if self._menu_limited(e):
+                    break  # Persist successful updates from this batch.
+                continue
+            if uid in active:
+                self._chat_menus[uid] = desired
+            else:
+                self._chat_menus.pop(uid, None)
+            if desired["type"] == "web_app":
+                self._menu_recipients.add(uid)
+            else:
+                self._menu_recipients.discard(uid)
+        if before != self._menu_recipients:
+            try:
+                store.write_json(filename, {"bot": api.bot_id, "chats": sorted(self._menu_recipients)})
+            except OSError:
+                self._menu_bot = None
+                return False
+        return ok
 
     def _bash_monitor_off(self):
         """Monitoring lives in this process now (§4.5): the 2.x monitoring daemon must not alert twice."""
@@ -553,8 +626,13 @@ class App(object):
         if not isinstance(msg, dict):
             return
         chat = (msg.get("chat") or {}).get("id")
+        if not isinstance(chat, int) or isinstance(chat, bool):
+            return
         text = msg.get("text")
-        if not isinstance(chat, int) or not isinstance(text, str) or not text.strip():
+        has_text = isinstance(text, str) and bool(text.strip())
+        voice_obj = None if has_text else (msg.get("voice") if isinstance(msg.get("voice"), dict) else
+                                           (msg.get("audio") if isinstance(msg.get("audio"), dict) else None))
+        if not has_text and (voice_obj is None or not voice_obj.get("file_id")):
             return
         acc = self.access(chat)
         if acc != "ok":
@@ -565,7 +643,10 @@ class App(object):
             self._stale(chat, batch, told, menus.stale_message(self.lang()))
             return
         user = (msg.get("from") or {}).get("id")
-        self.scheduler.submit(chat, lambda: self.dispatch_message(chat, user, text), batch)
+        if has_text:
+            self.scheduler.submit(chat, lambda: self.dispatch_message(chat, user, text), batch)
+        else:
+            self.scheduler.submit(chat, lambda: self.dispatch_voice(chat, user, voice_obj), batch)
 
     # ── which screen a message shows: a late redraw (the check of templates) asks before it draws ──
     def note_edit(self, chat, message_id):
@@ -598,6 +679,15 @@ class App(object):
     def dispatch_message(self, chat, user, text):
         ctx = Context(self, chat, user_id=user)
         t = text.strip()
+        state, data, expired = self.dialogs.get(chat)
+        if state == "provider_ticket_reply":
+            # A reply may look like a command. Never route it to AI or trim its reviewed text.
+            from . import handlers_ai
+            if t.lower() in ("/cancel", "/providers"):
+                self.guard(ctx, handlers_ai.cmd_providers, ctx)
+            else:
+                self.guard(ctx, handlers_ai.state_provider_ticket_reply, ctx, text, data)
+            return
         if t.startswith("/"):
             cmd = t.split()[0].split("@", 1)[0].lower()
             fn = registry.COMMANDS.get(cmd)
@@ -612,7 +702,6 @@ class App(object):
             ctx.new = True
             self.guard(ctx, fn, ctx, t)
             return
-        state, data, expired = self.dialogs.get(chat)
         if state is not None:
             fn = registry.STATES.get(state)
             if fn is not None:
@@ -623,7 +712,26 @@ class App(object):
             if expired:
                 self.safe(ctx.send, menus.dialog_expired())
                 return
+            from ..ai import store as ai_store
+            if ai_store.is_ai_configured():
+                from . import handlers_ai
+                self.guard(ctx, handlers_ai.handle_text, ctx, t)
+                return
             self.safe(ctx.send, tr("bot.menu.start_or_menu"))
+
+    def dispatch_voice(self, chat, user, voice_obj):
+        ctx = Context(self, chat, user_id=user)
+        from . import handlers_ai
+        with use_lang(self.lang()):
+            state, _, expired = self.dialogs.get(chat)
+            if state == "provider_ticket_reply":
+                if handlers_ai._provider_admin(ctx):
+                    self.safe(ctx.send, tr("ai.tg.providers.ticket_text_only", self.lang()))
+                return
+            if expired:
+                self.safe(ctx.send, menus.dialog_expired())
+                return
+            self.guard(ctx, handlers_ai.handle_voice, ctx, voice_obj)
 
     # ── the daemon ──
     def _on_signal(self, signum, frame):

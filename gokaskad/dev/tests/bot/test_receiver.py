@@ -206,14 +206,14 @@ class LanesTest(BotCase):
                                                                        "added": "2026-10-05T00:00:00Z"}]}))
         gate = threading.Event()
         started = threading.Event()
-        real = self.app.prober.smart
+        real = self.app.prober.manual
 
         def slow(ip, timeout=3, port=None, proto=None):
             started.set()
             gate.wait(10)
             return real(ip, timeout, port, proto)
 
-        self.app.prober.smart = slow
+        self.app.prober.manual = slow
         self.tg.press(OWNER, "p10:203.0.113.5")
         self.app.poll_once()
         self.assertTrue(started.wait(5))

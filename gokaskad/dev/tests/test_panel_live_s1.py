@@ -313,7 +313,7 @@ console.log(JSON.stringify(window.Kit.impactLines(DATA.dry, { group: () => "Ос
 
     def test_the_form_checks_a_rule_as_the_core(self):
         """REV-s1-t8-b З-1, З-2: ``ruleErrors`` of the form gives the same places of errors as ``policy.validate`` of the
-        core on a set of rules — the period of a measure as ``p_nom`` (AWG max(3P, 30), xray the observatory, «Лениво»
+        core on a set of rules — the period of a measure as ``p_nom`` (TCP 60 s, AWG max(3P, 30), xray the observatory, «Лениво»
         15 s), «только вручную» with or without conditions of the return, the order of the checks (a bad hold stops the
         rest), the values, operators, services, exits. Panel only: an empty list of exits (asked in the form)."""
         import re as _re
@@ -332,15 +332,18 @@ console.log(JSON.stringify(window.Kit.impactLines(DATA.dry, { group: () => "Ос
                     r["back"]["hold"] = bh if bh is not None else {"minutes": 5}
             return r
         rtt, back = [C("rtt", ">", 300, "ms")], [C("rtt", "<", 200, "ms")]
+        loss, restored = [C("loss", ">", 20, "pct")], [C("loss", "<", 5, "pct")]
         freq = lambda mode, **kw: dict(g0["checks"]["freq"], mode=mode, **kw)
         cases = [
             ("ok", R(rtt, back), None),
-            ("З-1 awg 3P", R(rtt, back, wh={"samples": 3}, bh={"minutes": 2}), freq("normal")),
-            ("З-1 xray only", R(rtt, back, wh={"samples": 3}, bh={"minutes": 2}, exits=[self.vid]), freq("normal")),
-            ("З-1 awg only", R(rtt, back, wh={"samples": 3}, bh={"minutes": 2}, exits=[self.aid]), freq("normal")),
+            ("З-1 awg 3P", R(loss, restored, wh={"samples": 3}, bh={"minutes": 2}), freq("normal")),
+            ("З-1 xray only", R(loss, restored, wh={"samples": 3}, bh={"minutes": 2}, exits=[self.vid]), freq("normal")),
+            ("TCP xray only", R(rtt, back, wh={"samples": 3}, bh={"minutes": 2}, exits=[self.vid]), freq("normal")),
+            ("TCP then loss", R(rtt, restored, wh={"samples": 3}, bh={"samples": 3}, exits=[self.vid]), freq("normal")),
+            ("loss then TCP", R(loss, back, wh={"samples": 3}, bh={"samples": 2}, exits=[self.vid]), freq("normal")),
             ("often", R(rtt, back, wh={"samples": 4}, bh={"minutes": 1}), freq("often")),
-            ("lazy 15", R(rtt, back, wh={"samples": 3}, bh={"minutes": 1}), freq("lazy")),
-            ("lazy 15 slow", R(rtt, back, wh={"samples": 5}, bh={"minutes": 1}), freq("lazy")),
+            ("lazy 15", R(loss, restored, wh={"samples": 3}, bh={"minutes": 1}), freq("lazy")),
+            ("lazy 15 slow", R(loss, restored, wh={"samples": 5}, bh={"minutes": 1}), freq("lazy")),
             ("custom 45", R(rtt, back, wh={"samples": 2}, bh={"minutes": 2}), freq("custom", every_s=45)),
             ("З-2 manual + conds", R(rtt, [C("rtt", "<", 400, "ms")], bh={"minutes": 0.5}, manual=True), None),
             ("manual + bad cond", R(rtt, [C("rtt", "<", -1, "ms")], manual=True), None),
@@ -427,6 +430,8 @@ console.log(JSON.stringify({ before, on, onErr, off: r.back }));
         # the period of «З-1»: the form says the same as the core (awg: 3 × 30 = 90 s a measure)
         self.assertIn("back.hold", got[1])
         self.assertEqual(got[2], [])
+        # TCP uses its own 60 s period, independently on each side of the rule.
+        self.assertEqual(got[3:6], [["back.hold"], ["back.hold"], []])
 
     def test_the_quota_form_round_trip(self):
         """SE §7.3: the quota form sends the five settings with ``rev`` (and ``speed_skip``); the live server takes it,

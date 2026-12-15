@@ -52,12 +52,36 @@
   const ROLE = { accept_give: "give", reserve: "reserve", off: "off" };            // код «Приёма» строки → роль PUT …/role
   // почему записанный адрес не выдаётся (give.items[].why, CONTRACT-3317-give §3)
   const WHY = { off: "adr.give.why.off", gone: "adr.give.why.gone", no_route: "adr.give.why.no_route", deprecated: "adr.give.why.deprecated",
-    no_route6: "adr.give.why.no_route6", echo_other: "adr.give.why.echo_other", host_dns: "adr.give.why.host_dns" };
+    no_route6: "adr.give.why.no_route6", echo_other: "adr.give.why.echo_other", host_dns: "adr.give.why.host_dns", dark: "adr.give.why.dark" };
+  const ROTATE_PRESETS = [7, 14, 30, 90];
   const KIND_T = ["wg", "awg1", "awg2", "awg3", "l2tp", "pptp", "sstp", "ikev2", "openvpn", "ocserv", "socks5", "vless", "hy2"];
   const SCH_ROW = 44, SCH_MAX = 6;                         // схема «Выхода»: строка справа 44 px, строк не больше 6
+  const VLESS_FPS = ["safari", "chrome", "firefox", "ios", "android", "edge", "360", "qq", "random", "randomized", "randomizednoalpn"];
+  const VLESS_FP_RND = ["random", "randomized", "randomizednoalpn"];
+  const VLESS_ALPNS = ["http/1.1", "h2", "h2,http/1.1"];
+  const FP_LABELS = { chrome: "Chrome", firefox: "Firefox", safari: "Safari", ios: "iOS", android: "Android", edge: "Edge", "360": "360", qq: "QQ",
+    randomized: "Randomized", randomizednoalpn: "Randomized no ALPN" };
 
   // ── состояние части ─────────────────────────────────────────────────────────────────────────────────────────────
-  const S = { doc: null, err: null, loading: false, seq: 0, host: null, open: "", det: "", busy: false, unsub: null, ev: null, asked: false };
+  const FILTERS = [
+    ["all", "adr.flt.all"],
+    ["v4", "adr.gV4flt"],
+    ["v6", "adr.gV6flt"],
+    ["give", "adr.flt.give"],
+    ["off", "adr.flt.off"],
+  ];
+  const COL_DEFS = [
+    ["tags", "t", "adr.col.tags"],
+    ["users", "u", "adr.col.users"],
+    ["listen", "l", "adr.col.listen"],
+    ["give", "g", "adr.col.giveCol"],
+    ["out", "o", "adr.col.egress"],
+  ];
+  const S = { doc: null, err: null, loading: false, seq: 0, host: null, open: "", det: "", busy: false, unsub: null, ev: null, asked: false,
+    filter: "all", colsOpen: false, cols: { tags: true, users: true, listen: true, give: true, out: true },
+    egressOff: {},
+    vless: { doc: null, fp: "", alpn: "", busy: false, absent: false, seq: 0 } };
+  let colsDocFn = null, colsKeyFn = null;
 
   // ── IPv6: полная запись и /64 (префикс в «Цифрах», событие смены префикса) ───────────────────────────────────────
   function v6groups(ip) {
@@ -103,7 +127,12 @@
   const primary = () => String(mip().primary || (rows4().find((r) => a4(r.ip).primary) || {}).ip || "");
   const directIp = () => { const d = mip().direct; return isObj(d) && d.ip ? String(d.ip) : ""; };
   const directOn = () => { const d = mip().direct; return isObj(d) && !!d.on; };
-  const outOk = (r) => !!r && r.out !== false && !gone(r);
+  const outOk = (r) => !!r && !gone(r) && inCode(r) !== "off" && !S.egressOff[r.ip] && r.out !== false;
+  function egressOn(r) {
+    if (!r || gone(r) || inCode(r) === "off" || S.egressOff[r.ip]) return false;
+    if (isV6(r.ip)) return false;
+    return r.out !== false;
+  }
   const gwOff = () => !!(K.R.gw && K.R.gw.data && K.R.gw.data.enabled === false);
   // домен сайта (in_dns — среди его записей A / AAAA при последней проверке), иначе домен для клиентов
   const domainName = () => { const s = K.R.site && K.R.site.data, c = K.R.gw && K.R.gw.data && K.R.gw.data.clients;
@@ -135,6 +164,44 @@
     if (dnsRow(r)) return rows4().filter(dnsRow).length === 1 ? gItems().find((x) => x.client === true) || null : null;
     return byIp(r.ip);
   }
+  function dropDarkOn() {
+    if (S.doc && typeof S.doc.drop_dark === "boolean") return S.doc.drop_dark;
+    if (S.doc && isObj(S.doc.drop_dark) && typeof S.doc.drop_dark.on === "boolean") return S.doc.drop_dark.on;
+    const g = G();
+    if (g && typeof g.drop_dark === "boolean") return g.drop_dark;
+    if (g && isObj(g.drop_dark) && typeof g.drop_dark.on === "boolean") return g.drop_dark.on;
+    return true;
+  }
+  function rotateDays() {
+    const g = G();
+    const raw = g && g.rotate !== undefined ? g.rotate : (S.doc && S.doc.rotate);
+    if (typeof raw === "number" && raw >= 1 && raw <= 90) return Math.floor(raw);
+    if (isObj(raw) && typeof raw.every_d === "number" && raw.every_d >= 1 && raw.every_d <= 90) return Math.floor(raw.every_d);
+    return null;
+  }
+  function rotateChoices(cur) {
+    const days = ROTATE_PRESETS.slice();
+    if (typeof cur === "number" && cur >= 1 && cur <= 90 && days.indexOf(cur) < 0) {
+      days.push(cur);
+      days.sort((a, b) => a - b);
+    }
+    return days;
+  }
+  function darkRec(r) {
+    if (!r || hostRow(r)) return null;
+    if (r.dark === true || r.why === "dark" || has(r, "dark")) return { ip: r.ip, n: r.n };
+    const it = gi(r);
+    if (it && (it.dark === true || it.why === "dark")) return it;
+    const g = G();
+    const dList = [].concat(arr(g && g.dark), arr(S.doc && S.doc.dark));
+    const hit = dList.find((x) => (typeof x === "string" && x === r.ip)
+      || (isObj(x) && ((x.ip && x.ip === r.ip) || (r.n != null && x.n === r.n))));
+    if (hit) return isObj(hit) ? hit : { ip: r.ip, n: r.n };
+    const gp = arr(S.doc && S.doc.give_plan);
+    const gpHit = gp.find((x) => isObj(x) && x.why === "dark" && ((x.ip && x.ip === r.ip) || (r.n != null && x.n === r.n)));
+    return gpHit || null;
+  }
+  const isRowDark = (r) => !!darkRec(r);
   const total = () => gItems().filter((x) => x.fam === 4).reduce((s, x) => s + (Number(x.users) || 0), 0);
   const ipOfN = (n) => { const x = arr(S.doc && S.doc.nums && S.doc.nums.items).find((y) => isObj(y) && y.n === n); return x ? String(x.ip) : ""; };
   const kindName = (k) => (KIND_T.indexOf(k) >= 0 ? t("ibt." + k) : String(k || ""));
@@ -181,12 +248,14 @@
     const panL = has(r, "lock_panel") ? ["on", t("adr.lv.panel")] : ["", t("adr.lv.no")];
     return [["in", inL], ["give", giveL], ["out", outL], ["panel", panL]];
   }
-  const dotCls = (r) => "kk-adr-r__d" + (gone(r) ? " kk-adr-r__d--bad" : has(r, "no_route6") || has(r, "deprecated") || has(r, "echo_other") || noRoute4(r) ? " kk-adr-r__d--warn" : inCode(r) === "off" ? " kk-adr-r__d--off" : "");
+  const dotCls = (r) => "kk-adr-r__d" + (gone(r) ? " kk-adr-r__d--bad" : has(r, "no_route6") || has(r, "deprecated") || has(r, "echo_other") || noRoute4(r) || isRowDark(r) ? " kk-adr-r__d--warn" : inCode(r) === "off" ? " kk-adr-r__d--off" : "");
   function tags(r) {
     const out = [];
     const add = (cls, short, full, lock) => out.push({ cls, t: short, full: full || short, lock: !!lock });
     if (has(r, "lock_host")) add(TAG, t("adr.tag.lock_host"), t("adr.full.lock_host"));
     if (dnsRow(r)) add(TAG, t("adr.tag.host_dns", { dom: gHost().host }), t("adr.full.host_dns"));
+    else if (!isV6(r.ip) && a4(r.ip).in_dns === true) add(TAG, t("adr.tag.in_a"), t("adr.full.in_a"));
+    if (isRowDark(r)) add(TW, t("adr.tag.dark"), t("adr.full.dark"));
     if (noRoute4(r)) add(TW, t("adr.tag.no_route"));
     if (has(r, "route_src")) add(TAG, t("adr.tag.route_src"), t("adr.full.route_src"));
     if (has(r, "direct")) add(TAG, t("adr.tag.direct"), t("adr.full.direct"));
@@ -205,7 +274,7 @@
     if (inCode(r) !== "accept_give" || !acts(it)) return "—";
     return isV6(r.ip) ? t("adr.ub.v6n", { n: Number(it.users) || 0, all: total() }) : String(Number(it.users) || 0);
   }
-  const outShort = (r) => (isV6(r.ip) ? "—" : t(outOk(r) || (r.out !== false && !gone(r)) ? "adr.out.yes" : "adr.out.no"));
+  const outShort = (r) => t(egressOn(r) ? "adr.out.yes" : "adr.out.no");
   function life(r) {
     const a = a6(r.ip);
     if (has(r, "deprecated")) { const h = typeof r.hours === "number" ? r.hours : 0; return { cls: "kk-adr-life is-dep", w: Math.max(4, Math.min(100, Math.round(h / 24 * 100))), t: t("adr.life.dep", { n: h }), ts: t("adr.life.depS", { n: h }) }; }
@@ -218,6 +287,20 @@
       r.sel && r.s ? el("span", { class: "gx-hint", text: r.s }) : null, r.mk || null, r.link || null), el("span", { class: "gx-kv__end" }))));
   const chip = (g) => el("span", { class: g.cls, title: g.full }, g.t, g.lock ? K.icon("lock", 14) : null);   // шкала 14 / 16 / 20 / 24 (D-3317-mip-r1, решение 5)
   const why = (ic, text, id) => el("p", { class: "kk-adr-why", id: id || null }, K.icon(ic, 14), el("span", { text }));
+  function backDarkBtn(r, attrName) {
+    const btn = el("button", {
+      type: "button",
+      class: "ga-btn ga-btn--tertiary kk-adr-back-btn",
+      "aria-label": t("adr.backDarkAria", { ip: r.ip }),
+      [attrName || "data-adr-back"]: r.ip,
+    }, K.icon("arrow-rotate-right", 14), el("span", { text: t("adr.backDark") }));
+    btn.addEventListener("click", (ev) => {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      if (S.busy) return;
+      restoreDark(r);
+    });
+    return btn;
+  }
 
   // ── полоса ролей ─────────────────────────────────────────────────────────────────────────────────────────────────
   // без IPv6 на сервере дорожек «Выдача IPv6» и «Срок IPv6» нет (у IPv4 они пустые), знака «не бывает» — тоже (С2, С3)
@@ -264,7 +347,7 @@
     const lock = {}, whys = [];
     const add = (o, ic2, k, v) => { whys.push({ o, ic: ic2, k, v: v || {} }); o.forEach((x) => { lock[x] = true; }); };
     if (host) add(["reserve", "off"], "lock", "adr.lock.hostRole");
-    if (!v6 && ic !== "off" && has(r, "lock_panel")) add(["off"], "lock", "adr.lock.panel", { ip: r.ip });
+    if (ic !== "off" && has(r, "lock_panel")) add(["off"], "lock", "adr.lock.panel", { ip: r.ip });
     if (g) add(["accept_give", "reserve"].filter((o) => o !== ic && !(o === "reserve" && ic === "accept_give")), "lock", "adr.lock.gone", { ip: r.ip });
     else if (ic !== "accept_give") {
       if (v6 && has(r, "echo_other")) add(["accept_give"], "lock", "adr.lock.echo", { ip: r.ip, seen: r.seen_as || "?" });
@@ -294,16 +377,19 @@
       b.addEventListener("click", () => { if (dis || o === ic || S.busy) return; setIn(r, o); });
       return b;
     }));
-    const fIn = el("div", { class: "kk-adr-f" }, el("span", { class: "kk-adr-f__l", text: t("adr.fIn") }), seg, whys);
+    const darkBar = isRowDark(r) ? el("div", { class: "kk-adr-det__dark" },
+      el("span", { class: "kk-adr-det__darkt" }, K.icon("triangle-exclamation", 14), el("span", { text: t("adr.full.dark") })),
+      backDarkBtn(r, "data-adr-det-back")) : null;
+    const fIn = el("div", { class: "kk-adr-f" }, el("span", { class: "kk-adr-f__l", text: t("adr.fIn") }), seg, whys, darkBar);
     let fOut;
     if (v6) fOut = el("div", { class: "kk-adr-f" }, el("span", { class: "kk-adr-f__l", text: t("adr.fOut") }), el("span", { class: "kk-adr-f__na", text: "—" }), why("circle-info", t("adr.v6noOut")));
     else {
-      const used = usedBy(r.ip), on = r.out !== false && !g;
+      const used = usedBy(r.ip), on = egressOn(r), disOut = g || ic === "off";
       const d = used.length ? t("adr.swOutNow", { list: shortList(used) }) : t("adr.swOutNone");
       const wid = g ? "adrw" + (++whySeq) : null;
-      const sw = el("button", { type: "button", class: "gx-sw", role: "switch", "aria-checked": String(on), "aria-disabled": g ? "true" : "false", "aria-describedby": wid, "data-adr-out": r.ip },
+      const sw = el("button", { type: "button", class: "gx-sw", role: "switch", "aria-checked": String(on), "aria-disabled": disOut ? "true" : "false", "aria-describedby": wid, "data-adr-out": r.ip },
         el("span", { class: "gx-sw__t" }, el("span", { text: t("adr.swOut") }), el("span", { text: d + (has(r, "route_src") ? " " + t("adr.swOutRoute") : "") + " " + t("adr.xrayD") })), el("span", { class: "gx-track" }));
-      sw.addEventListener("click", () => { if (g || S.busy) return; setOut(r, !on); });
+      sw.addEventListener("click", () => { if (disOut || S.busy) return; setOut(r, !on); });
       fOut = el("div", { class: "kk-adr-f" }, el("span", { class: "kk-adr-f__l", text: t("adr.fOut") }), sw, g ? why("lock", t("adr.lock.outGone"), wid) : null);
     }
     // цифры
@@ -332,34 +418,272 @@
     return el("div", { class: "kk-adr-det" }, lanesEl, el("div", { class: "kk-adr-ctl" }, fIn, fOut), kvEl(kv));
   }
 
-  // ── список ───────────────────────────────────────────────────────────────────────────────────────────────────────
-  function rowEl(r, solo) {
-    const open = solo || S.open === r.ip;
-    const n = el("div", { class: "kk-adr-r" + (gone(r) ? " is-gone" : "") + (solo ? " kk-adr-r--solo" : ""), role: "listitem" });
-    if (!solo) {
-      const b = el("button", { type: "button", class: "kk-adr-r__b", "aria-expanded": String(open), "data-adr-row": r.ip },
-        el("span", { class: dotCls(r) }), el("span", { class: "kk-mip-rn" }, numB(r.n)), el("span", { class: "kk-adr-r__ip", text: r.ip, title: r.ip }),
-        el("span", { class: "kk-adr-r__tg" }, tags(r).map(chip)), el("span", { class: "kk-adr-r__in", text: inShort(r) }),
-        el("span", { class: "kk-mip-ru", text: usersShort(r) }),
-        el("span", { class: "kk-adr-r__out" }, el("span", { class: "kk-adr-r__ol", text: t("adr.outL") + " " }), outShort(r)),
-        el("span", { class: "kk-adr-r__ch" }, K.icon("chevron-down", 16)));
-      b.addEventListener("click", () => openRow(open ? "" : r.ip, false));
-      n.append(b);
+  // ── таблица, фильтры, «Столбцы ▾» и защитные блокировки (3.4 Video 2) ────────────────────────────────────────────
+  function closeColsPop(redraw) {
+    if (colsDocFn && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("mousedown", colsDocFn, true);
+      colsDocFn = null;
     }
-    if (open) n.append(detBlock(r));
-    return n;
+    if (colsKeyFn && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("keydown", colsKeyFn, true);
+      colsKeyFn = null;
+    }
+    if (S.colsOpen) {
+      S.colsOpen = false;
+      if (redraw) paint();
+    }
+  }
+  function toggleColsPop() {
+    if (S.colsOpen) { closeColsPop(true); return; }
+    S.colsOpen = true;
+    paint();
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      colsDocFn = (ev) => {
+        const wrap = S.host && typeof S.host.querySelector === "function" ? S.host.querySelector(".kk-adr-cols") : null;
+        if (wrap && typeof wrap.contains === "function" && wrap.contains(ev.target)) return;
+        closeColsPop(true);
+      };
+      colsKeyFn = (ev) => {
+        if (ev && ev.key === "Escape") {
+          if (ev.preventDefault) ev.preventDefault();
+          closeColsPop(true);
+        }
+      };
+      document.addEventListener("mousedown", colsDocFn, true);
+      document.addEventListener("keydown", colsKeyFn, true);
+    }
+  }
+  function activeListeningCount() {
+    return rows4().concat(rows6()).filter((x) => !gone(x) && inCode(x) !== "off").length;
+  }
+  function listenGuard(r) {
+    const ic = inCode(r), on = !gone(r) && ic !== "off";
+    if (on) {
+      if (has(r, "lock_panel")) return { locked: true, title: t("adr.guard.panelLockT"), msg: t("adr.lock.panel", { ip: r.ip }) };
+      if (hostRow(r)) return { locked: true, title: t("adr.dlg.no", { ip: r.ip }), msg: t("adr.lock.hostRole") };
+      if (activeListeningCount() <= 1) return { locked: true, title: t("adr.guard.lastListenT"), msg: t("adr.guard.lastListenD", { ip: r.ip }) };
+      return { locked: false, title: "", msg: "" };
+    }
+    if (gone(r)) return { locked: true, title: t("adr.dlg.noAny"), msg: t("adr.lock.gone", { ip: r.ip }) };
+    return { locked: false, title: "", msg: "" };
+  }
+  function giveGuard(r) {
+    const ic = inCode(r), on = !gone(r) && ic === "accept_give";
+    if (on) {
+      if (hostRow(r)) return { locked: true, title: t("adr.guard.lastGiveT"), msg: t("adr.lock.hostRole") };
+      if (!domHost()) {
+        const allIssued = rows4().concat(rows6()).filter((x) => !gone(x) && inCode(x) === "accept_give").length;
+        const v4Issued = rows4().filter((x) => !gone(x) && inCode(x) === "accept_give").length;
+        if (allIssued <= 1 || (!isV6(r.ip) && v4Issued <= 1)) {
+          return { locked: true, title: t("adr.guard.lastGiveT"), msg: t("adr.guard.lastGiveD", { ip: r.ip }) };
+        }
+      }
+      return { locked: false, title: "", msg: "" };
+    }
+    const im = inModel(r);
+    if (im.lock.accept_give) {
+      const w = im.whys.find((x) => x.o.indexOf("accept_give") >= 0) || im.whys[0];
+      return { locked: true, title: t("adr.dlg.noAny"), msg: w ? t(w.k, w.v) : t("adr.dlg.noAny") };
+    }
+    return { locked: false, title: "", msg: "" };
+  }
+  function egressGuard(r) {
+    if (r && isV6(r.ip)) return { locked: true, msg: t("adr.v6noOut") };
+    if (gone(r)) return { locked: true, msg: t("adr.lock.outGone") };
+    if (inCode(r) === "off") return { locked: true, msg: t("adr.sw.egressOffListen") };
+    return { locked: false, msg: "" };
+  }
+  function onToggleListen(r) {
+    if (S.busy) return;
+    const on = !gone(r) && inCode(r) !== "off";
+    const gd = listenGuard(r);
+    if (gd.locked) {
+      K.toast(gd.title || t("adr.dlg.noAny"), gd.msg, "warning");
+      return;
+    }
+    if (on) setIn(r, "off");
+    else setIn(r, "reserve");
+  }
+  function onToggleGive(r) {
+    if (S.busy) return;
+    const on = !gone(r) && inCode(r) === "accept_give";
+    const gd = giveGuard(r);
+    if (gd.locked) {
+      K.toast(gd.title || t("adr.dlg.noAny"), gd.msg, "warning");
+      return;
+    }
+    setIn(r, on ? "reserve" : "accept_give");
+  }
+  function onToggleEgress(r) {
+    if (S.busy) return;
+    const gd = egressGuard(r);
+    if (gd.locked) {
+      K.toast(t("adr.dlg.noAny"), gd.msg, "warning");
+      return;
+    }
+    const next = !egressOn(r);
+    if (next) delete S.egressOff[r.ip];
+    setOut(r, next);
+  }
+  function matchFilter(r) {
+    const f = S.filter;
+    if (f === "v4") return !isV6(r.ip);
+    if (f === "v6") return isV6(r.ip);
+    if (f === "give") return !gone(r) && inCode(r) === "accept_give";
+    if (f === "off") return gone(r) || inCode(r) === "off";
+    return true;
+  }
+  function toolbarBlock() {
+    const seg = el("div", { class: "gx-seg kk-adr-filters", role: "group", "aria-label": t("adr.fltAria") }, FILTERS.map((pair) => {
+      const f = pair[0];
+      const b = el("button", { type: "button", "aria-pressed": String(S.filter === f), "data-adr-filter": f, text: t(pair[1]) });
+      b.addEventListener("click", () => { S.filter = f; paint(); });
+      return b;
+    }));
+    const g = G();
+    let modeCtrl = null, rotCtrl = null, dropCtrl = null;
+    if (g) {
+      const curMode = String(g.mode || "mix");
+      const sel = el("select", { class: "gx-input kk-adr-bar__sel", "aria-label": t("adr.barGive"), "data-adr-mode-sel": "" },
+        MODES.map((m) => el("option", { value: m[0], text: t(m[1]), selected: m[0] === curMode ? true : null })));
+      sel.value = curMode;
+      sel.addEventListener("change", () => {
+        if (S.busy) { sel.value = curMode; return; }
+        const pick = MODES.find((m) => m[0] === sel.value);
+        if (!pick || pick[0] === curMode) return;
+        setMode(pick).then((ok) => { if (!ok) sel.value = curMode; });
+      });
+      modeCtrl = el("div", { class: "kk-adr-bar__give" },
+        el("span", { class: "kk-adr-bar__lbl", text: t("adr.barGive") }), sel);
+
+      const curRot = rotateDays();
+      const curRotStr = curRot === null ? "" : String(curRot);
+      const rotOpts = [el("option", { value: "", text: t("adr.rot.off"), selected: curRot === null ? true : null })]
+        .concat(rotateChoices(curRot).map((d) => el("option", { value: String(d), text: t("adr.rot.every", { n: d }), selected: curRot === d ? true : null })));
+      const rotSel = el("select", { class: "gx-input kk-adr-bar__sel kk-adr-bar__sel--rot", "aria-label": t("adr.rot.lbl"), title: t("adr.rot.hint"), "data-adr-rotate-sel": "" }, rotOpts);
+      rotSel.value = curRotStr;
+      rotSel.addEventListener("change", () => {
+        if (S.busy) { rotSel.value = curRotStr; return; }
+        const nextVal = rotSel.value === "" ? null : Number(rotSel.value);
+        if (nextVal === curRot) return;
+        setRotate(nextVal, () => { rotSel.value = curRotStr; }).then((ok) => { if (!ok) rotSel.value = curRotStr; });
+      });
+      rotCtrl = el("div", { class: "kk-adr-bar__rot" },
+        el("span", { class: "kk-adr-bar__lbl", text: t("adr.rot.lbl") }), rotSel);
+    }
+    if (g || (S.doc && S.doc.drop_dark !== undefined)) {
+      const ddOn = dropDarkOn();
+      const ddBtn = el("button", {
+        type: "button",
+        class: "gx-sw kk-adr-bar__drop",
+        role: "switch",
+        "aria-checked": String(ddOn),
+        "aria-label": t("adr.dropDark"),
+        title: t("adr.dropDarkH"),
+        "data-adr-drop-dark": "",
+      }, el("span", { class: "kk-adr-bar__lbl", text: t("adr.dropDark") }), el("span", { class: "gx-track" }));
+      ddBtn.addEventListener("click", () => { if (!S.busy) setDropDark(!ddOn); });
+      dropCtrl = ddBtn;
+    }
+    const colsBtn = el("button", {
+      type: "button",
+      class: "ga-btn ga-btn--tertiary kk-adr-cols__btn",
+      "aria-haspopup": "dialog",
+      "aria-expanded": String(!!S.colsOpen),
+      "data-adr-cols-btn": "",
+    }, el("span", { text: t("adr.colsBtn") }), K.icon("chevron-down", 14));
+    colsBtn.addEventListener("click", () => toggleColsPop());
+    const pop = S.colsOpen ? el("div", { class: "kk-adr-cols__pop", role: "dialog", "aria-label": t("adr.colsAria") },
+      K.apeButton ? K.apeButton("addresses", true) : null,
+      COL_DEFS.map((c) => {
+        const key = c[0], on = !!S.cols[key];
+        const opt = el("button", { type: "button", class: "kk-adr-cols__opt", role: "checkbox", "aria-checked": String(on), "data-adr-col-opt": key },
+          el("span", { class: "kk-adr-cols__ck" }, on ? K.icon("check", 14) : null),
+          el("span", { text: t(c[2]) }));
+        opt.addEventListener("click", () => { S.cols[key] = !S.cols[key]; paint(); });
+        return opt;
+      })) : null;
+    const colsWrap = el("div", { class: "kk-adr-cols" }, colsBtn, pop);
+    return el("div", { class: "kk-adr-bar" }, seg, el("div", { class: "kk-adr-bar__end" }, modeCtrl, rotCtrl, dropCtrl, colsWrap));
+  }
+  function swCell(on, gd, aria, attrName, ip, onClick, showLock) {
+    const sw = el("button", {
+      type: "button",
+      class: "gx-sw kk-adr-sw",
+      role: "switch",
+      "aria-checked": String(!!on),
+      "aria-disabled": gd.locked ? "true" : "false",
+      "aria-label": aria,
+      title: gd.locked && gd.msg ? gd.msg : null,
+      [attrName]: ip,
+    }, el("span", { class: "gx-track" }));
+    sw.addEventListener("click", onClick);
+    return el("div", { class: "kk-adr-tbl__swcell" },
+      sw,
+      showLock ? el("span", { class: "kk-adr-sw__lock", title: gd.msg || null }, K.icon("lock", 14)) : null);
+  }
+  function rowEl(r, solo) {
+    if (solo) return el("div", { class: "kk-adr-r kk-adr-r--solo" + (gone(r) ? " is-gone" : ""), role: "listitem" }, detBlock(r));
+    const open = S.open === r.ip, v6 = isV6(r.ip), ic = inCode(r);
+    const listenOn = !gone(r) && ic !== "off";
+    const giveOn = !gone(r) && ic === "accept_give";
+    const outOn = egressOn(r);
+    const lg = listenGuard(r), gg = giveGuard(r), eg = egressGuard(r);
+    const addrBtn = el("button", { type: "button", class: "kk-adr-tbl__addr kk-adr-r__b", "aria-expanded": String(open), "data-adr-row": r.ip },
+      el("span", { class: dotCls(r) }),
+      numB(r.n),
+      el("span", { class: "kk-adr-r__ip", text: r.ip, title: r.ip }),
+      el("span", { class: "kk-adr-r__ch" }, K.icon("chevron-down", 16)));
+    addrBtn.addEventListener("click", () => openRow(open ? "" : r.ip, false));
+    const ifTxt = ifaceText(r);
+    const ifChip = ifTxt && ifTxt !== "—" ? el("span", { class: TAG + " kk-adr-tbl__iface", text: ifTxt }) : null;
+    const lfChip = v6 && !has(r, "deprecated") && !has(r, "dynamic") ? el("span", { class: TAG, text: t("adr.life.static") }) : null;
+    const dark = isRowDark(r);
+    const firstCell = dark && !S.cols.tags
+      ? el("div", { class: "kk-adr-tbl__addrcell" }, addrBtn, chip({ cls: TW, t: t("adr.tag.dark"), full: t("adr.full.dark") }), backDarkBtn(r, "data-adr-back"))
+      : addrBtn;
+    const cells = [firstCell];
+    if (S.cols.tags) cells.push(el("div", { class: "kk-adr-tbl__tags kk-adr-r__tg" }, ifChip, lfChip, tags(r).map(chip), dark ? backDarkBtn(r, "data-adr-back") : null));
+    if (S.cols.users) cells.push(el("span", { class: "kk-adr-tbl__users kk-mip-ru", text: usersShort(r) }));
+    if (S.cols.listen) cells.push(swCell(listenOn, lg, t("adr.sw.listenAria", { ip: r.ip }), "data-adr-sw-listen", r.ip, () => onToggleListen(r), listenOn && lg.locked));
+    if (S.cols.give) cells.push(swCell(giveOn, gg, t("adr.sw.giveAria", { ip: r.ip }), "data-adr-sw-give", r.ip, () => onToggleGive(r), giveOn && gg.locked));
+    if (S.cols.out) cells.push(swCell(outOn, eg, t("adr.sw.egressAria", { ip: r.ip }), "data-adr-sw-out", r.ip, () => onToggleEgress(r), false));
+    if (open) cells.push(detBlock(r));
+    return el("div", { class: "kk-adr-tbl__row" + (gone(r) ? " is-gone" : ic === "off" ? " is-off" : ""), role: "listitem" }, cells);
   }
   // нет IPv6: «выключен в ядре» (ipv6_off ядра) или «на сервере нет» — кадры С3 и С2
   const noV6 = () => el("p", { class: "kk-adr-list__e", "data-adr-e": doc() && doc().ipv6_off === true ? "off" : "none", text: t(doc() && doc().ipv6_off === true ? "adr.v6off" : "adr.noV6") });
   function v6warn() { const v6 = rows6().filter((r) => !gone(r)); return v6.length && v6.every((r) => has(r, "no_route6")) ? t("adr.warn.noRoute6") : ""; }
   function listBlock() {
-    const v4 = rows4(), v6 = rows6(), w = v6warn();
-    const head = el("div", { class: "kk-adr-list__h", "aria-hidden": "true" }, ["adr.col.n", "adr.col.addr", "adr.col.tags", "adr.col.in", "adr.col.users", "adr.col.out"].map((k) => el("span", { text: t(k) })));
-    const g = (h, warn) => el("div", { class: "kk-adr-list__g" }, el("span", { text: h }), warn ? el("span", { class: "kk-adr-warn", text: warn }) : null);
-    return el("div", { class: "kk-adr-list kk-mip-list", role: "list" }, head,
-      g(t("adr.gV4", { n: v4.length })), v4.map((r) => rowEl(r)),
-      g(v6.length ? t("adr.gV6", { n: v6.length }) : t("adr.gV6none"), w),
-      v6.length ? v6.map((r) => rowEl(r)) : noV6());
+    const v4All = rows4(), v6All = rows6(), w = v6warn();
+    const v4 = v4All.filter(matchFilter), v6 = v6All.filter(matchFilter);
+    const activeCols = COL_DEFS.filter((c) => S.cols[c[0]]);
+    const colSig = activeCols.length ? activeCols.map((c) => c[1]).join("-") : "none";
+    const headCells = [el("span", { text: t("adr.col.addr") })]
+      .concat(activeCols.map((c) => el("span", { class: c[0] === "tags" ? null : "is-center", text: t(c[2]) })));
+    const head = el("div", { class: "kk-adr-tbl__h", "aria-hidden": "true" }, headCells);
+    const g = (h, warn) => el("div", { class: "kk-adr-tbl__g" }, el("span", { text: h }), warn ? el("span", { class: "kk-adr-warn", text: warn }) : null);
+    const body = [head];
+    const showV4 = S.filter !== "v6";
+    const showV6 = S.filter !== "v4";
+    if (showV4 && v4.length) {
+      body.push(g(t("adr.gV4", { n: v4.length })));
+      v4.forEach((r) => body.push(rowEl(r)));
+    }
+    if (showV6) {
+      if (v6.length) {
+        body.push(g(t("adr.gV6", { n: v6.length }), w));
+        v6.forEach((r) => body.push(rowEl(r)));
+      } else if (S.filter === "all" || S.filter === "v6") {
+        body.push(g(t("adr.gV6none"), w));
+        body.push(noV6());
+      }
+    }
+    if (!v4.length && !v6.length && S.filter !== "all" && !(S.filter === "v6" && !v6All.length)) {
+      body.push(el("p", { class: "kk-adr-tbl__empty", text: t("adr.fltEmpty") }));
+    }
+    return el("div", { class: "kk-adr-tbl-wrap" },
+      el("div", { class: "kk-adr-tbl kk-mip-list", "data-cols": colSig, role: "list" }, body));
   }
   // телефон: группы строк gx-mrow; нажатие — адрес во весь экран
   function phoneList() {
@@ -378,7 +702,9 @@
     const hero = Kit.mhero({ lead: el("span", { class: "gx-mhero__ic" + (tone ? " gx-mhero__ic--" + tone : "") }, K.icon("server", 24)), name: r.ip,
       sub: [el("span", { text: t("adr.det.sub", { iface: ifaceText(r), fam: v6 ? "IPv6" : "IPv4", from }) })] });
     const tg = tags(r);
-    return [Kit.mnav({ back: t("adr.back"), onBack: () => showDet("") }), hero,
+    const nav = Kit.mnav({ back: t("adr.back"), onBack: () => showDet("") });
+    if (K.apeButton) nav.querySelector(".gx-mnav__end").append(K.apeButton("addresses", true));
+    return [nav, hero,
       tg.length ? el("div", { class: "gx-mchips" }, tg.map(chip)) : null,
       el("section", { class: "gx-card", id: "stAdr", "aria-label": r.ip }, el("div", { class: "kk-adr-list", role: "list" }, rowEl(r, true)))];
   }
@@ -390,13 +716,24 @@
     const m = Math.max(0, Math.floor((Date.now() - at) / 60000));
     return t("adr.checked", { ago: m < 1 ? t("adr.ago.now") : m < 60 ? t("adr.ago.min", { n: m }) : t("adr.ago.h", { n: Math.floor(m / 60) }) });
   }
+  function summaryStrip() {
+    const v4 = rows4().filter((r) => !gone(r)), v6 = rows6().filter((r) => !gone(r));
+    const target = gHost().host || gHost().ip || primary() || (v4[0] && v4[0].ip) || "—";
+    const chipEl = (lbl, val, mono) => el("span", { class: "kk-adr-sum__i" },
+      el("span", { class: "kk-adr-sum__k", text: lbl }),
+      el("b", { class: "kk-adr-sum__v" + (mono ? " kk-adr-sum__v--mono" : ""), text: val }));
+    return el("div", { class: "kk-adr-sum" },
+      chipEl("IPv4", String(v4.length), false),
+      chipEl("IPv6", String(v6.length), false),
+      chipEl(t("adr.bGive"), target, true));
+  }
   function footBlock() {
-    const chk = U.btn(t("adr.check"), "tertiary", () => reload(true), { icon: "arrow-rotate-right" });
+    const chk = U.btn(t("adr.check"), "tertiary", () => reload(true), { icon: "arrow-rotate-right", tip: t("adr.checkedH") });
     chk.dataset.adrCheck = "";
-    const rs = U.btn(t("adr.reset"), "link", () => resetRoles());
+    const rs = U.btn(t("adr.reset"), "tertiary", () => resetRoles(), { tip: t("adr.resetH") });
     rs.dataset.adrReset = "";
-    return el("div", { class: "kk-adr-foot" }, chk, el("span", { class: "kk-adr-foot__t", text: agoText() }), el("span", { class: "gx-hint", text: t("adr.checkedH") }),
-      el("span", { class: "kk-adr-foot__sp" }), el("span", { class: "kk-adr-foot__r" }, rs, el("span", { class: "gx-hint", text: t("adr.resetH") })));
+    return el("div", { class: "kk-adr-foot" }, chk, el("span", { class: "kk-adr-foot__t", text: agoText() }),
+      el("span", { class: "kk-adr-foot__sp" }), rs);
   }
 
   // ── «Выдача» (3.3.7.17, кадры А2) ───────────────────────────────────────────────────────────────────────────────────
@@ -457,22 +794,217 @@
   }
   // общие предупреждения выдачи (give.warn) — одной полосой сверху блока, в строках не повторяются
   const giveWarns = (g) => arr(g.warn).map((c) => (c === "dns_unknown" ? t("adr.warn.dns_unknown", { dom: gHost().host || "—" }) : c === "same64" ? t("adr.warn.same64") : "")).filter(Boolean);
+  // Ш11–Ш13: сводка «Подписки по адресам» (вне легенды полосы kk-mip-ub__lg)
+  function subPreviewBlock(g, v4, v6) {
+    if (!v4.length && !v6.length) return null;
+    const tot = v4.reduce((s, x) => s + (Number(x.users) || 0), 0);
+    const kv = [];
+    v4.forEach((x) => {
+      const addr = x.ip || gHost().host || "—";
+      const k = (x.n ? t("adr.num", { n: x.n }) : t("adr.nNone")) + " · " + addr;
+      const n = Number(x.users) || 0;
+      const pct = tot > 0 ? Math.round(n * 100 / tot) : 0;
+      const v = g.mode === "all" ? t("adr.subPrev.allRow", { n: v4.length })
+        : g.mode === "one" ? t("adr.subPrev.oneRow", { n })
+        : t("adr.subPrev.mixRow", { n, pct });
+      kv.push({ k, v, s: x.pinned > 0 ? t("adr.subPrev.pin", { n: x.pinned }) : "" });
+    });
+    v6.forEach((x) => {
+      const k = (x.n ? t("adr.num", { n: x.n }) : t("adr.nNone")) + " · " + (x.ip || "—");
+      const v = g.v6 === "on" ? t("adr.subPrev.v6All") : t("adr.subPrev.v6Opt");
+      kv.push({ k, v, s: x.pinned > 0 ? t("adr.subPrev.pin", { n: x.pinned }) : "" });
+    });
+    return el("div", { class: "kk-adr-f", "data-adr-sub-prev": "" },
+      el("p", { class: "kk-adr-cap", text: t("adr.subPrev.cap") }), kvEl(kv));
+  }
+  // Ш11–Ш13: живая подсказка о состоянии IPv6-входа
+  function v6EntryHintBlock(g, v6) {
+    const mode = g.v6 === "on" ? t("adr.v6.on") : t("adr.v6.off");
+    if (v6.length) {
+      const ip = String(v6[0].ip || "");
+      const row = rows6().find((r) => r.ip === ip) || null;
+      const dyn = !!(a6(ip).dynamic || (row && has(row, "dynamic")));
+      return why(dyn ? "triangle-exclamation" : "circle-info",
+        dyn ? t("adr.v6Entry.readyDyn", { ip, mode }) : t("adr.v6Entry.readyStatic", { ip, mode }));
+    }
+    const r6 = rows6(), live6 = r6.filter((r) => !gone(r));
+    if (r6.length) {
+      if (live6.length && live6.every((r) => has(r, "no_route6"))) return why("triangle-exclamation", t("adr.v6Entry.noRoute"));
+      const g6 = give6();
+      if (g6.ip && g6.why) return why("triangle-exclamation", t("adr.v6Entry.blocked", { ip: g6.ip, why: t(WHY[g6.why] || "adr.give.why.off") }));
+      return why("circle-info", t("adr.v6Entry.avail", { n: live6.length || r6.length }));
+    }
+    if (doc() && doc().ipv6_off === true) return why("circle-info", t("adr.v6Entry.kernelOff"));
+    return why("circle-info", t("adr.v6Entry.none"));
+  }
+  function rotateFieldEl() {
+    const curRot = rotateDays();
+    const curRotStr = curRot === null ? "" : String(curRot);
+    const opts = [el("option", { value: "", text: t("adr.rot.off"), selected: curRot === null ? true : null })]
+      .concat(rotateChoices(curRot).map((d) => el("option", { value: String(d), text: t("adr.rot.every", { n: d }), selected: curRot === d ? true : null })));
+    const sel = el("select", { class: "gx-input kk-adr-rot-sel", "aria-label": t("adr.rot.lbl"), "data-adr-give-rotate": "" }, opts);
+    sel.value = curRotStr;
+    sel.addEventListener("change", () => {
+      if (S.busy) { sel.value = curRotStr; return; }
+      const nextVal = sel.value === "" ? null : Number(sel.value);
+      if (nextVal === curRot) return;
+      setRotate(nextVal, () => { sel.value = curRotStr; }).then((ok) => { if (!ok) sel.value = curRotStr; });
+    });
+    return el("div", { class: "kk-adr-f" }, el("span", { class: "kk-adr-f__l", text: t("adr.rot.lbl") }), sel,
+      el("span", { class: "gx-hint", text: t("adr.rot.hint") }));
+  }
+  function dropDarkFieldEl() {
+    const on = dropDarkOn();
+    const sw = el("button", { type: "button", class: "gx-sw", role: "switch", "aria-checked": String(on), "data-adr-give-drop-dark": "" },
+      el("span", { class: "gx-sw__t" }, el("span", { text: t("adr.dropDark") }), el("span", { text: t("adr.dropDarkH") })),
+      el("span", { class: "gx-track" }));
+    sw.addEventListener("click", () => { if (!S.busy) setDropDark(!on); });
+    return el("div", { class: "kk-adr-f" }, sw);
+  }
   function giveBlock() {
     const g = G();
     if (!g) return null;
     const v4 = gItems().filter((x) => x.fam === 4 && acts(x)), v6 = gItems().filter((x) => x.fam === 6 && acts(x)), six = rows6().length > 0;
     const card = (body) => el("section", { class: "gx-card", id: "stAdrGive", "aria-label": t("adr.bGive") }, cardHead(t("adr.bGive")), body);
-    // один выдаваемый адрес (А2·один): строкой — кому и какой, как раздавать несколько
+    // один выдаваемый адрес (А2·один): компактная плашка без перегруза мелким шрифтом
     if (v4.length <= 1 && !v6.length) {
       const h = v4[0] || {};
-      return card(el("div", { class: "kk-adr-give" }, el("div", { class: "kk-mip-one" }, el("span", { class: "kk-mip-one__t", text: t("adr.one2") }),
-        el("b", { class: "kk-mip-one__ip", text: h.ip || gHost().host || gHost().ip || "—" })), why("circle-info", t("adr.one2H"))));
+      return card(el("div", { class: "kk-adr-give" },
+        el("div", { class: "kk-mip-one", title: t("adr.one2H") },
+          el("span", { class: "kk-mip-one__t", text: t("adr.one2") }),
+          el("b", { class: "kk-mip-one__ip", text: h.ip || gHost().host || gHost().ip || "—" })),
+        v6EntryHintBlock(g, v6)));
     }
     const ws = giveWarns(g);
     return card(el("div", { class: "kk-adr-give kk-mip-give" }, ws.length ? U.al("warning", "", ws.join(" ")) : null,
       ubar(v4, t("adr.ub.cap"), g.mode === "all" ? t("adr.ub.all", { n: v4.length }) : ""), v6.length ? ubar(v6, t("adr.ub.v6"), "") : null,
-      modesEl(g), six ? v6El(g) : null, plBlock(v6.length > 0), seenBlock(g.seen),
+      modesEl(g), rotateFieldEl(), dropDarkFieldEl(), six ? v6El(g) : null, plBlock(v6.length > 0), seenBlock(g.seen),
+      subPreviewBlock(g, v4, v6), v6EntryHintBlock(g, v6),
       six ? why("circle-info", t("adr.gName")) : null, six ? why("arrow-rotate-right", t("adr.gXray")) : null));
+  }
+  // q07: VLESS Reality uTLS fingerprint + ALPN selector (GET|PUT /api/gw/inbounds/vless/settings)
+  function vlessApi() {
+    if (typeof K.req === "function") return {
+      get: () => K.req("GET", "/api/gw/inbounds/vless/settings"),
+      put: (b) => K.req("PUT", "/api/gw/inbounds/vless/settings", b),
+    };
+    const ib = K.API && K.API.inbounds;
+    if (ib && typeof ib.settings === "function" && typeof ib.setPut === "function") return {
+      get: () => ib.settings("vless"),
+      put: (b) => ib.setPut("vless", b),
+    };
+    return null;
+  }
+  function loadVless() {
+    const api = vlessApi();
+    if (!api) return Promise.resolve(false);
+    const mine = ++S.vless.seq;
+    return api.get().then((d) => {
+      if (mine !== S.vless.seq) return false;
+      if (!isObj(d) || (!d.fp && !Array.isArray(d.fp_choices))) { S.vless.absent = true; return false; }
+      S.vless.doc = d;
+      S.vless.fp = String(d.fp || "chrome");
+      S.vless.alpn = String(d.alpn || "http/1.1");
+      S.vless.absent = false;
+      paint();
+      return true;
+    }, (e) => {
+      if (mine !== S.vless.seq) return false;
+      if (e && (e.status === 404 || e.status === 409)) { S.vless.absent = true; S.vless.doc = null; paint(); }
+      return false;
+    });
+  }
+  function saveVless() {
+    const api = vlessApi(), V = S.vless;
+    if (!api || !V.doc || V.busy) return Promise.resolve(false);
+    const fp = V.fp || String(V.doc.fp || "chrome");
+    const alpn = V.alpn || String(V.doc.alpn || "http/1.1");
+    if (fp === String(V.doc.fp || "chrome") && alpn === String(V.doc.alpn || "http/1.1")) return Promise.resolve(false);
+    V.busy = true;
+    paint();
+    const send = (yes) => {
+      const body = { fp, alpn, ver: V.doc.ver };
+      if (yes) body.yes = true;
+      return api.put(body);
+    };
+    const done = (res) => {
+      V.busy = false;
+      if (isObj(res)) {
+        V.doc = Object.assign({}, V.doc, {
+          fp: res.fp || fp,
+          alpn: res.alpn || alpn,
+          ver: res.ver || V.doc.ver,
+        });
+        V.fp = String(V.doc.fp);
+        V.alpn = String(V.doc.alpn);
+      }
+      const warns = [].concat(arr(res && res.warnings), arr(res && res.apply && res.apply.warnings)).filter((x) => typeof x === "string" && x);
+      K.toast((res && res.text) || t("adr.vless.saved"), warns.join(" "), warns.length ? "warning" : "success");
+      paint();
+      loadVless();
+      return true;
+    };
+    const fail = (e) => {
+      V.busy = false;
+      if (e && e.status === 409 && e.code === "object_changed") {
+        K.toast(t("adr.vless.changed"), "", "warning");
+        paint();
+        return loadVless().then(() => false);
+      }
+      if (e && e.status === 409 && e.data && (e.data.need === "confirm" || e.data.need === "yes")) {
+        paint();
+        const cons = arr(e.data.consequences).length ? arr(e.data.consequences) : (e.message ? [e.message] : []);
+        return ask({ title: t("adr.vless.dlgTitle"), btn: t("adr.vless.save"), tone: "accent", icon: "arrow-rotate-right", q: false }, cons, e.data).then((yes) => {
+          if (!yes) return false;
+          V.busy = true;
+          paint();
+          return send(true).then(done, (e2) => { V.busy = false; paint(); K.toast((e2 && e2.message) || t("adr.errT"), "", "danger"); return false; });
+        });
+      }
+      paint();
+      K.toast((e && e.message) || t("adr.errT"), "", "danger");
+      return false;
+    };
+    return send(false).then(done, fail);
+  }
+  function vlessTlsCard() {
+    const V = S.vless;
+    if (!V.doc || V.absent) return null;
+    const fps = arr(V.doc.fp_choices).length ? arr(V.doc.fp_choices).map(String) : VLESS_FPS;
+    const alpns = arr(V.doc.alpn_choices).length ? arr(V.doc.alpn_choices).map(String) : VLESS_ALPNS;
+    const curFp = V.fp || String(V.doc.fp || "chrome");
+    const curAlpn = V.alpn || String(V.doc.alpn || "http/1.1");
+    const fpLabel = (v) => (v === "random" ? t("adr.vless.fpRandom") : FP_LABELS[v] || v);
+    const makeSel = (label, cur, opts, key, onChg) => {
+      const s = el("select", { class: "gx-input", "aria-label": label, disabled: V.busy ? true : null });
+      s.setAttribute(key, "");
+      const all = opts.slice();
+      if (cur && !all.some((o) => o[0] === cur)) all.push([cur, cur]);
+      all.forEach((o) => s.append(el("option", { value: o[0], text: o[1], selected: o[0] === cur ? true : null })));
+      s.value = cur;
+      s.addEventListener("change", () => { onChg(s.value); paint(); });
+      return s;
+    };
+    const fpSel = makeSel(t("adr.vless.fp"), curFp, fps.map((v) => [v, fpLabel(v)]), "data-adr-vless-fp", (v) => { V.fp = v; });
+    fpSel.title = t("adr.vless.fpH");
+    const alpnSel = makeSel(t("adr.vless.alpn"), curAlpn, alpns.map((v) => [v, v]), "data-adr-vless-alpn", (v) => { V.alpn = v; });
+    alpnSel.title = t("adr.vless.alpnH");
+    const dirty = curFp !== String(V.doc.fp || "chrome") || curAlpn !== String(V.doc.alpn || "http/1.1");
+    const rnd = arr(V.doc.fp_random).length ? arr(V.doc.fp_random).map(String) : VLESS_FP_RND;
+    const fpWarn = rnd.indexOf(curFp) >= 0 ? U.al("warning", "", t("adr.vless.fpRandomW")) : null;
+    if (fpWarn) fpWarn.setAttribute("data-adr-vless-fpwarn", "");
+    const saveBtn = U.btn(t("adr.vless.save"), "primary", () => saveVless(), { disabled: !dirty || V.busy, tip: t("adr.vless.reissueH") });
+    saveBtn.dataset.adrVlessSave = "";
+    return el("section", { class: "gx-card kk-adr-vless", id: "stAdrVless", "aria-label": t("adr.vless.title") },
+      cardHead(t("adr.vless.title")),
+      kvEl([
+        { k: t("adr.vless.fp"), sel: fpSel },
+        { k: t("adr.vless.alpn"), sel: alpnSel },
+      ]),
+      fpWarn,
+      el("div", { class: "kk-adr-acts kk-adr-acts--end" },
+        el("span", { class: "gx-hint", text: t("adr.vless.reissueH") }),
+        saveBtn));
   }
 
   // ── «Выход» ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -574,12 +1106,26 @@
     }
     return out;
   }
-  const cardHead = (title) => el("div", { class: "gx-card__head" }, el("div", { class: "gx-card__tt" }, el("span", { class: "gx-card__title", text: title })));
+  const cardHead = (title, subFull, subShort) => el("div", { class: "gx-card__head" },
+    el("div", { class: "gx-card__tt" },
+      el("span", { class: "gx-card__title", text: title }),
+      subFull ? el("p", { class: "kk-adr-headsub" },
+        el("span", { class: "kk-adr-desc--full", text: subFull }),
+        el("span", { class: "kk-adr-desc--short", text: subShort || subFull })) : null));
+  function protoNoteLine() {
+    const lnk = U.btn(t("adr.protoLink"), "link", () => K.goNav("inbounds", { focus: "vless" }));
+    lnk.setAttribute("data-adr-proto-link", "");
+    return el("div", { class: "kk-adr-proto-note" },
+      K.icon("circle-info", 14),
+      el("span", { class: "kk-adr-desc--full", text: t("adr.protoNote") }),
+      el("span", { class: "kk-adr-desc--short", text: t("adr.protoNoteShort") }),
+      lnk);
+  }
 
   // ── отрисовка ────────────────────────────────────────────────────────────────────────────────────────────────────
   function skeleton() {
     const sk = el("div", { class: "gx-skel" }, [1, 2, 3, 4].map(() => { const r = el("div", { class: "gx-skel__r" }, [1, 2, 3, 4, 5].map(() => el("span", { class: "kk-adr-sk" }))); r.style.setProperty("--cols", "8px 130px minmax(0, 1fr) 100px 60px"); return r; }));
-    return el("section", { class: "gx-card", "aria-busy": "true", "aria-label": t("adr.bAdr") }, cardHead(t("adr.bAdr")), el("span", { class: "kk-adr-sk kk-adr-sk--map" }), sk);
+    return el("section", { class: "gx-card", "aria-busy": "true", "aria-label": t("adr.bAdr") }, cardHead(t("adr.bAdr")), sk);
   }
   function errorCard() {
     return el("section", { class: "gx-card", "aria-label": t("adr.bAdr") }, cardHead(t("adr.bAdr")),
@@ -593,15 +1139,17 @@
     if (phone && S.det && !det) S.det = "";
     if (det) return phoneDetail(det);
     const top = topAlerts();
-    if (one()) {
-      const ip = (rows4().find((r) => !gone(r)) || rows4()[0] || {}).ip || primary() || "—";
-      return top.concat([el("section", { class: "gx-card", id: "stAdr", "aria-label": t("adr.bAdr") }, cardHead(t("adr.bAdr")),
-        el("div", { class: "kk-adr-one" }, el("span", { class: "kk-adr-one__k", text: t("adr.one") }), el("span", { class: "kk-adr-one__v", text: ip })),
-        why("circle-info", t("adr.oneH")))]);
-    }
-    const adr = phone ? el("section", { class: "kk-adr-ph", id: "stAdr", "aria-label": t("adr.bAdr") }, mapBlock(), phoneList(), footBlock())
-      : el("section", { class: "gx-card", id: "stAdr", "aria-label": t("adr.bAdr") }, cardHead(t("adr.bAdr")), mapBlock(), listBlock(), footBlock());
-    const side = [], gb = giveBlock();
+    const oneHint = one() ? why("circle-info", t("adr.oneH")) : null;
+    const adr = phone
+      ? el("section", { class: "kk-adr-ph", id: "stAdr", "aria-label": t("adr.bAdr") }, phoneList(), oneHint, protoNoteLine(), footBlock())
+      : el("section", { class: "gx-card", id: "stAdr", "aria-label": t("adr.bAdr") },
+          cardHead(t("adr.bAdr"), t("adr.subFull"), t("adr.subShort")),
+          toolbarBlock(),
+          listBlock(),
+          oneHint,
+          protoNoteLine(),
+          footBlock());
+    const side = [], gb = one() ? null : giveBlock();
     if (gb) side.push(gb);
     if (rows4().filter((r) => !gone(r)).length >= 2) side.push(outBlock());
     return top.concat([el("div", { class: "kk-adr" }, adr, side.length ? el("div", { class: "kk-adr__side" }, side) : null)]);
@@ -628,7 +1176,7 @@
   function focusKey() {
     const a = document.activeElement;
     if (!a || !S.host || !S.host.contains(a)) return null;
-    for (const k of ["adrRow", "adrCol", "adrIn", "adrOut", "adrMode", "adrV6", "adrSel", "adrCheck", "adrReset", "adrSpread"]) if (a.dataset && a.dataset[k] !== undefined) return [k, a.dataset[k]];
+    for (const k of ["adrRow", "adrCol", "adrIn", "adrOut", "adrFilter", "adrModeSel", "adrColsBtn", "adrColOpt", "adrSwListen", "adrSwGive", "adrSwOut", "adrMode", "adrV6", "adrSel", "adrCheck", "adrReset", "adrSpread", "adrProtoLink", "adrVlessFp", "adrVlessAlpn", "adrVlessSave"]) if (a.dataset && a.dataset[k] !== undefined) return [k, a.dataset[k]];
     return null;
   }
   function paint() {
@@ -899,6 +1447,9 @@
   // «Приём» (3.3.7.17): роль адреса — PUT …/role {ip, role}; «Не принимать» адреса из выдачи — окно с «Оставить в резерве»
   function setIn(r, code) {
     const it = gi(r), ip = r.ip, n = r.n, was = inCode(r), wasRole = Object.prototype.hasOwnProperty.call(ROLE, was) ? ROLE[was] : "";
+    const hadEgress = code === "off" && egressOn(r);
+    const famRows = isV6(ip) ? rows6() : rows4();
+    const hasSameFamFallback = code === "off" && famRows.some((x) => x.ip !== ip && !gone(x) && inCode(x) !== "off" && egressOn(x));
     const o = { call: K.API.addresses.role, body: { ip, role: ROLE[code] }, title: t(code === "off" ? "adr.dlg.off" : code === "reserve" ? "adr.dlg.reserve" : "adr.dlg.give2", { ip }),
       btn: code === "off" ? t("adr.btn.off") : t("adr.seg." + code), danger: code === "off", tone: code === "off" ? "warning" : "accent", icon: code === "off" ? "triangle-exclamation" : "arrow-rotate-right",
       noTitle: t(code === "off" ? "adr.dlg.no" : "adr.dlg.noAny", { ip }), back: code === "off" ? BACK_IN() : wasRole ? backWas("role " + ip + " " + wasRole, t("adr.seg." + was)) : null,
@@ -912,7 +1463,23 @@
     if (code === "off" && inCode(r) === "accept_give" && !hostRow(r))
       o.alt = Object.assign({}, o, { body: { ip, role: "reserve" }, btn: t("adr.btn.reserve"), title: t("adr.dlg.reserve", { ip }), noTitle: t("adr.dlg.noAny"),
         danger: false, tone: "accent", icon: "arrow-rotate-right", back: backWas("role " + ip + " give", t("adr.seg.accept_give")) });
-    return change(o);
+    return change(o).then((ok) => {
+      if (ok) {
+        if (code === "off") {
+          S.egressOff[ip] = true;
+          if (!isV6(ip) && hadEgress && !hasSameFamFallback && K.API && K.API.addresses && typeof K.API.addresses.out === "function") {
+            K.API.addresses.out({ ip, on: false, ver: S.doc && S.doc.ver }).then(() => reload(false)).catch(() => {});
+          }
+          if (hadEgress && !hasSameFamFallback) {
+            K.toast(t("adr.guard.egressClearedT", { ip }), t("adr.guard.egressClearedD", { ip, fam: isV6(ip) ? "IPv6" : "IPv4" }), "warning");
+          }
+          paint();
+        } else {
+          delete S.egressOff[ip];
+        }
+      }
+      return ok;
+    });
   }
   // «Как раздавать» и «Строки IPv6» сервера — PUT …/give {mode} | {v6}
   function setMode(m) {
@@ -934,6 +1501,57 @@
     return change({ call: K.API.addresses.give, body: { v6: v }, title: t("adr.dlg.v6", { x: label }), btn: t("adr.btn.go"), tone: "accent", icon: "arrow-rotate-right",
       back: wl ? backWas("give --v6 " + was, t(wl)) : null,
       items: (ch, conf) => { const k = subsMove(ch); return k && !conf.length ? [["qr-code", K.tn("adr.chg.subs", k)]] : []; } });
+  }
+  // Ш9 «Убирать замолчавшие адреса» — строго отдельным телом {drop_dark: bool, ver} (api.py:1099 отвергает смешивание с mode/v6/ip6/rotate)
+  function setDropDark(nextOn) {
+    const on = !!nextOn;
+    return change({
+      call: K.API.addresses.give,
+      body: { drop_dark: on },
+      title: t(on ? "adr.dlg.dropDarkOn" : "adr.dlg.dropDarkOff"),
+      btn: t(on ? "adr.btn.dropDarkOn" : "adr.btn.dropDarkOff"),
+      tone: on ? "accent" : "warning",
+      icon: "arrow-rotate-right",
+      noTitle: t("adr.dlg.noAny"),
+      back: backWas("give --drop-dark " + (on ? "off" : "on"), t(on ? "adr.rot.off" : "adr.btn.dropDarkOn")),
+      items: (ch, conf) => { const k = subsMove(ch); return k && !conf.length ? [["qr-code", K.tn("adr.chg.subs", k)]] : []; },
+    });
+  }
+  // Ш10 «Смена адреса подписки» — {rotate: 1..90 | null, ver}; при выключении активной ротации 409 confirm → повтор с yes: true
+  function setRotate(nextDays, undo) {
+    const was = rotateDays();
+    const val = typeof nextDays === "number" && isFinite(nextDays) && nextDays >= 1 && nextDays <= 90 ? Math.floor(nextDays) : null;
+    const wasArg = was === null ? "off" : String(was);
+    const wasLbl = was === null ? t("adr.rot.off") : t("adr.rot.every", { n: was });
+    return change({
+      call: K.API.addresses.give,
+      body: { rotate: val },
+      title: val === null ? t("adr.dlg.rotOff") : t("adr.dlg.rotOn", { n: val }),
+      btn: val === null ? t("adr.btn.rotOff") : t("adr.btn.go"),
+      tone: val === null ? "warning" : "accent",
+      icon: "arrow-rotate-right",
+      noTitle: t("adr.dlg.noAny"),
+      undo,
+      back: backWas("give --rotate " + wasArg, wasLbl),
+      items: (ch, conf) => { const k = subsMove(ch); return k && !conf.length ? [["qr-code", K.tn("adr.chg.subs", k)]] : []; },
+    });
+  }
+  // Ш9 «Вернуть» замолчавший адрес в выдачу — PUT /api/gw/addresses/back {ip, yes?, ver} (?dry=1 поддерживается)
+  function restoreDark(r) {
+    if (!r || !r.ip) return Promise.resolve(false);
+    const backFn = (K.API && K.API.addresses && K.API.addresses.back)
+      || (K.api && K.api.addresses && K.api.addresses.back)
+      || ((body, dry) => K.req("PUT", "/api/gw/addresses/back" + (dry ? "?dry=1" : ""), body));
+    return change({
+      call: backFn,
+      body: { ip: r.ip },
+      title: t("adr.dlg.backDark", { ip: r.ip }),
+      btn: t("adr.backDark"),
+      tone: "accent",
+      icon: "arrow-rotate-right",
+      noTitle: t("adr.dlg.noAny"),
+      items: (ch, conf) => { const k = subsMove(ch); return k && !conf.length ? [["qr-code", K.tn("adr.chg.subs", k)]] : []; },
+    });
   }
   function setGive(ip6, shown) {
     const on = !!ip6;
@@ -983,9 +1601,11 @@
     reload(false);
   }
   function leave() {
+    closeColsPop(false);
     if (S.unsub) { S.unsub(); S.unsub = null; }
     if (fitRO) { fitRO.disconnect(); fitRO = null; }
     S.host = null; S.det = ""; S.open = ""; S.seq++; S.busy = false;
+    S.vless.seq++; S.vless.busy = false;
   }
   K.part("addresses", {
     build, leave,
@@ -997,6 +1617,23 @@
     prefetch: () => { if (S.doc || S.asked) return; S.asked = true; reload(false); },
     pure: { net64, pfxOf, shortIps, v6groups, v6str, schPick,
       // 3.3.7.17: решения «Приёма» и «Выдачи» над данным ответом GET — для проверок в node (S.doc на время вызова)
-      withDoc: (d, f) => { const was = S.doc; S.doc = d; try { return f({ inModel, giveLane, lanes, barsOf, usersShort, giveBlock, mapBlock, detBlock, barsEl }); } finally { S.doc = was; } } },
+      withDoc: (d, f, vless) => {
+        const was = S.doc, wasV = Object.assign({}, S.vless);
+        const restore = () => { S.doc = was; Object.assign(S.vless, wasV); };
+        S.doc = d;
+        if (vless !== undefined) {
+          S.vless.doc = vless;
+          S.vless.fp = isObj(vless) ? String(vless.fp || "chrome") : "";
+          S.vless.alpn = isObj(vless) ? String(vless.alpn || "http/1.1") : "";
+          S.vless.absent = !vless;
+          S.vless.busy = false;
+        }
+        try {
+          const res = f({ inModel, giveLane, lanes, barsOf, usersShort, giveBlock, mapBlock, detBlock, barsEl, subPreviewBlock, v6EntryHintBlock, vlessTlsCard, loadVless, saveVless, egressOn, listenGuard, giveGuard, egressGuard, toolbarBlock, listBlock, dropDarkOn, rotateDays, isRowDark, setDropDark, setRotate, restoreDark, S });
+          if (res && typeof res.then === "function") return res.then((v) => { restore(); return v; }, (e) => { restore(); throw e; });
+          restore();
+          return res;
+        } catch (e) { restore(); throw e; }
+      } },
   });
 })();

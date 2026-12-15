@@ -104,10 +104,12 @@ class BotPushTest(S1PushCase):
                self.event("ip6_prefix_changed", t, "Префикс IPv6 сменился: 2001:db8:1::/64 → 2001:db8:2::/64")]
         self.live(evs)
         self.tick()
-        want = "🛡 <b>Шлюз</b>\n" + "\n".join("%s %s" % (monitor.GW_ICONS[e["kind"]], monitor.h(monitor.event_text(e)))
-                                             for e in evs)
+        want = (monitor.gw_message([monitor.gw_line(e) for e in evs]))
         self.assertEqual(self.gw_texts(), [want])
-        self.assertTrue(want.startswith("🛡 <b>Шлюз</b>\n↩️ ") and "\n❗ " in want and "\n🌐 " in want)
+        lines = want.split("\n")
+        self.assertTrue(lines[0].startswith("❗ <b>") and "(+2)</b>" in lines[0], lines[0])
+        self.assertEqual(lines[1], "🛡 <b>Шлюз</b>")
+        self.assertTrue(lines[2].startswith("↩️ ") and lines[3].startswith("❗ ") and lines[4].startswith("🌐 "))
         self.assertIn("порт 51820 занят", want)
 
     def test_kinds_short_words_and_no_switch(self):

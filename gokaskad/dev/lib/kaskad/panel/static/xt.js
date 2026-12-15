@@ -279,7 +279,7 @@
     // свёрнут, спрятан или строк нет — null
     ccWidth: function (t, k) {
       if (XT.ccOn(t, k)) { return null; }
-      var c = Array.prototype.filter.call(t.querySelectorAll(".gx-xt__list .gx-xt__r > [data-ck='" + k + "']"), function (x) { return x.getClientRects().length; })[0];
+      var c = Array.prototype.filter.call(t.querySelectorAll(".gx-xt__list .gx-xt__r > [data-ck='" + k + "'], .gx-xt__list .gx-tbl__r > [data-ck='" + k + "']"), function (x) { return x.getClientRects().length; })[0];
       return c ? c.getBoundingClientRect().width : null;
     },
     ccFit1: function (t) {
@@ -374,7 +374,7 @@
     // o.tip(names) — подсказка «+N» (names — полные имена скрытых плашек, data-full).
     slots: function (t, o) {
       t.__xtSlots = o || {};
-      var first = t.querySelector(".gx-xt__slots") || t.querySelector(".gx-xt__list .gx-xt__g > .gx-xt__r");
+      var first = t.querySelector(".gx-xt__slots") || t.querySelector(".gx-xt__list .gx-xt__g > .gx-xt__r") || t.querySelector(".gx-xt__list > .gx-tbl__r");
       if (!first) { return; }
       first.__xtT = t;
       if (g.ResizeObserver) {

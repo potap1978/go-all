@@ -210,6 +210,16 @@ class UpdateCliTest(RootCase):
         rc, doc = self.run_json("update", "check")
         self.assertEqual((rc, doc["ok"], doc["error"]), (errors.ERROR, False, "нет сети"))
 
+    def test_check_same_file_incomplete_install(self):
+        from kaskad import cli
+        self.runner.on([paths.command(), "--update-check"],
+                       '{"ok":true,"current":"3.4","latest":"3.4","branch":"dev","available":true,"same_file":true}\n')
+        out = io.StringIO()
+        with mock.patch.object(sys, "stdout", out):
+            self.assertEqual(cli.main(["update", "check"]), 0)
+        self.assertIn("не завершена", out.getvalue())
+        self.assertNotIn("файл на ветке другой", out.getvalue())
+
     def test_check_auto_branch_dev_is_said(self):
         """3.2.23: the branch chosen by itself (main → test → dev) and written — in the answer and in the text."""
         self.runner.on([paths.command(), "--update-check"],
@@ -303,6 +313,17 @@ class UpdateMarksTest(UpdateCliTest):
         self.assertTrue(doc["text"].startswith("Updated to v3.3.2 (branch k3). Restarted: bot, monitor."), doc["text"])
         self.assertIn("didn’t get ready", doc["warnings"][0])
         self.assertIn("saved automatically", doc["notes"][0])
+
+    def test_restart_warnings_and_incomplete_rollback(self):
+        self.answer("@K3:update_warn:panel_restart\n@K3:update_warn:monitor_restart\n"
+                    "@K3:update_done:3.4:dev\n@K3:update_restarted:bot\n", new="3.4")
+        rc, doc = self.run_json("update", "run")
+        self.assertEqual((rc, doc["partial"], len(doc["warnings"])), (0, True, 2))
+        for unit, warning in zip(("kaskad-panel", "kaskad-monitor"), doc["warnings"]):
+            self.assertIn(unit, warning)
+        self.answer("[ERROR] Rollback failed.\n@K3:update_error:rollback_failed\n")
+        rc, doc = self.run_json("update", "run")
+        self.assertEqual((rc, doc["data"]["reason"]), (errors.ERROR, "rollback_failed"))
 
     def test_latest_nothing_rollback_fetch_error(self):
         self.answer("Some words\n@K3:update_latest:3.2.22:test\n")

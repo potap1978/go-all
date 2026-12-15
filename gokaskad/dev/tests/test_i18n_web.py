@@ -92,6 +92,16 @@ class DictionaryPairsTest(unittest.TestCase):
             self.assertEqual(sorted(set(a) - set(b)), [], "нет в %s" % en)
             self.assertEqual(sorted(set(b) - set(a)), [], "лишние в %s" % en)
 
+    def test_brief_descriptions_keep_placeholders(self):
+        for pair in PAIRS:
+            for filename in pair:
+                words = dictionary(filename)
+                for k, brief in words.items():
+                    if k.endswith(".brief"):
+                        full = words[k[:-len(".brief")]]
+                        self.assertEqual(holes(full), holes(brief), (filename, k))
+                        self.assertLess(len(brief), len(full), (filename, k))
+
     def test_same_placeholders(self):
         bad = []
         for ru, en in PAIRS:

@@ -355,15 +355,18 @@ def exits_verdict(exits_doc, groups_doc):
     for e in sorted(rows, key=lambda x: (x.get("index") or 0)):
         label = "#%s %s" % (e.get("index", "?"), e.get("country") or e.get("name_short") or "")
         rtt = e.get("rtt_ms")
-        rtt_s = ("%d ms" % round(rtt)) if isinstance(rtt, (int, float)) and not isinstance(rtt, bool) else "no RTT"
+        source = {"http": "HTTP", "tcp": "TCP", "route": "path"}.get(e.get("rtt_kind"), "RTT")
+        rtt_s = ("%s %d ms" % (source, round(rtt))) if isinstance(rtt, (int, float)) and not isinstance(rtt, bool) else "no RTT"
+        if source == "TCP" and isinstance(e.get("http_ms"), (int, float)):
+            rtt_s += ", HTTP %d ms" % round(e["http_ms"])
         st = e.get("state") or "?"
         desc = "%s, %s, group %s/%s, %s" % (st, rtt_s, e.get("group") or "-", e.get("tier") or "-", e.get("kind") or "")
         if e.get("enabled") is False:
             out.append(check("exits.exit.%s" % e.get("id"), "Exits", "Exit " + label.strip(), PASS,
                              "off for the gateway; " + desc))
         elif st == "alive" and e.get("usable", True) is not False:
-            status = PASS if rtt_s != "no RTT" else WARN
-            out.append(check("exits.exit.%s" % e.get("id"), "Exits", "Exit " + label.strip(), status, desc))
+            # A missing TCP sample is not a failed route check (e.g. UDP or an idle exit).
+            out.append(check("exits.exit.%s" % e.get("id"), "Exits", "Exit " + label.strip(), PASS, desc))
         else:
             out.append(check("exits.exit.%s" % e.get("id"), "Exits", "Exit " + label.strip(), WARN,
                              desc + ("; " + str(e.get("text"))[:120] if e.get("text") else "")))

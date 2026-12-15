@@ -68,9 +68,11 @@ class ValidateTest(unittest.TestCase):
         self.assertIn("такого нет", str(e))
 
     def test_the_name_of_a_row_is_the_next_release(self):
-        e = self.refused({"rows": [{"kind": "vless", "addr": "main", "name": "{user} VLESS"}]})
-        self.assertEqual(e.data["reason"], "name")
-        self.assertIn("пока не поддерживается", str(e))                               # REV-release-3316 П-1
+        # Сн6 (V=2): sanitized custom row name is now supported and upgrades recipe to v=2
+        got = subrecipe.validate({"rows": [{"kind": "vless", "addr": "main", "name": "{user} VLESS"}]}, "user")
+        self.assertEqual((got["v"], got["rows"][0]["name"]), (2, "{user} VLESS"))
+        e = self.refused({"rows": [{"kind": "vless", "addr": "main", "name": "a|b"}]})
+        self.assertEqual(e.data["reason"], "name_char")
 
     def test_unknown_fields_kinds_versions_and_sizes(self):
         self.assertEqual(self.refused({"rows": [{"kind": "vless", "port": 1}]}).data["reason"], "next")
@@ -79,7 +81,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(self.refused({"rows": ["vless"]}).data["reason"], "type")
         self.assertEqual(self.refused({"rows": "vless"}).data["reason"], "type")
         self.assertEqual(self.refused({"rows": [{"kind": "vless"}], "addr": "a2"}, field="sub").data["reason"], "next")
-        self.assertEqual(self.refused(recipe("vless", v=2), field="sub").data["reason"], "version")
+        self.assertEqual(self.refused(recipe("vless", v=3), field="sub").data["reason"], "version")
         self.assertEqual(self.refused(recipe("vless", v=True), field="sub").data["reason"], "version")
         self.assertEqual(self.refused({"rows": [{"kind": "vless"}] * 13}).data["reason"], "max")
         self.assertEqual(self.refused("vless", field="sub").data["reason"], "type")
@@ -87,13 +89,12 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(self.refused({}, field="sub").data["reason"], "empty")
 
     def test_a_group_and_a_device_have_no_own_recipe(self):
-        """Сн7: only {"tpl"} there — an own recipe, a title alone or {"own": …} — refused «пока не поддерживается»."""
+        """Сн7 (V=2): ugroup and device now allow own recipes; invalid levels like server still raise ValueError."""
         for level in ("ugroup", "device"):
             for rec in (recipe("vless"), {"title": "Телефон"}, {"own": recipe("vless")}):
                 with self.subTest(level=level, rec=rec):
-                    e = self.refused(rec, level=level, field="sub")
-                    self.assertEqual(e.data["reason"], "level")
-                    self.assertIn("пока не поддерживается", str(e))
+                    got = subrecipe.validate(rec, level=level)
+                    self.assertEqual(got["v"], 2)
         with self.assertRaises(ValueError):
             subrecipe.validate(recipe("vless"), "server")
 
@@ -179,17 +180,16 @@ class ChainTest(unittest.TestCase):
                          ("tpl", ["awg3"], ["device"]))
 
     def test_an_own_recipe_of_a_device_or_a_group_of_a_later_version_does_not_act(self):
-        """state with an own recipe of a device → the recipe of the user acts (§4 Ф9 «Тесты»)."""
+        """Сн7 (V=2): device own recipe overrides user; group own recipe acts when user and device have none."""
         self.cfg(model.find_user(self.st, self.a), {"tpl": self.t1["id"]})
         self.cfg(self.dev(self.da), {"own": recipe("awg1")})
         got = subrecipe.effective(self.st, self.dev(self.da))
-        self.assertEqual((got["src"], got["read"]["rows"]), ("tpl", ["hy2", "vless"]))
-        self.assertEqual(got["skipped"], [{"level": "device", "id": self.da, "why": "next_version"}])
+        self.assertEqual((got["src"], got["read"]["rows"], got["from"][0]["level"]), ("own", ["awg1"], "device"))
+        del self.dev(self.da)["cfg"]
         del model.find_user(self.st, self.a)["cfg"]
         self.cfg(self.st["gateway"]["ugroups"]["items"][0], {"own": recipe("awg1")})
         got = subrecipe.effective(self.st, self.dev(self.da))
-        self.assertEqual(got["src"], "default")
-        self.assertEqual([s["level"] for s in got["skipped"]], ["device", "ugroup"])
+        self.assertEqual((got["src"], got["read"]["rows"], got["from"][0]["level"]), ("own", ["awg1"], "ugroup"))
 
     def card(self, did):
         return cfg.effective(self.st, "device", self.dev(did))["sub"]

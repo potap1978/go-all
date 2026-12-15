@@ -515,6 +515,24 @@ class PartUTest(NodesWebCase):
         self.assertEqual(n["state"], "ready")
         return n
 
+    def test_ip_check_needs_consent_and_uses_managed_target_only(self):
+        n = self.ready()
+        path = "/api/gw/nodes/%s/ip-check" % n["id"]
+        with mock.patch.object(pnodes.iwtsy, "check", return_value={"verdict": "closed"}) as check:
+            for invalid in ({}, {"consent": False}, {"consent": 1}, {"consent": True, "host": "example.org"},
+                            {"consent": True, "port": 80}):
+                self.post(path, invalid, 400)
+            with mock.patch.object(pnodes.manage, "managed", return_value=False):
+                self.post(path, {"consent": True}, 409)
+            check.assert_not_called()
+            store.update_node(n["id"], state="leg_down")
+            doc = self.post(path, {"consent": True})
+            self.assertEqual(doc["result"], {"verdict": "closed"})
+            self.assertIn("live", doc)
+            check.assert_called_once_with(n["addr4"], n["port"], consent=True, node_id=(n["id"], n["iid"]))
+            check.side_effect = lambda *a, **kw: store.update_node(n["id"], addr4=self.V4B)
+            self.post(path, {"consent": True}, 409)
+
     def test_caps_add_and_delete_an_exit(self):
         n = self.ready(extra_addrs=[self.V4B])
         u = "/api/gw/nodes/%s" % n["id"]
@@ -696,7 +714,8 @@ class PartTest(unittest.TestCase):
                           "panel", "static")
 
     def test_the_part_registers(self):
-        app = open(os.path.join(self.STATIC, "app.js"), encoding="utf-8").read()
+        with open(os.path.join(self.STATIC, "app.js"), encoding="utf-8") as f:
+            app = f.read()
         rule = re.search(r"function part\(name, def\) \{\n\s*if \((.*)\) \{", app)
         self.assertIsNotNone(rule)
         self.assertIn('typeof def.build !== "function"', rule.group(1))
@@ -715,7 +734,8 @@ console.log(JSON.stringify(got));
     def test_all_exits_show_a_node_as_one_row(self):
         """W4 урезанный: «Все выходы» — выходы ноды одной строкой (XT group с её выходами внутри); сводка «работают N из
         M» — по состоянию выходов (exRowSt, как счётчики раздела), своего здоровья у ноды нет."""
-        app = open(os.path.join(self.STATIC, "app.js"), encoding="utf-8").read()
+        with open(os.path.join(self.STATIC, "app.js"), encoding="utf-8") as f:
+            app = f.read()
         table = app[app.index("  function exitsTable(rows, starting, held, q) {"):app.index("    list.append(XT().cols(groups));")]
         # NODE-W5: нода — дерево (группа gx-xt--tree): её выходы — обычные строки выходов с узлом дерева, последний — углом
         self.assertIn('XT().group(exNodeXRow(r.node, xs, null, q), xs.map((x, i) => one(x, i === xs.length - 1 ? "end" : "mid"))', table)
@@ -820,7 +840,7 @@ const API = { nodes: { del: async () => { said.push(["request"]); return { purgi
     def test_node_plaque_says_the_reason_once(self):
         """Н-76: the word of the state is in the row; the plaque of the expanded row says the reason, not the word again
         («отказ, на ноде ничего не менялось» twice); a node being removed says the rollback goes (Н-77)."""
-        src = self.app_parts("ND_PURGE", "ND_DELETING", "ndDeleting", "ndLabelable", "ndWord", "ndWhy", "ndCodeShown", "ndSub")
+        src = self.app_parts("ND_PURGE", "ND_DELETING", "ndDeleting", "ndLabelable", "ndWord", "ndWhy", "ndCodeShown", "arr", "ND_COMPAT_HEALED", "ndCanProbe", "ndSub")
         out = self.js(r"""
 const t = (k) => k;
 const U = new Proxy({}, { get: (_o, name) => (...args) => ({ u: name, args }) });

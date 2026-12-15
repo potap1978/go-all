@@ -51,6 +51,7 @@ def _sig(state):
 class HostWatch(object):
     def __init__(self, app, send, line):
         self.app = app
+        self.replace_alert = None
         self.send = send        # text -> bool (Telegram took it)
         self.line = line        # event -> the line of the message (monitor.gw_line: the icon by the level)
         self.errors = {}        # file -> the error said last (one line of the journal per change, REV-ns-a6 С-1)
@@ -116,7 +117,7 @@ class HostWatch(object):
         self._file("host_health", self._health, state, now)
         for e in events:                              # written or not: the alert is not lost (REV-ns-a6 С-1)
             a = e.get("args") if isinstance(e.get("args"), dict) else {}
-            if a.get("push") is True:                 # hostmon decided (the switch, the alarm, host_level — §2.1)
+            if a.get("push") is True and not (self.replace_alert and self.replace_alert(e)):                 # hostmon decided (the switch, the alarm, host_level — §2.1)
                 self.unsent.append((now, self.line(e)))
         self._flush(now)
         return True

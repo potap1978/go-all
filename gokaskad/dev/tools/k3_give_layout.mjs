@@ -78,6 +78,11 @@ const PROBE = `(() => {
   }
   const chips = [...gs.querySelectorAll('.gs-sel .gs-chips')];
   out.selSeen = chips.length ? chips.every((e) => inView(e)) : null;
+  const modes = [...gs.querySelectorAll('.gs-sel [data-gk^="amode:"]')];
+  out.addrVisible = modes.filter((e) => {
+    const b = e.getBoundingClientRect();
+    return inView(e) && e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+  }).map((e) => e.getAttribute('data-gk'));
   const wb = gs.querySelector('[data-gk="qrwhole"]');
   out.whole = !!wb && !wb.hidden && !wb.hasAttribute('data-off') && inView(wb);
   const l = gs.querySelector('.gs-col--l'), r = gs.querySelector('.gs-col--r');

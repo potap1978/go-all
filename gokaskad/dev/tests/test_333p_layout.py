@@ -54,7 +54,10 @@ class HeaderTest(unittest.TestCase):
         self.assertEqual(rule(css, ".gx-head__title")["flex"], "0 1 auto")
         self.assertEqual(rule(css, ".gx-head__title")["min-width"], "0")
         self.assertEqual(rule(css, ".gx-crumb")["min-width"], "0")
-        host = rule(css, ".gx-crumb > span:first-child")
+        # The country button precedes the address. Only the address should shrink before headFit hides it.
+        host = rule(css, ".gx-crumb > #crumbHost")
+        self.assertEqual(host["flex"], "0 1 auto")
+        self.assertNotIn(".gx-crumb > span:first-child", css)
         self.assertEqual((host["min-width"], host["overflow"], host["text-overflow"]), ("0", "hidden", "ellipsis"))
 
     def test_the_tooltip_holds_the_whole_address(self):
@@ -116,8 +119,8 @@ class ForwardsTableTest(unittest.TestCase):
         """R-333 №2: the head and the rows are subgrids of one grid; the actions column has a fixed width (in the head
         it is empty — max-content gave it 0 px there and «Delete» in the rows)."""
         js, css = read("app.js"), read("components.css")
-        self.assertIn('minmax(140px,1fr) 132px", minW: "600px", cardsMq: MID_MQ, compact: [[0, 1, 2], [3, 4]]', js)
-        self.assertNotIn('max-content", minW: "600px"', js)
+        self.assertIn('minmax(140px,1fr) 268px", minW: "720px", cardsMq: MID_MQ, compact: [[0, 1, 2], [3, 4]]', js)
+        self.assertNotIn('max-content", minW: "720px"', js)
         self.assertEqual(rule(css, ".gx-tbl__g")["grid-template-columns"], "var(--cols)")
         self.assertEqual(rule(css, ".gx-tbl__g")["min-width"], "var(--minw, 0)")
         hr = rule(css, ".gx-tbl__h, .gx-tbl__r")
@@ -184,7 +187,12 @@ class SchemeTest(unittest.TestCase):
         self.assertIn("scheduleEdges();                                     // LV6: выбранная линия", js)
         self.assertIn("join('\\u00a0· ')", js)
         self.assertIn("if (moved) scheduleEdges();", js)
-        self.assertIn("setTimeout(run, 150);", js)          # no frame in a hidden window — the labels still move
+        # The fallback still runs after 150 ms in a hidden window. Whichever fires first cancels the other.
+        self.assertIn("S.raf = requestAnimationFrame(run);", js)
+        self.assertIn("later('edges', 150, run);", js)
+        self.assertIn("S.timers[name] = setTimeout(function () { if (S) { delete S.timers[name]; fn(); } }, ms);", js)
+        self.assertIn("clearTimeout(S.timers.edges);", js)
+        self.assertIn("cancelAnimationFrame(S.raf);", js)
         css = read("graph.css")
         self.assertIn(".kg-elab.is-2l, .kg-elab.is-3l { width: max-content;", css)
         self.assertIn(".kg-elab__w { white-space: nowrap; }", css)               # «кбит/с» never breaks
@@ -362,6 +370,17 @@ toast("ok", "", "success"); run(3300); console.log(host.kids.length);    // a sh
 toast("x", "y".repeat(2000), "warning"); run(20100); console.log(host.kids.length);   // never past 20 s
 """)
         self.assertEqual(out, ["1", "0", "0", "0"])
+
+    def test_tap_does_not_keep_a_toast_above_the_next_action(self):
+        out = self.run_toast(r"""
+window.matchMedia = () => ({matches: false});
+toast("copied"); host.kids[0].fire("mouseenter"); run(3300); console.log(host.kids.length);
+window.matchMedia = () => ({matches: true});
+toast("copied"); host.kids[0].fire("mouseenter", {sourceCapabilities: {firesTouchEvents:true}});
+run(3300); console.log(host.kids.length);
+toast("copied"); host.kids[0].fire("focusin"); run(3300); console.log(host.kids.length);
+""")
+        self.assertEqual(out, ["0", "0", "1"])
 
     def test_hover_holds_and_an_old_toast_leaves_the_new_timer(self):
         out = self.run_toast(r"""

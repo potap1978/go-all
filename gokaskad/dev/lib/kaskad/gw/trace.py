@@ -15,12 +15,12 @@ The decision repeats the data path of the gateway (kaskad.gw.net «gw_pre», kas
               found by the LONGEST suffix among block / force / direct (dnsmasq's rule; the groups are minimal,
               so a name is in one group only), the category by an index of ``rules.apply.categories()``
     route     the mark of the device (``exits.target``: device -> person -> default; pool, exit, direct, block;
-              dead exits -> the fail policy). A block mark stays a block: «Россия напрямую» never opens it
-    ru        the applied profile ru_direct (lists stored) and a mark that is not block: a force domain stays on
-              the route (gw_force) — even on a Russian address; a direct domain goes directly (gw_ru_dns);
+              dead exits -> the fail policy). Only an explicit block also closes the Russian route.
+    ru        the applied profile ru_direct and no explicit block: a force domain stays on
+              the route (gw_force) — even on a Russian address; a direct domain follows ru_target (gw_ru_dns);
               otherwise the address (given, or the domain's addresses from the node's resolver, in a thread with
               a timeout, cached) in the networks of Russia (ru4.txt of the store, binary search, cached per
-              version of the lists) goes directly — only while those networks are loaded into the table
+              version of the lists) follows ru_target — only while those networks are loaded into the table
               (``rules.ops._table_status``: the state of the last load, no ``nft`` call)
     exit      what the route gives now: the exit (by the watchdog's liveness), the balancer of the VLESS exits
 
@@ -345,7 +345,7 @@ FILTER = "filter"
 
 
 def chain(user=None, device=None, inbound=None, profile="all_exit", category="rest", via=None, target=None,
-          exit_id=None, balancer=False, exits=()):
+          exit_id=None, balancer=False, exits=(), ru_group=None):
     """The ids of ONE path on the scheme (module doc): {"nodes", "edges", "rows"}. ``category`` — what decided it
     (ads | torrent: the filter of the node; ru: «Россия напрямую»; rest: the route; off: nothing goes), ``via`` — the
     route, ``target`` — where it goes now (``via``, or the fail policy's direct | block), ``exit_id`` — the exit now
@@ -380,9 +380,19 @@ def chain(user=None, device=None, inbound=None, profile="all_exit", category="re
     n(rules)
     if category == "ru":
         rows[rules] = "ru"
-        e("cat:%s:ru" % (profile or "all_exit"))
-        # T-q Н-trace: a Russian exit (``exit:<id>``) or the last step «блок» of the Russian group, else the node
-        n(target if target == "block" or str(target or "").startswith("exit:") else "direct")
+        if ru_group:
+            # Domestic exits are rows of the group. Its last block ends there too.
+            rug = "rug:" + ru_group
+            e("rulink:" + ru_group)
+            n(rug)
+            if exit_id:
+                rows[rug] = exit_id
+            elif target == "direct":
+                e("rudirect:" + ru_group)
+                n("direct")
+        else:
+            e("cat:%s:ru" % (profile or "all_exit"))
+            n(target or "direct")
         return {"nodes": nodes, "edges": edges, "rows": rows, "alts": alts}
     rows[rules] = "rest"
     via = via or "pool"
@@ -391,9 +401,17 @@ def chain(user=None, device=None, inbound=None, profile="all_exit", category="re
         e("fail:%s:%s:%s" % (profile or "all_exit", via, target))
         n(target)
         return {"nodes": nodes, "edges": edges, "rows": rows, "alts": alts}
-    e("route:%s:%s" % (profile or "all_exit", via))
-    n(via)
-    if via == "pool":
+    # A failed explicit exit may have been replaced by another exit of its group.
+    dest = target if via.startswith("exit:") and target.startswith("exit:") else via
+    e("route:%s:%s" % (profile or "all_exit", dest))
+    if via == model.ALL_RU_GROUP and ru_group:
+        rug = "rug:" + ru_group
+        n(rug)
+        if exit_id:
+            rows[rug] = exit_id
+    else:
+        n(dest)
+    if via == "pool" or via.startswith(model.GROUP_VIA):
         if balancer:
             # the group row of the xray exits (its id in the scheme); ``exits`` here is the list, not the module
             if balancer in ("xray", "vless"):
@@ -402,7 +420,7 @@ def chain(user=None, device=None, inbound=None, profile="all_exit", category="re
                 if "member:" + x not in alts:
                     alts.append("member:" + x)
         elif exit_id:
-            rows["pool"] = exit_id
+            rows[via] = exit_id
             e("member:" + exit_id)
             n("exit:" + exit_id)
     return {"nodes": nodes, "edges": edges, "rows": rows, "alts": alts}
@@ -461,10 +479,16 @@ def _exit_name(st, eid, pool):
 def _via_text(st, via, pool):
     if via in ("pool", "direct", "block"):
         return tr("gw_trace.via." + via)
-    gid = model.group_of_route({"via": via})
+    if via == model.ALL_RU_GROUP:
+        gid = model.resolve_all_ru_group(st)
+        if not gid:
+            return tr("gw_trace.via.domestic")
+    else:
+        gid = model.group_of_route({"via": via})
     if gid:                                            # stage 1: «group:<gid>» — its shown name (§3.1)
         from . import policy as P
-        return tr("gw_trace.via.group", name=_group_label({"policy": P.load(st)}, gid))
+        return tr("gw_trace.via.domestic_group" if via == model.ALL_RU_GROUP else "gw_trace.via.group",
+                  name=_group_label({"policy": P.load(st)}, gid))
     return tr("gw_trace.via.exit", name=_exit_name(st, model.exit_of({"via": via}), pool))
 
 
@@ -500,6 +524,8 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
     first enabled inbound of the device). Raises KaskadError (USAGE) for a bad target, an unknown device / person,
     an inbound the device has not or that is off."""
     q = parse_target(target) if isinstance(target, str) else target
+    if q["kind"] == "ip" and not _v4(q["value"]):
+        q = parse_target(q["value"])
     who = resolve_who(st, who_ref)
     ctx = context(st) if ctx is None else ctx
     resolver = resolver or resolve
@@ -544,8 +570,8 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
     socks = chosen in XRAY_IN
     xname = _kind_title(chosen) if socks else ""
     kernel = [chosen] if chosen and not socks else []
-    active = True if who["kind"] != "device" else model.device_active(st, dev)
-    from ..rules import apply as rapply
+    active = who["kind"] == "new" or model.device_active(st, dev)
+    from ..rules import apply as rapply, priority
     prof = rapply.profile(st, dev, ctx["ready"])   # рубеж 2 (R2): without the lists or the consent ⚠РФ — all_exit
     applied = prof["applied"]
     route = model.route_of(st, dev)
@@ -579,8 +605,12 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
         who_note.append(tr("gw_trace.who.no_consent" if prof["why"] == "no_consent" else "gw_trace.who.no_lists"))
     step(tr("gw_trace.step.who", who=who_text, profile=ptitle, source=_from_text(prof["from"])), "; ".join(who_note),
          "warn" if (who["kind"] == "device" and not on) else "")
-    if not model.enabled(st):
+    gateway_on = model.enabled(st)
+    if not gateway_on:
         notes.append(tr("gw_trace.note.gw_off"))
+    custom = priority.is_customized(st) or priority.public_doh_on(st)
+    if custom:
+        notes.append(tr("gw_trace.note.priority"))
     # SOCKS5 и VLESS решает xray шлюза (те же списки из файлов, плюс keyword и regexp); входы на ядре — dnsmasq и таблица
     socks_only = xname if socks and who["kind"] == "device" else False
     other_x = [k for k in on if k in XRAY_IN]
@@ -606,10 +636,15 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
             out["origin"] = tr("gw_trace.origin.direct", server=(" (%s)" % srv) if srv else "")
         elif verdict == "block":
             out["origin"] = tr("gw_trace.origin.block")
+        if custom or not gateway_on or (out.get("resolve") or {}).get("ok") is False:
+            # A route prediction does not prove that this domain will open.
+            out["origin"] = ""
         out.setdefault("origin", "")
         target_now = FILTER if category in ("ads", "torrent") else (via_now or route["via"])
+        ru_group = (out["ru"] or {}).get("group") if category == "ru" else route.get("ru_group")
         c = chain(user=uid, device=did, inbound=chosen, profile=prof["profile"], category=category,
-                  via=route["via"], target=target_now, exit_id=exit_id, balancer=balancer, exits=exits_)
+                  via=route["via"], target=target_now, exit_id=exit_id, balancer=balancer, exits=exits_,
+                  ru_group=ru_group)
         hl.update(category=category, via=route["via"], target=target_now, exit=exit_id, balancer=balancer or False,
                   exits=list(exits_), rows=c["rows"], alts=c["alts"])
         for x in c["nodes"]:
@@ -622,13 +657,12 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
         out["highlight"] = hl
         return out
 
-    def ru_way(ru):
+    def ru_way(ru, rt):
         """T-q Н-trace, Q7 (SPEC-groups §9): where «Россия напрямую» of this device really goes — ``exits.ru_target``
         (the kernel and xray take the same): its Russian exit, the last step «блок» of its Russian group -> the result;
         the last step «напрямую» -> its step, None (the node, as ``ru_via`` direct) — the caller ends at the node.
         ``out["ru"]`` — {group, name, step, exit, tier, since, offline, chain} (``_ru_chain``) for the panel, the bot,
         the SSH menu, the CLI and MCP."""
-        rt = exits.ru_target(st, dev, ctx.get("decision")) if dev is not None else None
         if not rt:
             return None
         info = _ru_info(st, dev, rt, ctx)
@@ -646,9 +680,12 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
             r = _exit_row(st, rt["exit"], ctx)
             step(tr("gw_trace.step.ru_exit", group=grp, name=r["name"], state=r["text"]), _ru_note(info), "ok")
             out["exits"], out["exit"] = [r], r
-            res = finish("exit", ru["reason"], tr("gw_trace.sum.ru_exit", name=r["name"]), "ru", "exit:" + rt["exit"])
-            res["origin"] = tr("gw_trace.origin.exit_named", name=r["name"])
-            return res
+            out["origin"] = tr("gw_trace.origin.exit_named", name=r["name"])
+            if not socks and exits.is_xray(r):
+                notes.append(tr("gw_trace.note.vless_ping"))
+                out["icmp"] = False
+            return finish("exit", ru["reason"], tr("gw_trace.sum.ru_exit", name=r["name"]), "ru",
+                          "exit:" + rt["exit"], exit_id=rt["exit"])
         if rt["step"] == "last_block":
             step(tr("gw_trace.step.ru_last_block", group=grp), _ru_note(info), "bad")
             return finish("block", "ru_last_block", tr("gw_trace.sum.ru_last_block", group=grp), "ru", "block")
@@ -666,6 +703,9 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
     # куда маршрут ведёт сейчас — до доменов: заблокированному устройству «напрямую» не обещаем (T-N5 3.2.19, №12:
     # «ya.ru — список «напрямую» … напрямую с адреса сервера» рядом с «Заблокировано: в пуле нет живых выходов»)
     t = _route_now(st, dev, route, ctx, socks_only)
+    # Both the Russian branch and its explanation use the same snapshot as the primary route.
+    rt = exits.ru_target(st, dev, ctx.get("decision"), is_ready=ctx["ready"]) if applied == "ru_direct" else None
+    ru_group = (rt or {}).get("group")
     # домен: в каком он списке (самый длинный суффикс, как у dnsmasq)
     match = None
     if q["kind"] == "domain":
@@ -673,15 +713,21 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
             step(tr("gw_trace.step.no_lists", name=q["value"]), tr("gw_trace.step.no_lists_note"), "warn")
         else:
             match = match_domain(q["value"], ctx["groups"], ctx["cats"])
+            # The gateway's xray cannot use geosite categories without the asset. Its own tracker list
+            # remains active without that file, as in rules.apply.xray_rules.
+            if match and match["group"] == "block" and socks and not domains_ok and not custom \
+                    and not match_domain(q["value"], {"block": rapply.torrent_names(st, ctx["v"])}):
+                notes.append(tr("gw_trace.note.xray_no_lists", inbound=xname))
+                match = None
             out["match"] = match
             if match is None:
                 step(tr("gw_trace.step.not_listed", name=q["value"]), tr("gw_trace.step.not_listed_note"))
             else:
                 note = _match_note(match, applied, domains_ok)
-                if match["group"] == "force" and t.get("group_label") and route["via"] not in ("direct", "block"):
+                if match["group"] == "force" and domains_ok and t["mark"] == "exit" and t.get("group_label") and rt:
                     note = tr("gw_trace.match.note_force_group", group=t["group_label"])
                 if match["group"] != "block" and applied == "ru_direct" and t["mark"] == "block" \
-                        and not (match["group"] == "direct" and _ru_fail_open(route, t)):
+                        and not _ru_fail_open(route, t):
                     note = tr("gw_trace.match.blocked_now", why=t["why"])
                 step(_match_text(q["value"], match), note)
         # ⚠РФ (§5.1; решение координатора 18.10): пометка — по реестру организаций (rfmark.org_of, WhatsApp — exclude), а не
@@ -698,8 +744,6 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
         why = tr("gw_trace.cat.torrent" if torrent else "gw_trace.cat.ads")
         if kernel or who["kind"] != "device":
             notes.append(tr("gw_trace.note.block_doh"))
-        if socks and not (ctx["socks_files"] or {}).get("geosite"):
-            notes.append(tr("gw_trace.note.xray_no_lists", inbound=xname))
         return finish("block", "torrent" if torrent else "ads", tr("gw_trace.sum.blocked", why=why),
                       "torrent" if torrent else "ads", None)
 
@@ -709,52 +753,36 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
         tr("gw_trace.step.fail_direct" if exits.fail_of(st, route, ctx.get("decision")) == "direct"
            else "gw_trace.step.fail_block")              # the route's own policy or its group's (REV-s1-b2 З1)
 
+    # gw_rd and gw_rx can override a fallback block. gw_rx can also override a direct primary route.
+    split = applied == "ru_direct" and (t["mark"] == "exit" or _ru_fail_open(route, t)
+                                        or (t["mark"] == "direct" and bool(ru_group)))
+    ru = _russia(q, match, ctx, socks_only, domains_ok, resolver, out, notes) if split else None
     if t["mark"] == "block":
-        # «Россия напрямую» при запасном блоке (§1.3 отличие 5, §2.3; REV-s1-t4 З2): the exits of the group unfit and
-        # its last step a block — Russian sites go directly, as in nft (gw_ruonly) and xray (the fallback block of T5)
-        if applied == "ru_direct" and _ru_fail_open(route, t):
-            ru = _russia(q, match, ctx, socks_only, domains_ok, resolver, out, notes)
-            if ru["direct"]:
-                node(route["via"])
-                step(rtext, rnote)
-                step(tr("gw_trace.step.now_block", why=_cap(t["why"])), tr("gw_trace.step.now_block_ru_note"), "warn")
-                _exit_dead(t, node)
-                if ru["step"]:
-                    step(ru["step"], ru.get("note", ""))
-                got = ru_way(ru)
-                if got is not None:
-                    return got
-                node("direct")
-                return finish("direct", ru["reason"], _direct_summary(out["server"]), "ru", "direct")
-            if ru["step"]:
-                step(ru["step"], ru.get("note", ""), ru.get("tone", ""))
-        node(route["via"])
         step(rtext, rnote)
         if route["via"] == "block":
             step(tr("gw_trace.step.route_block"), tr("gw_trace.step.route_block_note"), "bad")
             return finish("block", "route_block", tr("gw_trace.sum.route_block"), "rest", "block")
-        step(tr("gw_trace.step.now_block", why=_cap(t["why"])), tr("gw_trace.step.now_block_note"), "bad")
-        _exit_dead(t, node)
-        return finish("block", "fail_block", tr("gw_trace.sum.blocked", why=t["why"]), "rest", "block")
-
-    # «Россия напрямую»
-    if applied == "ru_direct" and t["mark"] != "direct":
-        ru = _russia(q, match, ctx, socks_only, domains_ok, resolver, out, notes)
-        if ru["direct"]:
-            if ru["step"]:
-                step(ru["step"], ru.get("note", ""))
-            got = ru_way(ru)
-            if got is not None:
-                return got
-            node("direct")
-            return finish("direct", ru["reason"], _direct_summary(out["server"]), "ru", "direct")
+        if not split or (rt or {}).get("step") == "last_block":
+            why_block = tr("gw_trace.step.now_block_note")
+        elif (rt or {}).get("step") == "exit":
+            why_block = tr("gw_trace.step.now_block_group", group=_group_label(ctx.get("decision"), ru_group))
+        else:
+            why_block = tr("gw_trace.step.now_block_ru_note")
+        step(tr("gw_trace.step.now_block", why=_cap(t["why"])), why_block, "warn" if ru and ru["direct"] else "bad")
+    if ru:
         if ru["step"]:
             step(ru["step"], ru.get("note", ""), ru.get("tone", ""))
+        if ru["direct"]:
+            got = ru_way(ru, rt)
+            if got is not None:
+                return got
+            return finish("direct", ru["reason"], _direct_summary(out["server"]), "ru", "direct")
+    if t["mark"] == "block":
+        _exit_dead(t, node)
+        return finish("block", "fail_block", tr("gw_trace.sum.blocked", why=t["why"]), "rest", "block")
     step(rtext, rnote)
     if t["mark"] == "direct":
-        node(route["via"])
         if route["via"] == "direct":
-            node("direct")
             return finish("direct", "route_direct", _direct_summary(out["server"]), "rest", "direct")
         step(tr("gw_trace.step.now_direct", why=_cap(t["why"])), tr("gw_trace.step.now_direct_note"), "warn")
         _exit_dead(t, node)
@@ -765,7 +793,12 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
     out["exits"] = rows
     out["exit"] = rows[0] if len(rows) == 1 else None
     ids = list(t.get("exits") or []) or list(t.get("pool_live") or [])
-    if route["via"] != "pool":                          # a route to one exit: that exit is the target itself
+    via_now = None
+    if route["via"] == model.ALL_RU_GROUP:
+        via_now = "rug:" + route["ru_group"]
+        one, bal, cands = (t["exits"][0] if t["exits"] else None), False, ()
+    elif model.exit_of(route) and t["exits"]:
+        via_now = "exit:" + t["exits"][0]
         one, bal, cands = None, False, ()
     elif t["balancer"]:                                 # «xray»: the xray exits; «any»: SOCKS5 — every live exit
         one, bal, cands = None, t["balancer"], ids
@@ -791,6 +824,10 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
         step(tr("gw_trace.step.exit_now", name=r0["name"], state=r0["text"]), t.get("note", ""), "ok")
         summary = tr("gw_trace.sum.exit", name=r0["name"])
         out["origin"] = tr("gw_trace.origin.exit_named", name=r0["name"])
+    elif route["via"] == model.ALL_RU_GROUP or route["via"].startswith(model.GROUP_VIA):
+        group = _group_label(ctx.get("decision"), route.get("ru_group") or model.group_of_route(route))
+        step(tr("gw_trace.step.group_pick", group=group), t.get("note", ""), "ok")
+        summary = tr("gw_trace.via.group", name=group)
     else:
         step(tr("gw_trace.step.pool_pick"), t.get("note", ""), "ok")
         summary = tr("gw_trace.sum.pool")
@@ -798,7 +835,7 @@ def trace(st, who_ref, target, ctx=None, resolver=None, inbound=None):
     if not socks and (t["balancer"] in (exits.XRAY, exits.OLD_XRAY) or (rows and all(exits.is_xray(r) for r in rows))):
         notes.append(tr("gw_trace.note.vless_ping"))   # a note, not a warning: the path works
         out["icmp"] = False
-    return finish("exit", "route", summary, "rest", None, exit_id=one, balancer=bal, exits_=cands)
+    return finish("exit", "route", summary, "rest", via_now, exit_id=one, balancer=bal, exits_=cands)
 
 
 def _rf_mark(name):
@@ -854,7 +891,7 @@ def _direct_summary(server):
 
 
 def _russia(q, match, ctx, socks_only, domains_ok, resolver, out, notes):
-    """«Россия напрямую» for a device whose profile applies it and whose mark is not block: {"direct", "reason",
+    """Whether this target follows the separate Russian route: {"direct", "reason",
     "step", "note", "tone"}. ``socks_only`` — the title of the inbound when xray decides (its files instead of dnsmasq
     and the table: SOCKS5, VLESS), else False."""
     files = ctx["socks_files"] or {}
@@ -870,6 +907,10 @@ def _russia(q, match, ctx, socks_only, domains_ok, resolver, out, notes):
         ips = [q["value"]]
     else:
         ips, err = resolver(q["value"])
+        if ips:
+            ips = [ip for ip in ips if _v4(ip)]
+            if not ips:
+                err = tr("gw_trace.dns.no_v4")
         out["resolve"] = {"ok": bool(ips), "error": err}
         if not ips:
             return {"direct": False, "reason": "no_address", "tone": "warn",
@@ -911,7 +952,7 @@ def _russia(q, match, ctx, socks_only, domains_ok, resolver, out, notes):
 
 def _ru_fail_open(route, t):
     """The block of ``t`` is the last step of the group (its exits unfit), not a block by choice: «Россия напрямую»
-    still goes directly (§1.3 отличие 5, §2.3: ``net.ruonly_of``)."""
+    still follows its own route (§1.3 отличие 5, §2.3: ``net.ruonly_of``)."""
     return route["via"] not in ("direct", "block") and t.get("mark") == "block" and t.get("step") == "last_block"
 
 
@@ -935,8 +976,12 @@ def _route_now(st, dev, route, ctx, socks_only):
                 "why": tr("gw_trace.why.exit_dead", name=_exit_name(st, n["dead"][0], pool)), "group_label": glabel,
                 "step": n.get("step")}
     if n["target"] in ("direct", "block"):
-        why = tr("gw_trace.why.pool_dead") if n.get("group") in (None, "main") else \
-            tr("gw_trace.why.group_dead", group=glabel)
+        if via == model.ALL_RU_GROUP and not n.get("group"):
+            why = tr("gw_trace.why.no_domestic")
+        elif n.get("group") in (None, "main"):
+            why = tr("gw_trace.why.pool_dead")
+        else:
+            why = tr("gw_trace.why.group_dead", group=glabel)
         return {"mark": n["target"], "exits": [], "balancer": False, "why": why, "group_label": glabel,
                 "step": n.get("step")}
     if n["balancer"] == "any":

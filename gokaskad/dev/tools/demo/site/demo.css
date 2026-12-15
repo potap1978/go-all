@@ -1,0 +1,174 @@
+/* Kaskad K-3 demo — the strip of the demo on every page, the landing page and the installer replay. Variables — the
+   tokens of the panel (app/tokens.css: --background, --surface, --foreground, --accent …), dark and light. */
+
+/* ── the strip ─────────────────────────────────────────────────────────────── */
+:root { --demo-h: 40px; }
+html[data-demo-bar] body { padding-top: var(--demo-h); box-sizing: border-box; }
+/* the panel and the wizard fill the window: the strip takes its height from them */
+html[data-demo-bar] .gx-app,
+html[data-demo-bar] .qs { height: calc(100dvh - var(--demo-h)); }
+html[data-demo-bar] .qs-sys,
+html[data-demo-bar] .qs-loading { min-height: calc(100dvh - var(--demo-h)); }
+
+.kd-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 12; height: var(--demo-h); box-sizing: border-box;
+  display: flex; align-items: center; gap: 10px; padding: 0 12px 0 10px; font: 500 13px/1.2 var(--font, system-ui, sans-serif);
+  color: var(--foreground); background: var(--surface, #1b1f27); border-bottom: 1px solid var(--border, #333); }
+.kd-bar__badge { flex: none; padding: 3px 8px; border-radius: 999px; font-weight: 700; font-size: 11px; letter-spacing: .06em;
+  text-transform: uppercase; color: #fff; background: oklch(.58 .2 25); }
+.kd-bar__note { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2, #aaa); }
+.kd-bar__short { display: none; }
+.kd-bar__tools { display: flex; align-items: center; gap: 8px; flex: none; }
+.kd-bar__nav { display: flex; gap: 2px; }
+.kd-bar a.kd-bar__link { padding: 6px 10px; border-radius: 8px; color: var(--text-2, #aaa); text-decoration: none; white-space: nowrap; }
+.kd-bar a.kd-bar__link:hover { color: var(--foreground); background: var(--surface-2, #2a2f39); }
+.kd-bar a.kd-bar__link[aria-current="page"] { color: var(--foreground); background: var(--surface-3, #333a46); }
+.kd-bar__seg { display: inline-flex; padding: 2px; border-radius: 9px; background: var(--surface-2, #2a2f39); }
+.kd-bar__segb { min-width: 34px; height: 26px; padding: 0 8px; border: 0; border-radius: 7px; font: inherit; font-size: 12px;
+  color: var(--text-2, #aaa); background: transparent; cursor: pointer; }
+.kd-bar__segb[aria-pressed="true"] { color: var(--foreground); background: var(--surface, #1b1f27); box-shadow: 0 1px 2px rgb(0 0 0 / .25); }
+.kd-bar__icon, .kd-bar__menu { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px;
+  min-width: 30px; padding: 0 8px; border: 1px solid var(--border, #333); border-radius: 8px; font: inherit;
+  color: var(--foreground); background: transparent; cursor: pointer; }
+.kd-bar__menu { display: none; }
+/* the pages under the strip style bare buttons and links (touch heights, fonts): the strip keeps its own. «html[…]»
+   outweighs «[data-hero][data-device="phone"] button» (components.css: 44 px on phones), else the button leaves the strip */
+html[data-demo-bar] .kd-bar button { box-sizing: border-box; min-height: 0; max-height: 30px; margin: 0; line-height: 1; letter-spacing: 0;
+  text-transform: none; font-family: var(--font, system-ui, sans-serif); }
+html[data-demo-bar] .kd-bar .kd-bar__segb { max-height: 26px; }
+.kd-bar a:focus-visible, .kd-bar button:focus-visible { outline: 2px solid var(--accent, #45d0c0); outline-offset: 1px; }
+
+@media (max-width: 900px) {
+  .kd-bar__long { display: none; }
+  .kd-bar__short { display: inline; }
+}
+@media (max-width: 760px) {
+  .kd-bar__menu { display: inline-flex; margin-left: auto; }
+  .kd-bar__note { flex: 1 1 auto; }
+  .kd-bar__tools { display: none; position: absolute; top: calc(var(--demo-h) - 1px); right: 8px; flex-direction: column;
+    align-items: stretch; gap: 10px; min-width: 220px; padding: 10px; border: 1px solid var(--border, #333);
+    border-radius: 12px; background: var(--surface, #1b1f27); box-shadow: 0 12px 32px rgb(0 0 0 / .35); }
+  .kd-bar.is-open .kd-bar__tools { display: flex; }
+  .kd-bar__nav { flex-direction: column; }
+  .kd-bar a.kd-bar__link { padding: 10px 12px; font-size: 15px; }
+  .kd-bar__seg { align-self: flex-start; }
+  .kd-bar__icon { align-self: flex-start; }
+}
+@media print { .kd-bar { display: none; } html[data-demo-bar] body { padding-top: 0; } }
+
+/* ── pages of the demo itself ──────────────────────────────────────────────── */
+/* both languages are in the page: the one of <html lang> is shown */
+html[lang="en"] [data-l="ru"], html[lang="ru"] [data-l="en"] { display: none !important; }
+.kd-page { min-height: calc(100dvh - var(--demo-h)); margin: 0; color: var(--foreground); background: var(--background);
+  font: 400 16px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
+.kd-page a { color: var(--accent-text, var(--accent)); }
+.kd-wrap { max-width: 1120px; margin: 0 auto; padding: 40px 24px 56px; }
+.kd-h1 { margin: 0 0 6px; font: 700 clamp(34px, 5vw, 52px)/1.08 var(--font-head); letter-spacing: -.01em; }
+.kd-sub { margin: 0 0 18px; font: 500 clamp(17px, 2.2vw, 21px)/1.35 var(--font-head); color: var(--text-2); }
+.kd-lead { max-width: 760px; margin: 0 0 22px; font-size: 17px; color: var(--foreground); }
+.kd-warn { display: flex; gap: 12px; align-items: flex-start; max-width: 760px; margin: 0 0 28px; padding: 12px 16px;
+  border: 1px solid oklch(.62 .19 25 / .55); border-radius: 12px; background: oklch(.62 .19 25 / .1); }
+.kd-warn b { color: oklch(.68 .19 25); }
+[data-theme="light"] .kd-warn b { color: oklch(.5 .19 25); }
+.kd-warn p { margin: 0; }
+.kd-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0 0 32px; }
+.kd-card { display: flex; flex-direction: column; gap: 10px; padding: 20px; border: 1px solid var(--border);
+  border-radius: 16px; background: var(--surface); color: var(--foreground); text-decoration: none;
+  transition: border-color .15s, transform .15s; }
+.kd-page a.kd-card { color: var(--foreground); }
+.kd-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+.kd-card__n { font: 600 12px/1 var(--mono); color: var(--text-3); }
+.kd-card__t { font: 600 20px/1.25 var(--font-head); }
+.kd-card__d { flex: 1; margin: 0; color: var(--text-2); font-size: 15px; }
+.kd-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 18px;
+  border: 1px solid transparent; border-radius: 999px; font: 600 15px/1 var(--font); text-decoration: none; cursor: pointer;
+  white-space: nowrap; }
+.kd-page a.kd-btn--main, .kd-btn--main { color: var(--accent-foreground); background: var(--accent); }
+.kd-btn--main:hover { background: var(--accent-hover, var(--accent)); }
+.kd-page a.kd-btn--ghost, .kd-btn--ghost { color: var(--foreground); background: transparent; border-color: var(--border); }
+.kd-btn--ghost:hover { background: var(--surface-2); }
+.kd-card .kd-btn { align-self: flex-start; }
+.kd-feat { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px 24px; margin: 0 0 32px; padding: 0;
+  list-style: none; }
+.kd-feat li { padding-left: 18px; position: relative; color: var(--text-2); font-size: 15px; }
+.kd-feat li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 7px; height: 7px; border-radius: 2px; background: var(--accent); }
+.kd-feat b { color: var(--foreground); font-weight: 600; }
+.kd-h2 { margin: 0 0 14px; font: 600 22px/1.3 var(--font-head); }
+.kd-links { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 28px; }
+.kd-soon { display: inline-flex; align-items: center; height: 40px; padding: 0 16px; border: 1px dashed var(--border);
+  border-radius: 999px; color: var(--text-3); font-size: 15px; }
+.kd-foot { margin: 0; color: var(--text-3); font-size: 13px; }
+@media (max-width: 860px) { .kd-cards { grid-template-columns: 1fr; } }
+@media (max-width: 480px) { .kd-wrap { padding: 28px 16px 40px; } .kd-lead { font-size: 16px; } }
+
+/* ── installer replay ──────────────────────────────────────────────────────── */
+.kd-rp { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 20px; align-items: start; }
+.kd-rp__head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; margin: 0 0 14px; }
+.kd-rp__title { margin: 0; font: 700 clamp(26px, 3.4vw, 34px)/1.15 var(--font-head); }
+.kd-rp__note { margin: 0 0 18px; max-width: 820px; color: var(--text-2); font-size: 15px; }
+.kd-term { border-radius: 12px; overflow: hidden; border: 1px solid oklch(.32 .01 255); background: oklch(.16 .008 255);
+  box-shadow: 0 16px 40px rgb(0 0 0 / .28); }
+.kd-term__bar { display: flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px; background: oklch(.22 .01 255);
+  color: oklch(.78 .01 255); font: 500 12px/1 var(--mono); }
+.kd-term__dot { width: 11px; height: 11px; border-radius: 50%; background: oklch(.45 .01 255); }
+.kd-term__dot:nth-child(1) { background: oklch(.65 .19 25); } .kd-term__dot:nth-child(2) { background: oklch(.8 .15 85); }
+.kd-term__dot:nth-child(3) { background: oklch(.72 .17 150); }
+.kd-term__name { margin-left: 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.kd-term__scr { height: min(62vh, 560px); min-height: 320px; overflow: auto; padding: 12px 14px 16px; color: oklch(.9 .005 255);
+  font: 400 13px/1.38 var(--mono); white-space: pre; scrollbar-color: oklch(.4 .01 255) transparent; }
+.kd-term__scr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.kd-ln { display: block; min-height: 1.38em; }
+.kd-ln--qr { line-height: 1; min-height: 1em; }
+.kd-ln--qr + .kd-ln:not(.kd-ln--qr) { margin-top: .3em; }
+.kd-cur { display: inline-block; width: .6em; height: 1.1em; margin-left: 1px; vertical-align: text-bottom; background: oklch(.85 .01 255);
+  animation: kd-blink 1s steps(1) infinite; }
+@keyframes kd-blink { 50% { opacity: 0; } }
+.kd-c-green { color: oklch(.78 .17 150); } .kd-c-red { color: oklch(.7 .19 25); } .kd-c-yellow { color: oklch(.86 .15 90); }
+.kd-c-cyan { color: oklch(.8 .11 210); } .kd-c-magenta { color: oklch(.74 .16 330); } .kd-c-dim { color: oklch(.62 .01 255); }
+.kd-c-bold { font-weight: 700; color: oklch(.98 0 0); }
+.kd-c-prompt { color: oklch(.78 .17 150); font-weight: 600; }
+.kd-c-ans { color: oklch(.98 0 0); font-weight: 700; }
+.kd-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; }
+.kd-ctl .kd-btn { height: 36px; padding: 0 14px; font-size: 14px; }
+.kd-speed { display: inline-flex; padding: 2px; border-radius: 999px; background: var(--surface-2); }
+.kd-speed button { height: 32px; min-width: 42px; padding: 0 10px; border: 0; border-radius: 999px; font: 600 13px/1 var(--font);
+  color: var(--text-2); background: transparent; cursor: pointer; }
+.kd-speed button[aria-pressed="true"] { color: var(--foreground); background: var(--surface); box-shadow: 0 1px 2px rgb(0 0 0 / .2); }
+.kd-ctl__sp { flex: 1; }
+.kd-prog { height: 4px; margin: 10px 0 0; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.kd-prog__v { height: 100%; width: 0; background: var(--accent); transition: width .2s linear; }
+.kd-chap { margin: 0; padding: 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+.kd-chap__t { margin: 0 0 8px; font: 600 14px/1.3 var(--font-head); color: var(--text-2); }
+.kd-chap ol { margin: 0; padding: 0; list-style: none; counter-reset: ch; }
+.kd-chap li { counter-increment: ch; }
+.kd-chap button { display: flex; gap: 10px; width: 100%; padding: 8px 8px; border: 0; border-radius: 8px; font: 500 14px/1.3 var(--font);
+  color: var(--text-2); background: transparent; text-align: left; cursor: pointer; }
+.kd-chap button::before { content: counter(ch); flex: none; width: 20px; height: 20px; border-radius: 50%; font: 600 11px/20px var(--mono);
+  text-align: center; color: var(--text-3); background: var(--surface-2); }
+.kd-chap button:hover { background: var(--surface-2); color: var(--foreground); }
+.kd-chap button[aria-current="step"] { color: var(--foreground); background: var(--surface-2); }
+.kd-chap button[aria-current="step"]::before { color: var(--accent-foreground); background: var(--accent); }
+.kd-chap button.is-done::before { color: var(--accent-foreground); background: color-mix(in oklab, var(--accent) 55%, var(--surface-2)); }
+.kd-next { display: flex; flex-direction: column; gap: 10px; margin: 14px 0 0; padding: 14px; border: 1px solid var(--border);
+  border-radius: 14px; background: var(--surface); }
+.kd-next p { margin: 0; color: var(--text-2); font-size: 14px; }
+.kd-next .kd-btn { align-self: stretch; }
+@media (max-width: 960px) {
+  .kd-rp { grid-template-columns: 1fr; }
+  .kd-chap ol { display: flex; flex-wrap: wrap; gap: 4px; }
+  .kd-chap li { flex: 0 0 auto; }
+  .kd-chap button { width: auto; }
+}
+@media (max-width: 600px) {
+  .kd-term__scr { height: 58vh; min-height: 300px; padding: 10px 10px 14px; font-size: 10.5px; }
+  .kd-ctl .kd-ctl__sp { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .kd-cur { animation: none; } .kd-card { transition: none; } }
+
+/* ── QR codes of the panel and the wizard are props: a «demo» mark over them ─────────────────────────────── */
+html[data-demo-bar] .gs-qr__frame, html[data-demo-bar] .gx-qrbox { position: relative; }
+html[data-demo-bar] .gs-qr__frame::after, html[data-demo-bar] .gx-qrbox::after {
+  content: "ДЕМО · не подключится"; position: absolute; left: 50%; top: 50%; z-index: 1; transform: translate(-50%, -50%) rotate(-10deg);
+  padding: 7px 14px; border-radius: 8px; white-space: nowrap; pointer-events: none;
+  font: 700 15px/1 var(--font, system-ui, sans-serif); letter-spacing: .04em; color: #fff; background: oklch(.58 .2 25 / .92);
+  box-shadow: 0 4px 14px rgb(0 0 0 / .3); }
+html[lang="en"][data-demo-bar] .gs-qr__frame::after, html[lang="en"][data-demo-bar] .gx-qrbox::after { content: "DEMO · won't connect"; }

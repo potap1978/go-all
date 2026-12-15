@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=__KASKAD_V__">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg?v=__KASKAD_V__">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=__KASKAD_V__">
   <title>goKaskad K-3</title>
   <!-- Без вложенных скриптов и стилей: CSP панели — default-src 'self'; style-src 'self'; script-src 'self'.
        __KASKAD_V__ сервер заменяет на «<версия>-<sha10>» при отдаче: адрес с версией кэшируется как immutable;
@@ -14,6 +16,17 @@
        app.js догружает сам (K.loadPage). Разделы, которых нет ниже, app.js добавляет по описи SECTIONS. -->
   <script src="boot.js?v=__KASKAD_V__"></script>
   <link rel="stylesheet" href="tokens.css?v=__KASKAD_V__">
+</head>
+<body>
+  <div id="k3Splash" role="status" aria-live="polite" aria-busy="true">
+    <div class="kk-splash-mark" aria-hidden="true">
+      <img class="kk-splash-flight" src="strizh-40b-motion.svg?v=__KASKAD_V__" width="104" height="104" alt="" fetchpriority="high">
+      <img class="kk-splash-still" src="strizh-40b.svg?v=__KASKAD_V__" width="104" height="104" alt="">
+    </div>
+    <b>goKaskad <span>K-3</span></b>
+    <a href="" hidden aria-label="Reload">↻</a>
+  </div>
+  <!-- The mark can paint while the rest of the panel styles and scripts are in flight. -->
   <link rel="stylesheet" href="components.css?v=__KASKAD_V__">
   <link rel="stylesheet" href="styles.css?v=__KASKAD_V__">
   <link rel="stylesheet" href="give.css?v=__KASKAD_V__">
@@ -35,8 +48,13 @@
   <link rel="stylesheet" href="levels.css?v=__KASKAD_V__">
   <link rel="stylesheet" href="tt.css?v=__KASKAD_V__">
   <link rel="stylesheet" href="v6.css?v=__KASKAD_V__">
-</head>
-<body>
+  <link rel="stylesheet" href="rules-lists.css?v=__KASKAD_V__">
+  <link rel="stylesheet" href="site-guard.css?v=__KASKAD_V__">
+  <link rel="stylesheet" href="limits-api.css?v=__KASKAD_V__">
+  <link rel="stylesheet" href="auto-migrate.css?v=__KASKAD_V__">
+  <link rel="stylesheet" href="ai-operator.css?v=__KASKAD_V__">
+  <link rel="stylesheet" href="ai-popup.css?v=__KASKAD_V__">
+  <!-- k3-panel-body -->
   <div class="gx-app" id="app">
     <aside class="gx-side" id="side" hidden></aside>
     <div class="gx-mainwrap">
@@ -66,6 +84,7 @@
   <script defer src="i18n-ru.js?v=__KASKAD_V__"></script>
   <script defer src="ux-i18n-ru.js?v=__KASKAD_V__"></script>
   <script defer src="kit-i18n-ru.js?v=__KASKAD_V__"></script>
+  <script defer src="ai-popup-i18n-ru.js?v=__KASKAD_V__"></script>
   <script defer src="ux.js?v=__KASKAD_V__"></script>
   <script defer src="kit.js?v=__KASKAD_V__"></script>
   <script defer src="templates.js?v=__KASKAD_V__"></script>
@@ -73,5 +92,7 @@
   <script defer src="xt.js?v=__KASKAD_V__"></script>
   <script defer src="spark.js?v=__KASKAD_V__"></script>
   <script defer src="app.js?v=__KASKAD_V__"></script>
+  <script defer src="ai-dictation.js?v=__KASKAD_V__"></script>
+  <script defer src="ai-popup.js?v=__KASKAD_V__"></script>
 </body>
 </html>

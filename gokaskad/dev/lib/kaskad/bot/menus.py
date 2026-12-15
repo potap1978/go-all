@@ -54,7 +54,8 @@ def promo():
     """The partner hosting: the addresses come from setup.product.HOSTING (one place for the bot, the wizard, the
     panel and the SSH menu), the words — from the catalog."""
     from ..setup import product
-    return tr("bot.menu.promo", eu_url=product.hosting_url("adminvps"), by_url=product.hosting_url("cloudvps"))
+    return tr("bot.menu.promo", eu_url=product.hosting_url("adminvps"), by_url=product.hosting_url("cloudvps"),
+              aeza_url=product.hosting_url("aeza"))
 
 
 def help_text():

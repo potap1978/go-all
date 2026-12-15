@@ -87,6 +87,20 @@ class VlessStaticTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "нет node: функции app.js и макет не запустить")
 class VlessNodeTest(unittest.TestCase):
+    def test_mock_tls_exposes_the_link_alpn(self):
+        from kaskad.gw.inbounds import vless
+        rec = run_node(r"""
+globalThis.window = globalThis;
+globalThis.location = new URL("http://127.0.0.1/index.html?mock=1&lat=0&vless=tls");
+require(%s);
+(async () => {
+  const r = await window.KASKAD_MOCK.fetch("/api/gw/inbounds", { method: "GET", headers: { "X-Kaskad-Admin": "1" } });
+  console.log(JSON.stringify((await r.json()).inbounds.find((row) => row.kind === "vless").record));
+  process.exit(0);
+})();
+""" % json.dumps(os.path.join(STATIC, "dev-mock.js")))
+        self.assertEqual((rec["security"], rec["alpn"]), ("tls", vless.ALPN_NEW))
+
     def test_host_of_a_cover_site(self):
         js = read("app.js")
         out = run_node("%s\n%s\nconsole.log(JSON.stringify(%s.map(vlHost)));" % (
@@ -117,9 +131,10 @@ const call = async (m, p, body) => { const r = await window.KASKAD_MOCK.fetch(p,
         rec = out["ib"]["record"]
         self.assertEqual(out["ib"]["options"], [])
         # запись протокола и вид режима ядра (gw.ops.vless_view, VLESS Ш3): причина, «исправить», рекомендация, согласие
-        self.assertEqual(sorted(rec), ["consent", "country", "dest", "domain", "enabled", "fix", "forced", "fp", "legacy", "mask", "mask_check",
+        self.assertEqual(sorted(rec), ["alpn", "consent", "country", "dest", "domain", "enabled", "fix", "forced", "fp", "legacy", "mask", "mask_check",
                                        "mask_kept", "mask_list", "mask_vk", "node_domain", "pending", "port", "pub", "reality_risks", "reason", "reason_text",
                                        "recommend", "security", "short_id", "sni", "want"])
+        self.assertEqual((rec["security"], rec["alpn"]), ("reality", None))
         self.assertTrue(all(m["check"] is None for m in out["masks"]["masks"]))
         self.assertTrue(all(isinstance(m["check"], dict) for m in out["checked"]["masks"]))
         self.assertEqual([m["sni"] for m in out["masks"]["masks"] if m["current"]], [rec["sni"]])

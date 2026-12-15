@@ -19,10 +19,10 @@ class Release3373Test(unittest.TestCase):
 
     def test_one_version(self):
         # 3.3.7.4 is above it now (tests/test_3374_release.py): the version is its, the heading names 3.3.7.3 too
-        self.assertTrue(kaskad.__version__ == "3.3.7.3" or kaskad.__version__.startswith("3.3.7."), kaskad.__version__)
+        self.assertTrue(kaskad.__version__ == "3.3.7.3" or kaskad.__version__.startswith(("3.3.7.", "3.4")), kaskad.__version__)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.1, 3\.3\.7\.2(, 3\.3\.7\.\d+)* и 3\.3\.7\.\d+\)")
+        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.1, 3\.3\.7\.2(, 3\.3\.7\.\d+)*, 3\.4, 3\.4\.1, 3\.4\.2 и 3\.4\.3\)")
         self.assertLess(self.readme.index("**3.3.7.3 — "), self.readme.index("**3.3.7.2 — "))
         order = subprocess.run(["sort", "-V"], input="3.3.8\n3.3.7.3\n3.3.7.2\n", capture_output=True, text=True).stdout
         self.assertEqual(order.split(), ["3.3.7.2", "3.3.7.3", "3.3.8"])

@@ -191,8 +191,12 @@ def exit_line(e):
     """«AmneziaWG 3.1 · 203.0.113.141 — не работает: нет ответа 35 с — клиенты переходят на другой выход»,
     «Вена (VLESS · 198.51.100.31) — работает» — an ``ops.exits_view`` row for people."""
     # К2-7 (T-KT2): off for the gateway — only that (not checked: «работает (выключен…)» told an old probe)
+    from . import latency
     text = exits.state_text({"enabled": False}) if e.get("enabled", True) is False and not e.get("problem") \
         else (e.get("text") or exits.state_text(e))
+    timing = latency.text(e)
+    if timing:
+        text += " · " + timing
     return "%s%s — %s%s" % (e["name"], (" (%s)" % e["where"]) if e.get("named") and e.get("where") else "", text,
                             " [%s]" % e["source"]["name"] if (e.get("source") or {}).get("name") else "")
 

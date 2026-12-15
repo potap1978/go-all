@@ -168,16 +168,16 @@ class BashBotConfigTest(unittest.TestCase):
         stubs = ('egress_ensure_xray() { :; }; egress_tofu_snap() { :; }; egress_xray_follow() { :; }\n'
                  'egress_xray_gw_stale() { return 1; }; egress_xray_follow_due() { return 1; }; egress_tofu_due() { return 1; }\n'
                  'egress_xray_pin() { return 1; }\n'
-                 'egress_tg_rebuild() { echo TG_REBUILD >> %s/calls; egress_bot_config; }\n' % self.d)
+                 'egress_tg_rebuild() { echo TG_REBUILD >> %s/calls; egress_tg_rebuild_now; }\n' % self.d)
         self.kaskadctl("1 3\n")
-        rc, out = self.run_sh(stubs + 'egress_xray_upgrade_due && echo DUE; egress_xray_upgrade; '
+        rc, out = self.run_sh(self.REBUILD + stubs + 'egress_xray_upgrade_due && echo DUE; egress_xray_upgrade; '
                               'egress_xray_upgrade_due || echo NOT_DUE; egress_xray_upgrade')
         self.assertIn("DUE", out)
         with open(os.path.join(self.d, "calls")) as f:
             self.assertEqual(f.read().count("TG_REBUILD"), 1, out)          # once: the stamp is written by the build
         self.assertIn("NOT_DUE", out)
         with open(os.path.join(self.eg, ".bot-config-ver")) as f:
-            self.assertEqual(f.read().strip(), "2")
+            self.assertEqual(f.read().strip(), "3")
 
     def test_helper_fails_every_line(self):
         self.kaskadctl("", rc=3)

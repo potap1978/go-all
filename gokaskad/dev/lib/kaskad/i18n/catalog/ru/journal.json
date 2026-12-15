@@ -2,6 +2,8 @@
  "journal.fwd.add": "ADD rule: {proto} :{port} -> {to}:{to_port}",
  "journal.fwd.add_named": "ADD rule: {proto} :{port} -> {to}:{to_port} ({name})",
  "journal.fwd.delete": "DELETE rule: {proto} :{port} -> {to}:{to_port}",
+ "journal.fwd.edit": "EDIT rule: {proto} :{port} -> {to}:{to_port}",
+ "journal.fwd.edit_named": "EDIT rule: {proto} :{port} -> {to}:{to_port} ({name})",
  "journal.fwd.flush": "FLUSH all kaskad rules",
  "journal.mcp.key_added": "MCP: ключ агента добавлен {fp}",
  "journal.mcp.key_added_label": "MCP: ключ агента добавлен {fp} ({label})",

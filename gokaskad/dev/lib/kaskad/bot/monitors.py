@@ -14,7 +14,7 @@ import re
 
 from .. import paths, util
 from .config import _value
-from .data import valid_ip
+from .data import sort_ips, valid_ip
 from .lang import tr
 
 _LINE = re.compile(r"^\s*(MON_[A-Z]+)=(.*)$")
@@ -153,7 +153,7 @@ def read_all():
         m = parse(util.read_text(os.path.join(d, n)) or "")
         if m is not None and m["ip"] not in out:
             out[m["ip"]] = m
-    return [out[ip] for ip in sorted(out, key=lambda ip: tuple(int(x) for x in ip.split(".")))]
+    return [out[ip] for ip in sort_ips(out)]
 
 
 def get(ip):

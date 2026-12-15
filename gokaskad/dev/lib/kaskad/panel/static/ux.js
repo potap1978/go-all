@@ -1344,6 +1344,7 @@
       h('div', { class: 'ux-log__h' },
         h('div', { class: 'ux-log__tt' }, h('div', { class: 'ux-log__title', text: t(lang, 'pc.logTitle', { title: o.title }) }),
           h('div', { class: 'ux-log__sub' }, h('span', { text: t(lang, 'pc.logSub') }), cmdNode)),
+        g.KaskadPanel && g.KaskadPanel.apeButton ? g.KaskadPanel.apeButton('inbounds') : null,
         copyBtn(lang, function () { return lines.map(function (l) { return l.t; }).join('\n'); }), x),
       reasonLine, body);
     var back = h('div', { class: 'ux-log__back' });

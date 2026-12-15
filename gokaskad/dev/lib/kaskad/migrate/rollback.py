@@ -29,8 +29,17 @@ from . import scan as scan_mod
 from . import snapshot
 
 
+def check_forwards(forwards):
+    ipv6 = ["%s/%s → [%s]:%s" % (f["proto"], f["port"], f["to"], f["to_port"])
+            for f in forwards if state.forward_family(f) == 6]
+    if ipv6:
+        raise errors.ConflictError(tr("backup.legacy.ipv6", items=", ".join(ipv6)), data={"ipv6": ipv6})
+
+
 def legacy_lines(forwards, iface, nat, filt):
     """(nat lines, filter lines) for iptables-restore --noflush, 2.13 format."""
+    forwards = list(forwards)
+    check_forwards(forwards)
     nat_lines, filt_lines = [], []
     # 2.13: iptables -t nat -C POSTROUTING -o IFACE -m comment --comment kaskad:masq -j MASQUERADE
     masq_present = any(r.target == "MASQUERADE" and r.comment == ipt.MASQ_LABEL and r.oif == iface
@@ -98,6 +107,7 @@ def run(runner):
 
 def _run(runner):
     st = state.load()
+    check_forwards(st["forwards"])
     if st["engine"] != "nft":
         return {"ok": True, "result": "nothing", "engine": st["engine"],
                 "message": tr("migrate.back.nothing")}

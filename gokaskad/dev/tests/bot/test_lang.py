@@ -6,9 +6,11 @@ import json
 import os
 import re
 import unittest
+from unittest.mock import patch
 
 from kaskad.bot import menus, registry
 from kaskad.bot.lang import tr, trn
+from kaskad.bot.telegram import ApiError, NetworkError
 from kaskad.i18n import check
 from tests.bot.botcase import BotCase
 from tests.bot.fake_tg import OWNER
@@ -147,6 +149,106 @@ class GatewayEventTest(unittest.TestCase):
 
 
 class LanguageSwitchTest(BotCase):
+    def test_command_error_does_not_keep_old_private_menus(self):
+        self.write_config(BOT_ADMINS=str(ADMIN), KASKAD_LANG="en")
+        app = self.make_app()
+        public = dict(public=True, scheme="https", host="one.example.org", port=443)
+        with patch("kaskad.panel.conf.access_doc", return_value=public):
+            self.assertTrue(app.sync_commands())
+            previous = app._chat_menus[OWNER]["text"]
+            self.write_config(BOT_ADMINS="", KASKAD_LANG="ru")
+            os.utime(self.path("/etc/kaskad/config"), (3, 3))
+            app.refresh_config()
+            with patch.object(app.api, "set_my_commands", side_effect=ApiError("setMyCommands", 400, "invalid")):
+                self.assertFalse(app.sync_commands())
+            self.assertNotIn(ADMIN, app._menu_recipients)
+            self.assertNotEqual(previous, app._chat_menus[OWNER]["text"])
+            self.assertIsNone(app.commands_lang)
+            self.assertTrue(app.sync_commands())
+            self.assertEqual(app.commands_lang, "ru")
+
+    def test_menu_flood_wait_applies_to_all_menu_retries(self):
+        for method in ("setMyCommands", "setChatMenuButton"):
+            with self.subTest(method=method):
+                app = self.make_app()
+                call = app.api.call
+                def limited(name, *args, **kwargs):
+                    if name == method:
+                        raise ApiError(method, 429, "wait", retry_after=60)
+                    return call(name, *args, **kwargs)
+                with patch.object(app.api, "call", side_effect=limited) as mocked:
+                    self.assertFalse(app.sync_commands(force=True))
+                    attempts = mocked.call_count
+                    self.now += 59
+                    self.assertFalse(app.sync_commands(force=True))
+                    self.assertEqual(mocked.call_count, attempts)
+                self.now += 1
+                self.assertTrue(app.sync_commands())
+
+    def test_private_menus_follow_domain_roles_and_https(self):
+        self.write_config(BOT_ADMINS=str(ADMIN))
+        app = self.make_app()
+        public = dict(public=True, scheme="https", host="one.example.org", port=443)
+
+        def changes():
+            return {c.params["chat_id"]: c.params["menu_button"]
+                    for c in self.tg.sent("setChatMenuButton") if "chat_id" in c.params}
+
+        with patch("kaskad.panel.conf.access_doc", return_value=public):
+            self.assertTrue(app.sync_commands())
+            self.assertEqual(set(changes()), {OWNER, ADMIN})
+            count = len(self.tg.sent("setChatMenuButton"))
+            self.assertTrue(app.sync_commands())
+            self.assertEqual(len(self.tg.sent("setChatMenuButton")), count)
+            public.update(host="two.example.org", port=8443)
+            self.assertTrue(app.sync_commands())
+            for button in changes().values():
+                self.assertEqual(button["web_app"]["url"], "https://two.example.org:8443/p/k3-ai/")
+            self.write_config(BOT_ADMINS="")
+            os.utime(self.path("/etc/kaskad/config"), (2, 2))
+            app.refresh_config()
+            app._menu_bot = None  # reload recipient ids as on a restart
+            self.assertTrue(app.sync_commands())
+            self.assertEqual(changes()[ADMIN], {"type":"default"})
+            self.assertEqual(changes()[OWNER]["type"], "web_app")
+            public["public"] = False
+            self.assertTrue(app.sync_commands())
+            self.assertEqual(changes()[OWNER], {"type":"default"})
+
+    def test_only_failed_chat_menu_is_retried(self):
+        self.write_config(BOT_ADMINS=str(ADMIN))
+        app = self.make_app()
+        call, sent = app.api.call, []
+
+        def first_fails(method, params=None, **kw):
+            if method == "setChatMenuButton":
+                uid = params["chat_id"]
+                sent.append(uid)
+                if uid == ADMIN and sent.count(uid) == 1:
+                    raise NetworkError(method, "temporary failure")
+            return call(method, params, **kw)
+
+        with patch.object(app.api, "call", side_effect=first_fails):
+            self.assertFalse(app.sync_commands(force=True))
+            self.assertTrue(app.sync_commands())
+            self.assertTrue(app.sync_commands())
+        self.assertEqual(sent.count(ADMIN), 2)
+        self.assertEqual(sent.count(OWNER), 1)
+
+    def test_help_lists_every_command_in_the_telegram_menu(self):
+        from kaskad.bot.app import commands
+
+        self.make_app()
+        for lang in ("ru", "en"):
+            with self.subTest(lang=lang):
+                self.write_config(KASKAD_LANG=lang)
+                self.app.refresh_config()
+                self.say("/help")
+                text = self.last_text()
+                self.assertEqual(text, tr("bot.menu.help", lang))
+                listed = set(re.findall(r"(?<!\S)/([a-z0-9_]+)\b", text))
+                self.assertEqual({name for name, _ in commands(lang)} - listed, set())
+
     def test_owner_switches_the_server_language_and_the_commands_follow(self):
         self.make_app()
         self.press("lang")

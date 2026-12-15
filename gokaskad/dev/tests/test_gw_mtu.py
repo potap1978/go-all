@@ -264,8 +264,26 @@ class MssTest(RootCase):
             'iifname "kgw-awg2" ' + clamp % (1160, 1160), 'oifname "kgw-awg2" ' + clamp % (1160, 1160),
             'iifname "kawg2" ' + clamp % (1240, 1240), 'oifname "kawg2" ' + clamp % (1240, 1240),
             'iifname "kawg10" ' + clamp % (1224, 1224), 'oifname "kawg10" ' + clamp % (1224, 1224),
-            'iifname "kawg*" iifname != "kawg2" iifname != "kawg10" ' + clamp % (1192, 1192),
-            'oifname "kawg*" oifname != "kawg2" oifname != "kawg10" ' + clamp % (1192, 1192)])
+            'iifname "kawg*" iifname != { "kawg2", "kawg10" } ' + clamp % (1192, 1192),
+            'oifname "kawg*" oifname != { "kawg2", "kawg10" } ' + clamp % (1192, 1192)])
+
+    def test_mss_backstop_uses_one_exclusion_for_the_whole_pool(self):
+        from tests.fakes_nft import compile_rule
+        for count in (0, 1, 58, 59, exits.MAX_AWG_INDEX):
+            with self.subTest(count=count):
+                legs = {"kawg%d" % i: {"mtu": 1280} for i in range(1, count + 1)}
+                rules = gwmtu.mss_rules({"gateway": {"mtu": {"legs": legs}}}, {})
+                self.assertEqual(len(rules), 2 * (count + 1))
+                for direction, rule in zip(("iifname", "oifname"), rules[-2:]):
+                    expr, _, _ = compile_rule(rule)
+                    self.assertEqual(expr[0]["match"]["right"], "kawg*")
+                    self.assertEqual(rule.count(" != "), int(bool(count)))
+                    if count:
+                        match = expr[1]["match"]
+                        self.assertEqual(match["left"], {"meta": {"key": direction}})
+                        self.assertEqual(match["op"], "!=")
+                        self.assertEqual(match["right"], "kawg1" if count == 1 else {"set": list(legs)})
+                    self.assertEqual(expr[-1]["mangle"]["value"], 1192)
 
     def test_no_inbound_names_no_rules_for_them(self):
         st = st_with(1500, {"S4": "15", "MTU": "1280"})

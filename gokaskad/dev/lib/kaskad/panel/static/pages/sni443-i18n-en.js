@@ -5,6 +5,7 @@ window.KASKAD_I18N_ADD_EN.sni443 = {
   "sni.title": "Shared port 443",
   "sni.lead": "Several protocols on one port, sorted by the server name",
   "sni.cost": "All traffic on 443 will go through the router: a little more CPU load. Links already given stay the same",
+  "sni.cost.brief": "Routing traffic on port 443 adds a small CPU cost and keeps existing links valid.",
   "sni.rollback": "Before rolling back the version:",
   "sni.node": "sorted by name",
   "sni.rest": "everything else",

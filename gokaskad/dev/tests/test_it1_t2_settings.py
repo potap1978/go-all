@@ -261,7 +261,7 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual((d["title"], d["n"], d["kk"]), ("Удалить историю активности?", 1, True))
         self.assertEqual(d["heads"], ["Сотрётся", "Останется", "Освободится"])
         self.assertEqual(d["items"][0], ["линии активности пользователей и устройств за всё время", "итоги за сутки"])
-        self.assertEqual(d["items"][1], ["сами пользователи, устройства и настройки"])
+        self.assertEqual(d["items"][1], ["пользователи, устройства, настройки и счётчики действующих квот"])
         self.assertEqual(d["items"][2], ["≈ " + w["before"]["free"].split("≈ ")[1]])
         self.assertEqual(d["btns"], ["Отмена", "Удалить историю"])
         self.assertEqual(w["wipesAsk"], ["/api/gw/activity?dry=1"])               # двойное нажатие — один сухой прогон

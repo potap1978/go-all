@@ -298,7 +298,7 @@ class CfgSubCliTest(Node):
         with mock.patch.object(ops, "cfg_set", rec):
             rc, out, _ = self.run_cli("gw", "cfg", "sub", "user:Мама", "--rows", "vless@n:2,awg3", "--title", "Дом")
             self.assertEqual(rc, 0, out)
-            want = {"v": 1, "rows": [{"kind": "vless", "addr": "n:2"}, {"kind": "awg3", "addr": "main"}],
+            want = {"v": 2, "rows": [{"kind": "vless", "addr": "n:2"}, {"kind": "awg3", "addr": "main"}],
                     "title": "Дом"}
             self.assertEqual([(a[1:], k) for a, k in rec.calls],
                              [(("user", "u-00000001", "sub"), {"value": want, "dry": True}),
@@ -332,7 +332,7 @@ class CfgSubCliTest(Node):
             self.ok("gw", "cfg", "sub", "t-0a0b0c", "--inherit")
         path = {"route": {"via": "pool", "fail": "block"}}
         self.assertEqual(rec.calls[1][0][1:], ("t-0a0b0c", {"sections": {
-            "path": path, "sub": {"v": 1, "rows": [{"kind": "wg", "addr": "host"}]}}}))
+            "path": path, "sub": {"v": 2, "rows": [{"kind": "wg", "addr": "host"}]}}}))
         self.assertEqual(rec.calls[1][1], {"want_ver": VER})
         self.assertEqual(rec.calls[3][0][2], {"sections": {"path": path}})
         rc, _, _ = self.run_cli("gw", "cfg", "sub", "template:b-home", "--rows", "wg")
@@ -513,9 +513,11 @@ class GetRouteTest(RouteCase):
         self.assertEqual(doc["addresses"], plain["addresses"])       # the document of the page, as the CLI's
         self.assertIsInstance(m, (dict, type(None)))
 
+    @mock.patch("kaskad.gw.addresses._now", new=lambda: 1750000000)
     def test_a_broken_block_of_the_giving_still_opens_the_page(self):
         """REV-3317-Sh5 З-3: 200, ``give: null``, ``nums: null``, a warning; the keys of 3.3.7.16 as they were; an
         exception that is not of the core — no text of it to the browser."""
+        # Compare two renders of the same instant, including the checked_at field.
         plain = self.get()
 
         def broken(st, m, doc=None):

@@ -14,6 +14,14 @@
 /* ── ряды «Платформа / Протокол» ─────────────────────────────────────── */
 .gs-sel { display: grid; gap: 10px; padding-bottom: 20px; }
 .gs-sel__row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; align-items: center; }
+/* В широком окне выдачи «Адрес в ключе» помещается рядом с протоколами. Отдельный ряд отодвигал
+   QR под нижнюю панель даже при высоте 1000 px. Длинный набор протоколов переносится целой группой. */
+@container (min-width: 988px) {
+  .kk-iss .gs-sel:has([data-gk="amode:auto"]) { display: flex; flex-wrap: wrap; column-gap: 32px; align-items: center; padding-bottom: 16px; }
+  .kk-iss .gs-sel__row:has([data-gk^="plat:"]) { flex: 1 1 100%; }
+  .kk-iss .gs-sel__row:has([data-gk^="proto:"]) { flex: 1 1 auto; min-width: 0; }
+  .kk-iss .gs-sel__row:has([data-gk="amode:auto"]) { grid-template-columns: max-content minmax(0, 1fr); }
+}
 .gs-sel__l { color: var(--text-2); font-size: .875rem; }
 .gs-chips { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; min-width: 0; }
 .gs-chip { height: 36px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--surface-2); color: var(--text-2); font-weight: 500; font-size: .875rem;
@@ -304,7 +312,7 @@
 .gs-dlg .gx-sheet__sub { margin-top: 2px; font-size: .8125rem; line-height: 1.125rem; }
 .gs-dlg .gx-card__titlerow { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .gs-dlg .gx-sheet__title { font: 600 1.375rem/1.75rem var(--font-head); }
-.gs-dlg .gx-close { width: 40px; height: 40px; }
+.gs-dlg .gx-close, .gs-dlg .gx-sheet__head .kk-ape-btn { width: 40px; height: 40px; }
 .gs-dlg .gx-dlg__body { padding: 0 28px 24px; display: block; }
 .gs-dlg .gx-dlg__foot { padding: 16px 28px; justify-content: space-between; flex-wrap: nowrap; align-items: center; gap: 16px; }
 .gs-dlg .gx-dlg__foot .ga-btn { padding: 0 20px; }

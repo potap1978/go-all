@@ -327,8 +327,10 @@ button.gx-track { border: 0; padding: 0; cursor: pointer; }
 /* 3.3.3: узкая карточка — кнопки переходят на следующую строку, поле не сжимается до 25 px */
 .gx-field__row { flex-wrap: wrap; }
 .gx-field__row > .gx-input { flex: 1 1 200px; min-width: min(100%, 200px); }
-.gx-input { height: var(--h-field); padding: 0 14px; border: 0; border-radius: var(--r-field); background: var(--field-background); color: var(--foreground); box-shadow: var(--field-shadow); font: 400 var(--fs) var(--font); width: 100%; min-width: 0; transition: box-shadow var(--dur), background var(--dur); }
-.gx-input:hover { background: var(--field-hover); }
+.gx-input { height: var(--h-field); padding: 0 14px; border: 0; border-radius: var(--r-field); background: var(--field-background); color: var(--foreground); box-shadow: var(--field-shadow); font: 400 var(--fs) var(--font); width: 100%; min-width: 0; transition: box-shadow var(--dur), background-color var(--dur); }
+/* background-color only: the shorthand on hover reset the arrow gradients of select.gx-input and the transition flew
+   the arrow from the left top to its place (owner 11.12) */
+.gx-input:hover { background-color: var(--field-hover); }
 .gx-input:focus, .gx-input:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-text), 0 0 0 3px var(--accent-soft); }
 .gx-input[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--danger), 0 0 0 3px var(--danger-soft); }
 .gx-input.is-good { box-shadow: inset 0 0 0 1px var(--success), 0 0 0 3px var(--success-soft); }
@@ -462,6 +464,11 @@ select.gx-input { padding-right: 36px; appearance: none; -webkit-appearance: non
 
 /* Таблица-сетка: колонки в --cols, ширина прокрутки в --minw; на телефоне — строки «подпись … значение» (gx-ptbl) */
 .gx-tbl { overflow-x: auto; min-width: 0; }
+/* Та же ширина и отступы у шапки XT и строк таблицы с сохранёнными столбцами. */
+.gx-tbl .gx-xt--grid { min-width: var(--minw, 0); border: 0; box-shadow: none; }
+.gx-xt--grid .gx-xt__h, .gx-xt--grid .gx-tbl__g { padding-inline: 12px; column-gap: 12px; }
+.gx-xt--grid .gx-tbl__r { padding-inline: 0; }
+.gx-xt--grid .gx-tbl__c--r.gx-xt__c, .gx-xt--grid .gx-xt__hc.gx-xt__end:not(.is-cc) { justify-content: flex-end; }
 /* R-333 №2: одна сетка — шапка и строки берут колонки у .gx-tbl__g (subgrid), «max-content» и пустая ячейка шапки их не разводят */
 .gx-tbl__g { display: grid; grid-template-columns: var(--cols); column-gap: 12px; min-width: var(--minw, 0); }
 .gx-tbl__h, .gx-tbl__r { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; gap: 12px; align-items: center; }
@@ -729,6 +736,7 @@ select.gx-input { padding-right: 36px; appearance: none; -webkit-appearance: non
 .gx-dlg-bd.is-top { z-index: 32; }
 .gx-toast { position: fixed; z-index: 60; right: 16px; bottom: 20px; max-width: 420px; margin-left: auto; display: flex; align-items: flex-start; gap: var(--sp-3); padding: 14px var(--sp-4); border-radius: var(--r-tile); background: var(--surface); box-shadow: var(--overlay-shadow); animation: hero-in-up .22s var(--ease); }
 [data-device="phone"] .gx-toast { left: 16px; bottom: 84px; }
+[data-device="phone"]:has(.gx-dlg) .gx-toast { bottom: auto; top: max(12px, env(safe-area-inset-top)); right: calc(72px + env(safe-area-inset-right)); }
 .gx-toast__ic { width: 22px; height: 22px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--success); color: oklch(.22 .05 150); }
 .gx-toast__ic--danger { background: var(--danger); color: #fff; }
 .gx-toast__ic--warning { background: var(--warning); color: oklch(.25 .05 70); }
@@ -853,7 +861,7 @@ html[lang="en"] noscript .kk-ns-sep, html[lang="ru"] noscript .kk-ns-sep { displ
 .gx-diag__tabs { flex: 0 1 auto; min-width: 0; }
 @container gxmain (max-width: 620px) { .gx-diag__tabs { flex-basis: 100%; } .gx-diag__tabs .gx-seg { display: grid; grid-auto-columns: minmax(0, 1fr); width: 100%; } }
 /* расписание: крупное время, под ним «Быстрая · ежедневно», справа выключатель (стиль «Будильники») */
-.gx-sched { display: grid; gap: 14px; max-width: 760px; min-width: 0; }
+.gx-sched { display: grid; gap: 14px; min-width: 0; }
 .gx-sched__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .gx-sched__title { margin: 0; font: 600 var(--fs-h3)/1.3 var(--font-head); min-width: 0; overflow-wrap: anywhere; }
 .gx-sched__next { margin: 0; font-size: var(--fs-sm); font-weight: 500; font-variant-numeric: tabular-nums; }

@@ -74,6 +74,7 @@ import urllib.parse
 from .. import __version__, paths, sysrun, util
 from ..errors import KaskadError
 from . import MODULES, auth, conf, media, routes, sse
+from . import forwards_api  # noqa: F401
 from . import lang as weblang
 from ..i18n import tr
 
@@ -106,7 +107,7 @@ SECURITY_HEADERS = (
     ("X-Content-Type-Options", "nosniff"),
     ("Cross-Origin-Opener-Policy", "same-origin"),
     ("Cross-Origin-Resource-Policy", "same-origin"),
-    ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+    ("Permissions-Policy", "camera=(), microphone=(self), geolocation=(), payment=(), usb=()"),
 )
 # HUNT-security 15.11 M-1: the open mode on the domain whose valid certificate it serves sends HSTS — the very value
 # the site of that domain sends (site/nginx.py: a browser keeps the policy it got last, a weaker one from the panel's
@@ -1445,6 +1446,7 @@ class Panel(object):
         self._tls_sig = None
         self._tls_checked = 0.0
         self._addrs = None                # the addresses of the open mode (conf.listen_addresses), None — look again
+        auth.SESSIONS.restore(conf.proxy_base(self.cfg))
         auth.SESSIONS.on_change = self._sessions_changed
         media.on_change = self.write_status    # a clip came into memory or left it (F-obs: «media» of the status)
 
@@ -1877,6 +1879,8 @@ def serve(port=None):
         else:
             log_t("journal.srv.not_listening", kind=item["kind"], err=item["error"])
     _notify_ready(notify)                             # Type=notify: all configured listeners and status are ready
+    from ..exit_providers import control
+    control.start_worker(stop)
     ticks, tick_at = 0, time.monotonic() + 1.0
     try:
         while not stop.is_set():

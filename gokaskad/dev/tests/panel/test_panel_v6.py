@@ -344,7 +344,8 @@ class HooksTest(unittest.TestCase):
         self.assertIn('out.push(v6Host((pt, h) => pt.row(h), "div"));', src)            # строка «Шлюза» — под «Сетью шлюза»
         # 3.3.7.18 Г: the block «Сеть» takes the IPv4 field of the window (netEd); without the part — its own block netBlk
         self.assertIn('const v6Blk = v6Host((pt, h) => pt.ps(h, kind, netEd), "section");', src)
-        self.assertRegex(src, r"portBlk, mtuBlk, tlsBlk, (\.\.\.ttBlks, )?(netBlk, )?v6Blk\), chg\)")
+        self.assertIn('if (netEd) netEd._home = netBlk;', src)
+        self.assertIn('portBlk, mtuBlk, tlsBlk, ...vlExtraBlks, ...ttBlks, netBlk, v6Blk), chg)', src)
         self.assertIn('loadScript("dev-mock-v6.js")', src)
 
     def test_search_record_and_the_paths_list(self):

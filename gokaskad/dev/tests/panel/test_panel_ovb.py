@@ -16,7 +16,7 @@ class OvbJsTest(unittest.TestCase):
                            timeout=120, cwd=ROOT)
         out = r.stdout.decode("utf-8", "replace")
         self.assertEqual(r.returncode, 0, out[-3000:])
-        self.assertRegex(out, r"OVB OK: \d+ проверок в 15 тестах")
+        self.assertRegex(out, r"OVB OK: \d+ проверок в 17 тестах")
 
 
 class NoRemarksTest(unittest.TestCase):
@@ -71,6 +71,16 @@ class NoReferenceServersTest(unittest.TestCase):
         for path in (("pages", "ovb-i18n-ru.js"), ("pages", "ovb-i18n-en.js"), ("pages", "ovb.js"), ("dev-mock.js",),
                      ("ovb.css",)):
             src = self.read(*path).lower()
+            if path == ("dev-mock.js",):
+                # The public hosting catalogue legitimately names partners. Keep the
+                # ban everywhere else, including every benchmark fixture. The mock
+                # also rejects writes to this exact provider credential endpoint.
+                src = src.replace('"/api/gw/exit-providers/aeza-key"', '""')
+                before, sep, items = src.partition('if (method === "get" && path === "/api/gw/exit-providers") {')
+                if sep:
+                    catalogue, close, rest = items.partition("\n    }")
+                    self.assertTrue(close and 'partners: [' in catalogue)
+                    src = before + sep + catalogue.replace("aeza", "") + close + rest
             for w in words:
                 self.assertNotIn(w.lower(), src, (path, w))
         for name in ("ovb-i18n-ru.js", "ovb-i18n-en.js", "ovb.js"):

@@ -89,7 +89,7 @@ console.log(JSON.stringify([F.portWords(["443/tcp", "30256/udp", "443/udp"], P),
         """REV-T-336 Н-5: настоящий findRecords из app.js — «порт 443», «port 443» и «30256» находят протокол на этом
         порту, порт выхода (host:port) — тоже; проброс на том же порту при «порт 443» стоит выше выхода; на английском
         русское «порт» тоже ищется."""
-        parts = "\n".join([jsparts.const(APP, "KS"), jsparts.const(APP, "SM"), jsparts.const(APP, "ibPortList"), jsparts.function(APP, "findNoDup"), jsparts.const(APP, "exAbRows"), jsparts.function(APP, "findRecords")])
+        parts = "\n".join([jsparts.const(APP, "KS"), jsparts.const(APP, "SM"), jsparts.const(APP, "IPV4"), jsparts.function(APP, "isIpv6"), jsparts.function(APP, "fwDest"), jsparts.const(APP, "ibPortList"), jsparts.function(APP, "findNoDup"), jsparts.const(APP, "exAbRows"), jsparts.function(APP, "findRecords")])
         for lang in ("ru", "en"):
             files = ["i18n-ru.js"] + (["i18n-en.js"] if lang == "en" else [])
             out = run_node(window_with(lang, files) + read("find.js") + """
@@ -233,8 +233,8 @@ console.log(JSON.stringify({ n: cat.length, hints: cat.filter((r) => /\\{\\w+\\}
         # nav2 r1: части разделов и фильтры «Людей» — записью «Раздел › Группа», адрес части; будущие — без адреса
         self.assertEqual(res["в сети"], ["people.part.on", "#people?show=on", ["Пользователи и устройства", "Показать"]])
         self.assertEqual(res["без выхода"][:2], ["people.part.noexit", "#people?show=noexit"])
-        # будущие пункты — без адреса (r3 п. 3: «Доступ › Лимиты · этап 3» убран — пример из «Правил»)
-        self.assertEqual(res["свои списки"][:2], ["rules.soon.own", ""])
+        # будущие пункты — без адреса («Цепочки и WARP» в «Выходах»); «Приоритет и свои списки» в 3.4 — живая часть «Правил»
+        self.assertEqual(res["свои списки"][:2], ["rules.part.rules-lists", "#rules?tab=rules-lists"])
         self.assertEqual(res["куда пойдёт"][:2], ["rules.part.trace", "#rules?tab=trace"])
         self.assertEqual(res["ключи и подписки"][:2], ["exits.part.keys", "#exits?tab=keys"])
         self.assertEqual(res["все выходы"][:2], ["exits.part.list", "#exits?tab=list"])
@@ -252,6 +252,72 @@ console.log(JSON.stringify({ n: cat.length, hints: cat.filter((r) => /\\{\\w+\\}
         self.assertEqual(res["язык"][0], "settings.look")
         self.assertEqual(res["online"], ["people.part.on", "#people?show=on", ["Users & devices", "Show"]])
         self.assertEqual(res["where traffic"][:2], ["rules.part.trace", "#rules?tab=trace"])
+
+    def test_hosting_providers(self):
+        for lang, action in (("ru", "Добавить существующий VPS"), ("en", "Add existing VPS")):
+            queries = ["AdminVPS", "admin vps", "Aeza", "Cloud VPS", "CloudVPS", "VPS", action]
+            for query, result in self.search(lang, queries)["res"]:
+                with self.subTest(lang=lang, query=query):
+                    self.assertEqual(result[:2], ["exits.part.partners", "#exits?tab=partners"])
+
+    def test_phone_and_telegram_offer_only_reachable_targets(self):
+        parts = "\n".join([jsparts.function(APP, name) for name in ("findNoDup", "findRecords")])
+        for lang in ("ru", "en"):
+            files = ["i18n-ru.js", "i18n-en.js", "ux-i18n-ru.js", "ux-i18n-en.js"]
+            out = run_node(window_with(lang, files) + read("find.js") + """
+window.KaskadTelegram = {};
+const t = (k) => (LANG === "en" ? window.KASKAD_I18N_EN : window.KASKAD_I18N)[k];
+const R = { people: {}, exits: {}, inbounds: {}, forwards: {} }, SM = () => false;
+let phone = true;
+const isPhone = () => phone, FIND_NEED = { gw: () => true, gwOn: () => true, gwOff: () => true };
+%s
+%s
+const records = findRecords(), kinds = Object.fromEntries(records.map((r) => [r.id, r.kind]));
+const missing = t("find.suggTg").split(",").filter((q) => !window.KaskadFind.model(records, q).total);
+phone = false;
+console.log(JSON.stringify([kinds, missing, findRecords().some((r) => r.id === "exits.part.groups")]));
+""" % (nav_scope(), parts))
+            kinds, missing, wide_groups = out
+            self.assertEqual(missing, [])
+            self.assertTrue(wide_groups)
+            self.assertEqual(kinds["settings.gwV6"], "field")
+            for rid in ("people.part.pgroups", "exits.part.ru", "exits.part.partners", "exits.route"):
+                self.assertIn(rid, kinds)
+            for rid in ("exits.part.groups", "exits.add", "exits.sub", "settings.gwNet", "settings.gwOn", "settings.gwOff"):
+                self.assertNotIn(rid, kinds)
+
+    def test_telegram_ipv6_anchor_is_read_only(self):
+        """The search target stays focusable, without an editor that would submit an unavailable preview."""
+        out = run_node("""
+let part, notice;
+const window = { KaskadTelegram: {}, KaskadPanel: {
+  part: (name, value) => { part = value; }, t: (k) => k, toast: (text) => { notice = text; },
+  el: (tag, attrs, ...kids) => ({ tag, attrs, kids }), API: { gw: { v6: async () => ({ on: false }) } }
+} };
+%s
+const host = { isConnected: true, classList: { add() {} }, replaceChildren(...kids) { this.kids = kids; } };
+part.row(host);
+part.io.S.load.then(() => {
+  part.open();
+  const anchor = host.kids[1].kids[1];
+  console.log(JSON.stringify([anchor.tag, anchor.attrs["data-find"], anchor.attrs.text, notice]));
+});
+""" % read("pages/v6.js"))
+        self.assertEqual(out, ["span", "settings.gwV6", "tg.v6Web", "tg.v6Web"])
+
+    def test_ai_and_migration_find_the_settings_controls(self):
+        queries = {
+            "ru": (["ИИ-оператор", "Помощник", "Войти через ChatGPT"], ["Автопереезд по SSH", "Миграция"]),
+            "en": (["AI Operator", "Helper", "Sign in with ChatGPT"], ["Auto-Migrate via SSH", "Migration"]),
+        }
+        for lang, (ai, migration) in queries.items():
+            ai = ai + ["OpenAI", "ChatGPT"]
+            results = dict(self.search(lang, ai + migration)["res"])
+            for query in ai + migration:
+                with self.subTest(lang=lang, query=query):
+                    part, target = ("bot", "settings.ai") if query in ai else ("backup", "settings.migrate")
+                    self.assertIsNotNone(results[query])
+                    self.assertEqual(results[query][:2], [target, "#settings?tab=%s&focus=%s" % (part, target)])
 
     def test_every_need_is_known(self):
         """REV-336-search П-5: условие need каждой записи описи есть в FIND_NEED (неизвестное — записи нет совсем)."""
@@ -347,10 +413,10 @@ console.log(JSON.stringify([a.map((r) => [r.id, r.group || "", r.path, r.icon]),
         acts = re.findall(r'\{ id: "([a-z]+)\.\w+", kind: "action"[^\n]*at: \{[^}]*open: "(\w+)"', body)
         self.assertTrue(acts)
         for sec, op in acts:
-            m = re.search(r"  PAGES\.%s = \{\n(?:[^\n]*\n){0,4}?\s+opens: \{([^\n]*)\}," % sec, APP)
+            m = re.search(r"  PAGES\.%s = \{\n(?:[^\n]*\n){0,4}?\s+opens: (?:TELEGRAM \? \{[^\n]*\} :\s+)?\{([^\n]*)\}," % sec, APP)
             self.assertIsNotNone(m, sec)
             self.assertRegex(m.group(1), r"\b%s: \(\) =>" % op, (sec, op))
-        opens = " ".join(re.findall(r"\n\s+opens: \{([^\n]*)\},", APP))
+        opens = " ".join(re.findall(r"\n\s+opens: ((?:TELEGRAM \? \{[^\n]*\} :\s+)?\{[^\n]*\}),", APP))
         self.assertNotRegex(opens, r"backupUndo|Disable|disable|publicOff|delete|logout|\.del\(")
         # общий обработчик в buildPage снимает ?open= с адреса до открытия (обновление страницы окно не повторит)
         bp = jsparts.function(APP, "buildPage")

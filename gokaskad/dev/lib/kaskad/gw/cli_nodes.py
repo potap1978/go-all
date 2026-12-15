@@ -3,7 +3,7 @@
     gw exit-node add [HOST] [--port 22] [--auth password|key] [--password-stdin] [--fingerprint SHA256:…]
                      [--product goamnezia|govless|both] [--ga-mode lite|lite_site|pro]
                      [--ga-profile awg3:3.1:443[:default]]… [--ga-dns IP[,IP]] [--gv-mode pro|lite]
-                     [--gv-transport tcp|xhttp|grpc] [--gv-fp chrome] [--gv-panel-port N] [--gv-sub-port N]
+                     [--gv-transport tcp|xhttp|grpc] [--gv-fp safari] [--gv-panel-port N] [--gv-sub-port N]
                      [--gv-sni auto|DOMAIN] [--domain D] [--site random|ID] [--family 4|6|46] [--addr4 IP]
                      [--addr6 IP|none] [--shield on|off|scan|vk] [--allow NET]… [--ref main|dev|test] [--group G]
                      [--accept-terms] [--take] [--retake] [--yes] [--no-wait] [--json]

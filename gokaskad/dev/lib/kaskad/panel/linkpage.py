@@ -13,7 +13,7 @@ admin session (or the wizard, bound to ITS address) and the owner «ссылка
     form; ``Cache-Control: no-store``, ``Referrer-Policy: no-referrer``, ``X-Robots-Tag: noindex`` (and the server's
     CSP: ``script-src 'self'``, ``form-action 'self'``);
   * the button (``linkin.js``) — after a real press only (``event.isTrusted``: a click made by a script, e.g. the
-    ``element.click()`` of a scanner, is not a person; the /p/ rule) — POSTs ``{"t": …}`` as JSON with
+    ``element.click()`` of a scanner, is not a person; the /p/ rule) — POSTs the token and (panel only) the selected session duration as JSON with
     ``X-Kaskad-Admin: 1``; only that POST spends the link and sets the session cookie; the page then goes to the panel
     or the wizard itself (``./``, or ``./?link=<why>`` when the link died meanwhile);
   * the POST (``posted()``): the server's CSRF first (the route is ``csrf=True``: ``X-Kaskad-Admin``, no foreign
@@ -30,7 +30,7 @@ The answers of the POST (``answer``): 200 ``{"ok": true}`` + the cookie; 429 ``{
 import html
 import re
 
-from . import lang as weblang
+from . import auth, lang as weblang
 from .routes import Response, json_response
 from ..i18n import tr
 
@@ -77,6 +77,7 @@ _PAGE = (
     '      <h1 class="kk-lk__t">{title}</h1>\n'
     '      <p class="gx-p">{text}</p>\n'
     '      <input type="hidden" name="t" value="{token}">\n'
+    '{duration}'
     '      <button type="submit" class="ga-btn ga-btn--primary ga-btn--full">{go}</button>\n'
     '      <p class="gx-hint gx-hint--bad" id="kk-link-err" role="alert" hidden>{failed}</p>\n'
     '      <noscript><p class="gx-hint gx-hint--bad">{noscript}</p></noscript>\n'
@@ -110,6 +111,18 @@ def _version():
         return "0"
 
 
+def _duration_field(lang):
+    labels = (tr("panel.auth.sessionHour", lang), tr("panel.auth.sessionDay", lang),
+              tr("panel.auth.sessionWeek", lang), tr("panel.auth.sessionMonth", lang),
+              tr("panel.auth.session90", lang))
+    options = "".join('<option value="%d">%s</option>' % (ttl, html.escape(label))
+                      for ttl, label in zip(auth.SESSION_TTLS, labels))
+    return ('      <label class="gx-field"><span class="gx-field__l">%s</span>'
+            '<select class="gx-input gx-input--lg" name="session_ttl" autocomplete="off">%s</select>'
+            '<span class="gx-hint">%s</span></label>\n' %
+            (html.escape(tr("panel.auth.sessionFor", lang)), options, html.escape(tr("panel.auth.sessionHint", lang))))
+
+
 def page(kind, token, auto=False, lang=None):
     """The page with the button (200). ``token`` must be ``token_ok`` (the caller checked it is alive); every value
     is escaped, the token goes only into the hidden field of the form."""
@@ -119,6 +132,7 @@ def page(kind, token, auto=False, lang=None):
     title, text, api = KINDS[kind]
     esc = html.escape                                                # quote=True: the values of attributes too
     body = _PAGE.format(lang=lang, title=esc(tr(title, lang)), text=esc(tr(text, lang)), api=esc(api),
+                        duration=_duration_field(lang) if kind == "panel" else "",
                         v=esc(_version()), auto=' data-auto=""' if auto else "", logo=LOGO, token=esc(token),
                         go=esc(tr("panel.linkpage.go", lang)), failed=esc(tr("panel.linkpage.failed", lang)),
                         noscript=esc(tr("panel.linkpage.noscript", lang)))

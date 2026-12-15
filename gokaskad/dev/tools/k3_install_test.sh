@@ -36,6 +36,9 @@ bad(){ printf '  FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '       %s\n' "$2"; 
 strip(){ sed 's/\x1b\[[0-9;]*m//g'; }
 # Строки, перенесённые по словам (меню 17 — в ширину окна), — снова в одну: фразу можно искать целиком.
 flat(){ tr '\n' ' ' | tr -s ' '; }
+# Сначала GNU: stat -f на Linux даже при ошибке пишет в stdout статистику файловой системы.
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+perm() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null; }
 
 export CALLS="$W/calls" FAKE_DIR="$W/fake" IPT_DIR="$W/ipt" PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$W/bin" "$CALLS" "$FAKE_DIR/gh" "$IPT_DIR"
@@ -135,6 +138,7 @@ case "${1:-}" in
     echo inactive; exit 3 ;;
   restart)
     u="${2%.service}"
+    [ -f "$FAKE_DIR/refuse_restart.$u" ] && exit 1    # restart отклонён, старый процесс ещё active
     if [ -f "$FAKE_DIR/dies_once.$u" ]; then
         rm -f "$FAKE_DIR/dies_once.$u"; grep -vx "$u" "$act" > "$act.t"; mv -f "$act.t" "$act"
     else
@@ -254,6 +258,14 @@ case "${1:-} ${2:-}" in
     fi
     exit "$rc" ;;
   "migrate rollback")  # rollback_rc — код; rollback_keeps_nft — откат не удался, движок прежний
+    # Как migrate.cli.cmd_rollback: --check лишь проверяет совместимость пробросов.
+    case "$*" in
+      "migrate rollback --to-legacy --check")
+        cat "$FAKE_DIR/rollback_check_out" 2>/dev/null
+        exit "$(cat "$FAKE_DIR/rollback_check_rc" 2>/dev/null || echo 0)" ;;
+      "migrate rollback --to-legacy --yes") ;;
+      *) exit 2 ;;
+    esac
     [ -f "$FAKE_DIR/rollback_keeps_nft" ] || printf '{\n  "engine": "legacy"\n}\n' > "$st"
     cat "$FAKE_DIR/rollback_out" 2>/dev/null
     exit "$(cat "$FAKE_DIR/rollback_rc" 2>/dev/null || echo 0)" ;;
@@ -527,6 +539,15 @@ engine_nft_fwds() {
     printf '{\n  "engine": "nft",\n  "forwards": [\n    {"proto": "udp", "port": 51820, "to": "5.5.5.5", "to_port": 51820},\n    {"proto": "tcp", "port": 443, "to": "2.2.2.2", "to_port": 443}\n  ],\n  "schema": 1\n}\n' > "$KASKAD_DIR/state.json"
 }
 ctl_log() { cat "$CALLS/kaskadctl.log" 2>/dev/null; }
+# До подтверждения допустима ровно одна проверка и ни одного отката.
+rollback_checked_only() {
+    [ "$(ctl_log | grep rollback)" = "migrate rollback --to-legacy --check" ] &&
+        grep -q '"engine": "nft"' "$KASKAD_DIR/state.json"
+}
+rollback_confirmed() {
+    [ "$(ctl_log | grep rollback)" = "migrate rollback --to-legacy --check
+migrate rollback --to-legacy --yes" ]
+}
 # Ответ поддельного kaskadctl gw: gwf <ключ>.{json,rc,err,state} '<текст>' (подробно — у раздела «шлюз (WP7)»).
 gwf() { mkdir -p "$FAKE_DIR/gw"; printf '%s\n' "$2" > "$FAKE_DIR/gw/$1"; }
 # lib <функция теста> [аргументы] — install.sh (--lib) в подоболочке и вызов функции теста.
@@ -711,7 +732,7 @@ printf '%s' "$o" | grep -q 'RC=0' && printf '%s' "$o" | grep -q 'tcp: 203.0.113.
 [ -z "$(ls -A "$IPT_DIR")" ] && [ ! -s "$CALLS/netfilter-persistent.log" ] && ok "iptables и netfilter-persistent не тронуты" || bad "nft-путь тронул iptables" "$(ls "$IPT_DIR")"
 # Пункты 1–4 для новичка: чей адрес спрашиваем, «0»/Enter — назад, Enter на «Применить?» — отмена словами, итог — что
 # указать на телефоне; сервер молчит на ping — простой вопрос, совет для специалиста — после него.
-t_rule() { smart_ping() { return 1; }; geoip_lookup() { echo '{}'; }; sleep() { :; }; configure_rule udp AmneziaWG; echo "RC=$?"; }
+t_rule() { tcp_ping() { return 1; }; icmp_ping() { return 1; }; geoip_lookup() { echo '{}'; }; sleep() { :; }; configure_rule udp AmneziaWG; echo "RC=$?"; }
 : > "$CALLS/kaskadctl.log"; o=$(printf '0\n' | lib t_rule 2>&1 | strip)
 printf '%s' "$o" | grep -q 'IP адрес зарубежного сервера (куда пересылать), 0 — назад:' && printf '%s' "$o" | grep -q 'RC=0' && [ -z "$(ctl_log)" ] \
   && ok "п. 1: «IP адрес зарубежного сервера (куда пересылать), 0 — назад»; «0» — назад в меню" || bad "п. 1: 0 — назад" "$o"
@@ -733,7 +754,7 @@ o=$(printf '198.51.100.7\n51820\n1\n\n\n1\n\n' | lib t_rule 2>&1 | strip)
 ctl_log | grep -qx 'fwd add --proto udp --port 51820 --to 198.51.100.7 --to-port 51820 --name AmneziaWG --json' \
   && printf '%s' "$o" | grep -q 'в приложении на телефоне укажите адрес 203.0.113.10 и порт 51820' \
   && ok "п. 1: «1» — правило создано; итог: «в приложении на телефоне укажите адрес 203.0.113.10 и порт 51820»" || bad "п. 1: итог" "$o | $(ctl_log)"
-t_custom() { smart_ping() { echo "ICMP|12.5"; }; geoip_lookup() { echo '{}'; }; sleep() { :; }; configure_custom_rule; echo "RC=$?"; }
+t_custom() { tcp_ping() { echo 12.5; }; icmp_ping() { echo "ICMP|12.5"; }; geoip_lookup() { echo '{}'; }; sleep() { :; }; configure_custom_rule; echo "RC=$?"; }
 : > "$CALLS/kaskadctl.log"; o=$(printf 'TCP\n198.51.100.7\n0\n' | lib t_custom 2>&1 | strip)
 printf '%s' "$o" | grep -q 'RC=0' && [ -z "$(ctl_log)" ] && o=$(printf '0\n' | lib t_custom 2>&1 | strip) && printf '%s' "$o" | grep -q 'RC=0' \
   && ok "п. 4: «0» на протоколе и на порте — назад" || bad "п. 4: назад" "$o"
@@ -1081,12 +1102,22 @@ su_setup 2.13 $NEWER tail; printf '# хвост\n# без\n# esac\n' >> "$FAKE_D
 o=$(lib t_su 2>&1 | strip)
 cmp -s "$S" "$C" && printf '%s' "$o" | grep -q 'Файл неполный' && ok "нет esac в хвосте нового файла → «Файл неполный», ничего не заменено" || bad "проверка хвоста" "$o"
 su_setup "" "" same; echo 'KASKAD_BRANCH="test"' >> "$KASKAD_DIR/config"; cp "$S" "$FAKE_DIR/gh/test.sh"
+lib k3_ensure_lib || bad "установка ядра перед проверкой той же версии"
 o=$(lib t_su 2>&1 | strip)
 printf '%s' "$o" | grep -q "У вас уже последняя версия ветки test: v$CUR" && [ ! -e "$C.bak" ] && ok "та же версия и тот же файл → «уже последняя», без замены" || bad "та же версия" "$o"
 su_setup "" $NEWER rollback; echo 'KASKAD_BRANCH="test"' >> "$KASKAD_DIR/config"; touch "$FAKE_DIR/dies_once.kaskad-bot"
 lib t_su >/dev/null 2>&1
 cmp -s "$S" "$C" && cmp -s "$S" "$K3_OPT/bin/gokaskad" && grep -q 'Самообновление ОТКАЧЕНО (бот не запустился)' "$KASKAD_ROOT/var/log/kaskad.log" \
   && ok "бот не поднялся на $NEWER → откат: команда и копия в /opt снова $CUR" || bad "откат self_update" "$(ver_of "$C") / $(ver_of "$K3_OPT/bin/gokaskad")"
+# Если --k3-post-update уже уронил активного бота, проверка после него всё равно обязательна.
+su_setup "" $NEWER rollback_early; echo 'KASKAD_BRANCH="test"' >> "$KASKAD_DIR/config"; touch "$FAKE_DIR/dies_once.kaskad-bot"
+sed -i.bak '/^k3_post_update() {$/a\
+    systemctl stop kaskad-bot
+' "$FAKE_DIR/gh/test.sh"
+o=$(K3_MARKS=1 lib t_su 2>&1 | strip)
+cmp -s "$S" "$C" && grep -qx 'kaskad-bot' "$FAKE_DIR/active" && printf '%s' "$o" | grep -q '^@K3:update_rolled_back:bot' \
+  && ! printf '%s' "$o" | grep -q '^@K3:update_done:' \
+  && ok "сбой активного бота уже в post-update → откат и повторный запуск" || bad "ранний сбой бота в self_update" "$o"
 # --update-check (kaskadctl update check, MCP): те же правила ветки, ничего не меняется, одна строка JSON
 t_uc() { k3_update_check; echo "RC=$?"; }
 su_setup 2.13 $NEWER uc
@@ -1095,8 +1126,50 @@ printf '%s\n' "$o" | head -1 | python3 -c 'import json,sys; d=json.loads(sys.std
   && printf '%s' "$o" | grep -q 'RC=0' && cmp -s "$S" "$C" && [ ! -e "$C.bak" ] \
   && ok "--update-check: на main 2.13 → test, есть $NEWER; файл не тронут" || bad "--update-check" "$o"
 su_setup "" "" ucsame; echo 'KASKAD_BRANCH="test"' >> "$KASKAD_DIR/config"; cp "$S" "$FAKE_DIR/gh/test.sh"
+lib k3_ensure_lib || bad "установка ядра перед --update-check"
 o=$(lib t_uc 2>/dev/null)
 printf '%s' "$o" | grep -q '"available":false,"same_file":true' && ok "--update-check: та же версия и тот же файл → available false" || bad "--update-check без новой версии" "$o"
+# Заменили команду и прервались до распаковки. Повтор должен восстановить ядро и сохранить старый .bak.
+mk_version 3.2.0 "$C.bak"; cp "$C.bak" "$W/original.bak"
+rm -f "$K3_OPT/lib/current"; ln -s 000000000000 "$K3_OPT/lib/current"
+o=$(lib t_uc 2>/dev/null)
+printf '%s' "$o" | grep -q '"available":true,"same_file":true' && [ "$(readlink "$K3_OPT/lib/current")" = 000000000000 ] \
+  && ok "ядро не переключилось: --update-check предлагает повтор без изменения файлов" || bad "--update-check неполной установки" "$o"
+o=$(K3_MARKS=1 lib t_su 2>&1 | strip)
+printf '%s' "$o" | grep -qx "@K3:update_done:$CUR:test" && [ "$(readlink "$K3_OPT/lib/current")" = "$SHA12" ] \
+  && cmp -s "$W/original.bak" "$C.bak" && ok "повтор восстанавливает ядро и сохраняет .bak" || bad "повтор неполной установки" "$o"
+cp "$C.bak" "$K3_OPT/bin/gokaskad"
+o=$(lib t_uc 2>/dev/null)
+printf '%s' "$o" | grep -q '"available":true,"same_file":true' && ok "устаревшая копия службы требует повтора" || bad "--update-check старой копии" "$o"
+o=$(K3_MARKS=1 lib t_su 2>&1 | strip)
+cmp -s "$C" "$K3_OPT/bin/gokaskad" && cmp -s "$W/original.bak" "$C.bak" && printf '%s' "$o" | grep -qx "@K3:update_done:$CUR:test" \
+  && ok "повтор восстановил копию для служб" || bad "восстановление копии для служб" "$o"
+: > "$CALLS/systemctl.log"
+o=$(K3_MARKS=1 lib t_su 2>&1 | strip)
+printf '%s' "$o" | grep -qx "@K3:update_latest:$CUR:test" && [ ! -s "$CALLS/systemctl.log" ] && cmp -s "$W/original.bak" "$C.bak" \
+  && ok "после восстановления повтор без перезапусков и замены .bak" || bad "лишний повтор восстановления" "$o"
+su_setup "" "$NEWER" restart-refused; echo 'KASKAD_BRANCH="test"' >> "$KASKAD_DIR/config"
+printf 'kaskad-monitor\nkaskad-panel\n' >> "$FAKE_DIR/active"
+touch "$FAKE_DIR/refuse_restart.kaskad-monitor" "$FAKE_DIR/refuse_restart.kaskad-panel"
+o=$(K3_MARKS=1 lib t_su 2>&1 | strip)
+printf '%s' "$o" | grep -qx '@K3:update_warn:monitor_restart' && printf '%s' "$o" | grep -qx '@K3:update_warn:panel_restart' \
+  && printf '%s' "$o" | grep -qx '@K3:update_restarted:bot' && ! grep -q 'try-restart.*kaskad-panel' "$CALLS/systemctl.log" \
+  && ok "ошибка restart при active: панель и монитор в предупреждениях, перезапущен только бот" || bad "неверные метки restart" "$o"
+su_setup "" "$NEWER" rollback-refused; echo 'KASKAD_BRANCH="test"' >> "$KASKAD_DIR/config"
+touch "$FAKE_DIR/refuse_restart.kaskad-bot"
+o=$(K3_MARKS=1 lib t_su 2>&1 | strip)
+cmp -s "$S" "$C" && printf '%s' "$o" | grep -qx '@K3:update_error:rollback_failed' && ! printf '%s' "$o" | grep -Eq '^@K3:update_(rolled_back|done):' \
+  && ok "возврат файла с отказом restart бота не объявлен успешным откатом" || bad "ложный откат после отказа бота" "$o"
+su_setup "" "$NEWER" rollback-copy; echo 'KASKAD_BRANCH="test"' >> "$KASKAD_DIR/config"
+touch "$FAKE_DIR/dies_once.kaskad-bot"
+t_su_copy_fail() {
+    cp() { if [ "${2:-}" = "$K3_CMD.bak" ]; then return 1; fi; command cp "$@"; }
+    self_update </dev/null
+}
+o=$(K3_MARKS=1 lib t_su_copy_fail 2>&1 | strip)
+cmp -s "$FAKE_DIR/gh/test.sh" "$C" && cmp -s "$S" "$C.bak" && printf '%s' "$o" | grep -qx '@K3:update_error:rollback_failed' \
+  && ! printf '%s' "$o" | grep -Eq '^@K3:update_(rolled_back|done):' && ok "ошибка копирования при откате: обе программы целы, возвращена ошибка" \
+  || bad "ложный откат при отказе копирования" "$o"
 su_setup "" "" ucnone; echo 'KASKAD_BRANCH="test"' >> "$KASKAD_DIR/config"
 o=$(lib t_uc 2>/dev/null)
 printf '%s' "$o" | grep -q '"ok":false,"reason":"fetch"' && printf '%s' "$o" | grep -q 'RC=1' && ok "--update-check: ветки нет → ok false, reason fetch, код 1" || bad "--update-check без ветки" "$o"
@@ -1188,6 +1261,21 @@ o=$(unset KASKAD_BRANCH; lib t_rb auto 2>&1)
 use_root br-main; mk_version "$NEWER" "$FAKE_DIR/gh/main.sh"; mk_version "$OLDER" "$FAKE_DIR/gh/test.sh"
 o=$(lib t_rb auto 2>&1)
 ! grep -q KASKAD_BRANCH "$KASKAD_DIR/config" && ok "на main новее ($NEWER) → в dev не попадает" || bad "V < main" "$o"
+use_root br-main-eq; mk_version "$CUR" "$FAKE_DIR/gh/main.sh"
+o=$(unset KASKAD_BRANCH; lib t_rb auto 2>&1)
+[ "$(cfg_branch)" = main ] && [ "$(wc -l < "$CALLS/curl.log" | tr -d ' ')" = 1 ] && printf '%s' "$o" | grep -q 'NOTE=Ветка обновлений: main' \
+  && ok "версия совпала с main — записана main, ответ test не нужен" || bad "V = main" "$o"
+use_root br-main-tie; mk_version "$CUR" "$FAKE_DIR/gh/main.sh"; mk_version "$CUR" "$FAKE_DIR/gh/test.sh"
+o=$(unset KASKAD_BRANCH; KASKAD_LANG=en lib t_rb auto 2>&1)
+[ "$(cfg_branch)" = main ] && printf '%s' "$o" | grep -q 'NOTE=Update branch: main' \
+  && ok "одна версия в main и test без явного выбора → main" || bad "V = main = test" "$o"
+: > "$CALLS/curl.log"
+o=$(KASKAD_BRANCH=test lib t_rb auto 2>&1)
+[ "$(cfg_branch)" = test ] && [ ! -s "$CALLS/curl.log" ] \
+  && ok "явная test из goInstaller при совпадении версий важнее main" || bad "goInstaller test" "$o"
+o=$(unset KASKAD_BRANCH; lib t_rb auto 2>&1)
+[ "$(cfg_branch)" = test ] && [ ! -s "$CALLS/curl.log" ] \
+  && ok "при совпадении версий сохранённая test не меняется" || bad "своя test заменена на main" "$o"
 use_root br-off; mk_version 2.13 "$FAKE_DIR/gh/main.sh"; mk_version 3.1.0 "$FAKE_DIR/gh/test.sh"; touch "$FAKE_DIR/offline"
 t_rbo() { init_config >/dev/null 2>&1; GH_TOKEN="ghp_OFFLINEKEY0123456789abcdefABCDEF" k3_remember_branch auto; echo "RC=$?"; }
 o=$(lib t_rbo 2>&1)
@@ -1225,6 +1313,7 @@ o=$(lib t_su 2>&1 | strip)
 cmp -s "$S" "$C" && ! grep -q KASKAD_BRANCH "$KASKAD_DIR/config" && printf '%s' "$o" | grep -q 'Не удалось скачать ветку dev' \
   && ok "dev не скачалась → ошибка, ничего не заменено и не записано" || bad "ошибка dev" "$o"
 su_setup 2.13 3.1.0 chain-same; cp "$S" "$FAKE_DIR/gh/dev.sh"
+lib k3_ensure_lib || bad "установка ядра перед повтором dev"
 o=$(lib t_su 2>&1 | strip)
 printf '%s' "$o" | grep -q "У вас уже последняя версия ветки dev: v$CUR" && [ "$(cfg_branch)" = dev ] && [ ! -e "$C.bak" ] \
   && ok "та же версия на dev → «уже последняя», ветка dev записана (чинится сервер без строки)" || bad "та же версия на dev" "$o"
@@ -1280,6 +1369,23 @@ use_root heal-start; printf 'KASKAD_LANG="ru"\n' > "$KASKAD_DIR/config"
 printf '{"at": 1, "latest": "%s", "branch": "test"}\n' "$CUR" > "$KASKAD_DIR/update.json"
 bash "$S" --k3-post-update </dev/null >/dev/null 2>&1
 [ "$(cfg_branch)" = test ] && ok "--k3-post-update (и старт служб) записывает test по update.json — без сети" || bad "post-update не записал test" "$(cat "$KASKAD_DIR/config")"
+su_setup "" "" heal-main
+mk_version 3.3.7.28 "$C.bak"
+printf '{"at": 1, "latest": "%s", "branch": "main"}\n' "$CUR" > "$KASKAD_DIR/update.json"
+bash "$C" --k3-post-update </dev/null >/dev/null 2>&1
+[ "$(cfg_branch)" = main ] && [ ! -s "$CALLS/curl.log" ] \
+  && ok "меню 11 с 3.3.7.28 без ветки: новый файл из main, есть update.json → main" || bad "не запомнили main после 3.3.7.28"
+su_setup "" "" heal-2x
+mk_version 2.13.2 "$C.bak"
+t_2x_branch() { K3_SELF="$K3_CMD"; k3_branch_heal; }
+lib t_2x_branch
+[ "$(cfg_branch)" = main ] && [ ! -s "$CALLS/curl.log" ] \
+  && ok "первый запуск команды после обновления 2.13.2 без update.json → main" || bad "не запомнили main после 2.13.2"
+su_setup "" "" heal-stale
+mk_version 2.13.2 "$C.bak"; mkdir -p "$K3_OPT/bin"; cp "$C" "$K3_OPT/bin/gokaskad"
+printf '{"at": 1, "latest": "%s", "branch": "main"}\n' "$CUR" > "$KASKAD_DIR/update.json"
+lib t_2x_branch
+[ -z "$(cfg_branch)" ] && ok "старый .bak 2.x и фоновая проверка main не меняют ветку работающего K-3" || bad "ложный переход на main"
 body=$(sed -n '/^k3_post_update() {/,/^}/p' "$S")
 printf '%s\n' "$body" | sed -n '2,4p' | grep -q '^    k3_branch_heal ' && ok "--k3-post-update: k3_branch_heal сразу после перехода k3 → dev" || bad "post-update без k3_branch_heal"
 
@@ -1740,7 +1846,7 @@ printf '{"ok": true, "backups": [%s, %s, %s]}\n' \
   '{"path": "/var/backups/kaskad/20261004T120000Z-pro-2.13", "command_kind": "pro", "command_version": "2.13"}' \
   '{"path": "/var/backups/kaskad/20261005T090000Z-pro-2.11", "command_kind": "pro", "command_version": "2.11"}' > "$FAKE_DIR/backups.json"
 o=$(printf '1\n\n' | lib t_ret 2>&1 | strip)
-ctl_log | grep -qx 'migrate backups --json' && ctl_log | grep -qx 'migrate rollback --to-legacy --yes' && [ "$(ver_of "$C")" = "2.13" ] \
+ctl_log | grep -qx 'migrate backups --json' && rollback_confirmed && [ "$(ver_of "$C")" = "2.13" ] \
   && ok "migrate rollback --to-legacy, команда — 2.x из первого по списку migrate backups --json снимка с 2.x" || bad "возврат: программа" "$o | $(ctl_log)"
 # Реальный снимок переезда: команда в нём уже 3.x, а 2.13 — в gokaskad.bak.
 ret_setup snapbak; B="$KASKAD_ROOT/var/backups/kaskad"; mkdir -p "$B/20261005T090000Z-pro-2.13/files/usr/local/bin" "$B/20261006T090000Z-pro-2.11/files/usr/local/bin"
@@ -1765,11 +1871,11 @@ printf '1\n\n' | lib t_ret >/dev/null 2>&1
 [ "$(ver_of "$C")" = "2.13" ] && grep -q 'kaskad-pro/v2.13/install.sh' "$CALLS/curl.log" && ok "ничего нет на диске — v2.13 с GitHub" || bad "возврат по сети" "$(cat "$CALLS/curl.log")"
 ret_setup nonet
 o=$(printf '1\n\n' | lib t_ret 2>&1 | strip)
-cmp -s "$S" "$C" && ! ctl_log | grep -q rollback && grep -q '"engine": "nft"' "$KASKAD_DIR/state.json" && printf '%s' "$o" | grep -q 'ничего не менял' \
+cmp -s "$S" "$C" && rollback_checked_only && grep -q '"engine": "nft"' "$KASKAD_DIR/state.json" && printf '%s' "$o" | grep -q 'ничего не менял' \
   && ok "2.x не найти и не скачать → ничего не менял (пробросы на nft, команда 3.x)" || bad "возврат без программы" "$o"
 ret_setup no
 printf '2\n' | lib t_ret >/dev/null 2>&1
-cmp -s "$S" "$C" && ! ctl_log | grep -q rollback && grep -q '"engine": "nft"' "$KASKAD_DIR/state.json" && ok "ответ «2» — ничего не меняется" || bad "отказ от возврата"
+cmp -s "$S" "$C" && rollback_checked_only && grep -q '"engine": "nft"' "$KASKAD_DIR/state.json" && ok "ответ «2» — ничего не меняется" || bad "отказ от возврата"
 
 echo "── 11. xray для «Прокси для API Telegram»: только закреплённая версия (3.3.4) ──"
 # До 3.3.4 качался releases/latest (а не вышло — любой xray сервера); теперь — только выпуск EGRESS_XVER, архив и файл
@@ -1794,8 +1900,8 @@ grep -qx 'net.ipv4.ip_forward=1' "$F" && grep -qx 'net.core.default_qdisc=fq' "$
   && ok "90-kaskad-tuning.conf: ip_forward, fq, bbr" || bad "файл sysctl.d" "$(cat "$F" 2>&1)"
 [ ! -e "$KASKAD_ROOT/etc/sysctl.conf" ] && ok "sysctl.conf нет — не создаётся" || bad "создан sysctl.conf"
 o=$(lib k3_sysctl_tuning 2>&1); [ -z "$o" ] && ok "без sysctl.conf — ни строчки на экране (на Debian 13 был grep: No such file)" || bad "вывод" "$o"
-m1=$(stat -f %m "$F" 2>/dev/null || stat -c %Y "$F"); sleep 1; lib k3_sysctl_tuning >/dev/null 2>&1
-m2=$(stat -f %m "$F" 2>/dev/null || stat -c %Y "$F"); [ "$m1" = "$m2" ] && ok "повторный вызов файл не переписывает" || bad "файл переписан"
+m1=$(mtime "$F"); sleep 1; lib k3_sysctl_tuning >/dev/null 2>&1
+m2=$(mtime "$F"); [[ "$m1" =~ ^[0-9]+$ ]] && [ "$m1" = "$m2" ] && ok "повторный вызов файл не переписывает" || bad "файл переписан" "mtime: $m1 → $m2"
 use_root sysctl2
 printf '%s\n' '# old' '#net.ipv4.ip_forward=1' 'vm.swappiness=10' > "$KASKAD_ROOT/etc/sysctl.conf"
 lib k3_sysctl_tuning >/dev/null 2>&1
@@ -1829,7 +1935,7 @@ use_root rb1; fake_ctl; engine_nft; echo kaskad-bot > "$FAKE_DIR/active"; rm -f 
 o=$(printf '1\n' | lib t_rb 2>&1 | strip)
 printf '%s' "$o" | grep -q 'После перезагрузки пробросы пропадут' && bad "есть netfilter-persistent, а предупреждение о перезагрузке показано" "$o" \
   || ok "есть netfilter-persistent → без предупреждения о перезагрузке"
-ctl_log | grep -qx 'migrate rollback --to-legacy --yes' && grep -q '^K3_MIGRATE_ASK="0"' "$KASKAD_DIR/config" && grep -qx 'restart kaskad-bot' "$CALLS/systemctl.log" \
+rollback_confirmed && grep -q '^K3_MIGRATE_ASK="0"' "$KASKAD_DIR/config" && grep -qx 'restart kaskad-bot' "$CALLS/systemctl.log" \
   && grep -qx 'save' "$CALLS/netfilter-persistent.log" && ok "16 → 2: rollback --to-legacy, больше не спрашивать, бот перезапущен, правила сохранены" || bad "вернуть iptables" "$o | $(ctl_log)"
 # Без netfilter-persistent: на Debian 12+ / Ubuntu 24.04+ — только честное предупреждение (решение
 # владельца: iptables-persistent там не ставим); на других системах — как 2.13.
@@ -1848,7 +1954,7 @@ q=$(printf '%s\n' "$body" | grep -n 'k3_choose_yes "$(t MIG_RB_Q)"' | head -1 | 
 ow=$(printf '%s\n' "$o" | grep -n 'После перезагрузки пробросы пропадут' | head -1 | cut -d: -f1)
 oq=$(printf '%s\n' "$o" | grep -n '1) Вернуть iptables' | head -1 | cut -d: -f1)
 printf '%s' "$o" | grep -q 'После перезагрузки пробросы пропадут' && printf '%s' "$o" | grep -q 'оставайтесь на nftables' \
-  && ! ctl_log | grep -q rollback && [ -n "$w" ] && [ -n "$q" ] && [ "$w" -lt "$q" ] && [ -n "$ow" ] && [ -n "$oq" ] && [ "$ow" -lt "$oq" ] \
+  && rollback_checked_only && [ -n "$w" ] && [ -n "$q" ] && [ "$w" -lt "$q" ] && [ -n "$ow" ] && [ -n "$oq" ] && [ "$ow" -lt "$oq" ] \
   && ok "нет netfilter-persistent (Debian 12+): «После перезагрузки пробросы пропадут … оставайтесь на nftables» — до вопроса; «2» — ничего не тронуто" \
   || bad "предупреждение до вопроса" "$o"
 use_root rb3; fake_ctl; engine_nft; os_release ubuntu 22.04
@@ -1868,16 +1974,31 @@ printf '%s' "$o" | grep -q 'Вернуть iptables не удалось (код 
 echo "── 13. режимы демонов без state.json (так их запускает self_update 2.x) ──"
 use_root daemons; U="$KASKAD_ROOT/etc/systemd/system"; C="$KASKAD_ROOT/usr/local/bin/gokaskad"
 cp "$S" "$C"; mk_version 2.13 "$C.bak"
+# Проверяем код именно запущенной копии: за время предыдущих разделов install.sh могли пересобрать.
+daemon_sha=$(sed -n 's/^K3_LIB_SHA="\([0-9a-f]*\)"$/\1/p' "$C")
 printf '[Service]\nExecStart=%s --bot-daemon\n' "$C" > "$U/kaskad-bot.service"
 printf 'BOT_TOKEN=""\nBOT_CHAT_ID=""\n' > "$KASKAD_DIR/config"
 ( cd "$KASKAD_ROOT" && bash "$C" --bot-daemon </dev/null >/dev/null 2>&1 ); rc=$?
 [ "$rc" = "1" ] && grep -q 'Bot daemon started' "$KASKAD_ROOT/var/log/kaskad.log" && grep -q 'BOT ERROR: no token' "$KASKAD_ROOT/var/log/kaskad.log" \
   && ok "--bot-daemon без state.json: старт как в 2.13 (без токена — выход 1 с записью в журнал)" || bad "--bot-daemon" "rc=$rc $(cat "$KASKAD_ROOT/var/log/kaskad.log" 2>/dev/null)"
-[ -f "$K3_OPT/lib/$SHA12/.ok" ] && cmp -s "$C" "$K3_OPT/bin/gokaskad" && grep -qx "ExecStart=$K3_OPT/bin/gokaskad --bot-daemon" "$U/kaskad-bot.service" \
+[ "${#daemon_sha}" -eq 64 ] && [ "$(readlink "$K3_OPT/lib/current")" = "${daemon_sha:0:12}" ] \
+  && [ "$(cat "$K3_OPT/lib/current/.ok" 2>/dev/null)" = "$daemon_sha" ] \
+  && cmp -s "$C" "$K3_OPT/bin/gokaskad" && grep -qx "ExecStart=$K3_OPT/bin/gokaskad --bot-daemon" "$U/kaskad-bot.service" \
   && cmp -s "$C.bak" "$K3_OPT/prev/gokaskad-2.13" && ok "демон заодно: код и копия в /opt, юнит — на копию, прежняя 2.13 из .bak — в prev" || bad "post-update в демоне" "$(cat "$U/kaskad-bot.service")"
 bash "$C" --monitor-daemon </dev/null >/dev/null 2>&1 & mp=$!
-sleep 2; kill -0 "$mp" 2>/dev/null && alive=1 || alive=0; kill "$mp" 2>/dev/null; wait "$mp" 2>/dev/null
-[ "$alive" = "1" ] && grep -q 'Monitor daemon started' "$KASKAD_ROOT/var/log/kaskad.log" && ok "--monitor-daemon без state.json работает (не падает)" || bad "--monitor-daemon упал"
+# До старта монитор выполняет k3_post_update. Две секунды проверяем уже запущенный демон.
+monitor_started=0
+for ((monitor_try=0; monitor_try<150; monitor_try++)); do
+    kill -0 "$mp" 2>/dev/null || break
+    if grep -qF "Monitor daemon started (PID $mp)" "$KASKAD_ROOT/var/log/kaskad.log"; then
+        monitor_started=1; sleep 2; break
+    fi
+    sleep 0.1
+done
+kill -0 "$mp" 2>/dev/null && alive=1 || alive=0
+kill "$mp" 2>/dev/null; wait "$mp" 2>/dev/null; monitor_rc=$?
+[ "$alive" = 1 ] && [ "$monitor_started" = 1 ] && ok "--monitor-daemon без state.json работает (не падает)" \
+  || bad "--monitor-daemon" "started=$monitor_started alive=$alive wait=$monitor_rc"
 
 # critic #10: движок legacy, а команду вернули на 2.x (self_update 2.x / его откат) — служба идёт за
 # командой: юниты обратно на /usr/local/bin/gokaskad, daemon-reload, процесс становится программой 2.x.
@@ -2069,7 +2190,6 @@ json.dump(st, open(sys.argv[1], "w"))
 PY
 }
 nrule() { ip -4 rule show | grep -cE "fwmark $1 lookup $2\$"; }
-perm() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 DROPIN_REL=/etc/systemd/networkd.conf.d/90-kaskad.conf
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from kaskad.gw import sys as g; sys.stdout.write(g.NETWORKD_DROPIN)' \
     "$ROOT_DIR/lib" > "$W/dropin.want"
@@ -2687,7 +2807,10 @@ os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
 fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
 fcntl.flock(fd, fcntl.LOCK_EX)
 open(sys.argv[3], "w").close()
-time.sleep(float(sys.argv[2]))
+# Hold through both requests even when a busy CI host delays the second.
+deadline = time.monotonic() + float(sys.argv[2])
+while os.path.exists(sys.argv[3]) and time.monotonic() < deadline:
+    time.sleep(0.05)
 os.close(fd)
 PY
     HOLDER=$!
@@ -2699,9 +2822,9 @@ printf '%s' "$o" | grep -q 'RC=0' && [ "$(wc -l < "$CALLS/flock.log" | tr -d ' '
   && [ -e "$KASKAD_ROOT/run/kaskad/egress-pool.lock" ] && [ ! -e "$KASKAD_ROOT/run/kaskad/state.lock" ] \
   && ok "пул меняется под своей блокировкой (flock -w 30 на /run/kaskad/egress-pool.lock, не state.lock — его берёт gw apply)" \
   || bad "блокировка пула" "$o | $(cat "$CALLS/flock.log" 2>&1)"
-hold_pool 3; : > "$CALLS/egress.log"
+hold_pool 30; : > "$CALLS/egress.log"
 o=$(printf '%s\n' "$VLESS_B" | EGRESS_POOL_WAIT=1 lib t_padd 2>&1 | strip)
-o2=$(EGRESS_POOL_WAIT=1 lib t_prm 1 2>&1 | strip); wait "$HOLDER"
+o2=$(EGRESS_POOL_WAIT=1 lib t_prm 1 2>&1 | strip); rm -f "$W/held"; wait "$HOLDER"
 [ "$(cat "$(UPF)")" = "$VLESS_KEY" ] && printf '%s' "$o" | grep -q 'RC=6' && printf '%s' "$o" | grep -q 'Пул ключей сейчас меняет другое окно' \
   && printf '%s' "$o2" | grep -q 'RC=6' && [ ! -s "$CALLS/egress.log" ] \
   && ok "пул занят другим окном (панель, меню) — добавление и удаление ждут EGRESS_POOL_WAIT, потом код 6 и строка; пул цел" \
@@ -2817,14 +2940,21 @@ use_root bk1; fake_ctl; : > "$CALLS/stdin.log"
 bkf summary.json '{"ok": true, "summary": {"gateway": {"present": true, "users": 2, "devices": 3, "inbounds": ["wg"]}, "exits": {"keys": 4, "subs": 1}, "forwards": {"forwards": 1, "names": 0}, "site": {"domain": ""}, "bot": {"token": true}, "mcp": {"keys": 0}}}'
 bkf export.json '{"ok": true, "file": "/root/kaskad-x.kbk", "size": 4096}'
 t_bksave() { K3_TEST_TTY=1 k3_backup_save; echo "RC=$?"; }
-o=$(printf '2\nSecretPass9\nSecretPass9\n' | lib t_bksave 2>&1 | strip | flat)
+o=$(printf '2\n1\n1\nSecretPass9\nSecretPass9\n' | lib t_bksave 2>&1 | strip | flat)
 printf '%s' "$o" | grep -q 'RC=0' && printf '%s' "$o" | grep -q 'пользователей 2, устройств 3' && printf '%s' "$o" | grep -q 'scp root@' \
   && ctl_log | grep -qx 'backup export --without bot,mcp --json' && ! ctl_log | grep -q SecretPass && grep -qx 'SecretPass9' "$CALLS/stdin.log" \
   && ! grep -q SecretPass "$KASKAD_ROOT/var/log/kaskad.log" 2>/dev/null \
   && ok "16 → 6 → 1: что войдёт, без бота и ключей агентов (--without bot,mcp), пароль — только на вход ядра" || bad "копия: сохранить" "$o | $(ctl_log)"
 : > "$CALLS/kaskadctl.log"
-o=$(printf '1\nSecretPass9\nДругой123\n' | lib t_bksave 2>&1 | strip | flat)
-o2=$(printf '1\nshort\n' | lib t_bksave 2>&1 | strip | flat)
+o=$(printf '1\n2\n2\nSecretPass9\nSecretPass9\n' | lib t_bksave 2>&1 | strip | flat)
+printf '%s' "$o" | grep -q 'RC=0' && ctl_log | grep -qx 'backup export --no-ai --no-api-tokens --json' \
+  && ! ctl_log | grep -q SecretPass && ok "16 → 6 → 1: исключить ИИ и токены API независимо от бота" || bad "копия: исключения" "$o | $(ctl_log)"
+: > "$CALLS/kaskadctl.log"
+o=$(printf '1\n1\n1\n' | lib t_bksave 2>&1 | strip | flat)
+printf '%s' "$o" | grep -q 'RC=1' && ! ctl_log | grep -q 'backup export' \
+  && ok "16 → 6 → 1: закрытый ввод пароля прерывает экспорт" || bad "копия: закрытый ввод" "$o | $(ctl_log)"
+o=$(printf '1\n1\n1\nSecretPass9\nДругой123\n' | lib t_bksave 2>&1 | strip | flat)
+o2=$(printf '1\n1\n1\nshort\n' | lib t_bksave 2>&1 | strip | flat)
 printf '%s' "$o" | grep -q 'Пароли не совпали' && printf '%s' "$o2" | grep -q 'короче 8' && ! ctl_log | grep -q 'backup export' \
   && ok "16 → 6 → 1: пароли не совпали / короче 8 — копия не делается" || bad "копия: пароль" "$o | $o2"
 mkdir -p "$KASKAD_ROOT/root"; echo x > "$KASKAD_ROOT/root/old.kbk"
@@ -2911,7 +3041,6 @@ gw_st() {
 }
 gw_calls() { grep '^gw ' "$CALLS/kaskadctl.log" 2>/dev/null; }
 gw_seq() { gw_calls | tr '\n' ';'; }
-perm() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null; }
 GW_PROBE_OK='{"ok": true, "supported": true, "code": "", "reason": "", "engine": "nft"}'
 # Строка inbound list: gw_row <вход> <название> <стоит> <включён> <работает> '<порты JSON>' <устройств>
 gw_row() { printf '{"kind": "%s", "title": "%s", "engine": "", "available": true, "installed": %s, "enabled": %s, "running": %s, "ports": %s, "devices": %s, "sessions": 0}' "$@"; }
@@ -4023,9 +4152,19 @@ grep -qx 'delete allow 51820/udp' "$CALLS/ufw.log" && grep -qx 'delete allow 172
 echo "── 26. «Вернуться на 2.13» и «Вернуть iptables» со включённым шлюзом ──"
 gw_ret_setup() { ret_setup "$1"; gw_st true '{"wg": {}}' 1 1; mkdir -p "$K3_OPT/prev"; mk_version 2.13 "$K3_OPT/prev/gokaskad-2.13"
                  gw_st false '{}' 1 1 "$FAKE_DIR/gw/purge.state"; }
+for action in t_ret t_rb; do
+    gw_ret_setup "blocked-$action"
+    cp "$KASKAD_DIR/state.json" "$FAKE_DIR/state.before"
+    echo 1 > "$FAKE_DIR/rollback_check_rc"
+    echo "INCOMPATIBLE_FORWARD" > "$FAKE_DIR/rollback_check_out"
+    o=$(printf '1\n\n' | lib "$action" 2>&1 | strip)
+    rollback_checked_only && [ -z "$(gw_calls)" ] && cmp -s "$S" "$C" && cmp -s "$FAKE_DIR/state.before" "$KASKAD_DIR/state.json" \
+      && printf '%s\n' "$o" | grep -qx 'INCOMPATIBLE_FORWARD' && printf '%s\n' "$o" | grep -Eq '^(RC|RET)=1$' \
+      && ok "$action: несовместимые пробросы — остановка до отключения шлюза и отката" || bad "$action: проверка совместимости" "$o | $(ctl_log)"
+done
 gw_ret_setup gw1
 o=$(printf '2\n' | lib t_ret 2>&1 | strip)
-printf '%s' "$o" | grep -q 'шлюз будет удалён' && [ -z "$(gw_calls)" ] && ! ctl_log | grep -q rollback && cmp -s "$S" "$C" \
+printf '%s' "$o" | grep -q 'шлюз будет удалён' && [ -z "$(gw_calls)" ] && rollback_checked_only && cmp -s "$S" "$C" \
   && ok "в «Что будет» — шлюз будет удалён; «2» — ничего не тронуто" || bad "возврат: отказ" "$o"
 ln_of() { ctl_log | grep -nx -- "$1" | head -1 | cut -d: -f1; }
 gw_ret_setup gw2; gw_st false '{"wg": {}}' 1 1 "$FAKE_DIR/gw/disable.state"
@@ -4069,10 +4208,10 @@ gw_calls | grep -qx 'gw enable --json' && ! gw_calls | grep -q purge && printf '
   && ok "iptables вернуть не вышло → шлюз включён обратно и не удалён" || bad "16 → 2: сбой отката" "$(ctl_log)"
 use_root gw-rb3; fake_ctl; gw_st true '{"wg": {}}' 1 1
 o=$(printf '0\n' | lib t_rb 2>&1 | strip)
-[ -z "$(gw_calls)" ] && ! ctl_log | grep -q rollback && ok "«0» — отмена, ничего не тронуто" || bad "отмена 16 → 2" "$(ctl_log)"
+[ -z "$(gw_calls)" ] && rollback_checked_only && ok "«0» — отмена, ничего не тронуто" || bad "отмена 16 → 2" "$(ctl_log)"
 use_root gw-rb4; fake_ctl; gw_st true '{"wg": {}}' 1 1; gwf disable.rc 1; gwf disable.json '{"ok": false, "error": "nft занят", "code": 1, "data": {}}'
 o=$(printf '1\n' | lib t_rb 2>&1 | strip)
-printf '%s' "$o" | grep -q 'Шлюз не выключился (nft занят) — iptables не возвращаю' && ! ctl_log | grep -q rollback && printf '%s' "$o" | grep -q 'RC=1' \
+printf '%s' "$o" | grep -q 'Шлюз не выключился (nft занят) — iptables не возвращаю' && rollback_checked_only && printf '%s' "$o" | grep -q 'RC=1' \
   && ok "шлюз не выключился → iptables не возвращаются" || bad "сбой выключения" "$o"
 t_mig() { init_config >/dev/null 2>&1; k3_migrate_interactive; echo "RC=$?"; }
 use_root gw-rb6; fake_ctl; prog_ready; gw_st true '{"wg": {}}' 1 1; mkdir -p "$KASKAD_DIR/gw"
@@ -5573,7 +5712,9 @@ a4=$(n 'site use sstp on --dry-run --json'); a5=$(n 'site use sstp on --json'); 
 [ -n "$a1" ] && [ -n "$a6" ] && [ "$a1" -lt "$a2" ] && [ "$a2" -lt "$a3" ] && [ "$a3" -lt "$a4" ] && [ "$a4" -lt "$a5" ] && [ "$a5" -lt "$a6" ] \
   && ok "сквозной путь: site domain → site dns --wait 300 → site cert issue → site use sstp on --dry-run → site use sstp on → gw host <домен>" \
   || bad "сквозной путь: порядок" "$(ctl_log)"
-printf '%s' "$raw" | grep -q 'Жду DNS: прошло 0 с из 300' && printf '%s' "$w" | grep -q '! DNS: A-записи нет (A: нет; адреса сервера: 203.0.113.10)' \
+# Между стартом и первым отсчётом фонового таймера может смениться секунда.
+printf '%s' "$raw" | grep -Eq 'Жду DNS: прошло [0-9]+ с из 300 .*Жду DNS: прошло [0-9]+ с — проверка закончена\.' \
+  && printf '%s' "$w" | grep -q '! DNS: A-записи нет (A: нет; адреса сервера: 203.0.113.10)' \
   && printf '%s' "$w" | grep -q 'В настройках DNS домена добавьте A-запись со значением 203.0.113.10' \
   && printf '%s' "$w" | grep -q '✓ DNS готов: все A-записи ведут на этот сервер (203.0.113.10)' \
   && ok "DNS не готов: совет ядра на экране, ожидание до 5 минут со строкой «прошло N с», затем «✓ DNS готов»" || bad "сквозной путь: DNS" "$o"
@@ -6800,7 +6941,7 @@ for BB in $BOOT_BASHES; do
   o=$(TMPDIR="$BT" K3_BOOT_KEEP=1 LANG=en_US.UTF-8 "$BB" <(cat "$S") --help 2>&1); rc=$?
   cp_f=$(ls -d "$BT"/kaskad-install.*/install.sh 2>/dev/null | head -1)
   [ "$rc" = 0 ] && printf '%s' "$o" | grep -q '^Usage: gokaskad' && [ -n "$cp_f" ] && cmp -s "$cp_f" "$S" \
-    && [ "$(stat -f %Lp "${cp_f%/*}" 2>/dev/null || stat -c %a "${cp_f%/*}")" = 700 ] \
+    && [ "$(perm "${cp_f%/*}")" = 700 ] \
     && ok "bash $bv: bash <(cat install.sh) — копия во временном каталоге 0700 равна install.sh байт в байт, программа идёт с неё" \
     || bad "bash $bv: bash <(…)" "rc=$rc $o | $(ls -la "$BT"/* 2>&1)"
   rm -rf "$BT"/*
@@ -6825,7 +6966,7 @@ for BB in $BOOT_BASHES; do
   done
   # curl … | bash без терминала и без аргументов: правильная команда и выход, ничего не менялось
   o=$(cat "$S" | TMPDIR="$BT" K3_BOOT_TTY="$W/no-tty" LANG=en_US.UTF-8 "$BB" 2>&1); rc=$?
-  [ "$rc" = 1 ] && printf '%s' "$o" | grep -qF 'bash <(curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/' \
+  [ "$rc" = 1 ] && printf '%s' "$o" | grep -qF 'bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/gokaskad/' \
     && printf '%s' "$o" | grep -q 'нет терминала для ответов' && printf '%s' "$o" | grep -q 'has no terminal for answers' && [ -z "$(ls -A "$BT")" ] \
     && ok "bash $bv: curl | bash без терминала → подсказка «bash <(curl -fsSL …)», код 1, копии нет" || bad "bash $bv: | bash без tty" "rc=$rc $o"
 done
@@ -7044,7 +7185,7 @@ code_cyr() { local f; for f in "$@"; do lib declare -f "$f" 2>/dev/null; done | 
 
 # >>> G-A (49): правила и пробросы 1–5, 9, 10, имена серверов 14 — раздел вставлять сразу под этой строкой
 echo "── 49g. английский: пункты 1–4 (новый проброс, конфликт порта), 5, 9, 10, 14 — экраны, вопросы, ошибки (G-A) ──"
-o=$(code_cyr read_validated_ip read_validated_port probe_server_cli k3_fwd_server_name smart_ping tcp_ping get_rules_list apply_iptables_rules \
+o=$(code_cyr read_validated_ip read_validated_port probe_server_cli k3_fwd_server_name smart_ping tcp_ping get_ping_tcp_port manual_ping manual_ping_mode icmp_ping manual_ping_stats get_rules_list apply_iptables_rules \
     configure_rule configure_custom_rule k3_rule_cancelled k3_rule_next_step list_active_rules delete_single_rule \
     k3_legacy_delete_rule flush_all_kaskad_rules remove_masquerade_if_unused migrate_dnat_comments adopt_free_kaskad_rules \
     flush_rules k3_legacy_flush_all manage_aliases_menu k3_legacy_locked k3_add_refused k3_confirm_conflict k3_fwd_add \
@@ -7056,7 +7197,7 @@ o=$(code_cyr read_validated_ip read_validated_port probe_server_cli k3_fwd_serve
   && ok "конфликт порта: сообщение из data.conflicts (машинные поля), текст ядра не сравнивается и не режется" || bad "конфликт порта: разбор текста ядра"
 # Прогон под английским и под русским: $1 — en|ru, $2 — пинг отвечает (alive) или молчит (silent), дальше — команда.
 ga_run() { local l="$1" p="$2" sp; shift 2
-    if [ "$p" = alive ]; then sp='smart_ping() { echo "ICMP|12.5"; }'; else sp='smart_ping() { return 1; }'; fi
+    if [ "$p" = alive ]; then sp='tcp_ping() { echo 12.5; }; icmp_ping() { echo "ICMP|12.5"; }'; else sp='tcp_ping() { return 1; }; icmp_ping() { return 1; }'; fi
     lib eval "k3_lang_set $l; clear() { :; }; sleep() { :; }; geoip_lookup() { echo '{}'; }; $sp
         K3_TEST_TTY=1; $*"'; echo "RC=$? ERR=[$K3_FWD_ERR] BUSY=[$K3_FWD_BUSY]"' 2>&1 | strip; }
 # приглашения read -p без терминала не печатаются — их текст проверяет code_cyr выше; длинные строки k3_say
@@ -7078,7 +7219,7 @@ c=$(printf '%s\n' "$o" | en_cyr)
   && has "$(printf '%s' "$o" | flat)" 'Next: in the app on your phone, set the address 203.0.113.10 and port 51820 instead of the server abroad.' && ctl_log | grep -qx 'fwd add --proto udp --port 51820 --to 198.51.100.7 --to-port 51820 --name AmneziaWG --json' \
   && ok "en п. 1: ввод IP/порта, проверка сервера, «Apply?», итог — по-английски, без кириллицы" || bad "en п. 1" "$c | $o"
 o=$(printf '198.51.100.7\n51820\n\n' | ga_run en alive configure_rule udp AmneziaWG)
-[ -z "$(printf '%s\n' "$o" | en_cyr)" ] && has "$o" 'Average: 12.50 ms  Lost: 0/3' && has "$o" '2) Cancel' && has "$o" 'Canceled, no forward created.' \
+[ -z "$(printf '%s\n' "$o" | en_cyr)" ] && has "$o" '[ICMP] Average: 12.50 ms' && has "$o" 'Lost: 0/3' && has "$o" '2) Cancel' && has "$o" 'Canceled, no forward created.' \
   && ok "en п. 1: сервер отвечает — «Average … Lost 0/3»; Enter на «Apply?» — «Canceled, no forward created.»" || bad "en п. 1: отмена" "$o"
 # п. 1 с конфликтом порта (код 3, data.conflicts — detail уже на языке сервера): сообщение собрано из полей, без --force
 : > "$CALLS/kaskadctl.log"
@@ -7133,7 +7274,7 @@ o=$(printf 'sctp\nudp\n198.51.100.7\n40000\n51820\n\n\n1\n\n' | ga_run en alive 
   && ok "en п. 4: протокол, входящий/исходящий порт — по-английски; «Custom forward is set up» (T-M6-332 №5)" || bad "en п. 4" "$o | $(cat "$CALLS/kaskadctl.log")"
 o=$(printf 'tcp\n198.51.100.7\n2222\n22\n\n\n1\n\n' | ga_run ru alive configure_custom_rule)
 has "$o" '--- Универсальное кастомное правило ---' && has "$o" 'Введите ВХОДЯЩИЙ Порт (на этом сервере), 0 — назад:' \
-  && has "$o" 'Выберите протокол (tcp или udp), 0 — назад:' && has "$o" 'Среднее: 12.50ms  Потеряно: 0/3' && has "$o" '[SUCCESS] Custom Rule настроен!' && ok "ru п. 4: прежний текст" || bad "ru п. 4" "$o"
+  && has "$o" 'Выберите протокол (tcp или udp), 0 — назад:' && has "$o" '[TCP:22] Среднее: 12.50ms' && has "$o" 'Потеряно: 0/3' && has "$o" '[SUCCESS] Custom Rule настроен!' && ok "ru п. 4: прежний текст" || bad "ru п. 4" "$o"
 # п. 5: список с трафиком; старый движок без правил
 o=$(ga_run en alive 'list_active_rules </dev/null')
 o2=$(engine_nft_fwds; rm -f "$KASKAD_DIR/state.json"; ga_run en alive 'list_active_rules </dev/null'); engine_nft_fwds
@@ -7199,13 +7340,13 @@ o=$(CYR_OK='\[тТ\]|\[зЗ\]' code_cyr make_ping_bar ping_live ping_menu add_mo
     k3_accel_hooks k3_accel_present k3_accel_uninstall k3_gw_pkgs_ours k3_build_pkgs_ours k3_gw_fallback_extra k3_gw_fallback_v6 show_instructions)
 [ -z "$o" ] && ok "6, 7, 13, 15: в коде функций нет русского текста (кроме журнала и N/P русской раскладки)" || bad "6, 7, 13, 15: русский в коде" "$o"
 # (б) 6 «Ping (live)»: одна проба (ответ и тишина), выход из цикла — первым sleep
-t_ping50() { k3_lang_set "$1"; get_target_ips() { printf '%s\n' 203.0.113.5 198.51.100.7; }; get_port_for_ip() { echo 443; }
-             clear() { :; }; sleep() { running=0; }; smart_ping() { [ -n "${PING_OK:-}" ] && echo "ICMP|12.34"; }; ping_menu; }
+t_ping50() { k3_lang_set "$1"; get_target_ips() { printf '%s\n' 203.0.113.5 198.51.100.7; }; get_rules_list() { printf '%s\n' 'udp|53|198.51.100.7:53' 'tcp|444|198.51.100.7:443' 'tcp|445|203.0.113.5:443'; }
+             clear() { :; }; sleep() { running=0; }; tcp_ping() { [ -n "${PING_OK:-}" ] && [ "$2" = 443 ] && echo "12.34"; }; icmp_ping() { return 1; }; ping_menu; }
 use_root g50; fake_ctl; engine_nft
 o=$(printf '2\n\n' | PING_OK=1 lib t_ping50 en 2>&1); o2=$(printf '1\n\n' | lib t_ping50 en 2>&1)
 c=$(printf '%s\n%s' "$o" "$o2" | en_cyr); o=$(printf '%s\n%s' "$o" "$o2" | strip)
 [ -z "$c" ] && printf '%s' "$o" | grep -q -- '--- Ping servers ---' && printf '%s' "$o" | grep -qx '  \[0\] Cancel' \
-  && printf '%s' "$o" | grep -qF '[Ctrl+C — stop]' && printf '%s' "$o" | grep -qF 'Min: 12.34ms │ Max: 12.34ms │ Avg: 12.34ms' \
+  && printf '%s' "$o" | grep -qF '[Ctrl+C — stop]' && printf '%s' "$o" | grep -qF '[TCP:443] Min: 12.34ms │ Max: 12.34ms │ Avg: 12.34ms' \
   && printf '%s' "$o" | grep -qx '  Lost: 1 / 1' && printf '%s' "$o" | grep -qF 'The server never replied' \
   && printf '%s' "$o" | grep -qx 'ICMP is blocked and TCP:443 failed.' && printf '%s' "$o" | grep -qx 'To enable ping on the remote server:' \
   && ok "6 по-английски: список серверов, проба, Min/Max/Avg, Lost, сервер не ответил — без кириллицы" || bad "6 по-английски" "$c | $o"
@@ -7331,13 +7472,13 @@ use_root en16d; fake_ctl; engine_nft
 t_rben() { k3_lang_set en; init_config >/dev/null 2>&1; k3_rollback_interactive; echo "RC=$?"; }
 o=$(printf '2\n' | lib t_rben 2>&1 | strip)
 [ -z "$(printf '%s\n' "$o" | en_cyr)" ] && printf '%s' "$o" | flat | grep -q 'Forwards will go back to iptables in the Kaskad 2.13 format' \
-  && printf '%s' "$o" | grep -q '1) Bring back iptables' && printf '%s' "$o" | grep -q '2) Cancel' && ! ctl_log | grep -q rollback \
+  && printf '%s' "$o" | grep -q '1) Bring back iptables' && printf '%s' "$o" | grep -q '2) Cancel' && rollback_checked_only \
   && ok "16 → 2 по-английски: что будет, «1) Bring back iptables / 2) Cancel», отмена — ничего не тронуто" || bad "16 → 2 en" "$o"
 ret_setup en; t_reten() { k3_lang_set en; k3_return_to_2x; echo "RET=$?"; }
 o=$(printf '2\n' | lib t_reten 2>&1 | strip)
 [ -z "$(printf '%s\n' "$o" | en_cyr)" ] && printf '%s' "$o" | grep -q '━━━ Go back to Kaskad 2.13 ━━━' && printf '%s' "$o" | grep -q 'What will happen:' \
   && printf '%s' "$o" | grep -q 'the gokaskad command will become Kaskad PRO 2.13' && printf '%s' "$o" | grep -q 'Go back to Kaskad 2.13?' \
-  && ! ctl_log | grep -q rollback && ok "16 → 4 по-английски: «What will happen», вопрос цифрами, отмена" || bad "16 → 4 en" "$o"
+  && rollback_checked_only && ok "16 → 4 по-английски: «What will happen», вопрос цифрами, отмена" || bad "16 → 4 en" "$o"
 # Копия настроек (16 → 6) по-английски: меню, что войдёт (jq — слова каталога), пароль, сохранение, загрузка с отменой
 use_root en16e; fake_ctl; : > "$CALLS/stdin.log"
 t_bkmen() { k3_lang_set en; clear() { :; }; sleep() { :; }; K3_TEST_TTY=1; k3_backup_menu; }
@@ -7347,16 +7488,18 @@ o=$(printf '7\n0\n' | lib t_bkmen 2>&1 | strip)
 bkf summary.json '{"ok": true, "summary": {"gateway": {"present": true, "users": 2, "devices": 3, "inbounds": []}, "exits": {"keys": 4, "subs": 1}, "forwards": {"forwards": 1, "names": 0}, "site": {"domain": "vpn.example.com"}, "bot": {"token": true}, "mcp": {"keys": 2}}}'
 bkf export.json '{"ok": true, "file": "/root/kaskad-x.kbk", "size": 4096}'
 t_bksaveen() { k3_lang_set en; K3_TEST_TTY=1 k3_backup_save; echo "RC=$?"; }
-o=$(printf '1\nSecretPass9\nSecretPass9\n' | lib t_bksaveen 2>&1 | strip | flat)
-o2=$(printf '1\nSecretPass9\nOther1234\n' | lib t_bksaveen 2>&1 | strip | flat)
-[ -z "$(printf '%s\n' "$o" "$o2" | en_cyr)" ] && printf '%s' "$o" | grep -q 'The backup will include: • gateway: users 2, devices 3, protocols: none • exits: keys 4, subscriptions 1 • forwards: 1, server names: 0 • domain vpn.example.com • Telegram bot • AI agent keys: 2 • panel settings (without the password)' \
+o=$(printf '1\n1\n1\nSecretPass9\nSecretPass9\n' | lib t_bksaveen 2>&1 | strip | flat)
+o2=$(printf '1\n1\n1\nSecretPass9\nOther1234\n' | lib t_bksaveen 2>&1 | strip | flat)
+[ -z "$(printf '%s\n' "$o" "$o2" | en_cyr)" ] && printf '%s' "$o" | grep -q 'The backup will include: • gateway: users 2, devices 3, protocols: none • exits: keys 4, subscriptions 1 • forwards: 1, server names: 0 • domain vpn.example.com • Telegram bot • AI agent keys: 2 • panel settings, including the password hash' \
   && printf '%s' "$o" | grep -q 'Include the Telegram bot and AI agent keys in the backup? 1) Yes 2) No' \
+  && printf '%s' "$o" | grep -q 'Include AI settings, API keys, OAuth, history and rollbacks? 1) Yes 2) No' \
+  && printf '%s' "$o" | grep -q 'Include API and MCP access tokens? 1) Yes 2) No' \
   && printf '%s' "$o" | grep -q '\[OK\] Backup saved: /root/kaskad-x.kbk (4 KB).' && printf '%s' "$o" | grep -q 'scp root@203.0.113.10:/root/kaskad-x.kbk .' \
   && printf '%s' "$o2" | grep -q 'The passwords do not match — no backup made.' && ctl_log | grep -qx 'backup export --json' \
   && ok "16 → 6 → 1 по-английски: «The backup will include» (jq — слова каталога), «Backup saved … (4 KB)», пароли не совпали" || bad "копия en: сохранить" "$o | $o2"
 o=$(lib eval 'k3_backup_cmd() { K3_GW_OUT="{\"summary\": {\"gateway\": {\"present\": true, \"users\": 2, \"devices\": 3, \"inbounds\": [\"wg\", \"awg2\"]}, \"exits\": {\"keys\": 4, \"subs\": 1}, \"forwards\": {\"forwards\": 1, \"names\": 0}, \"site\": {\"domain\": \"\"}, \"bot\": {\"token\": false}, \"mcp\": {\"keys\": 0}}, \"inbound_titles\": [\"WireGuard\", \"AmneziaWG 2.0\"]}"; }
     k3_choose() { return 1; }; k3_backup_save' 2>&1 | strip | flat)
-[ "$o" = " В копию войдёт: • шлюз: пользователей 2, устройств 3, протоколы: WireGuard, AmneziaWG 2.0 • выходы: ключей 4, подписок 1 • пробросы: 1, имён серверов: 0 • настройки панели (без пароля) " ] \
+[ "$o" = " В копию войдёт: • шлюз: пользователей 2, устройств 3, протоколы: WireGuard, AmneziaWG 2.0 • выходы: ключей 4, подписок 1 • пробросы: 1, имён серверов: 0 • настройки панели, включая хеш пароля " ] \
   && ok "16 → 6 → 1 по-русски: «В копию войдёт» — протоколы названиями (inbound_titles ядра), не кодами wg, awg2" || bad "копия ru: что войдёт" "[$o]"
 mkdir -p "$KASKAD_ROOT/root"; echo x > "$KASKAD_ROOT/root/old.kbk"
 bkf import.json '{"ok": true, "applied": false, "preview": {"created": "2026-10-09", "version": "3.3.2", "text": ["• gateway — will be moved: 2 users"]}}'

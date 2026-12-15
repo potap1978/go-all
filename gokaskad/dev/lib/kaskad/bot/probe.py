@@ -4,7 +4,7 @@
 * TCP — a connect to the forward's port (only for TCP: UDP services answer nothing), the time of the connect;
 * GeoIP — ``http://ip-api.com/json/<ip>`` (plain HTTP, 5 s, directly — as 2.x curl did).
 
-``smart(ip, port, proto)`` -> ("ICMP", ms) | ("TCP:443", ms) | None.
+``manual`` and ``smart`` (TCP first) -> ("TCP:443", ms) | ("ICMP", ms) | None.
 ``server(ip, port, proto)`` -> {"geo", "pings": [(method, ms) | None] ×3, "avg", "lost"} — 1 s between pings.
 """
 
@@ -14,7 +14,7 @@ import socket
 import time
 
 from ..net import socks
-from .data import valid_ip
+from .data import valid_ip, valid_port
 
 GEOIP_URL = "http://ip-api.com/json/%s?fields=status,country,regionName,city,isp,org"
 GEOIP_TIMEOUT = 5
@@ -29,6 +29,19 @@ def fmt_ms(ms):
     if ms < 100:
         return "%.1f" % ms
     return "%.0f" % ms
+
+
+def manual_mode(port, proto):
+    return "TCP:%d/ICMP" % int(port) if proto == "tcp" and valid_port(port) else "ICMP"
+
+
+def by_method(pings):
+    """Keep fallback echo times separate from connect times, even if ICMP answered first."""
+    groups = {}
+    for ping in pings:
+        if ping is not None:
+            groups.setdefault(ping[0], []).append(ping[1])
+    return {key: groups[key] for key in sorted(groups, key=lambda method: method == "ICMP")}
 
 
 def _tcp_connect(ip, port, timeout):
@@ -64,15 +77,19 @@ class Prober(object):
         return ms if ms is not None and ms > 0 else None
 
     def smart(self, ip, timeout=3, port=None, proto=None):
-        ms = self.icmp(ip, timeout)
-        if ms is not None:
-            return ("ICMP", ms)
-        if proto == "udp" or not port:
+        """Use the same measurement for the monitor and the user's ping."""
+        return self.manual(ip, timeout, port, proto)
+
+    def manual(self, ip, timeout=3, port=None, proto=None):
+        """Prefer the destination TCP port for a manual latency measurement."""
+        if not valid_ip(ip):
             return None
-        ms = self.tcp(ip, port, timeout)
-        if ms is not None:
-            return ("TCP:%d" % int(port), ms)
-        return None
+        if proto == "tcp" and valid_port(port):
+            ms = self.tcp(ip, port, timeout)
+            if ms is not None:
+                return ("TCP:%d" % int(port), ms)
+        ms = self.icmp(ip, timeout)
+        return ("ICMP", ms) if ms is not None else None
 
     def geoip(self, ip):
         """{"country", "city", "region", "isp", "org"} or None (no answer, «fail», not JSON)."""
@@ -93,9 +110,11 @@ class Prober(object):
         geo = self.geoip(ip)
         pings = []
         for n in range(count):
-            pings.append(self.smart(ip, 3, port, proto))
+            pings.append(self.manual(ip, 3, port, proto))
             if n < count - 1:
                 self.sleep(1)
-        got = [p[1] for p in pings if p is not None]
-        return {"geo": geo, "pings": pings, "avg": (sum(got) / len(got)) if got else None,
+        groups = by_method(pings)
+        got = next(iter(groups.values())) if len(groups) == 1 else None
+        return {"geo": geo, "pings": pings, "mode": manual_mode(port, proto),
+                "avg": (sum(got) / len(got)) if got else None,
                 "lost": sum(1 for p in pings if p is None)}

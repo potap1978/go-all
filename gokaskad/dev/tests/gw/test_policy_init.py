@@ -29,6 +29,9 @@ class EnableTest(GwCase):
         ops.enable(self.w.runner)
         st = state.load()
         self.assertEqual(P.stored(st)["groups"][0]["preset"], "standard")
+        push = st["gateway"]["notify"]["push"]
+        self.assertTrue(push["exit_dead"] and push["group_last_step"] and push["coalesce"])
+        self.assertFalse(push["exit_degraded"] or push["bench_done"])
         self.assertEqual(P.stored(st)["groups"][0]["name"], "")
         self.assertEqual(R.rev_of(st), rev0 + 1)
         self.assertEqual(R.current(st)[0], rev0 + 1)                    # counted: the next read adds nothing
@@ -38,6 +41,7 @@ class EnableTest(GwCase):
         ops.enable(self.w.runner)
         st = state.load()
         self.assertEqual(P.stored(st)["groups"][0]["preset"], "compat")
+        self.assertNotIn("notify", st["gateway"])
         doc = P.load(st)
         doc["groups"][0]["fail"] = "direct"
         P.save(st, doc)
@@ -46,6 +50,38 @@ class EnableTest(GwCase):
         ops.disable(self.w.runner)
         ops.enable(self.w.runner)
         self.assertEqual(P.stored(state.load()), before)
+
+    def test_first_enable_preserves_custom_notifications(self):
+        self.node(2)
+        st = state.load()
+        before = {"push": {"exit_degraded": True, "exit_dead": False}, "flap_summary": False}
+        st["gateway"]["notify"] = before
+        state.save(st)
+        ops.enable(self.w.runner)
+        self.assertEqual(state.load()["gateway"]["notify"], before)
+
+    def test_first_enable_inherits_legacy_panel_push_switches(self):
+        from kaskad.bot import monitor
+        from kaskad.panel import api
+        self.node(2)
+        path = "/etc/kaskad/panel/notify_ext.json"
+        raw = ('{"push":{"user_quota":false,"rules_list_fail":true,"rules_rf":"false","unknown":true},'
+               '"hold_delay_min":0}')
+        self.write(path, raw)
+        ops.enable(self.w.runner)
+        saved = state.load()["gateway"]["notify"]
+        for push in (saved["push"], api._notify_merged()["push"], monitor.push_switches()):
+            self.assertIs(push["user_quota"], False)
+            self.assertIs(push["rules_list_fail"], True)
+            self.assertIs(push["rules_rf"], True)
+            self.assertNotIn("unknown", push)
+            self.assertIs(push["exit_degraded"], False)
+        self.assertEqual(api._notify_merged()["hold_delay_min"], 0)
+        self.assertEqual(monitor.read_notify_ext()["hold_delay_min"], 0)
+        self.assertEqual(self.read(path), raw)
+        ops.disable(self.w.runner)
+        ops.enable(self.w.runner)
+        self.assertEqual(state.load()["gateway"]["notify"], saved)
 
     def test_nobody_else_writes_it(self):
         self.node(2)

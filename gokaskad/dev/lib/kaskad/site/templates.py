@@ -112,6 +112,8 @@ TEXT_CODES = ("unknown_template", "bad_repo", "download_failed", "no_index", "ap
 
 def text(code, tid):
     """The words of a template failure ``code`` (TEXT_CODES; another — download_failed) for template ``tid``."""
+    if code == "scan_blocked":
+        return tr("site.guard.scan_blocked")
     if code not in TEXT_CODES:
         code = "download_failed"
     return tr("site_tpl.text." + code, tid=tid, sec=CLONE_TIMEOUT, mb=MAX_BYTES // (1024 * 1024))
@@ -829,6 +831,101 @@ def search(category=None, query=None, page=1, per_page=PER_PAGE):
             "category": category or None, "query": q or None}
 
 
+MAX_LIVE_CANDIDATES = 25
+
+
+def search_live(runner, category=None, query=None, page=1, per_page=PER_PAGE, force=False):
+    """Real-time GitHub-filtered catalog search (Wave 2, [q35]/[q37]).
+
+    Probes candidate repositories on the requested page slice concurrently in real time (2.5s timeout, 300s TTL cache).
+    Any dead / 404 / unreachable repository is automatically hidden and never returned.
+    Surviving templates carry ``verified_sha``, ``live_sha``, ``commit_changed``, and ``health``.
+    """
+    from . import github_src
+
+    try:
+        per = max(1, min(MAX_LIVE_CANDIDATES, int(per_page)))
+    except (TypeError, ValueError):
+        per = min(MAX_LIVE_CANDIDATES, PER_PAGE)
+    try:
+        page = int(page)
+    except (TypeError, ValueError):
+        page = 1
+    q = norm_query(query)
+    window = min(MAX_LIVE_CANDIDATES, max(per, per * 2))
+    with _open_index() as ix:
+        start, n = 0, ix.total
+        if category:
+            c = next((x for x in ix.cats if x.get("id") == category), None)
+            if c is None:
+                raise KaskadError(tr("site_tpl.unknown_category", category=category,
+                                     categories=", ".join(x["id"] for x in ix.cats if x.get("count"))), code=USAGE,
+                                  data={"reason": "unknown_category"})
+            start, n = int(c["start"]), int(c["count"])
+        if q:
+            w = _fold(q).encode("utf-8")
+            first, second = array.array("l"), array.array("l")
+            for i, line in enumerate(ix.lines(start, start + n), start):
+                tail = line.rsplit(b"\t", 2)
+                if w in tail[1]:
+                    first.append(i)
+                elif w in tail[2]:
+                    second.append(i)
+            total = len(first) + len(second)
+        else:
+            total = n
+        pages = max(1, (total + per - 1) // per)
+        page = max(1, min(page, pages))
+        lo = (page - 1) * per
+        hi = min(total, lo + window)
+        if q:
+            nums = [first[k] if k < len(first) else second[k - len(first)] for k in range(lo, hi)]
+            recs = [ix.record(i) for i in nums]
+        else:
+            recs = ix.run(start + lo, max(0, hi - lo))
+        candidates = [_item(r) for r in recs]
+
+    probes = tplhealth.probe_live_batch(runner, candidates, force=force) if candidates else {}
+    alive_raw = []
+    seed_pairs = {}
+    for it in candidates:
+        pr = probes.get(it["id"]) or {}
+        if pr.get("state") != "alive":
+            continue
+        lsha = pr.get("live_sha") or ""
+        if github_src.is_commit_sha(lsha):
+            seed_pairs[it["id"]] = lsha
+        alive_raw.append((it, pr))
+
+    pins = github_src.ensure_template_pins(seed_pairs) if seed_pairs else {}
+    live_items = []
+    for it, pr in alive_raw:
+        lsha = pr.get("live_sha") or ""
+        vsha = pins.get(it["id"]) or github_src.get_template_pin(it["id"]) or lsha
+        item_doc = dict(it)
+        item_doc["health"] = tplhealth.doc("alive")
+        item_doc["verified_sha"] = vsha or None
+        item_doc["live_sha"] = lsha or None
+        item_doc["branch"] = pr.get("branch") or "main"
+        item_doc["commit_changed"] = bool(vsha and lsha and vsha != lsha)
+        live_items.append(item_doc)
+
+    hidden = len(candidates) - len(live_items)
+    return {
+        "items": live_items[:per],
+        "page": page,
+        "pages": pages,
+        "per_page": per,
+        "total": max(0, total - hidden),
+        "checked_count": len(candidates),
+        "live_count": len(live_items),
+        "hidden_count": hidden,
+        "live_filtered": True,
+        "category": category or None,
+        "query": q or None,
+    }
+
+
 def _github_io(rec):
     """A personal page of GitHub Pages: the repository is named *.github.io (and goAmnezia's rule by the id:
     gh_<user>_<user>_github_io)."""
@@ -853,6 +950,40 @@ def pick_random(exclude=()):
     ex = set(exclude or ()) | tplhealth.gone_ids()
     pool = [r[_I_ID] for r in iter_records() if in_pool(r) and r[_I_ID] not in ex]
     return _rng.choice(pool) if pool else None
+
+
+def pick_random_live(runner, exclude=()):
+    """Pick a random catalog template whose GitHub repo is verified ALIVE right now and has no unreviewed commit drift.
+
+    Returns ``(template_id, live_sha)`` or ``(None, "")`` when no live candidate is available within ``MAX_TRIES * 3`` probes.
+    """
+    from . import github_src
+
+    seen = set(exclude or ())
+    probes = 0
+    while probes < MAX_TRIES * 3:
+        tid = pick_random(seen)
+        if not tid or tid in seen:
+            break
+        seen.add(tid)
+        rec = _record(tid)
+        if rec is None:
+            continue
+        probes += 1
+        pr = tplhealth.probe_repo_commit(runner, rec[_I_REPO] or "")
+        if pr.get("state") == "gone":
+            tplhealth.mark(tid, "gone")
+            continue
+        if pr.get("state") != "alive":
+            continue
+        lsha = pr.get("live_sha") or ""
+        vsha = github_src.get_template_pin(tid)
+        if vsha and lsha and vsha != lsha:
+            continue
+        if github_src.is_commit_sha(lsha):
+            github_src.ensure_template_pins({tid: lsha})
+        return tid, lsha
+    return None, ""
 
 
 # ── the page rules of goAmnezia (templates_lib.sh), one to one ─────────────
@@ -1121,7 +1252,7 @@ def _copy_into(src, dst):
 
 
 def download(runner, rec, work):
-    """Clone the template of ``rec`` into ``work`` and leave its page in ``work``/site. -> that directory.
+    """Clone the template of ``rec`` into ``work`` and leave its page in ``work``/site. -> (directory, actual HEAD).
     _Fail(code) with the codes of goAmnezia (download_failed, no_index, app_shell, broken_assets) and ours (timeout,
     too_big, bad_repo)."""
     tid, source, url, sparse = rec[_I_ID], rec[_I_SRC], rec[_I_REPO], rec[_I_SPARSE]
@@ -1133,10 +1264,18 @@ def download(runner, rec, work):
         shutil.rmtree(p, ignore_errors=True)
     os.makedirs(site, 0o700)
     deadline = _now() + CLONE_TIMEOUT
-    cloned, err = False, ""
+    cloned, err, actual_sha = False, "", ""
 
     def settle():
         """After git: no symlinks, the size limit, «did anything come at all» (goAmnezia _tpl_mark_cloned)."""
+        nonlocal actual_sha
+        from . import github_src
+        if not res.ok or not os.path.isdir(os.path.join(tmp, ".git")):
+            raise _Fail("download_failed", err)
+        head = _git(runner, ["-C", tmp, "rev-parse", "--verify", "HEAD^{commit}"], deadline)
+        actual_sha = (head.out or "").strip().lower()
+        if not head.ok or not github_src.is_commit_sha(actual_sha):
+            raise _Fail("download_failed")
         remove_symlinks(tmp)
         if _tree_size(tmp) > MAX_BYTES:
             raise _Fail("too_big")
@@ -1157,7 +1296,11 @@ def download(runner, rec, work):
             if not res.ok:
                 err = _err_tail(res) or err
         if os.path.isdir(tmp):
-            _git(runner, ["-C", tmp, "sparse-checkout", "set", sparse], deadline)
+            if not res.ok:
+                raise _Fail("download_failed", err)
+            checkout = _git(runner, ["-C", tmp, "sparse-checkout", "set", sparse], deadline)
+            if not checkout.ok:
+                raise _Fail("download_failed", _err_tail(checkout))
             cloned = settle()
             if os.path.isdir(os.path.join(tmp, sparse)) and not os.path.islink(os.path.join(tmp, sparse)):
                 _copy_into(os.path.join(tmp, sparse), site)
@@ -1177,14 +1320,14 @@ def download(runner, rec, work):
     if _is_file(os.path.join(site, "index.html")):
         code = page_problem(site)
         if code is None:
-            return site
+            return site, actual_sha
         raise _Fail(code)
     # the page in a subfolder (a non-standard layout)
     d = pick_index_dir(site)
     if d and os.path.normpath(d) != os.path.normpath(site):
         _copy_into(d, site)
         if page_problem(site) is None:
-            return site
+            return site, actual_sha
     # an empty directory — the repository did not come (network, GitHub, removed); files without a page — sources
     raise _Fail("no_index" if cloned else "download_failed", "" if cloned else err)
 
@@ -1417,8 +1560,14 @@ def _build(work, src_dir, tid, source, check=True):
     _write(os.path.join(new, MARK_ID), tid + "\n")
     if source:
         _write(os.path.join(new, MARK_SOURCE), source + "\n")
-    if check and page_problem(new) is not None:       # the clean-up must leave a page
-        raise _Fail("no_index")
+    if check:
+        if page_problem(new) is not None:       # the clean-up must leave a page
+            raise _Fail("no_index")
+        from . import scanner
+        rep = scanner.scan_tree(new)
+        if rep.get("blocked") or not rep.get("ok"):
+            rules = ", ".join(sorted(set(f.get("rule") or "" for f in rep.get("findings") or [] if f.get("rule"))))
+            raise _Fail("scan_blocked", rules[:120])
     _finish_tree(new)
     return new
 
@@ -1430,16 +1579,24 @@ def _put(work, new, root, warnings):
     return _keep_backup(old, warnings) if had else None
 
 
-def _try_one(runner, c, tid, root, parent, warnings):
-    """Download, check and put template ``tid`` in place. -> backup path; _Fail on a template error."""
+def _try_one(runner, c, tid, root, parent, warnings, expected_sha=None):
+    """Download, check and put template ``tid`` in place. -> (backup path, HEAD); _Fail on a template error."""
     rec = _record(tid)
     if not _free_ok(parent):
         raise KaskadError(tr("site_tpl.low_disk", mb=MIN_FREE // (1024 * 1024)), data={"reason": "low_disk"})
     work = tempfile.mkdtemp(prefix=".kaskad-site-work.", dir=parent)
     try:
-        site = download(runner, rec, work)
+        from . import github_src
+        site, actual_sha = download(runner, rec, work)
+        if not github_src.is_commit_sha(actual_sha):
+            raise _Fail("download_failed")
+        # The branch may have advanced since the catalog probe. Check both the
+        # requested revision and the stored pin, including for random installs.
+        for approved in (expected_sha, github_src.get_template_pin(tid)):
+            if approved and actual_sha != approved:
+                raise _Fail("preview_required", (approved, actual_sha))
         new = _build(work, site, tid, rec[_I_REPO])
-        return _put(work, new, root, warnings)
+        return _put(work, new, root, warnings), actual_sha
     except OSError as e:
         raise KaskadError(tr("site_tpl.fs", tid=tid, root=root, err=e.strerror or e), data={"reason": "fs"})
     finally:
@@ -1458,7 +1615,7 @@ def _deploy_stub(root, parent, warnings):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def deploy(runner, template_id=None, root=None):
+def deploy(runner, template_id=None, root=None, expected_sha=None):
     """Put a template of the catalog into the web root (``root`` None — paths.site_root()).
 
     ``template_id`` given: that template, one try; a failure leaves the site as it was ->
@@ -1515,9 +1672,19 @@ def deploy(runner, template_id=None, root=None):
                 tried.append(tid)
                 out["tries"] += 1
                 try:
-                    out["backup"] = _try_one(runner, c, tid, root, parent, warnings)
+                    out["backup"], actual_sha = _try_one(runner, c, tid, root, parent, warnings, expected_sha)
                 except _Fail as f:
                     code = f.code
+                    if code == "preview_required":
+                        old, new = f.detail
+                        message = tr("site.guard.preview_required", tid=tid, old=old[:7], new=new[:7])
+                        if template_id is not None:
+                            from .ops import Refusal
+                            from ..errors import CONFLICT
+                            raise Refusal(code, message, code=CONFLICT, extra={
+                                "template_id": tid, "verified_sha": old, "live_sha": new, "commit_changed": True})
+                        out["errors"].append({"id": tid, "reason": code, "text": message})
+                        continue
                     if code == "download_failed" and tplhealth.git_gone(f.detail):
                         code = "gone"                   # «Repository not found»: removed (or private — not ours)
                         tplhealth.mark(tid, "gone")
@@ -1534,11 +1701,17 @@ def deploy(runner, template_id=None, root=None):
                     break
                 rec = _record(tid)
                 tplhealth.mark(tid, "alive")
+                from . import github_src
+                github_src.ensure_template_pins({tid: actual_sha})
+                github_src.save_live_manifest(root, commit_sha=actual_sha, source=rec[_I_REPO] or "")
+                out["commit_sha"] = actual_sha
                 out.update({"ok": True, "id": tid, "name": rec[_I_NAME] or tid, "source": rec[_I_REPO] or None})
                 util.log_tr("site_tpl.log.deployed", tid=tid, root=root)
                 return out
         if stub_ok and not _has_site(root):
             out["backup"] = _deploy_stub(root, parent, warnings)
+            from . import github_src
+            github_src.save_live_manifest(root, commit_sha="", source="builtin")
             out.update({"ok": True, "id": STUB_ID, "name": None, "source": None, "fallback": True})
             util.log_tr("site_tpl.log.stub", root=root)
             return out
@@ -1588,19 +1761,44 @@ def _health_mark(state):
     return " · " + tr("site_tpl.health." + state) if state in HEALTH_MARKS else ""
 
 
+def _filter_out_gone(res):
+    kept = []
+    removed = 0
+    for it in res.get("items") or []:
+        st = (it.get("health") or {}).get("state")
+        if st == "gone" or tplhealth.is_gone(it.get("id")):
+            removed += 1
+        else:
+            kept.append(it)
+    if removed:
+        res = dict(res)
+        res["items"] = kept
+        res["total"] = max(0, int(res.get("total") or 0) - removed)
+        res["hidden_count"] = int(res.get("hidden_count") or 0) + removed
+    return res
+
+
 def cmd_templates(args):
     cli = _cli()
-    prepare(_runner())
+    run = _runner()
+    prepare(run)
     cat = catalog()
-    res = search(args.category, args.query, args.page)
-    # «жив ли шаблон»: --check — проверка строк этой страницы (сеть, до 40 с), без него — что помнит кэш
-    ids = [it["id"] for it in res["items"]]
-    health = tplhealth.check(_runner(), ids) if getattr(args, "check", False) else tplhealth.cached(ids)
-    for it in res["items"]:
-        it["health"] = health.get(it["id"])
+    explicit_live = bool(getattr(args, "live", False))
+    no_live = bool(getattr(args, "no_live", False))
+    do_check = bool(getattr(args, "check", False))
+    live_mode = explicit_live or (not no_live and not do_check and run is not None)
+    if live_mode:
+        res = search_live(run, args.category, args.query, args.page)
+    else:
+        res = search(args.category, args.query, args.page)
+        ids = [it["id"] for it in res["items"]]
+        health = tplhealth.check(run, ids) if do_check else tplhealth.cached(ids)
+        for it in res["items"]:
+            it["health"] = health.get(it["id"])
+        res = _filter_out_gone(res)
     doc = dict(res, ok=True, categories=cat["categories"], catalog_total=cat["total"])
     lines = []
-    if not args.category and not res["query"]:
+    if not args.category and not res["query"] and not explicit_live:
         lines.append(tr("site_tpl.list.catalog", n=_fmt_n(cat["total"])))
         for x in cat["categories"]:
             lines.append("  %-14s %-28s %7s" % (x["id"], x["title"], _fmt_n(x["count"])))
@@ -1612,12 +1810,22 @@ def cmd_templates(args):
             head += " · " + tr("site_tpl.list.search", query=res["query"])
         lines.append(tr("site_tpl.list.head", head=head, n=_fmt_n(res["total"]), page=res["page"],
                         pages=res["pages"]))
+        if live_mode:
+            lines.append("  " + tr("site_tpl.list.live_note", checked=res.get("checked_count", 0),
+                                   live=res.get("live_count", 0), hidden=res.get("hidden_count", 0)))
         if not res["items"]:
             lines.append("  " + tr("site_tpl.list.nothing"))
         for i, it in enumerate(res["items"], (res["page"] - 1) * res["per_page"] + 1):
             st = (it.get("health") or {}).get("state")
-            lines.append("%5d) %-40s [%s] %s%s" % (i, it["name"][:40], it["source"], it["license"] or "",
-                                                  _health_mark(st)))
+            drift = ""
+            if it.get("commit_changed"):
+                drift = " · " + tr("site_tpl.health.commit_changed",
+                                   old=(it.get("verified_sha") or "")[:7],
+                                   new=(it.get("live_sha") or "")[:7])
+            elif it.get("live_sha"):
+                drift = " · " + tr("site_tpl.health.commit_ok", sha=(it.get("live_sha") or "")[:7])
+            lines.append("%5d) %-40s [%s] %s%s%s" % (i, it["name"][:40], it["source"], it["license"] or "",
+                                                     _health_mark(st), drift))
             show = it["preview"] and st not in ("gone", "no_preview")
             lines.append("       %s%s" % (it["id"], (" · " + tr("site_tpl.list.preview", url=it["preview"]))
                                              if show else ""))
@@ -1646,7 +1854,9 @@ def cmd_template_set(args):
     # In site mode the nginx root stays unchanged, but STATUS must immediately
     # reflect the new atomic deployment.  Outside it this remains a harmless
     # way to prepare a cover before enabling nginx.
-    res = ops.template_set(_runner(), None if args.random else args.id)
+    csha = getattr(args, "confirm_sha", None)
+    tid_arg = None if args.random else args.id
+    res = ops.template_set(_runner(), tid_arg, confirm_sha=csha) if csha else ops.template_set(_runner(), tid_arg)
     doc = dict(res)
     if res["ok"] and res["fallback"]:
         lines = [tr("site_tpl.set.fallback"), tr("site_tpl.set.later")]
@@ -1692,6 +1902,10 @@ def register_cli(sub):
     pt.add_argument("--page", type=int, default=1, help=tr("site_tpl.help.page"))
     pt.add_argument("--check", action="store_true",
                     help=tr("site_tpl.help.check"))
+    pt.add_argument("--live", action="store_true",
+                    help=tr("site_tpl.help.live"))
+    pt.add_argument("--no-live", dest="no_live", action="store_true",
+                    help=tr("site_tpl.help.live"))
     pt.set_defaults(func=cmd_templates)
     pi = add_json_flag(sub.add_parser("templates-index", help=tr("site_tpl.help.index")))
     pi.add_argument("--fetch", action="store_true", help=tr("site_tpl.help.fetch"))
@@ -1704,6 +1918,7 @@ def register_cli(sub):
     g = ps.add_mutually_exclusive_group(required=True)
     g.add_argument("id", nargs="?", default=None, help=tr("site_tpl.help.id"))
     g.add_argument("--random", action="store_true", help=tr("site_tpl.help.random"))
+    ps.add_argument("--confirm-sha", dest="confirm_sha", default=None, help=tr("site_tpl.help.confirm_sha"))
     ps.set_defaults(func=cmd_template_set)
     pst = add_json_flag(tsub.add_parser("status", help=tr("site_tpl.help.status")))
     pst.set_defaults(func=cmd_template_status)

@@ -68,7 +68,7 @@ class RuleTest(unittest.TestCase):
         self.assertIn("const SM = () => !!(KS && KS.on);", js)
         self.assertIn("const hostName = () => (SM() ? KS.MASK : hostReal());", js)
         self.assertIn('if (KS) KS.hideRevealed();', js)                 # смена раздела прячет показанное
-        self.assertIn("if (KS && data) KS.harvest(data);", js)         # реестр — из любого ответа API
+        self.assertIn("if (KS && data && !opts.private) KS.harvest(data);", js)         # приватные ответы не попадают в реестр
         st = read("stream.js")
         self.assertIn('box.setAttribute("data-sec-shown", "");                    // сначала метка', st)
         self.assertIn('val.textContent = ""; val.hidden = true;', st)  # спрятали — значения в DOM нет

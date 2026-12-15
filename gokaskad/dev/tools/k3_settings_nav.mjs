@@ -6,7 +6,8 @@
 //   hist   — «Назад» / «Вперёд» между частями
 //   keys   — ↑ / ↓ по кругу, Home / End
 //   dirty  — правка «Уведомлений»: метка «правки», уход — окно; «Остаться» — адрес и часть те же; «Не сохранять» — переход
-//   nt     — «Уведомления» (кадр Н8): полоса «В бот · Все», группы карточками колонками, строка 32, «все» у группы
+//   nt     — «Уведомления» (кадр Н8): «Панель и Telegram», группы в колонках, строки от 32, пояснение и пороги
+//   rail   — центры иконок узкого меню со счётчиками при закреплении ИИ
 //   time   — «Время»: смена пояса — метка «правки» и полоса; «Сохранить» — пояс на узле; чужая смена — «Применить снова»
 //   att    — метки внимания: «истекает» (сертификат домена), «не настроен» (бот)
 //   find   — каждая запись описи settings.*: часть из адреса записи, поле (data-find) в этой части и в фокусе
@@ -156,6 +157,40 @@ const NT = `(() => { const m = document.querySelector('.gx-main'); const g = [..
     nhead: h ? { t: h.querySelector('.gx-nhead__t').textContent, s: h.querySelector('.gx-nhead__s').textContent, chip: (h.querySelector('.gx-chip') || {}).textContent || null, all: h.querySelector('.gx-nsw').getAttribute('aria-checked'), info: !!h.querySelector('.gx-nrow__i') } : null,
     bar: /Изменений/.test(document.querySelector('.kk-part').textContent) }; })()`;
 out.nt = { a: await js(NT) };
+// На последней строке «Групп и правил» проверяем фактический край заливки при наведении.
+async function notifyDetails() {
+  const row = '.gx-ngrp[data-group="groups"] .gx-nrow[data-kind="cfg_broken"]';
+  const pos = await js(`(() => {
+    const li = document.querySelector('${row}'), b = li.querySelector('.gx-nrow__i');
+    b.click(); li.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    const r = b.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...pos });
+  const details = await js(`(() => {
+    const li = document.querySelector('${row}'), card = li.closest('.gx-ngrp'), b = li.querySelector('.gx-nrow__i');
+    const l = li.getBoundingClientRect(), c = card.getBoundingClientRect(), y = l.bottom - 1;
+    const hit = x => li.contains(document.elementFromPoint(x, y));
+    const shape = { gap: c.bottom - l.bottom - parseFloat(getComputedStyle(card).borderBottomWidth),
+      hover: li.matches(':hover') && getComputedStyle(li).backgroundColor !== 'rgba(0, 0, 0, 0)',
+      center: hit(l.left + l.width / 2), left: hit(l.left + 1), right: hit(l.right - 1),
+      open: !document.getElementById(b.getAttribute('aria-controls')).hidden };
+    b.click(); document.querySelector('.gx-main').scrollTop = 0;
+    const toggle = document.querySelector('#nt-show-thresholds'), fields = [...document.querySelectorAll('.kk-nthreshold input')];
+    const visible = () => fields.filter(i => i.offsetHeight && i.offsetWidth).length;
+    const before = visible();
+    toggle.click();
+    const thresholds = { before, count: fields.length, shown: visible(), expanded: toggle.getAttribute('aria-expanded'),
+      clipped: fields.filter(i => i.scrollWidth > i.clientWidth + 1 || i.closest('label').scrollWidth > i.closest('label').clientWidth + 1).map(i => i.id),
+      cpu: document.querySelector('#nt-threshold-cpu').getAttribute('aria-label'),
+      quota: document.querySelector('#nt-threshold-exit_remaining').getAttribute('aria-label') };
+    toggle.click(); thresholds.after = visible();
+    return { shape, thresholds, title: document.querySelector('.gx-nhead__t').textContent };
+  })()`);
+  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
+  return details;
+}
+out.nt.details = { ru: await notifyDetails() };
 // «все» у группы «Выходы» (смешано) → все вкл; ещё раз → все выкл; правки видны полосой
 await js(`document.querySelector('.gx-ngrp[data-group="exits"] .gx-nsw').click(), true`); await sleep(250);
 const GX = `(() => { const g = document.querySelector('.gx-ngrp[data-group="exits"]'); return { all: g.querySelector('.gx-nsw').getAttribute('aria-checked'), sw: [...g.querySelectorAll('.gx-nrow__sw')].map((b) => b.getAttribute('aria-checked')), n: g.querySelector('.gx-ngrp__n').textContent, head: document.querySelector('.gx-nhead .gx-nsw').getAttribute('aria-checked'), bar: (document.querySelector('.kk-part .kk-sb__n') || {}).textContent || null }; })()`;
@@ -187,6 +222,7 @@ await go("#settings?tab=time", 1500);
 const TM = `(() => { const s = document.querySelector('#tm-zone'); return { zone: s ? s.value : null, os: s ? s.closest('.gx-field').querySelector('button').disabled : null, dirty: !!document.querySelector('.kk-part .gx-field__l.gx-dirty'),
   bar: (document.querySelector('.kk-part .kk-sb__n') || {}).textContent || null, att: (document.querySelector('.gx-subnav__i[data-part="time"] .gx-att') || {}).textContent || null,
   list: [...document.querySelectorAll('.kk-part .kk-sb__list li')].map((x) => x.textContent), w: Math.round(document.querySelector('.kk-part > .kk-stack').getBoundingClientRect().width),
+  pw: (() => { const p = document.querySelector('.kk-part'); const cs = getComputedStyle(p); return Math.round(p.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)); })(),
   desc: (document.querySelector('.kk-part > .kk-phead__s') || {}).textContent || null }; })()`;
 out.time = { a: await js(TM) };
 await js(`(() => { const s = document.querySelector('#tm-zone'); s.value = 'Europe/Berlin'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`); await sleep(300);
@@ -250,6 +286,28 @@ await open("settings?tab=notify", "en", "&bot=ok");
 await sleep(600);
 out.nt.en = await js(`(() => { const t = [...document.querySelectorAll('.gx-ngrp__t')]; return { n: t.length, cutAll: t.filter((x) => x.scrollWidth > x.clientWidth + 1).length,
   cut: t.filter((x) => x.scrollWidth > x.clientWidth + 1 && x.title !== x.textContent).map((x) => x.textContent) }; })()`);
+out.nt.details.en = await notifyDetails();
+out.nt.en.fit = {};
+for (const w of [1100, 1280, 1439]) { await view(w, 900); await sleep(400); out.nt.en.fit[w] = await js(FIT); }
+await view(1440, 900);
+
+// При закреплении ИИ обычные кнопки с числовыми счётчиками переходят в узкую колонку.
+out.rail = {};
+await js("localStorage.setItem('kaskad.ai.dock', 'right')");
+for (const lang of ["ru", "en"]) {
+  await open("settings?tab=notify", lang, "&bot=ok");
+  await go("#people");
+  await until("!!window.KaskadAiPopup && !!document.querySelector('#side .gx-badge[data-badge=people]:not([hidden])')");
+  await js("window.KaskadAiPopup.open(), true");
+  await until("document.documentElement.dataset.aiCompact === '1'");
+  out.rail[lang] = await js(`(() => {
+    const side = document.querySelector('#side'), items = [...side.querySelectorAll('.gx-nav__item[data-goto]')];
+    const center = n => { const r = n.getBoundingClientRect(); return r.left + r.width / 2; };
+    return { badges: side.querySelectorAll('.gx-badge:not([hidden])').length, items: items.length,
+      shifted: items.filter(i => Math.abs(center(i.querySelector('.gi')) - center(side)) > .5).map(i => i.dataset.goto) };
+  })()`);
+  await js("window.KaskadAiPopup.close(), true");
+}
 
 console.log(JSON.stringify(out));
 process.exit(0);

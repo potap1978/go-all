@@ -328,7 +328,7 @@ def cmd_use(args):
     return errors.OK
 
 
-TICK_ACTIONS = ("none", "ok", "installed", "renewed", "missing")    # the words: tr("site_cli.tick.<action>")
+TICK_ACTIONS = ("none", "ok", "installed", "renewed", "missing", "tampered")    # the words: tr("site_cli.tick.<action>")
 
 
 def cmd_tick(args):
@@ -479,6 +479,106 @@ def cmd_shared443_off(args):
     return errors.OK
 
 
+def cmd_www(args):
+    if args.value is None:
+        from .. import state
+        s = model.peek(state.load())
+        doc = {"ok": True, "www_redirect": s["www_redirect"],
+               "www_domain": model.www_domain_of(s["domain"]) if s["www_redirect"] else None}
+        emit(args, doc, tr("site_cli.www.state", yn=_yn(s["www_redirect"])))
+        return errors.OK
+    on = _onoff(args.value)
+    try:
+        res = ops.set_www_redirect(_r(), on)
+    except ops.Refusal as e:
+        return _refused(args, e)
+    emit(args, res, tr("site_cli.www.on" if on else "site_cli.www.off", domain=res.get("www_domain") or ""))
+    return errors.OK
+
+
+def cmd_secondary_domain(args):
+    if not args.clear and not args.name:
+        from .. import state
+        s = model.peek(state.load())
+        sec = s["secondary_domain"] or None
+        emit(args, {"ok": True, "secondary_domain": sec},
+             tr("site_cli.secondary.current", domain=sec or tr("site_cli.none")))
+        return errors.OK
+    if args.clear and args.name:
+        raise errors.KaskadError(tr("site_cli.domain.name_or_clear"), code=errors.USAGE)
+    try:
+        res = ops.set_secondary_domain(_r(), "" if args.clear else args.name)
+    except ops.Refusal as e:
+        return _refused(args, e)
+    emit(args, res, tr("site_cli.secondary.set", domain=res["secondary_domain"])
+         if res.get("secondary_domain") else tr("site_cli.secondary.cleared"))
+    return errors.OK
+
+
+def _stage_lines(meta):
+    if not meta:
+        return [tr("site_cli.stage.empty")]
+    scan = meta.get("scan") or {}
+    status_word = tr("site_cli.stage.clean" if scan.get("ok") else "site_cli.stage.blocked")
+    return [
+        tr("site_cli.stage.summary", src=meta.get("repo") or meta.get("filename") or "staging",
+           sha=meta.get("commit_sha") or "?", status=status_word, files=meta.get("file_count", 0)),
+    ]
+
+
+def cmd_stage_github(args):
+    res = ops.stage_github(_r(), args.url, commit_sha=args.commit_sha, template_id=args.template_id)
+    emit(args, res, _stage_lines(res.get("staging")))
+    return errors.OK
+
+
+def cmd_stage_zip(args):
+    from . import github_src
+    try:
+        st = os.stat(args.path)
+        if st.st_size > github_src.MAX_ARCHIVE_BYTES:
+            raise errors.KaskadError(tr("site.guard.archive_too_big",
+                                        mb=github_src.MAX_ARCHIVE_BYTES // (1024 * 1024)), code=errors.USAGE)
+        with open(args.path, "rb") as f:
+            raw = f.read(github_src.MAX_ARCHIVE_BYTES + 1)
+    except OSError as e:
+        raise errors.KaskadError(str(e), code=errors.USAGE)
+    res = ops.stage_zip(raw, filename=os.path.basename(args.path))
+    emit(args, res, _stage_lines(res.get("staging")))
+    return errors.OK
+
+
+def cmd_stage_status(args):
+    res = ops.staging_status()
+    emit(args, res, _stage_lines(res.get("staging")))
+    return errors.OK
+
+
+def cmd_stage_apply(args):
+    try:
+        res = ops.promote_staging(_r(), args.confirm_sha, activate=bool(args.activate),
+                                  yes=bool(args.yes), via="cli")
+    except ops.Refusal as e:
+        return _refused(args, e)
+    emit(args, res, tr("site_cli.stage.applied", id=res["id"], sha=(res.get("commit_sha") or "")[:7]))
+    return errors.OK
+
+
+def cmd_stage_clear(args):
+    res = ops.clear_staging()
+    emit(args, res, tr("site_cli.stage.cleared"))
+    return errors.OK
+
+
+def cmd_rollback(args):
+    try:
+        res = ops.rollback_site(_r())
+    except ops.Refusal as e:
+        return _refused(args, e)
+    emit(args, res, tr("site_cli.rollback.done", id=res.get("id") or "previous"))
+    return errors.OK
+
+
 def register(subparsers):
     p = subparsers.add_parser("site", help=tr("site_cli.help.site"))
     sub = p.add_subparsers(dest="site_cmd", metavar=tr("site_cli.help.metavar"))
@@ -544,6 +644,32 @@ def register(subparsers):
     p1.add_argument("--refresh", action="store_true", help=tr("site_cli.help.vhost_refresh"))
     p1.add_argument("--quiet", action="store_true", help=tr("site_cli.help.vhost_quiet"))
     p1.set_defaults(func=cmd_vhost)
+    pw = add_json_flag(sub.add_parser("www", help=tr("site_cli.help.www")))
+    pw.add_argument("value", nargs="?", default=None, help=tr("site_cli.help.use_value"))
+    pw.set_defaults(func=cmd_www)
+    psec = add_json_flag(sub.add_parser("secondary-domain", help=tr("site_cli.help.secondary_domain")))
+    psec.add_argument("name", nargs="?", default=None, help=tr("site_cli.help.domain_name"))
+    psec.add_argument("--clear", action="store_true", help=tr("site_cli.help.domain_clear"))
+    psec.set_defaults(func=cmd_secondary_domain)
+    pstg = sub.add_parser("stage", help=tr("site_cli.help.stage"))
+    stgsub = pstg.add_subparsers(dest="stage_cmd", metavar=tr("site_cli.help.metavar"))
+    stgsub.required = True
+    psg = add_json_flag(stgsub.add_parser("github", help=tr("site_cli.help.stage_github")))
+    psg.add_argument("url", help=tr("site_cli.help.stage_url"))
+    psg.add_argument("--commit-sha", dest="commit_sha", default=None, help=tr("site_cli.help.stage_sha"))
+    psg.add_argument("--template", dest="template_id", default=None, help=tr("site_cli.help.mode_template"))
+    psg.set_defaults(func=cmd_stage_github)
+    psz = add_json_flag(stgsub.add_parser("zip", help=tr("site_cli.help.stage_zip")))
+    psz.add_argument("path", help=tr("site_cli.help.stage_zip_path"))
+    psz.set_defaults(func=cmd_stage_zip)
+    add_json_flag(stgsub.add_parser("status", help=tr("site_cli.help.stage_status"))).set_defaults(func=cmd_stage_status)
+    psa = add_json_flag(stgsub.add_parser("apply", help=tr("site_cli.help.stage_apply")))
+    psa.add_argument("confirm_sha", help=tr("site_cli.help.stage_sha"))
+    psa.add_argument("--activate", action="store_true", help=tr("site_cli.help.stage_activate"))
+    psa.add_argument("--yes", action="store_true", help=tr("site_cli.help.vless_yes"))
+    psa.set_defaults(func=cmd_stage_apply)
+    add_json_flag(stgsub.add_parser("clear", help=tr("site_cli.help.stage_clear"))).set_defaults(func=cmd_stage_clear)
+    add_json_flag(sub.add_parser("rollback", help=tr("site_cli.help.rollback"))).set_defaults(func=cmd_rollback)
     try:
         templates = importlib.import_module(__package__ + ".templates")
     except ImportError as e:

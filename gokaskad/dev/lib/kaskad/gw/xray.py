@@ -88,15 +88,22 @@ import contextlib
 import copy
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import shutil
+import ssl
+import stat
+import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
+import zipfile
 from urllib.parse import urlsplit
 
-from .. import conflicts, paths, util
-from ..errors import KaskadError
+from .. import conflicts, paths, sysrun, util
+from ..errors import USAGE, KaskadError, LockedError
 from ..i18n import tr
 from ..rules import apply as rules_apply
 from . import exits, mip, model, net, xcount
@@ -174,6 +181,24 @@ XRAY_SHA256 = {                     # uname -m -> SHA-256 of ``xray`` in Xray-li
     "aarch64": "c2d20a7045250497083afea0d79db0672f6c89a25aaaf37c92de034d6b764b04",
     "armv7l": "b7ea2a82185f0f7a59510b01b24a93cc3c45529dabbf3c97970ad66c49c6b882",
 }
+XRAY_PIN_ARCHES = ("x86_64", "aarch64", "armv7l")
+XRAY_RELEASE_ASSETS = {
+    "x86_64": "Xray-linux-64.zip",
+    "aarch64": "Xray-linux-arm64-v8a.zip",
+    "armv7l": "Xray-linux-arm32-v7a.zip",
+}
+GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/XTLS/Xray-core/releases/latest"
+GITHUB_DOWNLOAD_PREFIX = "https://github.com/XTLS/Xray-core/releases/download/"
+XRAY_MAX_BINARY_BYTES = 120 * 1024 * 1024
+XRAY_MAX_ZIP_BYTES = 120 * 1024 * 1024
+XRAY_MAX_DGST_BYTES = 64 * 1024
+XRAY_MAX_API_BYTES = 2 * 1024 * 1024
+EGRESS_UNIT = "kaskad-egress.service"
+_SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+_STRICT_VER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
+_TAG_VER_RE = re.compile(r"\Av?([0-9]+\.[0-9]+\.[0-9]+)\Z")
+_DGST_SHA256_RE = re.compile(r"(?m)^\s*SHA2-256\s*=\s*([0-9a-fA-F]{64})\s*$")
+_VER_RE = re.compile(r"(?:^|\b)v?(\d+)\.(\d+)\.(\d+)(?:\b|$)")
 _ARCH = {"amd64": "x86_64", "arm64": "aarch64"}
 _pinned_cache = {}
 _NAME = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}"
@@ -202,13 +227,27 @@ def arch():
     return _ARCH.get(m, m)
 
 
-def is_pinned(path):
-    """The file is the xray of the pinned release for this machine (its SHA-256; cached by size, mtime, inode)."""
-    want = XRAY_SHA256.get(arch())
+def parse_version(text):
+    """Extract (major, minor, patch) int tuple from an xray version string or ``xray version`` output, else None."""
+    if not isinstance(text, str):
+        return None
+    m = _VER_RE.search(text.strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def _supported_version(ver):
+    return (isinstance(ver, str) and len(ver) <= 32 and bool(_STRICT_VER_RE.fullmatch(ver))
+            and parse_version(ver) >= parse_version(XRAY_VERSION))
+
+
+def file_sha256(path):
+    """SHA-256 lowercase hex digest of ``path`` (cached by path, size, mtime_ns, inode), or None if unreadable."""
     try:
         st = os.stat(path)
     except OSError:
-        return False
+        return None
     key = (path, st.st_size, st.st_mtime_ns, st.st_ino)
     got = _pinned_cache.get(key)
     if got is None:
@@ -218,11 +257,808 @@ def is_pinned(path):
                 for chunk in iter(lambda: f.read(1 << 20), b""):
                     h.update(chunk)
         except OSError:
-            return False
+            return None
         got = h.hexdigest()
         _pinned_cache.clear()
         _pinned_cache[key] = got
-    return bool(want) and got == want
+    return got
+
+
+def custom_pin_path():
+    """Admin-approved Xray core override metadata (/etc/kaskad/egress/xray-pin.json, mode 0o600)."""
+    return os.path.join(os.path.dirname(paths.egress_xray()), "xray-pin.json")
+
+
+def prev_binary_path():
+    """Backup of previous Xray binary before update_core (/etc/kaskad/egress/xray.prev)."""
+    return paths.egress_xray() + ".prev"
+
+
+def load_custom_pin(cur_arch=None):
+    """Read and strictly validate custom Xray pin metadata for ``cur_arch`` (default ``arch()``), or None."""
+    want_arch = arch() if cur_arch is None else cur_arch
+    p = custom_pin_path()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(p, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 4096:
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            fd = -1
+            doc = json.loads(f.read(4097))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if not isinstance(doc, dict):
+        return None
+    ver = doc.get("version")
+    a = doc.get("arch")
+    sha = doc.get("sha256")
+    if (not _supported_version(ver) or
+            not isinstance(a, str) or a != want_arch or a not in XRAY_PIN_ARCHES or
+            not isinstance(sha, str) or not _SHA256_RE.match(sha)):
+        return None
+    prev_sha = doc.get("prev_sha256")
+    if prev_sha is not None and (not isinstance(prev_sha, str) or (prev_sha and not _SHA256_RE.match(prev_sha))):
+        prev_sha = ""
+    prev_ver = doc.get("prev_version")
+    if prev_ver is not None and (not isinstance(prev_ver, str) or (prev_ver and not _STRICT_VER_RE.match(prev_ver))):
+        prev_ver = ""
+    upd = doc.get("updated_at")
+    return {
+        "version": ver,
+        "arch": a,
+        "sha256": sha,
+        "prev_sha256": prev_sha or "",
+        "prev_version": prev_ver or "",
+        "updated_at": upd if isinstance(upd, str) and len(upd) <= 64 else "",
+    }
+
+
+def is_pinned(path):
+    """The file is the xray of the pinned release (or admin-approved custom pin) for this machine."""
+    cur_arch = arch()
+    want = XRAY_SHA256.get(cur_arch)
+    cp = load_custom_pin(cur_arch)
+    if not want and not cp:
+        return False
+    got = file_sha256(path)
+    if not got:
+        return False
+    return (bool(want) and got == want) or (bool(cp) and got == cp["sha256"])
+
+
+def verify_pins():
+    """Validate pinned Xray release metadata: well-formed XRAY_VERSION and 64-hex SHA-256 digests for required arches,
+    plus any valid admin-approved custom pin for the current architecture."""
+    vt = parse_version(XRAY_VERSION)
+    missing = [a for a in XRAY_PIN_ARCHES if a not in XRAY_SHA256]
+    invalid = {}
+    for a, digest in XRAY_SHA256.items():
+        if not isinstance(digest, str) or not _SHA256_RE.match(digest):
+            invalid[a] = digest
+    cur_arch = arch()
+    cp = load_custom_pin(cur_arch)
+    accepted = [s for s in dict.fromkeys([XRAY_SHA256.get(cur_arch), cp["sha256"] if cp else None]) if s]
+    return {
+        "ok": bool(vt) and not missing and not invalid,
+        "version": XRAY_VERSION,
+        "version_tuple": vt,
+        "arches": sorted(XRAY_SHA256),
+        "missing": missing,
+        "invalid": invalid,
+        "custom_pin": cp,
+        "accepted_sha256": accepted,
+    }
+
+
+def pin_info(path=None):
+    """Structured pinned-release & binary verification metadata for diagnostics and tests (q08)."""
+    cur_arch = arch()
+    want = XRAY_SHA256.get(cur_arch) or ""
+    cp = load_custom_pin(cur_arch)
+    p = paths.egress_xray() if path is None else path
+    got = file_sha256(p) if p else None
+    present = got is not None
+    custom_active = bool(cp and present and got == cp["sha256"])
+    pinned = bool(present and ((want and got == want) or custom_active))
+    active_ver = cp["version"] if custom_active else XRAY_VERSION
+    return {
+        "version": active_ver,
+        "pinned_version": XRAY_VERSION,
+        "version_tuple": parse_version(active_ver),
+        "arch": cur_arch,
+        "expected_sha256": cp["sha256"] if custom_active else want,
+        "supported": bool(want),
+        "pins_valid": verify_pins()["ok"],
+        "path": p,
+        "present": present,
+        "sha256": got or "",
+        "pinned": pinned,
+        "custom_active": custom_active,
+        "mismatch": bool(present and want and not pinned),
+    }
+
+
+class _GitHubHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow HTTPS redirects only to official GitHub release hosts (blocks http:// and SSRF redirects)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        u = urlsplit(newurl)
+        host = (u.hostname or "").lower()
+        if u.scheme != "https" or not (host == "github.com" or host == "api.github.com" or
+                                       host.endswith(".githubusercontent.com")):
+            raise urllib.error.URLError("disallowed redirect origin: %s" % host)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _default_urlopen(req, timeout=10.0):
+    ctx = ssl.create_default_context()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ctx),
+        _GitHubHTTPSRedirectHandler(),
+    )
+    return opener.open(req, timeout=timeout)
+
+
+def _read_bounded(resp, max_bytes):
+    chunks = []
+    total = 0
+    while True:
+        chunk = resp.read(min(65536, max_bytes - total + 1))
+        if not chunk:
+            break
+        if isinstance(chunk, str):
+            chunk = chunk.encode("utf-8")
+        total += len(chunk)
+        if total > max_bytes:
+            raise KaskadError("Xray download exceeded size limit (%d bytes)" % max_bytes)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def parse_dgst_sha256(dgst_text):
+    """Strictly extract lowercase 64-hex SHA2-256 digest from official Xray ``.dgst`` text."""
+    if isinstance(dgst_text, bytes):
+        try:
+            dgst_text = dgst_text.decode("utf-8")
+        except UnicodeDecodeError:
+            raise KaskadError("Invalid UTF-8 in Xray .dgst file")
+    if not isinstance(dgst_text, str):
+        raise KaskadError("Invalid Xray .dgst payload")
+    matches = [m.group(1).lower() for m in _DGST_SHA256_RE.finditer(dgst_text.replace("\r\n", "\n"))]
+    if not matches or len(set(matches)) != 1:
+        raise KaskadError("Missing or ambiguous SHA2-256 entry in Xray .dgst")
+    digest = matches[0]
+    if not _SHA256_RE.match(digest):
+        raise KaskadError("Malformed SHA2-256 digest in Xray .dgst")
+    return digest
+
+
+def core_status(runner=None):
+    """Return structured Xray core status, active version, custom pin state, and rollback availability."""
+    cur_arch = arch()
+    p = paths.egress_xray()
+    present = os.path.isfile(p) and not os.path.islink(p) and os.access(p, os.X_OK)
+    sha = file_sha256(p) if present else None
+    cp = load_custom_pin(cur_arch)
+    base_sha = XRAY_SHA256.get(cur_arch) or ""
+    custom_active = bool(cp and sha and sha == cp["sha256"])
+    if custom_active:
+        cur_ver = cp["version"]
+    elif sha and base_sha and sha == base_sha:
+        cur_ver = XRAY_VERSION
+    elif present:
+        r = runner or sysrun.default_runner()
+        res = r.run([p, "version"], timeout=5)
+        vt = parse_version((res.out or "") + "\n" + (res.err or "")) if res.ok else None
+        cur_ver = ("%d.%d.%d" % vt) if vt else ""
+    else:
+        cur_ver = ""
+    prev = prev_binary_path()
+    prev_sha = (file_sha256(prev) if (os.path.isfile(prev) and not os.path.islink(prev)) else None)
+    rollback_ver = _rollback_version(prev_sha, cp, base_sha, sha)
+    activation = core_activation()
+    return {
+        "ok": True,
+        "current_version": cur_ver,
+        "pinned_version": XRAY_VERSION,
+        "custom_active": custom_active,
+        "can_rollback": bool(rollback_ver),
+        "rollback_version": rollback_ver,
+        "sha256_verified": bool(custom_active or (sha and sha == base_sha)),
+        "restart_pending": activation.get("state") == "pending",
+        "restart_id": activation.get("id", ""),
+        "restart_warning": core_warning(activation),
+        "arch": cur_arch,
+        "sha256": sha or "",
+        "binary_present": bool(present),
+        "updated_at": (cp.get("updated_at") or None) if custom_active else None,
+    }
+
+
+def check_latest_release(timeout=10.0, urlopen=None, with_releases=False):
+    """Check official XTLS/Xray-core latest release over HTTPS and verify matching arch asset + .dgst.
+    ``with_releases`` — also ``releases``: the last stable ones for the version picker (``recent_releases``)."""
+    cur_arch = arch()
+    asset_name = XRAY_RELEASE_ASSETS.get(cur_arch)
+    if not asset_name:
+        raise KaskadError("Unsupported architecture for Xray core update: %s" % cur_arch)
+    open_fn = urlopen or _default_urlopen
+    req = urllib.request.Request(
+        GITHUB_LATEST_RELEASE_URL,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "Kaskad-GW"},
+    )
+    try:
+        with open_fn(req, timeout=timeout) as resp:
+            raw = _read_bounded(resp, XRAY_MAX_API_BYTES)
+    except KaskadError:
+        raise
+    except Exception as e:
+        raise KaskadError("Failed to query Xray releases: %s" % e)
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        raise KaskadError("Invalid JSON from GitHub releases API: %s" % e)
+    if not isinstance(doc, dict):
+        raise KaskadError("Unexpected GitHub release payload")
+    tag = str(doc.get("tag_name") or "").strip()
+    m = _TAG_VER_RE.match(tag)
+    if not m:
+        raise KaskadError("Invalid Xray release tag: %r" % tag[:32])
+    ver = m.group(1)
+    if not _supported_version(ver):
+        raise KaskadError(tr("gw_xray.core.minimum", v=XRAY_VERSION), code=USAGE)
+    assets = doc.get("assets") if isinstance(doc.get("assets"), list) else []
+    by_name = {}
+    for item in assets:
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("browser_download_url"), str):
+            by_name[item["name"]] = item["browser_download_url"]
+    dgst_name = asset_name + ".dgst"
+    zip_url = by_name.get(asset_name) or ""
+    dgst_url = by_name.get(dgst_name) or ""
+    if (not zip_url.startswith(GITHUB_DOWNLOAD_PREFIX) or not dgst_url.startswith(GITHUB_DOWNLOAD_PREFIX)):
+        raise KaskadError("Official release assets %s / %s not found for v%s" % (asset_name, dgst_name, ver))
+    st = core_status()
+    cur = st["current_version"] or XRAY_VERSION
+    vt_latest = parse_version(ver)
+    vt_cur = parse_version(cur) or (0, 0, 0)
+    return {
+        "ok": True,
+        "latest_version": ver,
+        "current_version": cur,
+        "update_available": bool(vt_latest and vt_latest > vt_cur),
+        "asset_name": asset_name,
+        "published_at": str(doc.get("published_at") or ""),
+        **({"releases": recent_releases(timeout=timeout, urlopen=open_fn)} if with_releases else {}),
+    }
+
+
+GITHUB_RELEASES_URL = "https://api.github.com/repos/XTLS/Xray-core/releases?per_page=10"
+XRAY_MAX_LIST_BYTES = 8 * 1024 * 1024
+RECENT_RELEASES = 5
+
+
+def recent_releases(timeout=10.0, urlopen=None, limit=RECENT_RELEASES):
+    """The last ``limit`` stable (not draft, not prerelease) releases carrying this arch's zip + .dgst, newest first:
+    [{"version", "published_at"}]; [] on any failure — the picker only offers, ``update_core`` still verifies the
+    .dgst SHA-256 and runs ``xray run -test`` for whatever version is picked."""
+    asset_name = XRAY_RELEASE_ASSETS.get(arch())
+    if not asset_name:
+        return []
+    req = urllib.request.Request(GITHUB_RELEASES_URL,
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "Kaskad-GW"})
+    try:
+        with (urlopen or _default_urlopen)(req, timeout=timeout) as resp:
+            doc = json.loads(_read_bounded(resp, XRAY_MAX_LIST_BYTES).decode("utf-8"))
+    except Exception:                                    # KaskadError, network, JSON: no list, the check still answers
+        return []
+    out = []
+    for rel in doc if isinstance(doc, list) else ():
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        m = _TAG_VER_RE.match(str(rel.get("tag_name") or "").strip())
+        assets = rel.get("assets")
+        if not m or not _supported_version(m.group(1)) or not isinstance(assets, list):
+            continue
+        names = {a["name"] for a in assets if isinstance(a, dict) and isinstance(a.get("name"), str)}
+        if asset_name in names and asset_name + ".dgst" in names:
+            out.append({"version": m.group(1), "published_at": str(rel.get("published_at") or "")[:32]})
+        if len(out) >= limit:
+            break
+    return out
+
+
+# The owner's switch «Проверять обновления ядра раз в неделю» (решение владельца 11.12): off by default (no calls to
+# GitHub nobody asked for). /etc/kaskad/egress/xray-prefs.json, 0600: {"auto_check", "last_check", "latest", "notified"}.
+WEEK = 7 * 86400
+_PREFS_DEFAULT = {"auto_check": False, "last_check": 0, "latest": "", "notified": ""}
+
+
+def prefs_path():
+    return os.path.join(os.path.dirname(paths.egress_xray()), "xray-prefs.json")
+
+
+def load_prefs():
+    """The switch and the last weekly check, read softly (a broken file — the defaults)."""
+    out = dict(_PREFS_DEFAULT)
+    try:
+        fd = os.open(prefs_path(), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            doc = json.loads(f.read(4097)[:4096])
+    except (OSError, ValueError, UnicodeError):
+        return out
+    if isinstance(doc, dict):
+        out["auto_check"] = doc.get("auto_check") is True
+        lc = doc.get("last_check")
+        out["last_check"] = int(lc) if isinstance(lc, (int, float)) and not isinstance(lc, bool) and lc > 0 else 0
+        for k in ("latest", "notified"):
+            v = doc.get(k)
+            out[k] = v if isinstance(v, str) and _STRICT_VER_RE.match(v) else ""
+    return out
+
+
+def save_prefs(**kw):
+    """Write the known keys over the current ones (0600, atomic). -> the prefs now."""
+    cur = load_prefs()
+    cur.update((k, v) for k, v in kw.items() if k in _PREFS_DEFAULT)
+    folder = os.path.dirname(prefs_path())
+    if os.path.islink(folder):
+        raise KaskadError("Refusing symlinked egress directory")
+    os.makedirs(folder, 0o700, exist_ok=True)
+    util.atomic_write(prefs_path(), util.json_text(cur), 0o600)
+    return cur
+
+
+def weekly_news(now=None, urlopen=None):
+    """The weekly check of the switch: -> (new version, current version) once per new version, else (None, None).
+    The week is claimed before the network (two rounds never check twice); a failed check waits a week too."""
+    p = load_prefs()
+    now = time.time() if now is None else now
+    if not p["auto_check"] or 0 <= now - p["last_check"] < WEEK:
+        return None, None
+    save_prefs(last_check=int(now))
+    try:
+        rel = check_latest_release(urlopen=urlopen)
+    except KaskadError:
+        return None, None
+    ver = rel["latest_version"] if rel.get("update_available") else ""
+    save_prefs(latest=ver)
+    if ver and ver != p["notified"]:
+        return ver, rel.get("current_version") or XRAY_VERSION
+    return None, None
+
+
+def mark_notified(ver):
+    save_prefs(notified=ver)
+
+
+def _sync_run_binary_from(src_path):
+    """Atomically sync ``run_binary()`` (/opt/kaskad/gw/xray) if its parent directory or file exists."""
+    dst = run_binary()
+    folder = os.path.dirname(dst)
+    if not os.path.isdir(folder) and not os.path.lexists(dst):
+        return False
+    src_st = os.stat(src_path)
+    os.makedirs(folder, 0o755, exist_ok=True)
+    tmp = dst + ".new"
+    shutil.copyfile(src_path, tmp)
+    os.chmod(tmp, 0o755)
+    os.utime(tmp, (src_st.st_atime, src_st.st_mtime))
+    os.replace(tmp, dst)
+    return True
+
+
+@contextlib.contextmanager
+def _core_lock(finishing=False):
+    """Serialize with gateway apply AND install.sh's egress_ensure_xray. Never wait on a shell download."""
+    import fcntl
+    lock = _lock(60)
+    if lock is None:
+        raise LockedError(tr("gw_xray.core.busy"))
+    try:
+        folder = os.path.dirname(paths.egress_xray())
+        if os.path.islink(folder):
+            raise KaskadError("Refusing symlinked egress directory")
+        os.makedirs(folder, 0o700, exist_ok=True)
+        with os.fdopen(os.open(os.path.join(folder, ".xray.lock"), os.O_RDWR | os.O_CREAT |
+                               getattr(os, "O_NOFOLLOW", 0), 0o600), "r+") as guard:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise LockedError(tr("gw_xray.core.busy"))
+            if not finishing and core_activation().get("state") == "pending":
+                raise LockedError(tr("gw_xray.core.busy"))
+            yield
+    finally:
+        _unlock(lock)
+
+
+def core_activation_path():
+    return os.path.join(paths.gw_run_dir(), "xray-core-activation.json")
+
+
+def core_activation():
+    """The most recent core switch. A panel killed before its callback must not leave a permanent lock."""
+    doc = _read_config(core_activation_path()) or {}
+    if doc.get("state") == "pending" and not 0 <= time.time() - doc.get("at", 0) < 180:
+        doc["state"] = "failed"
+    return doc
+
+
+def core_warning(doc):
+    if doc.get("state") == "restored":
+        return tr("gw_xray.core.restored", v=doc["version"])
+    if doc.get("state") == "failed":
+        return tr("gw_xray.core.failed")
+    return ""
+
+
+def _save_activation(doc):
+    util.ensure_run_dir(paths.gw_run_dir())
+    util.atomic_write(core_activation_path(), util.json_text(doc), 0o600)
+
+
+def _restart_xray_units(runner, units):
+    # Try every originally live unit, even when another one failed and systemd now calls it inactive.
+    failed = []
+    for unit in units:
+        res = runner.run(["systemctl", "restart", unit])
+        if not res.ok or not gsys.unit_active(runner, unit):
+            failed.append(unit)
+        elif unit == UNIT:
+            _front().after_xray(runner)
+    if failed:
+        raise KaskadError("Failed to restart " + ", ".join(failed))
+
+
+def _finish_core_locked(runner, doc):
+    units = [unit for unit in (UNIT, EGRESS_UNIT) if gsys.unit_active(runner, unit)]
+    fallback = doc.pop("rollback_source", None)
+    try:
+        _restart_xray_units(runner, units)
+    except Exception as err:
+        util.log_action("Xray core restart failed (%s)" % type(err).__name__)
+        doc["state"] = "failed"
+        if doc["update"] or fallback:
+            try:
+                if doc["update"]:
+                    doc["version"] = _restore_core_locked()
+                else:
+                    _install_rollback_copy(_rollback_source_path(), fallback["sha256"], fallback["pin"])
+                    doc["version"] = fallback["version"]
+                _restart_xray_units(runner, units)
+                doc["state"] = "restored"
+            except Exception as recovery:
+                util.log_action("Xray core recovery failed (%s)" % type(recovery).__name__)
+        _save_activation(doc)
+        message = core_warning(doc)
+        util.log_action(message)
+        raise KaskadError(message) from err
+    finally:
+        if fallback:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(_rollback_source_path())
+    if not doc["update"]:
+        # A failed rollback leaves the same verified target available for another attempt.
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(prev_binary_path())
+    doc["state"] = "ok"
+    _save_activation(doc)
+    return UNIT in units, EGRESS_UNIT in units
+
+
+def _activate_core_locked(runner, restart, update, rollback_source=None):
+    doc = {"id": os.urandom(12).hex(), "state": "pending", "update": update,
+           "at": time.time(), "sha256": file_sha256(paths.egress_xray())}
+    if rollback_source:
+        doc["rollback_source"] = rollback_source
+    _save_activation(doc)
+    return _finish_core_locked(runner, doc) if restart else (None, None)
+
+
+def finish_core_restart(runner, restart_id):
+    """The HTTPS response has left. An old or repeated callback must never roll back a newer installation."""
+    with _core_lock(finishing=True):
+        doc = core_activation()
+        if not restart_id or doc.get("id") != restart_id or doc.get("state") != "pending":
+            return
+        if not doc.get("sha256") or doc["sha256"] != file_sha256(paths.egress_xray()):
+            doc["state"] = "failed"
+            _save_activation(doc)
+            raise KaskadError(core_warning(doc))
+        _finish_core_locked(runner, doc)
+
+
+def ensure_reality_min_client_ver(inbounds):
+    """Ensure ``"minClientVer": ""`` is explicitly present on server REALITY inbounds so Xray > 26.3.27
+    never cuts off mihomo (FlClash / Clash Verge / Karing sending 1.8.2)."""
+    changed = False
+    for ib in inbounds or ():
+        if not isinstance(ib, dict):
+            continue
+        ss = ib.get("streamSettings")
+        if not isinstance(ss, dict) or ss.get("security") != "reality":
+            continue
+        rs = ss.get("realitySettings")
+        if isinstance(rs, dict) and "minClientVer" not in rs:
+            rs["minClientVer"] = ""
+            changed = True
+    return changed
+
+
+def update_core(runner=None, target_version=None, timeout=120.0, urlopen=None, restart=True):
+    """Safely download, verify (.dgst SHA2-256), zip-bomb-guard extract, config-test, backup, and activate Xray core."""
+    r = runner or sysrun.default_runner()
+    cur_arch = arch()
+    asset_name = XRAY_RELEASE_ASSETS.get(cur_arch)
+    if not asset_name:
+        raise KaskadError("Unsupported architecture for Xray core update: %s" % cur_arch)
+    open_fn = urlopen or _default_urlopen
+    if target_version is None or (isinstance(target_version, str) and not target_version.strip()):
+        rel = check_latest_release(timeout=min(float(timeout), 15.0), urlopen=open_fn)
+        ver = rel["latest_version"]
+    else:
+        if not isinstance(target_version, str):
+            raise KaskadError("Invalid target_version", code=USAGE)
+        raw_ver = target_version.strip()
+        if raw_ver.startswith("v"):
+            raw_ver = raw_ver[1:]
+        if not _STRICT_VER_RE.match(raw_ver):
+            raise KaskadError("Invalid Xray target version: %r" % target_version[:32], code=USAGE)
+        ver = raw_ver
+    if not _supported_version(ver):
+        raise KaskadError(tr("gw_xray.core.minimum", v=XRAY_VERSION), code=USAGE)
+    zip_url = "%sv%s/%s" % (GITHUB_DOWNLOAD_PREFIX, ver, asset_name)
+    dgst_url = zip_url + ".dgst"
+    for u in (zip_url, dgst_url):
+        sp = urlsplit(u)
+        if (not u.startswith(GITHUB_DOWNLOAD_PREFIX) or sp.scheme != "https" or
+                sp.netloc != "github.com" or ".." in sp.path):
+            raise KaskadError("Disallowed Xray download URL", code=USAGE)
+    eg_dir = os.path.dirname(paths.egress_xray())
+    if os.path.islink(eg_dir):
+        raise KaskadError("Refusing symlinked egress directory")
+    os.makedirs(eg_dir, 0o700, exist_ok=True)
+    td = tempfile.mkdtemp(prefix=".xray-upd-", dir=eg_dir)
+    tmp_cfg = None
+    try:
+        req_dgst = urllib.request.Request(dgst_url, headers={"User-Agent": "Kaskad-GW"})
+        try:
+            with open_fn(req_dgst, timeout=min(float(timeout), 30.0)) as resp:
+                dgst_raw = _read_bounded(resp, XRAY_MAX_DGST_BYTES)
+        except KaskadError:
+            raise
+        except Exception as e:
+            raise KaskadError("Failed to download Xray .dgst: %s" % e)
+        expected_zip_sha = parse_dgst_sha256(dgst_raw)
+
+        zip_path = os.path.join(td, asset_name)
+        req_zip = urllib.request.Request(zip_url, headers={"User-Agent": "Kaskad-GW"})
+        h_zip = hashlib.sha256()
+        total_zip = 0
+        try:
+            with open_fn(req_zip, timeout=float(timeout)) as resp, open(zip_path, "wb") as zout:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    total_zip += len(chunk)
+                    if total_zip > XRAY_MAX_ZIP_BYTES:
+                        raise KaskadError("Xray archive exceeded %d MB limit" % (XRAY_MAX_ZIP_BYTES >> 20))
+                    h_zip.update(chunk)
+                    zout.write(chunk)
+        except KaskadError:
+            raise
+        except Exception as e:
+            raise KaskadError("Failed to download Xray archive: %s" % e)
+        got_zip_sha = h_zip.hexdigest()
+        if got_zip_sha != expected_zip_sha:
+            raise KaskadError("Xray archive SHA-256 mismatch (expected %s, got %s)" % (expected_zip_sha, got_zip_sha))
+
+        tmp_xray = os.path.join(td, "xray")
+        h_bin = hashlib.sha256()
+        total_bin = 0
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                infos = [zi for zi in zf.infolist() if zi.filename == "xray"]
+                if len(infos) != 1:
+                    raise KaskadError("Archive does not contain a top-level xray binary")
+                zi = infos[0]
+                unix_mode = (zi.external_attr >> 16) & 0o170000
+                if unix_mode == 0o120000:
+                    raise KaskadError("Refusing symlinked xray entry in archive")
+                if zi.file_size <= 0 or zi.file_size > XRAY_MAX_BINARY_BYTES:
+                    raise KaskadError("Invalid xray binary size in archive: %d" % zi.file_size)
+                with zf.open(zi, "r") as src, open(tmp_xray, "wb") as dst:
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        total_bin += len(chunk)
+                        if total_bin > XRAY_MAX_BINARY_BYTES:
+                            raise KaskadError("Extracted xray binary exceeded 120 MB cap")
+                        h_bin.update(chunk)
+                        dst.write(chunk)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+        except KaskadError:
+            raise
+        except (zipfile.BadZipFile, OSError) as e:
+            raise KaskadError("Invalid Xray zip archive: %s" % e)
+        if total_bin <= 0:
+            raise KaskadError("Extracted xray binary is empty")
+        os.chmod(tmp_xray, 0o755)
+        bin_sha = h_bin.hexdigest()
+
+        ver_res = r.run([tmp_xray, "version"], timeout=15)
+        if not ver_res.ok:
+            raise KaskadError("Downloaded xray failed 'version' check (rc=%d)" % ver_res.rc)
+        reported_vt = parse_version((ver_res.out or "") + "\n" + (ver_res.err or ""))
+        if not reported_vt:
+            raise KaskadError("Downloaded xray did not report a version")
+        if reported_vt != parse_version(ver):
+            raise KaskadError("Downloaded xray reported version %s instead of %s" % (
+                "%d.%d.%d" % reported_vt, ver))
+
+        with _core_lock():
+            cfg_p = config_path()
+            patched_cfg_text = None
+            if os.path.isfile(cfg_p):
+                cfg_doc = _read_config(cfg_p)
+                if isinstance(cfg_doc, dict) and ensure_reality_min_client_ver(cfg_doc.get("inbounds")):
+                    patched_cfg_text = util.json_text(cfg_doc)
+                    tmp_cfg = os.path.join(td, "test.json")
+                    util.atomic_write(tmp_cfg, patched_cfg_text, 0o600)
+                asset_folder = os.path.dirname(run_binary())
+                test_env = {"XRAY_LOCATION_ASSET": asset_folder} if os.path.isdir(asset_folder) else None
+                test_res = r.run([tmp_xray, "run", "-test", "-c", tmp_cfg or cfg_p], timeout=30, env=test_env)
+                if not test_res.ok:
+                    lines = [ln.strip() for ln in ((test_res.out or "") + "\n" + (test_res.err or "")).splitlines() if ln.strip()]
+                    why = util.redact(" | ".join(lines[-3:]) or ("rc=%d" % test_res.rc))
+                    raise KaskadError("New Xray %s rejected current config: %s" % (ver, why))
+
+            cur_p = paths.egress_xray()
+            prev_p = prev_binary_path()
+            if os.path.islink(cur_p) or os.path.islink(prev_p) or os.path.islink(custom_pin_path()):
+                raise KaskadError("Refusing symlinked Xray binary or pin path")
+            prev_sha, prev_ver = "", ""
+            if os.path.isfile(cur_p):
+                prev_sha = file_sha256(cur_p) or ""
+                old_cp = load_custom_pin(cur_arch)
+                if old_cp and prev_sha == old_cp["sha256"]:
+                    prev_ver = old_cp["version"]
+                elif prev_sha == XRAY_SHA256.get(cur_arch):
+                    prev_ver = XRAY_VERSION
+                if prev_sha == bin_sha:
+                    # A repeat installation must not replace the last distinct release with itself.
+                    prev_sha = file_sha256(prev_p) or ""
+                    prev_ver = _rollback_version(prev_sha, old_cp, XRAY_SHA256.get(cur_arch), bin_sha)
+                    if not prev_ver:
+                        prev_sha = ""
+                else:
+                    tmp_prev = os.path.join(td, "prev")
+                    shutil.copyfile(cur_p, tmp_prev)
+                    os.chmod(tmp_prev, 0o755)
+                    os.replace(tmp_prev, prev_p)
+            if tmp_cfg and patched_cfg_text is not None and os.path.isfile(tmp_cfg):
+                os.replace(tmp_cfg, cfg_p)
+                tmp_cfg = None
+            os.replace(tmp_xray, cur_p)
+            _pinned_cache.clear()
+            _sync_run_binary_from(cur_p)
+            pin_doc = {
+                "version": ver,
+                "arch": cur_arch,
+                "sha256": bin_sha,
+                "prev_version": prev_ver,
+                "prev_sha256": prev_sha,
+                "updated_at": util.now_iso(),
+            }
+            util.atomic_write(custom_pin_path(), util.json_text(pin_doc), 0o600)
+            gw_restarted, egress_restarted = _activate_core_locked(r, restart, update=True)
+            st = core_status(r)
+    finally:
+        if tmp_cfg:
+            try:
+                os.unlink(tmp_cfg)
+            except OSError:
+                pass
+        shutil.rmtree(td, ignore_errors=True)
+    st.update(restarted=gw_restarted, egress_restarted=egress_restarted, previous_version=prev_ver)
+    return st
+
+
+def _rollback_version(prev_sha, cp, base_sha, current_sha):
+    if prev_sha == current_sha:
+        return ""
+    if prev_sha and prev_sha == base_sha:
+        return XRAY_VERSION
+    if prev_sha and cp and prev_sha == cp["prev_sha256"] and _supported_version(cp["prev_version"]):
+        return cp["prev_version"]
+    return ""
+
+
+def _rollback_source_path():
+    return paths.egress_xray() + ".rollback"
+
+
+def _install_rollback_copy(source, expected_sha, pin):
+    """Verify the staged bytes again, including when resuming after an HTTPS response."""
+    cur_p, pin_p = paths.egress_xray(), custom_pin_path()
+    if os.path.islink(source) or not os.path.isfile(source) or os.path.islink(cur_p) or os.path.islink(pin_p):
+        raise KaskadError("Invalid Xray rollback path")
+    with tempfile.TemporaryDirectory(prefix=".xray-rb-", dir=os.path.dirname(cur_p)) as td:
+        tmp_rb = os.path.join(td, "xray")
+        shutil.copyfile(source, tmp_rb)
+        os.chmod(tmp_rb, 0o755)
+        if file_sha256(tmp_rb) != expected_sha:
+            raise KaskadError("Xray rollback copy failed SHA-256 verification")
+        os.replace(tmp_rb, cur_p)
+    _pinned_cache.clear()
+    _sync_run_binary_from(cur_p)
+    if pin:
+        util.atomic_write(pin_p, util.json_text(pin), 0o600)
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(pin_p)
+
+
+def _restore_core_locked(rollback_source=None):
+    """Only restore a verified baseline or a previously approved version. Called with both locks held."""
+    cur_arch = arch()
+    cur_p = paths.egress_xray()
+    prev_p = prev_binary_path()
+    pin_p = custom_pin_path()
+    if os.path.islink(prev_p) or not os.path.isfile(prev_p):
+        raise KaskadError("No previous Xray binary available for rollback")
+    if os.path.islink(cur_p) or os.path.islink(pin_p):
+        raise KaskadError("Refusing symlinked Xray binary or pin path")
+    prev_sha = file_sha256(prev_p)
+    base_sha = XRAY_SHA256.get(cur_arch) or ""
+    cp = load_custom_pin(cur_arch)
+    cur_sha = file_sha256(cur_p)
+    version = _rollback_version(prev_sha, cp, base_sha, cur_sha)
+    if not version:
+        raise KaskadError("Previous Xray binary failed SHA-256 verification")
+    if rollback_source is not None and cur_sha:
+        # Keep a link to the running inode until *both* restarts succeed. Only a trusted
+        # source may be reactivated if the target fails; never approve an unknown binary.
+        active_pin = cp if cp and cur_sha == cp["sha256"] else None
+        if active_pin or cur_sha == base_sha:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(_rollback_source_path())
+            os.link(cur_p, _rollback_source_path())
+            rollback_source.update(sha256=cur_sha, pin=active_pin,
+                                   version=active_pin["version"] if active_pin else XRAY_VERSION)
+    pin_doc = None
+    if prev_sha != base_sha:
+        pin_doc = {"version": version, "arch": cur_arch, "sha256": prev_sha, "prev_version": "",
+                   "prev_sha256": "", "updated_at": util.now_iso()}
+    _install_rollback_copy(prev_p, prev_sha, pin_doc)
+    if rollback_source is None:
+        os.unlink(prev_p)
+    return version
+
+
+def rollback_core(runner=None, restart=True):
+    r = runner or sysrun.default_runner()
+    with _core_lock():
+        source = {}
+        _restore_core_locked(source)
+        gw_restarted, egress_restarted = _activate_core_locked(r, restart, update=False, rollback_source=source)
+        st = core_status(r)
+    st.update(restarted=gw_restarted, egress_restarted=egress_restarted)
+    return st
 
 
 def _fetch_stamp():
@@ -348,6 +1184,7 @@ def adapter_inbounds(st, sec):
     out = []
     for _, ad in _adapters(st):
         out.extend(copy.deepcopy(ad.xray_inbounds(st, sec) or []))
+    ensure_reality_min_client_ver(out)
     from . import sni443                               # SPEC-TT §5.2 (С1): VLESS of 443 behind the router; off — as is
     return sni443.patch_xray(st, out)
 
@@ -419,7 +1256,7 @@ def local_names(usable):
     """Names xray resolves with the node's own resolver: the servers of the xray exits and the observatory's probe
     host — before any leg is up they cannot go through the pool."""
     names = set(n for n in (_server_name(e) for e in usable if exits.is_xray(e)) if n)
-    probe = (urlsplit(exits.PROBE_URL).hostname or "").lower()
+    probe = (urlsplit(exits.primary_probe_url()).hostname or "").lower()
     if probe and _NAME.match(probe):
         names.add(probe)
     return sorted(names)
@@ -662,13 +1499,16 @@ def _render_335(st, sec, pool_exits, node_addrs=()):
            "routing": routing,
            "policy": {"levels": {"0": {"connIdle": 300, "handshake": 4, "uplinkOnly": 2, "downlinkOnly": 5}}}}
     if tags:
-        cfg["observatory"] = {"subjectSelector": [exits.ABROAD_PREFIX], "probeURL": exits.PROBE_URL, "probeInterval": "10s",
+        cfg["observatory"] = {"subjectSelector": [exits.ABROAD_PREFIX], "probeURL": exits.primary_probe_url(), "probeInterval": "10s",
                               "enableConcurrency": True}
         cfg["metrics"] = {"tag": "metrics"}
     if stats:                                  # per-user counters (users = devices of VLESS by their login)
         cfg["stats"] = {}
         cfg["api"] = {"tag": STATS_TAG, "services": ["StatsService"] + (list(HOT_SERVICES) if hot else [])}
         cfg["policy"]["levels"]["0"].update({"statsUserUplink": True, "statsUserDownlink": True})
+        from . import limits
+        if limits.needs_xray_online(st):
+            cfg["policy"]["levels"]["0"]["statsUserOnline"] = True
     return cfg
 
 
@@ -902,6 +1742,13 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
                 return {"balancerTag": bal("gw-all", [exits.ABROAD_PREFIX])}
             return {"outboundTag": FAIL_BLOCK}            # an exit this config does not have: closed, never a leak
         fail = "direct" if route.get("fail") == "direct" else FAIL_BLOCK
+        if via == model.ALL_RU_GROUP:
+            if not model.resolve_all_ru_group(st):
+                return {"outboundTag": fail}
+            t = (exits.target(st, {"id": "prio", "route": {"via": model.ALL_RU_GROUP,
+                                                           "fail": route.get("fail") or "block"}}, decision) or {}).get("xray") or {}
+            got = t.get("outboundTag")
+            return {"outboundTag": got if (got in ("direct", "block", FAIL_BLOCK) or got in known) else fail}
         if via.startswith("exit:"):
             e = routable.get(via[5:])
             return {"outboundTag": e["tag"] if e else fail}
@@ -928,6 +1775,8 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
 
     target.shared_lists = True
     target.ru = ru_out
+    target.decision = decision
+    target.known = known
     rules = []
     if api:
         rules.append({"type": "field", "inboundTag": ["stats-in"], "outboundTag": STATS_TAG})
@@ -1001,7 +1850,7 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
            "outbounds": outbounds, "routing": routing,
            "policy": {"levels": {"0": {"connIdle": 300, "handshake": 4, "uplinkOnly": 2, "downlinkOnly": 5}}}}
     if obs_sel:
-        cfg["observatory"] = {"subjectSelector": obs_sel, "probeURL": exits.PROBE_URL,
+        cfg["observatory"] = {"subjectSelector": obs_sel, "probeURL": exits.primary_probe_url(),
                               "probeInterval": "%ds" % _observatory_s(st, pool_exits), "enableConcurrency": True}
     if metrics_on:
         cfg["metrics"] = {"tag": "metrics"}
@@ -1011,6 +1860,9 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
         cfg["policy"]["system"] = {"statsOutboundUplink": True, "statsOutboundDownlink": True}
     if stats_users:                          # per-user counters (users = devices of VLESS by their login)
         cfg["policy"]["levels"]["0"].update({"statsUserUplink": True, "statsUserDownlink": True})
+        from . import limits
+        if limits.needs_xray_online(st):
+            cfg["policy"]["levels"]["0"]["statsUserOnline"] = True
     return seal_legs(cfg)                    # T-25: the AmneziaWG legs ForceIPv4 (v6x.patch adds no outbound)
 
 
@@ -1154,7 +2006,13 @@ def ru_guard(st, cfg):
     applied — whatever code drew it. Raises KaskadError with ``data["ru_guard"]`` (the number of such paths); the
     caller closes (``_failed_before``: nothing direct is wanted) and the owner gets the event ``ru_guard``."""
     from . import ruguard
-    bad = ru_direct_paths(cfg) | direct_matched(cfg)   # any direct rule with a matcher (-sec-2 Н-1), not the lists only
+    from ..rules import priority as rprio
+    allow_all_ru_prio = bool(model.resolve_all_ru_group(st)) and any(
+        it.get("enabled") and it.get("action") == model.ALL_RU_GROUP and rprio.is_schedule_active(it.get("schedule"))
+        for it in rprio.stored_priority_items(st)
+    )
+    bad = ru_direct_paths(cfg, include_ru_exits=not allow_all_ru_prio) | direct_matched(
+        cfg, include_ru_exits=not allow_all_ru_prio)
     if bad and not ruguard.allowed(st):
         ruguard.trip("xray", len(bad))
         raise KaskadError(tr("gw_xray.ru_guard", n=len(bad)), data={"ru_guard": len(bad)})
@@ -1198,7 +2056,7 @@ def _drop_tmp():
         pass
 
 
-def ru_direct_paths(cfg):
+def ru_direct_paths(cfg, include_ru_exits=True):
     """{(inbound tag, user)} the config ``cfg`` sends DIRECTLY by the lists of Russia (the rules «direct» of
     ``rules.apply`` naming ``ext:roscomvpn-…``: the direct group and the networks of Russia) — or to a RUSSIAN exit
     («gr-<id>», Q2: the home router of a Russian group is «Россия напрямую» for D-136 as the node's own address is;
@@ -1207,7 +2065,7 @@ def ru_direct_paths(cfg):
     rules = ((cfg or {}).get("routing") or {}).get("rules") if isinstance(cfg, dict) else None
     marks = tuple("ext:%s:" % a for a in (rules_apply.GEOSITE_ASSET, rules_apply.GEOIP_ASSET))
     for r in rules if isinstance(rules, list) else ():
-        if not isinstance(r, dict) or not _ru_out_tag(r.get("outboundTag")):
+        if not isinstance(r, dict) or not _ru_out_tag(r.get("outboundTag"), include_ru_exits=include_ru_exits):
             continue
         names = [x for x in list(r.get("domain") or []) + list(r.get("ip") or []) if isinstance(x, str)]
         if not any(x.startswith(marks) for x in names):
@@ -1219,19 +2077,19 @@ def ru_direct_paths(cfg):
     return out
 
 
-def _ru_out_tag(t):
+def _ru_out_tag(t, include_ru_exits=True):
     """«direct» or the outbound of a Russian exit («gr-<id>», any protocol): where «Россия напрямую» goes (D-136)."""
-    return t == "direct" or (isinstance(t, str) and t.startswith(exits.RU_PREFIX))
+    return t == "direct" or (include_ru_exits and isinstance(t, str) and t.startswith(exits.RU_PREFIX))
 
 
-def _direct_tags(cfg):
+def _direct_tags(cfg, include_ru_exits=True):
     """The tags of the outbounds that go out from the node itself — ``freedom`` without a mark or an interface (a
     freedom with ``sockopt.mark`` is a leg of an AWG exit) — and every outbound of a RUSSIAN exit («gr-<id>»: the
     freedom with the mark of its AWG leg or a vless; SEC-s1-q2 С-1 — Russia through a home router needs the consent
     ⚠РФ as Russia from the node's address does)."""
     out = set()
     for ob in (cfg or {}).get("outbounds") or [] if isinstance(cfg, dict) else ():
-        if isinstance(ob, dict) and isinstance(ob.get("tag"), str) and ob["tag"].startswith(exits.RU_PREFIX):
+        if include_ru_exits and isinstance(ob, dict) and isinstance(ob.get("tag"), str) and ob["tag"].startswith(exits.RU_PREFIX):
             out.add(ob["tag"])
             continue
         if not isinstance(ob, dict) or ob.get("protocol") != "freedom" or not isinstance(ob.get("tag"), str):
@@ -1243,14 +2101,14 @@ def _direct_tags(cfg):
     return out
 
 
-def direct_matched(cfg):
+def direct_matched(cfg, include_ru_exits=True):
     """{(inbound tag, user)} of EVERY rule that sends some destinations (any ``domain`` / ``ip`` matcher, not only the
     lists of Russia) straight out of the node (``_direct_tags``) — REV-s1-b7-sec-2 Н-1: the last line knows no form of
     «Россия напрямую» but this. Without the permission ⚠РФ the render draws no such rule at all (the lists rules of
     ``rules.apply`` are the only ones, and the route «напрямую» of a device is a rule without a matcher); ``None`` —
     a rule without ``inboundTag`` / ``user`` (every inbound, every user)."""
     out = set()
-    tags = _direct_tags(cfg)
+    tags = _direct_tags(cfg, include_ru_exits=include_ru_exits)
     rules = ((cfg or {}).get("routing") or {}).get("rules") if isinstance(cfg, dict) else None
     for r in rules if isinstance(rules, list) else ():
         if not isinstance(r, dict) or r.get("outboundTag") not in tags:

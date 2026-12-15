@@ -62,6 +62,7 @@ Implementation notes:
 """
 
 import importlib
+import ipaddress
 import json
 import os
 import re
@@ -74,6 +75,9 @@ from .i18n import tr
 TABLE_FAMILY = "ip"
 TABLE_NAME = "kaskad"
 TABLE = TABLE_FAMILY + " " + TABLE_NAME
+TABLE6_FAMILY = "ip6"
+TABLE6_NAME = "kaskad_fwd6"
+TABLE6 = TABLE6_FAMILY + " " + TABLE6_NAME
 CHAINS = ("fwd_pre", "fwd_dnat", "fwd_count", "fwd_post")
 GATEWAY_PREFIX = "gw_"
 # Other parts of table ip kaskad, each a module with ``SECTION`` (active, full_lines, full_extra,
@@ -107,8 +111,9 @@ def _rule_jump():
 
 
 def _rule_dnat(f):
+    to = "[%s]" % f["to"] if ":" in str(f["to"]) else f["to"]
     return ('%s dport %d ct mark set ct mark %s %s dnat to %s:%d comment "kaskad:%d:%s"'
-            % (f["proto"], f["port"], OR, MARK, f["to"], f["to_port"], f["port"], f["proto"]))
+            % (f["proto"], f["port"], OR, MARK, to, f["to_port"], f["port"], f["proto"]))
 
 
 def _rule_count(f):
@@ -159,6 +164,23 @@ def _forwards(st):
     return state.sort_forwards(out)
 
 
+def _split_forwards(fwds):
+    v4, v6 = [], []
+    for f in fwds:
+        (v6 if state.forward_family(f) == 6 else v4).append(f)
+    return v4, v6
+
+
+def has_v6_forwards(st):
+    """True when ``st`` contains at least one IPv6 port forward."""
+    return any(state.forward_family(f) == 6 for f in (st or {}).get("forwards") or [])
+
+
+def need_v6_live(st):
+    """True when live ``table ip6 kaskad_fwd6`` must be queried (IPv6 forwards in state or on disk)."""
+    return has_v6_forwards(st) or _had_v6_on_disk()
+
+
 def _desired(fwds):
     return dict(((f["proto"], f["port"]), (f["to"], f["to_port"])) for f in fwds)
 
@@ -182,6 +204,14 @@ def _count(v):
 def _counter_sort(name):
     m = _FWD_COUNTER.match(name)
     return (int(m.group(2)), m.group(1)) if m else (1 << 20, name)
+
+
+def _has_fwd6(live6):
+    if not isinstance(live6, dict):
+        return False
+    chains = set(live6.get("chains") or [])
+    counters = (live6.get("counters") or {}).keys()
+    return any(c in chains for c in CHAINS) or any(_FWD_COUNTER.match(cn) for cn in counters)
 
 
 # ── sections (the gateway part of the same table) ──────────────────────────
@@ -209,11 +239,8 @@ def _active(st):
 
 # ── rendering ──────────────────────────────────────────────────────────────
 
-def _table_text(name, fwds, counters, inner=()):
-    # byte for byte the form verified on Debian 12 (nft 1.0.6) and Ubuntu 24.04 (nft 1.0.9):
-    # tests/fixtures/nft/real-full.nft (``inner`` — lines of active sections, after the forwards)
-    t = "%s %s" % (TABLE_FAMILY, name)
-    out = ["table " + t, "delete table " + t, "table %s {" % t]
+def _fwd_body_lines(fwds, counters):
+    out = []
     counters = counters or {}
     for f in fwds:
         cn = counter_name(f["proto"], f["port"])
@@ -227,43 +254,90 @@ def _table_text(name, fwds, counters, inner=()):
             out.append("\t\t" + HOOKS[chain])
         out.extend("\t\t" + r for r in rules)
         out.append("\t}")
+    return out
+
+
+def _table_text(name, fwds, counters, inner=()):
+    # byte for byte the form verified on Debian 12 (nft 1.0.6) and Ubuntu 24.04 (nft 1.0.9):
+    # tests/fixtures/nft/real-full.nft (``inner`` — lines of active sections, after the forwards)
+    t = "%s %s" % (TABLE_FAMILY, name)
+    out = ["table " + t, "delete table " + t, "table %s {" % t]
+    out.extend(_fwd_body_lines(fwds, counters))
     out.extend(inner)
     out.append("}")
     return "\n".join(out) + "\n"
 
 
-def _full_text(st, fwds, counters, ctx=None):
-    """The table with the active sections inside, then the sections' own tables (ip6 kaskad6)."""
+def _table6_text(fwds6, counters6):
+    """Standalone ``table ip6 kaskad_fwd6`` for IPv6 port forwards (decoupled from gateway's ``ip6 kaskad6``)."""
+    if not fwds6:
+        return ""
+    out = ["table " + TABLE6, "delete table " + TABLE6, "table %s {" % TABLE6]
+    out.extend(_fwd_body_lines(fwds6, counters6))
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
+def _full_text(st, fwds, counters, ctx=None, counters6=None):
+    """The table with the active sections inside, then the sections' own tables, then standalone IPv6 forwards."""
+    fwds4, fwds6 = _split_forwards(fwds)
     secs = _active(st)
     inner = []
     for s in secs:
         inner.extend(s.full_lines(st, ctx=ctx))
-    text = _table_text(TABLE_NAME, fwds, counters, inner)
+    text = _table_text(TABLE_NAME, fwds4, counters, inner)
     for s in secs:
         text += s.full_extra(st, ctx=ctx)
+    text += _table6_text(fwds6, counters6 if counters6 is not None else {})
     return text
 
 
-def render_full(st, counters=None):
+def render_full(st, counters=None, counters6=None):
     """Complete, deterministic table text for /etc/kaskad/net/kaskad.nft (applied at boot with
     ``nft -f``). Starts with ``table ip kaskad`` + ``delete table ip kaskad`` so applying it always
     recreates the table atomically. ``counters`` = {counter_name: {"packets": int, "bytes": int}}
     restores saved values into the counter declarations. Active sections (the gateway) are inside the
-    same table; their extra tables follow, each with the same recreate prologue."""
-    return _full_text(st, _forwards(st), counters)
+    same table; their extra tables and standalone IPv6 forwards (``table ip6 kaskad_fwd6``) follow."""
+    return _full_text(st, _forwards(st), counters, counters6=counters6)
 
 
-def render_update(st, live, ctx=None):
+def _update_lines6(fwds6, live6):
+    have6 = set(((live6 or {}).get("counters") or {}).keys())
+    if not fwds6:
+        if live6 is None:
+            return []
+        return ["add table " + TABLE6, "delete table " + TABLE6]
+    want6 = [counter_name(f["proto"], f["port"]) for f in fwds6]
+    out = ["add table " + TABLE6]
+    for chain in CHAINS:
+        if chain in HOOKS:
+            out.append("add chain %s %s { %s }" % (TABLE6, chain, HOOKS[chain]))
+        else:
+            out.append("add chain %s %s" % (TABLE6, chain))
+    for chain in CHAINS:
+        out.append("flush chain %s %s" % (TABLE6, chain))
+    for cn in want6:
+        if cn not in have6:
+            out.append("add counter %s %s" % (TABLE6, cn))
+    for chain, rules in _chain_rules(fwds6):
+        for r in rules:
+            out.append("add rule %s %s %s" % (TABLE6, chain, r))
+    for cn in sorted(have6, key=_counter_sort):
+        if _FWD_COUNTER.match(cn) and cn not in want6:
+            out.append("delete counter %s %s" % (TABLE6, cn))
+    return out
+
+
+def render_update(st, live, ctx=None, live6=None):
     """Transaction script that brings the LIVE table (``read_live`` result, or None if absent) to
     ``st`` WITHOUT resetting counters of forwards that stay: create missing table/chains, flush the
     four fwd_* chains, add missing counters, re-add rules, delete counters of removed forwards
     (after the flush, in the same transaction). Counters that are not ``fwd_<proto>_<port>``
     (for example ``gw_*``) are never deleted. Active sections append their lines (same transaction);
-    ``ctx`` — a dict one apply shares between script, verification and file, so a section computes its
-    run-time content (the gateway's route elements) once."""
-    fwds = _forwards(st)
+    IPv6 forwards render into standalone ``table ip6 kaskad_fwd6``."""
+    fwds4, fwds6 = _split_forwards(_forwards(st))
     have = set(((live or {}).get("counters") or {}).keys())
-    want = [counter_name(f["proto"], f["port"]) for f in fwds]
+    want = [counter_name(f["proto"], f["port"]) for f in fwds4]
     out = ["add table " + TABLE]
     for chain in CHAINS:
         if chain in HOOKS:
@@ -275,7 +349,7 @@ def render_update(st, live, ctx=None):
     for cn in want:
         if cn not in have:
             out.append("add counter %s %s" % (TABLE, cn))
-    for chain, rules in _chain_rules(fwds):
+    for chain, rules in _chain_rules(fwds4):
         for r in rules:
             out.append("add rule %s %s %s" % (TABLE, chain, r))
     for cn in sorted(have, key=_counter_sort):
@@ -283,6 +357,8 @@ def render_update(st, live, ctx=None):
             out.append("delete counter %s %s" % (TABLE, cn))
     for s in _active(st):
         out.extend(s.update_lines(st, live, ctx=ctx))
+    l6 = live6 if live6 is not None else ((ctx or {}).get("live6"))
+    out.extend(_update_lines6(fwds6, l6))
     return "\n".join(out) + "\n"
 
 
@@ -327,6 +403,20 @@ def read_live(runner):
     return parse_live(doc)
 
 
+def read_live6(runner):
+    """Parse ``nft -j list table ip6 kaskad_fwd6``. Returns None if the table does not exist."""
+    res = runner.run([NFT, "-j", "list", "table", TABLE6_FAMILY, TABLE6_NAME])
+    if not res.ok:
+        if _absent(res):
+            return None
+        raise KaskadError(tr("nft.read_failed6", error=_short(_err_text(res))))
+    try:
+        doc = json.loads(res.out)
+    except ValueError as e:
+        raise KaskadError(tr("nft.not_json", error=e))
+    return parse_live(doc, table_name=TABLE6_NAME)
+
+
 def _port_value(v):
     if isinstance(v, bool):
         return None
@@ -350,6 +440,20 @@ def _counter_ref(stmt):
     return None
 
 
+def _canon_dnat_addr(addr):
+    if not isinstance(addr, str):
+        return None
+    s = addr.strip()
+    if ":" in s:
+        if s.startswith("[") and s.endswith("]"):
+            s = s[1:-1]
+        try:
+            return str(ipaddress.IPv6Address(s))
+        except ValueError:
+            return s
+    return s
+
+
 def _parse_dnat_rule(rule, res):
     exprs = rule.get("expr") or []
     comment = rule.get("comment") or ""
@@ -371,7 +475,7 @@ def _parse_dnat_rule(rule, res):
                     key_m = (pl["protocol"], port)
         d = e.get("dnat")
         if isinstance(d, dict):
-            addr = d.get("addr")
+            addr = _canon_dnat_addr(d.get("addr"))
             port = _port_value(d.get("port"))
             if isinstance(addr, str) and port:
                 target = (addr, port)
@@ -387,8 +491,8 @@ def _parse_dnat_rule(rule, res):
         res["forwards"][key] = target
 
 
-def parse_live(doc):
-    """``nft -j list table ip kaskad`` document -> the dict described in read_live."""
+def parse_live(doc, table_name=TABLE_NAME):
+    """``nft -j list table ip kaskad`` (or ``ip6 kaskad6``) document -> the dict described in read_live."""
     items = doc.get("nftables") if isinstance(doc, dict) else None
     if not isinstance(items, list):
         raise KaskadError(tr("nft.bad_format"))
@@ -400,7 +504,7 @@ def parse_live(doc):
             continue
         c = it.get("counter")
         if isinstance(c, dict):
-            if c.get("table", TABLE_NAME) == TABLE_NAME and isinstance(c.get("name"), str):
+            if c.get("table", table_name) == table_name and isinstance(c.get("name"), str):
                 res["counters"][c["name"]] = {"packets": _count(c.get("packets")), "bytes": _count(c.get("bytes"))}
             continue
         ch = it.get("chain")
@@ -442,15 +546,8 @@ def parse_live(doc):
     return res
 
 
-def verify(st, live, ctx=None):
-    """Differences between the live table and ``st`` (empty list = in sync): the forwards set,
-    jump, masquerade, a counter per forward, plus anomalies found by parse_live, plus what the active
-    sections find in their part (the gateway)."""
-    if live is None:
-        return [tr("nft.no_table")]
-    want = _desired(_forwards(st))
-    got = live.get("forwards") or {}
-    probs = []
+def _verify_table_fwds(want, live_tbl, probs, check_hooks=True):
+    got = live_tbl.get("forwards") or {}
     for k in sorted(want, key=_kkey):
         if k not in got:
             probs.append(tr("nft.missing_fwd", fwd=_kstr(k)))
@@ -460,16 +557,36 @@ def verify(st, live, ctx=None):
     for k in sorted(got, key=_kkey):
         if k not in want:
             probs.append(tr("nft.extra_fwd", fwd=_kstr(k), ip=got[k][0], port=got[k][1]))
-    if not live.get("has_jump"):
-        probs.append(tr("nft.no_jump"))
-    if not live.get("has_masquerade"):
-        probs.append(tr("nft.no_masquerade"))
-    counters = live.get("counters") or {}
+    if check_hooks:
+        if not live_tbl.get("has_jump"):
+            probs.append(tr("nft.no_jump"))
+        if not live_tbl.get("has_masquerade"):
+            probs.append(tr("nft.no_masquerade"))
+    counters = live_tbl.get("counters") or {}
     for k in sorted(want, key=_kkey):
         cn = counter_name(*k)
         if cn not in counters:
             probs.append(tr("nft.no_counter", name=cn))
-    probs.extend(live.get("anomalies") or [])
+    probs.extend(live_tbl.get("anomalies") or [])
+
+
+def verify(st, live, ctx=None, live6=None):
+    """Differences between the live table and ``st`` (empty list = in sync): the forwards set,
+    jump, masquerade, a counter per forward, plus anomalies found by parse_live, plus what the active
+    sections find in their part (the gateway), plus IPv6 forwards in ``table ip6 kaskad6``."""
+    if live is None:
+        return [tr("nft.no_table")]
+    fwds4, fwds6 = _split_forwards(_forwards(st))
+    probs = []
+    _verify_table_fwds(_desired(fwds4), live, probs, check_hooks=True)
+    l6 = live6 if live6 is not None else ((ctx or {}).get("live6"))
+    if fwds6:
+        if l6 is None:
+            probs.append(tr("nft.no_table6"))
+        else:
+            _verify_table_fwds(_desired(fwds6), l6, probs, check_hooks=True)
+    elif isinstance(l6, dict) and (l6.get("forwards") or l6.get("anomalies")):
+        _verify_table_fwds({}, l6, probs, check_hooks=False)
     for s in _active(st):
         probs.extend(s.verify(st, live, ctx=ctx))
     return probs
@@ -503,17 +620,42 @@ def ensure_ip_forward(runner):
     return w.ok, warn
 
 
-def _write_files(st, fwds, counters, ctx=None):
+def ensure_ip6_forward(runner):
+    """Enable IPv6 forwarding safely via ``gw/v6sys`` (sets ``accept_ra=2`` + systemd-networkd drop-in BEFORE
+    ``net.ipv6.conf.all.forwarding=1`` and persists ``/etc/sysctl.d/90-kaskad-v6.conf`` so SLAAC/RA VPSes keep
+    their default IPv6 route). Returns (changed: bool, warning: str)."""
+    from .gw import v6sys
+
+    try:
+        if v6sys._get(runner, v6sys.FORWARDING) == "1":
+            done = v6sys.keep_ra(runner)
+            return bool(done), ""
+        rec = v6sys.record(runner)
+        done = v6sys.apply(runner, rec)
+        return bool(done), ""
+    except KaskadError as e:
+        return False, str(e)
+
+
+def _write_files(st, fwds, counters, ctx=None, counters6=None):
     """kaskad.nft (render_full + counters, with the active sections) and counters.json, both atomic 0600."""
+    fwds4, fwds6 = _split_forwards(fwds)
     keep = {}
-    for f in fwds:
+    for f in fwds4:
         cn = counter_name(f["proto"], f["port"])
         c = (counters or {}).get(cn) or {}
         keep[cn] = {"packets": _count(c.get("packets")), "bytes": _count(c.get("bytes"))}
+    keep6 = {}
+    for f in fwds6:
+        cn = counter_name(f["proto"], f["port"])
+        c = (counters6 or {}).get(cn) or {}
+        keep6[cn] = {"packets": _count(c.get("packets")), "bytes": _count(c.get("bytes"))}
+    cdoc = {"saved": util.now_iso(), "counters": keep}
+    if keep6:
+        cdoc["counters6"] = keep6
     try:
-        util.atomic_write(paths.nft_file(), _full_text(st, fwds, keep, ctx), 0o600)
-        util.atomic_write(paths.counters_file(),
-                          util.json_text({"saved": util.now_iso(), "counters": keep}), 0o600)
+        util.atomic_write(paths.nft_file(), _full_text(st, fwds, keep, ctx, counters6=keep6), 0o600)
+        util.atomic_write(paths.counters_file(), util.json_text(cdoc), 0o600)
     except OSError as e:
         raise KaskadError(tr("nft.write_failed", path=paths.nft_file(), error=e))
     return keep
@@ -557,7 +699,27 @@ def saved_counters():
     return c if isinstance(c, dict) else {}
 
 
-def apply(st, runner, write_file=True, later=None):
+def saved_counters6():
+    """IPv6 forward counters stored by the last apply/save_counters (counters.json), {} if none."""
+    raw = util.read_text(paths.counters_file())
+    if raw is None:
+        return {}
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return {}
+    c = doc.get("counters6") if isinstance(doc, dict) else None
+    return c if isinstance(c, dict) else {}
+
+
+def _had_v6_on_disk():
+    if saved_counters6():
+        return True
+    raw = util.read_text(paths.nft_file()) or ""
+    return ("table " + TABLE6) in raw
+
+
+def apply(st, runner, write_file=True, later=None, check_v6=False):
     """Make the live table match ``st["forwards"]``: render_update -> check -> ``nft -f -`` ->
     read_live -> verify the live forwards equal the state. On success (and write_file) rewrite
     /etc/kaskad/net/kaskad.nft with render_full + current counters. Returns
@@ -569,18 +731,31 @@ def apply(st, runner, write_file=True, later=None):
     ``warnings`` (ip_forward could not be switched on). ``KaskadError.data["stage"]`` is
     "check", "apply" or "verify". ``later`` — ``_applied``."""
     fwds = _forwards(st)
+    fwds4, fwds6 = _split_forwards(fwds)
     want = _desired(fwds)
     live = read_live(runner)
-    ctx = {"runner": runner}            # one set of gateway elements for script, check and file (the runner: the
-                                        # sections may look at their own tables — the gateway at gw_pre6, F11)
-    script = render_update(st, live, ctx)
+    need_v6 = bool(fwds6) or bool(check_v6) or _had_v6_on_disk()
+    if fwds6:
+        live6 = read_live6(runner)
+    elif need_v6:
+        try:
+            live6 = read_live6(runner)
+        except KaskadError:
+            live6 = None
+    else:
+        live6 = None
+    had_fwd6 = _has_fwd6(live6)
+    ctx = {"runner": runner, "live6": live6}  # one set of gateway elements + live6 for script, check and file
+    script = render_update(st, live, ctx, live6=live6)
     ok, err = check(script, runner)
     recreated = False
     # recreate only if nothing foreign would be lost: no gw_* objects, or the gateway section is active
-    # (then render_full carries the whole gateway part)
-    if not ok and live is not None and (not _has_gateway(live) or _active(st)):
+    # (then render_full carries the whole gateway part); kaskad_fwd6 is standalone and carries no gw_* objects
+    can_recreate = live is not None and (not _has_gateway(live) or _active(st))
+    if not ok and can_recreate:
         # «live» — the table it replaces: a section keeps what may not shrink yet (gw_xports, SEC-s1-b1 П-2)
-        full = _full_text(st, fwds, live.get("counters"), dict(ctx, live=live))
+        full = _full_text(st, fwds, live.get("counters"), dict(ctx, live=live),
+                          counters6=(live6 or {}).get("counters"))
         if check(full, runner)[0]:
             script, ok, recreated = full, True, True
     if not ok:
@@ -591,23 +766,34 @@ def apply(st, runner, write_file=True, later=None):
         err = _err_text(res)
         raise KaskadError(tr("nft.apply_failed", error=_short(err)), data={"stage": "apply", "detail": _short(err)})
     after = read_live(runner)
-    problems = verify(st, after, ctx)
+    after6 = read_live6(runner) if (fwds6 or had_fwd6) else None
+    ctx["live6"] = after6
+    problems = verify(st, after, ctx, live6=after6)
     if problems:
         raise KaskadError(tr("nft.verify_failed", problems="; ".join(problems)),
                           data={"stage": "verify", "mismatch": problems})
     if write_file:
-        _write_files(st, fwds, after.get("counters"), ctx)
+        _write_files(st, fwds, after.get("counters"), ctx, counters6=(after6 or {}).get("counters"))
     _note_applied()
     done = _applied(st, runner, live, after, later)
+    warnings = []
     _, warn = ensure_ip_forward(runner)
-    before = (live or {}).get("forwards") or {}
+    if warn:
+        warnings.append(warn)
+    if fwds6:
+        _, warn6 = ensure_ip6_forward(runner)
+        if warn6:
+            warnings.append(warn6)
+    before = dict((live or {}).get("forwards") or {})
+    if isinstance(live6, dict):
+        before.update(live6.get("forwards") or {})
     out = {
         "ok": True,
         "added": [_kstr(k) for k in sorted(want, key=_kkey) if k not in before],
         "removed": [_kstr(k) for k in sorted(before, key=_kkey) if k not in want],
         "changed": [_kstr(k) for k in sorted(want, key=_kkey) if k in before and tuple(before[k]) != want[k]],
         "recreated": recreated,
-        "warnings": [warn] if warn else [],
+        "warnings": warnings,
     }
     out.update(done)
     return out
@@ -642,11 +828,11 @@ def restore(runner):
     path = paths.nft_file()
     if not os.path.exists(path):
         st = state.load()
-        _write_files(st, _forwards(st), saved_counters())
+        _write_files(st, _forwards(st), saved_counters(), counters6=saved_counters6())
     if runner.run([NFT, "-f", path]).ok:
         return True
     st = state.load()
-    text = _full_text(st, _forwards(st), saved_counters())
+    text = _full_text(st, _forwards(st), saved_counters(), counters6=saved_counters6())
     if util.read_text(path) == text:
         return False
     try:
@@ -658,8 +844,8 @@ def restore(runner):
 
 def delete_table(runner):
     """Remove ``table ip kaskad`` if it exists (rollback/uninstall). Never fails if absent.
-    Returns True if a table was deleted. The sections' own tables (``ip6 kaskad6`` of the gateway)
-    go too, silently if absent."""
+    Returns True if a table was deleted. The sections' own tables (``ip6 kaskad6`` of the gateway
+    and IPv6 forwards) go too, silently if absent."""
     res = runner.run([NFT, "delete", "table", TABLE_FAMILY, TABLE_NAME])
     if res.ok:
         deleted = True
@@ -668,9 +854,14 @@ def delete_table(runner):
     else:
         raise KaskadError(tr("nft.delete_failed", error=_short(_err_text(res))))
     if res.rc != 127:
+        done = set()
         for s in sections():
             for family, name in s.extra_tables():
-                runner.run([NFT, "delete", "table", family, name])
+                if (family, name) not in done:
+                    done.add((family, name))
+                    runner.run([NFT, "delete", "table", family, name])
+        if (TABLE6_FAMILY, TABLE6_NAME) not in done:
+            runner.run([NFT, "delete", "table", TABLE6_FAMILY, TABLE6_NAME])
     return deleted
 
 
@@ -681,7 +872,10 @@ def save_counters(runner):
     if live is None:
         return {}
     st = state.load()
-    return _write_files(st, _forwards(st), live.get("counters"))
+    fwds = _forwards(st)
+    _, fwds6 = _split_forwards(fwds)
+    live6 = read_live6(runner) if fwds6 else None
+    return _write_files(st, fwds, live.get("counters"), counters6=(live6 or {}).get("counters"))
 
 
 # ── can engine nft work here? ──────────────────────────────────────────────

@@ -1,5 +1,5 @@
 // k3_look_check.mjs — «Вид» панели в настоящем Chrome (3.3.6, BACKLOG-3.3.6 п. 4): шторка (компьютер), лист снизу
-// (телефон 390) и карточка «Настроек» (компьютер — #settings, телефон — #settings?tab=look) на моке (?mock=1), светлая
+// (телефон 390) и карточка «Настроек» (все размеры — #settings?tab=look) на моке (?mock=1), светлая
 // и тёмная, RU и EN. Для каждого места — строка JSON:
 //   axes      — оси по порядку ([data-look] внутри места);
 //   themes    — подписи темы по порядку (ось theme);
@@ -164,7 +164,7 @@ for (const lang of ["ru", "en"]) for (const theme of ["dark", "light"]) for (con
   if (sheet && w !== 768) await shot(`look-sheet-${tag}`, phone ? "" : ".gx-sheet--look");
   if (sheet && w === 1440) await shot(`look-accent-${tag}`, ".gx-sheet--look .gx-swatches");
   // «Настройки → Вид»
-  ok = await open(w, theme, lang, phone ? "settings?tab=look" : "settings");
+  ok = await open(w, theme, lang, "settings?tab=look");
   if (ok) ok = await until(`!!document.querySelector(".kk-look .gx-look__wide > *")`, 8000);
   const card = ok ? await js(PROBE(".kk-look .gx-look__wide", phone)) : null;
   if (card) { card.halves = await halves(".kk-look .gx-look__wide"); card.keys = await arrows(".kk-look .gx-look__wide"); }

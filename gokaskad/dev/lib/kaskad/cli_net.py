@@ -45,14 +45,18 @@ def cmd_status(args):
         st, engine, st_error = None, "", str(e)
     sup = nft.probe_support(runner)
     table = {"present": False, "forwards": 0, "in_sync": False, "error": ""}
+    need_v6 = bool(st) and nft.need_v6_live(st)
+    live6 = None
     try:
         live = nft.read_live(runner) if sup["nft"] else None
+        if sup["nft"] and need_v6:
+            live6 = nft.read_live6(runner)
     except KaskadError as e:
-        live, table["error"] = None, str(e)
+        live, live6, table["error"] = None, None, str(e)
     if live is not None:
         table["present"] = True
-        table["forwards"] = len(live["forwards"])
-        table["in_sync"] = bool(st) and not nft.verify(st, live)
+        table["forwards"] = len(live["forwards"]) + (len(live6["forwards"]) if isinstance(live6, dict) else 0)
+        table["in_sync"] = bool(st) and not (nft.verify(st, live, live6=live6) if need_v6 else nft.verify(st, live))
     comp = {"available": compat.available(runner), "present": False}
     if comp["available"]:
         comp["present"] = compat.present(runner)
@@ -105,7 +109,9 @@ def cmd_apply(args):
     if args.dry_run:
         st = state.load()
         _need_nft(st)
-        script = nft.render_update(st, nft.read_live(runner))
+        live = nft.read_live(runner)
+        live6 = nft.read_live6(runner) if nft.need_v6_live(st) else None
+        script = nft.render_update(st, live, live6=live6) if live6 is not None or nft.need_v6_live(st) else nft.render_update(st, live)
         emit(args, {"ok": True, "dry_run": True, "script": script}, script)
         return errors.OK
     with state.locked():
@@ -122,15 +128,25 @@ def cmd_apply(args):
 def cmd_render(args):
     runner = sysrun.default_runner()
     st = state.load()
+    need_v6 = nft.need_v6_live(st)
     if args.full:
         try:
             live = nft.read_live(runner)
         except KaskadError:
             live = None
+        live6 = None
+        if need_v6:
+            try:
+                live6 = nft.read_live6(runner)
+            except KaskadError:
+                live6 = None
         counters = live["counters"] if live is not None else nft.saved_counters()
-        script = nft.render_full(st, counters)
+        counters6 = (live6["counters"] if live6 is not None else nft.saved_counters6()) if need_v6 else None
+        script = nft.render_full(st, counters, counters6=counters6)
     else:
-        script = nft.render_update(st, nft.read_live(runner))
+        live = nft.read_live(runner)
+        live6 = nft.read_live6(runner) if need_v6 else None
+        script = nft.render_update(st, live, live6=live6) if need_v6 else nft.render_update(st, live)
     emit(args, {"ok": True, "full": bool(args.full), "script": script}, script)
     return errors.OK
 
@@ -143,7 +159,10 @@ def cmd_restore(args):
         if not nft.restore(runner):
             raise KaskadError(tr("cli.net.restore_failed", file=paths.nft_file()))
         util.log_tr("cli.net.log.restore", file=paths.nft_file())
-        diffs = nft.verify(st, nft.read_live(runner))
+        need_v6 = nft.need_v6_live(st)
+        live = nft.read_live(runner)
+        live6 = nft.read_live6(runner) if need_v6 else None
+        diffs = nft.verify(st, live, live6=live6) if need_v6 else nft.verify(st, live)
     lines = [tr("cli.net.restored", file=paths.nft_file())]
     if diffs:
         lines.append(tr("cli.net.restore_diffs", diffs="; ".join(diffs[:5])))

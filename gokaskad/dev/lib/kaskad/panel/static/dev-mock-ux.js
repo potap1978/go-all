@@ -114,7 +114,8 @@
     // «Нет сервера за рубежом?» — настоящие адреса только в product.HOSTING; в макете заглушки
     if (path === '/api/hosting' && method === 'GET') {
       return resp(200, { ok: true, guide: null, hosting: [{ id: 'adminvps', name: 'AdminVPS', url: 'https://example.com/adminvps', region: L('РФ и Европа', 'Russia and Europe') },
-        { id: 'cloudvps', name: 'Cloud VPS', url: 'https://example.com/cloudvps', region: L('Беларусь', 'Belarus') }] });
+        { id: 'cloudvps', name: 'Cloud VPS', url: 'https://example.com/cloudvps', region: L('Беларусь', 'Belarus') },
+        { id: 'aeza', name: 'Aeza', url: 'https://example.com/aeza', region: L('РФ и Европа', 'Russia and Europe') }] });
     }
     if (path === '/api/bot/check' && method === 'POST') {
       var tok = String(body.token || '');

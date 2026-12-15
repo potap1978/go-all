@@ -19,7 +19,7 @@ class Release3378Test(unittest.TestCase):
 
     def test_one_version(self):
         # 3.3.7.9 is above it now (tests/test_3379_release.py): the version is its, the heading names 3.3.7.8 too
-        self.assertTrue(kaskad.__version__.startswith("3.3.7."), kaskad.__version__)
+        self.assertTrue(kaskad.__version__.startswith(("3.3.7.", "3.4")), kaskad.__version__)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
         self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.7, 3\.3\.7\.8[ ,]")

@@ -24,14 +24,13 @@
   // перекладка при конфликте видят и его)
   // layout — шаблон «Расстановки выходов» (3.3.7.21): правка уровней вручную снимает его в черновике (layoutTouch)
   const KEYS = ["fail", "preset", "tiers", "layout", "new_exits_tier", "evict_degraded", "return_to_primary", "night_rebalance", "drop_on_degrade", "per_connection",
-    "flap_standby", "rules", "checks.freq", "checks.speed", "checks.services", "checks.geo"];
+    "flap_standby", "rules", "checks.freq", "checks.pace", "checks.speed", "checks.services", "checks.geo"];
   const PRESET_KEYS = ["flap_standby", "evict_degraded", "return_to_primary", "night_rebalance", "drop_on_degrade", "rules"];
   const PRESETS = ["economy", "standard", "strict", "custom"];
-  // policy.PRESETS["ru"] — у внутренней группы «Дом» и «Свой» (решение 11; РФ-группы 29.10: наборы «Стандарт» и др. для
-  // неё — не в этом выпуске, формат данных и откат — REV-plan С-4). Набор задаёт проверки и поведение, а уровни, способ
-  // выбора и последний шаг — владельца (policy.apply_preset): их правка набор не меняет
-  const RU_PRESETS = ["ru_home", "custom"];
-  const METHODS = ["even", "best_rtt", "weights", "capacity"];
+  // Ф17: у внутренней группы наборы «Стандарт» (ru_home), «Экономно» (eco), «Строго» (strict) и «Свой» (custom).
+  const RU_PRESETS = ["standard", "eco", "strict", "custom"];
+  const METHODS = ["even", "best_rtt", "weights", "capacity", "least_conn"];
+  const PACE = ["eco", "smart", "fast"];
   const FREQ = [["lazy", null], ["often", 10], ["normal", 30], ["rare", 120], ["custom", null]];
   const SPEED_H = [1, 3, 6, 12, 24];
   const PLAN_UP = 0.25;                                   // плановый тест: отдача — до 1/4 приёма (решение координатора 03.11)
@@ -67,14 +66,17 @@
   const DYN_KEYS = new Set([
     "ep.preset.economy", "ep.preset.standard", "ep.preset.strict", "ep.preset.custom", "ep.preset.compat",
     "ep.presetD.economy", "ep.presetD.standard", "ep.presetD.strict", "ep.presetD.custom", "ep.presetD.compat",
-    "ep.method.even", "ep.method.best_rtt", "ep.method.weights", "ep.method.capacity", "ep.freq.lazy",
+    "ep.presetRu.standard", "ep.presetRu.eco", "ep.presetRu.strict",
+    "ep.presetRuD.standard", "ep.presetRuD.eco", "ep.presetRuD.strict",
+    "ep.method.even", "ep.method.best_rtt", "ep.method.weights", "ep.method.capacity", "ep.method.least_conn", "ep.freq.lazy",
+    "ep.pace.eco", "ep.pace.smart", "ep.pace.fast", "ep.paceD.eco", "ep.paceD.smart", "ep.paceD.fast",
     "ep.freq.often", "ep.freq.normal", "ep.freq.rare", "ep.freq.custom", "ep.freqD.lazy", "ep.freqD.often",
     "ep.freqD.normal", "ep.freqD.rare", "ep.cond.rtt", "ep.cond.loss", "ep.cond.jitter", "ep.cond.speed",
     "ep.cond.service", "ep.cond.country", "ep.unit.ms", "ep.unit.pct", "ep.unit.x_norm", "ep.unit.mbps",
     "ep.then.degraded", "ep.then.standby", "ep.then.remove", "ep.then.push", "ep.tpl.rtt", "ep.tpl.rttNorm",
     "ep.tpl.loss", "ep.tpl.slow", "ep.tpl.service", "ep.tpl.country", "ep.cond.traffic", "ep.unit.gb_day", "ep.unit.gb_month", "ep.key.fail", "ep.key.preset", "ep.key.tiers", "ep.key.new_exits_tier", "ep.key.evict_degraded",
     "ep.key.return_to_primary", "ep.key.night_rebalance", "ep.key.drop_on_degrade", "ep.key.per_connection",
-    "ep.key.flap_standby", "ep.key.rules", "ep.key.checks_freq", "ep.key.checks_speed", "ep.key.checks_services",
+    "ep.key.flap_standby", "ep.key.rules", "ep.key.checks_freq", "ep.key.checks_pace", "ep.key.checks_speed", "ep.key.checks_services",
     "ep.key.checks_geo", "ep.warn.fail_direct", "ep.warn.xray_restart", "ep.warn.pins_move",
     "ep.warn.flap_standby_on", "ep.sp.max_mb", "ep.sp.max_s", "ep.sp.budget_day_mb", "ep.sp.budget_month_gb",
     "ep.sp.only_quiet", "ep.spH.max_mb", "ep.spH.max_s", "ep.spH.budget_day_mb", "ep.spH.budget_month_gb",
@@ -84,12 +86,12 @@
     "ep.why.manual_maintenance", "ep.why.quota", "ep.why.disabled", "ep.why.country", "ep.why.unstable", "ep.quotaAction.remove", "ep.quotaAction.standby",
     "ep.quotaAction.push", "ep.whyT.rule", "ep.whyT.dead", "ep.whyT.disabled", "ep.whyT.country", "ep.whyT.sub_confirm",
     "ep.whyT.manual_standby", "ep.whyT.manual_maintenance", "ep.whyT.quota", "ep.whyT.unstable",
-    "ep.preset.ru_home", "ep.presetD.ru_home", "ep.methodInfo.even", "ep.methodInfo.best_rtt", "ep.methodInfo.weights", "ep.methodInfo.capacity",
+    "ep.preset.ru_home", "ep.presetD.ru_home", "ep.methodInfo.even", "ep.methodInfo.best_rtt", "ep.methodInfo.weights", "ep.methodInfo.capacity", "ep.methodInfo.least_conn",
     "ep.method.manual", "ep.methodInfo.manual", "ep.ord.note.rtt", "ep.ord.note.x_norm", "ep.ord.note.weights", "ep.ord.note.capacity",
-    "ep.ord.note.even", "ep.ord.note.per_connection", "ep.ord.why.degraded", "ep.ord.why.standby", "ep.ord.why.off", "ep.ord.why.unknown",
+    "ep.ord.note.even", "ep.ord.note.per_connection", "ep.ord.note.least_conn", "ep.ord.why.degraded", "ep.ord.why.standby", "ep.ord.why.off", "ep.ord.why.unknown",
     "ep.ord.why.nometric",
-    "ep.scn.t.standard", "ep.scn.t.custom", "ep.scn.t.economy", "ep.scn.t.strict", "ep.scn.t.compat", "ep.scn.t.ru_home",
-    "ep.scn.line.economy", "ep.scn.line.strict", "ep.scn.line.compat", "ep.scn.line.ru_home",
+    "ep.scn.t.standard", "ep.scn.t.custom", "ep.scn.t.economy", "ep.scn.t.eco", "ep.scn.t.strict", "ep.scn.t.compat", "ep.scn.t.ru_home",
+    "ep.scn.line.economy", "ep.scn.line.eco", "ep.scn.line.strict", "ep.scn.line.compat", "ep.scn.line.ru_home",
     // 3.3.7.21 «Расстановка выходов»: семейство, протоколы и ноды правила
     "ep.key.layout", "ep.lay.famL.any", "ep.lay.famL.v6", "ep.lay.famL.v4", "ep.lay.fam.v6", "ep.lay.fam.v4", "ep.lay.scopeL.all", "ep.lay.scopeL.first", "ep.lay.scopeL.each", "ep.lay.scope.first", "ep.lay.scope.each", "ep.lay.cls.awg31", "ep.lay.cls.awg20", "ep.lay.cls.awg_old", "ep.lay.cls.wg", "ep.lay.cls.vless_tls", "ep.lay.cls.vless_reality", "ep.lay.cls.vless", "ep.lay.cls.other"
   ]);
@@ -114,7 +116,159 @@
   // без адреса (слово IPv4 / IPv6) и без названия, похожего на адрес (KS.looks). Выход не ноды или со своим именем — []
   const KS = (typeof window !== "undefined" && window.KaskadStream) || null;
   const SM = () => !!(KS && KS.on);
-  const ipWord = (r) => (r.ip === "v6" ? "IPv6" : r.ip === "v4" ? "IPv4" : "");
+  const ipWord = (r) => (r && (r.ip === "v6" || r.family === 6) ? "IPv6" : r && (r.ip === "v4" || r.family === 4) ? "IPv4" : "");
+  // q31: аккуратный чип IPv4 / IPv6 на каждой карточке и в детали выхода (класс .gx-chip.kk-exip из styles.css)
+  function ipBadge(r) {
+    const w = ipWord(r);
+    if (!w) return null;
+    const c = U.chip(w, w === "IPv6" ? "accent" : "default", { nodot: true });
+    c.classList.add("kk-exip");
+    c.setAttribute("data-ip-fam", w === "IPv6" ? "6" : "4");
+    return c;
+  }
+  // o04: человеческие статусы рядов вместо технарских P1 / P2
+  const rankStatus = (ri) => (ri <= 0 ? t("ep.ord.st.active") : ri === 1 ? t("ep.ord.st.standby") : t("ep.ord.st.standbyN", { n: ri }));
+  const rankStatusTip = (ri) => t(ri <= 0 ? "ep.ord.st.activeT" : "ep.ord.st.standbyT");
+  // q27: per-exit mute_notify из policy.exit_prefs (сохраняется через PUT /api/gw/exits/<id>)
+  const exitMuteOf = (id) => {
+    const p = pol(), ep = p && p.policy && p.policy.exit_prefs;
+    if (ep && ep[id] && typeof ep[id].mute_notify === "boolean") return ep[id].mute_notify;
+    const r = rowOf(id);
+    return !!(r && r.muteNotify);
+  };
+  // Делегирование в app.js K.req (сохраняет AbortController-таймауты и окно 401 после слияния с 1D-R2);
+  // локальный fetch-фолбек используется только в автономных тестах без K.req.
+  const enc = encodeURIComponent;
+  async function panelReq(method, path, body, opts) {
+    if (typeof K.req === "function") return K.req(method, path, body, opts);
+    const o = opts || {};
+    const base = typeof K.base === "string" ? K.base : "/";
+    const url = path.charAt(0) === "/" ? (base.endsWith("/") ? base : base + "/") + path.slice(1) : path;
+    const headers = { Accept: "application/json", "X-Kaskad-Lang": K.lang || "ru" };
+    if (method !== "GET") {
+      headers["X-Kaskad-Admin"] = "1";
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+    }
+    const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), o.timeout || (method === "GET" ? 15000 : 45000)) : null;
+    const doF = K.mock && K.mock() && typeof window !== "undefined" && window.KASKAD_MOCK && window.KASKAD_MOCK.fetch
+      ? window.KASKAD_MOCK.fetch : fetch;
+    let res;
+    try {
+      res = await doF(url, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined,
+        credentials: "same-origin", cache: "no-store", signal: ctl ? ctl.signal : undefined });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+    if (!res.ok || (data && data.ok === false)) {
+      const err = new Error((data && data.error) || ("HTTP " + res.status));
+      err.status = res.status; err.code = data ? data.code : null; err.data = data ? data.data : null; err.body = data;
+      throw err;
+    }
+    return data === null ? {} : data;
+  }
+  const exitEditReq = (id, b, dry) => panelReq("PUT", "/api/gw/exits/" + enc(id) + "/edit" + (dry ? "?dry=1" : ""), b);
+  const gwMediaReq = (stage) => panelReq("GET", "/api/gw/media" + (stage ? "?stage=" + enc(stage) : ""));
+  const PROBE_DEFAULTS = [];
+  let mockProbeCustom = null;
+  async function probeTargetsReq(method, body) {
+    const call = typeof K.api === "function" ? (m, p, b) => K.api(m, p, b) : (m, p, b) => panelReq(m, p, b);
+    try {
+      return await call(method, "/api/gw/exits/probe-targets", body);
+    } catch (e) {
+      if ((K.mock && K.mock()) || (e && e.status === 404)) {
+        if (method === "POST") {
+          const list = body && Array.isArray(body.targets) ? body.targets.map((x) => String(x || "").trim()).filter(Boolean) : [];
+          mockProbeCustom = body && body.reset ? null : (list.length ? list.slice(0, 8) : null);
+        }
+        return {
+          ok: true,
+          custom: !!(mockProbeCustom && mockProbeCustom.length),
+          targets: mockProbeCustom && mockProbeCustom.length ? mockProbeCustom.slice() : PROBE_DEFAULTS.slice(),
+          defaults: PROBE_DEFAULTS.slice(),
+          path: "/etc/kaskad/probe_targets.json",
+        };
+      }
+      throw e;
+    }
+  }
+  function openProbeTargetsDialog() {
+    const box = el("div", { class: "gx-stack", "data-probe-targets": "1" },
+      typeof U.skel === "function" ? U.skel(2) : el("div", { class: "gx-desc", text: "..." }));
+    const d = K.openDialog({ icon: "sliders", size: "560px", title: t("ep.probeTitle"), sub: t("ep.probeSub"), blocks: [box] });
+    let busy = false;
+    let state = { custom: false, targets: PROBE_DEFAULTS.slice(), defaults: PROBE_DEFAULTS.slice(), path: "/etc/kaskad/probe_targets.json" };
+    let draftText = "";
+    let errText = "";
+    const parseLines = (raw) => String(raw || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    function renderModal() {
+      const chip = U.chip(t(state.custom ? "ep.probeCustom" : "ep.probeDefault"), state.custom ? "accent" : "default", { nodot: true });
+      const pathChip = U.chip(state.path || "/etc/kaskad/probe_targets.json", "default", { nodot: true, mono: true });
+      const bar = el("div", { class: "gx-toolbar" }, chip, pathChip);
+      const ta = U.input({
+        tag: "textarea", rows: 5, mono: true, value: draftText, dis: busy,
+        ph: "/generate_204",
+        aria: t("ep.probeField"),
+      });
+      ta.setAttribute("data-probe-input", "1");
+      ta.addEventListener("input", () => { draftText = ta.value; });
+      const fld = U.field(t("ep.probeField"), ta, { hint: t("ep.probeHint") });
+      const errNode = errText ? U.al("danger", errText, "") : null;
+      box.replaceChildren(...[U.p(t("ep.probeDesc")), bar, fld, errNode].filter(Boolean));
+      const cancelBtn = U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true });
+      const resetBtn = U.btn(t("ep.probeReset"), "tertiary", async () => {
+        if (busy) return;
+        busy = true; errText = ""; renderModal();
+        try {
+          const res = await probeTargetsReq("POST", { targets: [], reset: true });
+          if (res && typeof res === "object") state = Object.assign({}, state, res);
+          draftText = (state.targets || PROBE_DEFAULTS).join("\n");
+          if (typeof K.toast === "function") K.toast(t("ep.probeResetOk"), "", "success");
+        } catch (e) {
+          errText = (e && e.message) || "Error";
+        }
+        busy = false;
+        renderModal();
+      }, { md: true });
+      resetBtn.setAttribute("data-probe-reset", "1");
+      resetBtn.disabled = busy;
+      const saveBtn = U.btn(t("c.save"), "primary", async () => {
+        if (busy) return;
+        const urls = parseLines(draftText);
+        if (urls.length > 8) { errText = t("ep.probeErrMax"); renderModal(); return; }
+        if (urls.some((u) => !/^https?:\/\/\S+$/i.test(u))) { errText = t("ep.probeErrUrl"); renderModal(); return; }
+        busy = true; errText = ""; renderModal();
+        try {
+          const res = await probeTargetsReq("POST", { targets: urls });
+          if (res && typeof res === "object") state = Object.assign({}, state, res);
+          if (typeof K.toast === "function") K.toast(t(urls.length ? "ep.probeSaved" : "ep.probeResetOk"), "", "success");
+          busy = false;
+          d.close();
+          return;
+        } catch (e) {
+          errText = (e && e.message) || "Error";
+        }
+        busy = false;
+        renderModal();
+      }, { md: true });
+      saveBtn.setAttribute("data-probe-save", "1");
+      saveBtn.disabled = busy;
+      if (typeof d.setFoot === "function") d.setFoot([cancelBtn, resetBtn, saveBtn].filter(Boolean));
+    }
+    probeTargetsReq("GET").then((res) => {
+      if (res && typeof res === "object") state = Object.assign({}, state, res);
+      draftText = (Array.isArray(state.targets) && state.targets.length ? state.targets : PROBE_DEFAULTS).join("\n");
+      renderModal();
+    }, (e) => {
+      draftText = PROBE_DEFAULTS.join("\n");
+      errText = (e && e.message) || "";
+      renderModal();
+    });
+    return d;
+  }
   const exitWhere = (r) => {
     if (!r || !r.node || !r.nameShort || r.nameShort === r.name) return [];
     const nd = r.node, nm = nd.name && nd.name !== nd.host ? nd.name : "";
@@ -153,7 +307,12 @@
   const readRev = () => { const p = pol(); return p ? p.rev : null; };
   // T-3318-recheck-fix2 №3: перенос оборвался без ответа (перезапуск шлюза внутри запроса) — в свежем списке выход уже в
   // группе цели (Kit.confirmAction o.applied: тост «перенесён», а не «Нет связи… повторите» с 409 на повторе)
-  const movedTo = (id, gid) => () => K.load("exits").then(() => { const r = rowOf(typeof id === "function" ? id() : id); return !!r && r.group === gid; });
+  const movedTo = (id, gid, tier, fromTier) => () => K.load("exits").then(() => {
+    const r = rowOf(typeof id === "function" ? id() : id);
+    if (!r || r.group !== gid) return false;
+    const to = typeof tier === "function" ? tier() : tier;
+    return !to ? true : to === "new" ? !!r.tier && r.tier !== fromTier : r.tier === to;
+  });
   const movedText = (how) => (how === "applied" ? t("kit.appliedCut") : "");
   // тост итога кнопок «сразу» (перенос, удаление группы и ключа, «Стандарт», «В запас»…) — после перечитывания
   // (fresh.then), не рядом с прежней карточкой (бэклог 3.3.7.18, T-3318-recheck2)
@@ -742,19 +901,69 @@
   }
   // та же мысль одной строкой (полный текст — по «Подробнее»): у «Основной» — про неё, у российской — про «Основную»
   const dnsShort = (gid) => (gid === "main" ? t("ep.dnsMainShort") : t("ep.dnsRuShort", { g: groupLabel("main") }));
+  // Ф17: поля встроенных наборов внутренней группы (policy.preset_fields(p, "ru")) — для немедленного применения в черновике
+  const RU_PRESET_FIELDS = {
+    standard: {
+      flap_standby: true, evict_degraded: true, return_to_primary: { enabled: true, hold_min: 10 },
+      night_rebalance: { enabled: false, at: "04:00" }, drop_on_degrade: false,
+      rules: [{ id: "r-loss", name: "", enabled: true, exits: "all",
+        when: { match: "all", conds: [{ metric: "loss", op: ">", value: 30, unit: "pct", min_fails: 3 }], hold: { minutes: 2 } },
+        then: "degraded", back: { match: "all", conds: [{ metric: "loss", op: "<", value: 10, unit: "pct" }], hold: { minutes: 5 }, manual: false }, push: true }],
+      checks: { freq: { mode: "often", every_s: null }, speed: { enabled: false }, services: [], geo: { enabled: true, every_h: 24, confirm: 2, action: "push", expect: "RU" } },
+    },
+    eco: {
+      flap_standby: true, evict_degraded: true, return_to_primary: { enabled: true, hold_min: 10 },
+      night_rebalance: { enabled: false, at: "04:00" }, drop_on_degrade: false, rules: [],
+      checks: { freq: { mode: "normal", every_s: null }, pace: "eco", speed: { enabled: false }, services: [], geo: { enabled: true, every_h: 24, confirm: 2, action: "push", expect: "RU" } },
+    },
+    strict: {
+      flap_standby: true, evict_degraded: true, return_to_primary: { enabled: true, hold_min: 10 },
+      night_rebalance: { enabled: false, at: "04:00" }, drop_on_degrade: false,
+      rules: [
+        { id: "r-rtt", name: "", enabled: true, exits: "all", when: { match: "all", conds: [{ metric: "rtt", op: ">", value: 1.5, unit: "x_norm" }], hold: { minutes: 3 } },
+          then: "degraded", back: { match: "all", conds: [{ metric: "rtt", op: "<", value: 1.2, unit: "x_norm" }], hold: { minutes: 5 }, manual: false }, push: true },
+        { id: "r-loss", name: "", enabled: true, exits: "all", when: { match: "all", conds: [{ metric: "loss", op: ">", value: 10, unit: "pct", min_fails: 2 }], hold: { minutes: 2 } },
+          then: "degraded", back: { match: "all", conds: [{ metric: "loss", op: "<", value: 5, unit: "pct" }], hold: { minutes: 5 }, manual: false }, push: true },
+        { id: "r-loss-hard", name: "", enabled: true, exits: "all", when: { match: "all", conds: [{ metric: "loss", op: ">", value: 50, unit: "pct", min_fails: 3 }], hold: { minutes: 1 } },
+          then: "remove", back: { match: "all", conds: [{ metric: "loss", op: "<", value: 10, unit: "pct" }], hold: { minutes: 5 }, manual: false }, push: true },
+      ],
+      checks: { freq: { mode: "often", every_s: null }, speed: { enabled: false }, services: [], geo: { enabled: true, every_h: 24, confirm: 2, action: "push", expect: "RU" } },
+    },
+  };
+  const ruPresetKey = (g) => {
+    const pr = g && g.preset;
+    if (pr === "ru_home" || pr === "standard") return "standard";
+    if (pr === "eco" || pr === "economy") return "eco";
+    if (pr === "strict") return "strict";
+    return "custom";
+  };
   function presetBlock(gid) {
     const f = forms[gid], g = f.draft, p = pol(), ru = (g.role || "abroad") === "ru";
     const fc = p && p.forecast && p.forecast.probe_mb_day ? p.forecast.probe_mb_day[gid] : null;
     const pick = (v) => {
-      const src = p && p.presets && p.presets[ru ? "ru" : "abroad"] ? p.presets[ru ? "ru" : "abroad"][v] : null;
+      if (ru) {
+        const src = v === "standard" ? ((p && p.presets && p.presets.ru && p.presets.ru.ru_home) || RU_PRESET_FIELDS.standard) : RU_PRESET_FIELDS[v];
+        if (src) applyPreset(g, src);
+        if (v === "eco") g.checks.pace = "eco";
+        else if ((v === "standard" || v === "strict") && g.checks && g.checks.pace === "eco") g.checks.pace = "smart";
+        g.preset = v === "standard" ? "ru_home" : v;
+        edited(gid);
+        return;
+      }
+      const src = p && p.presets && p.presets.abroad ? p.presets.abroad[v] : null;
       if (src) applyPreset(g, src);
       g.preset = v;
       edited(gid);
     };
-    const items = (ru ? RU_PRESETS : PRESETS).map((v) => ({ v, title: t("ep.preset." + v), desc: t("ep.presetD." + v), note: v === g.preset && fc !== null && fc !== undefined ? t("ep.probeDay", { n: K.fmtInt(fc) }) : "", dis: v === "custom" && g.preset !== "custom" }));
-    const list = radioLive(items, () => g.preset, pick, { aria: t("ep.presetLabel") });
+    const curVal = () => (ru ? ruPresetKey(g) : g.preset);
+    const items = (ru ? RU_PRESETS : PRESETS).map((v) => {
+      const title = ru && v !== "custom" ? t("ep.presetRu." + v) : t("ep.preset." + v);
+      const desc = ru && v !== "custom" ? t("ep.presetRuD." + v) : t("ep.presetD." + v);
+      return { v, title, desc, note: v === curVal() && fc !== null && fc !== undefined ? t("ep.probeDay", { n: K.fmtInt(fc) }) : "", dis: v === "custom" && curVal() !== "custom" };
+    });
+    const list = radioLive(items, curVal, pick, { aria: t("ep.presetLabel") });
     list.classList.add("kk-eg-presets");
-    if (ru) { list.classList.add("kk-eg-presets--ru"); return el("div", { class: "kk-eg-blk" }, sub(t("ep.presetLabel"), t("ep.presetTextRu")), list); }
+    if (ru) return el("div", { class: "kk-eg-blk" }, sub(t("ep.presetLabel"), t("ep.presetTextRu")), list);
     const compat = el("div", { class: "kk-eg-compat" + (g.preset === "compat" ? " is-on" : "") },
       el("div", { class: "kk-eg-compat__t" }, el("b", { text: t("ep.preset.compat") }), el("span", { class: "gx-desc", text: t("ep.presetD.compat") })),
       g.preset === "compat" ? stdBtn(gid, "tertiary") : U.btn(t("ep.compatPick"), "ghost", () => pick("compat")));
@@ -1269,13 +1478,19 @@
   const ORD_SHOWN = Object.create(null);                 // «gid:tid» -> {ids, r}: порядок автоуровня и ряды, показанные последними
   const ORD_FREE = Object.create(null);                  // «gid:tid» -> true: «показать» — следующий показ по свежим рядам
   // способ уровня -> чем ядро меряет ряды (assign._ranked, поле by); «Лучший отклик» — мс или отклик к своей норме
-  const BY_OF = { best_rtt: ["rtt", "x_norm"], weights: ["weights"], capacity: ["capacity"], even: ["even"] };
+  const BY_OF = { best_rtt: ["rtt", "x_norm"], least_conn: ["least_conn"], weights: ["weights"], capacity: ["capacity"], even: ["even"] };
   // ряды сервера посчитаны для такого уровня: тот же флаг порядка и способ. После «Сохранить» база уже новая, а ряды —
   // до следующего круга сборщика старые (REV-order З-1). Участников нет — ядро отдаёт «even» при любом способе
   function ranksFit(gid, g, tr, r) {
     const pc = perConn(gid, g), man = !pc && tr.order === "manual";
     if ((r.order || "auto") !== (man ? "manual" : "auto")) return false;
     if (!r.rows.length) return true;
+    if (["rtt", "x_norm"].includes(r.by)) {
+      if (r.rtt_kind !== "tcp" && tr.exits.some((id) => rowOf(id) && rowOf(id).tcpMs !== undefined)) return false;
+      // A new source or address family can invalidate the measured rows before the next live update.
+      if (r.rtt_kind === "tcp" && r.rows.some((row) => Array.isArray(row) &&
+          row.some((x) => x && Number.isFinite(x.v) && rowOf(x.id)?.rttMs === null))) return false;
+    }
     return (pc ? ["per_connection"] : man ? ["manual"] : BY_OF[tr.method] || ["even"]).indexOf(r.by) >= 0;
   }
   // ряды уровня: ok — свежие и уровень не правили; changed — правили, пока не сохранено, или ряды ещё от прежнего
@@ -1329,8 +1544,7 @@
     return ids;
   }
   // ряды автоуровня по данным строк — вид способа до «Сохранить» (решение владельца 03.11), по правилам assign._ranked
-  // ядра: класс — лучший из «работает / ухудшен / в запасе», остальные не участвуют; «Лучший отклик» — по мс строк (норма
-  // выходов обоих видов здесь неизвестна), «По скорости» — приём последнего теста, без замера — среднее (wait), замеров
+  // ядра: «Лучший отклик» — по медиане TCP, если замеры есть у всех кандидатов, «По скорости» — приём последнего теста, без замера — среднее (wait), замеров
   // нет — поровну (nodata). Сервер посчитает свои ряды после «Сохранить»
   function previewRanks(tr) {
     const ids = tr.exits.slice(), pos = (id) => ids.indexOf(id);
@@ -1341,8 +1555,8 @@
     if (!cands.length) return res;
     const even = (list) => list.map((id) => ({ id, v: null, share: 1 / list.length }));
     const pct = (tr.tolerance_pct === undefined ? 20 : Number(tr.tolerance_pct) || 0) / 100;
-    const rowsBy = (v, desc, tol) => {
-      let rest = cands.filter((id) => v[id] !== undefined).sort((a, b) => (desc ? v[b] - v[a] : v[a] - v[b]) || pos(a) - pos(b));
+    const rowsBy = (v, desc, tol, subset = cands) => {
+      let rest = subset.filter((id) => v[id] !== undefined).sort((a, b) => (desc ? v[b] - v[a] : v[a] - v[b]) || pos(a) - pos(b));
       const out = [];
       while (rest.length) {
         const lead = v[rest[0]], row = rest.filter((id, i) => !i || (desc ? v[id] >= lead * (1 - pct) : v[id] <= lead + tol(lead)));
@@ -1354,11 +1568,22 @@
     if (tr.method === "best_rtt") {
       const v = {};
       cands.forEach((id) => { const r = rowOf(id); if (r && typeof r.rttMs === "number" && r.rttMs > 0) v[id] = r.rttMs; });
-      Object.assign(res, { by: "rtt", queue: true });
-      if (!Object.keys(v).length) return Object.assign(res, { nodata: true, rows: [even(cands)] });
-      res.out = res.out.concat(cands.filter((id) => v[id] === undefined).map((id) => ({ id, why: "nometric" })));
+      Object.assign(res, { by: "rtt", rtt_kind: "tcp", queue: true });
+      if (Object.keys(v).length !== cands.length) return Object.assign(res, { nodata: true, rows: [even(cands)] });
       const tolMs0 = Number(tr.tolerance_ms === undefined ? 30 : tr.tolerance_ms) || 0;
-      res.rows = rowsBy(v, false, (best) => Math.max(tolMs0, best * pct)).map((row, i) => row.map((id) => ({ id, v: v[id], share: i ? 0 : 1 / row.length })));
+      // As in assign._ranked, place a route with at least 10 pp more failed probes behind the others.
+      const loss = (id) => rowOf(id).rankLossPct, known = cands.map(loss).filter(Number.isFinite);
+      const worse = (id) => Number.isFinite(loss(id)) && loss(id) >= Math.min(...known) + 10;
+      const rank = (subset) => rowsBy(v, false, (best) => Math.max(tolMs0, best * pct), subset);
+      const ranked = rank(cands.filter((id) => !worse(id))).concat(rank(cands.filter(worse)));
+      res.rows = ranked.map((row, i) => row.map((id) => ({ id, v: v[id], share: i ? 0 : 1 / row.length })));
+      return res;
+    }
+    if (tr.method === "least_conn") {
+      const v = {};
+      cands.forEach((id) => { const r = rowOf(id); v[id] = r && typeof r.devices === "number" ? r.devices : 0; });
+      Object.assign(res, { by: "least_conn", queue: true });
+      res.rows = rowsBy(v, false, () => 0).map((row, i) => row.map((id) => ({ id, v: v[id], share: i ? 0 : 1 / row.length })));
       return res;
     }
     if (tr.method === "weights") {
@@ -1458,7 +1683,9 @@
     if (rk.st === "changed" || rk.pv) return t("ep.ord.note.changed");
     if (rk.st !== "ok") return t(mode === "locked" ? "ep.ord.note.per_connection" : "ep.ord.note.none");
     const r = rk.r;
-    return r.by === "x_norm" && !r.nodata ? t("ep.ord.note.x_norm", { pct: K.fmtInt(tr.tolerance_pct === undefined ? 20 : tr.tolerance_pct) }) : "";
+    if (r.by === "x_norm" && !r.nodata) return t("ep.ord.note.x_norm", { pct: K.fmtInt(tr.tolerance_pct === undefined ? 20 : tr.tolerance_pct) });
+    if (r.by === "least_conn" && !r.nodata) return t("ep.ord.note.least_conn");
+    return "";
   }
   // строки «Что изменится» при «Сохранить» (PLAN-order §3.3, §3.4): ручной порядок включён или снят; первым стал другой
   // уровень — трафик переедет (возврат на основной уровень — через hold_min; «по соединениям» — сразу)
@@ -1507,12 +1734,15 @@
     let at = null;
     r.rows.forEach((row, ri) => row.forEach((x) => { if (x.id === id) at = { ri, x }; }));
     if (!at || r.nodata || r.by === "even" || r.by === "per_connection") return { tag: "" };
-    const res = { tag: t("ep.ord.R", { n: at.ri + 1 }), tip: t("ep.ord.Rt", { n: at.ri + 1 }) };
+    const rs = (i) => (i <= 0 ? t("ep.ord.st.active") : i === 1 ? t("ep.ord.st.standby") : t("ep.ord.st.standbyN", { n: i }));
+    const rst = (i) => t(i <= 0 ? "ep.ord.st.activeT" : "ep.ord.st.standbyT");
+    const res = { tag: rs(at.ri), tip: rst(at.ri) };
     if (r.by === "weights" || r.by === "capacity") res.share = t("ep.ord.share", { p: K.fmtInt(Math.round((at.x.share || 0) * 100)) });
     if (r.by === "rtt" && typeof at.x.v === "number") res.ms = { text: t("ep.ms", { n: K.fmtInt(at.x.v) }), tip: t("ep.ord.msT") };
     // к своей норме (выходы обоих видов) — тоже мс строки: «× 1,1» на экране не показываем (решение владельца 03.11)
     const row = rowOf(id);
     if (r.by === "x_norm" && row && typeof row.rttMs === "number") res.ms = { text: t("ep.ms", { n: K.fmtInt(Math.round(row.rttMs)) }), tip: t("ep.ord.xnT") };
+    if (r.by === "least_conn" && typeof at.x.v === "number") res.ms = { text: K.fmtInt(Math.round(at.x.v)), tip: t("ep.ord.note.least_conn") };
     return res;
   }
   // подпись линии вставки: бросили в другой автоуровень — место не важно, «встанет по силе» (zone: линии нет, рамка у
@@ -1547,6 +1777,7 @@
     if (r.nodata && one) return ri ? "" : t(r.by === "capacity" ? (one > 1 ? "ep.ord.one.spd" : "ep.ord.one.spd1") : (one > 1 ? "ep.ord.one.rtt" : "ep.ord.one.rtt1"));
     if (r.nodata) return ri ? "" : t(r.by === "capacity" ? "ep.ord.spdNone" : "ep.ord.note.nodata_rtt");
     if (r.by === "rtt") return ri ? t("ep.ord.rw.queue", { n: ri }) : t("ep.ord.rw.rtt", { ms: K.fmtInt(tolMs(tr, r)) });
+    if (r.by === "least_conn") return ri ? t("ep.ord.rw.queue", { n: ri }) : t("ep.ord.rw.conns");
     const pct = K.fmtInt(tr.tolerance_pct === undefined ? 20 : tr.tolerance_pct);
     if (r.by === "x_norm") return t(ri ? "ep.ord.rw.x2" : "ep.ord.rw.x1", { pct });
     if (r.by === "capacity" && !ri && gid) {
@@ -1578,6 +1809,8 @@
     const bad = r.pstate === "off", tone = bad ? "bad" : "warn", icon = bad ? "circle-exclamation" : "triangle-exclamation";
     if (kind === "own") return { text: join(reasonText(r) || tk("ep.ord.why.", r.pstate), since(r.stateSince)), icon, tone: "", back: !!(r.manual || r.manualWhy) };
     const ro = (r.rulesOn || [])[0], g = groupOf(r.group || gid), rl = ro && g ? (g.rules || []).find((x) => x.id === ro.id) : null;
+    if (ro && ro.metric === "rtt" && ro.rttKind === "route")
+      return { text: join(t("ep.ord.tk.route"), since(ro.since || r.stateSince)), icon, tone, back: true };
     if (ro && rl && rl.when) return { text: join(t("ep.ord.tk.rule", { what: ((rl.when.conds || []).map(condText).join(rl.when.match === "any" ? t("ep.or") : t("ep.and"))), hold: holdText(rl.when.hold) }), since(ro.since || r.stateSince)), icon, tone, back: true };
     if ((r.reasons || []).some((x) => x && x.code === "dead") || (bad && r.state === "dead"))
       return { text: join(t("ep.ord.tk.silent", { t: K.fmtTs(r.silentSince || r.stateSince) || "—" }), r.fails > 0 ? K.tn("ep.ord.tk.fails", r.fails) : ""), icon, tone, back: true };
@@ -1645,6 +1878,11 @@
       const vs = r0.rows[0].map((y) => y.v).filter((v) => typeof v === "number" && v > 0), best = vs.length ? Math.min(...vs) : 0;
       return { bar: typeof x.v === "number" && x.v > 0 && best ? best / x.v : null, mute: ri > 0, num: c.ms ? c.ms.text : ms, tip: c.ms ? c.ms.tip : null, usual: usualOf(r, x, by) };
     }
+    if (by === "least_conn") {
+      const vs = r0.rows[0].map((y) => y.v).filter((v) => typeof v === "number" && v >= 0), best = vs.length ? Math.min(...vs) : 0;
+      const val = typeof x.v === "number" && x.v >= 0 ? x.v : 0;
+      return { bar: val === 0 ? 1 : best === 0 ? 1 / (val + 1) : Math.min(1, best / val), mute: ri > 0, num: K.fmtInt(Math.round(val)), tip: t("ep.ord.note.least_conn") };
+    }
     if (by === "weights") return { bar: x.share, mute: ri > 0, num: pct(x.share) };
     if (by === "capacity") {
       if (x.wait || typeof x.v !== "number") return { bar: x.share, mute: ri > 0, num: t("ep.ord.spdWait") + " · ≈ " + pct(x.share), txt: true };
@@ -1669,8 +1907,9 @@
     if (mode !== "free") return "";
     // ручная база — место до правки против места сейчас (у «не участвует» метки «—» нет: REV-order С-3)
     if (bts[bi].order === "manual") { const p = bts[bi].exits.indexOf(id); return p !== ei ? K.fmtInt(p + 1) : ""; }
+    const rs = (i) => (i <= 0 ? t("ep.ord.st.active") : i === 1 ? t("ep.ord.st.standby") : t("ep.ord.st.standbyN", { n: i }));
     let was = "";
-    if (rk.r) rk.r.rows.forEach((row, i) => { if (row.some((y) => y.id === id)) was = t("ep.ord.R", { n: i + 1 }); });   // «не участвовал» — без «было»
+    if (rk.r) rk.r.rows.forEach((row, i) => { if (row.some((y) => y.id === id)) was = rs(i); });   // «не участвовал» — без «было»
     return was && was !== tag ? was : "";
   }
   // ⓘ у «Отклика»: по какому числу выбирает сервер (медиана последних 10 замеров; к норме — отношение)
@@ -1685,7 +1924,7 @@
   function colHead(ru, heads) {
     // у внутренней группы число — отклик; рядов нет, а способ «По весам» — в колонке поле веса
     const byOf = (h) => (ru || h.mode === "free" ? "" : h.rk.st !== "ok" ? (h.tr && h.tr.method === "weights" ? "weights" : "") : h.rk.r.nodata && h.rk.r.by !== "capacity" ? "even" : h.rk.r.by);   // «По скорости» без замеров — «Скорость · доля» (доска r1)
-    const keyOf = (by) => (by === "weights" ? "ep.ord.col.w" : by === "capacity" ? "ep.ord.col.cap" : by === "even" || by === "per_connection" ? "ep.ord.col.share" : "ep.rtt");
+    const keyOf = (by) => (by === "weights" ? "ep.ord.col.w" : by === "capacity" ? "ep.ord.col.cap" : by === "least_conn" ? "ep.ord.col.conns" : by === "even" || by === "per_connection" ? "ep.ord.col.share" : "ep.rtt");
     const hs = heads.some((h) => h.n) ? heads.filter((h) => h.n) : heads;   // уровень, где числа нет ни у одной строки (все сняты), подпись не решает
     const bys = hs.map(byOf), keys = bys.map(keyOf).filter((k, i, a) => a.indexOf(k) === i);
     const num = keys.length === 1 ? keys[0] : "ep.ord.col.mix";
@@ -1954,7 +2193,9 @@
           // «По скорости» без замеров — рядом «Включить тест скорости», если тест группы выключен (макет П6 · 5, доска r1)
           const sp = (f.base.checks && f.base.checks.speed) || {};
           const toSp = why && !ri && r0 && r0.nodata && r0.by === "capacity" && !sp.enabled ? U.btn(t("ep.ord.spdOn"), "link", () => toSpeed(gid)) : null;
-          openGrp(el("div", { class: "ko-why" }, el("span", { class: "ko-rk" + (ri ? " ko-rk--2" : ""), text: t("ep.ord.R", { n: ri + 1 }) }),
+          const rs = (i) => (i <= 0 ? t("ep.ord.st.active") : i === 1 ? t("ep.ord.st.standby") : t("ep.ord.st.standbyN", { n: i }));
+          const rst = (i) => t(i <= 0 ? "ep.ord.st.activeT" : "ep.ord.st.standbyT");
+          openGrp(el("div", { class: "ko-why" }, el("span", { class: "ko-rk" + (ri ? " ko-rk--2" : ""), title: rst(ri), text: rs(ri) }),
             why ? el("span", { class: "ko-why__t", text: why }, toSp ? " " : null, toSp) : null));
         }
         if (ri < 0 && !ok) grp = null;                    // вне рядов и не «не участвует» — строкой самого уровня
@@ -1978,7 +2219,7 @@
         // уровня — причина «не участвует»; во внутренней группе — колонка «Состояние», как была
         const oc = c.out ? (rk.r.out.find((x) => x.id === id) || {}).why : "";
         const chip = st ? null : ru ? (r ? stateChip(r) : U.chip(t("ep.st.unknown"), "default"))
-          : c.out ? U.chip(oc === "degraded" ? t("ep.st.degraded") : c.out, OUT_TONE[oc] || "default")
+          : c.out ? U.chip(oc === "degraded" ? t("ep.st.degraded") : oc === "off" ? t("ep.ord.st.down") : oc === "standby" ? t("ep.ord.st.standby") : c.out, OUT_TONE[oc] || "default")
           : r && r.pstate && r.pstate !== "ok" && rk.st !== "ok" ? stateChip(r) : null;
         if (c.out && chip && chip.setAttribute) chip.setAttribute("title", c.out);
         const upL = t("ep.upName", { name: exitName(id) }), dnL = t("ep.downName", { name: exitName(id) });
@@ -1988,11 +2229,15 @@
         const grip = Kit.orderGrip({ key: id, name: exitName(id), dis: mode === "locked", tip: t("ep.ord.locked"), pressed: lifted === id });
         const wt = tr.method === "weights" ? numIn(tr.weights[id] || 1, 1, 100, t("ep.weightOf", { name: exitName(id) }), (v) => { if (v !== null) { tr.weights[id] = v; changed(gid); } }) : null;
         // поле «Уровень» у строки убрано (владелец 13.11): в другой уровень — «Перенести в уровень…» здесь и ручкой
-        const more = U.menu([{ label: t("ep.details"), on: () => openExit(id) }, g.tiers.length > 1 ? { label: t("ep.tierMove"), on: () => tierDialog(gid, id) } : null,
+        const more = U.menu([{ label: t("ep.details"), on: () => openExit(id) },
+          { label: t("ep.editExit"), on: () => editExitDialog(id) },
+          g.tiers.length > 1 || g.tiers.length < MAX_TIERS ? { label: t("ep.tierMove"), on: () => tierDialog(gid, id) } : null,
           { label: t("ep.moveTo"), on: () => moveDialog(id) }, { label: t("ep.removeFrom"), on: () => removeDialog(id, gid) }].filter(Boolean), { label: exitName(id) });
-        // под именем — тип (если имя не он сам); где выход (Н-129) — колонкой «Нода» (nodeCell), не второй раз под именем
+        // под именем — бейдж IPv4/IPv6 (q31) и тип (если имя не он сам); где выход (Н-129) — колонкой «Нода» (nodeCell)
         const kd = r ? kindText(r) : "", desc = [was ? t("ep.ord.was", { x: was }) : "", kd && kd !== ((r && r.nameShort) || exitName(id)) ? kd : ""]
           .filter(Boolean).join(" · ");
+        const famChip = typeof ipBadge === "function" ? ipBadge(r) : null;
+        const descTitle = [ipWord(r), desc].filter(Boolean).join(" · ");
         const ms = c.ms ? c.ms.text : r && r.rttMs !== null && r.rttMs !== undefined ? t("ep.ms", { n: K.fmtInt(r.rttMs) }) : "—";
         const stale = (rk.st === "none" && mode === "ranked" && tr.exits.length > 1) || capOld;
         const cls = "kk-eg-exit" + (c.out ? " is-out" : "") + (stale ? " is-stale" : "") + (lifted === id ? " is-lifted" : "")
@@ -2005,7 +2250,9 @@
         host.append(el("li", { class: cls, "data-hold-row": "eg:" + id, "data-ord-row": id },
           // метка ряда или места — первой (колонка меток макета), за ней ручка и ↑↓
           el("span", { class: "kk-eg-ord" }, el("span", { class: "kk-eg-rk" + (labOn ? "" : " gx-vh"), title: c.tip || null, text: c.tag || "" }), grip, up, dn),
-          el("button", { type: "button", class: "kk-eg-exit__n", onclick: () => openExit(id) }, el("b", { text: (r && r.nameShort) || exitName(id), title: exitName(id) }), el("span", { class: "gx-desc", text: desc, title: desc || null })),
+          el("button", { type: "button", class: "kk-eg-exit__n", onclick: () => openExit(id) }, el("b", { text: (r && r.nameShort) || exitName(id), title: exitName(id) }),
+            famChip ? el("span", { class: "gx-desc", title: descTitle || null }, famChip, desc ? " " + desc : null)
+              : el("span", { class: "gx-desc", title: descTitle || null, text: desc })),
           nodeCell(r), v && !chip && !st ? ordBar(v) : null,
           // отклик и устройства на выходе (РФ-группы Ш1: по «Устройств» видно, как разложены устройства) — две колонки
           // на компьютере, одной строкой под именем в узкой части (kk-eg-nums: display contents / flex; не kk-eg-num —
@@ -2068,35 +2315,163 @@
     g.tiers[ti].exits.push(id);
     edited(gid);
   }
-  // «Перенести в уровень…» из «⋯» строки (владелец 13.11: поле «Уровень» у строки убрано): уровни группы списком, текущий —
-  // «сейчас здесь»; выход встаёт последним в выбранный уровень (как прежнее поле), до «Сохранить» — правка группы.
-  // Уровень — по id: пока окно открыто, черновик могли перечитать (409) или уровень убрать; выхода в группе уже нет — не
-  // возвращаем его туда
+  // «Перенести в уровень…» из «⋯» строки и из детали выхода (q19 #137511): уровни группы списком + «+ Новый уровень»
+  // (tier: "new"). Если в группе нет несохранённых правок — сразу через POST /api/gw/exits/<id>/move без group (с ?dry=1);
+  // если форма группы уже редактируется — правит черновик группы, чтобы не потерять правки.
   function tierDialog(gid, id) {
-    const f = forms[gid], g = f && f.draft;
+    const f = forms[gid], g = (f && f.draft) || groupOf(gid);
     const from = g ? g.tiers.findIndex((x) => x.exits.indexOf(id) >= 0) : -1;
-    if (from < 0 || g.tiers.length < 2) return;
+    if (from < 0 || !g) return;
+    const canNew = g.tiers.length < MAX_TIERS;
+    if (g.tiers.length < 2 && !canNew) return;
+    const inDraft = !!(f && (typeof dirtyOf !== "function" || dirtyOf(gid) || typeof track !== "function"));
     const st = { to: "" };
-    const go = U.btn(t("ep.moveBtn"), "primary", () => {
-      const ff = forms[gid], tiers = ff ? ff.draft.tiers : [], ti = tiers.findIndex((x) => x.id === st.to);
-      d.close();
-      if (ti < 0 || !tiers.some((x) => x.exits.indexOf(id) >= 0)) return;
-      moveTo(gid, id, ti);
-      focusIn(ff.card, '[data-ord-grip="' + CSS.escape(id) + '"]');
-    }, { md: true, dis: true });
+    const choices = g.tiers.map((x, i) => ({ v: x.id, title: x.name ? t("ep.tierHead", { n: i + 1, name: x.name }) : t("ep.tierN", { n: i + 1 }),
+      desc: i === from ? t("ep.tierMoveHere") : x.exits.length ? K.tn("ep.exitsN", x.exits.length) : t("ep.tierEmpty"), dis: i === from }));
+    if (canNew) choices.push({ v: "new", title: t("ep.tierMoveNew"), desc: t("ep.tierMoveNewD"), dis: false });
     const btns = [];
-    const list = U.radio(g.tiers.map((x, i) => ({ title: x.name ? t("ep.tierHead", { n: i + 1, name: x.name }) : t("ep.tierN", { n: i + 1 }),
-      desc: i === from ? t("ep.tierMoveHere") : x.exits.length ? K.tn("ep.exitsN", x.exits.length) : t("ep.tierEmpty"), dis: i === from })), { aria: t("ep.tierMove") });
+    const list = U.radio(choices.map((c) => ({ title: c.title, desc: c.desc, dis: c.dis })), { aria: t("ep.tierMove") });
+    if (inDraft) {
+      const go = U.btn(t("ep.moveBtn"), "primary", () => {
+        const ff = forms[gid];
+        d.close();
+        if (!ff || !st.to) return;
+        const tiers = ff.draft.tiers || [];
+        if (!tiers.some((x) => x.exits.indexOf(id) >= 0)) return;
+        let ti = -1;
+        if (st.to === "new") {
+          if (tiers.length >= MAX_TIERS) return;
+          tiers.push({ id: newTierId(ff.draft), name: "", exits: [], method: "even", weights: {}, tolerance_ms: 30, tolerance_pct: 20 });
+          ti = tiers.length - 1;
+        } else ti = tiers.findIndex((x) => x.id === st.to);
+        if (ti < 0) return;
+        moveTo(gid, id, ti);
+        focusIn(ff.card, '[data-ord-grip="' + CSS.escape(id) + '"]');
+      }, { md: true, dis: true });
+      Array.from(list.children).forEach((b, i) => {
+        btns.push(b);
+        b.addEventListener("click", () => {
+          if (choices[i].dis) return;
+          st.to = choices[i].v; go.disabled = false;
+          btns.forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+        });
+      });
+      const d = K.openDialog({ icon: "split", size: "480px", title: t("ep.tierMoveTitle", { name: exitName(id) }), blocks: [list] });
+      d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), go]);
+      return;
+    }
+    const fromId = g.tiers[from].id;
+    const ca = track(Kit.confirmAction({ label: t("ep.moveBtn"), anywayLabel: t("ep.moveBtnLow"), md: true, kind: "primary",
+      dis: () => (!st.to ? t("ep.tierMove") : unsavedWhy(gid) || exUnsaved(id)), readRev, reread,
+      dry: () => K.API.exits.move(id, { tier: st.to }, true),
+      run: (rev) => withConsent((b) => K.API.exits.move(id, b), { tier: st.to, rev }),
+      applied: movedTo(id, gid, () => st.to, fromId),
+      impact: impact([t("ep.pinsMove")]),
+      onDone: (res, how) => { const fresh = Promise.resolve(reread()); if (how === "ok" || how === "applied") { d.close(); fresh.then(() => K.toast(t("ep.tierMoved", { name: exitName(id) }), movedText(how), "success")); } } }));
     Array.from(list.children).forEach((b, i) => {
       btns.push(b);
       b.addEventListener("click", () => {
-        if (i === from) return;
-        st.to = g.tiers[i].id; go.disabled = false;
+        if (choices[i].dis) return;
+        st.to = choices[i].v;
         btns.forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+        ca.refresh();
       });
     });
-    const d = K.openDialog({ icon: "split", size: "480px", title: t("ep.tierMoveTitle", { name: exitName(id) }), blocks: [list] });
-    d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), go]);
+    const d = K.openDialog({ icon: "split", size: "480px", title: t("ep.tierMoveTitle", { name: exitName(id) }), blocks: [list, ca.el],
+      onClose: () => actionsLive.delete(ca) });
+    d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true })]);
+  }
+  // q19 (#138198): правка адреса/порта или ключа выхода на месте (PUT /api/gw/exits/<id>/edit)
+  function splitAddr(addr) {
+    const s = String(addr || "").trim();
+    if (!s) return { host: "", port: "" };
+    const m6 = /^\[([^\]]+)\]:(\d{1,5})$/.exec(s);
+    if (m6) return { host: m6[1], port: m6[2] };
+    const idx = s.lastIndexOf(":");
+    if (idx > 0 && s.indexOf(":") === idx && /^\d{1,5}$/.test(s.slice(idx + 1))) return { host: s.slice(0, idx), port: s.slice(idx + 1) };
+    return { host: s, port: "" };
+  }
+  function editExitDialog(id) {
+    const r = rowOf(id);
+    if (!r) return;
+    const init = splitAddr(r.addr || r.host || "");
+    const st = { mode: "addr", host: SM() ? "" : init.host, port: init.port, rawKey: "" };
+    const hostIn = U.input({ value: st.host, max: 255, aria: t("ep.editHost"), ph: t("ep.editHostPh") });
+    const portIn = U.input({ value: st.port, max: 5, aria: t("ep.editPort"), ph: t("ep.editPortPh"), type: "number", num: true, im: "numeric" });
+    portIn.min = "1"; portIn.max = "65535";
+    const keyIn = el("textarea", { class: "gx-input", rows: "4", "aria-label": t("ep.editKey"), placeholder: t("ep.editKeyPh"), autocomplete: "off", spellcheck: "false" });
+    const portField = U.field(t("ep.editPort"), portIn, { hint: "" });
+    const addrBox = el("div", { class: "kk-stack" },
+      U.field(t("ep.editHost"), hostIn),
+      portField);
+    const keyBox = el("div", { class: "kk-stack", hidden: true },
+      U.field(t("ep.editKey"), keyIn, { hint: t("ep.editKeyHint") }));
+    const errOf = () => {
+      if (st.mode === "key") return keyIn.value.trim() ? "" : t("ep.editNeedField");
+      const h = hostIn.value.trim(), p = portIn.value.trim();
+      if (p) {
+        const n = Number(p);
+        if (!/^\d+$/.test(p) || !Number.isInteger(n) || n < 1 || n > 65535) return t("ep.editBadPort");
+      }
+      return h || p ? "" : t("ep.editNeedField");
+    };
+    const bodyOf = () => {
+      if (errOf()) return null;
+      if (st.mode === "key") return { raw_key: keyIn.value.trim() };
+      const b = {}, h = hostIn.value.trim(), p = portIn.value.trim();
+      if (h) b.host = h;
+      if (p) b.port = Number(p);
+      return b;
+    };
+    const syncPortHint = () => {
+      const bad = st.mode === "addr" && errOf() === t("ep.editBadPort");
+      if (portField && portField._hint) portField._hint.textContent = bad ? t("ep.editBadPort") : "";
+      if (portIn && portIn.setAttribute) portIn.setAttribute("aria-invalid", bad ? "true" : "false");
+    };
+    const segHost = el("div");
+    const drawSeg = () => {
+      segHost.replaceChildren(U.seg([
+        { label: t("ep.editModeAddr"), on: st.mode === "addr", pick: () => { st.mode = "addr"; addrBox.hidden = false; keyBox.hidden = true; drawSeg(); syncPortHint(); ca.refresh(); } },
+        { label: t("ep.editModeKey"), on: st.mode === "key", pick: () => { st.mode = "key"; addrBox.hidden = true; keyBox.hidden = false; drawSeg(); syncPortHint(); ca.refresh(); } },
+      ], { full: true, aria: t("ep.editExit") }));
+    };
+    const clearSecret = () => { keyIn.value = ""; st.rawKey = ""; };
+    const ca = track(Kit.confirmAction({ label: t("ep.editSave"), anywayLabel: t("ep.editSaveLow"), md: true, kind: "primary",
+      dis: () => (unsavedWhy(r.group) || exUnsaved(id) || errOf()), readRev, reread,
+      dry: () => { const e = errOf(); return e ? Promise.reject(new Error(e)) : exitEditReq(id, bodyOf(), true); },
+      run: (rev) => { const e = errOf(); return e ? Promise.reject(new Error(e)) : exitEditReq(id, Object.assign({}, bodyOf(), { rev }), false); },
+      applied: () => K.load("exits").then(() => {
+        const cur = rowOf(id);
+        if (!cur) return true;
+        const b = bodyOf();
+        if (b.host || b.port) {
+          const sp = splitAddr(cur.addr || cur.host || "");
+          return (!b.host || sp.host === b.host) && (!b.port || sp.port === String(b.port));
+        }
+        return false;
+      }),
+      impact: impact([]),
+      onDone: (res, how) => {
+        clearSecret();
+        const fresh = Promise.resolve(reread());
+        if (how === "ok" || how === "applied") {
+          const nextId = (res && res.id) || id;
+          const wasOpen = !!(sheet && exForm && exForm.id === id);
+          d.close();
+          fresh.then(() => {
+            K.toast(t("ep.editDone", { name: r.name }), movedText(how), "success");
+            if (wasOpen && nextId !== id) openExit(nextId);
+          });
+        }
+      } }));
+    [hostIn, portIn, keyIn].forEach((inp) => inp.addEventListener("input", () => { syncPortHint(); ca.refresh(); }));
+    syncPortHint();
+    drawSeg();
+    const d = K.openDialog({ icon: "pencil", size: "520px", title: t("ep.editExitTitle", { name: r.name }), sub: t("ep.editExitSub"),
+      blocks: [segHost, addrBox, keyBox, ca.el],
+      onClose: () => { clearSecret(); actionsLive.delete(ca); } });
+    d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true })]);
+    setTimeout(() => hostIn.focus(), 30);
   }
   function tierRename(gid, ti) {
     const g = forms[gid].draft, tr = g.tiers[ti];
@@ -2246,8 +2621,17 @@
     const geoOpts = el("label", { class: "kk-eg-w", hidden: !c.geo.enabled }, el("span", { text: t("ep.geoEvery") }),
       U.select(geoH.sort((a, b) => a - b).map((h) => ({ v: String(h), l: t("ep.hours", { n: h }) })), String(c.geo.every_h || 24), (v) => { c.geo.every_h = Number(v); touchPreset(g); changed(gid); }, { aria: t("ep.geoEvery") }));
     const geo = swLive(t("ep.geo"), t("ep.geoD"), () => !!c.geo.enabled, (v) => { c.geo.enabled = v; geoOpts.hidden = !v; touchPreset(g); changed(gid); }, { last: true });
+    // q38: профиль экономии проб (Экономно / Умно / Быстро -> checks.pace)
+    const curPace = () => (PACE.indexOf(c.pace) >= 0 ? c.pace : "smart");
+    const paceHost = el("div", { "data-eg-pace": gid });
+    const drawPace = () => {
+      const cp = curPace();
+      paceHost.replaceChildren(U.seg(PACE.map((v) => ({ label: t("ep.pace." + v), on: cp === v,
+        pick: () => { c.pace = v; drawPace(); changed(gid); } })), { label: t("ep.paceLabel"), hint: t("ep.paceD." + cp), aria: t("ep.paceLabel") }));
+    };
+    drawPace();
     return el("div", { class: "kk-eg-blk" }, sub(t("ep.checks"), ""), el("span", { class: "kk-eg-l", text: t("ep.freq") }), freq,
-      everyBox, freqHint, obsHint, restart, speedSw, speedOpts, geo, geoOpts);
+      everyBox, freqHint, obsHint, restart, paceHost, speedSw, speedOpts, geo, geoOpts);
   }
   // ── условия (SE §7.2): пересказ, вкл/выкл, удалить, «+ условие» из шаблонов и форма условия целиком ─────────────
   // метрика -> единицы и операторы (как policy.METRICS); service — только если у группы есть сервисы в проверках
@@ -2269,7 +2653,7 @@
     return t("ep.ruleText2", { what, hold: holdText(r.when.hold), then: tk("ep.then.", r.then) });
   }
   // период замера группы, с: «Лениво» — 15 (§3.2), «Своя» — every_s; для пересказа «≈ 30 с до ухода»
-  // Период замера правила — как policy.p_nom ядра (С3): наибольший номинальный период среди видов выходов правила —
+  // Для TCP — 60 с. Для прочих проверок, как в policy.p_nom ядра (С3), наибольший номинальный период среди видов выходов правила —
   // xray: период единой обсерватории узла (самая частая зарубежная группа с выходами, «Лениво» — 120 с); AWG: проба
   // отклика под трафиком max(3P, 30); российская группа и «Лениво» — 15 с; виды неизвестны — оба вида.
   const FREQ_P = { lazy: 15, often: 10, normal: 30, rare: 120 };   // policy.FREQ_P
@@ -2309,7 +2693,8 @@
     return obs && obs.gid !== g.id && mine > obs.s ? obs : null;
   }
   function observatoryS(g) { const o = observatoryOf(g); return o ? o.s : null; }
-  function pNom(g, r) {
+  function pNom(g, r, side) {
+    if (r && (side ? [r[side]] : [r.when, r.back]).some((s) => s && Array.isArray(s.conds) && s.conds.some((c) => c && c.metric === "rtt"))) return 60;
     if ((g && g.role === "ru") || isLazy(g)) return 15;
     const sel = r && r.exits !== undefined ? r.exits : "all";
     const ids = Array.isArray(sel) ? sel : exitsOfG(g);
@@ -2324,7 +2709,7 @@
   const holdS = (h, p) => (!h ? null : typeof h.minutes === "number" ? h.minutes * 60 : typeof h.samples === "number" ? h.samples * p : null);
   const durText = (sec) => (sec < 120 ? t("ep.aboutS", { n: Math.round(sec) }) : t("ep.aboutMin", { n: Math.round(sec / 60) }));
   function ruleTimes(r, g) {
-    const p = pNom(g, r), ls = holdS(r.when.hold, p), bs = r.back && !r.back.manual ? holdS(r.back.hold, p) : null;
+    const ls = holdS(r.when.hold, pNom(g, r, "when")), bs = r.back && !r.back.manual ? holdS(r.back.hold, pNom(g, r, "back")) : null;
     const leave = ls !== null ? t("ep.leaveIn", { d: durText(ls) }) : "";
     const back = r.back && r.back.manual ? t("ep.backManual") : bs !== null ? t("ep.backIn", { d: durText(bs) }) : "";
     return [leave, back].filter(Boolean).join(", ");
@@ -2377,7 +2762,7 @@
         if (!good) put("back", t("ep.err.backSide"));
       });
     });
-    const p = pNom(g, r), ls = holdS(r.when.hold, p), bs = holdS(back.hold, p);
+    const ls = holdS(r.when.hold, pNom(g, r, "when")), bs = holdS(back.hold, pNom(g, r, "back"));
     if (ls !== null && bs !== null && bs < ls) put("back.hold", t("ep.err.backHold"));
     return e;
   }
@@ -2951,11 +3336,164 @@
       if (twin && (!document.activeElement || document.activeElement === document.body)) twin.focus({ preventScroll: true });
     };
   }
+  // ── q33: встроенные интерактивные мини-схемы (уровни 1→2→3 и финальные режимы балансировки) + Q6 плеер ──
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function svgEl(tag, attrs, ...kids) {
+    const n = document.createElementNS(SVG_NS, tag);
+    Object.keys(attrs || {}).forEach((k) => { if (attrs[k] !== null && attrs[k] !== undefined) n.setAttribute(k, String(attrs[k])); });
+    kids.filter((x) => x !== null && x !== undefined).forEach((x) => n.append(typeof x === "string" ? document.createTextNode(x) : x));
+    return n;
+  }
+  function tiersSchemeSvg(step) {
+    // step: 0 = normal (Tier 1 active), 1 = failover (Tier 1 down -> Tier 2 active), 2 = return (Tier 1 active again)
+    const activeTier = step === 1 ? 2 : 1;
+    const t1Down = step === 1;
+    const box = (x, y, w, h, stroke, fill, title, subText) => svgEl("g", {},
+      svgEl("rect", { x, y, width: w, height: h, rx: 10, fill, "fill-opacity": "0.14", stroke, "stroke-width": "1.75" }),
+      svgEl("text", { x: x + w / 2, y: y + (subText ? 20 : 28), "text-anchor": "middle", fill: "currentColor", "font-size": "12", "font-weight": "600" }, title),
+      subText ? svgEl("text", { x: x + w / 2, y: y + 36, "text-anchor": "middle", fill: stroke, "font-size": "10.5", "font-weight": "600" }, subText) : null);
+    const tierCol = (n) => (n === 1 && t1Down ? "#ef4444" : n === activeTier ? "#10b981" : "#94a3b8");
+    const tierSt = (n) => (n === 1 && t1Down ? t("ep.ord.st.down") : n === activeTier ? t("ep.ord.st.active") : t("ep.ord.st.standby"));
+    const lineTo = (y, active, down) => svgEl("path", {
+      d: "M 136 96 C 170 96, 174 " + y + ", 210 " + y,
+      fill: "none", stroke: down ? "#ef4444" : active ? "#10b981" : "#94a3b8",
+      "stroke-width": active ? "3" : "1.5", "stroke-dasharray": active ? null : "4 4", opacity: active ? "1" : "0.6" });
+    const lineOut = (y, active) => svgEl("path", {
+      d: "M 366 " + y + " C 402 " + y + ", 406 96, 438 96",
+      fill: "none", stroke: active ? "#10b981" : "#94a3b8",
+      "stroke-width": active ? "3" : "1.5", "stroke-dasharray": active ? null : "4 4", opacity: active ? "1" : "0.55" });
+    return svgEl("svg", { viewBox: "0 0 560 192", width: "100%", role: "img", "aria-label": t("ep.schemeTabTiers") },
+      lineTo(36, activeTier === 1, t1Down),
+      lineTo(96, activeTier === 2, false),
+      lineTo(156, activeTier === 3, false),
+      lineOut(36, activeTier === 1),
+      lineOut(96, activeTier === 2),
+      lineOut(156, activeTier === 3),
+      box(16, 70, 120, 52, "#6366f1", "#6366f1", t("ep.schemeSvgUsers"), step === 2 ? t("ep.schemeHoldOk") : ""),
+      box(210, 12, 156, 46, tierCol(1), tierCol(1), t("ep.schemeSvgT1"), tierSt(1)),
+      box(210, 73, 156, 46, tierCol(2), tierCol(2), t("ep.schemeSvgT2"), tierSt(2)),
+      box(210, 134, 156, 46, tierCol(3), tierCol(3), t("ep.schemeSvgT3"), tierSt(3)),
+      box(438, 70, 106, 52, "#10b981", "#10b981", t("ep.schemeSvgOut"), ""));
+  }
+  function balSchemeSvg(mode) {
+    const cfg = {
+      best_rtt: [
+        { name: t("ep.schemeSvgExA"), m: t("ep.ms", { n: 22 }) + " · 0%", pick: true },
+        { name: t("ep.schemeSvgExB"), m: t("ep.ms", { n: 145 }) + " · 12%", pick: false },
+        { name: t("ep.schemeSvgExC"), m: t("ep.ms", { n: 28 }) + " · 0%", pick: true },
+      ],
+      least_conn: [
+        { name: t("ep.schemeSvgExA"), m: t("ep.schemeBalConns", { n: 5 }), pick: false },
+        { name: t("ep.schemeSvgExB"), m: t("ep.schemeBalConns", { n: 1 }), pick: true },
+        { name: t("ep.schemeSvgExC"), m: t("ep.schemeBalConns", { n: 4 }), pick: false },
+      ],
+      even: [
+        { name: t("ep.schemeSvgExA"), m: "33%", pick: true },
+        { name: t("ep.schemeSvgExB"), m: "33%", pick: true },
+        { name: t("ep.schemeSvgExC"), m: "33%", pick: true },
+      ],
+      capacity: [
+        { name: t("ep.schemeSvgExA"), m: t("ep.mbps", { n: 200 }) + " · 57%", pick: true },
+        { name: t("ep.schemeSvgExB"), m: t("ep.mbps", { n: 100 }) + " · 29%", pick: true },
+        { name: t("ep.schemeSvgExC"), m: t("ep.mbps", { n: 50 }) + " · 14%", pick: false },
+      ],
+      weights: [
+        { name: t("ep.schemeSvgExA"), m: "× 3 · 60%", pick: true },
+        { name: t("ep.schemeSvgExB"), m: "× 1 · 20%", pick: true },
+        { name: t("ep.schemeSvgExC"), m: "× 1 · 20%", pick: true },
+      ],
+    };
+    const rowsN = cfg[mode] || cfg.best_rtt;
+    const ys = [36, 96, 156];
+    const kids = [];
+    rowsN.forEach((it, i) => {
+      const y = ys[i], col = it.pick ? "#10b981" : "#94a3b8";
+      kids.push(svgEl("path", { d: "M 140 96 C 176 96, 180 " + y + ", 214 " + y, fill: "none", stroke: col,
+        "stroke-width": it.pick ? "2.75" : "1.4", "stroke-dasharray": it.pick ? null : "4 4", opacity: it.pick ? "1" : "0.55" }));
+      kids.push(svgEl("rect", { x: 214, y: y - 23, width: 224, height: 46, rx: 10, fill: col, "fill-opacity": "0.14", stroke: col, "stroke-width": it.pick ? "1.75" : "1.2" }));
+      kids.push(svgEl("text", { x: 228, y: y - 4, fill: "currentColor", "font-size": "12", "font-weight": "600" }, it.name));
+      kids.push(svgEl("text", { x: 228, y: y + 13, fill: "currentColor", opacity: "0.78", "font-size": "10.5" }, it.m));
+      if (it.pick) kids.push(svgEl("text", { x: 424, y: y + 4, "text-anchor": "end", fill: "#10b981", "font-size": "10.5", "font-weight": "600" }, t("ep.schemeBalPick")));
+    });
+    kids.push(svgEl("rect", { x: 16, y: 70, width: 124, height: 52, rx: 10, fill: "#6366f1", "fill-opacity": "0.14", stroke: "#6366f1", "stroke-width": "1.75" }));
+    kids.push(svgEl("text", { x: 78, y: 92, "text-anchor": "middle", fill: "currentColor", "font-size": "12", "font-weight": "600" }, t("ep.schemeSvgUsers")));
+    kids.push(svgEl("text", { x: 78, y: 109, "text-anchor": "middle", fill: "#6366f1", "font-size": "10.5", "font-weight": "600" }, t("ep.method." + mode)));
+    return svgEl("svg", { viewBox: "0 0 460 192", width: "100%", role: "img", "aria-label": t("ep.schemeTabBal") }, ...kids);
+  }
+  function mediaUrl(u) {
+    if (!u || typeof u !== "string") return null;
+    const s = u.trim();
+    if (!s || /^[a-z][a-z0-9+.-]*:/i.test(s) || s.startsWith("//")) return null;
+    const b = typeof K.base === "string" && K.base ? K.base : "/";
+    return (b.endsWith("/") ? b : b + "/") + s.replace(/^\/+/, "");
+  }
+  function openSchemeViewer(initialTab) {
+    const st = { tab: initialTab === "balancer" ? "balancer" : "tiers", step: 0, mode: "best_rtt", playing: false, timer: null, clips: [] };
+    const tabsHost = el("div"), content = el("div", { class: "kk-stack" });
+    const stopPlay = () => { if (st.timer) { clearTimeout(st.timer); st.timer = null; } st.playing = false; };
+    const tickPlay = () => { if (!st.playing) return; st.step = (st.step + 1) % 3; draw(); if (st.playing) st.timer = setTimeout(tickPlay, 2200); };
+    const balDesc = { best_rtt: "ep.schemeBalSmart", least_conn: "ep.schemeBalConn", even: "ep.schemeBalEven", capacity: "ep.schemeBalCap", weights: "ep.schemeBalW" };
+    const stepDesc = ["ep.schemeT1D", "ep.schemeT2D", "ep.schemeT3D"];
+    const readyClips = () => (st.clips || []).filter((c) => c && c.ready === true && Array.isArray(c.sources) && c.sources.length > 0);
+    const draw = () => {
+      const rclips = readyClips();
+      const tabs = [
+        { label: t("ep.schemeTabTiers"), on: st.tab === "tiers", pick: () => { st.tab = "tiers"; draw(); } },
+        { label: t("ep.schemeTabBal"), on: st.tab === "balancer", pick: () => { stopPlay(); st.tab = "balancer"; draw(); } },
+      ];
+      if (rclips.length) tabs.push({ label: t("ep.schemeTabVid"), on: st.tab === "video", pick: () => { stopPlay(); st.tab = "video"; draw(); } });
+      tabsHost.replaceChildren(U.seg(tabs, { tabs: true, full: true, aria: t("ep.schemeTitle") }));
+      if (st.tab === "tiers") {
+        const stepsSeg = U.seg([
+          { label: t("ep.schemeStep1"), on: st.step === 0, pick: () => { stopPlay(); st.step = 0; draw(); } },
+          { label: t("ep.schemeStep2"), on: st.step === 1, pick: () => { stopPlay(); st.step = 1; draw(); } },
+          { label: t("ep.schemeStep3"), on: st.step === 2, pick: () => { stopPlay(); st.step = 2; draw(); } },
+        ], { aria: t("ep.schemeTabTiers") });
+        const playBtn = U.btn(t(st.playing ? "ep.schemeStop" : "ep.schemePlay"), "tertiary", () => {
+          if (st.playing) { stopPlay(); draw(); return; }
+          st.playing = true;
+          st.timer = setTimeout(tickPlay, 2200);
+          draw();
+        }, { icon: st.playing ? "xmark" : "play" });
+        content.replaceChildren(
+          el("div", { class: "kk-eg-acts" }, stepsSeg, playBtn),
+          el("div", { class: "gx-card" }, tiersSchemeSvg(st.step)),
+          el("p", { class: "gx-hint", text: t(stepDesc[st.step]) }),
+          !rclips.length ? el("p", { class: "gx-desc", text: t("ep.schemeVidOff") }) : null);
+      } else if (st.tab === "balancer") {
+        const modeBar = el("div", { class: "gx-quick", role: "group", "aria-label": t("ep.schemeTabBal") },
+          ["best_rtt", "least_conn", "even", "capacity", "weights"].map((m) => {
+            const b = el("button", { type: "button", "aria-pressed": String(st.mode === m), text: t("ep.method." + m) });
+            b.addEventListener("click", () => { st.mode = m; draw(); });
+            return b;
+          }));
+        content.replaceChildren(
+          modeBar,
+          el("div", { class: "gx-card" }, balSchemeSvg(st.mode)),
+          el("p", { class: "gx-hint", text: t(balDesc[st.mode] || "ep.schemeBalSmart") }));
+      } else if (rclips.length) {
+        const c = rclips[0];
+        const vid = el("video", { controls: true, playsinline: true, preload: "metadata", poster: mediaUrl(c.poster) });
+        c.sources.forEach((s) => {
+          const src = mediaUrl(s && s.src);
+          if (src) vid.append(el("source", { src, type: s.type }));
+        });
+        content.replaceChildren(el("b", { text: c.title || t("ep.schemeTabVid") }), vid);
+      }
+    };
+    draw();
+    const d = K.openDialog({ icon: "play", size: "640px", title: t("ep.schemeTitle"), blocks: [tabsHost, content], onClose: stopPlay });
+    d.setFoot([U.btn(t("c.close"), "tertiary", () => d.close(), { md: true })]);
+    gwMediaReq("exits").then((res) => {
+      if (res && Array.isArray(res.clips)) { st.clips = res.clips; if (d && d.body && d.body.isConnected) draw(); }
+    }, () => null);
+  }
   // «Российские группы» — строкой-ссылкой внизу «Групп» (макет it1 Д3 Г1–Г3): число и наборы, переход в свою часть
   function ruLinkRow() {
     const gs = ruGroups();
     if (!gs.length) return null;
-    const sets = gs.map((g) => (g.preset === "ru_home" ? t("ep.preset.ru_home") : t("ep.preset.custom"))).filter((x, i, a) => a.indexOf(x) === i).map((x) => "«" + x + "»").join(", ");
+    const ruName = (g) => { const k = ruPresetKey(g); return k === "custom" ? t("ep.preset.custom") : t("ep.presetRu." + k); };
+    const sets = gs.map(ruName).filter((x, i, a) => a.indexOf(x) === i).map((x) => "«" + x + "»").join(", ");
     const a = el("a", { class: "gx-card kk-g2__ru", href: "#exits?tab=ru", "data-find": "exits.groups.ruLink" },
       K.domMark(18, "kk-flag", { deco: true }),
       el("span", { class: "kk-grp__b" }, el("span", { class: "kk-g2__rt" }, el("b", { text: t("ep.ruLinkT") }), U.chip(gs.length + " · " + sets, "", { nodot: true })),
@@ -2969,7 +3507,7 @@
   function build(root) {
     cardsBox = el("div", { class: "kk-eg-cards" });
     const top = K.blk(() => ({ st: K.R.policy.loaded ? (K.R.policy.missing ? "missing" : "ready") : K.R.policy.error ? "error" : "loading",
-      rev: pol() ? pol().rev : null, sig: pol() ? JSON.stringify(pol().policy) : "", ex: rows().map((r) => [r.id, r.name, r.pstate, r.group, r.tier, r.rttMs, r.enabled]),
+      rev: pol() ? pol().rev : null, sig: pol() ? JSON.stringify(pol().policy) : "", ex: rows().map((r) => [r.id, r.name, r.pstate, r.group, r.tier, r.rttMs, r.rankLossPct, r.enabled]),
       rk: ranksSig(), sq: sqSig(), sp: rows().map((r) => [r.id, r.speed, r.rulesOn, r.stateSince, r.devices, r.rttNorm]), k6: k6No() }), (v) => {
       if (v.st === "loading") return K.Tpl.state("loading", { rows: 3, card: true });
       if (v.st === "error") return K.Tpl.state("error", { text: K.R.policy.error ? K.R.policy.error.message : "", onRetry: () => K.loadAll(["policy"]) });
@@ -2988,9 +3526,12 @@
       }
       // «+ Группа» — акцентная, только когда на экране нет другой акцентной кнопки (accentOf)
       const head = K.Tpl.head({ title: t("ep.title"), text: t("ep.text") });
+      const probeBtn = U.btn(t("ep.probeBtn"), "tertiary", () => openProbeTargetsDialog(), { md: true, icon: "sliders" });
+      probeBtn.setAttribute("data-probe-btn", "1");
+      const schemeBtn = U.btn(t("ep.schemeBtn"), "tertiary", () => openSchemeViewer("tiers"), { md: true, icon: "play" });
       const add = U.btn(t("ep.addGroup"), accentOf("add") ? "primary" : "tertiary", () => addGroupDialog(), { md: true, icon: "plus" });
       add.dataset.egAcc = "add";
-      head.append(el("div", { class: "gx-card__acts", "data-hold-row": "egt:add" }, add));
+      head.append(el("div", { class: "gx-card__acts", "data-hold-row": "egt:add" }, probeBtn, schemeBtn, add));
       out.push(head);
       // у сервера Kaskad нет IPv6, а у нод есть выходы по IPv6: уровень IPv6 пропускается, устройства идут по IPv4
       if (v.k6) out.push(U.al("warning", t("ep.k6T"), t("ep.k6B"), { role: "status" }));
@@ -3067,6 +3608,7 @@
     if (r.recovering) out.push(U.chip(t("ep.recovering", { t: r.offUntil ? hhmm(r.offUntil) : "—" }), "warning"));
     if (r.unstable) out.push(U.chip(t("ep.unstable", { t: r.unstableUntil ? hhmm(r.unstableUntil) : "—" }), "warning"));
     if (r.manualWhy === "sub_confirm") out.push(U.chip(t("ep.subConfirm"), "warning"));
+    if (exitMuteOf(r.id)) out.push(U.chip(t("ep.mutedMark"), "default", { nodot: true }));
     return out;
   }
   function quotaBlock(r) {
@@ -3187,11 +3729,11 @@
   // base/draft: {quota: {period, limit_gb, reset_day, warn_pct, action} | null, speed_skip}; правки копятся до «Сохранить».
   // Форма — вне перерисовки детали по данным (отклик меняется каждые секунды — фокус в поле не теряется); свежие данные:
   // правок нет — берёт их, правки есть и объект менялся — список «Применить снова» (Kit.rebaseModel), как у групп.
-  const XKEYS = ["quota.period", "quota.limit_gb", "quota.reset_day", "quota.warn_pct", "quota.action", "speed_skip"];
+  const XKEYS = ["quota.period", "quota.limit_gb", "quota.reset_day", "quota.warn_pct", "quota.action", "speed_skip", "mute_notify"];
   const QUOTA_NEW = { period: "month", limit_gb: 100, reset_day: 1, warn_pct: 80, action: "push" };
   let exForm = null;                                     // {id, base, draft, rev, sb, list, listText, v}
   const quotaOf = (r) => (r && r.quota ? { period: r.quota.period, limit_gb: r.quota.limitGb, reset_day: r.quota.resetDay || 1, warn_pct: r.quota.warnPct || 80, action: r.quota.action } : null);
-  const exModel = (r) => ({ quota: quotaOf(r), speed_skip: !!(r && r.speedSkip) });
+  const exModel = (r) => ({ quota: quotaOf(r), speed_skip: !!(r && r.speedSkip), mute_notify: exitMuteOf(r && r.id) });
   const exCount = (f) => (!same(!!f.base.quota, !!f.draft.quota) ? 1 : 0) + Kit.dirtyKeys(f.base, f.draft, XKEYS).length;
   const exDirty = () => !!exForm && (exCount(exForm) > 0 || exForm.list.length > 0);
   // причина неактивности кнопок «сразу» над выходом id: несохранённая квота или «не проверять скорость» этого выхода
@@ -3208,6 +3750,7 @@
     const b = {};
     if (!same(f.base.quota, f.draft.quota)) b.quota = f.draft.quota ? copy(f.draft.quota) : null;
     if (f.base.speed_skip !== f.draft.speed_skip) b.speed_skip = f.draft.speed_skip;
+    if (f.base.mute_notify !== f.draft.mute_notify) b.mute_notify = f.draft.mute_notify;
     b.rev = f.rev;
     return b;
   }
@@ -3238,9 +3781,9 @@
       onCancel: () => { f.draft = copy(f.base); f.list = []; f.v++; renderX(); refreshButtons(); },
       onSaved: (res, how) => { if (how === "ok") { f.base = copy(f.draft); f.list = []; K.toast(t("ep.xSaved"), "", "success"); } refreshButtons(); K.loadAll(["exits", "policy"]).then(() => { f.v++; renderX(); }); },
       onConflict: () => K.loadAll(["exits", "policy"]).then(() => { const r = rowOf(id); if (!r) return { mode: "gone" }; const before = f.list.length; exSync(id, true); renderX(); return { mode: f.list.length > before || f.list.length ? "list" : "silent", listText: f.listText }; }),
-      list: () => f.list.map((ed) => ({ text: t("ep.editLine", { what: t(ed.key === "speed_skip" ? "ep.speedSkip" : "ep.qOn") }), apply: () => { f.draft = Kit.applyAgain(f.draft, ed); f.list = f.list.filter((x) => x !== ed); f.v++; renderX(); } })) });
+      list: () => f.list.map((ed) => ({ text: t("ep.editLine", { what: t(ed.key === "speed_skip" ? "ep.speedSkip" : ed.key === "mute_notify" ? "ep.muteNotify" : "ep.qOn") }), apply: () => { f.draft = Kit.applyAgain(f.draft, ed); f.list = f.list.filter((x) => x !== ed); f.v++; renderX(); } })) });
     box = K.blk(() => { exSync(id); const r = rowOf(id); const g = r ? groupOf(r.group) : null;
-      return { v: f.v, base: JSON.stringify(f.base), list: f.list.length, sp: !!(g && g.checks && g.checks.speed && g.checks.speed.enabled), gone: !r }; }, (v) => {
+      return { v: f.v, base: JSON.stringify(f.base), list: f.list.length, sp: !!(g && g.checks && g.checks.speed && g.checks.speed.enabled), mute: exitMuteOf(id), gone: !r }; }, (v) => {
       if (v.gone) return null;
       const d = f.draft;
       const rebuild = () => { f.v++; f.sb.update(); refreshButtons(); renderX(); };
@@ -3264,6 +3807,8 @@
           sel("action", [{ v: "remove", l: t("ep.then.remove") }, { v: "standby", l: t("ep.then.standby") }, { v: "push", l: t("ep.then.push") }], t("ep.qAction"))));
         kids.push(el("div", { class: "gx-hint", text: t("ep.qErr") }), el("div", { class: "gx-hint", text: t("ep.quotaHonest") }));
       }
+      // q27: отключить пуш-уведомления по этому выходу (mute_notify)
+      kids.push(swLive(t("ep.muteNotify"), t("ep.muteNotifyD"), () => !!d.mute_notify, (on) => { d.mute_notify = on; f.sb.update(); refreshButtons(); }));
       // «Не проверять скорость этого выхода» — когда тест скорости включён у группы (§5.3)
       if (v.sp || f.base.speed_skip) kids.push(swLive(t("ep.speedSkip"), t("ep.speedSkipD"), () => d.speed_skip, (on) => { d.speed_skip = on; f.sb.update(); refreshButtons(); }));
       kids.push(f.sb.el);
@@ -3283,7 +3828,7 @@
     sheet = s;
     const body = K.blk(() => {
       const r = rowOf(id);
-      return { r: r ? [r.name, r.pstate, r.enabled, r.group, r.tier, r.rttMs, r.lossPct, r.devices, r.country, r.quota, r.recovering, r.unstable, r.manualWhy, r.speed, r.reasons] : null, rev: readRev() };
+      return { r: r ? [r.name, r.pstate, r.enabled, r.group, r.tier, r.rttMs, r.tcpMs, r.httpMs, r.lossPct, r.devices, r.country, r.quota, r.recovering, r.unstable, r.manualWhy, r.speed, r.reasons, r.addr, r.ip, exitMuteOf(id)] : null, rev: readRev() };
     }, (v) => {
       const r = rowOf(id);
       if (!r) { s.setHead([el("div", { class: "kk-eg-dhead" }, el("h2", { class: "gx-h2", text: exitName(id) })), s.closeBtn()]); return [K.R.exits.loaded ? U.al("warning", t("kit.goneElse"), "") : U.skel(3)]; }
@@ -3331,11 +3876,11 @@
     const kv = (k, v) => el("div", { class: "kk-eg-kv" }, el("span", { class: "gx-desc", text: k }), el("span", { text: v }));
     // внутренний выход (T15 Q6, кадры 3.1, 3.3): роутер (K.domMark), шаг вместо уровня и что сейчас с российскими сайтами
     const isRu = r.role === "ru" || !!(gi && gi.role === "ru");
-    const kids = [el("div", { class: "kk-eg-dstate" }, stateChip(r), isRu ? K.domMark(12, "gx-chip gx-chip--tag") : null, ...marks(r), why ? el("span", { class: "gx-desc", text: why }) : null),
+    const kids = [el("div", { class: "kk-eg-dstate" }, K.countryBadge?.(id), stateChip(r), ipBadge(r), isRu ? K.domMark(12, "gx-chip gx-chip--tag") : null, ...marks(r), why ? el("span", { class: "gx-desc", text: why }) : null),
       kv(t("ep.group"), g ? groupLabel(g) + (ti >= 0 ? " · " + (isRu ? t("ep.ru.stepN", { n: ti + 1 }) : tierLabel(gi.tiers[ti], ti)) : "") : "—"),
       kv(t("ep.devices"), r.devices !== null ? K.fmtInt(r.devices) : "—"),
       isRu && gi ? kv(t("ep.ru.fNow"), ruNowText(gi, ruNow(gi))) : null,
-      kv(t("ep.rtt"), r.rttMs !== null ? t("ep.ms", { n: K.fmtInt(r.rttMs) }) : "—"),
+      kv(t("ex.xt.latency"), [r.tcpMs, r.httpMs].map((v) => typeof v === "number" ? K.fmtInt(v) : "—").join(" / ")),
       kv(t("ep.loss"), r.lossPct !== null ? K.fmtInt(r.lossPct) + "%" : "—"),
       kv(t("ep.country"), r.country ? r.country.code : "—")];
     const rev = readRev;
@@ -3355,8 +3900,14 @@
     // кнопки над выходом: сразу, своим запросом, подтверждение на месте со своим ?dry=1 (SE §7.3)
     // «Вернуть»: в запасе, ждёт проверки ключа подписки или квота исчерпана (проверки остановлены до сброса, §5.6)
     const standby = r.pstate === "standby" || r.manualWhy || r.manual === "maintenance" || (r.quota && r.quota.pausedUntil) || r.reasons.some((x) => x.code === "quota");
+    const editB = U.btn(t("ep.editExit"), "tertiary", () => { if (!dis()) editExitDialog(id); }, { icon: "pencil" });
+    editB.dataset.egMove = id;
+    const editWhy = dis(); editB.disabled = !!editWhy; if (editWhy) editB.title = editWhy;
+    const tierB = gi && (gi.tiers.length > 1 || gi.tiers.length < MAX_TIERS) ? U.btn(t("ep.tierMove"), "tertiary", () => { if (!dis()) tierDialog(gi.id, id); }, { icon: "layers" }) : null;
+    if (tierB) { tierB.dataset.egMove = id; tierB.disabled = !!editWhy; if (editWhy) tierB.title = editWhy; }
     const acts = [
       U.btn(t("ep.speedNow"), "tertiary", () => K.API.exits.speedtest(id).then(() => K.toast(t("ep.speedStarted"), "", "info"), (e) => K.toast(t("kit.failed"), (e && e.message) || "", "danger")), { icon: "chart-column" }),
+      editB, tierB,
       trackD(Kit.confirmAction({ label: t(standby ? "ep.restore" : "ep.standby"), anywayLabel: t(standby ? "ep.restoreLow" : "ep.standbyLow"), dis, readRev: rev, reread,
         question: t(standby ? "ep.restoreQ" : "ep.standbyQ", { name: r.name }),
         dry: () => K.API.exits.manual(id, { state: standby ? "restore" : "standby" }, true), run: (x) => K.API.exits.manual(id, { state: standby ? "restore" : "standby", rev: x }),
@@ -3372,7 +3923,7 @@
         // как «Удалить ключ» плитки (T-3318-recheck-fix2 №3): обрыв на записи — ключа нет в свежем списке: удалён
         applied: () => K.load("exits").then(() => !rowOf(id)),
         onDone: (res, how) => { const fresh = Promise.resolve(reread()); if (how === "ok" || how === "gone" || how === "applied") { if (sheet) sheet.close(); fresh.then(() => K.toast(how === "gone" ? t("kit.gone") : t("ep.keyDeleted", { name: r.name }), how === "applied" ? t("kit.appliedCut") : how === "ok" && res && typeof res.text === "string" ? res.text : "", how === "gone" ? "info" : "success")); } } })).el,
-    ];
+    ].filter(Boolean);
     kids.push(el("div", { class: "kk-eg-dacts", "data-hold-row": "eg-detail:" + id }, ...acts));
     return kids;
   }
@@ -3515,10 +4066,14 @@
       el("span", { class: "kk-rux__c4", text: t("ep.ru.cDev") }));   // 5-я колонка (меню строки) без подписи — пустой span дал бы лишний зазор
     const rowsN = list.map((r) => {
       const where = [kindText(r), r.unnamed ? "" : r.host].filter(Boolean).join(" · ");
+      const famChip = ipBadge(r);
       const open = el("button", { type: "button", class: "kk-rux__n", "aria-label": t("ep.ru.openExit", { x: r.name }) }, el("span", { class: "kk-rux__ic" }, K.icon("router", 14)),
-        el("span", { class: "kk-rux__nb" }, el("span", { class: "kk-rux__nt", text: r.name, title: r.name }), el("span", { class: "kk-rux__ns", text: where, title: where })));
+        el("span", { class: "kk-rux__nb" }, el("span", { class: "kk-rux__nt", text: r.name, title: r.name }),
+          el("span", { class: "kk-rux__ns", title: [ipWord(r), where].filter(Boolean).join(" · ") }, famChip, famChip && where ? " " : null, where || null)));
       open.addEventListener("click", () => openExit(r.id));
-      const menu = U.menu([{ label: t("ep.ru.details"), icon: "sliders", on: () => openExit(r.id) }, { label: t("ep.moveTo"), icon: "split", on: () => moveDialog(r.id) },
+      const menu = U.menu([{ label: t("ep.ru.details"), icon: "sliders", on: () => openExit(r.id) },
+        { label: t("ep.editExit"), icon: "pencil", on: () => editExitDialog(r.id) },
+        { label: t("ep.moveTo"), icon: "split", on: () => moveDialog(r.id) },
         r.group ? { label: t("ep.removeFrom"), icon: "xmark", on: () => removeDialog(r.id, r.group) } : null],
         { label: t("ep.ru.moreOf", { x: r.name }), aria: t("ep.ru.moreOf", { x: r.name }), cls: "ga-btn--xs" });
       return el("div", { class: "kk-rux__r", "data-hold-row": "rux:" + r.id, "data-eid": r.id }, open, el("span", { class: "kk-rux__g", text: ruStepOf(r), title: ruStepOf(r) }), ruState(r),
@@ -3598,6 +4153,7 @@
     ruSummary,
     openExit,
     addGroup: addGroupDialog,
+    openProbeTargets: openProbeTargetsDialog,
     // несохранённые правки вкладки: вопрос при уходе (меню, вкладки раздела, закрытие страницы)
     dirty: anyDirty,
     dirtyGroup: dirtyOf,

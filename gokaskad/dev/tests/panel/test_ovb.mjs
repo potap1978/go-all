@@ -11,7 +11,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STATIC = path.resolve(HERE, "../../lib/kaskad/panel/static");
 const box = { window: {}, console, document: {}, Intl, Date, Math };
 let part = null;
-box.window.KaskadPanel = { el: () => null, t: (k) => k, tn: (k) => k, U: {}, lang: "ru",
+box.window.KaskadPanel = { el: () => null, t: (k, args) => k === "ovb.s.memSwap" ? k + " " + args.v : k, tn: (k) => k, U: {}, lang: "ru",
+  fmtInt: String, fmtPct: (v) => v + "%",
   part: (name, def) => { part = { name, def }; return true; } };
 vm.runInNewContext(fs.readFileSync(path.join(STATIC, "pages/ovb.js"), "utf8"), box, { filename: "pages/ovb.js" });
 
@@ -22,6 +23,16 @@ const plain = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
 const eq = (a, b, m) => { n++; assert.deepStrictEqual(plain(a), plain(b), m || "eq"); };
 const ok = (v, m) => { n++; assert.ok(v, m); };
 const P = () => part.def.pure;
+
+test("memory caption distinguishes idle swap, no swap and missing measurements", () => {
+  const sub = (swap) => P().metSub({ id: "mem" }, { swap }, []);
+  eq(sub({ level: "ok", value: 0 }), "ovb.s.memSwap 0%");
+  eq(sub({ value: 0.2 }), "ovb.s.memSwap 0.2%");
+  eq(sub({ value: 0.5 }), "ovb.s.memSwap 0.5%");
+  eq(sub({ value: 83.7 }), "ovb.s.memSwap 84%");
+  eq(sub({ level: "na", why: "no_swap" }), "ovb.s.memNoSwap");
+  for (const s of [undefined, { why: "no_file" }, { value: null }, { value: -1 }, { value: 101 }]) eq(sub(s), "ovb.s.mem");
+});
 
 test("the part registers itself as «ovb» with the screens and the pure helpers", () => {
   eq(part.name, "ovb");
@@ -65,7 +76,16 @@ test("d30Of: the last 30 good days, unknown colours count as «no data»", () =>
   eq(r.list.length, 30);
   eq(r.cnt.green + r.cnt.yellow + r.cnt.red + r.cnt.grey, 30);
   eq([r.cnt.red, r.cnt.grey], [1, 1]);
-  eq(P().d30Of(null), { list: [], cnt: { green: 0, yellow: 0, red: 0, grey: 0 } });
+  eq(P().d30Of(null), { list: [], cnt: { green: 0, partial: 0, yellow: 0, red: 0, grey: 0 } });
+});
+
+test("Incomplete checks and short monitoring keep warnings, incidents and no data distinct", () => {
+  const days = ["green", "green", "yellow", "red", "grey", "green"].map((color, i) => ({
+    day: "2026-12-0" + (i + 1), color, partial: i === 0, checks: i ? [{ by: i === 5 ? "auto" : "panel", status: "partial" }] : []
+  }));
+  const r = P().d30Of(days);
+  eq(r.cnt, { green: 1, partial: 2, yellow: 1, red: 1, grey: 1 });
+  eq(days[1].color, "green");
 });
 
 test("trafficOf: sums in buckets of 10 min (day) or an hour (7 days) -> Mbit/s, totals in bytes, the peak and its time", () => {

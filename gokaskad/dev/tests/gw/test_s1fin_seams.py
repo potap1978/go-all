@@ -35,6 +35,7 @@ class CollectorSeamTest(ActWorld):
 
     def setUp(self):
         super().setUp()
+        self.addCleanup(collect.MEM.reset)
         p = mock.patch.object(collect, "_clock_synced", lambda runner: True)
         p.start()
         self.addCleanup(p.stop)
@@ -134,6 +135,7 @@ class EventStreamSeamTest(PanelCase):
 
     def setUp(self):
         super().setUp()
+        self.addCleanup(collect.MEM.reset)
         self.gateway()
 
     def drain(self, s, secs):
@@ -147,6 +149,11 @@ class EventStreamSeamTest(PanelCase):
         return kinds
 
     def test_the_name_comes_once_and_stays(self):
+        # A first enable starts with critical events only. Subscribe to country changes before opening the stream.
+        settings = self.ok("GET", "/api/notify")
+        self.assertIs(settings["push"]["exit_country_changed"], False)
+        saved = self.ok("PUT", "/api/notify", {"ver": settings["ver"], "push": {"exit_country_changed": True}})
+        self.assertIs(saved["push"]["exit_country_changed"], True)
         s = SseClient(self.port)
         self.addCleanup(s.close)
         s.until("live")

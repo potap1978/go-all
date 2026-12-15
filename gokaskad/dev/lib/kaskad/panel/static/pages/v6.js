@@ -28,6 +28,7 @@
   const K = window.KaskadPanel;
   if (!K) return;
   const { el, t, U } = K;
+  const readOnly = !!window.KaskadTelegram;
   const arr = (v) => (Array.isArray(v) ? v : []);
   const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
   const NET = ["wg", "awg1", "awg2", "awg3", "openvpn", "ocserv", "ikev2"];   // свой IPv6 устройств (v6net.KINDS)
@@ -261,11 +262,14 @@
     const vals = !d ? [el("span", { class: "kk-v6-st", text: S.err ? t("v6.loadFail") : t("c.loading") })]
       : s.st === "on" ? [el("span", { class: "kk-v6-st is-on", text: t("v6.on") }), el("span", { class: "kk-gw2__nv", text: d.prefix })]
         : [el("span", { class: "kk-v6-st" + (s.st === "broken" ? " is-bad" : ""), text: stText(s) })];
-    host.replaceChildren(el("span", { text: t("v6.title") }), el("span", {}, vals, U.btn(t("v6.btn"), "tertiary", () => open(), { find: "settings.gwV6" })));
+    const action = readOnly ? el("span", { class: "gx-hint", "data-find": "settings.gwV6", text: t("tg.v6Web") })
+      : U.btn(t("v6.btn"), "tertiary", () => open(), { find: "settings.gwV6" });
+    host.replaceChildren(el("span", { text: t("v6.title") }), el("span", {}, vals, action));
   }
 
   // окно «IPv6 для устройств» (кадр v2)
   function open() {
+    if (readOnly) return K.toast(t("tg.v6Web"), "", "info");
     const d = K.openDialog({ size: "1200px", icon: "globe", title: t("v6.title"), sub: t("c.loading"), blocks: [U.skel(3)] });
     d.box.classList.add("gx-dlg--pset");
     d.box.setAttribute("data-v6-dlg", "");                          // метка окна для снимков и детектора
@@ -503,12 +507,12 @@
     let tail = null, sw = null;
     if (r.mode === "net") {
       lines.push(kv(t("v6.ps.net6"), r.net6.join(", ") || "—", t("v6.ps.follow")));
-      sw = toggle(t("v6.ps.sw"), "", r.on, (v) => psFlip(sw, kind, v), false);
+      sw = toggle(t("v6.ps.sw"), readOnly ? t("tg.v6Web") : "", r.on, (v) => psFlip(sw, kind, v), readOnly);
     }
     if (r.mode === "gwoff") lines.push(el("div", { class: "kk-v6-netr__r" }, el("span", { class: "kk-v6-netr__k", text: t("v6.ps.net6") }),
-      el("span", { class: "kk-v6-off", text: t("v6.ps.gwOff") }), el("span", { class: "kk-v6-netr__s" }, U.btn(t("v6.ps.gwOn"), "link", () => open()))));
+      el("span", { class: "kk-v6-off", text: t("v6.ps.gwOff") }), el("span", { class: "kk-v6-netr__s" }, readOnly ? t("tg.v6Web") : U.btn(t("v6.ps.gwOn"), "link", () => open()))));
     if (r.mode === "broken") lines.push(el("div", { class: "kk-v6-netr__r" }, el("span", { class: "kk-v6-netr__k", text: t("v6.ps.net6") }),
-      el("span", { class: "kk-v6-off is-bad", text: stText(r.state) }), el("span", { class: "kk-v6-netr__s" }, U.btn(t("v6.btn"), "link", () => open()))));
+      el("span", { class: "kk-v6-off is-bad", text: stText(r.state) }), el("span", { class: "kk-v6-netr__s" }, readOnly ? t("tg.v6Web") : U.btn(t("v6.btn"), "link", () => open()))));
     if (r.mode === "mtu") tail = why("triangle-exclamation", whyText("mtu", { mtu: r.mtu }), true);
     if (r.mode === "ppp") tail = why("circle-info", whyText("ppp"));
     host.replaceChildren(...[el("div", { class: "gx-pblk__h" }, el("h3", { class: "gx-pblk__t", text: t("v6.ps.netT") }), el("span", { class: "gx-pblk__now", text: r.net4.join(", ") })),

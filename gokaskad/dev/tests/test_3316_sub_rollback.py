@@ -115,8 +115,8 @@ class RollbackTest(unittest.TestCase):
         self.assertEqual((got["validate"], got["validate2"]), ([], []))
         self.assertEqual(names(got["sub0"]), ["goKaskad K-3 · AmneziaWG 2.0 · Телефон", "goKaskad K-3 · WireGuard · Телефон",
                                               "goKaskad K-3 · WireGuard · Ноутбук"])
-        # the user's own recipe [wg, (vless of «a2» — a later version: skipped), awg2]; the device's own — not acting
-        self.assertEqual(names(got["sub1"]), ["goKaskad K-3 · WireGuard · Телефон", "goKaskad K-3 · AmneziaWG 2.0 · Телефон",
+        # Сн7 (V=2): device's own recipe [awg2] now acts for Телефон; Ноутбук inherits user's [wg, (a2 skipped), awg2]
+        self.assertEqual(names(got["sub1"]), ["goKaskad K-3 · AmneziaWG 2.0 · Телефон",
                                               "goKaskad K-3 · WireGuard · Ноутбук"])
         self.assertEqual(got["sub2"], got["sub1"])
         self.assertEqual(got["kept"], DOC)

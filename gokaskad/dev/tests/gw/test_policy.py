@@ -299,18 +299,18 @@ class ValidateTest(unittest.TestCase):
         self.assertErr(d, "ep.err.min_fails")
 
     def test_holds_compared_by_p_nom(self):
-        d = doc(exits=(E1,))                                   # one AWG exit at 10 s: P_nom = max(3P, 30) = 30
+        d = doc(exits=(E1,))                                   # TCP is independent of the route probe's cadence
         r = P._rule("r-x", [{"metric": "rtt", "op": ">", "value": 300, "unit": "ms"}], "degraded",
                     [{"metric": "rtt", "op": "<", "value": 200, "unit": "ms"}], 1, 1)
-        r["when"]["hold"] = {"samples": 3}                     # 90 s
-        r["back"]["hold"] = {"minutes": 1}                     # 60 s < 90 s
+        r["when"]["hold"] = {"samples": 3}                     # 180 s
+        r["back"]["hold"] = {"minutes": 1}                     # 60 s < 180 s
         d["groups"][0]["rules"] = [r]
         self.assertErr(d, "ep.err.back_hold")
-        r["back"]["hold"] = {"minutes": 1.5}                   # 90 s — the same
+        r["back"]["hold"] = {"minutes": 3}                     # 180 s — the same
         self.assertEqual(P.validate(d, POOL)[0], [])
-        self.assertEqual(P.p_nom(d, d["groups"][0], r, POOL), 30)
+        self.assertEqual(P.p_nom(d, d["groups"][0], r, POOL), 60)
         d2 = doc(exits=(E2,))                                  # xray: the observatory's 10 s
-        self.assertEqual(P.p_nom(d2, d2["groups"][0], r, POOL), 10)
+        self.assertEqual(P.p_nom(d2, d2["groups"][0], r, POOL), 60)
         self.assertEqual(P.hold_s({"samples": 4}, 30), 120)
         self.assertEqual(P.hold_s({"minutes": 2}, 30), 120)
 

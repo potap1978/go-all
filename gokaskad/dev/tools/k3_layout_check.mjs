@@ -174,7 +174,7 @@ const FONT = ["s", "l"].includes(process.env.K3_FONT) ? process.env.K3_FONT : ""
 // раскрытая видом [give] или focus=…, давала чужие находки m:people-* 360 EN и people&ps=pend — в зависимости от того,
 // какие виды шли раньше в той же части)
 const FONT_LS = (FONT ? `localStorage.setItem("kaskad-font", "${FONT}"); ` : `localStorage.removeItem("kaskad-font"); `) + `sessionStorage.removeItem("kaskad-people-open"); `;
-const PAGES = (process.env.K3_PAGES || "overview,overview?tab=health,overview?tab=events,overview?tab=now,overview?tab=history,overview?tab=schedule,forwards,inbounds,people,people?show=on,people?focus=d-3c3c0003&open=settings,people?focus=d-f5a6b7c8&open=settings,people?tab=pgroups,people?tab=pgroups&focus=ug-5a6b7c,people?tab=templates,people?tab=templates&focus=t-4d5e6f,exits,exits?tab=keys,exits?tab=default,exits?tab=groups,exits?tab=groups&open=rule,exits?tab=ru,exits?focus=e-41a19b9cbe&open=exit,rules,rules?tab=block,rules?tab=lists,rules?tab=trace,scheme,settings,settings?tab=health,settings?tab=gateway,settings?tab=addresses,settings?tab=bot,settings?tab=site,settings?tab=notify").split(",");   // K3_PAGES — только эти разделы
+const PAGES = (process.env.K3_PAGES || "overview,overview?tab=health,overview?tab=events,overview?tab=now,overview?tab=history,overview?tab=schedule,forwards,inbounds,people,people?show=on,people?focus=d-3c3c0003&open=settings,people?focus=d-f5a6b7c8&open=settings,people?tab=pgroups,people?tab=pgroups&focus=ug-5a6b7c,people?tab=templates,people?tab=templates&focus=t-4d5e6f,exits,exits?tab=keys,exits?tab=default,exits?tab=groups,exits?tab=groups&open=rule,exits?tab=ru,exits?tab=partners,exits?focus=e-41a19b9cbe&open=exit,rules,rules?tab=block,rules?tab=lists,rules?tab=trace,scheme,settings,settings?tab=health,settings?tab=gateway,settings?tab=addresses,settings?tab=bot,settings?tab=site,settings?tab=notify").split(",");   // K3_PAGES — только эти разделы
 // 3.3.7.16 АБ (натяжка r2): «people?focus=d-f5a6b7c8&open=settings» — лист устройства с путём из шаблона «Дом» (О1);
 // варианты «Пользователей»: [sub] — окно «Подписка: Мама» (С1: рецепт и «Как увидит приложение»), [give] — вкладка
 // «Подписка» окна «Как подключить…» (С4). Открываются через KaskadPanel (как их зовут часть и окно), на каждой ширине —
@@ -1046,9 +1046,24 @@ for (const lang of LANGS) for (const theme of THEMES) for (const qs of QS) for (
   if (!mine()) continue;
   await view(WIDTHS[WIDTHS.length - 1]);
   await cdp("Page.navigate", { url: `${BASE}?mock=1&lang=${lang}${qs ? "&" + qs : ""}#${page}` }); await sleep(300);
+  // A pending navigation can still show the previous page when Chrome is busy.
+  // Reload only after the group or template fixture has actually been committed.
+  const levelPage = page === "people?tab=pgroups" || page === "people?tab=templates";
+  if (levelPage) {
+    const expected = "#" + page;
+    const search = "?mock=1&lang=" + lang + (qs ? "&" + qs : "");
+    if (!await until(`location.search === ${JSON.stringify(search)} && location.hash === ${JSON.stringify(expected)} && document.readyState === "complete"`, 8000))
+      throw new Error("Navigation did not complete: " + page);
+  }
   // раскрытые карточки «Протоколов» панель помнит (UI-3) — каждый вид начинается со свёрнутых
   await js(`${FONT_LS}localStorage.setItem("kaskad-appearance-v1", JSON.stringify({ v: 3, theme: "${theme}" })); localStorage.removeItem("kaskad-ib-open"); true`);
   await cdp("Page.reload"); await sleep(600);
+  if (levelPage) {
+    const cell = page.endsWith("templates") ? "[data-tpl]" : "[data-ug]";
+    const selector = 'section[data-page="people"]:not([hidden]) ' + cell;
+    if (!await until(`!!document.querySelector(${JSON.stringify(selector)}) && document.fonts.status === "loaded"`, 8000))
+      throw new Error("Missing group/template fixture: " + page);
+  }
   if (qs === UX && page === "settings?tab=bot") { await sleep(300); await js(`document.querySelectorAll('.ux-fold:not(.is-open) .ux-fold__head').forEach((b) => b.click()); true`); }
   const ws = qs === UX && !WIDTHS.includes(NARROW) ? [NARROW, ...WIDTHS] : qs === SCENE && !WIDTHS.includes(SCENE_W) ? [...WIDTHS, SCENE_W] : WIDTHS;
   // ключ агента: шаг 1 и на вкладке Windows («PowerShell · Windows 10 и 11» длиннее подписи macOS)
@@ -1128,6 +1143,16 @@ for (const lang of LANGS) for (const theme of THEMES) for (const qs of QS) for (
       const miss = await js(AB_OPEN(os));
       if (miss) { bad++; console.log(`FAIL ${page} [${os}] ${w} ${theme} ${lang}: view | ${miss}`); }
       await sleep(300);
+    }
+    if (page === "exits?tab=partners" && !qs && !os) {
+      await until("document.querySelectorAll('.hp-card').length === 3", 3000);
+      const ok = await js(`(() => {
+        const hosts = Array.from(document.querySelectorAll(".hp-card"));
+        return hosts.map(h => h.dataset.partner).join() === "adminvps,cloudvps,aeza" &&
+          hosts.map(h => h.querySelectorAll(".hp-ips span").length).join() === "1,1,2" &&
+          hosts.every(h => h.querySelector(".hp-reg[rel~=noreferrer]") && h.scrollWidth <= h.clientWidth + 1);
+      })()`);
+      if (!ok) { bad++; console.log(`FAIL ${page} ${w} ${theme} ${lang} | hosting partners`); }
     }
     // UI-A2 (HANDOFF r3: часть — в один экран 1440×900, содержимое ≤ 900 − 12 − 64 − 20 − 24 = 780): список групп мока
     if (page === "exits?tab=groups" && !qs && !os && w === 1440) {
@@ -1241,7 +1266,20 @@ for (const lang of LANGS) for (const theme of THEMES) for (const qs of QS) for (
 // Телефон 3.3.6 (макеты «Kaskad Mobile» М1–М15): виды, которых нет среди разделов, — «Ещё», детали во весь экран, листы
 // снизу («Поделиться», «⋯», устройство, подписка), форма во весь экран, части «Настроек», вход. Ширины телефона из набора
 // (< 700) и 360; нажатие — первая строка списка (id мока не нужны). K3_PAGES — только разделы с этими именами.
-const MCLICK = (sel, then) => `(async () => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return 'нет ' + ${JSON.stringify(sel)}; b.click(); ${then ? `await new Promise((r) => setTimeout(r, 900)); const c = document.querySelector(${JSON.stringify(then)}); if (!c) return 'нет ' + ${JSON.stringify(then)}; c.click();` : ""} return ''; })()`;
+const MCLICK = (sel, then) => `(async () => {
+  // Отдельные вкладки (например, адреса) монтируются после общей оболочки.
+  for (const selector of ${JSON.stringify(then ? [sel, then] : [sel])}) {
+    let b;
+    for (let n = 0; n < 40; n++) {
+      b = document.querySelector(selector);
+      if (b) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    if (!b) return 'нет ' + selector;
+    b.click();
+  }
+  return '';
+})()`;
 const MVIEWS = [
   // «Люди» (UI-B 23.10, эталон Т1–Т4): строка — лист человека с линией; «График» — лист графика; устройство — лист
   // устройства (из листа человека с устройствами); «⋯» строки — меню
@@ -1547,9 +1585,10 @@ const EGCOLS = `(() => { const out = [], hxAll = {}, L = (e) => { if (!e || !e.g
         if (!nd) out.push(['egcols', '.ko-node', wr + ': нет ячейки «Нода»']);
         // поле «Уровень» у строки убрано (в другой уровень — «⋯» и ручка): select в строке — только не он
         if ([...r.querySelectorAll('select')].some((x) => L(x))) out.push(['egcols', '.kk-eg-exit select', wr + ': у строки поле выбора (поле «Уровень» убрано)']);
-        // без дыр (владелец 13.11; 14.11 — потолок «выход и нода — 24rem» снят, колонки — по тексту, koFit): колонка «Выход»
-        // не шире самого длинного имени таблицы (типа под ним, подписи шапки), «Нода» — самой широкой ячейки; от устройств
-        // до «⋯» — колонка устройств (6rem). Ширина текста — Range: перенесённое имя — во всю колонку, срезанное — шире её
+        // 3.4. Ширина «Выхода» по тексту, «Нода» получает остаток до правого края.
+        // Строки по-прежнему обязаны совпадать с шапкой и друг с другом.
+        const rr = L(r), br = L(blk);
+        if (rr && br && Math.abs(br.right - rr.right) > 1.5) out.push(['egcols', '.kk-eg-exit', wr + ': строка не до правого края блока']);
         if (n && nd) colw.name = Math.max(colw.name || 0, nd.left - n.left - 8);
         if (nd && b) colw.node = Math.max(colw.node || 0, b.left - nd.left - 8);
         const dirty = r.classList.contains('is-dirty');   // точка правки (b::before, 6 + 6 px) — в Range не входит
@@ -1582,7 +1621,8 @@ const EGCOLS = `(() => { const out = [], hxAll = {}, L = (e) => { if (!e || !e.g
       // имя выхода и нода — целиком с 1280 (размер текста «обычный»): «Хельсинки · IPv4», «2001:db8:9::3» (13.11)
       if (innerWidth >= 1280 && document.documentElement.dataset.fs === 'm') t.querySelectorAll('.kk-eg-exit__n > b, .kk-eg-exit > .ko-node').forEach((b) => { if (L(b) && !b.children.length && (b.scrollWidth > b.clientWidth + 0.5 || b.scrollHeight > b.clientHeight + 0.5)) out.push(['egcols', b.className.indexOf('ko-node') >= 0 ? '.ko-node' : '.kk-eg-exit__n > b', w + ': «' + b.textContent + '» срезано: ' + b.scrollWidth + '×' + b.scrollHeight + ' px при ' + b.clientWidth + '×' + b.clientHeight]); });
     });
-    for (const k of ['name', 'node']) if (colw[k] > txw[k] + 3) out.push(['egcols', k === 'name' ? '.kk-eg-exit__n' : '.ko-node', 'колонка «' + (k === 'name' ? 'Выход' : 'Нода') + '» ' + Math.round(colw[k]) + ' px при самом длинном тексте ' + Math.round(txw[k]) + ' (дыра)']);
+    if (colw.name > txw.name + 3) out.push(['egcols', '.kk-eg-exit__n', 'лишний зазор у имени выхода ' + Math.round(colw.name - txw.name) + ' px']);
+    if (innerWidth >= 1280 && colw.node + 2 < txw.node) out.push(['egcols', '.ko-node', 'текст шире колонки на ' + Math.round(txw.node - colw.node) + ' px']);
     for (const k of Object.keys(col)) { const xs = col[k], x0 = xs[0][0], bad = xs.find((x) => Math.abs(x[0] - x0) > 1);
       if (bad) out.push(['egcols', k, (k === 'headh' ? 'высота заголовков групп разная: ' : 'колонка «' + k + '» не на одном x: ') + xs[0][1] + ' — ' + x0 + ', ' + bad[1] + ' — ' + bad[0]]); }
     for (const k of ['hx', 'grip', 'name']) if (col[k]) (hxAll[k] = hxAll[k] || []).push(col[k][0]);

@@ -157,7 +157,10 @@ class CssTest(unittest.TestCase):
     def test_every_place_draws_the_quiet_zone_the_limit_counts(self):
         """R-333-qr (repeat, Д): /p/ drew a quiet zone of 2 modules, the limit counted 4. Now give.js hands
         KaskadQRSlides.FIT.quiet to drawQr and the panel, the wizard and /p/ draw that very zone."""
-        self.assertIn("o.drawQr(key.qr, i2, k && k.FIT ? k.FIT.quiet : 2)", read("give.js"))
+        give = read("give.js")
+        self.assertIn("quiet = k && k.FIT ? k.FIT.quiet : 2;", give)
+        self.assertIn("g.KaskadQR.svg(g.KaskadQR.encode(String(key.qr.body[i2])), '', quiet)", give)
+        self.assertIn("o.drawQr(key.qr, i2, quiet)", give)
         self.assertIn("drawQr: (item, i, q) => giveQr(arr(item.body)[i], q),", read("app.js"))
         self.assertIn("drawQr: (it, i, q) => qr(arr(it.body)[i], q),", read("setup/setup.js"))
         self.assertIn("Q.svg(Q.encode(String(text || \"\")), \"\", quiet)", read("setup/setup.js"))

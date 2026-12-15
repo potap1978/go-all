@@ -105,6 +105,11 @@ window.KASKAD_GIVE_I18N = {
   term: 'Терминал {os}',
   vlessLink: 'Ссылка vless://',
   fileSub: 'для веб-интерфейса роутера',
+  ruBypass: 'Обход РФ локально на MikroTik (список подсетей в .rsc)',
+  addrInKey: 'Адрес в ключе',
+  addrAuto: 'Авто',
+  addrDomain: 'Домен',
+  addrIp: 'IP',
 
   workT: '{os} не умеет {proto} штатно.',
   workHow: 'Можно обходным путём —',

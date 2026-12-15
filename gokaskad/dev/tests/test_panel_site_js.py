@@ -63,7 +63,7 @@ def scope():
     parts = [jsparts.const(js, n) for n in ("DASH", "known", "isObj", "arr", "num", "toDate", "API_TIMEOUT_MS",
                                             "APPLY_TIMEOUT_MS", "LONG_TIMEOUT_MS", "CERT_TIMEOUT_MS", "DNS_TIMEOUT_MS",
                                             "SITE_TIMEOUT_MS", "SITE_DEPLOY_TIMEOUT_MS", "SITE_CHECK_TIMEOUT_MS",
-                                            "TIMEOUT_BY_ROUTE", "panelBase", "BASE", "apiUrl", "qs",
+                                            "HOSTING_TIMEOUT_MS", "TIMEOUT_BY_ROUTE", "panelBase", "BASE", "apiUrl", "qs",
                                             "SITE_KIND", "SITE_DNS", "SITE_WHY", "SITE_FIX", "SITE_MASK_WHY",
                                             "SITE_CHECK", "SITE_CHECK_ITEMS", "SITE_RANDOM", "SITE_TPL_WHY",
                                             "SITE_STUB", "siteCheckWarnings", "RENEW_DAYS", "siteLe",
@@ -532,7 +532,7 @@ console.log(JSON.stringify([q({ category: "", query: "  ", page: 1 }), q({ categ
         self.assertEqual(queries[0], "/api/site/templates?page=1")                 # пустое не отправляется
         got = {"cats": self.answer("GET", "/api/site/categories")}
         for i, q in enumerate(queries):
-            got["q%d" % i] = self.answer("GET", q)
+            got["q%d" % i] = self.answer("GET", q + "&live=0")
         got["tplfail"] = None
         self.deployed = {"ok": False, "id": "gh_good", "reason": "no_index", "text": "В шаблоне «gh_good» нет index.html",
                          "errors": [], "warnings": [], "root": "/var/www/kaskad-site"}
@@ -549,7 +549,7 @@ for (const k of Object.keys(DATA)) {
 }
 console.log(JSON.stringify(out));
 """, got)
-        self.assertEqual((doc["nokey"]["status"], doc["nokey"]["why"]), (500, "key"))
+        self.assertEqual((doc["nokey"]["status"], doc["nokey"]["why"]), (409, "key"))
         self.assertIn("ключ", doc["nokey"]["message"])
         self.assertEqual(doc["bad"]["why"], "key")
         self.assertEqual(doc["net"]["why"], "net")
@@ -581,9 +581,9 @@ console.log(JSON.stringify(out));
         H.mark("gh_good", "alive")                                  # the deployment knows it
         with mock.patch.object(H, "repo_state", side_effect=lambda runner, url, timeout=8: repo.get(url, "ok")), \
                 mock.patch.object(H, "_open", web):
-            got = {"first": self.answer("GET", "/api/site/templates?category=business")}
+            got = {"first": self.answer("GET", "/api/site/templates?category=business&live=0")}
             got["check"] = self.answer("POST", "/api/site/templates/check", {"ids": ["gh_dist", "gh_cafe", "gh_home", "nope"]})
-            got["again"] = self.answer("GET", "/api/site/templates?category=business")
+            got["again"] = self.answer("GET", "/api/site/templates?category=business&live=0")
             nocsrf = self.call("POST", "/api/site/templates/check", {"ids": ["gh_good"]}, csrf=False)
             many = self.call("POST", "/api/site/templates/check", {"ids": ["gh_good"] * 26})
             bad = self.call("POST", "/api/site/templates/check", {"ids": "gh_good"})

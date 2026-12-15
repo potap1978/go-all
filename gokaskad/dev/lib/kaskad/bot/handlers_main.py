@@ -16,12 +16,21 @@ def main_text(app):
 
 
 def main_menu(ctx):
+    from .handlers_ai import _mini_button, _ctx_lang
     ctx.clear_state()
     text = main_text(ctx.app)
+    button = _mini_button(ctx, _ctx_lang(ctx))
     if ctx.app.cfg.menu_style == "reply":
-        ctx.send(text, reply_keyboard(menus.reply_rows()))
+        markup = reply_keyboard(menus.reply_rows())
+        if button:
+            # A reply-keyboard Web App does not receive signed initData.
+            markup["keyboard"].insert(0, [{"text": "/web"}])
+        ctx.send(text, markup)
     else:
-        ctx.reply(text, inline(menus.main_inline()))
+        markup = inline(menus.main_inline())
+        if button:
+            markup["inline_keyboard"].insert(0, [button])
+        ctx.reply(text, markup)
 
 
 def _style(ctx, style):
@@ -155,3 +164,9 @@ def cb_lang_set(ctx, data):
 @reply_key("bot.menu.btn_lang")
 def rp_lang(ctx, text):
     lang_screen(ctx)
+
+
+@callback("lim_ext30:", prefix=True)
+def cb_lim_ext30(ctx, data):
+    from . import monitor
+    return monitor.handle_lim_ext30_callback(ctx, data)

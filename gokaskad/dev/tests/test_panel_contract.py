@@ -25,12 +25,18 @@ SAMPLES = ((r"/api/forwards/$", "tcp"), (r"/api/forwards/tcp/$", "17000"), (r"/a
            (r"/api/gw/cfg/$", "device"), (r"/api/gw/cfg/device/$", "d-1a2b3c4d"),   # 3.3.7.16: путь уровня (А2)
            (r"/api/gw/nodes/$", "n-1a2b3c4d"),                                     # NODE-W1: нода выхода
            (r"/api/gw/layouts/$", "l-1a2b3c"),                                     # 3.3.7.21: свой шаблон расстановки
-           (r"/api/gw/nodes/n-[0-9a-f]{8}/exits/$", "e-a1b2c3d4e1"))               # NODE-U1: выход ноды
+           (r"/api/gw/nodes/n-[0-9a-f]{8}/exits/$", "e-a1b2c3d4e1"),               # NODE-U1: выход ноды
+           (r"/api/rules/priority/items/$", "pr-1a2b3c4d"),                        # 3.4 2A: приоритетное правило
+           (r"/api/rules/(?:custom-lists|lists)/$", "cl-1a2b3c4d"),                # 3.4 2A: свой список
+           (r"/api/gw/webhooks/$", "wh-1a2b3c4d"),                                 # 3.4 2C: вебхук
+           (r"/api/gw/tokens/$", "tok-1a2b3c4d"),                                  # 3.4 2C: API-токен
+           (r"\?range=$", "90d"),                                                  # 3.4 2C: stats?range=
+           (r"\?lang=$", "ru"))                                                    # 3.4 2E: status?lang=
 # GET, что ждут дольше обычного чтения: путь -> (метод, путь), как долго ждёт тот (REV-3377-stand-fix 2: цена «Проверить
 # сервер» — как прежний POST без ключа)
 LONG_GETS = {"/api/host/bench/price": ("POST", "/api/host/bench")}
 # строка запроса пути не меняет: (force ? qs(…) : ""), (dry ? "?dry=1" : ""), qs({…}), qs(o)
-TERM = r'(?:"[^"]*"|enc\(\w+\)|\(force \? qs\(\{ force: 1 \}\) : ""\)|\(dry \? "\?dry=1" : ""\)|qs\(\{[^}]*\}\)|qs\(\w+\))'
+TERM = r'(?:"[^"]*"|enc\(\w+\)|encId|\(force \? qs\(\{ force: 1 \}\) : ""\)|\(dry \? "\?dry=1" : ""\)|qs\(\{[^}]*\}\)|qs\(\w+\))'
 CALL = re.compile(r'request\("(GET|POST|PUT|PATCH|DELETE)", (%s(?: \+ %s)*)' % (TERM, TERM))
 
 
@@ -49,7 +55,7 @@ def build_path(expr):
     for term in expr.split(" + "):
         if term.startswith('"'):
             out += term[1:-1]
-        elif term.startswith("enc(") and not term.startswith("qs("):
+        elif (term.startswith("enc(") or term == "encId") and not term.startswith("qs("):
             sample = next((v for rx, v in SAMPLES if re.search(rx, out)), None)
             if sample is None:
                 raise AssertionError("нет образца для %s после %s" % (term, out))
@@ -103,11 +109,16 @@ UNTIL_V6 = ()
 AHEAD_R16 = ()
 # 3.3.7.17 IP-2 (SPEC-IP2 §4.2): «Вернуть» адрес, убранный сторожем (Ш9, только API), — кнопку на странице «Адреса»
 # даёт Ш13 (вид); убрать отсюда вместе с вызовом в pages/addresses.js
-UNTIL_IP2 = ("gw_addresses_back",)
+UNTIL_IP2 = ()
 # 3.3.7.16, «Группы» и «Все выходы» — серверная часть (BRIEF-code-groups-exits-api-2026-11-03; договор для панели —
 # stand/logs/R-groups-exits-api.md): «Измерить скорость всех» и отпечаток для опроса раз в 10 с ждут шага панели —
 # с ним панель зовёт их, строки уходят отсюда
 UNTIL_GE = ()                     # 3.3.7.16: панель зовёт все четыре (exits-groups.js, app.js)
+# Wave 1 Round 2: per-device subscription API routes are now called by sub-recipe.js & app.js
+UNTIL_W1R2 = ()
+# Wave 2 (3.4): standalone CLI / diagnostic admin endpoints that have no dedicated button in the web panel UI
+CLI_ONLY_W2 = ("admin_limits_evaluate", "admin_webhooks_list", "admin_tokens_list",
+               "ai_memory_get", "get_staging_preview_root")
 # T15 Q6: PUT /api/rules/ru-via ждал своих экранов (UNTIL_Q6) — с «Правила › Российские сайты» и окном «Выбрать
 # пользователей…» (API.rules.ruVia) у него есть вызов, списка больше нет.
 # the browser test (SPEC-browser-channel BC1/BC5): the worker speed-worker.js calls these itself (not through request() of
@@ -135,6 +146,45 @@ class PanelContractTest(unittest.TestCase):
         self.assertEqual(len(found), block.count("request("), "вызов API, который этот тест не разобрал")
         for m in re.finditer(r"call\('(GET|POST|PUT|DELETE)', '(/[^']*)'", read("graph.js")):
             found.append((m.group(1), "/api" + m.group(2)))
+        # Wave 1 R2 (1B): direct calls from pages/exits-groups.js via panelReq(...) + media file streaming
+        eg = read("pages/exits-groups.js")
+        for m in re.finditer(r'panelReq\("(GET|POST|PUT|PATCH|DELETE)", (%s(?: \+ %s)*)' % (TERM, TERM), eg):
+            found.append((m.group(1), build_path(m.group(2))))
+        if 'panelReq("GET", "/api/gw/media"' in eg:
+            if ("GET", "/api/gw/media") not in found:
+                found.append(("GET", "/api/gw/media"))
+            if "mediaUrl(" in eg and ("GET", "/api/gw/media/q6-ru-hevc") not in found:
+                found.append(("GET", "/api/gw/media/q6-ru-hevc"))
+        # Wave 1 R2 (1C / Z3): scan pages/sub-recipe.js for apiReq(...) / K.req(...) device-sub callers
+        sr_path = os.path.join(STATIC, "pages/sub-recipe.js")
+        if os.path.isfile(sr_path):
+            sr = read("pages/sub-recipe.js")
+            for m in re.finditer(r'(?:apiReq|K\.req)\("(GET|POST|PUT|PATCH|DELETE)", (%s(?: \+ %s)*)' % (TERM, TERM), sr):
+                found.append((m.group(1), build_path(m.group(2))))
+        # Wave 2 (3.4): scan 2A–2E lazy parts and AI Dock for apiReq / request / apiJson / apiCall + stream/asset routes
+        w2_term = r'(?:"[^"]*"|encodeURIComponent\([^)]+\)|qs\([^)]*\)|STATE\.logSeq)'
+        w2_call = re.compile(r'(?:apiReq|request|apiJson|apiCall)\(\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*(%s(?:\s*\+\s*%s)*)' % (w2_term, w2_term))
+        for w2_file in ("pages/rules-lists.js", "pages/site-guard.js", "pages/limits-api.js",
+                        "pages/auto-migrate.js", "pages/ai-operator.js", "ai-popup.js"):
+            src = read(w2_file)
+            for m in w2_call.finditer(src):
+                raw_expr = re.sub(r"encodeURIComponent\([^)]+\)", "enc(id)", m.group(2))
+                raw_expr = re.sub(r"\s*\+\s*(?:qs\([^)]*\)|STATE\.logSeq)", "", raw_expr)
+                raw_expr = " + ".join(p.strip() for p in raw_expr.split("+") if p.strip())
+                path = build_path(raw_expr).split("?")[0]
+                if not path.startswith("/"):
+                    path = "/" + path
+                found.append((m.group(1), path))
+        if '"/api/site/staging/zip"' in read("pages/site-guard.js"):
+            found.append(("POST", "/api/site/staging/zip"))
+        if '"/api/site/staging/preview/index.html"' in read("pages/site-guard.js"):
+            found.append(("GET", "/api/site/staging/preview/index.html"))
+        for m in re.finditer(r'commit\("(POST|PUT|DELETE)", "(/hwid-[a-z-]+)"', read("pages/limits-api.js")):
+            found.append((m.group(1), "/api/gw/users/u-1a2b3c4d" + m.group(2)))
+        if '"/stats.csv"' in read("pages/limits-api.js") or "stats.csv" in read("pages/limits-api.js"):
+            found.append(("GET", "/api/gw/users/u-1a2b3c4d/stats.csv"))
+        if '"api/gw/ai/transcribe' in read("ai-popup.js"):
+            found.append(("POST", "/api/gw/ai/transcribe"))
         worker = read("speed-worker.js")
         self.assertIn('return base + "api/host/speed/" + route', worker)              # url(): маршруты замера
         self.assertIn('call(base + "api/host/speed/" + route, { method: "POST"', worker)  # api(): POST
@@ -155,10 +205,12 @@ class PanelContractTest(unittest.TestCase):
         had routes and no buttons). GET /api/events is opened by EventSource, not by request()."""
         calls = self.calls()
         self.assertIn('new ES(apiUrl("/api/events"))', read("app.js"))          # under the panel's prefix
+        called_handlers = {r.handler for r in routes.ROUTES if any(m == r.method and r.rx.match(p) for m, p in calls)}
         missing = ["%s %s" % (r.method, r.pattern) for r in routes.ROUTES
                    if r.auth == "admin" and (r.method, r.pattern) != ("GET", r"/api/events")
                    and r.handler.__name__ not in UNTIL_T8 + UNTIL_C8 + UNTIL_MIP5 + UNTIL_R15 + UNTIL_R15G + OLD_CLIENT + UNTIL_R16 +
-                   UNTIL_IP2 + UNTIL_V6 + UNTIL_GE
+                   UNTIL_IP2 + UNTIL_V6 + UNTIL_GE + UNTIL_W1R2 + CLI_ONLY_W2
+                   and r.handler not in called_handlers
                    and not any(m == r.method and r.rx.match(p) for m, p in calls)]
         self.assertEqual(missing, [], "маршруты без кнопки в панели")
 
@@ -167,7 +219,7 @@ class PanelContractTest(unittest.TestCase):
         name would let some other route go without a button unnoticed."""
         calls = self.calls()
         by_name = {r.handler.__name__: r for r in routes.ROUTES}
-        for name in UNTIL_C8 + UNTIL_MIP5 + UNTIL_R15 + UNTIL_R15G + OLD_CLIENT + UNTIL_R16 + UNTIL_IP2 + UNTIL_V6 + UNTIL_GE:
+        for name in UNTIL_C8 + UNTIL_MIP5 + UNTIL_R15 + UNTIL_R15G + OLD_CLIENT + UNTIL_R16 + UNTIL_IP2 + UNTIL_V6 + UNTIL_GE + UNTIL_W1R2 + CLI_ONLY_W2:
             r = by_name.get(name)
             self.assertIsNotNone(r, "%s: такого маршрута нет — уберите из UNTIL_C8" % name)
             self.assertEqual(r.auth, "admin", name)

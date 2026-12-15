@@ -116,7 +116,9 @@ class NoOrphanKeysTest(unittest.TestCase):
     # «gw exit-preview --tofu» says them now. A new orphan still fails.
     # П-1 REV-3315-fin: the words gw_addresses.state.* waited here until the screen «Адреса сервера» was built; the panel
     # says its own (adr.* of pages/addresses.js), the Python ones are gone — no known orphan now
-    KNOWN = ()
+    # 3.4: gw_sub.err.name is preserved in catalog/{ru,en}/gw_sub.json for the frozen 3.3.7.25 identifier contract
+    # (test_33726_name) after Wave 1 enabled custom subscription recipe row names.
+    KNOWN = ("gw_sub.err.name",)
 
     def test_every_python_catalog_key_is_called(self):
         self.assertEqual([k for k in self.orphans() if k not in self.KNOWN], [])

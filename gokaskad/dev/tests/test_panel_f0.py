@@ -64,7 +64,7 @@ def nav_scope(mock=True):
     # nav2 r1: фильтр «Людей» в адресе (PP_SHOW) и части разделов в поиске (N2, N2_ARG, n2Soon); констант RELnn с
     # номером будущего выпуска в 3.3.7.10 нет (серые пункты с номером ушли) — появится снова, добавить сюда
     parts += [jsparts.const(APP, n) for n in ("qs", "FOCUS_ID", "TRACE_REF", "PP_SHOW", "PP_GROUP", "SECTIONS", "SECTION_BY", "secOf", "isItem", "navOk",
-                                              "N2", "N2_ARG", "n2Soon")]
+                                              "N2", "N2_ARG", "n2Soon", "TELEGRAM", "stAccessible")]
     parts += [jsparts.function(APP, n) for n in ("navState", "sectionCatalog")]
     return "\n".join(parts)
 
@@ -242,7 +242,8 @@ console.log(JSON.stringify({ cat, back }));
             soon = [r for r in out["cat"] if r["kind"] == "soon"]
             self.assertTrue(soon)
             self.assertEqual([r["href"] for r in soon], [""] * len(soon))
-            self.assertIn("rules.soon.own", cat)                       # r3 п. 3: «Лимиты · этап 3» убран
+            self.assertIn("exits.soon.chain", cat)                      # 3.4: «Приоритет и свои списки» вышли из «Скоро»
+            self.assertIn("rules.part.rules-lists", cat)
             self.assertNotIn("people.soon.limits", cat)
             self.assertEqual(cat["people.part.on"]["href"], "#people?show=on")
 
@@ -290,8 +291,13 @@ console.log(JSON.stringify({ cat, back }));
         # 3.3.6: якорь — o.find у U.btn/sw/field/code/sec, findAt(id, узел) или dataset.find; у раздела телефона и компьютера бывает своя
         # разметка — тогда помечены обе (в DOM раздела — одна, проверка tools/k3_find_check.mjs). mark: false — действие
         # без одной кнопки (окно открывает адрес ?open=)
+        # modeRow builds data-find from its first argument for the two appearance switches.
+        mode_marks = set()
+        if '"data-find": "settings." + id' in jsparts.function(APP, "modeRow"):
+            mode_marks = {"settings." + key for key in re.findall(r'\bmodeRow\("(\w+)"', rest)}
         for rid, tail in recs:
             marks = len(re.findall(r'(?:dataset\.find = |"data-find": |find: |findAt\()"%s"' % re.escape(rid), rest + parts))
+            marks += int(rid in mode_marks)
             if "mark: false" in tail:
                 self.assertEqual(marks, 0, rid)
                 self.assertIn("open: ", tail, rid)
@@ -299,7 +305,7 @@ console.log(JSON.stringify({ cat, back }));
                 self.assertGreaterEqual(marks, 1, rid)
         # и наоборот: каждый якорь в коде — запись описи
         found = set(re.findall(r'(?:dataset\.find = |"data-find": |find: |findAt\()"([a-z]+\.[A-Za-z0-9_.-]+)"', rest))
-        self.assertEqual(sorted(found - set(ids)), [])
+        self.assertEqual(sorted((found | mode_marks) - set(ids)), [])
         css = read("styles.css")
         self.assertRegex(css, r"\[data-find\]\.is-flash \{ box-shadow: 0 0 0 3px var\(--accent\)")
         self.assertRegex(css, r"\[data-find\] \{ scroll-margin-top: 8px;")          # П-1: рамку не срезает край
@@ -362,7 +368,7 @@ class LazySectionTest(unittest.TestCase):
     merge, then pages/<id>.js that registers itself by K.page; a failure is a rejection and the next entry loads again."""
 
     def scope(self, lang):
-        parts = [jsparts.const(APP, n) for n in ("qs", "FOCUS_ID", "SECTIONS", "SECTION_BY", "secOf", "pageLoads", "DICT_OWNER")]
+        parts = [jsparts.const(APP, n) for n in ("qs", "FOCUS_ID", "SECTIONS", "SECTION_BY", "secOf", "pageLoads", "PART_NAMES", "DICT_OWNER")]
         parts += [jsparts.function(APP, n) for n in ("addDict", "page", "loadPage")]
         return window_with(lang, []) + """
 let MOCK = true;
@@ -604,13 +610,13 @@ class PageBehaviourTest(unittest.TestCase):
     outdated answer is dropped, F5 keeps the tab, ?focus=<record> finds and highlights its element (З-2, З-1, С-1, П-1)."""
 
     def scope(self, mock=True):
-        consts = ["cssEsc", "qs", "FOCUS_ID", "TRACE_REF", "SECTIONS", "SECTION_BY", "secOf", "isItem", "navOk", "pageLoads",
+        consts = ["cssEsc", "qs", "FOCUS_ID", "TRACE_REF", "SECTIONS", "SECTION_BY", "secOf", "isItem", "navOk", "pageLoads", "PART_NAMES",
                   "scripts", "reducedMotion", "pageView", "stDeskTab", "stHash", "pageDirty", "pageSave", "tabOfHash",
                   "KS", "SM"]                                          # «Режим стрима»: setPage прячет показанное (в node — null)
         parts = [jsparts.const(APP, n) for n in consts]
         # UI-5: части «Настроек» (stTabOf — функция: часть записи описи по ?focus=); набор частей — как в app.js
         parts.append("const ST_PARTS = { look: 1, access: 1, gateway: 1, bot: 1, site: 1, github: 1, notify: 1, backup: 1, about: 1 }, nf = { missing: false };")
-        parts.append(jsparts.const(APP, "stHas"))
+        parts.extend(jsparts.const(APP, n) for n in ("TELEGRAM", "ST_ROWS", "stRow", "stAccessible", "stHas"))
         parts.append(jsparts.function(APP, "stTabOf"))
         parts.append(jsparts.const(APP, "hashShown", keyword="let"))         # адрес на экране (вопрос при уходе, T8)
         self.assertEqual(jsparts.const(APP, "FLASH_MS"), "const FLASH_MS = 2000;")       # подсветка — 2 с (BACKLOG-3.3.6 п. 3)
@@ -620,7 +626,7 @@ class PageBehaviourTest(unittest.TestCase):
         parts.append(jsparts.const(APP, "navSeq", keyword="let"))
         parts += [jsparts.function(APP, n) for n in ("navState", "pageFromHash", "canonHash", "pageSection", "buildLazy", "namesWait", "buildPage",
                                                      "dropFocus", "focusFind", "flashNode", "scrollKeep", "settingsFocusUx", "setPage",
-                                                     "page", "loadPage", "loadScript")]
+                                                     "page", "loadPage", "loadScript", "finishSplash")]
         parts.append(hashchange_handler())
         return window_with("ru", []) + """
 let MOCK = %s;

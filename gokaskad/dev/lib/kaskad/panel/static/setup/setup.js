@@ -65,6 +65,7 @@
   const andList = (xs) => { try { return new Intl.ListFormat(LOCALE, { type: "conjunction" }).format(xs); } catch (e) { return xs.join(", "); } };
 
   // ── DOM без innerHTML ──────────────────────────────────────────────────────
+  let KEEP = null, MARKS = null;                       // STILL: marks of live nodes while a frame is built (draw)
   function h(tag, a, ...kids) {
     const el = document.createElement(tag);
     if (a) {
@@ -86,6 +87,7 @@
     for (const k of kids) {
       if (k === null || k === undefined || k === false) continue;
       if (Array.isArray(k)) add(el, k);
+      else if (KEEP && k instanceof Node && k.isConnected && !el.isConnected) el.append(keepMark(k));   // STILL: see draw()
       else el.append(k instanceof Node ? k : document.createTextNode(String(k)));
     }
     return el;
@@ -270,8 +272,14 @@
     render();
     try {
       const r = await api("stage", { kind, action });
-      if (r.status === 200) { S.rail = r.body.rail; if (S.st) S.st.rail = r.body.rail; enter(cur()); }
-      else if (r.status === 409) toast(r.body.error || t("rail.aheadLocked"));
+      if (r.status === 200) {
+        S.rail = r.body.rail;
+        if (S.st) S.st.rail = r.body.rail;
+        const stages = arr(r.body.rail && r.body.rail.stages);
+        const last = stages.length ? stages[stages.length - 1].kind : "done";
+        if ((action === "done" || action === "skip") && kind !== last && r.body.current === kind) toast(t("sys.error"));
+        enter(cur());
+      } else if (r.status === 409) toast(r.body.error || t("rail.aheadLocked"));
       await loadState();
     } catch (e) { /* экран системы уже показан */ }
     finally { delete S.busy.stage; render(); }
@@ -450,6 +458,7 @@
     try { sel = [a.selectionStart, a.selectionEnd]; } catch (e) { sel = null; }
     return k ? { k, sel } : { gk, sel };
   }
+  const esc = (v) => (window.CSS && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, "\\$&"));
   function restore(f) {
     if (!f) return;
     if (f.node) {
@@ -459,11 +468,121 @@
       if (f.sel && typeof n.setSelectionRange === "function") { try { n.setSelectionRange(f.sel[0], f.sel[1]); } catch (e) { /* не текстовое поле */ } }
       return;
     }
-    const esc = (v) => (window.CSS && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, "\\$&"));
     const el = document.querySelector(f.gk ? '.qs-give [data-gk="' + esc(f.gk) + '"]' : '[data-k="' + esc(f.k) + '"]');
     if (!el || el === document.activeElement) return;
     try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
     if (f.sel && f.sel[0] !== null && typeof el.setSelectionRange === "function") { try { el.setSelectionRange(f.sel[0], f.sel[1]); } catch (e) { /* не текстовое поле */ } }
+  }
+  // STILL (draw): while a frame is built (KEEP), a live node it reuses gets a mark (a comment) in its place; MARKS — the
+  // marks of the frame being put on screen. sameKids: new nodes show the same, node by node — tag, attributes
+  // (data-hl-active is put after the frame, applyHl) and texts (not of [data-since]: the clock of the page keeps it) as
+  // the node on screen shows them, or as the last frame built them there (SHADOW, a snap per part: what changed on
+  // screen came from elsewhere — an extension tags a field, a drop zone lit by a drag); the value a field was built
+  // with (_kv: a field on screen keeps what a person typed only while the state wants the same value it was built
+  // with — so handlers of the kept frame saw the same state; the state took the typed text changed — «Пробросы» keep
+  // digits only — the field shows what the state took, in place); a mark — that very live node
+  function keepMark(n) { const m = document.createComment("keep"); KEEP.set(m, n); return m; }
+  const keepTop = (n) => (KEEP && n instanceof Node && n.isConnected ? keepMark(n) : n);
+  const FORM = { INPUT: 1, TEXTAREA: 1, SELECT: 1 };
+  const HL = "data-hl-active";
+  const valOf = (n) => (n.type === "checkbox" || n.type === "radio" ? n.checked : n.value);
+  const SHADOW = new WeakMap();                         // part → snaps of the last frame built there
+  let PEND = [];                                        // fields of a kept part: [field, the value the state wants]
+  function snap(n) {                                    // what a frame built: tags, attributes, texts (a copy of the nodes
+    if (n.nodeType !== 1) return { t: n.nodeType, n: n.nodeName, d: n.nodeValue };   // would load an img or a video)
+    const a = new Map();
+    for (const x of n.attributes) if (x.name !== HL) a.set(x.name, x.value);
+    return { t: 1, n: n.nodeName, a, k: Array.from(n.childNodes, snap) };
+  }
+  function looks(a, b) {                                // the node on screen itself (not its children) shows the same
+    if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return false;
+    if (a.nodeType !== 1) return a.nodeValue === b.nodeValue;
+    const bt = b.attributes;
+    if (a.attributes.length - (a.hasAttribute(HL) ? 1 : 0) !== bt.length - (b.hasAttribute(HL) ? 1 : 0)) return false;
+    for (const x of bt) if (x.localName !== HL && a.getAttributeNS(x.namespaceURI, x.localName) !== x.value) return false;
+    return true;
+  }
+  function built(s, b) {                                // the same — as the last frame built it there (s: its snap)
+    if (!s || s.t !== b.nodeType || s.n !== b.nodeName) return false;
+    if (s.t !== 1) return s.d === b.nodeValue;
+    const bt = b.attributes;
+    if (s.a.size !== bt.length - (b.hasAttribute(HL) ? 1 : 0)) return false;
+    for (const x of bt) if (x.name !== HL && s.a.get(x.name) !== x.value) return false;
+    return true;
+  }
+  function builtDeep(s, b) {
+    if (!built(s, b)) return false;
+    if (s.t !== 1 || b.hasAttribute("data-since")) return true;
+    const bk = b.childNodes;
+    if (s.k.length !== bk.length) return false;
+    for (let i = 0; i < bk.length; i++) if (!builtDeep(s.k[i], bk[i])) return false;
+    return true;
+  }
+  function inert(b) {                                   // no field and no mark inside: its nodes on screen may stay as they are
+    if (b.nodeType === 8) return !(MARKS && MARKS.has(b));
+    if (b.nodeType !== 1) return true;
+    if (FORM[b.nodeName] || b.querySelector("input, textarea, select")) return false;
+    if (!MARKS || !MARKS.size) return true;
+    const it = document.createNodeIterator(b, NodeFilter.SHOW_COMMENT);
+    for (let c = it.nextNode(); c; c = it.nextNode()) if (MARKS.has(c)) return false;
+    return true;
+  }
+  // a — on screen, s — the snap of what the last frame built there (null: unknown), b — the new one
+  function sameNode(a, s, b) {
+    if (MARKS && MARKS.has(b)) return a === MARKS.get(b);
+    const mark = PEND.length;
+    if (looks(a, b) || (a.nodeType === b.nodeType && a.nodeName === b.nodeName && built(s, b))) {
+      const ok = !FORM[a.nodeName] || (a._kv !== undefined && a._kv === valOf(b));
+      if (ok && FORM[a.nodeName]) PEND.push([a, valOf(b)]);
+      if (ok && (a.nodeType !== 1 || b.hasAttribute("data-since") || sameKids(a.childNodes, s && s.t === 1 ? s.k : null, b.childNodes))) return true;
+      PEND.length = mark;
+    }
+    // the node on screen was changed by something else and the frame builds what it built: kept as it is
+    return !!s && builtDeep(s, b) && inert(b);
+  }
+  function sameKids(ak, sk, bk) {
+    if (sk && sk.length !== bk.length) sk = null;
+    if (ak.length !== bk.length) {                      // children put there by something else: as built — kept
+      if (!sk) return false;
+      for (let i = 0; i < bk.length; i++) if (!(builtDeep(sk[i], bk[i]) && inert(bk[i]))) return false;
+      return true;
+    }
+    for (let i = 0; i < bk.length; i++) if (!sameNode(ak[i], sk ? sk[i] : null, bk[i])) return false;
+    return true;
+  }
+  // the part on screen shows the same as kids: its fields to put back (an array), else null. Its own children are put
+  // by put() only — another count (layers emptied by the screen «вход») is a new frame, not something to keep
+  function same(box, kids) {
+    if (box.childNodes.length !== kids.length) return null;
+    PEND = [];
+    const ok = sameKids(box.childNodes, SHADOW.get(box) || null, kids), back = PEND;
+    PEND = [];
+    return ok ? back : null;
+  }
+  function putBack(x, v) {                              // the value the state wants, in place (the caret stays where it was)
+    if (x.type === "file") return;
+    if (typeof v === "boolean") { if (x.checked !== v) x.checked = v; return; }
+    if (x.value === v) return;
+    let at = null;
+    try { at = document.activeElement === x ? x.selectionStart : null; } catch (e) { at = null; }
+    x.value = v;
+    if (at !== null) { const p = Math.min(at, v.length); try { x.setSelectionRange(p, p); } catch (e) { /* не текстовое поле */ } }
+  }
+  // a part on screen: kept when it shows the same (and force is off), else new — marks give way to their live nodes
+  function put(box, kids, force) {
+    const back = force ? null : same(box, kids);
+    SHADOW.set(box, kids.map(snap));                    // this frame as built (marks are still marks)
+    if (back) { for (const [x, v] of back) putBack(x, v); return; }
+    for (const k of kids) {
+      if (k.nodeType !== 1 || (MARKS && MARKS.has(k))) continue;
+      if (FORM[k.nodeName]) k._kv = valOf(k);                 // the values the new fields are built with
+      for (const x of k.querySelectorAll("input, textarea, select")) x._kv = valOf(x);
+      if (!MARKS || !MARKS.size) continue;
+      const it = document.createNodeIterator(k, NodeFilter.SHOW_COMMENT), found = [];
+      for (let c = it.nextNode(); c; c = it.nextNode()) if (MARKS.has(c)) found.push(c);
+      for (const m of found) if (m.parentNode) m.parentNode.replaceChild(MARKS.get(m), m);
+    }
+    box.replaceChildren(...kids.map((k) => (MARKS && MARKS.has(k) ? MARKS.get(k) : k)));
   }
   function draw() {
     const app = document.getElementById("app"), layers = document.getElementById("layers");
@@ -481,29 +600,59 @@
     shell();
     const f = remember();
     const kind = cur();
-    const view = (VIEW[kind] || VIEW.welcome)();
-    D.rail.replaceChildren(...railKids(false));
-    D.bar.replaceChildren(...barKids());
-    D.main.replaceChildren(...banners(), head(kind), ...arr(view.main).filter(Boolean), ...[details(kind)].filter(Boolean));
+    // STILL (3.3.7.22): a frame is built whole, as before, but a part of the page whose new nodes show the same as those
+    // on screen keeps its nodes (sameKids): polls (exits every 10 s, nodes, DNS, connection) that bring nothing new
+    // replace nothing — no flicker, no shift, focus, caret and scroll stay. Parts: rail, bar, alerts, layers, and the
+    // stage with its bottom bar as one (handlers of the bottom bar see fields of the stage). Live nodes the frame
+    // reuses (components of ux.js, the window of give.js, posters) are not moved while it is built — a mark stands for
+    // them (KEEP); they move only into a part that is new.
+    const marks = KEEP = new Map();
+    let view, rail, bar, main, al, foot, lay;
+    try {
+      view = (VIEW[kind] || VIEW.welcome)();
+      rail = railKids(false).map(keepTop);
+      bar = barKids().map(keepTop);
+      main = [...banners(), head(kind), ...arr(view.main).filter(Boolean), ...[details(kind)].filter(Boolean)].map(keepTop);
+      al = alerts().map(keepTop);
+      foot = footKids(view.foot || {}).map(keepTop);
+      lay = [S.sheet ? sheet() : null, S.modal ? modal() : null].filter(Boolean).map(keepTop);
+    } finally { KEEP = null; }
+    MARKS = marks;
+    const stage = !(same(D.main, main) && same(D.footRow, foot));
+    put(D.rail, rail, false);
+    if (D.railAt !== kind) {                             // после раскладки кадра (и шрифтов): рельс мог быть ещё не в документе
+      D.railAt = kind;
+      requestAnimationFrame(railShow);
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(railShow);
+    }
+    if (D.railRoOn !== D.rail && window.ResizeObserver) {  // окно сменило высоту — текущий этап снова над подвалом
+      if (!D.railRo) D.railRo = new ResizeObserver(() => railShow());
+      if (D.railRoOn) D.railRo.unobserve(D.railRoOn);
+      D.railRo.observe(D.rail);
+      D.railRoOn = D.rail;
+    }
+    put(D.bar, bar, false);
+    put(D.main, main, stage);
     dropGive(); dropUx();
-    D.alerts.replaceChildren(...alerts());
-    D.layout.toggleAttribute("data-wide", !!view.wide);
-    D.footGrid.toggleAttribute("data-wide", !!view.wide);
-    D.footRow.replaceChildren(...footKids(view.foot || {}));
-    D.footRow.setAttribute("data-stage", kind);          // чей этап внизу (проход этапов в layout_scan --walk)
+    put(D.alerts, al, false);
+    if (D.layout.hasAttribute("data-wide") !== !!view.wide) D.layout.toggleAttribute("data-wide", !!view.wide);
+    if (D.footGrid.hasAttribute("data-wide") !== !!view.wide) D.footGrid.toggleAttribute("data-wide", !!view.wide);
+    put(D.footRow, foot, stage);
+    if (D.footRow.getAttribute("data-stage") !== kind) D.footRow.setAttribute("data-stage", kind);   // чей этап внизу (проход этапов в layout_scan --walk)
     // S.nodeWin — окно «Добавить ноду выхода» (nodes-host.js: свой слой в <body>, фокус ведёт само)
     const layerOpen = !!(S.sheet || S.modal || S.nodeWin), opener = layerOpen && !D.layer && f ? f.k : null;   // data-k кнопки, открывшей окно
-    layers.replaceChildren(...[S.sheet ? sheet() : null, S.modal ? modal() : null].filter(Boolean));
-    D.root.inert = layerOpen;                            // под окном ничего не нажимается и не получает фокус
+    put(layers, lay, false);
+    MARKS = null;
+    if (D.root.inert !== layerOpen) D.root.inert = layerOpen;   // под окном ничего не нажимается и не получает фокус
     restore(f);
     if (layerOpen && !D.layer) {                         // окно открылось: фокус внутрь, запомнить, кто открыл
       D.opener = opener;
       // окно может назвать свою кнопку фокуса (согласие на Reality — «Назад», HANDOFF-vless §3)
-      const own = S.modal && S.modal.focus ? layers.querySelector('[data-k="' + S.modal.focus + '"]') : null;
+      const own = S.modal && S.modal.focus ? layers.querySelector('[data-k="' + esc(S.modal.focus) + '"]') : null;
       const first = own || layers.querySelector("textarea, input, [role=tab][aria-selected=true], button:not(.gx-close), .gx-close");
       if (first) try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); }
     } else if (!layerOpen && D.layer && D.opener) {
-      const el = document.querySelector('[data-k="' + D.opener + '"]');
+      const el = document.querySelector('[data-k="' + esc(D.opener) + '"]');
       if (el) el.focus({ preventScroll: true });
       D.opener = null;
     }
@@ -534,13 +683,24 @@
     if (fromWelcome || cur() === "welcome") return [st.reduce((a, x) => a + x.range[0], 0), st.reduce((a, x) => a + x.range[1], 0)];
     return (S.rail && S.rail.left) || [S.rail.left_min, S.rail.left_min];
   }
+  // D-12: текущий этап рельса — над прилипшим подвалом (тема, SSH, язык), когда сменился этап или высота рельса; опросы
+  // прокрутку рельса не трогают (её мог сдвинуть человек)
+  function railShow() {
+    const r = D.rail, cs = r && r.getClientRects().length ? r.querySelector('[aria-current="step"]') : null;
+    if (!cs) return;
+    const ft = r.querySelector(".qs-rail__foot"), rb = r.getBoundingClientRect(), eb = cs.getBoundingClientRect();
+    const lim = ft ? Math.min(rb.bottom, ft.getBoundingClientRect().top) : rb.bottom;
+    if (eb.bottom > lim) r.scrollTop += eb.bottom - lim + 8;
+    else if (eb.top < rb.top) r.scrollTop -= rb.top - eb.top + 8;
+  }
+
   function railKids(inSheet) {
     const p = S.product || {}, rl = S.rail, st = arr(rl.stages), w = rl.welcome || {}, atWelcome = cur() === "welcome";
     const lr = leftRange();
     const out = [];
     if (!inSheet) {
-      out.push(h("div", { class: "qs-brand" }, h("span", { class: "qs-logo" }, icon("logo", 22)),
-        h("div", { class: "qs-brand__t" }, h("span", { class: "qs-brand__name", text: p.name || "Kaskad PRO" }),
+      out.push(h("div", { class: "qs-brand" }, h("img", { class: "qs-logo", src: "k3-setup.png", alt: "" }),
+        h("div", { class: "qs-brand__t" }, h("span", { class: "qs-brand__name", text: p.name || "goKaskad K-3" }),
           ip() ? h("span", { class: "qs-brand__ip", text: ip() }) : null)));
       out.push(h("div", { class: "qs-rail__progress" }, h("span", { class: "qs-caption", text: t("rail.caption") }),
         h("span", { class: "qs-rail__t", text: atWelcome ? t("rail.entry", { n: st.length, w: tn("c.stages", st.length) }) : t("rail.stepOf", { i: rl.position, n: rl.total }) }),
@@ -566,8 +726,11 @@
     })));
     if (!inSheet) {
       out.push(h("div", { class: "qs-rail__fill" }));
-      out.push(themeBtn(false));
-      out.push(h("div", { class: "qs-rail__ssh" }, h("span", { text: t("rail.ssh") }), h("code", { text: p.ssh || "gokaskad" })));
+      // HUNT-design D-12: тема, «Всё то же — в SSH» и язык — подвалом рельса, прилипшим к его низу: на ноутбуке (высота
+      // 800–900) этапы прокручиваются под ним, а RU · EN не уходит за край экрана
+      out.push(h("div", { class: "qs-rail__foot" }, themeBtn(false),
+        h("div", { class: "qs-rail__ssh" }, h("span", { text: t("rail.ssh") }), h("code", { text: p.ssh || "gokaskad" })), langSwitch()));
+      return out;
     }
     out.push(langSwitch());
     return out;
@@ -611,7 +774,7 @@
   function barKids() {
     const rl = S.rail, st = arr(rl.stages), c = stageOf(cur());
     const title = cur() === "welcome" ? t("rail.phoneEntry") : t("rail.phoneStep", { i: rl.position, n: rl.total, t: c ? c.title : "" });
-    return [h("span", { class: "qs-logo" }, icon("logo", 18)),
+    return [h("img", { class: "qs-logo", src: "k3-setup.png", alt: "" }),
       h("div", { class: "qs-bar__b" }, h("span", { class: "qs-bar__t", text: title }),
         h("span", { class: "qs-bar__dots", "aria-hidden": "true" }, st.map((x) => h("i", { "data-state": x.state })))),
       h("span", { class: "qs-bar__left", text: t("rail.leftShort", { range: rng(leftRange()) }) }),
@@ -632,7 +795,7 @@
     let cap, title, why;
     if (kind === "welcome") {
       const noDom = arr(rl.stages).filter((x) => x.kind !== "domain").reduce((a, x) => a + x.range[1], 0);
-      cap = t("head.welcomeCap", { name: p.name || "Kaskad PRO" }); title = t("head.welcome"); why = t("head.welcomeWhy", { n: noDom });
+      cap = t("head.welcomeCap", { name: p.name || "goKaskad K-3" }); title = t("head.welcome"); why = t("head.welcomeWhy", { n: noDom });
     } else {
       const k = kind === "done" && classic() ? "doneClassic" : kind;
       cap = t("head.cap", { i: pad2(c ? c.n : 0), n: pad2(rl.total), range: rng(c ? c.range : null) });
@@ -740,7 +903,7 @@
   }
   function applyHl() {
     for (const el of document.querySelectorAll("[data-hl-active]")) el.removeAttribute("data-hl-active");
-    if (S.hl) for (const el of document.querySelectorAll('[data-hl-target="' + S.hl + '"]')) el.setAttribute("data-hl-active", "");
+    if (S.hl) for (const el of document.querySelectorAll('[data-hl-target="' + esc(S.hl) + '"]')) el.setAttribute("data-hl-active", "");
   }
 
   // ── Нижняя панель ───────────────────────────────────────────────────────────
@@ -1219,7 +1382,7 @@
     const move = parts.filter((p) => p.action !== "none").map((p) => [t("imp.p." + p.part), p.text]);
     const absent = parts.filter((p) => p.action === "none").map((p) => [t("imp.p." + p.part), p.text]);
     const lost = arr(b.lost).map((x) => [cap(x.text)]), changed = arr(b.changed).map((x) => [cap(x.text)]);
-    const meta = [u.file && u.file.name, b.created ? t("imp.bakFrom", { day: dayOf(b.created) }) : "", b.version ? "Kaskad " + b.version : ""].filter(Boolean).join(" · ");
+    const meta = [u.file && u.file.name, b.created ? t("imp.bakFrom", { day: dayOf(b.created) }) : "", b.version ? t("imp.bakVersion", { v: String(b.version) }) : ""].filter(Boolean).join(" · ");
     const main = [card({ "data-hl-target": "other" }, cardHead(t("imp.bakOpened"), meta, { icon: "hard-drive" }),
       h("p", { class: "qs-muted", text: b.empty ? t("imp.bakEmpty") : b.confirm ? t("imp.bakLoss") : t("imp.bakNoLoss") })),
     h("section", { class: "qs-card qs-card--flush", "data-hl-target": "preview" }, g(t("imp.gLost"), "danger", lost, "bak-lost"),
@@ -1325,6 +1488,16 @@
   function protoTags(p, disabled) {
     return arr(p.tags).filter((tg) => !disabled || tg !== t("pr.tagRec"));
   }
+  function ghCard(gh, after) {
+    const u = ui("gh"), res = S.res["github-key"];
+    const save = async (force) => { const r = await step("github-key", { key: (u.key || "").trim(), force: !!force }); if (r.ok) { u.key = ""; if (after) after(); } };
+    const missing = gh.state === "none";
+    const kids = [cardHead(missing ? t("pr.ghMissing") : t("pr.ghBad"), missing ? t("pr.ghMissingS") : t("pr.ghBadS"), { icon: "key", tone: "warning" }),
+      h("div", { class: "qs-field__row" }, input("gh-key", u.key, (v) => { u.key = v; }, { mono: true, ph: matchMedia("(max-width: 400px)").matches ? "github_pat_…" : t("pr.ghPh"), aria: t("pr.ghPh"), bad: !!(res && !res.ok), enter: () => save(false), type: "password" }),
+        btn(t("c.check"), "tertiary", () => save(false), { busy: !!S.busy["github-key"], disabled: !(u.key || "").trim(), k: "gh-check" }))];
+    if (res) kids.push(res.ok ? note(res.state === "partial" ? "warning" : "success", res.state === "partial" ? res.text : t("pr.ghSaved")) : resNote(res, { onAction: (a) => save(!!a.force) }));
+    return card({ "data-hl-target": "gh" }, kids);
+  }
   VIEW.protocols = () => {
     const pend = modePending();
     if (pend) return pend;
@@ -1351,7 +1524,8 @@
     main.push(h("div", { class: "qs-grid-protos", "data-hl-target": "protos" }, list.map((p) => {
       const off = p.supported === false, on = !!sel[p.kind];
       const conf = p.port && arr(p.port.conflicts)[0];
-      const why = off ? t("pr.unsupported", { why: p.why_not || "" }) : p.why;
+      const why = off ? t("pr.unsupported", { why: p.why_not || "" })
+        : (p.kind === "awg3" && !/keenetic|5\.2/i.test(String(p.why || "")) ? [p.why, t("pr.awg3Keenetic")].filter(Boolean).join(" · ") : p.why);
       const tags = protoTags(p, off || p.installed);
       return choice({ on, disabled: off || p.installed, k: "pr-" + p.kind, cls: "qs-choice--proto", pick: () => { u.sel = Object.assign({}, sel, { [p.kind]: !on }); render(); },
         // 3.3.3: название целиком в одну строку; метки — своей строкой внизу карточки, одинаково у всех; описание —
@@ -1371,6 +1545,7 @@
     const ports = chosen.map(portText).filter(Boolean).join(" · ");
     main.push(h("p", { class: "qs-small qs-line qs-ports", "data-hl-target": "summary", title: ports || null }, h("span", { class: "qs-dot", "data-tone": "warning" }, icon("shield", 12)),
       h("span", { text: ports ? t("pr.fw") : t("pr.pickOne") })));
+    if (awg && gh.ask) main.push(ghCard(gh, () => reload("protocols-plan")));
     if (done && u.view === "pick") main.push(resNote(done, { ok: false }));
     const todo = chosen.filter((p) => !p.installed);
     // «Пропустить» — пока «Дальше» значит «Установить» (или закрыта): пропуск идёт дальше без установки
@@ -1414,7 +1589,39 @@
   }
 
   // классический Каскад: первый проброс
-  const isIp = (v) => /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(String(v || "").trim());
+  const isIpv4 = (v) => /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(String(v || "").trim());
+  function isIpv6(v) {
+    const s = String(v || "").trim();
+    if (!s || s.length > 45 || s.indexOf(":") < 0 || /[^0-9a-fA-F:.]/.test(s)) return false;
+    const parts = s.split("::");
+    if (parts.length > 2) return false;
+    const parseSide = (side, allowV4) => {
+      if (!side) return 0;
+      const segs = side.split(":");
+      let count = 0;
+      for (let i = 0; i < segs.length; i++) {
+        const seg = segs[i];
+        if (!seg) return null;
+        if (allowV4 && i === segs.length - 1 && seg.indexOf(".") >= 0) {
+          if (!isIpv4(seg)) return null;
+          count += 2;
+        } else if (/^[0-9a-fA-F]{1,4}$/.test(seg)) {
+          count += 1;
+        } else return null;
+      }
+      return count;
+    };
+    if (parts.length === 1) return parseSide(parts[0], true) === 8;
+    const left = parseSide(parts[0], false), right = parseSide(parts[1], true);
+    return left !== null && right !== null && left + right < 8;
+  }
+  const isIp = (v) => isIpv4(v) || isIpv6(v);
+  const fwDest = (to, tp) => (isIpv6(to) ? "[" + to + "]:" : to + ":") + tp;
+  // The two forwarding tables are separate. A v4 listener cannot reach a v6 target.
+  function fwEntrance(to, port, check) {
+    const v6 = isIpv6(to), addr = v6 ? check && check.data && check.data.ip6 : ip();
+    return (v6 ? isIpv6(addr) : isIpv4(addr)) ? fwDest(addr, port) : "";
+  }
   const isPort = (v) => /^\d{1,5}$/.test(String(v || "")) && +v >= 1 && +v <= 65535;
   let fwTimer = 0;
   function fwCheckSoon() {
@@ -1429,11 +1636,13 @@
     }, 700);
   }
   ENTER.forward = () => {
+    if (!S.ipcert) loadIpcert();
     const u = ui("forward"), f = ((S.st && S.st.answers) || {}).forward;
     if (!u.port) Object.assign(u, { proto: "tcp", port: "8443", to: "", toPort: "443" });
     if (f && f.to && !S.res.forward) {                   // проброс уже создан (перезагрузка) — показать его
       Object.assign(u, { proto: f.proto, port: String(f.port), to: f.to, toPort: String(f.to_port) });
-      S.res.forward = { ok: true, state: "ok", text: t("fw.made") + ": " + t("d.fwMadeS", { p: f.port, proto: f.proto, to: f.to + ":" + f.to_port }), data: { forward: f } };
+      if (isIpv6(f.to)) fwCheckSoon();
+      S.res.forward = { ok: true, state: "ok", text: t("fw.made") + ": " + t("d.fwMadeS", { p: f.port, proto: f.proto, to: fwDest(f.to, f.to_port) }), data: { forward: f } };
     }
   };
   VIEW.forward = () => {
@@ -1444,20 +1653,24 @@
     const dom = stageOf("domain"), noSite = ((S.st && S.st.answers) || {}).domain_plan === "none" || (dom && dom.state === "skipped");
     const p443 = (u.proto || "tcp") === "tcp" && String(u.port) === "443" && !noSite;   // как сервер: 443 нужен сайту, пока домен не отменён
     const bad = { port: u.port && !isPort(u.port), to: u.to && !isIp(u.to), toPort: u.toPort && !isPort(u.toPort) };
-    const onIn = (k) => (v) => { u[k] = v.replace(/[^\d.]/g, "").slice(0, k === "to" ? 15 : 5); S.res.forward = null; if (k !== "port") fwCheckSoon(); };
+    const onIn = (k) => (v) => { u[k] = k === "to" ? String(v || "").trim().replace(/^\[|\]$/g, "").replace(/[^0-9a-fA-F:.]/g, "").slice(0, 45) : String(v || "").replace(/\D/g, "").slice(0, 5); S.res.forward = null; if (k !== "port") fwCheckSoon(); };
     const kids = [cardHead(t("fw.title"), t("fw.sub")),
       h("div", { class: "gx-seg", role: "group", "aria-label": "TCP / UDP" }, ["tcp", "udp"].map((pr) => h("button", { type: "button", "aria-pressed": (u.proto || "tcp") === pr ? "true" : "false", "data-k": "fw-" + pr,
         on: { click: () => { u.proto = pr; fwCheckSoon(); render(); } } }, pr.toUpperCase()))),
       h("div", { class: "qs-grid-fit" },
         field(t("fw.here"), input("fw-port", u.port, onIn("port"), { mono: true, mode: "numeric", bad: bad.port || p443 })),
-        field(t("fw.to"), input("fw-to", u.to, onIn("to"), { mono: true, mode: "decimal", ph: "192.0.2.4", bad: bad.to })),
+        field(t("fw.to"), input("fw-to", u.to, onIn("to"), { mono: true, mode: "url", ph: "192.0.2.4", bad: bad.to })),
         field(t("fw.toPort"), input("fw-toport", u.toPort, onIn("toPort"), { mono: true, mode: "numeric", bad: bad.toPort })))];
     if (p443) kids.push(note("warning", t("fw.443")));
     if (bad.port || bad.toPort) kids.push(h("p", { class: "qs-err", text: t("fw.badPort") }));
     if (bad.to) kids.push(h("p", { class: "qs-err", text: t("fw.badIp") }));
     if (u.check) kids.push(u.check.ok ? note(u.check.data && u.check.data.checked === false ? "info" : "success", u.check.text, "", { hl: "fwdcheck" }) : note("danger", u.check.text || (u.check.error || {}).text, "", { hl: "fwdcheck" }));
-    else if (S.busy["forward-check"]) kids.push(note("info", t("fw.checking", { to: u.to + ":" + u.toPort })));
-    if (isPort(u.port) && isIp(u.to) && isPort(u.toPort)) kids.push(h("p", { class: "qs-small" }, t("fw.hint", { addr: (ip() || "IP") + ":" + u.port, to: u.to + ":" + u.toPort })));
+    else if (S.busy["forward-check"]) kids.push(note("info", t("fw.checking", { to: fwDest(u.to, u.toPort) })));
+    if (isPort(u.port) && isIp(u.to) && isPort(u.toPort)) {
+      const addr = fwEntrance(u.to, u.port, u.check);
+      if (addr) kids.push(h("p", { class: "qs-small" }, t("fw.hint", { addr, to: fwDest(u.to, u.toPort) })));
+      else if (u.check) kids.push(note("warning", t("fw.noSource", { family: isIpv6(u.to) ? "IPv6" : "IPv4", p: u.port })));
+    }
     if (res) kids.push(made ? note("success", res.text, "", { btns: [btn(t("fw.another"), "inverse", () => { S.res.forward = null; Object.assign(u, { port: "", to: "", toPort: "", check: null }); render(); }, { sm: true })] })
       : resNote(res, { onAction: (a) => createForward(a) }));
     main.push(card({ "data-hl-target": "fwd" }, kids));
@@ -1573,7 +1786,8 @@
       // слово и причина сервера (state_text) и код; «Проверить снова»: отказ или откат установки (на ноде ничего
       // Kaskad не оставил) — окно на тот же адрес, новая сессия (запись отказа сервер убирает сам, flow._same_host);
       // остановка службы — её «Проверить снова» (flow.retry), как в панели
-      const text = String(n.text || t("ex.nodeFail")), code = String(n.code || "");
+      // review 3.3.7.23 (c): codes whose words say what to do — no code after them (as codeOf of pages/nodes.js)
+      const text = String(n.text || t("ex.nodeFail")), code = ["E_USAGE", "E_NODE_PRESENT", "E_PRODUCT_PRESENT"].indexOf(String(n.code || "")) < 0 ? String(n.code || "") : "";
       const anew = !n.halted && (n.state === "refused" || n.state === "failed");
       return Object.assign(row, { status: "err", statusText: code && text.indexOf(code) < 0 ? text + " · " + code : text, retryText: t("ex.nodeAgain"),
         retry: anew ? () => openNodeWin({ again: { host: n.host, port: n.port } }) : () => NODE_API.retry(n.id).then(() => reload("nodes"), (e) => toast(e.message)) });
@@ -1587,8 +1801,10 @@
     return Object.assign(row, { status: "ok", statusText: live === mine.length ? tn("ex.nodeUp", live).replace("{n}", live) : t("ex.nodeSome", { a: live, n: mine.length }) });
   }
   RELOAD.exits = async () => {                         // опрос: сбой одного ответа не стирает список ключей
+    const seq = (S.exitsSeq = (S.exitsSeq || 0) + 1);
     try {
       const r = await api("step/exits", {});
+      if (seq !== S.exitsSeq || cur() !== "exits") return;
       if (r.status === 200 && r.body.ok) {
         S.res.exits = r.body;
         const u = ui("exits");
@@ -1596,15 +1812,35 @@
         if (u.fromData && !u.choice) { u.fromData = false; u.choice = exitsByData(r.body.data); if (u.choice === "exits") startExitsPoll(); }
         render();
       } else exitsLoadFail();
-    } catch (e) { exitsLoadFail(); }                     // связь вернётся — следующий опрос
+    } catch (e) { if (seq === S.exitsSeq && cur() === "exits") exitsLoadFail(); }   // связь вернётся — следующий опрос
   };
   // первый ответ не пришёл — вместо вечного «Загружаю…» повтор и подсказка (R-333 П-10); список уже есть — молча
   function exitsLoadFail() { if (!S.res.exits) { ui("exits").loadFail = true; render(); } }
   function exitsData() { const r = S.res.exits; return (r && r.data) || null; }
+  const isDirectNeed = (res) => !!(res && !res.ok && ((res.error && res.error.code === "direct_ok") || (res.data && res.data.need === "direct_ok")));
+  function directWho(devs) {
+    const names = arr(devs).map((x) => {
+      const d = (x && x.device) || x || {}, u = (x && x.user) || {};
+      const dn = String(d.name || d.id || ""), un = String(u.name || (x && x.user_name) || "");
+      return dn && un ? dn + " (" + un + ")" : dn || un;
+    }).filter(Boolean);
+    if (!names.length) return null;
+    return h("p", { class: "qs-vdevs" }, h("b", { text: t("ex.directWho") }), " " + names.slice(0, 3).join(", ") + (names.length > 3 ? " " + t("dm.vl.more", { n: names.length - 3 }) : ""));
+  }
+  function askDirect(res, run, onCancel) {
+    const lead = (res && ((res.error && res.error.text) || res.text)) || "";
+    S.modal = { title: t("ex.directQ"), cls: "qs-modal--price", focus: "direct-no", icon: "triangle-exclamation",
+      body: () => [lead ? h("p", { class: "qs-vtx", text: lead }) : null, h("p", { class: "qs-vtx", text: t("ex.directBody", { ip: ip() || "—" }) }),
+        directWho(res && res.data && res.data.direct)],
+      foot: (close) => [btn(t("c.cancel"), "tertiary", () => { close(); if (onCancel) onCancel(); }, { k: "direct-no" }),
+        btn(t("ex.directGo"), "danger", async () => { S.modal = null; render(); await run(); }, { k: "direct-yes" })] };
+    render();
+  }
   function routeCard(d) {
     const u = ui("exits"), r = (d && d.route) || {}, via = r.via || "pool", fail = r.fail || "block";
     const alive = arr(d && d.exits).filter((e) => e.usable), one = alive[0] || arr(d && d.exits)[0];
-    const set = async (nv, nf) => { const res = await step("route", { via: nv, fail: nf }); if (res.ok && res.data && res.data.route && S.res.exits && S.res.exits.data) S.res.exits.data.route = res.data.route; u.routeText = res.text || ""; render(); };
+    const applyRoute = (res) => { if (res.ok && res.data && res.data.route && S.res.exits && S.res.exits.data) S.res.exits.data.route = res.data.route; if (res.ok) u.routeText = res.text || ""; render(); };
+    const set = async (nv, nf) => { S.exitsSeq = (S.exitsSeq || 0) + 1; const res = await step("route", { via: nv, fail: nf }); if (isDirectNeed(res)) { askDirect(res, async () => { S.exitsSeq = (S.exitsSeq || 0) + 1; applyRoute(await step("route", { via: nv, fail: nf, direct_ok: true })); }); return; } applyRoute(res); };
     const pill = (on, label, act, k) => h("button", { type: "button", class: "qs-pill", "aria-pressed": on ? "true" : "false", "data-k": k, on: { click: act } }, label);
     const viaOne = /^exit:/.test(via) ? via : null, oneName = viaOne ? ((arr(d && d.exits).find((e) => "exit:" + e.id === via) || {}).name || via.slice(5)) : (one && one.name);
     const hint = via === "pool" ? t("ex.rPoolH") : via === "direct" ? t("ex.rDirectH") : t("ex.rOneH", { n: oneName || "" });
@@ -1644,6 +1880,7 @@
   // ключ или подписка — шаг «exits-add» (долгий: ход строками на странице, итог — по заданию); Promise для ExitsInput
   function exitsAdd(text) {
     const u = ui("exits");
+    S.exitsSeq = (S.exitsSeq || 0) + 1;
     return step("exits-add", { text }, { quiet: true }).then((r) => new Promise((ok, no) => {
       const settle = (res) => (res && res.ok && res.state !== "error" ? ok(Object.assign({ text: res.text || "" }, res.data || {})) : no(stepErr(res)));
       if (r && r.job) {
@@ -1698,6 +1935,7 @@
   async function delExitRow(run, id, title) {
     const u = ui("exits");
     if (u.deleting) return;                              // по одному
+    S.exitsSeq = (S.exitsSeq || 0) + 1;
     u.deleting = id; u.uxSig = "";
     render();
     const r = await run();
@@ -1750,7 +1988,8 @@
     if (j) kids.push(liveList(t("ex.liveRun"), arr(j.items), { timer: true, started: j.started }), ...runningNote(j));
     // ключ GitHub для первого ключа AmneziaWG: карточка здесь, после ключа — та же попытка ещё раз (текст в поле)
     if (!j && add && add.error && add.error.code === "github_key") {
-      kids.push(note("warning", t("ex.ghNeed"), add.error.text));
+      kids.push(note("warning", t("ex.ghNeed"), add.error.text),
+        ghCard({ state: "none" }, () => { const again = u.ghRetry; S.res["exits-add"] = null; u.ghRetry = null; render(); if (again) again(); }));
     }
     const busy = jobRunning() && !j ? note("warning", t("ex.busyOther"), "", { icon: "clock" }) : null;
     if (busy) kids.push(busy);
@@ -1778,7 +2017,7 @@
     if (u.choice === "direct") main.push(h("p", { class: "qs-plate", "data-k": "ex-direct-note", text: t(d && arr(d.exits).length ? "ex.directNoteHave" : "ex.directNote", { ip: ip() || "—" }) }));
     if (!u.choice) main.push(u.loadFail ? note("warning", "", t("ex.loadFail"), { btns: [btn(t("c.retryShort"), "inverse", () => { u.loadFail = false; reload("exits"); render(); }, { sm: true, k: "ex-reload" })] })
       : h("p", { class: "qs-small", role: "status", "data-k": "ex-wait", text: t("c.loading") }));
-    if (res && res.state === "error") main.push(resNote(res));
+    if (res && res.state === "error" && !isDirectNeed(res)) main.push(resNote(res));
     let nextBtn = {};
     if (u.choice === "exits") {
       main.push(keysCard(d));
@@ -1792,15 +2031,19 @@
       const nodeRun = nodesList().some((n) => n.running && !nodeBad(n));     // отказ — не «ставится» (Н-99)
       nextBtn = total || running(["exits-add"]) ? { disabled: !!running(["exits-add"]) } : { disabled: true, hint: t(nodeRun ? "ex.hintNodeRun" : "ex.hintNoKeys") };
     } else if (u.choice === "direct") {
-      nextBtn = { busy: !!S.busy["exits-choice"], act: async () => { const r = await step("exits-choice", { choice: "direct" }); if (r.ok) next(); } };
+      const goDirect = async (ok) => { S.exitsSeq = (S.exitsSeq || 0) + 1; const r = await step("exits-choice", ok ? { choice: "direct", direct_ok: true } : { choice: "direct" }); if (r.ok) { if (r.data && r.data.route && S.res.exits && S.res.exits.data) S.res.exits.data.route = r.data.route; next(); return; } if (!ok && isDirectNeed(r)) askDirect(r, () => goDirect(true)); };
+      nextBtn = { busy: !!S.busy["exits-choice"], act: () => goDirect(false) };
     } else nextBtn = { disabled: true };               // выбор ещё не определён (ждём данные) — молча ничего не шлём
     return { main, foot: { next: nextBtn } };
   };
   // «Через выходы» после «Напрямую»: маршрут сервер возвращает в пул — список и подсказка маршрута сразу по новому ответу
   async function chooseExits() {
     stop("exits");
-    await step("exits-choice", { choice: "exits" });
-    startExitsPoll();
+    S.exitsSeq = (S.exitsSeq || 0) + 1;
+    const r = await step("exits-choice", { choice: "exits" });
+    if (r.ok && r.data && r.data.route && S.res.exits && S.res.exits.data) S.res.exits.data.route = r.data.route;
+    if (isDirectNeed(r)) askDirect(r, async () => { S.exitsSeq = (S.exitsSeq || 0) + 1; const r2 = await step("exits-choice", { choice: "exits", direct_ok: true }); if (r2.ok && r2.data && r2.data.route && S.res.exits && S.res.exits.data) S.res.exits.data.route = r2.data.route; startExitsPoll(); }, () => startExitsPoll());
+    else startExitsPoll();
   }
 
   // ── 4. Домен и сайт ────────────────────────────────────────────────────────
@@ -2035,7 +2278,7 @@
     if (u.tplErr) {
       const e = u.tplErr.error || {};
       const again = () => loadTemplates(!!u.tplErr.more);
-      if (e.code === "github_key") out.push(note("warning", t("dm.tplErr"), e.text));
+      if (e.code === "github_key") out.push(note("warning", t("dm.tplErr"), e.text), ghCard({ state: "none" }, again));
       else out.push(resNote(u.tplErr, { retry: again }));
     }
     if (u.tplLoading === "list") out.push(h("p", { class: "qs-small", role: "status", "aria-live": "polite", text: tp ? t("c.loading") : t("dm.tplLoading") }));
@@ -2437,7 +2680,7 @@
     });
   }
   const UX_API = {
-    bot: { get: () => uxCall("bot"), check: (b) => uxCall("bot/check", b), test: (b) => uxCall("bot/test", b) },
+    bot: { get: () => uxCall("bot"), check: (b) => uxCall("bot/check", b), test: (b) => uxCall("bot/test", b), proxy: (b) => uxCall("bot/proxy", b) },
     mcp: { get: () => uxCall("mcp"), add: (b) => uxCall("mcp/keys", b), del: (fp) => uxCall("mcp/keys/" + encodeURIComponent(fp) + "/del", {}) },
   };
   const uxToast = (a, b) => toast(b ? a + " — " + b : a);
@@ -2571,7 +2814,10 @@
         Promise.resolve(offers).then(() => { const ok = offersOf(u.pf).list.some((o) => o.inbound === u.inp); return doIssue(ok ? u.inp : undefined); }).catch(() => {});
       }
       if (u.device && u.issue) startConnPoll();
-    } else fwPeerCheck();
+    } else {
+      if (!S.ipcert) loadIpcert();
+      fwPeerCheck();
+    }
     if (u.tab === "summary") step("summary");
   };
   function platformsList() {
@@ -2598,9 +2844,10 @@
   function startConnPoll() {
     const u = ui("done");
     const tick = async () => {
-      if (!u.device) return;
-      const r = await api("step/connection", { device: u.device }).catch(() => null);
-      if (!r || r.status !== 200) return;
+      const dev = u.device;
+      if (!dev) return;
+      const r = await api("step/connection", { device: dev }).catch(() => null);
+      if (!r || r.status !== 200 || u.device !== dev || cur() !== "done") return;
       // перерисовка — только когда ответ другой: иначе раз в 4 с окно выдачи вынималось бы из страницы, и терялись
       // фокус, выделение текста ключа и нажатие (FIX-332g №3); секунды «ждём …» идут сами (data-since)
       const key = JSON.stringify([r.body.data || {}, r.body.text || ""]);
@@ -2723,6 +2970,7 @@
       // строка подсказки входа — всегда на месте (пустая, пока входы грузятся): кнопка ниже не съезжает (3.3.2 №7)
       kept ? note("warning", "", t("d.noApp", { p: inboundTitle(u.inp), os: pfTitle(u.pf) })) : h("p", { class: "qs-small qs-inp-note", text: off ? off.note : "\u00a0" }),
       of.notes.length ? h("p", { class: "qs-small", text: of.notes.join(" ") }) : null,
+      u.pf === "keenetic" && !/netcraze|5\.2\+/i.test(of.notes.join(" ")) ? h("p", { class: "qs-small", text: t("d.keeneticHint") }) : null,
       // кнопка — на своём месте и после выдачи («Настройки выданы»): страница не прыгает под курсором (3.3.2 №7)
       h("div", { class: "qs-btns" }, issued && !changed
         ? btn(t("d.issued"), "tertiary", null, { disabled: true, icon: "check", k: "issue" })
@@ -2785,7 +3033,7 @@
     const rows = [row(t("d.sPanel"), d.panel_url || "—", { mono: true, copy: !!d.panel_url })];
     if (classic()) {
       const f = ((S.st && S.st.answers) || {}).forward;
-      if (f) rows.push(row(t("d.sForward"), f.port + "/" + f.proto + " → " + (f.to ? f.to + ":" + f.to_port : "—"), { mono: true }));
+      if (f) rows.push(row(t("d.sForward"), f.port + "/" + f.proto + " → " + (f.to ? fwDest(f.to, f.to_port) : "—"), { mono: true }));
     } else {
       rows.push(row(t("d.sProtocols"), arr(d.protocols).map((k) => (d.titles || {})[k] || inboundTitle(k)).join(", ") || "—", { chip: arr(d.protocols).length ? chip(t("d.cWork"), "success") : null }));
       const gh = d.github || {};
@@ -2830,20 +3078,24 @@
     if (!f || !f.to) return;
     u.peer = null;
     const r = await api("step/forward-check", { to: f.to, to_port: f.to_port, proto: f.proto }).catch(() => null);
+    const current = ((S.st && S.st.answers) || {}).forward;
+    if (!current || ["proto", "port", "to", "to_port"].some(k => f[k] !== current[k])) return;
     u.peer = r && r.status === 200 ? r.body : { ok: false, text: t("sys.error") };
     render();
   }
   function checkView() {
     const u = ui("done"), f = ((S.st && S.st.answers) || {}).forward;
     if (!f) return [note("warning", t("d.fwNone"), "", { btns: [btn(t("c.back"), "inverse", () => open("forward"), { sm: true })] })];
-    const to = f.to ? f.to + ":" + f.to_port : "—";
+    const to = f.to ? fwDest(f.to, f.to_port) : "—";
     const peer = u.peer, rows = [{ state: "ok", title: t("d.fwMade"), detail: t("d.fwMadeS", { p: f.port, proto: f.proto, to }) }];
     if (f.proto === "udp") rows.push({ state: "idle", title: t("d.fwPeer", { to }), detail: t("d.fwPeerUdp") });
     else if (!peer) rows.push({ state: "wait", title: t("d.fwPeerWait", { to }), detail: "", since: now() });
     else rows.push({ state: peer.ok ? "ok" : "err", title: t("d.fwPeer", { to }), detail: peer.text || (peer.error || {}).text || "" });
     rows.push({ state: "warn", title: t("d.fwOutside", { p: f.port }), detail: t("d.fwOutsideS", { p: f.port, proto: f.proto }) });
+    const addr = fwEntrance(f.to, f.port, peer);
     return [liveList("", rows, { hl: "fwcheck", acts: [null, peer && !peer.ok ? btn(t("c.retry"), "tertiary", fwPeerCheck, { sm: true }) : null] }),
-      h("div", { class: "qs-field", "data-hl-target": "fwaddr" }, h("span", { class: "qs-field__l", text: t("d.fwConnect", { addr: "" }).replace(/:\s*$/, "") }), code((ip() || "IP") + ":" + f.port))];
+      h("div", { class: "qs-field", "data-hl-target": "fwaddr" }, h("span", { class: "qs-field__l", text: t("d.fwConnect", { addr: "" }).replace(/:\s*$/, "") }),
+        addr ? code(addr) : peer ? note("warning", t("fw.noSource", { family: isIpv6(f.to) ? "IPv6" : "IPv4", p: f.port })) : "…")];
   }
   async function finish() {
     S.busy.finish = true; render();

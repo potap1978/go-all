@@ -233,13 +233,16 @@ class EnglishTest(unittest.TestCase):
                                          search=lambda c, q, p, res=res: res), \
                         mock.patch.object(T.tplhealth, "cached", lambda ids: health):
                     T.cmd_templates(_args(category=category, query=query, page=1, check=False))
+            mark_gone = T._health_mark("gone")
         text = out.getvalue()
         self.assertEnglish(text, "templates")
+        self.assertEnglish(mark_gone, "health_mark_gone")
+        self.assertEqual(mark_gone, " · removed by its author — can’t be chosen")
         for want in ("The site isn’t deployed yet (/var/www/kaskad is empty).", "Thanks to Jane for the open source code.",
                      "Template not installed: Gone. The previous site is untouched.",
                      "Site template catalog: 33,467 templates under free licenses.",
                      "All categories · search “x” — 77 found, page 1 of 2", "  Nothing found — try another word.",
-                     " · removed by its author — can’t be chosen", "Site template catalog index is up to date"):
+                     " · preview taken down, the template installs", "Site template catalog index is up to date"):
             self.assertIn(want, text)
 
 

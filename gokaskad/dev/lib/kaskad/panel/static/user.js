@@ -21,7 +21,7 @@
   var FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
   var PATH_DATA = /^[MmHh0-9. ]+$/;
 
-  var S = {nonce: '', os: 'other', data: null, busy: false, retries: 0, refreshed: false, action: 'reveal', sel: null};
+  var S = {nonce: '', os: 'other', data: null, busy: false, routeBusy: false, retries: 0, refreshed: false, action: 'reveal', sel: null};
   var elGate, elReveal, elStatus, elOut;
 
   // ── texts ────────────────────────────────────────────────────────────────
@@ -163,9 +163,10 @@
   // one inbound of a device in the shape of the panel's issuance (ops.issue) for give.js
   function issueOf(dev, inb) {
     var s = inb.support && typeof inb.support === 'object' ? inb.support : null;
+    var eps = inb.endpoints && typeof inb.endpoints === 'object' ? inb.endpoints : null;
     return {kind: inb.kind, os: dev.platform || 'other', name: dev.name, items: safeItems(inb.items), howto: inb.howto,
             install: safeInstall(inb.install), support: s, alternatives: s && Array.isArray(s.alternatives) ? s.alternatives : [],
-            available: (dev.inbounds || []).map(function (x) { return x.kind; })};
+            endpoints: eps, available: (dev.inbounds || []).map(function (x) { return x.kind; })};
   }
   function pickFirst(devices) {
     var by = function (pred) { for (var i = 0; i < devices.length; i++) { if (devices[i].enabled !== false && (devices[i].inbounds || []).length && pred(devices[i])) { return devices[i]; } } return null; };
@@ -236,6 +237,139 @@
     return row;
   }
 
+  function quotaBox(q) {
+    if (!q || typeof q !== 'object') { return null; }
+    var hasQuota = typeof q.quota_bytes === 'number' && q.quota_bytes > 0;
+    var hasExp = typeof q.expires_date === 'string' && q.expires_date.length > 0;
+    if (!hasQuota && !hasExp) { return null; }
+    var box = el('div', {class: 'up-quota'});
+    if (hasQuota) {
+      var pct = typeof q.pct === 'number' && isFinite(q.pct) ? Math.max(0, Math.min(100, q.pct)) : 0;
+      var tone = pct >= 95 ? ' is-bad' : (pct >= 80 ? ' is-warn' : '');
+      box.appendChild(el('div', {class: 'up-quota__top'}, [
+        el('span', {class: 'up-quota__l', text: t('quota_left')}),
+        el('span', {class: 'up-quota__v' + tone, text: t('quota_of', {
+          left: String(q.remaining_text || '0'),
+          total: String(q.quota_text || '0')
+        })})
+      ]));
+      var W = 1000, H = 8, fillW = pct > 0 ? Math.max(H, Math.round(pct * 10)) : 0;
+      var barSvg = svgEl('svg', {
+        viewBox: '0 0 ' + W + ' ' + H,
+        preserveAspectRatio: 'none',
+        'aria-hidden': 'true',
+        focusable: 'false',
+        'class': 'up-quota__bar' + tone
+      });
+      barSvg.appendChild(svgEl('rect', {x: 0, y: 0, width: W, height: H, rx: 4, 'class': 'up-quota__tr'}));
+      if (fillW > 0) {
+        barSvg.appendChild(svgEl('rect', {x: 0, y: 0, width: fillW, height: H, rx: 4, 'class': 'up-quota__fill'}));
+      }
+      box.appendChild(barSvg);
+    }
+    var metaKids = [];
+    if (hasQuota) {
+      metaKids.push(el('span', {text: t(q.period === 'week' ? 'quota_period_week' : 'quota_period_month')}));
+    }
+    if (hasExp) {
+      metaKids.push(el('span', {class: 'up-quota__exp', text: t('quota_until', {date: String(q.expires_date)})}));
+    }
+    if (metaKids.length) {
+      box.appendChild(el('div', {class: 'up-quota__meta'}, metaKids));
+    }
+    return box;
+  }
+
+  function syncExitChips(box, current, disabled) {
+    Array.prototype.forEach.call(box.querySelectorAll('[data-exit-id]'), function (btn) {
+      var on = btn.getAttribute('data-exit-id') === current;
+      btn.classList.toggle('is-on', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+      btn.disabled = !!disabled;
+    });
+  }
+
+  function switchExit(ec, optId, box, statusNode) {
+    var cur = ec.current || 'inherit';
+    if (S.routeBusy || cur === optId) { return; }
+    S.routeBusy = true;
+    statusNode.textContent = t('exit_saving');
+    syncExitChips(box, cur, true);
+    fetch(base() + '/route', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: {'Content-Type': 'application/json', 'X-Kaskad-Lang': LANG},
+      body: JSON.stringify({target: optId, route_nonce: ec.route_nonce || ''})
+    }).then(function (r) {
+      return r.text().then(function (txt) {
+        var js = null;
+        try { js = JSON.parse(txt); } catch (e) { js = null; }
+        return {status: r.status, js: js};
+      });
+    }).then(function (res) {
+      var js = res.js || {};
+      if (typeof js.route_nonce === 'string' && js.route_nonce) {
+        ec.route_nonce = js.route_nonce;
+      }
+      S.routeBusy = false;
+      if (res.status === 200 && js.ok) {
+        ec.current = typeof js.current === 'string' && js.current ? js.current : optId;
+        syncExitChips(box, ec.current, false);
+        statusNode.textContent = t('exit_saved');
+        return;
+      }
+      if (res.status === 403 && js.reason === 'paused') {
+        showPaused();
+        return;
+      }
+      if (res.status === 409) {
+        showGate();
+        return;
+      }
+      syncExitChips(box, ec.current || 'inherit', false);
+      statusNode.textContent = t('exit_failed');
+    }, function () {
+      S.routeBusy = false;
+      syncExitChips(box, ec.current || 'inherit', false);
+      statusNode.textContent = t('exit_failed');
+    });
+  }
+
+  function exitChoiceBox(ec) {
+    if (!ec || typeof ec !== 'object' || !ec.enabled || !Array.isArray(ec.options) || !ec.options.length) {
+      return null;
+    }
+    var cur = ec.current || 'inherit';
+    var statusNode = el('span', {class: 'up-quota__meta', 'data-exit-status': '1', 'aria-live': 'polite'});
+    var box = el('div', {class: 'up-quota', 'data-exit-choice': '1'});
+    box.appendChild(el('div', {class: 'up-quota__top'}, [
+      el('span', {class: 'up-quota__l', text: t('exit_label')}),
+      statusNode
+    ]));
+    var chips = [];
+    for (var i = 0; i < ec.options.length; i++) {
+      var opt = ec.options[i];
+      if (!opt || typeof opt !== 'object' || typeof opt.id !== 'string' || !opt.id) { continue; }
+      (function (optId, rawTitle) {
+        var isOn = cur === optId;
+        var label = optId === 'inherit' ? t('exit_auto') : String(rawTitle || optId);
+        chips.push(el('button', {
+          type: 'button',
+          role: 'radio',
+          class: 'gs-chip' + (isOn ? ' is-on' : ''),
+          'data-exit-id': optId,
+          'aria-checked': isOn ? 'true' : 'false',
+          on: {click: function (ev) {
+            if (ev && ev.isTrusted === false) { return; }
+            switchExit(ec, optId, box, statusNode);
+          }}
+        }, [el('span', {text: label})]));
+      })(opt.id, opt.title);
+    }
+    if (!chips.length) { return null; }
+    box.appendChild(el('div', {class: 'up-row', role: 'radiogroup', 'aria-label': t('exit_label')}, chips));
+    return box;
+  }
+
   function render() {
     var d = S.data, devices = Array.isArray(d.devices) ? d.devices : [];
     clear(elOut);
@@ -245,7 +379,11 @@
       el('span', {class: 'up-ava', 'aria-hidden': 'true', text: initials(name)}),
       el('div', {class: 'up-phead__tx'}, [el('h2', {class: 'up-phead__t', text: t('title')}), el('p', {class: 'up-phead__n', text: name})]),
       el('button', {type: 'button', class: 'up-btn up-btn--ghost up-btn--sm', text: t('hide'), on: {click: hide}})]));
+    var qNode = quotaBox(d.quota);
+    if (qNode) { card.appendChild(qNode); }
     if (d.gateway && d.gateway.enabled === false) { card.appendChild(el('p', {class: 'up-warn', text: t('gateway_off')})); }
+    var ecNode = exitChoiceBox(d.exit_choice);
+    if (ecNode) { card.appendChild(ecNode); }
     var holder = el('div', {class: 'up-give'});
     if (!devices.length) {
       card.appendChild(el('p', {class: 'up-empty', text: t('no_devices')}));
@@ -268,6 +406,7 @@
     if (G) { G.destroy(); G = null; }
     S.data = null;
     S.busy = false;
+    S.routeBusy = false;
     clear(elOut);
     elOut.hidden = true;
     elGate.hidden = false;
@@ -286,6 +425,11 @@
     if (action === 'retry') { elReveal.textContent = t('retry'); elReveal.disabled = false; }
     else if (action === 'reload') { elReveal.textContent = t('reload'); elReveal.disabled = false; }
     else { elReveal.hidden = true; }
+  }
+
+  function showGate() {
+    hide();
+    setStatus(t('stale'), 'error');
   }
 
   function showPaused() {

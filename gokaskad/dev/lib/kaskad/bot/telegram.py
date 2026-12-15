@@ -168,7 +168,7 @@ class Api(object):
         try:
             return self.call(method, params, files, timeout)
         except ApiError as e:
-            if e.retry_after is None or e.retry_after > RETRY_MAX:
+            if e.code != 429 or e.retry_after is None or not 0 <= e.retry_after <= RETRY_MAX:
                 raise
             self._sleep(max(1, e.retry_after))
             return self.call(method, params, files, timeout)

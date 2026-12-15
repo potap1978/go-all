@@ -52,7 +52,7 @@ class IdempotencyKeyTest(unittest.TestCase):
         js = read("app.js")
         parts = app_parts(("known", "isObj", "arr", "num", "API_TIMEOUT_MS", "APPLY_TIMEOUT_MS", "LONG_TIMEOUT_MS",
                            "CERT_TIMEOUT_MS", "DNS_TIMEOUT_MS", "SITE_TIMEOUT_MS", "SITE_DEPLOY_TIMEOUT_MS",
-                           "SITE_CHECK_TIMEOUT_MS", "TIMEOUT_BY_ROUTE", "panelBase", "BASE", "apiUrl", "qs", "enc",
+                           "SITE_CHECK_TIMEOUT_MS", "HOSTING_TIMEOUT_MS", "TIMEOUT_BY_ROUTE", "panelBase", "BASE", "apiUrl", "qs", "enc",
                            "ACT_TAG", "EXA_TAG", "EXH_TAG", "EXFP_TAG", "KS", "API"),
                           ("timeoutOf", "idemKey", "request"))
         out = node("""
@@ -80,6 +80,8 @@ const doFetch = (url, init) => { SENT.push([init.method, url, init.headers["Idem
 EV = """
 const t = (k, v) => k + (v ? JSON.stringify(v) : "");
 const S = { events: [], evCleared: 0 }; const KS = null;
+let countryMap = {};
+const document = { querySelectorAll: () => [] }, renderCountry = () => {};
 let refreshed = 0; const scheduleRefresh = () => { refreshed += 1; };
 let ASK = true; const DIALOGS = []; const confirmDialog = (o) => { DIALOGS.push(o); return Promise.resolve(ASK); };
 const CALLS = [];
@@ -92,7 +94,7 @@ const act = async (fn, o) => { CALLS.push(["act", o.ok, o.reload]); return fn();
 class EventsClearTest(unittest.TestCase):
     def scope(self):
         return EV + app_parts(("known", "isObj", "arr", "num", "firstOf", "evKey", "running", "PART_RES", "EV_OUTAGE"),
-                              ("evGoing", "setEvents", "oneAtATime", "evClear", "normOverview"))
+                              ("evGoing", "setEvents", "oneAtATime", "evClear", "updateCountries", "normOverview"))
 
     def test_clear_asks_sends_the_newest_seen_and_empties_the_list(self):
         out = node(self.scope() + """
@@ -105,15 +107,16 @@ class EventsClearTest(unittest.TestCase):
   const after = S.events.length;
   setEvents([{ id: 4, ts: 1250, kind: "x", text: "старое, пришло потоком" }], true);          // alert до отметки — не строка
   setEvents([{ id: 5, ts: 1400, kind: "x", text: "новое" }], true);
-  const ov = normOverview({ events_cleared: 1300, events: [] });
+  const ov = normOverview({ events_cleared: 1300, events: [], server_countries: { k3: { code: "DE" } } });
   console.log(JSON.stringify({ cancelled, dlg: DIALOGS.map((d) => [d.title, d.okLabel, d.danger]), calls: CALLS, after,
-    left: S.events.map((e) => e.id), cut: S.evCleared, ov: ov.evCleared, parts: PART_RES.events }));
+    left: S.events.map((e) => e.id), cut: S.evCleared, ov: ov.evCleared, parts: PART_RES.events, country: countryMap.k3.code }));
 })();
 """)
         self.assertEqual(out["cancelled"], {"calls": 0, "n": 3})           # «Отмена» — ничего
         self.assertEqual(out["dlg"], [["ov.evClearQ", "ov.evClear", True]] * 2)
         self.assertEqual(out["calls"], [["act", "ov.evCleared", ["overview"]], {"before": 1300}])
         self.assertEqual((out["after"], out["left"], out["cut"], out["ov"]), (0, [5], 1300, 1300))
+        self.assertEqual(out["country"], "DE")
         self.assertEqual(out["parts"], ["overview"])                       # «Очистить» в другой вкладке — «Обзор» заново
 
     def test_an_outage_going_on_stays_till_its_end(self):

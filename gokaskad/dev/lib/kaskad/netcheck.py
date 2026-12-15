@@ -250,11 +250,16 @@ def _run(st, runner, repair):
             stamps.log(kind, text, now)
 
     # 1. table present?
+    need_v6 = nft.need_v6_live(st)
+    has_v6 = nft.has_v6_forwards(st)
     live_error = None
+    live6 = None
     try:
         live = nft.read_live(runner)
+        if need_v6:
+            live6 = nft.read_live6(runner)
     except KaskadError as e:
-        live, live_error = None, e
+        live, live6, live_error = None, None, e
     # the gateway part missing now (nft flush ruleset, a failed boot load): once it is back, the
     # connections the clients made meanwhile are flushed (step 7 of the gateway, ops.restored)
     gw_missing = live_error is None and gw is not None and gw.model.enabled(st) and not gw.net.part_present(live)
@@ -267,6 +272,8 @@ def _run(st, runner, repair):
             try:
                 if nft.restore(runner):
                     live = nft.read_live(runner)
+                    if need_v6:
+                        live6 = nft.read_live6(runner)
                     p["repaired"] = live is not None
                     if p["repaired"]:
                         stamps.log("table_missing", tr("netcheck.log.restore", file=paths.nft_file()), now)
@@ -275,7 +282,7 @@ def _run(st, runner, repair):
 
     # 2. live table == state? (also builds a table that restore could not bring back)
     if live_error is None:
-        diffs = nft.verify(st, live)
+        diffs = nft.verify(st, live, live6=live6) if need_v6 else nft.verify(st, live)
         p = None
         if diffs and live is not None:
             p = _problem("drift", tr("netcheck.drift", diffs="; ".join(diffs[:5])))
@@ -288,7 +295,10 @@ def _run(st, runner, repair):
             was = nft.applied_version()
             planned = p["kind"] == "drift" and was != __version__
             try:
-                nft.apply(st, runner)
+                if need_v6:
+                    nft.apply(st, runner, check_v6=True)
+                else:
+                    nft.apply(st, runner)
             except KaskadError as e:
                 _fail(p, e)
             else:
@@ -304,10 +314,13 @@ def _run(st, runner, repair):
                     stamps.log(p["kind"], tr("netcheck.log.reapplied", detail=p["detail"]), now)
                 try:
                     live = nft.read_live(runner)
+                    if need_v6:
+                        live6 = nft.read_live6(runner)
                 except KaskadError:
                     live = None
+                    live6 = None
 
-    # 3. iptables compat rule
+    # 3. iptables compat rule (and ip6tables twin when IPv6 forwards exist)
     if compat.available(runner) and not compat.present(runner):
         p = _problem("compat_missing", tr("netcheck.compat_missing", comment=compat.COMMENT))
         problems.append(p)
@@ -318,8 +331,18 @@ def _run(st, runner, repair):
                 note("compat_missing", tr("netcheck.log.compat"))
             except KaskadError as e:
                 _fail(p, e)
+    if has_v6 and compat.available6(runner) and not compat.present6(runner):
+        p = _problem("compat6_missing", tr("netcheck.compat_missing", comment=compat.COMMENT))
+        problems.append(p)
+        if repair:
+            try:
+                compat.ensure6(runner)
+                p["repaired"] = True
+                note("compat6_missing", tr("netcheck.log.compat"))
+            except KaskadError as e:
+                _fail(p, e)
 
-    # 4. ip_forward
+    # 4. ip_forward (and IPv6 forwarding when IPv6 forwards exist)
     r = runner.run(["sysctl", "-n", "net.ipv4.ip_forward"])
     if r.ok and r.out.strip() == "0":
         p = _problem("ip_forward", tr("netcheck.ip_forward"))
@@ -331,6 +354,18 @@ def _run(st, runner, repair):
                 note("ip_forward", tr("netcheck.log.ip_forward"))
             else:
                 p["error"] = warn
+    if has_v6:
+        r6 = runner.run(["sysctl", "-n", "net.ipv6.conf.all.forwarding"])
+        if r6.ok and r6.out.strip() != "1":
+            p = _problem("ip6_forward", tr("gw_v6sys.forwarding", got=r6.out.strip() or "0"))
+            problems.append(p)
+            if repair:
+                changed, warn = nft.ensure_ip6_forward(runner)
+                if changed:
+                    p["repaired"] = True
+                    note("ip6_forward", tr("netcheck.log.reapplied", detail=p["detail"]))
+                elif warn:
+                    p["error"] = warn
 
     # 5. the command
     what = command_problem()

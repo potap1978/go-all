@@ -35,6 +35,7 @@ from tests.test_panel_diag_screen import HAS_NODE, run, scope
 from tests.test_panel_rf_js import DOM, read
 
 SETUP = r"""
+document.getElementById = () => null;
 U.radio = (items) => el("div", { "data-radio": "" }, items.filter(Boolean).map((it) => {
   const b = el("button", { type: "button", "data-mode": it.title, "aria-checked": String(!!it.on) }, it.title, " ", it.note || "");
   if (it.dis) b.disabled = true;
@@ -222,7 +223,7 @@ console.log(JSON.stringify({ text: SEC.textContent, main: relText(), rel: relN()
         # круг 1 Т1: правая колонка карточки «Балл сервера» — когда проверено, затем «от обычного»
         self.assertTrue(r["main"].startswith("проверено ночью, 04:1096от обычного100 — как обычно у этого сервера"), r["main"])
         for s in ("проверено ночью, 04:10", "Проверю ещё раз около 15:40", "точка — полная проверка", "30 дней",
-                  "ровно — 28 · предупреждения — 1 · тревога или сбой — 0 · нет данных — 1", "Проверить сейчас", "Поделиться",
+                  "ровно — 28 · неполные данные — 0 · предупреждения — 1 · критично — 0 · нет данных — 1", "Проверить сейчас", "Поделиться",
                   "Последняя проверка"):
             self.assertIn(s, r["text"])
         self.assertEqual(r["head"], ["Звено", "30 дней", "Сейчас", "Обычно", "От обычного"])
@@ -337,7 +338,7 @@ const one = () => {
   const sc = scoreOf({});
   const ul = sc.links.find((l) => l.id === "up");
   Object.assign(ul, { fresh_raw: null, rel: null, usual_n: 1, usual_raw: null, dev: null, dev_test: null, hint: null, why: "no_upload_ru",
-    why_text: "Не измерено: сервер в России, а точки для замера отдачи нет" });
+    why_text: "Для отдачи нет настроенной точки. Запустите полную проверку вручную с включённым замером отдачи через iperf3" });
   return sc;
 };
 const row = () => SEC.querySelectorAll(".kb-lk__r")[1];
@@ -351,9 +352,9 @@ console.log(JSON.stringify({ pc, ph: cells() }));
 """)
         pc = r["pc"]
         self.assertEqual(pc["cells"], [["kb-lk__n", None, "Отдача"], ["kb-lk__c", None, ""],
-                                       ["kb-lk__v kb-lk__why", "3", "в России не меряется"]])
-        self.assertTrue(pc["tip"].startswith("Не измерено: сервер в России, а точки для замера отдачи нет. "), pc["tip"])
-        self.assertEqual(pc["label"], "Отдача: в России не меряется")
+                                       ["kb-lk__v kb-lk__why", "3", "нет точки отдачи"]])
+        self.assertTrue(pc["tip"].startswith("Для отдачи нет настроенной точки. Запустите полную проверку вручную с включённым замером отдачи через iperf3. "), pc["tip"])
+        self.assertEqual(pc["label"], "Отдача: нет точки отдачи")
         self.assertEqual(r["ph"], pc["cells"])
         self.assertNotIn("—", json.dumps(pc["cells"] + r["ph"], ensure_ascii=False))
 
@@ -541,6 +542,16 @@ console.log(JSON.stringify({ navs: NAVS, hidden: tipBox().hidden }));
         self.assertEqual(r["navs"], [["diag", {"tab": "history", "focus": "2026-10-20"}]])
         self.assertTrue(r["hidden"])
 
+    def test_warning_without_a_benchmark_opens_monitoring_for_the_same_day(self):
+        r = go("""
+await mount([], { tab: "now" });
+dayBtns()[26].click(); await wait();
+btnIn(tipBox(), "Открыть в истории").click(); await wait();
+console.log(JSON.stringify({ navs: NAVS, hidden: tipBox().hidden }));
+""")
+        self.assertEqual(r["navs"], [["diag", {"tab": "history", "focus": "2026-10-17"}]])
+        self.assertTrue(r["hidden"])
+
     def test_pinned_tip_takes_the_focus_and_esc_from_it_returns_to_the_day(self):
         """REV-ns-p4d П-2/П-3: закрепление переводит фокус в подсказку («Открыть в истории»); Esc из самой подсказки
         закрывает её и возвращает фокус на день — без новой подсказки по этому фокусу."""
@@ -598,7 +609,7 @@ console.log(JSON.stringify({ table: !!SEC.querySelector(".kb-lk"), rows: SEC.que
         self.assertEqual(r["ax"], 2)
         self.assertFalse(r["hover"])
         self.assertTrue(r["shown"])
-        self.assertEqual(r["cls"], "gx-daytip is-pin")
+        self.assertEqual(r["cls"], "gx-daytip is-pin is-floating")
 
     def test_the_last_check_opens_and_leave_folds_it(self):
         """«Последняя проверка» — раскрывается (её строки нет в списке — читается GET /api/host/bench/<id>); уход из

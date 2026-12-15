@@ -24,8 +24,17 @@ _IPV4 = re.compile(r"^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2
 
 
 def valid_ip(text):
-    """A dotted IPv4 address without leading zeros (validate_ip of 2.x)."""
-    return bool(_IPV4.match(str(text or "").strip()))
+    """Legacy dotted IPv4 or an unscoped IPv6 address allowed by the forwarding core."""
+    addr = str(text or "").strip()
+    if ":" not in addr:
+        return bool(_IPV4.match(addr))
+    if not re.fullmatch(r"[0-9a-fA-F:]{2,39}", addr):
+        return False
+    try:
+        kstate.parse_target_ip(addr)
+        return True
+    except kstate.StateError:
+        return False
 
 
 def valid_port(text):
@@ -91,18 +100,14 @@ def legacy_forwards(runner):
 
 
 def targets(rows):
-    """Distinct target addresses in the order of the forwards (get_target_ips of 2.x sorts them)."""
-    out = []
-    for f in rows:
-        if f["to"] not in out:
-            out.append(f["to"])
-    return sorted(out, key=lambda ip: tuple(int(x) for x in ip.split(".")))
+    """Distinct destinations, in numeric order within each address family."""
+    return sort_ips(dict.fromkeys(f["to"] for f in rows if valid_ip(f["to"])))
 
 
 def port_for(rows, ip):
-    """(to_port, proto) of the first forward to ``ip`` (get_port_for_ip / get_proto_for_ip of 2.x), or (None, None)."""
+    """First TCP destination in forwards() order for both alerts and manual checks."""
     for f in rows:
-        if f["to"] == ip:
+        if f["to"] == ip and f["proto"] == "tcp" and valid_port(f["to_port"]):
             return f["to_port"], f["proto"]
     return None, None
 
@@ -123,7 +128,8 @@ def target_ok(ip):
 def sort_ips(ips):
     def key(ip):
         try:
-            return (0, int(ipaddress.IPv4Address(ip)))
+            addr = ipaddress.ip_address(ip)
+            return (addr.version, int(addr))
         except ValueError:
-            return (1, 0)
+            return (9, 0)
     return sorted(ips, key=key)

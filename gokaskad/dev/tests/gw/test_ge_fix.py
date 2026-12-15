@@ -294,11 +294,17 @@ class UpShortTest(QueueCase):
 class RttNormRowTest(T10Case):
     def test_the_norm_of_the_response_in_the_row(self):
         from kaskad import state
+        from kaskad.gw import xcount
+        # T10Case installs a real test config. The baseline belongs to that exact TCP endpoint.
+        target = xcount.config_targets()[self.vid]
+        self.assertTrue(target)
         snap = {"at": 1760000100, "pool": [], "exits": {
-            self.vid: {"state": "ok", "reasons": [], "norm_rtt": [150, 140.4, 160, "x", None, -1, True]},
+            self.vid: {"state": "ok", "reasons": [], "norm_rtt": [999], "tcp_target": target, "norm_tcp": [150, 140.4, 160, "x", None, -1, True]},
             self.aid: {"state": "ok", "reasons": [], "norm_rtt": []}}}
         rows = pops.exit_fields(state.load(), [{"id": self.vid}, {"id": self.aid}, {"id": "e-9999999999"}], snap=snap)
         self.assertEqual([r["rtt_norm"] for r in rows], [150, None, None])   # медиана часовых медиан; меньше часа — нет
+        snap["exits"][self.vid]["tcp_target"] = "previous-target"
+        self.assertIsNone(pops.exit_fields(state.load(), [{"id": self.vid}], snap=snap)[0]["rtt_norm"])
 
 
 # ── п. 4 брифа: «Вернуть» у «Сняты сторожем» — и выход, снятый сторожем: «проверяется», сторож решает заново ──

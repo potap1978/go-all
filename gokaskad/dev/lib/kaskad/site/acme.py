@@ -83,7 +83,7 @@ def ensure_certbot(runner):
 
 # ── the run ────────────────────────────────────────────────────────────────
 
-def issue_argv(domain, email="", staging=False, force_renewal=False, webroot=None):
+def issue_argv(domain, email="", staging=False, force_renewal=False, webroot=None, extra_domains=()):
     """certbot argv for standalone (domain mode) or our ACME webroot (site mode)."""
     if webroot:
         challenge = ["--webroot", "-w", webroot]
@@ -91,6 +91,11 @@ def issue_argv(domain, email="", staging=False, force_renewal=False, webroot=Non
         challenge = ["--standalone", "--preferred-challenges", "http"]
     argv = ["certbot", "certonly"] + challenge + ["--non-interactive", "--agree-tos", "--keep-until-expiring",
                                                      "--cert-name", domain, "-d", domain]
+    extras = [d for d in (extra_domains or ()) if d and d != domain]
+    for ex in extras:
+        argv += ["-d", ex]
+    if extras:
+        argv.append("--expand")
     argv += ["--email", email] if email else ["--register-unsafely-without-email"]
     if staging:
         argv.append("--staging")
@@ -302,7 +307,7 @@ def renewal_mode(domain):
     return None
 
 
-def _renewal_text(domain, text, mode, webroot=None):
+def _renewal_text(domain, text, mode, webroot=None, extra_domains=()):
     """Change only certbot's authentication lines, preserving accounts and hooks."""
     lines = (text or "").splitlines()
     out, in_params, skip_map = [], False, False
@@ -336,10 +341,13 @@ def _renewal_text(domain, text, mode, webroot=None):
     out.insert(at, "authenticator = %s" % mode)
     if mode == "webroot":
         out += ["", "[[webroot_map]]", "%s = %s" % (domain, webroot)]
+        for ex in (extra_domains or ()):
+            if ex and ex != domain:
+                out.append("%s = %s" % (ex, webroot))
     return "\n".join(out).rstrip() + "\n"
 
 
-def set_renewal_mode(runner, domain, mode, webroot=None):
+def set_renewal_mode(runner, domain, mode, webroot=None, extra_domains=()):
     """Switch a certificate's next HTTP-01 attempt, returning its previous text.
 
     Certbot 2.x knows ``reconfigure``.  Older releases did not, so the exact
@@ -353,7 +361,8 @@ def set_renewal_mode(runner, domain, mode, webroot=None):
         return None
     if mode == "webroot" and not webroot:
         raise ValueError("webroot")
-    if renewal_mode(domain) == mode and (mode != "webroot" or _renewal_text(domain, old, mode, webroot) == old):
+    if renewal_mode(domain) == mode and (
+            mode != "webroot" or _renewal_text(domain, old, mode, webroot, extra_domains=extra_domains) == old):
         return old                      # already so: no ``certbot reconfigure`` (it makes a test run over the network)
     if have_certbot(runner):
         argv = ["certbot", "reconfigure", "--cert-name", domain]
@@ -361,7 +370,7 @@ def set_renewal_mode(runner, domain, mode, webroot=None):
         # Failure is expected with an older certbot; the file fallback below is
         # deliberately independent of its localized diagnostic.
         runner.run(argv, timeout=120)
-    _write_conf(domain, _renewal_text(domain, _read_conf(domain) or old, mode, webroot))
+    _write_conf(domain, _renewal_text(domain, _read_conf(domain) or old, mode, webroot, extra_domains=extra_domains))
     return old
 
 

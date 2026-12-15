@@ -105,12 +105,24 @@ const GEO = (name) => `(() => {
       return [m.length, m.filter((e) => e.getBoundingClientRect().right > e.parentElement.getBoundingClientRect().right + 0.5).map((e) => e.textContent)]; })(),
   };
 })()`;
+// Сравниваем одну и ту же строку с квотой и без неё, пока другие её данные и ширина неизменны.
+const quota = (selector) => `(() => {
+  const row = ${selector}, badge = row.querySelector('.kk-lim-badge');
+  const h = () => Math.round(row.getBoundingClientRect().height);
+  const parent = badge.parentElement, after = badge.nextSibling;
+  const badgeH = Math.round(badge.getBoundingClientRect().height);
+  badge.remove();
+  const plain = h();
+  parent.insertBefore(badge, after);
+  return { badgeH, plain, withBadge: h() };
+})()`;
 const out = { geo: {} };
 // ── геометрия: три плотности на 1440 (таблица 916 — кадры эталона), «Средне» на 2560, 1100 и 2000 ──
 for (const [dn, w, h] of [["md", 1440, 900], ["lg", 1440, 900], ["row", 1440, 900], ["md", 2560, 1440], ["md", 2000, 1100], ["md", 1100, 900], ["lg", 1100, 900], ["lg", 2560, 1440]]) {
   await open(w, h, dn);
   await openGroup("Мама"); await sleep(300);
   out.geo[dn + "-" + w] = await js(GEO("Мама"));
+  out.geo[dn + "-" + w].quota = await js(quota(`(${G("Мама")}).querySelector(".gx-xt__r")`));
 }
 // ── наведение на последнее устройство «Мамы»: его ветка цветом --text-3, у «Папы» — нет ──
 {
@@ -162,6 +174,7 @@ for (const lang of ["ru", "en"]) {
       avc: Math.round((av.left + av.width / 2 - row.left) * 2) / 2, tu: getComputedStyle(tu).display !== 'none' ? Math.round((tu.getBoundingClientRect().left - row.left + 1) * 2) / 2 : null,
       end: ds.map((d) => d.querySelector('.gx-xt__tr').classList.contains('gx-xt__tr--end')), ic: ds.map((d) => Math.round(d.querySelector('.kk-mdev__ic').getBoundingClientRect().left - row.left)),
       os: ds.map((d) => d.querySelector('.kk-mdev__os').textContent), st: ds.map((d) => d.querySelector('.kk-prow__on') ? d.querySelector('.kk-prow__on').textContent : null) }; })()`);
+  r.open.quota = await js(quota(`(${P}).querySelector(".kk-prow")`));
   // нажатие на устройство — его лист
   r.devName = await js(`(${P}).querySelector('.kk-mdev__n').textContent`);
   await js(`(${P}).querySelector('.kk-mdev').click(), true`);
@@ -188,5 +201,5 @@ for (const lang of ["ru", "en"]) {
   await open(390, 844, "md", "en", ".kk-pg");
   out.en = await js(`[...document.querySelectorAll('.kk-prow__exp')].map((b) => b.getAttribute('aria-label')).concat([...document.querySelectorAll('.kk-ucp')].map((u) => u.title))`);
 }
-console.log(JSON.stringify(out));
-process.exit(0);
+// stdout — канал процесса unittest. Дожидаемся записи всего JSON, в том числе при размере больше буфера.
+process.stdout.write(JSON.stringify(out) + "\n", () => process.exit(0));

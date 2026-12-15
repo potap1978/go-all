@@ -442,7 +442,8 @@ class UxRoutesTest(SetupWebCase):
 
     def test_session_needed(self):
         for method, path in (("GET", "/api/setup/ux/bot"), ("GET", "/api/setup/ux/mcp"),
-                             ("POST", "/api/setup/ux/bot/check"), ("POST", "/api/setup/ux/mcp/keys")):
+                             ("POST", "/api/setup/ux/bot/check"), ("POST", "/api/setup/ux/bot/proxy"),
+                             ("POST", "/api/setup/ux/mcp/keys")):
             self.assertEqual(self.scall(method, path, {} if method == "POST" else None).status, 401, path)
 
     def test_the_panel_handlers(self):
@@ -466,6 +467,14 @@ class UxRoutesTest(SetupWebCase):
         self.assertNotIn(token, slurp(model.path()))
         self.assertNotIn(token, slurp(paths.log()))
         self.assertIn("SETUP: бот настроен в мастере (@kaskad_test_bot)", slurp(paths.log()))
+        b_st = self.scall("GET", "/api/setup/ux/bot", cookie=tok).json()
+        self.assertIn("choice", b_st)
+        px_r = self.scall("POST", "/api/setup/ux/bot/proxy", {"group": "direct", "rev": b_st["choice"]["rev"]}, cookie=tok)
+        self.assertEqual((px_r.status, px_r.json().get("group")), (200, "direct"), px_r)
+        static_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "lib", "kaskad", "panel", "static")
+        self.assertIn('.ux-step[hidden]', slurp(os.path.join(static_dir, "ux.css")))
+        self.assertIn('[hidden]', slurp(os.path.join(static_dir, "setup", "qs.css")))
+        self.assertIn('proxy: (b) => uxCall("bot/proxy", b)', slurp(os.path.join(static_dir, "setup", "setup.js")))
         from kaskad.mcp import keys as mkeys
         fp = "SHA256:" + "x" * 43
         with mock.patch.object(mkeys, "delete", lambda f, runner: {"removed": True, "ended": 0}):
@@ -504,6 +513,7 @@ class PrePasswordAndRerunWebTest(SetupWebCase):
             ("GET", "/api/setup/ux/bot", None),
             ("POST", "/api/setup/ux/bot/check", {"token": "nope"}),
             ("POST", "/api/setup/ux/bot/test", {"token": "nope", "chat_id": "1"}),
+            ("POST", "/api/setup/ux/bot/proxy", {"group": "direct", "rev": 1}),
             ("GET", "/api/setup/ux/mcp", None),
             ("POST", "/api/setup/ux/mcp/keys", {"key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI test"}),
             ("POST", "/api/setup/ux/mcp/keys/%s/del" % enc_fp, {}),

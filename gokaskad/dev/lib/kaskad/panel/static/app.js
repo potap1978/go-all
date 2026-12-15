@@ -35,7 +35,8 @@
     try { const s = document.currentScript; return s && s.src ? (new URL(s.src).searchParams.get("v") || "") : ""; } catch (e) { return ""; }
   })();
   const QS = new URLSearchParams(location.search);
-  let MOCK = QS.get("mock") === "1";
+  const TELEGRAM = window.KaskadTelegram;
+  let MOCK = !TELEGRAM && QS.get("mock") === "1";
   // ?link=expired|limit: сервер вернул сюда с одноразовой ссылки, которая не сработала (GET /login, api.py login_link).
   // Объяснение — один раз (на экране входа или тостом), из адреса параметр убирается: обновление страницы его не повторит.
   const LINK_NOTE = { expired: ["login.linkExpiredT", "login.linkExpired"], limit: ["login.linkLimitT", "login.linkLimit"] };
@@ -66,10 +67,16 @@
   const KINDS = ["wg", "awg1", "awg2", "awg3", "l2tp", "pptp", "sstp", "ikev2", "openvpn", "ocserv", "socks5", "vless", "hy2", "tt"];
 
   // ── 1. Тексты ────────────────────────────────────────────────────────────
+  const PHONE_MQ = "(max-width: 699.98px)";
+  const NARROW_MQ = "(max-width: 899.98px)";
+  const MID_MQ = "(max-width: 1099.98px)";     // 3.3.3: окно уже ~1100 — таблицы с многими колонками становятся карточками
+  const mq = (q) => { try { return matchMedia(q).matches; } catch (e) { return false; } };
   const missing = new Set();
   const fill = (s, vars) => (vars ? String(s).replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m)) : String(s));
   const raw = (key) => {
-    const s = DICT[key];
+    // Короткая версия только у выбранных пояснений. Смена макета уже отслеживает MID_MQ.
+    const brief = DICT[key + ".brief"];
+    const s = brief !== undefined && mq(MID_MQ) ? brief : DICT[key];
     if (s === undefined) {
       if (!missing.has(key)) { missing.add(key); try { console.warn("i18n: missing text", key); } catch (e) { /* консоли нет */ } }
       return key;
@@ -265,7 +272,9 @@
   // Изменения шлюза и правил на сервере идут через ops._change → _apply всего шлюза (секунды, на загруженном узле —
   // до пары минут), установка и включение протоколов — apt и сборка. Срок конечный: зависший узел не держит панель
   // вечно, а после истёкшего срока изменения разделы перечитываются (оно могло примениться).
+  const HOSTING_TIMEOUT_MS = 96 * 1000;
   const TIMEOUT_BY_ROUTE = [
+    [/^POST \/api\/gw\/exit-providers\/(tickets|options)$/, HOSTING_TIMEOUT_MS],
     [/^POST \/api\/gw\/(enable|disable)$/, LONG_TIMEOUT_MS],
     [/^POST \/api\/gw\/inbounds\/[^/]+\/(install|uninstall|enable|disable)$/, LONG_TIMEOUT_MS],
     [/^POST \/api\/rules\/update$/, LONG_TIMEOUT_MS],
@@ -278,6 +287,7 @@
     [/^(POST \/api\/gw\/exits|DELETE \/api\/gw\/exits\/[^/]+)$/, LONG_TIMEOUT_MS],      // ключ выхода: первый ключ AmneziaWG собирает модуль ядра
     // подписка выходов: скачать и поменять её ключи в пуле — первый ключ AmneziaWG тоже собирает модуль ядра
     [/^(POST \/api\/gw\/exit-subs(\/refresh|\/[^/]+\/(refresh|restore))?|DELETE \/api\/gw\/exit-subs\/[^/]+)$/, LONG_TIMEOUT_MS],
+    [/^POST \/api\/gw\/xray\/(update|rollback)$/, LONG_TIMEOUT_MS],
     [/^(POST|PUT|DELETE) \/api\/(gw|rules)\//, APPLY_TIMEOUT_MS],
     [/^POST \/api\/scheme\/apply$/, APPLY_TIMEOUT_MS],
     [/^(PUT \/api\/site\/mode|POST \/api\/site\/template|PUT \/api\/site\/shared443)$/, SITE_DEPLOY_TIMEOUT_MS],   // общий 443: apt ставит nginx и модуль stream
@@ -286,8 +296,9 @@
     [/^POST \/api\/site\/dns$/, DNS_TIMEOUT_MS],
     [/^PUT \/api\/site\/domain$/, CERT_TIMEOUT_MS],          // смена рабочего домена: выпуск сертификата нового, затем переключение
     [/^(PUT|DELETE) \/api\/site\/(domain|use)$/, APPLY_TIMEOUT_MS],      // SSTP и OpenConnect на домене: ops._change всего шлюза
+    [/^POST \/api\/site\/(staging\/(github|zip|apply)|rollback)$/, SITE_DEPLOY_TIMEOUT_MS],
     [/^(POST|PUT|DELETE) \/api\/site\//, SITE_TIMEOUT_MS],
-    [/^POST \/api\/backup\/(import|undo)$/, LONG_TIMEOUT_MS],          // копия настроек: ставятся протоколы, применяется шлюз — минуты
+    [/^POST \/api\/backup\/(import|undo|ssh-migrate\/(preflight|start|finalize))$/, LONG_TIMEOUT_MS],          // копия настроек: ставятся протоколы, применяется шлюз — минуты
     [/^POST \/api\/backup\/(export|preview)$/, APPLY_TIMEOUT_MS],      // шифрование (PBKDF2, openssl) и сбор файлов узла
   ];
   function timeoutOf(method, path) {
@@ -349,12 +360,13 @@
     if (opts.tag && res.status === 304 && opts.tag.data !== undefined) return opts.tag.data;
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
-    if (KS && data) KS.harvest(data);                     // реестр сетки «Режима стрима»: адреса, логины, отпечатки — из любого ответа
+    if (KS && data && !opts.private) KS.harvest(data);                     // реестр сетки «Режима стрима»: адреса, логины, отпечатки — кроме приватных ответов
     if (res.status === 401) {
       if (!opts.noAuth) showLogin();
       throw new ApiError((data && data.error) || t("err.auth"), 401, "auth", null, isObj(data) ? data : null);
     }
     if (!res.ok || (data && data.ok === false)) {
+      if (data && data.code === "panel_login_required" && method !== "GET") toast(t("tg.webOnly"), "", "warning");
       throw new ApiError((data && data.error) || t("err.http", { s: res.status }), res.status, data ? data.code : null, data ? data.data : null, isObj(data) ? data : null);
     }
     if (opts.tag) { opts.tag.etag = (res.headers && res.headers.get && res.headers.get("ETag")) || null; opts.tag.data = data === null ? {} : data; }
@@ -380,10 +392,12 @@
   //  • тела — JSON-объекты; id — из ответов сервера (u-…, d-…, e-…); kind — из KINDS.
   const API = {
     overview: () => request("GET", "/api/overview"),
+    displayCountry: (target, code) => request("PATCH", "/api/gw/display-country", {target, code}),
     forwards: {
       list: () => request("GET", "/api/forwards"),
       add: (b) => request("POST", "/api/forwards", b),                                                  // {proto, port, to, to_port, name?, force?}
       del: (proto, port) => request("DELETE", "/api/forwards/" + enc(proto) + "/" + enc(port)),
+      edit: (proto, port, b) => request("PUT", "/api/forwards/" + enc(proto) + "/" + enc(port), b),     // {to, to_port, name?, allow_duplicate?}
       rename: (proto, port, b) => request("PUT", "/api/forwards/" + enc(proto) + "/" + enc(port) + "/name", b),   // {name, allow_duplicate?}: только имя (T13)
     },
     gw: {
@@ -453,6 +467,8 @@
       day: (d) => request("GET", "/api/host/day/" + enc(d)),                                      // d: YYYY-MM-DD из days[] -> сводка дня
       // порог отметок ▲/▼ (UI-C; логика — host set --dev-threshold): {pct: 5…30} -> {dev_rule, changed}; иное — 400
       devRule: (b) => request("POST", "/api/host/dev-rule", b),
+      // q28: порог предупреждения об отброшенных пакетах NIC ("5"|"10"|"15"|"off") -> {preset, presets, warn, changed}
+      nicDrops: (b) => request("PUT", "/api/host/nic-drops", b),
       // «Поделиться» проверкой (C9/C10): только поля кадра; q: {tariff, country, cpu} = "1" -> {ready, why} | {date, metrics, …}
       share: (q) => request("GET", "/api/host/share" + qs(q)),
       // «Диагностика» → «Расписание» и «История» (B15; SPEC-node-score-schedule-share §2.6, §3.4)
@@ -479,6 +495,7 @@
     // {cleared, hidden}; события сервера и журнал остаются, список «Обзора» начинается заново во всех вкладках
     eventsClear: (b) => request("POST", "/api/events/clear", b),
     hosting: () => request("GET", "/api/hosting"),                                                  // {hosting: [{id, name, region, url}], guide} — product.HOSTING
+    media: (q) => request("GET", "/api/gw/media" + qs(q)),                                          // q33: короткие видео-схемы балансировки
     people: () => request("GET", "/api/gw/people"),
     // активность людей (SPEC-activity §5; сбор — 3.3.7.9): сводка за сутки — 48 окон по 30 мин на устройство (с ETag:
     // не менялась — 304, тот же ответ); ряд за период у устройства и человека; «Хранить историю активности» с ver. Нет
@@ -498,6 +515,7 @@
       del: (id, force) => request("DELETE", "/api/gw/users/" + enc(id) + (force ? qs({ force: 1 }) : ""), force ? { force: true } : undefined),
       route: (id, b) => request("PUT", "/api/gw/users/" + enc(id) + "/route", b),                       // {via, fail, ver} (ver — route_ver, SE §7.9)
       rename: (id, b) => request("PUT", "/api/gw/users/" + enc(id) + "/name", b),                       // {name}: без rev и без применения (T13)
+      hwidReset: (id) => request("POST", "/api/gw/users/" + enc(id) + "/hwid-reset", {}),               // q13(B): сброс привязок HWID пользователя
     },
     devices: {
       add: (b) => request("POST", "/api/gw/devices", b, { idem: true }),                                // {user, name, kind, platform, access, via?, fail?}; В1
@@ -508,6 +526,9 @@
       rules: (id, b) => request("PUT", "/api/rules/profile", Object.assign({ target: "device", id }, b)),     // {profile: inherit|all_exit|ru_direct}
       reset: (id, b) => request("POST", "/api/gw/devices/" + enc(id) + "/reset", b || {}),              // {inbound?}
       issue: (id, b) => request("POST", "/api/gw/devices/" + enc(id) + "/issue", b || {}),              // {inbound?, os?}
+      subGet: (id) => request("GET", "/api/gw/devices/" + enc(id) + "/sub"),                            // q15/Ф9б: подписка 1 устройства
+      subAct: (id, b) => request("POST", "/api/gw/devices/" + enc(id) + "/sub", b),                     // {action: enable|rotate|disable}
+      subPlan: (id) => request("GET", "/api/gw/devices/" + enc(id) + "/sub/plan"),                      // предпросмотр подписки 1 устройства
     },
     awg: {                                                                                              // движок AmneziaWG
       engine: () => request("GET", "/api/gw/awg/engine"),
@@ -515,6 +536,13 @@
       set: (b) => request("POST", "/api/gw/awg/engine", b, { timeout: LONG_TIMEOUT_MS }),              // {engine, force?}: сборка, самопроверка, клиенты
       exportDoc: () => request("POST", "/api/gw/awg/export", {}),                                       // секреты: только в файл
       importDoc: (b) => request("POST", "/api/gw/awg/import", b, { timeout: APPLY_TIMEOUT_MS }),       // {doc}
+    },
+    xray: {                                                                                             // q08: ядро Xray — версия, проверка, обновление, откат
+      status: () => request("GET", "/api/gw/xray/status"),
+      check: () => request("POST", "/api/gw/xray/check", {}),
+      update: (b) => request("POST", "/api/gw/xray/update", b || {}),
+      rollback: () => request("POST", "/api/gw/xray/rollback", {}),
+      prefs: (b) => request("PUT", "/api/gw/xray/prefs", b),
     },
     hy2: {                                                                                              // Hysteria2: смена портов и сертификат
       set: (b) => request("PUT", "/api/gw/hy2", b),                                                    // {hop?: "20000-20099"|"", cert?: domain|self, force?} → {hop, cert_mode, reissue, text}
@@ -544,10 +572,12 @@
       access: (id) => request("POST", "/api/gw/nodes/" + enc(id) + "/access", {}),                    // входы панелей — один раз
       // how: "kaskad" — убрать из Kaskad (по умолчанию) | "keep" — выходы остаются ключами | "purge" — удалить всё с ноды (U2)
       del: (id, how) => request("DELETE", "/api/gw/nodes/" + enc(id) + qs({ keep_exits: how === "keep" ? 1 : null, mode: how === "purge" ? "purge" : null }), undefined, { timeout: LONG_TIMEOUT_MS }),
+      ipCheck: (id) => request("POST", "/api/gw/nodes/" + enc(id) + "/ip-check", { consent: true }, { timeout: 85000 }),
       caps: (id) => request("GET", "/api/gw/nodes/" + enc(id) + "/caps", undefined, { timeout: LONG_TIMEOUT_MS }),   // адреса и продукты ноды — спрашивает ноду
       exitAdd: (id, b) => request("POST", "/api/gw/nodes/" + enc(id) + "/exits", b, { timeout: LONG_TIMEOUT_MS }),    // {product, addr[, profile]}: ключ — с ноды сразу в пул
       exitDel: (id, eid, rev, local) => request("DELETE", "/api/gw/nodes/" + enc(id) + "/exits/" + enc(eid) + qs({ rev, local: local ? 1 : null }), undefined, { timeout: LONG_TIMEOUT_MS }),
       label: (id, b) => request("PATCH", "/api/gw/nodes/" + enc(id), b),                             // NODE-W5: {name?, tags?} -> {node}
+      healCompat: (id) => request("POST", "/api/gw/nodes/" + enc(id) + "/heal-compat", {}),          // q47: автоисправление совместимости ноды (IPv6 forwarding + DOCKER-USER)
     },
     exits: {
       list: () => request("GET", "/api/gw/exits"),
@@ -558,6 +588,7 @@
       // кнопки над одним выходом (SE §7.3, §7.9): у каждой свой запрос и сухой прогон ?dry=1; rev — версия политики
       enabled: (id, b, dry) => request("POST", "/api/gw/exits/" + enc(id) + "/enabled" + (dry ? "?dry=1" : ""), b),   // {on, rev}
       move: (id, b, dry) => request("POST", "/api/gw/exits/" + enc(id) + "/move" + (dry ? "?dry=1" : ""), b),         // {group, tier?, confirm_role?, rev}
+      edit: (id, b, dry) => request("PUT", "/api/gw/exits/" + enc(id) + "/edit" + (dry ? "?dry=1" : ""), b),          // q19: правка адреса/порта или ключа выхода на месте
       manual: (id, b, dry) => request("POST", "/api/gw/exits/" + enc(id) + "/manual" + (dry ? "?dry=1" : ""), b),     // {state: standby|restore|maintenance, rev}
       country: (id, b, dry) => request("POST", "/api/gw/exits/" + enc(id) + "/country" + (dry ? "?dry=1" : ""), b),   // {accept: true, rev}
       speedtest: (id) => request("POST", "/api/gw/exits/" + enc(id) + "/speedtest", { force: false }),
@@ -574,6 +605,8 @@
       speedAll: (gid, b) => request("POST", "/api/gw/groups/" + enc(gid) + "/speedtest", b),             // {tier?, force?, dry?} → 202 {queue}
       speedQueue: () => request("GET", "/api/gw/speedtest"),                                              // {queue: null | {state, counts, items…}}
       speedStop: () => request("POST", "/api/gw/speedtest/stop", {}),                                     // {queue}
+      probeTargets: () => request("GET", "/api/gw/exits/probe-targets"),                                  // q39: адреса проверки выходов
+      setProbeTargets: (b) => request("POST", "/api/gw/exits/probe-targets", b),
     },
     // группы выходов и политика (этап 1, SE §7.9): записи политики несут rev (409 policy_changed — данные устарели)
     policy: {
@@ -618,6 +651,7 @@
       // F12б «Разнести выходы по адресам»: выходам без своего адреса — адреса «для выхода» поровну; без yes — 409
       // need: "confirm" (consequences — какие выходы с какого адреса), разносить нечего — 200 с текстом
       spread: (b) => request("POST", "/api/gw/addresses/spread", b),                                            // {dry? | yes?, ver}
+      back: (b, dry) => request("PUT", "/api/gw/addresses/back" + (dry ? "?dry=1" : ""), b),                    // {ip, yes?, ver}
     },
     // 3.3.7.16 (SPEC-R2 Ф1, Ф2, Ф10; k3/handoff/briefs/CONTRACT-3316-cfg.md §2–§7): группы пользователей, путь трафика по
     // уровням, шаблоны. Запись несёт ver из чтения или из dry (?dry=1 — «Что изменится», ничего не пишет); ⚠РФ —
@@ -659,6 +693,22 @@
       put: (b) => request("PUT", "/api/settings/time", b),                                                           // {tz, ver} -> как get + ok; 409 object_changed; 400 field
     },
     // подписки выходов (kaskad.gw.exitsubs): адрес подписки — секрет, он идёт только в теле POST и назад не приходит
+    exitProviders: {
+      list: () => request("GET", "/api/gw/exit-providers"),
+      live: (id) => request("GET", "/api/gw/exit-providers/live" + qs({ job_id: id })),
+      session: (b) => request("POST", "/api/gw/exit-providers/session", b),
+      watch: () => request("POST", "/api/gw/exit-providers/watch", {}),
+      browser: (body) => request("POST", "/api/gw/exit-providers/browser", body, { timeout: 35000, keep: body.op === "close", private: true }),
+      billing: (body) => request("POST", "/api/gw/exit-providers/billing", body, { private: true, timeout: 30000 }),
+      pilot: (body) => request("POST", "/api/gw/exit-providers/pilot", body, { private: true, timeout: HOSTING_TIMEOUT_MS }),
+      view: (body) => request("POST", "/api/gw/exit-providers/view", body, { private: true }),
+      connectKey: (body) => request("POST", "/api/gw/exit-providers/aeza-key", body, { timeout: 18000, private: true }),
+      options: (b) => request("POST", "/api/gw/exit-providers/options", b),
+      tickets: (b) => request("POST", "/api/gw/exit-providers/tickets", b),
+      estimate: (b) => request("POST", "/api/gw/exit-providers/estimate", b),
+      enqueue: (b) => request("POST", "/api/gw/exit-providers/request", b),
+      decide: (b) => request("POST", "/api/gw/exit-providers/decision", b),
+    },
     exitSubs: {
       add: (b) => request("POST", "/api/gw/exit-subs", b),                                            // {url, auto}
       refreshAll: () => request("POST", "/api/gw/exit-subs/refresh", {}),
@@ -680,13 +730,13 @@
     session: () => request("GET", "/api/session", undefined, { noAuth: true }),                        // публичный: {auth, via, password, public, …}
     appearance: {
       get: () => request("GET", "/api/appearance"),
-      put: (look) => request("PUT", "/api/appearance", Object.assign({ appearance: look }, look)),
+      put: (look) => request("PUT", "/api/appearance", Object.assign({ appearance: look }, look), { keep: true }),
     },
     intro: {                                                                                             // «Знакомство с панелью»
       get: () => request("GET", "/api/intro"),                                                          // {due, done, setup_finished, device}
       done: (done) => request("PUT", "/api/intro", { done }),
     },
-    login: (password, login) => request("POST", "/api/login", login ? { login, password } : { password }, { noAuth: true }),
+    login: (password, login, ttl) => request("POST", "/api/login", { login: login || undefined, password, session_ttl: ttl }, { noAuth: true }),
     logout: () => request("POST", "/api/logout", {}, { noAuth: true }),
     // контракт: возможности панели — то, что умеют меню и бот: пауза, страница человека, доступ к панели, ключ GitHub
     offers: (platform) => request("GET", "/api/gw/offers" + qs({ platform })),                        // {platform, offers: [{inbound, enabled, note}], notes}
@@ -708,10 +758,17 @@
       link: (b) => request("POST", "/api/panel/link", b),                                              // {ttl} -> {url, expires_in, public}
     },
     github: {
-      get: () => request("GET", "/api/github"),                                                        // {set, source, ours, state, checked, error}
-      save: (b) => request("PUT", "/api/github", b, { timeout: 60000 }),                               // {token, force?}: сервер спрашивает GitHub
+      get: () => request("GET", "/api/github"),                                                        // {set, source, ours, state, checked, error, ssh}
+      save: (b) => request("PUT", "/api/github", b, { timeout: 60000 }),                               // {token, force?} | {ssh_tier, custom_repo?, ssh_key?}
       del: () => request("DELETE", "/api/github"),
-      check: () => request("POST", "/api/github/check", {}, { timeout: 60000 }),
+      check: (b) => request("POST", "/api/github/check", b || {}, { timeout: 60000 }),
+    },
+    limits: {
+      list: () => request("GET", "/api/gw/limits"),
+      put: (id, b) => request("PUT", "/api/gw/users/" + enc(id) + "/limits", b),
+      reset: (id) => request("POST", "/api/gw/users/" + enc(id) + "/limits/reset", {}),
+      extend: (id, b) => request("POST", "/api/gw/users/" + enc(id) + "/limits/extend", b || { days: 30 }),
+      stats: (id, q) => request("GET", "/api/gw/users/" + enc(id) + "/stats" + qs(q)),
     },
     // домен и сертификат Let's Encrypt (kaskad.site.panel, docs/k3/SPEC-wave4.md §4.1); отказ выпуска — 409 {reason, text, retry_after?}
     site: {
@@ -805,7 +862,101 @@
     return out;
   }
 
+  // Server labels are independent of traffic geo rules and historic probe results.
+  let countryMap = {}, countryNames = null;
+  function countryInfo(id) {
+    const entry = countryMap[id];
+    return entry && /^[A-Z]{2}$/.test(entry.code) ? entry : null;
+  }
+  function countryText(cc) {
+    if (!/^[A-Z]{2}$/.test(cc || "")) return "";
+    return String.fromCodePoint(...[...cc].map(c => 0x1f1e6 + c.charCodeAt(0) - 65)) + " " + cc;
+  }
+  function renderCountry(node) {
+    const target = node.dataset.serverCountry, info = countryInfo(target);
+    const source = info ? t(info.source === "manual" ? "loc.manual" : info.source === "provider" ? "loc.provider" : "loc.ripe") : t("loc.unknown");
+    const title = [info && info.code, source, t(TELEGRAM ? "tg.webOnly" : "loc.change")].filter(Boolean).join(" · ");
+    if (node.title === title) return;
+    node.title = title;
+    node.setAttribute("aria-label", title);
+    node.replaceChildren(info ? txt(countryText(info.code)) : icon("globe", 14));
+    if (node.isConnected && node.closest(".gx-crumb")) ndHdrFitSoon();
+  }
+  function updateCountries(data) {
+    countryMap = isObj(data) ? data : {};
+    document.querySelectorAll("[data-server-country]").forEach(renderCountry);
+  }
+  function countryBadge(id, cls="") {
+    const open = (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+      if (TELEGRAM) return toast(t("tg.webOnly"), "", "warning");
+      chooseCountry(id);
+    };
+    const badge = el("span", { class:"kk-country "+cls, "data-server-country":id, role:"button",
+      tabindex:"0", "aria-haspopup":TELEGRAM ? null : "dialog", onclick:open,
+      onkeydown:ev=>{if (ev.key==="Enter" || ev.key===" ") open(ev);},
+      onpointerdown:ev=>ev.stopPropagation() });
+    renderCountry(badge);
+    return badge;
+  }
+  function chooseCountry(id) {
+    const info=countryInfo(id);
+    if (!countryNames) {
+      const languages = [LANG,"en","ru"].map(lang => {
+        try { return new Intl.DisplayNames([lang], {type:"region"}); } catch (_) { return null; }
+      });
+      countryNames = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW".split(" ").map(code=>{
+        const names=languages.map(l=>l?.of(code) || code);
+        return {code,name:names[0],keywords:[code,...names].join(" ").toLowerCase()};
+      }).sort((a,b)=>a.name.localeCompare(b.name,LANG));
+    }
+    let saving=false, dlg;
+    const list=el("div", {class:"kk-countries"});
+    const error=el("div",{role:"alert",class:"gx-hint gx-hint--bad",hidden:true});
+    const pick=async code=>{
+      if(saving) return;
+      saving=true;
+      dlg.box.setAttribute("aria-busy","true");
+      try {
+        const res = await API.displayCountry(id, code);
+        updateCountries(res.server_countries);
+        if (dlg.box.isConnected) dlg.close();
+        loadQuiet("overview");
+      } catch(e) {
+        error.textContent=e.message || t("err.unknown");
+        error.hidden=false;
+      } finally {
+        saving=false;
+        dlg.box.removeAttribute("aria-busy");
+      }
+    };
+    const option=(code,name,checked)=>el("button",{type:"button",class:"kk-country-item",onclick:()=>pick(code),
+      "aria-pressed":String(checked),"data-code":code},code ? txt(countryText(code)) : icon("globe",16),
+      el("span",{text:name}),checked ? icon("check",16) : null);
+    const filter=value=>{
+      const q=value.trim().toLowerCase();
+      const rows=countryNames.filter(item=>item.keywords.includes(q));
+      const exact=rows.findIndex(r=>r.code.toLowerCase()===q);
+      if(exact>0) rows.unshift(...rows.splice(exact,1));
+      list.replaceChildren(...rows.map(r=>option(r.code,r.name,info?.source==="manual" && info.code===r.code)));
+      if (!rows.length) list.append(el("span",{class:"gx-hint",text:t("loc.empty")}));
+      list.scrollTop=0;
+    };
+    const search=U.input({aria:t("loc.search"),ph:t("loc.search"),onInput:filter});
+    search.addEventListener("keydown",ev=>{
+      if (ev.key==="Enter" && !ev.isComposing) { ev.preventDefault(); list.querySelector("button")?.click(); }
+    });
+    filter("");
+    const src=info ? t(info.source==="manual"?"loc.manual":info.source==="provider"?"loc.provider":"loc.ripe") : t("loc.unknown");
+    dlg=openDialog({ape:false,top:true,icon:"globe",title:t("loc.title"),size:"sm",
+      sub:(info ? countryText(info.code)+" · " : "")+src, blocks:[search, error,
+        option("",t("loc.auto"),info?.source!=="manual"),list,el("span",{class:"gx-hint",text:t("loc.hint")})]});
+    search.focus({preventScroll:true});
+  }
+
   function normOverview(j) {
+    updateCountries(j.server_countries);
     if (KS && known(j.version)) { KS.safe(String(j.version)); KS.safe(String(j.version).split("-")[0]); }   // версия похожа на IPv4 — сетка её не трогает
     // live.starting — шлюз только что включён (или узел перезагружен): столько секунд сборщик ещё может делать первый
     // круг; страница ждёт спокойно — «Сборщик запускается…», а не тревога «Нет данных сборщика» (T-G1b, O)
@@ -865,7 +1016,7 @@
     return {
       id: String(d.id), user: String(d.user || ""), name: String(d.name || d.id), kind: String(d.kind || "other"), platform: String(d.platform || "other"),
       route: normRoute(d.route), routeSrc: cfgSrcOf(d.cfg_src), routeEff: normRoute(d.route_effective), routeInh: normRoute(d.route_inherit), enabled: d.enabled !== false, login: String(d.login || ""),
-      ips: isObj(d.ips) ? d.ips : {}, access: arr(d.access).map(String), added: d.added || null, rules: known(d.rules) ? String(d.rules) : null,
+      ips: isObj(d.ips) ? d.ips : {}, access: arr(d.access).map(String), added: d.added || null, lastSeen: num(d.last_seen) || null, rules: known(d.rules) ? String(d.rules) : null,
       live: isObj(d.live) ? d.live : null,
       // ver маршрута (SE §7.9 «Версия объекта»): форма шлёт его, чужая правка между чтением и записью — 409 object_changed
       routeVer: d.route_ver ? String(d.route_ver) : null,
@@ -895,7 +1046,10 @@
     const users = arr(j.users).filter((u) => isObj(u) && u.id).map((u) => {
       let own = devs.filter((d) => d.user === u.id);
       if (!own.length && Array.isArray(u.devices)) own = u.devices.filter((d) => isObj(d) && d.id).map(normDevice);
-      return { id: String(u.id), name: String(u.name || u.id), route: normRoute(u.route), routeSrc: cfgSrcOf(u.cfg_src), routeInh: normRoute(u.route_inherit), routeVer: u.route_ver ? String(u.route_ver) : null, enabled: u.enabled !== false, added: u.added || null, rules: known(u.rules) ? String(u.rules) : null, page: u.page === true, sub: u.sub === true, devices: own.sort(byName) };
+      return { id: String(u.id), name: String(u.name || u.id), route: normRoute(u.route), routeSrc: cfgSrcOf(u.cfg_src), routeInh: normRoute(u.route_inherit), routeVer: u.route_ver ? String(u.route_ver) : null, enabled: u.enabled !== false, added: u.added || null, rules: known(u.rules) ? String(u.rules) : null, page: u.page === true, sub: u.sub === true,
+        quota_bytes: known(u.quota_bytes) ? Number(u.quota_bytes) : null, used_bytes: known(u.used_bytes) ? Number(u.used_bytes) : null,
+        expires_at: known(u.expires_at) ? Number(u.expires_at) : null, expires_date: u.expires_date ? String(u.expires_date) : null,
+        pct: known(u.pct) ? Number(u.pct) : null, expired: u.expired === true, devices: own.sort(byName) };
     }).sort(byName);
     streamAliases(users, devs);
     return { users, devices: devs, defaultRoute: normRoute(firstOf(j.default_route, isObj(j.routes) ? j.routes.default : null)),
@@ -927,6 +1081,10 @@
       // U2: «Удалить всё с ноды» — только нода, которую ставил Kaskad (нет поля — ставил), и пока Kaskad входит на неё;
       // Н-64: выходы работают, а вход Kaskad на ноду — нет (reach — код, reachText — причина словами сервера)
       byKaskad: n.installed_by_kaskad !== false, managed: n.managed !== false, reach: n.reach ? String(n.reach) : "", reachText: n.reach_text ? String(n.reach_text) : "",
+      hasXuiAccess: !!n.has_xui_access, xuiPanelPort: n.xui_panel_port || 0,
+      dockerUserLock: !!n.docker_user_lock, dockerUserPorts: Array.isArray(n.docker_user_ports) ? n.docker_user_ports : [],
+      warnings: arr(n.warnings).map(String), warningTexts: arr(n.warning_texts).map(String),
+      compatHealed: n.compat_healed === true,
       // NODE-W5: название (нет — показывается адрес) и теги, которые ей дал человек
       name: n.name ? String(n.name) : "", tags: ndTagsOf(n.tags) }));
     const a = j && isObj(j.add) && j.add.active ? { step: String(j.add.step || ""), host: String(j.add.host || "") } : null;
@@ -996,7 +1154,7 @@
       hasPolicy: PSTATES.indexOf(e.health) >= 0 && (e.group !== undefined || e.tier !== undefined),
       reasons: arr(e.reasons).filter((x) => isObj(x) && x.code).map((x) => ({ code: String(x.code), args: isObj(x.args) ? x.args : {} })),
       group: e.group ? String(e.group) : null, tier: e.tier ? String(e.tier) : null, devices: num(e.devices),
-      rttMs: num(e.rtt_ms), lossPct: num(e.loss_pct), jitterMs: num(e.jitter_ms),
+      rttMs: num(e.rtt_rank_ms === undefined ? e.tcp_ms : e.rtt_rank_ms), tcpMs: num(e.tcp_ms), httpMs: num(e.http_ms), rankLossPct: num(e.rank_loss_pct), lossPct: num(e.loss_pct), jitterMs: num(e.jitter_ms),
       // страна выхода сейчас (country) и принятая (country_expected): разные — «было X, стало Y» до «Принять новую страну»
       country: typeof e.country === "string" && e.country ? { code: e.country, was: typeof e.country_expected === "string" && e.country_expected && e.country_expected !== e.country ? e.country_expected : "" } : null,
       speed: isObj(e.speed) && known(e.speed.mbps) ? { mbps: num(e.speed.mbps), up: num(e.speed.up), upShort: e.speed.up_short === true, ts: num(e.speed.ts) } : null,
@@ -1011,8 +1169,8 @@
       addr: typeof e.addr === "string" ? e.addr : "", ip: ["v4", "v6", "name"].indexOf(e.ip) >= 0 ? e.ip : null,
       nameShort: typeof e.name_short === "string" && e.name_short ? e.name_short : "", stateSince: num(e.state_since),
       rulesOn: arr(e.rules_on).filter((x) => isObj(x) && x.id).slice(0, 16).map((x) => ({ id: String(x.id), then: x.then ? String(x.then) : null, since: num(x.since),
-        metric: x.metric ? String(x.metric) : null, value: x.value === undefined ? null : x.value, threshold: x.threshold === undefined ? null : x.threshold, unit: x.unit ? String(x.unit) : null })),
-      rttNorm: num(e.rtt_norm),
+        metric: x.metric ? String(x.metric) : null, rttKind: x.rtt_kind || null, value: x.value === undefined ? null : x.value, threshold: x.threshold === undefined ? null : x.threshold, unit: x.unit ? String(x.unit) : null })),
+      rttNorm: e.rtt_rank_ms === undefined ? null : num(e.rtt_norm),
     };
   }
   function normGw(j) {
@@ -1067,7 +1225,18 @@
   function normGithub(j) {
     if (!isObj(j)) return {};
     return { set: j.set === true, source: j.source ? String(j.source) : null, ours: j.ours === true, state: String(j.state || "none"),
-      checked: j.checked || null, error: j.error ? String(j.error) : "", repo: String(j.repo || "") };
+      checked: j.checked || null, error: j.error ? String(j.error) : "", repo: String(j.repo || ""), ssh: isObj(j.ssh) ? j.ssh : null };
+  }
+  function normLimits(j) {
+    const byUid = Object.create(null), users = [];
+    arr(isObj(j) ? j.users : null).forEach((it) => {
+      if (!isObj(it)) return;
+      const uid = isObj(it.user) && it.user.id ? String(it.user.id) : (it.id ? String(it.id) : "");
+      if (!uid) return;
+      byUid[uid] = it;
+      users.push(it);
+    });
+    return { users, byUid };
   }
 
   // GET gw/awg/engine: движок AmneziaWG — что выбрано, что работает, почему программа, совет «Перейти на модуль ядра»
@@ -1155,15 +1324,16 @@
   defRes("policy", API.policy.get, normPolicy, { optional: true });
   defRes("rules", API.rules.get, normRules, { optional: true });
   defRes("panel", API.panel, normPanel, { optional: true });
-  defRes("github", API.github.get, normGithub, { optional: true });
+  defRes("github", API.github.get, normGithub, { optional: true, need: "github" });
   defRes("awg", API.awg.engine, normAwg, { optional: true });
   // 3.3.7.15 (вид №13 r2): «ждут новых настроек» (F1) и живое ожидание безопасного применения (F7) — по желанию: сервер
   // старше 3.3.7.15 (404) — пометок и полосы ожидания нет, панель работает как прежде
   defRes("reissue", API.gw.reissue, normReissue, { optional: true });
-  defRes("pending", API.gw.pending, normPending, { optional: true, after: () => pendArm() });
+  defRes("pending", API.gw.pending, normPending, { optional: true, need: "pending", after: () => pendArm() });
   // 3.3.7.16: группы пользователей и шаблоны — по желанию: сервер старше (404) — подменю без них, список как прежде
   defRes("ugroups", API.ugroups.list, normUgroups, { optional: true });
   defRes("templates", API.templates.list, normTemplates, { optional: true });
+  defRes("limits", API.limits.list, normLimits, { optional: true });
   // 3.3.7.17 TrustTunnel (В4б): карточка входа GET /api/gw/tt — по желанию: сервер до 3.3.7.17 (404) — строки TrustTunnel
   // нет и так (её нет в gw/inbounds)
   defRes("tt", API.tt.show, normTt, { optional: true });
@@ -1744,7 +1914,7 @@
   // policy (группы выходов) живёт в state.json; сборщик пишет размещение и состояние выходов (exits, pool) — вкладка
   // «Группы», метки групп на плитках и выбор групп маршрута видят правки из CLI, бота и другой вкладки (REV-s1-t8-a С-3).
   // nodes — записи нод выхода (nodes.json, NODE-HDR): метка хода ноды в шапке любого раздела и вкладки
-  const PART_RES = { events: ["overview"], state: ["overview", "forwards", "gw", "inbounds", "tt", "people", "exits", "policy", "rules", "site", "awg", "reissue", "pending", "ugroups", "templates", "nodes"], exits: ["exits", "policy", "overview", "gw", "people"], pool: ["exits", "policy", "overview", "gw", "people", "awg"], panel: ["panel", "github", "inbounds", "site"], nodes: ["nodes"] };
+  const PART_RES = { notify: ["overview"], events: ["overview"], state: ["overview", "forwards", "gw", "inbounds", "tt", "people", "exits", "policy", "rules", "site", "awg", "reissue", "pending", "ugroups", "templates", "nodes", "limits"], exits: ["exits", "policy", "overview", "gw", "people"], pool: ["exits", "policy", "overview", "gw", "people", "awg"], panel: ["panel", "github", "inbounds", "site"], nodes: ["nodes"] };
   let stateTimer = null;
   let stateParts = new Set();
   let stateAll = false;
@@ -1759,7 +1929,7 @@
       const ps = stateParts;
       stateAll = false;
       stateParts = new Set();
-      if (all) { reloadPage(); return; }
+      if (all) { loadLook(); reloadPage(); return; }
       const keys = new Set();
       ps.forEach((p) => (PART_RES[p] || []).forEach((k) => keys.add(k)));
       if (ps.has("appearance")) loadLook();
@@ -1776,13 +1946,13 @@
     try { o = JSON.parse(ev.data); } catch (e) { return; }
     if (!isObj(o)) return;
     const tone = evLook(o)[1] || "warning";                 // тон всплывашки — как у строки события (EV_LOOK)
-    setEvents([o], true);
+    if (ev.type !== "action") setEvents([o], true);
     // 3.3.7.15 F7: откат по таймеру — ожидание кончилось (полоса уходит, данные перечитываются); вернуть не удалось (Е3) —
     // в тосте кнопка окна, где это поправить (scope события: протокол или сеть шлюза)
     const pend = o.kind === "settings_reverted" || o.kind === "settings_revert_failed";
     const sc = pend && isObj(o.args) && typeof o.args.scope === "string" && (o.args.scope === "base" || PS_KIND.test(o.args.scope)) ? o.args.scope : "";
     const go = o.kind === "settings_revert_failed" && sc ? { act: { label: t(sc === "base" ? "ps.openNet" : "ps.openSet"), on: () => psOpenScope(sc) } } : undefined;
-    toast(String(o.text || t("ev." + (EV_ICON[o.kind] ? o.kind : "other"))), "", tone, go);
+    if (ev.type !== "action") toast(String(o.text || t("ev." + (EV_ICON[o.kind] ? o.kind : "other"))), "", tone, go);
     if (pend) { P_PEND.had = null; loadAll(PS_RES); }
     scheduleState(null);
     alertSubs.forEach((fn) => { try { fn(o); } catch (e) { console.error(e); } });
@@ -1803,6 +1973,7 @@
     es.addEventListener("live", onLiveEvent);
     es.addEventListener("state", onStateEvent);
     es.addEventListener("alert", onAlertEvent);
+    es.addEventListener("action", onAlertEvent);
     es.onerror = () => {
       if (T.es !== es) return;
       S.sse = false;                                              // поток потерян: снимки GET overview снова в силе, новый поток начнёт с полного события
@@ -1839,6 +2010,7 @@
       await load("overview", { auto: true });
       const after = R.overview.data ? R.overview.data.gen : null;
       T.slowTick += 1;
+      if (after !== before || T.slowTick % POLL_SLOW === 0) loadLook();
       // изменения от других (бот, меню, другая вкладка) без SSE: сменилось поколение — или раз в ~30 с на всякий случай
       if ((after !== null && after !== before) || (after === null && T.slowTick % POLL_SLOW === 0)) { reloadPage(); stateSubs.forEach((fn) => { try { fn({ parts: null }); } catch (e) { console.error(e); } }); }
       T.pollDelay = POLL_MS;
@@ -1872,6 +2044,7 @@
       T.hiddenTimer = setTimeout(() => { T.hiddenTimer = null; closeSSE(); }, HIDDEN_CLOSE_MS);
     } else {
       T.pollDelay = POLL_MS;
+      loadLook();
       reloadPage();
       openSSE();
       if (!T.es) startPoll();
@@ -2346,6 +2519,7 @@
     },
     // Таблица-сетка; на телефоне — строки «подпись … значение».
     // head [string | {t, al}], rows [{cells: [string | {t, s, mono, b, chip, node, btns, al, tip}], dim}], o.cols, o.minW;
+    // o.cc — сохраняемые столбцы XT для таблицы на ПК, заголовок с k задаёт ключ.
     // tip — подсказка ячейки (title на самой ячейке: подсказку обрезанного текста ниже она не трогает)
     table(head, rows, o = {}) {
       const H = head.map((h) => (typeof h === "string" ? { t: h, al: "left" } : { t: h.t, al: h.al || "left" }));
@@ -2413,18 +2587,29 @@
       const n = el("div", { class: "gx-tbl" }), g = el("div", { class: "gx-tbl__g" });
       n.style.setProperty("--cols", o.cols || "repeat(" + H.length + ", minmax(0, 1fr))");
       if (o.minW) n.style.setProperty("--minw", o.minW);
-      n.append(g);
-      g.append(el("div", { class: "gx-tbl__h" }, H.map((h) => el("span", { text: h.t, style: { textAlign: h.al } }))));
+      const cc = o.cc && XT();
+      if (cc) g.classList.add("gx-xt__list");
+      else g.append(el("div", { class: "gx-tbl__h" }, H.map((h) => el("span", { text: h.t, style: { textAlign: h.al } }))));
       rows.filter(Boolean).forEach((r) => {
         const row = el("div", { class: "gx-tbl__r" + (r.dim ? " is-dim" : ""), "data-hold-row": r.key || null });
         r.cells.forEach((c0, j) => {
           const c = cellOf(c0, j);
           const cell = el("span", { class: "gx-tbl__c" + (c.al === "right" ? " gx-tbl__c--r" : (c.al === "center" ? " gx-tbl__c--c" : "")) });
+          if (cc && head[j].k) {
+            if (!head[j].fixed) cell.classList.add("gx-xt__c");
+            cell.dataset.ck = head[j].k;
+          }
           cellBody(c, cell);
           row.append(cell);
         });
         g.append(row);
       });
+      if (cc) {
+        const titles = H.map((h, j) => ({ t: h.t, k: head[j].k, cc: !!head[j].k && !head[j].fixed, cls: h.al === "right" ? "gx-xt__end" : "" }));
+        const table = cc.table({ cls: "gx-xt--grid", head: titles, cc: o.cc }, g);
+        table.style.setProperty("--cols", n.style.getPropertyValue("--cols"));
+        n.append(table);
+      } else n.append(g);
       return tips(n);
     },
     meters(rows) {
@@ -2556,7 +2741,13 @@
     layerInert();
     setTimeout(() => { const box = layerBox(entry); if (box && box.isConnected && !box.contains(document.activeElement)) { if (!box.hasAttribute("tabindex")) box.setAttribute("tabindex", "-1"); box.focus({ preventScroll: true }); } }, 60);
   };
-  const dropLayer = (entry) => { const i = layerStack.indexOf(entry); if (i >= 0) layerStack.splice(i, 1); layerInert(); };
+  const dropLayer = (entry) => {
+    const i = layerStack.indexOf(entry);
+    if (i < 0) return;
+    layerStack.splice(i, 1);
+    layerInert();
+    if (i === layerStack.length) topLayer()?.onReveal?.();
+  };
   const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Tab") return;
@@ -2585,18 +2776,32 @@
     const box = el("div", { class: "gx-dlg" + (o.stack ? " gx-dlg--stack" : ""), role: o.alert ? "alertdialog" : "dialog", "aria-modal": "true", "aria-label": o.title || null });
     box.style.setProperty("--dlg-w", { sm: "440px", md: "580px", lg: "900px" }[size] || size);
     const entry = { kind: "dialog", el: bd, box, noClose: !!o.noClose };
-    const close = (result) => {
+    const finish = (result) => {
       if (!bd.isConnected) return;
       bd.remove();
       dropLayer(entry);
-      restoreFocus(opener);
+      if (o.returnFocus && !closingAll) {
+        const target = o.returnFocus();
+        if (target) target.focus({ preventScroll: true });
+        else focusLost();
+      } else restoreFocus(opener);
       if (o.onClose) o.onClose(result);
     };
+    const close = (result) => {
+      if (!bd.isConnected) return;
+      if (!closingAll && o.guard && o.guard()) {
+        askLeave(null).then((ok) => { if (ok) finish(result); });
+        return;
+      }
+      finish(result);
+    };
     entry.close = close;
+    const videoHelp = o.ape === false ? null : apeLayer(o);
+    if (videoHelp) box.dataset.apeStage = videoHelp.dataset.apeStage;
     if (o.stack) {
       // o.sub — строка под заголовком (Н-109: адрес ноды под её названием), как у шапки ниже
       const h2 = el("h2", { class: "gx-dlg__title", text: o.title || "" });
-      box.append(el("div", { class: "gx-dlg__stack" }, el("span", { class: "gx-dlg__ic" + (tone !== "accent" ? " gx-dlg__ic--" + tone : "") }, icon(o.icon || TONE_ICON[tone] || "circle-info", 20)),
+      box.append(el("div", { class: "gx-dlg__stack" }, el("div", { class: "kk-ape-stack" }, el("span", { class: "gx-dlg__ic" + (tone !== "accent" ? " gx-dlg__ic--" + tone : "") }, icon(o.icon || TONE_ICON[tone] || "circle-info", 20)), videoHelp),
         o.sub ? el("div", {}, h2, el("div", { class: "gx-sheet__sub", text: o.sub })) : h2));
     } else {
       const head = el("div", { class: "gx-sheet__head gx-sheet__head--top" });
@@ -2606,6 +2811,7 @@
       const tt = el("div", { class: "gx-sheet__tt" }, el("div", { class: "gx-card__titlerow" }, el("h2", { class: "gx-sheet__title", text: o.title || "" }), ...(o.chips || [])));
       if (o.sub) tt.append(el("div", { class: "gx-sheet__sub", text: o.sub }));
       head.append(tt);
+      if (videoHelp) head.append(videoHelp);
       if (!o.noClose) head.append(el("button", { type: "button", class: "gx-close", "aria-label": t("c.close"), onclick: () => close(null) }, icon("xmark", 16)));
       box.append(head);
     }
@@ -2621,8 +2827,8 @@
     $("#layers").append(bd);
     pushLayer(entry);
     (o.blocks || []).flat().filter(Boolean).forEach((b) => body.append(b));
-    setTimeout(() => { const f = box.querySelector("input:not([type=hidden]), textarea, select"); if (f && !isPhone()) f.focus(); else if (!f) { const b2 = box.querySelector(".gx-dlg__foot .ga-btn--primary, .gx-dlg__foot .ga-btn"); if (b2 && !isPhone()) b2.focus(); } }, 30);
-    return { el: bd, box, body, foot, close, setFoot, entry };
+    if (o.autoFocus !== false) setTimeout(() => { const f = box.querySelector("input:not([type=hidden]), textarea, select"); if (f && !isPhone()) f.focus(); else if (!f) { const b2 = box.querySelector(".gx-dlg__foot .ga-btn--primary, .gx-dlg__foot .ga-btn"); if (b2 && !isPhone()) b2.focus(); } }, 30);
+    return { el: bd, box, body, foot, close, setFoot, entry, isTop: () => topLayer() === entry };
   }
   // Шторка справа (на телефоне — лист снизу)
   function openSheet(o = {}) {
@@ -2658,7 +2864,12 @@
     box.append(head, body, foot);
     $("#layers").append(bd, box);
     pushLayer(entry);
-    const setHead = (nodes) => head.replaceChildren(...nodes.filter(Boolean));
+    const videoHelp = apeLayer(o);
+    box.dataset.apeStage = videoHelp.dataset.apeStage;
+    const setHead = (nodes) => {
+      head.replaceChildren(...nodes.filter(Boolean));
+      head.insertBefore(videoHelp, head.querySelector(":scope > .gx-close"));
+    };
     const setFoot = (btns) => { foot.replaceChildren(...(btns || []).filter(Boolean)); foot.hidden = !foot.childNodes.length; };
     const closeBtn = () => el("button", { type: "button", class: "gx-close", "aria-label": t("c.close"), onclick: close }, icon("xmark", 16));
     return { el: box, bd, head, body, foot, close, setHead, setFoot, closeBtn, entry };
@@ -2681,9 +2892,11 @@
       if (o.onClose) o.onClose(res);
     };
     entry.close = close;
+    const videoHelp = apeLayer(o);
+    box.dataset.apeStage = videoHelp.dataset.apeStage;
     const grab = el("div", { class: "gx-bsheet__grab", "aria-hidden": "true" });
     const head = el("div", { class: "gx-bsheet__h" }, o.lead || null, el("div", { class: "gx-bsheet__tt" }, o.title ? el("h2", { class: "gx-bsheet__t", text: o.title }) : null,
-      o.sub ? el("div", { class: "gx-bsheet__s", text: o.sub }) : null),
+      o.sub ? el("div", { class: "gx-bsheet__s", text: o.sub }) : null), videoHelp,
     el("button", { type: "button", class: "gx-close", "aria-label": t("c.close"), onclick: () => close(null) }, icon("xmark", 16)));
     const body = el("div", { class: "gx-bsheet__b" });
     if ((o.rows || []).filter(Boolean).length) body.append(window.Kit && window.Kit.ready() ? window.Kit.mlist(o.rows) : el("div", { class: "gx-mlist" }, o.rows.filter(Boolean)));
@@ -2924,7 +3137,11 @@
     // таймер общий: тост, уже сменённый новым, чужой срок не трогает
     const arm = (d) => { if (!node.isConnected) return; clearTimeout(toastTimer); toastTimer = setTimeout(() => { if (node.parentNode) node.remove(); }, d); };
     const hold = () => { if (node.isConnected) clearTimeout(toastTimer); };
-    node.addEventListener("mouseenter", hold);
+    // Taps can synthesize a mouseenter without a matching mouseleave.
+    node.addEventListener("mouseenter", (e) => {
+      if (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
+      if (!window.matchMedia || window.matchMedia("(hover: hover)").matches) hold();
+    });
     node.addEventListener("focusin", hold);
     node.addEventListener("mouseleave", () => { if (!node.contains(document.activeElement)) arm(3000); });
     node.addEventListener("focusout", (e) => { if (!node.contains(e.relatedTarget)) arm(3000); });
@@ -3060,14 +3277,10 @@
     if (typeof src.motion === "boolean") out.motion = src.motion;
     return out;
   }
-  let look = normLook(migrateLook((() => { try { return JSON.parse(lsGet(LOOK_KEY) || "null"); } catch (e) { return null; } })()));
+  let look = normLook((TELEGRAM && TELEGRAM.look) || migrateLook((() => { try { return JSON.parse(lsGet(LOOK_KEY) || "null"); } catch (e) { return null; } })()));
   // в localStorage — с отметкой версии; на сервер — без неё (белый список полей «Вида»: лишнее поле — отказ)
   const lookStored = () => JSON.stringify(Object.assign({ v: LOOK_V }, look));
   if (lsGet(LOOK_KEY) !== null) lsSet(LOOK_KEY, lookStored());
-  const PHONE_MQ = "(max-width: 699.98px)";
-  const NARROW_MQ = "(max-width: 899.98px)";
-  const MID_MQ = "(max-width: 1099.98px)";     // 3.3.3: окно уже ~1100 — таблицы с многими колонками становятся карточками
-  const mq = (q) => { try { return matchMedia(q).matches; } catch (e) { return false; } };
   function resolvedTheme() {
     if (look.theme === "system") return mq("(prefers-color-scheme: light)") ? "light" : "dark";
     return look.theme === "dark" ? "dark" : "light";
@@ -3080,6 +3293,7 @@
     S.theme = th;
     root.dataset.hero = "";
     root.dataset.theme = th;
+    if (TELEGRAM) TELEGRAM.onTheme(th, look);
     root.dataset.tint = look.tint;
     root.dataset.density = look.density;
     root.dataset.btn = look.btn;
@@ -3093,7 +3307,8 @@
     KL.apply(root, ac[look.accent] || ac.auto, th);
     root.style.setProperty("--radius", look.radius + "px");
   }
-  let lookSaveTimer = null;
+  let lookSaveTimer = null, lookSaving = false, lookRevision = 0;
+  let lookPatch = {};
   let lookSaveWarned = false;
   let lookSheet = null;
   let lookInline = null;
@@ -3130,7 +3345,7 @@
     return g;
   }
   function openFontSheet() {
-    openBottom({ title: t("lk.fs"), sub: t("lk.fzSub"), blocks: [fontSwitch(true)] });
+    openBottom({ ape: "look", title: t("lk.fs"), sub: t("lk.fzSub"), blocks: [fontSwitch(true)] });
   }
   // patch — изменения; o.local — не отправлять на сервер (вид пришёл с сервера)
   function setLook(patch, o = {}) {
@@ -3142,21 +3357,42 @@
     if (prevDensity !== look.density) rebuildPage();
     if (lookSheet) lookSheet.redraw();
     if (lookInline) lookInline();
-    if (!o.local) scheduleLookSave();
+    if (!o.local) {
+      // A slider or preset in another tab must not overwrite a newer theme.
+      Object.keys(patch).forEach((key) => { if (key in LOOK_DEFAULTS) lookPatch[key] = look[key]; });
+      ++lookRevision;
+      clearTimeout(lookSaveTimer);
+      if ("theme" in patch) saveLook();
+      else lookSaveTimer = setTimeout(saveLook, 450);
+    }
   }
-  function scheduleLookSave() {
-    clearTimeout(lookSaveTimer);
-    lookSaveTimer = setTimeout(async () => {
-      try { await API.appearance.put(look); lookSaveWarned = false; }
-      catch (err) {
-        if (err && err.status === 401) return;
-        if (!lookSaveWarned) { lookSaveWarned = true; toast(t("lk.savedLocalT"), t("lk.savedLocal"), "warning"); }
+  async function saveLook() {
+    lookSaveTimer = null;
+    if (lookSaving || !Object.keys(lookPatch).length) return;
+    lookSaving = true;
+    const sent = lookPatch;
+    lookPatch = {};
+    try {
+      const saved = await API.appearance.put(sent);
+      lookSaveWarned = false;
+      if (saved && saved.appearance && !MOCK && !Object.keys(lookPatch).length) {
+        const next = normLook(saved.appearance);
+        if (JSON.stringify(next) !== JSON.stringify(look)) setLook(next, {local:true});
       }
-    }, 450);
+    } catch (err) {
+      if (err && err.status === 401) return;
+      if (!lookSaveWarned) { lookSaveWarned = true; toast(t("lk.savedLocalT"), t("lk.savedLocal"), "warning"); }
+    } finally {
+      lookSaving = false;
+      if (!lookSaveTimer && Object.keys(lookPatch).length) saveLook();
+    }
   }
   async function loadLook() {
+    if (lookSaving || lookSaveTimer) return;
+    const revision = ++lookRevision;
     let d = null;
     try { d = await API.appearance.get(); } catch (e) { return; }
+    if (revision !== lookRevision || authGate) return;
     const srv = isObj(d) ? (isObj(d.appearance) ? d.appearance : d) : null;
     if (!srv || !Object.keys(srv).some((k) => k in LOOK_DEFAULTS) || (isObj(d) && d.saved === false)) return;     // saved: false — сервер отдал значения по умолчанию, не выбор владельца
     const next = normLook(srv);
@@ -3171,6 +3407,9 @@
     if (k === lastLayout) return;
     lastLayout = k;
     applyLook();
+    // До первого setPage начальная «Сводка» ещё не выбрана. Её сборка при resize
+    // заменила бы прямую ссылку на раздел, пока start() ждёт ответ о сессии.
+    if (!navSeq) return;
     if (!secOf(S.page)) { setPage("overview"); return; }          // «Ещё» — только на телефоне
     renderShell();
     rebuildPage();
@@ -3296,7 +3535,8 @@
       if (v === LANG) return;
       if (await act(() => API.lang({ lang: v }), { busy: t("lk.langBusy") })) {
         try { sessionStorage.setItem(LANG_BACK, lookSheet ? "sheet" : "page"); } catch (e) { /* хранилище закрыто — страница сверху */ }
-        location.reload();
+        if (TELEGRAM?.reloadPanel) TELEGRAM.reloadPanel(v);
+        else location.reload();
       }
     };
     return el("div", { class: "gx-look__sec gx-look__sec--seg", "data-look": "lang" }, el("span", { class: "gx-look__lbl", text: title }),
@@ -3369,7 +3609,7 @@
     if (id === "accent") return el("div", { class: "gx-look__sec", "data-look": id }, el("span", { class: "gx-look__lbl", text: t("lk.accent") }), lookSwatches(), look.accent === "custom" ? lookHue() : null);
     if (id === "radius") return el("div", { class: "gx-look__sec", "data-look": id }, lookRadius());
     if (id === "density") return el("div", { class: "gx-look__sec", "data-look": id }, el("span", { class: "gx-look__lbl", text: t("lk.density") }), lookDensity(wide));
-    if (id === "lang") return lookLang();
+    if (id === "lang") return TELEGRAM && !S.owner ? null : lookLang();
     const sw = id === "vibrant" ? U.sw(t("lk.vibrant"), t("lk.vibrantD"), look.vibrant, (on) => setLook({ vibrant: on }))
       : id === "motion" ? U.sw(t("lk.motion"), t("lk.motionD"), look.motion, (on) => setLook({ motion: on }), { last: true }) : null;
     if (sw) sw.dataset.look = id;
@@ -3419,7 +3659,7 @@
   }
   function openLook() {
     if (lookSheet) return;
-    const sh = openSheet({ look: true, clear: true, title: t("lk.title"), onClose: () => { lookSheet = null; } });
+    const sh = openSheet({ ape: "look", look: true, clear: true, title: t("lk.title"), onClose: () => { lookSheet = null; } });
     sh.el.classList.add("gx-look");
     sh.redraw = () => {
       sh.setHead([el("div", { class: "gx-sheet__tt" }, el("h2", { class: "gx-sheet__title gx-sheet__title--18", text: t("lk.title") }), el("div", { class: "gx-sheet__sub", text: t("lk.saved") })), sh.closeBtn()]);
@@ -3449,6 +3689,7 @@
   const TOUR_TARGET = "youtube.com";                   // куда «идёт» трафик в конце: зарубежный сайт, как «за границу» в мастере
   let tour = null;                                     // {i, device, box, parts, rings, timers}
   async function introCheck() {
+    if (TELEGRAM && lsGet("k3.telegram.tour") === "done") return;
     let d = null;
     try { d = await API.intro.get(); } catch (e) { return; }      // старый узел без /api/intro — без знакомства
     if (isObj(d) && d.due === true && !authGate) tourOpen({ device: d.device });
@@ -3476,7 +3717,7 @@
     skip.textContent = t("tour.skip");
     parts.back.textContent = t("tour.back");
     const box = el("div", { class: "kk-tour", role: "dialog", "aria-modal": "false", "aria-labelledby": "tourTitle", "aria-describedby": "tourText", tabindex: "-1" },
-      el("div", { class: "kk-tour__top" }, el("span", { class: "kk-tour__cap" }, icon("circle-info", 14), txt(t("tour.cap"))), skip),
+      el("div", { class: "kk-tour__top" }, el("span", { class: "kk-tour__cap" }, icon("circle-info", 14), txt(t("tour.cap"))), apeButton("people"), skip),
       parts.of, parts.title, parts.text, parts.dots, el("div", { class: "kk-tour__btns" }, parts.back, parts.next));
     parts.text.id = "tourText";
     const rings = [el("div", { class: "kk-tour__ring", "aria-hidden": "true" }), el("div", { class: "kk-tour__ring kk-tour__ring--block", "aria-hidden": "true" })];
@@ -3489,6 +3730,7 @@
     const main = $("#main");
     if (main) main.addEventListener("scroll", tourPlace, { passive: true });
     document.addEventListener("keydown", tourKey);
+    document.addEventListener("click", tourOutClick, true);
     tourFit();
     try { document.fonts.ready.then(tourFit); } catch (e) { /* старый браузер: высота по первому замеру */ }
     tourStep(0);
@@ -3500,6 +3742,8 @@
     tour.i = i;
     // «Настройки» на компьютере — часть «Домен и сайт» (о ней шаг; data-tour="settings"), на телефоне — список частей
     if (S.page !== id) { if (id === "settings" && !isPhone()) { history.replaceState(null, "", "#settings?tab=site"); setPage(id, false); } else setPage(id); }
+    const help = tour.box.querySelector(".kk-ape-btn");
+    if (help) help.replaceWith(apeButton(id === "settings" ? "site" : null));
     P1.of.textContent = t("tour.of", { i: i + 1, n });
     P1.title.textContent = t(titleKey);
     P1.text.textContent = t(textKey);
@@ -3613,6 +3857,13 @@
   function tourKey(ev) {
     if (ev.key === "Escape" && tour && !ev.defaultPrevented && !layerStack.length) { ev.preventDefault(); tourClose(true); }
   }
+  // Auto-close tour on any click outside .kk-tour (including navigation clicks) without blocking the clicked action.
+  function tourOutClick(ev) {
+    if (!tour || !ev) return;
+    const tgt = ev.target;
+    if (tgt && ((tour.box && tour.box.contains(tgt)) || (tgt.closest && tgt.closest(".kk-tour, .kk-ape-open")))) return;
+    tourClose(true);
+  }
   // done — отметить на узле (пропуск, конец); закрытие без отметки — только при выходе из панели
   function tourClose(done) {
     if (!tour) return;
@@ -3627,7 +3878,9 @@
     const main = $("#main");
     if (main) main.removeEventListener("scroll", tourPlace);
     document.removeEventListener("keydown", tourKey);
-    if (done) API.intro.done(true).catch(() => null);           // не сохранилось — покажется ещё раз; панели это не мешает
+    document.removeEventListener("click", tourOutClick, true);
+    if (done && window.KaskadTelegram) lsSet("k3.telegram.tour", "done");
+    else if (done) API.intro.done(true).catch(() => null);           // не сохранилось — покажется ещё раз; панели это не мешает
     return tr;
   }
   async function tourFinish() {
@@ -3654,7 +3907,7 @@
   ];
   // nav2 r1: «Диагностики» в меню нет — её части в «Обзоре» группой «Проверка сервера» (решение владельца 23.10), старые
   // адреса #diag… ведут туда (navState). Будущий раздел — серым в первом уровне ({id, icon, label, soon, after}); сейчас
-  // таких нет: «Сценарии · этап 3» убраны (r3 п. 3, правило владельца — серых заглушек того, чего нет в выпуске, не показываем)
+  // таких нет (r3 п. 3, правило владельца — серых заглушек того, чего нет в выпуске, не показываем)
   const NAV_SOON = [];
   // Телефон (3.3.6, решение координатора 15.10 №4): вкладки «Обзор · Люди · Выходы · Ещё»; третья — «Протоколы», если
   // выходов на узле нет. Пока выходы не загружены — как в прошлый раз (память браузера), впервые — «Выходы»
@@ -3715,7 +3968,7 @@
   function badgeNode(id) {
     const b = navBadge(id);
     const n = el("span", { class: "gx-badge", "data-badge": id, hidden: !b });
-    if (b) { n.textContent = b.text; if (b.tone) n.classList.add("gx-badge--" + b.tone); }
+    if (b) { n.textContent = b.text; if (b.text.length > 2) n.dataset.long = "1"; if (b.tone) n.classList.add("gx-badge--" + b.tone); }
     return n;
   }
   function applyBadge(n) {
@@ -3724,6 +3977,7 @@
     n.hidden = !b;
     n.className = "gx-badge" + (b && b.tone ? " gx-badge--" + b.tone : "");
     n.textContent = b ? b.text : "";
+    if (b && b.text.length > 2) n.dataset.long = "1"; else delete n.dataset.long;
     const dot = n.dataset.dot;
     if (dot) { n.className = "gx-nav__dot" + (b && b.tone ? " gx-nav__dot--" + b.tone : ""); n.textContent = ""; n.hidden = !b; }
   }
@@ -3741,7 +3995,7 @@
     c.classList.add("kk-conn");
     return c;
   }
-  const showLogout = () => S.auth === "session" || S.via === "password" || S.via === "link" || !!(R.panel.data && (R.panel.data.via === "password" || R.panel.data.via === "link"));
+  const showLogout = () => S.via === "telegram" || S.auth === "session" || S.via === "password" || S.via === "link" || !!(R.panel.data && (R.panel.data.via === "password" || R.panel.data.via === "link"));
   function versionText() {
     const v = R.overview.data && R.overview.data.version;
     return v ? t("sh.version", { v }) : t("sh.product");
@@ -3775,8 +4029,14 @@
     S.auth = "unknown";
     hostHealthForget();
   }
-  // логотип 18 у маленького — осознанно: знак, а не значок шкалы, размер задаёт место логотипа в шапке
-  function logoNode(small) { return el("div", { class: "gx-logo" + (small ? " gx-logo--sm" : ""), "aria-hidden": "true" }, icon("logo", small ? 18 : 20)); }
+  // При входе стриж взмахивает крыльями один раз. В навигации знак остаётся неподвижным.
+  function logoNode(intro = false) {
+    const v = SELF_V ? "?v=" + encodeURIComponent(SELF_V) : "";
+    return el("picture", { class: "gx-logo", "aria-hidden": "true" },
+      intro && document.documentElement.dataset.motion !== "off" &&
+        el("source", { media: "(prefers-reduced-motion: no-preference)", srcset: "strizh-40b-intro.svg" + v }),
+      el("img", { src: "strizh-40b.svg" + v, alt: "", width: 40, height: 40 }));
+  }
   function navButton(n, kind) {
     const cur = n.id === S.page;
     if (kind === "icons") {
@@ -3790,6 +4050,7 @@
     // пункт меню — короткое имя («Пользователи» одной строкой, круг 1 Д2), полное — подсказкой; заголовок экрана — полное
     const b = el("button", { type: "button", class: "gx-nav__item", "data-goto": n.id, "aria-current": cur ? "page" : null, title: n.short ? t(n.label) : null }, icon(n.icon, 16), el("span", { class: "gx-nav__label", text: t(n.short || n.label) }));
     const bd = badgeNode(n.id);
+    b.setAttribute("aria-label", t(n.label));
     b.append(bd);
     return b;
   }
@@ -3807,10 +4068,11 @@
       return;
     }
     side.append(
-      el("div", { class: "gx-brand" }, logoNode(), el("div", { class: "gx-brand__t" }, el("div", { class: "gx-brand__name", text: t("app.name") }), el("div", { class: "gx-brand__host", id: "brandHost", text: hostName(), title: hostTip() || null }))),
+      el("div", { class: "gx-brand" }, logoNode(), el("div", { class: "gx-brand__t" }, el("div", { class: "gx-brand__name" }, txt(t("app.name")), countryBadge("k3","kk-country--main")), el("div", { class: "gx-brand__host", id: "brandHost", text: hostName(), title: hostTip() || null }))),
       el("nav", { class: "gx-nav", "aria-label": t("aria.sections") }, navWithSoon("full")),
       el("div", { class: "gx-side__foot" },
-        el("div", { class: "gx-sess" }, el("div", { class: "gx-sess__top" }, icon("server", 16), el("span", { class: "gx-sess__title", id: "verText", text: versionText() }),
+        el("div", { class: "gx-sess" }, el("div", { class: "gx-sess__top" }, icon("server", 16),
+          el("button", { type: "button", class: "gx-sess__title kk-ver-btn", id: "verText", title: t("wn.open"), "aria-label": t("wn.open"), onclick: () => openWhatsNew() }, versionText()),
           showLogout() ? el("button", { type: "button", class: "gx-sess__out", title: t("c.logout"), onclick: logout }, icon("logout", 14), txt(t("c.logout"))) : null)),
         // nav2 r1 (эталон 23.10): «Внешний вид» — внизу меню, под версией; ведёт туда же, что «Вид» в шапке, — «Настройки › Вид»
         el("button", { type: "button", class: "gx-nav__item gx-side__look", "data-look": "side", onclick: () => goNav("settings", { tab: "look" }) }, icon("palette", 16), el("span", { class: "gx-nav__label", text: t("sh.look") }))));
@@ -3860,7 +4122,7 @@
     if (!SM()) return;
     if (!ask) { KS.set(false); return; }
     const keep = U.btn(t("stm.keep"), "primary", () => d.close(null), { md: true });
-    const d = openDialog({ stack: true, alert: true, backdrop: true, size: "420px", icon: "eye", tone: "accent", title: t("stm.offT"),
+    const d = openDialog({ ape: "look", stack: true, alert: true, backdrop: true, size: "420px", icon: "eye", tone: "accent", title: t("stm.offT"),
       blocks: [el("p", { class: "ks-dlg__p", text: t("stm.offX") })] });
     d.box.classList.add("ks-dlg");
     d.setFoot([U.btn(t("stm.offB"), "tertiary", () => { d.close(null); KS.set(false); }, { md: true }), keep]);
@@ -3883,7 +4145,7 @@
       });
       bar.append(more);
     } else {
-      const pop = el("div", { class: "ks-pop", role: "dialog", "aria-label": t("stm.barInfo"), hidden: true }, el("p", { text: t("stm.barTip") }), streamCmdBtn());
+      const pop = el("div", { class: "ks-pop", role: "dialog", "aria-label": t("stm.barInfo"), hidden: true }, el("p", { text: t("stm.barTip") }), streamCmdBtn(), apeButton("look", true));
       const info = el("button", { type: "button", class: "ks-bar__i", "aria-expanded": "false", "aria-label": t("stm.barInfo"), title: t("stm.barInfo") }, icon("circle-info", 16));
       const close = () => { pop.hidden = true; info.setAttribute("aria-expanded", "false"); document.removeEventListener("click", away, true); document.removeEventListener("keydown", esc, true); };
       const away = (ev) => { if (!pop.contains(ev.target) && !info.contains(ev.target)) close(); };
@@ -3900,23 +4162,242 @@
     }
     if (old) old.replaceWith(bar); else frame.prepend(bar);
   }
+  // Ape mode. Сведения об уроках доступны без сети, даже когда видео ещё не опубликовано.
+  // Для одинаковых адресов (например, «Бот», MCP и ChatGPT) первый урок — основной.
+  const APE_COURSE = [
+    ["summary", "overview", "sum", "ape.title.summary", "ape.help.summary"],
+    ["health", "overview", "health", "ape.title.health", "ape.help.health"],
+    ["events", "overview", "events", "ape.title.events", "ape.help.events"],
+    ["check", "overview", "now", "ape.title.check", "ape.help.check"],
+    ["history", "overview", "history", "ape.title.history", "ape.help.history"],
+    ["forwards", "forwards", "", "ape.title.forwards", "ape.help.forwards"],
+    ["inbounds", "inbounds", "", "ape.title.inbounds", "ape.help.inbounds"],
+    ["people", "people", "", "ape.title.people", "ape.help.people"],
+    ["people-groups", "people", "pgroups", "ape.title.people_groups", "ape.help.people_groups"],
+    ["templates", "people", "templates", "ape.title.templates", "ape.help.templates"],
+    ["keys", "exits", "keys", "ape.title.keys", "ape.help.keys"],
+    ["partners", "exits", "partners", "ape.title.partners", "ape.help.partners"],
+    ["default", "exits", "default", "ape.title.default", "ape.help.default"],
+    ["exitlist", "exits", "list", "ape.title.exitlist", "ape.help.exitlist"],
+    ["groups", "exits", "groups", "ape.title.groups", "ape.help.groups"],
+    ["internal", "exits", "ru", "ape.title.internal", "ape.help.internal"],
+    ["profile", "rules", "profile", "ape.title.profile", "ape.help.profile"],
+    ["blocking", "rules", "block", "ape.title.blocking", "ape.help.blocking"],
+    ["rules", "rules", "rules-lists", "ape.title.rules", "ape.help.rules"],
+    ["trace", "rules", "trace", "ape.title.trace", "ape.help.trace"],
+    ["map", "scheme", "", "ape.title.map", "ape.help.map"],
+    ["gateway", "settings", "gateway", "ape.title.gateway", "ape.help.gateway"],
+    ["addresses", "settings", "addresses", "ape.title.addresses", "ape.help.addresses"],
+    ["site", "settings", "site", "ape.title.site", "ape.help.site"],
+    ["monitor", "settings", "health", "ape.title.monitor", "ape.help.monitor"],
+    ["time", "settings", "time", "ape.title.time", "ape.help.time"],
+    ["storage", "settings", "storage", "ape.title.storage", "ape.help.storage"],
+    ["bot", "settings", "bot", "ape.title.bot", "ape.help.bot"],
+    ["notifications", "settings", "notify", "ape.title.notifications", "ape.help.notifications"],
+    ["api", "settings", "integrations", "ape.title.api", "ape.help.api"],
+    ["backup", "settings", "backup", "ape.title.backup", "ape.help.backup"],
+    ["github", "settings", "github", "ape.title.github", "ape.help.github"],
+    ["look", "settings", "look", "ape.title.look", "ape.help.look"],
+    ["access", "settings", "access", "ape.title.access", "ape.help.access"],
+    ["about", "settings", "about", "ape.title.about", "ape.help.about"],
+    ["chatgpt", "settings", "bot", "ape.title.chatgpt", "ape.help.chatgpt"],
+    ["limits", "people", "", "ape.title.limits", "ape.help.limits"],
+    ["device", "people", "", "ape.title.device", "ape.help.device"],
+    ["lists", "rules", "rules-lists", "ape.title.lists", "ape.help.lists"],
+    ["migrate", "settings", "backup", "ape.title.migrate", "ape.help.migrate"],
+    ["xray", "inbounds", "", "ape.title.xray", "ape.help.xray"],
+    ["themes", "settings", "site", "ape.title.themes", "ape.help.themes"],
+    ["assistant", "settings", "bot", "ape.title.assistant", "ape.help.assistant"],
+    ["nodes", "exits", "keys", "ape.title.nodes", "ape.help.nodes"],
+    ["dns", "rules", "block", "ape.title.dns", "ape.help.dns"],
+    ["restore", "settings", "backup", "ape.title.restore", "ape.help.restore"],
+    ["share", "people", "", "ape.title.share", "ape.help.share"],
+    ["mcp", "settings", "bot", "ape.title.mcp", "ape.help.mcp"],
+    ["webhooks", "settings", "integrations", "ape.title.webhooks", "ape.help.webhooks"],
+  ].map(([stage, page, tab, title, help]) => ({ stage, page, tab, title, help }));
+  const APE_PREF = "kaskad.ape";
+  let apeEnabled = lsGet(APE_PREF) !== "0", apeViewer = null;
+  function apeSync(on) {
+    apeEnabled = on;
+    document.documentElement.dataset.ape = on ? "on" : "off";
+    if (!on && apeViewer) apeViewer.close();
+    document.querySelectorAll(".kk-ape-toggle").forEach((b) => b.setAttribute("aria-checked", String(on)));
+    headFit($("#head"));
+  }
+  // Keep the disclosure state when stream masking rebuilds the settings page.
+  const modeDetails = new Set();
+  function modeRow(id, title, sw, children) {
+    const panelId = "kk-mode-" + id;
+    const body = el("div", { class: "kk-mode__body", id: panelId, hidden: !modeDetails.has(id) }, ...children);
+    const label = t("stm.details", { title });
+    const toggle = el("button", { type: "button", class: "kk-mode__more", title: label, "aria-label": label,
+      "aria-controls": panelId, "aria-expanded": String(!body.hidden) }, icon("chevron-down", 16));
+    toggle.addEventListener("click", () => {
+      body.hidden = !body.hidden;
+      toggle.setAttribute("aria-expanded", String(!body.hidden));
+      if (body.hidden) modeDetails.delete(id); else modeDetails.add(id);
+    });
+    return el("section", { class: "ks-card kk-mode", "aria-label": title, "data-find": "settings." + id },
+      el("div", { class: "kk-mode__row" }, sw, toggle), body);
+  }
+  function apeCard() {
+    const sw = el("button", { type: "button", class: "gx-sw ks-swh kk-ape-toggle", role: "switch", "aria-checked": String(apeEnabled),
+      onclick: () => { lsSet(APE_PREF, apeEnabled ? "0" : "1"); apeSync(!apeEnabled); } },
+      el("span", { class: "gx-card__ic" }, icon("play", 16)),
+      el("span", { class: "gx-sw__t" }, el("span", { text: t("ape.title") })), el("span", { class: "gx-track" }));
+    return modeRow("ape", t("ape.title"), sw, [U.p(t("ape.desc")), U.p(t("ape.local"))]);
+  }
+  function apeCurrent() {
+    const n = navState();
+    if (n.page === "inbounds" && n.focus === "vless") return "xray";
+    if (n.page === "people" && (n.open === "device" || /^d-/.test(n.focus || ""))) return "device";
+    if (n.page === "settings" && (n.open === "mcp" || n.focus === "settings.mcp")) return "mcp";
+    if (n.page === "settings" && n.open === "import") return "restore";
+    if (n.page === "settings" && n.open === "export") return "backup";
+    const tab = n.page === "settings" ? stTabOf(n) || "gateway" : n.page === "overview" ? ovCur(n) :
+      n.page === "rules" ? n2Cur("rules", n) : n.page === "exits" ? (isPhone() ? exPhoneCur(n) : exCur(n)) : n.tab;
+    const section = APE_COURSE.filter((c) => c.page === n.page);
+    return (section.find((c) => c.tab === tab) || section[0] || APE_COURSE[0]).stage;
+  }
+  function apeButton(stage, label) {
+    const target = stage || apeCurrent();
+    const c = APE_COURSE.find((c) => c.stage === target);
+    const title = t("ape.watch", { title: t(c.title) });
+    return el("button", { type: "button", class: "kk-ape kk-ape-btn", "aria-haspopup": "dialog", "aria-label": title, title,
+      "data-ape-stage": c.stage, onclick: (ev) => { ev.stopPropagation(); apeOpen(stage || apeCurrent()); } },
+    icon("play", 16), label ? el("span", { text: t("ape.video") }) : null);
+  }
+  function apeLayer(o) {
+    const parent = layerBox(topLayer());
+    return apeButton(o.ape || (o.icon === "qr-code" ? "share" : parent && parent.dataset.apeStage));
+  }
+  function settingsTutorial(stage) {
+    const c = APE_COURSE.find((row) => row.stage === stage);
+    return el("div", { class: "kk-ape", "data-ape-stage": stage },
+      U.btn(t(c.title), "tertiary", () => apeOpen(stage), { md: true, icon: "play" }));
+  }
+  function apeOpen(stage) {
+    if (!apeEnabled || apeViewer) return;
+    const first = APE_COURSE.find((c) => c.stage === stage);
+    if (!first) return;
+    const rank = (c) => c === first ? 0 : c.page !== first.page ? 3 : c.tab === first.tab ? 1 : 2;
+    const course = APE_COURSE.slice().sort((a, b) => rank(a) - rank(b));
+    const titles = new Map(course.map((c) => [c.stage, t(c.title)]));
+    const heading = el("h3", { class: "kk-ape-title" });
+    const player = el("div", { class: "kk-ape-player", "aria-live": "polite" });
+    const steps = el("p", { class: "kk-ape-steps" });
+    const search = el("input", { type: "search", class: "kk-ape-search", placeholder: t("ape.search"), "aria-label": t("ape.search"), autocomplete: "off" });
+    const list = el("div", { class: "kk-ape-list" });
+    const count = el("span", { class: "kk-ape-count", "aria-live": "polite" });
+    const grid = el("div", { class: "kk-ape-grid" },
+      el("div", { class: "kk-ape-lesson" }, heading, player, steps),
+      el("div", { class: "kk-ape-catalog" }, el("div", { class: "kk-ape-filter" }, search, count), list));
+    let active = first, serial = 0;
+    const stop = () => {
+      ++serial;
+      const video = player.querySelector("video");
+      if (video) { video.pause(); video.replaceChildren(); video.removeAttribute("src"); video.load(); }
+      player.replaceChildren();
+    };
+    const escape = (ev) => {
+      if (ev.key !== "Escape" || document.fullscreenElement || topLayer() !== dialog.entry) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      dialog.close();
+    };
+    const dialog = apeViewer = openDialog({ ape: false, size: "1000px", icon: "play", title: t("ape.catalog"), blocks: [grid],
+      onClose: () => { window.removeEventListener("keydown", escape, true); stop(); apeViewer = null; } });
+    dialog.el.classList.add("kk-ape-open");
+    window.addEventListener("keydown", escape, true);
+    const rows = course.map((c) => {
+      const name = el("span");
+      const group = t("nav." + c.page);
+      const button = el("button", { type: "button", class: "kk-ape-row", "data-ape-stage": c.stage,
+        onclick: () => { if (active !== c) select(c); dialog.body.scrollTop = 0; } },
+      el("small", { text: group }), name);
+      list.append(button);
+      return { button, name, c, group };
+    });
+    const filter = () => {
+      const query = search.value.trim().toLowerCase().split(/\s+/);
+      let found = 0;
+      rows.forEach(({ button, name, c, group }) => {
+        const title = titles.get(c.stage);
+        name.textContent = title;
+        const text = [group, title, t(c.help), c.stage].join(" ").toLowerCase();
+        button.hidden = !query.every((word) => text.includes(word));
+        if (!button.hidden) ++found;
+      });
+      count.textContent = found + " / " + rows.length;
+      list.scrollTop = 0;
+    };
+    search.addEventListener("input", filter);
+    filter();
+    // Только относительные адреса собственной медиатеки панели с хешем версии.
+    const url = (src) => typeof src === "string" && /^api\/gw\/media\/[a-z0-9-]+\?v=[a-f0-9]+$/.test(src) ? apiUrl("/" + src) : "";
+    async function select(c) {
+      active = c;
+      stop();
+      const turn = serial;
+      rows.forEach(({ button, c: row }) => button.setAttribute("aria-current", String(row === c)));
+      heading.textContent = titles.get(c.stage);
+      steps.textContent = t(c.help);
+      player.append(el("span", { text: t("c.loading") }));
+      const failed = () => {
+        if (turn !== serial) return;
+        stop();
+        player.append(el("span", { text: t("ape.missing") }), U.btn(t("c.retry"), "tertiary", () => select(c), { icon: "arrow-rotate-right" }));
+      };
+      try {
+        const res = await API.media({ stage: c.stage, lang: LANG });
+        if (turn !== serial) return;
+        const clip = arr(res && res.clips).find((v) => v && v.ready && v.stage === c.stage);
+        const sources = arr(clip && clip.sources).filter((s) => s && url(s.src));
+        if (!sources.length) { failed(); return; }
+        const video = el("video", { controls: true, playsinline: true, preload: "none", tabindex: "0", "aria-label": heading.textContent });
+        if (url(clip.poster)) video.poster = url(clip.poster);
+        video.addEventListener("error", failed, { once: true });
+        sources.forEach((s, i) => {
+          const source = el("source", { src: url(s.src), type: s.type });
+          if (i === sources.length - 1) source.addEventListener("error", failed, { once: true });
+          video.append(source);
+        });
+        player.replaceChildren(video);
+      } catch (e) { failed(); }
+    }
+    API.media({ stage: "ape", check: 0, lang: LANG }).then((res) => {
+      if (!dialog.el.isConnected) return;
+      arr(res && res.clips).forEach((c) => {
+        if (c && titles.has(c.stage) && typeof c.title === "string" && c.title.trim()) titles.set(c.stage, c.title);
+      });
+      heading.textContent = titles.get(active.stage);
+      filter();
+    }, () => {}); // При недоступности каталога остаются локальные названия и тексты.
+    select(first);
+  }
+
   // Карточка «Режим стрима» в «Настройки › Вид»: переключатель (без подтверждения), «И имена», адресная строка, чего не закрывает
+  let streamFocus = null;
   function streamCard() {
     if (!KS) return null;
     const on = SM();
     const sw = el("button", { type: "button", class: "gx-sw ks-swh", role: "switch", "aria-checked": String(on) },
-      el("span", { class: "gx-card__ic" }, icon("eye-slash", 20)),
-      el("span", { class: "gx-sw__t" }, el("span", { text: t("stm.title") }), el("span", { text: t("stm.desc") }), el("span", { class: "ks-local", text: t("stm.local") })),
-      el("span", { class: "gx-track" }));
-    sw.addEventListener("click", () => KS.set(!KS.on));
+      el("span", { class: "gx-card__ic" }, icon("eye-slash", 16)),
+      el("span", { class: "gx-sw__t" }, el("span", { text: t("stm.title") })), el("span", { class: "gx-track" }));
+    sw.addEventListener("click", () => { streamFocus = { seq: navSeq, names: false }; KS.set(!KS.on); });
     const ck = el("button", { type: "button", class: "gx-check__i", role: "checkbox", "aria-checked": String(!!KS.names), disabled: on ? null : true, title: on ? null : t("stm.namesDis") },
       el("span", { class: "gx-box" }, icon("check", 14)), el("span", { class: "ks-ck" }, el("b", { text: t("stm.names") }), el("span", { text: t("stm.namesD") })));
-    ck.addEventListener("click", () => { if (SM()) KS.setNames(!KS.names); });
-    const nc = el("ul", { class: "ks-nc", hidden: true }, [1, 2, 3, 4, 5, 6].map((i) => el("li", { text: t("stm.nc" + i) })));
-    const tg = el("button", { type: "button", class: "gx-details__t", "aria-expanded": "false" }, el("span", { text: t("stm.nc") }), icon("chevron-down", 16));
-    tg.addEventListener("click", () => { const open = nc.hidden; nc.hidden = !open; tg.setAttribute("aria-expanded", String(open)); });
-    return el("section", { class: "gx-card ks-card", "aria-label": t("stm.title"), "data-find": "settings.stream" }, sw, el("div", { class: "gx-check" }, ck),
-      U.al("", "", t("stm.abar"), { row: true, role: "note", btns: [streamCmdBtn()] }), el("div", { class: "gx-details" }, tg, nc));
+    ck.addEventListener("click", () => { if (SM()) { streamFocus = { seq: navSeq, names: true }; KS.setNames(!KS.names); } });
+    // The names option may wait for the people list before this card returns.
+    if (streamFocus && streamFocus.seq === navSeq) {
+      const next = streamFocus.names ? ck : sw;
+      queueMicrotask(() => { if (next.isConnected && document.activeElement === document.body) next.focus(); });
+    }
+    streamFocus = null;
+    const nc = el("ul", { class: "ks-nc" }, [1, 2, 3, 4, 5, 6].map((i) => el("li", { text: t("stm.nc" + i) })));
+    return modeRow("stream", t("stm.title"), sw, [U.p(t("stm.desc")), U.p(t("stm.local")), el("div", { class: "gx-check" }, ck),
+      U.al("", "", t("stm.abar"), { row: true, role: "note", btns: [streamCmdBtn()] }),
+      el("strong", { text: t("stm.nc") }), nc]);
   }
   // Режим включили или выключили (здесь, в другой вкладке): окна закрываются (QR и ключи в них), шапка и раздел —
   // заново: при выключении сетка уже заменила текст на экране, вернуть его может только новая сборка
@@ -3957,17 +4438,18 @@
       if (own) row.append(findButton("phoneIcon"));
       head.append(row, srvLine());
       if (!own) head.append(findButton("phone"));
+      if (window.KaskadAiPopup && typeof window.KaskadAiPopup.syncHead === "function") window.KaskadAiPopup.syncHead();
       return;
     }
     head.className = "gx-head";
     if (mode === "top") {
-      head.append(logoNode(true), el("nav", { class: "gx-topnav", "aria-label": t("aria.sections") }, NAV.map((n) => navButton(n, "top"))), el("h1", { class: "gx-vh", text: title }));
+      head.append(logoNode(), el("nav", { class: "gx-topnav", "aria-label": t("aria.sections") }, NAV.map((n) => navButton(n, "top"))), el("h1", { class: "gx-vh", text: title }));
     } else {
       const tt = el("div", { class: "gx-head__title" });
       // UI-3 (владелец 20.10): шапка в одну линию. Имя узла — слева в полном меню, крошки «узел › раздел» нет; в меню
       // «Значки» имени узла нигде нет — коротко перед заголовком в той же строке. Детали на компьютере открываются
       // шторкой со своей шапкой (T3) — второго уровня в шапке страницы нет
-      if (mode === "icons" && look.density !== "min") tt.append(el("div", { class: "gx-crumb" }, el("span", { id: "crumbHost", text: hostName(), title: hostTip() || null }), icon("chevron-right", 14)));
+      if (mode === "icons" && look.density !== "min") tt.append(el("div", { class: "gx-crumb" }, countryBadge("k3","kk-country--main"), el("span", { id: "crumbHost", text: hostName(), title: hostTip() || null }), icon("chevron-right", 14)));
       // UI-5 (r2 §1, T13): вложенная страница — крошки «Настройки › Группа ›» в той же строке, заголовок — часть
       let ph = null;
       try { ph = PAGES[S.page] && PAGES[S.page].head ? PAGES[S.page].head() : null; } catch (e) { console.error(e); ph = null; }
@@ -3978,11 +4460,12 @@
     }
     // HUNT-design D-13 (15.11): метка хода ноды — слева от поиска: её формы (кольцо … вся строка) берут место у промежутка
     // и заголовка, а поле поиска и кнопки справа стоят на месте, пока идёт установка (было: поиск прыгал на 134 px)
-    head.append(el("div", { class: "gx-head__sp" }), ndHdrNode(false), findButton(mode === "top" ? "icon" : "field"), connChip(), refreshBtn, fontSwitch(false),
+    head.append(el("div", { class: "gx-head__sp" }), ndHdrNode(false), apeButton(null, true), findButton(mode === "top" ? "icon" : "field"), connChip(), refreshBtn, fontSwitch(false),
       streamBtn(),
       el("button", { type: "button", class: "gx-iconbtn", id: "themeToggle", "aria-label": dark ? t("sh.themeLight") : t("sh.themeDark"), title: dark ? t("sh.themeLight") : t("sh.themeDark"), onclick: () => setLook({ theme: dark ? "light" : "dark" }) }, icon(dark ? "sun" : "moon", 16)),
       el("button", { type: "button", class: "gx-viewbtn", title: t("sh.view"), onclick: () => goNav("settings", { tab: "look" }) }, icon("sliders", 16), el("span", { class: "gx-viewbtn__t", text: t("sh.view") })));
     if (mode === "top" && showLogout()) head.append(el("button", { type: "button", class: "gx-iconbtn", "aria-label": t("c.logout"), title: t("c.logout"), onclick: logout }, icon("logout", 16)));
+    if (window.KaskadAiPopup && typeof window.KaskadAiPopup.syncHead === "function") window.KaskadAiPopup.syncHead();
     headFit(head);
   }
   // HUNT-design D-1/D-3 (15.11): шапка компьютера — поле поиска и кнопки одной ширины во всех разделах (ширины от раздела
@@ -4076,9 +4559,9 @@
   function srvLine() {
     const v = srvState();
     const n = el("div", { class: "kk-srv" + (v.tone === "ok" ? "" : " kk-srv--" + v.tone), id: "srvLine", "data-sig": v.tone + "|" + v.text, title: t("conn.tip." + (CONN[connShown()] ? connShown() : "init")) },
-      el("span", { class: "kk-srv__h", id: "phoneHost", text: hostName(), title: hostTip() || null }),
+      countryBadge("k3","kk-country--main"), el("span", { class: "kk-srv__h", id: "phoneHost", text: hostName(), title: hostTip() || null }),
       el("span", { class: "kk-srv__s" + (v.tone === "bad" || v.tone === "warn" ? " kk-srv__s--" + v.tone : ""), text: "· " + v.text }),
-      ndHdrNode(true));                     // NODE-HDR: ход ноды выхода — кольцо (и число нод) у правого края строки
+      ndHdrNode(true), apeButton(null, true));                     // NODE-HDR: ход ноды выхода — кольцо (и число нод) у правого края строки
     return n;
   }
   function renderShell() {
@@ -4099,7 +4582,7 @@
     // не трогаем (бэклог 3.3.7.24: подбор на каждом опросе)
     if (cc && cc.dataset.state !== connShown()) { cc.replaceWith(connChip()); ndHdrFitSoon(); }
     const sl = $("#srvLine");
-    if (sl) { const v = srvState(); if (sl.dataset.sig !== v.tone + "|" + v.text) sl.replaceWith(srvLine()); }
+    if (sl) { const v = srvState(); if (sl.dataset.sig !== v.tone + "|" + v.text) { sl.replaceWith(srvLine()); if (window.KaskadAiPopup && typeof window.KaskadAiPopup.syncHead === "function") window.KaskadAiPopup.syncHead(); } }
     const nh = $("#ndHdr");
     if (nh) ndHdrPaint(nh);
     const tb = $("#tabs");
@@ -4125,7 +4608,9 @@
 
   // Вход (открытый режим: пароль; 401 от любого запроса показывает его)
   function showLogin(message) {
+    if (TELEGRAM) { TELEGRAM.end(); return; }
     if (authGate) return;
+    finishSplash();
     authGate = true;
     stopTransport();
     closeAllLayers();
@@ -4135,6 +4620,11 @@
     const host = $("#loginHost");
     const input = U.input({ type: "password", ac: "current-password", lg: true, aria: t("login.password"), name: "password", onEnter: () => submit() });
     const nameIn = U.input({ ac: "username", lg: true, aria: t("login.login"), name: "username", ph: t("login.loginPh"), onEnter: () => input.focus() });
+    const duration = U.select([
+      { v: "3600", l: t("login.sessionHour") }, { v: "86400", l: t("login.sessionDay") },
+      { v: "604800", l: t("login.sessionWeek") }, { v: "2592000", l: t("login.sessionMonth") },
+      { v: "7776000", l: t("login.session90") },
+    ], "3600", null, { name: "session_ttl", lg: true, aria: t("login.sessionFor") });
     // ошибка входа — сообщением «ошибка» дизайн-системы, поле пароля подсвечено (aria-invalid)
     const errText = el("span", { class: "gx-al__text" });
     const err = el("div", { class: "gx-al gx-al--danger kk-login__err", role: "alert" }, el("span", { class: "gx-al__icon" }, icon("xmark", 14)), el("div", { class: "gx-al__body" }, errText));
@@ -4143,12 +4633,13 @@
     input.addEventListener("input", () => { if (input.getAttribute("aria-invalid")) input.removeAttribute("aria-invalid"); });
     const btn = U.btn(t("login.go"), "primary", () => submit(), { md: true, full: true });
     async function submit() {
+      if (btn.disabled) return;
       const pw = input.value;
       if (!pw) { setErr(t("login.empty")); input.focus(); return; }
-      btn.disabled = true;
+      btn.disabled = duration.disabled = true;
       setErr("");
       try {
-        await API.login(pw, nameIn.value.trim());
+        await API.login(pw, nameIn.value.trim(), Number(duration.value));
         host.replaceChildren();
         host.hidden = true;
         authGate = false;
@@ -4158,22 +4649,22 @@
         setErr(e.message);
         input.value = "";
         input.focus();
-      } finally { btn.disabled = false; }
+      } finally { btn.disabled = duration.disabled = false; }
     }
     const note = loginNote;
     loginNote = null;
     host.hidden = false;
     host.replaceChildren(el("div", { class: "kk-login" },
       el("form", { class: "kk-login__box", onsubmit: (ev) => { ev.preventDefault(); submit(); } },
-        logoNode(),
-        el("div", { class: "kk-login__brand" }, logoNode(), el("span", {}, el("b", { text: t("app.name") }), el("span", { class: "kk-srv", text: location.hostname }))),
+        logoNode(true),
+        el("div", { class: "kk-login__brand" }, logoNode(true), el("span", {}, el("b", { text: t("app.name") }), el("span", { class: "kk-srv", text: location.hostname }))),
         el("h1", { class: "kk-login__t", text: t("login.title") }),
         note ? U.al("warning", t(note[0]), t(note[1])) : null,
-        el("p", { class: "gx-p", text: t("login.text") }),
         // ссылка бота «Поделиться проверкой» (#overview/now?open=share): окно откроется само после входа (макет r1)
         navState().open === "share" ? el("p", { class: "gx-hint", text: t("login.share") }) : null,
         U.field(t("login.login"), nameIn, { opt: t("c.optional") }),
         U.field(t("login.password"), input),
+        U.field(t("login.sessionFor"), duration, { hint: t("login.sessionHint") }),
         err, btn,
         el("p", { class: "gx-hint", text: t("login.hint") }))));
     setTimeout(() => input.focus(), 50);
@@ -4214,8 +4705,8 @@
   const FIND_GROUP = { recent: "find.recent", people: "find.gPeople", exits: "find.gExits", inbounds: "find.gInbounds", forwards: "find.gForwards",
     actions: "find.gActions", settings: "find.gSettings", parts: "find.gParts", sections: "find.gSections" };
   const FIND_ICON = { person: "person", device: "smartphone", exit: "globe", proto: "plug-connection", forward: "arrow-right-arrow-left", action: "plus" };
-  const ST_ICON = { look: "palette", access: "shield-check", gateway: "split", bot: "paper-plane", notify: "bell", site: "globe", github: "key", backup: "hard-drive", about: "circle-info",
-    time: "clock", storage: "box", health: "gauge", addresses: "server" };
+  const ST_ICON = { look: "palette", access: "shield-check", gateway: "split", bot: "paper-plane", notify: "bell", integrations: "chain", site: "globe", github: "key", backup: "hard-drive", about: "circle-info",
+    time: "clock", storage: "box", health: "gauge", addresses: "server", channels: "chain", tokens: "key" };
   const findIcon = (r) => r.icon || FIND_ICON[r.kind] || (r.sec === "settings" && ST_ICON[r.tab]) || (NAV_BY[r.sec] ? NAV_BY[r.sec].icon : "magnifier");
   // Часть раздела (nav2) с тем же именем, что карточка в этой же части («Маршрут по умолчанию», «Здоровье сервера»), —
   // одной строкой, как в кадре Н2 (UI-A2): остаётся карточка (её синонимы, подсветка, якорь [data-find] и id в
@@ -4234,7 +4725,11 @@
   // Записи поиска: опись (с условием need) и объекты из загруженных данных; адреса объектов — те же, что у списков
   function findRecords() {
     // неизвестное условие — записи нет (опечатка не показывает её всегда; все имена сверяет test_336_find, П-5)
-    const out = findNoDup(sectionCatalog().filter((r) => !r.need || (Object.prototype.hasOwnProperty.call(FIND_NEED, r.need) && FIND_NEED[r.need]())));
+    const out = findNoDup(sectionCatalog().filter((r) => {
+      // У «Групп» выходов нет телефонного вида (exPhoneCur). Не вести вместо них во «Все выходы».
+      if (r.id === "exits.part.groups" && isPhone()) return false;
+      return !r.need || (Object.prototype.hasOwnProperty.call(FIND_NEED, r.need) && FIND_NEED[r.need]());
+    }));
     // слова из словаря: при английском — и русские («порт 443» ищется на любом языке, REV-336-search З-6)
     const split = (v) => String(v || "").split(",").map((x) => x.trim()).filter(Boolean);
     const wordsOf = (k) => split(t(k)).concat(LANG !== "ru" ? split((window.KASKAD_I18N || {})[k]) : []);
@@ -4268,7 +4763,7 @@
       R.forwards.data.forEach((f) => {
         const fid = "fw-" + f.proto + "-" + f.port;
         if (!navOk(SECTION_BY.forwards.focus, fid)) return;
-        out.push({ id: fid, kind: "forward", sec: "forwards", label: String(f.proto).toUpperCase() + " " + f.port + " → " + f.to + ":" + f.to_port,
+        out.push({ id: fid, kind: "forward", sec: "forwards", label: String(f.proto).toUpperCase() + " " + f.port + " → " + fwDest(f.to, f.to_port),
           sub: f.name || "", words: [String(f.port), f.name || "", f.proto, String(f.to_port)].concat(fwWords, ports([f.port])).filter(Boolean),
           href: "#forwards" + qs({ focus: fid }) });
       });
@@ -4323,7 +4818,7 @@
     // Часть» второй строкой · справа ↵ у выбранной; будущие — серыми с выпуском. Подсказки клавиш — «Enter — перейти»
     // в подписи первой группы; «Отмена» на компьютере — клавишей Esc (имя кнопки — «Отмена» для чтения с экрана)
     const box = el("div", { class: "gx-find", role: "dialog", "aria-modal": "true", "aria-label": t("find.aria") },
-      el("div", { class: "gx-find__in" }, icon("magnifier", 16), input,
+      el("div", { class: "gx-find__in" }, icon("magnifier", 16), input, apeButton(),
         phone ? el("button", { type: "button", class: "ga-btn ga-btn--ghost ga-btn--sm gx-find__x", onclick: () => close() }, txt(t("c.cancel")))
           : el("button", { type: "button", class: "gx-find__esc", "aria-label": t("c.cancel"), title: t("c.cancel"), onclick: () => close() }, el("kbd", { class: "ga-kbd", text: "Esc", "aria-hidden": "true" }))),
       el("div", { class: "gx-cmdk" }, live, res, msg));
@@ -4428,7 +4923,7 @@
       });
       const note = [];
       if (nq && !flat.length) {
-        const sugg = String(t("find.sugg")).split(",").map((x) => x.trim()).filter(Boolean);
+        const sugg = String(t(TELEGRAM ? "find.suggTg" : "find.sugg")).split(",").map((x) => x.trim()).filter(Boolean);
         note.push(el("div", { class: "gx-find__empty" }, el("b", { text: t("find.noneT") }), el("p", { text: t("find.none", { q: q.trim() }) }),
           el("div", { class: "gx-find__sugg" }, sugg.map((w) => el("button", { type: "button", class: "gx-chip gx-chip--tag gx-find__s", text: w, onclick: () => { input.value = w; st.sel = 0; render(); input.focus(); } })))));
       } else if (!nq) {
@@ -4523,8 +5018,8 @@
   const FOCUS_ID = /^[ud]-[0-9a-f]{8}$/;
   const TRACE_REF = /^(?:[ud]-[0-9a-f]{8}|-):[^\s]{1,253}$/;
   // Фильтр «Людей» в адресе (nav2 r1: #people?show=all|on|off|disabled|noexit) ↔ фильтр списка P.people.filter
-  const PP_SHOW = { all: "all", on: "online", off: "offline", disabled: "off", noexit: "noexit", wait: "wait" };
-  const PP_ADDR = { all: "all", online: "on", offline: "off", off: "disabled", noexit: "noexit", wait: "wait" };
+  const PP_SHOW = { all: "all", on: "online", off: "offline", disabled: "off", noexit: "noexit", wait: "wait", stale30: "stale30" };
+  const PP_ADDR = { all: "all", online: "on", offline: "off", off: "disabled", noexit: "noexit", wait: "wait", stale30: "stale30" };
   // 3.3.7.16 Г4: фильтр по группе пользователей — #people?show=ug-<6 hex> | nogroup («Без группы»); в P.people.filter
   // то же значение (фильтры выше — словами, группы — своим id)
   const PP_GROUP = /^(?:ug-[0-9a-f]{6}|nogroup)$/;
@@ -4578,7 +5073,7 @@
       ] },
     // 3.3.7.16: части «Группы пользователей» (pgroups, focus — группа ug-…) и «Шаблоны» (templates, focus — шаблон t-…) —
     // pages/ugroups.js и pages/templates.js; без tab — список (фильтр — ?show=)
-    { id: "people", label: "nav.people", lazy: null, i18n: false, syn: "find.peopleSyn", focus: /^(?:[ud]-[0-9a-f]{8}|ug-[0-9a-f]{6}|t-[0-9a-f]{6})$/, open: ["route", "settings", "add", "device"],
+    { id: "people", label: "nav.people", lazy: null, i18n: false, syn: "find.peopleSyn", focus: /^(?:[ud]-[0-9a-f]{8}|ug-[0-9a-f]{6}|t-[0-9a-f]{6})$/, open: ["route", "settings", "add", "device", "row"],
       tabs: [{ id: "pgroups", label: "n2.ppGroups" }, { id: "templates", label: "n2.ppTpl" }],
       items: [
         { id: "people.add", kind: "action", label: "pp.addUser", syn: "find.addUserSyn", at: { open: "add" } },
@@ -4590,22 +5085,22 @@
     // open add/sub — «Добавить ключ» и подписка из поиска (3.3.6)
     { id: "exits", label: "nav.exits", lazy: null, i18n: false, syn: "find.exitsSyn", focus: /^(e-[0-9a-f]{10}(?:-\d{1,4})?|g-[0-9a-f]{6}|main)$/, open: ["add", "sub", "exit", "rule"],
       // nav2 r1: части «Выходов» — Ключи и подписки · Маршрут по умолчанию · Все выходы · Группы · Российские группы (T15 Q6)
-      tabs: [{ id: "keys", label: "n2.exKeys" }, { id: "default", label: "n2.exDefault" }, { id: "list", label: "n2.exList" }, { id: "groups", label: "ex.tabGroups" }, { id: "ru", label: "n2.exRu" }],
+      tabs: [{ id: "keys", label: "n2.exKeys" }, { id: "default", label: "n2.exDefault" }, { id: "list", label: "n2.exList" }, { id: "groups", label: "ex.tabGroups" }, { id: "ru", label: "n2.exRu" }, { id: "partners", label: "xp.partners" }],
       items: [
         { id: "exits.add", kind: "action", label: "ex.add", syn: "find.exAddSyn", at: { tab: "keys", open: "add" } },
         { id: "exits.sub", kind: "action", icon: "link", label: "xs.addSub", syn: "find.subSyn", mark: false, at: { tab: "keys", open: "sub" } },
         { id: "exits.route", kind: "card", label: "ex.routeTitle", hint: "ex.routeText", syn: "find.routeSyn", at: { tab: "default", focus: "exits.route" } },
       ] },
-    // nav2 r1: части «Правил» — Профиль по умолчанию · Блокировка · Списки · Куда пойдёт трафик
+    // nav2 r1: части «Правил» — Профиль по умолчанию · Блокировка · Правила и списки · Куда пойдёт трафик
     { id: "rules", label: "nav.rules", lazy: null, i18n: false, syn: "find.rulesSyn", focus: null, open: [],
-      tabs: [{ id: "profile", label: "n2.ruProfile" }, { id: "block", label: "n2.ruBlock" }, { id: "lists", label: "n2.ruLists" }, { id: "trace", label: "n2.ruTrace" }],
+      tabs: [{ id: "profile", label: "n2.ruProfile" }, { id: "block", label: "n2.ruBlock" }, { id: "rules-lists", label: "n2.ruRulesLists" }, { id: "trace", label: "n2.ruTrace" }],
       items: [
         { id: "rules.profile", kind: "card", label: "ru.profileTitle", hint: "ru.profileText", syn: "find.profileSyn", need: "rules", at: { tab: "profile", focus: "rules.profile" } },
         // T15 Q6: «Российские сайты» — строка под выбором профиля (кто идёт через российскую группу)
         { id: "rules.ruSites", kind: "field", group: "ru.profileTitle", label: "rs.title", hint: "rs.pickS", need: "rules", at: { tab: "profile", focus: "rules.ruSites" } },
         { id: "rules.ads", kind: "field", group: "ru.blockTitle", label: "ru.ads", hint: "ru.adsD", syn: "find.adsSyn", need: "rules", at: { tab: "block", focus: "rules.ads" } },
         { id: "rules.torrent", kind: "field", group: "ru.blockTitle", label: "ru.torrent", hint: "ru.torrentD", syn: "find.torrentSyn", need: "rules", at: { tab: "block", focus: "rules.torrent" } },
-        { id: "rules.update", kind: "field", group: "ru.listsTitle", label: "ru.update", hint: "ru.listsText", syn: "find.listsSyn", need: "rules", at: { tab: "lists", focus: "rules.update" } },
+        { id: "rules.update", kind: "field", group: "n2.ruRulesLists", label: "ru.update", hint: "ru.listsText", syn: "find.listsSyn", need: "rules", at: { tab: "rules-lists", focus: "rules.update" } },
       ] },
     { id: "scheme", label: "nav.scheme", lazy: null, i18n: false, syn: "find.schemeSyn", focus: FOCUS_ID, open: [], tabs: [] },
     // «Диагностика» (B15, 6C; SPEC-node-score-schedule-share §2.7, §3.5): «Сейчас», «История» и «Расписание» — pages/diag.js.
@@ -4615,12 +5110,15 @@
     { id: "diag", label: "nav.diag", lazy: "pages/diag.js", i18n: true, moved: "overview", focus: /^\d{4}-\d{2}-\d{2}$/, open: [],
       tabs: [{ id: "now", label: "nav.diagNow" }, { id: "history", label: "nav.diagHistory" }], items: [] },
     // tabs — части «Настроек» (UI-5, шаблон T13): на компьютере подменю и одна часть, на телефоне — своей страницей
-    { id: "settings", label: "nav.settings", lazy: null, i18n: false, syn: "find.settingsSyn", focus: null, open: ["host", "bot", "mcp", "password", "link", "export", "import", "tour"],
-      tabs: [{ id: "look", label: "st.look" }, { id: "access", label: "st.access" }, { id: "gateway", label: "st.gw" }, { id: "bot", label: "st.botAgent" },
-        { id: "notify", label: "nt.title" }, { id: "site", label: "site.title" }, { id: "backup", label: "bk.title" }, { id: "about", label: "st.about" },
-        { id: "time", label: "st.time" }, { id: "storage", label: "st.storage" }, { id: "health", label: "st.health" }, { id: "addresses", label: "adr.title" }],
+    { id: "settings", label: "nav.settings", lazy: null, i18n: false, syn: "find.settingsSyn", focus: null, open: ["host", "bot", "mcp", "password", "link", "export", "import", "tour", "whatsnew"],
+      tabs: [{ id: "gateway", label: "st.gw" }, { id: "addresses", label: "adr.title" }, { id: "site", label: "site.title" }, { id: "health", label: "st.health" },
+        { id: "time", label: "st.time" }, { id: "storage", label: "st.storage" },
+        { id: "bot", label: "st.botAgent" }, { id: "notify", label: "nt.title" }, { id: "integrations", label: "st.integrations" },
+        { id: "backup", label: "bk.title" }, { id: "github", label: "gh.title" },
+        { id: "look", label: "st.look" }, { id: "access", label: "st.access" }, { id: "about", label: "st.about" }],
       items: [
         { id: "settings.look", kind: "card", label: "st.look", hint: "st.lookText", syn: "find.lookSyn", at: { tab: "look", focus: "settings.look" } },
+        { id: "settings.ape", kind: "card", label: "ape.title", hint: "ape.desc", at: { tab: "look", focus: "settings.ape" } },
         { id: "settings.stream", kind: "card", label: "stm.title", hint: "stm.desc", syn: "stm.syn", at: { tab: "look", focus: "settings.stream" } },
         { id: "settings.access", kind: "card", label: "st.access", hint: "st.accessText", syn: "find.accessSyn", at: { tab: "access", focus: "settings.access" } },
         { id: "settings.password", kind: "action", icon: "key", group: "st.access", label: "find.password", hint: "st.pwText", syn: "find.passwordSyn", need: "panel", at: { tab: "access", open: "password" } },
@@ -4638,14 +5136,17 @@
         { id: "settings.gwV6", kind: "action", group: "st.gw", label: "find.gwV6", syn: "find.gwV6Syn", need: "gw", at: { tab: "gateway", focus: "settings.gwV6" } },
         { id: "settings.bot", kind: "card", group: "st.botAgent", label: "find.bot", hintUx: "tb.sub", syn: "find.botSyn", at: { tab: "bot", focus: "settings.bot", open: "bot" } },
         { id: "settings.mcp", kind: "card", group: "st.botAgent", label: "find.mcp", hintUx: "ak.sub", syn: "find.mcpSyn", at: { tab: "bot", focus: "settings.mcp", open: "mcp" } },
+        { id: "settings.ai", kind: "card", label: "find.ai", syn: "find.aiSyn", at: { tab: "bot", focus: "settings.ai" } },
         // этап 1 (T8): «Уведомления» — что бот присылает (у сервера без политики карточки нет)
         { id: "settings.notify", kind: "card", label: "nt.title", hint: "nt.text", syn: "find.notifySyn", need: "notify", at: { tab: "notify", focus: "settings.notify" } },
+        { id: "settings.integrations", kind: "card", label: "st.integrations", hint: "st.d.integrations", syn: "find.integrationsSyn", at: { tab: "integrations", focus: "settings.integrations" } },
         // UI-A1: «Время», «Хранение данных», «Проверка сервера» — части группы «Сервер»
         { id: "settings.time", kind: "card", label: "st.time", hint: "st.d.time", syn: "find.timeSyn", need: "time", at: { tab: "time", focus: "settings.time" } },
         { id: "settings.tz", kind: "field", group: "st.time", label: "tm.zone", hint: "tm.zoneHint", syn: "find.tzSyn", need: "time", at: { tab: "time", focus: "settings.tz" } },
         { id: "settings.storage", kind: "card", label: "st.storage", hint: "st.d.storage", syn: "find.storageSyn", at: { tab: "storage", focus: "settings.storage" } },
         { id: "settings.activity", kind: "field", group: "st.storage", label: "sto.keep", hint: "sto.keepD", syn: "find.activitySyn", at: { tab: "storage", focus: "settings.activity" } },
         { id: "settings.health", kind: "card", label: "st.health", hint: "st.d.health", syn: "find.stHealthSyn", at: { tab: "health", focus: "settings.health" } },
+        { id: "settings.drops", kind: "field", group: "st.health", label: "hc.drops", at: { tab: "health", focus: "settings.drops" } },
         // 3.3.7.15: «Адреса сервера» — приём по адресам, IPv6 строкой подписки, адрес «напрямую» и выходов (часть addresses)
         { id: "settings.addresses", kind: "card", label: "adr.title", hint: "adr.lead", syn: "find.adrSyn", at: { tab: "addresses", focus: "settings.addresses" } },
         { id: "settings.site", kind: "card", label: "site.title", hint: "site.lead", syn: "find.siteSyn", need: "site", at: { tab: "site", focus: "settings.site" } },
@@ -4658,9 +5159,11 @@
         { id: "settings.siteCheck", kind: "card", group: "site.title", label: "site.chkT", hint: "site.chkD", syn: "find.siteCheckSyn", need: "maskOn", at: { tab: "site", focus: "settings.siteCheck" } },
         // секретный адрес панели — в «О панели» (UI-A1: в «Доступе» лишней карточки нет)
         { id: "settings.sitePanel", kind: "card", group: "st.about", label: "site.panelT", hint: "site.panelD", syn: "find.sitePanelSyn", need: "panelAddr", at: { tab: "about", focus: "settings.sitePanel" } },
+        { id: "settings.github", kind: "card", label: "gh.title", hint: "gh.text", syn: "find.ghSyn", at: { tab: "github", focus: "settings.github" } },
         { id: "settings.backup", kind: "card", label: "bk.title", hint: "bk.text", syn: "find.backupSyn", at: { tab: "backup", focus: "settings.backup" } },
         { id: "settings.export", kind: "action", icon: "arrow-down-to-line", group: "bk.title", label: "bk.export", syn: "find.exportSyn", at: { tab: "backup", open: "export" } },
         { id: "settings.import", kind: "action", icon: "arrow-up-from-line", group: "bk.title", label: "bk.import", syn: "find.importSyn", at: { tab: "backup", open: "import" } },
+        { id: "settings.migrate", kind: "action", icon: "server", label: "bk.autoMigrate", syn: "find.migrateSyn", at: { tab: "backup", focus: "settings.migrate" } },
         { id: "settings.undo", kind: "field", group: "bk.title", label: "bk.undo", hint: "bk.undoTip", syn: "find.undoSyn", at: { tab: "backup", focus: "settings.undo" } },
         { id: "settings.about", kind: "card", label: "st.about", syn: "find.aboutSyn", at: { tab: "about", focus: "settings.about" } },
         { id: "settings.tour", kind: "action", icon: "circle-info", group: "st.about", label: "tour.again", hint: "tour.againTip", syn: "find.tourSyn", at: { tab: "about", open: "tour" } },
@@ -4695,19 +5198,22 @@
       out.push({ id: s.id, kind: "section", sec: s.id, path: [], label: t(s.label), words: words(s.label, s.syn), href: "#" + s.id });
       (s.items || []).forEach((it) => {
         const at = it.at || {};
+        if (TELEGRAM && (it.id === "exits.add" || it.id === "exits.sub")) return;
+        if (TELEGRAM && s.id === "settings" && (!stAccessible(at.tab) || ["settings.sitePanel", "settings.gwNet", "settings.gwOn", "settings.gwOff"].includes(it.id))) return;
         const tab = at.tab ? s.tabs.find((x) => x.id === at.tab) : null;
         const label = t(it.label);
         const path = [t(s.label), tab && tab.group ? t(tab.group) : null, tab && tab.label ? t(tab.label) : null, it.group ? t(it.group) : null].filter((x, i, a) => x && x !== label && a.indexOf(x) === i);
-        out.push({ id: it.id, kind: it.kind, sec: s.id, path, label, hint: it.hint ? t(it.hint) : it.hintUx ? uxSub(it.hintUx) : "", words: words(it.label, it.syn), need: it.need || "",
+        const kind = TELEGRAM && it.id === "settings.gwV6" ? "field" : it.kind;
+        out.push({ id: it.id, kind, sec: s.id, path, label, hint: it.hint ? t(it.hint) : it.hintUx ? uxSub(it.hintUx) : "", words: words(it.label, it.syn), need: it.need || "",
           tab: at.tab || "", icon: it.icon || "", mark: it.mark !== false, href: "#" + s.id + qs({ tab: at.tab, focus: at.focus, open: at.open }) });
       });
       // nav2 r1 (поиск ⌘K): части раздела — записью «Раздел › Часть» с адресом части; будущие — тоже находятся, но серым
       // с выпуском, и Enter их не открывает (kind: soon). Фильтры «Людей» — тоже части, адрес — #people?show=<фильтр>
-      if (N2[s.id]) N2[s.id].forEach(([, gl, items]) => items.forEach(([id, l, ic, soon]) => {
+      if (N2[s.id]) N2[s.id].forEach(([, gl, items]) => items.forEach(([id, l, ic, soon, syn]) => {
         // часть с вкладкой в описи (у «Пользователей» — «Группы пользователей», «Шаблоны», 3.3.7.16) — адрес ?tab=, не фильтр
         const label = t(l), path = [t(s.label)].concat(gl !== s.label && t(gl) !== label ? [t(gl)] : []), arg = s.tabs.some((x) => x.id === id) ? "tab" : N2_ARG[s.id] || "tab";
-        if (soon) out.push({ id: s.id + ".soon." + id, kind: "soon", sec: s.id, path, label, words: words(l), icon: ic, soon: n2Soon(soon), mark: false, href: "" });
-        else out.push({ id: s.id + ".part." + id, kind: "part", sec: s.id, path, label, words: words(l), icon: ic, tab: arg === "tab" ? id : "", mark: false, href: "#" + s.id + qs({ [arg]: id }) });
+        if (soon) out.push({ id: s.id + ".soon." + id, kind: "soon", sec: s.id, path, label, words: words(l, syn), icon: ic, soon: n2Soon(soon), mark: false, href: "" });
+        else out.push({ id: s.id + ".part." + id, kind: "part", sec: s.id, path, label, words: words(l, syn), icon: ic, tab: arg === "tab" ? id : "", mark: false, href: "#" + s.id + qs({ [arg]: id }) });
       }));
     });
     return out;
@@ -4730,6 +5236,9 @@
     if ((sec.id === "overview" || sec.id === "diag") && (tab === "schedule" || focus === "diag.schedule")) {
       return { page: "settings", tab: "health", focus: "settings.health", open: "", from: "", view: "", trace: null, pin: false, show: "", moved: true };
     }
+    if (sec.id === "settings" && (tab === "ai-operator" || tab === "mcp")) tab = "bot";
+    if (sec.id === "settings" && (tab === "channels" || tab === "tokens" || tab === "webhooks")) tab = "integrations";
+    if (sec.id === "rules" && (tab === "lists" || tab === "priority")) tab = "rules-lists";
     // перенесённый раздел (nav2: «Диагностика» → «Обзор › Проверка сервера»): тот же адрес части в новом разделе; без
     // части — по focus (день истории, запись описи), иначе «Сейчас»
     if (sec.moved) {
@@ -4786,6 +5295,7 @@
       try { console.error(e); } catch (x) { /* консоли нет */ }
       const o = { title: t("err.pageLoadT"), text: t("err.pageLoad"), onRetry: () => buildPage() };
       sec.replaceChildren(window.KaskadT && window.KaskadT.ready() ? window.KaskadT.state("error", o) : U.state("error", o.text, o.onRetry, o.title));
+      finishSplash();
     });
   }
   // «И имена» (режим стрима): подписи «Пользователь N» знает только ответ people (normPeople → streamAliases). Раздел
@@ -4814,6 +5324,10 @@
     try { (view === "phone" ? p.phone : view === "tablet" ? p.tablet : p.build).call(p, sec, n); }
     catch (e) { console.error(e); sec.append(U.al("danger", t("err.render"), String(e && e.message))); }
     const loading = loadAll(view === "phone" && p.phoneRes ? p.phoneRes : p.res);
+    if ($("#k3Splash")) {
+      const seq = navSeq;
+      loading.then(() => { if (seq === navSeq) finishSplash(); });
+    }
     loadQuiet("pending");                                 // полоса ожидания F7 — над всеми разделами
     if (n.page === S.page && isItem(secOf(S.page), n.focus)) {
       // подсветка — одна на переход: focus уходит из адреса, пересборка раздела (смена «Вида», поворот телефона) её не
@@ -5042,6 +5556,7 @@
     if (r.via === "pool") s = r.groupName ? t("route.group", { name: r.groupName }) : routeGroups() ? t("route.group", { name: routeGroupLabel(routeGroupOf("pool")) || t("ex.groupMain") }) : t("route.pool");
     else if (r.via === "direct") s = t("route.direct");
     else if (r.via === "block") s = t("route.block");
+    else if (r.via === "all_ru_group") s = t("route.allRuGroup");
     // Н-115 (круг 15): выхода в пуле нет (удалён) — так и сказать, а не «Выход «e-c470c822fd»» (сырой id в «Было»)
     else if (r.via.indexOf("exit:") === 0) s = R.exits && R.exits.loaded && R.exits.data && !arr(R.exits.data.rows).some((x) => x.id === r.via.slice(5)) ? t("route.exitDel") : t("route.exit", { name: exitName(r.via.slice(5)) });
     else if (r.via.indexOf("group:") === 0) s = t("route.group", { name: r.groupName || routeGroupLabel(routeGroupOf(r.via)) || r.via.slice(6) });
@@ -5154,15 +5669,15 @@
       const look = HOST_LOOK[ev] || HOST_LOOK.raise;
       return ev === "raise" && e.args && e.args.level === "crit" ? [look[0], "danger"] : look;
     }
-    // проверка сервера закончена (B7, live.bench_args): тон — по итогу проверки args.status (failed — danger, partial —
-    // warning, ok — success); без args — по ключу события (gw_live.event.bench_failed / bench_partial / bench_done…)
+    // проверка сервера закончена (B7, live.bench_args): тон — по итогу проверки args.status (failed — danger, partial и
+    // ok — success); без args — по ключу события (gw_live.event.bench_failed / bench_partial / bench_done…)
     // F14 «Разложить заново»: итог — успех; раскладка заморожена — ошибка, запрос ждал дольше 5 мин — внимание (HANDOFF
     // «Разложить заново» r1, Р5: тосты итогов)
     if (k === "group_regrouped" && e.args) return [EV_LOOK.group_regrouped[0], e.args.frozen ? "danger" : e.args.late ? "warning" : "success"];
     if (k === "bench_done") {
       const st = e.args && typeof e.args.status === "string" ? e.args.status : String(e.key || "").split(".").pop().replace(/^bench_/, "");
       // «Сервер заметно хуже, чем обычно» (args.worse — подтверждённая ▼ после проверки, «Сверка 24.10» п. 6) — warning
-      return ["stethoscope", st === "failed" ? "danger" : st === "partial" || (e.args && e.args.worse) ? "warning" : "success"];
+      return ["stethoscope", st === "failed" ? "danger" : (e.args && e.args.worse) ? "warning" : "success"];
     }
     return EV_LOOK[k] || ["circle-info", ""];
   };
@@ -5655,6 +6170,8 @@
     const groups = routeGroups();
     const lc = (s) => s.charAt(0).toLowerCase() + s.slice(1);          // Т3, Г4: «группа «Основная»» — со строчной, как в значении
     const opts = groups ? groups.map((g) => ({ v: g.id === "main" ? "pool" : "group:" + g.id, l: lc(t("route.group", { name: routeGroupLabel(g) })) })) : [{ v: "pool", l: lc(t("route.pool")) }];
+    const pRuGroups = R.policy && R.policy.loaded && !R.policy.missing && R.policy.data ? arr(R.policy.data.policy.groups).filter((g) => isObj(g) && g.role === "ru") : [];
+    if (pRuGroups.length || (isObj(cur) && cur.via === "all_ru_group")) opts.push({ v: "all_ru_group", l: lc(t("route.allRuGroup")) });
     exAbRows().filter((e) => exitOwn(e.id)).forEach((e) => opts.push({ v: "exit:" + e.id, l: lc(t("route.exit", { name: e.name })) + exPickNode(e) }));
     const st = { via: isObj(cur) && cur.via ? String(cur.via) : "pool", fail: isObj(cur) && cur.fail === "direct" ? "direct" : "block" };
     if (routeThrough(st) && !opts.some((o) => o.v === st.via)) opts.push({ v: st.via, l: routeText({ via: st.via }, false) });
@@ -5741,7 +6258,10 @@
   const pageLoads = Object.create(null);
   function loadPage(id) {
     const sec = secOf(id);
-    if (!sec) return Promise.reject(new Error("unknown section: " + id));
+    if (!sec) {
+      if (PART_NAMES.indexOf(id) >= 0) return loadPart(id);
+      return Promise.reject(new Error("unknown section: " + id));
+    }
     if (PAGES[id]) return Promise.resolve(PAGES[id]);
     if (!sec.lazy) return Promise.reject(new Error("not a lazy section: " + id));
     if (pageLoads[id]) return pageLoads[id];
@@ -5773,7 +6293,7 @@
   // sni443 — «Домен и сайт › Общий порт 443» (3.3.7.17 С3, хук стыка С-8: siteSniCard)
   // v6 — «IPv6 для устройств» (3.3.7.17 V6T V6): строка карточки «Шлюз», окно, блок «Сеть» окна настроек протокола
   // nodes — окно «Добавить ноду выхода» (NODE-W1, SPEC-exit-node-web-manual W2.0): три шага, кольцо этапов установки
-  const PART_NAMES = ["exits-groups", "speed", "ovb", "addresses", "ugroups", "templates", "sub-recipe", "tt", "sni443", "nodes", "v6"];
+  const PART_NAMES = ["partners", "exits-groups", "speed", "ovb", "addresses", "ugroups", "templates", "sub-recipe", "tt", "sni443", "nodes", "rules-lists", "site-guard", "limits-api", "auto-migrate", "ai-operator", "v6"];
   // speed — карточка «От вашего устройства до сервера» на «Проверка сервера › Сейчас» (BC5); расчёт — speed-calc.js
   const PART_DEPS = { "exits-groups": ["charts.js"], speed: ["speed-calc.js"] };
   const PARTS = Object.create(null);
@@ -5842,17 +6362,55 @@
     if (window.KaskadT) { try { window.KaskadT.init(Object.assign({ Kit: window.Kit }, h)); } catch (e) { /* ошибка уже в консоли */ } }
   }
   // K — объект ядра для разделов из pages/ (шаблоны и Kit его не зовут)
-  window.KaskadPanel = Object.freeze({ el, t, tn, icon, domMark, isPhone, fmtInt, fmtNum1, fmtPct, fmtBytes, fmtTs, fmtDay, fmtDur,
-    U, Tpl: window.KaskadT || null, Kit: window.Kit || null, API, R, load, loadAll, blk, blkForce, openDialog, openSheet, openMenu,
+  // A read receipt is local to this browser. It never advances a provider order
+  // or acknowledges a disputed transaction. Only store opaque IDs and revisions.
+  const seenResults = new Set();
+  function pilotViewed(job, mark = false) {
+    if (!job || !/^[0-9a-f]{16}$/.test(job.job_id) || job.has_next || SM()) return false;
+    const settled = ["done","cancelled","failed"].includes(job.state) ||
+      (["recoverable","review"].includes(job.state) && job.reviewed === true);
+    if (!settled || (job.paid_risk && job.state !== "done" && !job.reviewed)) return false;
+    const key = "kaskad.exitResults.v1";
+    const revision = [job.job_id, job.updated_at, job.state, job.code, !!job.reviewed].join(".");
+    try {
+      const receipts = JSON.parse(localStorage.getItem(key) || "[]");
+      if (Array.isArray(receipts)) for (const r of receipts.slice(-32))
+        if (typeof r === "string" && r.length < 128) seenResults.add(r);
+    } catch (_) {}
+    if (seenResults.has(revision)) return true;
+    if (!mark || document.hidden) return false;
+    seenResults.add(revision);
+    while (seenResults.size > 32) seenResults.delete(seenResults.values().next().value);
+    try { localStorage.setItem(key, JSON.stringify([...seenResults])); } catch (_) {}
+    window.dispatchEvent(new Event("kaskad:exit-result-viewed"));
+    return true;
+  }
+  function partnerWindow(method, args) {
+    if (authGate || SM()) return toast(t("pb.private"), "", "warning");
+    return Promise.all([loadScript("pages/partner-viewer.js"), loadScript("pages/partner-window.js")]).then(() => {
+      if (!authGate && !SM()) window.KaskadPartnerWindow[method](...args);
+    }, () => toast(t("err.pageLoadT"), "", "danger"));
+  }
+  window.KaskadPanel = Object.freeze({ el, t, tn, icon, countryBadge, countryText, chooseCountry, domMark, isPhone, fmtInt, fmtNum1, fmtPct, fmtBytes, fmtTs, fmtDay, fmtDur,
+    U, apeButton, Tpl: window.KaskadT || null, Kit: window.Kit || null, API, req: request, R, load, loadAll, blk, blkForce, openDialog, openSheet, openMenu,
     confirmDialog, typedConfirm, toast, goNav, navState, pageTitle, page, loadPage, part, loadPart, openFind, findRecords, lang: LANG,
     // свой скрипт по требованию (тот же адрес и версия, что у app.js): pages/diag-share.js при открытии «Поделиться»
-    loadScript, groupDownSince,
+    loadScript, groupDownSince, openNodeAdd, pilotViewed,
+    openPartnerViewer: (...args) => {
+      if (authGate || SM()) return toast(t("pb.private"), "", "warning");
+      return loadScript("pages/partner-viewer.js").then(() => {
+        if (!authGate && !SM()) window.KaskadPartnerViewer.open(...args);
+      }, () => toast(t("err.pageLoadT"), "", "danger"));
+    },
+    openPartnerLogin: (...args) => partnerWindow("open", args),
+    connectAeza: (...args) => partnerWindow("connect", args),
+    openPartnerBilling: (...args) => partnerWindow("billing", args),
     // живые метки сборщика для частей (3.3.7.10: графики выхода обновляются по минуте истории): liveMark("metrics") —
     // {ts} или null (сборщик молчит); liveSub(fn) — подписка на события потока, возвращает отписку
     liveMark: (k) => (liveOff() || !isObj(LV()[k]) ? null : LV()[k]), liveSub: (fn) => { liveSubs.add(fn); return () => liveSubs.delete(fn); },
     // событие ленты (alert) для части — {kind, args, text, …} как в ленте; возвращает отписку. openBottom — лист снизу
     // телефона (подтверждение «Разложить заново», окна «Адресов»); rehead — перерисовать шапку (деталь со своей строкой)
-    alertSub: (fn) => { alertSubs.add(fn); return () => alertSubs.delete(fn); }, openBottom, rehead: () => renderHead(navMode()), ndWinSeen,
+    alertSub: (fn) => { alertSubs.add(fn); return () => alertSubs.delete(fn); }, openBottom, rehead: () => renderHead(navMode()), ndWinSeen, ndIpTerms, ndIpReport,
     // stand 3.3.7.23 §5e: «Удалить ноду» from a refusal of the add window (Kaskad's own record of the address) — the
     // same dialog as the node's row (ndDel: the choice, who goes through its exits); true — the record is gone after it
     ndDelId,
@@ -5875,7 +6433,7 @@
     tabVia: () => tabVia(),
     // замер из браузера (BC5): тишина панели на его время, путь панели и версия файлов для воркера, демо-режим
     quiet: Object.freeze({ start: (until) => quietOn(true, until), end: () => quietOff(true), on: () => QUIET.on }),
-    base: BASE, ver: SELF_V, mock: () => !!MOCK,
+    base: BASE, apiUrl, ver: SELF_V, mock: () => !!MOCK,
     // часть пришла с данными (свой запрос) — перерисовать блоки (как ответ ресурса ядра)
     refresh: () => scheduleRefresh(),
     // 3.3.7.16: отпечаток «Выходов» (раз в 10 с, пока раздел на экране) — подписка части на смену его частей
@@ -5922,7 +6480,7 @@
   // Один конструктор подменю (бывший stSubnav «Настроек», шаблон T13): nav с подписью «Части раздела «…»», группы —
   // h2 + ul[aria-labelledby], текущая — aria-current="page". Пункт — ссылка на часть (#раздел?tab=<часть>: новая запись
   // истории, «Назад» и «Вперёд» работают), кнопка (фильтр «Людей»: меняет список) или будущий — серым, без ссылки и
-  // наведения, с выпуском gx-soon («3.3.7.11», «этап 2»); такие пункты не получают фокус. Число справа — gx-subnav__n.
+  // наведения, с выпуском gx-soon («3.3.7.11»); такие пункты не получают фокус. Число справа — gx-subnav__n.
   // spec: {key, aria, cur, groups: [{id, label, items: [{id, label, icon, href | onPick, n, nTone, soon, paint(node)}]}]}
   function subnav(spec) {
     const nav = el("nav", { class: "gx-subnav", "aria-label": spec.aria, "data-subnav": spec.key });
@@ -5935,7 +6493,7 @@
     });
     // ↑ / ↓ — по кругу через группы, Home / End — первый и последний (будущие пропускаются); Enter — ссылка или кнопка сама
     nav.addEventListener("keydown", (ev) => {
-      const all = $$(".gx-subnav__i:not(.gx-subnav__i--soon)", nav), i = all.indexOf(document.activeElement);
+      const all = $$(".gx-subnav__i:not(.gx-subnav__i--soon):not(.gx-subnav__i--jump)", nav), i = all.indexOf(document.activeElement);
       const to = ev.key === "ArrowDown" ? (i + 1) % all.length : ev.key === "ArrowUp" ? (i <= 0 ? all.length - 1 : i - 1) : ev.key === "Home" ? 0 : ev.key === "End" ? all.length - 1 : -1;
       if (to < 0 || !all.length) return;
       ev.preventDefault();
@@ -5950,7 +6508,7 @@
       tx.append(el("span", { class: "gx-soon", text: it.soon }));
       return el("span", { class: "gx-subnav__i gx-subnav__i--soon", "aria-disabled": "true", "data-part": it.id, title: soonTip(it) }, icon(it.icon, 16), tx);
     }
-    const a = { class: "gx-subnav__i", "data-part": it.id, "aria-current": it.id === cur ? "page" : "false" };
+    const a = { class: "gx-subnav__i" + (it.jump ? " gx-subnav__i--jump" : ""), "data-part": it.id, "aria-current": it.id === cur ? "page" : "false" };
     const n = it.href ? el("a", Object.assign(a, { href: it.href })) : el("button", Object.assign(a, { type: "button" }));
     if (it.onPick) n.addEventListener("click", it.onPick);
     // метка группы пользователей квадратом с буквами (3.3.7.16, levels.css lv-ugm) вместо значка
@@ -6012,13 +6570,12 @@
     // «Российские группы» (T15 Q6) — часть после «Группы»; «Прокси для API Telegram» живёт в «Настройки › Бот и ИИ-агент»
     // (решение координатора 24.10: из «Скоро» макета не переносится)
     exits: [["exits", "nav.exits", [["keys", "n2.exKeys", "key"], ["default", "n2.exDefault", "route"], ["list", "n2.exList", "globe"], ["groups", "ex.tabGroups", "layers"],
-      ["ru", "n2.exRu", "router"]]],
+      ["ru", "n2.exRu", "router"], ["partners", "xp.partners", "server", null, "find.hostingSyn"]]],
       ["soon", "n2.gSoon", [["chain", "n2.exChain", "chain", "n2.later"]]]],
-    rules: [["rules", "nav.rules", [["profile", "n2.ruProfile", "route"], ["block", "n2.ruBlock", "ban"], ["lists", "n2.ruLists", "file-text"], ["trace", "n2.ruTrace", "magnifier"]]],
-      ["soon", "n2.gSoon", [["own", "n2.ruOwn", "file-text", "n2.stage2"], ["who", "n2.ruWho", "filter", "n2.stage2"], ["dns", "n2.ruDns", "ban", "n2.stage2"]]]],
+    rules: [["rules", "nav.rules", [["profile", "n2.ruProfile", "route"], ["block", "n2.ruBlock", "ban"], ["rules-lists", "n2.ruRulesLists", "layers", null, "find.rulesListsSyn"], ["trace", "n2.ruTrace", "magnifier"]]]],
     // «Люди»: фильтры списка, не части — пункт-кнопка меняет список, адрес #people?show=<фильтр> (N2_ARG); сам список —
-    // одна страница (Н1). «Доступ › Лимиты · этап 3» убран (r3 п. 3: серых заглушек будущего не показываем)
-    people: [["show", "n2.gShow", [["all", "pp.fAll", "persons"], ["on", "pp.fOnline", "dot"], ["off", "pp.k1.fOffline", "dot-o"], ["disabled", "m.fOff", "power"],
+    // одна страница (Н1): серых заглушек будущего не показываем
+    people: [["show", "n2.gShow", [["all", "pp.fAll", "persons"], ["on", "pp.fOnline", "dot"], ["off", "pp.k1.fOffline", "dot-o"], ["stale30", "pp.fStale30", "clock"], ["disabled", "m.fOff", "power"],
       ["noexit", "pp.fNoExit", "triangle-exclamation"], ["wait", "ps.filterWait", "key"]]], ["groups", "n2.gGroups", [["pgroups", "n2.ppGroups", "layers"], ["templates", "n2.ppTpl", "file-text"]]]],
   };
   const N2_ARG = { people: "show" };                      // параметр адреса пункта, если не tab
@@ -6029,9 +6586,11 @@
   // иначе dflt («Все выходы» у «Выходов»), а без него — первая
   const n2Cur = (sec, n, dflt) => {
     const p = n2Parts(sec);
-    if (n && p.indexOf(n.tab) >= 0) return n.tab;
+    const tab = sec === "rules" && n && (n.tab === "lists" || n.tab === "priority") ? "rules-lists" : (n && n.tab);
+    if (tab && p.indexOf(tab) >= 0) return tab;
     const it = n && n.focus && SECTION_BY[sec] ? (SECTION_BY[sec].items || []).find((x) => x.id === n.focus) : null;
-    if (it && it.at && p.indexOf(it.at.tab) >= 0) return it.at.tab;
+    const itTab = it && it.at && (sec === "rules" && it.at.tab === "lists" ? "rules-lists" : it.at.tab);
+    if (itTab && p.indexOf(itTab) >= 0) return itTab;
     return dflt && p.indexOf(dflt) >= 0 ? dflt : p[0];
   };
   // описание подменю раздела: ссылки на части и будущие пункты; o.n(id) — число у пункта, o.tone(id) — его тон,
@@ -6080,7 +6639,7 @@
     }
     // адреса для клиентов ещё нет: определить его сам (по умолчанию) или ввести — без этого включать вслепую нельзя
     const st = { manual: false };
-    const hostIn = U.input({ aria: t("ov.hostLabel"), ph: t("ov.hostPh"), max: 253, mono: true, onEnter: () => go() });
+    const hostIn = U.input({ aria: t("ov.hostLabel"), ph: t("ov.hostPh"), max: 253, mono: true, im: "url", onEnter: () => go() });
     const field = U.field(t("ov.hostLabel"), hostIn, { hint: t("ov.hostHint") });
     const err = el("div", { class: "kk-dlg-err", role: "alert" });
     const pick = blk(() => ({ m: st.manual }), (v) => {
@@ -6089,7 +6648,7 @@
         { title: t("ov.hostManual"), desc: t("ov.hostManualD"), on: v.m, pick: () => { st.manual = true; blkForce(pick); setTimeout(() => hostIn.focus(), 30); } }], { aria: t("ov.hostLabel") });
     });
     field.hidden = true;
-    const d = openDialog({ icon: "play", title: t("ov.enableTitle"), blocks: [U.p(t("ov.enableText")), pick, field, err] });
+    const d = openDialog({ ape: "check", icon: "play", title: t("ov.enableTitle"), blocks: [U.p(t("ov.enableText")), pick, field, err] });
     const go = async () => {
       const body = {};
       if (st.manual) {
@@ -6210,6 +6769,7 @@
       if (r && num(r.cleared)) { S.evCleared = Math.max(S.evCleared, num(r.cleared)); setEvents(S.events); }
     });
   }
+  const evSettings = () => goNav("settings", { tab: "notify" });
   const evClearBtn = (kind) => U.btn(t("ov.evClear"), kind, evClear, { icon: kind === "link" ? null : "trash-bin", aria: t("ov.evClearAria") });
   // max — сколько строк (часть «События» — полный журнал, до 50); без него — 10 последних
   function ovEvents(max) {
@@ -6221,7 +6781,7 @@
     });
     // «Очистить» (В2) — в шапке, когда есть что очищать
     const clr = blk(() => ({ n: S.events.length, c: evClearable() }), (v) => (v.c ? evClearBtn("tertiary") : null), { tag: "span" });
-    return U.sec(t("ov.events"), "", [body], { find: "overview.events", list: true, chips: [U.chip(t("ov.eventsD"), "", { nodot: true })], acts: [clr] });
+    return U.sec(t("ov.events"), "", [body], { find: "overview.events", list: true, chips: [U.chip(t("ov.eventsD"), "", { nodot: true })], acts: [U.btn(t("nt.title"), "tertiary", evSettings, { icon: "sliders", tip: t("nt.text") }), clr] });
   }
   // Лёгкое здоровье узла (SPEC-node-score §3.6, §3.9 п. 5, A7). При свежем live — host.health из lvHost(); сборщик молчит
   // (live.fresh = false: шлюз выключен или сборщик стоит) — плитка сама спрашивает GET /api/host/health: не чаще раза в
@@ -6342,7 +6902,7 @@
     if (v.awg === "blocked") add({ key: "awg", tone: "warning", icon: "cpu", title: t("awg.blockedT"), sub: t("awg.blockedText"), go: () => awgDetails() });
     else if (v.awg === "warn") add({ key: "awg", tone: "warning", icon: "cpu", title: t("awg.mixT"), sub: t("awg.mixText"), go: () => setPage("inbounds") });
     if (v.mtu.length) add({ key: "mtu", tone: "warning", icon: "triangle-exclamation", title: t("m.mtuT"), sub: v.mtu.map(inboundTitle).join(", "),
-      go: () => (isPhone() ? openBottom({ title: t("m.mtuT"), blocks: [ovMtu()] }) : openDialog({ title: t("m.mtuT"), blocks: [ovMtu()] })) });
+      go: () => (isPhone() ? openBottom({ ape: "health", title: t("m.mtuT"), blocks: [ovMtu()] }) : openDialog({ ape: "health", title: t("m.mtuT"), blocks: [ovMtu()] })) });
     return out;
   }
   // nav2 r1 / r3: «Обзор» — части «Сводка · Здоровье сервера · События» и группа «Проверка сервера» (бывшая «Диагностика»:
@@ -6457,53 +7017,160 @@
   function ovMevAll() {
     return blk(() => ({ evs: S.events.map((e) => [e.ts, e.kind, e.text]), c: evClearable(), known: !!S.live || S.events.length > 0 }), (v) => {
       const K = window.Kit;
-      return findAt("overview.events", K.msec(t("ov.events"), v.evs.length ? K.evs(evRows(S.events)) : K.mlist([K.mrow({ lead: { glyph: "clock" }, title: t("ov.noEvents"), sub: v.known ? t("ov.noEventsText") : t("ov.noEventsWait") })]),
-        v.c ? { link: { label: t("ov.evClear"), on: evClear } } : {}));            // В2 «Очистить» — ссылкой справа
+      return findAt("overview.events", K.msec(t("ov.events"), [v.evs.length ? K.evs(evRows(S.events)) : K.mlist([K.mrow({ lead: { glyph: "clock" }, title: t("ov.noEvents"), sub: v.known ? t("ov.noEventsText") : t("ov.noEventsWait") })]),
+        v.c ? evClearBtn("link") : null], { link: { label: t("nt.title"), on: evSettings } }));
     });
   }
 
   // ── 15. Пробросы ─────────────────────────────────────────────────────────
   const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+  function isIpv6(raw) {
+    const s = String(raw || "").trim();
+    if (!s || s.length > 45 || s.indexOf(":") < 0 || /[^0-9a-fA-F:.]/.test(s)) return false;
+    const parts = s.split("::");
+    if (parts.length > 2) return false;
+    const parseSide = (side, allowV4) => {
+      if (!side) return 0;
+      const segs = side.split(":");
+      let count = 0;
+      for (let i = 0; i < segs.length; i++) {
+        const seg = segs[i];
+        if (!seg) return null;
+        if (allowV4 && i === segs.length - 1 && seg.indexOf(".") >= 0) {
+          if (!IPV4.test(seg)) return null;
+          count += 2;
+        } else if (/^[0-9a-fA-F]{1,4}$/.test(seg)) {
+          count += 1;
+        } else return null;
+      }
+      return count;
+    };
+    if (parts.length === 1) return parseSide(parts[0], true) === 8;
+    const left = parseSide(parts[0], false), right = parseSide(parts[1], true);
+    return left !== null && right !== null && left + right < 8;
+  }
+  function normFwIp(raw) {
+    const s = String(raw || "").trim();
+    const m = /^\[([^\]]+)\]$/.exec(s);
+    return m && isIpv6(m[1]) ? m[1] : s;
+  }
+  function validForwardIp(raw) {
+    const s = String(raw || "").trim();
+    return IPV4.test(s) || isIpv6(s);
+  }
+  const fwExpected = f => ({ to: f.to, to_port: Number(f.to_port), name: f.name || "" });
+  function fwDest(to, tp) {
+    return (isIpv6(to) ? "[" + to + "]:" : to + ":") + tp;
+  }
+  function fwV6Chip() {
+    const c = U.chip("IPv6", "", { nodot: true, mono: true });
+    c.classList.add("gx-fw-v6");
+    return c;
+  }
   const validPort = (v) => /^\d{1,5}$/.test(String(v).trim()) && Number(v) >= 1 && Number(v) <= 65535;
   function openAddForward() {
     const body = { proto: "tcp", port: "", to: "", to_port: "", name: "" };
     const portIn = U.input({ im: "numeric", ph: "443", mono: true, num: true, aria: t("fw.port"), max: 5, onInput: (v) => { body.port = v; if (!toPortTouched) { toPortIn.value = v; body.to_port = v; } check(); } });
     let toPortTouched = false;
-    const toIn = U.input({ im: "decimal", ph: "203.0.113.5", mono: true, aria: t("fw.to"), max: 15, onInput: (v) => { body.to = v.trim(); check(); } });
+    const toIn = U.input({ type: "text", im: "url", ph: t("fw.toPh"), mono: true, aria: t("fw.to"), max: 48, onInput: (v) => { body.to = normFwIp(v); check(); } });
     const toPortIn = U.input({ im: "numeric", ph: "443", mono: true, num: true, aria: t("fw.toPort"), max: 5, onInput: (v) => { toPortTouched = true; body.to_port = v; check(); } });
     const nameIn = U.input({ ph: t("fw.namePh"), aria: t("fw.name"), max: 40, onInput: (v) => { body.name = v; } });
     const protoHost = el("div");
     const drawProto = () => protoHost.replaceChildren(U.seg([{ label: "TCP", on: body.proto === "tcp", pick: () => { body.proto = "tcp"; drawProto(); } }, { label: "UDP", on: body.proto === "udp", pick: () => { body.proto = "udp"; drawProto(); } }], { label: t("fw.proto") }));
     drawProto();
     const hint = el("span", { class: "gx-hint gx-hint--bad" });
-    const ok = U.btn(t("fw.add"), "primary", () => submit(false), { md: true, dis: false });
+    const ok = U.btn(t("fw.add"), "primary", () => submit(), { md: true, dis: false });
     ok.disabled = true;
     function problem() {
       if (body.port && !validPort(body.port)) return t("fw.badPort");
-      if (body.to && !IPV4.test(body.to)) return t("fw.badIp");
+      if (body.to && !validForwardIp(body.to)) return t("fw.badIp");
       if (body.to_port && !validPort(body.to_port)) return t("fw.badToPort");
       return "";
     }
-    function check() { hint.textContent = problem(); ok.disabled = !(validPort(body.port) && IPV4.test(body.to) && validPort(body.to_port)); }
+    function check() { hint.textContent = problem(); ok.disabled = !(validPort(body.port) && validForwardIp(body.to) && validPort(body.to_port)); }
     const d = openDialog({ title: t("fw.addTitle"), icon: "arrow-right-arrow-left", sub: t("fw.addSub"), blocks: [protoHost, el("div", { class: "gx-fields__grid gx-fields__grid--2" }, U.field(t("fw.port"), portIn), U.field(t("fw.to"), toIn)), el("div", { class: "gx-fields__grid gx-fields__grid--2" }, U.field(t("fw.toPort"), toPortIn), U.field(t("fw.name"), nameIn, { opt: t("c.optional") })), hint] });
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), ok]);
-    async function submit(force) {
+    async function submit() {
       const payload = { proto: body.proto, port: Number(body.port), to: body.to, to_port: Number(body.to_port || body.port), name: body.name.trim() };
-      if (force) payload.force = true;
-      const r = await act(() => API.forwards.add(payload), { ok: t("fw.added"), reload: ["forwards", "overview"], onError: async (e) => {
-        if (e.code === 3 && !force) {
-          const yes = await confirmDialog({ title: t("fw.conflictTitle"), text: e.message, okLabel: t("fw.force"), danger: true });
+      const reload = ["forwards", "overview"];
+      async function replace(expected, allowDuplicate) {
+        const patch = { to: payload.to, to_port: payload.to_port, expected };
+        if (payload.name) patch.name = payload.name;
+        if (allowDuplicate) patch.allow_duplicate = true;
+        const r = await act(() => API.forwards.edit(payload.proto, payload.port, patch), { ok: t("fw.saved"), reload, onError: async (e) => {
+          if (e.code === 3 && !allowDuplicate && e.data && e.data.need === "confirm_duplicate") {
+            if (await confirmDialog({ title: t("fw.editTitle"), text: e.message, okLabel: t("c.save") })) await replace(expected, true);
+            return true;
+          }
+          if (e.data && (e.data.gone || e.data.stale)) loadAll(reload);
+          return false;
+        } });
+        if (r) d.close();
+      }
+      async function add(force) {
+        const r = await act(() => API.forwards.add(force ? { ...payload, force: true } : payload), { ok: t("fw.added"), reload, onError: async (e) => {
+          if (e.code !== 3) return false;
+          const old = e.data && e.data.exists;
+          if (old) {
+            const prevTarget = fwDest(old.to, old.to_port), nextTarget = fwDest(payload.to, payload.to_port);
+            const text = t("fw.replaceText", { p: payload.proto.toUpperCase(), port: payload.port, old: prevTarget, next: nextTarget });
+            const expected = fwExpected(old);
+            if (await confirmDialog({ title: t("fw.replaceTitle"), text, okLabel: t("fw.replace"), danger: true })) await replace(expected, false);
+            return true;
+          }
+          if (force || !(e.data && e.data.conflicts)) return false;
+          if (await confirmDialog({ title: t("fw.conflictTitle"), text: e.message, okLabel: t("fw.force"), danger: true })) await add(true);
+          return true;
+        } });
+        if (r) d.close();
+      }
+      await add(false);
+    }
+  }
+  function openEditForward(f) {
+    const expected = fwExpected(f);
+    const orig = { to: String(f.to || "").trim(), to_port: String(f.to_port || ""), name: String(f.name || "").trim() };
+    const body = { to: orig.to, to_port: orig.to_port, name: orig.name };
+    const toIn = U.input({ type: "text", im: "url", ph: t("fw.toPh"), value: orig.to, mono: true, aria: t("fw.to"), max: 48, onInput: (v) => { body.to = normFwIp(v); check(); } });
+    const toPortIn = U.input({ im: "numeric", ph: "443", value: orig.to_port, mono: true, num: true, aria: t("fw.toPort"), max: 5, onInput: (v) => { body.to_port = v; check(); } });
+    const nameIn = U.input({ ph: t("fw.namePh"), value: orig.name, aria: t("fw.comment"), max: 40, onInput: (v) => { body.name = v; check(); } });
+    const hint = el("span", { class: "gx-hint gx-hint--bad" });
+    const ok = U.btn(t("c.save"), "primary", () => submit(false), { md: true, dis: false });
+    ok.disabled = true;
+    function problem() {
+      if (body.to && !validForwardIp(body.to)) return t("fw.badIp");
+      if (body.to_port && !validPort(body.to_port)) return t("fw.badToPort");
+      return "";
+    }
+    function dirty() {
+      return body.to !== orig.to || String(body.to_port).trim() !== orig.to_port || body.name.trim() !== orig.name;
+    }
+    function check() {
+      hint.textContent = problem();
+      ok.disabled = !(validForwardIp(body.to) && validPort(body.to_port) && dirty());
+    }
+    const d = openDialog({ title: t("fw.editTitle"), icon: "arrow-right-arrow-left", sub: t("fw.editSub", { p: f.proto.toUpperCase(), port: f.port }),
+      blocks: [el("div", { class: "gx-fields__grid gx-fields__grid--2" }, U.field(t("fw.to"), toIn), U.field(t("fw.toPort"), toPortIn)),
+        U.field(t("fw.comment"), nameIn, { opt: t("c.optional") }), hint] });
+    d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), ok]);
+    async function submit(allowDup) {
+      const payload = { to: body.to, to_port: Number(body.to_port), name: body.name.trim(), expected };
+      if (allowDup) payload.allow_duplicate = true;
+      const r = await act(() => API.forwards.edit(f.proto, f.port, payload), { ok: t("fw.saved"), reload: ["forwards", "overview"], onError: async (e) => {
+        if (e.code === 3 && !allowDup && e.data && e.data.need === "confirm_duplicate") {
+          const yes = await confirmDialog({ title: t("fw.editTitle"), text: e.message, okLabel: t("c.save") });
           if (yes) { const r2 = await submit(true); if (r2) d.close(); }
           return true;
         }
+        if (e.data && (e.data.gone || e.data.stale)) { loadAll(["forwards", "overview"]); d.close(); }
         return false;
       } });
-      if (r && !force) d.close();
+      if (r && !allowDup) d.close();
       return r;
     }
   }
   function delForward(f) {
-    confirmDialog({ title: t("fw.delTitle"), text: t("fw.delText", { p: f.proto.toUpperCase(), port: f.port, to: f.to, tp: f.to_port }), okLabel: t("c.delete"), danger: true }).then((ok) => {
+    confirmDialog({ title: t("fw.delTitle"), text: t("fw.delText", { p: f.proto.toUpperCase(), port: f.port, to: isIpv6(f.to) ? "[" + f.to + "]" : f.to, tp: f.to_port }), okLabel: t("c.delete"), danger: true }).then((ok) => {
       if (ok) act(() => API.forwards.del(f.proto, f.port), { ok: t("fw.deleted"), reload: ["forwards", "overview"] });
     });
   }
@@ -6535,13 +7202,19 @@
         if (v.legacy) return U.empty("arrow-right-arrow-left", t("fw.legacyTitle"), t("fw.legacyText"), { tone: "warning", code: t("fw.legacyCode") });
         if (!v.total) return U.empty("arrow-right-arrow-left", t("fw.emptyTitle"), t("fw.emptyText"), { btns: [U.btn(t("fw.add"), "primary", openAddForward, { icon: "plus", md: true })] });
         if (!v.rows.length) return U.empty("magnifier", t("c.nothingFound"), t("fw.nothingText"));
-        const head = [t("fw.proto"), t("fw.port"), t("fw.dest"), t("fw.name"), { t: t("fw.traffic"), al: "right" }, ""];
+        const head = [t("fw.proto"), t("fw.port"), { t: t("fw.dest"), k: "dest", fixed: true }, { t: t("fw.name"), k: "name" }, { t: t("fw.traffic"), k: "traffic", al: "right" }, ""];
         const rows = v.rows.map((f) => ({ key: "fw:" + f.proto + ":" + f.port, cells: [
-          { chip: U.chip(f.proto.toUpperCase(), "", { nodot: true, mono: true }) }, { t: String(f.port), mono: true, b: true }, { t: f.to + ":" + f.to_port, mono: true }, { t: f.name || DASH },
-          { node: liveText(fwCounters(f.proto + ":" + f.port)), al: "right" },
-          { btns: [renameBtn(f.name || (f.proto + " :" + f.port), () => renameForward(f)), U.btn(t("c.delete"), "dsoft", () => delForward(f))], al: "right" }] }));
-        // R-333 №2: колонка действий — постоянной ширины, «Удалить» / «Delete» помещаются (не max-content: в шапке она пустая)
-        return U.table(head, rows, { cols: "72px 72px minmax(0,1.5fr) minmax(0,1fr) minmax(140px,1fr) 132px", minW: "600px", cardsMq: MID_MQ, compact: [[0, 1, 2], [3, 4]], cls: "gx-ptbl--fw" });
+          { chip: U.chip(f.proto.toUpperCase(), "", { nodot: true, mono: true }) },
+          { t: String(f.port), mono: true, b: true },
+          isIpv6(f.to)
+            ? { node: el("span", { class: "gx-fw-dest" }, el("span", { class: "gx-tbl__t gx-tbl__t--mono", text: fwDest(f.to, f.to_port) }), fwV6Chip()) }
+            : { t: fwDest(f.to, f.to_port), mono: true },
+          { t: f.name || DASH },
+          { node: liveText(fwCounters(f.proto + ":" + f.port), "gx-fw-counters"), al: "right" },
+          { btns: [U.btn(t("fw.edit"), "tertiary", () => openEditForward(f)), renameBtn(f.name || (f.proto + " :" + f.port), () => renameForward(f)), U.btn(t("c.delete"), "dsoft", () => delForward(f))], al: "right" }] }));
+        // R-333 №2: колонка действий — постоянной ширины, «Редактировать» + карандаш + «Удалить» помещаются (не max-content: в шапке она пустая)
+        return U.table(head, rows, { cols: "72px 72px minmax(0,1.5fr) minmax(0,1fr) minmax(140px,1fr) 268px", minW: "720px", cardsMq: MID_MQ, compact: [[0, 1, 2], [3, 4]], cls: "gx-ptbl--fw",
+          cc: { key: "kaskad-cols-forwards", text: XT_CC_TEXT(), auto: { guard: "dest", min: 130, order: ["traffic", "name"] } } });
       });
       root.append(bar, U.sec(null, null, [list], { plain: false }));
     },
@@ -6568,11 +7241,13 @@
       if (!v.total) return U.empty("arrow-right-arrow-left", t("fw.emptyTitle"), t("fw.emptyText"), { btns: [U.btn(t("fw.add"), "primary", openAddForward, { icon: "plus", md: true })] });
       if (!v.rows.length) return U.empty("magnifier", t("c.nothingFound"), t("fw.nothingText"));
       return K.mlist(v.rows.map((f) => {
-        const line = f.port + " → " + f.to + ":" + f.to_port;
-        const sheet = () => { let sh = null; sh = openBottom({ title: line, sub: [f.proto.toUpperCase(), f.name].filter(Boolean).join(" · "),
-          rows: [K.mrow({ cls: "gx-mrow--nav", lead: { glyph: "pencil" }, title: t("kit.rename"), chev: false, onClick: () => { sh.close(null, true); renameForward(f); } }),
+        const line = f.port + " → " + fwDest(f.to, f.to_port);
+        const sheet = () => { let sh = null; sh = openBottom({ title: line, sub: [f.proto.toUpperCase(), isIpv6(f.to) ? "IPv6" : "", f.name].filter(Boolean).join(" · "),
+          rows: [K.mrow({ cls: "gx-mrow--nav", lead: { glyph: "sliders" }, title: t("fw.edit"), chev: false, onClick: () => { sh.close(null, true); openEditForward(f); } }),
+            K.mrow({ cls: "gx-mrow--nav", lead: { glyph: "pencil" }, title: t("kit.rename"), chev: false, onClick: () => { sh.close(null, true); renameForward(f); } }),
             K.mrow({ cls: "gx-mrow--nav gx-mrow--danger", lead: { glyph: "trash-bin" }, title: t("c.delete"), chev: false, onClick: () => { sh.close(null, true); delForward(f); } })] }); };
         return K.mrow({ lead: { tag: f.proto.toUpperCase() }, title: line, mono: true, key: "fw:" + f.proto + ":" + f.port, aria: line,
+          end: isIpv6(f.to) ? fwV6Chip() : null,
           subNode: el("span", {}, txt((f.name || t("m.noName")) + " · "), liveText(fwCounters(f.proto + ":" + f.port))), onClick: sheet });
       }));
     }));
@@ -6989,6 +7664,8 @@
     if (isObj(c.mtu) && known(c.mtu.old)) out.push("MTU " + c.mtu.old);
     if (isObj(c.tls) && known(c.tls.old)) out.push("TLS " + psTlsText(tv, c.tls.old));
     if (isObj(c.net) && known(c.net.old)) out.push(t("ps.wNet", { v: c.net.old }));
+    if (isObj(c.fp) && known(c.fp.old)) out.push("uTLS " + c.fp.old);
+    if (isObj(c.alpn) && known(c.alpn.old)) out.push("ALPN " + c.alpn.old);
     return out.join(", ");
   }
   // «Сеть» протокола (3.3.7.18 Г): группы — по пулу (OpenVPN — UDP и TCP, свои сети; за одно применение — одна, как порт);
@@ -7062,6 +7739,8 @@
     });
     // TrustTunnel (В4б): HTTP/3 и «На 443» — выбор блоков части pages/tt.js ({h3: {cur, sel}, on443: {cur, sel}})
     if (isObj(st.tt)) ["h3", "on443"].forEach((f) => { const x = st.tt[f]; if (isObj(x) && typeof x.sel === "boolean" && x.sel !== x.cur) { body[f] = x.sel; n += 1; } });
+    if (st.fp && st.fpSel && st.fpSel !== st.fp) { body.fp = st.fpSel; n += 1; }
+    if (st.alpn && st.alpnSel && st.alpnSel !== st.alpn) { body.alpn = st.alpnSel; n += 1; }
     return { body, n, bad, empty: empty || emptyNet, emptyPort: empty, emptyNet };
   }
 
@@ -7126,8 +7805,12 @@
     const kind = r.kind;
     psRemember(kind, view);
     const mv = isObj(view.mtu) ? view.mtu : null, tv = isObj(view.tls) && arr(view.tls.choices).length ? view.tls : null;
+    const fpCur = kind === "vless" ? String(view.fp || (r.record && r.record.fp) || "chrome") : "";
+    const alpnCur = kind === "vless" ? String(view.alpn || (r.record && r.record.alpn) || "h2,http/1.1") : "";
     const st = { groups: psPortGroups(r, view).map((g) => Object.assign(g, { sel: "cur", own: "", chk: null, rnd: null, rndFail: false })),
-      mtu: mv, mtuIn: mv ? String(mv.cur) : "", mtuErr: "", tls: tv, tlsSel: tv ? String(tv.cur || "") : "", plan: null, planErr: "", err: null, ovpn: "", lock: false };
+      mtu: mv, mtuIn: mv ? String(mv.cur) : "", mtuErr: "", tls: tv, tlsSel: tv ? String(tv.cur || "") : "",
+      fp: fpCur, fpSel: fpCur, alpn: alpnCur, alpnSel: alpnCur,
+      plan: null, planErr: "", err: null, ovpn: "", lock: false };
     let pseq = 0, mseq = 0, ptimer = 0, mtimer = 0;
     const ppName = "pspp-" + (++ibPpSeq);
     const half = st.groups.length === 1 && !!mv;
@@ -7379,6 +8062,45 @@
     };
     if (tv) tlsBlk = sec("", "TLS", psTlsText(tv, tv.cur), [tlsBox, el("p", { class: "gx-pblk__d", text: tv.note ? String(tv.note) : t("ps.tlsD") })]);
 
+    // VLESS: uTLS fingerprint — the browsers in the segment (Safari: the default of a new inbound), the rest in «Ещё»;
+    // Random / Randomized change from connect to connect: a warning that a connect may take a second try + ALPN
+    let vlExtraBlks = [];
+    if (kind === "vless") {
+      const FP_LABELS = { safari: "Safari", chrome: "Chrome", firefox: "Firefox", ios: "iOS", android: "Android", edge: "Edge", "360": "360", qq: "QQ",
+        random: "Random", randomized: "Randomized", randomizednoalpn: "Randomized no ALPN" };
+      const fpAll = arr(view.fp_choices).length ? arr(view.fp_choices).map(String) : Object.keys(FP_LABELS);
+      const fpDef = String(view.fp_default || "safari");
+      const fpRnd = arr(view.fp_random).length ? arr(view.fp_random).map(String) : ["random", "randomized", "randomizednoalpn"];
+      const mainFps = ["safari", "chrome", "firefox", "ios", "android", "edge"].filter((v) => fpAll.indexOf(v) >= 0);
+      const moreFps = fpAll.filter((v) => mainFps.indexOf(v) < 0);
+      if (st.fp && fpAll.indexOf(st.fp) < 0) moreFps.push(st.fp);
+      const fpBox = el("div", { class: "gx-tlsb", "data-ps-fp": "1" });
+      const fpPaint = () => {
+        const more = moreFps.indexOf(st.fpSel) >= 0;
+        const sel = U.select([{ v: "", l: t("ps.fpMore") }].concat(moreFps.map((v) => ({ v, l: FP_LABELS[v] || v }))), more ? st.fpSel : "",
+          (v) => { if (v) { st.fpSel = v; fpPaint(); changed(); } }, { aria: t("ps.fpMore") });
+        sel.setAttribute("data-ps-fp-more", "");
+        const desc = st.fpSel === "random" ? t("ps.fpRandomD") : st.fpSel === "randomized" || st.fpSel === "randomizednoalpn" ? t("ps.fpRandomizedD")
+          : st.fpSel === fpDef ? t("ps.fpDefD") : "";
+        const warn = fpRnd.indexOf(st.fpSel) >= 0 ? U.al("warning", null, t("ps.fpRandomW")) : null;
+        if (warn) warn.setAttribute("data-ps-fp-warn", "");
+        fpBox.replaceChildren(...[U.seg(mainFps.map((v) => ({ label: FP_LABELS[v] || v, n: v === fpDef && !isPhone() ? t("ps.fpRec") : "", on: st.fpSel === v, pick: () => { st.fpSel = v; fpPaint(); changed(); } })), { aria: t("ps.utls") }),
+          sel, desc ? el("p", { class: "gx-pblk__d", text: desc }) : null, warn].filter(Boolean));
+      };
+      fpPaint();
+      const alpnChoices = ["h2,http/1.1", "h2", "http/1.1"];
+      if (st.alpn && alpnChoices.indexOf(st.alpn) < 0) alpnChoices.push(st.alpn);
+      const alpnBox = el("div", { class: "gx-tlsb" });
+      const alpnPaint = () => {
+        alpnBox.replaceChildren(U.seg(alpnChoices.map((v) => ({ label: v, on: st.alpnSel === v, pick: () => { st.alpnSel = v; alpnPaint(); changed(); } })), { aria: t("ps.alpn") }));
+      };
+      alpnPaint();
+      vlExtraBlks = [
+        sec("", t("ps.utls"), FP_LABELS[st.fp] || st.fp, [fpBox, el("p", { class: "gx-pblk__d", text: t("ps.utlsD") })]),
+        sec("", t("ps.alpn"), st.alpn, [alpnBox, el("p", { class: "gx-pblk__d", text: t("ps.alpnD") })]),
+      ];
+    }
+
     // «Что изменится»: план сервера; число изменений — значком у заголовка
     const chgN = el("span", { class: "gx-badge gx-badge--accent", hidden: true });
     const chgBody = el("div", { class: "gx-chg__b" });
@@ -7477,7 +8199,7 @@
     // TrustTunnel (В4б): HTTP/3 · Сертификат половинами и «На 443» — после порта; выбор — в st.tt (psBody)
     const ttBlks = kind === "tt" && PARTS.tt && isObj(R.tt.data) ? PARTS.tt.psBlocks(R.tt.data, st, changed) : [];
     const v6Blk = v6Host((pt, h) => pt.ps(h, kind, netEd), "section");         // V6T V6: блок «Сеть» (pages/v6.js) с полем сети (Г)
-    d.body.replaceChildren(...[lastNode, el("div", { class: "gx-pset" }, el("div", { class: "gx-pset__main" }, portBlk, mtuBlk, tlsBlk, ...ttBlks, netBlk, v6Blk), chg)].filter(Boolean));
+    d.body.replaceChildren(...[lastNode, el("div", { class: "gx-pset" }, el("div", { class: "gx-pset__main" }, portBlk, mtuBlk, tlsBlk, ...vlExtraBlks, ...ttBlks, netBlk, v6Blk), chg)].filter(Boolean));
     const sb = d.box.querySelector(".gx-sheet__sub");
     if (sb) sb.textContent = [st.groups.length ? st.groups.map((g) => g.cur + g.sfx).join(", ") : [ibPorts(r), t("ps.fixed")].filter(Boolean).join(" · "), mv ? "MTU " + mv.cur : "", tv ? "TLS " + psTlsText(tv, tv.cur) : "",
       tn("ps.devN", arr(view.devices).length)].filter(Boolean).join(" · ");
@@ -7558,6 +8280,8 @@
     if (isObj(c.tls)) out.push("TLS " + psTlsText(tv, c.tls.old) + " → " + psTlsText(tv, c.tls.new));
     if (isObj(c.net)) out.push(t("ps.dNet", { old: c.net.old, new: c.net.new }));
     if (isObj(c.base)) out.push(c.base.old + " → " + c.base.new);
+    if (isObj(c.fp)) out.push(t("ps.dFp", { old: c.fp.old, new: c.fp.new }));
+    if (isObj(c.alpn)) out.push(t("ps.dAlpn", { old: c.alpn.old, new: c.alpn.new }));
     return out.join(", ");
   }
   // поля «Скачать мои новые настройки» из плана: те же, что применяются
@@ -7568,6 +8292,8 @@
     if (isObj(c.tls)) b.tls = c.tls.new;
     if (isObj(c.net)) { b.net = c.net.new; if (c.net.proto) b.net_proto = c.net.proto; }
     if (isObj(c.base)) b.base = c.base.new;
+    if (isObj(c.fp)) b.fp = c.fp.new;
+    if (isObj(c.alpn)) b.alpn = c.alpn.new;
     return b;
   }
   // «Скачать мои новые настройки» + подпись; устройство по адресу сессии не нашлось (400) — выбор из устройств
@@ -7607,7 +8333,7 @@
   }
   // настройки «после применения» — тем же видом выдачи (give.js), без выбора платформы и протокола: это предпросмотр
   function psShowIssue(doc, name) {
-    const d = openDialog({ title: t("ps.dlTitle", { name: name || "" }), icon: "qr-code", size: "1088px", stack: false, top: true, onClose: () => { if (g) g.destroy(); } });
+    const d = openDialog({ ape: "share", title: t("ps.dlTitle", { name: name || "" }), icon: "qr-code", size: "1088px", stack: false, top: true, onClose: () => { if (g) g.destroy(); } });
     d.box.classList.add("gs-dlg", "kk-iss");
     let g = null;
     const view = el("div", { class: "kk-issue gs-host" }, U.skel(2));
@@ -7654,7 +8380,7 @@
   // pre: {base} — выбрать эту сеть сразу (кнопка «Сменить сеть шлюза на …»); {onDone(res)} — сеть сменили из окна
   // («Применить» или «Вернуть прежнюю сеть»): тот, кто открыл окно, перепроверяет своё (поле ключа — З-1 REV-3315-fin)
   function gwNetOpen(pre) {
-    const d = openDialog({ size: "1200px", icon: "split", title: t("gw.title"), sub: t("c.loading"), blocks: [U.skel(3)] });
+    const d = openDialog({ ape: "gateway", size: "1200px", icon: "split", title: t("gw.title"), sub: t("c.loading"), blocks: [U.skel(3)] });
     d.box.classList.add("gx-dlg--pset");
     const my = ++gwSeq;
     const load = () => API.gw.net().then((v) => { if (d.el.isConnected && my === gwSeq) gwNetDraw(d, v, pre, load); },
@@ -8162,6 +8888,7 @@
     extra.push(...info.filter(loud));
     const extraMore = info.filter((n) => !loud(n));
     if (isAwgKind(r.kind)) extraMore.push(awgEngine());
+    if (r.kind === "vless") extraMore.push(xrayCoreCard());
     const siteNow = R.site.loaded && !R.site.missing ? rd("site") : null;
     if ((r.kind === "sstp" || r.kind === "ocserv") && siteNow && siteNow.domain) extraMore.push(ibCertSw(r.kind));    // 3.3.7.5 B
     // предупреждения из «Подробнее» (самоподписанный сертификат Hysteria2) — на виду строкой в ряду «Подробнее». Про UDP
@@ -8363,7 +9090,8 @@
       rows = [{ k: t("vl.mask"), v: rec.sni ? String(rec.sni) : DASH, mono: !!rec.sni, chips: [VL_MASK[rec.mask] && !vkList ? U.chip(t(VL_MASK[rec.mask]), "", { nodot: true }) : null, list] },
         { k: t("vl.check"), chips: [vlCheckChip(c)], s: [c && c.ok === false && c.why ? String(c.why) : "", at].filter(Boolean).join(" · ") },
         { k: t("vl.shortId"), v: rec.short_id ? String(rec.short_id) : DASH, mono: true, copy: rec.short_id ? String(rec.short_id) : null },
-        { k: t("vl.pub"), v: rec.pub ? String(rec.pub) : DASH, mono: true, copy: rec.pub ? String(rec.pub) : null }];
+        { k: t("vl.pub"), v: rec.pub ? String(rec.pub) : DASH, mono: true, copy: rec.pub ? String(rec.pub) : null },
+        { k: t("vl.fp"), v: String(rec.fp || "chrome"), mono: true }];
     }
     return el("details", { class: "gx-details kk-vmore" }, el("summary", { class: "gx-details__t" }, el("span", { text: t("vl.details") }), icon("chevron-down", 14, "gi")), U.kv(rows, { stack: true }));
   }
@@ -8982,6 +9710,126 @@
         el("div", { class: "kk-awgeng__b" }, acts));
     });
   }
+  const XRAY_ST = { loaded: false, busy: false, doc: null, check: null };
+  function xrayLoad(force) {
+    if (XRAY_ST.busy || (XRAY_ST.loaded && !force)) return;
+    XRAY_ST.busy = true;
+    API.xray.status().then((j) => {
+      XRAY_ST.doc = isObj(j) ? j : null;
+      XRAY_ST.loaded = true;
+    }, () => {
+      XRAY_ST.loaded = true;
+    }).finally(() => {
+      XRAY_ST.busy = false;
+      if (XRAY_ST.doc && XRAY_ST.doc.restart_pending && !XRAY_ST.switching) {
+        clearTimeout(XRAY_ST.poll);
+        XRAY_ST.poll = setTimeout(() => xrayLoad(true), 3000);
+      }
+      scheduleRefresh();
+    });
+  }
+  function xrayCoreCard() {
+    if (!XRAY_ST.loaded && !XRAY_ST.busy) xrayLoad(false);
+    return blk(() => ({
+      loaded: XRAY_ST.loaded,
+      ver: XRAY_ST.doc ? String(XRAY_ST.doc.current_version || XRAY_ST.doc.pinned_version || "26.3.27") : "26.3.27",
+      pin: XRAY_ST.doc ? String(XRAY_ST.doc.pinned_version || "26.3.27") : "26.3.27",
+      custom: !!(XRAY_ST.doc && XRAY_ST.doc.custom_active),
+      canRb: !!(XRAY_ST.doc && XRAY_ST.doc.can_rollback),
+      rollback: XRAY_ST.doc && XRAY_ST.doc.rollback_version,
+      pending: !!(XRAY_ST.switching || (XRAY_ST.doc && XRAY_ST.doc.restart_pending)),
+      warning: XRAY_ST.doc && XRAY_ST.doc.restart_warning,
+      sha: !!(XRAY_ST.doc && XRAY_ST.doc.sha256_verified),
+      avail: XRAY_ST.check ? (XRAY_ST.check.update_available ? String(XRAY_ST.check.latest_version || "") : "") : (XRAY_ST.doc ? String(XRAY_ST.doc.latest_seen || "") : ""),
+      latest: XRAY_ST.check ? String(XRAY_ST.check.latest_version || "") : "",
+      rels: XRAY_ST.check ? arr(XRAY_ST.check.releases).filter(isObj).map((x) => String(x.version || "")).filter(Boolean).join(",") : "",
+      target: String(XRAY_ST.target || ""),
+      auto: !!(XRAY_ST.doc && XRAY_ST.doc.auto_check),
+    }), (v) => {
+      const checkAct = async () => {
+        const res = await act(() => API.xray.check(), { busy: t("xr.checking"), quiet: false });
+        if (!res) return;
+        XRAY_ST.check = res;
+        const lv = String(res.latest_version || v.ver);
+        if (res.update_available) toast(t("xr.avail", { v: lv }), "", "accent");
+        else toast(t("xr.upToDate", { v: lv }), "", "success");
+        scheduleRefresh();
+      };
+      const switchAct = async (rollback) => {
+        if (XRAY_ST.switching || v.pending) return;
+        const target = v.target || v.avail;
+        XRAY_ST.switching = true;
+        clearTimeout(XRAY_ST.poll);
+        scheduleRefresh();
+        try {
+          const res = await act(async () => {
+            const doc = rollback ? await API.xray.rollback() : await API.xray.update(target ? { version: target } : {});
+            XRAY_ST.doc = doc;
+            if (!doc.restart_pending) return doc;
+            // On port 443 the response must precede restart. Wait for this exact activation.
+            const until = Date.now() + 60000;
+            while (Date.now() < until) {
+              await new Promise((resolve) => setTimeout(resolve, 1500));
+              let status;
+              try { status = await API.xray.status(); } catch (_) { continue; }
+              if (!status || !doc.restart_id || status.restart_id !== doc.restart_id) break;
+              XRAY_ST.doc = status;
+              if (!status.restart_pending) return status;
+            }
+            return { restart_warning: t("xr.unknown") };
+          }, { busy: t(rollback ? "xr.rollingBack" : "xr.updating"), reload: ["inbounds", "exits", "overview"] });
+          if (!res) return;
+          XRAY_ST.check = null; XRAY_ST.target = "";
+          if (res.restart_warning || !res.current_version) {
+            toast(res.restart_warning || t("xr.unknown"), "", "warning");
+            return;
+          }
+          toast(t(rollback ? "xr.rolledBack" : "xr.updated", { v: String(res.current_version) }), "", "success");
+        } finally {
+          XRAY_ST.switching = false;
+          xrayLoad(true);
+          scheduleRefresh();
+        }
+      };
+      const updateAct = () => switchAct(false);
+      const rollbackAct = () => switchAct(true);
+      // the version to put: the latest (default), one of the last GitHub releases or the pinned one — known after a check;
+      // update_core verifies the .dgst SHA-256 and runs «xray run -test» for any of them, the rollback stays as it was
+      const verPick = () => {
+        if (!v.latest) return null;
+        const opts = [{ v: "", l: t("xr.tLatest", { v: v.latest }) }];
+        v.rels.split(",").filter((x) => x && x !== v.latest).forEach((x) => opts.push({ v: x, l: x === v.pin ? t("xr.tPin", { v: x }) : x }));
+        if (v.pin && v.rels.split(",").indexOf(v.pin) < 0 && v.pin !== v.latest) opts.push({ v: v.pin, l: t("xr.tPin", { v: v.pin }) });
+        const sel = U.select(opts, v.target, (x) => { XRAY_ST.target = x; scheduleRefresh(); }, { aria: t("xr.target") });
+        sel.setAttribute("data-xray-target", "");
+        return U.field(t("xr.target"), sel);
+      };
+      const autoAct = async (on) => {
+        const res = await act(() => API.xray.prefs({ auto_check: !!on }), {});
+        if (!res) { scheduleRefresh(); return; }
+        XRAY_ST.doc = Object.assign({}, XRAY_ST.doc || {}, { auto_check: !!res.auto_check, latest_seen: res.latest_seen || "" });
+        toast(t(res.auto_check ? "xr.autoOn" : "xr.autoOff"), "", "success");
+        scheduleRefresh();
+      };
+      const acts = [
+        U.btn(t("xr.checkBtn"), "tertiary", checkAct, { md: true, icon: "arrow-rotate-right" }),
+        U.btn(v.target ? t("xr.installBtn", { v: v.target }) : t("xr.updateBtn"), v.avail || v.target ? "primary" : "tertiary", updateAct, { md: true, icon: "cpu" }),
+        v.canRb ? U.btn(t("xr.rollbackBtn", { v: v.rollback || v.pin }), "tertiary", rollbackAct, { md: true, icon: "arrow-rotate-left" }) : null,
+      ].filter(Boolean);
+      return el("div", { class: "kk-awgeng", "data-xray-core": "1", "aria-label": t("xr.title") },
+        el("div", { class: "kk-awgeng__t" },
+          icon("cpu", 16),
+          el("b", { text: t("xr.verIs", { v: v.ver }) }), apeButton("xray"),
+          v.sha ? U.chip(t("xr.shaOk"), "success") : null,
+          v.custom ? U.chip(t("xr.customChip"), "accent") : null,
+          v.avail ? U.chip(t("xr.avail", { v: v.avail }), "warning") : null),
+        el("p", { class: "kk-awgeng__d", text: t("xr.desc") }),
+        v.warning ? U.al("danger", null, v.warning) : null,
+        v.pending ? U.al("info", null, t("xr.pending")) : verPick(),
+        U.sw(t("xr.auto"), t("xr.autoD"), v.auto, autoAct, { last: true }),
+        v.pending ? null : el("div", { class: "kk-awgeng__b" }, acts));
+    });
+  }
   // «Подробнее»: сервер проверяет, можно ли модуль (заголовки, место, линия 3.1…), — выгода, риски, что поставится
   async function awgDetails() {
     const chk = await act(() => API.awg.check(), { busy: t("awg.checking"), quiet: false });
@@ -9077,6 +9925,28 @@
   const platText = (p) => tr("plat." + p, p);
 
   const ppOnline = (u) => u.enabled !== false && u.devices.some((d) => d.online === true);
+  function ppDevLastSeenSec(d) {
+    const l = devLiveRec(d.id);
+    if (l && l.online === true) return Math.floor(Date.now() / 1000);
+    const ls = (l && (num(l.last_seen) || num(l.seen) || (!l.online ? num(l.since) : 0))) || num(d.lastSeen) || 0;
+    if (ls > 0) return ls;
+    const ad = d.added ? Date.parse(d.added) : NaN;
+    return Number.isFinite(ad) ? Math.floor(ad / 1000) : 0;
+  }
+  function ppUserStale30(u) {
+    const cutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
+    const A = actNow();
+    if (!u.devices.length) {
+      const uAdd = u.added ? Date.parse(u.added) : NaN;
+      return !u.enabled || (Number.isFinite(uAdd) && Math.floor(uAdd / 1000) < cutoff);
+    }
+    if (u.devices.some((d) => devLive(d).online === true)) return false;
+    if (A && A.on && u.devices.some((d) => { const ad = A.devices && A.devices[d.id]; return ad && (ad.rx + ad.tx > 0); })) return false;
+    return u.devices.every((d) => {
+      const ls = ppDevLastSeenSec(d);
+      return ls > 0 && ls < cutoff;
+    });
+  }
   // сборщик записал новое окно активности (live.json → activity.ts, SPEC-activity §5.1) — сводку заново, пока открыты
   // «Пользователи»: сводка кончается там, где кончается записанное (её now = ts + 5 мин); не сходится — перечитать (один раз
   // на метку; ответ с тем же ETag — 304 без тела). Раньше метка терялась (normLive её не брал) и линии стояли (3.3.7.10)
@@ -9096,8 +9966,8 @@
     const q = P.people.q.trim().toLowerCase();
     const people = rd("people");
     let users = people.users.map((u) => ({
-      id: u.id, name: u.name, enabled: u.enabled, route: u.route, routeSrc: u.routeSrc, page: u.page, sub: u.sub,
-      devices: u.devices.map((d) => Object.assign({}, devLive(d), { id: d.id, name: d.name, kind: d.kind, platform: d.platform, enabled: d.enabled, login: d.login, access: d.access, route: d.route, routeSrc: d.routeSrc, net: d.net, ownerOn: u.enabled })),
+      id: u.id, name: u.name, enabled: u.enabled, added: u.added, route: u.route, routeSrc: u.routeSrc, page: u.page, sub: u.sub,
+      devices: u.devices.map((d) => Object.assign({}, devLive(d), { id: d.id, name: d.name, kind: d.kind, platform: d.platform, enabled: d.enabled, added: d.added, lastSeen: d.lastSeen, login: d.login, access: d.access, route: d.route, routeSrc: d.routeSrc, net: d.net, ownerOn: u.enabled })),
     }));
     const noExit = users.some((u) => u.devices.some((d) => netMarks(d, u.enabled).some((m) => m.key === "block")));
     // «Без выхода» (ссылка со счётчика «Обзора»): устройства на последнем шаге «блок» своей группы
@@ -9110,6 +9980,7 @@
     if (PP_GROUP.test(f)) { const inG = ppGroupUsers(f); users = users.filter((u) => inG(u.id)); }
     if (f === "online") users = users.filter(ppOnline).map((u) => Object.assign({}, u, { devices: u.devices.filter((d) => d.online === true) }));
     else if (f === "offline") users = users.filter((u) => u.enabled && !ppOnline(u));
+    else if (f === "stale30") users = users.filter(ppUserStale30);
     else if (f === "off") users = users.filter((u) => !u.enabled);
     if (q) {
       users = users.map((u) => {
@@ -9120,7 +9991,7 @@
     // wait — пометки «ждут новых настроек» (F1): строки собираются заново, когда они меняются
     const wait = R.reissue.loaded && R.reissue.data ? Object.keys(R.reissue.data.devs).map((id) => [id, R.reissue.data.devs[id].map((x) => x.kind + (x.hard ? "!" : ""))]) : [];
     return { state: "ready", users, filter: f, q, noExit, wait, groups: routeGroups() ? routeGroups().map((g) => g.id + "=" + g.label) : null, nUsers: people.users.length, nDevs: people.devices.length, names: namesSig(), theme: S.theme, phone: isPhone(), hasLive: !!(S.live && isObj(S.live.devices)),
-      act: R.activity.loaded + ":" + R.activity.applied + ":" + actLiveSig(), ug: ugSig() };
+      act: R.activity.loaded + ":" + R.activity.applied + ":" + actLiveSig(), ug: ugSig(), lim: R.limits ? R.limits.loaded + ":" + R.limits.applied : "" };
   }
   // Плашка протокола устройства — кнопка «Выдать настройки» сразу с этим протоколом (система — устройства; владелец,
   // 3.3.2). Протокол выключен на сервере — не кнопка, подсказка почему.
@@ -9138,7 +10009,7 @@
     if (!u) return;
     if (!u.devices.length) { openAddDevice(u.id); return; }
     if (u.devices.length === 1) { openIssue(findDevice(u.devices[0].id) || u.devices[0]); return; }
-    const d = openDialog({ stack: true, icon: "qr-code", size: "sm", title: t("pp.giveWhich", { name: u.name }),
+    const d = openDialog({ ape: "share", stack: true, icon: "qr-code", size: "sm", title: t("pp.giveWhich", { name: u.name }),
       blocks: [el("div", { class: "kk-reissue" }, u.devices.map((x) => el("div", { class: "kk-reissue__row" }, el("span", { text: x.name + " · " + platText(x.platform) }),
         U.btn(t("pp.issue"), "tertiary", () => { d.close(); openIssue(findDevice(x.id) || x); }, { icon: "key" }))))] });
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true })]);
@@ -9431,6 +10302,7 @@
   // секрет: на экране его нет, пока не нажали «QR-код» или «Скопировать» (подписка выключена — нажатие её включает, как
   // прежняя кнопка «Включить подписку»). o: {dev, tab: "sub"|"static", kind — протокол ключа}
   function openGive(u, devs, o = {}) {
+    if (TELEGRAM) { toast(t("tg.privateIssue"), "", "warning"); return null; }
     devs = devs.filter(Boolean);
     if (!devs.length) return null;
     // subOs — платформа вкладки «Подписка», выбранная вручную ("" — по устройству); смена устройства её сбрасывает
@@ -9438,7 +10310,7 @@
     const subOk = !!u && u.enabled !== false && subCarries(devs);
     if (subOk && o.tab !== "static") st.tab = "sub";
     let cur = null;                                   // тело вкладки: {el, destroy}
-    const d = openDialog({ title: giveTitle(st.dev), sub: giveSub(u, st.dev), icon: "qr-code", size: "1088px",
+    const d = openDialog({ ape: "share", title: giveTitle(st.dev), sub: giveSub(u, st.dev), icon: "qr-code", size: "1088px",
       onClose: () => { if (cur) cur.destroy(); } });
     d.box.classList.add("gs-dlg", "kk-iss");
     // HUNT-user U-3: the device has no working exit on its route — said above the QR, before the key is given
@@ -9505,6 +10377,7 @@
   // известен сразу, но на экран не идёт (демонстрация экрана, снимок); новое открытие окна и смена вкладки — снова скрыт.
   // st — состояние окна: устройство (st.dev) и выбранная вручную платформа (st.subOs)
   function subView(u, devs, d, st) {
+    const phone = isPhone();
     let p = null, dead = false, qrOn = false, shown = false, app = null;
     const box = el("div", { class: "kk-iss__key" });
     // все протоколы пользователя: подписка отдаёт ключи всех его включённых устройств (userpage._sub_devices)
@@ -9514,14 +10387,15 @@
     const toPublic = () => { d.close(); goPublic(); };
     const toHost = () => { d.close(); stOpen("gateway", "settings.host"); };
     const urlOf = () => (p && p.enabled && p.url ? String(p.url) : "");
+    const blocked = () => !p || !p.public || p.link_ready === false || (p.enabled && !urlOf());
     // включить, если выключена (тот же POST, что «Включить подписку» в окне подписки); ответ — состояние подписки
     const ensure = async () => {
-      if (!p) p = await API.sub.get(u.id);
-      setApps(p);
+      if (blocked() || dead) return false;
       if (!p.enabled) {
-        const r = await act(() => API.sub.act(u.id, "enable"), { ok: t("sb.enabledOk"), reload: ["people"] });
+        const r = await act(() => API.sub.act(u.id, "enable"), { reload: ["people"] });
         if (!r || !r.ok) return false;
         p = r;
+        if (!urlOf()) { if (!dead) draw(); return false; }
       }
       return true;
     };
@@ -9553,7 +10427,8 @@
     function draw() {
       const out = [], url = urlOf();
       qrBtn.setAttribute("aria-pressed", String(qrOn && shown && !!url));
-      if (p && p.enabled && !url) {
+      if (!p) { box.replaceChildren(U.skel(2)); return; }
+      if (blocked()) {
         out.push(p.public ? U.al("warning", t("pg.noHostT"), t("pg.noHost"), { btns: [U.btn(t("pg.toHost"), "tertiary", toHost, { icon: "gear" })] })
           : U.al("warning", t("sb.closedT"), t("sb.closedText"), { btns: [U.btn(t("pg.toPublic"), "primary", toPublic, { icon: "globe" })] }));
       } else if (url && shown) {
@@ -9564,9 +10439,11 @@
         out.push(el("div", { class: "kk-subk" }, icon("arrow-rotate-right", 24), el("span", { text: t("qp.hidden") })));
       }
       if (p && p.empty_note) out.push(el("p", { text: String(p.empty_note) }));
-      out.push(kb);
+      if (!blocked()) out.push(kb);
       if (p && p.enabled) out.push(U.btn(t("qp.manage"), "ghost", () => { d.close(); openSub(u.id); }, { icon: "sliders" }));
+      const focused = kb.contains(document.activeElement) ? document.activeElement : null;
       box.replaceChildren(...out);
+      if (focused && focused.isConnected) focused.focus({ preventScroll: true });
     }
     draw();
     // колонка 3: свои шаги выбранного приложения (каталог: sub_steps), иначе общие
@@ -9583,17 +10460,27 @@
     const setApps = A.setApps, platRow = A.platRow, appsBox = A.appsBox;
     // qr.js — заранее: «QR-код» рисует сразу
     Promise.all([loadScript("qr.js")]).catch(() => {});
-    API.sub.get(u.id).then((x) => { if (dead) return; if (!p) { p = x; draw(); } setApps(x); }).catch(() => { if (!dead) setApps(null); });
+    async function loadSub() {
+      draw();
+      try {
+        const x = await API.sub.get(u.id);
+        if (!dead) { p = x; draw(); setApps(x); }
+      } catch (e) {
+        if (!dead) box.replaceChildren(U.state("error", e.message, loadSub));
+      }
+    }
+    loadSub();
     // С4: строки «Протокол» (подписка по рецепту) и «Устройство» (шаблон подписки устройства окна), «Как увидит
     // приложение» — под ссылкой (3.3.7.16 АБ). r3 п. 16 (доска: под тремя столбцами во всю ширину) не перенесён: окно на
     // 1440×900 с iPhone (6 приложений) прокручивалось на 46 px — против T-it1b п. 4–5 (на доске кадр С4 вырос на 100);
     // решение — за владельцем
     const gapp = giveApp(u, st.dev);
     const grows = giveSubRows(u, st.dev, kinds, () => gapp.reload());
-    const view = el("div", { class: "kk-iss__sub" }, platRow, ...grows.rows,
+    const catalog = el("div", {}, sh(phone ? 2 : 1, t("qp.app"), t("qp.appS")), phone ? platRow : null, appsBox);
+    const link = el("div", {}, sh(phone ? 1 : 2, t("sb.link"), t("qp.linkS")), box, gapp.el);
+    const view = el("div", { class: "kk-iss__sub" }, phone ? null : platRow, ...grows.rows,
       el("div", { class: "kk-iss__body kk-iss__body--sub" },
-        el("div", {}, sh(1, t("qp.app"), t("qp.appS")), appsBox),
-        el("div", {}, sh(2, t("sb.link"), t("qp.linkS")), box, gapp.el),
+        ...(phone ? [link, catalog] : [catalog, link]),
         el("div", { class: "kk-iss__steps" }, sh(3, t("qp.on"), ""), ol)));
     return { el: view, destroy: () => { dead = true; A.destroy(); gapp.destroy(); } };
   }
@@ -9662,11 +10549,226 @@
     if (!dis && ok.length === 1 && u.devices.length === 1) a.setAttribute("data-issue", ok[0].id);    // окно выдачи для ui_audit_run
     return [a];
   }
-  // «⋯» человека: Поделиться · Переименовать · Маршрут · Ссылка для приложений · На схеме · Добавить устройство —
+  // ── Kaskad 3.4: Метка квоты и срока в строке и окно «Лимиты и трафик» ──
+  function userLimitOf(uid) {
+    const fromRes = R.limits && R.limits.loaded && R.limits.data && R.limits.data.byUid ? R.limits.data.byUid[uid] : null;
+    if (isObj(fromRes)) return fromRes;
+    const u = findUser(uid);
+    if (!u || (!known(u.quota_bytes) && !known(u.expires_at))) return null;
+    const qb = known(u.quota_bytes) ? Number(u.quota_bytes) : null;
+    const ub = known(u.used_bytes) ? Number(u.used_bytes) : 0;
+    return {
+      user: { id: u.id, name: u.name, enabled: u.enabled !== false, devices: arr(u.devices).length },
+      quota_bytes: qb,
+      used_bytes: ub,
+      pct: known(u.pct) ? Number(u.pct) : (qb ? Math.min(100, Math.round((ub / qb) * 1000) / 10) : null),
+      expires_at: known(u.expires_at) ? Number(u.expires_at) : null,
+      expires_date: u.expires_date || null,
+      expired: u.expired === true,
+    };
+  }
+  function ppCalendarDayDelta(expSec, isoDate) {
+    let ey, em, ed;
+    if (typeof isoDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+      const p = isoDate.split("-").map(Number);
+      ey = p[0]; em = p[1] - 1; ed = p[2];
+    } else {
+      const d = new Date(Number(expSec) * 1000);
+      if (!Number.isFinite(d.getTime())) return null;
+      ey = d.getFullYear(); em = d.getMonth(); ed = d.getDate();
+    }
+    const now = new Date();
+    return Math.round((Date.UTC(ey, em, ed) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+  }
+  function ppFmtGbNum(bytes) {
+    const gb = Math.max(0, Number(bytes) || 0) / (1024 * 1024 * 1024);
+    const v = gb > 0 && gb < 0.001 ? "<0.001" : String(Number(gb.toFixed(3)));
+    return v.replace(".", LANG === "en" ? "." : ",");
+  }
+  function ppQuotaMeta(uid) {
+    const doc = userLimitOf(uid);
+    if (!doc) return null;
+    const qb = known(doc.quota_bytes) && Number(doc.quota_bytes) > 0 ? Number(doc.quota_bytes) : null;
+    const ub = Math.max(0, Number(doc.used_bytes) || 0);
+    const pct = qb ? (100 * ub) / qb : null;
+    const expSec = known(doc.expires_at) && Number(doc.expires_at) > 0 ? Number(doc.expires_at) : null;
+    if (!qb && !expSec) return null;
+    const nowSec = Date.now() / 1000;
+    const isExpired = doc.expired === true || (expSec !== null && expSec <= nowSec);
+    const dayDelta = expSec !== null ? ppCalendarDayDelta(expSec, doc.expires_date) : null;
+    const parts = [];
+    if (qb) parts.push(t("pp.lim.quotaOf", { used: doc.metrics_db === false ? "—" : ppFmtGbNum(ub), quota: ppFmtGbNum(qb) }));
+    if (expSec !== null) {
+      if (isExpired || (dayDelta !== null && dayDelta < 0)) parts.push(t("pp.lim.expired"));
+      else if (dayDelta === 0) parts.push(t("pp.lim.today"));
+      else if (dayDelta !== null) parts.push(tn("pp.lim.days", dayDelta));
+    }
+    if (!parts.length) return null;
+    const danger = (pct !== null && pct >= 80) || isExpired || (dayDelta !== null && dayDelta <= 7);
+    return { text: parts.join(" · "), danger, pct, dayDelta, isExpired };
+  }
+  function ppQuotaBadge(uid) {
+    const m = ppQuotaMeta(uid);
+    if (!m) return null;
+    return el("span", { class: "kk-lim-badge" + (m.danger ? " kk-lim-badge--danger" : ""), title: m.text, "data-lim-badge": uid, text: m.text });
+  }
+  function renderBuiltinUserLimitsDrawer(host, user, opts) {
+    const uid = user.id;
+    const onSave = opts && typeof opts.onSave === "function" ? opts.onSave : null;
+    const GB = 1024 * 1024 * 1024;
+    let curRange = "90d", chartSeq = 0;
+    const doc = userLimitOf(uid) || { quota_bytes: null, used_bytes: 0, expires_at: null, expires_date: null };
+    const initQb = known(doc.quota_bytes) && Number(doc.quota_bytes) > 0 ? Number(doc.quota_bytes) : null;
+    let usedBytes = Math.max(0, Number(doc.used_bytes) || 0);
+    const initGbStr = initQb ? String(Math.round((initQb / GB) * 10) / 10) : "";
+    const toIso = (sec, iso) => {
+      if (typeof iso === "string" && /^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+      if (!known(sec) || !(Number(sec) > 0)) return "";
+      const d = new Date(Number(sec) * 1000);
+      return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : "";
+    };
+    const qIn = U.input({ im: "decimal", mono: true, ph: t("pp.lim.quotaPh"), value: initGbStr, aria: t("pp.lim.quotaF") });
+    const expIn = el("input", { type: "date", class: "gx-input gx-mono", value: toIso(doc.expires_at, doc.expires_date), "aria-label": t("pp.lim.expF") });
+    const statVal = el("b");
+    const statPct = el("span");
+    const meter = el("progress", { class: "kk-lim-fb__meter", max: "100", value: "0" });
+    const parseGb = () => {
+      const s = String(qIn.value || "").trim().replace(",", ".");
+      if (!s) return null;
+      const n = Number(s);
+      return Number.isFinite(n) && n > 0 ? Math.round(n * GB) : null;
+    };
+    const syncMeter = () => {
+      const qb = parseGb();
+      if (qb) {
+        const pct = Math.min(100, Math.max(0, (100 * usedBytes) / qb));
+        statVal.textContent = t("pp.lim.quotaOf", { used: ppFmtGbNum(usedBytes), quota: ppFmtGbNum(qb) });
+        statPct.textContent = Math.round(pct) + "%";
+        meter.value = Math.round(pct);
+        meter.hidden = false;
+        meter.classList.toggle("kk-lim-fb__meter--danger", pct >= 80);
+      } else {
+        statVal.textContent = t("pp.lim.unlimited", { used: fmtBytes(usedBytes) });
+        statPct.textContent = "";
+        meter.hidden = true;
+      }
+    };
+    qIn.addEventListener("input", syncMeter);
+    syncMeter();
+    const afterChange = () => Promise.all([loadQuiet("limits"), loadQuiet("people")]).then(() => { if (onSave) onSave(); scheduleRefresh(); });
+    const saveBtn = U.btn(t("pp.lim.saveBtn"), "primary", () => {
+      const qb = parseGb();
+      const exp = expIn.value ? expIn.value.trim() : null;
+      act(() => API.limits.put(uid, { quota_bytes: qb, expires_at: exp }), { ok: t("pp.lim.saved") }).then((res) => { if (res) afterChange(); });
+    }, { md: true, icon: "check" });
+    const resetBtn = U.btn(t("pp.lim.resetBtn"), "tertiary", () => {
+      act(() => API.limits.reset(uid), { ok: t("pp.lim.resetDone") }).then((res) => {
+        if (res) { usedBytes = 0; syncMeter(); afterChange(); }
+      });
+    }, { md: true, icon: "arrow-rotate-right" });
+    const extBtn = U.btn(t("pp.lim.ext30Btn"), "tertiary", () => {
+      act(() => API.limits.extend(uid, { days: 30 }), { ok: t("pp.lim.extDone") }).then((res) => {
+        if (res) {
+          if (res.expires_date || res.expires_at) expIn.value = toIso(res.expires_at, res.expires_date);
+          afterChange();
+        }
+      });
+    }, { md: true, icon: "plus" });
+    const limDoc = user.limitDoc || userLimitOf(uid);
+    const hasHwids = !!(limDoc && (arr(limDoc.hwids).length > 0 || Number(limDoc.hwid_limit) > 0));
+    const hwidBtn = hasHwids ? U.btn(t("pp.lim.hwidResetBtn"), "tertiary", () => {
+      act(() => API.users.hwidReset(uid), { ok: t("pp.lim.hwidResetDone") }).then((res) => { if (res) afterChange(); });
+    }, { md: true, icon: "arrow-rotate-right" }) : null;
+
+    const chartMount = el("div", { class: "kk-lim-fb__cbox" }, U.skel(2));
+    const segHost = el("div");
+    const RANGES = [["1d", "pp.lim.r1d"], ["7d", "pp.lim.r7d"], ["30d", "pp.lim.r30d"], ["90d", "pp.lim.r90d"]];
+    const loadChart = () => {
+      const seq = ++chartSeq;
+      segHost.replaceChildren(U.seg(RANGES.map(([rk, lk]) => ({ label: t(lk), on: curRange === rk, pick: () => { curRange = rk; loadChart(); } })), { aria: t("pp.lim.chart90") }));
+      API.limits.stats(uid, { range: curRange }).then((j) => {
+        if (seq !== chartSeq || !host.isConnected) return;
+        const pts = arr(j && j.points).length ? arr(j.points)
+          : arr(j && j.rx).map((rx, idx) => ({ ts: (Number(j.t0) || 0) + idx * (Number(j.step) || 86400), total: (Number(rx) || 0) + (Number(arr(j.tx)[idx]) || 0) }));
+        const vals = pts.map((p) => Math.max(0, Number(p.total !== undefined ? p.total : (Number(p.rx) || 0) + (Number(p.tx) || 0))));
+        if (!vals.length) { chartMount.replaceChildren(U.empty("chart-column", t("pp.act.noData"), "")); return; }
+        const max = Math.max(1, ...vals);
+        const sm = isPhone(), bs = SPK().grid.bytes(max, sm ? 2 : 3), units = raw("fmt.bytes").split(" ");
+        const per = curRange === "1d" ? "grid.perH" : "grid.perD";
+        const gr = SPK().graph({
+          vals, pre: 0, preText: "", unit: t(per, { u: units[bs.k + 1] }),
+          sc: { step: bs.sc.step * bs.f, n: bs.sc.n, top: bs.sc.top * bs.f },
+          ys: SPK().grid.labels(bs.sc, LANG === "en" ? "." : ","),
+          ax: [], end: t("pp.act.now"), dot: "",
+          tip: (i) => { const p = pts[i] || {}; const dt = p.ts ? DATES.day(new Date(Number(p.ts) * 1000)) : ""; return [dt, fmtBytes(vals[i] || 0)].filter(Boolean); },
+          sm,
+        });
+        chartMount.replaceChildren(gr);
+      }, () => { if (seq === chartSeq && host.isConnected) chartMount.replaceChildren(U.empty("chart-column", t("pp.act.noData"), "")); });
+    };
+    const root = el("div", { class: "kk-lim-fb", "data-lim-inline": uid },
+      el("div", { class: "kk-lim-fb__stat" }, statVal, statPct),
+      meter,
+      el("div", { class: "kk-lim-fb__top" }, U.field(t("pp.lim.quotaF"), qIn), U.field(t("pp.lim.expF"), expIn)),
+      el("div", { class: "kk-lim-fb__acts" }, ...[saveBtn, resetBtn, extBtn, hwidBtn].filter(Boolean)),
+      el("div", { class: "kk-lim-fb__chart" },
+        el("div", { class: "kk-lim-fb__cbar" }, el("span", { class: "kk-lim-fb__ct", text: t("pp.lim.chart90") }), segHost),
+        chartMount));
+    host.replaceChildren(root);
+    loadChart();
+  }
+  // The list is rebuilt from live data. Keep the draft in its own layer, keyed by immutable user ID.
+  function ppOpenUserLimits(uid) {
+    const user = personOf(uid);
+    if (!user) { toast(t("pp.focusGone"), "", "warning"); return; }
+    const host = el("div", { class: "kk-lim-host" }, U.skel(2));
+    const tabs = el("div", { class: "kk-lim-tabs", role: "tablist", "aria-label": t("pp.lim.title"), hidden: true });
+    const row = '[data-uid="' + cssEsc(uid) + '"]';
+    let editor = null;
+    const d = openDialog({
+      title: t("pp.lim.title"), sub: user.name, lead: personAv(user, 40), size: "720px",
+      ape: "limits", autoFocus: false, blocks: [host],
+      guard: () => !!(editor && editor.dirty()),
+      returnFocus: () => $(".gx-xt__r" + row + " .gx-menu-btn, .kk-prow" + row + " .gx-menu-btn"),
+      onClose: () => { if (editor) editor.destroy(); },
+    });
+    d.el.classList.add("kk-lim-layer");
+    d.box.classList.add("kk-lim-dialog");
+    d.box.dataset.limitsUid = uid;
+    d.box.insertBefore(tabs, d.body);
+    const reload = () => Promise.all([loadQuiet("limits"), loadQuiet("people")]).then(() => scheduleRefresh());
+    const mount = ([, doc]) => {
+      if (!host.isConnected) return;
+      if (!window.KaskadLimitsUI || !isObj(doc) || doc.ok === false || !doc.user || doc.user.id !== uid ||
+          !["quota_bytes", "period", "reset_day", "max_ips", "expires_at", "note"].every(k => k in doc)) {
+        throw new Error(t("err.unknown"));
+      }
+      const arg = Object.assign({}, user, { limits: doc, limitDoc: doc, enabled: doc.user.enabled });
+      editor = window.KaskadLimitsUI.renderUserInlineDrawer(host, arg, {
+        dialog: d, tabs, discardScope: () => askLeave(null), onReset: reload, onHwidReset: reload, onSave: reload, onScopeSave: reload,
+        confirmReset: (hwid) => confirmDialog({
+          title: t(hwid ? "lim.hwidConfirm" : "lim.resetConfirm"),
+          text: user.name, warn: t(hwid ? "lim.hwidWarn" : "lim.resetWarn"),
+          okLabel: t(hwid ? "lim.hwidReset" : "lim.btnReset"), danger: true,
+        }),
+      });
+    };
+    // Only a fresh per-user document is editable. A failed or incomplete read must never become a blank PUT.
+    const loadEditor = () => {
+      host.replaceChildren(U.skel(2));
+      Promise.all([loadPage("limits-api"), request("GET", "/api/gw/users/" + enc(uid) + "/limits")])
+        .then(mount).catch((e) => {
+          if (host.isConnected) host.replaceChildren(U.state("error", e && e.message || t("err.unknown"), loadEditor));
+        });
+    };
+    loadEditor();
+  }
+  // «⋯» человека: Поделиться · Лимиты и трафик · Переименовать · Маршрут · Ссылка для приложений · На схеме · Добавить устройство —
   // Выключить / Включить · Удалить… — id (нажатие — скопировать). u — человек со всеми устройствами (personOf)
   function ppMenu(u) {
     return [
       { label: t("pp.k1.share"), icon: "link", on: () => (isPhone() ? shareSheet(u) : openPage(u.id)) },   // телефон — лист «Поделиться»
+      { label: t("pp.lim.title"), icon: "gauge", on: () => ppOpenUserLimits(u.id) },
       { label: t("kit.rename"), icon: "pencil", on: () => renameUser(u) },
       { label: t("pp.route"), icon: "split", k: u.route ? routeText(u.route, false) : t("pp.k1.routeDef"), on: () => openUserRoute(u.id) },
       { label: t("sb.btn"), icon: "smartphone", on: () => openSub(u.id) },
@@ -9726,13 +10828,17 @@
     const ucp = nDev ? el("span", { class: "kk-ucp", title: tn("pp.devCount", nDev), text: String(nDev) }) : null;
     const plats = [];
     full.devices.forEach((d) => { const p = platText(d.platform); if (p && plats.indexOf(p) < 0) plats.push(p); });
-    const x = el("button", { type: "button", class: "gx-xt__x" }, u.devices.length ? el("i", { class: "gx-xt__tr gx-xt__tr--u", "aria-hidden": "true" }) : null,
+    const limBadge = ppQuotaBadge(u.id), limMeta = ppQuotaMeta(u.id);
+    const subLine = (limBadge || plats.length) ? el("span", { class: "kk-lim-row" },
+      limBadge,
+      plats.length ? el("span", { class: "gx-xt__os kk-lg", text: plats.join(" · "), title: plats.join(" · ") }) : null) : null;
+    const x = el("button", { type: "button", class: "gx-xt__x" }, el("i", { class: "gx-xt__tr gx-xt__tr--u", "aria-hidden": "true" }),
       icon("chevron-down", 14, "gx-xt__chev"), av,
       el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n kk-pname", title: full.name }, ...hitText(full.name, q)), ucp, ugTag(u.id), chip, uw ? psWaitChip(uw) : null),
-        plats.length ? el("span", { class: "gx-xt__os kk-lg", text: plats.join(" · "), title: plats.join(" · ") }) : null));
-    // подпись строки для диктора — имя, состояние и объём за сутки (З-7)
+        subLine));
+    // подпись строки для диктора — имя, состояние, квота/срок и объём за сутки (З-7)
     // число устройств — только когда «в сети N из M» нет (там M — оно же)
-    const aria = [full.name, onTxt ? t("pp.k1.inNet", { s: onTxt }) : nDev ? tn("pp.devCount", nDev) : "", pr ? pr.chip : "", uw ? t("ps.waitChip") : "", a && a.has ? t("pp.act.day", { v: fmtBytes(actVol(a)) }) : ""].filter(Boolean).join(", ");
+    const aria = [full.name, onTxt ? t("pp.k1.inNet", { s: onTxt }) : nDev ? tn("pp.devCount", nDev) : "", pr ? pr.chip : "", limMeta ? limMeta.text : "", uw ? t("ps.waitChip") : "", a && a.has ? t("pp.act.day", { v: fmtBytes(actVol(a)) }) : ""].filter(Boolean).join(", ");
     const onTip = full.devices.map((d) => d.name + " — " + (!full.enabled || !d.enabled ? t("pp.disabled") : d.online === true ? t("pp.online") + (d.since ? " " + sinceShort(d.since) : "") : t("pp.offline"))).join("\n");
     const add = U.btn("", "ghost", () => openAddDevice(u.id), { icon: "plus", tip: t("pp.addDevice"), aria: t("pp.addDevice") + ": " + full.name, cls: "ga-btn--xs kk-nrow" });
     return el("div", { class: "gx-xt__r" + (full.enabled && !(pr && pr.off) ? "" : " is-off"), "data-uid": u.id, "data-hold-row": "user:" + u.id, tabindex: "-1", role: "group", "aria-label": aria },
@@ -9785,11 +10891,13 @@
     const A = actNow(), all = [];
     v.users.forEach((u) => {
       const full = Object.assign({}, personOf(u.id) || u, { name: u.name });
-      // устройства — строками; «+ Добавить устройство» — в «⋯» человека (эталон 23.10), у человека без устройств — строка-пояснение
-      const subs = u.devices.length ? u.devices.map((d, i) => deviceXRow(d, full, v.q, A, i === u.devices.length - 1))
+      // Only devices belong to the expandable row. No chart requests on expand or refresh.
+      const devSubs = u.devices.length ? u.devices.map((d, i) => deviceXRow(d, full, v.q, A, i === u.devices.length - 1))
         : [el("div", { class: "gx-xt__r gx-xt__r--add" }, el("span"), el("span", { class: "gx-xt__addb" }, el("span", { text: t("pp.noDevices") }),
           U.btn(t("pp.addDevice"), "ghost", () => openAddDevice(u.id), { icon: "plus" })))];
-      const g = XT().group(personXRow(u, full, v.q, A), subs, ppIsOpen(u.id, v.q), (o) => ppToggled(u.id, o, v.q), { "data-uid": u.id });
+      const isOpen = ppIsOpen(u.id, v.q);
+      const g = XT().group(personXRow(u, full, v.q, A), devSubs, isOpen,
+        (o) => ppToggled(u.id, o, v.q), { "data-uid": u.id });
       all.push(g);
     });
     list.append(XT().cols(all));                                           // «Строка» — две колонки сверху вниз (XT.cols)
@@ -9909,7 +11017,7 @@
     const lead = el("span", { class: "kk-gr__lead" });
     // на телефоне — лист снизу (Т4), на компьютере и планшете — окно 880
     const phone = isPhone();
-    const d = phone ? openBottom({ title: " ", sub: " ", lead, blocks: [body], cls: "gx-bsheet--act" }) : openDialog({ size: "880px", title: " ", sub: " ", lead, blocks: [body] });
+    const d = phone ? openBottom({ ape: "limits", title: " ", sub: " ", lead, blocks: [body], cls: "gx-bsheet--act" }) : openDialog({ ape: "limits", size: "880px", title: " ", sub: " ", lead, blocks: [body] });
     const box = phone ? d.el : d.box, Q = phone ? { t: ".gx-bsheet__t", s: ".gx-bsheet__s", h: ".gx-bsheet__h" } : { t: ".gx-sheet__title", s: ".gx-sheet__sub", h: ".gx-sheet__head" };
     if (!phone) box.classList.add("gx-dlg--act");
     const head = $(Q.h, box), close = $(".gx-close", head);
@@ -10085,10 +11193,21 @@
     };
     const x = tb.querySelector(".gx-xt__x:not(.gx-xt__x--sub)");
     if (!x) return;
-    x.__ugTagFit = fit;
     if (typeof ResizeObserver === "function") {
-      if (!ugTagRo) ugTagRo = new ResizeObserver((es) => es.forEach((e) => { const f = e.target.__ugTagFit; if (!f || !e.target.isConnected) ugTagRo.unobserve(e.target); else f(); }));
-      ugTagRo.observe(x);
+      // При переходе через 720 px таблицы метка из значка становится текстом (levels.css),
+      // а ширина ячейки имени может остаться прежней. Перемеряем и при смене ширины таблицы.
+      if (!ugTagRo) ugTagRo = new ResizeObserver((es) => {
+        const fits = new Set();
+        for (const { target } of es) {
+          if (!target.isConnected) ugTagRo.unobserve(target);
+          else fits.add(target.__ugTagFit);
+        }
+        fits.forEach((fn) => fn());
+      });
+      for (const target of [tb, x]) {
+        target.__ugTagFit = fit;
+        ugTagRo.observe(target);
+      }
     }
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
     requestAnimationFrame(fit);
@@ -10115,7 +11234,7 @@
         U.btn(t("ug.members"), "ghost", () => loadPart("ugroups").then((pt) => pt.edit(g.id), (e) => toast(t("err.pageLoadT"), (e && e.message) || "", "danger")))));
   }
   function peopleCounts() {
-    if (!R.people.loaded) return { all: null, online: null, off: null, offline: null, noexit: null, wait: null };
+    if (!R.people.loaded) return { all: null, online: null, off: null, offline: null, stale30: null, noexit: null, wait: null };
     const us = R.people.data.users;
     // те же определения, что в peopleCompute: в сети + не в сети + выключены = все
     const on = (u) => u.enabled !== false && u.devices.some((d) => devLive(d).online === true);
@@ -10123,6 +11242,7 @@
     return { all: us.length, online: us.filter(on).length,
       off: us.filter((u) => u.enabled === false).length,
       offline: us.filter((u) => u.enabled !== false && !on(u)).length,
+      stale30: us.filter(ppUserStale30).length,
       noexit: us.filter((u) => u.devices.some((d) => netMarks(d, u.enabled).some((m) => m.key === "block"))).length, wait: psWaitN(),
       groups: ugList().map((g) => ({ id: g.id, name: g.name, n: g.users.filter((uid) => us.some((u) => u.id === uid)).length })),
       nogroup: us.filter((u) => noGroup(u.id)).length };
@@ -10155,7 +11275,7 @@
   // в разделе только «Список групп · 0» и «Шаблоны»
   function ppSpec(f, c, part) {
     const ug = R.ugroups && R.ugroups.loaded && !R.ugroups.missing, tp = R.templates && R.templates.loaded && !R.templates.missing;
-    const cnt = { all: c.all, on: c.online, off: c.offline, disabled: c.off, noexit: c.noexit, wait: c.wait,
+    const cnt = { all: c.all, on: c.online, off: c.offline, stale30: c.stale30 === undefined ? null : c.stale30, disabled: c.off, noexit: c.noexit, wait: c.wait,
       pgroups: ug ? ugList().length : null, templates: tp && R.templates.data ? R.templates.data.items.length : null };
     // «Ждут настроек · N» — только когда N > 0 (или он выбран)
     const spec = n2Spec("people", part || ppAddrOf(f), { n: (id) => cnt[id], tone: (id) => ((id === "noexit" && cnt.noexit) || (id === "wait" && cnt.wait) ? "warn" : ""), pick: (id) => ppShow(PP_SHOW[id]),
@@ -10176,9 +11296,9 @@
     const search = el("label", { class: "kk-msearch" }, icon("magnifier", 16), q);
     if (phone) return [blk(() => ({ f: P.people.filter, c: peopleCounts() }), (v) => partPick(ppSpec(v.f, v.c), t("n2.gShow"))), search];
     // «Не в сети» и «Без выхода» (с компьютера) — кнопкой, когда выбраны: выбранный фильтр виден и снимается «Все» (З-4)
-    const fl = (f, label, n) => ({ label, n: P.people.filter === "offline" || P.people.filter === "noexit" || P.people.filter === "wait" ? null : n, on: P.people.filter === f, pick: () => ppShow(f) });
+    const fl = (f, label, n) => ({ label, n: P.people.filter === "offline" || P.people.filter === "stale30" || P.people.filter === "noexit" || P.people.filter === "wait" ? null : n, on: P.people.filter === f, pick: () => ppShow(f) });
     const seg = blk(() => ({ f: P.people.filter, c: peopleCounts() }), (v) => U.seg([fl("all", t("pp.fAll"), v.c.all), fl("online", t("pp.fOnline"), v.c.online)]
-      .concat(v.f === "offline" ? [fl("offline", t("pp.k1.fOffline"), v.c.offline)] : [], [fl("off", t("m.fOff"), v.c.off)], v.f === "noexit" ? [fl("noexit", t("pp.fNoExit"), v.c.noexit)] : [], v.f === "wait" ? [fl("wait", t("ps.filterWait"), v.c.wait)] : []), { aria: t("pp.k1.who") }), { cls: "gx-segwrap-host" });
+      .concat(v.f === "offline" ? [fl("offline", t("pp.k1.fOffline"), v.c.offline)] : [], [fl("stale30", t("pp.fStale30"), v.c.stale30)], [fl("off", t("m.fOff"), v.c.off)], v.f === "noexit" ? [fl("noexit", t("pp.fNoExit"), v.c.noexit)] : [], v.f === "wait" ? [fl("wait", t("ps.filterWait"), v.c.wait)] : []), { aria: t("pp.k1.who") }), { cls: "gx-segwrap-host" });
     return [seg, search];
   }
   // ── Телефон 390 и планшет 768 (UI-B 23.10; Claude Design People Activity r1 Т1–Т4, HANDOFF «768 — список касанием»):
@@ -10221,9 +11341,10 @@
     const line = !nDev ? el("span", { class: "kk-prow__s", text: t("pp.act.noDevs") })
       : el("span", { class: "kk-prow__sp" }, a && !actOff() ? actSpark(a, ao, "kk-sp1", true) : el("span", { class: "kk-act__off", text: actOff() ? t("pp.act.offShort") : DASH }),
         el("span", { class: "kk-on2__d", "aria-hidden": "true" }, ...dots), el("span", { class: "kk-prow__n2", text: onTxt }));
-    const aria = [u.name, onTxt !== DASH ? t("pp.k1.inNet", { s: onTxt }) : nDev ? tn("pp.devCount", nDev) : t("pp.act.noDevs"), pr ? pr.chip : "", a && a.has ? t("pp.act.day", { v: fmtBytes(actVol(a)) }) : ""].filter(Boolean).join(", ");
+    const limBadge = ppQuotaBadge(u.id), limMeta = ppQuotaMeta(u.id);
+    const aria = [u.name, onTxt !== DASH ? t("pp.k1.inNet", { s: onTxt }) : nDev ? tn("pp.devCount", nDev) : t("pp.act.noDevs"), pr ? pr.chip : "", limMeta ? limMeta.text : "", a && a.has ? t("pp.act.day", { v: fmtBytes(actVol(a)) }) : ""].filter(Boolean).join(", ");
     const main = el("button", { type: "button", class: "kk-prow__main", "aria-label": aria, onclick: () => personSheet(u.id) },
-      personAv(all, 40), el("span", { class: "kk-prow__b" }, el("span", { class: "kk-prow__t" }, el("span", { class: "kk-prow__n", text: u.name, title: u.name }), ucp, ugTag(u.id), chip, uw ? psWaitIcon(uw) : null), line));
+      personAv(all, 40), el("span", { class: "kk-prow__b" }, el("span", { class: "kk-prow__t" }, el("span", { class: "kk-prow__n", text: u.name, title: u.name }), ucp, ugTag(u.id), chip, limBadge, uw ? psWaitIcon(uw) : null), line));
     const qr = ppGiveBtns(all)[0];
     qr.classList.add("kk-prow__qr");
     // Т3: в Т1 (Д2 Б) «⋯» у строки нет, но переименовать, пауза, удалить и «Поделиться» на телефоне есть только в нём
@@ -10307,7 +11428,7 @@
     }
     rows.page = shareRow("page", u.page ? undefined : "");
     rows.sub = shareRow("sub", u.sub ? undefined : "");
-    sh = openBottom({ title: t("m.share"), sub: u.name + " · " + tn("pp.devCount", u.devices.length), rows: [rows.page, rows.sub,
+    sh = openBottom({ ape: "share", title: t("m.share"), sub: u.name + " · " + tn("pp.devCount", u.devices.length), rows: [rows.page, rows.sub,
       K.mrow({ lead: { icon: "qr-code", tone: "accent" }, title: t("pp.issue"), sub: t("m.shareGiveS"), onClick: () => { sh.close(null, true); giveFor(u.id); } })] });
     if (u.page) load("page");
     if (u.sub) load("sub");
@@ -10329,10 +11450,13 @@
       return K.mrow({ lead: { icon: KIND_ICON[d.kind] || "server" }, title: d.name, subNode: el("span", { class: "gx-mrow__sp" }, spk, el("span", { text: vol })), end: st, key: "dev:" + d.id,
         aria: d.name, onClick: () => { sh.close(null, true); deviceSheet(d.id); } });
     });
+    const limits = K.mrow({ cls: "gx-mrow--nav", lead: { icon: "gauge" }, title: t("pp.lim.title"),
+      onClick: () => { sh.close(null, true); ppOpenUserLimits(uid); } });
     const sub = [tn("pp.devCount", u.devices.length), on ? t("m.nOnline", { n: on }) : ""].filter(Boolean).join(" · ");
     sh = openBottom({ title: u.name, sub, lead: personAv(u, 40), cls: "gx-bsheet--act",
       blocks: [actSheet(a, ao, a && a.has ? t("pp.act.onFor", { d: fmtDur(a.on_s) }) : ""), actGraphBtn(a, { user: u.id }, () => sh),
-        u.devices.length ? K.msec(t("pp.act.devsT"), K.mlist(rows)) : U.empty("smartphone", t("pp.noDevices"), "", { btns: [U.btn(t("pp.addDevice"), "tertiary", () => { sh.close(null, true); openAddDevice(u.id); }, { icon: "plus", md: true })] })] });
+        u.devices.length ? K.msec(t("pp.act.devsT"), K.mlist(rows)) : U.empty("smartphone", t("pp.noDevices"), "", { btns: [U.btn(t("pp.addDevice"), "tertiary", () => { sh.close(null, true); openAddDevice(u.id); }, { icon: "plus", md: true })] }),
+        K.mlist([limits])] });
     SPK().watch(sh.body);                                                  // линии — по ширине листа и строк устройств
     return sh;
   }
@@ -10344,7 +11468,7 @@
     const live = d.online === true && d.enabled, a = actDev(d, actNow());
     const row = (glyph, title, on) => K.mrow({ cls: "gx-mrow--nav", lead: { glyph }, title, chev: false, onClick: () => { sh.close(null, true); on(); } });
     const st = !d.enabled ? t("pp.disabled") : d.online === true ? t("pp.online") : d.online === false ? t("pp.offline") : "";
-    sh = openBottom({ title: d.name, sub: [u.name, platText(d.platform), st].filter(Boolean).join(" · "), lead: el("span", { class: "kk-msp__ic" }, icon(KIND_ICON[d.kind] || "server", 20)),
+    sh = openBottom({ ape: "device", title: d.name, sub: [u.name, platText(d.platform), st].filter(Boolean).join(" · "), lead: el("span", { class: "kk-msp__ic" }, icon(KIND_ICON[d.kind] || "server", 20)),
       cls: "gx-bsheet--act",
       blocks: [actSheet(a, { live, since: live ? d.since : null, off: !d.enabled }, live && d.since ? t("pp.act.onlineSince", { s: sinceShort(d.since) }) : a.has ? t("pp.act.onFor", { d: fmtDur(a.on_s) }) : ""),
         actGraphBtn(a, { device: d.id }, () => sh),
@@ -10364,7 +11488,10 @@
       if (!findUser(uid)) { toast(t("pp.focusGone"), "", "warning"); return; }
       const row = $('.kk-prow[data-uid="' + cssEsc(uid) + '"]');
       if (row) { flashNode(row); scrollKeep(row); }
-      if (n.open === "route" && !dev) openUserRoute(uid);
+      if (n.open === "row") {
+        const give = row && $(".kk-prow__qr", row);
+        if (give) give.focus({ preventScroll: true });
+      } else if (n.open === "route" && !dev) openUserRoute(uid);
       else if (n.open === "settings" && dev) openDevice(dev.id);
       else if (dev) deviceSheet(dev.id);
       else personSheet(uid);
@@ -10445,11 +11572,12 @@
     else if (nav.open === "settings" && dev) openDevice(dev.id);
     // окно открыто один раз: обновление страницы его не повторит (запись истории та же)
     // фильтр (show) остаётся в адресе: шапка и подменю читают его (REV-3377-ui №1, как personNavOnce на телефоне)
-    if (nav.open) { try { history.replaceState(null, "", "#people" + qs({ focus: nav.focus, show: P.people.filter === "all" ? null : PP_ADDR[P.people.filter] })); } catch (e) { /* старый браузер */ } }
+    if (nav.open) { try { history.replaceState(null, "", "#people" + qs({ focus: nav.open === "row" ? null : nav.focus, show: P.people.filter === "all" ? null : PP_ADDR[P.people.filter] })); } catch (e) { /* старый браузер */ } }
   }
   // 3.3.7.16: часть «Группы пользователей» / «Шаблоны» (pages/ugroups.js, pages/templates.js; K.part): заглушка загрузки,
   // сборка, ошибка с «Повторить». how — build (компьютер, планшет) | phone
   const PP_PARTS = { pgroups: "ugroups", templates: "templates" };
+  const ppPartLabel = (tab) => n2Label("people", tab);
   function ppPartMount(tab, n, how) {
     const name = PP_PARTS[tab];
     const box = el("div", { class: "kk-stack", "data-pp-part": tab }, window.KaskadT && window.KaskadT.ready() ? window.KaskadT.state("loading", { rows: 3, card: true }) : U.skel(3));
@@ -10467,10 +11595,10 @@
     const pt = PARTS[PP_PARTS[n.tab]];
     let h = null;
     try { h = pt && pt.head ? pt.head(n) : null; } catch (e) { h = null; }
-    return h || { crumb: [t("nav.people")], title: n2Label("people", n.tab) };
+    return h || { crumb: [t("nav.people")], title: ppPartLabel(n.tab) };
   }
   PAGES.people = {
-    res: ["people", "inbounds", "exits", "gw", "rules", "policy", "activity", "reissue", "ugroups", "templates"],
+    res: ["people", "inbounds", "exits", "gw", "rules", "policy", "activity", "reissue", "ugroups", "templates", "limits"],
     opens: { add: () => openAddUser(), device: () => openAddDevice() },     // из поиска (?open=, опись SECTIONS)
     head: () => { const n = navState(); if (ppPart(n)) return ppPartHead(n); const f = ppFilterOf(n); return f === "all" || PP_GROUP.test(f) ? null : { crumb: [t("nav.people")], title: n2Label("people", PP_ADDR[f]) }; },   // Г4: по группе — заголовок раздела, группу называет строка над списком
     leave() { Object.keys(PP_PARTS).forEach((k) => { const pt = PARTS[PP_PARTS[k]]; if (pt && pt.leave) pt.leave(); }); },
@@ -10481,7 +11609,7 @@
       const part = ppPart(nav);
       if (part) {
         const sync = blk(() => ({ c: peopleCounts(), u: R.ugroups.applied, tp: R.templates.applied }), (v) => { subnavSync($('nav[data-subnav="people"]', root), ppSpec("all", v.c, part)); return null; });
-        partFrame(root, ppSpec("all", peopleCounts(), part), n2Label("people", part), [ppPartMount(part, nav, "build"), sync]);
+        partFrame(root, ppSpec("all", peopleCounts(), part), ppPartLabel(part), [ppPartMount(part, nav, "build"), sync]);
         return;
       }
       P.people.nav = nav.focus ? { focus: nav.focus, open: nav.open } : null;
@@ -10501,7 +11629,14 @@
       // «Добавить человека» — на узком окне «Человек» (HANDOFF people.add.short): фильтры, поиск, плотность и кнопка — в одну строку
       const add = U.btn(t("pp.addUser"), "primary", openAddUser, { icon: "plus", md: true, ml: true, find: "people.add", aria: t("pp.addUser") });
       add.lastChild.replaceWith(el("span", { class: "kk-wl", text: t("pp.addUser") }), el("span", { class: "kk-ws", text: t("pp.k1.addShort") }));
-      const bar = el("div", { class: "gx-toolbar kk-pp__bar" }, el("div", { class: "gx-search-in gx-usearch" }, icon("magnifier", 16), q), el("span", { class: "gx-toolbar__sp" }), dn, add);
+      const stalePill = blk(() => ({ on: P.people.filter === "stale30", n: peopleCounts().stale30 }), (v) => {
+        const lbl = t("pp.fStale30") + (known(v.n) ? " · " + fmtInt(v.n) : "");
+        const b = U.btn(lbl, v.on ? "primary" : "tertiary", () => ppShow(v.on ? "all" : "stale30"), { md: true, icon: "clock", cls: "kk-pp__stale" });
+        b.setAttribute("aria-pressed", String(v.on));
+        b.setAttribute("data-pp-filter", "stale30");
+        return b;
+      });
+      const bar = el("div", { class: "gx-toolbar kk-pp__bar" }, el("div", { class: "gx-search-in gx-usearch" }, icon("magnifier", 16), q), stalePill, el("span", { class: "gx-toolbar__sp" }), dn, add);
       const list = blk(peopleCompute, (v) => {
         bar.hidden = v.state === "ready" && !v.nUsers;                   // пустой узел: фильтры и поиск не нужны
         if (v.state === "loading") return U.skel(4);
@@ -10524,7 +11659,7 @@
       const pt = PARTS[PP_PARTS[n.tab]];
       let h = null;
       try { h = pt && pt.phoneHead ? pt.phoneHead(n) : null; } catch (e) { h = null; }
-      return h || { back: { label: t("nav.people"), go: () => goNav("people", {}) }, title: n2Label("people", n.tab) };
+      return h || { back: { label: t("nav.people"), go: () => goNav("people", {}) }, title: ppPartLabel(n.tab) };
     }
     return { act: { label: t("m.addPerson"), icon: "plus", on: openAddUser, tip: t("pp.addUser") } };
   };
@@ -10538,7 +11673,8 @@
   PAGES.people.tablet = function (root, n) {
     if (ppPart(n)) { root.append(blk(() => ({ c: peopleCounts(), u: R.ugroups.applied, tp: R.templates.applied }), (v) => partPick(ppSpec("all", v.c, n.tab), t("n2.gShow"))), ppPartMount(n.tab, n, "build")); return; }
     P.people.filter = ppFilterOf(n);
-    const bar = el("div", { class: "gx-toolbar" }, el("span", { class: "gx-toolbar__sp" }), U.btn(t("pp.addUser"), "primary", openAddUser, { icon: "plus", md: true, ml: true, find: "people.add" }));
+    const bar = el("div", { class: "gx-toolbar" }, el("span", { class: "gx-toolbar__sp" }),
+      U.btn(t("pp.addUser"), "primary", openAddUser, { icon: "plus", md: true, ml: true, find: "people.add" }));
     root.append(bar, el("div", { class: "kk-ptab" }, ...peopleTools(), peopleRows()));
     personNavOnce(n);
   };
@@ -10547,7 +11683,7 @@
     const nameIn = U.input({ aria: t("pp.userName"), ph: t("pp.userNamePh"), max: 40, onEnter: () => go() });
     const route = routePicker(null, { inherit: true, inheritLabel: inheritDefaultLabel(), inheritHint: "route.hintInheritDefault", inheritFail: defaultFail(),
       inheritNow: () => userInhNow(null), leave: () => d.close() });
-    const d = openDialog({ title: t("pp.addUser"), icon: "person", blocks: [U.field(t("pp.userName"), nameIn), route.node] });
+    const d = openDialog({ ape: "people", title: t("pp.addUser"), icon: "person", blocks: [U.field(t("pp.userName"), nameIn), route.node] });
     const go = async () => {
       const name = nameIn.value.trim();
       if (!name) { nameIn.setAttribute("aria-invalid", "true"); nameIn.focus(); return; }
@@ -10560,8 +11696,21 @@
       // свой маршрут мимо выходов (и «при отказе — напрямую») сервер пишет только с direct_ok (REV-3316-final З2):
       // 409 direct_ok — то же окно «Пускать напрямую?» и повтор
       // HUNT-user U-12: the window is closed at once — «Применяю изменения…» says the user is coming (as «Добавить устройство»)
-      const send = (b) => act(() => API.users.add(b), { busy: t("ib.applying"), ok: t("pp.userAdded"), reload: ["people", "overview"],
-        onError: (e) => (!b.direct_ok && e && e.code === "direct_ok" ? directAgain(e, () => send(Object.assign({}, b, { direct_ok: true }))) : false) });
+      const send = async (b) => {
+        const page = location.hash, typed = typedN;
+        const r = await act(() => API.users.add(b), { busy: t("ib.applying"), ok: t("pp.userAdded"), reload: ["overview"],
+          onError: (e) => {
+            if (e && (e.code === "net" || e.code === "timeout")) loadQuiet("people");
+            return !b.direct_ok && e && e.code === "direct_ok" ? directAgain(e, () => send(Object.assign({}, b, { direct_ok: true }))) : false;
+          } });
+        if (!r) return;
+        await loadQuiet("people");
+        // Открыть добавленного человека, пока пользователь не перешёл в другой раздел и не начал новый поиск.
+        if (S.page === "people" && location.hash === page && typedN === typed && r.user && r.user.id && findUser(r.user.id)) {
+          P.people.q = "";
+          goNav("people", { focus: r.user.id, open: "row" });
+        }
+      };
       await send(body);
     };
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), U.btn(t("c.add"), "primary", go, { md: true })]);
@@ -10604,7 +11753,7 @@
     const adrBox = el("div");
     const LA = lvCard("user", u.id, null, () => { if (adrBox.isConnected) adrBox.replaceChildren(...[lvAddrSec("user", u, LA, { now2: true })].filter(Boolean)); }, { tpls: false });
     LA.want("route");
-    const d = openDialog({ title: t("pp.routeTitle", { name: u.name }), icon: "split", sub: t("pp.routeSub"), blocks: [warn, route.node, adrBox, toMap].filter(Boolean) });
+    const d = openDialog({ ape: "default", title: t("pp.routeTitle", { name: u.name }), icon: "split", sub: t("pp.routeSub"), blocks: [warn, route.node, adrBox, toMap].filter(Boolean) });
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), U.btn(t("c.apply"), "primary", async () => {
       const rt = route.get();
       const before = u.route ? { via: u.route.via, fail: u.route.fail, from: "user" } : defaultRouteNow();
@@ -10666,7 +11815,7 @@
       inheritNow: () => userEffNow(findUser(st.user)), leave: () => d.close() });
     drawKind();
     drawAccess();
-    const d = openDialog({ title: t("pp.addDevice"), icon: "smartphone", size: "md", sub: t("pp.addDeviceSub"),
+    const d = openDialog({ ape: "device", title: t("pp.addDevice"), icon: "smartphone", size: "md", sub: t("pp.addDeviceSub"),
       blocks: [U.field(t("pp.owner"), userSel), U.field(t("pp.devName"), nameIn), el("div", { class: "gx-fields__grid gx-fields__grid--2" }, U.field(t("pp.platform"), platSel), U.field(t("pp.kind"), kindHost)),
         el("div", { class: "gx-field" }, el("span", { class: "gx-field__l", text: t("pp.access") }), accessHost, el("span", { class: "gx-hint", text: t("pp.accessHint") }), notesHost), route.node] });
     loadOffers(st.platform);
@@ -10696,7 +11845,7 @@
     const kinds = dev.access;
     let scope = "";
     const scopeSel = kinds.length > 1 ? U.select([{ v: "", l: t("pp.resetAll") }].concat(kinds.map((k) => ({ v: k, l: inboundTitle(k) }))), "", (v) => { scope = v; }, { aria: t("pp.resetScope") }) : null;
-    const d = openDialog({ stack: true, alert: true, icon: "arrow-rotate-right", tone: "warning", title: t("pp.resetTitle", { name: dev.name }),
+    const d = openDialog({ ape: "device", stack: true, alert: true, icon: "arrow-rotate-right", tone: "warning", title: t("pp.resetTitle", { name: dev.name }),
       blocks: [U.p(t("pp.resetText"), { lg: true }), scopeSel ? U.field(t("pp.resetScope"), scopeSel) : null] });
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), U.btn(t("pp.reset"), "danger", async () => {
       d.close();
@@ -11139,6 +12288,12 @@
   function openRecipe(uid, onSaved) {
     return loadPart("sub-recipe").then((SR) => SR.openUser(uid, { onSaved }), (e) => showError(e));
   }
+  // q15/Ф9б + Сн7: отдельная подписка и свой рецепт для 1 устройства (доступно прямо из #people, даже вне группы)
+  function openDeviceSub(d, onSaved) {
+    return loadPart("sub-recipe").then((sr) => {
+      if (sr && typeof sr.openDevice === "function") sr.openDevice(d.id, { device: d, onSaved });
+    }, (e) => showError(e));
+  }
   // «Как увидит приложение» во вкладке «Подписка» (С4): строки подписки (GET …/sub/plan), под ссылкой; ссылка одна на все
   // устройства — строки всех, устройства окна отмечены (A5-1); на телефоне — свёрнуто. Часть не загрузилась или сервер
   // старше — блока нет
@@ -11174,7 +12329,7 @@
 
   // Лист настройки устройства: всё применяется сразу, как только выбрано
   function openDevice(id) {
-    const sh = openSheet({ wide: true, title: t("pp.deviceTitle") });
+    const sh = openSheet({ ape: "device", wide: true, title: t("pp.deviceTitle") });
     const gone = () => sh.close();
     // выбор маршрута живёт вне перерисовки (строка 19 «Одновременных записей»): перечитывание «Людей» (запись о другом
     // устройстве, SSE) его не сбрасывает; ver — с начала правки, чужая запись того же маршрута — 409 при «Применить»,
@@ -11187,7 +12342,7 @@
       if (!d) return { gone: true, ready: R.people.loaded };
       const u = findUser(d.user);
       return { gone: false, d, rsel: rsel.v, owner: u ? u.name : "", ownerOn: u ? u.enabled : true, ib: R.inbounds.loaded ? R.inbounds.data.filter((r) => r.installed).map((r) => ({ kind: r.kind, title: r.shown || r.title, enabled: r.enabled })) : [], rulesOk: R.rules.loaded && !R.rules.missing, names: namesSig(), eff: d.routeEff,
-        net: d.net, groups: routeGroups() ? routeGroups().map((g) => g.id + "=" + g.label + "=" + g.fail) : null,
+        net: d.net, marks: netMarks(d, u ? u.enabled : true), groups: routeGroups() ? routeGroups().map((g) => g.id + "=" + g.label + "=" + g.fail) : null,
         lv: lvc.v, lvKey: JSON.stringify([d.route, d.routeEff, d.routeInh, d.rules, d.access, u ? u.route : null, u ? u.routeInh : null]) };
     }, (v) => {
       if (v.gone) { if (v.ready) setTimeout(gone, 0); return U.skel(3); }
@@ -11197,7 +12352,7 @@
         U.btn(t("pp.onMap"), "tertiary", () => { sh.close(); showOnMap(d.id, "settings"); }, { md: true, icon: "scheme", tip: t("pp.onMapTip") })]);
       const out = [];
       // нет выхода в интернет / идёт напрямую / выбранный выход удалён — с причиной и ссылкой на группу (SE §7.3)
-      netMarks(d, v.ownerOn).forEach((m) => out.push(U.al(m.tone, m.chip, m.why, { btns: [U.btn(t("pp.toGroup"), "tertiary", () => { sh.close(); goNav("exits", { tab: "groups", focus: d.net && d.net.group ? d.net.group : null }); }, { icon: "split" })] })));
+      v.marks.forEach((m) => out.push(U.al(m.tone, m.chip, m.why, { btns: [U.btn(t("pp.toGroup"), "tertiary", () => { sh.close(); goNav("exits", { tab: "groups", focus: d.net && d.net.group ? d.net.group : null }); }, { icon: "split" })] })));
       out.push(U.kv([{ k: t("pp.login"), v: d.login, mono: true, sec: "stm.w.login" }, { k: t("pp.addrs"), v: Object.keys(d.ips).map((k) => d.ips[k]).filter((x, i, a) => x && a.indexOf(x) === i).join(", ") || DASH, mono: true, wrap: true },
         { k: t("pp.effRoute"), v: v.eff ? routeText(v.eff, true) + (v.eff.from ? " · " + t("route.from." + v.eff.from) : "") : DASH }]));
       // пауза: ключи и настройки остаются; у приостановленного человека не подключится и включённое устройство
@@ -11205,6 +12360,7 @@
       // путь трафика и подписка по уровням (О1) — после «Может подключаться», до «Протоколов»
       lvc.want(v.lvKey);
       out.push(...lvDevBlocks(d, lvc, () => sh.body, v.rulesOk));
+      out.push(el("div", { class: "gx-btns" }, U.btn(t("pp.devSub"), "tertiary", () => openDeviceSub(d, () => { lvc.reload(); loadAll(["people", "overview"]); }), { md: true, icon: "link" })));
       // доступ
       out.push(el("div", { class: "gx-look__sec" }, el("span", { class: "gx-look__lbl", text: t("pp.access") }),
         v.ib.length ? U.check(v.ib.map((r) => ({ title: r.title, desc: r.enabled ? "" : t("pp.inboundOff"), on: d.access.indexOf(r.kind) >= 0, pick: (on) => setAccess(d, r, on) }))) : U.p(t("pp.noInboundsText")),
@@ -11276,7 +12432,7 @@
   function openPage1(userId) {
     const u = findUser(userId);
     if (!u) return null;
-    const d = openDialog({ title: t("pg.title", { name: u.name }), icon: "link", size: "md", sub: t("pg.sub") });
+    const d = openDialog({ ape: "share", title: t("pg.title", { name: u.name }), icon: "link", size: "md", sub: t("pg.sub") });
     const view = el("div", { class: "kk-issue" });
     d.body.append(view);
     d.setFoot([U.btn(t("c.close"), "primary", () => d.close(), { md: true })]);
@@ -11331,7 +12487,7 @@
     const devs = arr(u.devices), st = { dev: devs.length ? giveDevOf(devs) : null, subOs: "" };
     const A = subApps(st, () => {});
     let shown = false, qrOn = false;
-    const d = openDialog({ title: t("sb.title", { name: u.name }), icon: "smartphone", size: "md", sub: t("sb.sub"), onClose: () => A.destroy() });
+    const d = openDialog({ ape: "share", title: t("sb.title", { name: u.name }), icon: "smartphone", size: "md", sub: t("sb.sub"), onClose: () => A.destroy() });
     const view = el("div", { class: "kk-issue" });
     const appsSec = el("section", { class: "kk-sb__apps" }, el("b", { class: "kk-sb__h", text: t("qp.app") }), A.platRow, A.appsBox);
     d.body.append(view);
@@ -11350,9 +12506,11 @@
       const out = [];
       A.setApps(p);
       if (!p.enabled) {
-        out.push(U.p(t("sb.whatS"), { lg: true }), appsSec);
+        out.push(U.p(t("sb.whatS"), { lg: true }));
         if (!p.public) out.push(U.al("accent", t("sb.closedT"), t("sb.closedText"), { btns: [U.btn(t("pg.toPublic"), "tertiary", toPublic, { icon: "globe" })] }));
-        out.push(U.btns([U.btn(t("sb.enable"), "primary", () => change("enable"), { md: true, icon: "link" })]));
+        else if (p.link_ready === false) out.push(U.al("warning", t("pg.noHostT"), t("pg.noHost"), { btns: [U.btn(t("pg.toHost"), "tertiary", toHost, { icon: "gear" })] }));
+        else out.push(U.btns([U.btn(t("sb.enable"), "primary", () => change("enable"), { md: true, icon: "link" })]));
+        out.push(appsSec);
       } else {
         out.push(U.al("warning", "", t("sb.secret"), { icon: "lock" }));
         if (p.url) {
@@ -11375,9 +12533,10 @@
           out.push(U.al("warning", t("pg.noHostT"), t("pg.noHost"), { btns: [U.btn(t("pg.toHost"), "tertiary", toHost, { icon: "gear" })] }));
         }
         if (p.empty_note) out.push(U.al("accent", "", String(p.empty_note)));
-        out.push(appsSec, U.p(t("sb.how", { h: Number(p.interval) || 12 })));
+        out.push(U.p(t("sb.how", { h: Number(p.interval) || 12 })));
         out.push(U.btns([U.btn(t("sb.rotate"), "tertiary", () => change("rotate"), { md: true, icon: "arrow-rotate-right" }), U.btn(t("sb.off"), "dsoft", () => change("disable"), { md: true, icon: "trash-bin" })], { sep: true }));
       }
+      if (p.enabled) out.push(appsSec);
       view.replaceChildren(...out);
     };
     const load1 = async () => {
@@ -11456,7 +12615,7 @@
     let g = null, dead = false;
     const alive = () => !dead && d.el.isConnected;
     const view = el("div", { class: "kk-issue gs-host" });
-    const st = { inbound: kind || "", os: dev.platform, seq: 0 };
+    const st = { inbound: kind || "", os: dev.platform, addrMode: "auto", ruBypass: false, seq: 0 };
     const run = async () => {
       const seq = ++st.seq;
       if (!g) view.replaceChildren(U.skel(2)); else view.setAttribute("aria-busy", "true");
@@ -11465,6 +12624,8 @@
         const body = {};
         if (st.inbound) body.inbound = st.inbound;
         if (st.os) body.os = st.os;
+        if (st.addrMode && st.addrMode !== "auto") body.addr_mode = st.addrMode;
+        if (st.ruBypass) body.ru_bypass = true;
         const r = await API.devices.issue(dev.id, body);
         if (seq !== st.seq || !alive()) return;
         st.inbound = r.kind || st.inbound;
@@ -11473,8 +12634,11 @@
         if (!g) {
           const G = window.KaskadGive;
           g = G.mount({ viewer: "admin", lang: LANG, selectors: true, device: { name: dev.name },
+            addrMode: st.addrMode, ruBypass: st.ruBypass, endpoints: r.endpoints || null,
             onPlatform: (p) => { st.os = p; run(); },
             onProto: (k) => { st.inbound = k; run(); },
+            onAddrMode: (m) => { st.addrMode = m || "auto"; run(); },
+            onRuBypass: (on) => { st.ruBypass = !!on; run(); },
             onGrant: async (k) => { const ok = await act(() => API.devices.access(dev.id, { kind: k, on: true }), { busy: t("ib.applying"), reload: ["people", "inbounds", "overview"] }); if (ok && alive()) { st.inbound = k; run(); } },
             onEnable: (k) => { d.close(); goNav("inbounds", { open: k }); },
             drawQr: (item, i, q) => giveQr(arr(item.body)[i], q),   // q — поле кода ключа (KaskadQRSlides.FIT.quiet)
@@ -11487,6 +12651,8 @@
           if (u && u.page) API.page.get(u.id).then((p) => { if (g && p && p.enabled && p.url && alive()) g.page(String(p.url)); }).catch(() => {});
           d.setFoot([el("p", { class: "gs-foot" }, icon("lock", 14), el("span", { text: G.t(LANG, "footAdmin") })),
             U.btn(G.t(LANG, "close") || t("c.close"), "tertiary", () => d.close(), { md: true })]);
+        } else if (typeof g.update === "function") {
+          g.update({ addrMode: st.addrMode, ruBypass: st.ruBypass, endpoints: r.endpoints || null });
         }
         g.set(r, true);
       } catch (e) {
@@ -11653,6 +12819,7 @@
   // Kaskad скачивает её сейчас и, если включено, раз в сутки, меняя в пуле только её ключи). o.tab — "sub": открыть на ней.
   // Адрес подписки — секрет, как ключ: живёт только в поле и в теле запроса, стирается при закрытии и после добавления.
   function addExitDialog(o = {}) {
+    if (TELEGRAM) return toast(t("tg.exitWeb"), "", "info");
     let fileText = "";                                   // текст прочитанного файла: только здесь, на экран не выводится
     let checked = null;                                  // предпросмотр текущего текста
     const area = U.input({ tag: "textarea", mono: true, rows: 7, aria: t("ex.addLabel"), ph: t("ex.addPh"), sec: "stm.w.key" });
@@ -11688,7 +12855,7 @@
     let checking = false;                                // идёт предпросмотр: второй «Проверить» ничего не делает
     let adding = false;                                  // идёт добавление: окно ждёт итога, ключ — в поле
     let subAdding = false;                               // идёт добавление подписки: адрес — в поле
-    const d = openDialog({ icon: "key", size: "md", title: t("ex.addTitle"), sub: t("ex.addSub"),
+    const d = openDialog({ ape: "keys", icon: "key", size: "md", title: t("ex.addTitle"), sub: t("ex.addSub"),
       onClose: () => { wipe(); checked = null; window.removeEventListener("dragover", stopDrop); window.removeEventListener("drop", stopDrop); subWipe(); },
       blocks: [tabsBox, keyBox, subBox] });
     subEl = d.box.querySelector(".gx-sheet__sub");
@@ -12041,6 +13208,7 @@
   let exShown = "";                                       // часть «Выходов» на экране: уход из неё снимает её узлы
   function exPartOff(next) {
     if (exShown === next) return;
+    if (exShown === "partners" && PARTS.partners) PARTS.partners.leave();
     if (exShown === "keys" && exitsUx) { exitsUx.destroy(); exitsUx = null; }
     if (exShown === "groups" || exShown === "ru") { const pt = PARTS["exits-groups"]; if (pt && pt.leave) pt.leave(); }
     exShown = next;
@@ -12071,6 +13239,8 @@
     f.ver = ver; f.v++;
   }
   function defaultRouteCard() {
+    if (TELEGRAM) return blk(() => ({ cur: (R.exits.data && R.exits.data.defaultRoute) || (R.gw.data && R.gw.data.route), names: namesSig() }),
+      (v) => U.sec(t("ex.routeTitle"), t("tg.routeWeb"), [U.p(v.cur ? routeText(v.cur, true) : t("ex.routeUnknown"))], { icon: "split", find: "exits.route" }));
     const f = defRoute;
     let box = null;
     const redraw = () => { if (box) blkForce(box); };
@@ -12262,7 +13432,21 @@
   // поломка: известные состояния отказа и любое состояние, которого панель не знает
   const ndBad = (n) => n.halted || (n.state && ND_KNOWN.indexOf(n.state) < 0);
   function openNodeAdd(o) {
+    if (TELEGRAM) return toast(t("tg.webOnly"), "", "warning");
     loadPart("nodes").then((pt) => pt.open(o || {}), (e) => toast(t("err.pageLoadT"), (e && e.message) || "", "danger"));
+  }
+  // q18 + q41: открыть карточку установленной ноды (доступы 3X-UI и защита DOCKER-USER)
+  function openNodeCard(n) {
+    if (TELEGRAM) return toast(t("tg.webOnly"), "", "warning");
+    loadPart("nodes").then((pt) => {
+      if (pt && typeof pt.openNode === "function") pt.openNode(n.id, n.host);
+      else openNodeAdd({ node: n.id, host: n.host });
+    }, (e) => toast(t("err.pageLoadT"), (e && e.message) || "", "danger"));
+  }
+  function ndUdpChip() {
+    const c = U.chip(t("nd.udpLocked"), "success");
+    c.classList.add("kk-exip");
+    return c;
   }
   function ndLive(n) {
     const rows = exitRows(), mine = n.exits.map((e) => rows.find((r) => r.id === e.id) || null);
@@ -12308,7 +13492,7 @@
       // в режиме стрима адреса нет — ndShown)
       // (REV-RC-33721 N6: stream mode, no safe name — a title without a name, not «…ноду выхода «Нода выхода»?»)
       const named = ndNamed(n) && !SM() ? n.host : null, anon = SM() && !(ndNamed(n) && hitSafe(ndNamed(n)));
-      const d = openDialog({ stack: true, alert: true, icon: "trash-bin", tone: "danger", title: anon ? t("nd.delTitle0") : t("nd.delTitle", { name: ndShown(n) }), sub: named, onClose: () => fin(null) });
+      const d = openDialog({ ape: "nodes", stack: true, alert: true, icon: "trash-bin", tone: "danger", title: anon ? t("nd.delTitle0") : t("nd.delTitle", { name: ndShown(n) }), sub: named, onClose: () => fin(null) });
       const body = () => d.body.replaceChildren(...[U.radio(ways.map((w) => ({ title: w.title, desc: w.desc, on: how === w.id, pick: () => { how = w.id; body(); } })), { aria: t("nd.delHow") }),
         pinned.length && how !== "keep" ? U.al("warning", t("nd.delPinned", { list: pinned.join("; ") }), "") : null].filter(Boolean));
       body();
@@ -12375,11 +13559,53 @@
   }
   // U2 «Добавить выход»: продукт ноды и её адрес — из ответа ноды (caps); адрес, где выход этого продукта уже есть, —
   // недоступен. Отказ продукта — его причиной нашими словами (сервер: flow.text по what/field/reason), код рядом
+  const ndCanProbe = (n) => n.managed && n.addr4 && !n.running && !ndDeleting(n) && !["failed", "refused"].includes(n.state);
+  function ndIpTerms() {
+    return el("a", { class: "gx-link", href: "https://iwtsy.com/legal", target: "_blank", rel: "noopener noreferrer", text: t("nd.iwTerms") + " ↗" });
+  }
+  function ndIpReport(result, live) {
+    const r = result || {}, date = fmtDay;
+    const labels = { ok: "nd.iwGood", lossy: "nd.iwLoss", trouble: "nd.iwLow", mostly_down: "nd.iwFew",
+      banned: "nd.iwBad", closed: "nd.iwClosed", unknown: "nd.iwUnknown", busy: "nd.iwBusy" };
+    const measured = Number.isInteger(r.total) && r.total > 0;
+    const rows = [];
+    if (measured) rows.push({ k: t(r.cached ? "nd.iwAvg" : "nd.iwAnswers"), v: t("nd.iwCount", { ok: r.ok, total: r.total, pct: r.pct }) });
+    if (r.regions) rows.push({ k: t("nd.iwRegions"), v: String(r.regions) });
+    if (r.ts) rows.push({ k: t("nd.iwRequested"), v: date(r.ts) });
+    if (r.previous) rows.push({ k: t("nd.iwPrev"), v: r.previous.pct + "% · " + date(r.previous.ts) });
+    if (live !== undefined) rows.push({ k: t("nd.iwLive"), v: live && live.total ? t("nd.iwHealth", { alive: live.alive, total: live.total, bad: live.bad }) : t("nd.iwNoLive") });
+    const down = live && live.total > 0 && live.bad === live.total;
+    const advice = r.cached ? "nd.iwCached" : !measured || r.verdict === "unknown" ? "nd.iwRetry" :
+      r.verdict === "closed" ? "nd.iwFirewall" : live && live.alive > 0 ? "nd.iwKeep" :
+      r.verdict === "ok" ? (down ? "nd.iwProtocol" : "nd.iwLimit") :
+      r.verdict === "banned" && r.repeated && down ? "nd.iwReplace" : "nd.iwRepeat";
+    const title = t(Object.prototype.hasOwnProperty.call(labels, r.verdict) ? labels[r.verdict] : "nd.iwUnavailable");
+    return el("div", { class: "kk-stack" }, U.al(r.cached ? "plain" : r.verdict === "ok" ? "success" : "warning", title, t(advice)),
+      rows.length ? U.kv(rows) : null);
+  }
+  function ndIpCheck(n) {
+    const d = openDialog({ ape: false, stack: true, title: t("nd.iwCheck"), sub: ndShown(n), icon: "globe", size: "md" });
+    const close = U.btn(t("c.close"), "tertiary", () => d.close(), { md: true });
+    const area = el("div", { "aria-live": "polite" });
+    d.body.replaceChildren(U.p(t("nd.iwInfo", { port: n.port })), ndIpTerms(), area);
+    const run = async () => {
+      d.setFoot([close]);
+      area.replaceChildren(U.p(t("nd.iwRunning")));
+      try {
+        const doc = await API.nodes.ipCheck(n.id);
+        if (d.box.isConnected) area.replaceChildren(ndIpReport(doc.result, doc.live));
+      } catch (e) {
+        if (d.box.isConnected) area.replaceChildren(ndErr(e));
+      }
+      if (d.box.isConnected) d.setFoot([close, U.btn(t("nd.iwAgain"), "primary", run, { md: true })]);
+    };
+    d.setFoot([close, U.btn(t("nd.iwAgree"), "primary", run, { md: true })]);
+  }
   const ndCanAdd = (n) => n.managed && ["ready", "leg_down"].indexOf(n.state) >= 0 && !n.running && n.products.some((p) => p.id === "goamnezia" || p.id === "govless");
   const ndErr = (e) => U.al("danger", (e && e.message) || t("err.unknown"), "", { code: e && /^E_[A-Z0-9_]+$/.test(String(e.code || "")) ? e.code : "" });
   async function ndExitAdd(n) {
     // Н-115 (круг 15): под заголовком — название ноды и адрес (в режиме стрима — без адреса, ndShown), как в «Удалить ноду»
-    const d = openDialog({ title: t("nd.exitAddTitle"), sub: SM() ? ndShown(n) : [ndNamed(n), n.host].filter(Boolean).join(" · "), icon: "plus", size: "md", blocks: [U.p(t("nd.exitAsking"))] });
+    const d = openDialog({ ape: "nodes", title: t("nd.exitAddTitle"), sub: SM() ? ndShown(n) : [ndNamed(n), n.host].filter(Boolean).join(" · "), icon: "plus", size: "md", blocks: [U.p(t("nd.exitAsking"))] });
     const closeBtn = () => [U.btn(t("c.close"), "primary", () => d.close(), { md: true })];
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true })]);
     let caps = null;
@@ -12473,7 +13699,7 @@
       if (!(e && e.status === 409 && /^E_[A-Z0-9_]+$/.test(String(e.code || "")))) throw e;
       return new Promise((resolve, reject) => {
         let done = false;
-        const d = openDialog({ stack: true, alert: true, icon: "triangle-exclamation", tone: "warning", title: t("nd.exitLocalTitle"), onClose: () => { if (!done) { done = true; reject(e); } },
+        const d = openDialog({ ape: "nodes", stack: true, alert: true, icon: "triangle-exclamation", tone: "warning", title: t("nd.exitLocalTitle"), onClose: () => { if (!done) { done = true; reject(e); } },
           blocks: [ndErr(e), U.p(t("nd.exitLocalText"))] });
         d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }),
           U.btn(t("nd.exitLocalGo"), "danger", () => {
@@ -12534,7 +13760,7 @@
       Promise.resolve(loadAll(["nodes", "exits"])).then(() => ndFocusBack(n.id));
     };
     inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); save(); } });
-    d = openDialog({ icon: "layers", size: "sm", title: t("nd.tagsTitle"), blocks: [U.field(t("nd.tagsL"), inp, { hint: t("nd.tagsHint") }), err] });
+    d = openDialog({ ape: "nodes", icon: "layers", size: "sm", title: t("nd.tagsTitle"), blocks: [U.field(t("nd.tagsL"), inp, { hint: t("nd.tagsHint") }), err] });
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), U.btn(t("c.save"), "primary", save, { md: true })]);
     setTimeout(() => { inp.focus(); inp.select(); }, 0);
     return d;
@@ -12545,7 +13771,7 @@
     let r = null;
     try { r = await API.nodes.access(n.id); } catch (e) { showError(e); return; } finally { loadAll(["nodes"]); }
     if (!r.shown) { toast(t(r.lost ? "nd.accessLost" : "nd.accessGone"), "", "warning"); return; }
-    const d = openDialog({ title: t("nd.accessTitle"), size: "md", blocks: [U.p(t("nd.accessOnce"))].concat(arr(r.lines).map((x) => U.code(String(x), { sec: "stm.w.pass" }))) });
+    const d = openDialog({ ape: "nodes", title: t("nd.accessTitle"), size: "md", blocks: [U.p(t("nd.accessOnce"))].concat(arr(r.lines).map((x) => U.code(String(x), { sec: "stm.w.pass" }))) });
     d.setFoot([U.btn(t("c.close"), "primary", () => d.close(), { md: true })]);
   }
   // слово сервера (state_text «состояние: причина») — до двоеточия в строке, целиком — в плашке поломки
@@ -12575,9 +13801,19 @@
   // review 3.3.7.23 (c): the codes whose words say what to do — no raw code line under them; the same list as codeOf of
   // the add window (pages/nodes.js) and the wizard's row (setup.js nodeUxRow) — tests/test_33723_nits.py holds them equal
   const ndCodeShown = (c) => (c && ["E_USAGE", "E_NODE_PRESENT", "E_PRODUCT_PRESENT"].indexOf(String(c)) < 0 ? String(c) : "");
+  const ND_COMPAT_HEALED = new Set();
+  async function ndHealCompat(n) {
+    const res = await act(() => API.nodes.healCompat(n.id), { busy: t("nd.fixingAuto"), reload: ["nodes", "exits"] });
+    if (!res) return;
+    ND_COMPAT_HEALED.add(n.id);
+    toast(t("nd.fixedAuto"), "", "success");
+    scheduleRefresh();
+  }
   // раскрытие: поломка одной плашкой, выходы ноды, что осталось на ноде, кнопки
   function ndSub(n) {
     const lv = ndLive(n), out = [], bad = ndBad(n);
+    const healedNow = n.compatHealed || ND_COMPAT_HEALED.has(n.id);
+    const hasConflict = !healedNow && arr(n.warningTexts).length > 0;
     if (bad) {
       const one = n.state === "refused" ? U.btn(t("nd.del"), "dsoft", () => ndDel(n)) : U.btn(t("nd.retry"), "tertiary", () => ndRetry(n));
       // слово состояния — в строке; здесь — причина (Н-76: «отказ, на ноде ничего не менялось» дважды)
@@ -12586,6 +13822,7 @@
     if (!bad && (n.state === "purging" || ND_PURGE.has(n.id))) out.push(U.p(t("nd.purgingD")));   // Н-77
     // Н-64: выходы работают, а управлять нодой Kaskad не может (вход не пустил, ключ сервера сменился) — плашкой
     if (!bad && n.reachText) out.push(U.al("warning", t("nd.reach"), n.reachText, { code: n.reach }));
+    if (!bad && hasConflict) out.push(U.al("warning", t("nd.conflictTitle"), n.warningTexts.join(" "), { btns: [U.btn(t("nd.fixAuto"), "primary", () => ndHealCompat(n), { md: true, icon: "shield-check" })] }));
     if (n.exits.length) {
       out.push(U.list(n.exits.map((e, i) => {
         const r = lv.rows[i], st = r ? exRowSt(r) : null;
@@ -12602,6 +13839,8 @@
     // окно ноды из метки шапки показывало «Добавить выход» и «Удалить ноду» у ноды, которая удаляется)
     const busy = n.running || (ndDeleting(n) && !bad);                  // REV N5: как меню «⋯» дерева
     const btns = [n.access === "pending" ? U.btn(t("nd.access"), "tertiary", () => ndAccess(n), { md: true }) : null,
+      !busy && n.state !== "refused" && (n.managed || n.hasXuiAccess) ? U.btn(t("nd.accessLock"), "tertiary", () => openNodeCard(n), { md: true }) : null,
+      ndCanProbe(n) ? U.btn(t("nd.iwCheck"), "tertiary", () => ndIpCheck(n), { md: true }) : null,
       ndCanAdd(n) && !busy ? U.btn(t("nd.exitAdd"), "tertiary", () => ndExitAdd(n), { md: true }) : null,
       ndLabelable(n) ? U.btn(t("nd.rename"), "tertiary", () => ndRename(n), { md: true }) : null,
       ndLabelable(n) ? U.btn(t("nd.tags"), "tertiary", () => ndTags(n), { md: true }) : null,
@@ -12622,13 +13861,18 @@
     }, { icon: open ? "chevron-down" : "chevron-right", tip: t("nd.more"), aria: t("nd.moreOf", { host: n.host }) });
     tog.setAttribute("aria-expanded", String(open));
     const prods = n.products.map((p) => [ndTitle(p.id), p.version].filter(Boolean).join(" ")).join(" · ");
+    const healedNow = n.compatHealed || ND_COMPAT_HEALED.has(n.id);
+    const hasConflict = !healedNow && arr(n.warningTexts).length > 0;
     const row = el("div", { class: "ux-ei__item" + (n.state === "refused" ? " is-dim" : "") }, tog,
       el("div", { class: "ux-ei__b" },
         // NODE-W5: название ноды — первым, адрес — за ним (без названия — адрес, как было)
         el("div", { class: "ux-ei__t" }, ndNamed(n) ? el("b", { text: ndNamed(n) }) : null, ndNamed(n) ? txt(" · ") : null,
           el(ndNamed(n) ? "span" : "b", { class: "gx-mono", text: n.host }), txt(" · "),
-          el("span", { class: "ux-st ux-st--" + s.tone }, el("span", { text: s.text }))),
+          el("span", { class: "ux-st ux-st--" + s.tone }, el("span", { text: s.text })),
+          n.dockerUserLock ? txt(" ") : null, n.dockerUserLock ? ndUdpChip() : null,
+          healedNow && !hasConflict ? txt(" ") : null, healedNow && !hasConflict ? U.chip(t("nd.compatActive"), "success") : null),
         prods ? el("div", { class: "ux-ei__m", text: prods }) : null),
+      hasConflict ? U.btn(t("nd.fixAuto"), "primary", () => ndHealCompat(n), { md: true, icon: "shield-check" }) : null,
       lv.all ? el("span", { class: "gx-small", text: t("nd.liveOf", { a: fmtInt(lv.live), n: fmtInt(lv.all) }) }) : null);
     return el("div", { class: "kk-stack", "data-hold-row": "node:" + n.id }, row, sub);
   }
@@ -12646,7 +13890,7 @@
   }
   function nodeSheet(n) {
     ndHdrAckId(n.id);
-    openBottom({ title: ndShown(n), sub: [ndState(n, ndLive(n)).text, ndTagsShown(n).join(", ")].filter(Boolean).join(" · "), blocks: ndSub(n) });
+    openBottom({ ape: "nodes", title: ndShown(n), sub: [ndState(n, ndLive(n)).text, ndTagsShown(n).join(", ")].filter(Boolean).join(" · "), blocks: ndSub(n) });
   }
   // ── NODE-HDR (владелец 12.11: «добавить в шапку уведомление о процессе установки ноды, чтобы было видно там процесс») ──
   // Метка в шапке любого раздела — форма метки связи (kk-conn: gx-chip 28 px; на телефоне — в строке состояния под
@@ -13008,12 +14252,13 @@
     if (isPhone()) { nodeSheet(n); return; }
     if (!R.exits.loaded) loadQuiet("exits");                // выходы ноды — их состояние из ресурса exits
     const cur = () => (nodesData() ? nodesData().nodes.find((x) => x.id === n.id) || null : null);
-    const d = openDialog({ icon: "server", size: "md", title: ndShown(n), sub: ndNamed(n) && !SM() ? n.host : null,
+    const d = openDialog({ ape: "nodes", lead: countryBadge(n.id), size: "md", title: ndShown(n), sub: ndNamed(n) && !SM() ? n.host : null,
       blocks: [blk(() => ({ n: cur(), ex: R.exits.loaded && R.exits.data ? R.exits.data.rows.map((r) => [r.id, r.usable, r.name, r.state]) : [], sm: SM(), hd: [...ND_DELETING], hx: [...ND_XADD.keys()] }),
         (v) => (v.n ? [U.p(ndState(v.n, ndLive(v.n)).text)].concat(ndSub(v.n)) : [U.p(t("nh.goneText"))]))] });
     d.setFoot([U.btn(t("c.close"), "primary", () => d.close(), { md: true })]);
   }
   function exitsInputCard() {
+    if (TELEGRAM) return el("div", { class: "gx-hint", text: t("tg.exitWeb") });
     if (!window.KaskadUX) return exitSubsCard();
     if (exitsUx) exitsUx.destroy();
     // others — ключи выходов карточками ниже: есть хоть один — «Что такое подписка» свёрнут в ссылку (R-333 З5)
@@ -13068,13 +14313,11 @@
         // этап 1: группа и состояние по политике (ухудшен, в запасе, снят) — подробности в детали выхода
         r.hasPolicy && r.group ? U.chip(groupName(r.group), "default", { icon: "pool", tip: t("ex.groupTip") }) : null,
         !off && r.hasPolicy && PST_KEY[r.pstate] ? U.chip(t(PST_KEY[r.pstate]), r.pstate === "off" ? "danger" : "warning") : null].filter(Boolean),
-      rows: exitOwn(r.id) ? [{ k: t("ex.forGw"), v: r.enabled ? t("ex.forGwOn") : t("ex.forGwOff") }, since, third] : [],
+      rows: exitOwn(r.id) ? [{ k: t("ex.forGw"), v: r.enabled ? t("ex.forGwOn") : t("ex.forGwOff") }, since, third].concat(bare ? [] : [{ k: t("ex.xt.latency"), v: exLatency(r), live: true }]) : [],
       alert: r.problem ? { k: "danger", text: r.problem } : r.samePeer ? { k: "warning", text: t(isXrayExit(r) && (r.proto || "vless") === "vless" ? "ex.samePeerVless" : "ex.samePeer", { name: exitNameOf(r.samePeer), how: t(EXIT_TWICE[r.sameHow] || "ex.twice.text") }) } : off ? null : r.state === "nodata" ? { k: "default", text: starting ? t("ex.startingText") : t("ex.nodataText") } : (r.state === "dead" ? { k: "danger", text: exitDeadText(r) }
         : (r.state === "alive" && r.fails > 0 && known(r.silent) ? { k: "warning", text: exitSilentText(r) }
         : (r.state === "unknown" ? { k: "default", text: exitGwOff(r.state) ? t("ex.gwOffText") : r.detail && (r.detailCode ? r.detailCode !== "detail.not_checked" : r.detail !== t("ex.unknown")) ? r.detail : t("ex.unknownText") }
-        // ping через VLESS-выход не ходит (xray не передаёт ICMP) — сказать там, где человек его ищет, внизу плитки, чтобы
-        // строки плиток ряда стояли ровно (T-M6-qs330c №3)
-        : (isXrayExit(r) && exitOwn(r.id) ? { k: "default", text: t("ex.vlessPing") } : null)))),
+        : null))),
       // одна строка действий во всех плитках (HANDOFF v2 §12): «Выключить» — второстепенной слева, справа значки —
       // карандаш «Переименовать» и корзина «Удалить» (подтверждение на месте). У повтора ключа настроек нет — только корзина
       btns: bare ? [] : exitOwn(r.id) ? [exitToggleAct(r), U.btn(t("ex.details"), "ghost", () => openExitDetail(r.id), { aria: t("ex.detailsName", { name: r.name }) })] : [],
@@ -13111,7 +14354,7 @@
   function openDefaultRoute() {
     const cur = (R.exits.data && R.exits.data.defaultRoute) || (R.gw.data && R.gw.data.route) || (R.people.data && R.people.data.defaultRoute) || null;
     const route = routePicker(cur, { inherit: false, label: t("ex.routeVia") });
-    const d = openDialog({ size: "md", icon: "split", title: t("ex.routeTitle"), sub: t("ex.routeText"), blocks: [cur ? null : U.p(t("ex.routeUnknown")), route.node] });
+    const d = openDialog({ ape: "default", size: "md", icon: "split", title: t("ex.routeTitle"), sub: t("ex.routeText"), blocks: [cur ? null : U.p(t("ex.routeUnknown")), route.node] });
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), U.btn(t("c.apply"), "primary", async () => {
       const rt = route.get();
       if (!(await confirmRoute("", cur ? { via: cur.via, fail: cur.fail, from: "default" } : null, rt, null, "default"))) return;
@@ -13138,7 +14381,9 @@
       if (v.poolErr && part === "list") out.push(K.mlist([K.mrow({ lead: { icon: "circle-exclamation", tone: "danger" }, title: t("ex.poolError"), sub: v.poolErr, subTone: "danger" })]));
       if (v.offline && part !== "keys") out.push(K.mlist([K.mrow({ lead: { icon: "circle-exclamation", tone: "danger" }, title: t("ex.offlineTitle"), sub: v.offline, subTone: "danger" })]));
       if (part === "default") {
-        out.push(findAt("exits.route", K.msec(t("ex.routeTitle"), K.mlist([K.mrow({ lead: { icon: v.cur ? routeIcon(v.cur) : "split" }, title: v.cur ? routeText(v.cur, true) : t("ex.routeUnknown"), sub: t("m.routeDefaultS"), aria: t("ex.routeTitle"), onClick: openDefaultRoute })]))));
+        const row = K.mrow({ lead: { icon: v.cur ? routeIcon(v.cur) : "split" }, title: v.cur ? routeText(v.cur, true) : t("ex.routeUnknown"),
+          sub: TELEGRAM ? "" : t("m.routeDefaultS"), aria: t("ex.routeTitle"), onClick: TELEGRAM ? null : openDefaultRoute });
+        out.push(findAt("exits.route", K.msec(t("ex.routeTitle"), [K.mlist([row]), TELEGRAM ? el("p", { class: "gx-hint", text: t("tg.routeWeb") }) : null])));
         return out;
       }
       if (part === "keys") {
@@ -13146,7 +14391,8 @@
         if (v.nodes && v.nodes.v6no) out.push(U.al("warning", t("nd.k6T"), t("nd.k6B"), { role: "status" }));
         const add = (glyph, title, on) => K.mrow({ cls: "gx-mrow--nav", lead: { glyph }, title, chev: false, onClick: on });
         // нода выхода — первой строкой (владелец 12.11)
-        out.push(K.mlist([nodesData() ? add("server", t("nd.add"), () => openNodeAdd()) : null, add("plus", t("ex.add"), () => addExitDialog()),
+        if (TELEGRAM) out.push(el("div", { class: "gx-hint", text: t("tg.exitWeb") }));
+        else out.push(K.mlist([nodesData() ? add("server", t("nd.add"), () => openNodeAdd()) : null, add("plus", t("ex.add"), () => addExitDialog()),
           add("link", t("xs.addSub"), () => addExitDialog({ tab: "sub" }))].filter(Boolean)));
       }
       // российские выходы — в своей части: строка-ссылка под списком (и под пустым списком)
@@ -13168,7 +14414,7 @@
         const exM = (r, before) => {
           const w = exitWord(r), kind = exitKindText(r);
           const sub = el("span", { class: "kk-exm2" }, kind ? el("span", { class: "kk-exm2__k", text: kind }) : null, exAddrNode(r, "kk-exm2__a"), exIpChip(r));
-          return K.mrow({ cls: "kk-exm", lead: { icon: "globe", tone: r.enabled ? w.tone : "" }, title: exNameOf(r), subNode: sub, end: K.mst(w.text, w.tone), key: "exit:" + r.id,
+          return K.mrow({ cls: "kk-exm", lead: countryBadge(r.node?.id || r.id), title: exNameOf(r), subNode: sub, end: K.mst(w.text, w.tone), key: "exit:" + r.id,
             aria: [exNameOf(r), kind, SM() ? "" : r.addr || r.host || "", exIpWord(r)].filter(Boolean).join(", "),
             onClick: () => { if (before) before(); P.exits.fromList = true; goNav("exits", { focus: r.id }); } });
         };
@@ -13190,11 +14436,12 @@
             ...(pl.length ? pl.map((x, i) => el("span", { text: (i ? "· " : "") + x })) : [txt(tn("nd.nExits", xs.length))])),
             ...tags.slice(0, 2).map((x) => { const c = U.chip(x, "", { nodot: true, tip: x }); c.classList.add("kk-exip"); return c; }),
             tags.length > 2 ? el("span", { class: "gx-xt__more", text: "+" + (tags.length - 2), title: tags.slice(2).join(", ") }) : null);
-          mrows.push(K.mrow({ cls: "kk-exm", lead: { icon: "server", tone }, title: name, subNode: sub, end: K.mst(st.w, tone), key: "node:" + nd.id,
+          mrows.push(K.mrow({ cls: "kk-exm", lead: countryBadge(nd.id), title: name, subNode: sub, end: K.mst(st.w, tone), key: "node:" + nd.id,
             aria: [name, tags.join(", "), st.full, prods].filter(Boolean).join(", "), onClick: () => {
               let b = null;
               const go = (fn) => () => { b.close(null); fn(n); };
-              const del = n && !n.running ? U.btns([ndCanAdd(n) ? U.btn(t("nd.exitAdd"), "tertiary", go(ndExitAdd), { md: true }) : null,
+              const del = n && !n.running ? U.btns([ndCanProbe(n) ? U.btn(t("nd.iwCheck"), "tertiary", go(ndIpCheck), { md: true }) : null,
+                ndCanAdd(n) ? U.btn(t("nd.exitAdd"), "tertiary", go(ndExitAdd), { md: true }) : null,
                 ndLabelable(n) ? U.btn(t("nd.rename"), "tertiary", go(ndRename), { md: true }) : null,
                 ndLabelable(n) ? U.btn(t("nd.tags"), "tertiary", go(ndTags), { md: true }) : null,
                 U.btn(t("nd.retry"), "tertiary", go(ndRetry), { md: true }),
@@ -13207,14 +14454,14 @@
         const held = exHeldShown(v.rows);
         held.forEach((n) => {
           const st = exHeldSt(n), tone = st.dot === "bad" ? "danger" : "", name = ndShown(n);
-          mrows.push(K.mrow({ cls: "kk-exm", lead: { icon: "server", tone }, title: name, sub: st.full, subTone: tone, end: K.mst(st.w, tone), key: "node:" + n.id,
+          mrows.push(K.mrow({ cls: "kk-exm", lead: countryBadge(n.id), title: name, sub: st.full, subTone: tone, end: K.mst(st.w, tone), key: "node:" + n.id,
             aria: [name, ndTagsShown(n).join(", "), st.full].filter(Boolean).join(", "), onClick: () => ndHdrOpen({ id: n.id, n, st: ndOp(n) || (ndBad(n) ? "bad" : "") }) }));
         });
         const found = !!v.q || !!exTagNow(v.rows);
         out.push(K.msec(t("m.exitsN", { n: rows.length }), K.mlist(mrows), { tour: "exits" }), rows.length || held.length ? null : U.empty("magnifier", t(found ? "ex.xt.nothingQ" : "ex.xt.nothing"), t(found ? "ex.xt.nothingQText" : "ex.xt.nothingText")), ruRow);
       }
       const nd = part === "keys" ? nodesData() : null;
-      if (nd && nd.nodes.length) out.push(K.msec(t("nd.title"), K.mlist(nd.nodes.map((n) => K.mrow({ lead: { icon: "server", tone: ndBad(n) ? "danger" : "" }, title: ndShown(n), sub: n.text,
+      if (nd && nd.nodes.length) out.push(K.msec(t("nd.title"), K.mlist(nd.nodes.map((n) => K.mrow({ lead: countryBadge(n.id), title: ndShown(n), sub: n.text,
         subTone: ndBad(n) ? "danger" : "", key: "node:" + n.id, aria: ndShown(n), onClick: () => nodeSheet(n) })))));
       if (part === "keys" && v.subs.length) out.push(K.msec(t("m.subsN", { n: v.subs.length }), K.mlist(v.subs.map((x) => {
         const tone = x.stale ? (x.error ? "danger" : "warning") : "";
@@ -13230,12 +14477,13 @@
     return blk(() => ({ st: resState("exits"), err: resError("exits"), r: exitRows().find((x) => x.id === id) || null, starting: collectorStarting(), names: namesSig() }), (v) => {
       const K = window.Kit;
       const nav = K.mnav({ back: t("nav.exits"), onBack: exitDetailBack });
+      nav.querySelector(".gx-mnav__end").append(apeButton("exitlist", true));
       if (v.st === "loading") return [nav, U.skel(3)];
       if (v.st === "error") return [nav, U.state("error", v.err, () => loadAll(["exits"]))];
       const r = v.r;
       if (!r) return [nav, U.empty("globe", t("m.exitGone"), "")];
       const w = exitWord(r);
-      return [nav, K.mhero({ lead: { icon: "globe", tone: r.enabled ? w.tone : "off" }, name: r.name, sub: [K.mst(w.text, w.tone), exitSub(r) ? el("span", { class: "gx-mono", text: exitSub(r) }) : null] }),
+      return [nav, K.mhero({ lead: countryBadge(r.node?.id || r.id), name: r.name, sub: [K.mst(w.text, w.tone), exitSub(r) ? el("span", { class: "gx-mono", text: exitSub(r) }) : null] }),
         el("div", { class: "kk-mdet" }, U.cards([exitItem(r, v.starting)]))];
     }, { cls: "kk-stack" });
   }
@@ -13364,10 +14612,16 @@
   // тип строки «Все выходы»: вид ключа и «· подписка» (выходы ноды — внутри строки ноды, без хвоста)
   const exTypeText = (r) => exitKindText(r) + (exitKindText(r) && r.source ? " · " + t("ex.xt.sub") : "");
   // значения столбцов строки (и раскрытия, когда столбец свёрнут): тип, отклик, группа, трафик за сутки
+  function exLatency(r, labelled = false) {
+    if (!r.enabled || r.state !== "alive") return DASH;
+    const ms = (v) => !known(v) ? DASH : labelled ? t("ex.xt.ms", { n: Math.round(v) }) : String(Math.round(v));
+    if (labelled) return t("ex.xt.cRtt") + " · TCP " + ms(r.tcpMs) + " · HTTP " + ms(r.httpMs);
+    return [ms(r.tcpMs), ms(r.httpMs)].join(" / ");
+  }
   function exXVals(r, a) {
     const type = exTypeText(r);
     const vol = a ? a.rx + a.tx : 0;
-    return { type, rtt: r.state === "alive" && r.enabled && known(r.rttMs) ? t("ex.xt.ms", { n: fmtInt(Math.round(r.rttMs)) }) : DASH,
+    return { type, rtt: exLatency(r),
       grp: r.hasPolicy && r.group ? groupName(r.group) : "", act: exitOwn(r.id) && a && vol > 0 ? fmtBytes(vol) : DASH };
   }
   // 3.3.7.16 (доска «Группы и выходы» r1, решения координатора 1–4): столбцы «Адрес» (моноширинным, без адреса в имени:
@@ -13394,7 +14648,7 @@
   function exitXRow(r, a, ops) {
     const st = ND_XDEL_IDS.has(r.id) ? { w: t("nd.purgingW"), dot: "", k: "other" } : exRowSt(r), own = exitOwn(r.id), type = exTypeText(r);
     const grp = r.hasPolicy && r.group ? groupName(r.group) : "", vol = a ? a.rx + a.tx : 0, name = exNameOf(r);
-    const rtt = r.state === "alive" && r.enabled && known(r.rttMs) ? t("ex.xt.ms", { n: fmtInt(Math.round(r.rttMs)) }) : DASH;
+    const rtt = exLatency(r);
     // «Крупно»: под именем — только трафик за сутки (адрес — своим столбцом)
     const second = own ? (a ? (vol > 0 ? fmtBytes(vol) : t("ex.act.zero")) : DASH) : "";
     // STILL (3.3.7.25): the volume of the day, the line, the reply time and the aria-label of the row change with the
@@ -13403,10 +14657,10 @@
     const sub2 = el("span", { class: "kk-exa2" }, exAddrNode(r, "kk-exa__t"), exIpChip(r));
     // NODE-W5: выход ноды — узел её дерева (ops.tree: mid | end — последний, угол скруглён); найденное поиском — подсветкой
     const tr = ops.tree ? el("i", { class: "gx-xt__tr gx-xt__tr--d" + (ops.tree === "end" ? " gx-xt__tr--end" : ""), "aria-hidden": "true" }) : null;
-    const x = el("button", { type: "button", class: "gx-xt__x" }, tr, icon("chevron-down", 14, "gx-xt__chev"), el("span", { class: "gx-xt__dev" }, icon("globe", 14)),
+    const x = el("button", { type: "button", class: "gx-xt__x" }, tr, icon("chevron-down", 14, "gx-xt__chev"), countryBadge(r.node?.id || r.id),
       el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n", title: [r.name, type].filter(Boolean).join(" · ") }, ...hitText(name, ops.q || ""))), lg, sub2),
       own ? exSpark(r, a, "gx-spark--row kk-nlg kk-nmd", true) : null);
-    const aria = [name, st.w, type, r.addr && !SM() ? r.addr : "", exIpWord(r), own && a ? t("pp.act.day", { v: fmtBytes(vol) }) : ""].filter(Boolean).join(", ");
+    const aria = [name, st.w, type, r.addr && !SM() ? r.addr : "", exIpWord(r), exLatency(r, true), own && a ? t("pp.act.day", { v: fmtBytes(vol) }) : ""].filter(Boolean).join(", ");
     const cell = (cls, text, tip, ck, live) => el("span", { class: "gx-xt__c " + cls, title: tip || null, "data-ck": ck || null }, (live ? liveT : (x) => x)(el("span", { class: "gx-xt__t" + (text === DASH ? " gx-xt__mut" : ""), text })));
     const row = el("div", { class: "gx-xt__r" + (r.enabled && own ? "" : " is-off"), "data-eid": r.id, tabindex: "-1", role: "group", "aria-label": aria },
       // HUNT-user U-16: two unnamed exits of one kind («AmneziaWG 2.0») — the address tells their switches apart
@@ -13417,9 +14671,10 @@
       el("span", { class: "gx-xt__c kk-exst" + (st.dot ? " kk-exst--" + st.dot : ""), title: st.w }, el("span", { class: "gx-dot", "aria-hidden": "true" }), el("span", { class: "gx-xt__t", text: st.w })),
       cell("kk-nrow kk-xwt", type || DASH, type, "type"),
       cell("kk-nrow kk-xwg", grp || DASH, grp, "grp"),
-      cell("kk-nlg kk-nrow kk-xwr", rtt, null, "rtt", true),
+      cell("kk-nlg kk-nrow kk-xwr", rtt, t("ex.xt.latencyTip") + (isXrayExit(r) && (r.proto || "vless") === "vless" ? " " + t("ex.vlessPing") : ""), "rtt", true),
       own ? el("span", { class: "gx-xt__c kk-act kk-nlg kk-nrow kk-xwa", "data-ck": "act" }, exSpark(r, a, ""), liveT(el("span", { class: "kk-act__v", text: a && vol > 0 ? fmtBytes(vol) : DASH }))) : cell("kk-nlg kk-nrow kk-xwa", DASH, null, "act"),
       el("span", { class: "gx-xt__acts" }, U.menu(exMenu(r, ops), { label: t("c.moreOf", { title: r.name }), aria: t("c.moreOf", { title: r.name }), cls: "ga-btn--xs" })));
+    if (r.source) row.querySelector(".kk-xwt > .gx-xt__t").dataset.compact = exitKindText(r) || DASH;
     row._liveA = ["aria-label"];
     return row;
   }
@@ -13480,8 +14735,9 @@
     const type = t("nd.ofNode"), tip = [prods, held ? "" : tn("nd.nExits", xs.length)].filter(Boolean).join(" · "), name = ndShown(nd);
     // линия дерева от значка ноды к её выходам — видна, пока нода раскрыта (xt.css .gx-xt__tr--u)
     const x = el("button", { type: "button", class: "gx-xt__x" }, xs.length ? el("i", { class: "gx-xt__tr gx-xt__tr--u", "aria-hidden": "true" }) : null,
-      icon("chevron-down", 14, "gx-xt__chev"), el("span", { class: "gx-xt__dev" }, icon("server", 14)),
+      icon("chevron-down", 14, "gx-xt__chev"), countryBadge(nd.id),
       el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n", title: SM() ? (named && hitSafe(named) ? named : null) : [named, host].filter(Boolean).join(" · ") }, ...hitText(name, q || "")),
+        n && n.dockerUserLock ? ndUdpChip() : null,
         ndTagSlots(tags)),
         el("span", { class: "kk-actl kk-lg" }, el("span", { class: "kk-actl__t", text: prods || DASH, title: prods || null })),
         el("span", { class: "kk-exa2" }, exAddrNode(addr, "kk-exa__t"))));
@@ -13489,7 +14745,9 @@
     const going = n && (n.running || ((held || ndDeleting(n)) && exHeldSt(n).dot !== "bad"));
     // «⋯»: «Переименовать» и «Теги» (NODE-W5; кроме ноды, которую удаляют), затем действия ноды (U2)
     const lab = ndLabelable(n) ? [{ label: t("nd.rename"), icon: "pencil", on: () => ndRename(n) }, { label: t("nd.tags"), icon: "layers", on: () => ndTags(n) }] : [];
-    const own = n && !going ? [ndCanAdd(n) ? { label: t("nd.exitAdd"), icon: "plus", on: () => ndExitAdd(n) } : null,
+    const own = n && !going ? [(n.managed || n.hasXuiAccess) && n.state !== "refused" ? { label: t("nd.accessLock"), icon: "shield", on: () => openNodeCard(n) } : null,
+      ndCanProbe(n) ? { label: t("nd.iwCheck"), icon: "globe", on: () => ndIpCheck(n) } : null,
+      ndCanAdd(n) ? { label: t("nd.exitAdd"), icon: "plus", on: () => ndExitAdd(n) } : null,
       n.state !== "refused" ? { label: t("nd.retry"), icon: "arrow-rotate-right", on: () => ndRetry(n) } : null,
       { label: t("nd.del"), icon: "trash-bin", danger: true, on: () => ndDel(n) }].filter(Boolean) : [];
     if (lab.length && own.length) own[0] = Object.assign({ sep: true }, own[0]);
@@ -13508,6 +14766,7 @@
       cell("kk-nlg kk-nrow kk-xwr", DASH, null, "rtt"),
       cell("kk-nlg kk-nrow kk-xwa", DASH, null, "act"),
       el("span", { class: "gx-xt__acts" }, acts.length ? U.menu(acts, { label: t("c.moreOf", { title: name }), aria: t("c.moreOf", { title: name }), cls: "ga-btn--xs" }) : null));
+    row.querySelector(".kk-xwt > .gx-xt__t").dataset.compact = t("ex.xt.shortNode");
     row._liveA = ["aria-label"];
     return row;
   }
@@ -13519,7 +14778,7 @@
     const tog = own ? exitToggleCA(r) : null, del = exitDelCA(r);
     // значения свёрнутых столбцов (№25): строки раскрытия с data-ccx видны, только пока их столбец свёрнут (xt.js ccApply)
     const cv = exXVals(r, exAct(r));
-    const ccx = [["type", t("ex.xt.cType"), cv.type], ["rtt", t("ex.xt.cRtt"), cv.rtt, true], ["grp", t("ex.xt.cGroup"), cv.grp], ["act", t("ex.xt.cActDay"), cv.act, true]]
+    const ccx = [["type", t("ex.xt.cType"), cv.type], ["rtt", t("ex.xt.latency"), cv.rtt, true], ["grp", t("ex.xt.cGroup"), cv.grp], ["act", t("ex.xt.cActDay"), cv.act, true]]
       .map((x) => ({ k: x[1], v: x[2] || DASH, ccx: x[0], live: !!x[3] }));
     // sec — режим стрима: адрес маской с глазом (показ на 10 с), без подсказки со значением
     // live (STILL, 3.3.7.25): the value changes with the clock and the traffic (the handshake age, reply, volume) — in place
@@ -13548,7 +14807,7 @@
     // переключатель и «⋯» — нет. Порядок столбцов — решение владельца 03.11: Выход · Адрес · IP · Состояние · Тип · Группа
     const head = [{ t: "" }, { t: t("ex.xt.cExit"), cls: "gx-xt__hf" }, { t: t("ex.xt.addr"), cls: "gx-xt__hf kk-exa" }, { t: t("ex.xt.cIp"), cls: "gx-xt__hf kk-exipc" },
       { t: t("ex.xt.cState"), cls: "gx-xt__hf" }, { t: t("ex.xt.cType"), cls: "kk-nrow kk-xwt", k: "type", cc: true },
-      { t: t("ex.xt.cGroup"), cls: "kk-nrow kk-xwg", k: "grp", cc: true }, { t: t("ex.xt.cRtt"), cls: "kk-nlg kk-nrow kk-xwr", k: "rtt", cc: true },
+      { t: t("ex.xt.cGroup"), cls: "kk-nrow kk-xwg", k: "grp", cc: true }, { t: t("ex.xt.cRtt") + " · TCP/HTTP", cls: "kk-nlg kk-nrow kk-xwr", k: "rtt", cc: true },
       { t: t("ex.xt.cAct"), cls: "kk-nlg kk-nrow kk-xwa", k: "act", cc: true }, { t: "", cls: "gx-xt__end" }];
     const list = el("div", { class: "gx-xt__list" });
     const one = (r, tree) => {
@@ -13593,6 +14852,8 @@
     tb.style.setProperty("--exa-a", Math.max(exAddrMin(), Math.ceil(Math.min(26, longest) * 7.3) + 2) + "px");
     tb.setAttribute("data-tour", "exits");                                 // обучение, шаг «Выходы»
     tb.querySelectorAll(".gx-xt__h > .kk-xwa > .gx-xt__hl").forEach((h) => { h.title = t("ex.xt.cActTip"); });
+    // Keep the full localized column name for screen readers and the collapse/expand command.
+    tb.querySelectorAll(".gx-xt__h > .kk-xwr > .gx-xt__hl").forEach((h) => { h.textContent = "TCP/HTTP"; h.title = t("ex.xt.latencyTip"); });
     SPK().watch(tb);
     // STILL (3.3.7.25): the table stayed on screen, rows or lines in it are new — the same fitting as after a build:
     // columns by width and folded ones, names, slots (the observed row may be new), the new lines drawn and watched
@@ -13605,11 +14866,11 @@
     return tb;
   }
   // «Все выходы» по ширине таблицы (доска r1 «Ширина → сетка», решения координатора 1 и 3): столбцы прячутся по одному —
-  // Активность → Отклик → Группа → Тип (значения — в раскрытии строки, [data-ccx]); «Адрес» не прячется и не режется:
+  // Активность → Группа → Тип → TCP / HTTP (значения — в раскрытии строки, [data-ccx]); «Адрес» не прячется и не режется:
   // не помещается «Выход ≥ 172 · Адрес · IP · Состояние» — адрес и метка IP второй строкой под именем (data-exl="s");
   // «Строка» — две колонки, только когда в половину помещается основа строки (иначе kk-ex-one). base — ширина основы без
   // адреса (столбцы, промежутки 8, поля 20), add — что прибавляет столбец; числа — те же, что в сетке styles.css
-  const EXF = { md: { base: 436, add: [["type", 104], ["grp", 76], ["rtt", 56], ["act", 80]], always: [] },
+  const EXF = { md: { base: 436, add: [["rtt", 56], ["type", 104], ["grp", 76], ["act", 80]], always: [] },
     lg: { base: 544, add: [["type", 104], ["grp", 92]], always: ["rtt", "act"] }, row: { base: 436, add: [], always: ["type", "grp", "rtt", "act"] } };
   // NODE-W5: в таблице с нодами имя выхода ноды сдвинуто деревом (--xt-ind в styles.css: 52 · 70 · 48) — на столько же
   // меньше места под необязательные столбцы, иначе имена выходов ноды обрезаются до двух-трёх букв
@@ -13621,7 +14882,7 @@
   // столбцы встают, только пока самое длинное видимое имя (не шире 20rem) помещается целиком; «Адрес» второй строкой
   // (data-exl="s") — по-прежнему от имени 172. REV-26 C (решение координатора 15.11): имя, которому нужно больше 20rem
   // (было 30), — с многоточием, целиком в подсказке; «Тип», «Группа», «Отклик» ради него у всех строк не прячутся
-  const EXC = { st: ["kk-exst", 108, 12], ty: ["kk-xwt", 96, 12], gr: ["kk-xwg", 68, 12], rt: ["kk-xwr", 48, 6] };
+  const EXC = { st: ["kk-exst", 108, 12], ty: ["kk-xwt", 96, 12], gr: ["kk-xwg", 68, 12], rt: ["kk-xwr", 48, 9] };
   const EXC_LG_GR = 84, EX_NM_MAX = 20;
   // режим стрима: в столбце «Адрес» маска 8 точек и глаз одной строкой (69 + 4 + 24 px) — не уже их (бэклог 3.3.7.24)
   const exAddrMin = () => (SM() ? 100 : 56);
@@ -13638,6 +14899,13 @@
         return exCv.measureText(s).width;
       } catch (x) { return 0; }
     };
+    // Fit the protocol and both delays side by side. The full type remains in the tooltip and row details.
+    const compact = tb.clientWidth < 860 && tb.closest(".kk-dn--md");
+    tb.querySelectorAll(".kk-xwt > .gx-xt__t[data-compact]").forEach((label) => {
+      if (!label.dataset.full) label.dataset.full = label.textContent;
+      const text = compact ? label.dataset.compact : label.dataset.full;
+      if (label.textContent !== text) label.textContent = text;
+    });
     const out = {};
     Object.keys(EXC).forEach((k) => {
       const [cls, , cap] = EXC[k];
@@ -13681,8 +14949,10 @@
       .forEach(([p, v]) => { if (tb.style.getPropertyValue(p) !== v + "px") tb.style.setProperty(p, v + "px"); });
     const base = f.base - EXC.st[1] + cw.st + tree + (parseFloat(tb.style.getPropertyValue("--exa-a")) || 153);
     const add = f.add.map(([k, w]) => [k, k === "type" ? w - EXC.ty[1] + cw.ty : k === "grp" ? w - gr0 + cw.gr : k === "rtt" ? w - EXC.rt[1] + cw.rt : w]);
-    let room = W - base, n = 0;
-    while (n < add.length && room >= add[n][1]) { room -= add[n][1]; n += 1; }
+    const header = tb.querySelector(".gx-xt__hw .gx-xt__h");
+    const saved = dn === "md" && header ? 8 - (parseFloat(getComputedStyle(header).columnGap) || 8) : 0;
+    let room = W - base + 5 * saved, n = 0;
+    while (n < add.length && room >= add[n][1] - saved) { room -= add[n][1] - saved; n += 1; }
     const stack = W < base;
     const apply = (k) => {
       const h = f.always.concat(add.slice(k).map((x) => x[0]));
@@ -13732,8 +15002,8 @@
   // Тег — фильтром: только выходы нод с этим тегом (теги одинаковые без учёта регистра — один)
   const exQ = () => String(P.exits.q || "").trim().toLowerCase();
   const exHas = (s, q) => !!s && hitSafe(s) && String(s).toLowerCase().indexOf(q) >= 0;
-  const exNodeHit = (nd, q) => !q || exHas(ndNamed(nd), q) || arr(nd.tags).some((x) => exHas(x, q)) || exHas(nd.host, q);
-  const exRowHit = (r, q) => !q || exHas(exNameOf(r), q) || exHas(r.addr || r.host, q) || (!!r.node && exNodeHit(r.node, q));
+  const exNodeHit = (nd, q) => !q || exHas(countryInfo(nd.id)?.code || "", q) || exHas(ndNamed(nd), q) || arr(nd.tags).some((x) => exHas(x, q)) || exHas(nd.host, q);
+  const exRowHit = (r, q) => !q || exHas(countryInfo(r.id)?.code || "", q) || exHas(exNameOf(r), q) || exHas(r.addr || r.host, q) || (!!r.node && exNodeHit(r.node, q));
   const exTagKey = (s) => String(s).toLowerCase();
   const exTagSig = (rows) => exTagList(rows).map((x) => x.l + ":" + rows.filter((r) => r.node && exTagOn(r.node.tags, x.k)).length).join("|");
   const exTagOn = (tags, k) => !k || arr(tags).some((x) => exTagKey(x) === k);
@@ -13822,6 +15092,16 @@
   }
   // часть «Все выходы»: фильтр · ⓘ «как проверяются» · плотность · «Добавить ключ»; поле ключа — в соседней части,
   // поэтому кнопка открывает окно (focusExitInput); пустой пул — своя заглушка с той же кнопкой
+  function exitProviderDialog() { goNav("exits", { tab: "partners" }); }
+  function partnerPage() {
+    if (TELEGRAM) return el("div", { class: "gx-hint", "data-tg-partners": "", text: t("tg.hostingWeb") });
+    const box = el("div", { class: "kk-xp-host" }, U.skel(3));
+    const mount = () => loadPart("partners").then((pt) => {
+      if (box.isConnected) { box.replaceChildren(); pt.build(box); }
+    }, () => box.replaceChildren(U.state("error", t("err.pageLoad"), mount, t("err.pageLoadT"))));
+    mount();
+    return box;
+  }
   function exitsList() {
     exFilterLoad();
     if (EX_F.indexOf(P.exits.f) < 0) P.exits.f = "all";
@@ -13862,6 +15142,7 @@
     }, { cls: "kk-ex__foldwrap" });
     // 3.3.7.14 (Claude Design r1 «вправо»): плотность и «Добавить ключ» — правой группой, а не за пустой распоркой;
     // 3.3.7.16: два фильтра — плотность значками до окна 1600 (решение координатора 2: подпись — в title и aria)
+    // Partner hosting is a separate tab. Keep the two creation actions in priority order.
     const bar = el("div", { class: "gx-toolbar kk-ex__bar kk-ex__bar2" }, search, el("div", { class: "kk-ex__end" }, fold, dn, ...add));
     const fbar = el("div", { class: "gx-toolbar kk-ex__fbar" }, seg, info);
     const list = blk(() => {
@@ -13912,7 +15193,7 @@
     // focus, который читает сама часть «Группы» (T8): деталь выхода (open=exit) и группа (main | g-<6 hex>) — ядро не
     // подсвечивает плитку и не убирает focus из адреса до того, как часть его прочтёт (стык 3.3.6 ↔ T8m)
     ownFocus: (n) => n.open === "exit" || /^(main|g-[0-9a-f]{6})$/.test(n.focus || ""),
-    leave() { if (exitsUx) { exitsUx.destroy(); exitsUx = null; } const pt = PARTS["exits-groups"]; if (pt && pt.leave) pt.leave(); exShown = ""; },
+    leave() { if (PARTS.partners) PARTS.partners.leave(); if (exitsUx) { exitsUx.destroy(); exitsUx = null; } const pt = PARTS["exits-groups"]; if (pt && pt.leave) pt.leave(); exShown = ""; },
     // несохранённые правки раздела — по частям: «Маршрут по умолчанию» (своя полоса), формы части «Группы» и деталь
     // выхода (боковая панель из любой части). Уход в другую часть с ними — вопрос (hashchange: сменилась часть, tab)
     dirty() { const pt = PARTS["exits-groups"]; return defDirty() || !!(pt && pt.dirty && pt.dirty()); },
@@ -13948,6 +15229,7 @@
   const exN2 = (c) => ({ n: (id) => (id === "ru" && c.n ? c.n : null), tone: (id) => (id === "ru" && c.warn ? "warn" : "") });
   // содержимое части «Выходов» на компьютере и планшете
   function exPart(cur) {
+    if (cur === "partners") return [partnerPage()];
     // нода выхода — первый путь (владелец 12.11): «Ноды выхода» с главной кнопкой, поле ключа и подписки — ниже
     if (cur === "keys") return [].concat(nodesBlock(), exitsInputCard());
     if (cur === "default") return [defaultRouteCard()];
@@ -13971,7 +15253,7 @@
   const phoneExitFocus = (n) => (n.tab !== "groups" && /^e-[0-9a-f]{10}(?:-\d{1,4})?$/.test(n.focus || "") ? n.focus : null);
   // «+» шапки — главный путь (владелец 12.11): окно «Добавить ноду выхода»; ключ — «Ключи и подписки» → «Добавить ключ».
   // Сервер без нод (R.nodes.missing) — как было, ключ
-  PAGES.exits.phoneHead = (n) => (phoneExitFocus(n) ? { hide: true } : R.nodes && R.nodes.missing
+  PAGES.exits.phoneHead = (n) => (phoneExitFocus(n) ? { hide: true } : TELEGRAM || n.tab === "partners" ? {} : R.nodes && R.nodes.missing
     ? { act: { label: t("m.key"), icon: "plus", on: () => addExitDialog(), tip: t("ex.add") } }
     : { act: { label: t("nd.add"), icon: "plus", on: () => openNodeAdd(), tip: t("nd.add") } });
   // кнопка части «Часть · Все выходы ▾» над содержимым (лист — без «Группы»)
@@ -13981,7 +15263,7 @@
     if (f) { root.append(exitDetail(f)); return; }
     const cur = exPhoneCur(n);
     exPartOff(cur);
-    root.append(...[partPick(n2Spec("exits", cur, { skip: ["groups"] }), t("n2.part")), cur === "list" ? exMsearch() : null, cur === "ru" ? egMount((pt, box) => pt.buildRu(box, { phone: true })) : exitsMlist(cur)].filter(Boolean));
+    root.append(...[partPick(n2Spec("exits", cur, { skip: ["groups"] }), t("n2.part")), cur === "list" ? exMsearch() : null, cur === "list" ? U.btn(t("xp.title"), "tertiary", exitProviderDialog, { md: true, icon: "globe" }) : null, cur === "partners" ? partnerPage() : cur === "ru" ? egMount((pt, box) => pt.buildRu(box, { phone: true })) : exitsMlist(cur)].filter(Boolean));
   };
   // NODE-W5: поиск на телефоне — полем над списком (как «Пользователи»); пустой пул — без поля
   function exMsearch() {
@@ -14134,6 +15416,15 @@
   // Телефон (М11) — те же части строками Kit, выбор части — кнопкой над ней
   function rulesPart(cur) {
     if (cur === "trace") return ruTraceCard(isPhone() && !!window.Kit);
+    if (cur === "rules-lists") {
+      const rfHost = blk(() => (R.rules.loaded && !R.rules.missing && isObj(R.rules.data) ? R.rules.data.rf : null), (rf) => (isObj(rf) ? rfPlaque(rf) : null));
+      const box = el("div", { class: "kk-stack" }, U.skel(3));
+      if (typeof loadPart === "function") {
+        const go = () => loadPart("rules-lists").then((pt) => { box.replaceChildren(); pt.build(box); }, (e) => box.replaceChildren(U.state("error", (e && e.message) || "", go)));
+        go();
+      }
+      return [rfHost, box];
+    }
     return blk(() => ({ cur, st: R.rules.loaded ? (R.rules.missing ? "missing" : "ready") : (R.rules.error ? "error" : "loading"), err: resError("rules"), d: R.rules.data, form: rulesFormOf(R.rules.data) }), (v) => {
       if (v.st === "loading") return U.skel(3);
       if (v.st === "error") return U.state("error", v.err, () => loadAll(["rules"]));
@@ -14165,7 +15456,7 @@
       // в «Профиле» вместо плашки — строка: что не так (need) или «подтверждение — в «Списках»» и переход туда
       const hasPlaque = !!plaque || (v.cur !== "lists" && !!rfPlaque(rf));
       const toLists = v.cur === "profile" && hasPlaque ? U.al("warning", null, t(rf.mode === "need" ? "rf.need" : "rf.toLists"), {
-        btns: [U.btn(t("rf.toListsBtn"), "tertiary", () => goNav("rules", { tab: "lists" }), { md: true, icon: "chevron-right" })] }) : null;
+        btns: [U.btn(t("rf.toListsBtn"), "tertiary", () => goNav("rules", { tab: "rules-lists" }), { md: true, icon: "chevron-right" })] }) : null;
       if (toLists) { toLists.setAttribute("data-rf", "to-lists"); toLists.classList.add("kk-part__form"); }
       // «Россия напрямую» узла не действует без согласия: плашка вверху уже говорит это — в карточке только пометка
       // под выбором (одно сообщение на экране); плашки нет — предупреждение здесь
@@ -14383,15 +15674,33 @@
     },
     phone(root, n) {
       const nn = n || navState(), cur = n2Cur("rules", nn);
-      root.append(partPick(n2Spec("rules", cur), t("n2.part")), rulesPart(cur));
+      const part = rulesPart(cur);
+      root.append(partPick(n2Spec("rules", cur), t("n2.part")), ...[part].flat());
     },
     // несохранённый выбор (и галочка) — правка формы: уход с ним — вопрос ядра (setPage → askLeave, SE §7 D-077);
     // «Остаться» — выбор и галочка на месте, «Уйти» — discard, затем leave
     // выбор, равный профилю узла (его сменили в другом месте — вкладка, SSH, MCP), — не правка: терять нечего (REV-s1-rel-2 П-1)
-    dirty() { const d = R.rules && R.rules.data; return !!RULES_FORM.pick && !(isObj(d) && known(d.default) && RULES_FORM.pick === String(d.default)); },
-    discard() { RULES_FORM.pick = null; RULES_FORM.tick = false; RULES_FORM.orgs = null; },
+    dirty() {
+      const rl = typeof PARTS === "object" && PARTS && PARTS["rules-lists"];
+      if (rl && typeof rl.dirty === "function" && rl.dirty()) return true;
+      const d = R.rules && R.rules.data;
+      return !!RULES_FORM.pick && !(isObj(d) && known(d.default) && RULES_FORM.pick === String(d.default));
+    },
+    save() {
+      const rl = typeof PARTS === "object" && PARTS && PARTS["rules-lists"];
+      return rl && typeof rl.dirty === "function" && rl.dirty() && typeof rl.save === "function" ? rl.save() : Promise.resolve(true);
+    },
+    discard() {
+      RULES_FORM.pick = null; RULES_FORM.tick = false; RULES_FORM.orgs = null;
+      const rl = typeof PARTS === "object" && PARTS && PARTS["rules-lists"];
+      if (rl && typeof rl.discard === "function") rl.discard();
+    },
     // ушли со страницы — несохранённый выбор и галочка не ждут возвращения (их могли сменить в другом месте)
-    leave() { RULES_FORM.pick = null; RULES_FORM.tick = false; RULES_FORM.orgs = null; },
+    leave() {
+      RULES_FORM.pick = null; RULES_FORM.tick = false; RULES_FORM.orgs = null;
+      const rl = typeof PARTS === "object" && PARTS && PARTS["rules-lists"];
+      if (rl && typeof rl.leave === "function") rl.leave();
+    },
   };
 
   // ── 21. Схема ────────────────────────────────────────────────────────────
@@ -14455,8 +15764,15 @@
       if (st !== "ready") return { st, err: resError("people") };
       const def = defaultRouteNow();
       const users = R.people.data.users.map((u) => ({ id: u.id, name: u.name, devs: u.devices.map((d) => {
-        const lv = devLive(d), rt = d.route || u.route || def;
-        return { id: d.id, name: d.name, kind: d.kind, on: lv.online, off: !d.enabled || !u.enabled, chain: [d.access.length ? inboundShort(d.access[0]) : t("pp.noAccess"), rt ? routeText(rt, false) : DASH].join(" → ") };
+        const lv = devLive(d), rt = d.routeEff || d.route || u.route || def;
+        const live = lv.online && d.access.length > 1 && devLiveRec(d.id);
+        const enabled = d.access.filter(ibOn);
+        const via = live && enabled.includes(live.inbound) ? live.inbound : enabled[0];
+        // GET people gives the configured route, not the actual exit after a switch.
+        const route = rt && rt.via === "all_ru_group" && rt.groupName ? t("route.group", { name: rt.groupName }) : routeText(rt, false);
+        const label = rt && rt.via.startsWith("exit:") ? t("pp.routeTitle", { name: route }) : route;
+        const chain = via ? [inboundShort(via), label].join(" → ") : t(d.access.length ? "pp.inboundOff" : "pp.noAccess");
+        return { id: d.id, name: d.name, kind: d.kind, on: lv.online, off: !d.enabled || !u.enabled, chain };
       }) })).filter((u) => u.devs.length);
       const ex = exSummary();
       return { st, users, ex: ex ? [ex.alive, ex.total, ex.dead] : null, names: namesSig() };
@@ -14582,7 +15898,7 @@
     const curIn = needCur ? U.input({ type: "password", ac: "current-password", max: 200, aria: t("st.pwCurrent") }) : null;
     const np = newPasswordField(t("st.pwNew"));
     const err = el("div", { class: "kk-dlg-err", role: "alert" });
-    const d = openDialog({ icon: "key", title: pn.passwordSet ? t("st.pwChange") : t("st.pwSet"), blocks: [U.p(t("st.pwText")), U.field(t("st.pwLogin"), loginIn, { opt: t("c.optional") }), curIn ? U.field(t("st.pwCurrent"), curIn) : null, np.node, err] });
+    const d = openDialog({ ape: "access", icon: "key", title: pn.passwordSet ? t("st.pwChange") : t("st.pwSet"), blocks: [U.p(t("st.pwText")), U.field(t("st.pwLogin"), loginIn, { opt: t("c.optional") }), curIn ? U.field(t("st.pwCurrent"), curIn) : null, np.node, err] });
     const go = () => oneAtATime("password", async () => {
       const pw = np.input.value;
       err.textContent = "";
@@ -14609,7 +15925,7 @@
     const np = needPw ? newPasswordField(t("st.pwNew"), { value: genPassword(), show: true, hint: t("st.pubPwSave") }) : null;
     const curIn = !needPw && tunnelTab ? U.input({ type: "password", ac: "current-password", max: 200, aria: t("st.pubPw") }) : null;
     const err = el("div", { class: "kk-dlg-err", role: "alert" });
-    const d = openDialog({ icon: "globe", size: "md", title: t("st.pubTitle"), blocks: [U.p(t("st.pubText"), { lg: true }), U.al("warning", "", t("st.pubWarn")),
+    const d = openDialog({ ape: "access", icon: "globe", size: "md", title: t("st.pubTitle"), blocks: [U.p(t("st.pubText"), { lg: true }), U.al("warning", "", t("st.pubWarn")),
       needPw ? U.al("accent", t("st.pubNeedPwT"), t("st.pubNeedPw")) : null, np ? np.node : null, curIn ? U.field(t("st.pubPw"), curIn, { hint: t("st.pubPwHint") }) : null, err] });
     const done = { pw: !needPw, login: !tunnelTab };              // повтор после ошибки не делает сделанное заново
     const go = () => oneAtATime("public", async () => {
@@ -14633,7 +15949,7 @@
       loadAll(["panel", "site"]);
       const pub = isObj(res && res.public) ? res.public : {};
       const fp = siteFp(false);
-      const fin = openDialog({ icon: "globe", size: "md", title: t("st.pubDoneTitle"), blocks: [U.p(t("st.pubDoneText")),
+      const fin = openDialog({ ape: "access", icon: "globe", size: "md", title: t("st.pubDoneTitle"), blocks: [U.p(t("st.pubDoneText")),
         pub.url ? U.code(String(pub.url), { label: t("st.url"), sec: "stm.w.panel" }) : null,
         fp ? U.kv([{ k: t("site.certRow"), v: t("site.fpLe", { domain: fp.domain, date: fp.until }) }])
           : (res && res.fingerprint ? U.code(String(res.fingerprint), { label: t("st.fingerprint"), hint: t("st.fpHint"), sec: "stm.w.fp" }) : null),
@@ -14667,6 +15983,7 @@
   }
   // Вкладка из интернета после выключения открытого режима: узел ей больше не ответит — честный экран вместо «нет связи»
   function showGone(cmd, dom) {
+    finishSplash();
     authGate = true;
     stopTransport();
     closeAllLayers();
@@ -14696,7 +16013,7 @@
     let ttl = 3600;
     const sel = U.select(TTLS.map(([s, k]) => ({ v: String(s), l: t(k) })), "3600", (val) => { ttl = Number(val) || 3600; }, { aria: t("st.linkTtl") });
     const res = el("div", { class: "kk-stack" });
-    const d = openDialog({ icon: "link", title: t("st.linkTitle"), blocks: [U.p(t("st.linkText")), U.field(t("st.linkTtl"), sel), res] });
+    const d = openDialog({ ape: "access", icon: "link", title: t("st.linkTitle"), blocks: [U.p(t("st.linkText")), U.field(t("st.linkTtl"), sel), res] });
     const make = () => oneAtATime("link", async () => {
       const r = await act(() => API.panelSet.link({ ttl }), {});
       if (!r || !r.url) return;
@@ -14718,7 +16035,9 @@
   // Ключ GitHub (GET/PUT/DELETE /api/github, POST github/check): ядро AmneziaWG и обновления Kaskad лежат в закрытом
   // репозитории. Ключ уходит на сервер один раз (PUT) и назад не приходит никогда: в ответах — только его состояние.
   const GH_RE = /^(ghp_|github_pat_)[A-Za-z0-9_]{20,240}$/;
-  // Поле ключа и сохранение — в окне ключа (установка протоколов/шаблонов сайта). o.done(r) — после сохранения.
+  const GH_SOURCE = { bot: "gh.srcOurs", config: "gh.srcOurs", env: "gh.srcEnv", goinstaller: "gh.srcGoinst" };
+  const GH_STATE = { ok: ["gh.stOk", "success"], bad: ["gh.stBad", "danger"], unchecked: ["gh.stUnchecked", ""], none: ["gh.stNone", "warning"] };
+  // Поле ключа и сохранение — в карточке «Настроек» и в окне с «Протоколов». o.done(r) — после сохранения.
   function githubForm(o = {}) {
     const input = U.input({ type: "password", mono: true, ac: "off", ph: "ghp_…", max: 300, aria: t("gh.field"), onEnter: () => submit() });
     const eye = U.btn("", "tertiary", () => { input.type = input.type === "password" ? "text" : "password"; }, { icon: "eye", md: true, tip: t("gh.show") });
@@ -14752,11 +16071,14 @@
     const field = U.field(o.label || t("gh.field"), input, { btns: o.inline ? [eye, U.btn(t("c.save"), "primary", () => submit(), { md: true })] : [eye], hint: t("gh.hint") });
     return { node: el("div", { class: "kk-stack" }, field, err), save: submit };
   }
-  function openGithubKey(o = {}) { return single("github", () => openGithubKey1(o)); }
+  function openGithubKey(o = {}) {
+    if (TELEGRAM) return toast(t("tg.webOnly"), "", "warning");
+    return single("github", () => openGithubKey1(o));
+  }
   function openGithubKey1(o) {
     let d = null;
     const form = githubForm({ done: () => { if (d) d.close(); if (o.then) setTimeout(o.then, 60); } });
-    d = openDialog({ icon: "key", size: "md", title: t("gh.dlgTitle"), blocks: [o.bad ? U.al("danger", t("gh.badTitle"), t("gh.badText")) : null, U.p(t("gh.why")), form.node] });
+    d = openDialog({ ape: "github", icon: "key", size: "md", title: t("gh.dlgTitle"), blocks: [o.bad ? U.al("danger", t("gh.badTitle"), t("gh.badText")) : null, U.p(t("gh.why")), form.node] });
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), U.btn(o.then ? t("gh.saveGo") : t("c.save"), "primary", () => form.save(), { md: true })]);
     return d;
   }
@@ -14765,6 +16087,95 @@
     if (!e || !isObj(e.data) || e.data.needs_key !== true) return false;
     openGithubKey({ bad: e.data.key === "bad", then: again });
     return true;
+  }
+  function githubSshBlock(g) {
+    const ssh = isObj(g && g.ssh) ? g.ssh : { preferred_tier: "auto", active_tier: null, custom_repo: "", state: "none", candidates: [] };
+    const TIER_NAME = { goinstaller: "goInstaller", gokaskad: "goKaskad", custom: t("gh.sshCustom") };
+    let tierSel = ssh.preferred_tier || "auto";
+    const cands = arr(ssh.candidates).filter(isObj);
+    const chainNodes = [];
+    ["goinstaller", "gokaskad", "custom"].forEach((tid, idx) => {
+      if (idx > 0) chainNodes.push(el("span", { class: "kk-gh-chain__arr", text: "→" }));
+      const c = cands.find((x) => x.id === tid);
+      const isAct = ssh.active_tier === tid;
+      const present = !!(c && c.present);
+      const tone = isAct && ssh.state === "ok" ? "success" : (present ? "accent" : "");
+      const txtChip = TIER_NAME[tid] + " · " + (present ? t("gh.sshFound") : t("gh.sshMissing"));
+      chainNodes.push(U.chip(txtChip, tone, { tip: c && c.fp ? c.fp + (c.repo ? " (" + c.repo + ")" : "") : "" }));
+    });
+    const [stLbl, stTone] = GH_STATE[ssh.state] || GH_STATE.none;
+    const repoIn = U.input({ mono: true, max: 200, ph: t("gh.sshRepoPh"), value: ssh.custom_repo || "", aria: t("gh.sshRepo") });
+    const keyIn = el("textarea", { class: "gx-input gx-mono", rows: "3", placeholder: t("gh.sshKeyPh"), "aria-label": t("gh.sshKeyF"), spellcheck: "false" });
+    const repoField = U.field(t("gh.sshRepo"), repoIn);
+    const keyField = U.field(t("gh.sshKeyF"), keyIn);
+    const syncVis = () => {
+      repoField.hidden = tierSel !== "custom" && !repoIn.value.trim();
+      keyField.hidden = tierSel === "goinstaller";
+    };
+    const tierOpts = [
+      { v: "auto", l: t("gh.sshAuto") },
+      { v: "goinstaller", l: t("gh.sshGoinst") },
+      { v: "gokaskad", l: t("gh.sshGokaskad") },
+      { v: "custom", l: t("gh.sshCustom") },
+    ];
+    const sel = U.select(tierOpts, tierSel, (val) => { tierSel = val; syncVis(); }, { aria: t("gh.sshTier") });
+    syncVis();
+    const saveSsh = () => oneAtATime("ghssh", async () => {
+      const payload = { ssh_tier: tierSel, custom_repo: repoIn.value.trim() };
+      if (keyIn.value.trim()) payload.ssh_key = keyIn.value.trim();
+      const r = await act(() => API.github.save(payload), { busy: t("gh.checking"), reload: ["github", "inbounds", "gw"] });
+      if (r) { keyIn.value = ""; toast(t("gh.sshSaved"), "", "success"); }
+    });
+    const testSsh = () => oneAtATime("ghsshchk", async () => {
+      const r = await act(() => API.github.check({ mode: "ssh", ssh_tier: tierSel === "auto" ? undefined : tierSel, repo: repoIn.value.trim() || undefined }),
+        { busy: t("gh.checking"), reload: ["github", "inbounds"] });
+      if (!r) return;
+      const sr = isObj(r.ssh_result) ? r.ssh_result : (isObj(r.ssh) ? { ok: r.ssh.state === "ok", error: r.ssh.error } : { ok: true });
+      if (sr.ok) toast(t("gh.sshOk"), sr.tier ? (TIER_NAME[sr.tier] || sr.tier) : "", "success");
+      else toast(t("gh.badTitle"), sr.error || "", "warning");
+    });
+    return el("div", { class: "kk-gh-ssh", "data-gh-ssh": "1" },
+      el("div", { class: "kk-gh-ssh__h" }, el("h3", { class: "kk-gh-ssh__t", text: t("gh.sshTitle") }), U.chip(t(stLbl), stTone)),
+      U.p(t("gh.sshText")),
+      el("div", { class: "kk-gh-chain", "aria-label": t("gh.sshChain") }, ...chainNodes),
+      U.field(t("gh.sshTier"), sel),
+      repoField,
+      keyField,
+      U.actions([U.btn(t("gh.sshSave"), "tertiary", saveSsh, { md: true }), U.btn(t("gh.sshCheck"), "tertiary", testSsh, { md: true })]));
+  }
+  function githubCard() {
+    return U.sec(t("gh.title"), t("gh.text"), [blk(() => ({ st: R.github.loaded ? (R.github.missing ? "missing" : "ready") : (R.github.error ? "error" : "loading"), err: resError("github"), g: R.github.data }), (v) => {
+      if (v.st === "loading") return U.skel(2);
+      if (v.st === "error") return U.state("error", v.err, () => loadAll(["github"]));
+      if (v.st === "missing") return U.p(t("gh.old"));                    // сервер без /api/github: ключ — в меню узла
+      const g = v.g || {};
+      const [label, tone] = GH_STATE[g.state] || GH_STATE.none;
+      const rows = [{ k: t("gh.state"), chip: U.chip(t(label), tone) }];
+      if (g.set) rows.push({ k: t("gh.source"), v: t(GH_SOURCE[g.source] || "gh.srcOurs") });
+      if (g.checked) rows.push({ k: t("gh.checked"), v: fmtTs(g.checked) });
+      const out = [U.kv(rows)];
+      if (g.error) out.push(U.al(g.state === "bad" ? "danger" : "warning", g.state === "bad" ? t("gh.badTitle") : t("gh.netTitle"), g.error));
+      if (g.set && !g.ours) out.push(U.p(t("gh.notOurs")));
+      out.push(githubForm({ inline: true, label: g.set ? t("gh.fieldNew") : t("gh.field") }).node);
+      if (g.set) out.push(U.actions([U.btn(t("gh.check"), "tertiary", checkGithubKey, { md: true })]));
+      if (g.set && g.ours) out.push(U.danger(t("site.danger"), t("gh.delWhy"), [U.btn(t("gh.delete"), "dsoft", delGithubKey, { md: true })]));
+      out.push(githubSshBlock(g));
+      return out;
+    })], { icon: "key", id: "github", find: "settings.github" });
+  }
+  function checkGithubKey() { return oneAtATime("ghcheck", checkGithubKey1); }
+  async function checkGithubKey1() {
+    const r = await act(() => API.github.check(), { busy: t("gh.checking"), reload: ["github", "inbounds"] });
+    if (!r) return;
+    if (r.state === "ok") toast(t("gh.checkedOk"), "", "success");
+    else toast(r.state === "bad" ? t("gh.badTitle") : t("gh.netTitle"), r.error || "", r.state === "bad" ? "danger" : "warning");
+  }
+  function delGithubKey() {
+    return oneAtATime("ghdel", async () => {
+      if (await confirmDialog({ title: t("gh.delTitle"), text: t("gh.delText"), okLabel: t("c.delete"), danger: true })) {
+        await act(() => API.github.del(), { ok: t("gh.deleted"), reload: ["github", "inbounds", "gw"] });
+      }
+    });
   }
   // «Шлюз» (круг 1 №36, №39, П4; макет it1 Д3 Н1–Н3, Т3): что такое шлюз — одной строкой под шапкой части (st.gwLead),
   // голова карточки — «Шлюз» и включён ли он. «Адрес для клиентов» выбирается только здесь (решение 9): по IP — поле,
@@ -14782,10 +16193,11 @@
       if (v.net && v.net.base) {
         out.push(el("div", { class: "kk-gw2__net" }, el("span", { text: t("st.net") }),
           el("span", {}, el("span", { class: "kk-gw2__nv", text: String(v.net.base) }), v.net.dns ? el("span", { class: "kk-gw2__nv", text: "DNS " + v.net.dns }) : null,
-            U.btn(t("gw.change"), "tertiary", () => gwNetOpen(), { find: "settings.gwNet" })),       // 3.3.7.15 F6 (№13 r2, Ш1)
+            TELEGRAM ? null : U.btn(t("gw.change"), "tertiary", () => gwNetOpen(), { find: "settings.gwNet" })),       // 3.3.7.15 F6 (№13 r2, Ш1)
           el("span", { class: "gx-hint", text: t("st.gwNetD") })));
         out.push(v6Host((pt, h) => pt.row(h), "div"));                     // V6T V6: «IPv6 для устройств» (pages/v6.js)
       }
+      if (TELEGRAM) return out;
       if (v.gw === true) out.push(U.danger(t("site.danger"), t("st.gwOffWhy"), [U.btn(t("st.gwDisable"), "dsoft", () => confirmDialog({ title: t("st.gwDisableTitle"), text: t("st.gwDisableText"), okLabel: t("st.gwDisable"), danger: true }).then((ok) => { if (ok) return act(() => API.gw.disable(), { busy: t("st.disabling"), ok: t("st.disabled"), reload: ALL_GW }); return null; }), { md: true, find: "settings.gwOff" })]));
       else if (v.gw === false) out.push(U.actions([U.btn(t("ov.gwEnable"), "primary", enableGateway, { md: true, icon: "play", find: "settings.gwOn" })]));
       return out;
@@ -14797,6 +16209,12 @@
     const lh = el("div", { class: "kk-gw2__lh" }, el("span", { class: "gx-field__l", id: "gw-addr-l", text: t("st.gwHost") }),
       tag(v.byDom ? t("st.gwChipDom") : v.auto ? t("st.gwChipAuto") : t("st.gwChipManual")));
     const box = el("div", { class: "kk-gw2__addr", id: "stGwAddr", role: "group", "aria-labelledby": "gw-addr-l", "data-find": "settings.host" }, lh);
+    if (TELEGRAM) {
+      const host = U.input({ value: v.byDom ? v.name || v.dom : v.host, mono: true, aria: t("st.gwHost"), sec: "stm.w.clients" });
+      host.readOnly = true;
+      append(box, [el("div", { class: "gx-field__row" }, host, host._sec || null), el("span", { class: "gx-hint", text: t("tg.webOnly") })]);
+      return box;
+    }
     if (v.byDom) {
       append(box, [el("div", { class: "kk-gw2__dom" },
         el("div", { class: "kk-gw2__dv" }, el("span", { class: "kk-gw2__dn", text: v.name || v.dom }), tag(t("st.gwDomChip"))),
@@ -14805,12 +16223,12 @@
       siteBusy(v.busy), el("span", { class: "gx-hint", text: t("st.gwHostD") })]);
       return box;
     }
-    const hostIn = U.input({ value: v.host, mono: true, ph: "203.0.113.5", aria: t("st.gwHost"), max: 253, onEnter: () => save(), sec: "stm.w.clients" });
+    const hostIn = U.input({ value: v.host, mono: true, im: "url", ph: "203.0.113.5", aria: t("st.gwHost"), max: 253, onEnter: () => save(), sec: "stm.w.clients" });
     const save = () => { const h = hostIn.value.trim(); if (h) act(() => API.gw.host({ host: h }), { busy: t("ib.applying"), ok: t("st.hostSaved"), reload: ["gw", "overview", "site"] }); };
     const detect = () => act(() => API.gw.host({ detect: true }), { busy: t("ib.applying"), ok: t("st.hostSaved"), reload: ["gw", "overview", "site"] });
     append(box, [el("div", { class: "gx-field__row" }, hostIn, hostIn._sec || null, U.btn(t("c.save"), "tertiary", save, { md: true }), U.btn(t("st.detect"), "ghost", detect, { md: true })),
       // REV-3318a З7: ключи сами идут на домен — под IP не «этот адрес попадает в настройки», а что куда и как оставить IP
-      el("span", { class: "gx-hint", text: v.keysDom ? t("st.gwKeysDom", { domain: v.name || v.dom }) : t("st.gwHostD") + (v.host ? " " + (v.auto ? t("st.hostAuto") : t("st.hostManual")) : "") })]);
+      el("span", { class: "gx-hint", text: v.keysDom ? t("st.gwKeysDom", { domain: v.name || v.dom }) : t("st.gwHostD") + (v.host ? (mq(MID_MQ) ? " · " : " ") + (v.auto ? t("st.hostAuto") : t("st.hostManual")) : "") })]);
     // домен есть — предложить подключать устройства по нему (окно siteHost говорит, кому нужны новые настройки)
     if (v.dom) {
       append(box, [el("div", { class: "kk-gw2__alt" }, el("span", { text: t("st.gwAlt", { domain: v.name || v.dom }) }),
@@ -14865,10 +16283,11 @@
   function siteLead(s) {
     const lead = t("site.lead");
     if (s && s.domain) return lead;
+    const prefix = mq(MID_MQ) ? "" : lead + " ";
     const sv = s && s.served;
-    if (!sv || sv.kind !== "ip" || !sv.until) return lead + " " + t("site.leadNode");
+    if (!sv || sv.kind !== "ip" || !sv.until) return prefix + t("site.leadNode");
     const list = arr(s.nodeKinds).map((k) => SITE_KIND[k] || "").filter(Boolean).join(", ");
-    return lead + " " + (list ? t("site.leadIpNode", { date: siteDate(sv.until), list }) : t("site.leadIp", { date: siteDate(sv.until) }));
+    return prefix + (list ? t("site.leadIpNode", { date: siteDate(sv.until), list }) : t("site.leadIp", { date: siteDate(sv.until) }));
   }
   defRes("site", API.site.get, normSite, { optional: true });            // старый узел без /api/site — раздела нет
   const SITE_KIND = { sstp: "SSTP", ocserv: "OpenConnect", hy2: "Hysteria2" };
@@ -15359,7 +16778,7 @@
     const head = el("div", { class: "kk-stack" });
     const rows = el("div", { class: "kk-stack", "aria-live": "polite" });
     const pager = el("div");
-    const d = openDialog({ icon: "palette", size: "lg", title: t("site.tplPickT"), sub: t(siteMaskOn(s0) ? "site.tplPickOn" : "site.tplPickOff"), blocks: [head, rows, pager] });
+    const d = openDialog({ ape: "themes", icon: "palette", size: "lg", title: t("site.tplPickT"), sub: t(siteMaskOn(s0) ? "site.tplPickOn" : "site.tplPickOff"), blocks: [head, rows, pager] });
     const random = U.btn(t("site.tplRandomBtn"), "tertiary", async () => { if (await siteChooseTemplate(null)) d.close(); }, { md: true, icon: "arrow-rotate-right" });
     d.setFoot([random, U.btn(t("c.close"), "primary", () => d.close(), { md: true })]);
     const loading = (text) => el("div", { class: "kk-stack" }, U.skel(3), U.p(text));
@@ -15719,6 +17138,13 @@
     go();
     return box;
   }
+  function siteGuardCard() {
+    if (TELEGRAM) return el("div", { class: "gx-hint", "data-tg-site": "", text: t("tg.siteWeb") });
+    const box = el("div", { class: "kk-stack" }, U.skel(2));
+    const go = () => loadPart("site-guard").then((p) => { box.replaceChildren(); p.build(box); }, (e) => box.replaceChildren(U.state("error", (e && e.message) || "", go)));
+    go();
+    return box;
+  }
 
   // Раздел целиком: заголовок с шагами, потом карточки (без домена — только первая и «Общий порт 443»)
   function siteArea() {
@@ -15730,14 +17156,14 @@
       const head = U.sec(t("site.title"), siteLead(s), [steps], { plain: true, icon: "globe", find: "settings.site" });
       if (v.st === "loading" && !s) return [head, el("div", { class: "gx-card" }, U.skel(2))];
       if (v.st === "error" && !s) return [head, U.state("error", v.err, () => loadAll(["site"]))];
-      if (!v.has) return [head, siteDomainCard(), siteSniCard()];
+      if (!v.has) return [head, siteDomainCard(), siteGuardCard(), siteSniCard()];
       // ниже DNS — по шагу: сайт-маскировка появляется с боевым сертификатом, адрес панели и проверка — с сайтом
       const rest = blk(() => { const x = rd("site"); return { avail: siteMaskAvail(x), on: siteMaskOn(x) }; }, (w) => {
         const top = U.cols([siteCertCard()], [siteUseCard()]);
         // последней — строка-ссылка «Адрес для клиентов» в «Шлюз» (П4, кадр Н4)
-        if (!w.avail) return [top, siteEmailCard(), siteSniCard(), siteHostRow()];
-        if (!w.on) return [top, U.cols([siteMaskCard()], [siteEmailCard()]), siteSniCard(), siteHostRow()];
-        return [top, U.cols([siteMaskCard(), siteCheckCard()], [siteEmailCard()]), siteSniCard(), siteHostRow()];
+        if (!w.avail) return [top, siteEmailCard(), siteGuardCard(), siteSniCard(), siteHostRow()];
+        if (!w.on) return [top, U.cols([siteMaskCard()], [siteEmailCard()]), siteGuardCard(), siteSniCard(), siteHostRow()];
+        return [top, U.cols([siteMaskCard(), siteCheckCard()], [siteEmailCard()]), siteGuardCard(), siteSniCard(), siteHostRow()];
       });
       return [head, U.cols([siteDomainCard()], [siteDnsCard()]), rest];
     });
@@ -15785,16 +17211,30 @@
   function openBackupExport1(o) {
     let sum = null;                                    // GET backup/summary
     const on = {};                                     // выбранные части: по умолчанию все
+    const extra = { include_ai: true, include_api_tokens: true };
     let busy = false;
-    const pw1 = U.input({ type: "password", mono: true, ac: "new-password", max: 200, aria: t("bk.pw") });
+    const pw1 = U.input({ type: "password", mono: true, ac: "new-password", max: 200, aria: t("bk.pwOpt"), onEnter: () => save() });
     const pw2 = U.input({ type: "password", mono: true, ac: "new-password", max: 200, aria: t("bk.pw2"), onEnter: () => save() });
-    const eye = U.btn("", "tertiary", () => { const ty = pw1.type === "password" ? "text" : "password"; pw1.type = ty; pw2.type = ty; }, { icon: "eye", md: true, tip: t("st.pwShow") });
+    const eye1 = U.btn("", "tertiary", () => { pw1.type = pw1.type === "password" ? "text" : "password"; }, { icon: "eye", md: true, tip: t("st.pwShow"), aria: t("st.pwShow") });
+    const eye2 = U.btn("", "tertiary", () => { pw2.type = pw2.type === "password" ? "text" : "password"; }, { icon: "eye", md: true, tip: t("st.pwShow"), aria: t("st.pwShow") });
+    const plainNote = U.al("warning", "", t("bk.pwEmptyNote"));
     const err = el("div", { class: "kk-dlg-err", role: "alert" });
+    const syncPwState = () => {
+      const bothEmpty = !pw1.value && !pw2.value;
+      plainNote.hidden = !bothEmpty;
+      foot();
+      if (bothEmpty) err.textContent = "";
+      else if (err.textContent && pw1.value.length >= BACKUP_PW_MIN && (!pw2.value || pw1.value === pw2.value)) err.textContent = "";
+    };
+    pw1.addEventListener("input", syncPwState);
+    pw2.addEventListener("input", syncPwState);
+    const pwGrid = el("div", { class: "kk-bk-pw" },
+      U.field(t("bk.pwOpt"), pw1, { btns: [eye1], hint: t("bk.pwHint", { n: BACKUP_PW_MIN }) }),
+      U.field(t("bk.pw2"), pw2, { btns: [eye2] }));
     const partsBox = el("div", { class: "kk-stack" }, U.skel(2));
     const wipe = () => { pw1.value = ""; pw2.value = ""; };
-    const d = openDialog({ icon: "arrow-down-to-line", size: "md", title: t("bk.expTitle"), sub: t("bk.expSub"), onClose: wipe,
-      blocks: [partsBox, U.al("warning", t("bk.expWarnT"), t("bk.expWarn")),
-        U.field(t("bk.pw"), pw1, { btns: [eye], hint: t("bk.pwHint", { n: BACKUP_PW_MIN }) }), U.field(t("bk.pw2"), pw2), err] });
+    const d = openDialog({ ape: "backup", icon: "arrow-down-to-line", size: "md", title: t("bk.expTitle"), sub: t("bk.expSubOpt"), onClose: wipe,
+      blocks: [partsBox, pwGrid, plainNote, err] });
     const chosen = () => (sum ? sum.parts.filter((p) => on[p]) : []);
     const item = (p) => ({ title: capFirst(sum.titles[p] || p), desc: backupLine(p, sum.summary[p]), on: !!on[p], dis: busy,
       pick: (v) => { on[p] = v; drawParts(); foot(); } });
@@ -15802,7 +17242,13 @@
       const main = sum.parts.filter((p) => BACKUP_SEP.indexOf(p) < 0);
       const sep = sum.parts.filter((p) => BACKUP_SEP.indexOf(p) >= 0);
       partsBox.replaceChildren(...[U.p(t("bk.expWhat"), { fg: true }), U.check(main.map(item)),
-        sep.length ? el("h3", { class: "kk-psec", text: t("bk.expSep") }) : null, sep.length ? U.check(sep.map(item)) : null].filter(Boolean));
+        sep.length ? el("h3", { class: "kk-psec", text: t("bk.expSep") }) : null, sep.length ? U.check(sep.map(item)) : null,
+        U.check(Object.keys(extra).map((key) => ({
+          title: key === "include_ai" ? t("bk.include_ai") : t("bk.include_api_tokens"), on: extra[key],
+          dis: busy || !(on.gateway || on.mcp || (key === "include_api_tokens" && on.panel)),
+          pick: (v) => { extra[key] = v; drawParts(); },
+        }))),
+        U.p(t("bk.sizeLimits"))].filter(Boolean));
     }
     const loadSum = async () => {
       partsBox.replaceChildren(U.skel(2));
@@ -15816,17 +17262,21 @@
     };
     const save = async () => {
       if (busy || !sum) return;
-      const pw = pw1.value;
+      const p1 = pw1.value, p2 = pw2.value;
+      const hasAnyPw = p1.length > 0 || p2.length > 0;
       err.textContent = "";
-      if (pw.length < BACKUP_PW_MIN) { err.textContent = t("bk.pwShort", { n: BACKUP_PW_MIN }); pw1.focus(); return; }
-      if (pw !== pw2.value) { err.textContent = t("bk.pwDiffer"); pw2.focus(); return; }
+      if (hasAnyPw) {
+        if (p1.length < BACKUP_PW_MIN) { err.textContent = t("bk.pwShort", { n: BACKUP_PW_MIN }); pw1.focus(); return; }
+        if (p1 !== p2) { err.textContent = t("bk.pwDiffer"); pw2.focus(); return; }
+      }
+      const pw = hasAnyPw ? p1 : "";
       const parts = chosen();
       if (!parts.length) { err.textContent = t("bk.noParts"); return; }
       busy = true;
       drawParts();
       foot();
       let r = null;
-      try { r = await withBusy(t("bk.exporting"), () => API.backup.exportDoc({ password: pw, parts })); }
+      try { r = await withBusy(t(pw ? "bk.exporting" : "bk.exportingPlain"), () => API.backup.exportDoc({ password: pw, parts, ...extra })); }
       catch (e) { err.textContent = e.message || t("err.unknown"); }
       finally { busy = false; }
       if (!r || typeof r.file !== "string" || !r.file) {
@@ -15845,7 +17295,8 @@
     };
     function foot() {
       d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }),
-        U.btn(t("bk.export"), "primary", save, { md: true, icon: "arrow-down-to-line", dis: busy || !sum || !chosen().length })]);
+        U.btn(t(!pw1.value && !pw2.value ? "bk.downloadPlain" : "bk.export"), "primary", save,
+          { md: true, icon: "arrow-down-to-line", dis: busy || !sum || !chosen().length })]);
     }
     foot();
     loadSum();
@@ -15867,7 +17318,7 @@
     const stopDrop = (ev) => { ev.preventDefault(); };
     window.addEventListener("dragover", stopDrop);
     window.addEventListener("drop", stopDrop);
-    const d = openDialog({ icon: "arrow-up-from-line", size: "md", title: t("bk.impTitle"), sub: t("bk.impSub"),
+    const d = openDialog({ ape: "restore", icon: "arrow-up-from-line", size: "md", title: t("bk.impTitle"), sub: t("bk.impSub"),
       onClose: () => { wipe(); window.removeEventListener("dragover", stopDrop); window.removeEventListener("drop", stopDrop); },
       blocks: [U.btns([U.btn(t("bk.pickFile"), "tertiary", () => pick.click(), { md: true, icon: "file-text" })]), fileLine, pick,
         U.field(t("bk.pwOld"), pw, { hint: t("bk.pwOldHint") }), view] });
@@ -15886,7 +17337,8 @@
         fileText = text;
         fileLine.textContent = t("bk.fileRead", { name: f.name, size: fmtBytes(f.size) });
         foot();
-        if (pw.value) check();
+        const isPlainFile = /"cipher"\s*:\s*"none"/.test(text.slice(0, 600));
+        if (pw.value || isPlainFile) check();
         else pw.focus();
       };
       rd2.onerror = () => view.replaceChildren(U.al("danger", "", t("ex.fileFailed")));
@@ -15900,7 +17352,8 @@
     const check = async () => {
       if (busy) return;
       if (!fileText) { view.replaceChildren(U.al("warning", "", t("bk.needFile"))); return; }
-      if (!pw.value) { pw.focus(); return; }
+      const isPlainFile = /"cipher"\s*:\s*"none"/.test(fileText.slice(0, 600));
+      if (!pw.value && !isPlainFile) { pw.focus(); return; }
       const b = body();
       if (backupBig(b)) { view.replaceChildren(backupBigNote()); return; }
       busy = true;
@@ -15997,6 +17450,7 @@
     return U.sec(t("bk.title"), t("bk.text"), [], { icon: "hard-drive", id: "backup", find: "settings.backup", actions: [
       U.btn(t("bk.export"), "primary", () => openBackupExport(), { md: true, find: "settings.export" }),
       U.btn(t("bk.import"), "tertiary", () => openBackupImport(), { md: true, find: "settings.import" }),
+      U.btn(t("bk.autoMigrate"), "tertiary", () => loadPart("auto-migrate").then((pt) => pt.open(), showError), { md: true, icon: "server", find: "settings.migrate" }),
       U.btn(t("bk.undo"), "ghost", () => backupUndo(), { md: true, tip: t("bk.undoTip"), find: "settings.undo" })] });
   }
 
@@ -16026,6 +17480,18 @@
   // раскрыта ли карточка — помнится, пока открыта панель: раздел перестраивается при загрузке данных, карточка не сворачивается
   let uxParts = [];
   const uxOpen = { bot: false, mcp: false };
+  function aiOperatorHost() {
+    const box = el("div", { class: "kk-stack", "data-find": "settings.ai" }, U.skel(2));
+    // Эта часть пересобирает шапки мастера входа и памяти сама, вне openDialog.
+    new MutationObserver(() => {
+      box.querySelectorAll(".w2-wiz-dlg .w2-card-eq__head, .w2-mem-dlg .w2-card-eq__head").forEach((head) => {
+        if (!head.querySelector(".kk-ape")) head.insertBefore(apeButton(head.closest(".w2-wiz-dlg") ? "chatgpt" : "assistant"), head.lastElementChild);
+      });
+    }).observe(box, { childList: true, subtree: true });
+    const go = () => loadPart("ai-operator").then((p) => { box.replaceChildren(); p.build(box); }, (e) => box.replaceChildren(U.state("error", (e && e.message) || "", go)));
+    go();
+    return el("div", { class: "kk-stack" }, settingsTutorial("mcp"), box);
+  }
   function botAgentArea() {
     if (!window.KaskadUX) return null;
     const want = navState().open;
@@ -16038,7 +17504,7 @@
     agent.el.dataset.find = "settings.mcp";
     uxParts.push(bot, agent);
     return el("section", { class: "kk-uxgroup", "aria-labelledby": "uxgroup-title" },
-      el("h2", { class: "kk-psec", id: "uxgroup-title", text: t("st.botAgent") }), el("div", { class: "kk-uxgroup__cards" }, bot.el, agent.el));
+      el("h2", { class: "kk-psec", id: "uxgroup-title", text: t("st.botAgent") }), el("div", { class: "kk-uxgroup__cards" }, bot.el, agent.el), aiOperatorHost());
   }
   // #settings?open=bot|mcp — раскрыть и показать карточку (из мастера, обзора, тура)
   function settingsFocusUx(which) {
@@ -16066,17 +17532,36 @@
     // проверка сервера по расписанию (SS §2.5 п. 7, B11): пропуски за сутки
     bench_skipped_day: "nt.k.bench_skipped_day",
     // 3.3.7.16 Ф14: «Путь трафика сломан» — битая ссылка в источнике пути (gateway.cfg_warn), трафик в блоке
-    cfg_broken: "nt.k.cfg_broken" };
+    cfg_broken: "nt.k.cfg_broken",
+    // Kaskad 3.4: «Правила и ⚠РФ» и «Пользователи и устройства» — активны без заглушек (все 7 карточек живые)
+    rules_list_fail: "nt.k.rules_list_fail", rules_rf: "nt.k.rules_rf",
+    user_quota: "nt.k.user_quota", user_expire: "nt.k.user_expire" };
   const NOTIFY_KINDS = Object.keys(NOTIFY_KEY);
-  const nf = { base: null, draft: null, ver: null, err: "", missing: false, sb: null, load: null, draw: null, kinds: [], list: [], listText: "" };
+  const NT_CRIT_SET = new Set(["exit_dead", "group_last_step", "cfg_broken", "node_offline", "node_ru_offline", "host_mem", "host_disk", "host_cert", "rules_rf", "user_quota", "user_expire"]);
+  const NT_NOISY_SET = new Set(["exit_degraded", "exit_recovered", "exit_failover", "speedtest_budget", "bench_done"]);
+  const NT_HOLD_STEPS = [0, 5, 15, 30, 60, 120];
+  const nf = { specs: {}, base: null, draft: null, ver: null, err: "", missing: false, sb: null, load: null, draw: null, kinds: [], list: [], listText: "" };
   // виды формы: известные панели и сервера; «склеивать повторы» — отдельный переключатель, если сервер его знает
-  const nfKinds = (j) => NOTIFY_KINDS.filter((k) => isObj(j.push) && typeof j.push[k] === "boolean");
-  const nfPick = (j, kinds) => {
-    const push = {};
-    kinds.concat(isObj(j.push) && typeof j.push.coalesce === "boolean" ? ["coalesce"] : []).forEach((k) => { push[k] = j.push[k]; });
-    return { push, flap_summary: j.flap_summary !== false };
+  const nfKinds = (j) => {
+    const p = isObj(j.push) ? j.push : {};
+    return NOTIFY_KINDS.filter((k) => typeof p[k] === "boolean" || k === "rules_list_fail" || k === "rules_rf" || k === "user_quota" || k === "user_expire");
   };
-  const nfKeys = () => Object.keys((nf.base && nf.base.push) || {}).map((k) => "push." + k).concat(["flap_summary"]);
+  const nfPick = (j, kinds) => {
+    const push = {}, p = isObj(j.push) ? j.push : {};
+    kinds.concat(typeof p.coalesce === "boolean" ? ["coalesce"] : []).forEach((k) => { push[k] = typeof p[k] === "boolean" ? p[k] : true; });
+    const hd = Number.isInteger(j.hold_delay_min) && j.hold_delay_min >= 0 && j.hold_delay_min <= 1440 ? j.hold_delay_min : 30;
+    const qraw = isObj(j.quiet_hours) ? j.quiet_hours : {};
+    const qh = {
+      enabled: qraw.enabled === true,
+      start: typeof qraw.start === "string" && /^\d{2}:\d{2}$/.test(qraw.start) ? qraw.start : "23:00",
+      end: typeof qraw.end === "string" && /^\d{2}:\d{2}$/.test(qraw.end) ? qraw.end : "08:00",
+      critical_bypass: qraw.critical_bypass !== false,
+    };
+    return { push, thresholds: isObj(j.thresholds) ? { ...j.thresholds } : {}, flap_summary: j.flap_summary !== false, hold_delay_min: hd, quiet_hours: qh };
+  };
+  const nfKeys = () => Object.keys((nf.base && nf.base.push) || {}).map((k) => "push." + k)
+    .concat(Object.keys((nf.base && nf.base.thresholds) || {}).map((k) => "thresholds." + k))
+    .concat(["flap_summary", "hold_delay_min", "quiet_hours.enabled", "quiet_hours.start", "quiet_hours.end", "quiet_hours.critical_bypass"]);
   const nfCount = () => (nf.base && nf.draft ? window.Kit.dirtyKeys(nf.base, nf.draft, nfKeys()).length : 0);
   // тело PUT: только изменённые ключи — чужая правка другого вида не затирается
   function nfBody() {
@@ -16084,12 +17569,24 @@
     const push = {};
     Object.keys(nf.base.push).forEach((k) => { if (nf.base.push[k] !== nf.draft.push[k]) push[k] = nf.draft.push[k]; });
     if (Object.keys(push).length) b.push = push;
+    const changes = {};
+    Object.keys(nf.base.thresholds || {}).forEach((key) => {
+      const v = nf.draft.thresholds[key];
+      if (v !== nf.base.thresholds[key]) changes[key] = v;
+    });
+    if (Object.keys(changes).length) b.thresholds = changes;
     if (nf.base.flap_summary !== nf.draft.flap_summary) b.flap_summary = nf.draft.flap_summary;
+    if (nf.base.hold_delay_min !== nf.draft.hold_delay_min) b.hold_delay_min = nf.draft.hold_delay_min;
+    const qb = nf.base.quiet_hours, qd = nf.draft.quiet_hours;
+    if (qb && qd && (qb.enabled !== qd.enabled || qb.start !== qd.start || qb.end !== qd.end || qb.critical_bypass !== qd.critical_bypass)) {
+      b.quiet_hours = { enabled: !!qd.enabled, start: qd.start, end: qd.end, critical_bypass: qd.critical_bypass !== false };
+    }
     return b;
   }
   function notifyLoad(keep) {
     nf.load = API.notify.get().then((j) => {
       nf.kinds = nfKinds(j);
+      nf.specs = isObj(j.threshold_specs) ? j.threshold_specs : {};
       const fresh = nfPick(j, nf.kinds);
       nf.ver = j.ver ? String(j.ver) : null; nf.err = ""; nf.missing = false;
       if (keep && nf.draft && nf.base) {
@@ -16118,9 +17615,9 @@
     ["groups", "nt.g.groups", "layers", ["group_last_step", "group_restored", "exit_rule_push", "cfg_broken"]],   // cfg_broken — 3.3.7.16 Ф14
     ["server", "nt.g.server", "server", ["node_offline", "node_ru_offline", "speedtest_budget"]],
     ["host", "nt.g.host", "stethoscope", ["host_cpu", "host_steal", "host_io", "host_mem", "host_disk", "host_net", "host_conntrack", "host_clock", "host_cert", "host_loss"]],
-    ["bench", "nt.g.bench", "gauge", ["bench_done", "bench_skipped_day"]]];          // проверка сервера (B7, B11) — своей карточкой
-  // будущие группы (Н8): [id, подпись, значок, выпуск, [подписи строк]]
-  const NT_SOON = [["rules", "nt.g.rules", "filter", "n2.stage2", ["nt.s.listFail", "nt.s.rf"]], ["people", "nt.g.people", "persons", "n2.stage3", ["nt.s.limit", "nt.s.expire"]]];
+    ["bench", "nt.g.bench", "gauge", ["bench_done", "bench_skipped_day"]],
+    ["rules", "nt.g.rules", "filter", ["rules_list_fail", "rules_rf"]],
+    ["people", "nt.g.people", "persons", ["user_quota", "user_expire"]]];
   // группы формы по видам сервера (без DOM — проверяется в node): [{id, title, icon, keys, how}]
   function nfGroupsOf(kinds, hasCoalesce) {
     const known = NT_GROUPS.reduce((a, g) => a.concat(g[3]), []);
@@ -16163,11 +17660,61 @@
   const nfAll = (label, word, dis) => el("button", { type: "button", class: "gx-nsw", role: "checkbox", "aria-checked": "false", "aria-label": label, title: label, disabled: dis ? true : null },
     el("span", { text: word }), el("span", { class: "gx-track kk-ntrack" }));
   const nfTri = (on, all) => (on === all ? "true" : on ? "mixed" : "false");
+  function nfThresholdFields(kind, onChange, syncs) {
+    const fields = [];
+    Object.keys(nf.specs).forEach((key) => {
+      const spec = nf.specs[key];
+      if (spec.kind !== kind) return;
+      const metric = t("nt.threshold." + key), operator = spec.down ? "≤" : "≥", label = metric + " " + operator;
+      const input = el("input", { type: "number", class: "gx-input", id: "nt-threshold-" + key,
+        inputmode: spec.step < 1 ? "decimal" : "numeric", min: spec.min, max: spec.max, step: spec.step,
+        placeholder: t(key.endsWith("_remaining") ? "nt.threshold.off" : "nt.threshold.auto"), "aria-label": label, title: label + " (" + spec.min + "–" + spec.max + ")" });
+      const sync = () => {
+        if (input !== document.activeElement) {
+          const v = nf.draft.thresholds[key];
+          input.value = v == null ? "" : String(v);
+        }
+      };
+      sync();
+      syncs.push(sync);
+      input.addEventListener("input", () => {
+        nf.draft.thresholds[key] = input.value === "" && !input.validity.badInput ? null : input.valueAsNumber;
+        onChange();
+      });
+      fields.push(el("label", { class: "kk-nthreshold" },
+        el("span", { text: metric }), el("span", { class: "kk-nthreshold__op", "aria-hidden": "true", text: operator }), input));
+    });
+    return fields;
+  }
+  function nfSave() {
+    const body = nfBody();
+    for (const key of Object.keys(body.thresholds || {})) {
+      const spec = nf.specs[key], val = body.thresholds[key];
+      if (val !== null && (!Number.isFinite(val) || val < spec.min || val > spec.max ||
+          Math.abs(val / spec.step - Math.round(val / spec.step)) > 1e-8)) {
+        const input = document.getElementById("nt-threshold-" + key);
+        if (input && input.closest) {
+          const list = input.closest(".gx-ngrp__l");
+          if (list && list.hidden) {
+            const header = document.getElementById(list.getAttribute("aria-labelledby"));
+            if (header) header.click();
+          }
+          const toggle = document.getElementById("nt-show-thresholds");
+          if (toggle && !input.getClientRects().length && toggle.getAttribute("aria-expanded") === "false") toggle.click();
+          input.focus({ preventScroll: true });
+          input.scrollIntoView({ block: "center" });
+          input.reportValidity();
+        }
+        throw new Error(t("nt.threshold.invalid", { metric: t("nt.threshold." + key), min: spec.min, max: spec.max, step: spec.step }));
+      }
+    }
+    return API.notify.put(body);
+  }
   function nfGrid(onChange) {
     const get = (k) => (k === "flap" ? nf.draft.flap_summary : nf.draft.push[k]);
     const set = (k, v) => { if (k === "flap") nf.draft.flap_summary = v; else nf.draft.push[k] = v; };
     const phone = isPhone();
-    const grid = el("div", { class: "gx-ngrid" });
+    const grid = el("div", { class: "gx-ngrid", id: "nt-grid", "data-thresholds": String(!!nf.showThresholds) });
     const syncs = [];
     // заголовок группы: на телефоне — кнопка, раскрывающая строки (группы свёрнуты, кроме раскрытых в этот раз)
     const head = (gid, title, ic, list, tail) => {
@@ -16192,7 +17739,11 @@
         sw.addEventListener("click", () => { const v = !get(k); set(k, v); sw.setAttribute("aria-checked", String(v)); onChange(); });
         const info = L.d ? nfInfo(L.d, L.s) : null;
         if (info) sw.setAttribute("aria-describedby", info.getAttribute("aria-controls"));
-        rows.push(el("li", { class: "gx-nrow", "data-kind": k }, el("label", { class: "gx-nrow__t", id: id + "-l", for: id + "-sw", text: L.s }), info, sw, info ? info.uxText : null));
+        const fields = nfThresholdFields(k, onChange, syncs);
+        rows.push(el("li", { class: "gx-nrow", "data-kind": k },
+          el("label", { class: "gx-nrow__t", id: id + "-l", for: id + "-sw", text: L.s }),
+          info, sw, info ? info.uxText : null,
+          fields.length ? el("div", { class: "kk-nthresholds", role: "group", "aria-labelledby": id + "-l" }, fields) : null));
       });
       all.addEventListener("click", () => {
         const v = g.keys.filter(get).length !== g.keys.length;
@@ -16205,38 +17756,131 @@
       sync();
       grid.append(el("section", { class: "gx-ngrp", "data-group": g.id }, head(g.id, title, g.icon, list, [cnt, all]), list));
     });
-    NT_SOON.forEach(([gid, label, ic, when, keys]) => {
-      const title = t(label), list = el("ul", { class: "gx-ngrp__l" }, keys.map((k) => el("li", { class: "gx-nrow" },
-        el("span", { class: "gx-nrow__t", text: t(k) }), el("button", { type: "button", class: "gx-nrow__sw", role: "switch", "aria-checked": "false", "aria-label": t(k), disabled: true }, el("span", { class: "gx-track kk-ntrack" })))));
-      const soon = n2Soon(when);
-      grid.append(el("section", { class: "gx-ngrp gx-ngrp--soon", "data-group": gid, title: t("n2.soonTip", { what: title, when: soon }) },
-        head(gid, title, ic, list, [el("span", { class: "gx-soon", text: soon }), nfAll(t("nt.allA", { g: title }), t("nt.allW"), true)]), list));
-    });
-    grid.nfSync = () => syncs.forEach((f) => f());
+    grid.nfSync = () => {
+      grid.querySelectorAll(".gx-ngrp .gx-nrow").forEach((li) => {
+        const k = li.dataset.kind;
+        if (k) {
+          const sw = li.querySelector(".gx-nrow__sw");
+          if (sw) sw.setAttribute("aria-checked", String(!!get(k)));
+        }
+      });
+      syncs.forEach((f) => f());
+    };
     return grid;
   }
-  // полоса «В бот @имя · Все» (Н8): пояснение — ⓘ, счёт событий, состояние бота, общий «Все» (события, без «Как присылать»)
+  function nfHoldLabel(mins) {
+    if (mins === 0) return t("nt.hold0");
+    if (mins === 60) return t("nt.hold60");
+    if (mins === 120) return t("nt.hold120");
+    return tn("nt.holdMin", mins);
+  }
+  // полоса «Панель и Telegram · Все» (Н8 + 3.4): профили в 1 клик, задержка удержания, счёт событий, состояние бота, общий «Все»
   function nfHead(grid, onChange) {
-    const b = stBot, chip = nfBotChip(b);
+    const username = el("span", { class: "gx-mono" });
+    let badge;
     const info = nfInfo(t("nt.text") + " " + t("nt.spam"), t("nt.title"));
     const sum = el("span", { class: "gx-nhead__s" });
     const all = nfAll(t("nt.allBot"), t("nt.all"));
+    const profPred = {
+      crit: (k) => NT_CRIT_SET.has(k),
+      std: (k) => !NT_NOISY_SET.has(k),
+      all: () => true,
+    };
+    const applyProf = (pid) => {
+      const fn = profPred[pid];
+      if (!fn) return;
+      nf.kinds.forEach((k) => { nf.draft.push[k] = !!fn(k); });
+      Object.keys(nf.specs).forEach((key) => { nf.draft.thresholds[key] = nf.specs[key][pid]; });
+      nf.draft.hold_delay_min = { crit: 60, std: 30, all: 5 }[pid];
+      holdSel.value = String(nf.draft.hold_delay_min);
+      onChange();
+    };
+    const profBtns = [
+      ["crit", t("nt.profCrit")],
+      ["std", t("nt.profStd")],
+      ["all", t("nt.profAll")],
+    ].map(([pid, label]) => {
+      const btn = el("button", { type: "button", class: "kk-nprof__btn", "data-nt-prof": pid, "aria-pressed": "false", text: label });
+      btn.addEventListener("click", () => applyProf(pid));
+      return btn;
+    });
+    const curHold = Number.isInteger(nf.draft.hold_delay_min) ? nf.draft.hold_delay_min : 30;
+    const holdSteps = NT_HOLD_STEPS.indexOf(curHold) >= 0 ? NT_HOLD_STEPS.slice() : NT_HOLD_STEPS.concat([curHold]).sort((x, y) => x - y);
+    const holdId = "nt-hold-sel";
+    const holdSel = U.select(holdSteps.map((m) => ({ v: String(m), l: nfHoldLabel(m) })), String(curHold), (val) => {
+      nf.draft.hold_delay_min = Number(val);
+      onChange();
+    }, { id: holdId, aria: t("nt.holdLabel") });
+    const holdBox = el("div", { class: "kk-nhold", title: t("nt.holdTip") },
+      el("label", { for: holdId, text: t("nt.holdLabel") }),
+      holdSel);
+    if (!isObj(nf.draft.quiet_hours)) nf.draft.quiet_hours = { enabled: false, start: "23:00", end: "08:00", critical_bypass: true };
+    const qh = nf.draft.quiet_hours;
+    const qhSw = el("button", { type: "button", class: "gx-nrow__sw", id: "nt-quiet-sw", role: "switch", "aria-checked": String(!!qh.enabled), "aria-label": t("nt.quietTitle") }, el("span", { class: "gx-track kk-ntrack" }));
+    const qhStart = U.input({ type: "time", mono: true, value: qh.start || "23:00", aria: t("nt.quietFrom"), cls: "kk-nquiet__t", onInput: () => { if (/^\d{2}:\d{2}$/.test(qhStart.value)) { nf.draft.quiet_hours.start = qhStart.value; onChange(); } } });
+    const qhEnd = U.input({ type: "time", mono: true, value: qh.end || "08:00", aria: t("nt.quietTo"), cls: "kk-nquiet__t", onInput: () => { if (/^\d{2}:\d{2}$/.test(qhEnd.value)) { nf.draft.quiet_hours.end = qhEnd.value; onChange(); } } });
+    const qhTimes = el("span", { class: "kk-nquiet", hidden: !qh.enabled }, el("span", { text: t("nt.quietFrom") }), qhStart, el("span", { text: t("nt.quietTo") }), qhEnd);
+    qhSw.addEventListener("click", () => {
+      nf.draft.quiet_hours.enabled = !nf.draft.quiet_hours.enabled;
+      qhSw.setAttribute("aria-checked", String(!!nf.draft.quiet_hours.enabled));
+      qhTimes.hidden = !nf.draft.quiet_hours.enabled;
+      onChange();
+    });
+    const quietBox = el("div", { class: "kk-nquiet", title: t("nt.quietTip"), "data-nt-quiet": "1" },
+      el("label", { for: "nt-quiet-sw", text: t("nt.quietTitle") }),
+      qhSw,
+      qhTimes);
+    const showThresholds = el("button", { type: "button", class: "kk-nprof__btn kk-nprof__thresholds",
+      id: "nt-show-thresholds", "aria-controls": "nt-grid", "aria-expanded": String(!!nf.showThresholds),
+      "aria-pressed": String(!!nf.showThresholds) }, icon("sliders", 14), t("nt.threshold.show"));
+    const help = el("small", { class: "kk-nthreshold-help", text: t("nt.threshold.help") });
+    showThresholds.addEventListener("click", () => {
+      nf.showThresholds = !nf.showThresholds;
+      grid.dataset.thresholds = String(nf.showThresholds);
+      showThresholds.setAttribute("aria-expanded", String(nf.showThresholds));
+      showThresholds.setAttribute("aria-pressed", String(nf.showThresholds));
+    });
+    const profRow = el("div", { class: "kk-nprof" },
+      el("div", { class: "kk-nprof__btns", role: "group", "aria-label": t("nt.title") }, ...profBtns),
+      holdBox,
+      quietBox, showThresholds, help);
     const sync = () => {
       const on = nfOnOf(nf.draft, nf.kinds), m = nf.kinds.length;
       all.setAttribute("aria-checked", nfTri(on, m));
       sum.textContent = [t("nt.sum", { n: on, m }), nf.draft.push.coalesce === true ? t("nt.sumCo") : ""].filter(Boolean).join(" · ");
-      sum.title = sum.textContent;                     // на компьютере пояснение — одной строкой с многоточием (UI-A2)
+      sum.title = sum.textContent;
+      profBtns.forEach((btn) => {
+        const pid = btn.dataset.ntProf;
+        const match = m > 0 && nf.kinds.every((k) => !!nf.draft.push[k] === !!profPred[pid](k))
+          && nf.draft.hold_delay_min === { crit: 60, std: 30, all: 5 }[pid]
+          && Object.keys(nf.specs).every((key) => nf.draft.thresholds[key] === nf.specs[key][pid]);
+        btn.setAttribute("aria-pressed", String(match));
+      });
+      if (isObj(nf.draft.quiet_hours)) {
+        qhSw.setAttribute("aria-checked", String(!!nf.draft.quiet_hours.enabled));
+        qhTimes.hidden = !nf.draft.quiet_hours.enabled;
+        if (qhStart.value !== nf.draft.quiet_hours.start) qhStart.value = nf.draft.quiet_hours.start || "23:00";
+        if (qhEnd.value !== nf.draft.quiet_hours.end) qhEnd.value = nf.draft.quiet_hours.end || "08:00";
+      }
     };
     all.addEventListener("click", () => {
       const v = nfOnOf(nf.draft, nf.kinds) !== nf.kinds.length;
       nf.kinds.forEach((k) => { nf.draft.push[k] = v; });
-      grid.querySelectorAll(".gx-ngrp:not(.gx-ngrp--soon) .gx-nrow").forEach((li) => { if (nf.kinds.indexOf(li.dataset.kind) >= 0) li.querySelector(".gx-nrow__sw").setAttribute("aria-checked", String(v)); });
       onChange();
     });
     sync();
-    const bar = el("div", { class: "gx-nhead" }, el("span", { class: "gx-card__ic" }, icon("paper-plane", 20)),
-      el("span", { class: "gx-nhead__b" }, el("span", { class: "gx-nhead__t" }, txt(t("nt.toBot")), b && b.username ? el("span", { class: "gx-mono", text: "@" + b.username }) : null, info), sum),
-      chip ? U.chip(t(chip[0]), chip[1]) : null, all);
+    const bar = el("div", { class: "gx-nhead gx-nhead--v34" }, el("span", { class: "gx-card__ic" }, icon("bell", 20)),
+      el("span", { class: "gx-nhead__b" }, el("span", { class: "gx-nhead__t" }, txt(t("nt.toBot")), username, info), sum),
+      all, profRow);
+    bar.syncBot = () => {
+      const chip = nfBotChip(stBot);
+      username.hidden = !stBot?.username;
+      username.textContent = username.hidden ? "" : "@" + stBot.username;
+      if (badge) badge.remove();
+      badge = chip ? U.chip(t(chip[0]), chip[1]) : null;
+      if (badge) all.before(badge);
+    };
+    bar.syncBot();
     bar.nfSync = sync;
     return [bar, info.uxText];
   }
@@ -16258,11 +17902,13 @@
         hd = nfHead(grid, changed);
         kids.push(...hd, grid);
         if (!nf.sb) nf.sb = window.Kit.saveBar({ count: nfCount, impact: () => [t("nt.impact")],
-          onSave: () => API.notify.put(nfBody()),
+          onSave: nfSave,
           onCancel: () => { nf.draft = JSON.parse(JSON.stringify(nf.base)); nf.list = []; nf.draw(); },
-          onSaved: (res, how) => { if (how === "ok" && res) { nf.kinds = nfKinds(res); nf.base = nfPick(res, nf.kinds); nf.draft = JSON.parse(JSON.stringify(nf.base)); nf.list = []; nf.ver = res.ver ? String(res.ver) : nf.ver; toast(t("nt.saved"), "", "success"); nf.draw(); } },
+          onSaved: (res, how) => { if (how === "ok" && res) { nf.kinds = nfKinds(res); nf.base = nfPick(res, nf.kinds); nf.draft = JSON.parse(JSON.stringify(nf.base)); nf.list = []; nf.ver = res.ver ? String(res.ver) : nf.ver; loadAll(["overview"]); toast(t("nt.saved"), "", "success"); nf.draw(); } },
           onConflict: () => notifyLoad(true).then((r) => { nf.draw(); return r && r.mode === "list" ? { mode: "list", listText: nf.listText } : { mode: "silent" }; }),
-          list: () => nf.list.map((ed) => ({ text: t("nt.editLine", { what: ed.key === "flap_summary" ? t("nt.flap") : kindText(ed.key.slice(5)), v: t(ed.mine ? "nt.on" : "nt.off") }),
+          list: () => nf.list.map((ed) => ({ text: ed.key === "hold_delay_min" ? (t("nt.holdLabel") + ": " + nfHoldLabel(Number(ed.mine) || 0))
+            : ed.key.startsWith("thresholds.") ? (t("nt.threshold." + ed.key.slice(11)) + " · " + (ed.mine == null ? t("nt.threshold.auto") : ed.mine))
+            : t("nt.editLine", { what: ed.key === "flap_summary" ? t("nt.flap") : kindText(ed.key.slice(5)), v: t(ed.mine ? "nt.on" : "nt.off") }),
             apply: () => { nf.draft = window.Kit.applyAgain(nf.draft, ed); nf.list = nf.list.filter((x) => x !== ed); nf.draw(); } })) });
         kids.push(nf.sb.el);
         if (nf.list.length) nf.sb.setList(nf.listText); else nf.sb.update();
@@ -16275,7 +17921,8 @@
     if (nf.load && nf.base && !nfCount() && !nf.list.length && !(nf.sb && nf.sb.saving())) notifyLoad();
     if (!nf.base && !nf.load) notifyLoad().then(draw); else if (nf.load) nf.load.then(draw);
     // состояние бота для полосы — при каждом входе в часть (и метка «не настроен» в подменю); не прочитано — без слова
-    stBotApi().get().then(() => { if (nf.draw === draw) draw(); }, () => null);
+    // Поздний ответ бота не должен закрывать пояснение или сбрасывать фокус в поле порога.
+    stBotApi().get().then(() => { if (nf.draw === draw) box.querySelector(".gx-nhead")?.syncBot(); }, () => null);
     draw();
     return box;
   }
@@ -16539,7 +18186,7 @@
   function hcPctField(rule) {
     const cur = isObj(rule) && known(num(rule.pct)) ? num(rule.pct) : null;
     const opts = HC_PCT.concat(cur !== null && HC_PCT.indexOf(cur) < 0 ? [cur] : []).sort((a, b) => a - b).map((x) => ({ v: String(x), l: fmtInt(x) + "%" }));
-    const sel = U.select(opts, cur === null ? null : String(cur), (v) => hcSavePct(v), { aria: t("hc.pct"), dis: hc.saving || cur === null });
+    const sel = U.select(opts, cur === null ? null : String(cur), (v) => hcSavePct(v), { aria: t("hc.pct"), dis: !!TELEGRAM || hc.saving || cur === null });
     return el("div", { class: "kk-hcpct" }, U.field(t("hc.pct"), sel), el("p", { class: "gx-hint", text: t("hc.pctHint") }));
   }
   function healthLoad() {
@@ -16570,12 +18217,98 @@
     const speed = el("div", { class: "kb-sch__p" });
     const out = el("div", { class: "kb-sch" }, sched, hcMarks(), speed);
     hcLazy(sched, () => loadPage("diag"), (p) => { if (hc.diag && hc.diag !== p && hc.diag.leave) hc.diag.leave(); hc.diag = p; p.schedule(sched); });
-    hcLazy(speed, () => loadPart("exits-groups"), (pt) => { hc.speed = pt; speed.append(pt.speedCard({ open: true })); });
+    if (!TELEGRAM) hcLazy(speed, () => loadPart("exits-groups"), (pt) => { hc.speed = pt; speed.append(pt.speedCard({ open: true })); });
     return out;
   }
   const hcDirty = () => !!(hc.speed && hc.speed.speedDirty());
   // Части «Настроек» (3.3.6; UI-5 — шаблон T13): компьютер показывает одну часть рядом с подменю, телефон — каждую
   // своей страницей (#settings?tab=<часть>, макет М14 и М16–М17)
+  function openWhatsNew() { return single("whatsnew", openWhatsNew1); }
+  function openWhatsNew1() {
+    // Icon, destination, tab, title, short highlight (optional), detailed changes.
+    const groups = [
+      ["wn.group1", [
+        ["server", "exits", "keys", "wn.nodes", "wn.nodes1", ["wn.nodes2", "wn.nodes3", "wn.nodes4", "wn.nodes5"]],
+        ["hard-drive", "settings", "backup", "wn.migrate", "wn.migrate1", ["wn.migrate2", "wn.migrate3", "wn.migrate4"]],
+        ["terminal", "settings", "bot", "wn.operator", "wn.operator1", ["wn.operator2", "wn.operator3", "wn.operator4", "wn.operator5"]],
+        ["paper-plane", "chat", "", "wn.chat", "wn.chat1", ["wn.chat2", TELEGRAM ? "wn.chatTg" : "wn.chat3", "wn.chat4"]],
+        ["gauge", "exits", "list", "wn.latency", "wn.latency1", ["wn.latency2", "wn.latency3", "wn.latency4"]],
+      ]],
+      ["wn.group2", [
+        ["box", "exits", "partners", "wn.hosting", "wn.hosting1", ["wn.hosting2", "wn.hosting3", "wn.hosting4"]],
+        ["globe", "exits", "list", "wn.exits", "", ["wn.exits1", "wn.exits2", "wn.exits3"]],
+        ["pool", "exits", "groups", "wn.groups", "", ["wn.groups1", "wn.groups2", "wn.groups3"]],
+        ["layers", "rules", "rules-lists", "wn.rules", "", ["wn.rules1", "wn.rules2", "wn.rules3", "wn.rules4"]],
+        ["scheme", "scheme", "", "wn.map", "", ["wn.map1", "wn.map2"]],
+        ["arrow-right-arrow-left", "forwards", "", "wn.forwards", "", ["wn.forwards1", "wn.forwards2"]],
+        ["plug-connection", "inbounds", "", "wn.protocols", "", ["wn.protocols1", "wn.protocols2", "wn.protocols3", "wn.protocols4"]],
+        ["split", "settings", "addresses", "wn.addresses", "", ["wn.addresses1", "wn.addresses2", "wn.addresses3"]],
+      ]],
+      ["wn.group3", [
+        ["persons", "people", "", "wn.people", "", ["wn.people1", "wn.people2", "wn.people3"]],
+        ["smartphone", "people", "pgroups", "wn.subscriptions", "", ["wn.subscriptions1", "wn.subscriptions2", "wn.subscriptions3", "wn.subscriptions4"]],
+      ]],
+      ["wn.group4", [
+        ["chart-column", "overview", "now", "wn.health", "", ["wn.health1", "wn.health2", "wn.health3"]],
+        ["bell", "settings", "notify", "wn.notify", "", ["wn.notify1", "wn.notify2", "wn.notify3"]],
+        ["paper-plane", "settings", "bot", "wn.telegram", "", ["wn.telegram1", "wn.telegram2", "wn.telegram3"]],
+        ["chain", "settings", "integrations", "wn.integrations", "", ["wn.integrations1", "wn.integrations2", "wn.integrations3"]],
+      ]],
+      ["wn.group5", [
+        ["globe", "settings", "site", "wn.site", "", ["wn.site1", "wn.site2", "wn.site3"]],
+        ["list-check", "", "", "wn.installation", "", ["wn.installation1", "wn.installation2", "wn.installation3"]],
+        ["key", "settings", "github", "wn.updates", "", ["wn.updates1", "wn.updates2"]],
+        ["play", "settings", "look", "wn.look", "", ["wn.look1", "wn.look2", "wn.look3"]],
+      ]],
+    ];
+    const rows = [];
+    let d;
+    const toggleAll = U.btn(t("wn.show"), "ghost", () => {
+      const expand = rows.some((r) => !r.open);
+      rows.forEach((r) => { r.open = expand; });
+      sync();
+    });
+    const sync = () => { toggleAll.textContent = t(rows.every((r) => r.open) ? "wn.hide" : "wn.show"); };
+    function jump(page, tab, title) {
+      if (!page) return null;
+      const chat = page === "chat";
+      const trigger = chat && $("#aiToggleBtn");
+      const desktopOnly = page === "exits" && tab === "groups" && isPhone();
+      const webOnly = TELEGRAM && ((page === "exits" && ["keys", "partners"].includes(tab)) || (page === "settings" && (!stAccessible(tab) || tab === "site")));
+      if (desktopOnly || webOnly) return el("p", { class: "kk-wn__note", text: t(desktopOnly ? "wn.desktop" : "wn.panel") });
+      if (chat && (!trigger || trigger.hidden)) return null;
+      if (page === "settings" && !stHas(tab)) return null;
+      const label = t(chat ? "wn.chatGo" : "wn.go");
+      return U.btn(label, "tertiary", () => {
+        d.close();
+        if (chat) {
+          if (trigger.getAttribute("aria-expanded") !== "true") trigger.click();
+          $("#aiInput")?.focus();
+        } else goNav(page, tab ? { tab } : {});
+      }, { icon: "chevron-right", aria: label + " · " + t(title) });
+    }
+    function item([ic, page, tab, title, lead, points]) {
+      const row = el("details", { class: "kk-wn__item", ontoggle: sync },
+        el("summary", { class: "kk-wn__toggle" },
+          el("span", { class: "kk-wn__ic" }, icon(ic, 16)),
+          el("span", { class: "kk-wn__b" }, el("span", { class: "kk-wn__t", text: t(title) }),
+            lead ? el("span", { class: "kk-wn__d", text: t(lead) }) : null),
+          icon("chevron-down", 16, "kk-wn__arrow")),
+        el("div", { class: "kk-wn__more" },
+          el("ul", {}, ...points.map((key) => el("li", { text: t(key) }))),
+          jump(page, tab, title)));
+      rows.push(row);
+      return row;
+    }
+    const list = el("div", { class: "kk-wn" }, ...groups.map(([heading, items], i) =>
+      el("div", { class: "kk-wn__group" },
+        el("div", { class: "kk-wn__heading" }, el("h3", { text: t(heading) }), i === 0 ? toggleAll : null),
+        ...items.map(item))));
+    d = openDialog({ ape: "about", icon: "circle-info", size: "680px", title: t("wn.title"), sub: t(TELEGRAM ? "wn.subTg" : "wn.sub"), blocks: [list] });
+    d.setFoot([U.btn(t("c.close"), "primary", () => d.close(), { md: true })]);
+    return d;
+  }
+
   const ST_PARTS = {
     // «Вид»: слева настройки одной колонкой, справа — предпросмотр (липкий); уже 1200 px — под настройками
     look() {
@@ -16587,7 +18320,7 @@
       const inner = lookInline;
       lookInline = () => { inner(); drawActs(); };
       drawActs();
-      return [streamCard(), U.sec(t("st.look"), t("st.lookText"), [box, lookActs], { icon: "palette", find: "settings.look" })];
+      return [el("div", { class: "gx-card kk-modes" }, streamCard(), apeCard()), U.sec(t("st.look"), t("st.lookText"), [box, lookActs], { icon: "palette", find: "settings.look" })];
     },
     access: () => accessCard(),               // UI-A1: секретный адрес панели — в «О панели» (лишней карточки в «Доступе» нет)
     gateway: () => gatewayCard(),
@@ -16597,25 +18330,72 @@
       site.dataset.tour = "settings";        // шаг тура «Настройки» обводит домен и сайт (R-333 повтор №5)
       return site;
     },
-    notify: () => notifyCard(),               // этап 1 (T8): «Уведомления»; нет у сервера (404) — пусто
+    github: () => githubCard(),
+    notify: () => notifyCard(),               // «Уведомления»; нет у сервера (404) — пусто
     time: () => timeCard(),                   // UI-A1: часовой пояс узла; нет у сервера (404) — пусто
     storage: () => storageCard(),             // UI-A1, Н1: «Хранить историю активности» (3.3.7.9); нет у сервера — заготовка
     health: () => healthCard(),               // UI-A1: частота, вид, цена проверок; UI-C: порог ▲/▼ можно записать
     addresses: () => adrPart(),               // 3.3.7.15: «Адреса сервера» — часть pages/addresses.js (K.loadPart)
+    integrations: () => integrationsPart(),   // 3.4: «Интеграции (вебхуки и API)» в Настройки › Связь
     backup: () => backupCard(),
-    // «О панели»: версия, адрес этой вкладки и — у открытой из интернета или с сайтом на домене — секретный адрес панели
-    // (его «Сменить» и «Показать полностью» больше нигде нет; без секретного адреса карточки нет — UI-A1)
-    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || DASH }, { k: t("st.panelAddr"), v: v.host, mono: true, copy: v.host, sec: "stm.w.panel" }]))],
-      { icon: "circle-info", find: "settings.about", actions: [U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],
+    // «О панели»: версия, адрес этой вкладки, «Что нового в 3.4» и секретный адрес панели
+    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.4.3" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
+      { icon: "circle-info", find: "settings.about", actions: [
+        U.btn(t("wn.btn"), "primary", openWhatsNew, { md: true, icon: "circle-info" }),
+        U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],
   };
-  const ST_ROWS = [["look", "palette", "st.look"], ["access", "shield-check", "st.access"], ["gateway", "split", "st.gw"], ["bot", "paper-plane", "st.botAgent"], ["notify", "bell", "nt.title"],
-    ["site", "globe", "site.title"], ["backup", "hard-drive", "bk.title"], ["about", "circle-info", "st.about"],
-    ["time", "clock", "st.time"], ["storage", "box", "st.storage"], ["health", "gauge", "st.health"], ["addresses", "server", "adr.title"]];
-  // UI-5 (шаблон T13 «Страница с подменю», HANDOFF Claude Design 20.10): части группами — Панель · Сервер · Связь · Данные.
-  // Одна раскладка на компьютере (подменю), планшете (узкое подменю) и телефоне (список с подписями групп).
-  // UI-A1: «Время», «Хранение данных» (заготовка 3.3.7.10), «Проверка сервера» — в группе «Сервер», как в эталоне.
-  const ST_GROUPS = [["panel", "st.gPanel", ["look", "access", "about"]], ["server", "st.gServer", ["gateway", "addresses", "site", "time", "storage", "health"]],
-    ["link", "st.gLink", ["bot", "notify"]], ["data", "st.gData", ["backup"]]];
+  const ST_ROWS = [["gateway", "split", "st.gw"], ["addresses", "server", "adr.title"], ["site", "globe", "site.title"],
+    ["health", "gauge", "st.health"], ["time", "clock", "st.time"], ["storage", "box", "st.storage"],
+    ["bot", "paper-plane", "st.botAgent"], ["notify", "bell", "nt.title"], ["integrations", "chain", "st.integrations"],
+    ["backup", "hard-drive", "bk.title"], ["github", "key", "gh.title"],
+    ["look", "palette", "st.look"], ["access", "shield-check", "st.access"], ["about", "circle-info", "st.about"]];
+  // UI-5 (шаблон T13 «Страница с подменю», HANDOFF Claude Design 20.10): части группами — Сервер · Связь · Данные · Панель.
+  const ST_GROUPS = [
+    ["server", "st.gServer", ["gateway", "addresses", "site", "health", "time", "storage"]],
+    ["link", "st.gLink", ["bot", "notify", "integrations"]],
+    ["data", "st.gData", ["backup", "github"]],
+    ["panel", "st.gPanel", ["look", "access", "about"]],
+  ];
+  let limInsts = [];
+  function limReset() {
+    limInsts.forEach((inst) => { if (inst && inst.destroy) { try { inst.destroy(); } catch (e) { /* noop */ } } });
+    limInsts = [];
+  }
+  function integrationsPart(focusHint) {
+    limReset();
+    const raw = focusHint || tabOfHash(location.hash) || "";
+    const host = el("div", { class: "kk-lim-host kk-stack", "data-find": "settings.integrations" });
+    loadPage("limits-api").then((pt) => {
+      if (!host.isConnected && host.parentNode) return;
+      if (window.KaskadLimitsUI && typeof window.KaskadLimitsUI.renderIntegrations === "function") {
+        const inst = window.KaskadLimitsUI.renderIntegrations(host, { focus: raw });
+        if (inst) limInsts.push(inst);
+        return;
+      }
+      const probe = el("div");
+      const probeInst = pt.build(probe, { mode: "integrations", skipNetwork: true });
+      const nativeIntegrations = !!probe.querySelector("#lim-card-webhooks") && !probe.querySelector(".w2-user-pick, #lim-user-select");
+      if (probeInst && probeInst.destroy) probeInst.destroy();
+      if (nativeIntegrations) {
+        const inst = pt.build(host, { mode: "integrations" });
+        if (inst) limInsts.push(inst);
+      } else {
+        const whBox = el("div", { class: "kk-lim-sub" });
+        const tokBox = el("div", { class: "kk-lim-sub" });
+        host.replaceChildren(whBox, tokBox);
+        const i1 = pt.build(whBox, { mode: "webhooks" });
+        const i2 = pt.build(tokBox, { mode: "tokens" });
+        if (i1) limInsts.push(i1);
+        if (i2) limInsts.push(i2);
+      }
+      if (raw === "tokens") {
+        setTimeout(() => { const n = host.querySelector("#lim-card-tokens"); if (n) scrollKeep(n, "start"); }, 60);
+      } else if (raw === "channels" || raw === "webhooks") {
+        setTimeout(() => { const n = host.querySelector("#lim-card-webhooks"); if (n) scrollKeep(n, "start"); }, 60);
+      }
+    }, (e) => host.replaceChildren(U.al("danger", t("err.pageLoadT"), (e && e.message) || "", { row: true })));
+    return el("div", { class: "kk-stack" }, settingsTutorial("webhooks"), host);
+  }
   // «Адреса сервера» (3.3.7.15): часть pages/addresses.js грузится при первом входе (K.loadPart), её узел — сразу
   // (каркас загрузки), содержимое рисует часть. Строка телефона — «4 IPv4 · 2 IPv6», когда часть уже читала адреса
   // (prefetch из списка частей), иначе общая подпись
@@ -16642,15 +18422,16 @@
   }
   // Строки списка «Настроек» на телефоне: часть, значок, подпись, одна строка о состоянии
   // короткая подпись пункта подменю («Доступ», «GitHub»); заголовок части — полный (ST_ROWS)
-  const ST_SHORT = { access: "st.accessShort", github: "st.ghShort", addresses: "adr.short" };
+  const ST_SHORT = { access: "st.accessShort", github: "st.ghShort", addresses: "adr.short", integrations: "st.intShort" };
   const stRow = (id) => ST_ROWS.find((x) => x[0] === id) || null;
   const stGroupOf = (id) => ST_GROUPS.find((g) => g[2].indexOf(id) >= 0) || null;
   // «Уведомлений» («Времени») нет у сервера (404) — части нет ни в подменю, ни в списке телефона (REV-s1-rel П-2)
-  const stHas = (id) => !!ST_PARTS[id] && (id !== "notify" || !nf.missing) && (id !== "time" || !tzf.missing);
+  const stAccessible = (id) => !TELEGRAM || !["access", "integrations", "backup", "bot", "github", "notify", "storage", "time"].includes(id);
+  const stHas = (id) => stAccessible(id) && !!ST_PARTS[id] && !!stRow(id) && (id !== "notify" || !nf.missing) && (id !== "time" || !tzf.missing);
   // пояснение части — одна строка под шапкой (T13 kk-phead__s; тексты — поля d: эталона). «Уведомлениям» — нет: их
   // пояснение — в ⓘ полосы бота (кадр Н8)
   const ST_DESC = { look: "st.lookText", access: "st.accessText", about: "st.d.about", gateway: "st.gwLead", site: "st.d.site", time: "st.d.time",
-    storage: "st.d.storage", health: "st.d.health", bot: "st.d.bot", backup: "st.d.backup", github: "st.d.github", addresses: "adr.lead" };
+    storage: "st.d.storage", health: "st.d.health", bot: "st.d.bot", integrations: "st.d.integrations", backup: "st.d.backup", github: "st.d.github", addresses: "adr.lead" };
   // Одна фраза — один раз (круг 1 П3): пояснение карточки, равное пояснению части под шапкой («Шлюз», «Вид», «Доступ»),
   // не повторяется — карточка остаётся с заголовком. Общее правило для всех частей, а не правка одной карточки
   function stNoRepeat(node, text) {
@@ -16664,16 +18445,21 @@
   // куда ведут старые адреса: ?open=host — «Шлюз», ?open=bot|mcp и поиск бота или агента — «Бот и ИИ-агент»;
   // ?focus=<запись описи> — часть этой записи; ?focus=settings.<часть> — сама часть
   function stTabOf(n) {
+    if (n.tab === "ai-operator" || n.tab === "mcp") return "bot";
+    if (n.tab === "channels" || n.tab === "tokens" || n.tab === "webhooks" || n.tab === "integrations") return "integrations";
     if (n.tab) return n.tab;
     if (n.open === "host") return "gateway";
-    if (n.open === "bot" || n.open === "mcp") return "bot";
+    if (n.open === "bot" || n.open === "mcp" || n.open === "ai-operator") return "bot";
+    if (n.open === "whatsnew") return "about";
     if (!n.focus) return "";
     const it = (SECTION_BY.settings.items || []).find((x) => x.id === n.focus);
     if (it && it.at && it.at.tab) return it.at.tab;
-    return n.focus.indexOf("settings.") === 0 && ST_PARTS[n.focus.slice(9)] ? n.focus.slice(9) : "";
+    const fPart = n.focus.indexOf("settings.") === 0 ? n.focus.slice(9) : "";
+    if (fPart === "channels" || fPart === "tokens" || fPart === "webhooks") return "integrations";
+    return fPart && ST_PARTS[fPart] ? fPart : "";
   }
-  // часть на компьютере и планшете: из адреса, иначе (и неизвестная) — первая, «Вид»
-  const stDeskTab = (n) => { const id = stTabOf(n || navState()); return stHas(id) ? id : "look"; };
+  // часть на компьютере и планшете: из адреса, иначе (и неизвестная) — первая, «Шлюз»
+  const stDeskTab = (n) => { const id = stTabOf(n || navState()); return stHas(id) ? id : "gateway"; };
   // Адрес после перехода по старому адресу (REV-336-mobile С-1): часть, которую видно — «‹ Настройки», «Назад» и
   // перезагрузка ведут туда же, что на экране. Телефон без части — список (#settings)
   const stHash = () => { const p = PAGES.settings, n = navState(); const id = p && pageView(p) === "phone" ? stTabOf(n) : stDeskTab(n); return "#settings" + qs({ tab: id || null }); };
@@ -16687,7 +18473,8 @@
       tmMissing: tzf.missing, att: stAttData(), adr: adrRowS() }), (v) => {
       const K = window.Kit;
       const sub = { look: t("m.stLookS"), access: t("m.stAccessS"), gateway: v.host ? t("ov.host", { h: v.host }) : t("ov.hostNone"), bot: t("m.stBotS"),
-        site: v.dom || t("m.stSiteS"), notify: t("m.stNotifyS"), github: t("m.stGhS"), backup: t("m.stBackupS"), about: v.ver + " · " + location.host,
+        site: v.dom || t("m.stSiteS"), notify: t("m.stNotifyS"), integrations: t("m.stIntegrationsS"),
+        github: t("m.stGhS"), backup: t("m.stBackupS"), about: v.ver + " · " + location.host,
         time: t("m.stTimeS"), storage: t("m.stStorageS"), health: t("m.stHealthS"), addresses: v.adr };
       const end = { look: v.theme, gateway: v.gw === null ? null : K.mst(v.gw ? t("m.gwOn") : t("m.gwOff"), v.gw ? "success" : "off") };
       // метка внимания (истекает, не настроен) — точкой и словом справа в строке, как в подменю; «выключен» у шлюза
@@ -16697,7 +18484,7 @@
       const row = (id) => { const r = stRow(id), tt = t(id === "addresses" ? "adr.short" : r[2]); return K.mrow({ lead: { icon: r[1] }, title: tt, sub: sub[id], end: att(id) || end[id] || null, key: "st:" + id, aria: tt, onClick: () => goNav("settings", { tab: id }) }); };
       // группы — подписями (макет Т1–Т2), порядок частей — как в подменю компьютера
       return el("div", { class: "kk-mnavlist" }, ST_GROUPS.map(([g, label, ids]) => {
-        const list = ids.filter((id) => (id !== "notify" || !v.nfMissing) && (id !== "time" || !v.tmMissing));
+        const list = ids.filter((id) => stAccessible(id) && (id !== "notify" || !v.nfMissing) && (id !== "time" || !v.tmMissing));
         return list.length ? K.msec(t(label), K.mlist(list.map(row))) : null;
       }));
     });
@@ -16746,21 +18533,18 @@
     if (at) a.title = at.full; else a.removeAttribute("title");
   }
   // метки после правки в части, загрузки данных, сохранения — без пересборки подменю (фокус в нём не теряется)
-  function stAttSync() { $$('section[data-page="settings"] .gx-subnav__i:not(.gx-subnav__i--soon)').forEach(stAttPaint); }
-  // будущие части «Настроек» (nav2 r1): серым в своей группе, с выпуском — не открываются
-  const ST_SOON = { link: [["channels", "st.soonChannels", "chain", "n2.stage3"], ["tokens", "st.soonTokens", "key", "n2.stage3"]] };
+  function stAttSync() { $$('section[data-page="settings"] .gx-subnav__i:not(.gx-subnav__i--soon):not(.gx-subnav__i--jump)').forEach(stAttPaint); }
   function stSubnav(cur) {
     const nav = subnav({ key: "settings", cur, aria: t("st.subnavAria"), groups: ST_GROUPS.map(([g, label, ids]) => ({ id: g, label: t(label),
       items: ids.filter(stHas).map((id) => ({ id, label: t(ST_SHORT[id] || stRow(id)[2]), icon: ST_ICON[id], href: "#settings?tab=" + id,
-        paint: (a) => { a.addEventListener("click", () => { stGoTab = id; }); stAttPaint(a); } }))
-        .concat(ids.some(stHas) ? (ST_SOON[g] || []).map(([id, l, ic, when]) => ({ id, label: t(l), icon: ic, soon: n2Soon(when) })) : []) })) });
+        paint: (a) => { a.addEventListener("click", () => { stGoTab = id; }); stAttPaint(a); } })) })) });
     // данные пришли: шлюз включили или выключили — метки; «Уведомлений» у сервера нет (404), а открыта эта часть —
     // первая часть («Вид») вместо пустой
     const watch = blk(() => ({ gw: gwEnabled(), nf: nf.missing, tm: tzf.missing, att: stAttData() }), (v) => {
       setTimeout(() => {
         stAttSync();
         if (((v.nf && stCur === "notify") || (v.tm && stCur === "time")) && S.page === "settings" && pageView(PAGES.settings) !== "phone") {
-          try { history.replaceState(null, "", "#settings?tab=look"); } catch (e) { /* старый браузер */ }
+          try { history.replaceState(null, "", "#settings?tab=gateway"); } catch (e) { /* старый браузер */ }
           rebuildPage();
         }
       }, 0);
@@ -16773,17 +18557,19 @@
   // уход из части (другая часть той же страницы): то, что часть держит открытым, — закрыть, как при уходе из раздела
   function stLeavePart(id) {
     if (id === "look") lookInline = null;
-    if (id === "bot") { uxParts.forEach((x) => x.destroy()); uxParts = []; }
+    if (id === "bot") { uxParts.forEach((x) => x.destroy()); uxParts = []; if (PARTS["ai-operator"] && PARTS["ai-operator"].leave) PARTS["ai-operator"].leave(); }
     if (id === "notify") notifyReset();
     if (id === "time") timeReset();
     if (id === "storage") storageReset();
     if (id === "health") healthReset();
     if (id === "addresses") adrLeave();
+    if (id === "integrations" || id === "channels" || id === "tokens") limReset();
   }
   PAGES.settings = {
     res: ["gw", "panel", "overview", "github", "site"],
     // действия из поиска (?open=, опись SECTIONS): только окна; опасное (выключить шлюз, вернуть копию) — своей кнопкой
-    opens: { password: () => openPassword(), link: () => openLoginLink(), export: () => openBackupExport(), import: () => openBackupImport(), tour: () => introAgain() },
+    opens: TELEGRAM ? { tour: () => introAgain(), whatsnew: () => openWhatsNew() } :
+      { password: () => openPassword(), link: () => openLoginLink(), export: () => openBackupExport(), import: () => openBackupImport(), tour: () => introAgain(), whatsnew: () => openWhatsNew() },
     // компьютер и планшет: подменю слева, одна часть на всю оставшуюся ширину (T13, r2 §7)
     build(root, n) {
       const id = stDeskTab(n);
@@ -16813,7 +18599,7 @@
     // телефон: список частей; часть — своей страницей с «‹ Настройки»
     // «Адреса»: адрес во весь экран — своя строка «‹ Адреса сервера» (Kit.mnav части), шапка прячется
     phoneHead(n) { const id = stTabOf(n); const row = stRow(id); if (id === "addresses" && adrPhoneDetail()) return { hide: true };
-      return row && stHas(id) ? { back: { label: t("nav.settings"), go: () => goNav("settings", {}) }, title: t(row[2]) } : {}; },
+      return row && stHas(id) ? { back: { label: t("nav.settings"), go: () => goNav("settings", {}) }, title: t(ST_SHORT[id] || row[2]) } : {}; },
     phone(root, n) {
       const id = stTabOf(n);
       if (!stHas(id)) { stCur = ""; root.append(stRows()); return; }
@@ -16821,13 +18607,13 @@
       stCur = id;
       const body = el("div", {}, ST_PARTS[id]());
       stNoRepeat(body, ST_DESC[id] ? t(ST_DESC[id]) : "");
-      append(root, [ST_DESC[id] ? el("p", { class: "kk-phead__s", text: t(ST_DESC[id]) }) : null].concat(Array.from(body.childNodes)));
+      append(root, [ST_DESC[id] ? el("p", { class: "kk-phead__s", text: t(id === "integrations" ? "st.d.intBrief" : ST_DESC[id]) }) : null].concat(Array.from(body.childNodes)));
       if (n.open === "host") settingsFocusHost();
       if (n.open === "bot" || n.open === "mcp") settingsFocusUx(n.open);
       // только ?focus= (поиск): адрес — часть, focus оставляем — его уберёт dropFocus после подсветки
       if (!n.tab && !n.open) { try { history.replaceState(null, "", "#settings" + qs({ tab: id, focus: n.focus })); } catch (e) { /* старый браузер */ } }
     },
-    leave() { stCur = ""; stGoTab = ""; lookInline = null; uxParts.forEach((x) => x.destroy()); uxParts = []; notifyReset(); timeReset(); storageReset(); healthReset(); adrLeave(); },
+    leave() { stCur = ""; stGoTab = ""; lookInline = null; uxParts.forEach((x) => x.destroy()); uxParts = []; if (PARTS["ai-operator"] && PARTS["ai-operator"].leave) PARTS["ai-operator"].leave(); notifyReset(); timeReset(); storageReset(); healthReset(); adrLeave(); limReset(); },
     // формы частей со своей полосой (SE §7.5): «Уведомления», «Время» — вопрос при уходе, «Сохранить» — полосой части;
     // открыта одна часть, полоса у другой сброшена уходом (stLeavePart); повторный вход — свежее чтение
     // круг 1 Т1: и «Тест скорости — общее на сервер» в «Проверке сервера» (полоса — его части exits-groups)
@@ -16837,19 +18623,42 @@
   };
 
   // ── 23. Запуск ───────────────────────────────────────────────────────────
+  function finishSplash() {
+    const splash = $("#k3Splash");
+    if (!splash || splash.classList.contains("kk-splash-done")) return;
+    const remove = () => {
+      splash.remove();
+      document.documentElement.removeAttribute("data-boot");
+    };
+    if (document.hidden || document.documentElement.dataset.motion === "off" ||
+        mq("(prefers-reduced-motion: reduce)")) return remove();
+    splash.inert = true;
+    splash.classList.add("kk-splash-done");
+    splash.addEventListener("transitionend", remove, { once: true });
+    setTimeout(remove, 220);
+  }
   async function start() {
     try {
       const s = await API.session();                              // публичный: {auth, via, password, public, …}; у старого сервера его нет
       if (isObj(s) && s.auth === false) { showLogin(); return; }
       if (isObj(s) && s.via) S.via = String(s.via);
+      if (TELEGRAM) {
+        S.owner = s && s.owner === true;
+        TELEGRAM.onLanguage(LANG);
+      }
       if (isObj(s) && s.scheme) S.scheme = String(s.scheme);         // https — вошли из интернета (открытый режим)
       if (isObj(s) && /^(local|public|proxy)$/.test(String(s.listener || ""))) S.listener = String(s.listener);      // каким путём открыта вкладка
       if (isObj(s) && isObj(s.has)) S.has = s.has;                  // что из необязательного у сервера есть (defRes need)
-    } catch (e) { /* нет /api/session: решит первый запрос (401 → вход) */ }
+    } catch (e) {
+      if (TELEGRAM) { TELEGRAM.end(); return; }
+      /* нет /api/session: решит первый запрос (401 → вход) */
+    }
     if (authGate) return;
     if (loginNote) { toast(t(loginNote[0]), t("login.linkInside"), "warning"); loginNote = null; }
     canonHash();
     setPage(pageFromHash(), false);
+    // The shell is usable. A slow, optional card must not block interaction with it.
+    if ($("#k3Splash")) setTimeout(finishSplash, 3500);
     loadLook();
     langBack();
     loadQuiet("panel", { auto: true });
@@ -16865,6 +18674,7 @@
       try { await loadScript("i18n-en.js"); } catch (e) { /* нет файла — русский */ }
       try { await loadScript("ux-i18n-en.js"); } catch (e) { /* общие компоненты — по-русски */ }
       try { await loadScript("kit-i18n-en.js"); } catch (e) { /* компоненты Kit — по-русски */ }
+      try { await loadScript("ai-popup-i18n-en.js"); } catch (e) { /* чат ИИ — по-русски */ }
       // Н-89: словари частей, влитые пока шли эти загрузки (часть «Обзора» ovb успевала загрузиться раньше), остаются:
       // новый DICT ядра без них давал сырые ключи ovb.* — часть уже зарегистрирована, её словарь второй раз не вливается
       const next = Object.assign({}, window.KASKAD_I18N || {}, window.KASKAD_I18N_EN || {});
@@ -16872,6 +18682,11 @@
       DICT = next;
     }
     addDict("kit");                                               // словарь Kit — в DICT после словаря ядра, затем init
+    addDict("ai-popup");
+    apeSync(apeEnabled);
+    window.addEventListener("storage", (ev) => {
+      if (ev.key === APE_PREF || ev.key === null) apeSync(lsGet(APE_PREF) !== "0");
+    });
     initParts();
     applyLook();
     lastLayout = layoutKey();

@@ -324,8 +324,11 @@ class EventToneTest(unittest.TestCase):
         for m in re.finditer(r'ctx\.ev\("([a-z_]+)"((?:[^()]|\([^()]*\))*)\)', src["health"]):
             if "request=True" not in m.group(2):
                 kinds.add(m.group(1))
-        # cfg_broken (3.3.7.16 Ф14) — a push the bot makes of gateway.cfg_warn of the state (as ⚠РФ), not an event of the feed
-        kinds |= {k for k in model.NOTIFY_PUSH if k not in ("coalesce", "cfg_broken")}
+        # These switches control state-based bot notifications outside the live feed.
+        # If a feed writer emits one, its kind is still collected by the scans above.
+        push_only = {"cfg_broken", "rules_list_fail", "rules_rf", "user_expire", "user_quota"}
+        self.assertTrue(push_only.issubset(model.NOTIFY_PUSH))
+        kinds |= set(model.NOTIFY_PUSH) - push_only - {"coalesce"}
         return kinds
 
     def test_feed_kinds_cover_the_writers(self):

@@ -102,6 +102,36 @@ class TransitionsTest(MonitorCase):
             self.tick()
         self.assertIn("Ping: 150ms (порог: 100ms)\nВыше порога: 3 проверки подряд.", alerts(self)[0])
 
+    def test_tcp_threshold_precedes_icmp_for_mixed_targets(self):
+        save_state([dict(F51820, port=53, to=IP), dict(F443, to_port=8443)])
+        self.pings[IP] = "4"
+        self.tcp[(IP, 8443)] = 150.0
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(len(alerts(self)), 1)
+        self.assertIn("[TCP:8443]", alerts(self)[0])
+        self.assertIn("Ping: 150ms", alerts(self)[0])
+        self.assertEqual(self.runner.commands(["ping"]), [])
+        self.pings[IP] = "300"
+        self.tcp[(IP, 8443)] = 100.0
+        self.tick()
+        self.assertEqual(self.mon.state_of(IP), "up")
+        self.assertIn("TCP:8443", self.tg.texts(OWNER)[-1])
+        self.assertEqual(self.runner.commands(["ping"]), [])
+
+    def test_ipv6_tcp_alert_preserves_fraction_above_threshold(self):
+        ip = "2001:db8:1::24"
+        save_state([F443, dict(F443, port=1443, to=ip, to_port=8443)])
+        monitors.write(ip, 10, 100, 300)
+        self.tcp[(IP, 443)] = 12.0
+        self.tcp[(ip, 8443)] = 100.25
+        self.pings[ip] = "2"
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(len(alerts(self)), 1)
+        self.assertIn("[TCP:8443]", alerts(self)[0])
+        self.assertIn("100.25ms", alerts(self)[0])
+
     def test_interval_is_honoured(self):
         for _ in range(4):                                               # T0, +3, +6, +9
             self.tick(step=3)
@@ -132,6 +162,26 @@ class TransitionsTest(MonitorCase):
 
 
 class ConfTest(MonitorCase):
+    def test_mixed_targets_ping_monitor_and_confirmation(self):
+        ip = "2001:db8:1::24"
+        save_state([F443, dict(F51820, to=ip)])
+        self.press("pm")
+        self.assertEqual(self.data_of("ps:"), ["ps:" + IP, "ps:" + ip])
+        self.press("ps:" + ip)
+        self.assertIn("po:" + ip, self.data_of("po:"))
+        self.press("ma:" + ip)
+        self.press("mi:" + ip + ":60")
+        self.say("125")
+        self.press(self.data_of("mc:")[0])
+        self.assertEqual([m["ip"] for m in monitors.read_all()], [IP, ip])
+        self.assertEqual(monitors.get(ip)["threshold"], 125)
+        self.press("dr")
+        self.press(next(b for b in self.data_of("drk:") if ip in b))
+        self.assertIn("[" + ip + "]:51820", self.last_text())
+        self.assertEqual(len(self.data_of("dry:")), 1)
+        for bad in ("::1", "fe80::1", "fd00::1%eth0", "::ffff:127.0.0.1", "[2001:db8::1]", ":::"):
+            self.assertFalse(data.valid_ip(bad))
+
     def test_2x_format_and_safe_parsing(self):
         self.assertEqual(self.read("/etc/kaskad/monitors/%s.conf" % IP),
                          'MON_IP="%s"\nMON_INTERVAL=10\nMON_THRESHOLD=100\nMON_COOLDOWN=300\n' % IP)
@@ -200,7 +250,8 @@ class GatewayEventsTest(MonitorCase):
                    {"ts": t, "kind": "exit_alive", "text": "выход «Вена» снова работает"},
                    {"ts": t, "kind": "inbound_down", "text": "вход WireGuard <не работает>"}])
         self.tick()
-        self.assertEqual(self.tg.texts(OWNER), ["🛡 <b>Шлюз</b>\n🟢 выход «Вена» снова работает\n"
+        self.assertEqual(self.tg.texts(OWNER), ["🔴 <b>вход WireGuard &lt;не работает&gt; (+1)</b>\n🛡 <b>Шлюз</b>\n"
+                                                "🟢 выход «Вена» снова работает\n"
                                                 "🔴 вход WireGuard &lt;не работает&gt;"])
         self.tick()
         self.tick()
@@ -209,7 +260,8 @@ class GatewayEventsTest(MonitorCase):
         self.tg.fail("sendMessage", 502, "Bad Gateway")
         self.tick()                                                      # not sent: tried again next time
         self.tick()
-        self.assertEqual(self.tg.texts(OWNER)[-1], "🛡 <b>Шлюз</b>\n🛠 часть шлюза в таблице nftables восстановлена")
+        self.assertEqual(self.tg.texts(OWNER)[-1], "🛠 <b>часть шлюза в таблице nftables…</b>\n🛡 <b>Шлюз</b>\n"
+                                                   "🛠 часть шлюза в таблице nftables восстановлена")
         self.assertEqual(self.stored()["gw_ts"], t + 20)
 
     def test_old_events_are_skipped(self):
@@ -271,7 +323,7 @@ class S1PushSwitchTest(S1PushCase):
         self.live(evs)
         self.tick()
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n🟢 Выход «Рига» снова работает"])
+        self.assertEqual(self.gw_texts(), ["🟢 <b>Рига — работает</b>\n🛡 <b>Шлюз</b>\n🟢 Выход «Рига» снова работает"])
         self.assertEqual(self.stored()["gw_ts"], t + 1)                  # заглушённое не ждёт: бот его прошёл
         feed = data.live_doc()["events"]                                 # то, что читают панель и SSE
         self.assertEqual([e["kind"] for e in feed], ["exit_dead", "exit_alive", "exit_degraded"])
@@ -290,12 +342,14 @@ class S1PushSwitchTest(S1PushCase):
                    ev("xray_rejected", t, error="bad"), ev("inbound_down", t, key="gw_live.inbound_down", title="WireGuard"),
                    ev("exit_recovered", t, name="Рига")])
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n🔴 Выход «Вена» не работает\n🔴 Протокол WireGuard не работает\n"
+        self.assertEqual(self.gw_texts(), ["🔴 <b>Вена — не работает (+2)</b>\n🛡 <b>Шлюз</b>\n"
+                                           "🔴 Выход «Вена» не работает\n🔴 Протокол WireGuard не работает\n"
                                            "🟢 Выход «Рига» снова в работе"])
         self.switches(speedtest_budget=True, exit_dead="нет")            # не bool — умолчание вида
         self.live([ev("speedtest_budget", t + 5, name="Вена", period="month"), ev("exit_dead", t + 5, name="Рига")])
         self.tick()
-        self.assertEqual(self.gw_texts()[-1], "🛡 <b>Шлюз</b>\n⏱ Выход «Вена»: лимит тестов скорости на этот месяц "
+        self.assertEqual(self.gw_texts()[-1], "🔴 <b>Рига — не работает (+1)</b>\n🛡 <b>Шлюз</b>\n"
+                                              "⏱ Выход «Вена»: лимит тестов скорости на этот месяц "
                                               "исчерпан\n🔴 Выход «Рига» не работает")
 
     def test_a_switch_that_is_not_bool_is_the_default_not_its_truth(self):
@@ -304,7 +358,7 @@ class S1PushSwitchTest(S1PushCase):
         t = self.now
         self.live([ev("speedtest_budget", t, name="Вена", period="day"), ev("exit_dead", t, name="Рига")])
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n🔴 Выход «Рига» не работает"])
+        self.assertEqual(self.gw_texts(), ["🔴 <b>Рига — не работает</b>\n🛡 <b>Шлюз</b>\n🔴 Выход «Рига» не работает"])
 
     def test_rule_push_is_not_degraded(self):
         # exit_rule_push — свой текст и свой переключатель, не «ухудшен»
@@ -313,7 +367,8 @@ class S1PushSwitchTest(S1PushCase):
         args = dict(name="Вена", rule="r-rtt", rule_name="Высокий отклик", metric="rtt", value=350, threshold=300)
         self.live([ev("exit_degraded", t, **args), ev("exit_rule_push", t, **args)])
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n🔔 Выход «Вена»: сработало условие «Высокий отклик» — "
+        self.assertEqual(self.gw_texts(), ["🔔 <b>Вена — условие</b>\n🛡 <b>Шлюз</b>\n"
+                                           "🔔 Выход «Вена»: сработало условие «Высокий отклик» — "
                                            "отклик 350 мс (порог 300 мс); выход в работе"])
         self.assertNotEqual(live.event_text(ev("exit_degraded", t, **args), "en"),
                             live.event_text(ev("exit_rule_push", t, **args), "en"))
@@ -349,7 +404,8 @@ class S1OutageTest(S1PushCase):
         self.tg.fail("sendMessage", 502, "Bad Gateway")
         self.tick()                                                      # не ушло — сводка не теряется
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n📶 Сервер был без связи с %s до %s (1 мин)\n"
+        self.assertEqual(self.gw_texts(), ["📶 <b>Сервер снова в сети (+1)</b>\n🛡 <b>Шлюз</b>\n"
+                                           "📶 Сервер был без связи с %s до %s (1 мин)\n"
                                            "За это время: выход не работает — 3, выход снова работает — 1\n"
                                            "🟢 Выход «Рига» снова работает" % (hhmm(t), hhmm(t + 60))])
         self.assertEqual(self.stored()["gw_ts"], t + 60)
@@ -362,7 +418,7 @@ class S1OutageTest(S1PushCase):
         self.live([ev("node_offline", t, since=t), ev("exit_dead", t + 5, name="Вена"),
                    ev("node_online", t + 10, since=t, until=t + 10, minutes=0)], node_offline=False)
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n🔴 Выход «Вена» не работает"])
+        self.assertEqual(self.gw_texts(), ["🔴 <b>Вена — не работает</b>\n🛡 <b>Шлюз</b>\n🔴 Выход «Вена» не работает"])
         self.assertEqual(self.stored()["gw_ts"], t + 10)
         t2 = t + 600                                               # a blip alone — silence, the feed keeps it
         self.live([ev("node_offline", t2, since=t2), ev("node_online", t2 + 50, since=t2, until=t2 + 50, minutes=0)],
@@ -392,12 +448,13 @@ class S1OutageTest(S1PushCase):
         self.now = t + monitor.NODE_HOLD + 60
         self.tick()
         # С1: бот не знает, что связь вернулась, — прошедшее время, не «Сервер без связи с …»
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n📴 Сервер был без связи с %s; сообщения о возврате связи "
+        self.assertEqual(self.gw_texts(), ["📴 <b>Сервер без связи</b>\n🛡 <b>Шлюз</b>\n"
+                                           "📴 Сервер был без связи с %s; сообщения о возврате связи "
                                            "не было\nЗа это время: выход не работает — 1" % hhmm(t)])
         self.live([ev("node_offline", t, since=t), ev("exit_dead", t + 10, name="Вена"),
                    ev("exit_alive", self.now, name="Вена")])
         self.tick()
-        self.assertEqual(self.gw_texts()[-1], "🛡 <b>Шлюз</b>\n🟢 Выход «Вена» снова работает")
+        self.assertEqual(self.gw_texts()[-1], "🟢 <b>Вена — работает</b>\n🛡 <b>Шлюз</b>\n🟢 Выход «Вена» снова работает")
 
 
     def test_a_long_real_outage_is_one_message(self):
@@ -415,7 +472,8 @@ class S1OutageTest(S1PushCase):
         back = self.now
         self.live(down + [ev("node_online", back, since=t, until=back, minutes=120)], node_offline=False)
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n📶 Сервер был без связи с %s до %s (2 ч)\n"
+        self.assertEqual(self.gw_texts(), ["📶 <b>Сервер снова в сети</b>\n🛡 <b>Шлюз</b>\n"
+                                           "📶 Сервер был без связи с %s до %s (2 ч)\n"
                                            "За это время: протокол не работает — 1" % (hhmm(t), hhmm(back))])
         self.tick()
         self.assertEqual(len(self.gw_texts()), 1)
@@ -461,7 +519,8 @@ class S1OutageTest(S1PushCase):
         self.now = back
         self.tick()
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n📶 Сервер был без связи с %s до %s (2 ч)\n"
+        self.assertEqual(self.gw_texts(), ["📶 <b>Сервер снова в сети</b>\n🛡 <b>Шлюз</b>\n"
+                                           "📶 Сервер был без связи с %s до %s (2 ч)\n"
                                            "За это время: выход не работает — 1" % (hhmm(t), hhmm(back))])
 
     def test_the_hold_is_said_again_when_its_send_failed(self):
@@ -490,7 +549,7 @@ class S1OutageTest(S1PushCase):
         self.live([ev("node_offline", t - 10800, since=t - 10800), ev("exit_dead", t - 10790, name="Вена"),
                    ev("exit_alive", self.now, name="Вена")])
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n🟢 Выход «Вена» снова работает"])
+        self.assertEqual(self.gw_texts(), ["🟢 <b>Вена — работает</b>\n🛡 <b>Шлюз</b>\n🟢 Выход «Вена» снова работает"])
 
     def test_node_online_first_in_its_round(self):
         # З2: событие того же такта, что и node_online, — новость после пропажи, не «за это время»,
@@ -499,7 +558,8 @@ class S1OutageTest(S1PushCase):
         self.live([ev("node_offline", t, since=t), ev("exit_dead", t + 10, name="Вена"),
                    ev("exit_alive", t + 60, name="Рига"), ev("node_online", t + 60, since=t, until=t + 60, minutes=1)])
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n📶 Сервер был без связи с %s до %s (1 мин)\n"
+        self.assertEqual(self.gw_texts(), ["📶 <b>Сервер снова в сети (+1)</b>\n🛡 <b>Шлюз</b>\n"
+                                           "📶 Сервер был без связи с %s до %s (1 мин)\n"
                                            "За это время: выход не работает — 1\n🟢 Выход «Рига» снова работает"
                                            % (hhmm(t), hhmm(t + 60))])
 
@@ -510,7 +570,8 @@ class S1OutageTest(S1PushCase):
                    ev("node_offline", t + 600, since=t + 600),
                    ev("node_online", t + 1200, since=t + 600, until=t + 1200, minutes=10)])
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n📶 Сервер был без связи с %s до %s (20 мин)\n"
+        self.assertEqual(self.gw_texts(), ["📶 <b>Сервер снова в сети</b>\n🛡 <b>Шлюз</b>\n"
+                                           "📶 Сервер был без связи с %s до %s (20 мин)\n"
                                            "За это время: выход не работает — 1" % (hhmm(t), hhmm(t + 1200))])
 
 
@@ -542,7 +603,8 @@ class S1TextsTest(S1PushCase):
         self.live([ev("exit_dead", t, name="Вена", flaps=3),
                    ev("exit_dead", t, key="gw_live.event.exit_dead_n", name="Рига", n=3)])
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n🟠 Выход «Вена» нестабилен: 3 падения за 15 мин, сейчас — "
+        self.assertEqual(self.gw_texts(), ["🔴 <b>Рига — не работает (+1)</b>\n🛡 <b>Шлюз</b>\n"
+                                           "🟠 Выход «Вена» нестабилен: 3 падения за 15 мин, сейчас — "
                                            "не работает\n🔴 Выход «Рига» не работает (обрывов за 15 мин: 3)"])
         e = ev("exit_alive", t, name="Vienna", flaps=5)
         self.assertEqual(live.event_text(e, "en"), "Exit “Vienna” is unstable: 5 drops in 15 min, now working")
@@ -563,7 +625,7 @@ class S1TextsTest(S1PushCase):
                                                    "“Home” — confirm it in Exits")
         self.live([u])
         self.tick()
-        self.assertEqual(self.gw_texts(), ["🛡 <b>Шлюз</b>\n⏸ " + live.event_text(u, "ru")])
+        self.assertEqual(self.gw_texts(), ["⏸ <b>Vienna — в запасе</b>\n🛡 <b>Шлюз</b>\n⏸ " + live.event_text(u, "ru")])
 
     def test_group_last_step_and_restored(self):
         t = self.now
@@ -584,7 +646,7 @@ class S1TextsTest(S1PushCase):
         self.assertEqual(live.event_text(back, "en"), "“Main”: going through “Вена” again (after 7 min)")
         self.live([block, back])
         self.tick()
-        self.assertEqual(self.gw_texts()[-1].split("\n")[1:], ["🚫 " + live.event_text(block, "ru"),
+        self.assertEqual(self.gw_texts()[-1].split("\n")[2:], ["🚫 " + live.event_text(block, "ru"),
                                                                "🟢 " + live.event_text(back, "ru")])
 
     def test_group_of_the_exit_in_front_except_main(self):
@@ -673,7 +735,8 @@ class HostPushTest(S1PushCase):
         t = self.now
         self.live([hev("host_disk", t, push=True), dict(ev("exit_dead", t, name="Exit-1"), id=int(t * 1000) + 1)])
         self.tick()
-        self.assertEqual(self.tg.texts(OWNER), ["🛡 <b>Шлюз</b>\n🔴 Выход «Exit-1» не работает\n\n"
+        self.assertEqual(self.tg.texts(OWNER), ["🔴 <b>Exit-1 — не работает</b>\n🛡 <b>Шлюз</b>\n"
+                                                "🔴 Выход «Exit-1» не работает\n\n"
                                                 "🔴 Сервер: Диск / почти заполнен: осталось 1,2 ГБ (99% занято)"])
 
     def test_probes_hint_is_in_the_feed_and_not_pushed(self):
@@ -726,10 +789,10 @@ class HostPushTest(S1PushCase):
         self.live([old, old2])
         self.tick()
         self.assertEqual(len(self.tg.texts(OWNER)), 1)
-        self.switches(host_disk=False)                                   # args.push решает и против переключателя:
-        self.live([hev("host_disk", t + 2, push=True)])                  # hostmon его уже учёл (§2.1)
+        self.switches(host_disk=False)                                   # отключили после сбора, до доставки
+        self.live([hev("host_disk", t + 2, push=True)])
         self.tick()
-        self.assertEqual(len(self.tg.texts(OWNER)), 2)
+        self.assertEqual(len(self.tg.texts(OWNER)), 1)
 
     def test_held_while_the_node_is_offline(self):
         # удержание при node_offline — общее: событие узла с push = true ждёт и считается в «За это время»,
@@ -757,7 +820,7 @@ class HostPushTest(S1PushCase):
         self.tick()
         texts = self.tg.texts(OWNER)
         self.assertEqual(len(texts), 1, texts)
-        self.assertTrue(texts[0].startswith("🛡 <b>Шлюз</b>\n📶 "), texts[0])
+        self.assertTrue(texts[0].startswith("📶 <b>Сервер снова в сети (+1)</b>\n🛡 <b>Шлюз</b>\n📶 "), texts[0])
         self.assertTrue(texts[0].endswith("\n\n🔴 Сервер: Диск / почти заполнен: осталось 1,2 ГБ (99% занято)"),
                         texts[0])
 

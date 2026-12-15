@@ -194,6 +194,55 @@
     return { text: s.slice(0, i + 1), cmd: j > 0 ? rest.slice(0, j) : rest, tail: j > 0 ? rest.slice(j + 1) : '' };
   }
 
+  // ── адрес в ключе (q14: Авто | Домен | IP) ──────────────────────────────
+  function rewriteHostInText(txt, wantHost) {
+    var s = str(txt);
+    if (!s || !wantHost) { return s; }
+    var fmtHost = wantHost.indexOf(':') >= 0 && wantHost.charAt(0) !== '[' ? '[' + wantHost + ']' : wantHost;
+    s = s.replace(/^((?:vless|hysteria2|hy2|tt|socks5):\/\/[^\/?#]*@)(\[[^\]]+\]|[^:@\/?#]+)(:\d+(?:[\/?#][\s\S]*)?)$/i,
+      function (_m, p1, _h, p3) { return p1 + fmtHost + p3; });
+    s = s.replace(/^(\s*Endpoint\s*=\s*)(\[[^\]]+\]|[^\s:]+)(:\d+\s*)$/gm,
+      function (_m, p1, _h, p3) { return p1 + fmtHost + p3; });
+    s = s.replace(/(\bendpoint-address=)(\[[^\]]+\]|[^\s]+)(\s+endpoint-port=)/g,
+      function (_m, p1, _h, p3) { return p1 + wantHost + p3; });
+    s = s.replace(/(\bconnect-to=)(\[[^\]]+\]|[^\s]+)/g,
+      function (_m, p1) { return p1 + wantHost; });
+    s = s.replace(/^(\s*remote\s+)([^\s]+)(\s+\d+\b)/gm,
+      function (_m, p1, _h, p3) { return p1 + wantHost + p3; });
+    return s;
+  }
+
+  function rewriteItemsForAddr(items, eps, addrMode) {
+    if (!eps || (addrMode !== 'domain' && addrMode !== 'ip')) { return items; }
+    var epDom = str(eps.domain).trim(), epIp = str(eps.ip).trim();
+    var wantHost = addrMode === 'domain' ? epDom : epIp;
+    if (!wantHost) { return items; }
+    return items.map(function (it) {
+      var c = {}, k;
+      for (k in it) { if (Object.prototype.hasOwnProperty.call(it, k)) { c[k] = it[k]; } }
+      if (c.format === 'fields') {
+        var srcRows = arr(c.fields || c.body);
+        var mapped = srcRows.map(function (row) {
+          if (!Array.isArray(row) || row.length < 2) { return row; }
+          var rv = str(row[1]).trim();
+          return (rv && (rv === epDom || rv === epIp)) ? [row[0], wantHost] : row;
+        });
+        if (Array.isArray(c.fields)) { c.fields = mapped; } else { c.body = mapped; }
+      } else if (Array.isArray(c.body)) {
+        c.body = c.body.map(function (bStr) { return rewriteHostInText(bStr, wantHost); });
+      } else if (typeof c.body === 'string') {
+        c.body = rewriteHostInText(c.body, wantHost);
+      }
+      if (Array.isArray(c.texts)) {
+        c.texts = c.texts.map(function (tStr) { return rewriteHostInText(tStr, wantHost); });
+      }
+      if (typeof c.body_ru_bypass === 'string' && c.body_ru_bypass) {
+        c.body_ru_bypass = rewriteHostInText(c.body_ru_bypass, wantHost);
+      }
+      return c;
+    });
+  }
+
   // ── модель окна ──────────────────────────────────────────────────────────
   function model(r, o) {
     o = o || {};
@@ -202,10 +251,18 @@
     var kind = str(r.kind), os = PLATFORMS.indexOf(r.os) >= 0 ? r.os : 'other';
     var s = isObj(r.support) ? r.support : {};
     var level = s.level || 'native';
-    var items = arr(r.items).filter(isObj);
+    var rawItems = arr(r.items).filter(isObj);
+    var eps = isObj(r.endpoints) ? r.endpoints : (isObj(o.endpoints) ? o.endpoints : null);
+    var epDom = eps ? str(eps.domain).trim() : '', epIp = eps ? str(eps.ip).trim() : '';
+    var addrMode = (o.addrMode === 'domain' || o.addrMode === 'ip') ? o.addrMode :
+      ((r.addrMode === 'domain' || r.addrMode === 'ip') ? r.addrMode : 'auto');
+    var hasAddrChoice = (viewer === 'admin' || viewer === 'person') && o.only !== 'apps' && kind !== 'sub' &&
+      ((!!epDom && !!epIp) || typeof o.onAddrMode === 'function');
+    var items = (addrMode !== 'auto' && eps) ? rewriteItemsForAddr(rawItems, { domain: epDom, ip: epIp }, addrMode) : rawItems;
     var osTitle = t(lang, 'plat.' + os) || os;
     var vm = { lang: lang, viewer: viewer, kind: kind, os: os, router: isRouter(os), osTitle: osTitle, protoTitle: title(kind),
-      level: level, state: level === 'none' ? 'none' : level === 'workaround' ? 'work' : 'ok', note: noteOf(s), guide: okUrl(s.guide) ? s.guide : '' };
+      level: level, state: level === 'none' ? 'none' : level === 'workaround' ? 'work' : 'ok', note: noteOf(s), guide: okUrl(s.guide) ? s.guide : '',
+      addrChoice: hasAddrChoice, addrMode: addrMode, endpoints: (epDom || epIp) ? { domain: epDom, ip: epIp } : null };
 
     // протоколы в шапке: выданные устройству и включённые на сервере (available) + открытый сейчас; приглушён — «none»
     // платформы, треугольник — обходной путь (SPEC п. 4)
@@ -245,7 +302,7 @@
     vm.keyName = keyName;
 
     if (vm.router) {                                           // роутер: подготовьте → добавьте → проверьте
-      vm.rt = routerModel(lang, os, kind, level, items, b);
+      vm.rt = routerModel(lang, os, kind, level, items, b, !!o.ruBypass);
       return vm;
     }
 
@@ -342,7 +399,7 @@
       file: cli && fi ? fileOf(fi) : null, fileNote: fi ? str(arr(fi.notes)[0]) : '' };
   }
 
-  function routerModel(lang, os, kind, level, items, b) {
+  function routerModel(lang, os, kind, level, items, b, ruBypass) {
     var fam = family(kind), work = level === 'workaround';
     var pick = function (base, alts) {
       var i, k;
@@ -370,9 +427,13 @@
     var check = (work ? pick('check', ['_work']) : '') || pick('check', ['']);
     var tail = (work ? pick('checkTail', ['_work']) : '') || pick('checkTail', ['']) || t(lang, 'rt.any.checkTail');
     var notes = item && how !== 'link' ? arr(item.notes).map(str).filter(Boolean) : [];   // у ссылки — подсказки приложений, роутеру не к месту
+    var rscBypass = (os === 'mikrotik' && how === 'cmd' && item && str(item.body_ru_bypass)) ? str(item.body_ru_bypass) : '';
+    var baseText = item ? (how === 'fields' ? '' : bodies(item).join('\n')) : '';
+    var activeText = (ruBypass && rscBypass) ? rscBypass : baseText;
     return { how: how, item: item, prep: prep, add: add, notes: notes, check: check ? check.split(' › ') : [], checkTail: tail,
       term: how === 'cmd' ? t(lang, 'term', { os: os === 'openwrt' ? 'OpenWrt' : 'RouterOS' }) : t(lang, 'vlessLink'),
-      file: how === 'file' ? fileOf(item) : null, text: item ? (how === 'fields' ? '' : bodies(item).join('\n')) : '',
+      file: how === 'file' ? fileOf(item) : null, text: activeText, textBase: baseText, textRuBypass: rscBypass,
+      hasRuBypass: !!rscBypass, ruBypass: !!ruBypass,
       fields: how === 'fields' ? arr(item.fields || item.body).filter(function (p) { return Array.isArray(p) && p.length >= 2; }).map(function (p) { return [str(p[0]), str(p[1])]; }) : [] };
   }
 
@@ -446,7 +507,8 @@
     // пересоздавался при каждой отрисовке и не объявлялся)
     var body = h('div', { cls: 'gs-body' }), live = h('span', { cls: 'gs-live', role: 'status', 'aria-live': 'polite' });
     root.appendChild(body); root.appendChild(live);
-    var st = { r: null, app: '', card: '', tip: '', pin: false, text: false, qrPh: false, h3qr: false, dense: false, copied: '', menu: false, routerRow: false, reveal: false, sqr: false, sqrH3: false };
+    var initAddrMode = (o.addrMode === 'domain' || o.addrMode === 'ip') ? o.addrMode : 'auto';
+    var st = { r: null, app: '', card: '', tip: '', pin: false, text: false, qrPh: false, h3qr: false, dense: false, copied: '', menu: false, routerRow: false, reveal: false, sqr: false, sqrH3: false, ruBypass: !!o.ruBypass, addrMode: initAddrMode };
     var qrCache = {}, badIcon = {}, tipTimer = 0, copyTimer = 0, mq = null, phone = false, alive = true;
     // «Режим стрима» панели (stream.js; /p/ и мастер его не грузят): QR не рисуется вовсе до «Показать QR» (st.sqr),
     // текст ключа, поля и блоки — маской с глазом, «Скопировать» — не показывая, ссылка файла — без href
@@ -655,7 +717,8 @@
     }
     function vmOf() {
       return model(st.r, { lang: lang, viewer: o.viewer, device: o.device, app: st.app, chips: o.chips,
-        actions: { grant: !!o.onGrant, enable: !!o.onEnable }, fit: fitNow(), shown: st.dense, only: o.only });
+        actions: { grant: !!o.onGrant, enable: !!o.onEnable }, fit: fitNow(), shown: st.dense, only: o.only,
+        ruBypass: st.ruBypass, addrMode: st.addrMode, endpoints: o.endpoints, onAddrMode: o.onAddrMode });
     }
 
     // подсказка у треугольника: компьютер — наведение и нажатие (закрепить), телефон — нажатие, во всю ширину
@@ -759,7 +822,25 @@
         }))));
       }
       out.push(protoRow(vm));
+      if (vm.addrChoice) { out.push(addrModeRow(vm)); }
       return h('div', { cls: 'gs-sel' }, out);
+    }
+    function addrModeRow(vm) {
+      var modes = [['auto', 'addrAuto'], ['domain', 'addrDomain'], ['ip', 'addrIp']];
+      var chips = modes.map(function (pair) {
+        var m = pair[0], lk = pair[1], on = vm.addrMode === m;
+        return chip(T(lk), on, {
+          gk: 'amode:' + m,
+          pick: function () {
+            if (st.addrMode === m) { return; }
+            st.addrMode = m;
+            if (typeof o.onAddrMode === 'function') { o.onAddrMode(m); }
+            render();
+            focusKey('amode:' + m);
+          }
+        });
+      });
+      return chipRow(T('addrInKey'), chips, T('addrInKey'));
     }
     function protoRow(vm, labelless) {
       var chips = vm.chips.map(function (c) {
@@ -820,7 +901,7 @@
 
     // QR ключа: одна рамка, части сами раз в 2 с (qr-slides.js), полоски и «Часть N из M» под рамкой
     function keyQr(vm, covered) {
-      var key = vm.key, k = K(), id = vm.kind + '|' + vm.os + '|' + key.bundle + '|' + key.parts + '|' + (key.copy.length || 0);
+      var key = vm.key, k = K(), id = vm.kind + '|' + vm.os + '|' + key.bundle + '|' + key.parts + '|' + vm.addrMode + '|' + (key.copy.length || 0);
       if (!qrCache[id]) {
         var bars = h('span', { cls: 'gs-bars', 'aria-hidden': 'true' }), of = h('span', { cls: 'gs-of' });
         var n = key.parts, barEls = [];
@@ -828,7 +909,13 @@
         // подпись кода для чтения с экрана — одна, у группы .gs-qr (R-333-qr, пятый круг №2): рисунок части скрыт,
         // рамка qr-slides — без своей подписи и без роли figure; «QR не получился» остаётся словами
         var draw = function (i2) {
-          var x = null; try { x = o.drawQr ? o.drawQr(key.qr, i2, k && k.FIT ? k.FIT.quiet : 2) : null; } catch (e) { x = null; }
+          var x = null, quiet = k && k.FIT ? k.FIT.quiet : 2;
+          if (vm.addrMode !== 'auto' && g.KaskadQR && Array.isArray(key.qr.body) && key.qr.body[i2]) {
+            try { x = g.KaskadQR.svg(g.KaskadQR.encode(String(key.qr.body[i2])), '', quiet); } catch (e0) { x = null; }
+          }
+          if (!x) {
+            try { x = o.drawQr ? o.drawQr(key.qr, i2, quiet) : null; } catch (e) { x = null; }
+          }
           if (x && x.setAttribute) { x.setAttribute('aria-hidden', 'true'); }
           return x || h('p', { cls: 'gs-qrfail', text: T('qrFail') });
         };
@@ -1203,6 +1290,34 @@
       out.push(h('section', { cls: 'gs-step gs-rstep' }, [stepHead(1, T('prep'), note), extra,
         h('p', { cls: 'gs-step__sub' }, [rt.prep + ' ', vm.guide ? h('a', { href: vm.guide, target: '_blank', rel: 'noopener noreferrer', cls: 'gs-more', text: T('more') }) : null])]));
       var s2 = [stepHead(2, T('add')), h('p', { cls: 'gs-step__sub', text: rt.add })];
+      if (vm.os === 'mikrotik' && rt.how === 'cmd' && (rt.hasRuBypass || typeof o.onRuBypass === 'function')) {
+        var setBypass = function (nextOn) {
+          var val = !!nextOn;
+          if (st.ruBypass === val) { return; }
+          st.ruBypass = val;
+          if (typeof o.onRuBypass === 'function') { o.onRuBypass(val); }
+          render();
+          focusKey('rubypass');
+        };
+        var cb = h('input', {
+          type: 'checkbox',
+          'data-gk': 'rubypass',
+          checked: st.ruBypass ? 'checked' : null,
+          on: {
+            change: function () { setBypass(!!cb.checked); },
+            click: function () {
+              if (typeof cb.checked !== 'boolean') { setBypass(!st.ruBypass); }
+            }
+          }
+        });
+        try { cb.checked = !!st.ruBypass; } catch (e) { /* minimal DOM */ }
+        s2.push(h('div', { cls: 'gs-step__sub' }, [
+          h('label', { cls: 'gs-qnote', 'data-gk': 'rubypass-lbl' }, [
+            cb,
+            h('span', { text: T('ruBypass') })
+          ])
+        ]));
+      }
       if (rt.how === 'file') { s2.push(fileCard(rt.file, rt.notes[0] || T('fileSub'))); }
       else if (rt.how === 'cmd' || rt.how === 'link') { s2.push(codeBlock(rt.term, rt.text, 'cmd')); }
       else if (rt.how === 'fields') { s2.push(fieldsNode(rt.fields)); }
@@ -1249,9 +1364,13 @@
       var kids = [];
       // TrustTunnel не входит в подписку — строкой под выбором (панель), на /p/ — первой (доска TT r2 t3, p-page)
       var nosub = vm.kind === 'tt' && !vm.router && o.only !== 'apps' ? ttNote('gs-nosub', 'circle-info', T('ttNoSub')) : null;
+      var standAddr = !o.selectors && vm.addrChoice && vm.state !== 'none' && vm.state !== 'nothing' ? addrModeRow(vm) : null;
       if (o.selectors) { var sel = selectors(vm); if (nosub) { sel.appendChild(nosub); } kids.push(sel); }
-      else if (o.protoRow) { kids.push(h('div', { cls: 'gs-sel' }, [protoRow(vm, true), nosub])); }
-      else if (nosub) { kids.push(nosub); }
+      else if (o.protoRow) { kids.push(h('div', { cls: 'gs-sel' }, [protoRow(vm, true), standAddr, nosub])); }
+      else {
+        if (standAddr) { kids.push(h('div', { cls: 'gs-sel' }, [standAddr])); }
+        if (nosub) { kids.push(nosub); }
+      }
       if (o.selectors) { kids.push(h('hr', { cls: 'gs-sep' })); }
       if (vm.state === 'work') {
         var w = [h('b', { text: vm.workText }), ' ', T('workHow'), ' '];
@@ -1302,9 +1421,22 @@
       set: function (r, keep) {
         var prev = st.r;
         st.r = r;
-        if (!keep || !prev || prev.kind !== r.kind || prev.os !== r.os) { st.card = ''; st.tip = ''; st.pin = false; st.text = false; st.qrPh = false; st.h3qr = false; st.sqrH3 = false; st.dense = false; st.menu = false; }
+        if (r && (r.addrMode === 'auto' || r.addrMode === 'domain' || r.addrMode === 'ip')) { st.addrMode = r.addrMode; }
+        if (!keep || !prev || prev.kind !== r.kind || prev.os !== r.os) {
+          st.card = ''; st.tip = ''; st.pin = false; st.text = false; st.qrPh = false; st.h3qr = false; st.sqrH3 = false; st.dense = false; st.menu = false; st.ruBypass = false;
+        }
         if (prev && prev.os !== r.os) { st.app = ''; }
         render();
+      },
+      update: function (o2) {
+        if (isObj(o2)) {
+          var k2;
+          for (k2 in o2) { if (Object.prototype.hasOwnProperty.call(o2, k2)) { o[k2] = o2[k2]; } }
+          if (o2.lang === 'en' || o2.lang === 'ru') { lang = o2.lang; }
+          if (o2.addrMode === 'auto' || o2.addrMode === 'domain' || o2.addrMode === 'ip') { st.addrMode = o2.addrMode; }
+          if (typeof o2.ruBypass === 'boolean') { st.ruBypass = o2.ruBypass; }
+        }
+        if (st.r) { render(); }
       },
       model: function () { return st.r ? vmOf() : null; },
       // адрес страницы человека для «Откройте страницу на телефоне» (панель узнаёт его отдельным запросом)

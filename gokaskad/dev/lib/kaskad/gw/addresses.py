@@ -320,6 +320,17 @@ def _ways6(runner, found6):
     return main6, ways
 
 
+def source6_now(runner, timeout=10):
+    """Global source chosen by the kernel, '' without one, None if the lookup failed."""
+    r = runner.run(["ip", "-6", "route", "get", PROBE_DST6], timeout=timeout)
+    if r.rc in (124, 127):
+        return None
+    if not r.ok or parse_route(r.out) is None:
+        return ""
+    src = re.search(r"\bsrc ([0-9A-Fa-f:.]+)", r.out or "")
+    return canon6(src.group(1)) if src and is_public6(src.group(1)) else ""
+
+
 def out6_now(runner):
     """This server can go out by IPv6 — asked of the kernel now (owner 14.11: behind a Kaskad without IPv6 the IPv6
     exits of a node never answer and the devices quietly go by IPv4). ``ip -6 route get PROBE_DST6`` is a lookup in
@@ -327,13 +338,8 @@ def out6_now(runner):
     and the source the kernel takes for it is a global IPv6 of this server; False — no route, IPv6 off, or the source
     is not a global address (link-local, ULA); None — ``ip`` gave no answer (not found, cut by the timeout): nothing
     is said."""
-    r = runner.run(["ip", "-6", "route", "get", PROBE_DST6], timeout=10)
-    if r.rc in (124, 127):
-        return None
-    if not r.ok or parse_route(r.out) is None:
-        return False
-    src = re.search(r"\bsrc ([0-9A-Fa-f:.]+)", r.out or "")
-    return bool(src) and is_public6(src.group(1))
+    src = source6_now(runner)
+    return None if src is None else bool(src)
 
 
 PROC_NET = "/proc/sys/net"              # the sysctl tree of the network (paths.P: tests set KASKAD_ROOT)

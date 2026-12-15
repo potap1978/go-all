@@ -1,5 +1,9 @@
 {
- "forwards.exists": "Проброс {proto}/{port} уже есть (→ {to}:{to_port}). Заменить — сначала удалить его.",
+ "forwards.bad_family": "Семейство адреса должно быть 4 (IPv4) или 6 (IPv6).",
+ "forwards.bad_field": "Неизвестное поле запроса: {field}.",
+ "forwards.edit_empty": "Укажите, что изменить: адрес назначения, порт или комментарий.",
+ "forwards.exists": "Проброс {proto}/{port} уже ведёт на {to}:{to_port}. Откройте его для изменения.",
+ "forwards.changed": "Проброс изменился. Откройте его ещё раз и проверьте адрес назначения.",
  "forwards.legacy_engine": "Пробросы ведёт старый движок (iptables); эта команда — для движка nftables.",
  "forwards.missing": "Проброса {proto} :{port} нет.",
  "forwards.rename_dup": "Имя «{name}» уже есть у проброса {ids}. Сохранить всё равно?"

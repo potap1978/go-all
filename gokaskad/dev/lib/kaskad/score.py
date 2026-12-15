@@ -1578,7 +1578,8 @@ def day_color(d, devs, drops):
     "unit", "now" (rel)}] (NS-D33: «Сервер заметно хуже, чем обычно»)."""
     hours = d.get("hours") or 0
     partial = 0 < hours < 12
-    if hours == 0 and not d.get("test"):
+    if hours == 0 and not d.get("test") and not d.get("notice") and not (
+            "notice" in d and max(d.get("offline_min") or 0, d.get("noexit_min") or 0) >= 5):
         return "grey", partial, {"code": "no_data", "args": {}}
     off = d.get("offline_min") or 0
     if off >= 5:
@@ -1590,10 +1591,16 @@ def day_color(d, devs, drops):
         pct = 100.0 * (d.get("lost") or 0) / n
         if pct >= 2:
             return "red", partial, {"code": "loss", "args": {"pct": round(pct, 1), "thr": 2}}
+    if d.get("notice") == "crit":
+        return "red", partial, {"code": "notice_crit", "args": {}}
     if (d.get("alarm_min") or 0) >= 5:
-        return "red", partial, {"code": "alarm", "args": {"min": d["alarm_min"]}}
+        if d.get("critical"):
+            return "red", partial, {"code": "alarm", "args": {"min": d["alarm_min"]}}
+        return "yellow", partial, {"code": "warn", "args": {"min": max(d["alarm_min"], d.get("warn_min") or 0)}}
     if (d.get("warn_min") or 0) >= 15:
         return "yellow", partial, {"code": "warn", "args": {"min": d["warn_min"]}}
+    if d.get("notice") == "warn":
+        return "yellow", partial, {"code": "notice", "args": {}}
     if drops:
         ev = drops[0]
         return "yellow", partial, {"code": "drop", "args": {"link": ev.get("link"), "test": ev.get("test"),

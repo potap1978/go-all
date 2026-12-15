@@ -123,9 +123,8 @@ def cmd_serve(args):
 
 
 def cmd_install(args):
-    from ..gw import sys as gsys
     runner = _r()
-    res = gsys.ensure_unit(runner, UNIT, unit_text())
+    res = conf.install(runner)
     util.log_tr("journal.panel.unit_installed", unit=UNIT)
     lines = [tr("panel.cli.installRunning", url=conf.local_url()),
              tr("panel.cli.installTunnel", cmd=conf.tunnel_command())]

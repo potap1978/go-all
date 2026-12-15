@@ -311,6 +311,7 @@ class DisabledExitCardTest(unittest.TestCase):
         app = _static("app.js")
         parts = [jsparts.const(app, n) for n in ("EXIT_CHIP", "exitOwn", "exitGwOff", "exitChip", "exitOff",
                                                   "PST_KEY")]
+        parts.append(jsparts.function(app, "exLatency"))
         parts.append(jsparts.function(app, "exitItem"))
         stubs = """
 const t = (k) => k; const known = (x) => x !== null && x !== undefined; const DASH = "—";
@@ -329,13 +330,16 @@ const exitSilentText = () => "SILENT"; const EXIT_TWICE = {};
     def test_off_card(self):
         row = {"id": "e-0123456789", "name": "claude-kt2-1", "kind": "xray", "enabled": False, "state": "dead",
                "detail": "сервер выхода отвечает", "since": 1, "hasPolicy": True, "group": "main", "pstate": "off"}
-        c = self.card(row)
+        c = self.card(dict(row, tcpMs=14, httpMs=90))
+        self.assertEqual(c["rows"][-1]["v"], "—")
         self.assertEqual(c["chipsR"], [{"chip": "ex.offForGw", "tone": "off"}])
         self.assertNotIn("ex.pst.off", json.dumps(c["chips"]))
         self.assertIsNone(c["alert"])
         on = self.card(dict(row, enabled=True))                  # switched on and dead: as before
         self.assertEqual(on["chipsR"], [{"chip": "ex.dead", "tone": "danger"}])
         self.assertEqual(on["alert"], {"k": "danger", "text": "DEAD"})
+        alive = self.card(dict(row, enabled=True, state="alive", pstate="ok", tcpMs=14, httpMs=90))
+        self.assertEqual(alive["rows"][-1]["v"], "14 / 90")
 
 
 class NoNullChildTest(unittest.TestCase):

@@ -62,8 +62,9 @@ class WizardCase(RootCase):
         self.routed = []
         self.exits = []
 
-        def default_route(runner, via, fail=None, direct_ok=False):
-            self.assertIs(direct_ok, True)          # the wizard's screen is the consent (ops.default_route, 03.11)
+        def default_route(runner, via, fail=None, direct_ok=False, *, nobody_ok=False):
+            self.assertIs(nobody_ok, True)          # only if the core still sees an empty gateway
+            self.assertIs(direct_ok, False)
             self.routed.append(via)
             self.route = {"via": via, "fail": fail or self.route["fail"]}
             return {"ok": True, "route": dict(self.route)}
@@ -626,7 +627,7 @@ class ClassicAndRailTest(unittest.TestCase):
         self.assertIn('"fw.badAddr": "Неверный адрес"', i18n)
         if shutil.which("node"):
             doc = run_node("%s\nconsole.log(JSON.stringify(['999.1.1.1', '192.0.2.4', '256.1.1.1', '1.2.3'].map(isIp)));"
-                           % jsparts.const(js, "isIp"))
+                           % "\n".join([jsparts.const(js, "isIpv4"), jsparts.function(js, "isIpv6"), jsparts.const(js, "isIp")]))
             self.assertEqual(doc, [False, True, False, False])
 
     def test_the_tick_is_next_to_the_name(self):

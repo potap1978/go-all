@@ -7,6 +7,7 @@ import gc
 import io
 import json
 import os
+import time
 import warnings
 from unittest import mock
 
@@ -502,7 +503,14 @@ class McpCatalogTest(McpCase):
         root = os.path.join(self.tmp, "root")
         env = {"KASKAD_ROOT": root}
         with mock.patch.dict(os.environ, env):
+            # CLI and MCP run in separate processes. Compare the same snapshot even
+            # when the filesystem changes between the two calls.
+            path = hostprobe.health_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as out:
+                json.dump({"at": time.time(), "health": hostprobe.instant_health()}, out)
             rc, doc, _ = run_json("host", "health")
+            self.assertEqual(doc["by"], "bot")
         self.assertEqual(rc, 0)
         sess = self.run_session([call(1, "host_health")], KASKAD_MCP_CTL="", KASKAD_MCP_LANG="ru", timeout=120)
         r = sess.result(1)

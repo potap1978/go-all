@@ -247,7 +247,7 @@ class MockOffers(unittest.TestCase):
     dev-mock-en.js — a text of the catalog changed, the demo follows (T-332 critic-fix, the screenshots)."""
 
     def run_js(self, src):
-        r = subprocess.run(["node", "-e", src], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        r = subprocess.run(["node", "-"], input=src.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
         return json.loads(r.stdout.decode("utf-8").strip().splitlines()[-1])
 

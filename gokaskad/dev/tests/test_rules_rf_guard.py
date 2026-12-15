@@ -56,6 +56,8 @@ COMPARE_OK = {
     ("panel/scheme.py", "_applied_profile"): (1, "the chosen profile -> all_exit unless rules.apply.ru_ok"),
     # 3.3.7.16 Ф14 (lane В): the text of a template for the CLI and MCP — the line ru_via stands under the CHOSEN
     # profile «Россия напрямую» (it says «профиль», not «пойдут напрямую»); nothing is routed by it
+    ("ai/dispatcher.py", "_consent_preview"): (1, "show the current RF consent text for a requested profile. "
+                                               "This creates no route and grants no consent"),
     ("gw/cli_cfg.py", "profile_text"): (1, "the text of the chosen profile: ru_via is shown only under ru_direct"),
 }
 

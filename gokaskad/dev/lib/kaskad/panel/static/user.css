@@ -110,11 +110,7 @@ b, strong { font-weight: 600; }
 
 /* ── 3. Шапка ────────────────────────────────────────────────────────────── */
 .up-header { display: flex; align-items: center; gap: 14px; margin: 4px 2px 20px; }
-.up-mark {
-  flex: none; width: 44px; height: 44px; border-radius: 14px; background: var(--brand-grad);
-  display: flex; align-items: center; justify-content: center; color: #fff;
-}
-.up-mark::after { content: "K"; font: 700 22px/1 var(--font-head); }
+.up-mark { flex: none; width: 44px; height: 44px; display: block; }
 .up-heading { min-width: 0; flex: 1; }
 /* Тема: тёмная по умолчанию, кнопка — светлая (и обратно); круглая, 44 px */
 .up-theme {
@@ -305,8 +301,7 @@ html[lang="en"] noscript .kk-ns-sep, html[lang="ru"] noscript .kk-ns-sep { displ
 .up-page { max-width: 1136px; }
 .up-header { margin: 8px 0 20px; gap: 12px; }
 .up-brand { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
-.up-header .up-mark { width: 32px; height: 32px; border-radius: 9px; }
-.up-header .up-mark::after { font-size: 17px; }
+.up-header .up-mark { width: 32px; height: 32px; }
 .up-brand__t { font: 600 15px/1.2 var(--font-head); }
 .up-lang { align-self: center; }
 .up-lang__b { min-width: 40px; height: 30px; }
@@ -343,6 +338,24 @@ html[lang="en"] noscript .kk-ns-sep, html[lang="ru"] noscript .kk-ns-sep { displ
 .up-theme > svg.up-theme__ic { width: 20px; height: 20px; fill: currentColor; stroke: none; }
 .up-out { outline: none; }
 .up-qr-svg { display: block; width: 100%; height: 100%; }
+/* 3.4 [2C]: remaining traffic progress bar & access expiry on /p/<token> */
+.up-quota {
+  margin-top: 16px; padding: 12px 14px; border-radius: 16px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  display: grid; gap: 8px;
+}
+.up-quota__top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.up-quota__l { font-size: 13.5px; color: var(--text-2); }
+.up-quota__v { font-size: 14px; font-weight: 600; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.up-quota__v.is-warn { color: var(--warning-text); }
+.up-quota__v.is-bad { color: var(--danger-text); }
+.up-quota__bar { display: block; width: 100%; height: 8px; border-radius: 999px; overflow: hidden; }
+.up-quota__tr { fill: var(--surface-3); }
+.up-quota__fill { fill: var(--accent); }
+.up-quota__bar.is-warn .up-quota__fill { fill: var(--warning); }
+.up-quota__bar.is-bad .up-quota__fill { fill: var(--danger-text); }
+.up-quota__meta { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-3); }
+.up-quota__exp { color: var(--text-2); font-weight: 500; font-variant-numeric: tabular-nums; }
 @media (max-width: 767px) {
   .up-page { padding-left: 0; padding-right: 0; }
   .up-header { margin: 4px 16px 16px; }

@@ -164,9 +164,13 @@ class GuardTest(PanelCase):
             self.assertEqual(r.status, 200)
             r.read()
         c.close()
+        # The HTTP client can finish before its worker releases the keep-alive
+        # slot. Limit only the two idle connections created below.
+        listener = self.panel.servers["local"][0]
+        self.assertTrue(self.wait(lambda: listener._conn == 0))
         with mock.patch.object(server, "MAX_CONN", 2):
             idle = [socket.create_connection(("127.0.0.1", self.port), timeout=5) for _ in range(2)]
-            time.sleep(0.2)
+            self.assertTrue(self.wait(lambda: listener._conn == 2))
             s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
             s.sendall(b"GET /api/session HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
             try:
@@ -177,6 +181,7 @@ class GuardTest(PanelCase):
             s.close()
             for x in idle:
                 x.close()
+        self.assertTrue(self.wait(lambda: listener._conn == 0))
         self.assertEqual(self.wait(lambda: self.call("GET", "/api/session").status), 200)
 
 
@@ -201,7 +206,7 @@ class StaticTest(PanelCase):
         self.v = server.STATIC.version
 
     def test_index_gets_the_version_and_no_cache(self):
-        self.assertRegex(self.v, r"^\d+(\.\d+){2,3}-[0-9a-f]{10}$")   # 3.3.5.1 — four numbers
+        self.assertRegex(self.v, r"^\d+(\.\d+){1,3}-[0-9a-f]{10}$")   # 3.4 .. 3.3.5.1 — two to four numbers
         r = self.call("GET", "/")
         self.assertEqual(r.status, 200)
         self.assertIn('/static/app.js?v=%s"' % self.v, r.text)

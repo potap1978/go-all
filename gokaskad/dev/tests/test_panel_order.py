@@ -67,7 +67,7 @@ console.log(JSON.stringify({ rows: rowsOf(box), tags: tags(box), ms, outh, st5, 
   lists: ORDER_LISTS.length, key: ORDER_LISTS[0].key, xn, us, back: CONFIRMS.map((o) => [o.label, o.question]) }));
 """)
         self.assertEqual(out["rows"][:5], ["k1", "k3", "k4", "k2", "k5"])           # 95 мс — последним из участников
-        self.assertEqual(out["tags"][:5], ['ep.ord.R{"n":1}'] * 3 + ['ep.ord.R{"n":2}', "—"])
+        self.assertEqual(out["tags"][:5], ["ep.ord.st.active"] * 3 + ["ep.ord.st.standby", "—"])
         self.assertEqual(out["ms"][:4], ['ep.ms{"n":"11"}', 'ep.ms{"n":"12"}', 'ep.ms{"n":"12"}', 'ep.ms{"n":"95"}'])   # медиана, не минута
         self.assertEqual(out["outh"], 1)
         # 3.3.7.16 (доска r1): «Сняты сторожем · 1» — причина словами на месте полоски и числа, «Вернуть» — в строке
@@ -108,7 +108,7 @@ console.log(JSON.stringify({ after, alT: al.title, alText: al.text, tagsM, impac
         self.assertEqual(out["alT"], "ep.ord.manualT")
         self.assertEqual(out["alText"], 'ep.ord.manual{"m":"ep.method.best_rtt"}')
         self.assertEqual(out["tagsM"][:4], ["1", "2", "3", "4"])                 # место в очереди — число
-        self.assertTrue(out["was3"].startswith('ep.ord.was{"x":"ep.ord.R{\\"n\\":1}"}'), out["was3"])   # было: Р1
+        self.assertTrue(out["was3"].startswith('ep.ord.was{"x":"ep.ord.st.active"}'), out["was3"])   # было: в работе
         self.assertTrue(out["was1"].startswith("ep.ord.was"), out["was1"])         # макет П3: «было: Р1» и у первого
         self.assertEqual(out["impact"], ['ep.ord.saveManual{"n":"ep.tierN{\\"n\\":1}"}'])
         self.assertEqual(out["back"], {"exits": ["k1", "k2", "k3", "k4", "k5"], "order": None})   # и порядок, как был
@@ -238,8 +238,10 @@ console.log(JSON.stringify({ a: [a.exit, a.n || null], b: [b.exit, b.n || null],
         dyn = js[js.index("const DYN_KEYS"):js.index("const has = ")]
         for k in ("ep.method.manual", "ep.ord.note.rtt", "ep.ord.why.nometric", "ep.ord.note.per_connection"):
             self.assertIn('"%s"' % k, dyn)
-        self.assertIn('"ep.ord.R": "Р{n}"', ru)
-        self.assertIn('"ep.ord.R": "R{n}"', en)
+        self.assertIn('"ep.ord.st.active": "в работе"', ru)
+        self.assertIn('"ep.ord.st.standby": "в запасе"', ru)
+        self.assertIn('"ep.ord.st.active": "active"', en)
+        self.assertIn('"ep.ord.st.standby": "standby"', en)
         self.assertIn('"ep.method.manual": "По порядку (вручную)"', ru)
         self.assertIn('"ep.method.manual": "In order (manual)"', en)
 
@@ -464,7 +466,7 @@ console.log(JSON.stringify(res));
         self.assertEqual(out["notes"][0], "ep.ord.note.changed")
         # ряды — свои, по отклику строк (10 / 13 / 12 / 97 мс), а не «Р1…Р4» чужих рядов «вручную»
         self.assertEqual(out["rows"], ["k1", "k3", "k4", "k2", "k5"])
-        self.assertEqual(out["tags"], ['ep.ord.R{"n":1}'] * 3 + ['ep.ord.R{"n":2}'])
+        self.assertEqual(out["tags"], ["ep.ord.st.active"] * 3 + ["ep.ord.st.standby"])
 
     def test_arrow_focus_stays_in_its_own_row_with_twin_names(self):
         """П-1: два выхода «Ключ 1» в разных уровнях — после ↓ фокус на стрелке той строки, которую двигали."""

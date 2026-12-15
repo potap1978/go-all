@@ -56,13 +56,16 @@ o.days = hero().querySelector(".kb-30__row").children.length;
 ISS = []; scheduleRefresh();
 o.none = kids(hero());
 PHONE = true; scheduleRefresh();
-o.phone = [kids(hero()), hero().querySelector(".kb-30").tagName];
+const days = hero().querySelector(".kb-30__row").children;
+o.phone = [kids(hero()), days.length, days[5].tagName];
+days[5].click(); o.go = GO;
 console.log(JSON.stringify(o));
 """ % DAYS)
         self.assertEqual(out["hero"], ["kb-hero__star", "kb-hero__v", "kb-iss", "kb-30"])
         self.assertEqual(out["days"], 30)
         self.assertEqual(out["none"], ["kb-hero__star", "kb-hero__v", "kb-30"])
-        self.assertEqual(out["phone"], [["kb-hero__star", "kb-hero__v", "kb-30"], "BUTTON"])   # телефон: полоса — кнопка в «Историю»
+        self.assertEqual(out["phone"], [["kb-hero__star", "kb-hero__v", "kb-30"], 30, "BUTTON"])
+        self.assertEqual(out["go"], [["overview", {"tab": "history", "focus": "2026-10-06"}]])
 
     def test_css_rows_on_the_computer_and_the_old_layout_on_the_phone(self):
         with open(os.path.join(STATIC, "ovb.css"), encoding="utf-8") as f:
@@ -151,7 +154,7 @@ console.log(JSON.stringify({ rows: lrows(), tips: ltips(), cells: rs.map(cellsOf
         """Звено без значения (Л3 №8) — прежняя ячейка причины на месте трёх колонок, точек нет."""
         r = self.go("const ul = SCORE.links.find((l) => l.id === 'up'); Object.assign(ul, { fresh_raw: null, rel: null, why: 'no_upload_ru' }); "
                     "Object.assign(ul.parts[0], { fresh_raw: null, rel: null });")
-        self.assertEqual(r["cells"][1][2], ["kb-lk__v kb-lk__why", "3", "в России не меряется"])
+        self.assertEqual(r["cells"][1][2], ["kb-lk__v kb-lk__why", "3", "нет точки отдачи"])
         self.assertIsNone(r["few"][1])
 
     def test_the_line_label_says_from_which_day(self):

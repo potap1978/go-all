@@ -74,6 +74,7 @@ import os
 import re
 import selectors
 import socket
+import ssl
 import struct
 import threading
 import time
@@ -986,12 +987,199 @@ def place_hash(line, parser=None):
     return hashlib.sha1(text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
 
+def _addr_host_port(addr):
+    """(normalized host, port int) of a 'host:port' or '[ipv6]:port' string, or (None, None)."""
+    s = str(addr or "").strip()
+    if not s:
+        return None, None
+    if s.startswith("["):
+        h, sep, rest = s[1:].partition("]")
+        if not sep or not rest.startswith(":"):
+            return None, None
+        p_txt = rest[1:]
+    else:
+        h, sep, p_txt = s.rpartition(":")
+        if not sep or ":" in h:
+            return None, None
+    hn = _host(h)
+    if not hn or not re.match(r"^[0-9]{1,5}\Z", p_txt.strip()):
+        return None, None
+    p = int(p_txt.strip())
+    return (hn, p) if 0 < p < 65536 else (None, None)
+
+
+def _distinct_awg_domain_port(line, other, parser=None):
+    """True iff both lines are AWG exits pointing to the SAME domain name on DISTINCT ports (q19 #120223):
+    2+ AWG exits on the same domain with distinct ports are allowed without false duplicate collision."""
+    a_line, b_line = str(line or "").strip(), str(other or "").strip()
+    if not (a_line.startswith("awg://") and b_line.startswith("awg://")):
+        return False
+    a, b = key_address(a_line, parser), key_address(b_line, parser)
+    if not (a and b) or _ip_host(a) or _ip_host(b):
+        return False
+    ha, pa = _addr_host_port(a)
+    hb, pb = _addr_host_port(b)
+    return bool(ha and hb and ha == hb and pa != pb)
+
+
+_DOMAIN_TLD_RX = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})\Z")
+_LOCAL_DOMAINS = ("localhost", "localhost.localdomain", "local", "internal", "home.arpa")
+
+
+def _valid_domain_name(hn):
+    """True iff normalized ASCII hostname ``hn`` is a multi-label public domain with a valid alphabetic/punycode TLD
+    (rejecting single-label hosts, shorthand/octal/hex/decimal IPv4, and local/internal domains)."""
+    if not isinstance(hn, str) or not hn or len(hn) > 253 or "." not in hn:
+        return False
+    low = hn.lower()
+    if any(low == bad or low.endswith("." + bad) for bad in _LOCAL_DOMAINS):
+        return False
+    labels = low.split(".")
+    if any(not lbl or lbl.startswith("-") or lbl.endswith("-") or len(lbl) > 63 for lbl in labels):
+        return False
+    return bool(_DOMAIN_TLD_RX.match(labels[-1]))
+
+
+def valid_exit_host(host):
+    """Validate an exit endpoint host (domain name or non-loopback/non-link-local IPv4/IPv6 literal, q16/q19).
+    Returns normalized ASCII host string or raises KaskadError(USAGE)."""
+    raw = str(host or "").strip()
+    if not raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw) or any(ch.isspace() for ch in raw):
+        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=repr(host)), code=USAGE)
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    hn = _host(raw)
+    if not hn:
+        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=repr(host)), code=USAGE)
+    try:
+        ip = ipaddress.ip_address(hn)
+    except ValueError:
+        if not _valid_domain_name(hn):
+            raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=repr(host)), code=USAGE)
+        return hn.lower()
+    if ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_multicast:
+        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=repr(host)), code=USAGE)
+    if getattr(ip, "ipv4_mapped", None) is not None:
+        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=repr(host)), code=USAGE)
+    return str(ip)
+
+
+def valid_exit_port(port):
+    """Validate an exit endpoint port (1..65535). Returns int or raises KaskadError(USAGE)."""
+    if isinstance(port, bool):
+        raise KaskadError(tr("gw_policy_ops.edit_bad_port", value=repr(port)), code=USAGE)
+    if isinstance(port, str):
+        s = port.strip()
+        if not re.match(r"^[0-9]{1,5}\Z", s):
+            raise KaskadError(tr("gw_policy_ops.edit_bad_port", value=repr(port)), code=USAGE)
+        port = int(s)
+    if not isinstance(port, int) or not 0 < port < 65536:
+        raise KaskadError(tr("gw_policy_ops.edit_bad_port", value=repr(port)), code=USAGE)
+    return port
+
+
+def rewrite_endpoint(line, host=None, port=None, parser=None):
+    """Rewrite endpoint host and/or port on an exit pool line in place (q19 #138198) while preserving keys,
+    credentials, obfuscation parameters, query params, and #fragment. Supports awg://, vless://, hy2://, trojan://,
+    ss://, vmess://. Raises KaskadError(USAGE) on invalid host/port or unsupported line."""
+    line = str(line or "").strip()
+    if not line or ("\n" in line or "\r" in line):
+        raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+    if host is None and port is None:
+        raise KaskadError(tr("gw_policy_ops.edit_nothing"), code=USAGE)
+    new_h = valid_exit_host(host) if host is not None else None
+    new_p = valid_exit_port(port) if port is not None else None
+    if line.startswith("awg://"):
+        try:
+            rec = _awg_record(parser, line[6:])
+        except Exception:
+            raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+        peer = rec.get("peer")
+        if not isinstance(peer, dict):
+            raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+        cur_h, cur_p = _addr_host_port(peer.get("endpoint"))
+        fh = new_h if new_h is not None else cur_h
+        fp = new_p if new_p is not None else cur_p
+        if not fh or not fp:
+            raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+        peer["endpoint"] = _hp(fh, fp)
+        raw_json = json.dumps(rec, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return "awg://" + base64.urlsafe_b64encode(raw_json).decode("ascii").rstrip("=")
+    proto = link_proto(line)
+    if proto == "vmess":
+        body = line.split("://", 1)[1]
+        b64, hash_sep, frag = body.partition("#")
+        try:
+            j = json.loads(_b64any(b64))
+        except Exception:
+            raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+        if not isinstance(j, dict):
+            raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+        if new_h is not None:
+            j["add"] = new_h
+        if new_p is not None:
+            j["port"] = new_p
+        enc = base64.b64encode(json.dumps(j, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).decode("ascii")
+        return "vmess://" + enc + (hash_sep + frag if hash_sep else "")
+    if proto in ("vless", "hysteria2", "trojan", "shadowsocks"):
+        scheme, _, rest = line.partition("://")
+        main, hash_sep, frag = rest.partition("#")
+        before_q, q_sep, query = main.partition("?")
+        user_part, at_sep, hp_path = before_q.rpartition("@")
+        legacy_ss = False
+        if not at_sep:
+            if proto == "shadowsocks":
+                try:
+                    decoded = _b64any(before_q.rstrip("/"))
+                except Exception:
+                    raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+                user_part, at_sep, hp_path = decoded.rpartition("@")
+                if not at_sep:
+                    raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+                legacy_ss = True
+            else:
+                raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+        hp_part, slash_sep, tail_path = hp_path.partition("/")
+        if hp_part.startswith("["):
+            ch, _, cp_tail = hp_part[1:].partition("]")
+            cp_txt = cp_tail[1:] if cp_tail.startswith(":") else ""
+        elif hp_part.count(":") == 1:
+            ch, _, cp_txt = hp_part.partition(":")
+        else:
+            ch, cp_txt = hp_part, ""
+        cur_h = _host(ch)
+        cur_p = _first_port(cp_txt) if cp_txt else 443
+        fh = new_h if new_h is not None else cur_h
+        fp = new_p if new_p is not None else cur_p
+        if not fh or not fp:
+            raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+        new_hp = _hp(fh, fp)
+        out_user = base64.urlsafe_b64encode(user_part.encode("utf-8")).decode("ascii").rstrip("=") \
+            if legacy_ss else user_part
+        rebuilt = "%s://%s@%s%s%s%s" % (scheme, out_user, new_hp,
+                                        (slash_sep + tail_path) if slash_sep else "",
+                                        (q_sep + query) if q_sep else "",
+                                        (hash_sep + frag) if hash_sep else "")
+        return rebuilt
+    raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+
+
 def same_peers(lines, parser=None):
-    """[[index, …]] (1-based lines of the pool) of keys that lead to one server — groups of two and more."""
-    groups = collections.OrderedDict()
+    """[[index, …]] (1-based lines of the pool) of keys that lead to one server — groups of two and more.
+    2+ AWG exits on the same domain with distinct ports are not grouped as duplicates (q19 #120223)."""
+    buckets = []
     for idx, line in enumerate(lines, 1):
-        groups.setdefault(peer_key(line, parser), []).append(idx)
-    return [g for g in groups.values() if len(g) > 1]
+        pk = peer_key(line, parser)
+        matched = None
+        for b_pk, b_line, idxs in buckets:
+            if b_pk == pk and not _distinct_awg_domain_port(line, b_line, parser):
+                matched = idxs
+                break
+        if matched is not None:
+            matched.append(idx)
+        else:
+            buckets.append((pk, line, [idx]))
+    return [idxs for _pk, _ln, idxs in buckets if len(idxs) > 1]
 
 
 # ── the parser of the egress ───────────────────────────────────────────────
@@ -1208,13 +1396,16 @@ def pool(runner=None, parser=None, roles=("abroad",)):
     by_peer = {}
     for e in out:       # the same key by another line (vpn:// and .conf of one peer, by IP and by domain): marked — a pool
         k = peer_key(e["line"], parser)     # of 3.3.4 may have both legs of one client: told, never removed (3.3.5 №4)
-        if k in by_peer and not e.get("dup_of"):
-            e["same_peer"] = by_peer[k][0]
-            e["same_how"] = same_how(e["line"], by_peer[k][1], parser)
-            if by_peer[k][2]["role"] == e["role"]:      # T15: a twin only in its own file — the routes of a foreign
-                e["twin"] = by_peer[k][0]               # copy never go to a Russian one (the same key in both files is
-                by_peer[k][2].setdefault("twin", e["id"])   # told, ``same_peer_problems``); the first copy: its
-        by_peer.setdefault(k, (e["id"], e["line"], e))  # routes go here when it goes (REV-335-2)
+        prev_list = by_peer.get(k) or []
+        hit = next((item for item in prev_list if not _distinct_awg_domain_port(e["line"], item[1], parser)), None)
+        if hit is not None and not e.get("dup_of"):
+            e["same_peer"] = hit[0]
+            e["same_how"] = same_how(e["line"], hit[1], parser)
+            if hit[2]["role"] == e["role"]:      # T15: a twin only in its own file — the routes of a foreign
+                e["twin"] = hit[0]               # copy never go to a Russian one (the same key in both files is
+                hit[2].setdefault("twin", e["id"])   # told, ``same_peer_problems``); the first copy: its
+        if hit is None:
+            by_peer.setdefault(k, []).append((e["id"], e["line"], e))  # routes go here when it goes (REV-335-2)
     first = dict((e["id"], e) for e in out if not e.get("dup_of"))
     for e in out:                           # a repeated key is named as the key above it, not «e-41a19b9cbe-6»
         src = first.get(e.get("dup_of"))
@@ -1275,6 +1466,7 @@ def _tt_exit(e, parser, line, role, idx, tt):
         if p.isdigit() and 0 < int(p) < 65536 and h and (h, int(p)) not in eps:
             eps.append((h, int(p)))
     e["tt_eps"] = eps
+    e["tt_protocol"] = fields.get("upstream_protocol")
 
 
 def report_kw(parser, paste=False):
@@ -1376,7 +1568,8 @@ def twin_of(lines, n, parser=None):
         return me, None
     k = peer_key(lines[n - 1], parser)
     for (eid, idx), line in zip(rows, lines):
-        if idx != n and eid != me and _ID_RX.match(eid) and peer_key(line, parser) == k:
+        if idx != n and eid != me and _ID_RX.match(eid) and peer_key(line, parser) == k and \
+                not _distinct_awg_domain_port(lines[n - 1], line, parser):
             return me, eid
     return me, None
 
@@ -1634,8 +1827,11 @@ def preview(parser, text, pool_ids=(), pool_peers=None, tofu_by=None):
         row = {"id": eid, "kind": "bad", "title": "", "where": "", "name": "", "in_pool": eid in pool_ids}
         had = (pool_peers or {}).get(peer_key(line, parser)) if not row["in_pool"] else None
         if had:
-            how = same_how(line, had[1], parser)
-            row.update(in_pool=True, same_peer=had[0], same_how=how, same_text=same_key_text(had[0], how, had[2]))
+            cands = had if isinstance(had, list) else [had]
+            hit = next((h for h in cands if not _distinct_awg_domain_port(line, h[1], parser)), None)
+            if hit:
+                how = same_how(line, hit[1], parser)
+                row.update(in_pool=True, same_peer=hit[0], same_how=how, same_text=same_key_text(hit[0], how, hit[2]))
         with _quiet():
             try:
                 lab = parser.pool_label(line) or {}
@@ -1694,10 +1890,10 @@ def preview(parser, text, pool_ids=(), pool_peers=None, tofu_by=None):
 # ── an empty pool: where to add a key, and when the devices are without internet ──
 
 def via_exits(route):
-    """The route goes through the exits: the pool, a group (``group:<gid>``, stage 1) or one exit (``exit:<id>``) — not
-    direct, not block (REV-s1-fix1: one path for every form of the route)."""
+    """The route goes through the exits: the pool, a group (``group:<gid>``, stage 1), ``all_ru_group`` or one exit
+    (``exit:<id>``) — not direct, not block (REV-s1-fix1: one path for every form of the route)."""
     via = str((route or {}).get("via") or "")
-    return via == "pool" or via.startswith("exit:") or via.startswith(model.GROUP_VIA)
+    return via in ("pool", model.ALL_RU_GROUP) or via.startswith("exit:") or via.startswith(model.GROUP_VIA)
 
 
 def default_route(st):
@@ -1947,6 +2143,9 @@ def no_data(row):
     if row.get("problem"):
         return row
     out = dict(row)
+    for key in ("tcp_ms", "http_ms", "rtt_ms", "rtt_kind", "rtt_rank_ms", "rank_loss_pct", "route_ms"):
+        if key in out:
+            out[key] = None
     out.update(state=NO_DATA_STATE, alive=None, usable=None, text=tr("gw_exits.state.no_data"), since=None, fails=0,
                silent_since=None, silent=None)
     return out
@@ -2059,7 +2258,14 @@ def handshake_age(runner, tool, iface, now):
     return max(0, int(now - best))
 
 
+def is_leg_mark(mark):
+    """True iff ``mark`` is a valid AWG exit leg mark (256+N, 1 <= N <= MAX_AWG_INDEX, i.e. 0x101..0x1ff, #119096)."""
+    return isinstance(mark, int) and not isinstance(mark, bool) and AWG_MARK_BASE < mark <= AWG_MARK_BASE + MAX_AWG_INDEX
+
+
 def _mark(s, mark):
+    if not isinstance(mark, int) or isinstance(mark, bool) or mark <= 0:
+        raise OSError(errno.EINVAL, "invalid SO_MARK: %r" % (mark,))
     s.setsockopt(socket.SOL_SOCKET, SO_MARK, mark)
 
 
@@ -2075,12 +2281,12 @@ def _drop(s):
         pass
 
 
-def connect_through(marks, targets=PROBE_TARGETS, timeout=PROBE_TIMEOUT, stagger=None, took=None):
+def connect_through(marks, targets=PROBE_TARGETS, timeout=PROBE_TIMEOUT, stagger=None, took=None, require_mark=False):
     """{mark: True | False | None}: a TCP connection opened with the route mark (SO_MARK — the leg's ip rule and
     table, the path of its clients' packets; a leg whose route is gone hits its ``unreachable`` backstop or gw_out,
     never the main table) to any of ``targets`` within ``timeout`` s. Every mark at once (non-blocking sockets, one
     selector): a round costs one wait, no process. Only a completed connection counts; it is reset at once. None —
-    the socket could not be marked (not root): nothing is known.
+    the socket could not be marked (not root, or invalid mark when ``require_mark=True``): nothing is known.
 
     The targets of one mark go ONE AFTER ANOTHER (Н3, T-KT1): the next one only when the earlier ones did not answer
     within ``stagger`` s (PROBE_STAGGER) or refused at once — a working leg costs one connection (SYN, SYN-ACK, ACK,
@@ -2105,6 +2311,15 @@ def connect_through(marks, targets=PROBE_TARGETS, timeout=PROBE_TIMEOUT, stagger
 
     def start(m):                                   # the next target of ``m``: pending, decided or none left
         next_at.pop(m, None)
+        if require_mark:
+            if not is_leg_mark(m):                  # #119096: never fall back to unmarked host table or collide with inbounds
+                out[m] = None
+                forget(m)
+                return
+        elif m != 0 and (not isinstance(m, int) or isinstance(m, bool) or m < 0):
+            out[m] = None
+            forget(m)
+            return
         while left_of.get(m):
             host, port = left_of[m].pop(0)
             try:
@@ -2114,7 +2329,7 @@ def connect_through(marks, targets=PROBE_TARGETS, timeout=PROBE_TIMEOUT, stagger
                 forget(m)
                 return
             try:
-                if m:                               # 0 — no mark: the node's own route (``direct_probe``)
+                if require_mark or m:               # 0 only when require_mark is False (``direct_probe``)
                     _mark(s, m)
                 s.setblocking(False)
                 rc = s.connect_ex((host, port))
@@ -2262,21 +2477,217 @@ def iface_counters(iface):
 
 
 _TARGETS = {}
+_TARGETS_SIG = [None]
+_PROBE_OVERRIDE_MAX_BYTES = 64 * 1024
+_PROBE_TARGETS_MAX_ITEMS = 16
+_CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
+_ZERO_NET = ipaddress.IPv4Network("0.0.0.0/8")
+_NAT64_WELLKNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
+_SIXTOFOUR = ipaddress.IPv6Network("2002::/16")
+_TEREDO = ipaddress.IPv6Network("2001::/32")
+_DOH_HOSTS = frozenset((
+    "dns.google", "dns.google.com", "cloudflare-dns.com", "mozilla.cloudflare-dns.com",
+    "one.one.one.one", "dns.quad9.net", "dns9.quad9.net", "dns10.quad9.net", "dns11.quad9.net",
+    "doh.opendns.com", "dns.adguard.com", "dns.adguard-dns.com", "dns.nextdns.io",
+    "common.dot.dns.yandex.net", "dns.alidns.com", "doh.pub",
+))
+
+
+PROBE_TARGETS_CANONICAL_PATH = "/etc/kaskad/probe_targets.json"
+PROBE_TARGETS_MAX_URLS = 8
+NON_DOH_HTTP_FALLBACK_URLS = (
+    "http://connectivitycheck.gstatic.com/generate_204",
+    "http://cp.cloudflare.com/generate_204",
+    "http://detectportal.firefox.com/success.txt",
+)
+DEFAULT_PROBE_URLS = (
+    "http://cp.cloudflare.com/generate_204",
+    "http://connectivitycheck.gstatic.com/generate_204",
+    "https://www.gstatic.com/generate_204",
+    "http://detectportal.firefox.com/success.txt",
+)
+_WHITEVPN_DOH_EXTRA_IPS = frozenset((
+    "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "149.112.112.112",
+    "94.140.14.14", "94.140.15.15", "208.67.222.222", "208.67.220.220",
+    "185.228.168.168", "185.228.169.168", "76.76.2.0", "76.76.19.19",
+))
+
+
+def probe_targets_override_path():
+    """Optional admin override file for probe targets (/etc/kaskad/probe_targets.json, q39)."""
+    return os.path.join(paths.etc(), "probe_targets.json")
+
+
+def _doh_set():
+    """(doh_ips, doh_port, dot_port) matching rules.apply.nft_dns_guard (test_probe_targets_doh.py)."""
+    from ..rules import apply as rapply
+    ips = set()
+    for a in tuple(getattr(rapply, "DOH4", ())) + tuple(getattr(rapply, "DOH6", ())):
+        try:
+            ips.add(ipaddress.ip_address(str(a).strip("[]")).compressed)
+        except ValueError:
+            pass
+    return ips, int(getattr(rapply, "DOH_PORT", 443)), int(getattr(rapply, "DOT_PORT", 853))
+
+
+def _probe_ip_ok(host, ipv4_only=True):
+    """True iff ``host`` is a global, non-private, non-loopback, non-link-local, non-CGNAT, non-NAT64 IP literal."""
+    if not isinstance(host, str):
+        return False
+    h = host.strip()
+    if not h or "%" in h or h.startswith("["):
+        return False
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    if ipv4_only and ip.version != 4:
+        return False
+    if (not ip.is_global or ip.is_loopback or ip.is_private or ip.is_link_local or
+            ip.is_multicast or ip.is_unspecified or ip.is_reserved):
+        return False
+    if ip.version == 4:
+        if ip in _CGNAT_NET or ip in _ZERO_NET:
+            return False
+    else:
+        if (ip.ipv4_mapped is not None or ip in _NAT64_WELLKNOWN or ip in _NAT64_LOCAL or
+                ip in _SIXTOFOUR or ip in _TEREDO):
+            return False
+    return True
+
+
+def _probe_pair_ok(item, doh_ips, doh_port, dot_port):
+    """Validate one [host, port] entry from /etc/kaskad/probe_targets.json -> (host, port) or None."""
+    if not isinstance(item, (list, tuple)) or len(item) != 2:
+        return None
+    host, port = item[0], item[1]
+    if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+        return None
+    if port == dot_port:
+        return None
+    if not _probe_ip_ok(host, ipv4_only=True):
+        return None
+    norm = ipaddress.ip_address(host.strip()).compressed
+    if port == doh_port and norm in doh_ips:
+        return None
+    return (norm, port)
+
+
+def _probe_http_ok(url, doh_ips, doh_port, dot_port):
+    """Validate optional http/https probe URL override (None allowed; http:// or https://, no private/NAT64/DoH-443/853)."""
+    if url is None:
+        return True, None
+    try:
+        clean = validate_probe_url(url, doh_ips, doh_port, dot_port)
+    except KaskadError:
+        return False, None
+    return True, clean
+
+
+def _probe_dns_name_ok(name):
+    """Validate optional dns_name override (valid non-IP multi-label public domain)."""
+    if not isinstance(name, str):
+        return None
+    s = name.strip().lower()
+    if not s or len(s) > 253 or "%" in s or any(ord(c) < 33 or ord(c) == 127 for c in s):
+        return None
+    hn = _host(s)
+    if not hn:
+        return None
+    try:
+        ipaddress.ip_address(hn)
+        return None
+    except ValueError:
+        pass
+    return hn if _valid_domain_name(hn) else None
+
+
+def _load_probe_override(path):
+    """Safely read /etc/kaskad/probe_targets.json (O_NOFOLLOW, bounded read); return dict or None on any failure."""
+    import stat as _stat
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not _stat.S_ISREG(st.st_mode) or st.st_size > _PROBE_OVERRIDE_MAX_BYTES:
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            fd = -1
+            raw = f.read(_PROBE_OVERRIDE_MAX_BYTES + 1)
+            if len(raw.encode("utf-8")) > _PROBE_OVERRIDE_MAX_BYTES:
+                return None
+            doc = json.loads(raw)
+    except (OSError, ValueError, UnicodeError):
+        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    return doc if isinstance(doc, dict) else None
+
+
+def _override_sig(path):
+    try:
+        st = os.lstat(path)
+        return (path, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (path, None, None, None)
+
+
+def _merge_probe_override(base, ov):
+    """Merge strictly validated per-role overrides from /etc/kaskad/probe_targets.json over built-in ``base``."""
+    if not isinstance(ov, dict):
+        return base
+    doh_ips, doh_port, dot_port = _doh_set()
+    for r in ROLES:
+        got = ov.get(r)
+        if not isinstance(got, dict) or r not in base:
+            continue
+        cur = dict(base[r])
+        for key in ("tcp", "direct", "dns"):
+            if key in got and isinstance(got[key], list):
+                valid = []
+                for item in got[key][:_PROBE_TARGETS_MAX_ITEMS]:
+                    pair = _probe_pair_ok(item, doh_ips, doh_port, dot_port)
+                    if pair is not None and pair not in valid:
+                        valid.append(pair)
+                if valid:
+                    cur[key] = valid
+        if "http" in got:
+            ok, url = _probe_http_ok(got["http"], doh_ips, doh_port, dot_port)
+            if ok:
+                cur["http"] = url
+        if "dns_name" in got:
+            dn = _probe_dns_name_ok(got["dns_name"])
+            if dn:
+                cur["dns_name"] = dn
+        base[r] = cur
+    return base
 
 
 def probe_targets(role="abroad"):
-    """The targets of the probes of the exits of a group by ``checks.targets`` (data: ``probe_targets.json``, §5.1):
+    """The targets of the probes of the exits of a group by ``checks.targets`` (data: ``probe_targets.json`` merged
+    with optional validated ``/etc/kaskad/probe_targets.json``, §5.1, q39):
     {"tcp": [(host, port)], "http": url | None, "direct": [(host, port)], "dns": [(ip, port)], "dns_name"}; an unknown
     role — those of «abroad». ``http`` None (``"http": null`` in the file) — no response probe over HTTP: a Russian
     exit's response is the time of its TCP connection (SPEC-groups §6.1, Б3: no HTTP to Yandex every 30 s from a home
     IP); a role without the key — PROBE_URL, as before."""
-    if not _TARGETS:
+    ov_path = probe_targets_override_path()
+    sig = _override_sig(ov_path)
+    if not _TARGETS or _TARGETS_SIG[0] != sig:
         try:
             with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "probe_targets.json"),
                       encoding="utf-8") as f:
                 doc = json.load(f)
         except (OSError, ValueError):
             doc = {}
+        built = {}
         for r in ROLES:
             got = doc.get(r) if isinstance(doc, dict) else None
             got = got if isinstance(got, dict) else {}
@@ -2286,18 +2697,182 @@ def probe_targets(role="abroad"):
             dns = [tuple(x) for x in got.get("dns") or [] if isinstance(x, list) and len(x) == 2] or \
                 [(h, 53) for h, _ in tcp]
             http = got.get("http", PROBE_URL)
-            _TARGETS[r] = {"tcp": tcp, "http": str(http) if http else None, "direct": direct, "dns": dns,
-                           "dns_name": str(got.get("dns_name") or "ya.ru")}
+            built[r] = {"tcp": tcp, "http": str(http) if http else None, "direct": direct, "dns": dns,
+                        "dns_name": str(got.get("dns_name") or "ya.ru")}
+        if sig[1] is not None:
+            _merge_probe_override(built, _load_probe_override(ov_path))
+        _TARGETS.clear()
+        _TARGETS.update(built)
+        _TARGETS_SIG[0] = sig
     return _TARGETS.get(role) or _TARGETS["abroad"]
 
 
-def http_probe(marks, url=PROBE_URL, timeout=PROBE_TIMEOUT):
-    """{mark: rtt ms | None}: ``GET url`` through each route mark (SO_MARK, like ``connect_through``), every mark at once
-    (non-blocking sockets, one selector) — the time from ``connect()`` to the first line of the answer (≈ 2 RTT, §5.1).
-    None — no answer within ``timeout`` s (or the socket could not be marked). Plain HTTP only (no TLS: the curve bug
-    of the egress observatory)."""
+def validate_probe_url(url, doh_ips=None, doh_port=None, dot_port=None):
+    """Strictly validate an HTTP/HTTPS 204 probe URL against SSRF, private/NAT64 IPs, and DoH/WhiteVPN-DoH endpoints."""
+    if not isinstance(url, str):
+        raise KaskadError("Probe target URL must be a string", code=USAGE)
+    s = url.strip()
+    if not s or len(s) > 512 or any(ord(c) < 33 or ord(c) == 127 for c in s):
+        raise KaskadError("Invalid probe target URL", code=USAGE)
+    if doh_ips is None or doh_port is None or dot_port is None:
+        d_ips, d_port, t_port = _doh_set()
+        doh_ips = d_ips if doh_ips is None else doh_ips
+        doh_port = d_port if doh_port is None else doh_port
+        dot_port = t_port if dot_port is None else dot_port
+    all_doh_ips = set(doh_ips) | set(_WHITEVPN_DOH_EXTRA_IPS)
+    try:
+        u = urllib.parse.urlsplit(s)
+        port = u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        raise KaskadError("Malformed probe target URL", code=USAGE)
+    if u.scheme not in ("http", "https") or u.username is not None or u.password is not None or not u.hostname:
+        raise KaskadError("Probe target URL must use http:// or https:// without credentials", code=USAGE)
+    if not 0 < port < 65536 or port == dot_port:
+        raise KaskadError("Disallowed probe target port: %s" % port, code=USAGE)
+    low_path = (u.path or "").lower()
+    if "/dns-query" in low_path:
+        raise KaskadError("DoH /dns-query endpoints cannot be used as exit probe targets", code=USAGE)
+    raw_host = u.hostname.strip().lower()
+    if "%" in raw_host:
+        raise KaskadError("IPv6 zone identifiers are not allowed in probe target URLs", code=USAGE)
+    hn = _host(raw_host)
+    if not hn:
+        raise KaskadError("Disallowed or private hostname in probe target URL", code=USAGE)
+    try:
+        ip = ipaddress.ip_address(hn)
+    except ValueError:
+        if not _valid_domain_name(hn):
+            raise KaskadError("Invalid domain name in probe target URL", code=USAGE)
+        if hn in _DOH_HOSTS or any(hn.endswith("." + d) for d in _DOH_HOSTS):
+            raise KaskadError("Public DoH hostname %s is blocked on guarded/WhiteVPN exits" % hn, code=USAGE)
+        return s
+    if not _probe_ip_ok(str(ip), ipv4_only=False):
+        raise KaskadError("Private, loopback, link-local, CGNAT, or NAT64 IP is not allowed in probe target URL",
+                          code=USAGE)
+    if (port == doh_port or u.scheme == "https") and ip.compressed in all_doh_ips:
+        raise KaskadError("Public DoH resolver IP %s on port %d is blocked on guarded/WhiteVPN exits" % (
+            ip.compressed, port), code=USAGE)
+    return s
+
+
+def get_probe_targets():
+    """Return active probe target URLs and built-in non-DoH defaults (q39)."""
+    ov_path = probe_targets_override_path()
+    ov = _load_probe_override(ov_path)
+    doh_ips, doh_port, dot_port = _doh_set()
+    custom_urls = []
+    if isinstance(ov, dict):
+        raw_urls = ov.get("urls")
+        if isinstance(raw_urls, list):
+            for item in raw_urls[:PROBE_TARGETS_MAX_URLS]:
+                try:
+                    u = validate_probe_url(item, doh_ips, doh_port, dot_port)
+                except KaskadError:
+                    continue
+                if u not in custom_urls:
+                    custom_urls.append(u)
+        elif isinstance(ov.get("abroad"), dict) and isinstance(ov["abroad"].get("http"), str):
+            try:
+                u = validate_probe_url(ov["abroad"]["http"], doh_ips, doh_port, dot_port)
+                custom_urls.append(u)
+            except KaskadError:
+                pass
+    custom = bool(custom_urls)
+    return {
+        "ok": True,
+        "custom": custom,
+        "targets": list(custom_urls) if custom else list(DEFAULT_PROBE_URLS),
+        "defaults": list(DEFAULT_PROBE_URLS),
+        "path": PROBE_TARGETS_CANONICAL_PATH,
+    }
+
+
+def primary_probe_url():
+    """Return active primary probe URL (first configured URL in ``get_probe_targets()`` or ``PROBE_URL``)."""
+    targets = get_probe_targets().get("targets") or ()
+    return targets[0] if targets and isinstance(targets[0], str) else PROBE_URL
+
+
+def set_probe_targets(targets=None, reset=False):
+    """Validate and atomically save probe target URLs in /etc/kaskad/probe_targets.json, or reset to built-in defaults."""
+    if isinstance(targets, dict):
+        reset = bool(targets.get("reset") or reset)
+        targets = targets.get("targets")
+    ov_path = probe_targets_override_path()
+    if os.path.islink(ov_path):
+        raise KaskadError("Refusing symlinked probe_targets.json", code=USAGE)
+    if targets is not None and not isinstance(targets, (list, tuple)):
+        raise KaskadError("Probe targets must be a list of URLs", code=USAGE)
+    raw_items = []
+    for item in (targets or ()):
+        if not isinstance(item, str):
+            raise KaskadError("Each probe target URL must be a string", code=USAGE)
+        s = item.strip()
+        if s:
+            raw_items.append(s)
+    if reset or not raw_items:
+        existing = _load_probe_override(ov_path)
+        if isinstance(existing, dict):
+            existing.pop("urls", None)
+            if existing.pop("_urls_synced_http", None) and isinstance(existing.get("abroad"), dict):
+                existing["abroad"].pop("http", None)
+                if not existing["abroad"]:
+                    existing.pop("abroad", None)
+            if existing:
+                os.makedirs(os.path.dirname(ov_path), 0o755, exist_ok=True)
+                util.atomic_write(ov_path, json.dumps(existing, indent=1, sort_keys=True) + "\n", 0o600)
+            else:
+                try:
+                    os.unlink(ov_path)
+                except OSError:
+                    pass
+        else:
+            try:
+                os.unlink(ov_path)
+            except OSError:
+                pass
+        _TARGETS.clear()
+        _TARGETS_SIG[0] = None
+        return get_probe_targets()
+
+    doh_ips, doh_port, dot_port = _doh_set()
+    validated = []
+    for s in raw_items:
+        u = validate_probe_url(s, doh_ips, doh_port, dot_port)
+        if u not in validated:
+            validated.append(u)
+    if len(validated) > PROBE_TARGETS_MAX_URLS:
+        raise KaskadError("At most %d probe target URLs may be configured" % PROBE_TARGETS_MAX_URLS, code=USAGE)
+
+    existing = _load_probe_override(ov_path)
+    doc = dict(existing) if isinstance(existing, dict) else {}
+    doc["urls"] = validated
+    primary_http = next((u for u in validated if u.startswith(("http://", "https://"))), None)
+    ab = dict(doc["abroad"]) if isinstance(doc.get("abroad"), dict) else {}
+    had_manual_http = ("http" in ab) and not doc.get("_urls_synced_http")
+    if not had_manual_http:
+        if primary_http:
+            ab["http"] = primary_http
+            doc["abroad"] = ab
+            doc["_urls_synced_http"] = True
+        elif doc.pop("_urls_synced_http", None):
+            ab.pop("http", None)
+            if ab:
+                doc["abroad"] = ab
+            else:
+                doc.pop("abroad", None)
+    os.makedirs(os.path.dirname(ov_path), 0o755, exist_ok=True)
+    util.atomic_write(ov_path, json.dumps(doc, indent=1, sort_keys=True) + "\n", 0o600)
+    _TARGETS.clear()
+    _TARGETS_SIG[0] = None
+    return get_probe_targets()
+
+
+def _http_probe_once(marks, url, timeout):
+    """Single-URL HTTP/HTTPS probe over ``SO_MARK`` leg sockets."""
     u = urllib.parse.urlsplit(url)
-    host, port = u.hostname or "", u.port or 80
+    is_https = (u.scheme == "https")
+    host, port = u.hostname or "", u.port or (443 if is_https else 80)
     path = (u.path or "/") + ("?" + u.query if u.query else "")
     req = ("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: kaskad-probe\r\nConnection: close\r\n\r\n"
            % (path, host)).encode("ascii", "replace")
@@ -2306,10 +2881,70 @@ def http_probe(marks, url=PROBE_URL, timeout=PROBE_TIMEOUT):
         addr = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4]
     except (OSError, IndexError, UnicodeError):
         return out
+    if is_https:
+        leg_marks = [m for m in marks if is_leg_mark(m)]
+        if not leg_marks:
+            return out
+        ctx = ssl.create_default_context()
+        deadline = time.monotonic() + float(timeout)
+
+        def _probe_https_leg(m):
+            raw_s = None
+            tls_s = None
+            try:
+                raw_s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                _mark(raw_s, m)
+                left0 = deadline - time.monotonic()
+                if left0 <= 0:
+                    return
+                raw_s.settimeout(max(0.05, left0))
+                t0 = time.monotonic()
+                raw_s.connect(addr)
+                tls_s = ctx.wrap_socket(raw_s, server_hostname=host)
+                raw_s = None
+                left1 = deadline - time.monotonic()
+                if left1 <= 0:
+                    return
+                tls_s.settimeout(max(0.05, left1))
+                tls_s.sendall(req)
+                buf = b""
+                while b"\n" not in buf and len(buf) < 64:
+                    left2 = deadline - time.monotonic()
+                    if left2 <= 0:
+                        break
+                    tls_s.settimeout(max(0.01, left2))
+                    got = tls_s.recv(256)
+                    if not got:
+                        break
+                    buf += got
+                if buf.startswith(b"HTTP/"):
+                    out[m] = int((time.monotonic() - t0) * 1000 + 0.5)
+            except OSError:
+                pass
+            finally:
+                if tls_s is not None:
+                    _drop(tls_s)
+                if raw_s is not None:
+                    _drop(raw_s)
+
+        if len(leg_marks) == 1:
+            _probe_https_leg(leg_marks[0])
+        else:
+            threads = []
+            for m in leg_marks:
+                th = threading.Thread(target=_probe_https_leg, args=(m,), daemon=True)
+                th.start()
+                threads.append(th)
+            for th in threads:
+                rem_t = deadline - time.monotonic()
+                th.join(timeout=max(0.01, rem_t))
+        return out
     sel = selectors.DefaultSelector()
     socks = {}
     try:
         for m in marks:
+            if not is_leg_mark(m):                  # #119096: never send unmarked HTTP probe via host table
+                continue
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             except OSError:
@@ -2360,6 +2995,50 @@ def http_probe(marks, url=PROBE_URL, timeout=PROBE_TIMEOUT):
         for s in list(socks):
             _drop(s)
         sel.close()
+    return out
+
+
+def http_probe(marks, url=PROBE_URL, timeout=PROBE_TIMEOUT, fallbacks=None):
+    """{mark: rtt ms | None}: ``GET url`` through each route mark (SO_MARK, like ``connect_through``), every mark at once
+    (non-blocking sockets, one selector) — the time from ``connect()`` to the first line of the answer (≈ 2 RTT, §5.1).
+    Automatically skips DoH-blocked endpoints and falls back to plain non-DoH HTTP-204 endpoints when an exit node
+    (e.g. WhiteVPN v0.8/v0.9 ``whitevpn_doh``) blocks a primary target."""
+    out = dict((m, None) for m in marks)
+    leg_marks = [m for m in marks if is_leg_mark(m)]
+    if not leg_marks:
+        return out
+    doh_ips, doh_port, dot_port = _doh_set()
+    all_doh = set(doh_ips) | set(_WHITEVPN_DOH_EXTRA_IPS)
+    candidates = []
+    if isinstance(url, str) and url.strip():
+        ok, clean = _probe_http_ok(url, all_doh, doh_port, dot_port)
+        if ok and clean:
+            candidates.append(clean)
+    raw_fb = list(fallbacks) if fallbacks is not None else (
+        [u for u in get_probe_targets()["targets"] if isinstance(u, str) and u.startswith(("http://", "https://"))]
+        + list(NON_DOH_HTTP_FALLBACK_URLS)
+    )
+    for fb in raw_fb:
+        ok, clean = _probe_http_ok(fb, all_doh, doh_port, dot_port)
+        if ok and clean and clean not in candidates:
+            candidates.append(clean)
+    if not candidates:
+        return out
+    deadline = time.monotonic() + float(timeout)
+    pending = list(leg_marks)
+    for idx, cand in enumerate(candidates):
+        if not pending:
+            break
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        rem = len(candidates) - idx
+        per_try = left if rem <= 1 else max(min(left, 0.25), left / min(rem, 2))
+        got = _http_probe_once(pending, cand, per_try)
+        for m, rtt in got.items():
+            if rtt is not None:
+                out[m] = rtt
+        pending = [m for m in pending if out[m] is None]
     return out
 
 
@@ -2523,7 +3202,9 @@ def probe(runner, exits, active=True, only=None, doc=None, targets=None, measure
     # silent (the boot, a heal). Fail-closed all the same: a device on a leg without its interface hits the leg's
     # unreachable backstop.
     booting = any(e["kind"] == "awg" for e in exits) and boot.pending()
-    up = [e["mark"] for e in exits if e["kind"] == "awg" and e["iface"] in names]
+    up = [e["mark"] for e in exits if e["kind"] == "awg" and e["iface"] in names
+          and is_leg_mark(e.get("mark"))
+          and (e.get("index") is None or e["mark"] == AWG_MARK_BASE + int(e["index"]))]
     t0 = time.monotonic()
     answered = {}
     took = {}                                           # mark -> ms of its connection (``conn_ms``, measure only)
@@ -2535,7 +3216,7 @@ def probe(runner, exits, active=True, only=None, doc=None, targets=None, measure
             elif e["kind"] == "awg" and e["mark"] in up:
                 by_t.setdefault(tuple((targets or {}).get(e["id"]) or PROBE_TARGETS), []).append(e["mark"])
         for tg, ms in sorted(by_t.items()):
-            answered.update(connect_through(ms, list(tg), took=took if measure else None))
+            answered.update(connect_through(ms, list(tg), took=took if measure else None, require_mark=True))
     waited = int(time.monotonic() - t0 + 0.5)          # a leg that did not answer was silent that long already
     if callable(own):
         own = own()                                     # the probes of the Russian xray exits, run meanwhile
@@ -2635,7 +3316,7 @@ def window_path():
     return os.path.join(paths.run_dir(), "exits-window.json")
 
 
-WINDOW_KEYS = ("tries", "rise", "last_try", "try_seen", "try_mono", "h_win")   # in window_path(), not on the disk
+WINDOW_KEYS = ("tries", "rise", "last_try", "try_seen", "try_mono", "h_win", "latency")   # in window_path(), not on the disk
 # ``h_win`` — the window of health (its checks of «упал», good ones in a row, the last probe of xray, the samples): in
 # /run as the window of 3.3.5 (§3.2, §3.4) — a restarted collector goes on with it, a reboot starts it anew
 
@@ -2683,20 +3364,20 @@ def _state(rec):
     return (bool(rec.get("alive")), int(rec.get("fails") or 0), rec.get("unknown_since"))
 
 
-def _window(o, now):
-    """[[ts, 1|0], …] — the checks of ``o`` younger than WINDOW s."""
+def _window(o, now, win_s=WINDOW):
+    """[[ts, 1|0], …] — the checks of ``o`` younger than ``win_s`` s (WINDOW by default; scaled for throttled cadences)."""
     out = []
     for x in (o or {}).get("tries") or []:
         if isinstance(x, list) and len(x) == 2 and isinstance(x[0], (int, float)) and not isinstance(x[0], bool) \
-                and 0 <= now - x[0] < WINDOW:
+                and 0 <= now - x[0] < win_s:
             out.append([x[0], 1 if x[1] else 0])
     return out
 
 
-def _no_good_s(o, now):
+def _no_good_s(o, now, win_s=WINDOW):
     """Seconds since the last good check of an exit alive (``o``): its window, else the moment it came back (the window
     starts anew then); None — none known."""
-    good = [t for t, ok in _window(o, now) if ok]
+    good = [t for t, ok in _window(o, now, win_s) if ok]
     if (o or {}).get("alive") and _num(o.get("since")) is not None:
         good.append(o["since"])
     return max(0, now - max(good)) if good else None
@@ -2727,15 +3408,20 @@ def seen_age(o, now, mono=None):
     return now - seen if seen is not None else None
 
 
-def silence_max(p, stale=UNKNOWN_MAX):
+def silence_max(p, stale=UNKNOWN_MAX, cadence_s=None):
     """Seconds of unknown answers after which an exit is down (``_step``, ``collect._obs``): UNKNOWN_MAX; a foreign xray
     exit whose xray (re)started less than ``stale`` s ago (``xray_up`` of its answer) — ``stale``: the pause until the
     first round of the new observatory (3.3.7.16). ``xray_up`` comes only while the metrics of xray answer (``probe``):
     a silent xray — one that dies seconds after every restart — gets no pause, its exits are down in UNKNOWN_MAX s at
     any interval of the observatory (REV-3316-final С1); the own probe that says «dead» is no unknown answer at all
-    (``collect._rechecks``). Counted from the start of the silence all the same."""
+    (``collect._rechecks``). When ``cadence_s`` > CHECK_PERIOD (q38 idle/standby throttling), scales so throttled
+    probes never falsely trigger UNKNOWN_MAX. Counted from the start of the silence all the same."""
     up = _num((p or {}).get("xray_up"))
-    return max(UNKNOWN_MAX, stale) if up is not None and up < stale else UNKNOWN_MAX
+    base = max(UNKNOWN_MAX, stale) if up is not None and up < stale else UNKNOWN_MAX
+    cad = _num(cadence_s)
+    if cad is not None and cad > CHECK_PERIOD:
+        return max(base, int(cad) + CHECK_PERIOD)
+    return base
 
 
 def repeated(snap, eid, p):
@@ -2745,7 +3431,7 @@ def repeated(snap, eid, p):
     return bool(t) and isinstance(rec, dict) and rec.get("last_try") == t
 
 
-def _step(eid, o, p, now, mono=None, stale=UNKNOWN_MAX, own=False):
+def _step(eid, o, p, now, mono=None, stale=UNKNOWN_MAX, own=False, cadence_s=None):
     """One exit of ``merge``: (new record, change (id, was, alive) or None). ``fail_since`` — the first failed check
     of the run that goes on (kept while the exit stays dead). The rule «упал» (owner 15.10, 3.3.5): at least DEAD_SHARE
     of the checks of the last WINDOW s failed, MIN_TRIES checks at the least, told on a failed one; back after RISE good
@@ -2767,6 +3453,10 @@ def _step(eid, o, p, now, mono=None, stale=UNKNOWN_MAX, own=False):
     A NEW exit (``new``: never alive since it was added) is «проверяется», not dead, until the rule tells «упал»: the
     first probes run before its leg or xray is up — no «не работает — нет интерфейса kawg5» for a key that works a
     second later; alive on its first good check (T-M6-qs330d №3, №4)."""
+    cad = _num(cadence_s)
+    cad = cad if cad is not None and cad > CHECK_PERIOD else None
+    exit_stale = max(stale, stale_s(cad)) if cad else stale
+    win_s = WINDOW if own else (max(WINDOW, int(cad) * MIN_TRIES + CHECK_PERIOD) if cad else WINDOW)
     a = p.get("alive")
     dd = _detail_of(p)
     fresh = o is None or bool(o.get("new"))
@@ -2776,7 +3466,7 @@ def _step(eid, o, p, now, mono=None, stale=UNKNOWN_MAX, own=False):
         seen = _num(o.get("try_seen"))
         seen_m = _num(o.get("try_mono"))
         age = seen_age(o, now, mono)
-        if age is not None and age >= stale:               # xray has not probed it for two rounds: the silence
+        if age is not None and age >= exit_stale:          # xray has not probed it for two rounds: the silence
             rec, change = _silent(eid, o, was, seen if seen is not None else now - age, now,
                                   _detail_of({"detail_code": "detail.xray_stale"}, wait=int(age)))
             rec.update(last_try=t, try_seen=seen)              # the same probe stays «seen»: no check out of it
@@ -2800,17 +3490,17 @@ def _step(eid, o, p, now, mono=None, stale=UNKNOWN_MAX, own=False):
             rec = dict(o)
             rec["unknown_since"] = now
             return rec, None
-        if now - us < silence_max(p, stale):
+        if now - us < silence_max(p, exit_stale, cadence_s=cad):
             return dict(o), None
         return _silent(eid, o, was, us, now, _detail_of(p, wait=int(now - us)))
     if own and a is False and was:
-        q = _no_good_s(o, now)
-        if q is None or q >= UNKNOWN_MAX:      # no good check for a minute and the own probe fails: down at once
+        q = _no_good_s(o, now, WINDOW)
+        if q is None or q >= UNKNOWN_MAX:      # no good check for a minute and own probe fails: down at once
             q = int(q) if q is not None else UNKNOWN_MAX
             rec, change = _silent(eid, o, was, now - q, now, _detail_of(p, wait=q))
             rec.update(base)
             return rec, change
-    tries = _window(o, now)
+    tries = _window(o, now, win_s)
     gap = now - tries[-1][0] if tries else None
     if gap is not None and (gap < CHECK_PERIOD - CHECK_SLACK or (a and not tries[-1][1] and gap < CHECK_PERIOD)):
         tries[-1] = [tries[-1][0], 1 if a else 0]   # a recheck within the period: its result replaces the last one
@@ -2896,7 +3586,7 @@ def _detail_of(p, wait=None, fail=None):
     return out
 
 
-def merge(snap, probed, pool_ids, now=None, mono=None, off=(), ru=0, obs_s=None, rechecked=()):
+def merge(snap, probed, pool_ids, now=None, mono=None, off=(), ru=0, obs_s=None, rechecked=(), periods=None):
     """New snapshot from the probe. Returns (snapshot, changes [(id, was_alive|None, alive)], dirty).
 
     Stage 1 (§4.2): ``alive`` here is what the probes say (the reading of the answers: unknown, the silence of xray,
@@ -2938,7 +3628,8 @@ def merge(snap, probed, pool_ids, now=None, mono=None, off=(), ru=0, obs_s=None,
             if o is not None:
                 exits[eid] = o
             continue
-        rec, change = _step(eid, o, p, now, mono, stale, own=eid in rechecked)
+        rec, change = _step(eid, o, p, now, mono, stale, own=eid in rechecked,
+                            cadence_s=(periods or {}).get(eid))
         for k in HEALTH_KEYS:                  # the state of health stays (§3.4): merge writes only its own fields
             if o is not None and k in o and k not in rec:
                 rec[k] = o[k]
@@ -3070,7 +3761,8 @@ STEPS = ("exit", "last_direct", "last_block", "chosen")
 # the fields of health (gw/health.py SNAPSHOT_KEYS + state_since) a record of the snapshot keeps when ``merge`` writes
 # it anew: ``ops._apply`` merges a probe too, and must not wipe the state of the collector (§3.4)
 HEALTH_KEYS = ("state", "reasons", "state_since", "off_until", "falls", "unstable_until", "unstable", "recovering",
-               "norm_rtt", "geo", "shown", "rules", "quota", "last_ok")
+               "norm_rtt", "geo", "shown", "rules", "quota", "last_ok", "last_rtt", "latency", "h_win",
+               "norm_tcp", "tcp_target")
 
 
 def health_of(rec):
@@ -3121,12 +3813,13 @@ def decision(st, snap=None, pool_exits=None, policy=None, pins_doc=None, alive=N
     pool as ``pool_fallback`` reads them — ids and marks). ``alive`` — a set of ids (the form of the callers before
     stage 1): those exits «ok», the others «off». An exit disabled for the gateway is «off» whatever the snapshot
     says (the collector says so on its next tick). -> Decision (see above)."""
-    from . import pins as PN, policy as P
+    from . import latency, pins as PN, policy as P
     if pool_exits is None:
         pool_exits = pool_fallback()
     snap = load_snapshot() if snap is None and alive is None else (snap or {})
     recs = snap.get("exits") or {}
-    rows, states = {}, {}
+    rows, states, measured = {}, {}, {}
+    now = _now()
     for e in pool_exits or []:
         if not isinstance(e, dict) or not e.get("id") or e["id"] in rows:
             continue
@@ -3134,7 +3827,9 @@ def decision(st, snap=None, pool_exits=None, policy=None, pins_doc=None, alive=N
         if alive is not None:
             s = "ok" if e["id"] in alive else "off"
         else:
-            s, shown = health_of(recs.get(e["id"]))
+            rec = recs.get(e["id"]) if isinstance(recs.get(e["id"]), dict) else {}
+            s, shown = health_of(rec)
+            measured[e["id"]] = dict(latency.metrics(rec, now, e), loss=latency.loss(rec))
         if not parsed(e) or not model.exit_pref(st, e["id"])["enabled"]:
             s = "off"
         states[e["id"]] = s
@@ -3145,7 +3840,7 @@ def decision(st, snap=None, pool_exits=None, policy=None, pins_doc=None, alive=N
         if isinstance(g, dict):
             groups[gid] = dict(g)
     return {"version": 1, "groups": groups, "states": states, "gw_all": (doc or {}).get("gw_all"),
-            "quota_off": quota_off(snap, set(rows)) if alive is None else [], "policy": pol, "rows": rows}
+            "exit_metrics": measured, "quota_off": quota_off(snap, set(rows)) if alive is None else [], "policy": pol, "rows": rows}
 
 
 def _as_decision(st, arg, alive):
@@ -3163,6 +3858,9 @@ def route_group(st, route, dec):
     via = route.get("via") or ""
     if via in ("direct", "block"):
         return None, None, False
+    if via == model.ALL_RU_GROUP:
+        gid, grp = _ru_route_group(st, route, dec)
+        return gid, grp, grp is None
     pol = dec.get("policy") or P.load(st)
     eid = model.exit_of(route)
     missing = False
@@ -3215,6 +3913,19 @@ def local_policy(st, pool=None):
     return P.load(st, list(pool), subs)
 
 
+def _ru_route_group(st, route, dec):
+    """Resolve ``all_ru_group`` to ``(gid, grp)`` of the target domestic (``role == 'ru'``) group; never foreign ``main``."""
+    from . import policy as P
+    pol = dec.get("policy") if isinstance(dec, dict) and dec.get("policy") else P.load(st)
+    # A decision or a cached route may predate deletion of the last group.
+    # Only the current policy can authorize a domestic target.
+    gid = model.resolve_all_ru_group(st)
+    grp = P.group(pol, gid) if gid else None
+    if grp is None or grp.get("role", "abroad") != "ru":
+        return None, None
+    return str(grp.get("id") or gid), grp
+
+
 def fail_of(st, route, dec=None, pool=None):
     """«direct» | «block» — where a route through the exits goes when they all fail, as the decision takes it
     (``_last``: the route's own policy **or** the one of its group — «main» for the pool, the group of E for exit:E,
@@ -3241,9 +3952,14 @@ def route_view(st, route, pol):
     from . import policy as P
     out = dict(route)
     out["fail_eff"] = fail_of(st, route, {"policy": pol})
-    gid = model.group_of_route(route)
-    if gid:
-        out["group_name"] = P.label(P.group(pol, gid) or {"id": gid})
+    if route.get("via") == model.ALL_RU_GROUP:
+        gid, grp = _ru_route_group(st, route, {"policy": pol})
+        if gid:
+            out["group_name"] = P.label(grp or {"id": gid})
+    else:
+        gid = model.group_of_route(route)
+        if gid:
+            out["group_name"] = P.label(P.group(pol, gid) or {"id": gid})
     return out
 
 
@@ -3285,7 +4001,8 @@ def _step_of(st, device, route, dec, gid, grp, eid, missing):
         return "exit", eid, "exit"
     if g.get("last_step") in ("direct", "block") and not g.get("pins") or not grp:
         return _last(grp, route), None, "last"
-    pick = assign.pick_new(did or "", gid, states, dec.get("policy"), prefer=eid if eid and not missing else None)
+    pick = assign.pick_new(did or "", gid, states, dec.get("policy"), dec.get("exit_metrics"),
+                           prefer=eid if eid and not missing else None)
     if pick:
         return "exit", pick, ("evict" if eid and pick != eid else "new")
     return _last(grp, route), None, "last"
@@ -3297,7 +4014,7 @@ def _pick_role(dec, device, gid, role):
     from . import assign
     rows = dec.get("rows") or {}
     states = dict((e, s) for e, s in (dec.get("states") or {}).items() if e in rows and role_of(rows[e]) == role)
-    return assign.pick_new(device.get("id") or "", gid, states, dec.get("policy"))
+    return assign.pick_new(device.get("id") or "", gid, states, dec.get("policy"), dec.get("exit_metrics"))
 
 
 def _spread_down(dec, gid, grp, device):
@@ -3318,11 +4035,38 @@ def _spread_down(dec, gid, grp, device):
     return assign._klass(dec.get("states") or {}, grp, seen=True)[0] is None
 
 
+def _all_ru_target(st, device, route, out, dec):
+    """Domestic-group target resolution for ``via == 'all_ru_group'`` (never routes through foreign ``main`` / ``gx-*``)."""
+    gid, grp = _ru_route_group(st, route, dec)
+    out.update(group=gid, missing=False)
+    rows = dec.get("rows") or {}
+    if gid and grp is not None:
+        step, ex, _why = _step_of(st, device, route, dec, gid, grp, None, False)
+        row = rows.get(ex) if ex else None
+        if step == "exit" and not (row and role_of(row) == "ru"):
+            ex = _pick_role(dec, device, gid, "ru")
+            row = rows.get(ex) if ex else None
+            step = "exit" if ex else _last(grp, route)
+        if step == "exit" and row and row.get("mark") and role_of(row) == "ru":
+            out.update(mark=row["mark"], exit=ex, step="exit",
+                       xray={"outboundTag": row.get("tag") or tag(ex, "ru")},
+                       why=tr("gw_exits.target.pool_exit", id=ex))
+            return out
+    else:
+        step = _last(None, route)
+    step = step if step in ("last_direct", "last_block") else _last(grp, route)
+    fall = tr("gw_exits.target.fall_direct" if step == "last_direct" else "gw_exits.target.fall_block")
+    out.update(step=step, mark=MARK_DIRECT if step == "last_direct" else MARK_BLOCK,
+               xray={"outboundTag": "direct" if step == "last_direct" else FAIL_BLOCK},
+               why=tr("gw_exits.target.none_alive", fall=fall))
+    return out
+
+
 def target(st, device, decision=None, alive=None):
     """Where the traffic of ``device`` goes by the decision (§2.2):
 
         {"mark", "exit" (id | None), "route", "group" (gid | None), "step" (exit | last_direct | last_block | chosen),
-         "why" (words), "xray": {"outboundTag": "gx-<id>" | "direct" | "block" | "fail-block"}
+         "why" (words), "xray": {"outboundTag": "gx-<id>" | "gr-<id>" | "direct" | "block" | "fail-block"}
                                 (or {"balancerTag": "gw-vless"} — «по соединениям»), "missing" (exit:X not in the pool)}
 
     ``decision`` None — ``decision(st)`` (pins.json + the snapshot). The form before stage 1 ``(st, device, pool,
@@ -3340,6 +4084,9 @@ def target(st, device, decision=None, alive=None):
         out.update(mark=MARK_DIRECT, step="chosen", xray={"outboundTag": "direct"},
                    why=tr("gw_exits.target.route_direct"))
         return out
+    if via == model.ALL_RU_GROUP:
+        dec = _as_decision(st, decision if decision is not None else pool_fallback(roles=ROLES), alive)
+        return _all_ru_target(st, device, route, out, dec)
     dec = _as_decision(st, decision, alive)
     gid, grp, missing = route_group(st, route, dec)
     eid = model.exit_of(route)
@@ -3441,9 +4188,14 @@ def now_of(st, device, exits, alive=None, socks=False, decision=None):
     ``decision`` — the decision of the caller (one per request), else ``alive`` given — the form before stage 1, else
     ``decision(st)``. A device without an id (a new one) is pinned later: ``pool_live`` — the candidates of its tier."""
     from . import assign, policy as P
-    dec = decision if decision is not None else _as_decision(st, exits if alive is not None else None, alive)
     route = model.route_of(st, device)
     via = route["via"]
+    if decision is not None:
+        dec = decision
+    elif via == model.ALL_RU_GROUP and not (exits and alive is not None):
+        dec = _as_decision(st, pool_fallback(roles=ROLES), alive)
+    else:
+        dec = _as_decision(st, exits if alive is not None else None, alive)
     out = {"target": via, "exit": None, "balancer": False, "exits": [], "dead": [], "pool_live": [], "route": route,
            "group": None, "step": "chosen", "pinned": False, "missing": False}
     if via in ("block", "direct"):
@@ -3463,8 +4215,13 @@ def now_of(st, device, exits, alive=None, socks=False, decision=None):
         return out
     if not device.get("id") and not (eid and t["exit"] == eid):
         grp = P.group(dec.get("policy") or P.load(st), t["group"])
-        cands = assign.spread_cands(dec.get("states") or {}, grp)   # the best class of the first tier with it
-        out.update(target="pool", pool_live=list(cands), exit=cands[0] if len(cands) == 1 else None)
+        states_map = dec.get("states") or {}
+        if via == model.ALL_RU_GROUP:
+            rows = dec.get("rows") or {}
+            states_map = dict((e, s) for e, s in states_map.items() if e in rows and role_of(rows[e]) == "ru")
+        cands = assign.spread_cands(states_map, grp)           # the best class of the first tier with it
+        out.update(target=(model.ALL_RU_GROUP if via == model.ALL_RU_GROUP else "pool"),
+                   pool_live=list(cands), exit=cands[0] if len(cands) == 1 else None)
         if out["exit"]:
             out.update(target="exit:" + out["exit"], exits=[out["exit"]])
         return out

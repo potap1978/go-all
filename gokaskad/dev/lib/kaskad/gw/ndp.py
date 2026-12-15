@@ -606,7 +606,7 @@ def _sysctl_set(runner, key, value):
     res = runner.run(["sysctl", "-w", "%s=%s" % (key, val)])
     if not res.ok:
         err = (res.err or res.out or "").strip()[:200] or "rc %s" % res.rc
-        raise KaskadError(tr("gw_v6sys.refused", key=key, value=val, error=err))
+        raise KaskadError(tr("gw_v6sys.refused", name=key, value=val, error=err))
     return True
 
 

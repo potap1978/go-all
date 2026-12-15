@@ -64,9 +64,9 @@ class BenchDoneToneTest(unittest.TestCase):
         # старый ключ «почти не работает» (bench_barely) у удачной проверки: раньше — warning
         self.assertEqual(self.tone(ev("ok", "bench_barely")), ["stethoscope", "success"])
 
-    def test_partial_is_warning(self):
-        # неполная проверка со старым ключом «итог» (bench_done): раньше — success
-        self.assertEqual(self.tone(ev("partial", "bench_done")), ["stethoscope", "warning"])
+    def test_partial_is_success(self):
+        # неполная проверка со старым ключом «итог» (bench_done): частичные результаты получены
+        self.assertEqual(self.tone(ev("partial", "bench_done")), ["stethoscope", "success"])
 
     def test_failed_is_danger(self):
         # не удалась, ключ без числа (bench_done_bare): раньше — success
@@ -80,7 +80,7 @@ class BenchDoneToneTest(unittest.TestCase):
                                      {"kind": "bench_done", "key": "gw_live.event.bench_partial"},
                                      {"kind": "bench_done", "key": "gw_live.event.bench_done"},
                                      {"kind": "bench_done"}])
-        self.assertEqual([x[1] for x in got], ["success", "success", "warning", "danger", "danger", "warning", "success", "success"])
+        self.assertEqual([x[1] for x in got], ["success", "success", "success", "danger", "danger", "success", "success", "success"])
 
 
 FILES = ("pages/diag.js", "app.js", "pages/diag-i18n-ru.js", "pages/diag-i18n-en.js", "dev-mock-diag.js")

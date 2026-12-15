@@ -110,13 +110,14 @@ require(process.argv[3]);
 class NoGroupCountTest(unittest.TestCase):
     def test_no_group_counts_users_not_in_any_group(self):
         """Н2: 4 пользователя, 3 в группах — «Без группы» 1 (предикат ждёт uid, а не объект пользователя)."""
-        fns = "\n".join([jsparts.const(APP, "ugList"), jsparts.function(APP, "ppGroupUsers"), jsparts.function(APP, "peopleCounts")])
+        fns = "\n".join([jsparts.const(APP, "ugList"), jsparts.function(APP, "ppGroupUsers"),
+                         jsparts.function(APP, "ppUserStale30"), jsparts.function(APP, "peopleCounts")])
         out = run("", r"""
 const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
 const u = (id) => ({ id, enabled: true, devices: [] });
 const R = { people: { loaded: true, data: { users: [u("u-1"), u("u-2"), u("u-3"), u("u-4")] } },
   ugroups: { loaded: true, missing: false, data: { items: [{ id: "ug-000001", name: "Семья", users: ["u-1", "u-2"] }, { id: "ug-000002", name: "Гости", users: ["u-3"] }] } } };
-const devLive = () => ({}), netMarks = () => [], psWaitN = () => 0;
+const devLive = () => ({}), netMarks = () => [], psWaitN = () => 0, actNow = () => null;
 """ + fns + r"""
 console.log(JSON.stringify(peopleCounts()));
 """)

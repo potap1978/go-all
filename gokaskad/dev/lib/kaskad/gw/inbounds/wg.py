@@ -494,6 +494,22 @@ class WgFamily(Inbound):
                 return int(v.strip())
         return None
 
+    def peer_endpoints(self, runner, targets):
+        """Match current WG/AWG endpoints by peer key, never by assigned tunnel IP."""
+        index = tunnel.read_json(self.peers_path(), {})
+        if not isinstance(index, dict):
+            return {}
+        result = runner.run([self.tool(runner), "show", self.iface, "endpoints"], timeout=2)
+        peers = {}
+        for line in (result.out if result.ok else "").splitlines():
+            fields = line.split()
+            if len(fields) != 2 or fields[1] == "(none)":
+                continue
+            did = (index.get(fields[0]) or {}).get("device")
+            if did in targets:
+                peers.setdefault(did, []).append(fields[1])
+        return peers
+
     def sessions(self, runner):
         index = tunnel.read_json(self.peers_path(), {})
         if not isinstance(index, dict):
@@ -550,7 +566,7 @@ class WgFamily(Inbound):
                   "PersistentKeepalive = %d" % self.keepalive]
         return "\n".join(lines) + "\n"
 
-    def routeros_script(self, device, data):
+    def routeros_script(self, device, data, ru_bypass=False, ru_subnets=None):
         """RouterOS 7: WireGuard interface + peer, the address, NAT of the LAN into the tunnel and policy
         routing of the LAN through it (the router's own traffic, the handshake too, stays on main)."""
         c = 'comment="Kaskad"'
@@ -559,7 +575,7 @@ class WgFamily(Inbound):
             peer.append('preshared-key="%s"' % data["psk"])
         peer += ["endpoint-address=%s endpoint-port=%d" % (data["host"], data["port"]),
                  "allowed-address=0.0.0.0/0 persistent-keepalive=%ds %s" % (self.keepalive, c)]
-        return "\n".join([
+        base = "\n".join([
             "# Kaskad: WireGuard for MikroTik RouterOS 7, device %s" % _ascii(str(device.get("id"))),
             "# Paste into New Terminal or run /import file-name=kaskad-wg.rsc",
             '/interface wireguard add name=kaskad-wg mtu=%d private-key="%s" %s' % (data["mtu"], data["priv"], c),
@@ -576,8 +592,11 @@ class WgFamily(Inbound):
             "/routing rule add src-address=192.168.88.0/24 action=lookup-only-in-table table=kaskad %s" % c,
             "",
         ])
+        return issue_os.mikrotik_rsc_with_options(
+            base, ru_bypass=ru_bypass, subnets=ru_subnets, pppoe_hint=True,
+        )
 
-    def issue(self, st, sec, device, os=None):
+    def issue(self, st, sec, device, os=None, ru_bypass=False):
         dev = tunnel.find_device(st, device)
         p = issue_os.platform_of(dev, os)
         data = self.client_data(st, sec, dev)
@@ -589,8 +608,11 @@ class WgFamily(Inbound):
         if p in ("ios", "android"):
             recs = [qr_rec, conf_rec]
         elif p == "mikrotik":
-            rsc = tunnel.record("conf", tr("gw_in_wg.rec.rsc"), self.routeros_script(dev, data),
+            rsc = tunnel.record("conf", tr("gw_in_wg.rec.rsc"),
+                                self.routeros_script(dev, data, ru_bypass=bool(ru_bypass)),
                                 "kaskad-wg.rsc", [tr("gw_in_wg.rsc_note")])
+            if not ru_bypass:
+                rsc["body_ru_bypass"] = self.routeros_script(dev, data, ru_bypass=True)
             recs = [rsc, conf_rec]
         else:
             recs = [conf_rec, qr_rec]

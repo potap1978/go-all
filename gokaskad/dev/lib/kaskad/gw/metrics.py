@@ -319,6 +319,7 @@ class Writer(object):
         self.conn = conn
         self.path = path
         self._lock_fd = lock_fd
+        self._host_decision = None
         self._maint = None                         # monotonic time of the last maintain
         self._said = set()
         self._batch = False                        # inside ``write_probe``: the add_* run in its one transaction
@@ -497,6 +498,40 @@ class Writer(object):
         return self._tx("events", lambda c: c.execute("INSERT INTO events VALUES (?,?,?,?)", (
             int(ts), key, eid, json.dumps(args or {}, ensure_ascii=False, sort_keys=True))))
 
+    def host_decision(self, ts, active, bench, dev_rule=None):
+        """Private records for the day strip. Never replace a sample or backfill earlier dates.
+        Record the reading at the crossing, not changes of a value while it stays above the limit."""
+        ts = int(ts)
+        z = tz.zone()
+        day = tz.day(ts, z)
+        signature = (day, bench, tuple(sorted((dev_rule or {}).items())),
+                     tuple(sorted((k, v["level"], v.get("limit")) for k, v in active.items())))
+        if self._host_decision == signature:
+            return True
+
+        def write(c):
+            args = {"active": active, "bench": bench}
+            if dev_rule is not None:
+                args["dev_rule"] = dev_rule
+            if self._host_decision is None and not self.meta("host_decision_since"):
+                # Preserve the part of the installation day that was already visible in the strip.
+                start = tz.to_utc(*map(int, day.split("-")), 0, 0, z)
+                warn, alarm, crit = c.execute(
+                    "SELECT SUM(warn_min),SUM(alarm_min),MAX(CASE WHEN alarm_min>0 AND level=2 THEN 1 ELSE 0 END) "
+                    "FROM host_h1 WHERE ts>=? AND ts<?", (start, ts)).fetchone()
+                lost, n = c.execute("SELECT SUM(lost),SUM(n) FROM host_ping_h1 "
+                                    "WHERE anchor='*' AND ts>=? AND ts<?", (start, ts)).fetchone()
+                args["before"] = {"warn_min": warn or 0, "alarm_min": alarm or 0, "critical": bool(crit),
+                                  "lost": lost or 0, "n": n or 0}
+                self._set_meta(c, "host_decision_since", ts)
+            c.execute("INSERT INTO events VALUES (?, 'host_decision_v1', NULL, ?)",
+                      (ts, json.dumps(args, ensure_ascii=False, separators=(",", ":"))))
+
+        if not self._tx("host_decision", write):
+            return False
+        self._host_decision = signature
+        return True
+
     def add_transition(self, ts, eid, frm, to, why=None, args=None):
         """Every change of the state of an exit, before the antispam (the card of the exit, §7.3)."""
         a = dict(args or {})
@@ -579,12 +614,13 @@ class Writer(object):
                json.dumps(ins, sort_keys=True) if ins else None, _val(r.get("partial"), int)])
 
     # -- the activity of devices (SCHEMA 4, SPEC-activity §4) --
-    def write_dev(self, win, z=None):
+    def write_dev(self, win, z=None, bytes_only=False):
         """A closed window of ``kaskad.activity`` — {ts, rounds, secs, rows: {dev: [on_s, act_s, rx, tx]}} — into
         dev_m5, dev_h1, dev_d1 (the day of the zone ``z`` of the node) and dev_node, ONE transaction, added to what
-        the rows hold (a window merged after a wait lands in its hour and day). Seconds — at most the window; a bad
-        id or number is skipped. ``meta.dev_flush`` — the newest window written, ``dev_since`` — the first. A window
-        that began at or before ``meta.dev_wiped`` (№41, ``wipe_dev``) is not written (nothing to retry).
+        the rows hold (a window merged after a wait lands in its hour and day). When ``bytes_only`` is True
+        (``activity_keep`` off while user traffic quotas are configured), writes ONLY daily ``rx``/``tx`` byte totals
+        (with ``on_s = 0, act_s = 0``) to ``dev_d1`` and updates ``meta.dev_flush``, omitting ``dev_m5``, ``dev_h1``,
+        and ``dev_node`` activity timestamps.
         -> True written (or nothing to write); False — the base failed (the caller keeps the window)."""
         ts = _val((win or {}).get("ts"), int)
         if ts is None or not spool.TS_MIN <= ts <= spool.TS_MAX:
@@ -602,7 +638,12 @@ class Writer(object):
             rx, tx = _val(r[2], int), _val(r[3], int)
             if None in (on, act, rx, tx) or min(on, act, rx, tx) < 0:
                 continue
-            rows.append((min(on, 300), min(act, on, 300), rx, tx, dev))
+            if bytes_only:
+                if rx == 0 and tx == 0:
+                    continue
+                rows.append((0, 0, rx, tx, dev))
+            else:
+                rows.append((min(on, 300), min(act, on, 300), rx, tx, dev))
         rounds = max(0, _val(win.get("rounds"), int) or 0)
         secs = min(300, max(0, _val(win.get("secs"), int) or 0))
 
@@ -615,18 +656,38 @@ class Writer(object):
             cut = _num(row[0], int) if row else None
             if cut is not None and ts <= cut:
                 return
-            for t, at in (("dev_m5", ts), ("dev_h1", hour), ("dev_d1", day)):
+            targets = (("dev_d1", day),) if bytes_only else (("dev_m5", ts), ("dev_h1", hour), ("dev_d1", day))
+            for t, at in targets:
                 data = [x + (at,) for x in rows]
-                c.executemany("UPDATE %s SET on_s = on_s + ?, act_s = act_s + ?, rx = rx + ?, tx = tx + ? "
-                              "WHERE dev = ? AND ts = ?" % t, data)
-                c.executemany("INSERT OR IGNORE INTO %s (on_s, act_s, rx, tx, dev, ts) VALUES (?,?,?,?,?,?)" % t, data)
-            for step, at in ((300, ts), (3600, hour)):
-                c.execute("UPDATE dev_node SET rounds = rounds + ?, secs = secs + ? WHERE step = ? AND ts = ?",
-                          (rounds, secs, step, at))
-                c.execute("INSERT OR IGNORE INTO dev_node VALUES (?,?,?,?)", (step, at, rounds, secs))
+                if data:
+                    c.executemany("UPDATE %s SET on_s = on_s + ?, act_s = act_s + ?, rx = rx + ?, tx = tx + ? "
+                                  "WHERE dev = ? AND ts = ?" % t, data)
+                    c.executemany("INSERT OR IGNORE INTO %s (on_s, act_s, rx, tx, dev, ts) VALUES (?,?,?,?,?,?)" % t, data)
+            if not bytes_only:
+                for step, at in ((300, ts), (3600, hour)):
+                    c.execute("UPDATE dev_node SET rounds = rounds + ?, secs = secs + ? WHERE step = ? AND ts = ?",
+                              (rounds, secs, step, at))
+                    c.execute("INSERT OR IGNORE INTO dev_node VALUES (?,?,?,?)", (step, at, rounds, secs))
             self._set_meta(c, "dev_flush", ts)            # the last written (in order; after a clock back — the new one)
-            c.execute("INSERT OR IGNORE INTO meta VALUES ('dev_since', ?)", (str(ts),))
+            if not bytes_only:
+                c.execute("INSERT OR IGNORE INTO meta VALUES ('dev_since', ?)", (str(ts),))
         return self._tx("dev", go)
+
+    def quota_history_only(self, periods):
+        """History off: keep daily byte counters only for metered devices in their current cycles."""
+        def go(c):
+            c.execute("BEGIN IMMEDIATE")
+            for table in ("dev_m5", "dev_h1", "dev_node"):
+                c.execute("DELETE FROM " + table)
+            c.execute("DELETE FROM meta WHERE k = 'dev_since'")
+            for (did,) in c.execute("SELECT DISTINCT dev FROM dev_d1").fetchall():
+                if did not in periods:
+                    c.execute("DELETE FROM dev_d1 WHERE dev = ?", (did,))
+                else:
+                    c.execute("DELETE FROM dev_d1 WHERE dev = ? AND ts < ?", (did, periods[did][0]))
+            c.execute("UPDATE dev_d1 SET on_s = 0, act_s = 0 WHERE on_s != 0 OR act_s != 0")
+            _prune_carry(c, periods=periods)
+        return self._tx("quota history", go)
 
     def drop_dev(self):
         """The history of activity off (ACT-8): every row of dev_* and their marks go. -> the rows deleted, None —
@@ -636,7 +697,7 @@ class Writer(object):
         def go(c):
             for t in DEV_TABLES + ("dev_node",):
                 n[0] += c.execute("DELETE FROM %s" % t).rowcount
-            c.execute("DELETE FROM meta WHERE k IN ('dev_flush', 'dev_since')")
+            c.execute("DELETE FROM meta WHERE k IN ('dev_flush', 'dev_since', 'quota_carry')")
         return n[0] if self._tx("dev drop", go) else None
 
     def forget_dev(self, keep):
@@ -703,6 +764,7 @@ class Writer(object):
         ok = self._tx("maintain bench", bench) and ok
 
         def dev(c):                                    # SCHEMA 4: written whole by ``write_dev``, only the age
+            _prune_carry(c, now=now)
             for t in DEV_TABLES:
                 c.execute("DELETE FROM %s WHERE ts < ?" % t, (now - KEEP[t],))
             for t, step in sorted(DEV_STEP.items()):
@@ -914,7 +976,7 @@ def history(eid, rng="1d", now=None):
     while span // step > MAX_POINTS:
         step *= 2
     cols = ["rtt_med", "rtt_p90", "loss", "jitter", "rx", "tx", "devices", "mbps"]
-    out = {"charts": False, "step": step, "cols": cols, "points": [], "states": []}
+    out = {"charts": False, "step": step, "cols": cols, "points": [], "states": [], "rtt_kind": "route"}
     conn = _reader()
     if conn is None:
         return out
@@ -1021,7 +1083,7 @@ def exit_hour(now=None):
     {charts: False}."""
     now = int(time.time() if now is None else now)
     t0 = (now // 60 - (EXH_N - 1)) * 60
-    out = {"charts": False, "step": 60, "t0": t0, "n": EXH_N, "now": now, "exits": {}}
+    out = {"charts": False, "step": 60, "t0": t0, "n": EXH_N, "now": now, "exits": {}, "rtt_kind": "route"}
     conn = _reader()
     if conn is None:
         return out
@@ -1209,8 +1271,8 @@ def feed(since=0, limit=500):
     if conn is None:
         return None
     try:
-        rows = conn.execute("SELECT ts, key, exit, args FROM (SELECT rowid AS r, * FROM events WHERE key != "
-                            "'transition' AND ts > ? ORDER BY ts DESC, r DESC LIMIT ?) ORDER BY ts, r",
+        rows = conn.execute("SELECT ts, key, exit, args FROM (SELECT rowid AS r, * FROM events WHERE key NOT IN "
+                            "('transition','host_decision_v1') AND ts > ? ORDER BY ts DESC, r DESC LIMIT ?) ORDER BY ts, r",
                             (int(since or 0), int(limit))).fetchall()
     except sqlite3.Error:
         return None
@@ -1441,7 +1503,61 @@ def _dev_bytes(rows, nodes):
     return rows * 48 + nodes * 24
 
 
-def wipe_dev(at, path=None):
+def _quota_carry(conn):
+    row = conn.execute("SELECT v FROM meta WHERE k = 'quota_carry'").fetchone()
+    if not row:
+        return {}
+    try:
+        data = json.loads(row[0])
+        if isinstance(data, dict) and all(isinstance(v, list) and len(v) == 4 and
+                                         all(type(n) is int and n >= 0 for n in v) for v in data.values()):
+            return data
+    except (TypeError, ValueError):
+        pass
+    raise sqlite3.DatabaseError("invalid quota counters")
+
+
+def _set_carry(conn, data):
+    if data:
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('quota_carry', ?)", (json.dumps(data),))
+    else:
+        conn.execute("DELETE FROM meta WHERE k = 'quota_carry'")
+
+
+def _prune_carry(conn, now=None, periods=None):
+    data = _quota_carry(conn)
+    keep = {d: v for d, v in data.items() if (now is None or v[1] > now)
+            and (periods is None or tuple(v[:2]) == periods.get(d))}
+    if keep != data:
+        _set_carry(conn, keep)
+
+
+def _carry_before_wipe(conn, at, periods):
+    """Preserve only current-period byte totals in the same transaction that removes history."""
+    from . import limits
+    flushed = _quota_flush(conn)
+    before = _quota_carry(conn)
+    carry = {}
+    for did, (start, end) in periods.items():
+        rx, tx = conn.execute("SELECT SUM(rx), SUM(tx) FROM dev_d1 WHERE dev=? AND ts BETWEEN ? AND ?",
+                              (did, start, at)).fetchone()
+        ox, oy = limits.open_window_bytes([did], start, now=at, flushed_ts=flushed)
+        old = before.get(did)
+        if old and old[0] == start:
+            ox += old[2]
+            oy += old[3]
+        if rx or tx or ox or oy:
+            carry[did] = [start, end, (rx or 0) + ox, (tx or 0) + oy]
+    _set_carry(conn, carry)
+
+
+def _quota_flush(conn):
+    # A recent wipe also closes the stale live/accumulator windows of the preceding round.
+    return max((_num(r[0], int) or 0 for r in conn.execute(
+        "SELECT v FROM meta WHERE k IN ('dev_flush','dev_wiped')")), default=None)
+
+
+def wipe_dev(at, path=None, periods=None):
     """«Удалить историю активности» (№41) while it is kept: every row of dev_* and their marks go, ``meta.dev_wiped`` =
     ``at`` — ONE transaction (BEGIN IMMEDIATE) on a connection of its own (the collector keeps its writer open: one
     short write beside it, sqlite takes turns; a transaction of the collector — waited up to WIPE_WAIT s). A base that
@@ -1468,6 +1584,10 @@ def wipe_dev(at, path=None):
             if "meta" not in have:
                 conn.execute("ROLLBACK")
                 return None, "nodb"
+            if periods and "dev_d1" in have:
+                _carry_before_wipe(conn, at, periods)
+            else:
+                _set_carry(conn, {})
             rows = sum(conn.execute("DELETE FROM %s" % t).rowcount for t in DEV_TABLES if t in have)
             nodes = conn.execute("DELETE FROM dev_node").rowcount if "dev_node" in have else 0
             conn.execute("DELETE FROM meta WHERE k IN ('dev_flush', 'dev_since')")
@@ -1485,3 +1605,273 @@ def wipe_dev(at, path=None):
     finally:
         _close(conn)
     return {"rows": rows, "nodes": nodes, "bytes": _dev_bytes(rows, nodes)}, None
+
+
+# ── Wave 2 [2C]: 90-day flexible user/device series (KaskadSpark.graph) & quota period totals ──
+
+USER_SERIES_RANGES = {
+    "1d": ("dev_m5", 1800, 48, 300),
+    "7d": ("dev_h1", 7200, 84, 3600),
+    "30d": ("dev_d1", 86400, 30, 86400),
+    "90d": ("dev_d1", 86400, 90, 86400),
+}
+
+
+def _clean_devs(devs):
+    return [d for d in sorted(set(devs or ())) if isinstance(d, str) and DEV_ID.fullmatch(d)][:DEV_IN_MAX]
+
+
+def _earliest_dev_ts(conn, since_meta):
+    seen = [since_meta] if since_meta is not None else []
+    for sql in ("SELECT MIN(ts) FROM dev_node",
+                "SELECT MIN(ts) FROM dev_d1",
+                "SELECT MIN(ts) FROM dev_h1",
+                "SELECT MIN(ts) FROM dev_m5"):
+        try:
+            row = conn.execute(sql).fetchone()
+            if row and row[0] is not None:
+                seen.append(int(row[0]))
+        except sqlite3.Error:
+            pass
+    return min(seen) if seen else None
+
+
+def user_series(devs, rng="90d", now=None, z=None):
+    """Flexible 1d / 7d / 30d / 90d rx/tx traffic series for ``KaskadSpark.graph`` and CSV export.
+    Returns ``{charts, range, step, t0, t1, n, pre, since, now, vals, rx, tx, points, total_rx, total_tx,
+    total_bytes, peak_bytes, avg_day_bytes}`` where ``vals`` has ``int`` bytes per bucket or ``None`` for no-data gaps."""
+    import datetime
+    if rng not in USER_SERIES_RANGES:
+        rng = "90d"
+    table, step, n, node_step = USER_SERIES_RANGES[rng]
+    now = int(time.time() if now is None else now)
+    z = z or tz.zone()
+    devs = _clean_devs(devs)
+
+    if rng in ("30d", "90d"):
+        lt = tz.local(now, z)
+        today = datetime.date(lt.tm_year, lt.tm_mon, lt.tm_mday)
+        dates = [today - datetime.timedelta(days=n - 1 - i) for i in range(n)]
+        stamps = [tz.to_utc(d.year, d.month, d.day, 0, 0, z) for d in dates]
+        labels = ["%04d-%02d-%02d" % (d.year, d.month, d.day) for d in dates]
+        t0 = stamps[0]
+        next_d = today + datetime.timedelta(days=1)
+        t1 = tz.to_utc(next_d.year, next_d.month, next_d.day, 0, 0, z)
+    else:
+        conn_tmp, why_tmp = _dev_conn()
+        flush = None
+        if conn_tmp is not None:
+            try:
+                flush = _dev_meta(conn_tmp)[0]
+            finally:
+                _close(conn_tmp)
+        anchor = dev_anchor(flush, now)
+        t0 = (anchor - 1) // step * step - (n - 1) * step
+        t1 = t0 + n * step
+        stamps = [t0 + i * step for i in range(n)]
+        labels = [tz.day(ts, z) for ts in stamps]
+        if why_tmp == "nosqlite":
+            return {"charts": False, "range": rng, "step": step, "t0": t0, "t1": t1, "n": n, "pre": 0,
+                    "since": None, "now": now, "vals": [None] * n, "rx": [None] * n, "tx": [None] * n,
+                    "points": [], "total_rx": 0, "total_tx": 0, "total_bytes": 0, "peak_bytes": 0, "avg_day_bytes": 0}
+
+    conn, why = _dev_conn()
+    if why == "nosqlite":
+        return {"charts": False, "range": rng, "step": step, "t0": t0, "t1": t1, "n": n, "pre": 0,
+                "since": None, "now": now, "vals": [None] * n, "rx": [None] * n, "tx": [None] * n,
+                "points": [], "total_rx": 0, "total_tx": 0, "total_bytes": 0, "peak_bytes": 0, "avg_day_bytes": 0}
+    if conn is None:
+        pts = [{"ts": stamps[i], "day": labels[i], "rx": None, "tx": None, "total": None} for i in range(n)]
+        return {"charts": False, "range": rng, "step": step, "t0": t0, "t1": t1, "n": n, "pre": 0,
+                "since": None, "now": now, "vals": [None] * n, "rx": [None] * n, "tx": [None] * n,
+                "points": pts, "total_rx": 0, "total_tx": 0, "total_bytes": 0, "peak_bytes": 0, "avg_day_bytes": 0}
+
+    marks = ",".join("?" * len(devs))
+    by_idx = {}
+    cov_idx = {}
+    has_node_cov = False
+    try:
+        _flush, since_meta = _dev_meta(conn)
+        since = _earliest_dev_ts(conn, since_meta)
+        if rng in ("30d", "90d"):
+            if devs:
+                rows = conn.execute(
+                    "SELECT ts, SUM(rx), SUM(tx) FROM dev_d1 WHERE dev IN (%s) AND ts >= ? AND ts <= ? GROUP BY ts"
+                    % marks, devs + [stamps[0], stamps[-1]]).fetchall()
+            else:
+                rows = []
+            ts_to_i = dict((ts, i) for i, ts in enumerate(stamps))
+            for ts, rx, tx in rows:
+                idx = ts_to_i.get(int(ts))
+                if idx is not None:
+                    by_idx[idx] = (int(rx or 0), int(tx or 0))
+        else:
+            if devs:
+                rows = conn.execute(
+                    "SELECT (ts - ?) / ?, SUM(rx), SUM(tx) FROM %s WHERE dev IN (%s) AND ts >= ? AND ts < ? "
+                    "GROUP BY (ts - ?) / ?" % (table, marks),
+                    [t0, step] + devs + [t0, t1, t0, step]).fetchall()
+            else:
+                rows = []
+            for idx, rx, tx in rows:
+                idx = int(idx)
+                if 0 <= idx < n:
+                    by_idx[idx] = (int(rx or 0), int(tx or 0))
+            node_cnt = conn.execute("SELECT COUNT(*) FROM dev_node WHERE step = ?", (node_step,)).fetchone()
+            has_node_cov = bool(node_cnt and node_cnt[0] > 0)
+            if has_node_cov:
+                cov_rows = conn.execute(
+                    "SELECT (ts - ?) / ?, SUM(secs) FROM dev_node WHERE step = ? AND ts >= ? AND ts < ? "
+                    "GROUP BY (ts - ?) / ?", (t0, step, node_step, t0, t1, t0, step)).fetchall()
+                for idx, secs in cov_rows:
+                    idx = int(idx)
+                    if 0 <= idx < n:
+                        cov_idx[idx] = int(secs or 0)
+    except sqlite3.Error:
+        pts = [{"ts": stamps[i], "day": labels[i], "rx": None, "tx": None, "total": None} for i in range(n)]
+        return {"charts": False, "range": rng, "step": step, "t0": t0, "t1": t1, "n": n, "pre": 0,
+                "since": None, "now": now, "vals": [None] * n, "rx": [None] * n, "tx": [None] * n,
+                "points": pts, "total_rx": 0, "total_tx": 0, "total_bytes": 0, "peak_bytes": 0, "avg_day_bytes": 0}
+    finally:
+        _close(conn)
+
+    pre = 0
+    if since is not None:
+        if rng in ("30d", "90d"):
+            slt = tz.local(since, z)
+            since_day = tz.to_utc(slt.tm_year, slt.tm_mon, slt.tm_mday, 0, 0, z)
+            while pre < n and stamps[pre] < since_day:
+                pre += 1
+        else:
+            while pre < n and stamps[pre] + step <= since:
+                pre += 1
+
+    rx_arr = [None] * n
+    tx_arr = [None] * n
+    vals = [None] * n
+    total_rx = 0
+    total_tx = 0
+    peak = 0
+    valid_n = 0
+
+    for i in range(pre, n):
+        if since is None and i not in by_idx:
+            continue
+        if rng in ("1d", "7d") and cov_idx.get(i, 0) <= 0 and i not in by_idx:
+            continue
+        r_rx, r_tx = by_idx.get(i, (0, 0))
+        tot = r_rx + r_tx
+        rx_arr[i] = r_rx
+        tx_arr[i] = r_tx
+        vals[i] = tot
+        total_rx += r_rx
+        total_tx += r_tx
+        if tot > peak:
+            peak = tot
+        valid_n += 1
+
+    total_bytes = total_rx + total_tx
+    if rng in ("30d", "90d"):
+        span_days = max(1.0, float(max(1, valid_n)))
+    elif rng == "7d":
+        span_days = max(1.0, float(valid_n) * step / 86400.0) if valid_n else 7.0
+    else:
+        span_days = 1.0
+    avg_day = int(round(total_bytes / span_days)) if valid_n else 0
+    points = [{"ts": stamps[i], "day": labels[i], "rx": rx_arr[i], "tx": tx_arr[i], "total": vals[i]}
+              for i in range(n)]
+    return {
+        "charts": bool(valid_n),
+        "range": rng,
+        "step": step,
+        "t0": t0,
+        "t1": t1,
+        "n": n,
+        "pre": pre,
+        "since": since,
+        "now": now,
+        "vals": vals,
+        "rx": rx_arr,
+        "tx": tx_arr,
+        "points": points,
+        "total_rx": total_rx,
+        "total_tx": total_tx,
+        "total_bytes": total_bytes,
+        "peak_bytes": peak,
+        "avg_day_bytes": avg_day,
+    }
+
+
+def user_period_totals(devs, since_ts, now=None, z=None):
+    """Exact ``{"db": bool, "rx": int, "tx": int, "total": int}`` for ``devs`` over ``[since_ts, now]`` from
+    ``metrics.db``. Uses 400-day ``dev_d1`` for full local days and ``dev_h1``/``dev_m5`` if ``since_ts`` starts mid-day."""
+    import datetime
+    now = int(time.time() if now is None else now)
+    since_ts = int(since_ts or 0)
+    z = z or tz.zone()
+    devs = _clean_devs(devs)
+    conn, _why = _dev_conn()
+    if conn is None:
+        return {"db": False, "rx": 0, "tx": 0, "total": 0}
+    if not devs or since_ts > now:
+        try:
+            rf = conn.execute("SELECT v FROM meta WHERE k = 'dev_flush'").fetchone()
+            df = _num(rf[0], int) if rf else None
+        except sqlite3.Error:
+            df = None
+        _close(conn)
+        return {"db": True, "rx": 0, "tx": 0, "total": 0, "dev_flush": df}
+    marks = ",".join("?" * len(devs))
+    lt0 = tz.local(since_ts, z)
+    day0 = tz.to_utc(lt0.tm_year, lt0.tm_mon, lt0.tm_mday, 0, 0, z)
+    rx_sum = 0
+    tx_sum = 0
+    dev_flush = None
+    try:
+        conn.execute("BEGIN")
+        dev_flush = _quota_flush(conn)
+        carry = _quota_carry(conn)
+        for dev in devs:
+            saved = carry.get(dev)
+            if saved and saved[0] == since_ts and saved[1] > now:
+                rx_sum += saved[2]
+                tx_sum += saved[3]
+        if since_ts <= day0:
+            row = conn.execute(
+                "SELECT SUM(rx), SUM(tx) FROM dev_d1 WHERE dev IN (%s) AND ts >= ? AND ts <= ?" % marks,
+                devs + [day0, now]).fetchone()
+            if row:
+                rx_sum += int(row[0] or 0)
+                tx_sum += int(row[1] or 0)
+        else:
+            next_d = datetime.date(lt0.tm_year, lt0.tm_mon, lt0.tm_mday) + datetime.timedelta(days=1)
+            next_day = tz.to_utc(next_d.year, next_d.month, next_d.day, 0, 0, z)
+            if now >= next_day:
+                row = conn.execute(
+                    "SELECT SUM(rx), SUM(tx) FROM dev_d1 WHERE dev IN (%s) AND ts >= ? AND ts <= ?" % marks,
+                    devs + [next_day, now]).fetchone()
+                if row:
+                    rx_sum += int(row[0] or 0)
+                    tx_sum += int(row[1] or 0)
+            part_end = min(next_day, now + 1)
+            first_hour = ((since_ts + 3599) // 3600) * 3600
+            m5_end = min(first_hour, part_end)
+            if m5_end > since_ts:
+                row = conn.execute(
+                    "SELECT SUM(rx), SUM(tx) FROM dev_m5 WHERE dev IN (%s) AND ts >= ? AND ts < ?" % marks,
+                    devs + [since_ts, m5_end]).fetchone()
+                if row:
+                    rx_sum += int(row[0] or 0)
+                    tx_sum += int(row[1] or 0)
+            if part_end > first_hour:
+                row = conn.execute(
+                    "SELECT SUM(rx), SUM(tx) FROM dev_h1 WHERE dev IN (%s) AND ts >= ? AND ts < ?" % marks,
+                    devs + [first_hour, part_end]).fetchone()
+                if row:
+                    rx_sum += int(row[0] or 0)
+                    tx_sum += int(row[1] or 0)
+    except sqlite3.Error:
+        return {"db": False, "rx": 0, "tx": 0, "total": 0, "dev_flush": None}
+    finally:
+        _close(conn)
+    return {"db": True, "rx": rx_sum, "tx": tx_sum, "total": rx_sum + tx_sum, "dev_flush": dev_flush}

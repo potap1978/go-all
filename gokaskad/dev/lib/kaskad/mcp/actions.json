@@ -236,6 +236,276 @@
     "en": "Destination IPv4 address"
    }
   },
+  "ip_addr": {
+   "type": "string",
+   "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}|[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){2,7})$",
+   "description": {
+    "ru": "Адрес IPv4 или IPv6",
+    "en": "IPv4 or IPv6 address"
+   }
+  },
+  "ip_family": {
+   "type": "integer",
+   "enum": [4, 6],
+   "description": {
+    "ru": "Семейство IP (4 или 6)",
+    "en": "IP family (4 or 6)"
+   }
+  },
+  "tpl_check": {
+   "type": "boolean",
+   "description": {
+    "ru": "Проверить доступность шаблонов",
+    "en": "Verify template availability"
+   }
+  },
+  "balancer_method": {
+   "type": "string",
+   "enum": ["even", "best_rtt", "weights", "capacity", "least_conn"],
+   "description": {
+    "ru": "Метод умного балансировщика выходов",
+    "en": "Smart exit balancer method"
+   }
+  },
+  "balancer_order": {
+   "type": "string",
+   "enum": ["auto", "manual"],
+   "description": {
+    "ru": "Порядок внутри уровня (auto или manual)",
+    "en": "Order inside tier (auto or manual)"
+   }
+  },
+  "probe_pace": {
+   "type": "string",
+   "enum": ["smart", "fast", "eco"],
+   "description": {
+    "ru": "Режим экономии проб выходов",
+    "en": "Exit probe economy mode"
+   }
+  },
+  "list_id": {
+   "type": "string",
+   "pattern": "^[A-Za-z0-9_.-]{1,48}$",
+   "description": {
+    "ru": "Идентификатор пользовательского списка",
+    "en": "Custom list identifier"
+   }
+  },
+  "list_entries": {
+   "type": "string",
+   "maxLength": 16384,
+   "description": {
+    "ru": "Домены или CIDR через запятую/пробел",
+    "en": "Domains or CIDRs separated by comma or space"
+   }
+  },
+  "doh_flag": {
+   "type": "boolean",
+   "description": {
+    "ru": "Состояние переключателя DoH/DoT",
+    "en": "DoH/DoT toggle state"
+   }
+  },
+  "traffic_gb": {
+   "type": "integer",
+   "minimum": 0,
+   "maximum": 1000000,
+   "description": {
+    "ru": "Лимит трафика в ГБ (0 — без лимита)",
+    "en": "Traffic quota in GB (0 — unlimited)"
+   }
+  },
+  "expires_days": {
+   "type": "integer",
+   "minimum": 0,
+   "maximum": 3650,
+   "description": {
+    "ru": "Срок доступа в днях (0 — бессрочно)",
+    "en": "Access validity in days (0 — no expiry)"
+   }
+  },
+  "max_ips": {
+   "type": "integer",
+   "minimum": 0,
+   "maximum": 256,
+   "description": {
+    "ru": "Максимум активных IP (0 — без лимита)",
+    "en": "Maximum concurrent IPs (0 — unlimited)"
+   }
+  },
+  "stats_days": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 90,
+   "description": {
+    "ru": "Период статистики в днях (1..90)",
+    "en": "Statistics window in days (1..90)"
+   }
+  },
+  "stats_range": {
+   "type": "string",
+   "enum": ["1d", "7d", "30d", "90d"],
+   "description": {
+    "ru": "Диапазон статистики: 1d, 7d, 30d или 90d",
+    "en": "Statistics range: 1d, 7d, 30d, or 90d"
+   }
+  },
+  "list_kind": {
+   "type": "string",
+   "enum": ["manual", "remote"],
+   "description": {
+    "ru": "Вид списка: manual или remote (HTTPS)",
+    "en": "List kind: manual or remote (HTTPS)"
+   }
+  },
+  "https_url": {
+   "type": "string",
+   "minLength": 10,
+   "maxLength": 1024,
+   "pattern": "^https://[^\\s]{4,1016}$",
+   "description": {
+    "ru": "HTTPS-адрес внешнего списка или репозитория GitHub",
+    "en": "HTTPS URL of remote list or GitHub repository"
+   }
+  },
+  "commit_sha": {
+   "type": "string",
+   "pattern": "^[0-9a-fA-F]{7,64}$",
+   "description": {
+    "ru": "Хеш коммита Git или SHA-256 контрольной суммы",
+    "en": "Git commit SHA or SHA-256 checksum"
+   }
+  },
+  "rule_source": {
+   "type": "string",
+   "pattern": "^[A-Za-z0-9_:./-]{1,128}$",
+   "description": {
+    "ru": "Источник правила (custom:cl-…, service:…, builtin:…)",
+    "en": "Rule source (custom:cl-…, service:…, builtin:…)"
+   }
+  },
+  "rule_action": {
+   "type": "string",
+   "pattern": "^[A-Za-z0-9_:-]{2,64}$",
+   "description": {
+    "ru": "Действие правила: block, direct, group:… или exit:…",
+    "en": "Rule action: block, direct, group:…, or exit:…"
+   }
+  },
+  "rule_who": {
+   "type": "string",
+   "pattern": "^[A-Za-z0-9_:-]{1,64}$",
+   "description": {
+    "ru": "Область применения правила: all, user:…, device:…, ugroup:…",
+    "en": "Rule target scope: all, user:…, device:…, ugroup:…"
+   }
+  },
+  "dry_target": {
+   "type": "string",
+   "maxLength": 253,
+   "pattern": "^[A-Za-z0-9_.:/-]{1,253}$",
+   "description": {
+    "ru": "Домен или IP-адрес для проверки маршрута",
+    "en": "Domain or IP address for routing dry-run"
+   }
+  },
+  "limit_period": {
+   "type": "string",
+   "enum": ["month", "week"],
+   "description": {
+    "ru": "Период квоты: month или week",
+    "en": "Quota period: month or week"
+   }
+  },
+  "nic_drops_preset": {
+   "type": "string",
+   "enum": ["5", "10", "15", "off"],
+   "description": {"ru": "Порог потерь на сетевой карте в процентах или off", "en": "NIC drop threshold in percent or off"}
+  },
+  "ip_action": {
+   "type": "string",
+   "enum": ["warn", "pause", "notify"],
+   "description": {
+    "ru": "Действие при превышении числа IP: warn или pause (notify — синоним warn)",
+    "en": "Action on max IP limit breach: warn or pause (notify aliases warn)"
+   }
+  },
+  "bool_flag": {
+   "type": "boolean",
+   "description": {
+    "ru": "Логический переключатель (true или false)",
+    "en": "Boolean flag (true or false)"
+   }
+  },
+  "ai_mode": {
+   "type": "string",
+   "enum": ["helper", "operator", "autopilot"],
+   "description": {
+    "ru": "Режим самостоятельности ИИ",
+    "en": "AI autonomy mode"
+   }
+  },
+  "voice_scope": {
+   "type": "string",
+   "enum": ["readonly", "safe", "all_confirm"],
+   "description": {
+    "ru": "Уровень прав голосовых команд",
+    "en": "Voice command permission scope"
+   }
+  },
+  "monthly_token_budget": {
+   "type": "integer",
+   "minimum": 0,
+   "maximum": 1550000000,
+   "description": {
+    "ru": "Месячный лимит токенов ИИ. Ноль отключает лимит",
+    "en": "Monthly AI token budget. Zero disables the cap"
+   }
+  },
+  "token_budget": {
+   "type": "integer",
+   "minimum": 1000,
+   "maximum": 50000000,
+   "description": {
+    "ru": "Дневной лимит токенов ИИ",
+    "en": "Daily AI token budget"
+   }
+  },
+  "search_query": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 256,
+   "description": {
+    "ru": "Поисковый запрос по памяти диалогов FTS5",
+    "en": "FTS5 dialog memory search query"
+   }
+  },
+  "search_limit": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 20,
+   "description": {
+    "ru": "Максимум совпадений памяти",
+    "en": "Maximum memory search hits"
+   }
+  },
+  "fact_key": {
+   "type": "string",
+   "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+   "description": {
+    "ru": "Ключ закреплённого факта",
+    "en": "Pinned fact key"
+   }
+  },
+  "fact_text": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 500,
+   "description": {
+    "ru": "Текст закреплённого факта о сервере",
+    "en": "Pinned server topology fact text"
+   }
+  },
   "label": {
    "type": "string",
    "pattern": "^[^\\x00-\\x1f\\x7f|]{0,40}$",
@@ -2060,8 +2330,8 @@
    "destructive": false,
    "params": {},
    "description": {
-    "ru": "Выходы (пул «Прокси для API Telegram»; внутренние — отдельно, ru_exits): id, имя, тип, где, включён ли для шлюза, usable — работает ли, рукопожатие, text",
-    "en": "Exits (the pool; the domestic ones apart, ru_exits): id, name, kind, where, enabled for the gateway, usable — working, handshake, text"
+    "ru": "Выходы и их состояние (внутренние в ru_exits). tcp_ms показывает задержку до ноды, http_ms проверяет весь тракт. Источник rtt_ms указан в rtt_kind. Для сравнения используйте rtt_rank_ms только при наличии у всех кандидатов.",
+    "en": "Exits and status (domestic exits in ru_exits). tcp_ms measures time to the exit node, http_ms checks the path. rtt_kind labels the source of rtt_ms. Compare rtt_rank_ms only if present for all candidates."
    }
   },
   "exit_preview": {
@@ -2342,6 +2612,10 @@
     "page": {
      "ref": "page",
      "flag": "--page"
+    },
+    "check": {
+     "ref": "tpl_check",
+     "flag": "--check"
     }
    },
    "description": {
@@ -4254,7 +4528,7 @@
      "required": true
     },
     "to": {
-     "ref": "ipv4",
+     "ref": "ip_addr",
      "flag": "--to",
      "required": true
     },
@@ -6057,6 +6331,38 @@
    "ru": "Служебное: указатель каталога шаблонов сайта (панель, мастер и бот собирают его сами; каталог — site_templates)",
    "en": "Internal: the index of the site template catalog (the panel, wizard and bot build it; the catalog is site_templates)"
   },
+  "site www": {
+   "ru": "Режим поддомена www (редирект / off) — веб-панель «Домен и сайт»",
+   "en": "Subdomain www mode (redirect / off) — web panel Domain & Site"
+  },
+  "site secondary-domain": {
+   "ru": "Дополнительный домен сертификата и сайта — веб-панель «Домен и сайт»",
+   "en": "Secondary certificate and site domain — web panel Domain & Site"
+  },
+  "site stage status": {
+   "ru": "То же, что инструмент site_decoy_manage (action=status)",
+   "en": "Same as the tool site_decoy_manage (action=status)"
+  },
+  "site stage github": {
+   "ru": "То же, что инструмент site_decoy_manage (action=deploy_github)",
+   "en": "Same as the tool site_decoy_manage (action=deploy_github)"
+  },
+  "site stage zip": {
+   "ru": "Загрузка локального .zip-архива сайта в staging — человек в панели или CLI",
+   "en": "Upload a local .zip site archive to staging — human in panel or CLI"
+  },
+  "site stage apply": {
+   "ru": "То же, что инструмент site_decoy_manage (action=promote)",
+   "en": "Same as the tool site_decoy_manage (action=promote)"
+  },
+  "site stage clear": {
+   "ru": "Очистка staging-каталога сайта-прикрытия",
+   "en": "Clear the decoy site staging directory"
+  },
+  "site rollback": {
+   "ru": "То же, что инструмент site_decoy_manage (action=rollback)",
+   "en": "Same as the tool site_decoy_manage (action=rollback)"
+  },
   "net render": {
    "ru": "Служебное: текст таблицы",
    "en": "Internal: the table text"
@@ -6662,5 +6968,559 @@
     "en": "Explain the verdict plainly. Change the route (device_route, user_route, default_route_set) or the profile (rules_profile) only with the human's consent."
    }
   }
- ]
+ ],
+ "hard_blacklist": [
+  "uninstall",
+  "panel password",
+  "panel link",
+  "panel remove",
+  "site panel-url",
+  "site panel-path rotate",
+  "gw awg export",
+  "mcp key add",
+  "mcp key del",
+  "net teardown",
+  "/etc/kaskad/secrets.json"
+ ],
+ "wave2_actions": {
+  "forward_edit": {
+   "cmd": ["mcp-ext", "forward_edit"],
+   "handler": "forward_edit",
+   "readonly": false,
+   "destructive": false,
+   "params": {
+    "proto": {"ref": "proto", "required": true},
+    "port": {"ref": "port", "required": true},
+    "to": {"ref": "ip_addr"},
+    "to_port": {"ref": "port"},
+    "name": {"ref": "label"},
+    "family": {"ref": "ip_family"},
+    "force": {"ref": "force"},
+    "allow_duplicate": {"ref": "allow_duplicate"}
+   },
+   "description": {
+    "ru": "Изменить проброс порта IPv4/IPv6 на месте (назначение, порт, подпись, семейство IP)",
+    "en": "Edit an IPv4/IPv6 port forward in place (target, port, label, IP family)"
+   }
+  },
+  "exit_balancer_manage": {
+   "handler": "exit_balancer",
+   "action_default": "show",
+   "params": {
+    "group": {"ref": "group_id"},
+    "method": {"ref": "balancer_method"},
+    "order": {"ref": "balancer_order"},
+    "preset": {"ref": "preset"},
+    "pace": {"ref": "probe_pace"},
+    "dry": {"ref": "dry"}
+   },
+   "by_action": {
+    "show": {
+     "cmd": ["mcp-ext", "exit_balancer"],
+     "readonly": true,
+     "destructive": false,
+     "params": ["group"]
+    },
+    "set_mode": {
+     "cmd": ["mcp-ext", "exit_balancer"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["group", "method", "order", "dry"],
+     "required": ["method"]
+    },
+    "set_preset": {
+     "cmd": ["mcp-ext", "exit_balancer"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["group", "preset", "dry"],
+     "required": ["preset"]
+    },
+    "probe_economy": {
+     "cmd": ["mcp-ext", "exit_balancer"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["group", "pace", "dry"],
+     "required": ["pace"]
+    }
+   },
+   "description": {
+    "ru": "Умный балансировщик выходов (Q16), пресеты группы (Ф17) и экономия проб (Q38)",
+    "en": "Smart exit balancer (Q16), group presets (F17), and probe economy cadence (Q38)"
+   }
+  },
+  "host_nic_drops": {
+   "cmd": ["mcp-ext", "host_nic_drops"],
+   "handler": "host_nic_drops",
+   "readonly": false,
+   "destructive": false,
+   "params": {"preset": {"ref": "nic_drops_preset", "required": true}},
+   "description": {
+    "ru": "Изменить порог оповещений о потерях на сетевой карте сервера.",
+    "en": "Set the alert threshold for dropped packets on the server network interface."
+   }
+  },
+  "exit_edit": {
+   "cmd": ["mcp-ext", "exit_edit"],
+   "handler": "exit_edit",
+   "readonly": false,
+   "destructive": false,
+   "params": {
+    "id": {"ref": "exit_id", "required": true},
+    "host": {"ref": "host"},
+    "port": {"ref": "port"},
+    "key": {"ref": "exit_key", "stdin": true},
+    "dry": {"ref": "dry"}
+   },
+   "description": {
+    "ru": "Правка выхода на месте (Q19): адрес, порт или замена ключа без потери привязок группы",
+    "en": "Edit an exit in place (Q19): host, port, or replacement key while keeping group bindings"
+   }
+  },
+  "exit_mute_manage": {
+   "handler": "exit_mute",
+   "action_default": "list",
+   "params": {
+    "id": {"ref": "exit_id"}
+   },
+   "by_action": {
+    "list": {
+     "cmd": ["mcp-ext", "exit_mute"],
+     "readonly": true,
+     "destructive": false,
+     "params": []
+    },
+    "mute": {
+     "cmd": ["mcp-ext", "exit_mute"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["id"],
+     "required": ["id"]
+    },
+    "unmute": {
+     "cmd": ["mcp-ext", "exit_mute"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["id"],
+     "required": ["id"]
+    }
+   },
+   "description": {
+    "ru": "Приглушение пуш-уведомлений по выходу (Q27) с сохранением живых проверок",
+    "en": "Mute or unmute push alerts for an exit (Q27) while keeping live health probes"
+   }
+  },
+  "exit_group_regroup": {
+   "cmd": ["mcp-ext", "exit_regroup"],
+   "handler": "exit_regroup",
+   "readonly": false,
+   "destructive": false,
+   "params": {
+    "group": {"ref": "group_id"},
+    "dry": {"ref": "dry"}
+   },
+   "description": {
+    "ru": "Перебалансировать (разложить заново) устройства по живым выходам группы",
+    "en": "Rebalance (regroup) devices across healthy exits of the group"
+   }
+  },
+  "device_sub_manage": {
+   "handler": "device_sub",
+   "action_default": "status",
+   "secret": true,
+   "params": {
+    "device": {"ref": "device"}
+   },
+   "by_action": {
+    "status": {
+     "cmd": ["mcp-ext", "device_sub"],
+     "readonly": true,
+     "destructive": false,
+     "params": ["device"],
+     "required": ["device"]
+    },
+    "on": {
+     "cmd": ["mcp-ext", "device_sub"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["device"],
+     "required": ["device"]
+    },
+    "rotate": {
+     "cmd": ["mcp-ext", "device_sub"],
+     "readonly": false,
+     "destructive": true,
+     "confirm": "device",
+     "params": ["device"],
+     "required": ["device"]
+    },
+    "off": {
+     "cmd": ["mcp-ext", "device_sub"],
+     "readonly": false,
+     "destructive": true,
+     "confirm": "device",
+     "params": ["device"],
+     "required": ["device"]
+    }
+   },
+   "description": {
+    "ru": "Индивидуальная подписка на 1 устройство (Q15/Ф9б): статус, выдача, перевыпуск, отключение",
+    "en": "Single-device subscription (Q15/F9b): status, enable, rotate, or disable"
+   }
+  },
+  "rules_custom_lists": {
+   "handler": "rules_lists",
+   "action_default": "list",
+   "ask_human": true,
+   "params": {
+    "id": {"ref": "list_id"},
+    "name": {"ref": "label"},
+    "kind": {"ref": "list_kind"},
+    "entries": {"ref": "list_entries"},
+    "url": {"ref": "https_url"},
+    "pin_sha256": {"ref": "commit_sha"},
+    "auto_update": {"ref": "bool_flag"},
+    "include_entries": {"ref": "bool_flag"},
+    "source": {"ref": "rule_source"},
+    "route": {"ref": "rule_action"},
+    "who": {"ref": "rule_who"},
+    "enabled": {"ref": "bool_flag"},
+    "target": {"ref": "dry_target"},
+    "device": {"ref": "device"},
+    "confirm_not_rf": {"ref": "rf_phrase", "phrase": "rules.rf.consent"},
+    "orgs": {"ref": "rf_orgs"}
+   },
+   "by_action": {
+    "list": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": true,
+     "destructive": false,
+     "params": ["include_entries"]
+    },
+    "get": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": true,
+     "destructive": false,
+     "params": ["id"],
+     "required": ["id"]
+    },
+    "create": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["name", "kind", "entries", "url", "pin_sha256", "auto_update"],
+     "required": ["name"]
+    },
+    "update": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["id", "name", "kind", "entries", "url", "pin_sha256", "auto_update", "confirm_not_rf", "orgs"],
+     "required": ["id"]
+    },
+    "upsert": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["id", "name", "kind", "entries", "url", "pin_sha256", "auto_update", "confirm_not_rf", "orgs"]
+    },
+    "refresh": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["id", "confirm_not_rf", "orgs"],
+     "required": ["id"]
+    },
+    "delete": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": false,
+     "destructive": true,
+     "confirm": "id",
+     "params": ["id"],
+     "required": ["id"]
+    },
+    "priority_get": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": true,
+     "destructive": false,
+     "params": []
+    },
+    "priority_add": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["name", "source", "route", "who", "enabled", "confirm_not_rf", "orgs"],
+     "required": ["name", "source", "route"]
+    },
+    "bind": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["id", "name", "route", "who", "enabled", "confirm_not_rf", "orgs"],
+     "required": ["id", "route"]
+    },
+    "priority_update": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["id", "name", "source", "route", "who", "enabled", "confirm_not_rf", "orgs"],
+     "required": ["id"]
+    },
+    "priority_delete": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": false,
+     "destructive": true,
+     "confirm": "id",
+     "params": ["id"],
+     "required": ["id"]
+    },
+    "dry_run": {
+     "cmd": ["mcp-ext", "rules_lists"],
+     "readonly": true,
+     "destructive": false,
+     "params": ["target", "device"],
+     "required": ["target"]
+    }
+   },
+   "description": {
+    "ru": "Свои списки доменов/CIDR и приоритетные правила маршрутизации (Q23) с проверкой ⚠РФ",
+    "en": "Custom domain/CIDR lists and priority routing rules (Q23) with ⚠RU consent enforcement"
+   }
+  },
+  "rules_doh_manage": {
+   "handler": "rules_doh",
+   "action_default": "status",
+   "params": {
+    "block_public": {"ref": "doh_flag"},
+    "server_enabled": {"ref": "doh_flag"},
+    "block_doh": {"ref": "doh_flag"}
+   },
+   "by_action": {
+    "status": {
+     "cmd": ["mcp-ext", "rules_doh"],
+     "readonly": true,
+     "destructive": false,
+     "params": []
+    },
+    "set": {
+     "cmd": ["mcp-ext", "rules_doh"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["block_public", "server_enabled", "block_doh"]
+    }
+   },
+   "description": {
+    "ru": "Независимая фильтрация публичных DoH/DoT и DNS шлюза (Q24)",
+    "en": "Independent public DoH/DoT blocker and gateway DNS toggles (Q24)"
+   }
+  },
+  "site_decoy_guard": {
+   "handler": "site_decoy",
+   "action_default": "status",
+   "params": {
+    "url": {"ref": "https_url"},
+    "commit_sha": {"ref": "commit_sha"},
+    "template_id": {"ref": "template_id"},
+    "confirm_sha": {"ref": "commit_sha"},
+    "activate": {"ref": "bool_flag"}
+   },
+   "by_action": {
+    "status": {
+     "cmd": ["mcp-ext", "site_decoy"],
+     "readonly": true,
+     "destructive": false,
+     "params": []
+    },
+    "check": {
+     "cmd": ["mcp-ext", "site_decoy"],
+     "readonly": true,
+     "destructive": false,
+     "params": []
+    },
+    "stage_github": {
+     "cmd": ["mcp-ext", "site_decoy"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["url", "commit_sha", "template_id"]
+    },
+    "promote": {
+     "cmd": ["mcp-ext", "site_decoy"],
+     "readonly": false,
+     "destructive": true,
+     "confirm": "confirm_sha",
+     "params": ["confirm_sha", "activate"],
+     "required": ["confirm_sha"]
+    },
+    "rollback": {
+     "cmd": ["mcp-ext", "site_decoy"],
+     "readonly": false,
+     "destructive": true,
+     "confirm": "@tool",
+     "params": []
+    }
+   },
+   "description": {
+    "ru": "Песочница сайта-заглушки: статус, проверка, подготовка из GitHub, выпуск и откат (Q35/Q37)",
+    "en": "Decoy-site sandbox guard: status, check, stage from GitHub, promote, and 1-click rollback (Q35/Q37)"
+   }
+  },
+  "user_limits_manage": {
+   "handler": "user_limits",
+   "action_default": "get",
+   "params": {
+    "user": {"ref": "person"},
+    "traffic_gb": {"ref": "traffic_gb"},
+    "period": {"ref": "limit_period"},
+    "reset_day": {"ref": "quota_reset_day"},
+    "expires_days": {"ref": "expires_days"},
+    "max_ips": {"ref": "max_ips"},
+    "ip_action": {"ref": "ip_action"},
+    "resume": {"ref": "bool_flag"}
+   },
+   "by_action": {
+    "get": {
+     "cmd": ["mcp-ext", "user_limits"],
+     "readonly": true,
+     "destructive": false,
+     "params": ["user"]
+    },
+    "set": {
+     "cmd": ["mcp-ext", "user_limits"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["user", "traffic_gb", "period", "reset_day", "expires_days", "max_ips", "ip_action"],
+     "required": ["user"]
+    },
+    "clear": {
+     "cmd": ["mcp-ext", "user_limits"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["user"],
+     "required": ["user"]
+    },
+    "reset_quota": {
+     "cmd": ["mcp-ext", "user_limits"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["user", "resume"],
+     "required": ["user"]
+    },
+    "extend_expiry": {
+     "cmd": ["mcp-ext", "user_limits"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["user", "expires_days", "resume"],
+     "required": ["user"]
+    }
+   },
+   "description": {
+    "ru": "Лимиты пользователя: квота трафика ГБ, период, срок доступа, лимит IP и сброс счётчика (Л1/Q13)",
+    "en": "User limits: traffic quota GB, period, expiry days, max concurrent IPs, and quota reset (L1/Q13)"
+   }
+  },
+  "user_stats_90d": {
+   "cmd": ["mcp-ext", "user_stats_90d"],
+   "handler": "user_stats_90d",
+   "readonly": true,
+   "destructive": false,
+   "params": {
+    "user": {"ref": "person", "required": true},
+    "range": {"ref": "stats_range"},
+    "days": {"ref": "stats_days"}
+   },
+   "description": {
+    "ru": "Статистика трафика пользователя за 1d / 7d / 30d / 90d (Л2)",
+    "en": "Per-user traffic series for 1d / 7d / 30d / 90d (L2)"
+   }
+  },
+  "ai_mode_manage": {
+   "handler": "ai_mode",
+   "action_default": "status",
+   "params": {
+    "mode": {"ref": "ai_mode"},
+    "voice_scope": {"ref": "voice_scope"},
+    "daily_token_limit": {"ref": "token_budget"},
+    "monthly_token_limit": {"ref": "monthly_token_budget"}
+   },
+   "by_action": {
+    "status": {
+     "cmd": ["mcp-ext", "ai_mode"],
+     "readonly": true,
+     "destructive": false,
+     "params": []
+    },
+    "set_mode": {
+     "cmd": ["mcp-ext", "ai_mode"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["mode"],
+     "required": ["mode"]
+    },
+    "set_voice_scope": {
+     "cmd": ["mcp-ext", "ai_mode"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["voice_scope"],
+     "required": ["voice_scope"]
+    },
+    "set_budget": {
+     "cmd": ["mcp-ext", "ai_mode"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["daily_token_limit", "monthly_token_limit"]
+    }
+   },
+   "description": {
+    "ru": "Режим ИИ-оператора (Помощник / Оператор / Автопилот), права голоса, дневной и месячный лимиты токенов",
+    "en": "AI Operator mode (Helper / Operator / Autopilot), voice scope, daily and monthly token caps"
+   }
+  },
+  "memory_search": {
+   "cmd": ["mcp-ext", "memory_search"],
+   "handler": "memory_search",
+   "readonly": true,
+   "destructive": false,
+   "params": {
+    "query": {"ref": "search_query", "required": true},
+    "limit": {"ref": "search_limit"}
+   },
+   "description": {
+    "ru": "Полнотекстовый поиск FTS5 по долговременной памяти диалогов и починок (ai_memory.db)",
+    "en": "FTS5 full-text search across persistent dialog and repair memory (ai_memory.db)"
+   }
+  },
+  "memory_pin_fact": {
+   "handler": "memory_facts",
+   "action_default": "list",
+   "params": {
+    "key": {"ref": "fact_key"},
+    "fact": {"ref": "fact_text"}
+   },
+   "by_action": {
+    "list": {
+     "cmd": ["mcp-ext", "memory_facts"],
+     "readonly": true,
+     "destructive": false,
+     "params": []
+    },
+    "pin": {
+     "cmd": ["mcp-ext", "memory_facts"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["key", "fact"],
+     "required": ["key", "fact"]
+    },
+    "unpin": {
+     "cmd": ["mcp-ext", "memory_facts"],
+     "readonly": false,
+     "destructive": false,
+     "params": ["key"],
+     "required": ["key"]
+    }
+   },
+   "description": {
+    "ru": "Закреплённые долговременные факты о сервере и топологии в ai_memory.db",
+    "en": "Pinned long-term server and topology facts in ai_memory.db"
+   }
+  }
+ }
 }

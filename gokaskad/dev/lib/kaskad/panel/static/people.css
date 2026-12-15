@@ -418,9 +418,50 @@
 [data-device="phone"] .kk-iss__body--sub { grid-template-columns: minmax(0, 1fr); gap: 16px; }
 [data-device="phone"] .kk-iss__body--sub > .kk-iss__steps { grid-column: auto; }
 [data-device="phone"] .kk-iss__kb > .ga-btn { height: 44px; }
+[data-device="phone"] .kk-subk { width: 100%; height: auto; padding: 6px; box-shadow: none; }
+[data-device="phone"] .kk-subk > .gi { display: none; }
+[data-device="phone"] .kk-iss__body--sub .kk-iss__pick { margin-bottom: 12px; }
 [data-device="phone"] .kk-ktab__b > span { display: none; }                 /* пояснения вкладок — длинные для 390 */
 /* HUNT-user U-3: «на маршруте нет рабочего выхода» — под выбором маршрута (во всю ширину и у двух полей рядом, «Маршрут по
    умолчанию») и над ключом «Выдать настройки»; пусто — места не занимает */
 .kk-route__down:empty, .kk-iss__down[hidden] { display: none; }
 .kk-route__down, .kk-iss__down { min-width: 0; }
 [data-device="desktop"] .kk-route-wide .kk-route > .kk-route__down.kk-route__down { grid-column: 1 / -1; grid-row: 3; }
+
+/* ── Kaskad 3.4: Встроенная метка квоты/срока и встроенная панель «Лимиты и трафик» прямо в «Пользователях» ── */
+.gx-xt--k1 .gx-xt__r:not(.gx-xt__r--sub):has(.kk-lim-badge) { height: auto; min-height: var(--xt-row); padding-top: 5px; padding-bottom: 5px; }
+.gx-xt--k1 .gx-xt__x:not(.gx-xt__x--sub) .gx-xt__nb { display: grid; gap: 2px; min-width: 0; }
+.kk-lim-row { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.kk-lim-badge { display: inline-block; min-width: 0; max-width: 100%; height: 20px; padding: 0 7px; border-radius: var(--r-pill); background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); font: 500 .71875rem/1.125rem var(--font); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kk-lim-badge::before { content: ""; display: inline-block; vertical-align: 1px; margin-right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
+.kk-lim-badge--danger { background: var(--danger-soft); border-color: color-mix(in oklab, var(--danger) 38%, transparent); color: var(--danger-text); font-weight: 600; }
+.kk-lim-badge--danger::before { background: var(--danger); }
+/* Если кружка нет, линия начинается под всем блоком имени, в том числе квотой и платформами.
+   У многострочной строки снизу отступ 5px. Оставляем 3px до линии независимо от переноса слов. */
+.gx-xt--k1.gx-xt--tree.is-cc-tight .gx-xt__r:has(.kk-lim-badge) .gx-xt__tr--u { top: calc(100% - 2px); }
+.kk-dn--row .gx-xt--k1 .kk-lim-row { display: inline-flex; }
+:is(.kk-dn--md, .kk-dn--row) .gx-xt--k1 .kk-lim-row:not(:has(.kk-lim-badge)) { display: none; }
+.kk-prow__t:has(> .kk-lim-badge) { flex-wrap: wrap; row-gap: 2px; }
+.kk-prow__t > .kk-lim-badge { flex: none; }
+
+.kk-lim-host { min-width: 0; }
+
+/* Built-in fallback inline limits & 90-day chart drawer (CSP-clean, zero inline styles) */
+.kk-lim-fb { display: grid; gap: 12px; min-width: 0; }
+.kk-lim-fb__top { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
+@media (max-width: 719.98px) { .kk-lim-fb__top { grid-template-columns: minmax(0, 1fr); } }
+.kk-lim-fb__stat { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.kk-lim-fb__stat > b { color: var(--foreground); font-weight: 600; }
+.kk-lim-fb__meter { width: 100%; height: 8px; appearance: none; -webkit-appearance: none; border: 0; border-radius: var(--r-pill); background: var(--surface-3); overflow: hidden; }
+.kk-lim-fb__meter::-webkit-progress-bar { background: var(--surface-3); border-radius: var(--r-pill); }
+.kk-lim-fb__meter::-webkit-progress-value { background: var(--accent); border-radius: var(--r-pill); }
+.kk-lim-fb__meter::-moz-progress-bar { background: var(--accent); border-radius: var(--r-pill); }
+.kk-lim-fb__meter--danger::-webkit-progress-value { background: var(--danger); }
+.kk-lim-fb__meter--danger::-moz-progress-bar { background: var(--danger); }
+.kk-lim-fb__acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.kk-lim-fb__chart { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--separator); min-width: 0; }
+.kk-lim-fb__cbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.kk-lim-fb__ct { font: 600 var(--fs-sm)/1.125rem var(--font); color: var(--text-2); }
+.kk-lim-fb__cbox { display: grid; gap: 8px; min-width: 0; }
+.kk-lim-sub { display: grid; gap: 14px; min-width: 0; }
+.kk-pp__stale { flex: none; }

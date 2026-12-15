@@ -102,6 +102,24 @@ PROFILE = (                                               # what an OS or an app
 )
 # removed since 3.3.7.25 on purpose, not by the rename
 GONE_OK = {("web keys", "lib/kaskad/panel/static/%s issue.qrInfo" % f) for f in ("i18n-ru.js", "i18n-en.js")}  # fix-26-user 931849f0: unused
+# 3.4 removed a redundant password prompt, moved the day filter into the monitoring
+# card, and made each day a History button on phones as well as on desktop.
+REPLACED_WEB = (
+    ("i18n-", "app.js", "login.text", ("login.password", "login.sessionFor", "login.sessionHint")),
+    ("pages/diag-i18n-", "pages/diag.js", "dg.dayOnly", ("dg.mon.title", "dg.dayAll")),
+    ("pages/ovb-i18n-", "pages/ovb.js", "ovb.d30go", ("ovb.d30aria", "ovb.d30day")),
+)
+# In 3.4 the address table changed, backup encryption became optional, rules and lists
+# merged, and the placeholder cards for forthcoming features became working controls.
+# test_panel_static checks these retired labels are no longer used. Keep the exception
+# specific to the two original files per language, including the path in the match.
+for _lang in ("ru", "en"):
+    for _prefix, _retired in (
+        ("i18n-", ("bk.expSub", "bk.expWarn", "bk.expWarnT", "bk.pw", "n2.ruLists", "n2.stage2", "n2.stage3",
+                   "nt.s.expire", "nt.s.limit", "nt.s.listFail", "nt.s.rf", "st.soonChannels", "st.soonTokens")),
+        ("pages/addresses-i18n-", ("adr.col.in", "adr.col.n", "adr.col.out", "adr.one")),
+    ):
+        GONE_OK.update(("web keys", "lib/kaskad/panel/static/%s%s.js %s" % (_prefix, _lang, k)) for k in _retired)
 
 
 def _rd(path):
@@ -158,8 +176,14 @@ def identifiers(root):
 def gone(old, new):
     """{kind: [identifiers of ``old`` missing in ``new``]} — renamed or removed; additions are free."""
     bad = {}
+    replaced = set()
+    for prefix, _, retired, replacements in REPLACED_WEB:
+        for lang in ("ru", "en"):
+            path = "lib/kaskad/panel/static/%s%s.js " % (prefix, lang)
+            if all(path + key in new.get("web keys", set()) for key in replacements):
+                replaced.add(("web keys", path + retired))
     for k, ids in old.items():
-        lost = sorted(x for x in ids - new.get(k, set()) if (k, x) not in GONE_OK)
+        lost = sorted(x for x in ids - new.get(k, set()) if (k, x) not in GONE_OK and (k, x) not in replaced)
         if lost:
             bad[k] = lost
     return bad
@@ -183,6 +207,20 @@ def old_tree(dst):
 
 
 class Name(unittest.TestCase):
+    def test_replaced_web_labels(self):
+        for prefix, script, retired, replacements in REPLACED_WEB:
+            caller = read("lib/kaskad/panel/static/" + script)
+            self.assertNotIn('t("%s"' % retired, caller)
+            for key in replacements:
+                self.assertIn('t("%s"' % key, caller)
+            for lang in ("ru", "en"):
+                path = "lib/kaskad/panel/static/%s%s.js " % (prefix, lang)
+                old = {"web keys": {path + retired}}
+                current = {path + key for key in replacements}
+                self.assertEqual(gone(old, {"web keys": current}), {})
+                for key in current:
+                    self.assertEqual(gone(old, {"web keys": current - {key}}), {"web keys": [path + retired]})
+
     def test_no_old_names_in_texts(self):
         self.assertEqual(problems(REPO), [])
 

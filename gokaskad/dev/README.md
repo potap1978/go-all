@@ -3073,7 +3073,7 @@ journalctl -u 'kaskad-gw-*' -n 50
 
 **Каскадный менеджер VPN / Proxy с Telegram-ботом, мониторингом, GeoIP и live ping.**
 
-> Канал: [YouTube @antenkaru](https://www.youtube.com/@antenkaru)
+> Канал: [YouTube @ru](https://github.com/potap1978/go-all)
 
 **Не разбираетесь в серверах и терминале?** → [ИНСТРУКЦИЯ_ДЛЯ_ПОЛЬЗОВАТЕЛЯ.md](ИНСТРУКЦИЯ_ДЛЯ_ПОЛЬЗОВАТЕЛЯ.md) — пошагово простыми словами.
 
@@ -6138,7 +6138,7 @@ When the choice arrives:
 - **Бесплатный Kaskad и Kaskad PRO 2.x:** обновление 2.x из меню берёт только `main` (там 2.13), поэтому 3.x ставится командой с веткой `test`:
 
   ```bash
-  export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/test/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+  export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/test/install.sh -o install.sh && chmod +x install.sh && ./install.sh
   ```
 
   Репозиторий закрытый: нужен ключ GitHub из клуба (тот же, что для «Варианта B» ниже, или goInstaller с выбором
@@ -6155,7 +6155,7 @@ When the choice arrives:
 `install.sh` по коммиту выпуска (нужен ключ GitHub из клуба); меню 11 потом снова предложит 3.3.7.27.
 
 ```bash
-export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/1f5bfd93c34b82d6da513d6eb6025b95ff7a0283/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/1f5bfd93c34b82d6da513d6eb6025b95ff7a0283/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 После установки выполните шаг очистки (безопасен и тогда, когда ни одна из этих возможностей не включалась): очистите
@@ -6183,7 +6183,7 @@ systemctl disable --now kaskad-gw-ndp.service 2>/dev/null; jq -r 'if (type == "o
 по коммиту выпуска (нужен ключ GitHub из клуба); меню 11 потом снова предложит 3.3.7.26.
 
 ```bash
-export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/40df6156b82443afa46974774df2282da0916687/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/40df6156b82443afa46974774df2282da0916687/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 **Откат с 3.3.7.25 на 3.3.7.24** — данные и настройки те же, после установки — один шаг (ниже). После отката
@@ -6197,7 +6197,7 @@ export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Author
 потом снова предложит 3.3.7.25.
 
 ```bash
-export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/e7209998e6f6ed8a2b56e791dd54e0c613be9169/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/e7209998e6f6ed8a2b56e791dd54e0c613be9169/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 После установки уберите службу DNS «Россия напрямую»: 3.3.7.24 о ней не знает, сама её не остановит, а её порт
@@ -6214,7 +6214,7 @@ for u in kaskad-gw-dnsru kaskad-gw-dnsru6; do systemctl disable --now $u 2>/dev/
 меню 11 потом снова предложит 3.3.7.24.
 
 ```bash
-export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/3096b743430c63a38c5c95acee1ef88672f51cb0/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/3096b743430c63a38c5c95acee1ef88672f51cb0/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 **Откат с 3.3.7.23 на 3.3.7.22** — шагов нет: данные и настройки те же. Новое поле времени шага в файле закреплений
@@ -6225,7 +6225,7 @@ export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Author
 3.3.7.22 поверх: её `install.sh` по коммиту выпуска (нужен ключ GitHub из клуба); меню 11 потом снова предложит 3.3.7.23.
 
 ```bash
-export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/8368714bbeaa3f278231ffba2e7a8af1a664d951/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/8368714bbeaa3f278231ffba2e7a8af1a664d951/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 Правила счёта узла можно снять и сразу после отката (ответ «No such file or directory» — такого объекта нет):
@@ -6247,7 +6247,7 @@ done
 обновлений не меняйте: меню 11 потом снова предложит 3.3.7.22.
 
 ```bash
-export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/faeb14471ad436f13ca54cd47180e2db2c13fb23/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/faeb14471ad436f13ca54cd47180e2db2c13fb23/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 **Откат с 3.3.7.21 на 3.3.7.19** — без нод выхода шагов нет; пороги тревог и тексты о сертификатах вернутся
@@ -6287,7 +6287,7 @@ IPv4»), 3.3.7.19 снова ставит на уровни — как новы�
 команде записанная ветка та же, и меню 11 потом снова предложит 3.3.7.21.
 
 ```bash
-export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=ВАШ_КЛЮЧ_GITHUB; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 **Откат с 3.3.7.19 на 3.3.7.18** — без нод выхода шагов нет. Если ноды выхода добавлены:
@@ -6435,7 +6435,7 @@ over it: its `install.sh` by the commit of the release (the GitHub key of the cl
 again later.
 
 ```bash
-export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/1f5bfd93c34b82d6da513d6eb6025b95ff7a0283/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/1f5bfd93c34b82d6da513d6eb6025b95ff7a0283/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 After the installation run the cleanup step (safe even when none of these features were active): flush the chains and
@@ -6464,7 +6464,7 @@ the journal and `kaskadctl` are gone. The rollback itself is 3.3.7.25 installed 
 commit of the release (the GitHub key of the club is needed); menu 11 offers 3.3.7.26 again later.
 
 ```bash
-export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/40df6156b82443afa46974774df2282da0916687/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/40df6156b82443afa46974774df2282da0916687/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 *In English.* **Rolling back from 3.3.7.25 to 3.3.7.24** — the data and the settings are the same; after the
@@ -6479,7 +6479,7 @@ The rollback itself is 3.3.7.24 installed over it: its `install.sh` by the commi
 the club is needed); menu 11 offers 3.3.7.25 again later.
 
 ```bash
-export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/e7209998e6f6ed8a2b56e791dd54e0c613be9169/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/e7209998e6f6ed8a2b56e791dd54e0c613be9169/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 After the installation remove the DNS service of «Russian sites direct»: 3.3.7.24 does not know it, does not stop
@@ -6497,7 +6497,7 @@ over it: its `install.sh` by the commit of the release (the GitHub key of the cl
 3.3.7.24 again later.
 
 ```bash
-export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/3096b743430c63a38c5c95acee1ef88672f51cb0/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/3096b743430c63a38c5c95acee1ef88672f51cb0/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 *In English.* **Rolling back from 3.3.7.23 to 3.3.7.22** — no steps: the data and the settings are the same. 3.3.7.22
@@ -6508,7 +6508,7 @@ After the rollback the «Scheme», «Groups», the node window and «Users» are
 commit of the release (the GitHub key of the club is needed); menu 11 offers 3.3.7.23 again later.
 
 ```bash
-export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/8368714bbeaa3f278231ffba2e7a8af1a664d951/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/8368714bbeaa3f278231ffba2e7a8af1a664d951/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 The counting rules of the node may also be taken away right after the rollback («No such file or directory» — no such
@@ -6532,7 +6532,7 @@ over it: download its `install.sh` by the commit of the release and run it (the 
 not change the update branch: menu 11 offers 3.3.7.22 again later.
 
 ```bash
-export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/faeb14471ad436f13ca54cd47180e2db2c13fb23/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/faeb14471ad436f13ca54cd47180e2db2c13fb23/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 *In English.* **Rolling back from 3.3.7.21 to 3.3.7.19** — no steps without exit nodes; the thresholds of the alarms
@@ -6577,7 +6577,7 @@ change the update branch: without `KASKAD_BRANCH` in the command the written bra
 3.3.7.21 again later.
 
 ```bash
-export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+export GH_TOKEN=YOUR_GITHUB_KEY; curl -sL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 **Rolling back from 3.3.7.19 to 3.3.7.18** — no steps without exit nodes. When exit nodes were added:
@@ -6756,17 +6756,17 @@ addresses the watchdog took out of the hand-out are handed out again.
 ### Вариант A: репозиторий публичный
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/gokaskad/main/install.sh)
 ```
 
-Или файлом: `curl -fsSL https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh -o install.sh && bash install.sh`.
+Или файлом: `curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/gokaskad/main/install.sh -o install.sh && bash install.sh`.
 Однострочник сам сохраняет программу во временный файл, проверяет, что она скачана целиком, и продолжает с него —
 результат тот же, что при запуске файлом. `curl … | bash` тоже работает, если открыт терминал (вопросы читаются с него).
 
 ### Вариант B: репозиторий приватный (с GitHub PAT)
 
 ```bash
-bash <(curl -fsSL --proto-redir =https -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/anten-ka/kaskad-pro/main/install.sh)
+bash <(curl -fsSL --proto-redir =https -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/main/install.sh)
 ```
 
 Далее скрипт установит зависимости, включит IP forwarding/BBR и создаст глобальную команду `gokaskad`.

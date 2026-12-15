@@ -31,6 +31,7 @@ from ``issued_for`` — the adapters do not need to know who reads.
 
 import contextlib
 import contextvars
+import ipaddress
 import re
 
 from collections.abc import Mapping
@@ -40,6 +41,20 @@ from kaskad.vendor import clients
 
 PLATFORMS = ("ios", "android", "androidtv", "windows", "macos", "linux", "keenetic", "mikrotik",
              "openwrt", "tplink", "huawei", "xiaomi", "asus", "other")
+ROUTERS = ("keenetic", "mikrotik", "openwrt", "tplink", "huawei", "xiaomi", "asus")
+PPPOE_MTU_SAFE = 1280
+PPPOE_MTU_AWG = 1412
+PPPOE_MTU_WG = 1420
+PPPOE_MTU_CHOICES = (PPPOE_MTU_SAFE, PPPOE_MTU_AWG, PPPOE_MTU_WG)
+MIKROTIK_RU_BYPASS_SUBNETS = (
+    "77.88.0.0/18",
+    "87.250.224.0/19",
+    "95.163.0.0/16",
+    "185.71.76.0/22",
+    "195.208.0.0/16",
+)
+_ROS_TOKEN_RE = re.compile(r"\A[A-Za-z0-9_.-]{1,32}\Z")
+_ROS_COMMENT_RE = re.compile(r"\A[A-Za-z0-9 _.:,/()+-]{1,64}\Z")
 ALIASES = {"android_tv": "androidtv", "iphone": "ios", "ipad": "ios", "ipados": "ios", "mac": "macos",
            "osx": "macos", "win": "windows", "netcraze": "keenetic", "routeros": "mikrotik", "tp-link": "tplink"}
 AWG_LINES = {"awg1": "1.5", "awg2": "2.0", "awg3": "3.1"}
@@ -279,6 +294,7 @@ MATRIX = {
         ("awg1", "conf", _K + "offer.openwrt_awg"),
         ("wg", "conf", _K + "offer.openwrt_wg"),
         ("openvpn", "ovpn", _K + "offer.openvpn_openwrt"),
+        ("hy2", "link", _K + "offer.openwrt_hy2"),
     ],
     "tplink": [
         ("l2tp", "guide", _K + "offer.l2tp_old_models"),
@@ -314,9 +330,9 @@ MATRIX = {
 NOTES = _Lazy({
     "ios": [_K + "note.ios"],
     "androidtv": [_K + "note.androidtv"],
-    "keenetic": [_K + "note.keenetic"],
-    "mikrotik": [_K + "note.mikrotik"],
-    "openwrt": [_K + "note.openwrt"],
+    "keenetic": [_K + "note.keenetic", _K + "pppoe.hint"],
+    "mikrotik": [_K + "note.mikrotik", _K + "pppoe.hint"],
+    "openwrt": [_K + "note.openwrt", _K + "pppoe.hint"],
     "tplink": [_K + "note.tplink"],
     "huawei": [_K + "note.ppp_routers"],
     "xiaomi": [_K + "note.ppp_routers"],
@@ -569,7 +585,10 @@ def howto(platform_name, kind, files=None, where=None):
                     tr(_SEND_AT[w], target=_target(p)),
                     tr(_K + ("howto.awg_paste_neutral" if app in _AWG_APP_NEUTRAL else "howto.awg_paste"), app=app)]
         if p in ("keenetic", "openwrt"):
-            where_ui = tr(_K + "howto.ui_keenetic") if p == "keenetic" else tr(_K + "howto.ui_openwrt")
+            if p == "keenetic":
+                where_ui = tr(_K + ("howto.ui_keenetic_awg3" if kind == "awg3" else "howto.ui_keenetic"))
+            else:
+                where_ui = tr(_K + "howto.ui_openwrt")
             return [_get(w), tr(_K + "howto.open_ui", where=where_ui), tr(_K + "howto.router_check")]
         return []
     if kind == "wg":
@@ -680,6 +699,9 @@ def hy2_apps_note(platform_name):
 
 
 def _hy2_steps(p, w):
+    if p == "openwrt":
+        return [tr(_K + "howto.openwrt_hy2_install"), tr(_K + "howto.openwrt_hy2_paste"),
+                tr(_K + "howto.router_check")]
     if p not in _HY2_APP:
         return []
     app, where_app, _ = _HY2_APP[p]
@@ -845,3 +867,106 @@ def plain_l2tp_only(platform_name):
 def plain_off_note(where=None):
     """The note of an issuance for a router that knows L2TP only without IPsec while the node has it off."""
     return tr(_K + "plain_off_note", plain_on=_plain_on(audience(where)))
+
+
+# ── Router PPPoE MTU/DNS visibility & MikroTik RU local-bypass .rsc (q10) ──
+
+def router_pppoe_hint(platform_name=None, kind=None):
+    """Structured PPPoE MTU (1280 / 1412 / 1420) and DNS guidance for router configs & instructions."""
+    if kind in AWG_LINES:
+        rec = PPPOE_MTU_AWG
+    elif kind == "wg":
+        rec = PPPOE_MTU_WG
+    else:
+        rec = PPPOE_MTU_AWG
+    return {
+        "platform": platform(platform_name) if platform_name else "",
+        "mtu": {
+            "safe": PPPOE_MTU_SAFE,
+            "awg_pppoe": PPPOE_MTU_AWG,
+            "wg_eth": PPPOE_MTU_WG,
+            "recommended": rec,
+            "choices": list(PPPOE_MTU_CHOICES),
+        },
+        "dns": tr(_K + "pppoe.dns"),
+        "text": tr(_K + "pppoe.hint"),
+    }
+
+
+def validate_routeros_cidr(cidr):
+    """Validate an IPv4 CIDR for MikroTik RouterOS bypass rules; rejects 0.0.0.0/0, private/loopback/multicast."""
+    if not isinstance(cidr, str) or "\n" in cidr or "\r" in cidr:
+        raise ValueError("CIDR must be a single-line string")
+    s = cidr.strip()
+    if any(ord(ch) < 32 or ord(ch) > 126 for ch in s):
+        raise ValueError("Invalid characters in CIDR")
+    net = ipaddress.IPv4Network(s, strict=False)
+    if (net.prefixlen == 0 or net.is_private or net.is_unspecified or net.is_loopback
+            or net.is_link_local or net.is_multicast or net.is_reserved):
+        raise ValueError("CIDR not allowed for bypass: %s" % s)
+    return str(net)
+
+
+def validate_routeros_token(value, what="list_name"):
+    if not isinstance(value, str) or "\n" in value or "\r" in value or not _ROS_TOKEN_RE.fullmatch(value):
+        raise ValueError("Invalid RouterOS %s: %r" % (what, value))
+    return value
+
+
+def validate_routeros_comment(value):
+    if not isinstance(value, str) or "\n" in value or "\r" in value or not _ROS_COMMENT_RE.fullmatch(value):
+        raise ValueError("Unsafe RouterOS comment: %r" % (value,))
+    return value
+
+
+def mikrotik_ru_bypass_rsc(subnets=None, list_name="kaskad-ru", comment="Kaskad RU bypass"):
+    """Generate an injection-safe RouterOS 7 RU local-bypass snippet (address-list + main routing rules)."""
+    lname = validate_routeros_token(list_name, "list_name")
+    cmt = validate_routeros_comment(comment)
+    raw_list = MIKROTIK_RU_BYPASS_SUBNETS if subnets is None else subnets
+    if not isinstance(raw_list, (list, tuple)) or not raw_list:
+        raise ValueError("subnets must be a non-empty list of IPv4 CIDRs")
+    seen, cidrs = set(), []
+    for item in raw_list:
+        c = validate_routeros_cidr(item)
+        if c not in seen:
+            seen.add(c)
+            cidrs.append(c)
+    lines = [
+        "# Kaskad: optional RU local-bypass (routes RU subnets directly via main table)",
+        "# PPPoE hint: MTU 1412 (AmneziaWG) / 1420 (WireGuard) / 1280 (safe); disable ISP WAN DNS",
+    ]
+    for c in cidrs:
+        lines.append('/ip firewall address-list add list=%s address=%s comment="%s"' % (lname, c, cmt))
+    for c in cidrs:
+        lines.append('/routing rule add dst-address=%s action=lookup-only-in-table table=main comment="%s"' % (c, cmt))
+    return "\n".join(lines) + "\n"
+
+
+def mikrotik_rsc_with_options(rsc_text, ru_bypass=False, subnets=None, list_name="kaskad-ru",
+                              comment="Kaskad RU bypass", pppoe_hint=True):
+    """Optionally enrich a MikroTik .rsc script with PPPoE MTU/DNS hint and RU local-bypass rules.
+    When ``ru_bypass=True``, injects validated bypass rules right before the catch-all ``table=kaskad`` rule."""
+    text = str(rsc_text or "")
+    pppoe_line = "# PPPoE MTU: 1412 (AWG) / 1420 (WG) / 1280 (safe); DNS: disable ISP WAN DNS, use tunnel DNS"
+    if pppoe_hint and "PPPoE MTU:" not in text:
+        lines = text.splitlines()
+        insert_at = 0
+        while insert_at < len(lines) and lines[insert_at].startswith("#"):
+            insert_at += 1
+        lines.insert(insert_at, pppoe_line)
+        text = "\n".join(lines) + ("\n" if text.endswith("\n") or lines else "")
+    if not ru_bypass:
+        return text
+    snippet = mikrotik_ru_bypass_rsc(subnets=subnets, list_name=list_name, comment=comment)
+    lines = text.splitlines()
+    target_idx = None
+    for i, ln in enumerate(lines):
+        if ln.startswith("/routing rule add ") and "table=kaskad" in ln:
+            target_idx = i
+            break
+    if target_idx is not None:
+        merged = lines[:target_idx] + snippet.rstrip("\n").splitlines() + lines[target_idx:]
+        return "\n".join(merged) + "\n"
+    sep = "" if (not text or text.endswith("\n")) else "\n"
+    return text + sep + snippet

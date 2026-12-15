@@ -128,6 +128,14 @@ class LayerTest(RootCase):
         (ev,) = L.take_published()
         return ev
 
+    def test_partial_upload_reason(self):
+        a = donepush.args_of({"mode": "full", "status": "partial", "tests": [
+            {"test": "load_retr", "why": "no_upload"}, {"test": "net_up", "why": "no_target"}]})
+        e = self.publish(a)
+        self.assertIn("Точка не вернула результат", live.event_text(e, "ru"))
+        self.assertIn("The endpoint returned no result", live.event_text(e, "en"))
+        self.assertIsNone(donepush.partial_why([{"why": "busy"}, {"why": "unknown"}]))
+
     def test_words_of_every_variant(self):
         """NS-D34: by the status of the check — the end with «N от обычного» (rel), the end without a number, a partial
         check, the failure with its reason; RU and EN, the whole line."""
@@ -139,8 +147,8 @@ class LayerTest(RootCase):
                  (dict(base, rel=None), "gw_live.event.bench_done_bare",
                   "Проверка сервера (быстрая) закончена", "Server check (quick) is done"),
                  (dict(base, status="partial", rel=80), "gw_live.event.bench_partial",
-                  "Проверка сервера (быстрая) закончена, не все тесты прошли",
-                  "Server check (quick) is done, not every test passed"),
+                  "Проверка сервера (быстрая) завершена с неполными данными",
+                  "Server check (quick) completed with partial results"),
                  (dict(base, status="failed", why="error", mode="full"), "gw_live.event.bench_failed",
                   "Проверка сервера (полная) не удалась. Проверка прервалась ошибкой",
                   "Server check (full) failed. The check stopped on an error")]

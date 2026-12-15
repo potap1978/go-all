@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru" data-hero="" data-theme="dark" data-tint="neutral" data-density="detailed" data-btn="pill" data-cards="shadow" data-fs="m" data-vibrant="false" data-motion="on" data-device="desktop" data-demo="">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="__CSP__">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="goKaskad K-3 demo: the installer, the Quick Start wizard and the panel on made-up data.">
+  <link rel="icon" href="data:,">
+  <title>goKaskad K‑3 — демо</title>
+  <!-- Landing page of the demo (tools/demo/site/index.html → index.html). Both languages are in the page; demo.css shows
+       the one of <html lang> (pre.js sets it). No inline scripts or styles: CSP of the panel. -->
+  <script src="demo/pre.js?v=__V__"></script>
+  <script src="demo/data.js?v=__V__"></script>
+  <script src="app/boot.js?v=__V__"></script>
+  <link rel="stylesheet" href="app/tokens.css?v=__V__">
+  <link rel="stylesheet" href="demo/demo.css?v=__V__">
+</head>
+<body class="kd-page">
+  <main class="kd-wrap" id="main">
+    <h1 class="kd-h1">goKaskad K‑3</h1>
+    <p class="kd-sub"><span data-l="ru">Демо: установка, мастер настройки и панель</span><span data-l="en">Demo: the installer, the setup wizard and the panel</span></p>
+    <p class="kd-lead" data-l="ru">goKaskad K‑3 превращает ваш VPS в узел каскада: принимает телефоны, компьютеры и роутеры по AmneziaWG, WireGuard, VLESS и ещё десятку протоколов и выпускает их трафик через ноды выхода в других странах — по уровням и с автоматическим резервом. Ставится одной командой, настраивается мастером в браузере, управляется из панели и Telegram-бота.</p>
+    <p class="kd-lead" data-l="en">goKaskad K‑3 turns your VPS into a cascade node: it takes phones, computers and routers over AmneziaWG, WireGuard, VLESS and a dozen more protocols and sends their traffic out through exit nodes in other countries — by levels, with automatic failover. One command installs it, a wizard in the browser sets it up, the panel and a Telegram bot run it.</p>
+    <div class="kd-warn" role="note">
+      <p data-l="ru"><b>Демо работает на вымышленных данных. Подключиться к серверу нельзя.</b> Не вводите настоящие пароли и ключи. Обновление страницы сбросит настройки сервера. Браузер запомнит язык и оформление.</p>
+      <p data-l="en"><b>This demo uses sample data. You cannot connect to a server.</b> Do not enter real passwords or keys. Reloading resets the server settings. Your browser remembers the language and theme.</p>
+    </div>
+    <div class="kd-cards">
+      <a class="kd-card" href="install/" data-go="">
+        <span class="kd-card__n">01</span>
+        <span class="kd-card__t"><span data-l="ru">Посмотреть установку</span><span data-l="en">Watch the install</span></span>
+        <p class="kd-card__d"><span data-l="ru">Одна команда в SSH: язык, пакеты, ядро, ссылка на мастер. Запись терминала с паузой и ускорением.</span><span data-l="en">One command over SSH: language, packages, core, a link to the wizard. A terminal replay you can pause and speed up.</span></p>
+        <span class="kd-btn kd-btn--ghost"><span data-l="ru">Смотреть</span><span data-l="en">Watch</span></span>
+      </a>
+      <a class="kd-card" href="app/setup/" data-go="">
+        <span class="kd-card__n">02</span>
+        <span class="kd-card__t"><span data-l="ru">Мастер настройки</span><span data-l="en">Setup wizard</span></span>
+        <p class="kd-card__d"><span data-l="ru">«Быстрый старт» в браузере: пароль, протоколы, пробросы, ноды выхода, домен, бот и первое устройство — с видео-подсказками.</span><span data-l="en">Quick Start in the browser: password, protocols, forwards, exit nodes, domain, bot and the first device — with video hints.</span></p>
+        <span class="kd-btn kd-btn--main"><span data-l="ru">Открыть мастер</span><span data-l="en">Open the wizard</span></span>
+      </a>
+      <a class="kd-card" href="app/" data-go="">
+        <span class="kd-card__n">03</span>
+        <span class="kd-card__t"><span data-l="ru">Панель</span><span data-l="en">Panel</span></span>
+        <p class="kd-card__d"><span data-l="ru">Пользователи и устройства, протоколы, выходы и уровни, здоровье узла, трафик, правила маршрутизации, поиск ⌘K.</span><span data-l="en">Users and devices, protocols, exits and levels, node health, traffic, routing rules, search ⌘K.</span></p>
+        <span class="kd-btn kd-btn--ghost"><span data-l="ru">Открыть панель</span><span data-l="en">Open the panel</span></span>
+      </a>
+    </div>
+    <h2 class="kd-h2"><span data-l="ru">Что внутри</span><span data-l="en">What's inside</span></h2>
+    <ul class="kd-feat">
+      <li><span data-l="ru"><b>14 протоколов входа</b> — AmneziaWG 1.5/2.0/3.1, WireGuard, VLESS (TLS и Reality), Hysteria2, TrustTunnel, OpenVPN, IKEv2, L2TP/IPsec, SSTP, OpenConnect, SOCKS5, PPTP</span><span data-l="en"><b>14 inbound protocols</b> — AmneziaWG 1.5/2.0/3.1, WireGuard, VLESS (TLS and Reality), Hysteria2, TrustTunnel, OpenVPN, IKEv2, L2TP/IPsec, SSTP, OpenConnect, SOCKS5, PPTP</span></li>
+      <li><span data-l="ru"><b>Ноды выхода по уровням</b> — резерв срабатывает сам, видно, какой выход сейчас работает</span><span data-l="en"><b>Exit nodes by levels</b> — failover happens by itself, you see which exit works now</span></li>
+      <li><span data-l="ru"><b>Пользователи и устройства</b> — ссылка, QR-код или файл для приложения, группы и шаблоны</span><span data-l="en"><b>Users and devices</b> — a link, a QR code or a file for the app, groups and templates</span></li>
+      <li><span data-l="ru"><b>Маршрутизация</b> — какие сайты идут напрямую, какие через выход, свои правила</span><span data-l="en"><b>Routing</b> — which sites go direct, which through an exit, your own rules</span></li>
+      <li><span data-l="ru"><b>Здоровье и трафик</b> — проверки сервера и выходов, графики, история</span><span data-l="en"><b>Health and traffic</b> — checks of the server and exits, charts, history</span></li>
+      <li><span data-l="ru"><b>Пробросы</b> — классический каскад портов на nftables</span><span data-l="en"><b>Forwards</b> — the classic port cascade on nftables</span></li>
+      <li><span data-l="ru"><b>Свой домен и сайт</b> — сертификат, сайт-маскировка, VLESS на TLS</span><span data-l="en"><b>Your domain and site</b> — certificate, a cover site, VLESS over TLS</span></li>
+      <li><span data-l="ru"><b>Telegram-бот и ИИ-агент</b> — управление узлом из Telegram и из Claude (MCP)</span><span data-l="en"><b>Telegram bot and AI agent</b> — run the node from Telegram and from Claude (MCP)</span></li>
+    </ul>
+    <h2 class="kd-h2"><span data-l="ru">Ссылки</span><span data-l="en">Links</span></h2>
+    <div class="kd-links" id="kd-links">
+      <span class="kd-soon" data-link="repo"><span data-l="ru">Репозиторий на GitHub — скоро</span><span data-l="en">GitHub repository — soon</span></span>
+      <span class="kd-soon" data-link="guide"><span data-l="ru">Инструкция — скоро</span><span data-l="en">Guide — soon</span></span>
+    </div>
+    <p class="kd-foot"><span data-l="ru">goKaskad K‑3 · версия <span data-ver="">—</span> · демо собрано из кода этого выпуска; бэкенд — бутафорский, в браузере.</span><span data-l="en">goKaskad K‑3 · version <span data-ver="">—</span> · the demo is built from the code of this release; the backend is a fake one in the browser.</span></p>
+  </main>
+  <script defer src="demo/land.js?v=__V__"></script>
+  <script defer src="demo/bar.js?v=__V__"></script>
+</body>
+</html>

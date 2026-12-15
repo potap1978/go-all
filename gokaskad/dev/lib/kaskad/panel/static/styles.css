@@ -19,8 +19,8 @@ a:hover { opacity: .8; }
 [hidden] { display: none !important; }
 .gx-app { position: relative; display: flex; height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; background: var(--background); color: var(--foreground); }
 
-.gx-logo { width: 40px; height: 40px; flex: none; border-radius: 11px; background: var(--brand-grad); color: #fff; display: grid; place-items: center; font: 800 .75rem/1 var(--font); }
-.gx-logo--sm { width: 40px; height: 40px; font-size: .6875rem; }
+.gx-logo { width: 40px; height: 40px; flex: none; display: block; }
+.gx-logo img { display: block; width: 100%; height: 100%; }
 
 /* Боковое меню: 248 px, пункты 44 px, текущий — на поверхности, жирнее */
 .gx-side { width: var(--side-w); flex: none; display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-3); background: var(--background); overflow: auto; }
@@ -77,7 +77,7 @@ span.gx-side__ic:hover { background: transparent; }
 .gx-head__title { min-width: 0; flex: 0 1 auto; display: flex; align-items: center; gap: var(--sp-2); }
 .gx-crumb { display: flex; align-items: center; gap: 6px; min-width: 0; font: 400 var(--fs-sm) var(--font); color: var(--text-3); white-space: nowrap; }
 .gx-crumb > * { flex: none; }
-.gx-crumb > span:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); }
+.gx-crumb > #crumbHost { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); }
 .gx-h1 { margin: 0; min-width: 0; font: 600 var(--fs-h1)/1.2 var(--font-head); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 [data-density="min"] .gx-h1 { font-size: 1.875rem; }
 [data-density="min"] .gx-crumb { display: none; }
@@ -104,9 +104,9 @@ span.gx-side__ic:hover { background: transparent; }
 .kb2-fz > button:hover { color: var(--foreground); }
 .kb2-fz > button[aria-checked="true"] { background: var(--segment); box-shadow: var(--segment-shadow); color: var(--foreground); }
 .kb2-fz > button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-/* 3.3.7.17 Р5 (доска kaskad-mip r2, правка основы принята): ниже 900 «A A A» в шапке нет — размер текста остаётся в «Виде»,
-   заголовок части целиком */
-@media (max-width: 899.98px) { .gx-head .kb2-fz { display: none; } }
+/* На узком экране с раскрытым меню и видеопомощью оставляем место заголовку.
+   Размер текста по-прежнему доступен в «Виде». */
+@media (max-width: 1023.98px) { .gx-head .kb2-fz { display: none; } }
 html[data-fs="l"] .kk-hfind__k { display: none; }
 /* от 1100 (меню с подписями рядом с подменю; эталон nav2 r4, H6): заголовок раздела — целиком; место уступают
    поле поиска (сжимается первым) и «Вид» (значком до 1280, подпись — подсказкой). Т3 №17: с «A A A» и на 1440 —
@@ -350,7 +350,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 #loginHost[hidden] { display: none !important; }
 .kk-login { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 16px; background: var(--background); overflow: auto; }
 .kk-login__box { width: min(420px, 100%); display: grid; gap: var(--sp-4); padding: var(--sp-8) var(--sp-6); border-radius: var(--r-card); background: var(--card-bg); border: 1px solid var(--card-bd); box-shadow: var(--card-sh); }
-.kk-login__box .gx-logo { width: 48px; height: 48px; border-radius: 13px; }
+.kk-login__box .gx-logo { width: 48px; height: 48px; }
 .kk-login__t { margin: 0; font: 600 var(--fs-h2)/1.75rem var(--font-head); }
 .kk-login__err .gx-al__text { color: var(--foreground); }
 
@@ -530,16 +530,22 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
    ≈ 1460) — «Группа» 220, линия 140 и объём за сутки. Раскрытие — kk-exd. ── */
 /* 3.3.7.16 (доска «Группы и выходы» r1 «Ширина → сетка», решения координатора 1–3): Выход · Адрес · IP · Состояние ·
    Тип · Группа · Отклик · Активность. Сетку по ширине таблицы выбирает app.js exFit (data-exl — сколько столбцов
-   спрятано справа: Активность → Отклик → Группа → Тип; «s» — адрес и метка IP второй строкой под именем); ширина
+   спрятано справа: Активность → Группа → Тип → TCP / HTTP; «s» — адрес и метка IP второй строкой под именем); ширина
    «Адреса» — --exa-a по самому длинному адресу списка. Числа — те же, что в EXF (exFit) */
 .gx-xt--exa { --exa-a: 153px; }
+.kk-dn--md .gx-xt--exa { --xt-gap: 8px; }
+@container xt (max-width: 1000px) { .kk-dn--md .gx-xt--exa > * { --xt-gap: 6px; } }
+@container xt (max-width: 859.98px) { .kk-dn--md .gx-xt--exa > * { --xt-gap: 5px; } }
+/* Между колонками всего 5–8 px. Зона нажатия занимает до 2 px за краем
+   колонки с каждой стороны, подпись остаётся на одной оси с ячейками. */
+.gx-xt--exa .gx-xt__hc { margin-inline: -2px; padding-inline: 2px; }
 /* HUNT-design D-2: «Состояние», «Тип», «Группа», «Отклик» — по самому длинному значению (app.js exColW: --exa-st, --exa-ty,
    --exa-gr, --exa-rt); числа — ширины до замера */
 .gx-xt--exa { --st: var(--exa-st, 108px); --ty: var(--exa-ty, 96px); --gr: var(--exa-gr, 68px); --rt: var(--exa-rt, 48px); }
 .kk-dn--md .gx-xt--exa > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px var(--st) var(--ty) var(--gr) var(--rt) 72px 28px; }
 .kk-dn--md .gx-xt--exa[data-exl="1"] > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px var(--st) var(--ty) var(--gr) var(--rt) 28px; }
-.kk-dn--md .gx-xt--exa[data-exl="2"] > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px var(--st) var(--ty) var(--gr) 28px; }
-.kk-dn--md .gx-xt--exa[data-exl="3"] > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px var(--st) var(--ty) 28px; }
+.kk-dn--md .gx-xt--exa[data-exl="2"] > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px var(--st) var(--ty) var(--rt) 28px; }
+.kk-dn--md .gx-xt--exa[data-exl="3"] > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px var(--st) var(--rt) 28px; }
 .kk-dn--md .gx-xt--exa[data-exl="4"] > * { --cols: 32px minmax(0, 1fr) var(--exa-a) 36px var(--st) 28px; }
 .kk-dn--md .gx-xt--exa[data-exl="s"] > *, .kk-dn--row .gx-xt--exa[data-exl="s"] > * { --cols: 32px minmax(0, 1fr) var(--st) 28px; }
 .kk-dn--lg .gx-xt--exa { --gr: var(--exa-gr, 84px); }
@@ -616,16 +622,16 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 }
 @container xt (max-width: 1399.98px) { .gx-xt--exa .kk-act > .gx-spark { --spark-w: 48px; --spark-h: 12px; } }
 /* раскрытие строки: подробности плитки без рамки, по левому краю имени; действия — строкой, корзина справа */
-.gx-xt .gx-tc.kk-exd { gap: 10px; margin: 0 12px 12px 52px; padding: 2px 0 0; background: none; border: 0; box-shadow: none; border-radius: 0; }
+.gx-xt .gx-tc.kk-exd { gap: 6px; margin: 0 12px 0 52px; padding: 2px 0 6px; background: none; border: 0; box-shadow: none; border-radius: 0; }
 .kk-dn--lg .gx-xt .gx-tc.kk-exd { margin-left: 100px; }
 .kk-dn--row .gx-xt .gx-tc.kk-exd { margin-left: 40px; }
 /* NODE-W5 (владелец 12.11): нода и её выходы — дерево, как «Пользователи» (xt.css .gx-xt--tree, группа-дерево). --tx —
    центр значка ноды от левого края строки (отступ 8 + переключатель + зазор + шеврон 14 + зазор кнопки + половина
    значка), --xt-ind — выход ноды начинается под началом имени ноды (его строка — обычная строка выхода, только сдвинута);
    отвод --tw кончается за 3 px до шеврона выхода. Подробности выхода — с тем же сдвигом, линия идёт левее них */
-.gx-xt--exa .gx-xt__g.gx-xt--tree { --tx: 85px; --av: 11px; --trad: 8px; --tw: 16px; --xt-ind: 52px; }
+.gx-xt--exa .gx-xt__g.gx-xt--tree { --tx: 86px; --av: 8px; --trad: 8px; --tw: 15px; --xt-ind: 52px; }
 .kk-dn--lg .gx-xt--exa .gx-xt__g.gx-xt--tree { --tx: 102px; --av: 16px; --trad: 10px; --tw: 25px; --xt-ind: 70px; }
-.kk-dn--row .gx-xt--exa .gx-xt__g.gx-xt--tree { --tx: 79px; --av: 11px; --trad: 6px; --tw: 14px; --xt-ind: 48px; }
+.kk-dn--row .gx-xt--exa .gx-xt__g.gx-xt--tree { --tx: 84px; --av: 8px; --trad: 6px; --tw: 9px; --xt-ind: 48px; }
 .gx-xt--exa .gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__r > .gx-xt__x { padding-left: var(--xt-ind); }
 .gx-xt--exa .gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__sub > .gx-tc.kk-exd { margin-left: calc(52px + var(--xt-ind)); }
 .kk-dn--lg .gx-xt--exa .gx-xt--tree > .gx-xt__sub > .gx-xt__g > .gx-xt__sub > .gx-tc.kk-exd { margin-left: calc(100px + var(--xt-ind)); }
@@ -676,7 +682,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 [data-device="phone"] .kk-ex__end { display: grid; grid-template-columns: minmax(0, 1fr); }
 [data-device="phone"] .kk-ex__end > .ga-btn { width: 100%; justify-content: center; }
 .kk-ex__body { display: grid; min-width: 0; }
-.kk-ex__info { margin: 0; max-width: 880px; color: var(--text-2); }
+.kk-ex__info { margin: 0; max-width: var(--form-max); color: var(--text-2); }
 
 /* ════════════════════════════════════════════════════════════════════════════
    5. Знакомство с панелью (3.3.2, №14 владельца)
@@ -752,7 +758,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-eg-card.is-open > .kk-eg-head .kk-eg-chev, .kk-eg-more.is-open > .kk-eg-more__tog .kk-eg-chev { transform: rotate(180deg); color: var(--foreground); }
 .kk-eg-body { display: flex; flex-direction: column; gap: 14px; padding: 16px 20px 20px; border-top: 1px solid var(--separator); }
 .kk-eg-body[hidden], .kk-eg-more__b[hidden] { display: none; }
-.kk-eg-body--form > * { max-width: var(--form-max); }
+.kk-eg-body--form > p { max-width: var(--form-max); }   /* 3.4: блоки — на всю ширину карточки, абзацы — мерой строки */
 /* второй уровень группы: «Поведение и проверки» строкой с шевроном */
 .kk-eg-more { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; border-top: 1px solid var(--border); }
 .kk-eg-more__tog { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 4px; border: 0; border-radius: var(--r-field); background: none; color: var(--foreground); font: inherit; text-align: left; cursor: pointer; }
@@ -920,7 +926,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
    Шлюз, Время, Хранение, Проверка сервера, Копия, GitHub) — карточки до --form-max по левому краю; списки и сетки — во
    всю ширину. Изменённое поле — подпись с точкой акцентом (gx-dirty). «Проверка сервера» — две колонки строк gx-kv. */
 .kk-phead__s { margin: 0; max-width: var(--form-max); color: var(--text-2); font-size: var(--fs); line-height: 1.25rem; text-wrap: pretty; }
-.kk-part--form > * { max-width: var(--form-max); min-width: 0; }
+.kk-part--form > * { min-width: 0; }   /* 3.4 (владелец 11.12): карточки части-формы — на всю ширину части, как у соседних разделов */
 .gx-dirty { display: inline-flex; align-items: center; gap: 6px; }
 .gx-dirty::before { content: ""; width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent); }
 .kk-hc { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 var(--sp-6); align-items: stretch; min-width: 0; --kv-label: 112px; }
@@ -931,7 +937,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .gx-sw__t > .kk-swwarn { color: var(--text-3); }   /* пояснение под переключателем истории (кадр Н1) */
 
 /* ── «Уведомления» по кадру Н8 (nav2 r3, владелец 20.10: часть — в один экран 1440×900) ──────────────────────────
-   Полоса gx-nhead «В бот @имя · Все», группы событий карточками gx-ngrp колонками (CSS columns: 1 — планшет и телефон,
+   Полоса gx-nhead «Панель и Telegram @имя · Все», группы событий карточками gx-ngrp колонками (CSS columns: 1 — планшет и телефон,
    3 — 1100–1999, 4 — от 2000), строка gx-nrow 32: подпись · ⓘ · маленький переключатель справа; у группы
    «N из M» и «все» (gx-nsw, role=checkbox: вкл / выкл / смешано). Будущие группы — gx-ngrp--soon (пунктир, серым).
    UI-A2: 3 колонки уже с 1100 (было 2 до 1439: на 1100×900 и 1280×900 часть не помещалась на 234 и 200 px — правило r3
@@ -947,10 +953,11 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .gx-nsw:hover:not([disabled]) { background: var(--surface-2); color: var(--foreground); }
 .gx-nsw[disabled] { opacity: var(--disabled-opacity, .45); cursor: not-allowed; }
 .gx-ngrid { column-count: 1; column-gap: 12px; }
-/* компьютер: пояснение под «В бот» — одной строкой (полный текст — в title), полоса 62 на любой ширине */
+.gx-ngrid[data-thresholds="true"] { column-width: 16rem; }
+/* На компьютере пояснение под «Панель и Telegram» идёт одной строкой, полный текст есть в title. */
 @media (min-width: 1100px) { .gx-ngrid { column-count: 3; } .gx-nhead__s { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
 @media (min-width: 2000px) { .gx-ngrid { column-count: 4; } }
-.gx-ngrp { break-inside: avoid; display: grid; min-width: 0; margin: 0 0 12px; border-radius: var(--r-tile); background: var(--card-bg); border: 1px solid var(--card-bd); box-shadow: var(--card-sh); }
+.gx-ngrp { break-inside: avoid; display: grid; min-width: 0; margin: 0 0 12px; overflow: clip; border-radius: var(--r-tile); background: var(--card-bg); border: 1px solid var(--card-bd); box-shadow: var(--card-sh); }
 .gx-ngrp__h { display: flex; align-items: center; gap: 6px; min-width: 0; height: 40px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--separator); }
 .gx-ngrp__h > .gi { flex: none; color: var(--text-2); }
 .gx-ngrp__t { margin: 0; flex: 1; min-width: 0; font: 600 var(--fs-sm)/1.125rem var(--font); color: var(--foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -960,10 +967,46 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .gx-ngrp__n { flex: none; font-size: .75rem; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .gx-ngrp__h > .gx-soon { flex: none; }
 .gx-ngrp__h > .gx-nsw { gap: 6px; padding: 0 2px 0 6px; }
-.gx-ngrp__l { margin: 0; padding: 4px 0; list-style: none; display: grid; }
+.gx-ngrp__l { margin: 0; padding: 0; list-style: none; display: grid; }
 .gx-ngrp__l[hidden] { display: none; }
 .gx-nrow { display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; min-height: 32px; padding: 0 6px 0 12px; min-width: 0; }
 .gx-nrow:hover { background: var(--surface-hover); }
+/* Одна подложка на событие. Порог можно настроить и до включения уведомления. */
+.kk-nthresholds {
+  flex: 1 1 100%; min-width: 0; margin: 0 4px 6px 0; padding: 3px 7px 3px 10px;
+  border-radius: var(--r-field); background: var(--tile-bg);
+  --nt-op: var(--text-2);
+}
+.gx-nrow__sw[aria-checked="true"] ~ .kk-nthresholds {
+  background: color-mix(in oklab, var(--accent) 10%, var(--tile-bg));
+  --nt-op: color-mix(in oklab, var(--accent-text) 85%, var(--foreground));
+}
+.kk-nthreshold {
+  display: grid; grid-template-columns: minmax(0, 1fr) 1em clamp(80px, 26%, 6.25rem);
+  gap: 6px; align-items: center; padding-block: 3px;
+  color: var(--text-2); font-size: var(--fs-xs); line-height: 1.35; cursor: text;
+}
+.kk-nthreshold + .kk-nthreshold { border-top: 1px solid color-mix(in oklab, var(--foreground) 8%, transparent); }
+.kk-nthreshold > span { overflow-wrap: anywhere; text-wrap: balance; }
+.kk-nthreshold__op { text-align: center; color: var(--nt-op); font: 500 .875rem/1 var(--mono); }
+.kk-nthreshold input.gx-input {
+  height: 28px; padding: 3px 8px; font-size: var(--fs-sm); font-variant-numeric: tabular-nums;
+  border-radius: var(--r-tag);
+}
+.kk-nthreshold input::placeholder { color: var(--text-3); opacity: 1; }
+.kk-nthreshold:focus-within { color: var(--foreground); }
+.kk-nprof__thresholds { display: inline-flex; align-items: center; gap: 5px; }
+@media (min-width: 720px) {
+  .gx-ngrid[data-thresholds="false"] .kk-nthresholds,
+  .kk-nprof__thresholds[aria-expanded="false"] + .kk-nthreshold-help { display: none; }
+}
+@media (max-width: 719.98px) { .kk-nprof__thresholds { display: none; } }
+.kk-nthreshold input.gx-input:invalid { box-shadow: inset 0 0 0 1px var(--danger), 0 0 0 3px var(--danger-soft); }
+.kk-nthreshold-help { flex-basis: 100%; color: var(--text-2); font-size: .78125rem; line-height: 1.4; }
+@media (max-width: 719.98px) {
+  .kk-nthreshold { grid-template-columns: minmax(0, 1fr) 1em 5.75rem; font-size: var(--fs-sm); }
+  .kk-nthreshold input.gx-input { height: 38px; font-size: max(1rem, 16px); }
+}
 .gx-nrow__t { flex: 1; min-width: 0; padding: 7px 0; font-size: var(--fs-sm); line-height: 1.125rem; text-wrap: pretty; cursor: pointer; }
 .gx-nrow__i { flex: none; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-3); cursor: help; }
 .gx-nrow__i:hover, .gx-nrow__i[aria-expanded="true"] { color: var(--foreground); background: var(--surface-2); }
@@ -999,7 +1042,11 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
   .gx-ngrp__h { height: auto; min-height: 40px; padding-block: 4px; }
   .gx-ngrp__t { white-space: normal; text-wrap: balance; line-height: 1rem; }
 }
-@media (min-width: 1100px) and (max-width: 1279.98px) { .gx-ngrp__h > .gi { display: none; } }
+@media (min-width: 1100px) and (max-width: 1279.98px) {
+  .gx-ngrp__h > .gi { display: none; }
+  /* В коротких колонках до четырёх строк текста. Сохраняем строку от 32 px и размер кнопок. */
+  .gx-nrow__t { padding-block: 4px; line-height: 1rem; }
+}
 /* касание (телефон, планшет): строки и заголовки групп 44, группы свёрнуты — раскрываются нажатием на заголовок */
 @media (max-width: 899.98px) {
   .gx-ngrp__h { height: 48px; }
@@ -1061,7 +1108,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-ov__diag .gx-diag__tabs { display: none; }
 /* nav2 r1 / r4: одиночная карточка-форма части («Маршрут по умолчанию», «Профиль по умолчанию», «Блокировка», «Куда пойдёт
    трафик») — не шире 880, по левому краю; списки и сетки части — до правого края */
-.kk-part > .kk-part__form, .kk-part > .kk-stack > .kk-part__form { max-width: 880px; }
+.kk-part > .kk-part__form, .kk-part > .kk-stack > .kk-part__form { min-width: 0; }   /* 3.4: на всю ширину части */
 @media (min-width: 2000px) { .kk-sub { --subnav-w: 200px; } }
 /* ── «Выходы › Внутренние группы» (T15 Q6; РФ-группы Ш1 29.10): группа — общая карточка kk-eg-card (kk-eg-card--ru:
    значок роутера (K.domMark) вместо «РФ», «сейчас: …» в шапке переносится), в теле после уровней — факты kk-rukv; над карточками — схема
@@ -1072,11 +1119,11 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-ru__top { display: flex; align-items: flex-start; gap: 12px 16px; flex-wrap: wrap; }
 .kk-ru__top > .gx-card__acts { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
 .kk-ru__lead { flex: 1 1 360px; margin: 0; max-width: 620px; color: var(--text-2); font-size: var(--fs); line-height: 1.25rem; text-wrap: pretty; }
-.kk-ru { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 920px; min-width: 0; align-items: start; }
+.kk-ru { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; align-items: start; }
 .kk-ru__col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; align-content: start; }
 /* от 1400: группы слева, «Российские выходы» справа (кадр 1.8) — колонки разного содержания и разной высоты */
 .kk-ru__main, .kk-ru__side { min-width: 0; }
-@container kkpart (min-width: 1400px) { .kk-ru { max-width: 2000px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; } }
+@container kkpart (min-width: 1400px) { .kk-ru { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; } }
 @container kkpart (min-width: 1400px) { .kk-rug__kv { --kv-label: 200px; } }
 /* часть уже 600 (768 с подменю): подпись над значением, кнопка — справа от значения; иначе «Добавить условие»
    сжимает значение до столбика в одно слово */
@@ -1117,10 +1164,10 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
   .kk-rux__c4 { display: none; }
 }
 /* «Российских групп пока нет» */
-.kk-empty { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 6px 14px; align-items: start; max-width: 920px; }
+.kk-empty { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 6px 14px; align-items: start; }
 .kk-empty > .gx-card__ic { grid-row: 1 / span 3; }
 .kk-empty__t { margin: 0; font: 600 var(--fs-h3)/1.3 var(--font-head); }
-.kk-empty__p { margin: 0; color: var(--text-2); max-width: 600px; text-wrap: pretty; }
+.kk-empty__p { margin: 0; color: var(--text-2); max-width: var(--form-max); text-wrap: pretty; }
 .kk-empty__b { grid-column: 2; display: flex; gap: 8px; flex-wrap: wrap; padding-top: 8px; }
 /* телефон: карточка группы — значок роутера, имя, «сейчас: …» под ним, стрелка 44 × 44; факты столбиком */
 .kk-mru { display: grid; gap: 10px; }
@@ -1270,7 +1317,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
   --ko-tmax: calc(var(--ko-lab) + 88px + var(--ko-nw) + var(--ko-dw) + var(--ko-c3) + var(--ko-num) + var(--ko-dev) + 32px + 6 * 8px); }
 .ko-blk.ko-ru { --ko-c3: 120px; --ko-num: 72px; }
 .ko-blk.ko-wg:not(.ko-ru) { --ko-num: 140px; }
-.ko-blk > * { max-width: var(--ko-tmax); }
+.ko-blk > * { min-width: 0; }   /* 3.4 (владелец 11.12): таблица уровней — на всю ширину карточки; запас ширины берёт «Нода», «Отклик», «Устройства», поле способа и «⋯» — у правого края (--ko-tmax — сумма колонок, справочно) */
 .ko-blk > .kk-eg-tier { padding: 0; border-radius: 0; background: none; gap: 0; }
 .ko-blk > .kk-eg-tier + .kk-eg-tier { margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--border); }   /* волосок между уровнями */
 .kk-eg-exit, .ko-ch { display: grid; grid-template-columns: calc(var(--ko-lab) + 88px) minmax(0, var(--ko-nw)) minmax(min(var(--ko-dw), 7rem), 1fr) var(--ko-c3) var(--ko-num) var(--ko-dev) 32px; align-items: center; column-gap: 8px; }
@@ -1323,6 +1370,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-eg-exit::after { content: ""; position: absolute; left: var(--ko-lab); right: 0; top: 0; height: 1px; background: var(--separator); pointer-events: none; }
 .kk-eg-exit.is-dirty { background: linear-gradient(var(--accent-soft), var(--accent-soft)) var(--ko-lab) 0 / calc(100% - var(--ko-lab)) 100% no-repeat; }   /* метка места — вне подложки */
 .kk-eg-tier .kk-eg-exit__n > .gx-desc { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); line-height: 1.0625rem; }   /* владелец 13.11: тип и нода (длинный IPv6) — одной строкой в ячейке, целиком — в подсказке; соседние колонки не двигает */
+.kk-eg-tier .kk-eg-exit__n > .gx-desc > .kk-exip { height: 16px; padding: 0 3px; font-size: .625rem; vertical-align: 1px; }
 .kk-eg-exit.is-lifted { background: var(--surface-raised); }   /* «было: Р2 · AmneziaWG 2.0» — одной строкой */
 .kk-eg-exit.is-dirty > .kk-eg-exit__n > b::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: var(--accent); vertical-align: middle; }
 .kk-eg-exit.is-out .kk-eg-exit__n > b { color: var(--text-2); font-weight: 400; }
@@ -1653,3 +1701,502 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-lay__btns { display: inline-flex; flex: none; gap: 2px; margin-left: auto; }
 .kk-lay__cls { display: flex; flex-direction: column; gap: 6px; }
 .kk-lay__cls > .gx-hint:empty, .kk-lay__err:empty { display: none; }
+/* q28: NIC drops threshold preset row on Diagnostics / Server check */
+.gx-nicd { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.gx-nicd__t { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 220px; }
+.gx-nicd__t > .gx-hint { margin: 0; }
+.gx-nicd__h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.gx-nicd__c { flex: 0 1 280px; width: 100%; max-width: 280px; min-width: 220px; }
+.gx-nicd__c .gx-slide { width: 100%; }
+@media (max-width: 640px) { .gx-nicd__c { max-width: none; } }
+/* q06: IPv6 badge on Forwards destination cell & mobile row */
+.gx-fw-dest { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.gx-tbl__c > .gx-fw-counters { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: right; font-size: var(--fs-sm); }
+.gx-fw-dest > .gx-tbl__t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gx-fw-v6 { flex: none; font-size: .6875rem; line-height: 1rem; padding: 1px 6px; }
+
+/* ── Kaskad 3.4: Копия настроек (.kbk) C1 — равные поля пароля 1fr 1fr, спокойная заметка без пароля ── */
+.kk-bk-pw { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; min-width: 0; }
+@media (max-width: 639.98px) { .kk-bk-pw { grid-template-columns: minmax(0, 1fr); } }
+
+/* ── Kaskad 3.4: Уведомления — профили в 1 клик и задержка удержания в шапке «В бот» ── */
+.gx-nhead--v34 { flex-wrap: wrap; row-gap: 10px; }
+.kk-nprof { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; padding-top: 8px; border-top: 1px solid var(--separator); }
+.kk-nprof__btns { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.kk-nprof__btn { height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-pill); background: var(--surface-2); color: var(--text-2); font: 500 .78125rem/1 var(--font); cursor: pointer; transition: background var(--dur) var(--ease), color var(--dur) var(--ease), border-color var(--dur) var(--ease); }
+.kk-nprof__btn:hover { background: var(--surface-hover); color: var(--foreground); }
+.kk-nprof__btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-text); color: var(--accent-text); font-weight: 600; }
+.kk-nprof__btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.kk-nhold { display: inline-flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; font-size: .78125rem; color: var(--text-2); }
+.kk-nhold > label { white-space: nowrap; color: var(--text-2); }
+.kk-nhold select.gx-input, .kk-nhold .gx-select { width: auto; min-width: 96px; max-width: 100%; height: 28px; font-size: .78125rem; }
+@media (max-width: 719.98px) { .kk-nhold { margin-left: 0; width: 100%; justify-content: space-between; } }
+
+/* ── Kaskad 3.4: GitHub SSH deploy key (goInstaller → goKaskad → custom) ── */
+.kk-gh-ssh { display: grid; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--separator); min-width: 0; }
+.kk-gh-ssh__h { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.kk-gh-ssh__t { margin: 0; font: 600 var(--fs)/1.25rem var(--font-head); }
+.kk-gh-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text-2); }
+.kk-gh-chain__arr { color: var(--text-3); }
+
+/* ── Kaskad 3.4: Значок «Версия 3.4» в боковой панели и модальное окно «Что нового в 3.4» ── */
+button.kk-ver-btn { display: inline-flex; align-items: center; gap: 6px; padding: 2px 7px; margin-left: -7px; border: 0; border-radius: var(--r-tag); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background var(--dur) var(--ease), color var(--dur) var(--ease); }
+button.kk-ver-btn:hover { background: var(--surface-hover); color: var(--accent-text); }
+button.kk-ver-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.kk-ver-pill { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--r-pill); background: var(--accent-soft); color: var(--accent-text); font: 600 .6875rem/1 var(--font); }
+.kk-wn, .kk-wn__group { display: grid; gap: 8px; min-width: 0; }
+.kk-wn { gap: 20px; }
+.kk-wn__heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
+.kk-wn__heading h3 { margin: 0; font: 600 var(--fs-sm)/1.35 var(--font-head); color: var(--text-2); }
+.kk-wn__item { min-width: 0; border-radius: var(--r-tile); background: var(--tile-bg); border: 1px solid var(--border); }
+.kk-wn__toggle { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 14px; cursor: pointer; list-style: none; border-radius: inherit; }
+.kk-wn__toggle::-webkit-details-marker { display: none; }
+.kk-wn__toggle:focus-visible { outline-offset: -2px; }
+.kk-wn__ic { width: 32px; height: 32px; border-radius: var(--r-field); display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-text); }
+.kk-wn__b { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.kk-wn__t { font: 600 var(--fs)/1.35 var(--font-head); color: var(--foreground); }
+.kk-wn__d, .kk-wn__more { font-size: var(--fs-sm); line-height: 1.5; color: var(--text-2); text-wrap: pretty; }
+.kk-wn__arrow { color: var(--text-2); }
+.kk-wn__item[open] .kk-wn__arrow { transform: rotate(180deg); }
+.kk-wn__item[open] .kk-wn__t, .kk-wn__toggle:hover .kk-wn__t { color: var(--accent-text); }
+.kk-wn__more { display: grid; gap: 12px; justify-items: start; padding: 0 16px 14px 58px; overflow-wrap: anywhere; }
+.kk-wn__more ul { margin: 0; padding-inline-start: 1.2em; }
+.kk-wn__more li + li { margin-top: 6px; }
+.kk-wn__more li::marker { color: var(--accent-text); }
+.kk-wn__note { margin: 0; color: var(--foreground); }
+@media (max-width: 599.98px) {
+  .kk-wn__toggle { gap: 8px; padding: 10px; }
+  .kk-wn__more { padding: 0 12px 12px; }
+}
+
+
+/* ── Kaskad 3.4: Лаконичные подзаголовки карточек на узком Split-Pane и планшете/телефоне (<= 960px), без урезания ⚠РФ и тревог ── */
+@media (max-width: 960px) {
+  .gx-card__tt > .gx-desc, .gx-pcard__desc, .ux-pc__desc, .kk-phead__s {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  [data-rf] .gx-desc, [data-rf] .kk-phead__s, .kk-rf, .kk-rf *, .gx-al, .gx-al *, .gx-pnote--danger, .gx-pnote--warning, [role="alert"], [role="alert"] * {
+    -webkit-line-clamp: unset;
+    line-clamp: unset;
+    overflow: visible;
+  }
+}
+html[data-ai-dock="split"] .gx-card__tt > .gx-desc,
+html[data-ai-split="1"] .gx-card__tt > .gx-desc,
+body.has-ai-split .gx-card__tt > .gx-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+html[data-ai-dock="split"] [data-rf] .gx-desc,
+html[data-ai-split="1"] [data-rf] .gx-desc,
+body.has-ai-split [data-rf] .gx-desc {
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  overflow: visible;
+}
+.gx-stack { display: grid; gap: 12px; min-width: 0; }
+.kk-nquiet { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.kk-nquiet__t { width: 108px; }
+
+/* ── 3.4 (владелец 11.12, «блоки и кнопки разъезжаются»): единая сетка частей ───────────────────────────────────────
+   Карточки части — на всю ширину части (колпак --form-max снят, --form-max — мера строки пояснений). Внутри карточки:
+   одиночное поле — не шире 520, кнопка рядом с полем — той же высоты и заметной (не голой ссылкой), действия строк
+   «подпись | значение | действие» — у правого края карточки одной высоты; переключатели — до правого края. */
+.kk-part .gx-field__row > .gx-input:not(textarea) { max-width: 520px; }
+.kk-part .gx-card > .gx-field > .gx-input:not(textarea), .kk-part .kk-eg-body > .gx-field > .gx-input:not(textarea) { max-width: 520px; }
+.kk-part .gx-field__row > .ga-btn--ghost:not(.ga-btn--icon) { box-shadow: inset 0 0 0 1px var(--border); }
+.kk-part .gx-field__row > .ga-btn--ghost:not(.ga-btn--icon):hover:not([disabled]) { background: var(--surface-2); }
+.kk-part .gx-sw { max-width: none; }
+/* «Шлюз»: «Сменить» и «Настроить…» — в колонке действий у правого края, той же высоты, что «Выключить шлюз» */
+.kk-gw2__net > span:nth-child(2) > .ga-btn { margin-left: auto; }
+.kk-gw2__net:has(> span:nth-child(2) > .ga-btn) { align-items: center; }
+.kk-gw2__net > span:nth-child(2):has(> .ga-btn) { align-items: center; }
+.kk-gw2__net .ga-btn--sm { height: var(--h-md); padding: 0 18px; font-size: var(--fs); }
+/* «Скорость» (поля порогов): на широкой части — две колонки полей, переключатель и пояснения — во всю строку */
+@container kkpart (min-width: 900px) {
+  .kk-eg-body--form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; align-content: start; }
+  .kk-eg-body--form > :not(.gx-field) { grid-column: 1 / -1; }
+}
+/* «Проверка сервера» от 1280: «Отметки ▲/▼» и «Скорость» — карточками в ряд одной высоты, расписание — во всю ширину */
+@container kkpart (min-width: 1280px) {
+  .kb-sch { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--card-gap); }
+  .kb-sch > :not(.kk-stack):not(.kb-sch__p) { grid-column: 1 / -1; }
+  .kb-sch > .kk-stack, .kb-sch > .kb-sch__p { display: grid; align-content: stretch; min-width: 0; }
+  .kb-sch > .kk-stack > .gx-card, .kb-sch > .kb-sch__p > .gx-card.is-open { height: 100%; align-content: start; }
+  .kb-sch > .kb-sch__p > .gx-card:not(.is-open) { align-self: start; }
+}
+/* пустые состояния — во всю карточку, содержимое по левому краю (как «Внутренних групп пока нет»), не островком по центру */
+.gx-sched__empty { grid-template-columns: 48px minmax(0, 1fr); justify-items: start; align-items: start; gap: 10px 16px; padding: var(--card-p); text-align: left; }
+.gx-sched__empty > .gx-sched__emptyic { grid-row: 1 / span 4; }
+.gx-sched__empty > :not(.gx-sched__emptyic) { grid-column: 2; }
+.gx-sched__empty > .gx-sched__emptyt { max-width: none; align-self: center; min-height: 48px; display: flex; align-items: center; }
+.gx-sched__empty > .gx-propose { max-width: var(--form-max); }
+.gx-sched__empty > .gx-propose__acts { justify-content: flex-start; }
+[data-device="phone"] .gx-sched__empty { grid-template-columns: minmax(0, 1fr); }
+[data-device="phone"] .gx-sched__empty > * { grid-column: 1; grid-row: auto; }
+/* телефон: кнопки у поля — поровну в ряд, действие строки «Шлюза» — во всю ширину (как «Вернуть на IP») */
+[data-device="phone"] .kk-part .gx-field__row > .ga-btn:not(.ga-btn--icon) { flex: 1 1 0; min-width: max-content; }
+[data-device="phone"] .kk-gw2__net > span:nth-child(2) > .ga-btn { flex: 1 1 100%; margin-left: 0; }
+/* часть-форма с несколькими отдельными карточками: от 1280 — сеткой в две колонки, карточки ряда одной высоты */
+@container kkpart (min-width: 1280px) {
+  .kk-part--form > .kk-stack:has(> .gx-card + .gx-card):not(:has(> :not(.gx-card))) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); align-items: stretch; }
+}
+
+.kk-settings-video { display: block; width: 100%; max-height: 70vh; border-radius: var(--r-field, 10px); }
+
+/* Ape mode — видеопомощь использует цвета и масштаб панели. */
+html[data-ape="off"] .kk-ape { display: none !important; }
+.kk-ape-btn {
+  display: inline-flex; flex: none; gap: 5px; align-items: center; justify-content: center;
+  min-width: 34px; min-height: 34px; padding: 0 9px; border: 0; border-radius: var(--r-field);
+  background: var(--accent-soft); color: var(--accent-text); font: 550 .8125rem/1.2 var(--font); cursor: pointer;
+}
+.kk-ape-btn:hover, .kk-ape-row:hover { box-shadow: inset 0 0 0 1px var(--accent-text); }
+.kk-ape-btn:focus-visible, .kk-ape-row:focus-visible, .kk-ape-search:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.kk-ape-stack { display: flex; align-items: center; justify-content: space-between; }
+.kk-srv .kk-ape-btn { margin-inline-start: auto; min-height: 30px; }
+.gx-dlg-bd.kk-ape-open { z-index: 1100; grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+.kk-ape-open .gx-dlg__body { overscroll-behavior: contain; }
+.kk-ape-grid { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(250px, 1fr); align-items: start; gap: 20px; }
+.kk-ape-title { font: 600 1.125rem/1.3 var(--font); margin: 0 0 12px; }
+.kk-ape-steps { color: var(--text-2); margin: 12px 0 0; font: 400 .9375rem/1.48 var(--font); }
+.kk-ape-player { background: var(--surface-2); border-radius: var(--r-tile); overflow: hidden; color: var(--text-2); }
+.kk-ape-player:not(:has(video)) { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 128px; padding: 16px; text-align: center; }
+.kk-ape-player video { width: 100%; max-height: 52vh; aspect-ratio: 16 / 9; background: black; display: block; object-fit: contain; }
+.kk-ape-filter { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.kk-ape-count { color: var(--text-3); white-space: nowrap; font: 500 .8125rem/1.3 var(--font); font-variant-numeric: tabular-nums; }
+.kk-ape-search { flex: 1; width: 100%; min-width: 0; border: 1px solid var(--separator); background: var(--surface); color: inherit; border-radius: var(--r-field); padding: 9px 11px; font: 400 max(1rem, 16px)/1.3 var(--font); }
+.kk-ape-list { overflow-y: auto; max-height: min(56vh, 470px); display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.kk-ape-row { background: none; color: inherit; border: 0; border-radius: var(--r-field); display: grid; gap: 3px; text-align: start; padding: 10px 12px; font: 500 .9375rem/1.25 var(--font); cursor: pointer; }
+.kk-ape-row[hidden] { display: none; }
+.kk-ape-row small { color: var(--text-3); font: 400 .78125rem/1.2 var(--font); }
+.kk-ape-row[aria-current="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.kk-ape-row[aria-current="true"] small { color: inherit; }
+.gx-find__in .kk-ape-btn { min-width: 28px; min-height: 28px; padding: 0 6px; }
+/* На ноутбуках оставляем ширину поиска и крупный заголовок даже при включённой видеопомощи. */
+@media (max-width: 1536px) {
+  html[data-ape="on"] .gx-head { gap: 4px; }
+  .gx-head .kk-ape-btn > span:not(.gi) { display: none; }
+}
+@media (max-width: 760px) {
+  .kk-ape-grid { grid-template-columns: minmax(0,1fr); gap: 16px; }
+  .kk-ape-list { max-height: none; overflow: visible; }
+  .kk-ape-filter { position: sticky; top: -2px; padding: 4px 0; background: var(--surface); }
+  .kk-ape-btn { padding: 0 7px; }
+  .kk-ape-open .gx-dlg__body { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
+}
+.kk-ape-catalog, .kk-ape-lesson { min-width: 0; overflow-wrap: anywhere; }
+.kk-ape-toggle .gx-sw__t { min-width: 0; }
+
+
+/* Settings → Appearance */
+.gx-card.kk-modes { gap: 0; padding: 2px var(--card-p); }
+.kk-modes .kk-mode { min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 0; }
+.kk-mode + .kk-mode { border-top: 1px solid var(--separator); }
+.kk-mode__row { display: grid; grid-template-columns: minmax(0, 1fr) 36px; align-items: center; gap: 8px; }
+.kk-mode .ks-swh { min-width: 0; align-items: center; padding: 8px 0; border: 0; min-height: 48px; gap: 10px; }
+.kk-mode .ks-swh > .gx-card__ic { width: 32px; height: 32px; }
+.kk-mode .ks-swh > .gx-sw__t > span:first-child { font: 500 var(--fs)/1.25rem var(--font); overflow-wrap: anywhere; }
+.kk-mode .ks-swh > .gx-track { margin: 0; }
+.kk-mode__more { display: grid; place-items: center; background: transparent; color: var(--text-2); border: 0; cursor: pointer; width: 44px; height: 44px; flex: none; border-radius: var(--r-field); margin-right: -8px; }
+.kk-mode__more:hover { background: var(--surface-2); color: var(--foreground); }
+.kk-mode__more:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.kk-mode__more[aria-expanded="true"] .gi { transform: rotate(180deg); }
+.kk-mode__body:not([hidden]) { display: grid; gap: 10px; padding: 4px 0 16px; grid-template-columns: minmax(0, 1fr); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.kk-mode__body .ks-nc { padding: 0 0 0 20px; }
+[data-device="phone"] .gx-card.kk-modes { padding-inline: 12px; }
+[data-device="phone"] .kk-mode .ks-swh > .gx-sw__t > span:first-child { font-size: .875rem; }
+
+/* Hosting partners */
+.kk-xp-host { container-type: inline-size; display: grid; gap: 18px; min-width: 0; align-content: start; width: 100%; }
+.kk-xp-host h2, .kk-xp-host h3 { margin: 0; line-height: 1.3; }
+.kk-xp-host h2 { font-size: 1.22rem; }
+.kk-xp-host h3 { font-size: 1rem; font-weight: 650; }
+.hp-hero { padding: 5px 2px 0; }
+.hp-billing .hp-billing-action { display: grid; gap: 12px; padding: 16px; border-radius: var(--r-tile); background: var(--surface-2); min-width: 0; overflow-wrap: anywhere; }
+.hp-billing .hp-pay-link { text-decoration: none; min-height: 42px; height: auto; padding-block: 10px; text-align: center; white-space: normal; }
+.hp-billing .hp-bar strong { overflow-wrap: anywhere; }
+.hp-billing .hp-link { white-space: normal; }
+.hp-billing .gx-seg button { white-space: normal; min-height: 36px; height: auto; }
+.hp-billing + .gx-dlg__foot .ga-btn { white-space: normal; height: auto; min-height: 40px; }
+.hp-error:empty, .hp-link[hidden] { display: none; }
+.hp-stack, .hp-form, .hp-detail, .hp-watch { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.hp-bar, .hp-brand, .hp-code-line, .hp-status, .hp-ips, .hp-step, .hp-toggle, .hp-policy, .hp-safe { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.hp-bar, .hp-code-line, .hp-status { justify-content: space-between; }
+.hp-safe, .hp-policy { font-size: .8125rem; color: var(--text-2); }
+.hp-safe .gi { color: var(--accent-text); }
+.hp-policy { flex-wrap: nowrap; align-items: baseline; padding: 0 2px; }
+
+.hp-cards, .hp-bottom, .hp-fields { display: grid; gap: 14px; grid-template-columns: repeat(3, minmax(0,1fr)); }
+.hp-card, .hp-history, .hp-monitor { background: var(--surface); border: 1px solid var(--separator); border-radius: var(--r-card); box-shadow: var(--surface-shadow); padding: 18px; min-width: 0; }
+.hp-card { display: flex; flex-direction: column; gap: 14px; }
+.hp-brand { flex-wrap: nowrap; gap: 12px; }
+.hp-logo { box-sizing: border-box; width: 48px; height: 48px; flex: none; border-radius: 13px; background: #fff; padding: 8px; object-fit: contain; box-shadow: 0 0 0 1px var(--separator); }
+.hp-cloudvps .hp-logo { padding: 6px; }
+.hp-aeza .hp-logo { padding: 0; }
+.hp-ips { gap: 5px; }
+.hp-ips span { font: 500 .72rem/1.4 var(--mono); color: var(--text-2); padding: 1px 7px; border-radius: 7px; background: var(--surface-2); }
+.hp-offer { background: var(--surface-2); border-radius: var(--r-tile); padding: 12px; display: grid; gap: 8px; flex: 1; align-content: space-between; }
+.hp-offer .hp-bar { min-height: 32px; }
+.hp-amount { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; color: var(--text-2); font-size: .83rem; }
+.hp-amount strong { color: var(--foreground); font-weight: 650; font-size: 1.6rem; letter-spacing: -.04em; line-height: 1.2; }
+.hp-coupon { width: fit-content; display: inline-flex; align-items: center; gap: 2px; border-radius: 9px; padding: 0 3px 0 9px; background: var(--field-background); font: 500 .8rem/1 var(--mono); }
+.hp-coupon .gx-kv__copy { height: 30px; width: 28px; opacity: 1; }
+.hp-link { background: none; border: 0; color: var(--accent-text); font: 550 .8rem/1.35 var(--font); cursor: pointer; text-decoration: none; padding: 6px 0; }
+.hp-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.hp-reg { font-size: .875rem; padding: 9px 2px; }
+.hp-status { font-size: .82rem; min-height: 21px; }
+.hp-dot { display: inline-flex; gap: 7px; align-items: center; color: var(--text-2); }
+.hp-dot::before { content: ""; width: 7px; height: 7px; flex: none; border-radius: 50%; background: currentColor; }
+.hp-dot.done, .hp-dot.active, .hp-result.done { color: var(--success-text); }
+.hp-dot.failed, .hp-dot.blocked, .hp-dot.expired, .hp-dot.awaiting, .hp-dot.captcha, .hp-result.failed, .hp-result.blocked { color: var(--warning-text); }
+.hp-dot.running, .hp-dot.checking { color: var(--accent-text); }
+.hp-cta { border-top: 1px solid var(--separator); padding-top: 12px; min-height: 53px; }
+.hp-bottom[hidden], .hp-form[hidden] { display: none; }
+.hp-buttons, .hp-actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.hp-buttons { flex: 1 1 230px; }
+.hp-buttons .ga-btn, .hp-actions .ga-btn { flex: 1 1 auto; white-space: normal; min-width: 0; height: auto; min-height: 40px; }
+.hp-actions .ga-btn { flex-basis: 44%; }
+.hp-help[open] > summary { margin-bottom: 10px; }
+.hp-help .hp-toggle { margin-top: 10px; }
+.hp-shortcuts { justify-content: flex-start; }
+.hp-pilot:empty { display: none; }
+.hp-pilot, .nw-plan { border: 1px solid var(--separator); background: var(--surface-2); border-radius: var(--r-tile); padding: 14px; }
+.nw-plan { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.nw-plan > span { color: var(--accent-text); font-weight: 600; }
+.nw-pilot-name { overflow-wrap: anywhere; }
+.hp-detail .ga-btn, .hp-pilot .ga-btn { height: auto; min-height: 40px; white-space: normal; }
+.hp-preview { width: 100%; display: block; border-radius: var(--r-tile); background: var(--surface-2); }
+.nw-chooser + .gx-dlg__foot { flex-wrap: wrap; }
+.nw-chooser + .gx-dlg__foot .ga-btn { min-width: 0; height: auto; min-height: 40px; white-space: normal; }
+.hp-bottom { grid-template-columns: 1.12fr 1fr; align-items: start; }
+.hp-monitor, .hp-history { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; }
+.hp-detail:empty { display: none; }
+.hp-form, .hp-detail { gap: 14px; }
+.hp-log { display: grid; max-height: 404px; overflow-y: auto; gap: 4px; }
+.hp-job { width: 100%; text-align: left; background: transparent; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 12px; color: var(--foreground); border: none; border-radius: var(--r-tile); cursor: pointer; font: 530 .875rem/1.35 var(--font); }
+.hp-job:hover { background: var(--surface-2); }
+.hp-job[aria-pressed=true] { background: var(--accent-soft); }
+.hp-job .hp-dot { max-width: 42%; font-size: .8rem; }
+.hp-help { border-top: 1px solid var(--separator); padding: 10px 0 0; }
+.hp-help summary { color: var(--accent-text); cursor: pointer; font-size: .875rem; font-weight: 550; }
+.hp-help > span { display: block; margin-top: 6px; }
+.hp-code-line { padding-top: 10px; border-top: 1px solid var(--separator); }
+.hp-fields { grid-template-columns: repeat(auto-fit,minmax(min(100%,200px),1fr)); }
+.hp-estimate[hidden], .hp-estimate > div:empty { display: none; }
+.hp-estimate select { max-width: 100%; }
+.hp-site { border-top: 1px solid var(--border); padding-top: 12px; justify-items: start; gap: 12px; }
+.hp-messages { overflow-y: auto; max-height: min(35vh, 320px); overscroll-behavior: contain; display: grid; gap: 8px; }
+.hp-ticket { display: grid; gap: 6px; border-radius: 14px; background: var(--surface-2); padding: 12px; overflow-wrap: anywhere; }
+.hp-ticket.mine { background: var(--accent-soft); }
+.hp-thread { background: var(--surface-2); overflow-wrap: anywhere; }
+.hp-text, .gx-dlg[role="alertdialog"] .kk-ul li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.hp-estimate textarea { min-height: 94px; resize: vertical; line-height: 1.5; }
+.hp-estimate .hp-form, .hp-estimate .hp-stack { grid-template-columns: minmax(0,1fr); }
+.hp-toggle { cursor: pointer; font-weight: 500; gap: 10px; }
+.hp-toggle input { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
+.hp-step { margin-top: 8px; gap: 14px; font-size: .82rem; }
+.hp-step .gx-hint { font-variant-numeric: tabular-nums; }
+@container (max-width: 950px) {
+  .hp-cards { gap: 10px; }
+  .hp-card { padding: 13px; gap: 11px; }
+  .hp-offer { padding: 10px; }
+  .hp-cta .ga-btn { padding-inline: 12px; }
+}
+@container (max-width: 800px) {
+  .hp-cards, .hp-bottom { grid-template-columns: 1fr; }
+  .hp-card { display: grid; grid-template-columns: .95fr 1.2fr; padding: 16px; }
+  .hp-offer { grid-area: 1 / 2 / 3 / 3; }
+  .hp-cta { grid-column: 1 / -1; }
+}
+@container (max-width: 520px) {
+  .hp-card { display: flex; gap: 11px; }
+  .hp-safe { display: none; }
+  .hp-cta, .hp-reg { min-height: 42px; }
+  .hp-cta { padding-top: 9px; }
+  .hp-monitor, .hp-history { padding: 14px; }
+  .hp-offer .hp-link, .hp-coupon .gx-kv__copy { min-height: 36px; }
+  .hp-job { flex-wrap: wrap; }
+  .hp-job .hp-dot { max-width: 100%; }
+}
+.hp-watch .hp-bar .gx-hint { min-width: min(150px, 100%); flex: 1; }
+.hp-coupon .gx-kv__copy { background: transparent; margin: 0; }
+
+/* Private partner sign-in viewport. Only the active owner receives frames. */
+.pk-viewport { position: relative; width: min(100%, 520px, max(280px, 52dvh)); margin: 0 auto; border-radius: var(--r-card); overflow: hidden; background: white; outline: 1px solid var(--card-bd); }
+.pk-viewport:focus-within { outline: 2px solid var(--primary); }
+.pk-screen { display: block; width: 100%; height: auto; aspect-ratio: 520 / 590; user-select: none; cursor: pointer; touch-action: manipulation; }
+.pk-keyboard { position: absolute; left: 50%; top: 35%; width: 1px; height: 1px; font-size: max(1rem, 16px); opacity: 0; pointer-events: none; }
+.pk-status { padding: var(--sp-5) 0; text-align: center; }
+/* Scroll the sheet as a whole on small screens, including when the keyboard is open. */
+.gx-dlg__body.nw-chooser, .gx-dlg__body:has(> .pk-viewport) { grid-auto-rows: max-content; }
+.nw-chooser > .gx-segwrap > .gx-seg { width: 100%; grid-auto-columns: 1fr 1fr; }
+.nw-chooser > .gx-segwrap > .gx-seg > button { white-space: normal; height: auto; min-height: 36px; padding: 6px; }
+/* The private sign-in tab and the read-only live view share the same browser chrome. */
+.gx-dlg-bd.pv-backdrop { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); padding: clamp(10px,2.5dvh,26px); }
+.pv-backdrop .gx-dlg.pv-dialog { width: min(100%, 1460px, 146dvh); max-width: none; height: min(100%, 1000px); max-height: 100%; border: 1px solid var(--card-bd); border-radius: 22px; }
+.pv-dialog > .gx-sheet__head { padding: 10px 16px 0; gap: 9px; align-items: center; background: var(--surface-2); }
+.pv-dialog > .gx-sheet__head .gx-sheet__ic { display: none; }
+.pv-dialog > .gx-sheet__head .gx-sheet__tt { background: var(--surface); border-radius: 13px 13px 0 0; flex: 0 1 230px; padding: 12px 17px; }
+.pv-dialog .gx-sheet__title { font-size: .94rem; line-height: 1.2; }
+.pv-dialog .gx-sheet__title::before { content: ""; display: inline-block; width: 9px; height: 9px; background: var(--accent-text); border-radius: 50%; margin-right: 10px; }
+.pv-dialog .gx-close { margin-left: auto; align-self: flex-start; }
+.pv-dialog .gx-close:hover, .pv-btn:hover { background: var(--surface-3); }
+.pv-dialog > .gx-dlg__body { padding: 0; overflow: hidden; gap: 0; grid-template-rows: auto minmax(0,1fr) auto; align-content: stretch; }
+.pv-bar,.pv-status,.pv-controls,.pv-origin,.pv-badge { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pv-bar { padding: 9px 16px; border-bottom: 1px solid var(--separator); }
+.pv-origin { flex: 1; padding: 8px 14px; background: var(--surface-2); color: var(--text-2); border-radius: 12px; font-size: .85rem; }
+.pv-origin span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.pv-controls { gap: 3px; }
+.pv-btn { min-width: 33px; height: 33px; padding: 0 6px; background: none; color: var(--foreground); cursor: pointer; font: 500 1.15rem var(--font); border: 0; border-radius: 9px; }
+.pv-btn:disabled { opacity: .45; }
+.pv-btn:nth-child(2) { font-size: .82rem; min-width: 56px; font-variant-numeric: tabular-nums; }
+.pv-btn:last-child { margin-left: 8px; background: var(--surface-2); }
+.pv-stage { overflow: auto; overscroll-behavior: contain; background: var(--surface-2); position: relative; container-type: size; }
+.pv-stage .pk-viewport { border-radius: 0; outline: 0; position: relative; margin: auto; width: calc(min(100cqw, 100cqh * var(--pv-ratio,1.6)) * var(--pv-zoom,1)); top: max(0px,calc((100cqh - min(100cqw / var(--pv-ratio,1.6),100cqh) * var(--pv-zoom,1))/2)); }
+.pv-stage .pk-screen { aspect-ratio: var(--pv-ratio,1.6); width: 100%; height: auto; display: block; }
+.pv-live .pk-screen { cursor: default; }
+.pv-pointer { pointer-events: none; position: absolute; z-index: 1; width: 20px; height: 26px; background: #6841ec; clip-path: polygon(0 0,97% 56%,60% 61%,83% 91%,64% 100%,43% 67%,14% 91%); transition: top .18s linear,left .18s linear; }
+.pv-status { padding: 10px 18px; border-top: 1px solid var(--separator); font-size: .82rem; color: var(--text-2); }
+.pv-badge { flex-shrink: 0; padding: 4px 9px; background: var(--accent-soft); border-radius: 12px; color: var(--accent-text); font-weight: 600; }
+.pv-live .pv-badge { color: light-dark(#136443,#80dfad); background: light-dark(#d3f2e2,#14352a); }
+.pv-badge::before { content: ""; width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
+.pv-line { flex: 1; }
+.pv-dim { white-space: nowrap; color: var(--text-3); font-family: var(--mono); }
+.pv-dialog .pk-status { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 18px; align-items: center; justify-content: center; padding: 22px; color: var(--text-2); }
+.pv-spin { width: 26px; height: 26px; border: 3px solid var(--card-bd); border-top-color: var(--accent-text); animation: pv-rotate .95s linear infinite; border-radius: 50%; }
+@keyframes pv-rotate { to {transform:rotate(360deg)} }
+.pv-dialog .is-end .pv-spin,.pv-dialog [hidden] { display: none !important; }
+.pv-dialog .gx-dlg__foot { align-items: center; padding: 10px 16px; }
+.pv-help { margin-right: auto; flex: 1; max-width: 740px; }
+.pv-backdrop.pv-expanded { padding: 0; }
+.pv-backdrop.pv-expanded .pv-dialog { border-radius: 0; width: 100%; height: 100%; }
+@media(max-width:760px) {
+  [data-device] .pv-backdrop .gx-dlg.pv-dialog { border-radius: 0; width: 100%; height: 100%; max-height: 100%; }
+  [data-device] .gx-dlg-bd.pv-backdrop { padding: 0; }
+  .pv-dialog > .gx-sheet__head { padding: 6px 10px 0 !important; }
+  .pv-dialog > .gx-sheet__head .gx-sheet__tt { padding: 9px 12px; flex-basis: 160px; }
+  .pv-bar,.pv-status { gap: 6px; padding: 7px; font-size: .77rem; }
+  .pv-origin { padding: 8px 9px; font-size: .76rem; gap: 5px; }
+  .pv-btn { min-width: 28px; padding: 0 4px; }
+  .pv-btn:nth-child(2) { min-width: 44px; }
+  .pv-btn:last-child { margin-left: 1px; }
+  .pv-controls { gap: 1px; }
+  .pv-dim { display: none; }
+  .pv-dialog .pv-help { flex: 1 0 100%; font-size: .73rem; }
+  .pv-dialog .gx-dlg__foot { padding: 9px 11px; }
+  .pv-dialog .gx-dlg__foot > button { flex: 1 1 auto; }
+}
+@media(prefers-reduced-motion:reduce){ .pv-spin { animation: none; } .pv-pointer { transition: none; } }
+/* Partner browser · shared desktop and narrow-screen controls */
+.pv-dialog .pt-strip,.pt-list,.pt-tab,.pt-nav,.pt-address { display:flex; align-items:center; gap:4px; min-width:0; }
+.pv-dialog .pt-strip { flex:1; align-self:stretch; overflow:hidden; }
+.pt-list { overflow-x:auto; scrollbar-width:thin; overscroll-behavior:contain; }
+.pt-tab,.pt-strip>.pv-btn:first-child { padding:3px 8px; flex-shrink:0; border-radius:12px 12px 0 0; color:var(--text-2); }
+.pt-tab.is-on,.pt-strip>.pv-btn[aria-pressed="true"] { color:var(--foreground); background:var(--surface); }
+.pt-label { background:none; border:0; max-width:210px; padding:8px 4px; font:600 .86rem var(--font); color:inherit; cursor:pointer; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+.pt-label::before { content:""; display:inline-block; height:7px; width:7px; border-radius:50%; background:var(--text-3); margin-right:9px; }
+.pt-tab.is-on .pt-label::before { background:var(--accent-text); }
+.pt-strip .pv-btn:last-child,.pt-nav .pv-btn:last-child { margin:0; background:none; }
+.pt-strip .pt-tab .pv-btn { padding:0; font-size:1rem; min-width:24px; width:24px; height:24px; }
+.pt-strip>.pv-btn:not(:only-child) { font-size: .88rem; font-weight:600; padding:6px 12px; min-width:40px; }
+.pt-workspace .pt-strip>.pv-btn:last-child { font-size:1.28rem; padding:0; }
+.pt-workspace .pv-origin { padding:3px 10px; }
+.pt-workspace .pv-origin:focus-within { box-shadow:0 0 0 2px var(--accent-text); }
+.pt-workspace .pv-origin .pv-btn { margin:0; min-width:30px; height:32px; background:none; flex-shrink:0; }
+.pt-location { flex:1; min-width:0; height:32px; color:var(--foreground); background:none; padding:0 2px; border:0; font:inherit; text-overflow:ellipsis; }
+.pt-location:focus-visible { outline:0; }
+.pt-location[aria-invalid=true] { color:var(--danger); }
+.pt-picks { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.pt-picks:empty { display:none; }
+.pt-picks>strong { grid-column:1/-1; margin-bottom:4px; }
+.pt-picks .ga-btn { white-space:normal; height:auto; min-height:42px; line-height:1.25; }
+.pt-address { gap:8px; }
+.pt-address input { flex:1; min-width:0; }
+.pt-layout { display:flex; min-height:0; min-width:0; overflow:hidden; }
+.pt-layout .pv-stage { flex:1; min-height:0; min-width:0; }
+.pt-side { display:flex; flex-direction:column; gap:10px; padding:20px; width:clamp(260px,24%,340px); border-left:1px solid var(--separator); font-size:.88rem; overflow:auto; overflow-wrap:anywhere; }
+[data-ai-dock="left"] .pt-side { order:-1; border-right:1px solid var(--separator); border-left:0; }
+.pt-kicker { color:var(--text-2); font-size:.79rem; }
+.pt-trail { display:grid; list-style:none; padding:0; margin:0; gap:12px; }
+.pt-trail li { display:flex; gap:12px; font-size:.81rem; align-items:baseline; }
+.pt-trail time { color:var(--text-3); font-family:var(--mono); font-size:.74rem; }
+.pt-comment { display:grid; gap:5px; border-radius:12px; padding:14px; background:var(--accent-soft); line-height:1.45; font-size:.85rem; overflow-wrap:anywhere; }
+.pt-comment strong { color:var(--accent-text); }
+.pt-ip > .pk-viewport,.pt-ip > .pk-status { display:none; }
+.pt-report { display:grid; gap:12px; margin:auto; padding:24px; text-align:center; height:100%; align-content:center; }
+.pt-activity .pv-controls>.pv-btn:last-child[aria-pressed="true"] { color:var(--accent-text); background:var(--accent-soft); }
+[data-ai-dock="bottom"] .pt-layout { flex-direction:column; }
+[data-ai-dock="bottom"] .pt-side { width:auto; max-height:32%; border-top:1px solid var(--separator); border-left:0; }
+@media(max-width:850px) {
+  .pt-layout { flex-direction:column; }
+  .pt-layout .pt-side { width:auto; max-height:32%; padding:12px 16px; border-top:1px solid var(--separator); border-left:0; gap:6px; order:0; }
+  .pt-workspace .pv-bar { flex-wrap:wrap; gap:4px; }
+  .pt-workspace .pv-origin { order:-1; flex:1 0 100%; }
+  .pt-workspace .pv-controls { margin-left:auto; }
+  .pt-label { max-width:160px; }
+  .pt-workspace .pv-help { display:none; }
+  .pt-workspace .pv-dialog .gx-dlg__foot { padding:6px; }
+  .pt-activity .pv-origin { min-width:0; padding:8px 5px; }
+  .pt-activity .pv-controls .pv-btn { min-width:24px; padding:0 3px; }
+  .pt-address { flex-wrap:wrap; }
+  .pt-address input { flex-basis:100%; }
+}
+.pt-noimage > .pk-status, .pt-ip > .pt-summary { display:none; }
+.pt-order { border-radius:20px; background:var(--surface); border:1px solid var(--separator); padding:clamp(16px,4cqw,32px); margin:auto; max-width:440px; display:grid; justify-items:center; gap:14px; overflow-wrap:anywhere; }
+.pt-order h3 { margin:0; font-size:1.28rem; }
+.pt-order strong { color:var(--accent-text); }
+@media(max-width:620px) {
+  [data-device] .pt-workspace .gx-dlg__foot { display:grid; grid-template-columns:1fr 1fr; padding:6px 10px; }
+  .pt-order { gap:6px; }
+  .pt-report { padding:10px; }
+}
+
+/* Partner order wizard and live controls */
+.nw-work, .nw-deadline { color: var(--text-2); font-size: .84rem; overflow-wrap: anywhere; }
+.nw-deadline { font-variant-numeric: tabular-nums; font-weight: 550; }
+.nw-soon { color: var(--warning-text); }
+.nw-chooser .hp-help > .hp-form { margin-top: 12px; }
+.nw-chooser .hp-form, .nw-chooser .hp-fields { min-width: 0; }
+.nw-chooser select { max-width: 100%; }
+.hp-card > .ga-btn { align-self: stretch; }
+.hp-shortcuts > .ga-btn, .pv-live .gx-dlg__foot > .ga-btn { white-space: normal; height: auto; min-height: 40px; }
+.hp-pilot .hp-stack, .pt-side, .pt-order { overflow-wrap: anywhere; }
+.pv-live .gx-dlg__foot { flex-wrap: wrap; }
+.pv-live .pt-summary { align-content: safe center; overflow: auto; }
+@container (min-width: 521px) and (max-width: 800px) {
+  .hp-card > .hp-offer { grid-area: 1 / 2 / 4 / 3; }
+  .hp-card > .ga-btn { grid-column: 1; }
+}
+.nw-invoice { display: grid; margin: 0; grid-template-columns: minmax(0, .85fr) minmax(0, 1.45fr); gap: 8px 12px; padding: 14px; background: var(--surface-2); border-radius: var(--r-tile); font-size: .845rem; overflow-wrap: anywhere; align-items: baseline; }
+.nw-invoice dt { color: var(--text-2); }
+.nw-invoice dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.nw-invoice dd:first-of-type { color: var(--accent-text); font-size: 1rem; font-weight: 650; }
+[data-device="phone"] .gx-dlg-bd--sheet .nw-chooser:has(.nw-invoice) + .gx-dlg__foot { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+[data-device="phone"] .gx-dlg-bd--sheet .nw-chooser:has(.nw-invoice) + .gx-dlg__foot > .ga-btn { min-width:0; white-space:normal; padding:6px; }
+[data-device="phone"] .gx-dlg-bd--sheet .nw-chooser:has(.nw-invoice) + .gx-dlg__foot > .ga-btn--primary { grid-column: 1 / -1; }
+
+/* One country per managed server. Keep its badge separate from the route's health. */
+.kk-country { display:inline-flex; flex:none; align-items:center; justify-content:center; white-space:nowrap;
+  min-width:40px; min-height:28px; border-radius:8px; color:var(--text-2); font:600 .75rem/1.3 var(--font);
+  background:var(--surface-2); cursor:pointer; vertical-align:middle; letter-spacing:0; }
+.kk-country:is(:hover,:focus-visible) { color:var(--accent-text); background:var(--accent-soft-hover); }
+.kk-country--main { min-width:26px; min-height:21px; padding:1px 4px; font-size:max(.6875rem, 11px); }
+.gx-xt__x .kk-country { min-width:24px; min-height:24px; padding-inline:3px; font-size:max(.6875rem, 11px); }
+.gx-xt--exa .gx-xt__x .kk-country { background: transparent; min-width: 32px; min-height: 0; height: min(24px, var(--xt-row)); padding-inline: 0; }
+.gx-xt--exa .gx-xt__r:focus-visible { outline: 1px solid var(--accent-text); outline-offset: -1px; }
+.gx-xt--exa .kk-xwr .gx-xt__t { font-variant-numeric: tabular-nums; }
+.gx-brand__name .kk-country { margin-left:5px; }
+.gx-mrow .kk-country { min-height:38px; }
+.kk-countries { display:grid; gap:2px; height:min(42dvh,340px); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; align-content:start; }
+.kk-country-item { display:grid; grid-template-columns:48px 1fr 16px; gap:6px; align-items:center; padding:9px 10px; min-height:42px; text-align:left; border:0; border-radius:11px; color:var(--foreground); font:500 .875rem/1.4 var(--font); background:none; cursor:pointer; }
+.kk-country-item:hover { background:var(--surface-2); }
+.kk-country-item[aria-pressed=true] { background:var(--accent-soft-hover); color:var(--accent-text); }
+.kk-country-item:focus-visible { outline-offset:-2px; }

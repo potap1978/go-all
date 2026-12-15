@@ -13,8 +13,9 @@ in a subprocess — and read by this one, and back:
 4. an updated node without events says nothing new: the collector of this version on the root left by the old one
    says after a restart what the old one said after its restart; the bot of this version on the monitor.json and
    live.json of the old one sends nothing;
-5. a clean install: the presets, the switches of the pushes and the first policy — as 3.3.7.8 had them, plus only the
-   switch ``node_ru_offline`` (SPEC-groups §10, on) and the empty fields of 3.3.7.21 «Расстановка выходов».
+5. the presets, the legacy push defaults and the first policy of 3.3.7.8, plus the newer switches and the empty fields
+   of 3.3.7.21 «Расстановка выходов». A fresh gateway starts with the critical profile (tests.gw.test_policy_init).
+6. the panel and Telegram honor a saved delay and apply an explicit panel override without replaying old events.
 
 No git or no commit (a tarball) — skipped."""
 
@@ -49,6 +50,7 @@ _TMP = {}
 def tearDownModule():
     if _TMP.get("dir"):
         shutil.rmtree(_TMP["dir"], ignore_errors=True)
+    _TMP.clear()  # load_tests may run this module again in the same process
 
 
 def _tmp():
@@ -68,10 +70,10 @@ def tree(rev):
         raise unittest.SkipTest("no git")
     if ok.returncode != 0:
         raise unittest.SkipTest("no commit %s" % rev)
-    os.makedirs(d + ".part")
     arc = subprocess.run(["git", "-C", REPO, "archive", rev, "lib", "tests", "install.sh"], capture_output=True, timeout=120)
     if arc.returncode != 0:
         raise unittest.SkipTest("git archive %s: %s" % (rev, arc.stderr[-300:]))
+    os.makedirs(d + ".part")
     subprocess.run(["tar", "-x", "-C", d + ".part"], input=arc.stdout, check=True, timeout=120)
     shutil.copyfile(os.path.join(REPO, "tests", "q35_old_side.py"), os.path.join(d + ".part", "tests", "q35_old_side.py"))
     os.rename(d + ".part", d)
@@ -98,8 +100,7 @@ def made(rev):
     """What ``rev`` itself wrote (``make``), once per run."""
     key = "made-" + rev
     if key not in _TMP:
-        io = os.path.join(_tmp(), key)
-        os.makedirs(io)
+        io = tempfile.mkdtemp(dir=_tmp(), prefix=key + "-")
         old(rev, "make", io)
         _TMP[key] = io
     return _TMP[key]
@@ -125,12 +126,7 @@ class ForwardTest(RuWorld):
 
     def setUp(self):
         super().setUp()
-        self._mem = collect.MEM
-        collect.MEM = collect.Mem()
-
-    def tearDown(self):
-        collect.MEM = self._mem
-        super().tearDown()
+        self.addCleanup(collect.MEM.reset)
 
     def test_the_policy_is_read_as_it_was(self):
         for ver, rev in OLD:
@@ -168,11 +164,11 @@ class ForwardTest(RuWorld):
         for ver, rev in OLD:
             with self.subTest(ver):
                 io = made(rev)
+                collect.MEM.reset()
                 self.world(fail="direct")
                 shutil.copytree(os.path.join(io, "root"), os.environ["KASKAD_ROOT"], dirs_exist_ok=True)
                 st = state.load()
                 rounds = get(io, "rounds.json")
-                collect.MEM = collect.Mem()
                 collect._restore_node()
                 collect._restore_ru_node()
                 self.now = rounds["now"] - 4 * 15
@@ -201,9 +197,9 @@ class ForwardTest(RuWorld):
         """The root of ``rev`` (the router of «Дом» fell under it; /run kept — an update without a reboot), this
         collector started on it."""
         io = made(rev)
+        collect.MEM.reset()  # close the previous run's metrics.db before replacing the files
         self.world(fail="direct")
         shutil.copytree(os.path.join(io, "root"), os.environ["KASKAD_ROOT"], dirs_exist_ok=True)
-        collect.MEM = collect.Mem()
         self.now = get(io, "rounds.json")["now"]
         self.asked, self.errors = [], []
         return state.load()
@@ -323,8 +319,46 @@ for _ver, _rev in OLD:
             lambda self, rev=_rev: self.check(rev))
 
 
+class NotificationSettingsTest(S1PushCase):
+    def test_saved_delay_survives_a_partial_panel_config_and_a_bot_restart(self):
+        from kaskad.bot import monitor
+        from kaskad.notify import feed
+        from kaskad.panel import api
+        saved = {"hold_delay_min": 2, "push": {"exit_dead": True, "exit_alive": False}}
+        with state.transaction() as st:
+            st["gateway"]["notify"] = saved
+        ext_path = "/etc/kaskad/panel/notify_ext.json"
+        self.write(ext_path, json.dumps({"thresholds": {"cpu": 90}}))
+        cfg = api._notify_merged()
+        self.assertEqual(cfg["hold_delay_min"], 2)
+        self.assertEqual(monitor.read_notify_ext()["hold_delay_min"], 2)
+        self.assertIs(cfg["push"]["exit_alive"], False)
+        self.assertIs(monitor.push_switches()["exit_alive"], False)
+        t = self.now
+        event = dict(ev("exit_dead", t, name="Роутер"), exit="e-0000000000a1")
+        self.live([event])
+        self.mon.gw_tick(t)
+        self.assertTrue(self.stored()["exit_held"])
+        again = monitor.Monitor(self.app, sync=True)
+        again.gw_tick(t + 119)
+        self.assertEqual(self.gw_texts(), [])
+        self.assertEqual(feed.select({}, [event], cfg, t + 119), ([], {event["id"]}))
+        again.gw_tick(t + 120)
+        self.assertEqual(len(self.gw_texts()), 1)
+        self.assertEqual(feed.select({}, [event], cfg, t + 120), ([event], set()))
+
+        # Explicit zero in a new panel config overrides the saved delay without changing the source history.
+        self.write(ext_path, json.dumps({"hold_delay_min": 0}))
+        self.assertEqual(api._notify_merged()["hold_delay_min"], 0)
+        self.assertEqual(monitor.read_notify_ext()["hold_delay_min"], 0)
+        again.gw_tick(t + 121)
+        self.assertEqual(len(self.gw_texts()), 1)
+        self.assertEqual(json.loads(self.read("/run/kaskad/live.json"))["events"], [event])
+        self.assertEqual(state.load()["gateway"]["notify"], saved)
+
+
 class FreshInstallTest(unittest.TestCase):
-    """5: a clean install — as 3.3.7.8, plus only the switches ``node_ru_offline`` and ``cfg_broken`` (3.3.7.16)."""
+    """5: a clean install — as 3.3.7.8, plus the new switches for nodes, broken paths, rules and limits."""
 
     def test_presets_switches_and_the_first_policy(self):
         io = made(PREV)
@@ -340,8 +374,10 @@ class FreshInstallTest(unittest.TestCase):
                          dict(fresh["ru"], layout=None))
         sw = get(io, "notify.json")
         self.assertEqual(dict((k, v) for k, v in model.NOTIFY_PUSH.items() if k in sw), sw)
-        self.assertEqual(set(model.NOTIFY_PUSH) - set(sw), {"node_ru_offline", "cfg_broken"})   # cfg_broken — 3.3.7.16 Ф14
-        self.assertIs(model.NOTIFY_PUSH["node_ru_offline"], True)
+        added = {"node_ru_offline", "cfg_broken", "rules_list_fail", "rules_rf", "user_expire", "user_quota"}
+        self.assertEqual(set(model.NOTIFY_PUSH) - set(sw), added)
+        for key in added:
+            self.assertIs(model.NOTIFY_PUSH[key], True, key)
         for ver, rev in OLD[:-1]:                                # the older ones: the common switches the same
             with self.subTest(ver):
                 sw = get(made(rev), "notify.json")

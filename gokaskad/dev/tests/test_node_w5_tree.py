@@ -70,7 +70,7 @@ let STREAM = false;
 const SM = () => STREAM, KS = { looks: (s) => /\d+\.\d+\.\d+\.\d+|example\.(com|net)/.test(s) };
 const hitSafe = (s) => !SM() || !KS.looks(String(s));
 const P = { exits: { f: "all", ip: [], q: "", tag: "" } }, EX_F = ["all", "ok", "bad"];
-const exRowSt = (r) => ({ k: r.k }), exNameOf = (r) => r.name;
+const exRowSt = (r) => ({ k: r.k }), exNameOf = (r) => r.name, countryInfo = () => null;
 let HELD = [];
 const exHeld = () => HELD;
 %s
@@ -324,7 +324,7 @@ class ChromeTest(unittest.TestCase):
 
     def test_name_and_tags_are_written(self):
         e = self.r["edit"]
-        self.assertEqual(e["menu"], ["Переименовать", "Теги", "Добавить выход", "Проверить снова", "Удалить ноду"])
+        self.assertEqual(e["menu"], ["Переименовать", "Теги", "Доступ и защита ноды", "Проверить IP", "Добавить выход", "Проверить снова", "Удалить ноду"])
         self.assertEqual(e["renamed"], "Стокгольм · запас")
         self.assertEqual(e["tagged"], ["SE", "тест"])
         self.assertEqual(e["refused"], "Тегов у ноды — не больше 5 (указано 6).")
@@ -336,7 +336,7 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual(p["title"], "Хельсинки · основная")
         self.assertEqual(p["chips"], ["FI", "Aeza"])
         self.assertEqual(p["more"], "+1")
-        self.assertEqual(p["sheetBtns"], ["Добавить выход", "Переименовать", "Теги", "Проверить снова", "Удалить ноду"])
+        self.assertEqual(p["sheetBtns"], ["Проверить IP", "Добавить выход", "Переименовать", "Теги", "Проверить снова", "Удалить ноду"])
         self.assertEqual(p["search"], 2)                                  # the search finds the nodes on the phone too
         for tab in ("keys", "default", "ru"):                               # other parts: no search field, no "null" text
             self.assertEqual(p["parts"][tab], {"nul": 0, "search": False}, tab)

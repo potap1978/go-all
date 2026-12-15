@@ -592,5 +592,5 @@ process.exit(0);
         with open(os.path.join(STATIC, "app.js"), encoding="utf-8") as f:
             js = f.read()
         self.assertIn('if (v < 2 && out.accent === "ga") out = Object.assign({}, out, { accent: "auto" });', js)
-        self.assertIn("let look = normLook(migrateLook(", js)
+        self.assertIn("let look = normLook((TELEGRAM && TELEGRAM.look) || migrateLook(", js)
         self.assertIn("lsSet(LOOK_KEY, lookStored());", js)

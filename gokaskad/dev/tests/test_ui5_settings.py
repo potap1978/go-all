@@ -1,8 +1,8 @@
 """UI-5 (шаблон T13 «Страница с подменю», Claude Design 20.10): «Настройки» с подменю второго уровня.
 
-Компьютер и планшет — подменю слева (группы Панель · Сервер · Связь · Данные), одна часть на всю оставшуюся ширину;
+Компьютер и планшет — подменю слева (группы Сервер · Связь · Данные · Панель), одна часть на всю оставшуюся ширину;
 телефон — список частей с подписями групп. Адрес части — #settings?tab=<часть> (синоним #settings/<часть>), без части и с
-неизвестной частью — «Вид»; переход по подменю — новая запись истории, «Назад» и «Вперёд» работают; правки в части —
+неизвестной частью — «Шлюз»; переход по подменю — новая запись истории, «Назад» и «Вперёд» работают; правки в части —
 окно ухода; каждая запись поиска ведёт в свою часть и к своему полю.
 
 Без Chrome — только проверки исходника; поведение — в настоящем Chrome (tools/k3_settings_nav.mjs, ?mock=1)."""
@@ -21,9 +21,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC = os.path.join(ROOT, "lib", "kaskad", "panel", "static")
 CHECK = os.path.join(ROOT, "tools", "k3_settings_nav.mjs")
 APP = read("app.js")
-# UI-A1 (эталон 23.10): в «Сервере» — ещё «Время», «Хранение данных», «Проверка сервера»
-GROUPS = [("Панель", ["look", "access", "about"]), ("Сервер", ["gateway", "addresses", "site", "time", "storage", "health"]), ("Связь", ["bot", "notify"]),
-          ("Данные", ["backup", "github"])]
+# UI-A1 (эталон 23.10) + 3.4: порядок групп «Сервер → Связь → Данные → Панель», в «Связи» — «Интеграции»
+GROUPS = [("Сервер", ["gateway", "addresses", "site", "health", "time", "storage"]), ("Связь", ["bot", "notify", "integrations"]),
+          ("Данные", ["backup", "github"]), ("Панель", ["look", "access", "about"])]
 PARTS = [p for _, ids in GROUPS for p in ids]
 
 
@@ -101,7 +101,7 @@ class ChromeTest(unittest.TestCase):
 
     def test_addresses(self):
         a = self.out["addr"]
-        want = {"syn": "gateway", "synFocus": "site", "unknown": "look", "none": "look", "openHost": "gateway", "oldFocus": "bot", "oldItem": "access"}
+        want = {"syn": "gateway", "synFocus": "site", "unknown": "gateway", "none": "gateway", "openHost": "gateway", "oldFocus": "bot", "oldItem": "access"}
         for k, part in want.items():
             self.assertEqual((a[k]["hash"], a[k]["part"], a[k]["cur"]), ("#settings?tab=" + part, part, part), k)
         self.assertEqual((a["syn"]["h1"], self.crumb(a["syn"])), ("Шлюз", ["Настройки", "Сервер"]))
@@ -114,8 +114,9 @@ class ChromeTest(unittest.TestCase):
             self.assertEqual(g["ul"], g["id"])
         items = [i for g in n["groups"] for i in g["items"]]
         self.assertEqual([i["part"] for i in items], PARTS)
-        self.assertEqual([i["t"] for i in items], ["Вид", "Доступ", "О панели", "Шлюз", "Адреса", "Домен и сайт", "Время", "Хранение данных", "Проверка сервера",
-                                                   "Бот и ИИ-агент", "Уведомления", "Копия настроек", "GitHub"])
+        self.assertEqual([i["t"] for i in items], ["Шлюз", "Адреса", "Домен и сайт", "Проверка сервера", "Время", "Хранение данных",
+                                                   "Бот и ИИ-агент", "Уведомления", "Интеграции", "Копия настроек", "GitHub",
+                                                   "Вид", "Доступ", "О панели"])
         self.assertEqual([i["cur"] for i in items].count("page"), 1)
         self.assertTrue(all(i["href"] == "#settings?tab=" + i["part"] for i in items))
         self.assertEqual(n["width"], 184)
@@ -127,8 +128,8 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual(n["bands"], {"1100": 164, "1280": 164, "1366": 164, "1439": 164, "1440": 184, "1999": 184, "2000": 200})
 
     def test_notify_compact(self):
-        """«Уведомления» по кадру Н8 (nav2 r3): часть в одном экране 1440×900, полоса «В бот @имя · Все», группы событий
-        карточками в 3 колонки, строки 32 с переключателем справа, «все» у группы, серые будущие группы."""
+        """«Уведомления» по кадру Н8 (nav2 r3): часть в одном экране 1440×900, полоса «Панель и Telegram», группы событий
+        карточками в 3 колонки, строки от 32 с переключателем справа, «все» у группы."""
         n = self.out["nt"]
         a = n["a"]
         self.assertTrue(a["fit"], "часть «Уведомления» не помещается в 1440×900: лишние %s px" % a["over"])
@@ -136,19 +137,19 @@ class ChromeTest(unittest.TestCase):
         # k3_layout_check, правило subfit); лишний пункт (+40 px) — падение
         self.assertLessEqual(a["sub"], 0, "подменю «Настроек» ниже области на %s px" % a["sub"])
         self.assertEqual(sorted(a["groups"]), sorted(["exits", "groups", "server", "host", "bench", "how", "rules", "people"]))
-        self.assertEqual(sorted(a["soon"]), ["people", "rules"])
+        self.assertEqual(sorted(a["soon"]), [])
         self.assertTrue(a["soonDis"], "переключатели будущих групп нажимаются")
         self.assertEqual(a["cut"], [], "подпись группы обрезана без полного текста в title")
         self.assertEqual(a["cols"], 3, "на 1440 группы — в 3 колонки")
-        # 3374 (B7, B11): + «итог проверки» и «пропуски проверок» — 26 видов; 3379 (Q5): + node_ru_offline — 27
-        self.assertEqual(a["sw"], 30, "все виды сервера (28, с cfg_broken) + «склеивать» + «нестабилен» — ни один не потерян")
+        # 3374 (B7, B11): 26 видов; 3379 (Q5): + node_ru_offline — 27; 3.3.7.16: + cfg_broken — 28; 3.4: + rules/people (4) — 32
+        self.assertEqual(a["sw"], 34, "все виды сервера (32) + «склеивать» + «нестабилен» — ни один не потерян")
         # строка 32; длинная подпись («Устройства переехали на другой выход») — в две строки, как в кадре Н8
         self.assertTrue(set(a["rowH"]) <= {32, 50} and 32 in a["rowH"], a["rowH"])
         self.assertTrue(a["swRight"], "переключатель строки — не справа")
         self.assertEqual(a["all"][0], "mixed")             # в заглушке «Устройства переехали» выключено
         h = a["nhead"]
-        self.assertEqual(h["t"].strip(), "В бот@kaskad_k3_bot")
-        self.assertRegex(h["s"], r"^Включено 26 из 28 · ")                    # 3.3.7.16 Ф14: + cfg_broken
+        self.assertEqual(h["t"].strip(), "Панель и Telegram@kaskad_k3_bot")
+        self.assertRegex(h["s"], r"^Включено 30 из 32 · ")
         self.assertEqual((h["chip"], h["all"], h["info"]), ("бот подключён", "mixed", True))
         self.assertFalse(a["bar"])
         self.assertEqual((n["on"]["all"], set(n["on"]["sw"]), n["on"]["n"]), ("true", {"true"}, "9 из 9"))
@@ -162,11 +163,30 @@ class ChromeTest(unittest.TestCase):
         self.assertFalse(n["cancel"]["bar"])
         # UI-A2: 3 колонки на 1100–1999 (было 2 до 1439 — на 1100×900 не помещалось на 234 px), 4 от 2000, 1 на планшете
         self.assertEqual(n["cols"], {"1100": 3, "1280": 3, "1439": 3, "2000": 4, "800": 1})
-        # часть — в одном экране и на узком компьютере; подпись группы не режется (в узкой колонке — переносом)
-        for w in ("1100", "1280", "1439"):
-            self.assertEqual(n["fit"][w], {"over": 0, "cut": []}, "«Уведомления» на %s×900: %s" % (w, n["fit"][w]))
+        # Вместе с профилями и тихими часами помещается на узком компьютере. Подписи групп целиком.
+        for lang, fit in (("ru", n["fit"]), ("en", n["en"]["fit"])):
+            for w in ("1100", "1280", "1439"):
+                self.assertEqual(fit[w], {"over": 0, "cut": []}, "«Уведомления» %s на %s×900" % (lang, w))
         # EN 1440: длинная подпись группы обрезается — полный текст в title; без него — находка ELLIPSIS детектора
         self.assertEqual((n["en"]["n"], n["en"]["cut"]), (8, []), n["en"])
+
+    def test_notify_details(self):
+        for lang, title, cpu, quota in (("ru", "Панель и Telegram", "Загрузка CPU, % ≥", "Остаток трафика, ГБ ≤"),
+                                        ("en", "Panel and Telegram", "CPU usage, % ≥", "Traffic remaining, GB ≤")):
+            with self.subTest(lang=lang):
+                details = self.out["nt"]["details"][lang]
+                self.assertEqual(details["title"], title + "@kaskad_k3_bot")
+                self.assertEqual(details["shape"], dict(open=True, hover=True, gap=0, center=True, left=False, right=False))
+                self.assertEqual(details["thresholds"], dict(before=0, count=26, shown=26, after=0, expanded="true",
+                                                              clipped=[], cpu=cpu, quota=quota))
+
+    def test_compact_menu_with_badges(self):
+        for lang in ("ru", "en"):
+            with self.subTest(lang=lang):
+                rail = self.out["rail"][lang]
+                self.assertGreater(rail["badges"], 0)
+                self.assertGreater(rail["items"], rail["badges"])
+                self.assertEqual(rail["shifted"], [])
 
     def test_notify_phone(self):
         p = self.out["phone"]["nt"]
@@ -183,7 +203,8 @@ class ChromeTest(unittest.TestCase):
         a, b, c, d = tm["a"], tm["b"], tm["c"], tm["d"]
         self.assertEqual((a["zone"], a["dirty"], a["bar"], a["att"]), ("Europe/Moscow", False, None, None))
         self.assertFalse(a["os"], "«Определить по серверу» недоступна при известном поясе системы")
-        self.assertLessEqual(a["w"], 880, "карточка-форма шире --form-max")
+        # 3.4 (владелец 11.12, отмена r4 «не шире 880»): карточка-форма — на всю ширину части, как соседние разделы
+        self.assertLessEqual(abs(a["w"] - a["pw"]), 2, "карточка-форма «Времени» не на всю ширину части: %s из %s" % (a["w"], a["pw"]))
         self.assertTrue(a["desc"].startswith("Часовой пояс узла"))
         self.assertEqual((b["zone"], b["dirty"], b["bar"], b["att"]), ("Europe/Berlin", True, "Изменений: 1", "правки"))
         self.assertEqual((c["zone"], c["dirty"], c["bar"], c["att"], tm["server"]), ("Europe/Berlin", False, None, None, "Europe/Berlin"))
@@ -211,7 +232,7 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual([h[k]["cur"] for k in ("back", "back2", "fwd")], ["access", "look", "access"])
 
     def test_keys(self):
-        self.assertEqual(self.out["keys"], ["github", "look", "access", "github", "look", "access", "about", "gateway"])
+        self.assertEqual(self.out["keys"], ["about", "gateway", "addresses", "about", "gateway", "addresses", "site", "health"])
 
     def test_dirty_part(self):
         d = self.out["dirty"]
@@ -243,13 +264,13 @@ class ChromeTest(unittest.TestCase):
     def test_phone(self):
         p = self.out["phone"]
         self.assertEqual(p["groups"], [g for g, _ in GROUPS])
-        self.assertEqual((p["rows"], p["part"], p["nav"]), (13, False, False))
+        self.assertEqual((p["rows"], p["part"], p["nav"]), (14, False, False))
         self.assertEqual(p["row"], {"hash": "#settings?tab=gateway", "title": "Шлюз"})
-        self.assertEqual(p["back"], {"hash": "#settings", "rows": 13})
+        self.assertEqual(p["back"], {"hash": "#settings", "rows": 14})
 
     def test_en(self):
         e = self.out["en"]
-        self.assertEqual((e["label"], e["groups"], self.crumb(e), e["h1"]), ("Settings sections", ["Panel", "Server", "Messaging", "Data"], ["Settings", "Server"], "Gateway"))
+        self.assertEqual((e["label"], e["groups"], self.crumb(e), e["h1"]), ("Settings sections", ["Server", "Messaging", "Data", "Panel"], ["Settings", "Server"], "Gateway"))
 
 
 if __name__ == "__main__":

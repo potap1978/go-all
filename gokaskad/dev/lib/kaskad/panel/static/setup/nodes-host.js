@@ -212,6 +212,19 @@
         });
         return n;
       },
+      skel(n, b = {}) {
+        const W6 = ["58%", "44%", "66%", "50%", "40%", "62%"];
+        const box = el("div", { class: "gx-skel" + (b.card ? " gx-skel--cards" : ""), "aria-busy": "true", "aria-label": t("c.loading") });
+        const phone = isPhone();
+        const bars = phone ? [["36px", "36px", "var(--r-field)"], [null, "10px", "999px"]] : [["36px", "36px", "var(--r-field)"], [null, "10px", "999px"], ["70%", "10px", "999px"], ["88px", "20px", "999px"]];
+        for (let i = 0; i < n; i += 1) {
+          const r = el("div", { class: "gx-skel__r" });
+          r.style.setProperty("--cols", phone ? "36px minmax(0,1fr)" : "36px minmax(0,2fr) minmax(0,1fr) 90px");
+          bars.forEach(([w, h, rad]) => { const s = el("span", { class: "gx-sk" }); s.style.width = w || W6[i % 6]; s.style.height = h; s.style.borderRadius = rad; r.append(s); });
+          box.append(r);
+        }
+        return box;
+      },
     };
 
     // Окно — как openDialog панели (шапка со значком и крестиком, тело, низ с кнопками; на телефоне md — листом снизу).

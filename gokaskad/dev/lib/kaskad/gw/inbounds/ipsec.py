@@ -766,6 +766,7 @@ def _num(value):
 
 
 def ikev2_sessions(runner):
+    limited = tunnel.ip_limited_devices()
     owners = tunnel.read_json(opath("users.json"), {})
     if not isinstance(owners, dict):
         owners = {}
@@ -782,6 +783,8 @@ def ikev2_sessions(runner):
                     "since": (now - est) if est else None,
                     "rx": sum(_num(c.get("bytes-in")) for c in sa.get("children") or []),
                     "tx": sum(_num(c.get("bytes-out")) for c in sa.get("children") or [])})
+        if out[-1]["device"] in limited and sa.get("remote-host"):
+            out[-1]["remote"] = sa["remote-host"]
     return sorted(out, key=lambda s: str(s["login"]))
 
 

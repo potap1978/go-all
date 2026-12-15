@@ -73,6 +73,7 @@ a.ux-link, .ux-fold a:not(.ux-btn), .ux-ei a { color: var(--accent-text); }
 .ux-tab.is-on { background: var(--surface); color: var(--foreground); box-shadow: var(--segment-shadow, none); }
 .ux-steps { display: flex; flex-direction: column; gap: 24px; max-width: 820px; }
 .ux-step { display: flex; gap: 12px; align-items: flex-start; }
+.ux-step[hidden], [data-ux] [hidden] { display: none !important; }
 .ux-num { width: 28px; height: 28px; flex: none; border-radius: 999px; display: grid; place-items: center; font: 600 .875rem/1.75rem var(--font-head); background: var(--accent-soft); color: var(--accent-text); }
 .ux-num.is-done { background: var(--success-soft); color: var(--success-text); }
 .ux-step__b { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }

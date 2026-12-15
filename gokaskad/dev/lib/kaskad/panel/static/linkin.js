@@ -15,12 +15,14 @@
   var btn = form.querySelector("button[type=submit]");
   var err = document.getElementById("kk-link-err");
   var field = form.elements.namedItem("t");
+  var duration = form.elements.namedItem("session_ttl");  // only the panel, never the setup wizard
   var busy = false;
   try { history.replaceState(null, "", location.pathname); } catch (e) { /* an old browser: the address stays */ }
 
   function fail() {
     busy = false;
     btn.disabled = false;
+    if (duration) duration.disabled = false;
     if (err) err.hidden = false;
   }
   function done(j) {
@@ -34,10 +36,15 @@
     busy = true;
     btn.disabled = true;
     if (err) err.hidden = true;
+    var body = { t: field.value };
+    if (duration) {
+      body.session_ttl = Number(duration.value);
+      duration.disabled = true;
+    }
     fetch(form.getAttribute("data-api"), {
       method: "POST", credentials: "same-origin", cache: "no-store",
       headers: { "Content-Type": "application/json", "X-Kaskad-Admin": "1" },
-      body: JSON.stringify({ t: field.value })
+      body: JSON.stringify(body)
     }).then(function (r) {
       return r.json().catch(function () { return null; });
     }).then(done, fail);

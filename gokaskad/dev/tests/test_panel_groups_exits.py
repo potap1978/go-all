@@ -44,7 +44,7 @@ class OrderShownTest(unittest.TestCase):
 
     def test_rows_go_r1_r2_with_the_held_ranks_and_show_new_order(self):
         out = run(self.scope(), CAP + r"""
-const mono = (tags) => { const n = tags.map((x) => (/"n":(\d+)/.exec(x) || [0, 99])[1] * 1); return n.every((v, i) => !i || v >= n[i - 1]); };
+const mono = (tags) => { const n = tags.map((x) => x === "ep.ord.st.active" ? 1 : x === "ep.ord.st.standby" ? 2 : (/"n":(\d+)/.exec(x) || [0, 99])[1] * 1 + 1); return n.every((v, i) => !i || v >= n[i - 1]); };
 form(home()); LIVE = { main: { active_tier: "t1", ranks: RANKS } };
 tiersBlock("main");                                                         // показано: k1 k3 k4 | k2 | k5
 LIFTED = "k1";                                                              // список держит поднятую строку (как фокус)
@@ -61,11 +61,11 @@ const free = { rows: rowsOf(box).slice(0, 5), upd: find(box, (x) => cls(x, "ge-u
 console.log(JSON.stringify({ held, shown, free, mono: [mono(held.tags), mono(shown.tags)] }));
 """)
         self.assertEqual(out["held"]["rows"], ["k1", "k3", "k4", "k2", "k5"])      # строки того показа…
-        self.assertEqual(out["held"]["tags"], ['ep.ord.R{"n":1}'] * 3 + ['ep.ord.R{"n":2}'])   # …и метки того же показа
+        self.assertEqual(out["held"]["tags"], ["ep.ord.st.active"] * 3 + ["ep.ord.st.standby"])   # …и метки того же показа
         self.assertEqual(out["held"]["upd"], 1)                                     # «Порядок обновился · показать»
         self.assertEqual(out["held"]["ms"], 'ep.ms{"n":"95"}')                       # число — тех же рядов, что строки
         self.assertEqual(out["shown"]["rows"], ["k2", "k1", "k3", "k4", "k5"])
-        self.assertEqual(out["shown"]["tags"], ['ep.ord.R{"n":1}'] * 2 + ['ep.ord.R{"n":2}'] * 2)
+        self.assertEqual(out["shown"]["tags"], ["ep.ord.st.active"] * 2 + ["ep.ord.st.standby"] * 2)
         self.assertEqual(out["shown"]["upd"], 0)
         self.assertEqual(out["free"], {"rows": ["k2", "k1", "k3", "k4", "k5"], "upd": 0})
         self.assertEqual(out["mono"], [True, True])                                 # Р1 → Р2, никогда наоборот
@@ -310,12 +310,14 @@ console.log(JSON.stringify({ md: [1400, 1000, 900, 800, 700, 600, 524].map((w) =
   row: [1180, 1190, 600].map((w) => fit(w, "row", 156)) }));
 """)
         md = out["md"]
-        # основа 436 + адрес 153 = 589: 1400 — все; 900 — без «Активности»; 800 — и без «Отклика»; 700 — без «Группы»;
-        # 600 — без «Типа»; 524 — адрес и метка второй строкой под именем (s)
+        # основа 436 + адрес 153 = 589: 1400 — все; 900 — без «Активности»; 800 — и без «Группы»; 700 — без «Типа»;
+        # 600 — без TCP / HTTP; 524 — адрес и метка второй строкой под именем (s)
         self.assertEqual([x[0] for x in md], ["0", "0", "1", "2", "3", "4", "s"])
         self.assertEqual(md[2][1], "act")
-        self.assertEqual(md[5][1], "type grp rtt act")
-        self.assertEqual(md[6][1], "type grp rtt act addr")
+        self.assertEqual(md[3][1], "grp act")
+        self.assertEqual(md[4][1], "type grp act")
+        self.assertEqual(md[5][1], "rtt type grp act")
+        self.assertEqual(md[6][1], "rtt type grp act addr")
         self.assertEqual(md[2][3], "act")                                           # строка раскрытия спрятанного — видна
         self.assertEqual([x[0] for x in out["lg"]], ["0", "2", "s"])                # «Крупно»: отклик и активность — всегда в раскрытии
         self.assertEqual(out["lg"][0][1], "rtt act")
@@ -331,7 +333,7 @@ CW = { st: 91, ty: 113, gr: 64, rt: 58 };
 res.measured = fit(914, "md", 178, true);                    // 436 − 108 + 91 + 52 + 178 = 649: +type 121, +grp 72, +rtt 66
 res.wide = fit(1400, "md", 178, true);
 NAMECOL = { "0": 150, "1": 198, "2": 268, "3": 344, "4": 470 }; NEED = 284;
-res.name = fit(1150, "md", 178, true);                       // by the values — all; the name needs 284 → act, rtt, grp go
+res.name = fit(1150, "md", 178, true);                       // by the values — all; the name needs 284 → act, grp, type go
 NEED = 9999; res.cap = fit(1150, "md", 178, true);            // REV-26 C: a name over 20rem (320) — the columns stay
 // REV-26 C: the name does not fit even with no optional column (299 < 300) — they all stay
 NAMECOL = { "0": 150, "1": 198, "2": 268, "3": 290, "4": 299 }; NEED = 300; res.none = fit(1150, "md", 178, true);
@@ -344,7 +346,7 @@ console.log(JSON.stringify(res));
 """)
         self.assertEqual(out["measured"][:2], ["1", "act"])          # with the fixed 96 / 68 / 48 — the same; act 80 does not fit
         self.assertEqual(out["wide"][0], "0")
-        self.assertEqual(out["name"][:2], ["3", "grp rtt act"])
+        self.assertEqual(out["name"][:2], ["3", "type grp act"])
         self.assertEqual(out["cap"][:2], ["0", ""])
         self.assertEqual(out["none"][:2], ["0", ""])
         self.assertEqual(out["cc"][:2], ["1", "act"])               # 198 + 89 ≥ 284: only «Активность» goes

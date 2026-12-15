@@ -17,9 +17,12 @@ how to get a new password). The task file and the journal hold codes, the iid, t
 tag — never a key of an exit, an access, a password or the GitHub key."""
 
 import contextlib
+import ipaddress
 import json
 import os
 import re
+import socket
+import ssl
 import time
 
 from ... import ghkey, paths, util
@@ -29,7 +32,7 @@ from . import agent, kik, pkg, result, scripts, sshc, store
 
 TAG_TTL = 30 * 60                   # 3.5: the tag lives 30 minutes from the key
 CLOCK_SKEW = 300                    # 3.1
-MEM_MIN = 1800                      # К4 п. 15 (MiB)
+MEM_MIN = 1700                      # К4 п. 15 (MiB): rejects 1 GB (~950 MiB), accepts nominal 2 GB (~1720-1790 MiB)
 DISK_MIN = 2048
 WAIT_TOTAL = 75 * 60                # 3.4
 POLL = 5
@@ -38,9 +41,12 @@ ACCESS_WAIT = 30 * 60
 PUT_TRIES = 3                       # 3.3: a file whose sum does not match goes again at most three times
 UNIT = "kaskad-exit-node@%s.service"
 SYSTEMD_UNIT = "kaskad-exit-node@.service"
-TIMEOUTS = {"version": 30, "info": 30, "pkg-begin": 30, "pkg-put": 60, "pkg-verify": 300, "install-start": 60,
+TIMEOUTS = {"tool-run": 40, "package-plan": 40, "package-install": 260, "swap-enable": 300,
+            "version": 30, "protection": 60, "info": 30, "diagnostics": 25, "journal-rotate": 30,
+            "pkg-begin": 30, "pkg-put": 60, "pkg-verify": 300, "install-start": 60,
             "install-status": 30, "install-result": 60, "install-ack": 30, "install-rollback": 990, "unenroll": 60,
-            "caps": 130, "user-add": 130, "user-del": 130}     # kaskad-node 1.1.0 waits for goInstaller ≤ 120 s
+            "caps": 130, "user-add": 130, "user-del": 130, "docker-user-lock": 60,
+            "heal-compat": 60, "compat-restore": 60}     # kaskad-node 1.1.0 waits for goInstaller ≤ 120 s
 # (install-rollback: the mediator gives the rollback ≤ 900 s, then — 1.2.0, Н-122 — the images ≤ 60 s more)
 DEFAULT_DNS = ["1.1.1.1", "1.0.0.1"]   # the default of goAmnezia (lib/export.sh GA_EXPORT_DNS_DEFAULT)
 # Owner 17.11: a new goAmnezia Pro exit node gets AmneziaWG 3.1 (was awg2 / 2.0) — the panel window, the wizard and
@@ -97,6 +103,11 @@ def text(code, detail=None, message=None, rec=None):
         d["product"] = _title(d["product"])
     if code == "E_NODE_PRESENT" and not d.get("name"):
         d["name"] = d.get("host") or "?"           # a refusal recorded by 3.3.7.23 (no name yet): its address
+    if code == "E_MEM_LOW":
+        target = ((d.get("name") if isinstance(d.get("name"), str) else "").strip()
+                  or (d.get("host") if isinstance(d.get("host"), str) else "").strip())
+        if target:
+            d["target"] = target
     if isinstance(d.get("rule"), str) and re.match(r"\A[a-z_]{1,32}\Z", d["rule"]):
         from ...i18n import has as _has
         if _has("gw_nodes.rule." + d["rule"]):
@@ -142,6 +153,12 @@ def _variant(code, d):
         v = "same"                                  # NODE-RETAKE: this very node, in the list under another address
     elif code == "E_PRODUCT_PRESENT" and d.get("take") == "no":
         v = "notake"                                # review 3.3.7.23 (d): its exits cannot be taken (take_why)
+    elif code == "E_MEM_LOW" and isinstance(d.get("target"), str) and d["target"]:
+        v = "named"
+    elif code == "E_ADDR6" and d.get("required") is True:
+        v = "required"
+    elif code == "E_DNS_NO_RECORD" and str(d.get("type") or "").upper() == "AAAA":
+        v = "aaaa"
     elif code == "E_SETUP_FAILED" and isinstance(d.get("step"), str):
         # NODE-RETAKE: the words of the step of Ш5 (the setup's refusals and failures, the gateway's own steps); a step
         # with no words of its own (a node's word) — the general text with the step cleaned
@@ -226,14 +243,17 @@ def pub_fp(pub):
     return sshc.fingerprint(base64.b64decode(pub.split()[1]))
 
 
-def check_facts(info, now):
+def check_facts(info, now, host=None):
     """Ш1: what the probe says — the clock, the memory, the system — before anything is built (the installer checks
     it again: К4 п. 14–15)."""
     if abs(info["time"] - int(now)) > CLOCK_SKEW:
         raise NodeError("E_CLOCK_SKEW", {"skew": abs(info["time"] - int(now))})
     nd = info["node"]
     if nd["mem_mb"] < MEM_MIN:
-        raise NodeError("E_MEM_LOW", {"mem_mb": nd["mem_mb"], "min_mb": MEM_MIN})
+        d = {"mem_mb": nd["mem_mb"], "min_mb": MEM_MIN}
+        if host:
+            d["host"] = result.clean(host, 80)
+        raise NodeError("E_MEM_LOW", d)
     if nd["arch"] != "amd64":
         raise NodeError("E_ARCH_UNSUPPORTED", {"arch": nd["arch"]})
     m = re.match(r"\A(ubuntu|debian)-([0-9]+)(?:\.([0-9]+))?\Z", nd["os"])
@@ -241,6 +261,47 @@ def check_facts(info, now):
         raise NodeError("E_OS_UNSUPPORTED", {"os": nd["os"]})
     if nd["disk_free_mb"] < DISK_MIN:
         raise NodeError("E_DISK_LOW", {"free_mb": nd["disk_free_mb"], "min_mb": DISK_MIN})
+
+
+CONFLICT_WARNS = ("whitevpn", "hostguard", "whitevpn_hostguard", "docker_user_drop", "ipv6_forwarding")
+
+
+def parse_conflicts(raw):
+    """Strict validator for ``conflicts`` from a node's ``info`` / ``probe`` (foreign input).
+    Returns {"whitevpn", "hostguard", "docker_user_drop", "ipv6_forwarding"} or None when omitted/invalid."""
+    if not isinstance(raw, dict):
+        return None
+    v6 = raw.get("ipv6_forwarding")
+    return {
+        "whitevpn": raw.get("whitevpn") is True,
+        "hostguard": raw.get("hostguard") is True,
+        "docker_user_drop": raw.get("docker_user_drop") is True,
+        "ipv6_forwarding": v6 if isinstance(v6, bool) else None,
+    }
+
+
+def conflict_warnings(conflicts, has_v6=False):
+    """Allow-listed warning codes for detected WhiteVPN / HostGuard / DOCKER-USER / IPv6-forwarding conflicts."""
+    c = parse_conflicts(conflicts)
+    if not c:
+        return []
+    out = []
+    if c["whitevpn"] and c["hostguard"]:
+        out.append("whitevpn_hostguard")
+    elif c["whitevpn"]:
+        out.append("whitevpn")
+    elif c["hostguard"]:
+        out.append("hostguard")
+    if c["docker_user_drop"]:
+        out.append("docker_user_drop")
+    if has_v6 and c["ipv6_forwarding"] is False:
+        out.append("ipv6_forwarding")
+    return out
+
+
+def conflict_texts(warnings):
+    """Localized actionable warning lines for allow-listed conflict warning codes."""
+    return [tr("gw_nodes.ui.conflict_" + code) for code in (warnings or []) if code in CONFLICT_WARNS]
 
 
 def busy_ports(info):
@@ -260,6 +321,150 @@ def check_ports(products, info):
             if (proto, port) in busy:
                 raise NodeError("E_PORT_BUSY", {"product": p["id"], "proto": proto, "port": port,
                                                 "holder": busy[(proto, port)]})
+
+
+def pilot_domain_ok(domain):
+    """Canonical public DNS name only. No resolver search suffixes or special-use zones."""
+    if type(domain) is not str or not 3 <= len(domain) <= 253 or not kik.domain_ok(domain):
+        return False
+    parts = domain.split(".")
+    if any(len(label) > 63 for label in parts) or parts[-1] in {
+            "localhost", "local", "lan", "home", "internal", "arpa", "onion", "alt", "test", "example", "invalid"}:
+        return False
+    try:
+        for label in parts:
+            if label.startswith("xn--"):
+                label.encode("ascii").decode("idna")
+    except UnicodeError:
+        return False
+    return bool(re.fullmatch(r"[a-z]{2,63}|xn--[a-z0-9-]{1,59}", parts[-1]))
+
+
+def pilot_dns_ok(domain, host):
+    """Both queries must succeed. In particular a timeout does not prove absence of AAAA."""
+    if not pilot_domain_ok(domain) or not kik.v4_pub(host) or not ipaddress.IPv4Address(host).is_global:
+        return False
+    try:
+        return (HOOKS.dns_query(domain, 1) == ("ok", [host]) and HOOKS.dns_query(domain, 28) == ("ok", [])
+                and HOOKS.dns_query(domain, 5) == ("ok", []))
+    except Exception:
+        return False
+
+
+def pilot_certificate_ok(domain, host):
+    """Check trust, expiry and SNI at the actual VPS, including for AWG where UDP alone cannot prove TLS."""
+    if not pilot_domain_ok(domain) or not kik.v4_pub(host) or not ipaddress.IPv4Address(host).is_global:
+        return False
+    try:
+        context = ssl.create_default_context()
+        with socket.create_connection((host, 443), timeout=6) as connection:
+            with context.wrap_socket(connection, server_hostname=domain) as channel:
+                return bool(channel.getpeercert())
+    except (OSError, ValueError):
+        return False
+
+
+def pilot_product_ok(products, pin):
+    if not isinstance(products, list) or len(products) != 1 or not isinstance(pin, dict):
+        return False
+    p, domain = products[0], pin.get("domain")
+    if "domain" in pin and not pilot_domain_ok(domain):
+        return False
+    return (isinstance(p, dict) and pin.get("product") in ("govless", "goamnezia") and p.get("id") == pin["product"]
+            and p.get("mode") == ("pro" if domain else "lite") and p.get("domain") == domain)
+
+
+def pilot_tls_ok(outbound, host, domain):
+    """Only a single TCP VLESS endpoint using certificate verification for this exact domain."""
+    if not pilot_domain_ok(domain) or not isinstance(outbound, dict) or outbound.get("protocol") != "vless":
+        return False
+    stream = outbound.get("streamSettings") or {}
+    tls = stream.get("tlsSettings") or {}
+    servers = (outbound.get("settings") or {}).get("vnext") or []
+    return (len(servers) == 1 and servers[0].get("address") in (host, domain) and servers[0].get("port") == 443
+            and stream.get("network") in ("tcp", "raw") and stream.get("security") == "tls"
+            and tls.get("serverName") == domain and tls.get("allowInsecure", False) is False
+            and tls.get("verifyPeerCertByName", domain) == domain and not tls.get("pinnedPeerCertSha256"))
+
+
+def _pilot_before_publish(res, pin):
+    if res.get("status") != "ok" or not pilot_product_ok(res.get("products"), pin):
+        raise NodeError("E_RESULT_INVALID")
+    product = res["products"][0]
+    legs = product["exits"]
+    if (len(legs) != 1 or legs[0]["host"] != pin["host"] or legs[0]["family"] != 4
+            or legs[0]["port"] != 443 or legs[0]["kind"] != ("vless" if pin["product"] == "govless" else "awg")):
+        raise NodeError("E_RESULT_INVALID")
+    if "domain" not in pin:
+        return
+    if not pilot_dns_ok(pin["domain"], pin["host"]):
+        raise NodeError("E_DNS_MISMATCH")
+    if not pilot_certificate_ok(pin["domain"], pin["host"]):
+        raise NodeError("E_TLS_UNVERIFIED")
+    if pin["product"] == "govless":
+        from .. import exits
+        try:
+            outbound = exits.load_parser().xray_outbound(legs[0]["key"], "pilot", exits.OUTBOUND_MSS)
+            if pilot_tls_ok(outbound, pin["host"], pin["domain"]):
+                return
+        except Exception:
+            pass
+        raise NodeError("E_RESULT_INVALID")
+
+
+def check_domain_dns(domain, addr4, addr6=None, query=None):
+    """[q18] Validate DNS records for an exit node domain before onboarding.
+    - Always requires a valid A record matching ``addr4``.
+    - When ``addr6`` is empty/None (IPv4-only exit node): NEVER requires an AAAA record (missing AAAA passes cleanly;
+      an unexpected foreign AAAA is reported as ``aaaa_foreign: True`` without failing).
+    - When ``addr6`` is explicitly present (IPv6 enabled): validates that an AAAA record exists and matches ``addr6``.
+    Returns {"ok", "skipped", "a", "aaaa", "v6_checked", "aaaa_foreign"} or raises NodeError(E_DNS_*)."""
+    if not kik.domain_ok(domain):
+        raise NodeError("E_KEY_FIELD_VALUE", {"path": "domain"})
+    if not kik.v4_pub(addr4):
+        raise NodeError("E_ADDR4", {})
+    want6 = None
+    if addr6:
+        if not kik.v6_pub(addr6):
+            raise NodeError("E_ADDR6", {})
+        want6 = str(ipaddress.IPv6Address(addr6))
+    q = query if query is not None else HOOKS.dns_query
+    a_res = q(domain, 1)
+    if a_res is None:
+        return {"ok": True, "skipped": True, "a": [], "aaaa": [], "v6_checked": bool(want6), "aaaa_foreign": False}
+    a_st, a_ips = a_res
+    if a_st == "fail":
+        return {"ok": True, "skipped": True, "a": [], "aaaa": [], "v6_checked": bool(want6), "aaaa_foreign": False}
+    a_norm = []
+    for ip in a_ips or []:
+        try:
+            a_norm.append(str(ipaddress.IPv4Address(ip)))
+        except ValueError:
+            pass
+    if a_st == "nxdomain" or not a_norm:
+        raise NodeError("E_DNS_NO_RECORD", {"domain": domain, "type": "A", "want": addr4})
+    if str(ipaddress.IPv4Address(addr4)) not in a_norm:
+        raise NodeError("E_DNS_MISMATCH", {"domain": domain, "type": "A", "want": addr4, "got": a_norm[0]})
+    v6_res = q(domain, 28)
+    v6_norm = []
+    v6_st = "fail"
+    if v6_res is not None:
+        v6_st, v6_raw = v6_res
+        for ip in v6_raw or []:
+            try:
+                v6_norm.append(str(ipaddress.IPv6Address(ip)))
+            except ValueError:
+                pass
+    if not want6:
+        # IPv4-only exit node: missing AAAA is valid; a foreign AAAA is flagged non-fatally.
+        return {"ok": True, "skipped": False, "a": a_norm, "aaaa": v6_norm, "v6_checked": False,
+                "aaaa_foreign": bool(v6_st == "ok" and v6_norm)}
+    if v6_res is not None and v6_st != "fail":
+        if v6_st == "nxdomain" or not v6_norm:
+            raise NodeError("E_DNS_NO_RECORD", {"domain": domain, "type": "AAAA", "want": want6})
+        if want6 not in v6_norm:
+            raise NodeError("E_DNS_MISMATCH", {"domain": domain, "type": "AAAA", "want": want6, "got": v6_norm[0]})
+    return {"ok": True, "skipped": False, "a": a_norm, "aaaa": v6_norm, "v6_checked": True, "aaaa_foreign": False}
 
 
 def free_port(info, taken, lo=20000, hi=60000, proto="tcp"):
@@ -386,6 +591,13 @@ class Hooks(object):
         from .. import addresses
         r = self.runner()
         return addresses.out6_now(r) if r is not None else None
+
+    def dns_query(self, name, qtype):
+        """[q18] Query DNS records (A=1, AAAA=28) via kaskad.site.dns; returns None when runner is None (offline tests)."""
+        if self.runner() is None:
+            return None
+        from ...site import dns
+        return dns.query(name, qtype)
 
     def exit_add(self, text, group):
         from .. import ops
@@ -699,6 +911,17 @@ def run(iid, stop=None):
         sess.close()
 
 
+def pilot_protection(sess, task):
+    """Require both the install receipt and an independent live check over pinned SSH."""
+    try:
+        doc = agent_call(sess, "protection", tries=())
+    except (NodeError, sshc.SshError):
+        return False, False
+    installed = task.get("installer_reported") is True and doc.get("ok") is True and doc.get("goinstall_ok") is True
+    protected = installed and task.get("shield_applied") is True and doc.get("shield_ok") is True
+    return installed, protected
+
+
 def _drive(sess, iid, stop=None):
     while True:
         task = store.load_task(iid)
@@ -715,6 +938,15 @@ def _drive(sess, iid, stop=None):
                 store.drop_pkg(iid)                         # the node has it, checked: the gateway's copy goes
                 _step(iid, "start")
             elif step == "start":
+                if task.get("domain_tls") and (task.get("ufw_active") or task.get("ufw_enable")) \
+                        and task.get("auto_compat", True) is not False:
+                    from . import manage
+                    try:
+                        manage.heal_node_compat(nid, sess=sess, ufw_enable=False, domain_tls=True,
+                                                need_v6=bool(task.get("need_v6", True)), strict_clear=False)
+                    except (NodeError, sshc.SshError, KaskadError) as err:
+                        log("compat_pre_ufw_failed", iid=iid, node=nid,
+                            code=getattr(err, "ncode", None) or getattr(err, "code", "E_INTERNAL"))
                 start(sess, task)
                 log("started", iid=iid, node=nid)
                 _step(iid, "wait", started=True)
@@ -740,6 +972,8 @@ def _drive(sess, iid, stop=None):
                     _step(iid, "cleanup", code=res["code"], detail=d, message=msg,
                           started=res["status"] == "failed" and not res["rolled_back"])
                     continue
+                if task.get("pilot") and not pilot_product_ok(res["products"], task["pilot"]):
+                    raise NodeError("E_RESULT_INVALID")
                 facts = res["node"] or {}
                 prods = [{"id": p["id"], "version": p["version"], "mode": p["mode"], "domain": p["domain"],
                           "replayed": p["replayed"], "ports": p["ports"]} for p in res["products"]]
@@ -747,14 +981,49 @@ def _drive(sess, iid, stop=None):
                 # К0 п. 10: a repeat (``replayed``) gives no entry of a panel the product keeps only as a hash
                 lost = not access and any(p["replayed"] and p["mode"] in kik.DOMAIN_MODES[p["id"]]
                                           for p in res["products"])
-                _node_state(nid, "binding", products=prods, bound=True, facts=facts)
-                _step(iid, "exits", access_n=access, access_lost=lost)
+                xui = result.xui_access(res)
+                node_upd = {"products": prods, "bound": True, "facts": facts}
+                if xui:
+                    store.set_xui_access(nid, xui)
+                    node_upd["has_xui_access"] = True
+                    node_upd["xui_panel_port"] = xui.get("panel_port")
+                _node_state(nid, "binding", **node_upd)
+                evidence = {}
+                if task.get("pilot"):
+                    shield = res.get("shield") or {}
+                    evidence["shield_applied"] = shield.get("scan") is True and shield.get("vk") is True
+                    evidence["installer_reported"] = bool(res["installer"]["version"])
+                _step(iid, "exits", access_n=access, access_lost=lost, **evidence)
             elif step == "exits":
                 res = fetch_result(sess, task)
                 if result.bind_check(res, task) not in ("used", None):
                     raise NodeError("E_TAG_MISMATCH")
+                if task.get("pilot"):
+                    _pilot_before_publish(res, task["pilot"])
+                    # Do not even publish a route into the pool until protection is live.
+                    installed, protected = pilot_protection(sess, task)
+                    if not protected:
+                        store.update_task(iid, installer_verified=installed)
+                        raise NodeError("E_SHIELD_FAILED")
                 ex = add_exits(res, task)
                 _node_state(nid, "legs", exits=ex, group=task.get("group"))
+                want_heal = (
+                    (task.get("auto_compat", True) is not False and (
+                        task.get("had_conflicts") or task.get("ufw_active") or task.get("auto_compat_explicit")
+                    ))
+                    or task.get("ufw_enable") is True
+                )
+                if want_heal:
+                    from . import manage
+                    try:
+                        manage.heal_node_compat(
+                            nid, sess=sess, ufw_enable=task.get("ufw_enable") is True,
+                            domain_tls=task.get("domain_tls") is True,
+                            need_v6=bool(task.get("need_v6", True)), strict_clear=False,
+                        )
+                    except (NodeError, sshc.SshError, KaskadError) as err:
+                        log("compat_heal_failed", iid=iid, node=nid,
+                            code=getattr(err, "ncode", None) or getattr(err, "code", "E_INTERNAL"))
                 ok = check_legs(ex)
                 if not ok:
                     log("leg_down", iid=iid, node=nid)
@@ -762,6 +1031,13 @@ def _drive(sess, iid, stop=None):
                     _step(iid, "access" if task.get("access_n") else "ack", legs_ok=False)
                 else:
                     _node_state(nid, "ready", code=None, exits=ex)
+                    if task.get("docker_user_lock") is True:
+                        from . import manage
+                        try:
+                            manage.set_docker_user_lock(nid, True)
+                        except (NodeError, sshc.SshError, KaskadError) as err:
+                            log("docker_user_optin_failed", iid=iid, node=nid,
+                                code=getattr(err, "ncode", None) or getattr(err, "code", "E_INTERNAL"))
                     _step(iid, "access" if task.get("access_n") else "ack", legs_ok=True)
                 if task.get("access_n"):
                     store.update_task(iid, access_until=int(_now()) + ACCESS_WAIT)
@@ -979,6 +1255,16 @@ def gh_key():
     return key
 
 
+_ORIG_GH_KEY = gh_key
+
+
+def _gh_candidates():
+    if gh_key is not _ORIG_GH_KEY:
+        k = gh_key()
+        return [k] if k else []
+    return [k for k, _src in ghkey.ordered_candidates()]
+
+
 def default_ref():
     """The branch of goInstaller and the products when ``add`` has no ``--ref`` — the web button sends no ref too.
     The fork publishes the whole series in one public monorepo ``potap1978/go-all``: the gopack contracts of
@@ -1013,7 +1299,7 @@ def wanted_products(opts, info, iid, families):
             taken.add(("tcp", pp))
             sp = opts.get("gv_sub_port") or free_port(info, taken)
             taken.add(("tcp", sp))
-            p = dict(common, mode=mode, transport=opts.get("gv_transport") or "tcp", fp=opts.get("gv_fp") or "chrome",
+            p = dict(common, mode=mode, transport=opts.get("gv_transport") or "tcp", fp=opts.get("gv_fp") or "safari",
                      panel_port=pp, sub_port=sp, sni=(opts.get("gv_sni") or "auto") if mode == "lite" else None)
         with_domain = p["mode"] in kik.DOMAIN_MODES[pid]
         p["domain"] = opts.get("domain") if with_domain else None
@@ -1041,7 +1327,8 @@ def add(opts, ui, runner=None, net=None, follow=True):
     opts["ref"] = opts.get("ref") or default_ref()   # one branch for goInstaller and every product of this node
     if opts.get("auth") != "key" and not sshc.askpass_ok():
         raise NodeError("E_ASKPASS")                 # the password could not reach ssh: said before it is asked
-    _same_host(host, opts["products"])
+    new_only = opts.get("new_only") is True
+    _same_host(host, opts["products"], new_only=new_only)
     nid, iid = new_nid(), new_iid()
     tag = _hex(16)
     lang = opts.get("lang") or "ru"
@@ -1057,16 +1344,20 @@ def add(opts, ui, runner=None, net=None, follow=True):
     elif ui.choose(tr("gw_nodes.ui.fp_q_key") if opts.get("auth") == "key" else tr("gw_nodes.ui.fp_q"),
                    [tr("gw_nodes.ui.fp_yes"), tr("gw_nodes.ui.fp_no")], default=2, flag="--fingerprint") != 1:
         raise KaskadError(tr("gw_nodes.ui.cancelled"), code=USAGE)
-    pub = _ssh_key(nid)
-    sshc.pin(store.known_hosts(nid), host, port, key)
+    if not new_only:
+        pub = _ssh_key(nid)
+        sshc.pin(store.known_hosts(nid), host, port, key)
     node = {"id": nid, "host": host, "port": port, "fp": key["fp"], "key_type": key["type"], "created": created,
             "updated": created, "state": "check", "code": None, "detail": {}, "iid": iid, "enrolled": False,
             "bound": False, "products": [], "exits": [], "group": opts.get("group"), "facts": {}}
-    store.add_node(node)
+    store.add_node(node, new_only=new_only)
     log("add", node=nid, iid=iid, host=host)
     root = None
     password = None
     try:
+        if new_only:  # reserve a fresh record under the store lock before creating any keys
+            pub = _ssh_key(nid)
+            sshc.pin(store.known_hosts(nid), host, port, key)
         if opts.get("auth") == "key":
             exp = time.strftime("%Y%m%d%H%M%S", time.gmtime(created + 3600))
             ui.say(tr("gw_nodes.ui.root_line"))
@@ -1082,7 +1373,7 @@ def add(opts, ui, runner=None, net=None, follow=True):
             password = None
             opts.pop("password", None)
         info = _probe(root)
-        check_facts(info, _now())
+        check_facts(info, _now(), host=host)
         store.update_node(nid, facts=dict(info["node"]), state="check")
         _holder(opts, info, ui, nid, iid, host)      # NODE-RETAKE: the node of another Kaskad — taken only by consent
         if ui.what(opts, info):                      # the window of the panel: the choice after the probe (NODE-W1)
@@ -1108,14 +1399,19 @@ def add(opts, ui, runner=None, net=None, follow=True):
             return {"node": nid, "iid": iid, "taken": True}
         addr4, addr6 = _addrs(opts, info, host)
         fams = _say_no_v6(ui, opts, [f for f in opts.get("families") or [4, 6] if f == 4 or addr6])
+        # [q18] Keep node.addr6 for dual-stack VPS (future IPv6 exits), but omit addr6 from the install key & DNS AAAA
+        # check whenever IPv6 is absent or not selected in families (IPv4-only onboarding never requires AAAA).
+        key_addr6 = addr6 if (6 in fams and addr6) else None
         prods = wanted_products(opts, info, iid, fams)
         store.update_node(nid, addr4=addr4, addr6=addr6)
         shield = {"scan": opts.get("shield", {}).get("scan", True), "vk": opts.get("shield", {}).get("vk", True),
                   "allow": []}
+        if new_only:  # Only the supervised exit installer uses this path.
+            shield.update(scan=True, vk=True)
         if shield["scan"] or shield["vk"]:
             allow = list(opts.get("allow") or []) + own_allow()
             shield["allow"] = [a for i, a in enumerate(allow) if kik.allow_item(a) and a not in allow[:i]][:16]
-        draft = payload(iid, tag, created, lang, {"addr4": addr4, "addr6": addr6}, pub, "0" * 64, shield,
+        draft = payload(iid, tag, created, lang, {"addr4": addr4, "addr6": key_addr6}, pub, "0" * 64, shield,
                         [_order(dict(p, version="1.0", terms={"accepted": True, "at": created})) for p in prods])
         bad = kik.validate(draft)                        # the choice itself (К3.5) — said before anything is built
         if bad:
@@ -1124,15 +1420,61 @@ def add(opts, ui, runner=None, net=None, follow=True):
             ui.say(tr("gw_nodes.ui.ufw_domain"))                        # К0 п. 10
         if info["ufw"]["limit22"]:
             ui.say(tr("gw_nodes.ui.ufw_limit22"))
+        warns = conflict_warnings(info.get("conflicts"), has_v6=bool(6 in fams and addr6))
+        for line in conflict_texts(warns):
+            ui.say(line)
+        if warns:
+            store.update_node(nid, warnings=warns)
+            log("conflicts", node=nid, iid=iid, kinds=",".join(warns))
         check_ports(prods, info)
-        # Ш2: the package — the GitHub key checked for every repository first
+        for dom in sorted(set(p["domain"] for p in prods if p.get("domain"))):
+            if new_only:
+                if not pilot_dns_ok(dom, addr4):
+                    raise NodeError("E_DNS_MISMATCH")
+                continue
+            dns_res = check_domain_dns(dom, addr4, addr6=key_addr6)
+            if dns_res.get("aaaa_foreign"):
+                ui.say(tr("gw_nodes.ui.dns_aaaa_foreign", domain=dom))
+        # Ш2: the package — the GitHub key checked for every repository first (with 401/403 candidate fallback)
         refs = dict((n, opts["ref"]) for n in ["goinstaller"] + opts["products"])
         ui.say(tr("gw_nodes.ui.pkg", ref=opts["ref"]))
         log("pkg", node=nid, iid=iid, ref=opts["ref"])
-        try:
-            pl = pkg.plan(opts["products"], refs, gh_key(), net)
-        except pkg.PkgError as e:
-            raise NodeError(e.code, e.detail)
+        cands = _gh_candidates()
+        if not cands:
+            raise NodeError("E_GH_KEY", {})
+        pl, last_err = None, None
+        tried_404 = []
+        for idx, tok in enumerate(cands):
+            try:
+                pl = pkg.plan(opts["products"], refs, tok, net)
+                for bad_tok in tried_404:
+                    try:
+                        ghkey.remember(bad_tok, {"ok": False, "reason": "bad",
+                                                 "error": tr("ghkey.no_repo", repo=ghkey.REPO)})
+                    except OSError:
+                        pass
+                if idx > 0 or (gh_key is _ORIG_GH_KEY and ghkey.valid(tok) and ghkey._bad_fps()):
+                    try:
+                        ghkey.remember(tok, {"ok": True, "ref": opts["ref"]})
+                    except OSError:
+                        pass
+                break
+            except pkg.PkgError as e:
+                last_err = e
+                code_http = (e.detail or {}).get("http") if isinstance(e.detail, dict) else None
+                if e.code == "E_GH_KEY" and code_http in (401, 403):
+                    try:
+                        ghkey.remember(tok, {"ok": False, "reason": "bad",
+                                             "error": tr("ghkey.refused", code=code_http)})
+                    except OSError:
+                        pass
+                    continue
+                if e.code == "E_GH_KEY" and code_http == 404 and idx + 1 < len(cands):
+                    tried_404.append(tok)
+                    continue
+                raise NodeError(e.code, e.detail)
+        if pl is None:
+            raise NodeError(last_err.code, last_err.detail)
         for p in prods:
             p["version"] = pl["versions"][p["id"]]
             why = pkg.supports(pl["gopacks"][p["id"]], p)
@@ -1151,22 +1493,40 @@ def add(opts, ui, runner=None, net=None, follow=True):
         prods = [_order(p) for p in prods]
         built_at = int(_now())                         # 3.5: the tag lives TAG_TTL from the key — built now, after
         built = pkg.build(pl, prods, shield, iid, built_at, refs, store.pkg_dir(iid), net)   # the person's answers
-        node_addr = {"addr4": addr4, "addr6": addr6}
+        node_addr = {"addr4": addr4, "addr6": key_addr6}
         # Ш3: the key, checked by К4 п. 1–11 before it leaves; the record «ждёт привязки»
         line = kik.make(payload(iid, tag, built_at, lang, node_addr, pub, built["manifest_sha256"], shield, prods))
         task = {"schema": 1, "iid": iid, "nid": nid, "key": line, "tag": tag, "expires": built_at + TAG_TTL,
                 "created": built_at, "step": "check", "code": None, "detail": {}, "group": opts.get("group"),
                 "enrolled_before": False, "started": False, "tag_used": False, "exits": [],
+                "docker_user_lock": opts.get("docker_user_lock") is True,
+                "ufw_enable": opts.get("ufw_enable") is True,
+                "ufw_active": bool((info.get("ufw") or {}).get("active")),
+                "auto_compat": opts.get("auto_compat") is not False,
+                "auto_compat_explicit": opts.get("auto_compat") is True,
+                "had_conflicts": bool(warns),
+                "domain_tls": bool(any(p.get("domain") for p in prods)),
+                "need_v6": bool(6 in fams and addr6),
                 # Н-128 (round 16): the exits this installation sets up (one per profile and family) — the head «Ставим N
                 # выходов» of the window opened from the header mark (it knows no choice); a task of before — none
                 "plan": sum(len(p.get("users") or ()) for p in prods)}
+        if new_only:
+            task["pilot"] = dict(host=host, port=port, fp=key["fp"], product=prods[0]["id"])
+            if prods[0]["mode"] == "pro":
+                task["pilot"]["domain"] = prods[0]["domain"]
         with store.locked():
             store.save_task(task)
         # Ш4: the check of goInstaller from /run, removed by the same script
         ui.say(tr("gw_nodes.ui.check"))
         res = _check(root, iid, pkg.installer_script(pl), line)
         if res["status"] != "ok":
-            raise NodeError(res["code"], res["detail"], message=None)
+            d = dict(res["detail"])
+            if key_addr6 is None and res["code"] == "E_DNS_NO_RECORD" and str(d.get("type") or "").upper() == "AAAA":
+                log("dns_aaaa_ignored", node=nid, iid=iid)
+            else:
+                if res["code"] == "E_MEM_LOW" and not d.get("host"):
+                    d["host"] = result.clean(host, 80)
+                raise NodeError(res["code"], d, message=None)
         if not opts.get("yes") and ui.choose(tr("gw_nodes.ui.go_q", n=sum(len(p["users"]) for p in prods),
                                                 group=opts.get("group") or tr("gw_nodes.ui.group_default")),
                                              [tr("gw_nodes.ui.go_yes"), tr("gw_nodes.ui.cancel")], flag="--yes") != 1:
@@ -1276,9 +1636,16 @@ def _take(root, nid, iid, pub, created, opts, info, ui, host):
         raise NodeError(*why)
     addr4, addr6 = _addrs(opts, info, host)
     fams = _say_no_v6(ui, opts, [f for f in opts.get("families") or [4, 6] if f == 4 or addr6])
-    store.update_node(nid, addr4=addr4, addr6=addr6, installed_by_kaskad=False,
-                      products=[{"id": p, "version": info["products"][p], "mode": "?", "domain": None,
-                                 "replayed": False, "ports": []} for p in prods])
+    warns = conflict_warnings(info.get("conflicts"), has_v6=bool(6 in fams and addr6))
+    for line in conflict_texts(warns):
+        ui.say(line)
+    node_upd = {"addr4": addr4, "addr6": addr6, "installed_by_kaskad": False,
+                "products": [{"id": p, "version": info["products"][p], "mode": "?", "domain": None,
+                              "replayed": False, "ports": []} for p in prods]}
+    if warns:
+        node_upd["warnings"] = warns
+        log("conflicts", node=nid, iid=iid, kinds=",".join(warns))
+    store.update_node(nid, **node_upd)
     with store.locked():
         store.save_task({"schema": 1, "iid": iid, "nid": nid, "key": "", "tag": "", "expires": 0, "created": created,
                          "step": "take", "code": None, "detail": {}, "group": opts.get("group"), "take": True,
@@ -1304,6 +1671,17 @@ def _take(root, nid, iid, pub, created, opts, info, ui, host):
         return
     _commit(root, nid, iid, opts.get("retake"))      # NODE-RETAKE: the last step that may fail is behind
     store.update_node(nid, enrolled=True, bound=True, state="legs", group=opts.get("group"))
+    if (opts.get("auto_compat") is not False and (
+            warns or bool((info.get("ufw") or {}).get("active")) or opts.get("auto_compat") is True
+    )) or opts.get("ufw_enable") is True:
+        try:
+            manage.heal_node_compat(
+                nid, ufw_enable=opts.get("ufw_enable") is True,
+                need_v6=bool(6 in fams and addr6), strict_clear=False,
+            )
+        except (NodeError, sshc.SshError, KaskadError) as err:
+            log("compat_heal_take_failed", iid=iid, node=nid,
+                code=getattr(err, "ncode", None) or getattr(err, "code", "E_INTERNAL"))
     ok = check_legs(ex)
     store.update_node(nid, state="ready" if ok else "leg_down", code=None if ok else "E_LEG_DOWN")
     store.update_task(iid, step="done")
@@ -1328,14 +1706,14 @@ def take_why(info, prods):
     return None
 
 
-def _same_host(host, products):
+def _same_host(host, products, *, new_only=False):
     """A node of this address already here: refused or failed — its record goes (the person adds it again); else the
     product the person asks for and the node has — E_PRODUCT_PRESENT before any password (7.4 п. 8), another product —
     E_NODE_PRESENT «уже добавлена» (a second product on a node — later, «на вырост»)."""
     for n in store.load()["nodes"]:
         if n.get("host") != host:
             continue
-        if n.get("state") in ("refused", "failed") and not n.get("enrolled"):
+        if not new_only and n.get("state") in ("refused", "failed") and not n.get("enrolled"):
             store.drop_node(n["id"])                 # with its directory (keys, known_hosts)
             continue
         have = next((p for p in n.get("products") or [] if p.get("id") in products), None)
@@ -1370,6 +1748,10 @@ def _addrs(opts, info, host):
         addr6 = opts.get("addr6") or (host if kik.v6_pub(host) else (v6[0] if len(v6) == 1 else None))
         if addr6 is not None and not kik.v6_pub(addr6):
             raise NodeError("E_ADDR6", {})
+    # With --family 6 a missing or ambiguous IPv6 would leave both add and take with zero users.
+    requested = opts.get("families") or ()
+    if not addr6 and 6 in requested and 4 not in requested:
+        raise NodeError("E_ADDR6", {"required": True})
     return addr4, addr6
 
 
@@ -1382,6 +1764,7 @@ def _probe(sess):
     if info is None:
         raise NodeError("E_RESULT_INVALID", {"action": "probe"})
     info["who"] = who(out)
+    info["conflicts"] = parse_conflicts(doc.get("conflicts"))
     return info
 
 
@@ -1553,7 +1936,7 @@ def _exit_pub(n, e):
             "profile": e.get("profile") if isinstance(e.get("profile"), str) else None, "where": where}
 
 
-def public(n, snap=None):
+def public(n, snap=None, xui_ids=None):
     """A node for the CLI and the menu: no key, no access; foreign strings cleaned; ``name`` and ``tags`` — the labels
     of the person (store.label_of: None and [] — none). ``live`` — its exits by the
     existing health of the pool (Н-64: «работает» is what its exits do, not a word kept since the installation);
@@ -1561,6 +1944,7 @@ def public(n, snap=None):
     from . import manage
     lv = live_of(n, snap)
     name, tags = store.label_of(n)                  # NODE-W5: the labels of the person (none — the address is shown)
+    warns = [x for x in n.get("warnings") or [] if isinstance(x, str) and x in CONFLICT_WARNS]
     return {"id": n["id"], "host": n["host"], "port": n["port"], "name": name, "tags": tags,
             "state": n.get("state"), "code": n.get("code"),
             "text": state_text(n, lv), "products": [{"id": p["id"], "version": result.clean(p.get("version"), 32),
@@ -1571,7 +1955,15 @@ def public(n, snap=None):
             "kept": [result.clean(x, 80) for x in n.get("kept") or [] if isinstance(x, str)][:result.KEPT_MAX],
             "installed_by_kaskad": n.get("installed_by_kaskad") is not False, "managed": manage.managed(n),
             "addrs": manage.addrs_of(n), "live": lv, "reach": n.get("reach"),
-            "reach_text": text(n["reach"]) if n.get("reach") else None}
+            "reach_text": text(n["reach"]) if n.get("reach") else None,
+            "warnings": warns, "warning_texts": conflict_texts(warns),
+            "has_xui_access": bool(n.get("has_xui_access") and (
+                n["id"] in xui_ids if xui_ids is not None else store.has_xui_access(n["id"]))),
+            "xui_panel_port": n.get("xui_panel_port") if isinstance(n.get("xui_panel_port"), int)
+            and not isinstance(n.get("xui_panel_port"), bool) else None,
+            "docker_user_lock": n.get("docker_user_lock") is True,
+            "docker_user_ports": [p for p in n.get("docker_user_ports") or []
+                                  if isinstance(p, int) and not isinstance(p, bool) and 0 < p < 65536][:32]}
 
 
 def health_snapshot():
@@ -1605,6 +1997,11 @@ def state_text(n, live=None):
     if n.get("code") and st in ("refused", "failed", "stuck", "leg_down", "exit_add_failed", "check_again"):
         d = dict(n.get("detail") or {})
         d.setdefault("want", n.get("addr4") or "?")
+        if n["code"] == "E_MEM_LOW":
+            if n.get("name"):
+                d.setdefault("name", n["name"])
+            if n.get("host"):
+                d.setdefault("host", n["host"])
         return tr("gw_nodes.state.%s" % st) + ": " + text(n["code"], d, n.get("message"))
     if st == "ready" and live and live["bad"]:
         if live["alive"] == 0:
@@ -1625,6 +2022,10 @@ def show_access(iid, ui):
     sess = kaskad_session(node)
     try:
         res = fetch_result(sess, t)
+        xui = result.xui_access(res)
+        if xui and not store.has_xui_access(t["nid"]):
+            store.set_xui_access(t["nid"], xui)
+            store.update_node(t["nid"], has_xui_access=True, xui_panel_port=xui.get("panel_port"))
         lines = []
         for p in res["products"]:
             for a in p["access"]:

@@ -4,25 +4,35 @@
    Доли полос и места узлов схемы в панели ставит app.js через CSSOM (style-src 'self'); в макете — атрибутом style.
    Пороги — @container kkpart (ширина части), как у остальных частей. Макет: «Kaskad Адреса сервера r1». */
 
-/* ── Часть: «Адреса», затем «Выдача» и «Выход». Часть ≥ 1360 — «Адреса» слева, «Выдача» и «Выход» справа ── */
+/* На широкой части «Выдача» и «Выход» справа. Если их нет, таблица занимает всю ширину. */
 .kk-adr { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); align-items: start; min-width: 0; }
 .kk-adr__side { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); align-content: start; min-width: 0; }
-@container kkpart (min-width: 1360px) { .kk-adr { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); } }
+@container kkpart (min-width: 1360px) {
+  .kk-adr:has(> .kk-adr__side) { grid-template-columns: minmax(920px, 7fr) minmax(0, 5fr); }
+  .kk-adr__side { container: kkpart / inline-size; }
+}
 .kk-adr-cap { margin: 0; font: 500 .75rem/1rem var(--font); color: var(--text-3); }
 
-/* ── Полоса ролей: колонка на адрес — номер «адрес N» (3.3.7.17), четыре дорожки — приём · выдача · выход · панель ── */
-.kk-adr-map { display: flex; align-items: stretch; min-width: 0; }
-.kk-adr-map__lg, .kk-adr-map__c { display: grid; grid-template-rows: 22px 20px repeat(4, 18px) 22px auto; row-gap: 4px; }
+/* ── Компактная сводка для серверов с 1–3 адресами (вместо тяжёлой матрицы полос) ── */
+.kk-adr-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.kk-adr-sum__i { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 12px; border-radius: var(--r-pill); background: var(--surface-2); border: 1px solid var(--separator); font-size: var(--fs-sm); line-height: 1.2; }
+.kk-adr-sum__k { color: var(--text-3); font-weight: 500; }
+.kk-adr-sum__v { color: var(--foreground); font-weight: 600; font-variant-numeric: tabular-nums; }
+.kk-adr-sum__v--mono { font: 500 .8125rem/1.2 var(--mono); }
+
+/* ── Полоса ролей (для пула ≥ 4 IP): аккуратная карточка с тонкими индикаторами ── */
+.kk-adr-map { display: flex; align-items: stretch; min-width: 0; padding: 10px 12px; border-radius: var(--r-tile); background: var(--tile-bg); border: 1px solid var(--separator); }
+.kk-adr-map__lg, .kk-adr-map__c { display: grid; grid-template-rows: 20px 20px repeat(4, 15px) 22px auto; row-gap: 4px; }
 .kk-adr-map__lg { flex: none; padding-right: 12px; font-size: .75rem; line-height: 1.125rem; color: var(--text-2); }
 .kk-adr-map__lg > span { white-space: nowrap; align-self: center; }
-.kk-adr-map__c { position: relative; flex: 1 1 0; min-width: 0; padding: 0 4px 6px; border: 0; border-radius: var(--r-tag); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background var(--dur) var(--ease); }
+.kk-adr-map__c { position: relative; flex: 1 1 0; max-width: 148px; min-width: 0; padding: 0 6px 4px; border: 0; border-radius: var(--r-tag); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background var(--dur) var(--ease); }
 .kk-adr-map__c:hover { background: var(--surface-hover); }
 .kk-adr-map__c:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .kk-adr-map__c.is-cur { background: var(--surface-2); }
 .kk-adr-map__c.is-g { margin-left: 14px; }
-.kk-adr-map__gh { font: 500 .75rem/1.375rem var(--font); color: var(--text-3); white-space: nowrap; overflow: visible; }
-.kk-adr-map__x { display: block; align-self: center; height: 8px; border-radius: var(--r-pill); background: var(--surface-3); }
-.kk-adr-map__x.is-on { background: var(--accent); }
+.kk-adr-map__gh { font: 500 .75rem/1.25rem var(--font); color: var(--text-3); white-space: nowrap; overflow: visible; }
+.kk-adr-map__x { display: block; align-self: center; height: 5px; border-radius: var(--r-pill); background: var(--surface-3); }
+.kk-adr-map__x.is-on { background: color-mix(in oklab, var(--accent) 82%, transparent); }
 .kk-adr-map__x.is-warn { background: var(--warning); }
 .kk-adr-map__x.is-bad { background: none; box-shadow: inset 0 0 0 1.5px var(--danger); }
 .kk-adr-map__x.is-na { position: relative; border-radius: 0; background: none; }
@@ -59,10 +69,10 @@
 .kk-adr-list__h > span:nth-child(2) { grid-column: 3; }
 .kk-adr-list__h > span:nth-child(3) { grid-column: 4; }
 .kk-adr-list__h > span:nth-child(4) { grid-column: 5; }
-.kk-adr-list__g { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 14px 0 6px; font: 600 var(--fs-sm)/1.125rem var(--font); color: var(--text-2); }
-.kk-adr-list__g > .gx-hint { font-weight: 400; }
-.kk-adr-list__g > .kk-adr-warn { font-weight: 500; color: var(--warning-text); }
-.kk-adr-list__e { grid-column: 1 / -1; padding: 10px 0 12px 24px; border-top: 1px solid var(--separator); font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); }
+.kk-adr-list__g { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 10px 0 6px; font: 600 .75rem/1.125rem var(--font); color: var(--text-3); text-transform: uppercase; letter-spacing: .03em; }
+.kk-adr-list__g > .gx-hint { font-weight: 400; text-transform: none; letter-spacing: 0; }
+.kk-adr-list__g > .kk-adr-warn { font-weight: 500; color: var(--warning-text); text-transform: none; letter-spacing: 0; }
+.kk-adr-list__e { grid-column: 1 / -1; padding: 10px 0 8px 24px; border-top: 1px solid var(--separator); font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); }
 .kk-adr-r { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; border-top: 1px solid var(--separator); min-width: 0; }
 .kk-adr-r--solo { border-top: 0; }   /* деталь во весь экран (телефон): строки-шапки нет */
 .kk-adr-r__b { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; min-height: 48px; padding: 6px 0; border: 0; border-radius: var(--r-tag); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -106,6 +116,8 @@
   .kk-adr-det > .kk-adr-lanes { grid-area: lanes; }
   .kk-adr-det > .kk-adr-ctl { grid-area: ctl; }
   .kk-adr-det > .gx-kv { grid-area: kv; }
+  /* Пустая колонка действий не отнимает у значений 16 px справа. */
+  .kk-adr-det .gx-kv__end:empty { padding-left: 0; }
   .kk-adr-det > .kk-adr-al { grid-column: 1 / -1; }
 }
 @container kkpart (max-width: 639.98px) { .kk-adr-det { padding-left: 0; } }
@@ -182,8 +194,11 @@
 .kk-adr-sees > b { font: 500 .9375rem/1.25rem var(--mono); color: var(--foreground); }
 .kk-adr-out .gx-kv { --kv-label: 220px; }
 .kk-adr-out .gx-kv select.gx-input { width: auto; min-width: 0; max-width: 100%; }
-.kk-adr-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; }
-.kk-adr-acts > .gx-hint { flex: 1 1 220px; }
+.kk-adr-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; }
+.kk-adr-acts--end { justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--separator); }
+.kk-adr-acts > .gx-hint { flex: 1 1 180px; margin: 0; }
+.kk-adr-vless .gx-kv { --kv-label: 148px; }
+.kk-adr-vless .gx-kv select.gx-input { width: 100%; max-width: 260px; }
 
 /* ── Окна: что переедет — «было → станет» перед списком «Что изменится» ── */
 .kk-adr-mv { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 14px; border-radius: var(--r-tile); background: var(--tile-bg); min-width: 0; }
@@ -255,6 +270,10 @@
 
 /* список: огонёк · № · адрес · метки · приём · пользователи · для выхода · › — колонки с одного x (subgrid) */
 .kk-adr-list.kk-mip-list { grid-template-columns: 8px 24px max-content fit-content(300px) max-content max-content max-content 20px minmax(0, 1fr); }
+@container kkpart (min-width: 640px) and (max-width: 799.98px) {
+  .kk-adr-list.kk-mip-list { column-gap: 8px; grid-template-columns: 8px 22px max-content minmax(0, 1fr) max-content max-content max-content 18px; }
+  .kk-mip-list .kk-adr-r__tg > .gx-chip { max-width: 100%; height: auto; min-height: 20px; padding-block: 2px; white-space: normal; text-wrap: pretty; }
+}
 .kk-mip-list .kk-adr-list__h > span:nth-child(1) { grid-column: 2; }
 .kk-mip-list .kk-adr-list__h > span:nth-child(2) { grid-column: 3; }
 .kk-mip-list .kk-adr-list__h > span:nth-child(3) { grid-column: 4; }
@@ -311,9 +330,9 @@
 .kk-mip-seen__l > li { display: contents; }
 .kk-mip-seen__w { font-weight: 500; overflow-wrap: anywhere; }
 .kk-mip-seen__d { color: var(--text-2); }
-.kk-mip-one { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
-.kk-mip-one__t { font: 500 var(--fs)/1.25rem var(--font); }
-.kk-mip-one__ip { font: 500 .9375rem/1.25rem var(--mono); overflow-wrap: anywhere; }
+.kk-mip-one { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-width: 0; padding: 10px 12px; border-radius: var(--r-tile); background: var(--tile-bg); border: 1px solid var(--separator); }
+.kk-mip-one__t { font: 500 var(--fs-sm)/1.25rem var(--font); color: var(--text-2); }
+.kk-mip-one__ip { padding: 2px 9px; border-radius: var(--r-tag); background: var(--surface-2); font: 500 .84375rem/1.25rem var(--mono); color: var(--foreground); overflow-wrap: anywhere; }
 
 /* «Что изменится» (А4): полоски «сейчас / после» по адресам, «Выдать заново» колонками, «Как вернуть» */
 .kk-mip-desc { margin: 0; }
@@ -340,3 +359,90 @@
 .kk-mip-subs { margin: 0; }
 .kk-mip-back { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
 .kk-mip-back__c { padding: 2px 8px; border-radius: var(--r-tag); background: var(--surface-2); font: 400 .8125rem/1.25rem var(--mono); overflow-wrap: anywhere; }
+
+/* ── 3.4 Video 2: табличный вид «Адреса сервера» (фильтры · выдача клиентам · столбцы ▾ · inline-тумблеры) ── */
+.kk-adr-headsub { margin: 2px 0 0; font-size: var(--fs-sm); line-height: 1.3; color: var(--text-2); }
+.kk-adr-desc--short { display: none; }
+@media (max-width: 960px) {
+  .kk-adr-desc--full { display: none; }
+  .kk-adr-desc--short { display: inline; }
+}
+@container kkpart (max-width: 780px) {
+  .kk-adr-desc--full { display: none; }
+  .kk-adr-desc--short { display: inline; }
+}
+
+.kk-adr-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; min-width: 0; padding-bottom: 4px; }
+.kk-adr-filters { flex: 0 1 auto; max-width: 100%; overflow-x: auto; }
+.kk-adr-bar__end { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; min-width: 0; margin-left: auto; }
+.kk-adr-bar__give, .kk-adr-bar__rot { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.kk-adr-bar__lbl { font-size: var(--fs-sm); color: var(--text-2); white-space: nowrap; }
+.kk-adr-bar__sel.gx-input { width: auto; min-width: 168px; max-width: 240px; height: 34px; padding-block: 0; font-size: var(--fs-sm); }
+.kk-adr-bar__sel--rot.gx-input { min-width: 132px; max-width: 196px; }
+.kk-adr-bar__drop.gx-sw { width: auto; min-height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-ctrl); background: var(--surface-2); gap: 8px; font-size: var(--fs-sm); color: var(--foreground); white-space: nowrap; }
+.kk-adr-bar__drop.gx-sw:hover { background: var(--surface-hover); }
+.kk-adr-tbl__addrcell { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.kk-adr-back-btn.ga-btn { height: 24px; min-height: 24px; padding: 0 8px; gap: 4px; font-size: .75rem; line-height: 1rem; border-radius: var(--r-tag); flex: none; }
+.kk-adr-det__dark { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 10px; border-radius: var(--r-tile); background: var(--warning-soft); border: 1px solid var(--warning-border, var(--border)); font-size: var(--fs-sm); }
+.kk-adr-det__darkt { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--foreground); }
+.kk-adr-rot-sel.gx-input { max-width: 240px; }
+
+.kk-adr-cols { position: relative; flex: none; }
+.kk-adr-cols__btn { height: 34px; padding-inline: 12px; gap: 6px; font-size: var(--fs-sm); }
+.kk-adr-cols__pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 224px; display: grid; gap: 2px; padding: 8px; border-radius: var(--r-tile); background: var(--surface-raised); border: 1px solid var(--border); box-shadow: var(--popover-shadow); }
+.kk-adr-cols__opt { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: var(--r-tag); background: none; color: var(--foreground); font: 400 var(--fs-sm)/1.2 var(--font); text-align: left; cursor: pointer; }
+.kk-adr-cols__opt:hover { background: var(--surface-hover); }
+.kk-adr-cols__opt:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.kk-adr-cols__ck { flex: none; display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2); color: transparent; }
+.kk-adr-cols__opt[aria-checked="true"] > .kk-adr-cols__ck { border-color: var(--accent); background: var(--accent); color: var(--accent-foreground); }
+
+/* Таблица адресов с прямыми переключателями в столбцах */
+.kk-adr-tbl-wrap { overflow-x: auto; min-width: 0; }
+.kk-adr-tbl { display: grid; grid-template-columns: minmax(180px, 1.15fr) minmax(150px, 1.45fr) max-content max-content max-content max-content; column-gap: 12px; align-items: center; min-width: 680px; }
+.kk-adr-tbl.hide-col-tags { --_c-tags: none; }
+.kk-adr-tbl__h { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; padding: 0 4px 8px; border-bottom: 1px solid var(--separator); font: 500 .75rem/1rem var(--font); color: var(--text-3); white-space: nowrap; }
+.kk-adr-tbl__h > .is-center { text-align: center; justify-self: center; }
+.kk-adr-tbl__g { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 10px 4px 4px; font: 600 .72rem/1rem var(--font); color: var(--text-3); text-transform: uppercase; letter-spacing: .03em; }
+.kk-adr-tbl__row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; border-bottom: 1px solid var(--separator); min-width: 0; }
+.kk-adr-tbl__row > :not(.kk-adr-det) { grid-column: auto; grid-row: auto; }
+.kk-adr-tbl__row:hover { background: var(--surface-hover); }
+.kk-adr-tbl__row.is-gone .kk-adr-r__ip, .kk-adr-tbl__row.is-off .kk-adr-r__ip { color: var(--text-3); }
+.kk-adr-tbl__addr, .kk-adr-tbl__addr.kk-adr-r__b { grid-column: auto; display: flex; grid-template-columns: none; align-items: center; gap: 8px; min-height: 48px; padding: 6px 4px; border: 0; border-radius: var(--r-tag); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0; }
+.kk-adr-tbl__addr:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.kk-adr-tbl__addr > .kk-adr-r__d { flex: none; }
+.kk-adr-tbl__addr > .kk-adr-r__ip { flex: 0 1 auto; }
+.kk-adr-tbl__addr > .kk-adr-r__ch { flex: none; margin-left: auto; color: var(--text-3); display: inline-grid; transition: transform var(--dur) var(--ease); }
+.kk-adr-tbl__addr[aria-expanded="true"] > .kk-adr-r__ch { transform: rotate(180deg); }
+.kk-adr-tbl__tags, .kk-adr-tbl__tags.kk-adr-r__tg { grid-column: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 6px 0; min-width: 0; }
+.kk-adr-tbl__iface { font-family: var(--mono); }
+.kk-adr-tbl__users, .kk-adr-tbl__users.kk-mip-ru { grid-column: auto; display: inline-block; font-size: var(--fs-sm); color: var(--foreground); font-variant-numeric: tabular-nums; white-space: nowrap; justify-self: center; }
+.kk-adr-tbl__swcell { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 0; justify-self: center; }
+.kk-adr-sw.gx-sw { width: auto; min-height: 28px; padding: 2px; border: 0; background: none; gap: 0; justify-content: center; }
+.kk-adr-sw.gx-sw[aria-disabled="true"] { cursor: not-allowed; }
+.kk-adr-sw.gx-sw[aria-disabled="true"] > .gx-track { opacity: var(--disabled-opacity); }
+.kk-adr-sw__lock { display: inline-grid; color: var(--text-3); flex: none; }
+.kk-adr-tbl__empty { grid-column: 1 / -1; margin: 0; padding: 14px 6px; font-size: var(--fs-sm); color: var(--text-2); }
+
+/* Динамические комбинации видимых столбцов (без inline style) */
+.kk-adr-tbl[data-cols="t-u-l-g-o"] { grid-template-columns: minmax(200px, 1.25fr) minmax(160px, 1.35fr) max-content max-content max-content max-content; }
+.kk-adr-tbl[data-cols="u-l-g-o"] { grid-template-columns: minmax(210px, 1.5fr) max-content max-content max-content max-content; }
+.kk-adr-tbl[data-cols="t-l-g-o"] { grid-template-columns: minmax(200px, 1.3fr) minmax(160px, 1.4fr) max-content max-content max-content; }
+.kk-adr-tbl[data-cols="l-g-o"] { grid-template-columns: minmax(220px, 1.6fr) max-content max-content max-content; }
+.kk-adr-tbl[data-cols="t-u-l-g"], .kk-adr-tbl[data-cols="t-u-l-o"], .kk-adr-tbl[data-cols="t-u-g-o"] { grid-template-columns: minmax(200px, 1.3fr) minmax(160px, 1.4fr) max-content max-content max-content; }
+.kk-adr-tbl[data-cols="t-l-g"], .kk-adr-tbl[data-cols="t-l-o"], .kk-adr-tbl[data-cols="t-g-o"], .kk-adr-tbl[data-cols="t-u-l"], .kk-adr-tbl[data-cols="t-u-g"], .kk-adr-tbl[data-cols="t-u-o"] { grid-template-columns: minmax(200px, 1.35fr) minmax(160px, 1.45fr) max-content max-content; }
+.kk-adr-tbl[data-cols="u-l-g"], .kk-adr-tbl[data-cols="u-l-o"], .kk-adr-tbl[data-cols="u-g-o"] { grid-template-columns: minmax(220px, 1.6fr) max-content max-content max-content; }
+.kk-adr-tbl[data-cols="l-g"], .kk-adr-tbl[data-cols="l-o"], .kk-adr-tbl[data-cols="g-o"], .kk-adr-tbl[data-cols="u-l"], .kk-adr-tbl[data-cols="u-g"], .kk-adr-tbl[data-cols="u-o"] { grid-template-columns: minmax(220px, 1.7fr) max-content max-content; }
+.kk-adr-tbl[data-cols="t-l"], .kk-adr-tbl[data-cols="t-g"], .kk-adr-tbl[data-cols="t-o"], .kk-adr-tbl[data-cols="t-u"] { grid-template-columns: minmax(210px, 1.4fr) minmax(170px, 1.5fr) max-content; }
+.kk-adr-tbl[data-cols="t"], .kk-adr-tbl[data-cols="u"], .kk-adr-tbl[data-cols="l"], .kk-adr-tbl[data-cols="g"], .kk-adr-tbl[data-cols="o"] { grid-template-columns: minmax(220px, 1.6fr) minmax(120px, 1fr); }
+.kk-adr-tbl[data-cols="none"] { grid-template-columns: minmax(220px, 1fr); }
+
+/* Рядом с «Выдачей» отдаём больше места меткам. В строку 48 px входят два ряда меток. */
+@container kkpart (min-width: 1360px) {
+  .kk-adr-tbl[data-cols="t-u-l-g-o"] { grid-template-columns: minmax(200px, 1fr) minmax(160px, 2fr) repeat(4, max-content); column-gap: 8px; }
+  .kk-adr-tbl__h > .is-center { max-width: 8em; white-space: normal; text-wrap: balance; }
+  .kk-adr-tbl__tags.kk-adr-r__tg { gap: 2px 4px; padding-block: 3px; }
+  .kk-adr-tbl__tags > .gx-chip { padding-inline: 6px; }
+}
+
+.kk-adr-proto-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-top: 10px; border-top: 1px solid var(--separator); font-size: var(--fs-sm); line-height: 1.3; color: var(--text-2); }
+.kk-adr-proto-note > .gi { color: var(--text-3); flex: none; }

@@ -11,13 +11,14 @@
 //              page replaced (but the table of exits — its own poll, not this step); «Показать», then the session ends
 //              without «Дальше» (another tab cancels it) — the next session asks the password hidden;
 //   stream   — the panel with «Режим стрима» on (the address of the node masked on screen): the same as panel.
-// node still_check.mjs <base>  — the JSON last line (tests/setup/test_setup_still.py decides)
+// node still_check.mjs <base> [--demo]  — the public demo must work without development flags.
 import { spawn } from "node:child_process";
 import { readFileSync, mkdtempSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const [BASE] = process.argv.slice(2);
+const [BASE, MODE] = process.argv.slice(2);
+const demo = MODE === "--demo";
 const CHROME = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"].find((p) => p && existsSync(p));
 if (!CHROME) { console.log(JSON.stringify({ skip: "пропущено: нет Chrome" })); process.exit(0); }
 const prof = mkdtempSync(join(tmpdir(), "k3still-"));
@@ -68,8 +69,9 @@ await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
 const counts = () => js(`(() => { const s = window.__still; return { rem: s.rem, dlg: s.dlg, xt: s.xt, hdr: s.hdr, cls: Math.round(s.cls * 10000) / 10000, shift: s.src.slice(0, 3), where: Object.entries(s.where).sort((a, b) => b[1] - a[1]).slice(0, 3).map((x) => x[1] + " " + x[0]) }; })()`);
 
 // ── 1. stages of the wizard ──
-await cdp("Page.navigate", { url: `${BASE}/setup/index.html?mock=1&bar=0&lang=ru` });
+await cdp("Page.navigate", { url: demo ? `${BASE}/setup/?lang=ru` : `${BASE}/setup/index.html?mock=1&bar=0&lang=ru` });
 await until(`!!(window.KaskadSetup && window.KaskadSetup.S.rail && window.KASKAD_SETUP_MOCK)`, 30000);
+const demoVersion = demo ? await js("window.KaskadSetup.S.product.version") : null;
 const GO = `async (kind, mode) => {
   const M = window.KASKAD_SETUP_MOCK, st = M.state, A = window.KaskadSetup;
   st.mode = mode;
@@ -150,9 +152,16 @@ const next = (txt) => js(`(() => { const b = [...document.querySelectorAll(".gx-
 const FP = `document.querySelectorAll(".gx-dlg .gx-dlg__body .gx-kv").length >= 2 && !document.querySelector(".gx-dlg input")`;
 async function nodeWin(addr, o = {}) {
   const r = {};
-  await until(`!!document.querySelector(".gx-dlg input")`);
+  // The panel opens the provider chooser first. Its own inputs do not belong to the SSH form.
+  if (o.panel) {
+    const ssh = `[...document.querySelectorAll(".gx-dlg .gx-seg button")].find(b => b.textContent.trim() === "По SSH")`;
+    await until(`!!(${ssh})`);
+    await js(`(${ssh}).click(), true`);
+  }
+  const selector = '.gx-dlg input[aria-label="Адрес ноды"]';
+  await until(`!!document.querySelector(${JSON.stringify(selector)})`);
   await sleep(300);
-  r.addr = await type(".gx-dlg input", addr || "192.0.2.10", 120);
+  r.addr = await type(selector, addr || "192.0.2.10", 120);
   await next();
   await until(FP, 15000);
   await sleep(300);
@@ -203,11 +212,11 @@ wizard.dns = await js(`(() => { const i = document.querySelector(${JSON.stringif
 await js(`(() => { if (window.KaskadNodeAdd) window.KaskadNodeAdd.close(); return true; })()`);
 
 // ── 3. the same window in the panel ──
-await cdp("Page.navigate", { url: `${BASE}/index.html?mock=1&nodes=1&lang=ru#exits` });
+await cdp("Page.navigate", { url: demo ? `${BASE}/?lang=ru#exits` : `${BASE}/index.html?mock=1&nodes=1&lang=ru#exits` });
 await until(`document.readyState === "complete" && [...document.querySelectorAll("button")].some((n) => /Добавить ноду выхода/.test(n.textContent))`, 30000);
 await sleep(800);
 await js(`[...document.querySelectorAll("button")].find((n) => /Добавить ноду выхода/.test(n.textContent)).click(), true`);
-const panel = await nodeWin("192.0.2.10", { copy: true });
+const panel = await nodeWin("192.0.2.10", { panel: true, copy: true });
 // «Показать» is on; the session ends without «Дальше» (another tab cancels it); a new session in the same window
 await js(`(window.KASKAD_MOCK || window.KASKAD_SETUP_MOCK).fetch("/api/gw/nodes/add/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ other: true }) }).then(() => true)`);
 await until(`!document.querySelector(".gx-dlg .gx-field__row input") && !!document.querySelector(".gx-dlg input")`, 8000);
@@ -227,9 +236,21 @@ await sleep(500);
 await until(`document.readyState === "complete" && [...document.querySelectorAll("button")].some((n) => /Добавить ноду выхода/.test(n.textContent))`, 30000);
 await sleep(800);
 await js(`[...document.querySelectorAll("button")].find((n) => /Добавить ноду выхода/.test(n.textContent)).click(), true`);
-const stream = await nodeWin("45.67.89.10");
+const stream = await nodeWin("45.67.89.10", { panel: true });
 stream.on = await js(`!!(window.KaskadStream && window.KaskadStream.on)`);
 stream.masked = await js(`(() => { const t = document.querySelector(".gx-dlg .gx-dlg__body").textContent; return t.indexOf("\\u2022\\u2022\\u2022\\u2022") >= 0 && t.indexOf("45.67.89.10") < 0; })()`);
 
-console.log(JSON.stringify({ stages, forward, wizard, panel, stream, errors }));
+if (demo) {
+  // A missing mock must stop the demo, even if the browser could reach a server under the same URL.
+  await cdp("Network.enable");
+  await cdp("Network.setCacheDisabled", { cacheDisabled: true });
+  await cdp("Network.setBlockedURLs", { urls: ["*dev-mock.js*", "*dev-mock-setup.js*"] });
+  for (const page of ["/", "/setup/"]) {
+    await cdp("Page.navigate", { url: "about:blank" });
+    await until("location.href === 'about:blank'");
+    await cdp("Page.navigate", { url: BASE + page + "?lang=en" });
+    await until('!!document.querySelector(".kd-bar") && document.body.innerText.includes("Could not load the demo")');
+  }
+}
+console.log(JSON.stringify({ stages, forward, wizard, panel, stream, errors, demoVersion }));
 process.exit(0);

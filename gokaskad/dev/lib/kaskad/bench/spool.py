@@ -1042,7 +1042,7 @@ def drain(w, now=None, limit=PER_MINUTE):
         out["taken"] += gone
         if (gone and donepush.ended(run) and donepush.fresh(run, now)       # REV-ns-b7-2 П-7, З-7
                 and not donepush.told(run["ts"], run["id"], done_mark or (0, ""))):
-            out["events"].append({"kind": "bench_done", "args": donepush.args_of(run)})
+            out["events"].append({"kind": "bench_done", "args": donepush.args_of(dict(run, tests=doc.get("tests")))})
         if counted:                                  # taken again after a crash: skip-push.json stops a 2nd push
             day = tz.day(run["ts"])
             mark = _push_day() if mark is None else mark

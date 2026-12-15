@@ -185,18 +185,28 @@ async function enter() {
 // Поэтому тост, который сверху в точке нажатия (elementFromPoint), уходит сразу — как по истечении срока: узел убираем из
 // #toastHost без щелчка (щелчок мимо закрыл бы открытое подтверждение). Сверху в точке другое (слой, подложка самой
 // панели) — нажатие как раньше: такую помеху проверка места ловит сама. cleared — тост убран (журнал в stderr).
-async function pointOf(expr) {
+async function pointOf(expr, coverWithToast = false) {
+  // Установку тестового тоста и проверку попадания выполняем за один оборот.
+  // Между двумя вызовами CDP живой кадр мог успеть заменить тост или сдвинуть строку.
+  const setup = coverWithToast ? `
+    window.KaskadPanel.toast('Проверка: тост над корзиной', '', 'info');
+    const probe = document.querySelector('#toastHost .gx-toast');
+    if (probe) Object.assign(probe.style, { left: Math.max(0, r.left - 40) + 'px', top: Math.max(0, r.top - 20) + 'px',
+      right: 'auto', bottom: 'auto', animation: 'none' });
+  ` : 'const probe = null;';
   const p = await js(`(() => { const n = ${expr}; if (!n) return null; n.scrollIntoView({ block: "center" }); const r = n.getBoundingClientRect();
+    ${setup}
     const x = r.left + r.width / 2, y = r.top + r.height / 2, h = document.elementFromPoint(x, y);
+    const covered = !!(probe && h && probe.contains(h));
     const toast = h && !n.contains(h) ? h.closest('#toastHost .gx-toast') : null;
     if (toast) toast.remove();
-    return { x, y, cleared: !!toast }; })()`);
+    return { x, y, covered, cleared: !!toast && !toast.isConnected }; })()`);
   if (!p) throw new Error("нет узла: " + expr);
   if (p.cleared) console.error("k3_hold_check: тост лежал на цели нажатия — убран: " + expr);
   return p;
 }
-async function mouseOn(expr) {
-  const p = await pointOf(expr);
+async function mouseOn(expr, coverWithToast = false) {
+  const p = await pointOf(expr, coverWithToast);
   await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, button: "none" });
   await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button: "left", clickCount: 1 });
   await sleep(120);                                    // человек держит кнопку — таймер удержания (400 мс) тем временем идёт
@@ -342,14 +352,10 @@ await page("exits", `document.querySelectorAll('${TRASH}').length >= 3`);
 // ── R-3377-hold: тост над корзиной уходит до нажатия, щелчок доходит до корзины (pointOf). Тост ставим прямо на корзину
 //    последней строки (covered), что бы ни было с раскладкой; cleared — помощник его убрал, opened — подтверждение её ──
 {
-  const covered = await js(`(() => { window.KaskadPanel.toast('Проверка: тост над корзиной', '', 'info'); const n = document.querySelector('#toastHost .gx-toast');
-    const t = [...document.querySelectorAll('${TRASH}')].pop(); if (!n || !t) return false; t.scrollIntoView({ block: 'center' }); const r = t.getBoundingClientRect();
-    Object.assign(n.style, { left: Math.max(0, r.left - 40) + 'px', top: Math.max(0, r.top - 20) + 'px', right: 'auto', bottom: 'auto', animation: 'none' });
-    const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!h && n.contains(h); })()`);
-  const p = await mouseOn(`[...document.querySelectorAll('${TRASH}')].pop()`);
+  const p = await mouseOn(`[...document.querySelectorAll('${TRASH}')].pop()`, true);
   await sleep(150);
   const opened = await js(`!![...document.querySelectorAll('.kk-exit')].pop().querySelector('.is-confirm')`);
-  res.push({ where: "toast-over", covered, cleared: p.cleared, opened });
+  res.push({ where: "toast-over", covered: p.covered, cleared: p.cleared, opened });
   console.error(JSON.stringify(res[res.length - 1]));
 }
 

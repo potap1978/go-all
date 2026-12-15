@@ -23,6 +23,7 @@ from .. import paths, util
 from ..errors import KaskadError
 from ..gw import sys as gsys
 from ..i18n import tr
+from ..panel import mini_paths
 from . import model
 
 VHOST = "/etc/nginx/sites-available/kaskad"
@@ -126,17 +127,21 @@ BACKUP_BODY = "20m"
 # must be less than all proxy_buffers minus one, and the default 8 × 4k refuses the whole file (stand T-3310 B-1,
 # nginx 1.24 of Ubuntu 24.04). Unbuffered nginx takes none of them — one 64 KiB buffer per request.
 SPEED_UP, SPEED_DOWN = "api/host/speed/up", "api/host/speed/down"
+STAGING_ZIP = "api/site/staging/zip"
+AI_TRANSCRIBE = "api/gw/ai/transcribe"
 SPEED_ZONES = ("limit_conn_zone $server_name zone=kaskad_speed:1m;\n"
                "limit_conn_zone $binary_remote_addr zone=kaskad_speed_ip:10m;")
 _EXACT = {SPEED_UP: ["    client_max_body_size 64m;", "    client_body_buffer_size 8m;",
                      "    proxy_request_buffering off;", "    client_body_timeout 15s;",
                      "    limit_conn kaskad_speed 8;", "    limit_conn kaskad_speed_ip 5;",
                      "    limit_conn_status 429;"],
-          SPEED_DOWN: ["    proxy_buffering off;", "    proxy_buffer_size 64k;", "    proxy_buffers 8 64k;"]}
-EXACT_PATHS = BACKUP_PATHS + (SPEED_UP, SPEED_DOWN)
+          SPEED_DOWN: ["    proxy_buffering off;", "    proxy_buffer_size 64k;", "    proxy_buffers 8 64k;"],
+          STAGING_ZIP: ["    client_max_body_size 32m;"],
+          AI_TRANSCRIBE: ["    client_max_body_size 8m;"]}
+EXACT_PATHS = BACKUP_PATHS + (SPEED_UP, SPEED_DOWN, STAGING_ZIP, AI_TRANSCRIBE)
 
 
-def _proxy_block(prefix, pages=False, exact=None, addr="$server_addr"):
+def _proxy_block(prefix, pages=False, exact=None, addr="$server_addr", mini_assets=False):
     """The panel under its secret prefix (or the pages of people, ``pages``); ``exact`` — one path of the panel
     («api/backup/import», «api/host/speed/up») in its own exact location with its own body limit (``_EXACT``; the
     copies of the settings — 20 MB). ``addr`` — the nginx variable of the address of the server the visitor came to
@@ -144,15 +149,29 @@ def _proxy_block(prefix, pages=False, exact=None, addr="$server_addr"):
     of that name never reaches the panel (proxy_set_header replaces it) — «Защита доступа» of «Приём подключений» reads
     it (REV-mip-s34 С-2)."""
     from ..panel import conf
-    if exact:
-        loc = "location = /%s/%s {" % (_escape(prefix), _escape(exact))
-        extra = list(_EXACT.get(exact) or ["    client_max_body_size %s;" % BACKUP_BODY])
-        uri = ":/%s" % _escape(exact)
+    if mini_assets:
+        # The WebView loads the panel inside Telegram Web. Override the
+        # server-level SAMEORIGIN for these documents only. K3 supplies
+        # frame-ancestors, nosniff and no-referrer. Keep HSTS here as well.
+        loc = 'location ~ "%s" {' % mini_paths.STATIC
+        extra = ['    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;',
+                 "    limit_req zone=kaskad_mini_assets burst=100 nodelay;", "    limit_req_status 404;"]
+        uri = ":"
+    elif exact:
+        exact_clean = _escape(exact).lstrip("/")
+        loc = "location = /%s/%s {" % (_escape(prefix), exact_clean)
+        extra = list(_EXACT.get(exact) or _EXACT.get(exact_clean) or ["    client_max_body_size %s;" % BACKUP_BODY])
+        uri = ":/%s" % exact_clean
     else:
         loc = "location ^~ /p/ {" if pages else "location ^~ /%s/ {" % _escape(prefix)
         extra = ["    limit_req zone=kaskad_pages burst=40 nodelay;", "    limit_req_status 404;"] if pages else [
             "    client_max_body_size 1m;"]
         uri = ":" if pages else ":/"
+    if pages and not mini_assets:
+        # Nested inside ^~ /p/ so no regex at the site level can intercept
+        # personal pages. Login, session and API keep the original /p/ limit.
+        assets = _proxy_block(prefix, pages=True, addr=addr, mini_assets=True)
+        extra.extend("    " + line for line in assets.splitlines())
     return "\n".join([loc, "    proxy_pass http://unix:%s%s;" % (conf.proxy_sock_path(), uri),
                       "    proxy_set_header Host $host;", "    proxy_set_header X-Real-IP $remote_addr;",
                       "    proxy_set_header X-Forwarded-For $remote_addr;",
@@ -203,12 +222,21 @@ def _behind_lines(sock, h2c=None, new_http2=False):
 
 
 def render(domain, panel_path, reject_handshake=False, version=None, ipv6=None, reject80=False, behind=None,
-           h2c=None):
+           h2c=None, www_redirect=False, secondary_domain=""):
     """Return our complete vhost.  The caller writes it atomically and tests it.  ``behind`` — the path of the Unix
     socket when xray of the gateway holds 443 (VLESS + TLS) and hands the site everything else (site.front); nginx
     listens on no TCP 443 then and the TLS lines go (xray terminates TLS). ``h2c`` (only with ``behind``) — the socket
-    of the same site over HTTP/2 without TLS (``_behind_lines``)."""
-    domain, panel_path = _escape(domain), _escape(panel_path)
+    of the same site over HTTP/2 without TLS (``_behind_lines``). ``www_redirect`` — redirect ``www.<domain>`` ->
+    ``https://<domain>$request_uri`` while preserving ``/.well-known/acme-challenge/``. ``secondary_domain`` — optional
+    additional domain served alongside ``domain``."""
+    raw_domain = str(domain or "").strip()
+    domain, panel_path = _escape(raw_domain), _escape(panel_path)
+    sec_clean = _escape(secondary_domain) if secondary_domain else ""
+    if sec_clean == domain:
+        sec_clean = ""
+    www_host = _escape(model.www_domain_of(raw_domain)) if www_redirect else ""
+    if www_host and www_host == sec_clean:
+        www_host = ""
     cert, key = model.fullchain_path(), model.privkey_path()
     ipv6 = has_ipv6() if ipv6 is None else bool(ipv6)
     listen80 = "listen 80;" + ("\n    listen [::]:80;" if ipv6 else "")
@@ -221,6 +249,28 @@ def render(domain, panel_path, reject_handshake=False, version=None, ipv6=None, 
         h2 = "listen 443 ssl http2;" + ("\n    listen [::]:443 ssl http2;" if ipv6 else "")
     tls = "" if behind else _tls_lines(cert, key)
     addr = "$proxy_protocol_server_addr" if behind else "$server_addr"     # behind xray: the PROXY protocol's
+    redirect_hosts = []
+    if www_host:
+        redirect_hosts.append(www_host)
+    if sec_clean and sec_clean not in redirect_hosts:
+        redirect_hosts.append(sec_clean)
+    extra80 = ""
+    extra443 = ""
+    tls_block = ("\n    " + tls) if tls else ""
+    for rhost in redirect_hosts:
+        extra80 += (
+            "\nserver {\n    %(listen80)s\n    server_name %(rhost)s;\n"
+            "    location ^~ /.well-known/acme-challenge/ {\n        root %(acme)s;\n    }\n"
+            "    location / {\n        return 301 https://%(domain)s$request_uri;\n    }\n}\n"
+            % {"listen80": listen80, "rhost": rhost, "acme": acme_root(), "domain": domain}
+        )
+        extra443 += (
+            "\nserver {\n    %(h2)s\n    server_name %(rhost)s;%(tls_block)s\n"
+            "    add_header Strict-Transport-Security \"max-age=63072000; includeSubDomains\" always;\n"
+            "    server_tokens off;\n"
+            "    location / {\n        return 301 https://%(domain)s$request_uri;\n    }\n}\n"
+            % {"h2": h2, "rhost": rhost, "tls_block": tls_block, "domain": domain}
+        )
     reject = ""
     if reject_handshake:
         reject = "\nserver {\n    listen 443 ssl default_server;"
@@ -233,6 +283,7 @@ def render(domain, panel_path, reject_handshake=False, version=None, ipv6=None, 
 # This file is included from nginx http {}, so the named zone is valid here.
 limit_req_zone $binary_remote_addr zone=kaskad_pages:10m rate=5r/s;
 %(speed_zones)s
+limit_req_zone $binary_remote_addr zone=kaskad_mini_assets:2m rate=20r/s;
 
 server {
     %(listen80)s
@@ -244,7 +295,7 @@ server {
         return 301 https://$server_name$request_uri;
     }
 }
-
+%(extra80)s
 server {
     %(h2)s
     server_name %(domain)s;
@@ -275,8 +326,9 @@ server {
         try_files $uri $uri/ =404;
     }
 }
-%(reject)s""" % {"domain": domain, "acme": acme_root(), "h2": h2, "root": paths.site_root(),
-               "tls": tls, "listen80": listen80,
+%(extra443)s%(reject)s""" % {"domain": domain, "acme": acme_root(), "h2": h2,
+               "root": paths.site_root(), "tls": tls, "listen80": listen80,
+               "extra80": extra80, "extra443": extra443,
                "panel": "\n".join([_proxy_block(panel_path, addr=addr)] +
                                   [_proxy_block(panel_path, exact=x, addr=addr) for x in EXACT_PATHS]),
                "pages": _proxy_block(panel_path, pages=True, addr=addr), "reject": reject, "speed_zones": SPEED_ZONES}
@@ -513,14 +565,15 @@ def _ours_away():
 
 
 def write(runner, domain, panel_path, reject_handshake=False, reject80=False, drop_default=False, behind=None,
-          h2c=None):
+          h2c=None, www_redirect=False, secondary_domain=""):
     """The site: our vhost (and no ACME-only vhost), tested; exact old files restored on failure.
 
     ``drop_default`` unlinks Debian's ``sites-enabled/default`` in the same transaction and records it in
     ``default_mark_path()`` (only for nginx that Kaskad owns; ``restore_default`` puts the link back). ``behind`` — the
     socket when xray holds 443, ``h2c`` — its HTTP/2 socket next to it (``render``)."""
     changes = [(vhost_path(), ("file", render(domain, panel_path, reject_handshake, _version(runner),
-                                               reject80=reject80, behind=behind, h2c=h2c))),
+                                               reject80=reject80, behind=behind, h2c=h2c,
+                                               www_redirect=www_redirect, secondary_domain=secondary_domain))),
                (enabled_path(), ("link", vhost_path())), (acme_enabled_path(), None), (acme_vhost_path(), None)]
     mark = None
     if drop_default and os.path.lexists(default_enabled_path()):
@@ -548,7 +601,7 @@ def vhost_on_443():
     return bool(_LISTEN_443_RE.search(util.read_text(vhost_path()) or ""))
 
 
-def refresh(runner, domain, panel_path, dry=False):
+def refresh(runner, domain, panel_path, dry=False, www_redirect=False, secondary_domain=""):
     """BC2a: our site vhost again by this version's template, with the arrangement it has now (behind xray on the
     socket or on 443, its h2c socket, the TLS handshake rejection, the 444 on :80, IPv6 — read from the file, nothing
     is decided anew), so that an update brings new ``location`` blocks to a node with a site. Only our vhost of this
@@ -562,12 +615,14 @@ def refresh(runner, domain, panel_path, dry=False):
     if not old or MARK not in old:
         return {"changed": False, "reload": None, "skipped": "none"}
     d, p = _escape(domain or ""), _escape(panel_path or "")
-    if not d or not p or ("server_name %s;" % d) not in old or ("location ^~ /%s/ {" % p) not in old:
+    has_srv = bool(d) and bool(re.search(r"(?m)^\s*server_name\s+%s(?:\s+[^;\n]+)?;" % re.escape(d), old))
+    if not has_srv or not p or ("location ^~ /%s/ {" % p) not in old:
         return {"changed": False, "reload": None, "skipped": "foreign"}
     socks = _BEHIND_RE.findall(old)            # the h2c socket too only when the file has it (a vhost of before: one)
     new = render(domain, panel_path, reject_handshake="ssl_reject_handshake on;" in old, version=_version(runner),
                  ipv6="listen [::]:80" in old, reject80="return 444;" in old, behind=socks[0] if socks else None,
-                 h2c=socks[1] if len(socks) > 1 else None)
+                 h2c=socks[1] if len(socks) > 1 else None,
+                 www_redirect=www_redirect, secondary_domain=secondary_domain)
     if dry or new == old:
         return {"changed": False, "reload": None, "would": new != old}
     verb = _apply(runner, [(vhost_path(), ("file", new))], secret=panel_path, start=False,

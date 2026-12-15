@@ -851,7 +851,7 @@ def iperf_try(side, point, cap, timing=T, popen=None, counter=None, drop=None, t
     tcp_a = tcp_b = tcp_e = None
     t_a = t_e = t_b = None                      # Н-1: the start of a short window of 8c and the moments of the samples
     pid = getattr(p, "pid", None)
-    busy = bad = err = unknown = streams = False
+    busy = bad = err = unknown = streams = refused = False
     try:
         while True:
             try:
@@ -865,6 +865,9 @@ def iperf_try(side, point, cap, timing=T, popen=None, counter=None, drop=None, t
                 busy = busy or "busy" in low
                 bad = bad or "unrecognized option" in low or "invalid option" in low   # no --forceflush
                 err = err or "error" in low
+                # A failed control connection can be reported before stdout closes. A slow exit
+                # must not turn that explicit refusal into a silent transfer of unknown size.
+                refused = refused or low.strip() == "iperf3: error - unable to connect to server: connection refused"
                 streams = streams or bool(_STREAM.match(line.strip()))
                 x = iperf_line(line)
                 if x is not None:
@@ -931,7 +934,7 @@ def iperf_try(side, point, cap, timing=T, popen=None, counter=None, drop=None, t
         out.update(value=round(guard * 8 / t_all / 1e6, 3), lower=True)
     elif bad or (unknown and streams):
         out.update(budget=False, why="tool_failed")         # no line of the sums at all: not measured
-    elif unknown and not busy:
+    elif unknown and not busy and not (refused and not streams and not guard):
         out.update(budget=False, why="no_target", end=True)  # took the connection and is silent: no next point
     elif by == "counters" and people is not None and people >= cap * PEOPLE_SHARE and (meas_s > 0 and meas_b > 0
                                                                                          or all_s > 0):
@@ -949,6 +952,11 @@ def iperf_try(side, point, cap, timing=T, popen=None, counter=None, drop=None, t
         out["why"] = "points_busy" if busy else "no_target" if err else "tool_failed"
     else:
         out["why"] = "no_target"                # it broke in the first seconds
+    # Keep the stable scoring code, but distinguish why this particular run
+    # ended. Never put raw output from a public endpoint into the journal.
+    if out["why"] == "no_target":
+        out["detail"] = ("refused" if refused else "early_end" if t_line is not None
+                         else "error" if err else "first_timeout")
     if out["value"] is not None and tcp_a and tcp_b:
         out["tcp"] = streams_of(tcp_a, tcp_b)
     win = (short_window(((t_e, tcp_e), (t_a, tcp_a)), tcp_b, t_b, timing.load_min_s)
@@ -1202,6 +1210,10 @@ def measure(mode, env, net=None):
     for test in ("net_down", "net_up"):
         ts = int(_now())
         best, why, tries = side_test(test, mode, env, net)
+        for i, attempt in enumerate(tries, 1):
+            detail = attempt.get("detail")
+            if attempt.get("how") == "iperf3" and detail in ("refused", "early_end", "error", "first_timeout"):
+                env.log("bench_run.log.iperf_" + detail, test=test, attempt=i, target=attempt["target"])
         if best is None:
             env.log("bench_run.log.channel_na", test=test, tries=len(tries), why=why or "-")
             # REV-ns-b3-3 П-3: no «страна не определена» beside «исключено» — nothing was measured anywhere
