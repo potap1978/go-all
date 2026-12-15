@@ -4259,12 +4259,8 @@
     return (section.find((c) => c.tab === tab) || section[0] || APE_COURSE[0]).stage;
   }
   function apeButton(stage, label) {
-    const target = stage || apeCurrent();
-    const c = APE_COURSE.find((c) => c.stage === target);
-    const title = t("ape.watch", { title: t(c.title) });
-    return el("button", { type: "button", class: "kk-ape kk-ape-btn", "aria-haspopup": "dialog", "aria-label": title, title,
-      "data-ape-stage": c.stage, onclick: (ev) => { ev.stopPropagation(); apeOpen(stage || apeCurrent()); } },
-    icon("play", 16), label ? el("span", { text: t("ape.video") }) : null);
+    // Видео-подсказки (APE) отключены: в форке нет медиа-ветки, ролики недоступны — кнопки «Видео» нет.
+    return el("span", { hidden: true });
   }
   function apeLayer(o) {
     const parent = layerBox(topLayer());
