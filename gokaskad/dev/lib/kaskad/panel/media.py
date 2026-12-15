@@ -231,50 +231,57 @@ def use(m):
 
 # ── GitHub ──────────────────────────────────────────────────────────────────
 
-def _url(ref, path):
-    return "https://raw.githubusercontent.com/%s/%s/%s" % (ghkey.REPO, ref, path)
+# The same file in two places. jsDelivr caches the repository and, from a node in RU, gives a clip in 0.3–2 s where
+# raw.githubusercontent.com stalls at 30 KB/s (50 s for one 1.6 MB clip — the player looks hung). jsDelivr is a third
+# party: no key ever goes there; the repository itself is the fallback (a commit jsDelivr has not cached answers 404).
+def _sources(ref, path):
+    return (("https://cdn.jsdelivr.net/gh/%s@%s/%s" % (ghkey.REPO, ref, path), False),
+            ("https://raw.githubusercontent.com/%s/%s/%s" % (ghkey.REPO, ref, path), True))
 
 
 def _remote(f, ref, probe=False):
     """The bytes of ``f`` from the branch ``ref`` (at most ``f.bytes``: more is not read); ``probe`` — only ask
-    whether GitHub gives it (its first byte), b"". MediaError says why not. The key goes into the header of this
-    one request and nowhere else."""
+    whether the file is given (its first byte), b"". MediaError says why not (the reason of the last source tried).
+    A key goes into the header of a request to the repository itself and nowhere else."""
     key = ghkey.current()[0]
-    # The fork's repository is public: no key is needed for the clips. A key, when it is there, only raises the
-    # GitHub limit (a private mirror would answer 404 without it).
-    headers = {"User-Agent": "kaskad"}
-    if key:
-        headers["Authorization"] = "token " + key
-    if probe:
-        headers["Range"] = "bytes=0-0"
     end = _now() + FETCH_TOTAL
-    try:
-        req = urllib.request.Request(_url(ref, f.path), headers=headers)
-        with ghkey.open_github(req, PROBE_TIMEOUT if probe else FETCH_TIMEOUT, connect_s=CONNECT_S) as r:
-            if probe:
-                r.read(1)
-                return b""
-            said = r.headers.get("Content-Length")
-            if said is not None and said.strip() != str(f.bytes):
-                raise MediaError("size")
-            buf, n = bytearray(f.bytes), 0
-            with memoryview(buf) as mv:
-                while n < f.bytes:
-                    if _now() > end:
-                        raise MediaError("net")
-                    got = r.readinto(mv[n:n + CHUNK])
-                    if not got:
-                        raise MediaError("size")
-                    n += got
-            if r.read(1):
-                raise MediaError("size")
-            return buf
-    except urllib.error.HTTPError as e:
-        code = e.code
-        e.close()
-        raise MediaError("bad" if code in (401, 403) else "missing" if code == 404 else "net")
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
-        raise MediaError("net")
+    fail = MediaError("net")
+    for url, may_key in _sources(ref, f.path):
+        headers = {"User-Agent": "kaskad"}
+        if may_key and key:
+            headers["Authorization"] = "token " + key
+        if probe:
+            headers["Range"] = "bytes=0-0"
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with ghkey.open_github(req, PROBE_TIMEOUT if probe else FETCH_TIMEOUT, connect_s=CONNECT_S) as r:
+                if probe:
+                    r.read(1)
+                    return b""
+                said = r.headers.get("Content-Length")
+                if said is not None and said.strip() != str(f.bytes):
+                    raise MediaError("size")
+                buf, n = bytearray(f.bytes), 0
+                with memoryview(buf) as mv:
+                    while n < f.bytes:
+                        if _now() > end:
+                            raise MediaError("net")
+                        got = r.readinto(mv[n:n + CHUNK])
+                        if not got:
+                            raise MediaError("size")
+                        n += got
+                if r.read(1):
+                    raise MediaError("size")
+                return buf
+        except urllib.error.HTTPError as e:
+            code = e.code
+            e.close()
+            fail = MediaError("bad" if code in (401, 403) else "missing" if code == 404 else "net")
+        except MediaError as e:
+            fail = e
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+            fail = MediaError("net")
+    raise fail
 
 
 # ── the memory ──────────────────────────────────────────────────────────────
