@@ -4196,7 +4196,6 @@
     ["notifications", "settings", "notify", "ape.title.notifications", "ape.help.notifications"],
     ["api", "settings", "integrations", "ape.title.api", "ape.help.api"],
     ["backup", "settings", "backup", "ape.title.backup", "ape.help.backup"],
-    ["github", "settings", "github", "ape.title.github", "ape.help.github"],
     ["look", "settings", "look", "ape.title.look", "ape.help.look"],
     ["access", "settings", "access", "ape.title.access", "ape.help.access"],
     ["about", "settings", "about", "ape.title.about", "ape.help.about"],
@@ -5114,7 +5113,7 @@
       tabs: [{ id: "gateway", label: "st.gw" }, { id: "addresses", label: "adr.title" }, { id: "site", label: "site.title" }, { id: "health", label: "st.health" },
         { id: "time", label: "st.time" }, { id: "storage", label: "st.storage" },
         { id: "bot", label: "st.botAgent" }, { id: "notify", label: "nt.title" }, { id: "integrations", label: "st.integrations" },
-        { id: "backup", label: "bk.title" }, { id: "github", label: "gh.title" },
+        { id: "backup", label: "bk.title" },
         { id: "look", label: "st.look" }, { id: "access", label: "st.access" }, { id: "about", label: "st.about" }],
       items: [
         { id: "settings.look", kind: "card", label: "st.look", hint: "st.lookText", syn: "find.lookSyn", at: { tab: "look", focus: "settings.look" } },
@@ -5159,7 +5158,6 @@
         { id: "settings.siteCheck", kind: "card", group: "site.title", label: "site.chkT", hint: "site.chkD", syn: "find.siteCheckSyn", need: "maskOn", at: { tab: "site", focus: "settings.siteCheck" } },
         // секретный адрес панели — в «О панели» (UI-A1: в «Доступе» лишней карточки нет)
         { id: "settings.sitePanel", kind: "card", group: "st.about", label: "site.panelT", hint: "site.panelD", syn: "find.sitePanelSyn", need: "panelAddr", at: { tab: "about", focus: "settings.sitePanel" } },
-        { id: "settings.github", kind: "card", label: "gh.title", hint: "gh.text", syn: "find.ghSyn", at: { tab: "github", focus: "settings.github" } },
         { id: "settings.backup", kind: "card", label: "bk.title", hint: "bk.text", syn: "find.backupSyn", at: { tab: "backup", focus: "settings.backup" } },
         { id: "settings.export", kind: "action", icon: "arrow-down-to-line", group: "bk.title", label: "bk.export", syn: "find.exportSyn", at: { tab: "backup", open: "export" } },
         { id: "settings.import", kind: "action", icon: "arrow-up-from-line", group: "bk.title", label: "bk.import", syn: "find.importSyn", at: { tab: "backup", open: "import" } },
@@ -18330,7 +18328,6 @@
       site.dataset.tour = "settings";        // шаг тура «Настройки» обводит домен и сайт (R-333 повтор №5)
       return site;
     },
-    github: () => githubCard(),
     notify: () => notifyCard(),               // «Уведомления»; нет у сервера (404) — пусто
     time: () => timeCard(),                   // UI-A1: часовой пояс узла; нет у сервера (404) — пусто
     storage: () => storageCard(),             // UI-A1, Н1: «Хранить историю активности» (3.3.7.9); нет у сервера — заготовка
@@ -18347,13 +18344,13 @@
   const ST_ROWS = [["gateway", "split", "st.gw"], ["addresses", "server", "adr.title"], ["site", "globe", "site.title"],
     ["health", "gauge", "st.health"], ["time", "clock", "st.time"], ["storage", "box", "st.storage"],
     ["bot", "paper-plane", "st.botAgent"], ["notify", "bell", "nt.title"], ["integrations", "chain", "st.integrations"],
-    ["backup", "hard-drive", "bk.title"], ["github", "key", "gh.title"],
+    ["backup", "hard-drive", "bk.title"],
     ["look", "palette", "st.look"], ["access", "shield-check", "st.access"], ["about", "circle-info", "st.about"]];
   // UI-5 (шаблон T13 «Страница с подменю», HANDOFF Claude Design 20.10): части группами — Сервер · Связь · Данные · Панель.
   const ST_GROUPS = [
     ["server", "st.gServer", ["gateway", "addresses", "site", "health", "time", "storage"]],
     ["link", "st.gLink", ["bot", "notify", "integrations"]],
-    ["data", "st.gData", ["backup", "github"]],
+    ["data", "st.gData", ["backup"]],
     ["panel", "st.gPanel", ["look", "access", "about"]],
   ];
   let limInsts = [];
@@ -18422,16 +18419,16 @@
   }
   // Строки списка «Настроек» на телефоне: часть, значок, подпись, одна строка о состоянии
   // короткая подпись пункта подменю («Доступ», «GitHub»); заголовок части — полный (ST_ROWS)
-  const ST_SHORT = { access: "st.accessShort", github: "st.ghShort", addresses: "adr.short", integrations: "st.intShort" };
+  const ST_SHORT = { access: "st.accessShort", addresses: "adr.short", integrations: "st.intShort" };
   const stRow = (id) => ST_ROWS.find((x) => x[0] === id) || null;
   const stGroupOf = (id) => ST_GROUPS.find((g) => g[2].indexOf(id) >= 0) || null;
   // «Уведомлений» («Времени») нет у сервера (404) — части нет ни в подменю, ни в списке телефона (REV-s1-rel П-2)
-  const stAccessible = (id) => !TELEGRAM || !["access", "integrations", "backup", "bot", "github", "notify", "storage", "time"].includes(id);
+  const stAccessible = (id) => !TELEGRAM || !["access", "integrations", "backup", "bot", "notify", "storage", "time"].includes(id);
   const stHas = (id) => stAccessible(id) && !!ST_PARTS[id] && !!stRow(id) && (id !== "notify" || !nf.missing) && (id !== "time" || !tzf.missing);
   // пояснение части — одна строка под шапкой (T13 kk-phead__s; тексты — поля d: эталона). «Уведомлениям» — нет: их
   // пояснение — в ⓘ полосы бота (кадр Н8)
   const ST_DESC = { look: "st.lookText", access: "st.accessText", about: "st.d.about", gateway: "st.gwLead", site: "st.d.site", time: "st.d.time",
-    storage: "st.d.storage", health: "st.d.health", bot: "st.d.bot", integrations: "st.d.integrations", backup: "st.d.backup", github: "st.d.github", addresses: "adr.lead" };
+    storage: "st.d.storage", health: "st.d.health", bot: "st.d.bot", integrations: "st.d.integrations", backup: "st.d.backup", addresses: "adr.lead" };
   // Одна фраза — один раз (круг 1 П3): пояснение карточки, равное пояснению части под шапкой («Шлюз», «Вид», «Доступ»),
   // не повторяется — карточка остаётся с заголовком. Общее правило для всех частей, а не правка одной карточки
   function stNoRepeat(node, text) {
@@ -18441,7 +18438,7 @@
     return node;
   }
   // части-формы: одна карточка не шире --form-max (880) по левому краю (r4); списки, сетки и стопки карточек — во всю ширину
-  const ST_FORM = ["access", "about", "gateway", "time", "storage", "health", "backup", "github"];
+  const ST_FORM = ["access", "about", "gateway", "time", "storage", "health", "backup"];
   // куда ведут старые адреса: ?open=host — «Шлюз», ?open=bot|mcp и поиск бота или агента — «Бот и ИИ-агент»;
   // ?focus=<запись описи> — часть этой записи; ?focus=settings.<часть> — сама часть
   function stTabOf(n) {
@@ -18474,7 +18471,7 @@
       const K = window.Kit;
       const sub = { look: t("m.stLookS"), access: t("m.stAccessS"), gateway: v.host ? t("ov.host", { h: v.host }) : t("ov.hostNone"), bot: t("m.stBotS"),
         site: v.dom || t("m.stSiteS"), notify: t("m.stNotifyS"), integrations: t("m.stIntegrationsS"),
-        github: t("m.stGhS"), backup: t("m.stBackupS"), about: v.ver + " · " + location.host,
+        backup: t("m.stBackupS"), about: v.ver + " · " + location.host,
         time: t("m.stTimeS"), storage: t("m.stStorageS"), health: t("m.stHealthS"), addresses: v.adr };
       const end = { look: v.theme, gateway: v.gw === null ? null : K.mst(v.gw ? t("m.gwOn") : t("m.gwOff"), v.gw ? "success" : "off") };
       // метка внимания (истекает, не настроен) — точкой и словом справа в строке, как в подменю; «выключен» у шлюза
