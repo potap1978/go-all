@@ -6122,18 +6122,25 @@ _k3_su_branch_line() {
 # install.sh ветки $1 → файл $2: с ключом $3 (если есть), потом анонимно. 0 — похоже на скрипт. Перенаправление —
 # только на https в обоих случаях (HUNT-security 2026-11-15 U-2).
 _k3_su_fetch() {
-    local url="https://raw.githubusercontent.com/${K3_REPO}/$(k3_mono_path "$1")/install.sh" out="$2" hdr="$4" tok
+    local url="https://raw.githubusercontent.com/${K3_REPO}/$(k3_mono_path "$1")/install.sh" out="$2" hdr="$4" tok try
     local -a toks=("")
     [ -n "$3" ] && toks=("$3" "")
+    # install.sh — 10 МБ с raw.githubusercontent: на медленном канале он приходит обрезанным (curl rc=28), и
+    # обновление отменяется как «повреждённое». Поэтому: curl повторяет сам (--retry), а «тишину» в середине
+    # ловит --speed-limit/--speed-time (меньше 4 КБ/с за 20 с — обрыв попытки); не вышло — ещё две попытки целиком.
     for tok in "${toks[@]}"; do
-        : > "$out"
-        if [ -n "$tok" ]; then
-            printf 'header = "Authorization: token %s"\n' "$(k3_curl_escape "$tok")" > "$hdr"
-            curl -fsSL --connect-timeout 15 --max-time 180 --proto-redir =https --config "$hdr" "$url" -o "$out" 2>/dev/null
-        else
-            curl -fsSL --connect-timeout 15 --max-time 180 --proto-redir =https "$url" -o "$out" 2>/dev/null
-        fi
-        head -1 "$out" 2>/dev/null | grep -q "#!/bin/bash" && return 0
+        for try in 1 2 3; do
+            : > "$out"
+            if [ -n "$tok" ]; then
+                printf 'header = "Authorization: token %s"\n' "$(k3_curl_escape "$tok")" > "$hdr"
+                curl -fsSL --connect-timeout 15 --max-time 180 --proto-redir =https --config "$hdr" \
+                    --retry 4 --retry-delay 2 --retry-connrefused --speed-limit 4096 --speed-time 20 "$url" -o "$out" 2>/dev/null
+            else
+                curl -fsSL --connect-timeout 15 --max-time 180 --proto-redir =https \
+                    --retry 4 --retry-delay 2 --retry-connrefused --speed-limit 4096 --speed-time 20 "$url" -o "$out" 2>/dev/null
+            fi
+            head -1 "$out" 2>/dev/null | grep -q "#!/bin/bash" && return 0
+        done
     done
     return 1
 }
