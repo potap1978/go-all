@@ -26,7 +26,9 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import socket
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -41,6 +43,11 @@ REFS = ("dev", "main")                                      # its branches, in t
 OURS = ("bot", "config")                 # the sources save() and delete() write
 CHECK_TIMEOUT = 10                       # s per request; dev, then main — at most two
 CHECK_FILE = "bin/awg-linux-amd64"       # the smallest file of the core: what fetch_core downloads
+BAD_FPS_MAX = 16                         # bounded history of rejected key fingerprints in github.json
+_FP_RE = re.compile(r"\A[0-9a-f]{16}\Z")
+_REPO_RE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\Z")
+SSH_TIERS = ("goinstaller", "gokaskad", "custom")   # the sources of an SSH deploy key (2D: SSH auto-migration)
+_SSH_PEM_MAX = 16384
 
 
 def core_path(ref):
@@ -111,6 +118,44 @@ def current():
     return "", None
 
 
+def candidates():
+    """Unique ``(key, source)`` pairs in the lookup order of install.sh ``kaskad_gh_token``: bot, config, env
+    (GH_TOKEN, GITHUB_TOKEN), goinstaller. Never the keys in an answer — the callers use the order, not the text."""
+    raw = (
+        ("bot", lambda: _value(bot_file(), "UPDATE_TOKEN")),
+        ("config", lambda: _value(paths.config(), "GITHUB_PAT")),
+        ("env", lambda: os.environ.get("GH_TOKEN") or ""),
+        ("env", lambda: os.environ.get("GITHUB_TOKEN") or ""),
+        ("goinstaller", _goinstaller),
+    )
+    out, seen = [], set()
+    for src, get in raw:
+        key = (get() or "").strip()
+        if key and key not in seen:
+            seen.add(key)
+            out.append((key, src))
+    return out
+
+
+def ordered_candidates():
+    """Unique ``(key, source)`` pairs starting with ``current()``, then the rest in lookup order (a key GitHub
+    refused is skipped when another one is there). Used by the updater and the core download of the gateway."""
+    cands = candidates()
+    if not cands:
+        return []
+    cur = current()
+    bad = _bad_fps()
+    out = [cur] if cur[0] else []
+    seen = {cur[0]} if cur[0] else set()
+    for key, src in cands:
+        if key in seen:
+            continue
+        if valid(key) and fingerprint(key) not in bad:
+            seen.add(key)
+            out.append((key, src))
+    return out
+
+
 def fingerprint(key):
     return hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()[:16]
 
@@ -122,6 +167,28 @@ def _last():
     except ValueError:
         doc = {}
     return doc if isinstance(doc, dict) else {}
+
+
+def _bad_fps_list(doc=None):
+    """Fingerprints of the keys GitHub refused (never the keys), oldest first, at most ``BAD_FPS_MAX``."""
+    doc = _last() if doc is None else doc
+    if not isinstance(doc, dict):
+        return []
+    out = []
+    raw = doc.get("bad_fps")
+    if isinstance(raw, list):
+        for x in raw:
+            if isinstance(x, str) and _FP_RE.match(x) and x not in out:
+                out.append(x)
+    fp = doc.get("fp")
+    if doc.get("ok") is False and doc.get("reason") == "bad" and isinstance(fp, str) and _FP_RE.match(fp):
+        if fp not in out:
+            out.append(fp)
+    return out[-BAD_FPS_MAX:]
+
+
+def _bad_fps(doc=None):
+    return set(_bad_fps_list(doc))
 
 
 def remember(key, res):
@@ -156,6 +223,187 @@ def status():
 
 
 _PORTS = {"https": 443, "http": 80}
+
+
+# ── SSH deploy keys (2D: SSH auto-migration of the panel) ───────────────────
+# The fork has one public monorepo (potap1978/go-all): there is no separate private go-installer mirror, so every tier
+# checks REPO unless the person names another slug. The keys themselves are read only to test access with
+# ``git ls-remote``; no key is ever written to the journal or an answer.
+
+def valid_repo(repo):
+    return isinstance(repo, str) and bool(_REPO_RE.fullmatch(repo.strip())) and ".." not in repo
+
+
+def valid_ssh_key(pem):
+    if not isinstance(pem, str):
+        return False
+    s = pem.strip()
+    if not s or len(s) > _SSH_PEM_MAX or "\x00" in s:
+        return False
+    return (s.startswith("-----BEGIN ") and "PRIVATE KEY-----" in s[:64] and
+            s.endswith("PRIVATE KEY-----"))
+
+
+def _ssh_tier_paths():
+    pdir = paths.panel_dir()
+    goinst_env = (os.environ.get("GOINST_SSH_KEY") or "").strip()
+    goinst_list = [p for p in (goinst_env, "/opt/go-installer/deploy_key", "/opt/go-installer/id_ed25519",
+                               "/root/.ssh/goinstaller_ed25519") if p]
+    gokaskad_list = [os.path.join(pdir, "github_deploy_key"), "/etc/kaskad/ssh/deploy_key",
+                     "/root/.ssh/gokaskad_ed25519"]
+    custom_list = [os.path.join(pdir, "github_custom_deploy_key")]
+    return {"goinstaller": goinst_list, "gokaskad": gokaskad_list, "custom": custom_list}
+
+
+def _find_ssh_key(tier):
+    for p in _ssh_tier_paths().get(tier, ()):
+        try:
+            st = os.stat(p)
+            if st.st_size > 0 and st.st_size <= _SSH_PEM_MAX:
+                raw = util.read_text(p) or ""
+                if valid_ssh_key(raw):
+                    fp = "SHA256:" + hashlib.sha256(raw.strip().encode("utf-8", "replace")).hexdigest()[:16]
+                    return p, fp
+        except OSError:
+            continue
+    return "", ""
+
+
+def ssh_status(last=None):
+    """The SSH deploy keys on this node — paths, fingerprints and repositories, never the keys themselves."""
+    doc = _last() if last is None else last
+    ssh_doc = doc.get("ssh") if isinstance(doc.get("ssh"), dict) else {}
+    pref = ssh_doc.get("tier") if ssh_doc.get("tier") in SSH_TIERS + ("auto",) else "auto"
+    custom_repo = ssh_doc.get("custom_repo") if valid_repo(ssh_doc.get("custom_repo") or "") else ""
+    cands, found = [], {}
+    default_repos = {"goinstaller": REPO, "gokaskad": REPO, "custom": custom_repo}
+    for tier in SSH_TIERS:
+        p, fp = _find_ssh_key(tier)
+        found[tier] = (p, fp)
+        cands.append({
+            "id": tier,
+            "present": bool(p),
+            "fp": fp,
+            "repo": default_repos[tier],
+            "ours": tier in ("gokaskad", "custom") and p.startswith(paths.panel_dir()),
+        })
+    active = None
+    if pref in SSH_TIERS and found[pref][0]:
+        active = pref
+    else:
+        for tier in SSH_TIERS:
+            if found[tier][0]:
+                active = tier
+                break
+    state, checked, error = "none", None, ""
+    if active:
+        state = "unchecked"
+        cur_fp = found[active][1]
+        if ssh_doc.get("checked_fp") == cur_fp and cur_fp:
+            if ssh_doc.get("ok") is True:
+                state = "ok"
+                checked = ssh_doc.get("at") if isinstance(ssh_doc.get("at"), str) else None
+            elif ssh_doc.get("reason") == "bad":
+                state = "bad"
+                checked = ssh_doc.get("at") if isinstance(ssh_doc.get("at"), str) else None
+                error = str(ssh_doc.get("error") or "")
+            else:
+                error = str(ssh_doc.get("error") or "")
+    return {
+        "preferred_tier": pref,
+        "active_tier": active,
+        "custom_repo": custom_repo,
+        "state": state,
+        "checked": checked,
+        "error": error,
+        "candidates": cands,
+    }
+
+
+def select_ssh(tier="auto", custom_repo=None, private_key=None, key_tier=None):
+    if tier not in SSH_TIERS + ("auto",):
+        raise ValueError("invalid ssh tier")
+    prev = dict(_last())
+    ssh_doc = dict(prev.get("ssh")) if isinstance(prev.get("ssh"), dict) else {}
+    if custom_repo is not None:
+        cr = str(custom_repo).strip()
+        if cr and not valid_repo(cr):
+            raise ValueError("invalid repository slug")
+        ssh_doc["custom_repo"] = cr
+    if private_key is not None:
+        pk = str(private_key).strip()
+        target = key_tier if key_tier in ("gokaskad", "custom") else (
+            tier if tier in ("gokaskad", "custom") else "custom")
+        dest = os.path.join(paths.panel_dir(),
+                            "github_deploy_key" if target == "gokaskad" else "github_custom_deploy_key")
+        if pk == "":
+            if os.path.exists(dest):
+                os.unlink(dest)
+        else:
+            if not valid_ssh_key(pk):
+                raise ValueError("invalid OpenSSH private key")
+            util.ensure_dir(paths.panel_dir(), 0o700)
+            util.atomic_write(dest, pk + "\n", 0o600)
+    ssh_doc["tier"] = tier
+    prev["ssh"] = ssh_doc
+    util.ensure_dir(paths.panel_dir(), 0o700)
+    util.atomic_write(status_path(), json.dumps(prev, ensure_ascii=False, sort_keys=True) + "\n", 0o600)
+    return ssh_status(prev)
+
+
+def check_ssh(tier=None, repo=None, timeout=CHECK_TIMEOUT):
+    """Does the SSH deploy key open ``repo`` (REPO by default)? ``{"ok", "reason": missing|bad|net, "error"}``."""
+    st = ssh_status()
+    order = [tier] if tier in SSH_TIERS else ([st["preferred_tier"]] if st["preferred_tier"] in SSH_TIERS else [])
+    for t_id in SSH_TIERS:
+        if t_id not in order:
+            order.append(t_id)
+    chosen_tier, key_path, key_fp = None, "", ""
+    for t_id in order:
+        p, fp = _find_ssh_key(t_id)
+        if p:
+            chosen_tier, key_path, key_fp = t_id, p, fp
+            break
+    if not key_path:
+        return {"ok": False, "reason": "missing", "error": "SSH deploy key not found"}
+    target_repo = (str(repo).strip() if repo else "") or (
+        st["custom_repo"] if chosen_tier == "custom" and st["custom_repo"] else REPO)
+    if target_repo and not valid_repo(target_repo):
+        return {"ok": False, "reason": "bad", "error": "Invalid repository slug"}
+    ssh_cmd = (
+        "ssh -i %s -o BatchMode=yes -o IdentitiesOnly=yes "
+        "-o StrictHostKeyChecking=accept-new -o ConnectTimeout=5" % shlex.quote(key_path)
+    )
+    env = dict(os.environ, GIT_SSH_COMMAND=ssh_cmd, GIT_TERMINAL_PROMPT="0")
+    try:
+        proc = subprocess.run(
+            ["git", "ls-remote", "--heads", "git@github.com:%s.git" % target_repo],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, check=False
+        )
+        out_err = util.redact((proc.stderr or b"").decode("utf-8", "replace").strip())
+        if proc.returncode == 0:
+            res = {"ok": True, "tier": chosen_tier, "repo": target_repo}
+        elif "Permission denied" in out_err or "Repository not found" in out_err or "ERROR:" in out_err:
+            res = {"ok": False, "reason": "bad", "tier": chosen_tier, "repo": target_repo,
+                   "error": out_err.splitlines()[-1][:200] if out_err else "GitHub rejected SSH deploy key"}
+        else:
+            res = {"ok": False, "reason": "net", "tier": chosen_tier, "repo": target_repo,
+                   "error": out_err.splitlines()[-1][:200] if out_err else tr("ghkey.net")}
+    except (OSError, subprocess.TimeoutExpired):
+        res = {"ok": False, "reason": "net", "tier": chosen_tier, "repo": target_repo, "error": tr("ghkey.net")}
+    prev = dict(_last())
+    ssh_doc = dict(prev.get("ssh")) if isinstance(prev.get("ssh"), dict) else {}
+    ssh_doc.update({
+        "checked_fp": key_fp,
+        "ok": bool(res.get("ok")),
+        "reason": str(res.get("reason") or ""),
+        "error": util.redact(str(res.get("error") or "")),
+        "at": util.now_iso(),
+    })
+    prev["ssh"] = ssh_doc
+    util.ensure_dir(paths.panel_dir(), 0o700)
+    util.atomic_write(status_path(), json.dumps(prev, ensure_ascii=False, sort_keys=True) + "\n", 0o600)
+    return res
 
 
 def _origin(url):

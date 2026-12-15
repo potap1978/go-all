@@ -240,9 +240,11 @@ def _remote(f, ref, probe=False):
     whether GitHub gives it (its first byte), b"". MediaError says why not. The key goes into the header of this
     one request and nowhere else."""
     key = ghkey.current()[0]
-    if not key:
-        raise MediaError("nokey")
-    headers = {"Authorization": "token " + key, "User-Agent": "kaskad"}
+    # The fork's repository is public: no key is needed for the clips. A key, when it is there, only raises the
+    # GitHub limit (a private mirror would answer 404 without it).
+    headers = {"User-Agent": "kaskad"}
+    if key:
+        headers["Authorization"] = "token " + key
     if probe:
         headers["Range"] = "bytes=0-0"
     end = _now() + FETCH_TOTAL
