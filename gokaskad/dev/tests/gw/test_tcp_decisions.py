@@ -64,6 +64,16 @@ class TcpDecisionTest(unittest.TestCase):
         self.assertIsNone(latency.metrics(self.h[E1], 481)["rtt"])
         self.assertIsNone(latency.metrics(self.h[E1], 350)["rtt"])
 
+    def test_gap_discards_the_median_but_pause_preserves_the_norm(self):
+        self.tick(10, timing(220, 10))
+        self.tick(70, timing(None, 70))
+        self.tick(130, timing(40, 130))
+        self.assertEqual(latency.metrics(self.h[E1], 130)["rtt"], 40)
+        self.h[E1]["norm_tcp"] = [47]
+        self.tick(140, timing(40, 130), enabled=False)
+        self.assertEqual(latency.norm(self.h[E1]), 47)
+        self.assertIsNone(latency.metrics(self.h[E1], 140)["rtt"])
+
     def test_old_norm_is_ignored_and_push_keeps_unit_in_both_languages(self):
         self.grp["rules"] = [rule("x_norm", samples=1, then="push")]
         self.h[E1] = health.from_snapshot({"state": "ok", "norm_rtt": [1], "last_rtt": 999}, 100)
@@ -248,6 +258,16 @@ class TcpDecisionTest(unittest.TestCase):
                 chip = ai_api._build_smart_chips(lang)[0]
                 self.assertEqual(chip["kind"], "warn")
                 self.assertNotIn("TCP", chip["label"])
+                with patch.object(ai_api.time, "time", return_value=1001 + live.STALE):
+                    rec["h_win"]["tcp"]["ts"] = 1000
+                    self.assertEqual(ai_api._build_smart_chips(lang)[0]["kind"], "normal")
+
+    def test_compact_ai_inventory_retains_both_sources_and_group_membership(self):
+        from kaskad.ai import dispatcher
+        row = dict(id=E1, group="main", tier="t2", health="ok", rtt_rank_ms=None, http_rank_ms=157,
+                   udp_transport=True, rank_loss_pct=3)
+        result = json.loads(dispatcher._tool_context("exits_list", {"exits": [dict(row, other="x" * 6550)]}))
+        self.assertEqual(result["exits"], [row])
 
     def test_large_pool_drains_between_polls_without_extra_workers(self):
         sampler = latency.Sampler()
@@ -396,7 +416,7 @@ class CollectorRoundTest(test_collect_s1.S1World):
         rec = snap["exits"][self.vid]
         ts = self.now - 70
         target = latency.identity(next(e for e in exits.pool(None) if e["id"] == self.vid))
-        rec.update(latency=dict(timing(23, ts, target), http_ms=71, http_ts=ts), tcp_target=target,
+        rec.update(latency=dict(timing(23, ts, target), http_ms=71, http_ts=ts, http_samples=[71]), tcp_target=target,
                    norm_tcp=[25], h_win={"tcp": {"ts": ts, "ms": 23, "samples": [23]}, "samples": [[ts, 1, 71]]})
         metrics = {self.vid: {"ts": ts, "rtt_ms": 85, "loss_pct": 0}}
         with patch.object(exits, "load_snapshot", return_value=snap), patch.object(policy_ops.time, "time", return_value=self.now), \
@@ -407,14 +427,15 @@ class CollectorRoundTest(test_collect_s1.S1World):
                     self.assertEqual(rc, 0, err)
                     item = next(r for r in result["exits"] if r["id"] == self.vid)
                     self.assertEqual((item["last_check_ts"], item["rtt_norm"]), (ts, 25))
-                    fields = ("tcp_ms", "http_ms", "route_ms", "rtt_ms", "rtt_kind", "rtt_rank_ms", "rank_loss_pct")
-                    expected = (23, 71, 85, 23, "tcp", 23, 0) if live.fresh(age) else (None,) * len(fields)
+                    fields = ("tcp_ms", "http_ms", "route_ms", "rtt_ms", "rtt_kind", "rtt_rank_ms",
+                              "http_rank_ms", "rank_loss_pct")
+                    expected = (23, 71, 85, 23, "tcp", 23, 71, 0) if live.fresh(age) else (None,) * len(fields)
                     self.assertEqual(tuple(item[k] for k in fields), expected)
                     for command in ("exits", "groups"):
                         text, _ = self.ok("gw", command)
-                        self.assertEqual("TCP 23" in text, live.fresh(age), text)
-                        if not live.fresh(age):
-                            self.assertNotIn("HTTP 71", text)
+                        # Exit diagnostics show both. The mixed group, even before live ranks arrive, shows HTTP.
+                        self.assertEqual("TCP 23" in text, live.fresh(age) and command == "exits", text)
+                        self.assertEqual("HTTP 71" in text, live.fresh(age), text)
 
     def test_real_ingestion_and_preview_agree_with_live_tcp_after_restart(self):
         probe = collect.probe_round

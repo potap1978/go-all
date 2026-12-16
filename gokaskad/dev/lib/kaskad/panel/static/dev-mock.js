@@ -262,7 +262,7 @@
   var db;
   function freshDb() {
     var d = {
-      gen: 1, seq: 100, version: "3.4.6",
+      gen: 1, seq: 100, version: "3.4.7",
       gw: { enabled: !EMPTY && !GW_OFF && !LEGACY, host: EMPTY || Q.get("host") === "none" ? "" : SRV, host_auto: true, net: { base: "10.77.0.0/16", dns: "10.77.0.1" }, route: { via: "pool", fail: "direct" } },   // как на сервере владельца O: пул, при отказе — напрямую
       inbounds: {}, users: [], devices: [], forwards: [], exits: [], events: [], subs: [], subNext: 1, snapshot: false,
       // как kaskad.rules.ops.status(): devices, users, ru_direct, default_applied досчитывает GET /api/rules
@@ -665,9 +665,10 @@
   var staleAlarm = function () { return db.stale && db.gw.enabled && !startingLeft(); };
   // как kaskad.panel.api._exit_rows: public() + usable + text
   // как api._exits_now (exits.no_data): сборщик молчит на включённом шлюзе — «нет данных»; проблема ключа остаётся
+  // The ten hex digits in an exit ID can all be decimal. Only a second dash denotes a duplicate.
   function exitRowNow(e) {
     var r = exitRow(e);
-    if (db.policy && e.kind !== "bad" && !/-\d+$/.test(e.id)) policyRow(r, e);
+    if (db.policy && e.kind !== "bad" && !/^e-[0-9a-f]{10}-\d+$/.test(e.id)) policyRow(r, e);
     if (!(db.stale && db.gw.enabled) || r.problem) return r;
     return Object.assign(r, { state: "nodata", alive: null, usable: null, text: NO_DATA_TEXT, since: null, fails: 0, silent_since: null, silent: null });
   }
@@ -952,11 +953,11 @@
   // DELETE gw/exits/<id> (и повтор e-…-N) — как ops.exit_del: строка уходит из пула, номера строк после неё сдвигаются
   function exitDel(id, query) {
     var dry = !!query && query.get("dry") === "1";
-    if (/-\d+$/.test(id) && !dry) needRev(null, query);       // повтор ключа e-…-N: номер строки сдвигается — сначала сверка
+    if (/^e-[0-9a-f]{10}-\d+$/.test(id) && !dry) needRev(null, query);       // повтор ключа e-…-N: номер строки сдвигается — сначала сверка
     if (!find(db.exits, id)) throw httpErr(404, "Такого выхода уже нет — обновите страницу.", "gone", { gone: true, exit: id });
     pol();
     if (dry) return dryAnswer(db.policyRev, movesOf(outOf(id)), []);
-    if (!/-\d+$/.test(id)) { busyOnce(); needRev(null, query); }
+    if (!/^e-[0-9a-f]{10}-\d+$/.test(id)) { busyOnce(); needRev(null, query); }
     var mvd = movesOf(outOf(id));
     unplace(id);
     // ключ подписки, удалённый вручную, — «исключён»: её обновление его не вернёт (kaskad.gw.exitsubs, 3.3.0)
@@ -1215,7 +1216,7 @@
         active_tier: lg ? lg.active_tier : null, last_step: lg ? lg.last_step : null,
         exits: ids, total: ids.length, usable: usable.filter(function (e) { return ids.indexOf(e.id) >= 0; }).length,
         alive: ids.filter(function (id) { return alive[id]; }).length, default: droute.via === nid, devices: counts[nid] || 0 };
-      if (nid === "pool") Object.assign(data, { add_menu: addHint().menu, add_what: addHint().what, offline: offlineNow(), dups: pex.filter(function (e) { return /-\d+$/.test(e.id); }).map(function (e) { return e.id; }) });
+      if (nid === "pool") Object.assign(data, { add_menu: addHint().menu, add_what: addHint().what, offline: offlineNow(), dups: pex.filter(function (e) { return /^e-[0-9a-f]{10}-\d+$/.test(e.id); }).map(function (e) { return e.id; }) });
       nodes.push({ id: nid, type: nid === "pool" ? "pool" : "group", position: pos(nid), data: data });
       if (nid !== "pool") gIds.push(nid);
     });
@@ -3076,7 +3077,7 @@
   // политика по умолчанию: «Основная» (Вена, Хельсинки — уровень 1; Токио и пятый — уровень 2) и «Стриминг» («Новый ключ»)
   function pol() {
     if (db.policy) return db.policy;
-    var ids = db.exits.filter(function (e) { return e.kind !== "bad" && !/-\d+$/.test(e.id) && e.role !== "ru"; }).map(function (e) { return e.id; });
+    var ids = db.exits.filter(function (e) { return e.kind !== "bad" && !/^e-[0-9a-f]{10}-\d+$/.test(e.id) && e.role !== "ru"; }).map(function (e) { return e.id; });
     var has = function (id) { return ids.indexOf(id) >= 0; };
     var t1 = ["e-41a19b9cbe", "e-7c2d8e0f13"].filter(has), t2 = ["e-9aa1b2c3d4", "e-46a226b167"].filter(has), st = ["e-0f0f0f0f0f"].filter(has);
     var rest = ids.filter(function (id) { return t1.concat(t2, st).indexOf(id) < 0; });
@@ -3213,6 +3214,12 @@
   }
   function mockRanks(g) {
     var out = {};
+    var http = (g.checks?.targets || g.role) !== "ru" && g.tiers.some(function (tier) {
+      return tier.exits.some(function (id) {
+        var e = find(db.exits, id);
+        return e && (e.kind === "awg" || e.proto === "hysteria2") && ["ok", "degraded", "standby"].includes(mockHealth(id));
+      });
+    });
     if (GE === "flip") { var fl = Math.floor((Date.now() - GE_T0) / 10000) % 2; EXIT_MOCK[GE_IDS.fra].rtt = fl ? 41 : 184; EXIT_MOCK[GE_IDS.sto].rtt = fl ? 120 : 44; }
     g.tiers.forEach(function (t) {
       var ex = t.exits.slice(), cls = ["ok", "degraded", "standby"].filter(function (k) { return ex.some(function (id) { return mockHealth(id) === k; }); })[0] || null;
@@ -3226,11 +3233,12 @@
       if (t.order === "manual") { r.by = "manual"; r.queue = true; r.rows = cands.map(function (id, i) { return [{ id: id, v: i + 1, share: i ? 0 : 1 }]; }); return; }
       if (t.method === "best_rtt") {
         var v = {}; cands.forEach(function (id) {
-          var x = EXIT_MOCK[id] || {}, ms = mockTcp(find(db.exits, id), x.rtt === undefined ? 50 : x.rtt);
+          var x = EXIT_MOCK[id] || {}, raw = x.rtt === undefined ? 50 : x.rtt;
+          var ms = http ? (raw === null ? null : raw + 80) : mockTcp(find(db.exits, id), raw);
           if (typeof ms === "number") v[id] = ms;
         });
         var rest = cands.filter(function (id) { return v[id] !== undefined; }).sort(function (a, b) { return v[a] - v[b] || cands.indexOf(a) - cands.indexOf(b); });
-        r.by = "rtt"; r.rtt_kind = "tcp"; r.queue = true;
+        r.by = "rtt"; r.rtt_kind = http ? "http" : "tcp"; r.queue = true;
         if (rest.length !== cands.length) { r.nodata = true; r.rows = [cands.map(even)]; return; }
         while (rest.length) {
           var best = v[rest[0]], tol = Math.max(t.tolerance_ms === undefined ? 30 : t.tolerance_ms, best * (t.tolerance_pct === undefined ? 20 : t.tolerance_pct) / 100);
@@ -3407,7 +3415,7 @@
     return Object.assign(r, { health: ps, alive: alive, reasons: e._manual ? [{ code: e._manual === "standby" ? "manual_standby" : "maintenance", args: {} }] : e._quotaHit ? [{ code: "quota", args: {} }] : (x.reasons || []),
       group: p ? p.group : null, tier: p ? p.tier : null, devices: devOn(e.id),
       tcp_ms: tcp, http_ms: http, rtt_ms: tcp ?? http ?? ms, rtt_kind: tcp ? "tcp" : http ? "http" : ms ? "route" : null,
-      rtt_rank_ms: tcp, rank_loss_pct: x.loss ?? null, rtt_norm: tcp ? x.rtt_norm || null : null,
+      rtt_rank_ms: tcp, http_rank_ms: http, udp_transport: e.kind === "awg" || e.proto === "hysteria2", rank_loss_pct: x.loss ?? null, rtt_norm: tcp ? x.rtt_norm || null : null,
       loss_pct: x.loss === undefined ? null : x.loss, jitter_ms: alive ? x.jit || null : null,
       country: x.country || null, country_expected: e._countryOk ? x.country || null : x.expected || x.country || null, speed: x.speed || null,
       quota: q ? Object.assign({}, q, e._quotaHit ? { pct: 100, used_gb: q.limit_gb, paused_until: "2026-11-01" } : {}) : null,

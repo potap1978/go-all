@@ -712,7 +712,7 @@ class ProbeTargetsAndNonDohFallbackTest(unittest.TestCase):
                 fallbacks=["http://blocked-primary.example.test/204", "http://gstatic-fallback.example.test/generate_204"],
             )
         self.assertIsNotNone(got[leg_mark])
-        self.assertGreaterEqual(got[leg_mark], 0)
+        self.assertGreaterEqual(got[leg_mark], 1)
 
     def test_s7_https_http_probe_and_xray_observatory_primary_probe_url(self):
         exits.set_probe_targets(["https://www.gstatic.com/generate_204"])
@@ -772,7 +772,7 @@ class ProbeTargetsAndNonDohFallbackTest(unittest.TestCase):
                 mock.patch.object(exits.socket, "getaddrinfo", side_effect=fake_gai), \
                 mock.patch.object(exits.ssl, "create_default_context", return_value=_FakeSslCtx()):
             got = exits.http_probe([leg_mark], url="https://https-probe.example.com/generate_204", timeout=2.0)
-        self.assertIsNotNone(got[leg_mark])
+        self.assertGreaterEqual(got[leg_mark], 1)
         self.assertEqual(probed_ports, [443])
         self.assertEqual(wrapped_hosts, ["https-probe.example.com"])
 

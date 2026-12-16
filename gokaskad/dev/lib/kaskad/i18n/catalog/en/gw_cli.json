@@ -354,7 +354,7 @@
  "gw_cli.metric.country": "country",
  "gw_cli.metric.jitter": "jitter",
  "gw_cli.metric.loss": "loss",
- "gw_cli.metric.rtt": "response time",
+ "gw_cli.metric.rtt": "TCP latency",
  "gw_cli.metric.service": "a service does not open",
  "gw_cli.metric.speed": "speed",
  "gw_cli.move.done": "Exit “{name}” is moved to group “{group}”.",

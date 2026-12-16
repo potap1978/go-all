@@ -3,7 +3,7 @@
   "ai.chip.path": "Check exit {name}",
   "ai.chip.check_exit": "Check exit {name}. Assess TCP latency to the exit node, HTTP through the exit and packet loss separately.",
   "ai.chip.exits": "Check exit health",
-  "ai.chip.check_exits": "Check exits and packet loss. Compare measured TCP latencies only. Check HTTP through each exit separately.",
+  "ai.chip.check_exits": "Check exits and loss by group. For Best response compare HTTP medians in groups with a working UDP exit and TCP medians elsewhere. Respect levels and missing readings. Check TCP thresholds separately.",
   "ai.ssh.check_ip": "Check IP · {target}",
   "ai.ssh.replace_ip": "Replace IPv4 · {target}",
   "ai.ops.web": "Open K3",

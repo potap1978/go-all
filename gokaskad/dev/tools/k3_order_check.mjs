@@ -85,6 +85,7 @@ const READY = (gid) => `!!(${CARD(gid)} && ${CARD(gid)}.querySelector('[data-ord
 const TIERS = (gid) => `[...${CARD(gid)}.querySelectorAll('[data-ord-sec]')].map((s) => ({ id: s.dataset.ordSec,
   rows: [...s.querySelectorAll('[data-ord-row]')].map((r) => r.querySelector('.kk-eg-exit__n > b').textContent),
   tags: [...s.querySelectorAll('[data-ord-row] .kk-eg-rk')].map((x) => x.textContent),
+  metric: s.querySelector('.kk-eg-tier__tn .gx-desc')?.textContent || "",
   ms: [...s.querySelectorAll('[data-ord-row] .kk-eg-rtt')].map((x) => x.textContent),
   why: [...s.querySelectorAll('.ko-why .ko-why__t')].map((x) => x.textContent),
   bars: [...s.querySelectorAll('[data-ord-row] .ko-bar')].map((b) => (b.firstElementChild ? Math.round(parseFloat(b.firstElementChild.style.width)) : null)),
@@ -120,6 +121,31 @@ async function key(k, code, vk) {
 const SPACE = [" ", "Space", 32], UP = ["ArrowUp", "ArrowUp", 38], ESC = ["Escape", "Escape", 27];
 const out = {};
 const step = (n) => { if (process.env.K3_DEBUG) console.error("шаг:", n); };
+
+step("move into another tier with a pending change");
+await size(1440, 900);
+await open("&ge=1", "exits?tab=groups", "main");
+const firstId = await js(`(() => {
+  const card = ${CARD("main")}, method = card.querySelector('.ko-blk select');
+  method.value = method.value === "even" ? "best_rtt" : "even";
+  method.dispatchEvent(new Event("change", {bubbles:true}));
+  const row = card.querySelector('[data-ord-row]');
+  row.querySelector('button[aria-label="Ещё действия"]').click();
+  return row.dataset.ordRow;
+})()`);
+await until(`[...document.querySelectorAll('button,[role=menuitem]')].some(n=>n.textContent.trim()==='Перенести в уровень…')`);
+await js(`[...document.querySelectorAll('button,[role=menuitem]')].find(n=>n.textContent.trim()==='Перенести в уровень…').click()`);
+await until(`document.querySelectorAll('[role=dialog] [role=radio]').length>=2`);
+out.moveDraft = await js(`(() => {
+ const d=document.querySelector('[role=dialog]'), b=[...d.querySelectorAll('button')].find(n=>n.textContent.trim()==='Перенести');
+ const disabled=b.disabled;
+ d.querySelectorAll('[role=radio]')[1].click();
+ const enabled=!b.disabled;
+ b.click();
+ return {disabled,enabled};
+})()`);
+await sleep(400);
+out.moveDraft.moved = await js(`[...${CARD("main")}.querySelectorAll('[data-ord-sec]')][1].querySelector('[data-ord-row="' + ${JSON.stringify(firstId)} + '"]') !== null && !document.querySelector('[role=dialog]')`);
 
 step('rows + mouse');
 // rows + mouse

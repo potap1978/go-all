@@ -24,6 +24,7 @@ Object.assign(ROWS, {
   k4: { id: "k4", name: "Ключ 4", kind: "awg", pstate: "ok", enabled: true, rttMs: 12, devices: 0 },
   k5: { id: "k5", name: "Ключ 5", kind: "awg", pstate: "off", enabled: true, rttMs: null, devices: 0 },
 });
+for (const id of ["k1", "k2", "k3", "k4", "k5"]) ROWS[id].httpRankMs = ROWS[id].rttMs;
 const RANKS = { t1: { by: "rtt", queue: true, order: "auto", klass: "ok", nodata: false,
   rows: [[{ id: "k1", v: 11, share: 0.333 }, { id: "k3", v: 12, share: 0.333 }, { id: "k4", v: 12, share: 0.333 }], [{ id: "k2", v: 95, share: 0 }]],
   out: [{ id: "k5", why: "off" }] } };
@@ -46,6 +47,55 @@ class TiersOrderTest(unittest.TestCase):
         js = read("pages/exits-groups.js")
         return ([jsparts.const(js, n) for n in ("METHODS", "MAX_TIERS", "tierLabel", "methodsOf", "usable", "exitsOfGroup")]
                 + [jsparts.function(js, n) for n in ("countExits", "laterHint", "tiersBlock", "newTierId", "ruNow")] + order_scope() + [EX])
+
+    def test_mixed_group_uses_http_for_live_and_draft_without_showing_tcp_norms(self):
+        out = run(self.scope(), r"""
+const g = home();
+g.tiers[1].method = "best_rtt";
+Object.assign(ROWS.k1, { rttMs: null, tcpMs: null, httpRankMs: 70 });
+Object.assign(ROWS.k2, { kind: "xray", tcpMs: 4, rttMs: 4, rttNorm: 3, httpRankMs: 245 });
+Object.assign(ROWS.r2, { kind: "xray", tcpMs: 8, rttMs: 8, httpRankMs: 110 });
+const f = form(g), tr = f.draft.tiers[0], r = previewRanks(tr, f.draft);
+const last = previewRanks(f.draft.tiers[1], f.draft);
+LIVE = { main: { active_tier: "t1", ranks: { t1: r, t2: last } } };
+const box = tiersBlock("main"), rk = rankOf("main", tr);
+const txt = (root) => find(root, (x) => cls(x, "kk-eg-rtt")).map((x) => x.a.text);
+const header = find(box, (x) => cls(x, "ge-ch1"))[0].kids[0].a.text;
+const measured = txt(rowEl(box, "k2")), norms = find(rowEl(box, "k2"), (x) => cls(x, "ge-usual")).length;
+ROWS.k1.httpRankMs = null;
+const waiting = rankOf("main", tr), waitingBox = tiersBlock("main");
+console.log(JSON.stringify({ type:r.rtt_kind, live:!rk.pv, header, first:r.rows[0].map(x=>x.id), measured, norms,
+  second:last.rows[0][0].v, wait:waiting.r.nodata, msg:rowWhy(tr, waiting.r, 0, "main", 4), shown:txt(rowEl(waitingBox, "k2")) }));
+""")
+        self.assertEqual((out["type"], out["live"], out["header"]), ("http", True, "ep.ord.http"))
+        self.assertEqual((out["first"], out["second"], out["norms"]), (["k3", "k4"], 110, 0))
+        self.assertIn("245", out["measured"][0])
+        self.assertTrue(out["wait"])
+        self.assertIn("245", out["shown"][0])
+        self.assertEqual(out["msg"], "ep.ord.one.http")
+
+    def test_missing_session_counts_do_not_claim_tcp_is_missing(self):
+        out = run(self.scope(), r"""
+const tr = tier("t1", ["k1", "k2"], "least_conn");
+const r = {by:"least_conn", nodata:true, rows:[[{id:"k1", share:.5}, {id:"k2", share:.5}]]};
+console.log(JSON.stringify([rowWhy(tr,r,0,"main",2), ordVal({st:"ok",r}, "ranked", "k1", {}, ROWS.k1, 10).num]));
+""")
+        self.assertEqual(out, ["ep.ord.one.sessions", "≈ 50%"])
+
+    def test_rank_one_is_active_only_on_the_live_tier(self):
+        out = run(self.scope(), r"""
+form(home());
+const boxFor = (active) => {
+  LIVE = { main: { active_tier: active, ranks: RANKS } };
+  const box = tiersBlock("main");
+  return { spoken: tags(box).slice(0,4), visible: find(box,(x) => cls(x,"ko-rk")).map((x) => x.a.text) };
+};
+console.log(JSON.stringify([boxFor("t1"),boxFor("t2"),boxFor("t1")]));
+""")
+        self.assertEqual(out[0], out[2])
+        self.assertEqual(out[0]["visible"][0], "ep.ord.st.active")
+        self.assertEqual(out[1]["visible"], ['ep.ord.st.reserveN{"n":1}', 'ep.ord.st.reserveN{"n":2}'])
+        self.assertEqual(out[1]["spoken"], [out[1]["visible"][0]] * 3 + out[1]["visible"][1:])
 
     def test_auto_tier_rows_by_strength_and_the_number_of_the_server(self):
         out = run(self.scope(), r"""
@@ -439,7 +489,7 @@ console.log(JSON.stringify({ onKey, onHead, tiers, imp, zone }));
 
     def test_rows_of_the_old_method_are_not_shown_as_fresh(self):
         """З-1: после «Сохранить» база новая, а ряды сервера — до круга сборщика старые: не тот флаг порядка или способ —
-        «пересчитаются после сохранения», а не чужие ряды с метками."""
+        ожидание шлюза без предложения повторно сохранить изменения."""
         out = run(self.scope(), r"""
 const st = (r, mut) => { const g = home(); if (mut) mut(g); form(g); LIVE = { main: { active_tier: "t1", ranks: { t1: r } } }; const k = rankOf("main", forms.main.draft.tiers[0]); return k.st + (k.pv ? ":pv" : ""); };
 const R = RANKS.t1, w = (o) => Object.assign({}, R, o);
@@ -463,7 +513,7 @@ console.log(JSON.stringify(res));
         self.assertEqual(out["xnorm"], "ok")                                        # «Лучший отклик» к своей норме — свой
         self.assertEqual(out["empty"], "ok")                                        # участников нет — ядро пишет even
         self.assertEqual((out["conn"], out["connFlag"], out["manOk"]), ("ok", "ok", "ok"))
-        self.assertEqual(out["notes"][0], "ep.ord.note.changed")
+        self.assertEqual(out["notes"][0], "ep.ord.note.pending")
         # ряды — свои, по отклику строк (10 / 13 / 12 / 97 мс), а не «Р1…Р4» чужих рядов «вручную»
         self.assertEqual(out["rows"], ["k1", "k3", "k4", "k2", "k5"])
         self.assertEqual(out["tags"], ["ep.ord.st.active"] * 3 + ["ep.ord.st.standby"])

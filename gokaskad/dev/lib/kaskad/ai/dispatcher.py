@@ -1266,7 +1266,8 @@ def _tool_context(name, data):
     rows = data.get("exits") if isinstance(data, dict) else None
     if name in ("gateway_status", "exits_list") and isinstance(rows, list) and all(isinstance(e, dict) for e in rows):
         fields = ("id", "name", "enabled", "alive", "usable", "fails", "detail_code", "proto",
-                  "country", "loss", "loss_pct", "rtt", "rtt_ms", "rtt_kind", "tcp_ms", "http_ms", "rtt_rank_ms", "rtt_norm", "node_id")
+                  "country", "loss", "loss_pct", "rtt", "rtt_ms", "rtt_kind", "tcp_ms", "http_ms", "rtt_rank_ms",
+                  "http_rank_ms", "udp_transport", "group", "tier", "health", "rank_loss_pct", "rtt_norm", "node_id")
         view = {k: data[k] for k in ("ok", "enabled", "problems", "collect", "dns", "xray", "default_route",
                                       "users", "devices", "groups") if k in data}
         view.update(compact=True, exit_count=len(rows), exits=[])

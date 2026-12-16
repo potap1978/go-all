@@ -501,6 +501,7 @@ def probe_plan(st, pol, pool_exits, mono):
             out.setdefault("conn", set()).add(eid)      # to Yandex; the response is the time of the TCP connection
             continue
         hp = P.awg_rtt_period(p, traffic=_busy([eid], mono, RTT_TRAFFIC_S))
+        out.setdefault("http_period", {})[eid] = hp
         hl = MEM.http_at.get(eid)
         if e.get("mark") and (hl is None or mono - hl >= hp - exits.CHECK_SLACK):
             out["http"].append((eid, e["mark"], tg["http"]))
@@ -2230,7 +2231,7 @@ def _gw_all(runner, d, pool_exits):
 
 def _bot_target(st, d, pool_exits):
     """The best fit exit of the group of «Прокси для API Telegram» (§2.9): its lines (``tgproxy.indexes``), good before
-    degraded, then the lowest comparable TCP median -> «out_<N>»; none -> None (``bo -r``: round robin)."""
+    degraded, then the lowest comparable group median -> «out_<N>»; none -> None (``bo -r``: round robin)."""
     from . import tgproxy
     try:
         idx = set(tgproxy.indexes(st).get("indexes") or [])
@@ -2248,11 +2249,15 @@ def _bot_target(st, d, pool_exits):
     good = [e for e in eligible if states[e["id"]] == "ok"] or eligible
     measured = d.get("exit_metrics") or {}
     now = _now()
+    raw = {e["id"]: measured.get(e["id"]) or latency.metrics((MEM.health or {}).get(e["id"]) or {}, now, e)
+           for e in eligible}
+    source, selected = latency.comparable(raw, raw)
     times = {}
     for e in good:
-        m = measured.get(e["id"]) or latency.metrics((MEM.health or {}).get(e["id"]) or {}, now, e)
-        comparable = m.get("rtt_kind") == "tcp" and ("rtt_ts" not in m or latency.fresh(m["rtt_ts"], now))
-        times[e["index"]] = m.get("rtt") if comparable else None
+        m = selected[e["id"]]
+        ttl = latency.http_ttl(m) if source == "http" else 2 * latency.PERIOD
+        recent = "rtt_ts" not in m or latency.fresh(m["rtt_ts"], now, ttl)
+        times[e["index"]] = m.get("rtt") if recent and m.get("rtt_kind") == source else None
     if all(latency.valid(ms) for ms in times.values()):
         best = min(times, key=lambda idx: (times[idx], idx))
     else:
@@ -3466,6 +3471,12 @@ def tick(runner, log=None):
         util.log_tr("gw_collect.log.nested_lock", where=_where(e), error=util.redact(e))
         return {"enabled": True, "error": str(e)}
     except LockedError:
+        # A concurrent apply/update held the state lock. The HTTP samples were
+        # never committed. Retry those legs next round instead of leaving a
+        # standby tier without a usable ranking for up to 12 probe periods.
+        for eid, _, _ in (pr.get("plan") or {}).get("http") or ():
+            MEM.http_at.pop(eid, None)
+            MEM.awg_at.pop(eid, None)
         return {"skipped": True}
     if lost:                                           # the lock is free: a write of the panel never waits for conntrack;
         res["cut"] = net.cut_lost(runner, st, net.still_lost(runner, lost))   # a way given back meanwhile — not cut

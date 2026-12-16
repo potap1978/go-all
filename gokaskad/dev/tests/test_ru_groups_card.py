@@ -105,7 +105,7 @@ def run(parts, script):
 
 # PLAN-order Ш4–Ш5: «Уровни» зовут порядок (Kit.orderMove … настоящие из kit.js; ручка и поведение списка — заглушки:
 # ORDER_LISTS — что передали Kit.orderList, LIFTED — какой ключ «поднят»)
-ORDER_CONSTS = ("perConn", "tierMode", "sameSet", "ORD_SHOWN", "ordHeld", "ordOpts", "OUT_TONE", "BY_OF",
+ORDER_CONSTS = ("rankStatus", "rankStatusTip", "KEYS", "dirtyOf", "perConn", "tierMode", "sameSet", "ORD_SHOWN", "ordHeld", "ordOpts", "OUT_TONE", "BY_OF",
                 # 3.3.7.16 (доска kaskad-groups-exits r1): показанные ряды, «не участвуют» тремя списками, «обычно N мс»,
                 # «Измерить скорость всех»
                 "ORD_FREE", "OUT_ORDER", "outSorted", "agoText", "USUAL_PCT", "SQ_MS", "SQ", "sqLive", "sqRecent", "sqFor", "sqItem", "sqSig", "upOn",
@@ -115,7 +115,7 @@ ORDER_CONSTS = ("perConn", "tierMode", "sameSet", "ORD_SHOWN", "ordHeld", "ordOp
                 "KS", "SM", "ipWord", "exitWhere",
                 # the compact levels table (owner 13.11): the «Нода» column — the real helpers
                 "isV4", "addrHost", "pickAddr", "exitNode")
-ORDER_FUNCS = ("ranksFit", "rankOf", "shownOrder", "ordModel", "ordApply", "ordMove", "ordArrow", "setMethod", "autoBack", "ordNote", "ordImpact",
+ORDER_FUNCS = ("groupUsesHttp", "ranksFit", "rankOf", "shownOrder", "ordModel", "ordApply", "ordMove", "ordArrow", "setMethod", "autoBack", "ordNote", "ordImpact",
                "ordCell", "ordTip", "tolMs", "rowWhy", "ordVal", "ordBar", "wasOf", "colHead",
                "heldRank", "ordShowNew", "outKind", "rankIds", "previewRanks", "capAge", "outReason", "backLines", "backAction", "usualOf", "spdText",
                "sqQueuedPos", "sqHead", "sqAsk", "sqStart", "sqStop", "nodeCell", "tierDialog")

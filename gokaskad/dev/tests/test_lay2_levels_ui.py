@@ -337,11 +337,13 @@ LIVE = { main: { active_tier: "t1", ranks: { t1: ONE.t1 } } };
 menuOf(tiersBlock("main"), "k1").find((x) => x.label === "ep.tierMove").on();
 const d = DIALOGS[0], list = d.o.blocks[0], go = d.foot[1];
 const items = list.children.map((b) => [b.it.title, b.it.desc, !!b.it.dis]);
-const off0 = !!go.o.dis;
-list.children[0].on.click(); const stillOff = go.disabled !== false;
+// U.btn with dis:true skips click registration. Check the actual disabled state separately.
+const bound = !go.o.dis && typeof go.fn === "function";
+const off0 = go.disabled === true;
+list.children[0].on.click(); const stillOff = go.disabled === true;
 list.children[1].on.click(); const checked = list.children.map((b) => b.a["aria-checked"]);
 go.fn();
-const res = { title: d.o.title, aria: list.aria, items, off0, stillOff, checked, on: go.disabled, closed: d.closed,
+const res = { title: d.o.title, aria: list.aria, items, bound, off0, stillOff, checked, on: go.disabled, closed: d.closed,
   tiers: forms.main.draft.tiers.map((x) => x.exits), base: forms.main.base.tiers.map((x) => x.exits), edits: EDITS.filter((e) => e[0] === "edited").length };
 // окно открыто, а черновик перечитали (409): уровни в другом порядке — выход идёт в выбранный уровень по id, не по месту
 const pick = (id, i) => { menuOf(tiersBlock("main"), id).find((x) => x.label === "ep.tierMove").on(); const dd = DIALOGS[DIALOGS.length - 1];
@@ -360,6 +362,7 @@ console.log(JSON.stringify(res));
         self.assertEqual(out["title"], 'ep.tierMoveTitle{"name":"Ключ 1"}')
         self.assertEqual(out["aria"], "ep.tierMove")
         self.assertEqual(out["items"], [['ep.tierN{"n":1}', "ep.tierMoveHere", True], ['ep.tierHead{"n":2,"name":"Резерв"}', "ep.exitsN#1", False], ["ep.tierMoveNew", "ep.tierMoveNewD", False]])
+        self.assertTrue(out["bound"])
         self.assertEqual((out["off0"], out["stillOff"]), (True, True))     # текущий уровень не выбирается
         self.assertEqual(out["checked"], ["false", "true", "false"])
         self.assertEqual((out["on"], out["closed"]), (False, 1))

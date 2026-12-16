@@ -2269,8 +2269,8 @@ def ranks_view(ranks):
         out[tid] = {"by": by, "queue": bool(r.get("queue")), "order": "manual" if r.get("order") == "manual" else "auto",
                     "klass": r.get("klass") if r.get("klass") in ("ok", "degraded", "standby") else None,
                     "nodata": bool(r.get("nodata")), "rows": rows, "out": gone}
-        if by == "rtt" and r.get("rtt_kind") == "tcp":
-            out[tid]["rtt_kind"] = "tcp"
+        if by == "rtt" and r.get("rtt_kind") in ("tcp", "http"):
+            out[tid]["rtt_kind"] = r["rtt_kind"]
     return out
 
 

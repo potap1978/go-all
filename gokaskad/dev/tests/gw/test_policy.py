@@ -314,6 +314,21 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(P.hold_s({"samples": 4}, 30), 120)
         self.assertEqual(P.hold_s({"minutes": 2}, 30), 120)
 
+    def test_udp_rule_warning_for_push_normalized_and_targeted_rules(self):
+        d = doc()
+        g = d["groups"][0]
+        r = P._rule("r-x", [P._cond("rtt", ">", 2, "x_norm")], "push", [], 2, 2)
+        r.pop("back")
+        g["rules"] = [r]
+        for sel, count in (("all", 1), ({"kind": "xray"}, 0), ({"kind": "awg"}, 1), ([E2], 0), ([E1], 1)):
+            r["exits"] = sel
+            errors, warnings = P.validate(d, POOL)
+            self.assertEqual(errors, [])
+            self.assertEqual(codes(warnings).count("ep.warn.rtt_mixed"), count)
+        r["exits"] = {"kind": "xray"}
+        udp = [dict(e, proto="hysteria2") if e["id"] == E2 else e for e in POOL]
+        self.assertEqual(codes(P.validate(d, udp)[1]).count("ep.warn.rtt_mixed"), 1)
+
     def test_warnings(self):
         d = doc(exits=(E1, E2))                                # AWG and xray in one tier
         d["groups"][0]["rules"] = [P._rule("r-x", [{"metric": "rtt", "op": ">", "value": 300, "unit": "ms"}],

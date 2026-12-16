@@ -453,19 +453,19 @@ def _build_smart_chips(lang="ru"):
     except Exception:  # noqa: BLE001
         st = {}
 
-    from ..gw import exits, latency
+    from ..gw import exits, latency, live
     now = time.time()
     snap = exits.load_snapshot()
-    recs = snap.get("exits") or {}
+    recs = (snap.get("exits") or {}) if latency.fresh(snap.get("at"), now, live.STALE) else {}
     prefs = dict(providers._iter_state_exits(st))
     for eid, rec in recs.items():
         ex = prefs.get(eid) or {}
         if not isinstance(rec, dict) or ex.get("enabled") is False:
             continue
         name = str(ex.get("name") or eid)
-        ping = latency.metrics(rec, now, {"id": eid})["rtt"]
+        ping = latency.metrics(rec, now, {"id": eid, "kind": ex.get("kind"), "proto": ex.get("proto")})["rtt"]
         high = ping is not None and ping >= 140
-        loss = latency.loss(rec) if latency.fresh(snap.get("at"), now, 600) else None
+        loss = latency.loss(rec)
         if high or (loss is not None and loss >= 5) or rec.get("state") == "degraded" or "dead" in (rec.get("reasons") or ()):
             label = tr("ai.chip.tcp", lang, name=name, ms=round(ping)) if high else tr("ai.chip.path", lang, name=name)
             chips.append({"kind": "warn", "label": label, "prompt": tr("ai.chip.check_exit", lang, name=name)})

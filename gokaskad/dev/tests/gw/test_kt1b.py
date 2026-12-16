@@ -148,7 +148,8 @@ class ProbeBudgetTest(S1World):
             return real(marks, *a, **kw)
         p = mock.patch.object(exits, "http_probe", http)
         p.start()
-        self.addCleanup(p.stop)
+        # Undo this wrapper BEFORE GwCase restores the real HTTP probe. addCleanup runs after tearDown.
+        self._patches.insert(0, p)
 
     def conns_per_probe(self):
         srv = socket.socket()

@@ -2330,8 +2330,8 @@
    "destructive": false,
    "params": {},
    "description": {
-    "ru": "Выходы и их состояние (внутренние в ru_exits). tcp_ms показывает задержку до ноды, http_ms проверяет весь тракт. Источник rtt_ms указан в rtt_kind. Для сравнения используйте rtt_rank_ms только при наличии у всех кандидатов.",
-    "en": "Exits and status (domestic exits in ru_exits). tcp_ms measures time to the exit node, http_ms checks the path. rtt_kind labels the source of rtt_ms. Compare rtt_rank_ms only if present for all candidates."
+    "ru": "Выходы и состояние (внутренние в ru_exits). tcp_ms и http_ms — последние замеры до ноды и через выход. Источник rtt_ms указан в rtt_kind. Для лучшего отклика при рабочем udp_transport в зарубежной группе сравнивайте http_rank_ms, иначе rtt_rank_ms (TCP). Нужны замеры всех кандидатов уровня.",
+    "en": "Exits and status (domestic exits in ru_exits). tcp_ms and http_ms measure the node and the path. rtt_kind labels rtt_ms. For Best response with a working udp_transport in a foreign group use http_rank_ms, otherwise rtt_rank_ms (TCP). Require readings for all candidates in the level."
    }
   },
   "exit_preview": {

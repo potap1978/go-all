@@ -67,12 +67,12 @@ class Release33716Test(unittest.TestCase):
         return (_js(lang), _js(lang, "pages/exits-groups-i18n-%s.js"), _js(lang, "kit-i18n-%s.js"))
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.4.6")
+        self.assertEqual(kaskad.__version__, "3.4.7")
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.16, 3\.3\.7\.17, 3\.3\.7\.18, 3\.3\.7\.19, 3\.3\.7\.21, 3\.3\.7\.22, 3\.3\.7\.23, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5 и 3\.4\.6\)")
+        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.16, 3\.3\.7\.17, 3\.3\.7\.18, 3\.3\.7\.19, 3\.3\.7\.21, 3\.3\.7\.22, 3\.3\.7\.23, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6 и 3\.4\.7\)")
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){1,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.4.6")
+        self.assertEqual(first.group(1), "3.4.7")
         self.assertLess(self.readme.index("**3.3.7.19 — "), self.readme.index("**3.3.7.18 — "))
         self.assertLess(self.readme.index("**3.3.7.18 — "), self.readme.index("**3.3.7.17 — "))
         self.assertLess(self.readme.index("**3.3.7.17 — "), self.readme.index("**3.3.7.16 — "))

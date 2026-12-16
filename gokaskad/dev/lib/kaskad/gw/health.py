@@ -800,7 +800,10 @@ def evaluate(prev, obs, policy, node, now):
         fired = []
         tcp_new = False
         if "latency" in o:
-            win = o.get("latency") if kind == "xray" and isinstance(o.get("latency"), dict) else {}
+            # In-memory input for group ranking only. TCP rules and their baselines keep their own series.
+            timing = o["latency"] if isinstance(o["latency"], dict) else {}
+            h["latency"] = timing if judged else {}
+            win = timing if kind == "xray" else {}
             old_ts = (h.get("tcp") or {}).get("ts") if (h.get("tcp") or {}).get("ms") else None
             changed = h.get("tcp_target") != win.get("target")
             tcp_new = latency.observe(h, win if judged else {"target": win.get("target")}, now)

@@ -38,6 +38,18 @@ def endpoint(e):
     return None
 
 
+def udp_transport(e):
+    """Classify the configured transport, never a failed/missing TCP probe."""
+    ob = e.get("outbound") or {}
+    stream = ob.get("streamSettings") if isinstance(ob, dict) else None
+    if not isinstance(stream, dict):
+        stream = {}
+    tls = stream.get("tlsSettings") or {}
+    return (e.get("kind") == "awg" or e.get("proto") in ("hysteria", "hysteria2", "hy2")
+            or e.get("tt_protocol") == "http3" or stream.get("network") in ("quic", "kcp", "mkcp", "hysteria")
+            or isinstance(tls, dict) and tls.get("alpn") == ["h3"])
+
+
 def _sample_target(e, dials=None):
     """Probe the path selected by the running gateway, even after a DNS change."""
     dest = endpoint(e)
@@ -82,7 +94,7 @@ def _fingerprint(dest):
 
 def matches(e, target):
     """Guard snapshot readers during an edit. Lightweight pool rows may only carry a protocol."""
-    if e and (e.get("kind") in ("awg", "bad") or e.get("proto") in ("hysteria", "hysteria2", "hy2")):
+    if e and (e.get("kind") == "bad" or udp_transport(e)):
         return False
     if e and (e.get("outbound") or e.get("tt_eps")):
         return bool(target) and identity(e) == target
@@ -220,6 +232,7 @@ def update(records, pr, off, now, reset=()):
             if target and fresh(after, now):
                 win["tcp_after"] = after
         win["target"] = target
+        win["udp"] = udp_transport(e)
         if not target or eid in (plan.get("idle") or ()):
             win["tcp_ms"], win["tcp_ts"] = None, None
         elif eid in (pr.get("tcp") or {}) and pr.get("tcp_targets", {}).get(eid, target) == target:
@@ -230,22 +243,39 @@ def update(records, pr, off, now, reset=()):
                 win["tcp_ms"], win["tcp_ts"] = ms, ts
         elif not fresh(win.get("tcp_ts"), now):
             win["tcp_ms"], win["tcp_ts"] = None, None
+        # Standby and idle AWG checks can be minutes apart. Keep the window in step with
+        # the current schedule, including changes of cadence between HTTP attempts.
+        period = (plan.get("http_period") or {}).get(eid)
+        if period:
+            win["http_ttl"] = period + PERIOD
         # A failed route may still accept TCP. Do not present a previous HTTP
         # success alongside "no response" while the failure is being confirmed.
         if p and not p.get("alive"):
             win["http_ms"], win["http_ts"] = None, None
+            win.pop("http_samples", None)
         # Own SOCKS/DNS checks, handshakes and connections to third-party targets are not HTTP.
         elif eid in http or (exits.is_xray(e) and eid not in own and p):
             ts = p.get("try_at") or int(now)
             since = win.get("http_since")
             if not isinstance(since, (float, int)) or since > now or ts >= since:
                 win.pop("http_since", None)
-                win["http_ms"] = p.get("rtt") if p.get("alive") else None
-                win["http_ts"] = ts
+                ms = p.get("rtt") if p.get("alive") else None
+                # A reused observatory reading counts once. Never mix a failed probe, a stale window
+                # or TCP connect/handshake times into the HTTP median.
+                ttl = http_ttl(win) if eid in http else max(2 * PERIOD, 2 * (pr.get("obs_s") or 0))
+                prev = win.get("http_ts")
+                samples = win.get("http_samples")
+                if not valid(ms) or not fresh(prev, ts, ttl) or not isinstance(samples, list):
+                    samples = []
+                if valid(ms) and (ts != prev or not samples):
+                    samples = samples[-9:] + [ms]
+                win.update(http_ms=ms, http_ts=ts, http_samples=samples)
+                if period or pr.get("obs_s"):
+                    win["http_ttl"] = ttl
 
 
 def view(rec, now, keep, route, e=None):
-    """A labelled diagnostic fallback for scripts. Only tcp_ms can enter a latency decision."""
+    """Latest samples for diagnostics. Group selection uses separate, source-specific medians."""
     win = rec.get("latency") if isinstance(rec.get("latency"), dict) else {}
 
     def recent(kind, ttl):
@@ -253,8 +283,9 @@ def view(rec, now, keep, route, e=None):
         return ms if fresh(ts, now, ttl) and valid(ms) else None
 
     current = matches(e, win.get("target"))
-    tcp = recent("tcp", 2 * PERIOD) if current else None
-    http = recent("http", keep) if current or not win.get("target") else None
+    tcp = recent("tcp", 2 * PERIOD) if current and not win.get("udp") else None
+    http_keep = http_ttl(win) if "http_ttl" in win else keep
+    http = recent("http", http_keep) if current or not win.get("target") else None
     route = route if valid(route) else None
     ms, kind = (tcp, "tcp") if tcp is not None else (http, "http") if http is not None else (route, "route")
     return dict(tcp_ms=tcp, http_ms=http, route_ms=route, rtt_ms=ms, rtt_kind=kind if ms is not None else None)
@@ -273,7 +304,8 @@ def observe(h, win, now):
         return False
     if ts == tcp.get("ts"):
         return False
-    if not fresh(tcp.get("ts"), ts) or not isinstance(tcp.get("samples"), list):
+    # Preserve the last attempt's watermark but start a new median after an interrupted series.
+    if not valid(tcp.get("ms")) or not fresh(tcp.get("ts"), ts) or not isinstance(tcp.get("samples"), list):
         tcp.pop("samples", None)
     tcp.update(ms=ms, ts=ts)
     tcp["samples"] = (tcp.get("samples") or [])[-9:] + [ms]
@@ -310,17 +342,44 @@ def loss(h):
     return None
 
 
+def http_ttl(win):
+    ttl = win.get("http_ttl")
+    return ttl if type(ttl) in (int, float) and 0 < ttl <= 86400 else 2 * PERIOD
+
+
 def metrics(h, now, e=None):
-    """Shared by the collector, snapshot readers and the proxy. Missing TCP never falls back to HTTP."""
+    """Keep HTTP separate. Only a UDP transport in a group can select it for best_rtt."""
+    win = h.get("latency") if isinstance(h.get("latency"), dict) else {}
+    ttl = http_ttl(win)
+    http = win.get("http_samples")
+    vals = [v for v in http[-10:] if valid(v)] if isinstance(http, list) else []
+    ready = (vals and valid(win.get("http_ms")) and fresh(win.get("http_ts"), now, ttl)
+             and (not win.get("target") or matches(e, win["target"])))
+    result = {"rtt": None, "rtt_kind": None, "rtt_ts": None, "x_norm": None,
+              "udp": udp_transport(e or {}) or win.get("udp") is True,
+              "http_rank_ms": statistics.median(vals) if ready else None,
+              "http_ts": win["http_ts"] if ready else None, "http_ttl": ttl}
     tcp = _window(h).get("tcp") or {}
     samples = tcp.get("samples") if isinstance(tcp, dict) else None
-    if (h.get("tcp_target") and matches(e, h["tcp_target"]) and isinstance(samples, list) and samples
+    if (not result["udp"] and h.get("tcp_target") and matches(e, h["tcp_target"]) and isinstance(samples, list) and samples
             and valid(tcp.get("ms")) and fresh(tcp.get("ts"), now)):
         vals = [v for v in samples[-10:] if valid(v)]
         if vals:
             rtt, base = statistics.median(vals), norm(h)
-            return {"rtt": rtt, "rtt_kind": "tcp", "rtt_ts": tcp["ts"], "x_norm": rtt / base if base else None}
-    return {"rtt": None, "rtt_kind": None, "rtt_ts": None, "x_norm": None}
+            result.update(rtt=rtt, rtt_kind="tcp", rtt_ts=tcp["ts"], x_norm=rtt / base if base else None)
+    return result
+
+
+def comparable(metrics, ids):
+    """Project eligible exits onto one series for the gateway, its clients and the bot's proxy.
+    Keep raw measurements intact. A missing TCP reading alone never selects HTTP."""
+    if not any((metrics.get(e) or {}).get("udp") for e in ids):
+        return "tcp", metrics
+    selected = {}
+    for e in ids:
+        m = metrics.get(e) or {}
+        selected[e] = dict(m, rtt_kind="http", rtt=m.get("http_rank_ms"), rtt_ts=m.get("http_ts"), x_norm=None)
+    return "http", selected
 
 
 def text(row, lang=None):

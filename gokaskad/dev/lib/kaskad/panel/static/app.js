@@ -1148,13 +1148,16 @@
   const PSTATES = ["ok", "degraded", "standby", "off", "unknown"];
   function normExitPolicy(e) {
     const q = isObj(e.quota) ? e.quota : null;
+    const udpTransport = e.udp_transport === true || e.kind === "awg" || e.wg === true || e.proto === "hysteria2";
     return {
       // состояние по политике — поле health (ok | degraded | standby | off | unknown); state — слова 3.3.5 (alive | dead)
       pstate: PSTATES.indexOf(e.health) >= 0 ? e.health : (e.alive === true || e.state === "alive" ? "ok" : e.state === "dead" ? "off" : "unknown"),
       hasPolicy: PSTATES.indexOf(e.health) >= 0 && (e.group !== undefined || e.tier !== undefined),
       reasons: arr(e.reasons).filter((x) => isObj(x) && x.code).map((x) => ({ code: String(x.code), args: isObj(x.args) ? x.args : {} })),
       group: e.group ? String(e.group) : null, tier: e.tier ? String(e.tier) : null, devices: num(e.devices),
-      rttMs: num(e.rtt_rank_ms === undefined ? e.tcp_ms : e.rtt_rank_ms), tcpMs: num(e.tcp_ms), httpMs: num(e.http_ms), rankLossPct: num(e.rank_loss_pct), lossPct: num(e.loss_pct), jitterMs: num(e.jitter_ms),
+      rttMs: udpTransport ? null : num(e.rtt_rank_ms === undefined ? e.tcp_ms : e.rtt_rank_ms),
+      tcpMs: udpTransport ? null : num(e.tcp_ms), httpMs: num(e.http_ms), httpRankMs: num(e.http_rank_ms),
+      udpTransport, rankLossPct: num(e.rank_loss_pct), lossPct: num(e.loss_pct), jitterMs: num(e.jitter_ms),
       // страна выхода сейчас (country) и принятая (country_expected): разные — «было X, стало Y» до «Принять новую страну»
       country: typeof e.country === "string" && e.country ? { code: e.country, was: typeof e.country_expected === "string" && e.country_expected && e.country_expected !== e.country ? e.country_expected : "" } : null,
       speed: isObj(e.speed) && known(e.speed.mbps) ? { mbps: num(e.speed.mbps), up: num(e.speed.up), upShort: e.speed.up_short === true, ts: num(e.speed.ts) } : null,
@@ -1170,7 +1173,7 @@
       nameShort: typeof e.name_short === "string" && e.name_short ? e.name_short : "", stateSince: num(e.state_since),
       rulesOn: arr(e.rules_on).filter((x) => isObj(x) && x.id).slice(0, 16).map((x) => ({ id: String(x.id), then: x.then ? String(x.then) : null, since: num(x.since),
         metric: x.metric ? String(x.metric) : null, rttKind: x.rtt_kind || null, value: x.value === undefined ? null : x.value, threshold: x.threshold === undefined ? null : x.threshold, unit: x.unit ? String(x.unit) : null })),
-      rttNorm: e.rtt_rank_ms === undefined ? null : num(e.rtt_norm),
+      rttNorm: udpTransport || e.rtt_rank_ms === undefined ? null : num(e.rtt_norm),
     };
   }
   function normGw(j) {
@@ -6393,7 +6396,7 @@
     U, apeButton, Tpl: window.KaskadT || null, Kit: window.Kit || null, API, req: request, R, load, loadAll, blk, blkForce, openDialog, openSheet, openMenu,
     confirmDialog, typedConfirm, toast, goNav, navState, pageTitle, page, loadPage, part, loadPart, openFind, findRecords, lang: LANG,
     // свой скрипт по требованию (тот же адрес и версия, что у app.js): pages/diag-share.js при открытии «Поделиться»
-    loadScript, groupDownSince, openNodeAdd, pilotViewed,
+    loadScript, groupDownSince, openNodeAdd, pilotViewed, exLatency,
     openPartnerViewer: (...args) => {
       if (authGate || SM()) return toast(t("pb.private"), "", "warning");
       return loadScript("pages/partner-viewer.js").then(() => {
@@ -14642,7 +14645,7 @@
   function exLatency(r, labelled = false) {
     if (!r.enabled || r.state !== "alive") return DASH;
     const ms = (v) => !known(v) ? DASH : labelled ? t("ex.xt.ms", { n: Math.round(v) }) : String(Math.round(v));
-    if ((r.kind === "awg" || r.wg) && !known(r.tcpMs)) {
+    if (r.udpTransport) {
       return "UDP" + (known(r.httpMs) ? (labelled ? " · HTTP " : " / ") + ms(r.httpMs) : "");
     }
     if (labelled) return t("ex.xt.cRtt") + " · TCP " + ms(r.tcpMs) + " · HTTP " + ms(r.httpMs);
@@ -14701,7 +14704,7 @@
       el("span", { class: "gx-xt__c kk-exst" + (st.dot ? " kk-exst--" + st.dot : ""), title: st.w }, el("span", { class: "gx-dot", "aria-hidden": "true" }), el("span", { class: "gx-xt__t", text: st.w })),
       cell("kk-nrow kk-xwt", type || DASH, type, "type"),
       cell("kk-nrow kk-xwg", grp || DASH, grp, "grp"),
-      cell("kk-nlg kk-nrow kk-xwr", rtt, r.kind === "awg" || r.wg ? t("ex.udpHint") : t("ex.xt.latencyTip") + (isXrayExit(r) && (r.proto || "vless") === "vless" ? " " + t("ex.vlessPing") : ""), "rtt", true),
+      cell("kk-nlg kk-nrow kk-xwr", rtt, r.udpTransport ? t("ex.udpHint") : t("ex.xt.latencyTip") + (isXrayExit(r) && (r.proto || "vless") === "vless" ? " " + t("ex.vlessPing") : ""), "rtt", true),
       own ? el("span", { class: "gx-xt__c kk-act kk-nlg kk-nrow kk-xwa", "data-ck": "act" }, exSpark(r, a, ""), liveT(el("span", { class: "kk-act__v", text: a && vol > 0 ? fmtBytes(vol) : DASH }))) : cell("kk-nlg kk-nrow kk-xwa", DASH, null, "act"),
       el("span", { class: "gx-xt__acts" }, U.menu(exMenu(r, ops), { label: t("c.moreOf", { title: r.name }), aria: t("c.moreOf", { title: r.name }), cls: "ga-btn--xs" })));
     if (r.source) row.querySelector(".kk-xwt > .gx-xt__t").dataset.compact = exitKindText(r) || DASH;
@@ -18368,7 +18371,7 @@
     integrations: () => integrationsPart(),   // 3.4: «Интеграции (вебхуки и API)» в Настройки › Связь
     backup: () => backupCard(),
     // «О панели»: версия, адрес этой вкладки, «Что нового в 3.4» и секретный адрес панели
-    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.4.6" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
+    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.4.7" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
       { icon: "circle-info", find: "settings.about", actions: [
         U.btn(t("wn.btn"), "primary", openWhatsNew, { md: true, icon: "circle-info" }),
         U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],

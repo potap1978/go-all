@@ -390,11 +390,23 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5 и 3.4.6)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6 и 3.4.7)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.4.7 — выбор выхода по HTTP и TCP**
+
+- В зарубежной группе с доступным UDP-выходом режим «Лучший отклик» сравнивает все выходы по HTTP через туннель. В группах только с TCP сравнивается время соединения с портом ноды.
+- На каждом уровне видны источник замера, задержка и резерв. Если свежих замеров не хватает, К3 распределяет новые подключения поровну и сохраняет работающие маршруты.
+- Проверки доступности туннеля и пороги уведомлений по TCP разделены. Для правил с порогом TCP панель предупреждает об ограничениях UDP-выходов.
+
+*In English.* **3.4.7 — choosing exits using HTTP and TCP**
+
+- When a foreign group includes an available UDP exit, Best response compares HTTP times through each tunnel. TCP-only groups use the time to connect to each server port.
+- Each tier shows the measurement type, latency and reserve status. If fresh measurements are incomplete, K3 distributes new connections evenly and preserves working routes.
+- Tunnel health checks stay separate from TCP alert thresholds. The panel warns when a TCP threshold cannot apply to a UDP exit.
 
 **3.4.6 — собственные DoH и DoT внутри VPN**
 
@@ -3600,6 +3612,15 @@ When the choice arrives:
 
 ### Как откатить
 
+**Откат с 3.4.7 на 3.4.6** — сохраните копию настроек. В смешанных группах вернётся прежний алгоритм выбора по TCP.
+
+```bash
+curl -fsSL --proto-redir =https \
+  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.6.sh &&
+  echo '50488492239a5e23822b60af1be7dfe59837c777dfe13879f9285c3c9a4fcca6  installer-3.4.6.sh' | sha256sum -c - &&
+  bash installer-3.4.6.sh
+```
+
 **Откат с 3.4.6 на 3.4.5** — сохраните копию настроек. Переключите устройства на обычный DNS внутри VPN и выключите «Свой DoH / DoT» в «Правилах» до отката.
 
 ```bash
@@ -3969,7 +3990,16 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
    версии не записаны: какие файлы на каком адресе — по последней записи 3.3.7.16, возможна лишняя пометка «выдайте
    заново».
 
-*In English.* **Rolling back from 3.4.6 to 3.4.5** — back up your settings. Switch devices to standard VPN DNS and disable VPN DoH / DoT in Rules before rolling back.
+*In English.* **Rolling back from 3.4.7 to 3.4.6** — back up your settings first. Mixed groups will again use the previous TCP selection logic.
+
+```bash
+curl -fsSL --proto-redir =https \
+  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.6.sh &&
+  echo '50488492239a5e23822b60af1be7dfe59837c777dfe13879f9285c3c9a4fcca6  installer-3.4.6.sh' | sha256sum -c - &&
+  bash installer-3.4.6.sh
+```
+
+**Rolling back from 3.4.6 to 3.4.5** — back up your settings. Switch devices to standard VPN DNS and disable VPN DoH / DoT in Rules before rolling back.
 
 ```bash
 curl -fsSL --proto-redir =https \

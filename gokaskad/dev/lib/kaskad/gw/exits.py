@@ -2143,7 +2143,7 @@ def no_data(row):
     if row.get("problem"):
         return row
     out = dict(row)
-    for key in ("tcp_ms", "http_ms", "rtt_ms", "rtt_kind", "rtt_rank_ms", "rank_loss_pct", "route_ms"):
+    for key in ("tcp_ms", "http_ms", "rtt_ms", "rtt_kind", "rtt_rank_ms", "http_rank_ms", "rank_loss_pct", "route_ms"):
         if key in out:
             out[key] = None
     out.update(state=NO_DATA_STATE, alive=None, usable=None, text=tr("gw_exits.state.no_data"), since=None, fails=0,
@@ -2918,7 +2918,7 @@ def _http_probe_once(marks, url, timeout):
                         break
                     buf += got
                 if buf.startswith(b"HTTP/"):
-                    out[m] = int((time.monotonic() - t0) * 1000 + 0.5)
+                    out[m] = max(1, int((time.monotonic() - t0) * 1000 + 0.5))
             except OSError:
                 pass
             finally:
@@ -2985,7 +2985,7 @@ def _http_probe_once(marks, url, timeout):
                     st["buf"] += got
                     if b"\n" in st["buf"] or len(st["buf"]) >= 64:
                         if st["buf"].startswith(b"HTTP/"):
-                            out[st["mark"]] = int((time.monotonic() - st["t0"]) * 1000 + 0.5)
+                            out[st["mark"]] = max(1, int((time.monotonic() - st["t0"]) * 1000 + 0.5))
                         raise OSError("done")
                 except OSError:
                     sel.unregister(s)
@@ -3983,6 +3983,11 @@ def _step_of(st, device, route, dec, gid, grp, eid, missing):
     states = dec.get("states") or {}
     g = (dec.get("groups") or {}).get(gid) or {}
     did = device.get("id")
+    # The previous snapshot can still pin a device to its automatic winner immediately after
+    # an explicit route change. Honour the usable choice just as assign._group does on its next tick.
+    if eid and not missing and states.get(eid) in USABLE and grp and not grp.get("per_connection") and \
+            assign._tier_index(grp, eid) is not None:
+        return "exit", eid, "exit"
     step = (g.get("steps") or {}).get(did) if did else None
     if step in ("last_direct", "last_block"):
         return step, None, "last"

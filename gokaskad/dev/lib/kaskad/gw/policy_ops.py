@@ -305,7 +305,7 @@ def _states(st, base, snap, now):
 
 
 def _decide(st, pool, subs, snap, pins_doc, now, node=None, health=None):
-    """The decision of ``assign`` on the files, with the same current TCP samples as the collector."""
+    """The decision of ``assign`` on the files, with the same TCP and HTTP windows as the collector."""
     from . import assign, collect
     pol = P.load(st, pool, subs)
     dec = exits.decision(st, snap=snap, pool_exits=pool, policy=pol, pins_doc=pins_doc)
@@ -1034,14 +1034,15 @@ def _regroup_frozen(grp):
 
 
 def _snap_health(snap):
-    """{eid: {"samples", "tcp", "norm_tcp", "tcp_target"}} of the snapshot and its window (/run) — what ``collect._metrics_of`` reads for the
+    """{eid: {"samples", "tcp", "norm_tcp", "tcp_target", "latency"}} of the snapshot and its window (/run) — what ``collect._metrics_of`` reads for the
     methods by response; the speed is not kept there (the preview is approximate, §1 решение 4)."""
     out = {}
     for eid, rec in ((snap or {}).get("exits") or {}).items():
         if isinstance(rec, dict):
             w = rec.get("h_win") if isinstance(rec.get("h_win"), dict) else {}
             out[eid] = {"samples": w.get("samples") or [], "tcp": w.get("tcp") or {},
-                        "norm_tcp": rec.get("norm_tcp") or [], "tcp_target": rec.get("tcp_target")}
+                        "norm_tcp": rec.get("norm_tcp") or [], "tcp_target": rec.get("tcp_target"),
+                        "latency": rec.get("latency") or {}}
     return out
 
 
@@ -2770,6 +2771,7 @@ def exit_fields(st, rows, snap=None, now=None):
         checked = pref["enabled"] and not r.get("gw_off") and not r.get("problem")
         measured = checked and collecting
         recent = rec if measured else {}
+        rank = latency.metrics(recent, now, r)
         r.update({
             "health": hs, "reasons": [_reason(x) for x in rec.get("reasons") or []],
             "group": grp.get("id") if grp else None,
@@ -2788,7 +2790,8 @@ def exit_fields(st, rows, snap=None, now=None):
             "state_since": _ts(rec.get("state_since")), "rules_on": _rules_on(rec),
             # the norm of the response (the median of its hourly medians, as the rules «к норме» take it): «обычно
             # N мс» of «Лучший отклик» too (BRIEF-fix-groups-exits п. 3)
-            "rtt_rank_ms": latency.metrics(recent, now, r)["rtt"], "rank_loss_pct": latency.loss(recent),
+            "rtt_rank_ms": rank["rtt"], "http_rank_ms": rank["http_rank_ms"],
+            "udp_transport": kind == "awg" or rank["udp"], "rank_loss_pct": latency.loss(recent),
             "rtt_norm": _rtt_norm(rec) if checked and latency.matches(r, rec.get("tcp_target")) else None})
     return rows
 

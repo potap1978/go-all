@@ -1,4 +1,4 @@
-"""goKaskad K-3 3.4 through 3.4.6: app and installer versions, upgrade order, bilingual changelog and rollback."""
+"""goKaskad K-3 3.4 through 3.4.7: app and installer versions, upgrade order, bilingual changelog and rollback."""
 
 import re
 import subprocess
@@ -11,6 +11,7 @@ from tests.test_3371_release import entry, text
 
 _flat, _bullets = r15._flat, r15._bullets
 REV28 = "5af47d0397e894375737798e1391e266141f6bcf"
+REV346 = "99e803f62f0ea11aac6c8141bc4728f53e053caf"
 REV345 = "2722f13658016d882869a683a0deae5370cb37c3"
 REV344 = "095d7efcaeb0b7b89d815d50131ea252633d366f"
 REV343 = "2e0d2bea51039bfa98488c038d110e08c925e03c"
@@ -29,15 +30,15 @@ class Release34Test(unittest.TestCase):
         self.flat = {"ru": _flat(self.ru_raw), "en": _flat(self.en_raw)}
 
     def test_one_version_and_upgrade_order(self):
-        self.assertEqual(kaskad.__version__, "3.4.6")
+        self.assertEqual(kaskad.__version__, "3.4.7")
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
-        self.assertEqual(m.group(1), "3.4.6")
+        self.assertEqual(m.group(1), "3.4.7")
         self.assertRegex(
             self.readme,
-            r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5 и 3\.4\.6\)",
+            r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6 и 3\.4\.7\)",
         )
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){1,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.4.6")
+        self.assertEqual(first.group(1), "3.4.7")
         self.assertLess(self.readme.index("**3.4.1 — "), self.readme.index("*In English.* **3.4.1 — "))
         self.assertLess(self.readme.index("*In English.* **3.4.1 — "), self.readme.index("**3.4 — "))
         self.assertEqual(self.readme.count("**3.4.1 — "), 2)
@@ -52,9 +53,18 @@ class Release34Test(unittest.TestCase):
                          ("3.4.2", "3.4.3", 0), ("3.4.3", "3.4.2", 1), ("3.4.3", "3.4.3", 1),
                          ("3.4.3", "3.4.4", 0), ("3.4.4", "3.4.3", 1), ("3.4.4", "3.4.4", 1),
                          ("3.4.4", "3.4.5", 0), ("3.4.5", "3.4.4", 1), ("3.4.5", "3.4.5", 1),
-                         ("3.4.5", "3.4.6", 0), ("3.4.6", "3.4.5", 1), ("3.4.6", "3.4.6", 1)):
+                         ("3.4.5", "3.4.6", 0), ("3.4.6", "3.4.5", 1), ("3.4.6", "3.4.6", 1),
+                         ("3.4.6", "3.4.7", 0), ("3.4.7", "3.4.6", 1), ("3.4.7", "3.4.7", 1)):
             rc = subprocess.run(["bash", "-c", fn + '\nk3_ver_lt "$1" "$2"', "_", a, b], capture_output=True).returncode
             self.assertEqual(rc, lt, (a, b))
+
+    def test_347_pre_update_changelog(self):
+        for lang in ("ru", "en"):
+            info = cli_update.parse_whats_new(self.readme, version="3.4.7", lang=lang)
+            self.assertEqual((info["version"], info["lang"]), ("3.4.7", lang))
+            self.assertEqual(len(info["items"]), 3)
+            for term in ("HTTP", "TCP"):
+                self.assertIn(term, info["title"])
 
     def test_346_pre_update_changelog(self):
         for lang in ("ru", "en"):
@@ -119,15 +129,22 @@ class Release34Test(unittest.TestCase):
             self.assertIn(token, self.ru_raw)
             self.assertIn(token, self.en_raw)
 
-    def test_rollback_346_to_345_to_344_to_343_to_342_to_341_to_34_to_33728(self):
+    def test_rollback_347_to_346_to_345_to_344_to_343_to_342_to_341_to_34_to_33728(self):
         part = self.readme[self.readme.index("### Как откатить"):]
         part = part[:part.index("\n### ", 1)]
         ru, en = part.split("*In English.*", 1)
-        self.assertTrue(ru[len("### Как откатить"):].lstrip().startswith("**Откат с 3.4.6 на 3.4.5**"))
-        self.assertTrue(en.startswith(" **Rolling back from 3.4.6 to 3.4.5**"))
+        self.assertTrue(ru[len("### Как откатить"):].lstrip().startswith("**Откат с 3.4.7 на 3.4.6**"))
+        self.assertTrue(en.startswith(" **Rolling back from 3.4.7 to 3.4.6**"))
+        ru346 = ru.index("**Откат с 3.4.6 на 3.4.5**")
+        en346 = en.index("**Rolling back from 3.4.6 to 3.4.5**")
+        for sec in (ru[:ru346], en[:en346]):
+            self.assertIn("potap1978/go-all/main/gokaskad/dev/install.sh", sec)
+            self.assertIn("--proto-redir =https", sec)
+            self.assertIn("sha256sum -c -", sec)
+            self.assertIn("50488492239a5e23822b60af1be7dfe59837c777dfe13879f9285c3c9a4fcca6  installer-3.4.6.sh", sec)
         ru345 = ru.index("**Откат с 3.4.5 на 3.4.4**")
         en345 = en.index("**Rolling back from 3.4.5 to 3.4.4**")
-        for sec in (ru[:ru345], en[:en345]):
+        for sec in (ru[ru346:ru345], en[en346:en345]):
             self.assertIn("potap1978/go-all/main/gokaskad/dev/install.sh", sec)
             self.assertIn("--proto-redir =https", sec)
             self.assertIn("sha256sum -c -", sec)

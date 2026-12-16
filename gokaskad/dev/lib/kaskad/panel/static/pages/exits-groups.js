@@ -127,8 +127,10 @@
     return c;
   }
   // o04: человеческие статусы рядов вместо технарских P1 / P2
-  const rankStatus = (ri) => (ri <= 0 ? t("ep.ord.st.active") : ri === 1 ? t("ep.ord.st.standby") : t("ep.ord.st.standbyN", { n: ri }));
-  const rankStatusTip = (ri) => t(ri <= 0 ? "ep.ord.st.activeT" : "ep.ord.st.standbyT");
+  // First place on a backup tier does not mean the group sends new devices there.
+  const rankStatus = (ri, reserve) => reserve ? t("ep.ord.st.reserveN", { n: ri + 1 }) :
+    (ri <= 0 ? t("ep.ord.st.active") : ri === 1 ? t("ep.ord.st.standby") : t("ep.ord.st.standbyN", { n: ri }));
+  const rankStatusTip = (ri, reserve) => t(reserve ? "ep.ord.st.reserveT" : ri <= 0 ? "ep.ord.st.activeT" : "ep.ord.st.standbyT");
   // q27: per-exit mute_notify из policy.exit_prefs (сохраняется через PUT /api/gw/exits/<id>)
   const exitMuteOf = (id) => {
     const p = pol(), ep = p && p.policy && p.policy.exit_prefs;
@@ -1481,15 +1483,24 @@
   const BY_OF = { best_rtt: ["rtt", "x_norm"], least_conn: ["least_conn"], weights: ["weights"], capacity: ["capacity"], even: ["even"] };
   // ряды сервера посчитаны для такого уровня: тот же флаг порядка и способ. После «Сохранить» база уже новая, а ряды —
   // до следующего круга сборщика старые (REV-order З-1). Участников нет — ядро отдаёт «even» при любом способе
+  function groupUsesHttp(g) {
+    if ((g.checks?.targets || g.role) === "ru") return false;
+    return (g.tiers || []).some((tier) => (tier.exits || []).some((id) => {
+      const r = rowOf(id);
+      return r && r.enabled !== false && ["ok", "degraded", "standby"].includes(r.pstate) &&
+        (r.udpTransport || r.kind === "awg" || r.wg || r.proto === "hysteria2");
+    }));
+  }
   function ranksFit(gid, g, tr, r) {
     const pc = perConn(gid, g), man = !pc && tr.order === "manual";
     if ((r.order || "auto") !== (man ? "manual" : "auto")) return false;
     if (!r.rows.length) return true;
     if (["rtt", "x_norm"].includes(r.by)) {
-      if (r.rtt_kind !== "tcp" && tr.exits.some((id) => rowOf(id) && rowOf(id).tcpMs !== undefined)) return false;
-      // A new source or address family can invalidate the measured rows before the next live update.
-      if (r.rtt_kind === "tcp" && r.rows.some((row) => Array.isArray(row) &&
-          row.some((x) => x && Number.isFinite(x.v) && rowOf(x.id)?.rttMs === null))) return false;
+      const http = groupUsesHttp(g);
+      if (r.rtt_kind !== (http ? "http" : "tcp") && tr.exits.some((id) => rowOf(id)?.tcpMs !== undefined)) return false;
+      // A source change or expired sample invalidates the previous queue before the next live update.
+      if (r.rtt_kind && r.rows.some((row) => Array.isArray(row) &&
+          row.some((x) => x && Number.isFinite(x.v) && rowOf(x.id)?.[http ? "httpRankMs" : "rttMs"] === null))) return false;
     }
     return (pc ? ["per_connection"] : man ? ["manual"] : BY_OF[tr.method] || ["even"]).indexOf(r.by) >= 0;
   }
@@ -1508,12 +1519,12 @@
     const keep = (x) => [x.method, x.order || "auto", x.tolerance_ms, x.tolerance_pct, JSON.stringify(x.weights || {})];
     const same = !!bt && sameSet(bt.exits, tr.exits) && JSON.stringify(keep(bt)) === JSON.stringify(keep(tr)) && !!f.base.per_connection === !!f.draft.per_connection;
     if (same && ranksFit(gid, f.draft, tr, r)) return heldRank(gid, tr, r);
-    if (tierMode(gid, f.draft, tr) === "ranked") return { st: "ok", r: previewRanks(tr), pv: true };
+    if (tierMode(gid, f.draft, tr) === "ranked") return { st: "ok", r: previewRanks(tr, f.draft), pv: true };
     return { st: "changed", r };
   }
   function heldRank(gid, tr, r) {
     const key = gid + ":" + tr.id, was = ORD_SHOWN[key];
-    if (was && !ORD_FREE[key] && ordHeld(gid) && sameSet(was.ids, tr.exits) && was.ids.join("\n") !== rankIds(r, tr).join("\n")) return { st: "ok", r: was.r, held: true, upd: true };
+    if (was && was.r.rtt_kind === r.rtt_kind && was.r.nodata === r.nodata && !ORD_FREE[key] && ordHeld(gid) && sameSet(was.ids, tr.exits) && was.ids.join("\n") !== rankIds(r, tr).join("\n")) return { st: "ok", r: was.r, held: true, upd: true };
     ORD_FREE[key] = false;
     ORD_SHOWN[key] = { ids: rankIds(r, tr), r };
     return { st: "ok", r };
@@ -1544,9 +1555,9 @@
     return ids;
   }
   // ряды автоуровня по данным строк — вид способа до «Сохранить» (решение владельца 03.11), по правилам assign._ranked
-  // ядра: «Лучший отклик» — по медиане TCP, если замеры есть у всех кандидатов, «По скорости» — приём последнего теста, без замера — среднее (wait), замеров
+  // ядра: «Лучший отклик» — по общей для группы метрике, если замеры есть у всех кандидатов, «По скорости» — приём последнего теста, без замера — среднее (wait), замеров
   // нет — поровну (nodata). Сервер посчитает свои ряды после «Сохранить»
-  function previewRanks(tr) {
+  function previewRanks(tr, group) {
     const ids = tr.exits.slice(), pos = (id) => ids.indexOf(id);
     const st = (id) => { const r = rowOf(id); return !r || r.enabled === false ? "off" : r.pstate || "unknown"; };
     const cls = ["ok", "degraded", "standby"].find((k) => ids.some((id) => st(id) === k)) || null;
@@ -1566,9 +1577,12 @@
       return out;
     };
     if (tr.method === "best_rtt") {
-      const v = {};
-      cands.forEach((id) => { const r = rowOf(id); if (r && typeof r.rttMs === "number" && r.rttMs > 0) v[id] = r.rttMs; });
-      Object.assign(res, { by: "rtt", rtt_kind: "tcp", queue: true });
+      const v = {}, http = groupUsesHttp(group || { tiers: [tr] });
+      cands.forEach((id) => {
+        const r = rowOf(id), ms = r && (http ? r.httpRankMs : r.rttMs);
+        if (Number.isFinite(ms) && ms > 0) v[id] = ms;
+      });
+      Object.assign(res, { by: "rtt", rtt_kind: http ? "http" : "tcp", queue: true });
       if (Object.keys(v).length !== cands.length) return Object.assign(res, { nodata: true, rows: [even(cands)] });
       const tolMs0 = Number(tr.tolerance_ms === undefined ? 30 : tr.tolerance_ms) || 0;
       // As in assign._ranked, place a route with at least 10 pp more failed probes behind the others.
@@ -1680,7 +1694,7 @@
   // и уровень из выходов обоих видов (сравнение к своей норме — словами)
   function ordNote(gid, g, tr, mode, rk) {
     if (mode === "free" || tr.exits.length < 1) return "";
-    if (rk.st === "changed" || rk.pv) return t("ep.ord.note.changed");
+    if (rk.st === "changed" || rk.pv) return t(dirtyOf(gid) ? "ep.ord.note.changed" : "ep.ord.note.pending");
     if (rk.st !== "ok") return t(mode === "locked" ? "ep.ord.note.per_connection" : "ep.ord.note.none");
     const r = rk.r;
     if (r.by === "x_norm" && !r.nodata) return t("ep.ord.note.x_norm", { pct: K.fmtInt(tr.tolerance_pct === undefined ? 20 : tr.tolerance_pct) });
@@ -1725,7 +1739,7 @@
     return out;
   }
   // что в строке выхода от рядов: метка ряда / места, доля, число отклика, по которому выбирает сервер
-  function ordCell(rk, mode, id, ei) {
+  function ordCell(rk, mode, id, ei, reserve) {
     const r = rk && rk.st === "ok" ? rk.r : null, out = r ? (r.out || []).find((x) => x.id === id) : null;
     // ручной уровень — строгая очередь: место — число и у того, кто не участвует (причина — фишкой; REV-order С-3)
     if (mode === "free") return Object.assign({ tag: K.fmtInt(ei + 1), tip: t("ep.ord.qt", { n: ei + 1 }) }, out ? { out: tk("ep.ord.why.", out.why) } : {});
@@ -1734,11 +1748,9 @@
     let at = null;
     r.rows.forEach((row, ri) => row.forEach((x) => { if (x.id === id) at = { ri, x }; }));
     if (!at || r.nodata || r.by === "even" || r.by === "per_connection") return { tag: "" };
-    const rs = (i) => (i <= 0 ? t("ep.ord.st.active") : i === 1 ? t("ep.ord.st.standby") : t("ep.ord.st.standbyN", { n: i }));
-    const rst = (i) => t(i <= 0 ? "ep.ord.st.activeT" : "ep.ord.st.standbyT");
-    const res = { tag: rs(at.ri), tip: rst(at.ri) };
+    const res = { tag: rankStatus(at.ri, reserve), tip: rankStatusTip(at.ri, reserve) };
     if (r.by === "weights" || r.by === "capacity") res.share = t("ep.ord.share", { p: K.fmtInt(Math.round((at.x.share || 0) * 100)) });
-    if (r.by === "rtt" && typeof at.x.v === "number") res.ms = { text: t("ep.ms", { n: K.fmtInt(at.x.v) }), tip: t("ep.ord.msT") };
+    if (r.by === "rtt" && typeof at.x.v === "number") res.ms = { text: t("ep.ms", { n: K.fmtInt(at.x.v) }), tip: t(r.rtt_kind === "http" ? "ep.ord.httpT" : "ep.ord.msT") };
     // к своей норме (выходы обоих видов) — тоже мс строки: «× 1,1» на экране не показываем (решение владельца 03.11)
     const row = rowOf(id);
     if (r.by === "x_norm" && row && typeof row.rttMs === "number") res.ms = { text: t("ep.ms", { n: K.fmtInt(Math.round(row.rttMs)) }), tip: t("ep.ord.xnT") };
@@ -1774,6 +1786,8 @@
   function rowWhy(tr, r, ri, gid, one) {
     if (!r) return "";
     if (r.by === "per_connection") return ri || one === 1 ? "" : t("ep.ord.rw.conn");
+    if (r.nodata && r.by === "least_conn") return ri ? "" : t("ep.ord.one.sessions");
+    if (r.nodata && r.rtt_kind === "http") return ri ? "" : t(one === 1 ? "ep.ord.one.http1" : "ep.ord.one.http");
     if (r.nodata && one) return ri ? "" : t(r.by === "capacity" ? (one > 1 ? "ep.ord.one.spd" : "ep.ord.one.spd1") : (one > 1 ? "ep.ord.one.rtt" : "ep.ord.one.rtt1"));
     if (r.nodata) return ri ? "" : t(r.by === "capacity" ? "ep.ord.spdNone" : "ep.ord.note.nodata_rtt");
     if (r.by === "rtt") return ri ? t("ep.ord.rw.queue", { n: ri }) : t("ep.ord.rw.rtt", { ms: K.fmtInt(tolMs(tr, r)) });
@@ -1869,14 +1883,16 @@
   // «≈ 25 %» (полоска — доля новых); Р2 и ниже — полоска приглушена. Ручной уровень — мс и полоска по отклику строк,
   // справочно (решение координатора 1); рядов нет — мс и пустая дорожка (bar: null). txt — число словами (не моно)
   function ordVal(rk, mode, id, c, r, bestMs) {
-    const r0 = rk.st === "ok" && mode !== "free" ? rk.r : null, ms = r && typeof r.rttMs === "number" ? t("ep.ms", { n: K.fmtInt(r.rttMs) }) : "—";
+    const r0 = rk.st === "ok" && mode !== "free" ? rk.r : null, http = r0 && r0.rtt_kind === "http";
+    const value = r && (http ? r.httpRankMs : r.rttMs);
+    const ms = Number.isFinite(value) ? t("ep.ms", { n: K.fmtInt(Math.round(value)) }) : "—";
     let x = null, ri = -1;
     if (r0) r0.rows.forEach((row, i) => row.forEach((y) => { if (y.id === id) { x = y; ri = i; } }));
     if (!x) return { bar: mode === "free" && r && r.rttMs > 0 && isFinite(bestMs) ? bestMs / r.rttMs : null, mute: false, num: ms };
     const pct = (v) => K.fmtInt(Math.round((v || 0) * 100)) + "%", by = r0.nodata ? "even" : r0.by;
     if (by === "rtt" || by === "x_norm") {
       const vs = r0.rows[0].map((y) => y.v).filter((v) => typeof v === "number" && v > 0), best = vs.length ? Math.min(...vs) : 0;
-      return { bar: typeof x.v === "number" && x.v > 0 && best ? best / x.v : null, mute: ri > 0, num: c.ms ? c.ms.text : ms, tip: c.ms ? c.ms.tip : null, usual: usualOf(r, x, by) };
+      return { bar: typeof x.v === "number" && x.v > 0 && best ? best / x.v : null, mute: ri > 0, num: c.ms ? c.ms.text : ms, tip: c.ms ? c.ms.tip : null, usual: http ? "" : usualOf(r, x, by) };
     }
     if (by === "least_conn") {
       const vs = r0.rows[0].map((y) => y.v).filter((v) => typeof v === "number" && v >= 0), best = vs.length ? Math.min(...vs) : 0;
@@ -1889,8 +1905,10 @@
       return { bar: x.share, mute: ri > 0, num: spdText(x.v, r) + " · " + pct(x.share), txt: true };
     }
     const share = (r0.rows[0].length > 1 ? "≈ " : "") + pct(x.share);
+    if (r0.by === "least_conn") return { bar: x.share, mute: false, num: share, tip: t("ep.ord.note.least_conn") };
+    if (http) return { bar: x.share, mute: false, num: ms + " · " + share, tip: t("ep.ord.httpT") };
     const tcp = r && (typeof r.tcpMs === "number" ? r.tcpMs : r.rttMs);
-    const udp = r && (r.kind === "awg" || r.wg);
+    const udp = r && (r.udpTransport || r.kind === "awg" || r.wg || r.proto === "hysteria2");
     const latency = typeof tcp === "number" ? t("ep.ms", { n: K.fmtInt(tcp) }) : udp ? "UDP" : "—";
     return { bar: x.share, mute: false, num: latency + " · " + share, tip: t(udp ? "ex.udpHint" : "ex.xt.latencyTip") };   // поровну, по соединениям, нет замеров
   }
@@ -1903,7 +1921,7 @@
   // «было: …» у строки, правленой до «Сохранить»: ручной уровень — ряд или место до правки; пришла из другого уровня —
   // его имя; во внутренней группе — шаг, где ключ стоял, а ход внутри шага с несколькими ключами (у него ряды Р1/Р2) —
   // как в обычной группе: ряд или место (Н-2 стенда 3.3.7.13). "" — строка на прежнем месте (автоуровень пересчитает сервер)
-  function wasOf(gid, ti, id, tag, mode, rk, ei) {
+  function wasOf(gid, ti, id, tag, mode, rk, ei, reserve) {
     const f = forms[gid], bts = f.base.tiers || [], tr = f.draft.tiers[ti], bi = bts.findIndex((x) => (x.exits || []).indexOf(id) >= 0);
     if (bi < 0) return "";
     if ((f.draft.role || "abroad") === "ru" && (bts[bi].id !== tr.id || bi !== ti)) return t("ep.ru.stepN", { n: bi + 1 });
@@ -1911,14 +1929,13 @@
     if (mode !== "free") return "";
     // ручная база — место до правки против места сейчас (у «не участвует» метки «—» нет: REV-order С-3)
     if (bts[bi].order === "manual") { const p = bts[bi].exits.indexOf(id); return p !== ei ? K.fmtInt(p + 1) : ""; }
-    const rs = (i) => (i <= 0 ? t("ep.ord.st.active") : i === 1 ? t("ep.ord.st.standby") : t("ep.ord.st.standbyN", { n: i }));
     let was = "";
-    if (rk.r) rk.r.rows.forEach((row, i) => { if (row.some((y) => y.id === id)) was = rs(i); });   // «не участвовал» — без «было»
+    if (rk.r) rk.r.rows.forEach((row, i) => { if (row.some((y) => y.id === id)) was = rankStatus(i, reserve); });   // «не участвовал» — без «было»
     return was && was !== tag ? was : "";
   }
   // ⓘ у «Отклика»: по какому числу выбирает сервер (медиана последних 10 замеров; к норме — отношение)
   function ordInfo(by) {
-    return infoPop(el("button", { type: "button", class: "gx-ib", "aria-label": t("ep.ord.msL") }, K.icon("circle-info", 14)), "", t(by === "rtt" ? "ep.ord.msT" : "ep.ord.xnT"), null, "gx-pop--l");
+    return infoPop(el("button", { type: "button", class: "gx-ib", "aria-label": t("ep.ord.msL") }, K.icon("circle-info", 14)), "", t(by === "http" ? "ep.ord.httpT" : by === "rtt" ? "ep.ord.msT" : "ep.ord.xnT"), null, "gx-pop--l");
   }
   // шапка колонок уровня (на узкой части не видна): у зарубежной — одна подпись над полоской и числом (доска r1,
   // вопрос 5); у внутренней группы — «Состояние», силы нет (выход выбирается по шагам)
@@ -1930,9 +1947,10 @@
     const byOf = (h) => (ru || h.mode === "free" ? "" : h.rk.st !== "ok" ? (h.tr && h.tr.method === "weights" ? "weights" : "") : h.rk.r.nodata && h.rk.r.by !== "capacity" ? "even" : h.rk.r.by);   // «По скорости» без замеров — «Скорость · доля» (доска r1)
     const keyOf = (by) => (by === "weights" ? "ep.ord.col.w" : by === "capacity" ? "ep.ord.col.cap" : by === "least_conn" ? "ep.ord.col.conns" : by === "even" || by === "per_connection" ? "ep.ord.col.share" : "ep.rtt");
     const hs = heads.some((h) => h.n) ? heads.filter((h) => h.n) : heads;   // уровень, где числа нет ни у одной строки (все сняты), подпись не решает
-    const bys = hs.map(byOf), keys = bys.map(keyOf).filter((k, i, a) => a.indexOf(k) === i);
+    const bys = hs.map((h) => !ru && h.mode !== "free" && h.rk.st === "ok" && h.rk.r.rtt_kind === "http" ? "http" : byOf(h));
+    const keys = bys.map((by) => by === "http" ? "ep.ord.http" : keyOf(by)).filter((k, i, a) => a.indexOf(k) === i);
     const num = keys.length === 1 ? keys[0] : "ep.ord.col.mix";
-    const by = bys.find((b) => b === "rtt" || b === "x_norm"), info = by ? ordInfo(by) : null;
+    const by = bys.find((b) => b === "http" || b === "rtt" || b === "x_norm"), info = by ? ordInfo(by) : null;
     // доска r1 (вопрос 5): у зарубежной — одна подпись над полоской и числом («Отклик», «Доля», «Скорость · доля»): полоска
     // показывает то же число, своего столбца «Сила» нет
     if (!ru) return el("div", { class: "ko-ch" }, el("span", { class: "ko-ch__o" }), el("span", { text: t("ep.ord.col.exit") }), el("span", { text: t("ep.ord.col.node") }),
@@ -2117,9 +2135,11 @@
     const canIn = (key, dir) => { const at = Kit.orderAt(model, key), to = at ? Kit.orderStep(model, at, dir) : null;
       return !!to && to.s === at.s && to.i !== undefined && Kit.orderMove(model, at, to, opts).ok; };
     const heads = [], secs = [];
+    const active = K.liveMark && K.liveMark("groups")?.[gid]?.active_tier;
     const where = (s) => (ru ? t("ep.ru.stepN", { n: s + 1 }) : tierLabel(g.tiers[s], s));
     g.tiers.forEach((tr, ti) => {
       const sec = model.sections[ti], mode = sec.mode, rk = rankOf(gid, tr);
+      const reserve = !ru && !!active && active !== tr.id;
       // способ выбора и вес — не поля набора (policy.PRESET_KEYS): их правка набор не меняет; «По порядку (вручную)» —
       // флаг уровня (способ остаётся), у «по соединениям» его нет: порядок там не действует
       const items = methodsOf(g, tr).map((m) => ({ v: m, l: t("ep.method." + m) }));
@@ -2147,11 +2167,13 @@
       // 3 в работе · равны: …», а не «4 выхода · равны» с неработающим среди «равных»
       const nOne = one ? r0.rows[0].length : 0;
       const oneWhy = one && (r0.nodata || (r0.by !== "even" && nOne > 1)) ? rowWhy(tr, r0, 0, gid, nOne) : "";
-      const nEx = K.tn(ru ? "ep.ru.keysN" : "ep.exitsN", tr.exits.length) + (oneWhy && nOne < tr.exits.length ? " · " + t("ep.ord.one.inUse", { n: K.fmtInt(nOne) }) : "");
+      const nEx = K.tn(ru ? "ep.ru.keysN" : "ep.exitsN", tr.exits.length) + (one && reserve ? " · " + t("ep.ord.st.standby") :
+        oneWhy && nOne < tr.exits.length ? " · " + t("ep.ord.one.inUse", { n: K.fmtInt(nOne) }) : "");
+      const metric = r0 && !r0.nodata && ["tcp", "http"].includes(r0.rtt_kind) ? " · " + r0.rtt_kind.toUpperCase() : "";
       const head = el("div", { class: "kk-eg-tier__h" + (mWas ? " is-dirty" : ""), "data-ord-head": tr.id },
         // имя и «N выходов» — своим блоком за ручкой: перенесённая вторая строка встаёт под имя, а не под ручку
         el("span", { class: "kk-eg-tier__tt" }, tgrip, el("span", { class: "kk-eg-tier__tn" }, el("b", { text: tr.name ? t("ep.tierHead", { n: ti + 1, name: tr.name }) : t("ep.tierN", { n: ti + 1 }) }),
-          el("span", { class: "gx-desc", "data-ord-one": oneWhy ? tr.id : null, text: oneWhy ? nEx + " · " + oneWhy : nEx }))),
+          el("span", { class: "gx-desc", "data-ord-one": oneWhy ? tr.id : null, text: nEx + metric + (oneWhy ? " · " + oneWhy : "") }))),
         // справа — ⓘ способа и поле (подписи «Способ выбора» в полосе нет: она — заголовком подсказки, у поля — имя для диктора)
         el("span", { class: "kk-eg-l kk-eg-tier__m" }, mWas ? el("span", { class: "ko-was", text: mWas }) : null, methodInfo(!ru)),
         el("span", { class: "kk-eg-tier__pw" }, meth), tmenu, ru ? null : sqHead(gid, tr, rk, mode));
@@ -2173,7 +2195,7 @@
       // «Р1» и причина приглушённо) с x имени уровня, строки ряда — вложенным списком с отступом и линией слева; так же —
       // «Сняты сторожем · N», «Ждут первой проверки · N», «Не участвуют · N». Строки вне групп — тем же отступом
       const labs = !(ru && tr.exits.length < 2);
-      const cells = sec.items.map((id, ei) => ordCell(rk, mode, id, ei));
+      const cells = sec.items.map((id, ei) => ordCell(rk, mode, id, ei, reserve));
       const ris = sec.items.map((id, ei) => { let ri = -1; if (labs && r0 && !one && !cells[ei].out) r0.rows.forEach((row, i) => { if (row.some((y) => y.id === id)) ri = i; }); return ri; });
       const rtts = sec.items.map((id) => { const r = rowOf(id); return r && typeof r.rttMs === "number" && r.rttMs > 0 ? r.rttMs : Infinity; });
       const bestMs = Math.min(...rtts.concat([Infinity]));
@@ -2197,9 +2219,8 @@
           // «По скорости» без замеров — рядом «Включить тест скорости», если тест группы выключен (макет П6 · 5, доска r1)
           const sp = (f.base.checks && f.base.checks.speed) || {};
           const toSp = why && !ri && r0 && r0.nodata && r0.by === "capacity" && !sp.enabled ? U.btn(t("ep.ord.spdOn"), "link", () => toSpeed(gid)) : null;
-          const rs = (i) => (i <= 0 ? t("ep.ord.st.active") : i === 1 ? t("ep.ord.st.standby") : t("ep.ord.st.standbyN", { n: i }));
-          const rst = (i) => t(i <= 0 ? "ep.ord.st.activeT" : "ep.ord.st.standbyT");
-          openGrp(el("div", { class: "ko-why" }, el("span", { class: "ko-rk" + (ri ? " ko-rk--2" : ""), title: rst(ri), text: rs(ri) }),
+          openGrp(el("div", { class: "ko-why" }, el("span", { class: "ko-rk" + (reserve || ri ? " ko-rk--2" : ""),
+            title: rankStatusTip(ri, reserve), text: rankStatus(ri, reserve) }),
             why ? el("span", { class: "ko-why__t", text: why }, toSp ? " " : null, toSp) : null));
         }
         if (ri < 0 && !ok) grp = null;                    // вне рядов и не «не участвует» — строкой самого уровня
@@ -2207,7 +2228,7 @@
         // метка у строки — место в ручном порядке; иначе скрыта (читается экранным диктором: ряд — в заголовке группы)
         const labOn = labs && mode === "free" && !!c.tag && c.tag !== "—";
         anyLab = anyLab || labOn;
-        const was = wasOf(gid, ti, id, c.tag, mode, rk, ei);
+        const was = wasOf(gid, ti, id, c.tag, mode, rk, ei, reserve);
         let v = ru ? null : ordVal(rk, mode, id, c, r, bestMs);
         // причина словами на месте полоски и числа (доска r1, ge-st): «не участвует» автоуровня и строки очереди
         let st = null;
@@ -2351,7 +2372,8 @@
         if (ti < 0) return;
         moveTo(gid, id, ti);
         focusIn(ff.card, '[data-ord-grip="' + CSS.escape(id) + '"]');
-      }, { md: true, dis: true });
+      }, { md: true });
+      go.disabled = true; // U.btn с dis:true не назначает обработчик нажатия.
       Array.from(list.children).forEach((b, i) => {
         btns.push(b);
         b.addEventListener("click", () => {
@@ -2716,7 +2738,13 @@
     const ls = holdS(r.when.hold, pNom(g, r, "when")), bs = r.back && !r.back.manual ? holdS(r.back.hold, pNom(g, r, "back")) : null;
     const leave = ls !== null ? t("ep.leaveIn", { d: durText(ls) }) : "";
     const back = r.back && r.back.manual ? t("ep.backManual") : bs !== null ? t("ep.backIn", { d: durText(bs) }) : "";
-    return [leave, back].filter(Boolean).join(", ");
+    const hasTcp = [r.when, r.back].some((s) => s && s.conds?.some((c) => c.metric === "rtt"));
+    const ids = Array.isArray(r.exits) ? r.exits : exitsOfG(g);
+    const udp = hasTcp && ids.some((id) => {
+      if (r.exits?.kind && kindOf(id) !== r.exits.kind) return false;
+      return rowOf(id)?.udpTransport;
+    });
+    return [[leave, back].filter(Boolean).join(", "), udp ? t("ep.tcpOnly") : ""].filter(Boolean).join(" · ");
   }
   // Ошибки формы условия — те же правила и в том же порядке, что у ядра (policy._validate_rule, _side_ok): {место:
   // текст}; есть ошибка — «Сохранить» неактивна. Место: when | when.<i> | when.hold | back | back.<i> | back.hold | exits.
@@ -3511,7 +3539,7 @@
   function build(root) {
     cardsBox = el("div", { class: "kk-eg-cards" });
     const top = K.blk(() => ({ st: K.R.policy.loaded ? (K.R.policy.missing ? "missing" : "ready") : K.R.policy.error ? "error" : "loading",
-      rev: pol() ? pol().rev : null, sig: pol() ? JSON.stringify(pol().policy) : "", ex: rows().map((r) => [r.id, r.name, r.pstate, r.group, r.tier, r.rttMs, r.rankLossPct, r.enabled]),
+      rev: pol() ? pol().rev : null, sig: pol() ? JSON.stringify(pol().policy) : "", ex: rows().map((r) => [r.id, r.name, r.pstate, r.group, r.tier, r.rttMs, r.httpRankMs, r.udpTransport, r.rankLossPct, r.enabled]),
       rk: ranksSig(), sq: sqSig(), sp: rows().map((r) => [r.id, r.speed, r.rulesOn, r.stateSince, r.devices, r.rttNorm]), k6: k6No() }), (v) => {
       if (v.st === "loading") return K.Tpl.state("loading", { rows: 3, card: true });
       if (v.st === "error") return K.Tpl.state("error", { text: K.R.policy.error ? K.R.policy.error.message : "", onRetry: () => K.loadAll(["policy"]) });
@@ -3884,7 +3912,7 @@
       kv(t("ep.group"), g ? groupLabel(g) + (ti >= 0 ? " · " + (isRu ? t("ep.ru.stepN", { n: ti + 1 }) : tierLabel(gi.tiers[ti], ti)) : "") : "—"),
       kv(t("ep.devices"), r.devices !== null ? K.fmtInt(r.devices) : "—"),
       isRu && gi ? kv(t("ep.ru.fNow"), ruNowText(gi, ruNow(gi))) : null,
-      kv(t("ex.xt.latency"), [r.tcpMs, r.httpMs].map((v) => typeof v === "number" ? K.fmtInt(v) : "—").join(" / ")),
+      kv(t("ex.xt.latency"), K.exLatency(r)),
       kv(t("ep.loss"), r.lossPct !== null ? K.fmtInt(r.lossPct) + "%" : "—"),
       kv(t("ep.country"), r.country ? r.country.code : "—")];
     const rev = readRev;

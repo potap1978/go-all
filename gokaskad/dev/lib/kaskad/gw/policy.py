@@ -1349,7 +1349,21 @@ def _validate_rule(out, doc, g, r, f, rids, gexits, pool):
     when = r.get("when")
     if not _side_ok(out, when, f + ".when", svc):
         return
+    # RTT rules use TCP even when the group ranks by HTTP. This also applies to push-only
+    # rules (no back side), thresholds relative to the norm and selectors limited to UDP exits.
+    from . import latency
+    ids = sel if isinstance(sel, list) else gexits
+    udp = any(isinstance(e, dict) and e.get("id") in ids and latency.udp_transport(e)
+              and (not isinstance(sel, dict) or sel.get("kind") == e.get("kind"))
+              for e in (pool if isinstance(pool, (list, tuple)) else ()))
     back = r.get("back")
+    # Built-in presets describe this in the editor. Saving another field must not raise a new warning.
+    if udp and r not in _preset_rules(g.get("preset"), g.get("role", "abroad")):
+        for key, side in (("when", when), ("back", back)):
+            if isinstance(side, dict) and isinstance(side.get("conds"), list) and any(
+                    isinstance(c, dict) and c.get("metric") == "rtt" for c in side["conds"]):
+                out.warn("ep.warn.rtt_mixed", f + "." + key + ".conds")
+                break
     if back is None:
         if then in ("degraded", "standby", "remove"):
             out.err("ep.err.back_missing", f + ".back")
@@ -1381,17 +1395,11 @@ def _validate_rule(out, doc, g, r, f, rids, gexits, pool):
     bs = hold_s((back or {}).get("hold"), p_nom(doc, g, r, pool, "back"))
     if ls is not None and bs is not None and bs < ls:
         out.err("ep.err.back_hold", f + ".back.hold", leave_min=round(ls / 60.0, 1), back_min=round(bs / 60.0, 1))
-    # warnings: an absolute rtt over exits of both kinds; «speed» while the speed test of the group is off
-    kinds = pool_kinds(pool)
-    ids = [e for e in (sel if isinstance(sel, list) else gexits)]
-    mixed = len(set(kinds.get(e) for e in ids if kinds.get(e))) > 1
     sp_on = bool((((g.get("checks") or {}).get("speed")) or {}).get("enabled"))
     for side in (when, back or {}):
         for c in side.get("conds") or []:
             if not isinstance(c, dict):
                 continue
-            if c.get("metric") == "rtt" and c.get("unit") == "ms" and mixed and not isinstance(sel, dict):
-                out.warn("ep.warn.rtt_mixed", f + ".when.conds")
             if c.get("metric") == "speed" and not sp_on:
                 out.warn("ep.warn.speed_off", f + ".when.conds")
 

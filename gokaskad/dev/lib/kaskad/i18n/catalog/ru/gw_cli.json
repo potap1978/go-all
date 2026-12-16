@@ -354,7 +354,7 @@
  "gw_cli.metric.country": "страна",
  "gw_cli.metric.jitter": "разброс отклика",
  "gw_cli.metric.loss": "потери",
- "gw_cli.metric.rtt": "отклик",
+ "gw_cli.metric.rtt": "задержка TCP",
  "gw_cli.metric.service": "сервис не открывается",
  "gw_cli.metric.speed": "скорость",
  "gw_cli.move.done": "Выход «{name}» перенесён в группу «{group}».",

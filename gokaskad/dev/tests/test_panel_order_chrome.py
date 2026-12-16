@@ -40,6 +40,9 @@ class ChromeOrderTest(unittest.TestCase):
     def test_no_page_errors(self):
         self.assertEqual(self.r["errors"], [])
 
+    def test_move_exit_to_another_tier_while_editing(self):
+        self.assertEqual(self.r["moveDraft"], dict(disabled=True, enabled=True, moved=True))
+
     def test_phone_rules_are_interactive(self):
         rules = self.r["rules390"]
         self.assertFalse(rules["invalid"] or rules["overflow"], rules)
@@ -67,7 +70,8 @@ class ChromeOrderTest(unittest.TestCase):
         t = self.r["rows"]
         self.assertEqual(t["rows"], SERVER_ORDER)
         self.assertEqual(t["tags"], ["в работе", "в работе", "в работе", "в запасе"])
-        self.assertEqual(t["ms"], ["11 мс", "12 мс", "12 мс", "95 мс"])
+        self.assertIn("HTTP", t["metric"])
+        self.assertEqual(t["ms"], ["91 мс", "92 мс", "92 мс", "175 мс"])
         self.assertEqual(t["grips"], ["on"] * 4)
         self.assertEqual(t["arrows"], 8)                                   # ↑ и ↓ у каждой строки (некуда — скрыта, место держит)
         # 13.11: ↑↓ — только внутри уровня: «Выше» у первой и «Ниже» у последней — некуда (в другой уровень — ручкой и «⋯»)
@@ -75,9 +79,9 @@ class ChromeOrderTest(unittest.TestCase):
         self.assertNotIn("Выше: Ключ 1", t["arrowsOn"])
         self.assertNotIn("Ниже: " + SERVER_ORDER[-1], t["arrowsOn"])
         self.assertEqual(t["method"], "best_rtt")
-        # Ш6 (макет П1): причина у каждого ряда, полоска — лучший / свой (11 / 11, 11 / 12, 11 / 12, 11 / 95)
+        # Полоска — отношение лучшего HTTP-отклика к отклику строки.
         self.assertEqual(t["why"], ["равны: до +30 мс от лучшего", "очередь: если Р1 выпадет"])
-        self.assertEqual(t["bars"], [100, 92, 92, 12])
+        self.assertEqual(t["bars"], [round(100 * 91 / ms) for ms in (91, 92, 92, 175)])
         self.assertEqual(t["note"], "")
         self.assertEqual(t["man"], "")
 
