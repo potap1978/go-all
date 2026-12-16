@@ -2036,7 +2036,7 @@ function setChip(el, v) { var c = 'kg-chip' + (v[0] === 'ok' ? ' kg-chip--ok' : 
     var b = bounds(), w = S.dom.stage.clientWidth, hh = S.dom.stage.clientHeight;
     if (!w || !hh || !isFinite(b.x1)) { applyView(); return; }
     if (w < NARROW && !all) { S.V = { k: PHONE_K, x: 12 - b.x1 * PHONE_K, y: 12 - b.y1 * PHONE_K }; applyView(); return; }   // телефон: начало схемы крупно, без пустоты сверху
-    S.V = fitView(b, w, hh, !!all, w < NARROW && all ? zmin() : zmin(), all ? null : activeBounds());
+    S.V = fitView(b, w, hh, !!all, zmin(b), all ? null : activeBounds());
     applyView();
   }
   function toWorld(cx, cy) { var r = S.dom.stage.getBoundingClientRect(), V = S.V; return { x: (cx - r.left - V.x) / V.k, y: (cy - r.top - V.y) / V.k }; }
@@ -2045,7 +2045,14 @@ function setChip(el, v) { var c = 'kg-chip' + (v[0] === 'ok' ? ' kg-chip--ok' : 
     var w = S.dom.stage.clientWidth, hh = S.dom.stage.clientHeight, off = S.dom.insp.hidden || w < NARROW ? 0 : 200;
     S.V.x = (w - off) / 2 - (p.x + nodeW(id) / 2) * S.V.k; S.V.y = hh / 2 - (p.y + nodeH(id) / 2) * S.V.k; applyView();
   }
-  function zmin() { return S.dom.root.clientWidth < NARROW ? 0.18 : 0.3; }
+  function zmin(b) {
+    // A tall column of exits can be much larger than the canvas even at 30%.
+    var stage = S.dom.stage, floor = S.dom.root.clientWidth < NARROW ? 0.18 : 0.3;
+    if (!stage.clientWidth || !stage.clientHeight || !S.view) return floor;
+    b = b || bounds();
+    return Math.min(floor, Math.max(1, stage.clientWidth - 56) / Math.max(1, b.x2 - b.x1),
+      Math.max(1, stage.clientHeight - 96) / Math.max(1, b.y2 - b.y1));
+  }
   function editable() { return S.mode === 'canvas' && S.dom.root.clientWidth >= NARROW && !S.busy; }
 
   /* ── Жесты: панорама, щипок, перетаскивание блоков, новые связи ─────── */

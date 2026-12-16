@@ -120,7 +120,47 @@ def _ifname_exclusion(key, quoted):
     return [_m({"meta": {"key": key}}, names[0] if len(names) == 1 else {"set": names}, "!=")]
 
 
+def _vpn_dns(g):
+    live, ip, ports, one, established, six, gate, rd, direct, action, reply, mark, mapping, dst, port = g
+    tcp = {"payload": {"protocol": "tcp", "field": "dport"}}
+    expr, sets = [], []
+
+    def ref(key, name):
+        if name:
+            expr.append(_m(key, "@" + name))
+            sets.append(name)
+
+    ref(_SADDR, live)
+    expr += [_m(_DADDR, ip), _m(tcp, {"set": list(map(int, ports.split(", ")))} if ports else int(one))]
+    if established:
+        expr.append(_m({"ct": {"key": "status"}}, "dnat", "in"))
+    ref(_SADDR, six)
+    ref(tcp, gate)
+    ref(_SADDR, rd)
+    if direct:
+        expr.append(_m(_MMARK, _hx(direct)))
+    if reply:
+        expr.append(_m({"ct": {"key": "proto-src", "dir": "reply"}}, {"set": list(map(int, reply.split(", ")))}, "!="))
+    if mark:
+        expr.append({"mangle": {"key": _CTMARK, "value": {"|": [_CTMARK, _hx(mark)]}}})
+    if "meta mark set 0x0" in action:
+        expr.append({"mangle": {"key": _MMARK, "value": 0}})
+    if mapping:
+        sets.append(mapping)
+        expr.append({"mangle": {"key": _MMARK, "value": {"map": {"key": _SADDR, "data": "@" + mapping}}}})
+    elif dst:
+        expr.append({"dnat": {"addr": dst, "port": _port(port)}})
+    else:
+        expr.append({action.split()[-1]: None})
+    return expr, sets
+
+
 _GW_RULES = [
+    (r"^(?:ip saddr @(gw_live) )?ip daddr %s tcp dport (?:\{ (\d+(?:, \d+)*) \}|(443|853)) "
+     r"(ct status dnat )?(?:ip saddr @(gw_aaaa) )?(?:tcp dport @(gw_dnsru) )?(?:ip saddr @(gw_rd) )?"
+     r"(?:meta mark %s )?((?:ct reply proto-src != \{ (\d+, \d+) \} )?drop|ct mark set ct mark %s %s return|"
+     r"(?:meta mark set 0x0 )?meta mark set ip saddr map @(gw_route|gw_rx)|meta mark set 0x0 (?:return|dnat to %s:(\d+)))$"
+     % (_IP, _HEX, _OR, _HEX, _IP), _vpn_dns),
     (r"^ct direction reply ct mark %s %s != %s meta mark set meta mark %s %s$" % (_AND, _HEX, _HEX, _OR, _HEX),
      lambda g: ([_m({"ct": {"key": "direction"}}, "reply"),
                  _m({"&": [_CTMARK, _hx(g[0])]}, _hx(g[1]), "!="),
@@ -189,7 +229,7 @@ _GW_RULES = [
                 [])),
     (r"^meta mark %s meta mark set %s$" % (_HEX, _HEX),
      lambda g: ([_m(_MMARK, _hx(g[0])), {"mangle": {"key": _MMARK, "value": _hx(g[1])}}], [])),
-    (r"^ip daddr %s tcp dport \{ ((?:\d+(?:, )?)+) \} meta skuid != 0 reject$" % _IP,
+    (r"^ip daddr %s tcp dport \{ (\d+(?:, \d+)*) \} meta skuid != 0 reject$" % _IP,
      lambda g: ([_m(_DADDR, g[0]),
                  _m({"payload": {"protocol": "tcp", "field": "dport"}}, {"set": [int(x) for x in g[1].split(", ")]}),
                  _m({"meta": {"key": "skuid"}}, 0, "!="), {"reject": None}], [])),
@@ -403,7 +443,7 @@ _GW_RULES = [
                     {"range": [_port(a), _port(b)]} if b else _port(a)
                     for a, b in re.findall(r"(\d+)(?:-(\d+))?", g[5])]}, "!=")] if g[5] else [])
                 + [{"accept": None}], [])),
-    (r"^ip daddr %s tcp dport \{ ((?:\d+(?:, )?)+) \} meta skuid != \{ 0, (\d+) \} reject$" % _IP,
+    (r"^ip daddr %s tcp dport \{ (\d+(?:, \d+)*) \} meta skuid != \{ 0, (\d+) \} reject$" % _IP,
      lambda g: ([_m(_DADDR, g[0]),
                  _m({"payload": {"protocol": "tcp", "field": "dport"}}, {"set": [_port(x) for x in g[1].split(", ")]}),
                  _m({"meta": {"key": "skuid"}}, {"set": [0, int(g[2])]}, "!="), {"reject": None}], [])),
@@ -735,6 +775,12 @@ def compile_rule(text):
         return ([{"match": {"op": "in", "left": {"ct": {"key": "status"}}, "right": "dnat"}},
                  {"match": {"op": "==", "left": left, "right": right}},
                  {"masquerade": None}], None, {})
+    # Optional :53 restriction before a shared DNS gate (with DoH/DoT).
+    gate = re.search(r"\b(tcp|udp|th) dport 53 \1 dport @gw_dnsru\b", text)
+    if gate:
+        expr, comment, refs = compile_rule(text[:gate.start()] + gate[1] + " dport @gw_dnsru" + text[gate.end():])
+        expr.insert(0, _m({"payload": {"protocol": gate[1], "field": "dport"}}, 53))
+        return expr, comment, refs
     for rx, fn in _GW_RULES:
         m = rx.match(text)
         if m:

@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from kaskad import secrets, state
 from kaskad.errors import CONFLICT, USAGE, KaskadError
@@ -320,6 +321,11 @@ class PriorityRulesDryRunAndDohApiTest(PanelCase):
         r_doh = self.call("PUT", "/api/rules/doh", {"block_public": True})
         self.assertEqual(r_doh.status, 200)
         self.assertTrue(r_doh.json()["doh"]["block_public"])
+        self.assertTrue(r_doh.json()["doh"]["vpn_only"])
+        self.assertFalse(r_doh.json()["doh"]["server_enabled"])
+        self.assertEqual(r_doh.json()["doh"]["ports"], [])
+        self.assertEqual(r_doh.json()["doh"]["doh_url"], "")
+        self.assertEqual(r_doh.json()["doh"]["dot_url"], "")
         self.assertTrue(r_doh.json()["doh"]["dns_filter"]["block_ads"])
 
         dr_doh = self.call("POST", "/api/rules/dry-run", {"target": "dns.google"}).json()
@@ -486,6 +492,58 @@ class PriorityRulesDryRunAndDohApiTest(PanelCase):
         r_missing_list = self.call("GET", "/api/rules/custom-lists/cl-deadbeef")
         self.assertEqual(r_missing_list.status, 404)
 
+    def test_rule_picker_uses_the_pool_and_rechecks_it_on_save(self):
+        from kaskad.gw import exits
+        from tests.fakes_gw import awg_line, install_parser, write_pool
+        install_parser()
+        first = awg_line(name="Amsterdam")
+        second = awg_line(2, name="Second", endpoint="198.51.100.32:51820")
+        write_pool([first, second, first])
+        eid, renamed = exits.pool_id(first), exits.pool_id(second)
+        st = state.load()
+        model.set_exit(st, "e-0123456789", name="Deleted")
+        model.set_exit(st, renamed, name="Vienna", enabled=False)
+        state.save(st)
+        url = "/api/rules/priority"
+        doc = self.call("GET", url).json()
+        options = {a["value"]: a["label"] for a in doc["available_actions"] if a["value"].startswith("exit:")}
+        self.assertEqual(set(options), {"exit:" + eid, "exit:" + renamed})
+        self.assertIn("Amsterdam", options["exit:" + eid])
+        self.assertIn("Vienna", options["exit:" + renamed])
+        self.assertNotIn("awg://", str(doc))
+        force = url + "/items/force"
+        self.assertEqual(self.call("PUT", force, {"action": "exit:" + renamed}).status, 200)
+        write_pool([])
+        before = state.load()
+        doc = self.call("GET", url).json()
+        self.assertFalse(any(a["value"].startswith("exit:") for a in doc["available_actions"]))
+        item = next(i for i in doc["items"] if i["id"] == "force")
+        self.assertEqual(item["action"], "exit:" + renamed)
+        self.assertNotIn("Vienna", item["action_label"])
+        self.assertIn(self.call("PUT", force, {"action": "exit:" + renamed}).status, (400, 422))
+        self.assertEqual(state.load(), before)
+        consent = self.call("PUT", force, {"enabled": False})
+        self.assertEqual(consent.status, 409)
+        self.assertEqual(consent.json()["data"]["need"], "rf_consent")
+        disable = {"enabled": False, "confirm_not_rf": True, "orgs": consent.json()["data"]["orgs"]}
+        self.assertEqual(self.call("PUT", force, disable).status, 200)
+        self.assertIn(self.call("PUT", force, {"enabled": True}).status, (400, 422))
+        self.assertEqual(self.call("PUT", force, {"action": "group:main"}).status, 200)
+
+    def test_force_deletion_accepts_only_the_full_confirmation(self):
+        url = "/api/rules/priority/items/force"
+        before = state.load()
+        request = self.call("DELETE", url, {})
+        self.assertEqual(request.status, 409)
+        orgs = request.json()["data"]["orgs"]
+        self.assertTrue(orgs)
+        partial = {"confirm_not_rf": True, "orgs": orgs[:-1]}
+        self.assertEqual(self.call("DELETE", url, partial).status, 409)
+        self.assertEqual(state.load(), before)
+        complete = {"confirm_not_rf": True, "orgs": orgs}
+        self.assertEqual(self.call("DELETE", url, complete).status, 200)
+        self.assertIn("force", priority.removed_builtins(state.load()))
+
     def test_who_filter_exit_action_order_alias_and_ver_conflict(self):
         # Add another user Bob + device BobLaptop + exit e-vienna + ugroup ug-aabbcc
         st = state.load()
@@ -503,13 +561,14 @@ class PriorityRulesDryRunAndDohApiTest(PanelCase):
         }).json()["item"]
 
         # Rule scoped ONLY to ugroup:ug-aabbcc (Alice), action exit:e-vienna
-        pr = self.call("POST", "/api/rules/priority/items", {
-            "name": "VIP Vienna",
-            "source": "custom:" + cl["id"],
-            "action": "exit:e-vienna",
-            "who": "ugroup:ug-aabbcc",
-            "enabled": True,
-        })
+        with mock.patch("kaskad.gw.exits.current", return_value=([{"id": "e-vienna"}], {})):
+            pr = self.call("POST", "/api/rules/priority/items", {
+                "name": "VIP Vienna",
+                "source": "custom:" + cl["id"],
+                "action": "exit:e-vienna",
+                "who": "ugroup:ug-aabbcc",
+                "enabled": True,
+            })
         self.assertEqual(pr.status, 200, pr.text)
         pr_id = pr.json()["item"]["id"]
 
@@ -730,6 +789,10 @@ const orderBeforeSave = await js("Array.from(document.querySelectorAll('#rulesLi
 await js(`document.getElementById('rulesSaveBtn').click(), true`);
 await until("document.getElementById('rulesDirtyBar').hidden");
 
+// No placeholder addresses or copy buttons when the private service is off.
+if (!await js("document.getElementById('rlVpnDnsSwitch').getAttribute('aria-checked') === 'false' && !document.querySelector('#rlDohCard .w2-copy-btn')")) {
+  throw new Error("Unexpected private DNS endpoint before activation");
+}
 // 3. Toggle DoH public blocker switch ON -> dry-run dns.google -> verify blocked
 await js(`document.getElementById('rlDohSwitch').click(), true`);
 await until("document.getElementById('rlDohSwitch').getAttribute('aria-checked') === 'true'");
@@ -772,7 +835,25 @@ const modalStyles = await js(`(() => {
 await js(`document.querySelector('.w2-rl-dlg .gx-iconbtn').click(), true`);
 await until("!document.querySelector('.w2-rl-dlg')");
 
-console.log(JSON.stringify({ errors, desk, tab, mob, adsDomainsText, orderBeforeSave, dryText, menuCheck, modalStyles }));
+// An orphaned FORCE target must never be offered or default silently to the first action.
+await js(`document.querySelector('[data-rule-id="force"] .w2-rule__mcell button').click(), true`);
+await until("!!document.querySelector('.w2-rl-menu button')");
+await js("document.querySelector('.w2-rl-menu button').click(), true");
+await until("!!document.querySelector('.w2-rl-dlg option[value=\"group:main\"]')");
+const picker = await js(`(() => {
+  const dlg = document.querySelector('.w2-rl-dlg');
+  const sel = dlg.querySelector('option[value="group:main"]').parentNode;
+  const before = sel.value;
+  const names = Array.from(sel.options).filter(o => o.value.startsWith("exit:")).map(o => o.text);
+  const save = dlg.querySelector('.w2-rl-dlg__acts button.ga-btn--primary');
+  save.click();
+  const blocked = !dlg.querySelector('.w2-dryrun__err').hidden && dlg.isConnected;
+  sel.value = "group:main";
+  save.click();
+  return { before, names, blocked };
+})()`);
+await until("!document.querySelector('.w2-rl-dlg')");
+console.log(JSON.stringify({ errors, desk, tab, mob, adsDomainsText, orderBeforeSave, dryText, menuCheck, modalStyles, picker }));
 process.exit(0);
 """
 
@@ -785,6 +866,15 @@ class RulesListsChromeUiTest(PanelCase):
             self.skipTest("node not installed")
         _commit_synthetic_store()
         ops.create_custom_list(None, name="Work & AI", kind="manual", entries="openai.com\nclaude.ai\n")
+        from tests.fakes_gw import awg_line, install_parser, write_pool
+        install_parser()
+        write_pool([awg_line(name="Amsterdam")])
+        st = state.load()
+        model.set_exit(st, "e-0123456789", name="Deleted")
+        items = priority.stored_priority_items(st)
+        next(i for i in items if i["id"] == "force")["action"] = "exit:e-0123456789"
+        st["gateway"][priority.PRIORITY_KEY] = {"items": items}
+        state.save(st)
 
         with tempfile.TemporaryDirectory() as tmp:
             script_path = os.path.join(tmp, "w2_2a_chrome_check.mjs")
@@ -848,12 +938,17 @@ class RulesListsChromeUiTest(PanelCase):
         self.assertGreater(res["menuCheck"]["left"], 100)
         self.assertGreater(res["menuCheck"]["w"], 150)
         self.assertEqual(res["modalStyles"], 0)
+        self.assertEqual(res["picker"]["before"], "")
+        self.assertTrue(res["picker"]["blocked"])
+        self.assertEqual(len(res["picker"]["names"]), 1)
+        self.assertIn("Amsterdam", res["picker"]["names"][0])
 
         # Verify persisted server state after Chrome interactions
         st_final = state.load()
         self.assertTrue(priority.public_doh_on(st_final))
         saved_ids = [x["id"] for x in priority.stored_priority_items(st_final)]
         self.assertEqual(saved_ids[:2], ["force", "ads"])
+        self.assertEqual(priority.stored_priority_items(st_final)[0]["action"], "group:main")
 
     def test_web_i18n_parity_zero_cyrillic_in_js_and_english_chrome_render(self):
         import re as _re
@@ -1081,13 +1176,13 @@ class Round1ReviewFixesTest(PanelCase):
         self.assertTrue(any(r.get("outboundTag") == "direct" and r.get("user") == ["alice"] for r in uchain))
 
         # Verify dry-run parity for an Xray-only exit without dedicated kernel mark (mapped to group fallback on L3)
-        from unittest import mock
         st_ex = state.load()
         st_ex["gateway"]["exits"] = {"e-xonly": {"name": "XrayOnly", "proto": "vless"}}
         state.save(st_ex)
         cl_xo = ops.create_custom_list(None, name="XOnlyDom", kind="manual", entries="xonly.example.org\n")["item"]["id"]
-        ops.add_priority_item(None, name="XOnly Rule", source_val="custom:" + cl_xo,
-                              action="exit:e-xonly", who="all", enabled=True, position=0)
+        with mock.patch("kaskad.gw.exits.current", return_value=([{"id": "e-xonly", "proto": "vless"}], {})):
+            ops.add_priority_item(None, name="XOnly Rule", source_val="custom:" + cl_xo,
+                                  action="exit:e-xonly", who="all", enabled=True, position=0)
         fake_dec["policy"] = {
             "mode": "groups",
             "groups": [

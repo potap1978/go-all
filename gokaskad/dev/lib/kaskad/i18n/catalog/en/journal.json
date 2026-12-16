@@ -23,6 +23,7 @@
  "journal.events.cleared": "The event list of the panel cleared ({n} hidden); the server’s events and the journal stay",
  "journal.panel.awg_export": "GW AWG export: from the panel (file downloaded to the browser)",
  "journal.panel.bot": "PANEL: bot connected in the panel (@{user}, {ip})",
+ "journal.panel.browser_setup": "PANEL: hosting browser setup · {stage} · {result}",
  "journal.panel.gh_removed": "PANEL: GitHub key removed in the panel ({ip})",
  "journal.panel.gh_saved": "PANEL: GitHub key saved in the panel ({ip})",
  "journal.panel.gh_saved_unchecked": "PANEL: GitHub key saved in the panel ({ip}) without a check: GitHub did not answer",

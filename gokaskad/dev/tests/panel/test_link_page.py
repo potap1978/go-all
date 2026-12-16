@@ -26,6 +26,7 @@ class LinkPageBrowserTest(PanelCase):
         if got.get("skip"):
             self.skipTest(got["skip"])
         self.assertEqual(got["errors"], [])                                    # no CSP refusal, no exception
+        self.assertTrue(got["disabledBeforeScript"])
         page = got["page"]
         self.assertEqual(page["address"], "/login")                            # the token left the address bar
         self.assertEqual((page["title"], page["button"]), ("Вход в панель goKaskad K-3", "Войти"))

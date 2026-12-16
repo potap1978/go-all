@@ -609,12 +609,12 @@
     S.err = null;
     render();
     try {
-      const [rDoc, pDoc, lDoc, dDoc] = await Promise.all([
+      const [rDoc, pDoc, lDoc] = await Promise.all([
         apiReq("GET", "/api/rules"),
         apiReq("GET", "/api/rules/priority"),
-        apiReq("GET", "/api/rules/custom-lists"),
-        apiReq("GET", "/api/rules/doh")
+        apiReq("GET", "/api/rules/custom-lists")
       ]);
+      const dDoc = rDoc.doh || await apiReq("GET", "/api/rules/doh");
       if (mySeq !== S.seq) return;
       S.rulesDoc = rDoc;
       syncServerOrder(pDoc);
@@ -1014,14 +1014,20 @@
       actOpts.push({ value: "all_ru_group", label: t("rl.actAllRu") });
     }
     if (isEdit && existingRule.action && !actOpts.some((a) => a.value === existingRule.action)) {
-      actOpts.unshift({ value: existingRule.action, label: existingRule.action_label || existingRule.action });
+      // Keep a missing target visible without offering it or silently picking the first route.
+      if (existingRule.action.startsWith("exit:")) {
+        actOpts.unshift({ value: "", label: t("rl.exitMissing"), missing: true });
+      } else {
+        actOpts.unshift({ value: existingRule.action, label: existingRule.action_label || existingRule.action });
+      }
     }
     const actSel = el("select", {
       class: "gx-input",
       disabled: isEdit && existingRule.builtin && existingRule.id !== "force"
     }, actOpts.map((o) => el("option", {
       value: o.value,
-      selected: isEdit ? o.value === existingRule.action : o.value === "group:main",
+      disabled: o.missing,
+      selected: o.missing || (isEdit ? o.value === existingRule.action : o.value === "group:main"),
       text: o.label
     })));
 
@@ -1122,6 +1128,7 @@
         let usedUrl = "";
 
         try {
+          if (!actSel.value) throw new Error(t("rl.exitMissing"));
           if (!isLockedBuiltin && srcType === "custom") {
             if (!customSel.value) {
               throw new Error(t("rl.ruleCustomEmpty"));
@@ -1323,6 +1330,13 @@
       maxlength: "64",
       placeholder: t("rl.fldListNamePh"),
       value: isEdit ? str(existing.name) : str(importedName || "")
+    });
+
+    const nameError = el("span", { class: "w2-dryrun__err", id: "rl-name-error", role: "alert", hidden: true });
+    nameIn.setAttribute("aria-describedby", nameError.id);
+    nameIn.addEventListener("input", () => {
+      nameIn.removeAttribute("aria-invalid");
+      nameError.hidden = true;
     });
 
     // Safe category presets: strictly zero RF-restricted domains & zero prohibited tokens
@@ -1697,26 +1711,39 @@
     renderOpencckChipsAndUrl();
     syncModeVisibility();
 
-    const errBox = el("div", { class: "w2-dryrun__err", hidden: true });
+    const errBox = el("div", { class: "w2-dryrun__err", role: "alert", hidden: true });
+    const showError = () => {
+      errBox.hidden = false;
+      errBox.scrollIntoView({ block: "center" });
+    };
     const saveBtn = el("button", {
       type: "button",
       class: "ga-btn ga-btn--primary w2-btn-36",
       onClick: async () => {
         errBox.hidden = true;
-        if (mode === "url" && urlSubMode === "opencck" && selectedSites.size === 0) {
+        const autoName = mode === "url" && urlSubMode === "opencck";
+        if (!autoName && !nameIn.value.trim()) {
+          nameError.textContent = t("rl.nameRequired");
+          nameError.hidden = false;
+          nameIn.setAttribute("aria-invalid", "true");
+          nameIn.focus();
+          nameIn.scrollIntoView({ block: "center" });
+          return;
+        }
+        if (autoName && selectedSites.size === 0) {
           errBox.textContent = t("rl.cckPickErr");
-          errBox.hidden = false;
+          showError();
           return;
         }
         if (mode === "file" && !pickedFileContent.trim()) {
           errBox.textContent = t("rl.fileEmptyErr");
-          errBox.hidden = false;
+          showError();
           return;
         }
 
         saveBtn.disabled = true;
         const isRemote = mode === "url";
-        const finalName = nameIn.value.trim() || (isRemote && urlSubMode === "opencck" ? t("rl.cckDefaultName") : "");
+        const finalName = nameIn.value.trim() || (autoName ? t("rl.cckDefaultName") : "");
         const payload = {
           name: finalName,
           kind: isRemote ? "remote" : "manual"
@@ -1770,7 +1797,7 @@
         } catch (err) {
           saveBtn.disabled = false;
           errBox.textContent = str(err && err.message);
-          errBox.hidden = false;
+          showError();
         }
       }
     }, t("rl.save"));
@@ -1831,7 +1858,7 @@
       isEdit ? t("rl.dlgListEdit", { name: existing.name }) : t("rl.dlgListNew"),
       [
         priorityCardsRow,
-        el("label", { class: "gx-field" }, el("span", { class: "gx-field__l", text: t("rl.fldListName") }), nameIn),
+        el("label", { class: "gx-field" }, el("span", { class: "gx-field__l", text: t("rl.fldListName") }), nameIn, nameError),
         remoteModeWrap,
         fileModeWrap,
         manualModeWrap,
@@ -1851,8 +1878,9 @@
 
   function openMobileDnsSetupModal() {
     const doh = S.dohDoc || {};
-    const host = str(doh.domain || "vpn.example.com");
-    const url = str(doh.doh_url || (host + "/dns-query"));
+    const ip = str(doh.bootstrap_ip || "—");
+    const host = str(doh.domain || "—");
+    const active = doh.vpn_only === true && (doh.doh_active || doh.dot_active);
     const closeBtn = el("button", {
       type: "button",
       class: "ga-btn ga-btn--primary w2-btn-36",
@@ -1861,8 +1889,10 @@
     openModal(
       t("rl.dlgSetupTitle"),
       [
-        el("p", { class: "gx-desc", text: t("rl.dlgSetupAndroid", { host }) }),
-        el("p", { class: "gx-desc", text: t("rl.dlgSetupIos", { url }) })
+        el("p", { class: "gx-desc", text: t("rl.dlgSetupVpn", { ip }) }),
+        el("p", { class: "gx-desc", text: active
+          ? t("rl.dlgSetupTls", { host, ip }) : t("rl.dlgSetupOff") }),
+        el("p", { class: "gx-desc", text: t("rl.dlgSetupGlobal") })
       ],
       [],
       [closeBtn],
@@ -2795,58 +2825,69 @@
   function buildDohCard() {
     const doh = S.dohDoc || {};
     const guardOn = Boolean(doh.block_public);
-    const dohUrl = str(doh.doh_url || "vpn.example.com/dns-query");
-    const dohDisplay = str(doh.doh_display || "vpn.example.com/dns-query");
-    const dotUrl = str(doh.dot_url || "vpn.example.com:853");
-    const dotDisplay = str(doh.dot_display || "vpn.example.com:853");
+    const supported = doh.vpn_only === true;
+    const enabled = supported && doh.server_enabled === true;
+    const locked = !supported || (!enabled && Boolean(doh.server_error));
+    const reason = { gateway: "rl.vpnDnsGateway", certificate: "rl.vpnDnsCert",
+      unavailable: "rl.vpnDnsError" }[doh.server_error];
+    const hint = !supported ? t("rl.vpnDnsUpdate") : reason ? t(reason) : t("rl.dohFoot");
     const df = isObj(doh.dns_filter) ? doh.dns_filter : {};
-    const adsOn = df.block_ads !== false;
+    const adsOn = df.block_ads === true;
     const blockedCount = fmtInt(df.blocked_domains_count || 0);
 
-    const dohSw = el("button", {
-      type: "button",
-      role: "switch",
-      id: "rlDohSwitch",
-      "aria-checked": String(guardOn),
-      "aria-label": t("rl.dohSwAria"),
-      class: "gx-track" + (guardOn ? " is-on" : ""),
-      onClick: async () => {
-        const want = !guardOn;
-        dohSw.disabled = true;
-        try {
-          const res = await apiReq("PUT", "/api/rules/doh", { block_public: want });
-          if (res && res.doh) S.dohDoc = res.doh;
-          else if (res && res.block_public !== undefined) S.dohDoc = res;
-          if (res && res.status) S.rulesDoc = res.status;
-          notify(want ? t("rl.dohToggledOn") : t("rl.dohToggledOff"), "success");
-          render();
-          runDryRunQuiet();
-        } catch (err) {
-          dohSw.disabled = false;
-          notify(str(err && err.message), "danger");
+    const change = async (vpn, want) => {
+      dohSw.disabled = vpnSw.disabled = true;
+      try {
+        const res = await apiReq("PUT", "/api/rules/doh", vpn ? { server_enabled: want } : { block_public: want });
+        if (res && res.doh) S.dohDoc = res.doh;
+        else if (res && res.block_public !== undefined) S.dohDoc = res;
+        if (res && res.status) S.rulesDoc = res.status;
+        if (vpn && want && !(S.dohDoc && S.dohDoc.doh_active && S.dohDoc.dot_active)) {
+          notify(t("rl.vpnDnsError"), "danger");
+        } else {
+          const key = vpn ? (want ? "rl.vpnDnsOn" : "rl.vpnDnsOff")
+            : (want ? "rl.dohToggledOn" : "rl.dohToggledOff");
+          notify(t(key), "success");
         }
+        render();
+        runDryRunQuiet();
+      } catch (err) {
+        dohSw.disabled = false;
+        vpnSw.disabled = locked;
+        notify(str(err && err.message), "danger");
       }
+    };
+    const dohSw = el("button", {
+      type: "button", role: "switch", id: "rlDohSwitch",
+      "aria-checked": String(guardOn), "aria-label": t("rl.dohSwAria"),
+      class: "gx-track" + (guardOn ? " is-on" : ""),
+      onClick: () => change(false, !guardOn)
     });
+    const vpnSw = el("button", {
+      type: "button", role: "switch", id: "rlVpnDnsSwitch", disabled: locked,
+      "aria-checked": String(enabled), "aria-label": t("rl.vpnDns"), title: hint,
+      class: "gx-track" + (enabled ? " is-on" : ""),
+      onClick: () => change(true, !enabled)
+    });
+    function endpoint(proto, label, copyKey) {
+      const url = str(doh[proto + "_url"] || "");
+      const up = enabled && doh[proto + "_active"] === true && Boolean(url);
+      const copy = up && el("button", {
+        type: "button", class: "w2-copy-btn", "aria-label": t(copyKey), title: t(copyKey),
+        onClick: () => copyEndpoint(copy, url)
+      }, svgIcon("copy", 13));
+      return el("div", { class: "gx-kv__row" },
+        el("div", { class: "gx-kv__k", text: t(label) }),
+        el("div", { class: "gx-kv__v gx-kv__v--mono" },
+          el("div", { class: "w2-mono-row" },
+            el("span", { class: "w2-mono-line", title: up ? url : hint,
+              text: up ? str(doh[proto + "_display"] || url) : "—" }), copy)),
+        el("div", { class: "gx-kv__end" },
+          el("span", { class: "gx-chip " + (up ? "gx-chip--success" : "gx-chip--tag") + " w2-badge-96",
+            "data-col-badge": "03-doh", text: t(up ? "rl.stActive" : "rl.vpnDnsNoAnswer") })));
+    }
 
-    const copyDohBtn = el("button", {
-      type: "button",
-      class: "w2-copy-btn",
-      "aria-label": t("rl.copyDoh"),
-      title: t("rl.copyDoh"),
-      onClick: () => copyEndpoint(copyDohBtn, dohUrl)
-    }, svgIcon("copy", 13));
-
-    const copyDotBtn = el("button", {
-      type: "button",
-      class: "w2-copy-btn",
-      "aria-label": t("rl.copyDot"),
-      title: t("rl.copyDot"),
-      onClick: () => copyEndpoint(copyDotBtn, dotUrl)
-    }, svgIcon("copy", 13));
-
-    const filterSubText = !adsOn
-      ? t("rl.dnsFilterOff")
-      : (guardOn ? t("rl.dnsFilterSubOn", { n: blockedCount }) : t("rl.dnsFilterSubOff", { n: blockedCount }));
+    const filterSubText = adsOn ? t("rl.dnsFilterSubOn", { n: blockedCount }) : t("rl.dnsFilterOff");
 
     return el("div", { class: "gx-card w2-card-compact", "data-pair": "b-r", id: "rlDohCard" },
       el("div", { class: "gx-card__head w2-nowrap-head w2-head-eq" },
@@ -2861,33 +2902,12 @@
       ),
       el("div", { class: "gx-kv w2-kv-doh" },
         el("div", { class: "gx-kv__row" },
-          el("div", { class: "gx-kv__k", text: t("fmt.rlDoh") }),
-          el("div", { class: "gx-kv__v gx-kv__v--mono gx-kv__v--main" },
-            el("div", { class: "w2-mono-row" },
-              el("span", { class: "w2-mono-line", title: dohUrl, text: dohDisplay }),
-              copyDohBtn
-            )
-          ),
-          el("div", { class: "gx-kv__end" },
-            el("span", { class: "gx-chip gx-chip--success w2-badge-96", "data-col-badge": "03-doh", text: t("rl.stActive") })
-          )
+          el("div", { class: "gx-kv__k", text: t("rl.vpnDns") }),
+          el("div", { class: "gx-kv__v gx-kv__v--mono", text: str(doh.bootstrap_ip || "—") }),
+          el("div", { class: "gx-kv__end" }, vpnSw)
         ),
-        el("div", { class: "gx-kv__row" },
-          el("div", { class: "gx-kv__k", text: t("fmt.rlDot") }),
-          el("div", { class: "gx-kv__v gx-kv__v--mono" },
-            el("div", { class: "w2-mono-row" },
-              el("span", { class: "w2-mono-line", title: dotUrl, text: dotDisplay }),
-              copyDotBtn
-            )
-          ),
-          el("div", { class: "gx-kv__end" },
-            el("span", {
-              class: "gx-chip " + (guardOn ? "gx-chip--accent" : "gx-chip--success") + " w2-badge-96",
-              "data-col-badge": "03-doh",
-              text: guardOn ? t("rl.stGuardOn") : t("fmt.rlTls")
-            })
-          )
-        ),
+        enabled && endpoint("doh", "fmt.rlDoh", "rl.copyDoh"),
+        enabled && endpoint("dot", "fmt.rlDot", "rl.copyDot"),
         el("div", { class: "gx-kv__row" },
           el("div", { class: "gx-kv__k", text: t("rl.dnsFilterK") }),
           el("div", { class: "gx-kv__v" },
@@ -2897,7 +2917,7 @@
             )
           ),
           el("div", { class: "gx-kv__end" },
-            el("span", { class: "gx-chip gx-chip--tag w2-badge-96", "data-col-badge": "03-doh", text: t("rl.stNoLogs") })
+            el("span", { class: "gx-chip gx-chip--tag w2-badge-96", "data-col-badge": "03-doh", text: t(adsOn ? "rl.stActive" : "rl.vpnDnsDisabled") })
           )
         )
       ),
@@ -2908,7 +2928,7 @@
           id: "rlMobileDnsBtn",
           onClick: () => openMobileDnsSetupModal()
         }, t("rl.mobileSetup")),
-        el("span", { class: "gx-small w2-foot-note", text: t("rl.dohFoot") })
+        el("span", { class: "gx-small w2-foot-note", title: hint, text: hint })
       )
     );
   }

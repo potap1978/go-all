@@ -815,6 +815,9 @@ def _port_conflicts(st, runner, kind, proto, port):
             key = "gw_ops.port.by_inbound" if other in on else "gw_ops.port.by_inbound_off"
             out.append({"kind": "gateway", "detail": tr(key, title=ad.title or other)})
     svc = _service_word(kind, port) or _tt_word(st, kind, port)
+    from . import vpn_dns
+    if proto == "tcp" and vpn_dns.wanted(st) and port in vpn_dns.hidden_ports():
+        svc = tr("rules.doh.service")
     if svc:
         out.append({"kind": "service", "detail": tr("gw_ops.port.by_service", what=svc)})
     # a Kaskad service holding the port shows in ``ss`` too (the panel, python3): said once, by its name
@@ -1060,6 +1063,9 @@ def _busy_many(st, runner, kind, protos, ports):
     ours.update((f.get("proto"), f.get("port")) for f in st.get("forwards") or [])
     panel = _panel_ports()
     busy = set(p for p in ports if _service_word(kind, p, panel) or _tt_word(st, kind, p, reserve=True))
+    from . import vpn_dns
+    if "tcp" in protos and vpn_dns.wanted(st):
+        busy.update(set(ports).intersection(vpn_dns.hidden_ports()))
     for pr in protos:
         busy.update(p for p in ports if (pr, p) in ours)
         busy.update(p for p, found in conflicts.check_many(pr, ports, runner, st=st).items()

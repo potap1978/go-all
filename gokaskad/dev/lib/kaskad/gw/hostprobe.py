@@ -194,8 +194,11 @@ def _softnet(text):
     rows = 0
     for line in (text or "").splitlines():
         f = line.split()
-        if len(f) < 3:
+        if not f:
             continue
+        if len(f) < 3:
+            # A partial CPU sum would spike on the next complete read.
+            return None
         try:
             dropped += int(f[1], 16)
             squeezed += int(f[2], 16)

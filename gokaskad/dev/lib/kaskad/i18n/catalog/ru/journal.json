@@ -23,6 +23,7 @@
  "journal.events.cleared": "Список событий панели очищен (скрыто: {n}); события сервера и журнал на месте",
  "journal.panel.awg_export": "GW AWG export: из панели (файл скачан в браузер)",
  "journal.panel.bot": "PANEL: бот подключён в панели (@{user}, {ip})",
+ "journal.panel.browser_setup": "PANEL: подготовка браузера хостинга · {stage} · {result}",
  "journal.panel.gh_removed": "PANEL: ключ GitHub удалён в панели ({ip})",
  "journal.panel.gh_saved": "PANEL: ключ GitHub сохранён в панели ({ip})",
  "journal.panel.gh_saved_unchecked": "PANEL: ключ GitHub сохранён в панели ({ip}) без проверки: GitHub не ответил",

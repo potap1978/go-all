@@ -6,9 +6,12 @@
   const api = API.exitProviders;
   const sites = { adminvps: ["AdminVPS", "my.adminvps.ru"], cloudvps: ["Cloud VPS", "client.cloudvps.by"], aeza: ["Aeza", "my.aeza.net"] };
   const privateMode = () => !!(window.KaskadStream && window.KaskadStream.on);
-  const reason = (code) => ({ low_memory: "pb.memory", blocked: "pb.blocked", busy: "pb.busy", expired: "pb.expired",
+  const reason = (code) => ({ low_memory: "pb.memory", blocked: "pb.blocked", busy: "pb.busy",
+    browser_missing: "pb.prepareInfo", browser_profile: "pb.profile", browser_start: "pb.startError",
+    setup_failed: "pb.setupFailed", setup_space: "pb.space", setup_platform: "pb.platform", setup_busy: "pb.aptBusy",
+    net: "pb.network", expired: "pb.expired",
     timeout: "pb.expired", stale: "pb.expired", layout_changed: "pb.changed" })[code] || "pb.error";
-  function open(provider, account, refresh, opts = {}) {
+  function open(provider, account, refresh, opts = {}, autoPrepare = true) {
     if (!Object.prototype.hasOwnProperty.call(sites, provider) || privateMode()) return;
     const [name, domain] = sites[provider];
     const mobile = K.isPhone() || window.innerWidth < 620;
@@ -181,10 +184,29 @@
     const next = U.btn(t("pb.tab"), "tertiary", () => { input.focus({ preventScroll: true }); push(["key", "Tab"]); }, { md: true });
     next.disabled = true;
     dialog.setFoot([el("span", { class: "gx-hint pv-help", text: t(opts.mode === "wizard" ? "pb.help" : "pt.help") }), next, cancel]);
+    async function prepare(start) {
+      if (closed || !dialog.box.isConnected || privateMode()) return;
+      ui.describe(t("pb.preparing"), false);
+      dialog.setFoot([cancel]);
+      let result;
+      try { result = await api.browser({ op: start ? "prepare" : "prepare_status" }); }
+      catch (e) { result = { code: "net" }; }
+      if (closed || !dialog.box.isConnected || privateMode()) return;
+      if (result.code === "preparing") { timer = setTimeout(() => prepare(false), 2500); return; }
+      if (result.code !== "prepared") { fail(result.code); return; }
+      leave();
+      // Preserve the requested profile, wizard and tabs. Never loop if the
+      // browser went missing again after setup reported success.
+      open(provider, account, refresh, opts, false);
+    }
     function fail(code) {
       stop();
       ui.reset();
       ui.describe(t(reason(code)), true);
+      if (["browser_missing", "setup_failed", "setup_space", "setup_busy"].includes(code)) {
+        dialog.setFoot([cancel, U.btn(t("pb.prepare"), "primary", () => prepare(true), { md: true })]);
+        return;
+      }
       dialog.setFoot([cancel, U.btn(t("pb.retry"), "primary", () => { leave(); open(provider, account, refresh, opts); }, { md: true })]);
     }
     function schedule(delay) {
@@ -219,6 +241,9 @@
         if (opts.mode !== "wizard") toast(t("pb.signed", { name }), "", "success");
         if (typeof refresh === "function") refresh();
         return;
+      }
+      if (body.op === "open" && !handle && result.code === "browser_missing" && autoPrepare) {
+        return prepare(true);
       }
       if (!result.ok || !handle) { fail(result.code); return; }
       if (result.tabs) renderTabs(result);

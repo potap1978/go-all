@@ -268,8 +268,57 @@ class DeltaTest(unittest.TestCase):
         self.assertIsNone(s["softnet"])
         s = H.derive(self.raw(None, softnet={"dropped": 100, "squeezed": 50}),
                      self.raw(None, mono=20.0, softnet={"dropped": 110, "squeezed": 60}))
-        self.assertEqual(s["softnet_n"], 20)
-        self.assertEqual(s["softnet"], 2.0)
+        self.assertEqual(s["softnet_n"], 10)
+        self.assertEqual(s["softnet_squeezed_n"], 10)
+        self.assertEqual(s["softnet"], 1.0)
+        s = H.derive(self.raw(None, softnet={"dropped": 100, "squeezed": 50}),
+                     self.raw(None, mono=20.0, softnet={"dropped": 250, "squeezed": 2}))
+        self.assertIsNone(s["softnet_squeezed_n"])
+        self.assertEqual(s["softnet"], 15.0)
+
+    def test_malformed_softnet_sample_is_a_gap(self):
+        good = {"dropped": 20, "squeezed": 1}
+        for prev, curr in ((good, "invalid"), ([1], good)):
+            s = H.derive(self.raw(None, softnet=prev), self.raw(None, mono=20.0, softnet=curr))
+            for key in ("softnet", "softnet_n", "softnet_squeezed_n"):
+                self.assertIsNone(s[key])
+
+    def test_softnet_only_real_drops_can_raise_or_hold_a_warning(self):
+        def rounds(node, dropped):
+            point = H.derive(self.raw(None, softnet={"dropped": 0, "squeezed": 0}),
+                             self.raw(None, mono=20.0, softnet={"dropped": dropped, "squeezed": 500}))
+            node.run(7, softnet=point["softnet"])
+
+        for policy, enabled, expected in (("warn", True, True), ("crit", True, False), ("warn", False, False)):
+            node = Node(host_level=policy, push={"host_net": enabled})
+            rounds(node, 100)
+            self.assertEqual(node.level("softnet"), "ok")
+            self.assertEqual(node.evs("softnet"), [])
+            rounds(node, 150)
+            ev, = node.evs("softnet")
+            self.assertIs(ev["args"]["push"], expected)
+            # First crossing has five points at 10 and one at 15 packets/s.
+            self.assertIn("10,8", H.event_text(ev, "ru"))
+            self.assertEqual(node.rs("softnet")["value"], 15)
+            self.assertIn("отбрасывает", H.event_text(ev, "ru"))
+            self.assertIn("drops", H.event_text(ev, "en"))
+            node.st = H.from_disk(H.to_disk(node.st), node.mono, node.now)
+            rounds(node, 70)
+            self.assertEqual(node.level("softnet"), "warn")
+            self.assertEqual(len(node.evs("softnet")), 1)
+            rounds(node, 0)
+            self.assertEqual(H._shown(node.rs("softnet")), "ok")
+
+    def test_upgrade_does_not_replay_a_mixed_softnet_alert(self):
+        node = Node(host_level="warn")
+        old = {"rules": {"softnet": {"said": "warn", "pushed": "warn", "value": 25,
+                                     "find": H.msg("gw_host.find.softnet.warn", n=25)}}}
+        node.st = H.from_disk(old, node.mono, node.now)
+        node.tick()
+        self.assertIsNone(H._shown(node.rs("softnet")))
+        node.run(7, softnet=7)
+        self.assertEqual(node.level("softnet"), "ok")
+        self.assertEqual(node.evs("softnet"), [])
 
     def test_the_interfaces_of_the_default_route_summed(self):
         def nd(rx, extra=True):

@@ -7309,8 +7309,8 @@
     }
    },
    "description": {
-    "ru": "Независимая фильтрация публичных DoH/DoT и DNS шлюза (Q24)",
-    "en": "Independent public DoH/DoT blocker and gateway DNS toggles (Q24)"
+    "ru": "block_public блокирует сторонние резолверы. server_enabled включает DoH и DoT только внутри VPN и при необходимости устанавливает dnsdist. Нужны сертификат К3 и bootstrap_ip в клиенте.",
+    "en": "block_public blocks external resolvers. server_enabled enables VPN-only DoH and DoT and installs dnsdist if needed. Requires a K3 certificate and client bootstrap_ip."
    }
   },
   "site_decoy_guard": {

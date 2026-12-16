@@ -78,7 +78,7 @@ _PAGE = (
     '      <p class="gx-p">{text}</p>\n'
     '      <input type="hidden" name="t" value="{token}">\n'
     '{duration}'
-    '      <button type="submit" class="ga-btn ga-btn--primary ga-btn--full">{go}</button>\n'
+    '      <button type="submit" disabled class="ga-btn ga-btn--primary ga-btn--full">{go}</button>\n'
     '      <p class="gx-hint gx-hint--bad" id="kk-link-err" role="alert" hidden>{failed}</p>\n'
     '      <noscript><p class="gx-hint gx-hint--bad">{noscript}</p></noscript>\n'
     '    </form>\n'

@@ -262,7 +262,7 @@
   var db;
   function freshDb() {
     var d = {
-      gen: 1, seq: 100, version: "3.4.3",
+      gen: 1, seq: 100, version: "3.4.6",
       gw: { enabled: !EMPTY && !GW_OFF && !LEGACY, host: EMPTY || Q.get("host") === "none" ? "" : SRV, host_auto: true, net: { base: "10.77.0.0/16", dns: "10.77.0.1" }, route: { via: "pool", fail: "direct" } },   // как на сервере владельца O: пул, при отказе — напрямую
       inbounds: {}, users: [], devices: [], forwards: [], exits: [], events: [], subs: [], subNext: 1, snapshot: false,
       // как kaskad.rules.ops.status(): devices, users, ru_direct, default_applied досчитывает GET /api/rules
@@ -5221,7 +5221,7 @@
       doh: {
         enabled: true,
         block_public: true,
-        server_enabled: true
+        server_enabled: false
       },
       limitsByUid: {},
       deviceQuotas: {},
@@ -5647,24 +5647,29 @@
     }
     if (path === "/api/rules/doh") {
       if (method === "PUT") {
-        if (body.enabled !== undefined) w2.doh.enabled = !!body.enabled;
+        if (body.enabled !== undefined) w2.doh.block_public = !!body.enabled;
         if (body.block_public !== undefined) w2.doh.block_public = !!body.block_public;
+        if (body.server_enabled !== undefined) w2.doh.server_enabled = !!body.server_enabled;
       }
       var sDom = (siteDb() && siteDb().domain) || "";
-      var dispDom = sDom || "example.org";
+      var activeDns = !!sDom && w2.doh.server_enabled;
       return {
         ok: true,
-        enabled: w2.doh.enabled,
+        enabled: w2.doh.block_public,
         block_public: w2.doh.block_public,
         server_enabled: w2.doh.server_enabled,
         has_domain: !!sDom,
-        domain: dispDom,
-        doh_url: "https://" + dispDom + "/dns-query",
-        doh_display: dispDom + "/dns-query",
-        dot_url: "tls://" + dispDom + ":853",
-        dot_display: dispDom + ":853",
-        tls_version: "TLS 1.3",
-        ports: [443, 853],
+        domain: sDom,
+        vpn_only: true,
+        bootstrap_ip: "10.77.0.1",
+        server_error: sDom ? "" : "certificate",
+        doh_active: activeDns,
+        dot_active: activeDns,
+        doh_url: activeDns ? "https://" + sDom + "/dns-query" : "",
+        doh_display: activeDns ? sDom + "/dns-query" : "",
+        dot_url: activeDns ? "tls://" + sDom + ":853" : "",
+        dot_display: activeDns ? sDom + ":853" : "",
+        ports: activeDns ? [443, 853] : [],
         dns_filter: { block_ads: true, code: "BLOCK_ADS", excluded: ["rutracker.org"], blocked_domains_count: 42810, logs: false },
         public_resolvers: {
           ipv4_count: 24,

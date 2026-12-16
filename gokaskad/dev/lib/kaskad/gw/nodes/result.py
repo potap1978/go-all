@@ -246,6 +246,23 @@ def kept(r, images=None):
     return out
 
 
+def pro_link_matches(leg, domain):
+    """Check the public VLESS link, not the internal inbound behind a reverse proxy."""
+    try:
+        link = urllib.parse.urlsplit(leg["key"])
+        args = urllib.parse.parse_qs(link.query, keep_blank_values=True)
+        host = link.hostname
+        if host != domain and ipaddress.ip_address(host) != ipaddress.ip_address(leg["host"]):
+            return False
+        return (link.scheme == "vless" and leg["transport"] == "tcp" and link.port == leg["port"] == 443
+                and args.get("security") == ["tls"] and args.get("sni", [host]) == [domain]
+                and args.get("type", ["tcp"]) in (["tcp"], ["raw"])
+                and all(v.lower() in ("0", "false") for k, vals in args.items()
+                        if k.lower() in ("allowinsecure", "insecure") for v in vals))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def match(res, key):
     """The products and exits of an «ok» result against the key (К11 «Сквозная сверка стыков»). -> None | reason."""
     if res["status"] != "ok":
@@ -265,6 +282,10 @@ def match(res, key):
                 return "host"
             if e["kind"] != ("awg" if want["id"] == "goamnezia" else "vless"):
                 return "kind"
+            if want["id"] == "govless" and want["mode"] == "pro" and (
+                    got["mode"] != "pro" or got["domain"] != want["domain"]
+                    or not pro_link_matches(e, want["domain"])):
+                return "vless_tls"
     return None
 
 

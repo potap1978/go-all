@@ -95,6 +95,7 @@
  "cli.update.check_failed": "The update check failed: check the network and GitHub key (gokaskad → 8 → 6) and try again.",
  "cli.update.check_no_answer": "The update check gave no answer (code {rc}): check the server’s internet connection and try again later.",
  "cli.update.failed": "The update failed (code {rc}): check the log (/var/log/kaskad.log) and try again later.",
+ "cli.update.network": "Download interrupted. Check connectivity to raw.githubusercontent.com and try again later.",
  "cli.update.fetch": "Couldn’t download install.sh of the {branch} branch: no network, or a GitHub key is needed (SSH menu gokaskad → 8 → 6). Nothing was changed.",
  "cli.update.files.rewritten": "Monitor files rewritten checked: {files}.",
  "cli.update.files.dropped": "Removed files that are not monitors: {files} (details in the log).",

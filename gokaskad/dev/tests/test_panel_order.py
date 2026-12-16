@@ -280,8 +280,8 @@ console.log(JSON.stringify({
         self.assertEqual(out["cap"], [55, False, 'ep.ord.spdD{"d":"420"} · 55%'])      # отдача не мерилась — только ↓
         self.assertEqual(out["capUp"], [55, False, 'ep.ord.spd{"d":"420","u":"140"} · 55%'])
         self.assertEqual(out["capWait"][2], "ep.ord.spdWait · ≈ 30%")
-        self.assertEqual(out["even"], [25, False, "≈ 25%"])
-        self.assertEqual(out["nod"], [50, False, "≈ 50%"])
+        self.assertEqual(out["even"], [25, False, 'ep.ms{"n":"97"} · ≈ 25%'])
+        self.assertEqual(out["nod"], [50, False, 'ep.ms{"n":"10"} · ≈ 50%'])
         self.assertEqual(out["free"], [10, False, 'ep.ms{"n":"97"}'])                  # ручной: справочно по отклику (10 / 97)
         self.assertEqual(out["none"], [None, False, 'ep.ms{"n":"97"}'])                # рядов нет — пустая дорожка
         self.assertEqual(out["changed"], [None, False, 'ep.ms{"n":"10"}'])             # правка до «Сохранить» — тоже
@@ -334,7 +334,7 @@ console.log(JSON.stringify({ heads, was, ru, pcWhy: whys(box), pcHead, pcNotes: 
         # «поровну по соединениям» — ряд один: строки ряда нет, причина — в шапке уровня (владелец 13.11, LAYOUT-2LEVELS)
         self.assertEqual((out["pcWhy"], out["pcHead"]), ([], "ep.exitsN#5 · ep.ord.rw.conn"))
         self.assertEqual(out["pcNotes"], ["ep.ord.note.per_connection"])                  # у уровня 2 рядов нет — словами
-        self.assertEqual(out["pcNum"], "≈ 20%")
+        self.assertEqual(out["pcNum"], 'ep.ms{"n":"10"} · ≈ 20%')
 
     def test_impact_order_changed_and_steps_swapped(self):
         out = run(self.scope(), r"""

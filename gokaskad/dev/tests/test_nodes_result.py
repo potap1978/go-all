@@ -57,6 +57,19 @@ def shape(obj):
 
 class Schema(unittest.TestCase):
 
+    def test_vless_pro_public_uri(self):
+        domain = "vpn.example.net"
+        for addr in ("192.0.2.10", "2001:db8::42"):
+            host = "[" + addr + "]" if ":" in addr else addr
+            key = "vless://00000000-0000-4000-8000-000000000001@" + host + ":443?security=tls&sni=" + domain
+            leg = dict(host=addr, key=key, transport="tcp", port=443)
+            self.assertTrue(result.pro_link_matches(leg, domain))
+            self.assertTrue(result.pro_link_matches(dict(leg, key=key.replace(host, domain)), domain))
+            for bad in (key.replace(":443?", ":444?"), key.replace(domain, "wrong.example.net"),
+                        key.replace("tls", "none"), key + "&allowInsecure=1", key + "&sni=bad",
+                        key.replace(host, "203.0.113.57"), key + "&type=grpc"):
+                self.assertFalse(result.pro_link_matches(dict(leg, key=bad), domain))
+
     def test_examples_parse(self):
         for name in ("V1-min-ok", "V2-full-ok", "V3-unknown-field", "V4-unknown-version", "V5-port-busy",
                      "V6-bad-checksum", "V7-tag-expired", "V8-mem-low"):

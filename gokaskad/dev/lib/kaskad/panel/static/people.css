@@ -382,6 +382,10 @@
 .kk-iss__body--sub { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, .8fr) minmax(0, .9fr); gap: 18px 20px; align-items: start; }
 .kk-iss__sh { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 0 10px; align-items: center; margin-bottom: 10px; }
 .kk-iss__n { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-text); font: 600 .75rem/1 var(--font-head); }
+.kk-iss__body--sub .kk-iss__individual { display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (min-width: 900px) and (pointer: fine) {
+  .kk-iss__body--sub .kk-iss__individual { min-height: 28px; height: 28px; padding-block: 0; margin: -6px 0 4px; }
+}
 .kk-iss__sh > b { font: 600 .9375rem/1.25rem var(--font-head); }
 .kk-iss__sh > span:last-child:not(.kk-iss__n) { grid-column: 2; font-size: .78125rem; line-height: 1rem; color: var(--text-2); }
 .kk-iss__all, .kk-iss__apps-t { margin: 0 0 8px; font-size: .8125rem; line-height: 1.1875rem; color: var(--text-2); text-wrap: pretty; }

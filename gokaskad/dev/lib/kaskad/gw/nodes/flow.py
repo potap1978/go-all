@@ -789,17 +789,24 @@ def fetch_result(sess, task):
         raise NodeError(e.code)
 
 
+def _verify_result(res, task):
+    key, _err = kik.check(task["key"])
+    mismatch = result.match(res, key) if key is not None else "match"
+    if mismatch == "vless_tls":
+        raise NodeError("E_TLS_UNVERIFIED")
+    if mismatch:
+        raise NodeError("E_RESULT_INVALID", {"why": "match"})
+
+
 def bind(sess, task):
     """Ш10, 3.5: the result accepted only for the record «ждёт привязки» it started, with its tag, once."""
     res = fetch_result(sess, task)
     why = result.bind_check(res, task)
+    if why not in ("used", None):
+        raise NodeError(why)
+    _verify_result(res, task)
     if why == "used":
         return res, False
-    if why:
-        raise NodeError(why)
-    key, _err = kik.check(task["key"])
-    if key is None or result.match(res, key):
-        raise NodeError("E_RESULT_INVALID", {"why": "match"})
     with store.locked():
         t = store.load_task(task["iid"])
         if t.get("tag_used"):
@@ -998,6 +1005,9 @@ def _drive(sess, iid, stop=None):
                 res = fetch_result(sess, task)
                 if result.bind_check(res, task) not in ("used", None):
                     raise NodeError("E_TAG_MISMATCH")
+                if res["status"] != "ok":
+                    raise NodeError("E_RESULT_INVALID")
+                _verify_result(res, task)
                 if task.get("pilot"):
                     _pilot_before_publish(res, task["pilot"])
                     # Do not even publish a route into the pool until protection is live.

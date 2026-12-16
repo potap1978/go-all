@@ -118,6 +118,25 @@ class HostWorld(S1World):
 
 
 class HealthDocTest(HostWorld):
+    def test_softnet_cycle_limit_alone_is_not_packet_loss(self):
+        for i in range(8):
+            self.write("/proc/net/softnet_stat", "000fffff 00000000 %08x\n" % (i * 300))
+            self.round()
+        check = self.health()["checks"]["softnet"]
+        self.assertEqual((check["shown"], check["value"]), ("ok", 0))
+        self.assertFalse(self.host_events("host_net"))
+        self.assertFalse(any(f["id"] == "softnet" for f in self.health()["top"]))
+        # The archived activity counter keeps its original units across updates.
+        st = collect.MEM.host_state
+        self.assertEqual(hostmon.minute_row(st, st["mono"])["softnet"], 6 * 300)
+
+        for i in range(1, 9):
+            self.write("/proc/net/softnet_stat", "000fffff %08x %08x\n" % (i * 150, (7 + i) * 300))
+            self.round()
+        check = self.health()["checks"]["softnet"]
+        self.assertEqual((check["shown"], check["value"]), ("warn", 15))
+        self.assertEqual(len(self.host_events("host_net")), 1)
+
     def test_live_json_host_health_by_the_contract(self):
         for _ in range(3):
             self.round()

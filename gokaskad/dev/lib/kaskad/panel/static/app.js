@@ -10475,7 +10475,11 @@
     const gapp = giveApp(u, st.dev);
     const grows = giveSubRows(u, st.dev, kinds, () => gapp.reload());
     const catalog = el("div", {}, sh(phone ? 2 : 1, t("qp.app"), t("qp.appS")), phone ? platRow : null, appsBox);
-    const link = el("div", {}, sh(phone ? 1 : 2, t("sb.link"), t("qp.linkS")), box, gapp.el);
+    const deviceHint = st.dev && t("pp.onlyDevice", { name: st.dev.name });
+    const individual = st.dev && U.btn(t("pp.devSub"), "tertiary",
+      () => openDeviceSub(st.dev, () => loadAll(["people"])), { icon: "link", md: true, tip: deviceHint, aria: deviceHint });
+    if (individual) individual.classList.add("kk-iss__individual");
+    const link = el("div", {}, sh(phone ? 1 : 2, t("pp.sharedSub"), ""), individual, box, gapp.el);
     const view = el("div", { class: "kk-iss__sub" }, phone ? null : platRow, ...grows.rows,
       el("div", { class: "kk-iss__body kk-iss__body--sub" },
         ...(phone ? [link, catalog] : [catalog, link]),
@@ -10784,6 +10788,7 @@
     const dev = () => findDevice(d.id) || d;
     return [
       { label: t("pp.configure"), icon: "sliders", on: () => openDevice(d.id) },
+      { label: t("pp.devSub"), icon: "link", on: () => openDeviceSub(d, () => loadAll(["people"])) },
       { label: t("pp.onMap"), icon: "scheme", on: () => showOnMap(d.id, "people") },
       actNow().on ? { label: t("pp.act.graphT"), icon: "chart-column", on: () => openActGraph({ device: d.id }) } : null,
       { label: t("kit.rename"), icon: "pencil", on: () => renameDevice(d) },
@@ -11471,6 +11476,7 @@
       blocks: [actSheet(a, { live, since: live ? d.since : null, off: !d.enabled }, live && d.since ? t("pp.act.onlineSince", { s: sinceShort(d.since) }) : a.has ? t("pp.act.onFor", { d: fmtDur(a.on_s) }) : ""),
         actGraphBtn(a, { device: d.id }, () => sh),
         K.mlist([row("qr-code", t("pp.issue"), () => devQr(d)), row("sliders", t("pp.configure"), () => openDevice(d.id)),
+          row("link", t("pp.devSub"), () => openDeviceSub(d, () => loadAll(["people"]))),
           row("scheme", t("pp.onMap"), () => showOnMap(d.id, "people")), row("split", t("pp.route"), () => openDevice(d.id))])] });
     SPK().watch(sh.body);                                                  // линия — по ширине листа
     return sh;
@@ -12958,8 +12964,12 @@
         // адрес подписки, но по домену, можно добавить одной кнопкой (адрес собирает панель из поля, сервер его не шлёт)
         const dom = isObj(e.data) && e.data.same_server === true ? String(e.data.cert_domain || "") : "";
         const byDomain = dom ? subUrlWithHost(url, dom) : "";
-        subView.replaceChildren(U.al("danger", t("xs.addFailed"), e.message || t("err.unknown"),
-          byDomain ? { btns: [U.btn(t("xs.byDomain", { name: dom }), "tertiary", () => { subIn.value = byDomain; goSub(); })] } : {}));
+        const duplicate = existingSubAction(e, () => {
+          if (d.el.isConnected && subIn.value.trim() === url) d.close();
+        });
+        const fix = byDomain ? U.btn(t("xs.byDomain", { name: dom }), "tertiary", () => { subIn.value = byDomain; goSub(); })
+          : duplicate ? U.btn(duplicate.label, "tertiary", duplicate.on) : null;
+        subView.replaceChildren(U.al("danger", t("xs.addFailed"), e.message || t("err.unknown"), fix ? { btns: [fix] } : {}));
         foot();
         keyNeeded(e, goSub);
         return;
@@ -13351,6 +13361,18 @@
     await loadAll(EXIT_RES);              // итог (тост «Подписка удалена»…) — по свежему списку (REV-3319 З2, как №1)
     return r;
   }
+  function existingSubAction(e, done) {
+    const id = e && isObj(e.data) && e.data.sub;
+    if (!id || typeof id !== "string") return null;
+    return { label: t("xs.refresh"), on: async () => {
+      try {
+        const data = await load("exits");
+        const existing = data && arr(data.subs).find(x => x.id === id);
+        if (existing) await refreshSub(existing);
+        done();
+      } catch (err) { showError(err); }
+    } };
+  }
   function refreshSub(x) {
     return oneAtATime("subs", async () => {
       const r = await subsRun(t("xs.refreshing", { name: x.name }), () => API.exitSubs.refresh(x.id));
@@ -13392,7 +13414,10 @@
     if (!how) return;
     oneAtATime("subs", async () => {
       const r = await subsRun(t("xs.deleting"), () => API.exitSubs.del(x.id, how === "keep"), subGone(x.id));
-      if (r) toast(t("xs.deleted"), r.applied ? t("kit.appliedCut") : String(r.text || ""), "success");
+      if (r) {
+        if (exitsUx) exitsUx.recheck();
+        toast(t("xs.deleted"), r.applied ? t("kit.appliedCut") : String(r.text || ""), "success");
+      }
     });
   }
   // ExitsInput (ux.js, HANDOFF-ux-333 §1, №35 и №37 владельца): поле «Вставьте ключ или ссылку подписки» видно сразу,
@@ -14282,7 +14307,11 @@
       onApplied: (kind) => { loadAll(EXIT_RES); toast(t(kind === "sub" ? "xs.added" : "ex.added"), t("kit.appliedCut"), "success"); },
       // Ш5: ключ целиком в сети шлюза; сеть сменили — ошибка этой карточки ложна, тот же ключ разбирается заново (З-1
       // REV-3315-fin: раньше ошибка и кнопка оставались, второе нажатие звало к «Вернуть прежнюю сеть»)
-      errFix: (e) => gwSuggestAct(e && isObj(e.data) ? e.data.suggest_base : "", () => ux.recheck()) });
+      errFix: (e) => {
+        const duplicate = existingSubAction(e, () => ux.recheck());
+        if (duplicate) return duplicate;
+        return gwSuggestAct(e && isObj(e.data) ? e.data.suggest_base : "", () => ux.recheck());
+      } });
     loadHosting(exitsUx);
     exitsUx.el.dataset.find = "exits.add";                 // «Добавить ключ» из поиска — карточка ввода ключа (опись SECTIONS)
     const sync = blk(() => ({ subs: R.exits.loaded && R.exits.data ? R.exits.data.subs : [], n: exAbroad().length }), (v) => { exitsUx.set(subRows(v.subs), v.n); return null; }, { hold: exitsUx.el });
@@ -14613,6 +14642,9 @@
   function exLatency(r, labelled = false) {
     if (!r.enabled || r.state !== "alive") return DASH;
     const ms = (v) => !known(v) ? DASH : labelled ? t("ex.xt.ms", { n: Math.round(v) }) : String(Math.round(v));
+    if ((r.kind === "awg" || r.wg) && !known(r.tcpMs)) {
+      return "UDP" + (known(r.httpMs) ? (labelled ? " · HTTP " : " / ") + ms(r.httpMs) : "");
+    }
     if (labelled) return t("ex.xt.cRtt") + " · TCP " + ms(r.tcpMs) + " · HTTP " + ms(r.httpMs);
     return [ms(r.tcpMs), ms(r.httpMs)].join(" / ");
   }
@@ -14669,7 +14701,7 @@
       el("span", { class: "gx-xt__c kk-exst" + (st.dot ? " kk-exst--" + st.dot : ""), title: st.w }, el("span", { class: "gx-dot", "aria-hidden": "true" }), el("span", { class: "gx-xt__t", text: st.w })),
       cell("kk-nrow kk-xwt", type || DASH, type, "type"),
       cell("kk-nrow kk-xwg", grp || DASH, grp, "grp"),
-      cell("kk-nlg kk-nrow kk-xwr", rtt, t("ex.xt.latencyTip") + (isXrayExit(r) && (r.proto || "vless") === "vless" ? " " + t("ex.vlessPing") : ""), "rtt", true),
+      cell("kk-nlg kk-nrow kk-xwr", rtt, r.kind === "awg" || r.wg ? t("ex.udpHint") : t("ex.xt.latencyTip") + (isXrayExit(r) && (r.proto || "vless") === "vless" ? " " + t("ex.vlessPing") : ""), "rtt", true),
       own ? el("span", { class: "gx-xt__c kk-act kk-nlg kk-nrow kk-xwa", "data-ck": "act" }, exSpark(r, a, ""), liveT(el("span", { class: "kk-act__v", text: a && vol > 0 ? fmtBytes(vol) : DASH }))) : cell("kk-nlg kk-nrow kk-xwa", DASH, null, "act"),
       el("span", { class: "gx-xt__acts" }, U.menu(exMenu(r, ops), { label: t("c.moreOf", { title: r.name }), aria: t("c.moreOf", { title: r.name }), cls: "ga-btn--xs" })));
     if (r.source) row.querySelector(".kk-xwt > .gx-xt__t").dataset.compact = exitKindText(r) || DASH;
@@ -18336,7 +18368,7 @@
     integrations: () => integrationsPart(),   // 3.4: «Интеграции (вебхуки и API)» в Настройки › Связь
     backup: () => backupCard(),
     // «О панели»: версия, адрес этой вкладки, «Что нового в 3.4» и секретный адрес панели
-    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.4.3" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
+    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.4.6" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
       { icon: "circle-info", find: "settings.about", actions: [
         U.btn(t("wn.btn"), "primary", openWhatsNew, { md: true, icon: "circle-info" }),
         U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],
@@ -18398,8 +18430,29 @@
   // (prefetch из списка частей), иначе общая подпись
   function adrPart() {
     const host = el("div", { class: "kk-adr-host", "data-find": "settings.addresses" });
-    loadPart("addresses").then((pt) => { if (host.isConnected || !host.parentNode) pt.build(host); },
-      (e) => host.replaceChildren(U.al("danger", t("err.pageLoadT"), (e && e.message) || "", { row: true })));
+    // A failed stylesheet fetch used to leave an unformatted table of buttons.
+    function renderAddresses() {
+      const css = document.querySelector('link[href*="addresses.css"]');
+      // Chromium may retain a sheet after a failed response. Its rules are inaccessible.
+      let loaded = false;
+      try { loaded = !!(css && css.sheet && css.sheet.cssRules.length); } catch (_) {}
+      const ready = !css || loaded ? Promise.resolve() : new Promise((resolve, reject) => {
+        const fresh = css.cloneNode(false);
+        const src = new URL(css.href);
+        src.searchParams.set("retry", "1");
+        fresh.href = src.href;
+        fresh.onload = () => {
+          try { if (fresh.sheet && fresh.sheet.cssRules.length) return resolve(); } catch (_) {}
+          reject();
+        };
+        fresh.onerror = reject;
+        css.replaceWith(fresh);
+      });
+      Promise.all([ready, loadPart("addresses")]).then(([, pt]) => {
+        if (host.isConnected || !host.parentNode) pt.build(host);
+      }, () => host.replaceChildren(U.state("error", t("err.pageLoadT"), renderAddresses)));
+    }
+    renderAddresses();
     return host;
   }
   const adrPt = () => PARTS.addresses || null;

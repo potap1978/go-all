@@ -276,6 +276,8 @@ class SubDeletedAfterRereadTest(unittest.TestCase):
         out = run_node(STUBS % read("i18n-ru.js") + r"""
 let FREE = null;
 const TOASTS = [], LOADS = [];
+let checks = 0;
+const exitsUx = { recheck: () => { checks++; } };
 const withBusy = (name, fn) => Promise.resolve().then(fn);
 const showError = () => {};
 const loadAll = (k) => { LOADS.push(k.join(",")); return new Promise((res) => { FREE = res; }); };
@@ -289,11 +291,12 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 """ + jsparts.function(js, "subsRun") + "\n" + jsparts.function(js, "deleteSub") + r"""
 await deleteSub({ id: "s-1", name: "example.com" });
 await tick(); await tick();
-const before = TOASTS.length;
+const before = TOASTS.length, early = checks;
 FREE(); await tick();
-console.log(JSON.stringify({ before, after: TOASTS, loads: LOADS }));
+console.log(JSON.stringify({ before, after: TOASTS, loads: LOADS, early, checks }));
 """)
         self.assertEqual(out["before"], 0)                                      # без правки З2 — 1 до перечитывания
+        self.assertEqual([out["early"], out["checks"]], [0, 1])
         self.assertEqual(len(out["after"]), 1)
         self.assertEqual(out["after"][0][:2], ["Подписка удалена", "Удалена подписка"])
         self.assertEqual(out["loads"], ["exits,overview,gw,people"])

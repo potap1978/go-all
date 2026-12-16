@@ -26,9 +26,11 @@ async function target() {
 }
 const ws = new WebSocket(await target());
 await new Promise((ok) => ws.addEventListener("open", ok));
+let pendingScript = null;
 let seq = 0; const wait = new Map(); const errors = [], loads = [];
 ws.addEventListener("message", (ev) => {
   const m = JSON.parse(ev.data);
+  if (m.method === "Fetch.requestPaused") pendingScript = m.params.requestId;
   if (m.id && wait.has(m.id)) { wait.get(m.id)(m); wait.delete(m.id); return; }
   if (m.method === "Runtime.exceptionThrown") { const d = m.params.exceptionDetails || {}; errors.push(((d.exception && d.exception.description) || d.text || "exception").split("\n")[0]); }
   else if (m.method === "Log.entryAdded" && /Content Security Policy|Refused to/.test(m.params.entry.text || "")) errors.push("csp: " + m.params.entry.text);
@@ -41,9 +43,16 @@ const mouse = (type, x, y, buttons) => cdp("Input.dispatchMouseEvent", { type, x
 
 await cdp("Page.enable"); await cdp("Runtime.enable"); await cdp("Network.enable"); await cdp("Log.enable");
 await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+// Slow network: the form is already visible while the deferred script is pending.
+await cdp("Fetch.enable", { patterns: [{ urlPattern: "*/linkin.js*" }] });
 await cdp("Page.navigate", { url: URL0 });
 await until(`!!document.querySelector("#kk-link button")`);
-const out = { errors, loads };
+const out = { errors, loads, disabledBeforeScript: await js('document.querySelector("#kk-link button").disabled') };
+for (let i = 0; i < 100 && !pendingScript; i++) await sleep(50);
+if (!pendingScript) throw new Error("login script not requested");
+await cdp("Fetch.continueRequest", { requestId: pendingScript });
+await cdp("Fetch.disable");
+await until('!!document.querySelector("#kk-link button:enabled") && !location.search');
 out.page = await js(`({ address: location.pathname + location.search, title: document.querySelector(".kk-lk__t").textContent,
   button: document.querySelector("#kk-link button").textContent, styled: getComputedStyle(document.querySelector(".kk-lk__box")).borderRadius !== "0px",
   errorShown: !document.getElementById("kk-link-err").hidden })`);

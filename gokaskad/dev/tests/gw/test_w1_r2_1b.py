@@ -267,31 +267,32 @@ class PanelExitsR2ApiTest(PolicyCase):
             self.assertEqual([s["id"] for s in doc["schemes"]], ["tiers", "balancer"])
             self.assertTrue(len(doc["clips"]) >= 1)
             self.assertTrue(all(not c["ready"] for c in doc["clips"]))
-            self.assertTrue(doc["clips"][0]["sources"][0]["src"].startswith("api/gw/media/q6-ru-hevc?v="))
+            self.assertTrue(doc["clips"][0]["sources"][0]["src"].startswith("api/gw/media/q6-ru-h264?v="))
             self.assertEqual(self.call("GET", "/api/gw/media?stage=bogus").status, 400)
             for stage, cid in (("mcp", "q9"), ("webhooks", "q10")):
                 info = self.ok("GET", "/api/gw/media?check=0&stage=" + stage)
                 self.assertEqual([clip["id"] for clip in info["clips"]], [cid])
                 self.assertEqual(info["schemes"], [])
                 self.assertFalse(info["clips"][0]["ready"])
-            # S3: with q6-ru-hevc cached in media.CACHE, GET /api/gw/media returns ready=True and
-            # GET /api/gw/media/q6-ru-hevc streams 200 / 206 video/mp4 bytes
+            # S3: with q6-ru-h264 cached in media.CACHE, GET /api/gw/media returns ready=True and
+            # GET /api/gw/media/q6-ru-h264 streams 200 / 206 video/mp4 bytes
             payload = b"\x00\x00\x00\x18ftypmp42" + b"KASKADMEDIA" * 8
-            media.CACHE.put("q6-ru-hevc", payload, poster=False)
+            media.CACHE.put("q6-ru-h264", payload, poster=False)
             doc_ready = self.ok("GET", "/api/gw/media?stage=exits")
             q6 = [c for c in doc_ready["clips"] if c["id"] == "q6"][0]
             self.assertTrue(q6["ready"])
-            self.assertTrue(q6["sources"][0]["src"].startswith("api/gw/media/q6-ru-hevc?v="))
+            self.assertTrue(q6["sources"][0]["src"].startswith("api/gw/media/q6-ru-h264?v="))
+            self.assertTrue(q6["sources"][1]["src"].startswith("api/gw/media/q6-ru-hevc?v="))
             # check=0 skips availability check cleanly
             doc_nocheck = self.ok("GET", "/api/gw/media?stage=exits&check=0")
             self.assertTrue(all(not c["ready"] for c in doc_nocheck["clips"]))
             # Full 200 stream
-            r200 = self.call("GET", "/api/gw/media/q6-ru-hevc")
+            r200 = self.call("GET", "/api/gw/media/q6-ru-h264")
             self.assertEqual(r200.status, 200)
             self.assertEqual(r200.headers.get("content-type"), "video/mp4")
             self.assertEqual(r200.body, payload)
             # Partial 206 Range stream
-            r206 = self.call("GET", "/api/gw/media/q6-ru-hevc", headers={"Range": "bytes=0-15"})
+            r206 = self.call("GET", "/api/gw/media/q6-ru-h264", headers={"Range": "bytes=0-15"})
             self.assertEqual(r206.status, 206)
             self.assertEqual(r206.headers.get("content-type"), "video/mp4")
             self.assertEqual(r206.headers.get("content-range"), "bytes 0-15/%d" % len(payload))
@@ -303,7 +304,7 @@ class PanelExitsR2ApiTest(PolicyCase):
                 self.assertIn(rbad.status, (400, 404), "%s -> %s" % (bad_path, rbad.status))
             # Admin auth enforced on public listener
             auth.set_password("StrongTestPass123!")
-            r401 = self.call("GET", "/api/gw/media/q6-ru-hevc", tunnel=False)
+            r401 = self.call("GET", "/api/gw/media/q6-ru-h264", tunnel=False)
             self.assertEqual(r401.status, 401)
         ru_s = media.schemes("ru", "exits")
         en_s = media.schemes("en", "exits")

@@ -59,4 +59,5 @@
   form.addEventListener("submit", function (ev) { ev.preventDefault(); });
   // the wizard's own move to the domain (the browser with the session opened this address itself): no person to wait for
   if (form.hasAttribute("data-auto")) go();
+  else btn.disabled = false;
 }());

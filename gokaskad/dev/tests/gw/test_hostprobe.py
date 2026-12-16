@@ -113,6 +113,9 @@ class HostProbeCase(RootCase):
 
 
 class ReadTest(HostProbeCase):
+    def test_softnet_does_not_use_a_partial_sum_across_cpus(self):
+        self.assertIsNone(hostprobe._softnet(SOFTNET + "\n000fffff 000000ff\n"))
+
     def test_a_normal_node_gives_every_field(self):
         self.tree()
         self.procs()

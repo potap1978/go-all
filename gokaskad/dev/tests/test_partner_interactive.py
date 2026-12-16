@@ -274,6 +274,41 @@ class PanelWindowTest(PanelCase):
             self.assertIn("no-store", resp.headers["cache-control"])
             call.assert_called_once()
 
+    def test_prepare_is_explicit_and_protected(self):
+        from kaskad.exit_providers import browser_setup as setup
+        with mock.patch.object(setup, "request", return_value="preparing") as provision:
+            req = {"op": "prepare"}
+            self.assertIn(self.call("POST", self.route, req, csrf=False).status, (400, 403))
+            self.assertIn(self.call("POST", self.route, req, tunnel=False).status, (401, 403, 404))
+            self.assertEqual(self.call("POST", self.route, dict(req, extra=True)).json()["code"], "invalid")
+            provision.assert_not_called()
+            self.assertEqual(self.call("POST", self.route, req).json()["code"], "preparing")
+            provision.assert_called_once_with(start=True)
+            self.call("POST", self.route, {"op": "prepare_status"})
+            provision.assert_called_with(start=False)
+
+    def test_open_reports_missing_browser_without_provisioning(self):
+        from kaskad.exit_providers import browser_setup as setup
+        with mock.patch.object(web, "handle", return_value={"ok": False, "code": "unavailable"}), \
+                mock.patch.object(browser, "_binary", return_value=None), mock.patch.object(setup, "request") as provision:
+            for provider in ("adminvps", "cloudvps", "aeza"):
+                self.assertEqual(self.call("POST", self.route, opening(provider)).json()["code"], "browser_missing")
+            provision.assert_not_called()
+
+    def test_prepare_preserves_existing_browser_home_and_checks_space(self):
+        from kaskad.exit_providers import browser_setup as setup
+        with mock.patch.object(browser, "_binary", return_value=None), \
+                mock.patch.object(setup.shutil, "disk_usage", return_value=mock.Mock(free=10)), \
+                mock.patch.object(setup, "_install_package") as install:
+            self.assertEqual(setup._provision(), "setup_space")
+            install.assert_not_called()
+        with mock.patch.object(browser, "_binary", return_value="/usr/bin/chromium"), \
+                mock.patch.object(setup.pwd, "getpwnam", side_effect=KeyError), \
+                mock.patch.object(setup.os.path, "lexists", return_value=True), \
+                mock.patch.object(setup.subprocess, "run") as run:
+            self.assertEqual(setup._provision(), "browser_profile")
+            run.assert_not_called()
+
     def test_separate_aeza_web_and_api(self):
         web._signed("aeza", "default")
         self.assertEqual(web.web_sessions()[0]["status"], "active")

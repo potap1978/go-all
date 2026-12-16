@@ -17,7 +17,7 @@ class OwnerChoice16Test(unittest.TestCase):
         self.assertIn('"sr.appN": "{n} line|{n} lines"', read("pages/sub-recipe-i18n-en.js"))
         self.assertIn("display: none", rule(css, ".lv-app:not(.is-closed) > .lv-app__h > .lv-app__sum") or "")
         self.assertIsNone(rule(css, ".kk-iss__body--sub > .kk-iss__app"))
-        self.assertIn('const link = el("div", {}, sh(phone ? 1 : 2, t("sb.link"), t("qp.linkS")), box, gapp.el);', app)
+        self.assertIn('const link = el("div", {}, sh(phone ? 1 : 2, t("pp.sharedSub"), ""), individual, box, gapp.el);', app)
         self.assertIn('...(phone ? [link, catalog] : [catalog, link])', app)
 
 

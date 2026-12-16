@@ -653,7 +653,7 @@ class VidChromeTest(unittest.TestCase):
         self.assertEqual((b[0]["r"]["x"], b[1]["r"]["x"] + b[1]["r"]["w"]), (w["grid"]["l"], w["grid"]["r"]))
         self.assertEqual((w["bg"], w["play"]), ("rgb(230, 0, 46)", "rgb(230, 0, 46)"))
         self.assertEqual((w["fg"], w["d"], w["playFg"]), ("rgb(255, 255, 255)",) * 3)
-        self.assertEqual(self.got["list"], [{"id": "q2", "ready": True, "types": ["hvc1", "avc1"]}, {"id": "q3", "ready": True, "types": ["avc1"]}])
+        self.assertEqual(self.got["list"], [{"id": "q2", "ready": True, "types": ["avc1", "hvc1"]}, {"id": "q3", "ready": True, "types": ["avc1"]}])
 
     def test_open(self):
         g = self.got["open"]
@@ -670,8 +670,8 @@ class VidChromeTest(unittest.TestCase):
         self.assertEqual(g["nsrc"], int(self.got["canHevc"]) + int(self.got["canH264"]))
         if not self.got["canH264"]:
             self.skipTest("этот Chrome не играет H.264")
-        # HEVC first when the browser plays it, H.264 otherwise
-        self.assertEqual((g["state"], g["src"]), ("ok", "q2-ru-hevc" if self.got["canHevc"] else "q2-ru-h264"))
+        # Prefer H.264 whenever the browser supports it
+        self.assertEqual((g["state"], g["src"]), ("ok", "q2-ru-h264" if self.got["canH264"] else "q2-ru-hevc"))
 
     def test_drag_by_the_header(self):
         d = self.got["drag"]
@@ -746,7 +746,7 @@ class VidChromeTest(unittest.TestCase):
         f = self.got["fallback"]
         if not (self.got["canHevc"] and self.got["canH264"]):
             self.skipTest("этот Chrome не играет оба кодека")
-        self.assertEqual((f["from"], f["to"]), (["q2-ru-hevc", 2], ["q2-ru-h264", 1, "ok"]))
+        self.assertEqual((f["from"], f["to"]), (["q2-ru-h264", 2], ["q2-ru-hevc", 1, "ok"]))
         self.assertEqual(f["last"], "fail")                                    # no source left — the line and «Повторить»
 
     def full(self, g, vw, vh, coarse=True):

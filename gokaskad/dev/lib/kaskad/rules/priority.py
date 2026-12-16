@@ -4,7 +4,7 @@ for Wave 2 Stream 2A.
 State keys under ``st["gateway"]`` (kept separate from ``gateway["rules"]`` so ``model.set_rules_conf`` never clobbers
 them):
     rules_priority   {"items": [...], "rf_consent": {"at", "via", "who", "orgs", "lang"}?}
-    rules_doh        {"block_public": bool, "server_enabled": bool}
+    rules_doh        {"block_public": bool, "vpn_tls": bool}
 """
 
 import copy
@@ -241,12 +241,11 @@ def doh_conf(st):
     of ``block_ads`` and ``block_torrent``)."""
     raw = _gw(st).get(DOH_KEY)
     block_public = False
-    server_enabled = True
+    from ..gw import vpn_dns
+    server_enabled = vpn_dns.wanted(st)
     if isinstance(raw, dict):
         if isinstance(raw.get("block_public"), bool):
             block_public = raw["block_public"]
-        if isinstance(raw.get("server_enabled"), bool):
-            server_enabled = raw["server_enabled"]
     return {"block_public": block_public, "server_enabled": server_enabled}
 
 
@@ -254,47 +253,19 @@ def public_doh_on(st):
     return doh_conf(st)["block_public"]
 
 
-def _node_domain(st):
-    site = (st or {}).get("site") if isinstance(st, dict) else None
-    if isinstance(site, dict):
-        dom = str(site.get("domain") or site.get("name") or "").strip()
-        if dom and "." in dom and ":" not in dom and not dom[0].isdigit():
-            return dom, True
-    gw = _gw(st)
-    clients = gw.get("clients") if isinstance(gw.get("clients"), dict) else {}
-    cdom = str(clients.get("domain") or clients.get("name") or "").strip()
-    if cdom and "." in cdom and ":" not in cdom and not cdom[0].isdigit():
-        return cdom, True
-    host = str(gw.get("host") or "").strip()
-    if host and "." in host and ":" not in host:
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            return host, True
-    return "vpn.example.com", False
-
-
 def doh_status(st, v=None):
     """Read-only status for ``GET /api/rules/doh``."""
     v = store.active() if v is None else v
     dc = doh_conf(st)
     rconf = model.rules_conf(st)
-    domain, has_domain = _node_domain(st)
+    from ..gw import vpn_dns
     g = rapply.groups(st, v)
     ads_count = len((g or {}).get("block") or []) if g is not None else 0
     return {
         "ok": True,
         "enabled": dc["block_public"],
         "block_public": dc["block_public"],
-        "server_enabled": dc["server_enabled"],
-        "has_domain": has_domain,
-        "domain": domain,
-        "doh_url": "https://%s/dns-query" % domain,
-        "doh_display": "%s/dns-query" % domain,
-        "dot_url": "tls://%s:%d" % (domain, rapply.DOT_PORT),
-        "dot_display": "%s:%d" % (domain, rapply.DOT_PORT),
-        "tls_version": "TLS 1.3",
-        "ports": [rapply.DOH_PORT, rapply.DOT_PORT],
+        **vpn_dns.status(st),
         "dns_filter": {
             "block_ads": bool(rconf["block_ads"]),
             "code": "BLOCK_ADS",
@@ -318,7 +289,7 @@ def mutate_doh(st, block_public=None, server_enabled=None):
         cur["block_public"] = bool(block_public)
     if server_enabled is not None:
         cur["server_enabled"] = bool(server_enabled)
-    st.setdefault("gateway", {})[DOH_KEY] = dict(cur)
+    st.setdefault("gateway", {})[DOH_KEY] = {"block_public": cur["block_public"], "vpn_tls": cur["server_enabled"]}
     return cur
 
 
@@ -514,17 +485,12 @@ def _known_group_ids(st):
     return ids
 
 
-def _known_exit_ids(st):
+def _rule_exit_names(st):
+    """Only pool entries are routes. Preferences can outlive removal or be absent on a new exit."""
     from ..gw import exits
-    ids = set((_gw(st).get("exits") or {}).keys())
-    try:
-        pool, _snap = exits.current(st)
-        for e in pool or []:
-            if isinstance(e, dict) and e.get("id"):
-                ids.add(str(e["id"]))
-    except Exception:                               # noqa: BLE001
-        pass
-    return ids
+    pool, _snap = exits.current(st)
+    # A temporarily offline or disabled exit is still configured. Duplicate lines point at the first key.
+    return {e["id"]: exits.label(st, e) for e in pool if e.get("id") and not e.get("dup_of")}
 
 
 def validate_source(st, source):
@@ -569,7 +535,7 @@ def validate_action(st, action):
         return action
     if action.startswith("exit:"):
         eid = action[5:]
-        if not _EXIT_ID.match(eid) or eid not in _known_exit_ids(st):
+        if not _EXIT_ID.match(eid) or eid not in _rule_exit_names(st):
             raise KaskadError(tr("rules.priority.unknown_exit", id=eid), code=USAGE)
         return action
     raise KaskadError(tr("rules.priority.bad_action"), code=USAGE)
@@ -892,7 +858,7 @@ def _default_rule_title(item, st):
     return item["id"]
 
 
-def action_label(st, action):
+def action_label(st, action, exit_names=None):
     if action == "block":
         return tr("rules.priority.act.block")
     if action == "direct":
@@ -915,13 +881,15 @@ def action_label(st, action):
         return tr("rules.priority.act.group", name=gid)
     if action.startswith("exit:"):
         eid = action[5:]
-        ex = (_gw(st).get("exits") or {}).get(eid)
-        name = (ex.get("name") if isinstance(ex, dict) else None) or eid
-        return tr("rules.priority.act.exit", name=name)
+        if exit_names is None:
+            exit_names = _rule_exit_names(st)
+        if eid not in exit_names:
+            return tr("rules.priority.act.exit_missing")
+        return tr("rules.priority.act.exit", name=exit_names[eid])
     return action
 
 
-def available_options(st, v=None):
+def available_options(st, v=None, exit_names=None):
     """Options for the '+ Add rule' / Edit rule modal."""
     v = store.active() if v is None else v
     sources = []
@@ -948,8 +916,10 @@ def available_options(st, v=None):
                 "label": action_label(st, "group:" + str(g["id"])),
                 "tone": "group",
             })
-    for eid in sorted((_gw(st).get("exits") or {}).keys()):
-        actions.append({"value": "exit:" + eid, "label": action_label(st, "exit:" + eid), "tone": "accent"})
+    if exit_names is None:
+        exit_names = _rule_exit_names(st)
+    for eid in exit_names:
+        actions.append({"value": "exit:" + eid, "label": action_label(st, "exit:" + eid, exit_names), "tone": "accent"})
 
     who_opts = [{"value": "all", "label": tr("rules.priority.who_all")}]
     for u in model.users(st):
@@ -968,6 +938,7 @@ def view_priority(st, v=None, now_dt=None):
     """Full status for ``GET /api/rules/priority`` and ``GET /api/rules/priority/items``."""
     v = store.active() if v is None else v
     items = stored_priority_items(st)
+    exit_names = _rule_exit_names(st)
     have_orgs = set(covered_rf_orgs(st))
     rf_ok = rfgate.allowed(st)
     rows = []
@@ -1004,7 +975,7 @@ def view_priority(st, v=None, now_dt=None):
             "excluded": det["excluded"],
             "sha256_ok": det["sha256_ok"],
             "action": it["action"],
-            "action_label": action_label(st, it["action"]),
+            "action_label": action_label(st, it["action"], exit_names),
             "who": it["who"],
             "rf_marked": needs_rf,
             "rf_orgs": orgs,
@@ -1012,7 +983,7 @@ def view_priority(st, v=None, now_dt=None):
             "rf_pending": bool(eff["rf_withheld_orgs"]),
             "rf_pending_orgs": eff["rf_withheld_orgs"],
         })
-    opts = available_options(st, v=v)
+    opts = available_options(st, v=v, exit_names=exit_names)
     return {
         "ok": True,
         "ver": priority_ver(st),

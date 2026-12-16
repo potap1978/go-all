@@ -1226,6 +1226,7 @@ class Listener(socketserver.ThreadingMixIn, http.server.HTTPServer):
                 raise OSError(errno.EEXIST, "на месте сокета другой файл", path)
             os.unlink(path)
         self.socket.bind(path)
+        self._socket_stat = os.lstat(path)
         os.chmod(path, conf.PROXY_SOCK_MODE)
         gid = _group_id(conf.PROXY_GROUP)
         if gid is not None:
@@ -1240,7 +1241,8 @@ class Listener(socketserver.ThreadingMixIn, http.server.HTTPServer):
         http.server.HTTPServer.server_close(self)
         if self.unix:
             try:
-                if stat.S_ISSOCK(os.lstat(self.server_address).st_mode):
+                bound = getattr(self, "_socket_stat", None)
+                if bound and os.path.samestat(bound, os.lstat(self.server_address)):
                     os.unlink(self.server_address)
             except OSError:
                 pass
@@ -1618,6 +1620,14 @@ class Panel(object):
     def refresh_addresses(self):
         """An address of the node came or went (every ADDR_EVERY s from ``serve``): the listeners follow."""
         with self._lock:
+            # The runtime directory may have been recreated while the listener
+            # was alive. nginx then has no route to the panel until a restart.
+            if self.cfg["proxy"]["on"]:
+                sock = self.proxy_sock or conf.proxy_sock_path()
+                if not os.path.lexists(sock):
+                    self._stop("proxy")
+                    self._reconcile_proxy()
+                    self.write_status()
             old = self._addrs
             self._addrs = None
             if self._listen_addrs() == (old or []) or not self.cfg["public"]["on"]:

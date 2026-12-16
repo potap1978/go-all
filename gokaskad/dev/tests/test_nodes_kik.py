@@ -211,6 +211,12 @@ class Validate(unittest.TestCase):
             code, detail = self.code(p)
             self.assertEqual(code, "E_KEY_FIELD_VALUE", path)
 
+    def test_vless_api_port_reserved(self):
+        for field in ("panel_port", "sub_port"):
+            p = full()
+            p["products"][1][field] = 62789
+            self.assertEqual(self.code(p), ("E_KEY_COMBINATION", {"rule": "port_clash"}))
+
     def test_rules(self):
         p = base_min()
         p["bind"]["expires"] = p["created"]

@@ -154,6 +154,12 @@ class ListenerTest(ProxyCase):
 class NoTunnelTest(ProxyCase):
     """D3: nginx connects from the node itself — on 1980 that was the tunnel's admin without a password."""
 
+    def test_lost_nginx_socket_recovered_without_restart(self):
+        sock = self.proxy_on()
+        os.unlink(sock)
+        self.panel.refresh_addresses()
+        self.assertEqual(self.pcall("GET", "/api/overview").status, 401)
+
     def test_no_admin_without_a_password_with_and_without_headers(self):
         self.proxy_on()
         for nginx in (True, False):

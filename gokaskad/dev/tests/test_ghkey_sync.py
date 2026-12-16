@@ -319,6 +319,18 @@ class InstallShGhTokenTest(unittest.TestCase):
                            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
         return r.returncode, r.stdout.decode("utf-8", "replace")
 
+    def test_update_fetch_classifies_http_and_transport_failures(self):
+        code = """
+        curl() { printf '%s' "$STATUS"; return "$RC"; }
+        _k3_su_fetch dev "$KASKAD_ROOT/file" "" "$KASKAD_ROOT/header" && exit 99
+        printf '%s' "$K3_FETCH_REASON"
+        """
+        for status, rc, reason in (("000", "28", "network"), ("502", "22", "network"),
+                                   ("200", "0", "network"), ("401", "22", "fetch"),
+                                   ("403", "22", "fetch"), ("404", "22", "fetch")):
+            with self.subTest(status=status):
+                self.assertEqual(self.run_sh(code, {"STATUS": status, "RC": rc}), (0, reason))
+
     def test_kaskad_gh_token_skips_bad_cached_and_kaskad_gh_curl_fallbacks_on_401(self):
         with open(os.path.join(self.kroot, "etc", "kaskad", "bot_state", "system"), "w") as f:
             f.write("UPDATE_TOKEN=%s\n" % KEY_STALE)

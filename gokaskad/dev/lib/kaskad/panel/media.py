@@ -1,4 +1,4 @@
-"""Video hints use GitHub and a RAM cache by default. The panel never downloads clips to disk.
+"""Video hints use GitHub and RAM. The packaged course also caches verified H.264 and poster files on demand.
 An operator can also preinstall a read-only course under /opt/kaskad/assets/media, with the same manifest checks.
 
 Where they lie. The branch ``media`` of the repository the node already reads with its GitHub key
@@ -31,7 +31,7 @@ gets here; the key never leaves the node (``ghkey.open_github``: a redirect to a
 Limits. One file ≤ 12 MiB; in memory at most 4 clips / 32 MiB (the least recently used goes first), a file not asked
 for 10 minutes is dropped, ``clear()`` drops everything (the wizard finished). At most 2 downloads and 6 answers at a
 time. A stream holds its file until it ends, so the worst case is the cache plus the files of the running streams.
-The player writes no files. A preinstalled course is managed separately.
+The disk cache is capped at 160 MiB with 1 GiB reserved for the OS. A preinstalled course is managed separately.
 
 The memory given back (T-release-33721 F-mem). glibc keeps a freed buffer of a few MiB in the arena of its thread
 (its mmap threshold grows with the first big free), so the panel stayed at +190 MB after the wizard. Under glibc
@@ -54,13 +54,13 @@ import urllib.request
 
 from .. import ghkey, paths, util
 from ..i18n import tr
-from . import routes
+from . import media_cache, routes
 from .routes import HttpError
 
 MANIFEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media.json")
 SCHEMA = 1
 LANGS = ("ru", "en")
-VIDEO = ("hevc", "h264")                 # the order of <source>: HEVC first, H.264 for a browser without it
+VIDEO = ("h264", "hevc")                 # prefer a single widely supported encoding
 POSTER = "poster"
 TYPES = {"mp4": "video/mp4", "jpg": "image/jpeg", "webp": "image/webp"}
 MANIFEST_MAX = 256 * 1024                # bytes of media.json
@@ -112,10 +112,11 @@ class MediaError(Exception):
 
 
 class Manifest(object):
-    __slots__ = ("ref", "clips", "files")
+    __slots__ = ("ref", "clips", "files", "persist")
 
     def __init__(self, ref="media", clips=(), files=None):
         self.ref = ref
+        self.persist = False
         self.clips = tuple(clips)
         self.files = dict(files or {})
 
@@ -218,6 +219,7 @@ def manifest():
     with _lock:
         if _manifest[0] is None:
             _manifest[0] = load()
+            _manifest[0].persist = True
         return _manifest[0]
 
 
@@ -244,44 +246,67 @@ def _remote(f, ref, probe=False):
     whether the file is given (its first byte), b"". MediaError says why not (the reason of the last source tried).
     A key goes into the header of a request to the repository itself and nowhere else."""
     key = ghkey.current()[0]
+    if not key:
+        # No key in the fork: jsDelivr first (fast from RU), the repository itself as the fallback.
+        fail = MediaError("net")
+        for url, _may_key in _sources(ref, f.path):
+            try:
+                return _fetch_file(f, ref, probe, "", url)
+            except MediaError as e:
+                if e.reason == "sha":
+                    raise
+                fail = e
+        raise fail
+    try:
+        return _fetch_file(f, ref, probe, key)
+    except MediaError as exc:
+        # A revoked local token can mask a still-valid installer key. An integrity failure is never retried.
+        if exc.reason not in ("bad", "missing"):
+            raise
+        fallback = next((k for k, _fp in ghkey.ordered_candidates() if k != key), None)
+        if not fallback:
+            raise
+        return _fetch_file(f, ref, probe, fallback)
+
+
+def _fetch_file(f, ref, probe, key, url=None):
+    """One request to one place: the repository itself, unless ``url`` names another source."""
+    url = url or _sources(ref, f.path)[1][0]
+    headers = {"User-Agent": "kaskad"}
+    if key:
+        headers["Authorization"] = "token " + key
+    if probe:
+        headers["Range"] = "bytes=0-0"
     end = _now() + FETCH_TOTAL
-    fail = MediaError("net")
-    for url, may_key in _sources(ref, f.path):
-        headers = {"User-Agent": "kaskad"}
-        if may_key and key:
-            headers["Authorization"] = "token " + key
-        if probe:
-            headers["Range"] = "bytes=0-0"
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with ghkey.open_github(req, PROBE_TIMEOUT if probe else FETCH_TIMEOUT, connect_s=CONNECT_S) as r:
-                if probe:
-                    r.read(1)
-                    return b""
-                said = r.headers.get("Content-Length")
-                if said is not None and said.strip() != str(f.bytes):
-                    raise MediaError("size")
-                buf, n = bytearray(f.bytes), 0
-                with memoryview(buf) as mv:
-                    while n < f.bytes:
-                        if _now() > end:
-                            raise MediaError("net")
-                        got = r.readinto(mv[n:n + CHUNK])
-                        if not got:
-                            raise MediaError("size")
-                        n += got
-                if r.read(1):
-                    raise MediaError("size")
-                return buf
-        except urllib.error.HTTPError as e:
-            code = e.code
-            e.close()
-            fail = MediaError("bad" if code in (401, 403) else "missing" if code == 404 else "net")
-        except MediaError as e:
-            fail = e
-        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
-            fail = MediaError("net")
-    raise fail
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with ghkey.open_github(req, PROBE_TIMEOUT if probe else FETCH_TIMEOUT, connect_s=CONNECT_S) as r:
+            if probe:
+                r.read(1)
+                return b""
+            said = r.headers.get("Content-Length")
+            if said is not None and said.strip() != str(f.bytes):
+                raise MediaError("size")
+            buf, n = bytearray(f.bytes), 0
+            with memoryview(buf) as mv:
+                while n < f.bytes:
+                    if _now() > end:
+                        raise MediaError("net")
+                    got = r.readinto(mv[n:n + CHUNK])
+                    if not got:
+                        raise MediaError("size")
+                    n += got
+            if r.read(1):
+                raise MediaError("size")
+            return buf
+    except urllib.error.HTTPError as e:
+        code = e.code
+        e.close()
+        raise MediaError("bad" if code in (401, 403) else "missing" if code == 404 else "net")
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+        raise MediaError("net")
+
+
 
 
 # ── the memory ──────────────────────────────────────────────────────────────
@@ -522,15 +547,14 @@ def data(key):
             raise MediaError(bad[0])
         # F-502: GitHub has just not answered — the next <source> of the player is refused now, not after CONNECT_S
         local = _preview(f)
-        if not local and _down():
+        cached = media_cache.locate(f) if m.persist and not local else None
+        if not local and not cached and _down():
             raise MediaError("net")
         if not _downloads.acquire(timeout=FETCH_TOTAL):
             raise MediaError("busy")
-        if not local and _down():                    # it stopped answering while this one waited for its turn
-            _downloads.release()
-            raise MediaError("net")
         try:
             _tune()
+            downloaded = False
             if local:
                 try:
                     with open(local, "rb") as src:
@@ -538,11 +562,18 @@ def data(key):
                 except OSError:
                     raise MediaError("missing")
             else:
-                got = _remote(f, m.ref)
+                got = media_cache.read(f, cached) if cached else None
+                if got is None:
+                    if _down():
+                        raise MediaError("net")
+                    got = _remote(f, m.ref)
+                    downloaded = True
             if len(got) != f.bytes:
                 raise MediaError("size")
             if hashlib.sha256(got).hexdigest() != f.sha256:
                 raise MediaError("sha")
+            if downloaded and m.persist:
+                media_cache.save(f, got)
         except MediaError as e:
             if e.reason != "nokey":                  # the key may come any second (the stage «protocols» asks for it)
                 with _lock:
@@ -560,7 +591,7 @@ def data(key):
             _fails.pop(key, None)
             _said.pop(key, None)
             _probes[key] = (True, _now() + PROBE_OK_S)
-            if not local:
+            if downloaded:
                 _net_down[0] = 0.0
         CACHE.put(key, got, f.codec == POSTER)
     _changed()
@@ -595,7 +626,7 @@ def _ready(f, ref):
 
 def listing(lang, stage=None, base="", check=True, mode=None):
     """The clips of ``stage`` (None — of every stage, unchecked) in ``lang`` for the page: ``[{"id", "stage",
-    "title", "dur": seconds, "poster": address | None, "sources": [{"src", "type"}], "ready": bool}]`` — HEVC first.
+    "title", "dur": seconds, "poster": address | None, "sources": [{"src", "type"}], "ready": bool}]`` — H.264 first.
     ``ready`` — GitHub answers for the clip now: the page shows its button only then. A clip without a file in this
     language is not in the list (no voice of another language instead). ``base`` — the address of the route.
     ``mode`` — the mode of the wizard (node | classic): a clip with ``modes`` is only in the list of its modes;
@@ -612,18 +643,21 @@ def listing(lang, stage=None, base="", check=True, mode=None):
             continue
         poster = m.files.get(file_key(c.id, lang, POSTER))
         ok = False
-        if check and stage is not None and all(_preview(f) for f in vids):
-            try:
-                for f in vids:
-                    data(f.key)  # a preview button requires verified video bytes, not just a poster
+        if check and stage is not None:
+            preferred = vids[0]
+            if CACHE.has(preferred.key):
                 ok = True
-            except MediaError:
-                ok = False
-        elif check and stage is not None and not down:
-            if any(CACHE.has(f.key) for f in vids):
-                ok = True
-            else:
-                ok, down = _ready(poster or vids[0], m.ref)
+            elif _preview(preferred) or (m.persist and media_cache.locate(preferred)):
+                try:
+                    data(preferred.key)
+                    ok = True
+                except MediaError:
+                    pass
+            elif not down:
+                ok, down = _ready(poster or preferred, m.ref)
+                if not ok and not down and poster:
+                    # A missing thumbnail must not disable a playable lesson.
+                    ok, down = _ready(preferred, m.ref)
         out.append({"id": c.id, "stage": c.stage, "title": c.title[lang], "dur": int(round(vids[0].duration)),
                     "poster": _href(base, poster) if poster is not None else None,
                     "sources": [{"src": _href(base, f), "type": 'video/mp4; codecs="%s"' % f.codecs} for f in vids],

@@ -424,14 +424,9 @@ def rule(o):
         for proto, port, _b in product_ports(p):
             if seen.setdefault((proto, port), p["id"]) != p["id"]:
                 return "port_clash"
-    fixed_tcp = set()
+    # Port 62789 is reserved for the local API even on a VLESS-only node.
     for p in ps:
-        for proto, port, _b in product_ports(p):
-            if proto == "tcp" and not (p["id"] == "govless" and port in (p["panel_port"], p["sub_port"])):
-                fixed_tcp.add(port)
-    for p in ps:
-        if p["id"] == "govless" and (p["panel_port"] == p["sub_port"] or p["panel_port"] in fixed_tcp
-                                     or p["sub_port"] in fixed_tcp):
+        if p["id"] == "govless" and len({p["panel_port"], p["sub_port"], 62789}) != 3:
             return "port_clash"
     return None
 

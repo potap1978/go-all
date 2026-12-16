@@ -249,6 +249,11 @@ def reload(runner, st):
             res = runner.run(["systemctl", "restart", xray.UNIT])
             action = "restart" if res.ok else "restart failed"
         out.append({"name": "vless", "action": action})
+    from ..gw import vpn_dns
+    if vpn_dns.wanted(st) and _unit_active(runner, vpn_dns.UNIT):
+        # LoadCredential snapshots the pair at service start.
+        renewed = runner.run(["systemctl", "restart", vpn_dns.UNIT])
+        out.append({"name": "vpn_dns", "action": "restart" if renewed.ok else "restart failed"})
     got = _hy2(runner, st)
     if got:
         out.append(got)

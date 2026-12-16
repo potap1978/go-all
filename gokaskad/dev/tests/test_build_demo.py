@@ -353,7 +353,7 @@ class Clips(unittest.TestCase):
                                     (("q1", "hevc"), ("q1", "h264"), ("q1", "poster"), ("q8", "h264"))))
         q1 = stages["welcome"][0]
         self.assertEqual((q1["id"], q1["lang"], q1["dur"], q1["modes"]), ("q1", "ru", 47, []))
-        self.assertEqual([s["type"].split('"')[1].split(".")[0] for s in q1["sources"]], ["hvc1", "avc1"])
+        self.assertEqual([s["type"].split('"')[1].split(".")[0] for s in q1["sources"]], ["avc1", "hvc1"])
         self.assertTrue(q1["poster"].startswith("media/qs/q1-ru-poster-"))
         for s in q1["sources"] + [{"src": q1["poster"]}]:
             self.assertTrue(os.path.isfile(os.path.join(app, s["src"])), s)

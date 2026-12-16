@@ -329,6 +329,9 @@ def conf_text(st, via_pool, direct=None, filter_aaaa=True, rules=None, port=PORT
         "bogus-priv",
         "cache-size=1000",
         "pid-file=%s" % pid]
+    from . import vpn_dns
+    if vpn_dns.wanted(st):
+        lines.append("host-record=%s,%s" % (vpn_dns.CHECK_NAME, addr.dns_ip(st)))
     if filter_aaaa:
         lines.append("filter-AAAA")
     if (via_pool and direct) or split:
@@ -719,6 +722,9 @@ def apply(st, runner, via_pool, direct=None):
         out["changed"] = out["changed"] or out["aaaa"]["changed"]
     elif _remove6(runner):
         out["changed"] = True
+    from . import vpn_dns
+    if vpn_dns.wanted(st) or os.path.exists(gsys.unit_path(vpn_dns.UNIT)):
+        out["encrypted"] = vpn_dns.apply(st, runner, direct, _on6(st), ru)
     return out
 
 
@@ -748,7 +754,8 @@ def _remove_direct(runner):
 
 
 def stop(runner):
-    for unit in (UNIT_RU6, UNIT_DIRECT6, UNIT6, UNIT_RU, UNIT_DIRECT):
+    from . import vpn_dns
+    for unit in (vpn_dns.UNIT, UNIT_RU6, UNIT_DIRECT6, UNIT6, UNIT_RU, UNIT_DIRECT):
         if os.path.exists(gsys.unit_path(unit)):
             runner.run(["systemctl", "disable", "--now", unit])
     if not os.path.exists(gsys.unit_path(UNIT)):
@@ -759,6 +766,8 @@ def stop(runner):
 
 
 def remove(runner):
+    from . import vpn_dns
+    vpn_dns.remove(runner)
     _remove6(runner)
     _remove_ru(runner)
     _remove_direct(runner)

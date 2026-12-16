@@ -3,7 +3,7 @@ session of the wizard and only under its secret path; a file is a key of the man
 Range/206 for seeking; a file that is not the one of the manifest (size, SHA-256) is refused and not kept; the limits
 of the memory (4 clips / 32 MiB, 10 minutes, «Готово»); no key or no network — «not ready», no error; the request to
 GitHub carries the key of the node to raw.githubusercontent.com only and nothing of it reaches an answer or the
-journal; nothing is written to the disk. The tool of the publisher (tools/qs_media.py) reads real MP4 files."""
+journal. Injected manifests are memory-only. The official cache is bounded and verified. The tool of the publisher (tools/qs_media.py) reads real MP4 files."""
 
 import hashlib
 import io
@@ -159,6 +159,9 @@ class AccessTest(MediaCase):
         self.assertEqual(self.remote.calls, [])
 
 
+ORIGINAL_REMOTE = media._remote
+
+
 class ListTest(MediaCase):
     def test_the_language_of_the_page_and_the_order_of_the_sources(self):
         a, b, p = blob(3000, 1), blob(3100, 2), blob(500, 3)
@@ -169,10 +172,10 @@ class ListTest(MediaCase):
                          [("q2", "Узел или пробросы", 45, True), ("q3", "Свой домен", 45, True)])
         q2 = ru["clips"][0]
         sha = dict((f["codec"], f["sha256"][:12]) for f in files if f["id"] == "q2" and f["lang"] == "ru")
-        # HEVC first, H.264 after it — whatever the order of the manifest; addresses relative to the page
+        # H.264 first, HEVC after it — whatever the order of the manifest; addresses relative to the page
         self.assertEqual(q2["sources"], [
-            {"src": "api/setup/media/q2-ru-hevc?v=" + sha["hevc"], "type": 'video/mp4; codecs="hvc1.1.6.L120.90, mp4a.40.2"'},
-            {"src": "api/setup/media/q2-ru-h264?v=" + sha["h264"], "type": 'video/mp4; codecs="avc1.640029, mp4a.40.2"'}])
+            {"src": "api/setup/media/q2-ru-h264?v=" + sha["h264"], "type": 'video/mp4; codecs="avc1.640029, mp4a.40.2"'},
+            {"src": "api/setup/media/q2-ru-hevc?v=" + sha["hevc"], "type": 'video/mp4; codecs="hvc1.1.6.L120.90, mp4a.40.2"'}])
         self.assertEqual(q2["poster"], "api/setup/media/q2-ru-poster?v=" + sha["poster"])
         self.assertIsNone(ru["clips"][1]["poster"])
         # English: only the clips that have an English file — never the voice of another language
@@ -233,6 +236,52 @@ class ListTest(MediaCase):
                 stream.write(blob(4000, 2))
             self.assertFalse(media.listing("ru", "welcome")[0]["ready"])
             self.assertFalse(self.remote.calls)
+
+    def test_verified_lesson_offline_without_hevc_or_poster_and_damaged_cache(self):
+        data = blob(4000)
+        self.install(("q1", "ru", "h264", data), ("q1", "ru", "hevc", blob(2000, 2)))
+        media.manifest().persist = True
+        self.assertTrue(paths.root())
+        f, _ = media.data("q1-ru-h264")
+        h, _ = media.data("q1-ru-hevc")
+        self.assertIsNone(media.media_cache.locate(h))
+        media.clear()
+        with mock.patch.object(media, "_down", return_value=True):
+            self.assertTrue(media.listing("ru", "welcome")[0]["ready"])
+            self.assertEqual(media.data(f.key)[1], data)
+        media.clear()
+        with open(media.media_cache.locate(f), "wb") as out:
+            out.write(blob(4000, 5))
+        self.assertEqual(media.data(f.key)[1], data)
+        self.assertEqual([r[0] for r in self.remote.calls], [f.key, h.key, f.key])
+
+    def test_disk_cache_is_bounded_and_optional(self):
+        self.assertTrue(paths.root())
+        self.install(("q1", "ru", "h264", blob(3000)), ("q2", "ru", "h264", blob(3000, 2)))
+        media.manifest().persist = True
+        with mock.patch.object(media.media_cache, "LIMIT", 5000):
+            a, _ = media.data("q1-ru-h264")
+            b, _ = media.data("q2-ru-h264")
+        self.assertIsNone(media.media_cache.locate(a))
+        self.assertTrue(media.media_cache.locate(b))
+        media.clear()
+        with mock.patch.object(media.media_cache, "RESERVE", 2**60):
+            self.assertEqual(media.data(a.key)[1], blob(3000))
+        self.assertIsNone(media.media_cache.locate(a))
+
+    def test_revoked_key_falls_back_but_integrity_failure_never_does(self):
+        self.install(("q1", "ru", "h264", blob(4000)))
+        f = media.manifest().files["q1-ru-h264"]
+        with mock.patch.object(ghkey, "current", return_value=("first", "a")), \
+                mock.patch.object(ghkey, "ordered_candidates", return_value=[("first", "a"), ("second", "b")]), \
+                mock.patch.object(media, "_fetch_file", side_effect=[media.MediaError("bad"), b"ok"]) as get:
+            self.assertEqual(ORIGINAL_REMOTE(f, "media"), b"ok")
+            self.assertEqual([c.args[-1] for c in get.call_args_list], ["first", "second"])
+            get.reset_mock()
+            get.side_effect = media.MediaError("sha")
+            with self.assertRaises(media.MediaError):
+                ORIGINAL_REMOTE(f, "media")
+            self.assertEqual(get.call_count, 1)
 
     def test_no_network_no_button_no_error(self):
         self.install(("q2", "ru", "h264", blob(3000, 1)), ("q3", "ru", "h264", blob(2000, 2)))
@@ -436,17 +485,12 @@ class FileTest(MediaCase):
         self.assertEqual(got, [206] * 4)
         self.assertEqual(len(self.fetched()), 1)
 
-    def test_nothing_goes_to_the_disk(self):
+    def test_injected_manifest_never_writes_to_disk(self):
         with mock.patch.object(media, "open", create=True) as opened:
             self.assertEqual(self.get("/q1-ru-h264").status, 200)
             self.assertEqual(self.get("?stage=welcome").status, 200)
         opened.assert_not_called()
-        with open(media.__file__.replace(".pyc", ".py"), encoding="utf-8") as f:
-            src = f.read()
-        self.assertEqual([ln.strip() for ln in src.splitlines() if "open(" in ln and "open_github" not in ln],
-                         ['with open(path, "rb") as f:', 'with open(local, "rb") as src:'])  # manifest and RAM preview only
-        for word in ("tempfile", "shutil", "os.rename", "os.replace", "atomic_write", ".write("):
-            self.assertNotIn(word, src, word)
+        self.assertFalse(os.path.lexists(paths.P("/var/cache/kaskad-media")))
         seen = [os.path.join(d, n) for d, _, names in os.walk(paths.P("/")) for n in names
                 if n.endswith((".mp4", ".jpg", ".webp"))]
         self.assertEqual(seen, [])

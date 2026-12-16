@@ -212,7 +212,8 @@ class WindowFlowTest(unittest.TestCase):
         self.assertNotIn("gwSuggestToast(r.suggest_base); return; }", self.app)
         self.assertIn("const act = gwSuggestAct(r && r.suggest_base)", self.app)
         # З-1 REV-3315-fin: сеть сменили из окна — карточка перепроверяет ключ (поведение — behave:sugnet)
-        self.assertIn('errFix: (e) => gwSuggestAct(e && isObj(e.data) ? e.data.suggest_base : "", () => ux.recheck())', self.app)
+        self.assertIn('return gwSuggestAct(e && isObj(e.data) ? e.data.suggest_base : "", () => ux.recheck());', self.app)
+        self.assertIn('if (existing) await refreshSub(existing);', self.app)
         self.assertIn("on: () => gwNetOpen({ base, onDone: done })", self.app)
         self.assertEqual(self.app.count("gwNetDone(pre, res);"), 2)          # «Применить» и «Вернуть прежнюю сеть»
         self.assertIn("recheck: function () { if (dead || S.adding) { return; } S.err = ''; S.fix = null; S.act = null; changed(); },", self.ux)

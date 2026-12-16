@@ -369,6 +369,9 @@ def plan(st, runner=None, ctx=None, decision=None, ports=True):
     if any(t["mark"] == exits.MARK_SPREAD for t in tg.values()):
         p["spread"] = spread_marks(st, dec, pool_exits)
     from . import dns as dnsd
+    from . import vpn_dns
+    if vpn_dns.wanted(st):
+        p["vpn_tls"] = True
     want = dnsd.ru_wanted(st)
     if want:                                            # 3.3.7.25: the gate gw_dnsru — only while kaskad-gw-dnsru runs
         p["dnsru"] = dnsd.live_ru(bool(v6net.on(st) and v6net.conf(st)["dns6"]))
@@ -1030,14 +1033,58 @@ def dns_dnat_rules(st, p=None):
     p = p or {}
     ip = addr.dns_ip(st)
     dst = dns_match(st)                                # TORRENT-1: any :53 of a client while the switch is on
-    out = ["ip saddr @gw_nets %smeta l4proto { tcp, udp } th dport %d meta mark set ip saddr map @%s"
-           % (dst, DNS_PORT, MAP)]
+    from . import vpn_dns
+    out = []
+    if vpn_dns.wanted(st):
+        for proto in vpn_dns.PORTS:
+            out.extend(_encrypted_route(st, p, proto))
+    out.append("ip saddr @gw_nets %smeta l4proto { tcp, udp } th dport %d meta mark set ip saddr map @%s"
+               % (dst, DNS_PORT, MAP))
     out += v6net.dns_rules(st, p)                      # V6T (Р-6): gw_aaaa to the dnsmasq with AAAA, ahead of the rest
     out += ["ip saddr @gw_nets %smeta mark %s %s dport %d meta mark set 0x0 dnat to %s:%d"
             % (dst, _hex(exits.MARK_DIRECT), proto, DNS_PORT, ip, dns.PORT_DIRECT) for proto in ("udp", "tcp")]
     out += dnsru_rules(st, p, dns.PORT_RU)
     out += ["ip saddr @gw_nets %s%s dport %d meta mark set 0x0 dnat to %s:%d"
             % (dst, proto, DNS_PORT, ip, dns.PORT) for proto in ("udp", "tcp")]
+    return out
+
+
+def _encrypted_route(st, p, proto=None):
+    """Same backend priority as port 53, only for the internal IP. In gw_dns
+    select the backend for new connections. In gw_pre (proto=None) also
+    recheck established connections: DNAT alone pins the old route until
+    TCP closes, even after revoking direct DNS or closing the RU gate.
+    """
+    from . import dns, vpn_dns
+    ip = addr.dns_ip(st)
+    if proto is None:
+        match = "ip daddr %s tcp dport { 443, 853 } ct status dnat " % ip
+    else:
+        match = "ip saddr @%s ip daddr %s tcp dport %d " % (LIVE, ip, proto)
+    direct = "meta mark %s " % _hex(exits.MARK_DIRECT)
+    out = [match + "meta mark set 0x0 meta mark set ip saddr map @%s" % MAP]
+
+    def target(where, backend):
+        if proto is None:
+            ports = ", ".join(str(vpn_dns.port(t, backend)) for t in vpn_dns.PORTS)
+            out.append(match + where + "ct reply proto-src != { %s } drop" % ports)
+            out.append(match + where + "meta mark set 0x0 return")
+        else:
+            out.append(match + where + "meta mark set 0x0 dnat to %s:%d" % (ip, vpn_dns.port(proto, backend)))
+
+    def group(scope, normal, plain, ru):
+        target(scope + direct, plain)
+        if "dnsru" in p:
+            gate = scope + "tcp dport @%s " % DNSRU
+            target(gate + "ip saddr @%s " % RD, ru)
+            if p.get("rx") is not None:
+                out.append(match + gate + "meta mark set ip saddr map @%s" % RX)
+                target(gate + direct, ru)
+        target(scope, normal)
+
+    if v6net.on(st) and v6net.conf(st)["dns6"]:
+        group("ip saddr @%s " % v6net.AAAA, dns.PORT6, dns.PORT_DIRECT6, dns.PORT_RU6)
+    group("", dns.PORT, dns.PORT_DIRECT, dns.PORT_RU)
     return out
 
 
@@ -1053,20 +1100,29 @@ def dnsru_rules(st, p, port, scope=""):
     if "dnsru" not in (p or {}):
         return []
     ip = addr.dns_ip(st)
+    from . import vpn_dns
     dst = dns_match(st)
+    # gw_dnsru also holds 443/853 with private TLS. Never take other HTTPS traffic.
+    def guarded(proto):
+        return proto + " dport 53 " + proto if vpn_dns.wanted(st) else proto
+
     who = scope or "ip saddr @gw_nets "
-    out = ["%sip saddr @%s %s%s dport @%s meta mark set 0x0 dnat to %s:%d" % (scope, RD, dst, proto, DNSRU, ip, port)
+    out = ["%sip saddr @%s %s%s dport @%s meta mark set 0x0 dnat to %s:%d" % (scope, RD, dst, guarded(proto), DNSRU, ip, port)
            for proto in ("udp", "tcp")]
     if p.get("rx") is not None:
-        out.append("%s%smeta l4proto { tcp, udp } th dport @%s meta mark set ip saddr map @%s" % (who, dst, DNSRU, RX))
+        out.append("%s%smeta l4proto { tcp, udp } %s dport @%s meta mark set ip saddr map @%s"
+                   % (who, dst, guarded("th"), DNSRU, RX))
         out += ["%s%smeta mark %s %s dport @%s meta mark set 0x0 dnat to %s:%d"
-                % (who, dst, _hex(exits.MARK_DIRECT), proto, DNSRU, ip, port) for proto in ("udp", "tcp")]
+                % (who, dst, _hex(exits.MARK_DIRECT), guarded(proto), DNSRU, ip, port) for proto in ("udp", "tcp")]
     return out
 
 
 def dnsru_elems(p):
-    """The elements of gw_dnsru the plan wants: ["53"] while kaskad-gw-dnsru runs, else []."""
-    return [str(DNS_PORT)] if (p or {}).get("dnsru") else []
+    """Keep the ordinary and optional TLS transports behind the same live gate."""
+    if not (p or {}).get("dnsru"):
+        return []
+    from . import vpn_dns
+    return [str(DNS_PORT)] + ([str(port) for port in vpn_dns.PORTS] if p.get("vpn_tls") else [])
 
 
 def _dnsru_refill(T, elems):
@@ -1149,6 +1205,12 @@ def rules(st, p=None, spoof=None):
     pre = ["ct direction reply ct mark %s 0xffff != 0x0 meta mark set meta mark %s %s"
            % (nft.AND, nft.OR, _hex(REPLY_MARK)),
            'iifname "lo" return']
+    from . import vpn_dns
+    if vpn_dns.wanted(st):
+        # Never let a client choose a backend or reach a listener on a LAN/WAN
+        # interface. Only after this hook can gw_dns translate 443 and 853.
+        hidden = vpn_dns.hidden_ports()
+        pre.append("ip daddr %s tcp dport { %s } drop" % (dns, ", ".join(map(str, hidden))))
     pre.extend(mip.in_rules(p.get("mip")))             # Ш3: the inbounds only on the chosen addresses (PLAN §3)
     pre += ['iifname "%s" ip saddr != @gw_nets drop' % C,
            'iifname "%s" fib saddr . iif oif missing drop' % C]
@@ -1165,7 +1227,11 @@ def rules(st, p=None, spoof=None):
             % (dns, ", ".join(str(x) for x in _dns_own_ports(st, p))),   # V6T: 5374, 5384; 3.3.7.25: 5394 (5395)
             "ip saddr != @%s drop" % LIVE,
             "ip saddr @%s fib daddr type local drop" % RUONLY,       # Б1: only Russia — no services of the node
-            "fib daddr type local meta mark set %s ct mark set ct mark %s %s return" % (N, nft.OR, N),
+           ]
+    if vpn_dns.wanted(st):
+        pre.extend(_encrypted_route(st, p))
+        pre.append("ip daddr %s tcp dport { 443, 853 } ct mark set ct mark %s %s return" % (dns, nft.OR, K))
+    pre += ["fib daddr type local meta mark set %s ct mark set ct mark %s %s return" % (N, nft.OR, N),
             "ip daddr @gw_nets return"]
     bt = rules_apply.torrent_on(st)
     if bt:                                             # TORRENT-1: before the marks and TPROXY — every path of the kernel
@@ -3683,7 +3749,8 @@ def sync_dnsru_gate(runner, st, dns_res=None):
     six = bool(v6net.on(st) and v6net.conf(st)["dns6"])
     active = gsys.unit_active(runner, dnsd.UNIT_RU) and (not six or gsys.unit_active(runner, dnsd.UNIT_RU6))
     open_now = (not dnsd.ru_error(dns_res)) and (dnsd.live_ru(six) or active)
-    want = [str(DNS_PORT)] if open_now else []
+    from . import vpn_dns
+    want = dnsru_elems({"dnsru": open_now, "vpn_tls": vpn_dns.wanted(st)})
     if set_elems(live, DNSRU) == set(want):
         return False
     res = runner.run([nft.NFT, "-f", "-"], input="\n".join(_dnsru_refill(nft.TABLE, want)) + "\n")

@@ -118,6 +118,25 @@ class ThresholdTest(RootCase):
             self.mon._send.assert_called_once()
         self.assertFalse(thresholds.replaces({"kind": "host_mem", "args": {"check": "oom"}}, {"mem": 5}))
 
+    def test_loss_below_configured_threshold_neither_alerts_nor_recovers(self):
+        self.config(loss=5)
+        self.mon._gw_seen = 0
+        health = {"at": NOW, "checks": {"loss": {"level": "warn", "value": 4.2}}}
+        event = {"kind": "host_loss", "ts": NOW, "key": "gw_host.event.raise",
+                 "args": {"push": True, "check": "loss", "level": "warn"}}
+        live = {"host": {"health": health}, "events": [event]}
+        with mock.patch.object(monitor.data, "live_doc", return_value=live):
+            self.mon.gw_tick(NOW)
+            event.update(ts=NOW + 10, key="gw_host.event.clear")
+            health["checks"]["loss"].update(level="ok", value=0)
+            self.mon.gw_tick(NOW + 10)
+            self.mon._send.assert_not_called()
+            event.update(ts=NOW + 20, key="gw_host.event.raise")
+            health["checks"]["loss"].update(level="warn", value=5)
+            self.mon.gw_tick(NOW + 20)
+            self.mon.gw_tick(NOW + 30)
+            self.mon._send.assert_called_once()
+
     def test_threshold_feed_without_chat_retains_one_event_through_retries(self):
         from kaskad.panel import sse
         cfg = self.config(cpu=85)

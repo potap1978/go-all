@@ -2378,7 +2378,16 @@ def _partner_private(req):
 def gw_provider_browser(req):
     from ..exit_providers import interactive
     from . import speed
-    result = interactive.handle(speed.bind_key(req.session), _partner_private(req))
+    from ..exit_providers import browser_setup
+    data = _partner_private(req)
+    owner = speed.bind_key(req.session)
+    if owner and data in ({"op": "prepare"}, {"op": "prepare_status"}):
+        code = browser_setup.request(start=data["op"] == "prepare")
+        result = {"ok": code == "prepared", "code": code}
+    else:
+        result = interactive.handle(owner, data)
+        if result.get("code") == "unavailable" and data.get("op") == "open":
+            result["code"] = browser_setup.prerequisite() or "browser_start"
     return json_response(result, headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"})
 
 

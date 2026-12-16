@@ -434,11 +434,13 @@ def derive(prev_raw, raw):
             s.update(tot)
             if dt:
                 s["rx_rate"], s["tx_rate"] = tot["rx"] / dt, tot["tx"] / dt
+    # time_squeeze counts receive cycles that hit their time or work budget.
+    # Only dropped counts discarded packets. The counters can wrap independently.
     sn1, sn0 = raw.get("softnet"), p.get("softnet")
-    s["softnet_n"] = None
+    s["softnet_n"] = s["softnet_squeezed_n"] = None
     if isinstance(sn1, dict) and isinstance(sn0, dict):
-        a, b = _d(sn0.get("dropped"), sn1.get("dropped")), _d(sn0.get("squeezed"), sn1.get("squeezed"))
-        s["softnet_n"] = None if a is None or b is None else a + b
+        s["softnet_n"] = _d(sn0.get("dropped"), sn1.get("dropped"))
+        s["softnet_squeezed_n"] = _d(sn0.get("squeezed"), sn1.get("squeezed"))
     s["softnet"] = (s["softnet_n"] / dt) if s["softnet_n"] is not None and dt else None
     t1, t0 = raw.get("tcp"), p.get("tcp")
     s["retrans"] = _d((t0 or {}).get("retrans"), (t1 or {}).get("retrans")) if t1 and t0 else None
@@ -1006,7 +1008,9 @@ def _ev_rate(rule, st, s, rs, cfg, ctx, now, mono):
         return _wait(have, span)
     v = sum(p[1] for p in pts) / len(pts)
     lvl = _level(rs, rule, _scalar_preds(rule, v))
-    return _real(rs, rule, lvl, _r1(v), _find(rule["id"], lvl, n=_r1(v)), msg("gw_host.advice." + rule["id"]))
+    # Keep the old message key for historical events based on the mixed counter.
+    variant = "_dropped" if rule["id"] == "softnet" else ""
+    return _real(rs, rule, lvl, _r1(v), _find(rule["id"], lvl, variant, n=_r1(v)), msg("gw_host.advice." + rule["id"]))
 
 
 def port_text(mbit):
@@ -1446,9 +1450,12 @@ def _round_summary(st, s, mono):
             if r["alarm"] and RANK[sh] >= RANK[r["alarm"]]:
                 alarm = True
     keys = ("busy", "steal", "iowait", "softirq", "load_core", "psi_cpu", "psi_mem", "psi_io", "mem_pct", "swap_pct",
-            "rx", "tx", "rx_rate", "tx_rate", "pkts", "drops", "errs", "softnet_n", "retrans", "out_segs",
+            "rx", "tx", "rx_rate", "tx_rate", "pkts", "drops", "errs", "retrans", "out_segs",
             "listen_n", "conntrack_pct", "fd_sys")
     row = dict((k, s.get(k)) for k in keys)
+    # Preserve the historical host_m1.softnet series, including gaps on either reset.
+    dropped, squeezed = s.get("softnet_n"), s.get("softnet_squeezed_n")
+    row["softnet_events_n"] = None if dropped is None or squeezed is None else dropped + squeezed
     row.update(level=lv, warn=warn, alarm=alarm)
     st["rounds"] = _trim(st["rounds"] + [[mono, row]], mono, 60)
     if s.get("minute"):
@@ -1790,7 +1797,7 @@ def minute_row(state, mono):
            "tx_peak": _r2(max([x for x in col("tx_rate") if x is not None] or [0])) if
            any(x is not None for x in col("tx_rate")) else None,
            "pkts": _sum(col("pkts")), "drops": _sum(col("drops")), "errs": _sum(col("errs")),
-           "softnet": _sum(col("softnet_n")), "retrans": _sum(col("retrans")), "out_segs": _sum(col("out_segs")),
+           "softnet": _sum(col("softnet_events_n")), "retrans": _sum(col("retrans")), "out_segs": _sum(col("out_segs")),
            "listen": _sum(col("listen_n")), "conntrack": _r2(max([x for x in col("conntrack_pct") if x is not None]
                                                                    or [None])) if
            any(x is not None for x in col("conntrack_pct")) else None,
@@ -1855,6 +1862,8 @@ def to_disk(state):
         rec = dict((k, rs.get(k)) for k in KEEP_RS)
         if rid == "cert" and rs.get("pushed_ip"):
             rec["pushed_ip"] = True
+        if rid == "softnet":
+            rec["counter"] = "dropped"
         rec["sub"] = dict(rs["sub"]) if isinstance(rs.get("sub"), dict) and rs["sub"] else None
         q = _num(rs.get("quiet_until"))
         rec["quiet_until_wall"] = (st["at"] + (q - st["mono"])) if q is not None and st.get("at") is not None \
@@ -1895,6 +1904,10 @@ def from_disk(doc, mono, now=None):
     rules = {}
     for rid, rec in (doc.get("rules") or {}).items():
         if rid not in RULES or not isinstance(rec, dict):
+            continue
+        if rid == "softnet" and rec.get("counter") != "dropped":
+            # The old alert could be time_squeeze alone. Start a fresh window
+            # without replaying it or sending a spurious recovery on upgrade.
             continue
         rs = dict((k, rec.get(k)) for k in KEEP_RS)
         for k in ("said", "pending"):

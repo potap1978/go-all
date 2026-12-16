@@ -965,6 +965,9 @@ def update_priority_item(runner, item_id, name=None, source_val=None, action=Non
                 target_item["who"] = priority.validate_who(new, who)
             if enabled is not None:
                 target_item["enabled"] = bool(enabled)
+        # The list can send just the toggle. Check the target only on enable.
+        if action is None and enabled is True and target_item["action"].startswith("exit:"):
+            priority.validate_action(new, target_item["action"])
         if clean_sched is not _UNSET:
             target_item["schedule"] = clean_sched
 
@@ -982,11 +985,10 @@ def update_priority_item(runner, item_id, name=None, source_val=None, action=Non
                 old_st, new, det["rf_orgs"], rf=rf,
                 require_direct_gate=req_direct,
             )
-        if item_id == "force" and enabled is False and rapply.ru_ok(new):
-            priority.enforce_priority_rf_gate(old_st, new, det["rf_orgs"], rf=rf, require_direct_gate=True)
-
         pbox = new.setdefault("gateway", {}).setdefault(priority.PRIORITY_KEY, {})
         pbox["items"] = cur_items
+        if item_id == "force" and enabled is False:
+            _check_force_removal(old_st, new, rf)
         if restored:
             pbox[priority.REMOVED_KEY] = [x for x in _removed_list(pbox) if x != item_id]
         return dict(target_item)
@@ -999,6 +1001,15 @@ def update_priority_item(runner, item_id, name=None, source_val=None, action=Non
     view = priority.view_priority(st_now)
     row = next((r for r in view["items"] if r["id"] == updated["id"]), updated)
     return {"ok": True, "item": row, "priority": view, "ver": view["ver"], "apply": res}
+
+
+def _check_force_removal(old_st, new, rf):
+    # Removing FORCE can expose a direct rule even before ru_direct is active.
+    # Check the proposed order so a confirmation can cover the exact same
+    # change the gateway checks when saving, including on the second request.
+    if rapply.ru_ok(new) or rfgate.need(old_st, new):
+        det = priority.source_details(new, "builtin:force")
+        priority.enforce_priority_rf_gate(old_st, new, det["rf_orgs"], rf=rf, require_direct_gate=True)
 
 
 def _removed_list(pbox):
@@ -1041,9 +1052,8 @@ def delete_priority_item(runner, item_id, rf=None):
             pbox[priority.REMOVED_KEY] = [x for x in _removed_list(pbox) if x != item_id] + [item_id]
             if item_id == "ads":
                 model.set_rules_conf(new, block_ads=False)
-            elif item_id == "force" and rapply.ru_ok(new):
-                det = priority.source_details(new, "builtin:force")
-                priority.enforce_priority_rf_gate(old_st, new, det["rf_orgs"], rf=rf, require_direct_gate=True)
+            elif item_id == "force":
+                _check_force_removal(old_st, new, rf)
         return item_id
 
     gone_id, res = _change(runner, mutate)
@@ -1262,9 +1272,16 @@ def get_doh(st=None):
 
 
 def set_doh(runner, block_public=None, server_enabled=None):
-    """Toggle independent public DoH/DoT blocker without touching ``block_ads``, ``rutracker.org``, or custom lists."""
+    """Configure private DNS and the independent public DoH/DoT blocker without touching ``block_ads``, ``rutracker.org``, or custom lists."""
     if block_public is None and server_enabled is None:
         raise KaskadError(tr("rules.doh.nothing"), code=USAGE)
+
+    for key, value in (("block_public", block_public), ("server_enabled", server_enabled)):
+        if value is not None and not isinstance(value, bool):
+            raise KaskadError(tr("rules.panel.bool", field=key), code=USAGE)
+    if server_enabled is True:
+        from ..gw import vpn_dns
+        vpn_dns.prepare(state.load(), _runner(runner))
 
     def mutate(new, sec):
         return priority.mutate_doh(new, block_public=block_public, server_enabled=server_enabled)

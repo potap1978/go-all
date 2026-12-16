@@ -204,7 +204,7 @@ def page_html(path, ver, depth, title, extra_head="", extra_body=""):
 
 # ── video clips of the wizard ───────────────────────────────────────────────
 
-VIDEO = ("hevc", "h264")         # HEVC first, H.264 the fallback — as kaskad.panel.media.listing
+VIDEO = ("h264", "hevc")         # same preference as kaskad.panel.media.listing
 
 
 def sha256(path):
@@ -223,7 +223,7 @@ def copy_media(app, media_dir):
     total = 0
     for fl in man.get("files", []):
         rel = fl["path"]
-        if not re.match(r"^qs/[a-z0-9-]+\.(mp4|jpg|webp)$", rel):
+        if not re.match(r"^(?:media/)?qs/[a-z0-9-]+\.(mp4|jpg|webp)$", rel):
             fail("media.json: odd path %r" % rel)
         if media_dir:
             src = os.path.join(media_dir, rel)

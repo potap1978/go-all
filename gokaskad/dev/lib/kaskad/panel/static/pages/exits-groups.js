@@ -1888,7 +1888,11 @@
       if (x.wait || typeof x.v !== "number") return { bar: x.share, mute: ri > 0, num: t("ep.ord.spdWait") + " · ≈ " + pct(x.share), txt: true };
       return { bar: x.share, mute: ri > 0, num: spdText(x.v, r) + " · " + pct(x.share), txt: true };
     }
-    return { bar: x.share, mute: false, num: (r0.rows[0].length > 1 ? "≈ " : "") + pct(x.share) };   // поровну, по соединениям, нет замеров
+    const share = (r0.rows[0].length > 1 ? "≈ " : "") + pct(x.share);
+    const tcp = r && (typeof r.tcpMs === "number" ? r.tcpMs : r.rttMs);
+    const udp = r && (r.kind === "awg" || r.wg);
+    const latency = typeof tcp === "number" ? t("ep.ms", { n: K.fmtInt(tcp) }) : udp ? "UDP" : "—";
+    return { bar: x.share, mute: false, num: latency + " · " + share, tip: t(udp ? "ex.udpHint" : "ex.xt.latencyTip") };   // поровну, по соединениям, нет замеров
   }
   function ordBar(v) {
     const p = typeof v.bar === "number" && isFinite(v.bar) ? Math.max(0, Math.min(1, v.bar)) : null;

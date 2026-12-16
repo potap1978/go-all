@@ -200,6 +200,8 @@ def _by_marks(mk, lines, before, after):
         p = codes.get("update_error") or ["fetch"]
         kind = p[0] or "install"
         branch = (p[1] if len(p) > 1 else "") or (codes.get("update_fetch_failed") or [""])[0] or "main"
+        if kind == "network":
+            raise KaskadError(tr("cli.update.network"), data={"from": before, "reason": "network"})
         if kind == "fetch" or ("update_fetch_failed" in codes and "update_error" not in codes):
             raise KaskadError(tr("cli.update.fetch", branch=branch), data={"from": before, "reason": "fetch"})
         text = errs[-1] if errs else tr("cli.update.failed", rc="?")
