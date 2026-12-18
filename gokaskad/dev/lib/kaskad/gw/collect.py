@@ -58,7 +58,7 @@ from .. import boot, paths, secrets, state, tz, util
 from ..errors import KaskadError, LockedError, NestedLockError
 from ..i18n import tr
 from ..rules import timer as rules_timer
-from . import addr, exits, ifwatch, latency, live, model, ndp, net, peek
+from . import addr, exits, ifwatch, latency, live, model, ndp, net, peek, proxy_exit
 from . import sys as gsys
 
 UNIT = "kaskad-gw-collect.service"
@@ -199,6 +199,7 @@ class Mem(object):
         self.node_restored = False  # the outage left open by the previous process taken (REV-s1-t4 З1), once
         self.unsync_since = None    # mono since the clock is seen not synchronised (no quota counted, REV-s1-t4 З3)
         self.unsync_told = None     # mono of the last journal line of it (once in CLOCK_LOG_S)
+        self.proxy_udp_at = {}
         self.awg_at = {}            # eid -> mono of its last probe «alive» (the period of its group, §3.2): AmneziaWG
                                     # and a Russian xray exit (its own probe, ``own_check``)
         self.awg_failed = set()     # … whose last probe failed: again in RECHECK s (3.3.5)
@@ -1082,6 +1083,7 @@ def probe_round(runner, legs=True, st=None):
             MEM.http_at[eid] = mono
             if got.get(mark) is not None:
                 probed[eid]["rtt"] = got[mark]
+    _proxy_udp(st, pol, pool_exits, plan, probed, mono)
     out["probed"] = probed
     out["counters"] = _counters(pool_exits, doc, runner)
     _note_traffic(out["counters"], mono, pol)
@@ -1090,6 +1092,25 @@ def probe_round(runner, legs=True, st=None):
     _restore_ru_node()
     out["node"] = node_check(pool_exits, probed, pol, plan)
     return out
+
+
+def _proxy_udp(st, pol, pool_exits, plan, probed, mono):
+    """Supplementary capability check. A UDP failure does not take down working TCP."""
+    due = {}
+    active = [e for e in pool_exits if proxy_exit.udp_probe(e) and model.exit_pref(st, e["id"])["enabled"]]
+    for eid in set(MEM.proxy_udp_at).difference(e["id"] for e in active):
+        del MEM.proxy_udp_at[eid]
+    for e in active:
+        eid = e["id"]
+        if eid in plan.get("off", ()) or not probed.get(eid, {}).get("alive"):
+            continue
+        period = LAZY_WAKE_S if eid in plan.get("idle", ()) else proxy_exit.UDP_PERIOD
+        if mono - MEM.proxy_udp_at.get(eid, -1e18) >= period:
+            due[eid] = (_socks_port(e), proxy_exit.probe_target(e, pol)[2])
+    if due:
+        for eid, ok in proxy_exit.check_udp(due).items():
+            MEM.proxy_udp_at[eid] = mono
+            probed[eid]["proxy_udp"] = {"at": _now(), "ok": ok}
 
 
 def _place(st, pool_exits):
@@ -1579,6 +1600,13 @@ def fingerprint(st, d, pool_exits):
     doc = {"pool": [e["id"] for e in pool_exits], "quota_off": sorted(d.get("quota_off") or []), "xray": xr,
            "spread": spread, "obs": P.observatory_s(pol, pool_exits), "tier": (d.get("groups") or {}).get(
                P.MAIN, {}).get("active_tier") if spread is not None else None}
+    if any(proxy_exit.tcp_only(e) and exits.role_of(e) == "abroad" for e in pool_exits):
+        doc["proxy_gateway"] = d.get("gw_all")
+    # The UDP probe has a fixed destination. A group or probe_targets change
+    # must update its Xray listener even when no devices have moved.
+    probes = {e["id"]: proxy_exit.probe_target(e, pol)[:2] for e in pool_exits if proxy_exit.udp_probe(e)}
+    if probes:
+        doc["proxy_udp"] = probes
     if ru:
         doc["ru"] = ru
     if kinds & set(model.XRAY_KINDS):
@@ -2194,7 +2222,7 @@ def _unit_start(runner, unit):
     return int(v) if v.isdigit() and int(v) > 0 else None
 
 
-def _gw_all(runner, d, pool_exits):
+def _gw_all(runner, d, pool_exits, fp=None):
     """``bo gw-all <decision.gw_all>`` (§2.6): put again when the target changed or xray started again (the override
     lives in its memory); checked by ``bi`` every 5 min; ``-r`` only with no foreign exit in the pool. Needs the API
     of the xray of stage 1 (T5: ``xray.balancer_override``)."""
@@ -2208,6 +2236,11 @@ def _gw_all(runner, d, pool_exits):
     tgt = d.get("gw_all")
     if not any(exits.role_of(e) == "abroad" and exits.parsed(e) for e in pool_exits):
         tgt = None
+    elif fp and any(e.get("tag") == tgt and proxy_exit.tcp_only(e) for e in pool_exits) and xray.render_wanted(fp):
+        # The previous config (e.g. main with fail=direct) can still route
+        # UDP via gw-all while the restart with TCP guards and DoH is deferred.
+        # Do not override that balancer to a SOCKS proxy with UDP disabled.
+        tgt = "block"
     g = MEM.gw_all
     mono = _mono()
     if xray.has_balancer("gw-all") is False:
@@ -2657,7 +2690,7 @@ def _after(runner, st, res, pr, log):
             _ru_watch(None, events, log, runner, (st, pr["pool"]))
         except Exception as e:                       # noqa: BLE001
             _note_error("xray", e)
-    for name, fn in (("gw_all", lambda: _gw_all(runner, d, pr["pool"])),
+    for name, fn in (("gw_all", lambda: _gw_all(runner, d, pr["pool"], res.get("fp"))),
                      ("bot", lambda: _bot(runner, st, d, pr["pool"])),
                      ("flush", lambda: _flush_moved(runner, st, d, pr["pool"]))):
         try:
@@ -3477,6 +3510,9 @@ def tick(runner, log=None):
         for eid, _, _ in (pr.get("plan") or {}).get("http") or ():
             MEM.http_at.pop(eid, None)
             MEM.awg_at.pop(eid, None)
+        for eid, row in (pr.get("probed") or {}).items():
+            if row.get("proxy_udp"):
+                MEM.proxy_udp_at.pop(eid, None)
         return {"skipped": True}
     if lost:                                           # the lock is free: a write of the panel never waits for conntrack;
         res["cut"] = net.cut_lost(runner, st, net.still_lost(runner, lost))   # a way given back meanwhile — not cut

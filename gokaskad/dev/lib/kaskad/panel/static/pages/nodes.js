@@ -394,7 +394,7 @@
     if (suggested) {
       const costlier = plans.some((p) => p.term === suggested.term && p.currency === suggested.currency && Number(p.price) < Number(suggested.price));
       const reasons = arr(job.comment?.reasons).filter((r) => r === "hourly" && suggested.term === "hour" ||
-        r === "memory" && suggested.ram_mb >= 2048 || r === "cheapest" && !costlier);
+        r === "memory" && suggested.ram_mb >= 2000 || r === "cheapest" && !costlier);
       const note = costlier ? t("nw.unproven") : reasons.map((r) => t("pt." + r)).join(" ");
       if (selected !== suggested || note) body.push(el("div", { class: "pt-comment" },
         selected !== suggested ? el("strong", { text: [t("nw.vSuggested"), planTitle(suggested), priceOf(suggested), termName(suggested.term)].join(" · ") }) : null,
@@ -584,7 +584,7 @@
           if (pro) body.push(U.p(dnsHint(job.provider)));
           if (job.auto_pick && job.comment?.plan === quote.label) {
             const reasons = arr(job.comment.reasons).filter((r) => r === "hourly" && hourly ||
-              r === "memory" && quote.ram_mb >= 2048 || r === "cheapest");
+              r === "memory" && quote.ram_mb >= 2000 || r === "cheapest");
             if (reasons.length) body.push(el("div", { class: "pt-comment" }, el("strong", { text: t("pt.comment") }),
               el("span", { text: reasons.map((r) => t("pt." + r)).join(" ") })));
           }
@@ -947,7 +947,7 @@
   // выходы по IPv6 будут: семейство выбрано (или по умолчанию — у ноды есть IPv6) и адрес IPv6 не «без него»
   const v6Planned = (c, f) => famsOf(c, f).indexOf(6) >= 0 && c.addr6 !== "none" && arr(f.v6).length > 0;
   function factsLine(f) {
-    const mem = f.mem_mb ? (Math.round(f.mem_mb / 102.4) / 10) + " " + t("nw.gb") : "";
+    const mem = f.mem_mb ? f.mem_mb + " " + t("nw.mib") : "";
     return [f.os, mem, arr(f.v6).length ? t("nw.v6yes") : t("nw.v6no"), f.ufw && f.ufw.active ? t("nw.ufw") : ""].filter(Boolean).join(" · ");
   }
   const groupsOf = () => arr(H.groups());

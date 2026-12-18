@@ -2200,3 +2200,19 @@ html[data-ape="off"] .kk-ape { display: none !important; }
 .kk-country-item:hover { background:var(--surface-2); }
 .kk-country-item[aria-pressed=true] { background:var(--accent-soft-hover); color:var(--accent-text); }
 .kk-country-item:focus-visible { outline-offset:-2px; }
+
+/* Вкладка прокси. Результаты импорта остаются рядом с выбранной группой даже для длинного списка. */
+.kk-proxy { gap: 12px; grid-template-columns: minmax(0,1fr); }
+.kk-proxy .ks-paste { margin-top: 0; }
+.kk-proxy__preview { gap: 8px; }
+.kk-proxy__preview .gx-p { overflow-wrap: anywhere; }
+.kk-proxy-dest .gx-radio__d { display: none; }
+.kk-proxy summary { width: fit-content; cursor: pointer; color: var(--accent-text); font-size: var(--fs-sm); }
+.kk-proxy details[open] summary { margin-bottom: 6px; }
+.kk-proxy details { overflow-wrap: anywhere; }
+.kk-proxy__list { margin: 0; padding: 0 12px; list-style: none; max-height: min(32vh,260px); overflow: auto; border-radius: 12px; background: var(--surface-2); }
+.kk-proxy__list > li { display: grid; gap: 4px; padding: 8px 0; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.kk-proxy__list > li + li { border-top: 1px solid var(--separator); }
+[data-device="phone"] .kk-key-tabs .gx-seg { width: 100%; }
+[data-device="phone"] .kk-key-tabs .gx-seg > button { padding-inline: 4px; }
+[data-device="phone"] .kk-key-tabs .gx-seg > button .gi { display: none; }

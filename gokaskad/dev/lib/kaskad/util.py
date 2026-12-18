@@ -340,6 +340,7 @@ _SECRET_PATTERNS = [            # (regex, replacement template: {hidden} — the
     (re.compile(r"(?i)(vpn://)[A-Za-z0-9_=+/\-]+"), r"\1<{hidden}>"),
     (re.compile(r"(?i)(awg://)[A-Za-z0-9_=+/\-]+"), r"\1<{hidden}>"),
     (re.compile(r"(?i)(vless://)[^@\s]+@"), r"\1<{hidden}>@"),
+    (re.compile(r"(?i)\b((?:socks(?:5h?)?|https?|http-proxy)://)[^/\s?#]+@"), r"\1<{hidden}>@"),
     # stage 1 (SPEC-stage1-exits §9.7): the keys of the other xray schemes — the password before «@» (hy2/hysteria2:
     # auth, trojan, ss SIP002: base64 «method:password»), ss in the old «all in base64» and vmess (base64 JSON with the
     # id) whole up to «#» or a space, obfs-password of Hysteria2; pcs/pinSHA256 are no secret, «#name» stays. Every

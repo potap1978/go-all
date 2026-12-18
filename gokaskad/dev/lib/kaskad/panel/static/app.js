@@ -584,6 +584,8 @@
       set: (id, b, dry) => request("PUT", "/api/gw/exits/" + enc(id) + (dry ? "?dry=1" : ""), b),      // {name} без rev | {quota?, speed_skip?, rev} (SE §7.9; вкл/выкл — enabled)
       add: (b) => request("POST", "/api/gw/exits", b, { timeout: LONG_TIMEOUT_MS }),                   // {key}: ключ — только в теле, сервер отдаёт его скрипту в stdin
       preview: (b) => request("POST", "/api/gw/exits/preview", b),                                     // {key}: что в тексте или файле — ничего не пишет
+      previewProxy: (b) => request("POST", "/api/gw/exits/proxy/preview", b, { private: true }),
+      addProxy: (b) => request("POST", "/api/gw/exits/proxy", b, { private: true, timeout: LONG_TIMEOUT_MS }),
       del: (id, rev, dry) => request("DELETE", "/api/gw/exits/" + enc(id) + qs({ rev, dry: dry ? 1 : null }), undefined, { timeout: LONG_TIMEOUT_MS }),   // и повтор ключа e-…-N; rev — SE §7.9
       // кнопки над одним выходом (SE §7.3, §7.9): у каждой свой запрос и сухой прогон ?dry=1; rev — версия политики
       enabled: (id, b, dry) => request("POST", "/api/gw/exits/" + enc(id) + "/enabled" + (dry ? "?dry=1" : ""), b),   // {on, rev}
@@ -1097,6 +1099,8 @@
     const rows = arr(j.exits).filter((e) => isObj(e) && e.id).map((e) => ({
       id: String(e.id), index: num(e.index), kind: String(e.kind || ""), version: String(e.version || ""), host: String(e.host || ""),
       proto: String(e.proto || ""), role: String(e.role || ""),   // протокол xray-выхода и роль (abroad | ru), §9.3, §10.1а
+      // UDP ASSOCIATE у SOCKS5 не меняет транспорт соединения с прокси. udpTransport по-прежнему описывает замер отклика.
+      udp: e.udp === true, udpStatus: String(e.udp_status || ""),
       name: String(e.name || e.id),
       // у ключа нет своего имени (.conf без имени): имя и есть «вид · сервер» — вторая строка его не повторяет (T-M6-qs330b №17)
       unnamed: e.named === false && !!e.where && String(e.name) === String(e.where), enabled: e.enabled !== false, problem: e.problem ? String(e.problem) : "", detail: e.detail ? String(e.detail) : "", detailCode: e.detail_code ? String(e.detail_code) : "", problemCode: e.problem_code ? String(e.problem_code) : "",
@@ -5084,12 +5088,13 @@
     // focus — выход (деталь на телефоне, 3.3.6): свой id e-<10 hex> или повтор ключа e-<10 hex>-<номер>;
     // вкладки «Выходы · Группы» (этап 1, T8): «Группы» и деталь выхода — часть pages/exits-groups.js (K.loadPart);
     // #exits?focus=e-…&open=exit — деталь выхода (T8), focus g-<6 hex>|main — группа на вкладке «Группы» (T8m),
-    // open add/sub — «Добавить ключ» и подписка из поиска (3.3.6)
-    { id: "exits", label: "nav.exits", lazy: null, i18n: false, syn: "find.exitsSyn", focus: /^(e-[0-9a-f]{10}(?:-\d{1,4})?|g-[0-9a-f]{6}|main)$/, open: ["add", "sub", "exit", "rule"],
+    // open add/sub/proxy — «Добавить ключ», подписка и прокси из поиска (3.3.6)
+    { id: "exits", label: "nav.exits", lazy: null, i18n: false, syn: "find.exitsSyn", focus: /^(e-[0-9a-f]{10}(?:-\d{1,4})?|g-[0-9a-f]{6}|main)$/, open: ["add", "sub", "proxy", "exit", "rule"],
       // nav2 r1: части «Выходов» — Ключи и подписки · Маршрут по умолчанию · Все выходы · Группы · Российские группы (T15 Q6)
       tabs: [{ id: "keys", label: "n2.exKeys" }, { id: "default", label: "n2.exDefault" }, { id: "list", label: "n2.exList" }, { id: "groups", label: "ex.tabGroups" }, { id: "ru", label: "n2.exRu" }, { id: "partners", label: "xp.partners" }],
       items: [
         { id: "exits.add", kind: "action", label: "ex.add", syn: "find.exAddSyn", at: { tab: "keys", open: "add" } },
+        { id: "exits.proxy", kind: "action", icon: "route", label: "px.add", syn: "px.syn", mark: false, at: { tab: "keys", open: "proxy" } },
         { id: "exits.sub", kind: "action", icon: "link", label: "xs.addSub", syn: "find.subSyn", mark: false, at: { tab: "keys", open: "sub" } },
         { id: "exits.route", kind: "card", label: "ex.routeTitle", hint: "ex.routeText", syn: "find.routeSyn", at: { tab: "default", focus: "exits.route" } },
       ] },
@@ -5199,7 +5204,7 @@
       out.push({ id: s.id, kind: "section", sec: s.id, path: [], label: t(s.label), words: words(s.label, s.syn), href: "#" + s.id });
       (s.items || []).forEach((it) => {
         const at = it.at || {};
-        if (TELEGRAM && (it.id === "exits.add" || it.id === "exits.sub")) return;
+        if (TELEGRAM && (it.id === "exits.add" || it.id === "exits.sub" || it.id === "exits.proxy")) return;
         if (TELEGRAM && s.id === "settings" && (!stAccessible(at.tab) || ["settings.sitePanel", "settings.gwNet", "settings.gwOn", "settings.gwOff"].includes(it.id))) return;
         const tab = at.tab ? s.tabs.find((x) => x.id === at.tab) : null;
         const label = t(it.label);
@@ -5607,19 +5612,22 @@
   const ibWhy = (r) => { if (liveOff()) return ""; const l = lvInb(r.kind); return l && "why" in l ? String(l.why || "") : r.why; };
   const ibWarnings = (r) => { if (liveOff()) return r.warnings; const l = lvInb(r.kind); return l && Array.isArray(l.warnings) ? l.warnings.map(String) : r.warnings; };
   // «1701/udp, 500/udp, 4500/udp» → «1701, 500, 4500/udp»; «1080/tcp, 1080/udp» → «1080/tcp+udp» (плитка в одну-две строки)
-  const portsShort = (list) => {
-    const order = [], protos = {};
-    list.forEach((x) => { const m = /^\s*(\d+(?:[–-]\d+)?)\/([a-z]+)\s*$/i.exec(String(x)); if (!m) return; if (!protos[m[1]]) { protos[m[1]] = []; order.push(m[1]); } if (protos[m[1]].indexOf(m[2]) < 0) protos[m[1]].push(m[2]); });
-    if (!order.length) return list.join(", ");
+  const portsShort = (ports) => {
     const groups = [];
-    order.forEach((p) => { const key = protos[p].join("+"); const g = groups.find((x) => x.key === key); if (g) g.ports.push(p); else groups.push({ key, ports: [p] }); });
+    for (const value of ports) {
+      const m = /^(\d+(?:[–-]\d+)?)\/([a-z+]+)$/i.exec(value);
+      if (!m) return ports.join(", ");
+      const g = groups.find((x) => x.key === m[2]);
+      if (g) g.ports.push(m[1]); else groups.push({ key: m[2], ports: [m[1]] });
+    }
     return groups.map((g) => g.ports.join(", ") + "/" + g.key).join("; ");
   };
   // Порты плиткой: «48445/udp» не рвётся внутри (T-M6-qs330b №13: «48445/ud / p»), переносы — только между портами
   const portsNode = (text) => el("span", {}, String(text).split(/(,\s+|;\s+)/).filter(Boolean).map((x, i) => (i % 2 ? txt(x) : el("span", { class: "gx-nowrap", text: x }))));
   // порты входа: из живого круга сборщика, иначе из описи (их же показывает плитка и ищет поиск)
   const ibPortList = (r) => { const l = lvInb(r.kind); return (l && l.ports ? String(l.ports).split(/,\s*/) : r.ports) || []; };
-  const ibPorts = (r) => portsShort(ibPortList(r));
+  const ibDisplayPorts = (r) => window.KaskadUX.protocolPorts(ibPortList(r));
+  const ibPorts = (r) => portsShort(ibDisplayPorts(r));
   const EXIT_CHIP = { alive: ["ex.alive", "success"], dead: ["ex.dead", "danger"], unknown: ["ex.unknown", "checking"], nodata: ["ex.nodata", "none"] };
   // Своё имя, переключатель и маршрут есть только у выхода с собственным id. Повтор ключа в пуле (kaskad.gw.exits.pool:
   // id e-<10 hex>-<номер строки>) шлюз не использует, и сервер его не настраивает (PUT gw/exits — 409)
@@ -5635,10 +5643,11 @@
   // Вид выхода для людей: «AWG 2.0», «VLESS»; служебные виды пула (bad — ключ не разобран) словом не пишутся — о них
   // говорят чип и текст проблемы
   // Выход через xray (этап 1, T1): вид «xray», протокол — в proto; «vless» — вид такого выхода в 3.3.5 и раньше
-  const EXIT_PROTO = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", trusttunnel: "TrustTunnel" };   // trusttunnel — стык С-8 (SPEC-TT)
+  const EXIT_PROTO = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", trusttunnel: "TrustTunnel", socks5: "SOCKS5", http: "HTTP" };   // trusttunnel — стык С-8 (SPEC-TT)
   const isXrayExit = (r) => !!r && (r.kind === "xray" || r.kind === "vless");
   const EXIT_KIND = { awg: "AWG" };
-  const exitKindText = (r) => (r.wg ? "WireGuard" : isXrayExit(r) ? EXIT_PROTO[r.proto || "vless"] || ""
+  const exitKindText = (r) => (r.wg ? "WireGuard" : isXrayExit(r) ? (EXIT_PROTO[r.proto || "vless"] || "") +
+    (r.proto === "socks5" && r.udp ? " · TCP+UDP" + (r.udpStatus === "failed" ? " !" : r.udpStatus === "ok" ? " ✓" : " ?") : r.proto === "socks5" || r.proto === "http" ? " · TCP" : "")
     : EXIT_KIND[r.kind] ? EXIT_KIND[r.kind] + (r.version ? " " + r.version : "") : "");
   const EV_ICON = { exit_dead: ["circle-xmark", "danger"], exit_alive: ["circle-check", "success"], inbound_down: ["circle-xmark", "danger"], inbound_up: ["circle-check", "success"], gw_part_restored: ["shield-check", "warning"] };
   // UI-2 круг 2 (REV-ui2 Б2), круг 3 (REV-ui2-2 С2): вид строки события — у КАЖДОГО вида из ленты (live.FEED_KINDS) свой тон:
@@ -5859,7 +5868,11 @@
       // красной подсказки с тем же смыслом нет
       const dirFail = isExit && groups && st.fail === "direct";
       if (isGroup) groupFail.classList.toggle("gx-hint--bad", !!(st.failSet ? st.fail === "direct" : (cur && cur.via === st.via && cur.fail === "direct") || (g && g.fail === "direct")));
-      hint.textContent = HINT[st.via] ? t(HINT[st.via]) : dirFail ? t("route.hintFailDirect") : (isExit ? (groups ? "" : t("route.hintExit")) : "");
+      const exit = isExit ? exitRows.find((e) => "exit:" + e.id === st.via) : null;
+      const proxy = exit && (exit.proto === "http" || exit.proto === "socks5");
+      const viaHint = proxy ? (exit.udp ? t("px.viaUdp") : t("px.viaTcp", { proto: EXIT_PROTO[exit.proto] }))
+        : isExit && !groups ? t("route.hintExit") : HINT[st.via] ? t(HINT[st.via]) : "";
+      hint.textContent = [viaHint, dirFail ? t("route.hintFailDirect") : ""].filter(Boolean).join(" ");
       hint.classList.toggle("gx-hint--bad", st.via === "direct" || dirFail);
       hint.hidden = !hint.textContent;
     };
@@ -6396,7 +6409,7 @@
     U, apeButton, Tpl: window.KaskadT || null, Kit: window.Kit || null, API, req: request, R, load, loadAll, blk, blkForce, openDialog, openSheet, openMenu,
     confirmDialog, typedConfirm, toast, goNav, navState, pageTitle, page, loadPage, part, loadPart, openFind, findRecords, lang: LANG,
     // свой скрипт по требованию (тот же адрес и версия, что у app.js): pages/diag-share.js при открытии «Поделиться»
-    loadScript, groupDownSince, openNodeAdd, pilotViewed, exLatency,
+    loadScript, groupDownSince, openNodeAdd, pilotViewed, exLatency, exitKindText,
     openPartnerViewer: (...args) => {
       if (authGate || SM()) return toast(t("pb.private"), "", "warning");
       return loadScript("pages/partner-viewer.js").then(() => {
@@ -8688,14 +8701,14 @@
   const psWaitIcon = (w) => el("span", { class: "gx-waiti gx-waiti--" + w.tone, role: "img", "aria-label": t("ps.waitChip") + ": " + w.tip, title: w.tip }, icon("key", 12));
   const psWaitLine = (w) => el("span", { class: "gx-waitl gx-waitl--" + w.tone, title: w.text }, icon("key", 14), el("span", { text: w.text }));
   const psWaitN = () => (R.people.loaded && R.reissue.loaded ? R.people.data.users.filter((u) => u.devices.some((d) => psDevWait(d.id))).length : 0);
-  // раскрытая строка протокола: «Порт 51821/udp · MTU 1300 · TLS 1.2 и 1.3» (MTU и TLS — из окна, когда оно уже знает)
+  // Порт уже в колонке или в ibMeta. Оставляем узел для асинхронного обновления MTU и TLS через psRowPaint.
   function psCfgNode(r) {
-    const info = PS_LAST[r.kind] || {}, ports = ibPorts(r);
+    const info = PS_LAST[r.kind] || {};
     const kv = (k, v) => el("span", {}, txt(k + " "), el("b", { text: String(v) }));
-    const kids = [ports ? kv(t("ib.port"), ports) : null, known(info.mtu) ? kv("MTU", info.mtu) : null, info.tls ? kv("TLS", info.tls) : null].filter(Boolean);
-    return kids.length ? el("div", { class: "kb2-cfg", "data-pscfg": r.kind }, kids) : null;
+    return el("div", { class: "kb2-cfg", "data-pscfg": r.kind },
+      known(info.mtu) ? kv("MTU", info.mtu) : null, info.tls ? kv("TLS", info.tls) : null);
   }
-  // раскрытая строка: «Порт · MTU · TLS» и «Применено …» — на месте, без пересборки списка «Протоколов» (пересборка сразу
+  // раскрытая строка: «MTU · TLS» и «Применено …» — на месте, без пересборки списка «Протоколов» (пересборка сразу
   // после раскрытия меняла узлы под курсором и теряла фокус строки — детектор pcopen)
   function psRowPaint(kind) {
     const r = R.inbounds.loaded ? R.inbounds.data.find((x) => x.kind === kind) : null;
@@ -8872,8 +8885,7 @@
     // «Настройки» (3.3.7.15) — у всех, кроме L2TP, PPTP, IKEv2 (у VLESS · TLS — версии TLS)
     const fixed = !psCan(r);
     if (row && ibOpen.has(r.kind) && psCan(r)) psPeek(r.kind);
-    const lp = lvInb(r.kind);
-    const ports = lp && lp.ports ? String(lp.ports).split(/,\s*/) : r.ports;
+    const ports = ibPortList(r);
     // строка списка: описание без повтора имени в начале («AmneziaWG 2.0: Keenetic…» → «Keenetic…», как «Можно установить»)
     const pr = { kind: r.kind, title: r.kind === "vless" ? vlTitle(r) : r.shown || r.title, engine: ibEngineLine(r), desc: row ? ibRowDesc(r) : ibDesc(r), enabled: r.enabled, devices: r.devices,
       running: st.key === "run" ? true : st.key === "down" ? false : null, ports: ports || [], fixedPort: fixed, portLabel: t("ps.settings"), wait: psWaitOf(r.kind), why: ibWhy(r),
@@ -9514,9 +9526,9 @@
   // №15 действия кнопками). Ключи, которые принимают выходы, — lib/kaskad/gw/exits.py: KINDS awg (AmneziaWG и простой
   // WireGuard: plain_wg) и xray (PROTO_TITLES: VLESS, Hysteria2, Shadowsocks, Trojan, VMess); сверка —
   // tests/test_it1_t3_proto.py. Входы для устройств — PROTO_CANON (то, что отдаёт сервер в gw/inbounds)
-  const EXIT_KEYS = ["AmneziaWG", "WireGuard", "VLESS", "Hysteria2", "Shadowsocks", "Trojan", "VMess", "TrustTunnel"];   // TrustTunnel — стык С-6/С-8 (SPEC-TT): выход tt://
+  const EXIT_KEYS = ["AmneziaWG", "WireGuard", "VLESS", "Hysteria2", "Shadowsocks", "Trojan", "VMess", "TrustTunnel", "SOCKS5", "HTTP"];
   // вход, который бывает и ключом выхода: его семейство среди EXIT_KEYS
-  const IB_EXIT_OF = { wg: "WireGuard", awg1: "AmneziaWG", awg2: "AmneziaWG", awg3: "AmneziaWG", vless: "VLESS", hy2: "Hysteria2" };
+  const IB_EXIT_OF = { wg: "WireGuard", awg1: "AmneziaWG", awg2: "AmneziaWG", awg3: "AmneziaWG", vless: "VLESS", hy2: "Hysteria2", socks5: "SOCKS5" };
   const IB_BOTH = Object.keys(IB_EXIT_OF).map((k) => IB_EXIT_OF[k]);
   // «N из M на связи» (№11, №12): M — устройств с доступом к протоколу (сервер, gw/inbounds devices); N — сколько из них
   // сейчас на связи через него: живая запись устройства (live.json devices: online и inbound), в режиме опроса — то же из
@@ -9553,10 +9565,10 @@
   // порт и «для чего» в раскрытой строке — где их колонок нет (узкий список, телефон); несколько портов — всегда (в строке
   // только «3 порта»)
   // TrustTunnel: порты — полем «Порт» раскрытой строки (часть tt), второй строкой «Порт: …» не повторяются (и на телефоне)
-  const ibMeta = (r) => el("div", { class: "kb2-pl__meta" + (ibPortList(r).length > 1 && r.kind !== "tt" ? " is-multi" : "") },
+  const ibMeta = (r) => el("div", { class: "kb2-pl__meta" + (ibDisplayPorts(r).length > 1 && r.kind !== "tt" ? " is-multi" : "") },
     r.kind === "tt" ? null : el("span", { class: "kb2-pl__mk" }, txt(t("ib.port") + ": "), portsNode(ibPorts(r) || DASH)), ibRoles(r.kind));
   // Схема «Устройства → Сервер → Выходы» (№11): к серверу подключаются устройства — по установленным протоколам; от
-  // сервера трафик идёт через выходы — их ключи семи видов. Акцентом — протокол, который бывает и входом, и выходом;
+  // сервера трафик идёт через выходы. Акцентом — протокол, который бывает и входом, и выходом;
   // тонким пунктиром — только для выходов (ключ добавляется в «Выходах»). tools — кнопки движка AmneziaWG без его карточки
   function ibFlow(inst, tools) {
     const phone = isPhone();
@@ -12802,12 +12814,14 @@
       box.replaceChildren(el("span", { class: "gx-field__l", id: lid, text: t("ex.dest.l") }),
         el("div", { class: "gx-radio kk-dest", role: "radiogroup", "aria-labelledby": lid }, opt("abroad"), opt("ru")));
       if (focusRole) { const n = box.querySelector('[data-role="' + cssEsc(focusRole) + '"]'); if (n) n.focus({ preventScroll: true }); }
-      if (onRole) onRole(st.role);
+      if (onRole) onRole(st.role, !!focusRole);
     }
     draw();
     return {
       node: box,
       role: () => st.role,
+      label: () => label(st.role === "ru" ? st.ru : st.ab),
+      preview: () => st.role === "ru" ? (st.ru === RU_NEW ? { role: "ru" } : { group: st.ru }) : st.ab ? { group: st.ab } : {},
       lock: (v) => { busy = !!v; },
       // группа для POST /api/gw/exits: зарубежная по умолчанию — не передаётся (сервер кладёт ключ, как раньше: с учётом
       // подсказки ключа и группы его подписки); новая российская — создаётся сейчас, при повторе не создаётся второй раз
@@ -12822,6 +12836,151 @@
       },
     };
   }
+  // Распознать вход в форму, не разбирать реквизиты в браузере. У адреса HTTP-прокси есть порт, нет пути подписки.
+  function proxyExitText(s) {
+    const line = (String(s || "").split(/\r?\n/).find((row) => row.trim() && !row.trim().startsWith("#")) || "").trim().slice(0, 4096);
+    return /^(?:socks5?|http-proxy):\/\//i.test(line) ||
+      /^http:\/\/(?:[^\s/]+@)?(?:\[[^\]]+\]|[^\s/:]+):\d{1,5}\/?(?:\?udp=[^#]*)?(?:#.*)?$/i.test(line) ||
+      /^(?:[^\s/@]+:[^\s/]+@)?(?:\[[\da-f:]+\]|[\w.-]+):\d{1,5}(?:$|:[^:]+:.+)/i.test(line) ||
+      /^(?:ip|host|proxy details)[,;\t]/i.test(line);
+  }
+  const proxyExitFile = (f) => !!f && (/\.(csv|xlsx)$/i.test(f.name) || (/\.txt$/i.test(f.name) && f.size > KEY_FILE_MAX));
+  const proxyLine = (x) => [x.row ? "#" + x.row : "", EXIT_PROTO[x.proto] || "",
+    x.where && !SM() ? x.where : "", x.where && !x.problem ? (x.udp ? "TCP + UDP" : "TCP") : ""].filter(Boolean).join(" · ");
+  // Данные файла — только в этом окне. Повторная проверка после изменения текста, файла, протокола или UDP обязательна.
+  function proxyExitForm(dest, refresh, close) {
+    let file = null, reader = null, seq = 0, ready = [], checking = false, adding = false;
+    const area = U.input({ tag: "textarea", mono: true, rows: 3, aria: t("px.lines"), ph: t("px.ph") });
+    area.setAttribute("autocapitalize", "off");
+    area.setAttribute("autocorrect", "off");
+    if (KS && KS.privateField) area._sec = KS.privateField(area, { what: t("px.lines") });
+    else area.classList.add("ks-sectext");
+    const pick = el("input", { type: "file", class: "gx-vh", accept: ".txt,.csv,.xlsx", tabindex: "-1", "aria-hidden": "true" });
+    const info = el("div", { class: "gx-hint", hidden: true });
+    const view = el("div", { class: "kk-stack kk-proxy__preview", "aria-live": "polite" });
+    const proto = U.select([{ v: "auto", l: t("px.auto") }, { v: "socks5", l: "SOCKS5" }, { v: "http", l: "HTTP" }], "auto", () => {
+      // Протокол в URI или в таблице задан явно. HTTP CONNECT умеет только TCP.
+      if (proto.value === "http" && udp.value === "on") udp.value = "auto";
+      udp.options[1].disabled = proto.value === "http";
+      reset();
+    }, { aria: t("px.proto") });
+    const udp = U.select([{ v: "auto", l: t("px.auto") }, { v: "on", l: "TCP + UDP" }, { v: "off", l: t("px.tcp") }], "auto", () => reset(), { aria: t("px.mode") });
+    const box = el("div", { class: "kk-stack kk-proxy", hidden: true },
+      U.field(t("px.lines"), area), pick, info,
+      el("div", { class: "gx-fields" },
+        el("div", { class: "gx-fields__grid gx-fields__grid--2" }, U.field(t("px.proto"), proto), U.field(t("px.mode"), udp)),
+        el("span", { class: "gx-hint", text: t("px.hint") })),
+      el("details", {}, el("summary", { text: t("px.formats") }), U.p(t("px.example"))), view);
+    function reset() {
+      ++seq;
+      ready = [];
+      checking = false;
+      view.replaceChildren();
+      refresh();
+    }
+    function wipe() {
+      pick.value = area.value = "";
+      area.dispatchEvent(new Event("input"));
+    }
+    function show(...parts) {
+      view.replaceChildren(...parts);
+      if (!box.hidden) view.scrollIntoView({ block: "nearest" });
+    }
+    function fail(e) {
+      ready = [];
+      show(U.al("danger", "", e.message || t("err.unknown")));
+      refresh();
+    }
+    function read(f) {
+      if (!f || adding) return;
+      wipe();
+      const format = f.name.split(".").pop().toLowerCase();
+      if (!["txt", "csv", "xlsx"].includes(format)) return fail(new Error(t("px.fileBad")));
+      if (f.size > 700 * 1024 || !f.size) return fail(new Error(t("px.fileSize")));
+      const rd = reader = new FileReader();
+      rd.onerror = () => { reader = null; fail(new Error(t("ex.fileFailed"))); };
+      rd.onload = () => {
+        if (reader !== rd || !box.isConnected) return;
+        reader = null;
+        file = { format, file_b64: rd.result.split(",")[1] };
+        info.textContent = t("px.file", { format: format.toUpperCase(), size: fmtBytes(f.size) });
+        info.hidden = false;
+        check();
+      };
+      rd.readAsDataURL(f);
+    }
+    area.addEventListener("input", () => {
+      if (reader) reader.abort();
+      reader = file = null;
+      info.hidden = true;
+      reset();
+    });
+    pick.addEventListener("change", () => read(pick.files[0]));
+    const body = () => ({ ...(file || { key: area.value }), proto: proto.value, udp: udp.value });
+    async function check() {
+      if (checking || adding || reader || (!file && !area.value.trim())) return;
+      const ticket = ++seq;
+      checking = true;
+      refresh();
+      view.replaceChildren(U.skel(1));
+      try {
+        const r = await API.exits.previewProxy({ ...body(), ...(dest ? dest.preview() : {}) });
+        if (ticket !== seq) return;
+        const rows = arr(r.items), bad = rows.filter((x) => x.problem).length;
+        ready = rows.filter((x) => !x.problem && !x.in_pool).map((x) => x.row);
+        const summary = t("px.summary", { n: ready.length, dup: rows.length - bad - ready.length, bad }) +
+          (dest ? " · " + t("px.dest", { group: dest.label() }) : "");
+        const list = el("ol", { class: "kk-proxy__list", tabindex: "0", "aria-label": summary }, rows.map((x) => {
+          const reason = x.problem || (x.in_pool ? x.same_text || t("px.dup") : "");
+          return el("li", {}, el("span", { class: "gx-mono", text: proxyLine(x) }),
+            reason ? el("span", { class: x.problem ? "gx-hint gx-hint--bad" : "gx-hint", text: reason }) : null);
+        }));
+        show(U.p(summary, { fg: true }), list, ...(r.text ? [U.p(r.text)] : []));
+      } catch (e) { if (ticket === seq) fail(e); }
+      finally { if (ticket === seq) { checking = false; refresh(); } }
+    }
+    async function add() {
+      if (!ready.length || adding || checking) return;
+      const payload = body(), expected = ready;
+      // Повтор внутри файла тоже помечен in_pool. После обрыва ответа сверяем только строки, которые должны были добавиться.
+      const applied = (r) => expected.every((n) => arr(r.items).some((x) => x.row === n && x.in_pool));
+      adding = area.disabled = proto.disabled = udp.disabled = true;
+      if (dest) dest.lock(true);
+      refresh();
+      show(U.al("accent", t("px.adding"), "", { icon: "hourglass" }));
+      const reload = ["exits", "overview", "gw", "people", "policy"];
+      try {
+        const group = dest ? await dest.group() : null;
+        const result = await API.exits.addProxy(group ? { ...payload, group } : payload);
+        loadAll(reload);
+        close();
+        const rows = arr(result.results), added = arr(result.added).length;
+        const notes = arr(result.warnings).concat(arr(result.notes));
+        const title = t("px.result", { n: added, skip: Math.max(0, rows.length - added) });
+        const tone = added < rows.length || !added || arr(result.warnings).length ? "warning" : "success";
+        if (rows.length > 1 || notes.length || tone === "warning") noticeDialog({ title, tone,
+          list: rows.map((x) => [proxyLine(x), t(KEY_RESULT[x.result] || "ex.resNot"), x.why].filter(Boolean).join(" — ")).concat(notes) });
+        else toast(title, rows.length ? proxyLine(rows[0]) : "", tone);
+      } catch (e) {
+        loadAll(reload);
+        if (e.code === "net" && await window.Kit.appliedAfterCut(() => API.exits.previewProxy(payload).then(applied))) {
+          close();
+          loadAll(reload);
+          toast(t("px.inPool"), t("kit.appliedCut"), "success");
+        } else if (box.isConnected) fail(e);
+        else showError(e);
+      } finally {
+        adding = area.disabled = proto.disabled = udp.disabled = false;
+        if (dest) dest.lock(false);
+        if (box.isConnected) refresh();
+      }
+    }
+    return { box, area, read, wipe, reset, busy: () => adding, paste: (s) => { area.value = s; area.dispatchEvent(new Event("input")); check(); },
+      controls: () => [U.btn(t("ex.fileBtn"), "tertiary", () => pick.click(), { md: true, icon: "arrow-up-from-line", dis: adding }),
+        ready.length ? U.btn(t("ex.addAll", { n: ready.length }), "primary", add, { md: true, icon: "plus", dis: adding })
+          : U.btn(t("px.preview"), "primary", check, { md: true, icon: "magnifier", dis: checking || (!file && !area.value.trim()) })] };
+  }
+  // Вкладка «Прокси» — отдельный импорт с предпросмотром и общим выбором назначения.
   // Окно «Добавить ключ»: вкладка «Ключ» — текст или файл ключа; вкладка «Подписка» — адрес подписки (POST gw/exit-subs:
   // Kaskad скачивает её сейчас и, если включено, раз в сутки, меняя в пуле только её ключи). o.tab — "sub": открыть на ней.
   // Адрес подписки — секрет, как ключ: живёт только в поле и в теле запроса, стирается при закрытии и после добавления.
@@ -12847,14 +13006,17 @@
     drawAuto();
     const subView = el("div", { class: "kk-stack", "aria-live": "polite" });
     // подзаголовок окна — по «Назначению»: российский ключ — не «VPN за рубежом»
-    let subEl = null;
-    const setSub = (role) => { if (subEl) subEl.textContent = t(role === "ru" ? "ex.addSubRu" : "ex.addSub"); };
-    const dest = keyDest(o, setSub);
-    const keyBox = el("div", { class: "kk-stack" }, U.field(t("ex.addLabel"), area, { hint: t("ex.addHint") }), fileLine, pick, view, dest ? dest.node : null);
+    let subEl = null, tab = "key";
+    const setSub = (role) => { if (subEl) subEl.textContent = t(tab === "proxy" ? "px.sub" : role === "ru" ? "ex.addSubRu" : "ex.addSub"); };
+    const dest = keyDest(o, (role, changed) => {
+      setSub(role);
+      if (changed) proxy.reset();
+    });
+    const keyBox = el("div", { class: "kk-stack" }, U.field(t("ex.addLabel"), area, { hint: t("ex.addHint") }), fileLine, pick, view);
+    const proxy = proxyExitForm(dest, foot, () => d.close());
     const subBox = el("div", { class: "kk-stack", hidden: true }, U.field(t("xs.urlLabel"), subIn, { hint: t("xs.urlHint") }), autoBox,
       U.al("accent", "", t("xs.how")), subView);
-    let tab = "key";
-    const tabsBox = el("div");
+    const tabsBox = el("div", { class: "kk-key-tabs" });
     // файл, брошенный мимо окна, браузер открыл бы вместо панели: пока окно открыто — нигде не открывать
     const stopDrop = (ev) => { ev.preventDefault(); };
     window.addEventListener("dragover", stopDrop);
@@ -12863,24 +13025,36 @@
     let adding = false;                                  // идёт добавление: окно ждёт итога, ключ — в поле
     let subAdding = false;                               // идёт добавление подписки: адрес — в поле
     const d = openDialog({ ape: "keys", icon: "key", size: "md", title: t("ex.addTitle"), sub: t("ex.addSub"),
-      onClose: () => { wipe(); checked = null; window.removeEventListener("dragover", stopDrop); window.removeEventListener("drop", stopDrop); subWipe(); },
-      blocks: [tabsBox, keyBox, subBox] });
+      onClose: () => { wipe(); checked = null; window.removeEventListener("dragover", stopDrop); proxy.wipe(); window.removeEventListener("drop", stopDrop); subWipe(); },
+      blocks: [tabsBox, keyBox, proxy.box, subBox, dest ? dest.node : null] });
     subEl = d.box.querySelector(".gx-sheet__sub");
     if (dest) setSub(dest.role());
     const setTab = (x) => {
-      if (adding || subAdding || checking) return;
-      tab = x === "sub" ? "sub" : "key";
+      if (adding || subAdding || checking || proxy.busy()) return;
+      tab = x === "proxy" || x === "sub" ? x : "key";
+      proxy.box.hidden = tab !== "proxy";
+      if (dest) { dest.node.hidden = tab === "sub"; dest.node.classList.toggle("kk-proxy-dest", tab === "proxy"); }
       keyBox.hidden = tab !== "key";
       subBox.hidden = tab !== "sub";
-      setSub(tab === "key" && dest ? dest.role() : "abroad");     // подписка — всегда в зарубежную группу
+      const title = t(tab === "proxy" ? "px.add" : "ex.addTitle");
+      d.box.querySelector(".gx-sheet__title").textContent = title;
+      d.box.setAttribute("aria-label", title);
+      setSub(tab !== "sub" && dest ? dest.role() : "abroad");     // подписка — всегда в зарубежную группу
       tabsBox.replaceChildren(U.seg([{ label: t("xs.tabKey"), icon: "key", on: tab === "key", pick: () => setTab("key") },
+        { label: t("px.tab"), icon: "route", on: tab === "proxy", pick: () => setTab("proxy") },
         { label: t("xs.tabSub"), icon: "link", on: tab === "sub", pick: () => setTab("sub") }], { tabs: true, aria: t("ex.addTitle") }));
       foot();
-      if (!isPhone()) setTimeout(() => (tab === "sub" ? subIn : area).focus(), 30);
+      if (!isPhone()) setTimeout(() => (tab === "sub" ? subIn : tab === "proxy" ? proxy.area : area).focus({ preventScroll: true }), 30);
     };
     const current = () => fileText || area.value;
     const fail = (text) => { checked = null; view.replaceChildren(U.al("danger", "", text)); foot(); };
     const reset = () => { checked = null; view.replaceChildren(); foot(); };
+    const toProxy = () => {
+      const value = area.value;
+      wipe();
+      setTab("proxy");
+      proxy.paste(value);
+    };
     // ссылка подписки на вкладке «Ключ»: «Добавить» возьмёт её ключи один раз — предложить вкладку «Подписка»
     const subHint = (r, key) => {
       const url = key.trim();
@@ -12897,6 +13071,7 @@
       const key = current();
       if (!key.trim()) { area.focus(); return; }
       if (checking || adding) return;
+      if (!fileText && proxyExitText(key)) return toProxy();
       checking = true;
       view.replaceChildren(U.skel(1));
       try {
@@ -12909,7 +13084,8 @@
       finally { checking = false; }
     };
     const readFile = (f) => {
-      if (!f) return;
+      if (!f || adding || checking || subAdding || proxy.busy()) return;
+      if (tab === "proxy" || proxyExitFile(f)) { setTab("proxy"); proxy.read(f); return; }
       wipe();
       fileLine.hidden = true;
       reset();
@@ -12917,6 +13093,8 @@
       const rd = new FileReader();
       rd.onload = () => {
         const text = String(rd.result || "");
+        if (!d.el.isConnected || tab !== "key" || adding) return;
+        if (proxyExitText(text)) { setTab("proxy"); proxy.read(f); return; }
         if (keyTextBad(text)) { fail(t("ex.fileBinary")); return; }
         fileText = text;
         fileLine.textContent = t("ex.fileRead", { name: f.name, size: fmtBytes(f.size) });
@@ -12926,14 +13104,18 @@
       rd.onerror = () => fail(t("ex.fileFailed"));
       rd.readAsText(f);
     };
-    area.addEventListener("input", () => { if (fileText) { fileText = ""; fileLine.hidden = true; } reset(); });
+    area.addEventListener("input", (ev) => {
+      if (fileText) { fileText = ""; fileLine.hidden = true; }
+      reset();
+      if (!checking && !adding && (ev.inputType === "insertFromPaste" || (ev.data && ev.data.length > 1)) && proxyExitText(area.value)) toProxy();
+    });
     subIn.addEventListener("input", () => { if (!subAdding) subView.replaceChildren(); });
     pick.addEventListener("change", () => readFile(pick.files && pick.files[0]));
     d.box.addEventListener("dragover", (ev) => { ev.preventDefault(); });
     d.box.addEventListener("drop", (ev) => {
       ev.preventDefault();
-      if (tab !== "key") setTab("key");
-      if (tab === "key") readFile(ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]);
+      if (tab === "sub") setTab("key");
+      readFile(ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]);
     });
     // Подписка: скачивание ждёт итога в окне (первый ключ AmneziaWG собирает модуль ядра — минуты). Ошибка — текст в
     // окне, адрес остаётся в поле; успех — окно закрывается (адрес стирается), итог и предупреждения — отдельным окном.
@@ -13032,6 +13214,11 @@
       if (typeof r.suggest_base === "string" && r.suggest_base) gwSuggestToast(r.suggest_base);       // Ш5: ключ пропущен — сеть шлюза
     };
     function foot() {
+      if (!d.el.isConnected) return;
+      if (tab === "proxy") {
+        d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true, dis: proxy.busy() }), ...proxy.controls()]);
+        return;
+      }
       if (tab === "sub") {
         d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }),
           U.btn(t("xs.addBtn"), "primary", goSub, { md: true, icon: "plus", dis: subAdding })]);
@@ -13045,7 +13232,9 @@
         checked ? U.btn(items.length > 1 ? t("ex.addAll", { n: usable }) : t("ex.addBtn"), "primary", go, { md: true, icon: "plus", dis: !fresh || adding })
           : U.btn(t("ex.checkBtn"), "primary", check, { md: true, icon: "magnifier" })]);
     }
-    setTab(o.tab === "sub" ? "sub" : "key");
+    setTab(o.tab);
+    if (tab === "proxy" && o.file) { proxy.read(o.file); o.file = null; }
+    if (tab === "proxy" && o.text) { proxy.paste(o.text); o.text = ""; }
     return d;
   }
   // Кто ходит только через этот выход (маршрут «exit:<id>»): маршрут по умолчанию, люди, устройства — по данным панели.
@@ -13209,7 +13398,7 @@
   // иначе «Все выходы». Деталь выхода (?focus=e-…&open=exit) открывается в любой части
   function exCur(n) {
     if (n2Parts("exits").indexOf(n.tab) >= 0) return n.tab;
-    if (n.open === "add" || n.open === "sub") return "keys";
+    if (n.open === "add" || n.open === "sub" || n.open === "proxy") return "keys";
     if (n.open === "rule" || /^(main|g-[0-9a-f]{6})$/.test(n.focus || "")) return "groups";
     return n2Cur("exits", n, "list");
   }
@@ -13267,6 +13456,7 @@
     // пул пуст, а при отказе стоит «Блокировать»: устройства шлюза без интернета — прямо здесь, где это меняют
     box = blk(() => { defSync(); return { v: f.v, base: f.base, ver: f.ver, list: f.list.length, names: namesSig(), st: resState("exits"),
       grp: routeGroups() ? routeGroups().map((g) => g.id + "=" + g.label + "=" + g.fail) : null,
+      proxy: exAbRows().filter((e) => e.proto === "http" || e.proto === "socks5").map((e) => [e.id, e.proto, e.udp]),
       offline: R.exits.data && R.exits.data.offline ? (R.exits.data.offlineText || t("ex.offline")) : "" }; }, (v) => {
       const route = routePicker(f.draft, { inherit: false, label: t("ex.routeVia"), onChange: async (rt) => {
         const prev = f.draft;
@@ -14289,6 +14479,8 @@
     if (exitsUx) exitsUx.destroy();
     // others — ключи выходов карточками ниже: есть хоть один — «Что такое подписка» свёрнут в ссылку (R-333 З5)
     const ux = exitsUx = window.KaskadUX.exitsInput({ lang: LANG, rows: [], others: exAbroad().length, listLabel: (n) => t("xs.listN", { n: fmtInt(n) }),
+      proxy: { label: t("px.tab"), upload: t("ex.fileBtn"), button: U.btn(t("px.add"), "tertiary", () => addExitDialog({ tab: "proxy" }), { icon: "route", md: true }),
+        matches: proxyExitText, matchesFile: proxyExitFile, open: (text, file) => addExitDialog({ tab: "proxy", text, file }) },
       api: { preview: (b) => API.exits.preview(b), addKey: (b) => API.exits.add(b), addSub: (b) => { subsBefore = subIds(); return API.exitSubs.add(b); } },
       onAdded: (kind, r) => {
         loadAll(EXIT_RES);
@@ -14423,7 +14615,7 @@
         // нода выхода — первой строкой (владелец 12.11)
         if (TELEGRAM) out.push(el("div", { class: "gx-hint", text: t("tg.exitWeb") }));
         else out.push(K.mlist([nodesData() ? add("server", t("nd.add"), () => openNodeAdd()) : null, add("plus", t("ex.add"), () => addExitDialog()),
-          add("link", t("xs.addSub"), () => addExitDialog({ tab: "sub" }))].filter(Boolean)));
+          add("route", t("px.add"), () => addExitDialog({ tab: "proxy" })), add("link", t("xs.addSub"), () => addExitDialog({ tab: "sub" }))].filter(Boolean)));
       }
       // российские выходы — в своей части: строка-ссылка под списком (и под пустым списком)
       const ruRow = part === "list" && v.ru ? K.mlist([K.mrow({ lead: { icon: "router" }, title: t("ex.ruLinkM", { n: fmtInt(v.ru) }), sub: t("n2.exRu"), aria: t("ex.ruLinkM", { n: fmtInt(v.ru) }),
@@ -15036,7 +15228,7 @@
   const exQ = () => String(P.exits.q || "").trim().toLowerCase();
   const exHas = (s, q) => !!s && hitSafe(s) && String(s).toLowerCase().indexOf(q) >= 0;
   const exNodeHit = (nd, q) => !q || exHas(countryInfo(nd.id)?.code || "", q) || exHas(ndNamed(nd), q) || arr(nd.tags).some((x) => exHas(x, q)) || exHas(nd.host, q);
-  const exRowHit = (r, q) => !q || exHas(countryInfo(r.id)?.code || "", q) || exHas(exNameOf(r), q) || exHas(r.addr || r.host, q) || (!!r.node && exNodeHit(r.node, q));
+  const exRowHit = (r, q) => !q || exHas(countryInfo(r.id)?.code || "", q) || exHas(exNameOf(r), q) || exHas(r.proto, q) || exHas(r.addr || r.host, q) || (!!r.node && exNodeHit(r.node, q));
   const exTagKey = (s) => String(s).toLowerCase();
   const exTagSig = (rows) => exTagList(rows).map((x) => x.l + ":" + rows.filter((r) => r.node && exTagOn(r.node.tags, x.k)).length).join("|");
   const exTagOn = (tags, k) => !k || arr(tags).some((x) => exTagKey(x) === k);
@@ -15216,7 +15408,7 @@
   }
   PAGES.exits = {
     res: ["exits", "gw", "people", "policy", "nodes"],
-    opens: { add: () => addExitDialog(), sub: () => addExitDialog({ tab: "sub" }) },          // из поиска (?open=)
+    opens: { add: () => addExitDialog(), sub: () => addExitDialog({ tab: "sub" }), proxy: () => addExitDialog({ tab: "proxy" }) },          // из поиска (?open=)
     // строка выхода из поиска на компьютере; выход свёрнутой ноды — нода раскрывается (NODE-W5: ноды по умолчанию свёрнуты)
     findObj: (id) => {
       const r = $('section[data-page="exits"] [data-hold-row="exit:' + cssEsc(id) + '"] > .gx-xt__r'), g = r && r.closest(".gx-xt__g.gx-xt--tree[data-node]");
@@ -17814,6 +18006,7 @@
     const info = nfInfo(t("nt.text") + " " + t("nt.spam"), t("nt.title"));
     const sum = el("span", { class: "gx-nhead__s" });
     const all = nfAll(t("nt.allBot"), t("nt.all"));
+    const profileDelay = { crit: 60, std: 30, all: 0 };
     const profPred = {
       crit: (k) => NT_CRIT_SET.has(k),
       std: (k) => !NT_NOISY_SET.has(k),
@@ -17824,7 +18017,7 @@
       if (!fn) return;
       nf.kinds.forEach((k) => { nf.draft.push[k] = !!fn(k); });
       Object.keys(nf.specs).forEach((key) => { nf.draft.thresholds[key] = nf.specs[key][pid]; });
-      nf.draft.hold_delay_min = { crit: 60, std: 30, all: 5 }[pid];
+      nf.draft.hold_delay_min = profileDelay[pid];
       holdSel.value = String(nf.draft.hold_delay_min);
       onChange();
     };
@@ -17880,12 +18073,14 @@
     const sync = () => {
       const on = nfOnOf(nf.draft, nf.kinds), m = nf.kinds.length;
       all.setAttribute("aria-checked", nfTri(on, m));
-      sum.textContent = [t("nt.sum", { n: on, m }), nf.draft.push.coalesce === true ? t("nt.sumCo") : ""].filter(Boolean).join(" · ");
+      const held = nf.draft.hold_delay_min > 0 && (nf.draft.push.exit_dead || nf.draft.push.exit_degraded);
+      sum.textContent = [t("nt.sum", { n: on, m }), held ? t("nt.holdSummary", { time: nfHoldLabel(nf.draft.hold_delay_min) }) : "",
+        nf.draft.push.coalesce && nf.draft.push.exit_failover ? t("nt.sumCo") : ""].filter(Boolean).join(" · ");
       sum.title = sum.textContent;
       profBtns.forEach((btn) => {
         const pid = btn.dataset.ntProf;
         const match = m > 0 && nf.kinds.every((k) => !!nf.draft.push[k] === !!profPred[pid](k))
-          && nf.draft.hold_delay_min === { crit: 60, std: 30, all: 5 }[pid]
+          && nf.draft.hold_delay_min === profileDelay[pid]
           && Object.keys(nf.specs).every((key) => nf.draft.thresholds[key] === nf.specs[key][pid]);
         btn.setAttribute("aria-pressed", String(match));
       });
@@ -18269,7 +18464,7 @@
       ]],
       ["wn.group2", [
         ["box", "exits", "partners", "wn.hosting", "wn.hosting1", ["wn.hosting2", "wn.hosting3", "wn.hosting4"]],
-        ["globe", "exits", "list", "wn.exits", "", ["wn.exits1", "wn.exits2", "wn.exits3"]],
+        ["globe", "exits", "list", "wn.exits", "", ["wn.exits1", "wn.exits2", "wn.exits3", "wn.exits4"]],
         ["pool", "exits", "groups", "wn.groups", "", ["wn.groups1", "wn.groups2", "wn.groups3"]],
         ["layers", "rules", "rules-lists", "wn.rules", "", ["wn.rules1", "wn.rules2", "wn.rules3", "wn.rules4"]],
         ["scheme", "scheme", "", "wn.map", "", ["wn.map1", "wn.map2"]],
@@ -18371,7 +18566,7 @@
     integrations: () => integrationsPart(),   // 3.4: «Интеграции (вебхуки и API)» в Настройки › Связь
     backup: () => backupCard(),
     // «О панели»: версия, адрес этой вкладки, «Что нового в 3.4» и секретный адрес панели
-    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.4.7" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
+    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.4.8" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
       { icon: "circle-info", find: "settings.about", actions: [
         U.btn(t("wn.btn"), "primary", openWhatsNew, { md: true, icon: "circle-info" }),
         U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],

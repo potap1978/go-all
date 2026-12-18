@@ -1,4 +1,4 @@
-"""[q01] 1700 MiB RAM threshold + exit-node name in E_MEM_LOW, and [q47] WhiteVPN / HostGuard conflict detector."""
+"""[q01] 1800 MiB RAM threshold + exit-node name in E_MEM_LOW, and [q47] WhiteVPN / HostGuard conflict detector."""
 
 import io
 import json
@@ -29,35 +29,36 @@ def _make_info(mem_mb=2000, conflicts=None):
 
 
 class MemThresholdTest(unittest.TestCase):
-    """[q01]: MEM_MIN == 1700 MiB and E_MEM_LOW identifies the exit node in RU/EN."""
+    """[q01]: MEM_MIN == 1800 MiB and E_MEM_LOW identifies the exit node in RU/EN."""
 
-    def test_mem_min_is_1700_accepts_nominal_2gb_rejects_1gb(self):
-        self.assertEqual(flow.MEM_MIN, 1700)
-        # Nominal 2 GB VPS (~1700-1790 MiB reported in MemTotal) must pass
-        for mb in (1700, 1720, 1750, 1790, 1968):
+    def test_mem_min_matches_goinstaller_memtotal(self):
+        self.assertEqual(flow.MEM_MIN, 1800)
+        for mb in (1800, 1801, 1968):
             flow.check_facts(_make_info(mem_mb=mb), 1000, host="198.51.100.42")
-        # 1 GB VPS (~950 MiB) and anything below 1700 MiB must fail with host in detail
-        for mb in (950, 1024, 1699):
+        # 1 GB VPS (~950 MiB) and anything below 1800 MiB must fail with host in detail
+        for mb in (950, 1024, 1699, 1700, 1721, 1799):
             with self.assertRaises(flow.NodeError) as cm:
                 flow.check_facts(_make_info(mem_mb=mb), 1000, host="198.51.100.42")
             err = cm.exception
             self.assertEqual(err.ncode, "E_MEM_LOW")
             self.assertEqual(err.detail["mem_mb"], mb)
-            self.assertEqual(err.detail["min_mb"], 1700)
+            self.assertEqual(err.detail["min_mb"], 1800)
             self.assertEqual(err.detail["host"], "198.51.100.42")
 
     def test_mem_low_text_names_exit_node_in_ru_and_en_and_cleans_foreign_input(self):
         for lang, need_exit, need_2gb in (("ru", "ноде выхода", "2 ГБ"), ("en", "Exit node", "2 GB")):
             with use_lang(lang):
-                named = flow.text("E_MEM_LOW", {"mem_mb": 950, "min_mb": 1700, "host": "198.51.100.42"})
+                named = flow.text("E_MEM_LOW", {"mem_mb": 950, "min_mb": 1800, "host": "198.51.100.42"})
                 self.assertIn("198.51.100.42", named)
                 self.assertIn(need_exit.lower(), named.lower())
                 self.assertIn(need_2gb, named)
+                self.assertIn("950", named)
+                self.assertIn("1800", named)
                 # Label name takes priority over host when present
-                labeled = flow.text("E_MEM_LOW", {"mem_mb": 950, "min_mb": 1700, "host": "198.51.100.42", "name": "FI-1"})
+                labeled = flow.text("E_MEM_LOW", {"mem_mb": 950, "min_mb": 1800, "host": "198.51.100.42", "name": "FI-1"})
                 self.assertIn("FI-1", labeled)
                 # Fallback without host/name still names the exit node (not generic server)
-                unnamed = flow.text("E_MEM_LOW", {"mem_mb": 950, "min_mb": 1700})
+                unnamed = flow.text("E_MEM_LOW", {"mem_mb": 950, "min_mb": 1800})
                 self.assertIn(need_exit.lower(), unnamed.lower())
                 self.assertIn(need_2gb, unnamed)
         # Foreign input sanitized
@@ -69,7 +70,7 @@ class MemThresholdTest(unittest.TestCase):
         # state_text injects node host/name even for records without host in detail
         with use_lang("ru"):
             n = {"id": "n-11223344", "host": "198.51.100.99", "name": "DE-exit", "state": "refused",
-                 "code": "E_MEM_LOW", "detail": {"mem_mb": 950, "min_mb": 1700}}
+                 "code": "E_MEM_LOW", "detail": {"mem_mb": 950, "min_mb": 1800}}
             self.assertIn("DE-exit", flow.state_text(n))
 
 
@@ -121,7 +122,7 @@ class ConflictValidatorTest(unittest.TestCase):
 
 
 class AgentAndFlowConflictsTest(UCase):
-    """End-to-end agent probe, onboarding warnings, 1700 MiB threshold, and manage.check()."""
+    """End-to-end agent probe, onboarding warnings, 1800 MiB threshold, and manage.check()."""
 
     def _stub_bin(self, name, body):
         p = os.path.join(self.w.stubs, name)
@@ -130,13 +131,13 @@ class AgentAndFlowConflictsTest(UCase):
         os.chmod(p, 0o755)
         return p
 
-    def test_onboarding_accepts_1750mb_and_refuses_1650mb_with_host(self):
-        self.w.facts(mem_kb=1750 * 1024)
+    def test_onboarding_accepts_1800mb_and_refuses_1799mb_with_host(self):
+        self.w.facts(mem_kb=1800 * 1024)
         res, _ui = self.add()
         self.assertEqual(self.node(res["node"])["state"], "ready")
         store.save({"schema": 1, "nodes": []})
 
-        self.w.facts(mem_kb=1650 * 1024)
+        self.w.facts(mem_kb=1800 * 1024 - 1)
         with self.assertRaises(flow.NodeError) as cm:
             self.add()
         self.assertEqual(cm.exception.ncode, "E_MEM_LOW")

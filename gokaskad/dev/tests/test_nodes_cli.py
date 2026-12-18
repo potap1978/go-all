@@ -125,13 +125,14 @@ class NodeCli(CliGwCase):
         self.assertIn("Продолжить?\n 1) Да\n 2) Нет\nВыбор [2]: ", err.getvalue())
 
     def test_refused_node_text(self):
-        self.nw.facts(mem_kb=976 * 1024)
+        self.nw.facts(mem_kb=1799 * 1024)
         rc, out, err = self.cli(*self.add_argv("--json"), stdin=nw.PASSWORD + "\n")
         self.assertNotEqual(rc, 0)
         rc, doc, err = self.run_json("gw", "exit-node", "list")
         n = doc["nodes"][0]
         self.assertEqual((n["state"], n["code"]), ("refused", "E_MEM_LOW"))
-        self.assertIn("2", n["text"])
+        self.assertIn("1799", n["text"])
+        self.assertIn("1800", n["text"])
         rc, out, err = self.cli("gw", "exit-node", "del", n["id"], "--yes", "--json")
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(store.load()["nodes"], [])

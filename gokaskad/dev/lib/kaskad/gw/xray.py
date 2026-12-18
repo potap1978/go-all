@@ -106,7 +106,7 @@ from .. import conflicts, paths, sysrun, util
 from ..errors import USAGE, KaskadError, LockedError
 from ..i18n import tr
 from ..rules import apply as rules_apply
-from . import exits, mip, model, net, xcount
+from . import exits, mip, model, net, proxy_exit, xcount
 from . import sys as gsys
 
 UNIT = exits.XRAY_UNIT
@@ -1269,11 +1269,17 @@ def _v4_addr(v):
         return False
 
 
+def _check_endpoint_family(e):
+    """SOCKS and HTTP proxies can have an IPv6-only endpoint in either pool."""
+    return exits.is_xray(e) and e.get("proto") != mip.TT_PROTO and (
+        exits.role_of(e) == "abroad" or e.get("proto") in proxy_exit.PROTOS)
+
+
 def _aaaa_only_names(usable, mp=None):
     out = set()
     xsrc = (mp or {}).get("xsrc") or {}
     for e in usable or ():
-        if exits.role_of(e) != "abroad" or not exits.is_xray(e) or e.get("proto") == mip.TT_PROTO:
+        if not _check_endpoint_family(e):
             continue
         ob = e.get("outbound")
         src = xsrc.get(e.get("id")) or (ob.get("sendThrough") if isinstance(ob, dict) else None)
@@ -1287,7 +1293,7 @@ def _aaaa_only_names(usable, mp=None):
 
 def _outbound_for(e, mp):
     ob = copy.deepcopy(xcount.outbound(mip.xray_outbound(e, mp), e))
-    if not isinstance(ob, dict) or exits.role_of(e) != "abroad" or not exits.is_xray(e) or e.get("proto") == mip.TT_PROTO:
+    if not isinstance(ob, dict) or not _check_endpoint_family(e):
         return ob
     if _v4_addr(ob.get("sendThrough")):
         return ob
@@ -1692,6 +1698,10 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
     if pool_tags:
         inbounds.append(_socks_inbound(POOL_SOCKS_TAG, POOL_SOCKS_PORT))
     inbounds += [_socks_inbound(probe_tag(e["id"]), probe_port(e)) for e in xr]
+    if any(proxy_exit.udp_probe(e) for e in xr):
+        from . import policy as P
+        pol = (decision or {}).get("policy") or P.load(st, pool_exits)
+        inbounds.extend(proxy_exit.udp_inbound(e, probe_port(e), pol) for e in xr if proxy_exit.udp_probe(e))
     inbounds.extend(extra)
     extra_tags = [ib.get("tag") for ib in extra if ib.get("tag")]
     clients = ["tproxy-in"] + ([POOL_SOCKS_TAG] if pool_tags else []) + extra_tags
@@ -1708,7 +1718,7 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
     # xray's default outbound (the first) is block: a hot user between its rules and its chain goes nowhere; and never
     # a Russian exit (SEC-s1-q4 П-4: the home router of someone as the default of the gateway — only Russian ones drawn,
     # or the foreign ones off by the quota). A node without Russian exits keeps its first outbound as before.
-    if hot or (drawn and exits.role_of(drawn[0]) != "abroad"):
+    if hot or (drawn and (exits.role_of(drawn[0]) != "abroad" or proxy_exit.tcp_only(drawn[0]))):
         outbounds = outbounds[-1:] + outbounds[:-1]
     balancers = {}
 
@@ -1798,11 +1808,18 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
         rules.append(rules_apply.xray_bt_rule([t for t in clients if t != POOL_SOCKS_TAG]))
     for e in xr:                 # one exit — its own rules: it comes and goes through the API without the others
         own = [exits.tproxy_tag(e["id"]), probe_tag(e["id"])]
+        if proxy_exit.udp_probe(e):
+            own.append("probe-udp-" + e["id"])
         px = [{"type": "field", "inboundTag": list(own), "ip": blocked, "outboundTag": "block"},
               {"type": "field", "inboundTag": list(own), "domain": ["full:localhost"], "outboundTag": "block"}]
         if sniff:                # its tproxy-<id> (the probe never sniffs): the rule comes and goes with the exit
             px.append(rules_apply.xray_bt_rule([exits.tproxy_tag(e["id"])]))
-        px.append({"type": "field", "inboundTag": list(own), "outboundTag": e["tag"]})
+        target_rule = {"type": "field", "inboundTag": list(own), "outboundTag": e["tag"]}
+        if proxy_exit.tcp_only(e):
+            # Preserve the px-<id>-<hash>-<n> tags used by hot apply and v6x.
+            px.append(dict(target_rule, network="udp", outboundTag="block"))
+            target_rule["network"] = "tcp"
+        px.append(target_rule)
         for r, t in zip(px, _rule_tags(PX_PREFIX, e["id"], px)):
             r["ruleTag"] = t
         rules.extend(px)
@@ -1863,6 +1880,7 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
         from . import limits
         if limits.needs_xray_online(st):
             cfg["policy"]["levels"]["0"]["statsUserOnline"] = True
+    cfg = proxy_exit.filter_udp(cfg, drawn, (decision or {}).get("gw_all"), INT_DNS_TAG, INT_DNS_SERVERS)
     return seal_legs(cfg)                    # T-25: the AmneziaWG legs ForceIPv4 (v6x.patch adds no outbound)
 
 
@@ -3223,7 +3241,8 @@ def _plain_block(cfg):
     """Users a plain rule sends to ``block`` (no domain, no ip): blocked by choice — a route «block», never the lists."""
     out = set()
     for x in (cfg.get("routing") or {}).get("rules") or []:
-        if isinstance(x, dict) and x.get("outboundTag") == "block" and "domain" not in x and "ip" not in x:
+        if isinstance(x, dict) and x.get("outboundTag") == "block" and "domain" not in x and "ip" not in x \
+                and x.get("network") != "udp":
             out.update(str(u) for u in x.get("user") or [])
     return out
 
@@ -3554,6 +3573,9 @@ def hot_plan(old, new, tags, modes=None, seen=None, whole=(), owner=False, why=N
         why["code"] = "group_block"
         return None                  # LV8: the owner's change took it from an exit to «блок» — the same, one restart;
         #                              the collector's fallback block (owner False) stays live: no restart storms
+    if owner and proxy_exit.closes_udp(old, new):
+        why["code"] = "other"
+        return None                  # adrules leaves an existing UDP association on its old exit
     modes = dict(modes or {})
     proto = dict((ib.get("tag"), ib.get("protocol")) for ib in new.get("inbounds") or [] if isinstance(ib, dict))
     add_users = [(k[0], b[k]) for k in sorted(b, key=lambda k: (str(k[0]), str(k[1]))) if a.get(k) != b[k]]
@@ -3889,6 +3911,11 @@ def internal_ports(st=None, pool_exits=None, runner=None, decision=None):
             cfg = render(st, sec, pool_exits, (), decision)
             names = dict((ib.get("port"), str(ib.get("tag") or "")) for ib in cfg.get("inbounds") or []
                          if isinstance(ib, dict))
+            for ib in cfg.get("inbounds") or ():
+                if ib.get("tag", "").startswith("probe-udp-"):
+                    eid = ib["tag"][len("probe-udp-"):]
+                    names[ib["port"]] = probe_tag(eid)
+                    out.append(("udp", ib["port"], tr("gw_xray.port.probe", id=eid)))
             for port in guarded_ports(cfg):
                 if ("tcp", port) in [(pr, p) for pr, p, _ in out]:
                     continue

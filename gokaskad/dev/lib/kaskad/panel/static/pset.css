@@ -183,6 +183,7 @@
 .kb2-wait--soft { color: var(--text-2); }
 /* раскрытая строка: «Порт 51821/udp · MTU 1320» — для чтения, менять — «Настройки» */
 .kb2-cfg { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: var(--fs-sm); line-height: 1.25rem; color: var(--text-2); }
+.kb2-cfg:empty { display: none; }
 .kb2-cfg > span { white-space: nowrap; }
 .kb2-cfg b { font: 500 .8125rem/1.25rem var(--mono); color: var(--foreground); }
 

@@ -1173,7 +1173,7 @@ el.appendChild(h('div', { cls: 'kg-nd__foot' }, [L.state, L.cand, spreadExit(e.i
 
   /* Надстрочник выхода (F9, LV5): «Выход · VLESS / Hysteria2 / … » — по протоколу выхода xray (этап 1: вид «xray», протокол
      в proto), «Выход · WireGuard» — ключ WireGuard без параметров AmneziaWG, «Выход · AmneziaWG» — остальные. */
-  var XPROTO = { vless: 'VLESS', hy2: 'Hysteria2', hysteria2: 'Hysteria2', ss: 'Shadowsocks', shadowsocks: 'Shadowsocks', trojan: 'Trojan', vmess: 'VMess', socks: 'SOCKS5' };
+  var XPROTO = { vless: 'VLESS', hy2: 'Hysteria2', hysteria2: 'Hysteria2', ss: 'Shadowsocks', shadowsocks: 'Shadowsocks', trojan: 'Trojan', vmess: 'VMess', socks: 'SOCKS5', socks5: 'SOCKS5', http: 'HTTP' };
   function exitProto(e) { return XPROTO[String(e.proto || 'vless').toLowerCase()] || String(e.proto || 'VLESS'); }
   function exitKindText(e) {
     if (dupExit(e.id)) return t('graph.exit.kind.dup');

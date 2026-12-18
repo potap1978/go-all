@@ -1,6 +1,6 @@
 """Kaskad 3.3.7.19 — one release: the exit nodes (NODE-K1, NODE-K2 — goAmnezia Pro / goVLESS on a server abroad over
-SSH from Kaskad, CLI and the SSH menu, no panel window yet; the products come from the monorepo's main, REL-3.3.7.19),
-IPv6 closed for the AmneziaWG exits (Н-36) and the panel fixes of dev-19 (R-3319-backlog,
+SSH from Kaskad, CLI and the SSH menu, no panel window yet; the default branch of the products by the node's update
+branch, REL-3.3.7.19), IPv6 closed for the AmneziaWG exits (Н-36) and the panel fixes of dev-19 (R-3319-backlog,
 REV-3319). One version (3.3.7.19 newer than 3.3.7.18 for the update) and «Что нового» RU / *In English.* tied to what
 the code, the catalogs, the menu and MCP say; «Как откатить» 3.3.7.19 → 3.3.7.18 (the nodes, the copy, the IPv6 rules).
 The 3.3.7.18 entry keeps its own words (dev-19 had widened them — the widening is 3.3.7.19's)."""
@@ -43,12 +43,12 @@ class Release3319Test(unittest.TestCase):
     # ── the version ────────────────────────────────────────────────────────────
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.4.7")
+        self.assertEqual(kaskad.__version__, "3.4.8")
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.17, 3\.3\.7\.18, 3\.3\.7\.19, 3\.3\.7\.21, 3\.3\.7\.22, 3\.3\.7\.23, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6 и 3\.4\.7\)")
+        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.17, 3\.3\.7\.18, 3\.3\.7\.19, 3\.3\.7\.21, 3\.3\.7\.22, 3\.3\.7\.23, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6, 3\.4\.7 и 3\.4\.8\)")
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){1,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.4.7")
+        self.assertEqual(first.group(1), "3.4.8")
         self.assertLess(self.readme.index("**3.3.7.21 — "), self.readme.index("**3.3.7.19 — "))
         self.assertLess(self.readme.index("**3.3.7.19 — "), self.readme.index("*In English.* **3.3.7.19 — "))
         self.assertLess(self.readme.index("*In English.* **3.3.7.19 — "), self.readme.index("**3.3.7.18 — "))
@@ -156,24 +156,21 @@ class Release3319Test(unittest.TestCase):
             self.assertIn("kaskad", part)
 
     def test_the_branch_of_the_products(self):
-        """The fork takes all products from the monorepo's main regardless of the Kaskad update branch;
-        --ref still sets another one. flow.default_ref, the help and the line on the screen say the same."""
+        """«сервер на main берёт main, на test или dev — test; другую задаёт --ref» — flow.default_ref says the same,
+        the help of --ref and the line on the screen too."""
         base = tempfile.mkdtemp(prefix="k3319-")
         self.addCleanup(shutil.rmtree, base, True)
         with mock.patch.dict(os.environ, {"KASKAD_ROOT": base}):
             os.makedirs(os.path.dirname(paths.config()))
-            for branch in ("main", "test", "dev", "", "k3"):
+            for branch, want in (("main", "main"), ("test", "test"), ("dev", "test"), ("", "test")):   # 3.3.7.21 Н-98: not written — test
                 with open(paths.config(), "w") as f:
                     f.write('KASKAD_BRANCH="%s"\n' % branch)
-                self.assertEqual(flow.default_ref(), "main", branch)
-        for lang, rule in (("ru", "goInstaller, goAmnezia и goVLESS всегда берутся из ветки `main` — ветка "
-                                 "обновлений Kaskad (в том числе `dev`) на продукты не влияет; другую задаёт `--ref`"),
-                           ("en", "goInstaller, goAmnezia and goVLESS always come from `main` — the update branch "
-                                  "of Kaskad (including `dev`) does not affect the products; `--ref` sets another one")):
+                self.assertEqual(flow.default_ref(), want, branch)
+        for lang, rule in (("ru", "сервер на `main` берёт `main`, на `test` или `dev` — `test`; другую задаёт `--ref`"),
+                           ("en", "a server on `main` takes `main`, on `test` or `dev` — `test`; `--ref` sets another one")):
             self.assertIn(rule, self.flat[lang])
             cat = _cat(lang, "gw_nodes")
-            self.assertIn("potap1978/go-all", cat["gw_nodes.help.ref"])
-            self.assertIn("main", cat["gw_nodes.help.ref"])
+            self.assertIn("main → main", cat["gw_nodes.help.ref"])
             self.assertIn("{ref}", cat["gw_nodes.ui.pkg"])
         self.assertIn('ui.say(tr("gw_nodes.ui.pkg", ref=opts["ref"]))', text("lib/kaskad/gw/nodes/flow.py"))
         self.assertIn('log("pkg", node=nid, iid=iid, ref=opts["ref"])', text("lib/kaskad/gw/nodes/flow.py"))

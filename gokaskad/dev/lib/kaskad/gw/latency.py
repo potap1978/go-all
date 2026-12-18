@@ -14,6 +14,11 @@ PERIOD = 60
 MAX_ACTIVE = 4
 
 
+def local_socks(ob):
+    """TrustTunnel's sidecar is local. A remote SOCKS5 proxy has its own TCP endpoint."""
+    return ob.get("protocol") == "socks" and exits.outbound_server(ob)[0] in ("127.0.0.1", "::1", "[::1]", "localhost")
+
+
 def endpoint(e):
     """Only the TCP destination already configured for this outbound. Never guess a port for UDP."""
     ob = e.get("outbound") or {}
@@ -23,7 +28,7 @@ def endpoint(e):
         # The local SOCKS port is not the server. A sidecar with several destinations can pick any of them.
         eps = e.get("tt_eps") or []
         return eps[0] if e.get("tt_protocol") == "http2" and len(eps) == 1 else None
-    if ob.get("protocol") not in ("vless", "vmess", "trojan", "shadowsocks"):
+    if ob.get("protocol") not in ("vless", "vmess", "trojan", "shadowsocks", "socks", "http") or local_socks(ob):
         return None
     stream = ob.get("streamSettings") or {}
     if not isinstance(stream, dict) or isinstance(stream.get("tlsSettings"), dict) and \
@@ -76,8 +81,8 @@ def _sample_target(e, dials=None):
     if strategy in ("ForceIPv6", "UseIPv6"):
         return dest + (6,)
     if strategy in ("ForceIPv4", "UseIPv4"):
-        # Before the initial render an unbound foreign name can still be changed to IPv6 by xray._outbound_for.
-        return dest + (4 if exits.role_of(e) == "ru" else "auto",)
+        # Before the initial render an unbound foreign or proxy name can still be changed to IPv6 by xray._outbound_for.
+        return dest + (4 if exits.role_of(e) == "ru" and ob.get("protocol") not in ("socks", "http") else "auto",)
     return dest
 
 

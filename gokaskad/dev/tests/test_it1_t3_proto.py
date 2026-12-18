@@ -115,6 +115,20 @@ console.log(JSON.stringify(r));
         self.assertEqual(out["calls"], ["delete"])
         self.assertEqual(out["plain"], "Удалить WireGuard? Устройства с ним перестанут подключаться.")
 
+    def test_protocol_counts_unique_port_numbers(self):
+        out = run_node(prelude("en") + ROW + r"""
+const ports = (list, lang) => X.protoModel(Object.assign({}, base, {kind: "socks5", ports: list}), lang).ports;
+const shared = ["1080/udp", "1080/tcp", "1080/tcp"];
+console.log(JSON.stringify([ports(shared, "ru"), ports(shared, "en"), ports(["1080/tcp"], "ru"),
+  ports(shared.concat("8080/tcp"), "en"), ports(["443/tcp+udp"], "ru")]));
+""")
+        self.assertEqual(out[0], {"text": "1080/tcp+udp", "tip": ""})
+        self.assertEqual(out[0], out[1])
+        self.assertEqual(out[2]["text"], "1080/tcp")
+        self.assertEqual(out[3], {"text": "2 ports", "tip": "1080/tcp+udp\n8080/tcp"})
+        self.assertEqual(out[4]["text"], "443/tcp+udp")
+        self.assertNotIn('t("ib.port")', jsparts.function(APP, "psCfgNode"))
+
     def test_row_head_and_body(self):
         out = self.run_row(r"""
 const cell = (cls, text) => { const n = document.createElement("span"); n.className = cls; n.textContent = text; return n; };
@@ -285,10 +299,10 @@ console.log(JSON.stringify(r));
 const txt = (s) => document.createTextNode(s), icon = () => el("i"), hostName = () => "vpn.example.com";
 let PH = false; const isPhone = () => PH;
 """)
-        self.assertEqual(out["chips"], ["WireGuard+", "AmneziaWG 2.0+", "SOCKS5", "VLESS+",
+        self.assertEqual(out["chips"], ["WireGuard+", "AmneziaWG 2.0+", "SOCKS5+", "VLESS+",
                                         "AmneziaWG+", "WireGuard+", "VLESS+", "Hysteria2+", "Shadowsocks~", "Trojan~", "VMess~",
-                                        "TrustTunnel~"])                      # стык С-6: ключ tt:// — выход
-        self.assertEqual(out["lanes"], ['ib.flowIn{"n":"4"}', "ib.flowEx#8"])
+                                        "TrustTunnel~", "SOCKS5+", "HTTP~"])
+        self.assertEqual(out["lanes"], ['ib.flowIn{"n":"4"}', "ib.flowEx#10"])
         self.assertEqual(out["nodes"], ["ib.flowDevsib.flowDevsS", "ib.flowSrvvpn.example.com", "ib.flowExitsib.flowExitsS"])
         self.assertEqual(out["tools"], 1)                                     # кнопки движка AmneziaWG без его строки
         self.assertEqual(out["lg"], [["", "ib.lgBoth"], ["is-only", "ib.lgOnly"]])
@@ -305,12 +319,13 @@ class ExitKeysTest(unittest.TestCase):
         self.assertEqual(exits.KINDS, ("awg", "xray"))
         self.assertEqual(set(keys), {"AmneziaWG", "WireGuard"} | set(exits.PROTO_TITLES.values()))
         self.assertEqual(len(keys), len(set(keys)))
-        self.assertIn('return "WireGuard" if wg else', open(exits.__file__, encoding="utf-8").read())      # простой WG — выход awg
+        with open(exits.__file__, encoding="utf-8") as source:
+            self.assertIn('return "WireGuard" if wg else', source.read())  # простой WG — выход awg
         both = dict(re.findall(r'(\w+): "([A-Za-z0-9]+)"', jsparts.const(APP, "IB_EXIT_OF")))
         canon = json.loads(jsparts.const(APP, "PROTO_CANON").split("=", 1)[1].strip().rstrip(";"))
         self.assertTrue(set(both) <= set(canon), both)
         self.assertTrue(set(both.values()) <= set(keys))
-        self.assertEqual(set(both), {"wg", "awg1", "awg2", "awg3", "vless", "hy2"})
+        self.assertEqual(set(both), {"wg", "awg1", "awg2", "awg3", "vless", "hy2", "socks5"})
 
 
 class PageTest(unittest.TestCase):

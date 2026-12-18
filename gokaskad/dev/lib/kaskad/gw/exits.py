@@ -83,7 +83,7 @@ import urllib.parse
 from .. import boot, paths, util
 from ..errors import USAGE, KaskadError
 from ..i18n import LANGS, has, lookup, tr
-from . import model
+from . import model, proxy_exit
 
 AWG_MARK_BASE = 256
 MARK_XRAY = 0x200                   # the pool through xray: balancer over the live VLESS legs
@@ -133,7 +133,7 @@ METRICS_ADDR = "127.0.0.1:10852"    # metrics listener of kaskad-gw-xray (observ
 HEAL_RETRY = 60                     # ``--egress-awg-heal`` that did not help: again in a minute (one that did — at once)
 BACKSTOP_METRIC = 1000              # ``unreachable default metric 1000`` in table 256+N (egress_awg_route_leg)
 REQUIRED = ("vless_outbound", "awg_outbound", "pool_label", "awg_version", "xray_outbound", "link_proto", "peer_key")
-PARSER_MIN = 29                     # egress_parse.py (PARSER_VERSION) this code needs: 9 — amneziawg://, 15 — pcs (the
+PARSER_MIN = 30                     # egress_parse.py (PARSER_VERSION) this code needs: 9 — amneziawg://, 15 — pcs (the
 #                                     pinned certificate) and no allowInsecure, 16 — pins taken on the update, 17 — "wait"
 #                                     of a key whose server is tried again, 18 — verified by the name of the certificate,
 #                                     19 — peers of AmneziaWG by the client (3.3.5), 20 — hy2/ss/trojan/vmess (stage 1, B9),
@@ -146,7 +146,7 @@ PARSER_MIN = 29                     # egress_parse.py (PARSER_VERSION) this code
 #                                     hoster without DNS, TOFU never probes the node (27 is the number of 3.3.6 alone,
 #                                     without the xray keys of stage 1 — too old here: REV-336-dot З-1); 29 — TrustTunnel
 #                                     (tt://, the TOML of a paste, tt_fields, tt_peer, extract_report(paste, tt): the
-#                                     joint С-6 of SPEC-TT)
+#                                     joint С-6 of SPEC-TT), 30 — socks5:// and http-proxy://
 
 _now = time.time                    # tests patch this
 _mono = time.monotonic              # the clock of systemd's *TimestampMonotonic (CLOCK_MONOTONIC)
@@ -346,9 +346,9 @@ _TAG_PREFIX = {"abroad": "gx-", "ru": "gr-"}    # the xray outbound of an exit; 
 ABROAD_PREFIX = _TAG_PREFIX["abroad"]           # the selector of gw-all and the observatory: foreign exits only
 RU_PREFIX = _TAG_PREFIX["ru"]                   # a Russian exit: for D-136 its lists rules are «Россия напрямую» (SEC-s1-q2 С-1)
 PROTO_TITLES = {"vless": "VLESS", "hysteria2": "Hysteria2", "shadowsocks": "Shadowsocks", "trojan": "Trojan",
-                "vmess": "VMess", "trusttunnel": "TrustTunnel"}
+                "vmess": "VMess", "trusttunnel": "TrustTunnel", "socks5": "SOCKS5", "http": "HTTP"}
 _SCHEMES = {"vless": "vless", "hysteria2": "hysteria2", "hy2": "hysteria2", "ss": "shadowsocks", "trojan": "trojan",
-            "vmess": "vmess", "tt": "trusttunnel"}
+            "vmess": "vmess", "tt": "trusttunnel", "socks5": "socks5", "http-proxy": "http"}
 # TrustTunnel (SPEC-TT §3, the joint С-6): an xray exit whose outbound is socks to a sidecar of its own (gw/exit_tt.py),
 # never an outbound of the parser (its xray_outbound gives None for tt://). Its own words of the parser codes — gw_exit_tt
 # «code.<code>» (problem codes «problem.tt.<code>», ``word``); the codes = gw/exit_tt.py CODES (a test)
@@ -964,6 +964,8 @@ def new_peer(line):
     in brackets, the port 443 when none (the first one of a range); no name after «#», no parameters (sni, obfs, fp,
     alpn). SIP002 of Shadowsocks (base64 or plain «method:password») and its old «all in base64» are one key. ""
     when it does not parse."""
+    if link_proto(line) in proxy_exit.PROTOS:
+        return proxy_exit.peer_key(line)
     r = _new_parts(line)
     return "%s|%s|%s" % (r[0], r[1], _hp(r[2], r[3])) if r else ""
 
@@ -1044,23 +1046,25 @@ def valid_exit_host(host):
     """Validate an exit endpoint host (domain name or non-loopback/non-link-local IPv4/IPv6 literal, q16/q19).
     Returns normalized ASCII host string or raises KaskadError(USAGE)."""
     raw = str(host or "").strip()
+    # A full proxy or key pasted in the address field can contain secrets, including in a bare host:port:user:pass.
+    shown = repr(host) if re.fullmatch(r"[a-zA-Z0-9._-]{1,253}", raw) else tr("util.redact.hidden")
     if not raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw) or any(ch.isspace() for ch in raw):
-        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=repr(host)), code=USAGE)
+        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=shown), code=USAGE)
     if raw.startswith("[") and raw.endswith("]"):
         raw = raw[1:-1]
     hn = _host(raw)
     if not hn:
-        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=repr(host)), code=USAGE)
+        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=shown), code=USAGE)
     try:
         ip = ipaddress.ip_address(hn)
     except ValueError:
         if not _valid_domain_name(hn):
-            raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=repr(host)), code=USAGE)
+            raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=shown), code=USAGE)
         return hn.lower()
     if ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_multicast:
-        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=repr(host)), code=USAGE)
+        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=shown), code=USAGE)
     if getattr(ip, "ipv4_mapped", None) is not None:
-        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=repr(host)), code=USAGE)
+        raise KaskadError(tr("gw_policy_ops.edit_bad_host", value=shown), code=USAGE)
     return str(ip)
 
 
@@ -1078,17 +1082,27 @@ def valid_exit_port(port):
     return port
 
 
-def rewrite_endpoint(line, host=None, port=None, parser=None):
+def rewrite_endpoint(line, host=None, port=None, parser=None, udp=None):
     """Rewrite endpoint host and/or port on an exit pool line in place (q19 #138198) while preserving keys,
     credentials, obfuscation parameters, query params, and #fragment. Supports awg://, vless://, hy2://, trojan://,
     ss://, vmess://. Raises KaskadError(USAGE) on invalid host/port or unsupported line."""
     line = str(line or "").strip()
     if not line or ("\n" in line or "\r" in line):
         raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
-    if host is None and port is None:
+    if host is None and port is None and udp is None:
         raise KaskadError(tr("gw_policy_ops.edit_nothing"), code=USAGE)
+    if udp is not None and (link_proto(line) != "socks5" or type(udp) is not bool):
+        raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
     new_h = valid_exit_host(host) if host is not None else None
     new_p = valid_exit_port(port) if port is not None else None
+    if link_proto(line) in proxy_exit.PROTOS:
+        try:
+            new = proxy_exit.rewrite(line, new_h, new_p, udp)
+        except ValueError:
+            raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE) from None
+        if _link_problem(parser, new):
+            raise KaskadError(tr("gw_policy_ops.edit_bad_key"), code=USAGE)
+        return new
     if line.startswith("awg://"):
         try:
             rec = _awg_record(parser, line[6:])
@@ -1381,6 +1395,8 @@ def pool(runner=None, parser=None, roles=("abroad",)):
                         _problem(e, "too_far", max=_max_index(role, MAX_VLESS_INDEX))
                     elif ob:
                         e.update(kind=XRAY, proto=proto, mark=VLESS_MARK_BASE + idx, outbound=ob)
+                        if proto in proxy_exit.PROTOS:
+                            e.update(proxy_exit.features(proto, lab))
                         # 3.3.7.21: the security of the key (tls | reality | none) — «VLESS TLS» and «VLESS Reality»
                         # of the layout templates (gw/layouts.py) are told apart by it; unknown — no field
                         if isinstance(lab, dict) and lab.get("sec") in SECS:
@@ -1857,6 +1873,8 @@ def preview(parser, text, pool_ids=(), pool_peers=None, tofu_by=None):
                 elif link_proto(line):
                     proto = link_proto(line)
                     row.update(kind=XRAY, proto=proto, title=key_title(XRAY, proto=proto))
+                    if proto in proxy_exit.PROTOS:
+                        row.update(proxy_exit.features(proto, lab))
                     # 3.3.7.14: extract_report resolved the name of its server — it is this node (self_ep, «dns»)
                     code = _link_problem(parser, line) or ("self_ep" if (said.get(line) or {}).get("code") == "self_ep" else "")
                     if code == "insecure" and tofu_by:
@@ -2093,6 +2111,9 @@ def public(e, st=None, snap=None):
     if is_xray(e) and e.get("sec") in SECS:
         out["sec"] = e["sec"]                             # 3.3.7.21: tls | reality | none (layout templates)
     out["role"] = role_of(e)
+    if out["proto"] in proxy_exit.PROTOS:
+        rec = ((snap or {}).get("exits") or {}).get(e["id"])
+        out.update(proxy_exit.features(out["proto"], e, rec, _now()))
     pref = model.exit_pref(st or {}, e["id"])
     out["where"] = e.get("where") or ""
     out["name"] = label(st, e)
@@ -3275,7 +3296,9 @@ def probe(runner, exits, active=True, only=None, doc=None, targets=None, measure
             else:
                 out[e["id"]] = (False, ("detail.server_silent", {}))
                 # 3.3.5: why xray says so — the journal line of «не работает» (collect), never a key
-                extra[e["id"]] = dict(("obs_" + k, o[k]) for k in ("delay", "error") if o.get(k) not in (None, ""))
+                # An untrusted HTTP proxy can put arbitrary text (including the credentials) in an error.
+                fields = ("delay",) if proto_of(e) in proxy_exit.PROTOS else ("delay", "error")
+                extra[e["id"]] = dict(("obs_" + k, o[k]) for k in fields if o.get(k) not in (None, ""))
             if out[e["id"]][0] is None and age is not None:
                 extra.setdefault(e["id"], {})["xray_up"] = int(age)    # unknown: how long xray runs (3.3.7.16)
             if o is not None and o.get("try_at") and out[e["id"]][0] is not None:
@@ -3316,7 +3339,7 @@ def window_path():
     return os.path.join(paths.run_dir(), "exits-window.json")
 
 
-WINDOW_KEYS = ("tries", "rise", "last_try", "try_seen", "try_mono", "h_win", "latency")   # in window_path(), not on the disk
+WINDOW_KEYS = ("tries", "rise", "last_try", "try_seen", "try_mono", "h_win", "latency", "proxy_udp")   # in window_path(), not on the disk
 # ``h_win`` — the window of health (its checks of «упал», good ones in a row, the last probe of xray, the samples): in
 # /run as the window of 3.3.5 (§3.2, §3.4) — a restarted collector goes on with it, a reboot starts it anew
 
@@ -3630,6 +3653,8 @@ def merge(snap, probed, pool_ids, now=None, mono=None, off=(), ru=0, obs_s=None,
             continue
         rec, change = _step(eid, o, p, now, mono, stale, own=eid in rechecked,
                             cadence_s=(periods or {}).get(eid))
+        if "proxy_udp" in p or "proxy_udp" in (o or {}):
+            rec["proxy_udp"] = p.get("proxy_udp", (o or {}).get("proxy_udp"))
         for k in HEALTH_KEYS:                  # the state of health stays (§3.4): merge writes only its own fields
             if o is not None and k in o and k not in rec:
                 rec[k] = o[k]

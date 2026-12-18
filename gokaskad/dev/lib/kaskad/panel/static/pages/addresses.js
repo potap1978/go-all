@@ -119,7 +119,7 @@
   const gone = (r) => has(r, "gone");
   const exRows = () => (K.R.exits && K.R.exits.loaded && K.R.exits.data ? arr(K.R.exits.data.rows) : []);
   // имя протокола — как exits.PROTO_TITLES сервера: «Hysteria2», не заглавными (бриф fix-groups-exits п. 6)
-  const PROTO_TITLE = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", trusttunnel: "TrustTunnel" };
+  const PROTO_TITLE = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", trusttunnel: "TrustTunnel", socks5: "SOCKS5", http: "HTTP" };
   const protoText = (r) => { const p = String(r.proto || (r.kind === "xray" ? "vless" : r.kind) || ""); return PROTO_TITLE[p] || p; };
   const kindText = (r) => (r.kind === "awg" ? "AmneziaWG" : r.wg ? "WireGuard" : protoText(r));
   const exTitle = (r) => r.name + (kindText(r) ? " · " + kindText(r) : "");

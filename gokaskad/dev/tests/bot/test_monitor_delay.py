@@ -71,6 +71,68 @@ class HoldTest(S1PushCase):
         self.assertFalse(self.gw_texts())
         self.assertFalse(self.stored()["exit_held"])
 
+    def test_delayed_incident_resolved_between_ticks_retries_the_pair(self):
+        # The panel already shows both lines once an incident reached the configured duration.
+        self.delay(5)
+        t = self.now
+        self.live([self.event("exit_dead", t)])
+        self.mon.gw_tick(t + 299)
+        self.live([self.event("exit_alive", t + 301)])
+        with mock.patch.object(self.mon, "_send", return_value=False) as failed:
+            self.mon.gw_tick(t + 304)
+            failed.assert_called_once()
+        self.assertTrue(self.stored()["exit_held"])
+        mon = monitor.Monitor(self.app, sync=True)
+        mon.gw_tick(t + 310)
+        mon.gw_tick(t + 322)
+        self.assertEqual(len(self.gw_texts()), 1)
+        self.assertEqual(self.gw_texts()[0].split("Шлюз", 1)[1].count("Helsinki"), 2)
+        self.assertFalse(self.stored()["exit_held"])
+
+    def test_same_second_distinct_ids_survive_restart_and_retry(self):
+        self.delay(0)
+        t = self.now
+        first = self.event("exit_dead", t)
+        second = dict(self.event("exit_standby", t), id=first["id"] + 1)
+        self.live([first])
+        self.mon.gw_tick(t)
+        self.live([first, second])
+        mon = monitor.Monitor(self.app, sync=True)
+        with mock.patch.object(mon, "_send", return_value=False) as fail:
+            mon.gw_tick(t + 10)
+            fail.assert_called_once()
+        mon.gw_tick(t + 20)
+        again = monitor.Monitor(self.app, sync=True)
+        again.gw_tick(t + 30)
+        self.assertEqual(len(self.gw_texts()), 2)
+        self.assertEqual(self.gw_texts()[1].split("Шлюз", 1)[1].count("Helsinki"), 1)
+
+    def test_long_incident_and_recovery_in_one_snapshot(self):
+        self.delay(5)
+        t = self.now
+        self.live([self.event("exit_degraded", t), self.event("exit_recovered", t + 300)])
+        self.mon.gw_tick(t + 305)
+        self.assertEqual(sum(text.split("Шлюз", 1)[1].count("Helsinki") for text in self.gw_texts()), 2)
+
+    def test_long_incident_before_standby_is_not_dropped(self):
+        self.delay(5)
+        t = self.now
+        self.live([self.event("exit_dead", t), self.event("exit_standby", t + 301)])
+        self.mon.gw_tick(t + 305)
+        self.assertEqual(sum(text.split("Шлюз", 1)[1].count("Helsinki") for text in self.gw_texts()), 2)
+
+    def test_delayed_incident_muted_before_recovery_is_not_replayed(self):
+        self.delay(5)
+        t = self.now
+        self.live([self.event("exit_dead", t)])
+        self.mon.gw_tick(t)
+        recovery = self.event("exit_alive", t + 310)
+        recovery["args"]["push"] = False
+        self.live([recovery])
+        self.mon.gw_tick(t + 312)
+        self.assertFalse(self.gw_texts())
+        self.assertFalse(self.stored()["exit_held"])
+
     def test_core_warning_sent_once_even_when_release_checks_disabled(self):
         doc = {"id": "a1", "state": "restored", "version": xray.XRAY_VERSION}
         with mock.patch.object(xray, "core_activation", return_value=doc), mock.patch.object(

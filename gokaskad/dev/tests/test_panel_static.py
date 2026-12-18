@@ -494,7 +494,7 @@ class ApiPathsTest(unittest.TestCase):
         # 3.4 Wave 1 & Wave 2: user limits, Xray Core management (q08), exit probe targets (q39)
         r"/api/gw/limits", r"/api/gw/limits/",
         r"/api/gw/xray/(status|check|update|rollback|prefs)",
-        r"/api/gw/exits/probe-targets",
+        r"/api/gw/exits/probe-targets", r"/api/gw/exits/proxy", r"/api/gw/exits/proxy/preview",
     ]
 
     def test_paths(self):

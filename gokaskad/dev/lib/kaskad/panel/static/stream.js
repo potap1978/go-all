@@ -20,7 +20,7 @@
      set(on), setNames(on), onChange(fn)  — переключить (вызывает fn(KS)), подписка на смену
      note(v, kind), harvest(json), safe(v), alias(name, label), face(name), forget()
      scrub(text, o), isPublicIp(s), looks(text)
-     bind({t, tn, icon}), secret(value, o), field(input, o), qr(o), link(a, url), track(entry), hideRevealed() */
+     bind({t, tn, icon}), secret(value, o), field(input, o), privateField(input, o), qr(o), link(a, url), track(entry), hideRevealed() */
 (function (g) {
   "use strict";
 
@@ -211,6 +211,9 @@
   }
   var VER_CTX = /(?:\bv|верси[яиюейё]?|version|выпуск[а-я]*|release|обновлени[а-я]*|update[ds]?|kaskad)\s*:?\s*$/i;
   var P_KEY = /\b(?:vless|vmess|trojan|ssr?|hy2|hysteria2?|tt|tuic|vpn|wireguard|amneziawg|awg|wg|socks5?|amnezia|anytls|naive\+https)\:\/\/[A-Za-z0-9][^\s"'<>]{7,}/gi;   // пример «vless://…» в подсказке — не ключ
+  // Прокси без предварительной регистрации в harvest. Обычные HTTP-ссылки без логина остаются ссылками.
+  var P_PROXY_URL = /\b(?:(?:socks5?|http-proxy):\/\/(?!…)|https?:\/\/[^\s\/@?#]+@)[^\s<>]+/gi;
+  var P_PROXY_TEXT = /(^|[\s,;"'(=])(?:(?:\[[\da-f:.]+\]|(?!\d+:)[\w.-]{1,253}):\d{1,5}:[^\s:]{1,255}:\S+|[^\s:@/]{1,255}:(?!\/\/)[^\s@]{1,255}@(?:\[[\da-f:.]+\]|[\w.-]{1,253}):\d{1,5}(?=$|[^\d]))/gi;
   var P_PAGE = /\bhttps?:\/\/[^\s"'<>]*?\/p\/[^\s"'<>]*/gi;
   var P_PREL = /(^|[^\w/.:])(\/p\/[A-Za-z0-9_-]{8,}[^\s"'<>]*)/g;
   var P_SETUP = /\bhttps?:\/\/[^\s"'<>]*?\/setup-[A-Za-z0-9_-]{16,}[^\s"'<>]*/gi;
@@ -227,6 +230,8 @@
     var s = String(text === null || text === undefined ? "" : text);
     // короче 4 знаков реестра и образцов нет, а имя бывает и в 2–3 буквы («Ян», «Оля»): с «И имена» — от 2 (Н-4)
     if (!s || s.length < (KS.names ? 2 : 4)) return s;
+    // До реестра: замена известного хоста на маску не должна сломать распознавание всей строки с паролем.
+    if (!(o && o.known) && s.indexOf(":") >= 0) s = s.replace(P_PROXY_URL, MASK).replace(P_PROXY_TEXT, function (m, a) { return a + MASK; });
     if (reDirty) buildRe();
     if (reKnown) {
       reKnown.lastIndex = 0;
@@ -432,8 +437,12 @@
   // type=password — только где свойства нет. <textarea> — ещё строка «Вставлено N знаков · Показать». Выключен — null.
   var TS = (function () { try { return !!(g.CSS && g.CSS.supports && g.CSS.supports("-webkit-text-security", "disc")); } catch (e) { return false; } })();
   function field(input, o) {
-    o = o || {};
     if (!KS.on || !input) return null;
+    return privateField(input, o);
+  }
+  // Поле импорта реквизитов скрывается и при выключенном режиме стрима.
+  function privateField(input, o) {
+    o = o || {};
     var area = input.tagName === "TEXTAREA", dots = area || TS, what = o.what || T("stm.what");
     var open = false, stopT = null, entry = null;
     var eye = mk("button", o.eyeCls || "ga-btn ga-btn--tertiary ga-btn--icon ks-eye");
@@ -470,7 +479,7 @@
     }
     if (dots) input.classList.add("ks-sectext"); else input.type = "password";
     input.setAttribute("autocomplete", "off");
-    input.addEventListener("input", function () { if (note) paint(); });
+    input.addEventListener("input", function () { if (open && !input.value) hide(); else if (note) paint(); });
     eye.addEventListener("click", function (ev) { ev.preventDefault(); ev.stopPropagation(); if (open) hide(); else show(); });
     paint();
     return area ? note : eye;
@@ -567,7 +576,7 @@
     safe: safe, alias: function (n, l) { alias(n, l); sweepSoon(); }, face: face, forget: forget,
     scrub: scrub, isPublicIp: isPublicIp, looks: looks,
     bind: function (b) { if (b) { if (b.t) B.t = b.t; if (b.tn) B.tn = b.tn; if (b.icon) B.icon = b.icon; } },
-    secret: secret, field: field, qr: qr, qrCover: qrCover, link: link, track: track, untrack: untrack, hideRevealed: hideRevealed, t: T,
+    secret: secret, field: field, privateField: privateField, qr: qr, qrCover: qrCover, link: link, track: track, untrack: untrack, hideRevealed: hideRevealed, t: T,
     _known: function () { return Object.keys(known); },
   };
 

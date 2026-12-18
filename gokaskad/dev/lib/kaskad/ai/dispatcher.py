@@ -395,7 +395,7 @@ _TICKET_INTENT = re.compile(
     r"what|any|reply|respond|draft|suggest|latest|unread|view|review)\b", re.I)
 _TICKET_SECRET = re.compile(
     r"-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|\Z)|"  # i18n: skip — bilingual input pattern
-    r"(?:https?|ssh|ftp|tg|vless|vmess|ss|trojan|vpn)://\S+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}|"
+    r"(?:https?|http-proxy|socks(?:5h?)?|ssh|ftp|tg|vless|vmess|ss|trojan|vpn)://\S+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}|"
     r"\b(?:pass(?:word|wd)?|secret|token|api[_ -]?key|authorization|bearer|cookie|otp|pin|login|"
     r"парол\w*|секрет\w*|ключ\w*|логин\w*|токен\w*|код\w*)\b[^\n]*|"
     r"[a-z0-9_+/=-]{28,}", re.I)

@@ -684,8 +684,8 @@ class TextsTest(unittest.TestCase):
         self.assertIn("self_ep", exits.VLESS_PROBLEMS)
         self.assertIn("gw_net", ops.SKIP_CODES)
         self.assertIn("gw_net", exitsubs.SKIP_CODES)
-        self.assertEqual(exits.PARSER_MIN, 29)               # стык с этапом 1: v28 и PARSER_MIN 28 (SPEC-todo-coordinator, REV-336-dot З-1); стык TT С-6: 29
-        self.assertEqual(parser().PARSER_VERSION, 29)         # 3.3.6 R-336-heal: код 4, флаги — три; 25: селекторы; 26: точка в конце; 27: REV-336-dot-sec; 28: + этап 1; 29: TrustTunnel
+        self.assertEqual(exits.PARSER_MIN, 30)               # стык с этапом 1: v28 и PARSER_MIN 28 (SPEC-todo-coordinator, REV-336-dot З-1); стык TT С-6: 29
+        self.assertEqual(parser().PARSER_VERSION, 30)         # 3.3.6 R-336-heal: код 4, флаги — три; 25: селекторы; 26: точка в конце; 27: REV-336-dot-sec; 28: + этап 1; 29: TrustTunnel
         for body in (function("egress_skip_report"), function("egress_awg_warn_text")):
             self.assertIn("self_ep)", body)
             self.assertIn("gw_net)", body)

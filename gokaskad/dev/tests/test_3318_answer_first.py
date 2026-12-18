@@ -94,7 +94,7 @@ MUST = [
     ("PUT", r"^/api/v1/users/.*/limits$"),
     ("POST", r"^/api/v1/users/.*/(reset|reset-quota|extend)$"),
     ("POST", r"^/api/gw/users/.*/hwid-(reset|unbind)$"),
-    ("POST", r"^/api/gw/exits/probe-targets$"),
+    ("POST", r"^/api/gw/exits/probe-targets$"), ("POST", r"^/api/gw/exits/proxy$"),
 ]
 # the writes whose answer reads what xray runs after the apply (front.xray_fronts, xray.applied_ok, «restarted»):
 # the restart stays inside the request — a deferred one would read the old file and undo TLS, or lose the refusal
@@ -118,6 +118,7 @@ NONE = [
     ("POST", r"^/api/forwards$"), ("DELETE", r"^/api/forwards/"), ("PUT", r"^/api/forwards/"),
     ("PUT", r"^/api/gw/addresses/back$"), ("POST", r"^/api/gw/vless/masks/check$"),
     ("PUT", r"^/api/gw/inbounds/.*/label$"), ("POST", r"^/api/gw/inbounds/.*/settings/issue$"),
+    ("POST", r"^/api/gw/exits/proxy/preview$"),
     ("POST", r"^/api/gw/exits/preview$"), ("POST", r"^/api/gw/exits/.*/speedtest$"),
     ("POST", r"^/api/gw/groups/.*/speedtest$"), ("POST", r"^/api/gw/speedtest/stop$"),
     ("POST", r"^/api/gw/policy/(hint-seen|check-url)$"), ("POST", r"^/api/gw/pending/confirm$"),
@@ -262,7 +263,8 @@ def reaches(fn, needle, depth=4, seen=None):
 
 # REV-3318-recheck-fix №4: the writes the walk must find reaching the script of the pool (MUST: the child gets the token)
 THROUGH_A_CHILD = [("POST", r"^/api/gw/exits$"), ("DELETE", r"^/api/gw/exits/"), ("POST", r"^/api/gw/exit-subs$"),
-                   ("DELETE", r"^/api/gw/exit-subs/"), ("POST", r"^/api/gw/exits/.*/move$"),
+                   ("POST", r"^/api/gw/exits/proxy$"), ("DELETE", r"^/api/gw/exit-subs/"),
+                   ("POST", r"^/api/gw/exits/.*/move$"),
                    ("PUT", r"^/api/gw/exits/.*/edit$"), ("DELETE", r"^/api/gw/groups/")]
 # …and the ones that reach it through a TABLE the walk cannot follow: (method, route, the function of the table that runs
 # the script) — they keep the restart inside the request (KEEP)

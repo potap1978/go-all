@@ -262,7 +262,7 @@
   var db;
   function freshDb() {
     var d = {
-      gen: 1, seq: 100, version: "3.4.7",
+      gen: 1, seq: 100, version: "3.4.8",
       gw: { enabled: !EMPTY && !GW_OFF && !LEGACY, host: EMPTY || Q.get("host") === "none" ? "" : SRV, host_auto: true, net: { base: "10.77.0.0/16", dns: "10.77.0.1" }, route: { via: "pool", fail: "direct" } },   // как на сервере владельца O: пул, при отказе — напрямую
       inbounds: {}, users: [], devices: [], forwards: [], exits: [], events: [], subs: [], subNext: 1, snapshot: false,
       // как kaskad.rules.ops.status(): devices, users, ru_direct, default_applied досчитывает GET /api/rules
@@ -442,7 +442,7 @@
   // выход пула, как его видит сервер (kaskad.gw.exits.pool + public): tag/mark/iface по виду и строке; у плохого ключа — problem
   // выход через xray (этап 1, T1): вид «xray», протокол — в proto (как kaskad.gw.exits.public); «vless» в вызовах ниже —
   // протокол такого выхода; тег xray — kaskad.gw.exits.tag: «gx-» у зарубежного, «gr-» у российского (T15)
-  var XRAY_PROTO = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess" };
+  var XRAY_PROTO = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", socks5: "SOCKS5", http: "HTTP" };
   function isXray(e) { return !!e && (e.kind === "xray" || e.kind === "vless"); }
   function exitTag(id, role) { return (role === "ru" ? "gr-" : "gx-") + id; }
   function ruExit(e) { e.role = "ru"; e.tag = exitTag(e.id, "ru"); return e; }
@@ -898,6 +898,30 @@
     if (key.length > 64 * 1024) throw httpErr(400, "Ключ длиннее 64 КБ — это не ключ выхода.", 2);
     if (key.indexOf("\u0000") >= 0) throw httpErr(400, "Это не текстовый файл ключа.", 2);
     return key;
+  }
+  // Демонстрация работает только с вымышленными адресами. Файлы не разбираются, реквизиты не сохраняются.
+  function proxyDemo(body, preview) {
+    if (!body.key && !body.file_b64) throw httpErr(400, ML("Укажите прокси.", "Enter a proxy."), 2);
+    var lines = body.key ? body.key.split(/\r?\n/).filter(function (x) { return x.trim(); }) : ["socks5://", "http://"];
+    var added = [], items = lines.slice(0, 500).map(function (line, idx) {
+      var proto = /^socks5?:/i.test(line) ? "socks5" : /^http(?:-proxy)?:/i.test(line) || body.proto === "http" ? "http" : "socks5";
+      var udp = body.udp === "on" || (body.udp !== "off" && /\?udp=1/.test(line));
+      var host = "proxy-" + (idx + 1) + ".example.net", port = proto === "http" ? 8080 : 1080;
+      var row = { row: idx + 1, proto: proto, udp: udp, where: host + ":" + port, in_pool: false };
+      if (proto === "http" && udp) { row.problem = row.why = ML("Для HTTP доступен только TCP.", "HTTP supports TCP only."); row.result = "not_added"; }
+      else if (!preview) {
+        var e = exit(rid("e-", 10), db.exits.length + 1, proto, "", host, "Demo " + XRAY_PROTO[proto] + " " + row.row, "unknown", "", null);
+        e._port = port; e.udp = udp; e.udp_status = udp ? "unknown" : "off";
+        if (db.policy && body.group && polGroup(body.group).role === "ru") ruExit(e);
+        db.exits.push(e);
+        if (db.policy) { placeNew(e.id, body.group); db.policyRev += 1; }
+        row.result = "added"; added.push({ id: e.id, name: e.name });
+      }
+      return row;
+    });
+    if (preview) return { ok: true, items: items, text: ML("В демо показаны учебные адреса.", "Demo uses example addresses.") };
+    bump();
+    return { ok: true, results: items, added: added };
   }
   function exitPreview(body) {
     var key = keyText(body);
@@ -4873,6 +4897,8 @@
     if (method === "POST" && path === "/api/gw/trace") return traceDoc(body || {});
     if (method === "POST" && path === "/api/gw/exits") return exitAdd(body || {});
     if (method === "POST" && path === "/api/gw/exits/preview") return exitPreview(body || {});
+    if (method === "POST" && path === "/api/gw/exits/proxy/preview") return proxyDemo(body || {}, true);
+    if (method === "POST" && path === "/api/gw/exits/proxy") return proxyDemo(body || {}, false);
     if ((m = /^\/api\/gw\/exits\/(e-[0-9a-f]{10}(?:-[0-9]{1,4})?)$/.exec(path)) && method === "DELETE") return exitDel(m[1], query || new URLSearchParams());
     if ((m = /^\/api\/gw\/exits\/(e-[0-9a-f]{10})(-[0-9]{1,4})?$/.exec(path)) && method === "PUT") {
       if (m[2]) throw httpErr(409, "Эта строка пула — повтор ключа строки выше: шлюз её не использует, и своих настроек у неё нет. Переименуйте или выключите исходный выход, а лишнюю строку удалите из пула «Прокси для API Telegram».", 3, { exit: m[1] });
@@ -4914,6 +4940,7 @@
       needRev(body, query);
       if (body && body.host) ee.host = String(body.host).trim();
       if (body && body.port) ee.port = Number(body.port) || ee.port;
+      if (body && typeof body.udp === "boolean" && ee.proto === "socks5") { ee.udp = body.udp; ee.udp_status = ee.udp ? "unknown" : "off"; }
       db.policyRev += 1;
       bump();
       return { ok: true, id: ee.id, rev: db.policy ? db.policyRev : undefined, exit: ee };

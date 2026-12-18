@@ -32,7 +32,7 @@ from . import agent, kik, pkg, result, scripts, sshc, store
 
 TAG_TTL = 30 * 60                   # 3.5: the tag lives 30 minutes from the key
 CLOCK_SKEW = 300                    # 3.1
-MEM_MIN = 1700                      # К4 п. 15 (MiB): rejects 1 GB (~950 MiB), accepts nominal 2 GB (~1720-1790 MiB)
+MEM_MIN = 1800                      # Match goInstaller IK_MIN_MEM, MemTotal in MiB, before the product picker.
 DISK_MIN = 2048
 WAIT_TOTAL = 75 * 60                # 3.4
 POLL = 5
@@ -104,6 +104,7 @@ def text(code, detail=None, message=None, rec=None):
     if code == "E_NODE_PRESENT" and not d.get("name"):
         d["name"] = d.get("host") or "?"           # a refusal recorded by 3.3.7.23 (no name yet): its address
     if code == "E_MEM_LOW":
+        d.setdefault("min_mb", MEM_MIN)
         target = ((d.get("name") if isinstance(d.get("name"), str) else "").strip()
                   or (d.get("host") if isinstance(d.get("host"), str) else "").strip())
         if target:

@@ -294,7 +294,7 @@ console.log(JSON.stringify({results,n:Object.keys(inputs).length}));
         self.assertEqual(out["n"], len(thresholds.SPECS))
         self.assertEqual([x[:5] for x in out["results"]], [["true", "0.5", 60, False, False],
                                                           ["true", "2", 30, True, False],
-                                                          ["true", "5", 5, True, True]])
+                                                          ["true", "5", 0, True, True]])
         self.assertEqual(_dispatch("PUT", "/api/notify", body=out["results"][0][-1]).status, 200)
         self.assertEqual(monitor.read_notify_ext()["thresholds"]["mem"], 3)
 

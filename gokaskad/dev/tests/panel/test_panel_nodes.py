@@ -229,7 +229,7 @@ class AddTest(NodesWebCase):
         self.no_record()
 
     def test_a_refusal_of_the_probe_says_its_code(self):
-        self.nw.facts(mem_kb=900000)
+        self.nw.facts(mem_kb=1721 * 1024)
         sid = self.start()
         self.wait_step(sid, "fp")
         self.answer(sid, "fp", 1)
@@ -237,7 +237,8 @@ class AddTest(NodesWebCase):
         self.password(sid)
         st = self.wait_step(sid, "refused")
         self.assertEqual(st["code"], "E_MEM_LOW")
-        self.assertIn("2", st["text"])
+        self.assertIn("1721", st["text"])
+        self.assertIn("1800", st["text"])
         self.assertEqual(self.nw.leftovers(), [])
         self.assertEqual([n["state"] for n in self.nodes()["nodes"]], ["refused"])     # as the CLI keeps it
 

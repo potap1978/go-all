@@ -390,11 +390,23 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6 и 3.4.7)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7 и 3.4.8)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.4.8 — выходы SOCKS5 и HTTP, уведомления в Telegram**
+
+- В «Выходах» откройте «Ключи и подписки» и нажмите «Добавить прокси». Вставьте список или загрузите TXT, CSV или XLSX. Перед добавлением К3 покажет повторы и ошибки. SOCKS5 поддерживает опциональный UDP, HTTP CONNECT работает по TCP.
+- При выборе «Все события» задержка сбрасывается до нуля. Сохранённые настройки при обновлении не меняются. Бот учитывает события одной секунды и сообщает о сбое и восстановлении, если сбой продлился дольше заданной задержки.
+- К3 проверяет минимум 1800 МиБ памяти до установки ноды. В «Протоколах» один номер для TCP и UDP отображается один раз.
+
+*In English.* **3.4.8 — SOCKS5 and HTTP exits, Telegram notifications**
+
+- Open Keys and subscriptions under Exits and click Add proxy. Paste a list or upload TXT, CSV or XLSX. Review duplicates and errors before import. SOCKS5 supports optional UDP. HTTP CONNECT uses TCP.
+- Selecting All events sets the delay to zero. Updating K3 keeps saved settings. The bot tracks events within the same second and reports both the outage and recovery when the outage exceeds the configured delay.
+- K3 checks the 1800 MiB memory minimum before installing a node. Protocols shows one port number when TCP and UDP share it.
 
 **3.4.7 — выбор выхода по HTTP и TCP**
 
@@ -407,7 +419,6 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
 - When a foreign group includes an available UDP exit, Best response compares HTTP times through each tunnel. TCP-only groups use the time to connect to each server port.
 - Each tier shows the measurement type, latency and reserve status. If fresh measurements are incomplete, K3 distributes new connections evenly and preserves working routes.
 - Tunnel health checks stay separate from TCP alert thresholds. The panel warns when a TCP threshold cannot apply to a UDP exit.
-
 **3.4.6 — собственные DoH и DoT внутри VPN**
 
 - В «Правилах» можно включить свой DoH и DoT для устройств с маршрутом к внутреннему адресу шлюза. Обычный DNS в VPN продолжает работать без дополнительной настройки.
@@ -3621,6 +3632,22 @@ curl -fsSL --proto-redir =https \
   bash installer-3.4.6.sh
 ```
 
+**Откат с 3.4.8 на 3.4.7** — сохраните резервную копию. До отката переведите устройства и правила на поддерживаемые выходы и удалите выходы SOCKS5 и HTTP.
+
+```bash
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/04be1033aaea1112ca2baacc93453ffbe069655e/install.sh -o installer-3.4.7.sh &&
+  echo '61267610e0817ca252669349de18af4aec999248d8faed51fbc0d55d09d52bca  installer-3.4.7.sh' | sha256sum -c - &&
+  bash installer-3.4.7.sh
+```
+
+**Откат с 3.4.7 на 3.4.6** — сохраните копию настроек. В смешанных группах вернётся прежний алгоритм выбора по TCP.
+
+```bash
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/99e803f62f0ea11aac6c8141bc4728f53e053caf/install.sh -o installer-3.4.6.sh &&
+  echo '50488492239a5e23822b60af1be7dfe59837c777dfe13879f9285c3c9a4fcca6  installer-3.4.6.sh' | sha256sum -c - &&
+  bash installer-3.4.6.sh
+```
+
 **Откат с 3.4.6 на 3.4.5** — сохраните копию настроек. Переключите устройства на обычный DNS внутри VPN и выключите «Свой DoH / DoT» в «Правилах» до отката.
 
 ```bash
@@ -3990,7 +4017,16 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
    версии не записаны: какие файлы на каком адресе — по последней записи 3.3.7.16, возможна лишняя пометка «выдайте
    заново».
 
-*In English.* **Rolling back from 3.4.7 to 3.4.6** — back up your settings first. Mixed groups will again use the previous TCP selection logic.
+*In English.* **Rolling back from 3.4.8 to 3.4.7** — back up your settings first. Move devices and rules to supported exits and remove SOCKS5 and HTTP exits before rolling back.
+
+```bash
+curl -fsSL --proto-redir =https \
+  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.7.sh &&
+  echo '61267610e0817ca252669349de18af4aec999248d8faed51fbc0d55d09d52bca  installer-3.4.7.sh' | sha256sum -c - &&
+  bash installer-3.4.7.sh
+```
+
+**Rolling back from 3.4.7 to 3.4.6** — back up your settings first. Mixed groups will again use the previous TCP selection logic.
 
 ```bash
 curl -fsSL --proto-redir =https \

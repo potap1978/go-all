@@ -29,7 +29,12 @@
 [data-device="phone"] .ks-sv { max-width: none; }
 
 /* ── Поле ввода в режиме стрима: точки + глаз, как поле ключа GitHub ───────────────── */
-html[data-stream="on"] .ks-sectext { -webkit-text-security: disc; }
+html[data-stream="on"] .ks-sectext, html[data-stream="on"] .ux-area--exit, .kk-proxy .ks-sectext { -webkit-text-security: disc; }
+@supports not (-webkit-text-security: disc) {
+  html[data-stream="on"] .ux-area--exit:not(:placeholder-shown), html[data-stream="on"] .ks-sectext:not(:placeholder-shown),
+  .kk-proxy .ks-sectext:not(:placeholder-shown) { color: transparent; caret-color: var(--foreground); }
+  html[data-stream="on"] .ux-area--exit::selection, html[data-stream="on"] .ks-sectext::selection, .kk-proxy .ks-sectext::selection { color: transparent; }
+}
 .ks-paste { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-top: 6px; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); }
 .ks-paste[hidden] { display: none; }
 .ks-paste > b { font-weight: 500; color: var(--foreground); }

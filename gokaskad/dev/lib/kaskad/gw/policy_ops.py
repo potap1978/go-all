@@ -1969,6 +1969,7 @@ def _remap_snapshot_file(old_eid, new_eid, fallback_rec=None):
     rec.pop("try_seen", None)
     rec.pop("try_mono", None)
     rec.pop("unknown_since", None)
+    rec.pop("proxy_udp", None)
     ex[new_eid] = rec
     if isinstance(snap.get("pool"), list):
         snap["pool"] = [new_eid if x == old_eid else x for x in snap["pool"]]
@@ -1979,6 +1980,13 @@ def _remap_snapshot_file(old_eid, new_eid, fallback_rec=None):
 def _extract_edit_line(raw_key, parser):
     """Extract and validate a single pool key line from ``raw_key`` (link, vpn://, or AWG .conf) for ``exit_edit`` (q19)."""
     text = str(raw_key or "").strip()
+    if text.lower().startswith(("http://", "http-proxy://", "socks5://", "socks://")):
+        # Editing accepts one proxy URI. Never pass an http:// URL to a subscription fetcher.
+        from . import proxy_import
+        try:
+            text = proxy_import.to_link(proxy_import.parse_link(text))
+        except ValueError:
+            raise bad_field("raw_key", tr("gw_policy_ops.edit_bad_key")) from None
     if not text or exits.is_subscription(text):
         raise bad_field("raw_key", tr("gw_policy_ops.edit_bad_key"))
     if parser is not None and callable(getattr(parser, "extract", None)):
@@ -2015,16 +2023,16 @@ def _extract_edit_line(raw_key, parser):
     return line
 
 
-def exit_edit(runner, eid, host=None, port=None, raw_key=None, want_rev=None, dry=False, want_moves=None):
+def exit_edit(runner, eid, host=None, port=None, raw_key=None, want_rev=None, dry=False, want_moves=None, udp=None):
     """Update an exit's endpoint (``host``/``port`` or ``raw_key``) in place (q19 #138198) while preserving its
     group/tier placement, exact position, custom label, exit_pref, and ``mute_notify`` flag, remapping
     ``old_eid -> new_eid`` across policy, pins, traffic totals, routes and priority rules. Validate
     before touching the pool and roll back on save failure. Never log or return key secrets."""
     if _is_dup(eid):
         raise KaskadError(tr("panel.api.dupExit"), code=CONFLICT, data={"exit": eid.rsplit("-", 1)[0]})
-    if host is None and port is None and raw_key is None:
+    if host is None and port is None and raw_key is None and udp is None:
         raise bad_field("host", tr("gw_policy_ops.edit_nothing"))
-    if raw_key is not None and (host is not None or port is not None):
+    if raw_key is not None and (host is not None or port is not None or udp is not None):
         raise bad_field("raw_key", tr("gw_policy_ops.edit_bad_key"))
 
     try:
@@ -2057,11 +2065,13 @@ def exit_edit(runner, eid, host=None, port=None, raw_key=None, want_rev=None, dr
         raise gone("exit", eid)
 
     old_line = old_lines[found_idx]
+    if udp is not None and (type(udp) is not bool or exits.link_proto(old_line) != "socks5"):
+        raise bad_field("udp", tr("gw_policy_ops.edit_bad_key"))
     if raw_key is not None:
         new_line = _extract_edit_line(raw_key, parser)
     else:
         try:
-            new_line = exits.rewrite_endpoint(old_line, host=host, port=port, parser=parser)
+            new_line = exits.rewrite_endpoint(old_line, host=host, port=port, parser=parser, udp=udp)
         except KaskadError as e:
             field = "port" if (port is not None and host is None) else "host"
             raise Refused(str(e), "field", 400, USAGE, {"field": field})
@@ -2073,8 +2083,16 @@ def exit_edit(runner, eid, host=None, port=None, raw_key=None, want_rev=None, dr
         if exits.peer_key(other_ln, parser) == new_pk and not exits._distinct_awg_domain_port(new_line, other_ln, parser):
             raise _refuse("edit_dup", 409, CONFLICT, {"exit": other_id}, id=other_id)
 
+    from . import exitsubs, proxy_exit
     new_addr = exits.host_port(exits.key_address(new_line, parser))
     changed = (new_line != old_line)
+    owner = None
+    if changed and exits.link_proto(old_line) in proxy_exit.PROTOS and exits.peer_key(old_line, parser) == new_pk:
+        owner = (exitsubs.owners().get(eid) or {}).get("sub")
+        if owner:
+            new_eid = eid
+            if raw_key is not None and exits.link_proto(new_line) == "socks5":
+                udp = proxy_exit.pool_label(new_line)["udp"]
     saved_snap_rec = copy.deepcopy(((exits.load_snapshot() or {}).get("exits") or {}).get(eid))
     undo = {}
 
@@ -2119,6 +2137,12 @@ def exit_edit(runner, eid, host=None, port=None, raw_key=None, want_rev=None, dr
                     undo["traffic"] = collect.replace_traffic_records({eid: None, new_eid: moved})
                 undo["pins"] = _remap_pins_file(eid, new_eid, found_role)
                 undo["snapshot"] = _remap_snapshot_file(eid, new_eid, fallback_rec=saved_snap_rec)
+        elif owner and commit:
+            # An edited subscription keeps its id. Discard only its previous UDP probe, as on id remap.
+            snapshot = exits.load_snapshot()
+            rec = snapshot["exits"].get(eid)
+            if isinstance(rec, dict) and rec.pop("proxy_udp", None) is not None:
+                exits.save_snapshot(snapshot, state=False)
         return {"id": new_eid, "old_id": eid, "changed": changed, "host": new_addr,
                 "group": gid, "tier": tid, "warnings": warnings}
 
@@ -2139,45 +2163,47 @@ def exit_edit(runner, eid, host=None, port=None, raw_key=None, want_rev=None, dr
     if fd is None:
         raise LockedError(tr("gw_exitsubs.pool_busy"))
     try:
-        _ids2, r2, i2, lines2, _ = _read_pool_target()
+        current = _read_pool_target()
     finally:
         os.close(fd)
-    if r2 != found_role or i2 is None or lines2[i2] != old_line:
+    # The duplicate check used BOTH files and the map of subscription ids. A new peer in the other file
+    # can invalidate it even though the original line is unchanged.
+    if current != (ids_map, found_role, found_idx, old_lines, all_other):
         raise policy_changed(current_rev())
-    new_lines = list(lines2)
-    new_lines[i2] = new_line
+    with exitsubs.proxy_edit(owner, eid, old_line, new_line, udp):
+        new_lines = list(old_lines)
+        new_lines[found_idx] = new_line
 
-    from . import exitsubs
-    try:
-        rc, wp_warnings, _wp_notes = exitsubs.write_pool(runner, found_role, lines2, new_lines, set())
-    except Exception:
-        # The script may report failure after it has replaced the pool file.
-        if exits.pool_lines(found_role) == new_lines:
-            exitsubs.write_pool(runner, found_role, new_lines, lines2, set())
-        raise
-    if rc == exitsubs.RC_POOL_CHANGED:
-        raise policy_changed(current_rev())
-
-    try:
-        ans = run(runner, lambda st: _mutate(st, check_old=False, commit=True), None, False, check=False,
-                  what="exit %s edit" % eid)
-        if wp_warnings:
-            ans["warnings"] = list(ans.get("warnings") or []) + list(wp_warnings)
-        return ans
-    except Exception:
         try:
-            if undo:
-                from . import collect
-                with state.locked():
-                    if undo.get("traffic"):
-                        collect.replace_traffic_records(undo["traffic"])
-                    if undo.get("pins"):
-                        _remap_pins_file(new_eid, eid, found_role)
-                    if undo.get("snapshot"):
-                        _remap_snapshot_file(new_eid, eid, fallback_rec=saved_snap_rec)
-        finally:
-            exitsubs.write_pool(runner, found_role, new_lines, lines2, set())
-        raise
+            rc, wp_warnings, _wp_notes = exitsubs.write_pool(runner, found_role, old_lines, new_lines, set())
+        except Exception:
+            # The script may report failure after it has replaced the pool file.
+            if exits.pool_lines(found_role) == new_lines:
+                exitsubs.write_pool(runner, found_role, new_lines, old_lines, set())
+            raise
+        if rc == exitsubs.RC_POOL_CHANGED:
+            raise policy_changed(current_rev())
+
+        try:
+            ans = run(runner, lambda st: _mutate(st, check_old=False, commit=True), None, False, check=False,
+                      what="exit %s edit" % eid)
+            if wp_warnings:
+                ans["warnings"] = list(ans.get("warnings") or []) + list(wp_warnings)
+            return ans
+        except Exception:
+            try:
+                if undo:
+                    from . import collect
+                    with state.locked():
+                        if undo.get("traffic"):
+                            collect.replace_traffic_records(undo["traffic"])
+                        if undo.get("pins"):
+                            _remap_pins_file(new_eid, eid, found_role)
+                        if undo.get("snapshot"):
+                            _remap_snapshot_file(new_eid, eid, fallback_rec=saved_snap_rec)
+            finally:
+                exitsubs.write_pool(runner, found_role, new_lines, old_lines, set())
+            raise
 
 
 def exit_set(runner, eid, name=None, quota=_KEEP, speed_skip=None, allow_duplicate=False, want_rev=None, dry=False,
@@ -2771,6 +2797,8 @@ def exit_fields(st, rows, snap=None, now=None):
         checked = pref["enabled"] and not r.get("gw_off") and not r.get("problem")
         measured = checked and collecting
         recent = rec if measured else {}
+        if r.get("udp") and not measured:
+            r["udp_status"] = "unknown"
         rank = latency.metrics(recent, now, r)
         r.update({
             "health": hs, "reasons": [_reason(x) for x in rec.get("reasons") or []],

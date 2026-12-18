@@ -48,7 +48,7 @@ from ..rules import rfgate
 from ..rules import store as rules_store
 from ..rules import timer as rules_timer
 from . import addr, awgengine, collect, dns, exits, exitsubs, gate, hooks, live, model, ndp, net, policy, registry, rev, xray
-from . import cfg, ugroups
+from . import cfg, proxy_exit, ugroups
 from . import templates as tpls
 from ..vendor import awgkeys
 from . import mtu as gwmtu
@@ -4782,6 +4782,20 @@ def key_text(text):
     bad = text.count("\ufffd")
     if "\x00" in text or bad > 8 or bad * 100 > len(text):
         raise KaskadError(tr("gw_ops.key.not_text"), code=USAGE)
+    # A plain http://host:port is still a subscription here. A user:password authority was never a
+    # downloadable subscription (subfetch.check_url). Recognise proxy credentials before any fetch.
+    if re.search(r"(?im)^[ \t]*http://[^/\s?#]+@", text):
+        from . import proxy_import
+        lines = text.split("\n")
+        for i, line in enumerate(lines):
+            if re.match(r"(?i)^http://[^/\s?#]+@", line.strip()):
+                try:
+                    lines[i] = proxy_import.to_link(proxy_import.parse_link(line.strip()))
+                except ValueError:
+                    raise KaskadError(tr("gw_subfetch.userinfo"), code=USAGE) from None
+        text = "\n".join(lines)
+        if len(text) > KEY_MAX:
+            raise KaskadError(tr("gw_ops.key.too_long", kb=KEY_MAX // 1024), code=USAGE)
     one = text.strip()
     if "\n" not in one and (os.path.exists(text) or os.path.exists(one)):
         raise KaskadError(tr("gw_ops.key.path"), code=USAGE)
@@ -5084,8 +5098,11 @@ def exit_add(runner, text, group=None, pin_tofu=None, by="panel"):
             why = "%s %s" % (why, tr("gw_net.base.suggest", base=free))
             data = dict(data or {}, suggest_base=free)
         raise KaskadError(why, data=data)
-    after = set(i for i, _ in exits.line_ids())
-    new = [i for i, _ in exits.line_ids() if i not in before]
+    after_rows = exits.line_ids()
+    after = {i for i, _ in after_rows}
+    # A concurrent writer may have added unrelated keys between the two reads. Never claim those keys
+    # or put a hint of our destination group on them. Unknown input (a subscription) has no preview.
+    new = [i for i, _ in after_rows if i not in before and (found is None or i in coming)]
     _tt_unlift(lift, new)                               # З-2: the script took other keys, not the one of TrustTunnel
     names = {}
     try:
@@ -5095,7 +5112,7 @@ def exit_add(runner, text, group=None, pin_tofu=None, by="panel"):
         pass
     added = [{"id": i, "name": names.get(i) or i} for i in new]
     util.log_action("GW exit add: %s" % (", ".join(new) or "—"))
-    mine = set(idx for i, idx in exits.line_ids() if i in new)       # 3.3.5: the warnings of these keys, not the pool's
+    mine = set(idx for i, idx in after_rows if i in new)       # 3.3.5: the warnings of these keys, not the pool's
     if coming:
         _hints([i for i in coming if i not in new], gid, keep=set(new))
     rv = _after_pool("exit add", new, gid)
@@ -5135,12 +5152,18 @@ def _exit_add_ru(runner, text, gid, pin_tofu=None, by="panel"):
             else list(parser.extract(text) or [])
     ok_ids = set(x["id"] for x in found if not x.get("problem") and not x.get("in_pool"))
     new, seen, broken = [], set(), 0
+    proxy_peers = set()
     for line in lines:
         i = exits.pool_id(line)
         if len(str(line).splitlines()) != 1:    # SEC П-3: U+2028, \x85, \v … inside — two lines for the gateway, not one
             broken += 1
             continue
         if i in ok_ids and i not in seen:
+            if exits.link_proto(line) in proxy_exit.PROTOS:
+                peer = exits.peer_key(line)
+                if peer in proxy_peers:
+                    continue
+                proxy_peers.add(peer)
             seen.add(i)
             new.append((i, line))
     if not new:
@@ -5156,6 +5179,11 @@ def _exit_add_ru(runner, text, gid, pin_tofu=None, by="panel"):
     try:
         for _ in range(exitsubs.REPLACE_TRIES):
             cur = exits.pool_lines("ru")
+            if proxy_peers:
+                # A retry can see the same account under a different line or in the other role.
+                if any(exits.peer_key(l) in proxy_peers for l in cur + exits.pool_lines()
+                       if exits.link_proto(l) in proxy_exit.PROTOS):
+                    raise ConflictError(tr("gw_ops.exit.pool_changed"))
             want = cur + [l for _, l in new if l not in cur]
             if len(want) > exits.RU_MAX:
                 raise ConflictError(tr("gw_ops.exit.ru_full", max=exits.RU_MAX))
@@ -5171,7 +5199,7 @@ def _exit_add_ru(runner, text, gid, pin_tofu=None, by="panel"):
         _tt_unlift(lift, set(i for i, _ in exits.line_ids(role="ru")) - before)
         raise LockedError(tr("gw_exitsubs.pool_churn"))
     after_ids = [i for i, _ in exits.line_ids(role="ru")]
-    added_ids = [i for i in after_ids if i not in before]
+    added_ids = [i for i in after_ids if i not in before and i in coming]
     _tt_unlift(lift, added_ids)
     _hints([i for i in coming if i not in added_ids], gid, keep=set(added_ids))
     names = {}

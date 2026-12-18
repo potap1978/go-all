@@ -46,7 +46,7 @@ class ConstantsTest(unittest.TestCase):
         self.assertEqual(exits.TT_PROTO, exit_tt.PROTO)
         self.assertEqual(mip.TT_PROTO, exits.TT_PROTO)
         self.assertEqual(set(exits.TT_CODES), set(exit_tt.CODES))
-        self.assertEqual(exits.PARSER_MIN, 29)
+        self.assertGreaterEqual(exits.PARSER_MIN, 29)
 
 
 # ── С-6: the pool ───────────────────────────────────────────────────────────

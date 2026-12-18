@@ -31,7 +31,8 @@ VLESS_B = ("vless://66666666-7777-8888-9999-000000000000@198.51.100.21:8443?type
 
 
 # the lines egress_replace_now of install.sh takes as keys (stage 1, §9.1: every xray scheme and AmneziaWG)
-POOL_SCHEMES = ("vless://", "hy2://", "hysteria2://", "ss://", "trojan://", "vmess://", "awg://", "tt://")
+POOL_SCHEMES = ("vless://", "hy2://", "hysteria2://", "ss://", "trojan://", "vmess://", "awg://", "tt://",
+                "socks5://", "http-proxy://")
 
 
 def parser_source():

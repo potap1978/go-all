@@ -74,6 +74,8 @@ Endpoints (auth "admin" unless said; every POST/PUT/DELETE of an admin route nee
          · POST gw/exits/preview {key}   what the text holds, nothing written (ops.exit_preview, the menu's parser in
          this process): items [{id, kind, title «AmneziaWG 2.0» | «WireGuard» | «VLESS», where, name, in_pool,
          problem?}], subscription (a link is not downloaded), text; no keys found — 400 with the reason
+         · POST gw/exits/proxy[/preview] {key OR file_b64 + format, proto?, udp?, group?}   import a list of
+           proxies, or preview the results without storing it. The HTTP scheme here never means a subscription.
          · DELETE gw/exits/<id>  (a repeated key too) its line out of the pool (ops.exit_del): -> left, warnings;
            one key twice — twin, moved and text («Маршруты перешли на …», as the CLI and MCP);
          no such exit — 404, the pool changed meanwhile — 409
@@ -2617,6 +2619,125 @@ def gw_exit_preview(req):
               module_build=bool(res.get("module_build")))
 
 
+@contextlib.contextmanager
+def _proxy_errors():
+    """An unexpected decoder or script failure must not put its exception text in the panel journal."""
+    try:
+        yield
+    except HttpError:
+        raise
+    except Exception as err:
+        server.log("proxy import failed (%s)" % type(err).__name__)
+        raise HttpError(500, tr("panel.server.internal")) from None
+
+
+def _proxy_batch(req, preview=False):
+    """Validate again on commit. Neither the uploaded file nor the resulting links are cached between requests."""
+    from ..gw import proxy_import, proxy_exit
+    body = req.json()
+    group = _str(body, "group", max_len=16)
+    try:
+        rows = proxy_import.rows(body)
+    except proxy_import.Invalid as err:
+        raise HttpError(400, str(err)) from None
+
+    # Both pool files share one identity space. The same account with a different password/UDP flag is edited
+    # in place, never appended again (including repeated rows of one spreadsheet).
+    pools = {role: exits.pool_lines(role) for role in exits.ROLES}
+    # A pending domestic group has no id until the dialog commits it.
+    role = ops._group_role(group)
+    if "role" in body:
+        if body["role"] not in exits.ROLES or (body["role"] != role and (group or not preview)):
+            raise HttpError(400, tr("gw_proxy_import.options"))
+        role = body["role"]
+    capacity = exits.RU_MAX if role == "ru" else exitsubs.POOL_MAX
+    available = max(0, capacity - len(pools[role]))
+    seen = {proxy_exit.peer_key(line): 0 for pool in pools.values() for line in pool
+            if exits.link_proto(line) in proxy_exit.PROTOS}
+    ids = exits.kept_ids()
+    fresh = []
+    for item, line in rows:
+        if not line:
+            continue
+        item["id"] = exits.pool_id(line, ids)
+        peer = proxy_exit.peer_key(line)
+        if peer in seen:
+            item["in_pool"] = True
+            if seen[peer]:
+                item["same_text"] = tr("gw_proxy_import.repeat", row=seen[peer])
+        else:
+            seen[peer] = item["row"]
+            fresh.append((item, line))
+
+    # Native extract_report reads at most POOL_MAX links per pass. Report overflow explicitly, filling
+    # vacant slots in input order even if some rows fail the node's own validation.
+    accepted = []
+    for start in range(0, len(fresh), exitsubs.POOL_MAX):
+        batch = fresh[start:start + exitsubs.POOL_MAX]
+        checked = {}
+        if len(accepted) < available:
+            text = "\n".join(line for _, line in batch)
+            if len(text) > ops.KEY_MAX:
+                raise HttpError(400, tr("gw_proxy_import.uri_limit", kb=ops.KEY_MAX // 1024))
+            try:
+                checked = {x["id"]: x for x in ops.exit_preview(runner(), text)["items"]}
+            except KaskadError:
+                raise HttpError(400, tr("gw_proxy_import.rejected")) from None
+        for item, line in batch:
+            hit = checked.get(item["id"])
+            if len(accepted) >= available:
+                item["problem"] = tr("gw_proxy_import.full", max=capacity)
+            elif not hit or hit.get("problem") or hit.get("proto") != item["proto"]:
+                item["problem"] = tr("gw_proxy_import.rejected")
+            elif hit.get("in_pool"):
+                item["in_pool"] = True
+            else:
+                accepted.append(line)
+    text = "\n".join(accepted)
+    if len(text) > ops.KEY_MAX:
+        raise HttpError(400, tr("gw_proxy_import.uri_limit", kb=ops.KEY_MAX // 1024))
+    return [item for item, _ in rows], text, group
+
+
+@route("POST", r"/api/gw/exits/proxy/preview")
+@_proxy_errors()
+def gw_proxy_preview(req):
+    items, _, _group = _proxy_batch(req, preview=True)
+    text = tr("gw_ops.exit.all_in_pool") if all(item["in_pool"] for item in items) else ""
+    return ok(items=items, subscription=False, text=text, module_build=False)
+
+
+@route("POST", r"/api/gw/exits/proxy")
+@answer_first
+@_proxy_errors()
+def gw_proxy_add(req):
+    items, text, group = _proxy_batch(req)
+    if not text:
+        if any(item.get("problem") for item in items):
+            raise HttpError(400, tr("gw_proxy_import.no_valid"))
+        raise HttpError(409, tr("gw_ops.exit.all_in_pool"), errors.CONFLICT)
+    try:
+        res = _call(ops.exit_add, runner(), text, group=group)
+    except HttpError as err:
+        key = "gw_ops.exit.pool_busy" if err.code == errors.LOCKED else "gw_proxy_import.failed"
+        raise HttpError(err.status, tr(key), code=err.code) from None
+    finally:
+        text = None
+    added_ids = {x["id"] for x in res["added"]}
+    added = []
+    for item in items:
+        if item["in_pool"]:
+            item.update(result="in_pool", why=item.get("same_text") or tr("gw_ops.exit.dup_key"))
+        elif item.get("id") in added_ids:
+            item["result"] = "added"
+            added.append({"id": item["id"], "name": item["name"] or item["where"]})
+        else:
+            item.update(result="not_added", why=item.get("problem") or tr("gw_ops.exit.why_not_written"))
+    warnings = [tr("gw_proxy_import.warning")] if res.get("warnings") else []
+    return ok(added=added, results=items, warnings=warnings, notes=[], rev=res.get("rev"),
+              text=tr("gw_ops.exit.added_n", n=len(added)))
+
+
 @route("DELETE", r"/api/gw/exits/(?P<id>e-[0-9a-f]{10}(?:-[0-9]{1,4})?)")
 @answer_first
 def gw_exit_del(req):
@@ -3497,13 +3618,13 @@ def gw_exit_move(req):
                           direct_ok=_bool(b, "direct_ok", False) is True))
 
 
-EDIT_FORM = ("host", "port", "raw_key", "rev")
+EDIT_FORM = ("host", "port", "raw_key", "udp", "rev")
 
 
 @route("PUT", r"/api/gw/exits/%s/edit" % _EXIT_ID)
 @answer_first
 def gw_exit_edit(req):
-    """In-place edit of an exit's endpoint or raw key (q19 #138198): ``{host?, port?, raw_key?, rev}``, ``?dry=1``.
+    """In-place edit of an exit's endpoint or raw key (q19 #138198): ``{host?, port?, raw_key?, udp?, rev}``, ``?dry=1``.
     Admin auth, CSRF, and Origin enforced by ``@route``; raw key secrets are cleared immediately and never returned
     or logged."""
     b = req.json()
@@ -3531,11 +3652,13 @@ def gw_exit_edit(req):
         if len(b["raw_key"]) > ops.KEY_MAX:
             raise HttpError(400, tr("panel.api.keyTooLong", kb=ops.KEY_MAX // 1024))
         raw_key = b["raw_key"]
-    if host is None and port is None and raw_key is None:
+    options = {"udp": _bool(b, "udp", required=True)} if "udp" in b else {}
+    if host is None and port is None and raw_key is None and not options:
         _refused(pops.bad_field("host", tr("gw_policy_ops.edit_nothing")))
     want = _need_rev(req, b, dry)
     try:
-        res = _pcall(pops.exit_edit, runner(), eid, host=host, port=port, raw_key=raw_key, want_rev=want, dry=dry)
+        res = _pcall(pops.exit_edit, runner(), eid, host=host, port=port, raw_key=raw_key, want_rev=want, dry=dry,
+                     **options)
     finally:
         raw_key = None
     safe = {

@@ -373,6 +373,9 @@ class Monitor(object):
         self._alerted = dict((ip, v) for ip, v in alerted.items() if data.valid_ip(ip) and isinstance(v, (int, float)))
         gw = doc.get("gw_ts")
         self._gw_seen = gw if isinstance(gw, (int, float)) and not isinstance(gw, bool) else None
+        # The collector stamps events in whole seconds, but assigns a distinct increasing id.
+        # A legacy cursor without an id has consumed the complete second.
+        self._gw_id = doc.get("gw_id") if type(doc.get("gw_id")) is int else None
         pending = doc.get("exit_held")
         self._exit_held = {k: e for k, e in pending.items()
                            if isinstance(e, dict) and e.get("exit") == k and
@@ -433,7 +436,8 @@ class Monitor(object):
     # ── persisted state ──
     def _persist(self):
         with self._lock:
-            doc = {"v": 1, "alerted": dict(self._alerted), "gw_ts": self._gw_seen, "rf_sent": self._rf_sent,
+            doc = {"v": 1, "alerted": dict(self._alerted), "gw_ts": self._gw_seen, "gw_id": self._gw_id,
+                   "rf_sent": self._rf_sent,
                    "rules_seen": sorted(self._rules_seen), "threshold_state": dict(self._threshold_state),
                    "ru_told": self._ru_told, "cfg_sent": list(self._cfg_sent), "addr_sent": list(self._addr_sent),
                    "quiet_held": list(self._quiet_held), "exit_held": self._exit_held,
@@ -906,7 +910,12 @@ class Monitor(object):
             if rec.get("enabled") is False or rec.get("mute_notify") or health in ("ok", "standby", "removed"):
                 del self._exit_held[eid]
                 continue
-            if now < due or (quiet and not (bypass and is_critical_event(e))):
+            if now < due:
+                continue
+            if quiet and not (bypass and is_critical_event(e)):
+                # Recheck an ongoing failure after quiet hours. If it recovers first,
+                # the intentionally deferred alert must not be replayed as a missed poll.
+                self._exit_held[eid] = dict(e, deferred_quiet=True)
                 continue
             if health == "unknown":
                 if now - due > GW_MAX_AGE:
@@ -966,13 +975,22 @@ class Monitor(object):
             ts = e.get("ts") if isinstance(e, dict) else None
             if isinstance(ts, (int, float)) and not isinstance(ts, bool):
                 evs.append(e)
+        # Only advance a second's cursor when its complete batch has been handled.
+        last_id = {}
+        for e in evs:
+            if type(e.get("id")) is int:
+                last_id[e["ts"]] = max(last_id.get(e["ts"], 0), e["id"])
+
         if self._gw_seen is None:                     # the first look: what is there is history
             self._gw_seen = max([e["ts"] for e in evs] + [0])
+            self._gw_id = last_id.get(self._gw_seen, 0)
             self._persist()
             return
         groups = {}
         for e in evs:
-            if e["ts"] > self._gw_seen:
+            if e["ts"] > self._gw_seen or (
+                    e["ts"] == self._gw_seen and self._gw_id is not None
+                    and type(e.get("id")) is int and e["id"] > self._gw_id):
                 groups.setdefault(e["ts"], []).append(e)
         ext_cfg = read_notify_ext()
         qh = ext_cfg["quiet_hours"]
@@ -983,7 +1001,7 @@ class Monitor(object):
         self.flush_quiet_held(now)
         push = dict(ext_cfg["push"])
         push.update(push_switches())
-        seen = self._gw_seen
+        seen, seen_id = self._gw_seen, self._gw_id
         node_off = node_offline_now(live)
         custom = ext_cfg.get("thresholds") or {}
         if node_off:
@@ -1052,11 +1070,23 @@ class Monitor(object):
                         dmarks.append(one)
                 eid = e.get("exit")
                 if off is None and isinstance(eid, str) and eid:
-                    if kind in ("exit_alive", "exit_recovered", "exit_removed", "exit_standby"):
-                        if self._exit_held.pop(eid, None) and kind in ("exit_alive", "exit_recovered"):
-                            continue              # short outage: suppress its matching recovery too
-                    elif kind in ("exit_dead", "exit_degraded"):
-                        old = self._exit_held.get(eid)
+                    old = self._exit_held.get(eid)
+                    if old and old["kind"] != kind and kind in (
+                            "exit_alive", "exit_recovered", "exit_removed", "exit_standby", "exit_dead", "exit_degraded"):
+                        del self._exit_held[eid]
+                        # Just like notify.feed.select, measure the duration at the transition, not
+                        # when the bot happens to poll. Keep a due alarm and its resolution in one
+                        # retryable batch even if the current snapshot already says "ok".
+                        args = e.get("args") if isinstance(e.get("args"), dict) else {}
+                        muted = args.get("push") is False or e.get("push") is False
+                        if (ts >= old["ts"] + delay and not muted and sends(old, push)
+                                and not old.get("deferred_quiet")
+                                and (not quiet_now or crit_bypass and is_critical_event(old))):
+                            lines.append((old, gw_line(old)))
+                        elif kind in ("exit_alive", "exit_recovered"):
+                            continue
+                        old = None
+                    if kind in ("exit_dead", "exit_degraded"):
                         if delay and sends(e, push):
                             if not old or old["kind"] != kind:
                                 self._exit_held[eid] = e
@@ -1084,7 +1114,7 @@ class Monitor(object):
             for one in dmarks:
                 _done_mark(*one)
             dmarks = []
-            seen = ts
+            seen, seen_id = ts, last_id.get(ts, 0)
         else:
             if off is not None:                   # no node_online for NODE_HOLD: what was held — in the past tense
                 lines = carry
@@ -1099,10 +1129,12 @@ class Monitor(object):
                     for one in dmarks:            # the checks too: said in «За это время» (REV-ns-b7-2 П-6)
                         _done_mark(*one)
                     seen = max(groups)
-        if not node_off and off is None and (not groups or seen == max(groups)):
+                    seen_id = last_id.get(seen, 0)
+        if not node_off and off is None and (not groups or (
+                seen == max(groups) and seen_id == last_id.get(seen, 0))):
             self._flush_exit_held(live, now, delay, push, quiet_now, crit_bypass)
-        if seen != self._gw_seen or before != self._exit_held:
-            self._gw_seen = seen
+        if seen != self._gw_seen or seen_id != self._gw_id or before != self._exit_held:
+            self._gw_seen, self._gw_id = seen, seen_id
             self._persist()
         self.ru_hold_tick(live, now, push, node_off)
 

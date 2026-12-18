@@ -227,7 +227,7 @@ from ..errors import KaskadError
 from ..i18n import tr, trn
 from ..rules import apply as rules_apply
 from . import mtu as gwmtu
-from . import addr, exits, model, ruguard, v6net
+from . import addr, exits, model, proxy_exit, ruguard, v6net
 from . import sys as gsys
 
 CHAINS = ("gw_pre", "gw_fwd", "gw_out", "gw_post", "gw_dns")          # F2: gw_dns — dns_dnat_rules
@@ -382,6 +382,8 @@ def plan(st, runner=None, ctx=None, decision=None, ports=True):
         got = _xray_ports(st, pool_exits, dec)
         if got is not None:
             p["xray_ports"] = got
+    if any(proxy_exit.udp_probe(e) for e in pool_exits):
+        p["proxy_udp"] = True
     p["mip"] = mip_plan(st, pool_exits)
     # U-1: the fence of xray leaves its exits on private addresses; REV-26 U1-a: names too, looked up on a full draw
     # only (``ports``) — the map update of a tick never waits for the resolver
@@ -1177,7 +1179,14 @@ def root_only_rules(p):
     """gw_out (§5.2, С3; §2.9, П5): the node's own inbounds of xray — the API (no password), the metrics, the pool
     inbound, ``probe-<id>`` — and the API of the bot's xray (10851) open for root only: the ports of the set gw_xports
     (``xports_of``: exactly those of the config, REV-s1-t5 З3 — one rule, its set refilled with the pool)."""
-    return ["ip daddr %s tcp dport @%s meta skuid != 0 reject" % (TPROXY_ADDR, XPORTS)]
+    out = ["ip daddr %s tcp dport @%s meta skuid != 0 reject" % (TPROXY_ADDR, XPORTS)]
+    if (p or {}).get("proxy_udp"):
+        from . import xray
+        lo = xray.PROBE_PORT_BASE + 1
+        hi = xray.PROBE_PORT_BASE + exits.MAX_VLESS_INDEX
+        out.append("ip daddr %s udp dport %d-%d udp dport @%s meta skuid != 0 reject"
+                   % (TPROXY_ADDR, lo, hi, XPORTS))
+    return out
 
 
 def _dns_own_ports(st, p):

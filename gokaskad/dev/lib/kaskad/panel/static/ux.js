@@ -787,6 +787,20 @@
     var x = String(s || '').replace(/(\\x[0-9a-fA-F]{2})+/g, '…').replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim();
     return x.length > LOG_MAX ? x.slice(0, LOG_MAX - 1).replace(/\s+\S*$/, '') + '…' : x;
   }
+  // Считаем номера портов. Один номер может принимать и TCP, и UDP.
+  // Сохраняем порядок разных портов и незнакомые подписи из описи.
+  function protocolPorts(list) {
+    var result = [], positions = Object.create(null);
+    (list || []).filter(Boolean).forEach(function (v) {
+      var value = String(v).trim(), m = /^(\d+(?:[–-]\d+)?)\/(tcp|udp|tcp\+udp|udp\+tcp)$/i.exec(value);
+      if (!m) { if (value && result.indexOf(value) < 0) result.push(value); return; }
+      var key = m[1], proto = m[2].toLowerCase();
+      var label = key + '/' + (proto === 'udp+tcp' ? 'tcp+udp' : proto);
+      if (positions[key] === undefined) { positions[key] = result.length; result.push(label); }
+      else if (result[positions[key]] !== label) result[positions[key]] = key + '/tcp+udp';
+    });
+    return result;
+  }
   function protoModel(r, lang) {
     var fail = r.fail || null, st;
     if (!r.enabled) { st = 'off'; }
@@ -796,7 +810,7 @@
     else if (r.running === true) { st = fail && fail.why === 'closed' ? 'closed' : fail && fail.why === 'cert' ? 'other' : 'run'; }
     else { st = 'unknown'; }
     var CH = { run: ['ok', 'pc.run'], off: ['off', 'pc.off'], busy: ['err', 'pc.down'], other: ['err', 'pc.down'], closed: ['warn', 'pc.noconn'], unknown: ['wait', 'pc.unknown'] };
-    var ports = (r.ports || []).filter(Boolean);
+    var ports = protocolPorts(r.ports);
     var port1 = ports.length ? String(ports[0]) : '';
     var pnum = fail && fail.port ? String(fail.port) : port1.split('/')[0];
     var pproto = fail && fail.proto ? String(fail.proto) : (port1.split('/')[1] || 'udp');
@@ -1542,9 +1556,9 @@
     var KEY_FILE_MAX = 64 * 1024, seq = 0, debounce = null, tick = null, dead = false;
     var area = h('textarea', { id: 'ux-ei-' + Math.random().toString(36).slice(2, 8), class: 'ux-area ux-area--exit', rows: '3', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off',
       placeholder: t(lang, 'ei.ph') });
-    var pick = h('input', { type: 'file', accept: '.conf,.txt,.vpn,text/plain', class: 'ux-vh', tabindex: '-1', 'aria-hidden': 'true' });
+    var pick = h('input', { type: 'file', accept: o.proxy ? '.conf,.txt,.vpn,.csv,.xlsx,text/plain' : '.conf,.txt,.vpn,text/plain', class: 'ux-vh', tabindex: '-1', 'aria-hidden': 'true' });
     var state = h('div', { class: 'ux-ei__state', 'aria-live': 'polite' });
-    var fileBtn = h('button', { type: 'button', class: 'ux-btn', onclick: function () { pick.click(); } }, ic('arrow-up-from-line', 16), h('span', { text: t(lang, 'ei.file') }));
+    var fileBtn = h('button', { type: 'button', class: 'ux-btn', onclick: function () { pick.click(); } }, ic('arrow-up-from-line', 16), h('span', { text: o.proxy ? o.proxy.upload : t(lang, 'ei.file') }));
     var addBtn = h('button', { type: 'button', class: 'ux-btn ux-btn--primary', text: t(lang, 'c.add') });
     var explain = h('div', { class: 'ux-ei__explain' });
     var whatLink = h('button', { type: 'button', class: 'ux-link', 'aria-expanded': 'false' });
@@ -1554,10 +1568,20 @@
       h('label', { class: 'ux-ei__label', for: area.id, text: t(lang, 'ei.label') }),
       h('div', { class: 'ux-ei__hint' }, t(lang, 'ei.hint1'), h('code', { text: 'vpn://' }), t(lang, 'ei.hint2'), h('code', { text: '.conf' }),
         t(lang, 'ei.hint3'), h('code', { text: 'vless://' }), t(lang, 'ei.hintTt'), h('code', { text: 'tt://' }), t(lang, 'ei.hint4')),
-      area, pick, h('div', { class: 'ux-ei__row' }, state, h('div', { class: 'ux-ei__btns' }, fileBtn, addBtn)),
+      area, pick, h('div', { class: 'ux-ei__row' }, state, h('div', { class: 'ux-ei__btns' }, o.proxy ? o.proxy.button : null, fileBtn, addBtn)),
       explain, banner, o.listApart ? null : list);         // listApart: список кладёт хозяин сам (мастер: в карточку ноды)
 
-    area.addEventListener('input', function () { S.file = ''; S.text = area.value; S.err = ''; S.fix = null; changed(); });
+    function openProxy() {
+      var text = area.value;
+      area.value = S.text = '';
+      changed();
+      o.proxy.open(text);
+    }
+    area.addEventListener('input', function (ev) {
+      S.file = ''; S.text = area.value; S.err = ''; S.fix = null; changed();
+      // При наборе http://host:8080 к адресу ещё может добавиться путь подписки.
+      if (S.type === 'proxy' && (ev.inputType === 'insertFromPaste' || (ev.data && ev.data.length > 1))) { openProxy(); }
+    });
     area.addEventListener('dragover', function (ev) { ev.preventDefault(); if (!S.drag) { S.drag = true; area.classList.add('is-drop'); } });
     area.addEventListener('dragleave', function () { S.drag = false; area.classList.remove('is-drop'); });
     area.addEventListener('drop', function (ev) {
@@ -1569,22 +1593,26 @@
     whatLink.addEventListener('click', function () { S.open = !S.open; paint(); });
 
     function readFile(f) {
-      if (!f) { return; }
+      if (!f || dead || S.adding) { return; }
+      if (o.proxy && o.proxy.matchesFile(f)) { o.proxy.open('', f); return; }
       if (f.size > KEY_FILE_MAX) { S.err = t(lang, 'ei.fileBig'); paint(); return; }
       var rd = new FileReader();
       rd.onload = function () {
+        if (dead || S.adding) { return; }
         var s = String(rd.result || '');
         if (s.indexOf('\u0000') >= 0) { S.err = t(lang, 'ei.fileBin'); paint(); return; }
+        if (o.proxy && o.proxy.matches(s)) { o.proxy.open('', f); return; }
         area.value = s; S.text = s; S.err = ''; S.fix = null; changed();
       };
       rd.onerror = function () { S.err = t(lang, 'ei.fileBin'); paint(); };
       rd.readAsText(f);
     }
     function changed() {
-      S.type = exitType(S.text); S.name = ''; S.title = ''; S.badText = ''; S.subUrl = ''; S.checkErr = ''; S.preview = null; S.dupe = ''; S.dupeAct = null;
+      S.type = o.proxy && o.proxy.matches(S.text) ? 'proxy' : exitType(S.text); S.name = ''; S.title = ''; S.badText = ''; S.subUrl = ''; S.checkErr = ''; S.preview = null; S.dupe = ''; S.dupeAct = null;
       clearTimeout(debounce);
       var my = ++seq, text = S.text;                            // поздний ответ разбора прежнего текста не нужен
       paint();
+      if (S.type === 'proxy') { return; }
       if (S.type !== 'empty' && S.type !== 'sub') {             // ключ любого вида — разбирает сервер (T-3318 Б-1)
         debounce = setTimeout(function () {
           api.preview({ key: text }).then(function (r) {
@@ -1632,6 +1660,7 @@
     }
     function go() {
       if (S.adding || S.type === 'empty' || S.type === 'bad' || S.dupe) { return; }
+      if (S.type === 'proxy') { openProxy(); return; }
       var text = S.text.trim(), kind = S.type === 'sub' ? 'sub' : 'key';
       if (kind === 'sub' && S.subUrl) { text = S.subUrl; }    // строка ссылки, найденная в тексте (П-3)
       var build = !!(S.preview && S.preview.module_build);
@@ -1702,7 +1731,7 @@
       }
       else if (ty === 'other') { put(state, h('span', { class: S.checkErr ? 'ux-warntx' : 'ux-tx2', text: S.checkErr || t(lang, 'ei.checking') })); }
       else if (ty !== 'empty') {
-        var what = typeLabel(lang, ty, S.text, S.title) + (S.name ? ' · ' + S.name : '');
+        var what = ty === 'proxy' ? o.proxy.label : typeLabel(lang, ty, S.text, S.title) + (S.name ? ' · ' + S.name : '');
         var firstAwg = S.preview && S.preview.module_build ? tri(t(lang, 'ei.firstAwg')) : null;
         put(state, h('span', { class: 'ux-okc' }, ic('check', 12)), h('span', {}, t(lang, 'ei.known'), ' ', h('b', { text: what })), firstAwg);
       } else { clear(state); }
@@ -1757,6 +1786,6 @@
     t: t, agentKey: agentKey, telegramBot: telegramBot, protocolCard: protocolCard, foldGrid: foldGrid, descLast: descLast, logDrawer: logDrawer, shareMenu: shareMenu,
     exitsInput: exitsInput, noServer: noServer, closeMenus: closeAllMenus,
     agentState: agentState, agentPending: agentPending, pubCheck: pubCheck, agentCommands: agentCommands, clientName: clientName, keygen: KEYGEN,
-    tokenOk: tokenOk, botChip: botChip, tokState: tokState, protoModel: protoModel, descParts: descParts, exitType: exitType, exitRowText: exitRowText, exitTypeKey: typeKey
+    tokenOk: tokenOk, botChip: botChip, tokState: tokState, protocolPorts: protocolPorts, protoModel: protoModel, descParts: descParts, exitType: exitType, exitRowText: exitRowText, exitTypeKey: typeKey
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -16,6 +16,7 @@ subscriptions are never touched.
                                                own, a key added by hand before, the same server under another line
                                                (vpn:// and .conf of one peer): «N ключей в пуле» (T-M6-qs330b №9)
         "added": "<iso>", "last_try": ts, "last_ok": ts, "error": "", "count": n, "full": n,
+        "proxy_udp": {"<identity hash>": true}, optional local UDP choices for subscription SOCKS5 accounts
         "idents": {"e-…": "<16 hex>"},         3.3.5: identity of each key of its last download (exits.identity_hash)
         "places": {"e-…": "<16 hex>"}}],       … and the identity with the address (exits.place_hash): one copy
      "ids": {"e-<text>": "e-<exit>"}}          3.3.5: a key the subscription gives under another line now (another name
@@ -57,6 +58,7 @@ The journal gets the id and the counts — never the address or a key.
 
 import collections
 import contextlib
+import copy
 import errno
 import fcntl
 import ipaddress
@@ -450,6 +452,8 @@ def normalize(url):
         raise KaskadError(tr("gw_exitsubs.url_unparsed"), code=USAGE)
     if u.scheme.lower() not in ("http", "https") or not u.hostname:
         raise KaskadError(tr("gw_exitsubs.url_scheme"), code=USAGE)
+    if "@" in u.netloc:
+        raise KaskadError(tr("gw_subfetch.userinfo"), code=USAGE)
     note = ""
     m = _GA_PATH.match(u.path or "")
     if m:
@@ -1028,6 +1032,49 @@ def _refused(runner, lines, cur):
     return out
 
 
+@contextlib.contextmanager
+def proxy_edit(owner, eid, old_line, new_line, udp):
+    """A subscription proxy still belongs to that account after an edit. Publish the id alias BEFORE the
+    rebuild, as _apply does, under the same lock. Only hashes and a local UDP choice go into subs.json."""
+    if not owner:
+        yield
+        return
+    with _locked(wait=2):
+        previous = load()
+        doc = copy.deepcopy(previous)
+        sub = next((s for s in doc["subs"] if s["id"] == owner and eid in s["keys"]), None)
+        cur = exits.pool_lines() + exits.pool_lines("ru")
+        if sub is None or old_line not in cur or exits.pool_id(old_line, doc.get("ids", {})) != eid:
+            raise ConflictError(tr("gw_exitsubs.pool_churn"))
+        ids = doc.setdefault("ids", {})
+        target = exits.exit_id(new_line)
+        if target != eid:
+            ids[target] = eid
+        if udp is not None:
+            sub.setdefault("proxy_udp", {})[exits.identity_hash(old_line)] = udp
+        doc["ids"] = prune_ids(doc, ids, cur + [new_line])
+        save(doc)
+        try:
+            yield
+        except Exception:
+            # If the script itself failed to roll back, the current line must still have its assigned id.
+            if new_line not in exits.pool_lines() + exits.pool_lines("ru"):
+                save(previous)
+            raise
+
+
+def _local_proxy_udp(sub, lines):
+    choices = sub.get("proxy_udp")
+    if not isinstance(choices, dict) or not choices:
+        return lines
+    from . import proxy_exit
+    out = []
+    for line in lines:
+        udp = choices.get(exits.identity_hash(line)) if exits.link_proto(line) == "socks5" else None
+        out.append(proxy_exit.rewrite(line, udp=udp) if type(udp) is bool else line)
+    return out
+
+
 def _apply(runner, doc, sub, lines, held=(), skipped=None, auto=False):
     """The pool for ``sub`` made of ``lines`` (and ``held``, plan), written (again when the pool changed meanwhile;
     ``auto`` — by a refresh, ``write_pool``).
@@ -1036,7 +1083,7 @@ def _apply(runner, doc, sub, lines, held=(), skipped=None, auto=False):
     xray refuses or did not answer for (_refused) is left out as "xray_refused" / "xray_unchecked"; its key the pool has
     under its line of before (renamed by the subscription) — held: the line of before stays."""
     others = [o for o in doc["subs"] if o["id"] != sub["id"]]
-    lines, held, skipped = list(lines), list(held or ()), list(skipped or [])
+    lines, held, skipped = _local_proxy_udp(sub, list(lines)), list(held or ()), list(skipped or [])
     vetted, refused = set(), set()
     kept_off = _refused_lines(runner, held)
     role = role_of(sub)                                 # T15: the file of the subscription and the other one (Р2)
@@ -1185,6 +1232,11 @@ def _record(doc, sub, p, now):
     sub["present"] = p["present"]
     sub["idents"] = dict((i, h) for i, h in (p.get("idents") or {}).items() if i in p["seen"])
     sub["places"] = dict((i, h) for i, h in (p.get("places") or {}).items() if i in p["seen"])
+    if isinstance(sub.get("proxy_udp"), dict):
+        owned = {sub["idents"].get(i) for i in sub["keys"]}
+        sub["proxy_udp"] = {h: v for h, v in sub["proxy_udp"].items() if h in owned and type(v) is bool}
+        if not sub["proxy_udp"]:
+            del sub["proxy_udp"]
     for i in p.get("excluded_more") or []:             # removed by hand, now under another name: still excluded
         if i not in sub.setdefault("excluded", []):
             sub["excluded"].append(i)

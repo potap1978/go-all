@@ -248,7 +248,7 @@ def _config_paths():
             family = 4 if strategy in ("ForceIPv4", "UseIPv4") else 6 if strategy in ("ForceIPv6", "UseIPv6") else None
             dials[eid] = (family, str(src).strip("[]") if _v4_addr(src) else None)
             # TrustTunnel's local SOCKS outbound is not its remote TCP endpoint.
-            if ob.get("protocol") != "socks":
+            if not latency.local_socks(ob):
                 targets[eid] = latency.identity({"id": eid, "kind": "xray", "outbound": ob}, dials)
         got = _SEND_CACHE[p] = (key, dials, targets)
     return got[1], got[2]

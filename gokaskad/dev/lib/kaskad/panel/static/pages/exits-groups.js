@@ -320,9 +320,10 @@
   // (fresh.then), не рядом с прежней карточкой (бэклог 3.3.7.18, T-3318-recheck2)
   // имя протокола выхода через xray — как exits.PROTO_TITLES сервера и EXIT_PROTO ядра: «Hysteria2», не заглавными (бриф
   // fix п. 6); вид 3.3.5 «vless» и xray без протокола — VLESS; неизвестное — как есть, без заглавных
-  const PROTO_TITLE = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", trusttunnel: "TrustTunnel" };
+  const PROTO_TITLE = { vless: "VLESS", hysteria2: "Hysteria2", shadowsocks: "Shadowsocks", trojan: "Trojan", vmess: "VMess", trusttunnel: "TrustTunnel", socks5: "SOCKS5", http: "HTTP" };
   const protoText = (r) => { const p = String(r.proto || (r.kind === "xray" ? "vless" : r.kind) || ""); return PROTO_TITLE[p] || p; };
-  const kindText = (r) => (r.kind === "awg" ? "AmneziaWG" + (r.version ? " " + r.version : "") : r.wg ? "WireGuard" : protoText(r));
+  const kindText = (r) => r.proto === "socks5" || r.proto === "http" ? K.exitKindText(r)
+    : r.kind === "awg" ? "AmneziaWG" + (r.version ? " " + r.version : "") : r.wg ? "WireGuard" : protoText(r);
 
   // ── формы групп (base_rev, base, draft) ──────────────────────────────────────────────────────────────────────
   const forms = Object.create(null);                     // gid -> {base, draft, rev, sb, list: [правки «Применить снова»], what, open}
@@ -2421,16 +2422,27 @@
     const r = rowOf(id);
     if (!r) return;
     const init = splitAddr(r.addr || r.host || "");
-    const st = { mode: "addr", host: SM() ? "" : init.host, port: init.port, rawKey: "" };
+    const st = { mode: "addr", host: SM() ? "" : init.host, port: init.port, udp: r.udp };
+    const socks = r.proto === "socks5", proxy = socks || r.proto === "http";
     const hostIn = U.input({ value: st.host, max: 255, aria: t("ep.editHost"), ph: t("ep.editHostPh") });
     const portIn = U.input({ value: st.port, max: 5, aria: t("ep.editPort"), ph: t("ep.editPortPh"), type: "number", num: true, im: "numeric" });
     portIn.min = "1"; portIn.max = "65535";
     const keyIn = el("textarea", { class: "gx-input", rows: "4", "aria-label": t("ep.editKey"), placeholder: t("ep.editKeyPh"), autocomplete: "off", spellcheck: "false" });
+    // При замене ключа даже прежний VPN-выход может получить ссылку прокси с логином и паролем.
+    if (proxy) keyIn.placeholder = t("ep.proxyKeyPh");
+    keyIn.setAttribute("autocapitalize", "off");
+    keyIn.setAttribute("autocorrect", "off");
+    if (window.KaskadStream && window.KaskadStream.privateField) keyIn._sec = window.KaskadStream.privateField(keyIn, { what: t("ep.editKey") });
+    else keyIn.setAttribute("class", "gx-input ks-sectext");
     const portField = U.field(t("ep.editPort"), portIn, { hint: "" });
     const addrBox = el("div", { class: "kk-stack" },
       U.field(t("ep.editHost"), hostIn),
       portField);
-    const keyBox = el("div", { class: "kk-stack", hidden: true },
+    const udpBox = el("div");
+    const udpSwitch = () => udpBox.replaceChildren(U.sw(t("ep.proxyUdp"), t("ep.proxyUdpHint"), st.udp,
+      (on) => { st.udp = on; udpSwitch(); ca.refresh(); }, { last: true }));
+    if (socks) { udpSwitch(); addrBox.append(udpBox); }
+    const keyBox = el("div", { class: "kk-stack kk-proxy", hidden: true },
       U.field(t("ep.editKey"), keyIn, { hint: t("ep.editKeyHint") }));
     const errOf = () => {
       if (st.mode === "key") return keyIn.value.trim() ? "" : t("ep.editNeedField");
@@ -2439,14 +2451,15 @@
         const n = Number(p);
         if (!/^\d+$/.test(p) || !Number.isInteger(n) || n < 1 || n > 65535) return t("ep.editBadPort");
       }
-      return h || p ? "" : t("ep.editNeedField");
+      return h || p || (socks && st.udp !== r.udp) ? "" : t("ep.editNeedField");
     };
     const bodyOf = () => {
       if (errOf()) return null;
       if (st.mode === "key") return { raw_key: keyIn.value.trim() };
       const b = {}, h = hostIn.value.trim(), p = portIn.value.trim();
-      if (h) b.host = h;
-      if (p) b.port = Number(p);
+      if (socks && st.udp !== r.udp) b.udp = st.udp;
+      if (h && (b.udp === undefined || h !== init.host)) b.host = h;
+      if (p && (b.udp === undefined || p !== init.port)) b.port = Number(p);
       return b;
     };
     const syncPortHint = () => {
@@ -2461,7 +2474,7 @@
         { label: t("ep.editModeKey"), on: st.mode === "key", pick: () => { st.mode = "key"; addrBox.hidden = true; keyBox.hidden = false; drawSeg(); syncPortHint(); ca.refresh(); } },
       ], { full: true, aria: t("ep.editExit") }));
     };
-    const clearSecret = () => { keyIn.value = ""; st.rawKey = ""; };
+    const clearSecret = () => { if (keyIn.value) { keyIn.value = ""; keyIn.dispatchEvent(new Event("input")); } };
     const ca = track(Kit.confirmAction({ label: t("ep.editSave"), anywayLabel: t("ep.editSaveLow"), md: true, kind: "primary",
       dis: () => (unsavedWhy(r.group) || exUnsaved(id) || errOf()), readRev, reread,
       dry: () => { const e = errOf(); return e ? Promise.reject(new Error(e)) : exitEditReq(id, bodyOf(), true); },
@@ -2470,7 +2483,8 @@
         const cur = rowOf(id);
         if (!cur) return true;
         const b = bodyOf();
-        if (b.host || b.port) {
+        if (!b || (b.udp !== undefined && cur.udp !== b.udp)) return false;
+        if (b.host || b.port || b.udp !== undefined) {
           const sp = splitAddr(cur.addr || cur.host || "");
           return (!b.host || sp.host === b.host) && (!b.port || sp.port === String(b.port));
         }
@@ -3539,7 +3553,7 @@
   function build(root) {
     cardsBox = el("div", { class: "kk-eg-cards" });
     const top = K.blk(() => ({ st: K.R.policy.loaded ? (K.R.policy.missing ? "missing" : "ready") : K.R.policy.error ? "error" : "loading",
-      rev: pol() ? pol().rev : null, sig: pol() ? JSON.stringify(pol().policy) : "", ex: rows().map((r) => [r.id, r.name, r.pstate, r.group, r.tier, r.rttMs, r.httpRankMs, r.udpTransport, r.rankLossPct, r.enabled]),
+      rev: pol() ? pol().rev : null, sig: pol() ? JSON.stringify(pol().policy) : "", ex: rows().map((r) => [r.id, r.name, r.proto, r.udp, r.udpStatus, r.pstate, r.group, r.tier, r.rttMs, r.httpRankMs, r.udpTransport, r.rankLossPct, r.enabled]),
       rk: ranksSig(), sq: sqSig(), sp: rows().map((r) => [r.id, r.speed, r.rulesOn, r.stateSince, r.devices, r.rttNorm]), k6: k6No() }), (v) => {
       if (v.st === "loading") return K.Tpl.state("loading", { rows: 3, card: true });
       if (v.st === "error") return K.Tpl.state("error", { text: K.R.policy.error ? K.R.policy.error.message : "", onRetry: () => K.loadAll(["policy"]) });
@@ -3860,7 +3874,7 @@
     sheet = s;
     const body = K.blk(() => {
       const r = rowOf(id);
-      return { r: r ? [r.name, r.pstate, r.enabled, r.group, r.tier, r.rttMs, r.tcpMs, r.httpMs, r.lossPct, r.devices, r.country, r.quota, r.recovering, r.unstable, r.manualWhy, r.speed, r.reasons, r.addr, r.ip, exitMuteOf(id)] : null, rev: readRev() };
+      return { r: r ? [r.name, r.proto, r.udp, r.udpStatus, r.pstate, r.enabled, r.group, r.tier, r.rttMs, r.tcpMs, r.httpMs, r.lossPct, r.devices, r.country, r.quota, r.recovering, r.unstable, r.manualWhy, r.speed, r.reasons, r.addr, r.ip, exitMuteOf(id)] : null, rev: readRev() };
     }, (v) => {
       const r = rowOf(id);
       if (!r) { s.setHead([el("div", { class: "kk-eg-dhead" }, el("h2", { class: "gx-h2", text: exitName(id) })), s.closeBtn()]); return [K.R.exits.loaded ? U.al("warning", t("kit.goneElse"), "") : U.skel(3)]; }
@@ -3912,6 +3926,8 @@
       kv(t("ep.group"), g ? groupLabel(g) + (ti >= 0 ? " · " + (isRu ? t("ep.ru.stepN", { n: ti + 1 }) : tierLabel(gi.tiers[ti], ti)) : "") : "—"),
       kv(t("ep.devices"), r.devices !== null ? K.fmtInt(r.devices) : "—"),
       isRu && gi ? kv(t("ep.ru.fNow"), ruNowText(gi, ruNow(gi))) : null,
+      r.proto === "http" ? kv("UDP", t("ep.proxyHttp")) : r.proto === "socks5" ? kv("UDP",
+        t(!r.udp ? "ep.proxyOff" : r.udpStatus === "ok" ? "ep.proxyOk" : r.udpStatus === "failed" ? "ep.proxyFailed" : "ep.proxyUnknown")) : null,
       kv(t("ex.xt.latency"), K.exLatency(r)),
       kv(t("ep.loss"), r.lossPct !== null ? K.fmtInt(r.lossPct) + "%" : "—"),
       kv(t("ep.country"), r.country ? r.country.code : "—")];
@@ -4092,7 +4108,7 @@
     if (!list.length) return null;
     if (phone) {
       return Kit.msec(t("ep.ru.exits"), [Kit.moreLine(t("ep.ru.exitsS"), { title: t("ep.ru.exits") }), Kit.mlist(list.map((r) => Kit.mrow({ lead: { icon: "router" }, title: r.name,
-        sub: ruStepOf(r) + " · " + (r.enabled === false ? t("ep.ru.stOff") : tk("ep.st.", r.pstate || "unknown")), key: "exit:" + r.id, aria: r.name, onClick: () => openExit(r.id) })))]);
+        sub: (r.proto === "socks5" || r.proto === "http" ? kindText(r) + " · " : "") + ruStepOf(r) + " · " + (r.enabled === false ? t("ep.ru.stOff") : tk("ep.st.", r.pstate || "unknown")), key: "exit:" + r.id, aria: r.name, onClick: () => openExit(r.id) })))]);
     }
     const head = el("div", { class: "kk-rux__h", "aria-hidden": "true" }, el("span", { text: t("ep.ru.cExit") }), el("span", { text: t("ep.ru.cStep") }), el("span", { text: t("ep.ru.cState") }),
       el("span", { class: "kk-rux__c4", text: t("ep.ru.cDev") }));   // 5-я колонка (меню строки) без подписи — пустой span дал бы лишний зазор
@@ -4141,7 +4157,7 @@
       const ids = gs.map((g) => g.id);
       return { st: K.R.policy.loaded ? (K.R.policy.missing ? "missing" : "ready") : K.R.policy.error ? "error" : "loading",
         rev: pol() ? pol().rev : null, g: JSON.stringify(gs),
-        ex: rows().filter((r) => r.role === "ru" || ids.indexOf(r.group) >= 0).map((r) => [r.id, r.name, r.pstate, r.group, r.tier, r.devices, r.enabled, r.since, r.probeMbDay, r.rttMs]),
+        ex: rows().filter((r) => r.role === "ru" || ids.indexOf(r.group) >= 0).map((r) => [r.id, r.name, r.proto, r.udp, r.udpStatus, r.pstate, r.group, r.tier, r.devices, r.enabled, r.since, r.probeMbDay, r.rttMs]),
         lv: lg ? ids.map((id) => lg[id] || null) : null, wait: !!(pl && pl.node_ru_offline), gone: Object.keys(forms).filter((k) => forms[k].gone && isRuForm(k)).join(","),
         who: ids.map((id) => { const w = ruWho(id); return [w.u, w.d, w.known, ruWhoNames(id)]; }), main: [(groupOf("main") || {}).fail, groupLabel("main")], fc: pol() ? JSON.stringify(pol().forecast || {}) : "" };
     }, (v) => {
