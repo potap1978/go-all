@@ -124,6 +124,7 @@
   "ai.err.proxy_invalid": "Invalid AI proxy address. Check your proxy settings.",
   "ai.err.proxy_unavailable": "The AI proxy is unavailable. Direct connections are disabled.",
   "ai.err.proxy_failed": "Could not reach the AI service through the proxy. Direct connections are disabled.",
+  "ai.err.provider_auth": "The AI service rejected your credentials. Sign in to ChatGPT again or check your API key.",
   "ai.err.oauth_origin": "Use the default service address for ChatGPT.",
   "ai.tg.private_only": "Only available in a private administrator chat.",
   "ai.tg.delivery_failed": "The file could not be delivered. Request it again.",

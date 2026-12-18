@@ -48,7 +48,7 @@ class Release337Test(unittest.TestCase):
         # 3.3.7.1 is above it now (tests/test_3371_release.py): the version is its, the heading names both
         self.assertTrue(kaskad.__version__ == "3.3.7" or kaskad.__version__.startswith(("3.3.7.", "3.4")), kaskad.__version__)
         self.assertRegex(self.readme,
-                         r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.6, 3\.3\.7(, 3\.3\.7\.\d+)*, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6, 3\.4\.7 и 3\.4\.8\)")
+                         r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.6, 3\.3\.7(, 3\.3\.7\.\d+)*, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6, 3\.4\.7, 3\.4\.8 и 3\.4\.9\)")
         self.assertLess(self.readme.index("**3.3.7 — "), self.readme.index("**3.3.6 — "))
 
     def test_russian_and_english(self):

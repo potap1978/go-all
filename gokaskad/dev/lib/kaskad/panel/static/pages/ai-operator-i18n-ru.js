@@ -12,6 +12,7 @@ window.KASKAD_I18N_ADD["ai-operator"] = {
 
   "aio.c1.title": "ИИ-оператор панели",
   "aio.c1.badgeOn": "Активен",
+  "aio.c1.badgeAuth": "Нужен вход в ИИ",
   "aio.c1.badgeOff": "Не задан",
   "aio.c1.unconfPill": "Модель ещё не привязана",
   "aio.c1.btnBind": "Привязать ИИ",

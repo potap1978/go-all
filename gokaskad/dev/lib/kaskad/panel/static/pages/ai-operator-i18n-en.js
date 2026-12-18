@@ -12,6 +12,7 @@ window.KASKAD_I18N_ADD_EN["ai-operator"] = {
 
   "aio.c1.title": "Panel AI Operator",
   "aio.c1.badgeOn": "Active",
+  "aio.c1.badgeAuth": "AI sign-in required",
   "aio.c1.badgeOff": "Not set",
   "aio.c1.unconfPill": "No model connected yet",
   "aio.c1.btnBind": "Connect AI",

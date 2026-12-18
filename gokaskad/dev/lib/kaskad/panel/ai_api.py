@@ -723,6 +723,13 @@ def ai_save_config(req):
     })
 
 
+def _ai_service_error(req, exc, fallback=502):
+    # Only a panel authentication failure may trigger the UI's global 401 login prompt.
+    if exc.status == 401:
+        return HttpError(502, tr("ai.err.provider_auth", _req_lang(req)), code="ai_auth_required")
+    return HttpError(exc.status if 400 <= exc.status < 600 else fallback, exc.message)
+
+
 @route("POST", r"/api/gw/ai/models")
 def ai_models(req):
     b = req.json()
@@ -737,7 +744,7 @@ def ai_models(req):
         with use_lang(_req_lang(req)):
             res = providers.list_models(provider=prov, api_key=api_key, base_url=base_url, cfg=cfg)
     except providers.ProviderError as exc:
-        raise HttpError(exc.status if 400 <= exc.status < 600 else 502, exc.message)
+        raise _ai_service_error(req, exc) from None
     return json_response({"ok": True, **res})
 
 
@@ -762,7 +769,7 @@ def ai_test(req):
         with use_lang(_req_lang(req)):
             res = providers.test_connection(provider=prov, model=model, api_key=api_key, base_url=base_url, cfg=cfg)
     except providers.ProviderError as exc:
-        raise HttpError(exc.status if 400 <= exc.status < 600 else 502, exc.message)
+        raise _ai_service_error(req, exc) from None
     if isinstance(res, dict) and "exit_label" in res:
         res = dict(res, exit_label=_clean_exit_label(res.get("exit_label"), res.get("exit_id") or ""))
     return json_response(res)
@@ -932,7 +939,7 @@ def ai_transcribe(req):
         with use_lang(lang):
             vres = voice.transcribe_audio(audio_bytes, mime_type=mime_type, channel="web", draft=draft)
     except voice.VoiceError as exc:
-        raise HttpError(exc.status, exc.message)
+        raise _ai_service_error(req, exc) from None
 
     if auto_exec and vres.get("text"):
         chat_res = dispatcher.chat_turn(
@@ -1071,7 +1078,7 @@ def ai_oauth_start(req):
             cfg=cfg,
         )
     except oauth.OAuthError as exc:
-        raise HttpError(exc.status if 400 <= exc.status < 600 else 400, exc.message)
+        raise _ai_service_error(req, exc, fallback=400) from None
     return json_response(res)
 
 
@@ -1132,7 +1139,7 @@ def ai_oauth_complete(req):
     except oauth.OAuthError as exc:
         if exc.pending:
             return json_response({"ok": False, "pending": True, "provider": prov, "error": exc.message}, status=202)
-        raise HttpError(exc.status if 400 <= exc.status < 600 else 400, exc.message)
+        raise _ai_service_error(req, exc, fallback=400) from None
     return json_response(res)
 
 
@@ -1143,5 +1150,5 @@ def ai_oauth_disconnect(req):
     try:
         pub = oauth.disconnect_oauth(prov)
     except oauth.OAuthError as exc:
-        raise HttpError(exc.status if 400 <= exc.status < 600 else 400, exc.message)
+        raise _ai_service_error(req, exc, fallback=400) from None
     return json_response({"ok": True, "provider": prov, "oauth": pub})

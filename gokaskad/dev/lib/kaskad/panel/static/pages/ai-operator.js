@@ -53,6 +53,7 @@
     liveModelMeta: {},
     modelsQueried: {},
     modelsFetching: false,
+    modelAuthError: null,
     wizardOpen: false,
     wizardStep: 1,
     oauthOpen: false,
@@ -192,6 +193,7 @@
           ok: false,
           error: (err && err.message) || "Request failed",
           status: (err && err.status) || 0,
+          code: (err && err.code) || "",
           pending: Boolean(err && err.body && err.body.pending),
         };
       }
@@ -418,7 +420,10 @@
     return Boolean(oauthOn || hasSavedKey || hasQueriedDraft);
   }
 
+  let modelRequest = 0;
   async function fetchProviderModels(prov, silent) {
+    const request = ++modelRequest;
+    const draft = S.wizardOpen;
     const targetProv = prov || S.selectedProvider;
     const oaInfo = (S.doc && S.doc.oauth && S.doc.oauth[targetProv]) || {};
     const oaOn = Boolean(OAUTH_PROVIDERS.indexOf(targetProv) >= 0 && oaInfo.connected && (oaInfo.auth_mode === "oauth" || oaInfo.method === "pkce"));
@@ -429,8 +434,10 @@
       api_key: S.selectedProvider === targetProv && !oaOn ? S.keyDraft : undefined,
       base_url: !oaOn && S.selectedProvider === targetProv ? S.urlDraft : undefined,
     });
+    if (request !== modelRequest || (draft && !S.wizardOpen)) return false;
     S.modelsFetching = false;
     if (res && res.ok && Array.isArray(res.models)) {
+      if (S.modelAuthError && S.modelAuthError.provider === targetProv) S.modelAuthError = null;
       S.liveModels[targetProv] = res.models;
       if (res.model_meta && typeof res.model_meta === "object") {
         S.liveModelMeta[targetProv] = Object.assign({}, S.liveModelMeta[targetProv] || {}, res.model_meta);
@@ -450,7 +457,12 @@
       draw();
       return true;
     }
-    if (!silent && S.selectedProvider === targetProv) {
+    // An automatic lookup runs even with the operator card collapsed.
+    const authFailed = res && res.code === "ai_auth_required";
+    if (authFailed && !draft && S.selectedProvider === targetProv) {
+      S.modelAuthError = { provider: targetProv, message: res.error };
+      draw();
+    } else if ((!silent || authFailed) && S.selectedProvider === targetProv) {
       S.notice1Err = true;
       S.notice1 = (res && res.error) || "Error";
       draw();
@@ -470,11 +482,13 @@
   }
 
   async function loadStatus(memQuery, fetchModels = true) {
+    const owner = S.host;
     let url = "/api/gw/ai/status?lang=" + encodeURIComponent(detectLang());
     if (memQuery) {
       url += "&mem_q=" + encodeURIComponent(String(memQuery));
     }
     const res = await apiJson("GET", url);
+    if (owner !== S.host) return res;
     if (res && res.ok) {
       S.doc = res;
       if (!S.wizardOpen && !memQuery) {
@@ -857,6 +871,7 @@
               if (res && res.ok) {
                 delete S.liveModels[prov];
                 delete S.modelsQueried[prov];
+                S.modelAuthError = null;
                 S.notice1Err = false;
                 S.notice1 = tr("aio.c1.oauthDisconnected");
                 await loadStatus();
@@ -1564,9 +1579,11 @@
     const isOAuth = Boolean(oaInfo.connected && (oaInfo.auth_mode === "oauth" || oaInfo.method === "pkce"));
     const meta = getModelMeta(activeProv, activeModel, isOAuth);
 
+    const authError = isConfigured && S.modelAuthError && S.modelAuthError.provider === activeProv
+      ? S.modelAuthError.message : "";
     const badge = mk("span", {
-      class: "w2-badge-104" + (isConfigured ? " w2-badge-104--ok" : ""),
-      text: isConfigured ? tr("aio.c1.badgeOn") : tr("aio.c1.badgeOff"),
+      class: "w2-badge-104" + (isConfigured && !authError ? " w2-badge-104--ok" : ""),
+      text: authError ? tr("aio.c1.badgeAuth") : isConfigured ? tr("aio.c1.badgeOn") : tr("aio.c1.badgeOff"),
     });
 
     const summaryTags = [];
@@ -1712,6 +1729,7 @@
     const lastTxt = (lastStep && lastStep.summary) || tr("aio.c3.lastNone");
 
     const bodyKids = [
+      authError ? mk("div", { class: "w2-notice w2-notice--err", text: authError }) : null,
       summaryBar,
       kvRow(tr("aio.c1.routeK"), routeTxt, false),
       activeProv === "ollama" ? routeSwitch(true) : null,
@@ -1722,7 +1740,7 @@
       kvRow(tr("aio.c3.lastK"), lastTxt, true),
     ];
 
-    if (S.notice1 && !S.wizardOpen) {
+    if (S.notice1 && !S.wizardOpen && (!authError || (S.notice1Err && S.notice1 !== authError))) {
       bodyKids.push(mk("div", { class: "w2-notice" + (S.notice1Err ? " w2-notice--err" : ""), text: S.notice1 }));
     }
     if (S.notice3) {
@@ -1749,11 +1767,14 @@
           disabled: !isConfigured,
           text: tr("aio.c1.btnTest"),
           onclick: async () => {
+            const owner = S.host;
             const res = await apiJson("POST", "/api/gw/ai/test", {
               provider: activeProv,
               model: activeModel,
             });
+            if (owner !== S.host) return;
             if (res && res.ok) {
+              S.modelAuthError = null;
               if (Array.isArray(res.models) && res.models.length) {
                 S.liveModels[activeProv] = res.models;
               }
@@ -1762,6 +1783,10 @@
               }
               S.notice1Err = false;
               S.notice1 = tr("aio.c1.testOk", { ms: res.latency_ms || 1, count: (res.models || [1]).length });
+            } else if (res && res.code === "ai_auth_required") {
+              S.modelAuthError = { provider: activeProv, message: res.error };
+              S.notice1 = "";
+              delete S.liveModels[activeProv];
             } else {
               S.notice1Err = true;
               S.notice1 = (res && res.error) || "Connection failed";
@@ -2095,6 +2120,7 @@
         clearMcpToken();
         S.notice1Err = false;
         S.notice1 = tr("aio.c4.resetDone");
+        S.modelAuthError = null;
         await loadStatus();
         if (typeof CustomEvent === "function") {
           window.dispatchEvent(new CustomEvent("kaskad:ai-updated"));
@@ -2155,6 +2181,9 @@
 
   function leave() {
     expandedCards.clear();
+    modelRequest += 1;
+    S.modelsFetching = false;
+    S.modelAuthError = null;
     clearMcpToken();
     stopOAuthPoll();
     S.wizardOpen = false;

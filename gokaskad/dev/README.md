@@ -390,11 +390,21 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7 и 3.4.8)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8 и 3.4.9)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.4.9 — вход в настройки Telegram и ИИ**
+
+- Раздел «Бот и ИИ-агент» остаётся открытым, если сервис ИИ отклоняет авторизацию. В карточке ИИ появится подсказка о повторном входе в ChatGPT или проверке API-ключа.
+- Если перейти в другой раздел до загрузки списка моделей, запоздалый ответ ИИ больше не откроет форму входа в К3. Когда срок сеанса самой панели истечёт, К3 по-прежнему попросит войти.
+
+*In English.* **3.4.9 — Telegram and AI settings**
+
+- The bot and AI settings stay open if the AI service rejects your credentials. The AI card prompts you to sign in to ChatGPT again or check your API key.
+- If you switch sections while the model list is loading, a late response from the AI service no longer opens the K3 login form. K3 still asks you to sign in when your panel session expires.
 
 **3.4.8 — выходы SOCKS5 и HTTP, уведомления в Telegram**
 
@@ -3632,6 +3642,14 @@ curl -fsSL --proto-redir =https \
   bash installer-3.4.6.sh
 ```
 
+**Откат с 3.4.9 на 3.4.8** — сохраните копию настроек. В версии 3.4.8 при ошибке авторизации ИИ панель может снова попросить войти.
+
+```bash
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/8a59504c5ac295a45d63f1e592787479d1fd1a87/install.sh -o installer-3.4.8.sh &&
+  echo 'bfdb67871f5fa6635e0d7ded729ece8a99d01889832a3571dceee43bffef66a8  installer-3.4.8.sh' | sha256sum -c - &&
+  bash installer-3.4.8.sh
+```
+
 **Откат с 3.4.8 на 3.4.7** — сохраните резервную копию. До отката переведите устройства и правила на поддерживаемые выходы и удалите выходы SOCKS5 и HTTP.
 
 ```bash
@@ -4017,7 +4035,16 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
    версии не записаны: какие файлы на каком адресе — по последней записи 3.3.7.16, возможна лишняя пометка «выдайте
    заново».
 
-*In English.* **Rolling back from 3.4.8 to 3.4.7** — back up your settings first. Move devices and rules to supported exits and remove SOCKS5 and HTTP exits before rolling back.
+*In English.* **Rolling back from 3.4.9 to 3.4.8** — back up your settings first. In 3.4.8 an AI authentication error can bring up the panel login form again.
+
+```bash
+curl -fsSL --proto-redir =https \
+  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.8.sh &&
+  echo '06096431eb7319e4caaf97deeeac3a1e3319a51772f365745c95c4fc5e47d5f3  installer-3.4.8.sh' | sha256sum -c - &&
+  bash installer-3.4.8.sh
+```
+
+**Rolling back from 3.4.8 to 3.4.7** — back up your settings. Move devices and rules to supported exits and remove SOCKS5 and HTTP exits before rolling back.
 
 ```bash
 curl -fsSL --proto-redir =https \
