@@ -204,21 +204,12 @@
   .gx-share__cv { width: 326px; }
 }
 
-/* ── 3-шаговый живой ход проверки сервера («Проверить сейчас») ── */
-.gx-bench-live { display: grid; gap: 12px; min-width: 0; }
-.gx-bench-live__h { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
-.gx-bench-live__t { margin: 0; font: 600 var(--fs)/1.25rem var(--font-head); color: var(--foreground); }
-.gx-bench-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; min-width: 0; }
-.gx-bench-step { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--r-field); background: var(--tile-bg); border: 1px solid var(--separator); font-size: var(--fs-sm); line-height: 1.2; color: var(--text-3); min-width: 0; }
-.gx-bench-step__n { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--surface-3); color: var(--text-2); font: 600 .72rem/1 var(--mono); }
-.gx-bench-step__l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gx-bench-step.is-cur { border-color: var(--accent); background: var(--accent-soft); color: var(--foreground); font-weight: 500; }
-.gx-bench-step.is-cur .gx-bench-step__n { background: var(--accent); color: var(--accent-foreground); }
-.gx-bench-step.is-done { color: var(--foreground); }
-.gx-bench-step.is-done .gx-bench-step__n { background: var(--success-soft); color: var(--success-text); }
-@media (max-width: 640px) {
-  .gx-bench-steps { grid-template-columns: minmax(0, 1fr); }
-}
+/* Состояние проверки и расчёт перед запуском */
+.gx-bench-live { display: grid; gap: 10px; min-width: 0; }
+.gx-diag__body > .gx-bench-live, .gx-diag__body > .gx-al { margin-bottom: var(--sp-4); }
+.gx-diag__body > .gx-al .gx-al__text > b, .gx-now > .gx-al .gx-al__text > b { display: block; margin-bottom: 4px; }
+.gx-cost .gx-busy, .gx-bench-live .gx-busy { flex-wrap: nowrap; }
+.gx-cost .gx-busy__b, .gx-bench-live .gx-busy__b { flex-basis: 0; overflow-wrap: anywhere; }
 
 .gx-mon { display: grid; gap: 10px; align-content: start; min-width: 0; overflow-wrap: anywhere; }
 .gx-mon__status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }

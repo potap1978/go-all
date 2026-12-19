@@ -424,7 +424,7 @@ def conf_ok(text):
 
 def validate_link(line, brand=BRAND):
     """One line of a subscription → (ok, scheme, why). vless:// and hysteria2:// — user@host:port; amneziawg:// —
-    base64url of a .conf; the name after «#» starts with «<brand> ·»."""
+    base64url of a .conf. Only an explicitly customized name may omit the brand."""
     s = (line or "").strip()
     m = re.match(r"^([a-z][a-z0-9+.-]*)://", s, re.I)
     if not m:
@@ -434,8 +434,10 @@ def validate_link(line, brand=BRAND):
         return False, scheme, "unknown scheme"
     head, _, frag = s.partition("#")
     name = urllib.parse.unquote(frag)
-    if not name.startswith(brand + " \u00b7"):
-        return False, scheme, "name does not start with «%s ·»" % brand
+    if not name.strip():
+        return False, scheme, "empty subscription name"
+    if brand is not None and not name.startswith(brand + " \u00b7"):
+        return False, scheme, "name does not start with the configured prefix"
     if scheme == "amneziawg://":
         b = head[len(scheme):]
         try:
@@ -477,14 +479,33 @@ def validate_item(item):
     return True, ""
 
 
-def check_sub_body(links, plan_lines, sub_devices, default_kinds=None, recipe=False, brand=BRAND):
+def sub_name_rules(st, user, devices):
+    """Match the effective device/user/group settings, including inherited templates."""
+    from kaskad.gw import subrecipe
+    rules = {}
+    for d in devices:
+        opts = subrecipe.options(st, d, user)
+        recipe = subrecipe.effective(st, d).get("read") or {}
+        custom = {row["kind"] for row in recipe.get("pairs", []) if row.get("name")}
+        rules[d["id"]] = (opts.get("prefix") or (None if opts.get("clean_names") else BRAND), custom)
+    return rules
+
+
+def check_sub_body(links, plan_lines, sub_devices, default_kinds=None, recipe=False, brand=BRAND, name_rules=None):
     """The body of a subscription: every line valid (``validate_link``), no repeats, the lines of the plan in the same
     order as the body, each subscription-capable device with at least one line and no line of another device; without a
     recipe every protocol of a device in its lines (``default_kinds`` {device id: [kind]}). → (status, detail)."""
     probs, warns = [], []
     schemes = {}
-    for ln in links:
-        ok, scheme, why = validate_link(ln, brand)
+    for i, ln in enumerate(links):
+        pl = plan_lines[i] if i < len(plan_lines) else {}
+        prefix, custom = (name_rules or {}).get(pl.get("device"), (brand, ()))
+        # Never relax the default check without an exact name from the preview.
+        if not pl.get("name"):
+            prefix = brand
+        elif pl.get("kind") in custom:
+            prefix = None
+        ok, scheme, why = validate_link(ln, prefix)
         schemes[scheme or "?"] = schemes.get(scheme or "?", 0) + 1
         if not ok:
             probs.append("%s %s" % (scheme or "line", why))
@@ -954,7 +975,7 @@ def key_checks(ctx):
                     body = base64.b64encode("\n".join(links).encode("utf-8")).decode("ascii")
                     back = base64.b64decode(body).decode("utf-8").split("\n") if links else []
                     status, detail = check_sub_body(back, plan.get("lines") or [], sdevs, dk,
-                                                    bool(plan.get("recipe")))
+                                                    bool(plan.get("recipe")), name_rules=sub_name_rules(st, u, sdevs))
                     title = (doc or {}).get("title") or "%s · %s" % (BRAND, u.get("name") or "")
                     if not str(title).strip():
                         status, detail = FAIL, detail + "; no profile title"

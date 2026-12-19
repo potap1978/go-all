@@ -390,11 +390,33 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8 и 3.4.9)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10 и 3.4.11)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.4.11 — установка нод и проверка сервера**
+
+- При сбое Docker мастер показывает, на каком этапе остановилась установка goAmnezia Pro. Кнопка «Скопировать для поддержки» копирует код, номер попытки и пояснение без паролей и содержимого журнала. После завершённого отката можно заново проверить SSH по прежнему адресу и порту.
+- На канале `dev` К3 берёт goAmnezia Pro из `dev`. Установщик даёт Docker время на запуск и различает ошибки пакетов, службы, API и сети. Для goInstaller и goVLESS остаётся `test`. Явный выбор `--ref` действует на все компоненты.
+- При запуске проверки сервера видно, почему кнопка временно недоступна. Панель показывает ход проверки, обновляет результаты и поясняет, какие замеры не удалось получить.
+
+*In English.* **3.4.11 — node installation and server checks**
+
+- When Docker fails, the wizard shows where goAmnezia Pro setup stopped. Copy for support includes the error code, attempt ID and explanation without passwords or log contents. After rollback, you can check SSH again using the same address and port.
+- On the `dev` channel, K3 fetches goAmnezia Pro from `dev`. The installer waits for Docker to start and distinguishes package, service, API and network failures. goInstaller and goVLESS still use `test`. An explicit `--ref` applies to all components.
+- The panel explains why the server check button is temporarily unavailable. It shows progress, refreshes results and identifies missing measurements.
+
+**3.4.10 — мониторинг сети и схема подключений**
+
+- К3 сверяет незакрытые события с данными мониторинга. Если после перезагрузки связь есть, старое событие больше не окрашивает весь день в красный. Подтверждённые перерывы по-прежнему видны в истории.
+- В «Протоколах» отдельно показаны вход для устройств, выходная управляемая нода (ВУН) и выход по ключу. Схема показывает настроенные подключения. Если одна нода даёт выходы по IPv4 и IPv6, она учитывается один раз.
+
+*In English.* **3.4.10 — Network monitoring and the connection diagram**
+
+- K3 checks open outage events against monitoring data. If the server is online after a reboot, an old event no longer marks the entire day as offline. Confirmed outages remain in the history.
+- The Protocols diagram separates device access, managed exit nodes and key-based exits. It shows configured connections and counts each exit node once, even when it provides both IPv4 and IPv6 exits.
 
 **3.4.9 — вход в настройки Telegram и ИИ**
 
@@ -3633,13 +3655,38 @@ When the choice arrives:
 
 ### Как откатить
 
-**Откат с 3.4.7 на 3.4.6** — сохраните копию настроек. В смешанных группах вернётся прежний алгоритм выбора по TCP.
+Явная переменная `KASKAD_BRANCH` при установке заменяет прежний выбор.
+Без неё сохраняется запись в настройках. Если записи нет, установщик 3.4 сверяет версии с GitHub.
+При совпадении с `main` выбирается `main`, даже если та же версия есть в `test`. Если файл новее `main`
+и совпадает с `test`, выбирается `test`. Если он новее обеих веток, выбирается `dev`.
+Без ответа GitHub установщик оставляет выбор открытым. Меню 11 на сервере без записи проверяет `main`,
+затем при более старой версии — `test` и по тому же правилу `dev`.
+
+При установке ноды выхода параметр `--ref` задаёт ветку для всех компонентов. Без него на канале `main`
+все компоненты берутся из `main`. На канале `dev` К3 берёт goAmnezia Pro из `dev`, а goInstaller и goVLESS
+из `test`. На остальных каналах и без записи о канале все компоненты берутся из `test`.
 
 ```bash
 curl -fsSL --proto-redir =https \
   https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.6.sh &&
   echo '50488492239a5e23822b60af1be7dfe59837c777dfe13879f9285c3c9a4fcca6  installer-3.4.6.sh' | sha256sum -c - &&
   bash installer-3.4.6.sh
+```
+
+**Откат с 3.4.11 на 3.4.10** — сохраните копию настроек. В 3.4.10 вернутся прежние сообщения об установке нод и проверке сервера. Откат К3 не меняет уже установленное ПО на нодах.
+
+```bash
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/f264643e94a26c40d772143a5632f0db0bbcdb8f/install.sh -o installer-3.4.10.sh &&
+  echo 'bca56c734cff5516e1ca39bd72ab63c712f497a4c01ad46a0700c3a67491dac7  installer-3.4.10.sh' | sha256sum -c - &&
+  bash installer-3.4.10.sh
+```
+
+**Откат с 3.4.10 на 3.4.9** — сохраните копию настроек. В 3.4.9 вернётся прежняя схема протоколов, а мониторинг может завысить время без сети после перезапуска.
+
+```bash
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/4dbe2d5a39932a997ffba286b905c002def991c1/install.sh -o installer-3.4.9.sh &&
+  echo 'ed2d190fc66ab3f814bf9dd5531aff2ea00504766f745a1790a9a580b44a337a  installer-3.4.9.sh' | sha256sum -c - &&
+  bash installer-3.4.9.sh
 ```
 
 **Откат с 3.4.9 на 3.4.8** — сохраните копию настроек. В версии 3.4.8 при ошибке авторизации ИИ панель может снова попросить войти.
@@ -4034,6 +4081,22 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
    поменяли в старой версии, — «своё»: метка шаблона или группы снимается, в журнале — запись. Выдачи старой
    версии не записаны: какие файлы на каком адресе — по последней записи 3.3.7.16, возможна лишняя пометка «выдайте
    заново».
+
+*In English.* **Rolling back from 3.4.11 to 3.4.10** — back up your settings. Version 3.4.10 restores the previous node installation and server check messages. Rolling back K3 leaves existing node software in place.
+
+```bash
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/f264643e94a26c40d772143a5632f0db0bbcdb8f/install.sh -o installer-3.4.10.sh &&
+  echo 'bca56c734cff5516e1ca39bd72ab63c712f497a4c01ad46a0700c3a67491dac7  installer-3.4.10.sh' | sha256sum -c - &&
+  bash installer-3.4.10.sh
+```
+
+*In English.* **Rolling back from 3.4.10 to 3.4.9** — back up your settings first. Version 3.4.9 restores the previous diagram and can overstate downtime after a restart.
+
+```bash
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/4dbe2d5a39932a997ffba286b905c002def991c1/install.sh -o installer-3.4.9.sh &&
+  echo 'ed2d190fc66ab3f814bf9dd5531aff2ea00504766f745a1790a9a580b44a337a  installer-3.4.9.sh' | sha256sum -c - &&
+  bash installer-3.4.9.sh
+```
 
 *In English.* **Rolling back from 3.4.9 to 3.4.8** — back up your settings first. In 3.4.8 an AI authentication error can bring up the panel login form again.
 

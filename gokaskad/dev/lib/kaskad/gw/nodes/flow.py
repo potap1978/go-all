@@ -91,12 +91,29 @@ def new_iid():
 REC_PLACES = ("panel", "cli")
 
 
+_DOCKER_CAUSES = ("podman", "package", "lock", "space", "dns", "service", "api", "network", "overlap", "firewall")
+
+
+def docker_code(code, detail):
+    """Keep the installer contract code. Only our known substeps can become support codes."""
+    if code != "E_INSTALL_FAILED" or not isinstance(detail, dict) or detail.get("product") != "goamnezia":
+        return None
+    step = detail.get("step")
+    if not isinstance(step, str) or step.partition(":")[0] != "docker":
+        return None
+    cause = step.partition(":")[2]
+    return "E_DOCKER_" + cause.upper() if cause in _DOCKER_CAUSES else "E_DOCKER"
+
+
 def text(code, detail=None, message=None, rec=None):
     """The words of a code for a person, in the language of the moment (раздел 7.2 п. 8): our own text by ``code``;
     the node's ``message`` — only a cleaned detail after it; a step of the product for E_INSTALL_FAILED (К0 п. 11).
     ``rec`` — the refusal is by Kaskad's own record of the address (_same_host: NodeError.record; never a key of the
     detail — a node's answer may carry any) and where it is said: "panel" (the window offers «Удалить ноду»), "cli"
     (the command); True — the words name neither (the wizard)."""
+    diagnostic = docker_code(code, detail)
+    if diagnostic:
+        return tr("gw_nodes.code." + diagnostic)
     d = dict((k, result.clean(v, 80) if isinstance(v, str) else v) for k, v in (detail or {}).items()
              if not isinstance(v, (dict, list)))
     if isinstance(d.get("product"), str):
@@ -785,9 +802,16 @@ def fetch_result(sess, task):
         raise _agent_fail(doc)
     res = doc.get("result")
     try:
-        return result.parse(res)
+        parsed = result.parse(res)
     except result.ResultError as e:
         raise NodeError(e.code)
+    # A legacy product can only say "docker". Never replace a specific product
+    # step, or take any journal text from the agent into the task.
+    reason = doc.get("docker_failure")
+    if (reason in _DOCKER_CAUSES and parsed["detail"].get("step") == "docker"
+            and docker_code(parsed["code"], parsed["detail"]) and parsed["status"] == "failed"):
+        return dict(parsed, detail=dict(parsed["detail"], step="docker:" + reason))
+    return parsed
 
 
 def _verify_result(res, task):
@@ -975,8 +999,10 @@ def _drive(sess, iid, stop=None):
                                     if isinstance(p.get("detail"), dict) and p["detail"].get("step")), None)
                     if res["code"] == "E_INSTALL_FAILED" and step_of and "step" not in d:
                         d["step"] = step_of
-                    msg = result.clean(res["message"], 200)
-                    log("refused" if res["status"] == "refused" else "failed", iid=iid, node=nid, code=res["code"])
+                    diagnostic = docker_code(res["code"], d)
+                    msg = "" if diagnostic else result.clean(res["message"], 200)
+                    log("refused" if res["status"] == "refused" else "failed", iid=iid, node=nid,
+                        code=res["code"], diagnostic=diagnostic)
                     _step(iid, "cleanup", code=res["code"], detail=d, message=msg,
                           started=res["status"] == "failed" and not res["rolled_back"])
                     continue
@@ -1288,12 +1314,13 @@ def default_ref():
     return "main"
 
 
-def wanted_products(opts, info, iid, families):
+def wanted_products(opts, info, iid, families, refs=None):
     """The objects of К3.4 of the person's choice (``opts`` — the parsed options of ``add``)."""
+    refs = refs or _package_refs(opts)
     out = []
     taken = set()
     for pid in opts["products"]:
-        common = {"id": pid, "ref": opts.get("ref") or default_ref(), "version": "0.0",
+        common = {"id": pid, "ref": refs[pid], "version": "0.0",
                   "terms": {"accepted": False, "at": 0}}
         if pid == "goamnezia":
             mode = opts.get("ga_mode") or "lite"
@@ -1335,7 +1362,7 @@ def add(opts, ui, runner=None, net=None, follow=True):
     if not host_ok(host) or not 0 < port < 65536:
         raise KaskadError(tr("gw_nodes.err.bad_host"), code=USAGE)
     check_choice(opts)                               # Н-39: what the person typed — before any ssh and the password
-    opts["ref"] = opts.get("ref") or default_ref()   # one branch for goInstaller and every product of this node
+    refs = _package_refs(opts)
     if opts.get("auth") != "key" and not sshc.askpass_ok():
         raise NodeError("E_ASKPASS")                 # the password could not reach ssh: said before it is asked
     new_only = opts.get("new_only") is True
@@ -1413,7 +1440,7 @@ def add(opts, ui, runner=None, net=None, follow=True):
         # [q18] Keep node.addr6 for dual-stack VPS (future IPv6 exits), but omit addr6 from the install key & DNS AAAA
         # check whenever IPv6 is absent or not selected in families (IPv4-only onboarding never requires AAAA).
         key_addr6 = addr6 if (6 in fams and addr6) else None
-        prods = wanted_products(opts, info, iid, fams)
+        prods = wanted_products(opts, info, iid, fams, refs)
         store.update_node(nid, addr4=addr4, addr6=addr6)
         shield = {"scan": opts.get("shield", {}).get("scan", True), "vk": opts.get("shield", {}).get("vk", True),
                   "allow": []}
@@ -1447,9 +1474,11 @@ def add(opts, ui, runner=None, net=None, follow=True):
             if dns_res.get("aaaa_foreign"):
                 ui.say(tr("gw_nodes.ui.dns_aaaa_foreign", domain=dom))
         # Ш2: the package — the GitHub key checked for every repository first (with 401/403 candidate fallback)
-        refs = dict((n, opts["ref"]) for n in ["goinstaller"] + opts["products"])
-        ui.say(tr("gw_nodes.ui.pkg", ref=opts["ref"]))
-        log("pkg", node=nid, iid=iid, ref=opts["ref"])
+        base_ref = refs["goinstaller"]
+        ga_ref = refs.get("goamnezia", base_ref)
+        ui.say(tr("gw_nodes.ui.pkg_mixed", ref=base_ref, ga=ga_ref) if ga_ref != base_ref
+               else tr("gw_nodes.ui.pkg", ref=base_ref))
+        log("pkg", node=nid, iid=iid, ref=base_ref, goamnezia_ref=ga_ref if ga_ref != base_ref else None)
         cands = _gh_candidates()
         if not cands:
             raise NodeError("E_GH_KEY", {})
@@ -1466,7 +1495,7 @@ def add(opts, ui, runner=None, net=None, follow=True):
                         pass
                 if idx > 0 or (gh_key is _ORIG_GH_KEY and ghkey.valid(tok) and ghkey._bad_fps()):
                     try:
-                        ghkey.remember(tok, {"ok": True, "ref": opts["ref"]})
+                        ghkey.remember(tok, {"ok": True, "ref": base_ref})
                     except OSError:
                         pass
                 break

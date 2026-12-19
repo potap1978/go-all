@@ -82,6 +82,7 @@ class LoginTest(BenchApiCase):
         for method, path in (("GET", "/api/host/bench/schedule"), ("POST", "/api/host/bench/schedule/preview"),
                              ("PUT", "/api/host/bench/schedule"), ("GET", "/api/host/bench"),
                              ("GET", "/api/host/bench/0123456789"), ("GET", "/api/host/bench/compare?a=1&b=2"),
+                             ("GET", "/api/host/bench/0123456789?progress=1"),
                              ("GET", "/api/host/bench/export?format=csv"), ("POST", "/api/host/bench")):
             r = self.call(method, path, {"schedule": []} if method != "GET" else None, tunnel=False)
             self.assertEqual(r.status, 401, (method, path, r))
@@ -502,6 +503,41 @@ class HistoryCase(BenchApiCase):
 
 
 class HistoryTest(HistoryCase):
+    def test_progress_is_scoped_and_completion_requires_a_matching_record(self):
+        rid = "0000000001"
+        base = "/api/host/bench/" + rid
+        url = base + "?progress=1"
+        pending = dict(ok=True, id=rid, state="pending", progress=None)
+        self.err(404, "GET", base)
+        self.err(404, "GET", "/api/host/bench/wrong?progress=1")
+        self.err(400, "GET", base + "?progress=0")
+        self.assertEqual(self.ok("GET", url), pending)
+        work = run.work_dir(rid)
+        os.makedirs(work, exist_ok=True)
+
+        def stage(**overrides):
+            record = dict(id=rid, k=3, m=10, i=2, n=9, step="private", ts=self.now)
+            record.update(overrides)
+            with open(os.path.join(work, "progress.json"), "w", encoding="utf-8") as f:
+                json.dump(record, f)
+            return self.ok("GET", url)
+
+        with mock.patch.object(run, "active", side_effect=AssertionError("no systemd polling")):
+            self.assertEqual(stage(id="ffffffffaa"), pending)
+            self.assertEqual(stage(k=True), pending)
+            self.assertEqual(stage(k=11), pending)
+            self.assertEqual(stage(n=-1), dict(pending, progress=dict(k=3, m=10, i=0, n=0)))
+            self.assertEqual(stage(), dict(pending, progress=dict(k=3, m=10, i=2, n=9)))
+            self.assertEqual(stage(step="disk"), dict(pending, progress=dict(k=3, m=10, i=2, n=9, step="disk")))
+            self.err(404, "GET", base)
+            self.assertEqual(self.check(60, mode="full", status="partial", why="no_target",
+                                        vals={"net_down": {"v": 500, "mode": "full"},
+                                              "net_up": {"v": None, "mode": "full", "why": "no_target"}}), rid)
+            detail = self.ok("GET", base)
+            self.assertEqual(self.ok("GET", url), dict(ok=True, state="done", id=rid, status="partial",
+                             mode="full", why_text=detail["why_text"], measured=1, total=2,
+                             missing=[dict(test="net_up", why="no_target")]))
+
     def test_list_detail_compare(self):
         a = self.check(3600)
         b = self.check(1800, by="schedule", mode="full")

@@ -819,7 +819,7 @@ const SCENARIOS = {
     await open("", "settings?tab=notify");          // UI-5: «Уведомления» — своя часть «Настроек»
     const card = `document.querySelector('[data-find="settings.notify"]')`;
     const sw = (txt) => `[...${card}.querySelectorAll('button[role=switch]')].find((b) => (b.closest('li') || b).textContent.startsWith(${JSON.stringify(txt)}))`;
-    await step(`!!${card} && !!${sw("Выход упал")} && !!${sw("Склеивать сообщения о выходе")}`, 8000, "карточка с видами сервера");
+    await step(`!!${card} && !!${sw("Выход упал")} && !!${sw("Объединять переезды устройств")}`, 8000, "карточка с видами сервера");
     if (await js(`[...${card}.querySelectorAll('button[role=switch]')].some((b) => (b.closest('li') || b).textContent.includes('Связь с сервером вернулась'))`)) throw new Error("вид node_online, которого нет у сервера");
     await js(`${sw("Квота выхода")}.click(); true`);
     await step(`W.text(${card}).includes('Изменений: 1')`, 3000);

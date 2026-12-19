@@ -158,7 +158,7 @@ class PlainByteForByteTest(unittest.TestCase):
         self.assertEqual((n, legs >= 1), (legs, True))
         new["nft"], n = strip_xray_fence(new["nft"])      # 3.3.7.26 REV-26 U-1: the fence of xray's user (gw_out three
         self.assertEqual((n, strip_xray_fence(old["nft"])[1]), (5 * len(new["nft"]), 0))   # rules, gw_out6 two)
-        new["nft"] = norm_ru_plain(new["nft"])
+        new["nft"] = norm_ru_plain(new["nft"], singleton_leg=True)
         for k in sorted(set(new) | set(old)):
             self.assertEqual(new.get(k), old.get(k), k)
 

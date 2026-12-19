@@ -338,7 +338,7 @@ console.log(JSON.stringify(o));
         self.assertIn("'kb2-pl__al ux-pc__hint' + (o.hint.rec ? ' ux-pc__hint--rec' : '')", read("ux.js"))
         self.assertIn(".ux-pc__hint--rec { color: var(--accent-text); }", read("ux.css"))
         # М-6: «порт · устройства» VLESS — в самой строке (колонки «Устройства» и «Порт»), детали во весь экран нет
-        self.assertIn("cells: row ? { dev: ibDevNode(r), roles: ibRoles(r.kind), meta: ibMeta(r) } : null", card)
+        self.assertIn("cells: row ? { dev: ibDevNode(r), meta: ibMeta(r) } : null", card)
         self.assertNotIn("function ibDetail", js)
         css = read("components.css")
         self.assertIn(".gx-impact__det[open] > .gx-impact__sum > .gi { transform: rotate(180deg); }", css)

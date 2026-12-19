@@ -1063,6 +1063,43 @@ def act_install_status(a, _stdin):
     ok(state=st, progress=prog if isinstance(prog, dict) else None)
 
 
+# Older goAmnezia installers report only step=docker. Their stderr is in the
+# systemd journal of this installation. Return only a fixed category, never
+# journal lines (the same unit can handle keys and user credentials).
+_DOCKER_MARKERS = (
+    ("podman", ("обнаружен podman", "podman detected instead of docker")),
+    ("package", ("не удалось установить docker", "failed to install docker (apt-get")),
+    ("service", ("служба docker не запущена", "the docker service is not running")),
+    ("network", ("не удалось создать сеть docker", "failed to create the docker network")),
+)
+
+
+def _docker_failure(iid, res):
+    detail = res.get("detail")
+    if not (res.get("status") == "failed" and res.get("code") == "E_INSTALL_FAILED"
+            and isinstance(detail, dict) and detail.get("product") == "goamnezia" and detail.get("step") == "docker"
+            and res.get("iid") == iid and R_IID.fullmatch(iid)):
+        return None
+    rc, out, _ = run(["/usr/bin/journalctl", "--no-pager", "-q", "-b", "-n", "32", "-o", "cat",
+                      "_SYSTEMD_UNIT=" + unit(iid) + ".service",
+                      "--grep=([Dd]ocker|[Pp]odman|Could not get lock|No space left on device|Temporary failure resolving)"],
+                     stdin=b"", timeout=4)
+    if rc:
+        return None
+    lines = out[-16384:].lower().splitlines()
+    for line in reversed(lines):
+        for reason, markers in _DOCKER_MARKERS:
+            if not any(marker in line for marker in markers):
+                continue
+            if reason == "package":
+                for cause, marker in (("space", "no space left on device"), ("lock", "could not get lock /var/lib/"),
+                                      ("dns", "temporary failure resolving")):
+                    if any(marker in entry for entry in lines):
+                        return cause
+            return reason
+    return None
+
+
 def act_install_result(a, _stdin):
     iid = a[0]
     st = _state(iid)
@@ -1077,6 +1114,9 @@ def act_install_result(a, _stdin):
         res = None
     if not isinstance(res, dict):
         fail("E_INTERNAL", "the result is unreadable")
+    reason = _docker_failure(iid, res)
+    if reason:
+        ok(result=res, docker_failure=reason)
     ok(result=res)
 
 

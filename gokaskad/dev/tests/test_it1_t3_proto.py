@@ -1,9 +1,8 @@
 """Круг 1 Т3 — «Протоколы» по варианту Б r3 (Д2, Claude Design export-2026-10-28-it1-d2r3; кадры Пр1, Пр2, Т2, О1–О4,
 Т3; слова владельца — k3/stand/logs/VIDEO-FEEDBACK-2026-10-27.md №11–№15).
 
-* №11 — схема «Устройства → Сервер → Выходы» над списком: входы — установленные протоколы (gw/inbounds), ключи выходов —
-  lib/kaskad/gw/exits.py (KINDS awg: AmneziaWG и WireGuard; xray: PROTO_TITLES); «и входом, и выходом» — is-both, «только
-  для выходов» — тонкий пунктир is-only (и в легенде); колонка «Для чего».
+* №11 — схема показывает установленные входы и настроенные выходы по данным gw/exits. ВУН определяется по
+  принадлежности выхода ноде, ключи и прокси без ноды считаются отдельно.
 * №12 — раскрытая строка: описание и строка кнопок; точки устройств (зелёная — на связи) и «N из M на связи».
 * №15 — все действия кнопками, «⋯» нет; «Удалить протокол» — с подтверждением на месте. Ничего не потеряно: Включить /
   Выключить, Сменить порт, Перезапустить, Применить настройки, свои действия (VLESS, Hysteria2), Журнал, Подпись…,
@@ -14,7 +13,6 @@
 
 ux.js и куски app.js — в node (учебный DOM tests/test_333d_ux.prelude, tests/jsparts.py); вёрстка — детектор
 tools/k3_layout_check.mjs, удержание подтверждения — tools/k3_hold_check.mjs (tests/test_335_hold.py)."""
-import json
 import re
 import shutil
 import unittest
@@ -133,7 +131,7 @@ console.log(JSON.stringify([ports(shared, "ru"), ports(shared, "en"), ports(["10
         out = self.run_row(r"""
 const cell = (cls, text) => { const n = document.createElement("span"); n.className = cls; n.textContent = text; return n; };
 const c = X.protocolCard(Object.assign({}, base, { kind: "l2tp", title: "L2TP/IPsec", engine: "", ports: ["1701/udp", "500/udp", "4500/udp"] }),
-  opts({ cells: { dev: cell("kb2-dv", "1 из 3 на связи"), roles: cell("kb2-rl", "устройства"), meta: cell("kb2-pl__meta", "Порт: 1701, 500, 4500/udp") } }));
+  opts({ cells: { dev: cell("kb2-dv", "1 из 3 на связи"), meta: cell("kb2-pl__meta", "Порт: 1701, 500, 4500/udp") } }));
 const head = byCls(c, "kb2-pl__r")[0], body = byCls(c, "kb2-pl__b")[0];
 const r = { tag: head.tagName, cls: c.className, kids: head.children.map((n) => n.className.split(" ")[0]), port: byCls(c, "kb2-port")[0].getAttribute("title"),
   st: byCls(c, "kb2-st")[0].className, exp0: head.getAttribute("aria-expanded"), hid0: body.hidden, ctl: head.getAttribute("aria-controls") === body.getAttribute("id") };
@@ -152,12 +150,12 @@ console.log(JSON.stringify(r));
 """)
         self.assertEqual(out["tag"], "BUTTON")                                # строка — настоящая кнопка (Enter, пробел)
         self.assertIn("ux-pc--row", out["cls"])
-        self.assertEqual(out["kids"], ["kb2-pl__ic", "kb2-pl__n", "kb2-dv", "kb2-port", "kb2-rl", "kb2-pl__chev"])
+        self.assertEqual(out["kids"], ["kb2-pl__ic", "kb2-pl__n", "kb2-dv", "kb2-port", "kb2-pl__chev"])
         self.assertEqual(out["port"], "3 порта: 1701/udp — L2TP, 500/udp и 4500/udp — IPsec")
         self.assertEqual(out["st"], "kb2-st kb2-st--ok")
         self.assertEqual((out["exp0"], out["hid0"], out["ctl"]), ("false", True, True))
         self.assertEqual((out["exp1"], out["hid1"], out["open"]), ("true", False, True))
-        self.assertEqual(out["body"], ["ux-pc__desc", "kb2-pl__meta", "ux-pc__acts"])   # описание · порт и «для чего» · кнопки
+        self.assertEqual(out["body"], ["ux-pc__desc", "kb2-pl__meta", "ux-pc__acts"])   # описание · порт · кнопки
         self.assertEqual(out["desc"], "Быстрый туннель.")
         self.assertEqual(out["alert"], ["Служба не запустилась", False])
         self.assertTrue(out["alertOpen"])
@@ -282,50 +280,85 @@ console.log(JSON.stringify({
             self.assertNotIn("{why}", words["ib.keptBusy"], lang)          # причина — только в строке варианта
             self.assertNotRegex(words["ib.keptBusy"], r"занят|taken", lang)
 
+    def test_delayed_settings_do_not_shift_buttons_during_confirm_or_press(self):
+        out = self.run_app(["psRowPaint"], r"""
+R.inbounds = { loaded: true, data: [{kind:"wg"}] };
+const sizes = [];
+psRowPaint("wg");
+sizes.push(painted.length);
+asking = false;
+pressed = true;
+pending();
+sizes.push(painted.length);
+pressed = false;
+PS_LAST.wg = {mtu:1420};
+pending();
+sizes.push(painted.length);
+asking = true;
+psRowPaint("wg");
+node.isConnected = false;
+pending();
+console.log(JSON.stringify({sizes, painted}));
+""", pre=r"""
+let asking = true, pressed = false, pending;
+const painted = [], HOLD_MS = 400, PS_LAST = {wg:{mtu:1280}};
+const setTimeout = fn => { pending = fn; }, clearTimeout = () => {};
+const list = {querySelector: q => q === ".ux-confirm" && asking};
+const node = {isConnected:true, closest: () => list, replaceWith: cfg => painted.push(cfg)};
+const pressHolds = n => n === list && pressed, $$ = () => [node], cssEsc = k => k;
+const psCfgNode = r => PS_LAST[r.kind].mtu, psLastNode = () => null;
+""")
+        self.assertEqual(out, {"sizes": [0, 0, 1], "painted": [1420]})
+
     def test_flow_scheme(self):
-        """№11: схема — входы (установленные, акцентом — те, что бывают и выходом), ключи выходов (пунктиром — только для
-        выходов), легенда тем же пунктиром."""
-        out = self.run_app(["EXIT_KEYS", "IB_EXIT_OF", "IB_BOTH", "ibFlow"], r"""
-const chips = (n) => byCls(n, "kb2-chip").map((c) => c.textContent + (c.className.indexOf("is-both") >= 0 ? "+" : c.className.indexOf("is-only") >= 0 ? "~" : ""));
-const inst = [{ kind: "wg", title: "WireGuard" }, { kind: "awg2", title: "AmneziaWG 2.0", shown: "AmneziaWG 2.0" }, { kind: "socks5", title: "SOCKS5" }, { kind: "vless", title: "VLESS", shown: "VLESS" }];
+        """Одинаковые протоколы могут быть входом, выходом ВУН и выходом по ключу одновременно."""
+        out = self.run_app(["EXIT_PROTO", "isXrayExit", "exitOwn", "ibExitSummary", "ibFlow"], r"""
+const inst = [{ kind: "tt", title: "TrustTunnel" }, { kind: "vless", title: "VLESS · TLS" }];
+const rows = [
+  { id: "e-0000000001", kind: "awg", version: "2.0", node: {id: "n1"} },
+  { id: "e-0000000002", kind: "awg", version: "2.0", node: {id: "n1"} },
+  { id: "e-0000000003", kind: "xray", proto: "vless", node: {id: "n2"} },
+  { id: "e-0000000004", kind: "xray", proto: "vless", source: {sub: "s"} },
+  { id: "e-0000000005", kind: "xray", proto: "vless", enabled: false },
+  { id: "e-0000000006", kind: "xray", proto: "trusttunnel", role: "ru" },
+  { id: "e-0000000007", kind: "xray", proto: "socks5", udp: true },
+  { id: "e-0000000008", kind: "xray", proto: "http" },
+  { id: "e-0000000009", kind: "awg", wg: true },
+  { id: "e-0000000009-2", kind: "awg", wg: true, problem: "duplicate" },
+  { id: "e-000000000a", kind: "bad", problem: "invalid" },
+];
+R.exits = { data: { rows } };
 const f = ibFlow(inst, el("span", { class: "tools" }));
-const r = { chips: chips(f), lanes: byCls(f, "kb2-lane__t").map((n) => n.textContent), nodes: byCls(f, "kb2-node").map((n) => n.textContent), tools: byCls(f, "tools").length,
-  lg: byCls(f, "kb2-lg")[0].children.map((s) => [s.children[0].className || "", s.textContent]), sub: byCls(f, "kb2-h__s").length };
-PH = true;
-const p = ibFlow([], null);
-r.phone = { lg: byCls(p, "kb2-lg")[0].textContent, sub: byCls(p, "kb2-h__s").length, none: byCls(p, "kb2-lane__no").map((n) => n.textContent) };
+const texts = (n, cls) => byCls(n, cls).map(x => x.textContent);
+const r = { lanes: texts(f, "kb2-lane__t"), chips: byCls(f, "kb2-lane").map(l=>texts(l,"kb2-chip")),
+  detail: texts(f,"kb2-lane__detail"), tools: byCls(f,"tools").length, nodes: texts(f,"kb2-node") };
+R.exits.data.rows = [];
+r.empty = texts(ibFlow([], null), "kb2-lane__detail");
+R.exits.data.error = "unavailable";
+r.poolError = texts(ibFlow(inst, null), "kb2-lane__detail");
+R.exits = {data:null};
+r.loading = texts(ibFlow(inst, null), "kb2-lane__detail");
+R.exits = {data:{rows},error:new Error("failed")};
+r.error = texts(ibFlow(inst, null), "kb2-lane__detail");
 console.log(JSON.stringify(r));
 """, pre=EL_JS + r"""
-const txt = (s) => document.createTextNode(s), icon = () => el("i"), hostName = () => "vpn.example.com";
-let PH = false; const isPhone = () => PH;
+const icon = () => el("i"), hostName = () => "vpn.example.com";
+const blk = (read, build, opts) => el("div",{class:opts.cls},build(read()));
 """)
-        self.assertEqual(out["chips"], ["WireGuard+", "AmneziaWG 2.0+", "SOCKS5+", "VLESS+",
-                                        "AmneziaWG+", "WireGuard+", "VLESS+", "Hysteria2+", "Shadowsocks~", "Trojan~", "VMess~",
-                                        "TrustTunnel~", "SOCKS5+", "HTTP~"])
-        self.assertEqual(out["lanes"], ['ib.flowIn{"n":"4"}', "ib.flowEx#10"])
-        self.assertEqual(out["nodes"], ["ib.flowDevsib.flowDevsS", "ib.flowSrvvpn.example.com", "ib.flowExitsib.flowExitsS"])
-        self.assertEqual(out["tools"], 1)                                     # кнопки движка AmneziaWG без его строки
-        self.assertEqual(out["lg"], [["", "ib.lgBoth"], ["is-only", "ib.lgOnly"]])
-        self.assertEqual(out["sub"], 1)
-        self.assertEqual(out["phone"], {"lg": "ib.lgBothSib.lgOnlyS", "sub": 0, "none": ["ib.flowInNone"]})
+        self.assertEqual(out["lanes"], ["ib.flowIn", "ib.flowNode", "ib.flowKey"])
+        self.assertEqual(out["chips"], [["TrustTunnel", "VLESS"], ["AmneziaWG 2.0 × 2", "VLESS"],
+                                        ["VLESS × 2", "TrustTunnel", "SOCKS5", "HTTP", "WireGuard"]])
+        self.assertEqual(out["detail"], ['ib.flowInstalled#2', "ib.flowNodes#2 · nd.nExits#3", "nd.nExits#6",
+                                         'ib.flowSkipped{"n":"2"}'])
+        self.assertEqual(out["nodes"], ["ib.flowDevsib.flowDevsS", "ib.flowSrvvpn.example.com", "ib.flowInternetib.flowRoute"])
+        self.assertEqual(out["tools"], 1)
+        self.assertEqual(out["empty"], ["ib.flowInNone", "ib.flowNodeNone", "ib.flowKeyNone"])
+        self.assertEqual(out["loading"], ['ib.flowInstalled#2', "c.loading"])
+        self.assertEqual(out["error"], ['ib.flowInstalled#2', "ib.flowError"])
+        self.assertEqual(out["poolError"], out["error"])
 
-
-class ExitKeysTest(unittest.TestCase):
-    """Ключи выходов на схеме — те, что понимает разбор ключей выходов (gw/exits.py), а входы с меткой «выходы» — из
-    канона протоколов панели."""
-
-    def test_exit_keys_match_the_parser(self):
-        keys = json.loads(jsparts.const(APP, "EXIT_KEYS").split("=", 1)[1].strip().rstrip(";"))
-        self.assertEqual(exits.KINDS, ("awg", "xray"))
-        self.assertEqual(set(keys), {"AmneziaWG", "WireGuard"} | set(exits.PROTO_TITLES.values()))
-        self.assertEqual(len(keys), len(set(keys)))
-        with open(exits.__file__, encoding="utf-8") as source:
-            self.assertIn('return "WireGuard" if wg else', source.read())  # простой WG — выход awg
-        both = dict(re.findall(r'(\w+): "([A-Za-z0-9]+)"', jsparts.const(APP, "IB_EXIT_OF")))
-        canon = json.loads(jsparts.const(APP, "PROTO_CANON").split("=", 1)[1].strip().rstrip(";"))
-        self.assertTrue(set(both) <= set(canon), both)
-        self.assertTrue(set(both.values()) <= set(keys))
-        self.assertEqual(set(both), {"wg", "awg1", "awg2", "awg3", "vless", "hy2", "socks5"})
+    def test_exit_labels_match_parser(self):
+        self.assertEqual(self.run_app(["EXIT_PROTO"], "console.log(JSON.stringify(EXIT_PROTO));"), exits.PROTO_TITLES)
 
 
 class PageTest(unittest.TestCase):
@@ -341,7 +374,7 @@ class PageTest(unittest.TestCase):
         self.assertIn("inst.map((r) => ibUxCard(r, true, true))", lst)
         self.assertNotIn('el("span"),', lst)                                  # шапка без пустых ячеек (PHANTOM ui_audit)
         card = jsparts.function(APP, "ibUxCard")
-        self.assertIn("row: !!row, cells: row ? { dev: ibDevNode(r), roles: ibRoles(r.kind), meta: ibMeta(r) } : null,", card)
+        self.assertIn("row: !!row, cells: row ? { dev: ibDevNode(r), meta: ibMeta(r) } : null,", card)
         self.assertIn('delText: row && Number(r.devices) > 0 ? t("ib.uninstallWarn", { n: fmtInt(r.devices) }) : "",', card)
         self.assertIn("if (row) menu.push(ren);", card)                       # «Подпись…» — после «Журнала»
         self.assertIn("if (isAwgKind(r.kind)) extraMore.push(awgEngine());", card)               # движок AmneziaWG — в строке AWG
@@ -355,7 +388,9 @@ class PageTest(unittest.TestCase):
         for gone in ("function ibMlist", "function ibDetail", "function ibFocusAddr", "function vlPhone", "const vlHeroLine"):
             self.assertNotIn(gone, APP)
         row = jsparts.function(APP, "ibRow")
-        self.assertIn('IB_EXIT_OF[r.kind] ? el("span", { class: "kb2-role kb2-role--x"', row)
+        self.assertNotIn("kb2-role", row)
+        self.assertNotIn("ib.colFor", lst)
+        self.assertIn('"exits"', APP.split("PAGES.inbounds = {", 1)[1].split("]", 1)[0])
         self.assertIn('U.btn(phone ? "" : t("ib.install")', row)
 
     def test_install_dialog(self):
@@ -370,38 +405,37 @@ class PageTest(unittest.TestCase):
         self.assertIn('ownIn.setAttribute("aria-invalid"', inst)
 
     def test_texts_ru_en(self):
-        # REV-it1-b (вершина): выходы бывают и российские («Дом») — подпись схемы без «зарубежные» / «abroad»
-        for lang, bad in (("ru", r"зарубеж"), ("en", r"abroad|foreign")):
-            sub = dict(re.findall(r'"(ib\.\w+)": "([^"]+)"', read("i18n-%s.js" % lang)))["ib.flowExitsS"]
-            self.assertNotRegex(sub, bad, lang)
-            self.assertRegex(sub, r"интернет|internet", lang)
-        keys = ("ib.flowTitle", "ib.flowSub", "ib.flowDevs", "ib.flowDevsS", "ib.flowSrv", "ib.flowExits", "ib.flowExitsS", "ib.flowIn",
-                "ib.flowInNone", "ib.flowEx", "ib.lgBoth", "ib.lgOnly", "ib.lgBothS", "ib.lgOnlyS", "ib.colProto", "ib.colDev", "ib.colFor",
-                "ib.forDev", "ib.forEx", "ib.forExAlso", "ib.forExTip", "ib.devOn", "ib.devN", "ib.devNone", "ib.ppRec", "ib.ppKept",
+        keys = ("ib.flowTitle", "ib.flowDevs", "ib.flowDevsS", "ib.flowSrv", "ib.flowInternet", "ib.flowRoute", "ib.flowIn",
+                "ib.flowInstalled", "ib.flowInNone", "ib.flowNode", "ib.flowNodes", "ib.flowNodeNone", "ib.flowKey",
+                "ib.flowKeyNone", "ib.flowSkipped", "ib.flowError", "ib.colProto", "ib.colDev",
+                "ib.devOn", "ib.devN", "ib.devNone", "ib.ppRec", "ib.ppKept",
                 "ib.ppNear", "ib.ppRnd", "ib.ppOwn", "ib.ppFree", "ib.ppBusy", "ib.ppRndHint", "ib.ppRndFail", "ib.ppOwnHint", "ib.portPh",
                 "ib.portAnother", "ib.installOn", "ib.keptOpt")
         for lang in ("ru", "en"):
             words = dict(re.findall(r'"(ib\.\w+)": "([^"]+)"', read("i18n-%s.js" % lang)))
             for k in keys:
                 self.assertTrue(words.get(k), (lang, k))
+            self.assertNotRegex(words["ib.flowInternet"], r"зарубеж|abroad|foreign")
+            self.assertEqual(words["ib.flowNodes"].count("|"), 2 if lang == "ru" else 1)
             self.assertIn("{port}", words["ib.installOn"])
             self.assertIn("{why}", words["ib.ppBusy"])
             self.assertEqual(words["ib.devN"].count("|"), 2 if lang == "ru" else 1)
         ru = dict(re.findall(r'"(ib\.\w+)": "([^"]+)"', read("i18n-ru.js")))
-        self.assertEqual((ru["ib.installOn"], ru["ib.devOn"], ru["ib.colFor"]), ("Установить на {port}", "{n} из {m} на связи", "Для чего"))
+        self.assertEqual((ru["ib.installOn"], ru["ib.devOn"], ru["ib.colProto"]), ("Установить на {port}", "{n} из {m} на связи", "Протокол"))
+        self.assertEqual([ru[k] for k in ("ib.flowIn", "ib.flowNode", "ib.flowKey")],
+                         ["Вход для устройств", "Выходная управляемая нода (ВУН)", "Выход по ключу"])
         self.assertNotIn("Люди", " ".join(ru[k] for k in keys))
 
     def test_css(self):
         css = read("ux.css")
-        # «только для выходов» — тонкий пунктир и в метке, и в легенде (r3: была двойная рамка)
-        self.assertIn(".kb2-chip.is-only { background: none; color: var(--text-2); border: 1px dashed var(--text-3);", css)
-        self.assertIn(".kb2-lg i.is-only { background: none; box-shadow: none; border: 1px dashed var(--text-3);", css)
+        self.assertIn(".kb2-ways > .kb2-lane::before", css)
+        self.assertNotIn(".kb2-chip.is-only", css)
         self.assertIn(".kk-igrid.kb2-av { grid-template-columns: repeat(2, minmax(0, 1fr));", css)
         self.assertIn(".kb2-pl__hd > :first-child { grid-column: 2; }", css)
         self.assertIn(".kb2-pl__hd, .kb2-pl__r { grid-template-columns: 2.25rem minmax(0, 11rem) minmax(0, 1fr) 7.5rem 1.5rem; }", css)   # 768: «N из M» целиком
         self.assertIn(".kb2-pl__meta > .kb2-pl__mk { display: block; }", css)                     # «Порт: 443/tcp» с пробелом
         self.assertIn("@container kb2 (max-width: 719px) {\n  .kk-igrid.kb2-av { grid-template-columns: minmax(0, 1fr); }", css)
-        self.assertIn(".kb2-pl__hd, .kb2-pl__r { display: grid; grid-template-columns: 2.25rem 13.75rem minmax(0, 1fr) 7.5rem 12.5rem 1.5rem;", css)
+        self.assertIn(".kb2-pl__hd, .kb2-pl__r { display: grid; grid-template-columns: 2.25rem 13.75rem minmax(0, 1fr) 9rem 1.5rem;", css)
         self.assertIn("@media (max-width: 767px) {\n  .kb2-pp__r { min-height: 56px; }\n  .kb2-pp__b > b { display: grid; }", css)   # Т3: номер — строкой
 
 

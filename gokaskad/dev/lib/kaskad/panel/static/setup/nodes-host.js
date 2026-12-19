@@ -133,14 +133,19 @@
         });
         return b;
       },
-      code(text) {
-        const b = U.btn(t("c.copy"), "copy", async () => {
+      copyBtn(text, label, opts = {}) {
+        const base = label || t("c.copy");
+        const b = U.btn(base, opts.kind || "copy", async () => {
           if (!(await copyText(text))) return;
           b.classList.add("is-done");
           b.replaceChildren(icon("check", 14), txt(t("c.copied")));
           clearTimeout(b._t);
-          b._t = setTimeout(() => { b.classList.remove("is-done"); b.replaceChildren(icon("copy", 14), txt(t("c.copy"))); }, 1600);
+          b._t = setTimeout(() => { b.classList.remove("is-done"); b.replaceChildren(icon("copy", 14), txt(base)); }, 1600);
         }, { icon: "copy" });
+        return b;
+      },
+      code(text) {
+        const b = U.copyBtn(text);
         return el("div", { class: "gx-code" }, el("div", { class: "gx-code__box" }, el("code", { class: "gx-code__text", text }), b));
       },
       field(label, input, b = {}) {

@@ -481,7 +481,7 @@
         price: () => request("GET", "/api/host/bench/price"),                                      // {running, modes{quick, full}, limit{mode: {text, limits, today}}, pkgs}
         // запуск: без confirm — 409 need_confirm {price, pkgs}; цена другая — 409 confirm_changed; 429 limit
         start: (b) => request("POST", "/api/host/bench", b),                                       // {mode, confirm?, install?} -> {id, unit, mode, missing, price}
-        run: (id) => request("GET", "/api/host/bench/" + enc(id)),                                 // деталь: строка + tests + cost_real
+        run: (id, o) => request("GET", "/api/host/bench/" + enc(id) + (o && o.progress ? "?progress=1" : "")),
         compare: (a, b) => request("GET", "/api/host/bench/compare" + qs({ a: a, b: b })),         // {a, b, mode_differs, rows}
         exportFile: (q) => request("GET", "/api/host/bench/export" + qs(q), undefined, { raw: true }),   // q: {format, from, to} -> {text, type, name}
       },
@@ -1080,6 +1080,7 @@
       // where — имя, которое у выхода будет (или было) в пуле: «AmneziaWG 2.0 · адрес» (Н-112, Н-123: не «k-…-v4»)
       exits: arr(n.exits).filter(isObj).map((e) => ({ id: e.id ? String(e.id) : "", name: String(e.name || ""), where: e.where ? String(e.where) : "", addr: e.addr ? String(e.addr) : "", kind: String(e.kind || "") })),
       left: arr(n.left).map(String), kept: arr(n.kept).map(String), ring: ring(n.ring),
+      restart: n.restart === true, diagnostic: String(n.diagnostic || ""), support: String(n.support || ""),
       // U2: «Удалить всё с ноды» — только нода, которую ставил Kaskad (нет поля — ставил), и пока Kaskad входит на неё;
       // Н-64: выходы работают, а вход Kaskad на ноду — нет (reach — код, reachText — причина словами сервера)
       byKaskad: n.installed_by_kaskad !== false, managed: n.managed !== false, reach: n.reach ? String(n.reach) : "", reachText: n.reach_text ? String(n.reach_text) : "",
@@ -8714,6 +8715,14 @@
     const r = R.inbounds.loaded ? R.inbounds.data.find((x) => x.kind === kind) : null;
     if (!r) return;
     $$('.kb2-cfg[data-pscfg="' + cssEsc(kind) + '"]').forEach((n) => {
+      // MTU/TLS приходят после раскрытия. Новая строка сдвигает и соседние кнопки,
+      // поэтому ждём окончания нажатия или подтверждения во всём списке.
+      const list = n.closest(".kb2-pl");
+      clearTimeout(n.__psPaint);
+      if (list && (pressHolds(list) || list.querySelector(".ux-confirm"))) {
+        n.__psPaint = setTimeout(() => { if (n.isConnected) psRowPaint(kind); }, HOLD_MS);
+        return;
+      }
       const was = n.nextElementSibling && n.nextElementSibling.classList.contains("gx-plast") ? n.nextElementSibling : null;
       const cfg = psCfgNode(r), last = psLastNode(r, PS_LAST[kind], () => psPeek(kind));
       if (was) was.remove();
@@ -8806,10 +8815,9 @@
     const end = !r.available ? U.chip(st.text, st.tone)
       : r.needsKey ? U.btn(phone ? "" : t("gh.enter"), "tertiary", () => openGithubKey({ then: () => openInstall(r) }), { md: true, icon: "key", tip: t("gh.needCard"), aria: phone ? t("gh.enter") + ": " + r.title : null })
         : U.btn(phone ? "" : t("ib.install"), "tertiary", () => openInstall(r), { md: true, icon: "arrow-down-to-line", tip: phone ? t("ib.installTitle", { title: r.title }) : null });
-    const role = r.available && IB_EXIT_OF[r.kind] ? el("span", { class: "kb2-role kb2-role--x", title: t("ib.forExTip") }, icon("globe", 14), txt(t("ib.forExAlso"))) : null;
     const row = el("article", { class: "kk-irow" + (r.available ? "" : " is-na"), "data-kind": r.kind, "data-hold-row": "ib:" + r.kind },
       el("span", { class: "kk-irow__ic" }, icon(IB_ICON[r.kind] || "plug-connection", 20)),
-      el("div", { class: "kk-irow__tt" }, el("h3", { class: "kk-irow__t" }, el("span", { class: "kk-irow__tn", text: r.title, title: r.title }), role),
+      el("div", { class: "kk-irow__tt" }, el("h3", { class: "kk-irow__t" }, el("span", { class: "kk-irow__tn", text: r.title, title: r.title })),
         el("div", { class: "kk-irow__s", text: sub, title: r.available ? ibDesc(r) : sub })),
       end);
     return r.available ? ibTapRow(row) : row;
@@ -8915,7 +8923,7 @@
     if (row) menu.push(ren);
     if (r.kind === "tt") warns.push(...ttFlags());                   // TrustTunnel: предупреждения сервера (сертификат не принят…) — меткой у имени
     const card = window.KaskadUX.protocolCard(pr, { lang: LANG, extraBody: extra, extraMore, extraMenu: menu, warnLine: warns.filter(Boolean), lead: r.kind === "tt" ? ttLead(r) : null,
-      row: !!row, cells: row ? { dev: ibDevNode(r), roles: ibRoles(r.kind), meta: ibMeta(r) } : null,
+      row: !!row, cells: row ? { dev: ibDevNode(r), meta: ibMeta(r) } : null,
       delText: row && Number(r.devices) > 0 ? t("ib.uninstallWarn", { n: fmtInt(r.devices) }) : "",
       hint: r.kind === "vless" ? vlHint(r) : null,
       moreOpen: ibMoreOpen.has(r.kind), onMore: (open) => { if (open) ibMoreOpen.add(r.kind); else ibMoreOpen.delete(r.kind); },
@@ -9522,14 +9530,6 @@
   // котором их увидели, помнит браузер (IB_ORDER_KEY); первый раз — общий порядок видов (KIND_RANK). Удалённый
   // уходит из памяти: поставят снова — встанет в конец. Только экран «Протоколы»: остальные списки — по KIND_RANK
   const IB_ORDER_KEY = "kaskad.ibOrder";
-  // ── Протоколы, вариант Б r3 (круг 1 Т3: №11 схема «Устройства → Сервер → Выходы» и «Для чего», №12 раскрытая строка,
-  // №15 действия кнопками). Ключи, которые принимают выходы, — lib/kaskad/gw/exits.py: KINDS awg (AmneziaWG и простой
-  // WireGuard: plain_wg) и xray (PROTO_TITLES: VLESS, Hysteria2, Shadowsocks, Trojan, VMess); сверка —
-  // tests/test_it1_t3_proto.py. Входы для устройств — PROTO_CANON (то, что отдаёт сервер в gw/inbounds)
-  const EXIT_KEYS = ["AmneziaWG", "WireGuard", "VLESS", "Hysteria2", "Shadowsocks", "Trojan", "VMess", "TrustTunnel", "SOCKS5", "HTTP"];
-  // вход, который бывает и ключом выхода: его семейство среди EXIT_KEYS
-  const IB_EXIT_OF = { wg: "WireGuard", awg1: "AmneziaWG", awg2: "AmneziaWG", awg3: "AmneziaWG", vless: "VLESS", hy2: "Hysteria2", socks5: "SOCKS5" };
-  const IB_BOTH = Object.keys(IB_EXIT_OF).map((k) => IB_EXIT_OF[k]);
   // «N из M на связи» (№11, №12): M — устройств с доступом к протоколу (сервер, gw/inbounds devices); N — сколько из них
   // сейчас на связи через него: живая запись устройства (live.json devices: online и inbound), в режиме опроса — то же из
   // GET people; вход сообщает только число сессий (SOCKS5) — оно, не больше M. Сборщик молчит — N неизвестно (null)
@@ -9559,39 +9559,63 @@
       return [g, el("span", { class: "kb2-dv__t", text, title: text })];           // узкая колонка (крупный текст) — многоточие с подсказкой
     }, { tag: "span", cls: "kb2-dv" });
   }
-  // «Для чего»: для устройств — все входы; «выходы» — протокол бывает и ключом выхода
-  const ibRoles = (kind) => el("span", { class: "kb2-rl" }, el("span", { class: "kb2-role" }, icon("display", 14), txt(t("ib.forDev"))),
-    IB_EXIT_OF[kind] ? el("span", { class: "kb2-role kb2-role--x", title: t("ib.forExTip") }, icon("globe", 14), txt(t("ib.forEx"))) : null);
-  // порт и «для чего» в раскрытой строке — где их колонок нет (узкий список, телефон); несколько портов — всегда (в строке
-  // только «3 порта»)
-  // TrustTunnel: порты — полем «Порт» раскрытой строки (часть tt), второй строкой «Порт: …» не повторяются (и на телефоне)
-  const ibMeta = (r) => el("div", { class: "kb2-pl__meta" + (ibDisplayPorts(r).length > 1 && r.kind !== "tt" ? " is-multi" : "") },
-    r.kind === "tt" ? null : el("span", { class: "kb2-pl__mk" }, txt(t("ib.port") + ": "), portsNode(ibPorts(r) || DASH)), ibRoles(r.kind));
-  // Схема «Устройства → Сервер → Выходы» (№11): к серверу подключаются устройства — по установленным протоколам; от
-  // сервера трафик идёт через выходы. Акцентом — протокол, который бывает и входом, и выходом;
-  // тонким пунктиром — только для выходов (ключ добавляется в «Выходах»). tools — кнопки движка AmneziaWG без его карточки
+  // На телефоне порт виден в раскрытой строке. У TrustTunnel для него есть отдельное поле.
+  const ibMeta = (r) => r.kind === "tt" ? null : el("div", { class: "kb2-pl__meta" + (ibDisplayPorts(r).length > 1 ? " is-multi" : "") },
+    el("span", { class: "kb2-pl__mk" }, txt(t("ib.port") + ": "), portsNode(ibPorts(r) || DASH)));
+
+  // GET gw/exits уже привязывает выходы к управляемым нодам по id. Один и тот же протокол
+  // может идти через ВУН и через ключ. У одной ВУН может быть несколько выходов (в т. ч. IPv4/IPv6).
+  function ibExitSummary() {
+    const { data, error } = R.exits;
+    if (error || (data && data.error)) return { state: "error" };
+    if (!data) return { state: "loading" };
+    const nodes = new Set(), managed = new Map(), keys = new Map();
+    let skipped = 0;
+    for (const r of data.rows) {
+      const protocol = r.wg ? "WireGuard" : r.kind === "awg" ? ["AmneziaWG", r.version].filter(Boolean).join(" ")
+        : isXrayExit(r) ? EXIT_PROTO[r.proto || "vless"] : null;
+      if (r.problem || !exitOwn(r.id) || !protocol) { skipped++; continue; }
+      if (r.node) nodes.add(r.node.id);
+      const group = r.node ? managed : keys;
+      group.set(protocol, (group.get(protocol) || 0) + 1);
+    }
+    return { state: "ready", nodes: nodes.size, managed: [...managed], keys: [...keys], skipped };
+  }
+
   function ibFlow(inst, tools) {
-    const phone = isPhone();
-    const chip = (text, cls) => el("span", { class: "kb2-chip" + (cls ? " " + cls : ""), text });
-    const node = (ico, title, sub, mid) => el("div", { class: "kb2-node" + (mid ? " kb2-node--mid" : "") }, el("span", { class: "kb2-node__ic" }, icon(ico, 20)),
-      el("b", { text: title }), el("small", { text: sub, title: sub }));
-    const lane = (title, chips) => el("div", { class: "kb2-lane" }, el("span", { class: "kb2-lane__t", text: title }), el("span", { class: "kb2-arr", "aria-hidden": "true" }), el("span", { class: "kb2-chips" }, chips));
-    const ins = inst.map((r) => chip(r.kind === "vless" ? "VLESS" : r.shown || r.title, IB_EXIT_OF[r.kind] ? "is-both" : ""));
+    const chip = (text) => el("span", { class: "kb2-chip", text });
+    const node = (ico, title, sub, mid) => el("div", { class: "kb2-node" + (mid ? " kb2-node--mid" : "") },
+      el("span", { class: "kb2-node__ic" }, icon(ico, 20)), el("b", { text: title }), sub ? el("small", { text: sub, title: sub }) : null);
+    const lane = (title, detail, chips) => el("div", { class: "kb2-lane" },
+      el("span", { class: "kb2-lane__t", text: title }), el("span", { class: "kb2-lane__detail", text: detail }),
+      el("span", { class: "kb2-arr", "aria-hidden": "true" }), chips.length ? el("div", { class: "kb2-chips" }, chips) : null);
+    const way = (title, groups, count, empty) => {
+      const total = groups.reduce((sum, pair) => sum + pair[1], 0);
+      return lane(title, total ? count + tn("nd.nExits", total) : empty,
+        groups.map(([name, n]) => chip(n > 1 ? name + " × " + fmtInt(n) : name)));
+    };
+    // Обновление выходов не перестраивает раскрытые строки входов.
+    const ways = blk(ibExitSummary, (v) => {
+      if (v.state !== "ready") return el("span", { class: "kb2-lane__detail", text: t(v.state === "error" ? "ib.flowError" : "c.loading") });
+      return [
+        way(t("ib.flowNode"), v.managed, tn("ib.flowNodes", v.nodes) + " · ", t("ib.flowNodeNone")),
+        way(t("ib.flowKey"), v.keys, "", t("ib.flowKeyNone")),
+        v.skipped ? el("span", { class: "kb2-lane__detail", text: t("ib.flowSkipped", { n: fmtInt(v.skipped) }) }) : null,
+      ];
+    }, { cls: "kb2-ways" });
     return el("section", { class: "kb2-card", "aria-label": t("ib.flowTitle") },
-      el("div", { class: "kb2-h" }, el("h2", { text: t("ib.flowTitle") }), phone ? null : el("span", { class: "kb2-h__s", text: t("ib.flowSub") }), tools || null),
+      el("div", { class: "kb2-h" }, el("h2", { text: t("ib.flowTitle") }), tools || null),
       el("div", { class: "kb2-flow" },
         node("display", t("ib.flowDevs"), t("ib.flowDevsS")),
-        lane(t("ib.flowIn", { n: fmtInt(inst.length) }), ins.length ? ins : [el("span", { class: "kb2-lane__no", text: t("ib.flowInNone") })]),
+        lane(t("ib.flowIn"), inst.length ? tn("ib.flowInstalled", inst.length) : t("ib.flowInNone"),
+          inst.map((r) => chip(r.kind === "vless" ? "VLESS" : r.shown || r.title))),
         node("server", t("ib.flowSrv"), hostName(), true),
-        lane(tn("ib.flowEx", EXIT_KEYS.length), EXIT_KEYS.map((k) => chip(k, IB_BOTH.indexOf(k) >= 0 ? "is-both" : "is-only"))),
-        node("globe", t("ib.flowExits"), t("ib.flowExitsS"))),
-      el("div", { class: "kb2-lg" }, el("span", {}, el("i", { "aria-hidden": "true" }), txt(t(phone ? "ib.lgBothS" : "ib.lgBoth"))),
-        el("span", {}, el("i", { class: "is-only", "aria-hidden": "true" }), txt(t(phone ? "ib.lgOnlyS" : "ib.lgOnly")))));
+        ways, node("globe", t("ib.flowInternet"), t("ib.flowRoute"))));
   }
   // Установленные — список строками (№12, №15): шапка колонок (для глаз; читалке хватает строки-кнопки), строки ibUxCard(r, true, true)
   function ibList(inst) {
     const hd = el("div", { class: "kb2-pl__hd", "aria-hidden": "true" }, el("span", { text: t("ib.colProto") }), el("span", { text: t("ib.colDev") }),
-      el("span", { text: t("ib.port") }), el("span", { text: t("ib.colFor") }));
+      el("span", { text: t("ib.port") }));
     return el("div", { class: "kb2-pl", role: "group", "aria-label": tn("ib.secInstalledN", inst.length) }, hd, inst.map((r) => ibUxCard(r, true, true)));
   }
   function ibOrderOf(kinds, seen) {
@@ -9652,7 +9676,7 @@
       aria: t("awg.title"), onClick: openAwgEngine })]);
   }
   PAGES.inbounds = {
-    res: ["inbounds", "gw", "awg", "site", "reissue", "tt"],
+    res: ["inbounds", "gw", "awg", "site", "reissue", "tt", "exits"],
     findObj: (kind) => $('section[data-page="inbounds"] [data-kind="' + cssEsc(kind) + '"]'),       // протокол из поиска («Протоколы» Б r3 — и на телефоне: строка)
     build(root, n) {
       if (n && n.focus === "inbounds.awg") ibWantAwg = true;
@@ -13930,6 +13954,7 @@
     });
   }
   async function ndRetry(n) {
+    if (n.restart) return openNodeAdd({ again: { host: n.host, port: n.port } });
     if (n.state === "stuck") ND_PURGE.set(n.id, ndPurgeOf(n));           // откат «Удалить всё с ноды» повторяется — итог скажем
     try {
       const r = await API.nodes.retry(n.id);
@@ -14031,9 +14056,10 @@
     const healedNow = n.compatHealed || ND_COMPAT_HEALED.has(n.id);
     const hasConflict = !healedNow && arr(n.warningTexts).length > 0;
     if (bad) {
-      const one = n.state === "refused" ? U.btn(t("nd.del"), "dsoft", () => ndDel(n)) : U.btn(t("nd.retry"), "tertiary", () => ndRetry(n));
+      const one = n.state === "refused" ? U.btn(t("nd.del"), "dsoft", () => ndDel(n)) : U.btn(t(n.restart ? "nd.restart" : "nd.retry"), "tertiary", () => ndRetry(n));
+      const copy = n.support ? U.copyBtn(n.support, t("nd.copySupport"), { kind: "tertiary" }) : null;
       // слово состояния — в строке; здесь — причина (Н-76: «отказ, на ноде ничего не менялось» дважды)
-      out.push(U.al("danger", ndWhy(n) || ndWord(n), "", { code: ndCodeShown(n.code), btns: [one] }));
+      out.push(U.al("danger", ndWhy(n) || ndWord(n), "", { code: ndCodeShown(n.diagnostic || n.code), btns: [one, copy] }));
     }
     if (!bad && (n.state === "purging" || ND_PURGE.has(n.id))) out.push(U.p(t("nd.purgingD")));   // Н-77
     // Н-64: выходы работают, а управлять нодой Kaskad не может (вход не пустил, ключ сервера сменился) — плашкой
@@ -14973,7 +14999,7 @@
     const own = n && !going ? [(n.managed || n.hasXuiAccess) && n.state !== "refused" ? { label: t("nd.accessLock"), icon: "shield", on: () => openNodeCard(n) } : null,
       ndCanProbe(n) ? { label: t("nd.iwCheck"), icon: "globe", on: () => ndIpCheck(n) } : null,
       ndCanAdd(n) ? { label: t("nd.exitAdd"), icon: "plus", on: () => ndExitAdd(n) } : null,
-      n.state !== "refused" ? { label: t("nd.retry"), icon: "arrow-rotate-right", on: () => ndRetry(n) } : null,
+      n.state !== "refused" ? { label: t(n.restart ? "nd.restart" : "nd.retry"), icon: "arrow-rotate-right", on: () => ndRetry(n) } : null,
       { label: t("nd.del"), icon: "trash-bin", danger: true, on: () => ndDel(n) }].filter(Boolean) : [];
     if (lab.length && own.length) own[0] = Object.assign({ sep: true }, own[0]);
     const acts = lab.concat(own);
@@ -18469,7 +18495,7 @@
         ["layers", "rules", "rules-lists", "wn.rules", "", ["wn.rules1", "wn.rules2", "wn.rules3", "wn.rules4"]],
         ["scheme", "scheme", "", "wn.map", "", ["wn.map1", "wn.map2"]],
         ["arrow-right-arrow-left", "forwards", "", "wn.forwards", "", ["wn.forwards1", "wn.forwards2"]],
-        ["plug-connection", "inbounds", "", "wn.protocols", "", ["wn.protocols1", "wn.protocols2", "wn.protocols3", "wn.protocols4"]],
+        ["plug-connection", "inbounds", "", "wn.protocols", "", ["wn.protocols5", "wn.protocols1", "wn.protocols2", "wn.protocols3", "wn.protocols4"]],
         ["split", "settings", "addresses", "wn.addresses", "", ["wn.addresses1", "wn.addresses2", "wn.addresses3"]],
       ]],
       ["wn.group3", [
@@ -18477,7 +18503,7 @@
         ["smartphone", "people", "pgroups", "wn.subscriptions", "", ["wn.subscriptions1", "wn.subscriptions2", "wn.subscriptions3", "wn.subscriptions4"]],
       ]],
       ["wn.group4", [
-        ["chart-column", "overview", "now", "wn.health", "", ["wn.health1", "wn.health2", "wn.health3"]],
+        ["chart-column", "overview", "now", "wn.health", "", ["wn.health4", "wn.health1", "wn.health2", "wn.health3"]],
         ["bell", "settings", "notify", "wn.notify", "", ["wn.notify1", "wn.notify2", "wn.notify3"]],
         ["paper-plane", "settings", "bot", "wn.telegram", "", ["wn.telegram1", "wn.telegram2", "wn.telegram3"]],
         ["chain", "settings", "integrations", "wn.integrations", "", ["wn.integrations1", "wn.integrations2", "wn.integrations3"]],
@@ -18566,7 +18592,7 @@
     integrations: () => integrationsPart(),   // 3.4: «Интеграции (вебхуки и API)» в Настройки › Связь
     backup: () => backupCard(),
     // «О панели»: версия, адрес этой вкладки, «Что нового в 3.4» и секретный адрес панели
-    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.4.9" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
+    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.4.11" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
       { icon: "circle-info", find: "settings.about", actions: [
         U.btn(t("wn.btn"), "primary", openWhatsNew, { md: true, icon: "circle-info" }),
         U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],

@@ -155,6 +155,47 @@ class Refusals(FlowCase):
         n = store.load()["nodes"][0]
         self.assertIn("2", flow.state_text(n))
 
+    def test_docker_failure_after_rollback(self):
+        from kaskad.panel import nodes as panel_nodes
+        self.w.set_scenario(apply="failed:docker:overlap")
+        res, _ = self.add(port=2288)
+        n = self.node(res["node"])
+        row = panel_nodes._row(n)
+        self.assertEqual(row["code"], "E_INSTALL_FAILED")
+        self.assertEqual(row["diagnostic"], "E_DOCKER_OVERLAP")
+        self.assertEqual((row["ring"]["stage"], row["ring"]["error"]), (3, True))
+        self.assertTrue(row["restart"])
+        self.assertIn("amnezia-dns-net", row["text"])
+        self.assertIn("iid=" + res["iid"], row["support"])
+        self.assertNotIn(n["host"], row["support"])
+        self.assertNotIn("PRIVATE", panel_nodes._row(dict(n, message="PRIVATE"))["support"])
+        with open(paths.log()) as f:
+            self.assertIn("diagnostic=E_DOCKER_OVERLAP", f.read())
+        for changed in (dict(state="stuck"), dict(enrolled=True), dict(bound=True)):
+            self.assertFalse(panel_nodes._row(dict(n, **changed)).get("restart"))
+
+    def test_legacy_docker_failure(self):
+        from kaskad.panel import nodes as panel_nodes
+        original = flow.agent_call
+
+        def with_reason(sess, action, *args, **kwargs):
+            doc = original(sess, action, *args, **kwargs)
+            if action == "install-result":
+                doc["docker_failure"] = "service"
+            return doc
+
+        self.w.set_scenario(apply="failed:docker")
+        with mock.patch.object(flow, "agent_call", with_reason):
+            res, _ = self.add()
+        n = self.node(res["node"])
+        self.assertEqual(panel_nodes._row(n)["diagnostic"], "E_DOCKER_SERVICE")
+        self.assertEqual(n["detail"]["step"], "docker:service")
+        for step in ("docker", "docker:PRIVATE"):
+            detail = {"product": "goamnezia", "step": step}
+            self.assertEqual(flow.docker_code(n["code"], detail), "E_DOCKER")
+            self.assertNotIn("PRIVATE", flow.text(n["code"], detail, "PRIVATE"))
+        self.assertIsNone(flow.docker_code(n["code"], {"product": "govless", "step": "docker"}))
+
     def test_refusal_at_apply(self):
         for scenario, code in (("failed:product:goamnezia", "E_INSTALL_FAILED"),
                                ("refused:E_DNS_NO_RECORD", "E_DNS_NO_RECORD"), ("die", "E_INSTALL_DEAD")):

@@ -224,10 +224,10 @@
   const D = { syn: null, sc: null, err: null, at: 0, run: null, tr: {}, trAt: {}, trRun: {}, xh: null, xhRun: null, xhMark: undefined, v: 0 };
   const SCORE_EVERY = 60000, HIST_EVERY = 300000;
   const refresh = () => { D.v += 1; if (K.refresh) K.refresh(); };
-  function wantScore(force) {
+  function wantScore(force, score) {
     if (D.run || (!force && D.at && Date.now() - D.at < SCORE_EVERY)) return;
     // A failed strip request should not discard a valid score, or vice versa.
-    D.run = Promise.allSettled([K.API.host.synth(), K.API.host.score()]).then(([syn, sc]) => {
+    D.run = Promise.allSettled([K.API.host.synth(), score || K.API.host.score()]).then(([syn, sc]) => {
       D.syn = isObj(syn.value) ? syn.value : null;
       D.sc = isObj(sc.value) ? sc.value : null;
       D.err = syn.reason || null;
@@ -715,7 +715,8 @@
     scoreCard,
     // diag.js «Сейчас»: метка данных (растёт с каждым ответом) — в compute блока, чтобы он перерисовался с баллом
     ver: () => D.v,
-    reload: () => wantScore(true),
+    // An in-flight request can predate a completed check. Refresh again after it settles.
+    reload: (score) => D.run ? D.run.then(() => wantScore(true, score)) : wantScore(true, score),
     // чистые помощники — для тестов в node
     pure: { bandOf, mono, segs, verdictOf, d30Of, buckets, trafficOf, xnPts, xnJoin, deltaOf, dlName, whyOf, geoOf, polyOf, ndPt, provOf, calibOf, metSub },
   });

@@ -224,10 +224,15 @@ def _rank_handles(items):
     return out
 
 
-def norm_ru_plain(obj):
+def norm_ru_plain(obj, *, singleton_leg=False):
     """Normalize plain ``gw_ru`` and ``gw_ru6`` back to legacy concat in scripts, boot files, and ``nft -j`` JSON for
     byte-for-byte comparison against releases prior to the kernel -151 fix (``RU_FORM = "plain"``)."""
     def text(s):
+        # The nft rule-size fix uses a set even for this fixture's one MSS exclusion.
+        # Leave multi-leg sets, the interface name and the rest of the rule under comparison.
+        if singleton_leg:
+            for field in ("iifname", "oifname"):
+                s = s.replace(field + ' != { "kawg2" } tcp flags syn ', field + ' != "kawg2" tcp flags syn ')
         return (s
                 .replace("type ipv4_addr; flags interval; auto-merge;", "type ipv4_addr . inet_proto; flags interval;")
                 .replace("type ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n",

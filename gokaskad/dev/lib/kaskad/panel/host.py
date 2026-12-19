@@ -53,6 +53,7 @@ The schedule and the history of the checks (SPEC-node-score-schedule-share §2.6
                                             {ok, id, unit, mode, missing, price}
     GET  /api/host/bench/<id>               ``history.run`` (id — 10 hex by fullmatch, else 404) with ``rel``
                                             {rel_total, tests: {test: {usual, usual_n, rel}}} (null — not good)
+    GET  /api/host/bench/<id>?progress=1    pending with optional stage counters, or done with status and counts
     GET  /api/host/bench/compare?a&b        ``history.compare``: the raw values side by side (delta, delta_pct),
                                             rel_a / rel_b and ``better`` only when both have rel_total (NS-D33)
     GET  /api/host/bench/export?format=csv|json&from&to   a file (attachment) without the name of the node,
@@ -556,8 +557,24 @@ def bench_export(req):
 
 @route("GET", r"/api/host/bench/(?P<rid>[^/]{1,64})")      # the last of /api/host/bench/…: schedule, compare, export
 def bench_run(req):                                         # are taken above
-    _query(req, ())
-    doc = history.run(_rid(req.match.group("rid")), rel=True)
+    q = _query(req, ("progress",))
+    rid = _rid(req.match.group("rid"))
+    if "progress" in q:
+        if q["progress"] != "1":
+            raise HttpError(400, tr("panel.bench.badValue", field="progress"), data={"field": "progress"})
+        # A worker can still be starting, or finishing between two reads. Only
+        # a matching result in the queue or database means that it has finished.
+        from ..bench import run
+        doc = history.run(rid)
+        if doc is not None:
+            tests = doc["tests"]
+            missing = [t for t in tests if not t["ok"]]
+            return json_response(dict(ok=True, id=rid, state="done", mode=doc["mode"],
+                                      measured=len(tests) - len(missing), total=len(tests),
+                                      missing=[dict(test=t["test"], why=t["why"]) for t in missing],
+                                      status=doc["status"], why_text=doc.get("why_text")))
+        return json_response(dict(ok=True, id=rid, state="pending", progress=run.progress_snapshot(rid)))
+    doc = history.run(rid, rel=True)
     if doc is None:
         raise HttpError(404, tr("panel.bench.notFound"), data={"field": "id"})
     return json_response(dict(doc, ok=True))

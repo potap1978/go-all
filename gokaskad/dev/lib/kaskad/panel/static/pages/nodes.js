@@ -1160,11 +1160,20 @@
     // Н-101: итог «Готово: работают 3 из 4» — только когда проверены все; пока кто-то «проверяется» — «Проверяю выходы»
     const head = !done ? (want ? H.tn(take ? "nw.taking" : "nw.going", want) : t(take ? "nw.goingTake" : "nw.goingNode")) : up === xs.length ? H.tn("nw.doneAll", xs.length)
       : checking ? t("nw.doneCheck", { a: up, n: xs.length }) : t("nw.doneSome", { a: up, n: xs.length });
-    body.push(lab(head));
+    body.push(lab(bad && !take ? t("nw.stopped") : head));
     body.push(ringEl(r, done));
     if (bad) {
-      const retry = n && N.retry ? U.btn(t("nw.retry"), "tertiary", () => N.retry(n.id).then(() => pollNode(W), (e) => { W.err = e.message; draw(W); })) : null;
-      body.push(n && n.text ? U.al("danger", n.text, "", { code: n.code || "", role: "alert", btns: [retry] }) : refusal(st || {}));
+      const retry = n && n.restart ? U.btn(t("nd.restart"), "tertiary", () => {
+        if (Number.isInteger(n.port) && n.port > 0 && n.port <= 65535) {
+          W.port = String(n.port);
+          W.other = n.port !== 22;
+        }
+        return again(W);
+      }) : n && !n.running && N.retry ? U.btn(t("nw.retry"), "tertiary", () => N.retry(n.id).then(() => pollNode(W), (e) => { W.err = e.message; draw(W); })) : null;
+      const copy = n && n.support ? U.copyBtn(n.support, t("nw.copySupport"), { kind: "tertiary" }) : null;
+      const message = n && n.diagnostic ? n.text.replace(/^[^:]+: /, "") : n && n.text;
+      const code = n && n.diagnostic && n.iid ? n.diagnostic + " · iid=" + n.iid : n && (n.diagnostic || n.code);
+      body.push(message ? U.al("danger", message, "", { code, role: "alert", btns: [retry, copy] }) : refusal(st || {}));
     } else if (!done) {
       const jk = JOKES[r.stage] || JOKES[1];
       // the joke and the clock change with time, not with the state: put in place (_live, NODE-STILL), the frame stays
@@ -1312,6 +1321,8 @@
         if (!n && W.byNode) { W.st = { step: "lost", node: targetId, text: t("nw.nodeGone") }; W.node = null; draw(W); return; }
         if (n && !W.host && typeof n.host === "string") W.host = n.host;
         if (n) W.node = { id: n.id, step: String(n.step || ""), access: String(n.access || ""), code: n.code || "", text: String(n.text || ""), exits: arr(n.exits), products: arr(n.products),
+          restart: n.restart === true, running: n.running === true, port: Number(n.port), diagnostic: String(n.diagnostic || ""), support: String(n.support || ""),
+          iid: /^[a-f0-9]{16}$/.test(n.iid) ? n.iid : "",
           plan: Math.max(0, Math.min(99, Math.floor(Number(n.plan) || 0))),
           has_xui_access: n.has_xui_access === true, xui_panel_port: Number(n.xui_panel_port) || null,
           docker_user_lock: n.docker_user_lock === true, docker_user_ports: arr(n.docker_user_ports), managed: n.managed === true,

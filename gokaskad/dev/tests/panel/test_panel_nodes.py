@@ -661,6 +661,10 @@ class StageTest(NodesWebCase):
         self.assertEqual(web.stage({"state": "legs", "exits": [{}]}, {"step": "exits"})["stage"], 5)
         s = web.stage({"state": "failed", "bound": True}, {"step": "cleanup", "started": True})
         self.assertEqual((s["stage"], s["error"]), (4, True))
+        for step in ("cleanup", "failed"):
+            for marks, expected in (({}, 2), ({"wait_since": 12}, 3), ({"code": "E_INSTALL_FAILED"}, 3)):
+                s = web.stage({"state": "failed"}, dict(marks, step=step, started=False))
+                self.assertEqual((s["stage"], s["error"]), (expected, True))
         self.assertEqual(web.stage(session={"phase": "setup", "step": "working"})["stage"], 1)
         self.assertIsNone(web.stage(session={"phase": "check", "step": "working"}))
         bad = web.stage(node, {"step": "transfer", "sent": [True, "x"]})

@@ -4,6 +4,7 @@ without the gw part and flushes the clients' connections when it puts the part b
 flap when xray restarts."""
 
 import os
+from unittest import mock
 
 from kaskad import netcheck, nft, state
 from kaskad.gw import collect, gate, net, ops, registry, xray
@@ -184,18 +185,41 @@ class NoFlappingTest(CliGwCase):
     def mono(self):
         return self.now - T0 + 1000.0                               # exits._mono in GwCase
 
-    def test_an_xray_restart_moves_nobody(self):
-        self.enabled_world()
+    def add_devices(self):
         self.ok("gw", "inbound", "install", "wg")
         self.ok("gw", "user", "add", "Мама")
-        for name in ("A", "B", "C", "D"):
-            self.ok("gw", "device", "add", "Мама", name, "--access", "wg")
+        # Rendezvous hashing may legitimately put four random IDs on AWG alone.
+        # Fix only the device IDs, leaving the actual assignment and failover intact.
+        with mock.patch("kaskad.gw.model._new_id", side_effect=["d-00000001", "d-00000002", "d-00000003", "d-00000005"]):
+            for name in ("A", "B", "C", "D"):
+                self.ok("gw", "device", "add", "Мама", name, "--access", "wg")
+
+    def test_new_ipv4_tier_prefers_faster_awg_after_both_probes(self):
+        self.enabled_world()
+        self.w.sysd.units[xray.UNIT]["active"] = True
+        self.w.curl.observatory = {"gx-" + self.vid: True}
+        measured = collect.tick(self.w.runner)["exits"]["probed"]
+        self.assertEqual((measured[self.aid]["rtt"], measured[self.vid]["rtt"]), (20, 120))
+        self.add_devices()
+        collect.tick(self.w.runner)
+        self.assertEqual(list(self.w.nft.elements("gw_route").values()), [0x100 + 2] * 4)
+
+    def test_an_xray_restart_moves_nobody(self):
+        # A newly populated group uses best_rtt: at 20 vs 120 ms every device
+        # would correctly prefer AWG. Start both legs healthy in one even tier.
+        st = self.enabled_world()
+        group = st["gateway"]["exit_policy"]["groups"][0]
+        group["tiers"][0].update(method="even", exits=[self.vid, self.aid])
+        state.save(st)
         self.w.sysd.units[xray.UNIT]["active"] = True
         self.w.curl.observatory = {"gx-" + self.vid: True}
         collect.tick(self.w.runner)
+        self.add_devices()
+        collect.tick(self.w.runner)
         marks = self.w.nft.elements("gw_route")
         vless = 0x300 + 1                                            # stage 1: a VLESS exit by the device (§2.3)
-        self.assertIn(vless, marks.values())                         # somebody is on the VLESS leg
+        self.assertEqual(len(marks), 4)
+        self.assertEqual(set(marks.values()), {vless, 0x100 + 2})  # both VLESS and AWG are in use
         log = self.log()
         # xray restarts: its observatory knows nothing for ~10 s, then its first probe may say "dead"
         self.w.sysd.units[xray.UNIT]["since_mono"] = self.mono()

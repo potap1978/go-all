@@ -101,7 +101,9 @@ for (const w of [1440, 390]) {
     await sleep(300);
     steps.push("go:" + (await js(`(() => { const b = [...document.querySelectorAll("button")].filter((x) => x.textContent.trim() === "Проверить" && !x.disabled).pop(); if (!b) return false; b.click(); return true; })()`)));
     steps.push("closed:" + (await until("!document.querySelector('.gx-cost')", 6000)));
-    await sleep(500);                                        // перечитывание после запуска (счёт, история) — тоже без 4xx
+    // Дождаться результата в той же вкладке, до следующего размера экрана.
+    ok = await until("!!document.querySelector('.gx-bench-live progress')", 6000) && ok;
+    ok = await until("document.body.innerText.includes('Проверка завершена') && !document.querySelector('.gx-bench-live')", 12000) && ok;
     steps.push("posts:" + (await net()).filter((x) => x.m === "POST" && /\/api\/host\/bench$/.test(x.u)).map((x) => x.s).join(","));
   }
   await row("bench", w, ok, steps);

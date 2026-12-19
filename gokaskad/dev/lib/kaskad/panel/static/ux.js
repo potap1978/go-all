@@ -1203,10 +1203,10 @@
   }
   // Круг 1 Т3 (Д2 вариант Б r3, №11, №12): строка списка «Протоколов» (.kb2-pl). Свёрнутая — кнопка-строка: значок, имя и
   // состояние, устройства точками и «N из M на связи» (o.cells.dev — узел хозяина, живой), порт (несколько — «3 порта», все —
-  // в подсказке и в раскрытой), «Для чего» (o.cells.roles), шеврон. Поломка (причина «не работает», плашка danger,
+  // в подсказке и в раскрытой), шеврон. Поломка (причина «не работает», плашка danger,
   // o.alertLine) — красной строкой под строкой; у VLESS — причина Reality или рекомендация (o.hint); жёлтое — значком у имени.
   // Раскрытая (№12) — строка описания (с причиной и подробностями протокола: режим VLESS, движок AmneziaWG, сертификат…),
-  // o.cells.meta (порт и «для чего» — где их колонок нет: узкий список, телефон), строка кнопок. Открыта ли — у владельца
+  // o.cells.meta (порты на телефоне и у протоколов с несколькими портами), строка кнопок. Открыта ли — у владельца
   // (o.open / o.onOpen), как у свёрнутой карточки
   function rowWrap(r, o, lang, m, p) {
     var id = 'ux-pcb-' + (++foldSeq), open = !!o.open, c = o.cells || {};
@@ -1221,9 +1221,9 @@
     var port = h('span', { class: 'kb2-port', title: m.ports.tip ? m.ports.text + ': ' + m.ports.tip.replace(/\n/g, ', ') : null },
       h('span', { class: 'ux-mono', text: m.ports.text }), r.engine ? h('small', { text: r.engine, title: r.engine }) : null);
     var head = h('button', { type: 'button', class: 'kb2-pl__r ux-pc__tog', 'aria-expanded': open ? 'true' : 'false', 'aria-controls': id },
-      // значки строки — 14 (шкала: строки и метки; доска TT r2, решение координатора r1 п. 2): протокол, роли, стрелка
+      // значки строки — 14 (шкала: строки и метки; доска TT r2, решение координатора r1 п. 2): протокол, стрелка
       h('span', { class: 'kb2-pl__ic ux-pc__ic' + (m.state === 'run' ? ' is-on' : '') }, ic(PROTO_ICON[r.kind] || 'plug-connection', 14)),
-      name, c.dev || h('span', { class: 'kb2-dv' }), port, c.roles || h('span', { class: 'kb2-rl' }),
+      name, c.dev || h('span', { class: 'kb2-dv' }), port,
       h('span', { class: 'kb2-pl__chev ux-pc__chev' }, ic('chevron-down', 14)));
     var reds = [].concat(m.reason && m.reason.tone === 'err' ? [m.reason.l1] : [])
       .concat(p.loud.map(function (n) { return (n.textContent || '').trim(); })).concat(o.alertLine || [])

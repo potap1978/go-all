@@ -1787,9 +1787,9 @@
       // Kaskad не оставил) — окно на тот же адрес, новая сессия (запись отказа сервер убирает сам, flow._same_host);
       // остановка службы — её «Проверить снова» (flow.retry), как в панели
       // review 3.3.7.23 (c): codes whose words say what to do — no code after them (as codeOf of pages/nodes.js)
-      const text = String(n.text || t("ex.nodeFail")), code = ["E_USAGE", "E_NODE_PRESENT", "E_PRODUCT_PRESENT"].indexOf(String(n.code || "")) < 0 ? String(n.code || "") : "";
-      const anew = !n.halted && (n.state === "refused" || n.state === "failed");
-      return Object.assign(row, { status: "err", statusText: code && text.indexOf(code) < 0 ? text + " · " + code : text, retryText: t("ex.nodeAgain"),
+      const text = String(n.text || t("ex.nodeFail")), code = ["E_USAGE", "E_NODE_PRESENT", "E_PRODUCT_PRESENT"].indexOf(String(n.code || "")) < 0 ? String(n.diagnostic || n.code || "") : "";
+      const anew = n.restart !== false && !n.halted && (n.state === "refused" || n.state === "failed");
+      return Object.assign(row, { status: "err", statusText: code && text.indexOf(code) < 0 ? text + " · " + code : text, retryText: t(n.restart ? "nd.restart" : "ex.nodeAgain"),
         retry: anew ? () => openNodeWin({ again: { host: n.host, port: n.port } }) : () => NODE_API.retry(n.id).then(() => reload("nodes"), (e) => toast(e.message)) });
     }
     if (n.running || !mine.length) return Object.assign(row, { status: "wait", statusText: t("ex.nodeRun", { n: Number(ring.stage) || 1 }) });

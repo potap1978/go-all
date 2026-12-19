@@ -198,6 +198,35 @@ class KeysTest(unittest.TestCase):
         self.assertEqual(N.check_sub_body(links, plan, devs, {"d-1": ["awg2", "hy2"]}, recipe=True)[0], N.PASS)
         self.assertEqual(N.check_sub_body(links, [], devs)[0], N.FAIL)                    # plan ≠ body
 
+    def test_subscription_names_follow_each_device_and_preview(self):
+        from kaskad.gw import subrecipe
+        devices = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+        options = [{"prefix": "Home", "clean_names": True}, {"clean_names": True}, {}]
+        recipes = [{"read": {"pairs": [{"kind": "vless", "name": "{device}"}]}}, {}, {}]
+        with mock.patch.object(subrecipe, "options", side_effect=options), \
+                mock.patch.object(subrecipe, "effective", side_effect=recipes):
+            rules = N.sub_name_rules({}, {}, devices)
+        plan = [{"device": "a", "kind": "vless", "name": "Phone"},
+                {"device": "a", "kind": "hy2", "name": "Home · Hysteria2"},
+                {"device": "b", "kind": "awg2", "name": "Laptop"},
+                {"device": "c", "kind": "awg2", "name": "goKaskad K-3 · Router"}]
+        links = ["vless://user@example.com:443#Phone",
+                 "hysteria2://user@example.com:443#" + urllib.parse.quote(plan[1]["name"]),
+                 awg_line(plan[2]["name"]), awg_line(plan[3]["name"])]
+
+        def check(lines, preview):
+            return N.check_sub_body(lines, preview, devices, recipe=True, name_rules=rules)[0]
+
+        self.assertEqual(check(links, plan), N.PASS)
+        self.assertEqual(check([links[0] + "X"] + links[1:], plan), N.FAIL)
+        self.assertEqual(check(["vless://example.com:443#Phone"] + links[1:], plan), N.FAIL)
+        self.assertEqual(check(links[:2] + [awg_line("")] + links[3:], plan), N.FAIL)
+        for i in (1, 3):
+            bad, preview = list(links), list(plan)
+            preview[i] = dict(plan[i], name="Other")
+            bad[i] = links[i].partition("#")[0] + "#Other"
+            self.assertEqual(check(bad, preview), N.FAIL)
+
     def test_sub_order_rule(self):
         cat = ["karing", "incy", "shadowrocket", "happ"]
         first, readers = ["incy", "karing"], ["incy"]
@@ -886,6 +915,20 @@ const desk = evalWith(1440, (q, all) => {
   return null;
 }, () => null);
 if (!desk.ready || !desk.scheme.ok) process.exit(14);
+// Current mobile view has no #schemeBox. One device row is needed, search alone isn't enough.
+const list = n => Function("document", "window", "return " + schemeExpr)({querySelector: () => ({
+  dataset:{page:"scheme"}, querySelector: q => [".kk-msearch",".gx-mlist .gx-mrow"].includes(q),
+  querySelectorAll: q => q === ".gx-msec .kk-mrow2" ? new Array(n) : []
+})}, {innerWidth:390});
+if (!list(1).ok || list(0).ok) process.exit(15);
+// Evaluate the actual template (including escaped regexp characters) for the desktop TCP/HTTP cells.
+const exitCode = src.match(/exits: (`[^\x60]+`),/)[1];
+const exitExpr = Function("PAGE_TXT", "return " + exitCode)("'работает'");
+const latency = (v,w) => Function("document","window","return " + exitExpr)({
+  querySelectorAll: () => [{offsetWidth:w,innerText:v}]
+},{innerWidth:1440}).ok;
+if (!latency("32 / 330",80) || !latency("UDP / 44",80) || latency("— / —",80) ||
+    latency("UDP",80) || latency("32 / 330",0)) process.exit(16);
 """ % src_path
         r = subprocess.run(["node", "-e", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))

@@ -238,23 +238,61 @@ def day_series(rows, day, length_min, z=None):
 
 
 def offline_spans(events):
-    """[(ts, key, args)] of node_offline / node_online, oldest first -> [(off, on | None)]; an online without its
-    offline (before the rows read) — from its ``since``."""
+    """Network outages in event order. A recovery carries the actual start of its
+    own outage, even if an earlier boot left an unmatched node_offline in SQLite."""
     out, cur = [], None
     for ts, key, args in sorted(events, key=lambda e: e[0]):
         args = args if isinstance(args, dict) else {}
+        since = _num(args.get("since"))
+        if since is not None and not 0 < since <= ts:
+            since = None
         if key == "node_offline":
-            if cur is None:
-                cur = _num(args.get("since")) or ts
+            # The collector preserves the first since across a restart. A different,
+            # later since belongs to a new incident, not to the abandoned one.
+            if cur is None or (since is not None and since > cur):
+                cur = since or ts
         elif key == "node_online":
             end = _num(args.get("until")) or ts
-            start = cur if cur is not None else _num(args.get("since"))
+            start = since if since is not None else cur
+            if start is not None and out:
+                start = max(start, out[-1][1])  # Do not count a repeated recovery twice.
             if start is not None and end > start:
                 out.append((start, end))
             cur = None
     if cur is not None:
         out.append((cur, None))
     return out
+
+
+def monitored_outages(events, now):
+    """A start is durable in metrics.db, but /run/kaskad/live.json is lost on reboot.
+    Never extrapolate that start through a later boot or a stopped collector."""
+    from .. import paths, snapshot
+    from ..gw import live
+
+    network = [(ts, key, args) for ts, key, args in events if key in ("node_offline", "node_online")]
+    # Only the raw flags and timestamps matter; avoid translating the entire feed.
+    doc = snapshot.read_json(paths.live_json())
+    seen = _num(doc.get("ts")) if isinstance(doc, dict) and doc.get("v") == live.V else None
+    if seen is None or not 0 < seen <= now + live.STALE:
+        doc = {}
+    if isinstance(doc.get("events"), list):
+        # The live feed may already contain a recovery that SQLite missed. Keep
+        # historical pairs from the database; don't count the same event twice.
+        last = network[-1][0] if network else 0
+        for ev in doc["events"]:
+            if not isinstance(ev, dict) or ev.get("kind") not in ("node_offline", "node_online"):
+                continue
+            ts = _num(ev.get("ts"))
+            if ts is not None and last < ts <= min(seen, now):
+                network.append((ts, ev["kind"], ev.get("args")))
+    spans = offline_spans(network)
+    if spans and spans[-1][1] is None:
+        start, _ = spans.pop()
+        policy = doc.get("policy")
+        if isinstance(policy, dict) and policy.get("node_offline") is True and start <= seen:
+            spans.append((start, None if live.fresh(now - seen) else seen))
+    return spans
 
 
 def noexit_spans(events, group="main"):
@@ -493,7 +531,7 @@ class Ctx(object):
         for ts, key, args in self.rows["events"]:
             if key == "host_decision_v1" and isinstance(args.get("active"), dict):
                 self.decisions.setdefault(self.day_of(ts), []).append((ts, args))
-        self.spans = offline_spans(self.rows["events"])
+        self.spans = monitored_outages(self.rows["events"], self.now)
         self.noexit = noexit_spans(self.rows["events"])
         down = main_down_now()
         if self.noexit and self.noexit[-1][1] is None and down is None:

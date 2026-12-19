@@ -115,7 +115,7 @@ def fenced(new, old):
     new, n = strip_xray_fence(new)
     old, n_old = strip_xray_fence(old)
     assert (n, n_old) == (3 * FENCE, 0), (n, n_old)
-    return norm_ru_plain(new), old
+    return norm_ru_plain(new, singleton_leg=True), old
 
 
 class MigrationTest(unittest.TestCase):
@@ -232,6 +232,11 @@ class LegFunctionsTest(unittest.TestCase):
             return m.group(0)
         for name in LEG_FUNCS:
             new = fn(os.path.join(REPO, "install.sh"), name)
+            if name == "_other_outbound":
+                # 3.4.8 adds only the proxy dispatch. Compare every older scheme verbatim.
+                branch = '    if proto in ("socks5", "http"):\n        return _proxy_module().outbound(link, tag, mss)\n'
+                self.assertEqual(new.count(branch), 1)
+                new = new.replace(branch, "")
             if name == "egress_awg_route_leg":
                 self.assertEqual((new.count(L2_OPEN), new.count(L2_CLOSE), new.count(V6_CLOSE)), (1, 1, 1))
                 new = new.replace(V6_CLOSE, "").replace(L2_OPEN, "").replace(L2_CLOSE, "")

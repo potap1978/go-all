@@ -242,12 +242,21 @@ async function main() {
         const rows = [...p.querySelectorAll('[data-uid], [data-user], .kk-pp-row, .kk-person, tr[data-id^="u-"], [data-id^="u-"]')].filter((e) => e.offsetParent);
         const ids = new Set(rows.map((e) => e.dataset.uid || e.dataset.user || e.dataset.id).filter(Boolean));
         return { ok: ids.size > 0, count: ids.size, detail: ids.size + " users shown" }; })()`,
-      exits: `(() => { const t = ${PAGE_TXT}; const work = (t.match(/работает|works|working/gi) || []).length; const rtt = (t.match(/\\b\\d{1,4}[\\s\\u00a0]?(мс|ms)(?![\\w\\u0400-\\u04ff])/g) || []).length;
+      exits: `(() => { const t = ${PAGE_TXT}; const work = (t.match(/работает|works|working/gi) || []).length; const labelled = (t.match(/\\b\\d{1,4}[\\s\\u00a0]?(мс|ms)(?![\\w\\u0400-\\u04ff])/g) || []).length;
+        // Current table: TCP / HTTP, with units in the heading. Only actual latency cells count.
+        const pairs = [...document.querySelectorAll('.gx-page:not([hidden]) .gx-xt__c[data-ck="rtt"]')].filter((e) =>
+          e.offsetWidth && /^(?:UDP|—|\\d+)\\s*\\/\\s*(?:—|\\d+)$/.test(e.innerText.trim()) && /\\d/.test(e.innerText)).length;
+        const rtt = pairs || labelled;
         const phone = window.innerWidth < 768;   // the phone list is dense by design: the RTT is in the exit's sheet
         return { ok: work > 0 && (rtt > 0 || phone), detail: work + " «работает», " + (phone ? "list rows" : rtt + " RTT values") }; })()`,
       rules: `(() => { const t = ${PAGE_TXT}; const ok = /Россия напрямую|Russia direct/i.test(t); return { ok, detail: ok ? "«Россия напрямую» shown" : "no profile «Россия напрямую» on the page" }; })()`,
       scheme: `(() => { const p = document.querySelector('.gx-page:not([hidden])'); if (!p) return { ok: false, detail: "no page" };
         const phone = window.innerWidth < 768;
+        // The current phone view is a list on the scheme page itself, outside #schemeBox.
+        if (phone && p.dataset?.page === 'scheme' && p.querySelector('.kk-msearch')) {
+          const count = p.querySelectorAll('.gx-msec .kk-mrow2').length;
+          if (count && p.querySelector('.gx-mlist .gx-mrow')) return { ok: true, detail: "scheme phone list (" + count + " devices)" };
+        }
         const mlist = phone && p.querySelector('#schemeBox .gx-mlist, #schemeBox .gx-empty');
         if (mlist) return { ok: true, detail: "scheme phone list (" + p.querySelectorAll('#schemeBox .gx-mlist__i').length + " chains)" };
         const g = p.querySelector('svg, canvas'); const n = p.querySelectorAll('svg *').length; return { ok: !!g && n > 20, detail: g ? "scheme drawn (" + n + " svg nodes)" : "no scheme graphic" }; })()`,
@@ -324,8 +333,15 @@ async function main() {
         const dlg = await until(`!!document.querySelector('.kk-iss [data-qr-pick="sub"][aria-selected="true"]')`, 15000);
         if (dlg) await until(SUB_READY, 15000);
         await sleep(300);
+        // Desktop detection may select Other or Linux. Check the iOS order on the iOS tab.
+        const IOS = '.kk-iss [data-plat="ios"]';
+        if (dlg && await until(`!!document.querySelector('${IOS}:not(:disabled)')`, 5000)) {
+          await js(`(() => { const b = document.querySelector('${IOS}'); if (b.getAttribute("aria-checked") !== "true") b.click(); })()`);
+          await until(`!!document.querySelector('${IOS}[aria-checked="true"]') && (${SUB_READY})`, 10000);
+        }
         const SUBQ = `(() => { const d = document.querySelector('.kk-iss'); if (!d) return { ok: false, detail: "no dialog" };
           const sel = d.querySelector('[data-qr-pick="sub"][aria-selected="true"]');
+          if (!d.querySelector('[data-plat="ios"][aria-checked="true"]')) return { ok: false, detail: "iOS platform not selected" };
           const panel = d.querySelector('.kk-iss__tb') || d;
           const names = [...panel.querySelectorAll('.gs-app')].filter((e) => e.offsetParent).map((e) => ((e.querySelector('.gs-app__n b') || e).innerText || "").trim().split("\\n")[0].trim().slice(0, 30)).filter(Boolean);
           const low = names.map((x) => x.toLowerCase()), incy = low.indexOf("incy"), karing = low.indexOf("karing");

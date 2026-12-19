@@ -109,6 +109,9 @@ function scoreOf(o) {
       retry: stale ? null : { at: "15:40", links: ["up"], link: "up", test: "net_up", value: 5, unit: "Мбит/с" }, base_since: [] } };
 }
 let SCORE = scoreOf();
+// Таймеры в тестовом DOM мгновенные. Между двумя запусками возвращается готовая проверка.
+const detailRun = API.run;
+API.run = (id, opts) => opts && opts.progress ? Promise.resolve({id, state: "done", status: "ok"}) : detailRun(id);
 const K0 = window.KaskadPanel;
 K0.API.host.score = () => Promise.resolve(clone(SCORE));
 const NAVS = [];
@@ -657,6 +660,104 @@ console.log(JSON.stringify({ dis: sh.disabled, tip: sh.getAttribute("aria-label"
 
 @unittest.skipUnless(HAS_NODE, "no node")
 class CostWindowTest(unittest.TestCase):
+    def test_preparing_and_retry_only_read_and_preserve_the_selection(self):
+        r = go("""
+PKGS = NOPK;
+let reject, ready;
+const price = API.price;
+API.price = () => new Promise((resolve, fail) => { ready = resolve; reject = fail; });
+await mount([], { tab: "now" });
+const d = await openCostWin();
+const loading = d.box.textContent;
+startsWith(d.box, "Полная").click();
+const blocked = btnIn(foot(d), "Проверить").disabled;
+reject(new Error("offline")); await wait();
+const error = d.box.textContent;
+btnIn(foot(d), "c.retry").click();
+const retrying = d.box.textContent;
+ready(await price()); await wait();
+const before = POSTS.length;
+btnIn(foot(d), "Проверить").click(); await wait();
+console.log(JSON.stringify({ loading, blocked, error, retrying, before, posts: POSTS }));
+""")
+        self.assertTrue(r["blocked"])
+        self.assertIn("Готовим проверку", r["loading"])
+        self.assertIn("Не удалось подготовить", r["error"])
+        self.assertIn("Готовим проверку", r["retrying"])
+        self.assertEqual(r["before"], 0)
+        self.assertEqual(r["posts"], [{"mode": "full", "confirm": "f0f0f0f0"}])
+
+    def test_follow_worker_through_retry_then_refresh_without_navigation(self):
+        r = go("""
+PKGS = NOPK;
+const timers = [], reads = [];
+let scores = 0, runs = 0;
+const timeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms) => ms >= 1000 ? timers.push(fn) : timeout(fn, ms);
+const tick = async () => { await timers.shift()(); await wait(); return SEC.textContent; };
+K0.API.host.score = async () => { scores++; return clone(SCORE); };
+API.runs = async () => { runs++; return {runs: [], more: false}; };
+API.run = async (id, opts) => {
+  reads.push([id, opts.progress]);
+  if (reads.length === 1) throw new Error("offline");
+  if (reads.length === 2) return {id: "0000000000", state: "done", status: "ok"};
+  if (reads.length === 3) return {id, state: "pending", progress: {k: 4, m: 10, step:"dns"}};
+  return {id, state: "done", status: "partial", measured: 16, total: 19, why_text: "Ошибка точки",
+    missing: [{test: "load_rtt", why: "no_upload"}, {test: "net_up", why: "no_target"}, {test: "load_retr", why: "no_upload"}]};
+};
+await mount([], { tab: "now" });
+const d = await openCostWin();
+startsWith(d.box, "Полная").click();
+btnIn(foot(d), "Проверить").click(); await wait();
+const retry = await tick(), wrong = await tick(), stage = await tick();
+btnIn(SEC, "Показать ход проверки").click(); await wait();
+const before = [scores, runs, POSTS.length, READS.length];
+const done = await tick();
+console.log(JSON.stringify({retry, wrong, stage, before, done, after:[scores, runs, timers.length], reads,
+  unlocked: !!btnIn(SEC, "Проверить сейчас")}));
+""")
+        self.assertIn("Повторим запрос", r["retry"])
+        self.assertIn("Идёт проверка сервера", r["wrong"])
+        self.assertIn("Ответ DNS. Этап 4 из 10", r["stage"])
+        self.assertEqual(r["before"], [1, 1, 1, 1])
+        self.assertEqual(r["after"], [2, 2, 0])
+        self.assertEqual(r["reads"], [["abcdef0123", True]] * 4)
+        self.assertTrue(r["unlocked"])
+        for phrase in ("неполными данными", "16 из 19", "скорость отдачи", "повторы TCP под нагрузкой"):
+            self.assertIn(phrase, r["done"])
+
+    def test_resume_after_leave_and_stop_at_deadline_without_another_post(self):
+        r = go("""
+let saved, clock = Date.now(), response, polls = 0;
+const timers = [], timeout = globalThis.setTimeout;
+Date.now = () => clock;
+globalThis.setTimeout = (fn, ms) => ms >= 1000 ? timers.push(fn) : timeout(fn, ms);
+globalThis.sessionStorage = {getItem: () => saved, setItem: (k, val) => { saved = val; }, removeItem: () => { saved = null; }};
+API.run = (id, opts) => {
+  polls++;
+  if (polls === 1) return new Promise(r => { response = r; });
+  return Promise.resolve({id, state:"pending", progress:null});
+};
+PKGS = NOPK;
+await mount([], {tab:"now"});
+const d = await openCostWin();
+btnIn(foot(d), "Проверить").click(); await wait();
+const pending = JSON.parse(saved);
+timers.shift()(); await wait();
+PAGE.leave();
+await mount([], {tab:"history"});
+response({id:pending.id, state:"done", status:"ok"}); await wait();
+const resumed = SEC.textContent.includes("Идёт проверка сервера");
+clock = pending.until + 1;
+await timers.shift()(); await wait();
+console.log(JSON.stringify({pending, resumed, saved, polls, posts: POSTS.length, reads: READS.length,
+  timers: timers.length, unknown: SEC.textContent.includes("Результат пока не получен")}));
+""")
+        self.assertEqual(sorted(r["pending"]), ["id", "mode", "until"])
+        self.assertTrue(r["resumed"] and r["unknown"])
+        self.assertIsNone(r["saved"])
+        self.assertEqual([r["polls"], r["posts"], r["reads"], r["timers"]], [2, 1, 1, 0])
+
     def test_the_tick_of_the_programs_and_the_start_with_the_key(self):
         r = go("""
 await mount([], { tab: "now" });
@@ -667,7 +768,7 @@ const why = d.box.textContent;
 btnIn(d.box, "Разрешаю поставить sysbench, fio").click(); await wait();
 const go2 = btnIn(foot(d), "Проверить").disabled;
 btnIn(foot(d), "Проверить").click(); await wait(10);
-console.log(JSON.stringify({ asked, go1, go2, why, last: POSTS[POSTS.length - 1], open: d.open, toast: TOASTS.map((x) => x[0]), text: d.box.textContent }));
+console.log(JSON.stringify({ asked, go1, go2, why, last: POSTS[POSTS.length - 1], open: d.open, toast: TOASTS.map((x) => x[0]), text: d.box.textContent, page: SEC.textContent }));
 """)
         self.assertEqual(r["asked"], {"posts": [], "reads": 1})     # цена обоих видов — одно чтение, без POST (Н-15)
         self.assertTrue(r["go1"])                        # без галочки «Проверить» выключена
@@ -675,7 +776,8 @@ console.log(JSON.stringify({ asked, go1, go2, why, last: POSTS[POSTS.length - 1]
         self.assertFalse(r["go2"])
         self.assertEqual(r["last"], {"mode": "quick", "confirm": "0a0a0a0a", "install": True})
         self.assertFalse(r["open"])
-        self.assertEqual(r["toast"], ["Проверка началась"])
+        self.assertIn("Проверка завершена", r["page"])
+        self.assertEqual(r["toast"], [])
 
     def test_the_upload_in_russia_tick_on_by_default(self):
         """D-144 (владелец 29.10): у полной проверки сервера, который может быть в России (``upload_ru`` цены), —
@@ -794,8 +896,9 @@ console.log(JSON.stringify({ before, text, dis, bodies: POSTS, open: d.open }));
 RUNNING = true;
 await mount([], { tab: "now" });
 const d1 = await openCostWin();
-const run1 = { text: d1.box.textContent, n: POSTS.length, reads: READS.length, dis: btnIn(foot(d1), "Проверить").disabled };
-d1.close();
+const run1 = { text: d1.box.textContent, n: POSTS.length, reads: READS.length, dis: !btnIn(foot(d1), "Проверить") };
+btnIn(foot(d1), "Показать ход проверки").click();
+if (d1.open || POSTS.length) throw new Error("running check must not start again");
 RUNNING = false; LIMIT = "full"; PKGS = NOPK; POSTS.length = 0;
 const d2 = await openCostWin();
 const fullDis = startsWith(d2.box, "Полная").disabled, quickDis = startsWith(d2.box, "Быстрая").disabled;

@@ -75,6 +75,16 @@ def _row(n, snap=None, runner=None):
              # Н-128 (round 16): how many exits the installation sets up (the task's plan; a task of before — 0)
              plan=_plan(t),
              deleting=flow.deleting(n))              # Н-110: «удаляется» in every tab, from the start of the deletion
+    if n.get("state") in ("failed", "refused"):
+        # A finished rollback has no step to resume. Start a new SSH check.
+        p["restart"] = (not p["deleting"] and not n.get("enrolled") and not n.get("bound")
+                        and (not t or t["step"] == "failed"))
+    diagnostic = flow.docker_code(p["code"], n.get("detail"))
+    if diagnostic and n.get("state") == "failed":
+        p["diagnostic"] = diagnostic
+        # A support summary must never include the host, credentials or remote output.
+        if store.IID.fullmatch(p["iid"] or ""):
+            p["support"] = "%s · iid=%s\n%s" % (diagnostic, p["iid"], flow.text(p["code"], n["detail"]))
     return p
 
 

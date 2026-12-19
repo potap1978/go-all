@@ -245,7 +245,9 @@
       head.replaceChildren(...headNodes().filter(Boolean));
       if (tab === "now") body.dataset.find = "diag.now";            // расписание — без якоря: его ищут как «settings.health»
       else if (tab === "history") body.dataset.find = "diag.history";
-      body.replaceChildren(...[tab === "schedule" ? schedView() : tab === "now" ? nowView() : histView()].filter(Boolean));
+      const view = tab === "schedule" ? schedView() : tab === "now" ? nowView() : histView();
+      if (tab === "history" && (N.prog || N.result)) body.replaceChildren(benchStatus(), view);
+      else body.replaceChildren(view);
       if (keep && keep.isConnected && document.activeElement !== keep) { try { keep.focus({ preventScroll: true }); } catch (e) { /* не в документе */ } }
     } catch (e) {
       try { console.error(e); } catch (x) { /* консоли нет */ }
@@ -932,7 +934,7 @@
   const DCLS = { partial: " gx-day--partial", green: "", yellow: " gx-day--warn", red: " gx-day--fail", grey: " gx-day--none" };
   const DICO = { partial: "is-partial", green: "is-ok", yellow: "is-warn", red: "is-fail", grey: "is-none" };
   const POP_MS = 220;                                            // уход курсора со дня -> закрыть подсказку (HANDOFF)
-  const N = { doc: null, err: null, lastOn: false, last: null, lastErr: null, seq: 0, prog: null, progTmr: null };
+  const N = { doc: null, err: null, lastOn: false, last: null, lastErr: null, seq: 0, prog: null, progTmr: null, result: null, scoreSeq: 0 };
   const NIC_PRESETS = ["5", "10", "15", "off"];
   const ND = { preset: "15", value: null, loaded: false, saving: false };
   const isNum = (v) => typeof v === "number" && isFinite(v);
@@ -1004,10 +1006,15 @@
       el("div", { class: "gx-nicd__c" }, readOnly ? items.find((p) => p.on)?.label : ctl));
   }
 
-  function loadScore() {
+  function loadScore(refresh) {
     const api = K.API.host;
     if (!api || !api.score) return Promise.resolve();
-    return api.score().then((d) => { N.doc = d || {}; N.err = null; }, (e) => { N.err = e; }).then(() => { if (tab === "now") draw(); });
+    const seq = ++N.scoreSeq;
+    const score = api.score();
+    if (refresh && OVB && OVB.reload) OVB.reload(score);
+    return score.then((d) => {
+      if (seq === N.scoreSeq) { N.doc = d || {}; N.err = null; }
+    }, (e) => { if (seq === N.scoreSeq) N.err = e; }).then(() => { if (seq === N.scoreSeq && tab === "now") draw(); });
   }
   // сколько нужно для сравнения (summary.rel_need сервера; нет — 3, NS-D30)
   const needOf = (sm) => (isNum(sm && sm.rel_need) && sm.rel_need > 0 ? sm.rel_need : 3);
@@ -1049,7 +1056,7 @@
   const WHY = { probes: "dg.why.probes", never: "dg.why.never", not_run: "dg.why.never", failed: "dg.why.failed", load: "dg.why.load", stale: "dg.why.stale",
     // Л3 №8: причина раннера (hostscore.RUN_WHY) — точнее «ошибки замера»; настройки точки отдачи из России в панели нет
     no_upload_ru: "dg.why.inRu", excluded: "dg.why.off", no_target: "dg.why.nopt", no_iperf3: "dg.why.iperf", upload_off: "dg.why.upOff",
-    points_busy: "dg.why.busy",
+    points_busy: "dg.why.busy", no_upload: "dg.why.noUpload",
     // Т-3312 «Мелочь 2»: пробы идут, окно ещё набирается — «ещё измеряется: N ч из 12», как «Почему итог не выше»
     young: "dg.why.young" };
   // В истории показываем причину именно этого замера, даже если следующая проверка уже прошла.
@@ -1225,9 +1232,10 @@
   function toggleLast(sm) {
     N.lastOn = !N.lastOn;
     if (N.lastOn && sm.last_id && !runOf(sm.last_id)) {
-      const id = sm.last_id;
+      const id = sm.last_id, seq = ++N.seq;
       N.lastErr = null;
-      API().run(id).then((d) => { N.last = d && d.id ? d : null; }, (e) => { N.lastErr = e; }).then(() => draw());
+      API().run(id).then((d) => { if (seq === N.seq) N.last = d && d.id ? d : null; },
+        (e) => { if (seq === N.seq) N.lastErr = e; }).then(() => { if (seq === N.seq) draw(); });
     }
     draw();
   }
@@ -1255,7 +1263,8 @@
     if (ci >= 0) under.push(markText(rows[ci], ms[ci], sm, need));
     (sm.base_since || []).forEach((b) => { if (b && BASE[b.kind] && b.day) under.push(t("dg.baseLine", { date: dateWord(b.day), what: t(BASE[b.kind]) })); });
     under.forEach((x) => bottom.push(el("span", { class: "gx-chk__u", text: x })));
-    const go = U.btn(t("dg.checkBtn"), "primary", () => openCost(), { md: true, tip: t("dg.checkX"), cls: phone() ? "kk-mbtn" : "" });
+    const go = U.btn(t(N.prog ? "dg.progShow" : "dg.checkBtn"), "primary", () => openCost(),
+      { md: true, tip: t(N.prog ? "dg.progT" : "dg.checkX"), cls: phone() ? "kk-mbtn" : "" });
     // «Поделиться» (C10): только здесь, у балла на «Сейчас» (в истории, детали и сравнении проверки её нет, §11.1 п. 24)
     const share = U.btn(t("dg.share"), "tertiary", () => openShare(), { md: true, icon: "arrow-up-from-line", tip: t("dg.shareTip"), cls: phone() ? "kk-mbtn" : "" });
     const lastBtn = sm.last_id ? el("button", { type: "button", class: "gx-chk__last", "aria-expanded": String(N.lastOn) }, t("dg.lastBtn"), K.icon("chevron-down", 14)) : null;
@@ -1493,54 +1502,124 @@
       return el("section", { class: "gx-card", "aria-label": t("dg.totK") }, el("div", { class: "kb-ck__r gx-chk__main" }, sp.top, sp.bottom));
     }
     // радар и итог перерисовываются, когда пришёл балл (метка части в compute); колонка — заново из того же ответа
-    return K.blk(() => ({ v: OVB.ver(), ph: phone(), on: N.lastOn }), () => { const sp = scoreParts(doc, rows, ms); return OVB.scoreCard({ top: sp.top, bottom: sp.bottom }); }, { cls: "kb-ck-wrap" });
+    return K.blk(() => ({ v: OVB.ver(), ph: phone(), on: N.lastOn, busy: !!N.prog }), () => { const sp = scoreParts(doc, rows, ms); return OVB.scoreCard({ top: sp.top, bottom: sp.bottom }); }, { cls: "kb-ck-wrap" });
+  }
+  // The POST acknowledges a worker, not its result. Keep only the ID, mode and deadline
+  // in this tab. No confirmation keys, no new POST when returning to the page.
+  const BENCH_KEY = "kaskad.bench.pending";
+  const BENCH_STEPS = { inv: "dg.stageInventory", cpu_a: "dg.test.cpu_1t", now: "dg.stageNetwork", dns: "dg.test.dns",
+    cpu_mt: "dg.test.cpu_mt", crypto: "dg.ck.enc", chacha_1t: "dg.test.chacha_1t", aes_1t: "dg.test.aes_1t",
+    mem: "dg.test.mem_bw", disk: "dg.stageDisk", net: "dg.stageSpeed", net_down: "dg.ck.down", net_up: "dg.ck.up", cpu_b: "dg.test.cpu_sustain" };
+  function rememberRun(p) {
+    try {
+      if (p) sessionStorage.setItem(BENCH_KEY, JSON.stringify({ id: p.id, mode: p.mode, until: p.until }));
+      else sessionStorage.removeItem(BENCH_KEY);
+    } catch (_) { /* storage unavailable */ }
   }
   function stopLiveProg() {
     if (N.progTmr) { clearTimeout(N.progTmr); N.progTmr = null; }
     N.prog = null;
   }
-  function startLiveProg(mode) {
+  function watchRun(p) {
     stopLiveProg();
-    N.prog = { mode: mode === "full" ? "full" : "quick", stage: 1 };
-    const step = () => {
-      if (!N.prog || !body) { stopLiveProg(); return; }
-      if (N.prog.stage < 3) {
-        N.prog.stage += 1;
-        if (tab === "now") draw();
-        N.progTmr = setTimeout(step, 1350);
-        if (N.progTmr && typeof N.progTmr.unref === "function") N.progTmr.unref();
-      } else {
-        stopLiveProg();
-        loadScore();
-        if (tab === "now") draw();
-      }
+    N.result = null;
+    N.prog = p;
+    const schedule = (ms) => {
+      N.progTmr = setTimeout(poll, ms);
+      if (N.progTmr && typeof N.progTmr.unref === "function") N.progTmr.unref();
     };
-    N.progTmr = setTimeout(step, 1100);
-    if (N.progTmr && typeof N.progTmr.unref === "function") N.progTmr.unref();
+    const poll = async () => {
+      if (N.prog !== p || !body || SCHED) return;
+      N.progTmr = null;
+      let r;
+      try { r = await API().run(p.id, { progress: true }); } catch (_) { /* recover after a transient error */ }
+      if (N.prog !== p || !body || SCHED) return;
+      if (!r || r.id !== p.id) r = null;
+      const done = r && r.state === "done" && !!r.status;
+      if (done || Date.now() >= p.until) {
+        stopLiveProg();
+        rememberRun(null);
+        N.result = done ? r : { state: "unknown" };
+        N.seq += 1;
+        N.last = null; N.lastOn = false; N.lastErr = null;
+        N.doc = null; N.err = null;
+        if (H.day) H.dayInfo = null;
+        loadRuns(false);
+        loadScore(true);
+        return;
+      }
+      const a = r && r.progress;
+      const k = a && a.k, m = a && a.m, retry = !r || r.state !== "pending";
+      const label = a && BENCH_STEPS[a.step];
+      if (p.k !== k || p.m !== m || p.label !== label || p.retry !== retry) {
+        Object.assign(p, { k, m, label, retry });
+        const live = body.querySelector(".gx-bench-live");
+        if (live && live.replaceWith) live.replaceWith(benchStatus());
+        else draw();
+      }
+      schedule(retry ? 5000 : 2500);
+    };
+    schedule(1000);
   }
-  function benchProgBlock(stage, mode, compact) {
-    const pct = stage <= 1 ? 28 : stage === 2 ? 66 : 94;
-    const stages = [
-      [1, t("dg.progS1")],
-      [2, t("dg.progS2")],
-      [3, t("dg.progS3")],
-    ];
-    const bar = el("progress", { class: "gx-prog", max: "100", value: String(pct) });
-    const steps = el("div", { class: "gx-bench-steps" }, stages.map((st) => {
-      const cls = "gx-bench-step" + (st[0] < stage ? " is-done" : st[0] === stage ? " is-cur" : "");
-      return el("div", { class: cls },
-        el("span", { class: "gx-bench-step__n", text: st[0] < stage ? "✓" : String(st[0]) }),
-        el("span", { class: "gx-bench-step__l", text: st[1] }));
-    }));
-    const headRow = el("div", { class: "gx-bench-live__h" },
-      el("span", { class: "gx-bench-live__t", text: t("dg.progT") + " · " + t(MODE[mode] || "dg.quick") }),
-      compact ? null : U.btn(t("dg.close"), "ghost", () => { stopLiveProg(); draw(); }));
-    return el(compact ? "div" : "section", { class: (compact ? "" : "gx-card ") + "gx-bench-live", role: "status", "aria-live": "polite" },
-      headRow, bar, steps);
+  function resumeRun() {
+    if (readOnly || N.prog) return;
+    let p;
+    try { p = JSON.parse(sessionStorage.getItem(BENCH_KEY)); } catch (_) { return; }
+    if (!p) return;
+    if (!/^[0-9a-f]{10}$/.test(p.id) || !isNum(p.until) || p.until < Date.now() - 60000 || p.until > Date.now() + 3600000) {
+      rememberRun(null);
+      return;
+    }
+    watchRun({ id: p.id, mode: p.mode, until: p.until });
+  }
+  function startLiveProg(r, mode) {
+    if (!r || !/^[0-9a-f]{10}$/.test(r.id)) return;
+    const p = { id: r.id, mode, until: Date.now() + (Number(r.price && r.price.max_min) || 6) * 60000 + 30000 };
+    rememberRun(p);
+    if (body && !SCHED) { watchRun(p); draw(); }
+  }
+  function showProgress() {
+    const node = body && body.querySelector(".gx-bench-live");
+    if (node) node.scrollIntoView({ block: "nearest" });
+  }
+  const waiting = (title, hint) => el("div", { class: "gx-busy", role: "status", "aria-live": "polite" },
+    el("span", { class: "gx-spin", "aria-hidden": "true" }),
+    el("div", { class: "gx-busy__b" }, el("div", { class: "gx-busy__t", text: title }),
+      el("div", { class: "gx-busy__h", text: hint })));
+  function benchStatus() {
+    const p = N.prog;
+    if (p) {
+      const step = isNum(p.k) && isNum(p.m) && p.k > 0 && p.k <= p.m;
+      const msg = p.retry ? t("dg.progRetry") : step ? (p.label ? capFirst(t(p.label)) + ". " : "") +
+        t("dg.progStep", { k: p.k, m: p.m }) : t("dg.progWaiting");
+      return el("section", { class: "gx-bench-live" },
+        waiting(t("dg.progT") + (MODE[p.mode] ? " · " + t(MODE[p.mode]) : ""), msg),
+        step ? el("progress", { class: "gx-prog", "aria-label": msg, max: String(p.m), value: String(p.k - 1) }) : null);
+    }
+    const r = N.result;
+    if (!r) return null;
+    const ok = r.status === "ok", partial = r.status === "partial";
+    const title = r.state === "unknown" ? t("dg.progUnknown") : ok ? t("dg.progDone") : partial ? t("dg.progPartial")
+      : t("dg.progEnded", { status: t(FLAG[r.status === "skipped" ? "skip" : r.status] || "dg.flag.failed") });
+    const details = [];
+    if (r.total > 0 && isNum(r.measured)) details.push(t("dg.progCount", { n: r.measured, total: r.total }));
+    const missing = Array.isArray(r.missing) ? r.missing : [];
+    const noUpload = (key) => missing.some((x) => x.test === key && x.why === "no_upload");
+    if (missing.some((x) => x.test === "net_up" && x.why === "no_target") && noUpload("load_rtt") && noUpload("load_retr")) {
+      details.push(t("dg.progNoUpload"));
+    } else if (r.why_text) details.push(r.why_text);
+    else {
+      const first = missing.find((x) => x.why !== "no_upload" && TEST[x.test] && WHY[x.why]);
+      if (first) details.push(capFirst(testName(first.test)) + " — " + nmText(first) + ".");
+    }
+    const btns = [];
+    if (tab !== "history") btns.push(U.btn(t("nav.diagHistory"), "tertiary", () => K.goNav(ID, { tab: "history" })));
+    btns.push(U.btn(t("dg.close"), "ghost", () => { N.result = null; draw(); }));
+    return U.al(ok ? "success" : partial || r.state === "unknown" ? "warning" : "danger", title, details.join(" "), { btns });
   }
   function nowView() {
     wantOvb();
-    const prog = N.prog ? benchProgBlock(N.prog.stage, N.prog.mode, false) : null;
+    const prog = benchStatus();
     if (!N.doc) {
       const st = N.err ? K.Tpl.state("error", { text: N.err.message || "", onRetry: () => loadScore() }) : K.Tpl.state("loading", { rows: 4 });
       return el("div", { class: "gx-now" }, prog, st, speedCard());
@@ -1569,7 +1648,8 @@
   }
   function openCost(mode0) {
     if (readOnly) return K.toast(t("tg.benchWeb"), "", "info");
-    const C = { mode: mode0 === "full" ? "full" : "quick", price: {}, err: {}, pkgs: null, consent: false, busy: false, msg: null, loading: true, done: false,
+    if (N.prog && !SCHED) return showProgress();
+    const C = { mode: mode0 === "full" ? "full" : "quick", price: {}, err: {}, pkgs: null, consent: false, busy: false, msg: null, loading: false, retry: false, done: false,
       upq: false, up: true, pk3: null, cset: "" };
     const box = el("div", { class: "gx-cost" });
     const dlg = K.openDialog({ size: "md", title: t("dg.costT"), sub: t("dg.costSub"), blocks: [box], onClose: () => { C.done = true; } });
@@ -1615,11 +1695,15 @@
           kids.push(U.al("", t("dg.pkgNone", { pkgs: p.missing.join(", ") }), ""));
         }
       }
-      if (C.busy) kids.push(benchProgBlock(1, C.mode, true));
+      if (C.loading) kids.push(waiting(t("dg.costPrep"), t("dg.costPrepX")));
+      if (C.busy) kids.unshift(waiting(t("dg.costSending"), t("dg.costSendingX")));
       if (C.msg) kids.push(U.al(C.msg.tone, C.msg.title, C.msg.text));
       if (need && !C.consent && ready) kids.push(el("p", { class: "gx-cost__why", text: t("dg.consentWhy") }));   // почему «Проверить» выключена
       box.replaceChildren(...kids.filter(Boolean));
-      const go = U.btn(t("dg.costGo"), "primary", () => run(need ? true : null), { md: true, dis: !ready || (need && !C.consent) });
+      const go = C.stop && !SCHED ? U.btn(t("dg.progShow"), "primary", () => { dlg.close(null); showProgress(); }, { md: true })
+        : C.retry ? U.btn(t("c.retry"), "primary", prepare, { md: true })
+        : U.btn(t("dg.costGo"), "primary", () => run(need ? true : null), { md: true, dis: !ready || (need && !C.consent) });
+      if (C.busy) go.setAttribute("aria-busy", "true");
       const foot = [U.btn(t("dg.costNo"), "ghost", () => dlg.close(null), { md: true }), go];
       dlg.setFoot(foot);
       back();
@@ -1637,7 +1721,7 @@
         setPkgs(b.pkgs, withUp());          // набор запроса: галочка и вид во время запроса заперты (busy)
         return { tone: "warning", title: t("dg.pkgAsk"), text: String(b.error || "") };
       }
-      if (code === "running") { C.stop = true; return { tone: "warning", title: t("dg.costRunning"), text: t("dg.costRunningX") }; }
+      if (code === "running") return running(b.id);
       // идёт замер от устройства до сервера (BC5): проверка сервера ждёт его — текст сервера с остатком секунд
       if (code === "speed_test") return { tone: "warning", title: String(b.error || t("dg.costSpeedTest")), text: "" };
       if (code === "limit") return overDay(b, m);
@@ -1650,10 +1734,15 @@
       return { tone: "warning", title: String(b.error || b.text || t("dg.costLimitShort")), text: isNum(td.all) ? t("dg.costToday", { all: K.fmtInt(td.all), full: K.fmtInt(td.full || 0) }) : "" };
     }
     // цена обоих видов одним чтением (сервер считает цену и пакеты, ничего не запускает) -> первое, что сказать, или null
+    function running(id) {
+      if (!C.done) startLiveProg({ id }, null);
+      C.stop = true;
+      return { tone: "warning", title: t("dg.costRunning"), text: t("dg.costRunningX") };
+    }
     function ask() {
       return readPrice().then((d) => {
         const doc = d || {}, modes = doc.modes || {}, lim = doc.limit || {};
-        if (doc.running) { C.stop = true; return { tone: "warning", title: t("dg.costRunning"), text: t("dg.costRunningX") }; }
+        if (doc.running) return running(doc.running);
         const said1 = [];
         TYPES.forEach((m) => {
           if (lim[m]) said1.push(overDay(lim[m], m));
@@ -1662,11 +1751,16 @@
         setPkgs(doc.pkgs, false);
         C.upq = !!(doc.upload_ru && typeof doc.upload_ru === "object");
         C.pk3 = C.upq && doc.upload_ru.pkgs && typeof doc.upload_ru.pkgs === "object" ? doc.upload_ru.pkgs : null;
+        if (!TYPES.some((m) => C.price[m]) && !said1.length) return priceError();
         return said1[0] || null;
-      }, (e) => ({ tone: "danger", title: t("dg.costFailed"), text: String((e && e.message) || "") }));
+      }, priceError);
+    }
+    function priceError(e) {
+      C.retry = true;
+      return { tone: "danger", title: t("dg.costPrepFailed"), text: String((e && e.message) || "") };
     }
     function run(install) {
-      if (C.busy || !C.price[C.mode]) return null;
+      if (C.done || C.busy || C.loading || C.stop || C.err[C.mode] || !C.price[C.mode]) return null;
       const m = C.mode;
       const b = { mode: m, confirm: C.price[m].confirm };
       if (willInstall(cur()) && install !== null) b.install = !!install;
@@ -1676,10 +1770,9 @@
       return start(b).then((r) => {
         C.busy = false;
         dlg.close(true);
-        startLiveProg(m);
-        if (tab === "now") draw();
-        K.toast(t("dg.costStarted"), t("dg.costStartedX", { n: K.fmtInt((r && r.price && r.price.max_min) || C.price[m].max_min || 0) }), "success");
-        loadScore();
+        startLiveProg(r, m);
+        showProgress();
+        if (!N.prog) K.toast(t("dg.costStarted"), t("dg.costStartedX", { n: K.fmtInt((r && r.price && r.price.max_min) || C.price[m].max_min || 0) }), "success");
         loadDoc();
       }, (e) => {
         C.busy = false;
@@ -1687,14 +1780,20 @@
         paint();
       });
     }
-    paint();
-    return ask().then((said1) => {
-      C.loading = false;
-      const ok = (m) => !!C.price[m] && !C.err[m];
-      if (!ok(C.mode)) C.mode = ok("quick") ? "quick" : ok("full") ? "full" : C.mode;
-      C.msg = said1;
+    function prepare() {
+      if (C.done || C.loading || C.busy) return;
+      C.retry = false; C.msg = null; C.loading = true;
       paint();
-    });
+      return ask().then((said1) => {
+        if (C.done) return;
+        C.loading = false;
+        const ok = (m) => !!C.price[m] && !C.err[m];
+        if (!ok(C.mode)) C.mode = ok("quick") ? "quick" : ok("full") ? "full" : C.mode;
+        C.msg = said1;
+        paint();
+      });
+    }
+    return prepare();
   }
 
   // ── раздел ────────────────────────────────────────────────────────────────────────────────────────────
@@ -1718,6 +1817,7 @@
       body = el("div", { class: "gx-diag__body" });
       root.append(el("div", { class: "gx-diag" }, head, body));
       apply(K.navState());
+      resumeRun();
       draw();
       loadDoc();
       loadRuns(false);
@@ -1734,6 +1834,7 @@
     openShare: () => openShare(),
     // «Настройки › Проверка сервера» (круг 1 Т1): только расписание — время сервера строкой и список с листом правки
     schedule(box) {
+      stopLiveProg();
       SCHED = true;
       tab = "schedule";
       root = box;
@@ -1745,6 +1846,6 @@
       loadNicDrops();
     },
     // «Последняя проверка» раскрыта только пока раздел открыт
-    leave() { stopLiveProg(); H.daySeq += 1; H.dayInfo = null; H.dayError = false; H.day = null; SCHED = false; root = null; head = null; body = null; N.lastOn = false; N.last = null; N.lastErr = null; N.seq += 1; },
+    leave() { stopLiveProg(); N.result = null; N.scoreSeq += 1; H.daySeq += 1; H.dayInfo = null; H.dayError = false; H.day = null; SCHED = false; root = null; head = null; body = null; N.lastOn = false; N.last = null; N.lastErr = null; N.seq += 1; },
   });
 })();

@@ -118,7 +118,7 @@
     var t = now() + OFF, day0 = Math.floor(t / 86400) * 86400 - OFF;
     return day0 - daysAgo * 86400 + h * 3600 + m * 60;
   }
-  var RUNS = [];
+  var RUNS = [], mockBench = null, nextBenchId = 0x100000;
   (function build() {
     if (Q.get('hist') === 'none') { return; }
     var n = 0;
@@ -381,6 +381,20 @@
     }
     if ((m = /^\/api\/host\/bench\/([^/]+)$/.exec(path)) && method === 'GET') {
       var one = RUNS.find(function (r) { return r.id === m[1]; });
+      if (u.searchParams.get('progress') === '1') {
+        if (mockBench && mockBench.id === m[1]) {
+          var k = 1 + Math.floor((Date.now() - mockBench.start) / 2000);
+          if (k <= 3) { return resp(200, { ok: true, id: m[1], state: 'pending', progress: { k: k, m: 3, step: ['cpu_mt', 'disk', 'net_down'][k - 1] } }); }
+          one = { id: m[1], ts: mockBench.ts, end_ts: now(), mode: mockBench.mode, by: 'panel', status: 'ok', dur_s: 6, drops: [] };
+          RUNS.unshift(one);
+          mockBench = null;
+        }
+        var entries = one ? detail(one).tests : [];
+        var missing = entries.filter(function (x) { return !x.ok; }).map(function (x) { return { test: x.test, why: x.why }; });
+        return resp(200, one ? { ok: true, state: 'done', id: one.id, status: one.status, mode: one.mode, why_text: one.why_text,
+          total: entries.length, measured: entries.length - missing.length, missing: missing }
+          : { ok: true, id: m[1], state: 'pending', progress: null });
+      }
       if (!/^[0-9a-f]{10}$/.test(m[1]) || !one) { return resp(404, { ok: false, error: L('Такой проверки нет.', 'No such check.') }); }
       return later(120, function () { return new Response(JSON.stringify(detail(one)), { status: 200, headers: { 'Content-Type': 'application/json' } }); });
     }
@@ -473,7 +487,8 @@
       }
       if (PK.missing.length && typeof body.install !== 'boolean') { return resp(409, { ok: false, code: 'need_install', price: pr, pkgs: PK, error: L('Для проверки нужны программы — ответьте, ставить ли их. Ничего не запущено.', 'The check needs programs — answer whether to install them. Nothing was started.') }); }
       if (body.iperf !== undefined && typeof body.iperf !== 'boolean') { return resp(400, { ok: false, code: 'invalid', error: L('Параметр «iperf»: такого значения нет.', 'Parameter “iperf”: no such value.'), field: 'iperf' }); }
-      return resp(200, { ok: true, id: 'abcdef0123', unit: 'kaskad-bench-abcdef0123.service', mode: body.mode, missing: [], price: pr,
+      mockBench = { id: hid(++nextBenchId), mode: body.mode, ts: now(), start: Date.now() };
+      return resp(200, { ok: true, id: mockBench.id, unit: 'kaskad-bench-' + mockBench.id + '.service', mode: body.mode, missing: [], price: pr,
         upload_ru: full && body.iperf !== false && Q.get('ru') !== '0' });
     }
     if (path === '/api/host/bench' && method === 'GET') {

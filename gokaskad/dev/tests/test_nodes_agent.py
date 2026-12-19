@@ -24,6 +24,30 @@ from tests import nodes_world as nw
 IID = "7f3a9c21d4e85b60"
 
 
+class DockerJournal(unittest.TestCase):
+    def test_legacy_marker_from_this_attempt_only(self):
+        res = dict(iid=IID, code="E_INSTALL_FAILED", status="failed", detail=dict(product="goamnezia", step="docker"))
+        for entry, category in (("Обнаружен podman вместо Docker", "podman"),
+                                ("Failed to install Docker (apt-get install docker.io containerd)", "package"),
+                                ("Служба Docker не запущена", "service"),
+                                ("Failed to create the Docker network amnezia-dns-net", "network"),
+                                ("Could not get lock /var/lib/dpkg/lock\nНе удалось установить Docker", "lock"),
+                                ("Temporary failure resolving host\nНе удалось установить Docker", "dns"),
+                                ("No space left on device\nНе удалось установить Docker", "space"),
+                                ("unrecognized error", None)):
+            with mock.patch.object(agent, "run", return_value=(0, entry + " PRIVATE", "")) as run:
+                self.assertEqual(agent._docker_failure(IID, res), category)
+                self.assertIn("_SYSTEMD_UNIT=kaskad-node-install-" + IID + ".service", run.call_args[0][0])
+                self.assertLessEqual(run.call_args[1]["timeout"], 4)
+        with mock.patch.object(agent, "run", return_value=(124, "", "timeout")) as run:
+            for changed in (dict(iid="0" * 16), dict(status="ok"), dict(code="E_ROLLBACK_FAILED"),
+                            dict(detail={"product": "govless", "step": "docker"}),
+                            dict(detail={"product": "goamnezia", "step": "docker:api"})):
+                self.assertIsNone(agent._docker_failure(IID, dict(res, **changed)))
+            run.assert_not_called()
+            self.assertIsNone(agent._docker_failure(IID, res))
+
+
 class AgentCase(unittest.TestCase):
 
     def setUp(self):

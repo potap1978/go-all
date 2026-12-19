@@ -446,7 +446,7 @@ class NodeDefaultServerTest(unittest.TestCase):
         self.assertEqual((o["products"], o["ga_mode"], o["gv_mode"], o["domain"], o["families"]),
                          (["goamnezia", "govless"], "lite", "lite", None, [4, 6]))
         with unittest.mock.patch.object(flow, "busy_ports", lambda info: {}), \
-                unittest.mock.patch.object(flow, "default_ref", lambda: "test"):
+                unittest.mock.patch.object(flow, "_update_branch", return_value="test"):
             prods = flow.wanted_products(o, self.INFO, "7f3a9c21d4e85b60", o["families"])
         self.assertEqual([p["id"] for p in prods], ["goamnezia", "govless"])
         self.assertEqual([(p["mode"], p["domain"]) for p in prods], [("lite", None), ("lite", None)])

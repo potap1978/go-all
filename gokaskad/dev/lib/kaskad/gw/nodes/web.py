@@ -335,7 +335,11 @@ def stage(node=None, task=None, session=None):
         out.update(stage=5, stage_part=1.0, fact=tr("gw_nodes.web.fact.done", n=exits))
         out["error"] = nstate == "leg_down"
     else:                                           # cleanup | failed: where it stopped
-        reached = 5 if exits else (4 if (node or {}).get("bound") else (3 if t.get("started") else 2))
+        # started is a rollback flag. It is cleared after a product rolls itself
+        # back, although the installer has already received the entire package.
+        installing = t.get("started") or t.get("wait_since") or t.get("code") in (
+            "E_INSTALL_FAILED", "E_INSTALL_DEAD", "E_SHIELD_FAILED")
+        reached = 5 if exits else (4 if (node or {}).get("bound") else (3 if installing else 2))
         out.update(stage=reached, error=True, fact=tr("gw_nodes.web.fact.stopped"))
     if t.get("halt") or nstate in ("stuck", "exit_add_failed", "check_again", "refused", "failed"):
         out["error"] = True

@@ -390,6 +390,25 @@ def _json(path):
     return doc if isinstance(doc, dict) else None
 
 
+def progress_snapshot(rid):
+    """Read only stage counters and known step names. No systemd call or system inventory."""
+    _check_id(rid)
+    data = _json(os.path.join(work_dir(rid), "progress.json"))
+    if not data or data.get("id") != rid:
+        return None
+    k, m, i, n = (data.get(key) for key in ("k", "m", "i", "n"))
+    if not (type(k) is int and type(m) is int and 1 <= k <= m <= 1000):
+        return None
+    if not (type(i) is int and type(n) is int and 0 <= i <= n <= 1000000):
+        i, n = 0, 0
+    out = dict(k=k, m=m, i=i, n=n)
+    step = data.get("step")
+    if step in ("inv", "cpu_a", "now", "dns", "cpu_mt", "crypto", "chacha_1t", "aes_1t",
+                "mem", "disk", "net", "net_down", "net_up", "cpu_b"):
+        out["step"] = step
+    return out
+
+
 def status(rid, runner=None):
     _check_id(rid)
     runner = runner or sysrun.default_runner()

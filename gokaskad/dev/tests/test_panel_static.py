@@ -281,6 +281,10 @@ class I18nTest(unittest.TestCase):
             out.update(prefix + k for k in re.findall(r'"([^"]+)"', m.group(1)))
         # 3.4: frozen 3.3.7.25 web keys preserved for test_33726_name identifier compatibility
         out.update(("ep.ord.R", "ep.ord.Rt", "n2.ruDns", "n2.ruOwn", "n2.ruWho", "adr.sw.v6EgressDone"))
+        # Old protocol diagram and labels used by cached panel versions.
+        out.update(("ib.colFor", "ib.flowEx", "ib.flowExits", "ib.flowExitsS", "ib.flowSub", "ib.forDev",
+                    "ib.forEx", "ib.forExAlso", "ib.forExTip", "ib.lgBoth", "ib.lgBothS", "ib.lgOnly",
+                    "ib.lgOnlyS", "nw.gb", "qp.linkS"))
         return out
 
     def test_no_duplicate_keys(self):

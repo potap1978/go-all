@@ -353,40 +353,30 @@ a.ux-link, .ux-fold a:not(.ux-btn), .ux-ei a { color: var(--accent-text); }
   .ux-log { width: 100%; }
 }
 
-/* ── «Протоколы», вариант Б r3 (круг 1 Т3: №11, №12, №14, №15; Claude Design export-2026-10-28-it1-d2r3, css/it1-d2b.css)
-   Схема «Устройства → Сервер → Выходы» (.kb2-card), установленные — список строк (.kb2-pl; строка — ProtocolCard o.row),
-   «Можно установить» — две колонки (.kb2-av), окно установки — выбор порта (.kb2-pp). Раскладка — по ширине самого вида
-   (container .kb2): компьютер, узкий список (без колонки «Для чего») и телефон (схема сверху вниз). Рамки «только для
-   выходов», стрелки и пустые точки — --text-3 (решение дизайнера 10) */
+/* «Протоколы». Слева вход для устройств, справа два параллельных способа выхода.
+   На узком экране оба выхода ответвляются от общей линии под Каскадом. */
 .kb2 { display: grid; gap: 16px; align-content: start; min-width: 0; container: kb2 / inline-size; }
 .kb2-card { display: grid; gap: 12px; padding: 16px 18px; border-radius: var(--r-tile); background: var(--card-bg); border: 1px solid var(--card-bd); box-shadow: var(--card-sh); min-width: 0; }
-.kb2-h { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; min-width: 0; }
+.kb2-h { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; min-width: 0; }
 .kb2-h > h2 { margin: 0; font: 600 var(--fs-h3)/1.5rem var(--font-head); }
-.kb2-h__s { flex: 1 1 240px; min-width: 0; font-size: var(--fs-sm); line-height: 1.25rem; color: var(--text-2); }
 .kb2-h > .kk-psecbar__b { margin-left: auto; align-self: center; }
-.kb2-flow { display: grid; grid-template-columns: 150px minmax(0, 1fr) 150px minmax(0, 1fr) 150px; align-items: center; gap: 0 10px; }
+.kb2-flow { display: grid; grid-template-columns: minmax(112px, 150px) minmax(155px, 1fr) minmax(112px, 150px) minmax(220px, 1.25fr) minmax(112px, 150px); align-items: center; gap: 0 10px; }
 .kb2-node { display: grid; justify-items: center; gap: 6px; min-width: 0; padding: 14px 10px; border-radius: var(--r-tile); background: var(--tile-bg); text-align: center; }
 .kb2-node__ic { width: 40px; height: 40px; border-radius: var(--r-field); display: grid; place-items: center; background: var(--surface-3); color: var(--text-2); }
 .kb2-node--mid .kb2-node__ic { background: var(--accent); color: var(--accent-foreground); }
-.kb2-node > b { font: 600 var(--fs)/1.125rem var(--font); }
+.kb2-node > b { max-width: 100%; overflow-wrap: anywhere; font: 600 var(--fs)/1.125rem var(--font); }
 .kb2-node > small { max-width: 100%; font-size: .75rem; line-height: .9375rem; color: var(--text-3); text-wrap: balance; overflow-wrap: anywhere; }   /* перенос, а не многоточие (доска TT r2, «Правки основы») */
-.kb2-lane { display: grid; gap: 8px; min-width: 0; }
-.kb2-arr { position: relative; height: 2px; background: var(--text-3); border-radius: 1px; margin-right: 6px; }
+.kb2-ways, .kb2-lane { display: grid; min-width: 0; gap: 4px; text-align: center; }
+.kb2-ways { gap: 18px; }
+.kb2-arr { position: relative; margin-block: 4px; height: 2px; background: var(--text-3); border-radius: 1px; margin-right: 6px; }
 .kb2-arr::after { content: ""; position: absolute; right: -6px; top: -4px; border: 5px solid transparent; border-left: 7px solid var(--text-3); border-right: 0; }
-.kb2-lane__t { font: 500 .75rem/1rem var(--font); color: var(--text-2); text-align: center; }
-.kb2-lane__no { font-size: .8125rem; line-height: 1.5rem; color: var(--text-3); }
+.kb2-lane__t { font: 600 var(--fs-sm)/1.125rem var(--font); text-wrap: balance; }
+.kb2-lane__detail { font-size: .78125rem; line-height: 1rem; color: var(--text-2); text-wrap: pretty; }
 .kb2-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; min-width: 0; }
-.kb2-chip { display: inline-flex; align-items: center; min-height: 24px; padding: 0 9px; border-radius: var(--r-pill); background: var(--surface-3); color: var(--foreground); font: 500 .78125rem/1.5rem var(--font); white-space: nowrap; }
-.kb2-chip.is-both { background: var(--accent-soft); color: var(--accent-text); }
-.kb2-chip.is-only { background: none; color: var(--text-2); border: 1px dashed var(--text-3); line-height: 1.375rem; box-sizing: border-box; }
-.kb2-lg { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: .78125rem; line-height: 1rem; color: var(--text-2); }
-.kb2-lg > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.kb2-lg i { flex: none; width: 18px; height: 10px; border-radius: 5px; background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-text); }
-.kb2-lg i.is-only { background: none; box-shadow: none; border: 1px dashed var(--text-3); box-sizing: border-box; }
-
+.kb2-chip { display: inline-flex; align-items: center; min-height: 24px; max-width: 100%; padding: 0 9px; border-radius: var(--r-pill); background: var(--accent-soft); color: var(--accent-text); font: 500 .78125rem/1.5rem var(--font); overflow-wrap: anywhere; }
 /* установленные — строки списка; колонки — в rem: «Размер текста» растит их вместе с текстом */
 .kb2-pl { display: grid; min-width: 0; border-radius: var(--r-tile); background: var(--card-bg); border: 1px solid var(--card-bd); box-shadow: var(--card-sh); overflow: hidden; container: kb2pl / inline-size; }
-.kb2-pl__hd, .kb2-pl__r { display: grid; grid-template-columns: 2.25rem 13.75rem minmax(0, 1fr) 7.5rem 12.5rem 1.5rem; align-items: center; gap: 14px; padding: 0 16px; }
+.kb2-pl__hd, .kb2-pl__r { display: grid; grid-template-columns: 2.25rem 13.75rem minmax(0, 1fr) 9rem 1.5rem; align-items: center; gap: 14px; padding: 0 16px; }
 .kb2-pl__hd { min-height: 34px; font: 500 .78125rem/1rem var(--font); color: var(--text-2); border-bottom: 1px solid var(--separator); }
 /* подписи — с колонки имени: пустых ячеек под значок и стрелку нет (пустой узел в сетке с gap — лишний зазор) */
 .kb2-pl__hd > :first-child { grid-column: 2; }
@@ -415,9 +405,6 @@ a.ux-link, .ux-fold a:not(.ux-btn), .ux-ei a { color: var(--accent-text); }
 .kb2-port { display: grid; min-width: 0; }
 .kb2-port > .ux-mono { font: 500 .8125rem/1.125rem var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kb2-port > small { font: 400 .75rem/1rem var(--font); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kb2-rl { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.kb2-role { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 7px 0 5px; border-radius: var(--r-pill); background: var(--surface-2); color: var(--text-2); font: 500 .75rem/1.25rem var(--font); white-space: nowrap; }
-.kb2-role--x { background: var(--accent-soft); color: var(--accent-text); }
 .kb2-pl__chev { justify-self: end; transition: transform var(--dur) var(--ease); }
 .kb2-pl__g.is-open .kb2-pl__chev { transform: rotate(180deg); color: var(--foreground); }
 .ux-pc--row .kb2-pl__al { margin: -6px 16px 10px calc(2.25rem + 30px); }
@@ -428,7 +415,6 @@ a.ux-link, .ux-fold a:not(.ux-btn), .ux-ei a { color: var(--accent-text); }
 .ux-pc--row .ux-pc__d { font-size: var(--fs-sm); line-height: 1.1875rem; color: var(--text-2); text-wrap: pretty; }
 .kb2-pl__meta { display: none; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: var(--fs-sm); line-height: 1.25rem; color: var(--text-2); }
 .kb2-pl__meta.is-multi { display: flex; }
-.kb2-pl__meta.is-multi > .kb2-rl { display: none; }
 .ux-pc--row .ux-pc__acts { padding-top: 0; border-top: 0; gap: 6px; }
 .ux-pc--row .ux-pc__btns { gap: 6px; }
 .ux-btn--swr { gap: 8px; padding-left: 8px; }
@@ -457,11 +443,6 @@ a.ux-link, .ux-fold a:not(.ux-btn), .ux-ei a { color: var(--accent-text); }
 @container kb2pl (max-width: 899px) {
   /* имя — уже (самое длинное «AmneziaWG 3.1 ⚠» ≈ 8,5rem): «N из M на связи» с точками помещается от 768 */
   .kb2-pl__hd, .kb2-pl__r { grid-template-columns: 2.25rem minmax(0, 11rem) minmax(0, 1fr) 7.5rem 1.5rem; }
-  .kb2-pl__hd > :nth-child(4), .ux-pc--row .kb2-pl__r > .kb2-rl { display: none; }
-  .kb2-pl__meta { display: flex; }
-  .kb2-pl__meta > .kb2-pl__mk { display: none; }
-  .kb2-pl__meta.is-multi > .kb2-pl__mk, .kb2-pl__meta.is-multi > .kb2-rl { display: inline; }
-  .kb2-pl__meta.is-multi > .kb2-rl { display: flex; }
 }
 @container kb2pl (max-width: 559px) {
   .kb2-pl__hd { display: none; }
@@ -471,17 +452,16 @@ a.ux-link, .ux-fold a:not(.ux-btn), .ux-ei a { color: var(--accent-text); }
   .ux-pc--row .kb2-pl__chev { grid-column: 3; grid-row: 1; }
   .ux-pc--row .kb2-pl__al { margin: -4px 14px 10px; }
   .ux-pc--row .kb2-pl__b { padding: 0 14px 14px; }
+  .kb2-pl__meta { display: flex; }
   .kb2-pl__meta > .kb2-pl__mk { display: block; }            /* строкой: «Порт: 443/tcp» — пробел после двоеточия не съедается */
-  .kb2-pl__meta > .kb2-rl { display: flex; }
   .ux-pc--row .ux-pc__acts .ux-btn { height: 44px; }
   .ux-pc__del { width: 100%; justify-content: flex-start; }
   .ux-confirm--row .ux-btn { height: 44px; flex: 1 1 auto; }
 }
-/* «Можно установить» — в две колонки (телефон — в одну); метка «и для выходов» у имени */
+/* Установка входов для устройств. На телефоне одна колонка. */
 .kk-igrid.kb2-av { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
 .kb2-av .kk-irow__t { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .kk-irow__tn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kb2-av .kk-irow__t > .kb2-role { flex: none; }
 .kb2-n { font-weight: 500; color: var(--text-3); }
 /* схема на узком виде и телефоне — сверху вниз (Т2) */
 @container kb2 (max-width: 819px) {
@@ -489,8 +469,11 @@ a.ux-link, .ux-fold a:not(.ux-btn), .ux-ei a { color: var(--accent-text); }
   .kb2-node { grid-template-columns: 40px minmax(0, 1fr); justify-items: start; align-items: center; text-align: left; gap: 0 12px; }
   .kb2-node > .kb2-node__ic { grid-row: span 2; }
   .kb2-arr { display: none; }
-  .kb2-lane { padding: 4px 0 4px 18px; border-left: 2px solid var(--text-3); margin-left: 19px; }
-  .kb2-lane__t { text-align: left; }
+  .kb2-flow > .kb2-lane, .kb2-ways { padding: 4px 0 4px 20px; border-left: 2px solid var(--text-3); margin-left: 29px; }
+  .kb2-ways, .kb2-lane { text-align: left; gap: 6px; }
+  .kb2-ways { gap: 14px; }
+  .kb2-ways > .kb2-lane { position: relative; }
+  .kb2-ways > .kb2-lane::before { content: ""; position: absolute; top: .5rem; left: -20px; width: 14px; height: 2px; background: var(--text-3); }
   .kb2-chips { justify-content: flex-start; }
 }
 @container kb2 (max-width: 719px) {

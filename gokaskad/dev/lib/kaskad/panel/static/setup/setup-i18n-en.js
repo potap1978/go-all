@@ -9,6 +9,7 @@ window.KASKAD_SETUP_I18N_EN = {
   "c.next": "Next",
   "c.skip": "Skip",
   "c.copy": "Copy",
+  "nd.restart": "Add again",
   "c.copied": "Copied",
   "c.copyFail": "Couldn’t copy — select the text manually",
   "c.close": "Close",
