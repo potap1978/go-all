@@ -73,6 +73,9 @@ class Net(object):
     redirect to another host goes without it); None — no key."""
 
     def get(self, url, key=None, limit=REPO_MAX, accept=None):
+        """HTTP of the package: ``get(url, key, limit)`` -> bytes. ``key`` — the GitHub key, if the operator has one (the
+        monorepo is public: a request without it is the normal case; with it — through ``ghkey.open_github``,
+        and a redirect to another host goes without it); None — no key."""
         headers = {"User-Agent": "kaskad"}
         if accept:
             headers["Accept"] = accept
@@ -93,6 +96,27 @@ class Net(object):
             raise PkgError("E_PKG_FETCH", {"too_big": True})
         return data
 
+    def get_stream(self, url, key=None, accept=None):
+        """HTTP stream of the package: ``get_stream(url, key)`` -> file-like object.
+        ``key`` — the GitHub key, if the operator has one (the monorepo is public:
+        a request without it is the normal case; with it — through ``ghkey.open_github``,
+        and a redirect to another host goes without it); None — no key."""
+        headers = {"User-Agent": "kaskad"}
+        if accept:
+            headers["Accept"] = accept
+        if key:
+            headers["Authorization"] = "token " + key
+        req = urllib.request.Request(url, headers=headers)
+        opener = ghkey.open_github if key else (lambda r, t: urllib.request.urlopen(r, timeout=t))
+        try:
+            return opener(req, TIMEOUT)
+        except urllib.error.HTTPError as e:
+            code = e.code
+            e.close()
+            raise PkgError("E_GH_KEY" if key and code in (401, 403, 404) else "E_PKG_FETCH", {"http": code})
+        except (urllib.error.URLError, OSError, ValueError):
+            raise PkgError("E_PKG_FETCH", {})
+
 
 def _commit(net, repo, ref, key):
     data = net.get("https://api.github.com/repos/%s/commits/%s" % (repo, ref), key, 4096,
@@ -103,12 +127,13 @@ def _commit(net, repo, ref, key):
     return sha
 
 
-def _members(blob, limit_files=20000):
+def _members(fileobj, limit_files=20000):
     """{relative path without the top directory: bytes} of the regular files of a tar.gz of GitHub; links, devices,
-    absolute paths, «..» — dropped (never followed). Also -> the pax comment (the commit of ``git archive``)."""
+    absolute paths, «..» — dropped (never followed). Also -> the pax comment (the commit of ``git archive``).
+    ``fileobj`` — a file-like object open for binary reading (e.g. a streaming HTTP response)."""
     out = {}
     try:
-        tf = tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz")
+        tf = tarfile.open(fileobj=fileobj, mode="r|gz")
     except (tarfile.TarError, OSError, EOFError):
         raise PkgError("E_PKG_FETCH", {"archive": True})
     comment = (tf.pax_headers or {}).get("comment")
@@ -404,8 +429,11 @@ def plan(products, refs, gh_key, net=None):
             e.detail.setdefault("name", n)
             raise
         if commit not in fetched:                 # один коммит — один архив, сколько бы компонентов в нём ни было
-            blob = net.get("https://api.github.com/repos/%s/tarball/%s" % (REPO, commit), gh_key, REPO_MAX)
-            fetched[commit] = _members(blob)[0]
+            r = net.get_stream("https://api.github.com/repos/%s/tarball/%s" % (REPO, commit), gh_key)
+            try:
+                fetched[commit] = _members(r)[0]
+            finally:
+                r.close()
         tree = _subtree(fetched[commit], _subdir(n, ref))
         g = gopack(tree, n)
         if ENTRY[n] not in tree:
