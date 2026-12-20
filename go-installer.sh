@@ -276,7 +276,9 @@ prod_installed() {
 # и go-installer.sh (монорепозиторий); у Lite в корне только install.sh,
 # govless.sh и lib. Признак — файлы, а не имя репозитория: имя `go-all`
 # у монорепозитория pro и у Lite совпадало, и pro принимался за Lite.
-GOVLESS_LITE_REPOS="anten-ka/govless-lite-version"
+# Список известных клонов Lite пуст: отдельного репозитория у сборки нет,
+# Lite узнаётся по коду (нет bootstrap.sh / go-installer.sh в корне клона).
+GOVLESS_LITE_REPOS=""
 
 # git_origin <каталог> — адрес origin клона. Читается прямо из .git/config:
 # git на машине может не стоять, а в тестах дерево подложено. Без awk:
