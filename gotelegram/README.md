@@ -30,7 +30,7 @@
 Под `root` на Ubuntu/Debian:
 
 ```bash
-export GOTELEGRAM_PAT="YOUR_READ_ONLY_GITHUB_TOKEN"; bash <(curl -sL -H "Authorization: token $GOTELEGRAM_PAT" https://raw.githubusercontent.com/potap1978/go-all/main/bootstrap.sh)
+export GOTELEGRAM_PAT="YOUR_READ_ONLY_GITHUB_TOKEN"; bash <(curl -sL -H "Authorization: token $GOTELEGRAM_PAT" https://raw.githubusercontent.com/potap1978/go-all/main/gotelegram/bootstrap.sh)
 ```
 
 `bootstrap.sh` скачает файлы в `/opt/gotelegram`, создаст

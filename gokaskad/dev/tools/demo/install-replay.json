@@ -356,18 +356,6 @@
   },
   {
    "k": "out",
-   "s": " {yellow}antenka20   {/} : {bold}20% + 3% за 3 месяца{/}"
-  },
-  {
-   "k": "out",
-   "s": " {yellow}antenka6    {/} : {bold}15% + 5% за 6 месяцев{/}"
-  },
-  {
-   "k": "out",
-   "s": " {yellow}antenka12   {/} : {bold}5% + 10% за 12 месяцев{/}"
-  },
-  {
-   "k": "out",
    "s": ""
   },
   {
@@ -969,18 +957,6 @@
   {
    "k": "out",
    "s": " {yellow}OFF60       {/} : {bold}60% off the first month{/}"
-  },
-  {
-   "k": "out",
-   "s": " {yellow}antenka20   {/} : {bold}20% + 3% for 3 months{/}"
-  },
-  {
-   "k": "out",
-   "s": " {yellow}antenka6    {/} : {bold}15% + 5% for 6 months{/}"
-  },
-  {
-   "k": "out",
-   "s": " {yellow}antenka12   {/} : {bold}5% + 10% for 12 months{/}"
   },
   {
    "k": "out",

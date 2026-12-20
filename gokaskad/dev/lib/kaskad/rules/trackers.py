@@ -97,7 +97,7 @@ PROTECT_TREE = (
     "gstatic.com", "youtube.com", "googlevideo.com", "cloudflare.com", "cloudflare-dns.com", "apple.com",
     "icloud.com", "microsoft.com", "windows.com", "windowsupdate.com", "live.com", "amazonaws.com", "amazon.com",
     "telegram.org", "t.me", "whatsapp.com", "whatsapp.net", "yandex.ru", "yandex.net", "ya.ru", "vk.com",
-    "mail.ru", "ubuntu.com", "debian.org", "archive.org", "letsencrypt.org", "anten-ka.com",
+    "mail.ru", "ubuntu.com", "debian.org", "archive.org", "letsencrypt.org",
 )
 # a downloaded name may not be one of these itself (its subdomains are someone's hosts: tr.example.duckdns.org)
 PROTECT_SUFFIX = (

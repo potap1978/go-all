@@ -73,7 +73,7 @@ FRAME_O = {"fmt": "sq", "title": "Мой сервер · goKaskad K-3", "cond": 
                                   {"l": "Отклик", "v": "9,4", "u": "мс"}, {"l": "Потери", "v": "0,41", "u": "%"}],
            "total": "93", "totalL": "в целом", "totalU": "от обычного", "totalNote": "за 30 дней · 100 — как обычно у этого сервера",
            "strip": "Стабильность за 30 дней", "days": ["green"] * 27 + ["yellow", "red", "grey"], "date": "23 октября 2026",
-           "brand": "goKaskad K-3 · anten-ka"}
+           "brand": "goKaskad K-3"}
 
 
 def run(script, dicts=False):
@@ -163,7 +163,7 @@ class GifTest(unittest.TestCase):
             noTotal: texts(14.99).join("|"), all: Array.from(new Set(texts(14.99))),
             keep: sig(2.7) === sig(4.99), keep2: sig(6.0) === sig(8.49), rollSpeed: [texts(1.9).join(" ") !== texts(2.6).join(" "), texts(5.4).join(" ") !== texts(5.9).join(" ")] }));
         """)
-        self.assertEqual(r["intro"], ["23 октября 2026", "goKaskad K-3 · anten-ka", "K", "Мой сервер · goKaskad K-3",
+        self.assertEqual(r["intro"], ["23 октября 2026", "goKaskad K-3", "K", "Мой сервер · goKaskad K-3",
                                       "проверено ночью · связь с вашими пользователями не измерена"])
         self.assertTrue(r["introSame"])
         self.assertIn("Скачивание", r["at1"])

@@ -31,13 +31,13 @@ Kaskad PRO — bash-скрипт для Linux, который создаёт **�
 ### Вариант A: репозиторий публичный
 
 ```bash
-curl -sL https://raw.githubusercontent.com/potap1978/go-all/main/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+curl -sL https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 ### Вариант B: репозиторий приватный (GitHub PAT)
 
 ```bash
-curl -sL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/potap1978/go-all/main/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+curl -sL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 ### Повторный запуск меню
@@ -315,7 +315,7 @@ journalctl -u kaskad-bot -f
 Если репозиторий приватный — нужен PAT:
 
 ```bash
-curl -sL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/potap1978/go-all/main/install.sh
+curl -sL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/install.sh
 ```
 
 ### Мониторинг не запускается

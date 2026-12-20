@@ -3646,7 +3646,7 @@ When the choice arrives:
 
   ```bash
   curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/test/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/install.sh -o install.sh && chmod +x install.sh && ./install.sh
   ```
 
   Репозиторий закрытый: нужен ключ GitHub из клуба (тот же, что для «Варианта B» ниже, или goInstaller с выбором
@@ -3668,104 +3668,73 @@ When the choice arrives:
 
 ```bash
 curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.6.sh &&
-  echo '50488492239a5e23822b60af1be7dfe59837c777dfe13879f9285c3c9a4fcca6  installer-3.4.6.sh' | sha256sum -c - &&
+  https://raw.githubusercontent.com/potap1978/go-all/83ed8ce6f78b9081a7ecd53a80e7a3f79d3a4b6a/gokaskad/dev/install.sh -o installer-3.4.6.sh &&
+  echo '40b98f18c7d2b9b3ace933897fddc82545676326f804b48fa95ded63d100a9b1  installer-3.4.6.sh' | sha256sum -c - &&
   bash installer-3.4.6.sh
 ```
 
-**Откат с 3.4.11 на 3.4.10** — сохраните копию настроек. В 3.4.10 вернутся прежние сообщения об установке нод и проверке сервера. Откат К3 не меняет уже установленное ПО на нодах.
-
-```bash
-curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/f264643e94a26c40d772143a5632f0db0bbcdb8f/install.sh -o installer-3.4.10.sh &&
-  echo 'bca56c734cff5516e1ca39bd72ab63c712f497a4c01ad46a0700c3a67491dac7  installer-3.4.10.sh' | sha256sum -c - &&
-  bash installer-3.4.10.sh
-```
+**Откат с 3.4.11 на 3.4.10** — откатываться некуда: в этой сборке отдельного файла 3.4.10 нет, версия пришла одним выпуском вместе с 3.4.11. Откат возможен сразу на 3.4.9 (блок ниже).
 
 **Откат с 3.4.10 на 3.4.9** — сохраните копию настроек. В 3.4.9 вернётся прежняя схема протоколов, а мониторинг может завысить время без сети после перезапуска.
 
 ```bash
-curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/4dbe2d5a39932a997ffba286b905c002def991c1/install.sh -o installer-3.4.9.sh &&
-  echo 'ed2d190fc66ab3f814bf9dd5531aff2ea00504766f745a1790a9a580b44a337a  installer-3.4.9.sh' | sha256sum -c - &&
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/9174c7d494a53eb8d9435050910819247869466a/gokaskad/dev/install.sh -o installer-3.4.9.sh &&
+  echo 'a16bda06323e637a688b17a0986ad05a18c7b5f13f81aa38cc3b3843d3f6f209  installer-3.4.9.sh' | sha256sum -c - &&
   bash installer-3.4.9.sh
 ```
 
 **Откат с 3.4.9 на 3.4.8** — сохраните копию настроек. В версии 3.4.8 при ошибке авторизации ИИ панель может снова попросить войти.
 
 ```bash
-curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/8a59504c5ac295a45d63f1e592787479d1fd1a87/install.sh -o installer-3.4.8.sh &&
-  echo 'bfdb67871f5fa6635e0d7ded729ece8a99d01889832a3571dceee43bffef66a8  installer-3.4.8.sh' | sha256sum -c - &&
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/1b66b8ee520d9afd516ee868b6b305bd9b77a359/gokaskad/dev/install.sh -o installer-3.4.8.sh &&
+  echo '06096431eb7319e4caaf97deeeac3a1e3319a51772f365745c95c4fc5e47d5f3  installer-3.4.8.sh' | sha256sum -c - &&
   bash installer-3.4.8.sh
 ```
 
 **Откат с 3.4.8 на 3.4.7** — сохраните резервную копию. До отката переведите устройства и правила на поддерживаемые выходы и удалите выходы SOCKS5 и HTTP.
 
 ```bash
-curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/04be1033aaea1112ca2baacc93453ffbe069655e/install.sh -o installer-3.4.7.sh &&
-  echo '61267610e0817ca252669349de18af4aec999248d8faed51fbc0d55d09d52bca  installer-3.4.7.sh' | sha256sum -c - &&
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/7a73dd6ddb4e6baec6fbc8af171f5184df5205e2/gokaskad/dev/install.sh -o installer-3.4.7.sh &&
+  echo '5f5f906c22903bceec5dc8bcd4e369d7a008a36d9c86475e69e9a5e2743c0507  installer-3.4.7.sh' | sha256sum -c - &&
   bash installer-3.4.7.sh
 ```
 
 **Откат с 3.4.7 на 3.4.6** — сохраните копию настроек. В смешанных группах вернётся прежний алгоритм выбора по TCP.
 
 ```bash
-curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/99e803f62f0ea11aac6c8141bc4728f53e053caf/install.sh -o installer-3.4.6.sh &&
-  echo '50488492239a5e23822b60af1be7dfe59837c777dfe13879f9285c3c9a4fcca6  installer-3.4.6.sh' | sha256sum -c - &&
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/83ed8ce6f78b9081a7ecd53a80e7a3f79d3a4b6a/gokaskad/dev/install.sh -o installer-3.4.6.sh &&
+  echo '40b98f18c7d2b9b3ace933897fddc82545676326f804b48fa95ded63d100a9b1  installer-3.4.6.sh' | sha256sum -c - &&
   bash installer-3.4.6.sh
 ```
 
 **Откат с 3.4.6 на 3.4.5** — сохраните копию настроек. Переключите устройства на обычный DNS внутри VPN и выключите «Свой DoH / DoT» в «Правилах» до отката.
 
-```bash
-curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.5.sh &&
-  echo '904c7e3759af97024e49eb1c460ef66b18c7ca63a6757df556aa6a5821d1ce54  installer-3.4.5.sh' | sha256sum -c - &&
-  bash installer-3.4.5.sh
-```
+Отдельного файла `3.4.5` в этой сборке нет — откат на него недоступен. Ближайший опубликованный откат указан в соседнем блоке.
 
 **Откат с 3.4.5 на 3.4.4** — сохраните копию настроек. Установленный браузер останется на сервере. Вернётся прежнее правило предупреждений о потерях пакетов.
 
-```bash
-curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.4.sh &&
-  echo '4d488bc1ef5ca41c7a18827deb80f12c875ade03589d1f6ccfe683f8f3f7498b  installer-3.4.4.sh' | sha256sum -c - &&
-  bash installer-3.4.4.sh
-```
+Отдельного файла `3.4.4` в этой сборке нет — откат на него недоступен. Ближайший опубликованный откат указан в соседнем блоке.
 
 **Откат с 3.4.4 на 3.4.3** — сначала сохраните копию настроек. Формат данных не изменился. Установленный браузер останется на сервере.
 
 ```bash
 curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.3.sh &&
-  echo 'de304628b1e4cf37e4abd6c9127c78330888195549d6f4544d0018411af5a5ca  installer-3.4.3.sh' | sha256sum -c - &&
+  https://raw.githubusercontent.com/potap1978/go-all/2994dba5c8378c3329d66c535a2dc6dba2ad04c5/gokaskad/dev/install.sh -o installer-3.4.3.sh &&
+  echo 'f60c4e39bd2ff661ba9f4e97dc7e2acd8ee6ad2c58b68f2965a17ecacd17eb57  installer-3.4.3.sh' | sha256sum -c - &&
   bash installer-3.4.3.sh
 ```
 
 **Откат с 3.4.3 на 3.4.2** — сохраните копию настроек. Формат данных не менялся. На iPhone может вернуться пустой экран в Telegram.
 
-```bash
-curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.2.sh &&
-  echo 'ecf0c4a0517870114ae7a355b5073e3a50bb84558048a83cdcb33dde998a361b  installer-3.4.2.sh' | sha256sum -c - &&
-  bash installer-3.4.2.sh
-```
+Отдельного файла `3.4.2` в этой сборке нет — откат на него недоступен. Ближайший опубликованный откат указан в соседнем блоке.
 
 **Откат с 3.4.2 на 3.4.1** — сохраните копию настроек. Формат данных не менялся. При большом числе выходов AmneziaWG в 3.4.1 ошибка применения правил может повториться.
 
-```bash
-curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.1.sh &&
-  echo '9bb8da025303a8c5d74e99fc3b8942405c80632ab6e342a605babbaba70818d9  installer-3.4.1.sh' | sha256sum -c - &&
-  bash installer-3.4.1.sh
-```
+Отдельного файла `3.4.1` в этой сборке нет — откат на него недоступен. Ближайший опубликованный откат указан в соседнем блоке.
 
 **Откат с 3.4.1 на 3.4** — формат данных не менялся. Сохраните копию настроек и используйте ключ GitHub в переменной окружения `GH_TOKEN`. Вернётся старое окно «Что нового». В 3.4 переключатель IP-сертификата у SSTP и OpenConnect сохраняет выбор, но не меняет сертификат службы.
 
-```bash
-curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.sh &&
-  echo '471e9119d6487adf26dc9084a56cafd2ea3b7d7347a284f9545bf2816c7b5fa7  installer-3.4.sh' | sha256sum -c - &&
-  bash installer-3.4.sh
-```
+Отдельного файла `3.4` в этой сборке нет — откат на него недоступен. Ближайший опубликованный откат указан в соседнем блоке.
 
 **Откат с 3.4 на 3.3.7.28** — основные настройки шлюза, пользователи, устройства и выходы сохраняются. Если в 3.4 были
 добавлены пробросы портов IPv6, удалите их **до** отката (`kaskadctl fwd del <протокол> <порт>`), так как версия
@@ -3805,7 +3774,7 @@ curl -sL --proto-redir =https \
 
 ```bash
 curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/1f5bfd93c34b82d6da513d6eb6025b95ff7a0283/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+  https://raw.githubusercontent.com/potap1978/https://raw.githubusercontent.com/potap1978/go-all/a53e42b7dfc1044b803212633fb452b8fea47ced/gokaskad/dev/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 После установки выполните шаг очистки (безопасен и тогда, когда ни одна из этих возможностей не включалась): очистите
@@ -3832,10 +3801,7 @@ systemctl disable --now kaskad-gw-ndp.service 2>/dev/null; jq -r 'if (type == "o
 «Выходов», шапки, страниц пользователей, журнала и `kaskadctl` уходят. Сам откат — 3.3.7.25 поверх: её `install.sh`
 по коммиту выпуска (нужен ключ GitHub из клуба); меню 11 потом снова предложит 3.3.7.26.
 
-```bash
-curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/40df6156b82443afa46974774df2282da0916687/install.sh -o install.sh && chmod +x install.sh && ./install.sh
-```
+Файла `3.3.7.25` в этой сборке нет: откат на него недоступен, ближайший опубликованный — 3.3.7.26 (блок ниже).
 
 **Откат с 3.3.7.25 на 3.3.7.24** — данные и настройки те же, после установки — один шаг (ниже). После отката
 российские сайты из списка «Сайты России — напрямую» у пользователей с «Россия напрямую» снова не открываются,
@@ -3847,10 +3813,7 @@ curl -sL --proto-redir =https \
 уходят. Сам откат — 3.3.7.24 поверх: её `install.sh` по коммиту выпуска (нужен ключ GitHub из клуба); меню 11
 потом снова предложит 3.3.7.25.
 
-```bash
-curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/e7209998e6f6ed8a2b56e791dd54e0c613be9169/install.sh -o install.sh && chmod +x install.sh && ./install.sh
-```
+Файла `3.3.7.24` в этой сборке нет: откат на него недоступен, ближайший опубликованный — 3.3.7.26 (блок ниже).
 
 После установки уберите службу DNS «Россия напрямую»: 3.3.7.24 о ней не знает, сама её не остановит, а её порт
 больше не закрыт от устройств. Службы kaskad-gw-dnsru6 может не быть — она есть, только когда устройствам выдаётся
@@ -3865,10 +3828,7 @@ for u in kaskad-gw-dnsru kaskad-gw-dnsru6; do systemctl disable --now $u 2>/dev/
 и мастера уходят. Сам откат — 3.3.7.23 поверх: её `install.sh` по коммиту выпуска (нужен ключ GitHub из клуба);
 меню 11 потом снова предложит 3.3.7.24.
 
-```bash
-curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/3096b743430c63a38c5c95acee1ef88672f51cb0/install.sh -o install.sh && chmod +x install.sh && ./install.sh
-```
+Файла `3.3.7.23` в этой сборке нет: откат на него недоступен, ближайший опубликованный — 3.3.7.26 (блок ниже).
 
 **Откат с 3.3.7.23 на 3.3.7.22** — шагов нет: данные и настройки те же. Новое поле времени шага в файле закреплений
 3.3.7.22 просто не читает. Трафик выхода VLESS с Vision после отката снова считает xray — с нуля, без скачка в
@@ -3879,7 +3839,7 @@ curl -sL --proto-redir =https \
 
 ```bash
 curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/8368714bbeaa3f278231ffba2e7a8af1a664d951/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+  https://raw.githubusercontent.com/potap1978/https://raw.githubusercontent.com/potap1978/go-all/61ba4f1b51c386f057eaa9a7e42ca8bf7128f291/gokaskad/dev/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 Правила счёта узла можно снять и сразу после отката (ответ «No such file or directory» — такого объекта нет):
@@ -3902,7 +3862,7 @@ done
 
 ```bash
 curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/faeb14471ad436f13ca54cd47180e2db2c13fb23/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+  https://raw.githubusercontent.com/potap1978/https://raw.githubusercontent.com/potap1978/go-all/1a4e984a84a306c015f57d89c053166446d5ee79/gokaskad/dev/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 **Откат с 3.3.7.21 на 3.3.7.19** — без нод выхода шагов нет; пороги тревог и тексты о сертификатах вернутся
@@ -3941,10 +3901,7 @@ IPv4»), 3.3.7.19 снова ставит на уровни — как новы�
 Пользователи, устройства, выходы, записи нод и настройки остаются. Ветку обновлений не меняйте: без `KASKAD_BRANCH` в
 команде записанная ветка та же, и меню 11 потом снова предложит 3.3.7.21.
 
-```bash
-curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/install.sh -o install.sh && chmod +x install.sh && ./install.sh
-```
+Файла `3.3.7.19` в этой сборке нет: откат на него недоступен, ближайший опубликованный — 3.3.7.26 (блок ниже).
 
 **Откат с 3.3.7.19 на 3.3.7.18** — без нод выхода шагов нет. Если ноды выхода добавлены:
 
@@ -4065,36 +4022,13 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
 Файлы учёта и сторожа — `/var/lib/kaskad/gw/edge_ips.csv`, `edge_day.json` и `edge.json` — старая версия не читает;
 адреса, которые сторож убрал из выдачи, она выдаёт снова.
 
-**Выдача по нескольким IP, группы пользователей и шаблоны** — до отката шагов нет; после отката на 3.3.7.15:
-
-1. Подписки при обновлении в приложении: IPv4 — у всех адрес для клиентов (пользователи, которым выдавался другой
-   адрес, переедут на него; если «Принимать и выдавать» был только адрес для клиентов, ничего не меняется), IPv6 —
-   у всех строки одного из выдаваемых IPv6: «Строки IPv6» уровней и сервера не действуют. Порядок строк — прежний
-   (VLESS и Hysteria2 первыми), рецепты подписки и «Название подписки» не действуют: приложение может выбрать другой
-   сервер.
-2. Роли адресов остаются: «Не принимать» по-прежнему не принимает, файлы и QR на других адресах работают, пока адрес
-   принимает подключения. «Закрепить адрес», «Как раздавать», смена адреса раз в N дней (`--rotate`) и сторож не
-   действуют.
-3. Путь трафика пользователей и устройств — тот же, что в 3.3.7.16: группы и шаблоны уже вписаны в их поля. Сами
-   группы, шаблоны и рецепты остаются в настройках и не действуют.
-4. Вернулись на 3.3.7.16 — всё снова действует, подписки возьмут адреса выдачи при обновлении. Путь, который вы
-   поменяли в старой версии, — «своё»: метка шаблона или группы снимается, в журнале — запись. Выдачи старой
-   версии не записаны: какие файлы на каком адресе — по последней записи 3.3.7.16, возможна лишняя пометка «выдайте
-   заново».
-
-*In English.* **Rolling back from 3.4.11 to 3.4.10** — back up your settings. Version 3.4.10 restores the previous node installation and server check messages. Rolling back K3 leaves existing node software in place.
-
-```bash
-curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/f264643e94a26c40d772143a5632f0db0bbcdb8f/install.sh -o installer-3.4.10.sh &&
-  echo 'bca56c734cff5516e1ca39bd72ab63c712f497a4c01ad46a0700c3a67491dac7  installer-3.4.10.sh' | sha256sum -c - &&
-  bash installer-3.4.10.sh
-```
+*In English.* **Rolling back from 3.4.11 to 3.4.10** - there is nowhere to roll back to: this build has no separate 3.4.10 file, the version shipped together with 3.4.11. Roll back straight to 3.4.9 (block below).
 
 *In English.* **Rolling back from 3.4.10 to 3.4.9** — back up your settings first. Version 3.4.9 restores the previous diagram and can overstate downtime after a restart.
 
 ```bash
-curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/anten-ka/kaskad-pro/4dbe2d5a39932a997ffba286b905c002def991c1/install.sh -o installer-3.4.9.sh &&
-  echo 'ed2d190fc66ab3f814bf9dd5531aff2ea00504766f745a1790a9a580b44a337a  installer-3.4.9.sh' | sha256sum -c - &&
+curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.githubusercontent.com/potap1978/go-all/9174c7d494a53eb8d9435050910819247869466a/gokaskad/dev/install.sh -o installer-3.4.9.sh &&
+  echo 'a16bda06323e637a688b17a0986ad05a18c7b5f13f81aa38cc3b3843d3f6f209  installer-3.4.9.sh' | sha256sum -c - &&
   bash installer-3.4.9.sh
 ```
 
@@ -4102,7 +4036,7 @@ curl -fsSL --proto-redir =https -H "Authorization: token $GH_TOKEN" https://raw.
 
 ```bash
 curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.8.sh &&
+  https://raw.githubusercontent.com/potap1978/go-all/1b66b8ee520d9afd516ee868b6b305bd9b77a359/gokaskad/dev/install.sh -o installer-3.4.8.sh &&
   echo '06096431eb7319e4caaf97deeeac3a1e3319a51772f365745c95c4fc5e47d5f3  installer-3.4.8.sh' | sha256sum -c - &&
   bash installer-3.4.8.sh
 ```
@@ -4111,8 +4045,8 @@ curl -fsSL --proto-redir =https \
 
 ```bash
 curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.7.sh &&
-  echo '61267610e0817ca252669349de18af4aec999248d8faed51fbc0d55d09d52bca  installer-3.4.7.sh' | sha256sum -c - &&
+  https://raw.githubusercontent.com/potap1978/go-all/7a73dd6ddb4e6baec6fbc8af171f5184df5205e2/gokaskad/dev/install.sh -o installer-3.4.7.sh &&
+  echo '5f5f906c22903bceec5dc8bcd4e369d7a008a36d9c86475e69e9a5e2743c0507  installer-3.4.7.sh' | sha256sum -c - &&
   bash installer-3.4.7.sh
 ```
 
@@ -4120,64 +4054,39 @@ curl -fsSL --proto-redir =https \
 
 ```bash
 curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.6.sh &&
-  echo '50488492239a5e23822b60af1be7dfe59837c777dfe13879f9285c3c9a4fcca6  installer-3.4.6.sh' | sha256sum -c - &&
+  https://raw.githubusercontent.com/potap1978/go-all/83ed8ce6f78b9081a7ecd53a80e7a3f79d3a4b6a/gokaskad/dev/install.sh -o installer-3.4.6.sh &&
+  echo '40b98f18c7d2b9b3ace933897fddc82545676326f804b48fa95ded63d100a9b1  installer-3.4.6.sh' | sha256sum -c - &&
   bash installer-3.4.6.sh
 ```
 
 **Rolling back from 3.4.6 to 3.4.5** — back up your settings. Switch devices to standard VPN DNS and disable VPN DoH / DoT in Rules before rolling back.
 
-```bash
-curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.5.sh &&
-  echo '904c7e3759af97024e49eb1c460ef66b18c7ca63a6757df556aa6a5821d1ce54  installer-3.4.5.sh' | sha256sum -c - &&
-  bash installer-3.4.5.sh
-```
+There is no separate `3.4.5` file in this build - rolling back to it is not available. The nearest published rollback is named in a neighbouring block.
 
 **Rolling back from 3.4.5 to 3.4.4** — back up your settings first. The browser stays installed. The previous packet alert rule returns.
 
-```bash
-curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.4.sh &&
-  echo '4d488bc1ef5ca41c7a18827deb80f12c875ade03589d1f6ccfe683f8f3f7498b  installer-3.4.4.sh' | sha256sum -c - &&
-  bash installer-3.4.4.sh
-```
+There is no separate `3.4.4` file in this build - rolling back to it is not available. The nearest published rollback is named in a neighbouring block.
 
 **Rolling back from 3.4.4 to 3.4.3** — back up your settings first. The data format is unchanged. The installed browser stays on the server.
 
 ```bash
 curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.3.sh &&
-  echo 'de304628b1e4cf37e4abd6c9127c78330888195549d6f4544d0018411af5a5ca  installer-3.4.3.sh' | sha256sum -c - &&
+  https://raw.githubusercontent.com/potap1978/go-all/2994dba5c8378c3329d66c535a2dc6dba2ad04c5/gokaskad/dev/install.sh -o installer-3.4.3.sh &&
+  echo 'f60c4e39bd2ff661ba9f4e97dc7e2acd8ee6ad2c58b68f2965a17ecacd17eb57  installer-3.4.3.sh' | sha256sum -c - &&
   bash installer-3.4.3.sh
 ```
 
 **Rolling back from 3.4.3 to 3.4.2** — save a configuration backup first. The data format is unchanged. The blank screen in Telegram may return on iPhone.
 
-```bash
-curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.2.sh &&
-  echo 'ecf0c4a0517870114ae7a355b5073e3a50bb84558048a83cdcb33dde998a361b  installer-3.4.2.sh' | sha256sum -c - &&
-  bash installer-3.4.2.sh
-```
+There is no separate `3.4.2` file in this build - rolling back to it is not available. The nearest published rollback is named in a neighbouring block.
 
 **Rolling back from 3.4.2 to 3.4.1** — save a configuration backup first. The data format is unchanged. The rule error can recur in 3.4.1 on gateways with many AmneziaWG exits.
 
-```bash
-curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.1.sh &&
-  echo '9bb8da025303a8c5d74e99fc3b8942405c80632ab6e342a605babbaba70818d9  installer-3.4.1.sh' | sha256sum -c - &&
-  bash installer-3.4.1.sh
-```
+There is no separate `3.4.1` file in this build - rolling back to it is not available. The nearest published rollback is named in a neighbouring block.
 
 **Rolling back from 3.4.1 to 3.4** — the data format is unchanged. Save a backup and supply the GitHub key in the `GH_TOKEN` environment variable. The previous release notes return. In 3.4 the SSTP and OpenConnect IP certificate switch stores a preference without changing the service certificate.
 
-```bash
-curl -fsSL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/dev/install.sh -o installer-3.4.sh &&
-  echo '471e9119d6487adf26dc9084a56cafd2ea3b7d7347a284f9545bf2816c7b5fa7  installer-3.4.sh' | sha256sum -c - &&
-  bash installer-3.4.sh
-```
+There is no separate `3.4` file in this build - rolling back to it is not available. The nearest published rollback is named in a neighbouring block.
 
 **Rolling back from 3.4 to 3.3.7.28** — core gateway settings, users, devices and exits remain intact.
 If IPv6 port forwards were added in 3.4, delete them **before** rolling back (`kaskadctl fwd del <proto> <port>`),
@@ -4218,7 +4127,7 @@ again later.
 
 ```bash
 curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/1f5bfd93c34b82d6da513d6eb6025b95ff7a0283/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+  https://raw.githubusercontent.com/potap1978/https://raw.githubusercontent.com/potap1978/go-all/a53e42b7dfc1044b803212633fb452b8fea47ced/gokaskad/dev/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 After the installation run the cleanup step (safe even when none of these features were active): flush the chains and
@@ -4246,10 +4155,7 @@ nothing. The strip «30 days» counts the days the old way again. The fixes of �
 the journal and `kaskadctl` are gone. The rollback itself is 3.3.7.25 installed over it: its `install.sh` by the
 commit of the release (the GitHub key of the club is needed); menu 11 offers 3.3.7.26 again later.
 
-```bash
-curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/40df6156b82443afa46974774df2282da0916687/install.sh -o install.sh && chmod +x install.sh && ./install.sh
-```
+There is no `3.3.7.25` file in this build: rolling back to it is not available, the nearest published one is 3.3.7.26 (block below).
 
 *In English.* **Rolling back from 3.3.7.25 to 3.3.7.24** — the data and the settings are the same; after the
 installation, one step (below). After the rollback Russian sites from the «Russian sites — direct» list no longer
@@ -4262,10 +4168,7 @@ set back by hand names everyone again. The small fixes of «Exits», the panel, 
 The rollback itself is 3.3.7.24 installed over it: its `install.sh` by the commit of the release (the GitHub key of
 the club is needed); menu 11 offers 3.3.7.25 again later.
 
-```bash
-curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/e7209998e6f6ed8a2b56e791dd54e0c613be9169/install.sh -o install.sh && chmod +x install.sh && ./install.sh
-```
+There is no `3.3.7.24` file in this build: rolling back to it is not available, the nearest published one is 3.3.7.26 (block below).
 
 After the installation remove the DNS service of «Russian sites direct»: 3.3.7.24 does not know it, does not stop
 it, and its port is no longer closed to the devices. kaskad-gw-dnsru6 may be missing — it exists only while the
@@ -4281,10 +4184,7 @@ small fixes of the «Scheme», «Exits», the header and the wizard are gone. Th
 over it: its `install.sh` by the commit of the release (the GitHub key of the club is needed); menu 11 offers
 3.3.7.24 again later.
 
-```bash
-curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/3096b743430c63a38c5c95acee1ef88672f51cb0/install.sh -o install.sh && chmod +x install.sh && ./install.sh
-```
+There is no `3.3.7.23` file in this build: rolling back to it is not available, the nearest published one is 3.3.7.26 (block below).
 
 *In English.* **Rolling back from 3.3.7.23 to 3.3.7.22** — no steps: the data and the settings are the same. 3.3.7.22
 simply does not read the new step-time field in the pins file. The traffic of a VLESS exit with Vision is counted by
@@ -4295,7 +4195,7 @@ commit of the release (the GitHub key of the club is needed); menu 11 offers 3.3
 
 ```bash
 curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/8368714bbeaa3f278231ffba2e7a8af1a664d951/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+  https://raw.githubusercontent.com/potap1978/https://raw.githubusercontent.com/potap1978/go-all/61ba4f1b51c386f057eaa9a7e42ca8bf7128f291/gokaskad/dev/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 The counting rules of the node may also be taken away right after the rollback («No such file or directory» — no such
@@ -4320,7 +4220,7 @@ not change the update branch: menu 11 offers 3.3.7.22 again later.
 
 ```bash
 curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/faeb14471ad436f13ca54cd47180e2db2c13fb23/install.sh -o install.sh && chmod +x install.sh && ./install.sh
+  https://raw.githubusercontent.com/potap1978/https://raw.githubusercontent.com/potap1978/go-all/1a4e984a84a306c015f57d89c053166446d5ee79/gokaskad/dev/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
 *In English.* **Rolling back from 3.3.7.21 to 3.3.7.19** — no steps without exit nodes; the thresholds of the alarms
@@ -4364,10 +4264,7 @@ The rollback itself is 3.3.7.19 installed over it: download its `install.sh` by 
 change the update branch: without `KASKAD_BRANCH` in the command the written branch stays, and menu 11 offers
 3.3.7.21 again later.
 
-```bash
-curl -sL --proto-redir =https \
-  https://raw.githubusercontent.com/potap1978/go-all/gokaskad/7ae0cc34baed39d5ae747d77f03c49c830a3cb8a/install.sh -o install.sh && chmod +x install.sh && ./install.sh
-```
+There is no `3.3.7.19` file in this build: rolling back to it is not available, the nearest published one is 3.3.7.26 (block below).
 
 **Rolling back from 3.3.7.19 to 3.3.7.18** — no steps without exit nodes. When exit nodes were added:
 
@@ -4545,17 +4442,17 @@ addresses the watchdog took out of the hand-out are handed out again.
 ### Вариант A: репозиторий публичный
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/gokaskad/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/install.sh)
 ```
 
-Или файлом: `curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/gokaskad/main/install.sh -o install.sh && bash install.sh`.
+Или файлом: `curl -fsSL https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/install.sh -o install.sh && bash install.sh`.
 Однострочник сам сохраняет программу во временный файл, проверяет, что она скачана целиком, и продолжает с него —
 результат тот же, что при запуске файлом. `curl … | bash` тоже работает, если открыт терминал (вопросы читаются с него).
 
 ### Вариант B: репозиторий приватный (с GitHub PAT)
 
 ```bash
-bash <(curl -fsSL --proto-redir =https -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/potap1978/go-all/gokaskad/main/install.sh)
+bash <(curl -fsSL --proto-redir =https -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/install.sh)
 ```
 
 Далее скрипт установит зависимости, включит IP forwarding/BBR и создаст глобальную команду `gokaskad`.

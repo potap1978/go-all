@@ -508,7 +508,7 @@
         checked: new Date(Date.now() - 3600e3).toISOString().replace(/\.\d+Z$/, "Z"),
         error: "",
         candidates: [
-          { id: "goinstaller", present: true, fp: "SHA256:goInst9xK3m2P7vQ", repo: "anten-ka/go-installer", ours: false },
+          { id: "goinstaller", present: true, fp: "SHA256:goInst9xK3m2P7vQ", repo: "potap1978/go-all", ours: false },
           { id: "gokaskad", present: true, fp: "SHA256:goKsk7mP2a9Lw4Tz", repo: "potap1978/go-all/gokaskad", ours: true },
           { id: "custom", present: false, fp: "", repo: "", ours: false }
         ]
@@ -5046,7 +5046,7 @@
         db.githubSsh.error = "";
         db.githubSsh.checked = new Date().toISOString().replace(/\.\d+Z$/, "Z");
         bump();
-        return Object.assign(githubDoc(), { ssh_result: { ok: true, tier: db.githubSsh.active_tier || "goinstaller", repo: db.githubSsh.custom_repo || "anten-ka/go-installer" } });
+        return Object.assign(githubDoc(), { ssh_result: { ok: true, tier: db.githubSsh.active_tier || "goinstaller", repo: db.githubSsh.custom_repo || "potap1978/go-all" } });
       }
       if (!db.github.set) throw httpErr(400, "Ключ GitHub не задан.", null);
       db.github.state = "ok"; db.github.error = ""; db.github.checked = new Date().toISOString().replace(/\.\d+Z$/, "Z");

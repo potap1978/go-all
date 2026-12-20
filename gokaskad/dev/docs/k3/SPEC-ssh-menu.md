@@ -8,7 +8,7 @@
 ### Было (3.2.23), окно 80×24
 
 ```
-━━━ anten-ka · Kaskad PRO v3.2.23 · github.com/potap1978/go-all ━━━
+━━━ goKaskad K-3 v3.2.23 · github.com/potap1978/go-all ━━━
 IP: 203.0.113.10  Iface: eth0  Движок: nftables
 ──────────────────────────────────────────────────────
  1) AmneziaWG / WireGuard (UDP)
@@ -40,7 +40,7 @@ IP: 203.0.113.10  Iface: eth0  Движок: nftables
 ### Стало: шлюз включён, есть неполадки (80×24 и 76 столбцов)
 
 ```
-━━━ anten-ka · Kaskad PRO v3.3.0 · github.com/potap1978/go-all ━━━
+━━━ goKaskad K-3 v3.3.0 · github.com/potap1978/go-all ━━━
 IP: 203.0.113.10 · пробросов: 4 (nftables) · ветка dev · есть 3.2.25: 11
 Домен: vpn.example.com · сайт · сертификат до 30.12
 Панель: https://vpn.example.com/app-AbCd••••WxYz/ F1 или «п» — показать
@@ -70,7 +70,7 @@ IP: 203.0.113.10 · пробросов: 4 (nftables) · ветка dev · ест
 ### Стало: только пробросы, всё в порядке
 
 ```
-━━━ anten-ka · Kaskad PRO v3.3.0 · github.com/potap1978/go-all ━━━
+━━━ goKaskad K-3 v3.3.0 · github.com/potap1978/go-all ━━━
 IP: 203.0.113.10 · пробросов: 4 (nftables)
 Шлюз: не настроен — телефоны и роутеры через этот сервер: 17
 ✓ Неполадок не видно · подробная проверка — 21

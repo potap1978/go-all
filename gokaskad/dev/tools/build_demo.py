@@ -437,8 +437,8 @@ def scan(out):
                     bad.append("%s: %s at offset %d" % (rel, what, m.start()))
             for m in re.finditer(r"ssh-(?:rsa|ed25519|dss) [0-9A-Za-z+/]{0,59}(?![0-9A-Za-z+/])", text):
                 notes.setdefault("ssh key prefix only (no key)", set()).add(rel)
-            for m in re.finditer(r"anten-ka[^\s\"'<>)]*", text):
-                notes.setdefault("anten-ka (public name)", set()).add(m.group(0)[:60])
+            for m in re.finditer(r"\bgoKaskad[^\s\"'<>)]*", text):
+                notes.setdefault("goKaskad (public name)", set()).add(m.group(0)[:60])
     return bad, notes
 
 

@@ -190,8 +190,7 @@ def build(lang):
     ev.append(out(""))
     ev.append(out("{cyan}🌍 %s{/}" % L("I_PROMO_RUEU")))
     ev.append(out("{bold} >>> %s{/}" % HOST["ADMINVPS"]))
-    for code, key in (("OFF60", "I_PROMO_OFF60"), ("antenka20", "I_PROMO_3M"), ("antenka6", "I_PROMO_6M"),
-                      ("antenka12", "I_PROMO_12M")):
+    for code, key in (("OFF60", "I_PROMO_OFF60"),):
         ev.append(out(" {yellow}%-12s{/} : {bold}%s{/}" % (code, L(key))))
     ev.append(out(""))
     ev.append(out("{cyan}🇧🇾 %s{/}" % L("I_PROMO_BY")))
@@ -235,7 +234,7 @@ def build(lang):
     # 7. Main menu (show_menu -> k3_menu_draw)
     ev.append({"k": "chapter", "s": ch[6]})
     ev.append({"k": "clear"})
-    ev.append(out("{magenta}━━━ anten-ka · goKaskad K-3 v%s · github.com/potap1978/go-all ━━━{/}" % VER))
+    ev.append(out("{magenta}━━━ goKaskad K-3 v%s · github.com/potap1978/go-all ━━━{/}" % VER))
     ev.append(out("{bold}IP:{/} {green}%s{/} · %s (nftables)" % (IP4, L("MM_H_NOFWD"))))
     ev.append(out("{bold}%s{/} {cyan}%s{/} {dim}%s{/}" % (L("MM_H_PANEL"), PANEL_MASK, L("MM_H_REVEAL"))))
     ev.append(out("{bold}%s{/} %s {dim}%s{/}" % (L("MM_H_GW"), L("MM_ST_NOTSET"), L("MM_H_GW_HINT"))))
