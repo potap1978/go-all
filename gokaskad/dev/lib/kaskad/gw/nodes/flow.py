@@ -1298,8 +1298,9 @@ _ORIG_GH_KEY = gh_key
 def _gh_candidates():
     if gh_key is not _ORIG_GH_KEY:
         k = gh_key()
-        return [k] if k else []
-    return [k for k, _src in ghkey.ordered_candidates()]
+        return [k] if k else [""]
+    cands = [k for k, _src in ghkey.ordered_candidates()]
+    return cands if cands else [""]
 
 
 def default_ref():
