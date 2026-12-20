@@ -1314,6 +1314,16 @@ def default_ref():
     return "main"
 
 
+def _package_refs(opts):
+    """Map each product to its ref — ``main`` for everything in the monorepo,
+    unless ``--ref`` overrides it. Always includes ``goinstaller`` so that
+    ``refs["goinstaller"]`` in ``add()`` never raises ``KeyError``."""
+    ref = opts.get("ref") or default_ref()
+    result = {pid: ref for pid in opts.get("products", [])}
+    result["goinstaller"] = ref
+    return result
+
+
 def wanted_products(opts, info, iid, families, refs=None):
     """The objects of К3.4 of the person's choice (``opts`` — the parsed options of ``add``)."""
     refs = refs or _package_refs(opts)
