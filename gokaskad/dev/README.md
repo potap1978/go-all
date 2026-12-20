@@ -432,13 +432,13 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
 
 - В «Выходах» откройте «Ключи и подписки» и нажмите «Добавить прокси». Вставьте список или загрузите TXT, CSV или XLSX. Перед добавлением К3 покажет повторы и ошибки. SOCKS5 поддерживает опциональный UDP, HTTP CONNECT работает по TCP.
 - При выборе «Все события» задержка сбрасывается до нуля. Сохранённые настройки при обновлении не меняются. Бот учитывает события одной секунды и сообщает о сбое и восстановлении, если сбой продлился дольше заданной задержки.
-- К3 проверяет минимум 1800 МиБ памяти до установки ноды. В «Протоколах» один номер для TCP и UDP отображается один раз.
+- К3 проверяет минимум 768 МиБ памяти до установки ноды. В «Протоколах» один номер для TCP и UDP отображается один раз.
 
 *In English.* **3.4.8 — SOCKS5 and HTTP exits, Telegram notifications**
 
 - Open Keys and subscriptions under Exits and click Add proxy. Paste a list or upload TXT, CSV or XLSX. Review duplicates and errors before import. SOCKS5 supports optional UDP. HTTP CONNECT uses TCP.
 - Selecting All events sets the delay to zero. Updating K3 keeps saved settings. The bot tracks events within the same second and reports both the outage and recovery when the outage exceeds the configured delay.
-- K3 checks the 1800 MiB memory minimum before installing a node. Protocols shows one port number when TCP and UDP share it.
+- K3 checks the 768 MiB memory minimum before installing a node. Protocols shows one port number when TCP and UDP share it.
 
 **3.4.7 — выбор выхода по HTTP и TCP**
 

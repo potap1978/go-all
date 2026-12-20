@@ -32,7 +32,7 @@ from . import agent, kik, pkg, result, scripts, sshc, store
 
 TAG_TTL = 30 * 60                   # 3.5: the tag lives 30 minutes from the key
 CLOCK_SKEW = 300                    # 3.1
-MEM_MIN = 1800                      # Match goInstaller IK_MIN_MEM, MemTotal in MiB, before the product picker.
+MEM_MIN = 768                       # Match goInstaller IK_MIN_MEM, MemTotal in MiB, before the product picker.
 DISK_MIN = 2048
 WAIT_TOTAL = 75 * 60                # 3.4
 POLL = 5
