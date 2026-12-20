@@ -25,7 +25,7 @@
 
 set -uo pipefail
 
-GOINST_VERSION="1.3.5"
+GOINST_VERSION="1.3.6"
 GOINST_DIR="${GOINST_DIR:-/opt/go-installer}"
 GOINST_BIN="${GOINST_BIN:-/usr/local/bin/goinstall}"
 GOINST_BIN_ALIAS="${GOINST_BIN_ALIAS:-/usr/local/bin/go-installer}"
